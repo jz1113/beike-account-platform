@@ -1,0 +1,220 @@
+#!/usr/bin/env python3
+"""HTTP regression against a newly-created isolated test database, never the working data."""
+import concurrent.futures,io,json,os,pathlib,subprocess,time,urllib.request,urllib.error,http.cookiejar,uuid
+from urllib.parse import urlsplit,urlunsplit
+import openpyxl
+root=pathlib.Path(__file__).resolve().parent.parent
+cfg=json.loads((root/'.runtime/config.json').read_text());testdir=root/'.runtime/verification';testdir.mkdir(exist_ok=True)
+name='beike_verify_'+str(int(time.time()))
+for key in ('DATABASE_URL','OWNER_DATABASE_URL'):
+ p=urlsplit(cfg[key]);cfg[key]=urlunsplit((p.scheme,p.netloc,'/'+name,p.query,p.fragment))
+cfg['SEED_SAMPLE_ORGS']='true';cfg['ADDR']='127.0.0.1:18089';cfg['DATA_DIR']=str(testdir);cfg['ADMIN_PASSWORD']='Test-admin-2026!'
+env=os.environ.copy();env.update(cfg);log=(testdir/'server.log').open('w');process=subprocess.Popen([str(root/'.runtime/beike')],env=env,cwd=root/'backend',stdout=log,stderr=log)
+base='http://127.0.0.1:18089/api';checks=[]
+class Client:
+ def __init__(self):self.op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()));self.csrf=''
+ def request(self,path,method='GET',data=None,headers=None,raw=False):
+  h={'X-CSRF-Token':self.csrf};h.update(headers or {})
+  if data is not None and not isinstance(data,bytes):data=json.dumps(data).encode();h['Content-Type']='application/json'
+  try:
+   r=self.op.open(urllib.request.Request(base+path,data=data,method=method,headers=h),timeout=120);b=r.read();return r.status,b if raw else json.loads(b)
+  except urllib.error.HTTPError as e:return e.code,json.loads(e.read())
+ def login(self,user,pw):
+  code,d=self.request('/login','POST',{'username':user,'password':pw});assert code==200,(code,d);self.csrf=d['csrf'];return self.request('/me')[1]
+ def upload(self,kind,org,data):
+  b=uuid.uuid4().hex;parts=[]
+  for k,v in {'kind':kind,'org_id':str(org)}.items():parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+  parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="fixture.xlsx"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n'.encode()+data+b'\r\n');parts.append(f'--{b}--\r\n'.encode())
+  return self.request('/imports','POST',b''.join(parts),{'Content-Type':'multipart/form-data; boundary='+b})
+ def wait(self,id):
+  for _ in range(150):
+   jobs=self.request('/imports')[1];j=next(x for x in jobs if x['id']==id)
+   if j['state']=='FAILED':raise AssertionError(j)
+   if j['state']=='COMPLETED':return j
+   time.sleep(.15)
+  raise AssertionError('worker timeout')
+def book(rows):
+ w=openpyxl.Workbook();s=w.active
+ for row in rows:s.append(row)
+ b=io.BytesIO();w.save(b);return b.getvalue()
+def check(name,ok):
+ assert ok,name;checks.append(name);print('PASS',name,flush=True)
+try:
+ admin=Client()
+ for _ in range(80):
+  try:
+   if admin.request('/health')[0]==200:break
+  except OSError:pass
+  time.sleep(.15)
+ admin.login('admin',cfg['ADMIN_PASSWORD']);orgs=admin.request('/organizations')[1];beike=orgs[0]['id'];o1,o2=orgs[1]['id'],orgs[2]['id']
+ users=[]
+ for org,username in [(o1,'supplier1'),(o2,'supplier2')]:
+  data={'org_id':org,'group_id':None,'username':username,'nickname':username,'password':'Test-user-2026!','role':'ORG_ADMIN','can_import':True,'active':True};code,out=admin.request('/users','POST',data);assert code==200,out;users.append((out['id'],data))
+ s1=Client();s1.login('supplier1','123456');s2=Client();s2.login('supplier2','123456')
+ check('供应商不能创建全局管理员',s1.request('/users','POST',{'org_id':o1,'group_id':None,'username':'evil','nickname':'x','password':'Test-user-2026!','role':'SUPER_ADMIN','can_import':True,'active':True})[0]==403)
+ check('供应商不能修改准入规则',s1.request('/settings','PUT',{'min_followers':100})[0]==403)
+ h=book([['平台','账号昵称','主页链接','id'],['抖音','历史','https://www.douyin.com/user/history','history-id']]);code,j=admin.upload('HISTORY',beike,h);assert code==202,j;admin.wait(j['id']);check('供应商禁止导入历史库',s1.upload('HISTORY',beike,h)[0]==403)
+ header=['提报日期','账号昵称','账号id','主页链接','粉丝量','作品数']
+ content=book([header,['4.27','文本ID','00123456789012345678','https://www.douyin.com/user/new','',None],['4.27','历史重复','history-id','https://www.douyin.com/user/history?from=share',0,None],['4.27','错误链接','bad','https://evil.test/user/1',0,None],['4.27','同机构重复','00123456789012345678','https://www.douyin.com/user/new?from=share',0,None]])
+ code,j=s1.upload('SUPPLIER',o1,content);assert code==202,j;batch=s1.wait(j['id']);check('提报4行准确对账',batch['total']==4 and batch['accepted']==1 and batch['rejected']==1 and batch['duplicates']==2)
+ code,replay=s1.upload('SUPPLIER',o1,content);check('重复上传幂等',replay['id']==j['id'])
+ check('机构2看不到机构1账号',s2.request('/accounts')[1]['total']==0)
+ check('机构2无法枚举机构1源行',s2.request(f"/imports/{j['id']}/rows")[1]==[])
+ report=s2.request('/rejections.xlsx',raw=True)[1];check('机构2异常明细无机构1数据',openpyxl.load_workbook(io.BytesIO(report)).active.max_row==1)
+ content2=book([header,['2026-10-06','跨机构重复','00123456789012345678','https://www.douyin.com/user/new',12,None]])
+ code,j2=s2.upload('SUPPLIER',o2,content2);assert code==202,j2;s2.wait(j2['id'])
+ check('供应商不能导出全局数据',s1.request('/exports','POST',{'auto_confirm':True},{'Idempotency-Key':'x'})[0]==403)
+ check('机构管理员不能进入终审队列',s1.request('/reviews')[0]==403)
+ pending=admin.request('/reviews')[1];assert len(pending)==1,pending
+ check('终审机构筛选准确',len(admin.request(f'/reviews?org_id={o1}')[1])==1 and admin.request(f'/reviews?org_id={o2}')[1]==[])
+ check('终审日期范围外为空',admin.request('/reviews?start_date=2000-01-01&end_date=2000-01-01')[1]==[])
+ check('终审拒绝无效日期',admin.request('/reviews?start_date=invalid')[0]==422)
+ check('终审拒绝倒序日期',admin.request('/reviews?start_date=2026-10-08&end_date=2026-10-07')[0]==422)
+ check('主页待审画廊包含未审核账号',admin.request('/accounts?pending_only=true')[1]['total']==1)
+ aid=pending[0]['id']
+ check('未终审不能导出',admin.request('/exports','POST',{'auto_confirm':True},{'Idempotency-Key':uuid.uuid4().hex})[1]['accepted']==0)
+ check('待终审统计与待导出区分',admin.request('/dashboard')[1]['pending']==1 and admin.request('/dashboard')[1]['ready']==0)
+ check('机构管理员不能提交终审',s1.request(f'/accounts/{aid}/review','POST',{'decision':'APPROVED'})[0]==403)
+ check('驳回必须填写原因',admin.request(f'/accounts/{aid}/review','POST',{'decision':'REJECTED','note':' '})[0]==422)
+ check('拒绝非法审核决定',admin.request(f'/accounts/{aid}/review','POST',{'decision':'OTHER'})[0]==422)
+ check('高级管理员可以终审通过',admin.request(f'/accounts/{aid}/review','POST',{'decision':'APPROVED','note':'主页核验通过'})[0]==200)
+ check('通过后主页数量与列表同步清空',admin.request('/accounts?pending_only=true')[1]['total']==0 and not admin.request('/accounts?pending_only=true')[1]['items'])
+ check('看板待导出明细只含终审通过账号',admin.request('/accounts?review_filter=ready&time_basis=storage')[1]['total']==1 and admin.request('/accounts?review_filter=pending')[1]['total']==0)
+ check('看板状态明细保持机构隔离',s2.request('/accounts?review_filter=ready')[1]['total']==0)
+ check('看板拒绝无效状态',admin.request('/accounts?review_filter=invalid')[0]==422)
+ check('重复审核不可覆盖已有决定',admin.request(f'/accounts/{aid}/review','POST',{'decision':'REJECTED','note':'覆盖'})[0]==422)
+ check('审核日志记录意见与审核人',admin.request('/review-logs')[1][0]['note']=='主页核验通过' and bool(admin.request('/review-logs')[1][0]['reviewer']))
+ check('机构只能查看本机构审核日志',len(s1.request('/review-logs')[1])==1 and s2.request('/review-logs')[1]==[])
+ check('审核日志按结果筛选',len(s1.request('/review-logs?decision=APPROVED')[1])==1 and s1.request('/review-logs?decision=REJECTED')[1]==[])
+ check('审核日志拒绝无效结果',admin.request('/review-logs?decision=bad')[0]==422 and admin.request('/review-logs.xlsx?decision=bad')[0]==422)
+ code,blob=s1.request('/review-logs.xlsx?decision=APPROVED',raw=True);wb=openpyxl.load_workbook(io.BytesIO(blob));sheet=wb.active
+ check('审核日志下载包含结果和文本账号ID',code==200 and sheet.max_row==2 and sheet.cell(2,5).value=='通过' and sheet.cell(2,2).data_type=='s')
+ code,blob=s2.request('/review-logs.xlsx',raw=True);check('审核日志下载机构隔离',code==200 and openpyxl.load_workbook(io.BytesIO(blob)).active.max_row==1)
+
+ key=uuid.uuid4().hex
+ code,ex=admin.request('/exports','POST',{'auto_confirm':False},{'Idempotency-Key':key});assert code==200,ex;check('导出历史+跨机构OR查重',ex['accepted']==1 and ex['rejected']==0)
+ again=admin.request('/exports','POST',{'auto_confirm':False},{'Idempotency-Key':key})[1];check('重复导出请求不重复占用',again['id']==ex['id'])
+ b=admin.request(f"/exports/{ex['id']}/file",raw=True)[1];wb=openpyxl.load_workbook(io.BytesIO(b),read_only=True);sheet=wb.active;check('客户模板增加机构列且ID文本保真',list(next(sheet.values))==['平台','账号昵称',' 账号id',' 主页链接','机构'] and sheet['C2'].value=='00123456789012345678' and sheet['C2'].data_type=='s' and bool(sheet['E2'].value))
+ check('手动查重确认',admin.request(f"/exports/{ex['id']}/confirm",'POST')[0]==200)
+ report=s1.request('/rejections.xlsx',raw=True)[1];check('供应商下载全部失败原因',len(list(openpyxl.load_workbook(io.BytesIO(report),read_only=True).active.values))==4)
+ check('全局看板汇总正确',admin.request('/dashboard')[1]['total']==1)
+ check('供应商看板隔离正确',s1.request('/dashboard')[1]['total']==1 and s2.request('/dashboard')[1]['total']==0)
+ check('画廊机构筛选不越权',s2.request(f'/accounts?org_id={o1}&limit=24')[1]['total']==0)
+ check('贝壳按机构筛选准确',admin.request(f'/accounts?org_id={o2}&limit=24')[1]['total']==0)
+ gallery=book([header]+[['2026-10-06',f'画廊验证{i}',f'gallery-{i}',f'https://www.douyin.com/user/gallery-{i}',i*100,i] for i in range(13)])
+ code,gj=s2.upload('SUPPLIER',o2,gallery);assert code==202,gj;s2.wait(gj['id'])
+ first=s2.request('/accounts?q=gallery-&limit=12')[1];second=s2.request(f"/accounts?q=gallery-&limit=12&after={first['next']}")[1]
+ check('画廊12条游标分页无遗漏',first['total']==13 and len(first['items'])==12 and len(second['items'])==1 and len({x['id'] for x in first['items']+second['items']})==13 and second['next']==0)
+ check('作品数零值与粉丝数准确',first['items'][0]['works']=='0' and first['items'][0]['followers']==0)
+ from datetime import datetime,timedelta,timezone
+ day=datetime.fromisoformat(first['items'][0]['imported_at'].replace('Z','+00:00')).astimezone(timezone(timedelta(hours=8))).date().isoformat()
+ dated=s2.request(f'/accounts?q=gallery-&limit=12&start_date={day}&end_date={day}')[1]
+ check('按实际导入日期筛选含当天及分页总数',dated['total']==13 and len(dated['items'])==12)
+ check('日期范围外无结果',s2.request('/accounts?start_date=2099-01-01&end_date=2099-01-02')[1]['total']==0)
+ check('拒绝非法日期和倒序范围',s2.request('/accounts?start_date=bad')[0]==422 and s2.request('/accounts?start_date=2026-10-07&end_date=2026-10-06')[0]==422)
+ check('日期机构组合筛选仍隔离',s2.request(f'/accounts?org_id={o1}&start_date={day}&end_date={day}')[1]['total']==0)
+ # Mixed valid/invalid rows: only valid rows enter accounts; original date remains auditable.
+ mixed=book([header,['1999-01-01','有效新账号','strict-good','https://www.douyin.com/user/strict-good',0,0],['1999-01-01','作品错误','strict-bad','https://www.douyin.com/user/strict-bad',0,-1]])
+ code,mj=s2.upload('SUPPLIER',o2,mixed);assert code==202,mj;mr=s2.wait(mj['id'])
+ check('错误行不入库且成功行正常入库',mr['accepted']==1 and mr['rejected']==1 and s2.request('/accounts?q=strict-')[1]['total']==1)
+ detail=s2.request(f"/rejections.xlsx?batch_id={mj['id']}",raw=True)[1];vals=list(openpyxl.load_workbook(io.BytesIO(detail),read_only=True).active.values)
+ check('失败明细含原数据原因及秒级服务器时间',len(vals)==2 and vals[1][5]=='strict-bad' and '作品数' in vals[1][7] and vals[1][8]=='1999-01-01' and len(vals[1][9])==19)
+ acct=s2.request('/accounts?q=strict-good')[1]['items'][0]
+ check('旧提报日期更新为服务器当日时间',acct['created_at']==acct['imported_at'] and acct['created_at'][:4]!='1999')
+ # Two independent institutions submit the same new identity concurrently.
+ def compete(client,org,nick):
+  code,job=client.upload('SUPPLIER',org,book([header,['1900-01-01',nick,'race-id','https://www.douyin.com/user/race-id',0,0]]));assert code==202,job;return job
+ with concurrent.futures.ThreadPoolExecutor() as pool:
+  jobs=list(pool.map(lambda args:compete(*args),[(s1,o1,'机构一竞报'),(s2,o2,'机构二竞报')]))
+ results=[admin.wait(job['id']) for job in jobs];winner=min(results,key=lambda x:x['id']);loser=max(results,key=lambda x:x['id'])
+ check('并发跨机构重复仅首个有效提报入库',winner['accepted']==1 and loser['duplicates']==1 and admin.request('/accounts?q=race-id')[1]['total']==1)
+ # Same URL with a different ID must also be rejected.
+ code,uj=s2.upload('SUPPLIER',o2,book([header,['','主页重复','other-race-id','https://www.douyin.com/user/race-id?from=share',0,0]]));assert code==202,uj
+ check('不同ID同主页同样拦截',s2.wait(uj['id'])['duplicates']==1)
+ code,bj=s2.upload('SUPPLIER',o2,book([['错误表头'],['错误数据']]));assert code==202,bj
+ for _ in range(100):
+  bad=next(x for x in s2.request('/imports')[1] if x['id']==bj['id'])
+  if bad['state']=='FAILED':break
+  time.sleep(.1)
+ badreport=s2.request(f"/rejections.xlsx?batch_id={bj['id']}",raw=True)[1];badvals=list(openpyxl.load_workbook(io.BytesIO(badreport),read_only=True).active.values)
+ check('模板错误整批失败且可下载原因',bad['state']=='FAILED' and len(badvals)==2 and '表头' in badvals[1][7])
+ uid,data=users[0];data['password']='';data['can_import']=False;code,_=admin.request('/users/'+str(uid),'PUT',data);assert code==200;check('权限变更立即注销旧会话',s1.request('/me')[0]==401);s1.login('supplier1','123456');check('撤销导入权限立即生效',s1.upload('SUPPLIER',o1,content)[0]==403)
+ code,emptyorg=admin.request('/organizations','POST',{'name':'删除验证机构','active':True});assert code==200
+ oid=emptyorg['id']
+ code,child=admin.request('/groups','POST',{'org_id':oid,'name':'删除验证二级机构'});assert code==200
+ check('机构包含二级机构时拒绝删除',admin.request('/organizations/'+str(oid),'DELETE')[0]==422)
+ check('禁止跨机构删除二级机构',s2.request('/groups/'+str(child['id']),'DELETE')[0]==403)
+ check('空二级机构可删除',admin.request('/groups/'+str(child['id']),'DELETE')[0]==200)
+ check('空一级机构可删除',admin.request('/organizations/'+str(oid),'DELETE')[0]==200)
+ check('关联用户机构不可删除',admin.request('/organizations/'+str(o1),'DELETE')[0]==422)
+ check('管理机构不可删除',admin.request('/organizations/'+str(beike),'DELETE')[0]==422)
+ # Management validation and authorization regression (isolated database only).
+ check('无效机构编辑ID不能创建机构',admin.request('/organizations/not-an-id','PUT',{'name':'不应创建','active':True})[0]==422)
+ check('无效二级机构编辑ID不能创建记录',admin.request('/groups/0','PUT',{'org_id':o1,'name':'不应创建'})[0]==422)
+ member={'org_id':o1,'group_id':None,'username':'audit-member','nickname':'普通成员','role':'OPERATOR','can_import':True,'active':True,'password':''}
+ check('无效用户编辑ID不能创建用户',admin.request('/users/0','PUT',member)[0]==422)
+ code,out=s1.request('/users','POST',member);check('机构管理员可创建普通用户',code==200);mid=out['id']
+ check('机构管理员不能读取其他机构成员',s2.request(f'/users?org_id={o1}')[1]==[])
+ check('机构管理员不能编辑其他机构成员',s2.request(f'/users/{mid}','PUT',dict(member,org_id=o2))[0]==403)
+ check('机构管理员不能编辑管理员账号',s1.request(f'/users/{users[0][0]}','PUT',dict(member,username='supplier1'))[0]==403)
+ check('已取消的角色不能创建',admin.request('/users','POST',dict(member,username='invalid-role',role='VIEWER'))[0]==422)
+ check('过长昵称被拒绝',admin.request('/users','POST',dict(member,username='long-name',nickname='名'*51))[0]==422)
+ code,g=admin.request('/groups','POST',{'org_id':o2,'name':'跨机构验证'});assert code==200
+ check('二级机构不能跨机构绑定',admin.request(f'/users/{mid}','PUT',dict(member,group_id=g['id']))[0]==422)
+ check('已存在用户不能换机构',admin.request(f'/users/{mid}','PUT',dict(member,org_id=o2))[0]==422)
+ ordinary=Client();ordinary.login('audit-member','123456')
+ check('普通用户不能读取用户管理列表',ordinary.request('/users')[0]==403)
+ check('普通用户不能创建机构',ordinary.request('/organizations','POST',{'name':'越权','active':True})[0]==403)
+ check('重复用户名被拒绝',admin.request('/users','POST',member)[0]==422)
+ check('二级机构名称长度受限',admin.request('/groups','POST',{'org_id':o1,'name':'组'*121})[0]==422)
+ code,hist=admin.request('/history-accounts?platform='+urllib.parse.quote('抖音')+'&status=ACCEPTED&q=history-id')
+ check('历史平台状态关键词组合筛选',code==200 and hist['total']==1 and len(hist['items'])==1 and hist['items'][0]['platform']=='抖音')
+ code,hist=admin.request('/history-accounts?platform='+urllib.parse.quote('小红书'))
+ check('历史平台空结果总数一致',code==200 and hist['total']==0 and hist['items']==[] and hist['next']==0)
+ check('普通机构不能查询历史筛选接口',s1.request('/history-accounts?status=ACCEPTED')[0]==403)
+ code,template=admin.request('/history-template.xlsx',raw=True)
+ sheet=openpyxl.load_workbook(io.BytesIO(template)).active
+ check('历史模板为空白且表头正确',code==200 and sheet.max_row==1 and list(next(sheet.values))==['平台','账号昵称','主页链接','id'])
+ check('历史模板账号ID采用文本格式',sheet['D2'].number_format=='@' or sheet.column_dimensions['D'].number_format=='@')
+ check('普通机构不能下载历史模板',s1.request('/history-template.xlsx')[0]==403)
+ code,valid=admin.request('/history-valid.xlsx',raw=True)
+ vs=openpyxl.load_workbook(io.BytesIO(valid)).active
+ check('全部有效历史数据下载及文本ID保真',code==200 and vs.max_row==2 and vs['D2'].value=='history-id' and vs['D2'].data_type=='s')
+ code,failed=admin.request('/rejections.xlsx?kind=HISTORY',raw=True)
+ check('历史失败下载不混入供应商失败数据',code==200 and openpyxl.load_workbook(io.BytesIO(failed)).active.max_row==1)
+ check('普通机构不能下载全部有效历史数据',s1.request('/history-valid.xlsx')[0]==403)
+ check('普通机构不能下载历史失败明细',s1.request('/rejections.xlsx?kind=HISTORY')[0]==403)
+ code,overview=admin.request('/history-accounts?status=DUPLICATE&q=history-id')
+ check('历史概览不受状态筛选影响且分项合计正确',code==200 and overview['total']==0 and overview['summary']=={'total':1,'accepted':1,'duplicate':0,'rejected':0})
+ code,overview=admin.request('/history-accounts?platform='+urllib.parse.quote('小红书'))
+ check('历史概览随平台筛选更新',code==200 and overview['summary']['total']==0)
+ check('全局看板展示历史记录分类统计',admin.request('/dashboard')[1]['history']=={'total':1,'accepted':1,'duplicate':0,'rejected':0})
+ check('机构看板不泄漏全局历史统计','history' not in s1.request('/dashboard')[1])
+ code,d=admin.request('/dashboard?start_date=2000-01-01&end_date=2000-01-01')
+ check('看板日期筛选同步更新指标及机构明细',code==200 and d['total']==0 and d['history']['accepted']==0 and all(o['total']==0 for o in d['organizations']))
+ check('看板拒绝倒序日期',admin.request('/dashboard?start_date=2026-10-07&end_date=2026-10-06')[0]==422)
+ check('看板拒绝非法日期',admin.request('/dashboard?start_date=invalid')[0]==422)
+ retrybook=book([header,['2026-10-07','重试历史重复','history-id','https://www.douyin.com/user/history',0,None]])
+ code,retry=admin.upload('SUPPLIER',o2,retrybook);assert code==202,retry
+ first=admin.wait(retry['id']);assert first['accepted']==0 and first['duplicates']==1
+ code,retry2=admin.upload('SUPPLIER',o2,retrybook);assert code==202,retry2
+ second=admin.wait(retry2['id'])
+ check('全未入库重复批次重新校验且更新处理时间',retry2['id']==retry['id'] and second['created_at']!=first['created_at'] and second['duplicates']==1)
+ check('独立批次进度接口返回准确结果',admin.request(f"/imports/{retry['id']}")[1]['duplicates']==1)
+ check('批次进度接口保持跨机构隔离',s1.request(f"/imports/{retry['id']}")[0]==404)
+ check('不存在批次返回404',admin.request('/imports/999999999')[0]==404)
+ code,op=admin.request('/users','POST',{'org_id':o2,'username':'retry_operator','nickname':'重试成员','role':'OPERATOR','can_import':True,'active':True})
+ assert code==200,op
+ retryop=Client();retryop.login('retry_operator','123456')
+ check('普通成员不能通过重传文件重试他人批次',retryop.upload('SUPPLIER',o2,retrybook)[0]==403)
+ pending=admin.request('/reviews')[1];assert pending
+ reject_id=pending[0]['id']
+ check('终审驳回正常保存',admin.request(f'/accounts/{reject_id}/review','POST',{'decision':'REJECTED','note':'账号内容不符合要求'})[0]==200)
+ check('驳回账号移出待审队列',all(row['id']!=reject_id for row in admin.request('/reviews')[1]))
+ check('驳回账号移出主页画廊',all(row['id']!=reject_id for row in (admin.request('/accounts?pending_only=true')[1]['items'] or [])))
+ check('驳回日志保留原因',admin.request('/review-logs')[1][0]['note']=='账号内容不符合要求')
+ # CSRF check via a client with valid cookies but wrong token.
+ admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers':100})[0]==403)
+ result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))
+finally:
+ process.terminate();process.wait(timeout=10);log.close()

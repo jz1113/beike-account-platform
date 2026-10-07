@@ -1,0 +1,17 @@
+.local
+.dev-tools
+.design-work
+.git
+frontend/node_modules
+frontend/dist
+docs/*.xlsx
+docs/*.xls
+*.zip
+**/*.log
+.runtime
+.env
+.env.*
+*.pem
+*.key
+*.dump
+*.tar.gz

@@ -1,0 +1,26 @@
+.DS_Store
+.local/
+.dev-tools/
+.design-work/
+frontend/node_modules/
+frontend/dist/
+backend/bin/
+**/__pycache__/
+*.py[cod]
+frontend/.vite/
+frontend/coverage/
+*.log
+.env
+.env.local
+# Real business workbooks and original design artifacts are kept locally.
+docs/*.xlsx
+docs/*.xls
+贝壳供应商协作系统_开发设计包_v1.1.zip
+# Fresh implementation local state and credentials
+.runtime/
+*.pem
+*.key
+*.dump
+*.tar.gz
+.env.*
+!.env.example

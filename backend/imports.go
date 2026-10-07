@@ -1,0 +1,689 @@
+package main
+
+import (
+	"archive/zip"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"github.com/jackc/pgx/v5"
+	"github.com/xuri/excelize/v2"
+	"io"
+	"math/big"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+)
+
+type parsedRow struct {
+	No                                                int
+	Raw                                               []string
+	Platform, Nickname, ID, URL, Key, Outcome, Reason string
+	Followers                                         *int64
+}
+
+func normalizeURL(raw string) (string, string, error) {
+	u, e := url.Parse(strings.TrimSpace(raw))
+	if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
+		return "", "", errors.New("需要完整 HTTPS 主页链接")
+	}
+	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
+	prefix, platform := "", ""
+	switch host {
+	case "douyin.com":
+		prefix = "/user/"
+		platform = "抖音"
+	case "xiaohongshu.com":
+		prefix = "/user/profile/"
+		platform = "小红书"
+	default:
+		return "", "", errors.New("仅支持抖音、小红书的完整主页链接")
+	}
+	path := strings.TrimSuffix(u.Path, "/")
+	id := strings.TrimPrefix(path, prefix)
+	if !strings.HasPrefix(path, prefix) || id == "" || strings.Contains(id, "/") || strings.IndexFunc(id, unicode.IsSpace) >= 0 || len(raw) > 2048 {
+		return "", "", errors.New("链接不是有效用户主页")
+	}
+	u.Host = "www." + host
+	u.Path = path
+	u.RawPath = ""
+	u.RawQuery = ""
+	u.Fragment = ""
+	return platform, u.String(), nil
+}
+func followers(raw string) (*int64, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return nil, nil
+	}
+	mult := int64(1)
+	for _, suffix := range []string{"万", "W", "w"} {
+		if strings.HasSuffix(s, suffix) {
+			s = strings.TrimSuffix(s, suffix)
+			mult = 10000
+			break
+		}
+	}
+	if mult == 1 && strings.Contains(s, ".") {
+		return nil, errors.New("粉丝量为无单位小数，请补全人数或万/W单位")
+	}
+	if !regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`).MatchString(s) {
+		return nil, errors.New("粉丝量格式无效")
+	}
+	n, ok := new(big.Rat).SetString(s)
+	if !ok || n.Sign() < 0 {
+		return nil, errors.New("粉丝量格式无效")
+	}
+	n.Mul(n, new(big.Rat).SetInt64(mult))
+	if !n.IsInt() || !n.Num().IsInt64() {
+		return nil, errors.New("粉丝量必须能转换为整数人数")
+	}
+	v := n.Num().Int64()
+	return &v, nil
+}
+
+type cellXML struct {
+	Ref     string  `xml:"r,attr"`
+	Type    string  `xml:"t,attr"`
+	Formula *string `xml:"f"`
+	Value   string  `xml:"v"`
+}
+type rowXML struct {
+	No    int       `xml:"r,attr"`
+	Cells []cellXML `xml:"c"`
+}
+type rowFlags struct{ NumericID, Formula bool }
+
+func metadata(path string, idColumn string) (map[int]rowFlags, error) {
+	z, e := zip.OpenReader(path)
+	if e != nil {
+		return nil, e
+	}
+	defer z.Close()
+	var expanded uint64
+	for _, f := range z.File {
+		expanded += f.UncompressedSize64
+		if expanded > 512<<20 || strings.Contains(strings.ToLower(f.Name), "vbaproject") {
+			return nil, errors.New("文件解压后过大或包含宏")
+		}
+	}
+	if len(z.File) > 5000 {
+		return nil, errors.New("工作簿结构过大")
+	}
+	flags := map[int]rowFlags{}
+	found := false
+	for _, f := range z.File {
+		if f.Name != "xl/worksheets/sheet1.xml" {
+			continue
+		}
+		found = true
+		r, e := f.Open()
+		if e != nil {
+			return nil, e
+		}
+		d := xml.NewDecoder(r)
+		for {
+			t, e := d.Token()
+			if e == io.EOF {
+				break
+			}
+			if e != nil {
+				r.Close()
+				return nil, e
+			}
+			if v, ok := t.(xml.StartElement); ok && v.Name.Local == "row" {
+				var row rowXML
+				if e = d.DecodeElement(&row, &v); e != nil {
+					r.Close()
+					return nil, e
+				}
+				flag := rowFlags{}
+				for _, c := range row.Cells {
+					if c.Formula != nil {
+						flag.Formula = true
+					}
+					if c.Ref == idColumn+strconv.Itoa(row.No) {
+						flag.NumericID = c.Type == "" || c.Type == "n"
+					}
+				}
+				if flag.NumericID || flag.Formula {
+					flags[row.No] = flag
+				}
+			}
+		}
+		r.Close()
+	}
+	if !found {
+		return nil, errors.New("请使用模板的首个工作表，不支持重建工作表结构")
+	}
+	return flags, nil
+}
+func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedRow, error) {
+	f, e := excelize.OpenFile(path, excelize.Options{RawCellValue: true, UnzipSizeLimit: 512 << 20, UnzipXMLSizeLimit: 16 << 20})
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	sheets := f.GetSheetList()
+	if len(sheets) != 1 {
+		return nil, errors.New("请仅保留一张数据工作表")
+	}
+	rows, e := f.Rows(sheets[0])
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		return nil, errors.New("工作簿为空")
+	}
+	headers, e := rows.Columns()
+	if e != nil {
+		return nil, e
+	}
+	expected := []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}
+	idCol, idIdx, urlIdx, nickIdx := "C", 2, 3, 1
+	if kind == "HISTORY" {
+		expected = []string{"平台", "账号昵称", "主页链接", "id"}
+		idCol, idIdx, urlIdx = "D", 3, 2
+		if len(headers) == 5 {
+			expected = append(expected, "上传时间")
+		}
+	}
+	if len(headers) != len(expected) {
+		return nil, errors.New("表头列数不匹配，请下载并使用对应导入模板")
+	}
+	for i, h := range headers {
+		if (kind == "SUPPLIER" && h != expected[i]) || (kind != "SUPPLIER" && strings.TrimSpace(h) != expected[i]) {
+			return nil, fmt.Errorf("第 %d 列应为 %s", i+1, expected[i])
+		}
+	}
+	flags, e := metadata(path, idCol)
+	if e != nil {
+		return nil, e
+	}
+	result := []parsedRow{}
+	rowNo := 1
+	limit := 300000
+	if kind == "SUPPLIER" {
+		limit = 10000
+	}
+	for rows.Next() {
+		rowNo++
+		if e = ctx.Err(); e != nil {
+			return nil, e
+		}
+		v, e := rows.Columns(excelize.Options{RawCellValue: true})
+		if e != nil {
+			return nil, e
+		}
+		empty := true
+		for _, c := range v {
+			if strings.TrimSpace(c) != "" {
+				empty = false
+			}
+
+		}
+		if empty && !flags[rowNo].Formula {
+			continue
+		}
+		if len(result) >= limit {
+			return nil, fmt.Errorf("超过单批 %d 行限制，请分批导入", limit)
+		}
+		for len(v) < len(expected) {
+			v = append(v, "")
+		}
+		p := parsedRow{No: rowNo, Raw: v, Nickname: strings.TrimSpace(v[nickIdx]), ID: strings.TrimSpace(v[idIdx]), URL: strings.TrimSpace(v[urlIdx]), Outcome: "ACCEPTED"}
+		reasons := []string{}
+		for _, cell := range v {
+			if len(cell) > 8000 {
+				reasons = append(reasons, "单元格超过 8000 字节限制")
+				break
+			}
+		}
+		if flags[rowNo].Formula {
+			reasons = append(reasons, "包含公式，请粘贴为原始值后再导入")
+		}
+		if len(v) > len(expected) {
+			for _, extra := range v[len(expected):] {
+				if strings.TrimSpace(extra) != "" {
+					reasons = append(reasons, "存在模板外数据列")
+					break
+				}
+			}
+		}
+		if len(p.ID) > 128 || strings.IndexFunc(p.ID, unicode.IsSpace) >= 0 {
+			reasons = append(reasons, "账号 ID 过长或包含空白")
+		}
+		if flags[rowNo].NumericID && p.ID != "" {
+			if len(p.ID) > 15 || strings.ContainsAny(p.ID, ".eE") {
+				reasons = append(reasons, "数字 ID 存在精度风险，请填写准确的文本 ID")
+			}
+		}
+		pl, key, linkErr := normalizeURL(p.URL)
+		p.Platform, p.Key = pl, key
+		if kind == "HISTORY" {
+			source := strings.TrimSpace(v[0])
+			if source != "抖音" && source != "小红书" {
+				reasons = append(reasons, "平台必须是抖音或小红书")
+			}
+			if pl != "" && pl != source {
+				reasons = append(reasons, "平台与主页链接不一致")
+			}
+			p.Platform = source
+			if linkErr != nil && p.URL != "" {
+				reasons = append(reasons, linkErr.Error())
+			}
+			if p.ID == "" && p.Key == "" {
+				reasons = append(reasons, "ID 与主页不能同时为空")
+			}
+		} else {
+			if p.ID == "" {
+				reasons = append(reasons, "账号 ID 不能为空")
+			}
+			if p.Nickname == "" {
+				reasons = append(reasons, "账号昵称不能为空")
+			}
+			if linkErr != nil {
+				reasons = append(reasons, linkErr.Error())
+			}
+			works := strings.TrimSpace(v[5])
+			if works != "" {
+				if _, err := strconv.ParseUint(works, 10, 63); err != nil || !regexp.MustCompile(`^[0-9]+$`).MatchString(works) {
+					reasons = append(reasons, "作品数须为非负整数，可留空")
+				}
+			}
+			p.Followers, e = followers(v[4])
+			if e != nil {
+				reasons = append(reasons, e.Error())
+			}
+			if min > 0 && (p.Followers == nil || *p.Followers < min) {
+				reasons = append(reasons, fmt.Sprintf("粉丝量低于门槛 %d", min))
+			}
+		}
+		if len(reasons) > 0 {
+			p.Outcome = "REJECTED"
+			p.Reason = strings.Join(reasons, "；")
+		}
+		result = append(result, p)
+	}
+	if e = rows.Error(); e != nil {
+		return nil, e
+	}
+	if len(result) == 0 {
+		return nil, errors.New("模板中没有可导入的数据行")
+	}
+	return result, nil
+}
+func upload(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.CanImport || u.Role == "VIEWER" {
+		return errForbidden
+	}
+	if e := r.ParseMultipartForm(8 << 20); e != nil {
+		return invalid("文件上传失败，文件不得超过 50MB")
+	}
+	defer r.MultipartForm.RemoveAll()
+	kind := r.FormValue("kind")
+	if kind != "HISTORY" && kind != "SUPPLIER" {
+		return invalid("导入类型错误")
+	}
+	org := u.OrgID
+	if u.global() {
+		if id, _ := strconv.ParseInt(r.FormValue("org_id"), 10, 64); id > 0 {
+			org = id
+		}
+	}
+	if kind == "HISTORY" && !u.global() {
+		return errForbidden
+	}
+	var orgKind string
+	if e := db.QueryRow(r.Context(), `SELECT kind FROM organizations WHERE id=$1 AND active`, org).Scan(&orgKind); e != nil {
+		return invalid("机构不存在或已停用")
+	}
+	if (kind == "HISTORY" && orgKind != "BEIKE") || (kind == "SUPPLIER" && orgKind != "SUPPLIER") {
+		return invalid("历史库请选择贝壳，账号提报请选择供应商机构")
+	}
+	file, h, e := r.FormFile("file")
+	if e != nil {
+		return invalid("请选择 Excel 文件")
+	}
+	defer file.Close()
+	if strings.ToLower(filepath.Ext(h.Filename)) != ".xlsx" || h.Size > 50<<20 {
+		return invalid("仅支持不超过 50MB 的 .xlsx 文件")
+	}
+	folder := filepath.Join(dataDir, "uploads")
+	if e = os.MkdirAll(folder, 0700); e != nil {
+		return e
+	}
+	path := filepath.Join(folder, token()+".xlsx")
+	out, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	hasher := sha256.New()
+	_, e = io.Copy(io.MultiWriter(out, hasher), file)
+	syncErr := out.Sync()
+	out.Close()
+	if e != nil || syncErr != nil {
+		os.Remove(path)
+		return invalid("文件保存失败")
+	}
+	fileHash := hex.EncodeToString(hasher.Sum(nil))
+	var id int64
+	var group *int64
+	if !u.global() {
+		group = u.GroupID
+	}
+	e = transaction(r.Context(), u, func(tx pgx.Tx) error {
+		// Serialize receipt with processing so committed batch order defines priority.
+		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811100)`); err != nil {
+			return err
+		}
+		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,created_at) SELECT $1,$2,$3,$4,$5,$6,$7,min_followers,clock_timestamp() FROM settings WHERE id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
+		if errors.Is(e, pgx.ErrNoRows) {
+			os.Remove(path)
+			if err := tx.QueryRow(r.Context(), `SELECT id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id); err != nil {
+				return err
+			}
+			// Retry an entirely unaccepted supplier workbook against the current baseline.
+			// Successful and in-flight batches remain idempotent.
+			var retry bool
+			if err := tx.QueryRow(r.Context(), `SELECT kind='SUPPLIER' AND state='COMPLETED' AND accepted=0 AND duplicates>0 AND NOT EXISTS(SELECT 1 FROM accounts WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) AND NOT EXISTS(SELECT 1 FROM dedup_keys WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) FROM imports WHERE id=$1`, id).Scan(&retry); err != nil {
+				return err
+			}
+			if retry {
+				var originalActor int64
+				if err := tx.QueryRow(r.Context(), `SELECT actor_id FROM imports WHERE id=$1`, id).Scan(&originalActor); err != nil {
+					return err
+				}
+				if originalActor != u.ID && !u.manage() && !u.global() {
+					return errForbidden
+				}
+				if _, err := tx.Exec(r.Context(), `DELETE FROM source_rows WHERE batch_id=$1`, id); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
+					return err
+				}
+				return audit(r.Context(), tx, u, "导入重新校验", map[string]any{"batch_id": id})
+			}
+			return nil
+		}
+		if e != nil {
+			return e
+		}
+		return audit(r.Context(), tx, u, "导入任务创建", map[string]any{"batch_id": id, "source_org": org, "kind": kind})
+	})
+	if e != nil {
+		os.Remove(path)
+		return e
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	respond(w, 202, map[string]any{"id": id})
+	return nil
+}
+func worker(ctx context.Context) {
+	conn, e := db.Acquire(ctx)
+	if e != nil {
+		return
+	}
+	defer conn.Release()
+	var locked bool
+	if e = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(9811199)`).Scan(&locked); e != nil || !locked {
+		logWorker("已有后台任务进程在运行")
+		return
+	}
+	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock(9811199)`)
+	system := User{Role: "SUPER_ADMIN"}
+	transaction(ctx, system, func(tx pgx.Tx) error {
+		_, e := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',error='' WHERE state='RUNNING'`)
+		return e
+	})
+	for {
+		var id int64
+		e = transaction(ctx, system, func(tx pgx.Tx) error {
+			return tx.QueryRow(ctx, `UPDATE imports SET state='RUNNING' WHERE id=(SELECT id FROM imports WHERE state='QUEUED' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id`).Scan(&id)
+		})
+		if e == nil {
+			if e = processImport(ctx, id); e != nil {
+				message := e.Error()
+				if len(message) > 500 {
+					message = message[:500]
+				}
+				transaction(context.Background(), system, func(tx pgx.Tx) error {
+					_, e := tx.Exec(context.Background(), `UPDATE imports SET state='FAILED',error=$2,finished_at=now() WHERE id=$1`, id, message)
+					return e
+				})
+			}
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-wake:
+		case <-time.After(2 * time.Second):
+		}
+	}
+}
+func logWorker(s string) { fmt.Println(s) }
+func processImport(ctx context.Context, id int64) error {
+	system := User{Role: "SUPER_ADMIN"}
+	var org, actor, min int64
+	var group *int64
+	var path, kind, expectedHash string
+	var submittedAt time.Time
+	e := transaction(ctx, system, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT org_id,group_id,actor_id,blob_path,kind,min_followers,file_hash,created_at FROM imports WHERE id=$1`, id).Scan(&org, &group, &actor, &path, &kind, &min, &expectedHash, &submittedAt)
+	})
+	if e != nil {
+		return e
+	}
+	sourceFile, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	digest := sha256.New()
+	_, e = io.Copy(digest, sourceFile)
+	sourceFile.Close()
+	if e != nil {
+		return e
+	}
+	if hex.EncodeToString(digest.Sum(nil)) != expectedHash {
+		return errors.New("原文件校验不一致，拒绝入库")
+	}
+	parsed, e := parseWorkbook(ctx, path, kind, min)
+	if e != nil {
+		return e
+	}
+	return transaction(ctx, system, func(tx pgx.Tx) error {
+		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
+			return e
+		}
+		var permitted bool
+		if e := tx.QueryRow(ctx, `SELECT u.active AND u.can_import AND u.role<>'VIEWER' AND o.active AND (u.org_id=$2 OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) AND ($3<>'HISTORY' OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) FROM users u JOIN organizations o ON o.id=$2 WHERE u.id=$1 FOR SHARE OF u,o`, actor, org, kind).Scan(&permitted); e != nil || !permitted {
+			return errors.New("导入权限已撤销或机构已停用")
+		}
+		batch := [][]any{}
+		for _, p := range parsed {
+			raw, e := json.Marshal(p.Raw)
+			if e != nil {
+				return e
+			}
+			batch = append(batch, []any{id, org, p.No, raw, p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, p.Outcome, p.Reason})
+		}
+		if _, e := tx.Exec(ctx, `CREATE TEMP TABLE staged_rows AS SELECT * FROM source_rows WITH NO DATA`); e != nil {
+			return e
+		}
+		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"staged_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason"}, pgx.CopyFromRows(batch)); e != nil {
+			return e
+		}
+		defer tx.Exec(ctx, `DROP TABLE IF EXISTS staged_rows`)
+		if _, e := tx.Exec(ctx, `INSERT INTO source_rows(batch_id,org_id,row_no,raw,platform,nickname,account_id,homepage,url_key,followers,outcome,reason) SELECT batch_id,org_id,row_no,raw,platform,nickname,account_id,homepage,url_key,followers,outcome,reason FROM staged_rows`); e != nil {
+			return e
+		}
+		var accepted, rejected, duplicate, keys int64
+		if kind == "HISTORY" {
+			// Preserve all source rows; unique keys are inserted in one indexed operation.
+			tag, e := tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id) SELECT DISTINCT ON(platform,kind,key) platform,kind,key,source_row_id FROM (SELECT platform,'ID' kind,account_id key,id source_row_id FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED' AND account_id<>'' UNION ALL SELECT platform,'URL',url_key,id FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED' AND url_key<>'') q ORDER BY platform,kind,key,source_row_id ON CONFLICT DO NOTHING`, id)
+			if e != nil {
+				return e
+			}
+			keys = tag.RowsAffected()
+			// Exact repeated pairs within the file are classified without discarding evidence.
+			if _, e = tx.Exec(ctx, `UPDATE source_rows SET outcome='DUPLICATE',reason='本文件重复的 ID 与主页组合；查重键已保留' WHERE id IN(SELECT id FROM(SELECT id,row_number() OVER(PARTITION BY platform,account_id,url_key ORDER BY row_no) n FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED') q WHERE n>1)`, id); e != nil {
+				return e
+			}
+		} else {
+			rows, e := tx.Query(ctx, `SELECT id,row_no FROM source_rows WHERE batch_id=$1 ORDER BY row_no`, id)
+			if e != nil {
+				return e
+			}
+			ids := map[int]int64{}
+			for rows.Next() {
+				var rid int64
+				var no int
+				if e = rows.Scan(&rid, &no); e != nil {
+					rows.Close()
+					return e
+				}
+				ids[no] = rid
+			}
+			e = rows.Err()
+			rows.Close()
+			if e != nil {
+				return e
+			}
+			for _, p := range parsed {
+				// Rejected rows remain in the audit source only, never in the account library.
+				if p.Outcome != "ACCEPTED" {
+					continue
+				}
+				var duplicate bool
+				if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE platform=$1 AND status<>'REJECTED' AND(account_id=$2 OR url_key=$3)) OR EXISTS(SELECT 1 FROM dedup_keys WHERE platform=$1 AND ((kind='ID' AND key=$2) OR (kind='URL' AND key=$3)))`, p.Platform, p.ID, p.Key).Scan(&duplicate); e != nil {
+					return e
+				}
+				if duplicate {
+					if _, e = tx.Exec(ctx, `UPDATE source_rows SET outcome='DUPLICATE',reason='相同账号 ID 或主页已有效提报，或已存在于历史查重库；以首次有效提报为准' WHERE id=$1`, ids[p.No]); e != nil {
+						return e
+					}
+					continue
+				}
+				if _, e = tx.Exec(ctx, `INSERT INTO accounts(org_id,group_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,status,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'READY','',$11)`, org, group, actor, ids[p.No], p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, submittedAt); e != nil {
+					return e
+				}
+			}
+		}
+		if e = tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE outcome='ACCEPTED'),count(*) FILTER(WHERE outcome='REJECTED'),count(*) FILTER(WHERE outcome='DUPLICATE') FROM source_rows WHERE batch_id=$1`, id).Scan(&accepted, &rejected, &duplicate); e != nil {
+			return e
+		}
+		if accepted+rejected+duplicate != int64(len(parsed)) {
+			return errors.New("导入行数对账不一致，已回滚")
+		}
+		if _, e = tx.Exec(ctx, `UPDATE imports SET state='COMPLETED',total=$2,accepted=$3,rejected=$4,duplicates=$5,keys_added=$6,finished_at=now() WHERE id=$1`, id, len(parsed), accepted, rejected, duplicate, keys); e != nil {
+			return e
+		}
+		system.ID = actor
+		system.OrgID = org
+		return audit(ctx, tx, system, "导入完成", map[string]any{"batch_id": id, "total": len(parsed), "accepted": accepted, "rejected": rejected, "duplicates": duplicate, "keys_added": keys})
+	})
+}
+func imports(w http.ResponseWriter, r *http.Request, u User) error {
+	var out []map[string]any
+	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT i.id,i.org_id,o.name org_name,i.kind,i.filename,i.state,i.total,i.accepted,i.rejected,i.duplicates,i.keys_added,i.error,i.created_at FROM imports i JOIN organizations o ON o.id=i.org_id ORDER BY i.id DESC LIMIT 100`)
+		if e != nil {
+			return e
+		}
+		out, e = records(rows)
+		return e
+	})
+	if e != nil {
+		return e
+	}
+	respond(w, 200, out)
+	return nil
+}
+
+// importStatus resolves a specific batch even when it falls outside the recent list.
+func importStatus(w http.ResponseWriter, r *http.Request, u User) error {
+	var out []map[string]any
+	err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,error,created_at FROM imports WHERE id=$1`, pathID(r))
+		if e != nil {
+			return e
+		}
+		out, e = records(rows)
+		return e
+	})
+	if err != nil {
+		return err
+	}
+	if len(out) == 0 {
+		return pgx.ErrNoRows
+	}
+	respond(w, 200, out[0])
+	return nil
+}
+
+func importRows(w http.ResponseWriter, r *http.Request, u User) error {
+	var out []map[string]any
+	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT s.id,s.row_no,s.platform,s.nickname,s.account_id,s.homepage,s.followers,s.outcome,s.reason,i.created_at submitted_at FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE batch_id=$1 AND s.id>$2 ORDER BY s.id LIMIT 100`, pathID(r), queryID(r, "after"))
+		if e != nil {
+			return e
+		}
+		out, e = records(rows)
+		return e
+	})
+	if e != nil {
+		return e
+	}
+	respond(w, 200, out)
+	return nil
+}
+
+func retryImport(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.CanImport || u.Role == "VIEWER" {
+		return errForbidden
+	}
+	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		var kind, state string
+		var actor int64
+		if e := tx.QueryRow(r.Context(), `SELECT kind,state,actor_id FROM imports WHERE id=$1 FOR UPDATE`, pathID(r)).Scan(&kind, &state, &actor); e != nil {
+			return e
+		}
+		if kind == "HISTORY" && !u.global() {
+			return errForbidden
+		}
+		if state != "FAILED" {
+			return invalid("仅失败任务可重试")
+		}
+		if actor != u.ID && !u.manage() && !u.global() {
+			return errForbidden
+		}
+		if _, e := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, pathID(r)); e != nil {
+			return e
+		}
+		return audit(r.Context(), tx, u, "重试导入", map[string]any{"batch_id": pathID(r)})
+	})
+	if e != nil {
+		return e
+	}
+	select {
+	case wake <- struct{}{}:
+	default:
+	}
+	respond(w, 200, map[string]bool{"ok": true})
+	return nil
+}

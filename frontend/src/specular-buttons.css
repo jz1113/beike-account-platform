@@ -1,0 +1,41 @@
+body button { --sb-surface:#f8fafd; --sb-ink:#43546e; --sb-edge:#ccd6e5; }
+/* Vue/CSS adaptation of the specular edge treatment: no per-button WebGL context. */
+body button:not(.simple-brand):not(.el-dialog__headerbtn):not([class*='el-picker-panel__']):not([class*='el-date-picker__']) {
+  isolation: isolate;
+  color: var(--sb-ink) !important;
+  background: linear-gradient(165deg, #ffffff70, #ffffff00 48%), var(--sb-surface) !important;
+  border: 1px solid var(--sb-edge) !important;
+  border-radius: 11px;
+  box-shadow: inset 0 1px 0 #ffffffb3, inset 0 -1px 0 #172c4810, 0 3px 8px #2639540b !important;
+  backdrop-filter: none;
+  transition: transform .15s ease, box-shadow .18s ease, filter .18s ease;
+}
+body button:not(.simple-brand):not(.el-dialog__headerbtn):not([class*='el-picker-panel__']):not([class*='el-date-picker__'])::after {
+  content: '';
+  position: absolute;
+  inset: -1px;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  background: conic-gradient(from var(--sb-angle, 135deg), transparent 0deg, #ffffffed 28deg, transparent 65deg, transparent 180deg, #ffffffdb 208deg, transparent 245deg);
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+body button:is(.active,.selected,.el-button--primary) { --sb-ink:#3268d5; --sb-edge:#c8d5e9; }
+body button.el-button--success { --sb-ink:#278360; --sb-edge:#c8d5e9; }
+body button:is(.el-button--danger,.simple-logout,.remove-import-file) { --sb-ink:#c2344d; --sb-edge:#c8d5e9; }
+body button.el-button--warning { --sb-ink:#936015; --sb-edge:#c8d5e9; }
+body button:not(:disabled):not(.is-disabled):not(.is-loading):not(.simple-brand):hover { filter:brightness(1.035); box-shadow:inset 0 1px 0 #ffffffc0,0 5px 12px #26395418 !important; }
+body button:not(:disabled):not(.is-disabled):not(.is-loading):active { transform:scale(.97); }
+body button:focus-visible { outline:2px solid #628cee; outline-offset:3px; }
+body button:is(:disabled,.is-disabled,.is-loading) { opacity:.55; cursor:not-allowed; }
+body button:is(:disabled,.is-disabled) { --sb-surface:#eef1f5; --sb-ink:#8c98aa; --sb-edge:#dce2eb; }
+body button .el-icon { background:none; box-shadow:none; }
+@media(prefers-reduced-motion:reduce) { body button { transition:none !important; } body button:active { transform:none !important; } }
+
+/* Decorative button positioning must not override positioned modal controls. */
+body button:not(.simple-brand):not(.el-dialog__headerbtn):not(.import-art-close):not([class*='el-picker-panel__']):not([class*='el-date-picker__']) { position:relative; }
+
+body .reject-options button.selected { --sb-ink:#b84159; }
+body button:is(.active,.selected,.el-button--primary) { font-weight:600; }

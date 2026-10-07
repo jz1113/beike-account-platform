@@ -1,0 +1,46 @@
+CREATE TABLE IF NOT EXISTS organizations(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,name text NOT NULL UNIQUE,kind text NOT NULL CHECK(kind IN('BEIKE','SUPPLIER')),active boolean NOT NULL DEFAULT true,created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS groups(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,org_id bigint NOT NULL REFERENCES organizations(id),name text NOT NULL,UNIQUE(org_id,name),UNIQUE(id,org_id));
+CREATE TABLE IF NOT EXISTS users(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,org_id bigint NOT NULL REFERENCES organizations(id),group_id bigint,username text NOT NULL UNIQUE,nickname text NOT NULL,password_hash text NOT NULL,role text NOT NULL CHECK(role IN('SUPER_ADMIN','BEIKE_ADMIN','ORG_ADMIN','GROUP_ADMIN','OPERATOR','VIEWER')),can_import boolean NOT NULL DEFAULT false,active boolean NOT NULL DEFAULT true,created_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(group_id,org_id) REFERENCES groups(id,org_id));
+CREATE TABLE IF NOT EXISTS sessions(token_hash text PRIMARY KEY,user_id bigint NOT NULL REFERENCES users(id),csrf text NOT NULL,expires_at timestamptz NOT NULL);
+CREATE TABLE IF NOT EXISTS login_attempts(key text PRIMARY KEY,failures integer NOT NULL,window_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS settings(id integer PRIMARY KEY CHECK(id=1),min_followers bigint NOT NULL DEFAULT 0 CHECK(min_followers>=0));
+INSERT INTO settings(id) VALUES(1) ON CONFLICT DO NOTHING;
+CREATE TABLE IF NOT EXISTS imports(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,org_id bigint NOT NULL REFERENCES organizations(id),group_id bigint,actor_id bigint NOT NULL REFERENCES users(id),kind text NOT NULL CHECK(kind IN('HISTORY','SUPPLIER')),filename text NOT NULL,file_hash text NOT NULL,blob_path text NOT NULL,state text NOT NULL DEFAULT 'QUEUED' CHECK(state IN('QUEUED','RUNNING','COMPLETED','FAILED')),total bigint NOT NULL DEFAULT 0,accepted bigint NOT NULL DEFAULT 0,rejected bigint NOT NULL DEFAULT 0,duplicates bigint NOT NULL DEFAULT 0,keys_added bigint NOT NULL DEFAULT 0,min_followers bigint NOT NULL,error text NOT NULL DEFAULT '',created_at timestamptz NOT NULL DEFAULT now(),finished_at timestamptz,UNIQUE(org_id,kind,file_hash),FOREIGN KEY(group_id,org_id) REFERENCES groups(id,org_id),UNIQUE(id,org_id));
+CREATE TABLE IF NOT EXISTS source_rows(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,batch_id bigint NOT NULL,org_id bigint NOT NULL,row_no integer NOT NULL,raw jsonb NOT NULL,platform text NOT NULL DEFAULT '',nickname text NOT NULL DEFAULT '',account_id text NOT NULL DEFAULT '',homepage text NOT NULL DEFAULT '',url_key text NOT NULL DEFAULT '',followers bigint,outcome text NOT NULL CHECK(outcome IN('ACCEPTED','REJECTED','DUPLICATE')),reason text NOT NULL DEFAULT '',UNIQUE(batch_id,row_no),FOREIGN KEY(batch_id,org_id) REFERENCES imports(id,org_id),UNIQUE(id,org_id));
+CREATE TABLE IF NOT EXISTS accounts(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,org_id bigint NOT NULL REFERENCES organizations(id),group_id bigint,actor_id bigint NOT NULL REFERENCES users(id),source_row_id bigint NOT NULL UNIQUE,platform text NOT NULL,nickname text NOT NULL,account_id text NOT NULL,homepage text NOT NULL,url_key text NOT NULL,followers bigint,status text NOT NULL CHECK(status IN('READY','REJECTED','EXPORTED')),reason text NOT NULL DEFAULT '',created_at timestamptz NOT NULL DEFAULT now(),FOREIGN KEY(source_row_id,org_id) REFERENCES source_rows(id,org_id),FOREIGN KEY(group_id,org_id) REFERENCES groups(id,org_id));
+CREATE INDEX IF NOT EXISTS account_org_page ON accounts(org_id,id);
+CREATE INDEX IF NOT EXISTS account_id_lookup ON accounts(org_id,platform,account_id);
+CREATE INDEX IF NOT EXISTS account_url_lookup ON accounts(org_id,platform,url_key);
+CREATE TABLE IF NOT EXISTS exports(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,actor_id bigint NOT NULL REFERENCES users(id),request_key text NOT NULL,auto_confirm boolean NOT NULL,accepted bigint NOT NULL DEFAULT 0,rejected bigint NOT NULL DEFAULT 0,content bytea,created_at timestamptz NOT NULL DEFAULT now(),UNIQUE(actor_id,request_key));
+CREATE TABLE IF NOT EXISTS dedup_keys(platform text NOT NULL,kind text NOT NULL CHECK(kind IN('ID','URL')),key text NOT NULL,source_row_id bigint NOT NULL REFERENCES source_rows(id),export_id bigint REFERENCES exports(id),confirmed boolean NOT NULL DEFAULT true,PRIMARY KEY(platform,kind,key));
+CREATE TABLE IF NOT EXISTS export_items(export_id bigint NOT NULL REFERENCES exports(id),account_id bigint NOT NULL UNIQUE REFERENCES accounts(id),PRIMARY KEY(export_id,account_id));
+CREATE TABLE IF NOT EXISTS audit_logs(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,org_id bigint NOT NULL REFERENCES organizations(id),actor_id bigint NOT NULL REFERENCES users(id),action text NOT NULL,detail jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now());
+CREATE INDEX IF NOT EXISTS source_batch_page ON source_rows(batch_id,id);
+CREATE OR REPLACE FUNCTION scoped_org(wanted bigint) RETURNS boolean LANGUAGE sql STABLE AS $$ SELECT COALESCE(current_setting('app.global',true),'false')='true' OR wanted=NULLIF(current_setting('app.org',true),'')::bigint $$;
+DO $$ DECLARE t text; BEGIN FOREACH t IN ARRAY ARRAY['imports','source_rows','accounts','audit_logs'] LOOP
+EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);EXECUTE format('ALTER TABLE %I FORCE ROW LEVEL SECURITY',t);
+IF NOT EXISTS(SELECT 1 FROM pg_policies WHERE tablename=t AND policyname='org_scope') THEN EXECUTE format('CREATE POLICY org_scope ON %I USING(scoped_org(org_id)) WITH CHECK(scoped_org(org_id))',t);END IF;
+END LOOP; END $$;
+GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA public TO beike_app;
+GRANT DELETE ON sessions,organizations,groups,source_rows TO beike_app;
+GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO beike_app;
+
+CREATE INDEX IF NOT EXISTS account_global_id_lookup ON accounts(platform,account_id) WHERE status<>'REJECTED';
+CREATE INDEX IF NOT EXISTS account_global_url_lookup ON accounts(platform,url_key) WHERE status<>'REJECTED';
+
+-- Retire legacy roles without promoting their privileges.
+DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE role IN ('BEIKE_ADMIN','GROUP_ADMIN','VIEWER'));
+UPDATE users SET role='OPERATOR' WHERE role IN ('BEIKE_ADMIN','GROUP_ADMIN','VIEWER');
+ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+ALTER TABLE users ADD CONSTRAINT users_role_check CHECK(role IN ('SUPER_ADMIN','ORG_ADMIN','OPERATOR'));
+
+CREATE INDEX IF NOT EXISTS dedup_source_row_lookup ON dedup_keys(source_row_id);
+
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS review_state text NOT NULL DEFAULT 'PENDING' CHECK(review_state IN('PENDING','APPROVED','REJECTED'));
+CREATE INDEX IF NOT EXISTS account_review_queue ON accounts(review_state,id) WHERE status='READY';
+CREATE TABLE IF NOT EXISTS account_reviews(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,account_id bigint NOT NULL REFERENCES accounts(id),org_id bigint NOT NULL REFERENCES organizations(id),actor_id bigint NOT NULL REFERENCES users(id),decision text NOT NULL CHECK(decision IN('APPROVED','REJECTED')),note text NOT NULL DEFAULT '',created_at timestamptz NOT NULL DEFAULT now());
+ALTER TABLE account_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE account_reviews FORCE ROW LEVEL SECURITY;
+DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_policies WHERE tablename='account_reviews' AND policyname='org_scope') THEN CREATE POLICY org_scope ON account_reviews USING(scoped_org(org_id)) WITH CHECK(scoped_org(org_id)); END IF; END $$;
+GRANT SELECT,INSERT ON account_reviews TO beike_app;
+GRANT USAGE,SELECT ON SEQUENCE account_reviews_id_seq TO beike_app;

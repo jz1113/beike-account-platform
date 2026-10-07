@@ -1,0 +1,14 @@
+[Unit]
+Description=Beike Platform independent web entry :8090
+After=network.target beike-platform.service
+[Service]
+Type=simple
+ExecStartPre=/usr/sbin/nginx -t -c /etc/beike-platform/nginx.conf
+ExecStart=/usr/sbin/nginx -c /etc/beike-platform/nginx.conf -g 'daemon off;'
+ExecReload=/bin/kill -HUP $MAINPID
+KillSignal=SIGQUIT
+TimeoutStopSec=15
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

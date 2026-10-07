@@ -1,0 +1,22 @@
+[Unit]
+Description=Beike Platform account review API (isolated)
+After=network.target postgresql@14-beikeplatform.service
+Requires=postgresql@14-beikeplatform.service
+RequiresMountsFor=/srv/beike-platform
+[Service]
+Type=simple
+User=beike-platform
+Group=beike-platform
+WorkingDirectory=/opt/beike-platform/current
+EnvironmentFile=/etc/beike-platform/app.env
+ExecStart=/opt/beike-platform/current/beike-platform
+Restart=on-failure
+RestartSec=5
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/srv/beike-platform/app
+[Install]
+WantedBy=multi-user.target
