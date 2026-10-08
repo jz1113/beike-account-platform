@@ -326,7 +326,7 @@ func logs(w http.ResponseWriter, r *http.Request, u User) error {
 }
 
 func historyConditions(batchID int64, status, platform, search string) (string, []any) {
-	where := ` WHERE i.kind='HISTORY'`
+	where := ` WHERE i.state='COMPLETED' AND i.kind IN ('HISTORY','SUPPLIER')`
 	args := []any{}
 	if batchID != 0 {
 		args = append(args, batchID)
@@ -363,7 +363,7 @@ func historyAccounts(w http.ResponseWriter, r *http.Request, u User) error {
 	var summaryTotal, accepted, duplicate, rejected int64
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
 		if search == "" && platform == "" {
-			if e := tx.QueryRow(r.Context(), `SELECT COALESCE(sum(total),0),COALESCE(sum(accepted),0),COALESCE(sum(duplicates),0),COALESCE(sum(rejected),0) FROM imports WHERE kind='HISTORY' AND state='COMPLETED' AND ($1::bigint=0 OR id=$1)`, batchID).Scan(&summaryTotal, &accepted, &duplicate, &rejected); e != nil {
+			if e := tx.QueryRow(r.Context(), `SELECT COALESCE(sum(total),0),COALESCE(sum(accepted),0),COALESCE(sum(duplicates),0),COALESCE(sum(rejected),0) FROM imports WHERE state='COMPLETED' AND kind IN ('HISTORY','SUPPLIER') AND ($1::bigint=0 OR id=$1)`, batchID).Scan(&summaryTotal, &accepted, &duplicate, &rejected); e != nil {
 				return e
 			}
 		} else {

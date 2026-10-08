@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {computed,ref,onMounted,watch} from 'vue'
-import {ElMessage,ElMessageBox} from 'element-plus'
+import {ElMessage} from 'element-plus'
 import {Filter,Document,HomeFilled,Download,Check,Close} from '@element-plus/icons-vue'
 import {api,download} from './api'
 
@@ -65,6 +65,9 @@ const progressPct=computed(()=>{
   if(!t)return 0
   return Math.min(100,Math.round((sampling.value.reviewed/t)*100))
 })
+
+const batchApproveOpen=ref(false)
+const batchApproveRemaining=computed(()=>Math.max(0,sampling.value.total-sampling.value.reviewed))
 
 // 批量驳回弹窗状态
 const batchRejectOpen=ref(false)
@@ -212,18 +215,13 @@ function exitSampling(){
 }
 
 // 批量通过（全通过）
-async function handleBatchApprove(){
-  if(saving.value||loading.value)return
-  try{
-    await ElMessageBox.confirm('确定要将当前抽查筛选下的所有待审账号批量通过吗？','批量通过确认',{
-      confirmButtonText:'确定全部通过',
-      cancelButtonText:'取消',
-      type:'warning'
-    })
-  }catch{
-    return
-  }
+function openBatchApprove(){
+  if(saving.value||loading.value||!items.value.length)return
+  batchApproveOpen.value=true
+}
 
+async function submitBatchApprove(){
+  if(saving.value)return
   saving.value=true
   error.value=''
   try{
@@ -242,6 +240,7 @@ async function handleBatchApprove(){
       sampling.value.approved+=count
       sampling.value.reviewed+=count
     }
+    batchApproveOpen.value=false
     ElMessage.success(`批量通过成功，已通过 ${count} 条账号`)
     lastResult.value=`批量通过 ${count} 条账号`
     await load()
@@ -441,7 +440,7 @@ watch(()=>props.mode,search);onMounted(load)
       <div class="sampling-console-actions">
         <button type="button" class="s-btn s-btn-exit" @click="exitSampling">退出</button>
         <button type="button" class="s-btn s-btn-reject" :disabled="saving||loading||!items.length" @click="openBatchReject">全驳回</button>
-        <button type="button" class="s-btn s-btn-approve" :disabled="saving||loading||!items.length" @click="handleBatchApprove">全通过</button>
+        <button type="button" class="s-btn s-btn-approve" :disabled="saving||loading||!items.length" @click="openBatchApprove">全通过</button>
       </div>
     </aside>
 
@@ -554,6 +553,23 @@ watch(()=>props.mode,search);onMounted(load)
     <template #footer>
       <el-button :disabled="saving" @click="rejectOpen=false">取消</el-button>
       <el-button type="danger" :loading="saving" :disabled="loading||!rejectionNote||rejectionNote.length>1000" @click="submitReject">提交驳回</el-button>
+    </template>
+  </el-dialog>
+
+  <el-dialog v-model="batchApproveOpen" title="确认全部通过" width="min(520px, 94vw)" top="18vh" append-to-body align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" class="batch-approve-dialog" :before-close="(done:any)=>{if(!saving)done()}">
+    <div class="batch-approve-body">
+      <p>将把当前抽查范围内尚未审核的账号全部标记为通过。</p>
+      <dl>
+        <div><dt>机构</dt><dd>{{groupName?orgName+' / '+groupName:orgName}}</dd></div>
+        <div><dt>日期</dt><dd>{{applied.dates.length?applied.dates.join('、'):'全部日期'}}</dd></div>
+        <div><dt>待通过</dt><dd>{{batchApproveRemaining?batchApproveRemaining+' 条':'当前筛选下的全部待审账号'}}</dd></div>
+      </dl>
+    </div>
+    <template #footer>
+      <div class="batch-approve-footer">
+        <el-button :disabled="saving" @click="batchApproveOpen=false">取消</el-button>
+        <el-button type="success" :loading="saving" @click="submitBatchApprove">确定全部通过</el-button>
+      </div>
     </template>
   </el-dialog>
 
@@ -798,6 +814,14 @@ watch(()=>props.mode,search);onMounted(load)
 .sampling-checkbox-label input[type="checkbox"]{cursor:pointer;width:16px;height:16px;accent-color:#3571cd}
 .sampling-explain{margin:8px 0 0 24px;font-size:12px;color:#8494a8;line-height:1.6}
 
+.batch-approve-body{color:#4c6178;font-size:14px;line-height:1.7}
+.batch-approve-body p{margin:0 0 14px}
+.batch-approve-body dl{display:grid;gap:8px;margin:0;padding:12px 14px;background:#f6f8fb;border-radius:10px}
+.batch-approve-body div{display:grid;grid-template-columns:64px minmax(0,1fr);gap:8px}
+.batch-approve-body dt{color:#8b98aa;font-size:12px}
+.batch-approve-body dd{margin:0;color:#2c4058;overflow-wrap:anywhere}
+.batch-approve-footer{display:flex;justify-content:flex-end;align-items:center;gap:12px;width:100%}
+.batch-approve-footer :deep(.el-button){margin:0;height:40px;padding:0 18px;white-space:nowrap}
 .filter-dialog-footer{display:flex;justify-content:space-between;align-items:center;width:100%}
 .footer-tip{font-size:12px;color:#91a0b3}
 .footer-buttons{display:flex;gap:10px}
