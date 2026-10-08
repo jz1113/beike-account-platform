@@ -207,6 +207,7 @@ func main() {
 	m.HandleFunc("POST /api/exports/{id}/confirm", secured(confirmExport))
 	m.HandleFunc("GET /api/rejections.xlsx", secured(rejections))
 	m.HandleFunc("GET /api/audit", secured(logs))
+	m.HandleFunc("GET /api/distribution-template.xlsx", secured(distributionTemplate))
 	m.HandleFunc("POST /api/distribution/match", secured(distributionMatch))
 	m.HandleFunc("POST /api/distribution/export", secured(distributionExport))
 	go worker(ctx)

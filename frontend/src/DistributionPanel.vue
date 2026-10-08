@@ -2,9 +2,9 @@
 import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { 
-  Upload, Download, Search, Star, CopyDocument
+  Upload, Download, Search, Star, CopyDocument, Document
 } from '@element-plus/icons-vue'
-import { api, downloadPost } from './api'
+import { api, download, downloadPost } from './api'
 
 const props = defineProps<{
   user: any
@@ -17,8 +17,10 @@ const emit = defineEmits<{
 
 const loading = ref(false)
 const exporting = ref(false)
+const templateLoading = ref(false)
 const selectedFile = ref<File | null>(null)
 const dragging = ref(false)
+const pickerVersion = ref(0)
 
 // 对准结果数据
 const matchData = ref<any>(null)
@@ -91,28 +93,49 @@ const matchedOrgOptions = computed(() => {
   return Array.from(set)
 })
 
-// 上传文件处理
-function onFileChange(e: Event) {
-  const target = e.target as HTMLInputElement
-  if (target.files && target.files[0]) {
-    handleFile(target.files[0])
+const fileSize = (size: number) => size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
+
+function validateFile(chosen?: File) {
+  if (!chosen) return false
+  if (!/\.xlsx$/i.test(chosen.name)) {
+    ElMessage.error('请选择 .xlsx 格式的 Excel 工作簿')
+    return false
   }
+  if (chosen.size > 50 * 1024 * 1024) {
+    ElMessage.error('文件超过 50MB，请拆分后上传')
+    return false
+  }
+  if (chosen.size === 0) {
+    ElMessage.error('文件为空，请重新选择')
+    return false
+  }
+  selectedFile.value = chosen
+  return true
+}
+
+function clearFile() {
+  selectedFile.value = null
+  pickerVersion.value++
+}
+
+function onFileChange(e: Event) {
+  validateFile((e.target as HTMLInputElement).files?.[0])
 }
 
 function onDrop(e: DragEvent) {
   dragging.value = false
-  if (e.dataTransfer?.files && e.dataTransfer.files[0]) {
-    handleFile(e.dataTransfer.files[0])
-  }
+  validateFile(e.dataTransfer?.files?.[0])
 }
 
-function handleFile(file: File) {
-  if (!/\.xlsx$/i.test(file.name)) {
-    ElMessage.error('请上传 .xlsx 格式的客户评级 Excel 工作簿')
-    return
+async function downloadTemplate() {
+  templateLoading.value = true
+  try {
+    await download('/distribution-template.xlsx', '客户评级导入模板.xlsx')
+  } catch (e) {
+    ElMessage.error((e as Error).message || '模板下载失败')
+  } finally {
+    templateLoading.value = false
   }
-  selectedFile.value = file
-  uploadAndMatch()
 }
 
 // 执行解析与对准
@@ -122,7 +145,7 @@ async function uploadAndMatch() {
   try {
     const formData = new FormData()
     formData.append('file', selectedFile.value)
-    const res = await api('/distribution/match', 'POST', formData)
+    const res = await api('/distribution/match', 'POST', formData, undefined, 120_000)
     matchData.value = res
     summary.value = res.summary
     rows.value = res.rows || []
@@ -138,9 +161,10 @@ async function uploadAndMatch() {
 const showSamples = import.meta.env.DEV
 
 async function loadSample(sample: 'pass' | 'fail') {
+  clearFile()
   loading.value = true
   try {
-    const res = await api(`/distribution/match?sample=${sample}`, 'POST')
+    const res = await api(`/distribution/match?sample=${sample}`, 'POST', undefined, undefined, 120_000)
     matchData.value = res
     summary.value = res.summary
     rows.value = res.rows || []
@@ -191,60 +215,72 @@ function copyText(text: string) {
 
 <template>
   <div class="distribution-hub">
-    <!-- 顶部说明与上传卡片 -->
-    <section class="panel dist-header-panel">
-      <div class="dist-header-title">
+    <section class="panel import-panel dist-import-panel">
+      <div class="history-import-guide">
+        <h3>数据分发导入</h3>
         <div>
-          <h2>账号数据分发工作台</h2>
-          <p class="muted">
-            将客户提供的评级表格与系统库内账号精准对齐。系统自动对准所属机构与提报人，<b class="text-gold">黄色高亮列为客户重点所需数据</b>。
-          </p>
+          <b>导入说明</b>
+          <ul>
+            <li>支持 .xlsx 工作簿，最大 50MB，单批最多 30 万行。</li>
+            <li>表头需包含客户评级 17 列；标黄字段（账号、主页、ID、等级、状态、时间等）为重点数据。</li>
+            <li>系统自动按 主页链接 → 平台+ID → 平台+昵称 三级规则与库内账号对准。</li>
+            <li>对准完成后可按机构筛选并导出带黄色表头标记的分发表。</li>
+          </ul>
         </div>
-        <div class="header-badge-list">
-          <span class="highlight-legend-tag">
-            <el-icon><Star /></el-icon> 标黄为核心对准字段（账号、主页、ID、等级、状态、时间）
-          </span>
-        </div>
+        <section class="history-template-download">
+          <el-button type="success" plain :icon="Download" :loading="templateLoading" @click="downloadTemplate">
+            下载导入模板
+          </el-button>
+          <span>空白 Excel 模板 · 请保留原表头填写</span>
+        </section>
       </div>
 
-      <!-- 上传与快捷操作区 -->
-      <div class="dist-upload-container">
-        <label 
-          :class="['dist-dropzone', { dragging }]"
-          @dragover.prevent="dragging = true"
-          @dragleave.prevent="dragging = false"
-          @drop.prevent="onDrop"
-        >
-          <input type="file" accept=".xlsx" class="dist-file-input" @change="onFileChange" />
-          <el-icon :size="28" class="upload-icon"><Upload /></el-icon>
-          <div class="dropzone-text">
-            <b>拖拽客户评级 Excel 到这里，或点击选择文件</b>
-            <small>支持 .xlsx 格式，自动识别表头并匹配系统库内入库账号</small>
-          </div>
-        </label>
+      <label
+        :class="['dropzone', { dragging, 'file-ready': !!selectedFile }]"
+        @dragover.prevent="dragging = true"
+        @dragleave.prevent="dragging = false"
+        @drop.prevent="onDrop"
+      >
+        <input
+          :key="pickerVersion"
+          type="file"
+          accept=".xlsx"
+          :disabled="loading"
+          aria-label="选择客户评级 Excel 工作簿"
+          @change="onFileChange"
+        />
+        <span class="upload-symbol"><el-icon :size="30"><Upload /></el-icon></span>
+        <h3>{{ selectedFile?.name || '将 Excel 拖到这里，或点击选择' }}</h3>
+        <p>最大 50MB · 单批最多 30 万行 · 上传后自动对准库内账号</p>
+      </label>
 
-        <div v-if="showSamples" class="quick-samples">
-          <span class="sample-label">开发样例快速载入：</span>
-          <el-button 
-            type="primary" 
-            plain 
-            size="small" 
-            :loading="loading" 
-            @click="loadSample('pass')"
-          >
-            载入样例（审核通过）
-          </el-button>
-          <el-button 
-            type="danger" 
-            plain 
-            size="small" 
-            :loading="loading" 
-            @click="loadSample('fail')"
-          >
-            载入样例（审核不通过）
-          </el-button>
-        </div>
+      <div v-if="selectedFile" class="selected-file">
+        <el-icon><Document /></el-icon>
+        <span>
+          <b>{{ selectedFile.name }}</b>
+          <small>{{ fileSize(selectedFile.size) }} · 已准备好上传</small>
+        </span>
+        <el-button link :disabled="loading" @click="clearFile">移除</el-button>
       </div>
+
+      <div v-if="loading" class="upload-feedback" role="status">
+        <el-progress :percentage="100" :indeterminate="true" :show-text="false" />
+        <p>正在上传并对准数据，请稍候…</p>
+      </div>
+
+      <div v-if="showSamples" class="quick-samples">
+        <span class="sample-label">开发样例快速载入：</span>
+        <el-button type="primary" plain size="small" :loading="loading" @click="loadSample('pass')">
+          载入样例（审核通过）
+        </el-button>
+        <el-button type="danger" plain size="small" :loading="loading" @click="loadSample('fail')">
+          载入样例（审核不通过）
+        </el-button>
+      </div>
+
+      <el-button type="primary" size="large" :loading="loading" :disabled="!selectedFile" @click="uploadAndMatch">
+        {{ loading ? '正在对准…' : '上传并开始对准' }}
+      </el-button>
     </section>
 
     <!-- 概览数据统计卡片 -->
@@ -540,108 +576,6 @@ function copyText(text: string) {
   flex-direction: column;
   gap: 16px;
   width: 100%;
-}
-
-.dist-header-panel {
-  padding: 20px 24px;
-  background: linear-gradient(135deg, #ffffff 0%, #f9fafb 100%);
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-}
-
-.dist-header-title {
-  display: flex;
-  justify-content: space-between;
-  align-items: flex-start;
-  margin-bottom: 16px;
-}
-
-.dist-header-title h2 {
-  font-size: 1.25rem;
-  font-weight: 700;
-  color: #111827;
-  margin: 0 0 6px 0;
-}
-
-.dist-header-title p {
-  margin: 0;
-  font-size: 0.9rem;
-  color: #6b7280;
-}
-
-.text-gold {
-  color: #b45309;
-  background-color: #fef3c7;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-.highlight-legend-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  background: #fef08a;
-  color: #854d0e;
-  font-weight: 600;
-  font-size: 0.85rem;
-  padding: 6px 12px;
-  border-radius: 8px;
-  border: 1px solid #fde047;
-}
-
-.dist-upload-container {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.dist-dropzone {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 16px;
-  padding: 20px;
-  background: #ffffff;
-  border: 2px dashed #cbd5e1;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.dist-dropzone:hover, .dist-dropzone.dragging {
-  border-color: #3b82f6;
-  background: #eff6ff;
-}
-
-.dist-file-input {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-}
-
-.upload-icon {
-  color: #3b82f6;
-}
-
-.dropzone-text {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.dropzone-text b {
-  font-size: 0.95rem;
-  color: #1f2937;
-}
-
-.dropzone-text small {
-  color: #64748b;
-  font-size: 0.8rem;
 }
 
 .quick-samples {

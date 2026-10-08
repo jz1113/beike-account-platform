@@ -255,6 +255,10 @@ try:
   check('指定账号批量通过成功',batch_res[0]==200 and batch_res[1]['ok'] and batch_res[1]['count']==1)
   check('批量通过账号移出待审队列',all(r['id']!=test_acc_id for r in admin.request('/reviews')[1]))
  check('供应商不能调用账号数据分发',s1.request('/distribution/match','POST')[0]==403)
+ template_code,template_bytes=admin.request('/distribution-template.xlsx',raw=True)
+ template_sheet=openpyxl.load_workbook(io.BytesIO(template_bytes)).active
+ check('分发模板下载成功且含17列表头',template_code==200 and template_sheet.max_row==1 and template_sheet.max_column==17 and template_sheet.cell(1,4).value=='账号昵称')
+ check('供应商不能下载分发模板',s1.request('/distribution-template.xlsx',raw=True)[0]==403)
  dist_fixture=distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/new','正常','00123456789012345678','B','100','10','审核通过','正常','2026-10-08','未上传','-','','2026-10-08']])
  d_code,d_match=admin.upload_distribution(dist_fixture)
  check('上传客户评级表并完成对准',d_code==200 and d_match['summary']['total_rows']==1 and d_match['summary']['matched_rows']==1 and '账号昵称' in d_match['summary']['highlight_columns'])

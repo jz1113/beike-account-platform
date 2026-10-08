@@ -188,6 +188,9 @@ func matchDistributionData(ctx context.Context, tx pgx.Tx, f *excelize.File) (*D
 	if len(rows) < 2 {
 		return nil, invalid("表格行数不足，请确保包含表头和数据行")
 	}
+	if len(rows) > 300001 {
+		return nil, invalid("单批最多 30 万行")
+	}
 
 	// 解析表头映射
 	headerRow := rows[0]
@@ -468,12 +471,18 @@ func distributionMatch(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 	} else {
 		// 普通文件上传
-		r.ParseMultipartForm(50 << 20)
-		file, _, uploadErr := r.FormFile("file")
+		if e := r.ParseMultipartForm(50 << 20); e != nil {
+			return invalid("文件上传失败，文件不得超过 50MB")
+		}
+		defer r.MultipartForm.RemoveAll()
+		file, h, uploadErr := r.FormFile("file")
 		if uploadErr != nil {
 			return invalid("请选择上传的客户评级 Excel 工作簿")
 		}
 		defer file.Close()
+		if strings.ToLower(filepath.Ext(h.Filename)) != ".xlsx" || h.Size > 50<<20 {
+			return invalid("仅支持不超过 50MB 的 .xlsx 文件")
+		}
 
 		f, err = excelize.OpenReader(file)
 		if err != nil {
@@ -504,6 +513,96 @@ type DistributionExportRequest struct {
 	IncludeOrgCol   bool              `json:"include_org_col"`
 }
 
+func distributionStandardHeaders() []string {
+	return []string{
+		"序号", "平台", "是否失效数据", "账号昵称", "主页链接",
+		"跨平台昵称重复", "小红书号/抖音号", "账号等级", "粉丝总数", "作品总数",
+		"审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因",
+		"备注", "分发时间",
+	}
+}
+
+func distributionYellowHeaderCols() map[int]bool {
+	return map[int]bool{
+		4: true, 5: true, 7: true, 8: true, 11: true, 12: true, 15: true, 16: true, 17: true,
+	}
+}
+
+func writeDistributionHeaderRow(f *excelize.File, sheetName string, headers []string) error {
+	yellowHeaderCols := distributionYellowHeaderCols()
+	colWidths := map[string]float64{
+		"A": 10.0, "B": 12.0, "C": 14.0, "D": 22.0, "E": 36.0,
+		"F": 16.0, "G": 20.0, "H": 12.0, "I": 14.0, "J": 14.0,
+		"K": 16.0, "L": 14.0, "M": 22.0, "N": 14.0, "O": 32.0,
+		"P": 30.0, "Q": 18.0,
+	}
+	for col, width := range colWidths {
+		if err := f.SetColWidth(sheetName, col, col, width); err != nil {
+			return err
+		}
+	}
+	yellowHeaderStyle, err := f.NewStyle(&excelize.Style{
+		Fill: excelize.Fill{Type: "pattern", Color: []string{"#FFFF00"}, Pattern: 1},
+		Font: &excelize.Font{Bold: true, Family: "Microsoft YaHei", Size: 11},
+		Alignment: &excelize.Alignment{Horizontal: "center", Vertical: "center"},
+		Border: []excelize.Border{
+			{Type: "left", Color: "#D0D0D0", Style: 1}, {Type: "top", Color: "#D0D0D0", Style: 1},
+			{Type: "bottom", Color: "#D0D0D0", Style: 1}, {Type: "right", Color: "#D0D0D0", Style: 1},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	normalHeaderStyle, err := f.NewStyle(&excelize.Style{
+		Fill: excelize.Fill{Type: "pattern", Color: []string{"#F2F4F7"}, Pattern: 1},
+		Font: &excelize.Font{Bold: true, Family: "Microsoft YaHei", Size: 11},
+		Alignment: &excelize.Alignment{Horizontal: "center", Vertical: "center"},
+		Border: []excelize.Border{
+			{Type: "left", Color: "#D0D0D0", Style: 1}, {Type: "top", Color: "#D0D0D0", Style: 1},
+			{Type: "bottom", Color: "#D0D0D0", Style: 1}, {Type: "right", Color: "#D0D0D0", Style: 1},
+		},
+	})
+	if err != nil {
+		return err
+	}
+	for cIdx, h := range headers {
+		colLetter, _ := excelize.ColumnNumberToName(cIdx + 1)
+		cellAxis := fmt.Sprintf("%s1", colLetter)
+		if err := f.SetCellValue(sheetName, cellAxis, h); err != nil {
+			return err
+		}
+		if yellowHeaderCols[cIdx+1] {
+			if err := f.SetCellStyle(sheetName, cellAxis, cellAxis, yellowHeaderStyle); err != nil {
+				return err
+			}
+		} else if err := f.SetCellStyle(sheetName, cellAxis, cellAxis, normalHeaderStyle); err != nil {
+			return err
+		}
+	}
+	return f.SetRowHeight(sheetName, 1, 26.0)
+}
+
+func distributionTemplate(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.global() && u.Role != "SUPER_ADMIN" {
+		return errForbidden
+	}
+	f := excelize.NewFile()
+	defer f.Close()
+	sheetName := "Sheet1"
+	if err := writeDistributionHeaderRow(f, sheetName, distributionStandardHeaders()); err != nil {
+		return err
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="distribution-template.xlsx"`)
+	w.WriteHeader(200)
+	w.Write(buf.Bytes())
+	return nil
+}
+
 // distributionExport 接口：生成与桌面标准格式及黄色标黄完全一致的 Excel 文件
 func distributionExport(w http.ResponseWriter, r *http.Request, u User) error {
 	if !u.global() && u.Role != "SUPER_ADMIN" {
@@ -521,90 +620,16 @@ func distributionExport(w http.ResponseWriter, r *http.Request, u User) error {
 	sheetName := "Sheet1"
 	f.SetSheetName("Sheet1", sheetName)
 
-	// 定义表头：基础 17 列，若勾选包含机构则在最后追加两列【匹配机构】与【提报人】
-	headers := []string{
-		"序号", "平台", "是否失效数据", "账号昵称", "主页链接",
-		"跨平台昵称重复", "小红书号/抖音号", "账号等级", "粉丝总数", "作品总数",
-		"审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因",
-		"备注", "分发时间",
-	}
+	headers := distributionStandardHeaders()
 	if req.IncludeOrgCol {
 		headers = append(headers, "匹配机构", "提报人")
 	}
-
-	// 重点标黄字段（Col 4, 5, 7, 8, 11, 12, 15, 16, 17）
-	yellowHeaderCols := map[int]bool{
-		4: true, 5: true, 7: true, 8: true, 11: true, 12: true, 15: true, 16: true, 17: true,
+	if err := writeDistributionHeaderRow(f, sheetName, headers); err != nil {
+		return err
 	}
-
-	// 设置列宽
-	colWidths := map[string]float64{
-		"A": 10.0, "B": 12.0, "C": 14.0, "D": 22.0, "E": 36.0,
-		"F": 16.0, "G": 20.0, "H": 12.0, "I": 14.0, "J": 14.0,
-		"K": 16.0, "L": 14.0, "M": 22.0, "N": 14.0, "O": 32.0,
-		"P": 30.0, "Q": 18.0, "R": 20.0, "S": 16.0,
-	}
-	for col, width := range colWidths {
-		f.SetColWidth(sheetName, col, col, width)
-	}
-
-	// 样式：黄色表头样式（纯正 #FFFF00）
-	yellowHeaderStyle, _ := f.NewStyle(&excelize.Style{
-		Fill: excelize.Fill{
-			Type:    "pattern",
-			Color:   []string{"#FFFF00"},
-			Pattern: 1,
-		},
-		Font: &excelize.Font{
-			Bold:   true,
-			Family: "Microsoft YaHei",
-			Size:   11,
-		},
-		Alignment: &excelize.Alignment{
-			Horizontal: "center",
-			Vertical:   "center",
-		},
-		Border: []excelize.Border{
-			{Type: "left", Color: "#D0D0D0", Style: 1},
-			{Type: "top", Color: "#D0D0D0", Style: 1},
-			{Type: "bottom", Color: "#D0D0D0", Style: 1},
-			{Type: "right", Color: "#D0D0D0", Style: 1},
-		},
-	})
-
-	// 样式：普通表头样式
-	normalHeaderStyle, _ := f.NewStyle(&excelize.Style{
-		Fill: excelize.Fill{
-			Type:    "pattern",
-			Color:   []string{"#F2F4F7"},
-			Pattern: 1,
-		},
-		Font: &excelize.Font{
-			Bold:   true,
-			Family: "Microsoft YaHei",
-			Size:   11,
-		},
-		Alignment: &excelize.Alignment{
-			Horizontal: "center",
-			Vertical:   "center",
-		},
-		Border: []excelize.Border{
-			{Type: "left", Color: "#D0D0D0", Style: 1},
-			{Type: "top", Color: "#D0D0D0", Style: 1},
-			{Type: "bottom", Color: "#D0D0D0", Style: 1},
-			{Type: "right", Color: "#D0D0D0", Style: 1},
-		},
-	})
-
-	// 写入表头
-	for cIdx, h := range headers {
-		colLetter, _ := excelize.ColumnNumberToName(cIdx + 1)
-		cellAxis := fmt.Sprintf("%s1", colLetter)
-		f.SetCellValue(sheetName, cellAxis, h)
-		if yellowHeaderCols[cIdx+1] {
-			f.SetCellStyle(sheetName, cellAxis, cellAxis, yellowHeaderStyle)
-		} else {
-			f.SetCellStyle(sheetName, cellAxis, cellAxis, normalHeaderStyle)
+	if req.IncludeOrgCol {
+		if err := f.SetColWidth(sheetName, "R", "S", 20.0); err != nil {
+			return err
 		}
 	}
 
@@ -673,8 +698,6 @@ func distributionExport(w http.ResponseWriter, r *http.Request, u User) error {
 		currentRow++
 		exportedNo++
 	}
-
-	f.SetRowHeight(sheetName, 1, 26.0)
 
 	buf, err := f.WriteToBuffer()
 	if err != nil {
