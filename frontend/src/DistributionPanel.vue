@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed } from 'vue'
 import { ElMessage } from 'element-plus'
 import { 
   Upload, Download, Search, Star, CopyDocument
@@ -135,7 +135,8 @@ async function uploadAndMatch() {
   }
 }
 
-// 快捷载入桌面样本数据（方便一键测试桌面“副本审核通过.xlsx”与“副本审核不通过.xlsx”）
+const showSamples = import.meta.env.DEV
+
 async function loadSample(sample: 'pass' | 'fail') {
   loading.value = true
   try {
@@ -144,10 +145,10 @@ async function loadSample(sample: 'pass' | 'fail') {
     summary.value = res.summary
     rows.value = res.rows || []
     currentPage.value = 1
-    const name = sample === 'pass' ? '副本审核通过.xlsx' : '副本审核不通过.xlsx'
-    ElMessage.success(`成功载入桌面【${name}】并完成库内数据对准！共 ${summary.value.total_rows} 行`)
+    const name = sample === 'pass' ? '审核通过样例' : '审核不通过样例'
+    ElMessage.success(`成功载入【${name}】并完成库内数据对准！共 ${summary.value.total_rows} 行`)
   } catch (e) {
-    ElMessage.error((e as Error).message || '载入桌面样本失败')
+    ElMessage.error((e as Error).message || '载入样本失败')
   } finally {
     loading.value = false
   }
@@ -186,12 +187,6 @@ function copyText(text: string) {
   })
 }
 
-// 初始化时自动尝试载入通过样本，让用户点进 Tab 即可见直观效果
-onMounted(() => {
-  if (!rows.value.length) {
-    loadSample('pass').catch(() => {})
-  }
-})
 </script>
 
 <template>
@@ -228,8 +223,8 @@ onMounted(() => {
           </div>
         </label>
 
-        <div class="quick-samples">
-          <span class="sample-label">桌面样例快速载入：</span>
+        <div v-if="showSamples" class="quick-samples">
+          <span class="sample-label">开发样例快速载入：</span>
           <el-button 
             type="primary" 
             plain 
@@ -237,7 +232,7 @@ onMounted(() => {
             :loading="loading" 
             @click="loadSample('pass')"
           >
-            ⚡ 载入桌面【副本审核通过.xlsx】(306行)
+            载入样例（审核通过）
           </el-button>
           <el-button 
             type="danger" 
@@ -246,7 +241,7 @@ onMounted(() => {
             :loading="loading" 
             @click="loadSample('fail')"
           >
-            ⚡ 载入桌面【副本审核不通过.xlsx】(127行)
+            载入样例（审核不通过）
           </el-button>
         </div>
       </div>
@@ -529,10 +524,10 @@ onMounted(() => {
 
     <!-- 空白状态 -->
     <div v-else-if="!loading" class="panel empty-dist-panel">
-      <el-empty description="请上传客户给定的评级 Excel 文件，或点击上方快速载入桌面样例开始数据对准">
-        <div class="empty-btn-group">
-          <el-button type="primary" @click="loadSample('pass')">载入【副本审核通过.xlsx】</el-button>
-          <el-button type="default" @click="loadSample('fail')">载入【副本审核不通过.xlsx】</el-button>
+      <el-empty description="请上传客户给定的评级 Excel 文件开始数据对准">
+        <div v-if="showSamples" class="empty-btn-group">
+          <el-button type="primary" @click="loadSample('pass')">载入样例（审核通过）</el-button>
+          <el-button type="default" @click="loadSample('fail')">载入样例（审核不通过）</el-button>
         </div>
       </el-empty>
     </div>

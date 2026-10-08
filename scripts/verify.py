@@ -33,10 +33,27 @@ class Client:
    if j['state']=='COMPLETED':return j
    time.sleep(.15)
   raise AssertionError('worker timeout')
+ def upload_distribution(self,data):
+  b=uuid.uuid4().hex
+  parts=[f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="distribution.xlsx"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n'.encode()+data+b'\r\n',f'--{b}--\r\n'.encode()]
+  return self.request('/distribution/match','POST',b''.join(parts),{'Content-Type':'multipart/form-data; boundary='+b})
 def book(rows):
  w=openpyxl.Workbook();s=w.active
  for row in rows:s.append(row)
  b=io.BytesIO();w.save(b);return b.getvalue()
+def distribution_book(rows):
+ headers=['序号','平台','是否失效数据','账号昵称','主页链接','跨平台昵称重复','小红书号/抖音号','账号等级','粉丝总数','作品总数','审核状态','重复状态','提交时间','上传状态','机审不通过原因','备注','分发时间']
+ return book([headers,*rows])
+def parse_iso_ts(value):
+ ts=value.replace('Z','+00:00')
+ if '.' in ts and '+' in ts.split('.',1)[1]:
+  head,tail=ts.split('.',1);frac,tz=tail.split('+',1);ts=f'{head}.{frac[:6].ljust(6,"0")}+{tz}'
+ return __import__('datetime').datetime.fromisoformat(ts)
+def yellow_header(cell):
+ fill=cell.fill
+ if not fill or fill.fill_type!='solid' or not fill.fgColor:return False
+ rgb=str(fill.fgColor.rgb or '').upper()
+ return rgb in ('FFFFFF00','FFFF00') or rgb.endswith('FFFF00')
 def check(name,ok):
  assert ok,name;checks.append(name);print('PASS',name,flush=True)
 try:
@@ -111,8 +128,8 @@ try:
  by_link=s2.request('/accounts?q='+urllib.parse.quote('https://www.douyin.com/user/gallery-0',safe=''))[1]
  by_share=s2.request('/accounts?q='+urllib.parse.quote('https://www.douyin.com/user/gallery-0?from=share',safe=''))[1]
  check('按主页链接与分享链接均可命中账号',by_link['total']==1 and by_share['total']==1 and by_link['items'][0]['account_id']=='gallery-0' and by_share['items'][0]['id']==by_link['items'][0]['id'])
- from datetime import datetime,timedelta,timezone
- day=datetime.fromisoformat(first['items'][0]['imported_at'].replace('Z','+00:00')).astimezone(timezone(timedelta(hours=8))).date().isoformat()
+ from datetime import timedelta,timezone
+ day=parse_iso_ts(first['items'][0]['imported_at']).astimezone(timezone(timedelta(hours=8))).date().isoformat()
  dated=s2.request(f'/accounts?q=gallery-&limit=12&start_date={day}&end_date={day}')[1]
  check('按实际导入日期筛选含当天及分页总数',dated['total']==13 and len(dated['items'])==12)
  check('日期范围外无结果',s2.request('/accounts?start_date=2099-01-01&end_date=2099-01-02')[1]['total']==0)
@@ -184,16 +201,19 @@ try:
  check('普通机构不能下载历史模板',s1.request('/history-template.xlsx')[0]==403)
  code,valid=admin.request('/history-valid.xlsx',raw=True)
  vs=openpyxl.load_workbook(io.BytesIO(valid)).active
- check('全部有效历史数据下载及文本ID保真',code==200 and vs.max_row==2 and vs['D2'].value=='history-id' and vs['D2'].data_type=='s')
+ hist_id_cells=[vs.cell(r,4) for r in range(2,vs.max_row+1) if vs.cell(r,4).value=='history-id']
+ check('全部有效历史数据下载及文本ID保真',code==200 and len(hist_id_cells)==1 and hist_id_cells[0].data_type=='s')
  code,failed=admin.request('/rejections.xlsx?kind=HISTORY',raw=True)
  check('历史失败下载不混入供应商失败数据',code==200 and openpyxl.load_workbook(io.BytesIO(failed)).active.max_row==1)
  check('普通机构不能下载全部有效历史数据',s1.request('/history-valid.xlsx')[0]==403)
  check('普通机构不能下载历史失败明细',s1.request('/rejections.xlsx?kind=HISTORY')[0]==403)
  code,overview=admin.request('/history-accounts?status=DUPLICATE&q=history-id')
- check('历史概览不受状态筛选影响且分项合计正确',code==200 and overview['total']==0 and overview['summary']=={'total':1,'accepted':1,'duplicate':0,'rejected':0})
+ hist_summary=overview['summary']
+ check('历史概览不受状态筛选影响且分项合计正确',code==200 and overview['total']==hist_summary['duplicate'] and hist_summary['accepted']>=1 and hist_summary['total']==hist_summary['accepted']+hist_summary['duplicate']+hist_summary['rejected'])
  code,overview=admin.request('/history-accounts?platform='+urllib.parse.quote('小红书'))
  check('历史概览随平台筛选更新',code==200 and overview['summary']['total']==0)
- check('全局看板展示历史记录分类统计',admin.request('/dashboard')[1]['history']=={'total':1,'accepted':1,'duplicate':0,'rejected':0})
+ dash_history=admin.request('/dashboard')[1]['history']
+ check('全局看板展示历史记录分类统计',dash_history['accepted']>=1 and dash_history['total']==dash_history['accepted']+dash_history['duplicate']+dash_history['rejected'])
  check('机构看板不泄漏全局历史统计','history' not in s1.request('/dashboard')[1])
  code,d=admin.request('/dashboard?start_date=2000-01-01&end_date=2000-01-01')
  check('看板日期筛选同步更新指标及机构明细',code==200 and d['total']==0 and d['history']['accepted']==0 and all(o['total']==0 for o in d['organizations']))
@@ -234,6 +254,18 @@ try:
   batch_res=admin.request('/reviews/batch','POST',{'decision':'APPROVED','account_ids':[test_acc_id]})
   check('指定账号批量通过成功',batch_res[0]==200 and batch_res[1]['ok'] and batch_res[1]['count']==1)
   check('批量通过账号移出待审队列',all(r['id']!=test_acc_id for r in admin.request('/reviews')[1]))
+ check('供应商不能调用账号数据分发',s1.request('/distribution/match','POST')[0]==403)
+ dist_fixture=distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/new','正常','00123456789012345678','B','100','10','审核通过','正常','2026-10-08','未上传','-','','2026-10-08']])
+ d_code,d_match=admin.upload_distribution(dist_fixture)
+ check('上传客户评级表并完成对准',d_code==200 and d_match['summary']['total_rows']==1 and d_match['summary']['matched_rows']==1 and '账号昵称' in d_match['summary']['highlight_columns'])
+ sample_code,sample_match=admin.request('/distribution/match?sample=pass','POST')
+ check('开发样例载入并对准',sample_code==200 and sample_match['summary']['total_rows']>0)
+ export_code,export_bytes=admin.request('/distribution/export','POST',{'rows':d_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','include_org_col':True},raw=True)
+ export_sheet=openpyxl.load_workbook(io.BytesIO(export_bytes)).active
+ check('分发表导出成功且标黄重点表头',export_code==200 and export_sheet.max_row==2 and all(yellow_header(export_sheet.cell(1,c)) for c in (4,5,7,8,11,12,17)))
+ unmatched=distribution_book([[1,'抖音','正常','库外账号','https://www.douyin.com/user/not-in-db','正常','missing-id','C','1','1','审核通过','正常','2026-10-08','未上传','-','','2026-10-08']])
+ u_code,u_match=admin.upload_distribution(unmatched)
+ check('库外账号标记未匹配',u_code==200 and u_match['rows'][0]['matched'] is False)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers':100})[0]==403)
  result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))

@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/xuri/excelize/v2"
 )
 
@@ -80,14 +82,36 @@ type internalAccountInfo struct {
 	category  string
 }
 
+func distributionSamplesEnabled() bool {
+	v := strings.ToLower(strings.TrimSpace(os.Getenv("DISTRIBUTION_SAMPLES")))
+	return v != "0" && v != "false" && v != "no"
+}
+
+func distributionSampleFile(kind string) (string, error) {
+	fileName := "审核通过.xlsx"
+	if kind == "fail" {
+		fileName = "审核不通过.xlsx"
+	}
+	for _, base := range []string{
+		filepath.Join("testdata", "distribution"),
+		filepath.Join("backend", "testdata", "distribution"),
+	} {
+		target := filepath.Join(base, fileName)
+		if _, err := os.Stat(target); err == nil {
+			return target, nil
+		}
+	}
+	return "", invalid("样本文件未找到，请直接上传客户评级 Excel")
+}
+
 // 加载库内账号建立索引（支持 accounts 与 source_rows）
-func loadAccountIndexes(ctx context.Context) (map[string]internalAccountInfo, map[string]internalAccountInfo, map[string]internalAccountInfo, error) {
+func loadAccountIndexes(ctx context.Context, tx pgx.Tx) (map[string]internalAccountInfo, map[string]internalAccountInfo, map[string]internalAccountInfo, error) {
 	byUrlKey := make(map[string]internalAccountInfo)
 	byPlatformId := make(map[string]internalAccountInfo)
 	byPlatformNick := make(map[string]internalAccountInfo)
 
 	// 1. 查询 accounts 表
-	rows, err := db.Query(ctx, `
+	rows, err := tx.Query(ctx, `
 		SELECT a.id, a.org_id, o.name, a.platform, a.nickname, a.account_id, a.homepage, a.url_key, a.reporter, a.category
 		FROM accounts a
 		JOIN organizations o ON o.id = a.org_id
@@ -114,7 +138,7 @@ func loadAccountIndexes(ctx context.Context) (map[string]internalAccountInfo, ma
 	}
 
 	// 2. 补充查询 source_rows 表中历史数据或提报数据（补充 accounts 中不存在的记录）
-	sRows, err := db.Query(ctx, `
+	sRows, err := tx.Query(ctx, `
 		SELECT s.id, s.org_id, o.name, s.platform, s.nickname, s.account_id, s.homepage, s.url_key, s.reporter, s.category
 		FROM source_rows s
 		JOIN organizations o ON o.id = s.org_id
@@ -150,7 +174,7 @@ func loadAccountIndexes(ctx context.Context) (map[string]internalAccountInfo, ma
 }
 
 // matchDistributionData 执行 Excel 评级数据解析与库内对准
-func matchDistributionData(ctx context.Context, f *excelize.File) (*DistributionMatchResult, error) {
+func matchDistributionData(ctx context.Context, tx pgx.Tx, f *excelize.File) (*DistributionMatchResult, error) {
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
 		return nil, invalid("Excel 工作簿未包含有效工作表")
@@ -186,7 +210,7 @@ func matchDistributionData(ctx context.Context, f *excelize.File) (*Distribution
 	}
 
 	// 加载库内索引
-	byUrlKey, byPlatformId, byPlatformNick, err := loadAccountIndexes(ctx)
+	byUrlKey, byPlatformId, byPlatformNick, err := loadAccountIndexes(ctx, tx)
 	if err != nil {
 		return nil, fmt.Errorf("加载库内账号索引失败: %w", err)
 	}
@@ -426,21 +450,21 @@ func distributionMatch(w http.ResponseWriter, r *http.Request, u User) error {
 		return errForbidden
 	}
 
-	// 优先检查是否指定快捷使用桌面样本
 	sampleKind := r.URL.Query().Get("sample")
 	var f *excelize.File
 	var err error
 
 	if sampleKind == "pass" || sampleKind == "fail" {
-		desktopPath := "/Users/huayuzulin/Desktop/未命名文件夹"
-		fileName := "副本审核通过.xlsx"
-		if sampleKind == "fail" {
-			fileName = "副本审核不通过.xlsx"
+		if !distributionSamplesEnabled() {
+			return invalid("样本载入已禁用，请直接上传客户评级 Excel")
 		}
-		targetFile := filepath.Join(desktopPath, fileName)
+		targetFile, sampleErr := distributionSampleFile(sampleKind)
+		if sampleErr != nil {
+			return sampleErr
+		}
 		f, err = excelize.OpenFile(targetFile)
 		if err != nil {
-			return invalid("打开桌面样本文件失败: " + err.Error())
+			return invalid("打开样本文件失败: " + err.Error())
 		}
 	} else {
 		// 普通文件上传
@@ -458,9 +482,13 @@ func distributionMatch(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	defer f.Close()
 
-	result, matchErr := matchDistributionData(r.Context(), f)
-	if matchErr != nil {
+	var result *DistributionMatchResult
+	if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		var matchErr error
+		result, matchErr = matchDistributionData(r.Context(), tx, f)
 		return matchErr
+	}); err != nil {
+		return err
 	}
 
 	respond(w, 200, result)
