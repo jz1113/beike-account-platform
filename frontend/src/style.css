@@ -269,9 +269,12 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .account-card{padding:20px 20px 16px;border-radius:14px;border:1px solid #e8edf3;background:#fff;box-shadow:0 2px 5px #203b5f03;transition:box-shadow .18s,border-color .18s}
 .account-card:hover{border-color:#c4d5eb;box-shadow:0 7px 22px #315d920b}
 .account-card-top{align-items:center;gap:10px}
-.account-avatar{width:36px;height:36px;border-radius:11px;background:#f0f4fa;color:#6983a6;font-size:16px;font-weight:500}
-.account-card-title h3{font-size:15px;line-height:1.5;margin:0 0 3px;color:#26364b}
-.account-card-title>span{font-size:11px;color:#8b98aa}
+.account-avatar{display:flex;align-items:center;justify-content:center;overflow:hidden;width:36px;height:36px;flex-shrink:0;border-radius:11px;background:#f0f4fa;color:#6983a6;font-size:12px;font-weight:500}
+.account-avatar img{display:block;width:100%;height:100%;object-fit:contain}
+.account-avatar.is-douyin{border-radius:50%;background:#000}
+.account-avatar.is-douyin img{width:127%;height:127%;max-width:none}
+.account-card-title h3{font-size:15px;line-height:1.5;margin:0;color:#26364b}
+.account-card-title>span{display:block;margin-bottom:2px;font-size:11px;color:#8b98aa}
 .account-card-top .el-tag{border:0;background:transparent;padding:0;font-size:11px;flex-shrink:0}
 .account-details{grid-template-columns:52px minmax(0,1fr);margin:14px 0 0;font-size:11px;row-gap:0}
 .account-details dt{color:#9ba7b6}
