@@ -17,3 +17,14 @@ test('gateway errors remain meaningful and empty success is supported', async ()
   globalThis.fetch = async () => new Response(null, { status: 204 })
   assert.equal(await api('/profile', 'PUT', {}), null)
 })
+
+test('review requests abort and return an error instead of leaving the screen loading forever', async () => {
+  let signal
+  globalThis.fetch = (_url, options) => {
+    signal = options.signal
+    return new Promise(() => {})
+  }
+
+  await assert.rejects(api('/reviews', 'GET', undefined, undefined, 20), /请求超时/)
+  assert.equal(signal.aborted, true)
+})
