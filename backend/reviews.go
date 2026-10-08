@@ -4,10 +4,39 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/xuri/excelize/v2"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
 )
+
+func parseIDSlice(raw string) []int64 {
+	if raw == "" {
+		return nil
+	}
+	var out []int64
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if id, err := strconv.ParseInt(part, 10, 64); err == nil && id > 0 {
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+func parseStringSlice(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
+}
 
 func reviewQueue(w http.ResponseWriter, r *http.Request, u User) error {
 	if !u.global() {
@@ -31,9 +60,14 @@ func reviewQueue(w http.ResponseWriter, r *http.Request, u User) error {
 		exclusive := end.AddDate(0, 0, 1)
 		end = &exclusive
 	}
+
+	groupID := queryID(r, "group_id")
+	actorIDs := parseIDSlice(r.URL.Query().Get("actor_ids"))
+	dates := parseStringSlice(r.URL.Query().Get("dates"))
+
 	var out []map[string]any
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT a.id,a.nickname,a.account_id,a.homepage,a.platform,a.followers,a.category,a.reporter,s.raw->>5 works,o.name org_name,i.created_at imported_at FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=a.org_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4) ORDER BY a.id LIMIT 50`, queryID(r, "org_id"), r.URL.Query().Get("q"), start, end)
+		rows, e := tx.Query(r.Context(), `SELECT a.id,a.nickname,a.account_id,a.homepage,a.platform,a.followers,a.category,a.reporter,s.raw->>5 works,o.name org_name,COALESCE(g.name,'') group_name,COALESCE(NULLIF(u.nickname,''),u.username,'') creator_name,i.created_at imported_at,a.group_id,a.actor_id FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=a.org_id LEFT JOIN groups g ON g.id=a.group_id LEFT JOIN users u ON u.id=a.actor_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4='' OR a.nickname ILIKE '%'||$4||'%' OR a.account_id ILIKE '%'||$4||'%') AND ($5::timestamptz IS NULL OR i.created_at >= $5) AND ($6::timestamptz IS NULL OR i.created_at < $6) AND ($7::text[] IS NULL OR cardinality($7::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($7)) ORDER BY a.id LIMIT 50`, queryID(r, "org_id"), groupID, actorIDs, r.URL.Query().Get("q"), start, end, dates)
 		if e != nil {
 			return e
 		}
@@ -44,6 +78,70 @@ func reviewQueue(w http.ResponseWriter, r *http.Request, u User) error {
 		return e
 	}
 	respond(w, 200, out)
+	return nil
+}
+
+func reviewFilterOptions(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.global() {
+		return errForbidden
+	}
+	orgID := queryID(r, "org_id")
+	groupID := queryID(r, "group_id")
+
+	type UserCount struct {
+		ID    int64  `json:"id"`
+		Name  string `json:"name"`
+		Count int64  `json:"count"`
+	}
+	type DateCount struct {
+		Date  string `json:"date"`
+		Count int64  `json:"count"`
+	}
+	var res struct {
+		Total int64       `json:"total"`
+		Users []UserCount `json:"users"`
+		Dates []DateCount `json:"dates"`
+	}
+	res.Users = []UserCount{}
+	res.Dates = []DateCount{}
+
+	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		ctx := r.Context()
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM accounts a WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2)`, orgID, groupID).Scan(&res.Total); err != nil {
+			return err
+		}
+
+		uRows, err := tx.Query(ctx, `SELECT u.id, COALESCE(NULLIF(u.nickname,''), u.username) AS name, count(a.id) AS cnt FROM accounts a JOIN users u ON u.id = a.actor_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) GROUP BY u.id, u.nickname, u.username ORDER BY cnt DESC, name ASC`, orgID, groupID)
+		if err != nil {
+			return err
+		}
+		defer uRows.Close()
+		for uRows.Next() {
+			var uc UserCount
+			if err := uRows.Scan(&uc.ID, &uc.Name, &uc.Count); err != nil {
+				return err
+			}
+			res.Users = append(res.Users, uc)
+		}
+
+		dRows, err := tx.Query(ctx, `SELECT to_char(i.created_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD') AS dt, count(a.id) AS cnt FROM accounts a JOIN source_rows s ON s.id = a.source_row_id JOIN imports i ON i.id = s.batch_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) GROUP BY dt ORDER BY dt DESC`, orgID, groupID)
+		if err != nil {
+			return err
+		}
+		defer dRows.Close()
+		for dRows.Next() {
+			var dc DateCount
+			if err := dRows.Scan(&dc.Date, &dc.Count); err != nil {
+				return err
+			}
+			res.Dates = append(res.Dates, dc)
+		}
+		return nil
+	})
+	if e != nil {
+		return e
+	}
+	respond(w, 200, res)
 	return nil
 }
 func reviewAccount(w http.ResponseWriter, r *http.Request, u User) error {
@@ -180,4 +278,114 @@ func reviewLogsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 	w.Header().Set("Content-Disposition", `attachment; filename="review-logs.xlsx"`)
 	_, e = w.Write(buf.Bytes())
 	return e
+}
+
+type BatchReviewRequest struct {
+	Decision   string   `json:"decision"`
+	Note       string   `json:"note"`
+	AccountIDs []int64  `json:"account_ids"`
+	OrgID      int64    `json:"org_id"`
+	GroupID    int64    `json:"group_id"`
+	ActorIDs   []int64  `json:"actor_ids"`
+	Dates      []string `json:"dates"`
+	StartDate  string   `json:"start_date"`
+	EndDate    string   `json:"end_date"`
+}
+
+func batchReview(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.global() {
+		return errForbidden
+	}
+	var in BatchReviewRequest
+	if e := decode(r, &in); e != nil {
+		return e
+	}
+	in.Note = strings.TrimSpace(in.Note)
+	if in.Decision != "APPROVED" && in.Decision != "REJECTED" {
+		return invalid("请选择通过或驳回")
+	}
+	if utf8.RuneCountInString(in.Note) > 1000 {
+		return invalid("审核意见最多1000字")
+	}
+	if in.Decision == "REJECTED" && in.Note == "" {
+		return invalid("请填写驳回原因")
+	}
+
+	var start, end *time.Time
+	zone := time.FixedZone("Beijing", 8*3600)
+	if in.StartDate != "" {
+		parsed, err := time.ParseInLocation("2006-01-02", in.StartDate, zone)
+		if err != nil {
+			return invalid("开始日期格式应为 YYYY-MM-DD")
+		}
+		start = &parsed
+	}
+	if in.EndDate != "" {
+		parsed, err := time.ParseInLocation("2006-01-02", in.EndDate, zone)
+		if err != nil {
+			return invalid("结束日期格式应为 YYYY-MM-DD")
+		}
+		exclusive := parsed.AddDate(0, 0, 1)
+		end = &exclusive
+	}
+
+	var processedCount int
+	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		ctx := r.Context()
+		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
+			return e
+		}
+
+		var rows pgx.Rows
+		var err error
+		if len(in.AccountIDs) > 0 {
+			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id FROM accounts a WHERE a.status='READY' AND a.review_state='PENDING' AND a.id = ANY($1) FOR UPDATE OF a`, in.AccountIDs)
+		} else {
+			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4::timestamptz IS NULL OR i.created_at >= $4) AND ($5::timestamptz IS NULL OR i.created_at < $5) AND ($6::text[] IS NULL OR cardinality($6::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($6)) FOR UPDATE OF a`, in.OrgID, in.GroupID, in.ActorIDs, start, end, in.Dates)
+		}
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+
+		var targetIDs []int64
+		var sourceRowIDs []int64
+		for rows.Next() {
+			var id, orgID, sourceRowID int64
+			if err := rows.Scan(&id, &orgID, &sourceRowID); err != nil {
+				return err
+			}
+			targetIDs = append(targetIDs, id)
+			sourceRowIDs = append(sourceRowIDs, sourceRowID)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+
+		processedCount = len(targetIDs)
+		if processedCount == 0 {
+			return nil
+		}
+
+		if _, err := tx.Exec(ctx, `UPDATE accounts SET review_state=$1, status=CASE WHEN $1='REJECTED' THEN 'REJECTED' ELSE status END, reason=$2 WHERE id = ANY($3)`, in.Decision, in.Note, targetIDs); err != nil {
+			return err
+		}
+
+		if _, err := tx.Exec(ctx, `INSERT INTO account_reviews(account_id, org_id, actor_id, decision, note) SELECT a.id, a.org_id, $1, $2, $3 FROM accounts a WHERE a.id = ANY($4)`, u.ID, in.Decision, in.Note, targetIDs); err != nil {
+			return err
+		}
+
+		if in.Decision == "REJECTED" {
+			if _, err := tx.Exec(ctx, `DELETE FROM dedup_keys WHERE source_row_id = ANY($1) AND export_id IS NULL`, sourceRowIDs); err != nil {
+				return err
+			}
+		}
+
+		return audit(ctx, tx, u, "账号抽查批量审核", map[string]any{"decision": in.Decision, "count": processedCount, "note": in.Note, "org_id": in.OrgID, "group_id": in.GroupID})
+	})
+	if e != nil {
+		return e
+	}
+	respond(w, 200, map[string]any{"ok": true, "count": processedCount, "decision": in.Decision})
+	return nil
 }

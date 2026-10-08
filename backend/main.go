@@ -196,6 +196,8 @@ func main() {
 	m.HandleFunc("GET /api/accounts", secured(accounts))
 	m.HandleFunc("GET /api/account-browse", secured(accountBrowse))
 	m.HandleFunc("GET /api/reviews", secured(reviewQueue))
+	m.HandleFunc("GET /api/reviews/filters", secured(reviewFilterOptions))
+	m.HandleFunc("POST /api/reviews/batch", secured(batchReview))
 	m.HandleFunc("POST /api/accounts/{id}/review", secured(reviewAccount))
 	m.HandleFunc("GET /api/review-logs", secured(reviewLogs))
 	m.HandleFunc("GET /api/review-logs.xlsx", secured(reviewLogsDownload))

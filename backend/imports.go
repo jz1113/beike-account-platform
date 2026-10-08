@@ -218,6 +218,9 @@ func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedR
 		return nil, e
 	}
 	expected := []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
+	if kind == "SUPPLIER" && len(headers) == 6 {
+		expected = []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}
+	}
 	idCol, idIdx, urlIdx, nickIdx := "C", 2, 3, 1
 	if kind == "HISTORY" {
 		expected = []string{"平台", "账号昵称", "主页链接", "id"}
@@ -336,17 +339,23 @@ func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedR
 			if min > 0 && (p.Followers == nil || *p.Followers < min) {
 				reasons = append(reasons, fmt.Sprintf("粉丝量低于门槛 %d", min))
 			}
-			p.Category = strings.TrimSpace(v[6])
-			p.Reporter = strings.TrimSpace(v[7])
-			if p.Category == "" {
-				reasons = append(reasons, "类目不能为空")
-			} else if utf8.RuneCountInString(p.Category) > 50 {
-				reasons = append(reasons, "类目不能超过 50 字")
+			if len(v) > 6 {
+				p.Category = strings.TrimSpace(v[6])
 			}
-			if p.Reporter == "" {
-				reasons = append(reasons, "提报人不能为空")
-			} else if utf8.RuneCountInString(p.Reporter) > 50 {
-				reasons = append(reasons, "提报人不能超过 50 字")
+			if len(v) > 7 {
+				p.Reporter = strings.TrimSpace(v[7])
+			}
+			if len(expected) >= 8 {
+				if p.Category == "" {
+					reasons = append(reasons, "类目不能为空")
+				} else if utf8.RuneCountInString(p.Category) > 50 {
+					reasons = append(reasons, "类目不能超过 50 字")
+				}
+				if p.Reporter == "" {
+					reasons = append(reasons, "提报人不能为空")
+				} else if utf8.RuneCountInString(p.Reporter) > 50 {
+					reasons = append(reasons, "提报人不能超过 50 字")
+				}
 			}
 		}
 		if len(reasons) > 0 {
@@ -548,10 +557,14 @@ func processImport(ctx context.Context, id int64) error {
 		return e
 	}
 	return transaction(ctx, system, func(tx pgx.Tx) error {
-		// Bulk-load this batch's rows before taking the shared lock; they are
-		// invisible to other transactions until commit, so only dedup needs it.
+		if _, e := tx.Exec(ctx, `CREATE TEMP TABLE staged_rows(batch_id bigint, org_id bigint, row_no integer, raw jsonb, platform text, nickname text, account_id text, homepage text, url_key text, followers bigint, outcome text, reason text, category text, reporter text) ON COMMIT DROP`); e != nil {
+			return e
+		}
 		source := &parsedImportRows{rows: parsed, batch: id, org: org, index: -1}
-		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"source_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason", "category", "reporter"}, source); e != nil {
+		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"staged_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason", "category", "reporter"}, source); e != nil {
+			return e
+		}
+		if _, e := tx.Exec(ctx, `INSERT INTO source_rows(batch_id,org_id,row_no,raw,platform,nickname,account_id,homepage,url_key,followers,outcome,reason,category,reporter) SELECT batch_id,org_id,row_no,raw,platform,nickname,account_id,homepage,url_key,followers,outcome,reason,category,reporter FROM staged_rows`); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {

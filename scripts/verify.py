@@ -220,6 +220,17 @@ try:
  check('驳回账号移出待审队列',all(row['id']!=reject_id for row in admin.request('/reviews')[1]))
  check('驳回账号移出主页画廊',all(row['id']!=reject_id for row in (admin.request('/accounts?pending_only=true')[1]['items'] or [])))
  check('驳回日志保留原因',admin.request('/review-logs')[1][0]['note']=='账号内容不符合要求')
+ check('机构管理员无权访问抽查筛选选项',s1.request('/reviews/filters')[0]==403)
+ check('机构管理员无权调用批量审核',s1.request('/reviews/batch','POST',{'decision':'APPROVED'})[0]==403)
+ f_code,f_data=admin.request(f'/reviews/filters?org_id={o2}')
+ check('获取抽查筛选元数据成功',f_code==200 and 'total' in f_data and 'users' in f_data and 'dates' in f_data)
+ check('批量驳回必须填写原因',admin.request('/reviews/batch','POST',{'decision':'REJECTED','note':''})[0]==422)
+ cur_pending=admin.request('/reviews')[1]
+ if cur_pending:
+  test_acc_id=cur_pending[0]['id']
+  batch_res=admin.request('/reviews/batch','POST',{'decision':'APPROVED','account_ids':[test_acc_id]})
+  check('指定账号批量通过成功',batch_res[0]==200 and batch_res[1]['ok'] and batch_res[1]['count']==1)
+  check('批量通过账号移出待审队列',all(r['id']!=test_acc_id for r in admin.request('/reviews')[1]))
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers':100})[0]==403)
  result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))
