@@ -88,39 +88,6 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 	respond(w, 200, map[string]any{"items": out, "total": total, "next": next})
 	return nil
 }
-func accountBrowse(w http.ResponseWriter, r *http.Request, u User) error {
-	var out []map[string]any
-	q := strings.TrimSpace(r.URL.Query().Get("q"))
-	orgID := queryID(r, "org_id")
-	if !u.global() {
-		orgID = 0
-	}
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		args := []any{orgID}
-		filter := ` WHERE ($1::bigint=0 OR a.org_id=$1)`
-		if q != "" {
-			args = append(args, "%"+q+"%")
-			filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d OR a.homepage ILIKE $%d OR a.category ILIKE $%d OR a.reporter ILIKE $%d)`, len(args), len(args), len(args), len(args), len(args))
-		}
-		args = append(args, queryID(r, "after"))
-		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,a.platform,a.nickname,a.account_id,a.homepage,o.name org_name,a.category,a.reporter,a.status,a.review_state,i.created_at imported_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT 51`, filter, len(args)), args...)
-		if e != nil {
-			return e
-		}
-		out, e = records(rows)
-		return e
-	})
-	if e != nil {
-		return e
-	}
-	next := int64(0)
-	if len(out) > 50 {
-		out = out[:50]
-		next = out[49]["id"].(int64)
-	}
-	respond(w, 200, map[string]any{"items": out, "next": next})
-	return nil
-}
 func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 	var start, end *time.Time
 	zone := time.FixedZone("Asia/Shanghai", 8*60*60)

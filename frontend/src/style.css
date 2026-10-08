@@ -273,7 +273,7 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .account-avatar img{display:block;width:100%;height:100%;object-fit:contain}
 .account-avatar.is-douyin{border-radius:50%;background:#000}
 .account-avatar.is-douyin img{width:127%;height:127%;max-width:none}
-.account-card-title h3{font-size:15px;line-height:1.5;margin:0;color:#26364b}.account-reporter{display:block;margin-top:2px;font-size:11px;color:#8b98aa}.browse-filters{display:flex;gap:10px;flex-wrap:wrap;margin:16px 0}.browse-filters .el-input{width:min(100%,360px)}.browse-filters .el-select{width:160px}
+.account-card-title h3{font-size:15px;line-height:1.5;margin:0;color:#26364b}.account-reporter{display:block;margin-top:2px;font-size:11px;color:#8b98aa}
 .account-card-title>span{display:block;margin-bottom:2px;font-size:11px;color:#8b98aa}
 .account-card-top .el-tag{border:0;background:transparent;padding:0;font-size:11px;flex-shrink:0}
 .account-details{grid-template-columns:52px minmax(0,1fr);margin:14px 0 0;font-size:11px;row-gap:0}

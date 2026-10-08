@@ -194,7 +194,6 @@ func main() {
 	m.HandleFunc("POST /api/imports/{id}/retry", secured(retryImport))
 	m.HandleFunc("GET /api/imports/{id}/rows", secured(importRows))
 	m.HandleFunc("GET /api/accounts", secured(accounts))
-	m.HandleFunc("GET /api/account-browse", secured(accountBrowse))
 	m.HandleFunc("GET /api/reviews", secured(reviewQueue))
 	m.HandleFunc("GET /api/reviews/filters", secured(reviewFilterOptions))
 	m.HandleFunc("POST /api/reviews/batch", secured(batchReview))
