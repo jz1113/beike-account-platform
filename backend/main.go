@@ -209,6 +209,9 @@ func main() {
 	m.HandleFunc("GET /api/audit", secured(logs))
 	m.HandleFunc("GET /api/distribution-template.xlsx", secured(distributionTemplate))
 	m.HandleFunc("POST /api/distribution/match", secured(distributionMatch))
+	m.HandleFunc("POST /api/distribution/confirm", secured(distributionConfirm))
+	m.HandleFunc("GET /api/distribution/batches", secured(distributionBatches))
+	m.HandleFunc("GET /api/distribution/batches/{id}", secured(distributionBatchDetail))
 	m.HandleFunc("POST /api/distribution/export", secured(distributionExport))
 	go worker(ctx)
 	server := &http.Server{Addr: os.Getenv("ADDR"), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

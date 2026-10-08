@@ -59,3 +59,20 @@ ALTER TABLE accounts ADD COLUMN IF NOT EXISTS reporter text NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS account_reporter_trgm ON accounts USING gin (reporter gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS account_category_trgm ON accounts USING gin (category gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS source_platform_outcome ON source_rows(platform, outcome);
+
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS customer_level text NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS customer_audit_status text NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS distribute_time timestamptz;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS customer_reject_reason text NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS customer_note text NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS distributed_at timestamptz;
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS distribution_batch_id bigint;
+CREATE INDEX IF NOT EXISTS account_distribution_batch ON accounts(distribution_batch_id);
+CREATE INDEX IF NOT EXISTS account_distribute_time ON accounts(distribute_time);
+CREATE INDEX IF NOT EXISTS account_customer_audit_status ON accounts(customer_audit_status);
+
+CREATE TABLE IF NOT EXISTS distribution_batches(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,actor_id bigint NOT NULL REFERENCES users(id),filename text NOT NULL DEFAULT '',total bigint NOT NULL DEFAULT 0,matched bigint NOT NULL DEFAULT 0,synced bigint NOT NULL DEFAULT 0,approved bigint NOT NULL DEFAULT 0,rejected bigint NOT NULL DEFAULT 0,created_at timestamptz NOT NULL DEFAULT now());
+CREATE TABLE IF NOT EXISTS distribution_items(id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,batch_id bigint NOT NULL REFERENCES distribution_batches(id),account_id bigint REFERENCES accounts(id),row_no integer NOT NULL,matched boolean NOT NULL DEFAULT false,snapshot jsonb NOT NULL,UNIQUE(batch_id,row_no));
+CREATE INDEX IF NOT EXISTS distribution_items_batch ON distribution_items(batch_id);
+GRANT SELECT,INSERT,UPDATE ON distribution_batches,distribution_items TO beike_app;
+GRANT USAGE,SELECT ON SEQUENCE distribution_batches_id_seq,distribution_items_id_seq TO beike_app;

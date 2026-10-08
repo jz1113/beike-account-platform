@@ -270,6 +270,28 @@ try:
  unmatched=distribution_book([[1,'抖音','正常','库外账号','https://www.douyin.com/user/not-in-db','正常','missing-id','C','1','1','审核通过','正常','2026-10-08','未上传','-','','2026-10-08']])
  u_code,u_match=admin.upload_distribution(unmatched)
  check('库外账号标记未匹配',u_code==200 and u_match['rows'][0]['matched'] is False)
+ check('对准结果标记 accounts 来源',d_match['rows'][0]['matched_from_accounts'] is True)
+ c_code,c_res=admin.request('/distribution/confirm','POST',{'rows':d_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','filename':'dist.xlsx'})
+ check('确认分发写回账号评级',c_code==200 and c_res['synced']==1 and c_res['batch_id']>0)
+ auto_match=admin.upload_distribution(dist_fixture)
+ auto_confirm=admin.request('/distribution/confirm','POST',{'rows':auto_match[1]['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','filename':'auto-sync.xlsx'})
+ check('上传后自动确认同步流程',auto_match[0]==200 and auto_confirm[0]==200 and auto_confirm[1]['synced']>=1)
+ dist_acct=admin.request('/accounts?review_filter=distributed')[1]
+ check('看板已分发明细含客户评级',dist_acct['total']>=1 and dist_acct['items'][0]['customer_level']=='B' and dist_acct['items'][0]['customer_audit_status']=='审核通过')
+ dash=admin.request('/dashboard')[1]
+ check('看板分发统计正确',dash['distributed']>=1 and dash['customer_approved']>=1 and 'pending_distribution' in dash)
+ check('看板评级分布正确',dash.get('level_stats',{}).get('B',0)>=1)
+ level_filter=admin.request('/accounts?review_filter=distributed&time_basis=distribute&customer_level=B')[1]
+ check('看板按等级筛选分发账号',level_filter['total']>=1 and all(r['customer_level']=='B' for r in level_filter['items']))
+ supplier_acct=s1.request('/accounts?review_filter=customer_approved')[1]
+ check('供应商可见本机构客户评级',supplier_acct['total']>=1 and supplier_acct['items'][0]['customer_level']=='B')
+ check('供应商不能查看分发批次',s1.request('/distribution/batches')[0]==403)
+ export_sync_code,_=admin.request('/distribution/export','POST',{'rows':d_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','include_org_col':True,'sync_on_export':True},raw=True)
+ check('导出并同步成功',export_sync_code==200)
+ batches=admin.request('/distribution/batches')[1]
+ check('分发批次历史可查',len(batches)>=1 and batches[0]['synced']>=1)
+ u_confirm_code,u_confirm_res=admin.request('/distribution/confirm','POST',{'rows':u_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL'})
+ check('库外未匹配确认不同步账号',u_confirm_code==200 and u_confirm_res['synced']==0)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers':100})[0]==403)
  result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))

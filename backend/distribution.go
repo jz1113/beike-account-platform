@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -39,7 +40,8 @@ type DistributionRow struct {
 	MatchedOrgName    string `json:"matched_org_name"`
 	MatchedReporter   string `json:"matched_reporter"`
 	MatchedCategory   string `json:"matched_category"`
-	MatchedInternalId int64  `json:"matched_internal_id"`
+	MatchedInternalId   int64 `json:"matched_internal_id"`
+	MatchedFromAccounts bool  `json:"matched_from_accounts"`
 }
 
 // DistributionSummary 汇总统计信息
@@ -78,8 +80,9 @@ type internalAccountInfo struct {
 	accountId string
 	homepage  string
 	urlKey    string
-	reporter  string
-	category  string
+	reporter     string
+	category     string
+	fromAccounts bool
 }
 
 func distributionSamplesEnabled() bool {
@@ -122,6 +125,7 @@ func loadAccountIndexes(ctx context.Context, tx pgx.Tx) (map[string]internalAcco
 		for rows.Next() {
 			var info internalAccountInfo
 			if scanErr := rows.Scan(&info.id, &info.orgId, &info.orgName, &info.platform, &info.nickname, &info.accountId, &info.homepage, &info.urlKey, &info.reporter, &info.category); scanErr == nil {
+				info.fromAccounts = true
 				if info.urlKey != "" {
 					byUrlKey[info.urlKey] = info
 				}
@@ -149,6 +153,7 @@ func loadAccountIndexes(ctx context.Context, tx pgx.Tx) (map[string]internalAcco
 		for sRows.Next() {
 			var info internalAccountInfo
 			if scanErr := sRows.Scan(&info.id, &info.orgId, &info.orgName, &info.platform, &info.nickname, &info.accountId, &info.homepage, &info.urlKey, &info.reporter, &info.category); scanErr == nil {
+				info.fromAccounts = false
 				if info.urlKey != "" {
 					if _, exists := byUrlKey[info.urlKey]; !exists {
 						byUrlKey[info.urlKey] = info
@@ -415,7 +420,8 @@ func matchDistributionData(ctx context.Context, tx pgx.Tx, f *excelize.File) (*D
 			MatchedOrgName:    matchedInfo.orgName,
 			MatchedReporter:   matchedInfo.reporter,
 			MatchedCategory:   matchedInfo.category,
-			MatchedInternalId: matchedInfo.id,
+			MatchedInternalId:   matchedInfo.id,
+			MatchedFromAccounts: isMatched && matchedInfo.fromAccounts,
 		}
 
 		distRows = append(distRows, dRow)
@@ -504,13 +510,198 @@ func distributionMatch(w http.ResponseWriter, r *http.Request, u User) error {
 	return nil
 }
 
+// DistributionSyncRequest 确认分发 / 导出同步请求体
+type DistributionSyncRequest struct {
+	Rows          []DistributionRow `json:"rows"`
+	FilterOrg     string            `json:"filter_org"`
+	FilterStatus  string            `json:"filter_status"`
+	FilterLevel   string            `json:"filter_level"`
+	Filename      string            `json:"filename"`
+}
+
 // DistributionExportRequest 导出请求体
 type DistributionExportRequest struct {
-	Rows            []DistributionRow `json:"rows"`
-	FilterOrg       string            `json:"filter_org"`
-	FilterStatus    string            `json:"filter_status"`
-	FilterLevel     string            `json:"filter_level"`
-	IncludeOrgCol   bool              `json:"include_org_col"`
+	Rows          []DistributionRow `json:"rows"`
+	FilterOrg     string            `json:"filter_org"`
+	FilterStatus  string            `json:"filter_status"`
+	FilterLevel   string            `json:"filter_level"`
+	IncludeOrgCol bool              `json:"include_org_col"`
+	SyncOnExport  bool              `json:"sync_on_export"`
+	Filename      string            `json:"filename"`
+}
+
+type DistributionConfirmResult struct {
+	BatchId  int64 `json:"batch_id"`
+	Total    int   `json:"total"`
+	Matched  int   `json:"matched"`
+	Synced   int   `json:"synced"`
+	Approved int   `json:"approved"`
+	Rejected int   `json:"rejected"`
+}
+
+func filterDistributionRows(rows []DistributionRow, filterOrg, filterStatus, filterLevel string) []DistributionRow {
+	out := make([]DistributionRow, 0, len(rows))
+	for _, row := range rows {
+		if filterOrg != "" && filterOrg != "ALL" {
+			if filterOrg == "UNMATCHED" && row.Matched {
+				continue
+			}
+			if filterOrg != "UNMATCHED" && row.MatchedOrgName != filterOrg {
+				continue
+			}
+		}
+		if filterStatus != "" && filterStatus != "ALL" && row.AuditStatus != filterStatus {
+			continue
+		}
+		if filterLevel != "" && filterLevel != "ALL" && row.Level != filterLevel {
+			continue
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func parseDistributeTime(raw string, fallback time.Time) time.Time {
+	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
+	raw = strings.TrimSpace(raw)
+	if raw == "" || strings.Contains(raw, "北京时间") {
+		return fallback
+	}
+	for _, layout := range []string{"2006-01-02 HH:mm:ss", "2006-01-02", "2006/01/02"} {
+		if t, err := time.ParseInLocation(layout, raw, zone); err == nil {
+			return t
+		}
+	}
+	return fallback
+}
+
+func confirmDistributionData(ctx context.Context, tx pgx.Tx, u User, req DistributionSyncRequest) (*DistributionConfirmResult, error) {
+	rows := filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
+	if len(rows) == 0 {
+		return nil, invalid("当前筛选条件下没有可确认分发的数据")
+	}
+	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
+	now := time.Now().In(zone)
+	var matched, synced, approved, rejected int
+	for _, row := range rows {
+		if row.Matched {
+			matched++
+		}
+		if row.AuditStatus == "审核通过" {
+			approved++
+		} else if row.AuditStatus == "审核不通过" {
+			rejected++
+		}
+	}
+	filename := strings.TrimSpace(req.Filename)
+	if filename == "" {
+		filename = "客户评级分发表"
+	}
+	var batchId int64
+	if e := tx.QueryRow(ctx, `INSERT INTO distribution_batches(actor_id,filename,total,matched,synced,approved,rejected) VALUES($1,$2,$3,$4,0,$5,$6) RETURNING id`, u.ID, filename, len(rows), matched, approved, rejected).Scan(&batchId); e != nil {
+		return nil, e
+	}
+	for _, row := range rows {
+		snapshot, e := json.Marshal(row)
+		if e != nil {
+			return nil, e
+		}
+		var accountId *int64
+		if row.Matched && row.MatchedFromAccounts && row.MatchedInternalId > 0 {
+			accountId = &row.MatchedInternalId
+		}
+		if _, e = tx.Exec(ctx, `INSERT INTO distribution_items(batch_id,account_id,row_no,matched,snapshot) VALUES($1,$2,$3,$4,$5)`, batchId, accountId, row.RowNo, row.Matched, snapshot); e != nil {
+			return nil, e
+		}
+		if accountId != nil {
+			distTime := parseDistributeTime(row.DistributeTime, now)
+			tag, e := tx.Exec(ctx, `UPDATE accounts SET customer_level=$2,customer_audit_status=$3,distribute_time=$4,customer_reject_reason=$5,customer_note=$6,distributed_at=now(),distribution_batch_id=$7 WHERE id=$1`, *accountId, row.Level, row.AuditStatus, distTime, row.RejectReason, row.Note, batchId)
+			if e != nil {
+				return nil, e
+			}
+			if tag.RowsAffected() > 0 {
+				synced++
+			}
+		}
+	}
+	if _, e := tx.Exec(ctx, `UPDATE distribution_batches SET synced=$2 WHERE id=$1`, batchId, synced); e != nil {
+		return nil, e
+	}
+	if e := audit(ctx, tx, u, "分发确认", map[string]any{"batch_id": batchId, "total": len(rows), "matched": matched, "synced": synced, "approved": approved, "rejected": rejected}); e != nil {
+		return nil, e
+	}
+	return &DistributionConfirmResult{BatchId: batchId, Total: len(rows), Matched: matched, Synced: synced, Approved: approved, Rejected: rejected}, nil
+}
+
+func distributionConfirm(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.global() && u.Role != "SUPER_ADMIN" {
+		return errForbidden
+	}
+	var req DistributionSyncRequest
+	if err := decode(r, &req); err != nil {
+		return err
+	}
+	var result *DistributionConfirmResult
+	if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		var confirmErr error
+		result, confirmErr = confirmDistributionData(r.Context(), tx, u, req)
+		return confirmErr
+	}); err != nil {
+		return err
+	}
+	respond(w, 200, result)
+	return nil
+}
+
+func distributionBatches(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.global() && u.Role != "SUPER_ADMIN" {
+		return errForbidden
+	}
+	rows, err := db.Query(r.Context(), `SELECT b.id,b.filename,b.total,b.matched,b.synced,b.approved,b.rejected,b.created_at,u.nickname actor_name FROM distribution_batches b JOIN users u ON u.id=b.actor_id ORDER BY b.id DESC LIMIT 100`)
+	if err != nil {
+		return err
+	}
+	out, err := records(rows)
+	if err != nil {
+		return err
+	}
+	respond(w, 200, out)
+	return nil
+}
+
+func distributionBatchDetail(w http.ResponseWriter, r *http.Request, u User) error {
+	if !u.global() && u.Role != "SUPER_ADMIN" {
+		return errForbidden
+	}
+	var batch map[string]any
+	if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT b.id,b.filename,b.total,b.matched,b.synced,b.approved,b.rejected,b.created_at,u.nickname actor_name FROM distribution_batches b JOIN users u ON u.id=b.actor_id WHERE b.id=$1`, pathID(r))
+		if e != nil {
+			return e
+		}
+		list, e := records(rows)
+		if e != nil {
+			return e
+		}
+		if len(list) == 0 {
+			return pgx.ErrNoRows
+		}
+		batch = list[0]
+		itemRows, e := tx.Query(r.Context(), `SELECT id,account_id,row_no,matched,snapshot FROM distribution_items WHERE batch_id=$1 ORDER BY row_no`, pathID(r))
+		if e != nil {
+			return e
+		}
+		items, e := records(itemRows)
+		if e != nil {
+			return e
+		}
+		batch["items"] = items
+		return nil
+	}); err != nil {
+		return err
+	}
+	respond(w, 200, batch)
+	return nil
 }
 
 func distributionStandardHeaders() []string {
@@ -614,6 +805,24 @@ func distributionExport(w http.ResponseWriter, r *http.Request, u User) error {
 		return err
 	}
 
+	if req.SyncOnExport {
+		var confirmResult *DistributionConfirmResult
+		if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+			var confirmErr error
+			confirmResult, confirmErr = confirmDistributionData(r.Context(), tx, u, DistributionSyncRequest{
+				Rows: req.Rows, FilterOrg: req.FilterOrg, FilterStatus: req.FilterStatus, FilterLevel: req.FilterLevel, Filename: req.Filename,
+			})
+			return confirmErr
+		}); err != nil {
+			return err
+		}
+		if confirmResult.Synced == 0 && confirmResult.Matched > 0 {
+			return invalid("导出同步失败：没有可写回的库内账号")
+		}
+	}
+
+	exportRows := filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
+
 	f := excelize.NewFile()
 	defer f.Close()
 
@@ -639,24 +848,7 @@ func distributionExport(w http.ResponseWriter, r *http.Request, u User) error {
 	// 写入数据
 	currentRow := 2
 	exportedNo := 1
-	for _, row := range req.Rows {
-		// 机构过滤
-		if req.FilterOrg != "" && req.FilterOrg != "ALL" {
-			if req.FilterOrg == "UNMATCHED" && row.Matched {
-				continue
-			} else if req.FilterOrg != "UNMATCHED" && row.MatchedOrgName != req.FilterOrg {
-				continue
-			}
-		}
-		// 状态过滤
-		if req.FilterStatus != "" && req.FilterStatus != "ALL" && row.AuditStatus != req.FilterStatus {
-			continue
-		}
-		// 等级过滤
-		if req.FilterLevel != "" && req.FilterLevel != "ALL" && row.Level != req.FilterLevel {
-			continue
-		}
-
+	for _, row := range exportRows {
 		distTime := row.DistributeTime
 		if distTime == "" || strings.Contains(distTime, "北京时间") {
 			distTime = currentDay

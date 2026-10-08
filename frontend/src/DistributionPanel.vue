@@ -1,31 +1,29 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
-import { ElMessage } from 'element-plus'
-import { 
-  Upload, Download, Search, Star, CopyDocument, Document
-} from '@element-plus/icons-vue'
+import { ref, onMounted } from 'vue'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { Upload, Download, Document } from '@element-plus/icons-vue'
 import { api, download, downloadPost } from './api'
 
-const props = defineProps<{
+defineProps<{
   user: any
   organizations: any[]
 }>()
 
 const emit = defineEmits<{
   navigate: [page: string]
+  synced: [payload: { distributeDate?: string; synced?: number; batchId?: number }]
 }>()
 
 const loading = ref(false)
-const exporting = ref(false)
+const exportOnUpload = ref(false)
+const includeOrgCol = ref(true)
+const batchHistory = ref<any[]>([])
 const templateLoading = ref(false)
 const selectedFile = ref<File | null>(null)
 const dragging = ref(false)
 const pickerVersion = ref(0)
 
-// 对准结果数据
-const matchData = ref<any>(null)
-const rows = ref<any[]>([])
-const summary = ref<any>({
+const emptySummary = () => ({
   total_rows: 0,
   matched_rows: 0,
   unmatched_rows: 0,
@@ -35,62 +33,6 @@ const summary = ref<any>({
   org_stats: [],
   highlight_columns: [],
   current_beijing_day: ''
-})
-
-// 筛选控制
-const filterOrg = ref('ALL')
-const filterStatus = ref('ALL')
-const filterLevel = ref('ALL')
-const searchKeyword = ref('')
-const includeOrgCol = ref(true)
-
-// 分页
-const currentPage = ref(1)
-const pageSize = ref(20)
-
-// 过滤后的数据列表
-const filteredRows = computed(() => {
-  return rows.value.filter(r => {
-    // 机构筛选
-    if (filterOrg.value !== 'ALL') {
-      if (filterOrg.value === 'UNMATCHED') {
-        if (r.matched) return false
-      } else if (r.matched_org_name !== filterOrg.value) {
-        return false
-      }
-    }
-    // 状态筛选
-    if (filterStatus.value !== 'ALL' && r.audit_status !== filterStatus.value) {
-      return false
-    }
-    // 等级筛选
-    if (filterLevel.value !== 'ALL' && r.level !== filterLevel.value) {
-      return false
-    }
-    // 关键词
-    if (searchKeyword.value.trim()) {
-      const q = searchKeyword.value.trim().toLowerCase()
-      const matchText = `${r.nickname} ${r.account_id} ${r.homepage} ${r.matched_org_name} ${r.matched_reporter} ${r.note} ${r.reject_reason}`.toLowerCase()
-      if (!matchText.includes(q)) return false
-    }
-    return true
-  })
-})
-
-const pagedRows = computed(() => {
-  const start = (currentPage.value - 1) * pageSize.value
-  return filteredRows.value.slice(start, start + pageSize.value)
-})
-
-// 可选机构列表（基于当前解析匹配结果和系统机构列表）
-const matchedOrgOptions = computed(() => {
-  const set = new Set<string>()
-  rows.value.forEach(r => {
-    if (r.matched && r.matched_org_name) {
-      set.add(r.matched_org_name)
-    }
-  })
-  return Array.from(set)
 })
 
 const fileSize = (size: number) => size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
@@ -138,21 +80,65 @@ async function downloadTemplate() {
   }
 }
 
-// 执行解析与对准
-async function uploadAndMatch() {
+async function loadBatchHistory() {
+  try {
+    batchHistory.value = await api('/distribution/batches')
+  } catch {
+    batchHistory.value = []
+  }
+}
+
+function emitSynced(synced: number, distributeDate: string, batchId?: number) {
+  emit('synced', { distributeDate, synced, batchId })
+}
+
+async function syncMatchResult(matchRes: any, filename: string) {
+  const summary = matchRes.summary || emptySummary()
+  const rows = matchRes.rows || []
+  const confirmRes = await api('/distribution/confirm', 'POST', {
+    rows,
+    filter_org: 'ALL',
+    filter_status: 'ALL',
+    filter_level: 'ALL',
+    filename
+  })
+  const unmatched = Number(confirmRes.total || 0) - Number(confirmRes.matched || 0)
+  if (unmatched > 0) {
+    await ElMessageBox.alert(
+      `共 ${confirmRes.total} 条，${confirmRes.synced} 条已同步到校准看板，${unmatched} 条库外未匹配（未写入看板）。`,
+      '同步完成',
+      { type: 'warning', confirmButtonText: '前往数据看板' }
+    )
+  }
+  if (exportOnUpload.value) {
+    const fileName = `账号数据分发表-${summary.current_beijing_day || 'today'}.xlsx`
+    await downloadPost('/distribution/export', fileName, {
+      rows,
+      filter_org: 'ALL',
+      filter_status: 'ALL',
+      filter_level: 'ALL',
+      include_org_col: includeOrgCol.value,
+      sync_on_export: false,
+      filename
+    })
+  }
+  await loadBatchHistory()
+  clearFile()
+  ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板，正在跳转…`)
+  emitSynced(confirmRes.synced, summary.current_beijing_day, confirmRes.batch_id)
+}
+
+async function uploadAndSync() {
   if (!selectedFile.value) return
   loading.value = true
+  const filename = selectedFile.value.name
   try {
     const formData = new FormData()
     formData.append('file', selectedFile.value)
-    const res = await api('/distribution/match', 'POST', formData, undefined, 120_000)
-    matchData.value = res
-    summary.value = res.summary
-    rows.value = res.rows || []
-    currentPage.value = 1
-    ElMessage.success(`成功导入并对准 ${summary.value.total_rows} 条账号数据！`)
+    const matchRes = await api('/distribution/match', 'POST', formData, undefined, 120_000)
+    await syncMatchResult(matchRes, filename)
   } catch (e) {
-    ElMessage.error((e as Error).message || '数据对准失败，请检查文件格式')
+    ElMessage.error((e as Error).message || '上传同步失败，请检查文件格式')
   } finally {
     loading.value = false
   }
@@ -164,13 +150,8 @@ async function loadSample(sample: 'pass' | 'fail') {
   clearFile()
   loading.value = true
   try {
-    const res = await api(`/distribution/match?sample=${sample}`, 'POST', undefined, undefined, 120_000)
-    matchData.value = res
-    summary.value = res.summary
-    rows.value = res.rows || []
-    currentPage.value = 1
-    const name = sample === 'pass' ? '审核通过样例' : '审核不通过样例'
-    ElMessage.success(`成功载入【${name}】并完成库内数据对准！共 ${summary.value.total_rows} 行`)
+    const matchRes = await api(`/distribution/match?sample=${sample}`, 'POST', undefined, undefined, 120_000)
+    await syncMatchResult(matchRes, sample === 'pass' ? '审核通过样例.xlsx' : '审核不通过样例.xlsx')
   } catch (e) {
     ElMessage.error((e as Error).message || '载入样本失败')
   } finally {
@@ -178,53 +159,21 @@ async function loadSample(sample: 'pass' | 'fail') {
   }
 }
 
-// 导出分发 Excel
-async function exportDistribution() {
-  if (!rows.value.length) {
-    ElMessage.warning('暂无对准数据可供导出')
-    return
-  }
-  exporting.value = true
-  try {
-    const fileName = `账号数据分发表-${filterOrg.value !== 'ALL' ? filterOrg.value + '-' : ''}${summary.value.current_beijing_day || 'today'}.xlsx`
-    await downloadPost('/distribution/export', fileName, {
-      rows: rows.value,
-      filter_org: filterOrg.value,
-      filter_status: filterStatus.value,
-      filter_level: filterLevel.value,
-      include_org_col: includeOrgCol.value
-    })
-    ElMessage.success('分发 Excel 导出成功，已完整保留黄色重点标记！')
-  } catch (e) {
-    ElMessage.error((e as Error).message || '导出失败')
-  } finally {
-    exporting.value = false
-  }
-}
-
-function copyText(text: string) {
-  if (!text) return
-  navigator.clipboard.writeText(text).then(() => {
-    ElMessage.success(`已复制: ${text}`)
-  }).catch(() => {
-    ElMessage.error('复制失败')
-  })
-}
-
+onMounted(() => { void loadBatchHistory() })
 </script>
 
 <template>
   <div class="distribution-hub">
     <section class="panel import-panel dist-import-panel">
       <div class="history-import-guide">
-        <h3>数据分发导入</h3>
+        <h3>账号数据分发</h3>
         <div>
-          <b>导入说明</b>
+          <b>操作说明</b>
           <ul>
+            <li>上传客户评级 Excel，系统自动对准库内账号并同步到数据看板。</li>
             <li>支持 .xlsx 工作簿，最大 50MB，单批最多 30 万行。</li>
-            <li>表头需包含客户评级 17 列；标黄字段（账号、主页、ID、等级、状态、时间等）为重点数据。</li>
-            <li>系统自动按 主页链接 → 平台+ID → 平台+昵称 三级规则与库内账号对准。</li>
-            <li>对准完成后可按机构筛选并导出带黄色表头标记的分发表。</li>
+            <li>表头需包含客户评级 17 列；校准结果请在<strong>数据看板</strong>查看。</li>
+            <li>库外未匹配行不会写入看板，同步后会弹窗提示。</li>
           </ul>
         </div>
         <section class="history-template-download">
@@ -251,7 +200,7 @@ function copyText(text: string) {
         />
         <span class="upload-symbol"><el-icon :size="30"><Upload /></el-icon></span>
         <h3>{{ selectedFile?.name || '将 Excel 拖到这里，或点击选择' }}</h3>
-        <p>最大 50MB · 单批最多 30 万行 · 上传后自动对准库内账号</p>
+        <p>上传后自动对准并同步到数据看板 · 最大 50MB</p>
       </label>
 
       <div v-if="selectedFile" class="selected-file">
@@ -265,306 +214,48 @@ function copyText(text: string) {
 
       <div v-if="loading" class="upload-feedback" role="status">
         <el-progress :percentage="100" :indeterminate="true" :show-text="false" />
-        <p>正在上传并对准数据，请稍候…</p>
+        <p>正在对准并同步到校准看板，请稍候…</p>
+      </div>
+
+      <div class="upload-options">
+        <el-checkbox v-model="exportOnUpload">上传后同时导出分发 Excel</el-checkbox>
+        <el-checkbox v-if="exportOnUpload" v-model="includeOrgCol">导出包含【匹配机构】列</el-checkbox>
       </div>
 
       <div v-if="showSamples" class="quick-samples">
-        <span class="sample-label">开发样例快速载入：</span>
-        <el-button type="primary" plain size="small" :loading="loading" @click="loadSample('pass')">
-          载入样例（审核通过）
-        </el-button>
-        <el-button type="danger" plain size="small" :loading="loading" @click="loadSample('fail')">
-          载入样例（审核不通过）
-        </el-button>
+        <span class="sample-label">开发样例：</span>
+        <el-button type="primary" plain size="small" :loading="loading" @click="loadSample('pass')">审核通过样例</el-button>
+        <el-button type="danger" plain size="small" :loading="loading" @click="loadSample('fail')">审核不通过样例</el-button>
       </div>
 
-      <el-button type="primary" size="large" :loading="loading" :disabled="!selectedFile" @click="uploadAndMatch">
-        {{ loading ? '正在对准…' : '上传并开始对准' }}
+      <el-button type="primary" size="large" :loading="loading" :disabled="!selectedFile" @click="uploadAndSync">
+        {{ loading ? '正在同步…' : '上传并同步到校准看板' }}
       </el-button>
     </section>
 
-    <!-- 概览数据统计卡片 -->
-    <div class="dist-kpi-grid" v-if="rows.length">
-      <article class="kpi-card total-card">
-        <span class="kpi-title">总对准条数</span>
-        <strong class="kpi-value">{{ summary.total_rows }}</strong>
-        <small class="kpi-desc">评级表总记录</small>
-      </article>
-
-      <article class="kpi-card match-card">
-        <span class="kpi-title">库内已对准机构</span>
-        <strong class="kpi-value text-blue">{{ summary.matched_rows }}</strong>
-        <small class="kpi-desc">
-          命中率 {{ summary.total_rows ? Math.round((summary.matched_rows / summary.total_rows) * 100) : 0 }}% · {{ summary.org_stats?.length || 0 }} 个机构
-        </small>
-      </article>
-
-      <article class="kpi-card approved-card">
-        <span class="kpi-title">审核通过</span>
-        <strong class="kpi-value text-green">{{ summary.approved_rows }}</strong>
-        <small class="kpi-desc">准入通过账号</small>
-      </article>
-
-      <article class="kpi-card rejected-card">
-        <span class="kpi-title">审核不通过</span>
-        <strong class="kpi-value text-red">{{ summary.rejected_rows }}</strong>
-        <small class="kpi-desc">未通过或异常</small>
-      </article>
-
-      <article class="kpi-card level-card">
-        <span class="kpi-title">评级分布</span>
-        <div class="level-badges">
-          <span v-for="(cnt, lvl) in summary.level_stats" :key="lvl" :class="['lvl-pill', 'lvl-' + lvl]">
-            <b>{{ lvl }}级</b>: {{ cnt }}
-          </span>
-        </div>
-        <small class="kpi-desc">分发时间：{{ summary.current_beijing_day }}</small>
-      </article>
-    </div>
-
-    <!-- 筛选控制与导出操作 -->
-    <section class="panel dist-filter-panel" v-if="rows.length">
-      <div class="filter-row">
-        <div class="filter-group">
-          <label>所属机构：</label>
-          <el-select v-model="filterOrg" placeholder="全部机构" style="width: 170px;">
-            <el-option label="全部机构" value="ALL" />
-            <el-option 
-              v-for="org in matchedOrgOptions" 
-              :key="org" 
-              :label="org" 
-              :value="org" 
-            />
-            <el-option label="仅看库外未匹配" value="UNMATCHED" />
-          </el-select>
-        </div>
-
-        <div class="filter-group">
-          <label>审核状态：</label>
-          <el-select v-model="filterStatus" placeholder="全部状态" style="width: 140px;">
-            <el-option label="全部状态" value="ALL" />
-            <el-option label="审核通过" value="审核通过" />
-            <el-option label="审核不通过" value="审核不通过" />
-          </el-select>
-        </div>
-
-        <div class="filter-group">
-          <label>账号等级：</label>
-          <el-select v-model="filterLevel" placeholder="全部等级" style="width: 120px;">
-            <el-option label="全部等级" value="ALL" />
-            <el-option v-for="lvl in ['S','A','B','C','D']" :key="lvl" :label="lvl + ' 级'" :value="lvl" />
-          </el-select>
-        </div>
-
-        <div class="filter-group search-group">
-          <label>关键词：</label>
-          <el-input 
-            v-model="searchKeyword" 
-            placeholder="搜索昵称 / 账号 ID / 主页 / 提报人" 
-            clearable 
-            :prefix-icon="Search"
-            style="width: 250px;"
-          />
-        </div>
-
-        <div class="filter-actions">
-          <el-checkbox v-model="includeOrgCol" class="org-col-checkbox">导出包含【匹配机构】列</el-checkbox>
-          <el-button 
-            type="success" 
-            :icon="Download" 
-            :loading="exporting" 
-            @click="exportDistribution"
-          >
-            导出分发 Excel (含标黄重点列)
-          </el-button>
-        </div>
-      </div>
-    </section>
-
-    <!-- 数据对准明细列表（标黄字段重点高亮） -->
-    <section class="panel dist-table-panel" v-if="rows.length" v-loading="loading">
+    <section v-if="batchHistory.length" class="panel dist-history-panel">
       <div class="panel-heading">
-        <div class="table-title">
-          <h3>数据对准明细 <em>（已筛选 {{ filteredRows.length }} 条）</em></h3>
-          <span class="yellow-col-hint">⭐ 标黄表头为客户评级核心关键数据</span>
-        </div>
-        <div class="table-tools-right">
-          <span class="date-badge">北京时间：{{ summary.current_beijing_day }}</span>
-        </div>
+        <h3>分发历史 <em>{{ batchHistory.length }}</em></h3>
+        <span>最近 100 批同步记录 · 明细请在数据看板查看</span>
       </div>
-
-      <el-table 
-        :data="pagedRows" 
-        stripe 
-        border 
-        style="width: 100%"
-        class="distribution-table"
-        header-cell-class-name="dist-table-header"
-      >
-        <el-table-column prop="row_no" label="序号" width="65" align="center" />
-        
-        <el-table-column label="匹配机构" width="130">
-          <template #default="{ row }">
-            <el-tag v-if="row.matched" type="primary" effect="light" size="small">
-              {{ row.matched_org_name }}
-            </el-tag>
-            <el-tag v-else type="info" effect="plain" size="small">
-              库外未匹配
-            </el-tag>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="platform" label="平台" width="85" align="center">
-          <template #default="{ row }">
-            <span :class="['platform-badge', row.platform === '抖音' ? 'douyin' : 'xiaohongshu']">
-              {{ row.platform || '未知' }}
-            </span>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：账号昵称 -->
-        <el-table-column label="⭐ 账号昵称" min-width="140" class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <div class="highlight-cell-value">
-              <span class="strong-text" :title="row.nickname">{{ row.nickname }}</span>
-              <button 
-                class="copy-mini-btn" 
-                title="复制昵称" 
-                @click="copyText(row.nickname)"
-              >
-                <el-icon><CopyDocument /></el-icon>
-              </button>
-            </div>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：小红书号/抖音号 -->
-        <el-table-column label="⭐ 小红书号/抖音号" min-width="150" class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <div class="highlight-cell-value">
-              <code>{{ row.account_id || '—' }}</code>
-              <button 
-                v-if="row.account_id" 
-                class="copy-mini-btn" 
-                title="复制账号ID" 
-                @click="copyText(row.account_id)"
-              >
-                <el-icon><CopyDocument /></el-icon>
-              </button>
-            </div>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：主页链接 -->
-        <el-table-column label="⭐ 主页链接" min-width="200" class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <a 
-              v-if="/^https?:\/\//.test(row.homepage)" 
-              :href="row.homepage" 
-              target="_blank" 
-              rel="noopener noreferrer"
-              class="homepage-link"
-              :title="row.homepage"
-            >
-              {{ row.homepage }}
-            </a>
-            <span v-else class="muted">{{ row.homepage || '—' }}</span>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：账号等级 -->
-        <el-table-column label="⭐ 账号等级" width="105" align="center" class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <span v-if="row.level" :class="['level-tag', 'lvl-' + row.level]">
-              {{ row.level }} 级
-            </span>
-            <span v-else class="muted">—</span>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：审核状态 -->
-        <el-table-column label="⭐ 审核状态" width="115" align="center" class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <el-tag 
-              :type="row.audit_status === '审核通过' ? 'success' : 'danger'" 
-              effect="dark"
-              size="small"
-            >
-              {{ row.audit_status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：重复状态 -->
-        <el-table-column label="⭐ 重复状态" width="100" align="center" class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <el-tag 
-              :type="row.dup_status === '正常' ? 'info' : 'warning'" 
-              effect="plain"
-              size="small"
-            >
-              {{ row.dup_status }}
-            </el-tag>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：分发时间 -->
-        <el-table-column label="⭐ 分发时间" width="125" align="center" class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <span class="dist-time-badge">{{ row.distribute_time || summary.current_beijing_day }}</span>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：机审不通过原因 -->
-        <el-table-column label="⭐ 机审不通过原因" min-width="160" show-overflow-tooltip class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <span :class="{'text-danger': row.reject_reason !== '-'}">
-              {{ row.reject_reason || '-' }}
-            </span>
-          </template>
-        </el-table-column>
-
-        <!-- 标黄重点列：备注 -->
-        <el-table-column label="⭐ 备注" min-width="140" show-overflow-tooltip class-name="highlight-yellow-col">
-          <template #default="{ row }">
-            <span>{{ row.note || '—' }}</span>
-          </template>
-        </el-table-column>
-
-        <el-table-column prop="followers" label="粉丝总数" width="95" align="right" />
-        <el-table-column prop="works" label="作品总数" width="90" align="right" />
-        <el-table-column prop="submit_time" label="提交时间" width="150" show-overflow-tooltip />
-        <el-table-column prop="upload_status" label="上传状态" width="90" align="center" />
-        
-        <el-table-column label="提报人(库内)" width="110">
-          <template #default="{ row }">
-            <span>{{ row.matched_reporter || '—' }}</span>
-          </template>
+      <el-table :data="batchHistory" stripe empty-text="暂无分发记录">
+        <el-table-column prop="id" label="批次" width="80" />
+        <el-table-column prop="filename" label="来源文件" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="total" label="总行数" width="90" />
+        <el-table-column prop="matched" label="已对准" width="90" />
+        <el-table-column prop="synced" label="已同步" width="90" />
+        <el-table-column prop="approved" label="通过" width="80" />
+        <el-table-column prop="rejected" label="不通过" width="80" />
+        <el-table-column prop="actor_name" label="操作人" width="110" />
+        <el-table-column label="确认时间" min-width="170">
+          <template #default="{ row }">{{ new Date(row.created_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) }}</template>
         </el-table-column>
       </el-table>
-
-      <!-- 分页控制 -->
-      <div class="dist-pagination">
-        <span class="pagination-info">
-          共 {{ filteredRows.length }} 条记录 · 当前第 {{ currentPage }} 页 / 共 {{ Math.ceil(filteredRows.length / pageSize) || 1 }} 页
-        </span>
-        <el-pagination
-          v-model:current-page="currentPage"
-          v-model:page-size="pageSize"
-          :page-sizes="[20, 50, 100]"
-          layout="sizes, prev, pager, next, jumper"
-          :total="filteredRows.length"
-        />
-      </div>
     </section>
 
-    <!-- 空白状态 -->
     <div v-else-if="!loading" class="panel empty-dist-panel">
-      <el-empty description="请上传客户给定的评级 Excel 文件开始数据对准">
-        <div v-if="showSamples" class="empty-btn-group">
-          <el-button type="primary" @click="loadSample('pass')">载入样例（审核通过）</el-button>
-          <el-button type="default" @click="loadSample('fail')">载入样例（审核不通过）</el-button>
-        </div>
+      <el-empty description="上传客户评级表后，校准结果将自动同步到数据看板">
+        <el-button type="primary" link @click="emit('navigate', 'dashboard')">前往数据看板 →</el-button>
       </el-empty>
     </div>
   </div>
@@ -576,6 +267,13 @@ function copyText(text: string) {
   flex-direction: column;
   gap: 16px;
   width: 100%;
+}
+
+.upload-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin: 4px 0;
 }
 
 .quick-samples {
@@ -594,272 +292,11 @@ function copyText(text: string) {
   font-weight: 600;
 }
 
-/* KPI 卡片 */
-.dist-kpi-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: 14px;
-}
-
-.kpi-card {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 16px 20px;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-  box-shadow: 0 1px 3px rgba(0,0,0,0.03);
-}
-
-.kpi-title {
-  font-size: 0.85rem;
-  color: #6b7280;
-  font-weight: 500;
-}
-
-.kpi-value {
-  font-size: 1.6rem;
-  font-weight: 700;
-  color: #111827;
-  line-height: 1.2;
-}
-
-.kpi-desc {
-  font-size: 0.75rem;
-  color: #9ca3af;
-}
-
-.text-blue { color: #2563eb; }
-.text-green { color: #16a34a; }
-.text-red { color: #dc2626; }
-
-.level-badges {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin: 4px 0;
-}
-
-.lvl-pill {
-  font-size: 0.75rem;
-  padding: 2px 6px;
-  border-radius: 4px;
-  background: #f1f5f9;
-  font-weight: 600;
-}
-
-.lvl-pill.lvl-S { background: #fef3c7; color: #b45309; }
-.lvl-pill.lvl-A { background: #fae8ff; color: #86198f; }
-.lvl-pill.lvl-B { background: #e0e7ff; color: #3730a3; }
-.lvl-pill.lvl-C { background: #ccfbf1; color: #115e59; }
-.lvl-pill.lvl-D { background: #fee2e2; color: #991b1b; }
-
-/* 筛选工具栏 */
-.dist-filter-panel {
-  padding: 16px 20px;
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-}
-
-.filter-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 16px;
-}
-
-.filter-group {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 0.85rem;
-  color: #374151;
-}
-
-.filter-actions {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  margin-left: auto;
-}
-
-.org-col-checkbox {
-  margin-right: 4px;
-}
-
-/* 明细表格样式 */
-.dist-table-panel {
-  background: #ffffff;
-  border: 1px solid #e5e7eb;
-  border-radius: 12px;
-  padding: 16px 20px;
-}
-
-.table-title {
-  display: flex;
-  align-items: baseline;
-  gap: 12px;
-}
-
-.table-title h3 {
-  margin: 0;
-  font-size: 1.1rem;
-  font-weight: 700;
-  color: #111827;
-}
-
-.table-title em {
-  font-style: normal;
-  font-size: 0.9rem;
-  color: #6b7280;
-  font-weight: normal;
-}
-
-.yellow-col-hint {
-  font-size: 0.8rem;
-  color: #854d0e;
-  background: #fef9c3;
-  padding: 2px 8px;
-  border-radius: 4px;
-  border: 1px solid #fef08a;
-  font-weight: 500;
-}
-
-.date-badge {
-  font-size: 0.8rem;
-  color: #4b5563;
-  background: #f3f4f6;
-  padding: 4px 10px;
-  border-radius: 6px;
-}
-
-/* 表格黄色重点列高亮呈现 */
-:deep(.highlight-yellow-col) {
-  background-color: #fffef2 !important;
-}
-
-:deep(.dist-table-header.highlight-yellow-col) {
-  background-color: #fef08a !important;
-  color: #854d0e !important;
-  font-weight: 700 !important;
-}
-
-.highlight-cell-value {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
-}
-
-.strong-text {
-  font-weight: 600;
-  color: #1f2937;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.copy-mini-btn {
-  background: transparent;
-  border: none;
-  cursor: pointer;
-  color: #94a3b8;
-  padding: 2px;
-  border-radius: 4px;
-  display: inline-flex;
-  align-items: center;
-  transition: all 0.15s;
-}
-
-.copy-mini-btn:hover {
-  color: #2563eb;
-  background: #eff6ff;
-}
-
-.homepage-link {
-  color: #2563eb;
-  text-decoration: none;
-  font-size: 0.82rem;
-  word-break: break-all;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-}
-
-.homepage-link:hover {
-  text-decoration: underline;
-}
-
-.level-tag {
-  display: inline-block;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-weight: 700;
-  font-size: 0.82rem;
-}
-
-.level-tag.lvl-S { background: #fef3c7; color: #b45309; border: 1px solid #fde68a; }
-.level-tag.lvl-A { background: #fae8ff; color: #86198f; border: 1px solid #f5d0fe; }
-.level-tag.lvl-B { background: #e0e7ff; color: #3730a3; border: 1px solid #c7d2fe; }
-.level-tag.lvl-C { background: #ccfbf1; color: #115e59; border: 1px solid #99f6e4; }
-.level-tag.lvl-D { background: #fee2e2; color: #991b1b; border: 1px solid #fecaca; }
-
-.platform-badge {
-  display: inline-block;
-  font-size: 0.75rem;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-weight: 500;
-}
-
-.platform-badge.douyin {
-  background: #111827;
-  color: #ffffff;
-}
-
-.platform-badge.xiaohongshu {
-  background: #ef4444;
-  color: #ffffff;
-}
-
-.dist-time-badge {
-  font-family: monospace;
-  font-weight: 600;
-  color: #0f766e;
-  background: #f0fdfa;
-  padding: 2px 6px;
-  border-radius: 4px;
-}
-
-.dist-pagination {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 16px;
-  padding-top: 12px;
-  border-top: 1px solid #f1f5f9;
-}
-
-.pagination-info {
-  font-size: 0.85rem;
-  color: #64748b;
-}
-
 .empty-dist-panel {
   padding: 40px;
   text-align: center;
   background: #ffffff;
   border-radius: 12px;
   border: 1px solid #e5e7eb;
-}
-
-.empty-btn-group {
-  display: flex;
-  gap: 12px;
-  justify-content: center;
-  margin-top: 16px;
 }
 </style>
