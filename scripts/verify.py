@@ -108,6 +108,9 @@ try:
  first=s2.request('/accounts?q=gallery-&limit=12')[1];second=s2.request(f"/accounts?q=gallery-&limit=12&after={first['next']}")[1]
  check('画廊12条游标分页无遗漏',first['total']==13 and len(first['items'])==12 and len(second['items'])==1 and len({x['id'] for x in first['items']+second['items']})==13 and second['next']==0)
  check('作品数零值与粉丝数准确',first['items'][0]['works']=='0' and first['items'][0]['followers']==0)
+ by_link=s2.request('/accounts?q='+urllib.parse.quote('https://www.douyin.com/user/gallery-0',safe=''))[1]
+ by_share=s2.request('/accounts?q='+urllib.parse.quote('https://www.douyin.com/user/gallery-0?from=share',safe=''))[1]
+ check('按主页链接与分享链接均可命中账号',by_link['total']==1 and by_share['total']==1 and by_link['items'][0]['account_id']=='gallery-0' and by_share['items'][0]['id']==by_link['items'][0]['id'])
  from datetime import datetime,timedelta,timezone
  day=datetime.fromisoformat(first['items'][0]['imported_at'].replace('Z','+00:00')).astimezone(timezone(timedelta(hours=8))).date().isoformat()
  dated=s2.request(f'/accounts?q=gallery-&limit=12&start_date={day}&end_date={day}')[1]

@@ -71,3 +71,22 @@ export async function download(path: string, name: string, timeoutMs = DOWNLOAD_
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 }
+
+export async function downloadPost(path: string, name: string, body: unknown, timeoutMs = DOWNLOAD_TIMEOUT_MS) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf }
+  const url = URL.createObjectURL(await request(path, {
+    method: 'POST',
+    headers,
+    credentials: 'include',
+    body: JSON.stringify(body),
+  }, timeoutMs, response => response.blob(), '下载失败'))
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = name
+  document.body.appendChild(anchor)
+  try { anchor.click() } finally {
+    anchor.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+

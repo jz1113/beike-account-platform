@@ -41,7 +41,13 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 		filter := ` WHERE ($1='' OR a.status=$1)`
 		if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
 			args = append(args, "%"+q+"%")
-			filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d)`, len(args), len(args))
+			n := len(args)
+			filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d OR a.homepage ILIKE $%d OR a.url_key ILIKE $%d`, n, n, n, n)
+			if _, key, err := normalizeURL(q); err == nil {
+				args = append(args, key)
+				filter += fmt.Sprintf(` OR a.url_key=$%d`, len(args))
+			}
+			filter += `)`
 		}
 		args = append(args, queryID(r, "org_id"), start, end)
 		orgN, startN, endN := len(args)-2, len(args)-1, len(args)

@@ -207,6 +207,8 @@ func main() {
 	m.HandleFunc("POST /api/exports/{id}/confirm", secured(confirmExport))
 	m.HandleFunc("GET /api/rejections.xlsx", secured(rejections))
 	m.HandleFunc("GET /api/audit", secured(logs))
+	m.HandleFunc("POST /api/distribution/match", secured(distributionMatch))
+	m.HandleFunc("POST /api/distribution/export", secured(distributionExport))
 	go worker(ctx)
 	server := &http.Server{Addr: os.Getenv("ADDR"), Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -219,7 +221,7 @@ func main() {
 			}
 		}
 		limit := int64(1 << 20)
-		if r.URL.Path == "/api/imports" {
+		if r.URL.Path == "/api/imports" || strings.HasPrefix(r.URL.Path, "/api/distribution") {
 			limit = 64 << 20
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
