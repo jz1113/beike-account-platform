@@ -115,7 +115,12 @@ func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		result["pending"] = pending
 		result["total"], result["ready"], result["rejected"], result["exported"] = total, ready, rejected, exported
-		rows, e := tx.Query(r.Context(), `SELECT o.name,count(a.id) total,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(a.id) FILTER(WHERE a.status='EXPORTED') exported,count(a.id) FILTER(WHERE a.status='REJECTED') rejected FROM organizations o LEFT JOIN accounts a ON a.org_id=o.id AND ($3::timestamptz IS NULL OR a.created_at >= $3) AND ($4::timestamptz IS NULL OR a.created_at < $4) WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) GROUP BY o.id ORDER BY o.id`, u.global(), u.OrgID, start, end)
+		var importDuplicate, importRejected int64
+		if e := tx.QueryRow(r.Context(), `SELECT COALESCE(sum(duplicates),0)::bigint,COALESCE(sum(rejected),0)::bigint FROM imports WHERE kind='SUPPLIER' AND state='COMPLETED' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at < $2)`, start, end).Scan(&importDuplicate, &importRejected); e != nil {
+			return e
+		}
+		result["import_duplicate"], result["import_rejected"], result["import_failed"] = importDuplicate, importRejected, importDuplicate+importRejected
+		rows, e := tx.Query(r.Context(), `SELECT o.name,count(a.id) total,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(a.id) FILTER(WHERE a.status='EXPORTED') exported,count(a.id) FILTER(WHERE a.status='REJECTED') rejected,COALESCE((SELECT (sum(i.duplicates)+sum(i.rejected))::bigint FROM imports i WHERE i.org_id=o.id AND i.kind='SUPPLIER' AND i.state='COMPLETED' AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4)),0) import_failed FROM organizations o LEFT JOIN accounts a ON a.org_id=o.id AND ($3::timestamptz IS NULL OR a.created_at >= $3) AND ($4::timestamptz IS NULL OR a.created_at < $4) WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) GROUP BY o.id ORDER BY o.id`, u.global(), u.OrgID, start, end)
 		if e != nil {
 			return e
 		}
