@@ -1,6 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { api, download } from '../src/api.ts'
+import { api, createIdempotencyKey, download } from '../src/api.ts'
+
+test('export idempotency keys work without Web Crypto', () => {
+  const key = createIdempotencyKey(null)
+  assert.match(key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+  assert.notEqual(createIdempotencyKey(null), createIdempotencyKey(null))
+})
 
 test('API and downloads notify session expiry even for non-JSON errors', async () => {
   let expired = 0

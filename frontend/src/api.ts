@@ -3,6 +3,21 @@ export const setCSRF = (value: string) => { csrf = value }
 const DEFAULT_TIMEOUT_MS = 45_000
 const DOWNLOAD_TIMEOUT_MS = 180_000
 
+// Keep export requests usable on plain-HTTP IP addresses, where older browsers
+// do not expose crypto.randomUUID(). These keys provide request idempotency,
+// not authentication, so a Math.random fallback is sufficient when Web Crypto
+// is unavailable altogether.
+export function createIdempotencyKey(source: Pick<Crypto, 'randomUUID' | 'getRandomValues'> | null = globalThis.crypto): string {
+  if (typeof source?.randomUUID === 'function') return source.randomUUID()
+  const bytes = new Uint8Array(16)
+  if (typeof source?.getRandomValues === 'function') source.getRandomValues(bytes)
+  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
+  bytes[6] = (bytes[6] & 0x0f) | 0x40
+  bytes[8] = (bytes[8] & 0x3f) | 0x80
+  const hex = Array.from(bytes, value => value.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
+}
+
 async function request<T>(path: string, init: RequestInit, timeoutMs: number, consume: (response: Response) => Promise<T>, fallback = '请求失败'): Promise<T> {
   const controller = new AbortController()
   let timeout: ReturnType<typeof setTimeout> | undefined

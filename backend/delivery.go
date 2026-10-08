@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
 	"github.com/xuri/excelize/v2"
@@ -225,7 +226,7 @@ func createExport(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		for _, v := range data {
 			var duplicate bool
-			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM dedup_keys WHERE platform=$1 AND ((kind='ID' AND key=$2) OR(kind='URL' AND key=$3)))`, v.pl, v.aid, v.key).Scan(&duplicate); e != nil {
+			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM dedup_keys WHERE platform=$1 AND source_row_id<>$4 AND ((kind='ID' AND key=$2) OR(kind='URL' AND key=$3)))`, v.pl, v.aid, v.key, v.source).Scan(&duplicate); e != nil {
 				return e
 			}
 			if duplicate {
@@ -236,8 +237,12 @@ func createExport(w http.ResponseWriter, r *http.Request, u User) error {
 				continue
 			}
 			for i, k := range []string{v.aid, v.key} {
-				if _, e = tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id,export_id,confirmed) VALUES($1,$2,$3,$4,$5,$6)`, v.pl, []string{"ID", "URL"}[i], k, v.source, id, in.Auto); e != nil {
-					return e
+				tag, err := tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id,export_id,confirmed) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(platform,kind,key) DO UPDATE SET export_id=EXCLUDED.export_id,confirmed=EXCLUDED.confirmed WHERE dedup_keys.source_row_id=EXCLUDED.source_row_id`, v.pl, []string{"ID", "URL"}[i], k, v.source, id, in.Auto)
+				if err != nil {
+					return err
+				}
+				if tag.RowsAffected() == 0 {
+					return errors.New("查重数据发生变化，请重试导出")
 				}
 			}
 			accepted++

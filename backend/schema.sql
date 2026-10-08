@@ -22,7 +22,7 @@ EXECUTE format('ALTER TABLE %I ENABLE ROW LEVEL SECURITY',t);EXECUTE format('ALT
 IF NOT EXISTS(SELECT 1 FROM pg_policies WHERE tablename=t AND policyname='org_scope') THEN EXECUTE format('CREATE POLICY org_scope ON %I USING(scoped_org(org_id)) WITH CHECK(scoped_org(org_id))',t);END IF;
 END LOOP; END $$;
 GRANT SELECT,INSERT,UPDATE ON ALL TABLES IN SCHEMA public TO beike_app;
-GRANT DELETE ON sessions,organizations,groups,source_rows TO beike_app;
+GRANT DELETE ON sessions,organizations,groups,source_rows,dedup_keys TO beike_app;
 GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA public TO beike_app;
 
 CREATE INDEX IF NOT EXISTS account_global_id_lookup ON accounts(platform,account_id) WHERE status<>'REJECTED';

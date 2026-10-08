@@ -582,6 +582,13 @@ func processImport(ctx context.Context, id int64) error {
 				if _, e = tx.Exec(ctx, `INSERT INTO accounts(org_id,group_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,status,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'READY','',$11)`, org, group, actor, ids[p.No], p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, submittedAt); e != nil {
 					return e
 				}
+				// Make each accepted supplier account part of the shared deduplication
+				// library immediately. Rejected and duplicate rows never reserve keys.
+				tag, e := tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id) VALUES($1,'ID',$2,$3),($1,'URL',$4,$3) ON CONFLICT DO NOTHING`, p.Platform, p.ID, ids[p.No], p.Key)
+				if e != nil {
+					return e
+				}
+				keys += tag.RowsAffected()
 			}
 		}
 		if e = tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE outcome='ACCEPTED'),count(*) FILTER(WHERE outcome='REJECTED'),count(*) FILTER(WHERE outcome='DUPLICATE') FROM source_rows WHERE batch_id=$1`, id).Scan(&accepted, &rejected, &duplicate); e != nil {

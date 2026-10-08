@@ -86,6 +86,14 @@ func reviewAccount(w http.ResponseWriter, r *http.Request, u User) error {
 		if _, e := tx.Exec(ctx, `INSERT INTO account_reviews(account_id,org_id,actor_id,decision,note) VALUES($1,$2,$3,$4,$5)`, pathID(r), org, u.ID, in.Decision, in.Note); e != nil {
 			return e
 		}
+		if in.Decision == "REJECTED" {
+			// Supplier keys are registered at import time. Release them when
+			// terminal review rejects the account so it does not block a later
+			// legitimate submission. Preserve any already-exported keys.
+			if _, e := tx.Exec(ctx, `DELETE FROM dedup_keys WHERE source_row_id=(SELECT source_row_id FROM accounts WHERE id=$1) AND export_id IS NULL`, pathID(r)); e != nil {
+				return e
+			}
+		}
 		return audit(ctx, tx, u, "账号终审", map[string]any{"account_id": pathID(r), "decision": in.Decision, "note": in.Note})
 	})
 	if e != nil {

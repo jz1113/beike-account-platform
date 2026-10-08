@@ -57,12 +57,14 @@ try:
  header=['提报日期','账号昵称','账号id','主页链接','粉丝量','作品数']
  content=book([header,['4.27','文本ID','00123456789012345678','https://www.douyin.com/user/new','',None],['4.27','历史重复','history-id','https://www.douyin.com/user/history?from=share',0,None],['4.27','错误链接','bad','https://evil.test/user/1',0,None],['4.27','同机构重复','00123456789012345678','https://www.douyin.com/user/new?from=share',0,None]])
  code,j=s1.upload('SUPPLIER',o1,content);assert code==202,j;batch=s1.wait(j['id']);check('提报4行准确对账',batch['total']==4 and batch['accepted']==1 and batch['rejected']==1 and batch['duplicates']==2)
+ check('新提报自动加入查重库',batch['keys_added']==2 and admin.request('/dashboard')[1]['history_keys']==4)
  code,replay=s1.upload('SUPPLIER',o1,content);check('重复上传幂等',replay['id']==j['id'])
  check('机构2看不到机构1账号',s2.request('/accounts')[1]['total']==0)
  check('机构2无法枚举机构1源行',s2.request(f"/imports/{j['id']}/rows")[1]==[])
  report=s2.request('/rejections.xlsx',raw=True)[1];check('机构2异常明细无机构1数据',openpyxl.load_workbook(io.BytesIO(report)).active.max_row==1)
  content2=book([header,['2026-10-06','跨机构重复','00123456789012345678','https://www.douyin.com/user/new',12,None]])
- code,j2=s2.upload('SUPPLIER',o2,content2);assert code==202,j2;s2.wait(j2['id'])
+ code,j2=s2.upload('SUPPLIER',o2,content2);assert code==202,j2;batch2=s2.wait(j2['id'])
+ check('跨机构重复提报被自动查重',batch2['accepted']==0 and batch2['duplicates']==1 and batch2['keys_added']==0)
  check('供应商不能导出全局数据',s1.request('/exports','POST',{'auto_confirm':True},{'Idempotency-Key':'x'})[0]==403)
  check('机构管理员不能进入终审队列',s1.request('/reviews')[0]==403)
  pending=admin.request('/reviews')[1];assert len(pending)==1,pending
@@ -209,7 +211,12 @@ try:
  check('普通成员不能通过重传文件重试他人批次',retryop.upload('SUPPLIER',o2,retrybook)[0]==403)
  pending=admin.request('/reviews')[1];assert pending
  reject_id=pending[0]['id']
+ keys_before_rejection=admin.request('/dashboard')[1]['history_keys']
  check('终审驳回正常保存',admin.request(f'/accounts/{reject_id}/review','POST',{'decision':'REJECTED','note':'账号内容不符合要求'})[0]==200)
+ check('终审驳回释放自动登记的查重键',admin.request('/dashboard')[1]['history_keys']==keys_before_rejection-2)
+ retry_rejected=book([header,['2026-10-08','驳回后重新提报','gallery-0','https://www.douyin.com/user/gallery-0',100,None]])
+ code,after_rejection=admin.upload('SUPPLIER',o2,retry_rejected);assert code==202,after_rejection;after_rejection=admin.wait(after_rejection['id'])
+ check('驳回账号释放后可重新提报',after_rejection['accepted']==1 and after_rejection['keys_added']==2)
  check('驳回账号移出待审队列',all(row['id']!=reject_id for row in admin.request('/reviews')[1]))
  check('驳回账号移出主页画廊',all(row['id']!=reject_id for row in (admin.request('/accounts?pending_only=true')[1]['items'] or [])))
  check('驳回日志保留原因',admin.request('/review-logs')[1][0]['note']=='账号内容不符合要求')

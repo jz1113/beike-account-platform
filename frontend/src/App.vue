@@ -2,7 +2,7 @@
 import {defineAsyncComponent,computed,onMounted,onUnmounted,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
 import {DataAnalysis,OfficeBuilding,User as UserIcon,Connection,Upload,Document,Download,Clock,Setting,ArrowRight,Search,Refresh,Lock,Plus,Close,Check,Files} from '@element-plus/icons-vue'
-import {api,download,setCSRF} from './api'
+import {api,createIdempotencyKey,download,setCSRF} from './api'
 const DashboardDetails=defineAsyncComponent(()=>import('./DashboardDetails.vue'))
 const dashboardDetail=ref('')
 const reviewLogsOpen=ref(false)
@@ -181,12 +181,12 @@ async function showRows(batch:any,direction:'first'|'next'|'previous'='first'){
  })
 }
 async function failures(batch?:number){await action(async()=>{await download('/rejections.xlsx'+(batch?'?batch_id='+batch:''),'导入及交付失败明细.xlsx')})}
-async function createExport(){await action(async()=>{if(!exportKey.value)exportKey.value=crypto.randomUUID();const d=await api('/exports','POST',{auto_confirm:autoConfirm.value},exportKey.value);exportKey.value='';ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`);await load()})}
+async function createExport(){await action(async()=>{if(!exportKey.value)exportKey.value=createIdempotencyKey();const d=await api('/exports','POST',{auto_confirm:autoConfirm.value},exportKey.value);exportKey.value='';ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`);await load()})}
 const dashboardExportId=ref<number|null>(null)
 watch(()=>me.value?.id,()=>{reviewLogsOpen.value=false;dashboardExportId.value=null;exportKey.value='';dashboardDetail.value='';accounts.value=[];summary.value={};total.value=0;next.value=0;accountOrg.value=0;importStart.value='';importEnd.value=''})
 async function dashboardExport(){await action(async()=>{
  if(dashboardExportId.value){await download(`/exports/${dashboardExportId.value}/file`,'终审通过账号.xlsx');return}
- if(!exportKey.value)exportKey.value=crypto.randomUUID()
+ if(!exportKey.value)exportKey.value=createIdempotencyKey()
  const result=await api('/exports','POST',{auto_confirm:true},exportKey.value)
  exportKey.value=''
  await load()
