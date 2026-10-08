@@ -33,7 +33,7 @@ func reviewQueue(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	var out []map[string]any
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT a.id,a.nickname,a.account_id,a.homepage,a.platform,a.followers,s.raw->>5 works,o.name org_name,i.created_at imported_at FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=a.org_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4) ORDER BY a.id LIMIT 50`, queryID(r, "org_id"), r.URL.Query().Get("q"), start, end)
+		rows, e := tx.Query(r.Context(), `SELECT a.id,a.nickname,a.account_id,a.homepage,a.platform,a.followers,a.category,a.reporter,s.raw->>5 works,o.name org_name,i.created_at imported_at FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=a.org_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4) ORDER BY a.id LIMIT 50`, queryID(r, "org_id"), r.URL.Query().Get("q"), start, end)
 		if e != nil {
 			return e
 		}

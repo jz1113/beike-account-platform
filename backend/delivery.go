@@ -70,7 +70,7 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 			return e
 		}
 		listArgs := append(append([]any{}, args...), queryID(r, "after"), limit+1)
-		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,o.name org_name,a.platform,a.nickname,a.account_id,a.homepage,a.followers,s.raw->>5 works,a.status,a.review_state,a.reason,a.created_at,i.created_at imported_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT $%d`, filter, len(args)+1, len(args)+2), listArgs...)
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,o.name org_name,a.platform,a.nickname,a.account_id,a.homepage,a.followers,a.category,a.reporter,s.raw->>5 works,a.status,a.review_state,a.reason,a.created_at,i.created_at imported_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT $%d`, filter, len(args)+1, len(args)+2), listArgs...)
 		if e != nil {
 			return e
 		}
@@ -86,6 +86,39 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 		next = out[limit-1]["id"].(int64)
 	}
 	respond(w, 200, map[string]any{"items": out, "total": total, "next": next})
+	return nil
+}
+func accountBrowse(w http.ResponseWriter, r *http.Request, u User) error {
+	var out []map[string]any
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	orgID := queryID(r, "org_id")
+	if !u.global() {
+		orgID = 0
+	}
+	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		args := []any{orgID}
+		filter := ` WHERE ($1::bigint=0 OR a.org_id=$1)`
+		if q != "" {
+			args = append(args, "%"+q+"%")
+			filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d OR a.homepage ILIKE $%d OR a.category ILIKE $%d OR a.reporter ILIKE $%d)`, len(args), len(args), len(args), len(args), len(args))
+		}
+		args = append(args, queryID(r, "after"))
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,a.platform,a.nickname,a.account_id,a.homepage,o.name org_name,a.category,a.reporter,a.status,a.review_state,i.created_at imported_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT 51`, filter, len(args)), args...)
+		if e != nil {
+			return e
+		}
+		out, e = records(rows)
+		return e
+	})
+	if e != nil {
+		return e
+	}
+	next := int64(0)
+	if len(out) > 50 {
+		out = out[:50]
+		next = out[49]["id"].(int64)
+	}
+	respond(w, 200, map[string]any{"items": out, "next": next})
 	return nil
 }
 func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
@@ -340,11 +373,11 @@ func rejections(w http.ResponseWriter, r *http.Request, u User) error {
 	if e != nil {
 		return e
 	}
-	if e = sw.SetRow("A1", []any{"来源机构", "原文件", "原始行号", "平台", "账号昵称", "账号ID原值", "主页链接原值", "失败原因", "原提报日期", "系统提报时间（北京时间）", "粉丝量原值", "作品数原值"}); e != nil {
+	if e = sw.SetRow("A1", []any{"来源机构", "原文件", "原始行号", "平台", "账号昵称", "账号ID原值", "主页链接原值", "失败原因", "原提报日期", "系统提报时间（北京时间）", "粉丝量原值", "作品数原值", "类目", "提报人"}); e != nil {
 		return e
 	}
 	e = transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT o.name,i.filename,s.row_no,s.platform,s.nickname,CASE WHEN i.kind='HISTORY' THEN s.raw->>3 ELSE s.raw->>2 END,CASE WHEN i.kind='HISTORY' THEN s.raw->>2 ELSE s.raw->>3 END,COALESCE(NULLIF(a.reason,''),s.reason),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>0 ELSE '' END,to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>4 ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.raw->>5 ELSE '' END FROM source_rows s JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=s.org_id LEFT JOIN accounts a ON a.source_row_id=s.id WHERE (s.outcome<>'ACCEPTED' OR a.status='REJECTED') AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR i.kind=$2) ORDER BY s.id`, queryID(r, "batch_id"), kind)
+		rows, e := tx.Query(r.Context(), `SELECT o.name,i.filename,s.row_no,s.platform,s.nickname,CASE WHEN i.kind='HISTORY' THEN s.raw->>3 ELSE s.raw->>2 END,CASE WHEN i.kind='HISTORY' THEN s.raw->>2 ELSE s.raw->>3 END,COALESCE(NULLIF(a.reason,''),s.reason),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>0 ELSE '' END,to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>4 ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.raw->>5 ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.category ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.reporter ELSE '' END FROM source_rows s JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=s.org_id LEFT JOIN accounts a ON a.source_row_id=s.id WHERE (s.outcome<>'ACCEPTED' OR a.status='REJECTED') AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR i.kind=$2) ORDER BY s.id`, queryID(r, "batch_id"), kind)
 		if e != nil {
 			return e
 		}

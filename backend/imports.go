@@ -22,12 +22,14 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 )
 
 type parsedRow struct {
 	No                                                int
 	Raw                                               []string
 	Platform, Nickname, ID, URL, Key, Outcome, Reason string
+	Category, Reporter                                string
 	Followers                                         *int64
 }
 
@@ -49,7 +51,7 @@ func (s *parsedImportRows) Values() ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []any{s.batch, s.org, p.No, raw, p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, p.Outcome, p.Reason}, nil
+	return []any{s.batch, s.org, p.No, raw, p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, p.Outcome, p.Reason, p.Category, p.Reporter}, nil
 }
 
 func (s *parsedImportRows) Err() error { return nil }
@@ -215,7 +217,7 @@ func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedR
 	if e != nil {
 		return nil, e
 	}
-	expected := []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}
+	expected := []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
 	idCol, idIdx, urlIdx, nickIdx := "C", 2, 3, 1
 	if kind == "HISTORY" {
 		expected = []string{"平台", "账号昵称", "主页链接", "id"}
@@ -333,6 +335,18 @@ func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedR
 			}
 			if min > 0 && (p.Followers == nil || *p.Followers < min) {
 				reasons = append(reasons, fmt.Sprintf("粉丝量低于门槛 %d", min))
+			}
+			p.Category = strings.TrimSpace(v[6])
+			p.Reporter = strings.TrimSpace(v[7])
+			if p.Category == "" {
+				reasons = append(reasons, "类目不能为空")
+			} else if utf8.RuneCountInString(p.Category) > 50 {
+				reasons = append(reasons, "类目不能超过 50 字")
+			}
+			if p.Reporter == "" {
+				reasons = append(reasons, "提报人不能为空")
+			} else if utf8.RuneCountInString(p.Reporter) > 50 {
+				reasons = append(reasons, "提报人不能超过 50 字")
 			}
 		}
 		if len(reasons) > 0 {
@@ -537,7 +551,7 @@ func processImport(ctx context.Context, id int64) error {
 		// Bulk-load this batch's rows before taking the shared lock; they are
 		// invisible to other transactions until commit, so only dedup needs it.
 		source := &parsedImportRows{rows: parsed, batch: id, org: org, index: -1}
-		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"source_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason"}, source); e != nil {
+		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"source_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason", "category", "reporter"}, source); e != nil {
 			return e
 		}
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
@@ -572,7 +586,7 @@ func processImport(ctx context.Context, id int64) error {
 			if _, e = tx.Exec(ctx, `WITH ranked AS (SELECT id,row_number() OVER(PARTITION BY platform,account_id ORDER BY row_no) id_rank,row_number() OVER(PARTITION BY platform,url_key ORDER BY row_no) url_rank FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED'), duplicates AS (SELECT id FROM ranked WHERE id_rank>1 OR url_rank>1) UPDATE source_rows s SET outcome='DUPLICATE',reason='相同账号 ID 或主页已有效提报，或已存在于历史查重库；以首次有效提报为准' FROM duplicates d WHERE s.id=d.id`, id); e != nil {
 				return e
 			}
-			if _, e = tx.Exec(ctx, `INSERT INTO accounts(org_id,group_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,status,reason,created_at) SELECT $1,$2,$3,id,platform,nickname,account_id,homepage,url_key,followers,'READY','',$4 FROM source_rows WHERE batch_id=$5 AND outcome='ACCEPTED' ORDER BY row_no`, org, group, actor, submittedAt, id); e != nil {
+			if _, e = tx.Exec(ctx, `INSERT INTO accounts(org_id,group_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,category,reporter,status,reason,created_at) SELECT $1,$2,$3,id,platform,nickname,account_id,homepage,url_key,followers,category,reporter,'READY','',$4 FROM source_rows WHERE batch_id=$5 AND outcome='ACCEPTED' ORDER BY row_no`, org, group, actor, submittedAt, id); e != nil {
 				return e
 			}
 			// Register all newly accepted IDs and URLs in one indexed operation.

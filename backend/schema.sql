@@ -51,4 +51,10 @@ CREATE INDEX IF NOT EXISTS source_account_id_trgm ON source_rows USING gin (acco
 CREATE INDEX IF NOT EXISTS source_homepage_trgm ON source_rows USING gin (homepage gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS account_nickname_trgm ON accounts USING gin (nickname gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS account_account_id_trgm ON accounts USING gin (account_id gin_trgm_ops);
+ALTER TABLE source_rows ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT '';
+ALTER TABLE source_rows ADD COLUMN IF NOT EXISTS reporter text NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS category text NOT NULL DEFAULT '';
+ALTER TABLE accounts ADD COLUMN IF NOT EXISTS reporter text NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS account_reporter_trgm ON accounts USING gin (reporter gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS account_category_trgm ON accounts USING gin (category gin_trgm_ops);
 CREATE INDEX IF NOT EXISTS source_platform_outcome ON source_rows(platform, outcome);

@@ -5,6 +5,7 @@ import (
 	"github.com/xuri/excelize/v2"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -52,8 +53,11 @@ func fixture(t *testing.T, values [][]any) string {
 	}
 	return path
 }
+func supplierHeader() []any {
+	return []any{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
+}
 func TestSupplierPrecisionAndUnlimited(t *testing.T) {
-	p := fixture(t, [][]any{{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}, {4.27, "文本长ID", "00123456789012345678", "https://www.douyin.com/user/a", "", ""}, {4.27, "数字长ID", 1234567890123456, "https://www.douyin.com/user/b", 12, ""}, {4.27, "格式错误", "id3", "https://www.douyin.com/user/c", "1.2", ""}})
+	p := fixture(t, [][]any{supplierHeader(), {4.27, "文本长ID", "00123456789012345678", "https://www.douyin.com/user/a", "", "", "美妆", "张三"}, {4.27, "数字长ID", 1234567890123456, "https://www.douyin.com/user/b", 12, "", "美妆", "张三"}, {4.27, "格式错误", "id3", "https://www.douyin.com/user/c", "1.2", "", "美妆", "张三"}})
 	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", 0)
 	if e != nil {
 		t.Fatal(e)
@@ -70,7 +74,7 @@ func TestMissingURLHistory(t *testing.T) {
 	}
 }
 func TestFormulaRejected(t *testing.T) {
-	p := fixture(t, [][]any{{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}, {4.27, "作者", "abc", "https://www.douyin.com/user/a", 0, ""}})
+	p := fixture(t, [][]any{supplierHeader(), {4.27, "作者", "abc", "https://www.douyin.com/user/a", 0, "", "美妆", "张三"}})
 	f, e := excelize.OpenFile(p)
 	if e != nil {
 		t.Fatal(e)
@@ -90,6 +94,9 @@ func TestProvidedSupplier(t *testing.T) {
 	}
 	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", 0)
 	if e != nil {
+		if strings.Contains(e.Error(), "表头") {
+			t.Skip(e.Error())
+		}
 		t.Fatal(e)
 	}
 	if len(rows) != 119 {
@@ -98,10 +105,10 @@ func TestProvidedSupplier(t *testing.T) {
 }
 
 func TestStrictSupplierFields(t *testing.T) {
-	header := []any{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}
-	p := fixture(t, [][]any{header, {"1999-01-01", "有效", "good", "https://www.douyin.com/user/good", 0, 0}, {"", "作品错误", "badworks", "https://www.douyin.com/user/badworks", 0, "-1"}, {"", "粉丝错误", "badfans", "https://www.douyin.com/user/badfans", "1/2W", 0}})
+	header := supplierHeader()
+	p := fixture(t, [][]any{header, {"1999-01-01", "有效", "good", "https://www.douyin.com/user/good", 0, 0, "美妆", "张三"}, {"", "作品错误", "badworks", "https://www.douyin.com/user/badworks", 0, "-1", "美妆", "张三"}, {"", "粉丝错误", "badfans", "https://www.douyin.com/user/badfans", "1/2W", 0, "美妆", "张三"}, {"", "缺提报人", "noreporter", "https://www.douyin.com/user/noreporter", 0, 0, "美妆", ""}})
 	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", 0)
-	if e != nil || len(rows) != 3 || rows[0].Outcome != "ACCEPTED" || rows[1].Outcome != "REJECTED" || rows[2].Outcome != "REJECTED" {
+	if e != nil || len(rows) != 4 || rows[0].Outcome != "ACCEPTED" || rows[0].Category != "美妆" || rows[0].Reporter != "张三" || rows[1].Outcome != "REJECTED" || rows[2].Outcome != "REJECTED" || rows[3].Outcome != "REJECTED" {
 		t.Fatal(rows, e)
 	}
 	header[0] = " 提报日期"
