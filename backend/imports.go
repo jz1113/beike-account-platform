@@ -31,6 +31,32 @@ type parsedRow struct {
 	Followers                                         *int64
 }
 
+type parsedImportRows struct {
+	rows  []parsedRow
+	batch int64
+	org   int64
+	index int
+}
+
+func (s *parsedImportRows) Next() bool {
+	s.index++
+	return s.index < len(s.rows)
+}
+
+func (s *parsedImportRows) Values() ([]any, error) {
+	p := s.rows[s.index]
+	raw, err := json.Marshal(p.Raw)
+	if err != nil {
+		return nil, err
+	}
+	return []any{s.batch, s.org, p.No, raw, p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, p.Outcome, p.Reason}, nil
+}
+
+func (s *parsedImportRows) Err() error { return nil }
+
+var followerPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
+var workCountPattern = regexp.MustCompile(`^[0-9]+$`)
+
 func normalizeURL(raw string) (string, string, error) {
 	u, e := url.Parse(strings.TrimSpace(raw))
 	if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
@@ -76,7 +102,7 @@ func followers(raw string) (*int64, error) {
 	if mult == 1 && strings.Contains(s, ".") {
 		return nil, errors.New("粉丝量为无单位小数，请补全人数或万/W单位")
 	}
-	if !regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`).MatchString(s) {
+	if !followerPattern.MatchString(s) {
 		return nil, errors.New("粉丝量格式无效")
 	}
 	n, ok := new(big.Rat).SetString(s)
@@ -297,7 +323,7 @@ func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedR
 			}
 			works := strings.TrimSpace(v[5])
 			if works != "" {
-				if _, err := strconv.ParseUint(works, 10, 63); err != nil || !regexp.MustCompile(`^[0-9]+$`).MatchString(works) {
+				if _, err := strconv.ParseUint(works, 10, 63); err != nil || !workCountPattern.MatchString(works) {
 					reasons = append(reasons, "作品数须为非负整数，可留空")
 				}
 			}
@@ -514,18 +540,11 @@ func processImport(ctx context.Context, id int64) error {
 		if e := tx.QueryRow(ctx, `SELECT u.active AND u.can_import AND u.role<>'VIEWER' AND o.active AND (u.org_id=$2 OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) AND ($3<>'HISTORY' OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) FROM users u JOIN organizations o ON o.id=$2 WHERE u.id=$1 FOR SHARE OF u,o`, actor, org, kind).Scan(&permitted); e != nil || !permitted {
 			return errors.New("导入权限已撤销或机构已停用")
 		}
-		batch := [][]any{}
-		for _, p := range parsed {
-			raw, e := json.Marshal(p.Raw)
-			if e != nil {
-				return e
-			}
-			batch = append(batch, []any{id, org, p.No, raw, p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, p.Outcome, p.Reason})
-		}
 		if _, e := tx.Exec(ctx, `CREATE TEMP TABLE staged_rows AS SELECT * FROM source_rows WITH NO DATA`); e != nil {
 			return e
 		}
-		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"staged_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason"}, pgx.CopyFromRows(batch)); e != nil {
+		source := &parsedImportRows{rows: parsed, batch: id, org: org, index: -1}
+		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"staged_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason"}, source); e != nil {
 			return e
 		}
 		defer tx.Exec(ctx, `DROP TABLE IF EXISTS staged_rows`)
@@ -545,51 +564,27 @@ func processImport(ctx context.Context, id int64) error {
 				return e
 			}
 		} else {
-			rows, e := tx.Query(ctx, `SELECT id,row_no FROM source_rows WHERE batch_id=$1 ORDER BY row_no`, id)
+			// First mark rows already present in the shared account or dedupe library.
+			// Keeping this separate from within-file ranking preserves the rule that
+			// a row rejected by the baseline does not reserve its otherwise-new key.
+			if _, e = tx.Exec(ctx, `UPDATE source_rows s SET outcome='DUPLICATE',reason='相同账号 ID 或主页已有效提报，或已存在于历史查重库；以首次有效提报为准' WHERE s.batch_id=$1 AND s.outcome='ACCEPTED' AND (EXISTS(SELECT 1 FROM accounts a WHERE a.platform=s.platform AND a.status<>'REJECTED' AND a.account_id=s.account_id) OR EXISTS(SELECT 1 FROM accounts a WHERE a.platform=s.platform AND a.status<>'REJECTED' AND a.url_key=s.url_key) OR EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=s.platform AND d.kind='ID' AND d.key=s.account_id) OR EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=s.platform AND d.kind='URL' AND d.key=s.url_key))`, id); e != nil {
+				return e
+			}
+			// Among rows that survived the shared baseline, reserve the first ID and
+			// URL in file order. This matches the prior row-by-row behavior without
+			// issuing several database round trips for every spreadsheet row.
+			if _, e = tx.Exec(ctx, `WITH ranked AS (SELECT id,row_number() OVER(PARTITION BY platform,account_id ORDER BY row_no) id_rank,row_number() OVER(PARTITION BY platform,url_key ORDER BY row_no) url_rank FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED'), duplicates AS (SELECT id FROM ranked WHERE id_rank>1 OR url_rank>1) UPDATE source_rows s SET outcome='DUPLICATE',reason='相同账号 ID 或主页已有效提报，或已存在于历史查重库；以首次有效提报为准' FROM duplicates d WHERE s.id=d.id`, id); e != nil {
+				return e
+			}
+			if _, e = tx.Exec(ctx, `INSERT INTO accounts(org_id,group_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,status,reason,created_at) SELECT $1,$2,$3,id,platform,nickname,account_id,homepage,url_key,followers,'READY','',$4 FROM source_rows WHERE batch_id=$5 AND outcome='ACCEPTED' ORDER BY row_no`, org, group, actor, submittedAt, id); e != nil {
+				return e
+			}
+			// Register all newly accepted IDs and URLs in one indexed operation.
+			tag, e := tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id) SELECT platform,'ID',account_id,id FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED' UNION ALL SELECT platform,'URL',url_key,id FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED' ON CONFLICT DO NOTHING`, id)
 			if e != nil {
 				return e
 			}
-			ids := map[int]int64{}
-			for rows.Next() {
-				var rid int64
-				var no int
-				if e = rows.Scan(&rid, &no); e != nil {
-					rows.Close()
-					return e
-				}
-				ids[no] = rid
-			}
-			e = rows.Err()
-			rows.Close()
-			if e != nil {
-				return e
-			}
-			for _, p := range parsed {
-				// Rejected rows remain in the audit source only, never in the account library.
-				if p.Outcome != "ACCEPTED" {
-					continue
-				}
-				var duplicate bool
-				if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE platform=$1 AND status<>'REJECTED' AND(account_id=$2 OR url_key=$3)) OR EXISTS(SELECT 1 FROM dedup_keys WHERE platform=$1 AND ((kind='ID' AND key=$2) OR (kind='URL' AND key=$3)))`, p.Platform, p.ID, p.Key).Scan(&duplicate); e != nil {
-					return e
-				}
-				if duplicate {
-					if _, e = tx.Exec(ctx, `UPDATE source_rows SET outcome='DUPLICATE',reason='相同账号 ID 或主页已有效提报，或已存在于历史查重库；以首次有效提报为准' WHERE id=$1`, ids[p.No]); e != nil {
-						return e
-					}
-					continue
-				}
-				if _, e = tx.Exec(ctx, `INSERT INTO accounts(org_id,group_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,status,reason,created_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'READY','',$11)`, org, group, actor, ids[p.No], p.Platform, p.Nickname, p.ID, p.URL, p.Key, p.Followers, submittedAt); e != nil {
-					return e
-				}
-				// Make each accepted supplier account part of the shared deduplication
-				// library immediately. Rejected and duplicate rows never reserve keys.
-				tag, e := tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id) VALUES($1,'ID',$2,$3),($1,'URL',$4,$3) ON CONFLICT DO NOTHING`, p.Platform, p.ID, ids[p.No], p.Key)
-				if e != nil {
-					return e
-				}
-				keys += tag.RowsAffected()
-			}
+			keys = tag.RowsAffected()
 		}
 		if e = tx.QueryRow(ctx, `SELECT count(*) FILTER(WHERE outcome='ACCEPTED'),count(*) FILTER(WHERE outcome='REJECTED'),count(*) FILTER(WHERE outcome='DUPLICATE') FROM source_rows WHERE batch_id=$1`, id).Scan(&accepted, &rejected, &duplicate); e != nil {
 			return e

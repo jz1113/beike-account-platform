@@ -111,7 +111,7 @@ async function action(fn:()=>Promise<void>){if(busy.value)return;busy.value=true
 async function restore(){try{me.value=await api('/me');setCSRF(me.value.csrf);await loadBase();initialPage();await load()}catch{me.value=null}finally{booting.value=false}}
 async function signIn(){await action(async()=>{await api('/login','POST',login.value);me.value=await api('/me');setCSRF(me.value.csrf);login.value={username:'',password:''};page.value='accounts';location.hash='accounts';await loadBase();await load()})}
 async function signOut(){await action(async()=>{await api('/logout','POST');currentImport.value=null;me.value=null;login.value={username:'',password:''};setCSRF('')})}
-async function loadBase(){orgs.value=await api('/organizations');groupList.value=await api('/groups');sourceOrg.value=me.value.org_id}
+async function loadBase(){const [organizations,groups]=await Promise.all([api('/organizations'),api('/groups')]);orgs.value=organizations;groupList.value=groups;sourceOrg.value=me.value.org_id}
 async function load(silent=false){
  const request=++requestNumber,target=page.value,owner=me.value?.id
  if(!silent){loading.value=true;error.value=''}
@@ -122,7 +122,7 @@ async function load(silent=false){
  if(target==='groups')result=await api('/groups')
  if(target==='users'){const [members,organizations,groups]=await Promise.all([api('/users?q='+encodeURIComponent(search.value)+'&org_id='+userOrgFilter.value+'&group_id='+userGroupFilter.value),api('/organizations'),api('/groups')]);result={members,organizations,groups}}
  if(['imports','supplier'].includes(target))result=await api('/imports')
- if(target==='history'){const [batches,data]=await Promise.all([api('/imports'),api('/history-accounts?platform='+encodeURIComponent(historyPlatform.value==='ALL'?'':historyPlatform.value)+'&status='+(historyStatus.value==='ALL'?'':historyStatus.value)+'&q='+encodeURIComponent(historyQuery.value)+'&after='+historyAfter.value)]);result={batches,data}}
+ if(target==='history'){const [batches,data,settingsData]=await Promise.all([api('/imports'),api('/history-accounts?platform='+encodeURIComponent(historyPlatform.value==='ALL'?'':historyPlatform.value)+'&status='+(historyStatus.value==='ALL'?'':historyStatus.value)+'&q='+encodeURIComponent(historyQuery.value)+'&after='+historyAfter.value),me.value?.role==='SUPER_ADMIN'?api('/settings'):Promise.resolve(null)]);result={batches,data,settings:settingsData}}
  if(target==='accounts')result=await api(`/accounts?pending_only=true&q=${encodeURIComponent(search.value)}&status=${status.value}&after=${after.value}&org_id=${accountOrg.value}&limit=${pageSize.value}&start_date=${importStart.value||''}&end_date=${importEnd.value||''}`)
  if(target==='exports')result=await api('/exports')
  if(target==='settings')result=await api('/settings')
@@ -133,7 +133,7 @@ async function load(silent=false){
  if(target==='groups')groupList.value=result
  if(target==='users'){users.value=result.members;orgs.value=result.organizations;groupList.value=result.groups}
  if(['imports','supplier'].includes(target))imports.value=result
- if(target==='history'){imports.value=result.batches;historyData.value=result.data;if(me.value?.role==='SUPER_ADMIN')settings.value=await api('/settings')}
+ if(target==='history'){imports.value=result.batches;historyData.value=result.data;if(result.settings)settings.value=result.settings}
  if(target==='accounts'){accounts.value=result.items;total.value=result.total;next.value=result.next}
  if(target==='exports')exports.value=result
  if(target==='settings')settings.value=result
@@ -200,8 +200,21 @@ const date=(v:string)=>new Date(v).toLocaleString('zh-CN',{hour12:false,timeZone
 const count=(v:number)=>Number(v||0).toLocaleString()
 const supplierOrgs=computed(()=>orgs.value.filter(o=>o.kind==='SUPPLIER'&&o.active))
 let timer:ReturnType<typeof setInterval>
+let lastImportListRefresh=0
+async function refreshImportList(){
+ const target=page.value
+ const wasRunning=imports.value.some(i=>['QUEUED','RUNNING'].includes(i.state))
+ if(!wasRunning)return
+ try{
+  const updated=await api('/imports')
+  if(target!==page.value||!me.value)return
+  const stillRunning=updated.some((i:any)=>['QUEUED','RUNNING'].includes(i.state))
+  imports.value=updated
+  if(wasRunning&&!stillRunning&&target==='history')await load()
+ }catch{}
+}
 function expired(){requestNumber++;loading.value=false;currentImport.value=null;dialog.value='';workspaceImport.value=false;me.value=null;login.value={username:'',password:''};setCSRF('')}
-onMounted(()=>{void restore();window.addEventListener('unauthorized',expired);window.addEventListener('hashchange',hashChanged);timer=setInterval(()=>{void checkCurrentImport();if(me.value&&!busy.value&&!loading.value&&['imports','supplier','history'].includes(page.value)&&imports.value.some(i=>['QUEUED','RUNNING'].includes(i.state)))void load(true)},2500)})
+onMounted(()=>{void restore();window.addEventListener('unauthorized',expired);window.addEventListener('hashchange',hashChanged);timer=setInterval(()=>{if(!me.value||busy.value||loading.value)return;void checkCurrentImport();if(['imports','supplier','history'].includes(page.value)&&runningImports.value&&Date.now()-lastImportListRefresh>=10000){lastImportListRefresh=Date.now();void refreshImportList()}},5000)})
 onUnmounted(()=>{clearInterval(timer);window.removeEventListener('unauthorized',expired);window.removeEventListener('hashchange',hashChanged)})
 watch(()=>form.value.role,r=>{if(r==='VIEWER')form.value.can_import=false})
 watch(compact,v=>localStorage.setItem('beike-density',v?'compact':'comfortable'))

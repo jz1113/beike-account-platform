@@ -328,20 +328,53 @@ func historyAccounts(w http.ResponseWriter, r *http.Request, u User) error {
 	if !u.global() {
 		return errForbidden
 	}
+	status := r.URL.Query().Get("status")
+	if status != "" && status != "ACCEPTED" && status != "DUPLICATE" && status != "REJECTED" {
+		return invalid("无效的历史数据状态")
+	}
+	platform := r.URL.Query().Get("platform")
+	search := strings.TrimSpace(r.URL.Query().Get("q"))
+	batchID := queryID(r, "batch_id")
 	var items []map[string]any
 	var total int64
 	var summaryTotal, accepted, duplicate, rejected int64
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		if e := tx.QueryRow(r.Context(), `SELECT count(*),count(*) FILTER(WHERE s.outcome='ACCEPTED'),count(*) FILTER(WHERE s.outcome='DUPLICATE'),count(*) FILTER(WHERE s.outcome='REJECTED') FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.kind='HISTORY' AND ($1='' OR s.platform=$1) AND (s.nickname ILIKE $2 OR s.account_id ILIKE $2 OR s.homepage ILIKE $2) AND ($3::bigint=0 OR i.id=$3)`, r.URL.Query().Get("platform"), "%"+r.URL.Query().Get("q")+"%", queryID(r, "batch_id")).Scan(&summaryTotal, &accepted, &duplicate, &rejected); e != nil {
-			return e
+		if search == "" && platform == "" {
+			if e := tx.QueryRow(r.Context(), `SELECT COALESCE(sum(total),0),COALESCE(sum(accepted),0),COALESCE(sum(duplicates),0),COALESCE(sum(rejected),0) FROM imports WHERE kind='HISTORY' AND state='COMPLETED' AND ($1::bigint=0 OR id=$1)`, batchID).Scan(&summaryTotal, &accepted, &duplicate, &rejected); e != nil {
+				return e
+			}
+		} else {
+			query := `SELECT count(*) FILTER(WHERE $3='' OR s.outcome=$3),count(*),count(*) FILTER(WHERE s.outcome='ACCEPTED'),count(*) FILTER(WHERE s.outcome='DUPLICATE'),count(*) FILTER(WHERE s.outcome='REJECTED') FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.kind='HISTORY' AND ($1='' OR s.platform=$1) AND ($2::bigint=0 OR i.id=$2)`
+			args := []any{platform, batchID, status}
+			if search != "" {
+				args = append(args, "%"+search+"%")
+				query += ` AND (s.nickname ILIKE $4 OR s.account_id ILIKE $4 OR s.homepage ILIKE $4)`
+			}
+			if e := tx.QueryRow(r.Context(), query, args...).Scan(&total, &summaryTotal, &accepted, &duplicate, &rejected); e != nil {
+				return e
+			}
 		}
-		args := []any{queryID(r, "batch_id"), r.URL.Query().Get("status"), "%" + r.URL.Query().Get("q") + "%", r.URL.Query().Get("platform")}
-		filter := ` FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.kind='HISTORY' AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR s.outcome=$2) AND (s.nickname ILIKE $3 OR s.account_id ILIKE $3 OR s.homepage ILIKE $3) AND ($4='' OR s.platform=$4)`
-		if e := tx.QueryRow(r.Context(), `SELECT count(*)`+filter, args...).Scan(&total); e != nil {
-			return e
+		if search == "" && platform == "" {
+			switch status {
+			case "ACCEPTED":
+				total = accepted
+			case "DUPLICATE":
+				total = duplicate
+			case "REJECTED":
+				total = rejected
+			default:
+				total = summaryTotal
+			}
+		}
+		args := []any{batchID, status, platform}
+		filter := ` FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.kind='HISTORY' AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR s.outcome=$2) AND ($3='' OR s.platform=$3)`
+		if search != "" {
+			args = append(args, "%"+search+"%")
+			filter += ` AND (s.nickname ILIKE $4 OR s.account_id ILIKE $4 OR s.homepage ILIKE $4)`
 		}
 		args = append(args, queryID(r, "after"))
-		rows, e := tx.Query(r.Context(), `SELECT s.id,s.platform,s.nickname,s.account_id,s.homepage,s.outcome,s.reason,i.id batch_id,i.filename,i.created_at submitted_at`+filter+` AND s.id>$5 ORDER BY s.id LIMIT 51`, args...)
+		filter += ` AND s.id>$` + strconv.Itoa(len(args)) + ` ORDER BY s.id LIMIT 51`
+		rows, e := tx.Query(r.Context(), `SELECT s.id,s.platform,s.nickname,s.account_id,s.homepage,s.outcome,s.reason,i.id batch_id,i.filename,i.created_at submitted_at`+filter, args...)
 		if e != nil {
 			return e
 		}

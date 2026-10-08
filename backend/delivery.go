@@ -117,18 +117,15 @@ func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 			return e
 		}
 		if u.global() {
-			var keys, source int64
+			var keys int64
 			if e = tx.QueryRow(r.Context(), `SELECT count(*) FROM dedup_keys`).Scan(&keys); e != nil {
 				return e
 			}
-			if e = tx.QueryRow(r.Context(), `SELECT COALESCE(sum(total),0) FROM imports WHERE kind='HISTORY' AND state='COMPLETED'`).Scan(&source); e != nil {
-				return e
-			}
-			result["history_keys"], result["history_rows"] = keys, source
 			var ht, ha, hd, hr int64
-			if e = tx.QueryRow(r.Context(), `SELECT count(*),count(*) FILTER(WHERE s.outcome='ACCEPTED'),count(*) FILTER(WHERE s.outcome='DUPLICATE'),count(*) FILTER(WHERE s.outcome='REJECTED') FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.kind='HISTORY' AND ($1::timestamptz IS NULL OR i.created_at >= $1) AND ($2::timestamptz IS NULL OR i.created_at < $2)`, start, end).Scan(&ht, &ha, &hd, &hr); e != nil {
+			if e = tx.QueryRow(r.Context(), `SELECT COALESCE(sum(total),0),COALESCE(sum(accepted),0),COALESCE(sum(duplicates),0),COALESCE(sum(rejected),0) FROM imports WHERE kind='HISTORY' AND state='COMPLETED' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at < $2)`, start, end).Scan(&ht, &ha, &hd, &hr); e != nil {
 				return e
 			}
+			result["history_keys"], result["history_rows"] = keys, ht
 			result["history"] = map[string]int64{"total": ht, "accepted": ha, "duplicate": hd, "rejected": hr}
 
 		}
