@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import {defineAsyncComponent,computed,onMounted,onUnmounted,ref,watch} from 'vue'
 import {ElMessage,ElMessageBox} from 'element-plus'
-import {DataAnalysis,OfficeBuilding,User as UserIcon,Connection,Upload,Document,Download,Clock,Setting,ArrowRight,Search,Refresh,Lock,Plus,Close,Check,Files} from '@element-plus/icons-vue'
+import {DataAnalysis,OfficeBuilding,User as UserIcon,Connection,Upload,Document,Download,Clock,Setting,Search,Refresh,Lock,Plus,Close,Check,Files} from '@element-plus/icons-vue'
 import {api,createIdempotencyKey,download,setCSRF} from './api'
 const DashboardDetails=defineAsyncComponent(()=>import('./DashboardDetails.vue'))
 const dashboardDetail=ref('')
@@ -310,7 +310,6 @@ watch(()=>form.value.org_id,()=>{if(form.value.group_id&&!formGroups.value.some(
             class="new-login-button"
           >
             <span>{{ busy ? '正在验证登录…' : '登录工作台' }}</span>
-            <el-icon class="btn-arrow"><ArrowRight/></el-icon>
           </el-button>
         </form>
       </div>
