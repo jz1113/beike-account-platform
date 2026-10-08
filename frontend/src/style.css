@@ -112,12 +112,8 @@
 .account-import-modal .import-bottom-actions{flex-shrink:0;align-self:flex-end;padding-top:0}
 @media(max-width:760px){.account-import-modal .el-dialog__footer{flex-wrap:wrap}.account-import-modal .import-bottom-info{flex-basis:100%}.account-import-modal .import-bottom-actions{margin-left:auto}}
 
-/* Subtle translucent controls for the top navigation. */
-.simple-header nav button,.simple-header .simple-logout{min-height:38px;padding:9px 16px;border:1px solid #d8e1ed;border-radius:12px;background:linear-gradient(160deg,#ffffffed,#ffffff80);box-shadow:inset 0 1px 0 #fff,0 2px 5px #26395406;backdrop-filter:blur(14px);-webkit-backdrop-filter:blur(14px);transition:background .16s,border-color .16s,box-shadow .16s}
-.simple-header nav button:hover{background:#ffffffed;border-color:#b8c9df;box-shadow:inset 0 1px 0 #fff,0 3px 8px #2639540d}
-.simple-header nav button.active{color:#315ed7;border-color:#c6d5fa;background:linear-gradient(160deg,#f6f9ff,#e7efffd9);box-shadow:inset 0 1px 0 #fff,0 2px 5px #3268e80a}
-.simple-header .simple-logout{color:#df3552;border-color:#f0d4db;background:linear-gradient(160deg,#fffefe,#fff3f5b3)}
-.simple-header .simple-logout:hover{border-color:#eab5c1;background:#fff2f5}
+/* Top navigation spacing and transition rules */
+.simple-header nav button,.simple-header .simple-logout{min-height:38px;padding:9px 16px;font-size:13px}
 @media(prefers-reduced-motion:reduce){.simple-header nav button,.simple-header .simple-logout{transition:none}}
 
 /* Role-based personal center. */
@@ -163,12 +159,9 @@
 .profile-reference .profile-details-panel dd{background:none;border:0;border-radius:0;min-height:0;padding:0;font-size:14px;line-height:1.6;color:#344359}
 @media(max-width:600px){.profile-reference .profile-details-panel{padding:20px}.profile-reference .profile-details-panel dl{gap:20px}}
 
-/* Distinct functional colors, including when the control is not selected. */
-body .simple-header nav button[data-section="accounts"]{color:#2563d6;border-color:#b8cff8;background:linear-gradient(150deg,#f6faff,#e3eeffdb)}
-body .simple-header nav button[data-section="profile"]{color:#7950b9;border-color:#d4c3ee;background:linear-gradient(150deg,#fdfaff,#eee5fadb)}
-body .simple-header nav button.active{box-shadow:inset 0 1px 0 #fff,0 0 0 1px currentColor;font-weight:600}
-body .simple-header button.simple-logout{color:#d52f4c;border-color:#efafbd;background:linear-gradient(150deg,#fff7f9,#ffe3ebdb)}
-body .simple-header button.simple-logout:hover{color:#b71f3a;border-color:#e68da2;background:#ffe1e9}
+/* Navigation controls leverage specular-buttons for dynamic edge reflection matched to text color. */
+.simple-header nav button,.simple-header .simple-logout{min-height:38px;padding:9px 16px;font-size:13px}
+
 
 /* One navigation group keeps all three header actions evenly spaced. */
 .simple-header nav{column-gap:8px}
