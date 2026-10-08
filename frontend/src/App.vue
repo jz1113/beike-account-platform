@@ -170,7 +170,7 @@ if(uploadKind!=='HISTORY'){
   }catch(reason){if(reason==='cancel'||reason==='close')return;throw reason}
  }else{sourceOrg.value=me.value.org_id}
 }
-if(!sourceOrg.value)throw new Error('请选择来源机构');const f=new FormData();f.append('file',uploadFile);f.append('kind',uploadKind);f.append('org_id',String(sourceOrg.value));const result=await api('/imports','POST',f);if(me.value?.id!==uploadOwner)return;currentImport.value={...result,filename:uploadFile.name,state:result.state||'QUEUED'};importProgressError.value='';clearFile();workspaceImport.value=false;ElMessage.success('文件已接收，正在后台处理');await checkCurrentImport(true);await load()})}
+if(!sourceOrg.value)throw new Error('请选择来源机构');const f=new FormData();f.append('file',uploadFile);f.append('kind',uploadKind);f.append('org_id',String(sourceOrg.value));const result=await api('/imports','POST',f,undefined,600_000);if(me.value?.id!==uploadOwner)return;currentImport.value={...result,filename:uploadFile.name,state:result.state||'QUEUED'};importProgressError.value='';clearFile();workspaceImport.value=false;ElMessage.success('文件已接收，正在后台处理');await checkCurrentImport(true);await load()})}
 async function showRows(batch:any,direction:'first'|'next'|'previous'='first'){
  const targetCursor=direction==='first'?0:direction==='next'?rowAfter.value:rowTrail.value[rowTrail.value.length-1]??0
  await action(async()=>{const data=await api(`/imports/${batch.id}/rows?after=${targetCursor}`)

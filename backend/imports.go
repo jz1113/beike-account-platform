@@ -409,8 +409,9 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 		group = u.GroupID
 	}
 	e = transaction(r.Context(), u, func(tx pgx.Tx) error {
-		// Serialize receipt with processing so committed batch order defines priority.
-		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811100)`); err != nil {
+		// Serialize receipts so commit order matches id order; must not share the
+		// processing lock, or uploads stall while a large batch is being deduplicated.
+		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811101)`); err != nil {
 			return err
 		}
 		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,created_at) SELECT $1,$2,$3,$4,$5,$6,$7,min_followers,clock_timestamp() FROM settings WHERE id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
@@ -533,23 +534,18 @@ func processImport(ctx context.Context, id int64) error {
 		return e
 	}
 	return transaction(ctx, system, func(tx pgx.Tx) error {
+		// Bulk-load this batch's rows before taking the shared lock; they are
+		// invisible to other transactions until commit, so only dedup needs it.
+		source := &parsedImportRows{rows: parsed, batch: id, org: org, index: -1}
+		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"source_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason"}, source); e != nil {
+			return e
+		}
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
 			return e
 		}
 		var permitted bool
 		if e := tx.QueryRow(ctx, `SELECT u.active AND u.can_import AND u.role<>'VIEWER' AND o.active AND (u.org_id=$2 OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) AND ($3<>'HISTORY' OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) FROM users u JOIN organizations o ON o.id=$2 WHERE u.id=$1 FOR SHARE OF u,o`, actor, org, kind).Scan(&permitted); e != nil || !permitted {
 			return errors.New("导入权限已撤销或机构已停用")
-		}
-		if _, e := tx.Exec(ctx, `CREATE TEMP TABLE staged_rows AS SELECT * FROM source_rows WITH NO DATA`); e != nil {
-			return e
-		}
-		source := &parsedImportRows{rows: parsed, batch: id, org: org, index: -1}
-		if _, e := tx.CopyFrom(ctx, pgx.Identifier{"staged_rows"}, []string{"batch_id", "org_id", "row_no", "raw", "platform", "nickname", "account_id", "homepage", "url_key", "followers", "outcome", "reason"}, source); e != nil {
-			return e
-		}
-		defer tx.Exec(ctx, `DROP TABLE IF EXISTS staged_rows`)
-		if _, e := tx.Exec(ctx, `INSERT INTO source_rows(batch_id,org_id,row_no,raw,platform,nickname,account_id,homepage,url_key,followers,outcome,reason) SELECT batch_id,org_id,row_no,raw,platform,nickname,account_id,homepage,url_key,followers,outcome,reason FROM staged_rows`); e != nil {
-			return e
 		}
 		var accepted, rejected, duplicate, keys int64
 		if kind == "HISTORY" {
