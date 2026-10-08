@@ -1,5 +1,5 @@
 [Unit]
-Description=Beike Platform independent web entry :8090
+Description=Beike Platform internal web entry :8090
 After=network.target beike-platform.service
 [Service]
 Type=simple

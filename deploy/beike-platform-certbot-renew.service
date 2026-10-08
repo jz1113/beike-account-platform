@@ -1,0 +1,8 @@
+[Unit]
+Description=Renew the Beike Platform public-IP TLS certificate
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/beike-platform/certbot-venv/bin/certbot renew --config-dir /etc/beike-platform/letsencrypt --work-dir /var/lib/beike-platform/letsencrypt --logs-dir /var/log/beike-platform/letsencrypt --deploy-hook /usr/local/sbin/beike-platform-certbot-reload

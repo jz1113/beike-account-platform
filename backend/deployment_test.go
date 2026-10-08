@@ -3,13 +3,13 @@ package main
 import "testing"
 
 func TestDeploymentOriginIsolation(t *testing.T) {
-	t.Setenv("ALLOWED_ORIGINS", "http://103.108.66.184:8090, https://accounts.example.com")
-	for _, origin := range []string{"", "http://103.108.66.184:8090", "https://accounts.example.com"} {
+	t.Setenv("ALLOWED_ORIGINS", "https://103.108.66.184, https://accounts.example.com")
+	for _, origin := range []string{"", "https://103.108.66.184", "https://accounts.example.com"} {
 		if !allowedOrigin(origin) {
 			t.Fatalf("rejected configured origin %q", origin)
 		}
 	}
-	for _, origin := range []string{"http://103.108.66.184", "http://localhost:5178", "https://accounts.example.com.evil.test", "null"} {
+	for _, origin := range []string{"http://103.108.66.184:8090", "http://localhost:5178", "https://accounts.example.com.evil.test", "null"} {
 		if allowedOrigin(origin) {
 			t.Fatalf("accepted unconfigured origin %q", origin)
 		}

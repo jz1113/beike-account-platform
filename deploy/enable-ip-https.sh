@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+test "$(id -u)" = 0
+ip_address="${1:-103.108.66.184}"
+script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+certbot="/opt/beike-platform/certbot-venv/bin/certbot"
+
+test -f /etc/beike-platform/app.env
+test -f /etc/nginx/nginx.conf
+test -d /var/www/html
+nginx -T 2>/dev/null | grep -Fq 'include /etc/nginx/conf.d/*.conf;'
+nginx -T 2>/dev/null | grep -Fq '/.well-known/acme-challenge/'
+nginx -T 2>/dev/null | grep -Fq 'root /var/www/html;'
+
+if ! test -x "$certbot"; then
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y python3.10-venv
+  python3 -m venv /opt/beike-platform/certbot-venv
+fi
+version="$($certbot --version 2>/dev/null | awk '{print $2}' || true)"
+if test -z "$version"; then version=0.0.0; fi
+major="${version%%.*}"
+minor="${version#*.}"
+minor="${minor%%.*}"
+if (( major < 5 || (major == 5 && minor < 4) )); then
+  /opt/beike-platform/certbot-venv/bin/pip install --disable-pip-version-check --upgrade 'certbot>=5.4,<6'
+fi
+
+if ! "$certbot" certificates --config-dir /etc/beike-platform/letsencrypt \
+    --work-dir /var/lib/beike-platform/letsencrypt \
+    --logs-dir /var/log/beike-platform/letsencrypt 2>/dev/null \
+    | grep -Fq "$ip_address"; then
+  "$certbot" certonly --non-interactive --agree-tos \
+    --register-unsafely-without-email --webroot -w /var/www/html \
+    --ip-address "$ip_address" --preferred-profile shortlived \
+    --cert-name beike-platform-ip \
+    --config-dir /etc/beike-platform/letsencrypt \
+    --work-dir /var/lib/beike-platform/letsencrypt \
+    --logs-dir /var/log/beike-platform/letsencrypt
+fi
+
+install -m 644 "$script_dir/nginx-ip-https.conf" /etc/nginx/conf.d/beike-platform-ip-https.conf
+install -m 755 "$script_dir/beike-platform-certbot-reload" /usr/local/sbin/beike-platform-certbot-reload
+install -m 644 "$script_dir/beike-platform-certbot-renew.service" /etc/systemd/system/
+install -m 644 "$script_dir/beike-platform-certbot-renew.timer" /etc/systemd/system/
+
+python3 - "$ip_address" <<'PY'
+import os
+import pathlib
+import sys
+import tempfile
+
+path = pathlib.Path('/etc/beike-platform/app.env')
+values = {
+    'ALLOWED_ORIGINS': f'https://{sys.argv[1]}',
+    'COOKIE_SECURE': 'true',
+}
+lines = path.read_text().splitlines()
+seen = set()
+updated = []
+for line in lines:
+    key, separator, _ = line.partition('=')
+    if separator and key in values:
+        updated.append(f'{key}={values[key]}')
+        seen.add(key)
+    else:
+        updated.append(line)
+for key, value in values.items():
+    if key not in seen:
+        updated.append(f'{key}={value}')
+fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.app.env.')
+try:
+    with os.fdopen(fd, 'w') as file:
+        file.write('\n'.join(updated) + '\n')
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, path)
+finally:
+    if os.path.exists(temporary):
+        os.unlink(temporary)
+PY
+
+install -m 644 "$script_dir/nginx.conf" /etc/beike-platform/nginx.conf
+nginx -t
+/usr/sbin/nginx -t -c /etc/beike-platform/nginx.conf
+systemctl daemon-reload
+systemctl restart beike-platform.service
+systemctl restart beike-platform-web.service
+systemctl reload nginx.service
+if ufw status | grep -q '8090/tcp'; then
+  yes | ufw delete allow 8090/tcp || true
+fi
+systemctl enable --now beike-platform-certbot-renew.timer
+
+curl --fail --silent --show-error --resolve "${ip_address}:443:127.0.0.1" "https://${ip_address}/api/health" >/dev/null
+curl --fail --silent --show-error --resolve "${ip_address}:443:127.0.0.1" "https://${ip_address}/" >/dev/null
+curl --fail --silent --show-error http://127.0.0.1:8090/api/health >/dev/null
+echo "HTTPS is ready at https://${ip_address}/"
