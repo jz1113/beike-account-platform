@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"github.com/jackc/pgx/v5"
 	"golang.org/x/crypto/bcrypt"
 	"net/http"
@@ -324,6 +325,28 @@ func logs(w http.ResponseWriter, r *http.Request, u User) error {
 	return nil
 }
 
+func historyConditions(batchID int64, status, platform, search string) (string, []any) {
+	where := ` WHERE i.kind='HISTORY'`
+	args := []any{}
+	if batchID != 0 {
+		args = append(args, batchID)
+		where += fmt.Sprintf(` AND i.id=$%d`, len(args))
+	}
+	if status != "" {
+		args = append(args, status)
+		where += fmt.Sprintf(` AND s.outcome=$%d`, len(args))
+	}
+	if platform != "" {
+		args = append(args, platform)
+		where += fmt.Sprintf(` AND s.platform=$%d`, len(args))
+	}
+	if search != "" {
+		args = append(args, "%"+search+"%")
+		where += fmt.Sprintf(` AND (s.nickname ILIKE $%d OR s.account_id ILIKE $%d OR s.homepage ILIKE $%d)`, len(args), len(args), len(args))
+	}
+	return where, args
+}
+
 func historyAccounts(w http.ResponseWriter, r *http.Request, u User) error {
 	if !u.global() {
 		return errForbidden
@@ -344,12 +367,13 @@ func historyAccounts(w http.ResponseWriter, r *http.Request, u User) error {
 				return e
 			}
 		} else {
-			query := `SELECT count(*) FILTER(WHERE $3='' OR s.outcome=$3),count(*),count(*) FILTER(WHERE s.outcome='ACCEPTED'),count(*) FILTER(WHERE s.outcome='DUPLICATE'),count(*) FILTER(WHERE s.outcome='REJECTED') FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.kind='HISTORY' AND ($1='' OR s.platform=$1) AND ($2::bigint=0 OR i.id=$2)`
-			args := []any{platform, batchID, status}
-			if search != "" {
-				args = append(args, "%"+search+"%")
-				query += ` AND (s.nickname ILIKE $4 OR s.account_id ILIKE $4 OR s.homepage ILIKE $4)`
+			where, args := historyConditions(batchID, "", platform, search)
+			totalExpr := `count(*)`
+			if status != "" {
+				args = append(args, status)
+				totalExpr = fmt.Sprintf(`count(*) FILTER(WHERE s.outcome=$%d)`, len(args))
 			}
+			query := fmt.Sprintf(`SELECT %s,count(*),count(*) FILTER(WHERE s.outcome='ACCEPTED'),count(*) FILTER(WHERE s.outcome='DUPLICATE'),count(*) FILTER(WHERE s.outcome='REJECTED') FROM source_rows s JOIN imports i ON i.id=s.batch_id%s`, totalExpr, where)
 			if e := tx.QueryRow(r.Context(), query, args...).Scan(&total, &summaryTotal, &accepted, &duplicate, &rejected); e != nil {
 				return e
 			}
@@ -366,15 +390,9 @@ func historyAccounts(w http.ResponseWriter, r *http.Request, u User) error {
 				total = summaryTotal
 			}
 		}
-		args := []any{batchID, status, platform}
-		filter := ` FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.kind='HISTORY' AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR s.outcome=$2) AND ($3='' OR s.platform=$3)`
-		if search != "" {
-			args = append(args, "%"+search+"%")
-			filter += ` AND (s.nickname ILIKE $4 OR s.account_id ILIKE $4 OR s.homepage ILIKE $4)`
-		}
+		where, args := historyConditions(batchID, status, platform, search)
 		args = append(args, queryID(r, "after"))
-		filter += ` AND s.id>$` + strconv.Itoa(len(args)) + ` ORDER BY s.id LIMIT 51`
-		rows, e := tx.Query(r.Context(), `SELECT s.id,s.platform,s.nickname,s.account_id,s.homepage,s.outcome,s.reason,i.id batch_id,i.filename,i.created_at submitted_at`+filter, args...)
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT s.id,s.platform,s.nickname,s.account_id,s.homepage,s.outcome,s.reason,i.id batch_id,i.filename,i.created_at submitted_at FROM source_rows s JOIN imports i ON i.id=s.batch_id%s AND s.id>$%d ORDER BY s.id LIMIT 51`, where, len(args)), args...)
 		if e != nil {
 			return e
 		}

@@ -37,7 +37,15 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 		end = &exclusive
 	}
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		filter := ` WHERE ($1='' OR a.status=$1) AND (a.nickname ILIKE $2 OR a.account_id ILIKE $2) AND ($3::bigint=0 OR a.org_id=$3) AND ($4::timestamptz IS NULL OR i.created_at >= $4) AND ($5::timestamptz IS NULL OR i.created_at < $5)`
+		args := []any{r.URL.Query().Get("status")}
+		filter := ` WHERE ($1='' OR a.status=$1)`
+		if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+			args = append(args, "%"+q+"%")
+			filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d)`, len(args), len(args))
+		}
+		args = append(args, queryID(r, "org_id"), start, end)
+		orgN, startN, endN := len(args)-2, len(args)-1, len(args)
+		filter += fmt.Sprintf(` AND ($%d::bigint=0 OR a.org_id=$%d) AND ($%d::timestamptz IS NULL OR i.created_at >= $%d) AND ($%d::timestamptz IS NULL OR i.created_at < $%d)`, orgN, orgN, startN, startN, endN, endN)
 		if r.URL.Query().Get("pending_only") == "true" {
 			filter += ` AND a.status='READY' AND a.review_state='PENDING'`
 		}
@@ -58,12 +66,11 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 			filter = strings.ReplaceAll(filter, "i.created_at", "a.created_at")
 		}
 
-		state := r.URL.Query().Get("status")
-		q := "%" + r.URL.Query().Get("q") + "%"
-		if e := tx.QueryRow(r.Context(), `SELECT count(*) FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id`+filter, state, q, queryID(r, "org_id"), start, end).Scan(&total); e != nil {
+		if e := tx.QueryRow(r.Context(), `SELECT count(*) FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id`+filter, args...).Scan(&total); e != nil {
 			return e
 		}
-		rows, e := tx.Query(r.Context(), `SELECT a.id,o.name org_name,a.platform,a.nickname,a.account_id,a.homepage,a.followers,s.raw->>5 works,a.status,a.review_state,a.reason,a.created_at,i.created_at imported_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id`+filter+` AND a.id>$6 ORDER BY a.id LIMIT $7`, state, q, queryID(r, "org_id"), start, end, queryID(r, "after"), limit+1)
+		listArgs := append(append([]any{}, args...), queryID(r, "after"), limit+1)
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,o.name org_name,a.platform,a.nickname,a.account_id,a.homepage,a.followers,s.raw->>5 works,a.status,a.review_state,a.reason,a.created_at,i.created_at imported_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT $%d`, filter, len(args)+1, len(args)+2), listArgs...)
 		if e != nil {
 			return e
 		}

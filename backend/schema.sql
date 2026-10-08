@@ -44,3 +44,11 @@ ALTER TABLE account_reviews FORCE ROW LEVEL SECURITY;
 DO $$ BEGIN IF NOT EXISTS(SELECT 1 FROM pg_policies WHERE tablename='account_reviews' AND policyname='org_scope') THEN CREATE POLICY org_scope ON account_reviews USING(scoped_org(org_id)) WITH CHECK(scoped_org(org_id)); END IF; END $$;
 GRANT SELECT,INSERT ON account_reviews TO beike_app;
 GRANT USAGE,SELECT ON SEQUENCE account_reviews_id_seq TO beike_app;
+
+CREATE EXTENSION IF NOT EXISTS pg_trgm;
+CREATE INDEX IF NOT EXISTS source_nickname_trgm ON source_rows USING gin (nickname gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS source_account_id_trgm ON source_rows USING gin (account_id gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS source_homepage_trgm ON source_rows USING gin (homepage gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS account_nickname_trgm ON accounts USING gin (nickname gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS account_account_id_trgm ON accounts USING gin (account_id gin_trgm_ops);
+CREATE INDEX IF NOT EXISTS source_platform_outcome ON source_rows(platform, outcome);

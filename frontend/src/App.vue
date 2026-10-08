@@ -13,9 +13,9 @@ function toggleOrganization(id:number){expandedOrganizations.value=expandedOrgan
 function newChildOrganization(id:number){edit('group');form.value.org_id=id;expandedOrganizations.value=[...new Set([...expandedOrganizations.value,id])]}
 const historyTab=ref('records')
 const historyData=ref<any>({items:[],total:0,next:0}),historyPlatform=ref('ALL'),historyStatus=ref('ALL'),historyQuery=ref(''),historyAfter=ref(0),historyTrail=ref<number[]>([])
-function historySearch(){historyAfter.value=0;historyTrail.value=[];void load()}
-function historyNext(){if(loading.value||!historyData.value.next)return;historyTrail.value.push(historyAfter.value);historyAfter.value=historyData.value.next;void load()}
-function historyPrevious(){if(loading.value||!historyTrail.value.length)return;historyAfter.value=historyTrail.value.pop()||0;void load()}
+function historySearch(){historyAfter.value=0;historyTrail.value=[];void loadHistory()}
+function historyNext(){if(loading.value||!historyData.value.next)return;historyTrail.value.push(historyAfter.value);historyAfter.value=historyData.value.next;void loadHistory()}
+function historyPrevious(){if(loading.value||!historyTrail.value.length)return;historyAfter.value=historyTrail.value.pop()||0;void loadHistory()}
 const dashboardStart=ref(''),dashboardEnd=ref(''),dashboardAppliedStart=ref(''),dashboardAppliedEnd=ref('')
 function applyDashboard(){if(dashboardStart.value&&dashboardEnd.value&&dashboardStart.value>dashboardEnd.value){ElMessage.error('结束日期不能早于开始日期');return}dashboardAppliedStart.value=dashboardStart.value;dashboardAppliedEnd.value=dashboardEnd.value;void load()}
 function dashboardQuick(days:number){const today=new Date(Date.now()+8*3600000);dashboardEnd.value=today.toISOString().slice(0,10);today.setUTCDate(today.getUTCDate()-days+1);dashboardStart.value=today.toISOString().slice(0,10);applyDashboard()}
@@ -92,7 +92,9 @@ const selectedOrg=computed(()=>orgs.value.find(o=>o.id===sourceOrg.value))
 const formGroups=computed(()=>groupList.value.filter(g=>g.org_id===form.value.org_id))
 const formOrgKind=computed(()=>orgs.value.find(o=>o.id===form.value.org_id)?.kind)
 const pageTitles = new Set(['reviews','review-logs','profile','dashboard','accounts','supplier','history','imports','exports','organizations','groups','users','settings','logs'])
-let requestNumber=0
+let requestNumber=0,directoryLoaded=false,settingsLoaded=false
+function rememberSettings(){settingsLoaded=true}
+function historyQueryPath(){return '/history-accounts?platform='+encodeURIComponent(historyPlatform.value==='ALL'?'':historyPlatform.value)+'&status='+(historyStatus.value==='ALL'?'':historyStatus.value)+'&q='+encodeURIComponent(historyQuery.value)+'&after='+historyAfter.value}
 function initialPage(){const target=location.hash.slice(1)==='data'?'accounts':location.hash.slice(1);if(location.hash==='#data')history.replaceState(null,'','#accounts');page.value=navigation.value.some(n=>n.id===target)?target:'accounts';if(page.value==='review-logs'){page.value='accounts';reviewLogsOpen.value=true;history.replaceState(null,'','#accounts')}prepareSource();document.title=`${title.value} · 贝壳新媒体平台`}
 function prepareSource(){if(page.value==='supplier')sourceOrg.value=global.value?supplierOrgs.value[0]?.id:me.value?.org_id;else if(page.value==='history')sourceOrg.value=orgs.value.find(o=>o.kind==='BEIKE')?.id}
 function hashChanged(){if(location.hash==='#data'){history.replaceState(null,'','#accounts');go('accounts',false);return}const target=location.hash.slice(1);if(target!==page.value&&navigation.value.some(n=>n.id===target))go(target,false)}
@@ -111,21 +113,33 @@ async function action(fn:()=>Promise<void>){if(busy.value)return;busy.value=true
 async function restore(){try{me.value=await api('/me');setCSRF(me.value.csrf);await loadBase();initialPage();await load()}catch{me.value=null}finally{booting.value=false}}
 async function signIn(){await action(async()=>{await api('/login','POST',login.value);me.value=await api('/me');setCSRF(me.value.csrf);login.value={username:'',password:''};page.value='accounts';location.hash='accounts';await loadBase();await load()})}
 async function signOut(){await action(async()=>{await api('/logout','POST');currentImport.value=null;me.value=null;login.value={username:'',password:''};setCSRF('')})}
-async function loadBase(){const [organizations,groups]=await Promise.all([api('/organizations'),api('/groups')]);orgs.value=organizations;groupList.value=groups;sourceOrg.value=me.value.org_id}
+async function loadBase(){const [organizations,groups]=await Promise.all([api('/organizations'),api('/groups')]);orgs.value=organizations;groupList.value=groups;directoryLoaded=true;sourceOrg.value=me.value.org_id}
+async function loadDirectory(){if(directoryLoaded)return {organizations:orgs.value,groups:groupList.value};const [organizations,groups]=await Promise.all([api('/organizations'),api('/groups')]);orgs.value=organizations;groupList.value=groups;directoryLoaded=true;return {organizations,groups}}
+async function loadHistory(silent=false){
+ const request=++requestNumber,owner=me.value?.id
+ if(!silent){loading.value=true;error.value=''}
+ try{
+  const data=await api(historyQueryPath())
+  if(request!==requestNumber||page.value!=='history'||owner!==me.value?.id)return
+  historyData.value=data
+  lastUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
+ }catch(e){if(request===requestNumber&&!silent)error.value=(e as Error).message}
+ finally{if(request===requestNumber)loading.value=false}
+}
 async function load(silent=false){
  const request=++requestNumber,target=page.value,owner=me.value?.id
  if(!silent){loading.value=true;error.value=''}
  try{
  let result:any
  if(target==='dashboard')result=await api('/dashboard?start_date='+dashboardAppliedStart.value+'&end_date='+dashboardAppliedEnd.value)
- if(target==='organizations'){const [organizations,groups]=await Promise.all([api('/organizations'),api('/groups')]);result={organizations,groups}}
+ if(target==='organizations')result=await loadDirectory()
  if(target==='groups')result=await api('/groups')
- if(target==='users'){const [members,organizations,groups]=await Promise.all([api('/users?q='+encodeURIComponent(search.value)+'&org_id='+userOrgFilter.value+'&group_id='+userGroupFilter.value),api('/organizations'),api('/groups')]);result={members,organizations,groups}}
+ if(target==='users'){const [members,directory]=await Promise.all([api('/users?q='+encodeURIComponent(search.value)+'&org_id='+userOrgFilter.value+'&group_id='+userGroupFilter.value),loadDirectory()]);result={members,...directory}}
  if(['imports','supplier'].includes(target))result=await api('/imports')
- if(target==='history'){const [batches,data,settingsData]=await Promise.all([api('/imports'),api('/history-accounts?platform='+encodeURIComponent(historyPlatform.value==='ALL'?'':historyPlatform.value)+'&status='+(historyStatus.value==='ALL'?'':historyStatus.value)+'&q='+encodeURIComponent(historyQuery.value)+'&after='+historyAfter.value),me.value?.role==='SUPER_ADMIN'?api('/settings'):Promise.resolve(null)]);result={batches,data,settings:settingsData}}
+ if(target==='history'){const [batches,data,settingsData]=await Promise.all([api('/imports'),historyTab.value==='records'?api(historyQueryPath()):Promise.resolve(historyData.value),settingsLoaded||me.value?.role!=='SUPER_ADMIN'?Promise.resolve(null):api('/settings')]);result={batches,data,settings:settingsData}}
  if(target==='accounts')result=await api(`/accounts?pending_only=true&q=${encodeURIComponent(search.value)}&status=${status.value}&after=${after.value}&org_id=${accountOrg.value}&limit=${pageSize.value}&start_date=${importStart.value||''}&end_date=${importEnd.value||''}`)
  if(target==='exports')result=await api('/exports')
- if(target==='settings')result=await api('/settings')
+ if(target==='settings')result=settingsLoaded?settings.value:await api('/settings')
  if(target==='logs')result=await api('/audit')
  if(request!==requestNumber||target!==page.value||owner!==me.value?.id)return
  if(target==='dashboard')summary.value=result
@@ -133,10 +147,10 @@ async function load(silent=false){
  if(target==='groups')groupList.value=result
  if(target==='users'){users.value=result.members;orgs.value=result.organizations;groupList.value=result.groups}
  if(['imports','supplier'].includes(target))imports.value=result
- if(target==='history'){imports.value=result.batches;historyData.value=result.data;if(result.settings)settings.value=result.settings}
+ if(target==='history'){imports.value=result.batches;historyData.value=result.data;if(result.settings){settings.value=result.settings;settingsLoaded=true}}
  if(target==='accounts'){accounts.value=result.items;total.value=result.total;next.value=result.next}
  if(target==='exports')exports.value=result
- if(target==='settings')settings.value=result
+ if(target==='settings'){settings.value=result;settingsLoaded=true}
  if(target==='logs')logs.value=result
  lastUpdated.value=new Date().toLocaleTimeString('zh-CN',{hour12:false,timeZone:'Asia/Shanghai'})
  }catch(e){if(request===requestNumber&&!silent)error.value=(e as Error).message}
@@ -183,7 +197,7 @@ async function showRows(batch:any,direction:'first'|'next'|'previous'='first'){
 async function failures(batch?:number){await action(async()=>{await download('/rejections.xlsx'+(batch?'?batch_id='+batch:''),'导入及交付失败明细.xlsx')})}
 async function createExport(){await action(async()=>{if(!exportKey.value)exportKey.value=createIdempotencyKey();const d=await api('/exports','POST',{auto_confirm:autoConfirm.value},exportKey.value);exportKey.value='';ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`);await load()})}
 const dashboardExportId=ref<number|null>(null)
-watch(()=>me.value?.id,()=>{reviewLogsOpen.value=false;dashboardExportId.value=null;exportKey.value='';dashboardDetail.value='';accounts.value=[];summary.value={};total.value=0;next.value=0;accountOrg.value=0;importStart.value='';importEnd.value=''})
+watch(()=>me.value?.id,()=>{directoryLoaded=false;settingsLoaded=false;reviewLogsOpen.value=false;dashboardExportId.value=null;exportKey.value='';dashboardDetail.value='';accounts.value=[];summary.value={};total.value=0;next.value=0;accountOrg.value=0;importStart.value='';importEnd.value=''})
 async function dashboardExport(){await action(async()=>{
  if(dashboardExportId.value){await download(`/exports/${dashboardExportId.value}/file`,'终审通过账号.xlsx');return}
  if(!exportKey.value)exportKey.value=createIdempotencyKey()
@@ -201,6 +215,8 @@ const count=(v:number)=>Number(v||0).toLocaleString()
 const supplierOrgs=computed(()=>orgs.value.filter(o=>o.kind==='SUPPLIER'&&o.active))
 let timer:ReturnType<typeof setInterval>
 let lastImportListRefresh=0
+function pollImports(){if(document.hidden||!me.value||busy.value||loading.value)return;void checkCurrentImport();if(['imports','supplier','history'].includes(page.value)&&runningImports.value&&Date.now()-lastImportListRefresh>=10000){lastImportListRefresh=Date.now();void refreshImportList()}}
+function resumePolling(){if(!document.hidden)pollImports()}
 async function refreshImportList(){
  const target=page.value
  const wasRunning=imports.value.some(i=>['QUEUED','RUNNING'].includes(i.state))
@@ -214,8 +230,8 @@ async function refreshImportList(){
  }catch{}
 }
 function expired(){requestNumber++;loading.value=false;currentImport.value=null;dialog.value='';workspaceImport.value=false;me.value=null;login.value={username:'',password:''};setCSRF('')}
-onMounted(()=>{void restore();window.addEventListener('unauthorized',expired);window.addEventListener('hashchange',hashChanged);timer=setInterval(()=>{if(!me.value||busy.value||loading.value)return;void checkCurrentImport();if(['imports','supplier','history'].includes(page.value)&&runningImports.value&&Date.now()-lastImportListRefresh>=10000){lastImportListRefresh=Date.now();void refreshImportList()}},5000)})
-onUnmounted(()=>{clearInterval(timer);window.removeEventListener('unauthorized',expired);window.removeEventListener('hashchange',hashChanged)})
+onMounted(()=>{void restore();window.addEventListener('unauthorized',expired);window.addEventListener('hashchange',hashChanged);document.addEventListener('visibilitychange',resumePolling);timer=setInterval(pollImports,5000)})
+onUnmounted(()=>{clearInterval(timer);window.removeEventListener('unauthorized',expired);window.removeEventListener('hashchange',hashChanged);document.removeEventListener('visibilitychange',resumePolling)})
 watch(()=>form.value.role,r=>{if(r==='VIEWER')form.value.can_import=false})
 watch(compact,v=>localStorage.setItem('beike-density',v?'compact':'comfortable'))
 watch(()=>form.value.org_id,()=>{if(form.value.group_id&&!formGroups.value.some(g=>g.id===form.value.group_id))form.value.group_id=null;if(dialog.value==='user'&&!availableRoles.value.some(([r])=>r===form.value.role))form.value.role='OPERATOR'})
@@ -331,7 +347,7 @@ watch(()=>form.value.org_id,()=>{if(form.value.group_id&&!formGroups.value.some(
  <template v-if="page==='organizations'"><section class="organization-reference-heading"><h1>机构管理</h1><p>{{me.role==='SUPER_ADMIN'?'您是高级管理员，可管理所有机构':'查看当前机构信息'}}</p><div><el-button v-if="me.role==='SUPER_ADMIN'" type="success" @click="edit('organization')">新增一级机构</el-button><el-button @click="expandedOrganizations=orgs.map(o=>o.id)">展开全部</el-button><el-button @click="expandedOrganizations=[]">折叠全部</el-button></div></section><section class="organization-reference-list"><h3>机构列表</h3><div class="organization-reference-body"><article v-for="o in orgs" :key="o.id"><div class="org-inline-row"><button class="org-disclosure" :aria-label="(expandedOrganizations.includes(o.id)?'折叠':'展开')+o.name" :aria-expanded="expandedOrganizations.includes(o.id)" @click="toggleOrganization(o.id)">{{expandedOrganizations.includes(o.id)?'▾':'▸'}}</button><strong>{{o.name}}</strong><small>（一级）</small><span class="org-inline-description">{{o.active?'启用':'停用'}} · {{groupList.filter(g=>g.org_id===o.id).length}} 个二级机构</span><button class="org-member-link" @click="userOrgFilter=o.id;userGroupFilter=0;go('users')" v-if="manage">用户管理</button><template v-if="me.role==='SUPER_ADMIN'"><el-button size="small" type="primary" @click="edit('organization',o)">编辑</el-button><el-button size="small" type="danger" v-if="o.kind!=='BEIKE'&&o.id!==me.org_id" :disabled="busy" @click="removeOrganization(o)">删除</el-button><el-button size="small" @click="newChildOrganization(o.id)">新增二级</el-button></template></div><div v-if="expandedOrganizations.includes(o.id)" class="org-inline-children"><div v-for="g in groupList.filter(g=>g.org_id===o.id)" :key="g.id" class="org-inline-row"><span class="org-child-line">└</span><strong>{{g.name}}</strong><small>（二级）</small><button class="org-member-link" v-if="manage" @click="userOrgFilter=o.id;userGroupFilter=g.id;go('users')">用户管理</button><template v-if="me.role==='SUPER_ADMIN'"><el-button size="small" type="primary" @click="edit('group',g)">编辑</el-button><el-button size="small" type="danger" :disabled="busy" @click="removeOrganization(g,true)">删除</el-button></template></div><p v-if="!groupList.some(g=>g.org_id===o.id)" class="org-no-children">暂无二级机构</p></div></article><el-empty v-if="!orgs.length" description="暂无机构" :image-size="60"/></div></section></template>
  <section v-if="page==='groups'" class="panel"><div class="panel-heading"><h3>机构群组</h3><el-button v-if="me.role!=='GROUP_ADMIN'" type="primary" :icon="Plus" @click="edit('group')">新增群组</el-button></div><el-table v-loading="loading" :data="groupList" empty-text="暂无群组，可按机构业务团队创建"><el-table-column prop="name" label="群组名称"/><el-table-column prop="org_name" label="所属机构"/><el-table-column label="管理说明"><template #default>在用户管理中指定群组管理员及所属成员</template></el-table-column></el-table></section>
  <section v-if="page==='users'" class="panel management-users"><div class="user-organization-filters user-org-chips"><template v-if="me.role==='SUPER_ADMIN'"><button :class="{selected:!userOrgFilter}" @click="userOrgFilter=0;userGroupFilter=0;load()">全部</button><button v-for="o in orgs" :key="o.id" :class="{selected:userOrgFilter===o.id}" @click="userOrgFilter=o.id;userGroupFilter=0;load()">{{o.name}}</button></template><el-select v-if="groupList.length" v-model="userGroupFilter" @change="load()"><el-option label="全部二级机构" :value="0"/><el-option v-for="g in groupList.filter(g=>!userOrgFilter||g.org_id===userOrgFilter)" :key="g.id" :label="g.name" :value="g.id"/></el-select></div><div class="table-tools"><el-input v-model="search" :prefix-icon="Search" placeholder="搜索账号 / 昵称" @keyup.enter="load()"/><el-button @click="load()">查询</el-button><span class="table-count">机构及群组管理员仅管理授权成员</span><el-button type="success" :icon="Plus" @click="edit('user')">新增用户</el-button></div><el-table v-loading="loading" :data="users" border stripe><el-table-column prop="username" label="登录账号" min-width="130"/><el-table-column prop="nickname" label="昵称"/><el-table-column prop="org_name" label="机构"/><el-table-column prop="group_name" label="二级机构"/><el-table-column label="角色" min-width="130"><template #default="{row}">{{roleNames[row.role]}}</template></el-table-column><el-table-column label="导入权限"><template #default="{row}"><el-tag :type="row.can_import?'primary':'info'">{{row.can_import?'允许':'禁止'}}</el-tag></template></el-table-column><el-table-column label="状态"><template #default="{row}">{{row.active?'启用':'停用'}}</template></el-table-column><el-table-column fixed="right" label="操作" width="85"><template #default="{row}"><el-button v-if="me.role==='SUPER_ADMIN'||row.role==='OPERATOR'" link type="primary" @click="edit('user',row)">编辑</el-button></template></el-table-column></el-table><p class="muted">最多显示 200 名匹配成员。停用或权限变更会立即撤销该用户的登录会话。</p></section>
- <section v-if="page==='settings'" class="admission-settings"><div class="admission-heading"><span class="admission-icon"><el-icon><Setting/></el-icon></span><div><h3>账号准入规则</h3><p>设置新提报账号需要满足的条件</p></div><el-tag type="info" effect="plain">仅影响新批次</el-tag></div><div class="admission-threshold"><div><h4>最低粉丝量</h4><p>设为 0 时不限制粉丝数量</p></div><div class="admission-input"><el-input-number v-model="settings.min_followers" :min="0" :precision="0" :max="9007199254740991" controls-position="right" aria-label="最低粉丝量"/><span>粉丝</span></div></div><div class="admission-preview"><el-icon><Check/></el-icon><span>{{settings.min_followers>0?'粉丝量达到 '+count(settings.min_followers)+' 的账号可通过粉丝门槛':'不限制粉丝量，所有账号仍需通过基础校验'}}</span></div><div class="admission-validation"><div class="admission-subheading"><h4>基础校验</h4><span>始终启用</span></div><div class="admission-rule-grid"><div><el-icon><Check/></el-icon><span><b>信息完整</b><small>昵称、账号 ID、主页链接必填</small></span></div><div><el-icon><Check/></el-icon><span><b>平台有效</b><small>支持抖音、小红书主页链接</small></span></div><div><el-icon><Check/></el-icon><span><b>数据准确</b><small>拒绝公式和可能丢失精度的数字 ID</small></span></div><div><el-icon><Check/></el-icon><span><b>作品数不限</b><small>作品数量不作为准入门槛</small></span></div></div></div><footer class="admission-footer"><span>已入库记录不受本次修改影响</span><el-button type="primary" :loading="busy" :disabled="settings.min_followers==null" @click="action(async()=>{await api('/settings','PUT',settings);ElMessage.success('规则已保存')})">保存设置</el-button></footer></section>
+ <section v-if="page==='settings'" class="admission-settings"><div class="admission-heading"><span class="admission-icon"><el-icon><Setting/></el-icon></span><div><h3>账号准入规则</h3><p>设置新提报账号需要满足的条件</p></div><el-tag type="info" effect="plain">仅影响新批次</el-tag></div><div class="admission-threshold"><div><h4>最低粉丝量</h4><p>设为 0 时不限制粉丝数量</p></div><div class="admission-input"><el-input-number v-model="settings.min_followers" :min="0" :precision="0" :max="9007199254740991" controls-position="right" aria-label="最低粉丝量"/><span>粉丝</span></div></div><div class="admission-preview"><el-icon><Check/></el-icon><span>{{settings.min_followers>0?'粉丝量达到 '+count(settings.min_followers)+' 的账号可通过粉丝门槛':'不限制粉丝量，所有账号仍需通过基础校验'}}</span></div><div class="admission-validation"><div class="admission-subheading"><h4>基础校验</h4><span>始终启用</span></div><div class="admission-rule-grid"><div><el-icon><Check/></el-icon><span><b>信息完整</b><small>昵称、账号 ID、主页链接必填</small></span></div><div><el-icon><Check/></el-icon><span><b>平台有效</b><small>支持抖音、小红书主页链接</small></span></div><div><el-icon><Check/></el-icon><span><b>数据准确</b><small>拒绝公式和可能丢失精度的数字 ID</small></span></div><div><el-icon><Check/></el-icon><span><b>作品数不限</b><small>作品数量不作为准入门槛</small></span></div></div></div><footer class="admission-footer"><span>已入库记录不受本次修改影响</span><el-button type="primary" :loading="busy" :disabled="settings.min_followers==null" @click="action(async()=>{await api('/settings','PUT',settings);rememberSettings();ElMessage.success('规则已保存')})">保存设置</el-button></footer></section>
  <section v-if="page==='logs'" class="panel"><div class="panel-heading"><h3>操作记录</h3><span>最近 100 条</span></div><el-table v-loading="loading" :data="logs"><el-table-column label="时间" width="200"><template #default="{row}">{{date(row.created_at)}}</template></el-table-column><el-table-column prop="nickname" label="操作人" width="150"/><el-table-column prop="action" label="操作" width="160"/><el-table-column label="详情"><template #default="{row}"><span class="audit-detail">{{auditDetail(row.detail)}}</span></template></el-table-column></el-table></section>
  </main></div>
 </div>
