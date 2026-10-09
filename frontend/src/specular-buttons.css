@@ -1,70 +1,42 @@
 body button {
-  --sb-surface: #f8fafd;
+  --sb-surface: transparent;
   --sb-ink: #43546e;
-  /* 边缘效果与文字颜色动态联动：边缘色、镜面反射高光与环境光晕 */
-  --sb-edge: color-mix(in srgb, var(--sb-ink) 25%, #dce4f0);
-  --sb-shine: color-mix(in srgb, var(--sb-ink) 55%, #ffffff);
-  --sb-glow: color-mix(in srgb, var(--sb-ink) 12%, transparent);
-}
-
-/* 镜面反射按钮基础样式：细腻边缘、内层微光与环境光晕 */
-body button:not(.simple-brand):not(.el-dialog__headerbtn):not([class*='el-picker-panel__']):not([class*='el-date-picker__']) {
-  isolation: isolate;
-  color: var(--sb-ink) !important;
-  background: linear-gradient(165deg, #ffffff80, #ffffff08 45%), var(--sb-surface) !important;
-  border: 1px solid var(--sb-edge) !important;
-  border-radius: 11px;
-  box-shadow: inset 0 1px 0 #ffffffd8, inset 0 -1px 0 #172c480a, 0 2px 7px var(--sb-glow) !important;
-  backdrop-filter: none;
-  transition: transform .15s ease, box-shadow .18s ease, filter .18s ease, border-color .18s ease;
-}
-
-/* 镜面反射层：跟随交互角度或默认光照，在边缘呈现与文字颜色匹配的反射光弧 */
-body button:not(.simple-brand):not(.el-dialog__headerbtn):not([class*='el-picker-panel__']):not([class*='el-date-picker__'])::after {
-  content: '';
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  padding: 1px;
-  pointer-events: none;
-  background: conic-gradient(
-    from var(--sb-angle, 135deg),
-    transparent 0deg,
-    var(--sb-shine) 26deg,
-    #fffffffa 34deg,
-    transparent 65deg,
-    transparent 180deg,
-    var(--sb-shine) 205deg,
-    #ffffffea 215deg,
-    transparent 248deg
-  );
-  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-}
-
-/* 悬浮交互：提升反射亮度，边缘光晕与文字颜色呼应扩散 */
-body button:not(:disabled):not(.is-disabled):not(.is-loading):not(.simple-brand):hover {
-  filter: brightness(1.025);
-  --sb-edge: color-mix(in srgb, var(--sb-ink) 38%, #cfdcee);
-  box-shadow: inset 0 1px 0 #ffffff, 0 4px 14px color-mix(in srgb, var(--sb-ink) 22%, transparent) !important;
-}
-
-/* 激活与选中状态：精细双层边缘（内高光 + 文字色外轮廓 + 柔和光晕），杜绝粗暴实线描边 */
-body button:is(.active, .selected) {
   --sb-edge: color-mix(in srgb, var(--sb-ink) 45%, #ffffff);
-  box-shadow: inset 0 1px 0 #ffffff, 0 0 0 1px var(--sb-edge), 0 3px 12px color-mix(in srgb, var(--sb-ink) 26%, transparent) !important;
+}
+
+/* 扁平描边按钮：仅保留颜色框线，无镜面反射、无光晕、无渐变填充 */
+body button:not(.simple-brand):not(.el-dialog__headerbtn):not([class*='el-picker-panel__']):not([class*='el-date-picker__']) {
+  color: var(--sb-ink) !important;
+  background: transparent !important;
+  border: 1px solid var(--sb-edge) !important;
+  box-shadow: none !important;
+  backdrop-filter: none;
+  transition: color .15s ease, border-color .15s ease, background-color .15s ease;
+}
+
+body button:not(.simple-brand):not(.el-dialog__headerbtn):not([class*='el-picker-panel__']):not([class*='el-date-picker__'])::after {
+  content: none !important;
+}
+
+body button:not(:disabled):not(.is-disabled):not(.is-loading):not(.simple-brand):hover {
+  filter: none;
+  border-color: var(--sb-ink) !important;
+  box-shadow: none !important;
+}
+
+body button:is(.active, .selected) {
+  border-color: var(--sb-ink) !important;
+  box-shadow: none !important;
   font-weight: 600;
 }
 
-/* 按压反馈 */
 body button:not(:disabled):not(.is-disabled):not(.is-loading):active {
-  transform: scale(.97);
+  transform: none;
 }
 
 body button:focus-visible {
   outline: 2px solid color-mix(in srgb, var(--sb-ink) 60%, #3b82f6);
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
 
 body button:is(:disabled, .is-disabled, .is-loading) {
@@ -73,75 +45,44 @@ body button:is(:disabled, .is-disabled, .is-loading) {
 }
 
 body button:is(:disabled, .is-disabled) {
-  --sb-surface: #eef1f5;
   --sb-ink: #8c98aa;
   --sb-edge: #dce2eb;
 }
 
-body button .el-icon {
-  background: none;
-  box-shadow: none;
-}
-
-@media(prefers-reduced-motion:reduce) {
-  body button { transition: none !important; }
-  body button:active { transform: none !important; }
-}
-
-body button:not(.simple-brand):not(.el-dialog__headerbtn):not(.import-art-close):not([class*='el-picker-panel__']):not([class*='el-date-picker__']) {
-  position: relative;
-}
-
-/* 各类语义色彩：文字颜色定义同时自动派生出边缘和光晕效果 */
-/* 1. 蓝色主色（工作台、主要操作等） */
+/* 各类语义色彩：文字颜色与框线颜色联动 */
 body button:is(.active, .selected, .el-button--primary) {
   --sb-ink: #2563d6;
-  --sb-surface: #f4f8fe;
 }
 
-/* 2. 成功/通过操作（绿色） */
 body button.el-button--success {
   --sb-ink: #168054;
-  --sb-surface: #f2f9f5;
 }
 
-/* 3. 危险/删除/退出登录（红色） */
 body button:is(.el-button--danger, .simple-logout, .remove-import-file) {
   --sb-ink: #dc2626;
-  --sb-surface: #fef4f6;
 }
 
-/* 4. 警告/排队（琥珀橙金） */
 body button.el-button--warning {
   --sb-ink: #b45309;
-  --sb-surface: #fef8ee;
 }
 
-/* 5. 驳回项选择 */
 body .reject-options button.selected {
   --sb-ink: #b84159;
-  --sb-surface: #fdf2f4;
 }
 
-/* 顶部主导航各功能按钮：为工作台、终审、审核日志、我的资料、退出登录量身定制文字与边缘效果 */
+/* 顶部主导航各功能按钮：文字与框线颜色对应 */
 body .simple-header nav button[data-section="accounts"] {
   --sb-ink: #2563d6;
-  --sb-surface: #f4f8fe;
 }
 body .simple-header nav button[data-section="reviews"] {
   --sb-ink: #0f766e;
-  --sb-surface: #f1f9f8;
 }
 body .simple-header nav button[data-section="review-logs"] {
   --sb-ink: #3b5a82;
-  --sb-surface: #f4f7fb;
 }
 body .simple-header nav button[data-section="profile"] {
   --sb-ink: #7c3aed;
-  --sb-surface: #faf6fe;
 }
 body .simple-header button.simple-logout {
   --sb-ink: #dc2626;
-  --sb-surface: #fef4f6;
 }
-
