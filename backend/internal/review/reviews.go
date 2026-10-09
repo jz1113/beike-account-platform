@@ -1,6 +1,7 @@
-package main
+package review
 
 import (
+	"beike/internal/platform"
 	"github.com/jackc/pgx/v5"
 	"github.com/xuri/excelize/v2"
 	"net/http"
@@ -38,41 +39,41 @@ func parseStringSlice(raw string) []string {
 	return out
 }
 
-func reviewQueue(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func Queue(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
-	start, end, err := parseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+	start, end, err := platform.ParseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
 	if err != nil {
 		return err
 	}
 
-	groupID := queryID(r, "group_id")
+	groupID := platform.QueryID(r, "group_id")
 	actorIDs := parseIDSlice(r.URL.Query().Get("actor_ids"))
 	dates := parseStringSlice(r.URL.Query().Get("dates"))
 
 	var out []map[string]any
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT a.id,a.nickname,a.account_id,a.homepage,a.platform,a.followers,a.category,a.reporter,s.raw->>5 works,o.name org_name,COALESCE(g.name,'') group_name,COALESCE(NULLIF(u.nickname,''),u.username,'') creator_name,i.created_at imported_at,a.group_id,a.actor_id FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=a.org_id LEFT JOIN groups g ON g.id=a.group_id LEFT JOIN users u ON u.id=a.actor_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4='' OR a.nickname ILIKE '%'||$4||'%' OR a.account_id ILIKE '%'||$4||'%') AND ($5::timestamptz IS NULL OR i.created_at >= $5) AND ($6::timestamptz IS NULL OR i.created_at < $6) AND ($7::text[] IS NULL OR cardinality($7::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($7)) ORDER BY a.id LIMIT 50`, queryID(r, "org_id"), groupID, actorIDs, r.URL.Query().Get("q"), start, end, dates)
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT a.id,a.nickname,a.account_id,a.homepage,a.platform,a.followers,a.category,a.reporter,s.raw->>5 works,o.name org_name,COALESCE(g.name,'') group_name,COALESCE(NULLIF(u.nickname,''),u.username,'') creator_name,i.created_at imported_at,a.group_id,a.actor_id FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=a.org_id LEFT JOIN groups g ON g.id=a.group_id LEFT JOIN users u ON u.id=a.actor_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4='' OR a.nickname ILIKE '%'||$4||'%' OR a.account_id ILIKE '%'||$4||'%') AND ($5::timestamptz IS NULL OR i.created_at >= $5) AND ($6::timestamptz IS NULL OR i.created_at < $6) AND ($7::text[] IS NULL OR cardinality($7::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($7)) ORDER BY a.id LIMIT 50`, platform.QueryID(r, "org_id"), groupID, actorIDs, r.URL.Query().Get("q"), start, end, dates)
 		if e != nil {
 			return e
 		}
-		out, e = records(rows)
+		out, e = platform.Records(rows)
 		return e
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, out)
+	platform.Respond(w, 200, out)
 	return nil
 }
 
-func reviewFilterOptions(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func FilterOptions(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
-	orgID := queryID(r, "org_id")
-	groupID := queryID(r, "group_id")
+	orgID := platform.QueryID(r, "org_id")
+	groupID := platform.QueryID(r, "group_id")
 
 	type UserCount struct {
 		ID    int64  `json:"id"`
@@ -91,7 +92,7 @@ func reviewFilterOptions(w http.ResponseWriter, r *http.Request, u User) error {
 	res.Users = []UserCount{}
 	res.Dates = []DateCount{}
 
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM accounts a WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2)`, orgID, groupID).Scan(&res.Total); err != nil {
 			return err
@@ -127,90 +128,90 @@ func reviewFilterOptions(w http.ResponseWriter, r *http.Request, u User) error {
 	if e != nil {
 		return e
 	}
-	respond(w, 200, res)
+	platform.Respond(w, 200, res)
 	return nil
 }
-func reviewAccount(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func Account(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
 	var in struct {
 		Decision string `json:"decision"`
 		Note     string `json:"note"`
 	}
-	if e := decode(r, &in); e != nil {
+	if e := platform.Decode(r, &in); e != nil {
 		return e
 	}
 	in.Note = strings.TrimSpace(in.Note)
 	if in.Decision != "APPROVED" && in.Decision != "REJECTED" {
-		return invalid("请选择通过或驳回")
+		return platform.Invalid("请选择通过或驳回")
 	}
 	if utf8.RuneCountInString(in.Note) > 1000 {
-		return invalid("审核意见最多1000字")
+		return platform.Invalid("审核意见最多1000字")
 	}
 	if in.Decision == "REJECTED" && in.Note == "" {
-		return invalid("请填写驳回原因")
+		return platform.Invalid("请填写驳回原因")
 	}
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
 			return e
 		}
 		var org int64
 		var state, review string
-		if e := tx.QueryRow(ctx, `SELECT org_id,status,review_state FROM accounts WHERE id=$1 FOR UPDATE`, pathID(r)).Scan(&org, &state, &review); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT org_id,status,review_state FROM accounts WHERE id=$1 FOR UPDATE`, platform.PathID(r)).Scan(&org, &state, &review); e != nil {
 			return e
 		}
 		if state != "READY" || review != "PENDING" {
-			return invalid("该账号已处理，请刷新待审列表")
+			return platform.Invalid("该账号已处理，请刷新待审列表")
 		}
-		if _, e := tx.Exec(ctx, `UPDATE accounts SET review_state=$2,status=CASE WHEN $2='REJECTED' THEN 'REJECTED' ELSE status END,reason=$3 WHERE id=$1`, pathID(r), in.Decision, in.Note); e != nil {
+		if _, e := tx.Exec(ctx, `UPDATE accounts SET review_state=$2,status=CASE WHEN $2='REJECTED' THEN 'REJECTED' ELSE status END,reason=$3 WHERE id=$1`, platform.PathID(r), in.Decision, in.Note); e != nil {
 			return e
 		}
-		if _, e := tx.Exec(ctx, `INSERT INTO account_reviews(account_id,org_id,actor_id,decision,note) VALUES($1,$2,$3,$4,$5)`, pathID(r), org, u.ID, in.Decision, in.Note); e != nil {
+		if _, e := tx.Exec(ctx, `INSERT INTO account_reviews(account_id,org_id,actor_id,decision,note) VALUES($1,$2,$3,$4,$5)`, platform.PathID(r), org, u.ID, in.Decision, in.Note); e != nil {
 			return e
 		}
 		if in.Decision == "REJECTED" {
 			// Supplier keys are registered at import time. Release them when
 			// terminal review rejects the account so it does not block a later
 			// legitimate submission. Preserve any already-exported keys.
-			if _, e := tx.Exec(ctx, `DELETE FROM dedup_keys WHERE source_row_id=(SELECT source_row_id FROM accounts WHERE id=$1) AND export_id IS NULL`, pathID(r)); e != nil {
+			if _, e := tx.Exec(ctx, `DELETE FROM dedup_keys WHERE source_row_id=(SELECT source_row_id FROM accounts WHERE id=$1) AND export_id IS NULL`, platform.PathID(r)); e != nil {
 				return e
 			}
 		}
-		return audit(ctx, tx, u, "账号终审", map[string]any{"account_id": pathID(r), "decision": in.Decision, "note": in.Note})
+		return platform.Audit(ctx, tx, u, "账号终审", map[string]any{"account_id": platform.PathID(r), "decision": in.Decision, "note": in.Note})
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, map[string]bool{"ok": true})
+	platform.Respond(w, 200, map[string]bool{"ok": true})
 	return nil
 }
-func reviewLogs(w http.ResponseWriter, r *http.Request, u User) error {
+func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	decision := r.URL.Query().Get("decision")
 	if decision != "" && decision != "APPROVED" && decision != "REJECTED" {
-		return invalid("无效的审核结果")
+		return platform.Invalid("无效的审核结果")
 	}
 	var out []map[string]any
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT l.id,a.nickname,a.account_id,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) ORDER BY l.id DESC LIMIT 50`, queryID(r, "before"), r.URL.Query().Get("q"), decision)
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT l.id,a.nickname,a.account_id,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) ORDER BY l.id DESC LIMIT 50`, platform.QueryID(r, "before"), r.URL.Query().Get("q"), decision)
 		if e != nil {
 			return e
 		}
-		out, e = records(rows)
+		out, e = platform.Records(rows)
 		return e
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, out)
+	platform.Respond(w, 200, out)
 	return nil
 }
 
-func reviewLogsDownload(w http.ResponseWriter, r *http.Request, u User) error {
+func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	decision := r.URL.Query().Get("decision")
 	if decision != "" && decision != "APPROVED" && decision != "REJECTED" {
-		return invalid("无效的审核结果")
+		return platform.Invalid("无效的审核结果")
 	}
 	f := excelize.NewFile()
 	defer f.Close()
@@ -221,7 +222,7 @@ func reviewLogsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 	if e = sw.SetRow("A1", []interface{}{"账号昵称", "账号 ID", "机构", "审核人", "审核结果", "审核意见", "审核时间"}); e != nil {
 		return e
 	}
-	e = transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		rows, e := tx.Query(r.Context(), `SELECT a.nickname,a.account_id,o.name,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) ORDER BY l.id DESC`, decision)
 		if e != nil {
 			return e
@@ -235,7 +236,7 @@ func reviewLogsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 				return e
 			}
 			if n > 1048576 {
-				return invalid("记录超过单个工作表容量，请按审核结果筛选后下载")
+				return platform.Invalid("记录超过单个工作表容量，请按审核结果筛选后下载")
 			}
 			if result == "APPROVED" {
 				result = "通过"
@@ -243,7 +244,7 @@ func reviewLogsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 				result = "驳回"
 			}
 			cell, _ := excelize.CoordinatesToCellName(1, n)
-			if e = sw.SetRow(cell, []interface{}{nickname, id, org, reviewer, result, note, at.In(beijing).Format("2006-01-02 15:04:05")}); e != nil {
+			if e = sw.SetRow(cell, []interface{}{nickname, id, org, reviewer, result, note, at.In(platform.Beijing).Format("2006-01-02 15:04:05")}); e != nil {
 				return e
 			}
 			n++
@@ -278,32 +279,32 @@ type BatchReviewRequest struct {
 	EndDate    string   `json:"end_date"`
 }
 
-func batchReview(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
 	var in BatchReviewRequest
-	if e := decode(r, &in); e != nil {
+	if e := platform.Decode(r, &in); e != nil {
 		return e
 	}
 	in.Note = strings.TrimSpace(in.Note)
 	if in.Decision != "APPROVED" && in.Decision != "REJECTED" {
-		return invalid("请选择通过或驳回")
+		return platform.Invalid("请选择通过或驳回")
 	}
 	if utf8.RuneCountInString(in.Note) > 1000 {
-		return invalid("审核意见最多1000字")
+		return platform.Invalid("审核意见最多1000字")
 	}
 	if in.Decision == "REJECTED" && in.Note == "" {
-		return invalid("请填写驳回原因")
+		return platform.Invalid("请填写驳回原因")
 	}
 
-	start, end, err := parseDayRange(in.StartDate, in.EndDate)
+	start, end, err := platform.ParseDayRange(in.StartDate, in.EndDate)
 	if err != nil {
 		return err
 	}
 
 	var processedCount int
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
 			return e
@@ -354,11 +355,11 @@ func batchReview(w http.ResponseWriter, r *http.Request, u User) error {
 			}
 		}
 
-		return audit(ctx, tx, u, "账号抽查批量审核", map[string]any{"decision": in.Decision, "count": processedCount, "note": in.Note, "org_id": in.OrgID, "group_id": in.GroupID})
+		return platform.Audit(ctx, tx, u, "账号抽查批量审核", map[string]any{"decision": in.Decision, "count": processedCount, "note": in.Note, "org_id": in.OrgID, "group_id": in.GroupID})
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, map[string]any{"ok": true, "count": processedCount, "decision": in.Decision})
+	platform.Respond(w, 200, map[string]any{"ok": true, "count": processedCount, "decision": in.Decision})
 	return nil
 }

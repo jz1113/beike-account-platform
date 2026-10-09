@@ -16,7 +16,7 @@ def launch(name,cmd,cwd):
  (runtime/(name+'.pid')).write_text(str(p.pid));return p
 if not responds('http://127.0.0.1:8088/api/health'):
  binary=runtime/'beike'
- subprocess.run([str(root/'.dev-tools/go/bin/go'),'build','-o',str(binary),'.'],cwd=root/'backend',check=True)
+ subprocess.run([str(root/'.dev-tools/go/bin/go'),'build','-o',str(binary),'./cmd/server'],cwd=root/'backend',check=True)
  launch('api',[str(binary)],root/'backend')
 if not responds('http://127.0.0.1:5178'):
  launch('frontend',[str(node),str(root/'frontend/node_modules/vite/bin/vite.js'),'--host','127.0.0.1','--port','5178','--strictPort'],root/'frontend')

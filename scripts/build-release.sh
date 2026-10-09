@@ -28,7 +28,7 @@ fi
 "$NODE" node_modules/vite/bin/vite.js build
 
 cd "$ROOT/backend"
-GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -o "$RUNTIME/beike-platform-linux" .
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -o "$RUNTIME/beike-platform-linux" ./cmd/server
 
 rm -rf "$STAGING"
 mkdir -p "$STAGING/frontend" "$STAGING/deploy"

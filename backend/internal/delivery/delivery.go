@@ -1,6 +1,8 @@
-package main
+package delivery
 
 import (
+	"beike/internal/importjob"
+	"beike/internal/platform"
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
@@ -12,7 +14,7 @@ import (
 )
 
 func accountsFilter(r *http.Request) (filter string, args []any, err error) {
-	start, end, err := parseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+	start, end, err := platform.ParseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
 	if err != nil {
 		return "", nil, err
 	}
@@ -22,13 +24,13 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 		args = append(args, "%"+q+"%")
 		n := len(args)
 		filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d OR a.homepage ILIKE $%d OR a.url_key ILIKE $%d`, n, n, n, n)
-		if _, key, normErr := normalizeURL(q); normErr == nil {
+		if _, key, normErr := importjob.NormalizeURL(q); normErr == nil {
 			args = append(args, key)
 			filter += fmt.Sprintf(` OR a.url_key=$%d`, len(args))
 		}
 		filter += `)`
 	}
-	args = append(args, queryID(r, "org_id"), start, end)
+	args = append(args, platform.QueryID(r, "org_id"), start, end)
 	orgN, startN, endN := len(args)-2, len(args)-1, len(args)
 	timeCol := "i.created_at"
 	switch r.URL.Query().Get("time_basis") {
@@ -60,7 +62,7 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 		filter += ` AND a.status='EXPORTED' AND a.distribute_time IS NULL`
 	case "", "total":
 	default:
-		return "", nil, invalid("无效的审核状态")
+		return "", nil, platform.Invalid("无效的审核状态")
 	}
 	switch r.URL.Query().Get("customer_distributed") {
 	case "true":
@@ -92,7 +94,7 @@ func accountStateLabel(status, reviewState string) string {
 	}
 }
 
-func accounts(w http.ResponseWriter, r *http.Request, u User) error {
+func Accounts(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
 	var total int64
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -103,16 +105,16 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 	if err != nil {
 		return err
 	}
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		if e := tx.QueryRow(r.Context(), `SELECT count(*) FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id`+filter, args...).Scan(&total); e != nil {
 			return e
 		}
-		listArgs := append(append([]any{}, args...), queryID(r, "after"), limit+1)
+		listArgs := append(append([]any{}, args...), platform.QueryID(r, "after"), limit+1)
 		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,o.name org_name,a.platform,a.nickname,a.account_id,a.homepage,a.followers,a.category,a.reporter,s.raw->>5 works,a.status,a.review_state,a.reason,a.created_at,i.created_at imported_at,a.customer_level,a.customer_audit_status,a.distribute_time,a.customer_reject_reason,a.customer_note,a.customer_manual,a.customer_manual_at,a.distributed_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT $%d`, filter, len(args)+1, len(args)+2), listArgs...)
 		if e != nil {
 			return e
 		}
-		out, e = records(rows)
+		out, e = platform.Records(rows)
 		return e
 	})
 	if e != nil {
@@ -123,11 +125,11 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 		out = out[:limit]
 		next = out[limit-1]["id"].(int64)
 	}
-	respond(w, 200, map[string]any{"items": out, "total": total, "next": next})
+	platform.Respond(w, 200, map[string]any{"items": out, "total": total, "next": next})
 	return nil
 }
 
-func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
+func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	filter, args, err := accountsFilter(r)
 	if err != nil {
 		return err
@@ -141,7 +143,7 @@ func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = sw.SetRow("A1", []any{"入库时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
 		return err
 	}
-	err = transaction(r.Context(), u, func(tx pgx.Tx) error {
+	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,a.platform,a.category,a.nickname,a.account_id,a.homepage,a.reporter,a.status,a.review_state,a.reason,a.created_at,a.customer_audit_status,a.customer_level,a.customer_reject_reason,a.customer_note FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s ORDER BY a.id`, filter), args...)
 		if e != nil {
 			return e
@@ -149,13 +151,13 @@ func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 		defer rows.Close()
 		n := 2
 		for rows.Next() {
-			var orgName, platform, category, nickname, accountID, homepage, reporter, status, reviewState, reason, customerAudit, customerLevel, customerReject, customerNote string
+			var orgName, plat, category, nickname, accountID, homepage, reporter, status, reviewState, reason, customerAudit, customerLevel, customerReject, customerNote string
 			var createdAt time.Time
-			if e = rows.Scan(&orgName, &platform, &category, &nickname, &accountID, &homepage, &reporter, &status, &reviewState, &reason, &createdAt, &customerAudit, &customerLevel, &customerReject, &customerNote); e != nil {
+			if e = rows.Scan(&orgName, &plat, &category, &nickname, &accountID, &homepage, &reporter, &status, &reviewState, &reason, &createdAt, &customerAudit, &customerLevel, &customerReject, &customerNote); e != nil {
 				return e
 			}
 			if n > 1048576 {
-				return invalid("记录超过单个工作表容量，请缩小筛选范围后下载")
+				return platform.Invalid("记录超过单个工作表容量，请缩小筛选范围后下载")
 			}
 			level := customerLevel
 			if level != "" {
@@ -163,8 +165,8 @@ func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 			}
 			cell, _ := excelize.CoordinatesToCellName(1, n)
 			if e = sw.SetRow(cell, []any{
-				createdAt.In(beijing).Format("2006-01-02 15:04:05"),
-				orgName, platform, category, nickname, accountID, homepage, reporter,
+				createdAt.In(platform.Beijing).Format("2006-01-02 15:04:05"),
+				orgName, plat, category, nickname, accountID, homepage, reporter,
 				accountStateLabel(status, reviewState), reason, customerAudit, level, customerReject, customerNote,
 			}); e != nil {
 				return e
@@ -188,8 +190,8 @@ func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 	_, err = w.Write(buf.Bytes())
 	return err
 }
-func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
-	start, end, err := parseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	start, end, err := platform.ParseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
 	if err != nil {
 		return err
 	}
@@ -199,7 +201,7 @@ func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 		timeCol = "distribute_time"
 	}
 	result := map[string]any{}
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		var total, ready, rejected, exported, pending, distributed, customerApproved, customerRejected, pendingDistribution int64
 		accountTimeFilter := fmt.Sprintf(`($1::timestamptz IS NULL OR %s >= $1) AND ($2::timestamptz IS NULL OR %s < $2)`, timeCol, timeCol)
 		if e := tx.QueryRow(r.Context(), fmt.Sprintf(`SELECT count(*),count(*) FILTER(WHERE status='READY' AND review_state='APPROVED'),count(*) FILTER(WHERE status='REJECTED'),count(*) FILTER(WHERE status='EXPORTED'),count(*) FILTER(WHERE status='READY' AND review_state='PENDING'),count(*) FILTER(WHERE distribute_time IS NOT NULL),count(*) FILTER(WHERE customer_audit_status='审核通过'),count(*) FILTER(WHERE customer_audit_status='审核不通过'),count(*) FILTER(WHERE status='EXPORTED' AND distribute_time IS NULL) FROM accounts WHERE %s`, accountTimeFilter), start, end).Scan(&total, &ready, &rejected, &exported, &pending, &distributed, &customerApproved, &customerRejected, &pendingDistribution); e != nil {
@@ -244,15 +246,15 @@ func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		result["import_duplicate"], result["import_rejected"], result["import_failed"] = importDuplicate, importRejected, importDuplicate+importRejected
 		orgAccountTime := fmt.Sprintf(`($3::timestamptz IS NULL OR a.%s >= $3) AND ($4::timestamptz IS NULL OR a.%s < $4)`, timeCol, timeCol)
-		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,count(a.id) total,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(a.id) FILTER(WHERE a.status='EXPORTED') exported,count(a.id) FILTER(WHERE a.status='REJECTED') rejected,count(a.id) FILTER(WHERE a.distribute_time IS NOT NULL) distributed,count(a.id) FILTER(WHERE a.customer_audit_status='审核通过') customer_approved,count(a.id) FILTER(WHERE a.customer_audit_status='审核不通过') customer_rejected,count(a.id) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL) pending_distribution,COALESCE((SELECT (sum(i.duplicates)+sum(i.rejected))::bigint FROM imports i WHERE i.org_id=o.id AND i.kind='SUPPLIER' AND i.state='COMPLETED' AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4)),0) import_failed FROM organizations o LEFT JOIN accounts a ON a.org_id=o.id AND %s WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) GROUP BY o.id ORDER BY o.id`, orgAccountTime), u.global(), u.OrgID, start, end)
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,count(a.id) total,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(a.id) FILTER(WHERE a.status='EXPORTED') exported,count(a.id) FILTER(WHERE a.status='REJECTED') rejected,count(a.id) FILTER(WHERE a.distribute_time IS NOT NULL) distributed,count(a.id) FILTER(WHERE a.customer_audit_status='审核通过') customer_approved,count(a.id) FILTER(WHERE a.customer_audit_status='审核不通过') customer_rejected,count(a.id) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL) pending_distribution,COALESCE((SELECT (sum(i.duplicates)+sum(i.rejected))::bigint FROM imports i WHERE i.org_id=o.id AND i.kind='SUPPLIER' AND i.state='COMPLETED' AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4)),0) import_failed FROM organizations o LEFT JOIN accounts a ON a.org_id=o.id AND %s WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) GROUP BY o.id ORDER BY o.id`, orgAccountTime), u.Global(), u.OrgID, start, end)
 		if e != nil {
 			return e
 		}
-		result["organizations"], e = records(rows)
+		result["organizations"], e = platform.Records(rows)
 		if e != nil {
 			return e
 		}
-		if u.global() {
+		if u.Global() {
 			var keys int64
 			if e = tx.QueryRow(r.Context(), `SELECT count(*) FROM dedup_keys`).Scan(&keys); e != nil {
 				return e
@@ -270,40 +272,36 @@ func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 	if e != nil {
 		return e
 	}
-	respond(w, 200, result)
+	platform.Respond(w, 200, result)
 	return nil
 }
-func exports(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func Exports(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
-	rows, e := db.Query(r.Context(), `SELECT id,accepted,rejected,auto_confirm,created_at FROM exports ORDER BY id DESC LIMIT 100`)
+	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,accepted,rejected,auto_confirm,created_at FROM exports ORDER BY id DESC LIMIT 100`)
 	if e != nil {
 		return e
 	}
-	out, e := records(rows)
-	if e != nil {
-		return e
-	}
-	respond(w, 200, out)
+	platform.Respond(w, 200, out)
 	return nil
 }
-func createExport(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
 	var in struct {
 		Auto bool `json:"auto_confirm"`
 	}
-	if e := decode(r, &in); e != nil {
+	if e := platform.Decode(r, &in); e != nil {
 		return e
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" || len(key) > 150 {
-		return invalid("缺少有效操作标识")
+		return platform.Invalid("缺少有效操作标识")
 	}
 	var id, accepted, rejected int64
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		ctx := r.Context()
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
 			return e
@@ -312,7 +310,7 @@ func createExport(w http.ResponseWriter, r *http.Request, u User) error {
 		e := tx.QueryRow(ctx, `SELECT id,accepted,rejected,auto_confirm FROM exports WHERE actor_id=$1 AND request_key=$2`, u.ID, key).Scan(&id, &accepted, &rejected, &original)
 		if e == nil {
 			if original != in.Auto {
-				return invalid("操作标识重复但导出参数不同")
+				return platform.Invalid("操作标识重复但导出参数不同")
 			}
 			return nil
 		}
@@ -357,39 +355,80 @@ func createExport(w http.ResponseWriter, r *http.Request, u User) error {
 		if e = sw.SetRow("A1", []any{"平台", "账号昵称", " 账号id", " 主页链接", "机构"}); e != nil {
 			return e
 		}
+		// 集合化查重：先一次性找出命中库内查重键（其他来源记录占用）的行，
+		// 再在内存里按账号顺序处理本批内部互相重复的行（先到先得）。
+		ids, sources, pls, aids, urls := []int64{}, []int64{}, []string{}, []string{}, []string{}
 		for _, v := range data {
-			var duplicate bool
-			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM dedup_keys WHERE platform=$1 AND source_row_id<>$4 AND ((kind='ID' AND key=$2) OR(kind='URL' AND key=$3)))`, v.pl, v.aid, v.key, v.source).Scan(&duplicate); e != nil {
+			ids, sources, pls, aids, urls = append(ids, v.id), append(sources, v.source), append(pls, v.pl), append(aids, v.aid), append(urls, v.key)
+		}
+		dupRows, e := tx.Query(ctx, `SELECT v.id FROM unnest($1::bigint[],$2::bigint[],$3::text[],$4::text[],$5::text[]) AS v(id,source,pl,aid,url) WHERE EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=v.pl AND d.source_row_id<>v.source AND ((d.kind='ID' AND d.key=v.aid) OR (d.kind='URL' AND d.key=v.url)))`, ids, sources, pls, aids, urls)
+		if e != nil {
+			return e
+		}
+		storeDup := map[int64]bool{}
+		for dupRows.Next() {
+			var id int64
+			if e = dupRows.Scan(&id); e != nil {
+				dupRows.Close()
 				return e
+			}
+			storeDup[id] = true
+		}
+		e = dupRows.Err()
+		dupRows.Close()
+		if e != nil {
+			return e
+		}
+		batchOwner := map[string]int64{}
+		var okRows []row
+		var dupIDs, dupSources []int64
+		for _, v := range data {
+			idKey, urlKey := v.pl+"|ID|"+v.aid, v.pl+"|URL|"+v.key
+			duplicate := storeDup[v.id]
+			if !duplicate {
+				for _, k := range []string{idKey, urlKey} {
+					if owner, taken := batchOwner[k]; taken && owner != v.source {
+						duplicate = true
+					}
+				}
 			}
 			if duplicate {
-				if _, e = tx.Exec(ctx, `UPDATE accounts SET status='REJECTED',reason='ID 或主页链接命中历史查重库 / 已交付批次' WHERE id=$1`, v.id); e != nil {
-					return e
-				}
-				// Release import-time keys so the supplier can resubmit after export-time rejection.
-				if _, e = tx.Exec(ctx, `DELETE FROM dedup_keys WHERE source_row_id=$1 AND export_id IS NULL`, v.source); e != nil {
-					return e
-				}
-				rejected++
+				dupIDs, dupSources = append(dupIDs, v.id), append(dupSources, v.source)
 				continue
 			}
-			for i, k := range []string{v.aid, v.key} {
-				tag, err := tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id,export_id,confirmed) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(platform,kind,key) DO UPDATE SET export_id=EXCLUDED.export_id,confirmed=EXCLUDED.confirmed WHERE dedup_keys.source_row_id=EXCLUDED.source_row_id`, v.pl, []string{"ID", "URL"}[i], k, v.source, id, in.Auto)
-				if err != nil {
-					return err
-				}
-				if tag.RowsAffected() == 0 {
-					return errors.New("查重数据发生变化，请重试导出")
-				}
-			}
-			accepted++
-			if e = sw.SetRow(fmt.Sprintf("A%d", accepted+1), []any{v.pl, v.nick, v.aid, v.url, v.org}); e != nil {
+			batchOwner[idKey], batchOwner[urlKey] = v.source, v.source
+			okRows = append(okRows, v)
+		}
+		rejected = int64(len(dupIDs))
+		accepted = int64(len(okRows))
+		if len(dupIDs) > 0 {
+			if _, e = tx.Exec(ctx, `UPDATE accounts SET status='REJECTED',reason='ID 或主页链接命中历史查重库 / 已交付批次' WHERE id=ANY($1)`, dupIDs); e != nil {
 				return e
 			}
-			if _, e = tx.Exec(ctx, `UPDATE accounts SET status='EXPORTED' WHERE id=$1`, v.id); e != nil {
+			// 释放导入时登记的键，供应商在导出驳回后可以重新提报。
+			if _, e = tx.Exec(ctx, `DELETE FROM dedup_keys WHERE source_row_id=ANY($1) AND export_id IS NULL`, dupSources); e != nil {
 				return e
 			}
-			if _, e = tx.Exec(ctx, `INSERT INTO export_items(export_id,account_id) VALUES($1,$2)`, id, v.id); e != nil {
+		}
+		if len(okRows) > 0 {
+			okIDs, okSources, okPls, okIDKeys, okURLKeys := []int64{}, []int64{}, []string{}, []string{}, []string{}
+			for n, v := range okRows {
+				okIDs, okSources, okPls, okIDKeys, okURLKeys = append(okIDs, v.id), append(okSources, v.source), append(okPls, v.pl), append(okIDKeys, v.aid), append(okURLKeys, v.key)
+				if e = sw.SetRow(fmt.Sprintf("A%d", n+2), []any{v.pl, v.nick, v.aid, v.url, v.org}); e != nil {
+					return e
+				}
+			}
+			tag, err := tx.Exec(ctx, `INSERT INTO dedup_keys(platform,kind,key,source_row_id,export_id,confirmed) SELECT k.pl,k.kind,k.key,k.source,$1,$2 FROM (SELECT pl,'ID' AS kind,key,source FROM unnest($3::text[],$4::text[],$5::bigint[]) AS a(pl,key,source) UNION ALL SELECT pl,'URL',key,source FROM unnest($3::text[],$6::text[],$5::bigint[]) AS b(pl,key,source)) k ON CONFLICT(platform,kind,key) DO UPDATE SET export_id=EXCLUDED.export_id,confirmed=EXCLUDED.confirmed WHERE dedup_keys.source_row_id=EXCLUDED.source_row_id`, id, in.Auto, okPls, okIDKeys, okSources, okURLKeys)
+			if err != nil {
+				return err
+			}
+			if tag.RowsAffected() != int64(2*len(okRows)) {
+				return errors.New("查重数据发生变化，请重试导出")
+			}
+			if _, e = tx.Exec(ctx, `UPDATE accounts SET status='EXPORTED' WHERE id=ANY($1)`, okIDs); e != nil {
+				return e
+			}
+			if _, e = tx.Exec(ctx, `INSERT INTO export_items(export_id,account_id) SELECT $1,unnest($2::bigint[])`, id, okIDs); e != nil {
 				return e
 			}
 		}
@@ -407,20 +446,20 @@ func createExport(w http.ResponseWriter, r *http.Request, u User) error {
 		if _, e = tx.Exec(ctx, `UPDATE exports SET accepted=$2,rejected=$3,content=$4 WHERE id=$1`, id, accepted, rejected, bytes); e != nil {
 			return e
 		}
-		return audit(ctx, tx, u, "客户导出", map[string]any{"export_id": id, "accepted": accepted, "rejected": rejected})
+		return platform.Audit(ctx, tx, u, "客户导出", map[string]any{"export_id": id, "accepted": accepted, "rejected": rejected})
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, map[string]any{"id": id, "accepted": accepted, "rejected": rejected})
+	platform.Respond(w, 200, map[string]any{"id": id, "accepted": accepted, "rejected": rejected})
 	return nil
 }
-func exportFile(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func ExportFile(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
 	var data []byte
-	if e := db.QueryRow(r.Context(), `SELECT content FROM exports WHERE id=$1 AND accepted>0`, pathID(r)).Scan(&data); e != nil {
+	if e := platform.DB.QueryRow(r.Context(), `SELECT content FROM exports WHERE id=$1 AND accepted>0`, platform.PathID(r)).Scan(&data); e != nil {
 		return e
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -428,36 +467,36 @@ func exportFile(w http.ResponseWriter, r *http.Request, u User) error {
 	w.Write(data)
 	return nil
 }
-func confirmExport(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func ConfirmExport(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		tag, e := tx.Exec(r.Context(), `UPDATE exports SET auto_confirm=true WHERE id=$1`, pathID(r))
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		tag, e := tx.Exec(r.Context(), `UPDATE exports SET auto_confirm=true WHERE id=$1`, platform.PathID(r))
 		if e != nil {
 			return e
 		}
 		if tag.RowsAffected() == 0 {
 			return pgx.ErrNoRows
 		}
-		if _, e = tx.Exec(r.Context(), `UPDATE dedup_keys SET confirmed=true WHERE export_id=$1`, pathID(r)); e != nil {
+		if _, e = tx.Exec(r.Context(), `UPDATE dedup_keys SET confirmed=true WHERE export_id=$1`, platform.PathID(r)); e != nil {
 			return e
 		}
-		return audit(r.Context(), tx, u, "查重登记确认", map[string]any{"export_id": pathID(r)})
+		return platform.Audit(r.Context(), tx, u, "查重登记确认", map[string]any{"export_id": platform.PathID(r)})
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, map[string]bool{"ok": true})
+	platform.Respond(w, 200, map[string]bool{"ok": true})
 	return nil
 }
-func rejections(w http.ResponseWriter, r *http.Request, u User) error {
+func Rejections(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	kind := r.URL.Query().Get("kind")
 	if kind != "" && kind != "HISTORY" {
-		return invalid("无效的导出类型")
+		return platform.Invalid("无效的导出类型")
 	}
-	if kind == "HISTORY" && !u.global() {
-		return errForbidden
+	if kind == "HISTORY" && !u.Global() {
+		return platform.ErrForbidden
 	}
 	f := excelize.NewFile()
 	defer f.Close()
@@ -471,8 +510,8 @@ func rejections(w http.ResponseWriter, r *http.Request, u User) error {
 	if e = sw.SetRow("A1", []any{"来源机构", "原文件", "原始行号", "平台", "账号昵称", "账号ID原值", "主页链接原值", "失败原因", "原提报日期", "系统提报时间（北京时间）", "粉丝量原值", "作品数原值", "类目", "提报人"}); e != nil {
 		return e
 	}
-	e = transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT o.name,i.filename,s.row_no,s.platform,s.nickname,CASE WHEN i.kind='HISTORY' THEN s.raw->>3 ELSE s.raw->>2 END,CASE WHEN i.kind='HISTORY' THEN s.raw->>2 ELSE s.raw->>3 END,COALESCE(NULLIF(a.reason,''),s.reason),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>0 ELSE '' END,to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>4 ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.raw->>5 ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.category ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.reporter ELSE '' END FROM source_rows s JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=s.org_id LEFT JOIN accounts a ON a.source_row_id=s.id WHERE (s.outcome<>'ACCEPTED' OR a.status='REJECTED') AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR i.kind=$2) ORDER BY s.id`, queryID(r, "batch_id"), kind)
+	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT o.name,i.filename,s.row_no,s.platform,s.nickname,CASE WHEN i.kind='HISTORY' THEN s.raw->>3 ELSE s.raw->>2 END,CASE WHEN i.kind='HISTORY' THEN s.raw->>2 ELSE s.raw->>3 END,COALESCE(NULLIF(a.reason,''),s.reason),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>0 ELSE '' END,to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),CASE WHEN i.kind='SUPPLIER' THEN s.raw->>4 ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.raw->>5 ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.category ELSE '' END,CASE WHEN i.kind='SUPPLIER' THEN s.reporter ELSE '' END FROM source_rows s JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=s.org_id LEFT JOIN accounts a ON a.source_row_id=s.id WHERE (s.outcome<>'ACCEPTED' OR a.status='REJECTED') AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR i.kind=$2) ORDER BY s.id`, platform.QueryID(r, "batch_id"), kind)
 		if e != nil {
 			return e
 		}
@@ -492,7 +531,7 @@ func rejections(w http.ResponseWriter, r *http.Request, u User) error {
 			return e
 		}
 		rows.Close()
-		failed, e := tx.Query(r.Context(), `SELECT o.name,i.filename,0,'','','','',i.error,'',to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'','' FROM imports i JOIN organizations o ON o.id=i.org_id WHERE i.state='FAILED' AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR i.kind=$2) ORDER BY i.id`, queryID(r, "batch_id"), kind)
+		failed, e := tx.Query(r.Context(), `SELECT o.name,i.filename,0,'','','','',i.error,'',to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'','' FROM imports i JOIN organizations o ON o.id=i.org_id WHERE i.state='FAILED' AND ($1::bigint=0 OR i.id=$1) AND ($2='' OR i.kind=$2) ORDER BY i.id`, platform.QueryID(r, "batch_id"), kind)
 		if e != nil {
 			return e
 		}
@@ -526,9 +565,9 @@ func rejections(w http.ResponseWriter, r *http.Request, u User) error {
 }
 
 // historyTemplate contains headers only, never existing account data.
-func historyTemplate(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() || !u.CanImport {
-		return errForbidden
+func HistoryTemplate(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() || !u.CanImport {
+		return platform.ErrForbidden
 	}
 	f := excelize.NewFile()
 	defer f.Close()
@@ -562,9 +601,9 @@ func historyTemplate(w http.ResponseWriter, r *http.Request, u User) error {
 }
 
 // Read-only download: does not register a customer export or change account status.
-func historyValidDownload(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.global() {
-		return errForbidden
+func HistoryValidDownload(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
 	}
 	f := excelize.NewFile()
 	defer f.Close()
@@ -575,7 +614,7 @@ func historyValidDownload(w http.ResponseWriter, r *http.Request, u User) error 
 	if err = sw.SetRow("A1", []any{"平台", "账号昵称", "主页链接", "id"}); err != nil {
 		return err
 	}
-	err = transaction(r.Context(), u, func(tx pgx.Tx) error {
+	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		rows, err := tx.Query(r.Context(), `SELECT s.platform,s.nickname,s.homepage,s.account_id FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.state='COMPLETED' AND i.kind IN ('HISTORY','SUPPLIER') AND s.outcome='ACCEPTED' ORDER BY s.id`)
 		if err != nil {
 			return err

@@ -1,6 +1,7 @@
-package main
+package distribution
 
 import (
+	"beike/internal/platform"
 	"fmt"
 	"net/http"
 	"strings"
@@ -90,8 +91,8 @@ func writeWorkbook(w http.ResponseWriter, f *excelize.File, filename string) err
 	return err
 }
 
-func distributionTemplate(w http.ResponseWriter, r *http.Request, u User) error {
-	if err := requireSuper(u); err != nil {
+func Template(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
 	f := excelize.NewFile()
@@ -107,17 +108,17 @@ func distributionTemplate(w http.ResponseWriter, r *http.Request, u User) error 
 }
 
 // distributionExport 生成与客户标准格式（含标黄表头）一致的 Excel。
-func distributionExport(w http.ResponseWriter, r *http.Request, u User) error {
-	if err := requireSuper(u); err != nil {
+func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
 	var req DistributionExportRequest
-	if err := decode(r, &req); err != nil {
+	if err := platform.Decode(r, &req); err != nil {
 		return err
 	}
 	if req.SyncOnExport {
 		var confirmResult *DistributionConfirmResult
-		if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 			var e error
 			confirmResult, e = confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest)
 			return e
@@ -125,18 +126,18 @@ func distributionExport(w http.ResponseWriter, r *http.Request, u User) error {
 			return err
 		}
 		if confirmResult.Synced == 0 && confirmResult.Matched > 0 && confirmResult.SkippedManual == 0 {
-			return invalid("导出同步失败：没有可写回的库内账号")
+			return platform.Invalid("导出同步失败：没有可写回的库内账号")
 		}
 	} else if req.IncludeOrgCol {
 		// 导出「匹配机构」列时必须使用服务端的匹配结果。
-		if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+		if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 			return applyMatches(r.Context(), tx, req.Rows)
 		}); err != nil {
 			return err
 		}
 	}
 	exportRows := filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
-	currentDayStr := currentDay()
+	currentDayStr := platform.CurrentDay()
 
 	f := excelize.NewFile()
 	defer f.Close()

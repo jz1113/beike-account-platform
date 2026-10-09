@@ -1,6 +1,8 @@
-package main
+package distribution
 
 import (
+	"beike/internal/importjob"
+	"beike/internal/platform"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -124,7 +126,7 @@ func distributionSampleFile(kind string) (string, error) {
 			return target, nil
 		}
 	}
-	return "", invalid("样本文件未找到，请直接上传客户评级 Excel")
+	return "", platform.Invalid("样本文件未找到，请直接上传客户评级 Excel")
 }
 
 // ---------- 库内匹配（按键集合查询，不再全表加载） ----------
@@ -161,12 +163,12 @@ func putFirst(m map[string]internalAccountInfo, key string, info internalAccount
 	}
 }
 
-func idKey(platform, id string) string {
-	return strings.TrimSpace(platform) + "|" + strings.ToLower(strings.TrimSpace(id))
+func idKey(plat, id string) string {
+	return strings.TrimSpace(plat) + "|" + strings.ToLower(strings.TrimSpace(id))
 }
 
-func nickKey(platform, nick string) string {
-	return strings.TrimSpace(platform) + "|" + strings.TrimSpace(nick)
+func nickKey(plat, nick string) string {
+	return strings.TrimSpace(plat) + "|" + strings.TrimSpace(nick)
 }
 
 func scanMatchRows(rows pgx.Rows, fromAccounts bool, collect func(internalAccountInfo)) error {
@@ -183,8 +185,8 @@ func scanMatchRows(rows pgx.Rows, fromAccounts bool, collect func(internalAccoun
 }
 
 // rowMatchPlatforms 返回按 ID 匹配时需要尝试的平台。
-func rowMatchPlatforms(platform string) []string {
-	if p := strings.TrimSpace(platform); p != "" {
+func rowMatchPlatforms(plat string) []string {
+	if p := strings.TrimSpace(plat); p != "" {
 		return []string{p}
 	}
 	return []string{"抖音", "小红书"}
@@ -195,10 +197,10 @@ func distributionURLKey(home string) string {
 	if home == "" {
 		return ""
 	}
-	if _, key, err := normalizeURL(home); err == nil {
+	if _, key, err := importjob.NormalizeURL(home); err == nil {
 		return key
 	}
-	if _, key, err := normalizeURL(strings.Split(home, "?")[0]); err == nil {
+	if _, key, err := importjob.NormalizeURL(strings.Split(home, "?")[0]); err == nil {
 		return key
 	}
 	return ""
@@ -372,17 +374,17 @@ func orDefault(v, fallback string) string {
 func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionRow, error) {
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
-		return nil, invalid("Excel 工作簿未包含有效工作表")
+		return nil, platform.Invalid("Excel 工作簿未包含有效工作表")
 	}
 	rows, err := f.GetRows(sheets[0])
 	if err != nil {
-		return nil, invalid("读取工作表数据失败: " + err.Error())
+		return nil, platform.Invalid("读取工作表数据失败: " + err.Error())
 	}
 	if len(rows) < 2 {
-		return nil, invalid("表格行数不足，请确保包含表头和数据行")
+		return nil, platform.Invalid("表格行数不足，请确保包含表头和数据行")
 	}
 	if len(rows) > maxDistributionRows+1 {
-		return nil, invalid("单批最多 30 万行")
+		return nil, platform.Invalid("单批最多 30 万行")
 	}
 	colIdx := make(map[string]int)
 	for i, h := range rows[0] {
@@ -489,7 +491,7 @@ func summarizeDistribution(rows []DistributionRow, currentDay string) Distributi
 
 // matchDistributionData 解析评级表并对准库内账号。
 func matchDistributionData(ctx context.Context, tx pgx.Tx, f *excelize.File) (*DistributionMatchResult, error) {
-	currentDay := time.Now().In(beijing).Format(dateLayout)
+	currentDay := time.Now().In(platform.Beijing).Format(platform.DateLayout)
 	rows, err := parseDistributionRows(f, currentDay)
 	if err != nil {
 		return nil, err
@@ -501,50 +503,50 @@ func matchDistributionData(ctx context.Context, tx pgx.Tx, f *excelize.File) (*D
 }
 
 // distributionMatch 接口：处理文件上传并对准。
-func distributionMatch(w http.ResponseWriter, r *http.Request, u User) error {
-	if err := requireSuper(u); err != nil {
+func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
 	var f *excelize.File
 	if sample := r.URL.Query().Get("sample"); sample == "pass" || sample == "fail" {
 		if !distributionSamplesEnabled() {
-			return invalid("样本载入已禁用，请直接上传客户评级 Excel")
+			return platform.Invalid("样本载入已禁用，请直接上传客户评级 Excel")
 		}
 		target, err := distributionSampleFile(sample)
 		if err != nil {
 			return err
 		}
 		if f, err = excelize.OpenFile(target); err != nil {
-			return invalid("打开样本文件失败: " + err.Error())
+			return platform.Invalid("打开样本文件失败: " + err.Error())
 		}
 	} else {
 		if err := r.ParseMultipartForm(maxDistributionFile); err != nil {
-			return invalid("文件上传失败，文件不得超过 50MB")
+			return platform.Invalid("文件上传失败，文件不得超过 50MB")
 		}
 		defer r.MultipartForm.RemoveAll()
 		file, h, err := r.FormFile("file")
 		if err != nil {
-			return invalid("请选择上传的客户评级 Excel 工作簿")
+			return platform.Invalid("请选择上传的客户评级 Excel 工作簿")
 		}
 		defer file.Close()
 		if strings.ToLower(filepath.Ext(h.Filename)) != ".xlsx" || h.Size > maxDistributionFile {
-			return invalid("仅支持不超过 50MB 的 .xlsx 文件")
+			return platform.Invalid("仅支持不超过 50MB 的 .xlsx 文件")
 		}
 		if f, err = excelize.OpenReader(file); err != nil {
-			return invalid("解析 Excel 文件失败，请确认格式为 .xlsx")
+			return platform.Invalid("解析 Excel 文件失败，请确认格式为 .xlsx")
 		}
 	}
 	defer f.Close()
 
 	var result *DistributionMatchResult
-	if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		var e error
 		result, e = matchDistributionData(r.Context(), tx, f)
 		return e
 	}); err != nil {
 		return err
 	}
-	respond(w, 200, result)
+	platform.Respond(w, 200, result)
 	return nil
 }
 
@@ -606,8 +608,8 @@ func parseDistributeTime(raw string, fallback time.Time) time.Time {
 	if raw == "" || strings.Contains(raw, "北京时间") {
 		return fallback
 	}
-	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006/01/02 15:04:05", "2006/01/02 15:04", dateLayout, "2006/01/02"} {
-		if t, err := time.ParseInLocation(layout, raw, beijing); err == nil {
+	for _, layout := range []string{"2006-01-02 15:04:05", "2006-01-02 15:04", "2006/01/02 15:04:05", "2006/01/02 15:04", platform.DateLayout, "2006/01/02"} {
+		if t, err := time.ParseInLocation(layout, raw, platform.Beijing); err == nil {
 			return t
 		}
 	}
@@ -621,9 +623,9 @@ func ratingJSON(s CustomerState) string {
 	return string(b)
 }
 
-func confirmDistributionData(ctx context.Context, tx pgx.Tx, u User, req DistributionSyncRequest) (*DistributionConfirmResult, error) {
+func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, req DistributionSyncRequest) (*DistributionConfirmResult, error) {
 	if len(req.Rows) > maxDistributionRows {
-		return nil, invalid("单批最多 30 万行")
+		return nil, platform.Invalid("单批最多 30 万行")
 	}
 	// 匹配结果必须由服务端按评级表内容重新计算，不信任客户端回传的账号 ID。
 	if err := applyMatches(ctx, tx, req.Rows); err != nil {
@@ -631,14 +633,14 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u User, req Distrib
 	}
 	rows := filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
 	if len(rows) == 0 {
-		return nil, invalid("当前筛选条件下没有可确认分发的数据")
+		return nil, platform.Invalid("当前筛选条件下没有可确认分发的数据")
 	}
 	overwrite := map[int64]bool{}
 	for _, id := range req.OverwriteAccountIDs {
 		overwrite[id] = true
 	}
 
-	now := time.Now().In(beijing)
+	now := time.Now().In(platform.Beijing)
 	res := &DistributionConfirmResult{Total: len(rows)}
 	// 同一账号被多行命中时，以最后一行为准。
 	type update struct {
@@ -737,64 +739,64 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u User, req Distrib
 	if _, err := tx.Exec(ctx, `UPDATE distribution_batches SET synced=$2 WHERE id=$1`, res.BatchId, res.Synced); err != nil {
 		return nil, err
 	}
-	if err := audit(ctx, tx, u, "分发确认", map[string]any{"batch_id": res.BatchId, "total": res.Total, "matched": res.Matched, "synced": res.Synced, "approved": res.Approved, "rejected": res.Rejected, "skipped_manual": res.SkippedManual, "overwritten": res.Overwritten}); err != nil {
+	if err := platform.Audit(ctx, tx, u, "分发确认", map[string]any{"batch_id": res.BatchId, "total": res.Total, "matched": res.Matched, "synced": res.Synced, "approved": res.Approved, "rejected": res.Rejected, "skipped_manual": res.SkippedManual, "overwritten": res.Overwritten}); err != nil {
 		return nil, err
 	}
 	return res, nil
 }
 
-func distributionConfirm(w http.ResponseWriter, r *http.Request, u User) error {
-	if err := requireSuper(u); err != nil {
+func Confirm(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
 	var req DistributionSyncRequest
-	if err := decode(r, &req); err != nil {
+	if err := platform.Decode(r, &req); err != nil {
 		return err
 	}
 	var result *DistributionConfirmResult
-	if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		var e error
 		result, e = confirmDistributionData(r.Context(), tx, u, req)
 		return e
 	}); err != nil {
 		return err
 	}
-	respond(w, 200, result)
+	platform.Respond(w, 200, result)
 	return nil
 }
 
 const distributionBatchColumns = `b.id,b.filename,b.total,b.matched,b.synced,b.approved,b.rejected,b.created_at,u.nickname actor_name`
 
-func distributionBatches(w http.ResponseWriter, r *http.Request, u User) error {
-	if err := requireSuper(u); err != nil {
+func Batches(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
 	var out []map[string]any
-	if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		rows, e := tx.Query(r.Context(), `SELECT `+distributionBatchColumns+` FROM distribution_batches b JOIN users u ON u.id=b.actor_id ORDER BY b.id DESC LIMIT 100`)
 		if e != nil {
 			return e
 		}
-		out, e = records(rows)
+		out, e = platform.Records(rows)
 		return e
 	}); err != nil {
 		return err
 	}
-	respond(w, 200, out)
+	platform.Respond(w, 200, out)
 	return nil
 }
 
-func distributionBatchDetail(w http.ResponseWriter, r *http.Request, u User) error {
-	if err := requireSuper(u); err != nil {
+func BatchDetail(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
 	var batch map[string]any
-	if err := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT `+distributionBatchColumns+` FROM distribution_batches b JOIN users u ON u.id=b.actor_id WHERE b.id=$1`, pathID(r))
+	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT `+distributionBatchColumns+` FROM distribution_batches b JOIN users u ON u.id=b.actor_id WHERE b.id=$1`, platform.PathID(r))
 		if e != nil {
 			return e
 		}
-		list, e := records(rows)
+		list, e := platform.Records(rows)
 		if e != nil {
 			return e
 		}
@@ -802,11 +804,11 @@ func distributionBatchDetail(w http.ResponseWriter, r *http.Request, u User) err
 			return pgx.ErrNoRows
 		}
 		batch = list[0]
-		itemRows, e := tx.Query(r.Context(), `SELECT id,account_id,row_no,matched,snapshot FROM distribution_items WHERE batch_id=$1 ORDER BY row_no`, pathID(r))
+		itemRows, e := tx.Query(r.Context(), `SELECT id,account_id,row_no,matched,snapshot FROM distribution_items WHERE batch_id=$1 ORDER BY row_no`, platform.PathID(r))
 		if e != nil {
 			return e
 		}
-		items, e := records(itemRows)
+		items, e := platform.Records(itemRows)
 		if e != nil {
 			return e
 		}
@@ -815,6 +817,6 @@ func distributionBatchDetail(w http.ResponseWriter, r *http.Request, u User) err
 	}); err != nil {
 		return err
 	}
-	respond(w, 200, batch)
+	platform.Respond(w, 200, batch)
 	return nil
 }

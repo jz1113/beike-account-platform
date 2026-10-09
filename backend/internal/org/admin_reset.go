@@ -1,28 +1,29 @@
-package main
+package org
 
 import (
+	"beike/internal/platform"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 )
 
-func adminReset(w http.ResponseWriter, r *http.Request, u User) error {
+func AdminReset(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if u.Role != "SUPER_ADMIN" {
-		return errForbidden
+		return platform.ErrForbidden
 	}
 	if r.Method != "POST" {
-		return invalid("仅支持 POST 重置")
+		return platform.Invalid("仅支持 POST 重置")
 	}
 	var body struct {
 		Confirm string `json:"confirm"`
 	}
-	if e := decode(r, &body); e != nil {
+	if e := platform.Decode(r, &body); e != nil {
 		return e
 	}
 	if body.Confirm != "RESET_ALL_DATA" {
-		return invalid("请传入 confirm=RESET_ALL_DATA 二次确认")
+		return platform.Invalid("请传入 confirm=RESET_ALL_DATA 二次确认")
 	}
-	if e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	if e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		for _, q := range []string{
 			`DELETE FROM distribution_items`,
 			`DELETE FROM distribution_batches`,
@@ -39,10 +40,10 @@ func adminReset(w http.ResponseWriter, r *http.Request, u User) error {
 				return e
 			}
 		}
-		return audit(r.Context(), tx, u, "admin_reset_all", map[string]string{"confirm": "RESET_ALL_DATA"})
+		return platform.Audit(r.Context(), tx, u, "admin_reset_all", map[string]string{"confirm": "RESET_ALL_DATA"})
 	}); e != nil {
 		return e
 	}
-	respond(w, 200, map[string]string{"status": "ok"})
+	platform.Respond(w, 200, map[string]string{"status": "ok"})
 	return nil
 }

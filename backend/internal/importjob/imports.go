@@ -1,7 +1,8 @@
-package main
+package importjob
 
 import (
 	"archive/zip"
+	"beike/internal/platform"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -25,14 +26,23 @@ import (
 	"unicode/utf8"
 )
 
+// dataDir 保存上传原文件；wake 用于唤醒后台任务循环。
+var (
+	dataDir string
+	wake    = make(chan struct{}, 1)
+)
+
+// SetDataDir 设置上传文件的存放根目录。
+func SetDataDir(dir string) { dataDir = dir }
+
 type admissionRules struct {
 	MinFollowersDouyin      int64
 	MinFollowersXiaohongshu int64
 	MinWorks                int64
 }
 
-func (a admissionRules) minFollowers(platform string) int64 {
-	switch platform {
+func (a admissionRules) minFollowers(plat string) int64 {
+	switch plat {
 	case "抖音":
 		return a.MinFollowersDouyin
 	case "小红书":
@@ -76,20 +86,20 @@ func (s *parsedImportRows) Err() error { return nil }
 var followerPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
 var workCountPattern = regexp.MustCompile(`^[0-9]+$`)
 
-func normalizeURL(raw string) (string, string, error) {
+func NormalizeURL(raw string) (string, string, error) {
 	u, e := url.Parse(strings.TrimSpace(raw))
 	if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
 		return "", "", errors.New("需要完整 HTTPS 主页链接")
 	}
 	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-	prefix, platform := "", ""
+	prefix, site := "", ""
 	switch host {
 	case "douyin.com":
 		prefix = "/user/"
-		platform = "抖音"
+		site = "抖音"
 	case "xiaohongshu.com":
 		prefix = "/user/profile/"
-		platform = "小红书"
+		site = "小红书"
 	default:
 		return "", "", errors.New("仅支持抖音、小红书的完整主页链接")
 	}
@@ -103,7 +113,7 @@ func normalizeURL(raw string) (string, string, error) {
 	u.RawPath = ""
 	u.RawQuery = ""
 	u.Fragment = ""
-	return platform, u.String(), nil
+	return site, u.String(), nil
 }
 func followers(raw string) (*int64, error) {
 	s := strings.TrimSpace(raw)
@@ -316,7 +326,7 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 				reasons = append(reasons, "数字 ID 存在精度风险，请填写准确的文本 ID")
 			}
 		}
-		pl, key, linkErr := normalizeURL(p.URL)
+		pl, key, linkErr := NormalizeURL(p.URL)
 		p.Platform, p.Key = pl, key
 		if kind == "HISTORY" {
 			source := strings.TrimSpace(v[0])
@@ -400,47 +410,47 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 	}
 	return result, nil
 }
-func upload(w http.ResponseWriter, r *http.Request, u User) error {
+func Upload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if !u.CanImport {
-		return errForbidden
+		return platform.ErrForbidden
 	}
 	if e := r.ParseMultipartForm(8 << 20); e != nil {
-		return invalid("文件上传失败，文件不得超过 50MB")
+		return platform.Invalid("文件上传失败，文件不得超过 50MB")
 	}
 	defer r.MultipartForm.RemoveAll()
 	kind := r.FormValue("kind")
 	if kind != "HISTORY" && kind != "SUPPLIER" {
-		return invalid("导入类型错误")
+		return platform.Invalid("导入类型错误")
 	}
 	org := u.OrgID
-	if u.global() {
+	if u.Global() {
 		if id, _ := strconv.ParseInt(r.FormValue("org_id"), 10, 64); id > 0 {
 			org = id
 		}
 	}
-	if kind == "HISTORY" && !u.global() {
-		return errForbidden
+	if kind == "HISTORY" && !u.Global() {
+		return platform.ErrForbidden
 	}
 	var orgKind string
-	if e := db.QueryRow(r.Context(), `SELECT kind FROM organizations WHERE id=$1 AND active`, org).Scan(&orgKind); e != nil {
-		return invalid("机构不存在或已停用")
+	if e := platform.DB.QueryRow(r.Context(), `SELECT kind FROM organizations WHERE id=$1 AND active`, org).Scan(&orgKind); e != nil {
+		return platform.Invalid("机构不存在或已停用")
 	}
 	if (kind == "HISTORY" && orgKind != "BEIKE") || (kind == "SUPPLIER" && orgKind != "SUPPLIER") {
-		return invalid("历史库请选择贝壳，账号提报请选择供应商机构")
+		return platform.Invalid("历史库请选择贝壳，账号提报请选择供应商机构")
 	}
 	file, h, e := r.FormFile("file")
 	if e != nil {
-		return invalid("请选择 Excel 文件")
+		return platform.Invalid("请选择 Excel 文件")
 	}
 	defer file.Close()
 	if strings.ToLower(filepath.Ext(h.Filename)) != ".xlsx" || h.Size > 50<<20 {
-		return invalid("仅支持不超过 50MB 的 .xlsx 文件")
+		return platform.Invalid("仅支持不超过 50MB 的 .xlsx 文件")
 	}
 	folder := filepath.Join(dataDir, "uploads")
 	if e = os.MkdirAll(folder, 0700); e != nil {
 		return e
 	}
-	path := filepath.Join(folder, token()+".xlsx")
+	path := filepath.Join(folder, platform.Token()+".xlsx")
 	out, e := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if e != nil {
 		return e
@@ -451,15 +461,15 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 	out.Close()
 	if e != nil || syncErr != nil {
 		os.Remove(path)
-		return invalid("文件保存失败")
+		return platform.Invalid("文件保存失败")
 	}
 	fileHash := hex.EncodeToString(hasher.Sum(nil))
 	var id int64
 	var group *int64
-	if !u.global() {
+	if !u.Global() {
 		group = u.GroupID
 	}
-	e = transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		// Serialize receipts so commit order matches id order; must not share the
 		// processing lock, or uploads stall while a large batch is being deduplicated.
 		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811101)`); err != nil {
@@ -482,8 +492,8 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 				if err := tx.QueryRow(r.Context(), `SELECT actor_id FROM imports WHERE id=$1`, id).Scan(&originalActor); err != nil {
 					return err
 				}
-				if originalActor != u.ID && !u.manage() {
-					return errForbidden
+				if originalActor != u.ID && !u.Manage() {
+					return platform.ErrForbidden
 				}
 				if _, err := tx.Exec(r.Context(), `DELETE FROM source_rows WHERE batch_id=$1`, id); err != nil {
 					return err
@@ -491,14 +501,14 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 				if _, err := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1),min_followers_douyin=(SELECT min_followers_douyin FROM settings WHERE id=1),min_followers_xiaohongshu=(SELECT min_followers_xiaohongshu FROM settings WHERE id=1),min_works=(SELECT min_works FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
 					return err
 				}
-				return audit(r.Context(), tx, u, "导入重新校验", map[string]any{"batch_id": id})
+				return platform.Audit(r.Context(), tx, u, "导入重新校验", map[string]any{"batch_id": id})
 			}
 			return nil
 		}
 		if e != nil {
 			return e
 		}
-		return audit(r.Context(), tx, u, "导入任务创建", map[string]any{"batch_id": id, "source_org": org, "kind": kind})
+		return platform.Audit(r.Context(), tx, u, "导入任务创建", map[string]any{"batch_id": id, "source_org": org, "kind": kind})
 	})
 	if e != nil {
 		os.Remove(path)
@@ -508,11 +518,11 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 	case wake <- struct{}{}:
 	default:
 	}
-	respond(w, 202, map[string]any{"id": id})
+	platform.Respond(w, 202, map[string]any{"id": id})
 	return nil
 }
-func worker(ctx context.Context) {
-	conn, e := db.Acquire(ctx)
+func Worker(ctx context.Context) {
+	conn, e := platform.DB.Acquire(ctx)
 	if e != nil {
 		return
 	}
@@ -523,14 +533,14 @@ func worker(ctx context.Context) {
 		return
 	}
 	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock(9811199)`)
-	system := User{Role: "SUPER_ADMIN"}
-	transaction(ctx, system, func(tx pgx.Tx) error {
+	system := platform.User{Role: "SUPER_ADMIN"}
+	platform.Transaction(ctx, system, func(tx pgx.Tx) error {
 		_, e := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',error='' WHERE state='RUNNING'`)
 		return e
 	})
 	for {
 		var id int64
-		e = transaction(ctx, system, func(tx pgx.Tx) error {
+		e = platform.Transaction(ctx, system, func(tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `UPDATE imports SET state='RUNNING' WHERE id=(SELECT id FROM imports WHERE state='QUEUED' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id`).Scan(&id)
 		})
 		if e == nil {
@@ -539,7 +549,7 @@ func worker(ctx context.Context) {
 				if len(message) > 500 {
 					message = message[:500]
 				}
-				transaction(context.Background(), system, func(tx pgx.Tx) error {
+				platform.Transaction(context.Background(), system, func(tx pgx.Tx) error {
 					_, e := tx.Exec(context.Background(), `UPDATE imports SET state='FAILED',error=$2,finished_at=now() WHERE id=$1`, id, message)
 					return e
 				})
@@ -556,13 +566,13 @@ func worker(ctx context.Context) {
 }
 func logWorker(s string) { fmt.Println(s) }
 func processImport(ctx context.Context, id int64) error {
-	system := User{Role: "SUPER_ADMIN"}
+	system := platform.User{Role: "SUPER_ADMIN"}
 	var org, actor int64
 	var rules admissionRules
 	var group *int64
 	var path, kind, expectedHash string
 	var submittedAt time.Time
-	e := transaction(ctx, system, func(tx pgx.Tx) error {
+	e := platform.Transaction(ctx, system, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT org_id,group_id,actor_id,blob_path,kind,min_followers_douyin,min_followers_xiaohongshu,min_works,file_hash,created_at FROM imports WHERE id=$1`, id).Scan(&org, &group, &actor, &path, &kind, &rules.MinFollowersDouyin, &rules.MinFollowersXiaohongshu, &rules.MinWorks, &expectedHash, &submittedAt)
 	})
 	if e != nil {
@@ -585,7 +595,7 @@ func processImport(ctx context.Context, id int64) error {
 	if e != nil {
 		return e
 	}
-	return transaction(ctx, system, func(tx pgx.Tx) error {
+	return platform.Transaction(ctx, system, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(ctx, `CREATE TEMP TABLE staged_rows(batch_id bigint, org_id bigint, row_no integer, raw jsonb, platform text, nickname text, account_id text, homepage text, url_key text, followers bigint, outcome text, reason text, category text, reporter text) ON COMMIT DROP`); e != nil {
 			return e
 		}
@@ -649,35 +659,35 @@ func processImport(ctx context.Context, id int64) error {
 		}
 		system.ID = actor
 		system.OrgID = org
-		return audit(ctx, tx, system, "导入完成", map[string]any{"batch_id": id, "total": len(parsed), "accepted": accepted, "rejected": rejected, "duplicates": duplicate, "keys_added": keys})
+		return platform.Audit(ctx, tx, system, "导入完成", map[string]any{"batch_id": id, "total": len(parsed), "accepted": accepted, "rejected": rejected, "duplicates": duplicate, "keys_added": keys})
 	})
 }
-func imports(w http.ResponseWriter, r *http.Request, u User) error {
+func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		rows, e := tx.Query(r.Context(), `SELECT i.id,i.org_id,o.name org_name,i.kind,i.filename,i.state,i.total,i.accepted,i.rejected,i.duplicates,i.keys_added,i.error,i.created_at FROM imports i JOIN organizations o ON o.id=i.org_id ORDER BY i.id DESC LIMIT 100`)
 		if e != nil {
 			return e
 		}
-		out, e = records(rows)
+		out, e = platform.Records(rows)
 		return e
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, out)
+	platform.Respond(w, 200, out)
 	return nil
 }
 
 // importStatus resolves a specific batch even when it falls outside the recent list.
-func importStatus(w http.ResponseWriter, r *http.Request, u User) error {
+func Status(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
-	err := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at FROM imports WHERE id=$1`, pathID(r))
+	err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at FROM imports WHERE id=$1`, platform.PathID(r))
 		if e != nil {
 			return e
 		}
-		out, e = records(rows)
+		out, e = platform.Records(rows)
 		return e
 	})
 	if err != nil {
@@ -686,50 +696,50 @@ func importStatus(w http.ResponseWriter, r *http.Request, u User) error {
 	if len(out) == 0 {
 		return pgx.ErrNoRows
 	}
-	respond(w, 200, out[0])
+	platform.Respond(w, 200, out[0])
 	return nil
 }
 
-func importRows(w http.ResponseWriter, r *http.Request, u User) error {
+func Rows(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT s.id,s.row_no,s.platform,s.nickname,s.account_id,s.homepage,s.followers,s.outcome,s.reason,i.created_at submitted_at FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE batch_id=$1 AND s.id>$2 ORDER BY s.id LIMIT 100`, pathID(r), queryID(r, "after"))
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), `SELECT s.id,s.row_no,s.platform,s.nickname,s.account_id,s.homepage,s.followers,s.outcome,s.reason,i.created_at submitted_at FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE batch_id=$1 AND s.id>$2 ORDER BY s.id LIMIT 100`, platform.PathID(r), platform.QueryID(r, "after"))
 		if e != nil {
 			return e
 		}
-		out, e = records(rows)
+		out, e = platform.Records(rows)
 		return e
 	})
 	if e != nil {
 		return e
 	}
-	respond(w, 200, out)
+	platform.Respond(w, 200, out)
 	return nil
 }
 
-func retryImport(w http.ResponseWriter, r *http.Request, u User) error {
+func Retry(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if !u.CanImport {
-		return errForbidden
+		return platform.ErrForbidden
 	}
-	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		var kind, state string
 		var actor int64
-		if e := tx.QueryRow(r.Context(), `SELECT kind,state,actor_id FROM imports WHERE id=$1 FOR UPDATE`, pathID(r)).Scan(&kind, &state, &actor); e != nil {
+		if e := tx.QueryRow(r.Context(), `SELECT kind,state,actor_id FROM imports WHERE id=$1 FOR UPDATE`, platform.PathID(r)).Scan(&kind, &state, &actor); e != nil {
 			return e
 		}
-		if kind == "HISTORY" && !u.global() {
-			return errForbidden
+		if kind == "HISTORY" && !u.Global() {
+			return platform.ErrForbidden
 		}
 		if state != "FAILED" {
-			return invalid("仅失败任务可重试")
+			return platform.Invalid("仅失败任务可重试")
 		}
-		if actor != u.ID && !u.manage() {
-			return errForbidden
+		if actor != u.ID && !u.Manage() {
+			return platform.ErrForbidden
 		}
-		if _, e := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, pathID(r)); e != nil {
+		if _, e := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, platform.PathID(r)); e != nil {
 			return e
 		}
-		return audit(r.Context(), tx, u, "重试导入", map[string]any{"batch_id": pathID(r)})
+		return platform.Audit(r.Context(), tx, u, "重试导入", map[string]any{"batch_id": platform.PathID(r)})
 	})
 	if e != nil {
 		return e
@@ -738,6 +748,6 @@ func retryImport(w http.ResponseWriter, r *http.Request, u User) error {
 	case wake <- struct{}{}:
 	default:
 	}
-	respond(w, 200, map[string]bool{"ok": true})
+	platform.Respond(w, 200, map[string]bool{"ok": true})
 	return nil
 }

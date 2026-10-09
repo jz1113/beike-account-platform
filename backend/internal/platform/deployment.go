@@ -1,11 +1,12 @@
-package main
+package platform
 
 import (
 	"os"
 	"strings"
 )
 
-func allowedOrigin(origin string) bool {
+// AllowedOrigin 判断写请求的 Origin 是否在允许名单内。
+func AllowedOrigin(origin string) bool {
 	if origin == "" {
 		return true
 	}
@@ -21,11 +22,13 @@ func allowedOrigin(origin string) bool {
 	return false
 }
 
-func sessionCookieName() string {
+// SessionCookieName 会话 Cookie 名称，可通过环境变量隔离多个部署。
+func SessionCookieName() string {
 	if name := os.Getenv("SESSION_COOKIE_NAME"); name != "" {
 		return name
 	}
 	return "beike_session"
 }
 
-func secureCookie() bool { return os.Getenv("COOKIE_SECURE") == "true" }
+// SecureCookie 是否启用 Secure Cookie（HTTPS 部署）。
+func SecureCookie() bool { return os.Getenv("COOKIE_SECURE") == "true" }

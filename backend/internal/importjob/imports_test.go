@@ -1,4 +1,4 @@
-package main
+package importjob
 
 import (
 	"context"
@@ -15,7 +15,7 @@ func TestURLIdentity(t *testing.T) {
 		valid    bool
 	}{{"https://xiaohongshu.com/user/profile/ABC/?xsec_token=123#share", "https://www.xiaohongshu.com/user/profile/ABC", true}, {"https://www.douyin.com/user/AbC", "https://www.douyin.com/user/AbC", true}, {"https://www.douyin.com.evil.test/user/abc", "", false}, {"https://v.douyin.com/abc", "", false}, {"https://www.douyin.com/video/123", "", false}}
 	for _, c := range cases {
-		_, key, e := normalizeURL(c.url)
+		_, key, e := NormalizeURL(c.url)
 		if (e == nil) != c.valid || key != c.key {
 			t.Fatalf("%s: %q %v", c.url, key, e)
 		}
