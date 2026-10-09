@@ -1403,7 +1403,8 @@ watch(
         :class="{
           'management-content': ['organizations', 'users'].includes(page),
           'settings-content': page === 'settings',
-          'history-hub-content': ['history', 'settings'].includes(page)
+          'history-hub-content': ['history', 'settings'].includes(page),
+          'review-content': page === 'reviews'
         }"
         :aria-busy="loading"
       >

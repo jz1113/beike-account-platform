@@ -1033,6 +1033,9 @@ button:focus-visible {
   margin-right: auto;
   padding-top: 18px;
 }
+.workspace .content.review-content {
+  padding-top: 0;
+}
 .workspace .page-heading h1 {
   font-size: 22px;
 }

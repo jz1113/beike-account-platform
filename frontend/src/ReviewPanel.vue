@@ -525,6 +525,54 @@ onMounted(load)
     <el-alert class="review-error" v-if="error" :title="error" type="error" :closable="false" />
 
     <div v-if="mode === 'reviews'" class="review-layout" :aria-busy="loading">
+      <header class="review-context-header review-top-toolbar">
+        <div class="context-in-card-left">
+          <div class="context-pill current-user">
+            <span class="review-user-avatar" aria-hidden="true">{{
+              (user.nickname || user.username).slice(0, 1)
+            }}</span>
+            <span class="review-user-name">
+              <b>{{ user.nickname || user.username }}</b>
+              <small>{{ user.org_name || '未分配机构' }} · 高级管理员</small>
+            </span>
+          </div>
+          <div class="context-pill filter-summary">
+            <span>筛选</span>
+            <b>{{ orgName }}</b>
+            <span v-if="groupName" class="sub-org-badge">{{ groupName }}</span>
+            <span class="pill-divider">|</span>
+            <span>
+              {{
+                applied.dates.length
+                  ? `已选 ${applied.dates.length} 个日期`
+                  : applied.start || applied.end
+                    ? (applied.start || '不限') + ' 至 ' + (applied.end || '不限')
+                    : '全部日期'
+              }}
+            </span>
+            <span v-if="applied.actorIds.length" class="user-filter-tag">
+              已选 {{ applied.actorIds.length }} 位用户
+            </span>
+            <span v-if="sampling.active" class="sampling-active-pill">抽查模式进行中</span>
+          </div>
+          <p v-if="lastResult" class="last-result" role="status" aria-live="polite">
+            {{ lastResult }}
+          </p>
+        </div>
+        <nav class="context-navigation" aria-label="审核导航">
+          <el-button :icon="Filter" type="primary" :disabled="saving" @click="openFilterModal">
+            数据筛选
+            <span v-if="sampling.active" class="sampling-badge-dot" title="抽查模式生效中"></span>
+          </el-button>
+          <el-button :icon="Document" :disabled="saving" @click="emit('navigate', 'review-logs')"
+            >审核日志</el-button
+          >
+          <el-button :icon="HomeFilled" :disabled="saving" @click="emit('navigate', 'accounts')"
+            >返回首页</el-button
+          >
+        </nav>
+      </header>
+
       <!-- 抽查模式右上角控制台卡片 (参考截图 3) -->
       <aside v-if="sampling.active" class="sampling-console-card">
         <div class="sampling-console-top">
@@ -577,54 +625,6 @@ onMounted(load)
       </aside>
 
       <section class="panel review-detail" :class="{ 'review-idle': !selected }" aria-live="polite">
-        <header class="review-context-header">
-          <div class="context-in-card-left">
-            <div class="context-pill current-user">
-              <span class="review-user-avatar" aria-hidden="true">{{
-                (user.nickname || user.username).slice(0, 1)
-              }}</span>
-              <span class="review-user-name">
-                <b>{{ user.nickname || user.username }}</b>
-                <small>{{ user.org_name || '未分配机构' }} · 高级管理员</small>
-              </span>
-            </div>
-            <div class="context-pill filter-summary">
-              <span>筛选</span>
-              <b>{{ orgName }}</b>
-              <span v-if="groupName" class="sub-org-badge">{{ groupName }}</span>
-              <span class="pill-divider">|</span>
-              <span>
-                {{
-                  applied.dates.length
-                    ? `已选 ${applied.dates.length} 个日期`
-                    : applied.start || applied.end
-                      ? (applied.start || '不限') + ' 至 ' + (applied.end || '不限')
-                      : '全部日期'
-                }}
-              </span>
-              <span v-if="applied.actorIds.length" class="user-filter-tag">
-                已选 {{ applied.actorIds.length }} 位用户
-              </span>
-              <span v-if="sampling.active" class="sampling-active-pill">抽查模式进行中</span>
-            </div>
-            <p v-if="lastResult" class="last-result" role="status" aria-live="polite">
-              {{ lastResult }}
-            </p>
-          </div>
-          <nav class="context-navigation" aria-label="审核导航">
-            <el-button :icon="Filter" type="primary" :disabled="saving" @click="openFilterModal">
-              数据筛选
-              <span v-if="sampling.active" class="sampling-badge-dot" title="抽查模式生效中"></span>
-            </el-button>
-            <el-button :icon="Document" :disabled="saving" @click="emit('navigate', 'review-logs')"
-              >审核日志</el-button
-            >
-            <el-button :icon="HomeFilled" :disabled="saving" @click="emit('navigate', 'accounts')"
-              >返回首页</el-button
-            >
-          </nav>
-        </header>
-
         <template v-if="selected">
           <div class="review-detail-heading">
             <div class="account-identity">
@@ -1101,19 +1101,24 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   align-items: stretch;
-  justify-content: center;
-  gap: 24px;
+  justify-content: flex-start;
+  gap: 0;
   min-height: calc(100vh - 48px);
   padding: 0 0 24px;
+}
+.review-top-toolbar {
+  width: calc(100% + 56px);
+  max-width: none;
+  margin: 0 -28px 20px;
+  padding: 14px 28px;
+  background: transparent;
+  box-sizing: border-box;
 }
 .review-context-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px 24px;
-  padding: 14px 32px;
-  background: #f7f9fc;
-  border-bottom: 1px solid #edf1f6;
 }
 .context-in-card-left {
   display: flex;
@@ -1367,6 +1372,9 @@ onMounted(load)
 .review-layout {
   width: 100%;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
 }
 .review-detail {
   box-sizing: border-box;
@@ -1956,10 +1964,14 @@ onMounted(load)
   .review-detail-body {
     padding: 0 20px 20px;
   }
+  .review-top-toolbar {
+    width: calc(100% + 40px);
+    margin: 0 -20px 16px;
+    padding: 14px 20px;
+  }
   .review-context-header {
     flex-direction: column;
     align-items: stretch;
-    padding: 14px 20px;
   }
   .review-facts {
     gap: 12px;
