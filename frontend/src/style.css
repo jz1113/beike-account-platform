@@ -309,8 +309,11 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .gallery-filters{padding:16px 20px!important}.gallery-filters .filter-line{display:flex;align-items:center;gap:12px;margin-bottom:14px}.gallery-filters .filter-line:last-of-type{margin-bottom:14px}.import-date-filter{display:flex;align-items:center;gap:10px;}
 .gallery-filters .gallery-select-row{align-items:center;gap:12px}
 .gallery-filters .gallery-select-row .filter-label{flex-shrink:0}
-.gallery-filters .gallery-select-row .el-select{width:200px;flex-shrink:0}
-.gallery-filters .gallery-select-row .filter-chips{flex-wrap:wrap}
+.gallery-filters .gallery-select-row .gallery-filter-select{width:148px;flex-shrink:0}
+.gallery-filter-select .el-input__wrapper{border-radius:8px;border:1px solid #c9d4e3;box-shadow:none!important;min-height:36px;padding:0 12px;background:#fff;transition:border-color .15s,color .15s}
+.gallery-filter-select .el-input__inner{font-size:13px;color:#43546e}
+.gallery-filter-select:hover .el-input__wrapper{border-color:#43546e}
+.gallery-filter-select .el-input.is-focus .el-input__wrapper{border-color:#2563d6}
 .gallery-filters .import-date-filter{align-items:center}
 @media(max-width:600px){.account-card-top{flex-wrap:wrap}.account-submit-date{margin-left:0;order:3;width:100%;text-align:right;padding-top:4px}.account-top-badges{order:2}.account-gallery{grid-template-columns:minmax(0,1fr)}.account-card{padding:16px;height:auto;max-height:none}.account-scroll{overflow:visible}.account-numbers strong,.account-numbers .account-works strong{font-size:20px}}
 /* Review stage joins the dashboard without wrapping a single KPI onto its own row. */
@@ -417,8 +420,8 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .gallery-filters .gallery-search{display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:12px;border-top:1px solid #e8edf4;padding-top:14px;margin-top:0}
 .gallery-filters .gallery-search .gallery-count{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gallery-filters .gallery-search .gallery-page-size{flex-shrink:0;margin-left:auto}
-@media(max-width:1150px){.gallery-filters .import-date-range .el-date-editor{width:135px}.gallery-filters .gallery-select-row .el-select{width:170px}}
-@media(max-width:600px){.gallery-filters .gallery-select-row{flex-direction:column;align-items:flex-start}.gallery-filters .gallery-select-row .el-select{width:100%}}
+@media(max-width:1150px){.gallery-filters .import-date-range .el-date-editor{width:135px}.gallery-filters .gallery-select-row .gallery-filter-select{width:170px}}
+@media(max-width:600px){.gallery-filters .gallery-select-row{flex-direction:column;align-items:flex-start}.gallery-filters .gallery-select-row .gallery-filter-select{width:100%}}
 
 /* Dashboard visual hierarchy: centered KPI cards, metric fonts, semantic top bars */
 .dashboard-scope{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;font-family:var(--font-ui);font-size:12px;color:#63748d;margin:16px 0 18px;padding:10px 14px;background:#f2f6fc;border:1px solid #e2eaf5;border-radius:10px}
