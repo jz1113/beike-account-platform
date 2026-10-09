@@ -5,8 +5,8 @@ HOST="${1:-root@103.108.66.184}"
 KEY="${BEIKE_DEPLOY_KEY:-$HOME/Downloads/贝壳/.local/beike-deploy-key}"
 SSH=(ssh -i "$KEY" -o StrictHostKeyChecking=accept-new)
 SCP=(scp -i "$KEY" -o StrictHostKeyChecking=accept-new)
-TAR=".runtime/beike-platform-release-20261009-20.tar.gz"
-SH=".runtime/deploy-20261009-20.sh"
+TAR=".runtime/beike-platform-release-20261009-21.tar.gz"
+SH=".runtime/deploy-20261009-21.sh"
 
 if [ ! -f "$TAR" ] || [ ! -f "$SH" ]; then
   echo "错误：发布包或部署脚本未找到"
