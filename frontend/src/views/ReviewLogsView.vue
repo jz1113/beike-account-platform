@@ -8,13 +8,13 @@ import { date } from '../utils/format'
 defineProps<{ user: any }>()
 
 const PAGE_SIZE = 50
-const items = ref<any[]>([]),
-  decision = ref(''),
-  loading = ref(false),
-  downloading = ref(false),
-  error = ref(''),
-  before = ref(0),
-  trail = ref<number[]>([])
+const items = ref<any[]>([])
+const decision = ref('ALL')
+const loading = ref(false)
+const downloading = ref(false)
+const error = ref('')
+const before = ref(0)
+const trail = ref<number[]>([])
 let sequence = 0
 
 async function load() {
@@ -22,7 +22,10 @@ async function load() {
   loading.value = true
   error.value = ''
   try {
-    const params = new URLSearchParams({ decision: decision.value, before: String(before.value) })
+    const params = new URLSearchParams({
+      decision: decision.value === 'ALL' ? '' : decision.value,
+      before: String(before.value)
+    })
     const data = await api('/review-logs?' + params, 'GET', undefined, undefined, 30_000)
     if (seq === sequence) items.value = data || []
   } catch (e) {
@@ -55,7 +58,7 @@ async function downloadLogs() {
   downloading.value = true
   try {
     await download(
-      '/review-logs.xlsx?decision=' + decision.value,
+      '/review-logs.xlsx?decision=' + (decision.value === 'ALL' ? '' : decision.value),
       '审核日志-' +
         (decision.value === 'APPROVED' ? '通过' : decision.value === 'REJECTED' ? '驳回' : '全部') +
         '.xlsx'
@@ -84,7 +87,7 @@ onMounted(load)
           :disabled="downloading"
           @change="search"
         >
-          <el-option label="全部结果" value="" />
+          <el-option label="全部结果" value="ALL" />
           <el-option label="通过" value="APPROVED" />
           <el-option label="驳回" value="REJECTED" />
         </el-select>
@@ -99,19 +102,31 @@ onMounted(load)
       <div v-if="loading" class="review-log-loading" role="status">
         <span class="review-spinner" aria-hidden="true"></span>正在加载审核记录
       </div>
-      <el-table :data="items" max-height="58vh" empty-text="暂无审核记录">
+      <el-table
+        :data="items"
+        max-height="58vh"
+        empty-text="暂无审核记录"
+        :row-class-name="
+          ({ row }: { row: any }) => (row.decision === 'REJECTED' ? 'log-row-rejected' : '')
+        "
+      >
         <el-table-column prop="nickname" label="账号昵称" min-width="150" />
         <el-table-column prop="account_id" label="账号 ID" min-width="150" />
         <el-table-column prop="org_name" label="机构" min-width="110" />
         <el-table-column prop="reviewer" label="审核人" min-width="100" />
         <el-table-column label="结果" width="90">
-          <template #default="{ row }"
-            ><el-tag :type="row.decision === 'APPROVED' ? 'success' : 'danger'">{{
-              row.decision === 'APPROVED' ? '通过' : '驳回'
-            }}</el-tag></template
-          >
+          <template #default="{ row }">
+            <span class="log-result" :class="row.decision === 'APPROVED' ? 'ok' : 'no'">
+              {{ row.decision === 'APPROVED' ? '通过' : '驳回' }}
+            </span>
+          </template>
         </el-table-column>
-        <el-table-column prop="note" label="审核意见" min-width="240" />
+        <el-table-column label="审核意见" min-width="240">
+          <template #default="{ row }">
+            <span v-if="row.note">{{ row.note }}</span>
+            <span v-else class="log-empty">—</span>
+          </template>
+        </el-table-column>
         <el-table-column label="审核时间" width="175">
           <template #default="{ row }">{{ date(row.created_at) }}</template>
         </el-table-column>

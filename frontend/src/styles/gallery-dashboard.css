@@ -3,7 +3,7 @@
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
 .account-scroll {
   flex: 0 0 auto;
@@ -13,7 +13,7 @@
 .account-card {
   display: flex;
   flex-direction: column;
-  height: auto;
+  height: 100%;
   min-height: 0;
   padding: 14px 15px 12px;
   border-radius: 14px;
@@ -186,8 +186,8 @@
   display: grid;
   grid-template-columns: 1fr 1fr;
   gap: 0;
-  margin-top: 10px;
-  padding: 8px 2px;
+  margin-top: 8px;
+  padding: 4px 2px;
   background: linear-gradient(180deg, #f6f9ff, #f2f6fc);
   border: 1px solid #eaf0f8;
   border-radius: 12px;
@@ -199,7 +199,7 @@
   justify-content: center;
   gap: 4px;
   min-width: 0;
-  padding: 6px 6px;
+  padding: 4px 6px;
   background: transparent;
   border-radius: 0;
   text-align: center;
@@ -215,7 +215,7 @@
   white-space: nowrap;
 }
 .account-numbers strong {
-  font-size: 18px;
+  font-size: 16px;
   line-height: 1.2;
   color: #24364c;
   font-weight: 700;
@@ -311,7 +311,7 @@
   align-items: flex-start;
   justify-content: flex-end;
   gap: 10px;
-  margin-top: 10px;
+  margin-top: auto;
   padding-top: 10px;
   border-top: 1px solid #f0f3f8;
   font-size: 11px;
@@ -434,13 +434,15 @@
   }
 }
 /* Review stage joins the dashboard without wrapping a single KPI onto its own row. */
-.dashboard-core-kpis {
+.dashboard-core-kpis,
+.dashboard-core-kpis.with-history {
   width: 100%;
   gap: 12px;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-.dashboard-core-kpis.with-history {
-  grid-template-columns: repeat(7, minmax(0, 1fr));
+.dashboard-quality-kpis {
+  grid-template-columns: repeat(2, minmax(180px, 280px));
+  margin-bottom: 8px;
 }
 .dashboard-core-kpis article {
   min-width: 0;
@@ -686,16 +688,6 @@
 }
 .audit-status-text.wait {
   color: #7a879a;
-}
-.account-distribution.is-pending {
-  background: #f8fafc;
-  border-style: dashed;
-}
-.account-distribution .dist-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
 }
 .account-distribution .review-source {
   background: #dbe7fb;

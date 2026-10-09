@@ -65,6 +65,16 @@ function previousPage() {
 const downloadFailures = () =>
   run(() => download('/rejections.xlsx?kind=HISTORY', '历史数据失败明细.xlsx'))
 const downloadValid = () => run(() => download('/history-valid.xlsx', '全部有效历史数据.xlsx'))
+function shortHome(url?: string) {
+  if (!url) return '—'
+  try {
+    const parsed = new URL(url)
+    const tail = parsed.pathname.replace(/\/$/, '').slice(-6)
+    return parsed.hostname.replace(/^www\./, '') + '/…' + tail
+  } catch {
+    return url.length > 28 ? url.slice(0, 22) + '…' : url
+  }
+}
 
 void load()
 defineExpose({ refresh: load })
@@ -97,9 +107,9 @@ defineExpose({ refresh: load })
         <p class="muted">已导入的历史记录，用于后续账号查重</p>
       </div>
       <div>
-        <el-button type="warning" :icon="Download" :disabled="busy" @click="downloadFailures"
+        <el-button :icon="Download" :disabled="busy" @click="downloadFailures"
           >下载失败明细</el-button
-        ><el-button type="success" :icon="Download" :disabled="busy" @click="downloadValid"
+        ><el-button type="primary" :icon="Download" :disabled="busy" @click="downloadValid"
           >下载全部有效数据</el-button
         >
       </div>
@@ -158,7 +168,8 @@ defineExpose({ refresh: load })
             :href="row.homepage"
             target="_blank"
             rel="noopener noreferrer"
-            >{{ row.homepage }}</a
+            :title="row.homepage"
+            >{{ shortHome(row.homepage) }}</a
           ><span v-else>{{ row.homepage || '—' }}</span></template
         ></el-table-column
       ><el-table-column
@@ -182,6 +193,7 @@ defineExpose({ refresh: load })
           ></template
         ></el-table-column
       ><el-table-column
+        v-if="data.items?.some((row: any) => row.reason)"
         prop="reason"
         label="说明"
         min-width="110"

@@ -63,9 +63,11 @@ function previousPage() {
   after.value = trail.value.pop()!
   void load()
 }
-function clearDates() {
+function resetFilters() {
   importStart.value = ''
   importEnd.value = ''
+  orgFilter.value = 0
+  viewFilter.value = 'all'
   search()
 }
 const disableStart = (value: Date) => !!importEnd.value && dateKey(value) > importEnd.value
@@ -83,83 +85,69 @@ defineExpose({ refresh: load })
 </script>
 
 <template>
-  <section class="panel gallery-filters">
-    <div class="filter-line">
-      <div class="import-date-filter">
-        <div class="filter-chips">
-          <button :class="{ selected: !importStart && !importEnd }" @click="clearDates">
-            全部日期
-          </button>
-        </div>
-        <div class="import-date-range">
-          <el-date-picker
-            v-model="importStart"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="开始日期"
-            aria-label="导入开始日期"
-            :disabled-date="disableStart"
-            @change="search"
-          />
-          <span>至</span>
-          <el-date-picker
-            v-model="importEnd"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="结束日期"
-            aria-label="导入结束日期"
-            :disabled-date="disableEnd"
-            @change="search"
-          />
-        </div>
-      </div>
-    </div>
-    <div v-if="global" class="filter-line gallery-select-row">
-      <div class="import-date-filter">
-        <div class="filter-chips">
-          <button type="button" class="selected filter-chip-label" tabindex="-1">机构</button>
-        </div>
-        <el-select
-          v-model="orgFilter"
-          class="gallery-filter-select"
-          aria-label="机构筛选"
+  <section class="panel gallery-filters gallery-toolbar">
+    <div class="gallery-toolbar-main">
+      <div class="import-date-range">
+        <el-date-picker
+          v-model="importStart"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="开始日期"
+          aria-label="导入开始日期"
+          :disabled-date="disableStart"
           @change="search"
-        >
-          <el-option label="全部机构" :value="0" />
-          <el-option
-            v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
-            :key="o.id"
-            :label="o.name"
-            :value="o.id"
-          />
-        </el-select>
-      </div>
-    </div>
-    <div class="filter-line gallery-select-row">
-      <div class="import-date-filter">
-        <div class="filter-chips">
-          <button type="button" class="selected filter-chip-label" tabindex="-1">审核状态</button>
-        </div>
-        <el-select
-          v-model="viewFilter"
-          class="gallery-filter-select"
-          aria-label="审核状态筛选"
+        />
+        <span>至</span>
+        <el-date-picker
+          v-model="importEnd"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="结束日期"
+          aria-label="导入结束日期"
+          :disabled-date="disableEnd"
           @change="search"
-        >
-          <el-option label="全部" value="all" />
-          <el-option label="待审" value="pending" />
-          <el-option label="客户通过" value="customer_approved" />
-          <el-option label="客户不通过" value="customer_rejected" />
-        </el-select>
+        />
       </div>
+      <el-select
+        v-if="global"
+        v-model="orgFilter"
+        class="gallery-filter-select"
+        aria-label="机构筛选"
+        @change="search"
+      >
+        <el-option label="全部机构" :value="0" />
+        <el-option
+          v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
+          :key="o.id"
+          :label="o.name"
+          :value="o.id"
+        />
+      </el-select>
+      <el-select
+        v-model="viewFilter"
+        class="gallery-filter-select"
+        aria-label="审核状态筛选"
+        @change="search"
+      >
+        <el-option label="全部状态" value="all" />
+        <el-option label="待审" value="pending" />
+        <el-option label="客户通过" value="customer_approved" />
+        <el-option label="客户不通过" value="customer_rejected" />
+      </el-select>
+      <el-button
+        v-if="importStart || importEnd || orgFilter || viewFilter !== 'all'"
+        @click="resetFilters"
+      >
+        重置
+      </el-button>
     </div>
     <div class="gallery-search">
       <span class="gallery-count">
-        <span v-if="!global" class="gallery-scope-hint">{{ me.org_name }} · 本机构账号 · </span>
-        共 <b>{{ count(total) }}</b> 个账号 · 本页 {{ accounts?.length || 0 }} 个
+        <span v-if="!global" class="gallery-scope-hint">{{ me.org_name }} · </span>
+        共 <b>{{ count(total) }}</b> 个 · 本页 {{ accounts?.length || 0 }}
       </span>
       <div class="gallery-page-size">
-        <span>每页显示</span>
+        <span>每页</span>
         <el-select v-model="pageSize" aria-label="每页显示" @change="search">
           <el-option v-for="n in [12, 24, 48]" :key="n" :label="n + ' 个'" :value="n" />
         </el-select>

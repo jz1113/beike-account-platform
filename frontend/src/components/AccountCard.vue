@@ -10,7 +10,7 @@ import {
 import { CUSTOMER_APPROVED, CUSTOMER_REJECTED } from '../constants/rating'
 import { count, date, shortDate } from '../utils/format'
 
-defineProps<{
+const props = defineProps<{
   account: any
   /** 机构名对应的配色 class，如 tone-3。 */
   orgTone: string
@@ -22,6 +22,19 @@ defineEmits<{ rate: [account: any] }>()
 const platformIcons: Record<string, string> = {
   抖音: '/platforms/douyin.png',
   小红书: '/platforms/xiaohongshu.png'
+}
+
+const beikeTone = () => {
+  if (showBeike(props.account) && beikeFail(props.account)) return 'no'
+  if (showBeike(props.account)) return 'ok'
+  return 'wait'
+}
+const beikeLabel = () =>
+  beikeTone() === 'no' ? '不通过' : beikeTone() === 'ok' ? '通过' : '待终审'
+
+const levelClass = (level?: string) => {
+  const letter = (level || '').trim().slice(0, 1).toUpperCase()
+  return letter === 'A' || letter === 'B' || letter === 'C' ? 'lvl-' + letter.toLowerCase() : ''
 }
 </script>
 
@@ -46,36 +59,41 @@ const platformIcons: Record<string, string> = {
         </small>
       </div>
       <div class="account-meta-stack">
-        <div class="account-meta-row">
-          <span class="account-org-badge" :class="orgTone">{{ account.org_name }}</span>
-          <span class="account-meta-status">
-            <el-tooltip
-              v-if="showBeike(account) && beikeFail(account) && account.reason"
-              :content="account.reason"
-              placement="top"
-              :show-after="200"
-            >
-              <span class="beike-badge beike-badge-fail">不通过</span>
-            </el-tooltip>
-            <span
-              v-else-if="showBeike(account) && beikeFail(account)"
-              class="beike-badge beike-badge-fail"
-            >
-              不通过
-            </span>
-            <span v-else-if="showBeike(account)" class="beike-badge beike-badge-pass">通过</span>
-            <span v-else class="beike-badge beike-badge-pending">待终审</span>
-          </span>
-        </div>
-        <div class="account-meta-row">
-          <span v-if="account.category" class="account-category">{{ account.category }}</span>
-          <span v-else class="account-meta-empty">—</span>
-          <span class="account-meta-date" :title="'提报 ' + date(account.imported_at)">
-            提报 {{ shortDate(account.imported_at) }}
-          </span>
-        </div>
+        <span class="account-org-badge" :class="orgTone">{{ account.org_name }}</span>
+        <span v-if="account.category" class="account-category">{{ account.category }}</span>
+        <span class="account-meta-date" :title="'提报 ' + date(account.imported_at)">
+          提报 {{ shortDate(account.imported_at) }}
+        </span>
       </div>
     </div>
+
+    <div class="account-flow" aria-label="审核进度">
+      <el-tooltip
+        :disabled="!(beikeTone() === 'no' && account.reason)"
+        :content="account.reason"
+        placement="top"
+        :show-after="200"
+      >
+        <span class="flow-step" :class="beikeTone()">内审 {{ beikeLabel() }}</span>
+      </el-tooltip>
+      <span class="flow-arrow" aria-hidden="true">→</span>
+      <span
+        class="flow-step"
+        :class="hasCustomer(account) ? customerTone(account.customer_audit_status) : 'wait'"
+      >
+        客户
+        {{
+          account.customer_audit_status === CUSTOMER_APPROVED
+            ? '通过'
+            : account.customer_audit_status === CUSTOMER_REJECTED
+              ? '驳回'
+              : hasCustomer(account)
+                ? '已分发'
+                : '待分发'
+        }}
+      </span>
+    </div>
+
     <div class="account-scroll">
       <div class="account-numbers">
         <div>
@@ -95,29 +113,30 @@ const platformIcons: Record<string, string> = {
           'is-rejected': account.customer_audit_status === CUSTOMER_REJECTED
         }"
       >
-        <div class="dist-grid">
-          <span class="dist-label">客户审核</span>
-          <span class="dist-status" :class="customerTone(account.customer_audit_status)">
-            <span class="audit-dot" :class="customerTone(account.customer_audit_status)"></span>
-            {{ account.customer_audit_status || '已分发' }}
+        <div class="cust-head">
+          <span class="cust-pill" :class="customerTone(account.customer_audit_status)">
+            {{
+              account.customer_audit_status === CUSTOMER_APPROVED
+                ? '客户通过'
+                : account.customer_audit_status === CUSTOMER_REJECTED
+                  ? '客户驳回'
+                  : account.customer_audit_status || '已分发'
+            }}
           </span>
-          <template v-if="account.customer_level">
-            <span class="dist-label">评级</span>
-            <span class="dist-value">{{ account.customer_level }} 级</span>
-          </template>
-          <template v-if="customerReason(account)">
-            <span class="dist-label">原因</span>
-            <span class="dist-value" :title="customerReason(account)">
-              {{ customerReason(account) }}
-            </span>
-          </template>
-          <template v-if="customerNote(account)">
-            <span class="dist-label">备注</span>
-            <span class="dist-value dist-value-note" :title="customerNote(account)">
-              {{ customerNote(account) }}
-            </span>
-          </template>
+          <span
+            v-if="account.customer_level"
+            class="level-badge"
+            :class="levelClass(account.customer_level)"
+          >
+            {{ account.customer_level }} 级
+          </span>
         </div>
+        <p v-if="customerReason(account)" class="cust-reason" :title="customerReason(account)">
+          {{ customerReason(account) }}
+        </p>
+        <p v-if="customerNote(account)" class="cust-note" :title="customerNote(account)">
+          {{ customerNote(account) }}
+        </p>
         <div v-if="global || account.customer_manual" class="dist-actions">
           <span v-if="account.customer_manual" class="dist-manual-tag">人工修正</span>
           <el-button v-if="global" link type="primary" size="small" @click="$emit('rate', account)">
@@ -125,10 +144,15 @@ const platformIcons: Record<string, string> = {
           </el-button>
         </div>
       </div>
+      <div v-else class="account-distribution is-pending dist-pending">待分发</div>
     </div>
-    <footer v-if="account.distribute_time">
+    <footer>
       <span class="account-imported">
-        <span class="date-line" :title="'分发 ' + date(account.distribute_time)">
+        <span
+          v-if="account.distribute_time"
+          class="date-line"
+          :title="'分发 ' + date(account.distribute_time)"
+        >
           分发 {{ shortDate(account.distribute_time) }}
         </span>
       </span>

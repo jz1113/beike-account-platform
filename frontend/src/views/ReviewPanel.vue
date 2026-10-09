@@ -3,7 +3,7 @@ import { computed, ref, onMounted } from 'vue'
 import { ElMessage } from '../plugins/element'
 import { Filter, Document, HomeFilled, Check, Close } from '@element-plus/icons-vue'
 import { api } from '../api'
-import { date } from '../utils/format'
+import { beijingToday, date } from '../utils/format'
 
 const props = defineProps<{ user: any; organizations: any[]; groups?: any[] }>()
 const emit = defineEmits<{ navigate: [page: string] }>()
@@ -354,6 +354,34 @@ async function submitBatchReject() {
   }
 }
 
+const todayStats = ref({ approved: 0, rejected: 0, capped: false })
+async function loadToday() {
+  try {
+    const data = await api('/review-logs?decision=&before=0')
+    const today = beijingToday()
+    let approved = 0
+    let rejected = 0
+    for (const row of data || []) {
+      const key = new Date(row.created_at).toLocaleDateString('en-CA', {
+        timeZone: 'Asia/Shanghai'
+      })
+      if (key !== today) continue
+      if (row.decision === 'APPROVED') approved++
+      else if (row.decision === 'REJECTED') rejected++
+    }
+    const oldest = data?.[data.length - 1]
+    const oldestKey = oldest
+      ? new Date(oldest.created_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Shanghai' })
+      : ''
+    todayStats.value = {
+      approved,
+      rejected,
+      capped: (data?.length || 0) >= 50 && oldestKey === today
+    }
+  } catch {
+    todayStats.value = { approved: 0, rejected: 0, capped: false }
+  }
+}
 const items = ref<any[]>([]),
   selected = ref<any>(null),
   error = ref(''),
@@ -403,6 +431,7 @@ async function load() {
     if (sampling.value.active && sampling.value.total === 0 && items.value.length > 0) {
       sampling.value.total = items.value.length
     }
+    if (!selected.value) void loadToday()
   } catch (e) {
     if (seq === sequence) {
       items.value = []
@@ -705,6 +734,11 @@ onMounted(load)
                 >数据看板 ↗</el-button
               >
             </div>
+            <p v-if="!loading && !error && !hasFilters" class="idle-today">
+              今日已审 {{ todayStats.approved + todayStats.rejected
+              }}{{ todayStats.capped ? '+' : '' }} 条 · 通过 {{ todayStats.approved }} · 驳回
+              {{ todayStats.rejected }}
+            </p>
           </div>
         </template>
       </section>
@@ -1561,6 +1595,10 @@ onMounted(load)
   color: #8c9cb1;
   margin: 0 auto 24px;
   max-width: 450px;
+}
+.idle-today {
+  margin-top: 18px;
+  color: #5b6b82;
 }
 .idle-buttons {
   display: flex;

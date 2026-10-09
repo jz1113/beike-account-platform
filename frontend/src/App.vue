@@ -154,6 +154,7 @@ function openWorkspace() {
     workspaceImport.value = true
   }
 }
+const userMenu = ref(false)
 const loading = ref(false),
   lastUpdated = ref(''),
   compact = ref(localStorage.getItem('beike-density') === 'compact')
@@ -326,6 +327,7 @@ async function signIn() {
   })
 }
 async function signOut() {
+  userMenu.value = false
   await action(async () => {
     await api('/logout', 'POST')
     currentImport.value = null
@@ -578,29 +580,20 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
   <div v-if="booting" class="boot">正在连接协作平台…</div>
   <LoginView v-else-if="!me" v-model="login" :busy="busy" :error="error" @submit="signIn" />
   <div v-else :class="['workspace', { 'density-compact': compact }]">
-    <header
-      v-if="['accounts', 'profile', 'review-logs'].includes(page)"
-      class="simple-header"
-      :class="{ 'section-header': page !== 'accounts' }"
-    >
+    <header class="simple-header" :class="{ 'section-header': page !== 'accounts' }">
       <button class="simple-brand" @click="go('accounts')">
         <img class="header-logo" src="/app_logo.png?v=20261007" alt="贝壳 Logo" />贝壳新媒体平台
       </button>
-      <div class="simple-user login-summary" :class="{ 'section-user': page !== 'accounts' }">
-        <span class="login-summary-label">已登录：</span
-        ><span class="login-summary-name"
-          >{{ me.nickname || me.username
-          }}<span v-if="me.nickname && me.nickname !== me.username" class="login-summary-account"
-            >（{{ me.username }}）</span
-          ></span
-        ><span class="user-role">{{ roleNames[me.role] }}</span>
-      </div>
       <nav aria-label="主导航">
         <button
           v-for="n in primaryNav"
           :key="n.id"
           :data-section="n.id"
-          :class="{ active: (activeSection === 'dashboard' ? 'profile' : activeSection) === n.id }"
+          :class="{
+            active: (activeSection === 'dashboard' ? 'profile' : activeSection) === n.id,
+            'nav-solid': n.id === 'accounts',
+            'nav-text': n.id !== 'accounts'
+          }"
           :aria-current="
             (activeSection === 'dashboard' ? 'profile' : activeSection) === n.id
               ? 'page'
@@ -608,9 +601,26 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           "
           @click="n.id === 'accounts' && page === 'accounts' ? openWorkspace() : go(n.id)"
         >
-          {{ n.label }}</button
-        ><button class="simple-logout" @click="signOut">退出登录</button>
+          {{ n.label }}
+        </button>
       </nav>
+      <div class="user-menu">
+        <button
+          type="button"
+          class="simple-user login-summary"
+          :class="{ 'section-user': page !== 'accounts' }"
+          :aria-expanded="userMenu"
+          @click="userMenu = !userMenu"
+        >
+          <span class="user-avatar">{{ (me.nickname || me.username).slice(0, 1) }}</span>
+          <span class="login-summary-name">{{ me.nickname || me.username }}</span>
+          <span class="user-role">{{ roleNames[me.role] }}</span>
+        </button>
+        <div v-if="userMenu" class="user-menu-mask" @click="userMenu = false"></div>
+        <div v-if="userMenu" class="user-menu-panel" role="menu">
+          <button type="button" role="menuitem" @click="signOut">退出登录</button>
+        </div>
+      </div>
     </header>
     <nav
       v-if="

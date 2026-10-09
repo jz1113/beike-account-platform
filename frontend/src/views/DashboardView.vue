@@ -193,17 +193,13 @@ defineExpose({ refresh: load })
         ><el-button @click="dashboardQuick(7)">近7天</el-button
         ><el-button @click="dashboardQuick(30)">近30天</el-button>
       </div>
+      <el-button type="primary" :loading="loading" @click="applyDashboard">应用筛选</el-button>
+      <el-button v-if="global" :icon="Download" :loading="busy" @click="dashboardExport">{{
+        dashboardExportId ? '重新下载' : '导出结果'
+      }}</el-button>
+      <el-button @click="clearDashboard()">清空</el-button>
     </div>
     <div class="dashboard-filter-footer">
-      <el-button type="primary" :loading="loading" @click="applyDashboard">应用筛选</el-button
-      ><el-button
-        v-if="global"
-        type="success"
-        :icon="Download"
-        :loading="busy"
-        @click="dashboardExport"
-        >{{ dashboardExportId ? '重新下载' : '导出结果' }}</el-button
-      ><el-button @click="clearDashboard()">清空</el-button>
       <div class="filter-pills">
         <span
           >时间：{{
@@ -218,7 +214,8 @@ defineExpose({ refresh: load })
   <p v-if="global" class="dashboard-export-note">
     导出范围：全部终审通过且尚未导出的账号，不受上方日期筛选影响；每批最多 5,000 条，包含机构信息。
   </p>
-  <div class="dashboard-kpis dashboard-core-kpis" :class="{ 'with-history': global }">
+  <p class="kpi-group-label">流转进度</p>
+  <div class="dashboard-kpis dashboard-core-kpis">
     <article
       v-for="m in [{ key: 'total', label: '供应商入库总数', color: '#31435f' }, ...dashboardStates]"
       :key="m.key"
@@ -233,6 +230,9 @@ defineExpose({ refresh: load })
       <span>{{ m.label }}</span
       ><strong :style="{ color: m.color }">{{ count(summary[m.key]) }}</strong>
     </article>
+  </div>
+  <p class="kpi-group-label">数据质量</p>
+  <div class="dashboard-kpis dashboard-quality-kpis">
     <article
       class="dashboard-import-failed kpi-metric kpi-metric-import_failed"
       title="重复和异常的导入行没有入库，可在导入任务中下载明细"

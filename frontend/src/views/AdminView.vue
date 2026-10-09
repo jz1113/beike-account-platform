@@ -219,83 +219,86 @@ defineExpose({ refresh })
 
 <template>
   <template v-if="page === 'organizations'">
-    <section class="organization-reference-heading">
-      <h1>机构管理</h1>
-      <p>{{ isSuper ? '您是高级管理员，可管理所有机构' : '查看当前机构信息' }}</p>
+    <section class="organization-reference-heading org-page-head">
       <div>
-        <el-button v-if="isSuper" type="success" @click="edit('organization')">
-          新增一级机构
-        </el-button>
-        <el-button @click="expandAll">展开全部</el-button>
-        <el-button @click="collapseAll">折叠全部</el-button>
+        <h1>机构管理</h1>
+        <p>{{ isSuper ? '维护一级、二级机构，并从成员列进入对应用户' : '查看当前机构信息' }}</p>
+      </div>
+      <div class="org-page-actions">
+        <el-button v-if="isSuper" type="primary" @click="edit('organization')"
+          >新增一级机构</el-button
+        >
+        <el-button text @click="expandAll">展开</el-button>
+        <el-button text @click="collapseAll">折叠</el-button>
       </div>
     </section>
     <section class="organization-reference-list">
-      <h3>机构列表</h3>
-      <div class="organization-reference-body">
+      <div class="organization-reference-body org-table">
+        <div class="org-table-head">
+          <span>机构</span><span>层级</span><span>状态</span><span>二级机构</span><span>成员</span
+          ><span>操作</span>
+        </div>
         <article v-for="o in orgs" :key="o.id">
           <div class="org-inline-row">
-            <button
-              class="org-disclosure"
-              :aria-label="(expanded.includes(o.id) ? '折叠' : '展开') + o.name"
-              :aria-expanded="expanded.includes(o.id)"
-              @click="toggleOrganization(o.id)"
-            >
-              {{ expanded.includes(o.id) ? '▾' : '▸' }}
-            </button>
-            <strong>{{ o.name }}</strong>
-            <small>（一级）</small>
-            <span class="org-inline-description">
-              {{ o.active ? '启用' : '停用' }} ·
-              {{ groupList.filter((g) => g.org_id === o.id).length }} 个二级机构
-            </span>
-            <button v-if="canManage" class="org-member-link" @click="showUsers(o.id)">
-              用户管理
-            </button>
-            <template v-if="isSuper">
-              <el-button size="small" type="primary" @click="edit('organization', o)">
-                编辑
-              </el-button>
+            <strong>
+              <button
+                class="org-disclosure"
+                :aria-label="(expanded.includes(o.id) ? '折叠' : '展开') + o.name"
+                :aria-expanded="expanded.includes(o.id)"
+                @click="toggleOrganization(o.id)"
+              >
+                {{ expanded.includes(o.id) ? '▾' : '▸' }}
+              </button>
+              {{ o.name }}
+            </strong>
+            <span>一级</span>
+            <span class="status-dot" :class="o.active ? 'on' : 'off'">{{
+              o.active ? '启用' : '停用'
+            }}</span>
+            <span>{{ groupList.filter((g) => g.org_id === o.id).length }}</span>
+            <button v-if="canManage" class="org-member-link" @click="showUsers(o.id)">查看</button>
+            <span v-else>—</span>
+            <div v-if="isSuper" class="org-ops">
+              <el-button link type="primary" @click="edit('organization', o)">编辑</el-button>
+              <el-button link type="primary" @click="newChildOrganization(o.id)"
+                >新增二级</el-button
+              >
               <el-button
                 v-if="o.kind !== 'BEIKE' && o.id !== me.org_id"
-                size="small"
+                link
                 type="danger"
                 :disabled="busy"
                 @click="removeOrganization(o)"
               >
                 删除
               </el-button>
-              <el-button size="small" @click="newChildOrganization(o.id)">新增二级</el-button>
-            </template>
+            </div>
           </div>
-          <div v-if="expanded.includes(o.id)" class="org-inline-children">
+          <template v-if="expanded.includes(o.id)">
             <div
               v-for="g in groupList.filter((g) => g.org_id === o.id)"
               :key="g.id"
-              class="org-inline-row"
+              class="org-inline-row org-child"
             >
-              <span class="org-child-line">└</span>
               <strong>{{ g.name }}</strong>
-              <small>（二级）</small>
+              <span>二级</span>
+              <span>—</span>
+              <span>—</span>
               <button v-if="canManage" class="org-member-link" @click="showUsers(o.id, g.id)">
-                用户管理
+                查看
               </button>
-              <template v-if="isSuper">
-                <el-button size="small" type="primary" @click="edit('group', g)">编辑</el-button>
-                <el-button
-                  size="small"
-                  type="danger"
-                  :disabled="busy"
-                  @click="removeOrganization(g, true)"
-                >
+              <span v-else>—</span>
+              <div v-if="isSuper" class="org-ops">
+                <el-button link type="primary" @click="edit('group', g)">编辑</el-button>
+                <el-button link type="danger" :disabled="busy" @click="removeOrganization(g, true)">
                   删除
                 </el-button>
-              </template>
+              </div>
             </div>
             <p v-if="!groupList.some((g) => g.org_id === o.id)" class="org-no-children">
               暂无二级机构
             </p>
-          </div>
+          </template>
         </article>
         <el-empty v-if="!orgs.length" description="暂无机构" :image-size="60" />
       </div>
@@ -317,8 +320,8 @@ defineExpose({ refresh })
   </section>
 
   <section v-if="page === 'users'" class="panel management-users">
-    <div class="user-organization-filters user-org-chips">
-      <template v-if="isSuper">
+    <div class="table-tools user-toolbar">
+      <div v-if="isSuper" class="user-organization-filters user-org-chips">
         <button :class="{ selected: !userOrgFilter }" @click="filterUsers(0)">全部</button>
         <button
           v-for="o in orgs"
@@ -328,7 +331,7 @@ defineExpose({ refresh })
         >
           {{ o.name }}
         </button>
-      </template>
+      </div>
       <el-select v-if="groupList.length" v-model="userGroupFilter" @change="loadUsers()">
         <el-option label="全部二级机构" :value="0" />
         <el-option
@@ -338,8 +341,6 @@ defineExpose({ refresh })
           :value="g.id"
         />
       </el-select>
-    </div>
-    <div class="table-tools">
       <el-input
         v-model="search"
         :prefix-icon="Search"
@@ -347,16 +348,23 @@ defineExpose({ refresh })
         @keyup.enter="loadUsers()"
       />
       <el-button @click="loadUsers()">查询</el-button>
-      <span class="table-count">机构管理员仅管理本机构授权成员</span>
-      <el-button type="success" :icon="Plus" @click="edit('user')">新增用户</el-button>
+      <el-button type="primary" :icon="Plus" @click="edit('user')">新增用户</el-button>
     </div>
-    <el-table v-loading="loading" :data="users" border stripe>
+    <el-table v-loading="loading" :data="users" stripe>
       <el-table-column prop="username" label="登录账号" min-width="130" />
       <el-table-column prop="nickname" label="昵称" />
-      <el-table-column prop="org_name" label="机构" />
-      <el-table-column prop="group_name" label="二级机构" />
+      <el-table-column label="机构" min-width="140">
+        <template #default="{ row }">
+          {{ row.org_name
+          }}<template v-if="row.group_name && row.group_name !== '—'">
+            / {{ row.group_name }}</template
+          >
+        </template>
+      </el-table-column>
       <el-table-column label="角色" min-width="130">
-        <template #default="{ row }">{{ roleNames[row.role] }}</template>
+        <template #default="{ row }">
+          <span class="role-badge" :class="row.role">{{ roleNames[row.role] }}</span>
+        </template>
       </el-table-column>
       <el-table-column label="导入权限">
         <template #default="{ row }">
@@ -366,9 +374,13 @@ defineExpose({ refresh })
         </template>
       </el-table-column>
       <el-table-column label="状态">
-        <template #default="{ row }">{{ row.active ? '启用' : '停用' }}</template>
+        <template #default="{ row }">
+          <span class="status-dot" :class="row.active ? 'on' : 'off'">{{
+            row.active ? '启用' : '停用'
+          }}</span>
+        </template>
       </el-table-column>
-      <el-table-column fixed="right" label="操作" width="85">
+      <el-table-column fixed="right" label="操作" width="85" align="right">
         <template #default="{ row }">
           <el-button
             v-if="isSuper || row.role === 'OPERATOR'"

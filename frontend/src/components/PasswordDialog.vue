@@ -60,7 +60,7 @@ async function save() {
       <el-form-item label="原密码" required :error="errors.current">
         <el-input v-model="form.current" type="password" />
       </el-form-item>
-      <el-form-item label="新密码（至少 8 位）" required :error="errors.password">
+      <el-form-item label="新密码（至少 6 位）" required :error="errors.password">
         <el-input v-model="form.password" type="password" show-password />
       </el-form-item>
     </el-form>

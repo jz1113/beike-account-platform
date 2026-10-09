@@ -22,21 +22,13 @@ const emit = defineEmits<{ submit: [] }>()
     </header>
 
     <div class="login-container">
+      <p class="login-slogan">让协作，向更远处生长</p>
       <section class="login-card-section">
         <div class="glass-login-card">
           <div class="card-header">
             <h2>账号登录</h2>
             <p>欢迎使用贝壳新媒体平台</p>
           </div>
-
-          <el-alert
-            v-if="error"
-            :title="error"
-            type="error"
-            :closable="false"
-            show-icon
-            class="login-error-alert"
-          />
 
           <form class="new-login-form" @submit.prevent="emit('submit')">
             <div class="form-group">
@@ -68,6 +60,8 @@ const emit = defineEmits<{ submit: [] }>()
               />
             </div>
 
+            <p v-if="error" class="login-error-inline" role="alert">{{ error }}</p>
+
             <el-button
               native-type="submit"
               type="primary"
@@ -78,36 +72,7 @@ const emit = defineEmits<{ submit: [] }>()
               <span>{{ busy ? '正在验证登录…' : '登录工作台' }}</span>
             </el-button>
           </form>
-        </div>
-      </section>
-      <section class="login-hero-view">
-        <div class="login-hero-panel">
-          <div class="hero-badge">BEIKE COLLABORATION</div>
-          <h1 class="hero-title">
-            让协作，
-            <br />
-            <span>向更远处生长。</span>
-          </h1>
-          <p class="hero-subtitle">连接每一份创作可能 · 驱动高效、安全的数据协同与交付</p>
-          <div class="hero-capsules">
-            <div class="capsule-item">
-              <span class="capsule-dot"></span>
-              <span>高效提报入库</span>
-            </div>
-            <div class="capsule-item">
-              <span class="capsule-dot"></span>
-              <span>机构数据隔离</span>
-            </div>
-            <div class="capsule-item">
-              <span class="capsule-dot"></span>
-              <span>全链路查重交付</span>
-            </div>
-          </div>
-
-          <div class="hero-status-pill">
-            <span class="status-pulse"></span>
-            <span>机构独立管理 · 操作记录可追溯</span>
-          </div>
+          <p class="login-trust">机构独立管理 · 操作记录可追溯</p>
         </div>
       </section>
     </div>

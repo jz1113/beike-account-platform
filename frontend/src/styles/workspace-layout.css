@@ -66,6 +66,7 @@ body {
 }
 .el-tag {
   font-size: 12px;
+  line-height: 1.4;
 }
 .density-compact .el-table .el-table__cell {
   height: 40px;
