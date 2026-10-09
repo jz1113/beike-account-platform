@@ -691,18 +691,7 @@ onMounted(load)
             </dl>
 
             <div class="review-homepage-card">
-              <div class="homepage-card-top">
-                <span class="homepage-card-label">账号主页</span>
-                <a
-                  v-if="/^https?:\/\//.test(currentAccount.homepage)"
-                  class="homepage-visit-btn"
-                  :href="currentAccount.homepage"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  :aria-label="'访问' + currentAccount.nickname + '的主页（新窗口打开）'"
-                  >访问主页 <span aria-hidden="true">↗</span></a
-                >
-              </div>
+              <span class="homepage-card-label">账号主页</span>
               <a
                 v-if="/^https?:\/\//.test(currentAccount.homepage)"
                 class="homepage-url"
@@ -713,6 +702,16 @@ onMounted(load)
                 >{{ currentAccount.homepage }}</a
               >
               <p v-else class="homepage-empty">未提供有效主页链接</p>
+              <div v-if="/^https?:\/\//.test(currentAccount.homepage)" class="homepage-visit-wrap">
+                <a
+                  class="homepage-visit-btn"
+                  :href="currentAccount.homepage"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :aria-label="'访问' + currentAccount.nickname + '的主页（新窗口打开）'"
+                  >访问主页 <span aria-hidden="true">↗</span></a
+                >
+              </div>
             </div>
           </div>
 
@@ -1459,43 +1458,44 @@ onMounted(load)
 }
 
 .review-homepage-card {
-  padding: 16px 20px;
+  padding: 16px 20px 20px;
   background: #f7f9fc;
   border-radius: 10px;
   min-width: 0;
 }
-.homepage-card-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  margin-bottom: 8px;
-}
 .homepage-card-label {
+  display: block;
   font-size: 13px;
   color: #8d9bae;
   font-weight: 500;
+  margin-bottom: 8px;
+}
+.homepage-visit-wrap {
+  display: flex;
+  justify-content: center;
+  margin-top: 14px;
 }
 .homepage-visit-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  justify-content: center;
+  gap: 8px;
+  min-width: 168px;
   white-space: nowrap;
   color: #3568c5;
   background: #f5f8ff;
   border: 1px solid #dce6f8;
-  padding: 8px 14px;
-  border-radius: 8px;
-  font-size: 13px;
+  padding: 13px 32px;
+  border-radius: 10px;
+  font-size: 15px;
   font-weight: 600;
   text-decoration: none;
   transition:
     background 0.16s,
     border-color 0.16s;
-  flex-shrink: 0;
 }
 .homepage-visit-btn span {
-  font-size: 15px;
+  font-size: 17px;
   line-height: 1;
 }
 .homepage-visit-btn:hover {
