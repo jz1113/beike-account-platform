@@ -329,3 +329,4 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .simple-header nav button.active{--nav-color:#3e79ec;background:#3e79ec;border-color:#3e79ec;color:#fff;box-shadow:none}
 .simple-header nav .simple-logout{--nav-color:#e44761}
 .simple-header nav .simple-logout:hover{background:#fdeef1}
+.account-card-title .account-id-inline{display:block;margin-top:2px;font-size:11px;color:#9aa6b8;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
