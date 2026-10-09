@@ -25,6 +25,15 @@ const dashboardDetail = ref('')
 const reviewLogsOpen = ref(false)
 const ReviewPanel = defineAsyncComponent(() => import('./ReviewPanel.vue'))
 const DistributionPanel = defineAsyncComponent(() => import('./DistributionPanel.vue'))
+const CustomerRatingDialog = defineAsyncComponent(
+  () => import('./components/CustomerRatingDialog.vue')
+)
+const ratingOpen = ref(false)
+const ratingAccount = ref<any>(null)
+function openRating(account: any) {
+  ratingAccount.value = account
+  ratingOpen.value = true
+}
 const me = ref<any>(null),
   booting = ref(true),
   busy = ref(false),
@@ -313,15 +322,13 @@ const login = ref({ username: '', password: '' }),
   rowAfter = ref(0),
   autoConfirm = ref(true),
   exportKey = ref('')
-const global = computed(() => ['SUPER_ADMIN', 'BEIKE_ADMIN'].includes(me.value?.role)),
-  manage = computed(() => ['SUPER_ADMIN', 'ORG_ADMIN', 'GROUP_ADMIN'].includes(me.value?.role))
+// 前端角色判断只用于控制界面，真实权限由后端校验。
+const global = computed(() => me.value?.role === 'SUPER_ADMIN'),
+  manage = computed(() => ['SUPER_ADMIN', 'ORG_ADMIN'].includes(me.value?.role))
 const roleNames: Record<string, string> = {
   SUPER_ADMIN: '高级管理员',
-  BEIKE_ADMIN: '贝壳管理员',
   ORG_ADMIN: '机构管理员',
-  GROUP_ADMIN: '群组管理员',
-  OPERATOR: '普通用户',
-  VIEWER: '只读成员'
+  OPERATOR: '普通用户'
 }
 const labels: Record<string, string> = {
   QUEUED: '排队中',
@@ -336,7 +343,7 @@ const labels: Record<string, string> = {
 }
 const navigation = computed(() =>
   [
-    { id: 'reviews', label: '审核', icon: Check, show: me.value?.role === 'SUPER_ADMIN' },
+    { id: 'reviews', label: '审核', icon: Check, show: global.value },
     { id: 'review-logs', label: '审核日志', icon: Document, show: true },
     { id: 'profile', label: '我的资料', icon: UserIcon, show: true },
     { id: 'dashboard', label: '数据看板', icon: DataAnalysis, show: true },
@@ -354,12 +361,12 @@ const navigation = computed(() =>
       id: 'organizations',
       label: '机构管理',
       icon: OfficeBuilding,
-      show: manage.value || global.value
+      show: manage.value
     },
     { id: 'groups', label: '群组管理', icon: Connection, show: manage.value },
     { id: 'users', label: '用户管理', icon: UserIcon, show: manage.value },
-    { id: 'settings', label: '准入设置', icon: Setting, show: me.value?.role === 'SUPER_ADMIN' },
-    { id: 'logs', label: '操作日志', icon: Clock, show: manage.value || global.value }
+    { id: 'settings', label: '准入设置', icon: Setting, show: global.value },
+    { id: 'logs', label: '操作日志', icon: Clock, show: manage.value }
   ].filter((n) => n.show)
 )
 const workspaceImport = ref(false)
@@ -449,7 +456,7 @@ const profileFeatures = computed(() => {
   const ids =
     me.value?.role === 'SUPER_ADMIN'
       ? ['organizations', 'users', 'history', 'dashboard']
-      : ['ORG_ADMIN', 'GROUP_ADMIN'].includes(me.value?.role)
+      : me.value?.role === 'ORG_ADMIN'
         ? ['users', 'dashboard']
         : global.value
           ? ['history', 'dashboard']
@@ -1940,6 +1947,7 @@ watch(
             :time-basis="dashboardTimeBasis"
             :organizations="orgs"
             :level-filter="dashboardDetail === 'customer_approved' ? dashboardLevelFilter : 'ALL'"
+            @rating-saved="load(true)"
             @close="
               dashboardDetail = '';
               dashboardLevelFilter = 'ALL'
@@ -1965,7 +1973,7 @@ watch(
             >
               历史导入</button
             ><button
-              v-if="me.role === 'SUPER_ADMIN' || global"
+              v-if="global"
               :class="{ active: page === 'history' && historyTab === 'distribution' }"
               @click="
                 historyTab = 'distribution';
@@ -2620,6 +2628,12 @@ watch(
                         }}</span></template
                       >
                     </div>
+                    <div v-if="global || account.customer_manual" class="dist-actions">
+                      <span v-if="account.customer_manual" class="dist-manual-tag">人工修正</span>
+                      <el-button v-if="global" link type="primary" size="small" @click="openRating(account)"
+                        >修正评级</el-button
+                      >
+                    </div>
                   </div>
                 </div>
                 <footer v-if="account.distribute_time">
@@ -3247,4 +3261,10 @@ watch(
       :organizations="orgs"
       @navigate="go"
   /></el-dialog>
+<CustomerRatingDialog
+    v-if="ratingOpen"
+    v-model="ratingOpen"
+    :account="ratingAccount"
+    @saved="load(true)"
+  />
 </template>

@@ -3,6 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
 import { api, download } from './api'
+import CustomerRatingDialog from './components/CustomerRatingDialog.vue'
+import { CUSTOMER_APPROVED } from './constants/rating'
+import type { RatingAccount } from './types/rating'
 const props = defineProps<{
   state: string
   start: string
@@ -13,7 +16,7 @@ const props = defineProps<{
   global: boolean
   levelFilter?: string
 }>()
-defineEmits<{ close: [] }>()
+const emit = defineEmits<{ close: []; 'rating-saved': [] }>()
 const labels: Record<string, string> = {
   total: '全部入库账号',
   pending: '待终审',
@@ -121,6 +124,16 @@ const stateLabel = (r: any) =>
         ? '待导出'
         : '待终审'
 const customerLabel = (r: any) => r.customer_audit_status || '—'
+const ratingOpen = ref(false)
+const ratingAccount = ref<RatingAccount | null>(null)
+function openRating(row: RatingAccount) {
+  ratingAccount.value = row
+  ratingOpen.value = true
+}
+function onRatingSaved() {
+  emit('rating-saved')
+  void load()
+}
 function syncLevelFilter() {
   filterLevel.value = props.levelFilter && props.levelFilter !== 'ALL' ? props.levelFilter : 'ALL'
 }
@@ -256,13 +269,22 @@ watch([filterAudit, filterLevel], search)
         prop="reason"
         label="内审意见"
         min-width="140"
-        show-overflow-tooltip /><el-table-column label="客户审核" width="108"
+        show-overflow-tooltip /><el-table-column label="客户审核" width="160"
         ><template #default="{ row }"
           ><el-tag
             v-if="row.customer_audit_status"
-            :type="row.customer_audit_status === '审核通过' ? 'success' : 'danger'"
+            :type="row.customer_audit_status === CUSTOMER_APPROVED ? 'success' : 'danger'"
             >{{ customerLabel(row) }}</el-tag
-          ><span v-else class="detail-no-link">—</span></template
+          ><span v-else class="detail-no-link">—</span
+          ><el-tag
+            v-if="row.customer_manual"
+            type="warning"
+            effect="plain"
+            size="small"
+            class="detail-manual-tag"
+            title="已被高级管理员人工修正"
+            >人工修正</el-tag
+          ></template
         ></el-table-column
       ><el-table-column label="账号等级" width="88"
         ><template #default="{ row }"
@@ -278,12 +300,23 @@ watch([filterAudit, filterLevel], search)
         label="备注"
         min-width="110"
         show-overflow-tooltip
-    /></el-table>
+        /><el-table-column v-if="global" label="操作" width="88" fixed="right"
+        ><template #default="{ row }"
+          ><el-button
+            v-if="row.distribute_time"
+            link
+            type="primary"
+            @click="openRating(row)"
+            >修正</el-button
+          ></template
+        ></el-table-column
+    ></el-table>
     <div class="pager">
       <el-button :disabled="loading || !trail.length" @click="back">上一页</el-button
       ><span>第 {{ trail.length + 1 }} 页</span
       ><el-button :disabled="loading || !next" @click="forward">下一页</el-button>
     </div>
+    <CustomerRatingDialog v-model="ratingOpen" :account="ratingAccount" @saved="onRatingSaved" />
   </section>
 </template>
 <style scoped>
@@ -334,5 +367,8 @@ watch([filterAudit, filterLevel], search)
 }
 .detail-no-link {
   color: #a0adbd;
+}
+.detail-manual-tag {
+  margin-left: 6px;
 }
 </style>

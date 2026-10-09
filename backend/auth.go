@@ -68,7 +68,10 @@ func password(w http.ResponseWriter, r *http.Request, u User) error {
 	if bcrypt.CompareHashAndPassword([]byte(old), []byte(in.Current)) != nil {
 		return invalid("原密码不正确")
 	}
-	h, _ := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	h, e := bcrypt.GenerateFromPassword([]byte(in.Password), bcrypt.DefaultCost)
+	if e != nil {
+		return e
+	}
 	tx, e := db.Begin(r.Context())
 	if e != nil {
 		return e

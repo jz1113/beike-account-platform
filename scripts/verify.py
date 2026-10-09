@@ -329,6 +329,36 @@ try:
  check('分发批次历史可查',len(batches)>=1 and batches[0]['synced']>=1)
  u_confirm_code,u_confirm_res=admin.request('/distribution/confirm','POST',{'rows':u_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL'})
  check('库外未匹配确认不同步账号',u_confirm_code==200 and u_confirm_res['synced']==0)
+ # ---- 客户评级人工修正与冲突确认 ----
+ aid=d_match['rows'][0]['matched_internal_id']
+ manual={'audit_status':'审核不通过','level':'A','reject_reason':'人工复核不合格','note':'客户给错等级','reason':'客户确认评级有误'}
+ rating_url=f'/accounts/{aid}/customer-rating'
+ check('供应商不能人工修正客户评级',s1.request(rating_url,'PUT',manual)[0]==403)
+ check('人工修正必须填写修改原因',admin.request(rating_url,'PUT',{**manual,'reason':''})[0]==422)
+ check('审核不通过必须填写原因',admin.request(rating_url,'PUT',{**manual,'reject_reason':''})[0]==422)
+ check('人工修正拒绝非法等级',admin.request(rating_url,'PUT',{**manual,'level':'Z'})[0]==422)
+ check('人工修正拒绝非法审核状态',admin.request(rating_url,'PUT',{**manual,'audit_status':'随便'})[0]==422)
+ check('高级管理员人工修正客户评级',admin.request(rating_url,'PUT',manual)[0]==200)
+ fixed=next(r for r in admin.request('/accounts?review_filter=distributed')[1]['items'] if r['id']==aid)
+ check('人工修正后列表反映新值与标记',fixed['customer_level']=='A' and fixed['customer_audit_status']=='审核不通过' and fixed['customer_manual'] is True)
+ hist=admin.request(rating_url+'/history')[1]
+ check('人工修正写入修改历史',len(hist)==1 and hist[0]['source']=='MANUAL' and hist[0]['before']['level']=='B' and hist[0]['after']['level']=='A')
+ check('供应商不能查看修改历史',s1.request(rating_url+'/history')[0]==403)
+ check('内容未变化的修正被拒绝',admin.request(rating_url,'PUT',manual)[0]==422)
+ re_code,re_match=admin.upload_distribution(dist_fixture)
+ check('重新上传评级表识别人工修正冲突',re_code==200 and re_match['summary']['conflict_rows']==1 and re_match['rows'][0]['conflict'] is True and re_match['rows'][0]['current_rating']['level']=='A')
+ skip_code,skip_res=admin.request('/distribution/confirm','POST',{'rows':re_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','filename':'conflict.xlsx'})
+ kept=next(r for r in admin.request('/accounts?review_filter=distributed')[1]['items'] if r['id']==aid)
+ check('未勾选覆盖时保留人工修正',skip_code==200 and skip_res['skipped_manual']==1 and skip_res['synced']==0 and kept['customer_level']=='A')
+ forged=[{**re_match['rows'][0],'conflict':False,'matched_internal_id':aid}]
+ forged[0].update({'homepage':'https://www.douyin.com/user/forged-key','account_id':'forged-id','nickname':'伪造行','matched':True})
+ forge_code,forge_res=admin.request('/distribution/confirm','POST',{'rows':forged,'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL'})
+ check('服务端忽略客户端伪造的账号ID',forge_code==200 and forge_res['synced']==0 and forge_res['matched']==0)
+ ow_code,ow_res=admin.request('/distribution/confirm','POST',{'rows':re_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','filename':'overwrite.xlsx','overwrite_account_ids':[aid]})
+ over=next(r for r in admin.request('/accounts?review_filter=distributed')[1]['items'] if r['id']==aid)
+ check('勾选覆盖后以评级表为准并清除人工标记',ow_code==200 and ow_res['overwritten']==1 and ow_res['synced']==1 and over['customer_level']=='B' and over['customer_manual'] is False)
+ hist2=admin.request(rating_url+'/history')[1]
+ check('覆盖操作写入修改历史',len(hist2)==2 and hist2[0]['source']=='SHEET_OVERRIDE')
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))

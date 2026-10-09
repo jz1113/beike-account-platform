@@ -3,6 +3,8 @@ import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
 import { api, download, downloadPost } from './api'
+import RatingConflictDialog from './components/RatingConflictDialog.vue'
+import type { ConflictRow } from './types/rating'
 
 defineProps<{
   user: any
@@ -28,6 +30,7 @@ const emptySummary = () => ({
   unmatched_rows: 0,
   approved_rows: 0,
   rejected_rows: 0,
+  conflict_rows: 0,
   level_stats: {},
   org_stats: [],
   highlight_columns: [],
@@ -84,20 +87,52 @@ function emitSynced(synced: number, distributeDate: string, batchId?: number) {
   emit('synced', { distributeDate, synced, batchId })
 }
 
+const conflictVisible = ref(false)
+const conflictRows = ref<ConflictRow[]>([])
+let resolveConflict: ((ids: number[] | null) => void) | null = null
+
+// 弹窗让管理员逐条确认：返回要覆盖的账号 ID；null 表示取消本次同步。
+function askConflicts(rows: ConflictRow[]) {
+  conflictRows.value = rows
+  conflictVisible.value = true
+  return new Promise<number[] | null>((resolve) => {
+    resolveConflict = resolve
+  })
+}
+function settleConflict(ids: number[] | null) {
+  resolveConflict?.(ids)
+  resolveConflict = null
+}
+
 async function syncMatchResult(matchRes: any, filename: string) {
   const summary = matchRes.summary || emptySummary()
   const rows = matchRes.rows || []
+  let overwriteIds: number[] = []
+  const conflicts = rows.filter((r: any) => r.conflict) as ConflictRow[]
+  if (conflicts.length) {
+    const picked = await askConflicts(conflicts)
+    if (picked === null) {
+      ElMessage.info('已取消本次同步，库内数据未改动')
+      return
+    }
+    overwriteIds = picked
+  }
   const confirmRes = await api('/distribution/confirm', 'POST', {
     rows,
+    overwrite_account_ids: overwriteIds,
     filter_org: 'ALL',
     filter_status: 'ALL',
     filter_level: 'ALL',
     filename
   })
   const unmatched = Number(confirmRes.total || 0) - Number(confirmRes.matched || 0)
-  if (unmatched > 0) {
+  const notes: string[] = []
+  if (unmatched > 0) notes.push(`${unmatched} 条库外未匹配（未写入看板）`)
+  if (confirmRes.skipped_manual > 0) notes.push(`${confirmRes.skipped_manual} 条保留了人工修正`)
+  if (confirmRes.overwritten > 0) notes.push(`${confirmRes.overwritten} 条已用评级表覆盖人工修正`)
+  if (notes.length) {
     await ElMessageBox.alert(
-      `共 ${confirmRes.total} 条，${confirmRes.synced} 条已同步到校准看板，${unmatched} 条库外未匹配（未写入看板）。`,
+      `共 ${confirmRes.total} 条，${confirmRes.synced} 条已同步到校准看板；${notes.join('，')}。`,
       '同步完成',
       { type: 'warning', confirmButtonText: '前往数据看板' }
     )
@@ -106,6 +141,7 @@ async function syncMatchResult(matchRes: any, filename: string) {
     const fileName = `账号数据分发表-${summary.current_beijing_day || 'today'}.xlsx`
     await downloadPost('/distribution/export', fileName, {
       rows,
+      overwrite_account_ids: overwriteIds,
       filter_org: 'ALL',
       filter_status: 'ALL',
       filter_level: 'ALL',
@@ -247,6 +283,12 @@ async function loadSample(sample: 'pass' | 'fail') {
         {{ loading ? '正在同步…' : '上传并同步到校准看板' }}
       </el-button>
     </section>
+    <RatingConflictDialog
+      v-model="conflictVisible"
+      :rows="conflictRows"
+      @confirm="settleConflict"
+      @cancel="settleConflict(null)"
+    />
   </div>
 </template>
 

@@ -42,10 +42,11 @@ type User struct {
 	CSRF      string `json:"csrf,omitempty"`
 }
 
-func (u User) global() bool { return u.Role == "SUPER_ADMIN" || u.Role == "BEIKE_ADMIN" }
-func (u User) manage() bool {
-	return u.Role == "SUPER_ADMIN" || u.Role == "ORG_ADMIN" || u.Role == "GROUP_ADMIN"
-}
+// global 表示贝壳端高级管理员，可跨机构访问。
+func (u User) global() bool { return u.Role == RoleSuperAdmin }
+
+// manage 表示可管理用户的角色。
+func (u User) manage() bool { return u.Role == RoleSuperAdmin || u.Role == RoleOrgAdmin }
 func token() string {
 	b := make([]byte, 32)
 	if _, e := rand.Read(b); e != nil {
@@ -195,6 +196,8 @@ func main() {
 	m.HandleFunc("GET /api/imports/{id}/rows", secured(importRows))
 	m.HandleFunc("GET /api/accounts", secured(accounts))
 	m.HandleFunc("GET /api/accounts.xlsx", secured(accountsDownload))
+	m.HandleFunc("PUT /api/accounts/{id}/customer-rating", secured(saveCustomerRating))
+	m.HandleFunc("GET /api/accounts/{id}/customer-rating/history", secured(customerRatingHistory))
 	m.HandleFunc("GET /api/reviews", secured(reviewQueue))
 	m.HandleFunc("GET /api/reviews/filters", secured(reviewFilterOptions))
 	m.HandleFunc("POST /api/reviews/batch", secured(batchReview))

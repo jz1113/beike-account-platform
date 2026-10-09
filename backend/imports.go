@@ -401,7 +401,7 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 	return result, nil
 }
 func upload(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.CanImport || u.Role == "VIEWER" {
+	if !u.CanImport {
 		return errForbidden
 	}
 	if e := r.ParseMultipartForm(8 << 20); e != nil {
@@ -482,7 +482,7 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 				if err := tx.QueryRow(r.Context(), `SELECT actor_id FROM imports WHERE id=$1`, id).Scan(&originalActor); err != nil {
 					return err
 				}
-				if originalActor != u.ID && !u.manage() && !u.global() {
+				if originalActor != u.ID && !u.manage() {
 					return errForbidden
 				}
 				if _, err := tx.Exec(r.Context(), `DELETE FROM source_rows WHERE batch_id=$1`, id); err != nil {
@@ -600,7 +600,7 @@ func processImport(ctx context.Context, id int64) error {
 			return e
 		}
 		var permitted bool
-		if e := tx.QueryRow(ctx, `SELECT u.active AND u.can_import AND u.role<>'VIEWER' AND o.active AND (u.org_id=$2 OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) AND ($3<>'HISTORY' OR u.role IN('SUPER_ADMIN','BEIKE_ADMIN')) FROM users u JOIN organizations o ON o.id=$2 WHERE u.id=$1 FOR SHARE OF u,o`, actor, org, kind).Scan(&permitted); e != nil || !permitted {
+		if e := tx.QueryRow(ctx, `SELECT u.active AND u.can_import AND o.active AND (u.org_id=$2 OR u.role='SUPER_ADMIN') AND ($3<>'HISTORY' OR u.role='SUPER_ADMIN') FROM users u JOIN organizations o ON o.id=$2 WHERE u.id=$1 FOR SHARE OF u,o`, actor, org, kind).Scan(&permitted); e != nil || !permitted {
 			return errors.New("导入权限已撤销或机构已停用")
 		}
 		var accepted, rejected, duplicate, keys int64
@@ -708,7 +708,7 @@ func importRows(w http.ResponseWriter, r *http.Request, u User) error {
 }
 
 func retryImport(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.CanImport || u.Role == "VIEWER" {
+	if !u.CanImport {
 		return errForbidden
 	}
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
@@ -723,7 +723,7 @@ func retryImport(w http.ResponseWriter, r *http.Request, u User) error {
 		if state != "FAILED" {
 			return invalid("仅失败任务可重试")
 		}
-		if actor != u.ID && !u.manage() && !u.global() {
+		if actor != u.ID && !u.manage() {
 			return errForbidden
 		}
 		if _, e := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, pathID(r)); e != nil {

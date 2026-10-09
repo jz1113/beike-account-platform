@@ -88,7 +88,7 @@ func saveOrganization(w http.ResponseWriter, r *http.Request, u User) error {
 	return nil
 }
 func groups(w http.ResponseWriter, r *http.Request, u User) error {
-	rows, e := db.Query(r.Context(), `SELECT g.id,g.org_id,g.name,o.name org_name FROM groups g JOIN organizations o ON o.id=g.org_id WHERE ($1 OR g.org_id=$2) AND ($3::bigint=0 OR g.org_id=$3) AND ($4 OR g.id=$5) ORDER BY g.id`, u.global(), u.OrgID, queryID(r, "org_id"), u.Role != "GROUP_ADMIN", u.GroupID)
+	rows, e := db.Query(r.Context(), `SELECT g.id,g.org_id,g.name,o.name org_name FROM groups g JOIN organizations o ON o.id=g.org_id WHERE ($1 OR g.org_id=$2) AND ($3::bigint=0 OR g.org_id=$3) ORDER BY g.id`, u.global(), u.OrgID, queryID(r, "org_id"))
 	if e != nil {
 		return e
 	}
@@ -146,7 +146,7 @@ func users(w http.ResponseWriter, r *http.Request, u User) error {
 	if !u.manage() {
 		return errForbidden
 	}
-	rows, e := db.Query(r.Context(), `SELECT u.id,u.org_id,u.group_id,u.username,u.nickname,u.role,u.can_import,u.active,o.name org_name,COALESCE(g.name,'—') group_name FROM users u JOIN organizations o ON o.id=u.org_id LEFT JOIN groups g ON g.id=u.group_id WHERE ($1 OR u.org_id=$2) AND ($3 OR u.group_id=$4) AND (u.username ILIKE $5 OR u.nickname ILIKE $5) AND ($6::bigint=0 OR u.org_id=$6) AND ($7::bigint=0 OR u.group_id=$7) ORDER BY u.id LIMIT 200`, u.Role == "SUPER_ADMIN", u.OrgID, u.Role != "GROUP_ADMIN", u.GroupID, "%"+r.URL.Query().Get("q")+"%", queryID(r, "org_id"), queryID(r, "group_id"))
+	rows, e := db.Query(r.Context(), `SELECT u.id,u.org_id,u.group_id,u.username,u.nickname,u.role,u.can_import,u.active,o.name org_name,COALESCE(g.name,'—') group_name FROM users u JOIN organizations o ON o.id=u.org_id LEFT JOIN groups g ON g.id=u.group_id WHERE ($1 OR u.org_id=$2) AND (u.username ILIKE $3 OR u.nickname ILIKE $3) AND ($4::bigint=0 OR u.org_id=$4) AND ($5::bigint=0 OR u.group_id=$5) ORDER BY u.id LIMIT 200`, u.global(), u.OrgID, "%"+r.URL.Query().Get("q")+"%", queryID(r, "org_id"), queryID(r, "group_id"))
 	if e != nil {
 		return e
 	}
@@ -188,18 +188,9 @@ func saveUser(w http.ResponseWriter, r *http.Request, u User) error {
 		return invalid("角色无效")
 	}
 	if u.Role != "SUPER_ADMIN" {
-		if in.OrgID != u.OrgID || in.Role == "SUPER_ADMIN" || in.Role == "BEIKE_ADMIN" || in.Role == "ORG_ADMIN" {
+		if in.OrgID != u.OrgID || in.Role == RoleSuperAdmin || in.Role == RoleOrgAdmin {
 			return errForbidden
 		}
-		if u.Role == "GROUP_ADMIN" && (in.Role == "GROUP_ADMIN" || u.GroupID == nil || in.GroupID == nil || *in.GroupID != *u.GroupID) {
-			return errForbidden
-		}
-	}
-	if in.Role == "GROUP_ADMIN" && in.GroupID == nil {
-		return invalid("群组管理员必须指定群组")
-	}
-	if in.Role == "VIEWER" && in.CanImport {
-		return invalid("只读用户不能开启导入权限")
 	}
 	if id == 0 {
 		in.Password = "123456"
@@ -218,10 +209,7 @@ func saveUser(w http.ResponseWriter, r *http.Request, u User) error {
 			if e := tx.QueryRow(r.Context(), `SELECT org_id,role,group_id FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&oldOrg, &oldRole, &oldGroup); e != nil {
 				return e
 			}
-			if u.Role != "SUPER_ADMIN" && (oldOrg != u.OrgID || oldRole == "SUPER_ADMIN" || oldRole == "BEIKE_ADMIN" || oldRole == "ORG_ADMIN") {
-				return errForbidden
-			}
-			if u.Role == "GROUP_ADMIN" && (oldRole == "GROUP_ADMIN" || oldGroup == nil || *oldGroup != *u.GroupID) {
+			if u.Role != "SUPER_ADMIN" && (oldOrg != u.OrgID || oldRole == RoleSuperAdmin || oldRole == RoleOrgAdmin) {
 				return errForbidden
 			}
 			if oldOrg != in.OrgID {
@@ -241,7 +229,7 @@ func saveUser(w http.ResponseWriter, r *http.Request, u User) error {
 		if e := tx.QueryRow(r.Context(), `SELECT kind FROM organizations WHERE id=$1 AND active`, in.OrgID).Scan(&kind); e != nil {
 			return invalid("请选择启用的机构")
 		}
-		if (in.Role == "SUPER_ADMIN" || in.Role == "BEIKE_ADMIN") && kind != "BEIKE" {
+		if in.Role == RoleSuperAdmin && kind != "BEIKE" {
 			return invalid("全局管理员必须属于贝壳")
 		}
 		pw := ""
@@ -308,7 +296,7 @@ func saveSettings(w http.ResponseWriter, r *http.Request, u User) error {
 	return nil
 }
 func logs(w http.ResponseWriter, r *http.Request, u User) error {
-	if !u.manage() && !u.global() {
+	if !u.manage() {
 		return errForbidden
 	}
 	var out []map[string]any

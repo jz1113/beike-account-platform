@@ -42,23 +42,9 @@ func reviewQueue(w http.ResponseWriter, r *http.Request, u User) error {
 	if !u.global() {
 		return errForbidden
 	}
-	var start, end *time.Time
-	zone := time.FixedZone("Beijing", 8*3600)
-	for key, target := range map[string]**time.Time{"start_date": &start, "end_date": &end} {
-		if raw := r.URL.Query().Get(key); raw != "" {
-			parsed, err := time.ParseInLocation("2006-01-02", raw, zone)
-			if err != nil {
-				return invalid("日期格式应为 YYYY-MM-DD")
-			}
-			*target = &parsed
-		}
-	}
-	if start != nil && end != nil && end.Before(*start) {
-		return invalid("结束日期不能早于开始日期")
-	}
-	if end != nil {
-		exclusive := end.AddDate(0, 0, 1)
-		end = &exclusive
+	start, end, err := parseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+	if err != nil {
+		return err
 	}
 
 	groupID := queryID(r, "group_id")
@@ -257,7 +243,7 @@ func reviewLogsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 				result = "驳回"
 			}
 			cell, _ := excelize.CoordinatesToCellName(1, n)
-			if e = sw.SetRow(cell, []interface{}{nickname, id, org, reviewer, result, note, at.In(time.FixedZone("Beijing", 8*3600)).Format("2006-01-02 15:04:05")}); e != nil {
+			if e = sw.SetRow(cell, []interface{}{nickname, id, org, reviewer, result, note, at.In(beijing).Format("2006-01-02 15:04:05")}); e != nil {
 				return e
 			}
 			n++
@@ -311,22 +297,9 @@ func batchReview(w http.ResponseWriter, r *http.Request, u User) error {
 		return invalid("请填写驳回原因")
 	}
 
-	var start, end *time.Time
-	zone := time.FixedZone("Beijing", 8*3600)
-	if in.StartDate != "" {
-		parsed, err := time.ParseInLocation("2006-01-02", in.StartDate, zone)
-		if err != nil {
-			return invalid("开始日期格式应为 YYYY-MM-DD")
-		}
-		start = &parsed
-	}
-	if in.EndDate != "" {
-		parsed, err := time.ParseInLocation("2006-01-02", in.EndDate, zone)
-		if err != nil {
-			return invalid("结束日期格式应为 YYYY-MM-DD")
-		}
-		exclusive := parsed.AddDate(0, 0, 1)
-		end = &exclusive
+	start, end, err := parseDayRange(in.StartDate, in.EndDate)
+	if err != nil {
+		return err
 	}
 
 	var processedCount int
@@ -341,7 +314,7 @@ func batchReview(w http.ResponseWriter, r *http.Request, u User) error {
 		if len(in.AccountIDs) > 0 {
 			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id FROM accounts a WHERE a.status='READY' AND a.review_state='PENDING' AND a.id = ANY($1) FOR UPDATE OF a`, in.AccountIDs)
 		} else {
-			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4::timestamptz IS NULL OR i.created_at >= $4) AND ($5::timestamptz IS NULL OR i.created_at < $5) AND ($6::text[] IS NULL OR cardinality($6::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($6)) FOR UPDATE OF a`, in.OrgID, in.GroupID, in.ActorIDs, start, end, in.Dates)
+			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4::timestamptz IS NULL OR i.created_at >= $4) AND ($5::timestamptz IS NULL OR i.created_at < $5) AND ($6::text[] IS NULL OR cardinality($6::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($6)) ORDER BY a.id LIMIT 2000 FOR UPDATE OF a`, in.OrgID, in.GroupID, in.ActorIDs, start, end, in.Dates)
 		}
 		if err != nil {
 			return err

@@ -12,23 +12,9 @@ import (
 )
 
 func accountsFilter(r *http.Request) (filter string, args []any, err error) {
-	var start, end *time.Time
-	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
-	for key, target := range map[string]**time.Time{"start_date": &start, "end_date": &end} {
-		if value := r.URL.Query().Get(key); value != "" {
-			parsed, parseErr := time.ParseInLocation("2006-01-02", value, zone)
-			if parseErr != nil {
-				return "", nil, invalid("导入日期格式应为 YYYY-MM-DD")
-			}
-			*target = &parsed
-		}
-	}
-	if start != nil && end != nil && end.Before(*start) {
-		return "", nil, invalid("结束日期不能早于开始日期")
-	}
-	if end != nil {
-		exclusive := end.AddDate(0, 0, 1)
-		end = &exclusive
+	start, end, err := parseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+	if err != nil {
+		return "", nil, err
 	}
 	args = []any{r.URL.Query().Get("status")}
 	filter = ` WHERE ($1='' OR a.status=$1)`
@@ -122,7 +108,7 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 			return e
 		}
 		listArgs := append(append([]any{}, args...), queryID(r, "after"), limit+1)
-		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,o.name org_name,a.platform,a.nickname,a.account_id,a.homepage,a.followers,a.category,a.reporter,s.raw->>5 works,a.status,a.review_state,a.reason,a.created_at,i.created_at imported_at,a.customer_level,a.customer_audit_status,a.distribute_time,a.customer_reject_reason,a.customer_note,a.distributed_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT $%d`, filter, len(args)+1, len(args)+2), listArgs...)
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT a.id,o.name org_name,a.platform,a.nickname,a.account_id,a.homepage,a.followers,a.category,a.reporter,s.raw->>5 works,a.status,a.review_state,a.reason,a.created_at,i.created_at imported_at,a.customer_level,a.customer_audit_status,a.distribute_time,a.customer_reject_reason,a.customer_note,a.customer_manual,a.customer_manual_at,a.distributed_at FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s AND a.id>$%d ORDER BY a.id LIMIT $%d`, filter, len(args)+1, len(args)+2), listArgs...)
 		if e != nil {
 			return e
 		}
@@ -155,7 +141,6 @@ func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 	if err = sw.SetRow("A1", []any{"入库时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
 		return err
 	}
-	zone := time.FixedZone("Asia/Shanghai", 8*3600)
 	err = transaction(r.Context(), u, func(tx pgx.Tx) error {
 		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,a.platform,a.category,a.nickname,a.account_id,a.homepage,a.reporter,a.status,a.review_state,a.reason,a.created_at,a.customer_audit_status,a.customer_level,a.customer_reject_reason,a.customer_note FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s ORDER BY a.id`, filter), args...)
 		if e != nil {
@@ -178,7 +163,7 @@ func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 			}
 			cell, _ := excelize.CoordinatesToCellName(1, n)
 			if e = sw.SetRow(cell, []any{
-				createdAt.In(zone).Format("2006-01-02 15:04:05"),
+				createdAt.In(beijing).Format("2006-01-02 15:04:05"),
 				orgName, platform, category, nickname, accountID, homepage, reporter,
 				accountStateLabel(status, reviewState), reason, customerAudit, level, customerReject, customerNote,
 			}); e != nil {
@@ -204,23 +189,9 @@ func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
 	return err
 }
 func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
-	var start, end *time.Time
-	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
-	for key, target := range map[string]**time.Time{"start_date": &start, "end_date": &end} {
-		if value := r.URL.Query().Get(key); value != "" {
-			parsed, err := time.ParseInLocation("2006-01-02", value, zone)
-			if err != nil {
-				return invalid("导入日期格式应为 YYYY-MM-DD")
-			}
-			*target = &parsed
-		}
-	}
-	if start != nil && end != nil && end.Before(*start) {
-		return invalid("结束日期不能早于开始日期")
-	}
-	if end != nil {
-		exclusive := end.AddDate(0, 0, 1)
-		end = &exclusive
+	start, end, err := parseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+	if err != nil {
+		return err
 	}
 	timeBasis := r.URL.Query().Get("time_basis")
 	timeCol := "created_at"
