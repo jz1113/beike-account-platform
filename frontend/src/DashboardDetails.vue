@@ -1,24 +1,309 @@
 <script setup lang="ts">
-import {computed,ref,watch} from 'vue'
-import {api} from './api'
-const props=defineProps<{state:string,start:string,end:string,timeBasis?:string,organizations:any[],snapshot:any,global:boolean,levelFilter?:string}>()
-defineEmits<{close:[]}>()
-const labels:Record<string,string>={total:'全部入库账号',pending:'待终审',ready:'待导出',exported:'已导出',rejected:'未通过',distributed:'已分发',customer_approved:'客户审核通过',customer_rejected:'客户审核不通过',pending_distribution:'待分发'}
-const distributionStates=new Set(['distributed','customer_approved','customer_rejected','pending_distribution'])
-const isDistributionState=computed(()=>distributionStates.has(props.state))
-const rows=ref<any[]>([]),total=ref(0),next=ref(0),after=ref(0),trail=ref<number[]>([]),query=ref(''),org=ref(0),filterAudit=ref('ALL'),filterLevel=ref('ALL'),loading=ref(false),error=ref('')
-let sequence=0
-async function load(){const seq=++sequence;loading.value=true;error.value='';try{const params=new URLSearchParams({review_filter:props.state,time_basis:props.timeBasis==='distribute'?'distribute':'storage',start_date:props.start,end_date:props.end,q:query.value,org_id:String(props.global?org.value:0),after:String(after.value),limit:'24'});if(filterAudit.value!=='ALL')params.set('customer_audit_status',filterAudit.value);if(filterLevel.value!=='ALL')params.set('customer_level',filterLevel.value);const data=await api('/accounts?'+params);if(seq!==sequence)return;rows.value=data.items||[];total.value=data.total;next.value=data.next}catch(e){if(seq===sequence){rows.value=[];total.value=0;next.value=0;error.value=(e as Error).message}}finally{if(seq===sequence)loading.value=false}}
-function search(){after.value=0;trail.value=[];void load()}
-function forward(){if(loading.value||!next.value)return;trail.value.push(after.value);after.value=next.value;void load()}
-function back(){if(loading.value||!trail.value.length)return;after.value=trail.value.pop()||0;void load()}
-function validHomepage(url?:string){return /^https?:\/\//.test(url||'')}
-const stateLabel=(r:any)=>r.status==='EXPORTED'?'已导出':r.status==='REJECTED'?'未通过':r.review_state==='APPROVED'?'待导出':'待终审'
-const customerLabel=(r:any)=>r.customer_audit_status||'—'
-function syncLevelFilter(){filterLevel.value=props.levelFilter&&props.levelFilter!=='ALL'?props.levelFilter:'ALL'}
-watch(()=>[props.state,props.start,props.end,props.timeBasis,props.snapshot],()=>{filterAudit.value='ALL';syncLevelFilter();search()},{immediate:true})
-watch(()=>props.levelFilter,()=>{syncLevelFilter();search()})
-watch([filterAudit,filterLevel],search)
+import { computed, ref, watch } from 'vue'
+import { api } from './api'
+const props = defineProps<{
+  state: string
+  start: string
+  end: string
+  timeBasis?: string
+  organizations: any[]
+  snapshot: any
+  global: boolean
+  levelFilter?: string
+}>()
+defineEmits<{ close: [] }>()
+const labels: Record<string, string> = {
+  total: '全部入库账号',
+  pending: '待终审',
+  ready: '待导出',
+  exported: '已导出',
+  rejected: '未通过',
+  distributed: '已分发',
+  customer_approved: '客户审核通过',
+  customer_rejected: '客户审核不通过',
+  pending_distribution: '待分发'
+}
+const distributionStates = new Set([
+  'distributed',
+  'customer_approved',
+  'customer_rejected',
+  'pending_distribution'
+])
+const isDistributionState = computed(() => distributionStates.has(props.state))
+const rows = ref<any[]>([]),
+  total = ref(0),
+  next = ref(0),
+  after = ref(0),
+  trail = ref<number[]>([]),
+  query = ref(''),
+  org = ref(0),
+  filterAudit = ref('ALL'),
+  filterLevel = ref('ALL'),
+  loading = ref(false),
+  error = ref('')
+let sequence = 0
+async function load() {
+  const seq = ++sequence
+  loading.value = true
+  error.value = ''
+  try {
+    const params = new URLSearchParams({
+      review_filter: props.state,
+      time_basis: props.timeBasis === 'distribute' ? 'distribute' : 'storage',
+      start_date: props.start,
+      end_date: props.end,
+      q: query.value,
+      org_id: String(props.global ? org.value : 0),
+      after: String(after.value),
+      limit: '24'
+    })
+    if (filterAudit.value !== 'ALL') params.set('customer_audit_status', filterAudit.value)
+    if (filterLevel.value !== 'ALL') params.set('customer_level', filterLevel.value)
+    const data = await api('/accounts?' + params)
+    if (seq !== sequence) return
+    rows.value = data.items || []
+    total.value = data.total
+    next.value = data.next
+  } catch (e) {
+    if (seq === sequence) {
+      rows.value = []
+      total.value = 0
+      next.value = 0
+      error.value = (e as Error).message
+    }
+  } finally {
+    if (seq === sequence) loading.value = false
+  }
+}
+function search() {
+  after.value = 0
+  trail.value = []
+  void load()
+}
+function forward() {
+  if (loading.value || !next.value) return
+  trail.value.push(after.value)
+  after.value = next.value
+  void load()
+}
+function back() {
+  if (loading.value || !trail.value.length) return
+  after.value = trail.value.pop() || 0
+  void load()
+}
+function validHomepage(url?: string) {
+  return /^https?:\/\//.test(url || '')
+}
+const stateLabel = (r: any) =>
+  r.status === 'EXPORTED'
+    ? '已导出'
+    : r.status === 'REJECTED'
+      ? '未通过'
+      : r.review_state === 'APPROVED'
+        ? '待导出'
+        : '待终审'
+const customerLabel = (r: any) => r.customer_audit_status || '—'
+function syncLevelFilter() {
+  filterLevel.value = props.levelFilter && props.levelFilter !== 'ALL' ? props.levelFilter : 'ALL'
+}
+watch(
+  () => [props.state, props.start, props.end, props.timeBasis, props.snapshot],
+  () => {
+    filterAudit.value = 'ALL'
+    syncLevelFilter()
+    search()
+  },
+  { immediate: true }
+)
+watch(
+  () => props.levelFilter,
+  () => {
+    syncLevelFilter()
+    search()
+  }
+)
+watch([filterAudit, filterLevel], search)
 </script>
-<template><section class="panel dashboard-details"><div class="panel-heading"><h3>{{labels[state]}} · 数据明细 <small>共 {{total.toLocaleString()}} 条</small></h3><el-button @click="$emit('close')">收起明细</el-button></div><div class="detail-filters"><el-select v-if="global" v-model="org" aria-label="机构筛选" @change="search"><el-option label="全部可见机构" :value="0"/><el-option v-for="o in organizations.filter(o=>o.kind==='SUPPLIER')" :key="o.id" :label="o.name" :value="o.id"/></el-select><el-select v-if="isDistributionState" v-model="filterAudit" aria-label="审核状态" style="width:140px"><el-option label="全部审核状态" value="ALL"/><el-option label="审核通过" value="审核通过"/><el-option label="审核不通过" value="审核不通过"/></el-select><el-select v-model="filterLevel" aria-label="账号等级" style="width:120px"><el-option label="全部等级" value="ALL"/><el-option v-for="lvl in ['S','A','B','C','D']" :key="lvl" :label="lvl+' 级'" :value="lvl"/></el-select><el-input v-model="query" placeholder="搜索账号名称 / ID / 链接" clearable @clear="search" @keyup.enter="search"/><el-button :loading="loading" @click="search">查询</el-button><span>{{timeBasis==='distribute'?'分发日期':'入库日期'}}：{{start||'不限'}} 至 {{end||'不限'}}</span></div><el-alert v-if="error" :title="error" type="error" :closable="false"/><el-alert v-if="isDistributionState&&!loading&&!rows.length&&!error" type="info" :closable="false" show-icon title="暂无校准账号" description="贝壳上传评级表并同步后，本机构账号的客户审核结果会显示在这里。可切换时间维度为「分发时间」或清空日期筛选。"/><el-table :data="rows" v-loading="loading" stripe :empty-text="isDistributionState?'当前筛选下暂无校准账号':'当前条件下暂无账号'" header-cell-class-name="detail-table-header"><el-table-column label="入库时间" width="180" fixed="left"><template #default="{row}">{{new Date(row.created_at).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false})}}</template></el-table-column><el-table-column prop="org_name" label="机构" min-width="110"/><el-table-column prop="platform" label="平台" width="90"/><el-table-column prop="category" label="类目" min-width="90" show-overflow-tooltip/><el-table-column prop="nickname" label="账号名称" min-width="130" show-overflow-tooltip/><el-table-column prop="account_id" label="ID" min-width="140" show-overflow-tooltip/><el-table-column label="主页链接" min-width="180"><template #default="{row}"><a v-if="validHomepage(row.homepage)" class="detail-homepage" :href="row.homepage" target="_blank" rel="noopener noreferrer" :title="row.homepage">{{row.homepage}}</a><span v-else class="detail-no-link">—</span></template></el-table-column><el-table-column prop="reporter" label="提报人" min-width="90" show-overflow-tooltip/><el-table-column label="内审状态" width="96"><template #default="{row}"><el-tag :type="row.status==='REJECTED'?'danger':row.review_state==='APPROVED'?'success':'warning'">{{stateLabel(row)}}</el-tag></template></el-table-column><el-table-column prop="reason" label="内审意见" min-width="140" show-overflow-tooltip/><el-table-column label="客户审核" width="108"><template #default="{row}"><el-tag v-if="row.customer_audit_status" :type="row.customer_audit_status==='审核通过'?'success':'danger'">{{customerLabel(row)}}</el-tag><span v-else class="detail-no-link">—</span></template></el-table-column><el-table-column label="账号等级" width="88"><template #default="{row}"><span v-if="row.customer_level">{{row.customer_level}} 级</span><span v-else class="detail-no-link">—</span></template></el-table-column><el-table-column prop="customer_reject_reason" label="客户原因" min-width="130" show-overflow-tooltip/><el-table-column prop="customer_note" label="备注" min-width="110" show-overflow-tooltip/></el-table><div class="pager"><el-button :disabled="loading||!trail.length" @click="back">上一页</el-button><span>第 {{trail.length+1}} 页</span><el-button :disabled="loading||!next" @click="forward">下一页</el-button></div></section></template>
-<style scoped>.dashboard-details{margin-top:20px}.panel-heading small{font-size:12px;font-weight:400;margin-left:10px;color:#7b8ca4}.detail-filters{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0;align-items:center}.detail-filters .el-select{width:180px}.detail-filters .el-input{width:360px}.detail-filters>span{font-size:12px;color:#7b8ca4}.detail-homepage{display:inline-block;max-width:240px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:bottom;color:#3d6fd4}.detail-homepage:hover{color:#2457c2;text-decoration:underline}.detail-no-link{color:#a0adbd}</style>
+<template>
+  <section class="panel dashboard-details">
+    <div class="panel-heading">
+      <h3>
+        {{ labels[state] }} · 数据明细 <small>共 {{ total.toLocaleString() }} 条</small>
+      </h3>
+      <el-button @click="$emit('close')">收起明细</el-button>
+    </div>
+    <div class="detail-filters">
+      <el-select v-if="global" v-model="org" aria-label="机构筛选" @change="search"
+        ><el-option label="全部可见机构" :value="0" /><el-option
+          v-for="o in organizations.filter((o) => o.kind === 'SUPPLIER')"
+          :key="o.id"
+          :label="o.name"
+          :value="o.id" /></el-select
+      ><el-select
+        v-if="isDistributionState"
+        v-model="filterAudit"
+        aria-label="审核状态"
+        style="width: 140px"
+        ><el-option label="全部审核状态" value="ALL" /><el-option
+          label="审核通过"
+          value="审核通过" /><el-option label="审核不通过" value="审核不通过" /></el-select
+      ><el-select v-model="filterLevel" aria-label="账号等级" style="width: 120px"
+        ><el-option label="全部等级" value="ALL" /><el-option
+          v-for="lvl in ['S', 'A', 'B', 'C', 'D']"
+          :key="lvl"
+          :label="lvl + ' 级'"
+          :value="lvl" /></el-select
+      ><el-input
+        v-model="query"
+        placeholder="搜索账号名称 / ID / 链接"
+        clearable
+        @clear="search"
+        @keyup.enter="search"
+      /><el-button :loading="loading" @click="search">查询</el-button
+      ><span
+        >{{ timeBasis === 'distribute' ? '分发日期' : '入库日期' }}：{{ start || '不限' }} 至
+        {{ end || '不限' }}</span
+      >
+    </div>
+    <el-alert v-if="error" :title="error" type="error" :closable="false" /><el-alert
+      v-if="isDistributionState && !loading && !rows.length && !error"
+      type="info"
+      :closable="false"
+      show-icon
+      title="暂无校准账号"
+      description="贝壳上传评级表并同步后，本机构账号的客户审核结果会显示在这里。可切换时间维度为「分发时间」或清空日期筛选。"
+    /><el-table
+      :data="rows"
+      v-loading="loading"
+      stripe
+      :empty-text="isDistributionState ? '当前筛选下暂无校准账号' : '当前条件下暂无账号'"
+      header-cell-class-name="detail-table-header"
+      ><el-table-column label="入库时间" width="180" fixed="left"
+        ><template #default="{ row }">{{
+          new Date(row.created_at).toLocaleString('zh-CN', {
+            timeZone: 'Asia/Shanghai',
+            hour12: false
+          })
+        }}</template></el-table-column
+      ><el-table-column prop="org_name" label="机构" min-width="110" /><el-table-column
+        prop="platform"
+        label="平台"
+        width="90" /><el-table-column
+        prop="category"
+        label="类目"
+        min-width="90"
+        show-overflow-tooltip /><el-table-column
+        prop="nickname"
+        label="账号名称"
+        min-width="130"
+        show-overflow-tooltip /><el-table-column
+        prop="account_id"
+        label="ID"
+        min-width="140"
+        show-overflow-tooltip /><el-table-column label="主页链接" min-width="180"
+        ><template #default="{ row }"
+          ><a
+            v-if="validHomepage(row.homepage)"
+            class="detail-homepage"
+            :href="row.homepage"
+            target="_blank"
+            rel="noopener noreferrer"
+            :title="row.homepage"
+            >{{ row.homepage }}</a
+          ><span v-else class="detail-no-link">—</span></template
+        ></el-table-column
+      ><el-table-column
+        prop="reporter"
+        label="提报人"
+        min-width="90"
+        show-overflow-tooltip /><el-table-column label="内审状态" width="96"
+        ><template #default="{ row }"
+          ><el-tag
+            :type="
+              row.status === 'REJECTED'
+                ? 'danger'
+                : row.review_state === 'APPROVED'
+                  ? 'success'
+                  : 'warning'
+            "
+            >{{ stateLabel(row) }}</el-tag
+          ></template
+        ></el-table-column
+      ><el-table-column
+        prop="reason"
+        label="内审意见"
+        min-width="140"
+        show-overflow-tooltip /><el-table-column label="客户审核" width="108"
+        ><template #default="{ row }"
+          ><el-tag
+            v-if="row.customer_audit_status"
+            :type="row.customer_audit_status === '审核通过' ? 'success' : 'danger'"
+            >{{ customerLabel(row) }}</el-tag
+          ><span v-else class="detail-no-link">—</span></template
+        ></el-table-column
+      ><el-table-column label="账号等级" width="88"
+        ><template #default="{ row }"
+          ><span v-if="row.customer_level">{{ row.customer_level }} 级</span
+          ><span v-else class="detail-no-link">—</span></template
+        ></el-table-column
+      ><el-table-column
+        prop="customer_reject_reason"
+        label="客户原因"
+        min-width="130"
+        show-overflow-tooltip /><el-table-column
+        prop="customer_note"
+        label="备注"
+        min-width="110"
+        show-overflow-tooltip
+    /></el-table>
+    <div class="pager">
+      <el-button :disabled="loading || !trail.length" @click="back">上一页</el-button
+      ><span>第 {{ trail.length + 1 }} 页</span
+      ><el-button :disabled="loading || !next" @click="forward">下一页</el-button>
+    </div>
+  </section>
+</template>
+<style scoped>
+.dashboard-details {
+  margin-top: 20px;
+}
+.panel-heading small {
+  font-size: 12px;
+  font-weight: 400;
+  margin-left: 10px;
+  color: #7b8ca4;
+}
+.detail-filters {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 16px 0;
+  align-items: center;
+}
+.detail-filters .el-select {
+  width: 180px;
+}
+.detail-filters .el-input {
+  width: 360px;
+}
+.detail-filters > span {
+  font-size: 12px;
+  color: #7b8ca4;
+}
+.detail-homepage {
+  display: inline-block;
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
+  color: #3d6fd4;
+}
+.detail-homepage:hover {
+  color: #2457c2;
+  text-decoration: underline;
+}
+.detail-no-link {
+  color: #a0adbd;
+}
+</style>

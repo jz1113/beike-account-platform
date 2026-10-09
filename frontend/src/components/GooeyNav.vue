@@ -24,7 +24,12 @@ const containerRef = ref<HTMLDivElement | null>(null)
 const navRef = ref<HTMLUListElement | null>(null)
 const filterRef = ref<HTMLSpanElement | null>(null)
 const textRef = ref<HTMLSpanElement | null>(null)
-const activeIndex = ref(Math.max(0, props.items.findIndex((i) => i.value === props.modelValue)))
+const activeIndex = ref(
+  Math.max(
+    0,
+    props.items.findIndex((i) => i.value === props.modelValue)
+  )
+)
 
 watch(
   () => props.modelValue,
@@ -87,7 +92,11 @@ onBeforeUnmount(() => {
   <div class="gooey-nav-container" ref="containerRef">
     <nav :aria-label="'视图切换'">
       <ul ref="navRef">
-        <li v-for="(item, index) in items" :key="item.value" :class="{ active: activeIndex === index }">
+        <li
+          v-for="(item, index) in items"
+          :key="item.value"
+          :class="{ active: activeIndex === index }"
+        >
           <button type="button" @click="select(index)">{{ item.label }}</button>
         </li>
       </ul>

@@ -29,7 +29,10 @@
   border-radius: 8px;
   position: relative;
   cursor: pointer;
-  transition: color .15s, border-color .15s, background-color .15s;
+  transition:
+    color 0.15s,
+    border-color 0.15s,
+    background-color 0.15s;
   color: #43546e;
   background: transparent;
   border: 1px solid color-mix(in srgb, #43546e 45%, #ffffff);

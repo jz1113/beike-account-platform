@@ -18,9 +18,14 @@
   content: '';
   position: absolute;
   inset: 0;
-  background: 
+  background:
     radial-gradient(ellipse at 85% 45%, rgba(255, 255, 255, 0.42) 0%, transparent 60%),
-    linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0.12) 30%, rgba(255, 255, 255, 0.35) 100%);
+    linear-gradient(
+      180deg,
+      rgba(255, 255, 255, 0.45) 0%,
+      rgba(255, 255, 255, 0.12) 30%,
+      rgba(255, 255, 255, 0.35) 100%
+    );
   pointer-events: none;
   z-index: 1;
 }
@@ -227,7 +232,7 @@
   -webkit-backdrop-filter: blur(24px);
   border-radius: 22px;
   padding: clamp(32px, 3.5vw, 42px) clamp(24px, 3vw, 36px) clamp(24px, 2.5vw, 32px);
-  box-shadow: 
+  box-shadow:
     0 24px 60px -12px rgba(15, 23, 42, 0.12),
     0 4px 16px -2px rgba(15, 23, 42, 0.05),
     0 0 0 1px rgba(255, 255, 255, 0.9) inset;
@@ -236,7 +241,7 @@
 }
 
 .glass-login-card:hover {
-  box-shadow: 
+  box-shadow:
     0 28px 70px -12px rgba(15, 23, 42, 0.15),
     0 6px 20px -2px rgba(15, 23, 42, 0.06),
     0 0 0 1px rgba(255, 255, 255, 1) inset;
@@ -388,29 +393,94 @@
   }
 }
 
-.login-scene .login-header{flex-shrink:0}
-.login-scene .hero-badge{margin-bottom:18px;box-shadow:none}
-.login-scene .hero-subtitle{max-width:470px;margin-bottom:26px;line-height:1.85}
-.login-scene .hero-capsules{gap:10px;margin-bottom:22px}
-.login-scene .capsule-item{padding:8px 14px;box-shadow:none}
-.login-scene .capsule-item:hover{transform:none}
-.login-scene .status-pulse{animation:none}
-.login-scene .glass-login-card,.login-scene .glass-login-card:hover{border-radius:20px;box-shadow:0 14px 40px -16px #27364b26;border:1px solid #ffffffdc}
-.login-scene .new-login-form .el-input__wrapper{min-height:48px;border-radius:9px}
-.login-scene .new-login-button{height:48px!important;margin-top:10px;letter-spacing:1px;box-shadow:0 5px 14px #ea3e3226!important}
-.login-scene .new-login-button.is-disabled{box-shadow:none!important}
-@media(max-width:1024px){
- .login-scene .login-container{align-content:start;gap:28px;padding-top:32px;padding-bottom:36px}
- .login-scene .login-hero-view{margin-top:0}
- .login-scene .hero-title{font-size:34px}
- .login-scene .hero-subtitle{margin-bottom:0}
- .login-scene .hero-capsules,.login-scene .hero-status-pill{display:none}
- .login-scene .glass-login-card{max-width:410px}
+.login-scene .login-header {
+  flex-shrink: 0;
 }
-@media(max-width:640px){
- .login-scene .login-container{gap:24px;padding-top:24px}
- .login-scene .hero-title{font-size:28px;margin-bottom:10px}
- .login-scene .hero-badge{font-size:9px;letter-spacing:2px;margin-bottom:12px}
- .login-scene .hero-subtitle{font-size:12px;max-width:320px}
- .login-scene .glass-login-card{padding:26px 22px}
+.login-scene .hero-badge {
+  margin-bottom: 18px;
+  box-shadow: none;
+}
+.login-scene .hero-subtitle {
+  max-width: 470px;
+  margin-bottom: 26px;
+  line-height: 1.85;
+}
+.login-scene .hero-capsules {
+  gap: 10px;
+  margin-bottom: 22px;
+}
+.login-scene .capsule-item {
+  padding: 8px 14px;
+  box-shadow: none;
+}
+.login-scene .capsule-item:hover {
+  transform: none;
+}
+.login-scene .status-pulse {
+  animation: none;
+}
+.login-scene .glass-login-card,
+.login-scene .glass-login-card:hover {
+  border-radius: 20px;
+  box-shadow: 0 14px 40px -16px #27364b26;
+  border: 1px solid #ffffffdc;
+}
+.login-scene .new-login-form .el-input__wrapper {
+  min-height: 48px;
+  border-radius: 9px;
+}
+.login-scene .new-login-button {
+  height: 48px !important;
+  margin-top: 10px;
+  letter-spacing: 1px;
+  box-shadow: 0 5px 14px #ea3e3226 !important;
+}
+.login-scene .new-login-button.is-disabled {
+  box-shadow: none !important;
+}
+@media (max-width: 1024px) {
+  .login-scene .login-container {
+    align-content: start;
+    gap: 28px;
+    padding-top: 32px;
+    padding-bottom: 36px;
+  }
+  .login-scene .login-hero-view {
+    margin-top: 0;
+  }
+  .login-scene .hero-title {
+    font-size: 34px;
+  }
+  .login-scene .hero-subtitle {
+    margin-bottom: 0;
+  }
+  .login-scene .hero-capsules,
+  .login-scene .hero-status-pill {
+    display: none;
+  }
+  .login-scene .glass-login-card {
+    max-width: 410px;
+  }
+}
+@media (max-width: 640px) {
+  .login-scene .login-container {
+    gap: 24px;
+    padding-top: 24px;
+  }
+  .login-scene .hero-title {
+    font-size: 28px;
+    margin-bottom: 10px;
+  }
+  .login-scene .hero-badge {
+    font-size: 9px;
+    letter-spacing: 2px;
+    margin-bottom: 12px;
+  }
+  .login-scene .hero-subtitle {
+    font-size: 12px;
+    max-width: 320px;
+  }
+  .login-scene .glass-login-card {
+    padding: 26px 22px;
+  }
 }

@@ -35,7 +35,8 @@ const emptySummary = () => ({
   current_beijing_day: ''
 })
 
-const fileSize = (size: number) => size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
+const fileSize = (size: number) =>
+  size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
 
 function validateFile(chosen?: File) {
   if (!chosen) return false
@@ -150,7 +151,13 @@ async function loadSample(sample: 'pass' | 'fail') {
   clearFile()
   loading.value = true
   try {
-    const matchRes = await api(`/distribution/match?sample=${sample}`, 'POST', undefined, undefined, 120_000)
+    const matchRes = await api(
+      `/distribution/match?sample=${sample}`,
+      'POST',
+      undefined,
+      undefined,
+      120_000
+    )
     await syncMatchResult(matchRes, sample === 'pass' ? '审核通过样例.xlsx' : '审核不通过样例.xlsx')
   } catch (e) {
     ElMessage.error((e as Error).message || '载入样本失败')
@@ -159,7 +166,9 @@ async function loadSample(sample: 'pass' | 'fail') {
   }
 }
 
-onMounted(() => { void loadBatchHistory() })
+onMounted(() => {
+  void loadBatchHistory()
+})
 </script>
 
 <template>
@@ -177,7 +186,13 @@ onMounted(() => { void loadBatchHistory() })
           </ul>
         </div>
         <section class="history-template-download">
-          <el-button type="success" plain :icon="Download" :loading="templateLoading" @click="downloadTemplate">
+          <el-button
+            type="success"
+            plain
+            :icon="Download"
+            :loading="templateLoading"
+            @click="downloadTemplate"
+          >
             下载导入模板
           </el-button>
           <span>空白 Excel 模板 · 请保留原表头填写</span>
@@ -198,7 +213,9 @@ onMounted(() => { void loadBatchHistory() })
           aria-label="选择客户评级 Excel 工作簿"
           @change="onFileChange"
         />
-        <span class="upload-symbol"><el-icon :size="30"><Upload /></el-icon></span>
+        <span class="upload-symbol"
+          ><el-icon :size="30"><Upload /></el-icon
+        ></span>
         <h3>{{ selectedFile?.name || '将 Excel 拖到这里，或点击选择' }}</h3>
         <p>上传后自动对准并同步到数据看板 · 最大 50MB</p>
       </label>
@@ -219,23 +236,37 @@ onMounted(() => { void loadBatchHistory() })
 
       <div class="upload-options">
         <el-checkbox v-model="exportOnUpload">上传后同时导出分发 Excel</el-checkbox>
-        <el-checkbox v-if="exportOnUpload" v-model="includeOrgCol">导出包含【匹配机构】列</el-checkbox>
+        <el-checkbox v-if="exportOnUpload" v-model="includeOrgCol"
+          >导出包含【匹配机构】列</el-checkbox
+        >
       </div>
 
       <div v-if="showSamples" class="quick-samples">
         <span class="sample-label">开发样例：</span>
-        <el-button type="primary" plain size="small" :loading="loading" @click="loadSample('pass')">审核通过样例</el-button>
-        <el-button type="danger" plain size="small" :loading="loading" @click="loadSample('fail')">审核不通过样例</el-button>
+        <el-button type="primary" plain size="small" :loading="loading" @click="loadSample('pass')"
+          >审核通过样例</el-button
+        >
+        <el-button type="danger" plain size="small" :loading="loading" @click="loadSample('fail')"
+          >审核不通过样例</el-button
+        >
       </div>
 
-      <el-button type="primary" size="large" :loading="loading" :disabled="!selectedFile" @click="uploadAndSync">
+      <el-button
+        type="primary"
+        size="large"
+        :loading="loading"
+        :disabled="!selectedFile"
+        @click="uploadAndSync"
+      >
         {{ loading ? '正在同步…' : '上传并同步到校准看板' }}
       </el-button>
     </section>
 
     <section v-if="batchHistory.length" class="panel dist-history-panel">
       <div class="panel-heading">
-        <h3>分发历史 <em>{{ batchHistory.length }}</em></h3>
+        <h3>
+          分发历史 <em>{{ batchHistory.length }}</em>
+        </h3>
         <span>最近 100 批同步记录 · 明细请在数据看板查看</span>
       </div>
       <el-table :data="batchHistory" stripe empty-text="暂无分发记录">
@@ -248,7 +279,12 @@ onMounted(() => { void loadBatchHistory() })
         <el-table-column prop="rejected" label="不通过" width="80" />
         <el-table-column prop="actor_name" label="操作人" width="110" />
         <el-table-column label="确认时间" min-width="170">
-          <template #default="{ row }">{{ new Date(row.created_at).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) }}</template>
+          <template #default="{ row }">{{
+            new Date(row.created_at).toLocaleString('zh-CN', {
+              timeZone: 'Asia/Shanghai',
+              hour12: false
+            })
+          }}</template>
         </el-table-column>
       </el-table>
     </section>
@@ -285,5 +321,4 @@ onMounted(() => { void loadBatchHistory() })
   color: #475569;
   font-weight: 600;
 }
-
 </style>
