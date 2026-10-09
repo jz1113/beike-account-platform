@@ -273,11 +273,11 @@ func saveUser(w http.ResponseWriter, r *http.Request, u User) error {
 	return nil
 }
 func settings(w http.ResponseWriter, r *http.Request, u User) error {
-	var n int64
-	if e := db.QueryRow(r.Context(), `SELECT min_followers FROM settings WHERE id=1`).Scan(&n); e != nil {
+	var douyin, xhs, works int64
+	if e := db.QueryRow(r.Context(), `SELECT min_followers_douyin,min_followers_xiaohongshu,min_works FROM settings WHERE id=1`).Scan(&douyin, &xhs, &works); e != nil {
 		return e
 	}
-	respond(w, 200, map[string]any{"min_followers": n})
+	respond(w, 200, map[string]any{"min_followers_douyin": douyin, "min_followers_xiaohongshu": xhs, "min_works": works})
 	return nil
 }
 func saveSettings(w http.ResponseWriter, r *http.Request, u User) error {
@@ -285,16 +285,18 @@ func saveSettings(w http.ResponseWriter, r *http.Request, u User) error {
 		return errForbidden
 	}
 	var in struct {
-		Min int64 `json:"min_followers"`
+		MinFollowersDouyin      int64 `json:"min_followers_douyin"`
+		MinFollowersXiaohongshu int64 `json:"min_followers_xiaohongshu"`
+		MinWorks                int64 `json:"min_works"`
 	}
 	if e := decode(r, &in); e != nil {
 		return e
 	}
-	if in.Min < 0 {
-		return invalid("粉丝门槛不能为负数")
+	if in.MinFollowersDouyin < 0 || in.MinFollowersXiaohongshu < 0 || in.MinWorks < 0 {
+		return invalid("准入门槛不能为负数")
 	}
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		if _, e := tx.Exec(r.Context(), `UPDATE settings SET min_followers=$1 WHERE id=1`, in.Min); e != nil {
+		if _, e := tx.Exec(r.Context(), `UPDATE settings SET min_followers_douyin=$1,min_followers_xiaohongshu=$2,min_works=$3 WHERE id=1`, in.MinFollowersDouyin, in.MinFollowersXiaohongshu, in.MinWorks); e != nil {
 			return e
 		}
 		return audit(r.Context(), tx, u, "准入规则更新", in)

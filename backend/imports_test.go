@@ -58,7 +58,7 @@ func supplierHeader() []any {
 }
 func TestSupplierPrecisionAndUnlimited(t *testing.T) {
 	p := fixture(t, [][]any{supplierHeader(), {4.27, "文本长ID", "00123456789012345678", "https://www.douyin.com/user/a", "", "", "美妆", "张三"}, {4.27, "数字长ID", 1234567890123456, "https://www.douyin.com/user/b", 12, "", "美妆", "张三"}, {4.27, "格式错误", "id3", "https://www.douyin.com/user/c", "1.2", "", "美妆", "张三"}})
-	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", 0)
+	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", admissionRules{})
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -68,7 +68,7 @@ func TestSupplierPrecisionAndUnlimited(t *testing.T) {
 }
 func TestMissingURLHistory(t *testing.T) {
 	p := fixture(t, [][]any{{"平台", "账号昵称", "主页链接", "id"}, {"抖音", "ID历史", "", "abc"}})
-	rows, e := parseWorkbook(context.Background(), p, "HISTORY", 0)
+	rows, e := parseWorkbook(context.Background(), p, "HISTORY", admissionRules{})
 	if e != nil || rows[0].Outcome != "ACCEPTED" {
 		t.Fatal(rows, e)
 	}
@@ -82,7 +82,7 @@ func TestFormulaRejected(t *testing.T) {
 	f.SetCellFormula("Sheet1", "E2", "1+1")
 	f.Save()
 	f.Close()
-	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", 0)
+	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", admissionRules{})
 	if e != nil || rows[0].Outcome != "REJECTED" {
 		t.Fatal(rows, e)
 	}
@@ -92,7 +92,7 @@ func TestProvidedSupplier(t *testing.T) {
 	if _, e := os.Stat(p); e != nil {
 		t.Skip("template unavailable")
 	}
-	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", 0)
+	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", admissionRules{})
 	if e != nil {
 		if strings.Contains(e.Error(), "表头") {
 			t.Skip(e.Error())
@@ -107,12 +107,33 @@ func TestProvidedSupplier(t *testing.T) {
 func TestStrictSupplierFields(t *testing.T) {
 	header := supplierHeader()
 	p := fixture(t, [][]any{header, {"1999-01-01", "有效", "good", "https://www.douyin.com/user/good", 0, 0, "美妆", "张三"}, {"", "作品错误", "badworks", "https://www.douyin.com/user/badworks", 0, "-1", "美妆", "张三"}, {"", "粉丝错误", "badfans", "https://www.douyin.com/user/badfans", "1/2W", 0, "美妆", "张三"}, {"", "缺提报人", "noreporter", "https://www.douyin.com/user/noreporter", 0, 0, "美妆", ""}})
-	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", 0)
+	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", admissionRules{})
 	if e != nil || len(rows) != 4 || rows[0].Outcome != "ACCEPTED" || rows[0].Category != "美妆" || rows[0].Reporter != "张三" || rows[1].Outcome != "REJECTED" || rows[2].Outcome != "REJECTED" || rows[3].Outcome != "REJECTED" {
 		t.Fatal(rows, e)
 	}
 	header[0] = " 提报日期"
-	if _, e = parseWorkbook(context.Background(), fixture(t, [][]any{header}), "SUPPLIER", 0); e == nil {
+	if _, e = parseWorkbook(context.Background(), fixture(t, [][]any{header}), "SUPPLIER", admissionRules{}); e == nil {
 		t.Fatal("altered header accepted")
+	}
+}
+
+func TestAdmissionByPlatform(t *testing.T) {
+	header := supplierHeader()
+	rules := admissionRules{MinFollowersDouyin: 1000, MinFollowersXiaohongshu: 500, MinWorks: 50}
+	p := fixture(t, [][]any{header,
+		{"2026-10-09", "抖音达标", "dy-ok", "https://www.douyin.com/user/dy-ok", 1000, 50, "美妆", "张三"},
+		{"2026-10-09", "抖音粉丝不足", "dy-low", "https://www.douyin.com/user/dy-low", 999, 50, "美妆", "张三"},
+		{"2026-10-09", "小红书达标", "xhs-ok", "https://www.xiaohongshu.com/user/profile/xhs-ok", 500, 50, "美妆", "张三"},
+		{"2026-10-09", "作品不足", "works-low", "https://www.douyin.com/user/works-low", 2000, 49, "美妆", "张三"},
+	})
+	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", rules)
+	if e != nil || len(rows) != 4 {
+		t.Fatal(rows, e)
+	}
+	if rows[0].Outcome != "ACCEPTED" || rows[1].Outcome != "REJECTED" || rows[2].Outcome != "ACCEPTED" || rows[3].Outcome != "REJECTED" {
+		t.Fatalf("unexpected outcomes: %+v", rows)
+	}
+	if !strings.Contains(rows[1].Reason, "抖音") || !strings.Contains(rows[3].Reason, "作品数不能低于 50") {
+		t.Fatalf("unexpected reasons: %+v", rows)
 	}
 }

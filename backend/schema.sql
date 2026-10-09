@@ -76,3 +76,10 @@ CREATE TABLE IF NOT EXISTS distribution_items(id bigint GENERATED ALWAYS AS IDEN
 CREATE INDEX IF NOT EXISTS distribution_items_batch ON distribution_items(batch_id);
 GRANT SELECT,INSERT,UPDATE ON distribution_batches,distribution_items TO beike_app;
 GRANT USAGE,SELECT ON SEQUENCE distribution_batches_id_seq,distribution_items_id_seq TO beike_app;
+
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS min_followers_douyin bigint NOT NULL DEFAULT 0 CHECK(min_followers_douyin>=0);
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS min_followers_xiaohongshu bigint NOT NULL DEFAULT 0 CHECK(min_followers_xiaohongshu>=0);
+ALTER TABLE settings ADD COLUMN IF NOT EXISTS min_works bigint NOT NULL DEFAULT 50 CHECK(min_works>=0);
+ALTER TABLE imports ADD COLUMN IF NOT EXISTS min_followers_douyin bigint NOT NULL DEFAULT 0;
+ALTER TABLE imports ADD COLUMN IF NOT EXISTS min_followers_xiaohongshu bigint NOT NULL DEFAULT 0;
+ALTER TABLE imports ADD COLUMN IF NOT EXISTS min_works bigint NOT NULL DEFAULT 50;

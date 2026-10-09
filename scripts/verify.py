@@ -69,17 +69,17 @@ try:
   data={'org_id':org,'group_id':None,'username':username,'nickname':username,'password':'Test-user-2026!','role':'ORG_ADMIN','can_import':True,'active':True};code,out=admin.request('/users','POST',data);assert code==200,out;users.append((out['id'],data))
  s1=Client();s1.login('supplier1','123456');s2=Client();s2.login('supplier2','123456')
  check('供应商不能创建全局管理员',s1.request('/users','POST',{'org_id':o1,'group_id':None,'username':'evil','nickname':'x','password':'Test-user-2026!','role':'SUPER_ADMIN','can_import':True,'active':True})[0]==403)
- check('供应商不能修改准入规则',s1.request('/settings','PUT',{'min_followers':100})[0]==403)
+ check('供应商不能修改准入规则',s1.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  h=book([['平台','账号昵称','主页链接','id'],['抖音','历史','https://www.douyin.com/user/history','history-id']]);code,j=admin.upload('HISTORY',beike,h);assert code==202,j;admin.wait(j['id']);check('供应商禁止导入历史库',s1.upload('HISTORY',beike,h)[0]==403)
  header=['提报日期','账号昵称','账号id','主页链接','粉丝量','作品数']
- content=book([header,['4.27','文本ID','00123456789012345678','https://www.douyin.com/user/new','',None],['4.27','历史重复','history-id','https://www.douyin.com/user/history?from=share',0,None],['4.27','错误链接','bad','https://evil.test/user/1',0,None],['4.27','同机构重复','00123456789012345678','https://www.douyin.com/user/new?from=share',0,None]])
+ content=book([header,['4.27','文本ID','00123456789012345678','https://www.douyin.com/user/new','',50],['4.27','历史重复','history-id','https://www.douyin.com/user/history?from=share',0,50],['4.27','错误链接','bad','https://evil.test/user/1',0,None],['4.27','同机构重复','00123456789012345678','https://www.douyin.com/user/new?from=share',0,50]])
  code,j=s1.upload('SUPPLIER',o1,content);assert code==202,j;batch=s1.wait(j['id']);check('提报4行准确对账',batch['total']==4 and batch['accepted']==1 and batch['rejected']==1 and batch['duplicates']==2)
  check('新提报自动加入查重库',batch['keys_added']==2 and admin.request('/dashboard')[1]['history_keys']==4)
  code,replay=s1.upload('SUPPLIER',o1,content);check('重复上传幂等',replay['id']==j['id'])
  check('机构2看不到机构1账号',s2.request('/accounts')[1]['total']==0)
  check('机构2无法枚举机构1源行',s2.request(f"/imports/{j['id']}/rows")[1]==[])
  report=s2.request('/rejections.xlsx',raw=True)[1];check('机构2异常明细无机构1数据',openpyxl.load_workbook(io.BytesIO(report)).active.max_row==1)
- content2=book([header,['2026-10-06','跨机构重复','00123456789012345678','https://www.douyin.com/user/new',12,None]])
+ content2=book([header,['2026-10-06','跨机构重复','00123456789012345678','https://www.douyin.com/user/new',12,50]])
  code,j2=s2.upload('SUPPLIER',o2,content2);assert code==202,j2;batch2=s2.wait(j2['id'])
  check('跨机构重复提报被自动查重',batch2['accepted']==0 and batch2['duplicates']==1 and batch2['keys_added']==0)
  check('供应商不能导出全局数据',s1.request('/exports','POST',{'auto_confirm':True},{'Idempotency-Key':'x'})[0]==403)
@@ -120,11 +120,11 @@ try:
  check('供应商看板隔离正确',s1.request('/dashboard')[1]['total']==1 and s2.request('/dashboard')[1]['total']==0)
  check('画廊机构筛选不越权',s2.request(f'/accounts?org_id={o1}&limit=24')[1]['total']==0)
  check('贝壳按机构筛选准确',admin.request(f'/accounts?org_id={o2}&limit=24')[1]['total']==0)
- gallery=book([header]+[['2026-10-06',f'画廊验证{i}',f'gallery-{i}',f'https://www.douyin.com/user/gallery-{i}',i*100,i] for i in range(13)])
+ gallery=book([header]+[['2026-10-06',f'画廊验证{i}',f'gallery-{i}',f'https://www.douyin.com/user/gallery-{i}',i*100,50+i] for i in range(13)])
  code,gj=s2.upload('SUPPLIER',o2,gallery);assert code==202,gj;s2.wait(gj['id'])
  first=s2.request('/accounts?q=gallery-&limit=12')[1];second=s2.request(f"/accounts?q=gallery-&limit=12&after={first['next']}")[1]
  check('画廊12条游标分页无遗漏',first['total']==13 and len(first['items'])==12 and len(second['items'])==1 and len({x['id'] for x in first['items']+second['items']})==13 and second['next']==0)
- check('作品数零值与粉丝数准确',first['items'][0]['works']=='0' and first['items'][0]['followers']==0)
+ check('作品数与粉丝数准确',first['items'][0]['works']=='50' and first['items'][0]['followers']==0)
  by_link=s2.request('/accounts?q='+urllib.parse.quote('https://www.douyin.com/user/gallery-0',safe=''))[1]
  by_share=s2.request('/accounts?q='+urllib.parse.quote('https://www.douyin.com/user/gallery-0?from=share',safe=''))[1]
  check('按主页链接与分享链接均可命中账号',by_link['total']==1 and by_share['total']==1 and by_link['items'][0]['account_id']=='gallery-0' and by_share['items'][0]['id']==by_link['items'][0]['id'])
@@ -136,7 +136,7 @@ try:
  check('拒绝非法日期和倒序范围',s2.request('/accounts?start_date=bad')[0]==422 and s2.request('/accounts?start_date=2026-10-07&end_date=2026-10-06')[0]==422)
  check('日期机构组合筛选仍隔离',s2.request(f'/accounts?org_id={o1}&start_date={day}&end_date={day}')[1]['total']==0)
  # Mixed valid/invalid rows: only valid rows enter accounts; original date remains auditable.
- mixed=book([header,['1999-01-01','有效新账号','strict-good','https://www.douyin.com/user/strict-good',0,0],['1999-01-01','作品错误','strict-bad','https://www.douyin.com/user/strict-bad',0,-1]])
+ mixed=book([header,['1999-01-01','有效新账号','strict-good','https://www.douyin.com/user/strict-good',0,50],['1999-01-01','作品错误','strict-bad','https://www.douyin.com/user/strict-bad',0,-1]])
  code,mj=s2.upload('SUPPLIER',o2,mixed);assert code==202,mj;mr=s2.wait(mj['id'])
  check('错误行不入库且成功行正常入库',mr['accepted']==1 and mr['rejected']==1 and s2.request('/accounts?q=strict-')[1]['total']==1)
  detail=s2.request(f"/rejections.xlsx?batch_id={mj['id']}",raw=True)[1];vals=list(openpyxl.load_workbook(io.BytesIO(detail),read_only=True).active.values)
@@ -145,13 +145,13 @@ try:
  check('旧提报日期更新为服务器当日时间',acct['created_at']==acct['imported_at'] and acct['created_at'][:4]!='1999')
  # Two independent institutions submit the same new identity concurrently.
  def compete(client,org,nick):
-  code,job=client.upload('SUPPLIER',org,book([header,['1900-01-01',nick,'race-id','https://www.douyin.com/user/race-id',0,0]]));assert code==202,job;return job
+  code,job=client.upload('SUPPLIER',org,book([header,['1900-01-01',nick,'race-id','https://www.douyin.com/user/race-id',0,50]]));assert code==202,job;return job
  with concurrent.futures.ThreadPoolExecutor() as pool:
   jobs=list(pool.map(lambda args:compete(*args),[(s1,o1,'机构一竞报'),(s2,o2,'机构二竞报')]))
  results=[admin.wait(job['id']) for job in jobs];winner=min(results,key=lambda x:x['id']);loser=max(results,key=lambda x:x['id'])
  check('并发跨机构重复仅首个有效提报入库',winner['accepted']==1 and loser['duplicates']==1 and admin.request('/accounts?q=race-id')[1]['total']==1)
  # Same URL with a different ID must also be rejected.
- code,uj=s2.upload('SUPPLIER',o2,book([header,['','主页重复','other-race-id','https://www.douyin.com/user/race-id?from=share',0,0]]));assert code==202,uj
+ code,uj=s2.upload('SUPPLIER',o2,book([header,['','主页重复','other-race-id','https://www.douyin.com/user/race-id?from=share',0,50]]));assert code==202,uj
  check('不同ID同主页同样拦截',s2.wait(uj['id'])['duplicates']==1)
  code,bj=s2.upload('SUPPLIER',o2,book([['错误表头'],['错误数据']]));assert code==202,bj
  for _ in range(100):
@@ -219,7 +219,7 @@ try:
  check('看板日期筛选同步更新指标及机构明细',code==200 and d['total']==0 and d['history']['accepted']==0 and all(o['total']==0 for o in d['organizations']))
  check('看板拒绝倒序日期',admin.request('/dashboard?start_date=2026-10-07&end_date=2026-10-06')[0]==422)
  check('看板拒绝非法日期',admin.request('/dashboard?start_date=invalid')[0]==422)
- retrybook=book([header,['2026-10-07','重试历史重复','history-id','https://www.douyin.com/user/history',0,None]])
+ retrybook=book([header,['2026-10-07','重试历史重复','history-id','https://www.douyin.com/user/history',0,50]])
  code,retry=admin.upload('SUPPLIER',o2,retrybook);assert code==202,retry
  first=admin.wait(retry['id']);assert first['accepted']==0 and first['duplicates']==1
  code,retry2=admin.upload('SUPPLIER',o2,retrybook);assert code==202,retry2
@@ -237,7 +237,7 @@ try:
  keys_before_rejection=admin.request('/dashboard')[1]['history_keys']
  check('终审驳回正常保存',admin.request(f'/accounts/{reject_id}/review','POST',{'decision':'REJECTED','note':'账号内容不符合要求'})[0]==200)
  check('终审驳回释放自动登记的查重键',admin.request('/dashboard')[1]['history_keys']==keys_before_rejection-2)
- retry_rejected=book([header,['2026-10-08','驳回后重新提报','gallery-0','https://www.douyin.com/user/gallery-0',100,None]])
+ retry_rejected=book([header,['2026-10-08','驳回后重新提报','gallery-0','https://www.douyin.com/user/gallery-0',100,50]])
  code,after_rejection=admin.upload('SUPPLIER',o2,retry_rejected);assert code==202,after_rejection;after_rejection=admin.wait(after_rejection['id'])
  check('驳回账号释放后可重新提报',after_rejection['accepted']==1 and after_rejection['keys_added']==2)
  check('驳回账号移出待审队列',all(row['id']!=reject_id for row in admin.request('/reviews')[1]))
@@ -293,7 +293,7 @@ try:
  u_confirm_code,u_confirm_res=admin.request('/distribution/confirm','POST',{'rows':u_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL'})
  check('库外未匹配确认不同步账号',u_confirm_code==200 and u_confirm_res['synced']==0)
  # CSRF check via a client with valid cookies but wrong token.
- admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers':100})[0]==403)
+ admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))
 finally:
  process.terminate();process.wait(timeout=10);log.close()

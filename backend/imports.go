@@ -25,6 +25,23 @@ import (
 	"unicode/utf8"
 )
 
+type admissionRules struct {
+	MinFollowersDouyin      int64
+	MinFollowersXiaohongshu int64
+	MinWorks                int64
+}
+
+func (a admissionRules) minFollowers(platform string) int64 {
+	switch platform {
+	case "抖音":
+		return a.MinFollowersDouyin
+	case "小红书":
+		return a.MinFollowersXiaohongshu
+	default:
+		return 0
+	}
+}
+
 type parsedRow struct {
 	No                                                int
 	Raw                                               []string
@@ -195,7 +212,7 @@ func metadata(path string, idColumn string) (map[int]rowFlags, error) {
 	}
 	return flags, nil
 }
-func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedRow, error) {
+func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules) ([]parsedRow, error) {
 	f, e := excelize.OpenFile(path, excelize.Options{RawCellValue: true, UnzipSizeLimit: 512 << 20, UnzipXMLSizeLimit: 16 << 20})
 	if e != nil {
 		return nil, e
@@ -327,7 +344,17 @@ func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedR
 				reasons = append(reasons, linkErr.Error())
 			}
 			works := strings.TrimSpace(v[5])
-			if works != "" {
+			if rules.MinWorks > 0 {
+				if works == "" {
+					reasons = append(reasons, fmt.Sprintf("作品数不能低于 %d", rules.MinWorks))
+				} else if !workCountPattern.MatchString(works) {
+					reasons = append(reasons, "作品数须为非负整数")
+				} else if n, err := strconv.ParseUint(works, 10, 63); err != nil {
+					reasons = append(reasons, "作品数须为非负整数")
+				} else if n < uint64(rules.MinWorks) {
+					reasons = append(reasons, fmt.Sprintf("作品数不能低于 %d", rules.MinWorks))
+				}
+			} else if works != "" {
 				if _, err := strconv.ParseUint(works, 10, 63); err != nil || !workCountPattern.MatchString(works) {
 					reasons = append(reasons, "作品数须为非负整数，可留空")
 				}
@@ -336,8 +363,9 @@ func parseWorkbook(ctx context.Context, path, kind string, min int64) ([]parsedR
 			if e != nil {
 				reasons = append(reasons, e.Error())
 			}
-			if min > 0 && (p.Followers == nil || *p.Followers < min) {
-				reasons = append(reasons, fmt.Sprintf("粉丝量低于门槛 %d", min))
+			minFans := rules.minFollowers(p.Platform)
+			if minFans > 0 && (p.Followers == nil || *p.Followers < minFans) {
+				reasons = append(reasons, fmt.Sprintf("粉丝量低于%s门槛 %d", p.Platform, minFans))
 			}
 			if len(v) > 6 {
 				p.Category = strings.TrimSpace(v[6])
@@ -437,7 +465,7 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811101)`); err != nil {
 			return err
 		}
-		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,created_at) SELECT $1,$2,$3,$4,$5,$6,$7,min_followers,clock_timestamp() FROM settings WHERE id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
+		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at) SELECT $1,$2,$3,$4,$5,$6,$7,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,clock_timestamp() FROM settings WHERE id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
 		if errors.Is(e, pgx.ErrNoRows) {
 			os.Remove(path)
 			if err := tx.QueryRow(r.Context(), `SELECT id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id); err != nil {
@@ -460,7 +488,7 @@ func upload(w http.ResponseWriter, r *http.Request, u User) error {
 				if _, err := tx.Exec(r.Context(), `DELETE FROM source_rows WHERE batch_id=$1`, id); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
+				if _, err := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1),min_followers_douyin=(SELECT min_followers_douyin FROM settings WHERE id=1),min_followers_xiaohongshu=(SELECT min_followers_xiaohongshu FROM settings WHERE id=1),min_works=(SELECT min_works FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
 					return err
 				}
 				return audit(r.Context(), tx, u, "导入重新校验", map[string]any{"batch_id": id})
@@ -529,12 +557,13 @@ func worker(ctx context.Context) {
 func logWorker(s string) { fmt.Println(s) }
 func processImport(ctx context.Context, id int64) error {
 	system := User{Role: "SUPER_ADMIN"}
-	var org, actor, min int64
+	var org, actor int64
+	var rules admissionRules
 	var group *int64
 	var path, kind, expectedHash string
 	var submittedAt time.Time
 	e := transaction(ctx, system, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT org_id,group_id,actor_id,blob_path,kind,min_followers,file_hash,created_at FROM imports WHERE id=$1`, id).Scan(&org, &group, &actor, &path, &kind, &min, &expectedHash, &submittedAt)
+		return tx.QueryRow(ctx, `SELECT org_id,group_id,actor_id,blob_path,kind,min_followers_douyin,min_followers_xiaohongshu,min_works,file_hash,created_at FROM imports WHERE id=$1`, id).Scan(&org, &group, &actor, &path, &kind, &rules.MinFollowersDouyin, &rules.MinFollowersXiaohongshu, &rules.MinWorks, &expectedHash, &submittedAt)
 	})
 	if e != nil {
 		return e
@@ -552,7 +581,7 @@ func processImport(ctx context.Context, id int64) error {
 	if hex.EncodeToString(digest.Sum(nil)) != expectedHash {
 		return errors.New("原文件校验不一致，拒绝入库")
 	}
-	parsed, e := parseWorkbook(ctx, path, kind, min)
+	parsed, e := parseWorkbook(ctx, path, kind, rules)
 	if e != nil {
 		return e
 	}
