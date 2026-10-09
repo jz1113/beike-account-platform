@@ -11,6 +11,101 @@ import (
 	"time"
 )
 
+func accountsFilter(r *http.Request) (filter string, args []any, err error) {
+	var start, end *time.Time
+	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
+	for key, target := range map[string]**time.Time{"start_date": &start, "end_date": &end} {
+		if value := r.URL.Query().Get(key); value != "" {
+			parsed, parseErr := time.ParseInLocation("2006-01-02", value, zone)
+			if parseErr != nil {
+				return "", nil, invalid("导入日期格式应为 YYYY-MM-DD")
+			}
+			*target = &parsed
+		}
+	}
+	if start != nil && end != nil && end.Before(*start) {
+		return "", nil, invalid("结束日期不能早于开始日期")
+	}
+	if end != nil {
+		exclusive := end.AddDate(0, 0, 1)
+		end = &exclusive
+	}
+	args = []any{r.URL.Query().Get("status")}
+	filter = ` WHERE ($1='' OR a.status=$1)`
+	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
+		args = append(args, "%"+q+"%")
+		n := len(args)
+		filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d OR a.homepage ILIKE $%d OR a.url_key ILIKE $%d`, n, n, n, n)
+		if _, key, normErr := normalizeURL(q); normErr == nil {
+			args = append(args, key)
+			filter += fmt.Sprintf(` OR a.url_key=$%d`, len(args))
+		}
+		filter += `)`
+	}
+	args = append(args, queryID(r, "org_id"), start, end)
+	orgN, startN, endN := len(args)-2, len(args)-1, len(args)
+	timeCol := "i.created_at"
+	switch r.URL.Query().Get("time_basis") {
+	case "storage":
+		timeCol = "a.created_at"
+	case "distribute":
+		timeCol = "a.distribute_time"
+	}
+	filter += fmt.Sprintf(` AND ($%d::bigint=0 OR a.org_id=$%d) AND ($%d::timestamptz IS NULL OR %s >= $%d) AND ($%d::timestamptz IS NULL OR %s < $%d)`, orgN, orgN, startN, timeCol, startN, endN, timeCol, endN)
+	if r.URL.Query().Get("pending_only") == "true" {
+		filter += ` AND a.status='READY' AND a.review_state='PENDING'`
+	}
+	switch r.URL.Query().Get("review_filter") {
+	case "pending":
+		filter += ` AND a.status='READY' AND a.review_state='PENDING'`
+	case "ready":
+		filter += ` AND a.status='READY' AND a.review_state='APPROVED'`
+	case "exported":
+		filter += ` AND a.status='EXPORTED'`
+	case "rejected":
+		filter += ` AND a.status='REJECTED'`
+	case "distributed":
+		filter += ` AND a.distribute_time IS NOT NULL`
+	case "customer_approved":
+		filter += ` AND a.customer_audit_status='审核通过'`
+	case "customer_rejected":
+		filter += ` AND a.customer_audit_status='审核不通过'`
+	case "pending_distribution":
+		filter += ` AND a.status='EXPORTED' AND a.distribute_time IS NULL`
+	case "", "total":
+	default:
+		return "", nil, invalid("无效的审核状态")
+	}
+	switch r.URL.Query().Get("customer_distributed") {
+	case "true":
+		filter += ` AND a.distribute_time IS NOT NULL`
+	case "false":
+		filter += ` AND a.distribute_time IS NULL`
+	}
+	if customerStatus := strings.TrimSpace(r.URL.Query().Get("customer_audit_status")); customerStatus != "" {
+		args = append(args, customerStatus)
+		filter += fmt.Sprintf(` AND a.customer_audit_status=$%d`, len(args))
+	}
+	if customerLevel := strings.TrimSpace(r.URL.Query().Get("customer_level")); customerLevel != "" {
+		args = append(args, customerLevel)
+		filter += fmt.Sprintf(` AND a.customer_level=$%d`, len(args))
+	}
+	return filter, args, nil
+}
+
+func accountStateLabel(status, reviewState string) string {
+	switch {
+	case status == "EXPORTED":
+		return "已导出"
+	case status == "REJECTED":
+		return "未通过"
+	case reviewState == "APPROVED":
+		return "待导出"
+	default:
+		return "待终审"
+	}
+}
+
 func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 	var out []map[string]any
 	var total int64
@@ -18,86 +113,11 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 	if limit != 12 && limit != 24 && limit != 48 && limit != 100 {
 		limit = 100
 	}
-	var start, end *time.Time
-	zone := time.FixedZone("Asia/Shanghai", 8*60*60)
-	for key, target := range map[string]**time.Time{"start_date": &start, "end_date": &end} {
-		if value := r.URL.Query().Get(key); value != "" {
-			parsed, err := time.ParseInLocation("2006-01-02", value, zone)
-			if err != nil {
-				return invalid("导入日期格式应为 YYYY-MM-DD")
-			}
-			*target = &parsed
-		}
-	}
-	if start != nil && end != nil && end.Before(*start) {
-		return invalid("结束日期不能早于开始日期")
-	}
-	if end != nil {
-		exclusive := end.AddDate(0, 0, 1)
-		end = &exclusive
+	filter, args, err := accountsFilter(r)
+	if err != nil {
+		return err
 	}
 	e := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		args := []any{r.URL.Query().Get("status")}
-		filter := ` WHERE ($1='' OR a.status=$1)`
-		if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
-			args = append(args, "%"+q+"%")
-			n := len(args)
-			filter += fmt.Sprintf(` AND (a.nickname ILIKE $%d OR a.account_id ILIKE $%d OR a.homepage ILIKE $%d OR a.url_key ILIKE $%d`, n, n, n, n)
-			if _, key, err := normalizeURL(q); err == nil {
-				args = append(args, key)
-				filter += fmt.Sprintf(` OR a.url_key=$%d`, len(args))
-			}
-			filter += `)`
-		}
-		args = append(args, queryID(r, "org_id"), start, end)
-		orgN, startN, endN := len(args)-2, len(args)-1, len(args)
-		timeCol := "i.created_at"
-		switch r.URL.Query().Get("time_basis") {
-		case "storage":
-			timeCol = "a.created_at"
-		case "distribute":
-			timeCol = "a.distribute_time"
-		}
-		filter += fmt.Sprintf(` AND ($%d::bigint=0 OR a.org_id=$%d) AND ($%d::timestamptz IS NULL OR %s >= $%d) AND ($%d::timestamptz IS NULL OR %s < $%d)`, orgN, orgN, startN, timeCol, startN, endN, timeCol, endN)
-		if r.URL.Query().Get("pending_only") == "true" {
-			filter += ` AND a.status='READY' AND a.review_state='PENDING'`
-		}
-		switch r.URL.Query().Get("review_filter") {
-		case "pending":
-			filter += ` AND a.status='READY' AND a.review_state='PENDING'`
-		case "ready":
-			filter += ` AND a.status='READY' AND a.review_state='APPROVED'`
-		case "exported":
-			filter += ` AND a.status='EXPORTED'`
-		case "rejected":
-			filter += ` AND a.status='REJECTED'`
-		case "distributed":
-			filter += ` AND a.distribute_time IS NOT NULL`
-		case "customer_approved":
-			filter += ` AND a.customer_audit_status='审核通过'`
-		case "customer_rejected":
-			filter += ` AND a.customer_audit_status='审核不通过'`
-		case "pending_distribution":
-			filter += ` AND a.status='EXPORTED' AND a.distribute_time IS NULL`
-		case "", "total":
-		default:
-			return invalid("无效的审核状态")
-		}
-		switch r.URL.Query().Get("customer_distributed") {
-		case "true":
-			filter += ` AND a.distribute_time IS NOT NULL`
-		case "false":
-			filter += ` AND a.distribute_time IS NULL`
-		}
-		if customerStatus := strings.TrimSpace(r.URL.Query().Get("customer_audit_status")); customerStatus != "" {
-			args = append(args, customerStatus)
-			filter += fmt.Sprintf(` AND a.customer_audit_status=$%d`, len(args))
-		}
-		if customerLevel := strings.TrimSpace(r.URL.Query().Get("customer_level")); customerLevel != "" {
-			args = append(args, customerLevel)
-			filter += fmt.Sprintf(` AND a.customer_level=$%d`, len(args))
-		}
-
 		if e := tx.QueryRow(r.Context(), `SELECT count(*) FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id`+filter, args...).Scan(&total); e != nil {
 			return e
 		}
@@ -119,6 +139,69 @@ func accounts(w http.ResponseWriter, r *http.Request, u User) error {
 	}
 	respond(w, 200, map[string]any{"items": out, "total": total, "next": next})
 	return nil
+}
+
+func accountsDownload(w http.ResponseWriter, r *http.Request, u User) error {
+	filter, args, err := accountsFilter(r)
+	if err != nil {
+		return err
+	}
+	f := excelize.NewFile()
+	defer f.Close()
+	sw, err := f.NewStreamWriter("Sheet1")
+	if err != nil {
+		return err
+	}
+	if err = sw.SetRow("A1", []any{"入库时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
+		return err
+	}
+	zone := time.FixedZone("Asia/Shanghai", 8*3600)
+	err = transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,a.platform,a.category,a.nickname,a.account_id,a.homepage,a.reporter,a.status,a.review_state,a.reason,a.created_at,a.customer_audit_status,a.customer_level,a.customer_reject_reason,a.customer_note FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s ORDER BY a.id`, filter), args...)
+		if e != nil {
+			return e
+		}
+		defer rows.Close()
+		n := 2
+		for rows.Next() {
+			var orgName, platform, category, nickname, accountID, homepage, reporter, status, reviewState, reason, customerAudit, customerLevel, customerReject, customerNote string
+			var createdAt time.Time
+			if e = rows.Scan(&orgName, &platform, &category, &nickname, &accountID, &homepage, &reporter, &status, &reviewState, &reason, &createdAt, &customerAudit, &customerLevel, &customerReject, &customerNote); e != nil {
+				return e
+			}
+			if n > 1048576 {
+				return invalid("记录超过单个工作表容量，请缩小筛选范围后下载")
+			}
+			level := customerLevel
+			if level != "" {
+				level += " 级"
+			}
+			cell, _ := excelize.CoordinatesToCellName(1, n)
+			if e = sw.SetRow(cell, []any{
+				createdAt.In(zone).Format("2006-01-02 15:04:05"),
+				orgName, platform, category, nickname, accountID, homepage, reporter,
+				accountStateLabel(status, reviewState), reason, customerAudit, level, customerReject, customerNote,
+			}); e != nil {
+				return e
+			}
+			n++
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	if err = sw.Flush(); err != nil {
+		return err
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		return err
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="数据明细.xlsx"`)
+	_, err = w.Write(buf.Bytes())
+	return err
 }
 func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 	var start, end *time.Time
@@ -310,6 +393,10 @@ func createExport(w http.ResponseWriter, r *http.Request, u User) error {
 			}
 			if duplicate {
 				if _, e = tx.Exec(ctx, `UPDATE accounts SET status='REJECTED',reason='ID 或主页链接命中历史查重库 / 已交付批次' WHERE id=$1`, v.id); e != nil {
+					return e
+				}
+				// Release import-time keys so the supplier can resubmit after export-time rejection.
+				if _, e = tx.Exec(ctx, `DELETE FROM dedup_keys WHERE source_row_id=$1 AND export_id IS NULL`, v.source); e != nil {
 					return e
 				}
 				rejected++

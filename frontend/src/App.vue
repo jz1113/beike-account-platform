@@ -1477,6 +1477,16 @@ watch(
                 >异常 {{ count(currentImport.rejected) }} 条</b
               >
             </p>
+            <p
+              v-if="
+                currentImport.state === 'COMPLETED' &&
+                (currentImport.kind === 'SUPPLIER' || page === 'supplier') &&
+                Number(currentImport.keys_added) > 0
+              "
+              class="import-dedup-hint muted"
+            >
+              已通过账号已登记查重键，待审核期间占用；终审驳回将自动释放。
+            </p>
             <p v-else>
               {{ currentImport.error || '后台正在校验数据，完成后自动更新结果，你可以继续操作。' }}
             </p>
@@ -1665,7 +1675,7 @@ watch(
             <article
               v-if="global"
               class="dashboard-history-kpi kpi-metric kpi-metric-history"
-              title="查看全部有效历史记录，可在历史数据页继续筛选"
+              title="查看全部有效历史记录，可在查重库继续筛选"
               role="button"
               tabindex="0"
               @click="
@@ -1733,7 +1743,7 @@ watch(
               </article>
             </div>
             <p v-if="!dashboardCalibrationTotal && global" class="dashboard-calibration-hint">
-              暂无校准数据。请前往「历史数据管理 → 账号数据分发」上传客户评级表。
+              暂无校准数据。请前往「历史数据管理 → 账号评级数据校准」上传客户评级表。
             </p>
             <div v-if="dashboardDetail === 'customer_approved'" class="dashboard-level-board">
               <div class="dashboard-level-board-head">
@@ -1945,7 +1955,7 @@ watch(
                 go('history')
               "
             >
-              历史数据</button
+              查重库</button
             ><button
               :class="{ active: page === 'history' && historyTab === 'upload' }"
               @click="
@@ -1953,7 +1963,7 @@ watch(
                 go('history')
               "
             >
-              历史数据导入</button
+              历史导入</button
             ><button
               v-if="me.role === 'SUPER_ADMIN' || global"
               :class="{ active: page === 'history' && historyTab === 'distribution' }"
@@ -1962,7 +1972,7 @@ watch(
                 go('history')
               "
             >
-              账号数据分发</button
+              账号评级数据校准</button
             ><button
               v-if="me.role === 'SUPER_ADMIN'"
               :class="{ active: page === 'settings' }"
@@ -2144,7 +2154,7 @@ watch(
           ><div class="import-layout">
             <section class="panel import-panel">
               <div v-if="page === 'history'" class="history-import-guide">
-                <h3>数据导入</h3>
+                <h3>历史导入</h3>
                 <div>
                   <b>导入说明</b>
                   <ul>

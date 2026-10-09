@@ -101,6 +101,13 @@ try:
  check('看板待导出明细只含终审通过账号',admin.request('/accounts?review_filter=ready&time_basis=storage')[1]['total']==1 and admin.request('/accounts?review_filter=pending')[1]['total']==0)
  check('看板状态明细保持机构隔离',s2.request('/accounts?review_filter=ready')[1]['total']==0)
  check('看板拒绝无效状态',admin.request('/accounts?review_filter=invalid')[0]==422)
+ check('看板拒绝无效状态导出',admin.request('/accounts.xlsx?review_filter=invalid')[0]==422)
+ ready_total=admin.request('/accounts?review_filter=ready&time_basis=storage')[1]['total']
+ code,ready_blob=admin.request('/accounts.xlsx?review_filter=ready&time_basis=storage',raw=True)
+ check('贝壳数据明细导出与列表总数一致',code==200 and openpyxl.load_workbook(io.BytesIO(ready_blob)).active.max_row==ready_total+1)
+ code,org2_blob=s2.request('/accounts.xlsx?review_filter=ready',raw=True)
+ check('机构数据明细下载机构隔离',code==200 and openpyxl.load_workbook(io.BytesIO(org2_blob)).active.max_row==1)
+ check('机构下载越权org_id无效',openpyxl.load_workbook(io.BytesIO(s2.request(f'/accounts.xlsx?org_id={o1}&review_filter=ready',raw=True)[1])).active.max_row==1)
  check('重复审核不可覆盖已有决定',admin.request(f'/accounts/{aid}/review','POST',{'decision':'REJECTED','note':'覆盖'})[0]==422)
  check('审核日志记录意见与审核人',admin.request('/review-logs')[1][0]['note']=='主页核验通过' and bool(admin.request('/review-logs')[1][0]['reviewer']))
  check('机构只能查看本机构审核日志',len(s1.request('/review-logs')[1])==1 and s2.request('/review-logs')[1]==[])
@@ -240,9 +247,33 @@ try:
  retry_rejected=book([header,['2026-10-08','驳回后重新提报','gallery-0','https://www.douyin.com/user/gallery-0',100,50]])
  code,after_rejection=admin.upload('SUPPLIER',o2,retry_rejected);assert code==202,after_rejection;after_rejection=admin.wait(after_rejection['id'])
  check('驳回账号释放后可重新提报',after_rejection['accepted']==1 and after_rejection['keys_added']==2)
+ export_rel_id='export-rel-id'
+ export_rel=book([header,['2026-10-09','导出释放',export_rel_id,'https://www.douyin.com/user/export-rel-id',100,50]])
+ code,erj=s2.upload('SUPPLIER',o2,export_rel);assert code==202,erj;erj=s2.wait(erj['id'])
+ check('导出释放测试账号入库',erj['accepted']==1 and erj['keys_added']==2)
+ er_reviews=admin.request('/reviews?org_id='+str(o2))[1];assert er_reviews,er_reviews
+ er_aid=next(x['id'] for x in er_reviews if x['account_id']==export_rel_id)
+ check('导出释放测试账号终审通过',admin.request(f'/accounts/{er_aid}/review','POST',{'decision':'APPROVED','note':'导出释放测试'})[0]==200)
+ def psql(sql):
+  sql_env=dict(env)
+  if cfg.get('OWNER_DATABASE_URL'):sql_env['OWNER_DATABASE_URL']=cfg['OWNER_DATABASE_URL']
+  return subprocess.run([str(root/'.dev-tools/go/bin/go'),'run',str(root/'scripts/verify_sql.go'),sql],check=True,capture_output=True,text=True,env=sql_env,cwd=root/'backend').stdout.strip()
+ history_source=psql("SELECT s.id FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE s.account_id='history-id' AND i.kind='HISTORY' LIMIT 1")
+ psql(f"DELETE FROM dedup_keys WHERE platform='抖音' AND kind='ID' AND key='{export_rel_id}'")
+ psql(f"INSERT INTO dedup_keys(platform,kind,key,source_row_id) VALUES('抖音','ID','{export_rel_id}',{history_source})")
+ keys_before_export=admin.request('/dashboard')[1]['history_keys']
+ code,ex_reject=admin.request('/exports','POST',{'auto_confirm':True},{'Idempotency-Key':uuid.uuid4().hex})
+ check('导出查重命中后驳回',code==200 and ex_reject['rejected']>=1)
+ keys_after_export=admin.request('/dashboard')[1]['history_keys']
+ check('导出驳回释放导入登记键',keys_after_export<keys_before_export)
+ check('导出驳回账号状态标记为REJECTED',any(row['status']=='REJECTED' for row in s2.request('/accounts?q='+export_rel_id)[1]['items']))
+ psql(f"DELETE FROM dedup_keys WHERE platform='抖音' AND kind='ID' AND key='{export_rel_id}' AND source_row_id={history_source}")
+ export_rel_retry=book([header,['2026-10-10','导出释放重提',export_rel_id,'https://www.douyin.com/user/export-rel-id',100,50]])
+ code,errj=s2.upload('SUPPLIER',o2,export_rel_retry);assert code==202,errj;errj=s2.wait(errj['id'])
+ check('导出驳回释放后可重新提报',errj['accepted']==1 and errj['keys_added']==2)
  check('驳回账号移出待审队列',all(row['id']!=reject_id for row in admin.request('/reviews')[1]))
  check('驳回账号移出主页画廊',all(row['id']!=reject_id for row in (admin.request('/accounts?pending_only=true')[1]['items'] or [])))
- check('驳回日志保留原因',admin.request('/review-logs')[1][0]['note']=='账号内容不符合要求')
+ check('驳回日志保留原因',any(row['note']=='账号内容不符合要求' for row in admin.request('/review-logs')[1]))
  check('机构管理员无权访问抽查筛选选项',s1.request('/reviews/filters')[0]==403)
  check('机构管理员无权调用批量审核',s1.request('/reviews/batch','POST',{'decision':'APPROVED'})[0]==403)
  f_code,f_data=admin.request(f'/reviews/filters?org_id={o2}')
@@ -286,6 +317,11 @@ try:
  check('看板按等级筛选分发账号',level_filter['total']>=1 and all(r['customer_level']=='B' for r in level_filter['items']))
  supplier_acct=s1.request('/accounts?review_filter=customer_approved')[1]
  check('供应商可见本机构客户评级',supplier_acct['total']>=1 and supplier_acct['items'][0]['customer_level']=='B')
+ dist_total=dist_acct['total']
+ code,dist_blob=admin.request('/accounts.xlsx?review_filter=distributed',raw=True)
+ check('已分发明细导出与列表一致',code==200 and openpyxl.load_workbook(io.BytesIO(dist_blob)).active.max_row==dist_total+1)
+ code,supplier_blob=s1.request('/accounts.xlsx?review_filter=customer_approved',raw=True)
+ check('供应商客户审核通过明细导出',code==200 and openpyxl.load_workbook(io.BytesIO(supplier_blob)).active.max_row==supplier_acct['total']+1)
  check('供应商不能查看分发批次',s1.request('/distribution/batches')[0]==403)
  export_sync_code,_=admin.request('/distribution/export','POST',{'rows':d_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','include_org_col':True,'sync_on_export':True},raw=True)
  check('导出并同步成功',export_sync_code==200)

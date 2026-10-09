@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
 import { api, download, downloadPost } from './api'
@@ -17,7 +17,6 @@ const emit = defineEmits<{
 const loading = ref(false)
 const exportOnUpload = ref(false)
 const includeOrgCol = ref(true)
-const batchHistory = ref<any[]>([])
 const templateLoading = ref(false)
 const selectedFile = ref<File | null>(null)
 const dragging = ref(false)
@@ -81,14 +80,6 @@ async function downloadTemplate() {
   }
 }
 
-async function loadBatchHistory() {
-  try {
-    batchHistory.value = await api('/distribution/batches')
-  } catch {
-    batchHistory.value = []
-  }
-}
-
 function emitSynced(synced: number, distributeDate: string, batchId?: number) {
   emit('synced', { distributeDate, synced, batchId })
 }
@@ -123,7 +114,6 @@ async function syncMatchResult(matchRes: any, filename: string) {
       filename
     })
   }
-  await loadBatchHistory()
   clearFile()
   ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板，正在跳转…`)
   emitSynced(confirmRes.synced, summary.current_beijing_day, confirmRes.batch_id)
@@ -165,17 +155,13 @@ async function loadSample(sample: 'pass' | 'fail') {
     loading.value = false
   }
 }
-
-onMounted(() => {
-  void loadBatchHistory()
-})
 </script>
 
 <template>
   <div class="distribution-hub">
     <section class="panel import-panel dist-import-panel">
       <div class="history-import-guide">
-        <h3>账号数据分发</h3>
+        <h3>账号评级数据校准</h3>
         <div>
           <b>操作说明</b>
           <ul>
@@ -260,33 +246,6 @@ onMounted(() => {
       >
         {{ loading ? '正在同步…' : '上传并同步到校准看板' }}
       </el-button>
-    </section>
-
-    <section v-if="batchHistory.length" class="panel dist-history-panel">
-      <div class="panel-heading">
-        <h3>
-          分发历史 <em>{{ batchHistory.length }}</em>
-        </h3>
-        <span>最近 100 批同步记录 · 明细请在数据看板查看</span>
-      </div>
-      <el-table :data="batchHistory" stripe empty-text="暂无分发记录">
-        <el-table-column prop="id" label="批次" width="80" />
-        <el-table-column prop="filename" label="来源文件" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="total" label="总行数" width="90" />
-        <el-table-column prop="matched" label="已对准" width="90" />
-        <el-table-column prop="synced" label="已同步" width="90" />
-        <el-table-column prop="approved" label="通过" width="80" />
-        <el-table-column prop="rejected" label="不通过" width="80" />
-        <el-table-column prop="actor_name" label="操作人" width="110" />
-        <el-table-column label="确认时间" min-width="170">
-          <template #default="{ row }">{{
-            new Date(row.created_at).toLocaleString('zh-CN', {
-              timeZone: 'Asia/Shanghai',
-              hour12: false
-            })
-          }}</template>
-        </el-table-column>
-      </el-table>
     </section>
   </div>
 </template>

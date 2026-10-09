@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { api } from './api'
+import { ElMessage } from 'element-plus'
+import { Download } from '@element-plus/icons-vue'
+import { api, download } from './api'
 const props = defineProps<{
   state: string
   start: string
@@ -40,25 +42,41 @@ const rows = ref<any[]>([]),
   filterAudit = ref('ALL'),
   filterLevel = ref('ALL'),
   loading = ref(false),
+  downloading = ref(false),
   error = ref('')
 let sequence = 0
+function buildParams() {
+  const params = new URLSearchParams({
+    review_filter: props.state,
+    time_basis: props.timeBasis === 'distribute' ? 'distribute' : 'storage',
+    start_date: props.start,
+    end_date: props.end,
+    q: query.value,
+    org_id: String(props.global ? org.value : 0)
+  })
+  if (filterAudit.value !== 'ALL') params.set('customer_audit_status', filterAudit.value)
+  if (filterLevel.value !== 'ALL') params.set('customer_level', filterLevel.value)
+  return params
+}
+async function downloadTable() {
+  if (downloading.value) return
+  downloading.value = true
+  try {
+    await download('/accounts.xlsx?' + buildParams(), labels[props.state] + '-数据明细.xlsx')
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    downloading.value = false
+  }
+}
 async function load() {
   const seq = ++sequence
   loading.value = true
   error.value = ''
   try {
-    const params = new URLSearchParams({
-      review_filter: props.state,
-      time_basis: props.timeBasis === 'distribute' ? 'distribute' : 'storage',
-      start_date: props.start,
-      end_date: props.end,
-      q: query.value,
-      org_id: String(props.global ? org.value : 0),
-      after: String(after.value),
-      limit: '24'
-    })
-    if (filterAudit.value !== 'ALL') params.set('customer_audit_status', filterAudit.value)
-    if (filterLevel.value !== 'ALL') params.set('customer_level', filterLevel.value)
+    const params = buildParams()
+    params.set('after', String(after.value))
+    params.set('limit', '24')
     const data = await api('/accounts?' + params)
     if (seq !== sequence) return
     rows.value = data.items || []
@@ -130,7 +148,12 @@ watch([filterAudit, filterLevel], search)
       <h3>
         {{ labels[state] }} · 数据明细 <small>共 {{ total.toLocaleString() }} 条</small>
       </h3>
-      <el-button @click="$emit('close')">收起明细</el-button>
+      <div class="panel-heading-actions">
+        <el-button @click="$emit('close')">收起明细</el-button>
+        <el-button :icon="Download" :loading="downloading" @click="downloadTable"
+          >下载表格</el-button
+        >
+      </div>
     </div>
     <div class="detail-filters">
       <el-select v-if="global" v-model="org" aria-label="机构筛选" @change="search"
@@ -266,6 +289,12 @@ watch([filterAudit, filterLevel], search)
 <style scoped>
 .dashboard-details {
   margin-top: 20px;
+}
+.panel-heading-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-end;
 }
 .panel-heading small {
   font-size: 12px;

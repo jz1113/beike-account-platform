@@ -194,6 +194,7 @@ func main() {
 	m.HandleFunc("POST /api/imports/{id}/retry", secured(retryImport))
 	m.HandleFunc("GET /api/imports/{id}/rows", secured(importRows))
 	m.HandleFunc("GET /api/accounts", secured(accounts))
+	m.HandleFunc("GET /api/accounts.xlsx", secured(accountsDownload))
 	m.HandleFunc("GET /api/reviews", secured(reviewQueue))
 	m.HandleFunc("GET /api/reviews/filters", secured(reviewFilterOptions))
 	m.HandleFunc("POST /api/reviews/batch", secured(batchReview))
@@ -312,6 +313,13 @@ func initialize(ctx context.Context) error {
 		}
 		if _, e = tx.Exec(ctx, `INSERT INTO users(org_id,username,nickname,password_hash,role,can_import) VALUES($1,'admin','系统管理员',$2,'SUPER_ADMIN',true)`, id, string(h)); e != nil {
 			return e
+		}
+		if os.Getenv("SEED_SAMPLE_ORGS") == "true" {
+			for _, name := range []string{"供应商机构一", "供应商机构二"} {
+				if _, e = tx.Exec(ctx, `INSERT INTO organizations(name,kind) VALUES($1,'SUPPLIER')`, name); e != nil {
+					return e
+				}
+			}
 		}
 		if e = tx.Commit(ctx); e != nil {
 			return e

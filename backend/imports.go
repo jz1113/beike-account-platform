@@ -673,7 +673,7 @@ func imports(w http.ResponseWriter, r *http.Request, u User) error {
 func importStatus(w http.ResponseWriter, r *http.Request, u User) error {
 	var out []map[string]any
 	err := transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,error,created_at FROM imports WHERE id=$1`, pathID(r))
+		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at FROM imports WHERE id=$1`, pathID(r))
 		if e != nil {
 			return e
 		}
