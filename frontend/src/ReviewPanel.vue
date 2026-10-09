@@ -987,7 +987,7 @@ onMounted(load)
       v-model="filtersModalOpen"
       title="筛选（机构 / 日期 / 用户）"
       width="min(860px, 96vw)"
-      top="5vh"
+      align-center
       append-to-body
       :close-on-click-modal="false"
       custom-class="custom-filter-dialog"
