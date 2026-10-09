@@ -165,7 +165,7 @@ func main() {
 	defer db.Close()
 	m := http.NewServeMux()
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		respond(w, 200, map[string]string{"status": "ok", "version": "fresh-0.1"})
+		respond(w, 200, map[string]string{"status": "ok", "version": "1.0.0"})
 	})
 	m.HandleFunc("POST /api/login", login)
 	m.HandleFunc("GET /api/me", secured(func(w http.ResponseWriter, r *http.Request, u User) error { respond(w, 200, u); return nil }))
@@ -311,11 +311,6 @@ func initialize(ctx context.Context) error {
 		}
 		if _, e = tx.Exec(ctx, `INSERT INTO users(org_id,username,nickname,password_hash,role,can_import) VALUES($1,'admin','系统管理员',$2,'SUPER_ADMIN',true)`, id, string(h)); e != nil {
 			return e
-		}
-		for i := 1; os.Getenv("SEED_SAMPLE_ORGS") == "true" && i <= 4; i++ {
-			if _, e = tx.Exec(ctx, `INSERT INTO organizations(name,kind) VALUES($1,'SUPPLIER')`, fmt.Sprintf("机构%d", i)); e != nil {
-				return e
-			}
 		}
 		if e = tx.Commit(ctx); e != nil {
 			return e

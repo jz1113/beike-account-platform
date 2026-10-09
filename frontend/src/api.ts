@@ -89,4 +89,3 @@ export async function downloadPost(path: string, name: string, body: unknown, ti
     setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 }
-

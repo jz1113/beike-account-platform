@@ -4,9 +4,5 @@ import zhCn from 'element-plus/es/locale/lang/zh-cn'
 import 'element-plus/dist/index.css'
 import './style.css'
 import './login.css'
-import './specular-buttons.css'
-import {installSpecularButtons} from './specular-buttons'
 import App from './App.vue'
 createApp(App).use(ElementPlus, {locale: zhCn}).mount('#app')
-
-installSpecularButtons()

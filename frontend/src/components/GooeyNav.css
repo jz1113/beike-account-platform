@@ -85,8 +85,7 @@
 }
 
 .gooey-nav-container .effect.filter,
-.gooey-nav-container .effect.text,
-.gooey-nav-container .particle {
+.gooey-nav-container .effect.text {
   display: none;
 }
 
@@ -127,85 +126,10 @@
   }
 }
 
-.gooey-nav-container .particle,
-.gooey-nav-container .point {
-  display: block;
-  opacity: 0;
-  width: 20px;
-  height: 20px;
-  border-radius: 100%;
-  transform-origin: center;
-}
-
-.gooey-nav-container .particle {
-  --time: 5s;
-  position: absolute;
-  top: calc(50% - 8px);
-  left: calc(50% - 8px);
-  animation: gooey-particle calc(var(--time)) ease 1 -350ms;
-}
-
-.gooey-nav-container .point {
-  background: var(--color);
-  opacity: 1;
-  animation: gooey-point calc(var(--time)) ease 1 -350ms;
-}
-
-@keyframes gooey-particle {
-  0% {
-    transform: rotate(0deg) translate(calc(var(--start-x)), calc(var(--start-y)));
-    opacity: 1;
-    animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45);
-  }
-  70% {
-    transform: rotate(calc(var(--rotate) * 0.5)) translate(calc(var(--end-x) * 1.2), calc(var(--end-y) * 1.2));
-    opacity: 1;
-    animation-timing-function: ease;
-  }
-  85% {
-    transform: rotate(calc(var(--rotate) * 0.66)) translate(calc(var(--end-x)), calc(var(--end-y)));
-    opacity: 1;
-  }
-  100% {
-    transform: rotate(calc(var(--rotate) * 1.2)) translate(calc(var(--end-x) * 0.5), calc(var(--end-y) * 0.5));
-    opacity: 1;
-  }
-}
-
-@keyframes gooey-point {
-  0% {
-    transform: scale(0);
-    opacity: 0;
-    animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45);
-  }
-  25% {
-    transform: scale(calc(var(--scale) * 0.25));
-  }
-  38% {
-    opacity: 1;
-  }
-  65% {
-    transform: scale(var(--scale));
-    opacity: 1;
-    animation-timing-function: ease;
-  }
-  85% {
-    transform: scale(var(--scale));
-    opacity: 1;
-  }
-  100% {
-    transform: scale(0);
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .gooey-nav-container .effect.active::after {
     animation: none;
     transform: scale(1);
     opacity: 1;
-  }
-  .gooey-nav-container .particle {
-    display: none;
   }
 }
