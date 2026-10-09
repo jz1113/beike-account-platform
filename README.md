@@ -89,7 +89,7 @@ pnpm format   # 自动格式化
 
 前端（`frontend/src/`）：
 
-- `App.vue`：登录后的工作台壳层与尚未拆出的管理页；`views/`：自带取数的页面（看板、导出、设置、日志、登录、终审）；`components/`：可复用组件与弹窗；`composables/`：取数/防重复提交/看板指标；`utils/`、`constants/`、`types/`：纯函数、常量、类型。
+- `App.vue`：登录/导航/轮询/导入弹窗等工作台壳层；`views/`：各页面（看板、账号、管理、个人中心、导入批次、导入上传、历史记录、导出、设置、日志、审核日志、终审 `ReviewPanel`），多数自带取数并暴露 `refresh`；`components/`：可复用组件与弹窗；`composables/`：取数/防重复提交/看板指标；`utils/`、`constants/`、`types/`：纯函数、常量、类型。
 - `plugins/element.ts`：Element Plus 按需注册。**新增组件必须在这里登记，且禁止 `from 'element-plus'`**，否则整库会被打进包里。
 - `styles/`：按层叠顺序拆分的样式，`index.css` 决定导入顺序，后面的文件覆盖前面的。
 

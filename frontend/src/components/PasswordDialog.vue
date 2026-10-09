@@ -1,0 +1,72 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { api } from '../api'
+import { useAction } from '../composables/useAction'
+
+const visible = defineModel<boolean>({ required: true })
+// 修改成功后旧会话已失效，由壳层负责回到登录页。
+const emit = defineEmits<{ changed: [] }>()
+
+const form = ref({ current: '', password: '' })
+const errors = ref<Record<string, string>>({})
+const error = ref('')
+const { busy, run } = useAction()
+const byteLength = (v: string) => new TextEncoder().encode(v).length
+
+function reset() {
+  form.value = { current: '', password: '' }
+  errors.value = {}
+  error.value = ''
+}
+
+async function save() {
+  errors.value = {}
+  if (!form.value.current) errors.value.current = '请输入原密码'
+  if (byteLength(form.value.password) < 6) errors.value.password = '新密码至少需要 6 字节'
+  if (Object.keys(errors.value).length) return
+  await run(async () => {
+    try {
+      await api('/password', 'PUT', form.value)
+    } catch (e) {
+      error.value = (e as Error).message
+      return
+    }
+    visible.value = false
+    emit('changed')
+  })
+}
+</script>
+
+<template>
+  <el-dialog
+    v-model="visible"
+    title="修改密码"
+    width="min(520px,94vw)"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!busy"
+    :show-close="!busy"
+    destroy-on-close
+    @open="reset"
+  >
+    <el-alert
+      v-if="error"
+      :title="error"
+      type="error"
+      :closable="false"
+      show-icon
+      class="error-alert"
+    />
+    <el-form label-position="top" @submit.prevent="save">
+      <el-form-item label="原密码" required :error="errors.current">
+        <el-input v-model="form.current" type="password" />
+      </el-form-item>
+      <el-form-item label="新密码（至少 8 位）" required :error="errors.password">
+        <el-input v-model="form.password" type="password" show-password />
+      </el-form-item>
+    </el-form>
+    <template #footer>
+      <el-button :disabled="busy" @click="visible = false">关闭</el-button>
+      <el-button type="primary" :loading="busy" @click="save">保存</el-button>
+    </template>
+  </el-dialog>
+</template>

@@ -51,3 +51,13 @@ export function customerTone(status?: string) {
   if (status === CUSTOMER_REJECTED) return 'no'
   return 'wait'
 }
+
+/** 机构名对应的配色 class（tone-0 ~ tone-5），同一机构始终同色。 */
+export function orgToneClass(name: string, orgs: { id: number; name: string }[]) {
+  const id = Number(orgs.find((o) => o.name === name)?.id)
+  const n =
+    Number.isFinite(id) && id > 0
+      ? id
+      : Array.from(name || '').reduce((sum, ch) => sum + ch.charCodeAt(0), 0)
+  return 'tone-' + (Math.abs(n) % 6)
+}

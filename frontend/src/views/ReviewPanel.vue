@@ -1,31 +1,12 @@
 <script setup lang="ts">
-import { computed, ref, onMounted, watch } from 'vue'
+import { computed, ref, onMounted } from 'vue'
 import { ElMessage } from '../plugins/element'
-import { Filter, Document, HomeFilled, Download, Check, Close } from '@element-plus/icons-vue'
-import { api, download } from '../api'
+import { Filter, Document, HomeFilled, Check, Close } from '@element-plus/icons-vue'
+import { api } from '../api'
 import { date } from '../utils/format'
 
-const props = defineProps<{ mode: string; user: any; organizations: any[]; groups?: any[] }>()
+const props = defineProps<{ user: any; organizations: any[]; groups?: any[] }>()
 const emit = defineEmits<{ navigate: [page: string] }>()
-
-const decision = ref(''),
-  downloading = ref(false)
-async function downloadLogs() {
-  if (downloading.value) return
-  downloading.value = true
-  try {
-    await download(
-      '/review-logs.xlsx?decision=' + decision.value,
-      '审核日志-' +
-        (decision.value === 'APPROVED' ? '通过' : decision.value === 'REJECTED' ? '驳回' : '全部') +
-        '.xlsx'
-    )
-  } catch (e) {
-    ElMessage.error((e as Error).message)
-  } finally {
-    downloading.value = false
-  }
-}
 
 const lastResult = ref('')
 const rejectOpen = ref(false),
@@ -377,9 +358,7 @@ const items = ref<any[]>([]),
   selected = ref<any>(null),
   error = ref(''),
   loading = ref(false),
-  saving = ref(false),
-  before = ref(0),
-  trail = ref<number[]>([])
+  saving = ref(false)
 const currentAccount = computed(
   () =>
     selected.value || {
@@ -407,27 +386,17 @@ async function load() {
   const seq = ++sequence
   loading.value = true
   error.value = ''
-  if (props.mode === 'reviews') selected.value = null
-  const params = new URLSearchParams(
-    props.mode === 'reviews'
-      ? {
-          org_id: String(applied.value.org),
-          group_id: String(applied.value.group),
-          actor_ids: applied.value.actorIds.join(','),
-          dates: applied.value.dates.join(','),
-          start_date: applied.value.start,
-          end_date: applied.value.end
-        }
-      : { decision: decision.value, before: String(before.value) }
-  )
+  selected.value = null
+  const params = new URLSearchParams({
+    org_id: String(applied.value.org),
+    group_id: String(applied.value.group),
+    actor_ids: applied.value.actorIds.join(','),
+    dates: applied.value.dates.join(','),
+    start_date: applied.value.start,
+    end_date: applied.value.end
+  })
   try {
-    const data = await api(
-      (props.mode === 'reviews' ? '/reviews?' : '/review-logs?') + params,
-      'GET',
-      undefined,
-      undefined,
-      reviewLoadTimeout
-    )
+    const data = await api('/reviews?' + params, 'GET', undefined, undefined, reviewLoadTimeout)
     if (seq !== sequence) return
     items.value = data || []
     selected.value = items.value[0] || null
@@ -447,8 +416,6 @@ async function load() {
 
 function search() {
   if (saving.value) return
-  before.value = 0
-  trail.value = []
   void load()
 }
 
@@ -478,50 +445,14 @@ async function decide(decision: string, reviewNote = '') {
   }
 }
 
-function next() {
-  if (loading.value || !items.value.length) return
-  trail.value.push(before.value)
-  before.value = items.value[items.value.length - 1].id
-  void load()
-}
-function previous() {
-  if (loading.value || !trail.value.length) return
-  before.value = trail.value.pop() || 0
-  void load()
-}
-
-watch(() => props.mode, search)
 onMounted(load)
 </script>
 
 <template>
-  <section class="review-page" :class="{ 'review-workspace': mode === 'reviews' }">
-    <div v-if="mode !== 'reviews'" class="review-heading">
-      <div>
-        <p>
-          {{ user.role === 'SUPER_ADMIN' ? '全部机构审核记录' : '本机构审核记录' }} · 按审核时间倒序
-        </p>
-      </div>
-      <div class="log-result-tools">
-        <el-select
-          v-model="decision"
-          aria-label="审核结果"
-          :disabled="downloading"
-          @change="search"
-        >
-          <el-option label="全部结果" value="" />
-          <el-option label="通过" value="APPROVED" />
-          <el-option label="驳回" value="REJECTED" />
-        </el-select>
-        <el-button :icon="Download" type="primary" :loading="downloading" @click="downloadLogs"
-          >下载数据</el-button
-        >
-      </div>
-    </div>
-
+  <section class="review-page review-workspace">
     <el-alert class="review-error" v-if="error" :title="error" type="error" :closable="false" />
 
-    <div v-if="mode === 'reviews'" class="review-layout" :aria-busy="loading">
+    <div class="review-layout" :aria-busy="loading">
       <header class="review-context-header review-top-toolbar">
         <div class="context-in-card-left">
           <div class="context-pill current-user">
@@ -778,34 +709,6 @@ onMounted(load)
         </template>
       </section>
     </div>
-
-    <section v-else class="panel review-log-results" :aria-busy="loading">
-      <div v-if="loading" class="review-log-loading" role="status">
-        <span class="review-spinner" aria-hidden="true"></span>正在加载审核记录
-      </div>
-      <el-table :data="items" max-height="58vh" empty-text="暂无审核记录">
-        <el-table-column prop="nickname" label="账号昵称" min-width="150" />
-        <el-table-column prop="account_id" label="账号 ID" min-width="150" />
-        <el-table-column prop="org_name" label="机构" min-width="110" />
-        <el-table-column prop="reviewer" label="审核人" min-width="100" />
-        <el-table-column label="结果" width="90">
-          <template #default="{ row }"
-            ><el-tag :type="row.decision === 'APPROVED' ? 'success' : 'danger'">{{
-              row.decision === 'APPROVED' ? '通过' : '驳回'
-            }}</el-tag></template
-          >
-        </el-table-column>
-        <el-table-column prop="note" label="审核意见" min-width="240" />
-        <el-table-column label="审核时间" width="175">
-          <template #default="{ row }">{{ date(row.created_at) }}</template>
-        </el-table-column>
-      </el-table>
-      <div class="pager">
-        <el-button :disabled="!trail.length || loading" @click="previous">上一页</el-button>
-        <span>第 {{ trail.length + 1 }} 页</span>
-        <el-button :disabled="items.length < 50 || loading" @click="next">下一页</el-button>
-      </div>
-    </section>
 
     <!-- 单条审核驳回弹窗 -->
     <el-dialog
@@ -1648,24 +1551,6 @@ onMounted(load)
     transform: rotate(360deg);
   }
 }
-.review-log-results {
-  position: relative;
-}
-.review-log-loading {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 10px;
-  min-height: 54px;
-  color: #7186a5;
-  font-size: 13px;
-  border-bottom: 1px solid #edf1f6;
-}
-.review-log-loading .review-spinner {
-  width: 16px;
-  height: 16px;
-  border-width: 2px;
-}
 .idle-content h2 {
   font-size: 20px;
   margin: 0 0 12px;
@@ -1686,26 +1571,6 @@ onMounted(load)
 .idle-buttons :deep(.el-button) {
   margin: 0;
   border-radius: 8px;
-}
-.review-heading {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 20px;
-  margin-bottom: 18px;
-}
-.review-heading p {
-  font-size: 12px;
-  color: #8999ae;
-  margin: 0;
-}
-.log-result-tools {
-  display: flex;
-  gap: 12px;
-  align-items: center;
-}
-.log-result-tools .el-select {
-  width: 150px;
 }
 
 /* 筛选弹窗排版样式 (参考截图 2) */
@@ -1994,10 +1859,6 @@ onMounted(load)
   .review-actions > span {
     width: 100%;
     white-space: normal;
-  }
-  .review-heading {
-    align-items: flex-start;
-    flex-direction: column;
   }
   .user-checkbox-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));

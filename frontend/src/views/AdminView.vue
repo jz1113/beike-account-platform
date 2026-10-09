@@ -1,0 +1,493 @@
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { Plus, Search } from '@element-plus/icons-vue'
+import { api } from '../api'
+import { useAction } from '../composables/useAction'
+import { useLoader } from '../composables/useLoader'
+import { roleNames } from '../constants/labels'
+import { ElMessage, ElMessageBox } from '../plugins/element'
+
+type AdminPage = 'organizations' | 'groups' | 'users'
+type DialogKind = '' | 'organization' | 'group' | 'user'
+
+const props = defineProps<{
+  page: AdminPage
+  me: any
+  orgs: any[]
+  groupList: any[]
+}>()
+const emit = defineEmits<{
+  /** 机构/群组/用户发生变化，壳层需要重新拉取机构目录。 */
+  changed: []
+  navigate: [page: string]
+  /** 修改了自己的账号，会话已失效。 */
+  relogin: []
+  loaded: []
+}>()
+
+const isSuper = computed(() => props.me.role === 'SUPER_ADMIN')
+const canManage = computed(() => ['SUPER_ADMIN', 'ORG_ADMIN'].includes(props.me.role))
+const supplierOrgs = computed(() => props.orgs.filter((o) => o.kind === 'SUPPLIER' && o.active))
+
+// ---- 机构树 ----
+const expanded = ref<number[]>([])
+const toggleOrganization = (id: number) => {
+  expanded.value = expanded.value.includes(id)
+    ? expanded.value.filter((x) => x !== id)
+    : [...expanded.value, id]
+}
+const expandAll = () => (expanded.value = props.orgs.map((o) => o.id))
+const collapseAll = () => (expanded.value = [])
+
+// ---- 用户列表 ----
+const users = ref<any[]>([])
+const userOrgFilter = ref(0)
+const userGroupFilter = ref(0)
+const search = ref('')
+const { loading, refresh: loadUsers } = useLoader(
+  () =>
+    api(
+      '/users?q=' +
+        encodeURIComponent(search.value) +
+        '&org_id=' +
+        userOrgFilter.value +
+        '&group_id=' +
+        userGroupFilter.value
+    ),
+  (data) => {
+    users.value = data
+    emit('loaded')
+  }
+)
+const refresh = () => (props.page === 'users' ? loadUsers() : Promise.resolve())
+function showUsers(orgId: number, groupId = 0) {
+  userOrgFilter.value = orgId
+  userGroupFilter.value = groupId
+  emit('navigate', 'users')
+}
+function filterUsers(orgId: number) {
+  userOrgFilter.value = orgId
+  userGroupFilter.value = 0
+  void loadUsers()
+}
+watch(
+  () => props.page,
+  (page) => {
+    if (page === 'users') void loadUsers()
+  },
+  { immediate: true }
+)
+
+// ---- 新增/编辑弹窗 ----
+const dialog = ref<DialogKind>('')
+const form = ref<any>({})
+const formErrors = ref<Record<string, string>>({})
+const error = ref('')
+const { busy, run } = useAction()
+const byteLength = (v: string) => new TextEncoder().encode(v).length
+
+const defaultOrgId = () =>
+  isSuper.value ? supplierOrgs.value[0]?.id || props.me.org_id : props.me.org_id
+function edit(kind: Exclude<DialogKind, ''>, row?: any) {
+  error.value = ''
+  formErrors.value = {}
+  dialog.value = kind
+  if (row) form.value = { ...row, password: '' }
+  else if (kind === 'user')
+    form.value = {
+      org_id: defaultOrgId(),
+      group_id: null,
+      username: '',
+      nickname: '',
+      role: 'OPERATOR',
+      password: '123456',
+      can_import: true,
+      active: true
+    }
+  else if (kind === 'group') form.value = { org_id: defaultOrgId(), name: '' }
+  else form.value = { name: '', active: true }
+}
+function newChildOrganization(id: number) {
+  edit('group')
+  form.value.org_id = id
+  expanded.value = [...new Set([...expanded.value, id])]
+}
+
+const formGroups = computed(() => props.groupList.filter((g) => g.org_id === form.value.org_id))
+const formOrgKind = computed(() => props.orgs.find((o) => o.id === form.value.org_id)?.kind)
+const availableRoles = computed(() =>
+  Object.entries(roleNames).filter(
+    ([r]) =>
+      (isSuper.value ? ['SUPER_ADMIN', 'ORG_ADMIN', 'OPERATOR'] : ['OPERATOR']).includes(r) &&
+      (r !== 'SUPER_ADMIN' || formOrgKind.value === 'BEIKE')
+  )
+)
+watch(
+  () => form.value.org_id,
+  () => {
+    if (form.value.group_id && !formGroups.value.some((g) => g.id === form.value.group_id))
+      form.value.group_id = null
+    if (dialog.value === 'user' && !availableRoles.value.some(([r]) => r === form.value.role))
+      form.value.role = 'OPERATOR'
+  }
+)
+
+function validate() {
+  const f = form.value
+  const errors: Record<string, string> = {}
+  if (['user', 'group'].includes(dialog.value) && !f.org_id) errors.org_id = '请选择所属机构'
+  if (['organization', 'group'].includes(dialog.value) && !f.name?.trim())
+    errors.name = '请输入名称'
+  if (dialog.value === 'user') {
+    if (!f.username?.trim()) errors.username = '请输入登录账号'
+    if (!f.nickname?.trim()) errors.nickname = '请输入昵称'
+    if ((!f.id || f.password) && byteLength(f.password || '') < 6)
+      errors.password = '密码至少需要 6 字节'
+    if (byteLength(f.password || '') > 72) errors.password = '密码不能超过 72 字节'
+  }
+  formErrors.value = errors
+  return !Object.keys(errors).length
+}
+
+async function save() {
+  if (!validate()) return
+  await run(async () => {
+    const f = form.value
+    const method = f.id ? 'PUT' : 'POST'
+    const suffix = f.id ? '/' + f.id : ''
+    try {
+      if (dialog.value === 'organization')
+        await api('/organizations' + suffix, method, { name: f.name, active: f.active })
+      if (dialog.value === 'group')
+        await api('/groups' + suffix, method, { org_id: f.org_id, name: f.name })
+      if (dialog.value === 'user')
+        await api('/users' + suffix, method, {
+          org_id: f.org_id,
+          group_id: f.group_id || null,
+          username: f.username,
+          nickname: f.nickname,
+          password: f.password,
+          role: f.role,
+          active: f.active,
+          can_import: f.can_import
+        })
+    } catch (e) {
+      error.value = (e as Error).message
+      return
+    }
+    const editedSelf = dialog.value === 'user' && f.id === props.me.id
+    dialog.value = ''
+    if (editedSelf) {
+      ElMessage.success('已保存，请重新登录')
+      emit('relogin')
+      return
+    }
+    ElMessage.success('已保存')
+    emit('changed')
+    await refresh()
+  })
+}
+
+async function removeOrganization(row: any, child = false) {
+  try {
+    await ElMessageBox.confirm(
+      '确认删除“' + row.name + '”？删除后无法恢复；存在关联成员或业务记录时不会删除。',
+      '删除' + (child ? '二级机构' : '机构'),
+      { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
+    )
+  } catch {
+    return
+  }
+  await run(async () => {
+    await api('/' + (child ? 'groups' : 'organizations') + '/' + row.id, 'DELETE')
+    emit('changed')
+    ElMessage.success('已删除')
+  })
+}
+
+const dialogTitles: Record<string, string> = {
+  user: '用户',
+  organization: '机构',
+  group: '二级机构'
+}
+const dialogTitle = computed(() =>
+  dialog.value ? (form.value.id ? '编辑' : '新增') + dialogTitles[dialog.value] : ''
+)
+
+defineExpose({ refresh })
+</script>
+
+<template>
+  <template v-if="page === 'organizations'">
+    <section class="organization-reference-heading">
+      <h1>机构管理</h1>
+      <p>{{ isSuper ? '您是高级管理员，可管理所有机构' : '查看当前机构信息' }}</p>
+      <div>
+        <el-button v-if="isSuper" type="success" @click="edit('organization')">
+          新增一级机构
+        </el-button>
+        <el-button @click="expandAll">展开全部</el-button>
+        <el-button @click="collapseAll">折叠全部</el-button>
+      </div>
+    </section>
+    <section class="organization-reference-list">
+      <h3>机构列表</h3>
+      <div class="organization-reference-body">
+        <article v-for="o in orgs" :key="o.id">
+          <div class="org-inline-row">
+            <button
+              class="org-disclosure"
+              :aria-label="(expanded.includes(o.id) ? '折叠' : '展开') + o.name"
+              :aria-expanded="expanded.includes(o.id)"
+              @click="toggleOrganization(o.id)"
+            >
+              {{ expanded.includes(o.id) ? '▾' : '▸' }}
+            </button>
+            <strong>{{ o.name }}</strong>
+            <small>（一级）</small>
+            <span class="org-inline-description">
+              {{ o.active ? '启用' : '停用' }} ·
+              {{ groupList.filter((g) => g.org_id === o.id).length }} 个二级机构
+            </span>
+            <button v-if="canManage" class="org-member-link" @click="showUsers(o.id)">
+              用户管理
+            </button>
+            <template v-if="isSuper">
+              <el-button size="small" type="primary" @click="edit('organization', o)">
+                编辑
+              </el-button>
+              <el-button
+                v-if="o.kind !== 'BEIKE' && o.id !== me.org_id"
+                size="small"
+                type="danger"
+                :disabled="busy"
+                @click="removeOrganization(o)"
+              >
+                删除
+              </el-button>
+              <el-button size="small" @click="newChildOrganization(o.id)">新增二级</el-button>
+            </template>
+          </div>
+          <div v-if="expanded.includes(o.id)" class="org-inline-children">
+            <div
+              v-for="g in groupList.filter((g) => g.org_id === o.id)"
+              :key="g.id"
+              class="org-inline-row"
+            >
+              <span class="org-child-line">└</span>
+              <strong>{{ g.name }}</strong>
+              <small>（二级）</small>
+              <button v-if="canManage" class="org-member-link" @click="showUsers(o.id, g.id)">
+                用户管理
+              </button>
+              <template v-if="isSuper">
+                <el-button size="small" type="primary" @click="edit('group', g)">编辑</el-button>
+                <el-button
+                  size="small"
+                  type="danger"
+                  :disabled="busy"
+                  @click="removeOrganization(g, true)"
+                >
+                  删除
+                </el-button>
+              </template>
+            </div>
+            <p v-if="!groupList.some((g) => g.org_id === o.id)" class="org-no-children">
+              暂无二级机构
+            </p>
+          </div>
+        </article>
+        <el-empty v-if="!orgs.length" description="暂无机构" :image-size="60" />
+      </div>
+    </section>
+  </template>
+
+  <section v-if="page === 'groups'" class="panel">
+    <div class="panel-heading">
+      <h3>机构群组</h3>
+      <el-button type="primary" :icon="Plus" @click="edit('group')">新增群组</el-button>
+    </div>
+    <el-table :data="groupList" empty-text="暂无群组，可按机构业务团队创建">
+      <el-table-column prop="name" label="群组名称" />
+      <el-table-column prop="org_name" label="所属机构" />
+      <el-table-column label="管理说明">
+        <template #default>在用户管理中指定所属成员</template>
+      </el-table-column>
+    </el-table>
+  </section>
+
+  <section v-if="page === 'users'" class="panel management-users">
+    <div class="user-organization-filters user-org-chips">
+      <template v-if="isSuper">
+        <button :class="{ selected: !userOrgFilter }" @click="filterUsers(0)">全部</button>
+        <button
+          v-for="o in orgs"
+          :key="o.id"
+          :class="{ selected: userOrgFilter === o.id }"
+          @click="filterUsers(o.id)"
+        >
+          {{ o.name }}
+        </button>
+      </template>
+      <el-select v-if="groupList.length" v-model="userGroupFilter" @change="loadUsers()">
+        <el-option label="全部二级机构" :value="0" />
+        <el-option
+          v-for="g in groupList.filter((g) => !userOrgFilter || g.org_id === userOrgFilter)"
+          :key="g.id"
+          :label="g.name"
+          :value="g.id"
+        />
+      </el-select>
+    </div>
+    <div class="table-tools">
+      <el-input
+        v-model="search"
+        :prefix-icon="Search"
+        placeholder="搜索账号 / 昵称"
+        @keyup.enter="loadUsers()"
+      />
+      <el-button @click="loadUsers()">查询</el-button>
+      <span class="table-count">机构管理员仅管理本机构授权成员</span>
+      <el-button type="success" :icon="Plus" @click="edit('user')">新增用户</el-button>
+    </div>
+    <el-table v-loading="loading" :data="users" border stripe>
+      <el-table-column prop="username" label="登录账号" min-width="130" />
+      <el-table-column prop="nickname" label="昵称" />
+      <el-table-column prop="org_name" label="机构" />
+      <el-table-column prop="group_name" label="二级机构" />
+      <el-table-column label="角色" min-width="130">
+        <template #default="{ row }">{{ roleNames[row.role] }}</template>
+      </el-table-column>
+      <el-table-column label="导入权限">
+        <template #default="{ row }">
+          <el-tag :type="row.can_import ? 'primary' : 'info'">
+            {{ row.can_import ? '允许' : '禁止' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column label="状态">
+        <template #default="{ row }">{{ row.active ? '启用' : '停用' }}</template>
+      </el-table-column>
+      <el-table-column fixed="right" label="操作" width="85">
+        <template #default="{ row }">
+          <el-button
+            v-if="isSuper || row.role === 'OPERATOR'"
+            link
+            type="primary"
+            @click="edit('user', row)"
+          >
+            编辑
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+    <p class="muted">最多显示 200 名匹配成员。停用或权限变更会立即撤销该用户的登录会话。</p>
+  </section>
+
+  <el-dialog
+    :model-value="!!dialog"
+    :title="dialogTitle"
+    width="min(520px,94vw)"
+    :close-on-click-modal="false"
+    :close-on-press-escape="!busy"
+    :show-close="!busy"
+    destroy-on-close
+    @close="dialog = ''"
+  >
+    <el-alert
+      v-if="error"
+      :title="error"
+      type="error"
+      :closable="false"
+      show-icon
+      class="error-alert"
+    />
+    <el-form label-position="top" @submit.prevent="save">
+      <template v-if="dialog === 'organization'">
+        <el-form-item label="机构名称" required :error="formErrors.name">
+          <el-input v-model="form.name" />
+        </el-form-item>
+        <el-form-item label="状态">
+          <el-switch v-model="form.active" active-text="启用" inactive-text="停用" />
+        </el-form-item>
+      </template>
+      <el-form-item
+        v-if="dialog === 'user' || dialog === 'group'"
+        label="所属机构"
+        required
+        :error="formErrors.org_id"
+      >
+        <el-select
+          v-model="form.org_id"
+          :disabled="!isSuper || !!form.id"
+          @change="form.group_id = null"
+        >
+          <el-option
+            v-for="o in orgs.filter((o) => o.active)"
+            :key="o.id"
+            :label="o.name"
+            :value="o.id"
+          />
+        </el-select>
+      </el-form-item>
+      <el-form-item v-if="dialog === 'group'" label="群组名称" required :error="formErrors.name">
+        <el-input v-model="form.name" />
+      </el-form-item>
+      <template v-if="dialog === 'user'">
+        <div class="user-dialog-fields">
+          <el-form-item label="登录账号" required :error="formErrors.username">
+            <el-input v-model="form.username" autocomplete="off" />
+          </el-form-item>
+          <el-form-item label="昵称" required :error="formErrors.nickname">
+            <el-input v-model="form.nickname" />
+          </el-form-item>
+        </div>
+        <el-form-item
+          :error="formErrors.password"
+          :required="!form.id"
+          :label="form.id ? '新密码（不修改则留空）' : '初始密码（统一为 123456）'"
+        >
+          <el-input
+            v-model="form.password"
+            :disabled="!form.id"
+            type="password"
+            show-password
+            autocomplete="new-password"
+          />
+        </el-form-item>
+        <div class="form-grid">
+          <el-form-item label="用户等级">
+            <el-select v-model="form.role">
+              <el-option
+                v-for="[key, label] in availableRoles"
+                :key="key"
+                :value="key"
+                :label="label"
+              />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="所属二级机构" :error="formErrors.group_id">
+            <el-select
+              v-model="form.group_id"
+              clearable
+              :placeholder="formGroups.length ? '选择所属二级机构' : '该机构暂无二级机构'"
+            >
+              <el-option v-for="g in formGroups" :key="g.id" :label="g.name" :value="g.id" />
+            </el-select>
+          </el-form-item>
+        </div>
+        <div class="permission-box">
+          <div>
+            <b>允许导入数据</b>
+            <small>启用后可上传供应商提报，管理员可随时撤销</small>
+          </div>
+          <el-switch v-model="form.can_import" />
+        </div>
+      </template>
+    </el-form>
+    <template #footer>
+      <el-button :disabled="busy" @click="dialog = ''">关闭</el-button>
+      <el-button type="primary" :loading="busy" @click="save">保存</el-button>
+    </template>
+  </el-dialog>
+</template>
