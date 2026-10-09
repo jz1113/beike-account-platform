@@ -395,6 +395,13 @@ const currentAccount = computed(
       org_name: ''
     }
 )
+const hasValidHomepage = computed(() => /^https?:\/\//.test(currentAccount.value.homepage))
+const orgDisplay = computed(() => {
+  const a = currentAccount.value
+  return a.group_name
+    ? a.org_name + ' / ' + a.group_name
+    : a.org_name || '未提供'
+})
 let sequence = 0
 
 async function load() {
@@ -645,30 +652,20 @@ onMounted(load)
                 <h2>{{ currentAccount.nickname }}</h2>
               </div>
             </div>
+            <div class="review-heading-meta">
+              <div class="review-meta-item review-meta-creator">
+                <span class="review-meta-label">制作者</span>
+                <span class="review-meta-value">{{ currentAccount.creator_name || '未提供' }}</span>
+                <span class="review-meta-time">{{ date(currentAccount.imported_at) }}</span>
+              </div>
+              <div class="review-meta-item review-meta-org">
+                <span class="review-meta-label">机构</span>
+                <span class="review-meta-value">{{ orgDisplay }}</span>
+              </div>
+            </div>
           </div>
 
           <div class="review-detail-body">
-            <dl class="review-facts review-maker-facts">
-              <div>
-                <dt>制作者</dt>
-                <dd>{{ currentAccount.creator_name || '未提供' }}</dd>
-              </div>
-              <div>
-                <dt>机构</dt>
-                <dd>
-                  {{
-                    currentAccount.group_name
-                      ? currentAccount.org_name + ' / ' + currentAccount.group_name
-                      : currentAccount.org_name || '未提供'
-                  }}
-                </dd>
-              </div>
-              <div>
-                <dt>制作时间</dt>
-                <dd>{{ date(currentAccount.imported_at) }}</dd>
-              </div>
-            </dl>
-
             <dl class="review-facts review-account-facts">
               <div>
                 <dt>账号 ID</dt>
@@ -692,17 +689,10 @@ onMounted(load)
 
             <div class="review-homepage-card">
               <span class="homepage-card-label">账号主页</span>
-              <a
-                v-if="/^https?:\/\//.test(currentAccount.homepage)"
-                class="homepage-url"
-                :href="currentAccount.homepage"
-                target="_blank"
-                rel="noopener noreferrer"
-                :title="currentAccount.homepage"
-                >{{ currentAccount.homepage }}</a
-              >
-              <p v-else class="homepage-empty">未提供有效主页链接</p>
-              <div v-if="/^https?:\/\//.test(currentAccount.homepage)" class="homepage-visit-wrap">
+              <div v-if="hasValidHomepage" class="homepage-row">
+                <span class="homepage-url" :title="currentAccount.homepage">{{
+                  currentAccount.homepage
+                }}</span>
                 <a
                   class="homepage-visit-btn"
                   :href="currentAccount.homepage"
@@ -712,6 +702,7 @@ onMounted(load)
                   >访问主页 <span aria-hidden="true">↗</span></a
                 >
               </div>
+              <p v-else class="homepage-empty">未提供有效主页链接</p>
             </div>
           </div>
 
@@ -1110,7 +1101,9 @@ onMounted(load)
   display: flex;
   flex-direction: column;
   align-items: stretch;
+  justify-content: center;
   gap: 24px;
+  min-height: calc(100vh - 48px);
   padding: 0 0 24px;
 }
 .review-context-header {
@@ -1389,11 +1382,42 @@ onMounted(load)
 }
 .review-detail-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 20px;
+  gap: 20px 32px;
   padding: 16px 32px;
   background: radial-gradient(ellipse at 10% 0%, #edf3ff 0%, #f9fbff 48%, #fff 85%);
+}
+.review-heading-meta {
+  display: flex;
+  align-items: flex-start;
+  gap: 32px;
+  flex-shrink: 0;
+  margin-left: auto;
+  text-align: right;
+}
+.review-meta-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.review-meta-label {
+  font-size: 13px;
+  color: #8d9bae;
+}
+.review-meta-value {
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+  color: #4c617c;
+  overflow-wrap: anywhere;
+}
+.review-meta-time {
+  font-size: 12px;
+  line-height: 1.5;
+  color: #8d9bae;
+  font-variant-numeric: tabular-nums;
 }
 .review-detail-body {
   display: flex;
@@ -1424,7 +1448,6 @@ onMounted(load)
   padding: 0;
   gap: 16px;
 }
-.review-maker-facts,
 .review-account-facts {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
@@ -1449,9 +1472,6 @@ onMounted(load)
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
-.review-maker-facts dd {
-  font-size: 16px;
-}
 .review-account-facts > div:nth-child(2) dd {
   color: #345580;
   white-space: nowrap;
@@ -1470,24 +1490,25 @@ onMounted(load)
   font-weight: 500;
   margin-bottom: 8px;
 }
-.homepage-visit-wrap {
+.homepage-row {
   display: flex;
-  justify-content: center;
-  margin-top: 14px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
 }
 .homepage-visit-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  min-width: 168px;
+  gap: 6px;
+  flex-shrink: 0;
   white-space: nowrap;
   color: #3568c5;
   background: #f5f8ff;
   border: 1px solid #dce6f8;
-  padding: 13px 32px;
+  padding: 8px 16px;
   border-radius: 10px;
-  font-size: 15px;
+  font-size: 14px;
   font-weight: 600;
   text-decoration: none;
   transition:
@@ -1495,7 +1516,7 @@ onMounted(load)
     border-color 0.16s;
 }
 .homepage-visit-btn span {
-  font-size: 17px;
+  font-size: 15px;
   line-height: 1;
 }
 .homepage-visit-btn:hover {
@@ -1507,19 +1528,15 @@ onMounted(load)
   outline-offset: 2px;
 }
 .homepage-url {
-  display: block;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 14px;
   line-height: 1.5;
-  color: #6584af;
-  text-decoration: none;
+  color: #4c617c;
   font-variant-numeric: tabular-nums;
-}
-.homepage-url:hover {
-  color: #3268d5;
-  text-decoration: underline;
 }
 .homepage-empty {
   margin: 0;
@@ -1923,7 +1940,15 @@ onMounted(load)
 }
 @media (max-width: 760px) {
   .review-detail-heading {
+    flex-direction: column;
+    align-items: stretch;
     padding: 16px 20px;
+  }
+  .review-heading-meta {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+    gap: 24px;
   }
   .review-detail-heading h2 {
     font-size: 22px;
@@ -1939,12 +1964,17 @@ onMounted(load)
   .review-facts {
     gap: 12px;
   }
-  .review-maker-facts,
   .review-account-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .review-facts > div {
     padding: 14px 16px;
+  }
+  .homepage-row {
+    flex-wrap: wrap;
+  }
+  .homepage-visit-btn {
+    margin-left: auto;
   }
   .review-actions {
     padding: 16px 20px;
@@ -2090,7 +2120,7 @@ onMounted(load)
   .review-facts dd {
     font-size: 18px;
   }
-  .review-maker-facts dd {
+  .review-meta-value {
     font-size: 15px;
   }
   .review-actions {
