@@ -322,6 +322,11 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .gallery-select-item label{font-size:13px;color:#63748d;white-space:nowrap}
 .gallery-select-item .el-select{width:200px}
 @media(max-width:600px){.gallery-selects{flex-direction:column;align-items:stretch}.gallery-select-item{flex-direction:column;align-items:flex-start}.gallery-select-item .el-select{width:100%}}
+
+/* Use the full viewport for the workspace instead of centering a narrow column. */
+.workspace .content,.simple-header{width:100%;max-width:none}
+.workspace .content{padding-left:28px;padding-right:28px}
+@media(max-width:600px){.workspace .content{padding-left:16px;padding-right:16px}}
 /* Header nav: simplified SpecularButton look, border matches text, no shine/mouse effects. */
 .simple-header nav button,.simple-header nav .simple-logout{--nav-color:#637184;position:relative;overflow:visible;border:1px solid var(--nav-color);border-radius:18px;background:transparent;color:var(--nav-color);box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
 .simple-header nav button::before,.simple-header nav button::after,.simple-header nav .simple-logout::before,.simple-header nav .simple-logout::after{display:none!important}
