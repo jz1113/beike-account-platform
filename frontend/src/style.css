@@ -269,17 +269,21 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 
 .inline-import-result{display:flex;align-items:center;gap:16px;flex-wrap:wrap;padding:16px 20px;margin-bottom:20px;background:#f2faf6;border:1px solid #c8e5d6;border-radius:12px}.inline-import-result>div{flex:1;min-width:200px}.inline-import-result strong{color:#278459;margin-right:16px}.inline-import-result span{font-size:13px;overflow-wrap:anywhere}.inline-import-result p{font-size:13px;color:#63748d;margin:8px 0 0}.inline-import-result p b{font-weight:600}.inline-import-result .import-progress-error{color:#b46c37}.inline-import-result.has-failures{background:#fff6f4;border-color:#f0c2b8}.inline-import-result.is-failed{background:#fff1f1;border-color:#e7b0b0}.inline-import-result.is-failed>div>strong{color:#d14343}.import-failure-count,.inline-import-result p b.import-failure-count{color:#d14343;font-weight:700}
 
-/* Account gallery: identity, two metric tiles, category and homepage. */
-.account-gallery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;align-items:start}
-.account-card{display:flex;flex-direction:column;height:auto;min-height:0;padding:16px;border-radius:14px;border:1px solid #e8edf3;background:#fff;box-shadow:0 2px 5px #203b5f03;transition:box-shadow .18s,border-color .18s}
-.account-card:hover{border-color:#c5d6ee;box-shadow:0 8px 20px #315d9212}
-.account-card-top{align-items:flex-start;gap:10px}
-.account-avatar{display:flex;align-items:center;justify-content:center;overflow:hidden;width:36px;height:36px;flex-shrink:0;border-radius:11px;background:#f0f4fa;color:#6983a6;font-size:12px;font-weight:500}
+/* Account gallery: identity, meta grid, KPI stats. */
+.account-gallery{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:18px;align-items:start}
+.account-scroll{flex:0 0 auto;min-height:0;overflow:visible}
+.account-card{display:flex;flex-direction:column;height:auto;min-height:0;padding:14px 14px 10px;border-radius:16px;border:1px solid #e6ecf5;background:linear-gradient(180deg,#ffffff 0%,#fbfcfe 100%);box-shadow:0 1px 2px #1e3a5f08,0 8px 24px #1e3a5f08;transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
+.account-card:hover{transform:translateY(-3px);border-color:#c9d8f2;box-shadow:0 2px 4px #1e3a5f0a,0 14px 32px #2f5ea312}
+.account-card-top{display:flex;align-items:flex-start;gap:12px;padding-bottom:10px;border-bottom:1px dashed #e8eef6}
+.account-avatar{display:flex;align-items:center;justify-content:center;overflow:hidden;width:44px;height:44px;flex-shrink:0;border-radius:13px;background:#f0f4fa;color:#6983a6;font-size:12px;font-weight:500;box-shadow:inset 0 0 0 1px #ffffff90}
 .account-avatar img{display:block;width:100%;height:100%;object-fit:contain}
 .account-avatar.is-douyin{border-radius:50%;background:#000}
 .account-avatar.is-douyin img{width:127%;height:127%;max-width:none}
-.account-card-title h3{font-size:15px;font-weight:700;line-height:1.4;margin:0;color:#1e2c3d}.account-reporter{display:block;margin-top:2px;font-size:11px;color:#9aa6b8;min-height:0}.account-reporter:empty{display:none}
-.account-org-badge{flex-shrink:0;max-width:42%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-left:auto;padding:5px 8px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.2}
+.account-card-title{flex:1;min-width:0}
+.account-card-title h3{font-size:16px;font-weight:750;line-height:1.35;margin:0;color:#1a2b3f;letter-spacing:-.2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-card-title .account-id-inline{display:block;margin-top:2px;font-size:10px;color:#8d9ab0;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-reporter{display:block;margin-top:2px;font-size:10px;color:#a5b1c2;min-height:0}.account-reporter:empty{display:none}
+.account-org-badge{flex-shrink:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:4px 10px;border-radius:999px;font-size:11px;font-weight:600;line-height:1.2;letter-spacing:.2px;box-shadow:inset 0 0 0 1px #ffffff70}
 .account-org-badge.tone-0{background:#e8f0ff;color:#3d63c4}
 .account-org-badge.tone-1{background:#e7f6ee;color:#2d8a5b}
 .account-org-badge.tone-2{background:#fff1e6;color:#c56a2d}
@@ -290,23 +294,23 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .account-id-row code{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0;background:transparent;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;font-variant-numeric:tabular-nums;color:#3d4e64}
 .account-copy{display:inline-flex;align-items:center;justify-content:center;flex-shrink:0;width:24px;height:24px;padding:0;border:0;border-radius:7px;background:transparent;color:#a0adbf}
 .account-copy:hover{background:#eef3fa;color:#3868ed}
-.account-numbers{display:grid;grid-template-columns:1fr 1fr;gap:0;margin-top:12px;padding:10px 2px;background:#f7f9fc;border-radius:10px}
-.account-numbers>div{display:flex;flex-direction:row;align-items:baseline;gap:8px;min-width:0;padding:0 12px;background:transparent;border-radius:0}
+.account-numbers{display:grid;grid-template-columns:1fr 1fr;gap:0;margin-top:12px;padding:10px 4px;background:linear-gradient(180deg,#f6f9ff,#f2f6fc);border:1px solid #eaf0f8;border-radius:12px}
+.account-numbers>div{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-width:0;padding:10px 8px;background:transparent;border-radius:0;text-align:center}
 .account-numbers>div+div{border:0;border-left:1px solid #e4eaf2}
-.account-numbers span{font-size:11px;color:#7a879a;white-space:nowrap}
-.account-numbers strong{font-size:17px;line-height:1.2;color:#24364c;font-weight:700;letter-spacing:-.2px;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.account-numbers .account-works strong{font-size:17px;color:#5c7088;letter-spacing:-.2px}
-.account-numbers .account-works span{font-size:11px;color:#7a879a}
-.account-category{display:inline-block;align-self:flex-start;max-width:100%;margin-top:0;padding:4px 8px;overflow:hidden;border-radius:999px;background:#eef3fa;border:1px solid #e3eaf4;color:#5e6e82;font-size:11px;line-height:18px;text-overflow:ellipsis;white-space:nowrap}
-.account-meta-grid{display:grid;grid-template-columns:1fr 1fr;gap:5px 6px;flex-shrink:0;align-self:flex-start;margin-left:auto;max-width:46%;min-width:0}
-.account-meta-grid>*{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center}
-.account-meta-grid .account-org-badge{margin-left:0;max-width:100%;justify-self:stretch}
+.account-numbers span{font-size:11px;font-weight:500;color:#8b98ab;white-space:nowrap}
+.account-numbers strong{font-size:20px;line-height:1.2;color:#24364c;font-weight:700;letter-spacing:-.2px;font-variant-numeric:tabular-nums;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-numbers .account-works strong{font-size:18px;color:#4a6278;letter-spacing:-.2px}
+.account-numbers .account-works span{font-size:11px;color:#8b98ab}
+.account-category{display:inline-flex;align-items:center;justify-content:center;max-width:100%;margin-top:0;padding:4px 8px;overflow:hidden;border-radius:999px;background:#eef3fa;border:1px solid #e3eaf4;color:#5e6e82;font-size:11px;font-weight:600;line-height:1.2;text-overflow:ellipsis;white-space:nowrap}
+.account-meta-grid{display:grid;grid-template-columns:1fr 1fr;gap:6px;flex-shrink:0;align-self:flex-start;margin-left:auto;max-width:48%;min-width:0}
+.account-meta-grid>*{display:flex;align-items:center;justify-content:center;min-width:0;min-height:22px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-align:center;font-size:11px;font-weight:600}
+.account-meta-grid .account-org-badge{margin-left:0;max-width:100%;width:100%}
 .account-meta-grid .account-category{align-self:stretch;width:100%}
-.account-meta-status{display:flex;align-items:center;justify-content:center;min-width:0}
-.account-meta-grid .beike-badge{max-width:100%}
-.account-meta-date{display:inline-flex;align-items:center;justify-content:center;padding:4px 8px;border-radius:999px;font-size:11px;color:#93a1b5;background:#f3f6fa;white-space:nowrap}
-.account-meta-empty{display:inline-flex;align-items:center;justify-content:center;padding:4px 8px;border-radius:999px;font-size:11px;color:#c5cdd8;background:#f8fafc}
-.account-card footer{display:flex;align-items:center;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid #f0f3f8;font-size:11px;color:#8b98ab}
+.account-meta-status{display:flex;align-items:center;justify-content:center;min-width:0;width:100%}
+.account-meta-grid .beike-badge{font-size:11px;line-height:1.2;padding:4px 8px;width:100%;max-width:100%}
+.account-meta-date{display:inline-flex;align-items:center;justify-content:center;padding:4px 8px;border-radius:999px;font-size:11px;color:#93a1b5;background:#f3f6fa;white-space:nowrap;width:100%}
+.account-meta-empty{display:inline-flex;align-items:center;justify-content:center;padding:4px 8px;border-radius:999px;font-size:11px;color:#c5cdd8;background:#f8fafc;width:100%}
+.account-card footer{display:flex;align-items:flex-start;justify-content:flex-end;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid #f0f3f8;font-size:11px;color:#93a1b5;text-align:right;flex-shrink:0}
 @media(max-width:1200px){.account-gallery{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:900px){.account-gallery{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .account-imported{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -321,7 +325,7 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .gallery-filter-select:hover .el-input__wrapper{border-color:#43546e}
 .gallery-filter-select .el-input.is-focus .el-input__wrapper{border-color:#2563d6}
 .gallery-filters .import-date-filter{align-items:center}
-@media(max-width:600px){.account-card-top{flex-wrap:wrap}.account-meta-grid{order:2;width:100%;max-width:none;margin-left:0}.account-gallery{grid-template-columns:minmax(0,1fr)}.account-card{padding:16px;height:auto;max-height:none}.account-scroll{overflow:visible}.account-numbers strong,.account-numbers .account-works strong{font-size:20px}}
+@media(max-width:600px){.account-card-top{flex-wrap:wrap}.account-meta-grid{order:2;width:100%;max-width:none;margin-left:0}.account-gallery{grid-template-columns:minmax(0,1fr)}.account-card{padding:16px;height:auto;max-height:none}.account-scroll{overflow:visible}.account-card-title h3{font-size:17px}.account-numbers strong{font-size:22px}.account-numbers .account-works strong{font-size:20px}}
 /* Review stage joins the dashboard without wrapping a single KPI onto its own row. */
 .dashboard-core-kpis{width:100%;gap:12px;grid-template-columns:repeat(6,minmax(0,1fr))}.dashboard-core-kpis.with-history{grid-template-columns:repeat(7,minmax(0,1fr))}.dashboard-core-kpis article{min-width:0}
 @media(max-width:1100px){.dashboard-core-kpis,.dashboard-core-kpis.with-history{grid-template-columns:repeat(3,minmax(0,1fr))}}
@@ -372,32 +376,8 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .simple-header nav button.active{--nav-color:#3e79ec;background:#3e79ec;border-color:#3e79ec;color:#fff;box-shadow:none}
 .simple-header nav .simple-logout{--nav-color:#e44761}
 .simple-header nav .simple-logout:hover{background:#fdeef1}
-.account-card-title .account-id-inline{display:block;margin-top:2px;font-size:11px;color:#9aa6b8;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* Gallery card polish: hierarchy, breathing room, subtle depth. */
-.account-gallery{gap:18px;align-items:start}
-.account-card{min-height:248px;height:auto;overflow:visible}
-.account-scroll{flex:0 0 auto;min-height:0;overflow:visible}
-.account-card{min-height:0;padding:18px 18px 14px;border-radius:16px;border:1px solid #e6ecf5;background:linear-gradient(180deg,#ffffff 0%,#fbfcfe 100%);box-shadow:0 1px 2px #1e3a5f08,0 8px 24px #1e3a5f08;transition:transform .18s ease,box-shadow .18s ease,border-color .18s ease}
-.account-card:hover{transform:translateY(-3px);border-color:#c9d8f2;box-shadow:0 2px 4px #1e3a5f0a,0 14px 32px #2f5ea312}
-.account-card-top{display:flex;align-items:center;gap:12px;padding-bottom:12px;border-bottom:1px dashed #e8eef6}
-.account-avatar{width:42px;height:42px;border-radius:13px;box-shadow:inset 0 0 0 1px #ffffff90}
-.account-card-title{min-width:0}
-.account-card-title h3{font-size:15px;line-height:1.35}
-.account-card-title .account-id-inline{color:#8d9ab0}
-.account-card-title .account-reporter{color:#a5b1c2}
-.account-org-badge{padding:4px 10px;font-size:11px;letter-spacing:.2px;box-shadow:inset 0 0 0 1px #ffffff70}
 .beike-badge-pending{background:#eef2f7;color:#8b98ab}
-.account-numbers{margin-top:12px;padding:12px 4px;background:linear-gradient(180deg,#f6f9ff,#f2f6fc);border:1px solid #eaf0f8;border-radius:12px}
-.account-numbers strong{font-size:19px}
-.account-distribution{margin-top:10px;background:#fbfdff}
-.account-card footer{margin-top:10px;padding-top:10px;color:#93a1b5;flex-shrink:0}
-/* Card compact + readable rows. */
-.account-card{min-height:0;padding:14px 14px 10px}
-.account-card-top{padding-bottom:10px}
-.account-card-title h3{font-size:14px}
-.account-numbers{padding:8px 2px}
-.account-numbers strong{font-size:16px}
-.account-distribution{gap:0;padding:8px 10px;border-radius:10px;border:1px solid #e6edf7;background:#f8fbff;min-height:0}
+.account-distribution{gap:0;margin-top:10px;padding:8px 10px;border-radius:10px;border:1px solid #e6edf7;background:#f8fbff;min-height:0}
 .account-distribution.is-approved{background:#f3faf5;border-color:#d5ebdc}
 .account-distribution.is-rejected{background:#fef7f7;border-color:#f0d4d8;border-left:3px solid #e06565}
 .dist-grid{display:grid;grid-template-columns:52px 1fr;gap:4px 8px;align-items:center;min-width:0}
@@ -410,7 +390,6 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .dist-grid .dist-value-note{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;white-space:normal}
 .beike-review.beike-pass{background:#f4faf6;border-color:#d5e9dc;color:#3d7a58}
 .beike-review.beike-pass .review-source{background:#dcefe3;color:#257a4c}
-.account-card footer{align-items:flex-start;justify-content:flex-end;text-align:right}
 .account-imported{display:flex;flex-direction:column;gap:2px;white-space:normal;margin-left:auto;align-items:flex-end;text-align:right}
 .account-imported .date-line{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .beike-badge{display:inline-flex;align-items:center;padding:1px 9px;border-radius:999px;font-size:12px;font-weight:700;line-height:20px;white-space:nowrap;cursor:default}
