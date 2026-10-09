@@ -378,12 +378,32 @@ body .management-topbar button:focus-visible{outline:2px solid #6596eb;outline-o
 .beike-badge-fail{background:#fde3e6;color:#d14343;cursor:help}
 .beike-review.beike-fail{background:#fef2f3;border-color:#f3c2c8;color:#a63a48}
 .beike-review.beike-fail .review-source{background:#f8d3d8;color:#c03646}
-/* 工作台筛选栏：每类筛选各占一行，行内不换行 */
-.gallery-filters .filter-line{flex-wrap:nowrap}
+/* 工作台筛选栏：机构一行、审核状态一行 */
+.gallery-filters .filter-line{flex-wrap:nowrap;margin-bottom:10px}
 .gallery-filters .gallery-selects{flex-wrap:nowrap;align-items:center}
 .gallery-filters .gallery-select-item{flex-shrink:0}
-.gallery-filters .gallery-select-item .el-select{width:200px;flex-shrink:0}
+.gallery-filters .gallery-select-item .el-select{width:220px;flex-shrink:0}
+.gallery-filters .gallery-selects-status{margin-bottom:2px}
 .gallery-filters .gallery-search{display:flex;align-items:center;justify-content:space-between;flex-wrap:nowrap;gap:12px}
 .gallery-filters .gallery-search .gallery-count{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .gallery-filters .gallery-search .gallery-page-size{flex-shrink:0;margin-left:auto}
 @media(max-width:1150px){.gallery-filters .gallery-select-item .el-select{width:170px}.gallery-filters .import-date-range .el-date-editor{width:135px}}
+/* 图3卡片舒适度优化：字阶/间距/截断统一 */
+.account-card{height:348px;letter-spacing:.1px}
+.account-card-title{min-width:0;flex:1}
+.account-card-title h3{font-size:14.5px;font-weight:700;line-height:1.4;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.account-card-title .account-id-inline{font-size:11px;color:#93a1b5}
+.account-card-title .account-reporter{font-size:11px;color:#a5b1c2}
+.account-numbers{display:flex;gap:8px;margin-top:10px;padding:10px 12px;background:#f6f8fc;border-radius:10px}
+.account-numbers>div{flex:1;display:flex;flex-direction:column;gap:2px}
+.account-numbers span{font-size:11px;color:#8b98ab}
+.account-numbers strong{font-size:17px;font-weight:800;color:#22344d;font-variant-numeric:tabular-nums}
+.account-distribution{margin-top:10px;padding:10px 12px;border:1px solid #e8eef6;border-radius:10px;background:#fbfdff;display:flex;flex-direction:column;gap:4px}
+.dist-head{display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:#3a4d66}
+.account-dist-row{font-size:12px;line-height:1.55;color:#4c5d74}
+.account-dist-row>span:last-child{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;white-space:normal;overflow:hidden}
+.account-category{font-size:11px}
+/* 评级看板 pills 可点击 */
+.dashboard-lvl-pill{cursor:pointer;border:1px solid #e5ebf3}
+.dashboard-lvl-pill:hover{border-color:#719cff}
+.dashboard-lvl-pill.active{border-color:#487aff;box-shadow:0 0 0 2px #487aff22}
