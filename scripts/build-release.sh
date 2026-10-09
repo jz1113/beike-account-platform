@@ -34,6 +34,8 @@ rm -rf "$STAGING"
 mkdir -p "$STAGING/frontend" "$STAGING/deploy"
 cp "$RUNTIME/beike-platform-linux" "$STAGING/beike-platform"
 cp -R "$ROOT/frontend/dist/." "$STAGING/frontend/"
+find "$STAGING/frontend" -type f -exec chmod a+r {} +
+find "$STAGING/frontend" -type d -exec chmod a+rX {} +
 cp "$ROOT/deploy/nginx.conf" "$ROOT/deploy/beike-platform.service" "$ROOT/deploy/beike-platform-web.service" "$STAGING/deploy/"
 
 tar -czf "$TAR" -C "$RUNTIME" "release-staging-$VERSION"
