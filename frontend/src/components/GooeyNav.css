@@ -14,7 +14,7 @@
 
 .gooey-nav-container nav ul {
   display: flex;
-  gap: 10px;
+  gap: 8px;
   list-style: none;
   padding: 0;
   margin: 0;
@@ -26,29 +26,29 @@
 }
 
 .gooey-nav-container nav ul li {
-  border-radius: 10px;
+  border-radius: 8px;
   position: relative;
   cursor: pointer;
-  transition: color .15s, border-color .15s, background .15s, box-shadow .15s;
-  color: var(--gooey-text);
-  background: #fff;
-  border: 1px solid #dbe3ee;
-  box-shadow: 0 1px 2px #324d7008;
+  transition: color .15s, border-color .15s, background-color .15s;
+  color: #43546e;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, #43546e 45%, #ffffff);
+  box-shadow: none;
 }
 
 .gooey-nav-container nav ul li:hover {
-  border-color: #b9cdf0;
-  color: #3868ed;
+  border-color: #43546e;
+  color: #43546e;
 }
 
 .gooey-nav-container nav ul li button {
   display: inline-block;
-  padding: 8px 22px;
+  padding: 7px 14px;
   border: 0;
   background: transparent;
   color: inherit;
-  font-size: 14px;
-  line-height: 22px;
+  font-size: 13px;
+  line-height: 20px;
   white-space: nowrap;
   cursor: pointer;
 }
@@ -78,7 +78,7 @@
 
 .gooey-nav-container .effect.text {
   color: var(--gooey-active-text);
-  font-size: 14px;
+  font-size: 13px;
   font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
@@ -91,9 +91,10 @@
 }
 
 .gooey-nav-container nav ul li.active {
-  background: #fff;
-  border-color: var(--gooey-pill);
-  box-shadow: 0 0 0 1px var(--gooey-pill), 0 2px 8px #3868ed1a;
+  background: transparent;
+  border-color: #2563d6;
+  box-shadow: none;
+  color: #2563d6;
   font-weight: 600;
 }
 
