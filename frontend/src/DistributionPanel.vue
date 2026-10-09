@@ -252,12 +252,6 @@ onMounted(() => { void loadBatchHistory() })
         </el-table-column>
       </el-table>
     </section>
-
-    <div v-else-if="!loading" class="panel empty-dist-panel">
-      <el-empty description="上传客户评级表后，校准结果将自动同步到数据看板">
-        <el-button type="primary" link @click="emit('navigate', 'dashboard')">前往数据看板 →</el-button>
-      </el-empty>
-    </div>
   </div>
 </template>
 
@@ -292,11 +286,4 @@ onMounted(() => { void loadBatchHistory() })
   font-weight: 600;
 }
 
-.empty-dist-panel {
-  padding: 40px;
-  text-align: center;
-  background: #ffffff;
-  border-radius: 12px;
-  border: 1px solid #e5e7eb;
-}
 </style>
