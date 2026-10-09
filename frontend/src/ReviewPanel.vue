@@ -570,6 +570,54 @@ onMounted(load)
       </aside>
 
       <section class="panel review-detail" :class="{ 'review-idle': !selected }" aria-live="polite">
+        <header class="review-context-header">
+          <div class="context-in-card-left">
+            <div class="context-pill current-user">
+              <span class="review-user-avatar" aria-hidden="true">{{
+                (user.nickname || user.username).slice(0, 1)
+              }}</span>
+              <span class="review-user-name">
+                <b>{{ user.nickname || user.username }}</b>
+                <small>{{ user.org_name || '未分配机构' }} · 高级管理员</small>
+              </span>
+            </div>
+            <div class="context-pill filter-summary">
+              <span>筛选</span>
+              <b>{{ orgName }}</b>
+              <span v-if="groupName" class="sub-org-badge">{{ groupName }}</span>
+              <span class="pill-divider">|</span>
+              <span>
+                {{
+                  applied.dates.length
+                    ? `已选 ${applied.dates.length} 个日期`
+                    : applied.start || applied.end
+                      ? (applied.start || '不限') + ' 至 ' + (applied.end || '不限')
+                      : '全部日期'
+                }}
+              </span>
+              <span v-if="applied.actorIds.length" class="user-filter-tag">
+                已选 {{ applied.actorIds.length }} 位用户
+              </span>
+              <span v-if="sampling.active" class="sampling-active-pill">抽查模式进行中</span>
+            </div>
+            <p v-if="lastResult" class="last-result" role="status" aria-live="polite">
+              {{ lastResult }}
+            </p>
+          </div>
+          <nav class="context-navigation" aria-label="审核导航">
+            <el-button :icon="Filter" type="primary" :disabled="saving" @click="openFilterModal">
+              数据筛选
+              <span v-if="sampling.active" class="sampling-badge-dot" title="抽查模式生效中"></span>
+            </el-button>
+            <el-button :icon="Document" :disabled="saving" @click="emit('navigate', 'review-logs')"
+              >审核日志</el-button
+            >
+            <el-button :icon="HomeFilled" :disabled="saving" @click="emit('navigate', 'accounts')"
+              >返回首页</el-button
+            >
+          </nav>
+        </header>
+
         <template v-if="selected">
           <div class="review-detail-heading">
             <div class="account-identity">
@@ -600,7 +648,28 @@ onMounted(load)
           </div>
 
           <div class="review-detail-body">
-            <dl class="review-facts">
+            <dl class="review-facts review-maker-facts">
+              <div>
+                <dt>制作者</dt>
+                <dd>{{ currentAccount.creator_name || '未提供' }}</dd>
+              </div>
+              <div>
+                <dt>机构</dt>
+                <dd>
+                  {{
+                    currentAccount.group_name
+                      ? currentAccount.org_name + ' / ' + currentAccount.group_name
+                      : currentAccount.org_name || '未提供'
+                  }}
+                </dd>
+              </div>
+              <div>
+                <dt>制作时间</dt>
+                <dd>{{ date(currentAccount.imported_at) }}</dd>
+              </div>
+            </dl>
+
+            <dl class="review-facts review-account-facts">
               <div>
                 <dt>账号 ID</dt>
                 <dd>{{ currentAccount.account_id }}</dd>
@@ -618,10 +687,6 @@ onMounted(load)
               <div>
                 <dt>作品数</dt>
                 <dd>{{ currentAccount.works?.trim() || '未提供' }}</dd>
-              </div>
-              <div>
-                <dt>导入时间</dt>
-                <dd>{{ date(currentAccount.imported_at) }}</dd>
               </div>
             </dl>
 
@@ -649,27 +714,6 @@ onMounted(load)
               >
               <p v-else class="homepage-empty">未提供有效主页链接</p>
             </div>
-
-            <dl class="review-facts review-maker-facts">
-              <div>
-                <dt>制作者</dt>
-                <dd>{{ currentAccount.creator_name || '未提供' }}</dd>
-              </div>
-              <div>
-                <dt>机构</dt>
-                <dd>
-                  {{
-                    currentAccount.group_name
-                      ? currentAccount.org_name + ' / ' + currentAccount.group_name
-                      : currentAccount.org_name || '未提供'
-                  }}
-                </dd>
-              </div>
-              <div>
-                <dt>制作时间</dt>
-                <dd>{{ date(currentAccount.imported_at) }}</dd>
-              </div>
-            </dl>
           </div>
 
           <footer class="review-actions">
@@ -743,54 +787,6 @@ onMounted(load)
             </div>
           </div>
         </template>
-
-        <footer class="review-context-in-card">
-          <div class="context-in-card-left">
-            <div class="context-pill current-user">
-              <span class="review-user-avatar" aria-hidden="true">{{
-                (user.nickname || user.username).slice(0, 1)
-              }}</span>
-              <span class="review-user-name">
-                <b>{{ user.nickname || user.username }}</b>
-                <small>{{ user.org_name || '未分配机构' }} · 高级管理员</small>
-              </span>
-            </div>
-            <div class="context-pill filter-summary">
-              <span>筛选</span>
-              <b>{{ orgName }}</b>
-              <span v-if="groupName" class="sub-org-badge">{{ groupName }}</span>
-              <span class="pill-divider">|</span>
-              <span>
-                {{
-                  applied.dates.length
-                    ? `已选 ${applied.dates.length} 个日期`
-                    : applied.start || applied.end
-                      ? (applied.start || '不限') + ' 至 ' + (applied.end || '不限')
-                      : '全部日期'
-                }}
-              </span>
-              <span v-if="applied.actorIds.length" class="user-filter-tag">
-                已选 {{ applied.actorIds.length }} 位用户
-              </span>
-              <span v-if="sampling.active" class="sampling-active-pill">抽查模式进行中</span>
-            </div>
-            <p v-if="lastResult" class="last-result" role="status" aria-live="polite">
-              {{ lastResult }}
-            </p>
-          </div>
-          <nav class="context-navigation" aria-label="审核导航">
-            <el-button :icon="Filter" type="primary" :disabled="saving" @click="openFilterModal">
-              数据筛选
-              <span v-if="sampling.active" class="sampling-badge-dot" title="抽查模式生效中"></span>
-            </el-button>
-            <el-button :icon="Document" :disabled="saving" @click="emit('navigate', 'review-logs')"
-              >审核日志</el-button
-            >
-            <el-button :icon="HomeFilled" :disabled="saving" @click="emit('navigate', 'accounts')"
-              >返回首页</el-button
-            >
-          </nav>
-        </footer>
       </section>
     </div>
 
@@ -1118,14 +1114,14 @@ onMounted(load)
   gap: 24px;
   padding: 0 0 24px;
 }
-.review-context-in-card {
+.review-context-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 16px 24px;
   padding: 14px 32px;
   background: #f7f9fc;
-  border-top: 1px solid #edf1f6;
+  border-bottom: 1px solid #edf1f6;
 }
 .context-in-card-left {
   display: flex;
@@ -1397,14 +1393,14 @@ onMounted(load)
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 20px 32px 0;
+  padding: 16px 32px;
   background: radial-gradient(ellipse at 10% 0%, #edf3ff 0%, #f9fbff 48%, #fff 85%);
 }
 .review-detail-body {
   display: flex;
   flex-direction: column;
   gap: 16px;
-  padding: 20px 32px 24px;
+  padding: 0 32px 24px;
 }
 .account-identity {
   display: flex;
@@ -1425,12 +1421,12 @@ onMounted(load)
 }
 .review-facts {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
   margin: 0;
   padding: 0;
   gap: 16px;
 }
-.review-maker-facts {
+.review-maker-facts,
+.review-account-facts {
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .review-facts > div {
@@ -1457,7 +1453,7 @@ onMounted(load)
 .review-maker-facts dd {
   font-size: 16px;
 }
-.review-facts > div:nth-child(2) dd {
+.review-account-facts > div:nth-child(2) dd {
   color: #345580;
   white-space: nowrap;
 }
@@ -1927,17 +1923,25 @@ onMounted(load)
 }
 @media (max-width: 760px) {
   .review-detail-heading {
-    padding: 18px 20px 0;
+    padding: 16px 20px;
   }
   .review-detail-heading h2 {
     font-size: 22px;
   }
+  .review-detail-body {
+    padding: 0 20px 20px;
+  }
+  .review-context-header {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 14px 20px;
+  }
   .review-facts {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
   }
-  .review-maker-facts {
-    grid-template-columns: 1fr;
+  .review-maker-facts,
+  .review-account-facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .review-facts > div {
     padding: 14px 16px;
@@ -2095,11 +2099,6 @@ onMounted(load)
   .review-actions :deep(.el-button) {
     min-width: 116px;
     height: 42px;
-  }
-  .review-context-in-card {
-    flex-direction: column;
-    align-items: stretch;
-    padding: 14px 20px;
   }
   .context-navigation {
     justify-content: flex-end;
