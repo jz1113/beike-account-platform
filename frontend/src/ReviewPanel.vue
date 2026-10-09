@@ -492,52 +492,7 @@ onMounted(load)
 
 <template>
   <section class="review-page" :class="{ 'review-workspace': mode === 'reviews' }">
-    <section v-if="mode === 'reviews'" class="review-context">
-      <div class="context-pill current-user">
-        <span class="review-user-avatar" aria-hidden="true">{{
-          (user.nickname || user.username).slice(0, 1)
-        }}</span>
-        <span class="review-user-name">
-          <b>{{ user.nickname || user.username }}</b>
-          <small>{{ user.org_name || '未分配机构' }} · 高级管理员</small>
-        </span>
-      </div>
-      <nav class="context-navigation" aria-label="审核导航">
-        <el-button :icon="Filter" type="primary" :disabled="saving" @click="openFilterModal">
-          数据筛选
-          <span v-if="sampling.active" class="sampling-badge-dot" title="抽查模式生效中"></span>
-        </el-button>
-        <el-button :icon="Document" :disabled="saving" @click="emit('navigate', 'review-logs')"
-          >审核日志</el-button
-        >
-        <el-button :icon="HomeFilled" :disabled="saving" @click="emit('navigate', 'accounts')"
-          >返回首页</el-button
-        >
-      </nav>
-
-      <div class="context-pill filter-summary">
-        <span>筛选</span>
-        <b>{{ orgName }}</b>
-        <span v-if="groupName" class="sub-org-badge">{{ groupName }}</span>
-        <span class="pill-divider">|</span>
-        <span>
-          {{
-            applied.dates.length
-              ? `已选 ${applied.dates.length} 个日期`
-              : applied.start || applied.end
-                ? (applied.start || '不限') + ' 至 ' + (applied.end || '不限')
-                : '全部日期'
-          }}
-        </span>
-        <span v-if="applied.actorIds.length" class="user-filter-tag">
-          已选 {{ applied.actorIds.length }} 位用户
-        </span>
-        <span v-if="sampling.active" class="sampling-active-pill">抽查模式进行中</span>
-      </div>
-      <p v-if="lastResult" class="last-result" role="status" aria-live="polite">{{ lastResult }}</p>
-    </section>
-
-    <div v-else class="review-heading">
+    <div v-if="mode !== 'reviews'" class="review-heading">
       <div>
         <p>
           {{ user.role === 'SUPER_ADMIN' ? '全部机构审核记录' : '本机构审核记录' }} · 按审核时间倒序
@@ -614,190 +569,228 @@ onMounted(load)
         </div>
       </aside>
 
-      <section v-show="selected" class="panel review-detail">
-        <div class="review-detail-heading">
-          <div class="account-identity">
-            <span
-              class="account-platform-icon"
-              :class="{ 'is-douyin': currentAccount.platform === '抖音' }"
-            >
-              <img
-                v-show="currentAccount.platform === '抖音' || currentAccount.platform === '小红书'"
-                :src="
-                  currentAccount.platform === '抖音'
-                    ? '/platforms/douyin.png'
-                    : '/platforms/xiaohongshu.png'
-                "
-                :alt="currentAccount.platform"
-              />
+      <section class="panel review-detail" :class="{ 'review-idle': !selected }" aria-live="polite">
+        <template v-if="selected">
+          <div class="review-detail-heading">
+            <div class="account-identity">
               <span
-                v-show="currentAccount.platform !== '抖音' && currentAccount.platform !== '小红书'"
-                >{{ currentAccount.platform || '账号' }}</span
+                class="account-platform-icon"
+                :class="{ 'is-douyin': currentAccount.platform === '抖音' }"
               >
-            </span>
-            <div>
-              <h2>{{ currentAccount.nickname }}</h2>
+                <img
+                  v-show="currentAccount.platform === '抖音' || currentAccount.platform === '小红书'"
+                  :src="
+                    currentAccount.platform === '抖音'
+                      ? '/platforms/douyin.png'
+                      : '/platforms/xiaohongshu.png'
+                  "
+                  :alt="currentAccount.platform"
+                />
+                <span
+                  v-show="
+                    currentAccount.platform !== '抖音' && currentAccount.platform !== '小红书'
+                  "
+                  >{{ currentAccount.platform || '账号' }}</span
+                >
+              </span>
+              <div>
+                <h2>{{ currentAccount.nickname }}</h2>
+              </div>
             </div>
           </div>
-        </div>
 
-        <dl class="review-facts">
-          <div>
-            <dt>账号 ID</dt>
-            <dd>{{ currentAccount.account_id }}</dd>
-          </div>
-          <div>
-            <dt>粉丝数</dt>
-            <dd>
-              {{
-                currentAccount.followers == null
-                  ? '未提供'
-                  : Number(currentAccount.followers).toLocaleString()
-              }}
-            </dd>
-          </div>
-          <div>
-            <dt>作品数</dt>
-            <dd>{{ currentAccount.works?.trim() || '未提供' }}</dd>
-          </div>
-          <div>
-            <dt>导入时间</dt>
-            <dd>{{ date(currentAccount.imported_at) }}</dd>
-          </div>
-        </dl>
+          <div class="review-detail-body">
+            <dl class="review-facts">
+              <div>
+                <dt>账号 ID</dt>
+                <dd>{{ currentAccount.account_id }}</dd>
+              </div>
+              <div>
+                <dt>粉丝数</dt>
+                <dd>
+                  {{
+                    currentAccount.followers == null
+                      ? '未提供'
+                      : Number(currentAccount.followers).toLocaleString()
+                  }}
+                </dd>
+              </div>
+              <div>
+                <dt>作品数</dt>
+                <dd>{{ currentAccount.works?.trim() || '未提供' }}</dd>
+              </div>
+              <div>
+                <dt>导入时间</dt>
+                <dd>{{ date(currentAccount.imported_at) }}</dd>
+              </div>
+            </dl>
 
-        <div class="review-homepage">
-          <div class="homepage-caption">
-            <span class="homepage-link-icon" aria-hidden="true">
-              <svg
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="1.7"
-                stroke-linecap="round"
-              >
-                <path
-                  d="m10 13 4-4m-6 6-1 1a4 4 0 0 1-6-6l4-4a4 4 0 0 1 6 0m2 2 1-1a4 4 0 0 1 6 6l-4 4a4 4 0 0 1-6 0"
-                  transform="translate(1 1)"
-                />
-              </svg>
-            </span>
-            <div>
-              <h3>账号主页</h3>
+            <div class="review-homepage-card">
+              <div class="homepage-card-top">
+                <span class="homepage-card-label">账号主页</span>
+                <a
+                  v-if="/^https?:\/\//.test(currentAccount.homepage)"
+                  class="homepage-visit-btn"
+                  :href="currentAccount.homepage"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :aria-label="'访问' + currentAccount.nickname + '的主页（新窗口打开）'"
+                  >访问主页 <span aria-hidden="true">↗</span></a
+                >
+              </div>
               <a
-                v-show="/^https?:\/\//.test(currentAccount.homepage)"
+                v-if="/^https?:\/\//.test(currentAccount.homepage)"
                 class="homepage-url"
                 :href="currentAccount.homepage"
                 target="_blank"
                 rel="noopener noreferrer"
+                :title="currentAccount.homepage"
                 >{{ currentAccount.homepage }}</a
               >
-              <p v-show="!/^https?:\/\//.test(currentAccount.homepage)">未提供有效主页链接</p>
+              <p v-else class="homepage-empty">未提供有效主页链接</p>
+            </div>
+
+            <dl class="review-facts review-maker-facts">
+              <div>
+                <dt>制作者</dt>
+                <dd>{{ currentAccount.creator_name || '未提供' }}</dd>
+              </div>
+              <div>
+                <dt>机构</dt>
+                <dd>
+                  {{
+                    currentAccount.group_name
+                      ? currentAccount.org_name + ' / ' + currentAccount.group_name
+                      : currentAccount.org_name || '未提供'
+                  }}
+                </dd>
+              </div>
+              <div>
+                <dt>制作时间</dt>
+                <dd>{{ date(currentAccount.imported_at) }}</dd>
+              </div>
+            </dl>
+          </div>
+
+          <footer class="review-actions">
+            <span>提交后将自动切换至下一位待审账号</span>
+            <el-button :icon="Close" type="danger" :disabled="saving || loading" @click="openReject"
+              >审核驳回</el-button
+            >
+            <el-button
+              :icon="Check"
+              type="success"
+              :loading="saving"
+              :disabled="loading"
+              @click="decide('APPROVED')"
+              >审核通过</el-button
+            >
+          </footer>
+        </template>
+
+        <template v-else>
+          <div class="idle-topline">
+            <span>审核任务</span
+            ><span class="sync-label">{{
+              error ? '加载异常' : loading ? '正在同步' : '已同步'
+            }}</span>
+          </div>
+          <div class="idle-content">
+            <div class="idle-symbol" :class="{ warning: error, loading }" aria-hidden="true">
+              <span v-show="loading" class="review-spinner"></span>
+              <span v-show="!loading">{{ error ? '!' : hasFilters ? '⌕' : '✓' }}</span>
+            </div>
+            <h2>
+              {{
+                error
+                  ? '暂时无法加载账号'
+                  : loading
+                    ? '正在获取待审账号'
+                    : hasFilters
+                      ? '没有匹配的待审账号'
+                      : '待审任务已清空'
+              }}
+            </h2>
+            <p>
+              {{
+                error
+                  ? '请重试加载，已保存的审核结果不受影响。'
+                  : hasFilters
+                    ? '试试调整机构、用户或日期筛选，查看其他待审账号。'
+                    : '新账号入库后，即可在这里继续审核。'
+              }}
+            </p>
+            <div class="idle-buttons">
+              <el-button
+                v-show="hasFilters && !error"
+                type="primary"
+                :disabled="loading"
+                @click="resetFiltersToAll"
+                >清空筛选</el-button
+              >
+              <el-button v-show="error" type="primary" :loading="loading" @click="search"
+                >重新加载</el-button
+              >
+              <el-button
+                v-show="!hasFilters && !error && !loading"
+                type="primary"
+                @click="emit('navigate', 'review-logs')"
+                >查看审核日志</el-button
+              >
+              <el-button v-show="!loading" @click="emit('navigate', 'dashboard')"
+                >数据看板 ↗</el-button
+              >
             </div>
           </div>
-          <a
-            v-show="/^https?:\/\//.test(currentAccount.homepage)"
-            :href="currentAccount.homepage"
-            target="_blank"
-            rel="noopener noreferrer"
-            :aria-label="'访问' + currentAccount.nickname + '的主页（新窗口打开）'"
-            >访问主页 <span aria-hidden="true">↗</span></a
-          >
-          <span v-show="!/^https?:\/\//.test(currentAccount.homepage)" class="homepage-unavailable"
-            >暂无有效链接</span
-          >
-        </div>
+        </template>
 
-        <!-- 制作者信息板块 (参考截图 3) -->
-        <div class="review-maker-box">
-          <div class="maker-field">
-            <span class="maker-label">制作者:</span>
-            <strong class="maker-val">{{ currentAccount.creator_name || '未提供' }}</strong>
+        <footer class="review-context-in-card">
+          <div class="context-in-card-left">
+            <div class="context-pill current-user">
+              <span class="review-user-avatar" aria-hidden="true">{{
+                (user.nickname || user.username).slice(0, 1)
+              }}</span>
+              <span class="review-user-name">
+                <b>{{ user.nickname || user.username }}</b>
+                <small>{{ user.org_name || '未分配机构' }} · 高级管理员</small>
+              </span>
+            </div>
+            <div class="context-pill filter-summary">
+              <span>筛选</span>
+              <b>{{ orgName }}</b>
+              <span v-if="groupName" class="sub-org-badge">{{ groupName }}</span>
+              <span class="pill-divider">|</span>
+              <span>
+                {{
+                  applied.dates.length
+                    ? `已选 ${applied.dates.length} 个日期`
+                    : applied.start || applied.end
+                      ? (applied.start || '不限') + ' 至 ' + (applied.end || '不限')
+                      : '全部日期'
+                }}
+              </span>
+              <span v-if="applied.actorIds.length" class="user-filter-tag">
+                已选 {{ applied.actorIds.length }} 位用户
+              </span>
+              <span v-if="sampling.active" class="sampling-active-pill">抽查模式进行中</span>
+            </div>
+            <p v-if="lastResult" class="last-result" role="status" aria-live="polite">
+              {{ lastResult }}
+            </p>
           </div>
-          <div class="maker-field">
-            <span class="maker-label">机构:</span>
-            <strong class="maker-val">{{
-              currentAccount.group_name
-                ? currentAccount.org_name + ' / ' + currentAccount.group_name
-                : currentAccount.org_name || '未提供'
-            }}</strong>
-          </div>
-          <div class="maker-field">
-            <span class="maker-label">制作时间:</span>
-            <span class="maker-val-time">{{ date(currentAccount.imported_at) }}</span>
-          </div>
-        </div>
-
-        <footer class="review-actions">
-          <span>提交后将自动切换至下一位待审账号</span>
-          <el-button :icon="Close" type="danger" :disabled="saving || loading" @click="openReject"
-            >审核驳回</el-button
-          >
-          <el-button
-            :icon="Check"
-            type="success"
-            :loading="saving"
-            :disabled="loading"
-            @click="decide('APPROVED')"
-            >审核通过</el-button
-          >
+          <nav class="context-navigation" aria-label="审核导航">
+            <el-button :icon="Filter" type="primary" :disabled="saving" @click="openFilterModal">
+              数据筛选
+              <span v-if="sampling.active" class="sampling-badge-dot" title="抽查模式生效中"></span>
+            </el-button>
+            <el-button :icon="Document" :disabled="saving" @click="emit('navigate', 'review-logs')"
+              >审核日志</el-button
+            >
+            <el-button :icon="HomeFilled" :disabled="saving" @click="emit('navigate', 'accounts')"
+              >返回首页</el-button
+            >
+          </nav>
         </footer>
-      </section>
-
-      <section v-show="!selected" class="panel review-detail review-idle" aria-live="polite">
-        <div class="idle-topline">
-          <span>审核任务</span
-          ><span class="sync-label">{{
-            error ? '加载异常' : loading ? '正在同步' : '已同步'
-          }}</span>
-        </div>
-        <div class="idle-content">
-          <div class="idle-symbol" :class="{ warning: error, loading }" aria-hidden="true">
-            <span v-show="loading" class="review-spinner"></span>
-            <span v-show="!loading">{{ error ? '!' : hasFilters ? '⌕' : '✓' }}</span>
-          </div>
-          <h2>
-            {{
-              error
-                ? '暂时无法加载账号'
-                : loading
-                  ? '正在获取待审账号'
-                  : hasFilters
-                    ? '没有匹配的待审账号'
-                    : '待审任务已清空'
-            }}
-          </h2>
-          <p>
-            {{
-              error
-                ? '请重试加载，已保存的审核结果不受影响。'
-                : hasFilters
-                  ? '试试调整机构、用户或日期筛选，查看其他待审账号。'
-                  : '新账号入库后，即可在这里继续审核。'
-            }}
-          </p>
-          <div class="idle-buttons">
-            <el-button
-              v-show="hasFilters && !error"
-              type="primary"
-              :disabled="loading"
-              @click="resetFiltersToAll"
-              >清空筛选</el-button
-            >
-            <el-button v-show="error" type="primary" :loading="loading" @click="search"
-              >重新加载</el-button
-            >
-            <el-button
-              v-show="!hasFilters && !error && !loading"
-              type="primary"
-              @click="emit('navigate', 'review-logs')"
-              >查看审核日志</el-button
-            >
-            <el-button v-show="!loading" @click="emit('navigate', 'dashboard')"
-              >数据看板 ↗</el-button
-            >
-          </div>
-        </div>
       </section>
     </div>
 
@@ -1125,17 +1118,21 @@ onMounted(load)
   gap: 24px;
   padding: 0 0 24px;
 }
-.review-context {
-  box-sizing: border-box;
-  width: 100%;
-  background: #ffffff;
-  border: 1px solid #e5eaf1;
-  border-radius: 16px;
-  padding: 18px 24px;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  gap: 14px 20px;
-  box-shadow: 0 3px 16px #283c5605;
+.review-context-in-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px 24px;
+  padding: 14px 32px;
+  background: #f7f9fc;
+  border-top: 1px solid #edf1f6;
+}
+.context-in-card-left {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
 }
 .current-user {
   display: flex;
@@ -1204,7 +1201,6 @@ onMounted(load)
   gap: 8px;
   font-size: 13px;
   color: #8391a5;
-  grid-column: 1/-1;
 }
 .filter-summary b {
   font-weight: 500;
@@ -1238,12 +1234,9 @@ onMounted(load)
   color: #ccd4df;
 }
 .last-result {
-  grid-column: 1/-1;
   margin: 0;
   color: #46876c;
   font-size: 11px;
-  padding-top: 10px;
-  border-top: 1px solid #edf1f6;
 }
 
 /* 抽查模式右上角悬浮控制卡片 (参考截图 3) */
@@ -1404,14 +1397,19 @@ onMounted(load)
   align-items: center;
   justify-content: space-between;
   gap: 20px;
-  padding: 24px 32px;
+  padding: 20px 32px 0;
   background: radial-gradient(ellipse at 10% 0%, #edf3ff 0%, #f9fbff 48%, #fff 85%);
-  border-bottom: 1px solid #edf1f6;
+}
+.review-detail-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 20px 32px 24px;
 }
 .account-identity {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 20px;
   min-width: 0;
 }
 .account-identity > div {
@@ -1428,10 +1426,12 @@ onMounted(load)
 .review-facts {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin: 0 32px;
-  padding: 20px 0;
-  border-bottom: 1px solid #edf1f6;
-  gap: 16px 24px;
+  margin: 0;
+  padding: 0;
+  gap: 16px;
+}
+.review-maker-facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .review-facts > div {
   min-width: 0;
@@ -1454,118 +1454,82 @@ onMounted(load)
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
 }
+.review-maker-facts dd {
+  font-size: 16px;
+}
 .review-facts > div:nth-child(2) dd {
   color: #345580;
   white-space: nowrap;
 }
 
-.review-homepage {
-  margin: 0 32px;
+.review-homepage-card {
+  padding: 16px 20px;
+  background: #f7f9fc;
+  border-radius: 10px;
+  min-width: 0;
+}
+.homepage-card-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 20px;
-  padding: 18px 0;
-  background: transparent;
-  border-bottom: 1px solid #edf1f6;
-}
-.homepage-caption {
-  display: flex;
-  align-items: center;
   gap: 12px;
+  margin-bottom: 8px;
 }
-.homepage-link-icon {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  border-radius: 10px;
-  background: #f0f4fa;
-  color: #7086a8;
-}
-.homepage-link-icon svg {
-  width: 19px;
-  height: 19px;
-}
-.review-homepage h3 {
-  font-size: 16px;
-  margin: 0 0 4px;
-  font-weight: 600;
-  color: #354a66;
-}
-.review-homepage p {
-  margin: 0;
+.homepage-card-label {
   font-size: 13px;
-  color: #8a99ad;
-  line-height: 1.6;
+  color: #8d9bae;
+  font-weight: 500;
 }
-.review-homepage a {
+.homepage-visit-btn {
   display: inline-flex;
   align-items: center;
-  gap: 14px;
+  gap: 6px;
   white-space: nowrap;
   color: #3568c5;
   background: #f5f8ff;
   border: 1px solid #dce6f8;
-  padding: 13px 20px;
-  border-radius: 10px;
-  font-size: 14px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
   font-weight: 600;
   text-decoration: none;
   transition:
     background 0.16s,
     border-color 0.16s;
+  flex-shrink: 0;
 }
-.review-homepage a span {
-  font-size: 17px;
+.homepage-visit-btn span {
+  font-size: 15px;
   line-height: 1;
 }
-.review-homepage a:hover {
+.homepage-visit-btn:hover {
   background: #eaf1ff;
   border-color: #adc6f0;
 }
-.review-homepage a:focus-visible {
+.homepage-visit-btn:focus-visible {
   outline: 2px solid #628cee;
-  outline-offset: 3px;
+  outline-offset: 2px;
 }
-.homepage-unavailable {
-  font-size: 12px;
-  color: #98a3b3;
-}
-
-/* 制作者信息展示框 (参考截图 3) */
-.review-maker-box {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px 24px;
-  padding: 16px 32px;
-  background: #fdfefe;
-  color: #617289;
-  border-bottom: 1px solid #edf1f6;
-}
-.maker-field {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-.maker-label {
-  font-size: 12px;
-  color: #8b99ac;
-  flex-shrink: 0;
-}
-.maker-val {
+.homepage-url {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 14px;
   line-height: 1.5;
-  color: #283c56;
-  font-weight: 600;
-  overflow-wrap: anywhere;
-}
-.maker-val-time {
-  font-size: 14px;
-  line-height: 1.5;
-  color: #495e78;
+  color: #6584af;
+  text-decoration: none;
   font-variant-numeric: tabular-nums;
+}
+.homepage-url:hover {
+  color: #3268d5;
+  text-decoration: underline;
+}
+.homepage-empty {
+  margin: 0;
+  font-size: 14px;
+  color: #8a99ad;
+  line-height: 1.5;
 }
 
 .review-actions {
@@ -1957,40 +1921,26 @@ onMounted(load)
   .review-detail {
     animation: none;
   }
-  .review-homepage a {
+  .homepage-visit-btn {
     transition: none;
   }
 }
 @media (max-width: 760px) {
-  .review-context {
-    grid-template-columns: 1fr;
-    padding: 18px;
-  }
-  .context-navigation {
-    grid-column: 1;
-  }
   .review-detail-heading {
-    padding: 22px 20px;
+    padding: 18px 20px 0;
   }
   .review-detail-heading h2 {
     font-size: 22px;
   }
   .review-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    margin: 0 20px;
     gap: 12px;
+  }
+  .review-maker-facts {
+    grid-template-columns: 1fr;
   }
   .review-facts > div {
     padding: 14px 16px;
-  }
-  .review-homepage {
-    margin: 0 20px;
-    flex-wrap: wrap;
-  }
-  .review-maker-box {
-    grid-template-columns: 1fr;
-    padding: 16px 20px;
-    gap: 12px;
   }
   .review-actions {
     padding: 16px 20px;
@@ -2091,17 +2041,17 @@ onMounted(load)
   }
 }
 .account-platform-icon {
-  width: 52px;
-  height: 52px;
+  width: 80px;
+  height: 80px;
   flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
-  border-radius: 13px;
+  border-radius: 18px;
   background: #eef3fb;
   color: #6783ae;
-  font-size: 12px;
+  font-size: 14px;
 }
 .account-platform-icon img {
   display: block;
@@ -2121,51 +2071,23 @@ onMounted(load)
 }
 @media (max-width: 760px) {
   .account-platform-icon {
-    width: 44px;
-    height: 44px;
-    border-radius: 12px;
+    width: 64px;
+    height: 64px;
+    border-radius: 14px;
   }
-}
-.homepage-caption {
-  min-width: 0;
-  flex: 1;
-}
-.homepage-caption > div {
-  min-width: 0;
-}
-.homepage-link-icon {
-  flex-shrink: 0;
-}
-.review-homepage .homepage-url {
-  display: block;
-  white-space: normal;
-  overflow-wrap: anywhere;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  font-size: 13px;
-  line-height: 1.6;
-  font-weight: 400;
-  color: #6584af;
-}
-.review-homepage .homepage-url:hover {
-  background: transparent;
-  text-decoration: underline;
-  color: #3268d5;
 }
 @media (max-width: 760px) {
   .review-detail-heading h2 {
     font-size: 22px;
   }
-  .review-facts {
-    padding: 16px 0;
+  .review-detail-body {
+    padding: 16px 20px 20px;
   }
   .review-facts dd {
     font-size: 18px;
   }
-  .review-homepage {
-    padding: 16px 0;
+  .review-maker-facts dd {
+    font-size: 15px;
   }
   .review-actions {
     padding: 16px 20px;
@@ -2173,6 +2095,14 @@ onMounted(load)
   .review-actions :deep(.el-button) {
     min-width: 116px;
     height: 42px;
+  }
+  .review-context-in-card {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 14px 20px;
+  }
+  .context-navigation {
+    justify-content: flex-end;
   }
   .context-navigation :deep(.el-button) {
     height: 36px;
