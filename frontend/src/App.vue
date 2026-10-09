@@ -238,7 +238,7 @@ function validHomepage(url?:string){return /^https?:\/\//.test(url||'')}
 function isBeikeFail(reason:string){return /不通过|失败|拒绝|驳回|不符合|不符|无法|异常|注销|重复|不完整|缺失|不足|未提供|无效/.test(reason||'')}
 function beikeFail(a:any){if(a?.review_state==='REJECTED'||a?.status==='REJECTED')return true;if(a?.review_state==='APPROVED')return false;return isBeikeFail(a?.reason||'')}
 function showBeike(a:any){return a?.review_state==='APPROVED'||a?.review_state==='REJECTED'||a?.status==='REJECTED'||!!(a?.reason||'').trim()}
-const shortDate=(v:string)=>{const d=new Date(v);return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`}
+const shortDate=(v:string)=>{const d=new Date(v);return `${String(d.getFullYear()).slice(-2)}/${String(d.getMonth()+1).padStart(2,'0')}/${String(d.getDate()).padStart(2,'0')}`}
 const isBlankNote=(v?:string)=>!v||!v.trim()||['-','—','无','暂无'].includes(v.trim())
 function customerReason(a:any){return a.customer_audit_status==='审核不通过'&&!isBlankNote(a.customer_reject_reason)?a.customer_reject_reason.trim():''}
 function customerNote(a:any){return !isBlankNote(a.customer_note)?a.customer_note.trim():''}
