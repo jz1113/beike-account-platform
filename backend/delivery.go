@@ -169,6 +169,21 @@ func dashboard(w http.ResponseWriter, r *http.Request, u User) error {
 		}
 		levelRows.Close()
 		result["level_stats"] = levelStats
+		approvedLevelStats := map[string]int64{}
+		approvedRows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT customer_level,count(*) FROM accounts WHERE customer_level<>'' AND customer_audit_status='审核通过' AND %s GROUP BY customer_level ORDER BY customer_level`, accountTimeFilter), start, end)
+		if e != nil {
+			return e
+		}
+		for approvedRows.Next() {
+			var level string
+			var count int64
+			if e = approvedRows.Scan(&level, &count); e != nil {
+				return e
+			}
+			approvedLevelStats[level] = count
+		}
+		approvedRows.Close()
+		result["approved_level_stats"] = approvedLevelStats
 		var importDuplicate, importRejected int64
 		if e := tx.QueryRow(r.Context(), `SELECT COALESCE(sum(duplicates),0)::bigint,COALESCE(sum(rejected),0)::bigint FROM imports WHERE kind='SUPPLIER' AND state='COMPLETED' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at < $2)`, start, end).Scan(&importDuplicate, &importRejected); e != nil {
 			return e

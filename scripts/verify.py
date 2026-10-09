@@ -281,6 +281,7 @@ try:
  dash=admin.request('/dashboard')[1]
  check('看板分发统计正确',dash['distributed']>=1 and dash['customer_approved']>=1 and 'pending_distribution' in dash)
  check('看板评级分布正确',dash.get('level_stats',{}).get('B',0)>=1)
+ check('看板审核通过评级统计',dash.get('approved_level_stats',{}).get('B',0)>=1)
  level_filter=admin.request('/accounts?review_filter=distributed&time_basis=distribute&customer_level=B')[1]
  check('看板按等级筛选分发账号',level_filter['total']>=1 and all(r['customer_level']=='B' for r in level_filter['items']))
  supplier_acct=s1.request('/accounts?review_filter=customer_approved')[1]
