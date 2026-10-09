@@ -16,13 +16,13 @@
   display: flex;
   gap: 0.6em;
   list-style: none;
-  padding: 0.35em;
+  padding: 0;
   margin: 0;
   position: relative;
   z-index: 3;
-  background: var(--gooey-bg);
-  border: 1px solid #e1e8f2;
-  border-radius: 100vw;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
 }
 
 .gooey-nav-container nav ul li {
@@ -31,6 +31,8 @@
   cursor: pointer;
   transition: color 0.3s ease;
   color: var(--gooey-text);
+  background: #fff;
+  border: 1px solid #e1e8f2;
 }
 
 .gooey-nav-container nav ul li button {
@@ -73,9 +75,15 @@
   overflow: hidden;
 }
 
-.gooey-nav-container .effect.filter {
-  filter: blur(7px) contrast(20);
-  mix-blend-mode: normal;
+.gooey-nav-container .effect.filter,
+.gooey-nav-container .effect.text,
+.gooey-nav-container .particle {
+  display: none;
+}
+
+.gooey-nav-container nav ul li.active {
+  background: var(--gooey-pill);
+  border-color: var(--gooey-pill);
 }
 
 .gooey-nav-container .effect.filter::before {

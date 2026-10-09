@@ -129,7 +129,7 @@ function select(index: number, silent = false) {
     void textRef.value.offsetWidth
     textRef.value.classList.add('active')
   }
-  if (filterRef.value && !silent) makeParticles(filterRef.value)
+  void makeParticles
   if (!silent) emit('update:modelValue', props.items[index].value)
 }
 
