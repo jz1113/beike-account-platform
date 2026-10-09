@@ -2,9 +2,10 @@
 import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
-import { api, download, downloadPost } from './api'
-import RatingConflictDialog from './components/RatingConflictDialog.vue'
-import type { ConflictRow } from './types/rating'
+import { api, download, downloadPost } from '../api'
+import RatingConflictDialog from './RatingConflictDialog.vue'
+import type { ConflictRow } from '../types/rating'
+import { fileSize } from '../utils/format'
 
 defineProps<{
   user: any
@@ -36,9 +37,6 @@ const emptySummary = () => ({
   highlight_columns: [],
   current_beijing_day: ''
 })
-
-const fileSize = (size: number) =>
-  size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
 
 function validateFile(chosen?: File) {
   if (!chosen) return false

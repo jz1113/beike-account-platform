@@ -19,12 +19,25 @@ import {
   Check,
   Files
 } from '@element-plus/icons-vue'
-import { api, createIdempotencyKey, download, setCSRF } from './api'
-const DashboardDetails = defineAsyncComponent(() => import('./DashboardDetails.vue'))
-const dashboardDetail = ref('')
+import { api, download, setCSRF } from './api'
+import AccountCard from './components/AccountCard.vue'
+import DashboardView from './views/DashboardView.vue'
+import ExportsView from './views/ExportsView.vue'
+import LoginView from './views/LoginView.vue'
+import LogsView from './views/LogsView.vue'
+import SettingsView from './views/SettingsView.vue'
+import { roleNames, statusLabels as labels } from './constants/labels'
+import type { AccountViewFilter, NavPreset } from './types/navigation'
+import { count, date, fileSize } from './utils/format'
+import { validHomepage } from './utils/account'
+const dashboardPreset = ref<{ day?: string; detail?: string }>()
+const dashboardKey = ref(0)
+const activeView = ref<{ refresh?: (silent?: boolean) => Promise<void> } | null>(null)
+// 这些页面自己负责取数，壳层只需转发“刷新”。
+const selfLoadedPages = ['dashboard', 'exports', 'settings', 'logs']
 const reviewLogsOpen = ref(false)
-const ReviewPanel = defineAsyncComponent(() => import('./ReviewPanel.vue'))
-const DistributionPanel = defineAsyncComponent(() => import('./DistributionPanel.vue'))
+const ReviewPanel = defineAsyncComponent(() => import('./views/ReviewPanel.vue'))
+const DistributionPanel = defineAsyncComponent(() => import('./components/DistributionPanel.vue'))
 const CustomerRatingDialog = defineAsyncComponent(
   () => import('./components/CustomerRatingDialog.vue')
 )
@@ -78,196 +91,31 @@ function historyPrevious() {
   historyAfter.value = historyTrail.value.pop() || 0
   void loadHistory()
 }
-const dashboardStart = ref(''),
-  dashboardEnd = ref(''),
-  dashboardAppliedStart = ref(''),
-  dashboardAppliedEnd = ref(''),
-  dashboardTimeBasis = ref<'storage' | 'distribute'>('distribute')
-function applyDashboard() {
-  if (dashboardStart.value && dashboardEnd.value && dashboardStart.value > dashboardEnd.value) {
-    ElMessage.error('结束日期不能早于开始日期')
-    return
+function onDistributionSynced(payload?: { distributeDate?: string }) {
+  dashboardPreset.value = {
+    day: payload?.distributeDate || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
+    detail: 'distributed'
   }
-  dashboardAppliedStart.value = dashboardStart.value
-  dashboardAppliedEnd.value = dashboardEnd.value
-  void load()
-}
-function dashboardQuick(days: number) {
-  const today = new Date(Date.now() + 8 * 3600000)
-  dashboardEnd.value = today.toISOString().slice(0, 10)
-  today.setUTCDate(today.getUTCDate() - days + 1)
-  dashboardStart.value = today.toISOString().slice(0, 10)
-  applyDashboard()
-}
-const dashboardStates = computed(() => [
-  { key: 'pending', label: '待终审', color: '#d5a345', value: Number(summary.value.pending || 0) },
-  { key: 'ready', label: '待导出', color: '#4b83ee', value: Number(summary.value.ready || 0) },
-  {
-    key: 'exported',
-    label: '已导出',
-    color: '#43af87',
-    value: Number(summary.value.exported || 0)
-  },
-  { key: 'rejected', label: '未通过', color: '#e87186', value: Number(summary.value.rejected || 0) }
-])
-const dashboardDistributionStates = computed(() => [
-  {
-    key: 'pending_distribution',
-    label: '待分发',
-    color: '#8b9cb3',
-    value: Number(summary.value.pending_distribution || 0)
-  },
-  {
-    key: 'distributed',
-    label: '已分发',
-    color: '#5b8def',
-    value: Number(summary.value.distributed || 0)
-  },
-  {
-    key: 'customer_approved',
-    label: '客户审核通过',
-    color: '#2f9d71',
-    value: Number(summary.value.customer_approved || 0)
-  },
-  {
-    key: 'customer_rejected',
-    label: '客户审核不通过',
-    color: '#d45b6a',
-    value: Number(summary.value.customer_rejected || 0)
-  }
-])
-const visibleDistributionStates = computed(() =>
-  dashboardDistributionStates.value.filter((m) => global.value || m.key !== 'pending_distribution')
-)
-const LEVEL_ORDER = ['S', 'A', 'B', 'C', 'D'] as const
-const dashboardApprovedLevelStats = computed(() => summary.value.approved_level_stats || {})
-const dashboardApprovedLevelTotal = computed(() =>
-  LEVEL_ORDER.reduce((n, l) => n + Number(dashboardApprovedLevelStats.value[l] || 0), 0)
-)
-const dashboardLevelFilter = ref('ALL')
-const dashboardCalibrationLegend = computed(() =>
-  global.value
-    ? [
-        {
-          key: 'customer_approved',
-          label: '客户通过',
-          color: '#2f9d71',
-          value: Number(summary.value.customer_approved || 0)
-        },
-        {
-          key: 'customer_rejected',
-          label: '客户不通过',
-          color: '#d45b6a',
-          value: Number(summary.value.customer_rejected || 0)
-        },
-        {
-          key: 'pending_distribution',
-          label: '待分发',
-          color: '#8b9cb3',
-          value: Number(summary.value.pending_distribution || 0)
-        }
-      ]
-    : [
-        {
-          key: 'customer_approved',
-          label: '客户通过',
-          color: '#2f9d71',
-          value: Number(summary.value.customer_approved || 0)
-        },
-        {
-          key: 'customer_rejected',
-          label: '客户不通过',
-          color: '#d45b6a',
-          value: Number(summary.value.customer_rejected || 0)
-        }
-      ]
-)
-const dashboardCalibrationRing = computed(() => {
-  const states = dashboardCalibrationLegend.value
-  const total = states.reduce((n, s) => n + s.value, 0)
-  if (!total) return '#edf1f6'
-  let at = 0
-  return (
-    'conic-gradient(' +
-    states
-      .map((s) => {
-        const start = at
-        at += (s.value / total) * 100
-        return `${s.color} ${start}% ${at}%`
-      })
-      .join(',') +
-    ')'
-  )
-})
-const dashboardCalibrationTotal = computed(() => Number(summary.value.distributed || 0))
-function approvedLevelPercent(lvl: string) {
-  const total = dashboardApprovedLevelTotal.value
-  if (!total) return 0
-  return Math.round((Number(dashboardApprovedLevelStats.value[lvl] || 0) / total) * 100)
-}
-function selectApprovedLevel(level: string) {
-  dashboardLevelFilter.value = level
-  if (dashboardDetail.value !== 'customer_approved') dashboardDetail.value = 'customer_approved'
-}
-const orgCalibrationSummary = computed(() => {
-  const list = summary.value.organizations || []
-  return list.find((o: any) => Number(o.total) > 0) || list[0] || null
-})
-const distributionStateKeys = new Set([
-  'pending_distribution',
-  'distributed',
-  'customer_approved',
-  'customer_rejected'
-])
-function openDashboardDetail(key: string) {
-  dashboardLevelFilter.value = 'ALL'
-  dashboardDetail.value = key
-  if (distributionStateKeys.has(key) && dashboardTimeBasis.value !== 'distribute') {
-    dashboardTimeBasis.value = 'distribute'
-    applyDashboard()
-  }
-}
-function onDistributionSynced(payload?: {
-  distributeDate?: string
-  synced?: number
-  batchId?: number
-}) {
-  const day =
-    payload?.distributeDate || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
-  dashboardTimeBasis.value = 'distribute'
-  dashboardStart.value = day
-  dashboardEnd.value = day
-  dashboardAppliedStart.value = day
-  dashboardAppliedEnd.value = day
-  dashboardDetail.value = 'distributed'
+  dashboardKey.value++
   go('dashboard')
 }
-function openApprovedAccounts() {
-  accountViewFilter.value = 'customer_approved'
-  go('accounts')
+// 看板里的卡片点击后要带筛选跳到别的页面。
+function navigateFromView(target: string, preset: NavPreset) {
+  if (preset.historyStatus) historyStatus.value = preset.historyStatus
+  if (preset.historyTab) historyTab.value = preset.historyTab
+  if (preset.accountViewFilter) accountViewFilter.value = preset.accountViewFilter
+  go(target)
 }
-const dashboardRing = computed(() => {
-  const total = dashboardStates.value.reduce((n, s) => n + s.value, 0)
-  if (!total) return '#edf1f6'
-  let at = 0
-  return (
-    'conic-gradient(' +
-    dashboardStates.value
-      .map((s) => {
-        const start = at
-        at += (s.value / total) * 100
-        return `${s.color} ${start}% ${at}%`
-      })
-      .join(',') +
-    ')'
-  )
-})
-const dashboardOrganizations = computed(() =>
-  [...(summary.value.organizations || [])]
-    .sort((a, b) => Number(b.total) - Number(a.total))
-    .filter((o) => Number(o.total) > 0)
-    .slice(0, 10)
-)
+function markUpdated() {
+  lastUpdated.value = new Date().toLocaleTimeString('zh-CN', {
+    hour12: false,
+    timeZone: 'Asia/Shanghai'
+  })
+}
+function refreshPage() {
+  if (selfLoadedPages.includes(page.value)) void activeView.value?.refresh?.()
+  else void load()
+}
 async function removeOrganization(row: any, child = false) {
   try {
     await ElMessageBox.confirm(
@@ -307,10 +155,6 @@ const login = ref({ username: '', password: '' }),
   users = ref<any[]>([]),
   imports = ref<any[]>([]),
   accounts = ref<any[]>([]),
-  exports = ref<any[]>([]),
-  logs = ref<any[]>([]),
-  summary = ref<any>({ organizations: [] }),
-  settings = ref({ min_followers_douyin: 0, min_followers_xiaohongshu: 0, min_works: 50 }),
   total = ref(0),
   after = ref(0),
   next = ref(0),
@@ -319,28 +163,10 @@ const login = ref({ username: '', password: '' }),
   sourceOrg = ref<number>(),
   selectedBatch = ref<any>(null),
   rows = ref<any[]>([]),
-  rowAfter = ref(0),
-  autoConfirm = ref(true),
-  exportKey = ref('')
+  rowAfter = ref(0)
 // 前端角色判断只用于控制界面，真实权限由后端校验。
 const global = computed(() => me.value?.role === 'SUPER_ADMIN'),
   manage = computed(() => ['SUPER_ADMIN', 'ORG_ADMIN'].includes(me.value?.role))
-const roleNames: Record<string, string> = {
-  SUPER_ADMIN: '高级管理员',
-  ORG_ADMIN: '机构管理员',
-  OPERATOR: '普通用户'
-}
-const labels: Record<string, string> = {
-  QUEUED: '排队中',
-  RUNNING: '处理中',
-  COMPLETED: '已完成',
-  FAILED: '处理失败',
-  READY: '待导出',
-  REJECTED: '未通过',
-  EXPORTED: '已导出',
-  ACCEPTED: '已接收',
-  DUPLICATE: '重复'
-}
 const navigation = computed(() =>
   [
     { id: 'reviews', label: '审核', icon: Check, show: global.value },
@@ -420,7 +246,7 @@ function disableImportEnd(value: Date) {
 }
 const accountOrg = ref(0),
   pageSize = ref(24),
-  accountViewFilter = ref<'all' | 'pending' | 'customer_approved' | 'customer_rejected'>('all'),
+  accountViewFilter = ref<AccountViewFilter>('all'),
   accountCustomerStatus = ref('')
 const loading = ref(false),
   lastUpdated = ref(''),
@@ -609,39 +435,6 @@ function clearFile() {
   pickerVersion.value++
   error.value = ''
 }
-const fileSize = (size: number) =>
-  size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
-function auditDetail(detail: Record<string, unknown>) {
-  const names: Record<string, string> = {
-    batch_id: '导入批次',
-    export_id: '导出批次',
-    source_org: '来源机构',
-    kind: '类型',
-    total: '总行数',
-    accepted: '有效',
-    rejected: '异常',
-    duplicates: '重复',
-    keys_added: '新增查重键',
-    id: '编号',
-    name: '名称',
-    user_id: '用户编号',
-    role: '角色',
-    can_import: '允许导入',
-    active: '启用',
-    min_followers_douyin: '抖音最低粉丝量',
-    min_followers_xiaohongshu: '小红书最低粉丝量',
-    min_works: '最低作品数',
-    MinFollowersDouyin: '抖音最低粉丝量',
-    MinFollowersXiaohongshu: '小红书最低粉丝量',
-    MinWorks: '最低作品数'
-  }
-  return Object.entries(detail || {})
-    .map(
-      ([k, v]) =>
-        `${names[k] || k}：${typeof v === 'boolean' ? (v ? '是' : '否') : roleNames[String(v)] || ({ HISTORY: '历史查重', SUPPLIER: '供应商提报' } as Record<string, string>)[String(v)] || String(v)}`
-    )
-    .join(' · ')
-}
 const title = computed(() => navigation.value.find((n) => n.id === page.value)?.label || '导入账号')
 const availableRoles = computed(() =>
   Object.entries(roleNames).filter(
@@ -736,6 +529,7 @@ async function loadHistory(silent = false) {
   }
 }
 async function load(silent = false) {
+  if (selfLoadedPages.includes(page.value)) return
   const request = ++requestNumber,
     target = page.value,
     owner = me.value?.id
@@ -745,15 +539,6 @@ async function load(silent = false) {
   }
   try {
     let result: any
-    if (target === 'dashboard')
-      result = await api(
-        '/dashboard?start_date=' +
-          dashboardAppliedStart.value +
-          '&end_date=' +
-          dashboardAppliedEnd.value +
-          '&time_basis=' +
-          dashboardTimeBasis.value
-      )
     if (target === 'organizations') result = await loadDirectory()
     if (target === 'groups') result = await api('/groups')
     if (target === 'users') {
@@ -799,11 +584,7 @@ async function load(silent = false) {
         accountParams.set('customer_audit_status', accountCustomerStatus.value)
       result = await api('/accounts?' + accountParams)
     }
-    if (target === 'exports') result = await api('/exports')
-    if (target === 'settings') result = await api('/settings')
-    if (target === 'logs') result = await api('/audit')
     if (request !== requestNumber || target !== page.value || owner !== me.value?.id) return
-    if (target === 'dashboard') summary.value = result
     if (target === 'organizations') {
       orgs.value = result.organizations
       groupList.value = result.groups
@@ -824,11 +605,6 @@ async function load(silent = false) {
       total.value = result.total
       next.value = result.next
     }
-    if (target === 'exports') exports.value = result
-    if (target === 'settings') {
-      settings.value = result
-    }
-    if (target === 'logs') logs.value = result
     lastUpdated.value = new Date().toLocaleTimeString('zh-CN', {
       hour12: false,
       timeZone: 'Asia/Shanghai'
@@ -870,7 +646,7 @@ function edit(kind: string, row?: any) {
     : kind === 'user'
       ? {
           org_id: global.value ? supplierOrgs.value[0]?.id || me.value.org_id : me.value.org_id,
-          group_id: me.value.role === 'GROUP_ADMIN' ? me.value.group_id : null,
+          group_id: null,
           username: '',
           nickname: '',
           role: 'OPERATOR',
@@ -901,8 +677,6 @@ async function save() {
       formErrors.value.password = '密码至少需要 6 字节'
     if (new TextEncoder().encode(f.password || '').length > 72)
       formErrors.value.password = '密码不能超过 72 字节'
-    if (f.role === 'GROUP_ADMIN' && !f.group_id)
-      formErrors.value.group_id = '请为群组管理员指定群组'
   }
   if (dialog.value === 'password') {
     if (!f.current) formErrors.value.current = '请输入原密码'
@@ -931,7 +705,7 @@ async function save() {
         password: f.password,
         role: f.role,
         active: f.active,
-        can_import: f.role === 'VIEWER' ? false : f.can_import
+        can_import: f.can_import
       })
     if (dialog.value === 'password') {
       await api('/password', 'PUT', f)
@@ -1039,26 +813,12 @@ async function failures(batch?: number) {
     )
   })
 }
-async function createExport() {
-  await action(async () => {
-    if (!exportKey.value) exportKey.value = createIdempotencyKey()
-    const d = await api('/exports', 'POST', { auto_confirm: autoConfirm.value }, exportKey.value)
-    exportKey.value = ''
-    ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`)
-    await load()
-  })
-}
-const dashboardExportId = ref<number | null>(null)
 watch(
   () => me.value?.id,
   () => {
     directoryLoaded = false
     reviewLogsOpen.value = false
-    dashboardExportId.value = null
-    exportKey.value = ''
-    dashboardDetail.value = ''
     accounts.value = []
-    summary.value = {}
     total.value = 0
     next.value = 0
     accountOrg.value = 0
@@ -1066,39 +826,6 @@ watch(
     importEnd.value = ''
   }
 )
-async function dashboardExport() {
-  await action(async () => {
-    if (dashboardExportId.value) {
-      await download(`/exports/${dashboardExportId.value}/file`, '终审通过账号.xlsx')
-      return
-    }
-    if (!exportKey.value) exportKey.value = createIdempotencyKey()
-    const result = await api('/exports', 'POST', { auto_confirm: true }, exportKey.value)
-    exportKey.value = ''
-    await load()
-    if (!result.accepted) {
-      ElMessage.info(
-        result.rejected
-          ? `本次 ${result.rejected} 条账号查重未通过，无可导出数据`
-          : '暂无终审通过且未导出的账号'
-      )
-      return
-    }
-    dashboardExportId.value = result.id
-    ElMessage.success(`已生成 ${result.accepted} 条终审通过账号，可重复下载本次文件`)
-    await download(`/exports/${result.id}/file`, '终审通过账号.xlsx')
-  })
-}
-async function confirmExport(id: number) {
-  await action(async () => {
-    await api(`/exports/${id}/confirm`, 'POST')
-    ElMessage.success('已确认登记')
-    await load()
-  })
-}
-const date = (v: string) =>
-  new Date(v).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
-const count = (v: number) => Number(v || 0).toLocaleString()
 function orgTone(name: string) {
   const id = Number(orgs.value.find((o) => o.name === name)?.id)
   const n =
@@ -1106,49 +833,6 @@ function orgTone(name: string) {
       ? id
       : Array.from(name || '').reduce((sum, ch) => sum + ch.charCodeAt(0), 0)
   return 'tone-' + (Math.abs(n) % 6)
-}
-function validHomepage(url?: string) {
-  return /^https?:\/\//.test(url || '')
-}
-function isBeikeFail(reason: string) {
-  return /不通过|失败|拒绝|驳回|不符合|不符|无法|异常|注销|重复|不完整|缺失|不足|未提供|无效/.test(
-    reason || ''
-  )
-}
-function beikeFail(a: any) {
-  if (a?.review_state === 'REJECTED' || a?.status === 'REJECTED') return true
-  if (a?.review_state === 'APPROVED') return false
-  return isBeikeFail(a?.reason || '')
-}
-function showBeike(a: any) {
-  return (
-    a?.review_state === 'APPROVED' ||
-    a?.review_state === 'REJECTED' ||
-    a?.status === 'REJECTED' ||
-    !!(a?.reason || '').trim()
-  )
-}
-const shortDate = (v: string) => {
-  const d = new Date(v)
-  return `${String(d.getFullYear()).slice(-2)}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
-}
-const isBlankNote = (v?: string) => !v || !v.trim() || ['-', '—', '无', '暂无'].includes(v.trim())
-function customerReason(a: any) {
-  return a.customer_audit_status === '审核不通过' && !isBlankNote(a.customer_reject_reason)
-    ? a.customer_reject_reason.trim()
-    : ''
-}
-function customerNote(a: any) {
-  return !isBlankNote(a.customer_note) ? a.customer_note.trim() : ''
-}
-function hasCustomer(a: any) {
-  return !!(
-    a.distribute_time ||
-    a.customer_level ||
-    a.customer_audit_status ||
-    customerReason(a) ||
-    customerNote(a)
-  )
 }
 const supplierOrgs = computed(() => orgs.value.filter((o) => o.kind === 'SUPPLIER' && o.active))
 let timer: ReturnType<typeof setInterval>
@@ -1203,12 +887,6 @@ onUnmounted(() => {
   window.removeEventListener('hashchange', hashChanged)
   document.removeEventListener('visibilitychange', resumePolling)
 })
-watch(
-  () => form.value.role,
-  (r) => {
-    if (r === 'VIEWER') form.value.can_import = false
-  }
-)
 watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'comfortable'))
 watch(
   () => form.value.org_id,
@@ -1222,110 +900,7 @@ watch(
 </script>
 <template>
   <div v-if="booting" class="boot">正在连接协作平台…</div>
-  <div v-else-if="!me" class="login-scene">
-    <!-- 顶部通栏沉浸式品牌栏 -->
-    <header class="login-header">
-      <div class="login-brand">
-        <img src="/app_logo.png?v=20261007" alt="贝壳 Logo" class="brand-logo" />
-        <div class="brand-text">
-          <span class="brand-title">贝壳新媒体平台</span>
-        </div>
-      </div>
-      <div class="header-tag">
-        <span>数据有来源 · 协作有边界</span>
-      </div>
-    </header>
-
-    <div class="login-container">
-      <section class="login-card-section">
-        <div class="glass-login-card">
-          <div class="card-header">
-            <h2>账号登录</h2>
-            <p>欢迎使用贝壳新媒体平台</p>
-          </div>
-
-          <el-alert
-            v-if="error"
-            :title="error"
-            type="error"
-            :closable="false"
-            show-icon
-            class="login-error-alert"
-          />
-
-          <form class="new-login-form" @submit.prevent="signIn">
-            <div class="form-group">
-              <label for="login-account" class="input-label">账号</label>
-              <el-input
-                id="login-account"
-                v-model="login.username"
-                :prefix-icon="UserIcon"
-                :disabled="busy"
-                name="username"
-                autocomplete="username"
-                placeholder="请输入账号"
-                clearable
-              />
-            </div>
-
-            <div class="form-group">
-              <label for="login-password" class="input-label">密码</label>
-              <el-input
-                id="login-password"
-                v-model="login.password"
-                :prefix-icon="Lock"
-                :disabled="busy"
-                name="password"
-                autocomplete="current-password"
-                type="password"
-                show-password
-                placeholder="请输入登录密码"
-              />
-            </div>
-
-            <el-button
-              native-type="submit"
-              type="primary"
-              :loading="busy"
-              :disabled="!login.username.trim() || !login.password"
-              class="new-login-button"
-            >
-              <span>{{ busy ? '正在验证登录…' : '登录工作台' }}</span>
-            </el-button>
-          </form>
-        </div>
-      </section>
-      <section class="login-hero-view">
-        <div class="login-hero-panel">
-          <div class="hero-badge">BEIKE COLLABORATION</div>
-          <h1 class="hero-title">
-            让协作，<br />
-            <span>向更远处生长。</span>
-          </h1>
-          <p class="hero-subtitle">连接每一份创作可能 · 驱动高效、安全的数据协同与交付</p>
-          <div class="hero-capsules">
-            <div class="capsule-item">
-              <span class="capsule-dot"></span>
-              <span>高效提报入库</span>
-            </div>
-            <div class="capsule-item">
-              <span class="capsule-dot"></span>
-              <span>机构数据隔离</span>
-            </div>
-            <div class="capsule-item">
-              <span class="capsule-dot"></span>
-              <span>全链路查重交付</span>
-            </div>
-          </div>
-
-          <div class="hero-status-pill">
-            <span class="status-pulse"></span>
-            <span>机构独立管理 · 操作记录可追溯</span>
-          </div>
-        </div>
-      </section>
-    </div>
-  </div>
+  <LoginView v-else-if="!me" v-model="login" :busy="busy" :error="error" @submit="signIn" />
   <div v-else :class="['workspace', { 'density-compact': compact }]">
     <header
       v-if="['accounts', 'profile', 'review-logs'].includes(page)"
@@ -1446,7 +1021,7 @@ watch(
               v-if="page !== 'dashboard'"
               :icon="Refresh"
               :loading="loading"
-              @click="load()"
+              @click="refreshPage"
               >刷新</el-button
             >
           </div>
@@ -1537,9 +1112,7 @@ watch(
                     ? '高级管理员功能'
                     : me.role === 'ORG_ADMIN'
                       ? '机构管理员功能'
-                      : me.role === 'GROUP_ADMIN'
-                        ? '群组管理员功能'
-                        : '常用功能'
+                      : '常用功能'
                 }}
               </h2>
             </div>
@@ -1583,376 +1156,16 @@ watch(
           </section>
           <el-button class="profile-return-action" @click="go('accounts')">返回首页</el-button>
         </section>
-        <template v-if="page === 'dashboard'"
-          ><section class="panel dashboard-filter">
-            <div class="dashboard-filter-head">
-              <h3>全局筛选</h3>
-              <span class="filter-tip">每日 00:00 至 23:59（当前状态：可查询）</span>
-            </div>
-            <div class="dashboard-filter-bar">
-              <label class="dashboard-date"
-                >开始时间<el-date-picker
-                  v-model="dashboardStart"
-                  type="date"
-                  value-format="YYYY-MM-DD"
-                  placeholder="年 / 月 / 日 --:--" /></label
-              ><label class="dashboard-date"
-                >结束时间<el-date-picker
-                  v-model="dashboardEnd"
-                  type="date"
-                  value-format="YYYY-MM-DD"
-                  placeholder="年 / 月 / 日 --:--" /></label
-              ><label class="dashboard-time-basis"
-                >时间维度<el-select v-model="dashboardTimeBasis" @change="applyDashboard"
-                  ><el-option label="制作时间" value="distribute" /><el-option
-                    label="入库时间"
-                    value="storage" /></el-select
-              ></label>
-              <div class="dashboard-shortcuts">
-                <el-button @click="dashboardQuick(1)">当日</el-button
-                ><el-button @click="dashboardQuick(7)">近7天</el-button
-                ><el-button @click="dashboardQuick(30)">近30天</el-button>
-              </div>
-            </div>
-            <div class="dashboard-filter-footer">
-              <el-button type="primary" :loading="loading" @click="applyDashboard"
-                >应用筛选</el-button
-              ><el-button
-                v-if="global"
-                type="success"
-                :icon="Download"
-                :loading="busy"
-                @click="dashboardExport"
-                >{{ dashboardExportId ? '重新下载' : '导出结果' }}</el-button
-              ><el-button
-                @click="
-                  dashboardStart = '';
-                  dashboardEnd = '';
-                  applyDashboard()
-                "
-                >清空</el-button
-              >
-              <div class="filter-pills">
-                <span
-                  >时间：{{
-                    dashboardAppliedStart || dashboardAppliedEnd
-                      ? (dashboardAppliedStart || '不限') + ' 至 ' + (dashboardAppliedEnd || '不限')
-                      : '不限'
-                  }}</span
-                ><span>维度：{{ dashboardTimeBasis === 'distribute' ? '制作' : '入库' }}</span>
-              </div>
-            </div>
-          </section>
-          <p v-if="global" class="dashboard-export-note">
-            导出范围：全部终审通过且尚未导出的账号，不受上方日期筛选影响；每批最多 5,000
-            条，包含机构信息。
-          </p>
-          <div class="dashboard-kpis dashboard-core-kpis" :class="{ 'with-history': global }">
-            <article
-              v-for="m in [
-                { key: 'total', label: '供应商入库总数', color: '#31435f' },
-                ...dashboardStates
-              ]"
-              :key="m.key"
-              :class="['kpi-metric', 'kpi-metric-' + m.key]"
-              role="button"
-              tabindex="0"
-              :aria-pressed="dashboardDetail === m.key"
-              @click="dashboardDetail = m.key"
-              @keydown.enter="dashboardDetail = m.key"
-              @keydown.space.prevent="dashboardDetail = m.key"
-            >
-              <span>{{ m.label }}</span
-              ><strong :style="{ color: m.color }">{{ count(summary[m.key]) }}</strong>
-            </article>
-            <article
-              class="dashboard-import-failed kpi-metric kpi-metric-import_failed"
-              title="重复和异常的导入行没有入库，可在导入任务中下载明细"
-              role="button"
-              tabindex="0"
-              @click="go('imports')"
-              @keydown.enter="go('imports')"
-            >
-              <span>导入失败</span><strong>{{ count(summary.import_failed) }}</strong
-              ><small
-                >重复 {{ count(summary.import_duplicate) }} · 异常
-                {{ count(summary.import_rejected) }}</small
-              >
-            </article>
-            <article
-              v-if="global"
-              class="dashboard-history-kpi kpi-metric kpi-metric-history"
-              title="查看全部有效历史记录，可在查重库继续筛选"
-              role="button"
-              tabindex="0"
-              @click="
-                historyStatus = 'ACCEPTED';
-                historyTab = 'records';
-                go('history')
-              "
-              @keydown.enter="
-                historyStatus = 'ACCEPTED';
-                historyTab = 'records';
-                go('history')
-              "
-            >
-              <span>有效历史数据</span
-              ><strong style="color: #278459">{{
-                summary.history ? count(summary.history.accepted) : '—'
-              }}</strong>
-            </article>
-          </div>
-          <div class="dashboard-distribution-section">
-            <div class="dashboard-distribution-heading">
-              <div>
-                <h3>{{ global ? '客户分发校准 · 全局' : '客户审核结果 · 本机构' }}</h3>
-                <span>{{
-                  global
-                    ? '贝壳上传评级表后在此查看全局校准结果'
-                    : '查看本机构账号的客户审核与评级结果'
-                }}</span>
-              </div>
-              <div class="dashboard-distribution-actions">
-                <el-button
-                  v-if="!global"
-                  type="primary"
-                  plain
-                  size="small"
-                  @click="openApprovedAccounts"
-                  >前往工作台查看评级账号</el-button
-                ><el-button
-                  v-if="global"
-                  type="primary"
-                  plain
-                  size="small"
-                  @click="
-                    historyTab = 'distribution';
-                    go('history')
-                  "
-                  >上传评级表</el-button
-                >
-              </div>
-            </div>
-            <div class="dashboard-kpis dashboard-distribution-kpis">
-              <article
-                v-for="m in visibleDistributionStates"
-                :key="m.key"
-                :class="['kpi-metric', 'kpi-metric-' + m.key]"
-                role="button"
-                tabindex="0"
-                :aria-pressed="dashboardDetail === m.key"
-                @click="openDashboardDetail(m.key)"
-                @keydown.enter="openDashboardDetail(m.key)"
-                @keydown.space.prevent="openDashboardDetail(m.key)"
-              >
-                <span>{{ m.label }}</span
-                ><strong :style="{ color: m.color }">{{ count(m.value) }}</strong>
-              </article>
-            </div>
-            <p v-if="!dashboardCalibrationTotal && global" class="dashboard-calibration-hint">
-              暂无校准数据。请前往「历史数据管理 → 账号评级数据校准」上传客户评级表。
-            </p>
-            <div v-if="dashboardDetail === 'customer_approved'" class="dashboard-level-board">
-              <div class="dashboard-level-board-head">
-                <h4>账号评级分布</h4>
-                <span
-                  >审核通过 {{ count(summary.customer_approved) }} 个 · 已评级
-                  {{ count(dashboardApprovedLevelTotal) }} 个</span
-                >
-              </div>
-              <div v-if="dashboardApprovedLevelTotal" class="dashboard-level-board-grid">
-                <button
-                  v-for="lvl in LEVEL_ORDER"
-                  :key="lvl"
-                  type="button"
-                  :class="[
-                    'level-board-card',
-                    'lvl-' + lvl,
-                    { active: dashboardLevelFilter === lvl }
-                  ]"
-                  @click="selectApprovedLevel(lvl)"
-                >
-                  <span class="level-letter">{{ lvl }} 级</span
-                  ><strong>{{ count(dashboardApprovedLevelStats[lvl] || 0) }}</strong
-                  ><small>{{ approvedLevelPercent(lvl) }}%</small>
-                </button>
-              </div>
-              <p v-else class="dashboard-level-board-empty">
-                暂无评级数据，上传评级表并同步后显示各级别账号数量
-              </p>
-              <button
-                v-if="dashboardLevelFilter !== 'ALL'"
-                type="button"
-                class="level-board-clear"
-                @click="dashboardLevelFilter = 'ALL'"
-              >
-                查看全部等级
-              </button>
-            </div>
-          </div>
-          <div class="dashboard-scope">
-            <span>账号状态与机构分布</span
-            ><span>{{
-              global ? '以下图表统计供应商账号，历史有效数据单独展示' : '以下图表仅统计本机构账号'
-            }}</span>
-          </div>
-          <div class="dashboard-charts">
-            <section class="panel">
-              <h3>账号状态分布</h3>
-              <div class="dashboard-ring-layout">
-                <div
-                  class="dashboard-ring"
-                  :style="{ background: dashboardRing }"
-                  role="img"
-                  :aria-label="
-                    dashboardStates.map((s) => s.label + ' ' + s.value + ' 条').join('，')
-                  "
-                >
-                  <div>
-                    <strong>{{ count(summary.total) }}</strong
-                    ><span>{{ summary.total ? '入库账号' : '暂无入库数据' }}</span>
-                  </div>
-                </div>
-                <ul class="dashboard-legend">
-                  <li v-for="s in dashboardStates" :key="s.key">
-                    <i :style="{ background: s.color }"></i><span>{{ s.label }}</span
-                    ><b>{{ count(s.value) }}</b>
-                  </li>
-                </ul>
-              </div>
-            </section>
-            <section class="panel">
-              <h3>{{ global ? '校准状态分布' : '本机构校准概况' }}</h3>
-              <div class="dashboard-ring-layout">
-                <div
-                  class="dashboard-ring dashboard-calibration-ring"
-                  :style="{ background: dashboardCalibrationRing }"
-                  role="img"
-                  :aria-label="
-                    dashboardCalibrationLegend
-                      .map((s) => s.label + ' ' + s.value + ' 条')
-                      .join('，')
-                  "
-                >
-                  <div>
-                    <strong>{{ count(dashboardCalibrationTotal) }}</strong
-                    ><span>{{ dashboardCalibrationTotal ? '已分发账号' : '暂无校准' }}</span>
-                  </div>
-                </div>
-                <ul class="dashboard-legend">
-                  <li v-for="s in dashboardCalibrationLegend" :key="s.key">
-                    <i :style="{ background: s.color }"></i><span>{{ s.label }}</span
-                    ><b>{{ count(s.value) }}</b>
-                  </li>
-                </ul>
-              </div>
-            </section>
-            <section class="panel">
-              <h3>{{ global ? '机构入库排行 · Top 10' : '本机构入库概况' }}</h3>
-              <div v-if="dashboardOrganizations.length" class="dashboard-bars">
-                <div v-for="o in dashboardOrganizations" :key="o.name">
-                  <div>
-                    <span>{{ o.name }}</span
-                    ><b>{{ count(o.total) }}</b>
-                  </div>
-                  <el-progress
-                    :percentage="(Number(o.total) / Number(dashboardOrganizations[0].total)) * 100"
-                    :show-text="false"
-                    :stroke-width="8"
-                    color="#78a2ed"
-                  />
-                </div>
-              </div>
-              <el-empty v-else description="供应商提报后将在此展示排行" :image-size="70" />
-            </section>
-          </div>
-          <section v-if="global" class="panel">
-            <div class="panel-heading">
-              <h3>机构数据明细</h3>
-              <span>全部供应商机构</span>
-            </div>
-            <el-table :data="summary.organizations" stripe empty-text="暂无机构数据"
-              ><el-table-column prop="name" label="机构名称" min-width="180" /><el-table-column
-                prop="total"
-                label="入库总数"
-                align="right"
-              /><el-table-column prop="pending" label="待终审" align="right" /><el-table-column
-                prop="ready"
-                label="待导出"
-                align="right"
-              /><el-table-column prop="exported" label="已导出" align="right" /><el-table-column
-                prop="rejected"
-                label="未通过"
-                align="right"
-              /><el-table-column prop="distributed" label="已分发" align="right" /><el-table-column
-                prop="customer_approved"
-                label="客户通过"
-                align="right"
-              /><el-table-column
-                prop="customer_rejected"
-                label="客户不通过"
-                align="right"
-              /><el-table-column
-                prop="pending_distribution"
-                label="待分发"
-                align="right"
-              /><el-table-column label="导入失败" min-width="100" align="right"
-                ><template #default="{ row }"
-                  ><b :class="{ 'import-failure-count': Number(row.import_failed) > 0 }">{{
-                    count(row.import_failed)
-                  }}</b></template
-                ></el-table-column
-              ></el-table
-            >
-          </section>
-          <section v-else-if="orgCalibrationSummary" class="panel org-calibration-summary">
-            <div class="panel-heading">
-              <h3>{{ orgCalibrationSummary.name }} · 本机构概况</h3>
-              <span>客户审核与入库汇总</span>
-            </div>
-            <div class="org-summary-grid">
-              <article>
-                <span>入库总数</span><strong>{{ count(orgCalibrationSummary.total) }}</strong>
-              </article>
-              <article>
-                <span>已分发</span><strong>{{ count(orgCalibrationSummary.distributed) }}</strong>
-              </article>
-              <article>
-                <span>客户通过</span
-                ><strong class="text-green">{{
-                  count(orgCalibrationSummary.customer_approved)
-                }}</strong>
-              </article>
-              <article>
-                <span>客户不通过</span
-                ><strong class="text-red">{{
-                  count(orgCalibrationSummary.customer_rejected)
-                }}</strong>
-              </article>
-              <article>
-                <span>待终审</span><strong>{{ count(orgCalibrationSummary.pending) }}</strong>
-              </article>
-              <article>
-                <span>已导出</span><strong>{{ count(orgCalibrationSummary.exported) }}</strong>
-              </article>
-            </div>
-          </section>
-          <DashboardDetails
-            :global="global"
-            v-if="dashboardDetail"
-            :snapshot="summary"
-            :state="dashboardDetail"
-            :start="dashboardAppliedStart"
-            :end="dashboardAppliedEnd"
-            :time-basis="dashboardTimeBasis"
-            :organizations="orgs"
-            :level-filter="dashboardDetail === 'customer_approved' ? dashboardLevelFilter : 'ALL'"
-            @rating-saved="load(true)"
-            @close="
-              dashboardDetail = '';
-              dashboardLevelFilter = 'ALL'
-            "
-        /></template>
+        <DashboardView
+          v-if="page === 'dashboard'"
+          :key="`${me.id}-${dashboardKey}`"
+          ref="activeView"
+          :global="global"
+          :organizations="orgs"
+          :preset="dashboardPreset"
+          @navigate="navigateFromView"
+          @loaded="markUpdated"
+        />
         <section v-if="page === 'history' || page === 'settings'" class="history-hub-heading">
           <h1>历史数据管理</h1>
           <nav aria-label="历史数据管理">
@@ -2518,132 +1731,14 @@ watch(
           </section>
           <section class="gallery-results" v-loading="loading">
             <div v-if="accounts?.length" class="account-gallery">
-              <article v-for="account in accounts" :key="account.id" class="account-card">
-                <div class="account-card-top">
-                  <span class="account-avatar" :class="{ 'is-douyin': account.platform === '抖音' }"
-                    ><img
-                      v-if="account.platform === '抖音' || account.platform === '小红书'"
-                      :src="
-                        account.platform === '抖音'
-                          ? '/platforms/douyin.png'
-                          : '/platforms/xiaohongshu.png'
-                      "
-                      :alt="account.platform"
-                    /><template v-else>账号</template></span
-                  >
-                  <div class="account-card-title">
-                    <h3 :title="account.nickname">{{ account.nickname }}</h3>
-                    <small class="account-id-inline" :title="account.account_id"
-                      >ID {{ account.account_id }}</small
-                    ><small v-if="account.reporter" class="account-reporter"
-                      >提报人 {{ account.reporter }}</small
-                    >
-                  </div>
-                  <div class="account-meta-stack">
-                    <div class="account-meta-row">
-                      <span class="account-org-badge" :class="orgTone(account.org_name)">{{
-                        account.org_name
-                      }}</span
-                      ><span class="account-meta-status"
-                        ><el-tooltip
-                          v-if="showBeike(account) && beikeFail(account) && account.reason"
-                          :content="account.reason"
-                          placement="top"
-                          :show-after="200"
-                          ><span class="beike-badge beike-badge-fail">不通过</span></el-tooltip
-                        ><span
-                          v-else-if="showBeike(account) && beikeFail(account)"
-                          class="beike-badge beike-badge-fail"
-                          >不通过</span
-                        ><span v-else-if="showBeike(account)" class="beike-badge beike-badge-pass"
-                          >通过</span
-                        ><span v-else class="beike-badge beike-badge-pending">待终审</span></span
-                      >
-                    </div>
-                    <div class="account-meta-row">
-                      <span v-if="account.category" class="account-category">{{
-                        account.category
-                      }}</span
-                      ><span v-else class="account-meta-empty">—</span
-                      ><span class="account-meta-date" :title="'提报 ' + date(account.imported_at)"
-                        >提报 {{ shortDate(account.imported_at) }}</span
-                      >
-                    </div>
-                  </div>
-                </div>
-                <div class="account-scroll">
-                  <div class="account-numbers">
-                    <div>
-                      <span>粉丝</span
-                      ><strong>{{
-                        account.followers == null ? '—' : count(account.followers)
-                      }}</strong>
-                    </div>
-                    <div class="account-works">
-                      <span>作品</span><strong>{{ account.works?.trim() || '—' }}</strong>
-                    </div>
-                  </div>
-                  <div
-                    v-if="hasCustomer(account)"
-                    class="account-distribution"
-                    :class="{
-                      'is-approved': account.customer_audit_status === '审核通过',
-                      'is-rejected': account.customer_audit_status === '审核不通过'
-                    }"
-                  >
-                    <div class="dist-grid">
-                      <span class="dist-label">客户审核</span
-                      ><span
-                        class="dist-status"
-                        :class="
-                          account.customer_audit_status === '审核通过'
-                            ? 'ok'
-                            : account.customer_audit_status === '审核不通过'
-                              ? 'no'
-                              : 'wait'
-                        "
-                        ><span
-                          class="audit-dot"
-                          :class="
-                            account.customer_audit_status === '审核通过'
-                              ? 'ok'
-                              : account.customer_audit_status === '审核不通过'
-                                ? 'no'
-                                : 'wait'
-                          "
-                        ></span
-                        >{{ account.customer_audit_status || '已分发' }}</span
-                      ><template v-if="account.customer_level"
-                        ><span class="dist-label">评级</span
-                        ><span class="dist-value">{{ account.customer_level }} 级</span></template
-                      ><template v-if="customerReason(account)"
-                        ><span class="dist-label">原因</span
-                        ><span class="dist-value" :title="customerReason(account)">{{
-                          customerReason(account)
-                        }}</span></template
-                      ><template v-if="customerNote(account)"
-                        ><span class="dist-label">备注</span
-                        ><span class="dist-value dist-value-note" :title="customerNote(account)">{{
-                          customerNote(account)
-                        }}</span></template
-                      >
-                    </div>
-                    <div v-if="global || account.customer_manual" class="dist-actions">
-                      <span v-if="account.customer_manual" class="dist-manual-tag">人工修正</span>
-                      <el-button v-if="global" link type="primary" size="small" @click="openRating(account)"
-                        >修正评级</el-button
-                      >
-                    </div>
-                  </div>
-                </div>
-                <footer v-if="account.distribute_time">
-                  <span class="account-imported"
-                    ><span class="date-line" :title="'分发 ' + date(account.distribute_time)"
-                      >分发 {{ shortDate(account.distribute_time) }}</span
-                    ></span
-                  >
-                </footer>
-              </article>
+              <AccountCard
+                v-for="account in accounts"
+                :key="account.id"
+                :account="account"
+                :org-tone="orgTone(account.org_name)"
+                :global="global"
+                @rate="openRating"
+              />
             </div>
             <div v-else-if="!loading" class="account-empty-note">
               {{
@@ -2662,60 +1757,7 @@ watch(
             </div>
           </section></template
         >
-        <template v-if="page === 'exports'"
-          ><section class="panel export-action">
-            <div>
-              <h3>生成客户交付文件</h3>
-              <p>按客户四列表头输出，每批最多处理 5,000 条待导出账号。</p>
-              <el-checkbox v-model="autoConfirm" :disabled="!!exportKey"
-                >导出后自动确认加入查重表</el-checkbox
-              ><small>手动确认模式也会预留查重键，防止重复交付。重复账号自动打回来源机构。</small>
-            </div>
-            <el-button type="primary" size="large" :loading="busy" @click="createExport"
-              >查重并生成 Excel</el-button
-            >
-          </section>
-          <section class="panel">
-            <div class="panel-heading">
-              <h3>导出记录</h3>
-              <el-button link type="primary" @click="failures()">下载无法导出明细</el-button>
-            </div>
-            <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次"
-              ><el-table-column prop="id" label="批次" width="85" /><el-table-column
-                label="创建时间"
-                min-width="190"
-                ><template #default="{ row }">{{ date(row.created_at) }}</template></el-table-column
-              ><el-table-column prop="accepted" label="导出条数" /><el-table-column
-                prop="rejected"
-                label="重复打回"
-              /><el-table-column label="查重登记"
-                ><template #default="{ row }"
-                  ><el-tag :type="row.auto_confirm ? 'success' : 'warning'">{{
-                    row.auto_confirm ? '已确认' : '预留待确认'
-                  }}</el-tag></template
-                ></el-table-column
-              ><el-table-column fixed="right" label="操作" width="220"
-                ><template #default="{ row }"
-                  ><el-button
-                    link
-                    type="primary"
-                    :disabled="!row.accepted"
-                    @click="
-                      action(() => download(`/exports/${row.id}/file`, '提报账号导出上传.xlsx'))
-                    "
-                    >下载文件</el-button
-                  ><el-button
-                    v-if="!row.auto_confirm"
-                    link
-                    type="primary"
-                    @click="confirmExport(row.id)"
-                    >确认登记</el-button
-                  ></template
-                ></el-table-column
-              ></el-table
-            >
-          </section></template
-        >
+        <ExportsView v-if="page === 'exports'" :key="me.id" ref="activeView" @loaded="markUpdated" />
 
         <template v-if="page === 'organizations'"
           ><section class="organization-reference-heading">
@@ -2819,7 +1861,6 @@ watch(
           <div class="panel-heading">
             <h3>机构群组</h3>
             <el-button
-              v-if="me.role !== 'GROUP_ADMIN'"
               type="primary"
               :icon="Plus"
               @click="edit('group')"
@@ -2913,99 +1954,8 @@ watch(
           >
           <p class="muted">最多显示 200 名匹配成员。停用或权限变更会立即撤销该用户的登录会话。</p>
         </section>
-        <section v-if="page === 'settings'" class="admission-settings">
-          <div class="admission-heading">
-            <span class="admission-icon"
-              ><el-icon><Setting /></el-icon
-            ></span>
-            <div>
-              <h3>账号准入规则</h3>
-              <p>设置新提报账号需要满足的条件</p>
-            </div>
-            <el-tag type="info" effect="plain">仅影响新批次</el-tag>
-          </div>
-          <div class="admission-threshold">
-            <div>
-              <h4>最低粉丝量</h4>
-              <p>按平台分别设置，设为 0 表示不限制</p>
-            </div>
-            <div class="admission-platform-grid">
-              <label class="admission-input"
-                ><span>抖音</span
-                ><el-input-number
-                  v-model="settings.min_followers_douyin"
-                  :min="0"
-                  :precision="0"
-                  :max="9007199254740991"
-                  controls-position="right"
-                  aria-label="抖音最低粉丝量" /></label
-              ><label class="admission-input"
-                ><span>小红书</span
-                ><el-input-number
-                  v-model="settings.min_followers_xiaohongshu"
-                  :min="0"
-                  :precision="0"
-                  :max="9007199254740991"
-                  controls-position="right"
-                  aria-label="小红书最低粉丝量"
-              /></label>
-            </div>
-          </div>
-          <div class="admission-threshold">
-            <div>
-              <h4>最低作品数</h4>
-              <p>提报作品数须达到该值，设为 0 表示不限制</p>
-            </div>
-            <div class="admission-input">
-              <el-input-number
-                v-model="settings.min_works"
-                :min="0"
-                :precision="0"
-                :max="9007199254740991"
-                controls-position="right"
-                aria-label="最低作品数"
-              /><span>个</span>
-            </div>
-          </div>
-          <footer class="admission-footer">
-            <span>已入库记录不受本次修改影响</span
-            ><el-button
-              type="primary"
-              :loading="busy"
-              :disabled="
-                settings.min_followers_douyin == null ||
-                settings.min_followers_xiaohongshu == null ||
-                settings.min_works == null
-              "
-              @click="
-                action(async () => {
-                await api('/settings', 'PUT', settings);
-                ElMessage.success('规则已保存');
-                })
-              "
-              >保存设置</el-button
-            >
-          </footer>
-        </section>
-        <section v-if="page === 'logs'" class="panel">
-          <div class="panel-heading">
-            <h3>操作记录</h3>
-            <span>最近 100 条</span>
-          </div>
-          <el-table v-loading="loading" :data="logs"
-            ><el-table-column label="时间" width="200"
-              ><template #default="{ row }">{{ date(row.created_at) }}</template></el-table-column
-            ><el-table-column prop="nickname" label="操作人" width="150" /><el-table-column
-              prop="action"
-              label="操作"
-              width="160"
-            /><el-table-column label="详情"
-              ><template #default="{ row }"
-                ><span class="audit-detail">{{ auditDetail(row.detail) }}</span></template
-              ></el-table-column
-            ></el-table
-          >
-        </section>
+        <SettingsView v-if="page === 'settings'" :key="me.id" ref="activeView" @loaded="markUpdated" />
+        <LogsView v-if="page === 'logs'" :key="me.id" ref="activeView" @loaded="markUpdated" />
       </main>
     </div>
   </div>
@@ -3181,7 +2131,6 @@ watch(
                 :label="label" /></el-select></el-form-item
           ><el-form-item
             label="所属二级机构"
-            :required="form.role === 'GROUP_ADMIN'"
             :error="formErrors.group_id"
             ><el-select
               v-model="form.group_id"
@@ -3196,7 +2145,7 @@ watch(
         </div>
         <div class="permission-box">
           <div><b>允许导入数据</b><small>启用后可上传供应商提报，管理员可随时撤销</small></div>
-          <el-switch v-model="form.can_import" :disabled="form.role === 'VIEWER'" /></div
+          <el-switch v-model="form.can_import" /></div
       ></template>
       <template v-if="dialog === 'password'"
         ><el-form-item label="原密码" required :error="formErrors.current"

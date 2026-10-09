@@ -1,0 +1,91 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { ElMessage } from 'element-plus'
+import { api, createIdempotencyKey, download } from '../api'
+import { useAction } from '../composables/useAction'
+import { useLoader } from '../composables/useLoader'
+import { date } from '../utils/format'
+
+const emit = defineEmits<{ loaded: [] }>()
+const exports = ref<any[]>([])
+const autoConfirm = ref(true)
+// 同一次点击重试时复用幂等键，避免网络重发造成重复导出。
+const exportKey = ref('')
+const { busy, run } = useAction()
+const { loading, refresh } = useLoader(
+  () => api('/exports'),
+  (data) => {
+    exports.value = data
+    emit('loaded')
+  }
+)
+
+const createExport = () =>
+  run(async () => {
+    if (!exportKey.value) exportKey.value = createIdempotencyKey()
+    const d = await api('/exports', 'POST', { auto_confirm: autoConfirm.value }, exportKey.value)
+    exportKey.value = ''
+    ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`)
+    await refresh(true)
+  })
+const confirmExport = (id: number) =>
+  run(async () => {
+    await api(`/exports/${id}/confirm`, 'POST')
+    ElMessage.success('已确认登记')
+    await refresh(true)
+  })
+const downloadFile = (id: number) =>
+  run(() => download(`/exports/${id}/file`, '提报账号导出上传.xlsx'))
+const downloadFailures = () =>
+  run(() => download('/rejections.xlsx', '导入及交付失败明细.xlsx'))
+
+void refresh()
+defineExpose({ refresh })
+</script>
+
+<template>
+  <section class="panel export-action">
+    <div>
+      <h3>生成客户交付文件</h3>
+      <p>按客户四列表头输出，每批最多处理 5,000 条待导出账号。</p>
+      <el-checkbox v-model="autoConfirm" :disabled="!!exportKey">
+        导出后自动确认加入查重表
+      </el-checkbox>
+      <small>手动确认模式也会预留查重键，防止重复交付。重复账号自动打回来源机构。</small>
+    </div>
+    <el-button type="primary" size="large" :loading="busy" @click="createExport">
+      查重并生成 Excel
+    </el-button>
+  </section>
+  <section class="panel">
+    <div class="panel-heading">
+      <h3>导出记录</h3>
+      <el-button link type="primary" @click="downloadFailures">下载无法导出明细</el-button>
+    </div>
+    <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次">
+      <el-table-column prop="id" label="批次" width="85" />
+      <el-table-column label="创建时间" min-width="190">
+        <template #default="{ row }">{{ date(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column prop="accepted" label="导出条数" />
+      <el-table-column prop="rejected" label="重复打回" />
+      <el-table-column label="查重登记">
+        <template #default="{ row }">
+          <el-tag :type="row.auto_confirm ? 'success' : 'warning'">
+            {{ row.auto_confirm ? '已确认' : '预留待确认' }}
+          </el-tag>
+        </template>
+      </el-table-column>
+      <el-table-column fixed="right" label="操作" width="220">
+        <template #default="{ row }">
+          <el-button link type="primary" :disabled="!row.accepted" @click="downloadFile(row.id)">
+            下载文件
+          </el-button>
+          <el-button v-if="!row.auto_confirm" link type="primary" @click="confirmExport(row.id)">
+            确认登记
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+  </section>
+</template>

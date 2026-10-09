@@ -2,10 +2,11 @@
 import { computed, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Download } from '@element-plus/icons-vue'
-import { api, download } from './api'
-import CustomerRatingDialog from './components/CustomerRatingDialog.vue'
-import { CUSTOMER_APPROVED } from './constants/rating'
-import type { RatingAccount } from './types/rating'
+import { api, download } from '../api'
+import CustomerRatingDialog from './CustomerRatingDialog.vue'
+import { CUSTOMER_APPROVED } from '../constants/rating'
+import type { RatingAccount } from '../types/rating'
+import { validHomepage } from '../utils/account'
 const props = defineProps<{
   state: string
   start: string
@@ -111,9 +112,6 @@ function back() {
   if (loading.value || !trail.value.length) return
   after.value = trail.value.pop() || 0
   void load()
-}
-function validHomepage(url?: string) {
-  return /^https?:\/\//.test(url || '')
 }
 const stateLabel = (r: any) =>
   r.status === 'EXPORTED'

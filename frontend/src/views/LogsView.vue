@@ -1,0 +1,40 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { api } from '../api'
+import { useLoader } from '../composables/useLoader'
+import { auditDetail } from '../utils/audit'
+import { date } from '../utils/format'
+
+const emit = defineEmits<{ loaded: [] }>()
+const logs = ref<any[]>([])
+const { loading, refresh } = useLoader(
+  () => api('/audit'),
+  (data) => {
+    logs.value = data
+    emit('loaded')
+  }
+)
+void refresh()
+defineExpose({ refresh })
+</script>
+
+<template>
+  <section class="panel">
+    <div class="panel-heading">
+      <h3>操作记录</h3>
+      <span>最近 100 条</span>
+    </div>
+    <el-table v-loading="loading" :data="logs">
+      <el-table-column label="时间" width="200">
+        <template #default="{ row }">{{ date(row.created_at) }}</template>
+      </el-table-column>
+      <el-table-column prop="nickname" label="操作人" width="150" />
+      <el-table-column prop="action" label="操作" width="160" />
+      <el-table-column label="详情">
+        <template #default="{ row }">
+          <span class="audit-detail">{{ auditDetail(row.detail) }}</span>
+        </template>
+      </el-table-column>
+    </el-table>
+  </section>
+</template>

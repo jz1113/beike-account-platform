@@ -2,7 +2,8 @@
 import { computed, ref, onMounted, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { Filter, Document, HomeFilled, Download, Check, Close } from '@element-plus/icons-vue'
-import { api, download } from './api'
+import { api, download } from '../api'
+import { date } from '../utils/format'
 
 const props = defineProps<{ mode: string; user: any; organizations: any[]; groups?: any[] }>()
 const emit = defineEmits<{ navigate: [page: string] }>()
@@ -490,8 +491,6 @@ function previous() {
   before.value = trail.value.pop() || 0
   void load()
 }
-const date = (value: string) =>
-  new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 
 watch(() => props.mode, search)
 onMounted(load)

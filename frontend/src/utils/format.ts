@@ -1,0 +1,42 @@
+/** 北京时间的完整日期时间，如 2026/10/09 18:30:00。 */
+export const date = (v: string) =>
+  new Date(v).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
+
+/** 短日期，如 26/10/09。 */
+export const shortDate = (v: string) => {
+  const d = new Date(v)
+  return `${String(d.getFullYear()).slice(-2)}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
+}
+
+/** 千分位数字。 */
+export const count = (v: number) => Number(v || 0).toLocaleString()
+
+/** 文件大小。 */
+export const fileSize = (size: number) =>
+  size < 1048576 ? `${(size / 1024).toFixed(1)} KB` : `${(size / 1048576).toFixed(1)} MB`
+
+/** Date 转本地 YYYY-MM-DD。 */
+export function dateKey(value: Date) {
+  return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`
+}
+
+/** 北京时间今天的 YYYY-MM-DD。 */
+export const beijingToday = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
+
+/** 把状态分布生成 conic-gradient 圆环背景。 */
+export function conicRing(states: { value: number; color: string }[]) {
+  const total = states.reduce((n, s) => n + s.value, 0)
+  if (!total) return '#edf1f6'
+  let at = 0
+  return (
+    'conic-gradient(' +
+    states
+      .map((s) => {
+        const start = at
+        at += (s.value / total) * 100
+        return `${s.color} ${start}% ${at}%`
+      })
+      .join(',') +
+    ')'
+  )
+}

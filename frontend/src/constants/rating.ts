@@ -10,5 +10,6 @@ export const RATING_SOURCE_LABELS: Record<string, string> = {
   SHEET_OVERRIDE: '评级表覆盖'
 }
 
-/** 判断备注/原因是否为空占位（评级表中用 "-" 表示无）。 */
-export const isBlankNote = (value?: string | null) => !value || !value.trim() || value.trim() === '-'
+/** 判断备注/原因是否为空占位（评级表中用 "-" 等表示无）。 */
+export const isBlankNote = (value?: string | null) =>
+  !value || !value.trim() || ['-', '—', '无', '暂无'].includes(value.trim())
