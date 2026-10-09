@@ -5,8 +5,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5178 --strictPort",
-    "build": "vue-tsc --noEmit && vite build",
-    "format": "prettier --write \"src/**/*.{vue,ts,css}\" && node scripts/fix-vue-handlers.mjs"
+    "format": "prettier --write \"src/**/*.{vue,ts,css}\"",
+    "format:check": "prettier --check \"src/**/*.{vue,ts,css}\"",
+    "build": "prettier --check \"src/**/*.{vue,ts,css}\" && vue-tsc --noEmit && vite build"
   },
   "dependencies": {
     "@element-plus/icons-vue": "2.3.2",

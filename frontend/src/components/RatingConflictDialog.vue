@@ -32,7 +32,10 @@ const describe = (status?: string, level?: string, reason?: string, note?: strin
     .join(' · ')
 
 function submit() {
-  emit('confirm', selected.value.map((r) => r.matched_internal_id))
+  emit(
+    'confirm',
+    selected.value.map((r) => r.matched_internal_id)
+  )
   emit('update:modelValue', false)
 }
 function cancel() {
@@ -93,7 +96,9 @@ function cancel() {
     <template #footer>
       <el-button @click="cancel">取消本次同步</el-button>
       <el-button type="primary" @click="submit">
-        {{ selectedCount ? `覆盖 ${selectedCount} 个，其余保留人工修正` : '全部保留人工修正并继续' }}
+        {{
+          selectedCount ? `覆盖 ${selectedCount} 个，其余保留人工修正` : '全部保留人工修正并继续'
+        }}
       </el-button>
     </template>
   </el-dialog>

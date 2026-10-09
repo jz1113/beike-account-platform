@@ -84,7 +84,8 @@ const emit = defineEmits<{ submit: [] }>()
         <div class="login-hero-panel">
           <div class="hero-badge">BEIKE COLLABORATION</div>
           <h1 class="hero-title">
-            让协作，<br />
+            让协作，
+            <br />
             <span>向更远处生长。</span>
           </h1>
           <p class="hero-subtitle">连接每一份创作可能 · 驱动高效、安全的数据协同与交付</p>

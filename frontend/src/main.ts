@@ -1,8 +1,9 @@
 import { createApp } from 'vue'
-import ElementPlus from 'element-plus'
-import zhCn from 'element-plus/es/locale/lang/zh-cn'
-import 'element-plus/dist/index.css'
-import './style.css'
+import { installElement } from './plugins/element'
+import './styles/index.css'
 import './login.css'
 import App from './App.vue'
-createApp(App).use(ElementPlus, { locale: zhCn }).mount('#app')
+
+const app = createApp(App)
+installElement(app)
+app.mount('#app')

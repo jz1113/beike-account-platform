@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent, computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from './plugins/element'
 import {
   DataAnalysis,
   OfficeBuilding,
@@ -826,6 +826,40 @@ watch(
     importEnd.value = ''
   }
 )
+// 模板里的多语句点击处理统一收敛为函数，避免内联多语句（Prettier 会破坏其语法）。
+function openHistory(tab: string) {
+  historyTab.value = tab
+  go('history')
+}
+function filterHistoryStatus(status: string) {
+  historyStatus.value = status
+  historySearch()
+}
+function resetHistoryFilters() {
+  historyPlatform.value = 'ALL'
+  historyStatus.value = 'ALL'
+  historyQuery.value = ''
+  historySearch()
+}
+function resetImportFilters() {
+  importSearch.value = ''
+  importFilter.value = ''
+}
+function clearImportDates() {
+  importStart.value = ''
+  importEnd.value = ''
+  accountSearch()
+}
+function showUsers(orgId: number, groupId = 0) {
+  userOrgFilter.value = orgId
+  userGroupFilter.value = groupId
+  go('users')
+}
+function filterUsers(orgId: number) {
+  userOrgFilter.value = orgId
+  userGroupFilter.value = 0
+  void load()
+}
 function orgTone(name: string) {
   const id = Number(orgs.value.find((o) => o.name === name)?.id)
   const n =
@@ -835,8 +869,24 @@ function orgTone(name: string) {
   return 'tone-' + (Math.abs(n) % 6)
 }
 const supplierOrgs = computed(() => orgs.value.filter((o) => o.kind === 'SUPPLIER' && o.active))
-let timer: ReturnType<typeof setInterval>
+// 只有存在排队/处理中的导入任务时才轮询，空闲时不留定时器。
+let timer: ReturnType<typeof setInterval> | undefined
 let lastImportListRefresh = 0
+const importRunning = (state?: string) => ['QUEUED', 'RUNNING'].includes(state || '')
+const needsPolling = computed(
+  () =>
+    !!me.value &&
+    (importRunning(currentImport.value?.state) ||
+      (['imports', 'supplier', 'history'].includes(page.value) && runningImports.value > 0))
+)
+watch(
+  needsPolling,
+  (on) => {
+    clearInterval(timer)
+    timer = on ? setInterval(pollImports, 5000) : undefined
+  },
+  { immediate: true }
+)
 function pollImports() {
   if (document.hidden || !me.value || busy.value || loading.value) return
   void checkCurrentImport()
@@ -879,7 +929,6 @@ onMounted(() => {
   window.addEventListener('unauthorized', expired)
   window.addEventListener('hashchange', hashChanged)
   document.addEventListener('visibilitychange', resumePolling)
-  timer = setInterval(pollImports, 5000)
 })
 onUnmounted(() => {
   clearInterval(timer)
@@ -1171,27 +1220,18 @@ watch(
           <nav aria-label="历史数据管理">
             <button
               :class="{ active: page === 'history' && historyTab === 'records' }"
-              @click="
-                historyTab = 'records';
-                go('history')
-              "
+              @click="openHistory('records')"
             >
               查重库</button
             ><button
               :class="{ active: page === 'history' && historyTab === 'upload' }"
-              @click="
-                historyTab = 'upload';
-                go('history')
-              "
+              @click="openHistory('upload')"
             >
               历史导入</button
             ><button
               v-if="global"
               :class="{ active: page === 'history' && historyTab === 'distribution' }"
-              @click="
-                historyTab = 'distribution';
-                go('history')
-              "
+              @click="openHistory('distribution')"
             >
               账号评级数据校准</button
             ><button
@@ -1221,10 +1261,7 @@ watch(
               :key="card.key"
               :class="[card.key, { selected: historyStatus === card.status }]"
               :aria-pressed="historyStatus === card.status"
-              @click="
-                historyStatus = card.status;
-                historySearch()
-              "
+              @click="filterHistoryStatus(card.status)"
             >
               <span
                 >{{ card.label
@@ -1289,15 +1326,7 @@ watch(
               </div>
               <div class="history-filter-actions">
                 <el-button type="primary" @click="historySearch">查询</el-button
-                ><el-button
-                  @click="
-                    historyPlatform = 'ALL';
-                    historyStatus = 'ALL';
-                    historyQuery = '';
-                    historySearch()
-                  "
-                  >重置</el-button
-                >
+                ><el-button @click="resetHistoryFilters()">重置</el-button>
               </div>
             </div>
             <p class="history-result-count">筛选结果：{{ count(historyData.total) }} 条</p>
@@ -1533,12 +1562,7 @@ watch(
                 value="QUEUED" /><el-option label="已完成" value="COMPLETED" /><el-option
                 label="失败"
                 value="FAILED" /></el-select
-            ><el-button
-              @click="
-                importSearch = '';
-                importFilter = ''
-              "
-              >重置</el-button
+            ><el-button @click="resetImportFilters()">重置</el-button
             ><el-checkbox v-model="compact" class="density-control">紧凑行距</el-checkbox>
           </div>
           <el-table v-loading="loading" :data="filteredImports" empty-text="暂无导入任务"
@@ -1599,8 +1623,8 @@ watch(
                     type="primary"
                     @click="
                       action(async () => {
-                      await api(`/imports/${row.id}/retry`, 'POST');
-                      await load();
+                        await api(`/imports/${row.id}/retry`, 'POST')
+                        await load()
                       })
                     "
                     >重试</el-button
@@ -1642,11 +1666,7 @@ watch(
                 <div class="filter-chips">
                   <button
                     :class="{ selected: !importStart && !importEnd }"
-                    @click="
-                      importStart = '';
-                      importEnd = '';
-                      accountSearch()
-                    "
+                    @click="clearImportDates()"
                   >
                     全部日期
                   </button>
@@ -1757,7 +1777,12 @@ watch(
             </div>
           </section></template
         >
-        <ExportsView v-if="page === 'exports'" :key="me.id" ref="activeView" @loaded="markUpdated" />
+        <ExportsView
+          v-if="page === 'exports'"
+          :key="me.id"
+          ref="activeView"
+          @loaded="markUpdated"
+        />
 
         <template v-if="page === 'organizations'"
           ><section class="organization-reference-heading">
@@ -1794,15 +1819,7 @@ watch(
                   ><span class="org-inline-description"
                     >{{ o.active ? '启用' : '停用' }} ·
                     {{ groupList.filter((g) => g.org_id === o.id).length }} 个二级机构</span
-                  ><button
-                    class="org-member-link"
-                    @click="
-                      userOrgFilter = o.id;
-                      userGroupFilter = 0;
-                      go('users')
-                    "
-                    v-if="manage"
-                  >
+                  ><button class="org-member-link" @click="showUsers(o.id)" v-if="manage">
                     用户管理</button
                   ><template v-if="me.role === 'SUPER_ADMIN'"
                     ><el-button size="small" type="primary" @click="edit('organization', o)"
@@ -1827,15 +1844,7 @@ watch(
                   >
                     <span class="org-child-line">└</span><strong>{{ g.name }}</strong
                     ><small>（二级）</small
-                    ><button
-                      class="org-member-link"
-                      v-if="manage"
-                      @click="
-                        userOrgFilter = o.id;
-                        userGroupFilter = g.id;
-                        go('users')
-                      "
-                    >
+                    ><button class="org-member-link" v-if="manage" @click="showUsers(o.id, g.id)">
                       用户管理</button
                     ><template v-if="me.role === 'SUPER_ADMIN'"
                       ><el-button size="small" type="primary" @click="edit('group', g)"
@@ -1860,12 +1869,7 @@ watch(
         <section v-if="page === 'groups'" class="panel">
           <div class="panel-heading">
             <h3>机构群组</h3>
-            <el-button
-              type="primary"
-              :icon="Plus"
-              @click="edit('group')"
-              >新增群组</el-button
-            >
+            <el-button type="primary" :icon="Plus" @click="edit('group')">新增群组</el-button>
           </div>
           <el-table
             v-loading="loading"
@@ -1882,24 +1886,12 @@ watch(
         <section v-if="page === 'users'" class="panel management-users">
           <div class="user-organization-filters user-org-chips">
             <template v-if="me.role === 'SUPER_ADMIN'"
-              ><button
-                :class="{ selected: !userOrgFilter }"
-                @click="
-                  userOrgFilter = 0;
-                  userGroupFilter = 0;
-                  load()
-                "
-              >
-                全部</button
+              ><button :class="{ selected: !userOrgFilter }" @click="filterUsers(0)">全部</button
               ><button
                 v-for="o in orgs"
                 :key="o.id"
                 :class="{ selected: userOrgFilter === o.id }"
-                @click="
-                  userOrgFilter = o.id;
-                  userGroupFilter = 0;
-                  load()
-                "
+                @click="filterUsers(o.id)"
               >
                 {{ o.name }}
               </button></template
@@ -1954,7 +1946,12 @@ watch(
           >
           <p class="muted">最多显示 200 名匹配成员。停用或权限变更会立即撤销该用户的登录会话。</p>
         </section>
-        <SettingsView v-if="page === 'settings'" :key="me.id" ref="activeView" @loaded="markUpdated" />
+        <SettingsView
+          v-if="page === 'settings'"
+          :key="me.id"
+          ref="activeView"
+          @loaded="markUpdated"
+        />
         <LogsView v-if="page === 'logs'" :key="me.id" ref="activeView" @loaded="markUpdated" />
       </main>
     </div>
@@ -2129,9 +2126,7 @@ watch(
                 :key="key"
                 :value="key"
                 :label="label" /></el-select></el-form-item
-          ><el-form-item
-            label="所属二级机构"
-            :error="formErrors.group_id"
+          ><el-form-item label="所属二级机构" :error="formErrors.group_id"
             ><el-select
               v-model="form.group_id"
               clearable
@@ -2210,7 +2205,7 @@ watch(
       :organizations="orgs"
       @navigate="go"
   /></el-dialog>
-<CustomerRatingDialog
+  <CustomerRatingDialog
     v-if="ratingOpen"
     v-model="ratingOpen"
     :account="ratingAccount"

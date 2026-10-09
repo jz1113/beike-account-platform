@@ -3,5 +3,14 @@
   "singleQuote": true,
   "printWidth": 100,
   "tabWidth": 2,
-  "trailingComma": "none"
+  "trailingComma": "none",
+  "overrides": [
+    {
+      "files": [
+        "src/views/{Login,Logs,Settings,Exports}View.vue",
+        "src/components/AccountCard.vue"
+      ],
+      "options": { "htmlWhitespaceSensitivity": "ignore" }
+    }
+  ]
 }

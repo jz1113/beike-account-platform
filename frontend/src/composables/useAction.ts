@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../plugins/element'
 
 /** 包装一次写操作：防重复点击，失败时统一提示。 */
 export function useAction() {

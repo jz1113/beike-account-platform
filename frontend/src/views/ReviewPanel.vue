@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, onMounted, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../plugins/element'
 import { Filter, Document, HomeFilled, Download, Check, Close } from '@element-plus/icons-vue'
 import { api, download } from '../api'
 import { date } from '../utils/format'
@@ -399,9 +399,7 @@ const currentAccount = computed(
 const hasValidHomepage = computed(() => /^https?:\/\//.test(currentAccount.value.homepage))
 const orgDisplay = computed(() => {
   const a = currentAccount.value
-  return a.group_name
-    ? a.org_name + ' / ' + a.group_name
-    : a.org_name || '未提供'
+  return a.group_name ? a.org_name + ' / ' + a.group_name : a.org_name || '未提供'
 })
 let sequence = 0
 
@@ -632,7 +630,9 @@ onMounted(load)
                 :class="{ 'is-douyin': currentAccount.platform === '抖音' }"
               >
                 <img
-                  v-show="currentAccount.platform === '抖音' || currentAccount.platform === '小红书'"
+                  v-show="
+                    currentAccount.platform === '抖音' || currentAccount.platform === '小红书'
+                  "
                   :src="
                     currentAccount.platform === '抖音'
                       ? '/platforms/douyin.png'

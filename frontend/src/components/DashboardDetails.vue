@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../plugins/element'
 import { Download } from '@element-plus/icons-vue'
 import { api, download } from '../api'
 import CustomerRatingDialog from './CustomerRatingDialog.vue'
@@ -135,23 +135,16 @@ function onRatingSaved() {
 function syncLevelFilter() {
   filterLevel.value = props.levelFilter && props.levelFilter !== 'ALL' ? props.levelFilter : 'ALL'
 }
+// 任何外部筛选条件变化都只触发一次重新查询（等级筛选随看板卡片联动）。
 watch(
-  () => [props.state, props.start, props.end, props.timeBasis, props.snapshot],
-  () => {
-    filterAudit.value = 'ALL'
+  () => [props.state, props.start, props.end, props.timeBasis, props.snapshot, props.levelFilter],
+  (now, old) => {
+    if (!old || now.slice(0, 5).some((v, i) => v !== old[i])) filterAudit.value = 'ALL'
     syncLevelFilter()
     search()
   },
   { immediate: true }
 )
-watch(
-  () => props.levelFilter,
-  () => {
-    syncLevelFilter()
-    search()
-  }
-)
-watch([filterAudit, filterLevel], search)
 </script>
 <template>
   <section class="panel dashboard-details">
@@ -178,10 +171,11 @@ watch([filterAudit, filterLevel], search)
         v-model="filterAudit"
         aria-label="审核状态"
         style="width: 140px"
+        @change="search"
         ><el-option label="全部审核状态" value="ALL" /><el-option
           label="审核通过"
           value="审核通过" /><el-option label="审核不通过" value="审核不通过" /></el-select
-      ><el-select v-model="filterLevel" aria-label="账号等级" style="width: 120px"
+      ><el-select v-model="filterLevel" aria-label="账号等级" style="width: 120px" @change="search"
         ><el-option label="全部等级" value="ALL" /><el-option
           v-for="lvl in ['S', 'A', 'B', 'C', 'D']"
           :key="lvl"
@@ -222,19 +216,23 @@ watch([filterAudit, filterLevel], search)
       ><el-table-column prop="org_name" label="机构" min-width="110" /><el-table-column
         prop="platform"
         label="平台"
-        width="90" /><el-table-column
+        width="90"
+      /><el-table-column
         prop="category"
         label="类目"
         min-width="90"
-        show-overflow-tooltip /><el-table-column
+        show-overflow-tooltip
+      /><el-table-column
         prop="nickname"
         label="账号名称"
         min-width="130"
-        show-overflow-tooltip /><el-table-column
+        show-overflow-tooltip
+      /><el-table-column
         prop="account_id"
         label="ID"
         min-width="140"
-        show-overflow-tooltip /><el-table-column label="主页链接" min-width="180"
+        show-overflow-tooltip
+      /><el-table-column label="主页链接" min-width="180"
         ><template #default="{ row }"
           ><a
             v-if="validHomepage(row.homepage)"
@@ -250,7 +248,8 @@ watch([filterAudit, filterLevel], search)
         prop="reporter"
         label="提报人"
         min-width="90"
-        show-overflow-tooltip /><el-table-column label="内审状态" width="96"
+        show-overflow-tooltip
+      /><el-table-column label="内审状态" width="96"
         ><template #default="{ row }"
           ><el-tag
             :type="
@@ -267,7 +266,8 @@ watch([filterAudit, filterLevel], search)
         prop="reason"
         label="内审意见"
         min-width="140"
-        show-overflow-tooltip /><el-table-column label="客户审核" width="160"
+        show-overflow-tooltip
+      /><el-table-column label="客户审核" width="160"
         ><template #default="{ row }"
           ><el-tag
             v-if="row.customer_audit_status"
@@ -293,22 +293,20 @@ watch([filterAudit, filterLevel], search)
         prop="customer_reject_reason"
         label="客户原因"
         min-width="130"
-        show-overflow-tooltip /><el-table-column
+        show-overflow-tooltip
+      /><el-table-column
         prop="customer_note"
         label="备注"
         min-width="110"
         show-overflow-tooltip
-        /><el-table-column v-if="global" label="操作" width="88" fixed="right"
+      /><el-table-column v-if="global" label="操作" width="88" fixed="right"
         ><template #default="{ row }"
-          ><el-button
-            v-if="row.distribute_time"
-            link
-            type="primary"
-            @click="openRating(row)"
+          ><el-button v-if="row.distribute_time" link type="primary" @click="openRating(row)"
             >修正</el-button
           ></template
         ></el-table-column
-    ></el-table>
+      ></el-table
+    >
     <div class="pager">
       <el-button :disabled="loading || !trail.length" @click="back">上一页</el-button
       ><span>第 {{ trail.length + 1 }} 页</span

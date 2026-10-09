@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../plugins/element'
 import { api, createIdempotencyKey, download } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
@@ -36,8 +36,7 @@ const confirmExport = (id: number) =>
   })
 const downloadFile = (id: number) =>
   run(() => download(`/exports/${id}/file`, '提报账号导出上传.xlsx'))
-const downloadFailures = () =>
-  run(() => download('/rejections.xlsx', '导入及交付失败明细.xlsx'))
+const downloadFailures = () => run(() => download('/rejections.xlsx', '导入及交付失败明细.xlsx'))
 
 void refresh()
 defineExpose({ refresh })

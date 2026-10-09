@@ -4,7 +4,8 @@ export function validHomepage(url?: string) {
   return /^https?:\/\//.test(url || '')
 }
 
-const failWords = /不通过|失败|拒绝|驳回|不符合|不符|无法|异常|注销|重复|不完整|缺失|不足|未提供|无效/
+const failWords =
+  /不通过|失败|拒绝|驳回|不符合|不符|无法|异常|注销|重复|不完整|缺失|不足|未提供|无效/
 export const isBeikeFail = (reason: string) => failWords.test(reason || '')
 
 /** 贝壳内审是否判为不通过。 */

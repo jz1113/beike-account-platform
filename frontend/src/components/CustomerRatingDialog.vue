@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../plugins/element'
 import { api } from '../api'
 import {
   CUSTOMER_APPROVED,
@@ -164,7 +164,11 @@ const formatTime = (value: string) =>
 
       <div class="rating-history" v-loading="loadingHistory">
         <h4>修改历史</h4>
-        <el-empty v-if="!history.length && !loadingHistory" description="暂无修改记录" :image-size="48" />
+        <el-empty
+          v-if="!history.length && !loadingHistory"
+          description="暂无修改记录"
+          :image-size="48"
+        />
         <el-timeline v-else>
           <el-timeline-item
             v-for="item in history"

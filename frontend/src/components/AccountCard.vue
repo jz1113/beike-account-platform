@@ -1,5 +1,12 @@
 <script setup lang="ts">
-import { customerNote, customerReason, customerTone, beikeFail, hasCustomer, showBeike } from '../utils/account'
+import {
+  customerNote,
+  customerReason,
+  customerTone,
+  beikeFail,
+  hasCustomer,
+  showBeike
+} from '../utils/account'
 import { CUSTOMER_APPROVED, CUSTOMER_REJECTED } from '../constants/rating'
 import { count, date, shortDate } from '../utils/format'
 
@@ -34,7 +41,9 @@ const platformIcons: Record<string, string> = {
         <small class="account-id-inline" :title="account.account_id">
           ID {{ account.account_id }}
         </small>
-        <small v-if="account.reporter" class="account-reporter">提报人 {{ account.reporter }}</small>
+        <small v-if="account.reporter" class="account-reporter">
+          提报人 {{ account.reporter }}
+        </small>
       </div>
       <div class="account-meta-stack">
         <div class="account-meta-row">
@@ -48,7 +57,10 @@ const platformIcons: Record<string, string> = {
             >
               <span class="beike-badge beike-badge-fail">不通过</span>
             </el-tooltip>
-            <span v-else-if="showBeike(account) && beikeFail(account)" class="beike-badge beike-badge-fail">
+            <span
+              v-else-if="showBeike(account) && beikeFail(account)"
+              class="beike-badge beike-badge-fail"
+            >
               不通过
             </span>
             <span v-else-if="showBeike(account)" class="beike-badge beike-badge-pass">通过</span>

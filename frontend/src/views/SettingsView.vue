@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../plugins/element'
 import { Setting } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'

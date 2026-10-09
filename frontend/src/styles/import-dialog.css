@@ -1,0 +1,459 @@
+/* Editorial upload composition inside the existing modal. */
+.account-import-modal.el-dialog {
+  background-color: #f8fafc;
+  background-image: radial-gradient(#cbd6e5 1px, transparent 1px);
+  background-size: 28px 28px;
+  border-radius: 24px;
+  max-height: 90vh;
+  overflow: auto;
+}
+.account-import-modal .el-dialog__header {
+  position: relative;
+  background: transparent;
+  border: 0;
+  padding: 32px 38px 0;
+}
+.import-art-close {
+  position: absolute;
+  right: 16px;
+  top: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border: 0;
+  border-radius: 50%;
+  background: #edf1f7;
+  color: #738094;
+  cursor: pointer;
+}
+.import-art-heading {
+  text-align: center;
+}
+.import-art-heading h2 {
+  font-size: 32px;
+  line-height: 1.3;
+  color: #0b1120;
+  letter-spacing: -0.7px;
+  margin: 0 0 14px;
+}
+.import-art-heading p {
+  font-size: 13px;
+  color: #7b8ca5;
+  line-height: 1.8;
+  margin: 0;
+}
+.account-import-modal .el-dialog__body {
+  padding: 26px 30px 8px;
+}
+.account-import-modal .workspace-upload {
+  min-height: 268px;
+  background: #ffffffbd;
+  border: 2px dashed #cdd8e7;
+  border-radius: 28px;
+  padding: 36px 20px;
+  box-shadow: 0 16px 28px #15203508;
+}
+.account-import-modal .upload-symbol {
+  background: #080d1b;
+  color: #fff;
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  margin-bottom: 22px;
+  box-shadow: 0 5px 10px #10182816;
+}
+.account-import-modal .workspace-upload h3 {
+  color: #131b2c;
+  font-size: 18px;
+}
+.account-import-modal .workspace-upload p {
+  font-size: 13px;
+  color: #8b9eb8;
+}
+.account-import-modal .workspace-template {
+  margin-top: 20px;
+}
+.account-import-modal .el-dialog__footer {
+  padding: 14px 30px 24px;
+  background: transparent;
+}
+.account-import-modal .el-dialog__footer .el-button {
+  border-radius: 22px;
+}
+@media (max-width: 600px) {
+  .account-import-modal .el-dialog__header {
+    padding: 36px 20px 0;
+  }
+  .import-art-heading h2 {
+    font-size: 25px;
+  }
+  .account-import-modal .el-dialog__body {
+    padding: 20px 16px 8px;
+  }
+  .account-import-modal .workspace-upload {
+    min-height: 215px;
+    padding: 26px 14px;
+  }
+  .account-import-modal .el-dialog__footer {
+    padding: 12px 16px 20px;
+  }
+}
+/* Clean white import dialog without decorative dot texture. */
+.account-import-modal.el-dialog {
+  background: #fff;
+  background-image: none;
+}
+.account-import-modal .workspace-upload {
+  background: #fafbfd;
+  border-color: #dce3ed;
+  box-shadow: none;
+}
+
+.account-import-modal .el-dialog__footer {
+  justify-content: flex-end;
+}
+.account-import-modal .workspace-template {
+  margin-top: 42px;
+}
+
+.account-import-modal .el-dialog__footer {
+  align-items: flex-end;
+  gap: 24px;
+  text-align: left;
+}
+.import-bottom-info {
+  flex: 1;
+  min-width: 0;
+}
+.account-import-modal .import-bottom-info .workspace-template {
+  margin-top: 0;
+}
+.account-import-modal .import-bottom-info .workspace-import-fields {
+  margin: 10px 0 0;
+}
+.account-import-modal .el-dialog__footer > .el-button {
+  flex-shrink: 0;
+}
+@media (max-width: 600px) {
+  .account-import-modal .el-dialog__footer {
+    flex-wrap: wrap;
+  }
+  .import-bottom-info {
+    flex-basis: 100%;
+  }
+}
+/* Tighten the import dialog gutters and vertical spacing. */
+.account-import-modal .el-dialog__header {
+  padding: 24px 16px 0;
+}
+.account-import-modal .import-art-heading h2 {
+  margin-bottom: 0;
+}
+.account-import-modal .el-dialog__body {
+  padding: 12px 12px 0;
+}
+.account-import-modal .el-dialog__footer {
+  padding: 12px 12px 16px;
+}
+.account-import-modal .import-bottom-info .workspace-template {
+  margin: 0;
+}
+.account-import-modal .import-bottom-info .workspace-import-fields {
+  margin: 8px 0 0;
+}
+@media (max-width: 600px) {
+  .account-import-modal .el-dialog__header {
+    padding: 24px 14px 0;
+  }
+  .account-import-modal .el-dialog__body {
+    padding: 10px 10px 0;
+  }
+  .account-import-modal .el-dialog__footer {
+    padding: 10px 10px 14px;
+  }
+}
+
+/* Keep the concise import rules on one line at desktop dialog widths. */
+.account-import-modal .import-rule-important {
+  color: #dc2626;
+}
+.account-import-modal .import-bottom-info .workspace-import-fields {
+  font-size: 12px;
+  white-space: nowrap;
+}
+@media (max-width: 1000px) {
+  .account-import-modal .import-bottom-info .workspace-import-fields {
+    white-space: normal;
+  }
+}
+
+/* File selection has its own visible state; actions share a single row. */
+.account-import-modal .el-dialog__footer {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 8px 16px;
+  align-items: center;
+}
+.account-import-modal .import-bottom-info {
+  display: contents;
+}
+.account-import-modal .workspace-template {
+  grid-column: 1;
+  grid-row: 1;
+}
+.account-import-modal .import-bottom-actions {
+  grid-column: 1/-1;
+  grid-row: 3;
+  justify-self: end;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.account-import-modal .import-bottom-actions .el-button {
+  margin: 0;
+}
+.account-import-modal .import-bottom-info .workspace-import-fields {
+  grid-column: 1/-1;
+  grid-row: 2;
+  margin: 0;
+}
+.account-import-modal .remove-import-file {
+  color: #dc2626;
+  border-color: #fecaca;
+  background: #fff5f5;
+}
+.account-import-modal .workspace-upload.file-ready {
+  background: #f2faf6;
+  border-style: solid;
+  border-color: #bbdfcd;
+}
+.selected-import-file {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  text-align: left;
+  max-width: 100%;
+  padding: 24px 32px;
+  background: white;
+  border: 1px solid #dcebe2;
+  border-radius: 16px;
+  box-shadow: 0 6px 20px #14532d08;
+}
+.selected-file-icon {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  color: #16804a;
+  background: #e8f6ee;
+  border-radius: 12px;
+  padding: 14px;
+}
+.selected-file-icon small {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+.selected-file-details {
+  min-width: 0;
+}
+.selected-file-status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #16804a;
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.account-import-modal .selected-file-details h3 {
+  overflow-wrap: anywhere;
+  margin-bottom: 8px;
+}
+@media (max-width: 600px) {
+  .selected-import-file {
+    padding: 18px;
+    gap: 12px;
+  }
+  .account-import-modal .import-bottom-actions {
+    gap: 6px;
+  }
+  .account-import-modal .import-bottom-actions .el-button {
+    padding: 10px 14px;
+  }
+}
+
+/* A quiet, compact file row after selection. */
+.account-import-modal .workspace-upload.file-ready {
+  min-height: 168px;
+  padding: 28px 32px;
+  background: #fafbfd;
+  border: 1px solid #e6eaf0;
+  border-radius: 18px;
+  align-items: flex-start;
+  justify-content: center;
+}
+.account-import-modal .selected-import-file {
+  width: 100%;
+  padding: 0;
+  gap: 18px;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+.account-import-modal .selected-file-icon {
+  flex-shrink: 0;
+  width: 60px;
+  height: 72px;
+  box-sizing: border-box;
+  padding: 10px;
+  background: #edf3f0;
+  border-radius: 10px;
+  color: #39815c;
+}
+.account-import-modal .selected-file-details {
+  flex: 1;
+}
+.account-import-modal .selected-file-details h3 {
+  font-size: 17px;
+  font-weight: 600;
+  color: #222b3a;
+  margin: 0 0 9px;
+}
+.account-import-modal .selected-file-meta {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.account-import-modal .selected-file-status {
+  display: inline-flex;
+  margin: 0;
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: #edf1f7;
+  color: #65758b;
+  font-size: 11px;
+  line-height: 18px;
+}
+.selected-file-replace {
+  display: inline-block;
+  margin-top: 10px;
+  color: #4c70ab;
+  font-size: 12px;
+}
+@media (max-width: 600px) {
+  .account-import-modal .workspace-upload.file-ready {
+    padding: 22px 18px;
+  }
+  .account-import-modal .selected-import-file {
+    gap: 14px;
+  }
+}
+
+/* Keep selected-file details grouped, with a restrained neutral surface. */
+.account-import-modal .workspace-upload.file-ready {
+  min-height: 140px;
+  padding: 26px 28px;
+  border-radius: 14px;
+  background: #f8fafc;
+  border-color: #e7ebf0;
+}
+.account-import-modal .workspace-upload.file-ready:focus-within {
+  outline: none;
+}
+.account-import-modal .workspace-upload.file-ready:has(input:focus-visible) {
+  outline: 2px solid #abc7fa;
+  outline-offset: 2px;
+}
+.account-import-modal .selected-import-file {
+  gap: 16px;
+  align-items: center;
+}
+.account-import-modal .selected-file-icon {
+  width: 54px;
+  height: 64px;
+  background: #eaf1ed;
+  border-radius: 9px;
+}
+.account-import-modal .selected-file-details h3 {
+  text-align: left;
+  font-size: 16px;
+  line-height: 1.5;
+  margin-bottom: 7px;
+}
+.account-import-modal .selected-file-details p {
+  text-align: left;
+}
+.account-import-modal .selected-file-replace {
+  margin-top: 8px;
+  font-size: 12px;
+}
+.account-import-modal .el-dialog__footer {
+  margin-top: 0;
+  padding-top: 16px;
+  row-gap: 10px;
+}
+.account-import-modal .import-bottom-actions {
+  padding-top: 2px;
+}
+@media (max-width: 600px) {
+  .account-import-modal .workspace-upload.file-ready {
+    padding: 20px;
+    min-height: 130px;
+  }
+}
+
+/* Keep template guidance and actions together at the bottom of the dialog. */
+.account-import-modal .el-dialog__footer {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+}
+.account-import-modal .import-bottom-info {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+}
+.account-import-modal .import-bottom-info .workspace-template {
+  margin: 0;
+}
+.account-import-modal .import-bottom-info .workspace-import-fields {
+  margin: 0;
+  white-space: normal;
+  text-align: left;
+}
+.account-import-modal .import-bottom-actions {
+  flex-shrink: 0;
+  align-self: flex-end;
+  padding-top: 0;
+}
+@media (max-width: 760px) {
+  .account-import-modal .el-dialog__footer {
+    flex-wrap: wrap;
+  }
+  .account-import-modal .import-bottom-info {
+    flex-basis: 100%;
+  }
+  .account-import-modal .import-bottom-actions {
+    margin-left: auto;
+  }
+}
+
+/* Top navigation spacing and transition rules */
+.simple-header nav button,
+.simple-header .simple-logout {
+  min-height: 38px;
+  padding: 9px 16px;
+  font-size: 13px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .simple-header nav button,
+  .simple-header .simple-logout {
+    transition: none;
+  }
+}

@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { ElMessage } from 'element-plus'
+import { ElMessage } from '../plugins/element'
 
 /**
  * 自带数据加载的页面使用：保证只有最后一次请求的结果会被采用，

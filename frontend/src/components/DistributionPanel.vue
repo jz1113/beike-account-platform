@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElMessage, ElMessageBox } from '../plugins/element'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
 import { api, download, downloadPost } from '../api'
 import RatingConflictDialog from './RatingConflictDialog.vue'
