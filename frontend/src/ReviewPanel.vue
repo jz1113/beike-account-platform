@@ -544,7 +544,7 @@ watch(()=>props.mode,search);onMounted(load)
   </section>
 
   <!-- 单条审核驳回弹窗 -->
-  <el-dialog v-model="rejectOpen" title="请选择驳回理由（或填写自定义）" width="min(760px, 94vw)" top="8vh" append-to-body :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="(done:any)=>{if(!saving)done()}">
+  <el-dialog v-model="rejectOpen" title="请选择驳回理由（或填写自定义）" width="min(760px, 94vw)" align-center append-to-body :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" :before-close="(done:any)=>{if(!saving)done()}">
     <p class="reject-account">正在驳回：<strong>{{selected?.nickname}}</strong><span>可选择多个原因</span></p>
     <div class="reject-options"><button v-for="reason in rejectionOptions" :key="reason" :class="{selected:rejectReasons.includes(reason)}" :aria-pressed="rejectReasons.includes(reason)" :disabled="saving" @click="toggleReason(reason)">{{reason}}</button></div>
     <label class="reject-label" for="reject-custom">自定义驳回理由（可选）</label>
@@ -556,7 +556,7 @@ watch(()=>props.mode,search);onMounted(load)
     </template>
   </el-dialog>
 
-  <el-dialog v-model="batchApproveOpen" title="确认全部通过" width="min(520px, 94vw)" top="18vh" append-to-body align-center :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" class="batch-approve-dialog" :before-close="(done:any)=>{if(!saving)done()}">
+  <el-dialog v-model="batchApproveOpen" title="确认全部通过" width="min(520px, 94vw)" align-center append-to-body :close-on-click-modal="false" :close-on-press-escape="!saving" :show-close="!saving" class="batch-approve-dialog" :before-close="(done:any)=>{if(!saving)done()}">
     <div class="batch-approve-body">
       <p>将把当前抽查范围内尚未审核的账号全部标记为通过。</p>
       <dl>
@@ -574,7 +574,7 @@ watch(()=>props.mode,search);onMounted(load)
   </el-dialog>
 
   <!-- 批量驳回弹窗 (全驳回) -->
-  <el-dialog v-model="batchRejectOpen" title="抽查批量驳回确认" width="min(760px, 94vw)" top="8vh" append-to-body :close-on-click-modal="false" :close-on-press-escape="!batchRejectSubmitting" :show-close="!batchRejectSubmitting" :before-close="(done:any)=>{if(!batchRejectSubmitting)done()}">
+  <el-dialog v-model="batchRejectOpen" title="抽查批量驳回确认" width="min(760px, 94vw)" align-center append-to-body :close-on-click-modal="false" :close-on-press-escape="!batchRejectSubmitting" :show-close="!batchRejectSubmitting" :before-close="(done:any)=>{if(!batchRejectSubmitting)done()}">
     <p class="reject-account">
       正在批量驳回当前抽查范围下的全部待审账号
       <span>共计待处理</span>
