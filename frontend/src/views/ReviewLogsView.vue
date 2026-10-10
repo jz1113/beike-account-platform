@@ -205,10 +205,10 @@ onMounted(load)
 }
 .review-heading {
   display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
+  align-items: center;
+  justify-content: flex-start;
   flex-wrap: wrap;
-  gap: 12px 20px;
+  gap: 12px 16px;
   margin-bottom: 18px;
 }
 .review-heading p {
@@ -221,7 +221,6 @@ onMounted(load)
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;
-  margin-left: auto;
 }
 .log-result-tools > .el-select {
   width: 128px;

@@ -117,6 +117,17 @@ func TestStrictSupplierFields(t *testing.T) {
 	}
 }
 
+func TestHeaderMustMatchTemplate(t *testing.T) {
+	six := []any{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}
+	if _, e := parseWorkbook(context.Background(), fixture(t, [][]any{six, {"", "a", "id", "https://www.douyin.com/user/a", 0, 0}}), "SUPPLIER", admissionRules{}); e == nil || !strings.Contains(e.Error(), "表头") {
+		t.Fatal(e)
+	}
+	history := []any{"平台", "账号昵称", "主页链接", "id", "上传时间"}
+	if _, e := parseWorkbook(context.Background(), fixture(t, [][]any{history, {"抖音", "a", "https://www.douyin.com/user/a", "id", "2026-10-10"}}), "HISTORY", admissionRules{}); e == nil || !strings.Contains(e.Error(), "表头") {
+		t.Fatal(e)
+	}
+}
+
 func TestAdmissionByPlatform(t *testing.T) {
 	header := supplierHeader()
 	rules := admissionRules{MinFollowersDouyin: 1000, MinFollowersXiaohongshu: 500, MinWorks: 50}

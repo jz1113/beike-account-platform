@@ -1,11 +1,11 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from '../plugins/element'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
 import { api, download, downloadPost } from '../api'
 import RatingConflictDialog from './RatingConflictDialog.vue'
 import type { ConflictRow } from '../types/rating'
-import { fileSize } from '../utils/format'
+import { count, fileSize } from '../utils/format'
 
 defineProps<{
   user: any
@@ -24,6 +24,28 @@ const templateLoading = ref(false)
 const selectedFile = ref<File | null>(null)
 const dragging = ref(false)
 const pickerVersion = ref(0)
+const batches = ref<any[]>([])
+const batchGroups = computed(() => {
+  const order: string[] = []
+  const map = new Map<string, any[]>()
+  for (const row of batches.value) {
+    const day = row.batch_day || '未知日期'
+    if (!map.has(day)) {
+      order.push(day)
+      map.set(day, [])
+    }
+    map.get(day)!.push(row)
+  }
+  return order.map((day) => ({ day, items: map.get(day)! }))
+})
+
+async function loadBatches() {
+  try {
+    batches.value = await api('/distribution/batches')
+  } catch {
+    batches.value = []
+  }
+}
 
 const emptySummary = () => ({
   total_rows: 0,
@@ -123,6 +145,7 @@ async function syncMatchResult(matchRes: any, filename: string) {
     filter_level: 'ALL',
     filename
   })
+  await loadBatches()
   const unmatched = Number(confirmRes.total || 0) - Number(confirmRes.matched || 0)
   const notes: string[] = []
   if (unmatched > 0) notes.push(`${unmatched} 条库外未匹配（未写入看板）`)
@@ -170,6 +193,9 @@ async function uploadAndSync() {
 }
 
 const showSamples = import.meta.env.DEV
+onMounted(() => {
+  void loadBatches()
+})
 
 async function loadSample(sample: 'pass' | 'fail') {
   clearFile()
@@ -201,7 +227,7 @@ async function loadSample(sample: 'pass' | 'fail') {
           <ul>
             <li>上传客户评级 Excel，系统自动对准库内账号并同步到数据看板。</li>
             <li>支持 .xlsx 工作簿，最大 50MB，单批最多 30 万行。</li>
-            <li>表头需包含客户评级 17 列；校准结果请在<strong>数据看板</strong>查看。</li>
+            <li>表头必须与 17 列模板逐列一致，否则整批无法导入；校准结果请在<strong>数据看板</strong>查看。</li>
             <li>库外未匹配行不会写入看板，同步后会弹窗提示。</li>
           </ul>
         </div>
@@ -281,6 +307,29 @@ async function loadSample(sample: 'pass' | 'fail') {
         {{ loading ? '正在同步…' : '上传并同步到校准看板' }}
       </el-button>
     </section>
+    <section class="panel">
+      <div class="panel-heading">
+        <h3>
+          校准批次 <em>{{ batches.length }}</em>
+        </h3>
+        <span>按北京日期记录，同一天多次导入各自成批</span>
+      </div>
+      <p v-if="!batchGroups.length" class="batch-empty">还没有校准批次。</p>
+      <section v-for="group in batchGroups" :key="group.day" class="batch-day-group">
+        <h4>{{ group.day }}</h4>
+        <el-table :data="group.items" empty-text="暂无校准批次">
+          <el-table-column prop="batch_label" label="批次" min-width="160" />
+          <el-table-column prop="filename" label="来源文件" min-width="180" />
+          <el-table-column label="总行数" min-width="90" align="right">
+            <template #default="{ row }">{{ count(row.total) }}</template>
+          </el-table-column>
+          <el-table-column label="已同步" min-width="90" align="right">
+            <template #default="{ row }">{{ count(row.synced) }}</template>
+          </el-table-column>
+          <el-table-column prop="actor_name" label="操作人" width="120" />
+        </el-table>
+      </section>
+    </section>
     <RatingConflictDialog
       v-model="conflictVisible"
       :rows="conflictRows"
@@ -319,5 +368,18 @@ async function loadSample(sample: 'pass' | 'fail') {
   font-size: 0.85rem;
   color: #475569;
   font-weight: 600;
+}
+
+.batch-day-group h4 {
+  margin: 14px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #405777;
+}
+
+.batch-empty {
+  margin: 8px 0 0;
+  color: #7b8ba2;
+  font-size: 13px;
 }
 </style>

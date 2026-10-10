@@ -24,9 +24,24 @@ const filtered = computed(() =>
     (i) =>
       (!stateFilter.value || i.state === stateFilter.value) &&
       (!search.value ||
-        `${i.filename} ${i.org_name} ${i.id}`.toLowerCase().includes(search.value.toLowerCase()))
+        `${i.filename} ${i.org_name} ${i.id} ${i.batch_label || ''}`
+          .toLowerCase()
+          .includes(search.value.toLowerCase()))
   )
 )
+const groups = computed(() => {
+  const order: string[] = []
+  const map = new Map<string, any[]>()
+  for (const row of filtered.value) {
+    const day = row.batch_day || '未知日期'
+    if (!map.has(day)) {
+      order.push(day)
+      map.set(day, [])
+    }
+    map.get(day)!.push(row)
+  }
+  return order.map((day) => ({ day, items: map.get(day)! }))
+})
 const running = computed(
   () => props.imports.filter((i) => ['QUEUED', 'RUNNING'].includes(i.state)).length
 )
@@ -37,7 +52,7 @@ function resetFilters() {
 </script>
 
 <template>
-  <section class="panel">
+  <section v-loading="loading" class="panel">
     <div class="panel-heading">
       <h3>
         导入批次 <em>{{ imports.length }}</em>
@@ -60,8 +75,11 @@ function resetFilters() {
       ><el-button @click="resetFilters">重置</el-button
       ><el-checkbox v-model="compact" class="density-control">紧凑行距</el-checkbox>
     </div>
-    <el-table v-loading="loading" :data="filtered" empty-text="暂无导入任务"
-      ><el-table-column prop="id" label="批次" width="70" /><el-table-column
+    <p v-if="!loading && !groups.length" class="batch-empty">暂无导入任务</p>
+    <section v-for="group in groups" :key="group.day" class="batch-day-group">
+      <h4>{{ group.day }}</h4>
+      <el-table v-loading="loading" :data="group.items" empty-text="暂无导入任务"
+        ><el-table-column prop="batch_label" label="批次" min-width="160" /><el-table-column
         label="来源文件"
         min-width="220"
         ><template #default="{ row }"
@@ -134,6 +152,24 @@ function resetFilters() {
           </div></template
         ></el-table-column
       ></el-table
-    >
+      >
+    </section>
   </section>
 </template>
+
+<style scoped>
+.batch-day-group {
+  margin-top: 8px;
+}
+.batch-day-group h4 {
+  margin: 14px 0 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #405777;
+}
+.batch-empty {
+  margin: 12px 0 0;
+  color: #7b8ba2;
+  font-size: 13px;
+}
+</style>

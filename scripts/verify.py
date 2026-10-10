@@ -38,6 +38,10 @@ class Client:
   parts=[f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="distribution.xlsx"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n'.encode()+data+b'\r\n',f'--{b}--\r\n'.encode()]
   return self.request('/distribution/match','POST',b''.join(parts),{'Content-Type':'multipart/form-data; boundary='+b})
 def book(rows):
+ rows=[list(r) for r in rows]
+ if rows and rows[0]==['提报日期','账号昵称','账号id','主页链接','粉丝量','作品数','类目','提报人']:
+  for row in rows[1:]:
+   if len(row)==6: row.extend(['美妆','张三'])
  w=openpyxl.Workbook();s=w.active
  for row in rows:s.append(row)
  b=io.BytesIO();w.save(b);return b.getvalue()
@@ -71,7 +75,7 @@ try:
  check('供应商不能创建全局管理员',s1.request('/users','POST',{'org_id':o1,'group_id':None,'username':'evil','nickname':'x','password':'Test-user-2026!','role':'SUPER_ADMIN','can_import':True,'active':True})[0]==403)
  check('供应商不能修改准入规则',s1.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  h=book([['平台','账号昵称','主页链接','id'],['抖音','历史','https://www.douyin.com/user/history','history-id']]);code,j=admin.upload('HISTORY',beike,h);assert code==202,j;admin.wait(j['id']);check('供应商禁止导入历史库',s1.upload('HISTORY',beike,h)[0]==403)
- header=['提报日期','账号昵称','账号id','主页链接','粉丝量','作品数']
+ header=['提报日期','账号昵称','账号id','主页链接','粉丝量','作品数','类目','提报人']
  content=book([header,['4.27','文本ID','00123456789012345678','https://www.douyin.com/user/new','',50],['4.27','历史重复','history-id','https://www.douyin.com/user/history?from=share',0,50],['4.27','错误链接','bad','https://evil.test/user/1',0,None],['4.27','同机构重复','00123456789012345678','https://www.douyin.com/user/new?from=share',0,50]])
  code,j=s1.upload('SUPPLIER',o1,content);assert code==202,j;batch=s1.wait(j['id']);check('提报4行准确对账',batch['total']==4 and batch['accepted']==1 and batch['rejected']==1 and batch['duplicates']==2)
  check('新提报自动加入查重库',batch['keys_added']==2 and admin.request('/dashboard')[1]['history_keys']==4)
@@ -289,10 +293,21 @@ try:
   check('指定账号批量通过成功',batch_res[0]==200 and batch_res[1]['ok'] and batch_res[1]['count']==1)
   check('批量通过账号移出待审队列',all(r['id']!=test_acc_id for r in admin.request('/reviews')[1]))
  check('供应商不能调用账号数据分发',s1.request('/distribution/match','POST')[0]==403)
+ code,dayorg=admin.request('/organizations','POST',{'name':'日期批次机构','active':True});assert code==200,dayorg
+ day_id=dayorg['id']
+ code,j1=admin.upload('SUPPLIER',day_id,book([header,['2026-10-10','日期一','day-seq-1','https://www.douyin.com/user/day-seq-1',100,50]]));assert code==202,j1
+ j1=admin.wait(j1['id'])
+ code,j2=admin.upload('SUPPLIER',day_id,book([header,['2026-10-10','日期二','day-seq-2','https://www.douyin.com/user/day-seq-2',100,50]]));assert code==202,j2
+ j2=admin.wait(j2['id'])
+ check('同日连续导入按北京日期编号',j1['day_seq']==1 and j2['day_seq']==2 and j1['batch_day']==j2['batch_day'] and len(j1['batch_day'])==10 and j1['batch_label'].endswith('第1批') and j2['batch_label'].endswith('第2批') and j1['batch_label'].startswith(j1['batch_day']))
  template_code,template_bytes=admin.request('/distribution-template.xlsx',raw=True)
  template_sheet=openpyxl.load_workbook(io.BytesIO(template_bytes)).active
  check('分发模板下载成功且含17列表头',template_code==200 and template_sheet.max_row==1 and template_sheet.max_column==17 and template_sheet.cell(1,4).value=='账号昵称')
  check('供应商不能下载分发模板',s1.request('/distribution-template.xlsx',raw=True)[0]==403)
+ before_batches=admin.request('/distribution/batches')[1]
+ bad_code,bad_body=admin.upload_distribution(book([['错误表头'],['x']]))
+ after_batches=admin.request('/distribution/batches')[1]
+ check('评级表头不一致整批拒绝且不产生批次',bad_code==422 and '表头' in bad_body.get('error','') and len(after_batches)==len(before_batches))
  dist_fixture=distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/new','正常','00123456789012345678','B','100','10','审核通过','正常','2026-10-08','未上传','-','','2026-10-08']])
  d_code,d_match=admin.upload_distribution(dist_fixture)
  check('上传客户评级表并完成对准',d_code==200 and d_match['summary']['total_rows']==1 and d_match['summary']['matched_rows']==1 and '账号昵称' in d_match['summary']['highlight_columns'])
@@ -306,10 +321,10 @@ try:
  check('库外账号标记未匹配',u_code==200 and u_match['rows'][0]['matched'] is False)
  check('对准结果标记 accounts 来源',d_match['rows'][0]['matched_from_accounts'] is True)
  c_code,c_res=admin.request('/distribution/confirm','POST',{'rows':d_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','filename':'dist.xlsx'})
- check('确认分发写回账号评级',c_code==200 and c_res['synced']==1 and c_res['batch_id']>0)
+ check('确认分发写回账号评级',c_code==200 and c_res['synced']==1 and c_res['batch_id']>0 and c_res['day_seq']==1 and c_res['batch_label'].endswith('第1批') and c_res['batch_label'].startswith(c_res['batch_day']))
  auto_match=admin.upload_distribution(dist_fixture)
  auto_confirm=admin.request('/distribution/confirm','POST',{'rows':auto_match[1]['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','filename':'auto-sync.xlsx'})
- check('上传后自动确认同步流程',auto_match[0]==200 and auto_confirm[0]==200 and auto_confirm[1]['synced']>=1)
+ check('上传后自动确认同步流程',auto_match[0]==200 and auto_confirm[0]==200 and auto_confirm[1]['synced']>=1 and auto_confirm[1]['day_seq']==2 and auto_confirm[1]['batch_label'].endswith('第2批'))
  dist_acct=admin.request('/accounts?review_filter=distributed')[1]
  check('看板已分发明细含客户评级',dist_acct['total']>=1 and dist_acct['items'][0]['customer_level']=='B' and dist_acct['items'][0]['customer_audit_status']=='审核通过')
  dash=admin.request('/dashboard')[1]

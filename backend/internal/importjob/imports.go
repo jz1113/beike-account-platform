@@ -245,22 +245,16 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 		return nil, e
 	}
 	expected := []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
-	if kind == "SUPPLIER" && len(headers) == 6 {
-		expected = []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数"}
-	}
 	idCol, idIdx, urlIdx, nickIdx := "C", 2, 3, 1
 	if kind == "HISTORY" {
 		expected = []string{"平台", "账号昵称", "主页链接", "id"}
 		idCol, idIdx, urlIdx = "D", 3, 2
-		if len(headers) == 5 {
-			expected = append(expected, "上传时间")
-		}
 	}
 	if len(headers) != len(expected) {
-		return nil, errors.New("表头列数不匹配，请下载并使用对应导入模板")
+		return nil, fmt.Errorf("表头须为 %d 列且与模板一致，请下载模板后填写", len(expected))
 	}
 	for i, h := range headers {
-		if (kind == "SUPPLIER" && h != expected[i]) || (kind != "SUPPLIER" && strings.TrimSpace(h) != expected[i]) {
+		if h != expected[i] {
 			return nil, fmt.Errorf("第 %d 列应为 %s", i+1, expected[i])
 		}
 	}
@@ -475,7 +469,7 @@ func Upload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811101)`); err != nil {
 			return err
 		}
-		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at) SELECT $1,$2,$3,$4,$5,$6,$7,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,clock_timestamp() FROM settings WHERE id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
+		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at,batch_day,day_seq) SELECT $1,$2,$3,$4,$5,$6,$7,s.min_followers,s.min_followers_douyin,s.min_followers_xiaohongshu,s.min_works,t.ts,t.day,COALESCE((SELECT MAX(i.day_seq) FROM imports i WHERE i.org_id=$1 AND i.kind=$4 AND i.batch_day=t.day),0)+1 FROM settings s CROSS JOIN LATERAL (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t WHERE s.id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
 		if errors.Is(e, pgx.ErrNoRows) {
 			os.Remove(path)
 			if err := tx.QueryRow(r.Context(), `SELECT id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id); err != nil {
@@ -665,7 +659,7 @@ func processImport(ctx context.Context, id int64) error {
 func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT i.id,i.org_id,o.name org_name,i.kind,i.filename,i.state,i.total,i.accepted,i.rejected,i.duplicates,i.keys_added,i.error,i.created_at FROM imports i JOIN organizations o ON o.id=i.org_id ORDER BY i.id DESC LIMIT 100`)
+		rows, e := tx.Query(r.Context(), `SELECT i.id,i.org_id,o.name org_name,i.kind,i.filename,i.state,i.total,i.accepted,i.rejected,i.duplicates,i.keys_added,i.error,i.created_at,to_char(i.batch_day,'YYYY-MM-DD') batch_day,i.day_seq,to_char(i.batch_day,'YYYY-MM-DD') || ' 第' || i.day_seq::text || '批' batch_label FROM imports i JOIN organizations o ON o.id=i.org_id ORDER BY i.id DESC LIMIT 100`)
 		if e != nil {
 			return e
 		}
@@ -683,7 +677,7 @@ func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 func Status(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
 	err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at FROM imports WHERE id=$1`, platform.PathID(r))
+		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at,to_char(batch_day,'YYYY-MM-DD') batch_day,day_seq,to_char(batch_day,'YYYY-MM-DD') || ' 第' || day_seq::text || '批' batch_label FROM imports WHERE id=$1`, platform.PathID(r))
 		if e != nil {
 			return e
 		}

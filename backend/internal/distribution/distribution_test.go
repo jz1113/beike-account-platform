@@ -1,6 +1,7 @@
 package distribution
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -88,11 +89,15 @@ func TestParseDistributionRows(t *testing.T) {
 	f := excelize.NewFile()
 	defer f.Close()
 	sheet := f.GetSheetName(0)
+	header := make([]any, len(distributionStandardHeaders()))
+	for i, h := range distributionStandardHeaders() {
+		header[i] = h
+	}
 	rows := [][]any{
-		{"序号", "平台", "账号昵称", "主页链接", "小红书号/抖音号", "账号等级", "审核状态", "机审不通过原因", "分发时间"},
-		{1, "", "甲账号", "https://www.xiaohongshu.com/user/profile/abc", "x1", "B", "", "", ""},
-		{nil, nil, nil, nil, nil, nil, nil, nil, nil},
-		{2, "抖音", "乙账号", "", "x2", "D", "", "内容不符", "北京时间"},
+		header,
+		{1, "", "", "甲账号", "https://www.xiaohongshu.com/user/profile/abc", "", "x1", "B", "", "", "", "", "", "", "", "", ""},
+		{nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
+		{2, "抖音", "", "乙账号", "", "", "x2", "D", "", "", "", "", "", "", "内容不符", "", "北京时间"},
 	}
 	for i, row := range rows {
 		cell, _ := excelize.CoordinatesToCellName(1, i+1)
@@ -109,6 +114,38 @@ func TestParseDistributionRows(t *testing.T) {
 	}
 	if got[1].AuditStatus != CustomerRejected || got[1].RowNo != 2 || got[1].DistributeTime != "2026-10-09" {
 		t.Fatalf("row 2 defaults wrong: %+v", got[1])
+	}
+}
+
+func TestParseDistributionRowsRejectsHeader(t *testing.T) {
+	short := excelize.NewFile()
+	defer short.Close()
+	sheet := short.GetSheetName(0)
+	row := []any{"序号", "平台", "账号昵称"}
+	if err := short.SetSheetRow(sheet, "A1", &row); err != nil {
+		t.Fatal(err)
+	}
+	if err := short.SetSheetRow(sheet, "A2", &[]any{1, "抖音", "甲"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseDistributionRows(short, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "表头") {
+		t.Fatal(err)
+	}
+	alias := make([]any, len(distributionStandardHeaders()))
+	for i, h := range distributionStandardHeaders() {
+		alias[i] = h
+	}
+	alias[3] = "昵称"
+	renamed := excelize.NewFile()
+	defer renamed.Close()
+	if err := renamed.SetSheetRow(renamed.GetSheetName(0), "A1", &alias); err != nil {
+		t.Fatal(err)
+	}
+	if err := renamed.SetSheetRow(renamed.GetSheetName(0), "A2", &[]any{1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseDistributionRows(renamed, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "账号昵称") {
+		t.Fatal(err)
 	}
 }
 

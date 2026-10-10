@@ -20,7 +20,6 @@ const emit = defineEmits<{
 const nickname = ref(props.me.nickname || '')
 const currentPassword = ref('')
 const password = ref('')
-const confirmPassword = ref('')
 watch(
   () => props.me.nickname,
   (value) => (nickname.value = value || '')
@@ -38,14 +37,12 @@ const save = () =>
     const pay = (props.me.alipay || '').trim()
     const current = currentPassword.value
     const next = password.value
-    const confirm = confirmPassword.value
     if (!nick || [...nick].length > 50) throw new Error('昵称需为 1–50 个字符')
-    const changing = !!(current || next || confirm)
+    const changing = !!(current || next)
     if (changing) {
       if (!current) throw new Error('请输入原密码')
       if (byteLength(next) < 6) throw new Error('新密码至少需要 6 字节')
       if (byteLength(next) > 72) throw new Error('新密码不能超过 72 字节')
-      if (next !== confirm) throw new Error('两次输入的新密码不一致')
     }
     await api('/profile', 'PUT', { nickname: nick, real_name: name, alipay: pay })
     emit('updated', { nickname: nick, real_name: name, alipay: pay })
@@ -107,7 +104,7 @@ const save = () =>
         <el-form-item>
           <template #label>
             <span class="profile-field-label"
-              ><el-icon><Lock /></el-icon>密码（如果不修改密码，请保持为空）</span
+              ><el-icon><Lock /></el-icon>新密码（不修改请留空）</span
             >
           </template>
           <el-input
@@ -115,21 +112,7 @@ const save = () =>
             type="password"
             show-password
             autocomplete="new-password"
-            placeholder="如果不修改密码，请保持为空"
-          />
-        </el-form-item>
-        <el-form-item>
-          <template #label>
-            <span class="profile-field-label"
-              ><el-icon><Lock /></el-icon>确认密码</span
-            >
-          </template>
-          <el-input
-            v-model="confirmPassword"
-            type="password"
-            show-password
-            autocomplete="new-password"
-            placeholder="再次输入新密码"
+            placeholder="不修改请留空"
           />
         </el-form-item>
         <el-form-item>

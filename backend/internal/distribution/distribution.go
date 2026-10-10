@@ -386,17 +386,21 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 	if len(rows) > maxDistributionRows+1 {
 		return nil, platform.Invalid("单批最多 30 万行")
 	}
-	colIdx := make(map[string]int)
-	for i, h := range rows[0] {
-		colIdx[strings.TrimSpace(h)] = i
+	expected := distributionStandardHeaders()
+	headers := rows[0]
+	if len(headers) != len(expected) {
+		return nil, platform.Invalid(fmt.Sprintf("表头须为 %d 列且与模板一致，请下载模板后填写", len(expected)))
 	}
-	get := func(row []string, keys ...string) string {
-		for _, key := range keys {
-			if idx, ok := colIdx[key]; ok && idx < len(row) {
-				return strings.TrimSpace(row[idx])
-			}
+	for i, h := range headers {
+		if h != expected[i] {
+			return nil, platform.Invalid(fmt.Sprintf("第 %d 列应为 %s", i+1, expected[i]))
 		}
-		return ""
+	}
+	cell := func(row []string, idx int) string {
+		if idx < 0 || idx >= len(row) {
+			return ""
+		}
+		return strings.TrimSpace(row[idx])
 	}
 
 	out := make([]DistributionRow, 0, len(rows)-1)
@@ -406,22 +410,22 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 		}
 		d := DistributionRow{
 			RowNo:             len(out) + 1,
-			Platform:          get(row, "平台"),
-			InvalidStatus:     orDefault(get(row, "是否失效数据"), "正常"),
-			Nickname:          get(row, "账号昵称", "昵称"),
-			Homepage:          get(row, "主页链接", "主页"),
-			DupAcrossPlatform: orDefault(get(row, "跨平台昵称重复"), "正常"),
-			AccountId:         get(row, "小红书号/抖音号", "账号ID", "账号id", "id", "ID"),
-			Level:             get(row, "账号等级", "等级"),
-			Followers:         get(row, "粉丝总数", "粉丝量"),
-			Works:             get(row, "作品总数", "作品数"),
-			AuditStatus:       get(row, "审核状态"),
-			DupStatus:         orDefault(get(row, "重复状态"), "正常"),
-			SubmitTime:        get(row, "提交时间", "原提报日期", "提报日期"),
-			UploadStatus:      orDefault(get(row, "上传状态"), "未上传"),
-			RejectReason:      orDefault(get(row, "机审不通过原因", "不通过原因", "失败原因"), "-"),
-			Note:              get(row, "备注"),
-			DistributeTime:    get(row, "分发时间"),
+			Platform:          cell(row, 1),
+			InvalidStatus:     orDefault(cell(row, 2), "正常"),
+			Nickname:          cell(row, 3),
+			Homepage:          cell(row, 4),
+			DupAcrossPlatform: orDefault(cell(row, 5), "正常"),
+			AccountId:         cell(row, 6),
+			Level:             cell(row, 7),
+			Followers:         cell(row, 8),
+			Works:             cell(row, 9),
+			AuditStatus:       cell(row, 10),
+			DupStatus:         orDefault(cell(row, 11), "正常"),
+			SubmitTime:        cell(row, 12),
+			UploadStatus:      orDefault(cell(row, 13), "未上传"),
+			RejectReason:      orDefault(cell(row, 14), "-"),
+			Note:              cell(row, 15),
+			DistributeTime:    cell(row, 16),
 		}
 		if d.DistributeTime == "" || strings.Contains(d.DistributeTime, "北京时间") {
 			d.DistributeTime = currentDay
@@ -571,14 +575,17 @@ type DistributionExportRequest struct {
 }
 
 type DistributionConfirmResult struct {
-	BatchId       int64 `json:"batch_id"`
-	Total         int   `json:"total"`
-	Matched       int   `json:"matched"`
-	Synced        int   `json:"synced"`
-	Approved      int   `json:"approved"`
-	Rejected      int   `json:"rejected"`
-	SkippedManual int   `json:"skipped_manual"`
-	Overwritten   int   `json:"overwritten"`
+	BatchId       int64  `json:"batch_id"`
+	BatchDay      string `json:"batch_day"`
+	DaySeq        int    `json:"day_seq"`
+	BatchLabel    string `json:"batch_label"`
+	Total         int    `json:"total"`
+	Matched       int    `json:"matched"`
+	Synced        int    `json:"synced"`
+	Approved      int    `json:"approved"`
+	Rejected      int    `json:"rejected"`
+	SkippedManual int    `json:"skipped_manual"`
+	Overwritten   int    `json:"overwritten"`
 }
 
 func filterDistributionRows(rows []DistributionRow, filterOrg, filterStatus, filterLevel string) []DistributionRow {
@@ -681,7 +688,10 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	if filename == "" {
 		filename = "客户评级分发表"
 	}
-	if err := tx.QueryRow(ctx, `INSERT INTO distribution_batches(actor_id,filename,total,matched,synced,approved,rejected) VALUES($1,$2,$3,$4,0,$5,$6) RETURNING id`, u.ID, filename, len(rows), res.Matched, res.Approved, res.Rejected).Scan(&res.BatchId); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811102)`); err != nil {
+		return nil, err
+	}
+	if err := tx.QueryRow(ctx, `INSERT INTO distribution_batches(actor_id,filename,total,matched,synced,approved,rejected,batch_day,day_seq) SELECT $1,$2,$3,$4,0,$5,$6,t.day,COALESCE((SELECT MAX(b.day_seq) FROM distribution_batches b WHERE b.batch_day=t.day),0)+1 FROM (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t RETURNING id,to_char(batch_day,'YYYY-MM-DD'),day_seq,to_char(batch_day,'YYYY-MM-DD') || ' 第' || day_seq::text || '批'`, u.ID, filename, len(rows), res.Matched, res.Approved, res.Rejected).Scan(&res.BatchId, &res.BatchDay, &res.DaySeq, &res.BatchLabel); err != nil {
 		return nil, err
 	}
 
@@ -765,7 +775,7 @@ func Confirm(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	return nil
 }
 
-const distributionBatchColumns = `b.id,b.filename,b.total,b.matched,b.synced,b.approved,b.rejected,b.created_at,u.nickname actor_name`
+const distributionBatchColumns = `b.id,b.filename,b.total,b.matched,b.synced,b.approved,b.rejected,b.created_at,u.nickname actor_name,to_char(b.batch_day,'YYYY-MM-DD') batch_day,b.day_seq,to_char(b.batch_day,'YYYY-MM-DD') || ' 第' || b.day_seq::text || '批' batch_label`
 
 func Batches(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := platform.RequireSuper(u); err != nil {

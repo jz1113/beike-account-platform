@@ -50,7 +50,7 @@ const downloadTemplate = () =>
           <b>导入说明</b>
           <ul>
             <li>支持 .xlsx 工作簿，最大 50MB，单批最多 30 万行。</li>
-            <li>表头：平台、账号昵称、主页链接、id；可包含上传时间。</li>
+            <li>表头必须与模板一致：平台、账号昵称、主页链接、id。不一致则整批无法导入。</li>
             <li>历史数据用于账号查重，ID 或主页任一命中即可识别重复。</li>
             <li>原始行保留，异常原因可在导入记录中查看和下载。</li>
           </ul>
@@ -126,7 +126,7 @@ const downloadTemplate = () =>
         <p>
           {{
             kind === 'HISTORY'
-              ? '平台、账号昵称、主页链接、id；可包含上传时间。'
+              ? '平台、账号昵称、主页链接、id。必须与模板逐列一致。'
               : '提报日期、账号昵称、账号id、主页链接、粉丝量、作品数、类目、提报人。'
           }}
         </p>
@@ -169,8 +169,10 @@ const downloadTemplate = () =>
           <el-button link type="primary" @click="emit('navigate', 'imports')">全部</el-button>
         </div>
         <div v-for="batch in recentSourceImports" :key="batch.id" class="recent-import">
-          <b>{{ batch.filename }}</b
-          ><span>{{ labels[batch.state] }} · {{ count(batch.total) }} 行</span>
+          <b>{{ batch.batch_label || batch.filename }}</b
+          ><span
+            >{{ batch.filename }} · {{ labels[batch.state] }} · {{ count(batch.total) }} 行</span
+          >
         </div>
         <p v-if="!recentSourceImports.length">该机构还没有此类导入记录。</p>
       </section>
