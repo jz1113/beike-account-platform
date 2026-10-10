@@ -260,7 +260,7 @@ defineExpose({ refresh: load })
         </span>
         <span>
           <el-icon><Filter /></el-icon>
-          维度：{{ distributeBasis ? '分发时间' : '提报时间' }}
+          维度：{{ distributeBasis ? '分发数据时间' : '提报时间' }}
         </span>
         <span v-if="global">
           <el-icon><OfficeBuilding /></el-icon>
@@ -284,7 +284,7 @@ defineExpose({ refresh: load })
         <span>维度</span>
         <el-select v-model="dashboardTimeBasis" @change="applyDashboard">
           <el-option label="提报时间" value="storage" />
-          <el-option label="分发时间" value="distribute" />
+          <el-option label="分发数据时间" value="distribute" />
         </el-select>
       </label>
       <label v-if="global" class="dashboard-time-basis dashboard-org">

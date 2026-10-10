@@ -39,7 +39,7 @@ const distributionStates = new Set([
 const isDistributionState = computed(() => distributionStates.has(props.state))
 const timeColumns = computed(() => {
   const submitted = { key: 'created_at', label: '提报时间' }
-  const distributed = { key: 'distribute_time', label: '分发时间' }
+  const distributed = { key: 'distribute_time', label: '分发数据时间' }
   return props.timeBasis === 'distribute' ? [distributed, submitted] : [submitted, distributed]
 })
 function detailLabel(state: string) {
@@ -212,7 +212,7 @@ watch(
         @keyup.enter="search"
       /><el-button :loading="loading" @click="search">查询</el-button
       ><span
-        >{{ timeBasis === 'distribute' ? '分发时间' : '提报时间' }}：{{ start || '不限' }} 至
+        >{{ timeBasis === 'distribute' ? '分发数据时间' : '提报时间' }}：{{ start || '不限' }} 至
         {{ end || '不限' }}</span
       >
     </div>
@@ -222,7 +222,7 @@ watch(
       :closable="false"
       show-icon
       title="暂无校准账号"
-      description="贝壳上传评级表并同步后，本机构账号的客户审核结果会显示在这里。可切换时间维度为「分发时间」或清空日期筛选。"
+      description="贝壳上传评级表并同步后，本机构账号的客户审核结果会显示在这里。可切换时间维度为「分发数据时间」或清空日期筛选。"
     /><el-table
       :data="rows"
       v-loading="loading"

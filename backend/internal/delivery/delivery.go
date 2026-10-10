@@ -141,7 +141,7 @@ func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) e
 	if err != nil {
 		return err
 	}
-	if err = sw.SetRow("A1", []any{"提报时间", "分发时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
+	if err = sw.SetRow("A1", []any{"提报时间", "分发数据时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
 		return err
 	}
 	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
