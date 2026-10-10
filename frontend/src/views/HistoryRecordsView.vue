@@ -77,10 +77,12 @@ defineExpose({ refresh: load })
 <template>
   <div class="history-overview" v-loading="loading">
     <div class="history-metric accepted">
-      <span>有效数据</span><strong>{{ count(data.summary?.accepted) }}</strong>
+      <div class="history-metric-value">
+        <span>有效数据</span><strong>{{ count(data.summary?.accepted) }}</strong>
+      </div>
+      <p class="history-overview-note">仅展示有效历史数据，数量随平台和关键词更新</p>
     </div>
   </div>
-  <p class="history-overview-note">仅展示有效历史数据，数量随平台和关键词更新</p>
   <section class="panel">
     <div class="panel-heading">
       <div>

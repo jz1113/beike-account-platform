@@ -605,7 +605,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
       </nav>
     </header>
     <header
-      v-else-if="page !== 'reviews'"
+      v-else-if="!['reviews', 'users', 'organizations', 'history', 'settings'].includes(page)"
       class="simple-header"
       :class="{ 'section-header': page !== 'accounts' }"
     >
