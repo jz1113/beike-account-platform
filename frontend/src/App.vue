@@ -167,7 +167,7 @@ const primaryNav = computed(() => [
     ? []
     : [
         ...(global.value ? [{ id: 'reviews', label: '审核' }] : []),
-        { id: 'review-logs', label: '审核日志' }
+        { id: 'dashboard', label: '数据看板' }
       ]),
   { id: 'profile', label: '我的资料' }
 ])
@@ -181,24 +181,24 @@ const activeSection = computed(() =>
 const profileFeatures = computed(() => {
   const ids =
     me.value?.role === 'SUPER_ADMIN'
-      ? ['organizations', 'users', 'history', 'dashboard']
+      ? ['organizations', 'users', 'history', 'review-logs']
       : me.value?.role === 'ORG_ADMIN'
-        ? ['users', 'dashboard']
+        ? ['users', 'review-logs']
         : global.value
-          ? ['history', 'dashboard']
-          : ['dashboard']
+          ? ['history', 'review-logs']
+          : ['review-logs']
   const names: Record<string, string> = {
     organizations: '机构管理',
     users: '用户管理',
     history: '数据导入',
-    dashboard: '数据看板',
+    'review-logs': '审核日志',
     settings: '准入设置'
   }
   const hints: Record<string, string> = {
     organizations: '维护机构信息与启用状态',
     users: '管理成员账号与使用权限',
     history: '导入历史账号，建立查重基线',
-    dashboard: global.value ? '查看全部机构的数据概况' : '查看本机构的数据概况',
+    'review-logs': '查看已审核账号的结果记录',
     settings: '设置后续提报的准入条件'
   }
   return ids
