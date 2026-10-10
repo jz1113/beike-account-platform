@@ -849,13 +849,10 @@ body .history-overview .history-metric {
   flex-shrink: 0;
 }
 .dashboard-filter-bar .dashboard-range {
-  flex: 1 1 280px;
-  min-width: 240px;
+  flex: 0 0 auto;
 }
 .dashboard-filter-bar .dashboard-range .el-date-editor {
-  flex: 1;
-  width: 100%;
-  min-width: 0;
+  width: 320px;
 }
 .dashboard-filter-bar .dashboard-time-basis .el-select {
   width: 132px;

@@ -7,6 +7,7 @@ import CustomerRatingDialog from './CustomerRatingDialog.vue'
 import { CUSTOMER_APPROVED } from '../constants/rating'
 import type { RatingAccount } from '../types/rating'
 import { validHomepage } from '../utils/account'
+import { date } from '../utils/format'
 const props = defineProps<{
   state: string
   start: string
@@ -20,7 +21,6 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{ close: []; 'rating-saved': [] }>()
 const labels: Record<string, string> = {
-  total: '全部入库账号',
   pending: '待终审',
   ready: '待导出',
   exported: '已导出',
@@ -37,6 +37,18 @@ const distributionStates = new Set([
   'pending_distribution'
 ])
 const isDistributionState = computed(() => distributionStates.has(props.state))
+const timeColumns = computed(() => {
+  const submitted = { key: 'created_at', label: '提报时间' }
+  const distributed = { key: 'distribute_time', label: '分发时间' }
+  return props.timeBasis === 'distribute' ? [distributed, submitted] : [submitted, distributed]
+})
+function detailLabel(state: string) {
+  if (state === 'total') return props.timeBasis === 'distribute' ? '全部分发账号' : '全部提报账号'
+  return labels[state]
+}
+function formatTime(value?: string) {
+  return value ? date(value) : '—'
+}
 const rows = ref<any[]>([]),
   total = ref(0),
   next = ref(0),
@@ -67,7 +79,7 @@ async function downloadTable() {
   if (downloading.value) return
   downloading.value = true
   try {
-    await download('/accounts.xlsx?' + buildParams(), labels[props.state] + '-数据明细.xlsx')
+    await download('/accounts.xlsx?' + buildParams(), detailLabel(props.state) + '-数据明细.xlsx')
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -161,7 +173,7 @@ watch(
   <section class="panel dashboard-details">
     <div class="panel-heading">
       <h3>
-        {{ labels[state] }} · 数据明细 <small>共 {{ total.toLocaleString() }} 条</small>
+        {{ detailLabel(state) }} · 数据明细 <small>共 {{ total.toLocaleString() }} 条</small>
       </h3>
       <div class="panel-heading-actions">
         <el-button @click="$emit('close')">收起明细</el-button>
@@ -200,7 +212,7 @@ watch(
         @keyup.enter="search"
       /><el-button :loading="loading" @click="search">查询</el-button
       ><span
-        >{{ timeBasis === 'distribute' ? '分发日期' : '入库日期' }}：{{ start || '不限' }} 至
+        >{{ timeBasis === 'distribute' ? '分发时间' : '提报时间' }}：{{ start || '不限' }} 至
         {{ end || '不限' }}</span
       >
     </div>
@@ -217,13 +229,13 @@ watch(
       stripe
       :empty-text="isDistributionState ? '当前筛选下暂无校准账号' : '当前条件下暂无账号'"
       header-cell-class-name="detail-table-header"
-      ><el-table-column label="入库时间" width="180" fixed="left"
-        ><template #default="{ row }">{{
-          new Date(row.created_at).toLocaleString('zh-CN', {
-            timeZone: 'Asia/Shanghai',
-            hour12: false
-          })
-        }}</template></el-table-column
+      ><el-table-column
+        v-for="col in timeColumns"
+        :key="col.key"
+        :label="col.label"
+        width="180"
+        fixed="left"
+        ><template #default="{ row }">{{ formatTime(row[col.key]) }}</template></el-table-column
       ><el-table-column prop="org_name" label="机构" min-width="110" /><el-table-column
         prop="platform"
         label="平台"
