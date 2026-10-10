@@ -73,6 +73,55 @@ func TestMissingURLHistory(t *testing.T) {
 		t.Fatal(rows, e)
 	}
 }
+func historyFixture(t *testing.T) string {
+	t.Helper()
+	return fixture(t, [][]any{{"平台", "账号昵称", "主页链接", "id"}, {"小红书", "历史账号", "https://www.xiaohongshu.com/user/profile/abc", "abc"}})
+}
+func TestHistoryIgnoresHiddenSheet(t *testing.T) {
+	p := historyFixture(t)
+	f, e := excelize.OpenFile(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.NewSheet("大众点评+携程"); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.SetCellValue("大众点评+携程", "A1", "空表残留"); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.SetSheetVisible("大众点评+携程", false); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.Save(); e != nil {
+		t.Fatal(e)
+	}
+	f.Close()
+	rows, e := parseWorkbook(context.Background(), p, "HISTORY", admissionRules{})
+	if e != nil || len(rows) != 1 || rows[0].Outcome != "ACCEPTED" || rows[0].ID != "abc" {
+		t.Fatal(rows, e)
+	}
+}
+func TestHistoryRejectsTwoVisibleSheets(t *testing.T) {
+	p := historyFixture(t)
+	f, e := excelize.OpenFile(p)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = f.NewSheet("第二张"); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.SetCellValue("第二张", "A1", "平台"); e != nil {
+		t.Fatal(e)
+	}
+	if e = f.Save(); e != nil {
+		t.Fatal(e)
+	}
+	f.Close()
+	_, e = parseWorkbook(context.Background(), p, "HISTORY", admissionRules{})
+	if e == nil || e.Error() != "请仅保留一张数据工作表" {
+		t.Fatal(e)
+	}
+}
 func TestFormulaRejected(t *testing.T) {
 	p := fixture(t, [][]any{supplierHeader(), {4.27, "作者", "abc", "https://www.douyin.com/user/a", 0, "", "美妆", "张三"}})
 	f, e := excelize.OpenFile(p)

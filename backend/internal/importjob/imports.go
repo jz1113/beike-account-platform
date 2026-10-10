@@ -222,17 +222,44 @@ func metadata(path string, idColumn string) (map[int]rowFlags, error) {
 	}
 	return flags, nil
 }
+
+// visibleDataSheet 只接受唯一的可见工作表，且它必须是工作簿第一张。
+// 数字和公式检查固定读取 sheet1.xml，隐藏表不参与计数。
+func visibleDataSheet(f *excelize.File) (string, error) {
+	sheets := f.GetSheetList()
+	if len(sheets) == 0 {
+		return "", errors.New("请仅保留一张数据工作表")
+	}
+	visible := []string{}
+	for _, name := range sheets {
+		ok, e := f.GetSheetVisible(name)
+		if e != nil {
+			return "", e
+		}
+		if ok {
+			visible = append(visible, name)
+		}
+	}
+	if len(visible) != 1 {
+		return "", errors.New("请仅保留一张数据工作表")
+	}
+	if visible[0] != sheets[0] {
+		return "", errors.New("请使用模板的首个工作表，不支持重建工作表结构")
+	}
+	return visible[0], nil
+}
 func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules) ([]parsedRow, error) {
-	f, e := excelize.OpenFile(path, excelize.Options{RawCellValue: true, UnzipSizeLimit: 512 << 20, UnzipXMLSizeLimit: 16 << 20})
+	// 单批最多 30 万行，工作表和共享字符串会超过 excelize 默认的 16MB。
+	f, e := excelize.OpenFile(path, excelize.Options{RawCellValue: true, UnzipSizeLimit: 512 << 20, UnzipXMLSizeLimit: 256 << 20})
 	if e != nil {
 		return nil, e
 	}
 	defer f.Close()
-	sheets := f.GetSheetList()
-	if len(sheets) != 1 {
-		return nil, errors.New("请仅保留一张数据工作表")
+	sheet, e := visibleDataSheet(f)
+	if e != nil {
+		return nil, e
 	}
-	rows, e := f.Rows(sheets[0])
+	rows, e := f.Rows(sheet)
 	if e != nil {
 		return nil, e
 	}
@@ -472,11 +499,23 @@ func Upload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at,batch_day,day_seq) SELECT $1,$2,$3,$4,$5,$6,$7,s.min_followers,s.min_followers_douyin,s.min_followers_xiaohongshu,s.min_works,t.ts,t.day,COALESCE((SELECT MAX(i.day_seq) FROM imports i WHERE i.org_id=$1 AND i.kind=$4 AND i.batch_day=t.day),0)+1 FROM settings s CROSS JOIN LATERAL (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t WHERE s.id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
 		if errors.Is(e, pgx.ErrNoRows) {
 			os.Remove(path)
-			if err := tx.QueryRow(r.Context(), `SELECT id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id); err != nil {
+			var state string
+			var originalActor int64
+			if err := tx.QueryRow(r.Context(), `SELECT id,state,actor_id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id, &state, &originalActor); err != nil {
 				return err
 			}
-			// Retry an entirely unaccepted supplier workbook against the current baseline.
+			// A failed batch has no committed rows. Re-uploading the same file queues it again.
 			// Successful and in-flight batches remain idempotent.
+			if state == "FAILED" {
+				if originalActor != u.ID && !u.Manage() {
+					return platform.ErrForbidden
+				}
+				if _, err := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, id); err != nil {
+					return err
+				}
+				return platform.Audit(r.Context(), tx, u, "重试导入", map[string]any{"batch_id": id})
+			}
+			// Retry an entirely unaccepted supplier workbook against the current baseline.
 			var retry bool
 			if err := tx.QueryRow(r.Context(), `SELECT kind='SUPPLIER' AND state='COMPLETED' AND accepted=0 AND duplicates>0 AND NOT EXISTS(SELECT 1 FROM accounts WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) AND NOT EXISTS(SELECT 1 FROM dedup_keys WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) FROM imports WHERE id=$1`, id).Scan(&retry); err != nil {
 				return err
