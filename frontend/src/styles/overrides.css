@@ -687,11 +687,23 @@
 .profile-welcome {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   margin: 0;
-  font-size: 16px;
-  font-weight: 650;
+  font-size: 14px;
+  font-weight: 500;
   white-space: nowrap;
+}
+.profile-welcome svg,
+.profile-welcome-header nav button svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
 }
 .profile-welcome-header nav {
   display: flex;
@@ -703,13 +715,14 @@
 .profile-welcome-header nav button {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: #fff;
   padding: 8px 12px;
-  font-size: 14px;
+  font-size: 13px;
+  font-weight: 400;
 }
 .profile-welcome-header nav button:hover,
 .profile-welcome-header nav button.is-current {

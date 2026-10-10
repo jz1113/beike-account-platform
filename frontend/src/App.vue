@@ -13,9 +13,7 @@ import {
   Setting,
   Refresh,
   Close,
-  Check,
-  House,
-  SwitchButton
+  Check
 } from '@element-plus/icons-vue'
 import { api, download, setCSRF } from './api'
 import AccountsView from './views/AccountsView.vue'
@@ -586,26 +584,41 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
   <div v-else :class="['workspace', { 'density-compact': compact }]">
     <header v-if="page === 'profile'" class="profile-welcome-header">
       <p class="profile-welcome">
-        <el-icon><UserIcon /></el-icon>
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <circle cx="12" cy="8" r="3.25" />
+          <path d="M5.2 19.2a6.8 6.8 0 0 1 13.6 0" />
+        </svg>
         欢迎您，{{ me.nickname || me.username }}!
       </p>
       <nav aria-label="资料页导航">
         <button type="button" @click="go('accounts')">
-          <el-icon><House /></el-icon>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M4 11.2 12 4.5l8 6.7V20a.8.8 0 0 1-.8.8h-4.7v-5.6h-5V20.8H4.8A.8.8 0 0 1 4 20z"
+            />
+          </svg>
           返回首页
         </button>
         <button type="button" class="is-current" aria-current="page">
-          <el-icon><UserIcon /></el-icon>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="8" r="3.25" />
+            <path d="M5.2 19.2a6.8 6.8 0 0 1 13.6 0" />
+          </svg>
           我的资料
         </button>
         <button type="button" @click="signOut">
-          <el-icon><SwitchButton /></el-icon>
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path
+              d="M14 6.5V5.2A1.2 1.2 0 0 0 12.8 4H5.2A1.2 1.2 0 0 0 4 5.2v13.6A1.2 1.2 0 0 0 5.2 20h7.6a1.2 1.2 0 0 0 1.2-1.2v-1.3"
+            />
+            <path d="M10.5 12H20.2m0 0-2.8-2.8m2.8 2.8-2.8 2.8" />
+          </svg>
           退出登录
         </button>
       </nav>
     </header>
     <header
-      v-else-if="!['reviews', 'users', 'organizations', 'history', 'settings'].includes(page)"
+      v-else-if="!['reviews', 'users', 'organizations', 'history', 'settings', 'dashboard'].includes(page)"
       class="simple-header"
       :class="{ 'section-header': page !== 'accounts' }"
     >
