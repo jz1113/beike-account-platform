@@ -2,7 +2,7 @@
 import { computed, onMounted, ref } from 'vue'
 import { ElMessage, ElMessageBox } from '../plugins/element'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
-import { api, download, downloadPost } from '../api'
+import { api, download } from '../api'
 import RatingConflictDialog from './RatingConflictDialog.vue'
 import type { ConflictRow } from '../types/rating'
 import { count, fileSize } from '../utils/format'
@@ -18,8 +18,6 @@ const emit = defineEmits<{
 }>()
 
 const loading = ref(false)
-const exportOnUpload = ref(false)
-const includeOrgCol = ref(true)
 const templateLoading = ref(false)
 const selectedFile = ref<File | null>(null)
 const dragging = ref(false)
@@ -158,19 +156,6 @@ async function syncMatchResult(matchRes: any, filename: string) {
       { type: 'warning', confirmButtonText: '前往数据看板' }
     )
   }
-  if (exportOnUpload.value) {
-    const fileName = `账号数据分发表-${summary.current_beijing_day || 'today'}.xlsx`
-    await downloadPost('/distribution/export', fileName, {
-      rows,
-      overwrite_account_ids: overwriteIds,
-      filter_org: 'ALL',
-      filter_status: 'ALL',
-      filter_level: 'ALL',
-      include_org_col: includeOrgCol.value,
-      sync_on_export: false,
-      filename
-    })
-  }
   clearFile()
   ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板，正在跳转…`)
   emitSynced(confirmRes.synced, summary.current_beijing_day, confirmRes.batch_id)
@@ -283,13 +268,6 @@ async function loadSample(sample: 'pass' | 'fail') {
         <p>正在对准并同步到校准看板，请稍候…</p>
       </div>
 
-      <div class="upload-options">
-        <el-checkbox v-model="exportOnUpload">上传后同时导出分发 Excel</el-checkbox>
-        <el-checkbox v-if="exportOnUpload" v-model="includeOrgCol"
-          >导出包含【匹配机构】列</el-checkbox
-        >
-      </div>
-
       <div v-if="showSamples" class="quick-samples">
         <span class="sample-label">开发样例：</span>
         <el-button type="primary" plain size="small" :loading="loading" @click="loadSample('pass')"
@@ -348,13 +326,6 @@ async function loadSample(sample: 'pass' | 'fail') {
   flex-direction: column;
   gap: 16px;
   width: 100%;
-}
-
-.upload-options {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 16px;
-  margin: 4px 0;
 }
 
 .quick-samples {

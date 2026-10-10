@@ -744,14 +744,18 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
             ].includes(page)
           "
           class="page-heading"
+          :class="{ 'dashboard-page-heading': page === 'dashboard' }"
         >
           <div>
             <div class="eyebrow">{{ global ? 'BEIKE OPERATIONS' : 'SUPPLIER WORKSPACE' }}</div>
             <h1>{{ title }}</h1>
-            <p>{{ descriptions[page] }}</p>
+            <p v-if="page !== 'dashboard'">{{ descriptions[page] }}</p>
           </div>
           <div class="heading-actions">
-            <el-button v-if="page === 'dashboard'" @click="go('profile')">返回我的资料</el-button
+            <span v-if="page === 'dashboard'" class="dashboard-user-meta"
+              >当前用户：{{ me.username }} | 角色：{{ roleNames[me.role] }}</span
+            ><el-button v-if="page === 'dashboard'" link @click="go('profile')"
+              >返回我的资料</el-button
             ><el-button
               v-if="dataPages.includes(page) || adminPages.includes(page)"
               @click="go(activeSection)"

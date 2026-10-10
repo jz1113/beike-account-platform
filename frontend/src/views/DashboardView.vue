@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { ElMessage } from '../plugins/element'
-import { Download } from '@element-plus/icons-vue'
+import { Calendar, Clock, Download, Filter, InfoFilled, Search } from '@element-plus/icons-vue'
 import { api, createIdempotencyKey, download } from '../api'
 import { useDashboardMetrics } from '../composables/useDashboardMetrics'
 import { RATING_LEVELS } from '../constants/rating'
@@ -166,48 +166,72 @@ defineExpose({ refresh: load })
 <template>
   <section class="panel dashboard-filter">
     <div class="dashboard-filter-head">
+      <el-icon><Filter /></el-icon>
       <h3>全局筛选</h3>
-      <span class="filter-tip">每日 00:00 至 23:59（当前状态：可查询）</span>
     </div>
+    <p class="filter-window">
+      <el-icon><InfoFilled /></el-icon>
+      每日 00:00 至 23:59（当前状态：<em>可查询</em>）
+    </p>
     <div class="dashboard-filter-bar">
-      <label class="dashboard-date"
-        >开始时间<el-date-picker
+      <label class="dashboard-date">
+        <span>开始时间</span>
+        <el-date-picker
           v-model="dashboardStart"
           type="date"
           value-format="YYYY-MM-DD"
-          placeholder="年 / 月 / 日 --:--" /></label
-      ><label class="dashboard-date"
-        >结束时间<el-date-picker
+          placeholder="年 / 月 / 日 --:--"
+        />
+      </label>
+      <label class="dashboard-date">
+        <span>结束时间</span>
+        <el-date-picker
           v-model="dashboardEnd"
           type="date"
           value-format="YYYY-MM-DD"
-          placeholder="年 / 月 / 日 --:--" /></label
-      ><label class="dashboard-time-basis"
-        >时间维度<el-select v-model="dashboardTimeBasis" @change="applyDashboard"
-          ><el-option label="制作时间" value="distribute" /><el-option
-            label="入库时间"
-            value="storage" /></el-select
-      ></label>
+          placeholder="年 / 月 / 日 --:--"
+        />
+      </label>
+      <label class="dashboard-time-basis">
+        <span>时间维度</span>
+        <el-select v-model="dashboardTimeBasis" @change="applyDashboard">
+          <el-option label="制作时间" value="distribute" />
+          <el-option label="入库时间" value="storage" />
+        </el-select>
+      </label>
       <div class="dashboard-shortcuts">
-        <el-button @click="dashboardQuick(1)">当日</el-button
-        ><el-button @click="dashboardQuick(7)">近7天</el-button
-        ><el-button @click="dashboardQuick(30)">近30天</el-button>
+        <el-button :icon="Calendar" @click="dashboardQuick(1)">当日</el-button>
+        <el-button @click="dashboardQuick(2)">近一天</el-button>
+        <el-button @click="dashboardQuick(7)">近7天</el-button>
+        <el-button @click="dashboardQuick(30)">近30天</el-button>
       </div>
-      <el-button type="primary" :loading="loading" @click="applyDashboard">应用筛选</el-button>
-      <el-button v-if="global" :icon="Download" :loading="busy" @click="dashboardExport">{{
-        dashboardExportId ? '重新下载' : '导出结果'
-      }}</el-button>
-      <el-button @click="clearDashboard()">清空</el-button>
     </div>
     <div class="dashboard-filter-footer">
+      <el-button type="primary" :icon="Search" :loading="loading" @click="applyDashboard"
+        >应用筛选</el-button
+      >
+      <el-button
+        v-if="global"
+        type="success"
+        :icon="Download"
+        :loading="busy"
+        @click="dashboardExport"
+        >{{ dashboardExportId ? '重新下载' : '导出结果' }}</el-button
+      >
+      <el-button @click="clearDashboard()">清空</el-button>
       <div class="filter-pills">
-        <span
-          >时间：{{
+        <span>
+          <el-icon><Clock /></el-icon>
+          时间：{{
             dashboardAppliedStart || dashboardAppliedEnd
               ? (dashboardAppliedStart || '不限') + ' 至 ' + (dashboardAppliedEnd || '不限')
               : '不限'
-          }}</span
-        ><span>维度：{{ dashboardTimeBasis === 'distribute' ? '制作' : '入库' }}</span>
+          }}
+        </span>
+        <span>
+          <el-icon><Filter /></el-icon>
+          维度：{{ dashboardTimeBasis === 'distribute' ? '制作' : '入库' }}
+        </span>
       </div>
     </div>
   </section>

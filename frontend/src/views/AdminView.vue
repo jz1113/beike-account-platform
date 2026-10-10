@@ -324,35 +324,60 @@ defineExpose({ refresh })
   </section>
 
   <section v-if="page === 'users'" class="panel management-users">
-    <div class="table-tools user-toolbar">
-      <div v-if="isSuper" class="user-organization-filters user-org-chips">
-        <button :class="{ selected: !userOrgFilter }" @click="filterUsers(0)">全部</button>
-        <button
-          v-for="o in orgs"
-          :key="o.id"
-          :class="{ selected: userOrgFilter === o.id }"
-          @click="filterUsers(o.id)"
+    <div class="user-toolbar">
+      <div v-if="isSuper || groupList.length" class="user-org-row">
+        <div v-if="isSuper" class="user-organization-filters user-org-chips">
+          <button :class="{ selected: !userOrgFilter }" @click="filterUsers(0)">全部</button>
+          <button
+            v-for="o in orgs"
+            :key="o.id"
+            :class="{ selected: userOrgFilter === o.id }"
+            @click="filterUsers(o.id)"
+          >
+            {{ o.name }}
+          </button>
+          <el-select
+            v-if="groupList.length"
+            v-model="userGroupFilter"
+            class="user-group-filter"
+            @change="loadUsers()"
+          >
+            <el-option label="全部二级机构" :value="0" />
+            <el-option
+              v-for="g in groupList.filter((g) => !userOrgFilter || g.org_id === userOrgFilter)"
+              :key="g.id"
+              :label="g.name"
+              :value="g.id"
+            />
+          </el-select>
+        </div>
+        <el-select
+          v-else-if="groupList.length"
+          v-model="userGroupFilter"
+          class="user-group-filter"
+          @change="loadUsers()"
         >
-          {{ o.name }}
-        </button>
+          <el-option label="全部二级机构" :value="0" />
+          <el-option
+            v-for="g in groupList.filter((g) => !userOrgFilter || g.org_id === userOrgFilter)"
+            :key="g.id"
+            :label="g.name"
+            :value="g.id"
+          />
+        </el-select>
       </div>
-      <el-select v-if="groupList.length" v-model="userGroupFilter" @change="loadUsers()">
-        <el-option label="全部二级机构" :value="0" />
-        <el-option
-          v-for="g in groupList.filter((g) => !userOrgFilter || g.org_id === userOrgFilter)"
-          :key="g.id"
-          :label="g.name"
-          :value="g.id"
+      <div class="user-search-row">
+        <el-input
+          v-model="search"
+          :prefix-icon="Search"
+          placeholder="搜索账号 / 昵称"
+          @keyup.enter="loadUsers()"
         />
-      </el-select>
-      <el-input
-        v-model="search"
-        :prefix-icon="Search"
-        placeholder="搜索账号 / 昵称"
-        @keyup.enter="loadUsers()"
-      />
-      <el-button @click="loadUsers()">查询</el-button>
-      <el-button type="primary" :icon="Plus" @click="edit('user')">新增用户</el-button>
+        <el-button @click="loadUsers()">查询</el-button>
+      </div>
+      <div class="user-create-row">
+        <el-button type="primary" :icon="Plus" @click="edit('user')">新增用户</el-button>
+      </div>
     </div>
     <el-table v-loading="loading" :data="users" stripe>
       <el-table-column prop="username" label="登录账号" min-width="130" />
