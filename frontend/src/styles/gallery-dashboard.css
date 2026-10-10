@@ -875,54 +875,6 @@
   }
 }
 
-.review-logs-dialog.el-dialog {
-  border-radius: 18px;
-  padding: 0;
-  overflow: hidden;
-}
-.review-logs-dialog .el-dialog__header {
-  padding: 22px 26px;
-  margin: 0;
-  border-bottom: 1px solid #e7edf5;
-  background: #f6f9fe;
-}
-.review-logs-dialog .el-dialog__title {
-  font-size: 21px;
-  font-weight: 600;
-  color: #2c3e58;
-}
-.review-logs-dialog .el-dialog__headerbtn {
-  top: 14px;
-  right: 14px;
-}
-.review-logs-dialog .el-dialog__body {
-  padding: 22px 26px;
-}
-.review-logs-dialog .review-heading {
-  margin-bottom: 18px;
-}
-.review-logs-dialog .review-log-results {
-  padding: 0;
-  border: 0;
-  box-shadow: none;
-  margin-bottom: 0;
-}
-.review-logs-dialog .pager {
-  margin-bottom: 0;
-  padding-top: 16px;
-}
-.review-logs-dialog .review-heading p {
-  font-size: 12px;
-  color: #7c8da4;
-}
-@media (max-width: 600px) {
-  .review-logs-dialog .el-dialog__body {
-    padding: 16px;
-  }
-  .review-logs-dialog .el-dialog__header {
-    padding: 18px;
-  }
-}
 .gallery-selects {
   display: flex;
   gap: 16px;

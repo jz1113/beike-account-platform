@@ -35,8 +35,7 @@ const dashboardKey = ref(0)
 const accountViewFilter = ref<AccountViewFilter>('all')
 const activeView = ref<{ refresh?: (silent?: boolean) => Promise<void> } | null>(null)
 // 这些页面自己负责取数，壳层只需转发“刷新”。
-const selfLoadedPages = ['dashboard', 'accounts', 'exports', 'settings', 'logs']
-const reviewLogsOpen = ref(false)
+const selfLoadedPages = ['dashboard', 'accounts', 'exports', 'settings', 'logs', 'review-logs']
 const ReviewPanel = defineAsyncComponent(() => import('./views/ReviewPanel.vue'))
 const ReviewLogsView = defineAsyncComponent(() => import('./views/ReviewLogsView.vue'))
 const DistributionPanel = defineAsyncComponent(() => import('./components/DistributionPanel.vue'))
@@ -229,11 +228,6 @@ function initialPage() {
   const target = location.hash.slice(1) === 'data' ? 'accounts' : location.hash.slice(1)
   if (location.hash === '#data') history.replaceState(null, '', '#accounts')
   page.value = navigation.value.some((n) => n.id === target) ? target : 'accounts'
-  if (page.value === 'review-logs') {
-    page.value = 'accounts'
-    reviewLogsOpen.value = true
-    history.replaceState(null, '', '#accounts')
-  }
   prepareSource()
   document.title = `${title.value} · 贝壳新媒体平台`
 }
@@ -378,11 +372,6 @@ async function load(silent = false) {
   }
 }
 function go(p: string, updateHash = true) {
-  if (p === 'review-logs') {
-    reviewLogsOpen.value = true
-    if (location.hash === '#review-logs') history.replaceState(null, '', '#' + page.value)
-    return
-  }
   workspaceImport.value = false
   if (!navigation.value.some((n) => n.id === p)) return
   page.value = p
@@ -493,7 +482,6 @@ watch(
   () => me.value?.id,
   () => {
     directoryLoaded = false
-    reviewLogsOpen.value = false
     accountViewFilter.value = 'all'
   }
 )
@@ -618,7 +606,17 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
       </nav>
     </header>
     <header
-      v-else-if="!['reviews', 'users', 'organizations', 'history', 'settings', 'dashboard'].includes(page)"
+      v-else-if="
+        ![
+          'reviews',
+          'review-logs',
+          'users',
+          'organizations',
+          'history',
+          'settings',
+          'dashboard'
+        ].includes(page)
+      "
       class="simple-header"
       :class="{ 'section-header': page !== 'accounts' }"
     >
@@ -698,6 +696,14 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           <el-icon><UserIcon /></el-icon>用户管理
         </button>
       </div>
+      <el-button @click="go('profile')">返回我的资料</el-button>
+    </nav>
+    <nav
+      v-if="page === 'review-logs'"
+      class="management-switcher management-topbar"
+      aria-label="审核日志"
+    >
+      <strong>审核日志</strong>
       <el-button @click="go('profile')">返回我的资料</el-button>
     </nav>
     <div class="main">
@@ -917,6 +923,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           :groups="groupList"
           @navigate="go"
         />
+        <ReviewLogsView v-if="page === 'review-logs'" :user="me" />
         <AccountsView
           v-if="page === 'accounts'"
           :key="me.id"
@@ -1103,15 +1110,4 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
     >
     <template #footer><el-button :disabled="busy" @click="dialog = ''">关闭</el-button></template>
   </el-dialog>
-  <el-dialog
-    v-if="me"
-    v-model="reviewLogsOpen"
-    title="审核日志"
-    width="min(1120px, 94vw)"
-    align-center
-    class="review-logs-dialog"
-    destroy-on-close
-    :close-on-click-modal="false"
-    ><ReviewLogsView v-if="reviewLogsOpen" :user="me"
-  /></el-dialog>
 </template>

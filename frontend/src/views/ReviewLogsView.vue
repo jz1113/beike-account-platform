@@ -159,7 +159,7 @@ onMounted(load)
       </div>
       <el-table
         :data="items"
-        max-height="58vh"
+        max-height="calc(100vh - 230px)"
         empty-text="暂无审核记录"
         :row-class-name="
           ({ row }: { row: any }) => (row.decision === 'REJECTED' ? 'log-row-rejected' : '')

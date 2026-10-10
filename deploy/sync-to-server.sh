@@ -5,8 +5,8 @@ HOST="${1:-root@103.108.66.146}"
 KEY="${BEIKE_DEPLOY_KEY:-$HOME/Downloads/贝壳/.local/beike-deploy-key}"
 SSH=(ssh -i "$KEY" -o StrictHostKeyChecking=accept-new)
 SCP=(scp -i "$KEY" -o StrictHostKeyChecking=accept-new)
-TAR=".runtime/beike-platform-release-20261010-43.tar.gz"
-SH=".runtime/deploy-20261010-43.sh"
+TAR=".runtime/beike-platform-release-20261010-44.tar.gz"
+SH=".runtime/deploy-20261010-44.sh"
 
 if [ ! -f "$TAR" ] || [ ! -f "$SH" ]; then
   echo "错误：发布包或部署脚本未找到"
@@ -14,7 +14,7 @@ if [ ! -f "$TAR" ] || [ ! -f "$SH" ]; then
 fi
 
 echo "=========================================="
-echo "准备同步 20261010-43 到服务器: $HOST"
+echo "准备同步 20261010-44 到服务器: $HOST"
 echo "发布包: $TAR"
 echo "=========================================="
 
@@ -22,7 +22,7 @@ echo "1. 上传发布包到服务器 /tmp ..."
 "${SCP[@]}" "$TAR" "$SH" "${HOST}:/tmp/"
 
 echo "2. 在服务器上执行平滑升级与健康检测..."
-"${SSH[@]}" "$HOST" "bash /tmp/deploy-20261010-43.sh"
+"${SSH[@]}" "$HOST" "bash /tmp/deploy-20261010-44.sh"
 
 echo "=========================================="
 echo "同步到服务器成功！"
