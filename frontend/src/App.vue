@@ -27,7 +27,6 @@ import ProfileView from './views/ProfileView.vue'
 import HistoryRecordsView from './views/HistoryRecordsView.vue'
 import ImportsView from './views/ImportsView.vue'
 import ImportUploadView from './views/ImportUploadView.vue'
-import PasswordDialog from './components/PasswordDialog.vue'
 import { roleNames, statusLabels as labels } from './constants/labels'
 import type { AccountViewFilter, NavPreset } from './types/navigation'
 import { count, date, fileSize } from './utils/format'
@@ -47,7 +46,6 @@ const me = ref<any>(null),
   error = ref(''),
   page = ref('dashboard'),
   dialog = ref('')
-const passwordOpen = ref(false)
 const adminManagePages = ['organizations', 'groups', 'users']
 const historyTab = ref('records')
 const historyStatus = ref('ALL')
@@ -552,6 +550,12 @@ async function refreshImportList() {
     if (wasRunning && !stillRunning && target === 'history') await load()
   } catch {}
 }
+function applyProfile(profile: { nickname: string; real_name: string; alipay: string }) {
+  if (!me.value) return
+  me.value.nickname = profile.nickname
+  me.value.real_name = profile.real_name
+  me.value.alipay = profile.alipay
+}
 function expired() {
   requestNumber++
   loading.value = false
@@ -580,10 +584,31 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
   <div v-if="booting" class="boot">正在连接协作平台…</div>
   <LoginView v-else-if="!me" v-model="login" :busy="busy" :error="error" @submit="signIn" />
   <div v-else :class="['workspace', { 'density-compact': compact }]">
-    <header class="simple-header" :class="{ 'section-header': page !== 'accounts' }">
+    <header
+      v-if="page !== 'reviews'"
+      class="simple-header"
+      :class="{ 'section-header': page !== 'accounts' }"
+    >
       <button class="simple-brand" @click="go('accounts')">
         <img class="header-logo" src="/app_logo.png?v=20261007" alt="贝壳 Logo" />贝壳新媒体平台
       </button>
+      <div class="user-menu">
+        <button
+          type="button"
+          class="simple-user login-summary"
+          :class="{ 'section-user': page !== 'accounts' }"
+          :aria-expanded="userMenu"
+          @click="userMenu = !userMenu"
+        >
+          <span class="user-avatar">{{ (me.nickname || me.username).slice(0, 1) }}</span>
+          <span class="login-summary-name">{{ me.nickname || me.username }}</span>
+          <span class="user-role">{{ roleNames[me.role] }}</span>
+        </button>
+        <div v-if="userMenu" class="user-menu-mask" @click="userMenu = false"></div>
+        <div v-if="userMenu" class="user-menu-panel" role="menu">
+          <button type="button" role="menuitem" @click="signOut">退出登录</button>
+        </div>
+      </div>
       <nav aria-label="主导航">
         <button
           v-for="n in primaryNav"
@@ -604,23 +629,6 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           {{ n.label }}
         </button>
       </nav>
-      <div class="user-menu">
-        <button
-          type="button"
-          class="simple-user login-summary"
-          :class="{ 'section-user': page !== 'accounts' }"
-          :aria-expanded="userMenu"
-          @click="userMenu = !userMenu"
-        >
-          <span class="user-avatar">{{ (me.nickname || me.username).slice(0, 1) }}</span>
-          <span class="login-summary-name">{{ me.nickname || me.username }}</span>
-          <span class="user-role">{{ roleNames[me.role] }}</span>
-        </button>
-        <div v-if="userMenu" class="user-menu-mask" @click="userMenu = false"></div>
-        <div v-if="userMenu" class="user-menu-panel" role="menu">
-          <button type="button" role="menuitem" @click="signOut">退出登录</button>
-        </div>
-      </div>
     </header>
     <nav
       v-if="
@@ -793,8 +801,8 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           :me="me"
           :features="profileFeatures"
           @navigate="go"
-          @password="passwordOpen = true"
-          @nickname-changed="(v) => (me.nickname = v)"
+          @updated="applyProfile"
+          @relogin="expired"
         />
         <DashboardView
           v-if="page === 'dashboard'"
@@ -1079,5 +1087,4 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
     :close-on-click-modal="false"
     ><ReviewLogsView v-if="reviewLogsOpen" :user="me"
   /></el-dialog>
-  <PasswordDialog v-model="passwordOpen" @changed="expired" />
 </template>

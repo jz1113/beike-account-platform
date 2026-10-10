@@ -14,6 +14,8 @@ type User struct {
 	GroupID   *int64 `json:"group_id"`
 	Username  string `json:"username"`
 	Nickname  string `json:"nickname"`
+	RealName  string `json:"real_name"`
+	Alipay    string `json:"alipay"`
 	Role      string `json:"role"`
 	CanImport bool   `json:"can_import"`
 	Active    bool   `json:"active"`

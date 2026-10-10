@@ -16,7 +16,7 @@ func Secured(h Handler) http.HandlerFunc {
 			return
 		}
 		var u User
-		e = DB.QueryRow(r.Context(), `SELECT u.id,u.org_id,u.group_id,u.username,u.nickname,u.role,u.can_import,u.active,o.name,o.kind,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id JOIN organizations o ON o.id=u.org_id WHERE token_hash=$1 AND s.expires_at>now() AND u.active AND o.active`, Hash(cookie.Value)).Scan(&u.ID, &u.OrgID, &u.GroupID, &u.Username, &u.Nickname, &u.Role, &u.CanImport, &u.Active, &u.OrgName, &u.OrgKind, &u.CSRF)
+		e = DB.QueryRow(r.Context(), `SELECT u.id,u.org_id,u.group_id,u.username,u.nickname,u.real_name,u.alipay,u.role,u.can_import,u.active,o.name,o.kind,s.csrf FROM sessions s JOIN users u ON u.id=s.user_id JOIN organizations o ON o.id=u.org_id WHERE token_hash=$1 AND s.expires_at>now() AND u.active AND o.active`, Hash(cookie.Value)).Scan(&u.ID, &u.OrgID, &u.GroupID, &u.Username, &u.Nickname, &u.RealName, &u.Alipay, &u.Role, &u.CanImport, &u.Active, &u.OrgName, &u.OrgKind, &u.CSRF)
 		if e != nil {
 			Respond(w, 401, map[string]string{"error": "登录已失效，请重新登录"})
 			return

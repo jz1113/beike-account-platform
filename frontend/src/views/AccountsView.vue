@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref } from 'vue'
+import { ref } from 'vue'
 import { api } from '../api'
 import AccountCard from '../components/AccountCard.vue'
 import { useLoader } from '../composables/useLoader'
@@ -7,11 +7,7 @@ import type { AccountViewFilter } from '../types/navigation'
 import { orgToneClass } from '../utils/account'
 import { count, dateKey } from '../utils/format'
 
-const CustomerRatingDialog = defineAsyncComponent(
-  () => import('../components/CustomerRatingDialog.vue')
-)
-
-const props = defineProps<{ global: boolean; me: any; orgs: any[] }>()
+defineProps<{ global: boolean; me: any; orgs: any[] }>()
 const emit = defineEmits<{ loaded: [] }>()
 // 看板卡片跳转进来时会预置审核状态筛选，并在用户修改后回写给壳层。
 const viewFilter = defineModel<AccountViewFilter>('filter', { default: 'all' })
@@ -73,13 +69,6 @@ function resetFilters() {
 const disableStart = (value: Date) => !!importEnd.value && dateKey(value) > importEnd.value
 const disableEnd = (value: Date) => !!importStart.value && dateKey(value) < importStart.value
 
-const ratingOpen = ref(false)
-const ratingAccount = ref<any>(null)
-function openRating(account: any) {
-  ratingAccount.value = account
-  ratingOpen.value = true
-}
-
 void load()
 defineExpose({ refresh: load })
 </script>
@@ -87,55 +76,64 @@ defineExpose({ refresh: load })
 <template>
   <section class="panel gallery-filters gallery-toolbar">
     <div class="gallery-toolbar-main">
-      <div class="import-date-range">
-        <el-date-picker
-          v-model="importStart"
-          type="date"
-          value-format="YYYY-MM-DD"
-          placeholder="开始日期"
-          aria-label="导入开始日期"
-          :disabled-date="disableStart"
-          @change="search"
-        />
-        <span>至</span>
-        <el-date-picker
-          v-model="importEnd"
-          type="date"
-          value-format="YYYY-MM-DD"
-          placeholder="结束日期"
-          aria-label="导入结束日期"
-          :disabled-date="disableEnd"
-          @change="search"
-        />
+      <div class="gallery-filter-row">
+        <span class="gallery-filter-label">日期</span>
+        <div class="import-date-range">
+          <el-date-picker
+            v-model="importStart"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="开始日期"
+            aria-label="导入开始日期"
+            :disabled-date="disableStart"
+            @change="search"
+          />
+          <span>至</span>
+          <el-date-picker
+            v-model="importEnd"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="结束日期"
+            aria-label="导入结束日期"
+            :disabled-date="disableEnd"
+            @change="search"
+          />
+        </div>
       </div>
-      <el-select
-        v-if="global"
-        v-model="orgFilter"
-        class="gallery-filter-select"
-        aria-label="机构筛选"
-        @change="search"
-      >
-        <el-option label="全部机构" :value="0" />
-        <el-option
-          v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
-          :key="o.id"
-          :label="o.name"
-          :value="o.id"
-        />
-      </el-select>
-      <el-select
-        v-model="viewFilter"
-        class="gallery-filter-select"
-        aria-label="审核状态筛选"
-        @change="search"
-      >
-        <el-option label="全部状态" value="all" />
-        <el-option label="待审" value="pending" />
-        <el-option label="客户通过" value="customer_approved" />
-        <el-option label="客户不通过" value="customer_rejected" />
-      </el-select>
+      <div v-if="global" class="gallery-filter-row">
+        <span class="gallery-filter-label">机构</span>
+        <el-select
+          v-model="orgFilter"
+          class="gallery-filter-select"
+          aria-label="机构筛选"
+          @change="search"
+        >
+          <el-option label="全部机构" :value="0" />
+          <el-option
+            v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
+            :key="o.id"
+            :label="o.name"
+            :value="o.id"
+          />
+        </el-select>
+      </div>
+      <div class="gallery-filter-row">
+        <span class="gallery-filter-label">状态</span>
+        <el-select
+          v-model="viewFilter"
+          class="gallery-filter-select"
+          aria-label="审核状态筛选"
+          @change="search"
+        >
+          <el-option label="全部状态" value="all" />
+          <el-option label="待审" value="pending" />
+          <el-option label="客户通过" value="customer_approved" />
+          <el-option label="客户不通过" value="customer_rejected" />
+        </el-select>
+      </div>
       <el-button
         v-if="importStart || importEnd || orgFilter || viewFilter !== 'all'"
+        class="gallery-filter-reset"
         @click="resetFilters"
       >
         重置
@@ -161,8 +159,6 @@ defineExpose({ refresh: load })
         :key="account.id"
         :account="account"
         :org-tone="orgToneClass(account.org_name, orgs)"
-        :global="props.global"
-        @rate="openRating"
       />
     </div>
     <div v-else-if="!loading" class="account-empty-note">
@@ -179,10 +175,4 @@ defineExpose({ refresh: load })
       <el-button :disabled="!next || loading" @click="nextPage">下一页</el-button>
     </div>
   </section>
-  <CustomerRatingDialog
-    v-if="ratingOpen"
-    v-model="ratingOpen"
-    :account="ratingAccount"
-    @saved="load(true)"
-  />
 </template>

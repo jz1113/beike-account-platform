@@ -91,19 +91,29 @@ func Password(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	return nil
 }
 
-// A member may update their display name, never their role or organization.
+// A member may update their display name and payout details, never their role or organization.
 func SaveProfile(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var in struct {
 		Nickname string `json:"nickname"`
+		RealName string `json:"real_name"`
+		Alipay   string `json:"alipay"`
 	}
 	if e := platform.Decode(r, &in); e != nil {
 		return e
 	}
 	in.Nickname = strings.TrimSpace(in.Nickname)
+	in.RealName = strings.TrimSpace(in.RealName)
+	in.Alipay = strings.TrimSpace(in.Alipay)
 	if len([]rune(in.Nickname)) < 1 || len([]rune(in.Nickname)) > 50 {
 		return platform.Invalid("昵称需为 1–50 个字符")
 	}
-	if _, e := platform.DB.Exec(r.Context(), "UPDATE users SET nickname=$1 WHERE id=$2", in.Nickname, u.ID); e != nil {
+	if len([]rune(in.RealName)) > 50 {
+		return platform.Invalid("真实姓名不能超过 50 个字符")
+	}
+	if len([]rune(in.Alipay)) > 80 {
+		return platform.Invalid("支付宝账号不能超过 80 个字符")
+	}
+	if _, e := platform.DB.Exec(r.Context(), "UPDATE users SET nickname=$1, real_name=$2, alipay=$3 WHERE id=$4", in.Nickname, in.RealName, in.Alipay, u.ID); e != nil {
 		return e
 	}
 	platform.Respond(w, 200, in)
