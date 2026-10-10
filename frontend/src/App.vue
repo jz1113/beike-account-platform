@@ -752,6 +752,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
       <main
         class="content"
         :class="{
+          'dashboard-content': page === 'dashboard',
           'management-content': ['organizations', 'users'].includes(page),
           'settings-content': page === 'settings',
           'history-hub-content': ['history', 'settings'].includes(page),

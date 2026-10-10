@@ -4,6 +4,33 @@
   width: 100%;
   max-width: none;
 }
+/* Dashboard stays a fixed measure so fullscreen does not stretch cards into long bars. */
+.workspace .content.dashboard-content {
+  max-width: 1280px;
+  margin-left: auto;
+  margin-right: auto;
+}
+.workspace .content.dashboard-content .panel {
+  margin-bottom: 14px;
+}
+.workspace .content.dashboard-content .dashboard-charts {
+  gap: 14px;
+}
+.workspace .content.dashboard-content .dashboard-charts .panel {
+  margin-bottom: 0;
+  padding: 16px 18px;
+}
+.workspace .content.dashboard-content .dashboard-ring-layout {
+  justify-content: flex-start;
+  gap: 20px;
+  padding: 8px 0 2px;
+}
+.workspace .content.dashboard-content .dashboard-ring {
+  width: 190px;
+  height: 190px;
+  aspect-ratio: 1;
+  flex-shrink: 0;
+}
 .workspace .content {
   padding-left: 28px;
   padding-right: 28px;
@@ -228,7 +255,7 @@
   align-items: center;
   gap: 8px 28px;
   flex-wrap: wrap;
-  margin: 16px 0 18px;
+  margin: 14px 0 12px;
   padding: 0 18px;
   background: #fff;
   border: 1px solid #e6ecf5;
@@ -394,7 +421,7 @@
   display: flex;
   align-items: center;
   gap: 12px;
-  margin: 20px 0 12px;
+  margin: 14px 0 10px;
 }
 .dashboard-section-head h3 {
   margin: 0;
@@ -440,32 +467,32 @@
 .dashboard-quality-bar {
   display: flex;
   align-items: stretch;
-  height: 72px;
+  justify-content: flex-start;
+  gap: 12px;
+  height: auto;
   margin-bottom: 8px;
-  border: 1px solid #e5ebf3;
-  border-radius: 14px;
-  background: #fff;
-  overflow: hidden;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  overflow: visible;
 }
 .dashboard-quality-bar .quality-item {
   display: flex;
   align-items: center;
-  gap: 16px;
-  flex: 1;
+  gap: 12px;
+  flex: 0 1 420px;
+  max-width: 420px;
   min-width: 0;
-  height: 100%;
+  min-height: 96px;
+  height: auto;
   margin: 0;
-  padding: 0 18px;
-  border: 0;
-  border-right: 1px solid #eef2f7;
-  border-radius: 0;
-  background: transparent;
+  padding: 14px 16px;
+  border: 1px solid #e5ebf3;
+  border-radius: 14px;
+  background: #fff;
   cursor: pointer;
   text-align: left;
   font-family: var(--font-ui);
-}
-.dashboard-quality-bar .quality-item:last-child {
-  border-right: 0;
 }
 .dashboard-quality-bar .quality-item:hover,
 .dashboard-quality-bar .quality-item:focus-visible {
@@ -502,9 +529,10 @@
     height: auto;
   }
   .dashboard-quality-bar .quality-item {
-    height: 72px;
-    border-right: 0;
-    border-bottom: 1px solid #eef2f7;
+    flex: 1 1 auto;
+    max-width: none;
+    width: 100%;
+    min-height: 72px;
   }
 }
 .dashboard-distribution-heading {
