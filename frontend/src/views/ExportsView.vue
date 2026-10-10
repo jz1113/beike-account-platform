@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { ElMessage } from '../plugins/element'
-import { api, createIdempotencyKey, download } from '../api'
+import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
 import { date } from '../utils/format'
@@ -23,7 +23,13 @@ const { loading, refresh } = useLoader(
 const createExport = () =>
   run(async () => {
     if (!exportKey.value) exportKey.value = createIdempotencyKey()
-    const d = await api('/exports', 'POST', { auto_confirm: autoConfirm.value }, exportKey.value)
+    const d = await api(
+      '/exports',
+      'POST',
+      { auto_confirm: autoConfirm.value },
+      exportKey.value,
+      EXPORT_TIMEOUT_MS
+    )
     exportKey.value = ''
     ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`)
     await refresh(true)

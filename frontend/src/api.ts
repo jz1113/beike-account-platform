@@ -4,6 +4,8 @@ export const setCSRF = (value: string) => {
 }
 const DEFAULT_TIMEOUT_MS = 45_000
 const DOWNLOAD_TIMEOUT_MS = 180_000
+// 导出创建要等查重事务结束，但必须短于数据库 statement_timeout（120 秒）。
+export const EXPORT_TIMEOUT_MS = 90_000
 
 // Keep export requests usable on plain-HTTP IP addresses, where older browsers
 // do not expose crypto.randomUUID(). These keys provide request idempotency,

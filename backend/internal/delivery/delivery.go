@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xuri/excelize/v2"
 	"net/http"
 	"strconv"
@@ -303,6 +304,10 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 	var id, accepted, rejected int64
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		ctx := r.Context()
+		// 导入和终审共用这把锁。先限制等待时间，避免前端把锁等待看成网络超时。
+		if _, e := tx.Exec(ctx, `SELECT set_config('lock_timeout','15s',true)`); e != nil {
+			return e
+		}
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
 			return e
 		}
@@ -361,7 +366,8 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		for _, v := range data {
 			ids, sources, pls, aids, urls = append(ids, v.id), append(sources, v.source), append(pls, v.pl), append(aids, v.aid), append(urls, v.key)
 		}
-		dupRows, e := tx.Query(ctx, `SELECT v.id FROM unnest($1::bigint[],$2::bigint[],$3::text[],$4::text[],$5::text[]) AS v(id,source,pl,aid,url) WHERE EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=v.pl AND d.source_row_id<>v.source AND ((d.kind='ID' AND d.key=v.aid) OR (d.kind='URL' AND d.key=v.url)))`, ids, sources, pls, aids, urls)
+		// ID 与主页分开查找，才能命中 dedup_keys 主键 (platform, kind, key)。
+		dupRows, e := tx.Query(ctx, `SELECT v.id FROM unnest($1::bigint[],$2::bigint[],$3::text[],$4::text[],$5::text[]) AS v(id,source,pl,aid,url) WHERE EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=v.pl AND d.kind='ID' AND d.key=v.aid AND d.source_row_id<>v.source) OR EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=v.pl AND d.kind='URL' AND d.key=v.url AND d.source_row_id<>v.source)`, ids, sources, pls, aids, urls)
 		if e != nil {
 			return e
 		}
@@ -449,10 +455,18 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		return platform.Audit(ctx, tx, u, "客户导出", map[string]any{"export_id": id, "accepted": accepted, "rejected": rejected})
 	})
 	if e != nil {
-		return e
+		return exportLockError(e)
 	}
 	platform.Respond(w, 200, map[string]any{"id": id, "accepted": accepted, "rejected": rejected})
 	return nil
+}
+
+func exportLockError(e error) error {
+	var pg *pgconn.PgError
+	if errors.As(e, &pg) && pg.Code == "55P03" {
+		return platform.Invalid("导出正在等待其他入库或审核操作，请稍后重试")
+	}
+	return e
 }
 func ExportFile(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if !u.Global() {

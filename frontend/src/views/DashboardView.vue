@@ -2,7 +2,7 @@
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { ElMessage } from '../plugins/element'
 import { Calendar, Clock, Download, Filter, InfoFilled, Search } from '@element-plus/icons-vue'
-import { api, createIdempotencyKey, download } from '../api'
+import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useDashboardMetrics } from '../composables/useDashboardMetrics'
 import { RATING_LEVELS } from '../constants/rating'
 import { count } from '../utils/format'
@@ -130,7 +130,13 @@ async function dashboardExport() {
       return
     }
     if (!exportKey) exportKey = createIdempotencyKey()
-    const result = await api('/exports', 'POST', { auto_confirm: true }, exportKey)
+    const result = await api(
+      '/exports',
+      'POST',
+      { auto_confirm: true },
+      exportKey,
+      EXPORT_TIMEOUT_MS
+    )
     exportKey = ''
     await load(true)
     if (!result.accepted) {
