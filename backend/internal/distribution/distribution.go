@@ -386,8 +386,11 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 	if len(rows) > maxDistributionRows+1 {
 		return nil, platform.Invalid("单批最多 30 万行")
 	}
-	expected := distributionStandardHeaders()
+	expected := distributionImportHeaders()
 	headers := rows[0]
+	if len(headers) == len(expected)+1 && strings.TrimSpace(headers[len(expected)]) == "分发时间" {
+		headers = headers[:len(expected)]
+	}
 	if len(headers) != len(expected) {
 		return nil, platform.Invalid(fmt.Sprintf("表头须为 %d 列且与模板一致，请下载模板后填写", len(expected)))
 	}
@@ -425,10 +428,7 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 			UploadStatus:      orDefault(cell(row, 13), "未上传"),
 			RejectReason:      orDefault(cell(row, 14), "-"),
 			Note:              cell(row, 15),
-			DistributeTime:    cell(row, 16),
-		}
-		if d.DistributeTime == "" || strings.Contains(d.DistributeTime, "北京时间") {
-			d.DistributeTime = currentDay
+			DistributeTime:    currentDay,
 		}
 		if d.AuditStatus == "" {
 			d.AuditStatus = defaultAuditStatus(d.Level, d.RejectReason)

@@ -12,12 +12,12 @@ import (
 
 const distributionSheet = "Sheet1"
 
-func distributionStandardHeaders() []string {
+func distributionImportHeaders() []string {
 	return []string{
 		"序号", "平台", "是否失效数据", "账号昵称", "主页链接",
 		"跨平台昵称重复", "小红书号/抖音号", "账号等级", "粉丝总数", "作品总数",
 		"审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因",
-		"备注", "分发时间",
+		"备注",
 	}
 }
 
@@ -28,8 +28,10 @@ func distributionYellowHeaderCols() map[int]bool {
 	}
 }
 
-// distributionColWidths 按列顺序给出列宽。
-var distributionColWidths = []float64{10, 12, 14, 22, 36, 16, 20, 12, 14, 14, 16, 14, 22, 14, 32, 30, 18}
+// distributionColWidths 是导入模板的列宽，不含分发时间。
+var distributionColWidths = []float64{10, 12, 14, 22, 36, 16, 20, 12, 14, 14, 16, 14, 22, 14, 32, 30}
+
+const distributionTimeColWidth = 18
 
 func distributionHeaderStyle(f *excelize.File, fill string) (int, error) {
 	grey := excelize.Border{Color: "#D0D0D0", Style: 1}
@@ -97,7 +99,7 @@ func Template(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}
 	f := excelize.NewFile()
 	defer f.Close()
-	sw, err := newDistributionWriter(f, distributionStandardHeaders())
+	sw, err := newDistributionWriter(f, distributionImportHeaders())
 	if err != nil {
 		return err
 	}
@@ -141,11 +143,11 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 
 	f := excelize.NewFile()
 	defer f.Close()
-	headers := distributionStandardHeaders()
-	var extra []float64
+	headers := append(distributionImportHeaders(), "分发时间")
+	extra := []float64{distributionTimeColWidth}
 	if req.IncludeOrgCol {
 		headers = append(headers, "匹配机构", "提报人")
-		extra = []float64{20, 20}
+		extra = append(extra, 20, 20)
 	}
 	sw, err := newDistributionWriter(f, headers, extra...)
 	if err != nil {

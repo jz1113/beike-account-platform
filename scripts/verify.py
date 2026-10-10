@@ -57,7 +57,7 @@ def book(rows):
  for row in rows:s.append(row)
  b=io.BytesIO();w.save(b);return b.getvalue()
 def distribution_book(rows):
- headers=['序号','平台','是否失效数据','账号昵称','主页链接','跨平台昵称重复','小红书号/抖音号','账号等级','粉丝总数','作品总数','审核状态','重复状态','提交时间','上传状态','机审不通过原因','备注','分发时间']
+ headers=['序号','平台','是否失效数据','账号昵称','主页链接','跨平台昵称重复','小红书号/抖音号','账号等级','粉丝总数','作品总数','审核状态','重复状态','提交时间','上传状态','机审不通过原因','备注']
  return book([headers,*rows])
 def parse_iso_ts(value):
  ts=value.replace('Z','+00:00')
@@ -333,21 +333,21 @@ try:
  check('同日连续导入按北京日期编号',j1['day_seq']==1 and j2['day_seq']==2 and j1['batch_day']==j2['batch_day'] and len(j1['batch_day'])==10 and j1['batch_label'].endswith('第1批') and j2['batch_label'].endswith('第2批') and j1['batch_label'].startswith(j1['batch_day']))
  template_code,template_bytes=admin.request('/distribution-template.xlsx',raw=True)
  template_sheet=openpyxl.load_workbook(io.BytesIO(template_bytes)).active
- check('分发模板下载成功且含17列表头',template_code==200 and template_sheet.max_row==1 and template_sheet.max_column==17 and template_sheet.cell(1,4).value=='账号昵称')
+ check('分发模板下载成功且含16列表头',template_code==200 and template_sheet.max_row==1 and template_sheet.max_column==16 and template_sheet.cell(1,4).value=='账号昵称' and template_sheet.cell(1,16).value=='备注')
  check('供应商不能下载分发模板',s1.request('/distribution-template.xlsx',raw=True)[0]==403)
  before_batches=admin.request('/distribution/batches')[1]
  bad_code,bad_body=admin.upload_distribution(book([['错误表头'],['x']]))
  after_batches=admin.request('/distribution/batches')[1]
  check('评级表头不一致整批拒绝且不产生批次',bad_code==422 and '表头' in bad_body.get('error','') and len(after_batches)==len(before_batches))
- dist_fixture=distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/new','正常','00123456789012345678','B','100','10','审核通过','正常','2026-10-08','未上传','-','','2026-10-08']])
+ dist_fixture=distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/new','正常','00123456789012345678','B','100','10','审核通过','正常','2026-10-08','未上传','-','']])
  d_code,d_match=admin.upload_distribution(dist_fixture)
- check('上传客户评级表并完成对准',d_code==200 and d_match['summary']['total_rows']==1 and d_match['summary']['matched_rows']==1 and '账号昵称' in d_match['summary']['highlight_columns'])
+ check('上传客户评级表并完成对准',d_code==200 and d_match['summary']['total_rows']==1 and d_match['summary']['matched_rows']==1 and '账号昵称' in d_match['summary']['highlight_columns'] and d_match['rows'][0]['distribute_time']==d_match['summary']['current_beijing_day'])
  sample_code,sample_match=admin.request('/distribution/match?sample=pass','POST')
  check('开发样例载入并对准',sample_code==200 and sample_match['summary']['total_rows']>0)
  export_code,export_bytes=admin.request('/distribution/export','POST',{'rows':d_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','include_org_col':True},raw=True)
  export_sheet=openpyxl.load_workbook(io.BytesIO(export_bytes)).active
- check('分发表导出成功且标黄重点表头',export_code==200 and export_sheet.max_row==2 and all(yellow_header(export_sheet.cell(1,c)) for c in (4,5,7,8,11,12,17)))
- unmatched=distribution_book([[1,'抖音','正常','库外账号','https://www.douyin.com/user/not-in-db','正常','missing-id','C','1','1','审核通过','正常','2026-10-08','未上传','-','','2026-10-08']])
+ check('分发表导出成功且标黄重点表头',export_code==200 and export_sheet.max_row==2 and all(yellow_header(export_sheet.cell(1,c)) for c in (4,5,7,8,11,12,17)) and export_sheet.cell(1,17).value=='分发时间' and str(export_sheet.cell(2,17).value)==d_match['summary']['current_beijing_day'])
+ unmatched=distribution_book([[1,'抖音','正常','库外账号','https://www.douyin.com/user/not-in-db','正常','missing-id','C','1','1','审核通过','正常','2026-10-08','未上传','-','']])
  u_code,u_match=admin.upload_distribution(unmatched)
  check('库外账号标记未匹配',u_code==200 and u_match['rows'][0]['matched'] is False)
  check('对准结果标记 accounts 来源',d_match['rows'][0]['matched_from_accounts'] is True)

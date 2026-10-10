@@ -89,15 +89,15 @@ func TestParseDistributionRows(t *testing.T) {
 	f := excelize.NewFile()
 	defer f.Close()
 	sheet := f.GetSheetName(0)
-	header := make([]any, len(distributionStandardHeaders()))
-	for i, h := range distributionStandardHeaders() {
+	header := make([]any, len(distributionImportHeaders()))
+	for i, h := range distributionImportHeaders() {
 		header[i] = h
 	}
 	rows := [][]any{
 		header,
-		{1, "", "", "甲账号", "https://www.xiaohongshu.com/user/profile/abc", "", "x1", "B", "", "", "", "", "", "", "", "", ""},
-		{nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
-		{2, "抖音", "", "乙账号", "", "", "x2", "D", "", "", "", "", "", "", "内容不符", "", "北京时间"},
+		{1, "", "", "甲账号", "https://www.xiaohongshu.com/user/profile/abc", "", "x1", "B", "", "", "", "", "", "", "", ""},
+		{nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
+		{2, "抖音", "", "乙账号", "", "", "x2", "D", "", "", "", "", "", "", "内容不符", ""},
 	}
 	for i, row := range rows {
 		cell, _ := excelize.CoordinatesToCellName(1, i+1)
@@ -117,6 +117,28 @@ func TestParseDistributionRows(t *testing.T) {
 	}
 }
 
+func TestParseDistributionRowsIgnoresLegacyDistributeTime(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	sheet := f.GetSheetName(0)
+	header := make([]any, len(distributionImportHeaders())+1)
+	for i, name := range distributionImportHeaders() {
+		header[i] = name
+	}
+	header[len(header)-1] = "分发时间"
+	row := []any{1, "抖音", "", "甲账号", "", "", "x1", "B", "", "", "", "", "", "", "", "", "2020-01-01"}
+	if err := f.SetSheetRow(sheet, "A1", &header); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.SetSheetRow(sheet, "A2", &row); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseDistributionRows(f, "2026-10-09")
+	if err != nil || len(got) != 1 || got[0].DistributeTime != "2026-10-09" {
+		t.Fatalf("legacy column not ignored: rows=%d err=%v got=%+v", len(got), err, got)
+	}
+}
+
 func TestParseDistributionRowsRejectsHeader(t *testing.T) {
 	short := excelize.NewFile()
 	defer short.Close()
@@ -131,8 +153,8 @@ func TestParseDistributionRowsRejectsHeader(t *testing.T) {
 	if _, err := parseDistributionRows(short, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "表头") {
 		t.Fatal(err)
 	}
-	alias := make([]any, len(distributionStandardHeaders()))
-	for i, h := range distributionStandardHeaders() {
+	alias := make([]any, len(distributionImportHeaders()))
+	for i, h := range distributionImportHeaders() {
 		alias[i] = h
 	}
 	alias[3] = "昵称"
