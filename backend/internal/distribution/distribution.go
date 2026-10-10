@@ -49,6 +49,7 @@ type DistributionRow struct {
 	MatchedCategory     string `json:"matched_category"`
 	MatchedInternalId   int64  `json:"matched_internal_id"`
 	MatchedFromAccounts bool   `json:"matched_from_accounts"`
+	MatchedExported     bool   `json:"matched_exported"`
 
 	// 该账号曾被高级管理员人工修正，且评级表数值与库内不同。
 	Conflict      bool           `json:"conflict"`
@@ -103,6 +104,7 @@ type internalAccountInfo struct {
 	reporter     string
 	category     string
 	fromAccounts bool
+	exported     bool
 	manual       bool
 	rating       CustomerState
 }
@@ -140,21 +142,35 @@ type matchTable struct {
 var matchTables = []matchTable{
 	{
 		// 优先取未被驳回、较新的账号。
-		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,x.customer_manual,x.customer_level,x.customer_audit_status,x.customer_reject_reason,x.customer_note FROM accounts x JOIN organizations o ON o.id=x.org_id `,
+		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,x.customer_manual,x.customer_level,x.customer_audit_status,x.customer_reject_reason,x.customer_note,x.status='EXPORTED' FROM accounts x JOIN organizations o ON o.id=x.org_id `,
 		order:     ` ORDER BY (x.status='REJECTED'), x.id DESC`,
 		accounts:  true,
 	},
 	{
-		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,false,'','','','' FROM source_rows x JOIN organizations o ON o.id=x.org_id `,
+		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,false,'','','','',false FROM source_rows x JOIN organizations o ON o.id=x.org_id `,
 		order:     ` ORDER BY x.id ASC`,
 	},
 }
 
-// accountIndex 保存本次评级表涉及到的库内账号，同一个键只保留优先级最高的一条。
-type accountIndex struct {
+// lookupIndex 按主页链接、平台+ID、平台+昵称索引同一来源的记录。
+type lookupIndex struct {
 	byURL  map[string]internalAccountInfo
 	byID   map[string]internalAccountInfo
 	byNick map[string]internalAccountInfo
+}
+
+func newLookupIndex() lookupIndex {
+	return lookupIndex{
+		byURL:  map[string]internalAccountInfo{},
+		byID:   map[string]internalAccountInfo{},
+		byNick: map[string]internalAccountInfo{},
+	}
+}
+
+// accountIndex 把账号库和历史库分开。同一行先在账号库的三个键里找，都没有才回落历史库。
+type accountIndex struct {
+	accounts lookupIndex
+	history  lookupIndex
 }
 
 func putFirst(m map[string]internalAccountInfo, key string, info internalAccountInfo) {
@@ -175,7 +191,7 @@ func scanMatchRows(rows pgx.Rows, fromAccounts bool, collect func(internalAccoun
 	defer rows.Close()
 	for rows.Next() {
 		var info internalAccountInfo
-		if err := rows.Scan(&info.id, &info.orgId, &info.orgName, &info.platform, &info.nickname, &info.accountId, &info.homepage, &info.urlKey, &info.reporter, &info.category, &info.manual, &info.rating.Level, &info.rating.AuditStatus, &info.rating.RejectReason, &info.rating.Note); err != nil {
+		if err := rows.Scan(&info.id, &info.orgId, &info.orgName, &info.platform, &info.nickname, &info.accountId, &info.homepage, &info.urlKey, &info.reporter, &info.category, &info.manual, &info.rating.Level, &info.rating.AuditStatus, &info.rating.RejectReason, &info.rating.Note, &info.exported); err != nil {
 			return err
 		}
 		info.fromAccounts = fromAccounts
@@ -241,14 +257,18 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 		urls = append(urls, k)
 	}
 
-	ix := &accountIndex{byURL: map[string]internalAccountInfo{}, byID: map[string]internalAccountInfo{}, byNick: map[string]internalAccountInfo{}}
+	ix := &accountIndex{accounts: newLookupIndex(), history: newLookupIndex()}
 	for _, t := range matchTables {
+		dest := &ix.history
+		if t.accounts {
+			dest = &ix.accounts
+		}
 		if len(urls) > 0 {
 			rs, err := tx.Query(ctx, t.selectSQL+`WHERE x.url_key=ANY($1)`+t.order, urls)
 			if err != nil {
 				return nil, err
 			}
-			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(ix.byURL, i.urlKey, i) }); err != nil {
+			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(dest.byURL, i.urlKey, i) }); err != nil {
 				return nil, err
 			}
 		}
@@ -257,7 +277,7 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 			if err != nil {
 				return nil, err
 			}
-			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(ix.byID, idKey(i.platform, i.accountId), i) }); err != nil {
+			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(dest.byID, idKey(i.platform, i.accountId), i) }); err != nil {
 				return nil, err
 			}
 		}
@@ -266,7 +286,7 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 			if err != nil {
 				return nil, err
 			}
-			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(ix.byNick, nickKey(i.platform, i.nickname), i) }); err != nil {
+			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(dest.byNick, nickKey(i.platform, i.nickname), i) }); err != nil {
 				return nil, err
 			}
 		}
@@ -274,8 +294,8 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 	return ix, nil
 }
 
-// find 依次按主页链接、平台+ID、平台+昵称匹配。
-func (ix *accountIndex) find(row DistributionRow) (internalAccountInfo, bool) {
+// find 在同一来源内依次按主页链接、平台+ID、平台+昵称匹配。
+func (ix lookupIndex) find(row DistributionRow) (internalAccountInfo, bool) {
 	if k := distributionURLKey(row.Homepage); k != "" {
 		if info, ok := ix.byURL[k]; ok {
 			return info, true
@@ -296,6 +316,14 @@ func (ix *accountIndex) find(row DistributionRow) (internalAccountInfo, bool) {
 	return internalAccountInfo{}, false
 }
 
+// find 先找账号库。历史库命中不能挡住同一行上的账号写回。
+func (ix *accountIndex) find(row DistributionRow) (internalAccountInfo, bool) {
+	if info, ok := ix.accounts.find(row); ok {
+		return info, true
+	}
+	return ix.history.find(row)
+}
+
 // ratingDiffers 判断评级表数值是否与库内当前值不同。
 func ratingDiffers(row DistributionRow, cur CustomerState) bool {
 	return row.Level != cur.Level || row.AuditStatus != cur.AuditStatus || row.RejectReason != cur.RejectReason || row.Note != cur.Note
@@ -311,7 +339,7 @@ func applyMatches(ctx context.Context, tx pgx.Tx, rows []DistributionRow) error 
 		row := &rows[i]
 		row.Matched, row.MatchedOrgId, row.MatchedOrgName = false, 0, ""
 		row.MatchedReporter, row.MatchedCategory = "", ""
-		row.MatchedInternalId, row.MatchedFromAccounts = 0, false
+		row.MatchedInternalId, row.MatchedFromAccounts, row.MatchedExported = 0, false, false
 		row.Conflict, row.CurrentRating = false, nil
 		info, ok := ix.find(*row)
 		if !ok {
@@ -320,13 +348,16 @@ func applyMatches(ctx context.Context, tx pgx.Tx, rows []DistributionRow) error 
 		row.Matched = true
 		row.MatchedOrgId, row.MatchedOrgName = info.orgId, info.orgName
 		row.MatchedReporter, row.MatchedCategory = info.reporter, info.category
-		row.MatchedInternalId, row.MatchedFromAccounts = info.id, info.fromAccounts
+		row.MatchedInternalId, row.MatchedFromAccounts, row.MatchedExported = info.id, info.fromAccounts, info.exported
 		if row.Platform == "" {
 			row.Platform = info.platform
 		}
-		if info.fromAccounts && info.manual && ratingDiffers(*row, info.rating) {
+		if info.fromAccounts {
 			cur := info.rating
-			row.Conflict, row.CurrentRating = true, &cur
+			row.CurrentRating = &cur
+			if info.manual && ratingDiffers(*row, cur) {
+				row.Conflict = true
+			}
 		}
 	}
 	return nil
@@ -360,7 +391,33 @@ func defaultAuditStatus(level, rejectReason string) string {
 	case level != "":
 		return CustomerApproved
 	}
-	return "待定"
+	return ""
+}
+
+func validCustomerAudit(status string) bool {
+	return status == CustomerApproved || status == CustomerRejected
+}
+
+func rejectInvalidAudits(rows []DistributionRow) error {
+	samples := []string{}
+	invalid := 0
+	for _, row := range rows {
+		if validCustomerAudit(row.AuditStatus) {
+			continue
+		}
+		invalid++
+		if len(samples) < 5 {
+			shown := row.AuditStatus
+			if shown == "" {
+				shown = "空"
+			}
+			samples = append(samples, fmt.Sprintf("第 %d 行审核状态为“%s”", row.RowNo, shown))
+		}
+	}
+	if invalid == 0 {
+		return nil
+	}
+	return platform.Invalid(strings.Join(samples, "、") + "。评级表只接受审核通过或审核不通过")
 }
 
 func orDefault(v, fallback string) string {
@@ -370,73 +427,102 @@ func orDefault(v, fallback string) string {
 	return v
 }
 
-// parseDistributionRows 解析客户评级表，只做字段提取与默认值补全，不访问数据库。
+// distributionWorkbookOptions 与账号导入一致，避免大工作簿撞上 excelize 默认 16MB 解压上限。
+func distributionWorkbookOptions() excelize.Options {
+	return excelize.Options{UnzipSizeLimit: 512 << 20, UnzipXMLSizeLimit: 256 << 20}
+}
+
+// distributionHeadersMatch 判断一行是否为 16 列评级模板。允许末尾空列，以及旧模板多出的「分发时间」。
+func distributionHeadersMatch(headers []string) bool {
+	expected := distributionImportHeaders()
+	trimmed := make([]string, 0, len(headers))
+	for _, h := range headers {
+		trimmed = append(trimmed, strings.TrimSpace(h))
+	}
+	for len(trimmed) > 0 && trimmed[len(trimmed)-1] == "" {
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	if len(trimmed) == len(expected)+1 && trimmed[len(expected)] == "分发时间" {
+		trimmed = trimmed[:len(expected)]
+	}
+	if len(trimmed) != len(expected) {
+		return false
+	}
+	for i, h := range trimmed {
+		if h != expected[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func distributionCell(row []string, idx int) string {
+	if idx < 0 || idx >= len(row) {
+		return ""
+	}
+	return strings.TrimSpace(row[idx])
+}
+
+// parseDistributionRows 解析客户评级表。表头合格的工作表全部导入，说明页和空表跳过。
 func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionRow, error) {
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
 		return nil, platform.Invalid("Excel 工作簿未包含有效工作表")
 	}
-	rows, err := f.GetRows(sheets[0])
-	if err != nil {
-		return nil, platform.Invalid("读取工作表数据失败: " + err.Error())
-	}
-	if len(rows) < 2 {
-		return nil, platform.Invalid("表格行数不足，请确保包含表头和数据行")
-	}
-	if len(rows) > maxDistributionRows+1 {
-		return nil, platform.Invalid("单批最多 30 万行")
-	}
-	expected := distributionImportHeaders()
-	headers := rows[0]
-	if len(headers) == len(expected)+1 && strings.TrimSpace(headers[len(expected)]) == "分发时间" {
-		headers = headers[:len(expected)]
-	}
-	if len(headers) != len(expected) {
-		return nil, platform.Invalid(fmt.Sprintf("表头须为 %d 列且与模板一致，请下载模板后填写", len(expected)))
-	}
-	for i, h := range headers {
-		if h != expected[i] {
-			return nil, platform.Invalid(fmt.Sprintf("第 %d 列应为 %s", i+1, expected[i]))
+	out := make([]DistributionRow, 0)
+	matchedSheets := 0
+	for _, name := range sheets {
+		rows, err := f.GetRows(name)
+		if err != nil {
+			return nil, platform.Invalid("读取工作表数据失败: " + err.Error())
 		}
-	}
-	cell := func(row []string, idx int) string {
-		if idx < 0 || idx >= len(row) {
-			return ""
-		}
-		return strings.TrimSpace(row[idx])
-	}
-
-	out := make([]DistributionRow, 0, len(rows)-1)
-	for _, row := range rows[1:] {
-		if rowIsEmpty(row) {
+		if len(rows) == 0 || !distributionHeadersMatch(rows[0]) {
 			continue
 		}
-		d := DistributionRow{
-			RowNo:             len(out) + 1,
-			Platform:          cell(row, 1),
-			InvalidStatus:     orDefault(cell(row, 2), "正常"),
-			Nickname:          cell(row, 3),
-			Homepage:          cell(row, 4),
-			DupAcrossPlatform: orDefault(cell(row, 5), "正常"),
-			AccountId:         cell(row, 6),
-			Level:             cell(row, 7),
-			Followers:         cell(row, 8),
-			Works:             cell(row, 9),
-			AuditStatus:       cell(row, 10),
-			DupStatus:         orDefault(cell(row, 11), "正常"),
-			SubmitTime:        cell(row, 12),
-			UploadStatus:      orDefault(cell(row, 13), "未上传"),
-			RejectReason:      orDefault(cell(row, 14), "-"),
-			Note:              cell(row, 15),
-			DistributeTime:    currentDay,
+		matchedSheets++
+		for _, row := range rows[1:] {
+			if rowIsEmpty(row) {
+				continue
+			}
+			if len(out) >= maxDistributionRows {
+				return nil, platform.Invalid("单批最多 30 万行")
+			}
+			d := DistributionRow{
+				RowNo:             len(out) + 1,
+				Platform:          distributionCell(row, 1),
+				InvalidStatus:     orDefault(distributionCell(row, 2), "正常"),
+				Nickname:          distributionCell(row, 3),
+				Homepage:          distributionCell(row, 4),
+				DupAcrossPlatform: orDefault(distributionCell(row, 5), "正常"),
+				AccountId:         distributionCell(row, 6),
+				Level:             distributionCell(row, 7),
+				Followers:         distributionCell(row, 8),
+				Works:             distributionCell(row, 9),
+				AuditStatus:       distributionCell(row, 10),
+				DupStatus:         orDefault(distributionCell(row, 11), "正常"),
+				SubmitTime:        distributionCell(row, 12),
+				UploadStatus:      orDefault(distributionCell(row, 13), "未上传"),
+				RejectReason:      orDefault(distributionCell(row, 14), "-"),
+				Note:              distributionCell(row, 15),
+				DistributeTime:    currentDay,
+			}
+			if d.AuditStatus == "" {
+				d.AuditStatus = defaultAuditStatus(d.Level, d.RejectReason)
+			}
+			if d.Platform == "" {
+				d.Platform = inferPlatform(d.Homepage)
+			}
+			out = append(out, d)
 		}
-		if d.AuditStatus == "" {
-			d.AuditStatus = defaultAuditStatus(d.Level, d.RejectReason)
-		}
-		if d.Platform == "" {
-			d.Platform = inferPlatform(d.Homepage)
-		}
-		out = append(out, d)
+	}
+	if matchedSheets == 0 {
+		return nil, platform.Invalid(fmt.Sprintf("没有可导入的评级表（%s）。表头须为 %d 列且与模板一致，请下载模板后填写", strings.Join(sheets, "、"), len(distributionImportHeaders())))
+	}
+	if len(out) == 0 {
+		return nil, platform.Invalid("表格行数不足，请确保包含表头和数据行")
+	}
+	if err := rejectInvalidAudits(out); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -520,7 +606,7 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		if err != nil {
 			return err
 		}
-		if f, err = excelize.OpenFile(target); err != nil {
+		if f, err = excelize.OpenFile(target, distributionWorkbookOptions()); err != nil {
 			return platform.Invalid("打开样本文件失败: " + err.Error())
 		}
 	} else {
@@ -536,7 +622,7 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		if strings.ToLower(filepath.Ext(h.Filename)) != ".xlsx" || h.Size > maxDistributionFile {
 			return platform.Invalid("仅支持不超过 50MB 的 .xlsx 文件")
 		}
-		if f, err = excelize.OpenReader(file); err != nil {
+		if f, err = excelize.OpenReader(file, distributionWorkbookOptions()); err != nil {
 			return platform.Invalid("解析 Excel 文件失败，请确认格式为 .xlsx")
 		}
 	}
@@ -559,7 +645,7 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 // DistributionSyncRequest 确认分发 / 导出同步请求体。
 type DistributionSyncRequest struct {
 	Rows []DistributionRow `json:"rows"`
-	// OverwriteAccountIDs 为管理员逐条确认「用评级表覆盖人工修正」的账号。
+	// OverwriteAccountIDs 仅在评级表与人工修正冲突时生效。未列出的冲突账号保持人工结果。
 	OverwriteAccountIDs []int64 `json:"overwrite_account_ids"`
 	FilterOrg           string  `json:"filter_org"`
 	FilterStatus        string  `json:"filter_status"`
@@ -642,6 +728,9 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	if len(rows) == 0 {
 		return nil, platform.Invalid("当前筛选条件下没有可确认分发的数据")
 	}
+	if err := rejectInvalidAudits(rows); err != nil {
+		return nil, err
+	}
 	overwrite := map[int64]bool{}
 	for _, id := range req.OverwriteAccountIDs {
 		overwrite[id] = true
@@ -668,6 +757,10 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 			res.Rejected++
 		}
 		if !row.Matched || !row.MatchedFromAccounts || row.MatchedInternalId <= 0 {
+			continue
+		}
+		if !row.MatchedExported {
+			res.SkippedManual++
 			continue
 		}
 		if row.Conflict && !overwrite[row.MatchedInternalId] {
@@ -739,7 +832,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 				return nil, err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE accounts a SET customer_level=v.level,customer_audit_status=v.audit,distribute_time=v.dist,customer_reject_reason=v.reason,customer_note=v.note,distributed_at=now(),distribution_batch_id=$1,customer_manual=CASE WHEN a.id=ANY($7::bigint[]) THEN false ELSE a.customer_manual END FROM unnest($2::bigint[],$3::text[],$4::text[],$5::text[],$6::text[],$8::timestamptz[]) AS v(id,level,audit,reason,note,dist) WHERE a.id=v.id`, res.BatchId, ids, levels, audits, reasons, notes, editIDs, times)
+		tag, err := tx.Exec(ctx, `UPDATE accounts a SET customer_level=v.level,customer_audit_status=v.audit,distribute_time=v.dist,customer_reject_reason=v.reason,customer_note=v.note,distributed_at=now(),distribution_batch_id=$1,customer_manual=CASE WHEN a.id=ANY($7::bigint[]) THEN false ELSE a.customer_manual END FROM unnest($2::bigint[],$3::text[],$4::text[],$5::text[],$6::text[],$8::timestamptz[]) AS v(id,level,audit,reason,note,dist) WHERE a.id=v.id AND a.status='EXPORTED'`, res.BatchId, ids, levels, audits, reasons, notes, editIDs, times)
 		if err != nil {
 			return nil, err
 		}

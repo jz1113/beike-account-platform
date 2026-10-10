@@ -80,7 +80,7 @@ func TestFilterDistributionRows(t *testing.T) {
 }
 
 func TestDefaultAuditStatus(t *testing.T) {
-	if defaultAuditStatus("D", "-") != CustomerRejected || defaultAuditStatus("B", "-") != CustomerApproved || defaultAuditStatus("", "-") != "待定" || defaultAuditStatus("B", "内容不符") != CustomerRejected {
+	if defaultAuditStatus("D", "-") != CustomerRejected || defaultAuditStatus("B", "-") != CustomerApproved || defaultAuditStatus("", "-") != "" || defaultAuditStatus("B", "内容不符") != CustomerRejected {
 		t.Fatal("default audit status rules changed")
 	}
 }
@@ -114,6 +114,31 @@ func TestParseDistributionRows(t *testing.T) {
 	}
 	if got[1].AuditStatus != CustomerRejected || got[1].RowNo != 2 || got[1].DistributeTime != "2026-10-09" {
 		t.Fatalf("row 2 defaults wrong: %+v", got[1])
+	}
+}
+
+func TestParseDistributionRowsRejectsUnknownAudit(t *testing.T) {
+	build := func(audit, level string) *excelize.File {
+		f := excelize.NewFile()
+		sheet := f.GetSheetName(0)
+		header := make([]any, len(distributionImportHeaders()))
+		for i, h := range distributionImportHeaders() {
+			header[i] = h
+		}
+		row := []any{1, "抖音", "", "甲", "https://www.douyin.com/user/a", "", "id", level, "", "", audit, "", "", "", "", ""}
+		_ = f.SetSheetRow(sheet, "A1", &header)
+		_ = f.SetSheetRow(sheet, "A2", &row)
+		return f
+	}
+	pending := build("待审核", "")
+	defer pending.Close()
+	if _, err := parseDistributionRows(pending, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "待审核") {
+		t.Fatalf("pending audit should be rejected, err=%v", err)
+	}
+	blank := build("", "")
+	defer blank.Close()
+	if _, err := parseDistributionRows(blank, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "空") {
+		t.Fatalf("blank audit without a level should be rejected, err=%v", err)
 	}
 }
 
@@ -166,8 +191,100 @@ func TestParseDistributionRowsRejectsHeader(t *testing.T) {
 	if err := renamed.SetSheetRow(renamed.GetSheetName(0), "A2", &[]any{1}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := parseDistributionRows(renamed, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "账号昵称") {
+	if _, err := parseDistributionRows(renamed, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "模板") || !strings.Contains(err.Error(), "Sheet1") {
 		t.Fatal(err)
+	}
+}
+
+func distributionHeaderRow() []any {
+	header := make([]any, len(distributionImportHeaders()))
+	for i, h := range distributionImportHeaders() {
+		header[i] = h
+	}
+	return header
+}
+
+func TestParseDistributionRowsImportsEveryMatchingSheet(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	first := f.GetSheetName(0)
+	header := distributionHeaderRow()
+	if err := f.SetSheetRow(first, "A1", &header); err != nil {
+		t.Fatal(err)
+	}
+	firstRow := []any{1, "抖音", "", "甲", "https://www.douyin.com/user/a", "", "a1", "A", "", "", "", "", "", "", "", ""}
+	if err := f.SetSheetRow(first, "A2", &firstRow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.NewSheet("说明"); err != nil {
+		t.Fatal(err)
+	}
+	note := []any{"这是说明", "不要导入"}
+	if err := f.SetSheetRow("说明", "A1", &note); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.NewSheet("第二批"); err != nil {
+		t.Fatal(err)
+	}
+	secondHeader := distributionHeaderRow()
+	if err := f.SetSheetRow("第二批", "A1", &secondHeader); err != nil {
+		t.Fatal(err)
+	}
+	secondRow := []any{1, "小红书", "", "乙", "", "", "b1", "B", "", "", "", "", "", "", "", ""}
+	if err := f.SetSheetRow("第二批", "A2", &secondRow); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.NewSheet("空表"); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := parseDistributionRows(f, "2026-10-09")
+	if err != nil || len(got) != 2 {
+		t.Fatalf("rows=%d err=%v", len(got), err)
+	}
+	if got[0].Nickname != "甲" || got[0].RowNo != 1 || got[0].Level != "A" {
+		t.Fatalf("first sheet row wrong: %+v", got[0])
+	}
+	if got[1].Nickname != "乙" || got[1].RowNo != 2 || got[1].Level != "B" || got[1].AuditStatus != CustomerApproved {
+		t.Fatalf("second sheet row wrong: %+v", got[1])
+	}
+}
+
+func TestParseDistributionRowsRejectsWorkbookWithoutRatingSheet(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	note := []any{"说明", "没有评级表头"}
+	if err := f.SetSheetRow(f.GetSheetName(0), "A1", &note); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.NewSheet("封面"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := parseDistributionRows(f, "2026-10-09")
+	if err == nil || !strings.Contains(err.Error(), "Sheet1") || !strings.Contains(err.Error(), "封面") || !strings.Contains(err.Error(), "模板") {
+		t.Fatal(err)
+	}
+}
+
+func TestAccountIndexPrefersAccountOverHistoryURL(t *testing.T) {
+	home := "https://www.douyin.com/user/abc"
+	key := distributionURLKey(home)
+	if key == "" {
+		t.Fatal("url key empty")
+	}
+	ix := &accountIndex{
+		accounts: newLookupIndex(),
+		history:  newLookupIndex(),
+	}
+	ix.history.byURL[key] = internalAccountInfo{id: 3, fromAccounts: false}
+	ix.accounts.byID[idKey("抖音", "x1")] = internalAccountInfo{id: 9, fromAccounts: true, platform: "抖音", accountId: "x1"}
+	info, ok := ix.find(DistributionRow{Homepage: home, Platform: "抖音", AccountId: "x1"})
+	if !ok || !info.fromAccounts || info.id != 9 {
+		t.Fatalf("account match lost to history: ok=%v info=%+v", ok, info)
+	}
+	historyOnly, ok := ix.find(DistributionRow{Homepage: home, Platform: "抖音", AccountId: "missing"})
+	if !ok || historyOnly.fromAccounts || historyOnly.id != 3 {
+		t.Fatalf("history fallback wrong: ok=%v info=%+v", ok, historyOnly)
 	}
 }
 

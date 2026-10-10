@@ -39,17 +39,3 @@ export interface RatingHistoryItem {
   actor_name: string
   created_at: string
 }
-
-/** 评级表与库内人工修正值冲突的行。 */
-export interface ConflictRow {
-  row_no: number
-  nickname: string
-  account_id: string
-  level: string
-  audit_status: string
-  reject_reason: string
-  note: string
-  matched_org_name: string
-  matched_internal_id: number
-  current_rating?: { level: string; audit_status: string; reject_reason: string; note: string }
-}

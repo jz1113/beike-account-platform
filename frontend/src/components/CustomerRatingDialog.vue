@@ -129,7 +129,7 @@ const formatTime = (value: string) =>
         type="warning"
         :closable="false"
         show-icon
-        title="修正后将以此为准；之后再次上传评级表遇到冲突时，需要您逐条确认是否覆盖。"
+        title="修正后会立即生效。之后再次上传评级表时，表中出现的账号会按新表重新定级并覆盖本次修正。"
       />
       <el-form label-width="88px" class="rating-form" @submit.prevent>
         <el-form-item label="审核结果">

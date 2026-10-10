@@ -4,13 +4,14 @@ import { ElMessage } from '../plugins/element'
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
-import { date } from '../utils/format'
+import { exportBatchFilename, exportBatchLabel } from '../utils/format'
 
 const emit = defineEmits<{ loaded: [] }>()
 const exports = ref<any[]>([])
 const autoConfirm = ref(true)
 // 同一次点击重试时复用幂等键，避免网络重发造成重复导出。
 const exportKey = ref('')
+const exportNote = ref('')
 const { busy, run } = useAction()
 const { loading, refresh } = useLoader(
   () => api('/exports'),
@@ -22,14 +23,20 @@ const { loading, refresh } = useLoader(
 
 const createExport = () =>
   run(async () => {
+    const note = exportNote.value.trim()
+    if (!note) {
+      ElMessage.error('请填写批次描述，方便以后按导出时间分辨')
+      return
+    }
     if (!exportKey.value) exportKey.value = createIdempotencyKey()
     const d = await api(
       '/exports',
       'POST',
-      { auto_confirm: autoConfirm.value },
+      { auto_confirm: autoConfirm.value, note },
       exportKey.value,
       EXPORT_TIMEOUT_MS
     )
+    exportNote.value = ''
     exportKey.value = ''
     ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`)
     await refresh(true)
@@ -40,8 +47,8 @@ const confirmExport = (id: number) =>
     ElMessage.success('已确认登记')
     await refresh(true)
   })
-const downloadFile = (id: number) =>
-  run(() => download(`/exports/${id}/file`, '提报账号导出上传.xlsx'))
+const downloadFile = (row: { id: number; created_at: string; note?: string }) =>
+  run(() => download(`/exports/${row.id}/file`, exportBatchFilename(row)))
 const downloadFailures = () => run(() => download('/rejections.xlsx', '导入及交付失败明细.xlsx'))
 
 void refresh()
@@ -52,7 +59,13 @@ defineExpose({ refresh })
   <section class="panel export-action">
     <div>
       <h3>生成客户交付文件</h3>
-      <p>按客户四列表头输出，每批最多处理 5,000 条待导出账号。</p>
+      <p>按客户四列表头输出，一次导出全部待导出账号。</p>
+      <el-input
+        v-model="exportNote"
+        maxlength="40"
+        placeholder="批次描述，用于分辨"
+        :disabled="busy"
+      />
       <el-checkbox v-model="autoConfirm" :disabled="!!exportKey">
         导出后自动确认加入查重表
       </el-checkbox>
@@ -68,9 +81,8 @@ defineExpose({ refresh })
       <el-button link type="primary" @click="downloadFailures">下载无法导出明细</el-button>
     </div>
     <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次">
-      <el-table-column prop="id" label="批次" width="85" />
-      <el-table-column label="创建时间" min-width="190">
-        <template #default="{ row }">{{ date(row.created_at) }}</template>
+      <el-table-column label="导出时间-批次描述" min-width="260">
+        <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" />
       <el-table-column prop="rejected" label="重复打回" />
@@ -83,7 +95,7 @@ defineExpose({ refresh })
       </el-table-column>
       <el-table-column fixed="right" label="操作" width="220">
         <template #default="{ row }">
-          <el-button link type="primary" :disabled="!row.accepted" @click="downloadFile(row.id)">
+          <el-button link type="primary" :disabled="!row.accepted" @click="downloadFile(row)">
             下载文件
           </el-button>
           <el-button v-if="!row.auto_confirm" link type="primary" @click="confirmExport(row.id)">

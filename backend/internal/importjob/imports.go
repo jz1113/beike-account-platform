@@ -722,10 +722,22 @@ func processImport(ctx context.Context, id int64) error {
 		return platform.Audit(ctx, tx, system, "导入完成", map[string]any{"batch_id": id, "total": len(parsed), "accepted": accepted, "rejected": rejected, "duplicates": duplicate, "keys_added": keys})
 	})
 }
+
+// importBlockExpr 把导入批次分成供应商、系统（台账回填）和历史三块。kind 保持不变，避免影响看板和查重统计。
+// table 非空时给列加表别名，避免和 organizations.kind 冲突。
+func importBlockExpr(table string) string {
+	kind, file := "kind", "filename"
+	if table != "" {
+		kind, file = table+".kind", table+".filename"
+	}
+	return "CASE WHEN " + kind + "='HISTORY' THEN 'HISTORY' WHEN " + file + " LIKE '台账回填 %' THEN 'SYSTEM' ELSE 'SUPPLIER' END"
+}
+
 func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT i.id,i.org_id,o.name org_name,i.kind,i.filename,i.state,i.total,i.accepted,i.rejected,i.duplicates,i.keys_added,i.error,i.created_at,to_char(i.batch_day,'YYYY-MM-DD') batch_day,i.day_seq,to_char(i.batch_day,'YYYY-MM-DD') || ' 第' || i.day_seq::text || '批' batch_label FROM imports i JOIN organizations o ON o.id=i.org_id ORDER BY i.id DESC LIMIT 100`)
+		block := importBlockExpr("i")
+		rows, e := tx.Query(r.Context(), `SELECT id,org_id,org_name,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at,batch_day,day_seq,batch_label,block FROM (SELECT i.id,i.org_id,o.name org_name,i.kind,i.filename,i.state,i.total,i.accepted,i.rejected,i.duplicates,i.keys_added,i.error,i.created_at,to_char(i.batch_day,'YYYY-MM-DD') batch_day,i.day_seq,to_char(i.batch_day,'YYYY-MM-DD') || ' 第' || i.day_seq::text || '批' batch_label,`+block+` block,row_number() OVER (PARTITION BY `+block+` ORDER BY i.id DESC) rn FROM imports i JOIN organizations o ON o.id=i.org_id) ranked WHERE rn<=100 ORDER BY id DESC`)
 		if e != nil {
 			return e
 		}
@@ -743,7 +755,7 @@ func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 func Status(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
 	err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at,to_char(batch_day,'YYYY-MM-DD') batch_day,day_seq,to_char(batch_day,'YYYY-MM-DD') || ' 第' || day_seq::text || '批' batch_label FROM imports WHERE id=$1`, platform.PathID(r))
+		rows, e := tx.Query(r.Context(), `SELECT id,kind,filename,state,total,accepted,rejected,duplicates,keys_added,error,created_at,to_char(batch_day,'YYYY-MM-DD') batch_day,day_seq,to_char(batch_day,'YYYY-MM-DD') || ' 第' || day_seq::text || '批' batch_label,`+importBlockExpr("")+` block FROM imports WHERE id=$1`, platform.PathID(r))
 		if e != nil {
 			return e
 		}

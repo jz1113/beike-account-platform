@@ -280,7 +280,7 @@ func Exports(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if !u.Global() {
 		return platform.ErrForbidden
 	}
-	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,accepted,rejected,auto_confirm,created_at FROM exports ORDER BY id DESC LIMIT 100`)
+	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,accepted,rejected,auto_confirm,note,created_at FROM exports ORDER BY id DESC LIMIT 100`)
 	if e != nil {
 		return e
 	}
@@ -292,10 +292,15 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		return platform.ErrForbidden
 	}
 	var in struct {
-		Auto bool `json:"auto_confirm"`
+		Auto bool   `json:"auto_confirm"`
+		Note string `json:"note"`
 	}
 	if e := platform.Decode(r, &in); e != nil {
 		return e
+	}
+	note := strings.TrimSpace(in.Note)
+	if note == "" || len([]rune(note)) > 40 || strings.ContainsAny(note, "\r\n\t") {
+		return platform.Invalid("请填写40字以内的批次描述")
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" || len(key) > 150 {
@@ -312,9 +317,10 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 			return e
 		}
 		var original bool
-		e := tx.QueryRow(ctx, `SELECT id,accepted,rejected,auto_confirm FROM exports WHERE actor_id=$1 AND request_key=$2`, u.ID, key).Scan(&id, &accepted, &rejected, &original)
+		var originalNote string
+		e := tx.QueryRow(ctx, `SELECT id,accepted,rejected,auto_confirm,note FROM exports WHERE actor_id=$1 AND request_key=$2`, u.ID, key).Scan(&id, &accepted, &rejected, &original, &originalNote)
 		if e == nil {
-			if original != in.Auto {
+			if original != in.Auto || originalNote != note {
 				return platform.Invalid("操作标识重复但导出参数不同")
 			}
 			return nil
@@ -322,10 +328,10 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		if e != pgx.ErrNoRows {
 			return e
 		}
-		if e = tx.QueryRow(ctx, `INSERT INTO exports(actor_id,request_key,auto_confirm) VALUES($1,$2,$3) RETURNING id`, u.ID, key, in.Auto).Scan(&id); e != nil {
+		if e = tx.QueryRow(ctx, `INSERT INTO exports(actor_id,request_key,auto_confirm,note) VALUES($1,$2,$3,$4) RETURNING id`, u.ID, key, in.Auto, note).Scan(&id); e != nil {
 			return e
 		}
-		rows, e := tx.Query(ctx, `SELECT a.id,a.source_row_id,a.platform,a.nickname,a.account_id,a.homepage,a.url_key FROM accounts a WHERE a.status='READY' AND a.review_state='APPROVED' ORDER BY a.id LIMIT 5000 FOR UPDATE OF a`)
+		rows, e := tx.Query(ctx, `SELECT a.id,a.source_row_id,a.platform,a.nickname,a.account_id,a.homepage,a.url_key FROM accounts a WHERE a.status='READY' AND a.review_state='APPROVED' ORDER BY a.id FOR UPDATE OF a`)
 		if e != nil {
 			return e
 		}
@@ -452,7 +458,7 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		if _, e = tx.Exec(ctx, `UPDATE exports SET accepted=$2,rejected=$3,content=$4 WHERE id=$1`, id, accepted, rejected, bytes); e != nil {
 			return e
 		}
-		return platform.Audit(ctx, tx, u, "客户导出", map[string]any{"export_id": id, "accepted": accepted, "rejected": rejected})
+		return platform.Audit(ctx, tx, u, "客户导出", map[string]any{"export_id": id, "accepted": accepted, "rejected": rejected, "note": note})
 	})
 	if e != nil {
 		return exportLockError(e)

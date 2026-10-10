@@ -1,11 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { ref } from 'vue'
 import { ElMessage, ElMessageBox } from '../plugins/element'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
 import { api, download } from '../api'
-import RatingConflictDialog from './RatingConflictDialog.vue'
-import type { ConflictRow } from '../types/rating'
-import { count, fileSize } from '../utils/format'
+import { fileSize } from '../utils/format'
 
 defineProps<{
   user: any
@@ -22,28 +20,6 @@ const templateLoading = ref(false)
 const selectedFile = ref<File | null>(null)
 const dragging = ref(false)
 const pickerVersion = ref(0)
-const batches = ref<any[]>([])
-const batchGroups = computed(() => {
-  const order: string[] = []
-  const map = new Map<string, any[]>()
-  for (const row of batches.value) {
-    const day = row.batch_day || '未知日期'
-    if (!map.has(day)) {
-      order.push(day)
-      map.set(day, [])
-    }
-    map.get(day)!.push(row)
-  }
-  return order.map((day) => ({ day, items: map.get(day)! }))
-})
-
-async function loadBatches() {
-  try {
-    batches.value = await api('/distribution/batches')
-  } catch {
-    batches.value = []
-  }
-}
 
 const emptySummary = () => ({
   total_rows: 0,
@@ -105,50 +81,20 @@ function emitSynced(synced: number, distributeDate: string, batchId?: number) {
   emit('synced', { distributeDate, synced, batchId })
 }
 
-const conflictVisible = ref(false)
-const conflictRows = ref<ConflictRow[]>([])
-let resolveConflict: ((ids: number[] | null) => void) | null = null
-
-// 弹窗让管理员逐条确认：返回要覆盖的账号 ID；null 表示取消本次同步。
-function askConflicts(rows: ConflictRow[]) {
-  conflictRows.value = rows
-  conflictVisible.value = true
-  return new Promise<number[] | null>((resolve) => {
-    resolveConflict = resolve
-  })
-}
-function settleConflict(ids: number[] | null) {
-  resolveConflict?.(ids)
-  resolveConflict = null
-}
-
 async function syncMatchResult(matchRes: any, filename: string) {
   const summary = matchRes.summary || emptySummary()
   const rows = matchRes.rows || []
-  let overwriteIds: number[] = []
-  const conflicts = rows.filter((r: any) => r.conflict) as ConflictRow[]
-  if (conflicts.length) {
-    const picked = await askConflicts(conflicts)
-    if (picked === null) {
-      ElMessage.info('已取消本次同步，库内数据未改动')
-      return
-    }
-    overwriteIds = picked
-  }
   const confirmRes = await api('/distribution/confirm', 'POST', {
     rows,
-    overwrite_account_ids: overwriteIds,
     filter_org: 'ALL',
     filter_status: 'ALL',
     filter_level: 'ALL',
     filename
   })
-  await loadBatches()
   const unmatched = Number(confirmRes.total || 0) - Number(confirmRes.matched || 0)
   const notes: string[] = []
   if (unmatched > 0) notes.push(`${unmatched} 条库外未匹配（未写入看板）`)
-  if (confirmRes.skipped_manual > 0) notes.push(`${confirmRes.skipped_manual} 条保留了人工修正`)
-  if (confirmRes.overwritten > 0) notes.push(`${confirmRes.overwritten} 条已用评级表覆盖人工修正`)
+  if (confirmRes.overwritten > 0) notes.push(`${confirmRes.overwritten} 条已按新表覆盖原评级`)
   if (notes.length) {
     await ElMessageBox.alert(
       `共 ${confirmRes.total} 条，${confirmRes.synced} 条已同步到校准看板；${notes.join('，')}。`,
@@ -178,9 +124,6 @@ async function uploadAndSync() {
 }
 
 const showSamples = import.meta.env.DEV
-onMounted(() => {
-  void loadBatches()
-})
 
 async function loadSample(sample: 'pass' | 'fail') {
   clearFile()
@@ -211,10 +154,10 @@ async function loadSample(sample: 'pass' | 'fail') {
           <b>操作说明</b>
           <ul>
             <li>上传客户评级 Excel，系统自动对准库内账号并同步到数据看板。</li>
-            <li>支持 .xlsx 工作簿，最大 50MB，单批最多 30 万行。</li>
+            <li>支持 .xlsx 工作簿，最大 50MB，单批最多 30 万行。表头一致的工作表都会导入。</li>
             <li>
-              表头必须与 16
-              列模板逐列一致，否则整批无法导入；分发时间按上传当天自动匹配，无需填写。校准结果请在<strong>数据看板</strong>查看。
+              表头须与 16
+              列模板逐列一致；说明页等表头不同的工作表会跳过。分发时间按上传当天自动匹配，无需填写。本次表格会覆盖已匹配账号的评级，校准结果请在<strong>数据看板</strong>查看。
             </li>
             <li>库外未匹配行不会写入看板，同步后会弹窗提示。</li>
           </ul>
@@ -288,35 +231,6 @@ async function loadSample(sample: 'pass' | 'fail') {
         {{ loading ? '正在同步…' : '上传并同步到校准看板' }}
       </el-button>
     </section>
-    <section class="panel">
-      <div class="panel-heading">
-        <h3>
-          校准批次 <em>{{ batches.length }}</em>
-        </h3>
-        <span>按北京日期记录，同一天多次导入各自成批</span>
-      </div>
-      <p v-if="!batchGroups.length" class="batch-empty">还没有校准批次。</p>
-      <section v-for="group in batchGroups" :key="group.day" class="batch-day-group">
-        <h4>{{ group.day }}</h4>
-        <el-table :data="group.items" empty-text="暂无校准批次">
-          <el-table-column prop="batch_label" label="批次" min-width="160" />
-          <el-table-column prop="filename" label="来源文件" min-width="180" />
-          <el-table-column label="总行数" min-width="90" align="right">
-            <template #default="{ row }">{{ count(row.total) }}</template>
-          </el-table-column>
-          <el-table-column label="已同步" min-width="90" align="right">
-            <template #default="{ row }">{{ count(row.synced) }}</template>
-          </el-table-column>
-          <el-table-column prop="actor_name" label="操作人" width="120" />
-        </el-table>
-      </section>
-    </section>
-    <RatingConflictDialog
-      v-model="conflictVisible"
-      :rows="conflictRows"
-      @confirm="settleConflict"
-      @cancel="settleConflict(null)"
-    />
   </div>
 </template>
 
@@ -342,18 +256,5 @@ async function loadSample(sample: 'pass' | 'fail') {
   font-size: 0.85rem;
   color: #475569;
   font-weight: 600;
-}
-
-.batch-day-group h4 {
-  margin: 14px 0 8px;
-  font-size: 14px;
-  font-weight: 600;
-  color: #405777;
-}
-
-.batch-empty {
-  margin: 8px 0 0;
-  color: #7b8ba2;
-  font-size: 13px;
 }
 </style>

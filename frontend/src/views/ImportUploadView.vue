@@ -161,7 +161,7 @@ const downloadTemplate = () =>
           <dt>处理方式</dt>
           <dd>后台校验，自动入库</dd>
         </dl>
-        <p>完成后可在导入任务中查看有效、重复和异常行数，并下载异常明细。</p>
+        <p>完成后可在导入/导出中查看有效、重复和异常行数，并下载异常明细。</p>
       </section>
       <section class="panel">
         <div class="panel-heading">

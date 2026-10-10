@@ -277,6 +277,10 @@ h3 {
   color: #8e9eb3;
   margin: 12px 0;
 }
+.export-action .el-input {
+  max-width: 320px;
+  margin-bottom: 12px;
+}
 .export-action small {
   display: block;
   font-size: 10px;

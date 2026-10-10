@@ -30,7 +30,7 @@ import ImportsView from './views/ImportsView.vue'
 import ImportUploadView from './views/ImportUploadView.vue'
 import { roleNames, statusLabels as labels } from './constants/labels'
 import type { AccountViewFilter, NavPreset } from './types/navigation'
-import { count, date, fileSize } from './utils/format'
+import { count, date, exportBatchFilename, fileSize } from './utils/format'
 const dashboardPreset = ref<{ day?: string; detail?: string }>()
 const dashboardKey = ref(0)
 const accountViewFilter = ref<AccountViewFilter>('all')
@@ -80,6 +80,9 @@ const login = ref({ username: '', password: '' }),
   orgs = ref<any[]>([]),
   groupList = ref<any[]>([]),
   imports = ref<any[]>([]),
+  distributionBatches = ref<any[]>([]),
+  exportBatches = ref<any[]>([]),
+  downloadingExportId = ref(0),
   file = ref<File>(),
   sourceOrg = ref<number>(),
   selectedBatch = ref<any>(null),
@@ -102,7 +105,7 @@ const navigation = computed(() =>
       icon: Connection,
       show: global.value && me.value?.can_import
     },
-    { id: 'imports', label: '导入任务', icon: Clock, show: true },
+    { id: 'imports', label: '导入/导出', icon: Clock, show: true },
     { id: 'exports', label: '导出中心', icon: Download, show: global.value },
     {
       id: 'organizations',
@@ -194,7 +197,7 @@ const profileFeatures = computed(() => {
     users: '用户管理',
     history: '数据导入',
     'review-logs': '审核日志',
-    imports: '导入任务',
+    imports: '导入/导出',
     settings: '准入设置'
   }
   const hints: Record<string, string> = {
@@ -202,7 +205,7 @@ const profileFeatures = computed(() => {
     users: '管理成员账号与使用权限',
     history: '导入历史账号，建立查重基线',
     'review-logs': '查看已审核账号的结果记录',
-    imports: '跟踪后台处理进度，查看每个批次的结果与异常明细。',
+    imports: '按来源查看供应商、系统、历史和评级导入，并核对导出批次。',
     settings: '设置后续提报的准入条件'
   }
   return ids
@@ -216,7 +219,7 @@ const descriptions: Record<string, string> = {
   accounts: '以卡片浏览已入库账号；机构仅查看自身数据，贝壳统一查看全部机构。',
   supplier: '选择来源机构，上传提报工作簿，后台自动校验并入库。',
   history: '导入历史 ID 与主页链接，维护统一的查重基线。',
-  imports: '跟踪后台处理进度，查看每个批次的结果与异常明细。',
+  imports: '按来源查看供应商、系统、历史和评级导入，并核对导出批次。',
   exports: '统一查重并生成客户文件，追踪每一次交付。',
   organizations: '管理供应商机构，明确各机构的数据边界。',
   groups: '按团队建立群组，在用户管理中分配成员与管理员。',
@@ -379,7 +382,18 @@ async function load(silent = false) {
     let result: any
     // 机构/群组/用户页：目录由壳层维护，用户列表由 AdminView 自己加载。
     if (adminManagePages.includes(target)) result = await loadDirectory()
-    if (['imports', 'supplier', 'history'].includes(target)) result = await api('/imports')
+    if (['imports', 'supplier', 'history'].includes(target)) {
+      const withHub = target === 'imports' && global.value
+      const parts = await Promise.all([
+        api('/imports'),
+        ...(withHub ? [api('/distribution/batches'), api('/exports')] : [])
+      ])
+      result = parts[0]
+      if (withHub) {
+        distributionBatches.value = parts[1]
+        exportBatches.value = parts[2]
+      }
+    }
     if (request !== requestNumber || target !== page.value || owner !== me.value?.id) return
     if (adminManagePages.includes(target)) {
       orgs.value = result.organizations
@@ -480,6 +494,17 @@ async function showRows(batch: any, direction: 'first' | 'next' | 'previous' = '
     rowAfter.value = data.length ? data[data.length - 1].id : targetCursor
     dialog.value = 'rows'
   })
+}
+async function downloadExportBatch(row: { id: number; created_at: string; note?: string }) {
+  if (downloadingExportId.value) return
+  downloadingExportId.value = row.id
+  try {
+    await download(`/exports/${row.id}/file`, exportBatchFilename(row))
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    downloadingExportId.value = 0
+  }
 }
 async function failures(batch?: number) {
   await action(async () => {
@@ -718,9 +743,9 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
     <nav
       v-if="page === 'review-logs' || page === 'imports'"
       class="management-switcher management-topbar"
-      :aria-label="page === 'imports' ? '导入任务' : '审核日志'"
+      :aria-label="page === 'imports' ? '导入/导出' : '审核日志'"
     >
-      <strong>{{ page === 'imports' ? '导入任务' : '审核日志' }}</strong>
+      <strong>{{ page === 'imports' ? '导入/导出' : '审核日志' }}</strong>
       <el-button @click="go('profile')">返回我的资料</el-button>
     </nav>
     <div class="main">
@@ -933,9 +958,14 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           :loading="loading"
           :busy="busy"
           :can-import="!!me.can_import"
+          :global="global"
+          :distribution-batches="distributionBatches"
+          :export-batches="exportBatches"
+          :downloading-export-id="downloadingExportId"
           @retry="retryImport"
           @rows="showRows"
           @failures="failures"
+          @download-export="downloadExportBatch"
         />
         <ReviewPanel
           v-if="page === 'reviews'"

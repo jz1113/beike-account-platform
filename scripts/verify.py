@@ -106,7 +106,7 @@ try:
  check('终审拒绝倒序日期',admin.request('/reviews?start_date=2026-10-08&end_date=2026-10-07')[0]==422)
  check('主页待审画廊包含未审核账号',admin.request('/accounts?pending_only=true')[1]['total']==1)
  aid=pending[0]['id']
- check('未终审不能导出',admin.request('/exports','POST',{'auto_confirm':True},{'Idempotency-Key':uuid.uuid4().hex})[1]['accepted']==0)
+ check('未终审不能导出',admin.request('/exports','POST',{'auto_confirm':True,'note':'未终审'},{'Idempotency-Key':uuid.uuid4().hex})[1]['accepted']==0)
  check('待终审统计与待导出区分',admin.request('/dashboard')[1]['pending']==1 and admin.request('/dashboard')[1]['ready']==0)
  check('机构管理员不能提交终审',s1.request(f'/accounts/{aid}/review','POST',{'decision':'APPROVED'})[0]==403)
  check('驳回必须填写原因',admin.request(f'/accounts/{aid}/review','POST',{'decision':'REJECTED','note':' '})[0]==422)
@@ -136,8 +136,8 @@ try:
  day=time.strftime('%Y-%m-%d',time.gmtime(time.time()+8*3600));rows=admin.request(f'/review-logs?start_date={day}&end_date={day}&limit=20')[1];code,blob=admin.request(f'/review-logs.xlsx?start_date={day}&end_date={day}',raw=True);check('审核日志日期范围内下载与列表一致',code==200 and len(rows)>=1 and openpyxl.load_workbook(io.BytesIO(blob)).active.max_row==len(rows)+1)
 
  key=uuid.uuid4().hex
- code,ex=admin.request('/exports','POST',{'auto_confirm':False},{'Idempotency-Key':key});assert code==200,ex;check('导出历史+跨机构OR查重',ex['accepted']==1 and ex['rejected']==0)
- again=admin.request('/exports','POST',{'auto_confirm':False},{'Idempotency-Key':key})[1];check('重复导出请求不重复占用',again['id']==ex['id'])
+ code,ex=admin.request('/exports','POST',{'auto_confirm':False,'note':'查重批次'},{'Idempotency-Key':key});assert code==200,ex;check('导出历史+跨机构OR查重',ex['accepted']==1 and ex['rejected']==0)
+ again=admin.request('/exports','POST',{'auto_confirm':False,'note':'查重批次'},{'Idempotency-Key':key})[1];check('重复导出请求不重复占用',again['id']==ex['id'])
  b=admin.request(f"/exports/{ex['id']}/file",raw=True)[1];wb=openpyxl.load_workbook(io.BytesIO(b),read_only=True);sheet=wb.active;exported=list(next(sheet.values));check('客户模板为四列且ID文本保真',exported==['平台','账号昵称','账号id','主页链接'] and sheet['C2'].value=='00123456789012345678' and sheet['C2'].data_type=='s' and len([c for c in exported if c is not None])==4)
  check('手动查重确认',admin.request(f"/exports/{ex['id']}/confirm",'POST')[0]==200)
  report=s1.request('/rejections.xlsx',raw=True)[1];check('供应商下载全部失败原因',len(list(openpyxl.load_workbook(io.BytesIO(report),read_only=True).active.values))==4)
@@ -300,7 +300,7 @@ try:
  psql(f"DELETE FROM dedup_keys WHERE platform='抖音' AND kind='ID' AND key='{export_rel_id}'")
  psql(f"INSERT INTO dedup_keys(platform,kind,key,source_row_id) VALUES('抖音','ID','{export_rel_id}',{history_source})")
  keys_before_export=admin.request('/dashboard')[1]['history_keys']
- code,ex_reject=admin.request('/exports','POST',{'auto_confirm':True},{'Idempotency-Key':uuid.uuid4().hex})
+ code,ex_reject=admin.request('/exports','POST',{'auto_confirm':True,'note':'查重打回'},{'Idempotency-Key':uuid.uuid4().hex})
  check('导出查重命中后驳回',code==200 and ex_reject['rejected']>=1)
  keys_after_export=admin.request('/dashboard')[1]['history_keys']
  check('导出驳回释放导入登记键',keys_after_export<keys_before_export)
@@ -339,6 +339,8 @@ try:
  bad_code,bad_body=admin.upload_distribution(book([['错误表头'],['x']]))
  after_batches=admin.request('/distribution/batches')[1]
  check('评级表头不一致整批拒绝且不产生批次',bad_code==422 and '表头' in bad_body.get('error','') and len(after_batches)==len(before_batches))
+ pending_code,pending_body=admin.upload_distribution(distribution_book([[1,'抖音','正常','待审核账号','https://www.douyin.com/user/pending','正常','pending-id','','100','10','待审核','正常','2026-10-08','未上传','-','']]))
+ check('评级表含待审核整批拒绝',pending_code==422 and '待审核' in pending_body.get('error','') and '审核通过' in pending_body.get('error',''))
  dist_fixture=distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/new','正常','00123456789012345678','B','100','10','审核通过','正常','2026-10-08','未上传','-','']])
  d_code,d_match=admin.upload_distribution(dist_fixture)
  check('上传客户评级表并完成对准',d_code==200 and d_match['summary']['total_rows']==1 and d_match['summary']['matched_rows']==1 and '账号昵称' in d_match['summary']['highlight_columns'] and d_match['rows'][0]['distribute_time']==d_match['summary']['current_beijing_day'])

@@ -39,11 +39,8 @@ export function useDashboardMetrics(summary: Ref<any>, isGlobal: Ref<boolean>) {
   const calibrationLegend = computed(() =>
     [
       { key: 'customer_approved', label: '客户通过', color: '#2f9d71' },
-      { key: 'customer_rejected', label: '客户不通过', color: '#d45b6a' },
-      { key: 'pending_distribution', label: '待分发', color: '#8b9cb3' }
-    ]
-      .filter((m) => isGlobal.value || m.key !== 'pending_distribution')
-      .map((m) => ({ ...m, value: num(m.key) }))
+      { key: 'customer_rejected', label: '客户不通过', color: '#d45b6a' }
+    ].map((m) => ({ ...m, value: num(m.key) }))
   )
   const calibrationRing = computed(() => conicRing(calibrationLegend.value))
   const calibrationTotal = computed(() => num('distributed'))

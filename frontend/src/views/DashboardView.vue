@@ -5,7 +5,7 @@ import { Calendar, Clock, Download, Filter, InfoFilled, Search } from '@element-
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useDashboardMetrics } from '../composables/useDashboardMetrics'
 import { RATING_LEVELS } from '../constants/rating'
-import { count } from '../utils/format'
+import { count, exportBatchFilename, exportBatchLabel } from '../utils/format'
 import type { NavPreset } from '../types/navigation'
 
 const DashboardDetails = defineAsyncComponent(() => import('../components/DashboardDetails.vue'))
@@ -32,7 +32,11 @@ const dashboardEnd = ref('')
 const dashboardAppliedStart = ref('')
 const dashboardAppliedEnd = ref('')
 const dashboardTimeBasis = ref<'storage' | 'distribute'>('distribute')
-const dashboardExportId = ref<number | null>(null)
+const exportBatchesOpen = ref(false)
+const exportBatchesLoading = ref(false)
+const exportBatches = ref<any[]>([])
+const downloadingId = ref<number | null>(null)
+const exportNote = ref('')
 let exportKey = ''
 let requestNumber = 0
 
@@ -121,19 +125,48 @@ function closeDetail() {
   dashboardLevelFilter.value = 'ALL'
 }
 
+async function loadExportBatches() {
+  exportBatchesLoading.value = true
+  try {
+    exportBatches.value = await api('/exports')
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    exportBatchesLoading.value = false
+  }
+}
+
+function openExportBatches() {
+  exportBatchesOpen.value = true
+  void loadExportBatches()
+}
+
+async function downloadExportBatch(row: { id: number; created_at: string; note?: string }) {
+  if (downloadingId.value) return
+  downloadingId.value = row.id
+  try {
+    await download(`/exports/${row.id}/file`, exportBatchFilename(row))
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    downloadingId.value = null
+  }
+}
+
 async function dashboardExport() {
   if (busy.value) return
+  const note = exportNote.value.trim()
+  if (!note) {
+    ElMessage.error('请填写批次描述，方便以后按导出时间分辨')
+    return
+  }
   busy.value = true
   try {
-    if (dashboardExportId.value) {
-      await download(`/exports/${dashboardExportId.value}/file`, '终审通过账号.xlsx')
-      return
-    }
     if (!exportKey) exportKey = createIdempotencyKey()
     const result = await api(
       '/exports',
       'POST',
-      { auto_confirm: true },
+      { auto_confirm: true, note },
       exportKey,
       EXPORT_TIMEOUT_MS
     )
@@ -147,9 +180,16 @@ async function dashboardExport() {
       )
       return
     }
-    dashboardExportId.value = result.id
-    ElMessage.success(`已生成 ${result.accepted} 条终审通过账号，可重复下载本次文件`)
-    await download(`/exports/${result.id}/file`, '终审通过账号.xlsx')
+    exportNote.value = ''
+    exportBatchesOpen.value = true
+    await loadExportBatches()
+    const row = exportBatches.value.find((item) => Number(item.id) === Number(result.id)) || {
+      id: result.id,
+      created_at: new Date().toISOString(),
+      note
+    }
+    ElMessage.success(`已生成 ${exportBatchLabel(row)}，共 ${result.accepted} 条。丢失后可重新下载`)
+    await download(`/exports/${result.id}/file`, exportBatchFilename(row))
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -216,14 +256,24 @@ defineExpose({ refresh: load })
       <el-button type="primary" :icon="Search" :loading="loading" @click="applyDashboard"
         >应用筛选</el-button
       >
+      <el-input
+        v-if="global"
+        v-model="exportNote"
+        class="dashboard-batch-note"
+        maxlength="40"
+        placeholder="批次描述，用于分辨"
+        :disabled="busy"
+        @keyup.enter="dashboardExport"
+      />
       <el-button
         v-if="global"
         type="success"
         :icon="Download"
         :loading="busy"
         @click="dashboardExport"
-        >{{ dashboardExportId ? '重新下载' : '导出结果' }}</el-button
+        >导出结果</el-button
       >
+      <el-button v-if="global" @click="openExportBatches">导出批次</el-button>
       <el-button @click="clearDashboard()">清空</el-button>
       <div class="filter-pills">
         <span>
@@ -242,7 +292,7 @@ defineExpose({ refresh: load })
     </div>
   </section>
   <p v-if="global" class="dashboard-export-note">
-    导出范围：全部终审通过且尚未导出的账号，不受上方日期筛选影响；每批最多 5,000 条，包含机构信息。
+    导出范围：全部终审通过且尚未导出的账号，不受上方日期筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。
   </p>
   <p class="kpi-group-label">流转进度</p>
   <div class="dashboard-kpis dashboard-core-kpis">
@@ -265,7 +315,7 @@ defineExpose({ refresh: load })
   <div class="dashboard-kpis dashboard-quality-kpis">
     <article
       class="dashboard-import-failed kpi-metric kpi-metric-import_failed"
-      title="重复和异常的导入行没有入库，可在导入任务中下载明细"
+      title="重复和异常的导入行没有入库，可在导入/导出中下载明细"
       role="button"
       tabindex="0"
       @click="go('imports')"
@@ -295,21 +345,12 @@ defineExpose({ refresh: load })
   <div class="dashboard-distribution-section">
     <div class="dashboard-distribution-heading">
       <div>
-        <h3>{{ global ? '客户分发校准 · 全局' : '客户审核结果 · 本机构' }}</h3>
-        <span>{{
-          global ? '贝壳上传评级表后在此查看全局校准结果' : '查看本机构账号的客户审核与评级结果'
-        }}</span>
+        <h3>{{ global ? '客户审核及评级' : '客户审核结果 · 本机构' }}</h3>
+        <span v-if="!global">查看本机构账号的客户审核与评级结果</span>
       </div>
-      <div class="dashboard-distribution-actions">
-        <el-button v-if="!global" type="primary" plain size="small" @click="openApprovedAccounts"
+      <div v-if="!global" class="dashboard-distribution-actions">
+        <el-button type="primary" plain size="small" @click="openApprovedAccounts"
           >前往工作台查看评级账号</el-button
-        ><el-button
-          v-if="global"
-          type="primary"
-          plain
-          size="small"
-          @click="go('history', { historyTab: 'distribution' })"
-          >上传评级表</el-button
         >
       </div>
     </div>
@@ -489,7 +530,7 @@ defineExpose({ refresh: load })
         <span>已分发</span><strong>{{ count(orgCalibrationSummary.distributed) }}</strong>
       </article>
       <article>
-        <span>客户通过</span
+        <span>客户通过</span>
         ><strong class="text-green">{{ count(orgCalibrationSummary.customer_approved) }}</strong>
       </article>
       <article>
@@ -517,4 +558,37 @@ defineExpose({ refresh: load })
     @rating-saved="load(true)"
     @close="closeDetail()"
   />
+  <el-dialog
+    v-if="global"
+    v-model="exportBatchesOpen"
+    title="导出批次"
+    width="680px"
+    append-to-body
+  >
+    <p class="dashboard-batch-hint">按「导出时间-批次描述」分辨。表格丢失后，点对应行重新下载。</p>
+    <el-table
+      v-loading="exportBatchesLoading"
+      :data="exportBatches"
+      empty-text="暂无导出批次"
+      max-height="420"
+    >
+      <el-table-column label="导出时间-批次描述" min-width="280">
+        <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
+      </el-table-column>
+      <el-table-column prop="accepted" label="导出条数" width="110" />
+      <el-table-column label="操作" width="120" fixed="right">
+        <template #default="{ row }">
+          <el-button
+            link
+            type="primary"
+            :disabled="!row.accepted"
+            :loading="downloadingId === row.id"
+            @click="downloadExportBatch(row)"
+          >
+            重新下载
+          </el-button>
+        </template>
+      </el-table-column>
+    </el-table>
+  </el-dialog>
 </template>

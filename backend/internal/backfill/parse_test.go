@@ -203,7 +203,7 @@ func TestHongxinLedgerShape(t *testing.T) {
 			broken++
 		}
 	}
-	if submitted != 8094 || pending != 46 || blank != 3211 || pgy != 8 || broken != 166 {
+	if submitted != 8094 || pending != 3257 || blank != 0 || pgy != 8 || broken != 166 {
 		t.Fatalf("已提报 %d 未审核 %d 空白 %d 蒲公英 %d 损坏主页 %d", submitted, pending, blank, pgy, broken)
 	}
 	for _, row := range rows {

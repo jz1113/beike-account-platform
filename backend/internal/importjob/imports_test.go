@@ -9,6 +9,17 @@ import (
 	"testing"
 )
 
+func TestImportBlockExpr(t *testing.T) {
+	aliased := importBlockExpr("i")
+	if !strings.Contains(aliased, "i.kind='HISTORY'") || !strings.Contains(aliased, "i.filename LIKE '台账回填 %'") {
+		t.Fatal(aliased)
+	}
+	plain := importBlockExpr("")
+	if strings.Contains(plain, ".") || !strings.Contains(plain, "ELSE 'SUPPLIER'") {
+		t.Fatal(plain)
+	}
+}
+
 func TestURLIdentity(t *testing.T) {
 	cases := []struct {
 		url, key string
