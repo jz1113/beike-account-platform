@@ -203,6 +203,26 @@ try:
  check('普通用户不能创建机构',ordinary.request('/organizations','POST',{'name':'越权','active':True})[0]==403)
  check('重复用户名被拒绝',admin.request('/users','POST',member)[0]==422)
  check('二级机构名称长度受限',admin.request('/groups','POST',{'org_id':o1,'name':'组'*121})[0]==422)
+ listed=admin.request('/organizations')[1]
+ check('一级机构列出未分组的机构管理员','supplier1' in next(o for o in listed if o['id']==o1)['admin_usernames'] and 'audit-member' not in next(o for o in listed if o['id']==o1)['admin_usernames'])
+ check('贝壳机构列出高级管理员为内审员',next(o for o in listed if o['id']==beike)['reviewer_usernames']=='admin')
+ code,shown=admin.request('/groups','POST',{'org_id':o1,'name':'管理员展示组'});assert code==200,shown
+ code,gout=admin.request('/users','POST',{'org_id':o1,'group_id':shown['id'],'username':'grouped-admin','nickname':'分组管理员','role':'ORG_ADMIN','can_import':False,'active':True,'password':''});assert code==200,gout
+ check('二级机构列出所属机构管理员',next(x for x in admin.request(f"/groups?org_id={o1}")[1] if x['id']==shown['id'])['admin_usernames']=='grouped-admin')
+ check('已分组管理员不出现在一级机构行','grouped-admin' not in next(o for o in admin.request('/organizations')[1] if o['id']==o1)['admin_usernames'])
+ me=admin.request('/me')[1]
+ code,err=admin.request(f"/users/{me['id']}",'DELETE');check('不能删除最后一名启用的高级管理员',code==422 and '高级管理员' in err.get('error',''))
+ code,spare=admin.request('/users','POST',{'org_id':beike,'group_id':None,'username':'spare-admin','nickname':'备用管理员','role':'SUPER_ADMIN','can_import':False,'active':True,'password':''});assert code==200,spare
+ spare_client=Client();spare_client.login('spare-admin','123456')
+ check('不能删除自己',spare_client.request(f"/users/{spare['id']}",'DELETE')[0]==422)
+ check('非最后一名高级管理员可删除',admin.request(f"/users/{spare['id']}",'DELETE')[0]==200)
+ check('机构管理员不能删除自己',s1.request(f"/users/{users[0][0]}",'DELETE')[0]==422)
+ check('机构管理员不能删除其他机构用户',s2.request(f'/users/{mid}','DELETE')[0]==403)
+ check('机构管理员不能删除管理员账号',s1.request(f"/users/{gout['id']}",'DELETE')[0]==403)
+ check('有提报记录的用户不能删除',admin.request(f"/users/{users[0][0]}",'DELETE')[0]==422)
+ check('普通用户不能删除用户',ordinary.request(f"/users/{users[0][0]}",'DELETE')[0]==403)
+ check('无业务记录的用户可删除',admin.request(f'/users/{mid}','DELETE')[0]==200)
+ check('删除后用户列表不再包含该账号',all(u['id']!=mid for u in admin.request('/users')[1]))
  code,hist=admin.request('/history-accounts?platform='+urllib.parse.quote('抖音')+'&status=ACCEPTED&q=history-id')
  check('历史平台状态关键词组合筛选',code==200 and hist['total']==1 and len(hist['items'])==1 and hist['items'][0]['platform']=='抖音')
  code,hist=admin.request('/history-accounts?platform='+urllib.parse.quote('小红书'))

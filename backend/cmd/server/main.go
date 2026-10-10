@@ -50,6 +50,7 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/users", secured(org.Users))
 	m.HandleFunc("POST /api/users", secured(org.SaveUser))
 	m.HandleFunc("PUT /api/users/{id}", secured(org.SaveUser))
+	m.HandleFunc("DELETE /api/users/{id}", secured(org.DeleteUser))
 	m.HandleFunc("GET /api/settings", secured(org.Settings))
 	m.HandleFunc("PUT /api/settings", secured(org.SaveSettings))
 	m.HandleFunc("GET /api/audit", secured(org.Logs))

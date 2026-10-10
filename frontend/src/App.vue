@@ -594,7 +594,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           </svg>
           我的资料
         </button>
-        <button type="button" @click="signOut">
+        <button type="button" class="profile-logout" @click="signOut">
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <path
               d="M14 6.5V5.2A1.2 1.2 0 0 0 12.8 4H5.2A1.2 1.2 0 0 0 4 5.2v13.6A1.2 1.2 0 0 0 5.2 20h7.6a1.2 1.2 0 0 0 1.2-1.2v-1.3"

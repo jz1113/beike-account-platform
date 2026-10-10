@@ -732,6 +732,13 @@
   outline: 2px solid #fff;
   outline-offset: 2px;
 }
+.profile-welcome-header nav button.profile-logout {
+  background: #e23b3b;
+  color: #fff;
+}
+.profile-welcome-header nav button.profile-logout:hover {
+  background: #cc2f2f;
+}
 .profile-page {
   display: flex;
   flex-direction: column;
@@ -982,42 +989,10 @@
   background: #e8f0ff;
   color: #2f62d6;
 }
-.org-page-head {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  text-align: left;
-  gap: 16px;
-}
-.org-page-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-.org-table-head,
-.org-table .org-inline-row {
-  display: grid;
-  grid-template-columns: minmax(140px, 1.5fr) 72px 72px 110px 72px minmax(160px, 1.2fr);
-  align-items: center;
-  gap: 8px;
-}
-.org-table-head {
-  padding: 0 8px 10px;
-  color: #8b98ab;
-  font-size: 12px;
-  border-bottom: 1px solid #eef2f7;
-}
-.org-table .org-inline-row {
-  padding: 10px 8px;
-  border-bottom: 1px solid #f3f6fa;
-}
-.org-table .org-child {
-  background: #fafbfd;
-}
 .org-ops {
-  display: flex;
-  justify-content: flex-end;
-  gap: 4px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 .history-overview .history-metric {
   background: #fff;
@@ -1037,12 +1012,7 @@
 }
 @media (max-width: 900px) {
   .profile-split,
-  .profile-feature-cards,
-  .org-table-head,
-  .org-table .org-inline-row {
+  .profile-feature-cards {
     grid-template-columns: 1fr;
-  }
-  .org-table-head {
-    display: none;
   }
 }

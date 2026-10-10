@@ -11,7 +11,7 @@ import (
 )
 
 func Organizations(w http.ResponseWriter, r *http.Request, u platform.User) error {
-	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,name,kind,active FROM organizations WHERE ($1 OR id=$2) ORDER BY id`, u.Global(), u.OrgID)
+	out, e := platform.QueryRecords(r.Context(), u, `SELECT o.id,o.name,o.kind,o.active,COALESCE((SELECT string_agg(u.username,'，' ORDER BY u.id) FROM users u WHERE u.org_id=o.id AND u.role='ORG_ADMIN' AND u.group_id IS NULL),'') admin_usernames,COALESCE((SELECT string_agg(u.username,'，' ORDER BY u.id) FROM users u WHERE u.org_id=o.id AND u.role='SUPER_ADMIN' AND u.group_id IS NULL),'') reviewer_usernames FROM organizations o WHERE ($1 OR o.id=$2) ORDER BY o.id`, u.Global(), u.OrgID)
 	if e != nil {
 		return e
 	}
@@ -63,7 +63,7 @@ func SaveOrganization(w http.ResponseWriter, r *http.Request, u platform.User) e
 	return nil
 }
 func Groups(w http.ResponseWriter, r *http.Request, u platform.User) error {
-	out, e := platform.QueryRecords(r.Context(), u, `SELECT g.id,g.org_id,g.name,o.name org_name FROM groups g JOIN organizations o ON o.id=g.org_id WHERE ($1 OR g.org_id=$2) AND ($3::bigint=0 OR g.org_id=$3) ORDER BY g.id`, u.Global(), u.OrgID, platform.QueryID(r, "org_id"))
+	out, e := platform.QueryRecords(r.Context(), u, `SELECT g.id,g.org_id,g.name,o.name org_name,COALESCE((SELECT string_agg(u.username,'，' ORDER BY u.id) FROM users u WHERE u.group_id=g.id AND u.role='ORG_ADMIN'),'') admin_usernames,COALESCE((SELECT string_agg(u.username,'，' ORDER BY u.id) FROM users u WHERE u.group_id=g.id AND u.role='SUPER_ADMIN'),'') reviewer_usernames FROM groups g JOIN organizations o ON o.id=g.org_id WHERE ($1 OR g.org_id=$2) AND ($3::bigint=0 OR g.org_id=$3) ORDER BY g.id`, u.Global(), u.OrgID, platform.QueryID(r, "org_id"))
 	if e != nil {
 		return e
 	}
@@ -419,6 +419,58 @@ func DeleteGroup(w http.ResponseWriter, r *http.Request, u platform.User) error 
 			return platform.Invalid("该二级机构仍有关联成员或业务记录，不能删除")
 		}
 		return platform.Audit(r.Context(), tx, u, "二级机构删除", map[string]any{"id": id})
+	})
+	if e != nil {
+		return e
+	}
+	platform.Respond(w, 200, map[string]bool{"ok": true})
+	return nil
+}
+
+func DeleteUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Manage() {
+		return platform.ErrForbidden
+	}
+	id := platform.PathID(r)
+	if id <= 0 {
+		return platform.Invalid("无效的用户 ID")
+	}
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		var oldOrg int64
+		var oldRole string
+		var oldActive bool
+		if e := tx.QueryRow(r.Context(), `SELECT org_id,role,active FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&oldOrg, &oldRole, &oldActive); e != nil {
+			return e
+		}
+		if oldRole == platform.RoleSuperAdmin {
+			var activeN, totalN int
+			if e := tx.QueryRow(r.Context(), `SELECT count(*) FILTER (WHERE active), count(*) FROM users WHERE role='SUPER_ADMIN'`).Scan(&activeN, &totalN); e != nil {
+				return e
+			}
+			if oldActive && activeN <= 1 {
+				return platform.Invalid("必须保留至少一名启用的高级管理员")
+			}
+			if totalN <= 1 {
+				return platform.Invalid("必须保留至少一名高级管理员")
+			}
+		}
+		if id == u.ID {
+			return platform.Invalid("不能删除当前登录账号")
+		}
+		if u.Role != "SUPER_ADMIN" && (oldOrg != u.OrgID || oldRole != platform.RoleOperator) {
+			return platform.ErrForbidden
+		}
+		if _, e := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); e != nil {
+			return e
+		}
+		tag, e := tx.Exec(r.Context(), `DELETE FROM users WHERE id=$1`, id)
+		if e != nil {
+			return platform.Invalid("该用户仍有提报、审核、导出或操作记录，不能删除")
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		return platform.Audit(r.Context(), tx, u, "用户删除", map[string]any{"id": id})
 	})
 	if e != nil {
 		return e
