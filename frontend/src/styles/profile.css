@@ -386,8 +386,8 @@
 .dashboard-kpis {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 16px;
-  margin-bottom: 22px;
+  gap: 12px;
+  margin-bottom: 8px;
 }
 .dashboard-kpis article {
   padding: 22px;

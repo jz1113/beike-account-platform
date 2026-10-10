@@ -760,7 +760,15 @@ body .history-overview .history-metric {
 }
 .workspace .dashboard-page-heading .heading-actions {
   padding-top: 0;
-  margin-right: 48px;
+}
+.dashboard-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.workspace .dashboard-title-row h1 {
+  margin: 0;
 }
 .dashboard-profile-back.el-button {
   height: 32px;
@@ -778,8 +786,10 @@ body .history-overview .history-metric {
   color: #3d5270;
 }
 .dashboard-user-meta {
+  padding-left: 16px;
+  border-left: 1px solid #d5deea;
   font-size: 13px;
-  color: #5c6b82;
+  color: #8b98ab;
   white-space: nowrap;
 }
 .dashboard-filter {
@@ -791,6 +801,7 @@ body .history-overview .history-metric {
   display: flex;
   align-items: center;
   gap: 8px;
+  flex-wrap: wrap;
   margin-bottom: 10px;
   color: #31435f;
 }
@@ -822,28 +833,35 @@ body .history-overview .history-metric {
 }
 .dashboard-filter-bar {
   display: flex;
-  align-items: flex-end;
+  align-items: center;
   gap: 12px;
   flex-wrap: wrap;
   width: 100%;
 }
-.dashboard-filter-bar .dashboard-date,
+.dashboard-filter-bar .dashboard-range,
 .dashboard-filter-bar .dashboard-time-basis {
   display: flex;
-  flex-direction: column;
-  gap: 6px;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
   font-size: 12px;
   color: #63748d;
   flex-shrink: 0;
 }
-.dashboard-filter-bar .dashboard-date .el-date-editor {
-  width: 200px;
+.dashboard-filter-bar .dashboard-range {
+  flex: 1 1 280px;
+  min-width: 240px;
+}
+.dashboard-filter-bar .dashboard-range .el-date-editor {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
 }
 .dashboard-filter-bar .dashboard-time-basis .el-select {
-  width: 148px;
+  width: 132px;
 }
 .dashboard-filter-bar .dashboard-org .el-select {
-  width: 160px;
+  width: 148px;
 }
 .dashboard-filter-bar .el-input__wrapper,
 .dashboard-filter-bar .el-select__wrapper,
@@ -854,16 +872,24 @@ body .history-overview .history-metric {
 }
 .dashboard-shortcuts {
   display: flex;
-  gap: 8px;
   flex-shrink: 0;
   align-items: center;
-  margin-left: auto;
+  height: 32px;
+  border: 1px solid #d7e0ec;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #fff;
 }
 .dashboard-shortcuts .el-button {
   margin: 0;
-  height: 32px;
-  padding: 0 14px;
-  border-radius: 8px;
+  height: 30px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 0;
+  border-right: 1px solid #e6edf6;
+}
+.dashboard-shortcuts .el-button:last-child {
+  border-right: 0;
 }
 .dashboard-shortcuts .el-button + .el-button {
   margin-left: 0;
@@ -884,17 +910,27 @@ body .history-overview .history-metric {
 .dashboard-filter-footer .el-button + .el-button {
   margin-left: 0;
 }
-.dashboard-filter-footer .dashboard-batch-note {
-  width: 220px;
-  flex: 0 0 220px;
+.dashboard-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
-.dashboard-filter-footer .dashboard-batch-note .el-input__wrapper {
-  min-height: 32px;
-  border-radius: 8px;
+.dashboard-export-tip {
+  display: inline-flex;
+  align-items: center;
+  color: #8b98ab;
+  font-size: 16px;
+  cursor: help;
+  outline: none;
+}
+.dashboard-export-tip:focus-visible {
+  color: #3e79ec;
 }
 .filter-pills {
   display: flex;
   gap: 8px;
+  flex-wrap: wrap;
   flex-shrink: 0;
   margin-left: auto;
 }
@@ -914,23 +950,28 @@ body .history-overview .history-metric {
   font-size: 13px;
   color: #8b98ab;
 }
+@media (max-width: 900px) {
+  .dashboard-shortcuts {
+    flex-basis: 100%;
+  }
+}
 @media (max-width: 600px) {
-  .dashboard-filter-bar .dashboard-date,
-  .dashboard-filter-bar .dashboard-date .el-date-editor,
+  .dashboard-filter-bar .dashboard-range,
+  .dashboard-filter-bar .dashboard-range .el-date-editor,
   .dashboard-filter-bar .dashboard-time-basis,
   .dashboard-filter-bar .dashboard-time-basis .el-select,
-  .dashboard-filter-footer .dashboard-batch-note,
   .dashboard-user-meta {
     width: 100%;
     flex-basis: 100%;
     white-space: normal;
   }
-  .workspace .dashboard-page-heading .heading-actions {
-    margin-right: 0;
-  }
-  .dashboard-shortcuts,
+  .dashboard-export-actions,
   .filter-pills {
     margin-left: 0;
+  }
+  .dashboard-user-meta {
+    padding-left: 0;
+    border-left: 0;
   }
 }
 .dashboard-core-kpis .dashboard-history-kpi {

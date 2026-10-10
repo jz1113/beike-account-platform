@@ -777,13 +777,17 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         >
           <div>
             <div class="eyebrow">{{ global ? 'BEIKE OPERATIONS' : 'SUPPLIER WORKSPACE' }}</div>
-            <h1>{{ title }}</h1>
+            <div v-if="page === 'dashboard'" class="dashboard-title-row">
+              <h1>{{ title }}</h1>
+              <span class="dashboard-user-meta"
+                >当前用户：{{ me.username }} | 角色：{{ roleNames[me.role] }}</span
+              >
+            </div>
+            <h1 v-else>{{ title }}</h1>
             <p v-if="page !== 'dashboard'">{{ descriptions[page] }}</p>
           </div>
           <div class="heading-actions">
-            <span v-if="page === 'dashboard'" class="dashboard-user-meta"
-              >当前用户：{{ me.username }} | 角色：{{ roleNames[me.role] }}</span
-            ><el-button
+            <el-button
               v-if="page === 'dashboard'"
               class="dashboard-profile-back"
               @click="go('profile')"

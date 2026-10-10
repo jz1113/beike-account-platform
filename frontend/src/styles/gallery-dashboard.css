@@ -476,9 +476,9 @@
 }
 
 .dashboard-distribution-section {
-  margin-top: 16px;
-  padding-top: 4px;
-  border-top: 1px solid #e8edf4;
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
 }
 .dashboard-distribution-heading {
   display: flex;

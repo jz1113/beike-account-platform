@@ -11,7 +11,6 @@ const exports = ref<any[]>([])
 const autoConfirm = ref(true)
 // 同一次点击重试时复用幂等键，避免网络重发造成重复导出。
 const exportKey = ref('')
-const exportNote = ref('')
 const { busy, run } = useAction()
 const { loading, refresh } = useLoader(
   () => api('/exports'),
@@ -23,20 +22,14 @@ const { loading, refresh } = useLoader(
 
 const createExport = () =>
   run(async () => {
-    const note = exportNote.value.trim()
-    if (!note) {
-      ElMessage.error('请填写批次描述，方便以后按导出时间分辨')
-      return
-    }
     if (!exportKey.value) exportKey.value = createIdempotencyKey()
     const d = await api(
       '/exports',
       'POST',
-      { auto_confirm: autoConfirm.value, note },
+      { auto_confirm: autoConfirm.value, note: '' },
       exportKey.value,
       EXPORT_TIMEOUT_MS
     )
-    exportNote.value = ''
     exportKey.value = ''
     ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`)
     await refresh(true)
@@ -60,12 +53,6 @@ defineExpose({ refresh })
     <div>
       <h3>生成客户交付文件</h3>
       <p>按客户四列表头输出，一次导出全部待导出账号。</p>
-      <el-input
-        v-model="exportNote"
-        maxlength="40"
-        placeholder="批次描述，用于分辨"
-        :disabled="busy"
-      />
       <el-checkbox v-model="autoConfirm" :disabled="!!exportKey">
         导出后自动确认加入查重表
       </el-checkbox>

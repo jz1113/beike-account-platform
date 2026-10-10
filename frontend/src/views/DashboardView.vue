@@ -39,15 +39,24 @@ const dashboardStart = ref('')
 const dashboardEnd = ref('')
 const dashboardAppliedStart = ref('')
 const dashboardAppliedEnd = ref('')
-const dashboardTimeBasis = ref<'storage' | 'distribute'>('distribute')
+const dashboardTimeBasis = ref<'storage' | 'distribute'>('storage')
 const dashboardOrg = ref(0)
 const dashboardAppliedOrg = ref(0)
 const exportBatchesOpen = ref(false)
 const exportBatchesLoading = ref(false)
 const exportBatches = ref<any[]>([])
 const downloadingId = ref<number | null>(null)
-const exportNote = ref('')
 const chartTab = ref<'overview' | 'orgs' | 'details'>('overview')
+const dashboardRange = computed({
+  get(): [string, string] | undefined {
+    if (!dashboardStart.value && !dashboardEnd.value) return undefined
+    return [dashboardStart.value, dashboardEnd.value]
+  },
+  set(value: [string, string] | null | undefined) {
+    dashboardStart.value = value?.[0] || ''
+    dashboardEnd.value = value?.[1] || ''
+  }
+})
 let exportKey = ''
 let requestNumber = 0
 
@@ -74,6 +83,11 @@ const appliedOrgName = computed(
 )
 const go = (page: string, preset: NavPreset = {}) => emit('navigate', page, preset)
 const openApprovedAccounts = () => go('accounts', { accountViewFilter: 'customer_approved' })
+function shareText(part: unknown, whole: unknown) {
+  const total = Number(whole || 0)
+  if (!total) return '—'
+  return `${Math.round((Number(part || 0) / total) * 100)}%`
+}
 
 async function load(silent = false) {
   const request = ++requestNumber
@@ -119,19 +133,22 @@ function selectApprovedLevel(level: string) {
   dashboardLevelFilter.value = level
   if (dashboardDetail.value !== 'customer_approved') dashboardDetail.value = 'customer_approved'
 }
-const distributionStateKeys = new Set([
-  'pending_distribution',
-  'distributed',
-  'customer_approved',
-  'customer_rejected'
-])
+const distributeBasis = computed(() => dashboardTimeBasis.value === 'distribute')
+const accountTotalLabel = computed(() => (distributeBasis.value ? '分发账号' : '提报账号'))
+const accountShareLabel = computed(() => (distributeBasis.value ? '占分发' : '占提报'))
+const accountCountLabel = computed(() => (distributeBasis.value ? '分发总数' : '提报总数'))
+const orgRankTitle = computed(() =>
+  props.global
+    ? distributeBasis.value
+      ? '机构分发排行 · Top 10'
+      : '机构提报排行 · Top 10'
+    : distributeBasis.value
+      ? '本机构分发概况'
+      : '本机构提报概况'
+)
 function openDashboardDetail(key: string) {
   dashboardLevelFilter.value = 'ALL'
   dashboardDetail.value = key
-  if (distributionStateKeys.has(key) && dashboardTimeBasis.value !== 'distribute') {
-    dashboardTimeBasis.value = 'distribute'
-    applyDashboard()
-  }
 }
 
 function clearDashboard() {
@@ -175,18 +192,13 @@ async function downloadExportBatch(row: { id: number; created_at: string; note?:
 
 async function dashboardExport() {
   if (busy.value) return
-  const note = exportNote.value.trim()
-  if (!note) {
-    ElMessage.error('请填写批次描述，方便以后按导出时间分辨')
-    return
-  }
   busy.value = true
   try {
     if (!exportKey) exportKey = createIdempotencyKey()
     const result = await api(
       '/exports',
       'POST',
-      { auto_confirm: true, note },
+      { auto_confirm: true, note: '' },
       exportKey,
       EXPORT_TIMEOUT_MS
     )
@@ -200,13 +212,12 @@ async function dashboardExport() {
       )
       return
     }
-    exportNote.value = ''
     exportBatchesOpen.value = true
     await loadExportBatches()
     const row = exportBatches.value.find((item) => Number(item.id) === Number(result.id)) || {
       id: result.id,
       created_at: new Date().toISOString(),
-      note
+      note: ''
     }
     ElMessage.success(`已生成 ${exportBatchLabel(row)}，共 ${result.accepted} 条。丢失后可重新下载`)
     await download(`/exports/${result.id}/file`, exportBatchFilename(row))
@@ -238,31 +249,42 @@ defineExpose({ refresh: load })
         <el-icon><InfoFilled /></el-icon>
         每日 00:00 至 23:59（当前状态：<em>可查询</em>）
       </p>
+      <div class="filter-pills">
+        <span>
+          <el-icon><Clock /></el-icon>
+          时间：{{
+            dashboardAppliedStart || dashboardAppliedEnd
+              ? (dashboardAppliedStart || '不限') + ' 至 ' + (dashboardAppliedEnd || '不限')
+              : '不限'
+          }}
+        </span>
+        <span>
+          <el-icon><Filter /></el-icon>
+          维度：{{ distributeBasis ? '分发时间' : '提报时间' }}
+        </span>
+        <span v-if="global">
+          <el-icon><OfficeBuilding /></el-icon>
+          机构：{{ appliedOrgName }}
+        </span>
+      </div>
     </div>
     <div class="dashboard-filter-bar">
-      <label class="dashboard-date">
-        <span>开始时间</span>
+      <label class="dashboard-range">
+        <span>时间</span>
         <el-date-picker
-          v-model="dashboardStart"
-          type="date"
+          v-model="dashboardRange"
+          type="daterange"
           value-format="YYYY-MM-DD"
-          placeholder="年 / 月 / 日 --:--"
-        />
-      </label>
-      <label class="dashboard-date">
-        <span>结束时间</span>
-        <el-date-picker
-          v-model="dashboardEnd"
-          type="date"
-          value-format="YYYY-MM-DD"
-          placeholder="年 / 月 / 日 --:--"
+          range-separator="至"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
         />
       </label>
       <label class="dashboard-time-basis">
-        <span>时间维度</span>
+        <span>维度</span>
         <el-select v-model="dashboardTimeBasis" @change="applyDashboard">
-          <el-option label="制作时间" value="distribute" />
-          <el-option label="入库时间" value="storage" />
+          <el-option label="提报时间" value="storage" />
+          <el-option label="分发时间" value="distribute" />
         </el-select>
       </label>
       <label v-if="global" class="dashboard-time-basis dashboard-org">
@@ -283,52 +305,33 @@ defineExpose({ refresh: load })
       <el-button type="primary" :icon="Search" :loading="loading" @click="applyDashboard"
         >应用筛选</el-button
       >
-      <el-input
-        v-if="global"
-        v-model="exportNote"
-        class="dashboard-batch-note"
-        maxlength="40"
-        placeholder="批次描述，用于分辨"
-        :disabled="busy"
-        @keyup.enter="dashboardExport"
-      />
-      <el-button
-        v-if="global"
-        type="success"
-        :icon="Download"
-        :loading="busy"
-        @click="dashboardExport"
-        >导出结果</el-button
-      >
-      <el-button v-if="global" @click="openExportBatches">导出批次</el-button>
       <el-button @click="clearDashboard()">清空</el-button>
-      <div class="filter-pills">
-        <span>
-          <el-icon><Clock /></el-icon>
-          时间：{{
-            dashboardAppliedStart || dashboardAppliedEnd
-              ? (dashboardAppliedStart || '不限') + ' 至 ' + (dashboardAppliedEnd || '不限')
-              : '不限'
-          }}
-        </span>
-        <span>
-          <el-icon><Filter /></el-icon>
-          维度：{{ dashboardTimeBasis === 'distribute' ? '制作' : '入库' }}
-        </span>
-        <span v-if="global">
-          <el-icon><OfficeBuilding /></el-icon>
-          机构：{{ appliedOrgName }}
-        </span>
+      <div v-if="global" class="dashboard-export-actions">
+        <el-button type="success" :icon="Download" :loading="busy" @click="dashboardExport"
+          >导出结果</el-button
+        >
+        <el-tooltip
+          content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
+          placement="top"
+        >
+          <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
+            <el-icon><InfoFilled /></el-icon>
+          </span>
+        </el-tooltip>
+        <el-button @click="openExportBatches">导出批次</el-button>
       </div>
     </div>
   </section>
-  <p v-if="global" class="dashboard-export-note">
-    导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。
-  </p>
-  <p class="kpi-group-label">流转进度</p>
+  <div class="dashboard-section-head">
+    <h3>流转进度</h3>
+    <b>共 {{ count(summary.total) }}</b>
+  </div>
   <div class="dashboard-kpis dashboard-core-kpis">
     <article
-      v-for="m in [{ key: 'total', label: '供应商入库总数', color: '#31435f' }, ...dashboardStates]"
+      v-for="m in [
+        { key: 'total', label: accountTotalLabel, color: '#31435f' },
+        ...dashboardStates
+      ]"
       :key="m.key"
       :class="['kpi-metric', 'kpi-metric-' + m.key]"
       role="button"
@@ -340,45 +343,46 @@ defineExpose({ refresh: load })
     >
       <span>{{ m.label }}</span
       ><strong :style="{ color: m.color }">{{ count(summary[m.key]) }}</strong>
+      <small v-if="m.key !== 'total'"
+        >{{ accountShareLabel }} {{ shareText(summary[m.key], summary.total) }}</small
+      >
     </article>
   </div>
-  <p class="kpi-group-label">数据质量</p>
-  <div class="dashboard-kpis dashboard-quality-kpis">
-    <article
-      class="dashboard-import-failed kpi-metric kpi-metric-import_failed"
+  <div class="dashboard-section-head">
+    <h3>数据质量</h3>
+    <span v-if="distributeBasis" class="section-note">导入失败按提报时间，不随分发日</span>
+    <b>导入失败 {{ count(summary.import_failed) }}</b>
+  </div>
+  <div class="dashboard-quality-bar">
+    <button
+      type="button"
+      class="quality-item failed"
       title="重复和异常的导入行没有入库，可在导入/导出中下载明细"
-      role="button"
-      tabindex="0"
       @click="go('imports')"
-      @keydown.enter="go('imports')"
     >
-      <span>导入失败</span><strong>{{ count(summary.import_failed) }}</strong
-      ><small
+      <span>导入失败</span>
+      <small
         >重复 {{ count(summary.import_duplicate) }} · 异常
         {{ count(summary.import_rejected) }}</small
       >
-    </article>
-    <article
+      <strong>{{ count(summary.import_failed) }}</strong>
+    </button>
+    <button
       v-if="global"
-      class="dashboard-history-kpi kpi-metric kpi-metric-history"
+      type="button"
+      class="quality-item history"
       title="查看全部有效历史记录，可在查重库继续筛选"
-      role="button"
-      tabindex="0"
       @click="go('history', { historyStatus: 'ACCEPTED', historyTab: 'records' })"
-      @keydown.enter="go('history', { historyStatus: 'ACCEPTED', historyTab: 'records' })"
     >
-      <span>有效历史数据</span
-      ><strong style="color: #278459">{{
-        summary.history ? count(summary.history.accepted) : '—'
-      }}</strong>
-    </article>
+      <span>有效历史数据</span>
+      <strong>{{ summary.history ? count(summary.history.accepted) : '—' }}</strong>
+    </button>
   </div>
   <div class="dashboard-distribution-section">
-    <div class="dashboard-distribution-heading">
-      <div>
-        <h3>{{ global ? '客户审核及评级' : '客户审核结果 · 本机构' }}</h3>
-        <span v-if="!global">查看本机构账号的客户审核与评级结果</span>
-      </div>
+    <div class="dashboard-section-head">
+      <h3>{{ global ? '客户审核及评级' : '客户审核结果 · 本机构' }}</h3>
+      <span v-if="!global" class="section-note">查看本机构账号的客户审核与评级结果</span>
+      <b>已分发 {{ count(summary.distributed) }}</b>
       <div v-if="!global" class="dashboard-distribution-actions">
         <el-button type="primary" plain size="small" @click="openApprovedAccounts"
           >前往工作台查看评级账号</el-button
@@ -399,6 +403,13 @@ defineExpose({ refresh: load })
       >
         <span>{{ m.label }}</span
         ><strong :style="{ color: m.color }">{{ count(m.value) }}</strong>
+        <small v-if="m.key === 'customer_approved'"
+          >通过率 {{ shareText(m.value, summary.distributed) }}</small
+        >
+        <small v-else-if="m.key === 'customer_rejected'"
+          >不通过率 {{ shareText(m.value, summary.distributed) }}</small
+        >
+        <small v-else>占已导出 {{ shareText(m.value, summary.exported) }}</small>
       </article>
     </div>
     <div v-if="dashboardDetail === 'customer_approved'" class="dashboard-level-board">
@@ -476,13 +487,16 @@ defineExpose({ refresh: load })
         >
           <div>
             <strong>{{ count(summary.total) }}</strong
-            ><span>{{ summary.total ? '入库账号' : '暂无入库数据' }}</span>
+            ><span>{{
+              summary.total ? accountTotalLabel : distributeBasis ? '暂无分发数据' : '暂无提报数据'
+            }}</span>
           </div>
         </div>
         <ul class="dashboard-legend">
-          <li v-for="s in dashboardStates" :key="s.key">
+          <li v-for="s in dashboardStates" :key="s.key" :class="{ 'is-zero': !Number(s.value) }">
             <i :style="{ background: s.color }"></i><span>{{ s.label }}</span
-            ><b>{{ count(s.value) }}</b>
+            ><b>{{ count(s.value) }}</b
+            ><em>{{ shareText(s.value, summary.total) }}</em>
           </li>
         </ul>
       </div>
@@ -504,9 +518,14 @@ defineExpose({ refresh: load })
           </div>
         </div>
         <ul class="dashboard-legend">
-          <li v-for="s in dashboardCalibrationLegend" :key="s.key">
+          <li
+            v-for="s in dashboardCalibrationLegend"
+            :key="s.key"
+            :class="{ 'is-zero': !Number(s.value) }"
+          >
             <i :style="{ background: s.color }"></i><span>{{ s.label }}</span
-            ><b>{{ count(s.value) }}</b>
+            ><b>{{ count(s.value) }}</b
+            ><em>{{ shareText(s.value, dashboardCalibrationTotal) }}</em>
           </li>
         </ul>
       </div>
@@ -516,7 +535,7 @@ defineExpose({ refresh: load })
     </section>
   </div>
   <section v-else-if="chartTab === 'orgs'" class="panel">
-    <h3>{{ global ? '机构入库排行 · Top 10' : '本机构入库概况' }}</h3>
+    <h3>{{ orgRankTitle }}</h3>
     <div v-if="dashboardOrganizations.length" class="dashboard-bars">
       <div v-for="o in dashboardOrganizations" :key="o.name">
         <div>
@@ -541,7 +560,7 @@ defineExpose({ refresh: load })
     <el-table :data="summary.organizations" stripe empty-text="暂无机构数据"
       ><el-table-column prop="name" label="机构名称" min-width="180" /><el-table-column
         prop="total"
-        label="入库总数"
+        :label="accountCountLabel"
         align="right"
       /><el-table-column prop="pending" label="待终审" align="right" /><el-table-column
         prop="ready"
@@ -555,14 +574,15 @@ defineExpose({ refresh: load })
         prop="customer_approved"
         label="客户通过"
         align="right"
-      /><el-table-column
-        prop="customer_rejected"
-        label="客户不通过"
-        align="right"
-      /><el-table-column prop="pending_distribution" label="待分发" align="right" /><el-table-column
+      /><el-table-column prop="customer_rejected" label="客户不通过" align="right" />
+      <el-table-column prop="pending_distribution" label="待分发" align="right" /><el-table-column
         label="导入失败"
-        min-width="100"
+        min-width="128"
         align="right"
+        ><template #header
+          ><span class="failure-col-head"
+            >导入失败<em v-if="distributeBasis">按提报时间</em></span
+          ></template
         ><template #default="{ row }"
           ><b :class="{ 'import-failure-count': Number(row.import_failed) > 0 }">{{
             count(row.import_failed)
@@ -574,11 +594,12 @@ defineExpose({ refresh: load })
   <section v-else-if="orgCalibrationSummary" class="panel org-calibration-summary">
     <div class="panel-heading">
       <h3>{{ orgCalibrationSummary.name }} · 本机构概况</h3>
-      <span>客户审核与入库汇总</span>
+      <span>客户审核与{{ distributeBasis ? '分发' : '提报' }}汇总</span>
     </div>
     <div class="org-summary-grid">
       <article>
-        <span>入库总数</span><strong>{{ count(orgCalibrationSummary.total) }}</strong>
+        <span>{{ accountCountLabel }}</span
+        ><strong>{{ count(orgCalibrationSummary.total) }}</strong>
       </article>
       <article>
         <span>已分发</span><strong>{{ count(orgCalibrationSummary.distributed) }}</strong>

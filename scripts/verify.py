@@ -107,6 +107,7 @@ try:
  check('主页待审画廊包含未审核账号',admin.request('/accounts?pending_only=true')[1]['total']==1)
  aid=pending[0]['id']
  check('未终审不能导出',admin.request('/exports','POST',{'auto_confirm':True,'note':'未终审'},{'Idempotency-Key':uuid.uuid4().hex})[1]['accepted']==0)
+ check('导出可不填批次描述',admin.request('/exports','POST',{'auto_confirm':True,'note':''},{'Idempotency-Key':uuid.uuid4().hex})[0]==200)
  check('待终审统计与待导出区分',admin.request('/dashboard')[1]['pending']==1 and admin.request('/dashboard')[1]['ready']==0)
  check('机构管理员不能提交终审',s1.request(f'/accounts/{aid}/review','POST',{'decision':'APPROVED'})[0]==403)
  check('驳回必须填写原因',admin.request(f'/accounts/{aid}/review','POST',{'decision':'REJECTED','note':' '})[0]==422)

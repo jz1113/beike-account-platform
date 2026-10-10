@@ -141,11 +141,11 @@ func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) e
 	if err != nil {
 		return err
 	}
-	if err = sw.SetRow("A1", []any{"入库时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
+	if err = sw.SetRow("A1", []any{"提报时间", "分发时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
 		return err
 	}
 	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,a.platform,a.category,a.nickname,a.account_id,a.homepage,a.reporter,a.status,a.review_state,a.reason,a.created_at,a.customer_audit_status,a.customer_level,a.customer_reject_reason,a.customer_note FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s ORDER BY a.id`, filter), args...)
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,a.platform,a.category,a.nickname,a.account_id,a.homepage,a.reporter,a.status,a.review_state,a.reason,a.created_at,a.distribute_time,a.customer_audit_status,a.customer_level,a.customer_reject_reason,a.customer_note FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s ORDER BY a.id`, filter), args...)
 		if e != nil {
 			return e
 		}
@@ -154,7 +154,8 @@ func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) e
 		for rows.Next() {
 			var orgName, plat, category, nickname, accountID, homepage, reporter, status, reviewState, reason, customerAudit, customerLevel, customerReject, customerNote string
 			var createdAt time.Time
-			if e = rows.Scan(&orgName, &plat, &category, &nickname, &accountID, &homepage, &reporter, &status, &reviewState, &reason, &createdAt, &customerAudit, &customerLevel, &customerReject, &customerNote); e != nil {
+			var distributeAt *time.Time
+			if e = rows.Scan(&orgName, &plat, &category, &nickname, &accountID, &homepage, &reporter, &status, &reviewState, &reason, &createdAt, &distributeAt, &customerAudit, &customerLevel, &customerReject, &customerNote); e != nil {
 				return e
 			}
 			if n > 1048576 {
@@ -164,9 +165,14 @@ func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) e
 			if level != "" {
 				level += " 级"
 			}
+			distributed := ""
+			if distributeAt != nil {
+				distributed = distributeAt.In(platform.Beijing).Format("2006-01-02 15:04:05")
+			}
 			cell, _ := excelize.CoordinatesToCellName(1, n)
 			if e = sw.SetRow(cell, []any{
 				createdAt.In(platform.Beijing).Format("2006-01-02 15:04:05"),
+				distributed,
 				orgName, plat, category, nickname, accountID, homepage, reporter,
 				accountStateLabel(status, reviewState), reason, customerAudit, level, customerReject, customerNote,
 			}); e != nil {
@@ -305,8 +311,8 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		return e
 	}
 	note := strings.TrimSpace(in.Note)
-	if note == "" || len([]rune(note)) > 40 || strings.ContainsAny(note, "\r\n\t") {
-		return platform.Invalid("请填写40字以内的批次描述")
+	if len([]rune(note)) > 40 || strings.ContainsAny(note, "\r\n\t") {
+		return platform.Invalid("批次描述不超过40字")
 	}
 	key := r.Header.Get("Idempotency-Key")
 	if key == "" || len(key) > 150 {
