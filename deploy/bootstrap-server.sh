@@ -6,6 +6,7 @@ mountpoint -q /srv/beike-platform
 test ! -e /etc/beike-platform/app.env
 id beike-platform >/dev/null 2>&1 || useradd --system --home /opt/beike-platform --shell /usr/sbin/nologin beike-platform
 install -d -m 750 -o beike-platform -g beike-platform /srv/beike-platform/app
+install -d -m 700 -o beike-platform -g beike-platform /srv/beike-platform/app/uploads
 install -d -m 700 /srv/beike-platform/backups
 install -d -m 755 /opt/beike-platform /etc/beike-platform /var/log/beike-platform
 install -d -m 700 -o www-data -g www-data /var/lib/beike-platform/nginx-body /var/lib/beike-platform/nginx-proxy

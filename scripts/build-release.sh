@@ -58,6 +58,10 @@ PAYLOAD=\$(find "\$STAGE" -mindepth 1 -maxdepth 1 -type d | head -1)
 rm -rf "\$RELEASE"
 mv "\$PAYLOAD" "\$RELEASE"
 ln -sfn "\$RELEASE" "\$ROOT/current"
+install -m 644 "\$RELEASE/deploy/beike-platform.service" /etc/systemd/system/beike-platform.service
+systemctl daemon-reload
+install -d -m 700 -o beike-platform -g beike-platform /srv/beike-platform/app/uploads
+chown -R beike-platform:beike-platform /srv/beike-platform/app/uploads
 systemctl restart beike-platform beike-platform-web
 sleep 2
 if ! curl -sf http://127.0.0.1:8090/api/health >/dev/null; then
