@@ -783,7 +783,10 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           <div class="heading-actions">
             <span v-if="page === 'dashboard'" class="dashboard-user-meta"
               >当前用户：{{ me.username }} | 角色：{{ roleNames[me.role] }}</span
-            ><el-button v-if="page === 'dashboard'" link @click="go('profile')"
+            ><el-button
+              v-if="page === 'dashboard'"
+              class="dashboard-profile-back"
+              @click="go('profile')"
               >返回我的资料</el-button
             ><el-button
               v-if="dataPages.includes(page) || adminPages.includes(page)"

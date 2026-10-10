@@ -760,6 +760,22 @@ body .history-overview .history-metric {
 }
 .workspace .dashboard-page-heading .heading-actions {
   padding-top: 0;
+  margin-right: 48px;
+}
+.dashboard-profile-back.el-button {
+  height: 32px;
+  padding: 0 14px;
+  border: 1px solid #c5d4e6;
+  border-radius: 18px;
+  background: #fff;
+  color: #5c6b82;
+  font-size: 13px;
+}
+.dashboard-profile-back.el-button:hover,
+.dashboard-profile-back.el-button:focus {
+  border-color: #a9c0dc;
+  background: #f7faff;
+  color: #3d5270;
 }
 .dashboard-user-meta {
   font-size: 13px;
@@ -882,6 +898,9 @@ body .history-overview .history-metric {
   .dashboard-user-meta {
     width: 100%;
     white-space: normal;
+  }
+  .workspace .dashboard-page-heading .heading-actions {
+    margin-right: 0;
   }
 }
 .dashboard-core-kpis .dashboard-history-kpi {
