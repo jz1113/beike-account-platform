@@ -611,6 +611,13 @@ body .management-topbar button:focus-visible {
 .history-filter-actions .el-button {
   margin: 0;
 }
+.history-heading-actions {
+  display: flex;
+  gap: 8px;
+}
+.history-heading-actions .el-button {
+  margin: 0;
+}
 .history-result-count {
   font-size: 12px;
   color: #788494;
@@ -669,11 +676,12 @@ body .management-topbar button:focus-visible {
 }
 body .history-overview .history-metric {
   display: flex;
+  flex-direction: column;
   align-items: center;
-  justify-content: space-between;
-  gap: 16px;
+  justify-content: center;
+  gap: 6px;
   padding: 14px 20px;
-  text-align: left;
+  text-align: center;
   border: 1px solid var(--metric-border);
   border-radius: 12px;
   background: #fff;
@@ -705,19 +713,14 @@ body .history-overview .history-metric {
   margin: 0;
   font-size: 12px;
   color: #8491a4;
-  text-align: right;
+  text-align: center;
 }
 @media (max-width: 760px) {
   .history-overview strong {
     font-size: 24px;
   }
   body .history-overview .history-metric {
-    flex-direction: column;
-    align-items: flex-start;
     padding: 14px;
-  }
-  .history-overview-note {
-    text-align: left;
   }
 }
 

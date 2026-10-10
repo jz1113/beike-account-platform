@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { Download } from '@element-plus/icons-vue'
 import { api, download } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
@@ -89,10 +88,9 @@ defineExpose({ refresh: load })
         <h3>历史账号数据</h3>
         <p class="muted">已导入的历史记录，用于后续账号查重</p>
       </div>
-      <div>
-        <el-button :icon="Download" :disabled="busy" @click="downloadFailures"
-          >下载失败明细</el-button
-        ><el-button type="primary" :icon="Download" :disabled="busy" @click="downloadValid"
+      <div class="history-heading-actions">
+        <el-button :disabled="busy" @click="downloadFailures">下载失败明细</el-button
+        ><el-button type="primary" :disabled="busy" @click="downloadValid"
           >下载全部有效数据</el-button
         >
       </div>
