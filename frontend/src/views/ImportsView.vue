@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import { statusLabels as labels } from '../constants/labels'
 import { count, date, exportBatchLabel } from '../utils/format'
+
+type HubTab = 'SUPPLIER' | 'SYSTEM' | 'HISTORY' | 'RATING' | 'EXPORT'
 
 const props = defineProps<{
   imports: any[]
@@ -24,15 +26,8 @@ const compact = defineModel<boolean>('compact', { default: false })
 
 const search = ref('')
 const stateFilter = ref('')
-
-const importBlocks = computed(() => {
-  const blocks = [
-    { id: 'SUPPLIER', title: '供应商导入' },
-    { id: 'SYSTEM', title: '系统导入' },
-    { id: 'HISTORY', title: '历史数据导入' }
-  ]
-  return props.global ? blocks : blocks.filter((block) => block.id !== 'HISTORY')
-})
+const activeTab = ref<HubTab>('SUPPLIER')
+const tabReady = ref(false)
 
 function matches(text: string) {
   const query = search.value.trim().toLowerCase()
@@ -82,6 +77,45 @@ const exportRows = computed(() =>
   )
 )
 
+const tabs = computed(() => {
+  const items: { id: HubTab; title: string; count: number }[] = [
+    { id: 'SUPPLIER', title: '供应商导入', count: countFor('SUPPLIER') },
+    { id: 'SYSTEM', title: '系统导入', count: countFor('SYSTEM') }
+  ]
+  if (props.global) {
+    items.push(
+      { id: 'HISTORY', title: '历史数据导入', count: countFor('HISTORY') },
+      { id: 'RATING', title: '账号评级数据校准导入', count: ratingRows.value.length },
+      { id: 'EXPORT', title: '导出批次', count: exportRows.value.length }
+    )
+  }
+  return items
+})
+
+const activeTitle = computed(() => tabs.value.find((tab) => tab.id === activeTab.value)?.title ?? '')
+const showingImports = computed(
+  () => activeTab.value === 'SUPPLIER' || activeTab.value === 'SYSTEM' || activeTab.value === 'HISTORY'
+)
+const activeGroups = computed(() => (showingImports.value ? groupsFor(activeTab.value) : []))
+
+function selectTab(id: HubTab) {
+  activeTab.value = id
+  tabReady.value = true
+}
+
+function pickDefaultTab() {
+  if (tabReady.value || props.loading) return
+  activeTab.value = tabs.value.find((tab) => tab.count > 0)?.id ?? 'SUPPLIER'
+  tabReady.value = true
+}
+
+watch(() => props.loading, pickDefaultTab, { immediate: true })
+watch(tabs, (list) => {
+  if (!list.some((tab) => tab.id === activeTab.value)) {
+    activeTab.value = list.find((tab) => tab.count > 0)?.id ?? 'SUPPLIER'
+  }
+})
+
 const running = computed(
   () => props.imports.filter((row) => ['QUEUED', 'RUNNING'].includes(row.state)).length
 )
@@ -124,16 +158,23 @@ function resetFilters() {
       <el-checkbox v-model="compact" class="density-control">紧凑行距</el-checkbox>
     </div>
 
-    <section v-for="block in importBlocks" :key="block.id" class="source-block">
-      <h3>
-        {{ block.title }} <em>{{ countFor(block.id) }}</em>
-      </h3>
-      <p v-if="!groupsFor(block.id).length" class="batch-empty">暂无{{ block.title }}</p>
-      <section
-        v-for="group in groupsFor(block.id)"
-        :key="block.id + group.day"
-        class="batch-day-group"
+    <div class="dashboard-chart-tabs" role="tablist" aria-label="导入导出来源">
+      <button
+        v-for="tab in tabs"
+        :key="tab.id"
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === tab.id"
+        :class="{ active: activeTab === tab.id }"
+        @click="selectTab(tab.id)"
       >
+        {{ tab.title }} <em>{{ tab.count }}</em>
+      </button>
+    </div>
+
+    <template v-if="showingImports">
+      <p v-if="!activeGroups.length" class="batch-empty">暂无{{ activeTitle }}</p>
+      <section v-for="group in activeGroups" :key="activeTab + group.day" class="batch-day-group">
         <h4>{{ group.day }}</h4>
         <el-table :data="group.items" empty-text="暂无记录">
           <el-table-column prop="batch_label" label="批次" min-width="160" />
@@ -218,12 +259,9 @@ function resetFilters() {
           </el-table-column>
         </el-table>
       </section>
-    </section>
+    </template>
 
-    <section v-if="global" class="source-block">
-      <h3>
-        账号评级数据校准导入 <em>{{ ratingRows.length }}</em>
-      </h3>
+    <template v-else-if="activeTab === 'RATING'">
       <p v-if="!ratingGroups.length" class="batch-empty">暂无账号评级数据校准导入</p>
       <section v-for="group in ratingGroups" :key="'rating-' + group.day" class="batch-day-group">
         <h4>{{ group.day }}</h4>
@@ -247,12 +285,9 @@ function resetFilters() {
           </el-table-column>
         </el-table>
       </section>
-    </section>
+    </template>
 
-    <section v-if="global" class="source-block">
-      <h3>
-        导出批次 <em>{{ exportRows.length }}</em>
-      </h3>
+    <template v-else>
       <p v-if="!exportRows.length" class="batch-empty">暂无导出批次</p>
       <el-table v-else :data="exportRows" empty-text="暂无导出批次">
         <el-table-column label="导出时间-批次描述" min-width="280">
@@ -275,29 +310,18 @@ function resetFilters() {
           </template>
         </el-table-column>
       </el-table>
-    </section>
+    </template>
   </section>
 </template>
 
 <style scoped>
-.source-block {
-  margin-top: 22px;
-  padding-top: 8px;
-  border-top: 1px solid #e6edf5;
+.dashboard-chart-tabs {
+  margin-top: 4px;
 }
-.source-block > h3 {
-  margin: 12px 0 4px;
-  font-size: 16px;
-  font-weight: 650;
-  color: #1d3354;
-}
-.source-block > h3 em {
-  margin-left: 6px;
+.dashboard-chart-tabs em {
+  margin-left: 4px;
   font-style: normal;
-  color: #5d7494;
-}
-.batch-day-group {
-  margin-top: 8px;
+  font-variant-numeric: tabular-nums;
 }
 .batch-day-group h4 {
   margin: 14px 0 8px;

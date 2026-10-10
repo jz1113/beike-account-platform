@@ -16,6 +16,7 @@ const props = defineProps<{
   snapshot: any
   global: boolean
   levelFilter?: string
+  orgId?: number
 }>()
 const emit = defineEmits<{ close: []; 'rating-saved': [] }>()
 const labels: Record<string, string> = {
@@ -42,7 +43,7 @@ const rows = ref<any[]>([]),
   after = ref(0),
   trail = ref<number[]>([]),
   query = ref(''),
-  org = ref(0),
+  org = ref(props.global ? Number(props.orgId || 0) : 0),
   filterAudit = ref('ALL'),
   filterLevel = ref('ALL'),
   loading = ref(false),
@@ -136,6 +137,16 @@ function syncLevelFilter() {
   filterLevel.value = props.levelFilter && props.levelFilter !== 'ALL' ? props.levelFilter : 'ALL'
 }
 // 任何外部筛选条件变化都只触发一次重新查询（等级筛选随看板卡片联动）。
+watch(
+  () => props.orgId,
+  (id) => {
+    if (!props.global) return
+    const next = Number(id || 0)
+    if (org.value === next) return
+    org.value = next
+    search()
+  }
+)
 watch(
   () => [props.state, props.start, props.end, props.timeBasis, props.snapshot, props.levelFilter],
   (now, old) => {

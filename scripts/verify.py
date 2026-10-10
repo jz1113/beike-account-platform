@@ -141,8 +141,11 @@ try:
  b=admin.request(f"/exports/{ex['id']}/file",raw=True)[1];wb=openpyxl.load_workbook(io.BytesIO(b),read_only=True);sheet=wb.active;exported=list(next(sheet.values));check('客户模板为四列且ID文本保真',exported==['平台','账号昵称','账号id','主页链接'] and sheet['C2'].value=='00123456789012345678' and sheet['C2'].data_type=='s' and len([c for c in exported if c is not None])==4)
  check('手动查重确认',admin.request(f"/exports/{ex['id']}/confirm",'POST')[0]==200)
  report=s1.request('/rejections.xlsx',raw=True)[1];check('供应商下载全部失败原因',len(list(openpyxl.load_workbook(io.BytesIO(report),read_only=True).active.values))==4)
- check('全局看板汇总正确',admin.request('/dashboard')[1]['total']==1)
+ all_dash=admin.request('/dashboard')[1]
+ check('全局看板汇总正确',all_dash['total']==1)
+ check('看板按机构筛选准确且查重库仍全局',admin.request(f'/dashboard?org_id={o1}')[1]['total']==1 and admin.request(f'/dashboard?org_id={o2}')[1]['total']==0 and admin.request(f'/dashboard?org_id={o1}')[1]['history_keys']==all_dash['history_keys'])
  check('供应商看板隔离正确',s1.request('/dashboard')[1]['total']==1 and s2.request('/dashboard')[1]['total']==0)
+ check('供应商看板忽略机构参数',s1.request(f'/dashboard?org_id={o2}')[1]['total']==1 and s2.request(f'/dashboard?org_id={o1}')[1]['total']==0)
  check('画廊机构筛选不越权',s2.request(f'/accounts?org_id={o1}&limit=24')[1]['total']==0)
  check('贝壳按机构筛选准确',admin.request(f'/accounts?org_id={o2}&limit=24')[1]['total']==0)
  gallery=book([header]+[['2026-10-06',f'画廊验证{i}',f'gallery-{i}',f'https://www.douyin.com/user/gallery-{i}',i*100,50+i] for i in range(13)])

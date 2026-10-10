@@ -223,20 +223,48 @@
 }
 
 /* Dashboard visual hierarchy: centered KPI cards, metric fonts, semantic top bars */
-.dashboard-scope {
+.dashboard-chart-tabs {
   display: flex;
-  justify-content: space-between;
   align-items: center;
-  gap: 12px;
+  gap: 8px 28px;
   flex-wrap: wrap;
-  font-family: var(--font-ui);
-  font-size: 12px;
-  color: #63748d;
   margin: 16px 0 18px;
-  padding: 10px 14px;
-  background: #f2f6fc;
-  border: 1px solid #e2eaf5;
-  border-radius: 10px;
+  padding: 0 18px;
+  background: #fff;
+  border: 1px solid #e6ecf5;
+  border-radius: 12px;
+}
+.dashboard-chart-tabs button {
+  position: relative;
+  margin: 0;
+  padding: 14px 2px 12px;
+  border: 0;
+  background: none;
+  color: #5c6b82;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.2;
+  cursor: pointer;
+}
+.dashboard-chart-tabs button.active {
+  color: #2f62d6;
+  font-weight: 650;
+}
+.dashboard-chart-tabs button.active::after {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px;
+  background: #3e79ec;
+}
+.dashboard-chart-tabs button:focus-visible {
+  outline: 2px solid #3e79ec;
+  outline-offset: 2px;
+  border-radius: 4px;
 }
 .dashboard-kpis article {
   display: flex;
@@ -1004,9 +1032,6 @@
   margin: 18px 0 8px;
   font-size: 12px;
   color: #8b98ab;
-}
-.dashboard-charts > section:last-child {
-  grid-column: 1 / -1;
 }
 @media (max-width: 900px) {
   .profile-split,

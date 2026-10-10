@@ -201,18 +201,24 @@ func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if timeBasis == "distribute" {
 		timeCol = "distribute_time"
 	}
+	orgID := int64(0)
+	if u.Global() {
+		if id := platform.QueryID(r, "org_id"); id > 0 {
+			orgID = id
+		}
+	}
 	result := map[string]any{}
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		var total, ready, rejected, exported, pending, distributed, customerApproved, customerRejected, pendingDistribution int64
-		accountTimeFilter := fmt.Sprintf(`($1::timestamptz IS NULL OR %s >= $1) AND ($2::timestamptz IS NULL OR %s < $2)`, timeCol, timeCol)
-		if e := tx.QueryRow(r.Context(), fmt.Sprintf(`SELECT count(*),count(*) FILTER(WHERE status='READY' AND review_state='APPROVED'),count(*) FILTER(WHERE status='REJECTED'),count(*) FILTER(WHERE status='EXPORTED'),count(*) FILTER(WHERE status='READY' AND review_state='PENDING'),count(*) FILTER(WHERE distribute_time IS NOT NULL),count(*) FILTER(WHERE customer_audit_status='审核通过'),count(*) FILTER(WHERE customer_audit_status='审核不通过'),count(*) FILTER(WHERE status='EXPORTED' AND distribute_time IS NULL) FROM accounts WHERE %s`, accountTimeFilter), start, end).Scan(&total, &ready, &rejected, &exported, &pending, &distributed, &customerApproved, &customerRejected, &pendingDistribution); e != nil {
+		accountTimeFilter := fmt.Sprintf(`($1::timestamptz IS NULL OR %s >= $1) AND ($2::timestamptz IS NULL OR %s < $2) AND ($3::bigint=0 OR org_id=$3)`, timeCol, timeCol)
+		if e := tx.QueryRow(r.Context(), fmt.Sprintf(`SELECT count(*),count(*) FILTER(WHERE status='READY' AND review_state='APPROVED'),count(*) FILTER(WHERE status='REJECTED'),count(*) FILTER(WHERE status='EXPORTED'),count(*) FILTER(WHERE status='READY' AND review_state='PENDING'),count(*) FILTER(WHERE distribute_time IS NOT NULL),count(*) FILTER(WHERE customer_audit_status='审核通过'),count(*) FILTER(WHERE customer_audit_status='审核不通过'),count(*) FILTER(WHERE status='EXPORTED' AND distribute_time IS NULL) FROM accounts WHERE %s`, accountTimeFilter), start, end, orgID).Scan(&total, &ready, &rejected, &exported, &pending, &distributed, &customerApproved, &customerRejected, &pendingDistribution); e != nil {
 			return e
 		}
 		result["pending"] = pending
 		result["total"], result["ready"], result["rejected"], result["exported"] = total, ready, rejected, exported
 		result["distributed"], result["customer_approved"], result["customer_rejected"], result["pending_distribution"] = distributed, customerApproved, customerRejected, pendingDistribution
 		levelStats := map[string]int64{}
-		levelRows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT customer_level,count(*) FROM accounts WHERE customer_level<>'' AND distribute_time IS NOT NULL AND %s GROUP BY customer_level ORDER BY customer_level`, accountTimeFilter), start, end)
+		levelRows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT customer_level,count(*) FROM accounts WHERE customer_level<>'' AND distribute_time IS NOT NULL AND %s GROUP BY customer_level ORDER BY customer_level`, accountTimeFilter), start, end, orgID)
 		if e != nil {
 			return e
 		}
@@ -227,7 +233,7 @@ func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		levelRows.Close()
 		result["level_stats"] = levelStats
 		approvedLevelStats := map[string]int64{}
-		approvedRows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT customer_level,count(*) FROM accounts WHERE customer_level<>'' AND customer_audit_status='审核通过' AND %s GROUP BY customer_level ORDER BY customer_level`, accountTimeFilter), start, end)
+		approvedRows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT customer_level,count(*) FROM accounts WHERE customer_level<>'' AND customer_audit_status='审核通过' AND %s GROUP BY customer_level ORDER BY customer_level`, accountTimeFilter), start, end, orgID)
 		if e != nil {
 			return e
 		}
@@ -242,12 +248,12 @@ func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		approvedRows.Close()
 		result["approved_level_stats"] = approvedLevelStats
 		var importDuplicate, importRejected int64
-		if e := tx.QueryRow(r.Context(), `SELECT COALESCE(sum(duplicates),0)::bigint,COALESCE(sum(rejected),0)::bigint FROM imports WHERE kind='SUPPLIER' AND state='COMPLETED' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at < $2)`, start, end).Scan(&importDuplicate, &importRejected); e != nil {
+		if e := tx.QueryRow(r.Context(), `SELECT COALESCE(sum(duplicates),0)::bigint,COALESCE(sum(rejected),0)::bigint FROM imports WHERE kind='SUPPLIER' AND state='COMPLETED' AND ($1::timestamptz IS NULL OR created_at >= $1) AND ($2::timestamptz IS NULL OR created_at < $2) AND ($3::bigint=0 OR org_id=$3)`, start, end, orgID).Scan(&importDuplicate, &importRejected); e != nil {
 			return e
 		}
 		result["import_duplicate"], result["import_rejected"], result["import_failed"] = importDuplicate, importRejected, importDuplicate+importRejected
 		orgAccountTime := fmt.Sprintf(`($3::timestamptz IS NULL OR a.%s >= $3) AND ($4::timestamptz IS NULL OR a.%s < $4)`, timeCol, timeCol)
-		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,count(a.id) total,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(a.id) FILTER(WHERE a.status='EXPORTED') exported,count(a.id) FILTER(WHERE a.status='REJECTED') rejected,count(a.id) FILTER(WHERE a.distribute_time IS NOT NULL) distributed,count(a.id) FILTER(WHERE a.customer_audit_status='审核通过') customer_approved,count(a.id) FILTER(WHERE a.customer_audit_status='审核不通过') customer_rejected,count(a.id) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL) pending_distribution,COALESCE((SELECT (sum(i.duplicates)+sum(i.rejected))::bigint FROM imports i WHERE i.org_id=o.id AND i.kind='SUPPLIER' AND i.state='COMPLETED' AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4)),0) import_failed FROM organizations o LEFT JOIN accounts a ON a.org_id=o.id AND %s WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) GROUP BY o.id ORDER BY o.id`, orgAccountTime), u.Global(), u.OrgID, start, end)
+		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,count(a.id) total,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(a.id) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(a.id) FILTER(WHERE a.status='EXPORTED') exported,count(a.id) FILTER(WHERE a.status='REJECTED') rejected,count(a.id) FILTER(WHERE a.distribute_time IS NOT NULL) distributed,count(a.id) FILTER(WHERE a.customer_audit_status='审核通过') customer_approved,count(a.id) FILTER(WHERE a.customer_audit_status='审核不通过') customer_rejected,count(a.id) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL) pending_distribution,COALESCE((SELECT (sum(i.duplicates)+sum(i.rejected))::bigint FROM imports i WHERE i.org_id=o.id AND i.kind='SUPPLIER' AND i.state='COMPLETED' AND ($3::timestamptz IS NULL OR i.created_at >= $3) AND ($4::timestamptz IS NULL OR i.created_at < $4)),0) import_failed FROM organizations o LEFT JOIN accounts a ON a.org_id=o.id AND %s WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) AND ($5::bigint=0 OR o.id=$5) GROUP BY o.id ORDER BY o.id`, orgAccountTime), u.Global(), u.OrgID, start, end, orgID)
 		if e != nil {
 			return e
 		}

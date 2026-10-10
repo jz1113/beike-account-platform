@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { ElMessage } from '../plugins/element'
-import { Calendar, Clock, Download, Filter, InfoFilled, Search } from '@element-plus/icons-vue'
+import {
+  Calendar,
+  Clock,
+  Download,
+  Filter,
+  InfoFilled,
+  OfficeBuilding,
+  Search
+} from '@element-plus/icons-vue'
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useDashboardMetrics } from '../composables/useDashboardMetrics'
 import { RATING_LEVELS } from '../constants/rating'
@@ -32,11 +40,14 @@ const dashboardEnd = ref('')
 const dashboardAppliedStart = ref('')
 const dashboardAppliedEnd = ref('')
 const dashboardTimeBasis = ref<'storage' | 'distribute'>('distribute')
+const dashboardOrg = ref(0)
+const dashboardAppliedOrg = ref(0)
 const exportBatchesOpen = ref(false)
 const exportBatchesLoading = ref(false)
 const exportBatches = ref<any[]>([])
 const downloadingId = ref<number | null>(null)
 const exportNote = ref('')
+const chartTab = ref<'overview' | 'orgs' | 'details'>('overview')
 let exportKey = ''
 let requestNumber = 0
 
@@ -57,6 +68,10 @@ const {
   computed(() => props.global)
 )
 
+const supplierOrgs = computed(() => props.organizations.filter((o) => o.kind === 'SUPPLIER'))
+const appliedOrgName = computed(
+  () => supplierOrgs.value.find((o) => o.id === dashboardAppliedOrg.value)?.name || '全部'
+)
 const go = (page: string, preset: NavPreset = {}) => emit('navigate', page, preset)
 const openApprovedAccounts = () => go('accounts', { accountViewFilter: 'customer_approved' })
 
@@ -69,6 +84,9 @@ async function load(silent = false) {
       end_date: dashboardAppliedEnd.value,
       time_basis: dashboardTimeBasis.value
     })
+    if (props.global && dashboardAppliedOrg.value) {
+      query.set('org_id', String(dashboardAppliedOrg.value))
+    }
     const result = await api('/dashboard?' + query)
     if (request !== requestNumber) return
     summary.value = result
@@ -87,6 +105,7 @@ function applyDashboard() {
   }
   dashboardAppliedStart.value = dashboardStart.value
   dashboardAppliedEnd.value = dashboardEnd.value
+  dashboardAppliedOrg.value = props.global ? dashboardOrg.value : 0
   void load()
 }
 function dashboardQuick(days: number) {
@@ -118,6 +137,7 @@ function openDashboardDetail(key: string) {
 function clearDashboard() {
   dashboardStart.value = ''
   dashboardEnd.value = ''
+  dashboardOrg.value = 0
   applyDashboard()
 }
 function closeDetail() {
@@ -245,6 +265,13 @@ defineExpose({ refresh: load })
           <el-option label="入库时间" value="storage" />
         </el-select>
       </label>
+      <label v-if="global" class="dashboard-time-basis dashboard-org">
+        <span>机构</span>
+        <el-select v-model="dashboardOrg" aria-label="机构筛选">
+          <el-option label="全部机构" :value="0" />
+          <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
+        </el-select>
+      </label>
       <div class="dashboard-shortcuts">
         <el-button :icon="Calendar" @click="dashboardQuick(1)">当日</el-button>
         <el-button @click="dashboardQuick(2)">近一天</el-button>
@@ -288,11 +315,15 @@ defineExpose({ refresh: load })
           <el-icon><Filter /></el-icon>
           维度：{{ dashboardTimeBasis === 'distribute' ? '制作' : '入库' }}
         </span>
+        <span v-if="global">
+          <el-icon><OfficeBuilding /></el-icon>
+          机构：{{ appliedOrgName }}
+        </span>
       </div>
     </div>
   </section>
   <p v-if="global" class="dashboard-export-note">
-    导出范围：全部终审通过且尚未导出的账号，不受上方日期筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。
+    导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。
   </p>
   <p class="kpi-group-label">流转进度</p>
   <div class="dashboard-kpis dashboard-core-kpis">
@@ -370,9 +401,6 @@ defineExpose({ refresh: load })
         ><strong :style="{ color: m.color }">{{ count(m.value) }}</strong>
       </article>
     </div>
-    <p v-if="!dashboardCalibrationTotal && global" class="dashboard-calibration-hint">
-      暂无校准数据。请前往「历史数据管理 → 账号评级数据校准」上传客户评级表。
-    </p>
     <div v-if="dashboardDetail === 'customer_approved'" class="dashboard-level-board">
       <div class="dashboard-level-board-head">
         <h4>账号评级分布</h4>
@@ -407,13 +435,36 @@ defineExpose({ refresh: load })
       </button>
     </div>
   </div>
-  <div class="dashboard-scope">
-    <span>账号状态与机构分布</span
-    ><span>{{
-      global ? '以下图表统计供应商账号，历史有效数据单独展示' : '以下图表仅统计本机构账号'
-    }}</span>
+  <div class="dashboard-chart-tabs" role="tablist" aria-label="看板图表">
+    <button
+      type="button"
+      role="tab"
+      :aria-selected="chartTab === 'overview'"
+      :class="{ active: chartTab === 'overview' }"
+      @click="chartTab = 'overview'"
+    >
+      概览
+    </button>
+    <button
+      type="button"
+      role="tab"
+      :aria-selected="chartTab === 'orgs'"
+      :class="{ active: chartTab === 'orgs' }"
+      @click="chartTab = 'orgs'"
+    >
+      机构分布
+    </button>
+    <button
+      type="button"
+      role="tab"
+      :aria-selected="chartTab === 'details'"
+      :class="{ active: chartTab === 'details' }"
+      @click="chartTab = 'details'"
+    >
+      {{ global ? '数据明细' : '本机构概况' }}
+    </button>
   </div>
-  <div class="dashboard-charts">
+  <div v-if="chartTab === 'overview'" class="dashboard-charts">
     <section class="panel">
       <h3>账号状态分布</h3>
       <div class="dashboard-ring-layout">
@@ -459,27 +510,30 @@ defineExpose({ refresh: load })
           </li>
         </ul>
       </div>
-    </section>
-    <section class="panel">
-      <h3>{{ global ? '机构入库排行 · Top 10' : '本机构入库概况' }}</h3>
-      <div v-if="dashboardOrganizations.length" class="dashboard-bars">
-        <div v-for="o in dashboardOrganizations" :key="o.name">
-          <div>
-            <span>{{ o.name }}</span
-            ><b>{{ count(o.total) }}</b>
-          </div>
-          <el-progress
-            :percentage="(Number(o.total) / Number(dashboardOrganizations[0].total)) * 100"
-            :show-text="false"
-            :stroke-width="8"
-            color="#78a2ed"
-          />
-        </div>
-      </div>
-      <el-empty v-else description="供应商提报后将在此展示排行" :image-size="70" />
+      <p v-if="!dashboardCalibrationTotal && global" class="dashboard-calibration-hint">
+        暂无校准数据。请前往「历史数据管理 → 账号评级数据校准」上传客户评级表。
+      </p>
     </section>
   </div>
-  <section v-if="global" class="panel">
+  <section v-else-if="chartTab === 'orgs'" class="panel">
+    <h3>{{ global ? '机构入库排行 · Top 10' : '本机构入库概况' }}</h3>
+    <div v-if="dashboardOrganizations.length" class="dashboard-bars">
+      <div v-for="o in dashboardOrganizations" :key="o.name">
+        <div>
+          <span>{{ o.name }}</span
+          ><b>{{ count(o.total) }}</b>
+        </div>
+        <el-progress
+          :percentage="(Number(o.total) / Number(dashboardOrganizations[0].total)) * 100"
+          :show-text="false"
+          :stroke-width="8"
+          color="#78a2ed"
+        />
+      </div>
+    </div>
+    <el-empty v-else description="供应商提报后将在此展示排行" :image-size="70" />
+  </section>
+  <section v-else-if="global" class="panel">
     <div class="panel-heading">
       <h3>机构数据明细</h3>
       <span>全部供应商机构</span>
@@ -545,6 +599,9 @@ defineExpose({ refresh: load })
       </article>
     </div>
   </section>
+  <section v-else class="panel">
+    <el-empty description="暂无本机构数据" :image-size="70" />
+  </section>
   <DashboardDetails
     :global="global"
     v-if="dashboardDetail"
@@ -553,6 +610,7 @@ defineExpose({ refresh: load })
     :start="dashboardAppliedStart"
     :end="dashboardAppliedEnd"
     :time-basis="dashboardTimeBasis"
+    :org-id="dashboardAppliedOrg"
     :organizations="organizations"
     :level-filter="dashboardDetail === 'customer_approved' ? dashboardLevelFilter : 'ALL'"
     @rating-saved="load(true)"
