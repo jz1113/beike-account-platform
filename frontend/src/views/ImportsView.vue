@@ -92,9 +92,12 @@ const tabs = computed(() => {
   return items
 })
 
-const activeTitle = computed(() => tabs.value.find((tab) => tab.id === activeTab.value)?.title ?? '')
+const activeTitle = computed(
+  () => tabs.value.find((tab) => tab.id === activeTab.value)?.title ?? ''
+)
 const showingImports = computed(
-  () => activeTab.value === 'SUPPLIER' || activeTab.value === 'SYSTEM' || activeTab.value === 'HISTORY'
+  () =>
+    activeTab.value === 'SUPPLIER' || activeTab.value === 'SYSTEM' || activeTab.value === 'HISTORY'
 )
 const activeGroups = computed(() => (showingImports.value ? groupsFor(activeTab.value) : []))
 
