@@ -1,15 +1,18 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Download } from '@element-plus/icons-vue'
 import { ElMessage } from '../plugins/element'
 import { api, download } from '../api'
-import { date } from '../utils/format'
+import { date, dateKey } from '../utils/format'
 
 defineProps<{ user: any }>()
 
-const PAGE_SIZE = 50
+const pageSizes = [20, 50, 100]
 const items = ref<any[]>([])
 const decision = ref('ALL')
+const startDate = ref('')
+const endDate = ref('')
+const pageSize = ref(50)
 const loading = ref(false)
 const downloading = ref(false)
 const error = ref('')
@@ -17,15 +20,25 @@ const before = ref(0)
 const trail = ref<number[]>([])
 let sequence = 0
 
+const filtered = computed(() => decision.value !== 'ALL' || !!startDate.value || !!endDate.value)
+const disableStart = (value: Date) => !!endDate.value && dateKey(value) > endDate.value
+const disableEnd = (value: Date) => !!startDate.value && dateKey(value) < startDate.value
+
+function filterParams() {
+  return new URLSearchParams({
+    decision: decision.value === 'ALL' ? '' : decision.value,
+    start_date: startDate.value || '',
+    end_date: endDate.value || ''
+  })
+}
 async function load() {
   const seq = ++sequence
   loading.value = true
   error.value = ''
   try {
-    const params = new URLSearchParams({
-      decision: decision.value === 'ALL' ? '' : decision.value,
-      before: String(before.value)
-    })
+    const params = filterParams()
+    params.set('before', String(before.value))
+    params.set('limit', String(pageSize.value))
     const data = await api('/review-logs?' + params, 'GET', undefined, undefined, 30_000)
     if (seq === sequence) items.value = data || []
   } catch (e) {
@@ -42,6 +55,12 @@ function search() {
   trail.value = []
   void load()
 }
+function resetFilters() {
+  decision.value = 'ALL'
+  startDate.value = ''
+  endDate.value = ''
+  search()
+}
 function next() {
   if (loading.value || !items.value.length) return
   trail.value.push(before.value)
@@ -53,16 +72,17 @@ function previous() {
   before.value = trail.value.pop() || 0
   void load()
 }
+function downloadName() {
+  const result =
+    decision.value === 'APPROVED' ? '通过' : decision.value === 'REJECTED' ? '驳回' : '全部'
+  const range = [startDate.value, endDate.value].filter(Boolean).join('_')
+  return range ? `审核日志-${result}-${range}.xlsx` : `审核日志-${result}.xlsx`
+}
 async function downloadLogs() {
   if (downloading.value) return
   downloading.value = true
   try {
-    await download(
-      '/review-logs.xlsx?decision=' + (decision.value === 'ALL' ? '' : decision.value),
-      '审核日志-' +
-        (decision.value === 'APPROVED' ? '通过' : decision.value === 'REJECTED' ? '驳回' : '全部') +
-        '.xlsx'
-    )
+    await download('/review-logs.xlsx?' + filterParams(), downloadName())
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -81,6 +101,29 @@ onMounted(load)
         </p>
       </div>
       <div class="log-result-tools">
+        <div class="import-date-range">
+          <el-date-picker
+            v-model="startDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="开始日期"
+            aria-label="审核开始日期"
+            :disabled="downloading"
+            :disabled-date="disableStart"
+            @change="search"
+          />
+          <span>至</span>
+          <el-date-picker
+            v-model="endDate"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="结束日期"
+            aria-label="审核结束日期"
+            :disabled="downloading"
+            :disabled-date="disableEnd"
+            @change="search"
+          />
+        </div>
         <el-select
           v-model="decision"
           aria-label="审核结果"
@@ -91,6 +134,18 @@ onMounted(load)
           <el-option label="通过" value="APPROVED" />
           <el-option label="驳回" value="REJECTED" />
         </el-select>
+        <div class="log-page-size">
+          <span>每页</span>
+          <el-select
+            v-model="pageSize"
+            aria-label="每页条数"
+            :disabled="downloading"
+            @change="search"
+          >
+            <el-option v-for="n in pageSizes" :key="n" :label="String(n)" :value="n" />
+          </el-select>
+        </div>
+        <el-button v-if="filtered" :disabled="downloading" @click="resetFilters">重置</el-button>
         <el-button :icon="Download" type="primary" :loading="downloading" @click="downloadLogs"
           >下载数据</el-button
         >
@@ -133,8 +188,8 @@ onMounted(load)
       </el-table>
       <div class="pager">
         <el-button :disabled="!trail.length || loading" @click="previous">上一页</el-button>
-        <span>第 {{ trail.length + 1 }} 页</span>
-        <el-button :disabled="items.length < PAGE_SIZE || loading" @click="next">下一页</el-button>
+        <span>第 {{ trail.length + 1 }} 页 · 每页 {{ pageSize }} 条</span>
+        <el-button :disabled="items.length < pageSize || loading" @click="next">下一页</el-button>
       </div>
     </section>
   </section>
@@ -150,9 +205,10 @@ onMounted(load)
 }
 .review-heading {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: space-between;
-  gap: 20px;
+  flex-wrap: wrap;
+  gap: 12px 20px;
   margin-bottom: 18px;
 }
 .review-heading p {
@@ -162,11 +218,23 @@ onMounted(load)
 }
 .log-result-tools {
   display: flex;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
   align-items: center;
+  margin-left: auto;
 }
-.log-result-tools .el-select {
-  width: 150px;
+.log-result-tools > .el-select {
+  width: 128px;
+}
+.log-page-size {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: #78869b;
+  font-size: 13px;
+}
+.log-page-size .el-select {
+  width: 88px;
 }
 .review-log-results {
   position: relative;

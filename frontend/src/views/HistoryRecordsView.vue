@@ -7,8 +7,8 @@ import { useLoader } from '../composables/useLoader'
 import { count, date } from '../utils/format'
 import { validHomepage } from '../utils/account'
 
-// 看板“有效历史数据”卡片会带着状态筛选跳转进来，用户修改后回写给壳层。
-const status = defineModel<string>('status', { default: 'ALL' })
+// 页面只展示有效记录。壳层仍会带上状态，这里固定按有效数据查询。
+defineModel<string>('status', { default: 'ACCEPTED' })
 const emit = defineEmits<{ loaded: [] }>()
 
 const data = ref<any>({ items: [], total: 0, next: 0 })
@@ -23,8 +23,7 @@ const { loading, refresh: load } = useLoader(
     api(
       '/history-accounts?platform=' +
         encodeURIComponent(platform.value === 'ALL' ? '' : platform.value) +
-        '&status=' +
-        (status.value === 'ALL' ? '' : status.value) +
+        '&status=ACCEPTED' +
         '&q=' +
         encodeURIComponent(query.value) +
         '&after=' +
@@ -41,13 +40,8 @@ function search() {
   trail.value = []
   void load()
 }
-function filterStatus(value: string) {
-  status.value = value
-  search()
-}
 function resetFilters() {
   platform.value = 'ALL'
-  status.value = 'ALL'
   query.value = ''
   search()
 }
@@ -82,24 +76,11 @@ defineExpose({ refresh: load })
 
 <template>
   <div class="history-overview" v-loading="loading">
-    <button
-      v-for="card in [
-        { key: 'total', label: '总条数', status: 'ALL' },
-        { key: 'accepted', label: '有效数据', status: 'ACCEPTED' },
-        { key: 'duplicate', label: '重复数据', status: 'DUPLICATE' },
-        { key: 'rejected', label: '异常数据', status: 'REJECTED' }
-      ]"
-      :key="card.key"
-      :class="[card.key, { selected: status === card.status }]"
-      :aria-pressed="status === card.status"
-      @click="filterStatus(card.status)"
-    >
-      <span
-        >{{ card.label }}<small>{{ status === card.status ? '当前筛选' : '点击筛选' }}</small></span
-      ><strong>{{ count(data.summary?.[card.key]) }}</strong>
-    </button>
+    <div class="history-metric accepted">
+      <span>有效数据</span><strong>{{ count(data.summary?.accepted) }}</strong>
+    </div>
   </div>
-  <p class="history-overview-note">概览随平台和关键词更新，点击卡片筛选状态</p>
+  <p class="history-overview-note">仅展示有效历史数据，数量随平台和关键词更新</p>
   <section class="panel">
     <div class="panel-heading">
       <div>
@@ -121,16 +102,6 @@ defineExpose({ refresh: load })
           ><el-option label="全部平台" value="ALL" /><el-option
             label="抖音"
             value="抖音" /><el-option label="小红书" value="小红书"
-        /></el-select>
-      </div>
-      <div>
-        <label>状态</label
-        ><el-select v-model="status" aria-label="状态" @change="search"
-          ><el-option label="全部状态" value="ALL" /><el-option
-            label="有效"
-            value="ACCEPTED" /><el-option label="重复" value="DUPLICATE" /><el-option
-            label="异常"
-            value="REJECTED"
         /></el-select>
       </div>
       <div class="history-keyword">
@@ -177,22 +148,7 @@ defineExpose({ refresh: load })
         label="导入批次"
         min-width="140"
         show-overflow-tooltip
-      /><el-table-column label="状态" width="80"
-        ><template #default="{ row }"
-          ><el-tag
-            :type="
-              row.outcome === 'ACCEPTED'
-                ? 'success'
-                : row.outcome === 'DUPLICATE'
-                  ? 'warning'
-                  : 'danger'
-            "
-            >{{
-              row.outcome === 'ACCEPTED' ? '有效' : row.outcome === 'DUPLICATE' ? '重复' : '异常'
-            }}</el-tag
-          ></template
-        ></el-table-column
-      ><el-table-column
+      /><el-table-column
         v-if="data.items?.some((row: any) => row.reason)"
         prop="reason"
         label="说明"

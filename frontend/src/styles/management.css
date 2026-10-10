@@ -87,12 +87,6 @@
   width: 28px;
   height: 28px;
 }
-.simple-header.section-header .section-user {
-  background: transparent;
-  padding: 0;
-  gap: 6px;
-  border-radius: 0;
-}
 .management-switcher.management-topbar {
   max-width: none;
   width: 100%;
@@ -168,7 +162,7 @@ body .management-topbar button:focus-visible {
   .simple-header.section-header .simple-brand {
     font-size: 16px;
   }
-  .simple-header.section-header .section-user {
+  .simple-header.section-header .login-summary {
     order: 3;
     font-size: 12px;
   }
@@ -674,7 +668,7 @@ body .management-topbar button:focus-visible {
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 14px;
 }
-body .history-overview button {
+body .history-overview .history-metric {
   padding: 17px 20px;
   text-align: left;
   border: 1px solid var(--metric-border);
@@ -685,37 +679,17 @@ body .history-overview button {
     inset 0 1px 0 #fff,
     0 3px 10px #324d7010;
 }
-.history-overview .total {
-  --metric-border: #bed3fc;
-  --metric-bg: #e2edff;
-  --metric-color: #3466b9;
-}
 .history-overview .accepted {
   --metric-border: #b4dfc8;
   --metric-bg: #dff4e8;
   --metric-color: #278459;
 }
-.history-overview .duplicate {
-  --metric-border: #edd397;
-  --metric-bg: #fff0cb;
-  --metric-color: #a67517;
-}
-.history-overview .rejected {
-  --metric-border: #efbdc4;
-  --metric-bg: #ffe5e9;
-  --metric-color: #bf5263;
-}
-.history-overview button > span {
+.history-overview .history-metric > span {
   display: flex;
   align-items: center;
   justify-content: space-between;
   font-size: 13px;
   gap: 8px;
-}
-.history-overview small {
-  font-size: 11px;
-  font-weight: 400;
-  opacity: 0.8;
 }
 .history-overview strong {
   display: block;
@@ -723,14 +697,6 @@ body .history-overview button {
   line-height: 1.2;
   margin-top: 10px;
   font-variant-numeric: tabular-nums;
-}
-body .history-overview button.selected {
-  outline: 2px solid var(--metric-color);
-  outline-offset: 2px;
-  background: var(--metric-bg);
-}
-body .history-overview button:hover {
-  filter: brightness(0.98);
 }
 .history-overview-note {
   font-size: 12px;
@@ -745,7 +711,7 @@ body .history-overview button:hover {
   .history-overview strong {
     font-size: 24px;
   }
-  body .history-overview button {
+  body .history-overview .history-metric {
     padding: 14px;
   }
 }

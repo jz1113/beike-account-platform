@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { api } from '../api'
 import AccountCard from '../components/AccountCard.vue'
 import { useLoader } from '../composables/useLoader'
@@ -21,6 +21,8 @@ const pageSize = ref(24)
 const importStart = ref('')
 const importEnd = ref('')
 const orgFilter = ref(0)
+// 下拉 change 时父组件的 filter 还没回写，请求必须用事件里的新值。
+const appliedFilter = ref<AccountViewFilter>(viewFilter.value)
 
 const { loading, refresh: load } = useLoader(
   () => {
@@ -31,8 +33,9 @@ const { loading, refresh: load } = useLoader(
       start_date: importStart.value || '',
       end_date: importEnd.value || ''
     })
-    if (viewFilter.value === 'pending') params.set('pending_only', 'true')
-    else if (viewFilter.value !== 'all') params.set('review_filter', viewFilter.value)
+    const status = appliedFilter.value
+    if (status === 'pending') params.set('pending_only', 'true')
+    else if (status !== 'all') params.set('review_filter', status)
     return api('/accounts?' + params)
   },
   (data) => {
@@ -48,6 +51,15 @@ function search() {
   trail.value = []
   void load()
 }
+function onStatusChange(value: AccountViewFilter) {
+  appliedFilter.value = value
+  search()
+}
+watch(viewFilter, (value) => {
+  if (value === appliedFilter.value) return
+  appliedFilter.value = value
+  search()
+})
 function nextPage() {
   if (!next.value || loading.value) return
   trail.value.push(after.value)
@@ -63,9 +75,25 @@ function resetFilters() {
   importStart.value = ''
   importEnd.value = ''
   orgFilter.value = 0
+  appliedFilter.value = 'all'
   viewFilter.value = 'all'
   search()
 }
+const emptyNote = computed(() => {
+  const status = appliedFilter.value
+  const byDateOrOrg = !!(orgFilter.value || importStart.value || importEnd.value)
+  const label =
+    status === 'pending'
+      ? '待审账号'
+      : status === 'customer_approved'
+        ? '客户通过的账号'
+        : status === 'customer_rejected'
+          ? '客户不通过的账号'
+          : '账号'
+  if (status === 'pending' && !byDateOrOrg) return '暂无待审账号，已审核结果可在审核日志中查看'
+  if (byDateOrOrg || status !== 'all') return `当前筛选条件下暂无${label}`
+  return '暂无账号'
+})
 const disableStart = (value: Date) => !!importEnd.value && dateKey(value) > importEnd.value
 const disableEnd = (value: Date) => !!importStart.value && dateKey(value) < importStart.value
 
@@ -123,21 +151,21 @@ defineExpose({ refresh: load })
           v-model="viewFilter"
           class="gallery-filter-select"
           aria-label="审核状态筛选"
-          @change="search"
+          @change="onStatusChange"
         >
           <el-option label="全部状态" value="all" />
           <el-option label="待审" value="pending" />
           <el-option label="客户通过" value="customer_approved" />
           <el-option label="客户不通过" value="customer_rejected" />
         </el-select>
+        <el-button
+          v-if="importStart || importEnd || orgFilter || appliedFilter !== 'all'"
+          class="gallery-filter-reset"
+          @click="resetFilters"
+        >
+          重置
+        </el-button>
       </div>
-      <el-button
-        v-if="importStart || importEnd || orgFilter || viewFilter !== 'all'"
-        class="gallery-filter-reset"
-        @click="resetFilters"
-      >
-        重置
-      </el-button>
     </div>
     <div class="gallery-search">
       <span class="gallery-count">
@@ -161,13 +189,7 @@ defineExpose({ refresh: load })
         :org-tone="orgToneClass(account.org_name, orgs)"
       />
     </div>
-    <div v-else-if="!loading" class="account-empty-note">
-      {{
-        orgFilter || importStart || importEnd
-          ? '当前筛选条件下暂无待审账号'
-          : '暂无待审账号，已审核结果可在审核日志中查看'
-      }}
-    </div>
+    <div v-else-if="!loading" class="account-empty-note">{{ emptyNote }}</div>
     <div v-if="next || trail.length" class="pager">
       <span>第 {{ trail.length + 1 }} 页 · 每页 {{ pageSize }} 个</span>
       <el-button :disabled="!trail.length || loading" @click="search">首页</el-button>

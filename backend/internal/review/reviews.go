@@ -187,14 +187,34 @@ func Account(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	platform.Respond(w, 200, map[string]bool{"ok": true})
 	return nil
 }
-func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
+func reviewDecision(r *http.Request) (string, error) {
 	decision := r.URL.Query().Get("decision")
 	if decision != "" && decision != "APPROVED" && decision != "REJECTED" {
-		return platform.Invalid("无效的审核结果")
+		return "", platform.Invalid("无效的审核结果")
+	}
+	return decision, nil
+}
+
+func reviewLogLimit(r *http.Request) int {
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	if limit != 20 && limit != 50 && limit != 100 {
+		return 50
+	}
+	return limit
+}
+
+func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	decision, err := reviewDecision(r)
+	if err != nil {
+		return err
+	}
+	start, end, err := platform.ParseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+	if err != nil {
+		return err
 	}
 	var out []map[string]any
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT l.id,a.nickname,a.account_id,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) ORDER BY l.id DESC LIMIT 50`, platform.QueryID(r, "before"), r.URL.Query().Get("q"), decision)
+		rows, e := tx.Query(r.Context(), `SELECT l.id,a.nickname,a.account_id,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) AND ($4::timestamptz IS NULL OR l.created_at >= $4) AND ($5::timestamptz IS NULL OR l.created_at < $5) ORDER BY l.id DESC LIMIT $6`, platform.QueryID(r, "before"), r.URL.Query().Get("q"), decision, start, end, reviewLogLimit(r))
 		if e != nil {
 			return e
 		}
@@ -209,9 +229,13 @@ func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 }
 
 func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error {
-	decision := r.URL.Query().Get("decision")
-	if decision != "" && decision != "APPROVED" && decision != "REJECTED" {
-		return platform.Invalid("无效的审核结果")
+	decision, err := reviewDecision(r)
+	if err != nil {
+		return err
+	}
+	start, end, err := platform.ParseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
+	if err != nil {
+		return err
 	}
 	f := excelize.NewFile()
 	defer f.Close()
@@ -223,7 +247,7 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 		return e
 	}
 	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT a.nickname,a.account_id,o.name,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) ORDER BY l.id DESC`, decision)
+		rows, e := tx.Query(r.Context(), `SELECT a.nickname,a.account_id,o.name,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) ORDER BY l.id DESC`, decision, start, end)
 		if e != nil {
 			return e
 		}

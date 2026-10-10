@@ -13,7 +13,9 @@ import {
   Setting,
   Refresh,
   Close,
-  Check
+  Check,
+  House,
+  SwitchButton
 } from '@element-plus/icons-vue'
 import { api, download, setCSRF } from './api'
 import AccountsView from './views/AccountsView.vue'
@@ -48,7 +50,7 @@ const me = ref<any>(null),
   dialog = ref('')
 const adminManagePages = ['organizations', 'groups', 'users']
 const historyTab = ref('records')
-const historyStatus = ref('ALL')
+const historyStatus = ref('ACCEPTED')
 function onDistributionSynced(payload?: { distributeDate?: string }) {
   dashboardPreset.value = {
     day: payload?.distributeDate || new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10),
@@ -152,7 +154,6 @@ function openWorkspace() {
     workspaceImport.value = true
   }
 }
-const userMenu = ref(false)
 const loading = ref(false),
   lastUpdated = ref(''),
   compact = ref(localStorage.getItem('beike-density') === 'compact')
@@ -325,7 +326,6 @@ async function signIn() {
   })
 }
 async function signOut() {
-  userMenu.value = false
   await action(async () => {
     await api('/logout', 'POST')
     currentImport.value = null
@@ -584,31 +584,44 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
   <div v-if="booting" class="boot">正在连接协作平台…</div>
   <LoginView v-else-if="!me" v-model="login" :busy="busy" :error="error" @submit="signIn" />
   <div v-else :class="['workspace', { 'density-compact': compact }]">
+    <header v-if="page === 'profile'" class="profile-welcome-header">
+      <p class="profile-welcome">
+        <el-icon><UserIcon /></el-icon>
+        欢迎您，{{ me.nickname || me.username }}!
+      </p>
+      <nav aria-label="资料页导航">
+        <button type="button" @click="go('accounts')">
+          <el-icon><House /></el-icon>
+          返回首页
+        </button>
+        <button type="button" class="is-current" aria-current="page">
+          <el-icon><UserIcon /></el-icon>
+          我的资料
+        </button>
+        <button type="button" @click="signOut">
+          <el-icon><SwitchButton /></el-icon>
+          退出登录
+        </button>
+      </nav>
+    </header>
     <header
-      v-if="page !== 'reviews'"
+      v-else-if="page !== 'reviews'"
       class="simple-header"
       :class="{ 'section-header': page !== 'accounts' }"
     >
       <button class="simple-brand" @click="go('accounts')">
         <img class="header-logo" src="/app_logo.png?v=20261007" alt="贝壳 Logo" />贝壳新媒体平台
       </button>
-      <div class="user-menu">
-        <button
-          type="button"
-          class="simple-user login-summary"
-          :class="{ 'section-user': page !== 'accounts' }"
-          :aria-expanded="userMenu"
-          @click="userMenu = !userMenu"
+      <p class="login-summary">
+        <span class="login-summary-label">已登录：</span>
+        <span class="login-summary-name">{{ me.nickname || me.username }}</span>
+        <span
+          v-if="me.nickname && me.username && me.nickname !== me.username"
+          class="login-summary-account"
+          >（{{ me.username }}）</span
         >
-          <span class="user-avatar">{{ (me.nickname || me.username).slice(0, 1) }}</span>
-          <span class="login-summary-name">{{ me.nickname || me.username }}</span>
-          <span class="user-role">{{ roleNames[me.role] }}</span>
-        </button>
-        <div v-if="userMenu" class="user-menu-mask" @click="userMenu = false"></div>
-        <div v-if="userMenu" class="user-menu-panel" role="menu">
-          <button type="button" role="menuitem" @click="signOut">退出登录</button>
-        </div>
-      </div>
+        <span class="user-role">{{ roleNames[me.role] }}</span>
+      </p>
       <nav aria-label="主导航">
         <button
           v-for="n in primaryNav"
@@ -628,6 +641,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         >
           {{ n.label }}
         </button>
+        <button type="button" class="simple-logout" @click="signOut">退出登录</button>
       </nav>
     </header>
     <nav

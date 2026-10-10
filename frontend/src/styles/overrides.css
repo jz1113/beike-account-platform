@@ -49,10 +49,15 @@
   box-shadow: none;
 }
 .simple-header nav .simple-logout {
-  --nav-color: #e44761;
+  --nav-color: #fff;
+  background: #e44761;
+  border-color: #e44761;
+  color: #fff;
 }
 .simple-header nav .simple-logout:hover {
-  background: #fdeef1;
+  background: #d33b54;
+  border-color: #d33b54;
+  color: #fff;
 }
 .beike-badge-pending {
   background: #eef2f7;
@@ -473,7 +478,7 @@
   width: 280px;
 }
 .gallery-filter-reset {
-  margin-left: 54px;
+  flex-shrink: 0;
 }
 @media (max-width: 600px) {
   .gallery-filter-row {
@@ -645,38 +650,6 @@
   border-color: #2757c9;
   color: #fff;
 }
-.user-menu {
-  position: relative;
-}
-.user-menu-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 20;
-}
-.user-menu-panel {
-  position: absolute;
-  top: calc(100% + 8px);
-  left: 0;
-  z-index: 21;
-  min-width: 140px;
-  padding: 6px;
-  background: #fff;
-  border: 1px solid #e6ecf5;
-  border-radius: 10px;
-  box-shadow: var(--shadow-md);
-}
-.user-menu-panel button {
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #c43838;
-  text-align: left;
-}
-.user-menu-panel button:hover {
-  background: #fff1f1;
-}
 .log-result {
   display: inline-flex;
   align-items: center;
@@ -700,12 +673,98 @@
 .el-table .log-row-rejected {
   --el-table-tr-bg-color: #fff7f7;
 }
+.profile-welcome-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  width: 100%;
+  min-height: 56px;
+  padding: 10px 28px;
+  background: #3b86d8;
+  color: #fff;
+}
+.profile-welcome {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.profile-welcome-header nav {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  flex-wrap: wrap;
+}
+.profile-welcome-header nav button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #fff;
+  padding: 8px 12px;
+  font-size: 14px;
+}
+.profile-welcome-header nav button:hover,
+.profile-welcome-header nav button.is-current {
+  background: #ffffff29;
+}
+.profile-welcome-header nav button:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 2px;
+}
 .profile-page {
   display: flex;
   flex-direction: column;
-  gap: 16px;
-  max-width: 760px;
-  margin: 12px auto 40px;
+  gap: 22px;
+  max-width: 820px;
+  margin: 28px auto 40px;
+}
+.profile-function-band {
+  text-align: center;
+}
+.profile-function-band h3 {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-bottom: 16px;
+  color: #3b86d8;
+  font-size: 20px;
+}
+.profile-function-row {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.profile-function-row button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 132px;
+  height: 42px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 6px;
+  background: #3b86d8;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+}
+.profile-function-row button:hover {
+  background: #2f74c0;
+}
+.profile-function-row button:focus-visible {
+  outline: 2px solid #3b86d8;
+  outline-offset: 2px;
 }
 .profile-page .profile-account-context {
   margin-bottom: 18px;
@@ -715,14 +774,55 @@
   align-items: center;
   gap: 6px;
 }
-.profile-edit-card h3 {
+.profile-page .profile-edit-card {
+  border-radius: 8px;
+  box-shadow: 0 8px 24px #253d5a0d;
+}
+.profile-page .profile-edit-card h3 {
   display: flex;
   align-items: center;
   gap: 8px;
+  color: #3b86d8;
+  font-size: 18px;
+}
+.profile-edit-card .profile-readonly .el-input__wrapper {
+  background: #f4f6f9;
+  box-shadow: 0 0 0 1px #e4e9f0 inset;
 }
 .profile-edit-card .profile-save-action {
   width: 100%;
   margin-top: 4px;
+}
+.profile-home-action {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  width: 100%;
+  height: 46px;
+  border: 0;
+  border-radius: 6px;
+  background: #e23b3b;
+  color: #fff;
+  font-size: 15px;
+  font-weight: 650;
+}
+.profile-home-action:hover {
+  background: #cc2f2f;
+}
+.profile-home-action:focus-visible {
+  outline: 2px solid #e23b3b;
+  outline-offset: 2px;
+}
+@media (max-width: 600px) {
+  .profile-welcome-header {
+    flex-wrap: wrap;
+    padding: 12px 16px;
+  }
+  .profile-welcome-header nav {
+    width: 100%;
+    margin-left: 0;
+  }
 }
 .profile-split {
   display: grid;
@@ -886,15 +986,8 @@
   justify-content: flex-end;
   gap: 4px;
 }
-.history-overview button {
+.history-overview .history-metric {
   background: #fff;
-}
-.history-overview button.selected {
-  outline: 2px solid var(--metric-color);
-  box-shadow: inset 0 0 0 1px var(--metric-color);
-}
-.history-overview button.selected small::before {
-  content: '✓ ';
 }
 .kpi-group-label {
   margin: 18px 0 8px;

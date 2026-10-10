@@ -18,20 +18,14 @@
   cursor: pointer;
   white-space: nowrap;
 }
-.simple-user {
-  padding: 9px 13px;
-  border-radius: 22px;
-  background: #edf2f8;
+.login-summary {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   font-size: 13px;
   color: #45576e;
-  display: flex;
-  gap: 16px;
-  align-items: center;
-}
-.simple-user span {
-  font-size: 11px;
-  font-weight: 600;
-  color: #637793;
+  white-space: nowrap;
 }
 .simple-header nav {
   display: flex;
@@ -88,9 +82,6 @@
   .simple-header nav {
     margin-left: 0;
   }
-  .simple-user {
-    margin-left: auto;
-  }
 }
 @media (max-width: 600px) {
   .simple-header {
@@ -101,10 +92,11 @@
     font-size: 20px;
     width: 100%;
   }
-  .simple-user {
+  .login-summary {
     margin-left: 0;
     font-size: 12px;
     flex: 1;
+    white-space: normal;
   }
   .simple-header nav {
     order: 4;
@@ -236,47 +228,25 @@
   color: #fff;
   box-shadow: none;
 }
-.simple-logout {
-  --nav-color: #e44761;
-  border: 1px solid var(--nav-color);
+.simple-header nav .simple-logout {
+  --nav-color: #fff;
+  border: 1px solid #e44761;
   border-radius: 18px;
-  background: transparent;
-  color: var(--nav-color);
+  background: #e44761;
+  color: #fff;
   padding: 10px 14px;
   box-shadow: none;
 }
-.simple-logout:hover {
-  background: #fdeef1;
-  border-color: var(--nav-color);
-  color: var(--nav-color);
+.simple-header nav .simple-logout:hover {
+  background: #d33b54;
+  border-color: #d33b54;
+  color: #fff;
   box-shadow: none;
 }
-.simple-user {
-  margin-left: auto;
-  border: 0;
-  background: transparent;
-  padding: 4px 0;
-  gap: 10px;
-  cursor: pointer;
-  text-align: left;
-  max-width: 310px;
-}
-.simple-user .user-avatar {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 36px;
-  height: 36px;
-  flex-shrink: 0;
-  background: #e6edfa;
-  color: #5575a3;
-  border-radius: 50%;
-  font-size: 15px;
-}
-.simple-user .user-role {
-  font-size: 10px;
+.login-summary .user-role {
+  font-size: 11px;
   font-weight: 500;
-  padding: 4px 7px;
+  padding: 2px 7px;
   border: 1px solid #e0e7ef;
   border-radius: 5px;
   color: #72839b;
@@ -289,9 +259,6 @@
   .simple-header {
     gap: 12px;
   }
-  .simple-user {
-    margin-left: auto;
-  }
   .simple-header nav {
     margin-left: 0;
   }
@@ -301,7 +268,7 @@
     width: auto;
     font-size: 19px;
   }
-  .simple-user {
+  .login-summary {
     max-width: none;
     width: auto;
     flex: 1;
@@ -329,55 +296,29 @@
   flex-shrink: 0;
 }
 
-.simple-user.login-summary {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  gap: 8px;
-  max-width: none;
-  padding: 10px 16px;
-  border-radius: 24px;
-  background: #edf2f8;
-  cursor: default;
-  line-height: 1.4;
-}
-.login-summary .login-summary-label {
+.login-summary .login-summary-label,
+.login-summary .login-summary-account {
   font-size: 13px;
   font-weight: 400;
   color: #64748b;
-  white-space: nowrap;
 }
 .login-summary .login-summary-name {
   font-size: 13px;
   font-weight: 500;
   color: #334155;
-  overflow-wrap: anywhere;
-}
-.login-summary .login-summary-account {
-  font-size: 13px;
-  font-weight: 400;
-  color: #536378;
-}
-.login-summary .user-role {
-  border: 0;
-  padding: 0;
-  margin-left: 8px;
-  font-size: 11px;
-  white-space: nowrap;
 }
 @media (max-width: 600px) {
-  .simple-user.login-summary {
-    padding: 9px 12px;
-    gap: 5px;
+  .login-summary {
+    gap: 4px;
     flex-wrap: wrap;
   }
+  .login-summary .login-summary-label,
   .login-summary .login-summary-name,
   .login-summary .login-summary-account {
     font-size: 12px;
   }
 }
-/* Keep login details beside the theme control; navigation stays right aligned. */
-.simple-header .simple-user.login-summary {
+.simple-header .login-summary {
   margin-left: 0;
 }
 .simple-header nav {

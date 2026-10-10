@@ -116,6 +116,9 @@ try:
  code,blob=s1.request('/review-logs.xlsx?decision=APPROVED',raw=True);wb=openpyxl.load_workbook(io.BytesIO(blob));sheet=wb.active
  check('审核日志下载包含结果和文本账号ID',code==200 and sheet.max_row==2 and sheet.cell(2,5).value=='通过' and sheet.cell(2,2).data_type=='s')
  code,blob=s2.request('/review-logs.xlsx',raw=True);check('审核日志下载机构隔离',code==200 and openpyxl.load_workbook(io.BytesIO(blob)).active.max_row==1)
+ code,blob=admin.request('/review-logs.xlsx?start_date=2000-01-01&end_date=2000-01-01',raw=True);check('审核日志日期范围外为空',admin.request('/review-logs?start_date=2000-01-01&end_date=2000-01-01')[1]==[] and code==200 and openpyxl.load_workbook(io.BytesIO(blob)).active.max_row==1)
+ check('审核日志拒绝无效或倒序日期',admin.request('/review-logs?start_date=invalid')[0]==422 and admin.request('/review-logs.xlsx?end_date=bad')[0]==422 and admin.request('/review-logs?start_date=2026-10-08&end_date=2026-10-07')[0]==422 and admin.request('/review-logs.xlsx?start_date=2026-10-08&end_date=2026-10-07')[0]==422)
+ day=time.strftime('%Y-%m-%d',time.gmtime(time.time()+8*3600));rows=admin.request(f'/review-logs?start_date={day}&end_date={day}&limit=20')[1];code,blob=admin.request(f'/review-logs.xlsx?start_date={day}&end_date={day}',raw=True);check('审核日志日期范围内下载与列表一致',code==200 and len(rows)>=1 and openpyxl.load_workbook(io.BytesIO(blob)).active.max_row==len(rows)+1)
 
  key=uuid.uuid4().hex
  code,ex=admin.request('/exports','POST',{'auto_confirm':False},{'Idempotency-Key':key});assert code==200,ex;check('导出历史+跨机构OR查重',ex['accepted']==1 and ex['rejected']==0)

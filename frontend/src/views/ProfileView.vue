@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { Lock, Postcard, User as UserIcon, Wallet } from '@element-plus/icons-vue'
+import { computed, ref, watch } from 'vue'
+import { House, Lock, User as UserIcon } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'
 import { roleNames } from '../constants/labels'
@@ -18,8 +18,6 @@ const emit = defineEmits<{
 }>()
 
 const nickname = ref(props.me.nickname || '')
-const realName = ref(props.me.real_name || '')
-const alipay = ref(props.me.alipay || '')
 const currentPassword = ref('')
 const password = ref('')
 const confirmPassword = ref('')
@@ -27,13 +25,8 @@ watch(
   () => props.me.nickname,
   (value) => (nickname.value = value || '')
 )
-watch(
-  () => props.me.real_name,
-  (value) => (realName.value = value || '')
-)
-watch(
-  () => props.me.alipay,
-  (value) => (alipay.value = value || '')
+const featureTitle = computed(() =>
+  ['SUPER_ADMIN', 'ORG_ADMIN'].includes(props.me.role) ? '管理员功能' : '功能入口'
 )
 const { busy, run } = useAction()
 const byteLength = (v: string) => new TextEncoder().encode(v).length
@@ -41,14 +34,12 @@ const byteLength = (v: string) => new TextEncoder().encode(v).length
 const save = () =>
   run(async () => {
     const nick = nickname.value.trim()
-    const name = realName.value.trim()
-    const pay = alipay.value.trim()
+    const name = (props.me.real_name || '').trim()
+    const pay = (props.me.alipay || '').trim()
     const current = currentPassword.value
     const next = password.value
     const confirm = confirmPassword.value
     if (!nick || [...nick].length > 50) throw new Error('昵称需为 1–50 个字符')
-    if ([...name].length > 50) throw new Error('真实姓名不能超过 50 个字符')
-    if ([...pay].length > 80) throw new Error('支付宝账号不能超过 80 个字符')
     const changing = !!(current || next || confirm)
     if (changing) {
       if (!current) throw new Error('请输入原密码')
@@ -69,13 +60,15 @@ const save = () =>
 
 <template>
   <section class="profile-page">
-    <section v-if="features.length" class="profile-main-card">
-      <h3>功能入口</h3>
-      <div class="profile-feature-cards">
-        <button v-for="n in features" :key="n.id" @click="emit('navigate', n.id)">
+    <section v-if="features.length" class="profile-function-band">
+      <h3>
+        <el-icon><UserIcon /></el-icon>
+        {{ featureTitle }}
+      </h3>
+      <div class="profile-function-row">
+        <button v-for="n in features" :key="n.id" type="button" @click="emit('navigate', n.id)">
           <el-icon><component :is="n.icon" /></el-icon>
-          <strong>{{ n.label }}</strong>
-          <small v-if="n.hint">{{ n.hint }}</small>
+          {{ n.label }}
         </button>
       </div>
     </section>
@@ -95,7 +88,7 @@ const save = () =>
               ><el-icon><UserIcon /></el-icon>用户名</span
             >
           </template>
-          <el-input :model-value="me.username" readonly />
+          <el-input class="profile-readonly" :model-value="me.username" readonly />
         </el-form-item>
         <el-form-item>
           <template #label>
@@ -147,26 +140,14 @@ const save = () =>
           </template>
           <el-input v-model="nickname" maxlength="50" placeholder="请输入用户昵称" />
         </el-form-item>
-        <el-form-item>
-          <template #label>
-            <span class="profile-field-label"
-              ><el-icon><Postcard /></el-icon>真实姓名（涉及支付，请务必填写正确）</span
-            >
-          </template>
-          <el-input v-model="realName" maxlength="50" placeholder="请输入真实姓名" />
-        </el-form-item>
-        <el-form-item>
-          <template #label>
-            <span class="profile-field-label"
-              ><el-icon><Wallet /></el-icon>支付宝账号（涉及支付，请务必填写正确）</span
-            >
-          </template>
-          <el-input v-model="alipay" maxlength="80" placeholder="请输入支付宝账号" />
-        </el-form-item>
         <el-button class="profile-save-action" type="primary" native-type="submit" :loading="busy"
           >更新资料</el-button
         >
       </el-form>
     </section>
+    <button type="button" class="profile-home-action" @click="emit('navigate', 'accounts')">
+      <el-icon><House /></el-icon>
+      返回首页
+    </button>
   </section>
 </template>
