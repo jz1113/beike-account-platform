@@ -767,7 +767,7 @@ body .history-overview .history-metric {
   white-space: nowrap;
 }
 .dashboard-filter {
-  padding: 18px 20px 16px;
+  padding: 12px 16px;
   grid-column: 1/-1;
   width: 100%;
 }
@@ -775,7 +775,7 @@ body .history-overview .history-metric {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-bottom: 8px;
+  margin-bottom: 10px;
   color: #31435f;
 }
 .dashboard-filter-head .el-icon {
@@ -791,7 +791,7 @@ body .history-overview .history-metric {
   display: flex;
   align-items: center;
   gap: 6px;
-  margin: 0 0 16px;
+  margin: 0 0 0 8px;
   font-size: 12px;
   color: #8b98ab;
 }
@@ -807,7 +807,7 @@ body .history-overview .history-metric {
 .dashboard-filter-bar {
   display: flex;
   align-items: flex-end;
-  gap: 16px;
+  gap: 12px;
   flex-wrap: wrap;
   width: 100%;
 }
@@ -829,7 +829,6 @@ body .history-overview .history-metric {
 .dashboard-shortcuts {
   display: flex;
   gap: 8px;
-  margin-left: auto;
   flex-shrink: 0;
   align-items: center;
 }
@@ -846,7 +845,7 @@ body .history-overview .history-metric {
   gap: 10px;
   flex-wrap: wrap;
   width: 100%;
-  margin-top: 16px;
+  margin-top: 10px;
 }
 .dashboard-filter-footer .el-button {
   margin: 0;
@@ -855,7 +854,6 @@ body .history-overview .history-metric {
   margin-left: 0;
 }
 .filter-pills {
-  margin-left: auto;
   display: flex;
   gap: 8px;
   flex-shrink: 0;
@@ -875,12 +873,6 @@ body .history-overview .history-metric {
 .filter-pills .el-icon {
   font-size: 13px;
   color: #8b98ab;
-}
-@media (max-width: 1150px) {
-  .dashboard-shortcuts,
-  .filter-pills {
-    margin-left: 0;
-  }
 }
 @media (max-width: 600px) {
   .dashboard-filter-bar .dashboard-date,

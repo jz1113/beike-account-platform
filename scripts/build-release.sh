@@ -40,10 +40,12 @@ fi
 
 cd "$ROOT/backend"
 GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -o "$RUNTIME/beike-platform-linux" ./cmd/server
+GOOS=linux GOARCH=amd64 CGO_ENABLED=0 "$GO" build -o "$RUNTIME/beike-backfill-linux" ./cmd/backfill
 
 rm -rf "$STAGING"
 mkdir -p "$STAGING/frontend" "$STAGING/deploy"
 cp "$RUNTIME/beike-platform-linux" "$STAGING/beike-platform"
+cp "$RUNTIME/beike-backfill-linux" "$STAGING/beike-backfill"
 cp -R "$ROOT/frontend/dist/." "$STAGING/frontend/"
 find "$STAGING/frontend" -type f -exec chmod a+r {} +
 find "$STAGING/frontend" -type d -exec chmod a+rX {} +

@@ -183,17 +183,18 @@ const activeSection = computed(() =>
 const profileFeatures = computed(() => {
   const ids =
     me.value?.role === 'SUPER_ADMIN'
-      ? ['organizations', 'users', 'history', 'review-logs']
+      ? ['organizations', 'users', 'history', 'review-logs', 'imports']
       : me.value?.role === 'ORG_ADMIN'
-        ? ['users', 'review-logs']
+        ? ['users', 'review-logs', 'imports']
         : global.value
-          ? ['history', 'review-logs']
-          : ['review-logs']
+          ? ['history', 'review-logs', 'imports']
+          : ['review-logs', 'imports']
   const names: Record<string, string> = {
     organizations: '机构管理',
     users: '用户管理',
     history: '数据导入',
     'review-logs': '审核日志',
+    imports: '导入任务',
     settings: '准入设置'
   }
   const hints: Record<string, string> = {
@@ -201,6 +202,7 @@ const profileFeatures = computed(() => {
     users: '管理成员账号与使用权限',
     history: '导入历史账号，建立查重基线',
     'review-logs': '查看已审核账号的结果记录',
+    imports: '跟踪后台处理进度，查看每个批次的结果与异常明细。',
     settings: '设置后续提报的准入条件'
   }
   return ids
@@ -623,6 +625,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         ![
           'reviews',
           'review-logs',
+          'imports',
           'users',
           'organizations',
           'history',
@@ -673,6 +676,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         ![
           'reviews',
           'review-logs',
+          'imports',
           'accounts',
           'profile',
           'organizations',
@@ -712,11 +716,11 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
       <el-button @click="go('profile')">返回我的资料</el-button>
     </nav>
     <nav
-      v-if="page === 'review-logs'"
+      v-if="page === 'review-logs' || page === 'imports'"
       class="management-switcher management-topbar"
-      aria-label="审核日志"
+      :aria-label="page === 'imports' ? '导入任务' : '审核日志'"
     >
-      <strong>审核日志</strong>
+      <strong>{{ page === 'imports' ? '导入任务' : '审核日志' }}</strong>
       <el-button @click="go('profile')">返回我的资料</el-button>
     </nav>
     <div class="main">

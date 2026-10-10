@@ -168,11 +168,11 @@ defineExpose({ refresh: load })
     <div class="dashboard-filter-head">
       <el-icon><Filter /></el-icon>
       <h3>全局筛选</h3>
+      <p class="filter-window">
+        <el-icon><InfoFilled /></el-icon>
+        每日 00:00 至 23:59（当前状态：<em>可查询</em>）
+      </p>
     </div>
-    <p class="filter-window">
-      <el-icon><InfoFilled /></el-icon>
-      每日 00:00 至 23:59（当前状态：<em>可查询</em>）
-    </p>
     <div class="dashboard-filter-bar">
       <label class="dashboard-date">
         <span>开始时间</span>
