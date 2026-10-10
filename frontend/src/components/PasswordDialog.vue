@@ -4,6 +4,7 @@ import { api } from '../api'
 import { useAction } from '../composables/useAction'
 
 const visible = defineModel<boolean>({ required: true })
+const props = defineProps<{ force?: boolean }>()
 // 修改成功后旧会话已失效，由壳层负责回到登录页。
 const emit = defineEmits<{ changed: [] }>()
 
@@ -43,8 +44,8 @@ async function save() {
     title="修改密码"
     width="min(520px,94vw)"
     :close-on-click-modal="false"
-    :close-on-press-escape="!busy"
-    :show-close="!busy"
+    :close-on-press-escape="!busy && !props.force"
+    :show-close="!busy && !props.force"
     destroy-on-close
     @open="reset"
   >
@@ -65,7 +66,7 @@ async function save() {
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button :disabled="busy" @click="visible = false">关闭</el-button>
+      <el-button v-if="!props.force" :disabled="busy" @click="visible = false">关闭</el-button>
       <el-button type="primary" :loading="busy" @click="save">保存</el-button>
     </template>
   </el-dialog>

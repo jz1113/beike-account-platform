@@ -555,22 +555,47 @@ func Upload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	return nil
 }
 func Worker(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		if runWorker(ctx) {
+			return
+		}
+		logWorker("后台任务暂时无法启动，5 秒后重试")
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(5 * time.Second):
+		}
+	}
+}
+
+func runWorker(ctx context.Context) bool {
 	conn, e := platform.DB.Acquire(ctx)
 	if e != nil {
-		return
+		logWorker("获取数据库连接失败: " + e.Error())
+		return false
 	}
 	defer conn.Release()
 	var locked bool
-	if e = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(9811199)`).Scan(&locked); e != nil || !locked {
-		logWorker("已有后台任务进程在运行")
-		return
+	if e = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(9811198)`).Scan(&locked); e != nil || !locked {
+		if e != nil {
+			logWorker("获取后台任务锁失败: " + e.Error())
+		} else {
+			logWorker("已有后台任务进程在运行")
+		}
+		return false
 	}
-	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock(9811199)`)
+	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock(9811198)`)
 	system := platform.User{Role: "SUPER_ADMIN"}
-	platform.Transaction(ctx, system, func(tx pgx.Tx) error {
+	if e = platform.Transaction(ctx, system, func(tx pgx.Tx) error {
 		_, e := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',error='' WHERE state='RUNNING'`)
 		return e
-	})
+	}); e != nil {
+		logWorker("恢复运行中任务失败: " + e.Error())
+		return false
+	}
 	for {
 		var id int64
 		e = platform.Transaction(ctx, system, func(tx pgx.Tx) error {
@@ -582,16 +607,18 @@ func Worker(ctx context.Context) {
 				if len(message) > 500 {
 					message = message[:500]
 				}
-				platform.Transaction(context.Background(), system, func(tx pgx.Tx) error {
+				if err := platform.Transaction(context.Background(), system, func(tx pgx.Tx) error {
 					_, e := tx.Exec(context.Background(), `UPDATE imports SET state='FAILED',error=$2,finished_at=now() WHERE id=$1`, id, message)
 					return e
-				})
+				}); err != nil {
+					logWorker("标记导入失败未写入: " + err.Error())
+				}
 			}
 			continue
 		}
 		select {
 		case <-ctx.Done():
-			return
+			return true
 		case <-wake:
 		case <-time.After(2 * time.Second):
 		}

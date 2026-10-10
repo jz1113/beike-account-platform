@@ -1,0 +1,13 @@
+[Unit]
+Description=BaoTa nginx for the public HTTP and HTTPS entry
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/sbin/bt-nginx-start
+ExecStop=/etc/init.d/nginx stop
+
+[Install]
+WantedBy=multi-user.target

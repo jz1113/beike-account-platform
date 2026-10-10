@@ -470,7 +470,7 @@ defineExpose({ refresh })
         <el-form-item
           :error="formErrors.password"
           :required="!form.id"
-          :label="form.id ? '新密码（不修改则留空）' : '初始密码（统一为 123456）'"
+          :label="form.id ? '新密码（不修改则留空）' : '初始密码（统一为 123456，首次登录需修改）'"
         >
           <el-input
             v-model="form.password"

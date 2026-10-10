@@ -102,10 +102,10 @@ pnpm format   # 自动格式化
 - `scripts/archive/`：一次性历史导入脚本，已不属于日常流程，仅留作参考。
 - `docs/`：用户提供的真实业务工作簿（已在 `.gitignore`，不入库）。
 
-当前为可运行本机第一版。生产部署还需要 HTTPS/Secure Cookie、数据库备份恢复演练、对象存储、文件保留策略及多用户负载测试。表结构已采用版本化迁移（`backend/migrations/`），后续改表新增迁移文件即可。代码不自动恢复旧备份。
+当前为可运行本机第一版。生产已经启用 HTTPS 和本机备份，对象存储与多用户负载测试仍未做。表结构已采用版本化迁移（`backend/migrations/`），后续改表新增迁移文件即可。代码不自动恢复旧备份。
 
 参考：[Go Admin 权限后台](https://github.com/go-admin-team/go-admin)、[Excelize 流式读取](https://xuri.me/excelize/en/sheet.html)、[Excelize 流式输出](https://xuri.me/excelize/en/stream.html)。只参考功能分层，未复制其项目或旧本地应用。
 
-## 香港服务器独立部署（2026-10-07）
+## 生产部署
 
-生产部署及服务、数据目录、备份和域名迁移说明见 [deploy/部署说明.md](deploy/部署说明.md)。服务器版本通过 `ALLOWED_ORIGINS` 配置访问来源、`SESSION_COOKIE_NAME` 隔离登录 Cookie、`COOKIE_SECURE` 配置 HTTPS Cookie。首次启动默认仅建立管理员及贝壳机构；示例机构仅在 `SEED_SAMPLE_ORGS=true` 时生成，回归测试显式开启。生产地址当前使用 HTTP IP 端口入口，域名 HTTPS 和异地备份仍待后续配置。
+生产地址是 https://103.108.66.146/ 。公网入口是宝塔 nginx，反代到本机网站，再转到 API。证书约 6 天续期一次。数据库每天备份，并拉到管理员电脑保留 14 份。新建账号的初始密码是 `123456`，首次登录必须修改。服务、备份、回滚和不要用 systemctl 管理宝塔 nginx 的说明见 [deploy/部署说明.md](deploy/部署说明.md)。

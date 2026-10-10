@@ -20,6 +20,7 @@ import AccountsView from './views/AccountsView.vue'
 import DashboardView from './views/DashboardView.vue'
 import ExportsView from './views/ExportsView.vue'
 import LoginView from './views/LoginView.vue'
+import PasswordDialog from './components/PasswordDialog.vue'
 import LogsView from './views/LogsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import AdminView from './views/AdminView.vue'
@@ -40,6 +41,8 @@ const ReviewPanel = defineAsyncComponent(() => import('./views/ReviewPanel.vue')
 const ReviewLogsView = defineAsyncComponent(() => import('./views/ReviewLogsView.vue'))
 const DistributionPanel = defineAsyncComponent(() => import('./components/DistributionPanel.vue'))
 const me = ref<any>(null),
+  mustChange = ref(false),
+  passwordOpen = ref(false),
   booting = ref(true),
   busy = ref(false),
   error = ref(''),
@@ -292,10 +295,26 @@ async function action(fn: () => Promise<void>) {
     busy.value = false
   }
 }
+function requirePasswordChange() {
+  mustChange.value = true
+  passwordOpen.value = true
+}
+async function onPasswordChanged() {
+  mustChange.value = false
+  passwordOpen.value = false
+  me.value = null
+  setCSRF('')
+  login.value = { username: '', password: '' }
+  error.value = '密码已修改，请使用新密码登录'
+}
 async function restore() {
   try {
     me.value = await api('/me')
     setCSRF(me.value.csrf)
+    if (me.value.must_change_password) {
+      requirePasswordChange()
+      return
+    }
     await loadBase()
     initialPage()
     await load()
@@ -311,6 +330,10 @@ async function signIn() {
     me.value = await api('/me')
     setCSRF(me.value.csrf)
     login.value = { username: '', password: '' }
+    if (me.value.must_change_password) {
+      requirePasswordChange()
+      return
+    }
     page.value = 'accounts'
     location.hash = 'accounts'
     await loadBase()
@@ -405,28 +428,14 @@ async function upload() {
       uploadOwner = me.value.id
     if (uploadKind !== 'HISTORY') {
       if (global.value) {
-        const available = await api('/organizations')
-        orgs.value = available
+        const org = supplierOrgs.value.find((item) => item.id === sourceOrg.value)
+        if (!org) throw new Error('请选择来源机构')
         try {
-          const result = await ElMessageBox.prompt(
-            '请输入本次提报所属的完整机构名称，数据将归入该机构。',
-            '确认来源机构',
-            {
-              confirmButtonText: '确认并导入',
-              cancelButtonText: '取消',
-              inputPlaceholder: '填写已开通的机构名称',
-              closeOnClickModal: false,
-              inputValidator: (value: string) => {
-                const name = (value || '').trim()
-                if (!name) return '请填写机构名称'
-                return (
-                  supplierOrgs.value.some((o) => o.name === name) ||
-                  '未找到已启用的机构，请核对名称或先在机构管理中创建'
-                )
-              }
-            }
-          )
-          sourceOrg.value = supplierOrgs.value.find((o) => o.name === result.value.trim())?.id
+          await ElMessageBox.confirm(`本次提报将归入「${org.name}」。`, '确认来源机构', {
+            confirmButtonText: '确认并导入',
+            cancelButtonText: '取消',
+            closeOnClickModal: false
+          })
         } catch (reason) {
           if (reason === 'cancel' || reason === 'close') return
           throw reason
@@ -569,6 +578,10 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
 <template>
   <div v-if="booting" class="boot">正在连接协作平台…</div>
   <LoginView v-else-if="!me" v-model="login" :busy="busy" :error="error" @submit="signIn" />
+  <div v-else-if="mustChange" class="boot">
+    请先修改初始密码
+    <PasswordDialog v-model="passwordOpen" force @changed="onPasswordChanged" />
+  </div>
   <div v-else :class="['workspace', { 'density-compact': compact }]">
     <header v-if="page === 'profile'" class="profile-welcome-header">
       <p class="profile-welcome">

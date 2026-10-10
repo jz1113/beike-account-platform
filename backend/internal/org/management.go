@@ -207,12 +207,13 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 			}
 			pw = string(h)
 		}
+		mustChange := id != u.ID && (id == 0 || in.Password != "")
 		if id == 0 {
-			if e := tx.QueryRow(r.Context(), `INSERT INTO users(org_id,group_id,username,nickname,password_hash,role,can_import,active) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`, in.OrgID, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active).Scan(&id); e != nil {
+			if e := tx.QueryRow(r.Context(), `INSERT INTO users(org_id,group_id,username,nickname,password_hash,role,can_import,active,must_change_password) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, in.OrgID, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active, mustChange).Scan(&id); e != nil {
 				return platform.Invalid("账号已存在，或群组不属于所选机构")
 			}
 		} else {
-			if _, e := tx.Exec(r.Context(), `UPDATE users SET group_id=$2,username=$3,nickname=$4,password_hash=CASE WHEN $5='' THEN password_hash ELSE $5 END,role=$6,can_import=$7,active=$8 WHERE id=$1`, id, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active); e != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE users SET group_id=$2,username=$3,nickname=$4,password_hash=CASE WHEN $5='' THEN password_hash ELSE $5 END,role=$6,can_import=$7,active=$8,must_change_password=CASE WHEN $9 THEN true ELSE must_change_password END WHERE id=$1`, id, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active, mustChange); e != nil {
 				return platform.Invalid("账号已存在，或群组不属于所选机构")
 			}
 			if _, e := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); e != nil {

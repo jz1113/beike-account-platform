@@ -2,10 +2,17 @@
 export const date = (v: string) =>
   new Date(v).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
 
-/** 短日期，如 26/10/09。 */
+/** 短日期，如 26/10/09，固定为北京时间。 */
 export const shortDate = (v: string) => {
-  const d = new Date(v)
-  return `${String(d.getFullYear()).slice(-2)}/${String(d.getMonth() + 1).padStart(2, '0')}/${String(d.getDate()).padStart(2, '0')}`
+  const [year, month, day] = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  })
+    .format(new Date(v))
+    .split('-')
+  return `${year.slice(-2)}/${month}/${day}`
 }
 
 /** 千分位数字。 */

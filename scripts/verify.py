@@ -10,7 +10,7 @@ for key in ('DATABASE_URL','OWNER_DATABASE_URL'):
  p=urlsplit(cfg[key]);cfg[key]=urlunsplit((p.scheme,p.netloc,'/'+name,p.query,p.fragment))
 cfg['SEED_SAMPLE_ORGS']='true';cfg['ADDR']='127.0.0.1:18089';cfg['DATA_DIR']=str(testdir);cfg['ADMIN_PASSWORD']='Test-admin-2026!'
 env=os.environ.copy();env.update(cfg);log=(testdir/'server.log').open('w');process=subprocess.Popen([str(root/'.runtime/beike')],env=env,cwd=root/'backend',stdout=log,stderr=log)
-base='http://127.0.0.1:18089/api';checks=[]
+base='http://127.0.0.1:18089/api';checks=[];rotated={}
 class Client:
  def __init__(self):self.op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()));self.csrf=''
  def request(self,path,method='GET',data=None,headers=None,raw=False):
@@ -20,7 +20,18 @@ class Client:
    r=self.op.open(urllib.request.Request(base+path,data=data,method=method,headers=h),timeout=120);b=r.read();return r.status,b if raw else json.loads(b)
   except urllib.error.HTTPError as e:return e.code,json.loads(e.read())
  def login(self,user,pw):
-  code,d=self.request('/login','POST',{'username':user,'password':pw});assert code==200,(code,d);self.csrf=d['csrf'];return self.request('/me')[1]
+  pw=rotated.get(user,pw)
+  code,d=self.request('/login','POST',{'username':user,'password':pw});assert code==200,(code,d);self.csrf=d['csrf']
+  me=self.request('/me')[1]
+  if me.get('must_change_password'):
+   new='Changed-2026!'
+   code,out=self.request('/password','PUT',{'current':pw,'password':new});assert code==200,out
+   rotated[user]=new
+   self.op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()));self.csrf=''
+   code,d=self.request('/login','POST',{'username':user,'password':new});assert code==200,(code,d);self.csrf=d['csrf']
+   me=self.request('/me')[1]
+   assert me.get('must_change_password') is False
+  return me
  def upload(self,kind,org,data):
   b=uuid.uuid4().hex;parts=[]
   for k,v in {'kind':kind,'org_id':str(org)}.items():parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
@@ -127,7 +138,7 @@ try:
  key=uuid.uuid4().hex
  code,ex=admin.request('/exports','POST',{'auto_confirm':False},{'Idempotency-Key':key});assert code==200,ex;check('导出历史+跨机构OR查重',ex['accepted']==1 and ex['rejected']==0)
  again=admin.request('/exports','POST',{'auto_confirm':False},{'Idempotency-Key':key})[1];check('重复导出请求不重复占用',again['id']==ex['id'])
- b=admin.request(f"/exports/{ex['id']}/file",raw=True)[1];wb=openpyxl.load_workbook(io.BytesIO(b),read_only=True);sheet=wb.active;check('客户模板增加机构列且ID文本保真',list(next(sheet.values))==['平台','账号昵称',' 账号id',' 主页链接','机构'] and sheet['C2'].value=='00123456789012345678' and sheet['C2'].data_type=='s' and bool(sheet['E2'].value))
+ b=admin.request(f"/exports/{ex['id']}/file",raw=True)[1];wb=openpyxl.load_workbook(io.BytesIO(b),read_only=True);sheet=wb.active;exported=list(next(sheet.values));check('客户模板为四列且ID文本保真',exported==['平台','账号昵称','账号id','主页链接'] and sheet['C2'].value=='00123456789012345678' and sheet['C2'].data_type=='s' and len([c for c in exported if c is not None])==4)
  check('手动查重确认',admin.request(f"/exports/{ex['id']}/confirm",'POST')[0]==200)
  report=s1.request('/rejections.xlsx',raw=True)[1];check('供应商下载全部失败原因',len(list(openpyxl.load_workbook(io.BytesIO(report),read_only=True).active.values))==4)
  check('全局看板汇总正确',admin.request('/dashboard')[1]['total']==1)
@@ -397,6 +408,24 @@ try:
  check('勾选覆盖后以评级表为准并清除人工标记',ow_code==200 and ow_res['overwritten']==1 and ow_res['synced']==1 and over['customer_level']=='B' and over['customer_manual'] is False)
  hist2=admin.request(rating_url+'/history')[1]
  check('覆盖操作写入修改历史',len(hist2)==2 and hist2[0]['source']=='SHEET_OVERRIDE')
+ code,fout=admin.request('/users','POST',{'org_id':o1,'group_id':None,'username':'force-pwd','nickname':'强制改密','role':'OPERATOR','can_import':False,'active':True,'password':''});assert code==200,fout
+ raw=Client();code,d=raw.request('/login','POST',{'username':'force-pwd','password':'123456'});assert code==200,d;raw.csrf=d['csrf']
+ check('默认密码登录后需要修改',raw.request('/me')[1].get('must_change_password') is True)
+ check('未改密不能访问其他接口',raw.request('/organizations')[0]==403)
+ check('新密码不能是初始密码',raw.request('/password','PUT',{'current':'123456','password':'123456'})[0]==422)
+ code,out=raw.request('/password','PUT',{'current':'123456','password':'Changed-2026!'});assert code==200,out
+ fresh=Client();fresh.login('force-pwd','Changed-2026!')
+ check('改密后可以正常使用',fresh.request('/me')[1].get('must_change_password') is False)
+ check('新密码不能与原密码相同',fresh.request('/password','PUT',{'current':'Changed-2026!','password':'Changed-2026!'})[0]==422)
+ reset_body={'org_id':o1,'group_id':None,'username':'force-pwd','nickname':'强制改密','role':'OPERATOR','can_import':False,'active':True,'password':'Reset-2026!'}
+ code,_=admin.request('/users/'+str(fout['id']),'PUT',reset_body);assert code==200
+ reset=Client();code,d=reset.request('/login','POST',{'username':'force-pwd','password':'Reset-2026!'});assert code==200,d;reset.csrf=d['csrf']
+ check('管理员重置密码后需要改密',reset.request('/me')[1].get('must_change_password') is True and reset.request('/organizations')[0]==403)
+ lock=Client()
+ for _ in range(10):
+  assert lock.request('/login','POST',{'username':'nobody-lock','password':'wrong'},{'X-Real-IP':'203.0.113.10'})[0]==401
+ check('同一地址失败过多被限制',lock.request('/login','POST',{'username':'nobody-lock','password':'wrong'},{'X-Real-IP':'203.0.113.10'})[0]==429)
+ check('其他地址不受该用户锁定影响',lock.request('/login','POST',{'username':'nobody-lock','password':'wrong'},{'X-Real-IP':'203.0.113.11'})[0]==401)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))

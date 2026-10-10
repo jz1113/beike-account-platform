@@ -320,18 +320,18 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		if e = tx.QueryRow(ctx, `INSERT INTO exports(actor_id,request_key,auto_confirm) VALUES($1,$2,$3) RETURNING id`, u.ID, key, in.Auto).Scan(&id); e != nil {
 			return e
 		}
-		rows, e := tx.Query(ctx, `SELECT a.id,a.source_row_id,a.platform,a.nickname,a.account_id,a.homepage,a.url_key,o.name FROM accounts a JOIN organizations o ON o.id=a.org_id WHERE a.status='READY' AND a.review_state='APPROVED' ORDER BY a.id LIMIT 5000 FOR UPDATE OF a`)
+		rows, e := tx.Query(ctx, `SELECT a.id,a.source_row_id,a.platform,a.nickname,a.account_id,a.homepage,a.url_key FROM accounts a WHERE a.status='READY' AND a.review_state='APPROVED' ORDER BY a.id LIMIT 5000 FOR UPDATE OF a`)
 		if e != nil {
 			return e
 		}
 		type row struct {
-			id, source                   int64
-			pl, nick, aid, url, key, org string
+			id, source              int64
+			pl, nick, aid, url, key string
 		}
 		data := []row{}
 		for rows.Next() {
 			var v row
-			if e = rows.Scan(&v.id, &v.source, &v.pl, &v.nick, &v.aid, &v.url, &v.key, &v.org); e != nil {
+			if e = rows.Scan(&v.id, &v.source, &v.pl, &v.nick, &v.aid, &v.url, &v.key); e != nil {
 				rows.Close()
 				return e
 			}
@@ -352,7 +352,7 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 		if e != nil {
 			return e
 		}
-		if e = sw.SetRow("A1", []any{"平台", "账号昵称", " 账号id", " 主页链接", "机构"}); e != nil {
+		if e = sw.SetRow("A1", []any{"平台", "账号昵称", "账号id", "主页链接"}); e != nil {
 			return e
 		}
 		// 集合化查重：先一次性找出命中库内查重键（其他来源记录占用）的行，
@@ -414,7 +414,7 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 			okIDs, okSources, okPls, okIDKeys, okURLKeys := []int64{}, []int64{}, []string{}, []string{}, []string{}
 			for n, v := range okRows {
 				okIDs, okSources, okPls, okIDKeys, okURLKeys = append(okIDs, v.id), append(okSources, v.source), append(okPls, v.pl), append(okIDKeys, v.aid), append(okURLKeys, v.key)
-				if e = sw.SetRow(fmt.Sprintf("A%d", n+2), []any{v.pl, v.nick, v.aid, v.url, v.org}); e != nil {
+				if e = sw.SetRow(fmt.Sprintf("A%d", n+2), []any{v.pl, v.nick, v.aid, v.url}); e != nil {
 					return e
 				}
 			}

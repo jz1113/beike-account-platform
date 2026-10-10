@@ -9,19 +9,20 @@ const (
 
 // User 是当前登录用户（含所属机构）。
 type User struct {
-	ID        int64  `json:"id"`
-	OrgID     int64  `json:"org_id"`
-	GroupID   *int64 `json:"group_id"`
-	Username  string `json:"username"`
-	Nickname  string `json:"nickname"`
-	RealName  string `json:"real_name"`
-	Alipay    string `json:"alipay"`
-	Role      string `json:"role"`
-	CanImport bool   `json:"can_import"`
-	Active    bool   `json:"active"`
-	OrgName   string `json:"org_name"`
-	OrgKind   string `json:"org_kind"`
-	CSRF      string `json:"csrf,omitempty"`
+	ID                 int64  `json:"id"`
+	OrgID              int64  `json:"org_id"`
+	GroupID            *int64 `json:"group_id"`
+	Username           string `json:"username"`
+	Nickname           string `json:"nickname"`
+	RealName           string `json:"real_name"`
+	Alipay             string `json:"alipay"`
+	Role               string `json:"role"`
+	CanImport          bool   `json:"can_import"`
+	Active             bool   `json:"active"`
+	MustChangePassword bool   `json:"must_change_password"`
+	OrgName            string `json:"org_name"`
+	OrgKind            string `json:"org_kind"`
+	CSRF               string `json:"csrf,omitempty"`
 }
 
 // Global 表示贝壳端高级管理员，可跨机构访问。

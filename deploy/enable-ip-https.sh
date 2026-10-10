@@ -2,16 +2,25 @@
 set -euo pipefail
 
 test "$(id -u)" = 0
-ip_address="${1:-103.108.66.184}"
+ip_address="${1:-}"
+if [ -z "$ip_address" ]; then
+  echo "用法: deploy/enable-ip-https.sh <公网IP>"
+  exit 1
+fi
 script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 certbot="/opt/beike-platform/certbot-venv/bin/certbot"
 
 test -f /etc/beike-platform/app.env
-test -f /etc/nginx/nginx.conf
 test -d /var/www/html
-nginx -T 2>/dev/null | grep -Fq 'include /etc/nginx/conf.d/*.conf;'
-nginx -T 2>/dev/null | grep -Fq '/.well-known/acme-challenge/'
-nginx -T 2>/dev/null | grep -Fq 'root /var/www/html;'
+bt_nginx=""
+if [ -x /www/server/nginx/sbin/nginx ]; then
+  bt_nginx=/www/server/nginx/sbin/nginx
+else
+  test -f /etc/nginx/nginx.conf
+  nginx -T 2>/dev/null | grep -Fq 'include /etc/nginx/conf.d/*.conf;'
+  nginx -T 2>/dev/null | grep -Fq '/.well-known/acme-challenge/'
+  nginx -T 2>/dev/null | grep -Fq 'root /var/www/html;'
+fi
 
 if ! test -x "$certbot"; then
   apt-get update -qq
@@ -40,8 +49,17 @@ if ! "$certbot" certificates --config-dir /etc/beike-platform/letsencrypt \
     --logs-dir /var/log/beike-platform/letsencrypt
 fi
 
-install -m 644 "$script_dir/nginx-ip-https.conf" /etc/nginx/conf.d/beike-platform-ip-https.conf
 install -m 755 "$script_dir/beike-platform-certbot-reload" /usr/local/sbin/beike-platform-certbot-reload
+if [ -n "$bt_nginx" ]; then
+  cert_dir="/www/server/panel/vhost/cert/${ip_address}"
+  install -d -m 755 "$cert_dir"
+  ln -sfn /etc/beike-platform/letsencrypt/live/beike-platform-ip/fullchain.pem "$cert_dir/fullchain.pem"
+  ln -sfn /etc/beike-platform/letsencrypt/live/beike-platform-ip/privkey.pem "$cert_dir/privkey.pem"
+  sed "s/103.108.66.146/${ip_address}/g" "$script_dir/bt-nginx-site.conf" > "/www/server/panel/vhost/nginx/${ip_address}.conf"
+  "$bt_nginx" -t -c /www/server/nginx/conf/nginx.conf
+else
+  install -m 644 "$script_dir/nginx-ip-https.conf" /etc/nginx/conf.d/beike-platform-ip-https.conf
+fi
 install -m 644 "$script_dir/beike-platform-certbot-renew.service" /etc/systemd/system/
 install -m 644 "$script_dir/beike-platform-certbot-renew.timer" /etc/systemd/system/
 
@@ -81,12 +99,18 @@ finally:
 PY
 
 install -m 644 "$script_dir/nginx.conf" /etc/beike-platform/nginx.conf
-nginx -t
+if [ -z "$bt_nginx" ]; then
+  nginx -t
+fi
 /usr/sbin/nginx -t -c /etc/beike-platform/nginx.conf
 systemctl daemon-reload
 systemctl restart beike-platform.service
 systemctl restart beike-platform-web.service
-systemctl reload nginx.service
+if [ -n "$bt_nginx" ]; then
+  "$bt_nginx" -s reload
+else
+  systemctl reload nginx.service
+fi
 if ufw status | grep -q '8090/tcp'; then
   yes | ufw delete allow 8090/tcp || true
 fi

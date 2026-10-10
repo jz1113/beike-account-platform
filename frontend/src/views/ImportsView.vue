@@ -80,78 +80,82 @@ function resetFilters() {
       <h4>{{ group.day }}</h4>
       <el-table v-loading="loading" :data="group.items" empty-text="暂无导入任务"
         ><el-table-column prop="batch_label" label="批次" min-width="160" /><el-table-column
-        label="来源文件"
-        min-width="220"
-        ><template #default="{ row }"
-          ><div class="file-cell">
-            <b>{{ row.filename }}</b
-            ><small
-              >{{ row.kind === 'HISTORY' ? '历史查重' : '供应商提报' }} ·
-              {{ date(row.created_at) }}</small
-            >
-          </div></template
-        ></el-table-column
-      ><el-table-column prop="org_name" label="机构" width="110" /><el-table-column
-        label="状态"
-        width="110"
-        ><template #default="{ row }"
-          ><el-tag
-            :type="
-              row.state === 'FAILED' ? 'danger' : row.state === 'COMPLETED' ? 'success' : 'warning'
-            "
-            >{{ labels[row.state] }}</el-tag
-          ></template
-        ></el-table-column
-      ><el-table-column label="总行数" min-width="90" align="right"
-        ><template #default="{ row }">{{ count(row.total) }}</template></el-table-column
-      ><el-table-column label="有效" min-width="90" align="right"
-        ><template #default="{ row }">{{ count(row.accepted) }}</template></el-table-column
-      ><el-table-column label="重复" min-width="90" align="right"
-        ><template #default="{ row }"
-          ><b :class="{ 'import-failure-count': Number(row.duplicates) > 0 }">{{
-            count(row.duplicates)
-          }}</b></template
-        ></el-table-column
-      ><el-table-column label="异常" min-width="90" align="right"
-        ><template #default="{ row }"
-          ><b :class="{ 'import-failure-count': Number(row.rejected) > 0 }">{{
-            count(row.rejected)
-          }}</b></template
-        ></el-table-column
-      ><el-table-column
-        prop="error"
-        label="错误信息"
-        min-width="120"
-        show-overflow-tooltip
-      /><el-table-column fixed="right" label="操作" width="200"
-        ><template #default="{ row }"
-          ><div class="import-row-actions">
-            <el-button
-              v-if="row.state === 'FAILED' && canImport"
-              link
-              type="primary"
-              @click="emit('retry', row)"
-              >重试</el-button
-            ><el-button
-              link
-              type="primary"
-              :disabled="row.state !== 'COMPLETED' || busy"
-              @click="emit('rows', row)"
-              >明细</el-button
-            ><el-button
-              link
-              type="primary"
-              :disabled="
-                busy ||
-                (row.state !== 'FAILED' &&
-                  (row.state !== 'COMPLETED' || !(row.rejected + row.duplicates)))
+          label="来源文件"
+          min-width="220"
+          ><template #default="{ row }"
+            ><div class="file-cell">
+              <b>{{ row.filename }}</b
+              ><small
+                >{{ row.kind === 'HISTORY' ? '历史查重' : '供应商提报' }} ·
+                {{ date(row.created_at) }}</small
+              >
+            </div></template
+          ></el-table-column
+        ><el-table-column prop="org_name" label="机构" width="110" /><el-table-column
+          label="状态"
+          width="110"
+          ><template #default="{ row }"
+            ><el-tag
+              :type="
+                row.state === 'FAILED'
+                  ? 'danger'
+                  : row.state === 'COMPLETED'
+                    ? 'success'
+                    : 'warning'
               "
-              @click="emit('failures', row.id)"
-              >失败明细</el-button
-            >
-          </div></template
-        ></el-table-column
-      ></el-table
+              >{{ labels[row.state] }}</el-tag
+            ></template
+          ></el-table-column
+        ><el-table-column label="总行数" min-width="90" align="right"
+          ><template #default="{ row }">{{ count(row.total) }}</template></el-table-column
+        ><el-table-column label="有效" min-width="90" align="right"
+          ><template #default="{ row }">{{ count(row.accepted) }}</template></el-table-column
+        ><el-table-column label="重复" min-width="90" align="right"
+          ><template #default="{ row }"
+            ><b :class="{ 'import-failure-count': Number(row.duplicates) > 0 }">{{
+              count(row.duplicates)
+            }}</b></template
+          ></el-table-column
+        ><el-table-column label="异常" min-width="90" align="right"
+          ><template #default="{ row }"
+            ><b :class="{ 'import-failure-count': Number(row.rejected) > 0 }">{{
+              count(row.rejected)
+            }}</b></template
+          ></el-table-column
+        ><el-table-column
+          prop="error"
+          label="错误信息"
+          min-width="120"
+          show-overflow-tooltip
+        /><el-table-column fixed="right" label="操作" width="200"
+          ><template #default="{ row }"
+            ><div class="import-row-actions">
+              <el-button
+                v-if="row.state === 'FAILED' && canImport"
+                link
+                type="primary"
+                @click="emit('retry', row)"
+                >重试</el-button
+              ><el-button
+                link
+                type="primary"
+                :disabled="row.state !== 'COMPLETED' || busy"
+                @click="emit('rows', row)"
+                >明细</el-button
+              ><el-button
+                link
+                type="primary"
+                :disabled="
+                  busy ||
+                  (row.state !== 'FAILED' &&
+                    (row.state !== 'COMPLETED' || !(row.rejected + row.duplicates)))
+                "
+                @click="emit('failures', row.id)"
+                >失败明细</el-button
+              >
+            </div></template
+          ></el-table-column
+        ></el-table
       >
     </section>
   </section>
