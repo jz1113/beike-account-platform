@@ -668,11 +668,15 @@
   font-size: 13px;
   color: #5b6b82;
 }
+.gallery-filters .import-date-range .el-date-editor.el-input {
+  width: 140px;
+  flex-grow: 0;
+}
 .gallery-filter-row .gallery-filter-select {
-  width: 280px;
+  width: 180px;
 }
 .gallery-filter-row .gallery-filter-select.gallery-status-select {
-  width: 160px;
+  width: 128px;
 }
 .gallery-filter-reset {
   flex-shrink: 0;
@@ -683,7 +687,8 @@
   }
   .gallery-filter-row .gallery-filter-select,
   .gallery-filter-row .gallery-filter-select.gallery-status-select,
-  .gallery-filter-row .import-date-range {
+  .gallery-filter-row .import-date-range,
+  .gallery-filters .import-date-range .el-date-editor.el-input {
     flex: 1;
     width: auto;
     min-width: 0;
