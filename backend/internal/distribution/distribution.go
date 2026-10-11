@@ -864,6 +864,7 @@ func Confirm(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}); err != nil {
 		return err
 	}
+	platform.InvalidateReadCache()
 	platform.Respond(w, 200, result)
 	return nil
 }

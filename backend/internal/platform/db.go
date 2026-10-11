@@ -11,18 +11,34 @@ import (
 // DB 是业务连接池（非 owner 角色，受行级安全约束）。
 var DB *pgxpool.Pool
 
-// OpenPool 创建业务连接池。
+// databaseURL 留给导入任务的专用连接，避免长期占住业务连接池。
+var databaseURL string
+
+// OpenPool 创建业务连接池。32 条连接给页面点击；导入锁走 ConnectDedicated。
 func OpenPool(ctx context.Context, dsn string) error {
 	cfg, e := pgxpool.ParseConfig(dsn)
 	if e != nil {
 		return fmt.Errorf("database configuration invalid")
 	}
-	cfg.MaxConns = 12
+	databaseURL = dsn
+	cfg.MaxConns = 32
 	cfg.ConnConfig.RuntimeParams["statement_timeout"] = "120000"
 	if DB, e = pgxpool.NewWithConfig(ctx, cfg); e != nil {
 		return fmt.Errorf("database unavailable")
 	}
 	return nil
+}
+
+// ConnectDedicated 打开一条池外连接，供后台导入锁长期持有。
+func ConnectDedicated(ctx context.Context) (*pgx.Conn, error) {
+	if databaseURL == "" {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	conn, e := pgx.Connect(ctx, databaseURL)
+	if e != nil {
+		return nil, fmt.Errorf("database unavailable")
+	}
+	return conn, nil
 }
 
 // Transaction 在带机构上下文（app.org / app.global）的事务中执行 fn，

@@ -572,12 +572,12 @@ func Worker(ctx context.Context) {
 }
 
 func runWorker(ctx context.Context) bool {
-	conn, e := platform.DB.Acquire(ctx)
+	conn, e := platform.ConnectDedicated(ctx)
 	if e != nil {
 		logWorker("获取数据库连接失败: " + e.Error())
 		return false
 	}
-	defer conn.Release()
+	defer conn.Close(context.Background())
 	var locked bool
 	if e = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(9811198)`).Scan(&locked); e != nil || !locked {
 		if e != nil {
@@ -721,6 +721,10 @@ func processImport(ctx context.Context, id int64) error {
 		system.OrgID = org
 		return platform.Audit(ctx, tx, system, "导入完成", map[string]any{"batch_id": id, "total": len(parsed), "accepted": accepted, "rejected": rejected, "duplicates": duplicate, "keys_added": keys})
 	})
+	if e == nil {
+		platform.InvalidateReadCache()
+	}
+	return e
 }
 
 // importBlockExpr 把导入批次分成供应商、系统（台账回填）和历史三块。kind 保持不变，避免影响看板和查重统计。

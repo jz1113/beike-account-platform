@@ -86,6 +86,7 @@ func SaveCustomerRating(w http.ResponseWriter, r *http.Request, u platform.User)
 	}); err != nil {
 		return err
 	}
+	platform.InvalidateReadCache()
 	platform.Respond(w, 200, map[string]any{"ok": true, "customer_manual": true})
 	return nil
 }

@@ -184,6 +184,7 @@ func Account(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if e != nil {
 		return e
 	}
+	platform.InvalidateReadCache()
 	platform.Respond(w, 200, map[string]bool{"ok": true})
 	return nil
 }
@@ -391,6 +392,7 @@ func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if e != nil {
 		return e
 	}
+	platform.InvalidateReadCache()
 	platform.Respond(w, 200, map[string]any{"ok": true, "count": processedCount, "decision": in.Decision})
 	return nil
 }

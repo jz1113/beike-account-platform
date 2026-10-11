@@ -130,6 +130,7 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		if confirmResult.Synced == 0 && confirmResult.Matched > 0 && confirmResult.SkippedManual == 0 {
 			return platform.Invalid("导出同步失败：没有可写回的库内账号")
 		}
+		platform.InvalidateReadCache()
 	} else if req.IncludeOrgCol {
 		// 导出「匹配机构」列时必须使用服务端的匹配结果。
 		if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
