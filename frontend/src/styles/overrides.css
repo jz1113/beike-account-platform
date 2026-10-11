@@ -671,6 +671,9 @@
 .gallery-filter-row .gallery-filter-select {
   width: 280px;
 }
+.gallery-filter-row .gallery-filter-select.gallery-status-select {
+  width: 160px;
+}
 .gallery-filter-reset {
   flex-shrink: 0;
 }
@@ -679,6 +682,7 @@
     width: 100%;
   }
   .gallery-filter-row .gallery-filter-select,
+  .gallery-filter-row .gallery-filter-select.gallery-status-select,
   .gallery-filter-row .import-date-range {
     flex: 1;
     width: auto;

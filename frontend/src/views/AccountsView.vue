@@ -7,6 +7,10 @@ import type { AccountViewFilter } from '../types/navigation'
 import { orgToneClass } from '../utils/account'
 import { count, dateKey } from '../utils/format'
 
+type AuditStage = 'all' | 'beike' | 'customer'
+type AuditResult =
+  'all' | 'pending' | 'beike_approved' | 'rejected' | 'customer_approved' | 'customer_rejected'
+
 defineProps<{ global: boolean; me: any; orgs: any[] }>()
 const emit = defineEmits<{ loaded: [] }>()
 // 看板卡片跳转进来时会预置审核状态筛选，并在用户修改后回写给壳层。
@@ -21,8 +25,58 @@ const pageSize = ref(24)
 const importStart = ref('')
 const importEnd = ref('')
 const orgFilter = ref(0)
+const stage = ref<AuditStage>('all')
+const result = ref<AuditResult>('all')
 // 下拉 change 时父组件的 filter 还没回写，请求必须用事件里的新值。
 const appliedFilter = ref<AccountViewFilter>(viewFilter.value)
+
+const beikeResults: AuditResult[] = ['all', 'pending', 'beike_approved', 'rejected']
+const customerResults: AuditResult[] = ['all', 'customer_approved', 'customer_rejected']
+const resultOptions = computed(() => {
+  if (stage.value === 'beike') {
+    return [
+      { label: '全部结果', value: 'all' as const },
+      { label: '待终审', value: 'pending' as const },
+      { label: '通过', value: 'beike_approved' as const },
+      { label: '不通过', value: 'rejected' as const }
+    ]
+  }
+  if (stage.value === 'customer') {
+    return [
+      { label: '全部结果', value: 'all' as const },
+      { label: '通过', value: 'customer_approved' as const },
+      { label: '驳回', value: 'customer_rejected' as const }
+    ]
+  }
+  return [{ label: '全部结果', value: 'all' as const }]
+})
+
+function stageOf(filter: AccountViewFilter): AuditStage {
+  if (filter === 'pending' || filter === 'beike_approved' || filter === 'rejected') return 'beike'
+  if (filter === 'customer_any' || filter === 'customer_approved' || filter === 'customer_rejected')
+    return 'customer'
+  return 'all'
+}
+function resultOf(filter: AccountViewFilter): AuditResult {
+  if (filter === 'customer_any' || filter === 'all') return 'all'
+  return filter
+}
+function filterFrom(nextStage: AuditStage, nextResult: AuditResult): AccountViewFilter {
+  if (nextStage === 'customer' && nextResult === 'all') return 'customer_any'
+  if (nextStage === 'all' || nextResult === 'all') return 'all'
+  return nextResult
+}
+function applySelection(nextStage: AuditStage, nextResult: AuditResult) {
+  const allowed =
+    nextStage === 'beike' ? beikeResults : nextStage === 'customer' ? customerResults : ['all']
+  const kept = allowed.includes(nextResult) ? nextResult : 'all'
+  stage.value = nextStage
+  result.value = kept
+  const next = filterFrom(nextStage, kept)
+  appliedFilter.value = next
+  viewFilter.value = next
+  search()
+}
 
 const { loading, refresh: load } = useLoader(
   () => {
@@ -34,8 +88,7 @@ const { loading, refresh: load } = useLoader(
       end_date: importEnd.value || ''
     })
     const status = appliedFilter.value
-    if (status === 'pending') params.set('pending_only', 'true')
-    else if (status !== 'all') params.set('review_filter', status)
+    if (status !== 'all') params.set('review_filter', status)
     return api('/accounts?' + params)
   },
   (data) => {
@@ -51,13 +104,11 @@ function search() {
   trail.value = []
   void load()
 }
-function onStatusChange(value: AccountViewFilter) {
-  appliedFilter.value = value
-  search()
-}
 watch(viewFilter, (value) => {
   if (value === appliedFilter.value) return
   appliedFilter.value = value
+  stage.value = stageOf(value)
+  result.value = resultOf(value)
   search()
 })
 function nextPage() {
@@ -75,6 +126,8 @@ function resetFilters() {
   importStart.value = ''
   importEnd.value = ''
   orgFilter.value = 0
+  stage.value = 'all'
+  result.value = 'all'
   appliedFilter.value = 'all'
   viewFilter.value = 'all'
   search()
@@ -82,21 +135,24 @@ function resetFilters() {
 const emptyNote = computed(() => {
   const status = appliedFilter.value
   const byDateOrOrg = !!(orgFilter.value || importStart.value || importEnd.value)
-  const label =
-    status === 'pending'
-      ? '待审账号'
-      : status === 'customer_approved'
-        ? '客户通过的账号'
-        : status === 'customer_rejected'
-          ? '客户不通过的账号'
-          : '账号'
-  if (status === 'pending' && !byDateOrOrg) return '暂无待审账号，已审核结果可在审核日志中查看'
+  const labels: Partial<Record<AccountViewFilter, string>> = {
+    pending: '待终审账号',
+    beike_approved: '贝壳审核通过的账号',
+    rejected: '贝壳审核不通过的账号',
+    customer_any: '已有客户审核结果的账号',
+    customer_approved: '客户通过的账号',
+    customer_rejected: '客户驳回的账号'
+  }
+  const label = labels[status] || '账号'
+  if (status === 'pending' && !byDateOrOrg) return '暂无待终审账号，已审核结果可在审核日志中查看'
   if (byDateOrOrg || status !== 'all') return `当前筛选条件下暂无${label}`
   return '暂无账号'
 })
 const disableStart = (value: Date) => !!importEnd.value && dateKey(value) > importEnd.value
 const disableEnd = (value: Date) => !!importStart.value && dateKey(value) < importStart.value
 
+stage.value = stageOf(appliedFilter.value)
+result.value = resultOf(appliedFilter.value)
 void load()
 defineExpose({ refresh: load })
 </script>
@@ -148,18 +204,31 @@ defineExpose({ refresh: load })
       <div class="gallery-filter-row">
         <span class="gallery-filter-label">状态</span>
         <el-select
-          v-model="viewFilter"
-          class="gallery-filter-select"
-          aria-label="审核状态筛选"
-          @change="onStatusChange"
+          :model-value="stage"
+          class="gallery-filter-select gallery-status-select"
+          aria-label="审核方"
+          @change="applySelection($event, result)"
         >
-          <el-option label="全部状态" value="all" />
-          <el-option label="待审" value="pending" />
-          <el-option label="客户通过" value="customer_approved" />
-          <el-option label="客户不通过" value="customer_rejected" />
+          <el-option label="全部" value="all" />
+          <el-option label="贝壳审核" value="beike" />
+          <el-option label="客户审核" value="customer" />
+        </el-select>
+        <el-select
+          :model-value="result"
+          class="gallery-filter-select gallery-status-select"
+          aria-label="审核结果"
+          :disabled="stage === 'all'"
+          @change="applySelection(stage, $event)"
+        >
+          <el-option
+            v-for="option in resultOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
         </el-select>
         <el-button
-          v-if="importStart || importEnd || orgFilter || appliedFilter !== 'all'"
+          v-if="importStart || importEnd || orgFilter || stage !== 'all'"
           class="gallery-filter-reset"
           @click="resetFilters"
         >

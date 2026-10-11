@@ -55,10 +55,14 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 		filter += ` AND a.status='REJECTED'`
 	case "distributed":
 		filter += ` AND a.distribute_time IS NOT NULL`
+	case "beike_approved":
+		filter += ` AND a.review_state='APPROVED'`
 	case "customer_approved":
 		filter += ` AND a.customer_audit_status='审核通过'`
 	case "customer_rejected":
 		filter += ` AND a.customer_audit_status='审核不通过'`
+	case "customer_any":
+		filter += ` AND a.customer_audit_status IN ('审核通过','审核不通过')`
 	case "pending_distribution":
 		filter += ` AND a.status='EXPORTED' AND a.distribute_time IS NULL`
 	case "", "total":
