@@ -271,54 +271,54 @@ defineExpose({ refresh: load })
           <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
         </el-select>
       </label>
-      <label class="dashboard-range">
-        <span>时间</span>
-        <el-date-picker
-          v-model="dashboardRange"
-          type="daterange"
-          value-format="YYYY-MM-DD"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-        />
-      </label>
-      <label class="dashboard-time-basis">
-        <span>维度</span>
-        <el-select v-model="dashboardTimeBasis" @change="applyDashboard">
-          <el-option label="提报时间" value="storage" />
-          <el-option label="分发数据时间" value="distribute" />
-        </el-select>
-      </label>
-      <div class="dashboard-shortcuts">
-        <el-button :icon="Calendar" @click="dashboardQuick(1)">当日</el-button>
-        <el-button @click="dashboardQuick(2)">近一天</el-button>
-        <el-button @click="dashboardQuick(7)">近7天</el-button>
-        <el-button @click="dashboardQuick(30)">近30天</el-button>
-      </div>
-    </div>
-    <div class="dashboard-filter-footer">
-      <div class="dashboard-filter-actions">
-        <el-button type="primary" :icon="Search" :loading="loading" @click="applyDashboard"
-          >应用筛选</el-button
-        >
-        <el-button @click="clearDashboard()">清空</el-button>
-        <el-button
-          v-if="global"
-          type="success"
-          :icon="Download"
-          :loading="busy"
-          @click="dashboardExport"
-          >导出结果</el-button
-        >
-        <el-tooltip
-          v-if="global"
-          content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
-          placement="top"
-        >
-          <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
-            <el-icon><InfoFilled /></el-icon>
-          </span>
-        </el-tooltip>
+      <div class="dashboard-filter-line">
+        <label class="dashboard-range">
+          <span>时间</span>
+          <el-date-picker
+            v-model="dashboardRange"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+          />
+        </label>
+        <label class="dashboard-time-basis">
+          <span>维度</span>
+          <el-select v-model="dashboardTimeBasis" @change="applyDashboard">
+            <el-option label="提报时间" value="storage" />
+            <el-option label="分发数据时间" value="distribute" />
+          </el-select>
+        </label>
+        <div class="dashboard-shortcuts">
+          <el-button :icon="Calendar" @click="dashboardQuick(1)">当日</el-button>
+          <el-button @click="dashboardQuick(2)">近一天</el-button>
+          <el-button @click="dashboardQuick(7)">近7天</el-button>
+          <el-button @click="dashboardQuick(30)">近30天</el-button>
+        </div>
+        <div class="dashboard-filter-actions">
+          <el-button type="primary" :icon="Search" :loading="loading" @click="applyDashboard"
+            >应用筛选</el-button
+          >
+          <el-button @click="clearDashboard()">清空</el-button>
+          <el-button
+            v-if="global"
+            type="success"
+            :icon="Download"
+            :loading="busy"
+            @click="dashboardExport"
+            >导出结果</el-button
+          >
+          <el-tooltip
+            v-if="global"
+            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
+            placement="top"
+          >
+            <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
+              <el-icon><InfoFilled /></el-icon>
+            </span>
+          </el-tooltip>
+        </div>
       </div>
     </div>
   </section>

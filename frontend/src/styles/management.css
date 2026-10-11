@@ -833,10 +833,18 @@ body .history-overview .history-metric {
 }
 .dashboard-filter-bar {
   display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  width: max-content;
+  max-width: 100%;
+}
+.dashboard-filter-line {
+  display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  width: 100%;
+  max-width: 100%;
 }
 .dashboard-filter-bar .dashboard-range,
 .dashboard-filter-bar .dashboard-time-basis {
@@ -862,8 +870,7 @@ body .history-overview .history-metric {
 }
 .dashboard-filter-bar .el-input__wrapper,
 .dashboard-filter-bar .el-select__wrapper,
-.dashboard-filter-footer .el-input__wrapper,
-.dashboard-filter-footer .el-button {
+.dashboard-filter-actions .el-button {
   min-height: 32px;
   border-radius: 8px;
 }
@@ -891,20 +898,12 @@ body .history-overview .history-metric {
 .dashboard-shortcuts .el-button + .el-button {
   margin-left: 0;
 }
-.dashboard-filter-footer {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  width: 100%;
-  margin-top: 10px;
-}
-.dashboard-filter-footer .el-button {
+.dashboard-filter-actions .el-button {
   margin: 0;
   height: 32px;
   border-radius: 8px;
 }
-.dashboard-filter-footer .el-button + .el-button {
+.dashboard-filter-actions .el-button + .el-button {
   margin-left: 0;
 }
 .dashboard-filter-actions,
@@ -912,7 +911,7 @@ body .history-overview .history-metric {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: auto;
+  margin-left: 0;
 }
 .dashboard-export-tip {
   display: inline-flex;
@@ -930,7 +929,7 @@ body .history-overview .history-metric {
   gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
-  margin-left: auto;
+  margin-left: 16px;
 }
 .filter-pills span {
   display: inline-flex;
@@ -954,6 +953,10 @@ body .history-overview .history-metric {
   }
 }
 @media (max-width: 600px) {
+  .dashboard-filter-bar,
+  .dashboard-filter-line {
+    width: 100%;
+  }
   .dashboard-filter-bar .dashboard-range,
   .dashboard-filter-bar .dashboard-range .el-date-editor,
   .dashboard-filter-bar .dashboard-time-basis,
@@ -976,11 +979,6 @@ body .history-overview .history-metric {
 .dashboard-core-kpis .dashboard-history-kpi {
   background: #fff;
   border-color: #e5ebf3;
-}
-@media (max-width: 600px) {
-  .dashboard-filter-footer span {
-    margin-left: 0;
-  }
 }
 
 .inline-import-result {
