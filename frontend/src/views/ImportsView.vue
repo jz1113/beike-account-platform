@@ -144,24 +144,8 @@ function resetFilters() {
       <span v-if="running" class="processing-indicator">{{ running }} 个任务处理中 · 自动刷新</span>
       <span v-else>每块最近 100 批</span>
     </div>
-    <div class="table-tools">
-      <el-input
-        v-model="search"
-        placeholder="搜索文件名 / 机构 / 批次"
-        :prefix-icon="Search"
-        clearable
-      />
-      <el-select v-model="stateFilter" placeholder="全部状态" clearable>
-        <el-option label="处理中" value="RUNNING" />
-        <el-option label="排队中" value="QUEUED" />
-        <el-option label="已完成" value="COMPLETED" />
-        <el-option label="失败" value="FAILED" />
-      </el-select>
-      <el-button @click="resetFilters">重置</el-button>
-      <el-checkbox v-model="compact" class="density-control">紧凑行距</el-checkbox>
-    </div>
-
-    <div class="dashboard-chart-tabs" role="tablist" aria-label="导入导出来源">
+    <div class="import-hub-toolbar">
+      <div class="dashboard-chart-tabs" role="tablist" aria-label="导入导出来源">
       <button
         v-for="tab in tabs"
         :key="tab.id"
@@ -173,6 +157,23 @@ function resetFilters() {
       >
         {{ tab.title }} <em>{{ tab.count }}</em>
       </button>
+      </div>
+      <div class="table-tools">
+        <el-input
+          v-model="search"
+          placeholder="搜索文件名 / 机构 / 批次"
+          :prefix-icon="Search"
+          clearable
+        />
+        <el-select v-model="stateFilter" placeholder="全部状态" clearable>
+          <el-option label="处理中" value="RUNNING" />
+          <el-option label="排队中" value="QUEUED" />
+          <el-option label="已完成" value="COMPLETED" />
+          <el-option label="失败" value="FAILED" />
+        </el-select>
+        <el-button @click="resetFilters">重置</el-button>
+        <el-checkbox v-model="compact" class="density-control">紧凑行距</el-checkbox>
+      </div>
     </div>
 
     <template v-if="showingImports">
@@ -318,6 +319,27 @@ function resetFilters() {
 </template>
 
 <style scoped>
+.import-hub-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 16px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.import-hub-toolbar .dashboard-chart-tabs {
+  flex: 1 1 420px;
+  margin: 0;
+}
+.import-hub-toolbar .table-tools {
+  margin: 0;
+}
+.import-hub :deep(.el-table .el-table__cell) {
+  height: 44px;
+}
+.import-hub :deep(.el-table__empty-block) {
+  min-height: 88px;
+}
 .dashboard-chart-tabs {
   margin-top: 4px;
 }

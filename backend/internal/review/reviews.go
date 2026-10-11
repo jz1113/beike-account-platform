@@ -203,6 +203,13 @@ func reviewLogLimit(r *http.Request) int {
 	return limit
 }
 
+func reviewOrgID(r *http.Request, u platform.User) int64 {
+	if !u.Global() {
+		return 0
+	}
+	return platform.QueryID(r, "org_id")
+}
+
 func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	decision, err := reviewDecision(r)
 	if err != nil {
@@ -214,7 +221,7 @@ func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}
 	var out []map[string]any
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT l.id,a.nickname,a.account_id,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) AND ($4::timestamptz IS NULL OR l.created_at >= $4) AND ($5::timestamptz IS NULL OR l.created_at < $5) ORDER BY l.id DESC LIMIT $6`, platform.QueryID(r, "before"), r.URL.Query().Get("q"), decision, start, end, reviewLogLimit(r))
+		rows, e := tx.Query(r.Context(), `SELECT l.id,a.nickname,a.account_id,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) AND ($4::timestamptz IS NULL OR l.created_at >= $4) AND ($5::timestamptz IS NULL OR l.created_at < $5) AND ($6::bigint=0 OR l.org_id=$6) ORDER BY l.id DESC LIMIT $7`, platform.QueryID(r, "before"), r.URL.Query().Get("q"), decision, start, end, reviewOrgID(r, u), reviewLogLimit(r))
 		if e != nil {
 			return e
 		}
@@ -247,7 +254,7 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 		return e
 	}
 	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT a.nickname,a.account_id,o.name,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) ORDER BY l.id DESC`, decision, start, end)
+		rows, e := tx.Query(r.Context(), `SELECT a.nickname,a.account_id,o.name,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) AND ($4::bigint=0 OR l.org_id=$4) ORDER BY l.id DESC`, decision, start, end, reviewOrgID(r, u))
 		if e != nil {
 			return e
 		}

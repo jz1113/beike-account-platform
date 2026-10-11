@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
-import { House, Lock, User as UserIcon } from '@element-plus/icons-vue'
+import { Lock, User as UserIcon } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'
 import { roleNames } from '../constants/labels'
@@ -128,9 +128,5 @@ const save = () =>
         >
       </el-form>
     </section>
-    <button type="button" class="profile-home-action" @click="emit('navigate', 'accounts')">
-      <el-icon><House /></el-icon>
-      返回首页
-    </button>
   </section>
 </template>

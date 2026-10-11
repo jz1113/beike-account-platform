@@ -894,8 +894,9 @@
   width: 100%;
   min-height: 64px;
   padding: 12px 28px;
-  background: #3b86d8;
-  color: #fff;
+  background: #f5f7fb;
+  color: #31435f;
+  border-bottom: 1px solid #e6edf5;
 }
 .profile-welcome {
   display: flex;
@@ -921,7 +922,7 @@
 .profile-welcome-header nav {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 8px;
   margin-left: auto;
   flex-wrap: wrap;
 }
@@ -929,31 +930,34 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border: 0;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.16);
-  color: #fff;
-  padding: 10px 14px;
-  font-size: 15px;
-  font-weight: 400;
+  border: 1px solid #c5d0de;
+  border-radius: 999px;
+  background: transparent;
+  color: #5c6b82;
+  padding: 8px 16px;
+  font-size: 14px;
+  font-weight: 500;
 }
 .profile-welcome-header nav button:hover {
-  background: rgba(255, 255, 255, 0.28);
+  background: #f4f7fb;
 }
 .profile-welcome-header nav button.is-current {
-  background: rgba(255, 255, 255, 0.34);
+  border-color: #3b86d8;
+  color: #3b86d8;
+  background: transparent;
 }
 .profile-welcome-header nav button:focus-visible {
-  outline: 2px solid #fff;
+  outline: 2px solid #3b86d8;
   outline-offset: 2px;
 }
 .profile-welcome-header nav button.profile-logout {
-  background: #fff;
-  color: #c84545;
+  border-color: #e15b6a;
+  background: transparent;
+  color: #d14343;
 }
 .profile-welcome-header nav button.profile-logout:hover {
-  background: #fff4f4;
-  color: #a83838;
+  background: #fff6f7;
+  color: #c43838;
 }
 .profile-page {
   display: flex;
@@ -986,17 +990,17 @@
   justify-content: center;
   gap: 8px;
   min-width: 156px;
-  height: 48px;
+  height: 44px;
   padding: 0 18px;
-  border: 0;
-  border-radius: 6px;
-  background: #3b86d8;
-  color: #fff;
+  border: 1px solid #3b86d8;
+  border-radius: 999px;
+  background: transparent;
+  color: #3b86d8;
   font-size: 15px;
   font-weight: 600;
 }
 .profile-function-row button:hover {
-  background: #2f74c0;
+  background: #f3f8fd;
 }
 .profile-function-row button:focus-visible {
   outline: 2px solid #3b86d8;
@@ -1038,27 +1042,6 @@
   width: 100%;
   height: 48px;
   margin-top: 4px;
-}
-.profile-home-action {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  width: 100%;
-  height: 48px;
-  border: 1px solid #3b86d8;
-  border-radius: 6px;
-  background: #fff;
-  color: #3b86d8;
-  font-size: 15px;
-  font-weight: 650;
-}
-.profile-home-action:hover {
-  background: #f3f8fd;
-}
-.profile-home-action:focus-visible {
-  outline: 2px solid #3b86d8;
-  outline-offset: 2px;
 }
 @media (max-width: 600px) {
   .profile-welcome-header {

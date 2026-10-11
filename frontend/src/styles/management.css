@@ -500,13 +500,17 @@ body .management-topbar button:focus-visible {
   padding: 18px 24px 22px;
 }
 .org-inline-row {
-  display: flex;
+  display: grid;
+  grid-template-columns: 28px minmax(140px, 200px) minmax(0, 1fr) minmax(0, 1fr) auto;
   align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  min-height: 44px;
-  padding: 5px 0;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px 0;
+  border-bottom: 1px solid #eef2f6;
   font-size: 15px;
+}
+.org-inline-children .org-inline-row {
+  grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) minmax(0, 1fr) auto;
 }
 .org-inline-row strong {
   font-weight: 600;
@@ -518,11 +522,17 @@ body .management-topbar button:focus-visible {
   font-size: 13px;
 }
 .org-inline-description {
+  min-width: 0;
+  overflow: hidden;
   color: #788494;
-  border-left: 1px solid #dfe4eb;
-  padding-left: 9px;
-  margin-right: 4px;
   font-size: 14px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.org-ops {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
 }
 .org-inline-row .el-button {
   margin: 0;
@@ -571,6 +581,12 @@ body .management-topbar button:focus-visible {
 }
 .org-inline-children {
   margin-left: 28px;
+  padding-left: 16px;
+  border-left: 2px solid #e3eaf3;
+}
+.management-users .el-table__inner-wrapper::before,
+.management-users .el-table::before {
+  display: none;
 }
 .org-child-line {
   color: #c0cad7;
@@ -584,8 +600,16 @@ body .management-topbar button:focus-visible {
   .organization-reference-body {
     padding: 14px;
   }
-  .org-inline-row {
-    row-gap: 8px;
+  .org-inline-row,
+  .org-inline-children .org-inline-row {
+    grid-template-columns: 28px minmax(0, 1fr);
+  }
+  .org-inline-children .org-inline-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .org-ops {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
   }
   .organization-reference-heading {
     padding: 18px 14px;

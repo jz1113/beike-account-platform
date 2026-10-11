@@ -5,11 +5,12 @@ import { ElMessage } from '../plugins/element'
 import { api, download } from '../api'
 import { date, dateKey } from '../utils/format'
 
-defineProps<{ user: any }>()
+const props = defineProps<{ user: any; organizations: any[] }>()
 
 const pageSizes = [20, 50, 100]
 const items = ref<any[]>([])
 const decision = ref('ALL')
+const orgFilter = ref(0)
 const startDate = ref('')
 const endDate = ref('')
 const pageSize = ref(50)
@@ -20,13 +21,17 @@ const before = ref(0)
 const trail = ref<number[]>([])
 let sequence = 0
 
-const filtered = computed(() => decision.value !== 'ALL' || !!startDate.value || !!endDate.value)
+const supplierOrgs = computed(() => props.organizations.filter((o) => o.kind === 'SUPPLIER'))
+const filtered = computed(
+  () => decision.value !== 'ALL' || orgFilter.value > 0 || !!startDate.value || !!endDate.value
+)
 const disableStart = (value: Date) => !!endDate.value && dateKey(value) > endDate.value
 const disableEnd = (value: Date) => !!startDate.value && dateKey(value) < startDate.value
 
 function filterParams() {
   return new URLSearchParams({
     decision: decision.value === 'ALL' ? '' : decision.value,
+    org_id: orgFilter.value > 0 ? String(orgFilter.value) : '',
     start_date: startDate.value || '',
     end_date: endDate.value || ''
   })
@@ -57,6 +62,7 @@ function search() {
 }
 function resetFilters() {
   decision.value = 'ALL'
+  orgFilter.value = 0
   startDate.value = ''
   endDate.value = ''
   search()
@@ -75,7 +81,8 @@ function previous() {
 function downloadName() {
   const result =
     decision.value === 'APPROVED' ? '通过' : decision.value === 'REJECTED' ? '驳回' : '全部'
-  const range = [startDate.value, endDate.value].filter(Boolean).join('_')
+  const orgName = supplierOrgs.value.find((o) => o.id === orgFilter.value)?.name
+  const range = [orgName, startDate.value, endDate.value].filter(Boolean).join('_')
   return range ? `审核日志-${result}-${range}.xlsx` : `审核日志-${result}.xlsx`
 }
 async function downloadLogs() {
@@ -124,6 +131,17 @@ onMounted(load)
             @change="search"
           />
         </div>
+        <el-select
+          v-if="user.role === 'SUPER_ADMIN'"
+          v-model="orgFilter"
+          class="review-org-select"
+          aria-label="机构筛选"
+          :disabled="downloading"
+          @change="search"
+        >
+          <el-option label="全部机构" :value="0" />
+          <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
+        </el-select>
         <el-select
           v-model="decision"
           aria-label="审核结果"
@@ -224,6 +242,9 @@ onMounted(load)
 }
 .log-result-tools > .el-select {
   width: 128px;
+}
+.log-result-tools > .review-org-select {
+  width: 148px;
 }
 .log-page-size {
   display: flex;

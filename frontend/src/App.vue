@@ -982,7 +982,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           :groups="groupList"
           @navigate="go"
         />
-        <ReviewLogsView v-if="page === 'review-logs'" :user="me" />
+        <ReviewLogsView v-if="page === 'review-logs'" :user="me" :organizations="orgs" />
         <AccountsView
           v-if="page === 'accounts'"
           :key="me.id"
