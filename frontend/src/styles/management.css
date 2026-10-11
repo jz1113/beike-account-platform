@@ -907,6 +907,7 @@ body .history-overview .history-metric {
 .dashboard-filter-footer .el-button + .el-button {
   margin-left: 0;
 }
+.dashboard-filter-actions,
 .dashboard-export-actions {
   display: flex;
   align-items: center;
@@ -962,6 +963,7 @@ body .history-overview .history-metric {
     flex-basis: 100%;
     white-space: normal;
   }
+  .dashboard-filter-actions,
   .dashboard-export-actions,
   .filter-pills {
     margin-left: 0;

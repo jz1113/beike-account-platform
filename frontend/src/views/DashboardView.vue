@@ -173,11 +173,6 @@ async function loadExportBatches() {
   }
 }
 
-function openExportBatches() {
-  exportBatchesOpen.value = true
-  void loadExportBatches()
-}
-
 async function downloadExportBatch(row: { id: number; created_at: string; note?: string }) {
   if (downloadingId.value) return
   downloadingId.value = row.id
@@ -269,6 +264,13 @@ defineExpose({ refresh: load })
       </div>
     </div>
     <div class="dashboard-filter-bar">
+      <label v-if="global" class="dashboard-time-basis dashboard-org">
+        <span>机构</span>
+        <el-select v-model="dashboardOrg" aria-label="机构筛选">
+          <el-option label="全部机构" :value="0" />
+          <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
+        </el-select>
+      </label>
       <label class="dashboard-range">
         <span>时间</span>
         <el-date-picker
@@ -287,13 +289,6 @@ defineExpose({ refresh: load })
           <el-option label="分发数据时间" value="distribute" />
         </el-select>
       </label>
-      <label v-if="global" class="dashboard-time-basis dashboard-org">
-        <span>机构</span>
-        <el-select v-model="dashboardOrg" aria-label="机构筛选">
-          <el-option label="全部机构" :value="0" />
-          <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
-        </el-select>
-      </label>
       <div class="dashboard-shortcuts">
         <el-button :icon="Calendar" @click="dashboardQuick(1)">当日</el-button>
         <el-button @click="dashboardQuick(2)">近一天</el-button>
@@ -302,15 +297,21 @@ defineExpose({ refresh: load })
       </div>
     </div>
     <div class="dashboard-filter-footer">
-      <el-button type="primary" :icon="Search" :loading="loading" @click="applyDashboard"
-        >应用筛选</el-button
-      >
-      <el-button @click="clearDashboard()">清空</el-button>
-      <div v-if="global" class="dashboard-export-actions">
-        <el-button type="success" :icon="Download" :loading="busy" @click="dashboardExport"
+      <div class="dashboard-filter-actions">
+        <el-button type="primary" :icon="Search" :loading="loading" @click="applyDashboard"
+          >应用筛选</el-button
+        >
+        <el-button @click="clearDashboard()">清空</el-button>
+        <el-button
+          v-if="global"
+          type="success"
+          :icon="Download"
+          :loading="busy"
+          @click="dashboardExport"
           >导出结果</el-button
         >
         <el-tooltip
+          v-if="global"
           content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
           placement="top"
         >
@@ -318,7 +319,6 @@ defineExpose({ refresh: load })
             <el-icon><InfoFilled /></el-icon>
           </span>
         </el-tooltip>
-        <el-button @click="openExportBatches">导出批次</el-button>
       </div>
     </div>
   </section>
