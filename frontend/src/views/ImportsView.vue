@@ -146,17 +146,17 @@ function resetFilters() {
     </div>
     <div class="import-hub-toolbar">
       <div class="dashboard-chart-tabs" role="tablist" aria-label="导入导出来源">
-      <button
-        v-for="tab in tabs"
-        :key="tab.id"
-        type="button"
-        role="tab"
-        :aria-selected="activeTab === tab.id"
-        :class="{ active: activeTab === tab.id }"
-        @click="selectTab(tab.id)"
-      >
-        {{ tab.title }} <em>{{ tab.count }}</em>
-      </button>
+        <button
+          v-for="tab in tabs"
+          :key="tab.id"
+          type="button"
+          role="tab"
+          :aria-selected="activeTab === tab.id"
+          :class="{ active: activeTab === tab.id }"
+          @click="selectTab(tab.id)"
+        >
+          {{ tab.title }} <em>{{ tab.count }}</em>
+        </button>
       </div>
       <div class="table-tools">
         <el-input
