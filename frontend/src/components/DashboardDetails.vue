@@ -28,7 +28,7 @@ const labels: Record<string, string> = {
   distributed: '已分发',
   customer_approved: '客户审核通过',
   customer_rejected: '客户审核不通过',
-  pending_distribution: '待分发'
+  pending_distribution: '待评级'
 }
 const distributionStates = new Set([
   'distributed',

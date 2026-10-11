@@ -323,8 +323,7 @@ defineExpose({ refresh: load })
     </div>
   </section>
   <div class="dashboard-section-head">
-    <h3>流转进度</h3>
-    <b>共 {{ count(summary.total) }}</b>
+    <h3>数据详情</h3>
   </div>
   <div class="dashboard-kpis dashboard-core-kpis">
     <article
@@ -351,22 +350,8 @@ defineExpose({ refresh: load })
   <div class="dashboard-section-head">
     <h3>数据质量</h3>
     <span v-if="distributeBasis" class="section-note">导入失败按提报时间，不随分发日</span>
-    <b>导入失败 {{ count(summary.import_failed) }}</b>
   </div>
   <div class="dashboard-quality-bar">
-    <button
-      type="button"
-      class="quality-item failed"
-      title="重复和异常的导入行没有入库，可在导入/导出中下载明细"
-      @click="go('imports')"
-    >
-      <span>导入失败</span>
-      <small
-        >重复 {{ count(summary.import_duplicate) }} · 异常
-        {{ count(summary.import_rejected) }}</small
-      >
-      <strong>{{ count(summary.import_failed) }}</strong>
-    </button>
     <button
       v-if="global"
       type="button"
@@ -377,12 +362,24 @@ defineExpose({ refresh: load })
       <span>有效历史数据</span>
       <strong>{{ summary.history ? count(summary.history.accepted) : '—' }}</strong>
     </button>
+    <button
+      type="button"
+      class="quality-item failed"
+      title="重复和异常的导入行没有入库，可在导入/导出中下载明细"
+      @click="go('imports')"
+    >
+      <span>导入失败</span>
+      <strong>{{ count(summary.import_failed) }}</strong>
+      <small
+        >重复 {{ count(summary.import_duplicate) }} · 异常
+        {{ count(summary.import_rejected) }}</small
+      >
+    </button>
   </div>
   <div class="dashboard-distribution-section">
     <div class="dashboard-section-head">
       <h3>{{ global ? '客户审核及评级' : '客户审核结果 · 本机构' }}</h3>
       <span v-if="!global" class="section-note">查看本机构账号的客户审核与评级结果</span>
-      <b>已分发 {{ count(summary.distributed) }}</b>
       <div v-if="!global" class="dashboard-distribution-actions">
         <el-button type="primary" plain size="small" @click="openApprovedAccounts"
           >前往工作台查看评级账号</el-button
@@ -575,7 +572,7 @@ defineExpose({ refresh: load })
         label="客户通过"
         align="right"
       /><el-table-column prop="customer_rejected" label="客户不通过" align="right" />
-      <el-table-column prop="pending_distribution" label="待分发" align="right" /><el-table-column
+      <el-table-column prop="pending_distribution" label="待评级" align="right" /><el-table-column
         label="导入失败"
         min-width="128"
         align="right"

@@ -929,7 +929,7 @@ body .history-overview .history-metric {
   gap: 8px;
   flex-wrap: wrap;
   flex-shrink: 0;
-  margin-left: 16px;
+  margin-left: auto;
 }
 .filter-pills span {
   display: inline-flex;
