@@ -655,7 +655,7 @@ func processImport(ctx context.Context, id int64) error {
 	if e != nil {
 		return e
 	}
-	return platform.Transaction(ctx, system, func(tx pgx.Tx) error {
+	e = platform.Transaction(ctx, system, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(ctx, `CREATE TEMP TABLE staged_rows(batch_id bigint, org_id bigint, row_no integer, raw jsonb, platform text, nickname text, account_id text, homepage text, url_key text, followers bigint, outcome text, reason text, category text, reporter text) ON COMMIT DROP`); e != nil {
 			return e
 		}
