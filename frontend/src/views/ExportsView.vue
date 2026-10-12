@@ -48,8 +48,12 @@ const confirmExport = (id: number) =>
     ElMessage.success('已确认登记')
     await refresh(true)
   })
-const downloadFile = (row: { id: number; created_at: string; note?: string }) =>
-  run(() => download(`/exports/${row.id}/file`, exportBatchFilename(row)))
+const downloadFile = (row: {
+  id: number
+  created_at: string
+  batch_no?: number
+  org_name?: string
+}) => run(() => download(`/exports/${row.id}/file`, exportBatchFilename(row)))
 const downloadFailures = () => run(() => download('/rejections.xlsx', '导入及交付失败明细.xlsx'))
 
 void refresh()
@@ -76,7 +80,7 @@ defineExpose({ refresh })
       <el-button link type="primary" @click="downloadFailures">下载无法导出明细</el-button>
     </div>
     <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次">
-      <el-table-column label="导出时间-批次描述" min-width="260">
+      <el-table-column label="日期-时间-批次数-机构" min-width="360">
         <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" />

@@ -504,7 +504,12 @@ async function showRows(batch: any, direction: 'first' | 'next' | 'previous' = '
     dialog.value = 'rows'
   })
 }
-async function downloadExportBatch(row: { id: number; created_at: string; note?: string }) {
+async function downloadExportBatch(row: {
+  id: number
+  created_at: string
+  batch_no?: number
+  org_name?: string
+}) {
   if (downloadingExportId.value) return
   downloadingExportId.value = row.id
   try {

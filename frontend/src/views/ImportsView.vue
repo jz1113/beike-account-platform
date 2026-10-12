@@ -294,7 +294,7 @@ function resetFilters() {
     <template v-else>
       <p v-if="!exportRows.length" class="batch-empty">暂无导出批次</p>
       <el-table v-else :data="exportRows" empty-text="暂无导出批次">
-        <el-table-column label="导出时间-批次描述" min-width="280">
+        <el-table-column label="日期-时间-批次数-机构" min-width="360">
           <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
         </el-table-column>
         <el-table-column label="导出条数" width="120" align="right">

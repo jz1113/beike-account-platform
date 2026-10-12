@@ -173,7 +173,12 @@ async function loadExportBatches() {
   }
 }
 
-async function downloadExportBatch(row: { id: number; created_at: string; note?: string }) {
+async function downloadExportBatch(row: {
+  id: number
+  created_at: string
+  batch_no?: number
+  org_name?: string
+}) {
   if (downloadingId.value) return
   downloadingId.value = row.id
   try {
@@ -641,14 +646,16 @@ defineExpose({ refresh: load })
     width="680px"
     append-to-body
   >
-    <p class="dashboard-batch-hint">按「导出时间-批次描述」分辨。表格丢失后，点对应行重新下载。</p>
+    <p class="dashboard-batch-hint">
+      按「日期-时间-批次数-机构」分辨。表格丢失后，点对应行重新下载。
+    </p>
     <el-table
       v-loading="exportBatchesLoading"
       :data="exportBatches"
       empty-text="暂无导出批次"
       max-height="420"
     >
-      <el-table-column label="导出时间-批次描述" min-width="280">
+      <el-table-column label="日期-时间-批次数-机构" min-width="360">
         <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" width="110" />

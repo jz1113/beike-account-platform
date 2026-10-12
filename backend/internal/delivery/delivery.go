@@ -350,7 +350,7 @@ func Exports(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if !u.Global() {
 		return platform.ErrForbidden
 	}
-	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,accepted,rejected,auto_confirm,note,created_at FROM exports WHERE accepted>0 ORDER BY id DESC LIMIT 100`)
+	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,accepted,rejected,auto_confirm,note,created_at,batch_no,org_name FROM (SELECT e.id,e.accepted,e.rejected,e.auto_confirm,e.note,e.created_at,row_number() OVER (ORDER BY e.created_at,e.id) AS batch_no,COALESCE((SELECT string_agg(DISTINCT o.name,'、' ORDER BY o.name) FROM export_items ei JOIN accounts a ON a.id=ei.account_id JOIN organizations o ON o.id=a.org_id WHERE ei.export_id=e.id),'') AS org_name FROM exports e WHERE e.accepted>0) t ORDER BY id DESC LIMIT 100`)
 	if e != nil {
 		return e
 	}

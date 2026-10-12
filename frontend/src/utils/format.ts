@@ -18,14 +18,26 @@ export const shortDate = (v: string) => {
 /** 千分位数字。 */
 export const count = (v: number) => Number(v || 0).toLocaleString()
 
-/** 导出批次的分辨名：导出时间-批次描述。 */
-export function exportBatchLabel(row: { id: number; created_at: string; note?: string }) {
-  const desc = String(row.note || '').trim() || `批次${row.id}`
-  return `${date(row.created_at)}-${desc}`
+/** 导出批次的分辨名：日期 时间-批次数-机构。 */
+export function exportBatchLabel(row: {
+  id: number
+  created_at: string
+  batch_no?: number
+  org_name?: string
+}) {
+  const seq = row.batch_no || row.id
+  const org = String(row.org_name || '').trim()
+  const base = `${date(row.created_at)}-${seq}`
+  return org ? `${base}-${org}` : base
 }
 
 /** 与列表同一套名称，去掉文件名不能使用的字符。 */
-export function exportBatchFilename(row: { id: number; created_at: string; note?: string }) {
+export function exportBatchFilename(row: {
+  id: number
+  created_at: string
+  batch_no?: number
+  org_name?: string
+}) {
   const safe = exportBatchLabel(row).replace(/[\\/:*?"<>|\s]/g, '')
   return `终审通过账号-${safe}.xlsx`
 }
