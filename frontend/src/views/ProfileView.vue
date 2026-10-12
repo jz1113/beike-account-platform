@@ -22,6 +22,7 @@ const currentPassword = ref('')
 const password = ref('')
 const wecomEnabled = ref(false)
 const wecomURL = ref('')
+const wecomDeadline = ref('18:00')
 const wecomSaving = ref(false)
 const wecomSending = ref(false)
 const superAdmin = computed(() => props.me.role === 'SUPER_ADMIN')
@@ -41,6 +42,7 @@ const loadWecom = async () => {
     const data = await api('/wecom/digest')
     wecomEnabled.value = !!data.enabled
     wecomURL.value = data.webhook_url || ''
+    wecomDeadline.value = data.deadline || '18:00'
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日报配置读取失败')
   }
@@ -50,10 +52,12 @@ const saveWecom = async () => {
   try {
     const data = await api('/wecom/digest', 'PUT', {
       enabled: wecomEnabled.value,
-      webhook_url: wecomURL.value.trim()
+      webhook_url: wecomURL.value.trim(),
+      deadline: wecomDeadline.value
     })
     wecomEnabled.value = !!data.enabled
     wecomURL.value = data.webhook_url || ''
+    wecomDeadline.value = data.deadline || wecomDeadline.value
     ElMessage.success('日报配置已保存')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日报配置保存失败')
@@ -65,7 +69,7 @@ const sendWecom = async () => {
   wecomSending.value = true
   try {
     const data = await api('/wecom/digest/send', 'POST', {})
-    ElMessage.success(`已发送 ${data.day} 的日报`)
+    ElMessage.success(`已推送 ${data.day} 截至 ${data.deadline} 的日报`)
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日报发送失败')
   } finally {
@@ -170,14 +174,26 @@ const save = () =>
         <div v-if="superAdmin" class="wecom-digest">
           <h4>企业微信日报</h4>
           <p class="wecom-digest-note">
-            每天
-            09:00（北京时间）发送前一天的总计和各机构数据。新提报是当天入库的账号，终审通过是当天最后一次审核为通过的账号，最终提报是当天导出交付的账号。
+            每天到达截止时间后，自动推送当天 0:00
+            至该时间的总计和各机构数据。新提报是该时段入库的账号，终审通过是该时段最后一次审核为通过的账号，最终提报是该时段导出交付的账号。
           </p>
           <el-form-item>
             <template #label>
               <span class="profile-field-label">每日发送</span>
             </template>
             <el-switch v-model="wecomEnabled" active-text="启用" inactive-text="停用" />
+          </el-form-item>
+          <el-form-item>
+            <template #label>
+              <span class="profile-field-label">每日截止时间</span>
+            </template>
+            <el-time-picker
+              v-model="wecomDeadline"
+              format="HH:mm"
+              value-format="HH:mm"
+              placeholder="选择截止时间"
+              :clearable="false"
+            />
           </el-form-item>
           <el-form-item>
             <template #label>
@@ -193,7 +209,7 @@ const save = () =>
               >保存配置</el-button
             >
             <el-button native-type="button" :loading="wecomSending" @click="sendWecom"
-              >发送昨日日报</el-button
+              >立即推送</el-button
             >
           </div>
         </div>

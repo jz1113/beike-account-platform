@@ -1,4 +1,4 @@
-// Package wecom 汇总前一日提报数据，并发送到企业微信群机器人。
+// Package wecom 按每日截止时间汇总当天提报数据，并发送到企业微信群机器人。
 package wecom
 
 import (
@@ -20,8 +20,8 @@ import (
 
 const (
 	maxMessageBytes = 3800
-	retryWait       = 5 * time.Minute
-	sendHour        = 9
+	pollWait        = time.Minute
+	defaultDeadline = "18:00"
 )
 
 type reviewEvent struct {
@@ -39,8 +39,9 @@ type orgStat struct {
 }
 
 type report struct {
-	Day  string
-	Orgs []orgStat
+	Day      string
+	Deadline string
+	Orgs     []orgStat
 }
 
 func (r report) totals() (submitted, approved, exported int64) {
@@ -82,8 +83,8 @@ func validateWebhook(raw string) error {
 
 func formatMessages(item report) []string {
 	submitted, approved, exported := item.totals()
-	header := fmt.Sprintf("【夸克提报日报】%s\n\n总计\n新提报 %d　终审通过 %d　最终提报 %d\n\n机构\n", item.Day, submitted, approved, exported)
-	continued := fmt.Sprintf("【夸克提报日报】%s（续）\n", item.Day)
+	header := fmt.Sprintf("【夸克提报日报】%s 截至 %s\n\n总计\n新提报 %d　终审通过 %d　最终提报 %d\n\n机构\n", item.Day, item.Deadline, submitted, approved, exported)
+	continued := fmt.Sprintf("【夸克提报日报】%s 截至 %s（续）\n", item.Day, item.Deadline)
 	lines := make([]string, 0, len(item.Orgs))
 	if len(item.Orgs) == 0 {
 		lines = append(lines, "暂无供应商机构")
@@ -108,17 +109,40 @@ func formatMessages(item report) []string {
 	return chunks
 }
 
-// schedule 返回应发送的报表日（昨天）、是否已到 09:00，以及距离下一次 09:00 的等待时间。
-func schedule(now time.Time) (day string, ready bool, wait time.Duration) {
+func parseDeadline(raw string) (time.Duration, error) {
+	raw = strings.TrimSpace(raw)
+	if len(raw) != 5 || raw[2] != ':' {
+		return 0, platform.Invalid("截止时间格式应为 HH:MM")
+	}
+	parsed, err := time.Parse("15:04", raw)
+	if err != nil {
+		return 0, platform.Invalid("截止时间格式应为 HH:MM")
+	}
+	return time.Duration(parsed.Hour())*time.Hour + time.Duration(parsed.Minute())*time.Minute, nil
+}
+
+func formatClock(offset time.Duration) string {
+	return time.Date(0, 1, 1, 0, 0, 0, 0, time.UTC).Add(offset).Format("15:04")
+}
+
+// reportingWindow 返回当天 0 点到截止时间的窗口。ready 表示北京时间已经到达截止时间。
+func reportingWindow(now time.Time, deadline time.Duration) (day string, start, end time.Time, ready bool) {
 	beijing := now.In(platform.Beijing)
 	year, month, dayOfMonth := beijing.Date()
-	today := time.Date(year, month, dayOfMonth, 0, 0, 0, 0, platform.Beijing)
-	nine := today.Add(sendHour * time.Hour)
-	day = today.AddDate(0, 0, -1).Format(platform.DateLayout)
-	if beijing.Before(nine) {
-		return day, false, nine.Sub(beijing)
+	start = time.Date(year, month, dayOfMonth, 0, 0, 0, 0, platform.Beijing)
+	end = start.Add(deadline)
+	day = start.Format(platform.DateLayout)
+	ready = !beijing.Before(end)
+	return day, start, end, ready
+}
+
+// previewWindow 是立即推送的窗口：截止前截到当前时刻，截止后截到截止时间。
+func previewWindow(now time.Time, deadline time.Duration) (day string, start, end time.Time) {
+	day, start, deadlineEnd, ready := reportingWindow(now, deadline)
+	if ready {
+		return day, start, deadlineEnd
 	}
-	return day, true, nine.AddDate(0, 0, 1).Sub(beijing)
+	return day, start, now.In(platform.Beijing)
 }
 
 func withGlobal(ctx context.Context, fn func(pgx.Tx) error) error {
@@ -136,14 +160,9 @@ func withGlobal(ctx context.Context, fn func(pgx.Tx) error) error {
 	return tx.Commit(ctx)
 }
 
-func loadReport(ctx context.Context, day string) (report, error) {
-	start, err := time.ParseInLocation(platform.DateLayout, day, platform.Beijing)
-	if err != nil {
-		return report{}, err
-	}
-	end := start.AddDate(0, 0, 1)
-	item := report{Day: day}
-	err = withGlobal(ctx, func(tx pgx.Tx) error {
+func loadReport(ctx context.Context, start, end time.Time, day, deadline string) (report, error) {
+	item := report{Day: day, Deadline: deadline}
+	err := withGlobal(ctx, func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT account_id, org_id, decision FROM account_reviews WHERE created_at >= $1 AND created_at < $2 ORDER BY account_id, id`, start, end)
 		if err != nil {
 			return err
@@ -195,9 +214,15 @@ ORDER BY o.id`, start, end, ids)
 	return item, err
 }
 
-func loadConfig(ctx context.Context) (enabled bool, webhook string, err error) {
-	err = platform.DB.QueryRow(ctx, `SELECT wecom_enabled, wecom_webhook_url FROM settings WHERE id=1`).Scan(&enabled, &webhook)
-	return enabled, strings.TrimSpace(webhook), err
+func loadConfig(ctx context.Context) (enabled bool, webhook, deadline string, err error) {
+	err = platform.DB.QueryRow(ctx, `SELECT wecom_enabled, wecom_webhook_url, to_char(wecom_deadline, 'HH24:MI') FROM settings WHERE id=1`).Scan(&enabled, &webhook, &deadline)
+	if err != nil {
+		return false, "", "", err
+	}
+	if deadline == "" {
+		deadline = defaultDeadline
+	}
+	return enabled, strings.TrimSpace(webhook), deadline, nil
 }
 
 func alreadySent(ctx context.Context, day string) (bool, error) {
@@ -245,11 +270,11 @@ func postMarkdown(ctx context.Context, webhook, content string) error {
 	return nil
 }
 
-func deliver(ctx context.Context, day, webhook string) error {
+func deliver(ctx context.Context, start, end time.Time, day, deadline, webhook string, record bool) error {
 	if err := validateWebhook(webhook); err != nil {
 		return err
 	}
-	item, err := loadReport(ctx, day)
+	item, err := loadReport(ctx, start, end, day, deadline)
 	if err != nil {
 		return err
 	}
@@ -258,17 +283,20 @@ func deliver(ctx context.Context, day, webhook string) error {
 			return err
 		}
 	}
+	if !record {
+		return nil
+	}
 	return markSent(ctx, day)
 }
 
-// Worker 在每天 09:00（北京时间）后发送前一天日报。已发送的日期不重复发送，更早的缺报不补。
+// Worker 在每天截止时间后发送当天 0 点至截止时间的日报。已发送的日期不重复发送，更早的缺报不补。
 func Worker(ctx context.Context) {
 	for {
 		if ctx.Err() != nil {
 			return
 		}
-		wait := runOnce(ctx)
-		timer := time.NewTimer(wait)
+		runOnce(ctx)
+		timer := time.NewTimer(pollWait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
@@ -278,31 +306,32 @@ func Worker(ctx context.Context) {
 	}
 }
 
-func runOnce(ctx context.Context) time.Duration {
-	day, ready, untilNine := schedule(time.Now())
-	if !ready {
-		return untilNine
-	}
-	enabled, webhook, err := loadConfig(ctx)
+func runOnce(ctx context.Context) {
+	enabled, webhook, deadlineText, err := loadConfig(ctx)
 	if err != nil {
 		log.Printf("wecom digest: 读取配置失败: %v", err)
-		return retryWait
+		return
 	}
-	if !enabled || webhook == "" {
-		return retryWait
+	deadline, err := parseDeadline(deadlineText)
+	if err != nil {
+		log.Printf("wecom digest: 截止时间无效: %v", err)
+		return
+	}
+	day, start, end, ready := reportingWindow(time.Now(), deadline)
+	if !ready || !enabled || webhook == "" {
+		return
 	}
 	sent, err := alreadySent(ctx, day)
 	if err != nil {
 		log.Printf("wecom digest: 读取发送记录失败: %v", err)
-		return retryWait
+		return
 	}
 	if sent {
-		return untilNine
+		return
 	}
-	if err = deliver(ctx, day, webhook); err != nil {
+	if err = deliver(ctx, start, end, day, formatClock(deadline), webhook, true); err != nil {
 		log.Printf("wecom digest: 发送 %s 失败: %v", day, err)
-		return retryWait
+		return
 	}
-	log.Printf("wecom digest: 已发送 %s", day)
-	return untilNine
+	log.Printf("wecom digest: 已发送 %s 截至 %s", day, formatClock(deadline))
 }
