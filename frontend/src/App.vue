@@ -1129,6 +1129,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
     ></el-dialog
   >
   <SingleSubmitDialog
+    v-if="me"
     v-model="singleSubmit"
     :global="global"
     :orgs="supplierOrgs"
