@@ -16,7 +16,6 @@ const emit = defineEmits<{
 
 const empty = () => ({
   org_id: undefined as number | undefined,
-  reported_on: '',
   nickname: '',
   account_id: '',
   homepage: '',
@@ -66,8 +65,7 @@ async function submit() {
   busy.value = true
   try {
     const result = await api('/imports/single', 'POST', {
-      org_id: row.org_id || 0,
-      reported_on: row.reported_on.trim(),
+      org_id: props.global ? row.org_id || 0 : 0,
       nickname: row.nickname.trim(),
       account_id: row.account_id.trim(),
       homepage: row.homepage.trim(),
@@ -109,9 +107,6 @@ async function submit() {
         >
           <el-option v-for="org in orgs" :key="org.id" :label="org.name" :value="org.id" />
         </el-select>
-      </el-form-item>
-      <el-form-item label="提报日期" required>
-        <el-input v-model="form.reported_on" placeholder="如 4.27，按原文保存" maxlength="40" />
       </el-form-item>
       <el-form-item label="账号昵称" required>
         <el-input v-model="form.nickname" maxlength="200" />

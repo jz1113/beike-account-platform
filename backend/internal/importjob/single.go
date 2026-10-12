@@ -28,7 +28,6 @@ type singleSubmission struct {
 }
 
 func (s *singleSubmission) trim() {
-	s.ReportedOn = strings.TrimSpace(s.ReportedOn)
 	s.Nickname = strings.TrimSpace(s.Nickname)
 	s.AccountID = strings.TrimSpace(s.AccountID)
 	s.Homepage = strings.TrimSpace(s.Homepage)
@@ -40,8 +39,6 @@ func (s *singleSubmission) trim() {
 
 func (s singleSubmission) missing() string {
 	switch {
-	case s.ReportedOn == "":
-		return "提报日期不能为空"
 	case s.Nickname == "":
 		return "账号昵称不能为空"
 	case s.AccountID == "":
@@ -102,6 +99,7 @@ func Single(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return e
 	}
 	in.trim()
+	in.ReportedOn = platform.CurrentDay()
 	if message := in.missing(); message != "" {
 		return platform.Invalid(message)
 	}
