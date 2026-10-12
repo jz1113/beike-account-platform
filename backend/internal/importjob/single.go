@@ -45,6 +45,10 @@ func (s singleSubmission) missing() string {
 		return "账号 ID 不能为空"
 	case s.Homepage == "":
 		return "主页链接不能为空"
+	case s.Followers == "":
+		return "粉丝量不能为空"
+	case s.Works == "":
+		return "作品数不能为空"
 	case s.Category == "":
 		return "类目不能为空"
 	case s.Reporter == "":

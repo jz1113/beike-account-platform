@@ -121,11 +121,11 @@ async function submit() {
           maxlength="2048"
         />
       </el-form-item>
-      <el-form-item label="粉丝量">
-        <el-input v-model="form.followers" placeholder="可留空，如 1.2万" maxlength="32" />
+      <el-form-item label="粉丝量" required>
+        <el-input v-model="form.followers" placeholder="如 1.2万" maxlength="32" />
       </el-form-item>
-      <el-form-item label="作品数">
-        <el-input v-model="form.works" placeholder="可留空" maxlength="16" />
+      <el-form-item label="作品数" required>
+        <el-input v-model="form.works" placeholder="非负整数" maxlength="16" />
       </el-form-item>
       <el-form-item label="类目" required>
         <el-input v-model="form.category" maxlength="50" />
