@@ -646,16 +646,14 @@ defineExpose({ refresh: load })
     width="680px"
     append-to-body
   >
-    <p class="dashboard-batch-hint">
-      按「日期-时间-批次数-机构」分辨。表格丢失后，点对应行重新下载。
-    </p>
+    <p class="dashboard-batch-hint">按「机构-日期-批次」分辨。表格丢失后，点对应行重新下载。</p>
     <el-table
       v-loading="exportBatchesLoading"
       :data="exportBatches"
       empty-text="暂无导出批次"
       max-height="420"
     >
-      <el-table-column label="日期-时间-批次数-机构" min-width="360">
+      <el-table-column label="机构-日期-批次" min-width="360">
         <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" width="110" />

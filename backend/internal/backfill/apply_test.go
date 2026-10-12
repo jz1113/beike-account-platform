@@ -169,7 +169,7 @@ func assertReport(t *testing.T, report *Report) {
 	if report.Total != 11 || report.Accepted != 7 || report.Rejected != 1 || report.DuplicateFile != 1 || report.DuplicateLibrary != 2 {
 		t.Fatalf("分类不对: %+v", report)
 	}
-	if report.PendingReview != 1 || report.ReadyExport != 2 || report.Exported != 4 {
+	if report.PendingReview != 3 || report.ReadyExport != 0 || report.Exported != 4 {
 		t.Fatalf("状态不对: %+v", report)
 	}
 	if report.PendingDistribution != 2 || report.CustomerApproved != 1 || report.CustomerRejected != 1 {

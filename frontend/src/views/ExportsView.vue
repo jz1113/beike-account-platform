@@ -80,7 +80,7 @@ defineExpose({ refresh })
       <el-button link type="primary" @click="downloadFailures">下载无法导出明细</el-button>
     </div>
     <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次">
-      <el-table-column label="日期-时间-批次数-机构" min-width="360">
+      <el-table-column label="机构-日期-批次" min-width="360">
         <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" />

@@ -32,6 +32,8 @@ type Options struct {
 	DryRun  bool
 	DataDir string
 	Now     time.Time
+	// Layout 为空时按单表台账解析；summary 为思佰尔汇总表；yuan 为予安四工作表。
+	Layout string
 }
 
 // BatchSummary 是一个导入批次或交付批次的计数。
@@ -53,6 +55,7 @@ type ReclaimRecord struct {
 	FromSourceRowID int64  `json:"from_source_row_id"`
 	ToSourceRowID   int64  `json:"to_source_row_id,omitempty"`
 	ExportID        int64  `json:"export_id,omitempty"`
+	Sheet           string `json:"sheet,omitempty"`
 	SheetRow        int    `json:"sheet_row"`
 }
 
@@ -83,10 +86,48 @@ type Report struct {
 	PgyConverted         int             `json:"pgy_converted"`
 	PlatformFromLink     int             `json:"platform_from_link"`
 	BlockedByLiveAccount int             `json:"blocked_by_live_account"`
+	HeaderColumns        int             `json:"header_columns"`
+	PlatformFromColumn   int             `json:"platform_from_column"`
+	PlatformFromHomepage int             `json:"platform_from_homepage"`
+	PlatformFromSheet    int             `json:"platform_from_sheet"`
+	SlashAsSubmitted     int             `json:"slash_as_submitted"`
+	BlankReclaimed       int             `json:"blank_reclaimed,omitempty"`
+	Summary              bool            `json:"summary,omitempty"`
+	InternalRejected     int             `json:"internal_rejected,omitempty"`
+	AmbiguousDates       int             `json:"ambiguous_dates,omitempty"`
+	Undated              int             `json:"undated,omitempty"`
+	CustomerLevels       map[string]int  `json:"customer_levels,omitempty"`
+	BlockedByOrg         map[string]int  `json:"blocked_by_org,omitempty"`
+	Sheets               []SheetSummary  `json:"sheets,omitempty"`
+	Anomalies            []Anomaly       `json:"anomalies,omitempty"`
 	ImportBatches        []BatchSummary  `json:"import_batches"`
 	ExportBatches        []BatchSummary  `json:"export_batches"`
 	DistributionBatchID  int64           `json:"distribution_batch_id,omitempty"`
 	Reclaimed            []ReclaimRecord `json:"reclaimed"`
+}
+
+// SheetSummary 是汇总表里一张工作表的计数。
+type SheetSummary struct {
+	Name                string `json:"name"`
+	Total               int    `json:"total"`
+	Accepted            int    `json:"accepted"`
+	Rejected            int    `json:"rejected"`
+	DuplicateFile       int    `json:"duplicate_file"`
+	DuplicateLibrary    int    `json:"duplicate_library"`
+	PendingReview       int    `json:"pending_review"`
+	InternalRejected    int    `json:"internal_rejected"`
+	Exported            int    `json:"exported"`
+	CustomerApproved    int    `json:"customer_approved"`
+	CustomerRejected    int    `json:"customer_rejected"`
+	PendingDistribution int    `json:"pending_distribution"`
+}
+
+// Anomaly 是一行未能入库的原因。
+type Anomaly struct {
+	Row      int    `json:"row"`
+	Sheet    string `json:"sheet,omitempty"`
+	SheetRow int    `json:"sheet_row,omitempty"`
+	Reason   string `json:"reason"`
 }
 
 // Text 返回给人看的对账摘要。
@@ -98,11 +139,30 @@ func (r Report) Text() string {
 	}
 	fmt.Fprintf(&b, "文件 %s（%s）\n", r.FileName, mode)
 	fmt.Fprintf(&b, "总行数 %d；接受 %d；文件内重复 %d；查重库重复 %d；异常 %d\n", r.Total, r.Accepted, r.DuplicateFile, r.DuplicateLibrary, r.Rejected)
-	fmt.Fprintf(&b, "账号 %d：待终审 %d；待导出 %d；已导出 %d\n", r.Accepted, r.PendingReview, r.ReadyExport, r.Exported)
+	fmt.Fprintf(&b, "账号 %d：待终审 %d；待导出 %d；已导出 %d；终审不通过 %d\n", r.Accepted, r.PendingReview, r.ReadyExport, r.Exported, r.InternalRejected)
 	fmt.Fprintf(&b, "已导出中：待分发 %d；客户通过 %d；客户不通过 %d\n", r.PendingDistribution, r.CustomerApproved, r.CustomerRejected)
 	fmt.Fprintf(&b, "捞回 %d 行、%d 个查重键；新登记查重键 %d\n", r.ReclaimedRows, r.ReclaimedKeys, r.InsertedKeys)
 	fmt.Fprintf(&b, "粉丝量已换算 %d；记为— %d\n", r.FollowersParsed, r.FollowersBlank)
 	fmt.Fprintf(&b, "损坏主页仅按 ID 收录 %d；蒲公英链接已转换 %d；按主页更正平台 %d；被有效账号挡住 %d\n", r.BrokenHomepageKept, r.PgyConverted, r.PlatformFromLink, r.BlockedByLiveAccount)
+	if r.Summary {
+		b.WriteString("格式：多工作表汇总表\n")
+	}
+	fmt.Fprintf(&b, "表头 %d 列；平台来自表格列 %d、来自主页 %d、来自工作表名 %d；上传日期 / 按提报日期计为已提报 %d\n", r.HeaderColumns, r.PlatformFromColumn, r.PlatformFromHomepage, r.PlatformFromSheet, r.SlashAsSubmitted)
+	if r.BlankReclaimed > 0 {
+		fmt.Fprintf(&b, "未提报按 / 捞回 %d 行\n", r.BlankReclaimed)
+	}
+	fmt.Fprintf(&b, "单位数日期按两位理解 %d 行；没有日期、按 2026-01-01 收录 %d 行\n", r.AmbiguousDates, r.Undated)
+	if len(r.BlockedByOrg) > 0 {
+		fmt.Fprintf(&b, "查重库拦截按机构：%s\n", formatLevels(r.BlockedByOrg))
+	}
+	for _, sheet := range r.Sheets {
+		fmt.Fprintf(&b, "  表 %s 共 %d，接受 %d，文件内重复 %d，查重库重复 %d，异常 %d；待终审 %d，终审不通过 %d，已导出 %d（通过 %d，不通过 %d，待分发 %d）\n",
+			sheet.Name, sheet.Total, sheet.Accepted, sheet.DuplicateFile, sheet.DuplicateLibrary, sheet.Rejected,
+			sheet.PendingReview, sheet.InternalRejected, sheet.Exported, sheet.CustomerApproved, sheet.CustomerRejected, sheet.PendingDistribution)
+	}
+	if len(r.CustomerLevels) > 0 {
+		fmt.Fprintf(&b, "客户通过等级：%s\n", formatLevels(r.CustomerLevels))
+	}
 	fmt.Fprintf(&b, "导入批次 %d；交付批次 %d；分发批次 ", len(r.ImportBatches), len(r.ExportBatches))
 	if r.DistributionBatchID > 0 || r.CustomerApproved+r.CustomerRejected > 0 {
 		fmt.Fprintf(&b, "1（客户结果 %d）\n", r.CustomerApproved+r.CustomerRejected)
@@ -112,7 +172,57 @@ func (r Report) Text() string {
 	for _, batch := range r.ImportBatches {
 		fmt.Fprintf(&b, "  导入 %s 共 %d，接受 %d，重复 %d，异常 %d\n", batch.Day, batch.Total, batch.Accepted, batch.Duplicates, batch.Rejected)
 	}
+	exports := append([]BatchSummary(nil), r.ExportBatches...)
+	sort.Slice(exports, func(i, j int) bool { return exports[i].Day < exports[j].Day })
+	for _, batch := range exports {
+		fmt.Fprintf(&b, "  交付 %s 共 %d\n", batch.Day, batch.Total)
+	}
+	if len(r.Anomalies) == 0 {
+		b.WriteString("异常清单：无\n")
+	} else {
+		fmt.Fprintf(&b, "异常清单 %d 行：\n", len(r.Anomalies))
+		shown := r.Anomalies
+		if len(shown) > 40 {
+			shown = shown[:40]
+		}
+		for _, item := range shown {
+			b.WriteString(item.line() + "\n")
+		}
+		if len(r.Anomalies) > len(shown) {
+			fmt.Fprintf(&b, "  其余 %d 行见清单文件\n", len(r.Anomalies)-len(shown))
+		}
+	}
 	return b.String()
+}
+
+func (item Anomaly) line() string {
+	if item.Sheet != "" {
+		return fmt.Sprintf("  %s 第 %d 行：%s", item.Sheet, item.SheetRow, item.Reason)
+	}
+	return fmt.Sprintf("  第 %d 行：%s", item.Row, item.Reason)
+}
+
+func formatLevels(levels map[string]int) string {
+	order := []string{"S", "A", "B", "C", "D"}
+	seen := map[string]bool{}
+	var parts []string
+	for _, level := range order {
+		if n, ok := levels[level]; ok {
+			parts = append(parts, fmt.Sprintf("%s %d", level, n))
+			seen[level] = true
+		}
+	}
+	var extra []string
+	for level := range levels {
+		if !seen[level] {
+			extra = append(extra, level)
+		}
+	}
+	sort.Strings(extra)
+	for _, level := range extra {
+		parts = append(parts, fmt.Sprintf("%s %d", level, levels[level]))
+	}
+	return strings.Join(parts, "；")
 }
 
 // Run 解析台账并在一个事务里写入。演练会完整执行后再回滚。
@@ -124,7 +234,24 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 		opt.Now = time.Now()
 	}
 	today := beijingDate(opt.Now)
-	rows, err := ParseFile(opt.File, today)
+	useFile, cleanup, err := slimWorkbook(opt.File)
+	if err != nil {
+		return nil, err
+	}
+	if cleanup != nil {
+		defer cleanup()
+		opt.File = useFile
+	}
+	var rows []Row
+	var shape Shape
+	switch opt.Layout {
+	case "":
+		rows, shape, err = ParseFile(opt.File, today)
+	case "summary", "yuan":
+		rows, shape, err = ParseSummary(opt.File, today, opt.Layout)
+	default:
+		return nil, errors.New("layout 只能是 summary、yuan 或留空")
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +273,7 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 	var report *Report
 	err = platform.Transaction(ctx, actor, func(tx pgx.Tx) error {
 		var e error
-		report, e = applyTx(ctx, tx, opt, today, rows, hash, blob)
+		report, e = applyTx(ctx, tx, opt, today, rows, shape, hash, blob)
 		if e != nil {
 			return e
 		}
@@ -183,8 +310,8 @@ func stripRolledBackIDs(report *Report) {
 	}
 }
 
-func applyTx(ctx context.Context, tx pgx.Tx, opt Options, today time.Time, rows []Row, hash, blob string) (*Report, error) {
-	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout','600000',true)`); err != nil {
+func applyTx(ctx context.Context, tx pgx.Tx, opt Options, today time.Time, rows []Row, shape Shape, hash, blob string) (*Report, error) {
+	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout','1800000',true)`); err != nil {
 		return nil, err
 	}
 	// 与导入入库、导出、终审、分发确认互斥，避免查重键在写入过程中被改走。
@@ -197,12 +324,13 @@ func applyTx(ctx context.Context, tx pgx.Tx, opt Options, today time.Time, rows 
 	if err != nil {
 		return nil, err
 	}
+	fillReporter(rows, orgName)
 	hits, err := loadHits(ctx, tx, rows)
 	if err != nil {
 		return nil, err
 	}
-	applyLibrary(rows, hits)
-	report := summarize(rows, opt, hash)
+	applyLibrary(rows, hits, opt.Layout == "yuan")
+	report := summarize(rows, opt, shape, hash)
 	if report.Accepted+report.Rejected+report.DuplicateFile+report.DuplicateLibrary != report.Total {
 		return nil, errors.New("行数对账不一致")
 	}
@@ -255,6 +383,9 @@ func applyTx(ctx context.Context, tx pgx.Tx, opt Options, today time.Time, rows 
 	}
 	report.ImportBatches = importSummaries(batches, rows)
 	report.ExportBatches = exportSummaries(exports)
+	if err = verifyWritten(ctx, tx, batches, report); err != nil {
+		return nil, err
+	}
 	if err = platform.Audit(ctx, tx, platform.User{ID: opt.ActorID, OrgID: opt.OrgID}, "历史台账回填", map[string]any{
 		"file_name": report.FileName, "file_hash": hash, "accepted": report.Accepted,
 		"rejected": report.Rejected, "duplicate_file": report.DuplicateFile, "duplicate_library": report.DuplicateLibrary,
@@ -294,6 +425,18 @@ func lockOrgAndActor(ctx context.Context, tx pgx.Tx, orgID, actorID int64) (stri
 	return name, nil
 }
 
+func fillReporter(rows []Row, orgName string) {
+	for i := range rows {
+		if strings.TrimSpace(rows[i].Reporter) != "" {
+			continue
+		}
+		rows[i].Reporter = orgName
+		if len(rows[i].Raw) > 7 {
+			rows[i].Raw[7] = orgName
+		}
+	}
+}
+
 func loadHits(ctx context.Context, tx pgx.Tx, rows []Row) (map[string]libraryHit, error) {
 	hits := map[string]libraryHit{}
 	var platforms, kinds, keys []string
@@ -316,42 +459,74 @@ func loadHits(ctx context.Context, tx pgx.Tx, rows []Row) (map[string]libraryHit
 	if len(keys) == 0 {
 		return hits, nil
 	}
-	found, err := tx.Query(ctx, `SELECT d.platform,d.kind,d.key,d.source_row_id,i.kind,EXISTS(SELECT 1 FROM accounts a WHERE a.source_row_id=d.source_row_id AND a.status<>'REJECTED') FROM dedup_keys d JOIN source_rows s ON s.id=d.source_row_id JOIN imports i ON i.id=s.batch_id JOIN unnest($1::text[],$2::text[],$3::text[]) AS v(platform,kind,key) ON d.platform=v.platform AND d.kind=v.kind AND d.key=v.key`, platforms, kinds, keys)
+	found, err := tx.Query(ctx, `SELECT d.platform,d.kind,d.key,d.source_row_id,i.kind,EXISTS(SELECT 1 FROM accounts a WHERE a.source_row_id=d.source_row_id AND a.status<>'REJECTED'),o.name FROM dedup_keys d JOIN source_rows s ON s.id=d.source_row_id JOIN imports i ON i.id=s.batch_id JOIN organizations o ON o.id=s.org_id JOIN unnest($1::text[],$2::text[],$3::text[]) AS v(platform,kind,key) ON d.platform=v.platform AND d.kind=v.kind AND d.key=v.key`, platforms, kinds, keys)
 	if err != nil {
 		return nil, err
 	}
 	defer found.Close()
 	for found.Next() {
 		var key ExistingKey
-		if err = found.Scan(&key.Platform, &key.Kind, &key.Key, &key.SourceRowID, &key.ImportKind, &key.LiveAccount); err != nil {
+		var orgName string
+		if err = found.Scan(&key.Platform, &key.Kind, &key.Key, &key.SourceRowID, &key.ImportKind, &key.LiveAccount, &orgName); err != nil {
 			return nil, err
 		}
 		id := hitKey(key.Platform, key.Kind, key.Key)
 		hit := hits[id]
 		hit.HasKey = true
 		hit.Existing = key
+		hit.KeyOrg = orgName
 		hits[id] = hit
 	}
 	if err = found.Err(); err != nil {
 		return nil, err
 	}
 	found.Close()
-	accounts, err := tx.Query(ctx, `SELECT DISTINCT v.platform,v.kind,v.key FROM accounts a JOIN unnest($1::text[],$2::text[],$3::text[]) AS v(platform,kind,key) ON a.platform=v.platform AND a.status<>'REJECTED' AND ((v.kind='ID' AND a.account_id=v.key) OR (v.kind='URL' AND v.key<>'' AND a.url_key=v.key))`, platforms, kinds, keys)
-	if err != nil {
+	var idPlatforms, idKeys, urlPlatforms, urlKeys []string
+	for i, kind := range kinds {
+		switch kind {
+		case "ID":
+			idPlatforms = append(idPlatforms, platforms[i])
+			idKeys = append(idKeys, keys[i])
+		case "URL":
+			if keys[i] == "" {
+				continue
+			}
+			urlPlatforms = append(urlPlatforms, platforms[i])
+			urlKeys = append(urlKeys, keys[i])
+		}
+	}
+	if err = mergeAccountHits(ctx, tx, hits, "ID", `SELECT DISTINCT v.platform,v.key,o.name FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN unnest($1::text[],$2::text[]) AS v(platform,key) ON a.platform=v.platform AND a.account_id=v.key AND a.status<>'REJECTED'`, idPlatforms, idKeys); err != nil {
 		return nil, err
 	}
-	defer accounts.Close()
-	for accounts.Next() {
-		var platformName, kind, key string
-		if err = accounts.Scan(&platformName, &kind, &key); err != nil {
-			return nil, err
+	if err = mergeAccountHits(ctx, tx, hits, "URL", `SELECT DISTINCT v.platform,v.key,o.name FROM accounts a JOIN organizations o ON o.id=a.org_id JOIN unnest($1::text[],$2::text[]) AS v(platform,key) ON a.platform=v.platform AND a.url_key=v.key AND a.status<>'REJECTED'`, urlPlatforms, urlKeys); err != nil {
+		return nil, err
+	}
+	return hits, nil
+}
+
+func mergeAccountHits(ctx context.Context, tx pgx.Tx, hits map[string]libraryHit, kind, query string, platforms, keys []string) error {
+	if len(keys) == 0 {
+		return nil
+	}
+	found, err := tx.Query(ctx, query, platforms, keys)
+	if err != nil {
+		return err
+	}
+	defer found.Close()
+	for found.Next() {
+		var platformName, key, orgName string
+		if err = found.Scan(&platformName, &key, &orgName); err != nil {
+			return err
 		}
 		id := hitKey(platformName, kind, key)
 		hit := hits[id]
 		hit.AccountHit = true
+		if orgName != "" && !stringIn(hit.AccountOrgs, orgName) {
+			hit.AccountOrgs = append(hit.AccountOrgs, orgName)
+		}
 		hits[id] = hit
 	}
-	return hits, accounts.Err()
+	return found.Err()
 }
 
 type dayBatch struct {
@@ -402,7 +577,7 @@ func (s *sourceCopy) Values() ([]any, error) {
 	if err != nil {
 		return nil, err
 	}
-	return []any{s.batchIDs[s.index], s.org, row.No, raw, row.Platform, row.Nickname, row.AccountID, row.Homepage, row.URLKey, row.Followers, row.Outcome, row.Reason, "", row.Reporter}, nil
+	return []any{s.batchIDs[s.index], s.org, row.No, raw, row.Platform, row.Nickname, row.AccountID, row.Homepage, row.URLKey, row.Followers, row.Outcome, row.Reason, row.Category, row.Reporter}, nil
 }
 
 func insertSourceRows(ctx context.Context, tx pgx.Tx, orgID int64, rows []Row, batches []dayBatch) (map[int]int64, error) {
@@ -454,20 +629,19 @@ func insertSourceRows(ctx context.Context, tx pgx.Tx, orgID int64, rows []Row, b
 }
 
 func accountState(row Row) (status, review string) {
-	switch {
-	case row.Submitted():
-		return "EXPORTED", "APPROVED"
-	case row.PendingReview:
-		return "READY", "PENDING"
-	default:
-		return "READY", "APPROVED"
+	if row.InternalRejected {
+		return "REJECTED", "REJECTED"
 	}
+	if row.Delivered() {
+		return "EXPORTED", "APPROVED"
+	}
+	return "READY", "PENDING"
 }
 
 func insertAccounts(ctx context.Context, tx pgx.Tx, opt Options, today time.Time, rows []Row, sourceIDs map[int]int64) (map[int]int64, error) {
 	var sources []int64
 	var platforms, nicknames, accountIDs, homepages, urlKeys, reporters, statuses, reviews []string
-	var levels, audits, reasons []string
+	var levels, audits, reasons, categories, accountReasons []string
 	var followers []*int64
 	var created, distributed []*time.Time
 	var indexes []int
@@ -498,6 +672,12 @@ func insertAccounts(ctx context.Context, tx pgx.Tx, opt Options, today time.Time
 		levels = append(levels, row.CustomerLevel)
 		audits = append(audits, row.CustomerAudit)
 		reasons = append(reasons, row.CustomerReason)
+		categories = append(categories, row.Category)
+		accountReason := ""
+		if row.InternalRejected {
+			accountReason = row.RejectReason
+		}
+		accountReasons = append(accountReasons, accountReason)
 		followers = append(followers, row.Followers)
 		created = append(created, &when)
 		distributed = append(distributed, delivered)
@@ -506,8 +686,8 @@ func insertAccounts(ctx context.Context, tx pgx.Tx, opt Options, today time.Time
 	if len(indexes) == 0 {
 		return out, nil
 	}
-	found, err := tx.Query(ctx, `INSERT INTO accounts(org_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,category,reporter,status,reason,created_at,review_state,customer_level,customer_audit_status,distribute_time,customer_reject_reason,customer_note) SELECT $1,$2,v.source_row_id,v.platform,v.nickname,v.account_id,v.homepage,v.url_key,v.followers,'',v.reporter,v.status,'',v.created_at,v.review_state,v.customer_level,v.customer_audit_status,v.distribute_time,v.customer_reason,'' FROM unnest($3::bigint[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::bigint[],$10::text[],$11::text[],$12::text[],$13::timestamptz[],$14::text[],$15::text[],$16::timestamptz[],$17::text[]) AS v(source_row_id,platform,nickname,account_id,homepage,url_key,followers,reporter,status,review_state,created_at,customer_level,customer_audit_status,distribute_time,customer_reason) RETURNING id,source_row_id`,
-		opt.OrgID, opt.ActorID, sources, platforms, nicknames, accountIDs, homepages, urlKeys, followers, reporters, statuses, reviews, created, levels, audits, distributed, reasons)
+	found, err := tx.Query(ctx, `INSERT INTO accounts(org_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,category,reporter,status,reason,created_at,review_state,customer_level,customer_audit_status,distribute_time,customer_reject_reason,customer_note) SELECT $1,$2,v.source_row_id,v.platform,v.nickname,v.account_id,v.homepage,v.url_key,v.followers,v.category,v.reporter,v.status,v.account_reason,v.created_at,v.review_state,v.customer_level,v.customer_audit_status,v.distribute_time,v.customer_reason,'' FROM unnest($3::bigint[],$4::text[],$5::text[],$6::text[],$7::text[],$8::text[],$9::bigint[],$10::text[],$11::text[],$12::text[],$13::timestamptz[],$14::text[],$15::text[],$16::timestamptz[],$17::text[],$18::text[],$19::text[]) AS v(source_row_id,platform,nickname,account_id,homepage,url_key,followers,reporter,status,review_state,created_at,customer_level,customer_audit_status,distribute_time,customer_reason,category,account_reason) RETURNING id,source_row_id`,
+		opt.OrgID, opt.ActorID, sources, platforms, nicknames, accountIDs, homepages, urlKeys, followers, reporters, statuses, reviews, created, levels, audits, distributed, reasons, categories, accountReasons)
 	if err != nil {
 		return nil, err
 	}
@@ -543,7 +723,7 @@ func insertExports(ctx context.Context, tx pgx.Tx, actorID int64, hash string, r
 	index := map[string]int{}
 	var batches []exportBatch
 	for i, row := range rows {
-		if row.Outcome != outcomeAccepted || !row.Submitted() {
+		if row.Outcome != outcomeAccepted || !row.Delivered() {
 			continue
 		}
 		text := row.uploadKey()
@@ -623,12 +803,12 @@ func writeDedupKeys(ctx context.Context, tx pgx.Tx, rows []Row, sourceIDs map[in
 	var insExport []*int64
 	records = []ReclaimRecord{}
 	for _, row := range rows {
-		if row.Outcome != outcomeAccepted {
+		if row.Outcome != outcomeAccepted || row.InternalRejected {
 			continue
 		}
 		sourceID := sourceIDs[row.No]
 		var exportID int64
-		if row.Submitted() {
+		if row.Delivered() {
 			var ok bool
 			exportID, ok = exportOf(exports, row.uploadKey())
 			if !ok {
@@ -647,14 +827,18 @@ func writeDedupKeys(ctx context.Context, tx pgx.Tx, rows []Row, sourceIDs map[in
 				oldSource = append(oldSource, old.SourceRowID)
 				newSource = append(newSource, sourceID)
 				exportIDs = append(exportIDs, exportID)
-				records = append(records, ReclaimRecord{Platform: key.Platform, Kind: key.Kind, Key: key.Key, FromSourceRowID: old.SourceRowID, ToSourceRowID: sourceID, ExportID: exportID, SheetRow: row.No})
+				sheetRow := row.No
+				if row.SheetRow > 0 {
+					sheetRow = row.SheetRow
+				}
+				records = append(records, ReclaimRecord{Platform: key.Platform, Kind: key.Kind, Key: key.Key, FromSourceRowID: old.SourceRowID, ToSourceRowID: sourceID, ExportID: exportID, Sheet: row.Sheet, SheetRow: sheetRow})
 				continue
 			}
 			insPlatform = append(insPlatform, key.Platform)
 			insKind = append(insKind, key.Kind)
 			insKey = append(insKey, key.Key)
 			insSource = append(insSource, sourceID)
-			if row.Submitted() {
+			if row.Delivered() {
 				id := exportID
 				insExport = append(insExport, &id)
 			} else {
@@ -663,7 +847,7 @@ func writeDedupKeys(ctx context.Context, tx pgx.Tx, rows []Row, sourceIDs map[in
 		}
 	}
 	if len(reclaimKey) > 0 {
-		tag, err := tx.Exec(ctx, `UPDATE dedup_keys d SET source_row_id=v.new_source,export_id=v.export_id,confirmed=true FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bigint[]) AS v(platform,kind,key,old_source,new_source,export_id) WHERE d.platform=v.platform AND d.kind=v.kind AND d.key=v.key AND d.source_row_id=v.old_source`, reclaimPlatform, reclaimKind, reclaimKey, oldSource, newSource, exportIDs)
+		tag, err := tx.Exec(ctx, `UPDATE dedup_keys d SET source_row_id=v.new_source,export_id=NULLIF(v.export_id,0),confirmed=true FROM unnest($1::text[],$2::text[],$3::text[],$4::bigint[],$5::bigint[],$6::bigint[]) AS v(platform,kind,key,old_source,new_source,export_id) WHERE d.platform=v.platform AND d.kind=v.kind AND d.key=v.key AND d.source_row_id=v.old_source`, reclaimPlatform, reclaimKind, reclaimKey, oldSource, newSource, exportIDs)
 		if err != nil {
 			return 0, 0, nil, err
 		}
@@ -813,15 +997,54 @@ func exportSummaries(batches []exportBatch) []BatchSummary {
 	return out
 }
 
-func summarize(rows []Row, opt Options, hash string) *Report {
+func summarize(rows []Row, opt Options, shape Shape, hash string) *Report {
 	accepted, rejected, fileDup, libraryDup := countOutcomes(rows)
 	report := &Report{
 		FileName: filepath.Base(opt.File), FileHash: hash, DryRun: opt.DryRun, OrgID: opt.OrgID, ActorID: opt.ActorID,
 		Total: len(rows), Accepted: accepted, Rejected: rejected, DuplicateFile: fileDup, DuplicateLibrary: libraryDup,
-		Reclaimed: []ReclaimRecord{},
+		HeaderColumns: shape.Columns, Summary: shape.Summary, Reclaimed: []ReclaimRecord{}, CustomerLevels: map[string]int{},
+		BlockedByOrg: map[string]int{},
 	}
+	sheetAt := map[string]int{}
 	reclaimedRows := map[int]bool{}
 	for _, row := range rows {
+		if row.AmbiguousDate {
+			report.AmbiguousDates++
+		}
+		if row.Undated && row.Outcome == outcomeAccepted {
+			report.Undated++
+		}
+		var sheet *SheetSummary
+		if row.Sheet != "" {
+			at, ok := sheetAt[row.Sheet]
+			if !ok {
+				at = len(report.Sheets)
+				sheetAt[row.Sheet] = at
+				report.Sheets = append(report.Sheets, SheetSummary{Name: row.Sheet})
+			}
+			sheet = &report.Sheets[at]
+			sheet.Total++
+			switch row.Outcome {
+			case outcomeAccepted:
+				sheet.Accepted++
+			case outcomeRejected:
+				sheet.Rejected++
+			default:
+				if strings.HasPrefix(row.Reason, "本文件重复") {
+					sheet.DuplicateFile++
+				} else {
+					sheet.DuplicateLibrary++
+				}
+			}
+		}
+		if row.Outcome == outcomeRejected {
+			report.Anomalies = append(report.Anomalies, Anomaly{Row: row.No, Sheet: row.Sheet, SheetRow: row.SheetRow, Reason: row.Reason})
+		}
+		if row.Outcome == outcomeDuplicate && !strings.HasPrefix(row.Reason, "本文件重复") {
+			for _, org := range row.BlockOrgs {
+				report.BlockedByOrg[org]++
+			}
+		}
 		if row.Pgy {
 			report.PgyConverted++
 		}
@@ -834,6 +1057,20 @@ func summarize(rows []Row, opt Options, hash string) *Report {
 			}
 			continue
 		}
+		switch row.PlatformSource {
+		case platformSourceColumn:
+			report.PlatformFromColumn++
+		case platformSourceLink:
+			report.PlatformFromHomepage++
+		case platformSourceSheet:
+			report.PlatformFromSheet++
+		}
+		if row.SlashAsSubmit {
+			report.SlashAsSubmitted++
+		}
+		if row.BlankReclaimed {
+			report.BlankReclaimed++
+		}
 		if row.Followers == nil {
 			report.FollowersBlank++
 		} else {
@@ -843,20 +1080,44 @@ func summarize(rows []Row, opt Options, hash string) *Report {
 			report.BrokenHomepageKept++
 		}
 		switch {
-		case row.PendingReview:
-			report.PendingReview++
-		case row.Submitted():
+		case row.InternalRejected:
+			report.InternalRejected++
+			if sheet != nil {
+				sheet.InternalRejected++
+			}
+		case row.Delivered():
 			report.Exported++
+			if sheet != nil {
+				sheet.Exported++
+			}
 			switch row.CustomerAudit {
 			case customerApproved:
 				report.CustomerApproved++
+				if sheet != nil {
+					sheet.CustomerApproved++
+				}
+				if row.CustomerLevel != "" {
+					report.CustomerLevels[row.CustomerLevel]++
+				}
 			case customerRejected:
 				report.CustomerRejected++
+				if sheet != nil {
+					sheet.CustomerRejected++
+				}
 			default:
 				report.PendingDistribution++
+				if sheet != nil {
+					sheet.PendingDistribution++
+				}
 			}
 		default:
-			report.ReadyExport++
+			report.PendingReview++
+			if sheet != nil {
+				sheet.PendingReview++
+			}
+		}
+		if row.InternalRejected {
+			continue
 		}
 		if len(row.Reclaim) > 0 {
 			reclaimedRows[row.No] = true
@@ -866,6 +1127,73 @@ func summarize(rows []Row, opt Options, hash string) *Report {
 	}
 	report.ReclaimedRows = len(reclaimedRows)
 	return report
+}
+
+// verifyWritten 在提交前按状态回查刚写入的账号，和解析结果不一致就回滚。
+func verifyWritten(ctx context.Context, tx pgx.Tx, batches []dayBatch, report *Report) error {
+	ids := make([]int64, len(batches))
+	for i, batch := range batches {
+		ids[i] = batch.id
+	}
+	var pending, ready, exported, approved, rejected, undistributed, fans, fansBlank, internal int
+	var levelS, levelA, levelB, levelC, levelD int
+	err := tx.QueryRow(ctx, `SELECT
+		count(*) FILTER (WHERE a.status='READY' AND a.review_state='PENDING'),
+		count(*) FILTER (WHERE a.status='READY' AND a.review_state='APPROVED'),
+		count(*) FILTER (WHERE a.status='EXPORTED'),
+		count(*) FILTER (WHERE a.customer_audit_status=$2),
+		count(*) FILTER (WHERE a.customer_audit_status=$3),
+		count(*) FILTER (WHERE a.status='EXPORTED' AND a.customer_audit_status='' AND a.distribute_time IS NULL),
+		count(*) FILTER (WHERE a.followers IS NOT NULL),
+		count(*) FILTER (WHERE a.followers IS NULL),
+		count(*) FILTER (WHERE a.status='REJECTED' AND a.review_state='REJECTED'),
+		count(*) FILTER (WHERE a.customer_level='S'),
+		count(*) FILTER (WHERE a.customer_level='A'),
+		count(*) FILTER (WHERE a.customer_level='B'),
+		count(*) FILTER (WHERE a.customer_level='C'),
+		count(*) FILTER (WHERE a.customer_level='D')
+		FROM accounts a JOIN source_rows s ON s.id=a.source_row_id WHERE s.batch_id = ANY($1::bigint[])`,
+		ids, customerApproved, customerRejected).Scan(
+		&pending, &ready, &exported, &approved, &rejected, &undistributed, &fans, &fansBlank, &internal,
+		&levelS, &levelA, &levelB, &levelC, &levelD)
+	if err != nil {
+		return err
+	}
+	gotLevels := map[string]int{"S": levelS, "A": levelA, "B": levelB, "C": levelC, "D": levelD}
+	if pending != report.PendingReview || ready != report.ReadyExport || exported != report.Exported ||
+		approved != report.CustomerApproved || rejected != report.CustomerRejected || undistributed != report.PendingDistribution ||
+		fans != report.FollowersParsed || fansBlank != report.FollowersBlank || internal != report.InternalRejected ||
+		pending+ready+exported+internal != report.Accepted || !sameLevels(gotLevels, report.CustomerLevels) {
+		return fmt.Errorf("写入后状态对账不一致：待终审 %d/%d，待导出 %d/%d，已导出 %d/%d，终审不通过 %d/%d，客户通过 %d/%d，客户不通过 %d/%d，待分发 %d/%d，粉丝 %d/%d",
+			pending, report.PendingReview, ready, report.ReadyExport, exported, report.Exported, internal, report.InternalRejected,
+			approved, report.CustomerApproved, rejected, report.CustomerRejected, undistributed, report.PendingDistribution,
+			fans, report.FollowersParsed)
+	}
+	if report.CustomerApproved+report.CustomerRejected == 0 {
+		return nil
+	}
+	var items int
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM distribution_items WHERE batch_id=$1`, report.DistributionBatchID).Scan(&items); err != nil {
+		return err
+	}
+	if items != report.CustomerApproved+report.CustomerRejected {
+		return fmt.Errorf("分发条数对账不一致：%d/%d", items, report.CustomerApproved+report.CustomerRejected)
+	}
+	return nil
+}
+
+func sameLevels(got, want map[string]int) bool {
+	for _, level := range []string{"S", "A", "B", "C", "D"} {
+		if got[level] != want[level] {
+			return false
+		}
+	}
+	for level := range want {
+		if level != "S" && level != "A" && level != "B" && level != "C" && level != "D" {
+			return false
+		}
+	}
+	return true
 }
 
 func hashFile(path string) (string, error) {

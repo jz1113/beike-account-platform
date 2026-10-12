@@ -2,6 +2,7 @@ package backfill
 
 import (
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -92,7 +93,7 @@ func TestLibraryReclaimOnlySubmitted(t *testing.T) {
 		hitKey("小红书", "URL", "https://www.xiaohongshu.com/user/profile/hist"): {HasKey: true, Existing: ExistingKey{ImportKind: "HISTORY", SourceRowID: 13}},
 		hitKey("抖音", "ID", "live"):                                            {HasKey: true, Existing: ExistingKey{ImportKind: "SUPPLIER", SourceRowID: 20, LiveAccount: true}},
 	}
-	applyLibrary(rows, hits)
+	applyLibrary(rows, hits, false)
 	if rows[0].Outcome != outcomeAccepted || len(rows[0].Reclaim) != 2 {
 		t.Fatalf("已提报应捞回: %+v", rows[0])
 	}
@@ -137,9 +138,12 @@ func TestParseWorkbook(t *testing.T) {
 	if err = f.SaveAs(path); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := ParseFile(path, time.Date(2026, 10, 10, 0, 0, 0, 0, platform.Beijing))
+	parsed, shape, err := ParseFile(path, time.Date(2026, 10, 10, 0, 0, 0, 0, platform.Beijing))
 	if err != nil {
 		t.Fatal(err)
+	}
+	if shape.Columns != 13 || parsed[0].PlatformSource != platformSourceColumn {
+		t.Fatalf("13 列表头未按列定位: %+v %s", shape, parsed[0].PlatformSource)
 	}
 	if len(parsed) != 4 {
 		t.Fatal(len(parsed))
@@ -163,10 +167,11 @@ func TestParseWorkbook(t *testing.T) {
 
 func TestHongxinLedgerShape(t *testing.T) {
 	path := "/Users/huayuzulin/Desktop/荭芯.xlsx"
-	if _, err := os.Stat(path); err != nil {
+	info, err := os.Stat(path)
+	if err != nil || info.Size() == 0 {
 		t.Skip(path)
 	}
-	rows, err := ParseFile(path, time.Date(2026, 10, 10, 0, 0, 0, 0, platform.Beijing))
+	rows, _, err := ParseFile(path, time.Date(2026, 10, 10, 0, 0, 0, 0, platform.Beijing))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,5 +220,135 @@ func TestHongxinLedgerShape(t *testing.T) {
 	}
 	if days["2026-09-30"] != 8 || days["2026-10-04"] != 1004 {
 		t.Fatalf("9.3 与 10.4 的日期归并不对: %v", days)
+	}
+}
+
+func TestTwelveColumnSlashAndSheet(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	f.SetSheetName("Sheet1", "小红书账号提报表")
+	header := []any{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "提报人", "备注", "上传日期", "后台审核", "备注", " 账号等级", "同步等级时间"}
+	if err := f.SetSheetRow("小红书账号提报表", "A1", &header); err != nil {
+		t.Fatal(err)
+	}
+	rows := [][]any{
+		{"9.11", "斜杠通过", "slash-ok", "https://www.xiaohongshu.com/user/profile/slashok", "1500", "技术测试", "", "/", "通过", "", "C", "2026.9.23"},
+		{"9.11", "斜杠空白", "slash-empty", "https://www.xiaohongshu.com/user/profile/slashempty", "1500", "", "", "/", "", "", "", ""},
+		{"9.8", "待审核", "wait-id", "https://www.xiaohongshu.com/user/profile/waitid", "8.5", "", "", "2026.9.30", "\n待审核", "", "", ""},
+	}
+	for i, row := range rows {
+		axis, _ := excelize.CoordinatesToCellName(1, i+2)
+		if err := f.SetSheetRow("小红书账号提报表", axis, &row); err != nil {
+			t.Fatal(err)
+		}
+	}
+	path := t.TempDir() + "/twelve.xlsx"
+	if err := f.SaveAs(path); err != nil {
+		t.Fatal(err)
+	}
+	today := time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing)
+	parsed, shape, err := ParseFile(path, today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shape.Columns != 12 || len(parsed) != 3 {
+		t.Fatal(shape, len(parsed))
+	}
+	if !parsed[0].SlashAsSubmit || !parsed[0].UploadOK || parsed[0].uploadKey() != "2026-09-11" || parsed[0].CustomerAudit != customerApproved || parsed[0].CustomerLevel != "C" || parsed[0].Platform != "小红书" || parsed[0].PlatformSource != platformSourceLink || parsed[0].Raw[8] != "" {
+		t.Fatalf("%+v", parsed[0])
+	}
+	if parsed[1].Outcome != outcomeRejected || !strings.Contains(parsed[1].Reason, "后台审核为空") {
+		t.Fatal(parsed[1].Outcome, parsed[1].Reason)
+	}
+	if !parsed[2].UploadOK || parsed[2].CustomerAudit != "" || parsed[2].PendingReview || parsed[2].Followers != nil || parsed[2].uploadKey() != "2026-09-30" {
+		t.Fatalf("%+v", parsed[2])
+	}
+
+	broken := excelize.NewFile()
+	defer broken.Close()
+	broken.SetSheetName("Sheet1", "抖音台账")
+	if err := broken.SetSheetRow("抖音台账", "A1", &header); err != nil {
+		t.Fatal(err)
+	}
+	sheetRow := []any{"10.8", "损坏", "broken-sheet", "https://www.douyin.com/user/MS4w@1.com :4pm", "2w", "", "", "10.8", "待审核", "", "", ""}
+	if err := broken.SetSheetRow("抖音台账", "A2", &sheetRow); err != nil {
+		t.Fatal(err)
+	}
+	brokenPath := t.TempDir() + "/sheet.xlsx"
+	if err := broken.SaveAs(brokenPath); err != nil {
+		t.Fatal(err)
+	}
+	parsed, _, err = ParseFile(brokenPath, today)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed[0].Platform != "抖音" || parsed[0].PlatformSource != platformSourceSheet || !parsed[0].BrokenKept || parsed[0].Outcome != outcomeAccepted {
+		t.Fatalf("工作表名未能补上平台: %+v", parsed[0])
+	}
+
+	bad := excelize.NewFile()
+	defer bad.Close()
+	badHeader := []any{"提报日期", "账号昵称", "多余列"}
+	if err := bad.SetSheetRow("Sheet1", "A1", &badHeader); err != nil {
+		t.Fatal(err)
+	}
+	if err := bad.SetSheetRow("Sheet1", "A2", &[]any{"9.11", "甲", "乙"}); err != nil {
+		t.Fatal(err)
+	}
+	badPath := t.TempDir() + "/bad.xlsx"
+	if err := bad.SaveAs(badPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err = ParseFile(badPath, today); err == nil || !strings.Contains(err.Error(), "表头") {
+		t.Fatal(err)
+	}
+}
+
+func TestQisiLedgerShape(t *testing.T) {
+	path := "/Users/huayuzulin/Desktop/奇思妙想-夸克账号引入.xlsx"
+	if _, err := os.Stat(path); err != nil {
+		t.Skip(path)
+	}
+	rows, shape, err := ParseFile(path, time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if shape.Columns != 12 {
+		t.Fatal(shape)
+	}
+	accepted, rejected, fileDup, libraryDup := countOutcomes(rows)
+	if len(rows) != 230 || accepted != 230 || rejected != 0 || fileDup != 0 || libraryDup != 0 {
+		t.Fatalf("行数 %d 接受 %d 异常 %d 文件重复 %d", len(rows), accepted, rejected, fileDup)
+	}
+	report := summarize(rows, Options{File: path}, shape, "test")
+	if report.SlashAsSubmitted != 206 || report.PlatformFromHomepage != 230 || report.PlatformFromColumn != 0 || report.PlatformFromSheet != 0 {
+		t.Fatalf("来源不对: %+v", report)
+	}
+	if report.Exported != 230 || report.PendingReview != 0 || report.ReadyExport != 0 {
+		t.Fatalf("状态不对: %+v", report)
+	}
+	if report.CustomerApproved != 209 || report.CustomerRejected != 17 || report.PendingDistribution != 4 {
+		t.Fatalf("客户结果不对: %+v", report)
+	}
+	if report.CustomerLevels["S"] != 1 || report.CustomerLevels["A"] != 12 || report.CustomerLevels["B"] != 71 || report.CustomerLevels["C"] != 125 {
+		t.Fatalf("等级不对: %v", report.CustomerLevels)
+	}
+	if report.FollowersParsed != 206 || report.FollowersBlank != 24 {
+		t.Fatalf("粉丝量不对: %+v", report)
+	}
+	imports := map[string]int{}
+	exports := map[string]int{}
+	for _, row := range rows {
+		imports[row.dayKey()]++
+		exports[row.uploadKey()]++
+	}
+	if imports["2026-09-11"] != 206 || imports["2026-09-08"] != 24 {
+		t.Fatal(imports)
+	}
+	if exports["2026-09-11"] != 206 || exports["2026-09-30"] != 13 || exports["2026-09-08"] != 11 {
+		t.Fatal(exports)
+	}
+	if text := report.Text(); !strings.Contains(text, "异常清单：无") || !strings.Contains(text, "表头 12 列") {
+		t.Fatal(text)
 	}
 }

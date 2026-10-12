@@ -20,9 +20,10 @@ func main() {
 	actor := flag.Int64("actor", 0, "提报用户 ID，须属于该机构")
 	dry := flag.Bool("dry-run", false, "完整执行后回滚，只输出对账")
 	manifest := flag.String("manifest", "", "对账清单 JSON 的输出路径")
+	layout := flag.String("layout", "", "留空为单表台账；summary 为思佰尔汇总表；yuan 为予安四工作表")
 	flag.Parse()
 	if *file == "" || *org <= 0 || *actor <= 0 {
-		fmt.Fprintln(os.Stderr, "用法: beike-backfill -file 台账.xlsx -org 机构ID -actor 用户ID [-dry-run] [-manifest 清单.json]")
+		fmt.Fprintln(os.Stderr, "用法: beike-backfill -file 台账.xlsx -org 机构ID -actor 用户ID [-layout summary|yuan] [-dry-run] [-manifest 清单.json]")
 		os.Exit(2)
 	}
 	if os.Getenv("DATABASE_URL") == "" || os.Getenv("DATA_DIR") == "" {
@@ -37,7 +38,7 @@ func main() {
 	}
 	defer platform.DB.Close()
 	report, err := backfill.Run(ctx, backfill.Options{
-		File: *file, OrgID: *org, ActorID: *actor, DryRun: *dry, DataDir: os.Getenv("DATA_DIR"),
+		File: *file, OrgID: *org, ActorID: *actor, DryRun: *dry, DataDir: os.Getenv("DATA_DIR"), Layout: *layout,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

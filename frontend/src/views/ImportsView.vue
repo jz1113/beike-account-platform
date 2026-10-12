@@ -104,6 +104,7 @@ const activeGroups = computed(() => (showingImports.value ? groupsFor(activeTab.
 function selectTab(id: HubTab) {
   activeTab.value = id
   tabReady.value = true
+  if (id === 'RATING' || id === 'EXPORT') stateFilter.value = ''
 }
 
 function pickDefaultTab() {
@@ -117,6 +118,15 @@ watch(tabs, (list) => {
   if (!list.some((tab) => tab.id === activeTab.value)) {
     activeTab.value = list.find((tab) => tab.count > 0)?.id ?? 'SUPPLIER'
   }
+})
+watch(activeTab, (tab) => {
+  if (tab === 'RATING' || tab === 'EXPORT') stateFilter.value = ''
+})
+
+const searchPlaceholder = computed(() => {
+  if (activeTab.value === 'RATING') return '搜索文件名 / 批次 / 操作人'
+  if (activeTab.value === 'EXPORT') return '搜索机构 / 日期 / 批次'
+  return '搜索文件名 / 机构 / 批次'
 })
 
 const running = computed(
@@ -138,9 +148,7 @@ function resetFilters() {
 <template>
   <section v-loading="loading" class="panel import-hub">
     <div class="panel-heading">
-      <h3>
-        导入/导出 <em>{{ imports.length }}</em>
-      </h3>
+      <h3>导入/导出</h3>
       <span v-if="running" class="processing-indicator">{{ running }} 个任务处理中 · 自动刷新</span>
       <span v-else>每块最近 100 批</span>
     </div>
@@ -161,11 +169,11 @@ function resetFilters() {
       <div class="table-tools">
         <el-input
           v-model="search"
-          placeholder="搜索文件名 / 机构 / 批次"
+          :placeholder="searchPlaceholder"
           :prefix-icon="Search"
           clearable
         />
-        <el-select v-model="stateFilter" placeholder="全部状态" clearable>
+        <el-select v-if="showingImports" v-model="stateFilter" placeholder="全部状态" clearable>
           <el-option label="处理中" value="RUNNING" />
           <el-option label="排队中" value="QUEUED" />
           <el-option label="已完成" value="COMPLETED" />
@@ -294,7 +302,7 @@ function resetFilters() {
     <template v-else>
       <p v-if="!exportRows.length" class="batch-empty">暂无导出批次</p>
       <el-table v-else :data="exportRows" empty-text="暂无导出批次">
-        <el-table-column label="日期-时间-批次数-机构" min-width="360">
+        <el-table-column label="机构-日期-批次" min-width="360">
           <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
         </el-table-column>
         <el-table-column label="导出条数" width="120" align="right">

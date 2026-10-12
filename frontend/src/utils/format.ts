@@ -18,23 +18,39 @@ export const shortDate = (v: string) => {
 /** 千分位数字。 */
 export const count = (v: number) => Number(v || 0).toLocaleString()
 
-/** 导出批次的分辨名：日期 时间-批次数-机构。 */
+/** 北京时间日期，如 2026-10-11。 */
+export function beijingDay(v: string) {
+  const [year, month, day] = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit'
+  })
+    .format(new Date(v))
+    .split('-')
+  return `${year}-${month}-${day}`
+}
+
+/** 导出批次的分辨名：机构-日期-第N批。 */
 export function exportBatchLabel(row: {
   id: number
   created_at: string
+  batch_day?: string
   batch_no?: number
   org_name?: string
 }) {
-  const seq = row.batch_no || row.id
+  const day = row.batch_day || beijingDay(row.created_at)
   const org = String(row.org_name || '').trim()
-  const base = `${date(row.created_at)}-${seq}`
-  return org ? `${base}-${org}` : base
+  const parts = [org, day].filter(Boolean)
+  if (row.batch_no) parts.push(`第${row.batch_no}批`)
+  return parts.join('-')
 }
 
 /** 与列表同一套名称，去掉文件名不能使用的字符。 */
 export function exportBatchFilename(row: {
   id: number
   created_at: string
+  batch_day?: string
   batch_no?: number
   org_name?: string
 }) {

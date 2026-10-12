@@ -70,23 +70,27 @@ import sys
 import tempfile
 
 path = pathlib.Path('/etc/beike-platform/app.env')
-values = {
-    'ALLOWED_ORIGINS': f'https://{sys.argv[1]}',
-    'COOKIE_SECURE': 'true',
-}
+ip_origin = f'https://{sys.argv[1]}'
 lines = path.read_text().splitlines()
 seen = set()
 updated = []
 for line in lines:
-    key, separator, _ = line.partition('=')
-    if separator and key in values:
-        updated.append(f'{key}={values[key]}')
+    key, separator, value = line.partition('=')
+    if separator and key == 'ALLOWED_ORIGINS':
+        origins = [item.strip() for item in value.split(',') if item.strip()]
+        if ip_origin not in origins:
+            origins.insert(0, ip_origin)
+        updated.append('ALLOWED_ORIGINS=' + ','.join(origins))
+        seen.add(key)
+    elif separator and key == 'COOKIE_SECURE':
+        updated.append('COOKIE_SECURE=true')
         seen.add(key)
     else:
         updated.append(line)
-for key, value in values.items():
-    if key not in seen:
-        updated.append(f'{key}={value}')
+if 'ALLOWED_ORIGINS' not in seen:
+    updated.append(f'ALLOWED_ORIGINS={ip_origin}')
+if 'COOKIE_SECURE' not in seen:
+    updated.append('COOKIE_SECURE=true')
 fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.app.env.')
 try:
     with os.fdopen(fd, 'w') as file:
