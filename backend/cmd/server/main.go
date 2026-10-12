@@ -18,6 +18,7 @@ import (
 	"beike/internal/org"
 	"beike/internal/platform"
 	"beike/internal/review"
+	"beike/internal/wecom"
 )
 
 func routes() *http.ServeMux {
@@ -37,6 +38,9 @@ func routes() *http.ServeMux {
 	m.HandleFunc("POST /api/logout", secured(auth.Logout))
 	m.HandleFunc("PUT /api/password", secured(auth.Password))
 	m.HandleFunc("PUT /api/profile", secured(auth.SaveProfile))
+	m.HandleFunc("GET /api/wecom/digest", secured(wecom.Config))
+	m.HandleFunc("PUT /api/wecom/digest", secured(wecom.SaveConfig))
+	m.HandleFunc("POST /api/wecom/digest/send", secured(wecom.Send))
 
 	// 机构、群组、用户、设置、日志
 	m.HandleFunc("GET /api/organizations", secured(org.Organizations))
@@ -131,6 +135,7 @@ func main() {
 	defer platform.DB.Close()
 
 	go importjob.Worker(ctx)
+	go wecom.Worker(ctx)
 	server := &http.Server{
 		Addr:              os.Getenv("ADDR"),
 		Handler:           withGuards(routes()),

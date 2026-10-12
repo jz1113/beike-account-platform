@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Lock, User as UserIcon } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'
@@ -20,6 +20,11 @@ const emit = defineEmits<{
 const nickname = ref(props.me.nickname || '')
 const currentPassword = ref('')
 const password = ref('')
+const wecomEnabled = ref(false)
+const wecomURL = ref('')
+const wecomSaving = ref(false)
+const wecomSending = ref(false)
+const superAdmin = computed(() => props.me.role === 'SUPER_ADMIN')
 watch(
   () => props.me.nickname,
   (value) => (nickname.value = value || '')
@@ -29,6 +34,45 @@ const featureTitle = computed(() =>
 )
 const { busy, run } = useAction()
 const byteLength = (v: string) => new TextEncoder().encode(v).length
+
+const loadWecom = async () => {
+  if (!superAdmin.value) return
+  try {
+    const data = await api('/wecom/digest')
+    wecomEnabled.value = !!data.enabled
+    wecomURL.value = data.webhook_url || ''
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '日报配置读取失败')
+  }
+}
+const saveWecom = async () => {
+  wecomSaving.value = true
+  try {
+    const data = await api('/wecom/digest', 'PUT', {
+      enabled: wecomEnabled.value,
+      webhook_url: wecomURL.value.trim()
+    })
+    wecomEnabled.value = !!data.enabled
+    wecomURL.value = data.webhook_url || ''
+    ElMessage.success('日报配置已保存')
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '日报配置保存失败')
+  } finally {
+    wecomSaving.value = false
+  }
+}
+const sendWecom = async () => {
+  wecomSending.value = true
+  try {
+    const data = await api('/wecom/digest/send', 'POST', {})
+    ElMessage.success(`已发送 ${data.day} 的日报`)
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '日报发送失败')
+  } finally {
+    wecomSending.value = false
+  }
+}
+onMounted(loadWecom)
 
 const save = () =>
   run(async () => {
@@ -123,6 +167,36 @@ const save = () =>
           </template>
           <el-input v-model="nickname" maxlength="50" placeholder="请输入用户昵称" />
         </el-form-item>
+        <div v-if="superAdmin" class="wecom-digest">
+          <h4>企业微信日报</h4>
+          <p class="wecom-digest-note">
+            每天
+            09:00（北京时间）发送前一天的总计和各机构数据。新提报是当天入库的账号，终审通过是当天最后一次审核为通过的账号，最终提报是当天导出交付的账号。
+          </p>
+          <el-form-item>
+            <template #label>
+              <span class="profile-field-label">每日发送</span>
+            </template>
+            <el-switch v-model="wecomEnabled" active-text="启用" inactive-text="停用" />
+          </el-form-item>
+          <el-form-item>
+            <template #label>
+              <span class="profile-field-label">群机器人 Webhook</span>
+            </template>
+            <el-input
+              v-model="wecomURL"
+              placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key="
+            />
+          </el-form-item>
+          <div class="wecom-digest-actions">
+            <el-button native-type="button" :loading="wecomSaving" @click="saveWecom"
+              >保存配置</el-button
+            >
+            <el-button native-type="button" :loading="wecomSending" @click="sendWecom"
+              >发送昨日日报</el-button
+            >
+          </div>
+        </div>
         <el-button class="profile-save-action" type="primary" native-type="submit" :loading="busy"
           >更新资料</el-button
         >
