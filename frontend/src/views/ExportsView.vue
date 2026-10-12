@@ -31,6 +31,14 @@ const createExport = () =>
       EXPORT_TIMEOUT_MS
     )
     exportKey.value = ''
+    if (!d.accepted) {
+      ElMessage.info(
+        d.rejected
+          ? `本次 ${d.rejected} 条账号查重未通过，无可导出数据`
+          : '暂无终审通过且未导出的账号'
+      )
+      return
+    }
     ElMessage.success(`已导出 ${d.accepted} 条，重复打回 ${d.rejected} 条`)
     await refresh(true)
   })

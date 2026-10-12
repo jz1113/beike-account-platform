@@ -350,7 +350,7 @@ func Exports(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if !u.Global() {
 		return platform.ErrForbidden
 	}
-	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,accepted,rejected,auto_confirm,note,created_at FROM exports ORDER BY id DESC LIMIT 100`)
+	out, e := platform.QueryRecords(r.Context(), u, `SELECT id,accepted,rejected,auto_confirm,note,created_at FROM exports WHERE accepted>0 ORDER BY id DESC LIMIT 100`)
 	if e != nil {
 		return e
 	}
@@ -524,6 +524,12 @@ func CreateExport(w http.ResponseWriter, r *http.Request, u platform.User) error
 				return e
 			}
 			bytes = b.Bytes()
+		}
+		if accepted == 0 {
+			if _, e = tx.Exec(ctx, `DELETE FROM exports WHERE id=$1`, id); e != nil {
+				return e
+			}
+			return nil
 		}
 		if _, e = tx.Exec(ctx, `UPDATE exports SET accepted=$2,rejected=$3,content=$4 WHERE id=$1`, id, accepted, rejected, bytes); e != nil {
 			return e
