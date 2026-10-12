@@ -482,23 +482,33 @@ func Upload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return platform.Invalid("文件保存失败")
 	}
 	fileHash := hex.EncodeToString(hasher.Sum(nil))
+	id, e := storeImport(r.Context(), u, org, kind, filepath.Base(h.Filename), path, fileHash)
+	if e != nil {
+		return e
+	}
+	platform.Respond(w, 202, map[string]any{"id": id})
+	return nil
+}
+
+// storeImport 把已落盘的工作簿登记为导入任务，并唤醒后台查重。
+func storeImport(ctx context.Context, u platform.User, org int64, kind, filename, path, fileHash string) (int64, error) {
 	var id int64
 	var group *int64
 	if !u.Global() {
 		group = u.GroupID
 	}
-	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+	e := platform.Transaction(ctx, u, func(tx pgx.Tx) error {
 		// Serialize receipts so commit order matches id order; must not share the
 		// processing lock, or uploads stall while a large batch is being deduplicated.
-		if _, err := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811101)`); err != nil {
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811101)`); err != nil {
 			return err
 		}
-		e := tx.QueryRow(r.Context(), `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at,batch_day,day_seq) SELECT $1,$2,$3,$4,$5,$6,$7,s.min_followers,s.min_followers_douyin,s.min_followers_xiaohongshu,s.min_works,t.ts,t.day,COALESCE((SELECT MAX(i.day_seq) FROM imports i WHERE i.org_id=$1 AND i.kind=$4 AND i.batch_day=t.day),0)+1 FROM settings s CROSS JOIN LATERAL (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t WHERE s.id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filepath.Base(h.Filename), fileHash, path).Scan(&id)
+		e := tx.QueryRow(ctx, `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at,batch_day,day_seq) SELECT $1,$2,$3,$4,$5,$6,$7,s.min_followers,s.min_followers_douyin,s.min_followers_xiaohongshu,s.min_works,t.ts,t.day,COALESCE((SELECT MAX(i.day_seq) FROM imports i WHERE i.org_id=$1 AND i.kind=$4 AND i.batch_day=t.day),0)+1 FROM settings s CROSS JOIN LATERAL (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t WHERE s.id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filename, fileHash, path).Scan(&id)
 		if errors.Is(e, pgx.ErrNoRows) {
 			os.Remove(path)
 			var state string
 			var originalActor int64
-			if err := tx.QueryRow(r.Context(), `SELECT id,state,actor_id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id, &state, &originalActor); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT id,state,actor_id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id, &state, &originalActor); err != nil {
 				return err
 			}
 			// A failed batch has no committed rows. Re-uploading the same file queues it again.
@@ -507,49 +517,48 @@ func Upload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 				if originalActor != u.ID && !u.Manage() {
 					return platform.ErrForbidden
 				}
-				if _, err := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, id); err != nil {
+				if _, err := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, id); err != nil {
 					return err
 				}
-				return platform.Audit(r.Context(), tx, u, "重试导入", map[string]any{"batch_id": id})
+				return platform.Audit(ctx, tx, u, "重试导入", map[string]any{"batch_id": id})
 			}
 			// Retry an entirely unaccepted supplier workbook against the current baseline.
 			var retry bool
-			if err := tx.QueryRow(r.Context(), `SELECT kind='SUPPLIER' AND state='COMPLETED' AND accepted=0 AND duplicates>0 AND NOT EXISTS(SELECT 1 FROM accounts WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) AND NOT EXISTS(SELECT 1 FROM dedup_keys WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) FROM imports WHERE id=$1`, id).Scan(&retry); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT kind='SUPPLIER' AND state='COMPLETED' AND accepted=0 AND duplicates>0 AND NOT EXISTS(SELECT 1 FROM accounts WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) AND NOT EXISTS(SELECT 1 FROM dedup_keys WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) FROM imports WHERE id=$1`, id).Scan(&retry); err != nil {
 				return err
 			}
 			if retry {
 				var originalActor int64
-				if err := tx.QueryRow(r.Context(), `SELECT actor_id FROM imports WHERE id=$1`, id).Scan(&originalActor); err != nil {
+				if err := tx.QueryRow(ctx, `SELECT actor_id FROM imports WHERE id=$1`, id).Scan(&originalActor); err != nil {
 					return err
 				}
 				if originalActor != u.ID && !u.Manage() {
 					return platform.ErrForbidden
 				}
-				if _, err := tx.Exec(r.Context(), `DELETE FROM source_rows WHERE batch_id=$1`, id); err != nil {
+				if _, err := tx.Exec(ctx, `DELETE FROM source_rows WHERE batch_id=$1`, id); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(r.Context(), `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1),min_followers_douyin=(SELECT min_followers_douyin FROM settings WHERE id=1),min_followers_xiaohongshu=(SELECT min_followers_xiaohongshu FROM settings WHERE id=1),min_works=(SELECT min_works FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
+				if _, err := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1),min_followers_douyin=(SELECT min_followers_douyin FROM settings WHERE id=1),min_followers_xiaohongshu=(SELECT min_followers_xiaohongshu FROM settings WHERE id=1),min_works=(SELECT min_works FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
 					return err
 				}
-				return platform.Audit(r.Context(), tx, u, "导入重新校验", map[string]any{"batch_id": id})
+				return platform.Audit(ctx, tx, u, "导入重新校验", map[string]any{"batch_id": id})
 			}
 			return nil
 		}
 		if e != nil {
 			return e
 		}
-		return platform.Audit(r.Context(), tx, u, "导入任务创建", map[string]any{"batch_id": id, "source_org": org, "kind": kind})
+		return platform.Audit(ctx, tx, u, "导入任务创建", map[string]any{"batch_id": id, "source_org": org, "kind": kind})
 	})
 	if e != nil {
 		os.Remove(path)
-		return e
+		return 0, e
 	}
 	select {
 	case wake <- struct{}{}:
 	default:
 	}
-	platform.Respond(w, 202, map[string]any{"id": id})
-	return nil
+	return id, nil
 }
 func Worker(ctx context.Context) {
 	for {

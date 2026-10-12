@@ -57,6 +57,7 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/history-accounts", secured(org.HistoryAccounts))
 
 	// 导入任务
+	m.HandleFunc("POST /api/imports/single", secured(importjob.Single))
 	m.HandleFunc("POST /api/imports", secured(importjob.Upload))
 	m.HandleFunc("GET /api/imports", secured(importjob.List))
 	m.HandleFunc("GET /api/imports/{id}", secured(importjob.Status))

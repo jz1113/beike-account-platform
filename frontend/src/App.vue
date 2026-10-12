@@ -21,6 +21,7 @@ import DashboardView from './views/DashboardView.vue'
 import ExportsView from './views/ExportsView.vue'
 import LoginView from './views/LoginView.vue'
 import PasswordDialog from './components/PasswordDialog.vue'
+import SingleSubmitDialog from './components/SingleSubmitDialog.vue'
 import LogsView from './views/LogsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import AdminView from './views/AdminView.vue'
@@ -120,6 +121,7 @@ const navigation = computed(() =>
   ].filter((n) => n.show)
 )
 const workspaceImport = ref(false)
+const singleSubmit = ref(false)
 const currentImport = ref<any>(null),
   importProgressError = ref('')
 let checkingImport = false
@@ -167,7 +169,7 @@ const rowTrail = ref<number[]>([]),
 const dataPages = ['supplier', 'history', 'imports', 'exports']
 const adminPages = ['organizations', 'groups', 'users', 'settings', 'logs']
 const primaryNav = computed(() => [
-  { id: 'accounts', label: page.value === 'profile' ? '返回首页' : '导入账号' },
+  { id: 'accounts', label: page.value === 'profile' ? '返回首页' : '批量提报' },
   ...(page.value === 'profile'
     ? []
     : [
@@ -476,6 +478,13 @@ async function upload() {
     await load()
   })
 }
+function onSingleSubmitted(result: { id: number }) {
+  currentImport.value = { id: result.id, filename: '单条提报.xlsx', state: 'QUEUED' }
+  importProgressError.value = ''
+  ElMessage.success('文件已接收，正在后台处理')
+  void checkCurrentImport(true)
+  void load()
+}
 async function showRows(batch: any, direction: 'first' | 'next' | 'previous' = 'first') {
   const targetCursor =
     direction === 'first'
@@ -675,6 +684,9 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         <span class="user-role">{{ roleNames[me.role] }}</span>
       </p>
       <nav aria-label="主导航">
+        <button v-if="me.can_import" type="button" class="nav-text" @click="singleSubmit = true">
+          单条提报
+        </button>
         <button
           v-for="n in primaryNav"
           :key="n.id"
@@ -1026,7 +1038,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
 
   <el-dialog
     v-model="workspaceImport"
-    title="导入机构账号"
+    title="批量提报"
     width="min(1000px,94vw)"
     align-center
     class="account-import-modal"
@@ -1045,7 +1057,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
       >
         <el-icon><Close /></el-icon>
       </button>
-      <div class="import-art-heading"><h2>一键导入机构账号</h2></div></template
+      <div class="import-art-heading"><h2>批量提报</h2></div></template
     >
     <el-alert v-if="error" :title="error" type="error" :closable="false" />
     <label
@@ -1116,6 +1128,13 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
       </div></template
     ></el-dialog
   >
+  <SingleSubmitDialog
+    v-model="singleSubmit"
+    :global="global"
+    :orgs="supplierOrgs"
+    :org-id="me.org_id"
+    @submitted="onSingleSubmitted"
+  />
   <el-dialog
     :model-value="dialog === 'rows'"
     title="导入原始行明细"

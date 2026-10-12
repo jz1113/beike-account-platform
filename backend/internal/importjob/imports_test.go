@@ -67,6 +67,26 @@ func fixture(t *testing.T, values [][]any) string {
 func supplierHeader() []any {
 	return []any{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
 }
+func TestSingleWorkbookUsesSupplierRules(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "single.xlsx")
+	cells := []string{"4.27", "单条账号", "abc123", "https://www.douyin.com/user/abc123", "1.2万", "", "美妆", "张三"}
+	if e := writeSupplierWorkbook(path, cells); e != nil {
+		t.Fatal(e)
+	}
+	rows, e := parseWorkbook(context.Background(), path, "SUPPLIER", admissionRules{})
+	if e != nil || len(rows) != 1 || rows[0].Outcome != "ACCEPTED" || rows[0].Platform != "抖音" {
+		t.Fatalf("%v %+v", e, rows)
+	}
+	bad := filepath.Join(t.TempDir(), "bad.xlsx")
+	cells[3] = "https://v.douyin.com/abc"
+	if e = writeSupplierWorkbook(bad, cells); e != nil {
+		t.Fatal(e)
+	}
+	rows, e = parseWorkbook(context.Background(), bad, "SUPPLIER", admissionRules{})
+	if e != nil || rows[0].Outcome != "REJECTED" || !strings.Contains(rows[0].Reason, "链接") {
+		t.Fatalf("%v %+v", e, rows)
+	}
+}
 func TestSupplierPrecisionAndUnlimited(t *testing.T) {
 	p := fixture(t, [][]any{supplierHeader(), {4.27, "文本长ID", "00123456789012345678", "https://www.douyin.com/user/a", "", "", "美妆", "张三"}, {4.27, "数字长ID", 1234567890123456, "https://www.douyin.com/user/b", 12, "", "美妆", "张三"}, {4.27, "格式错误", "id3", "https://www.douyin.com/user/c", "1.2", "", "美妆", "张三"}})
 	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", admissionRules{})
