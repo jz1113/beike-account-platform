@@ -705,7 +705,9 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         >
           {{ n.label }}
         </button>
-        <button type="button" class="simple-logout" @click="signOut">退出登录</button>
+        <button v-if="page !== 'accounts'" type="button" class="simple-logout" @click="signOut">
+          退出登录
+        </button>
       </nav>
     </header>
     <nav
