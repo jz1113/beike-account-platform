@@ -1063,9 +1063,35 @@
   color: #3b86d8;
   font-size: 16px;
 }
-.wecom-digest .wecom-deadline.el-date-editor {
+.wecom-deadline {
+  display: flex;
+  align-items: center;
   width: 100%;
-  --el-date-editor-width: 100%;
+  min-height: 46px;
+  padding: 0 8px;
+  border-radius: 4px;
+  background: #fff;
+  box-shadow: 0 0 0 1px #dcdfe6 inset;
+}
+.wecom-deadline:focus-within {
+  box-shadow: 0 0 0 1px #3b86d8 inset;
+}
+.wecom-deadline .el-select {
+  flex: 1;
+  min-width: 0;
+}
+.wecom-deadline .el-select__wrapper {
+  min-height: 40px;
+  padding: 0 8px;
+  background: transparent;
+  box-shadow: none;
+}
+.wecom-deadline-colon {
+  flex: none;
+  width: 16px;
+  color: #667085;
+  font-size: 16px;
+  text-align: center;
 }
 .wecom-digest-actions {
   display: flex;
