@@ -22,16 +22,11 @@ const currentPassword = ref('')
 const password = ref('')
 const wecomEnabled = ref(false)
 const wecomURL = ref('')
-const wecomHour = ref('18')
-const wecomMinute = ref('00')
+const wecomDeadline = ref('18:00')
 const wecomSaving = ref(false)
-const hours = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'))
-const minutes = Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'))
 const superAdmin = computed(() => props.me.role === 'SUPER_ADMIN')
 const applyDeadline = (raw: string) => {
-  const match = /^(\d{2}):(\d{2})$/.exec(raw || '')
-  wecomHour.value = match && hours.includes(match[1]) ? match[1] : '18'
-  wecomMinute.value = match && minutes.includes(match[2]) ? match[2] : '00'
+  wecomDeadline.value = /^(\d{2}):(\d{2})$/.test(raw || '') ? raw : '18:00'
 }
 watch(
   () => props.me.nickname,
@@ -60,11 +55,11 @@ const saveWecom = async () => {
     const data = await api('/wecom/digest', 'PUT', {
       enabled: wecomEnabled.value,
       webhook_url: wecomURL.value.trim(),
-      deadline: `${wecomHour.value}:${wecomMinute.value}`
+      deadline: wecomDeadline.value
     })
     wecomEnabled.value = !!data.enabled
     wecomURL.value = data.webhook_url || ''
-    applyDeadline(data.deadline || `${wecomHour.value}:${wecomMinute.value}`)
+    applyDeadline(data.deadline || wecomDeadline.value)
     ElMessage.success('日报配置已保存')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日报配置保存失败')
@@ -179,19 +174,14 @@ const save = () =>
             <template #label>
               <span class="profile-field-label">每日截止时间</span>
             </template>
-            <div class="wecom-deadline">
-              <el-select v-model="wecomHour" aria-label="截止小时">
-                <el-option v-for="hour in hours" :key="hour" :label="hour + ' 时'" :value="hour" />
-              </el-select>
-              <el-select v-model="wecomMinute" aria-label="截止分钟">
-                <el-option
-                  v-for="minute in minutes"
-                  :key="minute"
-                  :label="minute + ' 分'"
-                  :value="minute"
-                />
-              </el-select>
-            </div>
+            <el-time-picker
+              v-model="wecomDeadline"
+              class="wecom-deadline"
+              format="HH:mm"
+              value-format="HH:mm"
+              placeholder="选择截止时间"
+              :clearable="false"
+            />
           </el-form-item>
           <el-form-item>
             <template #label>

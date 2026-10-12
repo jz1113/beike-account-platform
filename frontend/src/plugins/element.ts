@@ -21,6 +21,7 @@ import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
 import { ElSwitch } from 'element-plus/es/components/switch/index'
 import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index'
 import { ElTag } from 'element-plus/es/components/tag/index'
+import { ElTimePicker } from 'element-plus/es/components/time-picker/index'
 import { ElTimeline, ElTimelineItem } from 'element-plus/es/components/timeline/index'
 import { ElTooltip } from 'element-plus/es/components/tooltip/index'
 
@@ -46,6 +47,7 @@ import 'element-plus/es/components/switch/style/css'
 import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/table-column/style/css'
 import 'element-plus/es/components/tag/style/css'
+import 'element-plus/es/components/time-picker/style/css'
 import 'element-plus/es/components/timeline/style/css'
 import 'element-plus/es/components/timeline-item/style/css'
 import 'element-plus/es/components/tooltip/style/css'
@@ -76,6 +78,7 @@ const plugins = [
   ElTable,
   ElTableColumn,
   ElTag,
+  ElTimePicker,
   ElTimeline,
   ElTimelineItem,
   ElTooltip,

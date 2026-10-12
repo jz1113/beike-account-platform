@@ -1063,15 +1063,9 @@
   color: #3b86d8;
   font-size: 16px;
 }
-.wecom-deadline {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 12px;
+.wecom-digest .wecom-deadline.el-date-editor {
   width: 100%;
-}
-.wecom-deadline .el-select {
-  width: 100%;
-  --el-select-width: 100%;
+  --el-date-editor-width: 100%;
 }
 .wecom-digest-actions {
   display: flex;
