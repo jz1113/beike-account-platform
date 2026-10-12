@@ -292,9 +292,6 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 	result := []parsedRow{}
 	rowNo := 1
 	limit := 300000
-	if kind == "SUPPLIER" {
-		limit = 10000
-	}
 	for rows.Next() {
 		rowNo++
 		if e = ctx.Err(); e != nil {

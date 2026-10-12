@@ -105,10 +105,7 @@ const downloadTemplate = () =>
           ><el-icon :size="30"><Upload /></el-icon
         ></span>
         <h3>{{ file?.name || '将 Excel 拖到这里，或点击选择' }}</h3>
-        <p>
-          最大 50MB · {{ kind === 'HISTORY' ? '单批最多 30 万行' : '单批最多 10,000 行' }} ·
-          后台异步处理
-        </p></label
+        <p>最大 50MB · 单批最多 30 万行 · 后台异步处理</p></label
       >
       <div v-if="file" class="selected-file">
         <el-icon><Document /></el-icon

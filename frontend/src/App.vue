@@ -1078,7 +1078,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           ><el-icon :size="30"><Upload /></el-icon
         ></span>
         <h3>点击或拖拽上传账号表格</h3>
-        <p>支持 .xlsx · 最大 50MB · 每批最多 10,000 行</p></template
+        <p>支持 .xlsx · 最大 50MB · 每批最多 30 万行</p></template
       ></label
     >
 
