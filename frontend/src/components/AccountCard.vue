@@ -41,7 +41,7 @@ const customerFlowLabel = () => {
 
 const levelClass = (level?: string) => {
   const letter = (level || '').trim().slice(0, 1).toUpperCase()
-  return letter === 'A' || letter === 'B' || letter === 'C' ? 'lvl-' + letter.toLowerCase() : ''
+  return ['S', 'A', 'B', 'C', 'D'].includes(letter) ? 'lvl-' + letter.toLowerCase() : ''
 }
 
 /** 通过、驳回才展示结果板；没有等级、原因或备注时不留空盒。 */

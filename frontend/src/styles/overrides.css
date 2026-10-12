@@ -791,6 +791,10 @@
   font-weight: 700;
   text-align: center;
 }
+.level-badge.lvl-s {
+  background: #fff6dc;
+  color: #b8860b;
+}
 .level-badge.lvl-a {
   background: #e7f7ef;
   color: #178a55;
@@ -800,8 +804,12 @@
   color: #2f62d6;
 }
 .level-badge.lvl-c {
-  background: #fff4e5;
-  color: #b26a12;
+  background: #f3e8ff;
+  color: #7c3aed;
+}
+.level-badge.lvl-d {
+  background: #eef2f7;
+  color: #7b8798;
 }
 .cust-reason,
 .cust-note {
