@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -49,13 +50,22 @@ func (s singleSubmission) missing() string {
 		return "粉丝量不能为空"
 	case s.Works == "":
 		return "作品数不能为空"
-	case s.Category == "":
-		return "类目不能为空"
-	case s.Reporter == "":
-		return "提报人不能为空"
 	default:
 		return ""
 	}
+}
+
+func (s *singleSubmission) applyDefaults(orgName string) string {
+	if s.Category == "" {
+		s.Category = "无"
+	}
+	if s.Reporter == "" {
+		s.Reporter = orgName
+		if utf8.RuneCountInString(s.Reporter) > 50 {
+			return "机构名称超过 50 字，请手动填写提报人"
+		}
+	}
+	return ""
 }
 
 func (s singleSubmission) cells() []string {
@@ -111,12 +121,16 @@ func Single(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if u.Global() && in.OrgID > 0 {
 		org = in.OrgID
 	}
-	var orgKind string
-	if e := platform.DB.QueryRow(r.Context(), `SELECT kind FROM organizations WHERE id=$1 AND active`, org).Scan(&orgKind); e != nil {
+	var orgKind, orgName string
+	if e := platform.DB.QueryRow(r.Context(), `SELECT kind,name FROM organizations WHERE id=$1 AND active`, org).Scan(&orgKind, &orgName); e != nil {
 		return platform.Invalid("机构不存在或已停用")
 	}
 	if orgKind != "SUPPLIER" {
 		return platform.Invalid("账号提报请选择供应商机构")
+	}
+	orgName = strings.TrimSpace(orgName)
+	if message := in.applyDefaults(orgName); message != "" {
+		return platform.Invalid(message)
 	}
 	rules, e := currentRules(r)
 	if e != nil {

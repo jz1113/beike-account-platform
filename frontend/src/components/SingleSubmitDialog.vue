@@ -127,11 +127,11 @@ async function submit() {
       <el-form-item label="作品数" required>
         <el-input v-model="form.works" placeholder="非负整数" maxlength="16" />
       </el-form-item>
-      <el-form-item label="类目" required>
-        <el-input v-model="form.category" maxlength="50" />
+      <el-form-item label="类目">
+        <el-input v-model="form.category" placeholder="不填则记为无" maxlength="50" />
       </el-form-item>
-      <el-form-item label="提报人" required>
-        <el-input v-model="form.reporter" maxlength="50" />
+      <el-form-item label="提报人">
+        <el-input v-model="form.reporter" placeholder="不填则使用机构名称" maxlength="50" />
       </el-form-item>
     </el-form>
     <p class="single-submit-note">重复账号以首次有效提报为准，提交后进入现有查重。</p>
