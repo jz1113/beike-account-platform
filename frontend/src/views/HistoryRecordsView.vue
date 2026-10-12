@@ -109,7 +109,7 @@ defineExpose({ refresh: load })
         ><el-input
           v-model="query"
           aria-label="关键词"
-          placeholder="搜索昵称 / 账号 ID / 主页"
+          placeholder="搜索账号昵称 / 账号 ID / 主页链接"
           clearable
           @clear="search"
           @keyup.enter="search"
@@ -132,7 +132,7 @@ defineExpose({ refresh: load })
         label="账号 ID"
         min-width="150"
         show-overflow-tooltip
-      /><el-table-column label="主页" min-width="260" class-name="history-homepage-cell"
+      /><el-table-column label="主页链接" min-width="260" class-name="history-homepage-cell"
         ><template #default="{ row }"
           ><a
             v-if="validHomepage(row.homepage)"

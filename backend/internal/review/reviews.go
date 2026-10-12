@@ -222,7 +222,7 @@ func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}
 	var out []map[string]any
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT l.id,a.nickname,a.account_id,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) AND ($4::timestamptz IS NULL OR l.created_at >= $4) AND ($5::timestamptz IS NULL OR l.created_at < $5) AND ($6::bigint=0 OR l.org_id=$6) ORDER BY l.id DESC LIMIT $7`, platform.QueryID(r, "before"), r.URL.Query().Get("q"), decision, start, end, reviewOrgID(r, u), reviewLogLimit(r))
+		rows, e := tx.Query(r.Context(), `SELECT l.id,a.platform,a.nickname,a.account_id,a.homepage,o.name org_name,u.nickname reviewer,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1::bigint=0 OR l.id<$1) AND ($2='' OR a.nickname ILIKE '%'||$2||'%' OR a.account_id ILIKE '%'||$2||'%') AND ($3='' OR l.decision=$3) AND ($4::timestamptz IS NULL OR l.created_at >= $4) AND ($5::timestamptz IS NULL OR l.created_at < $5) AND ($6::bigint=0 OR l.org_id=$6) ORDER BY l.id DESC LIMIT $7`, platform.QueryID(r, "before"), r.URL.Query().Get("q"), decision, start, end, reviewOrgID(r, u), reviewLogLimit(r))
 		if e != nil {
 			return e
 		}
@@ -251,20 +251,20 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 	if e != nil {
 		return e
 	}
-	if e = sw.SetRow("A1", []interface{}{"账号昵称", "账号 ID", "机构", "审核人", "审核结果", "审核意见", "审核时间"}); e != nil {
+	if e = sw.SetRow("A1", []interface{}{"平台", "机构", "账号昵称", "账号 ID", "主页链接", "审核人", "审核结果", "审核意见", "审核时间"}); e != nil {
 		return e
 	}
 	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT a.nickname,a.account_id,o.name,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) AND ($4::bigint=0 OR l.org_id=$4) ORDER BY l.id DESC`, decision, start, end, reviewOrgID(r, u))
+		rows, e := tx.Query(r.Context(), `SELECT a.platform,o.name,a.nickname,a.account_id,a.homepage,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) AND ($4::bigint=0 OR l.org_id=$4) ORDER BY l.id DESC`, decision, start, end, reviewOrgID(r, u))
 		if e != nil {
 			return e
 		}
 		defer rows.Close()
 		n := 2
 		for rows.Next() {
-			var nickname, id, org, reviewer, result, note string
+			var plat, org, nickname, id, homepage, reviewer, result, note string
 			var at time.Time
-			if e = rows.Scan(&nickname, &id, &org, &reviewer, &result, &note, &at); e != nil {
+			if e = rows.Scan(&plat, &org, &nickname, &id, &homepage, &reviewer, &result, &note, &at); e != nil {
 				return e
 			}
 			if n > 1048576 {
@@ -276,7 +276,7 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 				result = "驳回"
 			}
 			cell, _ := excelize.CoordinatesToCellName(1, n)
-			if e = sw.SetRow(cell, []interface{}{nickname, id, org, reviewer, result, note, at.In(platform.Beijing).Format("2006-01-02 15:04:05")}); e != nil {
+			if e = sw.SetRow(cell, []interface{}{plat, org, nickname, id, homepage, reviewer, result, note, at.In(platform.Beijing).Format("2006-01-02 15:04:05")}); e != nil {
 				return e
 			}
 			n++

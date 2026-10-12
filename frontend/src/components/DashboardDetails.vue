@@ -206,7 +206,7 @@ watch(
           :value="lvl" /></el-select
       ><el-input
         v-model="query"
-        placeholder="搜索账号名称 / ID / 链接"
+        placeholder="搜索账号昵称 / 账号 ID / 主页链接"
         clearable
         @clear="search"
         @keyup.enter="search"
@@ -247,12 +247,12 @@ watch(
         show-overflow-tooltip
       /><el-table-column
         prop="nickname"
-        label="账号名称"
+        label="账号昵称"
         min-width="130"
         show-overflow-tooltip
       /><el-table-column
         prop="account_id"
-        label="ID"
+        label="账号 ID"
         min-width="140"
         show-overflow-tooltip
       /><el-table-column label="主页链接" min-width="180"

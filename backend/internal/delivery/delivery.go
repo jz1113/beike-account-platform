@@ -192,7 +192,7 @@ func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) e
 	if err != nil {
 		return err
 	}
-	if err = sw.SetRow("A1", []any{"提报时间", "分发数据时间", "机构", "平台", "类目", "账号名称", "ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
+	if err = sw.SetRow("A1", []any{"提报时间", "分发数据时间", "机构", "平台", "类目", "账号昵称", "账号 ID", "主页链接", "提报人", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
 		return err
 	}
 	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
@@ -703,11 +703,11 @@ func HistoryValidDownload(w http.ResponseWriter, r *http.Request, u platform.Use
 	if err != nil {
 		return err
 	}
-	if err = sw.SetRow("A1", []any{"平台", "账号昵称", "主页链接", "id"}); err != nil {
+	if err = sw.SetRow("A1", []any{"平台", "账号昵称", "账号 ID", "主页链接", "导入批次", "导入时间"}); err != nil {
 		return err
 	}
 	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, err := tx.Query(r.Context(), `SELECT s.platform,s.nickname,s.homepage,s.account_id FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.state='COMPLETED' AND i.kind IN ('HISTORY','SUPPLIER') AND s.outcome='ACCEPTED' ORDER BY s.id`)
+		rows, err := tx.Query(r.Context(), `SELECT s.platform,s.nickname,s.account_id,s.homepage,i.filename,to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE i.state='COMPLETED' AND i.kind IN ('HISTORY','SUPPLIER') AND s.outcome='ACCEPTED' ORDER BY s.id`)
 		if err != nil {
 			return err
 		}

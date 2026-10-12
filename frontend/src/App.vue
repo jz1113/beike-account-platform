@@ -1163,10 +1163,10 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           label="系统提报时间"
           min-width="180"
           ><template #default="{ row }">{{ date(row.submitted_at) }}</template></el-table-column
-        ><el-table-column prop="nickname" label="昵称" min-width="140" /><el-table-column
+        ><el-table-column prop="nickname" label="账号昵称" min-width="140" /><el-table-column
           prop="account_id"
-          label="ID"
-          min-width="140" /><el-table-column label="结果" width="100"
+          label="账号 ID"
+          min-width="140" /><el-table-column label="导入结果" width="100"
           ><template #default="{ row }">{{ labels[row.outcome] }}</template></el-table-column
         ><el-table-column prop="reason" label="原因" min-width="300"
       /></el-table>

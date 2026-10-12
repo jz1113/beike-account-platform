@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue'
 import { Download } from '@element-plus/icons-vue'
 import { ElMessage } from '../plugins/element'
 import { api, download } from '../api'
+import { validHomepage } from '../utils/account'
 import { date, dateKey } from '../utils/format'
 
 const props = defineProps<{ user: any; organizations: any[] }>()
@@ -183,11 +184,26 @@ onMounted(load)
           ({ row }: { row: any }) => (row.decision === 'REJECTED' ? 'log-row-rejected' : '')
         "
       >
+        <el-table-column prop="platform" label="平台" width="90" />
+        <el-table-column prop="org_name" label="机构" min-width="110" />
         <el-table-column prop="nickname" label="账号昵称" min-width="150" />
         <el-table-column prop="account_id" label="账号 ID" min-width="150" />
-        <el-table-column prop="org_name" label="机构" min-width="110" />
+        <el-table-column label="主页链接" min-width="180" show-overflow-tooltip>
+          <template #default="{ row }">
+            <a
+              v-if="validHomepage(row.homepage)"
+              class="log-homepage"
+              :href="row.homepage"
+              target="_blank"
+              rel="noopener noreferrer"
+              :title="row.homepage"
+              >{{ row.homepage }}</a
+            >
+            <span v-else class="log-empty">—</span>
+          </template>
+        </el-table-column>
         <el-table-column prop="reviewer" label="审核人" min-width="100" />
-        <el-table-column label="结果" width="90">
+        <el-table-column label="审核结果" width="100">
           <template #default="{ row }">
             <span class="log-result" :class="row.decision === 'APPROVED' ? 'ok' : 'no'">
               {{ row.decision === 'APPROVED' ? '通过' : '驳回' }}
@@ -258,6 +274,14 @@ onMounted(load)
 }
 .review-log-results {
   position: relative;
+}
+.log-homepage {
+  display: inline-block;
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: bottom;
 }
 .review-log-loading {
   display: flex;

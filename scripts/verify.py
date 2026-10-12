@@ -130,7 +130,7 @@ try:
  check('审核日志按结果筛选',len(s1.request('/review-logs?decision=APPROVED')[1])==1 and s1.request('/review-logs?decision=REJECTED')[1]==[])
  check('审核日志拒绝无效结果',admin.request('/review-logs?decision=bad')[0]==422 and admin.request('/review-logs.xlsx?decision=bad')[0]==422)
  code,blob=s1.request('/review-logs.xlsx?decision=APPROVED',raw=True);wb=openpyxl.load_workbook(io.BytesIO(blob));sheet=wb.active
- check('审核日志下载包含结果和文本账号ID',code==200 and sheet.max_row==2 and sheet.cell(2,5).value=='通过' and sheet.cell(2,2).data_type=='s')
+ check('审核日志下载包含结果和文本账号ID',code==200 and sheet.max_row==2 and [sheet.cell(1,c).value for c in range(1,10)]==['平台','机构','账号昵称','账号 ID','主页链接','审核人','审核结果','审核意见','审核时间'] and sheet.cell(2,7).value=='通过' and sheet.cell(2,4).data_type=='s')
  code,blob=s2.request('/review-logs.xlsx',raw=True);check('审核日志下载机构隔离',code==200 and openpyxl.load_workbook(io.BytesIO(blob)).active.max_row==1)
  code,blob=admin.request('/review-logs.xlsx?start_date=2000-01-01&end_date=2000-01-01',raw=True);check('审核日志日期范围外为空',admin.request('/review-logs?start_date=2000-01-01&end_date=2000-01-01')[1]==[] and code==200 and openpyxl.load_workbook(io.BytesIO(blob)).active.max_row==1)
  check('审核日志拒绝无效或倒序日期',admin.request('/review-logs?start_date=invalid')[0]==422 and admin.request('/review-logs.xlsx?end_date=bad')[0]==422 and admin.request('/review-logs?start_date=2026-10-08&end_date=2026-10-07')[0]==422 and admin.request('/review-logs.xlsx?start_date=2026-10-08&end_date=2026-10-07')[0]==422)
@@ -250,8 +250,8 @@ try:
  check('普通机构不能下载历史模板',s1.request('/history-template.xlsx')[0]==403)
  code,valid=admin.request('/history-valid.xlsx',raw=True)
  vs=openpyxl.load_workbook(io.BytesIO(valid)).active
- hist_id_cells=[vs.cell(r,4) for r in range(2,vs.max_row+1) if vs.cell(r,4).value=='history-id']
- check('全部有效历史数据下载及文本ID保真',code==200 and len(hist_id_cells)==1 and hist_id_cells[0].data_type=='s')
+ hist_id_cells=[vs.cell(r,3) for r in range(2,vs.max_row+1) if vs.cell(r,3).value=='history-id']
+ check('全部有效历史数据下载及文本ID保真',code==200 and [vs.cell(1,c).value for c in range(1,7)]==['平台','账号昵称','账号 ID','主页链接','导入批次','导入时间'] and len(hist_id_cells)==1 and hist_id_cells[0].data_type=='s')
  code,failed=admin.request('/rejections.xlsx?kind=HISTORY',raw=True)
  check('历史失败下载不混入供应商失败数据',code==200 and openpyxl.load_workbook(io.BytesIO(failed)).active.max_row==1)
  check('普通机构不能下载全部有效历史数据',s1.request('/history-valid.xlsx')[0]==403)
