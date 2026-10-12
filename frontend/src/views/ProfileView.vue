@@ -22,10 +22,17 @@ const currentPassword = ref('')
 const password = ref('')
 const wecomEnabled = ref(false)
 const wecomURL = ref('')
-const wecomDeadline = ref('18:00')
+const wecomHour = ref('18')
+const wecomMinute = ref('00')
 const wecomSaving = ref(false)
-const wecomSending = ref(false)
+const hours = Array.from({ length: 24 }, (_, index) => String(index).padStart(2, '0'))
+const minutes = Array.from({ length: 60 }, (_, index) => String(index).padStart(2, '0'))
 const superAdmin = computed(() => props.me.role === 'SUPER_ADMIN')
+const applyDeadline = (raw: string) => {
+  const match = /^(\d{2}):(\d{2})$/.exec(raw || '')
+  wecomHour.value = match && hours.includes(match[1]) ? match[1] : '18'
+  wecomMinute.value = match && minutes.includes(match[2]) ? match[2] : '00'
+}
 watch(
   () => props.me.nickname,
   (value) => (nickname.value = value || '')
@@ -42,7 +49,7 @@ const loadWecom = async () => {
     const data = await api('/wecom/digest')
     wecomEnabled.value = !!data.enabled
     wecomURL.value = data.webhook_url || ''
-    wecomDeadline.value = data.deadline || '18:00'
+    applyDeadline(data.deadline || '18:00')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日报配置读取失败')
   }
@@ -53,27 +60,16 @@ const saveWecom = async () => {
     const data = await api('/wecom/digest', 'PUT', {
       enabled: wecomEnabled.value,
       webhook_url: wecomURL.value.trim(),
-      deadline: wecomDeadline.value
+      deadline: `${wecomHour.value}:${wecomMinute.value}`
     })
     wecomEnabled.value = !!data.enabled
     wecomURL.value = data.webhook_url || ''
-    wecomDeadline.value = data.deadline || wecomDeadline.value
+    applyDeadline(data.deadline || `${wecomHour.value}:${wecomMinute.value}`)
     ElMessage.success('日报配置已保存')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '日报配置保存失败')
   } finally {
     wecomSaving.value = false
-  }
-}
-const sendWecom = async () => {
-  wecomSending.value = true
-  try {
-    const data = await api('/wecom/digest/send', 'POST', {})
-    ElMessage.success(`已推送 ${data.day} 截至 ${data.deadline} 的日报`)
-  } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '日报发送失败')
-  } finally {
-    wecomSending.value = false
   }
 }
 onMounted(loadWecom)
@@ -173,10 +169,6 @@ const save = () =>
         </el-form-item>
         <div v-if="superAdmin" class="wecom-digest">
           <h4>企业微信日报</h4>
-          <p class="wecom-digest-note">
-            每天到达截止时间后，自动推送当天 0:00
-            至该时间的总计和各机构数据。新提报是该时段入库的账号，终审通过是该时段最后一次审核为通过的账号，最终提报是该时段导出交付的账号。
-          </p>
           <el-form-item>
             <template #label>
               <span class="profile-field-label">每日发送</span>
@@ -187,13 +179,19 @@ const save = () =>
             <template #label>
               <span class="profile-field-label">每日截止时间</span>
             </template>
-            <el-time-picker
-              v-model="wecomDeadline"
-              format="HH:mm"
-              value-format="HH:mm"
-              placeholder="选择截止时间"
-              :clearable="false"
-            />
+            <div class="wecom-deadline">
+              <el-select v-model="wecomHour" aria-label="截止小时">
+                <el-option v-for="hour in hours" :key="hour" :label="hour + ' 时'" :value="hour" />
+              </el-select>
+              <el-select v-model="wecomMinute" aria-label="截止分钟">
+                <el-option
+                  v-for="minute in minutes"
+                  :key="minute"
+                  :label="minute + ' 分'"
+                  :value="minute"
+                />
+              </el-select>
+            </div>
           </el-form-item>
           <el-form-item>
             <template #label>
@@ -207,9 +205,6 @@ const save = () =>
           <div class="wecom-digest-actions">
             <el-button native-type="button" :loading="wecomSaving" @click="saveWecom"
               >保存配置</el-button
-            >
-            <el-button native-type="button" :loading="wecomSending" @click="sendWecom"
-              >立即推送</el-button
             >
           </div>
         </div>
