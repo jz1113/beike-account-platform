@@ -188,22 +188,22 @@ const activeSection = computed(() =>
 const profileFeatures = computed(() => {
   const ids =
     me.value?.role === 'SUPER_ADMIN'
-      ? ['organizations', 'users', 'history', 'review-logs', 'imports']
+      ? ['organizations', 'history', 'review-logs', 'imports']
       : me.value?.role === 'ORG_ADMIN'
         ? ['users', 'review-logs', 'imports']
         : global.value
           ? ['history', 'review-logs', 'imports']
           : ['review-logs', 'imports']
   const names: Record<string, string> = {
-    organizations: '机构管理',
-    users: '用户管理',
+    organizations: '管理系统',
+    users: '管理系统',
     history: '数据导入',
     'review-logs': '审核日志',
     imports: '导入/导出',
     settings: '准入设置'
   }
   const hints: Record<string, string> = {
-    organizations: '维护机构信息与启用状态',
+    organizations: '管理机构与成员账号',
     users: '管理成员账号与使用权限',
     history: '导入历史账号，建立查重基线',
     'review-logs': '查看已审核账号的结果记录',
