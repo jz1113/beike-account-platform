@@ -22,7 +22,6 @@ const LEVEL_ORDER = RATING_LEVELS
 const props = defineProps<{
   global: boolean
   organizations: any[]
-  groups: any[]
   /** 从其他页面跳转进来时预置的筛选（如分发完成后定位到当天已分发）。 */
   preset?: { day?: string; detail?: string }
 }>()
@@ -43,15 +42,12 @@ const dashboardAppliedEnd = ref('')
 const dashboardTimeBasis = ref<'storage' | 'distribute'>('storage')
 const dashboardOrg = ref(0)
 const dashboardAppliedOrg = ref(0)
-const dashboardGroup = ref(0)
-const dashboardAppliedGroup = ref(0)
-const dashboardReporter = ref('')
-const dashboardAppliedReporter = ref('')
+const makerLimit = ref<'10' | '50' | 'all'>('10')
 const exportBatchesOpen = ref(false)
 const exportBatchesLoading = ref(false)
 const exportBatches = ref<any[]>([])
 const downloadingId = ref<number | null>(null)
-const chartTab = ref<'overview' | 'orgs' | 'details'>('overview')
+const chartTab = ref<'overview' | 'orgs' | 'people' | 'details'>('overview')
 const dashboardRange = computed({
   get(): [string, string] | undefined {
     if (!dashboardStart.value && !dashboardEnd.value) return undefined
@@ -86,20 +82,25 @@ const supplierOrgs = computed(() => props.organizations.filter((o) => o.kind ===
 const appliedOrgName = computed(
   () => supplierOrgs.value.find((o) => o.id === dashboardAppliedOrg.value)?.name || '全部'
 )
-const groupOptions = computed(() => {
-  const orgId = props.global ? dashboardOrg.value : 0
-  return props.groups.filter((g) => !orgId || g.org_id === orgId)
+const makers = computed(() => summary.value.makers || [])
+const visibleMakers = computed(() => {
+  if (makerLimit.value === '10') return makers.value.slice(0, 10)
+  if (makerLimit.value === '50') return makers.value.slice(0, 50)
+  return makers.value
 })
-const appliedGroupName = computed(
-  () => props.groups.find((g) => g.id === dashboardAppliedGroup.value)?.name || ''
+const peopleRangeLabel = computed(() =>
+  dashboardAppliedStart.value || dashboardAppliedEnd.value
+    ? (dashboardAppliedStart.value || '不限') + ' 至 ' + (dashboardAppliedEnd.value || '不限')
+    : '今日'
 )
-function groupOptionLabel(group: any) {
-  if (props.global && !dashboardOrg.value && group.org_name)
-    return `${group.org_name} / ${group.name}`
-  return group.name
+function makerLabel(row: any) {
+  const group = row.group_names ? `（${row.group_names}）` : ''
+  const org = props.global && !dashboardAppliedOrg.value && row.org_name ? ` · ${row.org_name}` : ''
+  return `${row.reporter}${group}${org}`
 }
-function keepGroupInOrg() {
-  if (!groupOptions.value.some((g) => g.id === dashboardGroup.value)) dashboardGroup.value = 0
+function formatAvg(value: unknown) {
+  if (!Number(summary.value.people)) return '—'
+  return Number(value || 0).toFixed(1)
 }
 const go = (page: string, preset: NavPreset = {}) => emit('navigate', page, preset)
 const openApprovedAccounts = () => go('accounts', { accountViewFilter: 'customer_approved' })
@@ -121,8 +122,6 @@ async function load(silent = false) {
     if (props.global && dashboardAppliedOrg.value) {
       query.set('org_id', String(dashboardAppliedOrg.value))
     }
-    if (dashboardAppliedGroup.value) query.set('group_id', String(dashboardAppliedGroup.value))
-    if (dashboardAppliedReporter.value) query.set('reporter', dashboardAppliedReporter.value)
     const result = await api('/dashboard?' + query)
     if (request !== requestNumber) return
     summary.value = result
@@ -142,9 +141,6 @@ function applyDashboard() {
   dashboardAppliedStart.value = dashboardStart.value
   dashboardAppliedEnd.value = dashboardEnd.value
   dashboardAppliedOrg.value = props.global ? dashboardOrg.value : 0
-  if (!groupOptions.value.some((g) => g.id === dashboardGroup.value)) dashboardGroup.value = 0
-  dashboardAppliedGroup.value = dashboardGroup.value
-  dashboardAppliedReporter.value = dashboardReporter.value.trim()
   void load()
 }
 function dashboardQuick(days: number) {
@@ -180,8 +176,6 @@ function clearDashboard() {
   dashboardStart.value = ''
   dashboardEnd.value = ''
   dashboardOrg.value = 0
-  dashboardGroup.value = 0
-  dashboardReporter.value = ''
   applyDashboard()
 }
 function closeDetail() {
@@ -293,14 +287,12 @@ defineExpose({ refresh: load })
           <el-icon><OfficeBuilding /></el-icon>
           机构：{{ appliedOrgName }}
         </span>
-        <span v-if="appliedGroupName">分组：{{ appliedGroupName }}</span>
-        <span v-if="dashboardAppliedReporter">提报人：{{ dashboardAppliedReporter }}</span>
       </div>
     </div>
     <div class="dashboard-filter-bar">
       <label v-if="global" class="dashboard-time-basis dashboard-org">
         <span>机构</span>
-        <el-select v-model="dashboardOrg" aria-label="机构筛选" @change="keepGroupInOrg">
+        <el-select v-model="dashboardOrg" aria-label="机构筛选">
           <el-option label="全部机构" :value="0" />
           <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
         </el-select>
@@ -323,28 +315,6 @@ defineExpose({ refresh: load })
             <el-option label="提报时间" value="storage" />
             <el-option label="分发数据时间" value="distribute" />
           </el-select>
-        </label>
-        <label class="dashboard-time-basis dashboard-group">
-          <span>分组</span>
-          <el-select v-model="dashboardGroup" aria-label="分组筛选">
-            <el-option label="全部分组" :value="0" />
-            <el-option
-              v-for="g in groupOptions"
-              :key="g.id"
-              :label="groupOptionLabel(g)"
-              :value="g.id"
-            />
-          </el-select>
-        </label>
-        <label class="dashboard-time-basis dashboard-reporter">
-          <span>提报人</span>
-          <el-input
-            v-model="dashboardReporter"
-            placeholder="姓名"
-            clearable
-            aria-label="提报人筛选"
-            @keyup.enter="applyDashboard"
-          />
         </label>
         <div class="dashboard-shortcuts">
           <el-button :icon="Calendar" @click="dashboardQuick(1)">当日</el-button>
@@ -524,6 +494,15 @@ defineExpose({ refresh: load })
     <button
       type="button"
       role="tab"
+      :aria-selected="chartTab === 'people'"
+      :class="{ active: chartTab === 'people' }"
+      @click="chartTab = 'people'"
+    >
+      人员人效
+    </button>
+    <button
+      type="button"
+      role="tab"
       :aria-selected="chartTab === 'details'"
       :class="{ active: chartTab === 'details' }"
       @click="chartTab = 'details'"
@@ -608,7 +587,50 @@ defineExpose({ refresh: load })
     </div>
     <el-empty v-else description="供应商提报后将在此展示排行" :image-size="70" />
   </section>
-  <section v-else-if="global" class="panel">
+  <section v-else-if="chartTab === 'people'" class="panel people-board">
+    <div class="panel-heading">
+      <h3>制作者人效</h3>
+      <span>{{ peopleRangeLabel }} · 按提报时间</span>
+      <div class="people-limit">
+        <el-button :type="makerLimit === '10' ? 'primary' : 'default'" @click="makerLimit = '10'"
+          >Top10</el-button
+        >
+        <el-button :type="makerLimit === '50' ? 'primary' : 'default'" @click="makerLimit = '50'"
+          >Top50</el-button
+        >
+        <el-button :type="makerLimit === 'all' ? 'primary' : 'default'" @click="makerLimit = 'all'"
+          >全部</el-button
+        >
+      </div>
+    </div>
+    <div class="org-summary-grid">
+      <article>
+        <span>制作人数</span><strong>{{ count(summary.people) }}</strong>
+      </article>
+      <article>
+        <span>平均人效</span><strong>{{ formatAvg(summary.avg_output) }}</strong>
+      </article>
+      <article>
+        <span>最高人效</span><strong>{{ count(summary.max_output) }}</strong>
+      </article>
+    </div>
+    <div v-if="visibleMakers.length" class="dashboard-bars">
+      <div v-for="row in visibleMakers" :key="makerLabel(row)">
+        <div>
+          <span>{{ makerLabel(row) }}</span
+          ><b>{{ count(row.total) }}</b>
+        </div>
+        <el-progress
+          :percentage="(Number(row.total) / Number(makers[0].total)) * 100"
+          :show-text="false"
+          :stroke-width="8"
+          color="#2f9d71"
+        />
+      </div>
+    </div>
+    <el-empty v-else description="该时段还没有带提报人的账号" :image-size="70" />
+  </section>
+  <section v-else-if="chartTab === 'details' && global" class="panel">
     <div class="panel-heading">
       <h3>机构数据明细</h3>
       <span>全部供应商机构</span>
@@ -651,7 +673,10 @@ defineExpose({ refresh: load })
       ></el-table
     >
   </section>
-  <section v-else-if="orgCalibrationSummary" class="panel org-calibration-summary">
+  <section
+    v-else-if="chartTab === 'details' && orgCalibrationSummary"
+    class="panel org-calibration-summary"
+  >
     <div class="panel-heading">
       <h3>{{ orgCalibrationSummary.name }} · 本机构概况</h3>
       <span>客户审核与{{ distributeBasis ? '分发' : '提报' }}汇总</span>
@@ -697,7 +722,7 @@ defineExpose({ refresh: load })
       <el-table-column prop="customer_rejected" label="客户不通过" align="right" />
     </el-table>
   </section>
-  <section v-else class="panel">
+  <section v-else-if="chartTab === 'details'" class="panel">
     <el-empty description="暂无本机构数据" :image-size="70" />
   </section>
   <DashboardDetails
@@ -709,8 +734,6 @@ defineExpose({ refresh: load })
     :end="dashboardAppliedEnd"
     :time-basis="dashboardTimeBasis"
     :org-id="dashboardAppliedOrg"
-    :group-id="dashboardAppliedGroup"
-    :reporter="dashboardAppliedReporter"
     :organizations="organizations"
     :level-filter="dashboardDetail === 'customer_approved' ? dashboardLevelFilter : 'ALL'"
     @rating-saved="load(true)"

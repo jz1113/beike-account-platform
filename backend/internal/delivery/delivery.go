@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xuri/excelize/v2"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -345,6 +346,30 @@ func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
 				if e != nil {
 					return e
 				}
+			}
+			peopleStart, peopleEnd := start, end
+			if start == nil && end == nil {
+				day := time.Now().In(platform.Beijing)
+				begin := time.Date(day.Year(), day.Month(), day.Day(), 0, 0, 0, 0, platform.Beijing)
+				next := begin.AddDate(0, 0, 1)
+				peopleStart, peopleEnd = &begin, &next
+			}
+			var people, outputAccounts, maxOutput int64
+			if e := tx.QueryRow(r.Context(), `SELECT count(*), COALESCE(sum(n),0), COALESCE(max(n),0) FROM (SELECT count(*) n FROM accounts a WHERE a.reporter<>'' AND ($1::timestamptz IS NULL OR a.created_at >= $1) AND ($2::timestamptz IS NULL OR a.created_at < $2) AND ($3::bigint=0 OR a.org_id=$3) GROUP BY a.org_id, a.reporter) t`, peopleStart, peopleEnd, orgID).Scan(&people, &outputAccounts, &maxOutput); e != nil {
+				return e
+			}
+			avgOutput := 0.0
+			if people > 0 {
+				avgOutput = math.Round(float64(outputAccounts)/float64(people)*10) / 10
+			}
+			result["people"], result["avg_output"], result["max_output"] = people, avgOutput, maxOutput
+			makerRows, e := tx.Query(r.Context(), `SELECT a.reporter, o.name org_name, string_agg(DISTINCT COALESCE(NULLIF(g.name,''),'未分组'), '、' ORDER BY COALESCE(NULLIF(g.name,''),'未分组')) group_names, count(*) total FROM accounts a JOIN organizations o ON o.id=a.org_id LEFT JOIN groups g ON g.id=a.group_id WHERE a.reporter<>'' AND ($1::timestamptz IS NULL OR a.created_at >= $1) AND ($2::timestamptz IS NULL OR a.created_at < $2) AND ($3::bigint=0 OR a.org_id=$3) GROUP BY a.org_id, o.name, a.reporter ORDER BY total DESC, a.reporter LIMIT 100`, peopleStart, peopleEnd, orgID)
+			if e != nil {
+				return e
+			}
+			result["makers"], e = platform.Records(makerRows)
+			if e != nil {
+				return e
 			}
 			if u.Global() {
 				var keys int64
