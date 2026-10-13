@@ -9,7 +9,13 @@ import { count, dateKey } from '../utils/format'
 
 type AuditStage = 'all' | 'beike' | 'customer'
 type AuditResult =
-  'all' | 'pending' | 'beike_approved' | 'rejected' | 'customer_approved' | 'customer_rejected'
+  | 'all'
+  | 'pending'
+  | 'beike_approved'
+  | 'rejected'
+  | 'customer_approved'
+  | 'customer_rejected'
+  | 'customer_pending'
 
 defineProps<{ global: boolean; me: any; orgs: any[] }>()
 const emit = defineEmits<{ loaded: [] }>()
@@ -31,7 +37,12 @@ const result = ref<AuditResult>('all')
 const appliedFilter = ref<AccountViewFilter>(viewFilter.value)
 
 const beikeResults: AuditResult[] = ['all', 'pending', 'beike_approved', 'rejected']
-const customerResults: AuditResult[] = ['all', 'customer_approved', 'customer_rejected']
+const customerResults: AuditResult[] = [
+  'all',
+  'customer_approved',
+  'customer_pending',
+  'customer_rejected'
+]
 const resultOptions = computed(() => {
   if (stage.value === 'beike') {
     return [
@@ -45,6 +56,7 @@ const resultOptions = computed(() => {
     return [
       { label: '全部结果', value: 'all' as const },
       { label: '通过', value: 'customer_approved' as const },
+      { label: '待审核', value: 'customer_pending' as const },
       { label: '驳回', value: 'customer_rejected' as const }
     ]
   }
@@ -53,7 +65,12 @@ const resultOptions = computed(() => {
 
 function stageOf(filter: AccountViewFilter): AuditStage {
   if (filter === 'pending' || filter === 'beike_approved' || filter === 'rejected') return 'beike'
-  if (filter === 'customer_any' || filter === 'customer_approved' || filter === 'customer_rejected')
+  if (
+    filter === 'customer_any' ||
+    filter === 'customer_approved' ||
+    filter === 'customer_pending' ||
+    filter === 'customer_rejected'
+  )
     return 'customer'
   return 'all'
 }
@@ -141,6 +158,7 @@ const emptyNote = computed(() => {
     rejected: '贝壳审核不通过的账号',
     customer_any: '已有客户审核结果的账号',
     customer_approved: '客户通过的账号',
+    customer_pending: '待客户审核的账号',
     customer_rejected: '客户驳回的账号'
   }
   const label = labels[status] || '账号'

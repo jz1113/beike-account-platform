@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { customerNote, customerReason, beikeFail, hasCustomer, showBeike } from '../utils/account'
-import { CUSTOMER_APPROVED, CUSTOMER_REJECTED } from '../constants/rating'
+import { CUSTOMER_APPROVED, CUSTOMER_PENDING, CUSTOMER_REJECTED } from '../constants/rating'
 import { count, date, shortDate } from '../utils/format'
 
 const props = defineProps<{
@@ -24,16 +24,19 @@ const beikeLabel = () =>
 
 const approved = () => props.account.customer_audit_status === CUSTOMER_APPROVED
 const rejected = () => props.account.customer_audit_status === CUSTOMER_REJECTED
+const pending = () => props.account.customer_audit_status === CUSTOMER_PENDING
 
 /** 客户流程色：通过 / 驳回 / 已分发 / 待分发。 */
 const customerFlowClass = () => {
   if (approved()) return 'ok'
+  if (pending()) return 'wait'
   if (rejected()) return 'no'
   if (hasCustomer(props.account)) return 'sent'
   return 'wait'
 }
 const customerFlowLabel = () => {
   if (approved()) return '通过'
+  if (pending()) return '待审核'
   if (rejected()) return '驳回'
   if (hasCustomer(props.account)) return '已分发'
   return '待分发'
@@ -61,6 +64,9 @@ const showResult = () => {
       props.account.customer_manual
     )
   }
+  if (pending()) {
+    return !!(props.account.customer_level || customerNote(props.account))
+  }
   return false
 }
 </script>
@@ -86,8 +92,10 @@ const showResult = () => {
         <small class="account-id-inline" :title="account.account_id">
           ID {{ account.account_id }}
         </small>
-        <small v-if="account.reporter" class="account-reporter">
-          提报人 {{ account.reporter }}
+        <small v-if="account.reporter || account.group_name" class="account-reporter">
+          <template v-if="account.group_name">分组 {{ account.group_name }}</template>
+          <template v-if="account.group_name && account.reporter">·</template>
+          <template v-if="account.reporter">提报人 {{ account.reporter }}</template>
         </small>
       </div>
       <div class="account-meta-stack">

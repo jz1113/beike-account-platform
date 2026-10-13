@@ -4,7 +4,7 @@ import { ElMessage } from '../plugins/element'
 import { Download } from '@element-plus/icons-vue'
 import { api, download } from '../api'
 import CustomerRatingDialog from './CustomerRatingDialog.vue'
-import { CUSTOMER_APPROVED } from '../constants/rating'
+import { CUSTOMER_APPROVED, CUSTOMER_PENDING } from '../constants/rating'
 import type { RatingAccount } from '../types/rating'
 import { validHomepage } from '../utils/account'
 import { date } from '../utils/format'
@@ -18,6 +18,8 @@ const props = defineProps<{
   global: boolean
   levelFilter?: string
   orgId?: number
+  groupId?: number
+  reporter?: string
 }>()
 const emit = defineEmits<{ close: []; 'rating-saved': [] }>()
 const labels: Record<string, string> = {
@@ -27,12 +29,14 @@ const labels: Record<string, string> = {
   rejected: '未通过',
   distributed: '已分发',
   customer_approved: '客户审核通过',
+  customer_pending: '待客户审核',
   customer_rejected: '客户审核不通过',
   pending_distribution: '待评级'
 }
 const distributionStates = new Set([
   'distributed',
   'customer_approved',
+  'customer_pending',
   'customer_rejected',
   'pending_distribution'
 ])
@@ -73,6 +77,8 @@ function buildParams() {
   })
   if (filterAudit.value !== 'ALL') params.set('customer_audit_status', filterAudit.value)
   if (filterLevel.value !== 'ALL') params.set('customer_level', filterLevel.value)
+  if (props.groupId) params.set('group_id', String(props.groupId))
+  if (props.reporter) params.set('reporter', props.reporter)
   return params
 }
 async function downloadTable() {
@@ -135,6 +141,11 @@ const stateLabel = (r: any) =>
         ? '待导出'
         : '待终审'
 const customerLabel = (r: any) => r.customer_audit_status || '—'
+function customerTagType(status?: string) {
+  if (status === CUSTOMER_APPROVED) return 'success'
+  if (status === CUSTOMER_PENDING) return 'warning'
+  return 'danger'
+}
 const ratingOpen = ref(false)
 const ratingAccount = ref<RatingAccount | null>(null)
 function openRating(row: RatingAccount) {
@@ -160,7 +171,16 @@ watch(
   }
 )
 watch(
-  () => [props.state, props.start, props.end, props.timeBasis, props.snapshot, props.levelFilter],
+  () => [
+    props.state,
+    props.start,
+    props.end,
+    props.timeBasis,
+    props.snapshot,
+    props.levelFilter,
+    props.groupId,
+    props.reporter
+  ],
   (now, old) => {
     if (!old || now.slice(0, 5).some((v, i) => v !== old[i])) filterAudit.value = 'ALL'
     syncLevelFilter()
@@ -197,7 +217,9 @@ watch(
         @change="search"
         ><el-option label="全部审核状态" value="ALL" /><el-option
           label="审核通过"
-          value="审核通过" /><el-option label="审核不通过" value="审核不通过" /></el-select
+          value="审核通过" /><el-option label="待审核" value="待审核" /><el-option
+          label="审核不通过"
+          value="审核不通过" /></el-select
       ><el-select v-model="filterLevel" aria-label="账号等级" style="width: 120px" @change="search"
         ><el-option label="全部等级" value="ALL" /><el-option
           v-for="lvl in ['S', 'A', 'B', 'C', 'D']"
@@ -272,6 +294,11 @@ watch(
         label="提报人"
         min-width="90"
         show-overflow-tooltip
+      /><el-table-column
+        prop="group_name"
+        label="分组"
+        min-width="100"
+        show-overflow-tooltip
       /><el-table-column label="内审状态" width="96"
         ><template #default="{ row }"
           ><el-tag
@@ -294,7 +321,7 @@ watch(
         ><template #default="{ row }"
           ><el-tag
             v-if="row.customer_audit_status"
-            :type="row.customer_audit_status === CUSTOMER_APPROVED ? 'success' : 'danger'"
+            :type="customerTagType(row.customer_audit_status)"
             >{{ customerLabel(row) }}</el-tag
           ><span v-else class="detail-no-link">—</span
           ><el-tag

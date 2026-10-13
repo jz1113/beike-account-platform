@@ -7,6 +7,7 @@ export type AccountViewFilter =
   | 'customer_any'
   | 'customer_approved'
   | 'customer_rejected'
+  | 'customer_pending'
 
 export interface NavPreset {
   historyStatus?: string

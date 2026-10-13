@@ -22,6 +22,7 @@ const LEVEL_ORDER = RATING_LEVELS
 const props = defineProps<{
   global: boolean
   organizations: any[]
+  groups: any[]
   /** 从其他页面跳转进来时预置的筛选（如分发完成后定位到当天已分发）。 */
   preset?: { day?: string; detail?: string }
 }>()
@@ -42,6 +43,10 @@ const dashboardAppliedEnd = ref('')
 const dashboardTimeBasis = ref<'storage' | 'distribute'>('storage')
 const dashboardOrg = ref(0)
 const dashboardAppliedOrg = ref(0)
+const dashboardGroup = ref(0)
+const dashboardAppliedGroup = ref(0)
+const dashboardReporter = ref('')
+const dashboardAppliedReporter = ref('')
 const exportBatchesOpen = ref(false)
 const exportBatchesLoading = ref(false)
 const exportBatches = ref<any[]>([])
@@ -81,6 +86,21 @@ const supplierOrgs = computed(() => props.organizations.filter((o) => o.kind ===
 const appliedOrgName = computed(
   () => supplierOrgs.value.find((o) => o.id === dashboardAppliedOrg.value)?.name || '全部'
 )
+const groupOptions = computed(() => {
+  const orgId = props.global ? dashboardOrg.value : 0
+  return props.groups.filter((g) => !orgId || g.org_id === orgId)
+})
+const appliedGroupName = computed(
+  () => props.groups.find((g) => g.id === dashboardAppliedGroup.value)?.name || ''
+)
+function groupOptionLabel(group: any) {
+  if (props.global && !dashboardOrg.value && group.org_name)
+    return `${group.org_name} / ${group.name}`
+  return group.name
+}
+function keepGroupInOrg() {
+  if (!groupOptions.value.some((g) => g.id === dashboardGroup.value)) dashboardGroup.value = 0
+}
 const go = (page: string, preset: NavPreset = {}) => emit('navigate', page, preset)
 const openApprovedAccounts = () => go('accounts', { accountViewFilter: 'customer_approved' })
 function shareText(part: unknown, whole: unknown) {
@@ -101,6 +121,8 @@ async function load(silent = false) {
     if (props.global && dashboardAppliedOrg.value) {
       query.set('org_id', String(dashboardAppliedOrg.value))
     }
+    if (dashboardAppliedGroup.value) query.set('group_id', String(dashboardAppliedGroup.value))
+    if (dashboardAppliedReporter.value) query.set('reporter', dashboardAppliedReporter.value)
     const result = await api('/dashboard?' + query)
     if (request !== requestNumber) return
     summary.value = result
@@ -120,6 +142,9 @@ function applyDashboard() {
   dashboardAppliedStart.value = dashboardStart.value
   dashboardAppliedEnd.value = dashboardEnd.value
   dashboardAppliedOrg.value = props.global ? dashboardOrg.value : 0
+  if (!groupOptions.value.some((g) => g.id === dashboardGroup.value)) dashboardGroup.value = 0
+  dashboardAppliedGroup.value = dashboardGroup.value
+  dashboardAppliedReporter.value = dashboardReporter.value.trim()
   void load()
 }
 function dashboardQuick(days: number) {
@@ -155,6 +180,8 @@ function clearDashboard() {
   dashboardStart.value = ''
   dashboardEnd.value = ''
   dashboardOrg.value = 0
+  dashboardGroup.value = 0
+  dashboardReporter.value = ''
   applyDashboard()
 }
 function closeDetail() {
@@ -266,12 +293,14 @@ defineExpose({ refresh: load })
           <el-icon><OfficeBuilding /></el-icon>
           机构：{{ appliedOrgName }}
         </span>
+        <span v-if="appliedGroupName">分组：{{ appliedGroupName }}</span>
+        <span v-if="dashboardAppliedReporter">提报人：{{ dashboardAppliedReporter }}</span>
       </div>
     </div>
     <div class="dashboard-filter-bar">
       <label v-if="global" class="dashboard-time-basis dashboard-org">
         <span>机构</span>
-        <el-select v-model="dashboardOrg" aria-label="机构筛选">
+        <el-select v-model="dashboardOrg" aria-label="机构筛选" @change="keepGroupInOrg">
           <el-option label="全部机构" :value="0" />
           <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
         </el-select>
@@ -294,6 +323,28 @@ defineExpose({ refresh: load })
             <el-option label="提报时间" value="storage" />
             <el-option label="分发数据时间" value="distribute" />
           </el-select>
+        </label>
+        <label class="dashboard-time-basis dashboard-group">
+          <span>分组</span>
+          <el-select v-model="dashboardGroup" aria-label="分组筛选">
+            <el-option label="全部分组" :value="0" />
+            <el-option
+              v-for="g in groupOptions"
+              :key="g.id"
+              :label="groupOptionLabel(g)"
+              :value="g.id"
+            />
+          </el-select>
+        </label>
+        <label class="dashboard-time-basis dashboard-reporter">
+          <span>提报人</span>
+          <el-input
+            v-model="dashboardReporter"
+            placeholder="姓名"
+            clearable
+            aria-label="提报人筛选"
+            @keyup.enter="applyDashboard"
+          />
         </label>
         <div class="dashboard-shortcuts">
           <el-button :icon="Calendar" @click="dashboardQuick(1)">当日</el-button>
@@ -407,6 +458,9 @@ defineExpose({ refresh: load })
         ><strong :style="{ color: m.color }">{{ count(m.value) }}</strong>
         <small v-if="m.key === 'customer_approved'"
           >通过率 {{ shareText(m.value, summary.distributed) }}</small
+        >
+        <small v-else-if="m.key === 'customer_pending'"
+          >占已分发 {{ shareText(m.value, summary.distributed) }}</small
         >
         <small v-else-if="m.key === 'customer_rejected'"
           >不通过率 {{ shareText(m.value, summary.distributed) }}</small
@@ -576,7 +630,11 @@ defineExpose({ refresh: load })
         prop="customer_approved"
         label="客户通过"
         align="right"
-      /><el-table-column prop="customer_rejected" label="客户不通过" align="right" />
+      /><el-table-column prop="customer_pending" label="待审核" align="right" /><el-table-column
+        prop="customer_rejected"
+        label="客户不通过"
+        align="right"
+      />
       <el-table-column prop="pending_distribution" label="待评级" align="right" /><el-table-column
         label="导入失败"
         min-width="128"
@@ -611,6 +669,9 @@ defineExpose({ refresh: load })
         ><strong class="text-green">{{ count(orgCalibrationSummary.customer_approved) }}</strong>
       </article>
       <article>
+        <span>待客户审核</span><strong>{{ count(orgCalibrationSummary.customer_pending) }}</strong>
+      </article>
+      <article>
         <span>客户不通过</span
         ><strong class="text-red">{{ count(orgCalibrationSummary.customer_rejected) }}</strong>
       </article>
@@ -621,6 +682,20 @@ defineExpose({ refresh: load })
         <span>已导出</span><strong>{{ count(orgCalibrationSummary.exported) }}</strong>
       </article>
     </div>
+    <el-table
+      v-if="summary.groups?.length"
+      :data="summary.groups"
+      stripe
+      empty-text="暂无分组数据"
+      class="org-group-table"
+    >
+      <el-table-column prop="name" label="分组" min-width="140" />
+      <el-table-column prop="total" :label="accountCountLabel" align="right" />
+      <el-table-column prop="distributed" label="已分发" align="right" />
+      <el-table-column prop="customer_approved" label="客户通过" align="right" />
+      <el-table-column prop="customer_pending" label="待审核" align="right" />
+      <el-table-column prop="customer_rejected" label="客户不通过" align="right" />
+    </el-table>
   </section>
   <section v-else class="panel">
     <el-empty description="暂无本机构数据" :image-size="70" />
@@ -634,6 +709,8 @@ defineExpose({ refresh: load })
     :end="dashboardAppliedEnd"
     :time-basis="dashboardTimeBasis"
     :org-id="dashboardAppliedOrg"
+    :group-id="dashboardAppliedGroup"
+    :reporter="dashboardAppliedReporter"
     :organizations="organizations"
     :level-filter="dashboardDetail === 'customer_approved' ? dashboardLevelFilter : 'ALL'"
     @rating-saved="load(true)"

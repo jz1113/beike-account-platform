@@ -4,6 +4,7 @@ package distribution
 const (
 	CustomerApproved = "审核通过"
 	CustomerRejected = "审核不通过"
+	CustomerPending  = "待审核"
 )
 
 // 客户评级允许的等级。

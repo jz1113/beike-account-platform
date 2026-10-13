@@ -117,7 +117,7 @@ func TestParseDistributionRows(t *testing.T) {
 	}
 }
 
-func TestParseDistributionRowsRejectsUnknownAudit(t *testing.T) {
+func TestParseDistributionRowsAcceptsPendingAudit(t *testing.T) {
 	build := func(audit, level string) *excelize.File {
 		f := excelize.NewFile()
 		sheet := f.GetSheetName(0)
@@ -130,15 +130,21 @@ func TestParseDistributionRowsRejectsUnknownAudit(t *testing.T) {
 		_ = f.SetSheetRow(sheet, "A2", &row)
 		return f
 	}
-	pending := build("待审核", "")
+	pending := build("待审核", "未评级")
 	defer pending.Close()
-	if _, err := parseDistributionRows(pending, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "待审核") {
-		t.Fatalf("pending audit should be rejected, err=%v", err)
+	got, err := parseDistributionRows(pending, "2026-10-09")
+	if err != nil || len(got) != 1 || got[0].AuditStatus != CustomerPending || got[0].Level != "" {
+		t.Fatalf("pending audit should be accepted with blank level, rows=%d err=%v got=%+v", len(got), err, got)
 	}
 	blank := build("", "")
 	defer blank.Close()
 	if _, err := parseDistributionRows(blank, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "空") {
 		t.Fatalf("blank audit without a level should be rejected, err=%v", err)
+	}
+	unknown := build("授权中", "A")
+	defer unknown.Close()
+	if _, err := parseDistributionRows(unknown, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "授权中") {
+		t.Fatalf("unknown audit should be rejected, err=%v", err)
 	}
 }
 

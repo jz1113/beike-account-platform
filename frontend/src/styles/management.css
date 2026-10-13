@@ -889,8 +889,15 @@ body .history-overview .history-metric {
 .dashboard-filter-bar .dashboard-time-basis .el-select {
   width: 168px;
 }
-.dashboard-filter-bar .dashboard-org .el-select {
+.dashboard-filter-bar .dashboard-org .el-select,
+.dashboard-filter-bar .dashboard-group .el-select {
   width: 148px;
+}
+.dashboard-filter-bar .dashboard-reporter .el-input {
+  width: 140px;
+}
+.org-group-table {
+  margin-top: 16px;
 }
 .dashboard-filter-bar .el-input__wrapper,
 .dashboard-filter-bar .el-select__wrapper,

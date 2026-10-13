@@ -24,8 +24,8 @@ func (in *customerRatingInput) validate() error {
 	in.Note = strings.TrimSpace(in.Note)
 	in.Reason = strings.TrimSpace(in.Reason)
 	in.AuditStatus = strings.TrimSpace(in.AuditStatus)
-	if in.AuditStatus != CustomerApproved && in.AuditStatus != CustomerRejected {
-		return platform.Invalid("请选择「审核通过」或「审核不通过」")
+	if in.AuditStatus != CustomerApproved && in.AuditStatus != CustomerRejected && in.AuditStatus != CustomerPending {
+		return platform.Invalid("请选择「审核通过」、「审核不通过」或「待审核」")
 	}
 	if in.Level != "" && !customerLevels[in.Level] {
 		return platform.Invalid("账号等级只能是 S / A / B / C / D 或留空")
@@ -33,7 +33,7 @@ func (in *customerRatingInput) validate() error {
 	if in.AuditStatus == CustomerRejected && (in.RejectReason == "" || in.RejectReason == "-") {
 		return platform.Invalid("审核不通过时必须填写原因")
 	}
-	if in.AuditStatus == CustomerApproved {
+	if in.AuditStatus != CustomerRejected {
 		in.RejectReason = "-"
 	}
 	if in.Reason == "" {

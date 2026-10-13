@@ -943,6 +943,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           ref="activeView"
           :global="global"
           :organizations="orgs"
+          :groups="groupList"
           :preset="dashboardPreset"
           @navigate="navigateFromView"
           @loaded="markUpdated"

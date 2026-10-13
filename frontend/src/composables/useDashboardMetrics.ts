@@ -19,6 +19,7 @@ export function useDashboardMetrics(summary: Ref<any>, isGlobal: Ref<boolean>) {
       { key: 'pending_distribution', label: '待评级', color: '#8b9cb3' },
       { key: 'distributed', label: '已分发', color: '#5b8def' },
       { key: 'customer_approved', label: '客户审核通过', color: '#2f9d71' },
+      { key: 'customer_pending', label: '待客户审核', color: '#d5a345' },
       { key: 'customer_rejected', label: '客户审核不通过', color: '#d45b6a' }
     ]
       .filter((m) => isGlobal.value || m.key !== 'pending_distribution')
@@ -39,6 +40,7 @@ export function useDashboardMetrics(summary: Ref<any>, isGlobal: Ref<boolean>) {
   const calibrationLegend = computed(() =>
     [
       { key: 'customer_approved', label: '客户通过', color: '#2f9d71' },
+      { key: 'customer_pending', label: '待客户审核', color: '#d5a345' },
       { key: 'customer_rejected', label: '客户不通过', color: '#d45b6a' }
     ].map((m) => ({ ...m, value: num(m.key) }))
   )

@@ -4,6 +4,7 @@ import { ElMessage } from '../plugins/element'
 import { api } from '../api'
 import {
   CUSTOMER_APPROVED,
+  CUSTOMER_PENDING,
   CUSTOMER_REJECTED,
   RATING_LEVELS,
   RATING_SOURCE_LABELS,
@@ -32,7 +33,10 @@ const rejected = computed(() => form.value.audit_status === CUSTOMER_REJECTED)
 function resetForm(account: RatingAccount) {
   form.value = {
     audit_status:
-      account.customer_audit_status === CUSTOMER_REJECTED ? CUSTOMER_REJECTED : CUSTOMER_APPROVED,
+      account.customer_audit_status === CUSTOMER_REJECTED ||
+      account.customer_audit_status === CUSTOMER_PENDING
+        ? account.customer_audit_status
+        : CUSTOMER_APPROVED,
     level: account.customer_level || '',
     reject_reason: isBlankNote(account.customer_reject_reason)
       ? ''
@@ -135,6 +139,7 @@ const formatTime = (value: string) =>
         <el-form-item label="审核结果">
           <el-radio-group v-model="form.audit_status">
             <el-radio-button :value="CUSTOMER_APPROVED">{{ CUSTOMER_APPROVED }}</el-radio-button>
+            <el-radio-button :value="CUSTOMER_PENDING">{{ CUSTOMER_PENDING }}</el-radio-button>
             <el-radio-button :value="CUSTOMER_REJECTED">{{ CUSTOMER_REJECTED }}</el-radio-button>
           </el-radio-group>
         </el-form-item>

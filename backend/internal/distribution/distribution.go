@@ -71,6 +71,7 @@ type DistributionSummary struct {
 	UnmatchedRows     int                 `json:"unmatched_rows"`
 	ApprovedRows      int                 `json:"approved_rows"`
 	RejectedRows      int                 `json:"rejected_rows"`
+	PendingRows       int                 `json:"pending_rows"`
 	ConflictRows      int                 `json:"conflict_rows"`
 	LevelStats        map[string]int      `json:"level_stats"`
 	OrgStats          []OrgDistributeStat `json:"org_stats"`
@@ -84,6 +85,7 @@ type OrgDistributeStat struct {
 	Total    int    `json:"total"`
 	Approved int    `json:"approved"`
 	Rejected int    `json:"rejected"`
+	Pending  int    `json:"pending"`
 }
 
 type DistributionMatchResult struct {
@@ -395,7 +397,7 @@ func defaultAuditStatus(level, rejectReason string) string {
 }
 
 func validCustomerAudit(status string) bool {
-	return status == CustomerApproved || status == CustomerRejected
+	return status == CustomerApproved || status == CustomerRejected || status == CustomerPending
 }
 
 func rejectInvalidAudits(rows []DistributionRow) error {
@@ -417,7 +419,7 @@ func rejectInvalidAudits(rows []DistributionRow) error {
 	if invalid == 0 {
 		return nil
 	}
-	return platform.Invalid(strings.Join(samples, "、") + "。评级表只接受审核通过或审核不通过")
+	return platform.Invalid(strings.Join(samples, "、") + "。评级表只接受审核通过、审核不通过或待审核")
 }
 
 func orDefault(v, fallback string) string {
@@ -506,6 +508,9 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 				Note:              distributionCell(row, 15),
 				DistributeTime:    currentDay,
 			}
+			if d.Level == "未评级" {
+				d.Level = ""
+			}
 			if d.AuditStatus == "" {
 				d.AuditStatus = defaultAuditStatus(d.Level, d.RejectReason)
 			}
@@ -549,6 +554,8 @@ func summarizeDistribution(rows []DistributionRow, currentDay string) Distributi
 			s.ApprovedRows++
 		case CustomerRejected:
 			s.RejectedRows++
+		case CustomerPending:
+			s.PendingRows++
 		}
 		if row.Conflict {
 			s.ConflictRows++
@@ -570,6 +577,8 @@ func summarizeDistribution(rows []DistributionRow, currentDay string) Distributi
 			stat.Approved++
 		case CustomerRejected:
 			stat.Rejected++
+		case CustomerPending:
+			stat.Pending++
 		}
 	}
 	s.OrgStats = make([]OrgDistributeStat, 0, len(order))
