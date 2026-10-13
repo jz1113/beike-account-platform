@@ -837,8 +837,8 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
             <el-button
               v-if="page === 'dashboard'"
               class="dashboard-profile-back"
-              @click="go('profile')"
-              >返回我的资料</el-button
+              @click="go('accounts')"
+              >返回首页</el-button
             ><el-button
               v-if="dataPages.includes(page) || adminPages.includes(page)"
               @click="go(activeSection)"
