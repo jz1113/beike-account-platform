@@ -1,8 +1,13 @@
 package auth
 
 import (
+	"context"
+	"errors"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestClientIP(t *testing.T) {
@@ -19,5 +24,40 @@ func TestClientIP(t *testing.T) {
 	r.Header.Del("X-Real-IP")
 	if got := clientIP(r); got != "127.0.0.1" {
 		t.Fatalf("RemoteAddr = %q", got)
+	}
+}
+
+func TestLoginUsername(t *testing.T) {
+	if got := loginUsername("  Admin "); got != "admin" {
+		t.Fatalf("loginUsername = %q", got)
+	}
+}
+
+func TestCountsAsLoginFailure(t *testing.T) {
+	if !countsAsLoginFailure(pgx.ErrNoRows, false) {
+		t.Fatal("账号不存在应计入失败")
+	}
+	if !countsAsLoginFailure(nil, false) {
+		t.Fatal("密码错误应计入失败")
+	}
+	if countsAsLoginFailure(nil, true) {
+		t.Fatal("密码正确不应计入失败")
+	}
+	if countsAsLoginFailure(context.DeadlineExceeded, false) {
+		t.Fatal("数据库超时不应计入失败")
+	}
+	if countsAsLoginFailure(errors.New("pool exhausted"), false) {
+		t.Fatal("连接失败不应计入失败")
+	}
+}
+
+func TestMinutesLeft(t *testing.T) {
+	now := time.Date(2026, 10, 13, 10, 0, 0, 0, time.UTC)
+	window := now.Add(-1 * time.Minute)
+	if got := minutesLeft(window, now); got != 14 {
+		t.Fatalf("剩余分钟 = %d", got)
+	}
+	if got := minutesLeft(now.Add(-loginAttemptWait), now); got != 1 {
+		t.Fatalf("刚好到期仍提示 %d 分钟", got)
 	}
 }

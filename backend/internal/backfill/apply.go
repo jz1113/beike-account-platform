@@ -32,7 +32,7 @@ type Options struct {
 	DryRun  bool
 	DataDir string
 	Now     time.Time
-	// Layout 为空时按单表台账解析；summary 为思佰尔汇总表；yuan 为予安四工作表。
+	// Layout 为空时按单表台账解析；summary 为思佰尔汇总表；yuan 为予安四工作表；sibaier-dy 为思佰尔抖音账号提报表。
 	Layout string
 }
 
@@ -247,10 +247,10 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 	switch opt.Layout {
 	case "":
 		rows, shape, err = ParseFile(opt.File, today)
-	case "summary", "yuan":
+	case "summary", "yuan", "sibaier-dy":
 		rows, shape, err = ParseSummary(opt.File, today, opt.Layout)
 	default:
-		return nil, errors.New("layout 只能是 summary、yuan 或留空")
+		return nil, errors.New("layout 只能是 summary、yuan、sibaier-dy 或留空")
 	}
 	if err != nil {
 		return nil, err

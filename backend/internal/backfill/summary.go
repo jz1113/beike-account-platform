@@ -22,10 +22,31 @@ type summaryCol struct {
 	upload, audit, customerRemark, level, sync              int
 	// placeholderFans 为真时，粉丝量 1019 和 1091 视为占位值，不换算人数。
 	placeholderFans bool
+	// retrialRejected 为真时，「待复审」按客户审核不通过处理。
+	retrialRejected bool
 	headers         map[int]string
 }
 
 func summarySheet(name string) (summaryCol, bool) {
+	return sheetSpec("", name)
+}
+
+func sheetSpec(layout, name string) (summaryCol, bool) {
+	if layout == "sibaier-dy" {
+		if name != "抖音账号提报表" {
+			return summaryCol{}, false
+		}
+		return summaryCol{
+			submit: -1, nickname: 0, accountID: 1, homepage: 2, category: 3, fans: 4, reporter: 5,
+			upload: 7, audit: 8, customerRemark: 9, level: 10, sync: 11,
+			internal: -1, internalDate: -1, internalRemark: -1, works: -1,
+			retrialRejected: true,
+			headers: map[int]string{
+				0: "账号昵称", 1: "账号id", 2: "主页链接", 3: "类目", 4: "粉丝数", 5: "提报人",
+				7: "上传日期", 8: "后台审核", 9: "备注", 10: "账号等级", 11: "同步等级时间",
+			},
+		}, true
+	}
 	switch name {
 	case "小红书意向提报", "抖音意向提报":
 		return summaryCol{
@@ -113,6 +134,8 @@ func summaryOrder(layout string) ([]string, error) {
 		return summarySheetOrder, nil
 	case "yuan":
 		return yuanSheetOrder, nil
+	case "sibaier-dy":
+		return []string{"抖音账号提报表"}, nil
 	default:
 		return nil, fmt.Errorf("未知汇总表布局 %s", layout)
 	}
@@ -149,7 +172,10 @@ func ParseSummary(path string, today time.Time, layout string) ([]Row, Shape, er
 	out := []Row{}
 	global := 0
 	for _, name := range sheets {
-		spec, _ := summarySheet(name)
+		spec, ok := sheetSpec(layout, name)
+		if !ok {
+			return nil, Shape{}, fmt.Errorf("工作表 %s 不属于布局 %s", name, layout)
+		}
 		rows, err := f.Rows(name)
 		if err != nil {
 			return nil, Shape{}, err
@@ -282,6 +308,12 @@ func parseSummaryRow(no, excelRow int, sheet string, cols []string, today time.T
 		reasons = append(reasons, "提报人不能超过 50 字")
 	}
 	auditNorm, auditKnown := normalizeSummaryAudit(auditRaw)
+	if spec.retrialRejected && auditRaw == "待复审" {
+		auditNorm = "不通过"
+		if customerRemark == "" {
+			customerRemark = "系统审核不通过"
+		}
+	}
 	if auditRaw != "" && !auditKnown {
 		reasons = append(reasons, "后台审核无法识别："+auditRaw)
 	}

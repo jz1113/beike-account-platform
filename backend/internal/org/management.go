@@ -165,15 +165,16 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if (id == 0 || in.Password != "") && (len(in.Password) < 6 || len(in.Password) > 72) {
 		return platform.Invalid("密码须为 6–72 字节")
 	}
+	var oldRole string
+	var oldGroup *int64
+	var oldActive bool
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811101)`); e != nil {
 			return e
 		}
 		if id != 0 {
 			var oldOrg int64
-			var oldRole string
-			var oldGroup *int64
-			if e := tx.QueryRow(r.Context(), `SELECT org_id,role,group_id FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&oldOrg, &oldRole, &oldGroup); e != nil {
+			if e := tx.QueryRow(r.Context(), `SELECT org_id,role,group_id,active FROM users WHERE id=$1 FOR UPDATE`, id).Scan(&oldOrg, &oldRole, &oldGroup, &oldActive); e != nil {
 				return e
 			}
 			if u.Role != "SUPER_ADMIN" && (oldOrg != u.OrgID || oldRole == platform.RoleSuperAdmin || oldRole == platform.RoleOrgAdmin) {
@@ -216,8 +217,10 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 			if _, e := tx.Exec(r.Context(), `UPDATE users SET group_id=$2,username=$3,nickname=$4,password_hash=CASE WHEN $5='' THEN password_hash ELSE $5 END,role=$6,can_import=$7,active=$8,must_change_password=CASE WHEN $9 THEN true ELSE must_change_password END WHERE id=$1`, id, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active, mustChange); e != nil {
 				return platform.Invalid("账号已存在，或群组不属于所选机构")
 			}
-			if _, e := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); e != nil {
-				return e
+			if pw != "" || in.Role != oldRole || in.Active != oldActive || !sameOptionalID(oldGroup, in.GroupID) {
+				if _, e := tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, id); e != nil {
+					return e
+				}
 			}
 		}
 		return platform.Audit(r.Context(), tx, u, "用户权限更新", map[string]any{"user_id": id, "role": in.Role, "can_import": in.CanImport, "active": in.Active})
@@ -478,4 +481,11 @@ func DeleteUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}
 	platform.Respond(w, 200, map[string]bool{"ok": true})
 	return nil
+}
+
+func sameOptionalID(a, b *int64) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
+	}
+	return *a == *b
 }

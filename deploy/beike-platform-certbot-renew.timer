@@ -2,10 +2,10 @@
 Description=Check the Beike Platform public-IP certificate for renewal every six hours
 
 [Timer]
-OnBootSec=5m
-OnUnitActiveSec=6h
+OnCalendar=*-*-* 00,06,12,18:00:00
 RandomizedDelaySec=15m
 Persistent=true
+AccuracySec=1min
 Unit=beike-platform-certbot-renew.service
 
 [Install]

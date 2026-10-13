@@ -471,3 +471,150 @@ func writeYuanFixture(t *testing.T) string {
 	}
 	return path
 }
+
+func TestSummaryRetrialStaysPending(t *testing.T) {
+	today := time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing)
+	spec, ok := summarySheet("抖音账号提报表")
+	if !ok || spec.retrialRejected {
+		t.Fatal("汇总表布局不应把待复审当成不通过")
+	}
+	cols := make([]string, 14)
+	cols[0] = "2026-09-18"
+	cols[1] = "复审号"
+	cols[2] = "id-retrial"
+	cols[3] = "https://www.douyin.com/user/retrial"
+	cols[5] = "1万"
+	cols[9] = "2026-09-18"
+	cols[10] = "待复审"
+	cols[11] = "系统审核不通过"
+	row := parseSummaryRow(1, 2, "抖音账号提报表", cols, today, spec)
+	if row.CustomerAudit != "" || !row.Delivered() || row.Outcome != outcomeAccepted {
+		t.Fatalf("汇总表待复审应保持待分发 %+v", row)
+	}
+}
+
+func TestSibaierDyWorkbook(t *testing.T) {
+	path := writeSibaierDyFixture(t)
+	today := time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing)
+	rows, shape, err := ParseSummary(path, today, "sibaier-dy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !shape.Summary || len(rows) != 6 {
+		t.Fatalf("shape=%+v rows=%d", shape, len(rows))
+	}
+	byName := map[string]Row{}
+	for _, row := range rows {
+		byName[row.Nickname] = row
+		if row.Platform != "抖音" || row.Reporter != "蔡" || row.Outcome != outcomeAccepted {
+			t.Fatalf("%+v", row)
+		}
+	}
+	pass := byName["通过号"]
+	if pass.CustomerAudit != customerApproved || pass.CustomerLevel != "A" || pass.Category != "分享" || pass.Followers == nil || *pass.Followers != 60000 {
+		t.Fatalf("通过号 %+v", pass)
+	}
+	if pass.dayKey() != "2026-09-18" || pass.uploadKey() != "2026-09-18" || pass.DistributeAt.Format(platform.DateLayout) != "2026-09-20" {
+		t.Fatalf("通过号日期 %+v %s", pass.SubmitDate, pass.DistributeAt)
+	}
+	reject := byName["不通过号"]
+	if reject.CustomerAudit != customerRejected || reject.CustomerReason != "与其它MCN机构重复" || reject.Followers != nil || reject.uploadKey() != "2026-09-20" {
+		t.Fatalf("不通过号 %+v", reject)
+	}
+	withReason := byName["复审有原因"]
+	if withReason.CustomerAudit != customerRejected || withReason.CustomerReason != "系统审核不通过" {
+		t.Fatalf("复审有原因 %+v", withReason)
+	}
+	noReason := byName["复审无原因"]
+	if noReason.CustomerAudit != customerRejected || noReason.CustomerReason != "系统审核不通过" {
+		t.Fatalf("复审无原因 %+v", noReason)
+	}
+	wait := byName["待审核号"]
+	if !wait.Delivered() || wait.CustomerAudit != "" || wait.Followers == nil || *wait.Followers != 30000 {
+		t.Fatalf("待审核号 %+v", wait)
+	}
+	badFans := byName["坏粉丝"]
+	if badFans.Followers != nil || badFans.FansRaw != "40.9" || badFans.CustomerAudit != customerRejected {
+		t.Fatalf("坏粉丝 %+v", badFans)
+	}
+	report := summarize(rows, Options{File: path}, shape, "hash")
+	if report.Total != 6 || report.CustomerApproved != 1 || report.CustomerRejected != 4 || report.PendingDistribution != 1 || report.FollowersBlank != 2 || report.PendingReview != 0 {
+		t.Fatalf("%s", report.Text())
+	}
+}
+
+func TestSibaierDyRealFile(t *testing.T) {
+	path := "/Users/huayuzulin/Downloads/思佰尔&账号提报表.xlsx"
+	if _, err := os.Stat(path); err != nil {
+		t.Skip(err)
+	}
+	today := time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing)
+	rows, shape, err := ParseSummary(path, today, "sibaier-dy")
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := summarize(rows, Options{File: path}, shape, "hash")
+	if report.Total != 3772 || report.Accepted != 3772 || report.Rejected != 0 || report.DuplicateFile != 0 || report.PendingReview != 0 || report.InternalRejected != 0 || report.Exported != 3772 || report.CustomerApproved != 1076 || report.CustomerRejected != 2571 || report.PendingDistribution != 125 || report.FollowersBlank != 11 || report.AmbiguousDates != 0 {
+		t.Fatalf("状态分布变化：\n%s", report.Text())
+	}
+	wantLevels := map[string]int{"S": 98, "A": 211, "B": 759, "C": 8}
+	for level, n := range wantLevels {
+		if report.CustomerLevels[level] != n {
+			t.Fatalf("等级 %s 为 %d，期望 %d", level, report.CustomerLevels[level], n)
+		}
+	}
+	for _, row := range rows {
+		if row.Platform != "抖音" || !row.SubmitOK || !row.UploadOK || !row.SubmitDate.Equal(row.UploadDate) {
+			t.Fatalf("行 %d %+v", row.SheetRow, row)
+		}
+	}
+}
+
+func writeSibaierDyFixture(t *testing.T) string {
+	t.Helper()
+	f := excelize.NewFile()
+	defer f.Close()
+	if err := f.SetSheetName("Sheet1", "抖音账号提报表"); err != nil {
+		t.Fatal(err)
+	}
+	spec, ok := sheetSpec("sibaier-dy", "抖音账号提报表")
+	if !ok {
+		t.Fatal("缺少 sibaier-dy 列定义")
+	}
+	for idx, title := range spec.headers {
+		cell, err := excelize.CoordinatesToCellName(idx+1, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if title == "粉丝数" {
+			title = " 粉丝数"
+		}
+		if err = f.SetCellValue("抖音账号提报表", cell, title); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put := func(row int, values map[int]any) {
+		t.Helper()
+		for idx, value := range values {
+			cell, err := excelize.CoordinatesToCellName(idx+1, row)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = f.SetCellValue("抖音账号提报表", cell, value); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dy := "https://www.douyin.com/user/"
+	put(2, map[int]any{0: "通过号", 1: "id1", 2: dy + "a", 3: "分享", 4: "6.0万", 5: "蔡", 7: "9.18", 8: "通过", 10: "A", 11: "2026.9.20"})
+	put(3, map[int]any{0: "不通过号", 1: "id2", 2: dy + "b", 3: "舞蹈", 4: "万", 5: "蔡", 7: "2026.9.20", 8: "不通过", 9: "与其它MCN机构重复"})
+	put(4, map[int]any{0: "复审有原因", 1: "id3", 2: dy + "c", 3: "分享", 4: "1万", 5: "蔡", 7: "9.18", 8: "待复审", 9: "系统审核不通过"})
+	put(5, map[int]any{0: "复审无原因", 1: "id4", 2: dy + "d", 3: "知识", 4: "2万", 5: "蔡", 7: "9.18", 8: "待复审"})
+	put(6, map[int]any{0: "待审核号", 1: "id5", 2: dy + "e", 3: "美食", 4: "3万", 5: "蔡", 7: "9.18", 8: "待审核"})
+	put(7, map[int]any{0: "坏粉丝", 1: "id6", 2: dy + "f", 3: "游戏", 4: "40.9", 5: "蔡", 7: "9.18", 8: "不通过", 9: "跨平台昵称重复"})
+	path := t.TempDir() + "/sibaier-dy.xlsx"
+	if err := f.SaveAs(path); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}

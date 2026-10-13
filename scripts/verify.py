@@ -432,6 +432,16 @@ try:
   assert lock.request('/login','POST',{'username':'nobody-lock','password':'wrong'},{'X-Real-IP':'203.0.113.10'})[0]==401
  check('同一地址失败过多被限制',lock.request('/login','POST',{'username':'nobody-lock','password':'wrong'},{'X-Real-IP':'203.0.113.10'})[0]==429)
  check('其他地址不受该用户锁定影响',lock.request('/login','POST',{'username':'nobody-lock','password':'wrong'},{'X-Real-IP':'203.0.113.11'})[0]==401)
+ check('同一出口未达地址上限时其他账号仍可尝试',lock.request('/login','POST',{'username':'other-lock','password':'wrong'},{'X-Real-IP':'203.0.113.10'})[0]==401)
+ cleared=Client()
+ for _ in range(9):
+  assert cleared.request('/login','POST',{'username':'supplier1','password':'wrong'},{'X-Real-IP':'203.0.113.77'})[0]==401
+ assert cleared.request('/login','POST',{'username':'Supplier1','password':rotated['supplier1']},{'X-Real-IP':'203.0.113.77'})[0]==200
+ check('成功登录后失败次数清零',cleared.request('/login','POST',{'username':'supplier1','password':'wrong'},{'X-Real-IP':'203.0.113.77'})[0]==401)
+ nick=dict(users[0][1]);nick['nickname']='supplier1-renamed';nick['password']=''
+ code,_=admin.request('/users/'+str(users[0][0]),'PUT',nick);assert code==200
+ me_code,me_body=s1.request('/me')
+ check('只改昵称不踢下线',me_code==200 and me_body['nickname']=='supplier1-renamed')
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))

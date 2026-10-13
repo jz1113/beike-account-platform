@@ -24,6 +24,30 @@ export function createIdempotencyKey(
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`
 }
 
+class ApiError extends Error {
+  status: number
+  code?: string
+  constructor(message: string, status: number, code?: string) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = code
+  }
+}
+
+async function refreshCSRF(): Promise<boolean> {
+  const response = await fetch('/api/me', { credentials: 'include' })
+  if (response.status === 401) {
+    window.dispatchEvent(new Event('unauthorized'))
+    return false
+  }
+  if (!response.ok) return false
+  const data = await response.json().catch(() => null)
+  if (!data?.csrf) return false
+  setCSRF(data.csrf)
+  return true
+}
+
 async function request<T>(
   path: string,
   init: RequestInit,
@@ -34,9 +58,22 @@ async function request<T>(
   const controller = new AbortController()
   let timeout: ReturnType<typeof setTimeout> | undefined
   const operation = (async () => {
-    const response = await fetch('/api' + path, { ...init, signal: controller.signal })
-    if (!response.ok) throw await responseError(response, fallback)
-    return consume(response)
+    let next = init
+    for (let attempt = 0; ; attempt++) {
+      const response = await fetch('/api' + path, { ...next, signal: controller.signal })
+      if (response.ok) return consume(response)
+      const error = await responseError(response, fallback)
+      const method = (next.method || 'GET').toUpperCase()
+      if (attempt === 0 && error.code === 'csrf_stale' && method !== 'GET' && method !== 'HEAD') {
+        if (await refreshCSRF()) {
+          const headers = new Headers(next.headers)
+          headers.set('X-CSRF-Token', csrf)
+          next = { ...next, headers }
+          continue
+        }
+      }
+      throw error
+    }
   })()
   const deadline = new Promise<never>((_, reject) => {
     timeout = setTimeout(() => {
@@ -55,10 +92,14 @@ async function request<T>(
   }
 }
 
-async function responseError(response: Response, fallback: string): Promise<Error> {
+async function responseError(response: Response, fallback: string): Promise<ApiError> {
   if (response.status === 401) window.dispatchEvent(new Event('unauthorized'))
   const data = await response.json().catch(() => null)
-  return new Error(data?.error || `${fallback}（${response.status}）`)
+  return new ApiError(
+    data?.error || `${fallback}（${response.status}）`,
+    response.status,
+    data?.code
+  )
 }
 
 export async function api(

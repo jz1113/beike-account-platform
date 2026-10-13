@@ -332,8 +332,12 @@ async function restore() {
   }
 }
 async function signIn() {
-  await action(async () => {
-    await api('/login', 'POST', login.value)
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  const username = login.value.username
+  try {
+    await api('/login', 'POST', login.value, undefined, 20_000)
     me.value = await api('/me')
     setCSRF(me.value.csrf)
     login.value = { username: '', password: '' }
@@ -345,7 +349,12 @@ async function signIn() {
     location.hash = 'accounts'
     await loadBase()
     await load()
-  })
+  } catch (e) {
+    login.value = { username, password: '' }
+    error.value = (e as Error).message
+  } finally {
+    busy.value = false
+  }
 }
 async function signOut() {
   await action(async () => {
@@ -571,8 +580,26 @@ function pollImports() {
     void refreshImportList()
   }
 }
+let syncingSession = false
+async function syncSession() {
+  if (document.hidden || !me.value || syncingSession || busy.value) return
+  syncingSession = true
+  try {
+    const profile = await api('/me')
+    if (!me.value) return
+    me.value = profile
+    setCSRF(profile.csrf)
+    if (profile.must_change_password) requirePasswordChange()
+  } catch {
+    // 401 已由请求层派发 unauthorized，这里保留当前页面直到会话确实失效。
+  } finally {
+    syncingSession = false
+  }
+}
 function resumePolling() {
-  if (!document.hidden) pollImports()
+  if (document.hidden) return
+  void syncSession()
+  pollImports()
 }
 async function refreshImportList() {
   const target = page.value

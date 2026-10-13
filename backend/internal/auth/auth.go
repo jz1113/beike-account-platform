@@ -1,14 +1,50 @@
 package auth
 
 import (
-	"beike/internal/platform"
-	"golang.org/x/crypto/bcrypt"
+	"context"
+	"errors"
+	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"strings"
+	"time"
+
+	"beike/internal/platform"
+	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const initialPassword = "123456"
+
+const (
+	userFailureLimit = 10
+	ipFailureLimit   = 100
+	loginAttemptWait = 15 * time.Minute
+	loginQueryLimit  = 10 * time.Second
+)
+
+// loginUsername 统一账号比较，避免限流键和登录查询大小写不一致。
+func loginUsername(username string) string {
+	return strings.ToLower(strings.TrimSpace(username))
+}
+
+// countsAsLoginFailure 只有账号不存在或密码不匹配才计入失败次数。
+func countsAsLoginFailure(lookupErr error, passwordOK bool) bool {
+	if lookupErr != nil {
+		return errors.Is(lookupErr, pgx.ErrNoRows)
+	}
+	return !passwordOK
+}
+
+// minutesLeft 把锁定窗口剩余时间向上取整成分钟，至少 1 分钟。
+func minutesLeft(window, now time.Time) int {
+	left := window.Add(loginAttemptWait).Sub(now)
+	if left <= 0 {
+		return 1
+	}
+	return int((left + time.Minute - 1) / time.Minute)
+}
 
 func clientIP(r *http.Request) string {
 	ip := strings.TrimSpace(r.Header.Get("X-Real-IP"))
@@ -25,6 +61,46 @@ func clientIP(r *http.Request) string {
 	return host
 }
 
+func loginUnavailable(w http.ResponseWriter, err error) {
+	log.Printf("login unavailable: %v", err)
+	platform.Respond(w, http.StatusServiceUnavailable, map[string]string{"error": "服务繁忙，请稍后重试"})
+}
+
+func lockedUntil(ctx context.Context, key string, limit int) (bool, time.Time, error) {
+	var failures int
+	var window time.Time
+	err := platform.DB.QueryRow(ctx, `SELECT failures, window_at FROM login_attempts WHERE key=$1 AND window_at>now()-interval '15 minutes'`, key).Scan(&failures, &window)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, time.Time{}, nil
+	}
+	if err != nil {
+		return false, time.Time{}, err
+	}
+	return failures >= limit, window, nil
+}
+
+func noteLoginFailure(ctx context.Context, keys ...string) error {
+	for _, key := range keys {
+		if _, err := platform.DB.Exec(ctx, `INSERT INTO login_attempts(key,failures) VALUES($1,1) ON CONFLICT(key) DO UPDATE SET failures=CASE WHEN login_attempts.window_at<now()-interval '15 minutes' THEN 1 ELSE login_attempts.failures+1 END,window_at=CASE WHEN login_attempts.window_at<now()-interval '15 minutes' THEN now() ELSE login_attempts.window_at END`, key); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// PurgeExpired 删除过期会话和已结束的登录失败窗口。
+func PurgeExpired(ctx context.Context) {
+	if platform.DB == nil {
+		return
+	}
+	if _, err := platform.DB.Exec(ctx, `DELETE FROM sessions WHERE expires_at<=now()`); err != nil {
+		log.Printf("purge sessions: %v", err)
+	}
+	if _, err := platform.DB.Exec(ctx, `DELETE FROM login_attempts WHERE window_at<now()-interval '15 minutes'`); err != nil {
+		log.Printf("purge login attempts: %v", err)
+	}
+}
+
 func Login(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
@@ -34,41 +110,70 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		platform.Fail(w, e)
 		return
 	}
-	in.Username = strings.TrimSpace(in.Username)
+	in.Username = loginUsername(in.Username)
 	ip := clientIP(r)
-	userKey := "user:" + strings.ToLower(in.Username) + "|" + ip
+	userKey := "user:" + in.Username + "|" + ip
 	ipKey := "ip:" + ip
-	var userFailures, ipFailures int
-	platform.DB.QueryRow(r.Context(), `SELECT failures FROM login_attempts WHERE key=$1 AND window_at>now()-interval '15 minutes'`, userKey).Scan(&userFailures)
-	platform.DB.QueryRow(r.Context(), `SELECT failures FROM login_attempts WHERE key=$1 AND window_at>now()-interval '15 minutes'`, ipKey).Scan(&ipFailures)
-	if userFailures >= 10 || ipFailures >= 30 {
-		platform.Respond(w, 429, map[string]string{"error": "登录失败次数过多，请 15 分钟后重试"})
+	ctx, cancel := context.WithTimeout(r.Context(), loginQueryLimit)
+	defer cancel()
+	userLocked, userWindow, err := lockedUntil(ctx, userKey, userFailureLimit)
+	if err != nil {
+		loginUnavailable(w, err)
+		return
+	}
+	ipLocked, ipWindow, err := lockedUntil(ctx, ipKey, ipFailureLimit)
+	if err != nil {
+		loginUnavailable(w, err)
+		return
+	}
+	if userLocked || ipLocked {
+		var window time.Time
+		if userLocked {
+			window = userWindow
+		}
+		if ipLocked && (window.IsZero() || ipWindow.After(window)) {
+			window = ipWindow
+		}
+		platform.Respond(w, http.StatusTooManyRequests, map[string]string{"error": fmt.Sprintf("登录失败次数过多，请 %d 分钟后重试", minutesLeft(window, time.Now()))})
 		return
 	}
 	var id int64
 	var pw string
-	e := platform.DB.QueryRow(r.Context(), `SELECT u.id,u.password_hash FROM users u JOIN organizations o ON o.id=u.org_id WHERE username=$1 AND u.active AND o.active`, in.Username).Scan(&id, &pw)
-	if e != nil || bcrypt.CompareHashAndPassword([]byte(pw), []byte(in.Password)) != nil {
-		for _, key := range []string{userKey, ipKey} {
-			platform.DB.Exec(r.Context(), `INSERT INTO login_attempts(key,failures) VALUES($1,1) ON CONFLICT(key) DO UPDATE SET failures=CASE WHEN login_attempts.window_at<now()-interval '15 minutes' THEN 1 ELSE login_attempts.failures+1 END,window_at=CASE WHEN login_attempts.window_at<now()-interval '15 minutes' THEN now() ELSE login_attempts.window_at END`, key)
+	err = platform.DB.QueryRow(ctx, `SELECT u.id,u.password_hash FROM users u JOIN organizations o ON o.id=u.org_id WHERE lower(u.username)=lower($1) AND u.active AND o.active ORDER BY u.id LIMIT 1`, in.Username).Scan(&id, &pw)
+	passwordOK := err == nil && bcrypt.CompareHashAndPassword([]byte(pw), []byte(in.Password)) == nil
+	if !passwordOK {
+		if !countsAsLoginFailure(err, passwordOK) {
+			loginUnavailable(w, err)
+			return
 		}
-		platform.Respond(w, 401, map[string]string{"error": "账号或密码错误，或账号已停用"})
+		if noteErr := noteLoginFailure(ctx, userKey, ipKey); noteErr != nil {
+			loginUnavailable(w, noteErr)
+			return
+		}
+		platform.Respond(w, http.StatusUnauthorized, map[string]string{"error": "账号或密码错误，或账号已停用"})
 		return
 	}
 	if in.Password == initialPassword {
-		if _, e = platform.DB.Exec(r.Context(), `UPDATE users SET must_change_password=true WHERE id=$1`, id); e != nil {
-			platform.Fail(w, e)
+		if _, err = platform.DB.Exec(ctx, `UPDATE users SET must_change_password=true WHERE id=$1`, id); err != nil {
+			loginUnavailable(w, err)
 			return
 		}
 	}
 	t, csrf := platform.Token(), platform.Token()
-	if _, e = platform.DB.Exec(r.Context(), `INSERT INTO sessions(token_hash,user_id,csrf,expires_at) VALUES($1,$2,$3,now()+interval '12 hours')`, platform.Hash(t), id, csrf); e != nil {
-		platform.Fail(w, e)
+	if _, err = platform.DB.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 AND expires_at<=now()`, id); err != nil {
+		loginUnavailable(w, err)
 		return
 	}
-	platform.DB.Exec(r.Context(), `UPDATE login_attempts SET failures=0 WHERE key=$1`, userKey)
+	if _, err = platform.DB.Exec(ctx, `INSERT INTO sessions(token_hash,user_id,csrf,expires_at) VALUES($1,$2,$3,now()+interval '12 hours')`, platform.Hash(t), id, csrf); err != nil {
+		loginUnavailable(w, err)
+		return
+	}
+	if _, err = platform.DB.Exec(ctx, `UPDATE login_attempts SET failures=0 WHERE key=$1`, userKey); err != nil {
+		loginUnavailable(w, err)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{Name: platform.SessionCookieName(), Value: t, Path: "/", HttpOnly: true, Secure: platform.SecureCookie(), SameSite: http.SameSiteStrictMode, MaxAge: 43200})
-	platform.Respond(w, 200, map[string]string{"csrf": csrf})
+	platform.Respond(w, http.StatusOK, map[string]string{"csrf": csrf})
 }
 func Logout(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	c, _ := r.Cookie(platform.SessionCookieName())

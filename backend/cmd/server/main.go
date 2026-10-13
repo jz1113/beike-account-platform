@@ -133,6 +133,7 @@ func main() {
 		log.Fatal(e)
 	}
 	defer platform.DB.Close()
+	go purgeAuth(ctx)
 
 	go importjob.Worker(ctx)
 	go wecom.Worker(ctx)
@@ -151,5 +152,24 @@ func main() {
 	log.Println("Fresh Beike API listening on", server.Addr)
 	if e := server.ListenAndServe(); e != http.ErrServerClosed {
 		log.Fatal(e)
+	}
+}
+
+func purgeAuth(ctx context.Context) {
+	run := func() {
+		c, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		auth.PurgeExpired(c)
+	}
+	run()
+	ticker := time.NewTicker(time.Hour)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			run()
+		}
 	}
 }
