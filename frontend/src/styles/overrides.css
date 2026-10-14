@@ -938,6 +938,26 @@
   color: #31435f;
   border-bottom: 1px solid #e6edf5;
 }
+.profile-welcome-header .profile-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #1e2d42;
+  font-size: 18px;
+  font-weight: 650;
+}
+.profile-welcome-header .profile-brand:hover {
+  background: transparent;
+  color: #1e2d42;
+}
+.profile-welcome-header .header-logo {
+  width: 28px;
+  height: 28px;
+}
 .profile-welcome {
   display: flex;
   align-items: center;

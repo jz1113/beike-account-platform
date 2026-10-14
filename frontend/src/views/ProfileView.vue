@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { Lock, User as UserIcon } from '@element-plus/icons-vue'
+import { Bell, User as UserIcon } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'
 import { roleNames } from '../constants/labels'
@@ -127,14 +127,16 @@ const save = () =>
       </div>
       <div class="profile-feature-grid">
         <button v-for="n in features" :key="n.id" type="button" @click="emit('navigate', n.id)">
-          <span class="feature-icon-box" :class="'tone-' + n.id">
-            <el-icon><component :is="n.icon" /></el-icon>
+          <span class="feature-top">
+            <span class="feature-icon-box" :class="'tone-' + n.id">
+              <el-icon><component :is="n.icon" /></el-icon>
+            </span>
+            <em class="feature-arrow" aria-hidden="true">↗</em>
           </span>
           <span class="feature-copy">
             <b>{{ n.label }}</b>
             <small>{{ n.hint }}</small>
           </span>
-          <em class="feature-arrow" aria-hidden="true">↗</em>
         </button>
       </div>
     </section>
@@ -160,7 +162,7 @@ const save = () =>
             </el-form-item>
           </div>
           <div class="profile-password-panel">
-            <h4>修改登录密码（选填）</h4>
+            <h4>修改登录密码（不修改请留空）</h4>
             <div class="profile-field-grid">
               <el-form-item label="原密码">
                 <el-input
@@ -196,7 +198,7 @@ const save = () =>
       <section v-if="superAdmin" class="profile-main-card profile-setting-card">
         <header class="profile-card-header">
           <span class="profile-card-icon tone-wecom">
-            <el-icon><Lock /></el-icon>
+            <el-icon><Bell /></el-icon>
           </span>
           <div>
             <h3>企业微信日报</h3>
@@ -204,7 +206,7 @@ const save = () =>
           </div>
         </header>
         <el-form class="profile-card-body" label-position="top" @submit.prevent="saveWecom">
-          <div class="profile-wecom-block">
+          <div class="profile-wecom-row">
             <el-form-item label="每日发送">
               <el-switch v-model="wecomEnabled" active-text="启用" inactive-text="停用" />
             </el-form-item>

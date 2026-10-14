@@ -12,7 +12,8 @@ import {
   Clock,
   Setting,
   Refresh,
-  Check
+  Check,
+  Files
 } from '@element-plus/icons-vue'
 import { api, download, setCSRF } from './api'
 import AccountsView from './views/AccountsView.vue'
@@ -107,7 +108,7 @@ const navigation = computed(() =>
       icon: Connection,
       show: global.value && me.value?.can_import
     },
-    { id: 'imports', label: '导入/导出', icon: Clock, show: true },
+    { id: 'imports', label: '导入/导出', icon: Files, show: true },
     { id: 'exports', label: '导出中心', icon: Download, show: global.value },
     {
       id: 'organizations',
@@ -662,38 +663,12 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
   </div>
   <div v-else :class="['workspace', { 'density-compact': compact }]">
     <header v-if="page === 'profile'" class="profile-welcome-header">
-      <p class="profile-welcome">
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <circle cx="12" cy="8" r="3.25" />
-          <path d="M5.2 19.2a6.8 6.8 0 0 1 13.6 0" />
-        </svg>
-        欢迎您，{{ me.nickname || me.username }}!
-      </p>
+      <button type="button" class="profile-brand" @click="go('accounts')">
+        <img class="header-logo" src="/app_logo.png?v=20261007" alt="贝壳 Logo" />贝壳新媒体平台
+      </button>
       <nav aria-label="资料页导航">
-        <button type="button" @click="go('accounts')">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M4 11.2 12 4.5l8 6.7V20a.8.8 0 0 1-.8.8h-4.7v-5.6h-5V20.8H4.8A.8.8 0 0 1 4 20z"
-            />
-          </svg>
-          返回首页
-        </button>
-        <button type="button" class="is-current" aria-current="page">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <circle cx="12" cy="8" r="3.25" />
-            <path d="M5.2 19.2a6.8 6.8 0 0 1 13.6 0" />
-          </svg>
-          我的资料
-        </button>
-        <button type="button" class="profile-logout" @click="signOut">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path
-              d="M14 6.5V5.2A1.2 1.2 0 0 0 12.8 4H5.2A1.2 1.2 0 0 0 4 5.2v13.6A1.2 1.2 0 0 0 5.2 20h7.6a1.2 1.2 0 0 0 1.2-1.2v-1.3"
-            />
-            <path d="M10.5 12H20.2m0 0-2.8-2.8m2.8 2.8-2.8 2.8" />
-          </svg>
-          退出登录
-        </button>
+        <button type="button" @click="go('accounts')">返回首页</button>
+        <button type="button" class="profile-logout" @click="signOut">退出登录</button>
       </nav>
     </header>
     <header
