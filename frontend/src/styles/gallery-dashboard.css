@@ -547,6 +547,19 @@
   gap: 12px;
   margin-top: 8px;
 }
+.dashboard-distribution-kpis.is-global {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+}
+.dashboard-bars .maker-bar-row {
+  cursor: pointer;
+  border-radius: 8px;
+  padding: 4px 6px;
+  margin: 0 -6px 12px;
+  transition: background 0.15s ease;
+}
+.dashboard-bars .maker-bar-row:hover {
+  background: #f4f7fb;
+}
 .dashboard-distribution-kpis article {
   min-height: 96px;
   padding: 16px 14px;

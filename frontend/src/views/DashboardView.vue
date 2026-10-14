@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, ref } from 'vue'
+import { computed, defineAsyncComponent, nextTick, ref } from 'vue'
 import { ElMessage } from '../plugins/element'
 import {
   Calendar,
@@ -43,6 +43,7 @@ const dashboardAppliedEnd = ref('')
 const dashboardTimeBasis = ref<'storage' | 'distribute'>('storage')
 const dashboardOrg = ref(0)
 const dashboardAppliedOrg = ref(0)
+const dashboardReporter = ref('')
 const makerLimit = ref<'10' | '50' | 'all'>('10')
 const exportBatchesOpen = ref(false)
 const exportBatchesLoading = ref(false)
@@ -95,11 +96,22 @@ const peopleRangeLabel = computed(() =>
     ? (dashboardAppliedStart.value || '不限') + ' 至 ' + (dashboardAppliedEnd.value || '不限')
     : '今日'
 )
+function makerRowKey(row: any) {
+  return [row.reporter, row.org_name, row.group_names].join('\0')
+}
 function makerLabel(row: any) {
-  const group = row.group_names ? `（${row.group_names}）` : ''
+  const reporter = String(row.reporter || '').trim()
+  const groupName = String(row.group_names || '').trim()
+  const group = groupName && groupName !== '未分组' ? `（${groupName}）` : ''
   const orgName = aliasOrgName(row.org_name, props.organizations, props.global)
-  const org = props.global && !dashboardAppliedOrg.value && orgName ? ` · ${orgName}` : ''
-  return `${row.reporter}${group}${org}`
+  const showOrg =
+    props.global &&
+    !dashboardAppliedOrg.value &&
+    orgName &&
+    orgName !== reporter &&
+    !reporter.includes(orgName)
+  const org = showOrg ? ` · ${orgName}` : ''
+  return `${reporter}${group}${org}`
 }
 function maskedBatch<T extends { org_name?: string }>(row: T) {
   return { ...row, org_name: aliasOrgName(row.org_name, props.organizations, props.global) }
@@ -174,9 +186,21 @@ const orgRankTitle = computed(() => {
       ? '本机构分发概况'
       : '本机构提报概况'
 })
-function openDashboardDetail(key: string) {
+function scrollToDashboardDetails() {
+  void nextTick(() => {
+    document
+      .querySelector('.dashboard-details')
+      ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+function openDashboardDetail(key: string, reporter = '') {
   dashboardLevelFilter.value = 'ALL'
+  dashboardReporter.value = reporter
   dashboardDetail.value = key
+  scrollToDashboardDetails()
+}
+function openMakerDetail(row: any) {
+  openDashboardDetail('total', String(row.reporter || '').trim())
 }
 
 function clearDashboard() {
@@ -188,6 +212,7 @@ function clearDashboard() {
 function closeDetail() {
   dashboardDetail.value = ''
   dashboardLevelFilter.value = 'ALL'
+  dashboardReporter.value = ''
 }
 
 async function loadExportBatches() {
@@ -351,7 +376,7 @@ defineExpose({ refresh: load })
           >
           <el-tooltip
             v-if="global"
-            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和组号筛选影响。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
+            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
             placement="top"
           >
             <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
@@ -376,9 +401,9 @@ defineExpose({ refresh: load })
       role="button"
       tabindex="0"
       :aria-pressed="dashboardDetail === m.key"
-      @click="dashboardDetail = m.key"
-      @keydown.enter="dashboardDetail = m.key"
-      @keydown.space.prevent="dashboardDetail = m.key"
+      @click="openDashboardDetail(m.key)"
+      @keydown.enter="openDashboardDetail(m.key)"
+      @keydown.space.prevent="openDashboardDetail(m.key)"
     >
       <span>{{ m.label }}</span
       ><strong :style="{ color: m.color }">{{ count(summary[m.key]) }}</strong>
@@ -426,7 +451,7 @@ defineExpose({ refresh: load })
         >
       </div>
     </div>
-    <div class="dashboard-kpis dashboard-distribution-kpis">
+    <div class="dashboard-kpis dashboard-distribution-kpis" :class="{ 'is-global': global }">
       <article
         v-for="m in visibleDistributionStates"
         :key="m.key"
@@ -503,7 +528,7 @@ defineExpose({ refresh: load })
       :class="{ active: chartTab === 'orgs' }"
       @click="chartTab = 'orgs'"
     >
-      {{ global ? '组号分布' : '机构分布' }}
+      机构分布
     </button>
     <button
       type="button"
@@ -629,7 +654,17 @@ defineExpose({ refresh: load })
       </article>
     </div>
     <div v-if="visibleMakers.length" class="dashboard-bars">
-      <div v-for="row in visibleMakers" :key="makerLabel(row)">
+      <div
+        v-for="row in visibleMakers"
+        :key="makerRowKey(row)"
+        class="maker-bar-row"
+        role="button"
+        tabindex="0"
+        :title="'查看「' + makerLabel(row) + '」的数据明细'"
+        @click="openMakerDetail(row)"
+        @keydown.enter="openMakerDetail(row)"
+        @keydown.space.prevent="openMakerDetail(row)"
+      >
         <div>
           <span>{{ makerLabel(row) }}</span
           ><b>{{ count(row.total) }}</b>
@@ -646,11 +681,11 @@ defineExpose({ refresh: load })
   </section>
   <section v-else-if="chartTab === 'details' && global" class="panel">
     <div class="panel-heading">
-      <h3>组号数据明细</h3>
-      <span>全部组号</span>
+      <h3>机构数据明细</h3>
+      <span>全部机构</span>
     </div>
     <el-table :data="summary.organizations" stripe empty-text="暂无机构数据"
-      ><el-table-column label="组号" min-width="180"
+      ><el-table-column label="机构" min-width="180"
         ><template #default="{ row }">{{
           aliasOrgName(row.name, organizations, true)
         }}</template></el-table-column
@@ -750,6 +785,7 @@ defineExpose({ refresh: load })
     :org-id="dashboardAppliedOrg"
     :organizations="organizations"
     :level-filter="dashboardDetail === 'customer_approved' ? dashboardLevelFilter : 'ALL'"
+    :reporter="dashboardReporter"
     @rating-saved="load(true)"
     @close="closeDetail()"
   />
@@ -767,7 +803,7 @@ defineExpose({ refresh: load })
       empty-text="暂无导出批次"
       max-height="420"
     >
-      <el-table-column label="组号-日期-批次" min-width="360">
+      <el-table-column label="机构-日期-批次" min-width="360">
         <template #default="{ row }">{{ exportBatchLabel(maskedBatch(row)) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" width="110" />

@@ -63,6 +63,7 @@ const rows = ref<any[]>([]),
   org = ref(props.global ? Number(props.orgId || 0) : 0),
   filterAudit = ref('ALL'),
   filterLevel = ref('ALL'),
+  filterReporter = ref(''),
   loading = ref(false),
   downloading = ref(false),
   error = ref('')
@@ -79,14 +80,20 @@ function buildParams() {
   if (filterAudit.value !== 'ALL') params.set('customer_audit_status', filterAudit.value)
   if (filterLevel.value !== 'ALL') params.set('customer_level', filterLevel.value)
   if (props.groupId) params.set('group_id', String(props.groupId))
-  if (props.reporter) params.set('reporter', props.reporter)
+  const reporter = filterReporter.value.trim()
+  if (reporter) params.set('reporter', reporter)
   return params
+}
+function downloadFilename() {
+  const reporter = filterReporter.value.trim()
+  const base = detailLabel(props.state) + '-数据明细'
+  return reporter ? `${base}-${reporter}.xlsx` : `${base}.xlsx`
 }
 async function downloadTable() {
   if (downloading.value) return
   downloading.value = true
   try {
-    await download('/accounts.xlsx?' + buildParams(), detailLabel(props.state) + '-数据明细.xlsx')
+    await download('/accounts.xlsx?' + buildParams(), downloadFilename())
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -160,6 +167,9 @@ function onRatingSaved() {
 function syncLevelFilter() {
   filterLevel.value = props.levelFilter && props.levelFilter !== 'ALL' ? props.levelFilter : 'ALL'
 }
+function syncReporterFilter() {
+  filterReporter.value = (props.reporter || '').trim()
+}
 // 任何外部筛选条件变化都只触发一次重新查询（等级筛选随看板卡片联动）。
 watch(
   () => props.orgId,
@@ -185,6 +195,7 @@ watch(
   (now, old) => {
     if (!old || now.slice(0, 5).some((v, i) => v !== old[i])) filterAudit.value = 'ALL'
     syncLevelFilter()
+    if (!old || now[7] !== old[7]) syncReporterFilter()
     search()
   },
   { immediate: true }
@@ -232,6 +243,13 @@ watch(
           :label="lvl + ' 级'"
           :value="lvl" /></el-select
       ><el-input
+        v-model="filterReporter"
+        placeholder="按提报人筛选"
+        clearable
+        class="detail-reporter-input"
+        @clear="search"
+        @keyup.enter="search"
+      /><el-input
         v-model="query"
         placeholder="搜索账号昵称 / 账号 ID / 主页链接"
         clearable
@@ -381,9 +399,10 @@ watch(
 }
 .panel-heading-actions {
   display: flex;
-  flex-direction: column;
-  gap: 8px;
-  align-items: flex-end;
+  flex-direction: row;
+  gap: 10px;
+  align-items: center;
+  flex-shrink: 0;
 }
 .panel-heading small {
   font-size: 12px;
@@ -399,10 +418,13 @@ watch(
   align-items: center;
 }
 .detail-filters .el-select {
-  width: 180px;
+  width: 160px;
 }
-.detail-filters .el-input {
-  width: 360px;
+.detail-filters .detail-reporter-input {
+  width: 140px;
+}
+.detail-filters .el-input:not(.detail-reporter-input) {
+  width: min(320px, 36vw);
 }
 .detail-filters > span {
   font-size: 12px;
