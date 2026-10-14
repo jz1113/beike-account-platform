@@ -239,9 +239,13 @@ defineExpose({ refresh })
 <template>
   <template v-if="page === 'organizations'">
     <section class="organization-reference-heading">
-      <h1>{{ isSuper ? '组号管理' : '机构管理' }}</h1>
-      <p>{{ isSuper ? '（您是系统最高管理员，可管理所有组号）' : '查看当前机构信息' }}</p>
-      <div>
+      <div class="organization-heading-copy">
+        <h1>{{ isSuper ? '组号管理' : '机构管理' }}</h1>
+        <p>
+          {{ isSuper ? '管理一级机构与二级机构，右侧可编辑、新增或删除。' : '查看当前机构信息' }}
+        </p>
+      </div>
+      <div class="organization-heading-actions">
         <el-button v-if="isSuper" type="primary" @click="edit('organization')"
           >新增{{ orgLabel }}</el-button
         >
@@ -382,17 +386,19 @@ defineExpose({ refresh })
           />
         </el-select>
       </div>
-      <div class="user-search-row">
-        <el-input
-          v-model="search"
-          :prefix-icon="Search"
-          placeholder="搜索账号 / 昵称"
-          @keyup.enter="loadUsers()"
-        />
-        <el-button @click="loadUsers()">查询</el-button>
-      </div>
-      <div class="user-create-row">
-        <el-button type="primary" :icon="Plus" @click="edit('user')">新增用户</el-button>
+      <div class="user-toolbar-actions">
+        <div class="user-search-row">
+          <el-input
+            v-model="search"
+            :prefix-icon="Search"
+            placeholder="搜索账号 / 昵称"
+            @keyup.enter="loadUsers()"
+          />
+          <el-button @click="loadUsers()">查询</el-button>
+        </div>
+        <div class="user-create-row">
+          <el-button type="primary" :icon="Plus" @click="edit('user')">新增用户</el-button>
+        </div>
       </div>
     </div>
     <el-table v-loading="loading" :data="users" stripe>

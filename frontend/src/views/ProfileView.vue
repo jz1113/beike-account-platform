@@ -101,11 +101,11 @@ const save = () =>
 
 <template>
   <section class="profile-page">
-    <section v-if="features.length" class="profile-function-band">
-      <h3>
-        <el-icon><UserIcon /></el-icon>
-        {{ featureTitle }}
-      </h3>
+    <section v-if="features.length" class="profile-functions">
+      <div class="profile-section-heading">
+        <h2>{{ featureTitle }}</h2>
+        <span>按权限进入对应功能</span>
+      </div>
       <div class="profile-feature-grid">
         <button v-for="n in features" :key="n.id" type="button" @click="emit('navigate', n.id)">
           <el-icon><component :is="n.icon" /></el-icon>
@@ -127,52 +127,56 @@ const save = () =>
           <span>当前角色 {{ roleNames[me.role] }}</span>
         </p>
         <el-form label-position="top" @submit.prevent="save">
-          <el-form-item>
-            <template #label>
-              <span class="profile-field-label"
-                ><el-icon><UserIcon /></el-icon>用户名</span
-              >
-            </template>
-            <el-input class="profile-readonly" :model-value="me.username" readonly />
-          </el-form-item>
-          <el-form-item>
-            <template #label>
-              <span class="profile-field-label"
-                ><el-icon><UserIcon /></el-icon>用户昵称</span
-              >
-            </template>
-            <el-input v-model="nickname" maxlength="50" placeholder="请输入用户昵称" />
-          </el-form-item>
+          <div class="profile-field-grid">
+            <el-form-item>
+              <template #label>
+                <span class="profile-field-label"
+                  ><el-icon><UserIcon /></el-icon>用户名</span
+                >
+              </template>
+              <el-input class="profile-readonly" :model-value="me.username" readonly />
+            </el-form-item>
+            <el-form-item>
+              <template #label>
+                <span class="profile-field-label"
+                  ><el-icon><UserIcon /></el-icon>用户昵称</span
+                >
+              </template>
+              <el-input v-model="nickname" maxlength="50" placeholder="请输入用户昵称" />
+            </el-form-item>
+          </div>
           <div class="profile-password-block">
             <h4>修改登录密码（选填）</h4>
-            <el-form-item>
-              <template #label>
-                <span class="profile-field-label"
-                  ><el-icon><Lock /></el-icon>原密码</span
-                >
-              </template>
-              <el-input
-                v-model="currentPassword"
-                type="password"
-                show-password
-                autocomplete="current-password"
-                placeholder="不修改密码请留空"
-              />
-            </el-form-item>
-            <el-form-item>
-              <template #label>
-                <span class="profile-field-label"
-                  ><el-icon><Lock /></el-icon>新密码</span
-                >
-              </template>
-              <el-input
-                v-model="password"
-                type="password"
-                show-password
-                autocomplete="new-password"
-                placeholder="不修改请留空"
-              />
-            </el-form-item>
+            <div class="profile-field-grid">
+              <el-form-item>
+                <template #label>
+                  <span class="profile-field-label"
+                    ><el-icon><Lock /></el-icon>原密码</span
+                  >
+                </template>
+                <el-input
+                  v-model="currentPassword"
+                  type="password"
+                  show-password
+                  autocomplete="current-password"
+                  placeholder="不修改密码请留空"
+                />
+              </el-form-item>
+              <el-form-item>
+                <template #label>
+                  <span class="profile-field-label"
+                    ><el-icon><Lock /></el-icon>新密码</span
+                  >
+                </template>
+                <el-input
+                  v-model="password"
+                  type="password"
+                  show-password
+                  autocomplete="new-password"
+                  placeholder="不修改请留空"
+                />
+              </el-form-item>
+            </div>
           </div>
           <el-button class="profile-save-action" type="primary" native-type="submit" :loading="busy"
             >保存资料</el-button

@@ -7,16 +7,16 @@
   padding-right: 28px;
 }
 .management-content .page-heading {
-  justify-content: center;
+  justify-content: space-between;
   position: relative;
-  text-align: center;
-  margin: 20px 0;
+  text-align: left;
+  margin: 8px 0 14px;
 }
 .management-content .page-heading .eyebrow {
   display: none;
 }
 .management-content .page-heading h1 {
-  font-size: 27px;
+  font-size: 22px;
 }
 .management-content .heading-actions {
   position: absolute;
@@ -370,37 +370,46 @@ body .management-topbar button:focus-visible {
   max-width: none;
   margin-left: auto;
   margin-right: auto;
-  border: 0;
-  background: transparent;
+  border: 1px solid #e5ebf3;
+  background: #fff;
   box-shadow: none;
-  padding: 0;
+  border-radius: 12px;
+  padding: 16px 18px 8px;
 }
 .management-content .management-users .user-toolbar {
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 16px;
-  margin-bottom: 20px;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
 }
 .management-content .management-users .user-org-row,
 .management-content .management-users .user-search-row,
-.management-content .management-users .user-create-row {
+.management-content .management-users .user-create-row,
+.management-content .management-users .user-toolbar-actions {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
   gap: 8px;
-  width: 100%;
+  width: auto;
+  margin: 0;
+}
+.management-content .management-users .user-toolbar-actions {
+  margin-left: auto;
+  justify-content: flex-end;
 }
 .management-content .management-users .user-organization-filters,
 .management-content .management-users .user-org-chips {
   display: flex;
-  justify-content: center;
+  justify-content: flex-start;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
   margin: 0;
-  width: 100%;
+  width: auto;
 }
 .management-content .management-users .user-group-filter {
   width: 220px;
@@ -469,24 +478,32 @@ body .management-topbar button:focus-visible {
   border-radius: 4px;
 }
 .organization-reference-heading {
-  text-align: center;
-  padding: 22px 20px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  text-align: left;
+  padding: 16px 20px;
+}
+.organization-heading-copy {
+  min-width: 0;
 }
 .organization-reference-heading h1 {
-  font-size: 25px;
+  font-size: 20px;
   color: #252c35;
-  margin: 0 0 12px;
+  margin: 0;
 }
 .organization-reference-heading p {
-  color: #5490a3;
+  color: #6d7c90;
   font-size: 13px;
-  margin: 0 0 16px;
+  margin: 4px 0 0;
 }
-.organization-reference-heading > div {
+.organization-heading-actions {
   display: flex;
-  justify-content: center;
+  justify-content: flex-end;
   gap: 10px;
   flex-wrap: wrap;
+  margin-left: auto;
 }
 .organization-reference-heading .el-button {
   margin: 0;
@@ -501,7 +518,7 @@ body .management-topbar button:focus-visible {
 }
 .org-inline-row {
   display: grid;
-  grid-template-columns: 28px minmax(140px, 200px) minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: 28px minmax(160px, 220px) minmax(140px, 1fr) minmax(140px, 1fr) auto auto;
   align-items: center;
   gap: 12px;
   min-height: 48px;
@@ -510,7 +527,7 @@ body .management-topbar button:focus-visible {
   font-size: 15px;
 }
 .org-inline-children .org-inline-row {
-  grid-template-columns: minmax(140px, 200px) minmax(0, 1fr) minmax(0, 1fr) auto;
+  grid-template-columns: minmax(160px, 220px) minmax(140px, 1fr) minmax(140px, 1fr) auto;
 }
 .org-inline-row strong {
   font-weight: 600;
@@ -607,9 +624,24 @@ body .management-topbar button:focus-visible {
   .org-inline-children .org-inline-row {
     grid-template-columns: minmax(0, 1fr);
   }
+  .org-inline-description,
+  .org-child-count,
   .org-ops {
-    grid-column: 1 / -1;
+    grid-column: 2;
+  }
+  .org-inline-children .org-inline-description,
+  .org-inline-children .org-ops {
+    grid-column: 1;
+  }
+  .org-ops {
     justify-content: flex-start;
+  }
+  .organization-reference-heading {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .organization-heading-actions {
+    margin-left: 0;
   }
   .organization-reference-heading {
     padding: 18px 14px;
@@ -1076,10 +1108,15 @@ body .history-overview .history-metric {
   cursor: pointer;
 }
 .org-child-count {
-  margin-left: 8px;
-  color: #5b6b82;
+  justify-self: start;
+  margin-left: 0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: #eef3fb;
+  color: #4d6280;
   font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
 }
 .user-toolbar-compact {
   display: flex;

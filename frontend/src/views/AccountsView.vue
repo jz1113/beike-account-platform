@@ -194,65 +194,79 @@ defineExpose({ refresh: load })
 <template>
   <section class="panel gallery-filters gallery-toolbar">
     <div class="gallery-toolbar-main gallery-toolbar-line">
-      <el-input
-        v-model="keyword"
-        class="gallery-keyword"
-        clearable
-        placeholder="搜索昵称 / 账号 ID / 提报人"
-        aria-label="搜索账号"
-        @clear="search"
-        @keyup.enter="search"
-      />
-      <el-select
-        v-if="global"
-        v-model="orgFilter"
-        class="gallery-filter-select"
-        :aria-label="orgFieldLabel(global) + '筛选'"
-        @change="search"
-      >
-        <el-option :label="allOrgsLabel(global)" :value="0" />
-        <el-option
-          v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
-          :key="o.id"
-          :label="aliasOrgName(o.name, orgs, global)"
-          :value="o.id"
+      <div class="gallery-filter-item">
+        <span>搜索</span>
+        <el-input
+          v-model="keyword"
+          class="gallery-keyword"
+          clearable
+          placeholder="昵称 / 账号 ID / 提报人"
+          aria-label="搜索账号"
+          @clear="search"
+          @keyup.enter="search"
         />
-      </el-select>
-      <el-date-picker
-        v-model="importRange"
-        class="gallery-date-range"
-        type="daterange"
-        value-format="YYYY-MM-DD"
-        range-separator="至"
-        start-placeholder="开始日期"
-        end-placeholder="结束日期"
-        aria-label="提报日期"
-        @change="search"
-      />
-      <el-select
-        :model-value="stage"
-        class="gallery-filter-select gallery-status-select"
-        aria-label="审核方"
-        @change="applySelection($event, result)"
-      >
-        <el-option label="全部审核" value="all" />
-        <el-option label="贝壳审核" value="beike" />
-        <el-option label="客户审核" value="customer" />
-      </el-select>
-      <el-select
-        :model-value="result"
-        class="gallery-filter-select gallery-status-select"
-        aria-label="审核结果"
-        :disabled="stage === 'all'"
-        @change="applySelection(stage, $event)"
-      >
-        <el-option
-          v-for="option in resultOptions"
-          :key="option.value"
-          :label="option.label"
-          :value="option.value"
+      </div>
+      <div v-if="global" class="gallery-filter-item">
+        <span>{{ orgFieldLabel(global) }}</span>
+        <el-select
+          v-model="orgFilter"
+          class="gallery-filter-select"
+          :aria-label="orgFieldLabel(global) + '筛选'"
+          @change="search"
+        >
+          <el-option :label="allOrgsLabel(global)" :value="0" />
+          <el-option
+            v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
+            :key="o.id"
+            :label="aliasOrgName(o.name, orgs, global)"
+            :value="o.id"
+          />
+        </el-select>
+      </div>
+      <div class="gallery-filter-item">
+        <span>提报日期</span>
+        <el-date-picker
+          v-model="importRange"
+          class="gallery-date-range"
+          type="daterange"
+          value-format="YYYY-MM-DD"
+          range-separator="至"
+          start-placeholder="开始日期"
+          end-placeholder="结束日期"
+          aria-label="提报日期"
+          @change="search"
         />
-      </el-select>
+      </div>
+      <div class="gallery-filter-item">
+        <span>审核阶段</span>
+        <el-select
+          :model-value="stage"
+          class="gallery-filter-select gallery-status-select"
+          aria-label="审核阶段"
+          @change="applySelection($event, result)"
+        >
+          <el-option label="全部审核" value="all" />
+          <el-option label="贝壳审核" value="beike" />
+          <el-option label="客户审核" value="customer" />
+        </el-select>
+      </div>
+      <div class="gallery-filter-item">
+        <span>审核结果</span>
+        <el-select
+          :model-value="result"
+          class="gallery-filter-select gallery-status-select"
+          aria-label="审核结果"
+          :disabled="stage === 'all'"
+          @change="applySelection(stage, $event)"
+        >
+          <el-option
+            v-for="option in resultOptions"
+            :key="option.value"
+            :label="option.label"
+            :value="option.value"
+          />
+        </el-select>
+      </div>
       <el-button
         v-if="importStart || importEnd || orgFilter || stage !== 'all' || keyword"
         class="gallery-filter-reset"
