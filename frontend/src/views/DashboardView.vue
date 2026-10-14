@@ -44,6 +44,9 @@ const dashboardTimeBasis = ref<'storage' | 'distribute'>('storage')
 const dashboardOrg = ref(0)
 const dashboardAppliedOrg = ref(0)
 const dashboardReporter = ref('')
+const dashboardDetailOrgId = ref(0)
+const includeOrgReporter = ref(false)
+const peopleOrgFilter = ref(0)
 const makerLimit = ref<'10' | '50' | 'all'>('10')
 const exportBatchesOpen = ref(false)
 const exportBatchesLoading = ref(false)
@@ -74,7 +77,8 @@ const {
   calibrationRing: dashboardCalibrationRing,
   calibrationTotal: dashboardCalibrationTotal,
   orgCalibrationSummary,
-  topOrganizations: dashboardOrganizations
+  topOrganizations: dashboardOrganizations,
+  funnelRates: dashboardFunnelRates
 } = useDashboardMetrics(
   summary,
   computed(() => props.global)
@@ -86,19 +90,57 @@ const appliedOrgName = computed(() => {
   return name ? aliasOrgName(name, props.organizations, props.global) : allOrgsLabel(props.global)
 })
 const makers = computed(() => summary.value.makers || [])
-const visibleMakers = computed(() => {
-  if (makerLimit.value === '10') return makers.value.slice(0, 10)
-  if (makerLimit.value === '50') return makers.value.slice(0, 50)
-  return makers.value
+const orgMakers = computed(() => summary.value.org_makers || [])
+const makersFiltered = computed(() => {
+  let list = makers.value as any[]
+  if (!includeOrgReporter.value) list = list.filter((m) => !m.is_org_reporter)
+  if (peopleOrgFilter.value) list = list.filter((m) => Number(m.org_id) === peopleOrgFilter.value)
+  return list
 })
+const visibleMakers = computed(() => {
+  const list = makersFiltered.value
+  if (makerLimit.value === '10') return list.slice(0, 10)
+  if (makerLimit.value === '50') return list.slice(0, 50)
+  return list
+})
+const makerBarMax = computed(() => {
+  const list = visibleMakers.value
+  if (!list.length) return 1
+  return Math.max(...list.map((m) => Number(m.total || 0)), 1)
+})
+const peopleStats = computed(() => {
+  const list = includeOrgReporter.value
+    ? (makers.value as any[])
+    : (makers.value as any[]).filter((m) => !m.is_org_reporter)
+  const people = list.length
+  const output = list.reduce((sum, m) => sum + Number(m.total || 0), 0)
+  const max = list.reduce((peak, m) => Math.max(peak, Number(m.total || 0)), 0)
+  const avg = people ? Math.round((output / people) * 10) / 10 : 0
+  return {
+    people,
+    avg,
+    max,
+    orgNamed: Number(summary.value.org_named_total || 0)
+  }
+})
+function makerApproveRate(row: any) {
+  const distributed = Number(row.distributed || 0)
+  if (!distributed) return '—'
+  return `${Math.round((Number(row.customer_approved || 0) / distributed) * 100)}%`
+}
+function orgApproveRate(row: any) {
+  const distributed = Number(row.distributed || 0)
+  if (!distributed) return 0
+  return Math.round((Number(row.customer_approved || 0) / distributed) * 100)
+}
+function orgIdByName(name: string) {
+  return supplierOrgs.value.find((o) => o.name === name)?.id || 0
+}
 const peopleRangeLabel = computed(() =>
   dashboardAppliedStart.value || dashboardAppliedEnd.value
     ? (dashboardAppliedStart.value || '不限') + ' 至 ' + (dashboardAppliedEnd.value || '不限')
     : '今日'
 )
-function makerRowKey(row: any) {
-  return [row.reporter, row.org_name, row.group_names].join('\0')
-}
 function makerLabel(row: any) {
   const reporter = String(row.reporter || '').trim()
   const groupName = String(row.group_names || '').trim()
@@ -117,7 +159,7 @@ function maskedBatch<T extends { org_name?: string }>(row: T) {
   return { ...row, org_name: aliasOrgName(row.org_name, props.organizations, props.global) }
 }
 function formatAvg(value: unknown) {
-  if (!Number(summary.value.people)) return '—'
+  if (!Number(value)) return '—'
   return Number(value || 0).toFixed(1)
 }
 const go = (page: string, preset: NavPreset = {}) => emit('navigate', page, preset)
@@ -170,7 +212,7 @@ function dashboardQuick(days: number) {
 }
 function selectApprovedLevel(level: string) {
   dashboardLevelFilter.value = level
-  if (dashboardDetail.value !== 'customer_approved') dashboardDetail.value = 'customer_approved'
+  openDashboardDetail('customer_approved')
 }
 const distributeBasis = computed(() => dashboardTimeBasis.value === 'distribute')
 const accountTotalLabel = computed(() => (distributeBasis.value ? '分发账号' : '提报账号'))
@@ -193,14 +235,25 @@ function scrollToDashboardDetails() {
       ?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   })
 }
-function openDashboardDetail(key: string, reporter = '') {
-  dashboardLevelFilter.value = 'ALL'
+function openDashboardDetail(key: string, reporter = '', orgId = 0) {
+  if (key !== 'customer_approved') dashboardLevelFilter.value = 'ALL'
   dashboardReporter.value = reporter
+  dashboardDetailOrgId.value = orgId
   dashboardDetail.value = key
   scrollToDashboardDetails()
 }
 function openMakerDetail(row: any) {
-  openDashboardDetail('total', String(row.reporter || '').trim())
+  openDashboardDetail('total', String(row.reporter || '').trim(), Number(row.org_id || 0))
+}
+function openOrgAccounts(row: any) {
+  openDashboardDetail('total', '', orgIdByName(row.name) || Number(row.org_id || 0))
+}
+function filterPeopleByOrg(row: any) {
+  peopleOrgFilter.value = Number(row.org_id || orgIdByName(row.org_name || row.name) || 0)
+  chartTab.value = 'people'
+}
+function clearPeopleOrgFilter() {
+  peopleOrgFilter.value = 0
 }
 
 function clearDashboard() {
@@ -213,7 +266,9 @@ function closeDetail() {
   dashboardDetail.value = ''
   dashboardLevelFilter.value = 'ALL'
   dashboardReporter.value = ''
+  dashboardDetailOrgId.value = 0
 }
+const detailOrgId = computed(() => dashboardDetailOrgId.value || dashboardAppliedOrg.value || 0)
 
 async function loadExportBatches() {
   exportBatchesLoading.value = true
@@ -387,63 +442,62 @@ defineExpose({ refresh: load })
       </div>
     </div>
   </section>
-  <div class="dashboard-section-head">
-    <h3>数据详情</h3>
-  </div>
-  <div class="dashboard-kpis dashboard-core-kpis">
-    <article
-      v-for="m in [
-        { key: 'total', label: accountTotalLabel, color: '#31435f' },
-        ...dashboardStates
-      ]"
-      :key="m.key"
-      :class="['kpi-metric', 'kpi-metric-' + m.key]"
-      role="button"
-      tabindex="0"
-      :aria-pressed="dashboardDetail === m.key"
-      @click="openDashboardDetail(m.key)"
-      @keydown.enter="openDashboardDetail(m.key)"
-      @keydown.space.prevent="openDashboardDetail(m.key)"
-    >
-      <span>{{ m.label }}</span
-      ><strong :style="{ color: m.color }">{{ count(summary[m.key]) }}</strong>
-      <small v-if="m.key !== 'total'"
-        >{{ accountShareLabel }} {{ shareText(summary[m.key], summary.total) }}</small
+  <section class="panel dashboard-metric-panel">
+    <div class="dashboard-panel-head">
+      <h3>提报流转与数据质量</h3>
+      <span v-if="distributeBasis" class="section-note">导入失败按提报时间，不随分发日</span>
+    </div>
+    <div class="dashboard-kpis dashboard-core-kpis">
+      <article
+        v-for="m in [
+          { key: 'total', label: accountTotalLabel, color: '#31435f' },
+          ...dashboardStates
+        ]"
+        :key="m.key"
+        :class="['kpi-metric', 'kpi-metric-' + m.key]"
+        role="button"
+        tabindex="0"
+        :aria-pressed="dashboardDetail === m.key"
+        @click="openDashboardDetail(m.key)"
+        @keydown.enter="openDashboardDetail(m.key)"
+        @keydown.space.prevent="openDashboardDetail(m.key)"
       >
-    </article>
-  </div>
-  <div class="dashboard-section-head">
-    <h3>数据质量</h3>
-    <span v-if="distributeBasis" class="section-note">导入失败按提报时间，不随分发日</span>
-  </div>
-  <div class="dashboard-quality-bar">
-    <button
-      v-if="global"
-      type="button"
-      class="quality-item history"
-      title="查看全部有效历史记录，可在查重库继续筛选"
-      @click="go('history', { historyStatus: 'ACCEPTED', historyTab: 'records' })"
-    >
-      <span>有效历史数据</span>
-      <strong>{{ summary.history ? count(summary.history.accepted) : '—' }}</strong>
-    </button>
-    <button
-      type="button"
-      class="quality-item failed"
-      title="重复和异常的导入行没有入库，可在导入/导出中下载明细"
-      @click="go('imports')"
-    >
-      <span>导入失败</span>
-      <strong>{{ count(summary.import_failed) }}</strong>
-      <small
-        >重复 {{ count(summary.import_duplicate) }} · 异常
-        {{ count(summary.import_rejected) }}</small
+        <span>{{ m.label }}</span
+        ><strong :style="{ color: m.color }">{{ count(summary[m.key]) }}</strong>
+        <small v-if="m.key !== 'total'"
+          >{{ accountShareLabel }} {{ shareText(summary[m.key], summary.total) }}</small
+        >
+      </article>
+    </div>
+    <div class="dashboard-quality-strip">
+      <button
+        v-if="global"
+        type="button"
+        class="quality-item history"
+        title="查看全部有效历史记录，可在查重库继续筛选"
+        @click="go('history', { historyStatus: 'ACCEPTED', historyTab: 'records' })"
       >
-    </button>
-  </div>
-  <div class="dashboard-distribution-section">
-    <div class="dashboard-section-head">
-      <h3>{{ global ? '客户审核及评级' : '客户审核结果 · 本机构' }}</h3>
+        <span>有效历史数据</span>
+        <strong>{{ summary.history ? count(summary.history.accepted) : '—' }}</strong>
+      </button>
+      <button
+        type="button"
+        class="quality-item failed"
+        title="重复和异常的导入行没有入库，可在导入/导出中下载明细"
+        @click="go('imports')"
+      >
+        <span>导入失败</span>
+        <strong>{{ count(summary.import_failed) }}</strong>
+        <small
+          >重复 {{ count(summary.import_duplicate) }} · 异常
+          {{ count(summary.import_rejected) }}</small
+        >
+      </button>
+    </div>
+  </section>
+  <section class="panel dashboard-metric-panel dashboard-distribution-section">
+    <div class="dashboard-panel-head">
+      <h3>{{ global ? '客户审核与评级分布' : '客户审核结果 · 本机构' }}</h3>
       <span v-if="!global" class="section-note">查看本机构账号的客户审核与评级结果</span>
       <div v-if="!global" class="dashboard-distribution-actions">
         <el-button type="primary" plain size="small" @click="openApprovedAccounts"
@@ -477,9 +531,9 @@ defineExpose({ refresh: load })
         <small v-else>占已导出 {{ shareText(m.value, summary.exported) }}</small>
       </article>
     </div>
-    <div v-if="dashboardDetail === 'customer_approved'" class="dashboard-level-board">
+    <div class="dashboard-level-board dashboard-level-board-always">
       <div class="dashboard-level-board-head">
-        <h4>账号评级分布</h4>
+        <h4>账号评级分布（S–D）</h4>
         <span
           >审核通过 {{ count(summary.customer_approved) }} 个 · 已评级
           {{ count(dashboardApprovedLevelTotal) }} 个</span
@@ -490,7 +544,11 @@ defineExpose({ refresh: load })
           v-for="lvl in LEVEL_ORDER"
           :key="lvl"
           type="button"
-          :class="['level-board-card', 'lvl-' + lvl, { active: dashboardLevelFilter === lvl }]"
+          :class="[
+            'level-board-card',
+            'lvl-' + lvl,
+            { active: dashboardDetail === 'customer_approved' && dashboardLevelFilter === lvl }
+          ]"
           @click="selectApprovedLevel(lvl)"
         >
           <span class="level-letter">{{ lvl }} 级</span
@@ -510,7 +568,7 @@ defineExpose({ refresh: load })
         查看全部等级
       </button>
     </div>
-  </div>
+  </section>
   <div class="dashboard-chart-tabs" role="tablist" aria-label="看板图表">
     <button
       type="button"
@@ -607,77 +665,192 @@ defineExpose({ refresh: load })
         暂无校准数据。请前往「历史数据管理 → 账号评级数据校准」上传客户评级表。
       </p>
     </section>
-  </div>
-  <section v-else-if="chartTab === 'orgs'" class="panel">
-    <h3>{{ orgRankTitle }}</h3>
-    <div v-if="dashboardOrganizations.length" class="dashboard-bars">
-      <div v-for="o in dashboardOrganizations" :key="o.name">
-        <div>
-          <span>{{ global ? aliasOrgName(o.name, organizations, true) : o.name }}</span>
-          ><b>{{ count(o.total) }}</b>
+    <section class="panel dashboard-funnel-panel">
+      <h3>全链路转化</h3>
+      <div class="dashboard-funnel-list">
+        <div v-for="f in dashboardFunnelRates" :key="f.key" class="dashboard-funnel-item">
+          <div class="dashboard-funnel-meta">
+            <span>{{ f.label }}</span>
+            <b>{{ f.value }}%</b>
+            <em>{{ count(f.part) }} / {{ count(f.whole) }}</em>
+          </div>
+          <el-progress
+            :percentage="f.value"
+            :show-text="false"
+            :stroke-width="10"
+            color="#5b8def"
+          />
         </div>
-        <el-progress
-          :percentage="(Number(o.total) / Number(dashboardOrganizations[0].total)) * 100"
-          :show-text="false"
-          :stroke-width="8"
-          color="#78a2ed"
-        />
       </div>
-    </div>
+    </section>
+  </div>
+  <section v-else-if="chartTab === 'orgs'" class="panel org-compare-panel">
+    <h3>{{ orgRankTitle }}</h3>
+    <el-table
+      v-if="dashboardOrganizations.length"
+      :data="dashboardOrganizations"
+      stripe
+      class="org-compare-table"
+      @row-click="openOrgAccounts"
+    >
+      <el-table-column :label="orgFieldLabel(global)" min-width="140">
+        <template #default="{ row }">
+          {{ global ? aliasOrgName(row.name, organizations, true) : row.name }}
+        </template>
+      </el-table-column>
+      <el-table-column prop="total" :label="accountCountLabel" align="right" width="110" />
+      <el-table-column prop="distributed" label="已分发" align="right" width="100" />
+      <el-table-column prop="customer_approved" label="客户通过" align="right" width="100" />
+      <el-table-column label="通过率" min-width="180">
+        <template #default="{ row }">
+          <div class="org-rate-cell">
+            <el-progress
+              :percentage="orgApproveRate(row)"
+              :show-text="false"
+              :stroke-width="8"
+              color="#2f9d71"
+            />
+            <span>{{ orgApproveRate(row) }}%</span>
+          </div>
+        </template>
+      </el-table-column>
+      <el-table-column label="操作" width="88" fixed="right">
+        <template #default="{ row }">
+          <el-button link type="primary" @click.stop="openOrgAccounts(row)">明细</el-button>
+        </template>
+      </el-table-column>
+    </el-table>
     <el-empty v-else description="供应商提报后将在此展示排行" :image-size="70" />
   </section>
   <section v-else-if="chartTab === 'people'" class="panel people-board">
-    <div class="panel-heading">
-      <h3>制作者人效</h3>
-      <span>{{ peopleRangeLabel }} · 按提报时间</span>
-      <div class="people-limit">
-        <el-button :type="makerLimit === '10' ? 'primary' : 'default'" @click="makerLimit = '10'"
-          >Top10</el-button
-        >
-        <el-button :type="makerLimit === '50' ? 'primary' : 'default'" @click="makerLimit = '50'"
-          >Top50</el-button
-        >
-        <el-button :type="makerLimit === 'all' ? 'primary' : 'default'" @click="makerLimit = 'all'"
-          >全部</el-button
-        >
+    <div class="panel-heading people-board-head">
+      <div>
+        <h3>机构与个人制作人效</h3>
+        <span>{{ peopleRangeLabel }} · 按提报时间统计</span>
+      </div>
+      <div class="people-board-actions">
+        <el-button-group>
+          <el-button
+            :type="!includeOrgReporter ? 'primary' : 'default'"
+            @click="includeOrgReporter = false"
+            >仅个人制作者</el-button
+          >
+          <el-button
+            :type="includeOrgReporter ? 'primary' : 'default'"
+            @click="includeOrgReporter = true"
+            >含机构统报</el-button
+          >
+        </el-button-group>
+        <el-button-group class="people-limit">
+          <el-button :type="makerLimit === '10' ? 'primary' : 'default'" @click="makerLimit = '10'"
+            >Top10</el-button
+          >
+          <el-button :type="makerLimit === '50' ? 'primary' : 'default'" @click="makerLimit = '50'"
+            >Top50</el-button
+          >
+          <el-button
+            :type="makerLimit === 'all' ? 'primary' : 'default'"
+            @click="makerLimit = 'all'"
+            >全部</el-button
+          >
+        </el-button-group>
       </div>
     </div>
-    <div class="org-summary-grid">
+    <div class="people-summary-grid">
       <article>
-        <span>制作人数</span><strong>{{ count(summary.people) }}</strong>
+        <span>实际制作人数</span><strong>{{ count(peopleStats.people) }}</strong>
       </article>
       <article>
-        <span>平均人效</span><strong>{{ formatAvg(summary.avg_output) }}</strong>
+        <span>个人平均人效</span><strong>{{ formatAvg(peopleStats.avg) }}</strong>
       </article>
       <article>
-        <span>最高人效</span><strong>{{ count(summary.max_output) }}</strong>
+        <span>个人最高人效</span><strong>{{ count(peopleStats.max) }}</strong>
+      </article>
+      <article>
+        <span>机构统报未拆分</span><strong>{{ count(peopleStats.orgNamed) }}</strong>
       </article>
     </div>
-    <div v-if="visibleMakers.length" class="dashboard-bars">
-      <div
-        v-for="row in visibleMakers"
-        :key="makerRowKey(row)"
-        class="maker-bar-row"
-        role="button"
-        tabindex="0"
-        :title="'查看「' + makerLabel(row) + '」的数据明细'"
-        @click="openMakerDetail(row)"
-        @keydown.enter="openMakerDetail(row)"
-        @keydown.space.prevent="openMakerDetail(row)"
+    <div v-if="global && orgMakers.length" class="people-org-block">
+      <div class="people-block-head">
+        <h4>机构人效汇总</h4>
+        <el-button v-if="peopleOrgFilter" link type="primary" @click="clearPeopleOrgFilter"
+          >清除机构筛选</el-button
+        >
+      </div>
+      <el-table
+        :data="orgMakers"
+        stripe
+        size="small"
+        class="org-makers-table"
+        @row-click="filterPeopleByOrg"
       >
-        <div>
-          <span>{{ makerLabel(row) }}</span
-          ><b>{{ count(row.total) }}</b>
-        </div>
-        <el-progress
-          :percentage="(Number(row.total) / Number(makers[0].total)) * 100"
-          :show-text="false"
-          :stroke-width="8"
-          color="#2f9d71"
-        />
-      </div>
+        <el-table-column :label="orgFieldLabel(true)" min-width="120">
+          <template #default="{ row }">{{
+            aliasOrgName(row.org_name, organizations, true)
+          }}</template>
+        </el-table-column>
+        <el-table-column prop="people" label="制作人数" align="right" width="88" />
+        <el-table-column prop="personal_total" label="个人总产量" align="right" width="100" />
+        <el-table-column prop="avg_output" label="人均" align="right" width="72" />
+        <el-table-column prop="max_output" label="最高人效" align="right" width="88" />
+        <el-table-column prop="top_reporter" label="销冠" min-width="88" show-overflow-tooltip />
+        <el-table-column prop="org_named_total" label="机构统报" align="right" width="88" />
+      </el-table>
     </div>
-    <el-empty v-else description="该时段还没有带提报人的账号" :image-size="70" />
+    <div class="people-rank-block">
+      <div class="people-block-head">
+        <h4>个人产量排行</h4>
+        <span v-if="peopleOrgFilter">已按机构筛选</span>
+      </div>
+      <el-table v-if="visibleMakers.length" :data="visibleMakers" stripe class="maker-rank-table">
+        <el-table-column label="排名" width="64" align="center">
+          <template #default="{ $index }">
+            <span :class="['rank-badge', 'rank-' + ($index + 1)]">{{ $index + 1 }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column label="制作者" min-width="140" show-overflow-tooltip>
+          <template #default="{ row }">{{ makerLabel(row) }}</template>
+        </el-table-column>
+        <el-table-column
+          v-if="global"
+          :label="orgFieldLabel(true)"
+          min-width="100"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{
+            aliasOrgName(row.org_name, organizations, true)
+          }}</template>
+        </el-table-column>
+        <el-table-column label="分组" min-width="100" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.group_names || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="产量" min-width="200">
+          <template #default="{ row }">
+            <div class="maker-output-cell">
+              <el-progress
+                :percentage="(Number(row.total) / makerBarMax) * 100"
+                :show-text="false"
+                :stroke-width="8"
+                color="#2f9d71"
+              />
+              <b>{{ count(row.total) }}</b>
+            </div>
+          </template>
+        </el-table-column>
+        <el-table-column prop="exported" label="已导出" align="right" width="88" />
+        <el-table-column label="客户通过" align="right" width="100">
+          <template #default="{ row }"
+            >{{ count(row.customer_approved) }} · {{ makerApproveRate(row) }}</template
+          >
+        </el-table-column>
+        <el-table-column label="操作" width="88" fixed="right">
+          <template #default="{ row }">
+            <el-button link type="primary" @click="openMakerDetail(row)">明细</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <el-empty v-else description="该时段还没有带提报人的账号" :image-size="70" />
+    </div>
   </section>
   <section v-else-if="chartTab === 'details' && global" class="panel">
     <div class="panel-heading">
@@ -782,10 +955,11 @@ defineExpose({ refresh: load })
     :start="dashboardAppliedStart"
     :end="dashboardAppliedEnd"
     :time-basis="dashboardTimeBasis"
-    :org-id="dashboardAppliedOrg"
+    :org-id="detailOrgId"
     :organizations="organizations"
     :level-filter="dashboardDetail === 'customer_approved' ? dashboardLevelFilter : 'ALL'"
     :reporter="dashboardReporter"
+    @state-change="dashboardDetail = $event"
     @rating-saved="load(true)"
     @close="closeDetail()"
   />

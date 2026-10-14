@@ -58,6 +58,39 @@ export function useDashboardMetrics(summary: Ref<any>, isGlobal: Ref<boolean>) {
       .slice(0, 10)
   )
 
+  const funnelRates = computed(() => {
+    const total = num('total')
+    const exported = num('exported')
+    const distributed = num('distributed')
+    const approved = num('customer_approved')
+    const pending = num('customer_pending')
+    const pct = (part: number, whole: number) => (whole > 0 ? Math.round((part / whole) * 100) : 0)
+    return [
+      { key: 'export', label: '导出率', value: pct(exported, total), part: exported, whole: total },
+      {
+        key: 'distribute',
+        label: '分发率',
+        value: pct(distributed, exported),
+        part: distributed,
+        whole: exported
+      },
+      {
+        key: 'approve',
+        label: '客户通过率',
+        value: pct(approved, distributed),
+        part: approved,
+        whole: distributed
+      },
+      {
+        key: 'pending',
+        label: '客户待审率',
+        value: pct(pending, distributed),
+        part: pending,
+        whole: distributed
+      }
+    ]
+  })
+
   return {
     states,
     ring,
@@ -69,6 +102,7 @@ export function useDashboardMetrics(summary: Ref<any>, isGlobal: Ref<boolean>) {
     calibrationRing,
     calibrationTotal,
     orgCalibrationSummary,
-    topOrganizations
+    topOrganizations,
+    funnelRates
   }
 }

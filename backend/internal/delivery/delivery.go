@@ -365,20 +365,34 @@ func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
 				next := begin.AddDate(0, 0, 1)
 				peopleStart, peopleEnd = &begin, &next
 			}
-			var people, outputAccounts, maxOutput int64
-			if e := tx.QueryRow(r.Context(), `SELECT count(*), COALESCE(sum(n),0), COALESCE(max(n),0) FROM (SELECT count(*) n FROM accounts a WHERE a.reporter<>'' AND ($1::timestamptz IS NULL OR a.created_at >= $1) AND ($2::timestamptz IS NULL OR a.created_at < $2) AND ($3::bigint=0 OR a.org_id=$3) GROUP BY a.org_id, a.reporter) t`, peopleStart, peopleEnd, orgID).Scan(&people, &outputAccounts, &maxOutput); e != nil {
+			peopleTime := `a.reporter<>'' AND ($1::timestamptz IS NULL OR a.created_at >= $1) AND ($2::timestamptz IS NULL OR a.created_at < $2) AND ($3::bigint=0 OR a.org_id=$3)`
+			var people, outputAccounts, maxOutput, orgNamedTotal int64
+			if e := tx.QueryRow(r.Context(), fmt.Sprintf(`SELECT count(*), COALESCE(sum(n),0), COALESCE(max(n),0) FROM (SELECT count(*) n FROM accounts a JOIN organizations o ON o.id=a.org_id WHERE %s AND trim(a.reporter)<>trim(o.name) GROUP BY a.org_id, a.reporter) t`, peopleTime), peopleStart, peopleEnd, orgID).Scan(&people, &outputAccounts, &maxOutput); e != nil {
+				return e
+			}
+			if e := tx.QueryRow(r.Context(), fmt.Sprintf(`SELECT COALESCE(sum(n),0) FROM (SELECT count(*) n FROM accounts a JOIN organizations o ON o.id=a.org_id WHERE %s AND trim(a.reporter)=trim(o.name) GROUP BY a.org_id, a.reporter) t`, peopleTime), peopleStart, peopleEnd, orgID).Scan(&orgNamedTotal); e != nil {
 				return e
 			}
 			avgOutput := 0.0
 			if people > 0 {
 				avgOutput = math.Round(float64(outputAccounts)/float64(people)*10) / 10
 			}
-			result["people"], result["avg_output"], result["max_output"] = people, avgOutput, maxOutput
-			makerRows, e := tx.Query(r.Context(), `SELECT a.reporter, o.name org_name, string_agg(DISTINCT COALESCE(NULLIF(g.name,''),'未分组'), '、' ORDER BY COALESCE(NULLIF(g.name,''),'未分组')) group_names, count(*) total FROM accounts a JOIN organizations o ON o.id=a.org_id LEFT JOIN groups g ON g.id=a.group_id WHERE a.reporter<>'' AND ($1::timestamptz IS NULL OR a.created_at >= $1) AND ($2::timestamptz IS NULL OR a.created_at < $2) AND ($3::bigint=0 OR a.org_id=$3) GROUP BY a.org_id, o.name, a.reporter ORDER BY total DESC, a.reporter LIMIT 100`, peopleStart, peopleEnd, orgID)
+			result["people"], result["avg_output"], result["max_output"], result["org_named_total"] = people, avgOutput, maxOutput, orgNamedTotal
+			makerSQL := fmt.Sprintf(`SELECT a.reporter, o.id org_id, o.name org_name, (trim(a.reporter)=trim(o.name)) is_org_reporter, string_agg(DISTINCT COALESCE(NULLIF(g.name,''),'未分组'), '、' ORDER BY COALESCE(NULLIF(g.name,''),'未分组')) group_names, count(*) total, count(*) FILTER(WHERE a.status='EXPORTED') exported, count(*) FILTER(WHERE a.distribute_time IS NOT NULL) distributed, count(*) FILTER(WHERE a.customer_audit_status='审核通过') customer_approved, count(*) FILTER(WHERE a.customer_audit_status='待审核') customer_pending, count(*) FILTER(WHERE a.customer_audit_status='审核不通过') customer_rejected FROM accounts a JOIN organizations o ON o.id=a.org_id LEFT JOIN groups g ON g.id=a.group_id WHERE %s GROUP BY a.org_id, o.id, o.name, a.reporter ORDER BY total DESC, a.reporter LIMIT 100`, peopleTime)
+			makerRows, e := tx.Query(r.Context(), makerSQL, peopleStart, peopleEnd, orgID)
 			if e != nil {
 				return e
 			}
 			result["makers"], e = platform.Records(makerRows)
+			if e != nil {
+				return e
+			}
+			orgMakerSQL := fmt.Sprintf(`WITH maker_stats AS (SELECT a.org_id, o.name org_name, a.reporter, (trim(a.reporter)=trim(o.name)) is_org_reporter, count(*) total FROM accounts a JOIN organizations o ON o.id=a.org_id WHERE %s GROUP BY a.org_id, o.name, a.reporter) SELECT org_id, org_name, count(*) FILTER(WHERE NOT is_org_reporter) people, COALESCE(sum(total) FILTER(WHERE NOT is_org_reporter),0) personal_total, CASE WHEN count(*) FILTER(WHERE NOT is_org_reporter)>0 THEN round(COALESCE(sum(total) FILTER(WHERE NOT is_org_reporter),0)::numeric/count(*) FILTER(WHERE NOT is_org_reporter),1) ELSE 0 END avg_output, COALESCE(max(total) FILTER(WHERE NOT is_org_reporter),0) max_output, (array_agg(reporter ORDER BY total DESC) FILTER(WHERE NOT is_org_reporter))[1] top_reporter, COALESCE(sum(total) FILTER(WHERE is_org_reporter),0) org_named_total FROM maker_stats GROUP BY org_id, org_name HAVING COALESCE(sum(total),0)>0 ORDER BY personal_total DESC, org_name`, peopleTime)
+			orgMakerRows, e := tx.Query(r.Context(), orgMakerSQL, peopleStart, peopleEnd, orgID)
+			if e != nil {
+				return e
+			}
+			result["org_makers"], e = platform.Records(orgMakerRows)
 			if e != nil {
 				return e
 			}

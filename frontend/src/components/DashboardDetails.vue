@@ -22,7 +22,19 @@ const props = defineProps<{
   groupId?: number
   reporter?: string
 }>()
-const emit = defineEmits<{ close: []; 'rating-saved': [] }>()
+const emit = defineEmits<{ close: []; 'rating-saved': []; 'state-change': [string] }>()
+const quickStates = [
+  { key: 'total', label: '全部' },
+  { key: 'pending', label: '待终审' },
+  { key: 'ready', label: '待导出' },
+  { key: 'exported', label: '已导出' },
+  { key: 'rejected', label: '未通过' },
+  { key: 'distributed', label: '已分发' },
+  { key: 'customer_approved', label: '客户通过' },
+  { key: 'customer_pending', label: '待客户审核' },
+  { key: 'customer_rejected', label: '客户不通过' },
+  { key: 'pending_distribution', label: '待评级' }
+]
 const labels: Record<string, string> = {
   pending: '待终审',
   ready: '待导出',
@@ -170,6 +182,34 @@ function syncLevelFilter() {
 function syncReporterFilter() {
   filterReporter.value = (props.reporter || '').trim()
 }
+const activeFilterTags = computed(() => {
+  const tags: { key: string; label: string }[] = []
+  if (props.global && org.value) {
+    const name = props.organizations.find((o) => o.id === org.value)?.name
+    if (name)
+      tags.push({
+        key: 'org',
+        label: orgFieldLabel(true) + '：' + aliasOrgName(name, props.organizations, true)
+      })
+  }
+  if (filterReporter.value.trim())
+    tags.push({ key: 'reporter', label: '提报人：' + filterReporter.value.trim() })
+  if (filterLevel.value !== 'ALL') tags.push({ key: 'level', label: '等级 ' + filterLevel.value })
+  if (filterAudit.value !== 'ALL') tags.push({ key: 'audit', label: filterAudit.value })
+  if (query.value.trim()) tags.push({ key: 'q', label: '搜索：' + query.value.trim() })
+  return tags
+})
+function clearDetailFilters() {
+  if (props.global) org.value = Number(props.orgId || 0)
+  filterReporter.value = ''
+  filterLevel.value = 'ALL'
+  filterAudit.value = 'ALL'
+  query.value = ''
+  search()
+}
+function pickQuickState(key: string) {
+  if (key !== props.state) emit('state-change', key)
+}
 // 任何外部筛选条件变化都只触发一次重新查询（等级筛选随看板卡片联动）。
 watch(
   () => props.orgId,
@@ -213,6 +253,26 @@ watch(
           >下载表格</el-button
         >
       </div>
+    </div>
+    <div class="detail-state-pills" role="tablist" aria-label="明细状态切换">
+      <button
+        v-for="s in quickStates"
+        :key="s.key"
+        type="button"
+        role="tab"
+        :class="{ active: state === s.key }"
+        :aria-selected="state === s.key"
+        @click="pickQuickState(s.key)"
+      >
+        {{ s.label }}
+      </button>
+    </div>
+    <div v-if="activeFilterTags.length" class="detail-active-filters">
+      <span class="detail-active-label">当前筛选</span>
+      <el-tag v-for="t in activeFilterTags" :key="t.key" size="small" type="info">{{
+        t.label
+      }}</el-tag>
+      <el-button link type="primary" @click="clearDetailFilters">清空筛选</el-button>
     </div>
     <div class="detail-filters">
       <el-select
@@ -408,6 +468,46 @@ watch(
   font-size: 12px;
   font-weight: 400;
   margin-left: 10px;
+  color: #7b8ca4;
+}
+.detail-state-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0 0;
+}
+.detail-state-pills button {
+  border: 1px solid #dde5ef;
+  background: #f8fafc;
+  color: #4a5d78;
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-size: 12px;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s,
+    color 0.15s;
+}
+.detail-state-pills button:hover {
+  border-color: #719cff;
+  color: #2f5fd0;
+}
+.detail-state-pills button.active {
+  border-color: #487aff;
+  background: #eef4ff;
+  color: #2457c2;
+  font-weight: 600;
+}
+.detail-active-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0 0;
+}
+.detail-active-label {
+  font-size: 12px;
   color: #7b8ca4;
 }
 .detail-filters {
