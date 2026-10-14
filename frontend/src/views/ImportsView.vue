@@ -115,13 +115,13 @@ function selectTab(id: HubTab) {
   if (id === 'RATING' || id === 'EXPORT') stateFilter.value = ''
 }
 
-function pickDefaultTab() {
-  if (tabReady.value || props.loading) return
+function pickDefaultTab(loading: boolean, wasLoading?: boolean) {
+  if (loading || tabReady.value || wasLoading === undefined) return
   activeTab.value = tabs.value.find((tab) => tab.count > 0)?.id ?? 'SUPPLIER'
   tabReady.value = true
 }
 
-watch(() => props.loading, pickDefaultTab, { immediate: true })
+watch(() => props.loading, pickDefaultTab)
 watch(tabs, (list) => {
   if (!list.some((tab) => tab.id === activeTab.value)) {
     activeTab.value = list.find((tab) => tab.count > 0)?.id ?? 'SUPPLIER'
@@ -155,11 +155,6 @@ function resetFilters() {
 
 <template>
   <section v-loading="loading" class="panel import-hub">
-    <div class="panel-heading">
-      <h3>导入/导出</h3>
-      <span v-if="running" class="processing-indicator">{{ running }} 个任务处理中 · 自动刷新</span>
-      <span v-else>每块最近 100 批</span>
-    </div>
     <div class="import-hub-toolbar">
       <div class="dashboard-chart-tabs" role="tablist" aria-label="导入导出来源">
         <button
@@ -174,6 +169,7 @@ function resetFilters() {
           {{ tab.title }} <em>{{ tab.count }}</em>
         </button>
       </div>
+      <p v-if="running" class="import-running-note">有 {{ running }} 个导入任务正在处理</p>
       <div class="table-tools">
         <el-input
           v-model="search"
@@ -291,7 +287,10 @@ function resetFilters() {
         <h4>{{ group.day }}</h4>
         <el-table :data="group.items" empty-text="暂无记录">
           <el-table-column prop="batch_label" label="批次" min-width="160" />
-          <el-table-column prop="filename" label="文件" min-width="220" />
+          <el-table-column label="时间" min-width="170">
+            <template #default="{ row }">{{ date(row.created_at) }}</template>
+          </el-table-column>
+          <el-table-column prop="actor_name" label="操作人" min-width="100" />
           <el-table-column label="总行数" min-width="90" align="right">
             <template #default="{ row }">{{ count(row.total) }}</template>
           </el-table-column>
@@ -316,6 +315,9 @@ function resetFilters() {
       <el-table v-else :data="exportRows" empty-text="暂无导出批次">
         <el-table-column label="机构-日期-批次" min-width="360">
           <template #default="{ row }">{{ batchLabel(row) }}</template>
+        </el-table-column>
+        <el-table-column label="导出时间" min-width="170">
+          <template #default="{ row }">{{ row.created_at ? date(row.created_at) : '—' }}</template>
         </el-table-column>
         <el-table-column label="导出条数" width="120" align="right">
           <template #default="{ row }">{{ count(row.accepted) }}</template>

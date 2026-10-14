@@ -106,79 +106,86 @@ const save = () =>
         <el-icon><UserIcon /></el-icon>
         {{ featureTitle }}
       </h3>
-      <div class="profile-function-row">
+      <div class="profile-feature-grid">
         <button v-for="n in features" :key="n.id" type="button" @click="emit('navigate', n.id)">
           <el-icon><component :is="n.icon" /></el-icon>
-          {{ n.label }}
+          <span>
+            <b>{{ n.label }}</b>
+            <small>{{ n.hint }}</small>
+          </span>
         </button>
       </div>
     </section>
-    <section class="profile-main-card profile-edit-card">
-      <h3>
-        <el-icon><UserIcon /></el-icon>
-        用户资料管理
-      </h3>
-      <p class="profile-account-context">
-        <span>所属机构 {{ me.org_name }}</span>
-        <span>当前角色 {{ roleNames[me.role] }}</span>
-      </p>
-      <el-form label-position="top" @submit.prevent="save">
-        <el-form-item>
-          <template #label>
-            <span class="profile-field-label"
-              ><el-icon><UserIcon /></el-icon>用户名</span
-            >
-          </template>
-          <el-input class="profile-readonly" :model-value="me.username" readonly />
-        </el-form-item>
-        <el-form-item>
-          <template #label>
-            <span class="profile-field-label"
-              ><el-icon><Lock /></el-icon>原密码（修改密码时必填）</span
-            >
-          </template>
-          <el-input
-            v-model="currentPassword"
-            type="password"
-            show-password
-            autocomplete="current-password"
-            placeholder="不修改密码请留空"
-          />
-        </el-form-item>
-        <el-form-item>
-          <template #label>
-            <span class="profile-field-label"
-              ><el-icon><Lock /></el-icon>新密码（不修改请留空）</span
-            >
-          </template>
-          <el-input
-            v-model="password"
-            type="password"
-            show-password
-            autocomplete="new-password"
-            placeholder="不修改请留空"
-          />
-        </el-form-item>
-        <el-form-item>
-          <template #label>
-            <span class="profile-field-label"
-              ><el-icon><UserIcon /></el-icon>用户昵称</span
-            >
-          </template>
-          <el-input v-model="nickname" maxlength="50" placeholder="请输入用户昵称" />
-        </el-form-item>
-        <div v-if="superAdmin" class="wecom-digest">
-          <h4>企业微信日报</h4>
+    <div class="profile-split" :class="{ 'is-single': !superAdmin }">
+      <section class="profile-main-card profile-edit-card">
+        <h3>
+          <el-icon><UserIcon /></el-icon>
+          个人资料
+        </h3>
+        <p class="profile-account-context">
+          <span>所属机构 {{ me.org_name }}</span>
+          <span>当前角色 {{ roleNames[me.role] }}</span>
+        </p>
+        <el-form label-position="top" @submit.prevent="save">
           <el-form-item>
             <template #label>
-              <span class="profile-field-label">每日发送</span>
+              <span class="profile-field-label"
+                ><el-icon><UserIcon /></el-icon>用户名</span
+              >
             </template>
-            <el-switch v-model="wecomEnabled" active-text="启用" inactive-text="停用" />
+            <el-input class="profile-readonly" :model-value="me.username" readonly />
           </el-form-item>
           <el-form-item>
             <template #label>
-              <span class="profile-field-label">每日截止时间</span>
+              <span class="profile-field-label"
+                ><el-icon><UserIcon /></el-icon>用户昵称</span
+              >
             </template>
+            <el-input v-model="nickname" maxlength="50" placeholder="请输入用户昵称" />
+          </el-form-item>
+          <div class="profile-password-block">
+            <h4>修改登录密码（选填）</h4>
+            <el-form-item>
+              <template #label>
+                <span class="profile-field-label"
+                  ><el-icon><Lock /></el-icon>原密码</span
+                >
+              </template>
+              <el-input
+                v-model="currentPassword"
+                type="password"
+                show-password
+                autocomplete="current-password"
+                placeholder="不修改密码请留空"
+              />
+            </el-form-item>
+            <el-form-item>
+              <template #label>
+                <span class="profile-field-label"
+                  ><el-icon><Lock /></el-icon>新密码</span
+                >
+              </template>
+              <el-input
+                v-model="password"
+                type="password"
+                show-password
+                autocomplete="new-password"
+                placeholder="不修改请留空"
+              />
+            </el-form-item>
+          </div>
+          <el-button class="profile-save-action" type="primary" native-type="submit" :loading="busy"
+            >保存资料</el-button
+          >
+        </el-form>
+      </section>
+      <section v-if="superAdmin" class="profile-main-card">
+        <h3>企业微信日报</h3>
+        <el-form label-position="top" @submit.prevent="saveWecom">
+          <el-form-item label="每日发送">
+            <el-switch v-model="wecomEnabled" active-text="启用" inactive-text="停用" />
+          </el-form-item>
+          <el-form-item label="每日截止时间">
             <div class="wecom-deadline">
               <el-select v-model="wecomHour" aria-label="小时">
                 <el-option v-for="hour in hours" :key="hour" :label="hour" :value="hour" />
@@ -194,25 +201,15 @@ const save = () =>
               </el-select>
             </div>
           </el-form-item>
-          <el-form-item>
-            <template #label>
-              <span class="profile-field-label">群机器人 Webhook</span>
-            </template>
+          <el-form-item label="群机器人 Webhook">
             <el-input
               v-model="wecomURL"
               placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key="
             />
           </el-form-item>
-          <div class="wecom-digest-actions">
-            <el-button native-type="button" :loading="wecomSaving" @click="saveWecom"
-              >保存配置</el-button
-            >
-          </div>
-        </div>
-        <el-button class="profile-save-action" type="primary" native-type="submit" :loading="busy"
-          >更新资料</el-button
-        >
-      </el-form>
-    </section>
+          <el-button native-type="submit" :loading="wecomSaving">保存配置</el-button>
+        </el-form>
+      </section>
+    </div>
   </section>
 </template>

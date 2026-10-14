@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { ElMessageBox } from '../plugins/element'
 import { api } from '../api'
+import { validHomepage } from '../utils/account'
 
 const props = defineProps<{
   modelValue: boolean
@@ -27,6 +28,15 @@ const empty = () => ({
 const form = ref(empty())
 const busy = ref(false)
 const error = ref('')
+
+const platformHint = computed(() => {
+  const url = form.value.homepage.trim().toLowerCase()
+  if (!url) return ''
+  if (!validHomepage(form.value.homepage.trim())) return '链接需以 http:// 或 https:// 开头'
+  if (url.includes('douyin.com') || url.includes('iesdouyin.com')) return '已识别：抖音'
+  if (url.includes('xiaohongshu.com') || url.includes('xhslink.com')) return '已识别：小红书'
+  return '未识别平台，请确认是抖音或小红书主页'
+})
 
 watch(
   () => props.modelValue,
@@ -88,7 +98,7 @@ async function submit() {
   <el-dialog
     :model-value="modelValue"
     title="单条提报"
-    width="min(560px,94vw)"
+    width="min(720px, 94vw)"
     align-center
     :close-on-click-modal="false"
     :close-on-press-escape="!busy"
@@ -98,41 +108,44 @@ async function submit() {
   >
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <el-form label-position="top" class="single-submit-form" @submit.prevent="submit">
-      <el-form-item v-if="global" label="来源机构" required>
-        <el-select
-          v-model="form.org_id"
-          placeholder="选择供应商机构"
-          filterable
-          style="width: 100%"
-        >
-          <el-option v-for="org in orgs" :key="org.id" :label="org.name" :value="org.id" />
-        </el-select>
-      </el-form-item>
-      <el-form-item label="账号昵称" required>
-        <el-input v-model="form.nickname" maxlength="200" />
-      </el-form-item>
-      <el-form-item label="账号 ID" required>
-        <el-input v-model="form.account_id" maxlength="128" />
-      </el-form-item>
-      <el-form-item label="主页链接" required>
-        <el-input
-          v-model="form.homepage"
-          placeholder="抖音或小红书的完整 HTTPS 主页"
-          maxlength="2048"
-        />
-      </el-form-item>
-      <el-form-item label="粉丝量" required>
-        <el-input v-model="form.followers" placeholder="如 1.2万" maxlength="32" />
-      </el-form-item>
-      <el-form-item label="作品数" required>
-        <el-input v-model="form.works" placeholder="非负整数" maxlength="16" />
-      </el-form-item>
-      <el-form-item label="类目">
-        <el-input v-model="form.category" placeholder="不填则记为无" maxlength="50" />
-      </el-form-item>
-      <el-form-item label="提报人">
-        <el-input v-model="form.reporter" placeholder="不填则使用机构名称" maxlength="50" />
-      </el-form-item>
+      <div class="single-grid">
+        <el-form-item v-if="global" label="来源机构" required>
+          <el-select
+            v-model="form.org_id"
+            placeholder="选择供应商机构"
+            filterable
+            style="width: 100%"
+          >
+            <el-option v-for="org in orgs" :key="org.id" :label="org.name" :value="org.id" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="提报人">
+          <el-input v-model="form.reporter" placeholder="不填则使用机构名称" maxlength="50" />
+        </el-form-item>
+        <el-form-item class="span-all" label="主页链接" required>
+          <el-input
+            v-model="form.homepage"
+            placeholder="抖音或小红书的完整 HTTPS 主页"
+            maxlength="2048"
+          />
+          <small v-if="platformHint" class="platform-hint">{{ platformHint }}</small>
+        </el-form-item>
+        <el-form-item label="账号昵称" required>
+          <el-input v-model="form.nickname" maxlength="200" />
+        </el-form-item>
+        <el-form-item label="账号 ID" required>
+          <el-input v-model="form.account_id" maxlength="128" />
+        </el-form-item>
+        <el-form-item label="粉丝量" required>
+          <el-input v-model="form.followers" placeholder="如 1.2万" maxlength="32" />
+        </el-form-item>
+        <el-form-item label="作品数" required>
+          <el-input v-model="form.works" placeholder="非负整数" maxlength="16" />
+        </el-form-item>
+        <el-form-item label="类目">
+          <el-input v-model="form.category" placeholder="不填则记为无" maxlength="50" />
+        </el-form-item>
+      </div>
     </el-form>
     <p class="single-submit-note">重复账号以首次有效提报为准，提交后进入现有查重。</p>
     <template #footer>
@@ -146,10 +159,38 @@ async function submit() {
 .single-submit-form {
   margin-top: 12px;
 }
+.single-grid {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0 12px;
+}
+.single-grid > :deep(.el-form-item) {
+  grid-column: span 3;
+}
+.single-grid > :deep(.el-form-item.span-all) {
+  grid-column: span 6;
+}
+.single-grid > :deep(.el-form-item:nth-last-child(-n + 3)) {
+  grid-column: span 2;
+}
+.platform-hint {
+  display: block;
+  margin-top: 4px;
+  color: #5b6b82;
+  font-size: 12px;
+}
 .single-submit-note {
   margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: #f4f7fb;
   font-size: 12px;
   line-height: 1.5;
-  color: #8b5e5e;
+  color: #5b6b82;
+}
+@media (max-width: 700px) {
+  .single-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

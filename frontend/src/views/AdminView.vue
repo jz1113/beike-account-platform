@@ -253,19 +253,24 @@ defineExpose({ refresh })
       <h3>{{ orgLabel }}列表</h3>
       <div class="organization-reference-body">
         <article v-for="o in orgs" :key="o.id">
-          <div class="org-inline-row">
+          <div class="org-inline-row" @click="toggleOrganization(o.id)">
             <button
               class="org-disclosure"
               :aria-label="(expanded.includes(o.id) ? '折叠' : '展开') + showOrg(o.name)"
               :aria-expanded="expanded.includes(o.id)"
-              @click="toggleOrganization(o.id)"
+              @click.stop="toggleOrganization(o.id)"
             >
               {{ expanded.includes(o.id) ? '▾' : '▸' }}
             </button>
             <strong>{{ showOrg(o.name) }} (一级)</strong>
-            <span class="org-inline-description">管理员：{{ o.admin_usernames }}</span>
-            <span class="org-inline-description">内审员：{{ o.reviewer_usernames }}</span>
-            <div v-if="isSuper" class="org-ops">
+            <span class="org-inline-description">管理员：{{ o.admin_usernames || '未设置' }}</span>
+            <span class="org-inline-description"
+              >内审员：{{ o.reviewer_usernames || '未设置' }}</span
+            >
+            <span class="org-child-count"
+              >{{ groupList.filter((g) => g.org_id === o.id).length }} 个二级</span
+            >
+            <div v-if="isSuper" class="org-ops" @click.stop>
               <el-button size="small" type="primary" @click="edit('organization', o)"
                 >编辑</el-button
               >
@@ -290,9 +295,13 @@ defineExpose({ refresh })
               class="org-inline-row"
             >
               <strong>{{ g.name }} (二级)</strong>
-              <span class="org-inline-description">管理员：{{ g.admin_usernames }}</span>
-              <span class="org-inline-description">内审员：{{ g.reviewer_usernames }}</span>
-              <div v-if="isSuper" class="org-ops">
+              <span class="org-inline-description"
+                >管理员：{{ g.admin_usernames || '未设置' }}</span
+              >
+              <span class="org-inline-description"
+                >内审员：{{ g.reviewer_usernames || '未设置' }}</span
+              >
+              <div v-if="isSuper" class="org-ops" @click.stop>
                 <el-button size="small" type="primary" @click="edit('group', g)">编辑</el-button>
                 <el-button
                   size="small"
@@ -331,7 +340,7 @@ defineExpose({ refresh })
   </section>
 
   <section v-if="page === 'users'" class="panel management-users">
-    <div class="user-toolbar">
+    <div class="user-toolbar user-toolbar-compact">
       <div v-if="isSuper || groupList.length" class="user-org-row">
         <div v-if="isSuper" class="user-organization-filters user-org-chips">
           <button :class="{ selected: !userOrgFilter }" @click="filterUsers(0)">全部</button>

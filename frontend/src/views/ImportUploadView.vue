@@ -79,7 +79,7 @@ const downloadTemplate = () =>
         </h3>
         <el-tag effect="plain">Excel · .xlsx</el-tag>
       </div>
-      <el-form label-position="top"
+      <el-form v-if="kind !== 'HISTORY'" label-position="top"
         ><el-form-item :label="'数据来源' + orgFieldLabel(global)"
           ><el-select
             v-model="sourceOrg"
@@ -88,9 +88,7 @@ const downloadTemplate = () =>
             :placeholder="'请选择来源' + orgFieldLabel(global)"
             style="width: min(100%, 400px)"
             ><el-option
-              v-for="o in kind === 'HISTORY'
-                ? orgs.filter((o) => o.kind === 'BEIKE')
-                : supplierOrgs"
+              v-for="o in supplierOrgs"
               :key="o.id"
               :label="o.kind === 'SUPPLIER' ? aliasOrgName(o.name, orgs, global) : o.name"
               :value="o.id" /></el-select></el-form-item></el-form
@@ -123,26 +121,9 @@ const downloadTemplate = () =>
         <el-progress :percentage="100" :indeterminate="true" :show-text="false" />
         <p>正在上传工作簿，请稍候；处理结果将直接显示在当前页面。</p>
       </div>
-      <div class="import-rules">
-        <b>表头要求</b>
-        <p>
-          {{
-            kind === 'HISTORY'
-              ? '平台、账号昵称、主页链接、id。必须与模板逐列一致。'
-              : '提报日期、账号昵称、账号id、主页链接、粉丝量、作品数、类目、提报人。'
-          }}
-        </p>
-        <p>
-          {{
-            kind === 'HISTORY'
-              ? 'ID 或主页链接命中即重复。保留原始行，异常不静默修补。'
-              : '按平台粉丝门槛校验，作品数不低于准入设置；昵称、ID、有效主页必须填写。提报时间自动更新为服务器接收时间（北京时间，精确到秒）；重复账号以首次有效提报为准。'
-          }}
-        </p>
-      </div>
       <el-button
+        class="import-submit"
         type="primary"
-        size="large"
         :loading="busy"
         :disabled="!file"
         @click="emit('upload')"

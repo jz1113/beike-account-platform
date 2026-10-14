@@ -1072,3 +1072,23 @@ body .history-overview .history-metric {
   color: #d14343;
   font-weight: 700;
 }
+.org-inline-row {
+  cursor: pointer;
+}
+.org-child-count {
+  margin-left: 8px;
+  color: #5b6b82;
+  font-size: 12px;
+  font-weight: 500;
+}
+.user-toolbar-compact {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.user-toolbar-compact .user-org-row,
+.user-toolbar-compact .user-search-row,
+.user-toolbar-compact .user-create-row {
+  margin: 0;
+}

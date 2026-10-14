@@ -6,7 +6,7 @@ import { useLoader } from '../composables/useLoader'
 import type { AccountViewFilter } from '../types/navigation'
 import { orgToneClass } from '../utils/account'
 import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
-import { count, dateKey } from '../utils/format'
+import { count } from '../utils/format'
 
 type AuditStage = 'all' | 'beike' | 'customer'
 type AuditResult =
@@ -31,7 +31,18 @@ const trail = ref<number[]>([])
 const pageSize = ref(24)
 const importStart = ref('')
 const importEnd = ref('')
+const keyword = ref('')
 const orgFilter = ref(0)
+const importRange = computed({
+  get(): [string, string] | undefined {
+    if (!importStart.value && !importEnd.value) return undefined
+    return [importStart.value, importEnd.value]
+  },
+  set(value: [string, string] | null | undefined) {
+    importStart.value = value?.[0] || ''
+    importEnd.value = value?.[1] || ''
+  }
+})
 const stage = ref<AuditStage>('all')
 const result = ref<AuditResult>('all')
 // 下拉 change 时父组件的 filter 还没回写，请求必须用事件里的新值。
@@ -103,7 +114,8 @@ const { loading, refresh: load } = useLoader(
       org_id: String(orgFilter.value),
       limit: String(pageSize.value),
       start_date: importStart.value || '',
-      end_date: importEnd.value || ''
+      end_date: importEnd.value || '',
+      q: keyword.value.trim()
     })
     const status = appliedFilter.value
     if (status !== 'all') params.set('review_filter', status)
@@ -143,6 +155,7 @@ function previousPage() {
 function resetFilters() {
   importStart.value = ''
   importEnd.value = ''
+  keyword.value = ''
   orgFilter.value = 0
   stage.value = 'all'
   result.value = 'all'
@@ -152,7 +165,12 @@ function resetFilters() {
 }
 const emptyNote = computed(() => {
   const status = appliedFilter.value
-  const byDateOrOrg = !!(orgFilter.value || importStart.value || importEnd.value)
+  const byDateOrOrg = !!(
+    orgFilter.value ||
+    importStart.value ||
+    importEnd.value ||
+    keyword.value.trim()
+  )
   const labels: Partial<Record<AccountViewFilter, string>> = {
     pending: '待终审账号',
     beike_approved: '贝壳审核通过的账号',
@@ -167,9 +185,6 @@ const emptyNote = computed(() => {
   if (byDateOrOrg || status !== 'all') return `当前筛选条件下暂无${label}`
   return '暂无账号'
 })
-const disableStart = (value: Date) => !!importEnd.value && dateKey(value) > importEnd.value
-const disableEnd = (value: Date) => !!importStart.value && dateKey(value) < importStart.value
-
 stage.value = stageOf(appliedFilter.value)
 result.value = resultOf(appliedFilter.value)
 void load()
@@ -178,82 +193,73 @@ defineExpose({ refresh: load })
 
 <template>
   <section class="panel gallery-filters gallery-toolbar">
-    <div class="gallery-toolbar-main">
-      <div class="gallery-filter-row">
-        <span class="gallery-filter-label">日期</span>
-        <div class="import-date-range">
-          <el-date-picker
-            v-model="importStart"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="开始日期"
-            aria-label="导入开始日期"
-            :disabled-date="disableStart"
-            @change="search"
-          />
-          <span>至</span>
-          <el-date-picker
-            v-model="importEnd"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="结束日期"
-            aria-label="导入结束日期"
-            :disabled-date="disableEnd"
-            @change="search"
-          />
-        </div>
-      </div>
-      <div v-if="global" class="gallery-filter-row">
-        <span class="gallery-filter-label">{{ orgFieldLabel(global) }}</span>
-        <el-select
-          v-model="orgFilter"
-          class="gallery-filter-select"
-          :aria-label="orgFieldLabel(global) + '筛选'"
-          @change="search"
-        >
-          <el-option :label="allOrgsLabel(global)" :value="0" />
-          <el-option
-            v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
-            :key="o.id"
-            :label="aliasOrgName(o.name, orgs, global)"
-            :value="o.id"
-          />
-        </el-select>
-      </div>
-      <div class="gallery-filter-row">
-        <span class="gallery-filter-label">状态</span>
-        <el-select
-          :model-value="stage"
-          class="gallery-filter-select gallery-status-select"
-          aria-label="审核方"
-          @change="applySelection($event, result)"
-        >
-          <el-option label="全部" value="all" />
-          <el-option label="贝壳审核" value="beike" />
-          <el-option label="客户审核" value="customer" />
-        </el-select>
-        <el-select
-          :model-value="result"
-          class="gallery-filter-select gallery-status-select"
-          aria-label="审核结果"
-          :disabled="stage === 'all'"
-          @change="applySelection(stage, $event)"
-        >
-          <el-option
-            v-for="option in resultOptions"
-            :key="option.value"
-            :label="option.label"
-            :value="option.value"
-          />
-        </el-select>
-        <el-button
-          v-if="importStart || importEnd || orgFilter || stage !== 'all'"
-          class="gallery-filter-reset"
-          @click="resetFilters"
-        >
-          重置
-        </el-button>
-      </div>
+    <div class="gallery-toolbar-main gallery-toolbar-line">
+      <el-input
+        v-model="keyword"
+        class="gallery-keyword"
+        clearable
+        placeholder="搜索昵称 / 账号 ID / 提报人"
+        aria-label="搜索账号"
+        @clear="search"
+        @keyup.enter="search"
+      />
+      <el-select
+        v-if="global"
+        v-model="orgFilter"
+        class="gallery-filter-select"
+        :aria-label="orgFieldLabel(global) + '筛选'"
+        @change="search"
+      >
+        <el-option :label="allOrgsLabel(global)" :value="0" />
+        <el-option
+          v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
+          :key="o.id"
+          :label="aliasOrgName(o.name, orgs, global)"
+          :value="o.id"
+        />
+      </el-select>
+      <el-date-picker
+        v-model="importRange"
+        class="gallery-date-range"
+        type="daterange"
+        value-format="YYYY-MM-DD"
+        range-separator="至"
+        start-placeholder="开始日期"
+        end-placeholder="结束日期"
+        aria-label="提报日期"
+        @change="search"
+      />
+      <el-select
+        :model-value="stage"
+        class="gallery-filter-select gallery-status-select"
+        aria-label="审核方"
+        @change="applySelection($event, result)"
+      >
+        <el-option label="全部审核" value="all" />
+        <el-option label="贝壳审核" value="beike" />
+        <el-option label="客户审核" value="customer" />
+      </el-select>
+      <el-select
+        :model-value="result"
+        class="gallery-filter-select gallery-status-select"
+        aria-label="审核结果"
+        :disabled="stage === 'all'"
+        @change="applySelection(stage, $event)"
+      >
+        <el-option
+          v-for="option in resultOptions"
+          :key="option.value"
+          :label="option.label"
+          :value="option.value"
+        />
+      </el-select>
+      <el-button
+        v-if="importStart || importEnd || orgFilter || stage !== 'all' || keyword"
+        class="gallery-filter-reset"
+        @click="resetFilters"
+      >
+        重置
+      </el-button>
     </div>
     <div class="gallery-search">
       <span class="gallery-count">

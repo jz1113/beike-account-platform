@@ -113,6 +113,56 @@
   border-radius: 6px;
 }
 
+.profile-feature-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.profile-feature-grid button {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid #d7e2f0;
+  border-radius: 14px;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+.profile-feature-grid b,
+.profile-feature-grid small {
+  display: block;
+}
+.profile-feature-grid b {
+  color: #24364c;
+  font-size: 14px;
+}
+.profile-feature-grid small {
+  margin-top: 4px;
+  color: #7b8ca4;
+  font-size: 12px;
+  line-height: 1.45;
+}
+.profile-split.is-single {
+  grid-template-columns: minmax(0, 720px);
+}
+.profile-password-block {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid #e6edf5;
+}
+.profile-password-block h4,
+.wecom-card h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  color: #31435f;
+}
+@media (max-width: 900px) {
+  .profile-split {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Reference layout: centered tools above a single-column details panel. */
 .profile-reference {
   max-width: 960px;
@@ -585,9 +635,65 @@
   border-top: 1px solid #edf1f6;
   padding: 18px 28px;
 }
-.admission-footer > span {
+.profile-page {
+  max-width: 1080px;
+}
+.profile-feature-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+.profile-feature-grid button {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid #e5ebf3;
+  border-radius: 14px;
+  background: #fff;
+  text-align: left;
+  cursor: pointer;
+}
+.profile-feature-grid button:hover {
+  border-color: #b8ccf0;
+}
+.profile-feature-grid b,
+.profile-feature-grid small {
+  display: block;
+}
+.profile-feature-grid b {
+  color: #24364c;
+}
+.profile-feature-grid small {
+  margin-top: 4px;
+  color: #7b8ca4;
   font-size: 12px;
-  color: #929daf;
+  line-height: 1.4;
+}
+.profile-split {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr;
+  gap: 16px;
+  align-items: start;
+}
+.profile-split.is-single {
+  grid-template-columns: 1fr;
+}
+.profile-password-block {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px dashed #e5ebf3;
+}
+.profile-password-block h4 {
+  margin: 0 0 10px;
+  font-size: 14px;
+  color: #5b6b82;
+}
+@media (max-width: 900px) {
+  .profile-feature-grid,
+  .profile-split {
+    grid-template-columns: 1fr;
+  }
 }
 @media (max-width: 600px) {
   .admission-heading {

@@ -12,7 +12,6 @@ import {
   Clock,
   Setting,
   Refresh,
-  Close,
   Check
 } from '@element-plus/icons-vue'
 import { api, download, setCSRF } from './api'
@@ -22,6 +21,7 @@ import ExportsView from './views/ExportsView.vue'
 import LoginView from './views/LoginView.vue'
 import PasswordDialog from './components/PasswordDialog.vue'
 import SingleSubmitDialog from './components/SingleSubmitDialog.vue'
+import BatchUploadDialog from './components/BatchUploadDialog.vue'
 import LogsView from './views/LogsView.vue'
 import SettingsView from './views/SettingsView.vue'
 import AdminView from './views/AdminView.vue'
@@ -31,7 +31,7 @@ import ImportsView from './views/ImportsView.vue'
 import ImportUploadView from './views/ImportUploadView.vue'
 import { roleNames, statusLabels as labels } from './constants/labels'
 import type { AccountViewFilter, NavPreset } from './types/navigation'
-import { count, date, exportBatchFilename, fileSize } from './utils/format'
+import { count, date, exportBatchFilename } from './utils/format'
 import { aliasOrgName } from './utils/orgAlias'
 const dashboardPreset = ref<{ day?: string; detail?: string }>()
 const dashboardKey = ref(0)
@@ -152,13 +152,13 @@ async function checkCurrentImport(force = false) {
 }
 
 function openWorkspace() {
-  if (busy.value) return
-  go('accounts')
-  if (me.value?.can_import) {
-    sourceOrg.value = global.value ? undefined : me.value.org_id
-    clearFile()
-    workspaceImport.value = true
+  if (busy.value || !me.value?.can_import) return
+  if (!global.value) sourceOrg.value = me.value.org_id
+  else if (!supplierOrgs.value.some((item) => item.id === sourceOrg.value)) {
+    sourceOrg.value = supplierOrgs.value[0]?.id
   }
+  clearFile()
+  workspaceImport.value = true
 }
 const loading = ref(false),
   lastUpdated = ref(''),
@@ -170,14 +170,15 @@ const rowTrail = ref<number[]>([]),
 const dataPages = ['supplier', 'history', 'imports', 'exports']
 const adminPages = ['organizations', 'groups', 'users', 'settings', 'logs']
 const primaryNav = computed(() => [
-  { id: 'accounts', label: page.value === 'profile' ? '返回首页' : '批量提报' },
-  ...(page.value === 'profile'
-    ? []
-    : [
-        ...(global.value ? [{ id: 'reviews', label: '审核' }] : []),
-        { id: 'dashboard', label: '数据看板' }
-      ]),
-  { id: 'profile', label: '我的资料' }
+  ...(me.value?.can_import
+    ? [
+        { id: 'batch', label: '批量提报', kind: 'batch' as const },
+        { id: 'single', label: '单条提报', kind: 'single' as const }
+      ]
+    : []),
+  ...(global.value ? [{ id: 'reviews', label: '审核', kind: 'page' as const }] : []),
+  { id: 'dashboard', label: '数据看板', kind: 'page' as const },
+  { id: 'profile', label: '我的资料', kind: 'page' as const }
 ])
 const activeSection = computed(() =>
   dataPages.includes(page.value)
@@ -189,9 +190,9 @@ const activeSection = computed(() =>
 const profileFeatures = computed(() => {
   const ids =
     me.value?.role === 'SUPER_ADMIN'
-      ? ['organizations', 'history', 'review-logs', 'imports']
+      ? ['organizations', 'history', 'review-logs', 'imports', 'logs']
       : me.value?.role === 'ORG_ADMIN'
-        ? ['users', 'review-logs', 'imports']
+        ? ['users', 'review-logs', 'imports', 'logs']
         : global.value
           ? ['history', 'review-logs', 'imports']
           : ['review-logs', 'imports']
@@ -201,6 +202,7 @@ const profileFeatures = computed(() => {
     history: '数据导入',
     'review-logs': '审核日志',
     imports: '导入/导出',
+    logs: '操作日志',
     settings: '准入设置'
   }
   const hints: Record<string, string> = {
@@ -209,6 +211,7 @@ const profileFeatures = computed(() => {
     history: '导入历史账号，建立查重基线',
     'review-logs': '查看已审核账号的结果记录',
     imports: '按来源查看供应商、系统、历史和评级导入，并核对导出批次。',
+    logs: '查看近期操作与权限变更',
     settings: '设置后续提报的准入条件'
   }
   return ids
@@ -723,24 +726,23 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         <span class="user-role">{{ roleNames[me.role] }}</span>
       </p>
       <nav aria-label="主导航">
-        <button v-if="me.can_import" type="button" class="nav-text" @click="singleSubmit = true">
-          单条提报
-        </button>
         <button
           v-for="n in primaryNav"
           :key="n.id"
           :data-section="n.id"
           :class="{
-            active: (activeSection === 'dashboard' ? 'profile' : activeSection) === n.id,
-            'nav-solid': n.id === 'accounts',
-            'nav-text': n.id !== 'accounts'
+            active: n.kind === 'page' && page === n.id,
+            'nav-solid': n.kind === 'batch',
+            'nav-text': n.kind !== 'batch'
           }"
-          :aria-current="
-            (activeSection === 'dashboard' ? 'profile' : activeSection) === n.id
-              ? 'page'
-              : undefined
+          :aria-current="n.kind === 'page' && page === n.id ? 'page' : undefined"
+          @click="
+            n.kind === 'batch'
+              ? openWorkspace()
+              : n.kind === 'single'
+                ? (singleSubmit = true)
+                : go(n.id)
           "
-          @click="n.id === 'accounts' && page === 'accounts' ? openWorkspace() : go(n.id)"
         >
           {{ n.label }}
         </button>
@@ -1079,98 +1081,24 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
     </div>
   </div>
 
-  <el-dialog
+  <BatchUploadDialog
+    v-if="me"
     v-model="workspaceImport"
-    title="批量提报"
-    width="min(1000px,94vw)"
-    align-center
-    class="account-import-modal"
-    :show-close="false"
-    :close-on-click-modal="false"
-    :close-on-press-escape="!busy"
-    @closed="clearFile"
-    destroy-on-close
-  >
-    <template #header
-      ><button
-        class="import-art-close"
-        :disabled="busy"
-        aria-label="关闭导入弹窗"
-        @click="workspaceImport = false"
-      >
-        <el-icon><Close /></el-icon>
-      </button>
-      <div class="import-art-heading"><h2>批量提报</h2></div></template
-    >
-    <el-alert v-if="error" :title="error" type="error" :closable="false" />
-    <label
-      :class="['dropzone', 'workspace-upload', { dragging, 'file-ready': !!file }]"
-      @dragover.prevent="dragging = true"
-      @dragleave.prevent="dragging = false"
-      @drop.prevent="dropFile"
-      ><input
-        :key="pickerVersion"
-        type="file"
-        accept=".xlsx"
-        :disabled="busy"
-        aria-label="选择机构账号表格"
-        @change="pick"
-      /><template v-if="file"
-        ><div class="selected-import-file" role="status">
-          <span class="selected-file-icon"
-            ><el-icon :size="36"><Document /></el-icon><small>XLSX</small></span
-          >
-          <div class="selected-file-details">
-            <h3>{{ file.name }}</h3>
-            <p class="selected-file-meta">
-              {{ fileSize(file.size) }}<span class="selected-file-status">待导入</span>
-            </p>
-            <span class="selected-file-replace">重新选择文件 ↗</span>
-          </div>
-        </div></template
-      ><template v-else
-        ><span class="upload-symbol"
-          ><el-icon :size="30"><Upload /></el-icon
-        ></span>
-        <h3>点击或拖拽上传账号表格</h3>
-        <p>支持 .xlsx · 最大 50MB · 每批最多 30 万行</p></template
-      ></label
-    >
-
-    <div v-if="busy" role="status">
-      <el-progress :percentage="100" :indeterminate="true" :show-text="false" />
-      <p>正在上传，请稍候…</p>
-    </div>
-    <template #footer
-      ><div class="import-bottom-info">
-        <div class="workspace-template">
-          <a href="/supplier-template.xlsx" download="机构账号导入模板.xlsx">下载导入模板 ↗</a>
-        </div>
-        <p class="workspace-import-fields">
-          请按模板导入；错误行不入库，可下载失败明细。<span class="import-rule-important"
-            >提报时间自动记录为北京时间（精确到秒），重复账号以首次有效提报为准。</span
-          >
-        </p>
-      </div>
-      <div class="import-bottom-actions">
-        <el-button
-          v-if="file"
-          class="remove-import-file"
-          type="danger"
-          plain
-          :disabled="busy"
-          @click="clearFile"
-          >移除文件</el-button
-        ><el-button
-          type="primary"
-          :disabled="!file || !me?.can_import"
-          :loading="busy"
-          @click="upload"
-          >{{ busy ? '正在上传…' : '开始导入' }}</el-button
-        >
-      </div></template
-    ></el-dialog
-  >
+    v-model:source-org="sourceOrg"
+    v-model:dragging="dragging"
+    :error="error"
+    :busy="busy"
+    :file="file"
+    :picker-version="pickerVersion"
+    :global="global"
+    :orgs="orgs"
+    :supplier-orgs="supplierOrgs"
+    :can-import="!!me.can_import"
+    @pick="pick"
+    @drop="dropFile"
+    @clear="clearFile"
+    @upload="upload"
+  />
   <SingleSubmitDialog
     v-if="me"
     v-model="singleSubmit"

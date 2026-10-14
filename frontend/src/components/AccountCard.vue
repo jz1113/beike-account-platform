@@ -1,7 +1,15 @@
 <script setup lang="ts">
-import { customerNote, customerReason, beikeFail, hasCustomer, showBeike } from '../utils/account'
+import {
+  customerNote,
+  customerReason,
+  beikeFail,
+  hasCustomer,
+  showBeike,
+  validHomepage
+} from '../utils/account'
 import { CUSTOMER_APPROVED, CUSTOMER_PENDING, CUSTOMER_REJECTED } from '../constants/rating'
 import { count, date, shortDate } from '../utils/format'
+import { ElMessage } from '../plugins/element'
 
 const props = defineProps<{
   account: any
@@ -49,6 +57,19 @@ const levelClass = (level?: string) => {
   return ['S', 'A', 'B', 'C', 'D'].includes(letter) ? 'lvl-' + letter.toLowerCase() : ''
 }
 
+async function copyId() {
+  const id = String(props.account.account_id || '')
+  if (!id) return
+  try {
+    await navigator.clipboard.writeText(id)
+    ElMessage.success('已复制账号 ID')
+  } catch {
+    ElMessage.error('复制失败，请手动选择')
+  }
+}
+const levelOnly = () =>
+  !!props.account.customer_level && !customerReason(props.account) && !customerNote(props.account)
+
 /** 通过、驳回才展示结果板；没有等级、原因或备注时不留空盒。 */
 const showResult = () => {
   if (approved()) {
@@ -93,6 +114,9 @@ const showResult = () => {
         </div>
         <small class="account-id-inline" :title="account.account_id">
           ID {{ account.account_id }}
+          <button type="button" class="account-id-copy" aria-label="复制账号 ID" @click="copyId">
+            复制
+          </button>
         </small>
         <small v-if="account.reporter || account.group_name" class="account-reporter">
           <template v-if="account.group_name">分组 {{ account.group_name }}</template>
@@ -137,7 +161,11 @@ const showResult = () => {
       <div
         v-if="showResult()"
         class="account-distribution"
-        :class="{ 'is-approved': approved(), 'is-rejected': rejected() }"
+        :class="{
+          'is-approved': approved(),
+          'is-rejected': rejected(),
+          'is-level-only': levelOnly()
+        }"
       >
         <div v-if="account.customer_level || account.customer_manual" class="cust-head">
           <span
@@ -160,13 +188,25 @@ const showResult = () => {
           {{ customerNote(account) }}
         </p>
       </div>
+      <p v-else class="account-wait-note">待客户校准</p>
     </div>
-    <footer v-if="account.distribute_time">
+    <footer>
       <span class="account-imported">
-        <span class="date-line" :title="'分发 ' + date(account.distribute_time)">
+        <span v-if="account.distribute_time" :title="'分发 ' + date(account.distribute_time)">
           分发 {{ shortDate(account.distribute_time) }}
         </span>
+        <span v-else :title="'提报 ' + date(account.imported_at)">
+          提报 {{ shortDate(account.imported_at) }}
+        </span>
       </span>
+      <a
+        v-if="validHomepage(account.homepage)"
+        :href="account.homepage"
+        target="_blank"
+        rel="noopener noreferrer"
+      >
+        访问主页 ↗
+      </a>
     </footer>
   </article>
 </template>

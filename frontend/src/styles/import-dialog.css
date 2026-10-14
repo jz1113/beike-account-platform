@@ -457,3 +457,15 @@
     transition: none;
   }
 }
+.import-submit {
+  width: auto;
+  min-width: 180px;
+}
+.batch-source-org {
+  margin: 0 0 12px;
+}
+.import-running-note {
+  margin: 0;
+  color: #8a5a12;
+  font-size: 13px;
+}
