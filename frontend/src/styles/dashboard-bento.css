@@ -1,0 +1,216 @@
+.workspace .content.dashboard-content .dashboard-filter {
+  position: sticky;
+  top: 68px;
+  z-index: 12;
+  background: #fff;
+}
+.dashboard-shortcuts .el-button.is-range {
+  background: #eaf1ff;
+  color: #2457c2;
+  font-weight: 650;
+}
+.dashboard-bento {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 14px;
+}
+.dashboard-bento > .panel {
+  margin-bottom: 0;
+}
+.bento-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  padding: 16px;
+}
+.bento-head,
+.bento-hero,
+.bento-foot-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.bento-head h3,
+.bento-head span,
+.bento-hero span,
+.bento-rate span,
+.bento-metric span,
+.bento-foot-item span {
+  font-size: 12px;
+  color: #7b8ca4;
+}
+.bento-head h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+  color: #31435f;
+}
+.bento-hero {
+  align-items: flex-end;
+}
+.bento-hero button,
+.bento-foot-item,
+.bento-metric {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+.bento-hero strong,
+.premium-count {
+  display: block;
+  margin-top: 2px;
+  font-family: var(--font-metric);
+  font-size: 32px;
+  line-height: 1.1;
+  letter-spacing: -0.6px;
+  color: #24364c;
+  font-variant-numeric: tabular-nums;
+}
+.bento-rate {
+  text-align: right;
+}
+.bento-rate strong {
+  display: block;
+  font-family: var(--font-metric);
+  font-size: 28px;
+  line-height: 1.1;
+  color: #3268e8;
+  font-variant-numeric: tabular-nums;
+}
+.bento-rate small,
+.bento-metric small,
+.bento-foot-item small {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: #8b98ab;
+}
+.bento-rate.is-good strong {
+  color: #2f9d71;
+}
+.bento-rate.is-risk strong,
+.bento-metric.is-risk strong,
+strong.is-risk,
+b.is-risk {
+  color: #d45b6a;
+}
+.split-bar {
+  display: flex;
+  height: 10px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #eef2f6;
+}
+.split-bar i {
+  display: block;
+  height: 100%;
+}
+.bento-metrics,
+.bento-foot {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.bento-metric,
+.bento-foot-item {
+  position: relative;
+  min-height: 76px;
+  padding: 10px 12px;
+  border: 1px solid #e6edf5;
+  border-radius: 12px;
+  background: #fff;
+}
+.bento-metric strong,
+.bento-foot-item strong {
+  display: block;
+  margin-top: 4px;
+  font-size: 20px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: #24364c;
+}
+.bento-metric[aria-pressed='true'] {
+  border-color: #487aff;
+  background: #f5f9ff;
+}
+.bento-metric.is-risk {
+  background: #fff7f7;
+  border-color: #f3d0d0;
+}
+.todo-badge {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #fff4d6;
+  color: #9a6b12;
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.todo-badge.risk {
+  background: #ffe8ea;
+  color: #c4475b;
+}
+.bento-levels {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 6px;
+}
+.bento-card .level-board-card {
+  min-width: 0;
+  padding: 8px;
+}
+.bento-card .level-board-card strong {
+  font-size: 18px;
+}
+.bento-card .level-board-card small {
+  display: block;
+}
+.board-search {
+  width: 220px;
+}
+.org-compare-panel .panel-heading,
+.people-board-head {
+  align-items: flex-start;
+  gap: 12px;
+}
+.org-compare-panel .panel-heading span {
+  display: block;
+  margin-top: 4px;
+  font-size: 12px;
+  color: #7b8ca4;
+}
+.org-mark {
+  margin-left: 8px;
+}
+@media (max-width: 1100px) {
+  .dashboard-bento,
+  .bento-levels {
+    grid-template-columns: 1fr;
+  }
+  .bento-levels {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 600px) {
+  .workspace .content.dashboard-content .dashboard-filter {
+    top: 0;
+  }
+  .bento-metrics,
+  .bento-foot,
+  .bento-levels {
+    grid-template-columns: 1fr 1fr;
+  }
+  .board-search {
+    width: 100%;
+  }
+}

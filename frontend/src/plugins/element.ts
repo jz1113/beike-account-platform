@@ -10,6 +10,7 @@ import { ElButton } from 'element-plus/es/components/button/index'
 import { ElCheckbox } from 'element-plus/es/components/checkbox/index'
 import { ElDatePicker } from 'element-plus/es/components/date-picker/index'
 import { ElDialog } from 'element-plus/es/components/dialog/index'
+import { ElDrawer } from 'element-plus/es/components/drawer/index'
 import { ElEmpty } from 'element-plus/es/components/empty/index'
 import { ElForm, ElFormItem } from 'element-plus/es/components/form/index'
 import { ElRadioButton, ElRadioGroup } from 'element-plus/es/components/radio/index'
@@ -31,6 +32,7 @@ import 'element-plus/es/components/button/style/css'
 import 'element-plus/es/components/checkbox/style/css'
 import 'element-plus/es/components/date-picker/style/css'
 import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/drawer/style/css'
 import 'element-plus/es/components/empty/style/css'
 import 'element-plus/es/components/form/style/css'
 import 'element-plus/es/components/form-item/style/css'
@@ -61,6 +63,7 @@ const plugins = [
   ElCheckbox,
   ElDatePicker,
   ElDialog,
+  ElDrawer,
   ElEmpty,
   ElForm,
   ElFormItem,

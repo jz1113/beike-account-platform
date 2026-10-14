@@ -110,6 +110,23 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 		args = append(args, customerLevel)
 		filter += fmt.Sprintf(` AND a.customer_level=$%d`, len(args))
 	}
+	if platformName := strings.TrimSpace(r.URL.Query().Get("platform")); platformName != "" {
+		args = append(args, platformName)
+		filter += fmt.Sprintf(` AND btrim(a.platform)=$%d`, len(args))
+	}
+	if category := strings.TrimSpace(r.URL.Query().Get("category")); category != "" {
+		args = append(args, category)
+		filter += fmt.Sprintf(` AND btrim(a.category)=$%d`, len(args))
+	}
+	switch {
+	case r.URL.Query().Get("customer_reject_blank") == "true":
+		filter += ` AND btrim(a.customer_reject_reason)=''`
+	default:
+		if reason := strings.TrimSpace(r.URL.Query().Get("customer_reject_reason")); reason != "" {
+			args = append(args, reason)
+			filter += fmt.Sprintf(` AND btrim(a.customer_reject_reason)=$%d`, len(args))
+		}
+	}
 	return filter, args, nil
 }
 
@@ -337,7 +354,7 @@ func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
 			}
 			result["import_duplicate"], result["import_rejected"], result["import_failed"] = importDuplicate, importRejected, importDuplicate+importRejected
 			orgAccountTime := fmt.Sprintf(`($3::timestamptz IS NULL OR a.%s >= $3) AND ($4::timestamptz IS NULL OR a.%s < $4) AND ($6::bigint=0 OR a.group_id=$6) AND ($7='' OR a.reporter ILIKE '%%' || $7 || '%%')`, timeCol, timeCol)
-			rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,COALESCE(agg.total,0) total,COALESCE(agg.pending,0) pending,COALESCE(agg.ready,0) ready,COALESCE(agg.exported,0) exported,COALESCE(agg.rejected,0) rejected,COALESCE(agg.distributed,0) distributed,COALESCE(agg.customer_approved,0) customer_approved,COALESCE(agg.customer_rejected,0) customer_rejected,COALESCE(agg.customer_pending,0) customer_pending,COALESCE(agg.pending_distribution,0) pending_distribution,COALESCE(imp.failed,0) import_failed FROM organizations o LEFT JOIN (SELECT a.org_id,count(*) total,count(*) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(*) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(*) FILTER(WHERE a.status='EXPORTED') exported,count(*) FILTER(WHERE a.status='REJECTED') rejected,count(*) FILTER(WHERE a.distribute_time IS NOT NULL) distributed,count(*) FILTER(WHERE a.customer_audit_status='审核通过') customer_approved,count(*) FILTER(WHERE a.customer_audit_status='审核不通过') customer_rejected,count(*) FILTER(WHERE a.customer_audit_status='待审核') customer_pending,count(*) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL) pending_distribution FROM accounts a WHERE %s GROUP BY a.org_id) agg ON agg.org_id=o.id LEFT JOIN (SELECT org_id,(COALESCE(sum(duplicates),0)+COALESCE(sum(rejected),0))::bigint failed FROM imports WHERE kind='SUPPLIER' AND state='COMPLETED' AND ($3::timestamptz IS NULL OR created_at >= $3) AND ($4::timestamptz IS NULL OR created_at < $4) AND ($6::bigint=0 OR group_id=$6) GROUP BY org_id) imp ON imp.org_id=o.id WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) AND ($5::bigint=0 OR o.id=$5) ORDER BY o.id`, orgAccountTime), u.Global(), u.OrgID, start, end, orgID, groupID, reporter)
+			rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,COALESCE(agg.total,0) total,COALESCE(agg.pending,0) pending,COALESCE(agg.ready,0) ready,COALESCE(agg.exported,0) exported,COALESCE(agg.rejected,0) rejected,COALESCE(agg.distributed,0) distributed,COALESCE(agg.customer_approved,0) customer_approved,COALESCE(agg.customer_rejected,0) customer_rejected,COALESCE(agg.customer_pending,0) customer_pending,COALESCE(agg.pending_distribution,0) pending_distribution,COALESCE(agg.customer_sa,0) customer_sa,COALESCE(agg.level_s,0) level_s,COALESCE(agg.level_a,0) level_a,COALESCE(agg.level_b,0) level_b,COALESCE(agg.level_c,0) level_c,COALESCE(agg.level_d,0) level_d,COALESCE(imp.failed,0) import_failed FROM organizations o LEFT JOIN (SELECT a.org_id,count(*) total,count(*) FILTER(WHERE a.status='READY' AND a.review_state='PENDING') pending,count(*) FILTER(WHERE a.status='READY' AND a.review_state='APPROVED') ready,count(*) FILTER(WHERE a.status='EXPORTED') exported,count(*) FILTER(WHERE a.status='REJECTED') rejected,count(*) FILTER(WHERE a.distribute_time IS NOT NULL) distributed,count(*) FILTER(WHERE a.customer_audit_status='审核通过') customer_approved,count(*) FILTER(WHERE a.customer_audit_status='审核不通过') customer_rejected,count(*) FILTER(WHERE a.customer_audit_status='待审核') customer_pending,count(*) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL) pending_distribution,count(*) FILTER(WHERE a.customer_audit_status='审核通过' AND a.customer_level IN ('S','A')) customer_sa,count(*) FILTER(WHERE a.customer_audit_status='审核通过' AND a.customer_level='S') level_s,count(*) FILTER(WHERE a.customer_audit_status='审核通过' AND a.customer_level='A') level_a,count(*) FILTER(WHERE a.customer_audit_status='审核通过' AND a.customer_level='B') level_b,count(*) FILTER(WHERE a.customer_audit_status='审核通过' AND a.customer_level='C') level_c,count(*) FILTER(WHERE a.customer_audit_status='审核通过' AND a.customer_level='D') level_d FROM accounts a WHERE %s GROUP BY a.org_id) agg ON agg.org_id=o.id LEFT JOIN (SELECT org_id,(COALESCE(sum(duplicates),0)+COALESCE(sum(rejected),0))::bigint failed FROM imports WHERE kind='SUPPLIER' AND state='COMPLETED' AND ($3::timestamptz IS NULL OR created_at >= $3) AND ($4::timestamptz IS NULL OR created_at < $4) AND ($6::bigint=0 OR group_id=$6) GROUP BY org_id) imp ON imp.org_id=o.id WHERE o.kind='SUPPLIER' AND ($1 OR o.id=$2) AND ($5::bigint=0 OR o.id=$5) ORDER BY o.id`, orgAccountTime), u.Global(), u.OrgID, start, end, orgID, groupID, reporter)
 			if e != nil {
 				return e
 			}
@@ -402,6 +419,9 @@ func Dashboard(w http.ResponseWriter, r *http.Request, u platform.User) error {
 				result["history_keys"], result["history_rows"] = keys, ht
 				result["history"] = map[string]int64{"total": ht, "accepted": ha, "duplicate": hd, "rejected": hr}
 
+			}
+			if e = appendDashboardInsights(r.Context(), tx, result, timeCol, accountTimeFilter, accountArgs, start, end); e != nil {
+				return e
 			}
 			return nil
 		})

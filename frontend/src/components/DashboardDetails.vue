@@ -21,6 +21,11 @@ const props = defineProps<{
   orgId?: number
   groupId?: number
   reporter?: string
+  platform?: string
+  category?: string
+  rejectReason?: string
+  rejectBlank?: boolean
+  drawer?: boolean
 }>()
 const emit = defineEmits<{ close: []; 'rating-saved': []; 'state-change': [string] }>()
 const quickStates = [
@@ -76,6 +81,10 @@ const rows = ref<any[]>([]),
   filterAudit = ref('ALL'),
   filterLevel = ref('ALL'),
   filterReporter = ref(''),
+  filterPlatform = ref(''),
+  filterCategory = ref(''),
+  filterReason = ref(''),
+  filterReasonBlank = ref(false),
   loading = ref(false),
   downloading = ref(false),
   error = ref('')
@@ -94,6 +103,11 @@ function buildParams() {
   if (props.groupId) params.set('group_id', String(props.groupId))
   const reporter = filterReporter.value.trim()
   if (reporter) params.set('reporter', reporter)
+  if (filterPlatform.value) params.set('platform', filterPlatform.value)
+  if (filterCategory.value) params.set('category', filterCategory.value)
+  if (filterReasonBlank.value) params.set('customer_reject_blank', 'true')
+  else if (filterReason.value.trim())
+    params.set('customer_reject_reason', filterReason.value.trim())
   return params
 }
 function downloadFilename() {
@@ -182,6 +196,12 @@ function syncLevelFilter() {
 function syncReporterFilter() {
   filterReporter.value = (props.reporter || '').trim()
 }
+function syncDrillFilters() {
+  filterPlatform.value = (props.platform || '').trim()
+  filterCategory.value = (props.category || '').trim()
+  filterReason.value = (props.rejectReason || '').trim()
+  filterReasonBlank.value = !!props.rejectBlank
+}
 const activeFilterTags = computed(() => {
   const tags: { key: string; label: string }[] = []
   if (props.global && org.value) {
@@ -194,6 +214,11 @@ const activeFilterTags = computed(() => {
   }
   if (filterReporter.value.trim())
     tags.push({ key: 'reporter', label: '提报人：' + filterReporter.value.trim() })
+  if (filterPlatform.value) tags.push({ key: 'platform', label: '平台：' + filterPlatform.value })
+  if (filterCategory.value) tags.push({ key: 'category', label: '类目：' + filterCategory.value })
+  if (filterReasonBlank.value) tags.push({ key: 'reason', label: '原因：未填写' })
+  else if (filterReason.value.trim())
+    tags.push({ key: 'reason', label: '原因：' + filterReason.value.trim() })
   if (filterLevel.value !== 'ALL') tags.push({ key: 'level', label: '等级 ' + filterLevel.value })
   if (filterAudit.value !== 'ALL') tags.push({ key: 'audit', label: filterAudit.value })
   if (query.value.trim()) tags.push({ key: 'q', label: '搜索：' + query.value.trim() })
@@ -202,6 +227,10 @@ const activeFilterTags = computed(() => {
 function clearDetailFilters() {
   if (props.global) org.value = Number(props.orgId || 0)
   filterReporter.value = ''
+  filterPlatform.value = ''
+  filterCategory.value = ''
+  filterReason.value = ''
+  filterReasonBlank.value = false
   filterLevel.value = 'ALL'
   filterAudit.value = 'ALL'
   query.value = ''
@@ -230,19 +259,24 @@ watch(
     props.snapshot,
     props.levelFilter,
     props.groupId,
-    props.reporter
+    props.reporter,
+    props.platform,
+    props.category,
+    props.rejectReason,
+    props.rejectBlank
   ],
   (now, old) => {
     if (!old || now.slice(0, 5).some((v, i) => v !== old[i])) filterAudit.value = 'ALL'
     syncLevelFilter()
     if (!old || now[7] !== old[7]) syncReporterFilter()
+    if (!old || now.slice(8).some((value, index) => value !== old[index + 8])) syncDrillFilters()
     search()
   },
   { immediate: true }
 )
 </script>
 <template>
-  <section class="panel dashboard-details">
+  <section class="panel dashboard-details" :class="{ 'is-drawer': drawer }">
     <div class="panel-heading">
       <h3>
         {{ detailLabel(state) }} · 数据明细 <small>共 {{ total.toLocaleString() }} 条</small>
@@ -456,6 +490,13 @@ watch(
 <style scoped>
 .dashboard-details {
   margin-top: 20px;
+}
+.dashboard-details.is-drawer {
+  margin-top: 0;
+  border: 0;
+  padding: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .panel-heading-actions {
   display: flex;

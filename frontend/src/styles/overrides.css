@@ -6,7 +6,7 @@
 }
 /* Dashboard stays a fixed measure so fullscreen does not stretch cards into long bars. */
 .workspace .content.dashboard-content {
-  max-width: 1280px;
+  max-width: 1440px;
   margin-left: auto;
   margin-right: auto;
 }
