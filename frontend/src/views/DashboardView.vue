@@ -912,7 +912,7 @@ defineExpose({ refresh: load })
         <span>已分发</span><strong>{{ count(orgCalibrationSummary.distributed) }}</strong>
       </article>
       <article>
-        <span>客户通过</span>
+        <span>客户通过</span
         ><strong class="text-green">{{ count(orgCalibrationSummary.customer_approved) }}</strong>
       </article>
       <article>

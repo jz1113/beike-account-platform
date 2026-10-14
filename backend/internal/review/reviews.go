@@ -2,13 +2,16 @@ package review
 
 import (
 	"beike/internal/platform"
-	"github.com/jackc/pgx/v5"
-	"github.com/xuri/excelize/v2"
+	"errors"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/xuri/excelize/v2"
 )
 
 func parseIDSlice(raw string) []int64 {
@@ -154,6 +157,9 @@ func Account(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		ctx := r.Context()
+		if _, e := tx.Exec(ctx, `SELECT set_config('lock_timeout','15s',true)`); e != nil {
+			return e
+		}
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
 			return e
 		}
@@ -182,12 +188,20 @@ func Account(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return platform.Audit(ctx, tx, u, "账号终审", map[string]any{"account_id": platform.PathID(r), "decision": in.Decision, "note": in.Note})
 	})
 	if e != nil {
-		return e
+		return reviewLockError(e)
 	}
 	platform.InvalidateReadCache()
 	platform.Respond(w, 200, map[string]bool{"ok": true})
 	return nil
 }
+func reviewLockError(e error) error {
+	var pg *pgconn.PgError
+	if errors.As(e, &pg) && pg.Code == "55P03" {
+		return platform.Invalid("终审正在等待其他入库或导出操作，请稍后重试")
+	}
+	return e
+}
+
 func reviewDecision(r *http.Request) (string, error) {
 	decision := r.URL.Query().Get("decision")
 	if decision != "" && decision != "APPROVED" && decision != "REJECTED" {
@@ -349,6 +363,9 @@ func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var processedCount int
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		ctx := r.Context()
+		if _, e := tx.Exec(ctx, `SELECT set_config('lock_timeout','15s',true)`); e != nil {
+			return e
+		}
 		if _, e := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811100)`); e != nil {
 			return e
 		}
@@ -401,7 +418,7 @@ func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return platform.Audit(ctx, tx, u, "账号抽查批量审核", map[string]any{"decision": in.Decision, "count": processedCount, "note": in.Note, "org_id": in.OrgID, "group_id": in.GroupID})
 	})
 	if e != nil {
-		return e
+		return reviewLockError(e)
 	}
 	platform.InvalidateReadCache()
 	platform.Respond(w, 200, map[string]any{"ok": true, "count": processedCount, "decision": in.Decision})

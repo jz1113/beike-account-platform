@@ -224,13 +224,17 @@ func distributionURLKey(home string) string {
 	return ""
 }
 
-// loadAccountIndex 只查询评级表里出现过的键。任何查询错误都会向上返回。
-func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*accountIndex, error) {
+type matchKeys struct {
+	urls              []string
+	idPlat, idVal     []string
+	nickPlat, nickVal []string
+}
+
+func collectMatchKeys(rows []DistributionRow) matchKeys {
 	urlSet := map[string]bool{}
-	idPlat, idVal := []string{}, []string{}
 	idSeen := map[string]bool{}
-	nickPlat, nickVal := []string{}, []string{}
 	nickSeen := map[string]bool{}
+	var keys matchKeys
 	for _, row := range rows {
 		if k := distributionURLKey(row.Homepage); k != "" {
 			urlSet[k] = true
@@ -240,8 +244,8 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 				key := idKey(p, id)
 				if !idSeen[key] {
 					idSeen[key] = true
-					idPlat = append(idPlat, p)
-					idVal = append(idVal, strings.ToLower(id))
+					keys.idPlat = append(keys.idPlat, p)
+					keys.idVal = append(keys.idVal, strings.ToLower(id))
 				}
 			}
 		}
@@ -249,49 +253,66 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 			key := nickKey(p, n)
 			if !nickSeen[key] {
 				nickSeen[key] = true
-				nickPlat = append(nickPlat, p)
-				nickVal = append(nickVal, n)
+				keys.nickPlat = append(keys.nickPlat, p)
+				keys.nickVal = append(keys.nickVal, n)
 			}
 		}
 	}
-	urls := make([]string, 0, len(urlSet))
+	keys.urls = make([]string, 0, len(urlSet))
 	for k := range urlSet {
-		urls = append(urls, k)
+		keys.urls = append(keys.urls, k)
 	}
+	return keys
+}
 
+func fillLookup(ctx context.Context, tx pgx.Tx, table matchTable, dest *lookupIndex, keys matchKeys) error {
+	if len(keys.urls) > 0 {
+		rs, err := tx.Query(ctx, table.selectSQL+`WHERE x.url_key=ANY($1)`+table.order, keys.urls)
+		if err != nil {
+			return err
+		}
+		if err = scanMatchRows(rs, table.accounts, func(i internalAccountInfo) { putFirst(dest.byURL, i.urlKey, i) }); err != nil {
+			return err
+		}
+	}
+	if len(keys.idVal) > 0 {
+		rs, err := tx.Query(ctx, table.selectSQL+`JOIN unnest($1::text[],$2::text[]) k(p,i) ON x.platform=k.p AND lower(x.account_id)=k.i`+table.order, keys.idPlat, keys.idVal)
+		if err != nil {
+			return err
+		}
+		if err = scanMatchRows(rs, table.accounts, func(i internalAccountInfo) { putFirst(dest.byID, idKey(i.platform, i.accountId), i) }); err != nil {
+			return err
+		}
+	}
+	if len(keys.nickVal) > 0 {
+		rs, err := tx.Query(ctx, table.selectSQL+`JOIN unnest($1::text[],$2::text[]) k(p,n) ON x.platform=k.p AND x.nickname=k.n`+table.order, keys.nickPlat, keys.nickVal)
+		if err != nil {
+			return err
+		}
+		if err = scanMatchRows(rs, table.accounts, func(i internalAccountInfo) { putFirst(dest.byNick, nickKey(i.platform, i.nickname), i) }); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// loadAccountIndex 只查询评级表里出现过的键。先查账号库，只有没对上的行才查历史库。
+func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*accountIndex, error) {
 	ix := &accountIndex{accounts: newLookupIndex(), history: newLookupIndex()}
-	for _, t := range matchTables {
-		dest := &ix.history
-		if t.accounts {
-			dest = &ix.accounts
+	if err := fillLookup(ctx, tx, matchTables[0], &ix.accounts, collectMatchKeys(rows)); err != nil {
+		return nil, err
+	}
+	unmatched := make([]DistributionRow, 0)
+	for _, row := range rows {
+		if _, ok := ix.accounts.find(row); !ok {
+			unmatched = append(unmatched, row)
 		}
-		if len(urls) > 0 {
-			rs, err := tx.Query(ctx, t.selectSQL+`WHERE x.url_key=ANY($1)`+t.order, urls)
-			if err != nil {
-				return nil, err
-			}
-			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(dest.byURL, i.urlKey, i) }); err != nil {
-				return nil, err
-			}
-		}
-		if len(idVal) > 0 {
-			rs, err := tx.Query(ctx, t.selectSQL+`JOIN unnest($1::text[],$2::text[]) k(p,i) ON x.platform=k.p AND lower(x.account_id)=k.i`+t.order, idPlat, idVal)
-			if err != nil {
-				return nil, err
-			}
-			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(dest.byID, idKey(i.platform, i.accountId), i) }); err != nil {
-				return nil, err
-			}
-		}
-		if len(nickVal) > 0 {
-			rs, err := tx.Query(ctx, t.selectSQL+`JOIN unnest($1::text[],$2::text[]) k(p,n) ON x.platform=k.p AND x.nickname=k.n`+t.order, nickPlat, nickVal)
-			if err != nil {
-				return nil, err
-			}
-			if err = scanMatchRows(rs, t.accounts, func(i internalAccountInfo) { putFirst(dest.byNick, nickKey(i.platform, i.nickname), i) }); err != nil {
-				return nil, err
-			}
-		}
+	}
+	if len(unmatched) == 0 {
+		return ix, nil
+	}
+	if err := fillLookup(ctx, tx, matchTables[1], &ix.history, collectMatchKeys(unmatched)); err != nil {
+		return nil, err
 	}
 	return ix, nil
 }

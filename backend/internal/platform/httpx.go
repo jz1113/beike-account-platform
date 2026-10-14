@@ -1,6 +1,7 @@
 package platform
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -11,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // ErrForbidden 表示没有执行该操作的权限。
@@ -50,6 +52,9 @@ func Fail(w http.ResponseWriter, e error) {
 	code := 500
 	msg := "操作失败，请重试"
 	switch {
+	case errors.Is(e, context.Canceled):
+		code = 499
+		msg = "请求已取消"
 	case errors.Is(e, pgx.ErrNoRows):
 		code = 404
 		msg = "记录不存在或无权访问"
@@ -58,9 +63,16 @@ func Fail(w http.ResponseWriter, e error) {
 		msg = "没有执行此操作的权限"
 	default:
 		var b *businessError
+		var pg *pgconn.PgError
 		if errors.As(e, &b) {
 			code = b.code
 			msg = b.message
+		} else if errors.As(e, &pg) && pg.Code == "57014" {
+			code = 422
+			msg = "查询数据量较大超时，请缩小筛选范围或稍后重试"
+		} else if errors.As(e, &pg) && pg.Code == "55P03" {
+			code = 422
+			msg = "操作正在等待其他入库或审核，请稍后重试"
 		} else {
 			log.Printf("request failed: %v", e)
 		}
