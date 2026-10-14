@@ -681,7 +681,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(360px, 0.85fr);
   gap: 16px;
-  align-items: start;
+  align-items: stretch;
 }
 .profile-split.is-single {
   grid-template-columns: minmax(0, 1fr);
@@ -726,5 +726,200 @@
   }
   .admission-footer {
     padding: 18px 20px;
+  }
+}
+
+.profile-hero-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 22px 24px;
+  background: linear-gradient(135deg, #f7faff 0%, #fff 55%);
+  border: 1px solid #e3ebf6;
+  border-radius: 18px;
+  box-shadow: 0 8px 24px #253d5a0a;
+}
+.profile-hero-identity {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+}
+.profile-avatar-badge {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  flex: none;
+  border-radius: 18px;
+  background: linear-gradient(145deg, #3b82f6, #2457d6);
+  color: #fff;
+  font-size: 26px;
+  font-weight: 700;
+}
+.profile-hero-identity h2 {
+  margin: 0;
+  color: #1e2d42;
+  font-size: 22px;
+}
+.profile-hero-identity p {
+  margin: 4px 0 0;
+  color: #7b8ca4;
+  font-size: 13px;
+}
+.profile-hero-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.profile-hero-meta span {
+  display: inline-flex;
+  align-items: center;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: #f3f6fb;
+  color: #44556e;
+  font-size: 13px;
+  white-space: nowrap;
+}
+.profile-hero-meta .is-ok {
+  background: #e8f8ef;
+  color: #178a55;
+}
+.profile-page .profile-feature-grid button {
+  position: relative;
+  align-items: center;
+  gap: 12px;
+  min-height: 84px;
+  padding: 14px 36px 14px 14px;
+  border-radius: 16px;
+  background: #fff;
+  transition:
+    transform 0.15s,
+    border-color 0.15s,
+    box-shadow 0.15s;
+}
+.profile-page .profile-feature-grid button:hover {
+  transform: translateY(-2px);
+  border-color: #9eb6e4;
+  box-shadow: 0 8px 18px #2d4d8a12;
+}
+.feature-icon-box,
+.profile-card-icon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 12px;
+  font-size: 18px;
+}
+.feature-icon-box.tone-organizations,
+.profile-card-icon.tone-account {
+  background: #e8f1ff;
+  color: #2f62d6;
+}
+.feature-icon-box.tone-users,
+.feature-icon-box.tone-imports {
+  background: #eee9ff;
+  color: #5b45c6;
+}
+.feature-icon-box.tone-history,
+.profile-card-icon.tone-wecom {
+  background: #e7f7ee;
+  color: #178a55;
+}
+.feature-icon-box.tone-review-logs,
+.feature-icon-box.tone-settings {
+  background: #fff4e5;
+  color: #b86a12;
+}
+.feature-icon-box.tone-logs {
+  background: #f3e8ff;
+  color: #7a3eae;
+}
+.feature-copy {
+  min-width: 0;
+}
+.profile-page .feature-copy small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+}
+.feature-arrow {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  color: #9aabc0;
+  font-style: normal;
+  font-size: 14px;
+}
+.profile-page .profile-feature-grid button:hover .feature-arrow {
+  color: #2f62d6;
+}
+.profile-page .profile-setting-card {
+  display: flex;
+  flex-direction: column;
+  padding: 22px 24px 18px;
+  border-radius: 18px;
+  box-shadow: 0 8px 24px #253d5a0a;
+}
+.profile-card-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.profile-card-header h3 {
+  margin: 0;
+  color: #1e2d42;
+  font-size: 16px;
+}
+.profile-card-header p,
+.profile-wecom-note {
+  margin: 4px 0 0;
+  color: #7b8ca4;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.profile-card-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.profile-password-panel,
+.profile-wecom-block {
+  margin-top: 4px;
+  padding: 14px 14px 2px;
+  border-radius: 14px;
+  background: #f6f8fb;
+}
+.profile-password-panel h4 {
+  margin: 0 0 12px;
+  color: #31435f;
+  font-size: 14px;
+}
+.profile-wecom-note {
+  margin-top: 0;
+}
+.profile-card-footer {
+  display: flex;
+  margin-top: auto;
+  padding-top: 8px;
+}
+.profile-card-footer .el-button {
+  min-width: 148px;
+}
+@media (max-width: 800px) {
+  .profile-hero-card {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .profile-hero-meta {
+    justify-content: flex-start;
   }
 }

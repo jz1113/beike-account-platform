@@ -40,6 +40,10 @@ watch(
 const featureTitle = computed(() =>
   ['SUPER_ADMIN', 'ORG_ADMIN'].includes(props.me.role) ? '管理员功能' : '功能入口'
 )
+const initial = computed(() => {
+  const name = String(props.me.nickname || props.me.username || '贝').trim()
+  return [...name][0] || '贝'
+})
 const { busy, run } = useAction()
 const byteLength = (v: string) => new TextEncoder().encode(v).length
 
@@ -101,6 +105,21 @@ const save = () =>
 
 <template>
   <section class="profile-page">
+    <section class="profile-hero-card">
+      <div class="profile-hero-identity">
+        <span class="profile-avatar-badge" aria-hidden="true">{{ initial }}</span>
+        <div>
+          <h2>{{ me.nickname || me.username }}</h2>
+          <p>@{{ me.username }}</p>
+        </div>
+      </div>
+      <div class="profile-hero-meta">
+        <span>所属机构：{{ me.org_name }}</span>
+        <span>当前角色：{{ roleNames[me.role] }}</span>
+        <span class="is-ok">账号状态：正常启用</span>
+      </div>
+    </section>
+
     <section v-if="features.length" class="profile-functions">
       <div class="profile-section-heading">
         <h2>{{ featureTitle }}</h2>
@@ -108,52 +127,42 @@ const save = () =>
       </div>
       <div class="profile-feature-grid">
         <button v-for="n in features" :key="n.id" type="button" @click="emit('navigate', n.id)">
-          <el-icon><component :is="n.icon" /></el-icon>
-          <span>
+          <span class="feature-icon-box" :class="'tone-' + n.id">
+            <el-icon><component :is="n.icon" /></el-icon>
+          </span>
+          <span class="feature-copy">
             <b>{{ n.label }}</b>
             <small>{{ n.hint }}</small>
           </span>
+          <em class="feature-arrow" aria-hidden="true">↗</em>
         </button>
       </div>
     </section>
+
     <div class="profile-split" :class="{ 'is-single': !superAdmin }">
-      <section class="profile-main-card profile-edit-card">
-        <h3>
-          <el-icon><UserIcon /></el-icon>
-          个人资料
-        </h3>
-        <p class="profile-account-context">
-          <span>所属机构 {{ me.org_name }}</span>
-          <span>当前角色 {{ roleNames[me.role] }}</span>
-        </p>
-        <el-form label-position="top" @submit.prevent="save">
+      <section class="profile-main-card profile-edit-card profile-setting-card">
+        <header class="profile-card-header">
+          <span class="profile-card-icon tone-account">
+            <el-icon><UserIcon /></el-icon>
+          </span>
+          <div>
+            <h3>账号与安全设置</h3>
+            <p>修改显示昵称，或在需要时更换登录密码。</p>
+          </div>
+        </header>
+        <el-form class="profile-card-body" label-position="top" @submit.prevent="save">
           <div class="profile-field-grid">
-            <el-form-item>
-              <template #label>
-                <span class="profile-field-label"
-                  ><el-icon><UserIcon /></el-icon>用户名</span
-                >
-              </template>
+            <el-form-item label="登录账号">
               <el-input class="profile-readonly" :model-value="me.username" readonly />
             </el-form-item>
-            <el-form-item>
-              <template #label>
-                <span class="profile-field-label"
-                  ><el-icon><UserIcon /></el-icon>用户昵称</span
-                >
-              </template>
+            <el-form-item label="用户昵称">
               <el-input v-model="nickname" maxlength="50" placeholder="请输入用户昵称" />
             </el-form-item>
           </div>
-          <div class="profile-password-block">
+          <div class="profile-password-panel">
             <h4>修改登录密码（选填）</h4>
             <div class="profile-field-grid">
-              <el-form-item>
-                <template #label>
-                  <span class="profile-field-label"
-                    ><el-icon><Lock /></el-icon>原密码</span
-                  >
-                </template>
+              <el-form-item label="原密码">
                 <el-input
                   v-model="currentPassword"
                   type="password"
@@ -162,12 +171,7 @@ const save = () =>
                   placeholder="不修改密码请留空"
                 />
               </el-form-item>
-              <el-form-item>
-                <template #label>
-                  <span class="profile-field-label"
-                    ><el-icon><Lock /></el-icon>新密码</span
-                  >
-                </template>
+              <el-form-item label="新密码">
                 <el-input
                   v-model="password"
                   type="password"
@@ -178,40 +182,61 @@ const save = () =>
               </el-form-item>
             </div>
           </div>
-          <el-button class="profile-save-action" type="primary" native-type="submit" :loading="busy"
-            >保存资料</el-button
-          >
+          <div class="profile-card-footer">
+            <el-button
+              class="profile-save-action"
+              type="primary"
+              native-type="submit"
+              :loading="busy"
+              >保存资料</el-button
+            >
+          </div>
         </el-form>
       </section>
-      <section v-if="superAdmin" class="profile-main-card">
-        <h3>企业微信日报</h3>
-        <el-form label-position="top" @submit.prevent="saveWecom">
-          <el-form-item label="每日发送">
-            <el-switch v-model="wecomEnabled" active-text="启用" inactive-text="停用" />
-          </el-form-item>
-          <el-form-item label="每日截止时间">
-            <div class="wecom-deadline">
-              <el-select v-model="wecomHour" aria-label="小时">
-                <el-option v-for="hour in hours" :key="hour" :label="hour" :value="hour" />
-              </el-select>
-              <span class="wecom-deadline-colon" aria-hidden="true">:</span>
-              <el-select v-model="wecomMinute" aria-label="分钟">
-                <el-option
-                  v-for="minute in minutes"
-                  :key="minute"
-                  :label="minute"
-                  :value="minute"
-                />
-              </el-select>
-            </div>
-          </el-form-item>
+      <section v-if="superAdmin" class="profile-main-card profile-setting-card">
+        <header class="profile-card-header">
+          <span class="profile-card-icon tone-wecom">
+            <el-icon><Lock /></el-icon>
+          </span>
+          <div>
+            <h3>企业微信日报</h3>
+            <p>按截止时间汇总当天审核结果，推送到群机器人。</p>
+          </div>
+        </header>
+        <el-form class="profile-card-body" label-position="top" @submit.prevent="saveWecom">
+          <div class="profile-wecom-block">
+            <el-form-item label="每日发送">
+              <el-switch v-model="wecomEnabled" active-text="启用" inactive-text="停用" />
+            </el-form-item>
+            <el-form-item label="每日截止时间">
+              <div class="wecom-deadline">
+                <el-select v-model="wecomHour" aria-label="小时">
+                  <el-option v-for="hour in hours" :key="hour" :label="hour" :value="hour" />
+                </el-select>
+                <span class="wecom-deadline-colon" aria-hidden="true">:</span>
+                <el-select v-model="wecomMinute" aria-label="分钟">
+                  <el-option
+                    v-for="minute in minutes"
+                    :key="minute"
+                    :label="minute"
+                    :value="minute"
+                  />
+                </el-select>
+              </div>
+            </el-form-item>
+          </div>
           <el-form-item label="群机器人 Webhook">
             <el-input
               v-model="wecomURL"
               placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key="
             />
           </el-form-item>
-          <el-button native-type="submit" :loading="wecomSaving">保存配置</el-button>
+          <p class="profile-wecom-note">到达截止时间后，系统会把当天审核摘要发到这个群。</p>
+          <div class="profile-card-footer">
+            <el-button type="primary" plain native-type="submit" :loading="wecomSaving"
+              >保存日报配置</el-button
+            >
+          </div>
         </el-form>
       </section>
     </div>

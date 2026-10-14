@@ -210,7 +210,7 @@ const profileFeatures = computed(() => {
     users: '管理成员账号与使用权限',
     history: '导入历史账号，建立查重基线',
     'review-logs': '查看已审核账号的结果记录',
-    imports: '按来源查看供应商、系统、历史和评级导入，并核对导出批次。',
+    imports: '查看各来源导入记录与导出批次',
     logs: '查看近期操作与权限变更',
     settings: '设置后续提报的准入条件'
   }
