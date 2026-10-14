@@ -203,10 +203,18 @@ func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) e
 	if err != nil {
 		return err
 	}
-	if err = sw.SetRow("A1", []any{"提报时间", "分发数据时间", "机构", "平台", "类目", "账号昵称", "账号 ID", "主页链接", "提报人", "分组", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
+	orgHeader := "机构"
+	if u.Global() && platform.MaskSupplierOrgs {
+		orgHeader = "组号"
+	}
+	if err = sw.SetRow("A1", []any{"提报时间", "分发数据时间", orgHeader, "平台", "类目", "账号昵称", "账号 ID", "主页链接", "提报人", "分组", "内审状态", "内审意见", "客户审核", "账号等级", "客户原因", "备注"}); err != nil {
 		return err
 	}
 	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		alias, e := platform.SupplierNameAliases(r.Context(), tx, u.Global())
+		if e != nil {
+			return e
+		}
 		rows, e := tx.Query(r.Context(), fmt.Sprintf(`SELECT o.name,a.platform,a.category,a.nickname,a.account_id,a.homepage,a.reporter,COALESCE(g.name,''),a.status,a.review_state,a.reason,a.created_at,a.distribute_time,a.customer_audit_status,a.customer_level,a.customer_reject_reason,a.customer_note FROM accounts a JOIN organizations o ON o.id=a.org_id LEFT JOIN groups g ON g.id=a.group_id JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id%s ORDER BY a.id`, filter), args...)
 		if e != nil {
 			return e
@@ -226,6 +234,9 @@ func AccountsDownload(w http.ResponseWriter, r *http.Request, u platform.User) e
 			level := customerLevel
 			if level != "" {
 				level += " 级"
+			}
+			if label, ok := alias[orgName]; ok {
+				orgName = label
 			}
 			distributed := ""
 			if distributeAt != nil {

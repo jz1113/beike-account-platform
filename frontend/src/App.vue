@@ -32,6 +32,7 @@ import ImportUploadView from './views/ImportUploadView.vue'
 import { roleNames, statusLabels as labels } from './constants/labels'
 import type { AccountViewFilter, NavPreset } from './types/navigation'
 import { count, date, exportBatchFilename, fileSize } from './utils/format'
+import { aliasOrgName } from './utils/orgAlias'
 const dashboardPreset = ref<{ day?: string; detail?: string }>()
 const dashboardKey = ref(0)
 const accountViewFilter = ref<AccountViewFilter>('all')
@@ -110,7 +111,7 @@ const navigation = computed(() =>
     { id: 'exports', label: '导出中心', icon: Download, show: global.value },
     {
       id: 'organizations',
-      label: '机构管理',
+      label: global.value ? '组号管理' : '机构管理',
       icon: OfficeBuilding,
       show: manage.value
     },
@@ -522,7 +523,13 @@ async function downloadExportBatch(row: {
   if (downloadingExportId.value) return
   downloadingExportId.value = row.id
   try {
-    await download(`/exports/${row.id}/file`, exportBatchFilename(row))
+    await download(
+      `/exports/${row.id}/file`,
+      exportBatchFilename({
+        ...row,
+        org_name: aliasOrgName(row.org_name, orgs.value, global.value)
+      })
+    )
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -1016,6 +1023,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           :distribution-batches="distributionBatches"
           :export-batches="exportBatches"
           :downloading-export-id="downloadingExportId"
+          :organizations="orgs"
           @retry="retryImport"
           @rows="showRows"
           @failures="failures"
@@ -1043,6 +1051,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           v-if="page === 'exports'"
           :key="me.id"
           ref="activeView"
+          :organizations="orgs"
           @loaded="markUpdated"
         />
 
@@ -1191,7 +1200,10 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
     <template v-if="dialog === 'rows'"
       ><div class="batch-detail-header">
         <b>{{ selectedBatch?.filename }}</b
-        ><span>{{ selectedBatch?.org_name }} · 共 {{ count(selectedBatch?.total) }} 行</span>
+        ><span
+          >{{ aliasOrgName(selectedBatch?.org_name, orgs, global) }} · 共
+          {{ count(selectedBatch?.total) }} 行</span
+        >
       </div>
       <el-table :data="rows" max-height="500"
         ><el-table-column prop="row_no" label="原始行" width="80" /><el-table-column

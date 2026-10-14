@@ -5,6 +5,7 @@ import { api } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
 import { roleNames } from '../constants/labels'
+import { aliasOrgName, orgFieldLabel } from '../utils/orgAlias'
 import { ElMessage, ElMessageBox } from '../plugins/element'
 
 type AdminPage = 'organizations' | 'groups' | 'users'
@@ -26,6 +27,8 @@ const emit = defineEmits<{
 }>()
 
 const isSuper = computed(() => props.me.role === 'SUPER_ADMIN')
+const showOrg = (name?: string) => aliasOrgName(name, props.orgs, isSuper.value)
+const orgLabel = computed(() => orgFieldLabel(isSuper.value))
 const supplierOrgs = computed(() => props.orgs.filter((o) => o.kind === 'SUPPLIER' && o.active))
 
 // ---- 机构树 ----
@@ -205,8 +208,10 @@ async function removeUser(row: any) {
 async function removeOrganization(row: any, child = false) {
   try {
     await ElMessageBox.confirm(
-      '确认删除“' + row.name + '”？删除后无法恢复；存在关联成员或业务记录时不会删除。',
-      '删除' + (child ? '二级机构' : '机构'),
+      '确认删除“' +
+        (child ? row.name : showOrg(row.name)) +
+        '”？删除后无法恢复；存在关联成员或业务记录时不会删除。',
+      '删除' + (child ? '二级机构' : orgLabel.value),
       { type: 'warning', confirmButtonText: '确认删除', cancelButtonText: '取消' }
     )
   } catch {
@@ -234,30 +239,30 @@ defineExpose({ refresh })
 <template>
   <template v-if="page === 'organizations'">
     <section class="organization-reference-heading">
-      <h1>机构管理</h1>
-      <p>{{ isSuper ? '（您是系统最高管理员，可管理所有机构）' : '查看当前机构信息' }}</p>
+      <h1>{{ isSuper ? '组号管理' : '机构管理' }}</h1>
+      <p>{{ isSuper ? '（您是系统最高管理员，可管理所有组号）' : '查看当前机构信息' }}</p>
       <div>
         <el-button v-if="isSuper" type="primary" @click="edit('organization')"
-          >新增一级机构</el-button
+          >新增{{ orgLabel }}</el-button
         >
         <el-button @click="expandAll">展开全部</el-button>
         <el-button @click="collapseAll">折叠全部</el-button>
       </div>
     </section>
     <section class="organization-reference-list">
-      <h3>机构列表</h3>
+      <h3>{{ orgLabel }}列表</h3>
       <div class="organization-reference-body">
         <article v-for="o in orgs" :key="o.id">
           <div class="org-inline-row">
             <button
               class="org-disclosure"
-              :aria-label="(expanded.includes(o.id) ? '折叠' : '展开') + o.name"
+              :aria-label="(expanded.includes(o.id) ? '折叠' : '展开') + showOrg(o.name)"
               :aria-expanded="expanded.includes(o.id)"
               @click="toggleOrganization(o.id)"
             >
               {{ expanded.includes(o.id) ? '▾' : '▸' }}
             </button>
-            <strong>{{ o.name }} (一级)</strong>
+            <strong>{{ showOrg(o.name) }} (一级)</strong>
             <span class="org-inline-description">管理员：{{ o.admin_usernames }}</span>
             <span class="org-inline-description">内审员：{{ o.reviewer_usernames }}</span>
             <div v-if="isSuper" class="org-ops">
@@ -316,7 +321,9 @@ defineExpose({ refresh })
     </div>
     <el-table :data="groupList" empty-text="暂无群组，可按机构业务团队创建">
       <el-table-column prop="name" label="群组名称" />
-      <el-table-column prop="org_name" label="所属机构" />
+      <el-table-column :label="'所属' + orgLabel">
+        <template #default="{ row }">{{ showOrg(row.org_name) }}</template>
+      </el-table-column>
       <el-table-column label="管理说明">
         <template #default>在用户管理中指定所属成员</template>
       </el-table-column>
@@ -334,7 +341,7 @@ defineExpose({ refresh })
             :class="{ selected: userOrgFilter === o.id }"
             @click="filterUsers(o.id)"
           >
-            {{ o.name }}
+            {{ showOrg(o.name) }}
           </button>
           <el-select
             v-if="groupList.length"
@@ -382,9 +389,9 @@ defineExpose({ refresh })
     <el-table v-loading="loading" :data="users" stripe>
       <el-table-column prop="username" label="登录账号" min-width="130" />
       <el-table-column prop="nickname" label="昵称" />
-      <el-table-column label="机构" min-width="140">
+      <el-table-column :label="orgLabel" min-width="140">
         <template #default="{ row }">
-          {{ row.org_name
+          {{ showOrg(row.org_name)
           }}<template v-if="row.group_name && row.group_name !== '—'">
             / {{ row.group_name }}</template
           >
@@ -475,7 +482,7 @@ defineExpose({ refresh })
           <el-option
             v-for="o in orgs.filter((o) => o.active)"
             :key="o.id"
-            :label="o.name"
+            :label="showOrg(o.name)"
             :value="o.id"
           />
         </el-select>

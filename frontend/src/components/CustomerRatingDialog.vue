@@ -12,7 +12,11 @@ import {
 } from '../constants/rating'
 import type { RatingAccount, RatingForm, RatingHistoryItem, RatingState } from '../types/rating'
 
-const props = defineProps<{ modelValue: boolean; account: RatingAccount | null }>()
+const props = defineProps<{
+  modelValue: boolean
+  account: RatingAccount | null
+  orgLabel?: string
+}>()
 const emit = defineEmits<{ 'update:modelValue': [value: boolean]; saved: [] }>()
 
 const emptyForm = (): RatingForm => ({
@@ -127,7 +131,7 @@ const formatTime = (value: string) =>
       <p class="rating-account">
         <strong>{{ account.nickname }}</strong>
         <span>{{ account.account_id }}</span>
-        <span v-if="account.org_name">{{ account.org_name }}</span>
+        <span v-if="account.org_name">{{ orgLabel || account.org_name }}</span>
       </p>
       <el-alert
         type="warning"

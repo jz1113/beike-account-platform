@@ -4,6 +4,7 @@ import { ElMessage } from '../plugins/element'
 import { Filter, HomeFilled, Check, Close } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { date } from '../utils/format'
+import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 
 const props = defineProps<{ user: any; organizations: any[]; groups?: any[] }>()
 const emit = defineEmits<{ navigate: [page: string] }>()
@@ -127,9 +128,10 @@ const availableGroups = computed(() => {
   return orgId ? list.filter((g) => g.org_id === orgId) : list
 })
 
-const orgName = computed(
-  () => props.organizations.find((o) => o.id === applied.value.org)?.name || '全部机构'
-)
+const orgName = computed(() => {
+  const name = props.organizations.find((o) => o.id === applied.value.org)?.name
+  return name ? aliasOrgName(name, props.organizations, true) : allOrgsLabel(true)
+})
 const groupName = computed(() => {
   if (!applied.value.group) return ''
   const g = (props.groups || []).find((x) => x.id === applied.value.group)
@@ -378,7 +380,8 @@ const currentAccount = computed(
 const hasValidHomepage = computed(() => /^https?:\/\//.test(currentAccount.value.homepage))
 const orgDisplay = computed(() => {
   const a = currentAccount.value
-  return a.group_name ? a.org_name + ' / ' + a.group_name : a.org_name || '未提供'
+  const org = aliasOrgName(a.org_name, props.organizations, true)
+  return a.group_name ? org + ' / ' + a.group_name : org || '未提供'
 })
 let sequence = 0
 
@@ -461,7 +464,10 @@ onMounted(load)
             }}</span>
             <span class="review-user-name">
               <b>{{ user.nickname || user.username }}</b>
-              <small>{{ user.org_name || '未分配机构' }} · 高级管理员</small>
+              <small
+                >{{ aliasOrgName(user.org_name, organizations, true) || '未分配组号' }} ·
+                高级管理员</small
+              >
             </span>
           </div>
           <div class="context-pill filter-summary">
@@ -586,7 +592,7 @@ onMounted(load)
                 <span class="review-meta-time">{{ date(currentAccount.imported_at) }}</span>
               </div>
               <div class="review-meta-item review-meta-org">
-                <span class="review-meta-label">机构</span>
+                <span class="review-meta-label">{{ orgFieldLabel(true) }}</span>
                 <span class="review-meta-value">{{ orgDisplay }}</span>
               </div>
             </div>
@@ -677,7 +683,7 @@ onMounted(load)
                 error
                   ? '请重试加载，已保存的审核结果不受影响。'
                   : hasFilters
-                    ? '试试调整机构、用户或日期筛选，查看其他待审账号。'
+                    ? '试试调整组号、用户或日期筛选，查看其他待审账号。'
                     : '新账号入库后，即可在这里继续审核。'
               }}
             </p>
@@ -779,7 +785,7 @@ onMounted(load)
         <p>将把当前抽查范围内尚未审核的账号全部标记为通过。</p>
         <dl>
           <div>
-            <dt>机构</dt>
+            <dt>{{ orgFieldLabel(true) }}</dt>
             <dd>{{ groupName ? orgName + ' / ' + groupName : orgName }}</dd>
           </div>
           <div>
@@ -869,7 +875,7 @@ onMounted(load)
     <!-- 筛选 (机构 / 日期 / 用户) 弹窗 (严格参考截图 2) -->
     <el-dialog
       v-model="filtersModalOpen"
-      title="筛选（机构 / 日期 / 用户）"
+      title="筛选（组号 / 日期 / 用户）"
       width="min(860px, 96vw)"
       align-center
       append-to-body
@@ -879,14 +885,14 @@ onMounted(load)
       <div class="filter-modal-content" v-loading="filterLoading">
         <!-- 一级机构 -->
         <div class="filter-row">
-          <label class="filter-row-label">一级机构</label>
+          <label class="filter-row-label">组号</label>
           <div class="filter-row-control">
             <el-select v-model="filterForm.org" placeholder="请选择" @change="onOrgChange">
-              <el-option label="全部机构" :value="0" />
+              <el-option :label="allOrgsLabel(true)" :value="0" />
               <el-option
                 v-for="o in organizations.filter((o) => o.kind === 'SUPPLIER')"
                 :key="o.id"
-                :label="o.name"
+                :label="aliasOrgName(o.name, organizations, true)"
                 :value="o.id"
               />
             </el-select>
@@ -895,10 +901,10 @@ onMounted(load)
 
         <!-- 二级机构 -->
         <div class="filter-row">
-          <label class="filter-row-label">二级机构</label>
+          <label class="filter-row-label">分组</label>
           <div class="filter-row-control">
-            <el-select v-model="filterForm.group" placeholder="全部机构" @change="onGroupChange">
-              <el-option label="全部机构" :value="0" />
+            <el-select v-model="filterForm.group" placeholder="全部" @change="onGroupChange">
+              <el-option label="全部" :value="0" />
               <el-option v-for="g in availableGroups" :key="g.id" :label="g.name" :value="g.id" />
             </el-select>
           </div>
@@ -949,7 +955,7 @@ onMounted(load)
                 <span class="user-count">({{ u.count }})</span>
               </label>
             </div>
-            <div v-else class="empty-user-tip">当前筛选机构下暂无待审用户</div>
+            <div v-else class="empty-user-tip">当前筛选组号下暂无待审用户</div>
           </div>
         </div>
 
@@ -970,7 +976,7 @@ onMounted(load)
 
       <template #footer>
         <div class="filter-dialog-footer">
-          <span class="footer-tip">可筛选旗下机构、日期与制作用户。</span>
+          <span class="footer-tip">可筛选组号、日期与制作用户。</span>
           <div class="footer-buttons">
             <el-button @click="resetFiltersToAll">清空为全部</el-button>
             <el-button type="primary" @click="applyFiltersAndRefresh">保存并刷新</el-button>

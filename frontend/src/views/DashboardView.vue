@@ -14,6 +14,7 @@ import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useDashboardMetrics } from '../composables/useDashboardMetrics'
 import { RATING_LEVELS } from '../constants/rating'
 import { count, exportBatchFilename, exportBatchLabel } from '../utils/format'
+import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 import type { NavPreset } from '../types/navigation'
 
 const DashboardDetails = defineAsyncComponent(() => import('../components/DashboardDetails.vue'))
@@ -79,9 +80,10 @@ const {
 )
 
 const supplierOrgs = computed(() => props.organizations.filter((o) => o.kind === 'SUPPLIER'))
-const appliedOrgName = computed(
-  () => supplierOrgs.value.find((o) => o.id === dashboardAppliedOrg.value)?.name || '全部'
-)
+const appliedOrgName = computed(() => {
+  const name = supplierOrgs.value.find((o) => o.id === dashboardAppliedOrg.value)?.name
+  return name ? aliasOrgName(name, props.organizations, props.global) : allOrgsLabel(props.global)
+})
 const makers = computed(() => summary.value.makers || [])
 const visibleMakers = computed(() => {
   if (makerLimit.value === '10') return makers.value.slice(0, 10)
@@ -95,8 +97,12 @@ const peopleRangeLabel = computed(() =>
 )
 function makerLabel(row: any) {
   const group = row.group_names ? `（${row.group_names}）` : ''
-  const org = props.global && !dashboardAppliedOrg.value && row.org_name ? ` · ${row.org_name}` : ''
+  const orgName = aliasOrgName(row.org_name, props.organizations, props.global)
+  const org = props.global && !dashboardAppliedOrg.value && orgName ? ` · ${orgName}` : ''
   return `${row.reporter}${group}${org}`
+}
+function maskedBatch<T extends { org_name?: string }>(row: T) {
+  return { ...row, org_name: aliasOrgName(row.org_name, props.organizations, props.global) }
 }
 function formatAvg(value: unknown) {
   if (!Number(summary.value.people)) return '—'
@@ -158,15 +164,16 @@ const distributeBasis = computed(() => dashboardTimeBasis.value === 'distribute'
 const accountTotalLabel = computed(() => (distributeBasis.value ? '分发账号' : '提报账号'))
 const accountShareLabel = computed(() => (distributeBasis.value ? '占分发' : '占提报'))
 const accountCountLabel = computed(() => (distributeBasis.value ? '分发总数' : '提报总数'))
-const orgRankTitle = computed(() =>
-  props.global
+const orgRankTitle = computed(() => {
+  const unit = orgFieldLabel(props.global)
+  return props.global
     ? distributeBasis.value
-      ? '机构分发排行 · Top 10'
-      : '机构提报排行 · Top 10'
+      ? `${unit}分发排行 · Top 10`
+      : `${unit}提报排行 · Top 10`
     : distributeBasis.value
       ? '本机构分发概况'
       : '本机构提报概况'
-)
+})
 function openDashboardDetail(key: string) {
   dashboardLevelFilter.value = 'ALL'
   dashboardDetail.value = key
@@ -203,7 +210,7 @@ async function downloadExportBatch(row: {
   if (downloadingId.value) return
   downloadingId.value = row.id
   try {
-    await download(`/exports/${row.id}/file`, exportBatchFilename(row))
+    await download(`/exports/${row.id}/file`, exportBatchFilename(maskedBatch(row)))
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -240,8 +247,10 @@ async function dashboardExport() {
       created_at: new Date().toISOString(),
       note: ''
     }
-    ElMessage.success(`已生成 ${exportBatchLabel(row)}，共 ${result.accepted} 条。丢失后可重新下载`)
-    await download(`/exports/${result.id}/file`, exportBatchFilename(row))
+    ElMessage.success(
+      `已生成 ${exportBatchLabel(maskedBatch(row))}，共 ${result.accepted} 条。丢失后可重新下载`
+    )
+    await download(`/exports/${result.id}/file`, exportBatchFilename(maskedBatch(row)))
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -285,16 +294,21 @@ defineExpose({ refresh: load })
         </span>
         <span v-if="global">
           <el-icon><OfficeBuilding /></el-icon>
-          机构：{{ appliedOrgName }}
+          {{ orgFieldLabel(true) }}：{{ appliedOrgName }}
         </span>
       </div>
     </div>
     <div class="dashboard-filter-bar">
       <label v-if="global" class="dashboard-time-basis dashboard-org">
-        <span>机构</span>
-        <el-select v-model="dashboardOrg" aria-label="机构筛选">
-          <el-option label="全部机构" :value="0" />
-          <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
+        <span>{{ orgFieldLabel(true) }}</span>
+        <el-select v-model="dashboardOrg" :aria-label="orgFieldLabel(true) + '筛选'">
+          <el-option :label="allOrgsLabel(true)" :value="0" />
+          <el-option
+            v-for="o in supplierOrgs"
+            :key="o.id"
+            :label="aliasOrgName(o.name, organizations, true)"
+            :value="o.id"
+          />
         </el-select>
       </label>
       <div class="dashboard-filter-line">
@@ -337,7 +351,7 @@ defineExpose({ refresh: load })
           >
           <el-tooltip
             v-if="global"
-            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响，包含机构信息。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
+            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和组号筛选影响。已生成的文件保留在「导出批次」中，丢失后可重新下载。"
             placement="top"
           >
             <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
@@ -489,7 +503,7 @@ defineExpose({ refresh: load })
       :class="{ active: chartTab === 'orgs' }"
       @click="chartTab = 'orgs'"
     >
-      机构分布
+      {{ global ? '组号分布' : '机构分布' }}
     </button>
     <button
       type="button"
@@ -574,7 +588,7 @@ defineExpose({ refresh: load })
     <div v-if="dashboardOrganizations.length" class="dashboard-bars">
       <div v-for="o in dashboardOrganizations" :key="o.name">
         <div>
-          <span>{{ o.name }}</span
+          <span>{{ global ? aliasOrgName(o.name, organizations, true) : o.name }}</span>
           ><b>{{ count(o.total) }}</b>
         </div>
         <el-progress
@@ -632,31 +646,31 @@ defineExpose({ refresh: load })
   </section>
   <section v-else-if="chartTab === 'details' && global" class="panel">
     <div class="panel-heading">
-      <h3>机构数据明细</h3>
-      <span>全部供应商机构</span>
+      <h3>组号数据明细</h3>
+      <span>全部组号</span>
     </div>
     <el-table :data="summary.organizations" stripe empty-text="暂无机构数据"
-      ><el-table-column prop="name" label="机构名称" min-width="180" /><el-table-column
-        prop="total"
-        :label="accountCountLabel"
+      ><el-table-column label="组号" min-width="180"
+        ><template #default="{ row }">{{
+          aliasOrgName(row.name, organizations, true)
+        }}</template></el-table-column
+      ><el-table-column prop="total" :label="accountCountLabel" align="right" /><el-table-column
+        prop="pending"
+        label="待终审"
         align="right"
-      /><el-table-column prop="pending" label="待终审" align="right" /><el-table-column
-        prop="ready"
-        label="待导出"
+      /><el-table-column prop="ready" label="待导出" align="right" /><el-table-column
+        prop="exported"
+        label="已导出"
         align="right"
-      /><el-table-column prop="exported" label="已导出" align="right" /><el-table-column
-        prop="rejected"
-        label="未通过"
+      /><el-table-column prop="rejected" label="未通过" align="right" /><el-table-column
+        prop="distributed"
+        label="已分发"
         align="right"
-      /><el-table-column prop="distributed" label="已分发" align="right" /><el-table-column
-        prop="customer_approved"
-        label="客户通过"
+      /><el-table-column prop="customer_approved" label="客户通过" align="right" /><el-table-column
+        prop="customer_pending"
+        label="待审核"
         align="right"
-      /><el-table-column prop="customer_pending" label="待审核" align="right" /><el-table-column
-        prop="customer_rejected"
-        label="客户不通过"
-        align="right"
-      />
+      /><el-table-column prop="customer_rejected" label="客户不通过" align="right" />
       <el-table-column prop="pending_distribution" label="待评级" align="right" /><el-table-column
         label="导入失败"
         min-width="128"
@@ -753,8 +767,8 @@ defineExpose({ refresh: load })
       empty-text="暂无导出批次"
       max-height="420"
     >
-      <el-table-column label="机构-日期-批次" min-width="360">
-        <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
+      <el-table-column label="组号-日期-批次" min-width="360">
+        <template #default="{ row }">{{ exportBatchLabel(maskedBatch(row)) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" width="110" />
       <el-table-column label="操作" width="120" fixed="right">

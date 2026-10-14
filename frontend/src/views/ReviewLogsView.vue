@@ -5,6 +5,7 @@ import { ElMessage } from '../plugins/element'
 import { api, download } from '../api'
 import { validHomepage } from '../utils/account'
 import { date, dateKey } from '../utils/format'
+import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 
 const props = defineProps<{ user: any; organizations: any[] }>()
 
@@ -82,7 +83,8 @@ function previous() {
 function downloadName() {
   const result =
     decision.value === 'APPROVED' ? '通过' : decision.value === 'REJECTED' ? '驳回' : '全部'
-  const orgName = supplierOrgs.value.find((o) => o.id === orgFilter.value)?.name
+  const found = supplierOrgs.value.find((o) => o.id === orgFilter.value)?.name
+  const orgName = aliasOrgName(found, props.organizations, props.user.role === 'SUPER_ADMIN')
   const range = [orgName, startDate.value, endDate.value].filter(Boolean).join('_')
   return range ? `审核日志-${result}-${range}.xlsx` : `审核日志-${result}.xlsx`
 }
@@ -105,7 +107,7 @@ onMounted(load)
     <div class="review-heading">
       <div>
         <p>
-          {{ user.role === 'SUPER_ADMIN' ? '全部机构审核记录' : '本机构审核记录' }} · 按审核时间倒序
+          {{ user.role === 'SUPER_ADMIN' ? '全部组号审核记录' : '本机构审核记录' }} · 按审核时间倒序
         </p>
       </div>
       <div class="log-result-tools">
@@ -136,12 +138,17 @@ onMounted(load)
           v-if="user.role === 'SUPER_ADMIN'"
           v-model="orgFilter"
           class="review-org-select"
-          aria-label="机构筛选"
+          :aria-label="orgFieldLabel(user.role === 'SUPER_ADMIN') + '筛选'"
           :disabled="downloading"
           @change="search"
         >
-          <el-option label="全部机构" :value="0" />
-          <el-option v-for="o in supplierOrgs" :key="o.id" :label="o.name" :value="o.id" />
+          <el-option :label="allOrgsLabel(user.role === 'SUPER_ADMIN')" :value="0" />
+          <el-option
+            v-for="o in supplierOrgs"
+            :key="o.id"
+            :label="aliasOrgName(o.name, organizations, user.role === 'SUPER_ADMIN')"
+            :value="o.id"
+          />
         </el-select>
         <el-select
           v-model="decision"
@@ -185,7 +192,11 @@ onMounted(load)
         "
       >
         <el-table-column prop="platform" label="平台" width="90" />
-        <el-table-column prop="org_name" label="机构" min-width="110" />
+        <el-table-column :label="orgFieldLabel(user.role === 'SUPER_ADMIN')" min-width="110">
+          <template #default="{ row }">{{
+            aliasOrgName(row.org_name, organizations, user.role === 'SUPER_ADMIN')
+          }}</template>
+        </el-table-column>
         <el-table-column prop="nickname" label="账号昵称" min-width="150" />
         <el-table-column prop="account_id" label="账号 ID" min-width="150" />
         <el-table-column label="主页链接" min-width="180" show-overflow-tooltip>

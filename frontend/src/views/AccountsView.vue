@@ -5,6 +5,7 @@ import AccountCard from '../components/AccountCard.vue'
 import { useLoader } from '../composables/useLoader'
 import type { AccountViewFilter } from '../types/navigation'
 import { orgToneClass } from '../utils/account'
+import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 import { count, dateKey } from '../utils/format'
 
 type AuditStage = 'all' | 'beike' | 'customer'
@@ -203,18 +204,18 @@ defineExpose({ refresh: load })
         </div>
       </div>
       <div v-if="global" class="gallery-filter-row">
-        <span class="gallery-filter-label">机构</span>
+        <span class="gallery-filter-label">{{ orgFieldLabel(global) }}</span>
         <el-select
           v-model="orgFilter"
           class="gallery-filter-select"
-          aria-label="机构筛选"
+          :aria-label="orgFieldLabel(global) + '筛选'"
           @change="search"
         >
-          <el-option label="全部机构" :value="0" />
+          <el-option :label="allOrgsLabel(global)" :value="0" />
           <el-option
             v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
             :key="o.id"
-            :label="o.name"
+            :label="aliasOrgName(o.name, orgs, global)"
             :value="o.id"
           />
         </el-select>
@@ -274,6 +275,7 @@ defineExpose({ refresh: load })
         :key="account.id"
         :account="account"
         :org-tone="orgToneClass(account.org_name, orgs)"
+        :org-label="aliasOrgName(account.org_name, orgs, global)"
       />
     </div>
     <div v-else-if="!loading" class="account-empty-note">{{ emptyNote }}</div>

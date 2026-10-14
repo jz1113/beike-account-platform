@@ -5,7 +5,9 @@ import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
 import { exportBatchFilename, exportBatchLabel } from '../utils/format'
+import { aliasOrgName } from '../utils/orgAlias'
 
+const props = defineProps<{ organizations: any[] }>()
 const emit = defineEmits<{ loaded: [] }>()
 const exports = ref<any[]>([])
 const autoConfirm = ref(true)
@@ -48,12 +50,15 @@ const confirmExport = (id: number) =>
     ElMessage.success('已确认登记')
     await refresh(true)
   })
+function maskedBatch<T extends { org_name?: string }>(row: T) {
+  return { ...row, org_name: aliasOrgName(row.org_name, props.organizations, true) }
+}
 const downloadFile = (row: {
   id: number
   created_at: string
   batch_no?: number
   org_name?: string
-}) => run(() => download(`/exports/${row.id}/file`, exportBatchFilename(row)))
+}) => run(() => download(`/exports/${row.id}/file`, exportBatchFilename(maskedBatch(row))))
 const downloadFailures = () => run(() => download('/rejections.xlsx', '导入及交付失败明细.xlsx'))
 
 void refresh()
@@ -68,7 +73,7 @@ defineExpose({ refresh })
       <el-checkbox v-model="autoConfirm" :disabled="!!exportKey">
         导出后自动确认加入查重表
       </el-checkbox>
-      <small>手动确认模式也会预留查重键，防止重复交付。重复账号自动打回来源机构。</small>
+      <small>手动确认模式也会预留查重键，防止重复交付。重复账号自动打回来源组号。</small>
     </div>
     <el-button type="primary" size="large" :loading="busy" @click="createExport">
       查重并生成 Excel
@@ -80,8 +85,8 @@ defineExpose({ refresh })
       <el-button link type="primary" @click="downloadFailures">下载无法导出明细</el-button>
     </div>
     <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次">
-      <el-table-column label="机构-日期-批次" min-width="360">
-        <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
+      <el-table-column label="组号-日期-批次" min-width="360">
+        <template #default="{ row }">{{ exportBatchLabel(maskedBatch(row)) }}</template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" />
       <el-table-column prop="rejected" label="重复打回" />

@@ -7,6 +7,7 @@ import CustomerRatingDialog from './CustomerRatingDialog.vue'
 import { CUSTOMER_APPROVED, CUSTOMER_PENDING } from '../constants/rating'
 import type { RatingAccount } from '../types/rating'
 import { validHomepage } from '../utils/account'
+import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 import { date } from '../utils/format'
 const props = defineProps<{
   state: string
@@ -203,11 +204,15 @@ watch(
       </div>
     </div>
     <div class="detail-filters">
-      <el-select v-if="global" v-model="org" aria-label="机构筛选" @change="search"
-        ><el-option label="全部可见机构" :value="0" /><el-option
+      <el-select
+        v-if="global"
+        v-model="org"
+        :aria-label="orgFieldLabel(true) + '筛选'"
+        @change="search"
+        ><el-option :label="allOrgsLabel(true)" :value="0" /><el-option
           v-for="o in organizations.filter((o) => o.kind === 'SUPPLIER')"
           :key="o.id"
-          :label="o.name"
+          :label="aliasOrgName(o.name, organizations, true)"
           :value="o.id" /></el-select
       ><el-select
         v-if="isDistributionState"
@@ -258,11 +263,11 @@ watch(
         width="180"
         fixed="left"
         ><template #default="{ row }">{{ formatTime(row[col.key]) }}</template></el-table-column
-      ><el-table-column prop="org_name" label="机构" min-width="110" /><el-table-column
-        prop="platform"
-        label="平台"
-        width="90"
-      /><el-table-column
+      ><el-table-column :label="orgFieldLabel(global)" min-width="110"
+        ><template #default="{ row }">{{
+          aliasOrgName(row.org_name, organizations, global)
+        }}</template></el-table-column
+      ><el-table-column prop="platform" label="平台" width="90" /><el-table-column
         prop="category"
         label="类目"
         min-width="90"
@@ -362,7 +367,12 @@ watch(
       ><span>第 {{ trail.length + 1 }} 页</span
       ><el-button :disabled="loading || !next" @click="forward">下一页</el-button>
     </div>
-    <CustomerRatingDialog v-model="ratingOpen" :account="ratingAccount" @saved="onRatingSaved" />
+    <CustomerRatingDialog
+      v-model="ratingOpen"
+      :account="ratingAccount"
+      :org-label="aliasOrgName(ratingAccount?.org_name, organizations, global)"
+      @saved="onRatingSaved"
+    />
   </section>
 </template>
 <style scoped>

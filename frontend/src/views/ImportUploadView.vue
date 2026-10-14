@@ -5,6 +5,7 @@ import { download } from '../api'
 import { useAction } from '../composables/useAction'
 import { statusLabels as labels } from '../constants/labels'
 import { count, fileSize } from '../utils/format'
+import { aliasOrgName, orgFieldLabel } from '../utils/orgAlias'
 
 const props = defineProps<{
   /** HISTORY：历史查重库导入；SUPPLIER：供应商提报。 */
@@ -67,27 +68,31 @@ const downloadTemplate = () =>
         </section>
       </div>
       <div class="import-steps">
-        <span class="current"><b>1</b>选择机构和文件</span><span><b>2</b>上传工作簿</span
-        ><span><b>3</b>查看处理结果</span>
+        <span class="current"><b>1</b>选择{{ orgFieldLabel(global) }}和文件</span
+        ><span><b>2</b>上传工作簿</span><span><b>3</b>查看处理结果</span>
       </div>
       <div class="panel-heading">
-        <h3>{{ kind === 'HISTORY' ? '导入历史查重数据' : '导入供应商提报数据' }}</h3>
+        <h3>
+          {{
+            kind === 'HISTORY' ? '导入历史查重数据' : global ? '导入提报数据' : '导入供应商提报数据'
+          }}
+        </h3>
         <el-tag effect="plain">Excel · .xlsx</el-tag>
       </div>
       <el-form label-position="top"
-        ><el-form-item label="数据来源机构"
+        ><el-form-item :label="'数据来源' + orgFieldLabel(global)"
           ><el-select
             v-model="sourceOrg"
             :disabled="!global || busy"
             filterable
-            placeholder="请选择来源机构"
+            :placeholder="'请选择来源' + orgFieldLabel(global)"
             style="width: min(100%, 400px)"
             ><el-option
               v-for="o in kind === 'HISTORY'
                 ? orgs.filter((o) => o.kind === 'BEIKE')
                 : supplierOrgs"
               :key="o.id"
-              :label="o.name"
+              :label="o.kind === 'SUPPLIER' ? aliasOrgName(o.name, orgs, global) : o.name"
               :value="o.id" /></el-select></el-form-item></el-form
       ><label
         :class="['dropzone', { dragging, 'file-ready': !!file }]"

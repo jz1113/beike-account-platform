@@ -7,6 +7,8 @@ const props = defineProps<{
   account: any
   /** 机构名对应的配色 class，如 tone-3。 */
   orgTone: string
+  /** 管理员端显示的组号；不传时用账号上的原名。 */
+  orgLabel?: string
 }>()
 
 const platformIcons: Record<string, string> = {
@@ -99,7 +101,7 @@ const showResult = () => {
         </small>
       </div>
       <div class="account-meta-stack">
-        <span class="account-org-badge" :class="orgTone">{{ account.org_name }}</span>
+        <span class="account-org-badge" :class="orgTone">{{ orgLabel || account.org_name }}</span>
         <span class="account-meta-date" :title="'提报 ' + date(account.imported_at)">
           提报 {{ shortDate(account.imported_at) }}
         </span>

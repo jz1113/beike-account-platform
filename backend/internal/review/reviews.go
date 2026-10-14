@@ -251,10 +251,18 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 	if e != nil {
 		return e
 	}
-	if e = sw.SetRow("A1", []interface{}{"平台", "机构", "账号昵称", "账号 ID", "主页链接", "审核人", "审核结果", "审核意见", "审核时间"}); e != nil {
+	orgHeader := "机构"
+	if u.Global() && platform.MaskSupplierOrgs {
+		orgHeader = "组号"
+	}
+	if e = sw.SetRow("A1", []interface{}{"平台", orgHeader, "账号昵称", "账号 ID", "主页链接", "审核人", "审核结果", "审核意见", "审核时间"}); e != nil {
 		return e
 	}
 	e = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		alias, e := platform.SupplierNameAliases(r.Context(), tx, u.Global())
+		if e != nil {
+			return e
+		}
 		rows, e := tx.Query(r.Context(), `SELECT a.platform,o.name,a.nickname,a.account_id,a.homepage,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) AND ($4::bigint=0 OR l.org_id=$4) ORDER BY l.id DESC`, decision, start, end, reviewOrgID(r, u))
 		if e != nil {
 			return e
@@ -274,6 +282,9 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 				result = "通过"
 			} else {
 				result = "驳回"
+			}
+			if label, ok := alias[org]; ok {
+				org = label
 			}
 			cell, _ := excelize.CoordinatesToCellName(1, n)
 			if e = sw.SetRow(cell, []interface{}{plat, org, nickname, id, homepage, reviewer, result, note, at.In(platform.Beijing).Format("2006-01-02 15:04:05")}); e != nil {

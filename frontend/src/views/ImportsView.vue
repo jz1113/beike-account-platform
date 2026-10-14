@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Search } from '@element-plus/icons-vue'
 import { statusLabels as labels } from '../constants/labels'
 import { count, date, exportBatchLabel } from '../utils/format'
+import { aliasOrgName, orgFieldLabel } from '../utils/orgAlias'
 
 type HubTab = 'SUPPLIER' | 'SYSTEM' | 'HISTORY' | 'RATING' | 'EXPORT'
 
@@ -15,6 +16,7 @@ const props = defineProps<{
   distributionBatches: any[]
   exportBatches: any[]
   downloadingExportId: number
+  organizations: any[]
 }>()
 const emit = defineEmits<{
   retry: [row: any]
@@ -29,6 +31,12 @@ const stateFilter = ref('')
 const activeTab = ref<HubTab>('SUPPLIER')
 const tabReady = ref(false)
 
+function batchLabel(row: { org_name?: string }) {
+  return exportBatchLabel({
+    ...row,
+    org_name: aliasOrgName(row.org_name, props.organizations, props.global)
+  } as any)
+}
 function matches(text: string) {
   const query = search.value.trim().toLowerCase()
   return !query || text.toLowerCase().includes(query)
@@ -52,7 +60,9 @@ const filteredImports = computed(() =>
   props.imports.filter(
     (row) =>
       (!stateFilter.value || row.state === stateFilter.value) &&
-      matches(`${row.filename} ${row.org_name} ${row.id} ${row.batch_label || ''}`)
+      matches(
+        `${row.filename} ${aliasOrgName(row.org_name, props.organizations, props.global)} ${row.id} ${row.batch_label || ''}`
+      )
   )
 )
 
@@ -72,9 +82,7 @@ const ratingRows = computed(() =>
 const ratingGroups = computed(() => byDay(ratingRows.value))
 
 const exportRows = computed(() =>
-  props.exportBatches.filter((row) =>
-    matches(`${exportBatchLabel(row)} ${row.note || ''} ${row.id}`)
-  )
+  props.exportBatches.filter((row) => matches(`${batchLabel(row)} ${row.note || ''} ${row.id}`))
 )
 
 const tabs = computed(() => {
@@ -198,7 +206,11 @@ function resetFilters() {
               </div>
             </template>
           </el-table-column>
-          <el-table-column prop="org_name" label="机构" width="110" />
+          <el-table-column :label="orgFieldLabel(global)" width="110">
+            <template #default="{ row }">{{
+              aliasOrgName(row.org_name, organizations, global)
+            }}</template>
+          </el-table-column>
           <el-table-column label="状态" width="110">
             <template #default="{ row }">
               <el-tag
@@ -303,7 +315,7 @@ function resetFilters() {
       <p v-if="!exportRows.length" class="batch-empty">暂无导出批次</p>
       <el-table v-else :data="exportRows" empty-text="暂无导出批次">
         <el-table-column label="机构-日期-批次" min-width="360">
-          <template #default="{ row }">{{ exportBatchLabel(row) }}</template>
+          <template #default="{ row }">{{ batchLabel(row) }}</template>
         </el-table-column>
         <el-table-column label="导出条数" width="120" align="right">
           <template #default="{ row }">{{ count(row.accepted) }}</template>
