@@ -1,5 +1,5 @@
 /** 演示开关。关掉后，高级管理员界面恢复显示供应商原名。 */
-export const maskSupplierOrgs = true
+export const maskSupplierOrgs = false
 
 const digits = ['一', '二', '三', '四', '五', '六', '七', '八', '九', '十']
 

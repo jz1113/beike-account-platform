@@ -77,20 +77,13 @@ async function downloadTemplate() {
   }
 }
 
+const SYNC_TIMEOUT_MS = 300_000
+
 function emitSynced(synced: number, distributeDate: string, batchId?: number) {
   emit('synced', { distributeDate, synced, batchId })
 }
 
-async function syncMatchResult(matchRes: any, filename: string) {
-  const summary = matchRes.summary || emptySummary()
-  const rows = matchRes.rows || []
-  const confirmRes = await api('/distribution/confirm', 'POST', {
-    rows,
-    filter_org: 'ALL',
-    filter_status: 'ALL',
-    filter_level: 'ALL',
-    filename
-  })
+async function finishSync(confirmRes: any, distributeDate: string) {
   const unmatched = Number(confirmRes.total || 0) - Number(confirmRes.matched || 0)
   const notes: string[] = []
   if (unmatched > 0) notes.push(`${unmatched} 条库外未匹配（未写入看板）`)
@@ -104,18 +97,41 @@ async function syncMatchResult(matchRes: any, filename: string) {
   }
   clearFile()
   ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板，正在跳转…`)
-  emitSynced(confirmRes.synced, summary.current_beijing_day, confirmRes.batch_id)
+  emitSynced(confirmRes.synced, distributeDate, confirmRes.batch_id)
+}
+
+async function syncMatchResult(matchRes: any, filename: string) {
+  const summary = matchRes.summary || emptySummary()
+  const confirmRes = await api(
+    '/distribution/confirm',
+    'POST',
+    {
+      rows: matchRes.rows || [],
+      filter_org: 'ALL',
+      filter_status: 'ALL',
+      filter_level: 'ALL',
+      filename
+    },
+    undefined,
+    SYNC_TIMEOUT_MS
+  )
+  await finishSync(confirmRes, summary.current_beijing_day)
 }
 
 async function uploadAndSync() {
   if (!selectedFile.value) return
   loading.value = true
-  const filename = selectedFile.value.name
   try {
     const formData = new FormData()
     formData.append('file', selectedFile.value)
-    const matchRes = await api('/distribution/match', 'POST', formData, undefined, 120_000)
-    await syncMatchResult(matchRes, filename)
+    const confirmRes = await api(
+      '/distribution/match?sync=1',
+      'POST',
+      formData,
+      undefined,
+      SYNC_TIMEOUT_MS
+    )
+    await finishSync(confirmRes, confirmRes.current_beijing_day)
   } catch (e) {
     ElMessage.error((e as Error).message || '上传同步失败，请检查文件格式')
   } finally {
@@ -134,7 +150,7 @@ async function loadSample(sample: 'pass' | 'fail') {
       'POST',
       undefined,
       undefined,
-      120_000
+      SYNC_TIMEOUT_MS
     )
     await syncMatchResult(matchRes, sample === 'pass' ? '审核通过样例.xlsx' : '审核不通过样例.xlsx')
   } catch (e) {

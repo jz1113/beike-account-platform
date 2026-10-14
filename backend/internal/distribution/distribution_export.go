@@ -122,7 +122,7 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		var confirmResult *DistributionConfirmResult
 		if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 			var e error
-			confirmResult, e = confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest)
+			confirmResult, e = confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest, false)
 			return e
 		}); err != nil {
 			return err

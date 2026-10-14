@@ -9,7 +9,7 @@ import (
 
 // MaskSupplierOrgs 为真时，高级管理员下载和界面里的供应商名称显示成一组、二组。
 // 与前端 frontend/src/utils/orgAlias.ts 的编号规则保持一致。
-const MaskSupplierOrgs = true
+const MaskSupplierOrgs = false
 
 // SupplierGroupNo 把从 0 开始的序号写成中文组号。
 func SupplierGroupNo(index int) string {

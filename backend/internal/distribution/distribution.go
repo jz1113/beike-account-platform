@@ -606,8 +606,11 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
+	filename := ""
+	syncNow := r.URL.Query().Get("sync") == "1"
 	var f *excelize.File
 	if sample := r.URL.Query().Get("sample"); sample == "pass" || sample == "fail" {
+		filename = sample + ".xlsx"
 		if !distributionSamplesEnabled() {
 			return platform.Invalid("样本载入已禁用，请直接上传客户评级 Excel")
 		}
@@ -631,6 +634,7 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		if strings.ToLower(filepath.Ext(h.Filename)) != ".xlsx" || h.Size > maxDistributionFile {
 			return platform.Invalid("仅支持不超过 50MB 的 .xlsx 文件")
 		}
+		filename = h.Filename
 		if f, err = excelize.OpenReader(file, distributionWorkbookOptions()); err != nil {
 			return platform.Invalid("解析 Excel 文件失败，请确认格式为 .xlsx")
 		}
@@ -645,7 +649,29 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}); err != nil {
 		return err
 	}
-	platform.Respond(w, 200, result)
+	if !syncNow {
+		platform.Respond(w, 200, result)
+		return nil
+	}
+	var confirmed *DistributionConfirmResult
+	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		var e error
+		confirmed, e = confirmDistributionData(r.Context(), tx, u, DistributionSyncRequest{
+			Rows:         result.Rows,
+			FilterOrg:    "ALL",
+			FilterStatus: "ALL",
+			FilterLevel:  "ALL",
+			Filename:     filename,
+		}, true)
+		return e
+	}); err != nil {
+		return err
+	}
+	platform.InvalidateReadCache()
+	platform.Respond(w, 200, struct {
+		*DistributionConfirmResult
+		CurrentBeijingDay string `json:"current_beijing_day"`
+	}{confirmed, result.Summary.CurrentBeijingDay})
 	return nil
 }
 
@@ -725,13 +751,16 @@ func ratingJSON(s CustomerState) string {
 	return string(b)
 }
 
-func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, req DistributionSyncRequest) (*DistributionConfirmResult, error) {
+func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, req DistributionSyncRequest, skipMatch bool) (*DistributionConfirmResult, error) {
 	if len(req.Rows) > maxDistributionRows {
 		return nil, platform.Invalid("单批最多 30 万行")
 	}
-	// 匹配结果必须由服务端按评级表内容重新计算，不信任客户端回传的账号 ID。
-	if err := applyMatches(ctx, tx, req.Rows); err != nil {
-		return nil, err
+	// 上传后立刻同步时，匹配已在同一次请求里算过，不再重跑。
+	// 单独确认时必须由服务端按评级表内容重新计算，不信任客户端回传的账号 ID。
+	if !skipMatch {
+		if err := applyMatches(ctx, tx, req.Rows); err != nil {
+			return nil, err
+		}
 	}
 	rows := filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
 	if len(rows) == 0 {
@@ -868,7 +897,7 @@ func Confirm(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var result *DistributionConfirmResult
 	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		var e error
-		result, e = confirmDistributionData(r.Context(), tx, u, req)
+		result, e = confirmDistributionData(r.Context(), tx, u, req, false)
 		return e
 	}); err != nil {
 		return err
