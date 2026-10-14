@@ -27,7 +27,7 @@ const props = defineProps<{
   rejectBlank?: boolean
   drawer?: boolean
 }>()
-const emit = defineEmits<{ close: []; 'rating-saved': []; 'state-change': [string] }>()
+const emit = defineEmits<{ 'rating-saved': []; 'state-change': [string] }>()
 const quickStates = [
   { key: 'total', label: '全部' },
   { key: 'pending', label: '待终审' },
@@ -282,7 +282,6 @@ watch(
         {{ detailLabel(state) }} · 数据明细 <small>共 {{ total.toLocaleString() }} 条</small>
       </h3>
       <div class="panel-heading-actions">
-        <el-button @click="$emit('close')">收起明细</el-button>
         <el-button :icon="Download" :loading="downloading" @click="downloadTable"
           >下载表格</el-button
         >

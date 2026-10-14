@@ -903,19 +903,6 @@
   color: #8694a9;
   margin: -8px 0 20px;
 }
-.dashboard-batch-note {
-  width: 220px;
-}
-.dashboard-batch-note .el-input__wrapper {
-  min-height: 32px;
-  border-radius: 8px;
-}
-.dashboard-batch-hint {
-  margin: 0 0 12px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: #6b7d95;
-}
 .dashboard-kpis article[role='button']:focus-visible {
   outline: 2px solid #487aff;
   outline-offset: 3px;

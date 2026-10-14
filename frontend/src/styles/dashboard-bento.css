@@ -1,22 +1,51 @@
 .workspace .content.dashboard-content .dashboard-filter {
   position: static;
 }
-.workspace .content.dashboard-content .dashboard-filter-bar {
+.workspace .content.dashboard-content .dashboard-filter-bar,
+.workspace .content.dashboard-content .dashboard-filter-line {
   flex-direction: row;
+  flex-wrap: nowrap;
   align-items: center;
   width: 100%;
+}
+.workspace .content.dashboard-content .dashboard-filter-actions {
+  margin-left: auto;
+}
+.workspace .content.dashboard-content .dashboard-filter-bar .dashboard-range .el-date-editor {
+  width: 250px;
+}
+.workspace .content.dashboard-content .dashboard-filter-bar .dashboard-org .el-select,
+.workspace .content.dashboard-content .dashboard-filter-bar .dashboard-time-basis .el-select {
+  width: 136px;
 }
 .workspace .content.dashboard-content .dashboard-filter-head {
   margin-bottom: 8px;
 }
+.dashboard-shortcuts {
+  height: 32px;
+  padding: 2px;
+  border: 0;
+  border-radius: 999px;
+  background: #eef3f8;
+  overflow: hidden;
+}
+.dashboard-shortcuts .el-button {
+  height: 28px;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: transparent;
+  color: #5c6b82;
+}
 .dashboard-shortcuts .el-button.is-range {
-  background: #eaf1ff;
+  background: #fff;
   color: #2457c2;
   font-weight: 650;
+  box-shadow: 0 1px 2px #1e3a5f14;
 }
 .dashboard-bento {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
+  align-items: stretch;
   gap: 14px;
   margin-bottom: 14px;
 }
@@ -28,6 +57,7 @@
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+  height: 100%;
   padding: 16px;
 }
 .bento-head,
@@ -70,7 +100,8 @@
   display: block;
   margin-top: 2px;
   font-family: var(--font-metric);
-  font-size: 32px;
+  font-size: 30px;
+  font-weight: 750;
   line-height: 1.1;
   letter-spacing: -0.6px;
   color: #24364c;
@@ -121,6 +152,9 @@ b.is-risk {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
 }
+.bento-foot {
+  margin-top: auto;
+}
 .bento-metric,
 .bento-foot-item {
   position: relative;
@@ -131,13 +165,22 @@ b.is-risk {
   background: #fff;
 }
 .bento-foot-item {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: center;
-  column-gap: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  min-width: 0;
 }
 .bento-foot-item small {
-  grid-column: 1 / -1;
+  white-space: nowrap;
+}
+.bento-foot-item .foot-text {
+  max-width: 100%;
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.4;
+  text-overflow: ellipsis;
   white-space: nowrap;
 }
 .bento-foot-item.is-static {
@@ -150,16 +193,68 @@ b.is-risk {
   white-space: nowrap;
 }
 .bento-card .level-board-card {
-  min-height: 92px;
+  min-height: 118px;
+  justify-content: center;
+}
+.level-mini {
+  display: block;
+  width: 100%;
+  height: 4px;
+  margin: 6px 0 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #eef2f6;
+}
+.level-mini i {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: currentColor;
+}
+.bento-card .level-board-card.lvl-S {
+  color: #b8860b;
+}
+.bento-card .level-board-card.lvl-A {
+  color: #2f9d71;
+}
+.bento-card .level-board-card.lvl-B {
+  color: #5b8def;
+}
+.bento-card .level-board-card.lvl-C {
+  color: #7c3aed;
+}
+.bento-card .level-board-card.lvl-D {
+  color: #7b8798;
 }
 .bento-metric strong,
 .bento-foot-item strong {
   display: block;
   margin-top: 4px;
-  font-size: 20px;
+  font-size: 22px;
+  font-weight: 700;
   line-height: 1.15;
   font-variant-numeric: tabular-nums;
   color: #24364c;
+}
+.bento-metric,
+.bento-foot-item,
+.bento-card .level-board-card {
+  transition:
+    transform 0.15s ease,
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.bento-metric:hover,
+.bento-foot-item:hover,
+.bento-card .level-board-card:hover {
+  transform: translateY(-1px);
+  border-color: #b8ccf0;
+  box-shadow: 0 6px 16px #315d9214;
+}
+.bento-foot-item.is-static:hover {
+  transform: none;
+  border-color: #e6edf5;
+  box-shadow: none;
 }
 .bento-metric[aria-pressed='true'] {
   border-color: #487aff;
@@ -219,6 +314,12 @@ b.is-risk {
   margin-left: 8px;
 }
 @media (max-width: 1100px) {
+  .workspace .content.dashboard-content .dashboard-filter-line {
+    flex-wrap: wrap;
+  }
+  .workspace .content.dashboard-content .dashboard-filter-actions {
+    margin-left: 0;
+  }
   .dashboard-bento,
   .bento-levels {
     grid-template-columns: 1fr;

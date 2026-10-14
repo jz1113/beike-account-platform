@@ -81,10 +81,18 @@ const trendOption = computed<any>(() => {
       }
     },
     legend: { top: 0, textStyle: { color: '#63748d' } },
-    grid: { left: 52, right: 48, top: 36, bottom: 46 },
+    grid: { left: 52, right: 48, top: 36, bottom: 52 },
     dataZoom: [
       { type: 'inside' },
-      { type: 'slider', height: 16, bottom: 8, borderColor: '#e6edf5', fillerColor: '#eaf1ff' }
+      {
+        type: 'slider',
+        height: 12,
+        bottom: 6,
+        borderColor: 'transparent',
+        backgroundColor: '#f3f6fa',
+        fillerColor: '#d9e6ff',
+        handleSize: 10
+      }
     ],
     xAxis: {
       type: 'category',
@@ -173,8 +181,8 @@ const funnelOption = computed<any>(() => ({
   series: [
     {
       type: 'funnel',
-      left: '4%',
-      width: '42%',
+      left: '8%',
+      width: '36%',
       top: 8,
       bottom: 8,
       minSize: '16%',
@@ -476,6 +484,23 @@ function onStructureClick(event: { dataIndex?: number; data?: unknown }) {
   justify-content: flex-end;
   gap: 10px;
   flex-wrap: wrap;
+}
+.insight-head :deep(.el-button-group) {
+  padding: 2px;
+  border-radius: 999px;
+  background: #eef3f8;
+}
+.insight-head :deep(.el-button-group .el-button) {
+  height: 26px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+}
+.insight-head :deep(.el-button-group .el-button--primary) {
+  background: #fff;
+  color: #2457c2;
+  box-shadow: 0 1px 2px #1e3a5f14;
 }
 .chart-canvas {
   height: 300px;

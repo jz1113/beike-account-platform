@@ -5,7 +5,7 @@ import { Download, Filter, InfoFilled, Refresh } from '@element-plus/icons-vue'
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useDashboardMetrics } from '../composables/useDashboardMetrics'
 import { RATING_LEVELS } from '../constants/rating'
-import { beijingToday, count, exportBatchFilename, exportBatchLabel } from '../utils/format'
+import { beijingToday, count, exportBatchFilename } from '../utils/format'
 import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 import type { NavPreset } from '../types/navigation'
 
@@ -41,10 +41,6 @@ const dashboardDetailOrgId = ref(0)
 const includeOrgReporter = ref(false)
 const peopleOrgFilter = ref(0)
 const makerLimit = ref<'10' | '50' | 'all'>('10')
-const exportBatchesOpen = ref(false)
-const exportBatchesLoading = ref(false)
-const exportBatches = ref<any[]>([])
-const downloadingId = ref<number | null>(null)
 const chartTab = ref<'overview' | 'orgs' | 'people'>('overview')
 const appliedBasis = ref<'storage' | 'distribute'>('storage')
 const detailStart = ref('')
@@ -240,9 +236,6 @@ function makerLabel(row: any) {
     !reporter.includes(orgName)
   const org = showOrg ? ` · ${orgName}` : ''
   return `${reporter}${group}${org}`
-}
-function maskedBatch<T extends { org_name?: string }>(row: T) {
-  return { ...row, org_name: aliasOrgName(row.org_name, props.organizations, props.global) }
 }
 function formatAvg(value: unknown) {
   if (!Number(value)) return '—'
@@ -498,38 +491,6 @@ function onDetailState(state: string) {
 }
 const detailOrgId = computed(() => dashboardDetailOrgId.value || dashboardAppliedOrg.value || 0)
 
-function openExportBatches() {
-  exportBatchesOpen.value = true
-  void loadExportBatches()
-}
-async function loadExportBatches() {
-  exportBatchesLoading.value = true
-  try {
-    exportBatches.value = await api('/exports')
-  } catch (e) {
-    ElMessage.error((e as Error).message)
-  } finally {
-    exportBatchesLoading.value = false
-  }
-}
-
-async function downloadExportBatch(row: {
-  id: number
-  created_at: string
-  batch_no?: number
-  org_name?: string
-}) {
-  if (downloadingId.value) return
-  downloadingId.value = row.id
-  try {
-    await download(`/exports/${row.id}/file`, exportBatchFilename(maskedBatch(row)))
-  } catch (e) {
-    ElMessage.error((e as Error).message)
-  } finally {
-    downloadingId.value = null
-  }
-}
-
 async function dashboardExport() {
   if (busy.value) return
   busy.value = true
@@ -552,17 +513,9 @@ async function dashboardExport() {
       )
       return
     }
-    exportBatchesOpen.value = true
-    await loadExportBatches()
-    const row = exportBatches.value.find((item) => Number(item.id) === Number(result.id)) || {
-      id: result.id,
-      created_at: new Date().toISOString(),
-      note: ''
-    }
-    ElMessage.success(
-      `已生成 ${exportBatchLabel(maskedBatch(row))}，共 ${result.accepted} 条。丢失后可重新下载`
-    )
-    await download(`/exports/${result.id}/file`, exportBatchFilename(maskedBatch(row)))
+    const row = { id: result.id, created_at: new Date().toISOString() }
+    ElMessage.success(`已导出 ${result.accepted} 条，文件已开始下载`)
+    await download(`/exports/${result.id}/file`, exportBatchFilename(row))
   } catch (e) {
     ElMessage.error((e as Error).message)
   } finally {
@@ -665,10 +618,9 @@ defineExpose({ refresh: load })
               >（{{ count(summary.ready) }}）</span
             ></el-button
           >
-          <el-button v-if="global" @click="openExportBatches">导出批次</el-button>
           <el-tooltip
             v-if="global"
-            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响。括号里的数字是当前筛选下的待导出。已生成的文件可在「导出批次」中重新下载。"
+            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响。括号里的数字是当前筛选下的待导出。历史文件可在「导入/导出」中重新下载。"
             placement="top"
           >
             <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
@@ -841,7 +793,9 @@ defineExpose({ refresh: load })
         </div>
         <button type="button" class="bento-foot-item" @click="openTopReject">
           <span>高频驳回</span>
-          <strong class="foot-ellipsis">{{ topRejectReason || '—' }}</strong>
+          <strong class="foot-text" :title="topRejectReason || undefined">{{
+            topRejectReason || '—'
+          }}</strong>
           <small>点击查看该原因的账号</small>
         </button>
       </div>
@@ -889,6 +843,9 @@ defineExpose({ refresh: load })
         >
           <span class="level-letter">{{ lvl }} 级</span>
           <strong>{{ count(dashboardApprovedLevelStats[lvl] || 0) }}</strong>
+          <span class="level-mini"
+            ><i :style="{ width: approvedLevelPercent(lvl) + '%' }"></i
+          ></span>
           <small>评级 {{ approvedLevelPercent(lvl) }}%</small>
           <small>分发 {{ shareText(dashboardApprovedLevelStats[lvl], summary.distributed) }}</small>
         </button>
@@ -1297,41 +1254,6 @@ defineExpose({ refresh: load })
       :reject-blank="detailReasonBlank"
       @state-change="onDetailState"
       @rating-saved="load(true)"
-      @close="closeDetail()"
     />
   </el-drawer>
-
-  <el-dialog
-    v-if="global"
-    v-model="exportBatchesOpen"
-    title="导出批次"
-    width="680px"
-    append-to-body
-  >
-    <p class="dashboard-batch-hint">按「机构-日期-批次」分辨。表格丢失后，点对应行重新下载。</p>
-    <el-table
-      v-loading="exportBatchesLoading"
-      :data="exportBatches"
-      empty-text="暂无导出批次"
-      max-height="420"
-    >
-      <el-table-column label="机构-日期-批次" min-width="360">
-        <template #default="{ row }">{{ exportBatchLabel(maskedBatch(row)) }}</template>
-      </el-table-column>
-      <el-table-column prop="accepted" label="导出条数" width="110" />
-      <el-table-column label="操作" width="120" fixed="right">
-        <template #default="{ row }">
-          <el-button
-            link
-            type="primary"
-            :disabled="!row.accepted"
-            :loading="downloadingId === row.id"
-            @click="downloadExportBatch(row)"
-          >
-            重新下载
-          </el-button>
-        </template>
-      </el-table-column>
-    </el-table>
-  </el-dialog>
 </template>
