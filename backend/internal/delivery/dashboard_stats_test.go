@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +51,15 @@ func TestTruncateTrendBucketWeek(t *testing.T) {
 	}
 	if got := truncateTrendBucket(wednesday, "day"); !got.Equal(time.Date(2026, 10, 14, 0, 0, 0, 0, platform.Beijing)) {
 		t.Fatalf("day = %s", got)
+	}
+}
+
+func TestBlankRejectReasonSQL(t *testing.T) {
+	sql := blankRejectReasonSQL()
+	for _, item := range []string{"''", "'-'", "'—'", "'--'", "'无'", "'暂无'"} {
+		if !strings.Contains(sql, item) {
+			t.Fatalf("missing %s in %s", item, sql)
+		}
 	}
 }
 

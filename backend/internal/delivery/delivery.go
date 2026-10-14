@@ -120,7 +120,7 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 	}
 	switch {
 	case r.URL.Query().Get("customer_reject_blank") == "true":
-		filter += ` AND btrim(a.customer_reject_reason)=''`
+		filter += ` AND ` + blankRejectReasonSQL()
 	default:
 		if reason := strings.TrimSpace(r.URL.Query().Get("customer_reject_reason")); reason != "" {
 			args = append(args, reason)

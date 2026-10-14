@@ -3,12 +3,24 @@ package delivery
 import (
 	"context"
 	"fmt"
+	"strings"
 	"time"
 
 	"beike/internal/platform"
 
 	"github.com/jackc/pgx/v5"
 )
+
+// 评级表里用这些占位表示没有填写驳回原因。
+var blankRejectReasons = []string{"", "-", "—", "--", "无", "暂无"}
+
+func blankRejectReasonSQL() string {
+	quoted := make([]string, len(blankRejectReasons))
+	for i, item := range blankRejectReasons {
+		quoted[i] = "'" + strings.ReplaceAll(item, "'", "''") + "'"
+	}
+	return "btrim(a.customer_reject_reason) IN (" + strings.Join(quoted, ",") + ")"
+}
 
 // dashboardTrendBounds 决定趋势图的分桶。未选日期时只展示近 30 天；跨度超过 90 天按周。
 // bounded 为真时 from/to 是可补齐空档的闭开区间。
@@ -108,11 +120,16 @@ GROUP BY 1 ORDER BY 1`, bucket, timeCol, accountTimeFilter, timeCol, timeCol)
 	result["daily_trend"] = trends
 	result["trend_bucket"] = bucket
 
-	reasonSQL := fmt.Sprintf(`SELECT CASE WHEN btrim(a.customer_reject_reason)='' THEN '' ELSE btrim(a.customer_reject_reason) END AS reason,
-count(*)::bigint AS total
+	var blankCount int64
+	blankSQL := fmt.Sprintf(`SELECT count(*)::bigint FROM accounts a WHERE a.customer_audit_status='审核不通过' AND %s AND %s`, blankRejectReasonSQL(), accountTimeFilter)
+	if err = tx.QueryRow(ctx, blankSQL, accountArgs...).Scan(&blankCount); err != nil {
+		return err
+	}
+	result["reject_reason_blank"] = blankCount
+	reasonSQL := fmt.Sprintf(`SELECT btrim(a.customer_reject_reason) AS reason, count(*)::bigint AS total
 FROM accounts a
-WHERE a.customer_audit_status='审核不通过' AND %s
-GROUP BY 1 ORDER BY total DESC, reason LIMIT 10`, accountTimeFilter)
+WHERE a.customer_audit_status='审核不通过' AND NOT (%s) AND %s
+GROUP BY 1 ORDER BY total DESC, reason LIMIT 10`, blankRejectReasonSQL(), accountTimeFilter)
 	reasonRows, err := tx.Query(ctx, reasonSQL, accountArgs...)
 	if err != nil {
 		return err

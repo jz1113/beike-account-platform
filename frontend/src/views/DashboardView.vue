@@ -1,14 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue'
 import { ElMessage } from '../plugins/element'
-import {
-  Clock,
-  Download,
-  Filter,
-  InfoFilled,
-  OfficeBuilding,
-  Refresh
-} from '@element-plus/icons-vue'
+import { Download, Filter, InfoFilled, Refresh } from '@element-plus/icons-vue'
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useDashboardMetrics } from '../composables/useDashboardMetrics'
 import { RATING_LEVELS } from '../constants/rating'
@@ -100,10 +93,6 @@ const {
 )
 
 const supplierOrgs = computed(() => props.organizations.filter((o) => o.kind === 'SUPPLIER'))
-const appliedOrgName = computed(() => {
-  const name = supplierOrgs.value.find((o) => o.id === dashboardAppliedOrg.value)?.name
-  return name ? aliasOrgName(name, props.organizations, props.global) : allOrgsLabel(props.global)
-})
 const makers = computed(() => summary.value.makers || [])
 const orgMakers = computed(() => summary.value.org_makers || [])
 const makersFiltered = computed(() => {
@@ -348,6 +337,66 @@ function showRate(value: number) {
   if (value < 0) return '—'
   return rateNumber(value)
 }
+const settledRate = computed(() => {
+  const distributed = Number(summary.value.distributed || 0)
+  if (!distributed) return null
+  const settled =
+    Number(summary.value.customer_approved || 0) + Number(summary.value.customer_rejected || 0)
+  return Math.round((settled / distributed) * 1000) / 10
+})
+const topRejectReason = computed(() => String(summary.value.reject_reasons?.[0]?.reason || ''))
+const ordinaryCount = computed(
+  () =>
+    Number(dashboardApprovedLevelStats.value.B || 0) +
+    Number(dashboardApprovedLevelStats.value.C || 0) +
+    Number(dashboardApprovedLevelStats.value.D || 0)
+)
+const ratingCoverage = computed(() => {
+  const approved = Number(summary.value.customer_approved || 0)
+  if (!approved) return null
+  return Math.round((dashboardApprovedLevelTotal.value / approved) * 1000) / 10
+})
+const reviewSegments = computed(() => {
+  const rows = [
+    {
+      key: 'customer_approved',
+      color: '#2f9d71',
+      value: Number(summary.value.customer_approved || 0)
+    },
+    {
+      key: 'customer_pending',
+      color: '#d5a345',
+      value: Number(summary.value.customer_pending || 0)
+    },
+    {
+      key: 'customer_rejected',
+      color: '#d45b6a',
+      value: Number(summary.value.customer_rejected || 0)
+    }
+  ]
+  if (props.global) {
+    rows.push({
+      key: 'pending_distribution',
+      color: '#8b9cb3',
+      value: Number(summary.value.pending_distribution || 0)
+    })
+  }
+  return rows
+})
+const reviewSegmentTotal = computed(() =>
+  reviewSegments.value.reduce((sum, item) => sum + item.value, 0)
+)
+function reviewWidth(value: number) {
+  if (!reviewSegmentTotal.value) return '0%'
+  return `${(value / reviewSegmentTotal.value) * 100}%`
+}
+function openTopReject() {
+  if (!topRejectReason.value) {
+    openDashboardDetail('customer_rejected')
+    return
+  }
+  openRejectReason({ reason: topRejectReason.value, blank: false })
+}
 function selectApprovedLevel(level: string) {
   dashboardLevelFilter.value = level
   openDashboardDetail('customer_approved')
@@ -543,43 +592,25 @@ defineExpose({ refresh: load })
         <el-icon><InfoFilled /></el-icon>
         每日 00:00 至 23:59（当前状态：<em>可查询</em>）
       </p>
-      <div class="filter-pills">
-        <span>
-          <el-icon><Clock /></el-icon>
-          时间：{{
-            dashboardAppliedStart || dashboardAppliedEnd
-              ? (dashboardAppliedStart || '不限') + ' 至 ' + (dashboardAppliedEnd || '不限')
-              : '不限'
-          }}
-        </span>
-        <span>
-          <el-icon><Filter /></el-icon>
-          维度：{{ distributeBasis ? '分发数据时间' : '提报时间' }}
-        </span>
-        <span v-if="global">
-          <el-icon><OfficeBuilding /></el-icon>
-          {{ orgFieldLabel(true) }}：{{ appliedOrgName }}
-        </span>
-      </div>
     </div>
     <div class="dashboard-filter-bar">
-      <label v-if="global" class="dashboard-time-basis dashboard-org">
-        <span>{{ orgFieldLabel(true) }}</span>
-        <el-select
-          v-model="dashboardOrg"
-          :aria-label="orgFieldLabel(true) + '筛选'"
-          @change="applyDashboard"
-        >
-          <el-option :label="allOrgsLabel(true)" :value="0" />
-          <el-option
-            v-for="o in supplierOrgs"
-            :key="o.id"
-            :label="aliasOrgName(o.name, organizations, true)"
-            :value="o.id"
-          />
-        </el-select>
-      </label>
       <div class="dashboard-filter-line">
+        <label v-if="global" class="dashboard-time-basis dashboard-org">
+          <span>{{ orgFieldLabel(true) }}</span>
+          <el-select
+            v-model="dashboardOrg"
+            :aria-label="orgFieldLabel(true) + '筛选'"
+            @change="applyDashboard"
+          >
+            <el-option :label="allOrgsLabel(true)" :value="0" />
+            <el-option
+              v-for="o in supplierOrgs"
+              :key="o.id"
+              :label="aliasOrgName(o.name, organizations, true)"
+              :value="o.id"
+            />
+          </el-select>
+        </label>
         <label class="dashboard-range">
           <span>时间</span>
           <el-date-picker
@@ -740,6 +771,21 @@ defineExpose({ refresh: load })
           >
         </div>
       </div>
+      <div
+        class="split-bar"
+        role="img"
+        :aria-label="reviewSegments.map((item) => item.key + ' ' + item.value).join('，')"
+      >
+        <i
+          v-for="item in reviewSegments"
+          :key="item.key"
+          :style="{
+            width: reviewWidth(item.value),
+            background: item.color,
+            minWidth: item.value ? '4px' : '0'
+          }"
+        ></i>
+      </div>
       <div class="bento-metrics">
         <button
           type="button"
@@ -785,6 +831,18 @@ defineExpose({ refresh: load })
           <span>待评级</span>
           <strong>{{ count(summary.pending_distribution) }}</strong>
           <small>占已导出 {{ shareText(summary.pending_distribution, summary.exported) }}</small>
+        </button>
+      </div>
+      <div class="bento-foot">
+        <div class="bento-foot-item is-static">
+          <span>已审结率</span>
+          <strong>{{ settledRate == null ? '—' : rateNumber(settledRate) }}</strong>
+          <small>通过与不通过占已分发</small>
+        </div>
+        <button type="button" class="bento-foot-item" @click="openTopReject">
+          <span>高频驳回</span>
+          <strong class="foot-ellipsis">{{ topRejectReason || '—' }}</strong>
+          <small>点击查看该原因的账号</small>
         </button>
       </div>
     </section>
@@ -836,6 +894,22 @@ defineExpose({ refresh: load })
         </button>
       </div>
       <p v-else class="dashboard-level-board-empty">暂无评级数据。上传评级表并同步后显示各级数量</p>
+      <div class="bento-foot">
+        <div class="bento-foot-item is-static">
+          <span>评级覆盖率</span>
+          <strong>{{ ratingCoverage == null ? '—' : rateNumber(ratingCoverage) }}</strong>
+          <small>已评级 {{ count(dashboardApprovedLevelTotal) }}</small>
+        </div>
+        <button
+          type="button"
+          class="bento-foot-item"
+          @click="openDashboardDetail('customer_approved')"
+        >
+          <span>B+C+D 普通号</span>
+          <strong>{{ count(ordinaryCount) }}</strong>
+          <small>点击查看已通过账号</small>
+        </button>
+      </div>
     </section>
   </div>
 
@@ -876,6 +950,7 @@ defineExpose({ refresh: load })
     :trend-caption="trendCaption"
     :total-label="accountTotalLabel"
     :reasons="summary.reject_reasons || []"
+    :reject-blank="Number(summary.reject_reason_blank || 0)"
     :platforms="summary.platform_stats || []"
     :categories="summary.category_stats || []"
     :funnel="dashboardFunnelRates"

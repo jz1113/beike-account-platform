@@ -1,8 +1,13 @@
 .workspace .content.dashboard-content .dashboard-filter {
-  position: sticky;
-  top: 68px;
-  z-index: 12;
-  background: #fff;
+  position: static;
+}
+.workspace .content.dashboard-content .dashboard-filter-bar {
+  flex-direction: row;
+  align-items: center;
+  width: 100%;
+}
+.workspace .content.dashboard-content .dashboard-filter-head {
+  margin-bottom: 8px;
 }
 .dashboard-shortcuts .el-button.is-range {
   background: #eaf1ff;
@@ -26,8 +31,7 @@
   padding: 16px;
 }
 .bento-head,
-.bento-hero,
-.bento-foot-item {
+.bento-hero {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -126,6 +130,28 @@ b.is-risk {
   border-radius: 12px;
   background: #fff;
 }
+.bento-foot-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  column-gap: 8px;
+}
+.bento-foot-item small {
+  grid-column: 1 / -1;
+  white-space: nowrap;
+}
+.bento-foot-item.is-static {
+  cursor: default;
+}
+.foot-ellipsis {
+  max-width: 9em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.bento-card .level-board-card {
+  min-height: 92px;
+}
 .bento-metric strong,
 .bento-foot-item strong {
   display: block;
@@ -202,9 +228,6 @@ b.is-risk {
   }
 }
 @media (max-width: 600px) {
-  .workspace .content.dashboard-content .dashboard-filter {
-    top: 0;
-  }
   .bento-metrics,
   .bento-foot,
   .bento-levels {

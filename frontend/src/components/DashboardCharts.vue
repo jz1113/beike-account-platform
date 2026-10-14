@@ -3,7 +3,12 @@ import { computed, ref } from 'vue'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { BarChart, FunnelChart, LineChart, PieChart } from 'echarts/charts'
-import { GridComponent, LegendComponent, TooltipComponent } from 'echarts/components'
+import {
+  DataZoomComponent,
+  GridComponent,
+  LegendComponent,
+  TooltipComponent
+} from 'echarts/components'
 import VChart from 'vue-echarts'
 import type { DashboardFunnelStep } from '../composables/useDashboardMetrics'
 import { count } from '../utils/format'
@@ -14,6 +19,7 @@ use([
   FunnelChart,
   LineChart,
   PieChart,
+  DataZoomComponent,
   GridComponent,
   LegendComponent,
   TooltipComponent
@@ -25,6 +31,7 @@ const props = defineProps<{
   trendCaption: string
   totalLabel: string
   reasons: any[]
+  rejectBlank: number
   platforms: any[]
   categories: any[]
   funnel: DashboardFunnelStep[]
@@ -38,6 +45,7 @@ const emit = defineEmits<{
 }>()
 
 const structureMode = ref<'platform' | 'category'>('platform')
+const trendMode = ref<'all' | 'review'>('all')
 const axisText = { color: '#7b8ca4', fontSize: 12 }
 const splitLine = { lineStyle: { color: '#eef2f7' } }
 
@@ -73,7 +81,11 @@ const trendOption = computed<any>(() => {
       }
     },
     legend: { top: 0, textStyle: { color: '#63748d' } },
-    grid: { left: 52, right: 48, top: 40, bottom: 28 },
+    grid: { left: 52, right: 48, top: 36, bottom: 46 },
+    dataZoom: [
+      { type: 'inside' },
+      { type: 'slider', height: 16, bottom: 8, borderColor: '#e6edf5', fillerColor: '#eaf1ff' }
+    ],
     xAxis: {
       type: 'category',
       data: rows.map((row) => row.bucket),
@@ -93,13 +105,17 @@ const trendOption = computed<any>(() => {
       }
     ],
     series: [
-      {
-        name: props.totalLabel,
-        type: 'bar',
-        data: rows.map((row) => amount(row.total)),
-        barMaxWidth: 14,
-        itemStyle: { borderRadius: [3, 3, 0, 0] }
-      },
+      ...(trendMode.value === 'all'
+        ? [
+            {
+              name: props.totalLabel,
+              type: 'bar',
+              data: rows.map((row) => amount(row.total)),
+              barMaxWidth: 14,
+              itemStyle: { borderRadius: [3, 3, 0, 0] }
+            }
+          ]
+        : []),
       {
         name: '客户通过',
         type: 'bar',
@@ -131,28 +147,18 @@ const trendOption = computed<any>(() => {
 })
 
 const reasonRows = computed(() => (props.reasons || []).slice(0, 8))
-const reasonOption = computed<any>(() => {
-  const rows = [...reasonRows.value].reverse()
-  return {
-    tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-    grid: { left: 12, right: 24, top: 8, bottom: 8, containLabel: true },
-    xAxis: { type: 'value', axisLabel: axisText, splitLine },
-    yAxis: {
-      type: 'category',
-      data: rows.map((row) => labelOf(row.reason, '未填写原因')),
-      axisLabel: { ...axisText, width: 128, overflow: 'truncate' }
-    },
-    series: [
-      {
-        type: 'bar',
-        data: rows.map((row) => amount(row.total)),
-        barMaxWidth: 16,
-        itemStyle: { color: '#d45b6a', borderRadius: [0, 4, 4, 0] },
-        cursor: 'pointer'
-      }
-    ]
-  }
-})
+const reasonMax = computed(() =>
+  reasonRows.value.reduce((max, row) => Math.max(max, amount(row.total)), 0)
+)
+const reasonBase = computed(
+  () =>
+    reasonRows.value.reduce((sum, row) => sum + amount(row.total), 0) + amount(props.rejectBlank)
+)
+function reasonShare(value: number) {
+  if (!reasonBase.value) return '—'
+  const rounded = Math.round((value / reasonBase.value) * 1000) / 10
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`
+}
 
 const funnelOption = computed<any>(() => ({
   tooltip: {
@@ -167,16 +173,32 @@ const funnelOption = computed<any>(() => ({
   series: [
     {
       type: 'funnel',
-      left: '6%',
-      width: '52%',
+      left: '4%',
+      width: '42%',
       top: 8,
       bottom: 8,
       minSize: '16%',
       sort: 'none',
       gap: 4,
-      label: { position: 'right', color: '#4a5d78', fontSize: 12, formatter: '{b}  {c}' },
+      label: {
+        position: 'right',
+        color: '#4a5d78',
+        fontSize: 12,
+        formatter: (item: { dataIndex: number }) => {
+          const step = props.funnel[item.dataIndex]
+          if (!step) return ''
+          const rate = step.key === 'total' ? '' : ` (${step.rate}%)`
+          return `${step.label}  ${count(step.value)}${rate}`
+        }
+      },
       itemStyle: { borderWidth: 0 },
-      data: props.funnel.map((step) => ({ name: step.label, value: step.value }))
+      data: props.funnel.map((step, index) => ({
+        name: step.label,
+        value: step.value,
+        itemStyle: {
+          color: ['#8fb4f5', '#5b8def', '#43af87', '#2f9d71', '#1f8a62', '#d4a017'][index]
+        }
+      }))
     }
   ]
 }))
@@ -252,12 +274,30 @@ function onTrendClick(event: { dataIndex?: number }) {
   const bucket = props.trend[event.dataIndex ?? -1]?.bucket
   if (bucket) emit('trend', String(bucket))
 }
-function onReasonClick(event: { dataIndex?: number }) {
-  const rows = [...reasonRows.value].reverse()
-  const row = rows[event.dataIndex ?? -1]
-  if (!row) return
+function openReason(row: { reason?: string }) {
   const reason = String(row.reason || '').trim()
   emit('reason', { reason, blank: !reason })
+}
+function structureName(row: any) {
+  return structureMode.value === 'platform'
+    ? labelOf(row.platform, '未填写')
+    : labelOf(row.category, '未分类')
+}
+function structurePass(row: any) {
+  const approved = amount(row.customer_approved)
+  const base =
+    structureMode.value === 'platform'
+      ? amount(row.distributed) || amount(row.total)
+      : amount(row.total)
+  if (!base) return '—'
+  const rounded = Math.round((approved / base) * 1000) / 10
+  return Number.isInteger(rounded) ? `${rounded}%` : `${rounded.toFixed(1)}%`
+}
+function openStructure(row: any) {
+  const name = structureName(row)
+  if (!name || name === '未填写' || name === '未分类') return
+  if (structureMode.value === 'platform') emit('platform', String(row.platform || '').trim())
+  else emit('category', String(row.category || '').trim())
 }
 function onStructureClick(event: { dataIndex?: number; data?: unknown }) {
   const point =
@@ -278,7 +318,23 @@ function onStructureClick(event: { dataIndex?: number; data?: unknown }) {
     <section class="panel insight-trend">
       <div class="insight-head">
         <h3>每日趋势</h3>
-        <span>{{ trendCaption }} · 点击某一天查看明细</span>
+        <div class="insight-tools">
+          <span>{{ trendCaption }} · 可缩放，点击某一天查看明细</span>
+          <el-button-group>
+            <el-button
+              size="small"
+              :type="trendMode === 'all' ? 'primary' : 'default'"
+              @click="trendMode = 'all'"
+              >全部指标</el-button
+            >
+            <el-button
+              size="small"
+              :type="trendMode === 'review' ? 'primary' : 'default'"
+              @click="trendMode = 'review'"
+              >仅看客户审核</el-button
+            >
+          </el-button-group>
+        </div>
       </div>
       <v-chart
         v-if="trend.length"
@@ -305,16 +361,36 @@ function onStructureClick(event: { dataIndex?: number; data?: unknown }) {
     <section class="panel">
       <div class="insight-head">
         <h3>客户不通过原因</h3>
-        <span>Top 8 · 点击查看对应账号</span>
+        <button
+          v-if="rejectBlank"
+          type="button"
+          class="blank-reason"
+          @click="emit('reason', { reason: '', blank: true })"
+        >
+          未注明原因 {{ count(rejectBlank) }}
+        </button>
+        <span v-else>点击原因查看账号</span>
       </div>
-      <v-chart
-        v-if="reasonRows.length"
-        class="chart-canvas"
-        :option="reasonOption"
-        autoresize
-        @click="onReasonClick"
-      />
-      <el-empty v-else description="当前筛选下没有客户不通过记录" :image-size="70" />
+      <div v-if="reasonRows.length" class="reason-list">
+        <button
+          v-for="row in reasonRows"
+          :key="row.reason"
+          type="button"
+          class="reason-row"
+          @click="openReason(row)"
+        >
+          <span class="reason-line">
+            <b>{{ row.reason }}</b>
+            <em>{{ count(row.total) }} · {{ reasonShare(amount(row.total)) }}</em>
+          </span>
+          <i
+            ><s
+              :style="{ width: reasonMax ? (amount(row.total) / reasonMax) * 100 + '%' : '0' }"
+            ></s
+          ></i>
+        </button>
+      </div>
+      <el-empty v-else description="当前筛选下没有写明的不通过原因" :image-size="70" />
     </section>
     <section class="panel">
       <div class="insight-head">
@@ -334,13 +410,30 @@ function onStructureClick(event: { dataIndex?: number; data?: unknown }) {
           >
         </el-button-group>
       </div>
-      <v-chart
-        v-if="structureRows.length"
-        class="chart-canvas"
-        :option="structureOption"
-        autoresize
-        @click="onStructureClick"
-      />
+      <div v-if="structureRows.length" class="structure-layout">
+        <v-chart
+          class="chart-canvas structure-chart"
+          :option="structureOption"
+          autoresize
+          @click="onStructureClick"
+        />
+        <div class="structure-table">
+          <div class="structure-head">
+            <span>名称</span><span>提报</span><span>客户通过</span><span>通过率</span>
+          </div>
+          <button
+            v-for="row in structureRows"
+            :key="structureName(row)"
+            type="button"
+            @click="openStructure(row)"
+          >
+            <span>{{ structureName(row) }}</span>
+            <span>{{ count(row.total) }}</span>
+            <span>{{ count(row.customer_approved) }}</span>
+            <span>{{ structurePass(row) }}</span>
+          </button>
+        </div>
+      </div>
       <el-empty v-else description="暂无分布数据" :image-size="70" />
     </section>
   </div>
@@ -377,8 +470,115 @@ function onStructureClick(event: { dataIndex?: number; data?: unknown }) {
   font-size: 12px;
   color: #7b8ca4;
 }
+.insight-tools {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+}
 .chart-canvas {
   height: 300px;
+}
+.blank-reason {
+  border: 1px solid #f3d0d0;
+  background: #fff7f7;
+  color: #c4475b;
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.reason-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: 300px;
+  overflow: auto;
+}
+.reason-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+}
+.reason-line {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  align-items: flex-start;
+}
+.reason-line b {
+  font-weight: 550;
+  color: #31435f;
+  line-height: 1.45;
+}
+.reason-line em {
+  flex-shrink: 0;
+  font-style: normal;
+  font-size: 12px;
+  color: #7b8ca4;
+}
+.reason-row i {
+  display: block;
+  height: 8px;
+  border-radius: 999px;
+  background: #f6e8ea;
+}
+.reason-row s {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #d45b6a;
+}
+.structure-layout {
+  display: grid;
+  grid-template-columns: minmax(160px, 0.8fr) minmax(0, 1.2fr);
+  gap: 8px;
+  align-items: center;
+}
+.structure-chart {
+  height: 240px;
+}
+.structure-table {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+.structure-head,
+.structure-table button {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) repeat(3, minmax(52px, 0.7fr));
+  gap: 6px;
+  align-items: center;
+}
+.structure-head {
+  font-size: 12px;
+  color: #8b98ab;
+}
+.structure-table button {
+  border: 0;
+  background: transparent;
+  padding: 6px 0;
+  text-align: right;
+  cursor: pointer;
+  color: #31435f;
+  border-radius: 8px;
+}
+.structure-table button span:first-child {
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.structure-table button:hover {
+  background: #f5f8ff;
 }
 @media (max-width: 1100px) {
   .dashboard-insight {
