@@ -20,6 +20,75 @@ func TestReadCacheExpiresAndClears(t *testing.T) {
 	}
 }
 
+func TestLoadDashboardRejectsOtherFilterAndCaches(t *testing.T) {
+	InvalidateReadCache()
+	started := make(chan struct{})
+	releaseHold := make(chan struct{})
+	var calls atomic.Int32
+	var group sync.WaitGroup
+	group.Add(2)
+	go func() {
+		defer group.Done()
+		got, err := LoadDashboard("dash-a", time.Minute, func() (any, error) {
+			calls.Add(1)
+			close(started)
+			<-releaseHold
+			return 1, nil
+		})
+		if err != nil || got.(int) != 1 {
+			t.Errorf("owner %v %v", got, err)
+		}
+	}()
+	<-started
+	go func() {
+		defer group.Done()
+		got, err := LoadDashboard("dash-a", time.Minute, func() (any, error) {
+			calls.Add(1)
+			return 9, nil
+		})
+		if err != nil || got.(int) != 1 {
+			t.Errorf("same filter %v %v", got, err)
+		}
+	}()
+	_, err := LoadDashboard("dash-b", time.Minute, func() (any, error) {
+		t.Errorf("other filter should not compute")
+		return 2, nil
+	})
+	if err == nil || err.Error() != "看板正在统计，请稍后再试" {
+		t.Fatalf("other filter: %v", err)
+	}
+	close(releaseHold)
+	group.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("compute ran %d times", calls.Load())
+	}
+	got, err := LoadDashboard("dash-a", time.Minute, func() (any, error) {
+		t.Fatal("cached dashboard recomputed")
+		return nil, nil
+	})
+	if err != nil || got.(int) != 1 {
+		t.Fatalf("cache %v %v", got, err)
+	}
+}
+
+func TestReadStaleSurvivesFreshExpiry(t *testing.T) {
+	InvalidateReadCache()
+	WriteCacheFor("total", 4, time.Millisecond)
+	WriteStale("total", 4)
+	time.Sleep(5 * time.Millisecond)
+	if _, ok := ReadCache("total"); ok {
+		t.Fatal("fresh cache should expire")
+	}
+	got, ok := ReadStale("total")
+	if !ok || got.(int) != 4 {
+		t.Fatalf("stale %v %v", got, ok)
+	}
+	InvalidateReadCache()
+	if _, ok = ReadStale("total"); ok {
+		t.Fatal("stale still present")
+	}
+}
+
 func TestLoadOrComputeRunsOnce(t *testing.T) {
 	InvalidateReadCache()
 	var calls atomic.Int32

@@ -120,7 +120,7 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}
 	if req.SyncOnExport {
 		var confirmResult *DistributionConfirmResult
-		if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		if err := platform.HeavyTransaction(r.Context(), u, platform.Invalid("已有分发正在写入"), func(tx pgx.Tx) error {
 			var e error
 			confirmResult, e = confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest, false)
 			return e

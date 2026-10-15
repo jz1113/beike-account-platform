@@ -10,6 +10,24 @@ import (
 	"beike/internal/platform"
 )
 
+func TestDistributionInsertBoundsSplitsEvery400(t *testing.T) {
+	if distributionInsertBounds(0, 400) != nil {
+		t.Fatal("empty")
+	}
+	one := distributionInsertBounds(400, 400)
+	if len(one) != 1 || one[0] != [2]int{0, 400} {
+		t.Fatalf("exact %#v", one)
+	}
+	two := distributionInsertBounds(401, 400)
+	if len(two) != 2 || two[0] != [2]int{0, 400} || two[1] != [2]int{400, 401} {
+		t.Fatalf("overflow %#v", two)
+	}
+	full := distributionInsertBounds(800, 400)
+	if len(full) != 2 || full[1] != [2]int{400, 800} {
+		t.Fatalf("two full %#v", full)
+	}
+}
+
 func TestParseDistributeTime(t *testing.T) {
 	fallback := time.Date(2026, 1, 1, 0, 0, 0, 0, platform.Beijing)
 	cases := map[string]time.Time{

@@ -5,6 +5,7 @@ import (
 	"beike/internal/platform"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -13,13 +14,30 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/xuri/excelize/v2"
 )
 
 const (
-	maxDistributionRows = 300000
-	maxDistributionFile = 50 << 20
+	maxDistributionRows     = 300000
+	maxDistributionFile     = 50 << 20
+	distributionInsertBatch = 400
 )
+
+func distributionInsertBounds(n, size int) [][2]int {
+	if n <= 0 || size <= 0 {
+		return nil
+	}
+	out := make([][2]int, 0, (n+size-1)/size)
+	for start := 0; start < n; start += size {
+		end := start + size
+		if end > n {
+			end = n
+		}
+		out = append(out, [2]int{start, end})
+	}
+	return out
+}
 
 // DistributionRow 客户评级表单行数据及库内对准结果。
 type DistributionRow struct {
@@ -675,7 +693,7 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return nil
 	}
 	var confirmed *DistributionConfirmResult
-	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+	if err := platform.HeavyTransaction(r.Context(), u, platform.Invalid("已有分发正在写入"), func(tx pgx.Tx) error {
 		var e error
 		confirmed, e = confirmDistributionData(r.Context(), tx, u, DistributionSyncRequest{
 			Rows:         result.Rows,
@@ -840,7 +858,14 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	if filename == "" {
 		filename = "客户评级分发表"
 	}
+	if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout','3s',true)`); err != nil {
+		return nil, err
+	}
 	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811102)`); err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "55P03" {
+			return nil, platform.Invalid("已有分发正在写入")
+		}
 		return nil, err
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO distribution_batches(actor_id,filename,total,matched,synced,approved,rejected,batch_day,day_seq) SELECT $1,$2,$3,$4,0,$5,$6,t.day,COALESCE((SELECT MAX(b.day_seq) FROM distribution_batches b WHERE b.batch_day=t.day),0)+1 FROM (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t RETURNING id,to_char(batch_day,'YYYY-MM-DD'),day_seq,to_char(batch_day,'YYYY-MM-DD') || ' 第' || day_seq::text || '批'`, u.ID, filename, len(rows), res.Matched, res.Approved, res.Rejected).Scan(&res.BatchId, &res.BatchDay, &res.DaySeq, &res.BatchLabel); err != nil {
@@ -863,8 +888,13 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 			accountIDs[i] = &id
 		}
 	}
-	if _, err := tx.Exec(ctx, `INSERT INTO distribution_items(batch_id,account_id,row_no,matched,snapshot) SELECT $1,v.account_id,v.row_no,v.matched,v.snapshot::jsonb FROM unnest($2::bigint[],$3::int[],$4::bool[],$5::text[]) AS v(account_id,row_no,matched,snapshot)`, res.BatchId, accountIDs, rowNos, matched, snapshots); err != nil {
+	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout','20000',true)`); err != nil {
 		return nil, err
+	}
+	for _, span := range distributionInsertBounds(len(rowNos), distributionInsertBatch) {
+		if _, err := tx.Exec(ctx, `INSERT INTO distribution_items(batch_id,account_id,row_no,matched,snapshot) SELECT $1,v.account_id,v.row_no,v.matched,v.snapshot::jsonb FROM unnest($2::bigint[],$3::int[],$4::bool[],$5::text[]) AS v(account_id,row_no,matched,snapshot)`, res.BatchId, accountIDs[span[0]:span[1]], rowNos[span[0]:span[1]], matched[span[0]:span[1]], snapshots[span[0]:span[1]]); err != nil {
+			return nil, err
+		}
 	}
 
 	if len(updates) > 0 {
@@ -916,7 +946,7 @@ func Confirm(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return err
 	}
 	var result *DistributionConfirmResult
-	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+	if err := platform.HeavyTransaction(r.Context(), u, platform.Invalid("已有分发正在写入"), func(tx pgx.Tx) error {
 		var e error
 		result, e = confirmDistributionData(r.Context(), tx, u, req, false)
 		return e

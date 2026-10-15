@@ -36,7 +36,7 @@ func main() {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	defer platform.DB.Close()
+	defer platform.Close()
 	report, err := backfill.Run(ctx, backfill.Options{
 		File: *file, OrgID: *org, ActorID: *actor, DryRun: *dry, DataDir: os.Getenv("DATA_DIR"), Layout: *layout,
 	})

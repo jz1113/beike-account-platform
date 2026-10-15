@@ -132,7 +132,7 @@ func main() {
 	if e := platform.OpenPool(ctx, os.Getenv("DATABASE_URL")); e != nil {
 		log.Fatal(e)
 	}
-	defer platform.DB.Close()
+	defer platform.Close()
 	go purgeAuth(ctx)
 
 	go importjob.Worker(ctx)

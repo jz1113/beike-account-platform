@@ -21,10 +21,7 @@ func TestApplyEndToEnd(t *testing.T) {
 		t.Skip(err)
 	}
 	t.Cleanup(func() {
-		if platform.DB != nil {
-			platform.DB.Close()
-			platform.DB = nil
-		}
+		platform.Close()
 		resetTestDatabase(context.Background(), ownerDSN)
 	})
 	testOwner := swapDatabase(t, ownerDSN, "beike_backfill_test")
