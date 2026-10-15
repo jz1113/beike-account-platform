@@ -107,7 +107,11 @@ function applySelection(nextStage: AuditStage, nextResult: AuditResult) {
   search()
 }
 
-const { loading, refresh: load } = useLoader(
+const {
+  loading,
+  failed: loadFailed,
+  refresh: load
+} = useLoader(
   () => {
     const params = new URLSearchParams({
       after: String(after.value),
@@ -278,7 +282,10 @@ defineExpose({ refresh: load })
     <div class="gallery-search">
       <span class="gallery-count">
         <span v-if="!global" class="gallery-scope-hint">{{ me.org_name }} · </span>
-        共 <b>{{ count(total) }}</b> 个 · 本页 {{ accounts?.length || 0 }}
+        <template v-if="loadFailed && !accounts?.length">列表加载失败</template>
+        <template v-else
+          >共 <b>{{ count(total) }}</b> 个 · 本页 {{ accounts?.length || 0 }}</template
+        >
       </span>
       <div class="gallery-page-size">
         <span>每页</span>
@@ -297,6 +304,10 @@ defineExpose({ refresh: load })
         :org-tone="orgToneClass(account.org_name, orgs)"
         :org-label="aliasOrgName(account.org_name, orgs, global)"
       />
+    </div>
+    <div v-else-if="!loading && loadFailed" class="account-empty-note">
+      账号列表加载失败，请稍后重试
+      <el-button link type="primary" @click="load()">重新加载</el-button>
     </div>
     <div v-else-if="!loading" class="account-empty-note">{{ emptyNote }}</div>
     <div v-if="next || trail.length" class="pager">
