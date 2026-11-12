@@ -3,8 +3,10 @@ module beike
 go 1.27.1
 
 require (
+	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.1
 	github.com/jackc/pgx/v5 v5.11.0
 	golang.org/x/crypto v0.57.0
+	golang.org/x/image v0.38.0
 )
 
 require (

@@ -45,7 +45,7 @@ func Secured(h Handler) http.HandlerFunc {
 		}
 		var u User
 		var expiresAt time.Time
-		e = DB.QueryRow(r.Context(), `SELECT u.id,u.org_id,u.group_id,u.username,u.nickname,u.real_name,u.alipay,u.role,u.can_import,u.active,u.must_change_password,o.name,o.kind,s.csrf,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id JOIN organizations o ON o.id=u.org_id WHERE token_hash=$1 AND s.expires_at>now() AND u.active AND o.active`, Hash(cookie.Value)).Scan(&u.ID, &u.OrgID, &u.GroupID, &u.Username, &u.Nickname, &u.RealName, &u.Alipay, &u.Role, &u.CanImport, &u.Active, &u.MustChangePassword, &u.OrgName, &u.OrgKind, &u.CSRF, &expiresAt)
+		e = DB.QueryRow(r.Context(), `SELECT u.id,u.org_id,u.group_id,u.username,u.nickname,u.real_name,u.alipay,u.role,u.can_import,u.active,u.must_change_password,o.name,o.kind,s.csrf,s.expires_at FROM sessions s JOIN users u ON u.id=s.user_id JOIN organizations o ON o.id=u.org_id WHERE token_hash=$1 AND s.expires_at>now() AND u.active AND o.active AND (u.activation_expires_at IS NULL OR u.activation_expires_at>now())`, Hash(cookie.Value)).Scan(&u.ID, &u.OrgID, &u.GroupID, &u.Username, &u.Nickname, &u.RealName, &u.Alipay, &u.Role, &u.CanImport, &u.Active, &u.MustChangePassword, &u.OrgName, &u.OrgKind, &u.CSRF, &expiresAt)
 		if e != nil {
 			if errors.Is(e, pgx.ErrNoRows) {
 				Respond(w, 401, map[string]string{"error": "登录已失效，请重新登录"})

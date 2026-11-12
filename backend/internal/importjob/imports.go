@@ -86,6 +86,15 @@ func (s *parsedImportRows) Err() error { return nil }
 var followerPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
 var workCountPattern = regexp.MustCompile(`^[0-9]+$`)
 
+func NormalizePlatform(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "b站", "bilibili", "哔哩哔哩":
+		return "B站"
+	default:
+		return strings.TrimSpace(raw)
+	}
+}
+
 func NormalizeURL(raw string) (string, string, error) {
 	u, e := url.Parse(strings.TrimSpace(raw))
 	if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
@@ -100,15 +109,24 @@ func NormalizeURL(raw string) (string, string, error) {
 	case "xiaohongshu.com":
 		prefix = "/user/profile/"
 		site = "小红书"
+	case "space.bilibili.com":
+		prefix, site = "/", "B站"
 	default:
-		return "", "", errors.New("仅支持抖音、小红书的完整主页链接")
+		return "", "", errors.New("仅支持抖音、小红书、B站的完整主页链接")
 	}
 	path := strings.TrimSuffix(u.Path, "/")
 	id := strings.TrimPrefix(path, prefix)
 	if !strings.HasPrefix(path, prefix) || id == "" || strings.Contains(id, "/") || strings.IndexFunc(id, unicode.IsSpace) >= 0 || len(raw) > 2048 {
 		return "", "", errors.New("链接不是有效用户主页")
 	}
-	u.Host = "www." + host
+	if site == "B站" {
+		if !workCountPattern.MatchString(id) || strings.ToLower(u.Hostname()) != host {
+			return "", "", errors.New("B站主页须使用 space.bilibili.com/数字UID")
+		}
+		u.Host = host
+	} else {
+		u.Host = "www." + host
+	}
 	u.Path = path
 	u.RawPath = ""
 	u.RawQuery = ""
@@ -347,9 +365,9 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 		pl, key, linkErr := NormalizeURL(p.URL)
 		p.Platform, p.Key = pl, key
 		if kind == "HISTORY" {
-			source := strings.TrimSpace(v[0])
-			if source != "抖音" && source != "小红书" {
-				reasons = append(reasons, "平台必须是抖音或小红书")
+			source := NormalizePlatform(v[0])
+			if source != "抖音" && source != "小红书" && source != "B站" {
+				reasons = append(reasons, "平台必须是抖音、小红书或B站")
 			}
 			if pl != "" && pl != source {
 				reasons = append(reasons, "平台与主页链接不一致")
@@ -577,6 +595,9 @@ func Worker(ctx context.Context) {
 	}
 }
 
+const WorkerLockID = 9811198
+const WorkerName = "beike-import-ready"
+
 func runWorker(ctx context.Context) bool {
 	conn, e := platform.ConnectDedicated(ctx)
 	if e != nil {
@@ -585,7 +606,7 @@ func runWorker(ctx context.Context) bool {
 	}
 	defer conn.Close(context.Background())
 	var locked bool
-	if e = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock(9811198)`).Scan(&locked); e != nil || !locked {
+	if e = conn.QueryRow(ctx, `SELECT pg_try_advisory_lock($1)`, WorkerLockID).Scan(&locked); e != nil || !locked {
 		if e != nil {
 			logWorker("获取后台任务锁失败: " + e.Error())
 		} else {
@@ -593,34 +614,40 @@ func runWorker(ctx context.Context) bool {
 		}
 		return false
 	}
-	defer conn.Exec(context.Background(), `SELECT pg_advisory_unlock(9811198)`)
-	system := platform.User{Role: "SUPER_ADMIN"}
-	if e = platform.Transaction(ctx, system, func(tx pgx.Tx) error {
-		_, e := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',error='' WHERE state='RUNNING'`)
-		return e
-	}); e != nil {
+	// Keep claims, business writes and failure handling on the lock-owning session.
+	// A disconnect then releases the lock and rolls back any uncommitted writes.
+	if _, e = conn.Exec(ctx, `SELECT set_config('app.global','true',false), set_config('app.org','0',false)`); e != nil {
+		return false
+	}
+	if _, e = conn.Exec(ctx, `UPDATE imports SET state='QUEUED',error='' WHERE state='RUNNING'`); e != nil {
 		logWorker("恢复运行中任务失败: " + e.Error())
+		return false
+	}
+	if _, e = conn.Exec(ctx, `SELECT set_config('application_name',$1,false)`, WorkerName); e != nil {
 		return false
 	}
 	for {
 		var id int64
-		e = platform.Transaction(ctx, system, func(tx pgx.Tx) error {
-			return tx.QueryRow(ctx, `UPDATE imports SET state='RUNNING' WHERE id=(SELECT id FROM imports WHERE state='QUEUED' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id`).Scan(&id)
-		})
+		e = conn.QueryRow(ctx, `UPDATE imports SET state='RUNNING' WHERE id=(SELECT id FROM imports WHERE state='QUEUED' ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED) RETURNING id`).Scan(&id)
 		if e == nil {
-			if e = processImport(ctx, id); e != nil {
-				message := e.Error()
+			if err := processImport(ctx, conn, id); err != nil {
+				if ctx.Err() != nil {
+					return true
+				}
+				message := []rune(err.Error())
 				if len(message) > 500 {
 					message = message[:500]
 				}
-				if err := platform.Transaction(context.Background(), system, func(tx pgx.Tx) error {
-					_, e := tx.Exec(context.Background(), `UPDATE imports SET state='FAILED',error=$2,finished_at=now() WHERE id=$1`, id, message)
-					return e
-				}); err != nil {
-					logWorker("标记导入失败未写入: " + err.Error())
+				if _, e = conn.Exec(ctx, `UPDATE imports SET state='FAILED',error=$2,finished_at=now() WHERE id=$1 AND state='RUNNING'`, id, string(message)); e != nil {
+					logWorker("写入失败状态失败，将重新获取任务锁: " + e.Error())
+					return false
 				}
 			}
 			continue
+		}
+		if !errors.Is(e, pgx.ErrNoRows) {
+			logWorker("领取任务失败，将重新连接: " + e.Error())
+			return false
 		}
 		select {
 		case <-ctx.Done():
@@ -631,14 +658,14 @@ func runWorker(ctx context.Context) bool {
 	}
 }
 func logWorker(s string) { fmt.Println(s) }
-func processImport(ctx context.Context, id int64) error {
+func processImport(ctx context.Context, conn *pgx.Conn, id int64) error {
 	system := platform.User{Role: "SUPER_ADMIN"}
 	var org, actor int64
 	var rules admissionRules
 	var group *int64
 	var path, kind, expectedHash string
 	var submittedAt time.Time
-	e := platform.Transaction(ctx, system, func(tx pgx.Tx) error {
+	e := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT org_id,group_id,actor_id,blob_path,kind,min_followers_douyin,min_followers_xiaohongshu,min_works,file_hash,created_at FROM imports WHERE id=$1`, id).Scan(&org, &group, &actor, &path, &kind, &rules.MinFollowersDouyin, &rules.MinFollowersXiaohongshu, &rules.MinWorks, &expectedHash, &submittedAt)
 	})
 	if e != nil {
@@ -661,7 +688,7 @@ func processImport(ctx context.Context, id int64) error {
 	if e != nil {
 		return e
 	}
-	e = platform.Transaction(ctx, system, func(tx pgx.Tx) error {
+	e = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(ctx, `CREATE TEMP TABLE staged_rows(batch_id bigint, org_id bigint, row_no integer, raw jsonb, platform text, nickname text, account_id text, homepage text, url_key text, followers bigint, outcome text, reason text, category text, reporter text) ON COMMIT DROP`); e != nil {
 			return e
 		}
@@ -698,10 +725,7 @@ func processImport(ctx context.Context, id int64) error {
 			if _, e = tx.Exec(ctx, `UPDATE source_rows s SET outcome='DUPLICATE',reason='相同账号 ID 或主页已有效提报，或已存在于历史查重库；以首次有效提报为准' WHERE s.batch_id=$1 AND s.outcome='ACCEPTED' AND (EXISTS(SELECT 1 FROM accounts a WHERE a.platform=s.platform AND a.status<>'REJECTED' AND a.account_id=s.account_id) OR EXISTS(SELECT 1 FROM accounts a WHERE a.platform=s.platform AND a.status<>'REJECTED' AND a.url_key=s.url_key) OR EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=s.platform AND d.kind='ID' AND d.key=s.account_id) OR EXISTS(SELECT 1 FROM dedup_keys d WHERE d.platform=s.platform AND d.kind='URL' AND d.key=s.url_key))`, id); e != nil {
 				return e
 			}
-			// Among rows that survived the shared baseline, reserve the first ID and
-			// URL in file order. This matches the prior row-by-row behavior without
-			// issuing several database round trips for every spreadsheet row.
-			if _, e = tx.Exec(ctx, `WITH ranked AS (SELECT id,row_number() OVER(PARTITION BY platform,account_id ORDER BY row_no) id_rank,row_number() OVER(PARTITION BY platform,url_key ORDER BY row_no) url_rank FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED'), duplicates AS (SELECT id FROM ranked WHERE id_rank>1 OR url_rank>1) UPDATE source_rows s SET outcome='DUPLICATE',reason='相同账号 ID 或主页已有效提报，或已存在于历史查重库；以首次有效提报为准' FROM duplicates d WHERE s.id=d.id`, id); e != nil {
+			if e = markFileDuplicates(ctx, tx, id); e != nil {
 				return e
 			}
 			if _, e = tx.Exec(ctx, `INSERT INTO accounts(org_id,group_id,actor_id,source_row_id,platform,nickname,account_id,homepage,url_key,followers,category,reporter,status,reason,created_at) SELECT $1,$2,$3,id,platform,nickname,account_id,homepage,url_key,followers,category,reporter,'READY','',$4 FROM source_rows WHERE batch_id=$5 AND outcome='ACCEPTED' ORDER BY row_no`, org, group, actor, submittedAt, id); e != nil {
@@ -731,6 +755,44 @@ func processImport(ctx context.Context, id int64) error {
 		platform.InvalidateReadCache()
 	}
 	return e
+}
+
+// Only rows with at least one repeated candidate key can affect another row.
+// Process those in file order; a skipped row must never reserve its other key.
+func markFileDuplicates(ctx context.Context, tx pgx.Tx, batchID int64) error {
+	rows, err := tx.Query(ctx, `SELECT id,platform,account_id,url_key FROM (
+		SELECT id,row_no,platform,account_id,url_key,
+			count(*) OVER(PARTITION BY platform,account_id) AS id_count,
+			count(*) OVER(PARTITION BY platform,url_key) AS url_count
+		FROM source_rows WHERE batch_id=$1 AND outcome='ACCEPTED'
+	) candidates WHERE id_count>1 OR url_count>1 ORDER BY row_no`, batchID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	type key struct{ platform, value string }
+	ids, urls := map[key]bool{}, map[key]bool{}
+	var duplicates []int64
+	for rows.Next() {
+		var id int64
+		var platformName, accountID, url string
+		if err := rows.Scan(&id, &platformName, &accountID, &url); err != nil {
+			return err
+		}
+		a, b := key{platformName, accountID}, key{platformName, url}
+		if ids[a] || urls[b] {
+			duplicates = append(duplicates, id)
+			continue
+		}
+		ids[a], urls[b] = true, true
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(duplicates) > 0 {
+		_, err = tx.Exec(ctx, `UPDATE source_rows SET outcome='DUPLICATE',reason='本文件已有有效提报占用相同 ID 或主页' WHERE id=ANY($1::bigint[])`, duplicates)
+	}
+	return err
 }
 
 // importBlockExpr 把导入批次分成供应商、系统（台账回填）和历史三块。kind 保持不变，避免影响看板和查重统计。

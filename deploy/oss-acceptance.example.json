@@ -1,0 +1,6 @@
+{
+  "source_bucket": "replace-qa-source",
+  "restore_bucket": "replace-qa-restore",
+  "region": "cn-hangzhou",
+  "endpoint": "oss-cn-hangzhou-internal.aliyuncs.com"
+}

@@ -6,7 +6,7 @@ runtime=root/'.runtime';runtime.mkdir(exist_ok=True);runtime.chmod(0o700)
 pg=root/'.dev-tools/postgres/node_modules/@embedded-postgres/darwin-arm64/native/bin'
 data=runtime/'postgres';config=runtime/'config.json'
 if not config.exists():
- owner=secrets.token_hex(24);app=secrets.token_hex(24);admin="123456"
+ owner=secrets.token_hex(24);app=secrets.token_hex(24);admin=secrets.token_urlsafe(20)
  cfg={'DATABASE_URL':f'postgres://beike_app:{app}@127.0.0.1:55433/beike','OWNER_DATABASE_URL':f'postgres://beike:{owner}@127.0.0.1:55433/beike','ADMIN_PASSWORD':admin,'ADDR':'127.0.0.1:8088','DATA_DIR':str(runtime),'APP_PASSWORD':app}
  config.write_text(json.dumps(cfg,indent=2));config.chmod(0o600)
 else:cfg=json.loads(config.read_text());owner=cfg['OWNER_DATABASE_URL'].split(':')[2].split('@')[0]

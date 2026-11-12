@@ -30,27 +30,78 @@ import ProfileView from './views/ProfileView.vue'
 import HistoryRecordsView from './views/HistoryRecordsView.vue'
 import ImportsView from './views/ImportsView.vue'
 import ImportUploadView from './views/ImportUploadView.vue'
+import QuarkUploadReceipt from './components/QuarkUploadReceipt.vue'
 import { roleNames, statusLabels as labels } from './constants/labels'
 import type { AccountViewFilter, NavPreset } from './types/navigation'
+import type { QuarkFilters, QuarkUploadReceipt as QuarkReceiptModel } from './types/quark'
 import { count, date, exportBatchFilename } from './utils/format'
 import { aliasOrgName } from './utils/orgAlias'
+
 const dashboardPreset = ref<{ day?: string; detail?: string }>()
 const dashboardKey = ref(0)
 const accountViewFilter = ref<AccountViewFilter>('all')
 const activeView = ref<{ refresh?: (silent?: boolean) => Promise<void> } | null>(null)
+
 // 这些页面自己负责取数，壳层只需转发“刷新”。
-const selfLoadedPages = ['dashboard', 'accounts', 'exports', 'settings', 'logs', 'review-logs']
+const selfLoadedPages = [
+  'dashboard',
+  'accounts',
+  'exports',
+  'settings',
+  'logs',
+  'review-logs',
+  'quark',
+  'quark-batch',
+  'quark-single',
+  'quark-customer',
+  'quark-dashboard',
+  'quark-batches'
+]
 const ReviewPanel = defineAsyncComponent(() => import('./views/ReviewPanel.vue'))
 const ReviewLogsView = defineAsyncComponent(() => import('./views/ReviewLogsView.vue'))
 const DistributionPanel = defineAsyncComponent(() => import('./components/DistributionPanel.vue'))
+const QuarkAuthView = defineAsyncComponent(() => import('./views/QuarkAuthView.vue'))
+const QuarkDashboardView = defineAsyncComponent(() => import('./views/QuarkDashboardView.vue'))
+const QuarkBatchesView = defineAsyncComponent(() => import('./views/QuarkBatchesView.vue'))
+
 const me = ref<any>(null),
   mustChange = ref(false),
   passwordOpen = ref(false),
   booting = ref(true),
   busy = ref(false),
   error = ref(''),
-  page = ref('dashboard'),
+  page = ref('accounts'),
   dialog = ref('')
+
+// 业务线状态（账号提报 / 夸克授权）
+type BusinessLine = 'submit' | 'quark'
+const line = ref<BusinessLine>(localStorage.getItem('beike-line') === 'quark' ? 'quark' : 'submit')
+const lineMenuOpen = ref(false)
+watch(line, (val) => localStorage.setItem('beike-line', val))
+
+const quarkReceipt = ref<QuarkReceiptModel | null>(null)
+const quarkDashboardOrg = ref(0)
+const quarkConfirmationId = ref(0)
+const quarkPreset = ref<{
+  orgId: number
+  filters: QuarkFilters
+  token: number
+} | null>(null)
+let quarkPresetSeq = 0
+
+function onQuarkReceipt(result: QuarkReceiptModel) {
+  quarkReceipt.value = result
+  void activeView.value?.refresh?.(true)
+}
+function resumeQuarkReceipt(jobId: number) {
+  quarkReceipt.value = {
+    filename: '客户授权表重放任务 #' + jobId,
+    kind: 'CUSTOMER',
+    state: 'QUEUED',
+    job_id: jobId
+  }
+}
+
 const adminManagePages = ['organizations', 'groups', 'users']
 const historyTab = ref('records')
 const historyStatus = ref('ACCEPTED')
@@ -67,6 +118,15 @@ function navigateFromView(target: string, preset: NavPreset) {
   if (preset.historyStatus) historyStatus.value = preset.historyStatus
   if (preset.historyTab) historyTab.value = preset.historyTab
   if (preset.accountViewFilter) accountViewFilter.value = preset.accountViewFilter
+  if (preset.quarkConfirmationId !== undefined)
+    quarkConfirmationId.value = preset.quarkConfirmationId
+  if (preset.quarkFilters !== undefined || preset.quarkOrgId !== undefined) {
+    quarkPreset.value = {
+      orgId: preset.quarkOrgId ?? 0,
+      filters: preset.quarkFilters || {},
+      token: ++quarkPresetSeq
+    }
+  }
   go(target)
 }
 function markUpdated() {
@@ -91,9 +151,14 @@ const login = ref({ username: '', password: '' }),
   selectedBatch = ref<any>(null),
   rows = ref<any[]>([]),
   rowAfter = ref(0)
+
 // 前端角色判断只用于控制界面，真实权限由后端校验。
 const global = computed(() => me.value?.role === 'SUPER_ADMIN'),
   manage = computed(() => ['SUPER_ADMIN', 'ORG_ADMIN'].includes(me.value?.role))
+const canRegister = computed(
+  () => global.value || (me.value?.can_import && me.value?.org_kind === 'SUPPLIER')
+)
+
 const navigation = computed(() =>
   [
     { id: 'reviews', label: '审核', icon: Check, show: global.value },
@@ -119,9 +184,25 @@ const navigation = computed(() =>
     { id: 'groups', label: '群组管理', icon: Connection, show: manage.value },
     { id: 'users', label: '用户管理', icon: UserIcon, show: manage.value },
     { id: 'settings', label: '准入设置', icon: Setting, show: global.value },
-    { id: 'logs', label: '操作日志', icon: Clock, show: manage.value }
+    { id: 'logs', label: '操作日志', icon: Clock, show: manage.value },
+    // 夸克授权业务线页面
+    { id: 'quark', label: '授权列表', icon: Document, show: true },
+    { id: 'quark-single', label: '单条登记', icon: Upload, show: canRegister.value },
+    { id: 'quark-batch', label: '批量登记', icon: Upload, show: canRegister.value },
+    { id: 'quark-customer', label: '上传客户授权表', icon: Upload, show: global.value },
+    { id: 'quark-dashboard', label: '授权看板', icon: DataAnalysis, show: true },
+    { id: 'quark-batches', label: '登记记录', icon: Files, show: true }
   ].filter((n) => n.show)
 )
+
+const quarkFormPages = {
+  'quark-batch': 'batch',
+  'quark-single': 'single',
+  'quark-customer': 'customer'
+} as const
+const quarkForm = computed(() => quarkFormPages[page.value as keyof typeof quarkFormPages])
+const isQuarkPage = computed(() => page.value.startsWith('quark'))
+
 const workspaceImport = ref(false)
 const singleSubmit = ref(false)
 const currentImport = ref<any>(null),
@@ -170,17 +251,50 @@ const rowTrail = ref<number[]>([]),
   pickerVersion = ref(0)
 const dataPages = ['supplier', 'history', 'imports', 'exports']
 const adminPages = ['organizations', 'groups', 'users', 'settings', 'logs']
-const primaryNav = computed(() => [
-  ...(me.value?.can_import
-    ? [
-        { id: 'batch', label: '批量提报', kind: 'batch' as const },
-        { id: 'single', label: '单条提报', kind: 'single' as const }
-      ]
-    : []),
-  ...(global.value ? [{ id: 'reviews', label: '审核', kind: 'page' as const }] : []),
-  { id: 'dashboard', label: '数据看板', kind: 'page' as const },
-  { id: 'profile', label: '我的资料', kind: 'page' as const }
-])
+
+// 顶栏主导航：按当前业务线切换（单条在前、批量在后）
+const primaryNav = computed(() => {
+  if (line.value === 'quark') {
+    return [
+      { id: 'quark', label: '授权列表', kind: 'page' as const },
+      ...(canRegister.value
+        ? [
+            { id: 'quark-single', label: '单条登记', kind: 'page' as const },
+            { id: 'quark-batch', label: '批量登记', kind: 'batch-page' as const }
+          ]
+        : []),
+      ...(global.value
+        ? [{ id: 'quark-customer', label: '上传客户授权表', kind: 'page' as const }]
+        : []),
+      { id: 'quark-dashboard', label: '授权看板', kind: 'page' as const },
+      { id: 'quark-batches', label: '登记记录', kind: 'page' as const },
+      { id: 'profile', label: '我的资料', kind: 'page' as const }
+    ]
+  }
+  return [
+    ...(me.value?.can_import
+      ? [
+          { id: 'single', label: '单条提报', kind: 'single' as const },
+          { id: 'batch', label: '批量提报', kind: 'batch' as const }
+        ]
+      : []),
+    ...(global.value ? [{ id: 'reviews', label: '审核', kind: 'page' as const }] : []),
+    { id: 'dashboard', label: '数据看板', kind: 'page' as const },
+    { id: 'profile', label: '我的资料', kind: 'page' as const }
+  ]
+})
+
+function switchLine(next: BusinessLine) {
+  lineMenuOpen.value = false
+  line.value = next
+  const target = next === 'quark' ? 'quark' : 'accounts'
+  if (page.value !== target) go(target)
+}
+
+function closeLineMenu() {
+  lineMenuOpen.value = false
+}
+
 const activeSection = computed(() =>
   dataPages.includes(page.value)
     ? 'accounts'
@@ -242,7 +356,9 @@ let requestNumber = 0,
 function initialPage() {
   const target = location.hash.slice(1) === 'data' ? 'accounts' : location.hash.slice(1)
   if (location.hash === '#data') history.replaceState(null, '', '#accounts')
-  page.value = navigation.value.some((n) => n.id === target) ? target : 'accounts'
+  const fallback = line.value === 'quark' ? 'quark' : 'accounts'
+  page.value = navigation.value.some((n) => n.id === target) ? target : fallback
+  if (page.value.startsWith('quark')) line.value = 'quark'
   prepareSource()
   document.title = `${title.value} · 贝壳新媒体平台`
 }
@@ -350,8 +466,9 @@ async function signIn() {
       requirePasswordChange()
       return
     }
-    page.value = 'accounts'
-    location.hash = 'accounts'
+    const target = line.value === 'quark' ? 'quark' : 'accounts'
+    page.value = target
+    location.hash = target
     await loadBase()
     await load()
   } catch (e) {
@@ -428,8 +545,13 @@ async function load(silent = false) {
 }
 function go(p: string, updateHash = true) {
   workspaceImport.value = false
+  lineMenuOpen.value = false
   if (!navigation.value.some((n) => n.id === p)) return
+  if (page.value === 'quark-batches' && p !== 'quark-batches') quarkConfirmationId.value = 0
   page.value = p
+  if (p.startsWith('quark')) line.value = 'quark'
+  else if (['accounts', 'reviews', 'dashboard', 'supplier', 'history', 'imports'].includes(p))
+    line.value = 'submit'
   selectedBatch.value = null
   error.value = ''
   file.value = undefined
@@ -644,12 +766,14 @@ onMounted(() => {
   void restore()
   window.addEventListener('unauthorized', expired)
   window.addEventListener('hashchange', hashChanged)
+  window.addEventListener('click', closeLineMenu)
   document.addEventListener('visibilitychange', resumePolling)
 })
 onUnmounted(() => {
   clearInterval(timer)
   window.removeEventListener('unauthorized', expired)
   window.removeEventListener('hashchange', hashChanged)
+  window.removeEventListener('click', closeLineMenu)
   document.removeEventListener('visibilitychange', resumePolling)
 })
 watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'comfortable'))
@@ -661,13 +785,45 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
     请先修改初始密码
     <PasswordDialog v-model="passwordOpen" force @changed="onPasswordChanged" />
   </div>
-  <div v-else :class="['workspace', { 'density-compact': compact }]">
+  <div
+    v-else
+    :class="['workspace', { 'density-compact': compact, 'quark-line-scope': isQuarkPage }]"
+  >
     <header v-if="page === 'profile'" class="profile-welcome-header">
-      <button type="button" class="profile-brand" @click="go('accounts')">
+      <button
+        type="button"
+        class="profile-brand"
+        @click="go(line === 'quark' ? 'quark' : 'accounts')"
+      >
         <img class="header-logo" src="/app_logo.png?v=20261007" alt="贝壳 Logo" />贝壳新媒体平台
       </button>
       <nav aria-label="资料页导航">
-        <button type="button" @click="go('accounts')">返回首页</button>
+        <div class="line-switcher-dropdown" @click.stop>
+          <button type="button" class="line-switcher-btn" @click="lineMenuOpen = !lineMenuOpen">
+            <span class="switcher-label">切换业务：</span>
+            <strong>{{ line === 'quark' ? '夸克授权' : '账号提报' }}</strong>
+            <span class="switcher-caret">▾</span>
+          </button>
+          <div v-if="lineMenuOpen" class="line-switcher-menu">
+            <button
+              type="button"
+              :class="{ active: line === 'submit' }"
+              @click="switchLine('submit')"
+            >
+              <span>账号提报</span>
+              <small v-if="line === 'submit'">当前</small>
+            </button>
+            <button
+              type="button"
+              :class="{ active: line === 'quark' }"
+              @click="switchLine('quark')"
+            >
+              <span>夸克授权</span>
+              <small v-if="line === 'quark'">当前</small>
+            </button>
+          </div>
+        </div>
+        <button type="button" @click="go(line === 'quark' ? 'quark' : 'accounts')">返回首页</button>
         <button type="button" class="profile-logout" @click="signOut">退出登录</button>
       </nav>
     </header>
@@ -685,9 +841,9 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         ].includes(page)
       "
       class="simple-header"
-      :class="{ 'section-header': page !== 'accounts' }"
+      :class="{ 'section-header': page !== 'accounts' && page !== 'quark' }"
     >
-      <button class="simple-brand" @click="go('accounts')">
+      <button class="simple-brand" @click="go(line === 'quark' ? 'quark' : 'accounts')">
         <img class="header-logo" src="/app_logo.png?v=20261007" alt="贝壳 Logo" />贝壳新媒体平台
       </button>
       <p class="login-summary">
@@ -701,16 +857,47 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         <span class="user-role">{{ roleNames[me.role] }}</span>
       </p>
       <nav aria-label="主导航">
+        <div class="line-switcher-dropdown" @click.stop>
+          <button
+            type="button"
+            class="nav-text line-switcher-btn"
+            @click="lineMenuOpen = !lineMenuOpen"
+          >
+            <span class="switcher-label">切换业务：</span>
+            <strong>{{ line === 'quark' ? '夸克授权' : '账号提报' }}</strong>
+            <span class="switcher-caret">▾</span>
+          </button>
+          <div v-if="lineMenuOpen" class="line-switcher-menu">
+            <button
+              type="button"
+              :class="{ active: line === 'submit' }"
+              @click="switchLine('submit')"
+            >
+              <span>账号提报</span>
+              <small v-if="line === 'submit'">当前</small>
+            </button>
+            <button
+              type="button"
+              :class="{ active: line === 'quark' }"
+              @click="switchLine('quark')"
+            >
+              <span>夸克授权</span>
+              <small v-if="line === 'quark'">当前</small>
+            </button>
+          </div>
+        </div>
         <button
           v-for="n in primaryNav"
           :key="n.id"
           :data-section="n.id"
           :class="{
-            active: n.kind === 'page' && page === n.id,
-            'nav-solid': n.kind === 'batch',
-            'nav-text': n.kind !== 'batch'
+            active: (n.kind === 'page' || n.kind === 'batch-page') && page === n.id,
+            'nav-solid': n.kind === 'batch' || n.kind === 'batch-page',
+            'nav-text': n.kind !== 'batch' && n.kind !== 'batch-page'
           }"
-          :aria-current="n.kind === 'page' && page === n.id ? 'page' : undefined"
+          :aria-current="
+            (n.kind === 'page' || n.kind === 'batch-page') && page === n.id ? 'page' : undefined
+          "
           @click="
             n.kind === 'batch'
               ? openWorkspace()
@@ -721,7 +908,12 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
         >
           {{ n.label }}
         </button>
-        <button v-if="page !== 'accounts'" type="button" class="simple-logout" @click="signOut">
+        <button
+          v-if="page !== 'accounts' && page !== 'quark'"
+          type="button"
+          class="simple-logout"
+          @click="signOut"
+        >
           退出登录
         </button>
       </nav>
@@ -736,7 +928,13 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           'profile',
           'organizations',
           'users',
-          'dashboard'
+          'dashboard',
+          'quark',
+          'quark-single',
+          'quark-batch',
+          'quark-customer',
+          'quark-dashboard',
+          'quark-batches'
         ].includes(page)
       "
       class="feature-topbar"
@@ -800,7 +998,10 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
               'history',
               'settings',
               'organizations',
-              'imports'
+              'imports',
+              'quark',
+              'quark-dashboard',
+              'quark-batches'
             ].includes(page)
           "
           class="page-heading"
@@ -815,7 +1016,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
               >
             </div>
             <h1 v-else>{{ title }}</h1>
-            <p v-if="page !== 'dashboard'">{{ descriptions[page] }}</p>
+            <p v-if="page !== 'dashboard' && descriptions[page]">{{ descriptions[page] }}</p>
           </div>
           <div class="heading-actions">
             <el-button
@@ -829,7 +1030,7 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
               >返回{{ activeSection === 'accounts' ? '工作台' : '我的资料' }}</el-button
             ><small v-if="lastUpdated">更新于 {{ lastUpdated }}</small
             ><el-button
-              v-if="page !== 'dashboard'"
+              v-if="page !== 'dashboard' && !quarkForm"
               :icon="Refresh"
               :loading="loading"
               @click="refreshPage"
@@ -906,6 +1107,13 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
             >收起</el-button
           >
         </section>
+        <QuarkUploadReceipt
+          v-if="isQuarkPage"
+          v-model="quarkReceipt"
+          :global="global"
+          @navigate="go"
+          @completed="refreshPage"
+        />
         <el-alert
           v-if="error && !dialog && !workspaceImport"
           :title="error"
@@ -1052,6 +1260,40 @@ watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'com
           @loaded="markUpdated"
         />
         <LogsView v-if="page === 'logs'" :key="me.id" ref="activeView" @loaded="markUpdated" />
+        <QuarkAuthView
+          v-if="page === 'quark' || quarkForm"
+          :key="page + me.id"
+          :form="quarkForm"
+          ref="activeView"
+          :user="me"
+          :organizations="orgs"
+          :global="global"
+          @receipt="onQuarkReceipt"
+          @navigate="navigateFromView"
+          :preset-org-id="quarkPreset?.orgId"
+          :preset-filters="quarkPreset?.filters"
+          :preset-token="quarkPreset?.token || 0"
+          @loaded="markUpdated"
+        />
+        <QuarkDashboardView
+          v-model:org-id="quarkDashboardOrg"
+          v-if="page === 'quark-dashboard'"
+          :key="me.id"
+          ref="activeView"
+          :global="global"
+          :organizations="orgs"
+          @navigate="navigateFromView"
+          @loaded="markUpdated"
+        />
+        <QuarkBatchesView
+          :global="global"
+          :confirmation-id="quarkConfirmationId"
+          v-if="page === 'quark-batches'"
+          :key="me.id"
+          ref="activeView"
+          @retried="resumeQuarkReceipt"
+          @loaded="markUpdated"
+        />
       </main>
     </div>
   </div>

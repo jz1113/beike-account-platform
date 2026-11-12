@@ -13,7 +13,7 @@ import { ElDialog } from 'element-plus/es/components/dialog/index'
 import { ElDrawer } from 'element-plus/es/components/drawer/index'
 import { ElEmpty } from 'element-plus/es/components/empty/index'
 import { ElForm, ElFormItem } from 'element-plus/es/components/form/index'
-import { ElRadioButton, ElRadioGroup } from 'element-plus/es/components/radio/index'
+import { ElRadio } from 'element-plus/es/components/radio/index'
 import { ElIcon } from 'element-plus/es/components/icon/index'
 import { ElInput } from 'element-plus/es/components/input/index'
 import { ElInputNumber } from 'element-plus/es/components/input-number/index'
@@ -72,8 +72,7 @@ const plugins = [
   ElInputNumber,
   ElOption,
   ElProgress,
-  ElRadioButton,
-  ElRadioGroup,
+  ElRadio,
   ElSelect,
   ElSwitch,
   ElTable,

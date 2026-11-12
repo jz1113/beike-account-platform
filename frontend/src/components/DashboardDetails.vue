@@ -28,7 +28,7 @@ const props = defineProps<{
   drawer?: boolean
 }>()
 const emit = defineEmits<{ 'rating-saved': []; 'state-change': [string] }>()
-const quickStates = [
+const quickStates = computed(() => [
   { key: 'total', label: '全部' },
   { key: 'pending', label: '待终审' },
   { key: 'ready', label: '待导出' },
@@ -36,10 +36,10 @@ const quickStates = [
   { key: 'rejected', label: '未通过' },
   { key: 'distributed', label: '已分发' },
   { key: 'customer_approved', label: '客户通过' },
-  { key: 'customer_pending', label: '待客户审核' },
+  { key: props.global ? 'customer_review_pending' : 'customer_pending', label: '待客户审核' },
   { key: 'customer_rejected', label: '客户不通过' },
   { key: 'pending_distribution', label: '待评级' }
-]
+])
 const labels: Record<string, string> = {
   pending: '待终审',
   ready: '待导出',
@@ -48,6 +48,7 @@ const labels: Record<string, string> = {
   distributed: '已分发',
   customer_approved: '客户审核通过',
   customer_pending: '待客户审核',
+  customer_review_pending: '待客户审核',
   customer_rejected: '客户审核不通过',
   pending_distribution: '待评级'
 }
@@ -55,6 +56,7 @@ const distributionStates = new Set([
   'distributed',
   'customer_approved',
   'customer_pending',
+  'customer_review_pending',
   'customer_rejected',
   'pending_distribution'
 ])

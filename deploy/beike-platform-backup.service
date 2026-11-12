@@ -1,9 +1,11 @@
 [Unit]
-Description=Beike Platform database and file backup
+Description=Beike Platform database, file and screenshot backup
 After=postgresql@14-beikeplatform.service
 RequiresMountsFor=/srv/beike-platform
 [Service]
 Type=oneshot
-ExecStart=/usr/local/sbin/beike-platform-backup
+EnvironmentFile=/etc/beike-platform/app.env
+EnvironmentFile=-/etc/beike-platform/backup.env
+ExecStart=/opt/beike-platform/current/deploy/backup.sh
 Nice=10
 UMask=0077

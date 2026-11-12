@@ -164,6 +164,10 @@ b.is-risk {
   border-radius: 12px;
   background: #fff;
 }
+.bento-metrics.customer-review-metrics,
+.workspace .operations-dashboard .bento-metrics.customer-review-metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
 .bento-foot-item {
   display: flex;
   flex-direction: column;
@@ -333,6 +337,10 @@ b.is-risk {
   .bento-foot,
   .bento-levels {
     grid-template-columns: 1fr 1fr;
+  }
+  .bento-metrics.customer-review-metrics,
+  .workspace .operations-dashboard .bento-metrics.customer-review-metrics {
+    grid-template-columns: 1fr;
   }
   .board-search {
     width: 100%;

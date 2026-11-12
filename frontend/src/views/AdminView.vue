@@ -97,7 +97,7 @@ function edit(kind: Exclude<DialogKind, ''>, row?: any) {
       username: '',
       nickname: '',
       role: 'OPERATOR',
-      password: '123456',
+      password: '',
       can_import: true,
       active: true
     }
@@ -138,8 +138,7 @@ function validate() {
   if (dialog.value === 'user') {
     if (!f.username?.trim()) errors.username = '请输入登录账号'
     if (!f.nickname?.trim()) errors.nickname = '请输入昵称'
-    if ((!f.id || f.password) && byteLength(f.password || '') < 6)
-      errors.password = '密码至少需要 6 字节'
+    if (f.password && byteLength(f.password || '') < 6) errors.password = '密码至少需要 6 字节'
     if (byteLength(f.password || '') > 72) errors.password = '密码不能超过 72 字节'
   }
   formErrors.value = errors
@@ -157,8 +156,8 @@ async function save() {
         await api('/organizations' + suffix, method, { name: f.name, active: f.active })
       if (dialog.value === 'group')
         await api('/groups' + suffix, method, { org_id: f.org_id, name: f.name })
-      if (dialog.value === 'user')
-        await api('/users' + suffix, method, {
+      if (dialog.value === 'user') {
+        const saved = await api('/users' + suffix, method, {
           org_id: f.org_id,
           group_id: f.group_id || null,
           username: f.username,
@@ -168,6 +167,14 @@ async function save() {
           active: f.active,
           can_import: f.can_import
         })
+        if (saved?.activation_password) {
+          await ElMessageBox.alert(
+            `账号 ${f.username} 的激活密码：${saved.activation_password}。请单独交给本人，7 天内登录并改密。`,
+            '账号已创建',
+            { showClose: false, closeOnClickModal: false, closeOnPressEscape: false }
+          )
+        }
+      }
     } catch (e) {
       error.value = (e as Error).message
       return
@@ -514,14 +521,9 @@ defineExpose({ refresh })
             <el-input v-model="form.nickname" />
           </el-form-item>
         </div>
-        <el-form-item
-          :error="formErrors.password"
-          :required="!form.id"
-          :label="form.id ? '新密码（不修改则留空）' : '初始密码（统一为 123456，首次登录需修改）'"
-        >
+        <el-form-item v-if="form.id" :error="formErrors.password" label="新密码（不修改则留空）">
           <el-input
             v-model="form.password"
-            :disabled="!form.id"
             type="password"
             show-password
             autocomplete="new-password"

@@ -27,7 +27,7 @@ func TestApplyEndToEnd(t *testing.T) {
 	testOwner := swapDatabase(t, ownerDSN, "beike_backfill_test")
 	testApp := swapDatabase(t, appDSN, "beike_backfill_test")
 	t.Setenv("OWNER_DATABASE_URL", testOwner)
-	t.Setenv("ADMIN_PASSWORD", "123456")
+	t.Setenv("ADMIN_PASSWORD", "Test-admin-2026!")
 	t.Setenv("SEED_SAMPLE_ORGS", "false")
 	if err := platform.Initialize(ctx); err != nil {
 		t.Fatal(err)

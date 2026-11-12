@@ -23,7 +23,9 @@ function reset() {
 async function save() {
   errors.value = {}
   if (!form.value.current) errors.value.current = '请输入原密码'
-  if (byteLength(form.value.password) < 6) errors.value.password = '新密码至少需要 6 字节'
+  const length = byteLength(form.value.password)
+  if (length < 6) errors.value.password = '新密码至少需要 6 字节'
+  if (length > 72) errors.value.password = '新密码不能超过 72 字节'
   if (Object.keys(errors.value).length) return
   await run(async () => {
     try {
@@ -40,6 +42,7 @@ async function save() {
 
 <template>
   <el-dialog
+    class="ui-dialog"
     v-model="visible"
     title="修改密码"
     width="min(520px,94vw)"
@@ -59,10 +62,15 @@ async function save() {
     />
     <el-form label-position="top" @submit.prevent="save">
       <el-form-item label="原密码" required :error="errors.current">
-        <el-input v-model="form.current" type="password" />
+        <el-input v-model="form.current" type="password" autocomplete="current-password" />
       </el-form-item>
       <el-form-item label="新密码（至少 6 位）" required :error="errors.password">
-        <el-input v-model="form.password" type="password" show-password />
+        <el-input
+          v-model="form.password"
+          type="password"
+          autocomplete="new-password"
+          show-password
+        />
       </el-form-item>
     </el-form>
     <template #footer>

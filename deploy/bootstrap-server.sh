@@ -25,13 +25,16 @@ p=pathlib.Path('/etc/beike-platform/app.env')
 p.write_text(f'DATABASE_URL=postgres://beike_app:{app}@127.0.0.1:55434/beike_platform?sslmode=disable\nOWNER_DATABASE_URL=postgres://postgres:{owner}@127.0.0.1:55434/beike_platform?sslmode=disable\nAPP_PASSWORD={app}\nADMIN_PASSWORD={admin}\nADDR=127.0.0.1:18088\nDATA_DIR=/srv/beike-platform/app\nALLOWED_ORIGINS=https://{ip}\nSESSION_COOKIE_NAME=beike_platform_session\nCOOKIE_SECURE=true\nSEED_SAMPLE_ORGS=false\n')
 p.chmod(0o600)
 p=pathlib.Path('/root/beike-platform-login.txt')
-p.write_text(f'访问地址：https://{ip}\n管理员账号：admin\n初始密码：{admin}\n请首次登录后修改初始密码。\n')
+p.write_text(f'访问地址：https://{ip}\n管理员账号：金卓\n初始密码：{admin}\n请首次登录后修改初始密码。\n')
 p.chmod(0o600)
 PY
 install -m 644 /opt/beike-platform/current/deploy/nginx.conf /etc/beike-platform/nginx.conf
 install -m 644 /opt/beike-platform/current/deploy/beike-platform.service /etc/systemd/system/
 install -m 644 /opt/beike-platform/current/deploy/beike-platform-web.service /etc/systemd/system/
+install -m 644 /opt/beike-platform/current/deploy/beike-platform-backup.{service,timer} /etc/systemd/system/
+install -m 755 /opt/beike-platform/current/deploy/beike-backup-latest /usr/local/sbin/beike-backup-latest
 systemctl daemon-reload
+systemctl enable --now beike-platform-backup.timer
 systemctl enable --now beike-platform.service
 systemctl enable --now beike-platform-web.service
 "/opt/beike-platform/current/deploy/enable-ip-https.sh" "$ip_address"

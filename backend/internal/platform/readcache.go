@@ -1,7 +1,9 @@
 package platform
 
 import (
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -24,11 +26,12 @@ type dashboardSlot struct {
 }
 
 var (
-	readMu       sync.Mutex
-	readCache    = map[string]readEntry{}
-	staleCache   = map[string]any{}
-	flights      sync.Map
-	dashboardNow *dashboardSlot
+	readGeneration atomic.Uint64
+	readMu         sync.Mutex
+	readCache      = map[string]readEntry{}
+	staleCache     = map[string]any{}
+	flights        sync.Map
+	dashboardNow   *dashboardSlot
 )
 
 // ReadCache 返回尚未过期的看板或列表总数。
@@ -112,9 +115,16 @@ func LoadOrCompute(key string, compute func() (any, error)) (any, error) {
 	return flight.val, flight.err
 }
 
+// VersionedReadKey isolates in-flight queries across a committed data change.
+// A slow query can finish for its original caller without repopulating the new cache.
+func VersionedReadKey(key string) string {
+	return strconv.FormatUint(readGeneration.Load(), 10) + "|" + key
+}
+
 // InvalidateReadCache 在导入、终审、导出和评级修改后丢掉读缓存。
 func InvalidateReadCache() {
 	readMu.Lock()
+	readGeneration.Add(1)
 	readCache = map[string]readEntry{}
 	staleCache = map[string]any{}
 	readMu.Unlock()
@@ -122,6 +132,7 @@ func InvalidateReadCache() {
 
 // LoadDashboard 同时只计算一份看板。相同筛选等待这一次的结果，不同筛选立即返回忙。
 func LoadDashboard(key string, ttl time.Duration, compute func() (any, error)) (any, error) {
+	key = VersionedReadKey(key)
 	if value, ok := ReadCache(key); ok {
 		return value, nil
 	}

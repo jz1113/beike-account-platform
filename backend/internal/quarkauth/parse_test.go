@@ -1,0 +1,157 @@
+package quarkauth
+
+import (
+	"bytes"
+	"image"
+	"image/png"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/xuri/excelize/v2"
+)
+
+func TestSupplierActionClaimAndConflict(t *testing.T) {
+	blank := record{ID: 1, OrgID: 9, Nature: "", Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", QuarkID: ""}
+	in := SupplierRow{Nature: natureNormal, Platform: "抖音", URLKey: blank.URLKey, ExternalID: "abc", QuarkID: "q1"}
+	action, target, reason := supplierAction([]record{blank}, in, 3)
+	if action != "pending" || reason != "" || target.ID != 1 {
+		t.Fatalf("claim: %s %s %+v", action, reason, target)
+	}
+	owned := record{ID: 2, OrgID: 8, Nature: natureNormal, Platform: "抖音", URLKey: blank.URLKey, QuarkID: "q1"}
+	action, _, reason = supplierAction([]record{owned}, in, 3)
+	if reason != "该账号已由其他机构登记" {
+		t.Fatal(action, reason)
+	}
+	other := record{ID: 4, OrgID: 3, Nature: natureHigh, Platform: "小红书", URLKey: "https://www.xiaohongshu.com/user/profile/z", QuarkID: "q1"}
+	action, _, reason = supplierAction([]record{other}, in, 3)
+	if reason != "夸克ID已存在" {
+		t.Fatal(action, reason)
+	}
+}
+
+func TestCustomerHitsPreserveAllCandidates(t *testing.T) {
+	rows := []record{
+		{ID: 1, Nature: natureNormal, Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", ExternalID: "abc"},
+		{ID: 2, Nature: natureHigh, Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", ExternalID: "abc"},
+		{ID: 3, Nature: natureNormal, Platform: "抖音", URLKey: "https://www.douyin.com/user/other", ExternalID: "abc"},
+	}
+	hits := customerHits(rows, CustomerRow{Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", ExternalID: "abc"})
+	if len(hits) != 3 || hits[0].ID != 1 || hits[1].ID != 2 || hits[2].ID != 3 {
+		t.Fatalf("%+v", hits)
+	}
+}
+
+func TestParseCustomerAndSupplier(t *testing.T) {
+	customer := excelize.NewFile()
+	defer customer.Close()
+	head := make([]any, len(customerHeaders))
+	for i, name := range customerHeaders {
+		head[i] = name
+	}
+	if err := customer.SetSheetRow("Sheet1", "A1", &head); err != nil {
+		t.Fatal(err)
+	}
+	row := []any{"抖音", "号", "作者", "美食", "https://www.douyin.com/user/abc?from=share", "2026-10-14 14:18:44", "", "2", "授权成功", "", "", ""}
+	if err := customer.SetSheetRow("Sheet1", "A2", &row); err != nil {
+		t.Fatal(err)
+	}
+	path := t.TempDir() + "/customer.xlsx"
+	if err := customer.SaveAs(path); err != nil {
+		t.Fatal(err)
+	}
+	rows, exceptions, err := ParseCustomer(t.Context(), path)
+	if err != nil || len(exceptions) != 0 || len(rows) != 1 {
+		t.Fatalf("%v %+v %+v", err, rows, exceptions)
+	}
+	if rows[0].URLKey != "https://www.douyin.com/user/abc" || rows[0].Level != "2" || rows[0].LinkedAt != nil || rows[0].AuthDouyin != "授权成功" {
+		t.Fatalf("%+v", rows[0])
+	}
+	if rows[0].SubmitAt == nil || rows[0].SubmitAt.Format(time.RFC3339) == "" {
+		t.Fatal("missing submit time")
+	}
+
+	supplier := excelize.NewFile()
+	defer supplier.Close()
+	shead := make([]any, len(supplierHeaders))
+	for i, name := range supplierHeaders {
+		shead[i] = name
+	}
+	if err := supplier.SetSheetRow("Sheet1", "A1", &shead); err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
+		t.Fatal(err)
+	}
+	srow := []any{natureNormal, "张三", "2026-10-01", "夸克名", "qid-1", "美食", "抖音", "外站", "abc", "https://www.douyin.com/user/abc", "A", "shot.png"}
+	if err := supplier.SetSheetRow("Sheet1", "A2", &srow); err != nil {
+		t.Fatal(err)
+	}
+	spath := t.TempDir() + "/supplier.xlsx"
+	if err := supplier.SaveAs(spath); err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := ParseSupplier(t.Context(), spath, natureNormal, map[string][]byte{"shot.png": buf.Bytes()})
+	if err != nil || len(parsed) != 1 || parsed[0].Reason != "" || parsed[0].ImageType != "image/png" {
+		t.Fatalf("%v %+v", err, parsed)
+	}
+}
+
+func TestSignOSSStable(t *testing.T) {
+	got := signOSS("PUT", "image/png", "Mon, 02 Jan 2006 15:04:05 GMT", "/bucket/quark/1/2/a.png", "secret")
+	if got == "" || len(got) < 20 {
+		t.Fatal(got)
+	}
+	again := signOSS("PUT", "image/png", "Mon, 02 Jan 2006 15:04:05 GMT", "/bucket/quark/1/2/a.png", "secret")
+	if got != again {
+		t.Fatal("signature changed")
+	}
+}
+
+func TestLocalStoreRoundTrip(t *testing.T) {
+	store := localStore{root: t.TempDir()}
+	body := []byte{0xff, 0xd8, 0xff, 1}
+	if err := store.Put(t.Context(), "quark/1/2/a.jpg", body, "image/jpeg"); err != nil {
+		t.Fatal(err)
+	}
+	got, kind, err := store.Get(t.Context(), "quark/1/2/a.jpg")
+	if err != nil || kind != "image/jpeg" || !bytes.Equal(got, body) {
+		t.Fatalf("%v %s %x", err, kind, got)
+	}
+}
+
+func TestSheetBudgetIncludesSparseAndInvalidRows(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	_ = f.SetCellValue("Sheet1", "A1", "header")
+	_ = f.SetCellValue("Sheet1", "A3", "bad")
+	_, _ = f.NewSheet("second")
+	_ = f.SetCellValue("second", "A1", "header")
+	_ = f.SetCellValue("second", "A2", "next")
+	n := 2
+	var rowNos []int
+	visit := func(row int, _ []string) { rowNos = append(rowNos, row) }
+	if err := scanSheet(t.Context(), f, "Sheet1", []string{"header"}, &n, visit); err != nil {
+		t.Fatal(err)
+	}
+	if n != 0 || len(rowNos) != 1 || rowNos[0] != 3 {
+		t.Fatalf("budget %d and physical rows %v", n, rowNos)
+	}
+	if err := scanSheet(t.Context(), f, "second", []string{"header"}, &n, visit); err == nil {
+		t.Fatal("per-workbook limit did not reject next sheet")
+	}
+}
+
+func TestWorkbookAdmissionReturnsRetryableStatus(t *testing.T) {
+	for i := 0; i < cap(writeSlots); i++ {
+		if !beginWrite(httptest.NewRecorder()) {
+			t.Fatal("available slot rejected")
+		}
+		defer func() { <-writeSlots }()
+	}
+	r := httptest.NewRecorder()
+	if beginWrite(r) || r.Code != 429 || r.Header().Get("Retry-After") == "" {
+		t.Fatal("missing retry response")
+	}
+}

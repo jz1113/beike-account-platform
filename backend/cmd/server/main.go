@@ -2,7 +2,9 @@
 package main
 
 import (
+	"beike/migrations"
 	"context"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
@@ -17,9 +19,35 @@ import (
 	"beike/internal/importjob"
 	"beike/internal/org"
 	"beike/internal/platform"
+	"beike/internal/quarkauth"
 	"beike/internal/review"
 	"beike/internal/wecom"
 )
+
+var buildVersion = "development"
+var buildCommit = "local"
+
+func readiness() http.HandlerFunc {
+	required, err := fs.Glob(migrations.FS, "*.sql")
+	if err != nil || len(required) == 0 {
+		panic("missing embedded migrations")
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		defer cancel()
+		var schema, worker bool
+		err := platform.DB.QueryRow(ctx, `SELECT
+			(SELECT count(*) FROM schema_migrations WHERE version=ANY($1::text[])) = cardinality($1::text[]),
+			EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+			WHERE a.datname=current_database() AND a.application_name=$2 AND l.locktype='advisory'
+			AND l.database=a.datid AND l.classid=0 AND l.objid=$3 AND l.objsubid=1 AND l.granted)`, required, importjob.WorkerName, importjob.WorkerLockID).Scan(&schema, &worker)
+		code := http.StatusOK
+		if err != nil || !schema || !worker {
+			code = http.StatusServiceUnavailable
+		}
+		platform.Respond(w, code, map[string]any{"ready": code == http.StatusOK, "database": err == nil, "migrations": schema, "import_worker": worker, "version": buildVersion, "commit": buildCommit})
+	}
+}
 
 func routes() *http.ServeMux {
 	m := http.NewServeMux()
@@ -29,8 +57,10 @@ func routes() *http.ServeMux {
 		return nil
 	}
 	m.HandleFunc("GET /api/health", func(w http.ResponseWriter, r *http.Request) {
-		platform.Respond(w, 200, map[string]string{"status": "ok", "version": "1.0.0"})
+		platform.Respond(w, 200, map[string]string{"status": "ok", "version": buildVersion, "commit": buildCommit})
 	})
+
+	m.HandleFunc("GET /api/ready", readiness())
 
 	// 登录与个人资料
 	m.HandleFunc("POST /api/login", auth.Login)
@@ -52,6 +82,7 @@ func routes() *http.ServeMux {
 	m.HandleFunc("PUT /api/groups/{id}", secured(org.SaveGroup))
 	m.HandleFunc("DELETE /api/groups/{id}", secured(org.DeleteGroup))
 	m.HandleFunc("GET /api/users", secured(org.Users))
+	m.HandleFunc("GET /api/users/{id}/stats", secured(org.UserStats))
 	m.HandleFunc("POST /api/users", secured(org.SaveUser))
 	m.HandleFunc("PUT /api/users/{id}", secured(org.SaveUser))
 	m.HandleFunc("DELETE /api/users/{id}", secured(org.DeleteUser))
@@ -84,6 +115,7 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/reviews", secured(review.Queue))
 	m.HandleFunc("GET /api/reviews/filters", secured(review.FilterOptions))
 	m.HandleFunc("POST /api/reviews/batch", secured(review.Batch))
+	m.HandleFunc("POST /api/reviews/batch/preview", secured(review.BatchPreview))
 	m.HandleFunc("POST /api/accounts/{id}/review", secured(review.Account))
 	m.HandleFunc("GET /api/review-logs", secured(review.Logs))
 	m.HandleFunc("GET /api/review-logs.xlsx", secured(review.LogsDownload))
@@ -97,6 +129,23 @@ func routes() *http.ServeMux {
 	m.HandleFunc("POST /api/distribution/export", secured(distribution.Export))
 	m.HandleFunc("PUT /api/accounts/{id}/customer-rating", secured(distribution.SaveCustomerRating))
 	m.HandleFunc("GET /api/accounts/{id}/customer-rating/history", secured(distribution.CustomerRatingHistory))
+
+	// 夸克授权。与提报、客户评级分开发送，避免混用同一套账号状态。
+	m.HandleFunc("GET /api/quark/template.xlsx", secured(quarkauth.Template))
+	m.HandleFunc("POST /api/quark/supplier", secured(quarkauth.SupplierBatch))
+	m.HandleFunc("POST /api/quark/supplier/single", secured(quarkauth.SupplierSingle))
+	m.HandleFunc("POST /api/quark/customer", secured(quarkauth.CustomerImport))
+	m.HandleFunc("GET /api/quark/customer/jobs", secured(quarkauth.CustomerJobs))
+	m.HandleFunc("GET /api/quark/customer/jobs/{id}", secured(quarkauth.CustomerJob))
+	m.HandleFunc("POST /api/quark/customer/jobs/{id}/retry", secured(quarkauth.RetryCustomerJob))
+	m.HandleFunc("GET /api/quark/authorizations", secured(quarkauth.List))
+	m.HandleFunc("GET /api/quark/summary", secured(quarkauth.Summary))
+	m.HandleFunc("GET /api/quark/authorizations/{id}/events", secured(quarkauth.Events))
+	m.HandleFunc("GET /api/quark/authorizations/{id}/screenshot", secured(quarkauth.Screenshot))
+	m.HandleFunc("GET /api/quark/confirmations", secured(quarkauth.Confirmations))
+	m.HandleFunc("POST /api/quark/confirmations/{id}", secured(quarkauth.ResolveConfirmation))
+	m.HandleFunc("GET /api/quark/batches", secured(quarkauth.Batches))
+	m.HandleFunc("GET /api/quark/batches/{id}/exceptions.xlsx", secured(quarkauth.Exceptions))
 	return m
 }
 
@@ -110,7 +159,7 @@ func withGuards(next http.Handler) http.Handler {
 			return
 		}
 		limit := int64(1 << 20)
-		if r.URL.Path == "/api/imports" || strings.HasPrefix(r.URL.Path, "/api/distribution") {
+		if r.URL.Path == "/api/imports" || strings.HasPrefix(r.URL.Path, "/api/distribution") || strings.HasPrefix(r.URL.Path, "/api/quark") {
 			limit = 64 << 20
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)
@@ -119,6 +168,18 @@ func withGuards(next http.Handler) http.Handler {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "reissue-admin-activation" {
+		if err := reissueAdminActivation(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
+	if len(os.Args) == 2 && os.Args[1] == "oss-sign-v4" {
+		if err := quarkauth.SignBackupRequest(os.Stdin, os.Stdout); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	dir := os.Getenv("DATA_DIR")
@@ -126,6 +187,7 @@ func main() {
 		log.Fatal("DATA_DIR required")
 	}
 	importjob.SetDataDir(dir)
+	quarkauth.SetDataDir(dir)
 	if e := platform.Initialize(ctx); e != nil {
 		log.Fatal(e)
 	}
@@ -135,6 +197,7 @@ func main() {
 	defer platform.Close()
 	go purgeAuth(ctx)
 
+	go quarkauth.CustomerWorker(ctx)
 	go importjob.Worker(ctx)
 	go wecom.Worker(ctx)
 	server := &http.Server{

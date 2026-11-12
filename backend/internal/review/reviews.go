@@ -277,7 +277,7 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 		if e != nil {
 			return e
 		}
-		rows, e := tx.Query(r.Context(), `SELECT a.platform,o.name,a.nickname,a.account_id,a.homepage,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) AND ($4::bigint=0 OR l.org_id=$4) ORDER BY l.id DESC`, decision, start, end, reviewOrgID(r, u))
+		rows, e := tx.Query(r.Context(), `SELECT a.platform,o.name,a.nickname,a.account_id,a.homepage,u.nickname,l.decision,l.note,l.created_at FROM account_reviews l JOIN accounts a ON a.id=l.account_id JOIN organizations o ON o.id=l.org_id JOIN users u ON u.id=l.actor_id WHERE ($1='' OR l.decision=$1) AND ($2::timestamptz IS NULL OR l.created_at >= $2) AND ($3::timestamptz IS NULL OR l.created_at < $3) AND ($4::bigint=0 OR l.org_id=$4) AND ($5='' OR a.nickname ILIKE '%'||$5||'%' OR a.account_id ILIKE '%'||$5||'%') ORDER BY l.id DESC`, decision, start, end, reviewOrgID(r, u), strings.TrimSpace(r.URL.Query().Get("q")))
 		if e != nil {
 			return e
 		}
@@ -325,15 +325,74 @@ func LogsDownload(w http.ResponseWriter, r *http.Request, u platform.User) error
 }
 
 type BatchReviewRequest struct {
-	Decision   string   `json:"decision"`
-	Note       string   `json:"note"`
-	AccountIDs []int64  `json:"account_ids"`
-	OrgID      int64    `json:"org_id"`
-	GroupID    int64    `json:"group_id"`
-	ActorIDs   []int64  `json:"actor_ids"`
-	Dates      []string `json:"dates"`
-	StartDate  string   `json:"start_date"`
-	EndDate    string   `json:"end_date"`
+	Decision      string   `json:"decision"`
+	Note          string   `json:"note"`
+	AccountIDs    []int64  `json:"account_ids"`
+	OrgID         int64    `json:"org_id"`
+	GroupID       int64    `json:"group_id"`
+	ActorIDs      []int64  `json:"actor_ids"`
+	Dates         []string `json:"dates"`
+	StartDate     string   `json:"start_date"`
+	EndDate       string   `json:"end_date"`
+	ExpectedCount *int     `json:"expected_count,omitempty"`
+}
+
+const batchReviewLimit = 2000
+const batchReviewScope = ` FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4::timestamptz IS NULL OR i.created_at >= $4) AND ($5::timestamptz IS NULL OR i.created_at < $5) AND ($6::text[] IS NULL OR cardinality($6::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($6))`
+
+// BatchPreview returns a bounded, explicit set of accounts. New arrivals after
+// confirmation cannot enter this set; a changed set is rejected atomically.
+func BatchPreview(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Global() {
+		return platform.ErrForbidden
+	}
+	var in BatchReviewRequest
+	if err := platform.Decode(r, &in); err != nil {
+		return err
+	}
+	start, end, err := platform.ParseDayRange(in.StartDate, in.EndDate)
+	if err != nil {
+		return err
+	}
+	ids := []int64{}
+	var total int64
+	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		rows, err := tx.Query(r.Context(), `SELECT a.id,count(*) OVER()`+batchReviewScope+` ORDER BY a.id LIMIT 2000`, in.OrgID, in.GroupID, in.ActorIDs, start, end, in.Dates)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id, &total); err != nil {
+				return err
+			}
+			ids = append(ids, id)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return err
+	}
+	platform.Respond(w, 200, map[string]any{"account_ids": ids, "total": total, "count": len(ids), "limit": batchReviewLimit})
+	return nil
+}
+
+func validateBatchSnapshot(in BatchReviewRequest) error {
+	if in.ExpectedCount == nil {
+		return nil
+	} // Older clients retain their existing behavior.
+	if *in.ExpectedCount <= 0 || *in.ExpectedCount > batchReviewLimit || *in.ExpectedCount != len(in.AccountIDs) {
+		return platform.Invalid("请重新预览批量审核范围")
+	}
+	seen := make(map[int64]bool, len(in.AccountIDs))
+	for _, id := range in.AccountIDs {
+		if id <= 0 || seen[id] {
+			return platform.Invalid("请重新预览批量审核范围")
+		}
+		seen[id] = true
+	}
+	return nil
 }
 
 func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
@@ -343,6 +402,9 @@ func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var in BatchReviewRequest
 	if e := platform.Decode(r, &in); e != nil {
 		return e
+	}
+	if err := validateBatchSnapshot(in); err != nil {
+		return err
 	}
 	in.Note = strings.TrimSpace(in.Note)
 	if in.Decision != "APPROVED" && in.Decision != "REJECTED" {
@@ -375,7 +437,7 @@ func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		if len(in.AccountIDs) > 0 {
 			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id FROM accounts a WHERE a.status='READY' AND a.review_state='PENDING' AND a.id = ANY($1) FOR UPDATE OF a`, in.AccountIDs)
 		} else {
-			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id FROM accounts a JOIN source_rows s ON s.id=a.source_row_id JOIN imports i ON i.id=s.batch_id WHERE a.status='READY' AND a.review_state='PENDING' AND ($1::bigint=0 OR a.org_id=$1) AND ($2::bigint=0 OR a.group_id=$2) AND ($3::bigint[] IS NULL OR cardinality($3::bigint[])=0 OR a.actor_id=ANY($3)) AND ($4::timestamptz IS NULL OR i.created_at >= $4) AND ($5::timestamptz IS NULL OR i.created_at < $5) AND ($6::text[] IS NULL OR cardinality($6::text[])=0 OR to_char(i.created_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD')=ANY($6)) ORDER BY a.id LIMIT 2000 FOR UPDATE OF a`, in.OrgID, in.GroupID, in.ActorIDs, start, end, in.Dates)
+			rows, err = tx.Query(ctx, `SELECT a.id, a.org_id, a.source_row_id`+batchReviewScope+` ORDER BY a.id LIMIT 2000 FOR UPDATE OF a`, in.OrgID, in.GroupID, in.ActorIDs, start, end, in.Dates)
 		}
 		if err != nil {
 			return err
@@ -397,6 +459,9 @@ func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		}
 
 		processedCount = len(targetIDs)
+		if in.ExpectedCount != nil && processedCount != *in.ExpectedCount {
+			return platform.Invalid("预览中的账号已被其他操作处理，本次未写入，请重新预览后确认")
+		}
 		if processedCount == 0 {
 			return nil
 		}
@@ -415,7 +480,7 @@ func Batch(w http.ResponseWriter, r *http.Request, u platform.User) error {
 			}
 		}
 
-		return platform.Audit(ctx, tx, u, "账号抽查批量审核", map[string]any{"decision": in.Decision, "count": processedCount, "note": in.Note, "org_id": in.OrgID, "group_id": in.GroupID})
+		return platform.Audit(ctx, tx, u, "账号抽查批量审核", map[string]any{"decision": in.Decision, "count": processedCount, "note": in.Note, "org_id": in.OrgID, "group_id": in.GroupID, "actor_ids": in.ActorIDs, "dates": in.Dates, "start_date": in.StartDate, "end_date": in.EndDate, "account_ids": targetIDs})
 	})
 	if e != nil {
 		return reviewLockError(e)

@@ -228,3 +228,20 @@ func TestAdmissionByPlatform(t *testing.T) {
 		t.Fatalf("unexpected reasons: %+v", rows)
 	}
 }
+
+func TestBilibiliPlatform(t *testing.T) {
+	for _, alias := range []string{"B站", " BiLiBiLi ", "哔哩哔哩"} {
+		if got := NormalizePlatform(alias); got != "B站" {
+			t.Errorf("NormalizePlatform(%q) = %q", alias, got)
+		}
+	}
+	site, key, err := NormalizeURL("https://space.bilibili.com/123/?spm_id_from=test")
+	if err != nil || site != "B站" || key != "https://space.bilibili.com/123" {
+		t.Fatalf("unexpected B站 homepage result: %q %q %v", site, key, err)
+	}
+	for _, raw := range []string{"https://space.bilibili.com/abc", "https://www.bilibili.com/video/BV123"} {
+		if _, _, err := NormalizeURL(raw); err == nil {
+			t.Errorf("accepted invalid homepage %q", raw)
+		}
+	}
+}

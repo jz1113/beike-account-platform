@@ -13,17 +13,28 @@ import (
 func TestClientIP(t *testing.T) {
 	r := httptest.NewRequest("POST", "/api/login", nil)
 	r.RemoteAddr = "127.0.0.1:54321"
+	t.Setenv("TRUST_LOOPBACK_PROXY", "false")
+	r.Header.Set("X-Real-IP", "203.0.113.5")
+	if got := clientIP(r); got != "127.0.0.1" {
+		t.Fatalf("direct request trusted header: %q", got)
+	}
+	t.Setenv("TRUST_LOOPBACK_PROXY", "true")
 	r.Header.Set("X-Real-IP", "203.0.113.5")
 	if got := clientIP(r); got != "203.0.113.5" {
 		t.Fatalf("X-Real-IP = %q", got)
 	}
 	r.Header.Set("X-Real-IP", "203.0.113.8, 10.0.0.1")
-	if got := clientIP(r); got != "203.0.113.8" {
-		t.Fatalf("第一个地址 = %q", got)
+	if got := clientIP(r); got != "127.0.0.1" {
+		t.Fatalf("不应信任地址链 = %q", got)
 	}
 	r.Header.Del("X-Real-IP")
 	if got := clientIP(r); got != "127.0.0.1" {
 		t.Fatalf("RemoteAddr = %q", got)
+	}
+	r.RemoteAddr = "192.0.2.12:1234"
+	r.Header.Set("X-Real-IP", "203.0.113.5")
+	if got := clientIP(r); got != "192.0.2.12" {
+		t.Fatalf("untrusted peer accepted header: %q", got)
 	}
 }
 

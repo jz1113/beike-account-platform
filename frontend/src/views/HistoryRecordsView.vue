@@ -101,7 +101,9 @@ defineExpose({ refresh: load })
         ><el-select v-model="platform" aria-label="平台" @change="search"
           ><el-option label="全部平台" value="ALL" /><el-option
             label="抖音"
-            value="抖音" /><el-option label="小红书" value="小红书"
+            value="抖音" /><el-option label="小红书" value="小红书" /><el-option
+            label="B站"
+            value="B站"
         /></el-select>
       </div>
       <div class="history-keyword">

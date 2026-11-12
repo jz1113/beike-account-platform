@@ -112,3 +112,31 @@ func TestLoadOrComputeRunsOnce(t *testing.T) {
 		t.Fatalf("compute ran %d times", calls.Load())
 	}
 }
+
+func TestInvalidationDuringSlowRead(t *testing.T) {
+	for _, dashboard := range []bool{false, true} {
+		started, finish, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		read := func(compute func() (any, error)) (any, error) {
+			if dashboard {
+				return LoadDashboard("race", time.Minute, compute)
+			}
+			return LoadOrCompute(VersionedReadKey("race"), compute)
+		}
+		InvalidateReadCache()
+		go func() { defer close(done); read(func() (any, error) { close(started); <-finish; return 1, nil }) }()
+		<-started
+		InvalidateReadCache()
+		if !dashboard {
+			v, e := read(func() (any, error) { return 2, nil })
+			if e != nil || v != 2 {
+				t.Errorf("new request joined stale count: %v, %v", v, e)
+			}
+		}
+		close(finish)
+		<-done
+		v, e := read(func() (any, error) { return 2, nil })
+		if e != nil || v != 2 {
+			t.Fatalf("in-flight result repopulated current cache: %v, %v", v, e)
+		}
+	}
+}

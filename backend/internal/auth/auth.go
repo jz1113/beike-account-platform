@@ -7,6 +7,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -47,16 +48,21 @@ func minutesLeft(window, now time.Time) int {
 }
 
 func clientIP(r *http.Request) string {
-	ip := strings.TrimSpace(r.Header.Get("X-Real-IP"))
-	if comma := strings.IndexByte(ip, ','); comma >= 0 {
-		ip = strings.TrimSpace(ip[:comma])
-	}
-	if ip != "" {
-		return ip
-	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
+	}
+	peer := net.ParseIP(host)
+	if peer != nil && peer.IsLoopback() && os.Getenv("TRUST_LOOPBACK_PROXY") == "true" {
+		values := r.Header.Values("X-Real-IP")
+		if len(values) == 1 {
+			if forwarded := net.ParseIP(strings.TrimSpace(values[0])); forwarded != nil {
+				return forwarded.String()
+			}
+		}
+	}
+	if peer != nil {
+		return peer.String()
 	}
 	return host
 }
@@ -140,7 +146,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	var pw string
 	err = platform.DB.QueryRow(ctx, `SELECT u.id,u.password_hash FROM users u JOIN organizations o ON o.id=u.org_id WHERE lower(u.username)=lower($1) AND u.active AND o.active ORDER BY u.id LIMIT 1`, in.Username).Scan(&id, &pw)
-	passwordOK := err == nil && bcrypt.CompareHashAndPassword([]byte(pw), []byte(in.Password)) == nil
+	passwordOK := err == nil && in.Password != initialPassword && bcrypt.CompareHashAndPassword([]byte(pw), []byte(in.Password)) == nil
 	if !passwordOK {
 		if !countsAsLoginFailure(err, passwordOK) {
 			loginUnavailable(w, err)
@@ -153,19 +159,20 @@ func Login(w http.ResponseWriter, r *http.Request) {
 		platform.Respond(w, http.StatusUnauthorized, map[string]string{"error": "账号或密码错误，或账号已停用"})
 		return
 	}
-	if in.Password == initialPassword {
-		if _, err = platform.DB.Exec(ctx, `UPDATE users SET must_change_password=true WHERE id=$1`, id); err != nil {
-			loginUnavailable(w, err)
-			return
-		}
-	}
 	t, csrf := platform.Token(), platform.Token()
 	if _, err = platform.DB.Exec(ctx, `DELETE FROM sessions WHERE user_id=$1 AND expires_at<=now()`, id); err != nil {
 		loginUnavailable(w, err)
 		return
 	}
-	if _, err = platform.DB.Exec(ctx, `INSERT INTO sessions(token_hash,user_id,csrf,expires_at) VALUES($1,$2,$3,now()+interval '12 hours')`, platform.Hash(t), id, csrf); err != nil {
+	tag, err := platform.DB.Exec(ctx, `INSERT INTO sessions(token_hash,user_id,csrf,expires_at)
+		SELECT $1,id,$3,now()+interval '12 hours' FROM users WHERE id=$2 AND password_hash=$4 AND active
+		AND (activation_expires_at IS NULL OR activation_expires_at>now()) FOR SHARE`, platform.Hash(t), id, csrf, pw)
+	if err != nil {
 		loginUnavailable(w, err)
+		return
+	}
+	if tag.RowsAffected() != 1 {
+		platform.Respond(w, 401, map[string]string{"error": "凭据已过期或已更改，请联系管理员"})
 		return
 	}
 	if _, err = platform.DB.Exec(ctx, `UPDATE login_attempts SET failures=0 WHERE key=$1`, userKey); err != nil {
@@ -218,7 +225,11 @@ func Password(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return e
 	}
 	defer tx.Rollback(r.Context())
-	if _, e = tx.Exec(r.Context(), `UPDATE users SET password_hash=$1,must_change_password=false WHERE id=$2`, string(h), u.ID); e != nil {
+	tag, e := tx.Exec(r.Context(), `UPDATE users SET password_hash=$1,must_change_password=false,activation_expires_at=NULL WHERE id=$2 AND password_hash=$3 AND (activation_expires_at IS NULL OR activation_expires_at>now())`, string(h), u.ID, old)
+	if e == nil && tag.RowsAffected() != 1 {
+		return platform.Invalid("凭据已变更或过期，请重新登录")
+	}
+	if e != nil {
 		return e
 	}
 	if _, e = tx.Exec(r.Context(), `DELETE FROM sessions WHERE user_id=$1`, u.ID); e != nil {

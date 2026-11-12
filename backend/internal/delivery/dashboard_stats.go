@@ -175,37 +175,39 @@ func dashboardCacheTTL(startDate, endDate, timeBasis string, orgID, groupID int6
 }
 
 type accountBucket struct {
-	orgID               int64
-	level               string
-	total               int64
-	ready               int64
-	rejected            int64
-	exported            int64
-	pending             int64
-	distributed         int64
-	customerApproved    int64
-	customerRejected    int64
-	customerPending     int64
-	pendingDistribution int64
+	orgID                 int64
+	level                 string
+	total                 int64
+	ready                 int64
+	rejected              int64
+	exported              int64
+	pending               int64
+	distributed           int64
+	customerApproved      int64
+	customerRejected      int64
+	customerPending       int64
+	pendingDistribution   int64
+	customerReviewPending int64
 }
 
 type orgTotals struct {
-	total               int64
-	pending             int64
-	ready               int64
-	exported            int64
-	rejected            int64
-	distributed         int64
-	customerApproved    int64
-	customerRejected    int64
-	customerPending     int64
-	pendingDistribution int64
-	customerSA          int64
-	levelS              int64
-	levelA              int64
-	levelB              int64
-	levelC              int64
-	levelD              int64
+	total                 int64
+	pending               int64
+	ready                 int64
+	exported              int64
+	rejected              int64
+	distributed           int64
+	customerApproved      int64
+	customerRejected      int64
+	customerPending       int64
+	pendingDistribution   int64
+	customerReviewPending int64
+	customerSA            int64
+	levelS                int64
+	levelA                int64
+	levelB                int64
+	levelC                int64
+	levelD                int64
 }
 
 func foldAccountBuckets(rows []accountBucket) (headline orgTotals, levelStats, approvedLevelStats map[string]int64, byOrg map[int64]orgTotals) {
@@ -223,6 +225,7 @@ func foldAccountBuckets(rows []accountBucket) (headline orgTotals, levelStats, a
 		headline.customerRejected += row.customerRejected
 		headline.customerPending += row.customerPending
 		headline.pendingDistribution += row.pendingDistribution
+		headline.customerReviewPending += row.customerReviewPending
 		org := byOrg[row.orgID]
 		org.total += row.total
 		org.pending += row.pending
@@ -422,15 +425,16 @@ count(*) FILTER(WHERE a.distribute_time IS NOT NULL)::bigint,
 count(*) FILTER(WHERE a.customer_audit_status='审核通过')::bigint,
 count(*) FILTER(WHERE a.customer_audit_status='审核不通过')::bigint,
 count(*) FILTER(WHERE a.customer_audit_status='待审核')::bigint,
-count(*) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL)::bigint
-FROM accounts a WHERE %s GROUP BY a.org_id, a.customer_level`, accountTimeFilter), accountArgs...)
+count(*) FILTER(WHERE a.status='EXPORTED' AND a.distribute_time IS NULL)::bigint,
+count(*) FILTER(WHERE %s)::bigint
+FROM accounts a WHERE %s GROUP BY a.org_id, a.customer_level`, customerReviewPendingFilter, accountTimeFilter), accountArgs...)
 	if err != nil {
 		return err
 	}
 	var buckets []accountBucket
 	for bucketRows.Next() {
 		var row accountBucket
-		if err = bucketRows.Scan(&row.orgID, &row.level, &row.total, &row.ready, &row.rejected, &row.exported, &row.pending, &row.distributed, &row.customerApproved, &row.customerRejected, &row.customerPending, &row.pendingDistribution); err != nil {
+		if err = bucketRows.Scan(&row.orgID, &row.level, &row.total, &row.ready, &row.rejected, &row.exported, &row.pending, &row.distributed, &row.customerApproved, &row.customerRejected, &row.customerPending, &row.pendingDistribution, &row.customerReviewPending); err != nil {
 			bucketRows.Close()
 			return err
 		}
@@ -445,6 +449,7 @@ FROM accounts a WHERE %s GROUP BY a.org_id, a.customer_level`, accountTimeFilter
 	result["pending"] = headline.pending
 	result["total"], result["ready"], result["rejected"], result["exported"] = headline.total, headline.ready, headline.rejected, headline.exported
 	result["distributed"], result["customer_approved"], result["customer_rejected"], result["customer_pending"], result["pending_distribution"] = headline.distributed, headline.customerApproved, headline.customerRejected, headline.customerPending, headline.pendingDistribution
+	result["customer_review_pending"] = headline.customerReviewPending
 	result["level_stats"] = levelStats
 	result["approved_level_stats"] = approvedLevelStats
 

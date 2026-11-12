@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const customerReviewPendingFilter = `(a.customer_audit_status='待审核' OR (a.status='EXPORTED' AND a.distribute_time IS NULL))`
+
 func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 	start, end, err := platform.ParseDayRange(r.URL.Query().Get("start_date"), r.URL.Query().Get("end_date"))
 	if err != nil {
@@ -88,6 +90,8 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 		filter += ` AND a.customer_audit_status='审核不通过'`
 	case "customer_pending":
 		filter += ` AND a.customer_audit_status='待审核'`
+	case "customer_review_pending":
+		filter += " AND " + customerReviewPendingFilter
 	case "customer_any":
 		filter += ` AND a.customer_audit_status IN ('审核通过','审核不通过','待审核')`
 	case "pending_distribution":
@@ -134,6 +138,7 @@ func accountsTotalKey(u platform.User, r *http.Request) string {
 	q := r.URL.Query()
 	q.Del("after")
 	q.Del("limit")
+	q.Del("async_total")
 	return fmt.Sprintf("accounts|%d|%t|%s", u.OrgID, u.Global(), q.Encode())
 }
 
@@ -152,7 +157,7 @@ func accountStateLabel(status, reviewState string) string {
 
 func Accounts(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var out []map[string]any
-	var total int64
+	var total any
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 	if limit != 12 && limit != 24 && limit != 48 && limit != 100 {
 		limit = 100
@@ -161,14 +166,19 @@ func Accounts(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err != nil {
 		return err
 	}
-	totalKey := accountsTotalKey(u, r)
+	totalKey := platform.VersionedReadKey(accountsTotalKey(u, r))
 	if value, ok := platform.ReadCache(totalKey); ok {
 		total = value.(int64)
 	} else if value, ok := platform.ReadStale(totalKey); ok {
 		total = value.(int64)
 		go refreshAccountsTotal(totalKey, u, filter, append([]any{}, args...))
-	} else {
+	} else if r.URL.Query().Get("async_total") == "true" {
 		go refreshAccountsTotal(totalKey, u, filter, append([]any{}, args...))
+	} else {
+		total, err = refreshAccountsTotal(totalKey, u, filter, args)
+		if err != nil {
+			return err
+		}
 	}
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(r.Context(), `SELECT set_config('statement_timeout','15000',true)`); e != nil {
@@ -190,6 +200,9 @@ func Accounts(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if e != nil {
 		return e
 	}
+	if platform.QueryID(r, "after") == 0 && len(out) <= limit {
+		total = len(out)
+	}
 	next := int64(0)
 	if len(out) > limit {
 		out = out[:limit]
@@ -199,8 +212,8 @@ func Accounts(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	return nil
 }
 
-func refreshAccountsTotal(key string, u platform.User, filter string, args []any) {
-	_, _ = platform.LoadOrCompute(key, func() (any, error) {
+func refreshAccountsTotal(key string, u platform.User, filter string, args []any) (any, error) {
+	return platform.LoadOrCompute(key, func() (any, error) {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		var n int64

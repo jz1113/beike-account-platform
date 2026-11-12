@@ -160,13 +160,17 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		}
 	}
 	if id == 0 {
-		in.Password = "123456"
+		in.Password = platform.Token()[:24]
 	}
 	if (id == 0 || in.Password != "") && (len(in.Password) < 6 || len(in.Password) > 72) {
 		return platform.Invalid("密码须为 6–72 字节")
 	}
 	var oldRole string
 	var oldGroup *int64
+	if in.Password == "123456" {
+		return platform.Invalid("不能使用共享初始密码")
+	}
+	creating := id == 0
 	var oldActive bool
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		if _, e := tx.Exec(r.Context(), `SELECT pg_advisory_xact_lock(9811101)`); e != nil {
@@ -193,6 +197,13 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 				}
 			}
 		}
+		var usernameTaken bool
+		if e := tx.QueryRow(r.Context(), `SELECT EXISTS(SELECT 1 FROM users WHERE lower(username)=lower($1) AND id<>$2)`, in.Username, id).Scan(&usernameTaken); e != nil {
+			return e
+		}
+		if usernameTaken {
+			return platform.Invalid("登录账号已存在，账号不区分大小写")
+		}
 		var kind string
 		if e := tx.QueryRow(r.Context(), `SELECT kind FROM organizations WHERE id=$1 AND active`, in.OrgID).Scan(&kind); e != nil {
 			return platform.Invalid("请选择启用的机构")
@@ -210,11 +221,11 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		}
 		mustChange := id != u.ID && (id == 0 || in.Password != "")
 		if id == 0 {
-			if e := tx.QueryRow(r.Context(), `INSERT INTO users(org_id,group_id,username,nickname,password_hash,role,can_import,active,must_change_password) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`, in.OrgID, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active, mustChange).Scan(&id); e != nil {
+			if e := tx.QueryRow(r.Context(), `INSERT INTO users(org_id,group_id,username,nickname,password_hash,role,can_import,active,must_change_password,activation_expires_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,now()+interval '7 days') RETURNING id`, in.OrgID, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active, mustChange).Scan(&id); e != nil {
 				return platform.Invalid("账号已存在，或群组不属于所选机构")
 			}
 		} else {
-			if _, e := tx.Exec(r.Context(), `UPDATE users SET group_id=$2,username=$3,nickname=$4,password_hash=CASE WHEN $5='' THEN password_hash ELSE $5 END,role=$6,can_import=$7,active=$8,must_change_password=CASE WHEN $9 THEN true ELSE must_change_password END WHERE id=$1`, id, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active, mustChange); e != nil {
+			if _, e := tx.Exec(r.Context(), `UPDATE users SET group_id=$2,username=$3,nickname=$4,password_hash=CASE WHEN $5='' THEN password_hash ELSE $5 END,role=$6,can_import=$7,active=$8,must_change_password=CASE WHEN $9 THEN true ELSE must_change_password END,activation_expires_at=CASE WHEN $9 THEN now()+interval '7 days' WHEN $5<>'' THEN NULL ELSE activation_expires_at END WHERE id=$1`, id, in.GroupID, in.Username, in.Nickname, pw, in.Role, in.CanImport, in.Active, mustChange); e != nil {
 				return platform.Invalid("账号已存在，或群组不属于所选机构")
 			}
 			if pw != "" || in.Role != oldRole || in.Active != oldActive || !sameOptionalID(oldGroup, in.GroupID) {
@@ -228,7 +239,12 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if e != nil {
 		return e
 	}
-	platform.Respond(w, 200, map[string]any{"id": id})
+	response := map[string]any{"id": id}
+	if creating {
+		response["activation_password"] = in.Password
+		w.Header().Set("Cache-Control", "no-store")
+	}
+	platform.Respond(w, 200, response)
 	return nil
 }
 func Settings(w http.ResponseWriter, r *http.Request, u platform.User) error {
@@ -270,9 +286,11 @@ func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if !u.Manage() {
 		return platform.ErrForbidden
 	}
+	q := strings.TrimSpace(r.URL.Query().Get("q"))
+	action := strings.TrimSpace(r.URL.Query().Get("action"))
 	var out []map[string]any
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT a.id,u.nickname,a.action,a.detail,a.created_at FROM audit_logs a JOIN users u ON u.id=a.actor_id ORDER BY a.id DESC LIMIT 100`)
+		rows, e := tx.Query(r.Context(), `SELECT a.id,u.nickname,a.action,a.detail,a.created_at FROM audit_logs a JOIN users u ON u.id=a.actor_id WHERE ($1='' OR u.nickname ILIKE '%'||$1||'%' OR a.action ILIKE '%'||$1||'%' OR a.detail::text ILIKE '%'||$1||'%') AND ($2='' OR a.action ILIKE '%'||$2||'%') ORDER BY a.id DESC LIMIT 100`, q, action)
 		if e != nil {
 			return e
 		}
@@ -283,6 +301,72 @@ func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return e
 	}
 	platform.Respond(w, 200, out)
+	return nil
+}
+
+// UserStats 返回指定成员的任务汇总统计（参考站用户管理行内展开统计），严格按机构隔离。
+func UserStats(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.Manage() {
+		return platform.ErrForbidden
+	}
+	id := platform.PathID(r)
+	if id <= 0 {
+		return platform.Invalid("无效的用户 ID")
+	}
+	var res struct {
+		UserID           int64 `json:"user_id"`
+		Total            int64 `json:"total"`
+		Pending          int64 `json:"pending"`
+		Ready            int64 `json:"ready"`
+		Exported         int64 `json:"exported"`
+		Rejected         int64 `json:"rejected"`
+		Distributed      int64 `json:"distributed"`
+		CustomerApproved int64 `json:"customer_approved"`
+		CustomerRejected int64 `json:"customer_rejected"`
+		CustomerSA       int64 `json:"customer_sa"`
+		ReviewedTotal    int64 `json:"reviewed_total"`
+	}
+	res.UserID = id
+	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+		var targetOrg int64
+		if err := tx.QueryRow(r.Context(), `SELECT org_id FROM users WHERE id=$1`, id).Scan(&targetOrg); err != nil {
+			return err
+		}
+		if !u.Global() && targetOrg != u.OrgID {
+			return platform.ErrForbidden
+		}
+		if err := tx.QueryRow(r.Context(), `SELECT
+			count(*),
+			count(*) FILTER (WHERE a.status='READY' AND a.review_state='PENDING'),
+			count(*) FILTER (WHERE a.status='READY' AND a.review_state='APPROVED'),
+			count(*) FILTER (WHERE a.status='EXPORTED'),
+			count(*) FILTER (WHERE a.status='REJECTED'),
+			count(*) FILTER (WHERE a.distributed_at IS NOT NULL),
+			count(*) FILTER (WHERE a.customer_audit_status='审核通过'),
+			count(*) FILTER (WHERE a.customer_audit_status='审核不通过'),
+			count(*) FILTER (WHERE a.customer_audit_status='审核通过' AND a.customer_level IN ('S','A'))
+			FROM accounts a WHERE a.actor_id=$1 AND ($2 OR a.org_id=$3)`, id, u.Global(), u.OrgID).Scan(
+			&res.Total,
+			&res.Pending,
+			&res.Ready,
+			&res.Exported,
+			&res.Rejected,
+			&res.Distributed,
+			&res.CustomerApproved,
+			&res.CustomerRejected,
+			&res.CustomerSA,
+		); err != nil {
+			return err
+		}
+		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM account_reviews r WHERE r.actor_id=$1 AND ($2 OR r.org_id=$3)`, id, u.Global(), u.OrgID).Scan(&res.ReviewedTotal); err != nil {
+			return err
+		}
+		return nil
+	})
+	if e != nil {
+		return e
+	}
+	platform.Respond(w, 200, res)
 	return nil
 }
 

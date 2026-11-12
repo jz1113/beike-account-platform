@@ -8,6 +8,7 @@ Type=simple
 User=beike-platform
 Group=beike-platform
 WorkingDirectory=/opt/beike-platform/current
+Environment=TRUST_LOOPBACK_PROXY=true
 EnvironmentFile=/etc/beike-platform/app.env
 ExecStartPre=+/usr/bin/install -d -m 700 -o beike-platform -g beike-platform /srv/beike-platform/app/uploads
 ExecStart=/opt/beike-platform/current/beike-platform

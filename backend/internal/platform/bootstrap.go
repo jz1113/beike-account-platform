@@ -125,17 +125,14 @@ func Initialize(ctx context.Context) error {
 			return e
 		}
 		pw := os.Getenv("ADMIN_PASSWORD")
-		if pw == "" {
-			pw = "123456"
-		}
-		if len(pw) < 6 {
-			return errors.New("ADMIN_PASSWORD must be at least 6 characters")
+		if len(pw) < 6 || len(pw) > 72 || pw == "123456" {
+			return errors.New("set a non-default ADMIN_PASSWORD of 6–72 bytes for initial setup")
 		}
 		h, e := bcrypt.GenerateFromPassword([]byte(pw), bcrypt.DefaultCost)
 		if e != nil {
 			return e
 		}
-		if _, e = tx.Exec(ctx, `INSERT INTO users(org_id,username,nickname,password_hash,role,can_import) VALUES($1,'admin','系统管理员',$2,'SUPER_ADMIN',true)`, id, string(h)); e != nil {
+		if _, e = tx.Exec(ctx, `INSERT INTO users(org_id,username,nickname,password_hash,role,can_import,must_change_password,activation_expires_at) VALUES($1,'金卓','金卓',$2,'SUPER_ADMIN',true,true,now()+interval '7 days')`, id, string(h)); e != nil {
 			return e
 		}
 		if os.Getenv("SEED_SAMPLE_ORGS") == "true" {

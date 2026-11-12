@@ -1,3 +1,5 @@
 allowBuilds:
   esbuild: true
   vue-demi: true
+overrides:
+  'vite>esbuild': 0.28.1

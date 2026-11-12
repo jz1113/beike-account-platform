@@ -349,33 +349,27 @@ const ratingCoverage = computed(() => {
   if (!approved) return null
   return Math.round((dashboardApprovedLevelTotal.value / approved) * 1000) / 10
 })
-const reviewSegments = computed(() => {
-  const rows = [
-    {
-      key: 'customer_approved',
-      color: '#2f9d71',
-      value: Number(summary.value.customer_approved || 0)
-    },
-    {
-      key: 'customer_pending',
-      color: '#d5a345',
-      value: Number(summary.value.customer_pending || 0)
-    },
-    {
-      key: 'customer_rejected',
-      color: '#d45b6a',
-      value: Number(summary.value.customer_rejected || 0)
-    }
-  ]
-  if (props.global) {
-    rows.push({
-      key: 'pending_distribution',
-      color: '#8b9cb3',
-      value: Number(summary.value.pending_distribution || 0)
-    })
+const customerPendingKey = computed(() =>
+  props.global ? 'customer_review_pending' : 'customer_pending'
+)
+const customerPendingCount = computed(() => Number(summary.value[customerPendingKey.value] || 0))
+const reviewSegments = computed(() => [
+  {
+    key: 'customer_approved',
+    color: '#2f9d71',
+    value: Number(summary.value.customer_approved || 0)
+  },
+  {
+    key: 'customer_pending',
+    color: '#d5a345',
+    value: customerPendingCount.value
+  },
+  {
+    key: 'customer_rejected',
+    color: '#d45b6a',
+    value: Number(summary.value.customer_rejected || 0)
   }
-  return rows
-})
+])
 const reviewSegmentTotal = computed(() =>
   reviewSegments.value.reduce((sum, item) => sum + item.value, 0)
 )
@@ -738,7 +732,7 @@ defineExpose({ refresh: load })
           }"
         ></i>
       </div>
-      <div class="bento-metrics">
+      <div class="bento-metrics customer-review-metrics">
         <button
           type="button"
           class="bento-metric tone-customer_approved"
@@ -752,13 +746,13 @@ defineExpose({ refresh: load })
         <button
           type="button"
           class="bento-metric tone-customer_pending"
-          :aria-pressed="dashboardDetail === 'customer_pending'"
-          @click="openDashboardDetail('customer_pending')"
+          :aria-pressed="dashboardDetail === customerPendingKey"
+          @click="openDashboardDetail(customerPendingKey)"
         >
-          <em v-if="Number(summary.customer_pending) > 0" class="todo-badge">待跟进</em>
           <span>待客户审核</span>
-          <strong>{{ count(summary.customer_pending) }}</strong>
-          <small>占已分发 {{ shareText(summary.customer_pending, summary.distributed) }}</small>
+          <strong>{{ count(customerPendingCount) }}</strong>
+          <small v-if="global">含待评级账号</small>
+          <small v-else>占已分发 {{ shareText(customerPendingCount, summary.distributed) }}</small>
         </button>
         <button
           type="button"
@@ -767,22 +761,9 @@ defineExpose({ refresh: load })
           :aria-pressed="dashboardDetail === 'customer_rejected'"
           @click="openDashboardDetail('customer_rejected')"
         >
-          <em v-if="summary.distributed && rejectRate >= 50" class="todo-badge risk">高驳回</em>
           <span>客户审核不通过</span>
           <strong>{{ count(summary.customer_rejected) }}</strong>
           <small>不通过率 {{ shareText(summary.customer_rejected, summary.distributed) }}</small>
-        </button>
-        <button
-          v-if="global"
-          type="button"
-          class="bento-metric tone-pending_distribution"
-          :aria-pressed="dashboardDetail === 'pending_distribution'"
-          @click="openDashboardDetail('pending_distribution')"
-        >
-          <em v-if="Number(summary.pending_distribution) > 0" class="todo-badge">待同步</em>
-          <span>待评级</span>
-          <strong>{{ count(summary.pending_distribution) }}</strong>
-          <small>占已导出 {{ shareText(summary.pending_distribution, summary.exported) }}</small>
         </button>
       </div>
       <div class="bento-foot">

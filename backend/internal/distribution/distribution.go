@@ -225,7 +225,7 @@ func rowMatchPlatforms(plat string) []string {
 	if p := strings.TrimSpace(plat); p != "" {
 		return []string{p}
 	}
-	return []string{"抖音", "小红书"}
+	return []string{"抖音", "小红书", "B站"}
 }
 
 // distributionURLKey 把评级表里的主页链接规范成查重键；带多余参数时容错重试。
@@ -416,6 +416,9 @@ func rowIsEmpty(row []string) bool {
 }
 
 func inferPlatform(home string) string {
+	if site, _, err := importjob.NormalizeURL(home); err == nil {
+		return site
+	}
 	switch {
 	case strings.Contains(home, "xiaohongshu.com"):
 		return "小红书"
@@ -530,7 +533,7 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 			}
 			d := DistributionRow{
 				RowNo:             len(out) + 1,
-				Platform:          distributionCell(row, 1),
+				Platform:          importjob.NormalizePlatform(distributionCell(row, 1)),
 				InvalidStatus:     orDefault(distributionCell(row, 2), "正常"),
 				Nickname:          distributionCell(row, 3),
 				Homepage:          distributionCell(row, 4),

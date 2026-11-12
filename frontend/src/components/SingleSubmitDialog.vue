@@ -35,7 +35,8 @@ const platformHint = computed(() => {
   if (!validHomepage(form.value.homepage.trim())) return '链接需以 http:// 或 https:// 开头'
   if (url.includes('douyin.com') || url.includes('iesdouyin.com')) return '已识别：抖音'
   if (url.includes('xiaohongshu.com') || url.includes('xhslink.com')) return '已识别：小红书'
-  return '未识别平台，请确认是抖音或小红书主页'
+  if (url.includes('space.bilibili.com')) return '已识别：B站'
+  return '未识别平台，请确认是抖音、小红书或B站主页'
 })
 
 watch(
@@ -125,7 +126,7 @@ async function submit() {
         <el-form-item class="span-all" label="主页链接" required>
           <el-input
             v-model="form.homepage"
-            placeholder="抖音或小红书的完整 HTTPS 主页"
+            placeholder="抖音、小红书或B站的完整 HTTPS 主页"
             maxlength="2048"
           />
           <small v-if="platformHint" class="platform-hint">{{ platformHint }}</small>

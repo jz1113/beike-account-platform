@@ -1,16 +1,36 @@
 #!/usr/bin/env python3
 """HTTP regression against a newly-created isolated test database, never the working data."""
-import concurrent.futures,io,json,os,pathlib,subprocess,time,urllib.request,urllib.error,http.cookiejar,uuid
+import concurrent.futures,io,json,os,pathlib,subprocess,time,urllib.request,urllib.error,http.cookiejar,uuid,sys
 from urllib.parse import urlsplit,urlunsplit
 import openpyxl
+import socket
 root=pathlib.Path(__file__).resolve().parent.parent
 cfg=json.loads((root/'.runtime/config.json').read_text());testdir=root/'.runtime/verification';testdir.mkdir(exist_ok=True)
-name='beike_verify_'+str(int(time.time()))
+for key in ('DATABASE_URL','OWNER_DATABASE_URL'):
+ if urlsplit(cfg[key]).hostname not in ('127.0.0.1','localhost','::1'):
+  raise SystemExit('HTTP 实测只允许连接本地数据库')
+name='beike_verify_'+str(time.time_ns())
 for key in ('DATABASE_URL','OWNER_DATABASE_URL'):
  p=urlsplit(cfg[key]);cfg[key]=urlunsplit((p.scheme,p.netloc,'/'+name,p.query,p.fragment))
-cfg['SEED_SAMPLE_ORGS']='true';cfg['ADDR']='127.0.0.1:18089';cfg['DATA_DIR']=str(testdir);cfg['ADMIN_PASSWORD']='Test-admin-2026!'
-env=os.environ.copy();env.update(cfg);log=(testdir/'server.log').open('w');process=subprocess.Popen([str(root/'.runtime/beike')],env=env,cwd=root/'backend',stdout=log,stderr=log)
-base='http://127.0.0.1:18089/api';checks=[];rotated={}
+with socket.socket() as port_probe:
+ port_probe.bind(('127.0.0.1',0));port=port_probe.getsockname()[1]
+cfg['TRUST_LOOPBACK_PROXY']='true';cfg['SEED_SAMPLE_ORGS']='true';cfg['ADDR']=f'127.0.0.1:{port}';cfg['DATA_DIR']=str(testdir);cfg['ADMIN_PASSWORD']='Test-admin-2026!'
+binary=testdir/('server-'+name)
+subprocess.run([str(root/'.dev-tools/go/bin/go'),'build','-o',str(binary),'./cmd/server'],cwd=root/'backend',check=True)
+env=os.environ.copy();env.update(cfg)
+# 隔离实测只使用本地文件，禁止继承外部对象存储配置。
+for key in list(env):
+ if key.startswith('OSS_'):env.pop(key)
+log=(testdir/'server.log').open('w');process=subprocess.Popen([str(binary)],env=env,cwd=root/'backend',stdout=log,stderr=log)
+base=f'http://127.0.0.1:{port}/api';checks=[];rotated={};verified=False
+def psql(sql,database=None):
+ sql_env=dict(env)
+ if cfg.get('OWNER_DATABASE_URL'):sql_env['OWNER_DATABASE_URL']=cfg['OWNER_DATABASE_URL']
+ if database is not None:
+  for key in ('DATABASE_URL','OWNER_DATABASE_URL'):
+   if sql_env.get(key):
+    p=urlsplit(sql_env[key]);sql_env[key]=urlunsplit((p.scheme,p.netloc,'/'+database,p.query,p.fragment))
+ return subprocess.run([str(root/'.dev-tools/go/bin/go'),'run',str(root/'scripts/verify_sql.go'),sql],check=True,capture_output=True,text=True,env=sql_env,cwd=root/'backend',timeout=60).stdout.strip()
 class Client:
  def __init__(self):self.op=urllib.request.build_opener(urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar()));self.csrf=''
  def request(self,path,method='GET',data=None,headers=None,raw=False):
@@ -74,15 +94,38 @@ def check(name,ok):
 try:
  admin=Client()
  for _ in range(80):
+  if process.poll() is not None: raise RuntimeError('隔离 API 启动失败，请查看验收日志')
   try:
    if admin.request('/health')[0]==200:break
   except OSError:pass
   time.sleep(.15)
- admin.login('admin',cfg['ADMIN_PASSWORD']);orgs=admin.request('/organizations')[1];beike=orgs[0]['id'];o1,o2=orgs[1]['id'],orgs[2]['id']
- users=[]
+ for _ in range(100):
+  ready_code,ready=admin.request('/ready')
+  if ready_code==200:break
+  time.sleep(.1)
+ check('就绪检查覆盖业务连接、迁移和导入队列',ready_code==200 and all(ready[k] for k in ('ready','database','migrations','import_worker')))
+ # Hide a single migration only in this new isolated verification database.
+ psql("UPDATE schema_migrations SET version='qa_hidden' WHERE version='0015_quark_confirmation.sql'")
+ try:
+  code,state=admin.request('/ready')
+  check('缺少迁移时就绪为503而存活仍为200',code==503 and not state['migrations'] and admin.request('/health')[0]==200)
+ finally:
+  psql("UPDATE schema_migrations SET version='0015_quark_confirmation.sql' WHERE version='qa_hidden'")
+ worker_pid=psql("SELECT pid FROM pg_stat_activity WHERE datname=current_database() AND application_name='beike-import-ready'")
+ assert worker_pid.isdigit()
+ psql("SELECT pg_terminate_backend("+worker_pid+",2000)")
+ code,state=admin.request('/ready')
+ check('导入后台失去连接时就绪检查失败',code==503 and not state['import_worker'])
+ for _ in range(150):
+  if admin.request('/ready')[0]==200:break
+  time.sleep(.1)
+ check('导入后台自动重连后恢复就绪',admin.request('/ready')[0]==200)
+ admin.login('金卓',cfg['ADMIN_PASSWORD']);orgs=admin.request('/organizations')[1];beike=orgs[0]['id'];o1,o2=orgs[1]['id'],orgs[2]['id']
+ users=[];activation={}
  for org,username in [(o1,'supplier1'),(o2,'supplier2')]:
-  data={'org_id':org,'group_id':None,'username':username,'nickname':username,'password':'Test-user-2026!','role':'ORG_ADMIN','can_import':True,'active':True};code,out=admin.request('/users','POST',data);assert code==200,out;users.append((out['id'],data))
- s1=Client();s1.login('supplier1','123456');s2=Client();s2.login('supplier2','123456')
+  data={'org_id':org,'group_id':None,'username':username,'nickname':username,'password':'Test-user-2026!','role':'ORG_ADMIN','can_import':True,'active':True};code,out=admin.request('/users','POST',data);assert code==200,out;users.append((out['id'],data));activation[username]=out['activation_password']
+ s1=Client();s1.login('supplier1',activation['supplier1']);s2=Client();s2.login('supplier2',activation['supplier2'])
+ code,_=admin.request('/users','POST',{'org_id':o1,'username':'SUPPLIER1','nickname':'重复账号','role':'OPERATOR','can_import':False,'active':True});check('账号创建不允许仅大小写不同的重复账号',code==422)
  check('供应商不能创建全局管理员',s1.request('/users','POST',{'org_id':o1,'group_id':None,'username':'evil','nickname':'x','password':'Test-user-2026!','role':'SUPER_ADMIN','can_import':True,'active':True})[0]==403)
  check('供应商不能修改准入规则',s1.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  h=book([['平台','账号昵称','主页链接','id'],['抖音','历史','https://www.douyin.com/user/history','history-id']]);code,j=admin.upload('HISTORY',beike,h);assert code==202,j;admin.wait(j['id']);check('供应商禁止导入历史库',s1.upload('HISTORY',beike,h)[0]==403)
@@ -189,7 +232,14 @@ try:
   time.sleep(.1)
  badreport=s2.request(f"/rejections.xlsx?batch_id={bj['id']}",raw=True)[1];badvals=list(openpyxl.load_workbook(io.BytesIO(badreport),read_only=True).active.values)
  check('模板错误整批失败且可下载原因',bad['state']=='FAILED' and len(badvals)==2 and '表头' in badvals[1][7])
- uid,data=users[0];data['password']='';data['can_import']=False;code,_=admin.request('/users/'+str(uid),'PUT',data);assert code==200;check('权限变更立即注销旧会话',s1.request('/me')[0]==401);s1.login('supplier1','123456');check('撤销导入权限立即生效',s1.upload('SUPPLIER',o1,content)[0]==403)
+ cold=s2.request('/accounts?q=gallery-&limit=12&async_total=true&probe=cold')[1]
+ check('冷首次分页只返回未知或正确总数',len(cold['items'])==12 and cold['next'] and cold['total'] in (None,13))
+ exact=s2.request('/accounts?q=gallery-&limit=12&probe=cold')[1]
+ hot=s2.request('/accounts?q=gallery-&limit=12&async_total=true&probe=cold')[1]
+ check('同一筛选冷转热得到精确总数',exact['total']==hot['total']==13)
+ from verify_quark import verify as verify_quark
+ verify_quark(admin,s1,check,book)
+ uid,data=users[0];data['password']='';data['can_import']=False;code,_=admin.request('/users/'+str(uid),'PUT',data);assert code==200;check('撤销导入权限后会话读取最新权限',s1.request('/me')[1]['can_import'] is False);check('撤销导入权限立即生效',s1.upload('SUPPLIER',o1,content)[0]==403)
  code,emptyorg=admin.request('/organizations','POST',{'name':'删除验证机构','active':True});assert code==200
  oid=emptyorg['id']
  code,child=admin.request('/groups','POST',{'org_id':oid,'name':'删除验证二级机构'});assert code==200
@@ -204,7 +254,7 @@ try:
  check('无效二级机构编辑ID不能创建记录',admin.request('/groups/0','PUT',{'org_id':o1,'name':'不应创建'})[0]==422)
  member={'org_id':o1,'group_id':None,'username':'audit-member','nickname':'普通成员','role':'OPERATOR','can_import':True,'active':True,'password':''}
  check('无效用户编辑ID不能创建用户',admin.request('/users/0','PUT',member)[0]==422)
- code,out=s1.request('/users','POST',member);check('机构管理员可创建普通用户',code==200);mid=out['id']
+ code,out=s1.request('/users','POST',member);check('机构管理员可创建普通用户',code==200);mid=out['id'];member_activation=out['activation_password']
  check('机构管理员不能读取其他机构成员',s2.request(f'/users?org_id={o1}')[1]==[])
  check('机构管理员不能编辑其他机构成员',s2.request(f'/users/{mid}','PUT',dict(member,org_id=o2))[0]==403)
  check('机构管理员不能编辑管理员账号',s1.request(f'/users/{users[0][0]}','PUT',dict(member,username='supplier1'))[0]==403)
@@ -213,14 +263,14 @@ try:
  code,g=admin.request('/groups','POST',{'org_id':o2,'name':'跨机构验证'});assert code==200
  check('二级机构不能跨机构绑定',admin.request(f'/users/{mid}','PUT',dict(member,group_id=g['id']))[0]==422)
  check('已存在用户不能换机构',admin.request(f'/users/{mid}','PUT',dict(member,org_id=o2))[0]==422)
- ordinary=Client();ordinary.login('audit-member','123456')
+ ordinary=Client();ordinary.login('audit-member',member_activation)
  check('普通用户不能读取用户管理列表',ordinary.request('/users')[0]==403)
  check('普通用户不能创建机构',ordinary.request('/organizations','POST',{'name':'越权','active':True})[0]==403)
  check('重复用户名被拒绝',admin.request('/users','POST',member)[0]==422)
  check('二级机构名称长度受限',admin.request('/groups','POST',{'org_id':o1,'name':'组'*121})[0]==422)
  listed=admin.request('/organizations')[1]
  check('一级机构列出未分组的机构管理员','supplier1' in next(o for o in listed if o['id']==o1)['admin_usernames'] and 'audit-member' not in next(o for o in listed if o['id']==o1)['admin_usernames'])
- check('贝壳机构列出高级管理员为内审员',next(o for o in listed if o['id']==beike)['reviewer_usernames']=='admin')
+ check('贝壳机构列出高级管理员为内审员',next(o for o in listed if o['id']==beike)['reviewer_usernames']=='金卓')
  code,shown=admin.request('/groups','POST',{'org_id':o1,'name':'管理员展示组'});assert code==200,shown
  code,gout=admin.request('/users','POST',{'org_id':o1,'group_id':shown['id'],'username':'grouped-admin','nickname':'分组管理员','role':'ORG_ADMIN','can_import':False,'active':True,'password':''});assert code==200,gout
  check('二级机构列出所属机构管理员',next(x for x in admin.request(f"/groups?org_id={o1}")[1] if x['id']==shown['id'])['admin_usernames']=='grouped-admin')
@@ -228,7 +278,19 @@ try:
  me=admin.request('/me')[1]
  code,err=admin.request(f"/users/{me['id']}",'DELETE');check('不能删除最后一名启用的高级管理员',code==422 and '高级管理员' in err.get('error',''))
  code,spare=admin.request('/users','POST',{'org_id':beike,'group_id':None,'username':'spare-admin','nickname':'备用管理员','role':'SUPER_ADMIN','can_import':False,'active':True,'password':''});assert code==200,spare
- spare_client=Client();spare_client.login('spare-admin','123456')
+ secretfile=testdir/(name+'-activation')
+ def reissue(user):
+  return subprocess.run([str(binary),'reissue-admin-activation','--username',user,'--output',str(secretfile)],env=env,capture_output=True)
+ try:
+  check('运维重新签发不会改动已激活的高级管理员',reissue('金卓').returncode!=0 and not secretfile.exists())
+  psql("UPDATE users SET activation_expires_at=now()-interval '1 day' WHERE username='spare-admin'")
+  result=reissue('spare-admin')
+  check('过期的高级管理员激活凭据可以重新签发',result.returncode==0 and secretfile.stat().st_mode & 0o777 == 0o600)
+  check('旧管理员激活凭据失效',Client().request('/login','POST',{'username':'spare-admin','password':spare['activation_password']})[0]==401)
+  spare['activation_password']=secretfile.read_text().strip()
+ finally:
+  secretfile.unlink(missing_ok=True)
+ spare_client=Client();spare_client.login('spare-admin',spare['activation_password'])
  check('不能删除自己',spare_client.request(f"/users/{spare['id']}",'DELETE')[0]==422)
  check('非最后一名高级管理员可删除',admin.request(f"/users/{spare['id']}",'DELETE')[0]==200)
  check('机构管理员不能删除自己',s1.request(f"/users/{users[0][0]}",'DELETE')[0]==422)
@@ -279,7 +341,7 @@ try:
  check('不存在批次返回404',admin.request('/imports/999999999')[0]==404)
  code,op=admin.request('/users','POST',{'org_id':o2,'username':'retry_operator','nickname':'重试成员','role':'OPERATOR','can_import':True,'active':True})
  assert code==200,op
- retryop=Client();retryop.login('retry_operator','123456')
+ retryop=Client();retryop.login('retry_operator',op['activation_password'])
  check('普通成员不能通过重传文件重试他人批次',retryop.upload('SUPPLIER',o2,retrybook)[0]==403)
  pending=admin.request('/reviews')[1];assert pending
  reject_id=pending[0]['id']
@@ -296,10 +358,6 @@ try:
  er_reviews=admin.request('/reviews?org_id='+str(o2))[1];assert er_reviews,er_reviews
  er_aid=next(x['id'] for x in er_reviews if x['account_id']==export_rel_id)
  check('导出释放测试账号终审通过',admin.request(f'/accounts/{er_aid}/review','POST',{'decision':'APPROVED','note':'导出释放测试'})[0]==200)
- def psql(sql):
-  sql_env=dict(env)
-  if cfg.get('OWNER_DATABASE_URL'):sql_env['OWNER_DATABASE_URL']=cfg['OWNER_DATABASE_URL']
-  return subprocess.run([str(root/'.dev-tools/go/bin/go'),'run',str(root/'scripts/verify_sql.go'),sql],check=True,capture_output=True,text=True,env=sql_env,cwd=root/'backend').stdout.strip()
  history_source=psql("SELECT s.id FROM source_rows s JOIN imports i ON i.id=s.batch_id WHERE s.account_id='history-id' AND i.kind='HISTORY' LIMIT 1")
  psql(f"DELETE FROM dedup_keys WHERE platform='抖音' AND kind='ID' AND key='{export_rel_id}'")
  psql(f"INSERT INTO dedup_keys(platform,kind,key,source_row_id) VALUES('抖音','ID','{export_rel_id}',{history_source})")
@@ -327,6 +385,8 @@ try:
   batch_res=admin.request('/reviews/batch','POST',{'decision':'APPROVED','account_ids':[test_acc_id]})
   check('指定账号批量通过成功',batch_res[0]==200 and batch_res[1]['ok'] and batch_res[1]['count']==1)
   check('批量通过账号移出待审队列',all(r['id']!=test_acc_id for r in admin.request('/reviews')[1]))
+ from verify_review_scope import verify as verify_review_scope
+ verify_review_scope(admin,s1,check,book,header)
  check('供应商不能调用账号数据分发',s1.request('/distribution/match','POST')[0]==403)
  code,dayorg=admin.request('/organizations','POST',{'name':'日期批次机构','active':True});assert code==200,dayorg
  day_id=dayorg['id']
@@ -344,7 +404,7 @@ try:
  after_batches=admin.request('/distribution/batches')[1]
  check('评级表头不一致整批拒绝且不产生批次',bad_code==422 and '表头' in bad_body.get('error','') and len(after_batches)==len(before_batches))
  pending_code,pending_body=admin.upload_distribution(distribution_book([[1,'抖音','正常','待审核账号','https://www.douyin.com/user/pending','正常','pending-id','','100','10','待审核','正常','2026-10-08','未上传','-','']]))
- check('评级表含待审核整批拒绝',pending_code==422 and '待审核' in pending_body.get('error','') and '审核通过' in pending_body.get('error',''))
+ check('评级表接受待审核并计入待审核行',pending_code==200 and pending_body['summary']['pending_rows']==1)
  dist_fixture=distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/new','正常','00123456789012345678','B','100','10','审核通过','正常','2026-10-08','未上传','-','']])
  d_code,d_match=admin.upload_distribution(dist_fixture)
  check('上传客户评级表并完成对准',d_code==200 and d_match['summary']['total_rows']==1 and d_match['summary']['matched_rows']==1 and '账号昵称' in d_match['summary']['highlight_columns'] and d_match['rows'][0]['distribute_time']==d_match['summary']['current_beijing_day'])
@@ -415,11 +475,12 @@ try:
  hist2=admin.request(rating_url+'/history')[1]
  check('覆盖操作写入修改历史',len(hist2)==2 and hist2[0]['source']=='SHEET_OVERRIDE')
  code,fout=admin.request('/users','POST',{'org_id':o1,'group_id':None,'username':'force-pwd','nickname':'强制改密','role':'OPERATOR','can_import':False,'active':True,'password':''});assert code==200,fout
- raw=Client();code,d=raw.request('/login','POST',{'username':'force-pwd','password':'123456'});assert code==200,d;raw.csrf=d['csrf']
+ raw=Client();initial=fout['activation_password'];check('共享旧密码不能激活账号',raw.request('/login','POST',{'username':'force-pwd','password':'123456'})[0]==401);code,d=raw.request('/login','POST',{'username':'force-pwd','password':initial});assert code==200,d;raw.csrf=d['csrf']
  check('默认密码登录后需要修改',raw.request('/me')[1].get('must_change_password') is True)
  check('未改密不能访问其他接口',raw.request('/organizations')[0]==403)
- check('新密码不能是初始密码',raw.request('/password','PUT',{'current':'123456','password':'123456'})[0]==422)
- code,out=raw.request('/password','PUT',{'current':'123456','password':'Changed-2026!'});assert code==200,out
+ check('新密码不能是初始密码',raw.request('/password','PUT',{'current':initial,'password':'123456'})[0]==422)
+ code,out=raw.request('/password','PUT',{'current':initial,'password':'Changed-2026!'});assert code==200,out
+ check('激活密码在改密后不可再次使用',Client().request('/login','POST',{'username':'force-pwd','password':initial})[0]==401)
  fresh=Client();fresh.login('force-pwd','Changed-2026!')
  check('改密后可以正常使用',fresh.request('/me')[1].get('must_change_password') is False)
  check('新密码不能与原密码相同',fresh.request('/password','PUT',{'current':'Changed-2026!','password':'Changed-2026!'})[0]==422)
@@ -427,6 +488,8 @@ try:
  code,_=admin.request('/users/'+str(fout['id']),'PUT',reset_body);assert code==200
  reset=Client();code,d=reset.request('/login','POST',{'username':'force-pwd','password':'Reset-2026!'});assert code==200,d;reset.csrf=d['csrf']
  check('管理员重置密码后需要改密',reset.request('/me')[1].get('must_change_password') is True and reset.request('/organizations')[0]==403)
+ psql("UPDATE users SET activation_expires_at=now()-interval '1 minute' WHERE username='force-pwd'")
+ check('过期激活密码和临时会话同时失效',Client().request('/login','POST',{'username':'force-pwd','password':'Reset-2026!'})[0]==401 and reset.request('/me')[0]==401)
  lock=Client()
  for _ in range(10):
   assert lock.request('/login','POST',{'username':'nobody-lock','password':'wrong'},{'X-Real-IP':'203.0.113.10'})[0]==401
@@ -442,8 +505,54 @@ try:
  code,_=admin.request('/users/'+str(users[0][0]),'PUT',nick);assert code==200
  me_code,me_body=s1.request('/me')
  check('只改昵称不踢下线',me_code==200 and me_body['nickname']=='supplier1-renamed')
+ chain=book([header,*[['',f'链式查重{i}',aid,'https://www.douyin.com/user/'+url,100000,80] for i,(aid,url) in enumerate([('chain-a','chain-x'),('chain-a','chain-y'),('chain-b','chain-y'),('chain-c','chain-y'),('chain-c','chain-z')])]])
+ code,job=s2.upload('SUPPLIER',o2,chain);assert code==202,job
+ receipt=s2.wait(job['id'])
+ check('被拒行不占用另一把查重键',receipt['accepted']==3 and receipt['duplicates']==2 and receipt['keys_added']==6)
+ code,listing=s2.request('/accounts?q=chain-')
+ check('只保留按原表顺序首次有效的账号',code==200 and {(r['account_id'],r['homepage'].rsplit('/',1)[-1]) for r in listing['items']}=={('chain-a','chain-x'),('chain-b','chain-y'),('chain-c','chain-z')})
+ # Run concurrent fixtures after legacy exact-count assertions, before CSRF mutation.
+ from verify_role_concurrency import verify as verify_role_concurrency
+ uid,data=users[0];data['can_import']=True;data['password']=''
+ code,out=admin.request('/users/'+str(uid),'PUT',data);assert code==200,out
+ verify_role_concurrency(admin,s1,s2,check,book,header,Client)
+ # Cover both pending sources and an overlapping historical row in the isolated database.
+ psql(f"""UPDATE accounts SET status='EXPORTED',
+   customer_audit_status=CASE WHEN account_id='chain-a' THEN '' ELSE '待审核' END,
+   distribute_time=CASE WHEN account_id='chain-c' THEN now() ELSE NULL END
+   WHERE org_id={o2} AND account_id IN ('chain-a','chain-b','chain-c')""")
+ pending_params=f'review_filter=customer_review_pending&org_id={o2}&q=chain-'
+ code,combined=admin.request('/accounts?'+pending_params)
+ check('待客户审核合并待评级与客户待审，重叠账号仅计一次',code==200 and {r['account_id'] for r in combined['items']}=={'chain-a','chain-b','chain-c'} and len(combined['items'])==3)
+ code,combined_blob=admin.request('/accounts.xlsx?'+pending_params,raw=True)
+ check('合并后的待客户审核明细和导出一致',code==200 and openpyxl.load_workbook(io.BytesIO(combined_blob)).active.max_row==4)
+ check('待客户审核合并明细保持机构隔离',s1.request('/accounts?'+pending_params)[1]['items']==[])
+ code,combined_dash=admin.request(f'/dashboard?org_id={o2}')
+ expected=int(psql(f"""SELECT count(*) FROM accounts WHERE org_id={o2}
+   AND (customer_audit_status='待审核' OR (status='EXPORTED' AND distribute_time IS NULL))"""))
+ check('看板待客户审核合并数量与数据库一致',code==200 and combined_dash['customer_review_pending']==expected and expected>=3)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
- result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS'};(testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2));print(json.dumps(result,ensure_ascii=False))
+ verified=True
 finally:
- process.terminate();process.wait(timeout=10);log.close()
+ try:
+  process.terminate()
+  try:process.wait(timeout=10)
+  except subprocess.TimeoutExpired:process.kill();process.wait(timeout=10)
+ finally:log.close();binary.unlink(missing_ok=True)
+ result={'database':name,'checks':checks,'passed':len(checks),'status':'PASS' if verified else 'FAILED','database_cleanup':'PRESERVED'}
+ cleanup_failed=False
+ if verified:
+  try:
+   # The generated name belongs only to this run; FORCE closes its remaining connections.
+   if not (name.startswith('beike_verify_') and name.removeprefix('beike_verify_').isdigit()):raise ValueError('invalid test database name')
+   psql('DROP DATABASE IF EXISTS "'+name+'" WITH (FORCE)',database='postgres')
+   result['database_cleanup']='REMOVED'
+  except (OSError,subprocess.SubprocessError,ValueError):
+   result['status']='CLEANUP_FAILED';cleanup_failed=True
+   print('验证已通过，但测试数据库清理失败；已保留 '+name+'，请检查后清理。',file=sys.stderr)
+ else:
+  print('验证失败，已保留测试数据库 '+name+' 和 .runtime/verification/server.log 供排查。',file=sys.stderr)
+ (testdir/'results.json').write_text(json.dumps(result,ensure_ascii=False,indent=2))
+ if verified:print(json.dumps(result,ensure_ascii=False))
+ if cleanup_failed:raise SystemExit(1)
