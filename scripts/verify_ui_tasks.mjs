@@ -25,10 +25,8 @@ function load(relative) {
   vm.runInThisContext(`(function(require, module, exports) { ${code}\n})`, { filename: file })(localRequire, module, module.exports)
   return module.exports
 }
-const account = load('frontend/src/utils/account.ts')
 const { homepageIssue, uploadFileIssue } = load('frontend/src/utils/submission.ts')
 const { quarkNextStep } = load('frontend/src/utils/quark.ts')
-const base = { review_state: 'APPROVED', status: 'EXPORTED', reason: '', customer_note: '', customer_reject_reason: '' }
 let cases = 0
 function check(label, fn) { fn(); cases++; console.log('PASS', label) }
 check('提报只接受完整主页且核对所选平台', () => {
@@ -45,32 +43,6 @@ check('授权附件在上传前拦截不支持格式、空文件和超限文件'
   assert.ok(uploadFileIssue({ name: 'demo.xlsx', size: 50 * 1024 * 1024 + 1 }, 'customer'))
   assert.ok(uploadFileIssue({ name: 'demo.xlsx', size: 0 }, 'book'))
   assert.ok(uploadFileIssue({ name: 'demo.rar', size: 1024 }, 'zip'))
-})
-check('无备注的客户通过保留结论', () => {
-  const row = { ...base, customer_audit_status: '审核通过' }
-  assert.equal(account.customerFlowLabel(row), '客户通过')
-  assert.equal(account.accountNextStep(row, true).action, '')
-})
-check('无原因的客户驳回不会退回等待', () => {
-  const row = { ...base, customer_audit_status: '审核不通过' }
-  assert.equal(account.customerFlowLabel(row), '客户驳回')
-  assert.equal(account.accountStageNote(row), '客户审核已驳回')
-  assert.match(account.accountNextStep(row, true).description, /未提供原因/)
-})
-check('待审账号仅向管理员提供审核入口', () => {
-  const row = { status: 'READY', review_state: 'PENDING', reason: '' }
-  assert.equal(account.internalReviewLabel(row), '待内审')
-  assert.equal(account.accountNextStep(row, true).action, 'review')
-  assert.equal(account.accountNextStep(row, false).action, '')
-})
-check('未导出和已导出具有不同下一步', () => {
-  assert.equal(account.accountNextStep({ ...base, status: 'READY' }, true).action, 'delivery')
-  assert.equal(account.accountNextStep(base, true).action, 'imports')
-  assert.equal(account.customerFlowLabel(base), '待结果同步')
-})
-check('显式内审结果优先于旧备注', () => {
-  assert.equal(account.internalReviewLabel({ ...base, reason: '账号异常' }), '通过')
-  assert.equal(account.internalReviewLabel({ ...base, review_state: 'REJECTED' }), '未通过')
 })
 check('渠道成功不能覆盖未关联状态或账号标签', () => {
   const row = { linked_at: '', platform_auth: '授权成功', customer_level: '2' }
@@ -208,7 +180,11 @@ check('冲突或失败的审核不会增加本轮已审数', () => {
 })
 
 const appSource = readFileSync(resolve(root, 'frontend/src/App.vue'), 'utf8')
-const refreshCode = appSource.match(/async function refreshPage\(\) \{[\s\S]*?\n\}/)[0]
+const routesSource = readFileSync(resolve(root, 'frontend/src/composables/useWorkspaceRoutes.ts'), 'utf8')
+const frontstageSource = readFileSync(resolve(root, 'frontend/src/components/containers/FrontstageWorkspaceContainer.vue'), 'utf8')
+const quarkContainerSource = readFileSync(resolve(root, 'frontend/src/components/containers/QuarkWorkspaceContainer.vue'), 'utf8')
+const centerContainerSource = readFileSync(resolve(root, 'frontend/src/components/containers/PersonalCenterContainer.vue'), 'utf8')
+const refreshCode = routesSource.match(/  async function refreshPage\(\) \{[\s\S]*?\n  \}/)[0]
 const importCode = appSource.match(/async function checkCurrentImport\(force = false\) \{[\s\S]*?\n\}/)[0]
 let completedRefreshes = 0, shellRefreshes = 0
 const importState = { value: { id: 1, state: 'RUNNING' } }
@@ -216,6 +192,7 @@ const importOwner = { value: { id: 1 } }
 const importPoll = compileTest(refreshCode + '\n' + importCode + '\nexport { checkCurrentImport };', () => ({}), {
   selfLoadedPages: ['accounts'], page: { value: 'accounts' },
   load: async () => { shellRefreshes++ },
+  refreshShellCounts: async () => {},
   activeView: { value: { refresh: async () => { completedRefreshes++ } } },
   me: importOwner, currentImport: importState, importProgressError: { value: '' },
   checkingImport: false, api: async () => ({ id: 1, state: 'COMPLETED', accepted: 1 })
@@ -225,6 +202,11 @@ check('导入完成刷新自加载账号页，回执和列表同步', () => {
   assert.equal(importState.value.state, 'COMPLETED')
   assert.equal(completedRefreshes, 1)
   assert.equal(shellRefreshes, 0)
+  assert.match(appSource, /useWorkspaceRoutes\(/)
+  assert.match(appSource, /ref="activeView"/)
+  for (const containerSource of [frontstageSource, quarkContainerSource, centerContainerSource]) {
+    assert.match(containerSource, /defineExpose\(\{\s*refresh:\s*\([^)]*\)\s*=>\s*childView\.value\?\.refresh\?\.\(/)
+  }
 })
 
 let dismissSync = true

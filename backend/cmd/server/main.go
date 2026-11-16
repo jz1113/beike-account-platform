@@ -70,7 +70,6 @@ func routes() *http.ServeMux {
 	m.HandleFunc("PUT /api/profile", secured(auth.SaveProfile))
 	m.HandleFunc("GET /api/wecom/digest", secured(wecom.Config))
 	m.HandleFunc("PUT /api/wecom/digest", secured(wecom.SaveConfig))
-	m.HandleFunc("POST /api/wecom/digest/send", secured(wecom.Send))
 
 	// 机构、群组、用户、设置、日志
 	m.HandleFunc("GET /api/organizations", secured(org.Organizations))
@@ -82,7 +81,6 @@ func routes() *http.ServeMux {
 	m.HandleFunc("PUT /api/groups/{id}", secured(org.SaveGroup))
 	m.HandleFunc("DELETE /api/groups/{id}", secured(org.DeleteGroup))
 	m.HandleFunc("GET /api/users", secured(org.Users))
-	m.HandleFunc("GET /api/users/{id}/stats", secured(org.UserStats))
 	m.HandleFunc("POST /api/users", secured(org.SaveUser))
 	m.HandleFunc("PUT /api/users/{id}", secured(org.SaveUser))
 	m.HandleFunc("DELETE /api/users/{id}", secured(org.DeleteUser))
@@ -91,7 +89,8 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/audit", secured(org.Logs))
 	m.HandleFunc("GET /api/history-accounts", secured(org.HistoryAccounts))
 
-	// 导入任务
+	// 只读查重与导入任务
+	m.HandleFunc("POST /api/dedup-check.xlsx", platform.SecuredReadOnly(importjob.CheckDuplicates))
 	m.HandleFunc("POST /api/imports/single", secured(importjob.Single))
 	m.HandleFunc("POST /api/imports", secured(importjob.Upload))
 	m.HandleFunc("GET /api/imports", secured(importjob.List))
@@ -125,7 +124,6 @@ func routes() *http.ServeMux {
 	m.HandleFunc("POST /api/distribution/match", secured(distribution.Match))
 	m.HandleFunc("POST /api/distribution/confirm", secured(distribution.Confirm))
 	m.HandleFunc("GET /api/distribution/batches", secured(distribution.Batches))
-	m.HandleFunc("GET /api/distribution/batches/{id}", secured(distribution.BatchDetail))
 	m.HandleFunc("POST /api/distribution/export", secured(distribution.Export))
 	m.HandleFunc("PUT /api/accounts/{id}/customer-rating", secured(distribution.SaveCustomerRating))
 	m.HandleFunc("GET /api/accounts/{id}/customer-rating/history", secured(distribution.CustomerRatingHistory))
@@ -159,7 +157,7 @@ func withGuards(next http.Handler) http.Handler {
 			return
 		}
 		limit := int64(1 << 20)
-		if r.URL.Path == "/api/imports" || strings.HasPrefix(r.URL.Path, "/api/distribution") || strings.HasPrefix(r.URL.Path, "/api/quark") {
+		if r.URL.Path == "/api/imports" || r.URL.Path == "/api/dedup-check.xlsx" || strings.HasPrefix(r.URL.Path, "/api/distribution") || strings.HasPrefix(r.URL.Path, "/api/quark") {
 			limit = 64 << 20
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)

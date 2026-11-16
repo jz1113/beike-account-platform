@@ -1,14 +1,28 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ElDialog } from 'element-plus/es/components/dialog/index'
+import { ElEmpty } from 'element-plus/es/components/empty/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElSwitch } from 'element-plus/es/components/switch/index'
+import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/empty/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/switch/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/tag/style/css'
 import { Plus, Search } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
 import { roleNames } from '../constants/labels'
+import { byteLength } from '../utils/format'
 import { aliasOrgName, orgFieldLabel } from '../utils/orgAlias'
 import { ElMessage, ElMessageBox } from '../plugins/element'
 
-type AdminPage = 'organizations' | 'groups' | 'users'
+type AdminPage = 'organizations' | 'users'
 type DialogKind = '' | 'organization' | 'group' | 'user'
 
 const props = defineProps<{
@@ -20,7 +34,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   /** 机构/群组/用户发生变化，壳层需要重新拉取机构目录。 */
   changed: []
-  navigate: [page: string]
   /** 修改了自己的账号，会话已失效。 */
   relogin: []
   loaded: []
@@ -81,7 +94,6 @@ const form = ref<any>({})
 const formErrors = ref<Record<string, string>>({})
 const error = ref('')
 const { busy, run } = useAction()
-const byteLength = (v: string) => new TextEncoder().encode(v).length
 
 const defaultOrgId = () =>
   isSuper.value ? supplierOrgs.value[0]?.id || props.me.org_id : props.me.org_id
@@ -271,7 +283,23 @@ defineExpose({ refresh })
               :aria-expanded="expanded.includes(o.id)"
               @click.stop="toggleOrganization(o.id)"
             >
-              {{ expanded.includes(o.id) ? '▾' : '▸' }}
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="2.2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                :style="{
+                  transform: expanded.includes(o.id) ? 'rotate(90deg)' : 'rotate(0deg)',
+                  transition: 'transform 0.16s ease'
+                }"
+                aria-hidden="true"
+              >
+                <polyline points="9 18 15 12 9 6" />
+              </svg>
             </button>
             <strong>{{ showOrg(o.name) }} (一级)</strong>
             <span class="org-inline-description">管理员：{{ o.admin_usernames || '未设置' }}</span>
@@ -333,22 +361,6 @@ defineExpose({ refresh })
       </div>
     </section>
   </template>
-
-  <section v-if="page === 'groups'" class="panel">
-    <div class="panel-heading">
-      <h3>机构群组</h3>
-      <el-button type="primary" :icon="Plus" @click="edit('group')">新增群组</el-button>
-    </div>
-    <el-table :data="groupList" empty-text="暂无群组，可按机构业务团队创建">
-      <el-table-column prop="name" label="群组名称" />
-      <el-table-column :label="'所属' + orgLabel">
-        <template #default="{ row }">{{ showOrg(row.org_name) }}</template>
-      </el-table-column>
-      <el-table-column label="管理说明">
-        <template #default>在用户管理中指定所属成员</template>
-      </el-table-column>
-    </el-table>
-  </section>
 
   <section v-if="page === 'users'" class="panel management-users">
     <div class="user-toolbar user-toolbar-compact">

@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ElDatePicker } from 'element-plus/es/components/date-picker/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import 'element-plus/es/components/date-picker/style/css'
+import 'element-plus/es/components/select/style/css'
 import { api } from '../api'
 import AccountCard from '../components/AccountCard.vue'
 import { useLoader } from '../composables/useLoader'
@@ -8,18 +12,22 @@ import { orgToneClass } from '../utils/account'
 import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 import { count } from '../utils/format'
 
-type AuditStage = 'all' | 'beike' | 'customer'
-type AuditResult =
-  | 'all'
-  | 'pending'
-  | 'beike_approved'
-  | 'rejected'
-  | 'customer_approved'
-  | 'customer_rejected'
-  | 'customer_pending'
+const props = defineProps<{
+  global: boolean
+  orgs: any[]
+  canImport?: boolean
+  canReview?: boolean
+  pendingReviewCount?: number | null
+}>()
 
-defineProps<{ global: boolean; me: any; orgs: any[] }>()
-const emit = defineEmits<{ loaded: [] }>()
+const emit = defineEmits<{
+  loaded: []
+  'open-single': []
+  'open-batch': []
+  'open-review': []
+  'refresh-counts': []
+}>()
+
 // 看板卡片跳转进来时会预置审核状态筛选，并在用户修改后回写给壳层。
 const viewFilter = defineModel<AccountViewFilter>('filter', { default: 'all' })
 
@@ -32,7 +40,9 @@ const pageSize = ref(24)
 const importStart = ref('')
 const importEnd = ref('')
 const keyword = ref('')
+const platformFilter = ref('')
 const orgFilter = ref(0)
+
 const importRange = computed({
   get(): [string, string] | undefined {
     if (!importStart.value && !importEnd.value) return undefined
@@ -43,67 +53,55 @@ const importRange = computed({
     importEnd.value = value?.[1] || ''
   }
 })
-const stage = ref<AuditStage>('all')
-const result = ref<AuditResult>('all')
-// 下拉 change 时父组件的 filter 还没回写，请求必须用事件里的新值。
+
 const appliedFilter = ref<AccountViewFilter>(viewFilter.value)
 
-const beikeResults: AuditResult[] = ['all', 'pending', 'beike_approved', 'rejected']
-const customerResults: AuditResult[] = [
-  'all',
-  'customer_approved',
-  'customer_pending',
-  'customer_rejected'
+const trackItems: { key: AccountViewFilter; label: string; countKey: string }[] = [
+  { key: 'all', label: '全部账号', countKey: 'total' },
+  { key: 'pending', label: '待终审', countKey: 'pending' },
+  { key: 'rejected', label: '内审驳回', countKey: 'rejected' },
+  { key: 'ready', label: '待交付', countKey: 'ready' },
+  { key: 'customer_rejected', label: '客户驳回', countKey: 'customer_rejected' },
+  { key: 'customer_approved', label: '客户通过', countKey: 'customer_approved' }
 ]
-const resultOptions = computed(() => {
-  if (stage.value === 'beike') {
-    return [
-      { label: '全部结果', value: 'all' as const },
-      { label: '待终审', value: 'pending' as const },
-      { label: '通过', value: 'beike_approved' as const },
-      { label: '不通过', value: 'rejected' as const }
-    ]
+
+const trackCounts = ref<Record<string, number>>({})
+const showTrackCounts = computed(
+  () => !keyword.value.trim() && !platformFilter.value && !importStart.value && !importEnd.value
+)
+
+let countSeq = 0
+async function refreshTrackCounts() {
+  const seq = ++countSeq
+  try {
+    const params = new URLSearchParams({
+      time_basis: 'storage',
+      org_id: String(props.global ? orgFilter.value : 0)
+    })
+    const summary = await api('/dashboard?' + params)
+    if (seq !== countSeq || !summary) return
+    trackCounts.value = {
+      total: Number(summary.total ?? 0),
+      pending: Number(summary.pending ?? 0),
+      rejected: Number(summary.rejected ?? 0),
+      ready: Number(summary.ready ?? 0),
+      customer_rejected: Number(summary.customer_rejected ?? 0),
+      customer_approved: Number(summary.customer_approved ?? 0)
+    }
+  } catch {
+    // 忽略统计加载失败，保证列表正常查询
   }
-  if (stage.value === 'customer') {
-    return [
-      { label: '全部结果', value: 'all' as const },
-      { label: '通过', value: 'customer_approved' as const },
-      { label: '待审核', value: 'customer_pending' as const },
-      { label: '驳回', value: 'customer_rejected' as const }
-    ]
-  }
-  return [{ label: '全部结果', value: 'all' as const }]
+}
+
+const pendingBadge = computed(() => {
+  if (typeof props.pendingReviewCount === 'number') return props.pendingReviewCount
+  if (typeof trackCounts.value.pending === 'number') return trackCounts.value.pending
+  return null
 })
 
-function stageOf(filter: AccountViewFilter): AuditStage {
-  if (filter === 'pending' || filter === 'beike_approved' || filter === 'rejected') return 'beike'
-  if (
-    filter === 'customer_any' ||
-    filter === 'customer_approved' ||
-    filter === 'customer_pending' ||
-    filter === 'customer_rejected'
-  )
-    return 'customer'
-  return 'all'
-}
-function resultOf(filter: AccountViewFilter): AuditResult {
-  if (filter === 'customer_any' || filter === 'all') return 'all'
-  return filter
-}
-function filterFrom(nextStage: AuditStage, nextResult: AuditResult): AccountViewFilter {
-  if (nextStage === 'customer' && nextResult === 'all') return 'customer_any'
-  if (nextStage === 'all' || nextResult === 'all') return 'all'
-  return nextResult
-}
-function applySelection(nextStage: AuditStage, nextResult: AuditResult) {
-  const allowed =
-    nextStage === 'beike' ? beikeResults : nextStage === 'customer' ? customerResults : ['all']
-  const kept = allowed.includes(nextResult) ? nextResult : 'all'
-  stage.value = nextStage
-  result.value = kept
-  const next = filterFrom(nextStage, kept)
-  appliedFilter.value = next
-  viewFilter.value = next
+function selectTrack(nextFilter: AccountViewFilter) {
+  appliedFilter.value = nextFilter
+  viewFilter.value = nextFilter
   search()
 }
 
@@ -121,6 +119,7 @@ const {
       end_date: importEnd.value || '',
       q: keyword.value.trim()
     })
+    if (platformFilter.value) params.set('platform', platformFilter.value)
     const status = appliedFilter.value
     if (status !== 'all') params.set('review_filter', status)
     return api('/accounts?' + params)
@@ -137,164 +136,214 @@ function search() {
   after.value = 0
   trail.value = []
   void load()
+  if (showTrackCounts.value) void refreshTrackCounts()
+  emit('refresh-counts')
 }
+
 watch(viewFilter, (value) => {
   if (value === appliedFilter.value) return
   appliedFilter.value = value
-  stage.value = stageOf(value)
-  result.value = resultOf(value)
   search()
 })
+
 function nextPage() {
   if (!next.value || loading.value) return
   trail.value.push(after.value)
   after.value = next.value
   void load()
 }
+
 function previousPage() {
   if (loading.value || !trail.value.length) return
   after.value = trail.value.pop()!
   void load()
 }
+
 function resetFilters() {
   importStart.value = ''
   importEnd.value = ''
   keyword.value = ''
+  platformFilter.value = ''
   orgFilter.value = 0
-  stage.value = 'all'
-  result.value = 'all'
   appliedFilter.value = 'all'
   viewFilter.value = 'all'
   search()
 }
+
+const hasActiveFilter = computed(
+  () =>
+    !!(
+      importStart.value ||
+      importEnd.value ||
+      orgFilter.value ||
+      platformFilter.value ||
+      appliedFilter.value !== 'all' ||
+      keyword.value.trim()
+    )
+)
+
 const emptyNote = computed(() => {
   const status = appliedFilter.value
-  const byDateOrOrg = !!(
+  const byFilter = !!(
     orgFilter.value ||
+    platformFilter.value ||
     importStart.value ||
     importEnd.value ||
     keyword.value.trim()
   )
-  const labels: Partial<Record<AccountViewFilter, string>> = {
-    pending: '待终审账号',
-    beike_approved: '贝壳审核通过的账号',
-    rejected: '贝壳审核不通过的账号',
-    customer_any: '已有客户审核结果的账号',
-    customer_approved: '客户通过的账号',
-    customer_pending: '待客户审核的账号',
-    customer_rejected: '客户驳回的账号'
+  const scoped: Record<string, string> = {
+    pending: '当前没有符合条件的待终审账号',
+    rejected: '当前没有符合条件的内审驳回账号',
+    ready: '当前没有符合条件的待交付账号',
+    beike_approved: '当前没有符合条件的内审通过账号',
+    customer_approved: '当前没有符合条件的客户通过账号',
+    customer_pending: '当前没有符合条件的待客户审核账号',
+    customer_rejected: '当前没有符合条件的客户驳回账号',
+    customer_any: '当前没有符合条件的已进入客户审核账号'
   }
-  const label = labels[status] || '账号'
-  if (status === 'pending' && !byDateOrOrg) return '暂无待终审账号，已审核结果可在审核日志中查看'
-  if (byDateOrOrg || status !== 'all') return `当前筛选条件下暂无${label}`
-  return '暂无账号'
+  if (status === 'pending' && !byFilter) return '暂无待终审账号，已审核结果可在审核日志中查看'
+  if (status !== 'all') return scoped[status] || '当前筛选条件下没有账号'
+  if (byFilter) return '当前筛选条件下没有账号'
+  return '暂无已入库账号，可点击右上角进行提报'
 })
-stage.value = stageOf(appliedFilter.value)
-result.value = resultOf(appliedFilter.value)
+
 void load()
-defineExpose({ refresh: load })
+void refreshTrackCounts()
+defineExpose({
+  refresh: async () => {
+    await load()
+    void refreshTrackCounts()
+  }
+})
 </script>
 
 <template>
-  <section class="panel gallery-filters gallery-toolbar">
-    <div class="gallery-toolbar-main gallery-toolbar-line">
-      <div class="gallery-filter-item">
-        <span>搜索</span>
-        <el-input
-          v-model="keyword"
-          class="gallery-keyword"
-          clearable
-          placeholder="昵称 / 账号 ID / 提报人"
-          aria-label="搜索账号"
-          @clear="search"
-          @keyup.enter="search"
+  <section class="glass-panel lg-toolbar-panel" aria-label="账号工作台筛选与操作">
+    <div class="lg-toolbar-row">
+      <div class="glass-track" role="tablist" aria-label="账号状态快捷筛选">
+        <button
+          v-for="item in trackItems"
+          :key="item.key"
+          type="button"
+          role="tab"
+          class="track-item"
+          :class="{ active: appliedFilter === item.key }"
+          :aria-selected="appliedFilter === item.key"
+          @click="selectTrack(item.key)"
+        >
+          <span>{{ item.label }}</span>
+          <span
+            v-if="showTrackCounts && typeof trackCounts[item.countKey] === 'number'"
+            class="track-count"
+          >
+            {{ count(trackCounts[item.countKey]) }}
+          </span>
+        </button>
+      </div>
+
+      <div class="lg-action-group">
+        <button
+          v-if="canImport"
+          type="button"
+          class="btn-tone-emerald"
+          @click="$emit('open-single')"
+        >
+          单条提报
+        </button>
+        <button v-if="canImport" type="button" class="btn-tone-indigo" @click="$emit('open-batch')">
+          批量提报
+        </button>
+        <button v-if="canReview" type="button" class="btn-tone-amber" @click="$emit('open-review')">
+          <span>审核</span>
+          <span v-if="pendingBadge != null" class="amber-badge">{{ count(pendingBadge) }}</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="lg-filter-row">
+      <el-input
+        v-model="keyword"
+        style="width: min(260px, 100%)"
+        clearable
+        placeholder="搜索达人昵称 / 账号 ID / 提报人"
+        aria-label="搜索账号"
+        @clear="search"
+        @keyup.enter="search"
+      />
+      <button
+        type="button"
+        class="btn-primary"
+        style="height: 34px; padding: 0 18px"
+        @click="search"
+      >
+        查询
+      </button>
+
+      <el-select
+        v-model="platformFilter"
+        style="width: 124px"
+        placeholder="全部平台"
+        aria-label="平台筛选"
+        @change="search"
+      >
+        <el-option label="全部平台" value="" />
+        <el-option label="抖音" value="抖音" />
+        <el-option label="小红书" value="小红书" />
+      </el-select>
+
+      <el-select
+        v-if="global"
+        v-model="orgFilter"
+        style="width: 146px"
+        :aria-label="orgFieldLabel(global) + '筛选'"
+        @change="search"
+      >
+        <el-option :label="allOrgsLabel(global)" :value="0" />
+        <el-option
+          v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
+          :key="o.id"
+          :label="aliasOrgName(o.name, orgs, global)"
+          :value="o.id"
         />
-      </div>
-      <div v-if="global" class="gallery-filter-item">
-        <span>{{ orgFieldLabel(global) }}</span>
-        <el-select
-          v-model="orgFilter"
-          class="gallery-filter-select"
-          :aria-label="orgFieldLabel(global) + '筛选'"
-          @change="search"
-        >
-          <el-option :label="allOrgsLabel(global)" :value="0" />
-          <el-option
-            v-for="o in orgs.filter((o) => o.kind === 'SUPPLIER')"
-            :key="o.id"
-            :label="aliasOrgName(o.name, orgs, global)"
-            :value="o.id"
-          />
-        </el-select>
-      </div>
-      <div class="gallery-filter-item">
-        <span>提报日期</span>
-        <el-date-picker
-          v-model="importRange"
-          class="gallery-date-range"
-          type="daterange"
-          value-format="YYYY-MM-DD"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          aria-label="提报日期"
-          @change="search"
-        />
-      </div>
-      <div class="gallery-filter-item">
-        <span>审核阶段</span>
-        <el-select
-          :model-value="stage"
-          class="gallery-filter-select gallery-status-select"
-          aria-label="审核阶段"
-          @change="applySelection($event, result)"
-        >
-          <el-option label="全部审核" value="all" />
-          <el-option label="贝壳审核" value="beike" />
-          <el-option label="客户审核" value="customer" />
-        </el-select>
-      </div>
-      <div class="gallery-filter-item">
-        <span>审核结果</span>
-        <el-select
-          :model-value="result"
-          class="gallery-filter-select gallery-status-select"
-          aria-label="审核结果"
-          :disabled="stage === 'all'"
-          @change="applySelection(stage, $event)"
-        >
-          <el-option
-            v-for="option in resultOptions"
-            :key="option.value"
-            :label="option.label"
-            :value="option.value"
-          />
-        </el-select>
-      </div>
-      <el-button
-        v-if="importStart || importEnd || orgFilter || stage !== 'all' || keyword"
-        class="gallery-filter-reset"
+      </el-select>
+
+      <el-date-picker
+        v-model="importRange"
+        style="width: 240px"
+        type="daterange"
+        value-format="YYYY-MM-DD"
+        range-separator="至"
+        start-placeholder="开始日期"
+        end-placeholder="结束日期"
+        aria-label="提报日期"
+        @change="search"
+      />
+
+      <button
+        v-if="hasActiveFilter"
+        type="button"
+        class="btn-glass"
+        style="height: 34px"
         @click="resetFilters"
       >
         重置
-      </el-button>
-    </div>
-    <div class="gallery-search">
-      <span class="gallery-count">
-        <span v-if="!global" class="gallery-scope-hint">{{ me.org_name }} · </span>
-        <template v-if="loadFailed && !accounts?.length">列表加载失败</template>
-        <template v-else
-          >共 <b>{{ count(total) }}</b> 个 · 本页 {{ accounts?.length || 0 }}</template
-        >
-      </span>
-      <div class="gallery-page-size">
-        <span>每页</span>
-        <el-select v-model="pageSize" aria-label="每页显示" @change="search">
-          <el-option v-for="n in [12, 24, 48]" :key="n" :label="n + ' 个'" :value="n" />
+      </button>
+
+      <div class="lg-filter-meta">
+        <span>
+          <template v-if="loadFailed && !accounts?.length">列表加载失败</template>
+          <template v-else>
+            共 <b class="num-tab">{{ count(total) }}</b> 个账号 · 本页
+            {{ accounts?.length || 0 }} 个
+          </template>
+        </span>
+        <el-select v-model="pageSize" style="width: 92px" aria-label="每页显示" @change="search">
+          <el-option v-for="n in [12, 24, 48]" :key="n" :label="n + ' 个/页'" :value="n" />
         </el-select>
       </div>
     </div>
   </section>
+
   <section v-loading="loading" class="gallery-results">
     <div v-if="accounts?.length" class="account-gallery">
       <AccountCard
@@ -305,13 +354,35 @@ defineExpose({ refresh: load })
         :org-label="aliasOrgName(account.org_name, orgs, global)"
       />
     </div>
-    <div v-else-if="!loading && loadFailed" class="account-empty-note">
+    <div
+      v-else-if="!loading && loadFailed"
+      class="account-empty-note glass-panel"
+      style="padding: 36px; text-align: center"
+    >
       账号列表加载失败，请稍后重试
       <el-button link type="primary" @click="load()">重新加载</el-button>
     </div>
-    <div v-else-if="!loading" class="account-empty-note">{{ emptyNote }}</div>
-    <div v-if="next || trail.length" class="pager">
-      <span>第 {{ trail.length + 1 }} 页 · 每页 {{ pageSize }} 个</span>
+    <div
+      v-else-if="!loading"
+      class="account-empty-note glass-panel"
+      style="padding: 42px; text-align: center"
+    >
+      {{ emptyNote }}
+    </div>
+
+    <div
+      v-if="next || trail.length"
+      class="pager glass-panel"
+      style="
+        margin-top: 16px;
+        padding: 12px 18px;
+        display: flex;
+        align-items: center;
+        justify-content: flex-end;
+        gap: 10px;
+      "
+    >
+      <span style="margin-right: auto">第 {{ trail.length + 1 }} 页 · 每页 {{ pageSize }} 个</span>
       <el-button :disabled="!trail.length || loading" @click="search">首页</el-button>
       <el-button :disabled="!trail.length || loading" @click="previousPage">上一页</el-button>
       <el-button :disabled="!next || loading" @click="nextPage">下一页</el-button>

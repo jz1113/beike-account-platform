@@ -1,19 +1,27 @@
 <script setup lang="ts">
-import WorkspacePanelHeading from '../components/WorkspacePanelHeading.vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { ElDialog } from 'element-plus/es/components/dialog/index'
+import { ElDrawer } from 'element-plus/es/components/drawer/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElTimeline, ElTimelineItem } from 'element-plus/es/components/timeline/index'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/drawer/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/timeline/style/css'
+import 'element-plus/es/components/timeline-item/style/css'
 import { ElMessage } from '../plugins/element'
 import { api, download } from '../api'
 import { validHomepage } from '../utils/account'
 import { homepageIssue, uploadFileIssue } from '../utils/submission'
 import { quarkNextStep } from '../utils/quark'
 import type { NavPreset } from '../types/navigation'
-import ListTaskViews from '../components/ListTaskViews.vue'
 import WorkspaceLoading from '../components/WorkspaceLoading.vue'
+import QuarkUploadForms from '../components/QuarkUploadForms.vue'
 import { useTaskCounts } from '../composables/useTaskCounts'
 import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
-import { Search, Filter, ArrowDown, Upload } from '@element-plus/icons-vue'
+import { Search, Filter, ArrowDown } from '@element-plus/icons-vue'
 import { count, date } from '../utils/format'
-import PageBar from '../components/PageBar.vue'
+import { copyText } from '../utils/clipboard'
 import WorkspaceEmptyState from '../components/WorkspaceEmptyState.vue'
 import type { QuarkFilters, QuarkUploadReceipt } from '../types/quark'
 
@@ -27,6 +35,8 @@ const props = defineProps<{
   organizations: any[]
   global: boolean
   form?: 'batch' | 'single' | 'customer'
+  canRegister?: boolean
+  confirmCount?: number | null
   presetOrgId?: number
   presetFilters?: QuarkFilters
   presetToken?: number
@@ -175,23 +185,35 @@ const emptySingle = () => ({
 })
 const single = ref(emptySingle())
 const singleShot = ref<File>()
-const bookInput = ref<HTMLInputElement>()
-const zipInput = ref<HTMLInputElement>()
-const customerInput = ref<HTMLInputElement>()
-const shotInput = ref<HTMLInputElement>()
 
 const suppliers = computed(() => props.organizations.filter((item) => item.kind === 'SUPPLIER'))
 const canImport = computed(
-  () => props.global || (props.user?.can_import && props.user?.org_kind === 'SUPPLIER')
+  () =>
+    props.canRegister ??
+    (props.global || (props.user?.can_import && props.user?.org_kind === 'SUPPLIER'))
 )
+const uploadModal = ref<'' | 'batch' | 'single' | 'customer'>('')
+const activeUploadTitle = computed(() => {
+  const mode = props.form || uploadModal.value
+  if (mode === 'batch') return '批量登记授权档案'
+  if (mode === 'single') return '单条授权登记'
+  if (mode === 'customer') return '上传客户授权信息表'
+  return ''
+})
 function openBatch() {
-  emit('navigate', 'quark-batch', {})
+  uploadError.value = ''
+  if (!props.form) uploadModal.value = 'batch'
+  else emit('navigate', 'quark-batch', {})
 }
 function openSingle() {
-  emit('navigate', 'quark-single', {})
+  uploadError.value = ''
+  if (!props.form) uploadModal.value = 'single'
+  else emit('navigate', 'quark-single', {})
 }
 function openCustomer() {
-  emit('navigate', 'quark-customer', {})
+  uploadError.value = ''
+  if (!props.form) uploadModal.value = 'customer'
+  else emit('navigate', 'quark-customer', {})
 }
 const hasNext = computed(() => items.value.length === pageSize.value)
 const showPager = computed(() => trail.value.length > 0 || hasNext.value)
@@ -294,15 +316,7 @@ function resetFilters() {
   search()
 }
 
-async function copyId(id: string) {
-  if (!id) return
-  try {
-    await navigator.clipboard.writeText(id)
-    ElMessage.success('已复制外站 ID')
-  } catch {
-    ElMessage.error('复制失败，请手动选择')
-  }
-}
+const copyId = (id: string) => copyText(id, '外站 ID')
 
 let detailRequest = 0
 function clearDetail() {
@@ -436,8 +450,8 @@ async function uploadSupplier() {
     })
     workbook.value = undefined
     images.value = undefined
-    if (bookInput.value) bookInput.value.value = ''
-    if (zipInput.value) zipInput.value.value = ''
+    uploadModal.value = ''
+    void refreshPage()
   } catch (e) {
     uploadError.value = (e as Error).message
   } finally {
@@ -487,8 +501,9 @@ async function uploadSingle() {
       state: 'COMPLETED'
     })
     singleShot.value = undefined
-    if (shotInput.value) shotInput.value.value = ''
     single.value = emptySingle()
+    uploadModal.value = ''
+    void refreshPage()
   } catch (e) {
     uploadError.value = (e as Error).message
   } finally {
@@ -515,7 +530,7 @@ async function uploadCustomer() {
       job_id: result.job_id
     })
     customerFile.value = undefined
-    if (customerInput.value) customerInput.value.value = ''
+    uploadModal.value = ''
   } catch (e) {
     uploadError.value = (e as Error).message
   } finally {
@@ -523,12 +538,8 @@ async function uploadCustomer() {
   }
 }
 
-function pick(event: Event, target: 'book' | 'zip' | 'customer' | 'shot') {
+function handlePickedFile(file: File, target: 'book' | 'zip' | 'customer' | 'shot') {
   if (busy.value) return
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  if (!file) return
-  input.value = ''
   uploadError.value = uploadFileIssue(file, target)
   if (uploadError.value) {
     if (target === 'book') workbook.value = undefined
@@ -570,537 +581,514 @@ defineExpose({ refresh: refreshPage })
 </script>
 
 <template>
-  <PageBar
-    v-if="!form"
-    :class="{ 'page-bar-mobile-shortcuts': canImport || global }"
-    title="授权列表"
-    description="集中管理授权档案与存证，跟进各渠道授权结果。"
-    :loading="loading"
-    @refresh="refreshPage"
-  >
-    <template #actions>
-      <button
-        v-if="canImport"
-        type="button"
-        class="line-action solid workspace-mobile-shortcut"
-        @click="openBatch"
-      >
-        批量登记
-      </button>
-      <button
-        v-if="canImport"
-        type="button"
-        class="line-action workspace-mobile-shortcut"
-        @click="openSingle"
-      >
-        单条登记
-      </button>
-      <button
-        v-if="global"
-        type="button"
-        class="line-action workspace-mobile-shortcut"
-        @click="openCustomer"
-      >
-        上传客户授权表
-      </button>
-    </template>
-  </PageBar>
-  <div v-if="!form" class="account-design-sample authorization-workspace">
-    <div class="workspace-list-filters">
-      <ListTaskViews
-        heading="授权进度"
-        label="授权待办快捷视图"
-        :selected="selectedTaskView"
-        :options="taskViews"
-        :counts="taskCounts.counts.value"
-        :loading="taskCounts.loading.value"
-        :failed="taskCounts.failed.value"
-        description="数量含全部分页；关联与渠道结果独立，待办可重叠。"
-        @select="selectTaskView"
-        @retry="refreshCounts"
-      />
-      <section class="panel account-filter-panel compact-auth-filters" aria-label="授权筛选">
-        <div class="account-primary-filters">
-          <span class="workspace-filter-label">关键词</span>
-          <el-input
-            v-model="q"
-            class="account-search-input"
-            clearable
-            :prefix-icon="Search"
-            placeholder="搜索昵称、ID、主页或登记人"
-            aria-label="搜索授权账号"
-            @clear="search"
-            @keyup.enter="search"
-          />
-          <el-select
-            v-if="global"
-            v-model="orgFilter"
-            class="account-org-select"
-            :aria-label="orgFieldLabel(global) + '筛选'"
-            @change="search"
-            ><el-option :label="allOrgsLabel(global)" :value="0" /><el-option
-              v-for="org in suppliers"
-              :key="org.id"
-              :label="aliasOrgName(org.name, organizations, global)"
-              :value="org.id"
-          /></el-select>
-          <button type="button" class="line-action solid" @click="search">查询</button>
-          <button type="button" class="line-action workspace-reset" @click="resetFilters">
-            重置
+  <!-- 列表模式 -->
+  <template v-if="!form">
+    <section class="glass-panel lg-toolbar-panel" aria-label="夸克授权筛选与操作">
+      <div class="lg-toolbar-row">
+        <div class="glass-track" role="tablist" aria-label="授权进度筛选">
+          <button
+            v-for="view in taskViews"
+            :key="view.key"
+            type="button"
+            role="tab"
+            class="track-item"
+            :class="{ active: selectedTaskView === view.key }"
+            :aria-selected="selectedTaskView === view.key"
+            @click="selectTaskView(view.key)"
+          >
+            <span>{{ view.label }}</span>
+            <span v-if="taskCounts.counts.value[view.key] != null" class="track-count">
+              {{ count(Number(taskCounts.counts.value[view.key])) }}
+            </span>
+          </button>
+        </div>
+
+        <div class="lg-action-group">
+          <button v-if="global" type="button" class="btn-glass" @click="openCustomer">
+            上传客户授权表
+          </button>
+          <button v-if="canImport" type="button" class="btn-tone-emerald" @click="openSingle">
+            单条登记
+          </button>
+          <button v-if="canImport" type="button" class="btn-tone-indigo" @click="openBatch">
+            批量登记上传
           </button>
           <button
             type="button"
-            class="line-action more-filters-button"
-            :class="{ 'is-expanded': moreFilters }"
-            :aria-expanded="moreFilters"
-            aria-controls="auth-advanced-filters"
-            @click="moreFilters = !moreFilters"
+            class="btn-tone-amber"
+            @click="emit('navigate', 'quark-batches', {})"
           >
-            <Filter aria-hidden="true" />更多筛选<span v-if="advancedCount" class="filter-count">{{
-              advancedCount
-            }}</span
-            ><ArrowDown aria-hidden="true" />
+            <span>登记记录</span>
+            <span v-if="typeof confirmCount === 'number' && confirmCount > 0" class="amber-badge">
+              {{ count(confirmCount) }}
+            </span>
           </button>
-          <div class="gallery-page-size">
-            <span>每页</span>
-            <el-select v-model="pageSize" aria-label="每页显示" @change="search">
-              <el-option v-for="n in [12, 24, 48]" :key="n" :label="n + ' 个'" :value="n" />
-            </el-select>
-          </div>
-        </div>
-        <div v-show="moreFilters" id="auth-advanced-filters" class="account-advanced-filters">
-          <div class="gallery-filter-item">
-            <span>性质</span>
-            <el-select
-              v-model="filterNature"
-              class="gallery-filter-select"
-              placeholder="全部"
-              aria-label="账号性质"
-              @change="search"
-            >
-              <el-option label="全部" value="" />
-              <el-option label="普通账号" value="普通账号" />
-              <el-option label="高价值账号" value="高价值账号" />
-            </el-select>
-          </div>
-          <div class="gallery-filter-item">
-            <span>平台</span>
-            <el-select
-              v-model="platform"
-              class="gallery-filter-select"
-              placeholder="全部"
-              aria-label="平台"
-              @change="search"
-            >
-              <el-option label="全部" value="" />
-              <el-option label="抖音" value="抖音" />
-              <el-option label="小红书" value="小红书" />
-            </el-select>
-          </div>
-          <div class="quark-status-filters" role="group" aria-label="授权状态筛选">
-            <div class="gallery-filter-item">
-              <span>关联情况</span>
-              <el-select
-                v-model="linked"
-                class="gallery-filter-select"
-                aria-label="关联情况"
-                placeholder="全部"
-                @change="search"
-              >
-                <el-option label="全部" value="" />
-                <el-option label="待关联" value="pending" />
-                <el-option label="已关联" value="linked" />
-              </el-select>
-            </div>
-            <div class="gallery-filter-item">
-              <span>渠道结果</span>
-              <el-select
-                v-model="channelResult"
-                class="gallery-filter-select"
-                aria-label="渠道结果"
-                placeholder="全部"
-                @change="search"
-              >
-                <el-option label="全部" value="" />
-                <el-option label="待结果同步（尚无渠道结果）" value="uncalibrated" />
-                <el-option label="授权成功" value="授权成功" />
-                <el-option label="授权失败" value="授权失败" />
-                <el-option label="解除授权" value="解除授权" />
-              </el-select>
-            </div>
-            <div class="gallery-filter-item">
-              <span>账号标签</span>
-              <el-select
-                v-model="tag"
-                class="gallery-filter-select"
-                aria-label="账号标签"
-                placeholder="全部"
-                @change="search"
-              >
-                <el-option label="全部" value="" />
-                <el-option label="25年账号" value="year_2025" />
-              </el-select>
-            </div>
-          </div>
-        </div>
-        <div v-if="advancedCount" class="active-filter-summary" aria-label="已选授权条件">
-          <span>已选条件</span>
-          <button v-if="filterNature" @click="clearAdvanced('filterNature')">
-            {{ filterNature }} ×
-          </button>
-          <button v-if="platform" @click="clearAdvanced('platform')">{{ platform }} ×</button>
-          <button v-if="linked" @click="clearAdvanced('linked')">
-            {{ linked === 'linked' ? '已关联' : '待关联' }} ×
-          </button>
-          <button v-if="channelResult" @click="clearAdvanced('channelResult')">
-            {{ channelResult === 'uncalibrated' ? '待结果同步' : channelResult }} ×
-          </button>
-          <button v-if="tag" @click="clearAdvanced('tag')">25年账号 ×</button>
-        </div>
-      </section>
-    </div>
-    <div class="workspace-list-results">
-      <div class="list-results-heading">
-        <div class="list-results-copy">
-          <h2>{{ filtered ? '筛选结果' : '全部授权档案' }}</h2>
-          <span v-if="loading">正在加载授权档案…</span>
-          <span v-else-if="loadFailed">加载失败</span>
-          <span v-else>共 {{ count(total) }} 个 · 本页 {{ items.length }} 个</span>
         </div>
       </div>
 
-      <section v-loading="loading && !!items.length" :aria-busy="loading" class="gallery-results">
-        <WorkspaceLoading v-if="loading && !items.length" label="正在加载授权档案与渠道结果…" />
-        <div
-          v-else-if="items.length"
-          class="business-table-wrap"
-          tabindex="0"
-          aria-label="授权表格，可横向滚动"
+      <div class="lg-filter-row">
+        <el-input
+          v-model="q"
+          style="width: min(260px, 100%)"
+          clearable
+          :prefix-icon="Search"
+          placeholder="搜索昵称、ID、主页或登记人"
+          aria-label="搜索授权账号"
+          @clear="search"
+          @keyup.enter="search"
+        />
+        <button
+          type="button"
+          class="btn-primary"
+          style="height: 34px; padding: 0 18px"
+          @click="search"
         >
-          <table class="business-table">
-            <caption class="sr-only">
-              授权档案、关联情况和渠道结果
-            </caption>
-            <thead>
-              <tr>
-                <th scope="col">授权账号</th>
-                <th scope="col">机构 / 性质</th>
-                <th scope="col">关联情况</th>
-                <th scope="col">渠道结果</th>
-                <th scope="col">账号标签 / 等级</th>
-                <th scope="col">提交授权时间</th>
-                <th scope="col">操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="row in items" :key="row.id">
-                <td>
-                  <button type="button" class="table-account" @click="openDetail(row)">
-                    <span class="account-monogram" aria-hidden="true">{{
-                      accountInitial(row.external_nickname)
-                    }}</span>
-                    <span class="account-name-stack"
-                      ><strong>{{ row.external_nickname || '未填昵称' }}</strong
-                      ><small>{{ row.platform }} · {{ row.domain || '未分类' }}</small></span
-                    >
-                  </button>
-                </td>
-                <td>
-                  <span class="table-cell-text">{{
-                    aliasOrgName(row.org_name, organizations, global)
-                  }}</span
-                  ><small class="table-secondary">{{ row.nature || '待认领' }}</small>
-                </td>
-                <td>
-                  <span class="table-status" :class="row.linked_at ? 'ok' : 'wait'">{{
-                    row.linked_at ? '已关联' : '待关联'
-                  }}</span>
-                </td>
-                <td>
-                  <span class="table-status" :class="authClass(row.platform_auth)">{{
-                    row.platform_auth || '待结果同步'
-                  }}</span>
-                </td>
-                <td>
-                  {{
-                    row.customer_level === '2'
-                      ? '25年账号'
-                      : row.customer_level
-                        ? row.customer_level + ' 级'
-                        : '—'
-                  }}
-                </td>
-                <td class="table-date">{{ row.submit_auth_at || '—' }}</td>
-                <td>
-                  <button
-                    type="button"
-                    class="table-text-action"
-                    :aria-label="'查看' + row.external_nickname + '详情'"
-                    @click="openDetail(row)"
-                  >
-                    详情
-                  </button>
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-        <div v-else-if="!loading && loadFailed" class="account-empty-note">
-          授权列表加载失败，请稍后重试
-          <el-button link type="primary" @click="load">重新加载</el-button>
-        </div>
-        <WorkspaceEmptyState
-          v-else-if="!loading"
-          :filtered="filtered"
-          :title="filtered ? '没有找到匹配的授权档案' : '还没有授权档案'"
-          :description="
-            filtered
-              ? '可以调整关联情况、渠道结果或账号标签后重试。'
-              : '登记已提交授权的账号，集中保存截图并跟进客户校准结果。'
-          "
-        >
-          <button v-if="filtered" type="button" class="line-action" @click="resetFilters">
-            清除筛选条件
-          </button>
-          <button v-else-if="canImport" type="button" class="line-action solid" @click="openBatch">
-            批量登记账号
-          </button>
-        </WorkspaceEmptyState>
-        <div v-if="showPager" class="pager">
-          <span>第 {{ trail.length + 1 }} 页 · 每页 {{ pageSize }} 个</span>
-          <el-button :disabled="!trail.length || loading" @click="search">首页</el-button>
-          <el-button :disabled="!trail.length || loading" @click="previousPage">上一页</el-button>
-          <el-button :disabled="!hasNext || loading" @click="nextPage">下一页</el-button>
-        </div>
-      </section>
-    </div>
-  </div>
-  <section v-if="form === 'batch'" class="panel workspace-form-panel" aria-label="批量登记表单">
-    <WorkspacePanelHeading
-      title="批量登记资料"
-      description="先选账号性质，再下载对应模板。登记仅存证，授权结果需后续同步。"
-    />
-    <div class="workspace-task-grid">
-      <section class="workspace-task-side quark-dialog" aria-label="登记来源">
-        <h3>登记来源</h3>
-        <label>
-          性质
-          <el-select v-model="importNature" :disabled="busy" aria-label="账号性质">
-            <el-option label="普通账号" value="普通账号" />
-            <el-option label="高价值账号" value="高价值账号" />
-          </el-select>
-        </label>
-        <label v-if="global">
-          供应商
-          <el-select
-            v-model="importOrgId"
-            :disabled="busy"
-            aria-label="供应商机构"
-            placeholder="请选择"
-          >
-            <el-option v-for="org in suppliers" :key="org.id" :label="org.name" :value="org.id" />
-          </el-select>
-        </label>
-      </section>
-      <section class="workspace-task-main quark-dialog" aria-label="登记文件">
-        <div class="workspace-form-group">
-          <h3>登记文件</h3>
-          <el-button :disabled="busy" :loading="templateBusy" @click="downloadTemplate"
-            >下载模板</el-button
-          >
-        </div>
-        <label>
-          工作簿
-          <el-button
-            class="workspace-file-select"
-            :icon="Upload"
-            :disabled="busy"
-            @click="bookInput?.click()"
-            >{{ workbook?.name || '选择文件' }}</el-button
-          >
-          <input ref="bookInput" hidden type="file" accept=".xlsx" @change="pick($event, 'book')" />
-        </label>
-        <label>
-          截图压缩包（选填）
-          <el-button
-            class="workspace-file-select"
-            :icon="Upload"
-            :disabled="busy"
-            @click="zipInput?.click()"
-            >{{ images?.name || '选择文件' }}</el-button
-          >
-          <input ref="zipInput" hidden type="file" accept=".zip" @change="pick($event, 'zip')" />
-        </label>
-        <p class="quark-hint">
-          工作簿为 .xlsx，最大 50MB。截图列可填 HTTPS 链接，或填写 ZIP 内同名图片文件名。
-        </p>
-      </section>
-    </div>
-    <div class="workspace-form-actions">
-      <p v-if="uploadError" class="workspace-action-error" role="alert">{{ uploadError }}</p>
-      <el-button :disabled="busy" @click="emit('navigate', 'quark', {})">返回授权列表</el-button>
-      <el-button type="primary" :loading="busy" @click="uploadSupplier">提交批量登记</el-button>
-    </div>
-  </section>
+          查询
+        </button>
 
-  <section v-if="form === 'single'" class="panel workspace-form-panel" aria-label="单条登记表单">
-    <WorkspacePanelHeading
-      title="单条登记资料"
-      description="填写夸克账号、外站账号及私信截图。带星号的字段必填。"
-    />
-    <div class="workspace-task-grid quark-single-layout">
-      <section class="workspace-task-side quark-dialog" aria-label="登记来源和夸克账号">
-        <h3 class="workspace-form-group">登记来源</h3>
-        <label v-if="global">
-          <span class="workspace-required-label">供应商</span>
-          <el-select
-            v-model="importOrgId"
-            :disabled="busy"
-            aria-label="供应商机构"
-            aria-required="true"
-            placeholder="请选择"
-          >
-            <el-option v-for="org in suppliers" :key="org.id" :label="org.name" :value="org.id" />
+        <el-select
+          v-if="global"
+          v-model="orgFilter"
+          style="width: 150px"
+          :aria-label="orgFieldLabel(global) + '筛选'"
+          @change="search"
+        >
+          <el-option :label="allOrgsLabel(global)" :value="0" />
+          <el-option
+            v-for="org in suppliers"
+            :key="org.id"
+            :label="aliasOrgName(org.name, organizations, global)"
+            :value="org.id"
+          />
+        </el-select>
+
+        <button
+          type="button"
+          class="btn-glass"
+          style="height: 34px"
+          :aria-expanded="moreFilters"
+          aria-controls="auth-advanced-filters"
+          @click="moreFilters = !moreFilters"
+        >
+          <el-icon><Filter /></el-icon>
+          更多筛选
+          <span v-if="advancedCount" class="track-count" style="margin-left: 2px">
+            {{ advancedCount }}
+          </span>
+          <el-icon><ArrowDown /></el-icon>
+        </button>
+
+        <button
+          v-if="filtered"
+          type="button"
+          class="btn-glass"
+          style="height: 34px"
+          @click="resetFilters"
+        >
+          重置
+        </button>
+
+        <div class="lg-filter-meta">
+          <span>
+            <template v-if="loading">正在加载…</template>
+            <template v-else-if="loadFailed">加载失败</template>
+            <template v-else>
+              共 <b class="num-tab">{{ count(total) }}</b> 个档案 · 本页 {{ items.length }} 个
+            </template>
+          </span>
+          <el-select v-model="pageSize" style="width: 92px" aria-label="每页显示" @change="search">
+            <el-option v-for="n in [12, 24, 48]" :key="n" :label="n + ' 个/页'" :value="n" />
           </el-select>
-        </label>
-        <label>
-          性质
-          <el-select v-model="single.nature" :disabled="busy" aria-label="账号性质">
+        </div>
+      </div>
+
+      <div
+        v-show="moreFilters"
+        id="auth-advanced-filters"
+        class="account-advanced-filters"
+        style="padding-top: 10px; border-top: 1px dashed rgba(203, 218, 240, 0.8)"
+      >
+        <div class="gallery-filter-item">
+          <span>性质</span>
+          <el-select
+            v-model="filterNature"
+            class="gallery-filter-select"
+            placeholder="全部"
+            aria-label="账号性质"
+            @change="search"
+          >
+            <el-option label="全部" value="" />
             <el-option label="普通账号" value="普通账号" />
             <el-option label="高价值账号" value="高价值账号" />
           </el-select>
-        </label>
-        <label
-          ><span class="workspace-required-label">登记人</span
-          ><el-input
-            v-model="single.reporter"
-            :disabled="busy"
-            aria-label="登记人"
-            aria-required="true"
-        /></label>
-        <h3 class="workspace-form-group">夸克账号</h3>
-        <label
-          ><span class="workspace-required-label">夸克昵称</span
-          ><el-input
-            v-model="single.quark_nickname"
-            :disabled="busy"
-            aria-label="夸克昵称"
-            aria-required="true"
-        /></label>
-        <label
-          ><span class="workspace-required-label">夸克 ID</span
-          ><el-input
-            v-model="single.quark_id"
-            :disabled="busy"
-            aria-label="夸克 ID"
-            aria-required="true"
-        /></label>
-        <label>领域<el-input v-model="single.domain" :disabled="busy" aria-label="领域" /></label>
-      </section>
-      <section class="workspace-task-main quark-dialog" aria-label="外站账号与存证">
-        <h3 class="workspace-form-group">外站账号与存证</h3>
-        <label>
-          平台
-          <el-select v-model="single.platform" :disabled="busy" aria-label="外站平台">
+        </div>
+        <div class="gallery-filter-item">
+          <span>平台</span>
+          <el-select
+            v-model="platform"
+            class="gallery-filter-select"
+            placeholder="全部"
+            aria-label="平台"
+            @change="search"
+          >
+            <el-option label="全部" value="" />
             <el-option label="抖音" value="抖音" />
             <el-option label="小红书" value="小红书" />
           </el-select>
-        </label>
-        <label
-          ><span class="workspace-required-label">外站昵称</span
-          ><el-input
-            v-model="single.external_nickname"
-            :disabled="busy"
-            aria-label="外站昵称"
-            aria-required="true"
-        /></label>
-        <label
-          ><span class="workspace-required-label">外站 ID</span
-          ><el-input
-            v-model="single.external_id"
-            :disabled="busy"
-            aria-label="外站 ID"
-            aria-required="true"
-        /></label>
-        <label
-          ><span class="workspace-required-label">主页链接</span
-          ><el-input
-            v-model="single.homepage"
-            :disabled="busy"
-            aria-label="主页链接"
-            aria-required="true"
-        /></label>
-        <label
-          >账号等级<el-input v-model="single.supplier_level" :disabled="busy" aria-label="账号等级"
-        /></label>
-        <label>
-          <span class="workspace-required-label">私信截图</span>
-          <el-button
-            class="workspace-file-select"
-            :icon="Upload"
-            :disabled="busy"
-            @click="shotInput?.click()"
-            >{{ singleShot?.name || '选择图片' }}</el-button
-          >
-          <small>JPG、PNG、GIF、WebP，单张最大 8MB</small>
-          <input
-            ref="shotInput"
-            hidden
-            type="file"
-            accept=".jpg,.jpeg,.png,.gif,.webp"
-            @change="pick($event, 'shot')"
-          />
-        </label>
-      </section>
-    </div>
-    <div class="workspace-form-actions">
-      <p v-if="uploadError" class="workspace-action-error" role="alert">{{ uploadError }}</p>
-      <el-button :disabled="busy" @click="emit('navigate', 'quark', {})">返回授权列表</el-button>
-      <el-button type="primary" :loading="busy" @click="uploadSingle">提交登记</el-button>
-    </div>
-  </section>
+        </div>
+        <div class="quark-status-filters" role="group" aria-label="授权状态筛选">
+          <div class="gallery-filter-item">
+            <span>关联情况</span>
+            <el-select
+              v-model="linked"
+              class="gallery-filter-select"
+              aria-label="关联情况"
+              placeholder="全部"
+              @change="search"
+            >
+              <el-option label="全部" value="" />
+              <el-option label="待关联" value="pending" />
+              <el-option label="已关联" value="linked" />
+            </el-select>
+          </div>
+          <div class="gallery-filter-item">
+            <span>渠道结果</span>
+            <el-select
+              v-model="channelResult"
+              class="gallery-filter-select"
+              aria-label="渠道结果"
+              placeholder="全部"
+              @change="search"
+            >
+              <el-option label="全部" value="" />
+              <el-option label="待结果同步（尚无渠道结果）" value="uncalibrated" />
+              <el-option label="授权成功" value="授权成功" />
+              <el-option label="授权失败" value="授权失败" />
+              <el-option label="解除授权" value="解除授权" />
+            </el-select>
+          </div>
+          <div class="gallery-filter-item">
+            <span>账号标签</span>
+            <el-select
+              v-model="tag"
+              class="gallery-filter-select"
+              aria-label="账号标签"
+              placeholder="全部"
+              @change="search"
+            >
+              <el-option label="全部" value="" />
+              <el-option label="25年账号" value="year_2025" />
+            </el-select>
+          </div>
+        </div>
+      </div>
 
-  <section
-    v-if="form === 'customer'"
-    class="panel workspace-form-panel"
-    aria-label="客户授权表上传"
-  >
-    <WorkspacePanelHeading
-      title="客户授权工作簿"
-      description="上传后在后台校准，处理进度和人工确认任务可在登记记录中查看。"
-    />
-    <div class="workspace-task-grid">
-      <section class="workspace-task-side" aria-label="处理规则">
-        <h3>处理规则</h3>
-        <p class="quark-hint">
-          关闭页面不影响处理。系统只同步操作时间更新的结果；多档命中需人工确认，缺少关联时间的账号仍显示待关联。
-        </p>
-      </section>
-      <section class="workspace-task-main" aria-label="选择客户授权表">
-        <h3>选择客户授权表</h3>
-        <p class="quark-hint">支持 .xlsx，最大 50MB。</p>
-        <el-button
-          class="workspace-file-select"
-          :icon="Upload"
-          :disabled="busy"
-          @click="customerInput?.click()"
-          >{{ customerFile?.name || '选择授权信息表' }}</el-button
-        >
-        <input
-          ref="customerInput"
-          hidden
-          type="file"
-          accept=".xlsx"
-          @change="pick($event, 'customer')"
-        />
-      </section>
-    </div>
-    <div class="workspace-form-actions">
-      <p v-if="uploadError" class="workspace-action-error" role="alert">{{ uploadError }}</p>
-      <el-button :disabled="busy" @click="emit('navigate', 'quark-batches', {})"
-        >查看登记记录</el-button
+      <div v-if="advancedCount" class="active-filter-summary" aria-label="已选授权条件">
+        <span>已选条件</span>
+        <button v-if="filterNature" @click="clearAdvanced('filterNature')">
+          {{ filterNature }} ×
+        </button>
+        <button v-if="platform" @click="clearAdvanced('platform')">{{ platform }} ×</button>
+        <button v-if="linked" @click="clearAdvanced('linked')">
+          {{ linked === 'linked' ? '已关联' : '待关联' }} ×
+        </button>
+        <button v-if="channelResult" @click="clearAdvanced('channelResult')">
+          {{ channelResult === 'uncalibrated' ? '待结果同步' : channelResult }} ×
+        </button>
+        <button v-if="tag" @click="clearAdvanced('tag')">25年账号 ×</button>
+      </div>
+    </section>
+
+    <section
+      class="glass-panel"
+      style="padding: 18px"
+      v-loading="loading && !!items.length"
+      :aria-busy="loading"
+    >
+      <WorkspaceLoading v-if="loading && !items.length" label="正在加载授权档案与渠道结果…" />
+      <div
+        v-else-if="items.length"
+        class="business-table-wrap"
+        tabindex="0"
+        aria-label="授权表格，可横向滚动"
       >
-      <el-button type="primary" :loading="busy" @click="uploadCustomer">上传授权表</el-button>
+        <table class="business-table">
+          <caption class="sr-only">
+            授权档案、关联情况和渠道结果
+          </caption>
+          <thead>
+            <tr>
+              <th scope="col">授权账号</th>
+              <th scope="col">机构 / 性质</th>
+              <th scope="col">关联情况</th>
+              <th scope="col">渠道结果</th>
+              <th scope="col">账号标签 / 等级</th>
+              <th scope="col">提交授权时间</th>
+              <th scope="col">操作</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="row in items" :key="row.id">
+              <td>
+                <button type="button" class="table-account" @click="openDetail(row)">
+                  <span class="account-monogram" aria-hidden="true">{{
+                    accountInitial(row.external_nickname)
+                  }}</span>
+                  <span class="account-name-stack"
+                    ><strong>{{ row.external_nickname || '未填昵称' }}</strong
+                    ><small>{{ row.platform }} · {{ row.domain || '未分类' }}</small></span
+                  >
+                </button>
+              </td>
+              <td>
+                <span class="table-cell-text">{{
+                  aliasOrgName(row.org_name, organizations, global)
+                }}</span
+                ><small class="table-secondary">{{ row.nature || '待认领' }}</small>
+              </td>
+              <td>
+                <span class="table-status" :class="row.linked_at ? 'ok' : 'wait'">{{
+                  row.linked_at ? '已关联' : '待关联'
+                }}</span>
+              </td>
+              <td>
+                <span class="table-status" :class="authClass(row.platform_auth)">{{
+                  row.platform_auth || '待结果同步'
+                }}</span>
+              </td>
+              <td>
+                {{
+                  row.customer_level === '2'
+                    ? '25年账号'
+                    : row.customer_level
+                      ? row.customer_level + ' 级'
+                      : '—'
+                }}
+              </td>
+              <td class="table-date">{{ row.submit_auth_at || '—' }}</td>
+              <td>
+                <button
+                  type="button"
+                  class="table-text-action"
+                  :aria-label="'查看' + row.external_nickname + '详情'"
+                  @click="openDetail(row)"
+                >
+                  详情
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div
+        v-else-if="!loading && loadFailed"
+        class="account-empty-note"
+        style="padding: 36px; text-align: center"
+      >
+        授权列表加载失败，请稍后重试
+        <el-button link type="primary" @click="load">重新加载</el-button>
+      </div>
+      <WorkspaceEmptyState
+        v-else-if="!loading"
+        :filtered="filtered"
+        :title="filtered ? '没有找到匹配的授权档案' : '还没有授权档案'"
+        :description="
+          filtered
+            ? '可以调整关联情况、渠道结果或账号标签后重试。'
+            : '登记已提交授权的账号，集中保存截图并跟进客户校准结果。'
+        "
+      >
+        <button v-if="filtered" type="button" class="btn-glass" @click="resetFilters">
+          清除筛选条件
+        </button>
+        <button v-else-if="canImport" type="button" class="btn-tone-indigo" @click="openBatch">
+          批量登记账号
+        </button>
+      </WorkspaceEmptyState>
+
+      <div v-if="showPager" class="pager" style="margin-top: 14px">
+        <span>第 {{ trail.length + 1 }} 页 · 每页 {{ pageSize }} 个</span>
+        <el-button :disabled="!trail.length || loading" @click="search">首页</el-button>
+        <el-button :disabled="!trail.length || loading" @click="previousPage">上一页</el-button>
+        <el-button :disabled="!hasNext || loading" @click="nextPage">下一页</el-button>
+      </div>
+    </section>
+
+    <!-- 列表页内联打开 Crystal Liquid Glass 上传弹窗 -->
+    <el-dialog
+      :model-value="!!uploadModal"
+      :title="activeUploadTitle"
+      width="min(780px, 94vw)"
+      align-center
+      :close-on-click-modal="false"
+      :close-on-press-escape="!busy"
+      :show-close="!busy"
+      destroy-on-close
+      @close="uploadModal = ''"
+    >
+      <QuarkUploadForms
+        v-if="uploadModal"
+        :mode="uploadModal"
+        v-model:import-nature="importNature"
+        v-model:import-org-id="importOrgId"
+        v-model:single="single"
+        :global="global"
+        :suppliers="suppliers"
+        :busy="busy"
+        :template-busy="templateBusy"
+        :upload-error="uploadError"
+        :workbook="workbook"
+        :images="images"
+        :customer-file="customerFile"
+        :single-shot="singleShot"
+        @download-template="downloadTemplate"
+        @pick-file="handlePickedFile"
+        @view-batches="
+          () => {
+            uploadModal = ''
+            emit('navigate', 'quark-batches', {})
+          }
+        "
+      />
+      <template #footer>
+        <button type="button" class="btn-glass" :disabled="busy" @click="uploadModal = ''">
+          取消
+        </button>
+        <button
+          v-if="uploadModal === 'batch'"
+          type="button"
+          class="btn-primary"
+          :disabled="busy"
+          @click="uploadSupplier"
+        >
+          {{ busy ? '正在提交…' : '提交批量登记' }}
+        </button>
+        <button
+          v-else-if="uploadModal === 'single'"
+          type="button"
+          class="btn-primary"
+          :disabled="busy"
+          @click="uploadSingle"
+        >
+          {{ busy ? '正在提交…' : '提交单条登记' }}
+        </button>
+        <button
+          v-else-if="uploadModal === 'customer'"
+          type="button"
+          class="btn-primary"
+          :disabled="busy"
+          @click="uploadCustomer"
+        >
+          {{ busy ? '正在上传…' : '上传客户授权表' }}
+        </button>
+      </template>
+    </el-dialog>
+  </template>
+
+  <!-- 兼容直接路由（#quark-batch / #quark-single / #quark-customer）渲染同款表单面板 -->
+  <section v-else class="glass-panel" style="padding: 24px">
+    <div
+      style="
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+        margin-bottom: 18px;
+        flex-wrap: wrap;
+      "
+    >
+      <div style="display: inline-flex; align-items: center; gap: 12px">
+        <button
+          type="button"
+          class="btn-back-accent"
+          :disabled="busy"
+          @click="emit('navigate', 'quark', {})"
+        >
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          返回授权列表
+        </button>
+        <h2 style="margin: 0; font-size: 18px; font-weight: 700; color: #0f172a">
+          {{ activeUploadTitle }}
+        </h2>
+      </div>
+    </div>
+
+    <QuarkUploadForms
+      :mode="form"
+      v-model:import-nature="importNature"
+      v-model:import-org-id="importOrgId"
+      v-model:single="single"
+      :global="global"
+      :suppliers="suppliers"
+      :busy="busy"
+      :template-busy="templateBusy"
+      :upload-error="uploadError"
+      :workbook="workbook"
+      :images="images"
+      :customer-file="customerFile"
+      :single-shot="singleShot"
+      @download-template="downloadTemplate"
+      @pick-file="handlePickedFile"
+      @view-batches="emit('navigate', 'quark-batches', {})"
+    />
+
+    <div
+      style="
+        display: flex;
+        justify-content: flex-end;
+        gap: 10px;
+        margin-top: 20px;
+        padding-top: 16px;
+        border-top: 1px solid rgba(203, 218, 240, 0.65);
+      "
+    >
+      <button
+        type="button"
+        class="btn-glass"
+        :disabled="busy"
+        @click="emit('navigate', 'quark', {})"
+      >
+        返回授权列表
+      </button>
+      <button
+        v-if="form === 'batch'"
+        type="button"
+        class="btn-primary"
+        :disabled="busy"
+        @click="uploadSupplier"
+      >
+        {{ busy ? '正在提交…' : '提交批量登记' }}
+      </button>
+      <button
+        v-else-if="form === 'single'"
+        type="button"
+        class="btn-primary"
+        :disabled="busy"
+        @click="uploadSingle"
+      >
+        {{ busy ? '正在提交…' : '提交登记' }}
+      </button>
+      <button
+        v-else-if="form === 'customer'"
+        type="button"
+        class="btn-primary"
+        :disabled="busy"
+        @click="uploadCustomer"
+      >
+        {{ busy ? '正在上传…' : '上传授权表' }}
+      </button>
     </div>
   </section>
 
@@ -1188,7 +1176,7 @@ defineExpose({ refresh: refreshPage })
               :href="current.homepage"
               target="_blank"
               rel="noopener noreferrer"
-              >{{ current.homepage }} ↗</a
+              >{{ current.homepage }}</a
             ><span v-else>—</span>
           </dd>
         </dl>

@@ -47,7 +47,7 @@ func TestCleanLedgerDate(t *testing.T) {
 
 func TestSummaryEdgeRows(t *testing.T) {
 	today := time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing)
-	spec, _ := summarySheet("小红书账号提报表")
+	spec, _ := sheetSpec("", "小红书账号提报表")
 	cols := make([]string, 14)
 	cols[1] = "无日期"
 	cols[2] = "16927 21674"
@@ -62,7 +62,7 @@ func TestSummaryEdgeRows(t *testing.T) {
 	if row.SubmitDate.Format(platform.DateLayout) != "2026-01-01" {
 		t.Fatal(row.SubmitDate)
 	}
-	intent, _ := summarySheet("小红书意向提报")
+	intent, _ := sheetSpec("", "小红书意向提报")
 	bad := make([]string, 14)
 	bad[1] = "短链"
 	bad[2] = "short-id"
@@ -177,7 +177,7 @@ func TestSummaryHeaderMismatch(t *testing.T) {
 		}
 	}
 	for _, name := range summarySheetOrder {
-		spec, _ := summarySheet(name)
+		spec, _ := sheetSpec("", name)
 		for idx, title := range spec.headers {
 			cell, err := excelize.CoordinatesToCellName(idx+1, 1)
 			if err != nil {
@@ -251,7 +251,7 @@ func writeSummaryFixture(t *testing.T) string {
 		}
 	}
 	for _, name := range summarySheetOrder {
-		spec, _ := summarySheet(name)
+		spec, _ := sheetSpec("", name)
 		for idx, title := range spec.headers {
 			cell, err := excelize.CoordinatesToCellName(idx+1, 1)
 			if err != nil {
@@ -424,7 +424,7 @@ func writeYuanFixture(t *testing.T) string {
 		}
 	}
 	for _, name := range yuanSheetOrder {
-		spec, ok := summarySheet(name)
+		spec, ok := sheetSpec("", name)
 		if !ok {
 			t.Fatal(name)
 		}
@@ -474,7 +474,7 @@ func writeYuanFixture(t *testing.T) string {
 
 func TestSummaryRetrialStaysPending(t *testing.T) {
 	today := time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing)
-	spec, ok := summarySheet("抖音账号提报表")
+	spec, ok := sheetSpec("", "抖音账号提报表")
 	if !ok || spec.retrialRejected {
 		t.Fatal("汇总表布局不应把待复审当成不通过")
 	}

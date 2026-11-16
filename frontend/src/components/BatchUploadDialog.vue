@@ -1,4 +1,10 @@
 <script setup lang="ts">
+import { ElDialog } from 'element-plus/es/components/dialog/index'
+import { ElProgress } from 'element-plus/es/components/progress/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/progress/style/css'
+import 'element-plus/es/components/select/style/css'
 import { Close, Document, Upload } from '@element-plus/icons-vue'
 import { fileSize } from '../utils/format'
 import { aliasOrgName, type AliasOrg } from '../utils/orgAlias'
@@ -93,7 +99,7 @@ const emit = defineEmits<{
             <p class="selected-file-meta">
               {{ fileSize(file.size) }}<span class="selected-file-status">待导入</span>
             </p>
-            <span class="selected-file-replace">重新选择文件 ↗</span>
+            <span class="selected-file-replace">重新选择文件</span>
           </div>
         </div>
       </template>
@@ -112,7 +118,7 @@ const emit = defineEmits<{
     <template #footer>
       <div class="import-bottom-info">
         <div class="workspace-template">
-          <a href="/supplier-template.xlsx" download="机构账号导入模板.xlsx">下载导入模板 ↗</a>
+          <a href="/supplier-template.xlsx" download="机构账号导入模板.xlsx">下载导入模板</a>
         </div>
         <p class="workspace-import-fields">
           请按模板导入；错误行不入库，可下载失败明细。<span class="import-rule-important"

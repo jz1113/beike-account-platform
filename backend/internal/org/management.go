@@ -304,72 +304,6 @@ func Logs(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	return nil
 }
 
-// UserStats 返回指定成员的任务汇总统计（参考站用户管理行内展开统计），严格按机构隔离。
-func UserStats(w http.ResponseWriter, r *http.Request, u platform.User) error {
-	if !u.Manage() {
-		return platform.ErrForbidden
-	}
-	id := platform.PathID(r)
-	if id <= 0 {
-		return platform.Invalid("无效的用户 ID")
-	}
-	var res struct {
-		UserID           int64 `json:"user_id"`
-		Total            int64 `json:"total"`
-		Pending          int64 `json:"pending"`
-		Ready            int64 `json:"ready"`
-		Exported         int64 `json:"exported"`
-		Rejected         int64 `json:"rejected"`
-		Distributed      int64 `json:"distributed"`
-		CustomerApproved int64 `json:"customer_approved"`
-		CustomerRejected int64 `json:"customer_rejected"`
-		CustomerSA       int64 `json:"customer_sa"`
-		ReviewedTotal    int64 `json:"reviewed_total"`
-	}
-	res.UserID = id
-	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		var targetOrg int64
-		if err := tx.QueryRow(r.Context(), `SELECT org_id FROM users WHERE id=$1`, id).Scan(&targetOrg); err != nil {
-			return err
-		}
-		if !u.Global() && targetOrg != u.OrgID {
-			return platform.ErrForbidden
-		}
-		if err := tx.QueryRow(r.Context(), `SELECT
-			count(*),
-			count(*) FILTER (WHERE a.status='READY' AND a.review_state='PENDING'),
-			count(*) FILTER (WHERE a.status='READY' AND a.review_state='APPROVED'),
-			count(*) FILTER (WHERE a.status='EXPORTED'),
-			count(*) FILTER (WHERE a.status='REJECTED'),
-			count(*) FILTER (WHERE a.distributed_at IS NOT NULL),
-			count(*) FILTER (WHERE a.customer_audit_status='审核通过'),
-			count(*) FILTER (WHERE a.customer_audit_status='审核不通过'),
-			count(*) FILTER (WHERE a.customer_audit_status='审核通过' AND a.customer_level IN ('S','A'))
-			FROM accounts a WHERE a.actor_id=$1 AND ($2 OR a.org_id=$3)`, id, u.Global(), u.OrgID).Scan(
-			&res.Total,
-			&res.Pending,
-			&res.Ready,
-			&res.Exported,
-			&res.Rejected,
-			&res.Distributed,
-			&res.CustomerApproved,
-			&res.CustomerRejected,
-			&res.CustomerSA,
-		); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(r.Context(), `SELECT count(*) FROM account_reviews r WHERE r.actor_id=$1 AND ($2 OR r.org_id=$3)`, id, u.Global(), u.OrgID).Scan(&res.ReviewedTotal); err != nil {
-			return err
-		}
-		return nil
-	})
-	if e != nil {
-		return e
-	}
-	platform.Respond(w, 200, res)
-	return nil
-}
-
 func historyConditions(batchID int64, status, plat, search string) (string, []any) {
 	where := ` WHERE i.state='COMPLETED' AND i.kind IN ('HISTORY','SUPPLIER')`
 	args := []any{}
@@ -492,8 +426,8 @@ func DeleteGroup(w http.ResponseWriter, r *http.Request, u platform.User) error 
 		return platform.ErrForbidden
 	}
 	id := platform.PathID(r)
-	if r.Method == http.MethodPut && id <= 0 {
-		return platform.Invalid("无效的编辑 ID")
+	if id <= 0 {
+		return platform.Invalid("无效的群组 ID")
 	}
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		var org int64

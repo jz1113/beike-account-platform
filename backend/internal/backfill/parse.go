@@ -21,7 +21,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"beike/internal/importjob"
+	"beike/internal/normalize"
 	"beike/internal/platform"
 
 	"github.com/xuri/excelize/v2"
@@ -213,7 +213,7 @@ func ParseFile(path string, today time.Time) ([]Row, Shape, error) {
 		if err != nil {
 			return nil, Shape{}, err
 		}
-		if rowEmpty(cols) {
+		if normalize.RowEmpty(cols) {
 			continue
 		}
 		if len(out) >= maxLedgerRows {
@@ -308,42 +308,26 @@ func singleVisibleSheet(f *excelize.File) (string, error) {
 	return visible[0], nil
 }
 
-func rowEmpty(cols []string) bool {
-	for _, c := range cols {
-		if strings.TrimSpace(c) != "" {
-			return false
-		}
-	}
-	return true
-}
-
-func cell(cols []string, i int) string {
-	if i < 0 || i >= len(cols) {
-		return ""
-	}
-	return cols[i]
-}
-
 func parseRow(rowNo int, cols []string, today time.Time, layout ledgerLayout, sheetPlat string) Row {
 	for len(cols) < layout.columns {
 		cols = append(cols, "")
 	}
-	rawSubmit := strings.TrimSpace(cell(cols, layout.submit))
+	rawSubmit := normalize.TrimCell(cols, layout.submit)
 	platformName := ""
 	if layout.platform >= 0 {
-		platformName = strings.TrimSpace(cell(cols, layout.platform))
+		platformName = normalize.TrimCell(cols, layout.platform)
 	}
-	nickname := strings.TrimSpace(cell(cols, layout.nickname))
-	accountID := strings.TrimSpace(cell(cols, layout.accountID))
-	homepageRaw := strings.TrimSpace(cell(cols, layout.homepage))
-	fansRaw := strings.TrimSpace(cell(cols, layout.fans))
-	reporter := strings.TrimSpace(cell(cols, layout.reporter))
-	remark := strings.TrimSpace(cell(cols, layout.remark))
-	uploadRaw := strings.TrimSpace(cell(cols, layout.upload))
-	auditRaw := strings.TrimSpace(cell(cols, layout.audit))
-	customerRemark := strings.TrimSpace(cell(cols, layout.customerRemark))
-	levelRaw := cell(cols, layout.level)
-	syncRaw := strings.TrimSpace(cell(cols, layout.sync))
+	nickname := normalize.TrimCell(cols, layout.nickname)
+	accountID := normalize.TrimCell(cols, layout.accountID)
+	homepageRaw := normalize.TrimCell(cols, layout.homepage)
+	fansRaw := normalize.TrimCell(cols, layout.fans)
+	reporter := normalize.TrimCell(cols, layout.reporter)
+	remark := normalize.TrimCell(cols, layout.remark)
+	uploadRaw := normalize.TrimCell(cols, layout.upload)
+	auditRaw := normalize.TrimCell(cols, layout.audit)
+	customerRemark := normalize.TrimCell(cols, layout.customerRemark)
+	levelRaw := normalize.Cell(cols, layout.level)
+	syncRaw := normalize.TrimCell(cols, layout.sync)
 
 	row := Row{
 		No: rowNo, Platform: platformName, Nickname: nickname, AccountID: accountID,
@@ -472,7 +456,7 @@ func resolveHomepage(raw, platformName string, submitted bool) (homepage, key, s
 	if raw == "" {
 		return "", "", "", false, false
 	}
-	if found, normalized, err := importjob.NormalizeURL(raw); err == nil {
+	if found, normalized, err := normalize.HomepageURL(raw); err == nil {
 		return normalized, normalized, found, false, false
 	}
 	if m := pgyHomepage.FindStringSubmatch(raw); m != nil {

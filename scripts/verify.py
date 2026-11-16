@@ -64,6 +64,10 @@ class Client:
    if j['state']=='COMPLETED':return j
    time.sleep(.15)
   raise AssertionError('worker timeout')
+ def check_duplicates(self,data):
+  b=uuid.uuid4().hex
+  body=f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="fixture.xlsx"\r\n\r\n'.encode()+data+f'\r\n--{b}--\r\n'.encode()
+  return self.request('/dedup-check.xlsx','POST',body,{'Content-Type':'multipart/form-data; boundary='+b},raw=True)
  def upload_distribution(self,data):
   b=uuid.uuid4().hex
   parts=[f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="distribution.xlsx"\r\nContent-Type: application/vnd.openxmlformats-officedocument.spreadsheetml.sheet\r\n\r\n'.encode()+data+b'\r\n',f'--{b}--\r\n'.encode()]
@@ -348,6 +352,76 @@ try:
  keys_before_rejection=admin.request('/dashboard')[1]['history_keys']
  check('终审驳回正常保存',admin.request(f'/accounts/{reject_id}/review','POST',{'decision':'REJECTED','note':'账号内容不符合要求'})[0]==200)
  check('终审驳回释放自动登记的查重键',admin.request('/dashboard')[1]['history_keys']==keys_before_rejection-2)
+ # Only the isolated database is seeded. The uploaded workbook itself must cause zero writes.
+ rejected_id=psql(f"SELECT account_id FROM accounts WHERE id={reject_id}")
+ rejected_org=psql(f"SELECT o.name FROM accounts a JOIN organizations o ON o.id=a.org_id WHERE a.id={reject_id}")
+ worksheet=openpyxl.Workbook()
+ sheet=worksheet.active
+ sheet.append(['平台','账号ID','主页链接','备注'])
+ sheet.append(['抖音','history-id','https://douyin.com/user/history/?from=share','原始数据'])
+ sheet.append(['抖音','00123456789012345678',None,'文本长 ID'])
+ sheet.append(['抖音',rejected_id,None,'已入库后驳回'])
+ sheet.append([])
+ sheet.append(['小红书','history-id',None,'不同平台'])
+ sheet.append([None,None,'https://douyin.com/user/history?from=share','=1+1'])
+ sheet.append(['抖音','unused-check-id',None,'仅查重'])
+ sheet.append(['抖音','unused-check-id',None,'只对历史数据查重'])
+ sheet.append(['抖音',123456789012345678,None,'长数字 ID'])
+ sheet.append(['抖音','=1+1',None,'ID 公式'])
+ sheet.append([None,'no-platform',None,'缺平台'])
+ sheet.append(['抖音','history-id','https://invalid.example/user/1','主页无效，ID 仍命中'])
+ sheet.append(['抖音','bad',None,'从未入库的失败行'])
+ sheet['D2'].font=openpyxl.styles.Font(bold=True)
+ notes=worksheet.create_sheet('说明')
+ notes['A1']='隐藏说明'
+ notes.sheet_state='hidden'
+ upload=io.BytesIO();worksheet.save(upload)
+ data=upload.getvalue()
+ check('跨机构只读查重限高级管理员',s1.check_duplicates(data)[0]==403)
+ check('只读查重拒绝无法识别的表头',admin.check_duplicates(book([['昵称'],['测试']]))[0]==422)
+ # A near-expiry session would otherwise be extended by authenticated middleware.
+ psql("UPDATE sessions SET expires_at=now()+interval '3 hours' WHERE user_id=(SELECT id FROM users WHERE role='SUPER_ADMIN')")
+ tables=('accounts','dedup_keys','source_rows','imports','audit_logs','exports','sessions')
+ snapshot="SELECT concat_ws(',',"+",".join(f"(SELECT md5(coalesce(string_agg(to_jsonb(t)::text,',' ORDER BY to_jsonb(t)::text),'')) FROM {table} t)" for table in tables)+")"
+ before=psql(snapshot)
+ code,result=admin.check_duplicates(data)
+ assert code==200,(code,result)
+ checked=openpyxl.load_workbook(io.BytesIO(result))
+ check('只读查重返回历史库、提报入库与已驳回账号命中结果',
+   [checked.active.cell(i,5).value for i in range(2,15)]==['重复','重复','重复',None,'未命中','重复','未命中','未命中','待核对','待核对','待核对','重复','未命中'])
+ check('只读查重写明 ID 和主页命中依据并保留原表格',
+   checked.active['F2'].value=='账号 ID 命中；主页链接命中' and checked.active['F7'].value=='主页链接命中'
+   and checked.active['B3'].value=='00123456789012345678' and checked.active['D2'].font.bold
+   and checked.active['D7'].value=='=1+1' and checked['说明']['A1'].value=='隐藏说明'
+   and checked['说明'].sheet_state=='hidden')
+ check('命中机构覆盖历史入库和已驳回账号且未命中留空',
+   checked.active['G1'].value=='命中机构' and checked.active['G2'].value==orgs[0]['name']
+   and checked.active['G4'].value==rejected_org and not checked.active['G6'].value)
+ link_book=openpyxl.Workbook()
+ link_book.active.title='已入驻汇总'
+ link_book.active.append(['平台','主页链接'])
+ link_book.create_sheet('问题汇总').append(['反馈日期','问题描述'])
+ roster=link_book.create_sheet('高价值名单')
+ roster.append(['昵称','主页url','夸克ID'])
+ roster.append(['历史账号','https://douyin.com/user/history?from=share','无关ID'])
+ other=link_book.create_sheet('补充名单')
+ other.append(['主页链接'])
+ other.append(['https://www.xiaohongshu.com/user/profile/new-profile'])
+ combined=link_book.create_sheet('多机构命中')
+ combined.append(['账号ID','主页链接'])
+ combined.append([rejected_id,'https://douyin.com/user/history'])
+ upload=io.BytesIO();link_book.save(upload)
+ code,result=admin.check_duplicates(upload.getvalue())
+ assert code==200,(code,result)
+ checked=openpyxl.load_workbook(io.BytesIO(result))
+ check('多工作表可仅凭主页链接查重并保留汇总表',
+   checked.sheetnames==link_book.sheetnames and checked['已入驻汇总'].max_column==2
+   and checked['问题汇总'].max_column==2 and checked['高价值名单']['D2'].value=='重复'
+   and checked['高价值名单']['E2'].value=='主页链接命中' and checked['高价值名单']['F2'].value==orgs[0]['name']
+   and checked['补充名单']['B2'].value=='未命中' and not checked['补充名单']['D2'].value)
+ check('同一行命中的不同机构全部列出',
+   checked['多机构命中']['E2'].value=='、'.join(sorted({orgs[0]['name'],rejected_org})))
+ check('只读查重完成后业务表和会话内容完全一致',before==psql(snapshot))
  retry_rejected=book([header,['2026-10-08','驳回后重新提报','gallery-0','https://www.douyin.com/user/gallery-0',100,50]])
  code,after_rejection=admin.upload('SUPPLIER',o2,retry_rejected);assert code==202,after_rejection;after_rejection=admin.wait(after_rejection['id'])
  check('驳回账号释放后可重新提报',after_rejection['accepted']==1 and after_rejection['keys_added']==2)

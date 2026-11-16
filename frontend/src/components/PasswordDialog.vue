@@ -1,7 +1,10 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { ElDialog } from 'element-plus/es/components/dialog/index'
+import 'element-plus/es/components/dialog/style/css'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'
+import { byteLength } from '../utils/format'
 
 const visible = defineModel<boolean>({ required: true })
 const props = defineProps<{ force?: boolean }>()
@@ -12,7 +15,6 @@ const form = ref({ current: '', password: '' })
 const errors = ref<Record<string, string>>({})
 const error = ref('')
 const { busy, run } = useAction()
-const byteLength = (v: string) => new TextEncoder().encode(v).length
 
 function reset() {
   form.value = { current: '', password: '' }

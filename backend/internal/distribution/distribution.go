@@ -1,8 +1,9 @@
 package distribution
 
 import (
-	"beike/internal/importjob"
+	"beike/internal/normalize"
 	"beike/internal/platform"
+	"beike/internal/schema"
 	"context"
 	"encoding/json"
 	"errors"
@@ -40,47 +41,10 @@ func distributionInsertBounds(n, size int) [][2]int {
 }
 
 // DistributionRow 客户评级表单行数据及库内对准结果。
-type DistributionRow struct {
-	RowNo             int    `json:"row_no"`
-	Platform          string `json:"platform"`
-	InvalidStatus     string `json:"invalid_status"`
-	Nickname          string `json:"nickname"`
-	Homepage          string `json:"homepage"`
-	DupAcrossPlatform string `json:"dup_across_platform"`
-	AccountId         string `json:"account_id"`
-	Level             string `json:"level"`
-	Followers         string `json:"followers"`
-	Works             string `json:"works"`
-	AuditStatus       string `json:"audit_status"`
-	DupStatus         string `json:"dup_status"`
-	SubmitTime        string `json:"submit_time"`
-	UploadStatus      string `json:"upload_status"`
-	RejectReason      string `json:"reject_reason"`
-	Note              string `json:"note"`
-	DistributeTime    string `json:"distribute_time"`
-
-	// 库内匹配结果。以下字段只由服务端计算，客户端回传的值一律忽略。
-	Matched             bool   `json:"matched"`
-	MatchedOrgId        int64  `json:"matched_org_id"`
-	MatchedOrgName      string `json:"matched_org_name"`
-	MatchedReporter     string `json:"matched_reporter"`
-	MatchedCategory     string `json:"matched_category"`
-	MatchedInternalId   int64  `json:"matched_internal_id"`
-	MatchedFromAccounts bool   `json:"matched_from_accounts"`
-	MatchedExported     bool   `json:"matched_exported"`
-
-	// 该账号曾被高级管理员人工修正，且评级表数值与库内不同。
-	Conflict      bool           `json:"conflict"`
-	CurrentRating *CustomerState `json:"current_rating,omitempty"`
-}
+type DistributionRow = schema.DistributionRow
 
 // CustomerState 账号当前的客户评级字段。
-type CustomerState struct {
-	Level        string `json:"level"`
-	AuditStatus  string `json:"audit_status"`
-	RejectReason string `json:"reject_reason"`
-	Note         string `json:"note"`
-}
+type CustomerState = schema.CustomerState
 
 // DistributionSummary 汇总统计信息。
 type DistributionSummary struct {
@@ -233,10 +197,10 @@ func distributionURLKey(home string) string {
 	if home == "" {
 		return ""
 	}
-	if _, key, err := importjob.NormalizeURL(home); err == nil {
+	if _, key, err := normalize.HomepageURL(home); err == nil {
 		return key
 	}
-	if _, key, err := importjob.NormalizeURL(strings.Split(home, "?")[0]); err == nil {
+	if _, key, err := normalize.HomepageURL(strings.Split(home, "?")[0]); err == nil {
 		return key
 	}
 	return ""
@@ -406,17 +370,8 @@ func applyMatches(ctx context.Context, tx pgx.Tx, rows []DistributionRow) error 
 
 // ---------- Excel 解析 ----------
 
-func rowIsEmpty(row []string) bool {
-	for _, v := range row {
-		if strings.TrimSpace(v) != "" {
-			return false
-		}
-	}
-	return true
-}
-
 func inferPlatform(home string) string {
-	if site, _, err := importjob.NormalizeURL(home); err == nil {
+	if site, _, err := normalize.HomepageURL(home); err == nil {
 		return site
 	}
 	switch {
@@ -500,13 +455,6 @@ func distributionHeadersMatch(headers []string) bool {
 	return true
 }
 
-func distributionCell(row []string, idx int) string {
-	if idx < 0 || idx >= len(row) {
-		return ""
-	}
-	return strings.TrimSpace(row[idx])
-}
-
 // parseDistributionRows 解析客户评级表。表头合格的工作表全部导入，说明页和空表跳过。
 func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionRow, error) {
 	sheets := f.GetSheetList()
@@ -525,7 +473,7 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 		}
 		matchedSheets++
 		for _, row := range rows[1:] {
-			if rowIsEmpty(row) {
+			if normalize.RowEmpty(row) {
 				continue
 			}
 			if len(out) >= maxDistributionRows {
@@ -533,21 +481,21 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 			}
 			d := DistributionRow{
 				RowNo:             len(out) + 1,
-				Platform:          importjob.NormalizePlatform(distributionCell(row, 1)),
-				InvalidStatus:     orDefault(distributionCell(row, 2), "正常"),
-				Nickname:          distributionCell(row, 3),
-				Homepage:          distributionCell(row, 4),
-				DupAcrossPlatform: orDefault(distributionCell(row, 5), "正常"),
-				AccountId:         distributionCell(row, 6),
-				Level:             distributionCell(row, 7),
-				Followers:         distributionCell(row, 8),
-				Works:             distributionCell(row, 9),
-				AuditStatus:       distributionCell(row, 10),
-				DupStatus:         orDefault(distributionCell(row, 11), "正常"),
-				SubmitTime:        distributionCell(row, 12),
-				UploadStatus:      orDefault(distributionCell(row, 13), "未上传"),
-				RejectReason:      orDefault(distributionCell(row, 14), "-"),
-				Note:              distributionCell(row, 15),
+				Platform:          normalize.Platform(normalize.TrimCell(row, 1)),
+				InvalidStatus:     orDefault(normalize.TrimCell(row, 2), "正常"),
+				Nickname:          normalize.TrimCell(row, 3),
+				Homepage:          normalize.TrimCell(row, 4),
+				DupAcrossPlatform: orDefault(normalize.TrimCell(row, 5), "正常"),
+				AccountId:         normalize.TrimCell(row, 6),
+				Level:             normalize.TrimCell(row, 7),
+				Followers:         normalize.TrimCell(row, 8),
+				Works:             normalize.TrimCell(row, 9),
+				AuditStatus:       normalize.TrimCell(row, 10),
+				DupStatus:         orDefault(normalize.TrimCell(row, 11), "正常"),
+				SubmitTime:        normalize.TrimCell(row, 12),
+				UploadStatus:      orDefault(normalize.TrimCell(row, 13), "未上传"),
+				RejectReason:      orDefault(normalize.TrimCell(row, 14), "-"),
+				Note:              normalize.TrimCell(row, 15),
 				DistributeTime:    currentDay,
 			}
 			if d.Level == "未评级" {
@@ -979,40 +927,5 @@ func Batches(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return err
 	}
 	platform.Respond(w, 200, out)
-	return nil
-}
-
-func BatchDetail(w http.ResponseWriter, r *http.Request, u platform.User) error {
-	if err := platform.RequireSuper(u); err != nil {
-		return err
-	}
-	var batch map[string]any
-	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		rows, e := tx.Query(r.Context(), `SELECT `+distributionBatchColumns+` FROM distribution_batches b JOIN users u ON u.id=b.actor_id WHERE b.id=$1`, platform.PathID(r))
-		if e != nil {
-			return e
-		}
-		list, e := platform.Records(rows)
-		if e != nil {
-			return e
-		}
-		if len(list) == 0 {
-			return pgx.ErrNoRows
-		}
-		batch = list[0]
-		itemRows, e := tx.Query(r.Context(), `SELECT id,account_id,row_no,matched,snapshot FROM distribution_items WHERE batch_id=$1 ORDER BY row_no`, platform.PathID(r))
-		if e != nil {
-			return e
-		}
-		items, e := platform.Records(itemRows)
-		if e != nil {
-			return e
-		}
-		batch["items"] = items
-		return nil
-	}); err != nil {
-		return err
-	}
-	platform.Respond(w, 200, batch)
 	return nil
 }

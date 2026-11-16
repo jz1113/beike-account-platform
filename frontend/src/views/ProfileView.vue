@@ -1,18 +1,20 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElSwitch } from 'element-plus/es/components/switch/index'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/switch/style/css'
 import { Bell, User as UserIcon } from '@element-plus/icons-vue'
 import { api } from '../api'
 import { useAction } from '../composables/useAction'
 import { roleNames } from '../constants/labels'
+import { byteLength } from '../utils/format'
 import { ElMessage } from '../plugins/element'
 
 const props = defineProps<{
   me: any
-  /** 当前角色可进入的功能入口（由壳层按权限算好）。 */
-  features: { id: string; label: string; icon: any; hint?: string }[]
 }>()
 const emit = defineEmits<{
-  navigate: [page: string]
   updated: [profile: { nickname: string; real_name: string; alipay: string }]
   relogin: []
 }>()
@@ -37,15 +39,11 @@ watch(
   () => props.me.nickname,
   (value) => (nickname.value = value || '')
 )
-const featureTitle = computed(() =>
-  ['SUPER_ADMIN', 'ORG_ADMIN'].includes(props.me.role) ? '管理员功能' : '功能入口'
-)
 const initial = computed(() => {
   const name = String(props.me.nickname || props.me.username || '贝').trim()
   return [...name][0] || '贝'
 })
 const { busy, run } = useAction()
-const byteLength = (v: string) => new TextEncoder().encode(v).length
 
 const loadWecom = async () => {
   if (!superAdmin.value) return
@@ -117,27 +115,6 @@ const save = () =>
         <span>所属机构：{{ me.org_name }}</span>
         <span>当前角色：{{ roleNames[me.role] }}</span>
         <span class="is-ok">账号状态：正常启用</span>
-      </div>
-    </section>
-
-    <section v-if="features.length" class="profile-functions">
-      <div class="profile-section-heading">
-        <h2>{{ featureTitle }}</h2>
-        <span>按权限进入对应功能</span>
-      </div>
-      <div class="profile-feature-grid">
-        <button v-for="n in features" :key="n.id" type="button" @click="emit('navigate', n.id)">
-          <span class="feature-top">
-            <span class="feature-icon-box" :class="'tone-' + n.id">
-              <el-icon><component :is="n.icon" /></el-icon>
-            </span>
-            <em class="feature-arrow" aria-hidden="true">↗</em>
-          </span>
-          <span class="feature-copy">
-            <b>{{ n.label }}</b>
-            <small>{{ n.hint }}</small>
-          </span>
-        </button>
       </div>
     </section>
 

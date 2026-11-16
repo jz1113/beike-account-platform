@@ -37,6 +37,15 @@ type Handler func(http.ResponseWriter, *http.Request, User) error
 
 // Secured 校验会话与 CSRF，再调用 h。权限判断仍由各接口在后端完成。
 func Secured(h Handler) http.HandlerFunc {
+	return secured(h, true)
+}
+
+// SecuredReadOnly 校验权限但跳过会话续期，供完全只读的接口使用。
+func SecuredReadOnly(h Handler) http.HandlerFunc {
+	return secured(h, false)
+}
+
+func secured(h Handler, renewSession bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		cookie, e := r.Cookie(SessionCookieName())
 		if e != nil {
@@ -54,7 +63,7 @@ func Secured(h Handler) http.HandlerFunc {
 			Respond(w, http.StatusServiceUnavailable, map[string]string{"error": "服务繁忙，请稍后重试"})
 			return
 		}
-		if SessionNeedsRenewal(expiresAt, time.Now()) {
+		if renewSession && SessionNeedsRenewal(expiresAt, time.Now()) {
 			if _, renewErr := DB.Exec(r.Context(), `UPDATE sessions SET expires_at=now()+interval '12 hours' WHERE token_hash=$1 AND expires_at>now()`, Hash(cookie.Value)); renewErr == nil {
 				http.SetCookie(w, &http.Cookie{Name: SessionCookieName(), Value: cookie.Value, Path: "/", HttpOnly: true, Secure: SecureCookie(), SameSite: http.SameSiteStrictMode, MaxAge: int(sessionTTL.Seconds())})
 			}

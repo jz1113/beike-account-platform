@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { ElInputNumber } from 'element-plus/es/components/input-number/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import 'element-plus/es/components/input-number/style/css'
+import 'element-plus/es/components/tag/style/css'
 import { ElMessage } from '../plugins/element'
 import { Setting } from '@element-plus/icons-vue'
 import { api } from '../api'

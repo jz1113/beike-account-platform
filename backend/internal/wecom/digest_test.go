@@ -95,20 +95,6 @@ func TestReportingWindowUsesDeadline(t *testing.T) {
 	}
 }
 
-func TestPreviewStopsAtDeadline(t *testing.T) {
-	deadline := 18 * time.Hour
-	early := time.Date(2026, 10, 12, 11, 40, 0, 0, platform.Beijing)
-	day, start, end := previewWindow(early, deadline)
-	if day != "2026-10-12" || !start.Equal(time.Date(2026, 10, 12, 0, 0, 0, 0, platform.Beijing)) || !end.Equal(early) {
-		t.Fatalf("截止前应截到当前时刻: %s %s %s", day, start, end)
-	}
-	late := time.Date(2026, 10, 12, 19, 5, 0, 0, platform.Beijing)
-	_, start, end = previewWindow(late, deadline)
-	if !end.Equal(start.Add(deadline)) {
-		t.Fatalf("截止后应停在截止时间: %s %s", start, end)
-	}
-}
-
 func TestParseDeadline(t *testing.T) {
 	got, err := parseDeadline("18:00")
 	if err != nil || got != 18*time.Hour {

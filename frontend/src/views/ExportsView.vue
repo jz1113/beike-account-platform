@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { ElCheckbox } from 'element-plus/es/components/checkbox/index'
+import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import 'element-plus/es/components/checkbox/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/tag/style/css'
 import { ElMessage } from '../plugins/element'
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useAction } from '../composables/useAction'
@@ -7,9 +14,20 @@ import { useLoader } from '../composables/useLoader'
 import { exportBatchFilename, exportBatchLabel } from '../utils/format'
 import { aliasOrgName } from '../utils/orgAlias'
 
+type ExportBatch = {
+  id: number
+  created_at: string
+  batch_day?: string
+  batch_no?: number
+  org_name?: string
+  accepted?: number
+  rejected?: number
+  auto_confirm?: boolean
+}
+
 const props = defineProps<{ organizations: any[] }>()
 const emit = defineEmits<{ loaded: [] }>()
-const exports = ref<any[]>([])
+const exports = ref<ExportBatch[]>([])
 const autoConfirm = ref(true)
 // 同一次点击重试时复用幂等键，避免网络重发造成重复导出。
 const exportKey = ref('')
@@ -86,7 +104,9 @@ defineExpose({ refresh })
     </div>
     <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次">
       <el-table-column label="组号-日期-批次" min-width="360">
-        <template #default="{ row }">{{ exportBatchLabel(maskedBatch(row)) }}</template>
+        <template #default="{ row }">
+          {{ exportBatchLabel(maskedBatch(row as ExportBatch)) }}
+        </template>
       </el-table-column>
       <el-table-column prop="accepted" label="导出条数" />
       <el-table-column prop="rejected" label="重复打回" />
@@ -99,7 +119,12 @@ defineExpose({ refresh })
       </el-table-column>
       <el-table-column fixed="right" label="操作" width="220">
         <template #default="{ row }">
-          <el-button link type="primary" :disabled="!row.accepted" @click="downloadFile(row)">
+          <el-button
+            link
+            type="primary"
+            :disabled="!row.accepted"
+            @click="downloadFile(row as ExportBatch)"
+          >
             下载文件
           </el-button>
           <el-button v-if="!row.auto_confirm" link type="primary" @click="confirmExport(row.id)">

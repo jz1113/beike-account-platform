@@ -1,7 +1,7 @@
 package delivery
 
 import (
-	"beike/internal/importjob"
+	"beike/internal/normalize"
 	"beike/internal/platform"
 	"context"
 	"errors"
@@ -31,7 +31,7 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 		args = append(args, "%"+q+"%")
 		n := len(args)
 		clause := fmt.Sprintf(`(a.nickname ILIKE $%d OR a.account_id ILIKE $%d OR a.homepage ILIKE $%d OR a.url_key ILIKE $%d OR a.reporter ILIKE $%d`, n, n, n, n, n)
-		if _, key, normErr := importjob.NormalizeURL(q); normErr == nil {
+		if _, key, normErr := normalize.HomepageURL(q); normErr == nil {
 			args = append(args, key)
 			clause += fmt.Sprintf(` OR a.url_key=$%d`, len(args))
 		}

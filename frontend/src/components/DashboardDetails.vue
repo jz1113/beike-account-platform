@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/tag/style/css'
 import { ElMessage } from '../plugins/element'
 import { Download } from '@element-plus/icons-vue'
 import { api, download } from '../api'
@@ -8,7 +15,7 @@ import { CUSTOMER_APPROVED, CUSTOMER_PENDING } from '../constants/rating'
 import type { RatingAccount } from '../types/rating'
 import { validHomepage } from '../utils/account'
 import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
-import { date } from '../utils/format'
+import { dateOrDash } from '../utils/format'
 const props = defineProps<{
   state: string
   start: string
@@ -69,9 +76,6 @@ const timeColumns = computed(() => {
 function detailLabel(state: string) {
   if (state === 'total') return props.timeBasis === 'distribute' ? '全部分发账号' : '全部提报账号'
   return labels[state]
-}
-function formatTime(value?: string) {
-  return value ? date(value) : '—'
 }
 const rows = ref<any[]>([]),
   total = ref(0),
@@ -375,7 +379,7 @@ watch(
         :label="col.label"
         width="180"
         fixed="left"
-        ><template #default="{ row }">{{ formatTime(row[col.key]) }}</template></el-table-column
+        ><template #default="{ row }">{{ dateOrDash(row[col.key]) }}</template></el-table-column
       ><el-table-column :label="orgFieldLabel(global)" min-width="110"
         ><template #default="{ row }">{{
           aliasOrgName(row.org_name, organizations, global)
@@ -469,7 +473,11 @@ watch(
         show-overflow-tooltip
       /><el-table-column v-if="global" label="操作" width="88" fixed="right"
         ><template #default="{ row }"
-          ><el-button v-if="row.distribute_time" link type="primary" @click="openRating(row)"
+          ><el-button
+            v-if="row.distribute_time"
+            link
+            type="primary"
+            @click="openRating(row as RatingAccount)"
             >修正</el-button
           ></template
         ></el-table-column

@@ -1,7 +1,20 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ElDialog } from 'element-plus/es/components/dialog/index'
+import { ElEmpty } from 'element-plus/es/components/empty/index'
+import { ElRadioGroup, ElRadioButton } from 'element-plus/es/components/radio/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElTimeline, ElTimelineItem } from 'element-plus/es/components/timeline/index'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/empty/style/css'
+import 'element-plus/es/components/radio-group/style/css'
+import 'element-plus/es/components/radio-button/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/timeline/style/css'
+import 'element-plus/es/components/timeline-item/style/css'
 import { ElMessage } from '../plugins/element'
 import { api } from '../api'
+import { date } from '../utils/format'
 import {
   CUSTOMER_APPROVED,
   CUSTOMER_PENDING,
@@ -51,22 +64,31 @@ function resetForm(account: RatingAccount) {
   error.value = ''
 }
 
+let historySeq = 0
 async function loadHistory(id: number) {
+  const seq = ++historySeq
   loadingHistory.value = true
   try {
-    history.value = (await api(`/accounts/${id}/customer-rating/history`)) || []
+    const res = (await api(`/accounts/${id}/customer-rating/history`)) || []
+    if (seq !== historySeq) return
+    history.value = res
+    error.value = ''
   } catch (e) {
+    if (seq !== historySeq) return
     history.value = []
     error.value = (e as Error).message
   } finally {
-    loadingHistory.value = false
+    if (seq === historySeq) loadingHistory.value = false
   }
 }
 
 watch(
   () => [props.modelValue, props.account?.id] as const,
   ([open]) => {
-    if (!open || !props.account) return
+    if (!open || !props.account) {
+      historySeq++
+      return
+    }
     resetForm(props.account)
     history.value = []
     void loadHistory(props.account.id)
@@ -115,8 +137,6 @@ const describe = (state?: RatingState) =>
         .filter(Boolean)
         .join(' · ')
     : ''
-const formatTime = (value: string) =>
-  new Date(value).toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false })
 </script>
 
 <template>
@@ -182,7 +202,7 @@ const formatTime = (value: string) =>
           <el-timeline-item
             v-for="item in history"
             :key="item.id"
-            :timestamp="`${formatTime(item.created_at)} · ${item.actor_name}`"
+            :timestamp="`${date(item.created_at)} · ${item.actor_name}`"
             placement="top"
           >
             <b>{{ RATING_SOURCE_LABELS[item.source] || item.source }}</b>

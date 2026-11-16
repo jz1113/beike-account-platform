@@ -1,6 +1,7 @@
 package importjob
 
 import (
+	"beike/internal/normalize"
 	"context"
 	"github.com/xuri/excelize/v2"
 	"os"
@@ -26,7 +27,7 @@ func TestURLIdentity(t *testing.T) {
 		valid    bool
 	}{{"https://xiaohongshu.com/user/profile/ABC/?xsec_token=123#share", "https://www.xiaohongshu.com/user/profile/ABC", true}, {"https://www.douyin.com/user/AbC", "https://www.douyin.com/user/AbC", true}, {"https://www.douyin.com.evil.test/user/abc", "", false}, {"https://v.douyin.com/abc", "", false}, {"https://www.douyin.com/video/123", "", false}}
 	for _, c := range cases {
-		_, key, e := NormalizeURL(c.url)
+		_, key, e := normalize.HomepageURL(c.url)
 		if (e == nil) != c.valid || key != c.key {
 			t.Fatalf("%s: %q %v", c.url, key, e)
 		}
@@ -231,16 +232,16 @@ func TestAdmissionByPlatform(t *testing.T) {
 
 func TestBilibiliPlatform(t *testing.T) {
 	for _, alias := range []string{"B站", " BiLiBiLi ", "哔哩哔哩"} {
-		if got := NormalizePlatform(alias); got != "B站" {
-			t.Errorf("NormalizePlatform(%q) = %q", alias, got)
+		if got := normalize.Platform(alias); got != "B站" {
+			t.Errorf("Platform(%q) = %q", alias, got)
 		}
 	}
-	site, key, err := NormalizeURL("https://space.bilibili.com/123/?spm_id_from=test")
+	site, key, err := normalize.HomepageURL("https://space.bilibili.com/123/?spm_id_from=test")
 	if err != nil || site != "B站" || key != "https://space.bilibili.com/123" {
 		t.Fatalf("unexpected B站 homepage result: %q %q %v", site, key, err)
 	}
 	for _, raw := range []string{"https://space.bilibili.com/abc", "https://www.bilibili.com/video/BV123"} {
-		if _, _, err := NormalizeURL(raw); err == nil {
+		if _, _, err := normalize.HomepageURL(raw); err == nil {
 			t.Errorf("accepted invalid homepage %q", raw)
 		}
 	}

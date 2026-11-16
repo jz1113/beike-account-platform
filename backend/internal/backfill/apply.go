@@ -14,8 +14,8 @@ import (
 	"strings"
 	"time"
 
-	"beike/internal/distribution"
 	"beike/internal/platform"
+	"beike/internal/schema"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/xuri/excelize/v2"
@@ -44,7 +44,6 @@ type BatchSummary struct {
 	Accepted   int    `json:"accepted"`
 	Rejected   int    `json:"rejected"`
 	Duplicates int    `json:"duplicates"`
-	Keys       int    `json:"keys,omitempty"`
 }
 
 // ReclaimRecord 记录一条被转走的历史查重键。演练时不填写新行 id。
@@ -902,7 +901,7 @@ func insertDistribution(ctx context.Context, tx pgx.Tx, opt Options, orgName str
 		if reason == "" {
 			reason = "-"
 		}
-		snap, err := json.Marshal(distribution.DistributionRow{
+		snap, err := json.Marshal(schema.DistributionRow{
 			RowNo: row.No, Platform: row.Platform, InvalidStatus: "正常", Nickname: row.Nickname,
 			Homepage: row.Homepage, DupAcrossPlatform: "正常", AccountId: row.AccountID, Level: row.CustomerLevel,
 			Followers: row.FansRaw, AuditStatus: row.CustomerAudit, DupStatus: "正常",

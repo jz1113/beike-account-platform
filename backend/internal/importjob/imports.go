@@ -2,6 +2,7 @@ package importjob
 
 import (
 	"archive/zip"
+	"beike/internal/normalize"
 	"beike/internal/platform"
 	"context"
 	"crypto/sha256"
@@ -15,14 +16,12 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -84,55 +83,7 @@ func (s *parsedImportRows) Values() ([]any, error) {
 func (s *parsedImportRows) Err() error { return nil }
 
 var followerPattern = regexp.MustCompile(`^[0-9]+(?:\.[0-9]+)?$`)
-var workCountPattern = regexp.MustCompile(`^[0-9]+$`)
 
-func NormalizePlatform(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "b站", "bilibili", "哔哩哔哩":
-		return "B站"
-	default:
-		return strings.TrimSpace(raw)
-	}
-}
-
-func NormalizeURL(raw string) (string, string, error) {
-	u, e := url.Parse(strings.TrimSpace(raw))
-	if e != nil || u.Scheme != "https" || u.User != nil || u.Port() != "" {
-		return "", "", errors.New("需要完整 HTTPS 主页链接")
-	}
-	host := strings.TrimPrefix(strings.ToLower(u.Hostname()), "www.")
-	prefix, site := "", ""
-	switch host {
-	case "douyin.com":
-		prefix = "/user/"
-		site = "抖音"
-	case "xiaohongshu.com":
-		prefix = "/user/profile/"
-		site = "小红书"
-	case "space.bilibili.com":
-		prefix, site = "/", "B站"
-	default:
-		return "", "", errors.New("仅支持抖音、小红书、B站的完整主页链接")
-	}
-	path := strings.TrimSuffix(u.Path, "/")
-	id := strings.TrimPrefix(path, prefix)
-	if !strings.HasPrefix(path, prefix) || id == "" || strings.Contains(id, "/") || strings.IndexFunc(id, unicode.IsSpace) >= 0 || len(raw) > 2048 {
-		return "", "", errors.New("链接不是有效用户主页")
-	}
-	if site == "B站" {
-		if !workCountPattern.MatchString(id) || strings.ToLower(u.Hostname()) != host {
-			return "", "", errors.New("B站主页须使用 space.bilibili.com/数字UID")
-		}
-		u.Host = host
-	} else {
-		u.Host = "www." + host
-	}
-	u.Path = path
-	u.RawPath = ""
-	u.RawQuery = ""
-	u.Fragment = ""
-	return site, u.String(), nil
-}
 func followers(raw string) (*int64, error) {
 	s := strings.TrimSpace(raw)
 	if s == "" {
@@ -319,14 +270,7 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 		if e != nil {
 			return nil, e
 		}
-		empty := true
-		for _, c := range v {
-			if strings.TrimSpace(c) != "" {
-				empty = false
-			}
-
-		}
-		if empty && !flags[rowNo].Formula {
+		if normalize.RowEmpty(v) && !flags[rowNo].Formula {
 			continue
 		}
 		if len(result) >= limit {
@@ -354,19 +298,17 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 				}
 			}
 		}
-		if len(p.ID) > 128 || strings.IndexFunc(p.ID, unicode.IsSpace) >= 0 {
+		if !normalize.IsValidAccountID(p.ID) {
 			reasons = append(reasons, "账号 ID 过长或包含空白")
 		}
-		if flags[rowNo].NumericID && p.ID != "" {
-			if len(p.ID) > 15 || strings.ContainsAny(p.ID, ".eE") {
-				reasons = append(reasons, "数字 ID 存在精度风险，请填写准确的文本 ID")
-			}
+		if flags[rowNo].NumericID && normalize.NumericIDHasPrecisionRisk(p.ID) {
+			reasons = append(reasons, "数字 ID 存在精度风险，请填写准确的文本 ID")
 		}
-		pl, key, linkErr := NormalizeURL(p.URL)
+		pl, key, linkErr := normalize.HomepageURL(p.URL)
 		p.Platform, p.Key = pl, key
 		if kind == "HISTORY" {
-			source := NormalizePlatform(v[0])
-			if source != "抖音" && source != "小红书" && source != "B站" {
+			source := normalize.Platform(v[0])
+			if !normalize.IsSupportedPlatform(source) {
 				reasons = append(reasons, "平台必须是抖音、小红书或B站")
 			}
 			if pl != "" && pl != source {
@@ -393,7 +335,7 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 			if rules.MinWorks > 0 {
 				if works == "" {
 					reasons = append(reasons, fmt.Sprintf("作品数不能低于 %d", rules.MinWorks))
-				} else if !workCountPattern.MatchString(works) {
+				} else if !normalize.IsNonNegativeInt(works) {
 					reasons = append(reasons, "作品数须为非负整数")
 				} else if n, err := strconv.ParseUint(works, 10, 63); err != nil {
 					reasons = append(reasons, "作品数须为非负整数")
@@ -401,7 +343,7 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 					reasons = append(reasons, fmt.Sprintf("作品数不能低于 %d", rules.MinWorks))
 				}
 			} else if works != "" {
-				if _, err := strconv.ParseUint(works, 10, 63); err != nil || !workCountPattern.MatchString(works) {
+				if _, err := strconv.ParseUint(works, 10, 63); err != nil || !normalize.IsNonNegativeInt(works) {
 					reasons = append(reasons, "作品数须为非负整数，可留空")
 				}
 			}

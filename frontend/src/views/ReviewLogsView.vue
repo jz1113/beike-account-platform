@@ -1,5 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { ElDatePicker } from 'element-plus/es/components/date-picker/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index'
+import 'element-plus/es/components/date-picker/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
 import { Download } from '@element-plus/icons-vue'
 import { ElMessage } from '../plugins/element'
 import { api, download } from '../api'

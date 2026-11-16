@@ -17,7 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"beike/internal/importjob"
+	"beike/internal/normalize"
 	"beike/internal/platform"
 
 	"github.com/xuri/excelize/v2"
@@ -80,7 +80,6 @@ type CustomerRow struct {
 	AuthXiaohongshu string
 	AuthDianping    string
 	AuthCtrip       string
-	Reason          string
 }
 
 // Exception 是导入时未能入库的行。
@@ -123,22 +122,6 @@ func headersMatch(got, want []string) bool {
 	return true
 }
 
-func cell(row []string, idx int) string {
-	if idx < 0 || idx >= len(row) {
-		return ""
-	}
-	return strings.TrimSpace(row[idx])
-}
-
-func rowEmpty(row []string) bool {
-	for _, item := range row {
-		if strings.TrimSpace(item) != "" {
-			return false
-		}
-	}
-	return true
-}
-
 var errSheetHeader = errors.New("表头与模板不一致")
 
 // The budget spans all worksheets. Sparse gaps and invalid rows also cost a row.
@@ -168,7 +151,7 @@ func scanSheet(ctx context.Context, f *excelize.File, name string, header []stri
 			}
 			continue
 		}
-		if !rowEmpty(raw) {
+		if !normalize.RowEmpty(raw) {
 			visit(n, raw)
 		}
 	}
@@ -199,21 +182,21 @@ func ParseSupplier(ctx context.Context, path, nature string, images map[string][
 	seenExt := map[string]int{}
 	err = scanSheet(ctx, f, sheets[0], supplierHeaders, &remaining, func(rowNo int, raw []string) {
 		item := SupplierRow{RowNo: rowNo}
-		item.Nature = cell(raw, 0)
+		item.Nature = normalize.TrimCell(raw, 0)
 		if item.Nature == "" {
 			item.Nature = nature
 		}
-		item.Reporter = cell(raw, 1)
-		item.SupplierSubmitText = cell(raw, 2)
-		item.QuarkNickname = cell(raw, 3)
-		item.QuarkID = cell(raw, 4)
-		item.Domain = cell(raw, 5)
-		item.Platform = cell(raw, 6)
-		item.ExternalNickname = cell(raw, 7)
-		item.ExternalID = cell(raw, 8)
-		item.Homepage = cell(raw, 9)
-		item.SupplierLevel = cell(raw, 10)
-		item.Screenshot = cell(raw, 11)
+		item.Reporter = normalize.TrimCell(raw, 1)
+		item.SupplierSubmitText = normalize.TrimCell(raw, 2)
+		item.QuarkNickname = normalize.TrimCell(raw, 3)
+		item.QuarkID = normalize.TrimCell(raw, 4)
+		item.Domain = normalize.TrimCell(raw, 5)
+		item.Platform = normalize.TrimCell(raw, 6)
+		item.ExternalNickname = normalize.TrimCell(raw, 7)
+		item.ExternalID = normalize.TrimCell(raw, 8)
+		item.Homepage = normalize.TrimCell(raw, 9)
+		item.SupplierLevel = normalize.TrimCell(raw, 10)
+		item.Screenshot = normalize.TrimCell(raw, 11)
 		item.Reason = validateSupplier(&item, nature, images)
 		if item.Reason == "" {
 			if prev, ok := seenQuark[item.QuarkID]; ok {
@@ -262,7 +245,7 @@ func validateSupplier(item *SupplierRow, nature string, images map[string][]byte
 	if utf8.RuneCountInString(item.QuarkID) > 128 || utf8.RuneCountInString(item.ExternalID) > 128 {
 		return "夸克ID或外站id过长"
 	}
-	site, key, err := importjob.NormalizeURL(item.Homepage)
+	site, key, err := normalize.HomepageURL(item.Homepage)
 	if err != nil {
 		return err.Error()
 	}
@@ -370,18 +353,18 @@ func ParseCustomer(ctx context.Context, path string) ([]CustomerRow, []Exception
 	for _, name := range sheets {
 		err := scanSheet(ctx, f, name, customerHeaders, &remaining, func(rowNo int, raw []string) {
 			item := CustomerRow{Sheet: name, RowNo: rowNo}
-			item.Platform = cell(raw, 0)
-			item.AccountName = cell(raw, 1)
-			item.AuthorName = cell(raw, 2)
-			item.Domain = cell(raw, 3)
-			item.Homepage = cell(raw, 4)
-			submitText := cell(raw, 5)
-			linkText := cell(raw, 6)
-			item.Level = cell(raw, 7)
-			item.AuthDouyin = cell(raw, 8)
-			item.AuthXiaohongshu = cell(raw, 9)
-			item.AuthDianping = cell(raw, 10)
-			item.AuthCtrip = cell(raw, 11)
+			item.Platform = normalize.TrimCell(raw, 0)
+			item.AccountName = normalize.TrimCell(raw, 1)
+			item.AuthorName = normalize.TrimCell(raw, 2)
+			item.Domain = normalize.TrimCell(raw, 3)
+			item.Homepage = normalize.TrimCell(raw, 4)
+			submitText := normalize.TrimCell(raw, 5)
+			linkText := normalize.TrimCell(raw, 6)
+			item.Level = normalize.TrimCell(raw, 7)
+			item.AuthDouyin = normalize.TrimCell(raw, 8)
+			item.AuthXiaohongshu = normalize.TrimCell(raw, 9)
+			item.AuthDianping = normalize.TrimCell(raw, 10)
+			item.AuthCtrip = normalize.TrimCell(raw, 11)
 			if reason := fillCustomer(&item, submitText, linkText); reason != "" {
 				exceptions = append(exceptions, Exception{Sheet: name, RowNo: item.RowNo, Platform: item.Platform, Homepage: item.Homepage, Reason: reason})
 				return
@@ -404,7 +387,7 @@ func fillCustomer(item *CustomerRow, submitText, linkText string) string {
 	if item.Homepage == "" {
 		return "主页链接为空"
 	}
-	site, key, err := importjob.NormalizeURL(item.Homepage)
+	site, key, err := normalize.HomepageURL(item.Homepage)
 	if err != nil {
 		return err.Error()
 	}

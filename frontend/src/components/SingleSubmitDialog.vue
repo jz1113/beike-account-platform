@@ -1,8 +1,12 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { ElDialog } from 'element-plus/es/components/dialog/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/select/style/css'
 import { ElMessageBox } from '../plugins/element'
 import { api } from '../api'
-import { validHomepage } from '../utils/account'
+import { homepageIssue } from '../utils/submission'
 
 const props = defineProps<{
   modelValue: boolean
@@ -30,13 +34,15 @@ const busy = ref(false)
 const error = ref('')
 
 const platformHint = computed(() => {
-  const url = form.value.homepage.trim().toLowerCase()
-  if (!url) return ''
-  if (!validHomepage(form.value.homepage.trim())) return '链接需以 http:// 或 https:// 开头'
-  if (url.includes('douyin.com') || url.includes('iesdouyin.com')) return '已识别：抖音'
-  if (url.includes('xiaohongshu.com') || url.includes('xhslink.com')) return '已识别：小红书'
+  const raw = form.value.homepage.trim()
+  if (!raw) return ''
+  const issue = homepageIssue(raw)
+  if (issue) return issue
+  const url = raw.toLowerCase()
+  if (url.includes('douyin.com')) return '已识别：抖音'
+  if (url.includes('xiaohongshu.com')) return '已识别：小红书'
   if (url.includes('space.bilibili.com')) return '已识别：B站'
-  return '未识别平台，请确认是抖音、小红书或B站主页'
+  return ''
 })
 
 watch(
@@ -46,7 +52,8 @@ watch(
     form.value = empty()
     if (!props.global) form.value.org_id = props.orgId
     error.value = ''
-  }
+  },
+  { immediate: true }
 )
 
 function close() {

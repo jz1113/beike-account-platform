@@ -1,5 +1,24 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, ref } from 'vue'
+import { ElButtonGroup } from 'element-plus/es/components/button/index'
+import { ElDatePicker } from 'element-plus/es/components/date-picker/index'
+import { ElDrawer } from 'element-plus/es/components/drawer/index'
+import { ElEmpty } from 'element-plus/es/components/empty/index'
+import { ElProgress } from 'element-plus/es/components/progress/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import { ElTooltip } from 'element-plus/es/components/tooltip/index'
+import 'element-plus/es/components/button-group/style/css'
+import 'element-plus/es/components/date-picker/style/css'
+import 'element-plus/es/components/drawer/style/css'
+import 'element-plus/es/components/empty/style/css'
+import 'element-plus/es/components/progress/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
+import 'element-plus/es/components/tag/style/css'
+import 'element-plus/es/components/tooltip/style/css'
 import { ElMessage } from '../plugins/element'
 import { Download, Filter, InfoFilled, Refresh } from '@element-plus/icons-vue'
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
@@ -200,15 +219,15 @@ const orgTableRows = computed(() => {
     return String(a.name || '').localeCompare(String(b.name || ''), 'zh')
   })
 })
-function onOrgSort(payload: { prop: string; order: 'ascending' | 'descending' | null }) {
-  orgSortProp.value = payload.order ? payload.prop : 'total'
+function onOrgSort(payload: { prop: string | null; order: 'ascending' | 'descending' | null }) {
+  orgSortProp.value = payload.order && payload.prop ? payload.prop : 'total'
   orgSortOrder.value = payload.order || 'descending'
 }
-function onPeopleSort(payload: { prop: string; order: 'ascending' | 'descending' | null }) {
-  peopleSortProp.value = payload.order ? payload.prop : 'total'
+function onPeopleSort(payload: { prop: string | null; order: 'ascending' | 'descending' | null }) {
+  peopleSortProp.value = payload.order && payload.prop ? payload.prop : 'total'
   peopleSortOrder.value = payload.order || 'descending'
 }
-function orgMark(row: { name: string; distributed: number; reject_rate: number }) {
+function orgMark(row: Record<string, any>) {
   if (Number(row.distributed) >= 10 && orgQualityNames.value.includes(row.name)) return 'good'
   if (Number(row.distributed) >= 10 && row.reject_rate >= 50) return 'risk'
   return ''

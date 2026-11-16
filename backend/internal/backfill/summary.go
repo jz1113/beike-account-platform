@@ -10,6 +10,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"beike/internal/normalize"
 	"beike/internal/platform"
 
 	"github.com/xuri/excelize/v2"
@@ -25,10 +26,6 @@ type summaryCol struct {
 	// retrialRejected 为真时，「待复审」按客户审核不通过处理。
 	retrialRejected bool
 	headers         map[int]string
-}
-
-func summarySheet(name string) (summaryCol, bool) {
-	return sheetSpec("", name)
 }
 
 func sheetSpec(layout, name string) (summaryCol, bool) {
@@ -201,7 +198,7 @@ func ParseSummary(path string, today time.Time, layout string) ([]Row, Shape, er
 				rows.Close()
 				return nil, Shape{}, err
 			}
-			if rowEmpty(cols) {
+			if normalize.RowEmpty(cols) {
 				continue
 			}
 			global++
@@ -257,7 +254,7 @@ func parseSummaryRow(no, excelRow int, sheet string, cols []string, today time.T
 	uploadRaw := colText(cols, spec.upload)
 	auditRaw := colText(cols, spec.audit)
 	customerRemark := clipCell(colText(cols, spec.customerRemark))
-	levelRaw := cell(cols, spec.level)
+	levelRaw := normalize.Cell(cols, spec.level)
 	syncRaw := colText(cols, spec.sync)
 
 	row := Row{
@@ -465,7 +462,7 @@ func summaryDateAllowed(t, today time.Time) bool {
 }
 
 func colText(cols []string, i int) string {
-	return strings.TrimSpace(cell(cols, i))
+	return normalize.TrimCell(cols, i)
 }
 
 func clipCell(s string) string {

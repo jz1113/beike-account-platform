@@ -2,6 +2,12 @@
 export const date = (v: string) =>
   new Date(v).toLocaleString('zh-CN', { hour12: false, timeZone: 'Asia/Shanghai' })
 
+/** 北京时间完整日期时间，空值回退为「—」。 */
+export const dateOrDash = (v?: string) => (v ? date(v) : '—')
+
+/** 计算字符串的 UTF-8 字节长度。 */
+export const byteLength = (v: string) => new TextEncoder().encode(v).length
+
 /** 短日期，如 26/10/09，固定为北京时间。 */
 export const shortDate = (v: string) => {
   const [year, month, day] = new Intl.DateTimeFormat('en-CA', {
@@ -19,7 +25,7 @@ export const shortDate = (v: string) => {
 export const count = (v: number) => Number(v || 0).toLocaleString()
 
 /** 北京时间日期，如 2026-10-11。 */
-export function beijingDay(v: string) {
+function beijingDay(v: string) {
   const [year, month, day] = new Intl.DateTimeFormat('en-CA', {
     timeZone: 'Asia/Shanghai',
     year: 'numeric',
@@ -69,21 +75,3 @@ export function dateKey(value: Date) {
 
 /** 北京时间今天的 YYYY-MM-DD。 */
 export const beijingToday = () => new Date(Date.now() + 8 * 3600000).toISOString().slice(0, 10)
-
-/** 把状态分布生成 conic-gradient 圆环背景。 */
-export function conicRing(states: { value: number; color: string }[]) {
-  const total = states.reduce((n, s) => n + s.value, 0)
-  if (!total) return '#edf1f6'
-  let at = 0
-  return (
-    'conic-gradient(' +
-    states
-      .map((s) => {
-        const start = at
-        at += (s.value / total) * 100
-        return `${s.color} ${start}% ${at}%`
-      })
-      .join(',') +
-    ')'
-  )
-}

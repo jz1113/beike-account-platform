@@ -137,16 +137,7 @@ export async function download(path: string, name: string, timeoutMs = DOWNLOAD_
       '下载失败'
     )
   )
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = name
-  document.body.appendChild(anchor)
-  try {
-    anchor.click()
-  } finally {
-    anchor.remove()
-    setTimeout(() => URL.revokeObjectURL(url), 1000)
-  }
+  saveDownload(url, name)
 }
 
 export async function downloadPost(
@@ -155,10 +146,8 @@ export async function downloadPost(
   body: unknown,
   timeoutMs = DOWNLOAD_TIMEOUT_MS
 ) {
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    'X-CSRF-Token': csrf
-  }
+  const headers: Record<string, string> = { 'X-CSRF-Token': csrf }
+  if (!(body instanceof FormData)) headers['Content-Type'] = 'application/json'
   const url = URL.createObjectURL(
     await request(
       path,
@@ -166,13 +155,17 @@ export async function downloadPost(
         method: 'POST',
         headers,
         credentials: 'include',
-        body: JSON.stringify(body)
+        body: body instanceof FormData ? body : JSON.stringify(body)
       },
       timeoutMs,
       (response) => response.blob(),
       '下载失败'
     )
   )
+  saveDownload(url, name)
+}
+
+function saveDownload(url: string, name: string) {
   const anchor = document.createElement('a')
   anchor.href = url
   anchor.download = name

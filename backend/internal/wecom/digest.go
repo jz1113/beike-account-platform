@@ -136,15 +136,6 @@ func reportingWindow(now time.Time, deadline time.Duration) (day string, start, 
 	return day, start, end, ready
 }
 
-// previewWindow 是立即推送的窗口：截止前截到当前时刻，截止后截到截止时间。
-func previewWindow(now time.Time, deadline time.Duration) (day string, start, end time.Time) {
-	day, start, deadlineEnd, ready := reportingWindow(now, deadline)
-	if ready {
-		return day, start, deadlineEnd
-	}
-	return day, start, now.In(platform.Beijing)
-}
-
 func withGlobal(ctx context.Context, fn func(pgx.Tx) error) error {
 	tx, err := platform.DB.Begin(ctx)
 	if err != nil {

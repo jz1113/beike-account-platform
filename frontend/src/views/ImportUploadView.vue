@@ -1,5 +1,11 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { ElProgress } from 'element-plus/es/components/progress/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElTag } from 'element-plus/es/components/tag/index'
+import 'element-plus/es/components/progress/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/tag/style/css'
 import { Document, Download, Files, Lock, Upload } from '@element-plus/icons-vue'
 import { download } from '../api'
 import { useAction } from '../composables/useAction'

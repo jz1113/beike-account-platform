@@ -1,5 +1,9 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { ElButtonGroup } from 'element-plus/es/components/button/index'
+import { ElEmpty } from 'element-plus/es/components/empty/index'
+import 'element-plus/es/components/button-group/style/css'
+import 'element-plus/es/components/empty/style/css'
 import { use } from 'echarts/core'
 import { CanvasRenderer } from 'echarts/renderers'
 import { BarChart, FunnelChart, LineChart, PieChart } from 'echarts/charts'

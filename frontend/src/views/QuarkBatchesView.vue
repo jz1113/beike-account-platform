@@ -1,12 +1,23 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { ElDialog } from 'element-plus/es/components/dialog/index'
+import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
+import { ElTable, ElTableColumn } from 'element-plus/es/components/table/index'
+import 'element-plus/es/components/dialog/style/css'
+import 'element-plus/es/components/select/style/css'
+import 'element-plus/es/components/table/style/css'
+import 'element-plus/es/components/table-column/style/css'
 import { api, download } from '../api'
-import PageBar from '../components/PageBar.vue'
 import { ElMessage } from '../plugins/element'
 import { useLoader } from '../composables/useLoader'
 import { count, date } from '../utils/format'
+import type { NavPreset } from '../types/navigation'
 
-const emit = defineEmits<{ loaded: []; retried: [jobId: number] }>()
+const emit = defineEmits<{
+  loaded: []
+  retried: [jobId: number]
+  navigate: [page: string, preset: NavPreset]
+}>()
 const items = ref<any[]>([])
 const props = defineProps<{ global: boolean; confirmationId?: number }>()
 const before = ref(0)
@@ -150,13 +161,41 @@ defineExpose({ refresh: load })
 </script>
 
 <template>
-  <div class="operations-data operations-quark-batches">
-    <PageBar
-      title="登记记录"
-      description="供应商登记和客户授权表的处理结果。"
-      :loading="loading"
-      @refresh="load"
-    />
+  <div
+    class="operations-data operations-quark-batches"
+    style="display: flex; flex-direction: column; gap: 16px"
+  >
+    <header class="glass-panel lg-center-topbar">
+      <div style="display: inline-flex; align-items: center; gap: 12px">
+        <button type="button" class="btn-back-accent" @click="emit('navigate', 'quark', {})">
+          <svg
+            width="15"
+            height="15"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.2"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <polyline points="15 18 9 12 15 6" />
+          </svg>
+          返回授权列表
+        </button>
+        <div>
+          <h2 class="lg-center-topbar-title">登记记录与客户表任务</h2>
+          <p style="margin: 2px 0 0; font-size: 12.5px; color: #64748b">
+            查看供应商登记和客户授权表校准任务状态及人工确认队列
+          </p>
+        </div>
+      </div>
+      <div class="lg-center-topbar-right">
+        <button type="button" class="btn-glass" :disabled="loading" @click="load()">
+          刷新状态
+        </button>
+      </div>
+    </header>
     <section v-if="failed" class="panel">
       登记记录读取失败。<el-button @click="load()">重新加载</el-button>
     </section>
@@ -182,7 +221,7 @@ defineExpose({ refresh: load })
             <span v-if="row.replay_of">复用任务 #{{ row.replay_of }}。</span>
             <template v-if="row.state === 'FAILED'"
               >{{ row.error }}
-              <el-button link :disabled="!!retrying" @click="retryJob(row)"
+              <el-button link :disabled="!!retrying" @click="retryJob(row as Job)"
                 >从已保存进度重试</el-button
               >
             </template>
@@ -317,7 +356,7 @@ defineExpose({ refresh: load })
               type="primary"
               :loading="downloadingException === row.id"
               :disabled="!!downloadingException && downloadingException !== row.id"
-              @click="exceptions(row)"
+              @click="exceptions(row as { id: number })"
             >
               {{ row.truncated ? '下载前 2000 项' : '下载异常' }}
             </el-button>

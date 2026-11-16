@@ -4,6 +4,7 @@ import type { QuarkFilters } from './quark'
 export type AccountViewFilter =
   | 'all'
   | 'pending'
+  | 'ready'
   | 'beike_approved'
   | 'rejected'
   | 'customer_any'
@@ -11,24 +12,10 @@ export type AccountViewFilter =
   | 'customer_rejected'
   | 'customer_pending'
 
-export type ImportRecordTab = 'SUPPLIER' | 'SYSTEM' | 'HISTORY' | 'RATING' | 'EXPORT'
-
-export interface NavigationItem {
-  id: string
-  label: string
-}
-
-export interface NavigationGroup {
-  label: string
-  workspace: 'submit' | 'quark' | null
-  items: NavigationItem[]
-}
-
 export interface NavPreset {
   historyStatus?: string
   historyTab?: string
   accountViewFilter?: AccountViewFilter
-  importRecordTab?: ImportRecordTab
   reviewAccountId?: number
   quarkOrgId?: number
   quarkFilters?: QuarkFilters

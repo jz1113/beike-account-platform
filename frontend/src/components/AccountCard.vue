@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ElTooltip } from 'element-plus/es/components/tooltip/index'
+import 'element-plus/es/components/tooltip/style/css'
 import {
   customerNote,
   customerReason,
@@ -8,8 +10,8 @@ import {
   validHomepage
 } from '../utils/account'
 import { CUSTOMER_APPROVED, CUSTOMER_PENDING, CUSTOMER_REJECTED } from '../constants/rating'
+import { copyText } from '../utils/clipboard'
 import { count, date, shortDate } from '../utils/format'
-import { ElMessage } from '../plugins/element'
 
 const props = defineProps<{
   account: any
@@ -44,7 +46,7 @@ const customerFlowClass = () => {
   if (hasCustomer(props.account)) return 'sent'
   return 'wait'
 }
-const customerFlowLabel = () => {
+const customerFlowText = () => {
   if (approved()) return '通过'
   if (pending()) return '待审核'
   if (rejected()) return '驳回'
@@ -57,16 +59,7 @@ const levelClass = (level?: string) => {
   return ['S', 'A', 'B', 'C', 'D'].includes(letter) ? 'lvl-' + letter.toLowerCase() : ''
 }
 
-async function copyId() {
-  const id = String(props.account.account_id || '')
-  if (!id) return
-  try {
-    await navigator.clipboard.writeText(id)
-    ElMessage.success('已复制账号 ID')
-  } catch {
-    ElMessage.error('复制失败，请手动选择')
-  }
-}
+const copyId = () => copyText(props.account.account_id, '账号 ID')
 const levelOnly = () =>
   !!props.account.customer_level && !customerReason(props.account) && !customerNote(props.account)
 
@@ -141,9 +134,9 @@ const showResult = () => {
       >
         <span class="flow-step is-beike" :class="beikeTone()">内审 {{ beikeLabel() }}</span>
       </el-tooltip>
-      <span class="flow-arrow" aria-hidden="true">→</span>
+      <span class="flow-divider" aria-hidden="true"></span>
       <span class="flow-step is-customer" :class="customerFlowClass()">
-        客户 {{ customerFlowLabel() }}
+        客户 {{ customerFlowText() }}
       </span>
     </div>
 
@@ -205,7 +198,7 @@ const showResult = () => {
         target="_blank"
         rel="noopener noreferrer"
       >
-        访问主页 ↗
+        访问主页
       </a>
     </footer>
   </article>

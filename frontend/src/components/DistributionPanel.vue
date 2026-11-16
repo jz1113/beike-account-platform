@@ -1,17 +1,14 @@
 <script setup lang="ts">
 import { ref } from 'vue'
+import { ElProgress } from 'element-plus/es/components/progress/index'
+import 'element-plus/es/components/progress/style/css'
 import { ElMessage, ElMessageBox } from '../plugins/element'
 import { Upload, Download, Document } from '@element-plus/icons-vue'
 import { api, download } from '../api'
 import { fileSize } from '../utils/format'
-
-defineProps<{
-  user: any
-  organizations: any[]
-}>()
+import { uploadFileIssue } from '../utils/submission'
 
 const emit = defineEmits<{
-  navigate: [page: string]
   synced: [payload: { distributeDate?: string; synced?: number; batchId?: number }]
 }>()
 
@@ -36,16 +33,9 @@ const emptySummary = () => ({
 
 function validateFile(chosen?: File) {
   if (!chosen) return false
-  if (!/\.xlsx$/i.test(chosen.name)) {
-    ElMessage.error('请选择 .xlsx 格式的 Excel 工作簿')
-    return false
-  }
-  if (chosen.size > 50 * 1024 * 1024) {
-    ElMessage.error('文件超过 50MB，请拆分后上传')
-    return false
-  }
-  if (chosen.size === 0) {
-    ElMessage.error('文件为空，请重新选择')
+  const issue = uploadFileIssue(chosen, 'book')
+  if (issue) {
+    ElMessage.error(issue)
     return false
   }
   selectedFile.value = chosen
@@ -88,16 +78,24 @@ async function finishSync(confirmRes: any, distributeDate: string) {
   const notes: string[] = []
   if (unmatched > 0) notes.push(`${unmatched} 条库外未匹配（未写入看板）`)
   if (confirmRes.overwritten > 0) notes.push(`${confirmRes.overwritten} 条已按新表覆盖原评级`)
-  if (notes.length) {
-    await ElMessageBox.alert(
-      `共 ${confirmRes.total} 条，${confirmRes.synced} 条已同步到校准看板；${notes.join('，')}。`,
-      '同步完成',
-      { type: 'warning', confirmButtonText: '前往数据看板' }
-    )
-  }
   clearFile()
-  ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板，正在跳转…`)
-  emitSynced(confirmRes.synced, distributeDate, confirmRes.batch_id)
+  let navigate = true
+  if (notes.length) {
+    ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板`)
+    try {
+      await ElMessageBox.alert(
+        `共 ${confirmRes.total} 条，${confirmRes.synced} 条已同步到校准看板；${notes.join('，')}。`,
+        '同步完成',
+        { type: 'warning', confirmButtonText: '前往数据看板' }
+      )
+    } catch (reason) {
+      if (reason === 'cancel' || reason === 'close') navigate = false
+      else throw reason
+    }
+  } else {
+    ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板，正在跳转…`)
+  }
+  if (navigate) emitSynced(confirmRes.synced, distributeDate, confirmRes.batch_id)
 }
 
 async function syncMatchResult(matchRes: any, filename: string) {
