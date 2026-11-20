@@ -12,18 +12,30 @@ import (
 )
 
 func TestSupplierActionClaimAndConflict(t *testing.T) {
-	blank := record{ID: 1, OrgID: 9, Nature: "", Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", QuarkID: ""}
+	blank := record{ID: 1, OrgID: 9, Nature: "", Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", QuarkID: "", Source: sourceCustomer}
 	in := SupplierRow{Nature: natureNormal, Platform: "抖音", URLKey: blank.URLKey, ExternalID: "abc", QuarkID: "q1"}
 	action, target, reason := supplierAction([]record{blank}, in, 3)
 	if action != "pending" || reason != "" || target.ID != 1 {
 		t.Fatalf("claim: %s %s %+v", action, reason, target)
 	}
-	owned := record{ID: 2, OrgID: 8, Nature: natureNormal, Platform: "抖音", URLKey: blank.URLKey, QuarkID: "q1"}
+	// 先被校准为高价值的客户表未认领档案，供应商提交仍应进入 pending 等待批准认领。
+	unclaimedHV := record{ID: 10, OrgID: 9, Nature: natureHigh, Platform: "抖音", URLKey: blank.URLKey, QuarkID: "", Source: sourceCustomer}
+	action, target, reason = supplierAction([]record{unclaimedHV}, in, 3)
+	if action != "pending" || reason != "" || target.ID != 10 {
+		t.Fatalf("unclaimed highvalue claim: %s %s %+v", action, reason, target)
+	}
+	// 同机构已被自动校准为高价值的账号，供应商重新上传新模板（默认为普通账号）仍应走 update（不冲突、不掉高价值）。
+	ownedHV := record{ID: 11, OrgID: 3, Nature: natureHigh, Platform: "抖音", URLKey: blank.URLKey, QuarkID: "q1", Source: sourceSupplier}
+	action, target, reason = supplierAction([]record{ownedHV}, in, 3)
+	if action != "update" || reason != "" || target.ID != 11 {
+		t.Fatalf("owned highvalue update: %s %s %+v", action, reason, target)
+	}
+	owned := record{ID: 2, OrgID: 8, Nature: natureNormal, Platform: "抖音", URLKey: blank.URLKey, QuarkID: "q1", Source: sourceSupplier}
 	action, _, reason = supplierAction([]record{owned}, in, 3)
 	if reason != "该账号已由其他机构登记" {
 		t.Fatal(action, reason)
 	}
-	other := record{ID: 4, OrgID: 3, Nature: natureHigh, Platform: "小红书", URLKey: "https://www.xiaohongshu.com/user/profile/z", QuarkID: "q1"}
+	other := record{ID: 4, OrgID: 3, Nature: natureHigh, Platform: "小红书", URLKey: "https://www.xiaohongshu.com/user/profile/z", QuarkID: "q1", Source: sourceSupplier}
 	action, _, reason = supplierAction([]record{other}, in, 3)
 	if reason != "夸克ID已存在" {
 		t.Fatal(action, reason)
@@ -36,8 +48,9 @@ func TestCustomerHitsPreserveAllCandidates(t *testing.T) {
 		{ID: 2, Nature: natureHigh, Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", ExternalID: "abc"},
 		{ID: 3, Nature: natureNormal, Platform: "抖音", URLKey: "https://www.douyin.com/user/other", ExternalID: "abc"},
 	}
+	// 数据校准必须严格以主页链接为准，不同主页即使 ExternalID 相同也不得误匹配。
 	hits := customerHits(rows, CustomerRow{Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", ExternalID: "abc"})
-	if len(hits) != 3 || hits[0].ID != 1 || hits[1].ID != 2 || hits[2].ID != 3 {
+	if len(hits) != 2 || hits[0].ID != 1 || hits[1].ID != 2 {
 		t.Fatalf("%+v", hits)
 	}
 }
@@ -84,17 +97,29 @@ func TestParseCustomerAndSupplier(t *testing.T) {
 	if err := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 1, 1))); err != nil {
 		t.Fatal(err)
 	}
-	srow := []any{natureNormal, "张三", "2026-10-01", "夸克名", "qid-1", "美食", "抖音", "外站", "abc", "https://www.douyin.com/user/abc", "A", "shot.png"}
-	if err := supplier.SetSheetRow("Sheet1", "A2", &srow); err != nil {
+	dyQueryURL := "https://www.douyin.com/user/MS4wLjABAAAAsxu6kBovUbCyHo1aYXkvoQrM36uiI1ti-wyEPXrOY78oKaXBu8tr5XsZ7G2w-UHN?from_tab_name=main&vid=7676796725859749139"
+	dyWantURL := "https://www.douyin.com/user/MS4wLjABAAAAsxu6kBovUbCyHo1aYXkvoQrM36uiI1ti-wyEPXrOY78oKaXBu8tr5XsZ7G2w-UHN"
+	srowOK := []any{"张三", "2026-10-01", "夸克名", "qid-1", "美食", "抖音", "黑俊(六郎）", "abc", dyQueryURL, "A", "shot.png"}
+	srowEmoji := []any{"张三", "2026-10-01", "夸克名2", "qid-2", "美食", "抖音", "黑俊❤️(六郎）", "abc2", "https://www.douyin.com/user/abc2", "A", "shot.png"}
+	if err := supplier.SetSheetRow("Sheet1", "A2", &srowOK); err != nil {
+		t.Fatal(err)
+	}
+	if err := supplier.SetSheetRow("Sheet1", "A3", &srowEmoji); err != nil {
 		t.Fatal(err)
 	}
 	spath := t.TempDir() + "/supplier.xlsx"
 	if err := supplier.SaveAs(spath); err != nil {
 		t.Fatal(err)
 	}
-	parsed, err := ParseSupplier(t.Context(), spath, natureNormal, map[string][]byte{"shot.png": buf.Bytes()})
-	if err != nil || len(parsed) != 1 || parsed[0].Reason != "" || parsed[0].ImageType != "image/png" {
+	parsed, err := ParseSupplier(t.Context(), spath, map[string][]byte{"shot.png": buf.Bytes()})
+	if err != nil || len(parsed) != 2 {
 		t.Fatalf("%v %+v", err, parsed)
+	}
+	if parsed[0].Reason != "" || parsed[0].ImageType != "image/png" || parsed[0].Homepage != dyWantURL || parsed[0].URLKey != dyWantURL {
+		t.Fatalf("clean row failed: %+v", parsed[0])
+	}
+	if parsed[1].Reason == "" {
+		t.Fatalf("emoji nickname row should be rejected: %+v", parsed[1])
 	}
 }
 

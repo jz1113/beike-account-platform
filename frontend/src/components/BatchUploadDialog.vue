@@ -137,7 +137,7 @@ const emit = defineEmits<{
           >移除文件</el-button
         >
         <el-button
-          type="primary"
+          class="btn-supplier-white"
           :disabled="!file || !canImport || (global && !sourceOrg)"
           :loading="busy"
           @click="emit('upload')"

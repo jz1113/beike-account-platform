@@ -243,6 +243,8 @@ try:
  check('同一筛选冷转热得到精确总数',exact['total']==hot['total']==13)
  from verify_quark import verify as verify_quark
  verify_quark(admin,s1,check,book)
+ from verify_highvalue import verify as verify_highvalue
+ verify_highvalue(admin,s1,s2,o1,o2,check,book)
  uid,data=users[0];data['password']='';data['can_import']=False;code,_=admin.request('/users/'+str(uid),'PUT',data);assert code==200;check('撤销导入权限后会话读取最新权限',s1.request('/me')[1]['can_import'] is False);check('撤销导入权限立即生效',s1.upload('SUPPLIER',o1,content)[0]==403)
  code,emptyorg=admin.request('/organizations','POST',{'name':'删除验证机构','active':True});assert code==200
  oid=emptyorg['id']
@@ -548,6 +550,12 @@ try:
  check('勾选覆盖后以评级表为准并清除人工标记',ow_code==200 and ow_res['overwritten']==1 and ow_res['synced']==1 and over['customer_level']=='B' and over['customer_manual'] is False)
  hist2=admin.request(rating_url+'/history')[1]
  check('覆盖操作写入修改历史',len(hist2)==2 and hist2[0]['source']=='SHEET_OVERRIDE')
+ # 评级校准必须严格以截断后的主页链接为准：同主页改昵称改ID能命中，不同主页哪怕昵称和ID相同也不误命中
+ strict_url_ok=admin.upload_distribution(distribution_book([[1,'抖音','正常','已改名达人','https://www.douyin.com/user/new?from_tab_name=main&vid=999','正常','changed-id-999','A','100','10','审核通过','正常','2026-10-08','未上传','-','']]))
+ strict_url_diff=admin.upload_distribution(distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/other-home-only','正常','00123456789012345678','A','100','10','审核通过','正常','2026-10-08','未上传','-','']]))
+ check('账号评级校准严格按截断主页匹配且不用ID或昵称兜底',strict_url_ok[0]==200 and strict_url_ok[1]['summary']['matched_rows']==1 and strict_url_ok[1]['rows'][0]['matched_internal_id']==aid and strict_url_ok[1]['rows'][0]['homepage']=='https://www.douyin.com/user/new' and strict_url_diff[0]==200 and strict_url_diff[1]['summary']['matched_rows']==0)
+ from verify_highvalue import verify_account_level_calibration
+ verify_account_level_calibration(admin,s1,check,book)
  code,fout=admin.request('/users','POST',{'org_id':o1,'group_id':None,'username':'force-pwd','nickname':'强制改密','role':'OPERATOR','can_import':False,'active':True,'password':''});assert code==200,fout
  raw=Client();initial=fout['activation_password'];check('共享旧密码不能激活账号',raw.request('/login','POST',{'username':'force-pwd','password':'123456'})[0]==401);code,d=raw.request('/login','POST',{'username':'force-pwd','password':initial});assert code==200,d;raw.csrf=d['csrf']
  check('默认密码登录后需要修改',raw.request('/me')[1].get('must_change_password') is True)
@@ -605,6 +613,21 @@ try:
  expected=int(psql(f"""SELECT count(*) FROM accounts WHERE org_id={o2}
    AND (customer_audit_status='待审核' OR (status='EXPORTED' AND distribute_time IS NULL))"""))
  check('看板待客户审核合并数量与数据库一致',code==200 and combined_dash['customer_review_pending']==expected and expected>=3)
+ # 验证账号提报自动截断主页链接问号后字符 + 昵称含表情打回 + 去掉表情后重传成功
+ dy_q='https://www.douyin.com/user/MS4wLjABAAAAsxu6kBovUbCyHo1aYXkvoQrM36uiI1ti-wyEPXrOY78oKaXBu8tr5XsZ7G2w-UHN?from_tab_name=main&vid=7676796725859749139'
+ dy_want='https://www.douyin.com/user/MS4wLjABAAAAsxu6kBovUbCyHo1aYXkvoQrM36uiI1ti-wyEPXrOY78oKaXBu8tr5XsZ7G2w-UHN'
+ xhs_q='https://www.xiaohongshu.com/user/profile/6904e69f0000000037033b4b?xsec_token=AB-3GDICTZQHlXhYM8BF6pkppkX7J39EB0ZBZeG3TEPPU=&xsec_source=pc_user'
+ xhs_want='https://www.xiaohongshu.com/user/profile/6904e69f0000000037033b4b'
+ emoji_batch=book([header,['2026-11-20','黑俊❤️(六郎）','emoji-dy-1',dy_q,1000,60],['2026-11-20','无表情小红书','clean-xhs-1',xhs_q,1000,60]])
+ code,ej=s2.upload('SUPPLIER',o2,emoji_batch);assert code==202,ej
+ er=s2.wait(ej['id'])
+ xhs_saved=s2.request('/accounts?q=6904e69f0000000037033b4b')[1]['items'][0]
+ check('提报包含表情昵称被打回且小红书长参数链接已截断存储',er['accepted']==1 and er['rejected']==1 and xhs_saved['homepage']==xhs_want)
+ retry_clean=book([header,['2026-11-20','黑俊(六郎）','emoji-dy-1',dy_q,1000,60]])
+ code,cj=s2.upload('SUPPLIER',o2,retry_clean);assert code==202,cj
+ cr=s2.wait(cj['id'])
+ dy_saved=s2.request('/accounts?q=emoji-dy-1')[1]['items'][0]
+ check('去掉表情符号后重新提报成功且抖音长参数链接已截断存储',cr['accepted']==1 and cr['rejected']==0 and dy_saved['homepage']==dy_want)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  verified=True

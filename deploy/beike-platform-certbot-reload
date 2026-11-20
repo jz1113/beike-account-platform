@@ -3,6 +3,9 @@ set -eu
 if [ -x /www/server/nginx/sbin/nginx ]; then
   /www/server/nginx/sbin/nginx -t -c /www/server/nginx/conf/nginx.conf
   /www/server/nginx/sbin/nginx -s reload
+  if [ -x /etc/init.d/bt ] && [ -L /www/server/panel/ssl/certificate.pem ]; then
+    /etc/init.d/bt reload >/dev/null 2>&1 || true
+  fi
   exit 0
 fi
 /usr/sbin/nginx -t

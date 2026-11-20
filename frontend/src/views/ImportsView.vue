@@ -163,7 +163,7 @@ function resetFilters() {
 </script>
 
 <template>
-  <section v-loading="loading" class="panel import-hub">
+  <section class="panel import-hub" :aria-busy="loading">
     <div class="import-hub-toolbar">
       <div class="dashboard-chart-tabs" role="tablist" aria-label="导入导出来源">
         <button

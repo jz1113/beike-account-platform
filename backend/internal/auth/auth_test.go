@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestClientIP(t *testing.T) {
@@ -70,5 +71,19 @@ func TestMinutesLeft(t *testing.T) {
 	}
 	if got := minutesLeft(now.Add(-loginAttemptWait), now); got != 1 {
 		t.Fatalf("刚好到期仍提示 %d 分钟", got)
+	}
+}
+
+func TestAllowInitialPasswordForTest(t *testing.T) {
+	t.Setenv("ALLOW_WEAK_TEST_PASSWORD", "")
+	if allowInitialPasswordForTest() {
+		t.Fatal("默认不应允许初始密码登录")
+	}
+	t.Setenv("ALLOW_WEAK_TEST_PASSWORD", "true")
+	if !allowInitialPasswordForTest() {
+		t.Fatal("测试环境配置 ALLOW_WEAK_TEST_PASSWORD=true 时应允许初始密码登录")
+	}
+	if err := bcrypt.CompareHashAndPassword([]byte("$2b$10$z80x4kJuPboO4m13ZEzCbeZgTuMgK3Ci765c/e0ZcUIP.3PyUZVmq"), []byte("123456")); err != nil {
+		t.Fatalf("测试账号密码哈希校验失败: %v", err)
 	}
 }

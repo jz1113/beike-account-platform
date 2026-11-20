@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"beike/internal/platform"
 
@@ -44,11 +45,20 @@ type record struct {
 	AuthDianping       string
 	AuthCtrip          string
 	CustomerLevel      string
+	AccountLevel       string
 	ScreenshotKey      string
 	Source             string
 }
 
-const recordCols = `id,org_id,nature,reporter,quark_nickname,quark_id,domain,platform,external_nickname,external_id,homepage,url_key,supplier_level,supplier_submit_text,submit_auth_at,linked_at,auth_douyin,auth_xiaohongshu,auth_dianping,auth_ctrip,customer_level,screenshot_key,source`
+const recordCols = `id,org_id,nature,reporter,quark_nickname,quark_id,domain,platform,external_nickname,external_id,homepage,url_key,supplier_level,supplier_submit_text,submit_auth_at,linked_at,auth_douyin,auth_xiaohongshu,auth_dianping,auth_ctrip,customer_level,account_level,screenshot_key,source`
+
+func prefixedRecordCols(alias string) string {
+	cols := strings.Split(recordCols, ",")
+	for i, c := range cols {
+		cols[i] = alias + "." + c
+	}
+	return strings.Join(cols, ",")
+}
 
 func scanRecord(row pgx.Row) (record, error) {
 	var item record
@@ -56,7 +66,7 @@ func scanRecord(row pgx.Row) (record, error) {
 		&item.ID, &item.OrgID, &item.Nature, &item.Reporter, &item.QuarkNickname, &item.QuarkID, &item.Domain,
 		&item.Platform, &item.ExternalNickname, &item.ExternalID, &item.Homepage, &item.URLKey, &item.SupplierLevel,
 		&item.SupplierSubmitText, &item.SubmitAuthAt, &item.LinkedAt, &item.AuthDouyin, &item.AuthXiaohongshu,
-		&item.AuthDianping, &item.AuthCtrip, &item.CustomerLevel, &item.ScreenshotKey, &item.Source,
+		&item.AuthDianping, &item.AuthCtrip, &item.CustomerLevel, &item.AccountLevel, &item.ScreenshotKey, &item.Source,
 	)
 	return item, err
 }
@@ -68,7 +78,7 @@ func snapshot(item record) map[string]any {
 		"submit_auth_at": formatTime(item.SubmitAuthAt), "linked_at": formatTime(item.LinkedAt),
 		"auth_douyin": item.AuthDouyin, "auth_xiaohongshu": item.AuthXiaohongshu,
 		"auth_dianping": item.AuthDianping, "auth_ctrip": item.AuthCtrip,
-		"customer_level": item.CustomerLevel, "screenshot_key": item.ScreenshotKey, "source": item.Source,
+		"customer_level": item.CustomerLevel, "account_level": item.AccountLevel, "screenshot_key": item.ScreenshotKey, "source": item.Source,
 	}
 }
 
@@ -122,38 +132,62 @@ func loadCandidates(ctx context.Context, tx pgx.Tx, platformName, urlKey, extern
 	return out, rows.Err()
 }
 
+func isUnclaimedRecord(c record) bool {
+	return c.Nature == "" || (c.Source == sourceCustomer && c.QuarkID == "")
+}
+
 // supplierAction 决定供应商行是更新、挂接客户表记录，还是新建。
+// 供应商不再手动选性质，按平台+主页匹配既有记录：已属本机构（含已自动校准为高价值的）走更新，未认领的客户表记录走待确认。
 func supplierAction(cands []record, in SupplierRow, orgID int64) (string, *record, string) {
 	for _, cand := range cands {
-		sameAccount := cand.Platform == in.Platform && cand.URLKey == in.URLKey && (cand.Nature == in.Nature || cand.Nature == "")
-		if cand.QuarkID == in.QuarkID && !sameAccount {
+		sameURL := cand.Platform == in.Platform && cand.URLKey == in.URLKey
+		if cand.QuarkID == in.QuarkID && (!sameURL || isUnclaimedRecord(cand)) {
 			return "", nil, "夸克ID已存在"
 		}
 	}
-	var exact, blank *record
+	var owned, unclaimed *record
+	otherOwned := false
 	for i := range cands {
 		cand := &cands[i]
 		if cand.Platform != in.Platform {
 			continue
 		}
-		if cand.URLKey == in.URLKey && cand.Nature == in.Nature {
-			exact = cand
+		if cand.URLKey == in.URLKey {
+			if isUnclaimedRecord(*cand) {
+				if unclaimed == nil {
+					unclaimed = cand
+				}
+				continue
+			}
+			if cand.OrgID != orgID {
+				otherOwned = true
+				continue
+			}
+			// 若同一机构同一主页存在多条历史档，优先命中同 QuarkID 或高价值记录。
+			if owned == nil ||
+				(cand.QuarkID == in.QuarkID && owned.QuarkID != in.QuarkID) ||
+				(owned.QuarkID != in.QuarkID && cand.Nature == natureHigh && owned.Nature != natureHigh) {
+				owned = cand
+			}
+			continue
 		}
-		if cand.URLKey == in.URLKey && cand.Nature == "" {
-			blank = cand
-		}
-		if cand.Nature == in.Nature && cand.ExternalID == in.ExternalID && cand.URLKey != in.URLKey {
+		if cand.Nature == in.Nature && cand.ExternalID == in.ExternalID {
 			return "", nil, "相同平台的外站ID已存在"
 		}
 	}
-	if exact != nil {
-		if exact.OrgID != orgID {
-			return "", nil, "该账号已由其他机构登记"
+	if owned != nil {
+		for _, cand := range cands {
+			if cand.QuarkID == in.QuarkID && cand.ID != owned.ID {
+				return "", nil, "夸克ID已存在"
+			}
 		}
-		return "update", exact, ""
+		return "update", owned, ""
 	}
-	if blank != nil {
-		return "pending", blank, ""
+	if otherOwned {
+		return "", nil, "该账号已由其他机构登记"
+	}
+	if unclaimed != nil {
+		return "pending", unclaimed, ""
 	}
 	return "insert", nil, ""
 }
@@ -332,7 +366,7 @@ func claimSupplier(ctx context.Context, tx pgx.Tx, before record, orgID, actor i
 	if shot != "" {
 		key = shot
 	}
-	if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET org_id=$2,nature=$3,reporter=$4,quark_nickname=$5,quark_id=$6,domain=CASE WHEN $7<>'' THEN $7 ELSE domain END,external_nickname=$8,external_id=$9,supplier_level=$10,supplier_submit_text=$11,screenshot_key=$12,source=$13,actor_id=$14,updated_at=now() WHERE id=$1 AND nature=''`, before.ID, orgID, row.Nature, row.Reporter, row.QuarkNickname, row.QuarkID, row.Domain, row.ExternalNickname, row.ExternalID, row.SupplierLevel, row.SupplierSubmitText, key, sourceSupplier, actor); err != nil {
+	if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET org_id=$2,nature=CASE WHEN nature=$15 THEN $15 ELSE $3 END,reporter=$4,quark_nickname=$5,quark_id=$6,domain=CASE WHEN $7<>'' THEN $7 ELSE domain END,external_nickname=$8,external_id=$9,supplier_level=$10,supplier_submit_text=$11,screenshot_key=$12,source=$13,actor_id=$14,updated_at=now() WHERE id=$1 AND (nature='' OR (source='CUSTOMER' AND quark_id=''))`, before.ID, orgID, row.Nature, row.Reporter, row.QuarkNickname, row.QuarkID, row.Domain, row.ExternalNickname, row.ExternalID, row.SupplierLevel, row.SupplierSubmitText, key, sourceSupplier, actor, natureHigh); err != nil {
 		return record{}, err
 	}
 	return scanRecord(tx.QueryRow(ctx, `SELECT `+recordCols+` FROM quark_authorizations WHERE id=$1`, before.ID))
@@ -387,7 +421,7 @@ func applyCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, batchID
 }
 
 func applyCustomerRow(ctx context.Context, tx pgx.Tx, u platform.User, batchID int64, row CustomerRow) (int, bool, string, error) {
-	cands, err := loadCandidates(ctx, tx, row.Platform, row.URLKey, row.ExternalID, "")
+	cands, err := loadCandidates(ctx, tx, row.Platform, row.URLKey, "", "")
 	if err != nil {
 		return 0, false, "", err
 	}
@@ -427,7 +461,7 @@ func applyNewerCustomer(ctx context.Context, tx pgx.Tx, u platform.User, batchID
 func customerHits(cands []record, row CustomerRow) []record {
 	var hits []record
 	for _, cand := range cands {
-		if cand.Platform == row.Platform && (cand.URLKey == row.URLKey || (row.ExternalID != "" && cand.ExternalID == row.ExternalID)) {
+		if cand.Platform == row.Platform && cand.URLKey == row.URLKey {
 			hits = append(hits, cand)
 		}
 	}
@@ -463,8 +497,130 @@ func execUpdate(ctx context.Context, tx pgx.Tx, sql string, args ...any) error {
 }
 
 func writeEvent(ctx context.Context, tx pgx.Tx, authID, orgID, actor int64, action string, before, after map[string]any, batchID int64) error {
-	_, err := tx.Exec(ctx, `INSERT INTO quark_auth_events(authorization_id,org_id,actor_id,action,before,after,batch_id) VALUES($1,$2,$3,$4,$5,$6,$7)`, authID, orgID, actor, action, before, after, batchID)
+	_, err := tx.Exec(ctx, `INSERT INTO quark_auth_events(authorization_id,org_id,actor_id,action,before,after,batch_id) VALUES($1,$2,$3,$4,$5,$6,NULLIF($7::bigint,0))`, authID, orgID, actor, action, before, after, batchID)
 	return err
+}
+
+// ManualUpdateInput 是管理员人工调整单条授权档案状态、关联与时间的输入。
+type ManualUpdateInput struct {
+	Linked          bool    `json:"linked"`
+	LinkedAt        string  `json:"linked_at"`
+	SubmitAuthAt    string  `json:"submit_auth_at"`
+	AuthDouyin      string  `json:"auth_douyin"`
+	AuthXiaohongshu string  `json:"auth_xiaohongshu"`
+	AuthDianping    string  `json:"auth_dianping"`
+	AuthCtrip       string  `json:"auth_ctrip"`
+	CustomerLevel   string  `json:"customer_level"`
+	AccountLevel    *string `json:"account_level"`
+	Note            string  `json:"note"`
+}
+
+func validChannelAuth(value string) (string, bool) {
+	v := strings.TrimSpace(value)
+	switch v {
+	case "", "授权成功", "授权失败", "解除授权":
+		return v, true
+	default:
+		return "", false
+	}
+}
+
+func parseOptionalShanghaiTime(raw string, label string) (*time.Time, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, nil
+	}
+	parsed, ok := parseShanghaiTime(trimmed)
+	if !ok {
+		return nil, platform.Invalid(label + "格式不正确")
+	}
+	return &parsed, nil
+}
+
+// ManualUpdate 由高级管理员人工修订授权结果、关联状态及业务时间，并保留前后快照留痕。
+func ManualUpdate(ctx context.Context, u platform.User, id int64, in ManualUpdateInput) (record, error) {
+	douyin, ok1 := validChannelAuth(in.AuthDouyin)
+	xhs, ok2 := validChannelAuth(in.AuthXiaohongshu)
+	dianping, ok3 := validChannelAuth(in.AuthDianping)
+	ctrip, ok4 := validChannelAuth(in.AuthCtrip)
+	if !ok1 || !ok2 || !ok3 || !ok4 {
+		return record{}, platform.Invalid("授权状态只能为待结果同步、授权成功、授权失败或解除授权")
+	}
+	level := strings.TrimSpace(in.CustomerLevel)
+	if utf8.RuneCountInString(level) > 64 {
+		return record{}, platform.Invalid("标签或客户等级不能超过 64 个字符")
+	}
+	var acctLevelInput *string
+	if in.AccountLevel != nil {
+		v := strings.TrimSpace(*in.AccountLevel)
+		if utf8.RuneCountInString(v) > 32 {
+			return record{}, platform.Invalid("账号等级不能超过 32 个字符")
+		}
+		acctLevelInput = &v
+	}
+	note := strings.TrimSpace(in.Note)
+	if utf8.RuneCountInString(note) > 200 {
+		return record{}, platform.Invalid("修改备注不能超过 200 个字符")
+	}
+	submitAt, err := parseOptionalShanghaiTime(in.SubmitAuthAt, "提交授权时间")
+	if err != nil {
+		return record{}, err
+	}
+	var linkedAt *time.Time
+	if in.Linked {
+		linkedAt, err = parseOptionalShanghaiTime(in.LinkedAt, "后台关联时间")
+		if err != nil {
+			return record{}, err
+		}
+		if linkedAt == nil {
+			now := time.Now().In(shanghai()).Truncate(time.Second)
+			linkedAt = &now
+		}
+	}
+
+	var saved record
+	err = platform.Transaction(ctx, u, func(tx pgx.Tx) error {
+		if err := lockAuthorizationWrites(ctx, tx); err != nil {
+			return err
+		}
+		before, err := scanRecord(tx.QueryRow(ctx, `SELECT `+recordCols+` FROM quark_authorizations WHERE id=$1 FOR UPDATE`, id))
+		if err != nil {
+			return err
+		}
+		acctLevel := before.AccountLevel
+		if acctLevelInput != nil {
+			acctLevel = *acctLevelInput
+		}
+		if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET submit_auth_at=$2,linked_at=$3,auth_douyin=$4,auth_xiaohongshu=$5,auth_dianping=$6,auth_ctrip=$7,customer_level=$8,account_level=$9,updated_at=now() WHERE id=$1`, id, submitAt, linkedAt, douyin, xhs, dianping, ctrip, level, acctLevel); err != nil {
+			return err
+		}
+		saved, err = scanRecord(tx.QueryRow(ctx, `SELECT `+recordCols+` FROM quark_authorizations WHERE id=$1`, id))
+		if err != nil {
+			return err
+		}
+		changed := formatTime(before.SubmitAuthAt) != formatTime(saved.SubmitAuthAt) ||
+			formatTime(before.LinkedAt) != formatTime(saved.LinkedAt) ||
+			before.AuthDouyin != saved.AuthDouyin ||
+			before.AuthXiaohongshu != saved.AuthXiaohongshu ||
+			before.AuthDianping != saved.AuthDianping ||
+			before.AuthCtrip != saved.AuthCtrip ||
+			before.CustomerLevel != saved.CustomerLevel ||
+			before.AccountLevel != saved.AccountLevel ||
+			note != ""
+		if !changed {
+			return nil
+		}
+		beforeSnap := snapshot(before)
+		afterSnap := snapshot(saved)
+		if note != "" {
+			afterSnap["note"] = note
+		}
+		if err := writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, "人工修改", beforeSnap, afterSnap, 0); err != nil {
+			return err
+		}
+		return platform.Audit(ctx, tx, u, "夸克授权人工修改", map[string]any{"authorization_id": saved.ID, "note": note, "before": beforeSnap, "after": afterSnap})
+	})
+	return saved, err
 }
 
 func insertBatch(ctx context.Context, tx pgx.Tx, orgID, actor int64, kind, filename string, total, matched, created, rejected int, exceptions []Exception, hash string) (int64, error) {

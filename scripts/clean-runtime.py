@@ -58,15 +58,17 @@ def matches_archive(staging, archive):
         return False
 
 
-def cleanup(runtime, keep_releases=5, apply=False):
-    if keep_releases < 1:
-        raise ValueError("至少保留 1 份发布包")
-    if runtime.is_symlink() or not runtime.is_dir():
-        raise ValueError("运行目录不存在或为符号链接")
+TARGET_SPECS = (
+    ("beike-platform-release-", "deploy-", "release-staging-"),
+    ("beike-platform-test-release-", "deploy-test-", "test-release-staging-"),
+)
+
+
+def collect_target(runtime, archive_prefix, deploy_prefix, staging_prefix, keep_releases):
     releases = []
-    for archive in runtime.glob("beike-platform-release-*.tar.gz"):
-        version = archive.name[len("beike-platform-release-"):-len(".tar.gz")]
-        deploy = runtime / ("deploy-" + version + ".sh")
+    for archive in runtime.glob(archive_prefix + "*.tar.gz"):
+        version = archive.name[len(archive_prefix):-len(".tar.gz")]
+        deploy = runtime / (deploy_prefix + version + ".sh")
         if (VERSION.fullmatch(version) and archive.is_file() and not archive.is_symlink()
                 and deploy.is_file() and not deploy.is_symlink()):
             releases.append((archive.stat().st_mtime_ns, version, archive, deploy))
@@ -74,7 +76,7 @@ def cleanup(runtime, keep_releases=5, apply=False):
     planned = []
     skipped = []
     for _, version, archive, _ in releases:
-        staging = runtime / ("release-staging-" + version)
+        staging = runtime / (staging_prefix + version)
         if staging.is_symlink():
             skipped.append(staging.name)
         elif staging.is_dir():
@@ -84,13 +86,31 @@ def cleanup(runtime, keep_releases=5, apply=False):
                 skipped.append(staging.name)
     for _, version, archive, deploy in releases[keep_releases:]:
         # Keep a mismatched staging directory and its archive for manual review.
-        if "release-staging-" + version not in skipped:
+        if staging_prefix + version not in skipped:
             planned.extend((archive, deploy))
+    return releases, planned, skipped
+
+
+def cleanup(runtime, keep_releases=5, apply=False):
+    if keep_releases < 1:
+        raise ValueError("至少保留 1 份发布包")
+    if runtime.is_symlink() or not runtime.is_dir():
+        raise ValueError("运行目录不存在或为符号链接")
+    all_releases = []
+    planned = []
+    skipped = []
+    for archive_prefix, deploy_prefix, staging_prefix in TARGET_SPECS:
+        releases, target_planned, target_skipped = collect_target(
+            runtime, archive_prefix, deploy_prefix, staging_prefix, keep_releases
+        )
+        all_releases.extend(releases[:keep_releases])
+        planned.extend(target_planned)
+        skipped.extend(target_skipped)
     reclaimed = sum(disk_size(path) for path in planned)
     print("{}：{} 个暂存目录，{} 个旧发布包及配套脚本，约 {:.2f} GB".format(
         "清理" if apply else "预览", sum(p.is_dir() for p in planned),
         sum(p.name.endswith(".tar.gz") for p in planned), reclaimed / 1e9))
-    print("保留版本：" + "、".join(r[1] for r in releases[:keep_releases]))
+    print("保留版本：" + "、".join(r[1] for r in all_releases))
     for name in skipped:
         print("保留内容不一致的暂存目录及其归档：" + name)
     if apply:

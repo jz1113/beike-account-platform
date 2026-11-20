@@ -6,6 +6,7 @@ import 'element-plus/es/components/date-picker/style/css'
 import 'element-plus/es/components/select/style/css'
 import { api } from '../api'
 import AccountCard from '../components/AccountCard.vue'
+import WorkspaceLoading from '../components/WorkspaceLoading.vue'
 import { useLoader } from '../composables/useLoader'
 import type { AccountViewFilter } from '../types/navigation'
 import { orgToneClass } from '../utils/account'
@@ -245,17 +246,27 @@ defineExpose({
         <button
           v-if="canImport"
           type="button"
-          class="btn-tone-emerald"
+          class="btn-supplier-white"
           @click="$emit('open-single')"
         >
           单条提报
         </button>
-        <button v-if="canImport" type="button" class="btn-tone-indigo" @click="$emit('open-batch')">
+        <button
+          v-if="canImport"
+          type="button"
+          class="btn-supplier-white"
+          @click="$emit('open-batch')"
+        >
           批量提报
         </button>
-        <button v-if="canReview" type="button" class="btn-tone-amber" @click="$emit('open-review')">
+        <button
+          v-if="canReview"
+          type="button"
+          class="btn-beike-green"
+          @click="$emit('open-review')"
+        >
           <span>审核</span>
-          <span v-if="pendingBadge != null" class="amber-badge">{{ count(pendingBadge) }}</span>
+          <span v-if="pendingBadge != null" class="green-badge">{{ count(pendingBadge) }}</span>
         </button>
       </div>
     </div>
@@ -331,10 +342,11 @@ defineExpose({
 
       <div class="lg-filter-meta">
         <span>
-          <template v-if="loadFailed && !accounts?.length">列表加载失败</template>
+          <template v-if="loading && !accounts?.length">正在加载…</template>
+          <template v-else-if="loadFailed && !accounts?.length">列表加载失败</template>
           <template v-else>
             共 <b class="num-tab">{{ count(total) }}</b> 个账号 · 本页
-            {{ accounts?.length || 0 }} 个
+            {{ accounts?.length || 0 }} 个{{ loading ? ' · 更新中…' : '' }}
           </template>
         </span>
         <el-select v-model="pageSize" style="width: 92px" aria-label="每页显示" @change="search">
@@ -344,8 +356,9 @@ defineExpose({
     </div>
   </section>
 
-  <section v-loading="loading" class="gallery-results">
-    <div v-if="accounts?.length" class="account-gallery">
+  <section class="gallery-results" :aria-busy="loading">
+    <WorkspaceLoading v-if="loading && !accounts?.length" label="正在加载账号列表…" />
+    <div v-else-if="accounts?.length" class="account-gallery">
       <AccountCard
         v-for="account in accounts"
         :key="account.id"

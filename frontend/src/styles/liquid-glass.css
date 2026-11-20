@@ -70,6 +70,12 @@ body {
   --el-color-primary: #0284c7;
 }
 
+.workspace.line-highvalue {
+  --line-accent: #6366f1;
+  --line-accent-hover: #4f46e5;
+  --el-color-primary: #6366f1;
+}
+
 /* ---------- 玻璃面板与冰瓷子块 ---------- */
 
 .glass-panel,
@@ -87,14 +93,70 @@ body {
 .workspace .review-card {
   background: linear-gradient(
     155deg,
-    rgba(255, 255, 255, 0.93),
-    rgba(246, 250, 255, 0.84)
+    rgba(255, 255, 255, 0.98),
+    rgba(248, 251, 255, 0.96)
   ) !important;
   border: 1px solid var(--lg-border-glass) !important;
   box-shadow: var(--lg-shadow-panel) !important;
-  backdrop-filter: blur(22px) saturate(140%);
-  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-radius: 20px !important;
+}
+
+.workspace .el-loading-mask {
+  background-color: rgba(255, 255, 255, 0.98) !important;
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+  transition: none !important;
+}
+
+.workspace .workspace-loading {
+  padding: 20px 18px;
+}
+
+.workspace .panel .workspace-loading.panel,
+.workspace .glass-panel .workspace-loading.panel {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  padding: 12px 0 !important;
+  margin: 0 !important;
+}
+
+.workspace .workspace-loading p {
+  margin: 0 0 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.workspace .workspace-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.workspace .workspace-skeleton-row {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr 0.8fr;
+  gap: 12px;
+}
+
+.workspace .workspace-skeleton-row span {
+  height: 14px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #eff4fb 25%, #e2ecf8 50%, #eff4fb 75%);
+  background-size: 200% 100%;
+  animation: lg-skeleton-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes lg-skeleton-pulse {
+  0% {
+    background-position: 100% 0;
+  }
+  100% {
+    background-position: -100% 0;
+  }
 }
 
 .glass-card {
@@ -222,6 +284,13 @@ body {
     0 5px 14px -4px rgba(2, 132, 199, 0.45);
 }
 
+.line-highvalue .mode-switch-btn.active {
+  background: linear-gradient(135deg, #6366f1 0%, #4f46e5 56%, #4338ca 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 5px 14px -4px rgba(79, 70, 229, 0.45);
+}
+
 .lg-user-capsule {
   display: inline-flex;
   align-items: center;
@@ -305,26 +374,12 @@ body {
 .lg-sidebar-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   margin-bottom: 14px;
 }
 
-.lg-sidebar-brand {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-size: 15px;
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.lg-sidebar-brand img {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  object-fit: contain;
-  background: #fff;
+.lg-sidebar-back-btn {
+  width: 100%;
+  height: 38px;
 }
 
 .lg-sidebar-identity {
@@ -333,7 +388,7 @@ body {
   gap: 10px;
   padding: 10px 12px;
   border-radius: 14px;
-  margin-bottom: 14px;
+  margin-bottom: 10px;
   background: linear-gradient(180deg, rgba(247, 250, 255, 0.94), rgba(239, 245, 252, 0.84));
   border: 1px solid #dce8f8;
 }
@@ -429,11 +484,24 @@ body {
   border-top: 1px solid rgba(203, 218, 240, 0.55);
 }
 
-.lg-center-main {
+/* 必须显式归零 margin/padding 并强制 align-self: start，覆盖 base.css 的 .content { margin: auto }，避免 Grid 内右侧矮内容垂直居中出现顶部大空白。 */
+.lg-center-main,
+.workspace .lg-center-shell > .lg-center-main.content {
+  margin: 0 !important;
+  padding: 0 !important;
+  max-width: none !important;
+  width: 100%;
+  align-self: start !important;
   min-width: 0;
   display: flex;
   flex-direction: column;
   gap: 16px;
+}
+
+.workspace .lg-center-shell > .lg-center-main > .panel,
+.workspace .lg-center-shell > .lg-center-main > div > .panel,
+.workspace .lg-center-shell > .lg-center-main .panel:last-child {
+  margin-bottom: 0;
 }
 
 .lg-center-topbar {
@@ -519,6 +587,9 @@ body {
 
 .btn-glass,
 .btn-primary,
+.btn-beike-green,
+.btn-beike-green-soft,
+.btn-supplier-white,
 .btn-tone-emerald,
 .btn-tone-indigo,
 .btn-tone-amber,
@@ -541,6 +612,12 @@ body {
 
 .btn-glass:disabled,
 .btn-primary:disabled,
+.btn-beike-green:disabled,
+.btn-beike-green.is-disabled,
+.btn-beike-green-soft:disabled,
+.btn-beike-green-soft.is-disabled,
+.btn-supplier-white:disabled,
+.btn-supplier-white.is-disabled,
 .btn-tone-emerald:disabled,
 .btn-tone-indigo:disabled,
 .btn-tone-amber:disabled,
@@ -549,6 +626,125 @@ body {
   opacity: 0.55;
   cursor: not-allowed;
   transform: none !important;
+}
+
+/* 贝壳专属业务操作：清新翡翠绿胶囊按钮（含 Element Plus button 兼容覆盖） */
+.btn-beike-green,
+.el-button.btn-beike-green {
+  background: linear-gradient(135deg, #10b981 0%, #059669 56%, #047857 100%) !important;
+  border: 1px solid rgba(4, 120, 87, 0.55) !important;
+  color: #ffffff !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    0 6px 16px -4px rgba(5, 150, 105, 0.4);
+}
+
+.btn-beike-green:hover:not(:disabled):not(.is-disabled),
+.el-button.btn-beike-green:hover:not(:disabled):not(.is-disabled),
+.el-button.btn-beike-green:focus-visible:not(:disabled):not(.is-disabled) {
+  background: linear-gradient(135deg, #34d399 0%, #10b981 50%, #059669 100%) !important;
+  border-color: #047857 !important;
+  color: #ffffff !important;
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.42),
+    0 10px 22px -5px rgba(5, 150, 105, 0.5);
+}
+
+.btn-beike-green .green-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.94);
+  color: #047857;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+/* 贝壳次级/辅助操作：浅翠绿底深绿字胶囊按钮 */
+.btn-beike-green-soft,
+.el-button.btn-beike-green-soft {
+  background: linear-gradient(
+    155deg,
+    rgba(236, 253, 245, 0.98),
+    rgba(209, 250, 229, 0.92)
+  ) !important;
+  border: 1px solid rgba(16, 185, 129, 0.52) !important;
+  color: #047857 !important;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.92),
+    0 4px 12px -4px rgba(5, 150, 105, 0.18);
+}
+
+.btn-beike-green-soft:hover:not(:disabled):not(.is-disabled),
+.el-button.btn-beike-green-soft:hover:not(:disabled):not(.is-disabled) {
+  background: linear-gradient(155deg, #d1fae5, #a7f3d0) !important;
+  border-color: #10b981 !important;
+  color: #065f46 !important;
+  transform: translateY(-1px);
+}
+
+/* 机构/供应商操作按钮：纯净白色实体胶囊按钮（含 Element Plus button 兼容覆盖） */
+.btn-supplier-white,
+.el-button.btn-supplier-white {
+  background: linear-gradient(180deg, #ffffff 0%, #f8fafc 100%) !important;
+  border: 1px solid #cbd5e1 !important;
+  color: #0f172a !important;
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 4px 12px -2px rgba(15, 23, 42, 0.08);
+}
+
+.btn-supplier-white:hover:not(:disabled):not(.is-disabled),
+.el-button.btn-supplier-white:hover:not(:disabled):not(.is-disabled),
+.el-button.btn-supplier-white:focus-visible:not(:disabled):not(.is-disabled) {
+  background: #ffffff !important;
+  border-color: #64748b !important;
+  color: #0f172a !important;
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 #ffffff,
+    0 8px 18px -4px rgba(15, 23, 42, 0.14);
+}
+
+.table-text-action.beike-green,
+.el-button.is-link.beike-green {
+  color: #059669 !important;
+  font-weight: 600;
+}
+
+.table-text-action.beike-green:hover:not(:disabled),
+.el-button.is-link.beike-green:hover:not(:disabled) {
+  color: #047857 !important;
+  text-decoration: underline;
+}
+
+.table-text-action.supplier-white {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: #ffffff;
+  border: 1px solid #cbd5e1;
+  color: #1e293b !important;
+  font-size: 12px;
+  font-weight: 600;
+  text-decoration: none;
+  box-shadow: 0 2px 6px rgba(15, 23, 42, 0.06);
+  transition: all 0.16s ease;
+}
+
+.table-text-action.supplier-white:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #64748b;
+  color: #0f172a !important;
+  transform: translateY(-1px);
 }
 
 .btn-glass {
@@ -925,14 +1121,15 @@ body {
 .el-message-box {
   background: linear-gradient(
     160deg,
-    rgba(255, 255, 255, 0.96),
-    rgba(247, 251, 255, 0.93)
+    rgba(255, 255, 255, 0.99),
+    rgba(248, 251, 255, 0.98)
   ) !important;
   border: 1px solid rgba(255, 255, 255, 0.96) !important;
   box-shadow:
     inset 0 1px 0 #ffffff,
     0 24px 60px -16px rgba(15, 23, 42, 0.22) !important;
-  backdrop-filter: blur(22px) saturate(140%);
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
   border-radius: 22px !important;
 }
 

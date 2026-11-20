@@ -79,7 +79,7 @@ defineExpose({ refresh: load })
 </script>
 
 <template>
-  <div class="history-overview" v-loading="loading">
+  <div class="history-overview" :aria-busy="loading">
     <div class="history-metric accepted">
       <div class="history-metric-value">
         <span>有效数据</span><strong>{{ count(data.summary?.accepted) }}</strong>
@@ -94,8 +94,9 @@ defineExpose({ refresh: load })
         <p class="muted">已导入的历史记录，用于后续账号查重</p>
       </div>
       <div class="history-heading-actions">
-        <el-button :disabled="busy" @click="downloadFailures">下载失败明细</el-button
-        ><el-button type="primary" :disabled="busy" @click="downloadValid"
+        <el-button class="btn-beike-green-soft" :disabled="busy" @click="downloadFailures"
+          >下载失败明细</el-button
+        ><el-button class="btn-beike-green" :disabled="busy" @click="downloadValid"
           >下载全部有效数据</el-button
         >
       </div>
@@ -128,7 +129,11 @@ defineExpose({ refresh: load })
       </div>
     </div>
     <p class="history-result-count">筛选结果：{{ count(data.total) }} 条</p>
-    <el-table :data="data.items" v-loading="loading" stripe empty-text="暂无符合筛选条件的历史数据"
+    <el-table
+      :data="data.items"
+      v-loading="loading && !data.items.length"
+      stripe
+      empty-text="暂无符合筛选条件的历史数据"
       ><el-table-column prop="platform" label="平台" width="75" /><el-table-column
         prop="nickname"
         label="账号昵称"

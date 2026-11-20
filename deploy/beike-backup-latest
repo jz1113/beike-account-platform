@@ -1,5 +1,5 @@
 #!/bin/sh
-# 只输出最新一份已完成备份的 tar 流。由 authorized_keys 的 command 限制调用，不接受参数。
+# 只输出最新一份已完成备份的名称或 tar 流。由 authorized_keys 的 command 限制调用。
 set -eu
 root=/srv/beike-platform/backups
 latest=
@@ -10,4 +10,16 @@ if [ -z "$latest" ] || [ ! -f "$latest/COMPLETE" ]; then
   echo "no complete backup" >&2
   exit 1
 fi
-exec tar -C "$root" -cf - "$(basename "$latest")"
+name=$(basename "$latest")
+case "${SSH_ORIGINAL_COMMAND:-}" in
+  "")
+    exec tar -C "$root" -cf - "$name"
+    ;;
+  latest)
+    printf '%s\n' "$name"
+    ;;
+  *)
+    echo "unsupported backup command" >&2
+    exit 1
+    ;;
+esac

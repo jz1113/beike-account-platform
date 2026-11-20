@@ -67,7 +67,8 @@ func SaveCustomerRating(w http.ResponseWriter, r *http.Request, u platform.User)
 		var org int64
 		var before CustomerState
 		var distributed bool
-		if e := tx.QueryRow(ctx, `SELECT org_id,customer_level,customer_audit_status,customer_reject_reason,customer_note,distribute_time IS NOT NULL FROM accounts WHERE id=$1 FOR UPDATE`, id).Scan(&org, &before.Level, &before.AuditStatus, &before.RejectReason, &before.Note, &distributed); e != nil {
+		var plat, nickname, homepage, urlKey string
+		if e := tx.QueryRow(ctx, `SELECT org_id,customer_level,customer_audit_status,customer_reject_reason,customer_note,distribute_time IS NOT NULL,platform,nickname,homepage,url_key FROM accounts WHERE id=$1 FOR UPDATE`, id).Scan(&org, &before.Level, &before.AuditStatus, &before.RejectReason, &before.Note, &distributed, &plat, &nickname, &homepage, &urlKey); e != nil {
 			return e
 		}
 		if !distributed {
@@ -78,6 +79,22 @@ func SaveCustomerRating(w http.ResponseWriter, r *http.Request, u platform.User)
 		}
 		if _, e := tx.Exec(ctx, `UPDATE accounts SET customer_level=$2,customer_audit_status=$3,customer_reject_reason=$4,customer_note=$5,customer_manual=true,customer_manual_by=$6,customer_manual_at=now() WHERE id=$1`, id, after.Level, after.AuditStatus, after.RejectReason, after.Note, u.ID); e != nil {
 			return e
+		}
+		if urlKey == "" {
+			urlKey = distributionURLKey(homepage)
+		}
+		if urlKey != "" {
+			if _, e := tx.Exec(ctx, `INSERT INTO rating_calibration_levels(url_key,platform,homepage,nickname,level,audit_status,updated_at)
+				VALUES($1,$2,$3,$4,$5,$6,now())
+				ON CONFLICT (url_key) DO UPDATE SET
+					platform=EXCLUDED.platform,
+					homepage=EXCLUDED.homepage,
+					nickname=EXCLUDED.nickname,
+					level=EXCLUDED.level,
+					audit_status=EXCLUDED.audit_status,
+					updated_at=now()`, urlKey, plat, urlKey, nickname, after.Level, after.AuditStatus); e != nil {
+				return e
+			}
 		}
 		if _, e := tx.Exec(ctx, `INSERT INTO account_customer_edits(account_id,org_id,actor_id,source,before,after,reason) VALUES($1,$2,$3,'MANUAL',$4::jsonb,$5::jsonb,$6)`, id, org, u.ID, ratingJSON(before), ratingJSON(after), in.Reason); e != nil {
 			return e

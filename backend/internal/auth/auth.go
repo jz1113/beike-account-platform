@@ -18,6 +18,11 @@ import (
 
 const initialPassword = "123456"
 
+// allowInitialPasswordForTest 仅在显式配置 ALLOW_WEAK_TEST_PASSWORD=true 的独立测试环境中放行初始密码登录。
+func allowInitialPasswordForTest() bool {
+	return os.Getenv("ALLOW_WEAK_TEST_PASSWORD") == "true"
+}
+
 const (
 	userFailureLimit = 10
 	ipFailureLimit   = 100
@@ -146,7 +151,7 @@ func Login(w http.ResponseWriter, r *http.Request) {
 	var id int64
 	var pw string
 	err = platform.DB.QueryRow(ctx, `SELECT u.id,u.password_hash FROM users u JOIN organizations o ON o.id=u.org_id WHERE lower(u.username)=lower($1) AND u.active AND o.active ORDER BY u.id LIMIT 1`, in.Username).Scan(&id, &pw)
-	passwordOK := err == nil && in.Password != initialPassword && bcrypt.CompareHashAndPassword([]byte(pw), []byte(in.Password)) == nil
+	passwordOK := err == nil && (in.Password != initialPassword || allowInitialPasswordForTest()) && bcrypt.CompareHashAndPassword([]byte(pw), []byte(in.Password)) == nil
 	if !passwordOK {
 		if !countsAsLoginFailure(err, passwordOK) {
 			loginUnavailable(w, err)

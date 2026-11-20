@@ -8,6 +8,7 @@ import 'element-plus/es/components/table/style/css'
 import 'element-plus/es/components/table-column/style/css'
 import 'element-plus/es/components/tag/style/css'
 import { ElMessage } from '../plugins/element'
+import WorkspaceLoading from '../components/WorkspaceLoading.vue'
 import { api, createIdempotencyKey, download, EXPORT_TIMEOUT_MS } from '../api'
 import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
@@ -93,16 +94,20 @@ defineExpose({ refresh })
       </el-checkbox>
       <small>手动确认模式也会预留查重键，防止重复交付。重复账号自动打回来源组号。</small>
     </div>
-    <el-button type="primary" size="large" :loading="busy" @click="createExport">
+    <el-button class="btn-beike-green" size="large" :loading="busy" @click="createExport">
       查重并生成 Excel
     </el-button>
   </section>
   <section class="panel">
     <div class="panel-heading">
       <h3>导出记录</h3>
-      <el-button link type="primary" @click="downloadFailures">下载无法导出明细</el-button>
+      <div style="display: inline-flex; align-items: center; gap: 12px">
+        <span v-if="loading" style="font-size: 12.5px; color: #64748b">正在更新…</span>
+        <el-button link class="beike-green" @click="downloadFailures">下载无法导出明细</el-button>
+      </div>
     </div>
-    <el-table v-loading="loading" :data="exports" empty-text="暂无导出批次">
+    <WorkspaceLoading v-if="loading && !exports.length" label="正在加载导出记录…" />
+    <el-table v-else :data="exports" empty-text="暂无导出批次">
       <el-table-column label="组号-日期-批次" min-width="360">
         <template #default="{ row }">
           {{ exportBatchLabel(maskedBatch(row as ExportBatch)) }}
@@ -121,13 +126,18 @@ defineExpose({ refresh })
         <template #default="{ row }">
           <el-button
             link
-            type="primary"
+            class="beike-green"
             :disabled="!row.accepted"
             @click="downloadFile(row as ExportBatch)"
           >
             下载文件
           </el-button>
-          <el-button v-if="!row.auto_confirm" link type="primary" @click="confirmExport(row.id)">
+          <el-button
+            v-if="!row.auto_confirm"
+            link
+            class="beike-green"
+            @click="confirmExport(row.id)"
+          >
             确认登记
           </el-button>
         </template>

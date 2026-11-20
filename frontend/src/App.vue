@@ -6,6 +6,7 @@ import LoginView from './views/LoginView.vue'
 import FrontstageWorkspaceContainer from './components/containers/FrontstageWorkspaceContainer.vue'
 import {
   adminManagePages,
+  homePageOf,
   selfLoadedPages,
   useWorkspaceRoutes
 } from './composables/useWorkspaceRoutes'
@@ -74,8 +75,9 @@ async function refreshShellCounts() {
     if (rev.status === 'fulfilled' && typeof rev.value?.total === 'number') {
       pendingReviewCount.value = rev.value.total
     }
-    if (conf.status === 'fulfilled' && Array.isArray(conf.value)) {
-      quarkConfirmCount.value = conf.value.length
+    if (conf.status === 'fulfilled' && Array.isArray(conf.value?.items)) {
+      quarkConfirmCount.value =
+        typeof conf.value?.total === 'number' ? conf.value.total : conf.value.items.length
     }
   } catch {
     // 忽略计数刷新失败，避免影响主流程
@@ -267,7 +269,7 @@ async function signIn() {
       requirePasswordChange()
       return
     }
-    const target = line.value === 'quark' ? 'quark' : 'accounts'
+    const target = homePageOf(line.value)
     page.value = target
     location.hash = target
     await loadBase()
@@ -564,8 +566,8 @@ onUnmounted(() => {
     v-else
     :class="[
       'workspace',
-      line === 'quark' ? 'line-quark' : 'line-submit',
-      { 'density-compact': compact, 'quark-line-scope': isQuarkPage }
+      line === 'quark' ? 'line-quark' : line === 'highvalue' ? 'line-highvalue' : 'line-submit',
+      { 'density-compact': compact, 'quark-line-scope': isQuarkPage || page === 'high-value' }
     ]"
   >
     <!-- 1. 前台工作区容器（保留首屏账号列表，其余按需异步加载） -->
@@ -596,8 +598,6 @@ onUnmounted(() => {
       :current-import="currentImport"
       :import-progress-error="importProgressError"
       :pending-review-count="pendingReviewCount"
-      :quark-confirm-count="quarkConfirmCount"
-      :quark-confirmation-id="quarkConfirmationId"
       :quark-preset="quarkPreset"
       @go="go"
       @switch-line="switchLine"
@@ -607,7 +607,6 @@ onUnmounted(() => {
       @refresh-counts="refreshShellCounts"
       @refresh-page="refreshPage"
       @receipt="onQuarkReceipt"
-      @retried="resumeQuarkReceipt"
       @failures="failures"
       @close-import="currentImport = null"
       @pick="pick"
@@ -660,6 +659,8 @@ onUnmounted(() => {
       :history-tab="historyTab"
       :dashboard-preset="dashboardPreset"
       :dashboard-key="dashboardKey"
+      :quark-confirmation-id="quarkConfirmationId"
+      :quark-confirm-count="quarkConfirmCount"
       :center-nav-groups="centerNavGroups"
       @go="go"
       @open-history="openHistory"
@@ -672,6 +673,8 @@ onUnmounted(() => {
       @relogin="expired"
       @reload-directory="reloadDirectory"
       @retry-import="retryImport"
+      @retried="resumeQuarkReceipt"
+      @refresh-counts="refreshShellCounts"
       @failures="failures"
       @close-import="currentImport = null"
       @download-export="downloadExportBatch"

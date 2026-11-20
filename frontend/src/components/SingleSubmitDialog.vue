@@ -158,7 +158,7 @@ async function submit() {
     <p class="single-submit-note">重复账号以首次有效提报为准，提交后进入现有查重。</p>
     <template #footer>
       <el-button :disabled="busy" @click="close">取消</el-button>
-      <el-button type="primary" :loading="busy" @click="submit">提交提报</el-button>
+      <el-button class="btn-supplier-white" :loading="busy" @click="submit">提交提报</el-button>
     </template>
   </el-dialog>
 </template>

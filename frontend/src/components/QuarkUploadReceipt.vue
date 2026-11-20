@@ -94,7 +94,9 @@ async function exceptions() {
         }}关闭页面不影响后台处理，结果会自动更新。
       </p>
       <p v-else-if="receipt.state === 'FAILED'">
-        {{ receipt.error || '处理未完成，请到登记记录查看原因并重试。' }}已提交的进度会保留。
+        {{
+          receipt.error || '处理未完成，请到「操作日志 → 夸克登记记录」查看原因并重试。'
+        }}已提交的进度会保留。
       </p>
       <template v-else>
         <dl class="upload-receipt-metrics">
@@ -129,14 +131,15 @@ async function exceptions() {
         <p v-if="receipt.sheet_issues">表格问题单独计数，不计入输入行；请下载异常查看具体原因。</p>
       </template>
       <p v-if="progressError" class="upload-receipt-error">
-        进度暂未更新：{{ progressError }}。正在重试，也可到登记记录查看。
+        进度暂未更新：{{ progressError }}。正在重试，也可到「操作日志 → 夸克登记记录」查看。
       </p>
     </div>
     <div class="upload-receipt-actions">
       <button
         v-if="receipt.pending && global"
         type="button"
-        class="line-action solid"
+        class="btn-beike-green"
+        style="height: 34px; padding: 0 14px; font-size: 13px"
         @click="emit('navigate', 'quark-batches')"
       >
         处理待确认

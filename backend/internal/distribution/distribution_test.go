@@ -113,7 +113,7 @@ func TestParseDistributionRows(t *testing.T) {
 	}
 	rows := [][]any{
 		header,
-		{1, "", "", "甲账号", "https://www.xiaohongshu.com/user/profile/abc", "", "x1", "B", "", "", "", "", "", "", "", ""},
+		{1, "", "", "甲账号", "https://www.xiaohongshu.com/user/profile/abc?xsec_token=AB-test&xsec_source=pc_user", "", "x1", "B", "", "", "", "", "", "", "", ""},
 		{nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil},
 		{2, "抖音", "", "乙账号", "", "", "x2", "D", "", "", "", "", "", "", "内容不符", ""},
 	}
@@ -127,8 +127,8 @@ func TestParseDistributionRows(t *testing.T) {
 	if err != nil || len(got) != 2 {
 		t.Fatalf("rows=%d err=%v", len(got), err)
 	}
-	if got[0].Platform != "小红书" || got[0].AuditStatus != CustomerApproved || got[0].RejectReason != "-" || got[0].DistributeTime != "2026-10-09" || got[0].RowNo != 1 {
-		t.Fatalf("row 1 defaults wrong: %+v", got[0])
+	if got[0].Platform != "小红书" || got[0].Homepage != "https://www.xiaohongshu.com/user/profile/abc" || got[0].AuditStatus != CustomerApproved || got[0].RejectReason != "-" || got[0].DistributeTime != "2026-10-09" || got[0].RowNo != 1 {
+		t.Fatalf("row 1 defaults or URL truncation wrong: %+v", got[0])
 	}
 	if got[1].AuditStatus != CustomerRejected || got[1].RowNo != 2 || got[1].DistributeTime != "2026-10-09" {
 		t.Fatalf("row 2 defaults wrong: %+v", got[1])
@@ -292,23 +292,41 @@ func TestParseDistributionRowsRejectsWorkbookWithoutRatingSheet(t *testing.T) {
 
 func TestAccountIndexPrefersAccountOverHistoryURL(t *testing.T) {
 	home := "https://www.douyin.com/user/abc"
+	rawWithQuery := "https://www.douyin.com/user/abc?from_tab_name=main&vid=123456"
+	otherHome := "https://www.douyin.com/user/different"
 	key := distributionURLKey(home)
-	if key == "" {
+	otherKey := distributionURLKey(otherHome)
+	if key == "" || otherKey == "" {
 		t.Fatal("url key empty")
 	}
 	ix := &accountIndex{
 		accounts: newLookupIndex(),
 		history:  newLookupIndex(),
 	}
-	ix.history.byURL[key] = internalAccountInfo{id: 3, fromAccounts: false}
-	ix.accounts.byID[idKey("抖音", "x1")] = internalAccountInfo{id: 9, fromAccounts: true, platform: "抖音", accountId: "x1"}
-	info, ok := ix.find(DistributionRow{Homepage: home, Platform: "抖音", AccountId: "x1"})
+	// 同主页在历史库与账号库同时存在时，accounts 优先。
+	ix.history.byURL[key] = internalAccountInfo{id: 3, fromAccounts: false, urlKey: key}
+	ix.accounts.byURL[key] = internalAccountInfo{id: 9, fromAccounts: true, platform: "抖音", accountId: "old-id", nickname: "旧昵称", urlKey: key}
+	ix.accounts.byURL[otherKey] = internalAccountInfo{id: 10, fromAccounts: true, platform: "抖音", accountId: "same-id", nickname: "同名达人", urlKey: otherKey}
+
+	// 即使达人改名且改了账号 ID，只要主页链接（含分享参数截断后）一致即精确命中 accounts。
+	info, ok := ix.find(DistributionRow{Homepage: rawWithQuery, Platform: "抖音", AccountId: "new-id", Nickname: "新昵称"})
 	if !ok || !info.fromAccounts || info.id != 9 {
-		t.Fatalf("account match lost to history: ok=%v info=%+v", ok, info)
+		t.Fatalf("account URL match failed: ok=%v info=%+v", ok, info)
 	}
-	historyOnly, ok := ix.find(DistributionRow{Homepage: home, Platform: "抖音", AccountId: "missing"})
+
+	// 主页为空或主页不同时，仅凭相同账号 ID 或昵称绝不命中。
+	if _, ok := ix.find(DistributionRow{Homepage: "", Platform: "抖音", AccountId: "same-id", Nickname: "同名达人"}); ok {
+		t.Fatal("empty homepage must not match by ID or nickname")
+	}
+	if _, ok := ix.find(DistributionRow{Homepage: "https://www.douyin.com/user/unmatched", Platform: "抖音", AccountId: "same-id", Nickname: "同名达人"}); ok {
+		t.Fatal("different homepage must not match by ID or nickname")
+	}
+
+	// 仅在历史库存在时回落历史库。
+	onlyHistory := &accountIndex{accounts: newLookupIndex(), history: ix.history}
+	historyOnly, ok := onlyHistory.find(DistributionRow{Homepage: rawWithQuery, Platform: "抖音", AccountId: "missing"})
 	if !ok || historyOnly.fromAccounts || historyOnly.id != 3 {
-		t.Fatalf("history fallback wrong: ok=%v info=%+v", ok, historyOnly)
+		t.Fatalf("history URL fallback wrong: ok=%v info=%+v", ok, historyOnly)
 	}
 }
 
@@ -324,5 +342,26 @@ func TestSummarizeDistribution(t *testing.T) {
 	}
 	if len(s.OrgStats) != 1 || s.OrgStats[0].Total != 2 || s.OrgStats[0].Approved != 1 || s.LevelStats["A"] != 2 {
 		t.Fatalf("org/level stats wrong: %+v", s)
+	}
+}
+
+func TestShouldSaveDistributionSnapshot(t *testing.T) {
+	row := DistributionRow{Level: "B", AuditStatus: CustomerApproved, RejectReason: "-", Note: "正常"}
+	if !shouldSaveDistributionSnapshot(row, CustomerState{}) {
+		t.Fatal("first distribution should save snapshot")
+	}
+	same := CustomerState{Level: "B", AuditStatus: CustomerApproved, RejectReason: "-", Note: "正常"}
+	if shouldSaveDistributionSnapshot(row, same) {
+		t.Fatal("identical repeat distribution should not save duplicate snapshot")
+	}
+	for name, changed := range map[string]CustomerState{
+		"level":         {Level: "A", AuditStatus: CustomerApproved, RejectReason: "-", Note: "正常"},
+		"audit_status":  {Level: "B", AuditStatus: CustomerRejected, RejectReason: "-", Note: "正常"},
+		"reject_reason": {Level: "B", AuditStatus: CustomerApproved, RejectReason: "不符", Note: "正常"},
+		"note":          {Level: "B", AuditStatus: CustomerApproved, RejectReason: "-", Note: "改备注"},
+	} {
+		if !shouldSaveDistributionSnapshot(row, changed) {
+			t.Fatalf("%s change should save snapshot", name)
+		}
 	}
 }

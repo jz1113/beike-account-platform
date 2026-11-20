@@ -265,7 +265,7 @@ defineExpose({ refresh })
         </p>
       </div>
       <div class="organization-heading-actions">
-        <el-button v-if="isSuper" type="primary" @click="edit('organization')"
+        <el-button v-if="isSuper" class="btn-beike-green" @click="edit('organization')"
           >新增{{ orgLabel }}</el-button
         >
         <el-button @click="expandAll">展开全部</el-button>
@@ -310,16 +310,16 @@ defineExpose({ refresh })
               >{{ groupList.filter((g) => g.org_id === o.id).length }} 个二级</span
             >
             <div v-if="isSuper" class="org-ops" @click.stop>
-              <el-button size="small" type="primary" @click="edit('organization', o)"
+              <el-button size="small" class="btn-beike-green" @click="edit('organization', o)"
                 >编辑</el-button
               >
-              <el-button size="small" type="primary" @click="newChildOrganization(o.id)"
+              <el-button size="small" class="btn-beike-green" @click="newChildOrganization(o.id)"
                 >新增二级</el-button
               >
               <el-button
                 v-if="o.kind !== 'BEIKE' && o.id !== me.org_id"
                 size="small"
-                type="danger"
+                class="btn-beike-green-soft"
                 :disabled="busy"
                 @click="removeOrganization(o)"
               >
@@ -341,10 +341,12 @@ defineExpose({ refresh })
                 >内审员：{{ g.reviewer_usernames || '未设置' }}</span
               >
               <div v-if="isSuper" class="org-ops" @click.stop>
-                <el-button size="small" type="primary" @click="edit('group', g)">编辑</el-button>
+                <el-button size="small" class="btn-beike-green" @click="edit('group', g)"
+                  >编辑</el-button
+                >
                 <el-button
                   size="small"
-                  type="danger"
+                  class="btn-beike-green-soft"
                   :disabled="busy"
                   @click="removeOrganization(g, true)"
                 >
@@ -416,11 +418,16 @@ defineExpose({ refresh })
           <el-button @click="loadUsers()">查询</el-button>
         </div>
         <div class="user-create-row">
-          <el-button type="primary" :icon="Plus" @click="edit('user')">新增用户</el-button>
+          <el-button
+            :class="isSuper ? 'btn-beike-green' : 'btn-supplier-white'"
+            :icon="Plus"
+            @click="edit('user')"
+            >新增用户</el-button
+          >
         </div>
       </div>
     </div>
-    <el-table v-loading="loading" :data="users" stripe>
+    <el-table v-loading="loading && !users.length" :data="users" stripe>
       <el-table-column prop="username" label="登录账号" min-width="130" />
       <el-table-column prop="nickname" label="昵称" />
       <el-table-column :label="orgLabel" min-width="140">
@@ -573,7 +580,12 @@ defineExpose({ refresh })
     </el-form>
     <template #footer>
       <el-button :disabled="busy" @click="dialog = ''">关闭</el-button>
-      <el-button type="primary" :loading="busy" @click="save">保存</el-button>
+      <el-button
+        :class="isSuper ? 'btn-beike-green' : 'btn-supplier-white'"
+        :loading="busy"
+        @click="save"
+        >保存</el-button
+      >
     </template>
   </el-dialog>
 </template>

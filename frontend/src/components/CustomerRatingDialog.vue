@@ -215,7 +215,7 @@ const describe = (state?: RatingState) =>
     </div>
     <template #footer>
       <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button type="primary" :loading="saving" @click="save">保存修正</el-button>
+      <el-button class="btn-beike-green" :loading="saving" @click="save">保存修正</el-button>
     </template>
   </el-dialog>
 </template>

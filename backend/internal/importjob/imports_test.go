@@ -246,3 +246,48 @@ func TestBilibiliPlatform(t *testing.T) {
 		}
 	}
 }
+
+func TestSupplierURLTruncatedAndEmojiRejected(t *testing.T) {
+	dyRaw := "https://www.douyin.com/user/MS4wLjABAAAAsxu6kBovUbCyHo1aYXkvoQrM36uiI1ti-wyEPXrOY78oKaXBu8tr5XsZ7G2w-UHN?from_tab_name=main&vid=7676796725859749139"
+	dyWant := "https://www.douyin.com/user/MS4wLjABAAAAsxu6kBovUbCyHo1aYXkvoQrM36uiI1ti-wyEPXrOY78oKaXBu8tr5XsZ7G2w-UHN"
+	xhsRaw := "https://www.xiaohongshu.com/user/profile/6904e69f0000000037033b4b?xsec_token=AB-3GDICTZQHlXhYM8BF6pkppkX7J39EB0ZBZeG3TEPPU=&xsec_source=pc_user"
+	xhsWant := "https://www.xiaohongshu.com/user/profile/6904e69f0000000037033b4b"
+
+	p := fixture(t, [][]any{
+		supplierHeader(),
+		{"2026-11-20", "黑俊❤️(六郎）", "id-emoji-1", dyRaw, 1000, 10, "生活", "张三"},
+		{"2026-11-20", "黑俊(六郎）", "id-clean-1", dyRaw, 1000, 10, "生活", "张三"},
+		{"2026-11-20", "正常小红书", "id-clean-2", xhsRaw, 1000, 10, "生活", "张三"},
+	})
+	rows, err := parseWorkbook(context.Background(), p, "SUPPLIER", admissionRules{})
+	if err != nil || len(rows) != 3 {
+		t.Fatalf("parseWorkbook failed: %v %+v", err, rows)
+	}
+	if rows[0].Outcome != "REJECTED" || !strings.Contains(rows[0].Reason, "表情符号") {
+		t.Fatalf("emoji row should be rejected, got: %+v", rows[0])
+	}
+	if rows[1].Outcome != "ACCEPTED" || rows[1].URL != dyWant || rows[1].Key != dyWant {
+		t.Fatalf("douyin clean row failed or URL not truncated: %+v", rows[1])
+	}
+	if rows[2].Outcome != "ACCEPTED" || rows[2].URL != xhsWant || rows[2].Key != xhsWant {
+		t.Fatalf("xiaohongshu row failed or URL not truncated: %+v", rows[2])
+	}
+
+	// 单条提报底层同样写入工作簿并走 parseWorkbook。
+	singleBad := filepath.Join(t.TempDir(), "single_emoji.xlsx")
+	if err := writeSupplierWorkbook(singleBad, []string{"2026-11-20", "黑俊❤️(六郎）", "id-s1", dyRaw, "1000", "10", "生活", "张三"}); err != nil {
+		t.Fatal(err)
+	}
+	sRows, err := parseWorkbook(context.Background(), singleBad, "SUPPLIER", admissionRules{})
+	if err != nil || len(sRows) != 1 || sRows[0].Outcome != "REJECTED" || !strings.Contains(sRows[0].Reason, "表情符号") {
+		t.Fatalf("single emoji should be rejected: %v %+v", err, sRows)
+	}
+	singleOK := filepath.Join(t.TempDir(), "single_ok.xlsx")
+	if err := writeSupplierWorkbook(singleOK, []string{"2026-11-20", "黑俊(六郎）", "id-s2", xhsRaw, "1000", "10", "生活", "张三"}); err != nil {
+		t.Fatal(err)
+	}
+	sOKRows, err := parseWorkbook(context.Background(), singleOK, "SUPPLIER", admissionRules{})
+	if err != nil || len(sOKRows) != 1 || sOKRows[0].Outcome != "ACCEPTED" || sOKRows[0].URL != xhsWant {
+		t.Fatalf("single clean should be accepted with truncated URL: %v %+v", err, sOKRows)
+	}
+}

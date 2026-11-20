@@ -16,6 +16,7 @@ import (
 	"beike/internal/auth"
 	"beike/internal/delivery"
 	"beike/internal/distribution"
+	"beike/internal/highvalue"
 	"beike/internal/importjob"
 	"beike/internal/org"
 	"beike/internal/platform"
@@ -137,13 +138,29 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/quark/customer/jobs/{id}", secured(quarkauth.CustomerJob))
 	m.HandleFunc("POST /api/quark/customer/jobs/{id}/retry", secured(quarkauth.RetryCustomerJob))
 	m.HandleFunc("GET /api/quark/authorizations", secured(quarkauth.List))
+	m.HandleFunc("PUT /api/quark/authorizations/{id}", secured(quarkauth.UpdateAuthorization))
 	m.HandleFunc("GET /api/quark/summary", secured(quarkauth.Summary))
 	m.HandleFunc("GET /api/quark/authorizations/{id}/events", secured(quarkauth.Events))
 	m.HandleFunc("GET /api/quark/authorizations/{id}/screenshot", secured(quarkauth.Screenshot))
 	m.HandleFunc("GET /api/quark/confirmations", secured(quarkauth.Confirmations))
+	m.HandleFunc("POST /api/quark/confirmations/batch", secured(quarkauth.BatchResolveConfirmations))
 	m.HandleFunc("POST /api/quark/confirmations/{id}", secured(quarkauth.ResolveConfirmation))
 	m.HandleFunc("GET /api/quark/batches", secured(quarkauth.Batches))
 	m.HandleFunc("GET /api/quark/batches/{id}/exceptions.xlsx", secured(quarkauth.Exceptions))
+	m.HandleFunc("POST /api/quark/calibrate-high-value", secured(quarkauth.CalibrateHighValue))
+	m.HandleFunc("POST /api/quark/calibrate-account-level", secured(quarkauth.CalibrateAccountLevel))
+
+	// 高价值账号管理（独立专用数据库，支撑导入、下发、收回改派及夸克校准读取）
+	m.HandleFunc("GET /api/high-value/template.xlsx", secured(highvalue.Template))
+	m.HandleFunc("POST /api/high-value/import", secured(highvalue.Import))
+	m.HandleFunc("GET /api/high-value/accounts", secured(highvalue.List))
+	m.HandleFunc("GET /api/high-value/accounts.xlsx", secured(highvalue.Export))
+	m.HandleFunc("DELETE /api/high-value/accounts/{id}", secured(highvalue.Delete))
+	m.HandleFunc("GET /api/high-value/accounts/{id}/events", secured(highvalue.Events))
+	m.HandleFunc("POST /api/high-value/assign", secured(highvalue.Assign))
+	m.HandleFunc("POST /api/high-value/reclaim", secured(highvalue.Reclaim))
+	m.HandleFunc("GET /api/high-value/batches", secured(highvalue.Batches))
+	m.HandleFunc("GET /api/high-value/batches/{id}/exceptions.xlsx", secured(highvalue.BatchExceptions))
 	return m
 }
 
@@ -157,7 +174,7 @@ func withGuards(next http.Handler) http.Handler {
 			return
 		}
 		limit := int64(1 << 20)
-		if r.URL.Path == "/api/imports" || r.URL.Path == "/api/dedup-check.xlsx" || strings.HasPrefix(r.URL.Path, "/api/distribution") || strings.HasPrefix(r.URL.Path, "/api/quark") {
+		if r.URL.Path == "/api/imports" || r.URL.Path == "/api/dedup-check.xlsx" || strings.HasPrefix(r.URL.Path, "/api/distribution") || strings.HasPrefix(r.URL.Path, "/api/quark") || strings.HasPrefix(r.URL.Path, "/api/high-value") {
 			limit = 64 << 20
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, limit)

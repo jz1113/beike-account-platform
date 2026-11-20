@@ -179,7 +179,11 @@ onMounted(load)
           </el-select>
         </div>
         <el-button v-if="filtered" :disabled="downloading" @click="resetFilters">重置</el-button>
-        <el-button :icon="Download" type="primary" :loading="downloading" @click="downloadLogs"
+        <el-button
+          :icon="Download"
+          :class="props.user?.role === 'SUPER_ADMIN' ? 'btn-beike-green' : 'btn-supplier-white'"
+          :loading="downloading"
+          @click="downloadLogs"
           >下载数据</el-button
         >
       </div>

@@ -2,13 +2,14 @@
 import { defineAsyncComponent, ref, watch } from 'vue'
 import AccountsView from '../../views/AccountsView.vue'
 import InlineImportBanner from '../InlineImportBanner.vue'
-import type { BusinessLine } from '../../composables/useWorkspaceRoutes'
+import { homePageOf, type BusinessLine } from '../../composables/useWorkspaceRoutes'
 import { roleNames } from '../../constants/labels'
 import type { AccountViewFilter, NavPreset } from '../../types/navigation'
 import type { QuarkFilters, QuarkUploadReceipt as QuarkReceiptModel } from '../../types/quark'
 
 // 非首屏业务线与提报弹窗采用异步按需加载，避免 ElDialog / ElProgress 等组件进入首屏 chunk。
 const QuarkWorkspaceContainer = defineAsyncComponent(() => import('./QuarkWorkspaceContainer.vue'))
+const HighValueView = defineAsyncComponent(() => import('../../views/HighValueView.vue'))
 const BatchUploadDialog = defineAsyncComponent(() => import('../BatchUploadDialog.vue'))
 const SingleSubmitDialog = defineAsyncComponent(() => import('../SingleSubmitDialog.vue'))
 
@@ -16,7 +17,7 @@ defineProps<{
   page: string
   line: BusinessLine
   isQuarkPage: boolean
-  quarkForm?: 'batch' | 'single' | 'customer'
+  quarkForm?: 'batch' | 'customer'
   me: any
   userInitial: string
   global: boolean
@@ -31,8 +32,6 @@ defineProps<{
   currentImport: any
   importProgressError: string
   pendingReviewCount: number | null
-  quarkConfirmCount: number | null
-  quarkConfirmationId: number
   quarkPreset: { orgId: number; filters: QuarkFilters; token: number } | null
 }>()
 
@@ -52,7 +51,6 @@ const emit = defineEmits<{
   refreshCounts: []
   refreshPage: []
   receipt: [result: QuarkReceiptModel]
-  retried: [jobId: number]
   failures: [batchId?: number]
   closeImport: []
   pick: [event: Event]
@@ -87,11 +85,7 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
 <template>
   <div class="lg-front-wrap">
     <header class="lg-front-header">
-      <button
-        type="button"
-        class="lg-brand-btn"
-        @click="emit('go', line === 'quark' ? 'quark' : 'accounts')"
-      >
+      <button type="button" class="lg-brand-btn" @click="emit('go', homePageOf(line))">
         <img src="/app_logo.png?v=20261007" alt="贝壳新媒体平台" />
         <span>贝壳新媒体平台</span>
       </button>
@@ -116,6 +110,16 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
           @click="emit('switchLine', 'quark')"
         >
           夸克授权
+        </button>
+        <button
+          type="button"
+          role="tab"
+          class="mode-switch-btn"
+          :class="{ active: line === 'highvalue' }"
+          :aria-selected="line === 'highvalue'"
+          @click="emit('switchLine', 'highvalue')"
+        >
+          高价值账号管理
         </button>
       </div>
 
@@ -179,14 +183,20 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
         :orgs="orgs"
         :global="global"
         :can-register="canRegister"
-        :quark-confirm-count="quarkConfirmCount"
-        :quark-confirmation-id="quarkConfirmationId"
         :quark-preset="quarkPreset"
         @navigate="emit('go', $event)"
         @navigate-preset="(target, preset) => emit('navigatePreset', target, preset)"
         @completed="emit('refreshPage')"
         @receipt="emit('receipt', $event)"
-        @retried="emit('retried', $event)"
+        @loaded="emit('loaded')"
+      />
+
+      <HighValueView
+        v-if="page === 'high-value'"
+        :key="me.id"
+        ref="childView"
+        :global="global"
+        :organizations="orgs"
         @loaded="emit('loaded')"
       />
     </main>

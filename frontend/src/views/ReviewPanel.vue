@@ -659,7 +659,7 @@ onMounted(load)
         </button>
         <button
           type="button"
-          class="btn-danger-soft"
+          class="btn-beike-green-soft"
           :disabled="saving || loading || !items.length"
           @click="openBatchReject"
         >
@@ -667,7 +667,7 @@ onMounted(load)
         </button>
         <button
           type="button"
-          class="btn-primary"
+          class="btn-beike-green"
           :disabled="saving || loading || !items.length"
           @click="openBatchApprove"
         >
@@ -973,7 +973,7 @@ onMounted(load)
           <div style="display: inline-flex; align-items: center; gap: 12px; margin-left: auto">
             <button
               type="button"
-              class="btn-danger-soft lg-review-decision-btn"
+              class="btn-beike-green-soft lg-review-decision-btn"
               :disabled="saving || loading"
               @click="submitInlineReject"
             >
@@ -981,7 +981,7 @@ onMounted(load)
             </button>
             <button
               type="button"
-              class="btn-primary lg-review-decision-btn"
+              class="btn-beike-green lg-review-decision-btn"
               :disabled="saving || loading"
               @click="decide('APPROVED')"
             >
@@ -1025,7 +1025,7 @@ onMounted(load)
             <button
               v-if="hasFilters && !error"
               type="button"
-              class="btn-primary"
+              class="btn-beike-green"
               :disabled="loading"
               @click="resetFiltersToAll"
             >
@@ -1034,7 +1034,7 @@ onMounted(load)
             <button
               v-if="error"
               type="button"
-              class="btn-primary"
+              class="btn-beike-green"
               :disabled="loading"
               @click="search"
             >
@@ -1104,7 +1104,7 @@ onMounted(load)
       <template #footer>
         <div class="batch-approve-footer">
           <el-button :disabled="saving" @click="batchApproveOpen = false">取消</el-button>
-          <el-button type="success" :loading="saving" @click="submitBatchApprove"
+          <el-button class="btn-beike-green" :loading="saving" @click="submitBatchApprove"
             >确定全部通过</el-button
           >
         </div>
@@ -1162,7 +1162,7 @@ onMounted(load)
           >取消</el-button
         >
         <el-button
-          type="danger"
+          class="btn-beike-green"
           :loading="batchRejectSubmitting"
           :disabled="!batchRejectNote || batchRejectNote.length > 1000"
           @click="submitBatchReject"

@@ -3,7 +3,14 @@ import type { AccountViewFilter, NavPreset } from '../types/navigation'
 import type { QuarkFilters, QuarkUploadReceipt as QuarkReceiptModel } from '../types/quark'
 import { beijingToday } from '../utils/format'
 
-export type BusinessLine = 'submit' | 'quark'
+export type BusinessLine = 'submit' | 'quark' | 'highvalue'
+
+export function homePageOf(line: BusinessLine) {
+  if (line === 'quark') return 'quark'
+  if (line === 'highvalue') return 'high-value'
+  return 'accounts'
+}
+
 export type CenterNavIconKey =
   'dashboard' | 'database' | 'organizations' | 'imports' | 'logs' | 'profile'
 
@@ -45,27 +52,25 @@ export const selfLoadedPages = [
   'review-logs',
   'quark',
   'quark-batch',
-  'quark-single',
   'quark-customer',
   'quark-dashboard',
-  'quark-batches'
+  'quark-batches',
+  'high-value'
 ]
 
 export const adminManagePages = ['organizations', 'users']
 
 const quarkFormPages = {
   'quark-batch': 'batch',
-  'quark-single': 'single',
   'quark-customer': 'customer'
 } as const
 
 const frontstagePages = new Set([
   'accounts',
   'quark',
-  'quark-batches',
-  'quark-single',
   'quark-batch',
-  'quark-customer'
+  'quark-customer',
+  'high-value'
 ])
 
 const personalCenterPages = new Set([
@@ -79,6 +84,7 @@ const personalCenterPages = new Set([
   'imports',
   'review-logs',
   'logs',
+  'quark-batches',
   'profile',
   'supplier'
 ])
@@ -98,8 +104,9 @@ export function useWorkspaceRoutes({
 }: WorkspaceRoutesOptions) {
   const page = ref('accounts')
   const compact = ref(localStorage.getItem('beike-density') === 'compact')
+  const savedLine = localStorage.getItem('beike-line')
   const line = ref<BusinessLine>(
-    localStorage.getItem('beike-line') === 'quark' ? 'quark' : 'submit'
+    savedLine === 'quark' || savedLine === 'highvalue' ? savedLine : 'submit'
   )
   watch(line, (val) => localStorage.setItem('beike-line', val))
   watch(compact, (v) => localStorage.setItem('beike-density', v ? 'compact' : 'comfortable'))
@@ -138,11 +145,12 @@ export function useWorkspaceRoutes({
       { id: 'logs', label: '操作日志', show: manage.value },
       // 夸克授权业务线页面
       { id: 'quark', label: '授权列表', show: true },
-      { id: 'quark-single', label: '单条登记', show: canRegister.value },
       { id: 'quark-batch', label: '批量登记', show: canRegister.value },
       { id: 'quark-customer', label: '上传客户授权表', show: global.value },
       { id: 'quark-dashboard', label: '授权看板', show: true },
-      { id: 'quark-batches', label: '登记记录', show: true }
+      { id: 'quark-batches', label: '登记记录', show: true },
+      // 高价值账号管理业务线页面
+      { id: 'high-value', label: '高价值账号管理', show: true }
     ].filter((n) => n.show)
   )
 
@@ -172,9 +180,10 @@ export function useWorkspaceRoutes({
   function initialPage() {
     const target = location.hash.slice(1) === 'data' ? 'accounts' : location.hash.slice(1)
     if (location.hash === '#data') history.replaceState(null, '', '#accounts')
-    const fallback = line.value === 'quark' ? 'quark' : 'accounts'
+    const fallback = homePageOf(line.value)
     page.value = navigation.value.some((n) => n.id === target) ? target : fallback
     if (page.value.startsWith('quark')) line.value = 'quark'
+    else if (page.value === 'high-value') line.value = 'highvalue'
     prepareSource()
     document.title = `${title.value} · 贝壳新媒体平台`
   }
@@ -185,6 +194,7 @@ export function useWorkspaceRoutes({
     if (page.value === 'quark-batches' && p !== 'quark-batches') quarkConfirmationId.value = 0
     page.value = p
     if (p.startsWith('quark')) line.value = 'quark'
+    else if (p === 'high-value') line.value = 'highvalue'
     else if (['accounts', 'reviews', 'dashboard', 'supplier', 'history', 'imports'].includes(p))
       line.value = 'submit'
     prepareSource()
@@ -207,7 +217,7 @@ export function useWorkspaceRoutes({
 
   function switchLine(next: BusinessLine) {
     line.value = next
-    const target = next === 'quark' ? 'quark' : 'accounts'
+    const target = homePageOf(next)
     if (page.value !== target) go(target)
   }
 
@@ -297,9 +307,9 @@ export function useWorkspaceRoutes({
         id: 'logs',
         label: '操作日志',
         iconKey: 'logs',
-        active: page.value === 'logs',
-        show: manage.value,
-        onClick: () => go('logs')
+        active: page.value === 'logs' || page.value === 'quark-batches',
+        show: true,
+        onClick: () => go(manage.value ? 'logs' : 'quark-batches')
       }
     ]
     const manageItems = manageCandidates.filter((item) => item.show)

@@ -2,17 +2,19 @@
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { ElDialog } from 'element-plus/es/components/dialog/index'
 import { ElDrawer } from 'element-plus/es/components/drawer/index'
+import { ElDatePicker } from 'element-plus/es/components/date-picker/index'
 import { ElSelect, ElOption } from 'element-plus/es/components/select/index'
 import { ElTimeline, ElTimelineItem } from 'element-plus/es/components/timeline/index'
 import 'element-plus/es/components/dialog/style/css'
 import 'element-plus/es/components/drawer/style/css'
+import 'element-plus/es/components/date-picker/style/css'
 import 'element-plus/es/components/select/style/css'
 import 'element-plus/es/components/timeline/style/css'
 import 'element-plus/es/components/timeline-item/style/css'
-import { ElMessage } from '../plugins/element'
+import { ElMessage, ElMessageBox } from '../plugins/element'
 import { api, download } from '../api'
 import { validHomepage } from '../utils/account'
-import { homepageIssue, uploadFileIssue } from '../utils/submission'
+import { uploadFileIssue } from '../utils/submission'
 import { quarkNextStep } from '../utils/quark'
 import type { NavPreset } from '../types/navigation'
 import WorkspaceLoading from '../components/WorkspaceLoading.vue'
@@ -34,9 +36,8 @@ const props = defineProps<{
   user: any
   organizations: any[]
   global: boolean
-  form?: 'batch' | 'single' | 'customer'
+  form?: 'batch' | 'customer'
   canRegister?: boolean
-  confirmCount?: number | null
   presetOrgId?: number
   presetFilters?: QuarkFilters
   presetToken?: number
@@ -62,6 +63,7 @@ const advancedCount = computed(
     Number(!!platform.value) +
     Number(!!linked.value) +
     Number(!!channelResult.value) +
+    Number(!!accountLevel.value) +
     Number(!!tag.value)
 )
 const q = ref('')
@@ -69,9 +71,9 @@ const filterNature = ref('')
 const platform = ref('')
 const linked = ref('')
 const channelResult = ref('')
+const accountLevel = ref('')
 const tag = ref('')
 const orgFilter = ref(0)
-const importNature = ref('普通账号')
 const importOrgId = ref<number | undefined>()
 const workbook = ref<File>()
 const images = ref<File>()
@@ -103,7 +105,7 @@ const nextStep = computed(() =>
 )
 const nextActionLabel = computed(
   () =>
-    ({ confirm: '核对这条归属记录', sync: '上传客户授权表', records: '查看登记记录' })[
+    ({ confirm: '核对这条归属记录', sync: '上传客户授权表', records: '前往操作日志查看记录' })[
       nextStep.value?.action as 'confirm' | 'sync' | 'records'
     ] || ''
 )
@@ -119,26 +121,27 @@ function followNextStep() {
 }
 const taskViews = [
   { key: 'all', label: '全部' },
-  { key: 'pending', label: '待关联' },
+  { key: 'succeeded', label: '授权成功' },
   { key: 'uncalibrated', label: '待结果同步' },
   { key: 'failed', label: '授权失败' },
   { key: 'revoked', label: '解除授权' }
 ] as const
 const selectedTaskView = computed(() => {
-  if (!linked.value && !channelResult.value) return 'all'
-  if (linked.value === 'pending' && !channelResult.value) return 'pending'
-  if (!linked.value)
-    return (
-      { uncalibrated: 'uncalibrated', 授权失败: 'failed', 解除授权: 'revoked' }[
-        channelResult.value as 'uncalibrated' | '授权失败' | '解除授权'
-      ] || ''
-    )
-  return ''
+  if (linked.value) return ''
+  if (!channelResult.value) return 'all'
+  return (
+    {
+      授权成功: 'succeeded',
+      uncalibrated: 'uncalibrated',
+      授权失败: 'failed',
+      解除授权: 'revoked'
+    }[channelResult.value as '授权成功' | 'uncalibrated' | '授权失败' | '解除授权'] || ''
+  )
 })
 function applyTaskParams(params: URLSearchParams, key: string) {
   params.delete('linked')
   params.delete('channel_result')
-  if (key === 'pending') params.set('linked', 'pending')
+  if (key === 'succeeded') params.set('channel_result', '授权成功')
   if (key === 'uncalibrated') params.set('channel_result', 'uncalibrated')
   if (key === 'failed') params.set('channel_result', '授权失败')
   if (key === 'revoked') params.set('channel_result', '解除授权')
@@ -162,29 +165,16 @@ async function refreshPage() {
   await load()
 }
 function selectTaskView(key: string) {
-  linked.value = key === 'pending' ? 'pending' : ''
+  linked.value = ''
   channelResult.value =
-    { uncalibrated: 'uncalibrated', failed: '授权失败', revoked: '解除授权' }[
-      key as 'uncalibrated' | 'failed' | 'revoked'
-    ] || ''
+    {
+      succeeded: '授权成功',
+      uncalibrated: 'uncalibrated',
+      failed: '授权失败',
+      revoked: '解除授权'
+    }[key as 'succeeded' | 'uncalibrated' | 'failed' | 'revoked'] || ''
   search()
 }
-
-const emptySingle = () => ({
-  nature: '普通账号',
-  reporter: '',
-  quark_nickname: '',
-  quark_id: '',
-  domain: '',
-  platform: '抖音',
-  external_nickname: '',
-  external_id: '',
-  homepage: '',
-  supplier_level: '',
-  supplier_submit_text: ''
-})
-const single = ref(emptySingle())
-const singleShot = ref<File>()
 
 const suppliers = computed(() => props.organizations.filter((item) => item.kind === 'SUPPLIER'))
 const canImport = computed(
@@ -192,11 +182,10 @@ const canImport = computed(
     props.canRegister ??
     (props.global || (props.user?.can_import && props.user?.org_kind === 'SUPPLIER'))
 )
-const uploadModal = ref<'' | 'batch' | 'single' | 'customer'>('')
+const uploadModal = ref<'' | 'batch' | 'customer'>('')
 const activeUploadTitle = computed(() => {
   const mode = props.form || uploadModal.value
   if (mode === 'batch') return '批量登记授权档案'
-  if (mode === 'single') return '单条授权登记'
   if (mode === 'customer') return '上传客户授权信息表'
   return ''
 })
@@ -204,11 +193,6 @@ function openBatch() {
   uploadError.value = ''
   if (!props.form) uploadModal.value = 'batch'
   else emit('navigate', 'quark-batch', {})
-}
-function openSingle() {
-  uploadError.value = ''
-  if (!props.form) uploadModal.value = 'single'
-  else emit('navigate', 'quark-single', {})
 }
 function openCustomer() {
   uploadError.value = ''
@@ -225,14 +209,28 @@ const filtered = computed(
       platform.value ||
       linked.value ||
       channelResult.value ||
+      accountLevel.value ||
       tag.value ||
       orgFilter.value
     )
 )
 
-function levelText(value: string) {
-  if (value === '2') return '25年账号'
-  return value || '—'
+function formatLevelLabel(value: string) {
+  const v = String(value || '').trim()
+  if (!v) return ''
+  return v.endsWith('级') ? v : v + ' 级'
+}
+
+function resolvedAccountLevel(row: any) {
+  return String(row?.account_level || row?.supplier_level || '').trim()
+}
+
+function displayAccountLevel(row: any) {
+  const lvl = resolvedAccountLevel(row)
+  if (lvl) return formatLevelLabel(lvl)
+  if (row?.customer_level === '2') return '25年账号'
+  if (row?.customer_level) return formatLevelLabel(row.customer_level)
+  return '—'
 }
 
 function authClass(value: string) {
@@ -251,6 +249,7 @@ function query(cursor: number) {
   if (platform.value) params.set('platform', platform.value)
   if (linked.value) params.set('linked', linked.value)
   if (channelResult.value) params.set('channel_result', channelResult.value)
+  if (accountLevel.value) params.set('account_level', accountLevel.value)
   if (tag.value) params.set('tag', tag.value)
   if (props.global && orgFilter.value) params.set('org_id', String(orgFilter.value))
   if (q.value.trim()) params.set('q', q.value.trim())
@@ -299,8 +298,10 @@ function previousPage() {
   void load()
 }
 
-function clearAdvanced(key: 'filterNature' | 'platform' | 'linked' | 'channelResult' | 'tag') {
-  const fields = { filterNature, platform, linked, channelResult, tag }
+function clearAdvanced(
+  key: 'filterNature' | 'platform' | 'linked' | 'channelResult' | 'accountLevel' | 'tag'
+) {
+  const fields = { filterNature, platform, linked, channelResult, accountLevel, tag }
   fields[key].value = ''
   search()
 }
@@ -311,6 +312,7 @@ function resetFilters() {
   platform.value = ''
   linked.value = ''
   channelResult.value = ''
+  accountLevel.value = ''
   tag.value = ''
   orgFilter.value = 0
   search()
@@ -321,9 +323,152 @@ const copyId = (id: string) => copyText(id, '外站 ID')
 let detailRequest = 0
 function clearDetail() {
   ++detailRequest
+  editingStatus.value = false
   if (shotUrl.value) URL.revokeObjectURL(shotUrl.value)
   shotUrl.value = ''
 }
+
+const authChoiceOptions = [
+  { value: '', label: '待结果同步', tone: 'wait' },
+  { value: '授权成功', label: '授权成功', tone: 'ok' },
+  { value: '授权失败', label: '授权失败', tone: 'no' },
+  { value: '解除授权', label: '解除授权', tone: 'no' }
+] as const
+
+const editingStatus = ref(false)
+const savingStatus = ref(false)
+const moreChannelsOpen = ref(false)
+const emptyEditForm = () => ({
+  linked: false,
+  linked_at: '',
+  submit_auth_at: '',
+  auth_douyin: '',
+  auth_xiaohongshu: '',
+  auth_dianping: '',
+  auth_ctrip: '',
+  customer_level: '',
+  account_level: '',
+  note: ''
+})
+const editForm = ref(emptyEditForm())
+
+const primaryAuthKey = computed<'auth_douyin' | 'auth_xiaohongshu'>(() =>
+  current.value?.platform === '小红书' ? 'auth_xiaohongshu' : 'auth_douyin'
+)
+
+const otherChannels = computed(() => {
+  const all = [
+    { key: 'auth_douyin', label: '抖音' },
+    { key: 'auth_xiaohongshu', label: '小红书' },
+    { key: 'auth_dianping', label: '大众点评' },
+    { key: 'auth_ctrip', label: '携程' }
+  ] as const
+  return all.filter((item) => item.key !== primaryAuthKey.value)
+})
+
+function nowBeijingDateTime() {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Shanghai',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false
+  }).formatToParts(new Date())
+  const pick = (type: string) => parts.find((p) => p.type === type)?.value || '00'
+  return `${pick('year')}-${pick('month')}-${pick('day')} ${pick('hour')}:${pick('minute')}:${pick('second')}`
+}
+
+function initEditForm(row: any) {
+  editForm.value = {
+    linked: !!row.linked_at,
+    linked_at: row.linked_at || '',
+    submit_auth_at: row.submit_auth_at || '',
+    auth_douyin: row.auth_douyin || '',
+    auth_xiaohongshu: row.auth_xiaohongshu || '',
+    auth_dianping: row.auth_dianping || '',
+    auth_ctrip: row.auth_ctrip || '',
+    customer_level: row.customer_level || '',
+    account_level: row.account_level || '',
+    note: ''
+  }
+  const primary = row.platform === '小红书' ? 'auth_xiaohongshu' : 'auth_douyin'
+  const extras = (
+    ['auth_douyin', 'auth_xiaohongshu', 'auth_dianping', 'auth_ctrip'] as const
+  ).filter((key) => key !== primary)
+  moreChannelsOpen.value = extras.some((key) => Boolean(row[key]))
+}
+
+function startEditStatus() {
+  if (!props.global || !current.value) return
+  initEditForm(current.value)
+  editingStatus.value = true
+}
+
+function cancelEditStatus() {
+  if (savingStatus.value) return
+  editingStatus.value = false
+}
+
+function selectPrimaryAuth(val: string) {
+  editForm.value[primaryAuthKey.value] = val
+  if (val !== '' && !editForm.value.submit_auth_at) {
+    editForm.value.submit_auth_at = nowBeijingDateTime()
+  }
+}
+
+function selectLinkedState(isLinked: boolean) {
+  editForm.value.linked = isLinked
+  if (isLinked) {
+    if (!editForm.value.linked_at) editForm.value.linked_at = nowBeijingDateTime()
+  } else {
+    editForm.value.linked_at = ''
+  }
+}
+
+async function saveStatusEdit() {
+  if (!props.global || !current.value || savingStatus.value) return
+  const targetId = current.value.id
+  savingStatus.value = true
+  try {
+    const payload = {
+      linked: editForm.value.linked,
+      linked_at: editForm.value.linked ? editForm.value.linked_at || '' : '',
+      submit_auth_at: editForm.value.submit_auth_at || '',
+      auth_douyin: editForm.value.auth_douyin || '',
+      auth_xiaohongshu: editForm.value.auth_xiaohongshu || '',
+      auth_dianping: editForm.value.auth_dianping || '',
+      auth_ctrip: editForm.value.auth_ctrip || '',
+      customer_level: editForm.value.customer_level || '',
+      account_level: editForm.value.account_level || '',
+      note: editForm.value.note || ''
+    }
+    const res = await api('/quark/authorizations/' + targetId, 'PUT', payload)
+    if (res?.item) {
+      current.value = res.item
+      const idx = items.value.findIndex((item) => Number(item.id) === Number(targetId))
+      if (idx >= 0) items.value[idx] = res.item
+    }
+    editingStatus.value = false
+    ElMessage.success('授权状态已更新')
+    refreshCounts()
+    try {
+      const ev = await api('/quark/authorizations/' + targetId + '/events')
+      if (current.value && Number(current.value.id) === Number(targetId)) {
+        events.value = ev.items || []
+      }
+    } catch {
+      // 忽略历史刷新偶发失败
+    }
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    savingStatus.value = false
+  }
+}
+
 watch(
   detailOpen,
   (open) => {
@@ -335,10 +480,14 @@ onUnmounted(() => {
   ++sequence
   clearDetail()
 })
-async function openDetail(row: any) {
+async function openDetail(row: any, startEdit = false) {
   clearDetail()
   const request = detailRequest
   current.value = row
+  if (props.global && startEdit) {
+    initEditForm(row)
+    editingStatus.value = true
+  }
   detailOpen.value = true
   events.value = []
   shotUrl.value = ''
@@ -393,13 +542,16 @@ function eventText(raw: string) {
   try {
     const data = JSON.parse(raw)
     const parts = [
+      data.nature ? '性质：' + data.nature : '',
       data.submit_auth_at ? '提交授权 ' + data.submit_auth_at : '',
       data.linked_at ? '关联 ' + data.linked_at : '待关联',
+      data.account_level ? '账号等级：' + formatLevelLabel(data.account_level) : '',
       data.customer_level === '2' ? '25年账号' : data.customer_level,
       data.auth_douyin ? '抖音' + data.auth_douyin : '',
       data.auth_xiaohongshu ? '小红书' + data.auth_xiaohongshu : '',
       data.auth_dianping ? '点评' + data.auth_dianping : '',
-      data.auth_ctrip ? '携程' + data.auth_ctrip : ''
+      data.auth_ctrip ? '携程' + data.auth_ctrip : '',
+      data.note ? '备注：' + data.note : ''
     ].filter(Boolean)
     return parts.join(' · ') || raw
   } catch {
@@ -412,14 +564,89 @@ async function downloadTemplate() {
   templateBusy.value = true
   uploadError.value = ''
   try {
-    await download(
-      '/quark/template.xlsx?nature=' + encodeURIComponent(importNature.value),
-      importNature.value + '导入模板.xlsx'
-    )
+    await download('/quark/template.xlsx', '供应商授权账号导入模板.xlsx')
   } catch (e) {
     uploadError.value = '模板下载失败：' + (e as Error).message
   } finally {
     templateBusy.value = false
+  }
+}
+
+const levelSyncBusy = ref(false)
+const levelSyncOpen = ref(false)
+const levelSyncResult = ref<{
+  rating_total: number
+  matched: number
+  updated: number
+  already_matched: number
+} | null>(null)
+
+async function runAccountLevelCalibration() {
+  if (!props.global || levelSyncBusy.value) return
+  try {
+    await ElMessageBox.confirm(
+      '系统将自动抓取「账号评级校准数据库」中的最新评级数据，并在夸克授权列表内严格按截断后的主页链接自动匹配更新「账号等级」。确定执行账号等级自动校准吗？',
+      '账号等级自动校准',
+      { confirmButtonText: '开始自动校准', cancelButtonText: '取消', closeOnClickModal: false }
+    )
+  } catch {
+    return
+  }
+  levelSyncBusy.value = true
+  try {
+    const res = await api('/quark/calibrate-account-level', 'POST', {})
+    levelSyncResult.value = res
+    levelSyncOpen.value = true
+    if (res?.updated > 0) {
+      void refreshPage()
+    }
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    levelSyncBusy.value = false
+  }
+}
+
+const hvSyncBusy = ref(false)
+const hvSyncOpen = ref(false)
+const hvSyncResult = ref<{
+  hv_total: number
+  matched: number
+  updated: number
+  already_marked: number
+  skipped: number
+  conflicts: Array<{
+    id: number
+    platform: string
+    nickname: string
+    homepage: string
+    reason: string
+  }>
+} | null>(null)
+
+async function runHighValueCalibration() {
+  if (!props.global || hvSyncBusy.value) return
+  try {
+    await ElMessageBox.confirm(
+      '系统将自动读取「高价值账号管理」专用数据库中的账号链接，并在夸克授权列表内按主页链接自动查找匹配记录，将匹配到的账号性质标记为「高价值账号」（原机构归属与渠道授权结果保持不变）。确定执行自动校准吗？',
+      '高价值账号自动校准',
+      { confirmButtonText: '开始自动校准', cancelButtonText: '取消', closeOnClickModal: false }
+    )
+  } catch {
+    return
+  }
+  hvSyncBusy.value = true
+  try {
+    const res = await api('/quark/calibrate-high-value', 'POST', {})
+    hvSyncResult.value = res
+    hvSyncOpen.value = true
+    if (res?.updated > 0) {
+      void refreshPage()
+    }
+  } catch (e) {
+    ElMessage.error((e as Error).message)
+  } finally {
+    hvSyncBusy.value = false
   }
 }
 
@@ -437,7 +664,6 @@ async function uploadSupplier() {
   busy.value = true
   try {
     const body = new FormData()
-    body.append('nature', importNature.value)
     body.append('file', workbook.value)
     if (images.value) body.append('images', images.value)
     if (props.global && importOrgId.value) body.append('org_id', String(importOrgId.value))
@@ -450,58 +676,6 @@ async function uploadSupplier() {
     })
     workbook.value = undefined
     images.value = undefined
-    uploadModal.value = ''
-    void refreshPage()
-  } catch (e) {
-    uploadError.value = (e as Error).message
-  } finally {
-    busy.value = false
-  }
-}
-
-async function uploadSingle() {
-  if (busy.value) return
-  uploadError.value = ''
-  const required = [
-    ['登记人', single.value.reporter],
-    ['夸克昵称', single.value.quark_nickname],
-    ['夸克 ID', single.value.quark_id],
-    ['外站昵称', single.value.external_nickname],
-    ['外站 ID', single.value.external_id],
-    ['主页链接', single.value.homepage]
-  ].filter(([, value]) => !value.trim())
-  if (required.length) {
-    uploadError.value = '请补全：' + required.map(([label]) => label).join('、')
-    return
-  }
-  const issue = homepageIssue(single.value.homepage, single.value.platform)
-  if (issue) {
-    uploadError.value = issue
-    return
-  }
-  if (!singleShot.value) {
-    uploadError.value = '请选择私信截图（JPG、PNG、GIF、WebP，最大 8MB）'
-    return
-  }
-  if (props.global && !importOrgId.value) {
-    uploadError.value = '请选择供应商机构'
-    return
-  }
-  busy.value = true
-  try {
-    const body = new FormData()
-    Object.entries(single.value).forEach(([key, value]) => body.append(key, value))
-    body.append('screenshot', singleShot.value)
-    if (props.global && importOrgId.value) body.append('org_id', String(importOrgId.value))
-    const result = await api('/quark/supplier/single', 'POST', body, undefined, 180_000)
-    emit('receipt', {
-      ...result,
-      filename: single.value.external_nickname || '单条授权登记',
-      kind: 'SUPPLIER',
-      state: 'COMPLETED'
-    })
-    singleShot.value = undefined
-    single.value = emptySingle()
     uploadModal.value = ''
     void refreshPage()
   } catch (e) {
@@ -538,20 +712,18 @@ async function uploadCustomer() {
   }
 }
 
-function handlePickedFile(file: File, target: 'book' | 'zip' | 'customer' | 'shot') {
+function handlePickedFile(file: File, target: 'book' | 'zip' | 'customer') {
   if (busy.value) return
   uploadError.value = uploadFileIssue(file, target)
   if (uploadError.value) {
     if (target === 'book') workbook.value = undefined
     if (target === 'zip') images.value = undefined
     if (target === 'customer') customerFile.value = undefined
-    if (target === 'shot') singleShot.value = undefined
     return
   }
   if (target === 'book') workbook.value = file
   if (target === 'zip') images.value = file
   if (target === 'customer') customerFile.value = file
-  if (target === 'shot') singleShot.value = file
 }
 
 function applyPreset() {
@@ -604,24 +776,29 @@ defineExpose({ refresh: refreshPage })
         </div>
 
         <div class="lg-action-group">
-          <button v-if="global" type="button" class="btn-glass" @click="openCustomer">
-            上传客户授权表
-          </button>
-          <button v-if="canImport" type="button" class="btn-tone-emerald" @click="openSingle">
-            单条登记
-          </button>
-          <button v-if="canImport" type="button" class="btn-tone-indigo" @click="openBatch">
-            批量登记上传
+          <button
+            v-if="global"
+            type="button"
+            class="btn-beike-green"
+            :disabled="levelSyncBusy"
+            @click="runAccountLevelCalibration"
+          >
+            {{ levelSyncBusy ? '正在校准…' : '账号等级自动校准' }}
           </button>
           <button
+            v-if="global"
             type="button"
-            class="btn-tone-amber"
-            @click="emit('navigate', 'quark-batches', {})"
+            class="btn-beike-green"
+            :disabled="hvSyncBusy"
+            @click="runHighValueCalibration"
           >
-            <span>登记记录</span>
-            <span v-if="typeof confirmCount === 'number' && confirmCount > 0" class="amber-badge">
-              {{ count(confirmCount) }}
-            </span>
+            {{ hvSyncBusy ? '正在校准…' : '高价值账号自动校准' }}
+          </button>
+          <button v-if="global" type="button" class="btn-beike-green" @click="openCustomer">
+            上传客户授权表
+          </button>
+          <button v-if="canImport" type="button" class="btn-supplier-white" @click="openBatch">
+            批量登记上传
           </button>
         </div>
       </div>
@@ -768,6 +945,23 @@ defineExpose({ refresh: refreshPage })
             </el-select>
           </div>
           <div class="gallery-filter-item">
+            <span>账号等级</span>
+            <el-select
+              v-model="accountLevel"
+              class="gallery-filter-select"
+              aria-label="账号等级"
+              placeholder="全部"
+              @change="search"
+            >
+              <el-option label="全部" value="" />
+              <el-option label="S 级" value="S" />
+              <el-option label="A 级" value="A" />
+              <el-option label="B 级" value="B" />
+              <el-option label="C 级" value="C" />
+              <el-option label="D 级" value="D" />
+            </el-select>
+          </div>
+          <div class="gallery-filter-item">
             <span>账号标签</span>
             <el-select
               v-model="tag"
@@ -795,16 +989,14 @@ defineExpose({ refresh: refreshPage })
         <button v-if="channelResult" @click="clearAdvanced('channelResult')">
           {{ channelResult === 'uncalibrated' ? '待结果同步' : channelResult }} ×
         </button>
+        <button v-if="accountLevel" @click="clearAdvanced('accountLevel')">
+          等级 {{ accountLevel }} 级 ×
+        </button>
         <button v-if="tag" @click="clearAdvanced('tag')">25年账号 ×</button>
       </div>
     </section>
 
-    <section
-      class="glass-panel"
-      style="padding: 18px"
-      v-loading="loading && !!items.length"
-      :aria-busy="loading"
-    >
+    <section class="glass-panel" style="padding: 18px" :aria-busy="loading">
       <WorkspaceLoading v-if="loading && !items.length" label="正在加载授权档案与渠道结果…" />
       <div
         v-else-if="items.length"
@@ -822,7 +1014,7 @@ defineExpose({ refresh: refreshPage })
               <th scope="col">机构 / 性质</th>
               <th scope="col">关联情况</th>
               <th scope="col">渠道结果</th>
-              <th scope="col">账号标签 / 等级</th>
+              <th scope="col">账号等级</th>
               <th scope="col">提交授权时间</th>
               <th scope="col">操作</th>
             </tr>
@@ -843,8 +1035,9 @@ defineExpose({ refresh: refreshPage })
               <td>
                 <span class="table-cell-text">{{
                   aliasOrgName(row.org_name, organizations, global)
-                }}</span
-                ><small class="table-secondary">{{ row.nature || '待认领' }}</small>
+                }}</span>
+                <small v-if="row.nature === '高价值账号'" class="hv-nature-badge">高价值账号</small>
+                <small v-else class="table-secondary">{{ row.nature || '待认领' }}</small>
               </td>
               <td>
                 <span class="table-status" :class="row.linked_at ? 'ok' : 'wait'">{{
@@ -857,24 +1050,38 @@ defineExpose({ refresh: refreshPage })
                 }}</span>
               </td>
               <td>
-                {{
-                  row.customer_level === '2'
-                    ? '25年账号'
-                    : row.customer_level
-                      ? row.customer_level + ' 级'
-                      : '—'
-                }}
+                <span v-if="resolvedAccountLevel(row)" class="account-level-badge">{{
+                  formatLevelLabel(resolvedAccountLevel(row))
+                }}</span>
+                <span v-else>{{ displayAccountLevel(row) }}</span>
+                <small
+                  v-if="resolvedAccountLevel(row) && row.customer_level === '2'"
+                  class="table-secondary"
+                >
+                  25年账号
+                </small>
               </td>
               <td class="table-date">{{ row.submit_auth_at || '—' }}</td>
               <td>
-                <button
-                  type="button"
-                  class="table-text-action"
-                  :aria-label="'查看' + row.external_nickname + '详情'"
-                  @click="openDetail(row)"
-                >
-                  详情
-                </button>
+                <div class="row-actions-inline">
+                  <button
+                    type="button"
+                    class="table-text-action"
+                    :aria-label="'查看' + row.external_nickname + '详情'"
+                    @click="openDetail(row)"
+                  >
+                    详情
+                  </button>
+                  <button
+                    v-if="global"
+                    type="button"
+                    class="table-text-action beike-green"
+                    :aria-label="'修改' + row.external_nickname + '授权状态'"
+                    @click="openDetail(row, true)"
+                  >
+                    修改
+                  </button>
+                </div>
               </td>
             </tr>
           </tbody>
@@ -901,7 +1108,7 @@ defineExpose({ refresh: refreshPage })
         <button v-if="filtered" type="button" class="btn-glass" @click="resetFilters">
           清除筛选条件
         </button>
-        <button v-else-if="canImport" type="button" class="btn-tone-indigo" @click="openBatch">
+        <button v-else-if="canImport" type="button" class="btn-supplier-white" @click="openBatch">
           批量登记账号
         </button>
       </WorkspaceEmptyState>
@@ -929,9 +1136,7 @@ defineExpose({ refresh: refreshPage })
       <QuarkUploadForms
         v-if="uploadModal"
         :mode="uploadModal"
-        v-model:import-nature="importNature"
         v-model:import-org-id="importOrgId"
-        v-model:single="single"
         :global="global"
         :suppliers="suppliers"
         :busy="busy"
@@ -940,7 +1145,6 @@ defineExpose({ refresh: refreshPage })
         :workbook="workbook"
         :images="images"
         :customer-file="customerFile"
-        :single-shot="singleShot"
         @download-template="downloadTemplate"
         @pick-file="handlePickedFile"
         @view-batches="
@@ -957,25 +1161,16 @@ defineExpose({ refresh: refreshPage })
         <button
           v-if="uploadModal === 'batch'"
           type="button"
-          class="btn-primary"
+          class="btn-supplier-white"
           :disabled="busy"
           @click="uploadSupplier"
         >
           {{ busy ? '正在提交…' : '提交批量登记' }}
         </button>
         <button
-          v-else-if="uploadModal === 'single'"
-          type="button"
-          class="btn-primary"
-          :disabled="busy"
-          @click="uploadSingle"
-        >
-          {{ busy ? '正在提交…' : '提交单条登记' }}
-        </button>
-        <button
           v-else-if="uploadModal === 'customer'"
           type="button"
-          class="btn-primary"
+          class="btn-beike-green"
           :disabled="busy"
           @click="uploadCustomer"
         >
@@ -985,7 +1180,7 @@ defineExpose({ refresh: refreshPage })
     </el-dialog>
   </template>
 
-  <!-- 兼容直接路由（#quark-batch / #quark-single / #quark-customer）渲染同款表单面板 -->
+  <!-- 兼容直接路由（#quark-batch / #quark-customer）渲染同款表单面板 -->
   <section v-else class="glass-panel" style="padding: 24px">
     <div
       style="
@@ -1027,9 +1222,7 @@ defineExpose({ refresh: refreshPage })
 
     <QuarkUploadForms
       :mode="form"
-      v-model:import-nature="importNature"
       v-model:import-org-id="importOrgId"
-      v-model:single="single"
       :global="global"
       :suppliers="suppliers"
       :busy="busy"
@@ -1038,7 +1231,6 @@ defineExpose({ refresh: refreshPage })
       :workbook="workbook"
       :images="images"
       :customer-file="customerFile"
-      :single-shot="singleShot"
       @download-template="downloadTemplate"
       @pick-file="handlePickedFile"
       @view-batches="emit('navigate', 'quark-batches', {})"
@@ -1065,25 +1257,16 @@ defineExpose({ refresh: refreshPage })
       <button
         v-if="form === 'batch'"
         type="button"
-        class="btn-primary"
+        class="btn-supplier-white"
         :disabled="busy"
         @click="uploadSupplier"
       >
         {{ busy ? '正在提交…' : '提交批量登记' }}
       </button>
       <button
-        v-else-if="form === 'single'"
-        type="button"
-        class="btn-primary"
-        :disabled="busy"
-        @click="uploadSingle"
-      >
-        {{ busy ? '正在提交…' : '提交登记' }}
-      </button>
-      <button
         v-else-if="form === 'customer'"
         type="button"
-        class="btn-primary"
+        class="btn-beike-green"
         :disabled="busy"
         @click="uploadCustomer"
       >
@@ -1122,26 +1305,47 @@ defineExpose({ refresh: refreshPage })
         <h3>{{ nextStep.title }}</h3>
         <p>{{ nextStep.description }}</p>
         <p v-if="confirmationLoading" role="status">正在核对当前人工确认队列…</p>
-        <p v-else-if="confirmationFailed">待确认队列暂未加载，请到登记记录核对。</p>
+        <p v-else-if="confirmationFailed">
+          待确认队列暂未加载，请到「操作日志 → 夸克登记记录」核对。
+        </p>
         <button
           v-if="nextStep.action && !confirmationLoading"
           type="button"
-          class="line-action solid"
+          class="btn-beike-green"
+          style="height: 34px; margin-top: 10px; padding: 0 14px; font-size: 13px"
           @click="followNextStep"
         >
           {{ nextActionLabel }}
         </button>
       </section>
       <section class="detail-section">
-        <h3>授权状态</h3>
-        <dl class="detail-fields">
+        <div class="detail-section-header">
+          <h3>授权状态</h3>
+          <button
+            v-if="global && !editingStatus"
+            type="button"
+            class="table-text-action beike-green"
+            @click="startEditStatus"
+          >
+            人工修改
+          </button>
+        </div>
+        <dl v-if="!editingStatus || !global" class="detail-fields">
           <dt>关联情况</dt>
           <dd>{{ current.linked_at ? '已关联' : '待关联' }}</dd>
           <dt>所属平台结果</dt>
           <dd>{{ current.platform_auth || '待结果同步' }}</dd>
-          <dt>标签 / 客户等级</dt>
+          <dt>账号等级</dt>
           <dd>
-            {{ current.customer_level === '2' ? '25年账号' : levelText(current.customer_level) }}
+            <template v-if="resolvedAccountLevel(current)">
+              <span class="account-level-badge">{{
+                formatLevelLabel(resolvedAccountLevel(current))
+              }}</span>
+              <span v-if="current.customer_level === '2'" style="margin-left: 6px; color: #64748b">
+                （25年账号）
+              </span>
+            </template>
+            <template v-else>{{ displayAccountLevel(current) }}</template>
           </dd>
           <dt>提交授权时间</dt>
           <dd>{{ current.submit_auth_at || '—' }}</dd>
@@ -1154,6 +1358,189 @@ defineExpose({ refresh: refreshPage })
             携程 {{ authText(current.auth_ctrip) }}
           </dd>
         </dl>
+        <div v-else class="quark-edit-card">
+          <div class="quark-edit-field">
+            <span class="quark-edit-label">所属平台结果（{{ current.platform }}）</span>
+            <div class="quark-pill-group" role="group" aria-label="所属平台结果">
+              <button
+                v-for="opt in authChoiceOptions"
+                :key="opt.value || 'empty'"
+                type="button"
+                class="quark-pill"
+                :class="[opt.tone, { active: editForm[primaryAuthKey] === opt.value }]"
+                :disabled="savingStatus"
+                @click="selectPrimaryAuth(opt.value)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <div class="quark-edit-field">
+            <span class="quark-edit-label">关联情况</span>
+            <div class="quark-pill-group" role="group" aria-label="关联情况">
+              <button
+                type="button"
+                class="quark-pill wait"
+                :class="{ active: !editForm.linked }"
+                :disabled="savingStatus"
+                @click="selectLinkedState(false)"
+              >
+                待关联
+              </button>
+              <button
+                type="button"
+                class="quark-pill ok"
+                :class="{ active: editForm.linked }"
+                :disabled="savingStatus"
+                @click="selectLinkedState(true)"
+              >
+                已关联
+              </button>
+            </div>
+          </div>
+
+          <div class="quark-edit-field">
+            <span class="quark-edit-label">提交授权时间</span>
+            <div class="quark-time-row">
+              <el-date-picker
+                v-model="editForm.submit_auth_at"
+                type="datetime"
+                value-format="YYYY-MM-DD HH:mm:ss"
+                format="YYYY-MM-DD HH:mm:ss"
+                placeholder="选择提交授权时间"
+                clearable
+                style="flex: 1; min-width: 0"
+                :disabled="savingStatus"
+              />
+              <button
+                type="button"
+                class="btn-glass quark-now-btn"
+                :disabled="savingStatus"
+                @click="editForm.submit_auth_at = nowBeijingDateTime()"
+              >
+                此刻
+              </button>
+            </div>
+          </div>
+
+          <div v-if="editForm.linked" class="quark-edit-field">
+            <span class="quark-edit-label">后台关联时间</span>
+            <div class="quark-time-row">
+              <el-date-picker
+                v-model="editForm.linked_at"
+                type="datetime"
+                value-format="YYYY-MM-DD HH:mm:ss"
+                format="YYYY-MM-DD HH:mm:ss"
+                placeholder="选择后台关联时间"
+                clearable
+                style="flex: 1; min-width: 0"
+                :disabled="savingStatus"
+              />
+              <button
+                type="button"
+                class="btn-glass quark-now-btn"
+                :disabled="savingStatus"
+                @click="editForm.linked_at = nowBeijingDateTime()"
+              >
+                此刻
+              </button>
+            </div>
+          </div>
+
+          <div class="quark-edit-field">
+            <span class="quark-edit-label">账号等级</span>
+            <el-select
+              v-model="editForm.account_level"
+              filterable
+              allow-create
+              default-first-option
+              clearable
+              placeholder="选择或输入账号等级（S / A / B / C / D）"
+              style="width: 100%"
+              :disabled="savingStatus"
+            >
+              <el-option label="无（清空）" value="" />
+              <el-option label="S 级" value="S" />
+              <el-option label="A 级" value="A" />
+              <el-option label="B 级" value="B" />
+              <el-option label="C 级" value="C" />
+              <el-option label="D 级" value="D" />
+            </el-select>
+          </div>
+
+          <div class="quark-edit-field">
+            <span class="quark-edit-label">客户标签</span>
+            <el-select
+              v-model="editForm.customer_level"
+              filterable
+              allow-create
+              default-first-option
+              clearable
+              placeholder="选择或输入客户标签"
+              style="width: 100%"
+              :disabled="savingStatus"
+            >
+              <el-option label="无（清空）" value="" />
+              <el-option label="25年账号（2）" value="2" />
+              <el-option label="高价值" value="高价值" />
+            </el-select>
+          </div>
+
+          <div class="quark-edit-extra">
+            <button
+              type="button"
+              class="table-text-action"
+              :disabled="savingStatus"
+              @click="moreChannelsOpen = !moreChannelsOpen"
+            >
+              {{ moreChannelsOpen ? '收起其他渠道结果 ▲' : '调整其他渠道结果 ▼' }}
+            </button>
+            <div v-if="moreChannelsOpen" class="quark-extra-grid">
+              <div v-for="ch in otherChannels" :key="ch.key" class="quark-edit-field">
+                <span class="quark-edit-label">{{ ch.label }}</span>
+                <el-select v-model="editForm[ch.key]" style="width: 100%" :disabled="savingStatus">
+                  <el-option
+                    v-for="opt in authChoiceOptions"
+                    :key="opt.value || 'empty'"
+                    :label="opt.label"
+                    :value="opt.value"
+                  />
+                </el-select>
+              </div>
+            </div>
+          </div>
+
+          <div class="quark-edit-field">
+            <span class="quark-edit-label">修改备注（选填）</span>
+            <el-input
+              v-model="editForm.note"
+              maxlength="200"
+              clearable
+              placeholder="如：核对夸克后台截图与关联记录后修正"
+              :disabled="savingStatus"
+            />
+          </div>
+
+          <div class="quark-edit-actions">
+            <button
+              type="button"
+              class="btn-glass"
+              :disabled="savingStatus"
+              @click="cancelEditStatus"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              class="btn-beike-green"
+              :disabled="savingStatus"
+              @click="saveStatusEdit"
+            >
+              {{ savingStatus ? '正在保存…' : '保存修改' }}
+            </button>
+          </div>
+        </div>
       </section>
       <section class="detail-section">
         <h3>登记资料</h3>
@@ -1161,9 +1548,10 @@ defineExpose({ refresh: refreshPage })
           <dt>机构 / 性质</dt>
           <dd>
             {{ aliasOrgName(current.org_name, organizations, global) }} /
-            {{ current.nature || '待认领' }}
+            <span v-if="current.nature === '高价值账号'" class="hv-nature-badge">高价值账号</span>
+            <template v-else>{{ current.nature || '待认领' }}</template>
           </dd>
-          <dt>登记人</dt>
+          <dt>建联人</dt>
           <dd>{{ current.reporter || '—' }}</dd>
           <dt>夸克昵称</dt>
           <dd>{{ current.quark_nickname || '—' }}</dd>
@@ -1210,6 +1598,87 @@ defineExpose({ refresh: refreshPage })
       </p>
     </template>
   </el-drawer>
+
+  <el-dialog
+    v-if="!form"
+    v-model="hvSyncOpen"
+    title="高价值账号自动校准结果"
+    width="min(560px, 92vw)"
+    align-center
+  >
+    <div v-if="hvSyncResult" class="hv-sync-summary">
+      <div class="hv-sync-metrics">
+        <div class="hv-metric-card">
+          <span>高价值专用库总数</span>
+          <strong>{{ count(hvSyncResult.hv_total) }}</strong>
+        </div>
+        <div class="hv-metric-card">
+          <span>授权列表命中条数</span>
+          <strong>{{ count(hvSyncResult.matched) }}</strong>
+        </div>
+        <div class="hv-metric-card highlight">
+          <span>本次新标记高价值</span>
+          <strong>{{ count(hvSyncResult.updated) }}</strong>
+        </div>
+        <div class="hv-metric-card">
+          <span>原已为高价值账号</span>
+          <strong>{{ count(hvSyncResult.already_marked) }}</strong>
+        </div>
+      </div>
+      <p v-if="hvSyncResult.hv_total === 0" class="quark-hint">
+        「高价值账号管理」专用数据库中暂无账号数据，请先前往顶栏「高价值账号管理」导入后再执行自动校准。
+      </p>
+      <div v-if="hvSyncResult.skipped > 0" class="hv-sync-conflicts">
+        <p class="hv-sync-conflict-title">
+          以下 {{ hvSyncResult.skipped }} 条记录因同主页已存在高价值账号而跳过：
+        </p>
+        <ul>
+          <li v-for="c in hvSyncResult.conflicts" :key="c.id">
+            #{{ c.id }} · {{ c.platform }} · {{ c.nickname || c.homepage }} — {{ c.reason }}
+          </li>
+        </ul>
+      </div>
+    </div>
+    <template #footer>
+      <button type="button" class="btn-beike-green" @click="hvSyncOpen = false">确定</button>
+    </template>
+  </el-dialog>
+
+  <el-dialog
+    v-if="!form"
+    v-model="levelSyncOpen"
+    title="账号等级自动校准结果"
+    width="min(560px, 92vw)"
+    align-center
+  >
+    <div v-if="levelSyncResult" class="hv-sync-summary">
+      <div class="hv-sync-metrics">
+        <div class="hv-metric-card">
+          <span>评级校准库有效等级总数</span>
+          <strong>{{ count(levelSyncResult.rating_total) }}</strong>
+        </div>
+        <div class="hv-metric-card">
+          <span>授权列表命中条数</span>
+          <strong>{{ count(levelSyncResult.matched) }}</strong>
+        </div>
+        <div class="hv-metric-card highlight">
+          <span>本次更新账号等级</span>
+          <strong>{{ count(levelSyncResult.updated) }}</strong>
+        </div>
+        <div class="hv-metric-card">
+          <span>原等级已一致</span>
+          <strong>{{ count(levelSyncResult.already_matched) }}</strong>
+        </div>
+      </div>
+      <p v-if="levelSyncResult.rating_total === 0" class="quark-hint">
+        「账号评级校准数据库」中暂无带有效主页链接和等级的记录，请先前往个人中心「数据库 →
+        账号评级校准」同步后再执行自动校准。
+      </p>
+    </div>
+    <template #footer>
+      <button type="button" class="btn-beike-green" @click="levelSyncOpen = false">确定</button>
+    </template>
+  </el-dialog>
 </template>
 
 <style scoped>
@@ -1257,5 +1726,187 @@ defineExpose({ refresh: refreshPage })
   white-space: normal;
   overflow: visible;
   text-overflow: clip;
+}
+.row-actions-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+.table-text-action.accent {
+  color: #2563eb;
+  font-weight: 600;
+}
+.detail-section-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 22px 0 12px;
+}
+.account-sample-drawer .detail-section-header h3 {
+  margin: 0;
+}
+.quark-edit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(248, 251, 255, 0.94), rgba(241, 246, 255, 0.88));
+  border: 1px solid rgba(191, 212, 242, 0.85);
+}
+.quark-edit-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.quark-edit-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+}
+.quark-pill-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.quark-pill {
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid #cbd5e1;
+  background: rgba(255, 255, 255, 0.9);
+  color: #475569;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+.quark-pill:hover:not(:disabled) {
+  border-color: #94a3b8;
+  color: #0f172a;
+}
+.quark-pill.active.ok {
+  background: #ecfdf5;
+  border-color: #10b981;
+  color: #047857;
+  font-weight: 600;
+}
+.quark-pill.active.wait {
+  background: #eff6ff;
+  border-color: #3b82f6;
+  color: #1d4ed8;
+  font-weight: 600;
+}
+.quark-pill.active.no {
+  background: #fef2f2;
+  border-color: #ef4444;
+  color: #b91c1c;
+  font-weight: 600;
+}
+.quark-time-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.quark-now-btn {
+  height: 32px;
+  padding: 0 12px;
+  font-size: 12px;
+  flex-shrink: 0;
+}
+.quark-edit-extra {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+.quark-extra-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@media (max-width: 560px) {
+  .quark-extra-grid {
+    grid-template-columns: 1fr;
+  }
+}
+.quark-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+  border-top: 1px dashed rgba(203, 218, 240, 0.9);
+}
+.hv-nature-badge {
+  display: inline-flex;
+  align-items: center;
+  width: fit-content;
+  margin-top: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #b45309;
+  background: linear-gradient(155deg, #fffbeb, #fef3c7);
+  border: 1px solid rgba(245, 158, 11, 0.45);
+}
+.account-level-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #047857;
+  background: linear-gradient(155deg, #ecfdf5, #d1fae5);
+  border: 1px solid rgba(16, 185, 129, 0.4);
+}
+.hv-sync-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.hv-metric-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.hv-metric-card span {
+  font-size: 12px;
+  color: #64748b;
+}
+.hv-metric-card strong {
+  font-size: 20px;
+  font-weight: 700;
+  color: #0f172a;
+}
+.hv-metric-card.highlight {
+  background: linear-gradient(155deg, #ecfdf5, #f0fdf4);
+  border-color: rgba(16, 185, 129, 0.45);
+}
+.hv-metric-card.highlight strong {
+  color: #047857;
+}
+.hv-sync-conflicts {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  font-size: 12.5px;
+  color: #92400e;
+}
+.hv-sync-conflict-title {
+  margin: 0 0 6px;
+  font-weight: 600;
+}
+.hv-sync-conflicts ul {
+  margin: 0;
+  padding-left: 18px;
 }
 </style>

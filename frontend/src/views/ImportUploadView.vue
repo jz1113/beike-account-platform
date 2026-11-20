@@ -64,8 +64,7 @@ const downloadTemplate = () =>
         </div>
         <section class="history-template-download">
           <el-button
-            type="success"
-            plain
+            class="btn-beike-green-soft"
             :icon="Download"
             :loading="downloading"
             @click="downloadTemplate"
@@ -129,7 +128,7 @@ const downloadTemplate = () =>
       </div>
       <el-button
         class="import-submit"
-        type="primary"
+        :class="kind === 'HISTORY' ? 'btn-beike-green' : 'btn-supplier-white'"
         :loading="busy"
         :disabled="!file"
         @click="emit('upload')"

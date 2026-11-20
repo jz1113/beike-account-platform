@@ -306,6 +306,10 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 		}
 		pl, key, linkErr := normalize.HomepageURL(p.URL)
 		p.Platform, p.Key = pl, key
+		if linkErr == nil && key != "" {
+			// 自动截断主页链接 ? 及之后的分享参数，统一保存规范主页链接。
+			p.URL = key
+		}
 		if kind == "HISTORY" {
 			source := normalize.Platform(v[0])
 			if !normalize.IsSupportedPlatform(source) {
@@ -327,6 +331,8 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 			}
 			if p.Nickname == "" {
 				reasons = append(reasons, "账号昵称不能为空")
+			} else if normalize.ContainsEmoji(p.Nickname) {
+				reasons = append(reasons, "账号昵称不能包含表情符号，请删除表情后重新导入")
 			}
 			if linkErr != nil {
 				reasons = append(reasons, linkErr.Error())

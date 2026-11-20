@@ -94,7 +94,7 @@ defineExpose({ refresh })
     </div>
     <footer class="admission-footer">
       <span>已入库记录不受本次修改影响</span>
-      <el-button type="primary" :loading="busy" :disabled="incomplete()" @click="save">
+      <el-button class="btn-beike-green" :loading="busy" :disabled="incomplete()" @click="save">
         保存设置
       </el-button>
     </footer>

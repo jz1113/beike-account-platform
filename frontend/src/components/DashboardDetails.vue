@@ -288,7 +288,11 @@ watch(
         {{ detailLabel(state) }} · 数据明细 <small>共 {{ total.toLocaleString() }} 条</small>
       </h3>
       <div class="panel-heading-actions">
-        <el-button :icon="Download" :loading="downloading" @click="downloadTable"
+        <el-button
+          :class="global ? 'btn-beike-green' : 'btn-supplier-white'"
+          :icon="Download"
+          :loading="downloading"
+          @click="downloadTable"
           >下载表格</el-button
         >
       </div>
@@ -369,7 +373,7 @@ watch(
       description="贝壳上传评级表并同步后，本机构账号的客户审核结果会显示在这里。可切换时间维度为「分发数据时间」或清空日期筛选。"
     /><el-table
       :data="rows"
-      v-loading="loading"
+      v-loading="loading && !rows.length"
       stripe
       :empty-text="isDistributionState ? '当前筛选下暂无校准账号' : '当前条件下暂无账号'"
       header-cell-class-name="detail-table-header"
@@ -476,7 +480,7 @@ watch(
           ><el-button
             v-if="row.distribute_time"
             link
-            type="primary"
+            class="beike-green"
             @click="openRating(row as RatingAccount)"
             >修正</el-button
           ></template

@@ -24,14 +24,10 @@ func requireImporter(u platform.User) error {
 	return platform.ErrForbidden
 }
 
-// Template 下载供应商导入模板。
+// Template 下载供应商导入模板（11 列，已移除账号性质列）。
 func Template(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := requireImporter(u); err != nil {
 		return err
-	}
-	nature := r.URL.Query().Get("nature")
-	if nature != natureNormal && nature != natureHigh {
-		nature = natureNormal
 	}
 	f := excelize.NewFile()
 	defer f.Close()
@@ -42,12 +38,8 @@ func Template(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := f.SetSheetRow("Sheet1", "A1", &header); err != nil {
 		return err
 	}
-	sample := []any{nature}
-	if err := f.SetSheetRow("Sheet1", "A2", &sample); err != nil {
-		return err
-	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="quark-%s.xlsx"`, nature))
+	w.Header().Set("Content-Disposition", `attachment; filename="quark-supplier-template.xlsx"`)
 	return f.Write(w)
 }
 
@@ -79,7 +71,6 @@ func SupplierBatch(w http.ResponseWriter, r *http.Request, u platform.User) erro
 	if err != nil {
 		return err
 	}
-	nature := strings.TrimSpace(r.FormValue("nature"))
 	path, err := formExcel(r, "file")
 	if err != nil {
 		return err
@@ -89,7 +80,7 @@ func SupplierBatch(w http.ResponseWriter, r *http.Request, u platform.User) erro
 	if err != nil {
 		return err
 	}
-	rows, err := ParseSupplier(r.Context(), path, nature, images)
+	rows, err := ParseSupplier(r.Context(), path, images)
 	if err != nil {
 		return err
 	}
@@ -125,7 +116,7 @@ func SupplierSingle(w http.ResponseWriter, r *http.Request, u platform.User) err
 		return platform.Invalid("截图读取失败")
 	}
 	row := SupplierRow{
-		RowNo: 1, Nature: strings.TrimSpace(r.FormValue("nature")), Reporter: strings.TrimSpace(r.FormValue("reporter")),
+		RowNo: 1, Nature: natureNormal, Reporter: strings.TrimSpace(r.FormValue("reporter")),
 		SupplierSubmitText: strings.TrimSpace(r.FormValue("supplier_submit_text")), QuarkNickname: strings.TrimSpace(r.FormValue("quark_nickname")),
 		QuarkID: strings.TrimSpace(r.FormValue("quark_id")), Domain: strings.TrimSpace(r.FormValue("domain")),
 		Platform: strings.TrimSpace(r.FormValue("platform")), ExternalNickname: strings.TrimSpace(r.FormValue("external_nickname")),
@@ -136,7 +127,7 @@ func SupplierSingle(w http.ResponseWriter, r *http.Request, u platform.User) err
 	if strings.Contains(header.Filename, "://") {
 		return platform.Invalid("请上传图片文件")
 	}
-	if reason := validateSupplier(&row, row.Nature, images); reason != "" {
+	if reason := validateSupplier(&row, images); reason != "" {
 		return platform.Invalid(reason)
 	}
 	result, err := ApplySupplier(r.Context(), u, orgID, header.Filename, []SupplierRow{row})
@@ -161,6 +152,8 @@ func firstReason(batchID int64, r *http.Request, u platform.User) string {
 	return raw
 }
 
+const authViewSelect = `SELECT a.id,o.name AS org_name,a.nature,a.reporter,a.quark_nickname,a.quark_id,a.domain,a.platform,a.external_nickname,a.external_id,a.homepage,a.supplier_level,COALESCE(to_char(a.submit_auth_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'') AS submit_auth_at,CASE WHEN a.linked_at IS NULL THEN '' ELSE to_char(a.linked_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') END AS linked_at,CASE a.platform WHEN '抖音' THEN a.auth_douyin WHEN '小红书' THEN a.auth_xiaohongshu ELSE '' END AS platform_auth,a.auth_douyin,a.auth_xiaohongshu,a.auth_dianping,a.auth_ctrip,a.customer_level,a.account_level,(a.screenshot_key<>'') AS has_screenshot FROM quark_authorizations a JOIN organizations o ON o.id=a.org_id`
+
 func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	where, args := quarkFilters(r, u)
 	var total int64
@@ -181,7 +174,7 @@ func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		listWhere += fmt.Sprintf(" AND a.id<$%d", len(listArgs))
 	}
 	listArgs = append(listArgs, limit)
-	sql := fmt.Sprintf(`SELECT a.id,o.name AS org_name,a.nature,a.reporter,a.quark_nickname,a.quark_id,a.domain,a.platform,a.external_nickname,a.external_id,a.homepage,a.supplier_level,COALESCE(to_char(a.submit_auth_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'') AS submit_auth_at,CASE WHEN a.linked_at IS NULL THEN '' ELSE to_char(a.linked_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') END AS linked_at,CASE a.platform WHEN '抖音' THEN a.auth_douyin WHEN '小红书' THEN a.auth_xiaohongshu ELSE '' END AS platform_auth,a.auth_douyin,a.auth_xiaohongshu,a.auth_dianping,a.auth_ctrip,a.customer_level,(a.screenshot_key<>'') AS has_screenshot FROM quark_authorizations a JOIN organizations o ON o.id=a.org_id WHERE %s ORDER BY a.id DESC LIMIT $%d`, listWhere, len(listArgs))
+	sql := fmt.Sprintf(`%s WHERE %s ORDER BY a.id DESC LIMIT $%d`, authViewSelect, listWhere, len(listArgs))
 	items, err := platform.QueryRecords(r.Context(), u, sql, listArgs...)
 	if err != nil {
 		return err
@@ -190,11 +183,42 @@ func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	return nil
 }
 
+// UpdateAuthorization 供高级管理员人工修改单条授权状态、关联情况及业务时间。
+func UpdateAuthorization(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
+		return err
+	}
+	id := platform.PathID(r)
+	if id <= 0 {
+		return platform.Invalid("无效的授权记录 ID")
+	}
+	var in ManualUpdateInput
+	if err := platform.Decode(r, &in); err != nil {
+		return err
+	}
+	if !beginWrite(w) {
+		return nil
+	}
+	defer func() { <-writeSlots }()
+	if _, err := ManualUpdate(r.Context(), u, id, in); err != nil {
+		return err
+	}
+	items, err := platform.QueryRecords(r.Context(), u, authViewSelect+` WHERE a.id=$1`, id)
+	if err != nil {
+		return err
+	}
+	if len(items) == 0 {
+		return pgx.ErrNoRows
+	}
+	platform.Respond(w, 200, map[string]any{"item": items[0]})
+	return nil
+}
+
 func quarkFilters(r *http.Request, u platform.User) (string, []any) {
 	args := []any{}
 	where := []string{"1=1"}
 	if !u.Global() {
-		where = append(where, "a.nature<>''")
+		where = append(where, "a.nature<>'' AND NOT (a.source='CUSTOMER' AND a.quark_id='')")
 	}
 	if orgID := platform.QueryID(r, "org_id"); orgID > 0 && u.Global() {
 		args = append(args, orgID)
@@ -243,6 +267,10 @@ func quarkFilters(r *http.Request, u platform.User) (string, []any) {
 	if tag == "year_2025" {
 		where = append(where, "a.customer_level='2'")
 	}
+	if acctLevel := strings.TrimSpace(r.URL.Query().Get("account_level")); acctLevel != "" {
+		args = append(args, acctLevel)
+		where = append(where, fmt.Sprintf("UPPER(a.account_level)=UPPER($%d)", len(args)))
+	}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
 		args = append(args, "%"+q+"%")
 		n := len(args)
@@ -255,7 +283,7 @@ func Summary(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	scope := "TRUE"
 	args := []any{}
 	if !u.Global() {
-		scope = "nature<>''"
+		scope = "nature<>'' AND NOT (source='CUSTOMER' AND quark_id='')"
 	} else if raw := strings.TrimSpace(r.URL.Query().Get("org_id")); raw != "" {
 		orgID, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || orgID <= 0 {
@@ -390,11 +418,11 @@ func visible(r *http.Request, u platform.User, id int64) error {
 }
 
 func hideUnclaimed(tx pgx.Tx, r *http.Request, u platform.User, id int64) error {
-	var nature string
-	if err := tx.QueryRow(r.Context(), `SELECT nature FROM quark_authorizations WHERE id=$1`, id).Scan(&nature); err != nil {
+	var nature, source, quarkID string
+	if err := tx.QueryRow(r.Context(), `SELECT nature,source,quark_id FROM quark_authorizations WHERE id=$1`, id).Scan(&nature, &source, &quarkID); err != nil {
 		return err
 	}
-	if nature == "" && !u.Global() {
+	if (nature == "" || (source == sourceCustomer && quarkID == "")) && !u.Global() {
 		return pgx.ErrNoRows
 	}
 	return nil

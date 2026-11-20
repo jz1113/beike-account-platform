@@ -32,7 +32,7 @@ const (
 )
 
 var supplierHeaders = []string{
-	"账号性质", "提报人", "提交授权时间", "夸克昵称", "夸克ID", "领域选择",
+	"建联人", "提交授权时间", "夸克昵称", "夸克ID", "领域选择",
 	"平台", "外站昵称", "外站id", "外站主页链接", "账号等级", "私信截图",
 }
 
@@ -161,11 +161,8 @@ func scanSheet(ctx context.Context, f *excelize.File, name string, header []stri
 	return nil
 }
 
-// ParseSupplier 读取供应商 12 列模板。nature 是本次导入选定的账号性质。
-func ParseSupplier(ctx context.Context, path, nature string, images map[string][]byte) ([]SupplierRow, error) {
-	if nature != natureNormal && nature != natureHigh {
-		return nil, platform.Invalid("账号性质只能是普通账号或高价值账号")
-	}
+// ParseSupplier 读取供应商 11 列模板（无需人工选择账号性质，默认先入普通账号并由高价值校准识别）。
+func ParseSupplier(ctx context.Context, path string, images map[string][]byte) ([]SupplierRow, error) {
 	f, err := openWorkbook(path)
 	if err != nil {
 		return nil, err
@@ -181,23 +178,22 @@ func ParseSupplier(ctx context.Context, path, nature string, images map[string][
 	seenURL := map[string]int{}
 	seenExt := map[string]int{}
 	err = scanSheet(ctx, f, sheets[0], supplierHeaders, &remaining, func(rowNo int, raw []string) {
-		item := SupplierRow{RowNo: rowNo}
-		item.Nature = normalize.TrimCell(raw, 0)
-		if item.Nature == "" {
-			item.Nature = nature
+		item := SupplierRow{
+			RowNo:              rowNo,
+			Nature:             natureNormal,
+			Reporter:           normalize.TrimCell(raw, 0),
+			SupplierSubmitText: normalize.TrimCell(raw, 1),
+			QuarkNickname:      normalize.TrimCell(raw, 2),
+			QuarkID:            normalize.TrimCell(raw, 3),
+			Domain:             normalize.TrimCell(raw, 4),
+			Platform:           normalize.TrimCell(raw, 5),
+			ExternalNickname:   normalize.TrimCell(raw, 6),
+			ExternalID:         normalize.TrimCell(raw, 7),
+			Homepage:           normalize.TrimCell(raw, 8),
+			SupplierLevel:      normalize.TrimCell(raw, 9),
+			Screenshot:         normalize.TrimCell(raw, 10),
 		}
-		item.Reporter = normalize.TrimCell(raw, 1)
-		item.SupplierSubmitText = normalize.TrimCell(raw, 2)
-		item.QuarkNickname = normalize.TrimCell(raw, 3)
-		item.QuarkID = normalize.TrimCell(raw, 4)
-		item.Domain = normalize.TrimCell(raw, 5)
-		item.Platform = normalize.TrimCell(raw, 6)
-		item.ExternalNickname = normalize.TrimCell(raw, 7)
-		item.ExternalID = normalize.TrimCell(raw, 8)
-		item.Homepage = normalize.TrimCell(raw, 9)
-		item.SupplierLevel = normalize.TrimCell(raw, 10)
-		item.Screenshot = normalize.TrimCell(raw, 11)
-		item.Reason = validateSupplier(&item, nature, images)
+		item.Reason = validateSupplier(&item, images)
 		if item.Reason == "" {
 			if prev, ok := seenQuark[item.QuarkID]; ok {
 				item.Reason = "本文件夸克ID与第 " + strconv.Itoa(prev) + " 行重复"
@@ -235,12 +231,16 @@ func ParseSupplier(ctx context.Context, path, nature string, images map[string][
 	return out, nil
 }
 
-func validateSupplier(item *SupplierRow, nature string, images map[string][]byte) string {
-	if item.Nature != nature {
-		return "账号性质须为" + nature
-	}
+func validateSupplier(item *SupplierRow, images map[string][]byte) string {
+	item.Nature = natureNormal
 	if item.Reporter == "" || item.QuarkNickname == "" || item.QuarkID == "" || item.ExternalNickname == "" || item.ExternalID == "" || item.Homepage == "" {
-		return "提报人、夸克昵称、夸克ID、外站昵称、外站id、外站主页链接都不能为空"
+		return "建联人、夸克昵称、夸克ID、外站昵称、外站id、外站主页链接都不能为空"
+	}
+	if normalize.ContainsEmoji(item.ExternalNickname) {
+		return "外站昵称不能包含表情符号，请删除表情后重新导入"
+	}
+	if normalize.ContainsEmoji(item.QuarkNickname) {
+		return "夸克昵称不能包含表情符号，请删除表情后重新导入"
 	}
 	if utf8.RuneCountInString(item.QuarkID) > 128 || utf8.RuneCountInString(item.ExternalID) > 128 {
 		return "夸克ID或外站id过长"
@@ -440,6 +440,7 @@ func parseShanghaiTime(raw string) (time.Time, bool) {
 	}
 	for _, layout := range []string{
 		"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02",
+		"2006-01-02T15:04:05", "2006-01-02T15:04",
 		"2006/01/02 15:04:05", "2006/1/2 15:04:05", "2006/01/02",
 	} {
 		if parsed, err := time.ParseInLocation(layout, raw, loc); err == nil {

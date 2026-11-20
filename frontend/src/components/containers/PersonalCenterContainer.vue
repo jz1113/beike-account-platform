@@ -12,6 +12,7 @@ import {
 import InlineImportBanner from '../InlineImportBanner.vue'
 import {
   adminManagePages,
+  homePageOf,
   type BusinessLine,
   type CenterNavGroup,
   type CenterNavIconKey
@@ -32,6 +33,7 @@ const ExportsView = defineAsyncComponent(() => import('../../views/ExportsView.v
 const AdminView = defineAsyncComponent(() => import('../../views/AdminView.vue'))
 const SettingsView = defineAsyncComponent(() => import('../../views/SettingsView.vue'))
 const LogsView = defineAsyncComponent(() => import('../../views/LogsView.vue'))
+const QuarkBatchesView = defineAsyncComponent(() => import('../../views/QuarkBatchesView.vue'))
 const ProfileView = defineAsyncComponent(() => import('../../views/ProfileView.vue'))
 const ImportRowsDialog = defineAsyncComponent(() => import('../ImportRowsDialog.vue'))
 
@@ -69,6 +71,8 @@ defineProps<{
   historyTab: string
   dashboardPreset?: { day?: string; detail?: string }
   dashboardKey: number
+  quarkConfirmationId: number
+  quarkConfirmCount: number | null
   centerNavGroups: CenterNavGroup[]
 }>()
 
@@ -89,6 +93,8 @@ const emit = defineEmits<{
   relogin: []
   reloadDirectory: []
   retryImport: [row: any]
+  retried: [jobId: number]
+  refreshCounts: []
   failures: [batchId?: number]
   closeImport: []
   downloadExport: [row: any]
@@ -126,18 +132,14 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
   <div class="lg-center-shell">
     <aside class="lg-sidebar glass-panel" aria-label="个人中心导航">
       <div class="lg-sidebar-top">
-        <div class="lg-sidebar-brand">
-          <img src="/app_logo.png?v=20261007" alt="贝壳新媒体" />
-          <span>贝壳新媒体</span>
-        </div>
         <button
           type="button"
-          class="btn-back-accent is-compact"
-          @click="emit('go', line === 'quark' ? 'quark' : 'accounts')"
+          class="btn-back-accent lg-sidebar-back-btn"
+          @click="emit('go', homePageOf(line))"
         >
           <svg
-            width="14"
-            height="14"
+            width="15"
+            height="15"
             viewBox="0 0 24 24"
             fill="none"
             stroke="currentColor"
@@ -148,16 +150,8 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
           >
             <polyline points="15 18 9 12 15 6" />
           </svg>
-          工作台
+          返回工作台
         </button>
-      </div>
-
-      <div class="lg-sidebar-identity">
-        <span class="lg-user-avatar" aria-hidden="true">{{ userInitial }}</span>
-        <div class="lg-sidebar-identity-copy">
-          <b>{{ me.nickname || me.username }}</b>
-          <span>{{ me.org_name }} · {{ roleNames[me.role] }}</span>
-        </div>
       </div>
 
       <nav class="lg-sidebar-nav">
@@ -176,11 +170,26 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
               <el-icon :size="16"><component :is="navIcons[item.iconKey]" /></el-icon>
               <span>{{ item.label }}</span>
             </span>
+            <span
+              v-if="
+                item.id === 'logs' && typeof quarkConfirmCount === 'number' && quarkConfirmCount > 0
+              "
+              class="track-count"
+            >
+              {{ quarkConfirmCount }}
+            </span>
           </button>
         </div>
       </nav>
 
       <div class="lg-sidebar-footer">
+        <div class="lg-sidebar-identity">
+          <span class="lg-user-avatar" aria-hidden="true">{{ userInitial }}</span>
+          <div class="lg-sidebar-identity-copy">
+            <b>{{ me.nickname || me.username }}</b>
+            <span>{{ me.org_name }} · {{ roleNames[me.role] }}</span>
+          </div>
+        </div>
         <button type="button" class="btn-danger-soft" style="width: 100%" @click="emit('signOut')">
           <svg
             width="16"
@@ -373,6 +382,43 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
         </div>
       </header>
 
+      <header
+        v-else-if="page === 'logs' || page === 'quark-batches'"
+        class="lg-center-topbar glass-panel"
+      >
+        <div class="glass-track" role="tablist" aria-label="操作日志与夸克登记记录">
+          <button
+            v-if="manage"
+            type="button"
+            class="track-item"
+            :class="{ active: page === 'logs' }"
+            @click="emit('go', 'logs')"
+          >
+            操作记录
+          </button>
+          <button
+            type="button"
+            class="track-item"
+            :class="{ active: page === 'quark-batches' }"
+            @click="emit('go', 'quark-batches')"
+          >
+            夸克登记记录
+            <span
+              v-if="typeof quarkConfirmCount === 'number' && quarkConfirmCount > 0"
+              class="track-count"
+            >
+              {{ quarkConfirmCount }}
+            </span>
+          </button>
+        </div>
+        <div class="lg-center-topbar-right">
+          <button type="button" class="btn-glass" :disabled="loading" @click="emit('refreshPage')">
+            <el-icon><Refresh /></el-icon>
+            刷新
+          </button>
+        </div>
+      </header>
+
       <header v-else class="lg-center-topbar glass-panel">
         <h2 class="lg-center-topbar-title">{{ title }}</h2>
         <div class="lg-center-topbar-right">
@@ -520,6 +566,18 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
       />
 
       <LogsView v-if="page === 'logs'" :key="me.id" ref="childView" @loaded="emit('loaded')" />
+
+      <QuarkBatchesView
+        v-if="page === 'quark-batches'"
+        :key="me.id"
+        ref="childView"
+        :global="global"
+        :confirmation-id="quarkConfirmationId"
+        @retried="emit('retried', $event)"
+        @resolved="emit('refreshCounts')"
+        @navigate="(target, preset) => emit('navigatePreset', target, preset)"
+        @loaded="emit('loaded')"
+      />
     </main>
 
     <ImportRowsDialog

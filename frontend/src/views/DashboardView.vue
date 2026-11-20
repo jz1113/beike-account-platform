@@ -623,7 +623,7 @@ defineExpose({ refresh: load })
           <el-button @click="clearDashboard()">重置</el-button>
           <el-button
             v-if="global"
-            type="success"
+            class="btn-beike-green"
             :icon="Download"
             :loading="busy"
             @click="dashboardExport"

@@ -149,6 +149,8 @@ def archive_files(data_dir, archive):
 
 
 def backup(args):
+    if args.keep < 1:
+        raise ValueError('--keep 必须至少为 1')
     root = args.root.resolve()
     if root == Path('/srv/beike-platform/backups'):
         subprocess.run(['mountpoint','-q','/srv/beike-platform'],check=True)
@@ -159,6 +161,10 @@ def backup(args):
     oss = Oss()
     with (root/'.backup.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # 在排他锁内清理上次异常中断残留的临时目录，避免堆积占满空间。
+        for stale in root.glob('.incomplete-*'):
+            if stale.is_dir() and not stale.is_symlink():
+                shutil.rmtree(stale)
         stamp = datetime.datetime.now(datetime.timezone.utc).strftime('%Y%m%dT%H%M%SZ')
         dest = root/stamp
         if dest.exists():
@@ -197,9 +203,16 @@ def backup(args):
             (stage/'manifest.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
             (stage/'COMPLETE').write_text(file_hash(stage/'manifest.json')+'\n')
             os.rename(stage, dest)
-        for old in root.iterdir():
-            if re.fullmatch(r'20\d{6}T\d{6}Z', old.name) and old.is_dir() and (old/'COMPLETE').exists() and old.stat().st_mtime < datetime.datetime.now().timestamp() - 14*86400:
-                shutil.rmtree(old)
+        # 只有新备份完成完整 SHA-256 自检后才删除旧备份，确保始终至少有一份可用副本。
+        read_backup(dest)
+        completed = sorted(
+            p for p in root.iterdir()
+            if re.fullmatch(r'20\d{6}T\d{6}Z', p.name)
+            and p.is_dir() and not p.is_symlink()
+            and (p / 'COMPLETE').is_file()
+        )
+        for old in completed[:-args.keep]:
+            shutil.rmtree(old)
     print(f'{dest}，已保存 {len(objects)} 个截图键，{len(external)} 个外链仅保留引用')
 
 
@@ -282,6 +295,13 @@ def restore(args):
     print(f"恢复完成，已校验 {len(manifest['objects'])} 个截图键")
 
 
+def verify_cmd(args):
+    """校验指定备份目录的清单与全部文件的 SHA-256 完整性。"""
+    source = args.source.resolve(strict=True)
+    manifest = read_backup(source)
+    print(f"校验通过：{source}（{len(manifest['objects'])} 个截图键）")
+
+
 def main():
     os.umask(0o077)
     parser = argparse.ArgumentParser(description=__doc__)
@@ -289,13 +309,16 @@ def main():
     b = commands.add_parser('backup')
     b.add_argument('--root',type=Path,default=Path('/srv/beike-platform/backups'))
     b.add_argument('--database',default='beike_platform')
+    b.add_argument('--keep',type=int,default=1)
     r = commands.add_parser('restore')
     r.add_argument('source',type=Path)
     r.add_argument('--database',required=True)
     for p in (b,r):
         p.add_argument('--data-dir',type=Path,default=Path(os.getenv('DATA_DIR','/srv/beike-platform/app')))
+    v = commands.add_parser('verify')
+    v.add_argument('source',type=Path)
     args = parser.parse_args()
-    (backup if args.mode=='backup' else restore)(args)
+    {'backup': backup, 'restore': restore, 'verify': verify_cmd}[args.mode](args)
 
 
 if __name__=='__main__':

@@ -136,22 +136,18 @@ var matchTables = []matchTable{
 	},
 }
 
-// lookupIndex 按主页链接、平台+ID、平台+昵称索引同一来源的记录。
+// lookupIndex 仅按规范截断后的主页链接索引同一来源的记录。
 type lookupIndex struct {
-	byURL  map[string]internalAccountInfo
-	byID   map[string]internalAccountInfo
-	byNick map[string]internalAccountInfo
+	byURL map[string]internalAccountInfo
 }
 
 func newLookupIndex() lookupIndex {
 	return lookupIndex{
-		byURL:  map[string]internalAccountInfo{},
-		byID:   map[string]internalAccountInfo{},
-		byNick: map[string]internalAccountInfo{},
+		byURL: map[string]internalAccountInfo{},
 	}
 }
 
-// accountIndex 把账号库和历史库分开。同一行先在账号库的三个键里找，都没有才回落历史库。
+// accountIndex 把账号库和历史库分开。同一行先在账号库按主页链接查找，都没有才回落历史库。
 type accountIndex struct {
 	accounts lookupIndex
 	history  lookupIndex
@@ -161,14 +157,6 @@ func putFirst(m map[string]internalAccountInfo, key string, info internalAccount
 	if _, ok := m[key]; !ok {
 		m[key] = info
 	}
-}
-
-func idKey(plat, id string) string {
-	return strings.TrimSpace(plat) + "|" + strings.ToLower(strings.TrimSpace(id))
-}
-
-func nickKey(plat, nick string) string {
-	return strings.TrimSpace(plat) + "|" + strings.TrimSpace(nick)
 }
 
 func scanMatchRows(rows pgx.Rows, fromAccounts bool, collect func(internalAccountInfo)) error {
@@ -184,15 +172,7 @@ func scanMatchRows(rows pgx.Rows, fromAccounts bool, collect func(internalAccoun
 	return rows.Err()
 }
 
-// rowMatchPlatforms 返回按 ID 匹配时需要尝试的平台。
-func rowMatchPlatforms(plat string) []string {
-	if p := strings.TrimSpace(plat); p != "" {
-		return []string{p}
-	}
-	return []string{"抖音", "小红书", "B站"}
-}
-
-// distributionURLKey 把评级表里的主页链接规范成查重键；带多余参数时容错重试。
+// distributionURLKey 把评级表里的主页链接规范成查重键（自动截断 ? 及其后参数）。
 func distributionURLKey(home string) string {
 	if home == "" {
 		return ""
@@ -200,56 +180,26 @@ func distributionURLKey(home string) string {
 	if _, key, err := normalize.HomepageURL(home); err == nil {
 		return key
 	}
-	if _, key, err := normalize.HomepageURL(strings.Split(home, "?")[0]); err == nil {
-		return key
-	}
 	return ""
 }
 
-type matchKeys struct {
-	urls              []string
-	idPlat, idVal     []string
-	nickPlat, nickVal []string
-}
-
-func collectMatchKeys(rows []DistributionRow) matchKeys {
+func collectMatchURLs(rows []DistributionRow) []string {
 	urlSet := map[string]bool{}
-	idSeen := map[string]bool{}
-	nickSeen := map[string]bool{}
-	var keys matchKeys
 	for _, row := range rows {
 		if k := distributionURLKey(row.Homepage); k != "" {
 			urlSet[k] = true
 		}
-		if id := strings.TrimSpace(row.AccountId); id != "" {
-			for _, p := range rowMatchPlatforms(row.Platform) {
-				key := idKey(p, id)
-				if !idSeen[key] {
-					idSeen[key] = true
-					keys.idPlat = append(keys.idPlat, p)
-					keys.idVal = append(keys.idVal, strings.ToLower(id))
-				}
-			}
-		}
-		if p, n := strings.TrimSpace(row.Platform), strings.TrimSpace(row.Nickname); p != "" && n != "" {
-			key := nickKey(p, n)
-			if !nickSeen[key] {
-				nickSeen[key] = true
-				keys.nickPlat = append(keys.nickPlat, p)
-				keys.nickVal = append(keys.nickVal, n)
-			}
-		}
 	}
-	keys.urls = make([]string, 0, len(urlSet))
+	urls := make([]string, 0, len(urlSet))
 	for k := range urlSet {
-		keys.urls = append(keys.urls, k)
+		urls = append(urls, k)
 	}
-	return keys
+	return urls
 }
 
-func fillLookup(ctx context.Context, tx pgx.Tx, table matchTable, dest *lookupIndex, keys matchKeys) error {
-	if len(keys.urls) > 0 {
-		rs, err := tx.Query(ctx, table.selectSQL+`WHERE x.url_key=ANY($1)`+table.order, keys.urls)
+func fillLookup(ctx context.Context, tx pgx.Tx, table matchTable, dest *lookupIndex, urls []string) error {
+	if len(urls) > 0 {
+		rs, err := tx.Query(ctx, table.selectSQL+`WHERE x.url_key=ANY($1)`+table.order, urls)
 		if err != nil {
 			return err
 		}
@@ -257,31 +207,13 @@ func fillLookup(ctx context.Context, tx pgx.Tx, table matchTable, dest *lookupIn
 			return err
 		}
 	}
-	if len(keys.idVal) > 0 {
-		rs, err := tx.Query(ctx, table.selectSQL+`JOIN unnest($1::text[],$2::text[]) k(p,i) ON x.platform=k.p AND lower(x.account_id)=k.i`+table.order, keys.idPlat, keys.idVal)
-		if err != nil {
-			return err
-		}
-		if err = scanMatchRows(rs, table.accounts, func(i internalAccountInfo) { putFirst(dest.byID, idKey(i.platform, i.accountId), i) }); err != nil {
-			return err
-		}
-	}
-	if len(keys.nickVal) > 0 {
-		rs, err := tx.Query(ctx, table.selectSQL+`JOIN unnest($1::text[],$2::text[]) k(p,n) ON x.platform=k.p AND x.nickname=k.n`+table.order, keys.nickPlat, keys.nickVal)
-		if err != nil {
-			return err
-		}
-		if err = scanMatchRows(rs, table.accounts, func(i internalAccountInfo) { putFirst(dest.byNick, nickKey(i.platform, i.nickname), i) }); err != nil {
-			return err
-		}
-	}
 	return nil
 }
 
-// loadAccountIndex 只查询评级表里出现过的键。先查账号库，只有没对上的行才查历史库。
+// loadAccountIndex 只查询评级表里出现过的主页链接。先查账号库，只有没对上的行才查历史库。
 func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*accountIndex, error) {
 	ix := &accountIndex{accounts: newLookupIndex(), history: newLookupIndex()}
-	if err := fillLookup(ctx, tx, matchTables[0], &ix.accounts, collectMatchKeys(rows)); err != nil {
+	if err := fillLookup(ctx, tx, matchTables[0], &ix.accounts, collectMatchURLs(rows)); err != nil {
 		return nil, err
 	}
 	unmatched := make([]DistributionRow, 0)
@@ -293,28 +225,16 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 	if len(unmatched) == 0 {
 		return ix, nil
 	}
-	if err := fillLookup(ctx, tx, matchTables[1], &ix.history, collectMatchKeys(unmatched)); err != nil {
+	if err := fillLookup(ctx, tx, matchTables[1], &ix.history, collectMatchURLs(unmatched)); err != nil {
 		return nil, err
 	}
 	return ix, nil
 }
 
-// find 在同一来源内依次按主页链接、平台+ID、平台+昵称匹配。
+// find 在同一来源内严格按截断后的主页链接匹配（不使用昵称或账号 ID 兜底）。
 func (ix lookupIndex) find(row DistributionRow) (internalAccountInfo, bool) {
 	if k := distributionURLKey(row.Homepage); k != "" {
 		if info, ok := ix.byURL[k]; ok {
-			return info, true
-		}
-	}
-	if id := strings.TrimSpace(row.AccountId); id != "" {
-		for _, p := range rowMatchPlatforms(row.Platform) {
-			if info, ok := ix.byID[idKey(p, id)]; ok {
-				return info, true
-			}
-		}
-	}
-	if p, n := strings.TrimSpace(row.Platform), strings.TrimSpace(row.Nickname); p != "" && n != "" {
-		if info, ok := ix.byNick[nickKey(p, n)]; ok {
 			return info, true
 		}
 	}
@@ -332,6 +252,15 @@ func (ix *accountIndex) find(row DistributionRow) (internalAccountInfo, bool) {
 // ratingDiffers 判断评级表数值是否与库内当前值不同。
 func ratingDiffers(row DistributionRow, cur CustomerState) bool {
 	return row.Level != cur.Level || row.AuditStatus != cur.AuditStatus || row.RejectReason != cur.RejectReason || row.Note != cur.Note
+}
+
+// shouldSaveDistributionSnapshot 判断可写回账号的分发记录是否属于首次分发或评级字段变更。
+// 与库内当前客户评级完全一致的重复全量行不再重复写入 distribution_items，避免全量表反复上传导致快照无限膨胀。
+func shouldSaveDistributionSnapshot(row DistributionRow, before CustomerState) bool {
+	if before.AuditStatus == "" {
+		return true
+	}
+	return ratingDiffers(row, before)
 }
 
 // applyMatches 由服务端为每一行重新计算匹配信息（含人工修正冲突）。
@@ -500,6 +429,10 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 			}
 			if d.Level == "未评级" {
 				d.Level = ""
+			}
+			if k := distributionURLKey(d.Homepage); k != "" {
+				// 统一截断主页链接 ? 及其后分享参数，展示和校准仅保留规范链接。
+				d.Homepage = k
 			}
 			if d.AuditStatus == "" {
 				d.AuditStatus = defaultAuditStatus(d.Level, d.RejectReason)
@@ -823,28 +756,100 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 		return nil, err
 	}
 
-	// 批量写入分发明细快照。
-	rowNos := make([]int32, len(rows))
-	accountIDs := make([]*int64, len(rows))
-	matched := make([]bool, len(rows))
-	snapshots := make([]string, len(rows))
-	for i, row := range rows {
-		snapshot, err := json.Marshal(row)
-		if err != nil {
-			return nil, err
-		}
-		rowNos[i], matched[i], snapshots[i] = int32(row.RowNo), row.Matched, string(snapshot)
-		if row.Matched && row.MatchedFromAccounts && row.MatchedInternalId > 0 {
-			id := row.MatchedInternalId
-			accountIDs[i] = &id
-		}
-	}
 	if _, err := tx.Exec(ctx, `SELECT set_config('statement_timeout','20000',true)`); err != nil {
 		return nil, err
 	}
-	for _, span := range distributionInsertBounds(len(rowNos), distributionInsertBatch) {
-		if _, err := tx.Exec(ctx, `INSERT INTO distribution_items(batch_id,account_id,row_no,matched,snapshot) SELECT $1,v.account_id,v.row_no,v.matched,v.snapshot::jsonb FROM unnest($2::bigint[],$3::int[],$4::bool[],$5::text[]) AS v(account_id,row_no,matched,snapshot)`, res.BatchId, accountIDs[span[0]:span[1]], rowNos[span[0]:span[1]], matched[span[0]:span[1]], snapshots[span[0]:span[1]]); err != nil {
+
+	// 仅对首次分发或评级发生变化的已匹配账号保留最新一条快照，按账号替换旧快照以防止全量表反复上传引发膨胀。
+	var snapAccountIDs []int64
+	var rowNos []int32
+	var snapshots []string
+	for _, id := range order {
+		up := updates[id]
+		if !shouldSaveDistributionSnapshot(up.row, up.before) {
+			continue
+		}
+		snapshot, err := json.Marshal(up.row)
+		if err != nil {
 			return nil, err
+		}
+		snapAccountIDs = append(snapAccountIDs, id)
+		rowNos = append(rowNos, int32(up.row.RowNo))
+		snapshots = append(snapshots, string(snapshot))
+	}
+	if len(snapAccountIDs) > 0 {
+		if _, err := tx.Exec(ctx, `DELETE FROM distribution_items WHERE account_id = ANY($1::bigint[])`, snapAccountIDs); err != nil {
+			return nil, err
+		}
+		for _, span := range distributionInsertBounds(len(rowNos), distributionInsertBatch) {
+			if _, err := tx.Exec(ctx, `INSERT INTO distribution_items(batch_id,account_id,row_no,matched,snapshot) SELECT $1,v.account_id,v.row_no,true,v.snapshot::jsonb FROM unnest($2::bigint[],$3::int[],$4::text[]) AS v(account_id,row_no,snapshot)`, res.BatchId, snapAccountIDs[span[0]:span[1]], rowNos[span[0]:span[1]], snapshots[span[0]:span[1]]); err != nil {
+				return nil, err
+			}
+		}
+	}
+
+	// 将本批带有效主页和等级的记录同步写入「账号评级校准数据库」汇总表（按 url_key 去重，同主页以最后一行为准；未覆盖的人工修正冲突行保持原值）。
+	type levelEntry struct {
+		urlKey, platform, homepage, nickname, level, auditStatus string
+	}
+	levelMap := make(map[string]levelEntry, len(rows))
+	levelOrder := make([]string, 0, len(rows))
+	for _, row := range rows {
+		urlKey := distributionURLKey(row.Homepage)
+		lvl := strings.ToUpper(strings.TrimSpace(row.Level))
+		if urlKey == "" || lvl == "" {
+			continue
+		}
+		if row.Matched && row.MatchedFromAccounts && row.Conflict && !overwrite[row.MatchedInternalId] {
+			continue
+		}
+		if _, seen := levelMap[urlKey]; !seen {
+			levelOrder = append(levelOrder, urlKey)
+		}
+		plat := strings.TrimSpace(row.Platform)
+		if plat == "" {
+			plat = inferPlatform(urlKey)
+		}
+		levelMap[urlKey] = levelEntry{
+			urlKey:      urlKey,
+			platform:    plat,
+			homepage:    urlKey,
+			nickname:    strings.TrimSpace(row.Nickname),
+			level:       lvl,
+			auditStatus: row.AuditStatus,
+		}
+	}
+	if len(levelOrder) > 0 {
+		lKeys := make([]string, 0, len(levelOrder))
+		lPlats := make([]string, 0, len(levelOrder))
+		lHomes := make([]string, 0, len(levelOrder))
+		lNicks := make([]string, 0, len(levelOrder))
+		lLevels := make([]string, 0, len(levelOrder))
+		lAudits := make([]string, 0, len(levelOrder))
+		for _, k := range levelOrder {
+			e := levelMap[k]
+			lKeys = append(lKeys, e.urlKey)
+			lPlats = append(lPlats, e.platform)
+			lHomes = append(lHomes, e.homepage)
+			lNicks = append(lNicks, e.nickname)
+			lLevels = append(lLevels, e.level)
+			lAudits = append(lAudits, e.auditStatus)
+		}
+		for _, span := range distributionInsertBounds(len(levelOrder), distributionInsertBatch) {
+			if _, err := tx.Exec(ctx, `INSERT INTO rating_calibration_levels(url_key,platform,homepage,nickname,level,audit_status,batch_id,updated_at)
+				SELECT v.url_key,v.platform,v.homepage,v.nickname,v.level,v.audit_status,$1,now()
+				FROM unnest($2::text[],$3::text[],$4::text[],$5::text[],$6::text[],$7::text[]) AS v(url_key,platform,homepage,nickname,level,audit_status)
+				ON CONFLICT (url_key) DO UPDATE SET
+					platform=EXCLUDED.platform,
+					homepage=EXCLUDED.homepage,
+					nickname=EXCLUDED.nickname,
+					level=EXCLUDED.level,
+					audit_status=EXCLUDED.audit_status,
+					batch_id=EXCLUDED.batch_id,
+					updated_at=now()`,
+				res.BatchId, lKeys[span[0]:span[1]], lPlats[span[0]:span[1]], lHomes[span[0]:span[1]], lNicks[span[0]:span[1]], lLevels[span[0]:span[1]], lAudits[span[0]:span[1]]); err != nil {
+				return nil, err
+			}
 		}
 	}
 

@@ -167,19 +167,18 @@ async function loadSample(sample: 'pass' | 'fail') {
         <div>
           <b>操作说明</b>
           <ul>
-            <li>上传客户评级 Excel，系统自动对准库内账号并同步到数据看板。</li>
+            <li>上传客户评级 Excel，系统严格按截断 ? 后的主页链接对准库内账号并同步到数据看板。</li>
             <li>支持 .xlsx 工作簿，最大 50MB，单批最多 30 万行。表头一致的工作表都会导入。</li>
             <li>
               表头须与 16
-              列模板逐列一致；说明页等表头不同的工作表会跳过。审核状态可以是审核通过、审核不通过或待审核。分发时间按上传当天自动匹配，无需填写。本次表格会覆盖已匹配账号的评级，校准结果请在<strong>数据看板</strong>查看。
+              列模板逐列一致；说明页等表头不同的工作表会跳过。审核状态可以是审核通过、审核不通过或待审核。分发时间按上传当天自动匹配，无需填写。本次表格会覆盖已匹配账号的评级，同时更新账号评级校准数据库供夸克授权自动校准使用，校准结果请在<strong>数据看板</strong>查看。
             </li>
-            <li>库外未匹配行不会写入看板，同步后会弹窗提示。</li>
+            <li>库外未匹配行不会写入看板，但有效主页与等级也会记入账号评级校准数据库。</li>
           </ul>
         </div>
         <section class="history-template-download">
           <el-button
-            type="success"
-            plain
+            class="btn-beike-green-soft"
             :icon="Download"
             :loading="templateLoading"
             @click="downloadTemplate"
@@ -236,7 +235,7 @@ async function loadSample(sample: 'pass' | 'fail') {
       </div>
 
       <el-button
-        type="primary"
+        class="btn-beike-green"
         size="large"
         :loading="loading"
         :disabled="!selectedFile"

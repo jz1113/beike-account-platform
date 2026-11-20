@@ -92,8 +92,7 @@ function check() {
     </div>
     <p v-if="completed" role="status">查重完成，已开始下载标记后的表格。</p>
     <el-button
-      class="import-submit"
-      type="primary"
+      class="import-submit btn-beike-green"
       :icon="Download"
       :disabled="!file"
       :loading="busy"
