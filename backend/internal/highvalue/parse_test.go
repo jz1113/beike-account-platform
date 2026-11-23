@@ -69,3 +69,18 @@ func TestParseCSVAndWorkbook(t *testing.T) {
 		t.Fatalf("unexpected workbook row: %+v", xlRows)
 	}
 }
+
+func TestBuildTemplateHeaderOnly(t *testing.T) {
+	f, err := BuildTemplate()
+	if err != nil {
+		t.Fatalf("BuildTemplate error: %v", err)
+	}
+	defer f.Close()
+	rows, err := f.GetRows("Sheet1")
+	if err != nil {
+		t.Fatalf("GetRows error: %v", err)
+	}
+	if len(rows) != 1 || len(rows[0]) != 2 || rows[0][0] != "昵称" || rows[0][1] != "链接" {
+		t.Fatalf("template should contain header only, got: %+v", rows)
+	}
+}

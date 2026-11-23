@@ -14,6 +14,7 @@ type AccountLevelSyncResult struct {
 	Matched        int `json:"matched"`
 	Updated        int `json:"updated"`
 	AlreadyMatched int `json:"already_matched"`
+	SkippedManual  int `json:"skipped_manual"`
 }
 
 // CalibrateAccountLevel 自动抓取「账号评级校准数据库」中的等级数据，严格按规范主页链接匹配并更新夸克授权账号等级。
@@ -118,6 +119,10 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 			if targetLevel == "" {
 				continue
 			}
+			if before.AccountLevelManual {
+				res.SkippedManual++
+				continue
+			}
 			if before.AccountLevel == targetLevel {
 				res.AlreadyMatched++
 				continue
@@ -138,6 +143,7 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 			"matched":         res.Matched,
 			"updated":         res.Updated,
 			"already_matched": res.AlreadyMatched,
+			"skipped_manual":  res.SkippedManual,
 		})
 	})
 	return res, err

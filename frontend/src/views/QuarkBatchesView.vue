@@ -126,25 +126,35 @@ const {
   ({ batches, confirmations, tasks }) => {
     items.value = batches.items
     next.value = batches.next
-    queue.value = confirmations.items || []
-    queueTotal.value =
-      typeof confirmations.total === 'number' ? confirmations.total : queue.value.length
+    if (!batchOpen.value) {
+      const prevSelectedIds = new Set(selectedRows.value.map((r) => Number(r.id)))
+      queue.value = confirmations.items || []
+      queueTotal.value =
+        typeof confirmations.total === 'number' ? confirmations.total : queue.value.length
 
-    const nextTargets: Record<number, number | undefined> = {}
-    for (const row of queue.value) {
-      const choices = Array.isArray(row.choices) ? row.choices : []
-      if (choices.length === 1) {
-        nextTargets[row.id] = Number(choices[0].id)
-      } else if (
-        targetById.value[row.id] &&
-        choices.some((c: any) => Number(c.id) === targetById.value[row.id])
-      ) {
-        nextTargets[row.id] = targetById.value[row.id]
+      const nextTargets: Record<number, number | undefined> = {}
+      for (const row of queue.value) {
+        const choices = Array.isArray(row.choices) ? row.choices : []
+        if (choices.length === 1) {
+          nextTargets[row.id] = Number(choices[0].id)
+        } else if (
+          targetById.value[row.id] &&
+          choices.some((c: any) => Number(c.id) === targetById.value[row.id])
+        ) {
+          nextTargets[row.id] = targetById.value[row.id]
+        }
       }
+      targetById.value = nextTargets
+      const keptRows = queue.value.filter((row) => prevSelectedIds.has(Number(row.id)))
+      selectedRows.value = keptRows
+      void nextTick(() => {
+        if (!queueTableRef.value) return
+        queueTableRef.value.clearSelection()
+        for (const row of keptRows) {
+          queueTableRef.value.toggleRowSelection(row, true)
+        }
+      })
     }
-    targetById.value = nextTargets
-    selectedRows.value = []
-    void nextTick(() => queueTableRef.value?.clearSelection())
 
     if (props.global && props.confirmationId && !contextOpened.value) {
       contextOpened.value = true

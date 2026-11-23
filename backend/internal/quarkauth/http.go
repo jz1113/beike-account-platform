@@ -164,7 +164,7 @@ func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return err
 	}
 	limit := pageSize
-	if n := int(platform.QueryID(r, "limit")); n >= 12 && n <= 48 {
+	if n := int(platform.QueryID(r, "limit")); n >= 1 && n <= 48 {
 		limit = n
 	}
 	listArgs := append([]any{}, args...)
@@ -269,7 +269,7 @@ func quarkFilters(r *http.Request, u platform.User) (string, []any) {
 	}
 	if acctLevel := strings.TrimSpace(r.URL.Query().Get("account_level")); acctLevel != "" {
 		args = append(args, acctLevel)
-		where = append(where, fmt.Sprintf("UPPER(a.account_level)=UPPER($%d)", len(args)))
+		where = append(where, fmt.Sprintf("UPPER(COALESCE(NULLIF(TRIM(a.account_level),''),NULLIF(TRIM(a.supplier_level),''),CASE WHEN a.customer_level<>'2' THEN TRIM(a.customer_level) ELSE '' END))=UPPER($%d)", len(args)))
 	}
 	if q := strings.TrimSpace(r.URL.Query().Get("q")); q != "" {
 		args = append(args, "%"+q+"%")

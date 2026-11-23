@@ -365,3 +365,37 @@ func TestShouldSaveDistributionSnapshot(t *testing.T) {
 		}
 	}
 }
+
+func TestParseDistributionRowsNormalizesAndValidatesLevel(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	headers := distributionImportHeaders()
+	headerRow := make([]any, len(headers))
+	for i, h := range headers {
+		headerRow[i] = h
+	}
+	if err := f.SetSheetRow("Sheet1", "A1", &headerRow); err != nil {
+		t.Fatal(err)
+	}
+	// 小写 d 应自动规整为 D，且审核状态留空时默认为「审核不通过」。
+	row1 := []any{1, "抖音", "正常", "测试号", "https://www.douyin.com/user/test-d", "正常", "id-d", "d", 100, 10, "", "正常", "", "未上传", "-", ""}
+	if err := f.SetSheetRow("Sheet1", "A2", &row1); err != nil {
+		t.Fatal(err)
+	}
+	got, err := parseDistributionRows(f, "2026-10-09")
+	if err != nil {
+		t.Fatalf("parse lowercase d failed: %v", err)
+	}
+	if len(got) != 1 || got[0].Level != "D" || got[0].AuditStatus != CustomerRejected {
+		t.Fatalf("unexpected normalized row: %+v", got)
+	}
+
+	// 非法等级应直接报错。
+	row2 := []any{2, "抖音", "正常", "非法等级号", "https://www.douyin.com/user/test-bad", "正常", "id-bad", "A级", 100, 10, "审核通过", "正常", "", "未上传", "-", ""}
+	if err := f.SetSheetRow("Sheet1", "A3", &row2); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := parseDistributionRows(f, "2026-10-09"); err == nil || !strings.Contains(err.Error(), "账号等级只能是") {
+		t.Fatalf("expected invalid level error, got: %v", err)
+	}
+}

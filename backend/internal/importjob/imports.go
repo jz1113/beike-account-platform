@@ -460,6 +460,7 @@ func Upload(w http.ResponseWriter, r *http.Request, u platform.User) error {
 func storeImport(ctx context.Context, u platform.User, org int64, kind, filename, path, fileHash string) (int64, error) {
 	var id int64
 	var group *int64
+	var oldBlobToDelete string
 	if !u.Global() {
 		group = u.GroupID
 	}
@@ -471,23 +472,26 @@ func storeImport(ctx context.Context, u platform.User, org int64, kind, filename
 		}
 		e := tx.QueryRow(ctx, `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at,batch_day,day_seq) SELECT $1,$2,$3,$4,$5,$6,$7,s.min_followers,s.min_followers_douyin,s.min_followers_xiaohongshu,s.min_works,t.ts,t.day,COALESCE((SELECT MAX(i.day_seq) FROM imports i WHERE i.org_id=$1 AND i.kind=$4 AND i.batch_day=t.day),0)+1 FROM settings s CROSS JOIN LATERAL (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t WHERE s.id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filename, fileHash, path).Scan(&id)
 		if errors.Is(e, pgx.ErrNoRows) {
-			os.Remove(path)
-			var state string
+			var state, oldBlob string
 			var originalActor int64
-			if err := tx.QueryRow(ctx, `SELECT id,state,actor_id FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id, &state, &originalActor); err != nil {
+			if err := tx.QueryRow(ctx, `SELECT id,state,actor_id,blob_path FROM imports WHERE org_id=$1 AND kind=$2 AND file_hash=$3`, org, kind, fileHash).Scan(&id, &state, &originalActor, &oldBlob); err != nil {
 				return err
 			}
-			// A failed batch has no committed rows. Re-uploading the same file queues it again.
+			// A failed batch has no committed rows. Re-uploading the same file replaces its blob and queues it again.
 			// Successful and in-flight batches remain idempotent.
 			if state == "FAILED" {
 				if originalActor != u.ID && !u.Manage() {
 					return platform.ErrForbidden
 				}
-				if _, err := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',error='',finished_at=NULL WHERE id=$1`, id); err != nil {
+				if _, err := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',error='',finished_at=NULL,blob_path=$2 WHERE id=$1`, id, path); err != nil {
 					return err
+				}
+				if oldBlob != "" && oldBlob != path {
+					oldBlobToDelete = oldBlob
 				}
 				return platform.Audit(ctx, tx, u, "重试导入", map[string]any{"batch_id": id})
 			}
+			os.Remove(path)
 			// Retry an entirely unaccepted supplier workbook against the current baseline.
 			var retry bool
 			if err := tx.QueryRow(ctx, `SELECT kind='SUPPLIER' AND state='COMPLETED' AND accepted=0 AND duplicates>0 AND NOT EXISTS(SELECT 1 FROM accounts WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) AND NOT EXISTS(SELECT 1 FROM dedup_keys WHERE source_row_id IN(SELECT id FROM source_rows WHERE batch_id=$1)) FROM imports WHERE id=$1`, id).Scan(&retry); err != nil {
@@ -519,6 +523,9 @@ func storeImport(ctx context.Context, u platform.User, org int64, kind, filename
 	if e != nil {
 		os.Remove(path)
 		return 0, e
+	}
+	if oldBlobToDelete != "" {
+		os.Remove(oldBlobToDelete)
 	}
 	select {
 	case wake <- struct{}{}:

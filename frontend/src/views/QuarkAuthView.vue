@@ -594,7 +594,7 @@ async function runAccountLevelCalibration() {
   }
   levelSyncBusy.value = true
   try {
-    const res = await api('/quark/calibrate-account-level', 'POST', {})
+    const res = await api('/quark/calibrate-account-level', 'POST', {}, undefined, 180_000)
     levelSyncResult.value = res
     levelSyncOpen.value = true
     if (res?.updated > 0) {
@@ -637,7 +637,7 @@ async function runHighValueCalibration() {
   }
   hvSyncBusy.value = true
   try {
-    const res = await api('/quark/calibrate-high-value', 'POST', {})
+    const res = await api('/quark/calibrate-high-value', 'POST', {}, undefined, 180_000)
     hvSyncResult.value = res
     hvSyncOpen.value = true
     if (res?.updated > 0) {
@@ -728,6 +728,10 @@ function handlePickedFile(file: File, target: 'book' | 'zip' | 'customer') {
 
 function applyPreset() {
   if (!props.presetToken) return
+  q.value = ''
+  filterNature.value = ''
+  platform.value = ''
+  accountLevel.value = ''
   orgFilter.value = props.presetOrgId || 0
   linked.value = props.presetFilters?.linked || ''
   channelResult.value = props.presetFilters?.channelResult || ''
@@ -742,10 +746,7 @@ watch(
   () => props.presetToken,
   () => {
     if (props.form || !props.presetToken) return
-    orgFilter.value = props.presetOrgId || 0
-    linked.value = props.presetFilters?.linked || ''
-    channelResult.value = props.presetFilters?.channelResult || ''
-    tag.value = props.presetFilters?.tag || ''
+    applyPreset()
     search()
   }
 )

@@ -273,16 +273,11 @@ func ParseText(text string) ([]ImportRow, error) {
 	return out, nil
 }
 
-// BuildResultTemplate 返回标准两列模板（昵称、链接）。
+// BuildTemplate 返回标准两列模板（昵称、链接），仅含表头避免示例行误导入。
 func BuildTemplate() (*excelize.File, error) {
 	f := excelize.NewFile()
 	header := []any{"昵称", "链接"}
 	if err := f.SetSheetRow("Sheet1", "A1", &header); err != nil {
-		f.Close()
-		return nil, err
-	}
-	sample := []any{"示例达人", "https://www.douyin.com/user/MS4wLjABAAAAexample"}
-	if err := f.SetSheetRow("Sheet1", "A2", &sample); err != nil {
 		f.Close()
 		return nil, err
 	}

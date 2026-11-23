@@ -280,10 +280,16 @@ async function submitImport() {
   try {
     let res: HighValueImportReceipt
     if (importMode.value === 'text') {
-      res = await api('/high-value/import', 'POST', {
-        text: importText.value,
-        note: importNote.value.trim()
-      })
+      res = await api(
+        '/high-value/import',
+        'POST',
+        {
+          text: importText.value,
+          note: importNote.value.trim()
+        },
+        undefined,
+        180_000
+      )
     } else {
       const form = new FormData()
       form.append('file', importFile.value as File)

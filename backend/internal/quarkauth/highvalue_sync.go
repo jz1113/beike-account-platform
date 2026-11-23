@@ -2,6 +2,7 @@ package quarkauth
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 
 	"beike/internal/platform"
@@ -90,7 +91,7 @@ func SyncHighValueFromDedicatedDB(ctx context.Context, u platform.User) (HighVal
 		res.Matched = len(candidates)
 		hasHighValue := make(map[string]bool, len(candidates))
 
-		for _, before := range candidates {
+		for i, before := range candidates {
 			key := before.Platform + "\x00" + before.URLKey
 			if before.Nature == natureHigh {
 				hasHighValue[key] = true
@@ -110,15 +111,31 @@ func SyncHighValueFromDedicatedDB(ctx context.Context, u platform.User) (HighVal
 				}
 				continue
 			}
-			if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET nature=$2, updated_at=now() WHERE id=$1`, before.ID, natureHigh); err != nil {
+			err := withSavepoint(ctx, tx, fmt.Sprintf("hv_sync_%d", i), func() error {
+				if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET nature=$2, updated_at=now() WHERE id=$1`, before.ID, natureHigh); err != nil {
+					return err
+				}
+				saved := before
+				saved.Nature = natureHigh
+				return writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, "高价值自动校准", snapshot(before), snapshot(saved), 0)
+			})
+			if err != nil {
+				if reason := constraintReason(err); reason != "" {
+					res.Skipped++
+					if len(res.Conflicts) < 50 {
+						res.Conflicts = append(res.Conflicts, HighValueConflict{
+							ID:       before.ID,
+							Platform: before.Platform,
+							Nickname: before.ExternalNickname,
+							Homepage: before.Homepage,
+							Reason:   reason + "，已跳过",
+						})
+					}
+					continue
+				}
 				return err
 			}
 			hasHighValue[key] = true
-			saved := before
-			saved.Nature = natureHigh
-			if err := writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, "高价值自动校准", snapshot(before), snapshot(saved), 0); err != nil {
-				return err
-			}
 			res.Updated++
 		}
 

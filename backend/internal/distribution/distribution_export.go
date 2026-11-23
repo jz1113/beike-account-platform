@@ -119,16 +119,23 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return err
 	}
 	if req.SyncOnExport {
-		var confirmResult *DistributionConfirmResult
 		if err := platform.HeavyTransaction(r.Context(), u, platform.Invalid("已有分发正在写入"), func(tx pgx.Tx) error {
-			var e error
-			confirmResult, e = confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest, false)
-			return e
+			confirmResult, e := confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest, false)
+			if e != nil {
+				return e
+			}
+			matchedAccounts := 0
+			for _, row := range filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel) {
+				if row.Matched && row.MatchedFromAccounts && row.MatchedInternalId > 0 {
+					matchedAccounts++
+				}
+			}
+			if confirmResult.Synced == 0 && matchedAccounts > 0 && confirmResult.SkippedManual == 0 {
+				return platform.Invalid("导出同步失败：没有可写回的库内账号")
+			}
+			return nil
 		}); err != nil {
 			return err
-		}
-		if confirmResult.Synced == 0 && confirmResult.Matched > 0 && confirmResult.SkippedManual == 0 {
-			return platform.Invalid("导出同步失败：没有可写回的库内账号")
 		}
 		platform.InvalidateReadCache()
 	} else if req.IncludeOrgCol {

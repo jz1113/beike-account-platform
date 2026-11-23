@@ -74,11 +74,28 @@ func ImportAccounts(ctx context.Context, u platform.User, sourceType, filename s
 		result.BatchID = batchID
 
 		created, updated := 0, 0
-		for _, row := range valid {
-			var accountID int64
-			var inserted bool
-			err := tx.QueryRow(ctx, `INSERT INTO high_value_accounts(platform,nickname,homepage,url_key,external_id,imported_by,import_batch_id,note)
-				VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+		const chunkSize = 1000
+		for start := 0; start < len(valid); start += chunkSize {
+			end := start + chunkSize
+			if end > len(valid) {
+				end = len(valid)
+			}
+			chunk := valid[start:end]
+			platforms := make([]string, len(chunk))
+			nicknames := make([]string, len(chunk))
+			homepages := make([]string, len(chunk))
+			urlKeys := make([]string, len(chunk))
+			externalIDs := make([]string, len(chunk))
+			for i, row := range chunk {
+				platforms[i] = row.Platform
+				nicknames[i] = row.Nickname
+				homepages[i] = row.Homepage
+				urlKeys[i] = row.URLKey
+				externalIDs[i] = row.ExternalID
+			}
+			rows, err := tx.Query(ctx, `INSERT INTO high_value_accounts(platform,nickname,homepage,url_key,external_id,imported_by,import_batch_id,note)
+				SELECT v.platform,v.nickname,v.homepage,v.url_key,v.external_id,$6,$7,$8
+				FROM unnest($1::text[],$2::text[],$3::text[],$4::text[],$5::text[]) AS v(platform,nickname,homepage,url_key,external_id)
 				ON CONFLICT(platform,url_key) WHERE url_key<>''
 				DO UPDATE SET
 				  nickname=CASE WHEN EXCLUDED.nickname<>'' THEN EXCLUDED.nickname ELSE high_value_accounts.nickname END,
@@ -87,19 +104,41 @@ func ImportAccounts(ctx context.Context, u platform.User, sourceType, filename s
 				  note=CASE WHEN EXCLUDED.note<>'' THEN EXCLUDED.note ELSE high_value_accounts.note END,
 				  updated_at=now()
 				RETURNING id, (xmax=0) AS inserted`,
-				row.Platform, row.Nickname, row.Homepage, row.URLKey, row.ExternalID, u.ID, batchID, note).Scan(&accountID, &inserted)
+				platforms, nicknames, homepages, urlKeys, externalIDs, u.ID, batchID, note)
 			if err != nil {
 				return err
 			}
-			action := "更新资料"
-			if inserted {
-				created++
-				action = "导入入库"
-			} else {
-				updated++
+			evIDs := make([]int64, 0, len(chunk))
+			evActions := make([]string, 0, len(chunk))
+			for rows.Next() {
+				var accountID int64
+				var inserted bool
+				if err := rows.Scan(&accountID, &inserted); err != nil {
+					rows.Close()
+					return err
+				}
+				action := "更新资料"
+				if inserted {
+					created++
+					action = "导入入库"
+				} else {
+					updated++
+				}
+				evIDs = append(evIDs, accountID)
+				evActions = append(evActions, action)
 			}
-			if _, err := tx.Exec(ctx, `INSERT INTO high_value_events(account_id,actor_id,action,note) VALUES($1,$2,$3,$4)`, accountID, u.ID, action, row.Nickname); err != nil {
+			if err := rows.Err(); err != nil {
+				rows.Close()
 				return err
+			}
+			rows.Close()
+			if len(evIDs) > 0 {
+				if _, err := tx.Exec(ctx, `INSERT INTO high_value_events(account_id,actor_id,action,note)
+					SELECT v.account_id,$1,v.action,$2
+					FROM unnest($3::bigint[],$4::text[]) AS v(account_id,action)`,
+					u.ID, note, evIDs, evActions); err != nil {
+					return err
+				}
 			}
 		}
 		result.Created = created

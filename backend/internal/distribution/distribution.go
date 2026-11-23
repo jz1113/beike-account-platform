@@ -326,6 +326,33 @@ func validCustomerAudit(status string) bool {
 	return status == CustomerApproved || status == CustomerRejected || status == CustomerPending
 }
 
+func normalizeDistributionLevel(raw string) string {
+	v := strings.ToUpper(strings.TrimSpace(raw))
+	if v == "未评级" {
+		return ""
+	}
+	return v
+}
+
+func rejectInvalidLevels(rows []DistributionRow) error {
+	samples := []string{}
+	invalid := 0
+	for i := range rows {
+		rows[i].Level = normalizeDistributionLevel(rows[i].Level)
+		if rows[i].Level == "" || customerLevels[rows[i].Level] {
+			continue
+		}
+		invalid++
+		if len(samples) < 5 {
+			samples = append(samples, fmt.Sprintf("第 %d 行账号等级为“%s”", rows[i].RowNo, rows[i].Level))
+		}
+	}
+	if invalid == 0 {
+		return nil
+	}
+	return platform.Invalid(strings.Join(samples, "、") + "。账号等级只能是 S / A / B / C / D 或留空")
+}
+
 func rejectInvalidAudits(rows []DistributionRow) error {
 	samples := []string{}
 	invalid := 0
@@ -416,7 +443,7 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 				Homepage:          normalize.TrimCell(row, 4),
 				DupAcrossPlatform: orDefault(normalize.TrimCell(row, 5), "正常"),
 				AccountId:         normalize.TrimCell(row, 6),
-				Level:             normalize.TrimCell(row, 7),
+				Level:             normalizeDistributionLevel(normalize.TrimCell(row, 7)),
 				Followers:         normalize.TrimCell(row, 8),
 				Works:             normalize.TrimCell(row, 9),
 				AuditStatus:       normalize.TrimCell(row, 10),
@@ -426,9 +453,6 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 				RejectReason:      orDefault(normalize.TrimCell(row, 14), "-"),
 				Note:              normalize.TrimCell(row, 15),
 				DistributeTime:    currentDay,
-			}
-			if d.Level == "未评级" {
-				d.Level = ""
 			}
 			if k := distributionURLKey(d.Homepage); k != "" {
 				// 统一截断主页链接 ? 及其后分享参数，展示和校准仅保留规范链接。
@@ -448,6 +472,9 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 	}
 	if len(out) == 0 {
 		return nil, platform.Invalid("表格行数不足，请确保包含表头和数据行")
+	}
+	if err := rejectInvalidLevels(out); err != nil {
+		return nil, err
 	}
 	if err := rejectInvalidAudits(out); err != nil {
 		return nil, err
@@ -689,6 +716,14 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	if len(rows) == 0 {
 		return nil, platform.Invalid("当前筛选条件下没有可确认分发的数据")
 	}
+	if err := rejectInvalidLevels(rows); err != nil {
+		return nil, err
+	}
+	for i := range rows {
+		if rows[i].AuditStatus == "" {
+			rows[i].AuditStatus = defaultAuditStatus(rows[i].Level, rows[i].RejectReason)
+		}
+	}
 	if err := rejectInvalidAudits(rows); err != nil {
 		return nil, err
 	}
@@ -855,7 +890,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 
 	if len(updates) > 0 {
 		ids := make([]int64, 0, len(order))
-		levels, audits, reasons, notes, times := []string{}, []string{}, []string{}, []string{}, []time.Time{}
+		levels, audits, reasons, notes, times, changed := []string{}, []string{}, []string{}, []string{}, []time.Time{}, []bool{}
 		var editIDs []int64
 		var editBefore, editAfter []string
 		for _, id := range order {
@@ -866,6 +901,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 			reasons = append(reasons, up.row.RejectReason)
 			notes = append(notes, up.row.Note)
 			times = append(times, parseDistributeTime(up.row.DistributeTime, now))
+			changed = append(changed, shouldSaveDistributionSnapshot(up.row, up.before))
 			if up.override {
 				editIDs = append(editIDs, id)
 				editBefore = append(editBefore, ratingJSON(up.before))
@@ -877,7 +913,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 				return nil, err
 			}
 		}
-		tag, err := tx.Exec(ctx, `UPDATE accounts a SET customer_level=v.level,customer_audit_status=v.audit,distribute_time=v.dist,customer_reject_reason=v.reason,customer_note=v.note,distributed_at=now(),distribution_batch_id=$1,customer_manual=CASE WHEN a.id=ANY($7::bigint[]) THEN false ELSE a.customer_manual END FROM unnest($2::bigint[],$3::text[],$4::text[],$5::text[],$6::text[],$8::timestamptz[]) AS v(id,level,audit,reason,note,dist) WHERE a.id=v.id AND a.status='EXPORTED'`, res.BatchId, ids, levels, audits, reasons, notes, editIDs, times)
+		tag, err := tx.Exec(ctx, `UPDATE accounts a SET customer_level=v.level,customer_audit_status=v.audit,distribute_time=CASE WHEN v.changed OR a.distribute_time IS NULL THEN v.dist ELSE a.distribute_time END,customer_reject_reason=v.reason,customer_note=v.note,distributed_at=CASE WHEN v.changed OR a.distributed_at IS NULL THEN now() ELSE a.distributed_at END,distribution_batch_id=CASE WHEN v.changed OR a.distribution_batch_id IS NULL THEN $1 ELSE a.distribution_batch_id END,customer_manual=CASE WHEN a.id=ANY($7::bigint[]) THEN false ELSE a.customer_manual END FROM unnest($2::bigint[],$3::text[],$4::text[],$5::text[],$6::text[],$8::timestamptz[],$9::bool[]) AS v(id,level,audit,reason,note,dist,changed) WHERE a.id=v.id AND a.status='EXPORTED'`, res.BatchId, ids, levels, audits, reasons, notes, editIDs, times, changed)
 		if err != nil {
 			return nil, err
 		}

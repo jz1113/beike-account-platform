@@ -76,12 +76,20 @@ func TestMinutesLeft(t *testing.T) {
 
 func TestAllowInitialPasswordForTest(t *testing.T) {
 	t.Setenv("ALLOW_WEAK_TEST_PASSWORD", "")
-	if allowInitialPasswordForTest() {
+	t.Setenv("ALLOW_WEAK_TEST_USERNAMES", "")
+	if allowInitialPasswordForTest("beiketest") {
 		t.Fatal("默认不应允许初始密码登录")
 	}
 	t.Setenv("ALLOW_WEAK_TEST_PASSWORD", "true")
-	if !allowInitialPasswordForTest() {
-		t.Fatal("测试环境配置 ALLOW_WEAK_TEST_PASSWORD=true 时应允许初始密码登录")
+	if !allowInitialPasswordForTest("beiketest") || !allowInitialPasswordForTest(" BeikeTest ") {
+		t.Fatal("测试环境配置 ALLOW_WEAK_TEST_PASSWORD=true 时应放行默认测试账号 beiketest")
+	}
+	if allowInitialPasswordForTest("admin") {
+		t.Fatal("测试环境弱密码开关不应放行非白名单账号")
+	}
+	t.Setenv("ALLOW_WEAK_TEST_USERNAMES", "qa1, qa2")
+	if !allowInitialPasswordForTest("qa2") || allowInitialPasswordForTest("beiketest") {
+		t.Fatal("配置 ALLOW_WEAK_TEST_USERNAMES 后应仅按白名单放行")
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte("$2b$10$z80x4kJuPboO4m13ZEzCbeZgTuMgK3Ci765c/e0ZcUIP.3PyUZVmq"), []byte("123456")); err != nil {
 		t.Fatalf("测试账号密码哈希校验失败: %v", err)

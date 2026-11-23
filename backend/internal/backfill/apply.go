@@ -239,15 +239,14 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 	}
 	if cleanup != nil {
 		defer cleanup()
-		opt.File = useFile
 	}
 	var rows []Row
 	var shape Shape
 	switch opt.Layout {
 	case "":
-		rows, shape, err = ParseFile(opt.File, today)
+		rows, shape, err = ParseFile(useFile, today)
 	case "summary", "yuan", "sibaier-dy":
-		rows, shape, err = ParseSummary(opt.File, today, opt.Layout)
+		rows, shape, err = ParseSummary(useFile, today, opt.Layout)
 	default:
 		return nil, errors.New("layout 只能是 summary、yuan、sibaier-dy 或留空")
 	}
