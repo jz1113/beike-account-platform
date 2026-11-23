@@ -211,3 +211,81 @@ def verify_legacy_manual_levels(admin, check, psql, migration):
     check('历史人工等级按最后一次等级变更回填保护，纯备注编辑不锁定等级',
           flags == 'true,false' and code == 200 and result['skipped_manual'] == 1
           and lookup('hv-dy-1')['account_level'] == 'C' and lookup('hv-xhs-1')['account_level'] == 'A')
+
+
+def create_customer_authorization(admin, book, key):
+    url = f'https://www.douyin.com/user/{key}'
+    headers = ['平台', '账号名称', '作者名称', '领域', '主页链接', '操作时间', '关联时间', '作者等级', '抖音授权状态', '小红书授权状态', '大众点评授权状态', '携程授权状态']
+    rows = [headers, ['抖音', key, key, '美食', url, '2026-11-22 12:00:00', '2026-11-22 12:05:00', '2', '授权成功', '', '', '']]
+    code, result = upload(admin, '/quark/customer', {}, 'file', key + '.xlsx', book(rows))
+    assert code == 200 and result['created'] == 1, result
+    return url
+
+
+def verify_rating_clear(admin, check, psql, book, distribution_book, account_id):
+    key = 'new'
+    url = create_customer_authorization(admin, book, key)
+    assert admin.request('/quark/calibrate-account-level', 'POST', {})[0] == 200
+    assert psql(f"SELECT account_level FROM quark_authorizations WHERE url_key='{url}'") == 'B'
+    cleared_book = distribution_book([[1, '抖音', '正常', key, url, '正常', '', '', '100', '10', '审核通过', '正常', '2026-10-08', '未上传', '-', '']])
+    code, sync = upload(admin, '/distribution/match?sync=1', {}, 'file', 'cleared-rating.xlsx', cleared_book)
+    assert code == 200 and sync['synced'] == 1, sync
+    levels = psql(f"SELECT a.customer_level||'/'||r.level FROM accounts a JOIN rating_calibration_levels r USING(url_key) WHERE a.id={account_id}")
+    code, result = admin.request('/quark/calibrate-account-level', 'POST', {})
+    check('空等级在账号库、评级校准库和夸克同步清空', levels == '/' and code == 200 and result['cleared'] == 1
+          and psql(f"SELECT account_level FROM quark_authorizations WHERE url_key='{url}'") == '')
+
+    # 模拟历史版本已清空账号库，但校准库与夸克留下旧值。
+    psql(f"UPDATE rating_calibration_levels SET level='B',updated_at='2020-01-01' WHERE url_key='{url}'; UPDATE quark_authorizations SET account_level='B' WHERE url_key='{url}'")
+    code, legacy = admin.request('/quark/calibrate-account-level', 'POST', {})
+    check('自动校准识别历史上未传播的较新空等级', code == 200 and legacy['cleared'] == 1
+          and psql(f"SELECT account_level FROM quark_authorizations WHERE url_key='{url}'") == '')
+    item = admin.request('/quark/authorizations?q=' + quote(url))[1]['items'][0]
+    assert admin.request(f"/quark/authorizations/{item['id']}", 'PUT', {'account_level': 'C'})[0] == 200
+    code, again = admin.request('/quark/calibrate-account-level', 'POST', {})
+    check('客户评级清空时继续保护夸克人工等级', code == 200 and again['skipped_manual'] >= 1
+          and psql(f"SELECT account_level FROM quark_authorizations WHERE url_key='{url}'") == 'C')
+
+
+def verify_rollback_claim_scope(admin, supplier, other_supplier, check, psql, book):
+    key = 'rollback-claim-scope'
+    url = create_customer_authorization(admin, book, key)
+    assert admin.request('/high-value/import', 'POST', {'text': f'待认领高价值,{url}'})[0] == 200
+    assert admin.request('/quark/calibrate-high-value', 'POST', {})[0] == 200
+    item = admin.request('/quark/authorizations?q=' + quote(url))[1]['items'][0]
+    assert item['nature'] == '高价值账号' and item['quark_id'] == ''
+    path = '/quark/authorizations?q=' + quote(url)
+    check('待认领的高价值档案仅管理员可见，供应商列表及明细均隐藏',
+          supplier.request(path)[1]['total'] == other_supplier.request(path)[1]['total'] == 0
+          and supplier.request(f"/quark/authorizations/{item['id']}/events")[0] == 404)
+    member = supplier.request('/me')[1]
+    # 以旧程序的机构上下文和列表谓词查询，并模拟旧程序未命中候选后的新增。
+    psql(f"""DO $$
+    DECLARE rejected_constraint text;
+    BEGIN
+      PERFORM set_config('app.org','{member['org_id']}',true);
+      PERFORM set_config('app.global','false',true);
+      SET LOCAL ROLE beike_app;
+      IF EXISTS(SELECT 1 FROM quark_authorizations WHERE nature<>'' AND id={item['id']}) THEN
+        RAISE EXCEPTION 'Legacy list would disclose an unclaimed record';
+      END IF;
+      BEGIN
+        INSERT INTO quark_authorizations(org_id,actor_id,nature,source,platform,url_key,quark_id)
+        VALUES ({member['org_id']},{member['id']},'普通账号','SUPPLIER','抖音','{url}','legacy-{key}');
+        RAISE EXCEPTION 'Legacy insert created a duplicate pending authorization';
+      EXCEPTION WHEN unique_violation THEN
+        GET STACKED DIAGNOSTICS rejected_constraint = CONSTRAINT_NAME;
+        IF rejected_constraint <> 'quark_pending_claim' THEN RAISE; END IF;
+      END;
+    END $$;""")
+    check('旧程序的读取谓词无法跨机构查看，误建重复档案也会被数据库拦截', True)
+    code, template = supplier.request('/quark/template.xlsx', raw=True)
+    assert code == 200
+    headers = next(openpyxl.load_workbook(io.BytesIO(template)).active.values)
+    rows = [headers, ['测试员', '2026-11-22', key, key, '美食', '抖音', key, key, url, '', 'https://example.com/proof.png']]
+    code, pending = upload(supplier, '/quark/supplier', {}, 'file', key + '-supplier.xlsx', book(rows))
+    assert code == 200 and pending['pending'] == 1 and pending['created'] == 0, pending
+    choices = admin.request('/quark/confirmations')[1]['items']
+    check('新版供应商登记仍关联原档进入人工确认且不扩大日常读取权限',
+          any(entry['batch_id'] == pending['batch_id'] and any(choice['id'] == item['id'] for choice in entry['choices'])
+              for entry in choices) and supplier.request(path)[1]['total'] == 0)

@@ -212,6 +212,9 @@ func ApplySupplier(ctx context.Context, u platform.User, orgID int64, filename s
 		if err != nil || found {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `SELECT set_config('app.quark_supplier_claim_lookup','true',true)`); err != nil {
+			return err
+		}
 		exceptions := supplierExceptions(rows)
 		batchID, err := insertBatch(ctx, tx, orgID, u.ID, "SUPPLIER", filename, len(rows), 0, 0, len(exceptions), exceptions, hash)
 		if err != nil {

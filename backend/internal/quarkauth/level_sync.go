@@ -13,6 +13,7 @@ type AccountLevelSyncResult struct {
 	RatingTotal    int `json:"rating_total"`
 	Matched        int `json:"matched"`
 	Updated        int `json:"updated"`
+	Cleared        int `json:"cleared"`
 	AlreadyMatched int `json:"already_matched"`
 	SkippedManual  int `json:"skipped_manual"`
 }
@@ -48,14 +49,15 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 			WITH merged AS (
 				SELECT url_key, UPPER(TRIM(level)) AS lvl, updated_at, 2 AS prio, 0::bigint AS id
 				FROM rating_calibration_levels
-				WHERE url_key<>'' AND TRIM(level)<>''
+				WHERE url_key<>''
 				UNION ALL
 				SELECT url_key, UPPER(TRIM(customer_level)) AS lvl,
-				       COALESCE(customer_manual_at, distributed_at, created_at) AS updated_at,
+				       COALESCE(CASE WHEN customer_manual THEN customer_manual_at END, distributed_at, created_at) AS updated_at,
 				       CASE WHEN customer_manual THEN 3 ELSE 1 END AS prio,
 				       id
 				FROM accounts
-				WHERE url_key<>'' AND TRIM(customer_level)<>'' AND status<>'REJECTED'
+				WHERE url_key<>'' AND status<>'REJECTED'
+				  AND (TRIM(customer_level)<>'' OR (status='EXPORTED' AND distributed_at IS NOT NULL AND customer_audit_status<>''))
 			)
 			SELECT DISTINCT ON (url_key) url_key, lvl
 			FROM merged
@@ -70,8 +72,9 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 				ratingRows.Close()
 				return err
 			}
-			if urlKey != "" && lvl != "" {
-				ratingMap[urlKey] = lvl
+			ratingMap[urlKey] = lvl
+			if lvl != "" {
+				res.RatingTotal++
 			}
 		}
 		if err := ratingRows.Err(); err != nil {
@@ -80,8 +83,7 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 		}
 		ratingRows.Close()
 
-		res.RatingTotal = len(ratingMap)
-		if res.RatingTotal == 0 {
+		if len(ratingMap) == 0 {
 			return nil
 		}
 
@@ -116,9 +118,6 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 		res.Matched = len(candidates)
 		for _, before := range candidates {
 			targetLevel := ratingMap[before.URLKey]
-			if targetLevel == "" {
-				continue
-			}
 			if before.AccountLevelManual {
 				res.SkippedManual++
 				continue
@@ -136,12 +135,16 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 				return err
 			}
 			res.Updated++
+			if targetLevel == "" {
+				res.Cleared++
+			}
 		}
 
 		return platform.Audit(ctx, tx, u, "夸克授权账号等级自动校准", map[string]any{
 			"rating_total":    res.RatingTotal,
 			"matched":         res.Matched,
 			"updated":         res.Updated,
+			"cleared":         res.Cleared,
 			"already_matched": res.AlreadyMatched,
 			"skipped_manual":  res.SkippedManual,
 		})

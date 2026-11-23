@@ -69,33 +69,51 @@ async function downloadTemplate() {
 
 const SYNC_TIMEOUT_MS = 300_000
 
+type SyncReceipt = {
+  total: number
+  matched: number
+  synced: number
+  skipped_manual?: number
+  skipped_unexported?: number
+  overwritten?: number
+  batch_id?: number
+}
+
 function emitSynced(synced: number, distributeDate: string, batchId?: number) {
   emit('synced', { distributeDate, synced, batchId })
 }
 
-async function finishSync(confirmRes: any, distributeDate: string) {
-  const unmatched = Number(confirmRes.total || 0) - Number(confirmRes.matched || 0)
+async function finishSync(confirmRes: SyncReceipt, distributeDate: string) {
+  const unmatched = confirmRes.total - confirmRes.matched
+  const skippedManual = confirmRes.skipped_manual ?? 0
+  const skippedUnexported = confirmRes.skipped_unexported ?? 0
+  const overwritten = confirmRes.overwritten ?? 0
   const notes: string[] = []
   if (unmatched > 0) notes.push(`${unmatched} 条库外未匹配（未写入看板）`)
-  if (confirmRes.overwritten > 0) notes.push(`${confirmRes.overwritten} 条已按新表覆盖原评级`)
+  if (skippedManual > 0) notes.push(`${skippedManual} 条与人工评级冲突，已保留人工结果`)
+  if (skippedUnexported > 0) notes.push(`${skippedUnexported} 条命中尚未导出的账号，未写入看板`)
+  if (overwritten > 0) notes.push(`${overwritten} 条已按新表覆盖原评级`)
   clearFile()
-  let navigate = true
-  if (notes.length) {
-    ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板`)
+  const wroteAccounts = confirmRes.synced > 0
+  if (notes.length || !wroteAccounts) {
+    if (wroteAccounts) ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板`)
+    const summary = wroteAccounts
+      ? `${confirmRes.synced} 条已同步到校准看板`
+      : '本次没有账号写入数据看板'
     try {
       await ElMessageBox.alert(
-        `共 ${confirmRes.total} 条，${confirmRes.synced} 条已同步到校准看板；${notes.join('，')}。`,
-        '同步完成',
-        { type: 'warning', confirmButtonText: '前往数据看板' }
+        [`共 ${confirmRes.total} 条，${summary}`, ...notes].join('。') + '。',
+        '同步结果',
+        { type: 'warning', confirmButtonText: wroteAccounts ? '前往数据看板' : '知道了' }
       )
     } catch (reason) {
-      if (reason === 'cancel' || reason === 'close') navigate = false
-      else throw reason
+      if (reason === 'cancel' || reason === 'close') return
+      throw reason
     }
   } else {
     ElMessage.success(`已同步 ${confirmRes.synced} 条到校准看板，正在跳转…`)
   }
-  if (navigate) emitSynced(confirmRes.synced, distributeDate, confirmRes.batch_id)
+  if (wroteAccounts) emitSynced(confirmRes.synced, distributeDate, confirmRes.batch_id)
 }
 
 async function syncMatchResult(matchRes: any, filename: string) {
@@ -173,7 +191,9 @@ async function loadSample(sample: 'pass' | 'fail') {
               表头须与 16
               列模板逐列一致；说明页等表头不同的工作表会跳过。审核状态可以是审核通过、审核不通过或待审核。分发时间按上传当天自动匹配，无需填写。本次表格会覆盖已匹配账号的评级，同时更新账号评级校准数据库供夸克授权自动校准使用，校准结果请在<strong>数据看板</strong>查看。
             </li>
-            <li>库外未匹配行不会写入看板，但有效主页与等级也会记入账号评级校准数据库。</li>
+            <li>
+              与人工评级冲突的行保留人工结果，并在回执中提示。库外未匹配行带有效主页与等级时会记入账号评级校准数据库。
+            </li>
           </ul>
         </div>
         <section class="history-template-download">

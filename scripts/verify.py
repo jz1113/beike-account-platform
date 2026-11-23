@@ -541,6 +541,18 @@ try:
  skip_code,skip_res=admin.request('/distribution/confirm','POST',{'rows':re_match['rows'],'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL','filename':'conflict.xlsx'})
  kept=next(r for r in admin.request('/accounts?review_filter=distributed')[1]['items'] if r['id']==aid)
  check('未勾选覆盖时保留人工修正',skip_code==200 and skip_res['skipped_manual']==1 and skip_res['synced']==0 and kept['customer_level']=='A')
+ from verify_quark import upload
+ bulk_code,bulk_result=upload(admin,'/distribution/match?sync=1',{},'file','manual-conflict.xlsx',dist_fixture)
+ check('实际上传入口明确返回人工冲突跳过且零写回',bulk_code==200 and bulk_result['matched']==1 and bulk_result['synced']==0 and bulk_result['skipped_manual']==1 and bulk_result['skipped_unexported']==0)
+ code,protected_blob=admin.request('/distribution/export','POST',{'rows':re_match['rows'],'sync_on_export':True},raw=True)
+ assert code==200
+ protected_sheet=openpyxl.load_workbook(io.BytesIO(protected_blob)).active
+ check('导出同步使用实际保留的人工评级、审核状态、原因和备注',
+       [protected_sheet.cell(2,col).value for col in (8,11,15,16)]==[manual[key] for key in ('level','audit_status','reject_reason','note')]
+       and psql(f'SELECT customer_level FROM accounts WHERE id={aid}')=='A')
+ code,filtered_blob=admin.request('/distribution/export','POST',{'rows':re_match['rows'],'sync_on_export':True,'filter_level':'B'},raw=True)
+ check('导出按实际保留评级筛选，无匹配值时只输出表头',
+       code==200 and len(list(openpyxl.load_workbook(io.BytesIO(filtered_blob)).active.values))==1)
  forged=[{**re_match['rows'][0],'conflict':False,'matched_internal_id':aid}]
  forged[0].update({'homepage':'https://www.douyin.com/user/forged-key','account_id':'forged-id','nickname':'伪造行','matched':True})
  forge_code,forge_res=admin.request('/distribution/confirm','POST',{'rows':forged,'filter_org':'ALL','filter_status':'ALL','filter_level':'ALL'})
@@ -675,6 +687,9 @@ try:
  cr=s2.wait(cj['id'])
  dy_saved=s2.request('/accounts?q=emoji-dy-1')[1]['items'][0]
  check('去掉表情符号后重新提报成功且抖音长参数链接已截断存储',cr['accepted']==1 and cr['rejected']==0 and dy_saved['homepage']==dy_want)
+ from verify_highvalue import verify_rating_clear, verify_rollback_claim_scope
+ verify_rating_clear(admin,check,psql,book,distribution_book,aid)
+ verify_rollback_claim_scope(admin,s1,s2,check,psql,book)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  verified=True

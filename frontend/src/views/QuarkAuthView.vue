@@ -581,7 +581,9 @@ const levelSyncResult = ref<{
   rating_total: number
   matched: number
   updated: number
+  cleared: number
   already_matched: number
+  skipped_manual: number
 } | null>(null)
 
 async function runAccountLevelCalibration() {
@@ -1674,7 +1676,16 @@ defineExpose({ refresh: refreshPage })
           <strong>{{ count(levelSyncResult.already_matched) }}</strong>
         </div>
       </div>
-      <p v-if="levelSyncResult.rating_total === 0" class="quark-hint">
+      <p v-if="levelSyncResult.cleared > 0" class="quark-hint">
+        已清空 {{ count(levelSyncResult.cleared) }} 条账号的旧等级。
+      </p>
+      <p v-if="levelSyncResult.skipped_manual > 0" class="quark-hint">
+        已保留 {{ count(levelSyncResult.skipped_manual) }} 条人工设置的账号等级。
+      </p>
+      <p
+        v-if="levelSyncResult.rating_total === 0 && levelSyncResult.matched === 0"
+        class="quark-hint"
+      >
         「账号评级校准数据库」中暂无带有效主页链接和等级的记录，请先前往个人中心「数据库 →
         账号评级校准」同步后再执行自动校准。
       </p>

@@ -131,10 +131,10 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 					matchedAccounts++
 				}
 			}
-			if confirmResult.Synced == 0 && matchedAccounts > 0 && confirmResult.SkippedManual == 0 {
+			if confirmResult.Synced == 0 && matchedAccounts > 0 && confirmResult.SkippedManual == 0 && confirmResult.SkippedUnexported == 0 {
 				return platform.Invalid("导出同步失败：没有可写回的库内账号")
 			}
-			exportRows = confirmResult.rows
+			exportRows = filterDistributionRows(confirmResult.rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
 			return nil
 		}); err != nil {
 			return err

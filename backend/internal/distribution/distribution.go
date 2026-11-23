@@ -646,18 +646,19 @@ type DistributionExportRequest struct {
 }
 
 type DistributionConfirmResult struct {
-	BatchId       int64  `json:"batch_id"`
-	BatchDay      string `json:"batch_day"`
-	DaySeq        int    `json:"day_seq"`
-	BatchLabel    string `json:"batch_label"`
-	Total         int    `json:"total"`
-	Matched       int    `json:"matched"`
-	Synced        int    `json:"synced"`
-	Approved      int    `json:"approved"`
-	Rejected      int    `json:"rejected"`
-	SkippedManual int    `json:"skipped_manual"`
-	Overwritten   int    `json:"overwritten"`
-	rows          []DistributionRow
+	BatchId           int64  `json:"batch_id"`
+	BatchDay          string `json:"batch_day"`
+	DaySeq            int    `json:"day_seq"`
+	BatchLabel        string `json:"batch_label"`
+	Total             int    `json:"total"`
+	Matched           int    `json:"matched"`
+	Synced            int    `json:"synced"`
+	Approved          int    `json:"approved"`
+	Rejected          int    `json:"rejected"`
+	SkippedManual     int    `json:"skipped_manual"`
+	SkippedUnexported int    `json:"skipped_unexported"`
+	Overwritten       int    `json:"overwritten"`
+	rows              []DistributionRow
 }
 
 func filterDistributionRows(rows []DistributionRow, filterOrg, filterStatus, filterLevel string) []DistributionRow {
@@ -763,7 +764,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	}
 
 	now := time.Now().In(platform.Beijing)
-	res := &DistributionConfirmResult{Total: len(rows), rows: rows}
+	res := &DistributionConfirmResult{Total: len(rows)}
 	// 同一账号被多行命中时，以最后一行为准。
 	type update struct {
 		row      DistributionRow
@@ -786,7 +787,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 			continue
 		}
 		if !row.MatchedExported {
-			res.SkippedManual++
+			res.SkippedUnexported++
 			continue
 		}
 		if row.Conflict && !overwrite[row.MatchedInternalId] {
@@ -843,7 +844,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 		}
 	}
 
-	// 将本批带有效主页和等级的记录同步写入「账号评级校准数据库」汇总表（按 url_key 去重，同主页以最后一行为准；未覆盖的人工修正冲突行保持原值）。
+	// 已分发账号以最终写回内容为准，包括显式清空的等级。其他行只有填写等级才进入校准库。
 	type levelEntry struct {
 		urlKey, platform, homepage, nickname, level, auditStatus string
 	}
@@ -851,11 +852,20 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	levelOrder := make([]string, 0, len(rows))
 	for _, row := range rows {
 		urlKey := distributionURLKey(row.Homepage)
-		lvl := strings.ToUpper(strings.TrimSpace(row.Level))
-		if urlKey == "" || lvl == "" {
+		if urlKey == "" {
 			continue
 		}
-		if row.Matched && row.MatchedFromAccounts && row.Conflict && !overwrite[row.MatchedInternalId] {
+		if row.MatchedFromAccounts {
+			if row.MatchedExported {
+				up, accepted := updates[row.MatchedInternalId]
+				if !accepted {
+					continue
+				}
+				row = up.row
+			} else if row.Conflict || row.Level == "" {
+				continue
+			}
+		} else if row.Level == "" {
 			continue
 		}
 		if _, seen := levelMap[urlKey]; !seen {
@@ -870,7 +880,7 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 			platform:    plat,
 			homepage:    urlKey,
 			nickname:    strings.TrimSpace(row.Nickname),
-			level:       lvl,
+			level:       row.Level,
 			auditStatus: row.AuditStatus,
 		}
 	}
@@ -943,8 +953,22 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	if _, err := tx.Exec(ctx, `UPDATE distribution_batches SET synced=$2 WHERE id=$1`, res.BatchId, res.Synced); err != nil {
 		return nil, err
 	}
-	if err := platform.Audit(ctx, tx, u, "分发确认", map[string]any{"batch_id": res.BatchId, "total": res.Total, "matched": res.Matched, "synced": res.Synced, "approved": res.Approved, "rejected": res.Rejected, "skipped_manual": res.SkippedManual, "overwritten": res.Overwritten}); err != nil {
+	if err := platform.Audit(ctx, tx, u, "分发确认", map[string]any{"batch_id": res.BatchId, "total": res.Total, "matched": res.Matched, "synced": res.Synced, "approved": res.Approved, "rejected": res.Rejected, "skipped_manual": res.SkippedManual, "skipped_unexported": res.SkippedUnexported, "overwritten": res.Overwritten}); err != nil {
 		return nil, err
+	}
+	res.rows = rows
+	for i := range res.rows {
+		row := &res.rows[i]
+		if !row.MatchedFromAccounts || !row.MatchedExported {
+			continue
+		}
+		if up, accepted := updates[row.MatchedInternalId]; accepted {
+			row.Level, row.AuditStatus = up.row.Level, up.row.AuditStatus
+			row.RejectReason, row.Note = up.row.RejectReason, up.row.Note
+		} else if saved := row.CurrentRating; saved != nil {
+			row.Level, row.AuditStatus = saved.Level, saved.AuditStatus
+			row.RejectReason, row.Note = saved.RejectReason, saved.Note
+		}
 	}
 	return res, nil
 }

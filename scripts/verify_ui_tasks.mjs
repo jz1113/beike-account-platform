@@ -210,13 +210,13 @@ check('导入完成刷新自加载账号页，回执和列表同步', () => {
 })
 
 let dismissSync = true
-const syncMessages = [], syncEvents = []
+const syncMessages = [], syncEvents = [], syncAlerts = []
 const distributionScript = readFileSync(resolve(root, 'frontend/src/components/DistributionPanel.vue'), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
 const distribution = compileTest(distributionScript.replace('import.meta.env.DEV', 'false') + '\nexport { finishSync, selectedFile };', name => {
   if (name === 'vue') return vue
   if (name === '../plugins/element') return {
     ElMessage: { success: text => syncMessages.push(text) },
-    ElMessageBox: { alert: async () => { if (dismissSync) throw 'cancel' } }
+    ElMessageBox: { alert: async text => { syncAlerts.push(text); if (dismissSync) throw 'cancel' } }
   }
   return {}
 }, { defineEmits: () => (...args) => syncEvents.push(args) })
@@ -233,6 +233,17 @@ check('确认同步完成弹窗后正常跳转并携带已保存批次', () => {
   assert.equal(syncEvents.length, 1)
   assert.equal(syncEvents[0][0], 'synced')
   assert.equal(syncEvents[0][1].batchId, 1)
+})
+distribution.selectedFile.value = { name: 'conflict.xlsx' }
+const beforeConflictSuccesses = syncMessages.length
+await distribution.finishSync({ total: 2, matched: 2, synced: 0, skipped_manual: 1, skipped_unexported: 1 }, '2026-11-05')
+check('评级全部跳过时明确显示人工冲突与未导出数量，并留在当前页面', () => {
+  assert.equal(distribution.selectedFile.value, null)
+  assert.equal(syncEvents.length, 1)
+  assert.equal(syncMessages.length, beforeConflictSuccesses)
+  assert.match(syncAlerts.at(-1), /本次没有账号写入数据看板/)
+  assert.match(syncAlerts.at(-1), /1 条与人工评级冲突，已保留人工结果/)
+  assert.match(syncAlerts.at(-1), /1 条命中尚未导出的账号/)
 })
 const ratingRequests = []
 let ratingDialog
