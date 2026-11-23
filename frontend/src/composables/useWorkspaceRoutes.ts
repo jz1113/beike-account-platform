@@ -55,7 +55,8 @@ export const selfLoadedPages = [
   'quark-customer',
   'quark-dashboard',
   'quark-batches',
-  'high-value'
+  'high-value',
+  'import-templates'
 ]
 
 export const adminManagePages = ['organizations', 'users']
@@ -83,6 +84,7 @@ const personalCenterPages = new Set([
   'users',
   'imports',
   'review-logs',
+  'import-templates',
   'logs',
   'quark-batches',
   'profile',
@@ -143,6 +145,11 @@ export function useWorkspaceRoutes({
       { id: 'users', label: '用户管理', show: manage.value },
       { id: 'settings', label: '准入设置', show: global.value },
       { id: 'logs', label: '操作日志', show: manage.value },
+      {
+        id: 'import-templates',
+        label: '导入模板',
+        show: global.value && me.value?.org_kind === 'BEIKE'
+      },
       // 夸克授权业务线页面
       { id: 'quark', label: '授权列表', show: true },
       { id: 'quark-batch', label: '批量登记', show: canRegister.value },
@@ -302,6 +309,14 @@ export function useWorkspaceRoutes({
         active: ['imports', 'review-logs', 'exports'].includes(page.value),
         show: true,
         onClick: () => go('imports')
+      },
+      {
+        id: 'import-templates',
+        label: '导入模板',
+        iconKey: 'imports',
+        active: page.value === 'import-templates',
+        show: global.value && me.value?.org_kind === 'BEIKE',
+        onClick: () => go('import-templates')
       },
       {
         id: 'logs',

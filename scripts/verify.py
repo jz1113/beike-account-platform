@@ -690,6 +690,8 @@ try:
  from verify_highvalue import verify_rating_clear, verify_rollback_claim_scope
  verify_rating_clear(admin,check,psql,book,distribution_book,aid)
  verify_rollback_claim_scope(admin,s1,s2,check,psql,book)
+ from verify_import_templates import verify as verify_import_templates
+ verify_import_templates(admin,s1,o1,check,book,psql,Client)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  verified=True

@@ -1,6 +1,7 @@
 package distribution
 
 import (
+	"beike/internal/importtemplate"
 	"beike/internal/normalize"
 	"beike/internal/platform"
 	"beike/internal/schema"
@@ -400,44 +401,28 @@ func distributionWorkbookOptions() excelize.Options {
 	return excelize.Options{UnzipSizeLimit: 512 << 20, UnzipXMLSizeLimit: 256 << 20}
 }
 
-// distributionHeadersMatch 判断一行是否为 16 列评级模板。允许末尾空列，以及旧模板多出的「分发时间」。
-func distributionHeadersMatch(headers []string) bool {
-	expected := distributionImportHeaders()
-	trimmed := make([]string, 0, len(headers))
-	for _, h := range headers {
-		trimmed = append(trimmed, strings.TrimSpace(h))
-	}
-	for len(trimmed) > 0 && trimmed[len(trimmed)-1] == "" {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	if len(trimmed) == len(expected)+1 && trimmed[len(expected)] == "分发时间" {
-		trimmed = trimmed[:len(expected)]
-	}
-	if len(trimmed) != len(expected) {
-		return false
-	}
-	for i, h := range trimmed {
-		if h != expected[i] {
-			return false
-		}
-	}
-	return true
-}
-
 // parseDistributionRows 解析客户评级表。表头合格的工作表全部导入，说明页和空表跳过。
-func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionRow, error) {
+func parseDistributionRows(f *excelize.File, currentDay string, custom ...importtemplate.Layouts) ([]DistributionRow, error) {
 	sheets := f.GetSheetList()
 	if len(sheets) == 0 {
 		return nil, platform.Invalid("Excel 工作簿未包含有效工作表")
 	}
 	out := make([]DistributionRow, 0)
 	matchedSheets := 0
+	layouts := importtemplate.Defaults(importtemplate.Distribution)
+	if len(custom) > 0 {
+		layouts = custom[0]
+	}
 	for _, name := range sheets {
 		rows, err := f.GetRows(name)
 		if err != nil {
 			return nil, platform.Invalid("读取工作表数据失败: " + err.Error())
 		}
-		if len(rows) == 0 || !distributionHeadersMatch(rows[0]) {
+		if len(rows) == 0 {
+			continue
+		}
+		order, matched := layouts.Match(rows[0])
+		if !matched {
 			continue
 		}
 		matchedSheets++
@@ -448,6 +433,7 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 			if len(out) >= maxDistributionRows {
 				return nil, platform.Invalid("单批最多 30 万行")
 			}
+			row = order.Canonical(row)
 			d := DistributionRow{
 				RowNo:             len(out) + 1,
 				Platform:          normalize.Platform(normalize.TrimCell(row, 1)),
@@ -590,7 +576,11 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	defer f.Close()
 
 	currentDay := platform.CurrentDay()
-	rows, err := parseDistributionRows(f, currentDay)
+	layouts, err := importtemplate.Load(r.Context(), platform.DB, importtemplate.Distribution)
+	if err != nil {
+		return err
+	}
+	rows, err := parseDistributionRows(f, currentDay, layouts)
 	if err != nil {
 		return err
 	}

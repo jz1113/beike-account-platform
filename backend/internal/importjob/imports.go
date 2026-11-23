@@ -2,6 +2,7 @@ package importjob
 
 import (
 	"archive/zip"
+	"beike/internal/importtemplate"
 	"beike/internal/normalize"
 	"beike/internal/platform"
 	"context"
@@ -217,7 +218,7 @@ func visibleDataSheet(f *excelize.File) (string, error) {
 	}
 	return visible[0], nil
 }
-func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules) ([]parsedRow, error) {
+func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules, custom ...importtemplate.Layouts) ([]parsedRow, error) {
 	// 单批最多 30 万行，工作表和共享字符串会超过 excelize 默认的 16MB。
 	f, e := excelize.OpenFile(path, excelize.Options{RawCellValue: true, UnzipSizeLimit: 512 << 20, UnzipXMLSizeLimit: 256 << 20})
 	if e != nil {
@@ -240,19 +241,22 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 	if e != nil {
 		return nil, e
 	}
-	expected := []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
-	idCol, idIdx, urlIdx, nickIdx := "C", 2, 3, 1
-	if kind == "HISTORY" {
-		expected = []string{"平台", "账号昵称", "主页链接", "id"}
-		idCol, idIdx, urlIdx = "D", 3, 2
+	expected := importtemplate.Fields(kind)
+	idIdx, urlIdx, nickIdx := 2, 3, 1
+	if kind == importtemplate.History {
+		idIdx, urlIdx = 3, 2
 	}
-	if len(headers) != len(expected) {
+	layouts := importtemplate.Defaults(kind)
+	if len(custom) > 0 {
+		layouts = custom[0]
+	}
+	order, matched := layouts.Match(headers)
+	if !matched {
 		return nil, fmt.Errorf("表头须为 %d 列且与模板一致，请下载模板后填写", len(expected))
 	}
-	for i, h := range headers {
-		if h != expected[i] {
-			return nil, fmt.Errorf("第 %d 列应为 %s", i+1, expected[i])
-		}
+	idCol, e := excelize.ColumnNumberToName(order.Position(idIdx) + 1)
+	if e != nil {
+		return nil, e
 	}
 	flags, e := metadata(path, idCol)
 	if e != nil {
@@ -276,6 +280,7 @@ func parseWorkbook(ctx context.Context, path, kind string, rules admissionRules)
 		if len(result) >= limit {
 			return nil, fmt.Errorf("超过单批 %d 行限制，请分批导入", limit)
 		}
+		v = order.Canonical(v)
 		for len(v) < len(expected) {
 			v = append(v, "")
 		}
@@ -639,7 +644,11 @@ func processImport(ctx context.Context, conn *pgx.Conn, id int64) error {
 	if hex.EncodeToString(digest.Sum(nil)) != expectedHash {
 		return errors.New("原文件校验不一致，拒绝入库")
 	}
-	parsed, e := parseWorkbook(ctx, path, kind, rules)
+	layouts, e := importtemplate.Load(ctx, conn, kind)
+	if e != nil {
+		return e
+	}
+	parsed, e := parseWorkbook(ctx, path, kind, rules, layouts)
 	if e != nil {
 		return e
 	}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"beike/internal/importtemplate"
 	"beike/internal/platform"
 	"github.com/jackc/pgx/v5"
 	"github.com/xuri/excelize/v2"
@@ -29,14 +30,7 @@ func Template(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
-	f, err := BuildTemplate()
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", `attachment; filename="high-value-template.xlsx"`)
-	return f.Write(w)
+	return importtemplate.Download(w, r, importtemplate.HighValue)
 }
 
 // Import 支持管理员通过文件（.xlsx/.csv）或文本粘贴（昵称,链接）批量导入高价值专用数据库。
@@ -57,6 +51,10 @@ func Import(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		lower := strings.ToLower(header.Filename)
 		note := r.FormValue("note")
 		var rows []ImportRow
+		layouts, err := importtemplate.Load(r.Context(), platform.DB, importtemplate.HighValue)
+		if err != nil {
+			return err
+		}
 		if strings.HasSuffix(lower, ".csv") {
 			body, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
 			if err != nil {
@@ -65,7 +63,7 @@ func Import(w http.ResponseWriter, r *http.Request, u platform.User) error {
 			if len(body) > maxFileBytes {
 				return platform.Invalid("文件不能超过 50MB")
 			}
-			rows, err = ParseCSV(body)
+			rows, err = ParseCSV(body, layouts)
 			if err != nil {
 				return err
 			}
@@ -87,7 +85,7 @@ func Import(w http.ResponseWriter, r *http.Request, u platform.User) error {
 			if n > maxFileBytes {
 				return platform.Invalid("文件不能超过 50MB")
 			}
-			rows, err = ParseWorkbook(r.Context(), tmpPath)
+			rows, err = ParseWorkbook(r.Context(), tmpPath, layouts)
 			if err != nil {
 				return err
 			}

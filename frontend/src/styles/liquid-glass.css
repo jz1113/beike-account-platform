@@ -190,7 +190,7 @@ body {
 /* ---------- 前台工作台统一顶栏（仅前端工作流可见） ---------- */
 
 .lg-front-wrap,
-.lg-center-shell-dashboard {
+.lg-center-shell {
   --lg-workspace-gutter: clamp(16px, 1.5vw, 32px);
 }
 
@@ -358,14 +358,8 @@ body {
   grid-template-columns: 256px minmax(0, 1fr);
   gap: 20px;
   align-items: start;
-  max-width: 1480px;
   margin: 0 auto;
-  padding: 16px 24px 36px;
-}
-
-.lg-center-shell-dashboard {
-  max-width: none;
-  padding-inline: var(--lg-workspace-gutter);
+  padding: 16px var(--lg-workspace-gutter) 36px;
 }
 
 .lg-sidebar {
@@ -1112,6 +1106,19 @@ body {
 .workspace .el-table tr,
 .workspace .el-table td.el-table__cell {
   background: transparent;
+}
+
+.workspace
+  .el-table
+  td.el-table__cell:is(.el-table-fixed-column--left, .el-table-fixed-column--right) {
+  background: #fafcff;
+}
+
+.workspace
+  .el-table
+  tr:is(:hover, .hover-row, .current-row)
+  > td.el-table__cell:is(.el-table-fixed-column--left, .el-table-fixed-column--right) {
+  background: var(--el-table-row-hover-bg-color);
 }
 
 .workspace .el-input__wrapper,

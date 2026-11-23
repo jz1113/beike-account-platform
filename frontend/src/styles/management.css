@@ -513,6 +513,9 @@ body .management-topbar button:focus-visible {
   padding: 16px 20px;
   border-bottom: 1px solid #e3e7ed;
 }
+.organization-reference-list {
+  container-type: inline-size;
+}
 .organization-reference-body {
   padding: 18px 24px 22px;
 }
@@ -613,7 +616,7 @@ body .management-topbar button:focus-visible {
   color: #9aa5b4;
   padding: 6px 0 12px 20px;
 }
-@media (max-width: 600px) {
+@container (max-width: 800px) {
   .organization-reference-body {
     padding: 14px;
   }
@@ -635,7 +638,10 @@ body .management-topbar button:focus-visible {
   }
   .org-ops {
     justify-content: flex-start;
+    flex-wrap: wrap;
   }
+}
+@media (max-width: 600px) {
   .organization-reference-heading {
     flex-direction: column;
     align-items: flex-start;
@@ -681,6 +687,7 @@ body .management-topbar button:focus-visible {
 }
 .history-heading-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .history-heading-actions .el-button {

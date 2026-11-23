@@ -562,12 +562,16 @@ function eventText(raw: string) {
   }
 }
 
-async function downloadTemplate() {
+async function downloadTemplate(type: 'batch' | 'customer') {
   if (templateBusy.value) return
   templateBusy.value = true
   uploadError.value = ''
   try {
-    await download('/quark/template.xlsx', '供应商授权账号导入模板.xlsx')
+    if (type === 'customer') {
+      await download('/quark/customer-template.xlsx', '客户授权信息导入模板.xlsx')
+    } else {
+      await download('/quark/template.xlsx', '供应商授权账号导入模板.xlsx')
+    }
   } catch (e) {
     uploadError.value = '模板下载失败：' + (e as Error).message
   } finally {

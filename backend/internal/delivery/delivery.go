@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"beike/internal/importtemplate"
 	"beike/internal/normalize"
 	"beike/internal/platform"
 	"context"
@@ -674,35 +675,7 @@ func HistoryTemplate(w http.ResponseWriter, r *http.Request, u platform.User) er
 	if !u.Global() || !u.CanImport {
 		return platform.ErrForbidden
 	}
-	f := excelize.NewFile()
-	defer f.Close()
-	if err := f.SetSheetRow("Sheet1", "A1", &[]string{"平台", "账号昵称", "主页链接", "id"}); err != nil {
-		return err
-	}
-	style, err := f.NewStyle(&excelize.Style{NumFmt: 49})
-	if err != nil {
-		return err
-	}
-	if err = f.SetColStyle("Sheet1", "A:D", style); err != nil {
-		return err
-	}
-	if err = f.SetColWidth("Sheet1", "A", "B", 22); err != nil {
-		return err
-	}
-	if err = f.SetColWidth("Sheet1", "C", "C", 65); err != nil {
-		return err
-	}
-	if err = f.SetColWidth("Sheet1", "D", "D", 30); err != nil {
-		return err
-	}
-	b, err := f.WriteToBuffer()
-	if err != nil {
-		return err
-	}
-	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", `attachment; filename="history-template.xlsx"`)
-	_, err = w.Write(b.Bytes())
-	return err
+	return importtemplate.Download(w, r, importtemplate.History)
 }
 
 // Read-only download: does not register a customer export or change account status.

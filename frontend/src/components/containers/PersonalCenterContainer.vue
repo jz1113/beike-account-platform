@@ -27,6 +27,9 @@ const DistributionPanel = defineAsyncComponent(() => import('../DistributionPane
 const HistoryRecordsView = defineAsyncComponent(() => import('../../views/HistoryRecordsView.vue'))
 const DedupCheckView = defineAsyncComponent(() => import('../../views/DedupCheckView.vue'))
 const ImportUploadView = defineAsyncComponent(() => import('../../views/ImportUploadView.vue'))
+const ImportTemplatesView = defineAsyncComponent(
+  () => import('../../views/ImportTemplatesView.vue')
+)
 const ImportsView = defineAsyncComponent(() => import('../../views/ImportsView.vue'))
 const ReviewLogsView = defineAsyncComponent(() => import('../../views/ReviewLogsView.vue'))
 const ExportsView = defineAsyncComponent(() => import('../../views/ExportsView.vue'))
@@ -129,7 +132,7 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
 </script>
 
 <template>
-  <div class="lg-center-shell" :class="{ 'lg-center-shell-dashboard': page === 'dashboard' }">
+  <div class="lg-center-shell">
     <aside class="lg-sidebar glass-panel" aria-label="个人中心导航">
       <div class="lg-sidebar-top">
         <button
@@ -555,6 +558,13 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
         :group-list="groupList"
         @changed="emit('reloadDirectory')"
         @relogin="emit('relogin')"
+        @loaded="emit('loaded')"
+      />
+
+      <ImportTemplatesView
+        v-if="page === 'import-templates' && global && me.org_kind === 'BEIKE'"
+        :key="me.id"
+        ref="childView"
         @loaded="emit('loaded')"
       />
 

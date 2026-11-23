@@ -1,6 +1,7 @@
 package distribution
 
 import (
+	"beike/internal/importtemplate"
 	"beike/internal/platform"
 	"fmt"
 	"net/http"
@@ -13,12 +14,7 @@ import (
 const distributionSheet = "Sheet1"
 
 func distributionImportHeaders() []string {
-	return []string{
-		"序号", "平台", "是否失效数据", "账号昵称", "主页链接",
-		"跨平台昵称重复", "小红书号/抖音号", "账号等级", "粉丝总数", "作品总数",
-		"审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因",
-		"备注",
-	}
+	return importtemplate.Fields(importtemplate.Distribution)
 }
 
 // distributionYellowHeaderCols 是客户要求标黄的重点列（从 1 开始）。
@@ -97,16 +93,7 @@ func Template(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
-	f := excelize.NewFile()
-	defer f.Close()
-	sw, err := newDistributionWriter(f, distributionImportHeaders())
-	if err != nil {
-		return err
-	}
-	if err = sw.Flush(); err != nil {
-		return err
-	}
-	return writeWorkbook(w, f, "distribution-template.xlsx")
+	return importtemplate.Download(w, r, importtemplate.Distribution)
 }
 
 // distributionExport 生成与客户标准格式（含标黄表头）一致的 Excel。

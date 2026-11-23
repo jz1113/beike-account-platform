@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"beike/internal/importtemplate"
+
 	"github.com/xuri/excelize/v2"
 )
 
@@ -149,21 +151,21 @@ func TestLocalStoreRoundTrip(t *testing.T) {
 func TestSheetBudgetIncludesSparseAndInvalidRows(t *testing.T) {
 	f := excelize.NewFile()
 	defer f.Close()
-	_ = f.SetCellValue("Sheet1", "A1", "header")
+	_ = f.SetSheetRow("Sheet1", "A1", &[]string{"昵称", "链接"})
 	_ = f.SetCellValue("Sheet1", "A3", "bad")
 	_, _ = f.NewSheet("second")
-	_ = f.SetCellValue("second", "A1", "header")
+	_ = f.SetSheetRow("second", "A1", &[]string{"昵称", "链接"})
 	_ = f.SetCellValue("second", "A2", "next")
 	n := 2
 	var rowNos []int
 	visit := func(row int, _ []string) { rowNos = append(rowNos, row) }
-	if err := scanSheet(t.Context(), f, "Sheet1", []string{"header"}, &n, visit); err != nil {
+	if err := scanSheet(t.Context(), f, "Sheet1", &n, visit, importtemplate.Defaults(importtemplate.HighValue)); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 || len(rowNos) != 1 || rowNos[0] != 3 {
 		t.Fatalf("budget %d and physical rows %v", n, rowNos)
 	}
-	if err := scanSheet(t.Context(), f, "second", []string{"header"}, &n, visit); err == nil {
+	if err := scanSheet(t.Context(), f, "second", &n, visit, importtemplate.Defaults(importtemplate.HighValue)); err == nil {
 		t.Fatal("per-workbook limit did not reject next sheet")
 	}
 }

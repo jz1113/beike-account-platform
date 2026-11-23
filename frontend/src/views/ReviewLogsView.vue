@@ -274,6 +274,8 @@ onMounted(load)
 }
 .log-result-tools {
   display: flex;
+  min-width: 0;
+  max-width: 100%;
   flex-wrap: wrap;
   gap: 10px;
   align-items: center;

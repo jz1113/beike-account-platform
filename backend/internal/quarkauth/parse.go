@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"beike/internal/importtemplate"
 	"beike/internal/normalize"
 	"beike/internal/platform"
 
@@ -31,15 +32,8 @@ const (
 	maxZipBytes  = 200 << 20
 )
 
-var supplierHeaders = []string{
-	"建联人", "提交授权时间", "夸克昵称", "夸克ID", "领域选择",
-	"平台", "外站昵称", "外站id", "外站主页链接", "账号等级", "私信截图",
-}
-
-var customerHeaders = []string{
-	"平台", "账号名称", "作者名称", "领域", "主页链接", "操作时间", "关联时间", "作者等级",
-	"抖音授权状态", "小红书授权状态", "大众点评授权状态", "携程授权状态",
-}
+var supplierHeaders = importtemplate.Fields(importtemplate.QuarkSupplier)
+var customerHeaders = importtemplate.Fields(importtemplate.QuarkCustomer)
 
 // SupplierRow 是供应商模板的一行。
 type SupplierRow struct {
@@ -103,34 +97,16 @@ func openWorkbook(path string) (*excelize.File, error) {
 	return f, nil
 }
 
-func headersMatch(got, want []string) bool {
-	trimmed := make([]string, 0, len(got))
-	for _, item := range got {
-		trimmed = append(trimmed, strings.TrimSpace(item))
-	}
-	for len(trimmed) > 0 && trimmed[len(trimmed)-1] == "" {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	if len(trimmed) != len(want) {
-		return false
-	}
-	for i := range want {
-		if trimmed[i] != want[i] {
-			return false
-		}
-	}
-	return true
-}
-
 var errSheetHeader = errors.New("表头与模板不一致")
 
 // The budget spans all worksheets. Sparse gaps and invalid rows also cost a row.
-func scanSheet(ctx context.Context, f *excelize.File, name string, header []string, remaining *int, visit func(int, []string)) error {
+func scanSheet(ctx context.Context, f *excelize.File, name string, remaining *int, visit func(int, []string), layouts importtemplate.Layouts) error {
 	rows, err := f.Rows(name)
 	if err != nil {
 		return platform.Invalid("读取工作表失败")
 	}
 	defer rows.Close()
+	var order importtemplate.Order
 	for n := 1; rows.Next(); n++ {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -146,13 +122,15 @@ func scanSheet(ctx context.Context, f *excelize.File, name string, header []stri
 			return platform.Invalid("读取工作表失败")
 		}
 		if n == 1 {
-			if !headersMatch(raw, header) {
+			var matched bool
+			order, matched = layouts.Match(raw)
+			if !matched {
 				return errSheetHeader
 			}
 			continue
 		}
 		if !normalize.RowEmpty(raw) {
-			visit(n, raw)
+			visit(n, order.Canonical(raw))
 		}
 	}
 	if rows.Error() != nil {
@@ -162,7 +140,7 @@ func scanSheet(ctx context.Context, f *excelize.File, name string, header []stri
 }
 
 // ParseSupplier 读取供应商 11 列模板（无需人工选择账号性质，默认先入普通账号并由高价值校准识别）。
-func ParseSupplier(ctx context.Context, path string, images map[string][]byte) ([]SupplierRow, error) {
+func ParseSupplier(ctx context.Context, path string, images map[string][]byte, custom ...importtemplate.Layouts) ([]SupplierRow, error) {
 	f, err := openWorkbook(path)
 	if err != nil {
 		return nil, err
@@ -177,7 +155,11 @@ func ParseSupplier(ctx context.Context, path string, images map[string][]byte) (
 	seenQuark := map[string]int{}
 	seenURL := map[string]int{}
 	seenExt := map[string]int{}
-	err = scanSheet(ctx, f, sheets[0], supplierHeaders, &remaining, func(rowNo int, raw []string) {
+	layouts := importtemplate.Defaults(importtemplate.QuarkSupplier)
+	if len(custom) > 0 {
+		layouts = custom[0]
+	}
+	err = scanSheet(ctx, f, sheets[0], &remaining, func(rowNo int, raw []string) {
 		item := SupplierRow{
 			RowNo:              rowNo,
 			Nature:             natureNormal,
@@ -218,7 +200,7 @@ func ParseSupplier(ctx context.Context, path string, images map[string][]byte) (
 			}
 		}
 		out = append(out, item)
-	})
+	}, layouts)
 	if errors.Is(err, errSheetHeader) {
 		return nil, platform.Invalid("表头须与供应商模板一致，请先下载模板")
 	}
@@ -337,7 +319,7 @@ func ReadImages(body []byte) (map[string][]byte, error) {
 }
 
 // ParseCustomer 合并客户授权表里所有表头一致的工作表。
-func ParseCustomer(ctx context.Context, path string) ([]CustomerRow, []Exception, error) {
+func ParseCustomer(ctx context.Context, path string, custom ...importtemplate.Layouts) ([]CustomerRow, []Exception, error) {
 	f, err := openWorkbook(path)
 	if err != nil {
 		return nil, nil, err
@@ -350,8 +332,12 @@ func ParseCustomer(ctx context.Context, path string) ([]CustomerRow, []Exception
 	out := []CustomerRow{}
 	exceptions := []Exception{}
 	remaining := maxRows
+	layouts := importtemplate.Defaults(importtemplate.QuarkCustomer)
+	if len(custom) > 0 {
+		layouts = custom[0]
+	}
 	for _, name := range sheets {
-		err := scanSheet(ctx, f, name, customerHeaders, &remaining, func(rowNo int, raw []string) {
+		err := scanSheet(ctx, f, name, &remaining, func(rowNo int, raw []string) {
 			item := CustomerRow{Sheet: name, RowNo: rowNo}
 			item.Platform = normalize.TrimCell(raw, 0)
 			item.AccountName = normalize.TrimCell(raw, 1)
@@ -370,7 +356,7 @@ func ParseCustomer(ctx context.Context, path string) ([]CustomerRow, []Exception
 				return
 			}
 			out = append(out, item)
-		})
+		}, layouts)
 		if errors.Is(err, errSheetHeader) {
 			exceptions = append(exceptions, Exception{Sheet: name, RowNo: 1, Reason: "表头与授权信息模板不一致，已跳过该表"})
 		} else if err != nil {

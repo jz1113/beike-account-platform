@@ -18,6 +18,7 @@ import (
 	"beike/internal/distribution"
 	"beike/internal/highvalue"
 	"beike/internal/importjob"
+	"beike/internal/importtemplate"
 	"beike/internal/org"
 	"beike/internal/platform"
 	"beike/internal/quarkauth"
@@ -110,6 +111,11 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/rejections.xlsx", secured(delivery.Rejections))
 	m.HandleFunc("GET /api/history-valid.xlsx", secured(delivery.HistoryValidDownload))
 	m.HandleFunc("GET /api/history-template.xlsx", secured(delivery.HistoryTemplate))
+	m.HandleFunc("GET /api/supplier-template.xlsx", secured(importjob.SupplierTemplate))
+	m.HandleFunc("GET /api/import-templates", secured(importtemplate.List))
+	m.HandleFunc("GET /api/import-templates/{kind}/download", secured(importtemplate.AdminDownload))
+	m.HandleFunc("POST /api/import-templates/{kind}/inspect", secured(importtemplate.Inspect))
+	m.HandleFunc("PUT /api/import-templates/{kind}", secured(importtemplate.Publish))
 
 	// 终审
 	m.HandleFunc("GET /api/reviews", secured(review.Queue))
@@ -131,6 +137,7 @@ func routes() *http.ServeMux {
 
 	// 夸克授权。与提报、客户评级分开发送，避免混用同一套账号状态。
 	m.HandleFunc("GET /api/quark/template.xlsx", secured(quarkauth.Template))
+	m.HandleFunc("GET /api/quark/customer-template.xlsx", secured(quarkauth.CustomerTemplate))
 	m.HandleFunc("POST /api/quark/supplier", secured(quarkauth.SupplierBatch))
 	m.HandleFunc("POST /api/quark/supplier/single", secured(quarkauth.SupplierSingle))
 	m.HandleFunc("POST /api/quark/customer", secured(quarkauth.CustomerImport))
@@ -174,6 +181,9 @@ func withGuards(next http.Handler) http.Handler {
 			return
 		}
 		limit := int64(1 << 20)
+		if strings.HasPrefix(r.URL.Path, "/api/import-templates/") {
+			limit = 3 << 20
+		}
 		if r.URL.Path == "/api/imports" || r.URL.Path == "/api/dedup-check.xlsx" || strings.HasPrefix(r.URL.Path, "/api/distribution") || strings.HasPrefix(r.URL.Path, "/api/quark") || strings.HasPrefix(r.URL.Path, "/api/high-value") {
 			limit = 64 << 20
 		}

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"beike/internal/importtemplate"
 	"beike/internal/normalize"
 	"beike/internal/platform"
 	"github.com/xuri/excelize/v2"
@@ -56,12 +57,12 @@ func detectColumns(header []string) (nickIdx, linkIdx int, isHeader bool) {
 	nickIdx, linkIdx = -1, -1
 	for i, col := range header {
 		label := strings.TrimSpace(col)
-		switch label {
-		case "昵称", "账号昵称", "达人昵称", "作者名称":
+		switch importtemplate.HighValueField(label) {
+		case "昵称":
 			if nickIdx < 0 {
 				nickIdx = i
 			}
-		case "链接", "主页链接", "外站主页链接", "账号主页", "主页":
+		case "链接":
 			if linkIdx < 0 {
 				linkIdx = i
 			}
@@ -126,11 +127,16 @@ func validateRow(rowNo int, nickname, rawLink string, seen map[string]int) Impor
 	return item
 }
 
-func parseRecords(rawRows [][]string) ([]ImportRow, error) {
+func parseRecords(rawRows [][]string, custom ...importtemplate.Layouts) ([]ImportRow, error) {
 	if len(rawRows) == 0 {
 		return nil, platform.Invalid("导入内容为空，请填写「昵称」和「链接」")
 	}
 	nickIdx, linkIdx, hasHeader := detectColumns(rawRows[0])
+	if !hasHeader && len(custom) > 0 {
+		if order, matched := custom[0].Match(rawRows[0]); matched {
+			nickIdx, linkIdx, hasHeader = order.Position(0), order.Position(1), true
+		}
+	}
 	start := 0
 	if hasHeader {
 		start = 1
@@ -161,7 +167,7 @@ func parseRecords(rawRows [][]string) ([]ImportRow, error) {
 }
 
 // ParseWorkbook 读取 .xlsx 文件中的高价值账号列表（支持「昵称」「链接」两列）。
-func ParseWorkbook(ctx context.Context, path string) ([]ImportRow, error) {
+func ParseWorkbook(ctx context.Context, path string, custom ...importtemplate.Layouts) ([]ImportRow, error) {
 	f, err := excelize.OpenFile(path, workbookOptions())
 	if err != nil {
 		return nil, platform.Invalid("无法读取 Excel，请上传 .xlsx 工作簿")
@@ -197,14 +203,14 @@ func ParseWorkbook(ctx context.Context, path string) ([]ImportRow, error) {
 		}
 		rows.Close()
 		if len(rawRows) > 0 {
-			return parseRecords(rawRows)
+			return parseRecords(rawRows, custom...)
 		}
 	}
 	return nil, platform.Invalid("Excel 工作簿没有可导入的数据行")
 }
 
 // ParseCSV 解析 UTF-8 CSV 字节流（自动剔除 UTF-8 BOM）。
-func ParseCSV(body []byte) ([]ImportRow, error) {
+func ParseCSV(body []byte, custom ...importtemplate.Layouts) ([]ImportRow, error) {
 	trimmed := bytes.TrimPrefix(body, []byte{0xEF, 0xBB, 0xBF})
 	if !utf8.Valid(trimmed) {
 		return nil, platform.Invalid("CSV 文件须为 UTF-8 编码，建议另存为 UTF-8 CSV 或直接上传 .xlsx")
@@ -226,7 +232,7 @@ func ParseCSV(body []byte) ([]ImportRow, error) {
 			return nil, platform.Invalid("单次最多导入 10 万条高价值账号")
 		}
 	}
-	return parseRecords(rawRows)
+	return parseRecords(rawRows, custom...)
 }
 
 func splitTextLine(line string) (string, string) {
@@ -276,7 +282,7 @@ func ParseText(text string) ([]ImportRow, error) {
 // BuildTemplate 返回标准两列模板（昵称、链接），仅含表头避免示例行误导入。
 func BuildTemplate() (*excelize.File, error) {
 	f := excelize.NewFile()
-	header := []any{"昵称", "链接"}
+	header := importtemplate.Fields(importtemplate.HighValue)
 	if err := f.SetSheetRow("Sheet1", "A1", &header); err != nil {
 		f.Close()
 		return nil, err

@@ -34,7 +34,11 @@ defineExpose({ refresh })
         <template #default="{ row }">{{ date(row.created_at) }}</template>
       </el-table-column>
       <el-table-column prop="nickname" label="操作人" width="150" />
-      <el-table-column prop="action" label="操作" width="160" />
+      <el-table-column label="操作" width="160">
+        <template #default="{ row }">
+          {{ row.action === 'PUBLISH_IMPORT_TEMPLATE' ? '发布导入模板' : row.action }}
+        </template>
+      </el-table-column>
       <el-table-column label="详情">
         <template #default="{ row }">
           <span class="audit-detail">{{ auditDetail(row.detail) }}</span>

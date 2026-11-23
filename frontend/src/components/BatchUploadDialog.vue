@@ -118,7 +118,7 @@ const emit = defineEmits<{
     <template #footer>
       <div class="import-bottom-info">
         <div class="workspace-template">
-          <a href="/supplier-template.xlsx" download="机构账号导入模板.xlsx">下载导入模板</a>
+          <a href="/api/supplier-template.xlsx" download="机构账号导入模板.xlsx">下载导入模板</a>
         </div>
         <p class="workspace-import-fields">
           请按模板导入；错误行不入库，可下载失败明细。<span class="import-rule-important"

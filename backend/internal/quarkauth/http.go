@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 
+	"beike/internal/importtemplate"
 	"beike/internal/platform"
 
 	"github.com/jackc/pgx/v5"
@@ -29,18 +30,14 @@ func Template(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := requireImporter(u); err != nil {
 		return err
 	}
-	f := excelize.NewFile()
-	defer f.Close()
-	header := make([]any, len(supplierHeaders))
-	for i, name := range supplierHeaders {
-		header[i] = name
-	}
-	if err := f.SetSheetRow("Sheet1", "A1", &header); err != nil {
+	return importtemplate.Download(w, r, importtemplate.QuarkSupplier)
+}
+
+func CustomerTemplate(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if err := platform.RequireSuper(u); err != nil {
 		return err
 	}
-	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", `attachment; filename="quark-supplier-template.xlsx"`)
-	return f.Write(w)
+	return importtemplate.Download(w, r, importtemplate.QuarkCustomer)
 }
 
 // Limit synchronous writes before multipart parsing or waiting on the database lock.
@@ -80,7 +77,11 @@ func SupplierBatch(w http.ResponseWriter, r *http.Request, u platform.User) erro
 	if err != nil {
 		return err
 	}
-	rows, err := ParseSupplier(r.Context(), path, images)
+	layouts, err := importtemplate.Load(r.Context(), platform.DB, importtemplate.QuarkSupplier)
+	if err != nil {
+		return err
+	}
+	rows, err := ParseSupplier(r.Context(), path, images, layouts)
 	if err != nil {
 		return err
 	}

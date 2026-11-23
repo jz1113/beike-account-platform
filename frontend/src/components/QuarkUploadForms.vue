@@ -20,7 +20,7 @@ defineProps<{
 const importOrgId = defineModel<number | undefined>('importOrgId')
 
 const emit = defineEmits<{
-  'download-template': []
+  'download-template': [type: 'batch' | 'customer']
   'pick-file': [file: File, target: 'book' | 'zip' | 'customer']
   'view-batches': []
 }>()
@@ -89,7 +89,7 @@ function onDropFile(event: DragEvent, target: 'book' | 'zip' | 'customer') {
             style="width: 100%; margin-top: 8px"
             :disabled="busy"
             :loading="templateBusy"
-            @click="$emit('download-template')"
+            @click="$emit('download-template', 'batch')"
           >
             下载批量登记模板
           </el-button>
@@ -160,6 +160,15 @@ function onDropFile(event: DragEvent, target: 'book' | 'zip' | 'customer') {
       <div class="q-form-grid">
         <section class="sub-tile q-side-box">
           <h4 class="q-box-title">后台校准处理规则</h4>
+          <button
+            type="button"
+            class="btn-glass"
+            :disabled="busy || templateBusy"
+            @click="$emit('download-template', 'customer')"
+          >
+            <el-icon><Document /></el-icon>
+            {{ templateBusy ? '正在下载…' : '下载客户授权模板' }}
+          </button>
           <p class="q-hint">
             上传后系统自动进入异步任务对账，关闭弹窗不影响执行进度。系统仅同步操作时间更晚的渠道授权状态；多档同名冲突将自动转入待人工确认队列。
           </p>
@@ -296,7 +305,7 @@ function onDropFile(event: DragEvent, target: 'book' | 'zip' | 'customer') {
 
 @media (max-width: 720px) {
   .q-form-grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 </style>

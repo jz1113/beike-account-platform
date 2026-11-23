@@ -1,6 +1,7 @@
 package importjob
 
 import (
+	"beike/internal/importtemplate"
 	"beike/internal/platform"
 	"crypto/sha256"
 	"encoding/hex"
@@ -14,7 +15,7 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-var supplierHeaders = []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
+var supplierHeaders = importtemplate.Fields(importtemplate.Supplier)
 
 type singleSubmission struct {
 	OrgID      int64  `json:"org_id"`
@@ -95,6 +96,13 @@ func writeSupplierWorkbook(path string, cells []string) error {
 		}
 	}
 	return f.SaveAs(path)
+}
+
+func SupplierTemplate(w http.ResponseWriter, r *http.Request, u platform.User) error {
+	if !u.CanImport {
+		return platform.ErrForbidden
+	}
+	return importtemplate.Download(w, r, importtemplate.Supplier)
 }
 
 func currentRules(r *http.Request) (admissionRules, error) {

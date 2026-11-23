@@ -12,6 +12,7 @@ import (
 	"os"
 	"time"
 
+	"beike/internal/importtemplate"
 	"beike/internal/platform"
 	"github.com/jackc/pgx/v5"
 )
@@ -236,7 +237,11 @@ func parseStoredWorkbook(ctx context.Context, tx pgx.Tx, id int64) ([]CustomerRo
 	if closeErr != nil {
 		return nil, nil, closeErr
 	}
-	return ParseCustomer(ctx, f.Name())
+	layouts, err := importtemplate.Load(ctx, tx, importtemplate.QuarkCustomer)
+	if err != nil {
+		return nil, nil, err
+	}
+	return ParseCustomer(ctx, f.Name(), layouts)
 }
 
 func prepareCustomer(ctx context.Context, tx pgx.Tx, u platform.User, id int64, filename string) error {
