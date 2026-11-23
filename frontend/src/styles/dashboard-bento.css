@@ -1,28 +1,10 @@
 .workspace .content.dashboard-content .dashboard-filter {
   position: static;
 }
-.workspace .content.dashboard-content .dashboard-filter-bar,
-.workspace .content.dashboard-content .dashboard-filter-line {
-  flex-direction: row;
-  flex-wrap: nowrap;
-  align-items: center;
-  width: 100%;
-}
-.workspace .content.dashboard-content .dashboard-filter-actions {
-  margin-left: auto;
-}
-.workspace .content.dashboard-content .dashboard-filter-bar .dashboard-range .el-date-editor {
-  width: 250px;
-}
-.workspace .content.dashboard-content .dashboard-filter-bar .dashboard-org .el-select,
-.workspace .content.dashboard-content .dashboard-filter-bar .dashboard-time-basis .el-select {
-  width: 136px;
-}
 .workspace .content.dashboard-content .dashboard-filter-head {
   margin-bottom: 8px;
 }
 .dashboard-shortcuts {
-  height: 32px;
   padding: 2px;
   border: 0;
   border-radius: 999px;
@@ -318,12 +300,6 @@ b.is-risk {
   margin-left: 8px;
 }
 @media (max-width: 1100px) {
-  .workspace .content.dashboard-content .dashboard-filter-line {
-    flex-wrap: wrap;
-  }
-  .workspace .content.dashboard-content .dashboard-filter-actions {
-    margin-left: 0;
-  }
   .dashboard-bento,
   .bento-levels {
     grid-template-columns: 1fr;

@@ -129,7 +129,7 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
 </script>
 
 <template>
-  <div class="lg-center-shell">
+  <div class="lg-center-shell" :class="{ 'lg-center-shell-dashboard': page === 'dashboard' }">
     <aside class="lg-sidebar glass-panel" aria-label="个人中心导航">
       <div class="lg-sidebar-top">
         <button

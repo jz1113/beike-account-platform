@@ -888,19 +888,13 @@ body .history-overview .history-metric {
   font-weight: 600;
 }
 .dashboard-filter-bar {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 8px;
-  width: max-content;
-  max-width: 100%;
+  min-width: 0;
 }
 .dashboard-filter-line {
   display: flex;
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
-  max-width: 100%;
 }
 .dashboard-filter-bar .dashboard-range,
 .dashboard-filter-bar .dashboard-time-basis {
@@ -910,19 +904,19 @@ body .history-overview .history-metric {
   gap: 8px;
   font-size: 12px;
   color: #63748d;
+  min-width: 0;
+  max-width: 100%;
+}
+.dashboard-filter-bar label > span {
   flex-shrink: 0;
 }
-.dashboard-filter-bar .dashboard-range {
-  flex: 0 0 auto;
-}
 .dashboard-filter-bar .dashboard-range .el-date-editor {
-  width: 320px;
+  width: 250px;
+  min-width: 0;
 }
 .dashboard-filter-bar .dashboard-time-basis .el-select {
-  width: 168px;
-}
-.dashboard-filter-bar .dashboard-org .el-select {
-  width: 148px;
+  width: 136px;
+  min-width: 0;
 }
 .org-group-table {
   margin-top: 16px;
@@ -984,7 +978,11 @@ body .history-overview .history-metric {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-left: 0;
+}
+.dashboard-filter-actions {
+  flex-wrap: wrap;
+  max-width: 100%;
+  margin-left: auto;
 }
 .dashboard-export-tip {
   display: inline-flex;
@@ -1020,20 +1018,21 @@ body .history-overview .history-metric {
   font-size: 13px;
   color: #8b98ab;
 }
-@media (max-width: 900px) {
-  .dashboard-shortcuts {
-    flex-basis: 100%;
-  }
-}
 @media (max-width: 600px) {
-  .dashboard-filter-bar,
-  .dashboard-filter-line {
-    width: 100%;
+  .dashboard-shortcuts {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    flex-basis: 100%;
+    height: auto;
   }
   .dashboard-filter-bar .dashboard-range,
+  .dashboard-filter-bar .dashboard-time-basis {
+    flex: 0 0 100%;
+  }
   .dashboard-filter-bar .dashboard-range .el-date-editor,
-  .dashboard-filter-bar .dashboard-time-basis,
-  .dashboard-filter-bar .dashboard-time-basis .el-select,
+  .dashboard-filter-bar .dashboard-time-basis .el-select {
+    flex: 1;
+  }
   .dashboard-user-meta {
     width: 100%;
     flex-basis: 100%;

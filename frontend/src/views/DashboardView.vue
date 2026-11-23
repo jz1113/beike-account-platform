@@ -621,25 +621,25 @@ defineExpose({ refresh: load })
         <div class="dashboard-filter-actions">
           <el-button :icon="Refresh" :loading="loading" @click="load()">刷新</el-button>
           <el-button @click="clearDashboard()">重置</el-button>
-          <el-button
-            v-if="global"
-            class="btn-beike-green"
-            :icon="Download"
-            :loading="busy"
-            @click="dashboardExport"
-            >导出待交付<span v-if="Number(summary.ready)"
-              >（{{ count(summary.ready) }}）</span
-            ></el-button
-          >
-          <el-tooltip
-            v-if="global"
-            content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响。括号里的数字是当前筛选下的待导出。历史文件可在「导入/导出」中重新下载。"
-            placement="top"
-          >
-            <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
-              <el-icon><InfoFilled /></el-icon>
-            </span>
-          </el-tooltip>
+          <div v-if="global" class="dashboard-export-actions">
+            <el-button
+              class="btn-beike-green"
+              :icon="Download"
+              :loading="busy"
+              @click="dashboardExport"
+              >导出待交付<span v-if="Number(summary.ready)"
+                >（{{ count(summary.ready) }}）</span
+              ></el-button
+            >
+            <el-tooltip
+              content="导出范围：全部终审通过且尚未导出的账号，不受上方日期和机构筛选影响。括号里的数字是当前筛选下的待导出。历史文件可在「导入/导出」中重新下载。"
+              placement="top"
+            >
+              <span class="dashboard-export-tip" tabindex="0" aria-label="导出范围说明">
+                <el-icon><InfoFilled /></el-icon>
+              </span>
+            </el-tooltip>
+          </div>
         </div>
       </div>
     </div>

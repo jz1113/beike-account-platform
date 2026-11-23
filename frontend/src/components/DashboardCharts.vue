@@ -566,16 +566,19 @@ function onStructureClick(event: { dataIndex?: number; data?: unknown }) {
   background: #d45b6a;
 }
 .structure-layout {
-  display: grid;
-  grid-template-columns: minmax(160px, 0.8fr) minmax(0, 1.2fr);
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
 }
 .structure-chart {
+  flex: 1 1 160px;
+  min-width: 0;
   height: 240px;
 }
 .structure-table {
   display: flex;
+  flex: 1.5 1 190px;
   flex-direction: column;
   gap: 4px;
   min-width: 0;

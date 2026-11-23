@@ -320,7 +320,7 @@ defineExpose({
 
       <el-date-picker
         v-model="importRange"
-        style="width: 240px"
+        class="lg-filter-date-range"
         type="daterange"
         value-format="YYYY-MM-DD"
         range-separator="至"
