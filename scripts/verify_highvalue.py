@@ -178,3 +178,36 @@ def verify_account_level_calibration(admin, s1, check, book):
     assert code == 200 and cnewer['matched'] == 1, cnewer
     dy_after_cust = admin.request('/quark/authorizations?q=' + quote('hv-dy-1'))[1]['items'][0]
     check('后续客户授权表同步保留已校准的账号等级', dy_after_cust['auth_douyin'] == '授权成功' and dy_after_cust['account_level'] == 'S')
+
+
+def verify_legacy_manual_levels(admin, check, psql, migration):
+    def lookup(key):
+        return admin.request('/quark/authorizations?q=' + quote(key))[1]['items'][0]
+
+    manual = lookup('hv-dy-1')
+    automatic = lookup('hv-xhs-1')
+    manual_path = f"/quark/authorizations/{manual['id']}"
+    automatic_path = f"/quark/authorizations/{automatic['id']}"
+    code, saved = admin.request(manual_path, 'PUT', {
+        'account_level': 'C',
+        'expected_updated_at': manual['updated_at'],
+        'note': '模拟历史人工评级',
+    })
+    assert code == 200 and saved['item']['account_level'] == 'C', saved
+    stale, _ = admin.request(manual_path, 'PUT', {
+        'account_level': 'D',
+        'expected_updated_at': manual['updated_at'],
+    })
+    check('并发夸克授权编辑不会覆盖较新的人工等级', stale == 422 and lookup('hv-dy-1')['account_level'] == 'C')
+    assert admin.request(manual_path, 'PUT', {'note': '人工评级后的备注'})[0] == 200
+    assert admin.request(automatic_path, 'PUT', {'note': '只改备注，等级仍为自动校准值'})[0] == 200
+
+    # Recreate 0022 defaults for records whose audit events were written by the earlier version.
+    psql(f"UPDATE quark_authorizations SET account_level_manual=DEFAULT WHERE id IN ({manual['id']},{automatic['id']})")
+    psql(migration)
+    psql(migration)
+    flags = psql(f"SELECT string_agg(account_level_manual::text, ',' ORDER BY id={manual['id']} DESC) FROM quark_authorizations WHERE id IN ({manual['id']},{automatic['id']})")
+    code, result = admin.request('/quark/calibrate-account-level', 'POST', {})
+    check('历史人工等级按最后一次等级变更回填保护，纯备注编辑不锁定等级',
+          flags == 'true,false' and code == 200 and result['skipped_manual'] == 1
+          and lookup('hv-dy-1')['account_level'] == 'C' and lookup('hv-xhs-1')['account_level'] == 'A')

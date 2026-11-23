@@ -257,4 +257,44 @@ check('旧账号评级历史及错误不会覆盖新账号', () => {
   assert.equal(ratingDialog.error.value, '')
   assert.equal(ratingDialog.loadingHistory.value, false)
 })
+const batchScript = readFileSync(resolve(root, 'frontend/src/views/QuarkBatchesView.vue'), 'utf8').match(/<script setup lang="ts">([\s\S]*?)<\/script>/)[1]
+const confirmationRows = [
+  { id: 1, choices: [{ id: 101 }], org_name: '机构甲' },
+  { id: 2, choices: [{ id: 102 }], org_name: '机构乙' }
+]
+let pendingConfirmations = confirmationRows
+const submittedConfirmations = []
+const batchView = compileTest(batchScript + '\nexport { load, queue, selectedRows, batchItems, batchFailures, openBatchDialog, submitBatchResolve };', name => {
+  if (name === 'vue') return { ...vue, onMounted() {}, onUnmounted() {} }
+  if (name === '../composables/useLoader') return loaderModule
+  if (name === '../plugins/element') return { ElMessage: { success() {} } }
+  if (name !== '../api') return {}
+  return { api: async (path, _method, body) => {
+    if (path === '/quark/confirmations/batch') {
+      submittedConfirmations.push(body.items)
+      if (submittedConfirmations.length === 1) {
+        pendingConfirmations = [confirmationRows[1]]
+        return { succeeded: 1, failed: 1, failures: [{ id: 2, reason: '候选变化' }] }
+      }
+      pendingConfirmations = []
+      return { succeeded: 1, failed: 0, failures: [] }
+    }
+    return { items: path === '/quark/confirmations' ? pendingConfirmations : [] }
+  } }
+}, { defineProps: () => ({ global: true }), defineExpose() {}, setTimeout, clearTimeout })
+await batchView.load()
+batchView.selectedRows.value = [...batchView.queue.value]
+batchView.openBatchDialog(false)
+await batchView.submitBatchResolve()
+check('批量确认部分成功后立即刷新列表且弹窗仅保留失败的原目标', () => {
+  assert.equal(JSON.stringify(batchView.queue.value.map(row => row.id)), '[2]')
+  assert.equal(JSON.stringify(batchView.batchItems.value.map(row => [row.id, row.target_id])), '[[2,102]]')
+  assert.equal(batchView.batchFailures.value[0].id, 2)
+})
+await batchView.submitBatchResolve()
+check('重试只提交失败记录，完成后清空队列和弹窗待处理项', () => {
+  assert.equal(JSON.stringify(submittedConfirmations[1]), '[{"id":2,"target_id":102}]')
+  assert.equal(batchView.queue.value.length, 0)
+  assert.equal(batchView.batchItems.value.length, 0)
+})
 console.log(`Verified ${cases} UI state/count regressions without data writes.`)

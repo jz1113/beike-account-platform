@@ -41,6 +41,7 @@ const reason = ref('')
 const saving = ref(false)
 
 // 批量人工确认弹窗状态
+const batchItems = ref<{ id: number; target_id: number; orgName: string }[]>([])
 const batchOpen = ref(false)
 const batchDismiss = ref(false)
 const batchReason = ref('')
@@ -49,11 +50,10 @@ const batchError = ref('')
 const batchFailures = ref<{ id: number; reason: string }[]>([])
 
 const readyQueueRows = computed(() => queue.value.filter((row) => !!targetById.value[row.id]))
-const selectedOrgSummary = computed(() => {
+const batchOrgSummary = computed(() => {
   const counts: Record<string, number> = {}
-  for (const row of selectedRows.value) {
-    const name = String(row.org_name || '未知机构')
-    counts[name] = (counts[name] || 0) + 1
+  for (const { orgName } of batchItems.value) {
+    counts[orgName] = (counts[orgName] || 0) + 1
   }
   return Object.entries(counts)
     .map(([name, num]) => `${name}（${num} 条）`)
@@ -126,35 +126,33 @@ const {
   ({ batches, confirmations, tasks }) => {
     items.value = batches.items
     next.value = batches.next
-    if (!batchOpen.value) {
-      const prevSelectedIds = new Set(selectedRows.value.map((r) => Number(r.id)))
-      queue.value = confirmations.items || []
-      queueTotal.value =
-        typeof confirmations.total === 'number' ? confirmations.total : queue.value.length
+    const prevSelectedIds = new Set(selectedRows.value.map((r) => Number(r.id)))
+    queue.value = confirmations.items || []
+    queueTotal.value =
+      typeof confirmations.total === 'number' ? confirmations.total : queue.value.length
 
-      const nextTargets: Record<number, number | undefined> = {}
-      for (const row of queue.value) {
-        const choices = Array.isArray(row.choices) ? row.choices : []
-        if (choices.length === 1) {
-          nextTargets[row.id] = Number(choices[0].id)
-        } else if (
-          targetById.value[row.id] &&
-          choices.some((c: any) => Number(c.id) === targetById.value[row.id])
-        ) {
-          nextTargets[row.id] = targetById.value[row.id]
-        }
+    const nextTargets: Record<number, number | undefined> = {}
+    for (const row of queue.value) {
+      const choices = Array.isArray(row.choices) ? row.choices : []
+      if (choices.length === 1) {
+        nextTargets[row.id] = Number(choices[0].id)
+      } else if (
+        targetById.value[row.id] &&
+        choices.some((c: any) => Number(c.id) === targetById.value[row.id])
+      ) {
+        nextTargets[row.id] = targetById.value[row.id]
       }
-      targetById.value = nextTargets
-      const keptRows = queue.value.filter((row) => prevSelectedIds.has(Number(row.id)))
-      selectedRows.value = keptRows
-      void nextTick(() => {
-        if (!queueTableRef.value) return
-        queueTableRef.value.clearSelection()
-        for (const row of keptRows) {
-          queueTableRef.value.toggleRowSelection(row, true)
-        }
-      })
     }
+    targetById.value = nextTargets
+    const keptRows = queue.value.filter((row) => prevSelectedIds.has(Number(row.id)))
+    selectedRows.value = keptRows
+    void nextTick(() => {
+      if (!queueTableRef.value) return
+      queueTableRef.value.clearSelection()
+      for (const row of keptRows) {
+        queueTableRef.value.toggleRowSelection(row, true)
+      }
+    })
 
     if (props.global && props.confirmationId && !contextOpened.value) {
       contextOpened.value = true
@@ -200,6 +198,11 @@ function openBatchDialog(dismiss: boolean) {
       return
     }
   }
+  batchItems.value = selectedRows.value.map((row) => ({
+    id: Number(row.id),
+    target_id: dismiss ? 0 : Number(targetById.value[row.id]),
+    orgName: String(row.org_name || '未知机构')
+  }))
   batchDismiss.value = dismiss
   batchError.value = ''
   batchFailures.value = []
@@ -207,16 +210,13 @@ function openBatchDialog(dismiss: boolean) {
   batchOpen.value = true
 }
 async function submitBatchResolve() {
-  if (!selectedRows.value.length || batchSaving.value || !batchReason.value.trim()) return
+  if (!batchItems.value.length || batchSaving.value || !batchReason.value.trim()) return
   batchSaving.value = true
   batchError.value = ''
   batchFailures.value = []
   try {
     const payload = {
-      items: selectedRows.value.map((row) => ({
-        id: Number(row.id),
-        target_id: batchDismiss.value ? 0 : Number(targetById.value[row.id] || 0)
-      })),
+      items: batchItems.value.map(({ id, target_id }) => ({ id, target_id })),
       dismiss: batchDismiss.value,
       reason: batchReason.value.trim()
     }
@@ -225,6 +225,7 @@ async function submitBatchResolve() {
     const failedCount = Number(res?.failed || 0)
     const failures = Array.isArray(res?.failures) ? res.failures : []
     if (failedCount === 0) {
+      batchItems.value = []
       batchOpen.value = false
       ElMessage.success(
         batchDismiss.value
@@ -236,10 +237,10 @@ async function submitBatchResolve() {
     } else {
       batchFailures.value = failures
       batchError.value = `本次共提交 ${payload.items.length} 条：成功 ${succeeded} 条，未通过 ${failedCount} 条（详情见下方列表）。`
-      if (succeeded > 0) {
-        emit('resolved')
-        await load()
-      }
+      const failedIds = new Set(failures.map((item: { id: number }) => Number(item.id)))
+      batchItems.value = batchItems.value.filter((item) => failedIds.has(item.id))
+      if (succeeded > 0) emit('resolved')
+      await load()
     }
   } catch (e) {
     batchError.value = (e as Error).message
@@ -554,17 +555,17 @@ defineExpose({ refresh: load })
       <p style="margin: 0 0 8px; font-size: 13.5px; color: #334155; line-height: 1.65">
         <template v-if="batchDismiss">
           将批量放弃选中的
-          <strong>{{ selectedRows.length }}</strong>
+          <strong>{{ batchItems.length }}</strong>
           条待确认记录（不会修改任何原档案，对应批次计入未入库异常）。
         </template>
         <template v-else>
           将把选中的
-          <strong>{{ selectedRows.length }}</strong> 条记录批量批准并写入对应目标档案（如将「贝壳 /
+          <strong>{{ batchItems.length }}</strong> 条记录批量批准并写入对应目标档案（如将「贝壳 /
           待认领」正式认领给申报机构）。
         </template>
       </p>
-      <p v-if="selectedOrgSummary" style="margin: 0 0 12px; font-size: 12.5px; color: #64748b">
-        涉及机构：{{ selectedOrgSummary }}
+      <p v-if="batchOrgSummary" style="margin: 0 0 12px; font-size: 12.5px; color: #64748b">
+        涉及机构：{{ batchOrgSummary }}
       </p>
       <label class="ui-field-label" for="batch-confirm-reason">处理原因 <span>必填</span></label>
       <el-input
@@ -587,15 +588,15 @@ defineExpose({ refresh: load })
         <button
           type="button"
           class="btn-beike-green"
-          :disabled="batchSaving || !batchReason.trim() || !selectedRows.length"
+          :disabled="batchSaving || !batchReason.trim() || !batchItems.length"
           @click="submitBatchResolve"
         >
           {{
             batchSaving
               ? '正在提交…'
               : batchDismiss
-                ? `确认批量放弃（${selectedRows.length} 条）`
-                : `确认批量批准（${selectedRows.length} 条）`
+                ? `确认批量放弃（${batchItems.length} 条）`
+                : `确认批量批准（${batchItems.length} 条）`
           }}
         </button>
       </template>

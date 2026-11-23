@@ -550,12 +550,59 @@ try:
  check('勾选覆盖后以评级表为准并清除人工标记',ow_code==200 and ow_res['overwritten']==1 and ow_res['synced']==1 and over['customer_level']=='B' and over['customer_manual'] is False)
  hist2=admin.request(rating_url+'/history')[1]
  check('覆盖操作写入修改历史',len(hist2)==2 and hist2[0]['source']=='SHEET_OVERRIDE')
+ # Hold the distribution lock while a second session saves a manual edit.
+ original_version={'level':over['customer_level'],'audit_status':over['customer_audit_status'],
+                   'reject_reason':over['customer_reject_reason'],'note':over['customer_note'],
+                   'manual_at':over['customer_manual_at'],'distributed_at':over['distributed_at']}
+ second_admin=Client();second_admin.login('金卓',cfg['ADMIN_PASSWORD'])
+ replacement={**manual,'level':'C','note':'另一管理员先保存','expected':original_version}
+ hold_sql="DO $$ BEGIN PERFORM pg_advisory_xact_lock(9811102); PERFORM pg_sleep(15); END $$;"
+ hold_env={**env,'PGAPPNAME':'verify-rating-lock'}
+ lock_holder=subprocess.Popen([str(root/'.dev-tools/go/bin/go'),'run',str(root/'scripts/verify_sql.go'),hold_sql],
+                              env=hold_env,cwd=root/'backend',stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
+ lock_filter="FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datname=current_database() AND l.locktype='advisory' AND l.classid=0 AND l.objid=9811102 AND l.objsubid=1"
+ holder_pid=''
+ try:
+  for _ in range(10):
+   holder_pid=psql("SELECT COALESCE(max(a.pid),0) "+lock_filter+" AND l.granted AND a.application_name='verify-rating-lock'")
+   if holder_pid.isdigit() and int(holder_pid)>0: break
+  assert holder_pid.isdigit() and int(holder_pid)>0, 'distribution lock holder was not ready'
+  with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+   pending_sync=executor.submit(admin.request,'/distribution/confirm','POST',{'rows':d_match['rows']})
+   try:
+    for _ in range(8):
+     waiting=psql("SELECT EXISTS(SELECT 1 "+lock_filter+" AND NOT l.granted)")
+     if waiting=='true': break
+    assert waiting=='true', 'distribution did not wait for the lock'
+    assert second_admin.request(rating_url,'PUT',replacement)[0]==200
+   finally:
+    psql("SELECT pg_cancel_backend("+holder_pid+")")
+   race_code,race_result=pending_sync.result(timeout=10)
+ finally:
+  lock_holder.wait(timeout=20)
+ race_account=next(r for r in admin.request('/accounts?review_filter=distributed')[1]['items'] if r['id']==aid)
+ race_level=psql("SELECT level FROM rating_calibration_levels WHERE url_key='https://www.douyin.com/user/new'")
+ check('并发分发等待期间的人工评级保留在账号库和校准库',race_code==200 and race_result['synced']==0 and race_result['skipped_manual']==1 and race_account['customer_level']==race_level=='C' and race_account['customer_manual'])
+ check('旧人工修正窗口不能覆盖其他用户先保存的评级',admin.request(rating_url,'PUT',{**replacement,'level':'D'})[0]==422)
+ stale_code,_=admin.request('/distribution/confirm','POST',{'rows':re_match['rows'],'overwrite_account_ids':[aid]})
+ check('过期的确认覆盖请求不能覆盖更新的人工评级',stale_code==422 and psql(f'SELECT customer_level FROM accounts WHERE id={aid}')=='C')
+ latest_code,latest_match=admin.upload_distribution(dist_fixture)
+ fresh_code,fresh_result=admin.request('/distribution/confirm','POST',{'rows':latest_match['rows'],'overwrite_account_ids':[aid]})
+ check('重新预览后显式覆盖有效并写入审核记录',latest_code==200 and fresh_code==200 and fresh_result['overwritten']==1 and admin.request(rating_url+'/history')[1][0]['before']['level']=='C')
+ raw_rating={'row_no':1,'platform':'抖音','nickname':'导出评级校验','homepage':'https://www.douyin.com/user/normalized-export','level':' d ','audit_status':''}
+ code,blob=admin.request('/distribution/export','POST',{'rows':[raw_rating],'sync_on_export':True,'filter_level':'D','filter_status':'审核不通过'},raw=True)
+ assert code==200, blob
+ normalized_sheet=openpyxl.load_workbook(io.BytesIO(blob)).active
+ stored_rating=psql("SELECT level||'/'||audit_status FROM rating_calibration_levels WHERE url_key='https://www.douyin.com/user/normalized-export'")
+ check('导出同步先规范化再筛选，Excel 与校准库评级相同',normalized_sheet['H2'].value=='D' and normalized_sheet['K2'].value=='审核不通过' and stored_rating=='D/审核不通过')
  # 评级校准必须严格以截断后的主页链接为准：同主页改昵称改ID能命中，不同主页哪怕昵称和ID相同也不误命中
  strict_url_ok=admin.upload_distribution(distribution_book([[1,'抖音','正常','已改名达人','https://www.douyin.com/user/new?from_tab_name=main&vid=999','正常','changed-id-999','A','100','10','审核通过','正常','2026-10-08','未上传','-','']]))
  strict_url_diff=admin.upload_distribution(distribution_book([[1,'抖音','正常','文本ID','https://www.douyin.com/user/other-home-only','正常','00123456789012345678','A','100','10','审核通过','正常','2026-10-08','未上传','-','']]))
  check('账号评级校准严格按截断主页匹配且不用ID或昵称兜底',strict_url_ok[0]==200 and strict_url_ok[1]['summary']['matched_rows']==1 and strict_url_ok[1]['rows'][0]['matched_internal_id']==aid and strict_url_ok[1]['rows'][0]['homepage']=='https://www.douyin.com/user/new' and strict_url_diff[0]==200 and strict_url_diff[1]['summary']['matched_rows']==0)
  from verify_highvalue import verify_account_level_calibration
  verify_account_level_calibration(admin,s1,check,book)
+ from verify_highvalue import verify_legacy_manual_levels
+ verify_legacy_manual_levels(admin,check,psql,(root/'backend/migrations/0023_backfill_quark_manual_account_levels.sql').read_text())
  code,fout=admin.request('/users','POST',{'org_id':o1,'group_id':None,'username':'force-pwd','nickname':'强制改密','role':'OPERATOR','can_import':False,'active':True,'password':''});assert code==200,fout
  raw=Client();initial=fout['activation_password'];check('共享旧密码不能激活账号',raw.request('/login','POST',{'username':'force-pwd','password':'123456'})[0]==401);code,d=raw.request('/login','POST',{'username':'force-pwd','password':initial});assert code==200,d;raw.csrf=d['csrf']
  check('默认密码登录后需要修改',raw.request('/me')[1].get('must_change_password') is True)

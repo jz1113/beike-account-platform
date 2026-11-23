@@ -28,6 +28,8 @@ export interface RatingAccount {
   customer_reject_reason?: string
   customer_note?: string
   customer_manual?: boolean
+  customer_manual_at?: string | null
+  distributed_at?: string | null
 }
 
 export interface RatingHistoryItem {

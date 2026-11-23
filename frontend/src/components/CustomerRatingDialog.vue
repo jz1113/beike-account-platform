@@ -44,10 +44,20 @@ const history = ref<RatingHistoryItem[]>([])
 const saving = ref(false)
 const loadingHistory = ref(false)
 const error = ref('')
+let expectedRating:
+  (RatingState & { manual_at: string | null; distributed_at: string | null }) | null = null
 
 const rejected = computed(() => form.value.audit_status === CUSTOMER_REJECTED)
 
 function resetForm(account: RatingAccount) {
+  expectedRating = {
+    level: account.customer_level || '',
+    audit_status: account.customer_audit_status || '',
+    reject_reason: account.customer_reject_reason || '',
+    note: account.customer_note || '',
+    manual_at: account.customer_manual_at ?? null,
+    distributed_at: account.distributed_at ?? null
+  }
   form.value = {
     audit_status:
       account.customer_audit_status === CUSTOMER_REJECTED ||
@@ -113,7 +123,8 @@ async function save() {
       level: form.value.level,
       reject_reason: rejected.value ? form.value.reject_reason.trim() : '',
       note: form.value.note.trim(),
-      reason: form.value.reason.trim()
+      reason: form.value.reason.trim(),
+      expected: expectedRating
     })
     ElMessage.success('客户评级已修正')
     emit('saved')
@@ -157,7 +168,7 @@ const describe = (state?: RatingState) =>
         type="warning"
         :closable="false"
         show-icon
-        title="修正后会立即生效。之后再次上传评级表时，表中出现的账号会按新表重新定级并覆盖本次修正。"
+        title="修正后会立即生效。之后再次上传评级表时，系统会保留人工修正结果。"
       />
       <el-form label-width="88px" class="rating-form" @submit.prevent>
         <el-form-item label="审核结果">

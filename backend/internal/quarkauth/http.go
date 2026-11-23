@@ -152,7 +152,7 @@ func firstReason(batchID int64, r *http.Request, u platform.User) string {
 	return raw
 }
 
-const authViewSelect = `SELECT a.id,o.name AS org_name,a.nature,a.reporter,a.quark_nickname,a.quark_id,a.domain,a.platform,a.external_nickname,a.external_id,a.homepage,a.supplier_level,COALESCE(to_char(a.submit_auth_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'') AS submit_auth_at,CASE WHEN a.linked_at IS NULL THEN '' ELSE to_char(a.linked_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') END AS linked_at,CASE a.platform WHEN '抖音' THEN a.auth_douyin WHEN '小红书' THEN a.auth_xiaohongshu ELSE '' END AS platform_auth,a.auth_douyin,a.auth_xiaohongshu,a.auth_dianping,a.auth_ctrip,a.customer_level,a.account_level,(a.screenshot_key<>'') AS has_screenshot FROM quark_authorizations a JOIN organizations o ON o.id=a.org_id`
+const authViewSelect = `SELECT a.id,o.name AS org_name,a.nature,a.reporter,a.quark_nickname,a.quark_id,a.domain,a.platform,a.external_nickname,a.external_id,a.homepage,a.supplier_level,COALESCE(to_char(a.submit_auth_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'') AS submit_auth_at,CASE WHEN a.linked_at IS NULL THEN '' ELSE to_char(a.linked_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') END AS linked_at,CASE a.platform WHEN '抖音' THEN a.auth_douyin WHEN '小红书' THEN a.auth_xiaohongshu ELSE '' END AS platform_auth,a.auth_douyin,a.auth_xiaohongshu,a.auth_dianping,a.auth_ctrip,a.customer_level,a.account_level,a.updated_at,(a.screenshot_key<>'') AS has_screenshot FROM quark_authorizations a JOIN organizations o ON o.id=a.org_id`
 
 func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	where, args := quarkFilters(r, u)

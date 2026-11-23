@@ -49,9 +49,10 @@ type record struct {
 	AccountLevelManual bool
 	ScreenshotKey      string
 	Source             string
+	UpdatedAt          time.Time
 }
 
-const recordCols = `id,org_id,nature,reporter,quark_nickname,quark_id,domain,platform,external_nickname,external_id,homepage,url_key,supplier_level,supplier_submit_text,submit_auth_at,linked_at,auth_douyin,auth_xiaohongshu,auth_dianping,auth_ctrip,customer_level,account_level,account_level_manual,screenshot_key,source`
+const recordCols = `id,org_id,nature,reporter,quark_nickname,quark_id,domain,platform,external_nickname,external_id,homepage,url_key,supplier_level,supplier_submit_text,submit_auth_at,linked_at,auth_douyin,auth_xiaohongshu,auth_dianping,auth_ctrip,customer_level,account_level,account_level_manual,screenshot_key,source,updated_at`
 
 func prefixedRecordCols(alias string) string {
 	cols := strings.Split(recordCols, ",")
@@ -67,7 +68,7 @@ func scanRecord(row pgx.Row) (record, error) {
 		&item.ID, &item.OrgID, &item.Nature, &item.Reporter, &item.QuarkNickname, &item.QuarkID, &item.Domain,
 		&item.Platform, &item.ExternalNickname, &item.ExternalID, &item.Homepage, &item.URLKey, &item.SupplierLevel,
 		&item.SupplierSubmitText, &item.SubmitAuthAt, &item.LinkedAt, &item.AuthDouyin, &item.AuthXiaohongshu,
-		&item.AuthDianping, &item.AuthCtrip, &item.CustomerLevel, &item.AccountLevel, &item.AccountLevelManual, &item.ScreenshotKey, &item.Source,
+		&item.AuthDianping, &item.AuthCtrip, &item.CustomerLevel, &item.AccountLevel, &item.AccountLevelManual, &item.ScreenshotKey, &item.Source, &item.UpdatedAt,
 	)
 	return item, err
 }
@@ -504,16 +505,17 @@ func writeEvent(ctx context.Context, tx pgx.Tx, authID, orgID, actor int64, acti
 
 // ManualUpdateInput 是管理员人工调整单条授权档案状态、关联与时间的输入。
 type ManualUpdateInput struct {
-	Linked          bool    `json:"linked"`
-	LinkedAt        string  `json:"linked_at"`
-	SubmitAuthAt    string  `json:"submit_auth_at"`
-	AuthDouyin      string  `json:"auth_douyin"`
-	AuthXiaohongshu string  `json:"auth_xiaohongshu"`
-	AuthDianping    string  `json:"auth_dianping"`
-	AuthCtrip       string  `json:"auth_ctrip"`
-	CustomerLevel   string  `json:"customer_level"`
-	AccountLevel    *string `json:"account_level"`
-	Note            string  `json:"note"`
+	Linked            bool       `json:"linked"`
+	LinkedAt          string     `json:"linked_at"`
+	SubmitAuthAt      string     `json:"submit_auth_at"`
+	AuthDouyin        string     `json:"auth_douyin"`
+	AuthXiaohongshu   string     `json:"auth_xiaohongshu"`
+	AuthDianping      string     `json:"auth_dianping"`
+	AuthCtrip         string     `json:"auth_ctrip"`
+	CustomerLevel     string     `json:"customer_level"`
+	AccountLevel      *string    `json:"account_level"`
+	Note              string     `json:"note"`
+	ExpectedUpdatedAt *time.Time `json:"expected_updated_at"`
 }
 
 func validChannelAuth(value string) (string, bool) {
@@ -588,13 +590,16 @@ func ManualUpdate(ctx context.Context, u platform.User, id int64, in ManualUpdat
 		if err != nil {
 			return err
 		}
+		if in.ExpectedUpdatedAt != nil && !before.UpdatedAt.Equal(*in.ExpectedUpdatedAt) {
+			return platform.Invalid("授权档案已被修改，请刷新后重新编辑")
+		}
 		acctLevel := before.AccountLevel
 		acctLevelManual := before.AccountLevelManual
 		if acctLevelInput != nil && *acctLevelInput != before.AccountLevel {
 			acctLevel = *acctLevelInput
 			acctLevelManual = acctLevel != ""
 		}
-		if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET submit_auth_at=$2,linked_at=$3,auth_douyin=$4,auth_xiaohongshu=$5,auth_dianping=$6,auth_ctrip=$7,customer_level=$8,account_level=$9,account_level_manual=$10,updated_at=now() WHERE id=$1`, id, submitAt, linkedAt, douyin, xhs, dianping, ctrip, level, acctLevel, acctLevelManual); err != nil {
+		if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET submit_auth_at=$2,linked_at=$3,auth_douyin=$4,auth_xiaohongshu=$5,auth_dianping=$6,auth_ctrip=$7,customer_level=$8,account_level=$9,account_level_manual=$10,updated_at=clock_timestamp() WHERE id=$1`, id, submitAt, linkedAt, douyin, xhs, dianping, ctrip, level, acctLevel, acctLevelManual); err != nil {
 			return err
 		}
 		saved, err = scanRecord(tx.QueryRow(ctx, `SELECT `+recordCols+` FROM quark_authorizations WHERE id=$1`, id))

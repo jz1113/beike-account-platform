@@ -351,6 +351,7 @@ const emptyEditForm = () => ({
   note: ''
 })
 const editForm = ref(emptyEditForm())
+let editUpdatedAt: string | undefined
 
 const primaryAuthKey = computed<'auth_douyin' | 'auth_xiaohongshu'>(() =>
   current.value?.platform === '小红书' ? 'auth_xiaohongshu' : 'auth_douyin'
@@ -382,6 +383,7 @@ function nowBeijingDateTime() {
 }
 
 function initEditForm(row: any) {
+  editUpdatedAt = row.updated_at
   editForm.value = {
     linked: !!row.linked_at,
     linked_at: row.linked_at || '',
@@ -443,6 +445,7 @@ async function saveStatusEdit() {
       auth_ctrip: editForm.value.auth_ctrip || '',
       customer_level: editForm.value.customer_level || '',
       account_level: editForm.value.account_level || '',
+      expected_updated_at: editUpdatedAt,
       note: editForm.value.note || ''
     }
     const res = await api('/quark/authorizations/' + targetId, 'PUT', payload)

@@ -91,6 +91,7 @@ type internalAccountInfo struct {
 	exported     bool
 	manual       bool
 	rating       CustomerState
+	manualAt     *time.Time
 }
 
 func distributionSamplesEnabled() bool {
@@ -126,12 +127,12 @@ type matchTable struct {
 var matchTables = []matchTable{
 	{
 		// 优先取未被驳回、较新的账号。
-		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,x.customer_manual,x.customer_level,x.customer_audit_status,x.customer_reject_reason,x.customer_note,x.status='EXPORTED' FROM accounts x JOIN organizations o ON o.id=x.org_id `,
+		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,x.customer_manual,x.customer_level,x.customer_audit_status,x.customer_reject_reason,x.customer_note,x.status='EXPORTED',x.customer_manual_at FROM accounts x JOIN organizations o ON o.id=x.org_id `,
 		order:     ` ORDER BY (x.status='REJECTED'), x.id DESC`,
 		accounts:  true,
 	},
 	{
-		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,false,'','','','',false FROM source_rows x JOIN organizations o ON o.id=x.org_id `,
+		selectSQL: `SELECT x.id,x.org_id,o.name,x.platform,x.nickname,x.account_id,x.homepage,x.url_key,x.reporter,x.category,false,'','','','',false,NULL::timestamptz FROM source_rows x JOIN organizations o ON o.id=x.org_id `,
 		order:     ` ORDER BY x.id ASC`,
 	},
 }
@@ -163,7 +164,7 @@ func scanMatchRows(rows pgx.Rows, fromAccounts bool, collect func(internalAccoun
 	defer rows.Close()
 	for rows.Next() {
 		var info internalAccountInfo
-		if err := rows.Scan(&info.id, &info.orgId, &info.orgName, &info.platform, &info.nickname, &info.accountId, &info.homepage, &info.urlKey, &info.reporter, &info.category, &info.manual, &info.rating.Level, &info.rating.AuditStatus, &info.rating.RejectReason, &info.rating.Note, &info.exported); err != nil {
+		if err := rows.Scan(&info.id, &info.orgId, &info.orgName, &info.platform, &info.nickname, &info.accountId, &info.homepage, &info.urlKey, &info.reporter, &info.category, &info.manual, &info.rating.Level, &info.rating.AuditStatus, &info.rating.RejectReason, &info.rating.Note, &info.exported, &info.manualAt); err != nil {
 			return err
 		}
 		info.fromAccounts = fromAccounts
@@ -197,9 +198,13 @@ func collectMatchURLs(rows []DistributionRow) []string {
 	return urls
 }
 
-func fillLookup(ctx context.Context, tx pgx.Tx, table matchTable, dest *lookupIndex, urls []string) error {
+func fillLookup(ctx context.Context, tx pgx.Tx, table matchTable, dest *lookupIndex, urls []string, forWrite bool) error {
 	if len(urls) > 0 {
-		rs, err := tx.Query(ctx, table.selectSQL+`WHERE x.url_key=ANY($1)`+table.order, urls)
+		query := table.selectSQL + `WHERE x.url_key=ANY($1)` + table.order
+		if forWrite && table.accounts {
+			query += ` FOR UPDATE OF x`
+		}
+		rs, err := tx.Query(ctx, query, urls)
 		if err != nil {
 			return err
 		}
@@ -211,9 +216,9 @@ func fillLookup(ctx context.Context, tx pgx.Tx, table matchTable, dest *lookupIn
 }
 
 // loadAccountIndex 只查询评级表里出现过的主页链接。先查账号库，只有没对上的行才查历史库。
-func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*accountIndex, error) {
+func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow, forWrite bool) (*accountIndex, error) {
 	ix := &accountIndex{accounts: newLookupIndex(), history: newLookupIndex()}
-	if err := fillLookup(ctx, tx, matchTables[0], &ix.accounts, collectMatchURLs(rows)); err != nil {
+	if err := fillLookup(ctx, tx, matchTables[0], &ix.accounts, collectMatchURLs(rows), forWrite); err != nil {
 		return nil, err
 	}
 	unmatched := make([]DistributionRow, 0)
@@ -225,7 +230,7 @@ func loadAccountIndex(ctx context.Context, tx pgx.Tx, rows []DistributionRow) (*
 	if len(unmatched) == 0 {
 		return ix, nil
 	}
-	if err := fillLookup(ctx, tx, matchTables[1], &ix.history, collectMatchURLs(unmatched)); err != nil {
+	if err := fillLookup(ctx, tx, matchTables[1], &ix.history, collectMatchURLs(unmatched), false); err != nil {
 		return nil, err
 	}
 	return ix, nil
@@ -264,8 +269,8 @@ func shouldSaveDistributionSnapshot(row DistributionRow, before CustomerState) b
 }
 
 // applyMatches 由服务端为每一行重新计算匹配信息（含人工修正冲突）。
-func applyMatches(ctx context.Context, tx pgx.Tx, rows []DistributionRow) error {
-	ix, err := loadAccountIndex(ctx, tx, rows)
+func applyMatches(ctx context.Context, tx pgx.Tx, rows []DistributionRow, forWrite bool) error {
+	ix, err := loadAccountIndex(ctx, tx, rows, forWrite)
 	if err != nil {
 		return fmt.Errorf("加载库内账号索引失败: %w", err)
 	}
@@ -274,7 +279,7 @@ func applyMatches(ctx context.Context, tx pgx.Tx, rows []DistributionRow) error 
 		row.Matched, row.MatchedOrgId, row.MatchedOrgName = false, 0, ""
 		row.MatchedReporter, row.MatchedCategory = "", ""
 		row.MatchedInternalId, row.MatchedFromAccounts, row.MatchedExported = 0, false, false
-		row.Conflict, row.CurrentRating = false, nil
+		row.Conflict, row.CurrentRating, row.ManualRatingAt = false, nil, nil
 		info, ok := ix.find(*row)
 		if !ok {
 			continue
@@ -289,8 +294,9 @@ func applyMatches(ctx context.Context, tx pgx.Tx, rows []DistributionRow) error 
 		if info.fromAccounts {
 			cur := info.rating
 			row.CurrentRating = &cur
-			if info.manual && ratingDiffers(*row, cur) {
-				row.Conflict = true
+			if info.manual {
+				row.ManualRatingAt = info.manualAt
+				row.Conflict = ratingDiffers(*row, cur)
 			}
 		}
 	}
@@ -334,17 +340,24 @@ func normalizeDistributionLevel(raw string) string {
 	return v
 }
 
+func normalizeDistributionRating(row *DistributionRow) {
+	row.Level = normalizeDistributionLevel(row.Level)
+	row.AuditStatus = strings.TrimSpace(row.AuditStatus)
+	if row.AuditStatus == "" {
+		row.AuditStatus = defaultAuditStatus(row.Level, row.RejectReason)
+	}
+}
+
 func rejectInvalidLevels(rows []DistributionRow) error {
 	samples := []string{}
 	invalid := 0
-	for i := range rows {
-		rows[i].Level = normalizeDistributionLevel(rows[i].Level)
-		if rows[i].Level == "" || customerLevels[rows[i].Level] {
+	for _, row := range rows {
+		if row.Level == "" || customerLevels[row.Level] {
 			continue
 		}
 		invalid++
 		if len(samples) < 5 {
-			samples = append(samples, fmt.Sprintf("第 %d 行账号等级为“%s”", rows[i].RowNo, rows[i].Level))
+			samples = append(samples, fmt.Sprintf("第 %d 行账号等级为“%s”", row.RowNo, row.Level))
 		}
 	}
 	if invalid == 0 {
@@ -443,7 +456,7 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 				Homepage:          normalize.TrimCell(row, 4),
 				DupAcrossPlatform: orDefault(normalize.TrimCell(row, 5), "正常"),
 				AccountId:         normalize.TrimCell(row, 6),
-				Level:             normalizeDistributionLevel(normalize.TrimCell(row, 7)),
+				Level:             normalize.TrimCell(row, 7),
 				Followers:         normalize.TrimCell(row, 8),
 				Works:             normalize.TrimCell(row, 9),
 				AuditStatus:       normalize.TrimCell(row, 10),
@@ -458,9 +471,7 @@ func parseDistributionRows(f *excelize.File, currentDay string) ([]DistributionR
 				// 统一截断主页链接 ? 及其后分享参数，展示和校准仅保留规范链接。
 				d.Homepage = k
 			}
-			if d.AuditStatus == "" {
-				d.AuditStatus = defaultAuditStatus(d.Level, d.RejectReason)
-			}
+			normalizeDistributionRating(&d)
 			if d.Platform == "" {
 				d.Platform = inferPlatform(d.Homepage)
 			}
@@ -538,19 +549,6 @@ func summarizeDistribution(rows []DistributionRow, currentDay string) Distributi
 	return s
 }
 
-// matchDistributionData 解析评级表并对准库内账号。
-func matchDistributionData(ctx context.Context, tx pgx.Tx, f *excelize.File) (*DistributionMatchResult, error) {
-	currentDay := time.Now().In(platform.Beijing).Format(platform.DateLayout)
-	rows, err := parseDistributionRows(f, currentDay)
-	if err != nil {
-		return nil, err
-	}
-	if err = applyMatches(ctx, tx, rows); err != nil {
-		return nil, err
-	}
-	return &DistributionMatchResult{Summary: summarizeDistribution(rows, currentDay), Rows: rows}, nil
-}
-
 // distributionMatch 接口：处理文件上传并对准。
 func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := platform.RequireSuper(u); err != nil {
@@ -591,28 +589,30 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	}
 	defer f.Close()
 
-	var result *DistributionMatchResult
-	if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		var e error
-		result, e = matchDistributionData(r.Context(), tx, f)
-		return e
-	}); err != nil {
+	currentDay := platform.CurrentDay()
+	rows, err := parseDistributionRows(f, currentDay)
+	if err != nil {
 		return err
 	}
 	if !syncNow {
-		platform.Respond(w, 200, result)
+		if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+			return applyMatches(r.Context(), tx, rows, false)
+		}); err != nil {
+			return err
+		}
+		platform.Respond(w, 200, DistributionMatchResult{Summary: summarizeDistribution(rows, currentDay), Rows: rows})
 		return nil
 	}
 	var confirmed *DistributionConfirmResult
 	if err := platform.HeavyTransaction(r.Context(), u, platform.Invalid("已有分发正在写入"), func(tx pgx.Tx) error {
 		var e error
 		confirmed, e = confirmDistributionData(r.Context(), tx, u, DistributionSyncRequest{
-			Rows:         result.Rows,
+			Rows:         rows,
 			FilterOrg:    "ALL",
 			FilterStatus: "ALL",
 			FilterLevel:  "ALL",
 			Filename:     filename,
-		}, true)
+		})
 		return e
 	}); err != nil {
 		return err
@@ -621,7 +621,7 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	platform.Respond(w, 200, struct {
 		*DistributionConfirmResult
 		CurrentBeijingDay string `json:"current_beijing_day"`
-	}{confirmed, result.Summary.CurrentBeijingDay})
+	}{confirmed, currentDay})
 	return nil
 }
 
@@ -630,7 +630,7 @@ func Match(w http.ResponseWriter, r *http.Request, u platform.User) error {
 // DistributionSyncRequest 确认分发 / 导出同步请求体。
 type DistributionSyncRequest struct {
 	Rows []DistributionRow `json:"rows"`
-	// OverwriteAccountIDs 仅在评级表与人工修正冲突时生效。未列出的冲突账号保持人工结果。
+	// OverwriteAccountIDs 仅允许覆盖仍与预览中相同的人工修订。
 	OverwriteAccountIDs []int64 `json:"overwrite_account_ids"`
 	FilterOrg           string  `json:"filter_org"`
 	FilterStatus        string  `json:"filter_status"`
@@ -657,6 +657,7 @@ type DistributionConfirmResult struct {
 	Rejected      int    `json:"rejected"`
 	SkippedManual int    `json:"skipped_manual"`
 	Overwritten   int    `json:"overwritten"`
+	rows          []DistributionRow
 }
 
 func filterDistributionRows(rows []DistributionRow, filterOrg, filterStatus, filterLevel string) []DistributionRow {
@@ -701,16 +702,41 @@ func ratingJSON(s CustomerState) string {
 	return string(b)
 }
 
-func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, req DistributionSyncRequest, skipMatch bool) (*DistributionConfirmResult, error) {
+func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, req DistributionSyncRequest) (*DistributionConfirmResult, error) {
 	if len(req.Rows) > maxDistributionRows {
 		return nil, platform.Invalid("单批最多 30 万行")
 	}
-	// 上传后立刻同步时，匹配已在同一次请求里算过，不再重跑。
-	// 单独确认时必须由服务端按评级表内容重新计算，不信任客户端回传的账号 ID。
-	if !skipMatch {
-		if err := applyMatches(ctx, tx, req.Rows); err != nil {
-			return nil, err
+	for i := range req.Rows {
+		normalizeDistributionRating(&req.Rows[i])
+	}
+
+	// 覆盖授权绑定到预览中的具体人工修订。账号归属与当前评级在行锁内重新读取。
+	preview := make(map[int64]DistributionRow, len(req.OverwriteAccountIDs))
+	for _, id := range req.OverwriteAccountIDs {
+		preview[id] = DistributionRow{}
+	}
+	for _, row := range req.Rows {
+		if _, requested := preview[row.MatchedInternalId]; requested && row.CurrentRating != nil {
+			preview[row.MatchedInternalId] = row
 		}
+	}
+
+	if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout','3s',true)`); err != nil {
+		return nil, err
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811102)`); err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "55P03" {
+			return nil, platform.Invalid("已有分发正在写入")
+		}
+		return nil, err
+	}
+	if err := applyMatches(ctx, tx, req.Rows, true); err != nil {
+		var pg *pgconn.PgError
+		if errors.As(err, &pg) && pg.Code == "55P03" {
+			return nil, platform.Invalid("账号评级正在修改，请稍后重新分发")
+		}
+		return nil, err
 	}
 	rows := filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
 	if len(rows) == 0 {
@@ -719,21 +745,25 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	if err := rejectInvalidLevels(rows); err != nil {
 		return nil, err
 	}
-	for i := range rows {
-		if rows[i].AuditStatus == "" {
-			rows[i].AuditStatus = defaultAuditStatus(rows[i].Level, rows[i].RejectReason)
-		}
-	}
 	if err := rejectInvalidAudits(rows); err != nil {
 		return nil, err
 	}
-	overwrite := map[int64]bool{}
-	for _, id := range req.OverwriteAccountIDs {
-		overwrite[id] = true
+	overwrite := make(map[int64]bool, len(preview))
+	for _, row := range rows {
+		expected, requested := preview[row.MatchedInternalId]
+		if !row.MatchedFromAccounts || !requested {
+			continue
+		}
+		if expected.ManualRatingAt == nil || row.ManualRatingAt == nil ||
+			!row.ManualRatingAt.Equal(*expected.ManualRatingAt) ||
+			expected.CurrentRating == nil || row.CurrentRating == nil || *expected.CurrentRating != *row.CurrentRating {
+			return nil, platform.Invalid("人工评级已变化，请重新上传评级表并核对后再覆盖")
+		}
+		overwrite[row.MatchedInternalId] = true
 	}
 
 	now := time.Now().In(platform.Beijing)
-	res := &DistributionConfirmResult{Total: len(rows)}
+	res := &DistributionConfirmResult{Total: len(rows), rows: rows}
 	// 同一账号被多行命中时，以最后一行为准。
 	type update struct {
 		row      DistributionRow
@@ -776,16 +806,6 @@ func confirmDistributionData(ctx context.Context, tx pgx.Tx, u platform.User, re
 	filename := strings.TrimSpace(req.Filename)
 	if filename == "" {
 		filename = "客户评级分发表"
-	}
-	if _, err := tx.Exec(ctx, `SELECT set_config('lock_timeout','3s',true)`); err != nil {
-		return nil, err
-	}
-	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811102)`); err != nil {
-		var pg *pgconn.PgError
-		if errors.As(err, &pg) && pg.Code == "55P03" {
-			return nil, platform.Invalid("已有分发正在写入")
-		}
-		return nil, err
 	}
 	if err := tx.QueryRow(ctx, `INSERT INTO distribution_batches(actor_id,filename,total,matched,synced,approved,rejected,batch_day,day_seq) SELECT $1,$2,$3,$4,0,$5,$6,t.day,COALESCE((SELECT MAX(b.day_seq) FROM distribution_batches b WHERE b.batch_day=t.day),0)+1 FROM (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t RETURNING id,to_char(batch_day,'YYYY-MM-DD'),day_seq,to_char(batch_day,'YYYY-MM-DD') || ' 第' || day_seq::text || '批'`, u.ID, filename, len(rows), res.Matched, res.Approved, res.Rejected).Scan(&res.BatchId, &res.BatchDay, &res.DaySeq, &res.BatchLabel); err != nil {
 		return nil, err
@@ -940,7 +960,7 @@ func Confirm(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	var result *DistributionConfirmResult
 	if err := platform.HeavyTransaction(r.Context(), u, platform.Invalid("已有分发正在写入"), func(tx pgx.Tx) error {
 		var e error
-		result, e = confirmDistributionData(r.Context(), tx, u, req, false)
+		result, e = confirmDistributionData(r.Context(), tx, u, req)
 		return e
 	}); err != nil {
 		return err

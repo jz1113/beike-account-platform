@@ -1,6 +1,8 @@
 // Package schema 定义跨业务模块共享的持久化数据结构与数据交换模型，避免同级业务包相互耦合。
 package schema
 
+import "time"
+
 // DistributionRow 客户评级表单行数据及库内对准结果，用于接口传输与 distribution_items.snapshot 持久化。
 type DistributionRow struct {
 	RowNo             int    `json:"row_no"`
@@ -34,6 +36,8 @@ type DistributionRow struct {
 	// 该账号曾被高级管理员人工修正，且评级表数值与库内不同。
 	Conflict      bool           `json:"conflict"`
 	CurrentRating *CustomerState `json:"current_rating,omitempty"`
+	// 版本随预览返回，用于核对管理员确认覆盖的是哪一次人工修订。
+	ManualRatingAt *time.Time `json:"manual_rating_at,omitempty"`
 }
 
 // CustomerState 账号当前的客户评级字段。

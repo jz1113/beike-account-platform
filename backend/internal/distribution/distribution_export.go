@@ -118,14 +118,15 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := platform.Decode(r, &req); err != nil {
 		return err
 	}
+	var exportRows []DistributionRow
 	if req.SyncOnExport {
 		if err := platform.HeavyTransaction(r.Context(), u, platform.Invalid("已有分发正在写入"), func(tx pgx.Tx) error {
-			confirmResult, e := confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest, false)
+			confirmResult, e := confirmDistributionData(r.Context(), tx, u, req.DistributionSyncRequest)
 			if e != nil {
 				return e
 			}
 			matchedAccounts := 0
-			for _, row := range filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel) {
+			for _, row := range confirmResult.rows {
 				if row.Matched && row.MatchedFromAccounts && row.MatchedInternalId > 0 {
 					matchedAccounts++
 				}
@@ -133,20 +134,23 @@ func Export(w http.ResponseWriter, r *http.Request, u platform.User) error {
 			if confirmResult.Synced == 0 && matchedAccounts > 0 && confirmResult.SkippedManual == 0 {
 				return platform.Invalid("导出同步失败：没有可写回的库内账号")
 			}
+			exportRows = confirmResult.rows
 			return nil
 		}); err != nil {
 			return err
 		}
 		platform.InvalidateReadCache()
-	} else if req.IncludeOrgCol {
-		// 导出「匹配机构」列时必须使用服务端的匹配结果。
-		if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-			return applyMatches(r.Context(), tx, req.Rows)
-		}); err != nil {
-			return err
+	} else {
+		if req.IncludeOrgCol {
+			// 导出「匹配机构」列时必须使用服务端的匹配结果。
+			if err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+				return applyMatches(r.Context(), tx, req.Rows, false)
+			}); err != nil {
+				return err
+			}
 		}
+		exportRows = filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
 	}
-	exportRows := filterDistributionRows(req.Rows, req.FilterOrg, req.FilterStatus, req.FilterLevel)
 	currentDayStr := platform.CurrentDay()
 
 	f := excelize.NewFile()

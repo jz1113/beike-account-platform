@@ -4,17 +4,25 @@ import (
 	"beike/internal/platform"
 	"net/http"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
 
 type customerRatingInput struct {
-	AuditStatus  string `json:"audit_status"`
-	Level        string `json:"level"`
-	RejectReason string `json:"reject_reason"`
-	Note         string `json:"note"`
-	Reason       string `json:"reason"`
+	AuditStatus  string                 `json:"audit_status"`
+	Level        string                 `json:"level"`
+	RejectReason string                 `json:"reject_reason"`
+	Note         string                 `json:"note"`
+	Reason       string                 `json:"reason"`
+	Expected     *customerRatingVersion `json:"expected"`
+}
+
+type customerRatingVersion struct {
+	CustomerState
+	ManualAt      *time.Time `json:"manual_at"`
+	DistributedAt *time.Time `json:"distributed_at"`
 }
 
 // validate 校验并规整人工修正内容。
@@ -66,10 +74,15 @@ func SaveCustomerRating(w http.ResponseWriter, r *http.Request, u platform.User)
 		ctx := r.Context()
 		var org int64
 		var before CustomerState
+		var manualAt, distributedAt *time.Time
 		var distributed bool
 		var plat, nickname, homepage, urlKey string
-		if e := tx.QueryRow(ctx, `SELECT org_id,customer_level,customer_audit_status,customer_reject_reason,customer_note,distribute_time IS NOT NULL,platform,nickname,homepage,url_key FROM accounts WHERE id=$1 FOR UPDATE`, id).Scan(&org, &before.Level, &before.AuditStatus, &before.RejectReason, &before.Note, &distributed, &plat, &nickname, &homepage, &urlKey); e != nil {
+		if e := tx.QueryRow(ctx, `SELECT org_id,customer_level,customer_audit_status,customer_reject_reason,customer_note,distribute_time IS NOT NULL,platform,nickname,homepage,url_key,customer_manual_at,distributed_at FROM accounts WHERE id=$1 FOR UPDATE`, id).Scan(&org, &before.Level, &before.AuditStatus, &before.RejectReason, &before.Note, &distributed, &plat, &nickname, &homepage, &urlKey, &manualAt, &distributedAt); e != nil {
 			return e
+		}
+		if expected := in.Expected; expected != nil && (expected.CustomerState != before ||
+			!sameRatingTime(expected.ManualAt, manualAt) || !sameRatingTime(expected.DistributedAt, distributedAt)) {
+			return platform.Invalid("客户评级已被修改，请刷新列表后重新打开修正窗口")
 		}
 		if !distributed {
 			return platform.Invalid("该账号尚未分发，不能修改客户评级")
@@ -77,7 +90,7 @@ func SaveCustomerRating(w http.ResponseWriter, r *http.Request, u platform.User)
 		if before == after {
 			return platform.Invalid("修改内容与当前一致")
 		}
-		if _, e := tx.Exec(ctx, `UPDATE accounts SET customer_level=$2,customer_audit_status=$3,customer_reject_reason=$4,customer_note=$5,customer_manual=true,customer_manual_by=$6,customer_manual_at=now() WHERE id=$1`, id, after.Level, after.AuditStatus, after.RejectReason, after.Note, u.ID); e != nil {
+		if _, e := tx.Exec(ctx, `UPDATE accounts SET customer_level=$2,customer_audit_status=$3,customer_reject_reason=$4,customer_note=$5,customer_manual=true,customer_manual_by=$6,customer_manual_at=clock_timestamp() WHERE id=$1`, id, after.Level, after.AuditStatus, after.RejectReason, after.Note, u.ID); e != nil {
 			return e
 		}
 		if urlKey == "" {
@@ -106,6 +119,13 @@ func SaveCustomerRating(w http.ResponseWriter, r *http.Request, u platform.User)
 	platform.InvalidateReadCache()
 	platform.Respond(w, 200, map[string]any{"ok": true, "customer_manual": true})
 	return nil
+}
+
+func sameRatingTime(expected, current *time.Time) bool {
+	if expected == nil || current == nil {
+		return expected == current
+	}
+	return expected.Equal(*current)
 }
 
 // customerRatingHistory 返回某账号客户评级的修改历史。
