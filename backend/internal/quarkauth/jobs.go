@@ -80,11 +80,24 @@ func enqueueCustomer(r *http.Request, u platform.User) (int64, error) {
 		return 0, err
 	}
 	hash := sha256.Sum256(body)
+	fileHash := hex.EncodeToString(hash[:])
+	ctx := r.Context()
 	var id int64
-	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		// ON CONFLICT waits for concurrent submissions before returning the existing ID.
-		return tx.QueryRow(r.Context(), `INSERT INTO quark_customer_jobs(org_id,actor_id,filename,file_hash,workbook)
-		 VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,file_hash) DO UPDATE SET file_hash=excluded.file_hash RETURNING id`, u.OrgID, u.ID, filenameOf(r, "file"), hex.EncodeToString(hash[:]), body).Scan(&id)
+	err = platform.Transaction(ctx, u, func(tx pgx.Tx) error {
+		const existing = `SELECT id FROM quark_customer_jobs WHERE org_id=$1 AND file_hash=$2`
+		// The worker can hold a row lock while preparing or processing the job.
+		// A repeat upload only needs the committed job ID.
+		err := tx.QueryRow(ctx, existing, u.OrgID, fileHash).Scan(&id)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		err = tx.QueryRow(ctx, `INSERT INTO quark_customer_jobs(org_id,actor_id,filename,file_hash,workbook)
+		 VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,file_hash) DO NOTHING RETURNING id`, u.OrgID, u.ID, filenameOf(r, "file"), fileHash, body).Scan(&id)
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
+		// A concurrent first upload committed after the initial lookup.
+		return tx.QueryRow(ctx, existing, u.OrgID, fileHash).Scan(&id)
 	})
 	return id, err
 }

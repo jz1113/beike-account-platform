@@ -122,7 +122,7 @@ function followNextStep() {
 const taskViews = [
   { key: 'all', label: '全部' },
   { key: 'succeeded', label: '授权成功' },
-  { key: 'uncalibrated', label: '待结果同步' },
+  { key: 'uncalibrated', label: '授权中' },
   { key: 'failed', label: '授权失败' },
   { key: 'revoked', label: '解除授权' }
 ] as const
@@ -221,18 +221,6 @@ function formatLevelLabel(value: string) {
   return v.endsWith('级') ? v : v + ' 级'
 }
 
-function resolvedAccountLevel(row: any) {
-  return String(row?.account_level || row?.supplier_level || '').trim()
-}
-
-function displayAccountLevel(row: any) {
-  const lvl = resolvedAccountLevel(row)
-  if (lvl) return formatLevelLabel(lvl)
-  if (row?.customer_level === '2') return '25年账号'
-  if (row?.customer_level) return formatLevelLabel(row.customer_level)
-  return '—'
-}
-
 function authClass(value: string) {
   if (value === '授权成功') return 'ok'
   if (value === '授权失败' || value === '解除授权') return 'no'
@@ -329,7 +317,7 @@ function clearDetail() {
 }
 
 const authChoiceOptions = [
-  { value: '', label: '待结果同步', tone: 'wait' },
+  { value: '', label: '授权中', tone: 'wait' },
   { value: '授权成功', label: '授权成功', tone: 'ok' },
   { value: '授权失败', label: '授权失败', tone: 'no' },
   { value: '解除授权', label: '解除授权', tone: 'no' }
@@ -594,7 +582,7 @@ async function runAccountLevelCalibration() {
   if (!props.global || levelSyncBusy.value) return
   try {
     await ElMessageBox.confirm(
-      '系统将自动抓取「账号评级校准数据库」中的最新评级数据，并在夸克授权列表内严格按截断后的主页链接自动匹配更新「账号等级」。确定执行账号等级自动校准吗？',
+      '系统按规范后的主页链接匹配评级校准库。查不到评级的账号会清空原自动等级，人工设置的等级会保留。确定执行校准吗？',
       '账号等级自动校准',
       { confirmButtonText: '开始自动校准', cancelButtonText: '取消', closeOnClickModal: false }
     )
@@ -705,7 +693,7 @@ async function uploadCustomer() {
   try {
     const body = new FormData()
     body.append('file', customerFile.value)
-    const result = await api('/quark/customer?async=1', 'POST', body)
+    const result = await api('/quark/customer?async=1', 'POST', body, undefined, 300_000)
     emit('receipt', {
       filename: customerFile.value.name,
       kind: 'CUSTOMER',
@@ -948,7 +936,7 @@ defineExpose({ refresh: refreshPage })
               @change="search"
             >
               <el-option label="全部" value="" />
-              <el-option label="待结果同步（尚无渠道结果）" value="uncalibrated" />
+              <el-option label="授权中" value="uncalibrated" />
               <el-option label="授权成功" value="授权成功" />
               <el-option label="授权失败" value="授权失败" />
               <el-option label="解除授权" value="解除授权" />
@@ -971,19 +959,6 @@ defineExpose({ refresh: refreshPage })
               <el-option label="D 级" value="D" />
             </el-select>
           </div>
-          <div class="gallery-filter-item">
-            <span>账号标签</span>
-            <el-select
-              v-model="tag"
-              class="gallery-filter-select"
-              aria-label="账号标签"
-              placeholder="全部"
-              @change="search"
-            >
-              <el-option label="全部" value="" />
-              <el-option label="25年账号" value="year_2025" />
-            </el-select>
-          </div>
         </div>
       </div>
 
@@ -997,7 +972,7 @@ defineExpose({ refresh: refreshPage })
           {{ linked === 'linked' ? '已关联' : '待关联' }} ×
         </button>
         <button v-if="channelResult" @click="clearAdvanced('channelResult')">
-          {{ channelResult === 'uncalibrated' ? '待结果同步' : channelResult }} ×
+          {{ channelResult === 'uncalibrated' ? '授权中' : channelResult }} ×
         </button>
         <button v-if="accountLevel" @click="clearAdvanced('accountLevel')">
           等级 {{ accountLevel }} 级 ×
@@ -1056,20 +1031,13 @@ defineExpose({ refresh: refreshPage })
               </td>
               <td>
                 <span class="table-status" :class="authClass(row.platform_auth)">{{
-                  row.platform_auth || '待结果同步'
+                  row.platform_auth || '授权中'
                 }}</span>
               </td>
               <td>
-                <span v-if="resolvedAccountLevel(row)" class="account-level-badge">{{
-                  formatLevelLabel(resolvedAccountLevel(row))
+                <span v-if="row.account_level" class="account-level-badge">{{
+                  formatLevelLabel(row.account_level)
                 }}</span>
-                <span v-else>{{ displayAccountLevel(row) }}</span>
-                <small
-                  v-if="resolvedAccountLevel(row) && row.customer_level === '2'"
-                  class="table-secondary"
-                >
-                  25年账号
-                </small>
               </td>
               <td class="table-date">{{ row.submit_auth_at || '—' }}</td>
               <td>
@@ -1111,7 +1079,7 @@ defineExpose({ refresh: refreshPage })
         :title="filtered ? '没有找到匹配的授权档案' : '还没有授权档案'"
         :description="
           filtered
-            ? '可以调整关联情况、渠道结果或账号标签后重试。'
+            ? '可以调整筛选条件后重试。'
             : '登记已提交授权的账号，集中保存截图并跟进客户校准结果。'
         "
       >
@@ -1344,18 +1312,12 @@ defineExpose({ refresh: refreshPage })
           <dt>关联情况</dt>
           <dd>{{ current.linked_at ? '已关联' : '待关联' }}</dd>
           <dt>所属平台结果</dt>
-          <dd>{{ current.platform_auth || '待结果同步' }}</dd>
+          <dd>{{ current.platform_auth || '授权中' }}</dd>
           <dt>账号等级</dt>
           <dd>
-            <template v-if="resolvedAccountLevel(current)">
-              <span class="account-level-badge">{{
-                formatLevelLabel(resolvedAccountLevel(current))
-              }}</span>
-              <span v-if="current.customer_level === '2'" style="margin-left: 6px; color: #64748b">
-                （25年账号）
-              </span>
-            </template>
-            <template v-else>{{ displayAccountLevel(current) }}</template>
+            <span v-if="current.account_level" class="account-level-badge">{{
+              formatLevelLabel(current.account_level)
+            }}</span>
           </dd>
           <dt>提交授权时间</dt>
           <dd>{{ current.submit_auth_at || '—' }}</dd>
@@ -1690,8 +1652,7 @@ defineExpose({ refresh: refreshPage })
         v-if="levelSyncResult.rating_total === 0 && levelSyncResult.matched === 0"
         class="quark-hint"
       >
-        「账号评级校准数据库」中暂无带有效主页链接和等级的记录，请先前往个人中心「数据库 →
-        账号评级校准」同步后再执行自动校准。
+        「账号评级校准数据库」中暂无可匹配的评级记录。
       </p>
     </div>
     <template #footer>

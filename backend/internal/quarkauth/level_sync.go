@@ -83,10 +83,6 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 		}
 		ratingRows.Close()
 
-		if len(ratingMap) == 0 {
-			return nil
-		}
-
 		urlKeys := make([]string, 0, len(ratingMap))
 		for k := range ratingMap {
 			urlKeys = append(urlKeys, k)
@@ -94,7 +90,7 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 
 		rows, err := tx.Query(ctx, `SELECT `+recordCols+`
 			FROM quark_authorizations
-			WHERE url_key=ANY($1)
+			WHERE url_key=ANY($1) OR (NOT account_level_manual AND account_level<>'')
 			ORDER BY id ASC
 			FOR UPDATE`, urlKeys)
 		if err != nil {
@@ -115,9 +111,11 @@ func SyncAccountLevelFromRatingDB(ctx context.Context, u platform.User) (Account
 		}
 		rows.Close()
 
-		res.Matched = len(candidates)
 		for _, before := range candidates {
-			targetLevel := ratingMap[before.URLKey]
+			targetLevel, matched := ratingMap[before.URLKey]
+			if matched {
+				res.Matched++
+			}
 			if before.AccountLevelManual {
 				res.SkippedManual++
 				continue

@@ -242,7 +242,7 @@ try:
  hot=s2.request('/accounts?q=gallery-&limit=12&async_total=true&probe=cold')[1]
  check('同一筛选冷转热得到精确总数',exact['total']==hot['total']==13)
  from verify_quark import verify as verify_quark
- verify_quark(admin,s1,check,book)
+ verify_quark(admin,s1,check,book,psql)
  from verify_highvalue import verify as verify_highvalue
  verify_highvalue(admin,s1,s2,o1,o2,check,book)
  uid,data=users[0];data['password']='';data['can_import']=False;code,_=admin.request('/users/'+str(uid),'PUT',data);assert code==200;check('撤销导入权限后会话读取最新权限',s1.request('/me')[1]['can_import'] is False);check('撤销导入权限立即生效',s1.upload('SUPPLIER',o1,content)[0]==403)

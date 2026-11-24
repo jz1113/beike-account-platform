@@ -550,7 +550,7 @@ func ManualUpdate(ctx context.Context, u platform.User, id int64, in ManualUpdat
 	dianping, ok3 := validChannelAuth(in.AuthDianping)
 	ctrip, ok4 := validChannelAuth(in.AuthCtrip)
 	if !ok1 || !ok2 || !ok3 || !ok4 {
-		return record{}, platform.Invalid("授权状态只能为待结果同步、授权成功、授权失败或解除授权")
+		return record{}, platform.Invalid("授权状态只能为授权中、授权成功、授权失败或解除授权")
 	}
 	level := strings.TrimSpace(in.CustomerLevel)
 	if utf8.RuneCountInString(level) > 64 {

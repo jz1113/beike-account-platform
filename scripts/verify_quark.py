@@ -1,6 +1,7 @@
 """授权登记、人工确认和重放。只由隔离 HTTP 回归调用。"""
 import concurrent.futures
 import io
+import subprocess
 import uuid
 from urllib.parse import quote
 
@@ -17,7 +18,7 @@ def upload(client, route, fields, file_field, filename, body):
     return client.request(route, 'POST', b''.join(parts), {'Content-Type': 'multipart/form-data; boundary=' + boundary})
 
 
-def verify(admin, supplier, check, book):
+def verify(admin, supplier, check, book, psql):
     url = 'https://www.douyin.com/user/confirmation'
     head = ['平台','账号名称','作者名称','领域','主页链接','操作时间','关联时间','作者等级','抖音授权状态','小红书授权状态','大众点评授权状态','携程授权状态']
     def sheet(day, status):
@@ -59,6 +60,25 @@ def verify(admin, supplier, check, book):
         raise AssertionError('customer job timeout')
     finished=wait_job(job)
     check('不同文件同内容关联已有批次并返回完成进度',finished['state']=='COMPLETED' and finished['batch_id']==receipts[0]['batch_id'] and finished['processed']==finished['total']==1 and finished['replay_of'])
+    # Simulate a worker holding the job row for a preparation or commit step.
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        locked = pool.submit(psql, f"BEGIN; SELECT id FROM quark_customer_jobs WHERE id={job} FOR UPDATE; SELECT pg_advisory_xact_lock(842301); SELECT pg_sleep(15); ROLLBACK")
+        lock_pid = ''
+        try:
+            deadline = time.monotonic() + 5
+            while not lock_pid and time.monotonic() < deadline:
+                lock_pid = psql("SELECT COALESCE((SELECT pid::text FROM pg_locks WHERE locktype='advisory' AND objid=842301 AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND granted),'')")
+            assert lock_pid.isdigit()
+            replay = enqueue(alternate.getvalue())
+            check('后台任务行被锁定时重复上传立即返回原任务号', replay == job and not locked.done())
+        finally:
+            if lock_pid:
+                psql(f'SELECT pg_cancel_backend({lock_pid})')
+            try:
+                locked.result()
+            except subprocess.CalledProcessError:
+                if not lock_pid:
+                    raise
     check('供应商不能查看任务或触发重试',supplier.request('/quark/customer/jobs')[0]==403 and supplier.request(f'/quark/customer/jobs/{job}')[0]==403 and supplier.request(f'/quark/customer/jobs/{job}/retry','POST',{})[0]==403)
     broken=enqueue(b'not a workbook')
     check('损坏文件返回持久失败状态',wait_job(broken)['state']=='FAILED' and admin.request(f'/quark/customer/jobs/{broken}')[1]['processed']==0)

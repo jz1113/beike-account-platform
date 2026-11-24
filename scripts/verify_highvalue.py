@@ -246,6 +246,16 @@ def verify_rating_clear(admin, check, psql, book, distribution_book, account_id)
     check('客户评级清空时继续保护夸克人工等级', code == 200 and again['skipped_manual'] >= 1
           and psql(f"SELECT account_level FROM quark_authorizations WHERE url_key='{url}'") == 'C')
 
+    missing_key = 'quark-missing-calibration'
+    missing_url = create_customer_authorization(admin, book, missing_key)
+    psql(f"UPDATE quark_authorizations SET supplier_level='A',customer_level='S',account_level='B' WHERE url_key='{missing_url}'")
+    code, result = admin.request('/quark/calibrate-account-level', 'POST', {})
+    path = '/quark/authorizations?q=' + quote(missing_key)
+    ungraded = admin.request(path)[1]['items'][0]
+    check('评级库未命中时清空旧自动等级且筛选不回退到供应商或客户等级',
+          code == 200 and result['cleared'] == 1 and ungraded['account_level'] == ''
+          and all(admin.request(path + '&account_level=' + level)[1]['total'] == 0 for level in ('A', 'B', 'S')))
+
 
 def verify_rollback_claim_scope(admin, supplier, other_supplier, check, psql, book):
     key = 'rollback-claim-scope'
