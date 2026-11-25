@@ -324,3 +324,113 @@ def verify(admin, supplier, check, book, psql):
         and batches_after[b4]['pending'] == 0
         and batches_after[b4]['rejected'] == 1,
     )
+
+
+def verify_dates_csv_export(admin, supplier, check):
+    import csv
+    import time
+
+    header = ['平台', '账号名称', '作者名称', '领域', '主页链接', '操作时间', '关联时间', '作者等级',
+              '抖音授权状态', '小红书授权状态', '大众点评授权状态', '携程授权状态']
+    marker = 'quark-date-export'
+    large_id = '001234567890123456789'
+
+    def row(key, submit, linked, nickname=''):
+        return ['抖音', key, nickname, '美食', f'https://www.douyin.com/user/{key}', submit,
+                linked, '', '授权成功', '', '', '']
+
+    def customer_csv(rows, encoding='utf-8-sig'):
+        buf = io.StringIO(newline='')
+        csv.writer(buf).writerows([header, *rows])
+        return buf.getvalue().encode(encoding)
+
+    route = '/quark/customer?async=1'
+
+    def enqueue(name, content):
+        status, data = upload(admin, route, {}, 'file', name, content)
+        assert status == 202, (status, data)
+        return data['job_id']
+
+    def wait(job_id):
+        for _ in range(150):
+            _, job = admin.request(f'/quark/customer/jobs/{job_id}')
+            if job['state'] in ('COMPLETED', 'FAILED'):
+                return job
+            time.sleep(.1)
+        raise AssertionError('customer job timeout')
+
+    csv_bytes = customer_csv([
+        row(large_id, '2026-11-25 00:00:00', '2026-11-26 00:00:00', marker + ', "A"'),
+        row(marker + '-b', '2026-11-25 23:59:59', '2026-11-25 23:59:59'),
+        row(marker + '-c', '2026-11-24 23:59:59', '2026-11-25 00:00:00'),
+        row(marker + '-d', '2026-11-26 00:00:00', ''),
+    ])
+    old_job = enqueue('renamed.xlsx', csv_bytes)
+    assert wait(old_job)['state'] == 'FAILED'
+    job_id = enqueue('客户结果.CSV', csv_bytes)
+    job = wait(job_id)
+    check('CSV可在改名成Excel失败后按正确后缀重新提交，重复CSV复用任务',
+          job_id != old_job and job['state'] == 'COMPLETED' and job['created'] == 4
+          and job['sheet_issues'] == 0 and enqueue('同文件.csv', csv_bytes) == job_id)
+    gb = customer_csv([row('quark-gb', '2026-11-25 00:00:00', '', '中文创作者')], 'gb18030')
+    gb_job = wait(enqueue('GB18030.csv', gb))
+    gb_item = admin.request('/quark/authorizations?q=quark-gb')[1]['items'][0]
+    check('CSV支持GB18030中文字段并沿用授权状态校准',
+          gb_job['state'] == 'COMPLETED' and gb_job['created'] == 1
+          and gb_item['external_nickname'] == '中文创作者' and gb_item['platform_auth'] == '授权成功')
+    status, _ = upload(supplier, route, {}, 'file', '客户结果.csv', csv_bytes)
+    check('CSV沿用客户表上传权限，供应商不能提交', status == 403)
+
+    scope = f'q={marker}'
+    submit = 'submit_auth_date=2026-11-25'
+    linked = 'linked_date=2026-11-25'
+    listing = '/quark/authorizations?'
+
+    def external_ids(query):
+        status, result = admin.request(listing + query)
+        assert status == 200, result
+        return {item['external_id'] for item in result['items']}
+
+    check('提交日期筛选包含北京时间零点与日末，排除前后两天',
+          external_ids(f'{scope}&{submit}') == {large_id, marker + '-b'})
+    check('关联日期筛选包含当天边界，排除次日零点与空时间',
+          external_ids(f'{scope}&{linked}') == {marker + '-b', marker + '-c'})
+    check('两种日期取交集，并可与渠道结果组合',
+          external_ids(f'{scope}&{submit}&{linked}&channel_result=' + quote('授权成功'))
+          == {marker + '-b'})
+
+    download = '/quark/authorizations.xlsx'
+    check('列表与导出都拒绝错误日期，防止意外导出全库',
+          admin.request(listing + 'submit_auth_date=2026-11-31')[0] == 422
+          and admin.request(download + '?linked_date=bad')[0] == 422)
+
+    def workbook_rows(client, query=''):
+        status, data = client.request(download + query, raw=True)
+        assert status == 200, status
+        import openpyxl
+        workbook = openpyxl.load_workbook(io.BytesIO(data), read_only=True)
+        try:
+            sheet = workbook['夸克授权库']
+            headers, *rows = list(sheet.values)
+            return [dict(zip(headers, row)) for row in rows]
+        finally:
+            workbook.close()
+
+    filtered = workbook_rows(admin, f'?{scope}&{submit}&limit=1&after=1')
+    tagged = next(r for r in filtered if r['外站 ID'] == large_id)
+    check('导出沿用日期与搜索且忽略分页，长ID保持文本',
+          {r['外站 ID'] for r in filtered} == {large_id, marker + '-b'}
+          and tagged['外站昵称'] == marker + ', "A"'
+          and tagged['提交授权时间'] == '2026-11-25 00:00:00'
+          and tagged['后台关联时间'] == '2026-11-26 00:00:00')
+    all_rows = workbook_rows(admin)
+    check('无筛选导出全库，零命中时生成仅有表头的Excel',
+          len(all_rows) == admin.request(listing)[1]['total']
+          and [int(r['档案 ID']) for r in all_rows] == sorted((int(r['档案 ID']) for r in all_rows), reverse=True)
+          and any(r['外站 ID'] == 'quark-gb' for r in all_rows)
+          and workbook_rows(admin, '?q=quark-export-no-such-record') == [])
+    visible = supplier.request(listing + 'limit=48')[1]
+    scoped_rows = workbook_rows(supplier)
+    check('供应商导出限于自己的授权列表权限',
+          visible['total'] > 0 and len(scoped_rows) == visible['total'] == len(visible['items'])
+          and {r['档案 ID'] for r in scoped_rows} == {str(item['id']) for item in visible['items']})

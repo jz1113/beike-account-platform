@@ -10,6 +10,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"beike/internal/importtemplate"
@@ -70,7 +72,7 @@ func CustomerImport(w http.ResponseWriter, r *http.Request, u platform.User) err
 }
 
 func enqueueCustomer(r *http.Request, u platform.User) (int64, error) {
-	path, err := formExcel(r, "file")
+	path, err := formAuthorizationFile(r, true)
 	if err != nil {
 		return 0, err
 	}
@@ -79,8 +81,14 @@ func enqueueCustomer(r *http.Request, u platform.User) (int64, error) {
 	if err != nil {
 		return 0, err
 	}
-	hash := sha256.Sum256(body)
-	fileHash := hex.EncodeToString(hash[:])
+	hash := sha256.New()
+	if filepath.Ext(path) == ".csv" {
+		// CSV files previously renamed to .xlsx may already have a failed Excel job.
+		// Keep those jobs and all existing Excel hashes intact.
+		hash.Write([]byte("csv\x00"))
+	}
+	hash.Write(body)
+	fileHash := hex.EncodeToString(hash.Sum(nil))
 	ctx := r.Context()
 	var id int64
 	err = platform.Transaction(ctx, u, func(tx pgx.Tx) error {
@@ -232,10 +240,17 @@ func customerStep(ctx context.Context) (bool, error) {
 	return id != 0, err
 }
 
-func parseStoredWorkbook(ctx context.Context, tx pgx.Tx, id int64) ([]CustomerRow, []Exception, error) {
+func parseStoredCustomerFile(ctx context.Context, tx pgx.Tx, id int64, filename string) ([]CustomerRow, []Exception, error) {
 	var body []byte
 	if err := tx.QueryRow(ctx, "SELECT workbook FROM quark_customer_jobs WHERE id=$1", id).Scan(&body); err != nil {
 		return nil, nil, err
+	}
+	layouts, err := importtemplate.Load(ctx, tx, importtemplate.QuarkCustomer)
+	if err != nil {
+		return nil, nil, err
+	}
+	if strings.EqualFold(filepath.Ext(filename), ".csv") {
+		return ParseCustomerCSV(ctx, body, layouts)
 	}
 	f, err := os.CreateTemp("", "quark-job-*.xlsx")
 	if err != nil {
@@ -250,15 +265,11 @@ func parseStoredWorkbook(ctx context.Context, tx pgx.Tx, id int64) ([]CustomerRo
 	if closeErr != nil {
 		return nil, nil, closeErr
 	}
-	layouts, err := importtemplate.Load(ctx, tx, importtemplate.QuarkCustomer)
-	if err != nil {
-		return nil, nil, err
-	}
 	return ParseCustomer(ctx, f.Name(), layouts)
 }
 
 func prepareCustomer(ctx context.Context, tx pgx.Tx, u platform.User, id int64, filename string) error {
-	rows, issues, err := parseStoredWorkbook(ctx, tx, id)
+	rows, issues, err := parseStoredCustomerFile(ctx, tx, id, filename)
 	if err != nil {
 		return err
 	}

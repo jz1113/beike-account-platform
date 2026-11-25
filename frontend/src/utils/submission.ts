@@ -46,6 +46,9 @@ export function uploadFileIssue(
     if (file.size > 8 * 1024 * 1024) return '单张截图不能超过 8MB，请压缩后重新选择'
   } else if (kind === 'zip') {
     if (!/\.zip$/i.test(file.name)) return '截图压缩包仅支持 .zip'
+  } else if (kind === 'customer') {
+    if (!/\.(xlsx|csv)$/i.test(file.name)) return '请选择 .xlsx 或 .csv 客户授权表'
+    if (file.size > 50 * 1024 * 1024) return '授权表不能超过 50MB，请拆分后上传'
   } else {
     if (!/\.xlsx$/i.test(file.name)) return '请选择 .xlsx 格式的 Excel 工作簿'
     if (file.size > 50 * 1024 * 1024) return '工作簿不能超过 50MB，请拆分后上传'

@@ -41,6 +41,8 @@ check('授权附件在上传前拦截不支持格式、空文件和超限文件'
   assert.ok(uploadFileIssue({ name: 'demo.heic', size: 1024 }, 'shot'))
   assert.ok(uploadFileIssue({ name: 'demo.png', size: 8 * 1024 * 1024 + 1 }, 'shot'))
   assert.ok(uploadFileIssue({ name: 'demo.xlsx', size: 50 * 1024 * 1024 + 1 }, 'customer'))
+  assert.equal(uploadFileIssue({ name: 'demo.CSV', size: 1024 }, 'customer'), '')
+  assert.ok(uploadFileIssue({ name: 'demo.csv', size: 1024 }, 'book'))
   assert.ok(uploadFileIssue({ name: 'demo.xlsx', size: 0 }, 'book'))
   assert.ok(uploadFileIssue({ name: 'demo.rar', size: 1024 }, 'zip'))
 })

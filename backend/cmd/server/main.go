@@ -145,6 +145,7 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/quark/customer/jobs/{id}", secured(quarkauth.CustomerJob))
 	m.HandleFunc("POST /api/quark/customer/jobs/{id}/retry", secured(quarkauth.RetryCustomerJob))
 	m.HandleFunc("GET /api/quark/authorizations", secured(quarkauth.List))
+	m.HandleFunc("GET /api/quark/authorizations.xlsx", secured(quarkauth.ExportAuthorizations))
 	m.HandleFunc("PUT /api/quark/authorizations/{id}", secured(quarkauth.UpdateAuthorization))
 	m.HandleFunc("GET /api/quark/summary", secured(quarkauth.Summary))
 	m.HandleFunc("GET /api/quark/authorizations/{id}/events", secured(quarkauth.Events))

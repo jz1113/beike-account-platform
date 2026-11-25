@@ -692,6 +692,8 @@ try:
  verify_rollback_claim_scope(admin,s1,s2,check,psql,book)
  from verify_import_templates import verify as verify_import_templates
  verify_import_templates(admin,s1,o1,check,book,psql,Client)
+ from verify_quark import verify_dates_csv_export
+ verify_dates_csv_export(admin,s1,check)
  # CSRF check via a client with valid cookies but wrong token.
  admin.csrf='bad';check('拒绝缺失CSRF凭据的修改请求',admin.request('/settings','PUT',{'min_followers_douyin':100,'min_followers_xiaohongshu':100,'min_works':50})[0]==403)
  verified=True

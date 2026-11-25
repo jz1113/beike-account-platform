@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 
@@ -68,7 +69,7 @@ func SupplierBatch(w http.ResponseWriter, r *http.Request, u platform.User) erro
 	if err != nil {
 		return err
 	}
-	path, err := formExcel(r, "file")
+	path, err := formAuthorizationFile(r, false)
 	if err != nil {
 		return err
 	}
@@ -156,9 +157,12 @@ func firstReason(batchID int64, r *http.Request, u platform.User) string {
 const authViewSelect = `SELECT a.id,o.name AS org_name,a.nature,a.reporter,a.quark_nickname,a.quark_id,a.domain,a.platform,a.external_nickname,a.external_id,a.homepage,a.supplier_level,COALESCE(to_char(a.submit_auth_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS'),'') AS submit_auth_at,CASE WHEN a.linked_at IS NULL THEN '' ELSE to_char(a.linked_at AT TIME ZONE 'Asia/Shanghai','YYYY-MM-DD HH24:MI:SS') END AS linked_at,CASE a.platform WHEN '抖音' THEN a.auth_douyin WHEN '小红书' THEN a.auth_xiaohongshu ELSE '' END AS platform_auth,a.auth_douyin,a.auth_xiaohongshu,a.auth_dianping,a.auth_ctrip,a.customer_level,a.account_level,a.updated_at,(a.screenshot_key<>'') AS has_screenshot FROM quark_authorizations a JOIN organizations o ON o.id=a.org_id`
 
 func List(w http.ResponseWriter, r *http.Request, u platform.User) error {
-	where, args := quarkFilters(r, u)
+	where, args, err := quarkFilters(r, u)
+	if err != nil {
+		return err
+	}
 	var total int64
-	err := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
+	err = platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
 		return tx.QueryRow(r.Context(), `SELECT count(*)::bigint FROM quark_authorizations a WHERE `+where, args...).Scan(&total)
 	})
 	if err != nil {
@@ -215,7 +219,7 @@ func UpdateAuthorization(w http.ResponseWriter, r *http.Request, u platform.User
 	return nil
 }
 
-func quarkFilters(r *http.Request, u platform.User) (string, []any) {
+func quarkFilters(r *http.Request, u platform.User) (string, []any, error) {
 	args := []any{}
 	where := []string{"1=1"}
 	if !u.Global() {
@@ -277,7 +281,20 @@ func quarkFilters(r *http.Request, u platform.User) (string, []any) {
 		n := len(args)
 		where = append(where, fmt.Sprintf("(a.quark_nickname ILIKE $%d OR a.quark_id ILIKE $%d OR a.external_nickname ILIKE $%d OR a.external_id ILIKE $%d OR a.homepage ILIKE $%d OR a.reporter ILIKE $%d)", n, n, n, n, n, n))
 	}
-	return strings.Join(where, " AND "), args
+	for _, date := range []struct{ param, column, label string }{
+		{"submit_auth_date", "a.submit_auth_at", "提交授权时间"},
+		{"linked_date", "a.linked_at", "后台关联时间"},
+	} {
+		day, err := platform.ParseDay(query.Get(date.param))
+		if err != nil {
+			return "", nil, platform.Invalid(date.label + "的日期格式应为 YYYY-MM-DD")
+		}
+		if day != nil {
+			args = append(args, *day, day.AddDate(0, 0, 1))
+			where = append(where, fmt.Sprintf("(%s >= $%d AND %s < $%d)", date.column, len(args)-1, date.column, len(args)))
+		}
+	}
+	return strings.Join(where, " AND "), args, nil
 }
 
 func Summary(w http.ResponseWriter, r *http.Request, u platform.User) error {
@@ -446,28 +463,33 @@ func supplierOrgID(r *http.Request, u platform.User) (int64, error) {
 	return orgID, nil
 }
 
-func formExcel(r *http.Request, field string) (string, error) {
+func formAuthorizationFile(r *http.Request, allowCSV bool) (string, error) {
 	if r.MultipartForm == nil {
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
 			return "", platform.Invalid("上传内容过大或格式不正确")
 		}
 	}
-	file, header, err := r.FormFile(field)
+	message := "请上传 .xlsx 工作簿"
+	if allowCSV {
+		message = "请上传 .xlsx 或 .csv 客户授权表"
+	}
+	file, header, err := r.FormFile("file")
 	if err != nil {
-		return "", platform.Invalid("请上传 .xlsx 工作簿")
+		return "", platform.Invalid(message)
 	}
 	defer file.Close()
-	if !strings.HasSuffix(strings.ToLower(header.Filename), ".xlsx") {
-		return "", platform.Invalid("请上传 .xlsx 工作簿")
+	extension := strings.ToLower(filepath.Ext(header.Filename))
+	if extension != ".xlsx" && !(allowCSV && extension == ".csv") {
+		return "", platform.Invalid(message)
 	}
-	tmp, err := os.CreateTemp("", "quark-*.xlsx")
+	tmp, err := os.CreateTemp("", "quark-*"+extension)
 	if err != nil {
 		return "", err
 	}
 	defer tmp.Close()
 	n, err := io.Copy(tmp, io.LimitReader(file, (50<<20)+1))
 	if err == nil && n > 50<<20 {
-		err = platform.Invalid("工作簿不能超过 50MB")
+		err = platform.Invalid("授权表不能超过 50MB")
 	}
 	if err != nil {
 		os.Remove(tmp.Name())

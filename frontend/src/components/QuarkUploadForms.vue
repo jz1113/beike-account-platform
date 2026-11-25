@@ -205,7 +205,7 @@ function onDropFile(event: DragEvent, target: 'book' | 'zip' | 'customer') {
               ref="customerInput"
               hidden
               type="file"
-              accept=".xlsx"
+              accept=".xlsx,.csv"
               :disabled="busy"
               @change="onInputChange($event, 'customer')"
             />
@@ -215,7 +215,7 @@ function onDropFile(event: DragEvent, target: 'book' | 'zip' | 'customer') {
                 customerFile ? customerFile.name : '将客户授权信息表拖到此处，或点击选择'
               }}</strong>
               <span>{{
-                customerFile ? fileSize(customerFile.size) : '支持 .xlsx 工作簿，最大 50MB'
+                customerFile ? fileSize(customerFile.size) : '支持 .xlsx、.csv，最大 50MB'
               }}</span>
             </div>
           </div>

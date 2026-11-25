@@ -338,21 +338,9 @@ func ParseCustomer(ctx context.Context, path string, custom ...importtemplate.La
 	}
 	for _, name := range sheets {
 		err := scanSheet(ctx, f, name, &remaining, func(rowNo int, raw []string) {
-			item := CustomerRow{Sheet: name, RowNo: rowNo}
-			item.Platform = normalize.TrimCell(raw, 0)
-			item.AccountName = normalize.TrimCell(raw, 1)
-			item.AuthorName = normalize.TrimCell(raw, 2)
-			item.Domain = normalize.TrimCell(raw, 3)
-			item.Homepage = normalize.TrimCell(raw, 4)
-			submitText := normalize.TrimCell(raw, 5)
-			linkText := normalize.TrimCell(raw, 6)
-			item.Level = normalize.TrimCell(raw, 7)
-			item.AuthDouyin = normalize.TrimCell(raw, 8)
-			item.AuthXiaohongshu = normalize.TrimCell(raw, 9)
-			item.AuthDianping = normalize.TrimCell(raw, 10)
-			item.AuthCtrip = normalize.TrimCell(raw, 11)
-			if reason := fillCustomer(&item, submitText, linkText); reason != "" {
-				exceptions = append(exceptions, Exception{Sheet: name, RowNo: item.RowNo, Platform: item.Platform, Homepage: item.Homepage, Reason: reason})
+			item, issue := parseCustomerRow(name, rowNo, raw)
+			if issue != nil {
+				exceptions = append(exceptions, *issue)
 				return
 			}
 			out = append(out, item)
@@ -367,6 +355,26 @@ func ParseCustomer(ctx context.Context, path string, custom ...importtemplate.La
 		exceptions = append(exceptions, Exception{Reason: "授权信息表没有可入库的数据行"})
 	}
 	return out, exceptions, nil
+}
+
+func parseCustomerRow(name string, rowNo int, raw []string) (CustomerRow, *Exception) {
+	item := CustomerRow{
+		Sheet: name, RowNo: rowNo,
+		Platform:        normalize.TrimCell(raw, 0),
+		AccountName:     normalize.TrimCell(raw, 1),
+		AuthorName:      normalize.TrimCell(raw, 2),
+		Domain:          normalize.TrimCell(raw, 3),
+		Homepage:        normalize.TrimCell(raw, 4),
+		Level:           normalize.TrimCell(raw, 7),
+		AuthDouyin:      normalize.TrimCell(raw, 8),
+		AuthXiaohongshu: normalize.TrimCell(raw, 9),
+		AuthDianping:    normalize.TrimCell(raw, 10),
+		AuthCtrip:       normalize.TrimCell(raw, 11),
+	}
+	if reason := fillCustomer(&item, normalize.TrimCell(raw, 5), normalize.TrimCell(raw, 6)); reason != "" {
+		return item, &Exception{Sheet: name, RowNo: rowNo, Platform: item.Platform, Homepage: item.Homepage, Reason: reason}
+	}
+	return item, nil
 }
 
 func fillCustomer(item *CustomerRow, submitText, linkText string) string {

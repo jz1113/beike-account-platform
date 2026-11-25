@@ -22,7 +22,7 @@ import QuarkUploadForms from '../components/QuarkUploadForms.vue'
 import { useTaskCounts } from '../composables/useTaskCounts'
 import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 import { Search, Filter, ArrowDown } from '@element-plus/icons-vue'
-import { count, date } from '../utils/format'
+import { beijingToday, count, date } from '../utils/format'
 import { copyText } from '../utils/clipboard'
 import WorkspaceEmptyState from '../components/WorkspaceEmptyState.vue'
 import type { QuarkFilters, QuarkUploadReceipt } from '../types/quark'
@@ -51,6 +51,7 @@ const total = ref(0)
 const loading = ref(false)
 const loadFailed = ref(false)
 const busy = ref(false)
+const exportBusy = ref(false)
 const templateBusy = ref(false)
 const uploadError = ref('')
 const pageSize = ref(24)
@@ -64,6 +65,8 @@ const advancedCount = computed(
     Number(!!linked.value) +
     Number(!!channelResult.value) +
     Number(!!accountLevel.value) +
+    Number(!!submitAuthDate.value) +
+    Number(!!linkedDate.value) +
     Number(!!tag.value)
 )
 const q = ref('')
@@ -72,6 +75,9 @@ const platform = ref('')
 const linked = ref('')
 const channelResult = ref('')
 const accountLevel = ref('')
+const submitAuthDate = ref('')
+const linkedDate = ref('')
+const appliedFilters = ref('')
 const tag = ref('')
 const orgFilter = ref(0)
 const importOrgId = ref<number | undefined>()
@@ -157,7 +163,7 @@ const taskCounts = useTaskCounts(
   }
 )
 function refreshCounts() {
-  void taskCounts.refresh(query(0))
+  void taskCounts.refresh(filterParams().toString())
 }
 async function refreshPage() {
   if (props.form) return
@@ -210,6 +216,8 @@ const filtered = computed(
       linked.value ||
       channelResult.value ||
       accountLevel.value ||
+      submitAuthDate.value ||
+      linkedDate.value ||
       tag.value ||
       orgFilter.value
     )
@@ -231,18 +239,19 @@ function authText(value: string) {
   return value || '—'
 }
 
-function query(cursor: number) {
-  const params = new URLSearchParams({ limit: String(pageSize.value) })
+function filterParams() {
+  const params = new URLSearchParams()
   if (filterNature.value) params.set('nature', filterNature.value)
   if (platform.value) params.set('platform', platform.value)
   if (linked.value) params.set('linked', linked.value)
   if (channelResult.value) params.set('channel_result', channelResult.value)
   if (accountLevel.value) params.set('account_level', accountLevel.value)
+  if (submitAuthDate.value) params.set('submit_auth_date', submitAuthDate.value)
+  if (linkedDate.value) params.set('linked_date', linkedDate.value)
   if (tag.value) params.set('tag', tag.value)
   if (props.global && orgFilter.value) params.set('org_id', String(orgFilter.value))
   if (q.value.trim()) params.set('q', q.value.trim())
-  if (cursor) params.set('after', String(cursor))
-  return params.toString()
+  return params
 }
 
 let sequence = 0
@@ -250,8 +259,12 @@ async function load() {
   const request = ++sequence
   loading.value = true
   loadFailed.value = false
+  const params = filterParams()
+  appliedFilters.value = params.toString()
+  params.set('limit', String(pageSize.value))
+  if (after.value) params.set('after', String(after.value))
   try {
-    const list = await api('/quark/authorizations?' + query(after.value))
+    const list = await api('/quark/authorizations?' + params)
     if (request !== sequence) return
     items.value = list.items || []
     total.value = Number(list.total || 0)
@@ -286,24 +299,42 @@ function previousPage() {
   void load()
 }
 
-function clearAdvanced(
-  key: 'filterNature' | 'platform' | 'linked' | 'channelResult' | 'accountLevel' | 'tag'
-) {
-  const fields = { filterNature, platform, linked, channelResult, accountLevel, tag }
-  fields[key].value = ''
+const advancedFields = {
+  filterNature,
+  platform,
+  linked,
+  channelResult,
+  accountLevel,
+  submitAuthDate,
+  linkedDate,
+  tag
+}
+
+function clearAdvanced(key: keyof typeof advancedFields) {
+  advancedFields[key].value = ''
   search()
 }
 
 function resetFilters() {
   q.value = ''
-  filterNature.value = ''
-  platform.value = ''
-  linked.value = ''
-  channelResult.value = ''
-  accountLevel.value = ''
-  tag.value = ''
+  for (const field of Object.values(advancedFields)) field.value = ''
   orgFilter.value = 0
   search()
+}
+
+async function exportAuthorizations() {
+  if (loading.value || exportBusy.value) return
+  exportBusy.value = true
+  try {
+    const params = appliedFilters.value
+    const suffix = params ? '?' + params : ''
+    const name = (params ? '夸克授权库-筛选结果-' : '夸克授权库-') + beijingToday() + '.xlsx'
+    await download('/quark/authorizations.xlsx' + suffix, name)
+  } catch (e) {
+    ElMessage.error('导出失败：' + (e as Error).message)
+  } finally {
+    exportBusy.value = false
+  }
 }
 
 const copyId = (id: string) => copyText(id, '外站 ID')
@@ -686,7 +717,7 @@ async function uploadCustomer() {
   if (busy.value) return
   uploadError.value = ''
   if (!customerFile.value) {
-    uploadError.value = '请选择客户授权信息表（.xlsx，最大 50MB）'
+    uploadError.value = '请选择客户授权信息表（.xlsx 或 .csv，最大 50MB）'
     return
   }
   busy.value = true
@@ -729,6 +760,8 @@ function applyPreset() {
   filterNature.value = ''
   platform.value = ''
   accountLevel.value = ''
+  submitAuthDate.value = ''
+  linkedDate.value = ''
   orgFilter.value = props.presetOrgId || 0
   linked.value = props.presetFilters?.linked || ''
   channelResult.value = props.presetFilters?.channelResult || ''
@@ -863,6 +896,16 @@ defineExpose({ refresh: refreshPage })
           重置
         </button>
 
+        <button
+          type="button"
+          class="btn-glass"
+          style="height: 34px"
+          :disabled="loading || exportBusy"
+          @click="exportAuthorizations"
+        >
+          {{ exportBusy ? '正在导出…' : '一键导出已筛选数据' }}
+        </button>
+
         <div class="lg-filter-meta">
           <span>
             <template v-if="loading">正在加载…</template>
@@ -960,6 +1003,26 @@ defineExpose({ refresh: refreshPage })
             </el-select>
           </div>
         </div>
+        <el-date-picker
+          v-model="submitAuthDate"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="提交授权时间"
+          aria-label="提交授权时间"
+          class="quark-filter-date"
+          :editable="false"
+          @change="search"
+        />
+        <el-date-picker
+          v-model="linkedDate"
+          type="date"
+          value-format="YYYY-MM-DD"
+          placeholder="后台关联时间"
+          aria-label="后台关联时间"
+          class="quark-filter-date"
+          :editable="false"
+          @change="search"
+        />
       </div>
 
       <div v-if="advancedCount" class="active-filter-summary" aria-label="已选授权条件">
@@ -976,6 +1039,12 @@ defineExpose({ refresh: refreshPage })
         </button>
         <button v-if="accountLevel" @click="clearAdvanced('accountLevel')">
           等级 {{ accountLevel }} 级 ×
+        </button>
+        <button v-if="submitAuthDate" @click="clearAdvanced('submitAuthDate')">
+          提交授权 {{ submitAuthDate }} ×
+        </button>
+        <button v-if="linkedDate" @click="clearAdvanced('linkedDate')">
+          后台关联 {{ linkedDate }} ×
         </button>
         <button v-if="tag" @click="clearAdvanced('tag')">25年账号 ×</button>
       </div>
@@ -1662,6 +1731,9 @@ defineExpose({ refresh: refreshPage })
 </template>
 
 <style scoped>
+.account-advanced-filters .quark-filter-date {
+  width: min(164px, 100%);
+}
 .quark-dialog {
   display: grid;
   grid-template-columns: 1fr 1fr;
