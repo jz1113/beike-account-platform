@@ -14,7 +14,12 @@ import { aliasOrgName, allOrgsLabel, orgFieldLabel } from '../utils/orgAlias'
 const props = defineProps<{ user: any; organizations: any[]; groups?: any[] }>()
 const emit = defineEmits<{ navigate: [page: string]; reviewed: [] }>()
 
-const settingsRules = ref({ min_followers_douyin: 0, min_followers_xiaohongshu: 0, min_works: 50 })
+const settingsRules = ref({
+  min_followers_douyin: 0,
+  min_followers_xiaohongshu: 0,
+  min_followers_bilibili: 0,
+  min_works: 50
+})
 async function loadSettingsRules() {
   try {
     const res = await api('/settings')
@@ -22,6 +27,7 @@ async function loadSettingsRules() {
       settingsRules.value = {
         min_followers_douyin: Number(res.min_followers_douyin || 0),
         min_followers_xiaohongshu: Number(res.min_followers_xiaohongshu || 0),
+        min_followers_bilibili: Number(res.min_followers_bilibili || 0),
         min_works: Number(res.min_works ?? 50)
       }
     }
@@ -67,6 +73,7 @@ const followerThreshold = computed(() => {
   const plat = currentAccount.value.platform
   if (plat === '抖音') return settingsRules.value.min_followers_douyin
   if (plat === '小红书') return settingsRules.value.min_followers_xiaohongshu
+  if (plat === 'B站' || plat === '哔哩哔哩') return settingsRules.value.min_followers_bilibili
   return 0
 })
 

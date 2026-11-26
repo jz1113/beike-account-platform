@@ -107,7 +107,7 @@ func SupplierTemplate(w http.ResponseWriter, r *http.Request, u platform.User) e
 
 func currentRules(r *http.Request) (admissionRules, error) {
 	var rules admissionRules
-	e := platform.DB.QueryRow(r.Context(), `SELECT min_followers_douyin,min_followers_xiaohongshu,min_works FROM settings WHERE id=1`).Scan(&rules.MinFollowersDouyin, &rules.MinFollowersXiaohongshu, &rules.MinWorks)
+	e := platform.DB.QueryRow(r.Context(), `SELECT min_followers_douyin,min_followers_xiaohongshu,min_followers_bilibili,min_works FROM settings WHERE id=1`).Scan(&rules.MinFollowersDouyin, &rules.MinFollowersXiaohongshu, &rules.MinFollowersBilibili, &rules.MinWorks)
 	return rules, e
 }
 

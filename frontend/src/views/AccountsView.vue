@@ -300,6 +300,7 @@ defineExpose({
         <el-option label="全部平台" value="" />
         <el-option label="抖音" value="抖音" />
         <el-option label="小红书" value="小红书" />
+        <el-option label="哔哩哔哩" value="B站" />
       </el-select>
 
       <el-select

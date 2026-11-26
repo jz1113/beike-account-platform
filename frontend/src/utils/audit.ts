@@ -22,9 +22,11 @@ const fieldNames: Record<string, string> = {
   active: '启用',
   min_followers_douyin: '抖音最低粉丝量',
   min_followers_xiaohongshu: '小红书最低粉丝量',
+  min_followers_bilibili: '哔哩哔哩最低粉丝量',
   min_works: '最低作品数',
   MinFollowersDouyin: '抖音最低粉丝量',
   MinFollowersXiaohongshu: '小红书最低粉丝量',
+  MinFollowersBilibili: '哔哩哔哩最低粉丝量',
   MinWorks: '最低作品数'
 }
 

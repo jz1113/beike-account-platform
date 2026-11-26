@@ -11,18 +11,29 @@ import { useAction } from '../composables/useAction'
 import { useLoader } from '../composables/useLoader'
 
 const emit = defineEmits<{ loaded: [] }>()
-const settings = ref({ min_followers_douyin: 0, min_followers_xiaohongshu: 0, min_works: 50 })
+const settings = ref({
+  min_followers_douyin: 0,
+  min_followers_xiaohongshu: 0,
+  min_followers_bilibili: 0,
+  min_works: 50
+})
 const { busy, run } = useAction()
 const { refresh } = useLoader(
   () => api('/settings'),
   (data) => {
-    settings.value = data
+    settings.value = {
+      min_followers_douyin: data.min_followers_douyin ?? 0,
+      min_followers_xiaohongshu: data.min_followers_xiaohongshu ?? 0,
+      min_followers_bilibili: data.min_followers_bilibili ?? 0,
+      min_works: data.min_works ?? 50
+    }
     emit('loaded')
   }
 )
 const incomplete = () =>
   settings.value.min_followers_douyin == null ||
   settings.value.min_followers_xiaohongshu == null ||
+  settings.value.min_followers_bilibili == null ||
   settings.value.min_works == null
 const save = () =>
   run(async () => {
@@ -51,6 +62,17 @@ defineExpose({ refresh })
         <p>按平台分别设置，设为 0 表示不限制</p>
       </div>
       <div class="admission-platform-grid">
+        <label class="admission-input">
+          <span>哔哩哔哩</span>
+          <el-input-number
+            v-model="settings.min_followers_bilibili"
+            :min="0"
+            :precision="0"
+            :max="9007199254740991"
+            controls-position="right"
+            aria-label="哔哩哔哩最低粉丝量"
+          />
+        </label>
         <label class="admission-input">
           <span>抖音</span>
           <el-input-number

@@ -248,11 +248,11 @@ func SaveUser(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	return nil
 }
 func Settings(w http.ResponseWriter, r *http.Request, u platform.User) error {
-	var douyin, xhs, works int64
-	if e := platform.DB.QueryRow(r.Context(), `SELECT min_followers_douyin,min_followers_xiaohongshu,min_works FROM settings WHERE id=1`).Scan(&douyin, &xhs, &works); e != nil {
+	var douyin, xhs, bilibili, works int64
+	if e := platform.DB.QueryRow(r.Context(), `SELECT min_followers_douyin,min_followers_xiaohongshu,min_followers_bilibili,min_works FROM settings WHERE id=1`).Scan(&douyin, &xhs, &bilibili, &works); e != nil {
 		return e
 	}
-	platform.Respond(w, 200, map[string]any{"min_followers_douyin": douyin, "min_followers_xiaohongshu": xhs, "min_works": works})
+	platform.Respond(w, 200, map[string]any{"min_followers_douyin": douyin, "min_followers_xiaohongshu": xhs, "min_followers_bilibili": bilibili, "min_works": works})
 	return nil
 }
 func SaveSettings(w http.ResponseWriter, r *http.Request, u platform.User) error {
@@ -262,16 +262,17 @@ func SaveSettings(w http.ResponseWriter, r *http.Request, u platform.User) error
 	var in struct {
 		MinFollowersDouyin      int64 `json:"min_followers_douyin"`
 		MinFollowersXiaohongshu int64 `json:"min_followers_xiaohongshu"`
+		MinFollowersBilibili    int64 `json:"min_followers_bilibili"`
 		MinWorks                int64 `json:"min_works"`
 	}
 	if e := platform.Decode(r, &in); e != nil {
 		return e
 	}
-	if in.MinFollowersDouyin < 0 || in.MinFollowersXiaohongshu < 0 || in.MinWorks < 0 {
+	if in.MinFollowersDouyin < 0 || in.MinFollowersXiaohongshu < 0 || in.MinFollowersBilibili < 0 || in.MinWorks < 0 {
 		return platform.Invalid("准入门槛不能为负数")
 	}
 	e := platform.Transaction(r.Context(), u, func(tx pgx.Tx) error {
-		if _, e := tx.Exec(r.Context(), `UPDATE settings SET min_followers_douyin=$1,min_followers_xiaohongshu=$2,min_works=$3 WHERE id=1`, in.MinFollowersDouyin, in.MinFollowersXiaohongshu, in.MinWorks); e != nil {
+		if _, e := tx.Exec(r.Context(), `UPDATE settings SET min_followers_douyin=$1,min_followers_xiaohongshu=$2,min_followers_bilibili=$3,min_works=$4 WHERE id=1`, in.MinFollowersDouyin, in.MinFollowersXiaohongshu, in.MinFollowersBilibili, in.MinWorks); e != nil {
 			return e
 		}
 		return platform.Audit(r.Context(), tx, u, "准入规则更新", in)

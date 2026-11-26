@@ -38,6 +38,7 @@ func SetDataDir(dir string) { dataDir = dir }
 type admissionRules struct {
 	MinFollowersDouyin      int64
 	MinFollowersXiaohongshu int64
+	MinFollowersBilibili    int64
 	MinWorks                int64
 }
 
@@ -47,6 +48,8 @@ func (a admissionRules) minFollowers(plat string) int64 {
 		return a.MinFollowersDouyin
 	case "小红书":
 		return a.MinFollowersXiaohongshu
+	case "B站", "哔哩哔哩":
+		return a.MinFollowersBilibili
 	default:
 		return 0
 	}
@@ -475,7 +478,7 @@ func storeImport(ctx context.Context, u platform.User, org int64, kind, filename
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(9811101)`); err != nil {
 			return err
 		}
-		e := tx.QueryRow(ctx, `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_works,created_at,batch_day,day_seq) SELECT $1,$2,$3,$4,$5,$6,$7,s.min_followers,s.min_followers_douyin,s.min_followers_xiaohongshu,s.min_works,t.ts,t.day,COALESCE((SELECT MAX(i.day_seq) FROM imports i WHERE i.org_id=$1 AND i.kind=$4 AND i.batch_day=t.day),0)+1 FROM settings s CROSS JOIN LATERAL (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t WHERE s.id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filename, fileHash, path).Scan(&id)
+		e := tx.QueryRow(ctx, `INSERT INTO imports(org_id,group_id,actor_id,kind,filename,file_hash,blob_path,min_followers,min_followers_douyin,min_followers_xiaohongshu,min_followers_bilibili,min_works,created_at,batch_day,day_seq) SELECT $1,$2,$3,$4,$5,$6,$7,s.min_followers,s.min_followers_douyin,s.min_followers_xiaohongshu,s.min_followers_bilibili,s.min_works,t.ts,t.day,COALESCE((SELECT MAX(i.day_seq) FROM imports i WHERE i.org_id=$1 AND i.kind=$4 AND i.batch_day=t.day),0)+1 FROM settings s CROSS JOIN LATERAL (SELECT ts,(ts AT TIME ZONE 'Asia/Shanghai')::date AS day FROM (SELECT clock_timestamp() AS ts) x) t WHERE s.id=1 ON CONFLICT(org_id,kind,file_hash) DO NOTHING RETURNING id`, org, group, u.ID, kind, filename, fileHash, path).Scan(&id)
 		if errors.Is(e, pgx.ErrNoRows) {
 			var state, oldBlob string
 			var originalActor int64
@@ -513,7 +516,7 @@ func storeImport(ctx context.Context, u platform.User, org int64, kind, filename
 				if _, err := tx.Exec(ctx, `DELETE FROM source_rows WHERE batch_id=$1`, id); err != nil {
 					return err
 				}
-				if _, err := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1),min_followers_douyin=(SELECT min_followers_douyin FROM settings WHERE id=1),min_followers_xiaohongshu=(SELECT min_followers_xiaohongshu FROM settings WHERE id=1),min_works=(SELECT min_works FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
+				if _, err := tx.Exec(ctx, `UPDATE imports SET state='QUEUED',total=0,accepted=0,rejected=0,duplicates=0,keys_added=0,error='',finished_at=NULL,actor_id=$2,created_at=clock_timestamp(),min_followers=(SELECT min_followers FROM settings WHERE id=1),min_followers_douyin=(SELECT min_followers_douyin FROM settings WHERE id=1),min_followers_xiaohongshu=(SELECT min_followers_xiaohongshu FROM settings WHERE id=1),min_followers_bilibili=(SELECT min_followers_bilibili FROM settings WHERE id=1),min_works=(SELECT min_works FROM settings WHERE id=1) WHERE id=$1`, id, u.ID); err != nil {
 					return err
 				}
 				return platform.Audit(ctx, tx, u, "导入重新校验", map[string]any{"batch_id": id})
@@ -626,7 +629,7 @@ func processImport(ctx context.Context, conn *pgx.Conn, id int64) error {
 	var path, kind, expectedHash string
 	var submittedAt time.Time
 	e := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `SELECT org_id,group_id,actor_id,blob_path,kind,min_followers_douyin,min_followers_xiaohongshu,min_works,file_hash,created_at FROM imports WHERE id=$1`, id).Scan(&org, &group, &actor, &path, &kind, &rules.MinFollowersDouyin, &rules.MinFollowersXiaohongshu, &rules.MinWorks, &expectedHash, &submittedAt)
+		return tx.QueryRow(ctx, `SELECT org_id,group_id,actor_id,blob_path,kind,min_followers_douyin,min_followers_xiaohongshu,min_followers_bilibili,min_works,file_hash,created_at FROM imports WHERE id=$1`, id).Scan(&org, &group, &actor, &path, &kind, &rules.MinFollowersDouyin, &rules.MinFollowersXiaohongshu, &rules.MinFollowersBilibili, &rules.MinWorks, &expectedHash, &submittedAt)
 	})
 	if e != nil {
 		return e

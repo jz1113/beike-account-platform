@@ -115,7 +115,7 @@ func accountsFilter(r *http.Request) (filter string, args []any, err error) {
 		args = append(args, customerLevel)
 		filter += fmt.Sprintf(` AND a.customer_level=$%d`, len(args))
 	}
-	if platformName := strings.TrimSpace(r.URL.Query().Get("platform")); platformName != "" {
+	if platformName := normalize.Platform(r.URL.Query().Get("platform")); platformName != "" {
 		args = append(args, platformName)
 		filter += fmt.Sprintf(` AND btrim(a.platform)=$%d`, len(args))
 	}

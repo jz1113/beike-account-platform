@@ -211,21 +211,23 @@ func TestHeaderMustMatchTemplate(t *testing.T) {
 
 func TestAdmissionByPlatform(t *testing.T) {
 	header := supplierHeader()
-	rules := admissionRules{MinFollowersDouyin: 1000, MinFollowersXiaohongshu: 500, MinWorks: 50}
+	rules := admissionRules{MinFollowersDouyin: 1000, MinFollowersXiaohongshu: 500, MinFollowersBilibili: 800, MinWorks: 50}
 	p := fixture(t, [][]any{header,
 		{"2026-10-09", "抖音达标", "dy-ok", "https://www.douyin.com/user/dy-ok", 1000, 50, "美妆", "张三"},
 		{"2026-10-09", "抖音粉丝不足", "dy-low", "https://www.douyin.com/user/dy-low", 999, 50, "美妆", "张三"},
 		{"2026-10-09", "小红书达标", "xhs-ok", "https://www.xiaohongshu.com/user/profile/xhs-ok", 500, 50, "美妆", "张三"},
 		{"2026-10-09", "作品不足", "works-low", "https://www.douyin.com/user/works-low", 2000, 49, "美妆", "张三"},
+		{"2026-10-09", "B站达标", "bili-ok", "https://space.bilibili.com/10001", 800, 50, "美妆", "张三"},
+		{"2026-10-09", "B站粉丝不足", "bili-low", "https://space.bilibili.com/10002", 799, 50, "美妆", "张三"},
 	})
 	rows, e := parseWorkbook(context.Background(), p, "SUPPLIER", rules)
-	if e != nil || len(rows) != 4 {
+	if e != nil || len(rows) != 6 {
 		t.Fatal(rows, e)
 	}
-	if rows[0].Outcome != "ACCEPTED" || rows[1].Outcome != "REJECTED" || rows[2].Outcome != "ACCEPTED" || rows[3].Outcome != "REJECTED" {
+	if rows[0].Outcome != "ACCEPTED" || rows[1].Outcome != "REJECTED" || rows[2].Outcome != "ACCEPTED" || rows[3].Outcome != "REJECTED" || rows[4].Outcome != "ACCEPTED" || rows[5].Outcome != "REJECTED" {
 		t.Fatalf("unexpected outcomes: %+v", rows)
 	}
-	if !strings.Contains(rows[1].Reason, "抖音") || !strings.Contains(rows[3].Reason, "作品数不能低于 50") {
+	if !strings.Contains(rows[1].Reason, "抖音") || !strings.Contains(rows[3].Reason, "作品数不能低于 50") || !strings.Contains(rows[5].Reason, "B站") {
 		t.Fatalf("unexpected reasons: %+v", rows)
 	}
 }
