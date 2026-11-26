@@ -181,3 +181,65 @@ def verify(admin, supplier, org, check, book, psql, new_client):
     check('模板发布和恢复均记入审计日志', int(psql(
         "SELECT count(*) FROM audit_logs WHERE action='PUBLISH_IMPORT_TEMPLATE'"
     )) == len(paths) + 1)
+
+    # 1. 带未使用共享字符串（Excel 清空数据行后残留）+ 新增自定义列（13 列夸克客户授权表）上传并发布
+    import zipfile
+    qc_path = route + '/QUARK_CUSTOMER'
+    qc_headers = [
+        '平台', '账号名称', '作者名称', '领域', '主页链接', '操作时间', '关联时间', '作者等级',
+        '哔哩哔哩授权状态', '抖音授权状态', '小红书授权状态', '大众点评授权状态', '携程授权状态',
+    ]
+    qc_wb = openpyxl.Workbook()
+    qc_wb.active.append(qc_headers)
+    qc_buf = io.BytesIO()
+    qc_wb.save(qc_buf)
+    # 注入一个未被引用的 sharedString 模拟 Excel 清除数据行后残留文字记录
+    qc_dirty = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(qc_buf.getvalue())) as zin, zipfile.ZipFile(qc_dirty, 'w') as zout:
+        for entry in zin.infolist():
+            raw = zin.read(entry.filename)
+            if entry.filename == 'xl/sharedStrings.xml':
+                raw = raw.replace(b'</sst>', '<si><t>残留的旧数据文本</t></si></sst>'.encode('utf-8'))
+            zout.writestr(entry, raw)
+
+    code, inspected_13 = multipart(admin, qc_path + '/inspect', 'POST', qc_dirty.getvalue())
+    check('含未使用文字记录和新增列的 Excel 模板预检成功', code == 200 and inspected_13 == qc_headers)
+    qc_version = next(t for t in admin.request(route)[1] if t['kind'] == 'QUARK_CUSTOMER')['version']
+    qc_cols_13 = [
+        {'field': '' if h == '哔哩哔哩授权状态' else h, 'header': h}
+        for h in qc_headers
+    ]
+    code, saved_13 = multipart(admin, qc_path, 'PUT', qc_dirty.getvalue(), {'expected_version': qc_version, 'columns': qc_cols_13})
+    assert code == 200 and saved_13['uploaded'], saved_13
+    dl_code, dl_13 = admin.request(paths['QUARK_CUSTOMER'], raw=True)
+    check('发布后的 13 列模板自动剥离残留文字记录并完整提供下载',
+          dl_code == 200 and '残留的旧数据文本'.encode('utf-8') not in dl_13)
+
+    code, receipt_13 = multipart(admin, '/quark/customer', 'POST', book([
+        qc_headers,
+        ['抖音', '十三列作者', '十三列作者', '影视', douyin('template-quark-13col'),
+         '2026-11-26 10:00:00', '', '2', 'B站授权成功', '授权成功', '', '', ''],
+    ]))
+    assert code == 200 and receipt_13['created'] == 1, receipt_13
+    rows_13 = admin.request('/quark/authorizations?q=template-quark-13col')[1]['items']
+    check('含新增自定义忽略列的 13 列客户表准确导入并忽略自定义列',
+          len(rows_13) == 1 and rows_13[0]['auth_douyin'] == '授权成功')
+
+    # 2. 在线编辑增删列、调序与必填字段校验
+    missing_req = {'expected_version': saved_13['version'], 'columns': [{'field': '操作时间', 'header': '操作时间'}, {'field': '', 'header': '备注'}]}
+    check('在线编辑删除必填字段时被拒绝', admin.request(qc_path, 'PUT', missing_req)[0] == 422)
+    trimmed_cols = [
+        {'field': '操作时间', 'header': '提交操作时间'},
+        {'field': '主页链接', 'header': '达人主页'},
+        {'field': '', 'header': '哔哩哔哩授权状态'},
+        {'field': '抖音授权状态', 'header': '抖音结果'},
+    ]
+    code, saved_trim = admin.request(qc_path, 'PUT', {'expected_version': saved_13['version'], 'columns': trimmed_cols})
+    assert code == 200 and len(saved_trim['columns']) == 4, saved_trim
+    code, receipt_trim = multipart(admin, '/quark/customer', 'POST', book([
+        ['提交操作时间', '达人主页', '哔哩哔哩授权状态', '抖音结果'],
+        ['2026-11-26 11:00:00', douyin('template-quark-trimmed'), '忽略', '授权失败'],
+    ]))
+    rows_trim = admin.request('/quark/authorizations?q=template-quark-trimmed')[1]['items']
+    check('在线删减可选列并添加自定义列后可正常发布并导入',
+          code == 200 and receipt_trim['created'] == 1 and len(rows_trim) == 1 and rows_trim[0]['auth_douyin'] == '授权失败')

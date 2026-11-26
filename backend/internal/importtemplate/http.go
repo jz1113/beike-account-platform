@@ -18,17 +18,18 @@ import (
 )
 
 type templateInfo struct {
-	Kind      string     `json:"kind"`
-	Title     string     `json:"title"`
-	Fields    []string   `json:"fields"`
-	Columns   []Column   `json:"columns"`
-	Version   int        `json:"version"`
-	Uploaded  bool       `json:"uploaded"`
-	UpdatedAt *time.Time `json:"updated_at"`
+	Kind           string     `json:"kind"`
+	Title          string     `json:"title"`
+	Fields         []string   `json:"fields"`
+	RequiredFields []string   `json:"required_fields"`
+	Columns        []Column   `json:"columns"`
+	Version        int        `json:"version"`
+	Uploaded       bool       `json:"uploaded"`
+	UpdatedAt      *time.Time `json:"updated_at"`
 }
 
 func (s spec) info() templateInfo {
-	return templateInfo{Kind: s.kind, Title: s.title, Fields: s.fields, Columns: s.defaults()}
+	return templateInfo{Kind: s.kind, Title: s.title, Fields: s.fields, RequiredFields: s.required, Columns: s.defaults()}
 }
 
 func requireManager(u platform.User) error {
@@ -120,13 +121,14 @@ func Publish(w http.ResponseWriter, r *http.Request, u platform.User) error {
 		return err
 	}
 	if workbook != nil {
-		headers, err := readUploadHeaders(workbook, s.kind)
+		clean, headers, err := sanitizeWorkbook(workbook, s.kind)
 		if err != nil {
 			return err
 		}
 		if !sameHeaders(req.Columns, headers) {
 			return platform.Invalid("Excel 第一行的列名和顺序必须与提交的字段对应关系一致")
 		}
+		workbook = clean
 	}
 	info, err := publish(r.Context(), u, s, req, workbook)
 	if err != nil {
@@ -192,8 +194,8 @@ func Inspect(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err != nil {
 		return err
 	}
-	if len(headers) != len(s.fields) {
-		return platform.Invalid(fmt.Sprintf("此模板需要 %d 列，请核对 Excel 第一行", len(s.fields)))
+	if len(headers) == 0 || len(headers) > 100 {
+		return platform.Invalid("模板表头须包含 1–100 列，请核对 Excel 第一行")
 	}
 	platform.Respond(w, http.StatusOK, headers)
 	return nil

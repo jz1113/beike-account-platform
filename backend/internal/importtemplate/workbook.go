@@ -8,6 +8,7 @@ import (
 	"io"
 	"path"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -40,18 +41,25 @@ func buildWorkbook(s spec, columns []Column) ([]byte, error) {
 		return nil, err
 	}
 	for i, column := range columns {
-		field := slices.Index(s.fields, column.Field)
-		if field < 0 {
-			return nil, fmt.Errorf("unknown template field %q", column.Field)
+		field := -1
+		width := 20.0
+		highlighted := false
+		if column.Field != "" {
+			field = slices.Index(s.fields, column.Field)
+			if field < 0 {
+				return nil, fmt.Errorf("unknown template field %q", column.Field)
+			}
+			width = s.widths[field]
+			highlighted = slices.Contains(s.highlight, field)
 		}
 		letter, err := excelize.ColumnNumberToName(i + 1)
 		if err != nil {
 			return nil, err
 		}
-		if err := f.SetColWidth(sheet, letter, letter, s.widths[field]); err != nil {
+		if err := f.SetColWidth(sheet, letter, letter, width); err != nil {
 			return nil, err
 		}
-		if slices.Contains(s.textFields, field) {
+		if field >= 0 && slices.Contains(s.textFields, field) {
 			if err := f.SetColStyle(sheet, letter, textStyle); err != nil {
 				return nil, err
 			}
@@ -59,7 +67,7 @@ func buildWorkbook(s spec, columns []Column) ([]byte, error) {
 		if err := f.SetCellStr(sheet, letter+"1", column.Header); err != nil {
 			return nil, err
 		}
-		if err := f.SetCellStyle(sheet, letter+"1", letter+"1", headerStyles[slices.Contains(s.highlight, field)]); err != nil {
+		if err := f.SetCellStyle(sheet, letter+"1", letter+"1", headerStyles[highlighted]); err != nil {
 			return nil, err
 		}
 	}
@@ -74,7 +82,7 @@ func buildWorkbook(s spec, columns []Column) ([]byte, error) {
 }
 
 func readUploadHeaders(body []byte, kind string) ([]string, error) {
-	if err := validateArchive(body, kind); err != nil {
+	if _, err := validateArchive(body, kind); err != nil {
 		return nil, err
 	}
 	f, err := excelize.OpenReader(bytes.NewReader(body), excelize.Options{
@@ -127,10 +135,30 @@ func readUploadHeaders(body []byte, kind string) ([]string, error) {
 	return headers, nil
 }
 
-func validateArchive(body []byte, kind string) error {
+// sanitizeWorkbook 校验上传的 Excel 模板并在存在残留的未使用 sharedStrings 时就地清理，同时保持样式与结构完整。
+func sanitizeWorkbook(body []byte, kind string) ([]byte, []string, error) {
+	inspection, err := validateArchive(body, kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	clean := body
+	if inspection.sharedStrings > len(inspection.usedStrings) {
+		clean, err = stripUnusedSharedStrings(body, inspection.usedStrings)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	headers, err := readUploadHeaders(clean, kind)
+	if err != nil {
+		return nil, nil, err
+	}
+	return clean, headers, nil
+}
+
+func validateArchive(body []byte, kind string) (archiveInspection, error) {
 	z, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
 	if err != nil || len(z.File) > 48 {
-		return platform.Invalid("无法读取 Excel，请上传标准 .xlsx 文件")
+		return archiveInspection{}, platform.Invalid("无法读取 Excel，请上传标准 .xlsx 文件")
 	}
 	var expanded uint64
 	seen := map[string]bool{}
@@ -142,11 +170,11 @@ func validateArchive(body []byte, kind string) error {
 			continue
 		}
 		if path.Clean(name) != name || !allowedPart(name) || seen[name] {
-			return platform.Invalid("模板仅支持普通 .xlsx，含嵌入对象、宏或扩展组件的文件请另存为普通模板")
+			return archiveInspection{}, platform.Invalid("模板仅支持普通 .xlsx，含嵌入对象、宏或扩展组件的文件请另存为普通模板")
 		}
 		seen[name] = true
 		if file.UncompressedSize64 > maxExpandedBytes-expanded {
-			return platform.Invalid("模板解压后不能超过 16 MB")
+			return archiveInspection{}, platform.Invalid("模板解压后不能超过 16 MB")
 		}
 		expanded += file.UncompressedSize64
 		sheet := strings.HasPrefix(name, "xl/worksheets/")
@@ -154,24 +182,193 @@ func validateArchive(body []byte, kind string) error {
 			sheets++
 		}
 		if err := inspection.inspectPart(file, sheet); err != nil {
-			return err
+			return archiveInspection{}, err
 		}
 	}
 	if sheets != 1 {
-		return platform.Invalid("模板须只包含一个工作表")
+		return archiveInspection{}, platform.Invalid("模板须只包含一个工作表")
 	}
 	if (kind == Supplier || kind == History) && !seen["xl/worksheets/sheet1.xml"] {
-		return platform.Invalid("请从系统下载模板，并在原工作表上编辑")
-	}
-	if len(inspection.usedStrings) != inspection.sharedStrings {
-		return platform.Invalid("模板含未使用的文字记录，请将表头和格式复制到新的空白工作簿后上传")
+		return archiveInspection{}, platform.Invalid("请从系统下载模板，并在原工作表上编辑")
 	}
 	for index := range inspection.usedStrings {
 		if index >= inspection.sharedStrings {
-			return platform.Invalid("模板表头引用了无效的文字记录")
+			return archiveInspection{}, platform.Invalid("模板表头引用了无效的文字记录")
 		}
 	}
-	return nil
+	return inspection, nil
+}
+
+func stripUnusedSharedStrings(body []byte, used map[int]bool) ([]byte, error) {
+	z, err := zip.NewReader(bytes.NewReader(body), int64(len(body)))
+	if err != nil {
+		return nil, platform.Invalid("无法读取 Excel，请上传标准 .xlsx 文件")
+	}
+	usedList := make([]int, 0, len(used))
+	for idx := range used {
+		usedList = append(usedList, idx)
+	}
+	sort.Ints(usedList)
+	remap := make(map[int]int, len(usedList))
+	for newIdx, oldIdx := range usedList {
+		remap[oldIdx] = newIdx
+	}
+
+	var out bytes.Buffer
+	zw := zip.NewWriter(&out)
+	for _, file := range z.File {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		rc, err := file.Open()
+		if err != nil {
+			return nil, platform.Invalid("无法读取模板内容")
+		}
+		raw, err := io.ReadAll(io.LimitReader(rc, maxExpandedBytes+1))
+		rc.Close()
+		if err != nil {
+			return nil, platform.Invalid("无法读取模板内容")
+		}
+		switch {
+		case file.Name == "xl/sharedStrings.xml":
+			raw, err = rebuildSharedStringsXML(raw, usedList)
+		case strings.HasPrefix(file.Name, "xl/worksheets/") && strings.HasSuffix(file.Name, ".xml"):
+			raw, err = remapWorksheetStringsXML(raw, remap)
+		}
+		if err != nil {
+			return nil, err
+		}
+		w, err := zw.Create(file.Name)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := w.Write(raw); err != nil {
+			return nil, err
+		}
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+func rebuildSharedStringsXML(raw []byte, usedOrder []int) ([]byte, error) {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	items := make([][]byte, 0)
+	var prevOffset int64
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, platform.Invalid("模板共享字符串格式不正确")
+		}
+		elem, ok := tok.(xml.StartElement)
+		if !ok {
+			prevOffset = dec.InputOffset()
+			continue
+		}
+		if elem.Name.Local == "si" {
+			tagEnd := dec.InputOffset()
+			rel := bytes.LastIndexByte(raw[prevOffset:tagEnd], '<')
+			if rel < 0 {
+				return nil, platform.Invalid("模板共享字符串格式不正确")
+			}
+			siStart := prevOffset + int64(rel)
+			if err := dec.Skip(); err != nil {
+				return nil, platform.Invalid("模板共享字符串格式不正确")
+			}
+			siEnd := dec.InputOffset()
+			items = append(items, raw[siStart:siEnd])
+		}
+		prevOffset = dec.InputOffset()
+	}
+
+	var buf bytes.Buffer
+	buf.WriteString(`<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` + "\n")
+	fmt.Fprintf(&buf, `<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" count="%d" uniqueCount="%d">`, len(usedOrder), len(usedOrder))
+	for _, oldIdx := range usedOrder {
+		if oldIdx < 0 || oldIdx >= len(items) {
+			return nil, platform.Invalid("模板表头引用了无效的文字记录")
+		}
+		buf.Write(items[oldIdx])
+	}
+	buf.WriteString(`</sst>`)
+	return buf.Bytes(), nil
+}
+
+type bytePatch struct {
+	start, end int64
+	text       string
+}
+
+func remapWorksheetStringsXML(raw []byte, remap map[int]int) ([]byte, error) {
+	dec := xml.NewDecoder(bytes.NewReader(raw))
+	patches := []bytePatch{}
+	inSharedCell := false
+	inValue := false
+	var valStart int64
+	for {
+		tok, err := dec.Token()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, platform.Invalid("模板工作表格式不正确")
+		}
+		switch t := tok.(type) {
+		case xml.StartElement:
+			switch t.Name.Local {
+			case "c":
+				inSharedCell = false
+				for _, a := range t.Attr {
+					if a.Name.Local == "t" && a.Value == "s" {
+						inSharedCell = true
+						break
+					}
+				}
+			case "v":
+				if inSharedCell {
+					inValue = true
+					valStart = dec.InputOffset()
+				}
+			}
+		case xml.CharData:
+			if inSharedCell && inValue {
+				valEnd := dec.InputOffset()
+				oldIdx, err := strconv.Atoi(strings.TrimSpace(string(t)))
+				if err != nil {
+					return nil, platform.Invalid("模板表头引用了无效的文字记录")
+				}
+				newIdx, ok := remap[oldIdx]
+				if !ok {
+					return nil, platform.Invalid("模板工作表引用了未登记的文字记录")
+				}
+				patches = append(patches, bytePatch{start: valStart, end: valEnd, text: strconv.Itoa(newIdx)})
+			}
+		case xml.EndElement:
+			switch t.Name.Local {
+			case "v":
+				inValue = false
+			case "c":
+				inSharedCell = false
+				inValue = false
+			}
+		}
+	}
+	if len(patches) == 0 {
+		return raw, nil
+	}
+	var out bytes.Buffer
+	var cursor int64
+	for _, p := range patches {
+		out.Write(raw[cursor:p.start])
+		out.WriteString(p.text)
+		cursor = p.end
+	}
+	out.Write(raw[cursor:])
+	return out.Bytes(), nil
 }
 
 func allowedPart(name string) bool {

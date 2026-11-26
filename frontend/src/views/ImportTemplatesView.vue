@@ -4,6 +4,7 @@ import { api, download } from '../api'
 import { date } from '../utils/format'
 
 interface Column {
+  _id?: number
   field: string
   header: string
 }
@@ -12,6 +13,7 @@ interface ImportTemplate {
   kind: string
   title: string
   fields: string[]
+  required_fields?: string[]
   columns: Column[]
   version: number
   uploaded: boolean
@@ -28,13 +30,40 @@ const busy = ref(false)
 const loading = ref(false)
 const error = ref('')
 const notice = ref('')
+let rowSeq = 0
+
+function withRowId(column: { field: string; header: string }): Column {
+  return { _id: ++rowSeq, field: column.field, header: column.header }
+}
+
+const missingRequired = computed(() => {
+  const required = active.value?.required_fields || []
+  const mapped = new Set(columns.value.map((c) => c.field).filter(Boolean))
+  return required.filter((field) => !mapped.has(field))
+})
+
+const headerIssue = computed(() => {
+  if (!columns.value.length) return '请至少保留一列'
+  if (columns.value.length > 100) return '模板最多支持 100 列'
+  const seen = new Set<string>()
+  for (const col of columns.value) {
+    const h = col.header.trim()
+    if (!h) return '存在未填写的列名'
+    const low = h.toLowerCase()
+    if (seen.has(low)) return `存在重复列名「${h}」`
+    seen.add(low)
+  }
+  return ''
+})
 
 const canPublish = computed(() => {
-  if (!active.value || columns.value.length !== active.value.fields.length) return false
+  if (!active.value || columns.value.length === 0 || columns.value.length > 100) return false
+  const mappedFields = columns.value.map((c) => c.field).filter(Boolean)
   return (
     (mode.value === 'online' || !!workbook.value) &&
-    new Set(columns.value.map((c) => c.field)).size === columns.value.length &&
-    columns.value.every((c) => c.field && c.header.trim())
+    missingRequired.value.length === 0 &&
+    !headerIssue.value &&
+    new Set(mappedFields).size === mappedFields.length
   )
 })
 
@@ -46,7 +75,7 @@ function select(template: ImportTemplate, nextMode: typeof mode.value = 'online'
   active.value = template
   mode.value = nextMode
   workbook.value = undefined
-  columns.value = nextMode === 'online' ? template.columns.map((c) => ({ ...c })) : []
+  columns.value = nextMode === 'online' ? template.columns.map(withRowId) : []
   error.value = ''
   notice.value = ''
 }
@@ -77,6 +106,16 @@ function move(index: number, delta: number) {
   columns.value[next] = column
 }
 
+function addColumn() {
+  if (!active.value || busy.value || loading.value || columns.value.length >= 100) return
+  columns.value.push(withRowId({ header: '', field: '' }))
+}
+
+function removeColumn(index: number) {
+  if (busy.value || loading.value || columns.value.length <= 1) return
+  columns.value.splice(index, 1)
+}
+
 async function pick(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -92,13 +131,16 @@ async function pick(event: Event) {
     const form = new FormData()
     form.append('file', file)
     const headers: string[] = await api(endpoint(template) + '/inspect', 'POST', form)
-    columns.value = headers.map((header) => ({
-      header,
-      field:
+    const used = new Set<string>()
+    columns.value = headers.map((header) => {
+      const matched =
         template.columns.find((column) => column.header === header)?.field ||
         template.fields.find((field) => field === header) ||
         ''
-    }))
+      const field = matched && !used.has(matched) ? matched : ''
+      if (field) used.add(field)
+      return withRowId({ header, field })
+    })
     workbook.value = file
   } catch (e) {
     error.value = (e as Error).message
@@ -230,10 +272,20 @@ defineExpose({ refresh })
           </button>
         </div>
 
-        <p v-if="mode === 'online'" class="template-hint">
-          可修改列名、调整顺序。保存后，系统按这里的字段对应关系读取数据。
-          <template v-if="active.uploaded"> 在线发布会使用系统样式重新生成 Excel。 </template>
-        </p>
+        <div v-if="mode === 'online'" class="template-online-bar">
+          <p class="template-hint">
+            可修改列名、添加列名、删除列名、调整顺序。保存后，系统按这里的字段对应关系读取数据。
+            <template v-if="active.uploaded"> 在线发布会使用系统样式重新生成 Excel。 </template>
+          </p>
+          <button
+            type="button"
+            class="btn-glass"
+            :disabled="busy || loading || columns.length >= 100"
+            @click="addColumn"
+          >
+            + 添加列名
+          </button>
+        </div>
         <div v-else class="template-upload">
           <p class="template-hint">
             上传 2 MB 以内的 .xlsx
@@ -255,40 +307,36 @@ defineExpose({ refresh })
               <tr>
                 <th scope="col">Excel 列名</th>
                 <th scope="col">系统字段</th>
-                <th v-if="mode === 'online'" scope="col">顺序</th>
+                <th v-if="mode === 'online'" scope="col">操作</th>
               </tr>
             </thead>
             <tbody>
-              <tr
-                v-for="(column, index) in columns"
-                :key="mode === 'online' ? column.field : index"
-              >
+              <tr v-for="(column, index) in columns" :key="column._id ?? index">
                 <td>
                   <input
                     v-if="mode === 'online'"
                     v-model="column.header"
-                    :aria-label="column.field + '的列名'"
+                    :aria-label="'第 ' + (index + 1) + ' 列的列名'"
+                    placeholder="请输入列名"
                     maxlength="80"
                     :disabled="busy || loading"
                   />
                   <span v-else>{{ column.header || '空列' }}</span>
                 </td>
                 <td>
-                  <span v-if="mode === 'online'">{{ column.field }}</span>
                   <select
-                    v-else
                     v-model="column.field"
                     :aria-label="'第 ' + (index + 1) + ' 列的系统字段'"
                     :disabled="busy || loading"
                   >
-                    <option value="">选择系统字段</option>
+                    <option value="">忽略此列（不入库）</option>
                     <option
                       v-for="field in active.fields"
                       :key="field"
                       :value="field"
                       :disabled="columns.some((other) => other !== column && other.field === field)"
                     >
-                      {{ field }}
+                      {{ field }}{{ active.required_fields?.includes(field) ? '（必填）' : '' }}
                     </option>
                   </select>
                 </td>
@@ -297,7 +345,7 @@ defineExpose({ refresh })
                     <button
                       type="button"
                       class="btn-glass"
-                      :aria-label="'上移' + column.field"
+                      :aria-label="'上移第 ' + (index + 1) + ' 列'"
                       :disabled="busy || loading || index === 0"
                       @click="move(index, -1)"
                     >
@@ -306,11 +354,20 @@ defineExpose({ refresh })
                     <button
                       type="button"
                       class="btn-glass"
-                      :aria-label="'下移' + column.field"
+                      :aria-label="'下移第 ' + (index + 1) + ' 列'"
                       :disabled="busy || loading || index === columns.length - 1"
                       @click="move(index, 1)"
                     >
                       ↓
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-glass template-delete-btn"
+                      :aria-label="'删除第 ' + (index + 1) + ' 列'"
+                      :disabled="busy || loading || columns.length <= 1"
+                      @click="removeColumn(index)"
+                    >
+                      删除
                     </button>
                   </div>
                 </td>
@@ -318,6 +375,15 @@ defineExpose({ refresh })
             </tbody>
           </table>
         </div>
+
+        <p
+          v-if="columns.length && (missingRequired.length || headerIssue)"
+          class="template-error"
+          role="status"
+        >
+          <template v-if="headerIssue">{{ headerIssue }}</template>
+          <template v-else>缺少必填系统字段：{{ missingRequired.join('、') }}</template>
+        </p>
 
         <div class="template-actions">
           <button
@@ -466,14 +532,30 @@ defineExpose({ refresh })
   font: inherit;
 }
 
+.template-online-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.template-online-bar .template-hint {
+  margin: 0;
+}
+
 .template-reorder {
-  min-width: 74px;
+  min-width: 136px;
 }
 
 .template-reorder button {
   min-width: 32px;
   min-height: 32px;
   padding: 0 8px;
+}
+
+.template-delete-btn {
+  color: #b42318;
 }
 
 .template-actions {
