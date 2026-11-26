@@ -138,8 +138,8 @@ func isUnclaimedRecord(c record) bool {
 	return c.Nature == "" || (c.Source == sourceCustomer && c.QuarkID == "")
 }
 
-// supplierAction 决定供应商行是更新、挂接客户表记录，还是新建。
-// 供应商不再手动选性质，按平台+主页匹配既有记录：已属本机构（含已自动校准为高价值的）走更新，未认领的客户表记录走待确认。
+// supplierAction 决定供应商行是更新、自动认领客户表记录，还是新建。
+// 供应商不再手动选性质，按平台+主页匹配既有记录：已属本机构（含已自动校准为高价值的）走更新，未认领的客户表记录直接走自动认领。
 func supplierAction(cands []record, in SupplierRow, orgID int64) (string, *record, string) {
 	for _, cand := range cands {
 		sameURL := cand.Platform == in.Platform && cand.URLKey == in.URLKey
@@ -189,7 +189,7 @@ func supplierAction(cands []record, in SupplierRow, orgID int64) (string, *recor
 		return "", nil, "该账号已由其他机构登记"
 	}
 	if unclaimed != nil {
-		return "pending", unclaimed, ""
+		return "claim", unclaimed, ""
 	}
 	return "insert", nil, ""
 }
@@ -239,9 +239,7 @@ func ApplySupplier(ctx context.Context, u platform.User, orgID int64, filename s
 				if reason != "" {
 					return errRow(reason)
 				}
-				if action == "pending" {
-					result.Pending++
-				} else if action == "insert" {
+				if action == "insert" {
 					created++
 				} else {
 					matched++
@@ -286,6 +284,55 @@ func supplierExceptions(rows []SupplierRow) []Exception {
 	return out
 }
 
+type libraryRecord struct {
+	ID              int64
+	Platform        string
+	URLKey          string
+	Homepage        string
+	ExternalID      string
+	AccountName     string
+	AuthorName      string
+	Domain          string
+	CustomerLevel   string
+	SubmitAuthAt    *time.Time
+	LinkedAt        *time.Time
+	AuthDouyin      string
+	AuthXiaohongshu string
+	AuthDianping    string
+	AuthCtrip       string
+}
+
+func loadLibraryRow(ctx context.Context, tx pgx.Tx, platformName, urlKey string) (*libraryRecord, error) {
+	if platformName == "" || urlKey == "" {
+		return nil, nil
+	}
+	var item libraryRecord
+	err := tx.QueryRow(ctx, `SELECT id,platform,url_key,homepage,external_id,account_name,author_name,domain,customer_level,submit_auth_at,linked_at,auth_douyin,auth_xiaohongshu,auth_dianping,auth_ctrip FROM quark_auth_library WHERE platform=$1 AND url_key=$2`, platformName, urlKey).
+		Scan(&item.ID, &item.Platform, &item.URLKey, &item.Homepage, &item.ExternalID, &item.AccountName, &item.AuthorName, &item.Domain, &item.CustomerLevel, &item.SubmitAuthAt, &item.LinkedAt, &item.AuthDouyin, &item.AuthXiaohongshu, &item.AuthDianping, &item.AuthCtrip)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &item, nil
+}
+
+func hasNoCustomerResult(r record) bool {
+	return r.SubmitAuthAt == nil && r.LinkedAt == nil &&
+		r.AuthDouyin == "" && r.AuthXiaohongshu == "" &&
+		r.AuthDianping == "" && r.AuthCtrip == "" &&
+		r.CustomerLevel == ""
+}
+
+func applyLibraryToAuthorization(ctx context.Context, tx pgx.Tx, current record, lib libraryRecord) (record, error) {
+	if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET submit_auth_at=$2,linked_at=$3,auth_douyin=$4,auth_xiaohongshu=$5,auth_dianping=$6,auth_ctrip=$7,customer_level=$8,domain=CASE WHEN domain='' THEN $9 ELSE domain END,updated_at=now() WHERE id=$1`,
+		current.ID, lib.SubmitAuthAt, lib.LinkedAt, lib.AuthDouyin, lib.AuthXiaohongshu, lib.AuthDianping, lib.AuthCtrip, lib.CustomerLevel, lib.Domain); err != nil {
+		return record{}, err
+	}
+	return scanRecord(tx.QueryRow(ctx, `SELECT `+recordCols+` FROM quark_authorizations WHERE id=$1`, current.ID))
+}
+
 func applySupplierRow(ctx context.Context, tx pgx.Tx, u platform.User, orgID, batchID int64, row SupplierRow, store ObjectStore) (string, *record, string, error) {
 	cands, err := loadCandidates(ctx, tx, row.Platform, row.URLKey, row.ExternalID, row.QuarkID)
 	if err != nil {
@@ -295,28 +342,45 @@ func applySupplierRow(ctx context.Context, tx pgx.Tx, u platform.User, orgID, ba
 	if reason != "" {
 		return "", nil, reason, nil
 	}
-	if action == "pending" {
-		err = queueConfirmation(ctx, tx, batchID, orgID, sourceSupplier, row.RowNo, row.Homepage, row, []int64{target.ID})
-		return action, target, "", err
+	lib, err := loadLibraryRow(ctx, tx, row.Platform, row.URLKey)
+	if err != nil {
+		return "", nil, "", err
 	}
-	return saveSupplier(ctx, tx, u, orgID, batchID, row, store, action, target)
+	return saveSupplier(ctx, tx, u, orgID, batchID, row, store, action, target, lib)
 }
 
-func saveSupplier(ctx context.Context, tx pgx.Tx, u platform.User, orgID, batchID int64, row SupplierRow, store ObjectStore, action string, target *record) (string, *record, string, error) {
+func saveSupplier(ctx context.Context, tx pgx.Tx, u platform.User, orgID, batchID int64, row SupplierRow, store ObjectStore, action string, target *record, lib *libraryRecord) (string, *record, string, error) {
 	var err error
 	shot := row.Screenshot
 	if len(row.Image) > 0 {
 		shot = ""
 	}
 	var saved record
+	eventAction := "供应商导入"
 	switch action {
 	case "update":
 		saved, err = updateSupplier(ctx, tx, *target, orgID, u.ID, row, shot)
+		if err == nil && lib != nil && hasNoCustomerResult(*target) {
+			saved, err = applyLibraryToAuthorization(ctx, tx, saved, *lib)
+			eventAction = "供应商导入（匹配夸克授权库）"
+		}
 	case "claim":
 		saved, err = claimSupplier(ctx, tx, *target, orgID, u.ID, row, shot)
+		if err == nil && lib != nil {
+			saved, err = applyLibraryToAuthorization(ctx, tx, saved, *lib)
+		}
+		eventAction = "供应商自动认领"
+		if lib != nil {
+			eventAction = "供应商自动认领（匹配夸克授权库）"
+		}
 	default:
 		saved, err = insertSupplier(ctx, tx, orgID, u.ID, row, shot)
 		action = "insert"
+		if err == nil && lib != nil {
+			saved, err = applyLibraryToAuthorization(ctx, tx, saved, *lib)
+			action = "matched"
+			eventAction = "供应商导入（匹配夸克授权库）"
+		}
 	}
 	if err != nil {
 		return "", nil, "", err
@@ -335,7 +399,7 @@ func saveSupplier(ctx context.Context, tx pgx.Tx, u platform.User, orgID, batchI
 	if target != nil {
 		before = snapshot(*target)
 	}
-	if err = writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, "供应商导入", before, snapshot(saved), batchID); err != nil {
+	if err = writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, eventAction, before, snapshot(saved), batchID); err != nil {
 		return "", nil, "", err
 	}
 	return action, &saved, "", nil
@@ -389,13 +453,13 @@ func insertSupplier(ctx context.Context, tx pgx.Tx, orgID, actor int64, row Supp
 
 // Apply one durable chunk. The caller commits these mutations together with the
 // batch counters and the deletion of this chunk; a crash cannot replay a committed row.
-func applyCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, batchID int64, rows []CustomerRow) (applyResult, []Exception, error) {
+func applyCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, batchID int64, filename string, rows []CustomerRow) (applyResult, []Exception, error) {
 	var result applyResult
 	var exceptions []Exception
 	for _, row := range rows {
 		var reason string
 		err := withSavepoint(ctx, tx, "customer_row", func() error {
-			matched, created, why, err := applyCustomerRow(ctx, tx, u, batchID, row)
+			matched, created, why, err := applyCustomerRow(ctx, tx, u, batchID, filename, row)
 			if err != nil {
 				return err
 			}
@@ -406,8 +470,6 @@ func applyCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, batchID
 			result.Matched += matched
 			if created {
 				result.Created++
-			} else if matched == 0 {
-				result.Pending++
 			}
 			return nil
 		})
@@ -425,7 +487,41 @@ func applyCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, batchID
 	return result, exceptions, nil
 }
 
-func applyCustomerRow(ctx context.Context, tx pgx.Tx, u platform.User, batchID int64, row CustomerRow) (int, bool, string, error) {
+func upsertLibraryRow(ctx context.Context, tx pgx.Tx, u platform.User, batchID int64, filename string, row CustomerRow) error {
+	_, err := tx.Exec(ctx, `INSERT INTO quark_auth_library (
+		platform, url_key, homepage, external_id, account_name, author_name, domain,
+		customer_level, submit_auth_at, linked_at,
+		auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
+		batch_id, filename, actor_id
+	) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,NULLIF($15::bigint,0),$16,$17)
+	ON CONFLICT (platform, url_key) DO UPDATE SET
+		homepage = EXCLUDED.homepage,
+		external_id = EXCLUDED.external_id,
+		account_name = CASE WHEN EXCLUDED.account_name<>'' THEN EXCLUDED.account_name ELSE quark_auth_library.account_name END,
+		author_name = CASE WHEN EXCLUDED.author_name<>'' THEN EXCLUDED.author_name ELSE quark_auth_library.author_name END,
+		domain = CASE WHEN EXCLUDED.domain<>'' THEN EXCLUDED.domain ELSE quark_auth_library.domain END,
+		customer_level = EXCLUDED.customer_level,
+		submit_auth_at = EXCLUDED.submit_auth_at,
+		linked_at = EXCLUDED.linked_at,
+		auth_douyin = EXCLUDED.auth_douyin,
+		auth_xiaohongshu = EXCLUDED.auth_xiaohongshu,
+		auth_dianping = EXCLUDED.auth_dianping,
+		auth_ctrip = EXCLUDED.auth_ctrip,
+		batch_id = EXCLUDED.batch_id,
+		filename = EXCLUDED.filename,
+		actor_id = EXCLUDED.actor_id,
+		updated_at = now()`,
+		row.Platform, row.URLKey, row.Homepage, row.ExternalID, row.AccountName, row.AuthorName, row.Domain,
+		row.Level, row.SubmitAt, row.LinkedAt,
+		row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
+		batchID, filename, u.ID)
+	return err
+}
+
+func applyCustomerRow(ctx context.Context, tx pgx.Tx, u platform.User, batchID int64, filename string, row CustomerRow) (int, bool, string, error) {
+	if err := upsertLibraryRow(ctx, tx, u, batchID, filename, row); err != nil {
+		return 0, false, "", err
+	}
 	cands, err := loadCandidates(ctx, tx, row.Platform, row.URLKey, "", "")
 	if err != nil {
 		return 0, false, "", err
@@ -441,26 +537,16 @@ func applyCustomerRow(ctx context.Context, tx pgx.Tx, u platform.User, batchID i
 		}
 		return 0, true, "", nil
 	}
-	if len(hits) > 1 {
-		ids := make([]int64, 0, len(hits))
-		for _, hit := range hits {
-			ids = append(ids, hit.ID)
+	for _, hit := range hits {
+		saved, err := updateCustomer(ctx, tx, hit, row)
+		if err != nil {
+			return 0, false, "", err
 		}
-		return 0, false, "", queueConfirmation(ctx, tx, batchID, u.OrgID, sourceCustomer, row.RowNo, row.Homepage, row, ids)
+		if err = writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, "客户表校准", snapshot(hit), snapshot(saved), batchID); err != nil {
+			return 0, false, "", err
+		}
 	}
-	reason, err := applyNewerCustomer(ctx, tx, u, batchID, hits[0], row)
-	return 1, false, reason, err
-}
-
-func applyNewerCustomer(ctx context.Context, tx pgx.Tx, u platform.User, batchID int64, hit record, row CustomerRow) (string, error) {
-	if row.SubmitAt == nil || (hit.SubmitAuthAt != nil && !row.SubmitAt.After(*hit.SubmitAuthAt)) {
-		return "操作时间未晚于当前结果，保留原档案", nil
-	}
-	saved, err := updateCustomer(ctx, tx, hit, row)
-	if err != nil {
-		return "", err
-	}
-	return "", writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, "客户表校准", snapshot(hit), snapshot(saved), batchID)
+	return 1, false, "", nil
 }
 
 func customerHits(cands []record, row CustomerRow) []record {
@@ -474,7 +560,13 @@ func customerHits(cands []record, row CustomerRow) []record {
 }
 
 func updateCustomer(ctx context.Context, tx pgx.Tx, before record, row CustomerRow) (record, error) {
-	if err := execUpdate(ctx, tx, `UPDATE quark_authorizations SET submit_auth_at=$2,linked_at=$3,auth_douyin=$4,auth_xiaohongshu=$5,auth_dianping=$6,auth_ctrip=$7,customer_level=$8,external_nickname=CASE WHEN external_nickname='' THEN $9 ELSE external_nickname END,domain=CASE WHEN domain='' THEN $10 ELSE domain END,external_id=CASE WHEN external_id='' THEN $11 ELSE external_id END,updated_at=now() WHERE id=$1`, before.ID, row.SubmitAt, row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip, row.Level, row.AuthorName, row.Domain, row.ExternalID); err != nil {
+	var err error
+	if before.Source == sourceCustomer {
+		err = execUpdate(ctx, tx, `UPDATE quark_authorizations SET submit_auth_at=$2,linked_at=$3,auth_douyin=$4,auth_xiaohongshu=$5,auth_dianping=$6,auth_ctrip=$7,customer_level=$8,external_nickname=CASE WHEN $9<>'' THEN $9 ELSE external_nickname END,domain=CASE WHEN $10<>'' THEN $10 ELSE domain END,external_id=CASE WHEN $11<>'' THEN $11 ELSE external_id END,updated_at=now() WHERE id=$1`, before.ID, row.SubmitAt, row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip, row.Level, row.AuthorName, row.Domain, row.ExternalID)
+	} else {
+		err = execUpdate(ctx, tx, `UPDATE quark_authorizations SET submit_auth_at=$2,linked_at=$3,auth_douyin=$4,auth_xiaohongshu=$5,auth_dianping=$6,auth_ctrip=$7,customer_level=$8,external_nickname=CASE WHEN external_nickname='' THEN $9 ELSE external_nickname END,domain=CASE WHEN domain='' THEN $10 ELSE domain END,external_id=CASE WHEN external_id='' THEN $11 ELSE external_id END,updated_at=now() WHERE id=$1`, before.ID, row.SubmitAt, row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip, row.Level, row.AuthorName, row.Domain, row.ExternalID)
+	}
+	if err != nil {
 		return record{}, err
 	}
 	return scanRecord(tx.QueryRow(ctx, `SELECT `+recordCols+` FROM quark_authorizations WHERE id=$1`, before.ID))
@@ -637,7 +729,7 @@ func ManualUpdate(ctx context.Context, u platform.User, id int64, in ManualUpdat
 func insertBatch(ctx context.Context, tx pgx.Tx, orgID, actor int64, kind, filename string, total, matched, created, rejected int, exceptions []Exception, hash string) (int64, error) {
 	payload, truncated := packExceptions(exceptions)
 	var id int64
-	err := tx.QueryRow(ctx, `INSERT INTO quark_batches(org_id,actor_id,kind,filename,total,matched,created_count,rejected,exceptions,truncated,request_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,$11) RETURNING id`, orgID, actor, kind, filename, total, matched, created, rejected, payload, truncated, hash).Scan(&id)
+	err := tx.QueryRow(ctx, `INSERT INTO quark_batches(org_id,actor_id,kind,filename,total,matched,created_count,rejected,exceptions,truncated,request_hash) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10,NULLIF($11,'')) RETURNING id`, orgID, actor, kind, filename, total, matched, created, rejected, payload, truncated, hash).Scan(&id)
 	return id, err
 }
 

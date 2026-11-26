@@ -35,6 +35,7 @@ const ReviewLogsView = defineAsyncComponent(() => import('../../views/ReviewLogs
 const ExportsView = defineAsyncComponent(() => import('../../views/ExportsView.vue'))
 const AdminView = defineAsyncComponent(() => import('../../views/AdminView.vue'))
 const SettingsView = defineAsyncComponent(() => import('../../views/SettingsView.vue'))
+const QuarkLibraryView = defineAsyncComponent(() => import('../../views/QuarkLibraryView.vue'))
 const LogsView = defineAsyncComponent(() => import('../../views/LogsView.vue'))
 const QuarkBatchesView = defineAsyncComponent(() => import('../../views/QuarkBatchesView.vue'))
 const ProfileView = defineAsyncComponent(() => import('../../views/ProfileView.vue'))
@@ -307,6 +308,15 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
           >
             准入规则设置
           </button>
+          <button
+            v-if="global"
+            type="button"
+            class="track-item"
+            :class="{ active: page === 'history' && historyTab === 'quark-library' }"
+            @click="emit('openHistory', 'quark-library')"
+          >
+            夸克授权库
+          </button>
         </div>
         <h2 v-else class="lg-center-topbar-title">{{ title }}</h2>
         <div class="lg-center-topbar-right">
@@ -502,6 +512,13 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
       />
 
       <DedupCheckView v-if="global && page === 'history' && historyTab === 'dedup-check'" />
+
+      <QuarkLibraryView
+        v-if="global && page === 'history' && historyTab === 'quark-library'"
+        :key="me.id"
+        ref="childView"
+        @loaded="emit('loaded')"
+      />
 
       <ImportUploadView
         v-if="page === 'supplier' || (page === 'history' && historyTab === 'upload')"

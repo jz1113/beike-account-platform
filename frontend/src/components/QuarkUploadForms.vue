@@ -81,8 +81,8 @@ function onDropFile(event: DragEvent, target: 'book' | 'zip' | 'customer') {
           </el-form>
           <p class="q-hint">
             请下载最新 11
-            列标准模板填写（无需再选账号性质，高价值账号由系统自动校准识别）；主页链接将自动截断 ?
-            后参数，昵称请勿包含表情符号。
+            列标准模板填写（无需再选账号性质，高价值账号由系统自动校准识别）；提交后系统自动按主页链接匹配「夸克授权库」同步授权状态与时间，无需人工审批认领。主页链接将自动截断
+            ? 后参数，昵称请勿包含表情符号。
           </p>
           <el-button
             class="btn-supplier-white"
@@ -170,7 +170,7 @@ function onDropFile(event: DragEvent, target: 'book' | 'zip' | 'customer') {
             {{ templateBusy ? '正在下载…' : '下载客户授权模板' }}
           </button>
           <p class="q-hint">
-            上传后系统自动进入异步任务对账，关闭弹窗不影响执行进度。系统仅同步操作时间更晚的渠道授权状态；多档同名冲突将自动转入待人工确认队列。
+            上传后系统自动进入异步任务对账并同步至「夸克授权库」与授权列表，关闭弹窗不影响执行进度。同平台同主页支持新数据自动覆盖旧数据，无需人工确认。
           </p>
           <button
             type="button"

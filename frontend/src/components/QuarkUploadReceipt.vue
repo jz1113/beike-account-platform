@@ -41,12 +41,15 @@ async function refreshProgress() {
 }
 watch(
   () => receipt.value,
-  () => {
+  (next, prev) => {
     ++request
     clearTimeout(timer)
     progressError.value = ''
     downloadError.value = ''
-    if (running.value && receipt.value?.job_id) timer = setTimeout(refreshProgress, 2000)
+    if (running.value && next?.job_id) {
+      const delay = next.job_id !== prev?.job_id ? 400 : 1000
+      timer = setTimeout(refreshProgress, delay)
+    }
   },
   { immediate: true }
 )
@@ -109,7 +112,7 @@ async function exceptions() {
             <dd>{{ count(receipt.created ?? 0) }}</dd>
           </div>
           <div>
-            <dt>匹配档案</dt>
+            <dt>匹配/覆盖</dt>
             <dd>{{ count(receipt.matched ?? 0) }}</dd>
           </div>
           <div>

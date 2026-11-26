@@ -293,9 +293,12 @@ def verify_rollback_claim_scope(admin, supplier, other_supplier, check, psql, bo
     assert code == 200
     headers = next(openpyxl.load_workbook(io.BytesIO(template)).active.values)
     rows = [headers, ['测试员', '2026-11-22', key, key, '美食', '抖音', key, key, url, '', 'https://example.com/proof.png']]
-    code, pending = upload(supplier, '/quark/supplier', {}, 'file', key + '-supplier.xlsx', book(rows))
-    assert code == 200 and pending['pending'] == 1 and pending['created'] == 0, pending
+    code, claimed = upload(supplier, '/quark/supplier', {}, 'file', key + '-supplier.xlsx', book(rows))
+    assert code == 200 and claimed['pending'] == 0 and claimed['matched'] == 1 and claimed['created'] == 0, claimed
+    claimed_row = supplier.request(path)[1]['items'][0]
     choices = admin.request('/quark/confirmations')[1]['items']
-    check('新版供应商登记仍关联原档进入人工确认且不扩大日常读取权限',
-          any(entry['batch_id'] == pending['batch_id'] and any(choice['id'] == item['id'] for choice in entry['choices'])
-              for entry in choices) and supplier.request(path)[1]['total'] == 0)
+    check('新版供应商登记直接自动认领并匹配夸克授权库，保留高价值性质且不进人工确认队列',
+          not any(entry['batch_id'] == claimed['batch_id'] for entry in choices)
+          and claimed_row['id'] == item['id']
+          and claimed_row['nature'] == '高价值账号'
+          and claimed_row['auth_douyin'] == '授权成功')

@@ -13,16 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-func queueConfirmation(ctx context.Context, tx pgx.Tx, batchID, orgID int64, kind string, rowNo int, homepage string, row any, candidates []int64) error {
-	payload, err := json.Marshal(row)
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `INSERT INTO quark_confirmations(batch_id,org_id,kind,row_no,homepage,payload,candidates) VALUES($1,$2,$3,$4,$5,$6,$7)`, batchID, orgID, kind, rowNo, homepage, payload, candidates)
-	return err
-}
-
-// Confirmations 查询尚未处理的人工确认队列，返回当页记录及待确认总数。
+// Confirmations 查询尚未处理的历史人工确认队列，返回当页记录及待确认总数。
 func Confirmations(w http.ResponseWriter, r *http.Request, u platform.User) error {
 	if err := platform.RequireSuper(u); err != nil {
 		return err
@@ -82,10 +73,14 @@ func resolveConfirmationTx(ctx context.Context, tx pgx.Tx, u platform.User, stor
 			if why != "" {
 				return 0, why, nil
 			}
-			if action != "pending" || target == nil || target.ID != targetID {
+			if action != "claim" || target == nil || target.ID != targetID {
 				return 0, "待认领档案已变化，请重新核对", nil
 			}
-			if _, _, why, err = saveSupplier(ctx, tx, u, orgID, batch, row, store, "claim", target); err != nil {
+			lib, err := loadLibraryRow(ctx, tx, row.Platform, row.URLKey)
+			if err != nil {
+				return 0, "", err
+			}
+			if _, _, why, err = saveSupplier(ctx, tx, u, orgID, batch, row, store, "claim", target, lib); err != nil {
 				return 0, "", err
 			} else if why != "" {
 				return 0, why, nil
@@ -105,12 +100,12 @@ func resolveConfirmationTx(ctx context.Context, tx pgx.Tx, u platform.User, stor
 			if len(customerHits([]record{hit}, row)) == 0 {
 				return 0, "目标档案已变化，请重新核对", nil
 			}
-			why, err := applyNewerCustomer(ctx, tx, u, batch, hit, row)
+			saved, err := updateCustomer(ctx, tx, hit, row)
 			if err != nil {
 				return 0, "", err
 			}
-			if why != "" {
-				return 0, why, nil
+			if err := writeEvent(ctx, tx, saved.ID, saved.OrgID, u.ID, "客户表校准", snapshot(hit), snapshot(saved), batch); err != nil {
+				return 0, "", err
 			}
 		}
 	}

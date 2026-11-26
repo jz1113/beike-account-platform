@@ -186,7 +186,12 @@ defineExpose({ refresh: (silent?: boolean) => childView.value?.refresh?.(silent)
         :quark-preset="quarkPreset"
         @navigate="emit('go', $event)"
         @navigate-preset="(target, preset) => emit('navigatePreset', target, preset)"
-        @completed="emit('refreshPage')"
+        @completed="
+          () => {
+            emit('refreshPage')
+            emit('refreshCounts')
+          }
+        "
         @receipt="emit('receipt', $event)"
         @loaded="emit('loaded')"
       />

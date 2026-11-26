@@ -92,15 +92,14 @@ func enqueueCustomer(r *http.Request, u platform.User) (int64, error) {
 	ctx := r.Context()
 	var id int64
 	err = platform.Transaction(ctx, u, func(tx pgx.Tx) error {
-		const existing = `SELECT id FROM quark_customer_jobs WHERE org_id=$1 AND file_hash=$2`
-		// The worker can hold a row lock while preparing or processing the job.
-		// A repeat upload only needs the committed job ID.
+		const existing = `SELECT id FROM quark_customer_jobs WHERE org_id=$1 AND file_hash=$2 AND state IN ('QUEUED','RUNNING')`
+		// 仅合并尚未完成的同内容在途任务；已完成或失败后重新上传会新建任务执行覆盖。
 		err := tx.QueryRow(ctx, existing, u.OrgID, fileHash).Scan(&id)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
 		err = tx.QueryRow(ctx, `INSERT INTO quark_customer_jobs(org_id,actor_id,filename,file_hash,workbook)
-		 VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,file_hash) DO NOTHING RETURNING id`, u.OrgID, u.ID, filenameOf(r, "file"), fileHash, body).Scan(&id)
+		 VALUES($1,$2,$3,$4,$5) ON CONFLICT(org_id,file_hash) WHERE state IN ('QUEUED','RUNNING') DO NOTHING RETURNING id`, u.OrgID, u.ID, filenameOf(r, "file"), fileHash, body).Scan(&id)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return err
 		}
@@ -221,7 +220,7 @@ func customerStep(ctx context.Context) (bool, error) {
 			if batch == nil {
 				return prepareCustomer(ctx, tx, u, id, filename)
 			}
-			return commitCustomerChunk(ctx, tx, u, id, *batch)
+			return commitCustomerChunk(ctx, tx, u, id, filename, *batch)
 		})
 		if err == nil {
 			return nil
@@ -268,27 +267,45 @@ func parseStoredCustomerFile(ctx context.Context, tx pgx.Tx, id int64, filename 
 	return ParseCustomer(ctx, f.Name(), layouts)
 }
 
+func normalizeCustomerFileWinners(rows []CustomerRow) []CustomerRow {
+	if len(rows) <= 1 {
+		return rows
+	}
+	winners := make(map[string]CustomerRow, len(rows))
+	for _, row := range rows {
+		key := row.Platform + "\x00" + row.URLKey
+		prev, ok := winners[key]
+		if !ok || customerRowWins(row, prev) {
+			winners[key] = row
+		}
+	}
+	out := make([]CustomerRow, len(rows))
+	for i, row := range rows {
+		w := winners[row.Platform+"\x00"+row.URLKey]
+		w.Sheet = row.Sheet
+		w.RowNo = row.RowNo
+		out[i] = w
+	}
+	return out
+}
+
+func customerRowWins(candidate, current CustomerRow) bool {
+	if candidate.SubmitAt == nil {
+		return current.SubmitAt == nil
+	}
+	if current.SubmitAt == nil {
+		return true
+	}
+	// 同操作时间或更晚操作时间时，取文件中靠后的行覆盖前值。
+	return !candidate.SubmitAt.Before(*current.SubmitAt)
+}
+
 func prepareCustomer(ctx context.Context, tx pgx.Tx, u platform.User, id int64, filename string) error {
 	rows, issues, err := parseStoredCustomerFile(ctx, tx, id, filename)
 	if err != nil {
 		return err
 	}
-	hash, err := batchFingerprint(rows, issues)
-	if err != nil {
-		return err
-	}
-	var result applyResult
-	found, err := loadReplay(ctx, tx, u.OrgID, sourceCustomer, hash, &result)
-	if err != nil {
-		return err
-	}
-	if found {
-		// A differently encoded workbook can point to a running job, or to a
-		// historical synchronous batch. Both return the canonical receipt.
-		_, err = tx.Exec(ctx, `UPDATE quark_customer_jobs SET state='COMPLETED',workbook=NULL,batch_id=$2,total=$3,processed=$3,
-		replay_of=(SELECT id FROM quark_customer_jobs WHERE batch_id=$2 AND replay_of IS NULL ORDER BY id LIMIT 1),updated_at=now() WHERE id=$1`, id, result.BatchID, result.Total)
-		return err
-	}
+	rows = normalizeCustomerFileWinners(rows)
 	sheetIssues := 0
 	for _, issue := range issues {
 		if issue.RowNo <= 1 {
@@ -297,7 +314,7 @@ func prepareCustomer(ctx context.Context, tx pgx.Tx, u platform.User, id int64, 
 	}
 	rejected := len(issues) - sheetIssues
 	total := len(rows) + rejected
-	batch, err := insertBatch(ctx, tx, u.OrgID, u.ID, sourceCustomer, filename, total, 0, 0, rejected, issues, hash)
+	batch, err := insertBatch(ctx, tx, u.OrgID, u.ID, sourceCustomer, filename, total, 0, 0, rejected, issues, "")
 	if err != nil {
 		return err
 	}
@@ -324,7 +341,7 @@ func prepareCustomer(ctx context.Context, tx pgx.Tx, u platform.User, id int64, 
 	return err
 }
 
-func commitCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, id, batch int64) error {
+func commitCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, id int64, filename string, batch int64) error {
 	if err := lockAuthorizationWrites(ctx, tx); err != nil {
 		return err
 	}
@@ -337,7 +354,7 @@ func commitCustomerChunk(ctx context.Context, tx pgx.Tx, u platform.User, id, ba
 	if err := json.Unmarshal(payload, &rows); err != nil {
 		return err
 	}
-	result, issues, err := applyCustomerChunk(ctx, tx, u, batch, rows)
+	result, issues, err := applyCustomerChunk(ctx, tx, u, batch, filename, rows)
 	if err != nil {
 		return err
 	}

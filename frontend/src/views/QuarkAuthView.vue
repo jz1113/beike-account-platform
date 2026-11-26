@@ -65,8 +65,8 @@ const advancedCount = computed(
     Number(!!linked.value) +
     Number(!!channelResult.value) +
     Number(!!accountLevel.value) +
-    Number(!!submitAuthDate.value) +
-    Number(!!linkedDate.value) +
+    Number(!!(submitAuthStart.value || submitAuthEnd.value)) +
+    Number(!!(linkedStart.value || linkedEnd.value)) +
     Number(!!tag.value)
 )
 const q = ref('')
@@ -75,8 +75,34 @@ const platform = ref('')
 const linked = ref('')
 const channelResult = ref('')
 const accountLevel = ref('')
-const submitAuthDate = ref('')
-const linkedDate = ref('')
+const submitAuthStart = ref('')
+const submitAuthEnd = ref('')
+const linkedStart = ref('')
+const linkedEnd = ref('')
+const submitAuthRange = computed({
+  get(): [string, string] | undefined {
+    if (!submitAuthStart.value && !submitAuthEnd.value) return undefined
+    return [submitAuthStart.value, submitAuthEnd.value]
+  },
+  set(value: [string, string] | null | undefined) {
+    submitAuthStart.value = value?.[0] || ''
+    submitAuthEnd.value = value?.[1] || ''
+  }
+})
+const linkedRange = computed({
+  get(): [string, string] | undefined {
+    if (!linkedStart.value && !linkedEnd.value) return undefined
+    return [linkedStart.value, linkedEnd.value]
+  },
+  set(value: [string, string] | null | undefined) {
+    linkedStart.value = value?.[0] || ''
+    linkedEnd.value = value?.[1] || ''
+  }
+})
+function formatRangeLabel(start: string, end: string) {
+  if (start && end) return start === end ? start : `${start} 至 ${end}`
+  return start || end
+}
 const appliedFilters = ref('')
 const tag = ref('')
 const orgFilter = ref(0)
@@ -167,6 +193,8 @@ function refreshCounts() {
 }
 async function refreshPage() {
   if (props.form) return
+  after.value = 0
+  trail.value = []
   refreshCounts()
   await load()
 }
@@ -216,8 +244,10 @@ const filtered = computed(
       linked.value ||
       channelResult.value ||
       accountLevel.value ||
-      submitAuthDate.value ||
-      linkedDate.value ||
+      submitAuthStart.value ||
+      submitAuthEnd.value ||
+      linkedStart.value ||
+      linkedEnd.value ||
       tag.value ||
       orgFilter.value
     )
@@ -246,8 +276,10 @@ function filterParams() {
   if (linked.value) params.set('linked', linked.value)
   if (channelResult.value) params.set('channel_result', channelResult.value)
   if (accountLevel.value) params.set('account_level', accountLevel.value)
-  if (submitAuthDate.value) params.set('submit_auth_date', submitAuthDate.value)
-  if (linkedDate.value) params.set('linked_date', linkedDate.value)
+  if (submitAuthStart.value) params.set('submit_auth_start', submitAuthStart.value)
+  if (submitAuthEnd.value) params.set('submit_auth_end', submitAuthEnd.value)
+  if (linkedStart.value) params.set('linked_start', linkedStart.value)
+  if (linkedEnd.value) params.set('linked_end', linkedEnd.value)
   if (tag.value) params.set('tag', tag.value)
   if (props.global && orgFilter.value) params.set('org_id', String(orgFilter.value))
   if (q.value.trim()) params.set('q', q.value.trim())
@@ -305,13 +337,23 @@ const advancedFields = {
   linked,
   channelResult,
   accountLevel,
-  submitAuthDate,
-  linkedDate,
+  submitAuthStart,
+  submitAuthEnd,
+  linkedStart,
+  linkedEnd,
   tag
 }
 
-function clearAdvanced(key: keyof typeof advancedFields) {
-  advancedFields[key].value = ''
+function clearAdvanced(key: keyof typeof advancedFields | 'submitAuthRange' | 'linkedRange') {
+  if (key === 'submitAuthRange') {
+    submitAuthStart.value = ''
+    submitAuthEnd.value = ''
+  } else if (key === 'linkedRange') {
+    linkedStart.value = ''
+    linkedEnd.value = ''
+  } else {
+    advancedFields[key].value = ''
+  }
   search()
 }
 
@@ -733,6 +775,7 @@ async function uploadCustomer() {
     })
     customerFile.value = undefined
     uploadModal.value = ''
+    if (props.form === 'customer') emit('navigate', 'quark', {})
   } catch (e) {
     uploadError.value = (e as Error).message
   } finally {
@@ -760,8 +803,10 @@ function applyPreset() {
   filterNature.value = ''
   platform.value = ''
   accountLevel.value = ''
-  submitAuthDate.value = ''
-  linkedDate.value = ''
+  submitAuthStart.value = ''
+  submitAuthEnd.value = ''
+  linkedStart.value = ''
+  linkedEnd.value = ''
   orgFilter.value = props.presetOrgId || 0
   linked.value = props.presetFilters?.linked || ''
   channelResult.value = props.presetFilters?.channelResult || ''
@@ -1003,26 +1048,40 @@ defineExpose({ refresh: refreshPage })
             </el-select>
           </div>
         </div>
-        <el-date-picker
-          v-model="submitAuthDate"
-          type="date"
-          value-format="YYYY-MM-DD"
-          placeholder="提交授权时间"
-          aria-label="提交授权时间"
-          class="quark-filter-date"
-          :editable="false"
-          @change="search"
-        />
-        <el-date-picker
-          v-model="linkedDate"
-          type="date"
-          value-format="YYYY-MM-DD"
-          placeholder="后台关联时间"
-          aria-label="后台关联时间"
-          class="quark-filter-date"
-          :editable="false"
-          @change="search"
-        />
+        <div class="gallery-filter-item">
+          <span>提交授权时间</span>
+          <el-date-picker
+            v-model="submitAuthRange"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            unlink-panels
+            clearable
+            aria-label="提交授权时间"
+            class="quark-filter-date-range"
+            :editable="false"
+            @change="search"
+          />
+        </div>
+        <div class="gallery-filter-item">
+          <span>后台关联时间</span>
+          <el-date-picker
+            v-model="linkedRange"
+            type="daterange"
+            value-format="YYYY-MM-DD"
+            range-separator="至"
+            start-placeholder="开始日期"
+            end-placeholder="结束日期"
+            unlink-panels
+            clearable
+            aria-label="后台关联时间"
+            class="quark-filter-date-range"
+            :editable="false"
+            @change="search"
+          />
+        </div>
       </div>
 
       <div v-if="advancedCount" class="active-filter-summary" aria-label="已选授权条件">
@@ -1040,11 +1099,11 @@ defineExpose({ refresh: refreshPage })
         <button v-if="accountLevel" @click="clearAdvanced('accountLevel')">
           等级 {{ accountLevel }} 级 ×
         </button>
-        <button v-if="submitAuthDate" @click="clearAdvanced('submitAuthDate')">
-          提交授权 {{ submitAuthDate }} ×
+        <button v-if="submitAuthStart || submitAuthEnd" @click="clearAdvanced('submitAuthRange')">
+          提交授权 {{ formatRangeLabel(submitAuthStart, submitAuthEnd) }} ×
         </button>
-        <button v-if="linkedDate" @click="clearAdvanced('linkedDate')">
-          后台关联 {{ linkedDate }} ×
+        <button v-if="linkedStart || linkedEnd" @click="clearAdvanced('linkedRange')">
+          后台关联 {{ formatRangeLabel(linkedStart, linkedEnd) }} ×
         </button>
         <button v-if="tag" @click="clearAdvanced('tag')">25年账号 ×</button>
       </div>
@@ -1731,8 +1790,8 @@ defineExpose({ refresh: refreshPage })
 </template>
 
 <style scoped>
-.account-advanced-filters .quark-filter-date {
-  width: min(164px, 100%);
+.account-advanced-filters .quark-filter-date-range {
+  width: min(260px, 100%);
 }
 .quark-dialog {
   display: grid;

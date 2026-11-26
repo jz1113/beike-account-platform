@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/png"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 	"time"
 
@@ -17,13 +18,13 @@ func TestSupplierActionClaimAndConflict(t *testing.T) {
 	blank := record{ID: 1, OrgID: 9, Nature: "", Platform: "抖音", URLKey: "https://www.douyin.com/user/abc", QuarkID: "", Source: sourceCustomer}
 	in := SupplierRow{Nature: natureNormal, Platform: "抖音", URLKey: blank.URLKey, ExternalID: "abc", QuarkID: "q1"}
 	action, target, reason := supplierAction([]record{blank}, in, 3)
-	if action != "pending" || reason != "" || target.ID != 1 {
+	if action != "claim" || reason != "" || target.ID != 1 {
 		t.Fatalf("claim: %s %s %+v", action, reason, target)
 	}
-	// 先被校准为高价值的客户表未认领档案，供应商提交仍应进入 pending 等待批准认领。
+	// 先被校准为高价值的客户表未认领档案，供应商提交直接自动认领并保留高价值性质。
 	unclaimedHV := record{ID: 10, OrgID: 9, Nature: natureHigh, Platform: "抖音", URLKey: blank.URLKey, QuarkID: "", Source: sourceCustomer}
 	action, target, reason = supplierAction([]record{unclaimedHV}, in, 3)
-	if action != "pending" || reason != "" || target.ID != 10 {
+	if action != "claim" || reason != "" || target.ID != 10 {
 		t.Fatalf("unclaimed highvalue claim: %s %s %+v", action, reason, target)
 	}
 	// 同机构已被自动校准为高价值的账号，供应商重新上传新模板（默认为普通账号）仍应走 update（不冲突、不掉高价值）。
@@ -41,6 +42,42 @@ func TestSupplierActionClaimAndConflict(t *testing.T) {
 	action, _, reason = supplierAction([]record{other}, in, 3)
 	if reason != "夸克ID已存在" {
 		t.Fatal(action, reason)
+	}
+}
+
+func TestNormalizeCustomerFileWinnersAndDateRange(t *testing.T) {
+	tOld := time.Date(2026, 11, 10, 9, 0, 0, 0, shanghai())
+	tNew := time.Date(2026, 11, 19, 10, 0, 0, 0, shanghai())
+	rows := []CustomerRow{
+		{RowNo: 2, Platform: "抖音", URLKey: "https://www.douyin.com/user/u1", SubmitAt: &tNew, AuthDouyin: "授权成功"},
+		{RowNo: 3, Platform: "抖音", URLKey: "https://www.douyin.com/user/u1", SubmitAt: &tOld, AuthDouyin: "授权失败"},
+		{RowNo: 4, Platform: "抖音", URLKey: "https://www.douyin.com/user/u2", SubmitAt: &tOld, AuthDouyin: "授权失败"},
+		{RowNo: 5, Platform: "抖音", URLKey: "https://www.douyin.com/user/u2", SubmitAt: &tOld, AuthDouyin: "授权成功"},
+	}
+	got := normalizeCustomerFileWinners(rows)
+	if got[0].AuthDouyin != "授权成功" || got[1].AuthDouyin != "授权成功" {
+		t.Fatalf("expected newer submit time to win: %+v", got[:2])
+	}
+	if got[2].AuthDouyin != "授权成功" || got[3].AuthDouyin != "授权成功" {
+		t.Fatalf("expected later row on tie to win: %+v", got[2:])
+	}
+
+	where := []string{"1=1"}
+	args := []any{}
+	q := url.Values{
+		"submit_auth_start": {"2026-11-01"},
+		"submit_auth_end":   {"2026-11-26"},
+		"linked_start":      {"2026-11-10"},
+	}
+	if err := appendQuarkDateFilters(q, &where, &args, "a.submit_auth_at", "a.linked_at"); err != nil {
+		t.Fatal(err)
+	}
+	if len(args) != 3 || len(where) != 4 {
+		t.Fatalf("unexpected filter output: where=%v args=%v", where, args)
+	}
+	bad := url.Values{"submit_auth_start": {"2026-11-26"}, "submit_auth_end": {"2026-11-01"}}
+	if err := appendQuarkDateFilters(bad, &where, &args, "a.submit_auth_at", "a.linked_at"); err == nil {
+		t.Fatal("expected reversed date range to fail")
 	}
 }
 

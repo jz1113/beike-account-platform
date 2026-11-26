@@ -157,6 +157,8 @@ func routes() *http.ServeMux {
 	m.HandleFunc("GET /api/quark/batches/{id}/exceptions.xlsx", secured(quarkauth.Exceptions))
 	m.HandleFunc("POST /api/quark/calibrate-high-value", secured(quarkauth.CalibrateHighValue))
 	m.HandleFunc("POST /api/quark/calibrate-account-level", secured(quarkauth.CalibrateAccountLevel))
+	m.HandleFunc("GET /api/quark/library", secured(quarkauth.LibraryList))
+	m.HandleFunc("GET /api/quark/library.xlsx", secured(quarkauth.ExportLibrary))
 
 	// 高价值账号管理（独立专用数据库，支撑导入、下发、收回改派及夸克校准读取）
 	m.HandleFunc("GET /api/high-value/template.xlsx", secured(highvalue.Template))

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -281,20 +282,44 @@ func quarkFilters(r *http.Request, u platform.User) (string, []any, error) {
 		n := len(args)
 		where = append(where, fmt.Sprintf("(a.quark_nickname ILIKE $%d OR a.quark_id ILIKE $%d OR a.external_nickname ILIKE $%d OR a.external_id ILIKE $%d OR a.homepage ILIKE $%d OR a.reporter ILIKE $%d)", n, n, n, n, n, n))
 	}
-	for _, date := range []struct{ param, column, label string }{
-		{"submit_auth_date", "a.submit_auth_at", "提交授权时间"},
-		{"linked_date", "a.linked_at", "后台关联时间"},
-	} {
-		day, err := platform.ParseDay(query.Get(date.param))
-		if err != nil {
-			return "", nil, platform.Invalid(date.label + "的日期格式应为 YYYY-MM-DD")
-		}
-		if day != nil {
-			args = append(args, *day, day.AddDate(0, 0, 1))
-			where = append(where, fmt.Sprintf("(%s >= $%d AND %s < $%d)", date.column, len(args)-1, date.column, len(args)))
-		}
+	if err := appendQuarkDateFilters(query, &where, &args, "a.submit_auth_at", "a.linked_at"); err != nil {
+		return "", nil, err
 	}
 	return strings.Join(where, " AND "), args, nil
+}
+
+func appendQuarkDateFilters(query url.Values, where *[]string, args *[]any, submitCol, linkedCol string) error {
+	for _, date := range []struct {
+		startParam, endParam, legacyParam, column, label string
+	}{
+		{"submit_auth_start", "submit_auth_end", "submit_auth_date", submitCol, "提交授权时间"},
+		{"linked_start", "linked_end", "linked_date", linkedCol, "后台关联时间"},
+	} {
+		startRaw := strings.TrimSpace(query.Get(date.startParam))
+		endRaw := strings.TrimSpace(query.Get(date.endParam))
+		if startRaw == "" && endRaw == "" {
+			if legacy := strings.TrimSpace(query.Get(date.legacyParam)); legacy != "" {
+				startRaw = legacy
+				endRaw = legacy
+			}
+		}
+		if startRaw == "" && endRaw == "" {
+			continue
+		}
+		start, end, err := platform.ParseDayRange(startRaw, endRaw)
+		if err != nil {
+			return platform.Invalid(date.label + "：" + err.Error())
+		}
+		if start != nil {
+			*args = append(*args, *start)
+			*where = append(*where, fmt.Sprintf("%s >= $%d", date.column, len(*args)))
+		}
+		if end != nil {
+			*args = append(*args, *end)
+			*where = append(*where, fmt.Sprintf("%s < $%d", date.column, len(*args)))
+		}
+	}
+	return nil
 }
 
 func Summary(w http.ResponseWriter, r *http.Request, u platform.User) error {
