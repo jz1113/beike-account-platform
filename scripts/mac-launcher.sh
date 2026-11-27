@@ -2,7 +2,7 @@
 # 贝壳AIGC内容管理平台 - macOS 启动/停止控制台脚本
 set -u
 
-ACTION="${1:-start}"
+ACTION="${1:-toggle}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.local/bin:$HOME/.local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 mkdir -p "$ROOT/.runtime"
@@ -11,6 +11,33 @@ LOG="$ROOT/.runtime/launcher.log"
 notify() {
   osascript -e "display notification \"$1\" with title \"贝壳AIGC内容管理平台\"" >/dev/null 2>&1 || true
 }
+
+URL="http://127.0.0.1:5174"
+
+is_running() {
+  local api web
+  api="$(curl -s -o /dev/null -m 2 -w '%{http_code}' http://127.0.0.1:8080/api/currentUser || true)"
+  web="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$URL/" || true)"
+  [ "$api" = "200" ] || [ "$api" = "401" ] || [ "$web" = "200" ]
+}
+
+if [ "$ACTION" = "status" ]; then
+  if is_running; then echo "running"; else echo "stopped"; fi
+  exit 0
+fi
+
+if [ "$ACTION" = "toggle" ]; then
+  if is_running; then
+    choice="$(osascript -e 'button returned of (display dialog "贝壳AIGC内容管理平台正在运行中（http://127.0.0.1:5174）。" with title "贝壳AIGC内容管理平台" buttons {"取消", "停止平台", "打开网页"} default button "打开网页")' 2>/dev/null || echo "取消")"
+    case "$choice" in
+      "打开网页") open "$URL"; exit 0 ;;
+      "停止平台") ACTION="stop" ;;
+      *) exit 0 ;;
+    esac
+  else
+    ACTION="start"
+  fi
+fi
 
 if [ "$ACTION" = "stop" ]; then
   echo "正在停止贝壳AIGC内容管理平台..."
@@ -36,7 +63,7 @@ EOF
   exit 1
 fi
 
-open "http://127.0.0.1:5173"
-notify "已启动并打开 http://127.0.0.1:5173"
+open "$URL"
+notify "已启动并打开 $URL"
 echo ""
 read -r -p "系统已在浏览器打开（后台持续运行），按回车可关闭终端窗口..." _

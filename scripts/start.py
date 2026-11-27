@@ -16,6 +16,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / ".runtime"
 BACKEND_DIR = ROOT / "backend"
 BACKEND_BIN = BACKEND_DIR / "bin" / "novel-server"
+FRONTEND_PORT = 5174
 
 
 def build_env() -> dict:
@@ -50,7 +51,7 @@ def api_alive() -> bool:
 
 def web_alive() -> bool:
     req = urllib.request.Request(
-        "http://127.0.0.1:5173/",
+        f"http://127.0.0.1:{FRONTEND_PORT}/",
         headers={"Accept": "text/html"},
     )
     try:
@@ -122,9 +123,9 @@ def main() -> int:
         )
         print(f"▶ 已启动 Go 后端 (:8080, PID {pid})")
 
-    # 2. 启动前端开发服（:5173）
+    # 2. 启动前端开发服（:5174）
     if web_alive():
-        print("✔ 前端服务 (:5173) 已在运行，跳过重复启动")
+        print(f"✔ 前端服务 (:{FRONTEND_PORT}) 已在运行，跳过重复启动")
     else:
         npx_bin = shutil.which("npx", path=env["PATH"])
         if not npx_bin:
@@ -133,14 +134,14 @@ def main() -> int:
         fe_env = env.copy()
         fe_env.update(
             {
-                "PORT": "5173",
+                "PORT": str(FRONTEND_PORT),
                 "HOST": "127.0.0.1",
                 "UMI_ENV": "dev",
                 "MOCK": "none",
             }
         )
         pid = launch_process("frontend", [npx_bin, "max", "dev"], ROOT, fe_env)
-        print(f"▶ 已启动前端开发服 (:5173, PID {pid})")
+        print(f"▶ 已启动前端开发服 (:{FRONTEND_PORT}, PID {pid})")
 
     # 3. 轮询等待两端就绪（最长 35 秒）
     print("⏳ 正在等待前后端就绪...")
@@ -148,7 +149,7 @@ def main() -> int:
         if api_alive() and web_alive():
             print("")
             print("✅ 贝壳AIGC内容管理平台启动成功！")
-            print("   访问地址：http://127.0.0.1:5173")
+            print(f"   访问地址：http://127.0.0.1:{FRONTEND_PORT}")
             print("   后端网关：http://127.0.0.1:8080")
             print(f"   运行日志：{RUNTIME}")
             return 0

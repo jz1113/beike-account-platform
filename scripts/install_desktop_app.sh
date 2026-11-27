@@ -69,7 +69,7 @@ cd "$ROOT" || {{
   read -r -p "按回车关闭…"
   exit 1
 }}
-exec /bin/bash "$ROOT/scripts/mac-launcher.sh" start
+exec /bin/bash "$ROOT/scripts/mac-launcher.sh" toggle
 """,
     encoding="utf-8",
 )
