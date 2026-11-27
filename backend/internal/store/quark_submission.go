@@ -1,0 +1,1995 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/xuri/excelize/v2"
+
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/quarknorm"
+)
+
+// ==================== 1. 供应商机构、群组与准入设置 ====================
+
+func (s *Store) ListQuarkOrgs() ([]model.QuarkOrg, error) {
+	rows, err := s.db.Query(`
+		SELECT o.id, o.name, o.kind, o.biz_line, o.active, o.created_at,
+		       (SELECT COUNT(*) FROM quark_groups g WHERE g.org_id = o.id),
+		       (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
+		       (SELECT COUNT(*) FROM quark_accounts a WHERE a.org_id = o.id)
+		FROM quark_orgs o
+		WHERE o.biz_line = 'quark_account' OR o.biz_line = ''
+		ORDER BY o.id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkOrg, 0)
+	for rows.Next() {
+		var o model.QuarkOrg
+		var active int
+		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
+			return nil, err
+		}
+		o.Active = active == 1
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (s *Store) SaveQuarkOrg(o model.QuarkOrg) (int64, error) {
+	name := strings.TrimSpace(o.Name)
+	if name == "" {
+		return 0, errors.New("机构名称不能为空")
+	}
+	if o.Kind != "BEIKE" && o.Kind != "SUPPLIER" {
+		o.Kind = "SUPPLIER"
+	}
+	now := time.Now().UnixMilli()
+	if o.ID > 0 {
+		_, err := s.db.Exec(`UPDATE quark_orgs SET name = ?, kind = ?, active = ? WHERE id = ? AND (biz_line = 'quark_account' OR biz_line = '')`, name, o.Kind, boolToInt(o.Active), o.ID)
+		return o.ID, err
+	}
+	res, err := s.db.Exec(`INSERT INTO quark_orgs (name, kind, biz_line, active, created_at) VALUES (?, ?, 'quark_account', ?, ?)`, name, o.Kind, boolToInt(o.Active), now)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) DeleteQuarkOrg(id int64) error {
+	if id == 1 {
+		return errors.New("默认自营机构不可删除")
+	}
+	existing, err := s.GetOrgByID(id)
+	if err != nil || existing == nil || (existing.BizLine != "" && existing.BizLine != "quark_account") {
+		return errors.New("仅可删除夸克引入业务所属合作机构")
+	}
+	var cnt int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts WHERE org_id = ?`, id).Scan(&cnt)
+	if cnt > 0 {
+		return errors.New("该机构已有提报账号记录，请停用而非删除")
+	}
+	_, _ = s.db.Exec(`DELETE FROM quark_groups WHERE org_id = ?`, id)
+	_, err = s.db.Exec(`DELETE FROM quark_orgs WHERE id = ? AND (biz_line = 'quark_account' OR biz_line = '')`, id)
+	return err
+}
+
+func (s *Store) ListQuarkGroups(orgID int64) ([]model.QuarkGroup, error) {
+	sqlText := `
+		SELECT g.id, g.org_id, COALESCE(o.name, ''), g.name, g.created_at
+		FROM quark_groups g
+		JOIN quark_orgs o ON o.id = g.org_id
+		WHERE (o.biz_line = 'quark_account' OR o.biz_line = '')`
+	args := []any{}
+	if orgID > 0 {
+		sqlText += ` AND g.org_id = ?`
+		args = append(args, orgID)
+	}
+	sqlText += ` ORDER BY g.org_id ASC, g.id ASC`
+	rows, err := s.db.Query(sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkGroup, 0)
+	for rows.Next() {
+		var g model.QuarkGroup
+		if err := rows.Scan(&g.ID, &g.OrgID, &g.OrgName, &g.Name, &g.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+func (s *Store) SaveQuarkGroup(g model.QuarkGroup) (int64, error) {
+	name := strings.TrimSpace(g.Name)
+	if g.OrgID <= 0 || name == "" {
+		return 0, errors.New("请选择所属机构并输入群组名称")
+	}
+	if g.ID > 0 {
+		_, err := s.db.Exec(`UPDATE quark_groups SET org_id = ?, name = ? WHERE id = ?`, g.OrgID, name, g.ID)
+		return g.ID, err
+	}
+	res, err := s.db.Exec(`INSERT INTO quark_groups (org_id, name, created_at) VALUES (?, ?, ?)`, g.OrgID, name, time.Now().UnixMilli())
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) DeleteQuarkGroup(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM quark_groups WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) GetQuarkSettings() (model.QuarkAdmissionSettings, error) {
+	var st model.QuarkAdmissionSettings
+	err := s.db.QueryRow(`SELECT min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works FROM quark_settings WHERE id = 1`).Scan(
+		&st.MinFollowersDouyin, &st.MinFollowersXiaohongshu, &st.MinFollowersBilibili, &st.MinWorks,
+	)
+	if err == sql.ErrNoRows {
+		return model.QuarkAdmissionSettings{MinWorks: 50}, nil
+	}
+	return st, err
+}
+
+func (s *Store) SaveQuarkSettings(st model.QuarkAdmissionSettings) error {
+	if st.MinFollowersDouyin < 0 || st.MinFollowersXiaohongshu < 0 || st.MinFollowersBilibili < 0 || st.MinWorks < 0 {
+		return errors.New("准入门槛数值不能为负数")
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO quark_settings (id, min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works)
+		VALUES (1, ?, ?, ?, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			min_followers_douyin = excluded.min_followers_douyin,
+			min_followers_xiaohongshu = excluded.min_followers_xiaohongshu,
+			min_followers_bilibili = excluded.min_followers_bilibili,
+			min_works = excluded.min_works`,
+		st.MinFollowersDouyin, st.MinFollowersXiaohongshu, st.MinFollowersBilibili, st.MinWorks,
+	)
+	return err
+}
+
+// ==================== 2. 6 套可配置 Excel 导入模板引擎 ====================
+
+type templateSpec struct {
+	Kind       string
+	Title      string
+	Filename   string
+	Fields     []string
+	Required   []string
+	TextFields []int
+	Widths     []float64
+	Highlight  []int
+}
+
+var templateCatalog = []templateSpec{
+	{
+		Kind: "SUPPLIER", Title: "供应商账号提报", Filename: "supplier-template.xlsx",
+		Fields:     []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"},
+		Required:   []string{"账号昵称", "账号id", "主页链接"},
+		TextFields: []int{2}, Widths: []float64{19, 24, 28, 48, 16, 16, 20, 20},
+	},
+	{
+		Kind: "HISTORY", Title: "历史账号库", Filename: "history-template.xlsx",
+		Fields:     []string{"平台", "账号昵称", "主页链接", "id"},
+		Required:   []string{"平台", "主页链接", "id"},
+		TextFields: []int{0, 1, 2, 3}, Widths: []float64{22, 22, 65, 30},
+	},
+	{
+		Kind: "DISTRIBUTION", Title: "客户评级表", Filename: "distribution-template.xlsx",
+		Fields: []string{"序号", "平台", "是否失效数据", "账号昵称", "主页链接", "跨平台昵称重复", "小红书号/抖音号", "账号等级",
+			"粉丝总数", "作品总数", "审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因", "备注"},
+		Required:   []string{"主页链接"},
+		TextFields: []int{6}, Widths: []float64{10, 12, 14, 22, 36, 16, 20, 12, 14, 14, 16, 14, 22, 14, 32, 30},
+		Highlight: []int{3, 4, 6, 7, 10, 11, 14, 15},
+	},
+	{
+		Kind: "QUARK_SUPPLIER", Title: "夸克供应商授权", Filename: "quark-supplier-template.xlsx",
+		Fields:     []string{"建联人", "提交授权时间", "夸克昵称", "夸克ID", "领域选择", "平台", "外站昵称", "外站id", "外站主页链接", "账号等级", "私信截图"},
+		Required:   []string{"建联人", "夸克昵称", "夸克ID", "外站昵称", "外站id", "外站主页链接", "私信截图"},
+		TextFields: []int{3, 7}, Widths: []float64{20, 22, 22, 24, 20, 16, 22, 24, 48, 16, 28},
+	},
+	{
+		Kind: "QUARK_CUSTOMER", Title: "夸克客户授权", Filename: "quark-customer-template.xlsx",
+		Fields: []string{"平台", "账号名称", "作者名称", "领域", "主页链接", "操作时间", "关联时间", "作者等级",
+			"抖音授权状态", "小红书授权状态", "大众点评授权状态", "携程授权状态"},
+		Required: []string{"主页链接", "操作时间"},
+		Widths:   []float64{16, 24, 24, 20, 48, 22, 22, 16, 21, 21, 21, 21},
+	},
+	{
+		Kind: "HIGH_VALUE", Title: "高价值账号", Filename: "high-value-template.xlsx",
+		Fields: []string{"昵称", "链接"}, Required: []string{"链接"}, Widths: []float64{24, 55},
+	},
+}
+
+func lookupTemplateSpec(kind string) (templateSpec, error) {
+	for _, sp := range templateCatalog {
+		if sp.Kind == kind {
+			return sp, nil
+		}
+	}
+	return templateSpec{}, errors.New("不支持的模板类型")
+}
+
+func defaultTemplateColumns(sp templateSpec) []model.ImportTemplateColumn {
+	cols := make([]model.ImportTemplateColumn, len(sp.Fields))
+	for i, f := range sp.Fields {
+		cols[i] = model.ImportTemplateColumn{Field: f, Header: f}
+	}
+	return cols
+}
+
+func (s *Store) ListImportTemplates() ([]model.ImportTemplateInfo, error) {
+	out := make([]model.ImportTemplateInfo, 0, len(templateCatalog))
+	for _, sp := range templateCatalog {
+		info := model.ImportTemplateInfo{
+			Kind:           sp.Kind,
+			Title:          sp.Title,
+			Filename:       sp.Filename,
+			Version:        0,
+			SystemFields:   slices.Clone(sp.Fields),
+			RequiredFields: slices.Clone(sp.Required),
+			Columns:        defaultTemplateColumns(sp),
+		}
+		var ver int
+		var colsJSON string
+		var wb []byte
+		var updatedAt int64
+		err := s.db.QueryRow(`SELECT version, columns_json, workbook, updated_at FROM quark_import_templates WHERE kind = ? ORDER BY version DESC LIMIT 1`, sp.Kind).Scan(&ver, &colsJSON, &wb, &updatedAt)
+		if err == nil {
+			info.Version = ver
+			info.UpdatedAt = updatedAt
+			info.HasCustomFile = len(wb) > 0
+			var customCols []model.ImportTemplateColumn
+			if json.Unmarshal([]byte(colsJSON), &customCols) == nil && len(customCols) > 0 {
+				info.Columns = customCols
+			}
+		}
+		out = append(out, info)
+	}
+	return out, nil
+}
+
+func (s *Store) BuildTemplateWorkbookBytes(kind string) ([]byte, string, error) {
+	sp, err := lookupTemplateSpec(kind)
+	if err != nil {
+		return nil, "", err
+	}
+	cols := defaultTemplateColumns(sp)
+	var colsJSON string
+	var customWB []byte
+	if qErr := s.db.QueryRow(`SELECT columns_json, workbook FROM quark_import_templates WHERE kind = ? ORDER BY version DESC LIMIT 1`, sp.Kind).Scan(&colsJSON, &customWB); qErr == nil {
+		if len(customWB) > 0 {
+			return customWB, sp.Filename, nil
+		}
+		var parsed []model.ImportTemplateColumn
+		if json.Unmarshal([]byte(colsJSON), &parsed) == nil && len(parsed) > 0 {
+			cols = parsed
+		}
+	}
+
+	f := excelize.NewFile()
+	defer f.Close()
+	sheet := "工作表1"
+	_ = f.SetSheetName("Sheet1", sheet)
+	hdrStyle, _ := f.NewStyle(&excelize.Style{
+		Font: &excelize.Font{Bold: true, Color: "1F2937"},
+		Fill: excelize.Fill{Type: "pattern", Color: []string{"E5EEF8"}, Pattern: 1},
+	})
+	hlStyle, _ := f.NewStyle(&excelize.Style{
+		Font: &excelize.Font{Bold: true, Color: "7C2D12"},
+		Fill: excelize.Fill{Type: "pattern", Color: []string{"FFF2CC"}, Pattern: 1},
+	})
+	textFmt := "@"
+	textStyle, _ := f.NewStyle(&excelize.Style{CustomNumFmt: &textFmt})
+
+	for i, c := range cols {
+		colName, _ := excelize.ColumnNumberToName(i + 1)
+		_ = f.SetCellStr(sheet, colName+"1", c.Header)
+		fieldIdx := slices.Index(sp.Fields, c.Field)
+		if fieldIdx >= 0 && fieldIdx < len(sp.Widths) {
+			_ = f.SetColWidth(sheet, colName, colName, sp.Widths[fieldIdx])
+		} else {
+			_ = f.SetColWidth(sheet, colName, colName, 22)
+		}
+		if fieldIdx >= 0 && slices.Contains(sp.TextFields, fieldIdx) {
+			_ = f.SetColStyle(sheet, colName, textStyle)
+		}
+		if fieldIdx >= 0 && slices.Contains(sp.Highlight, fieldIdx) {
+			_ = f.SetCellStyle(sheet, colName+"1", colName+"1", hlStyle)
+		} else {
+			_ = f.SetCellStyle(sheet, colName+"1", colName+"1", hdrStyle)
+		}
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		return nil, "", err
+	}
+	return buf.Bytes(), sp.Filename, nil
+}
+
+func validateTemplateColumns(sp templateSpec, cols []model.ImportTemplateColumn) error {
+	if len(cols) == 0 || len(cols) > 100 {
+		return errors.New("模板须包含 1-100 列")
+	}
+	seenHeaders := map[string]bool{}
+	seenFields := map[string]bool{}
+	for _, c := range cols {
+		h := c.Header
+		if h == "" || h != strings.TrimSpace(h) || utf8.RuneCountInString(h) > 80 || strings.ContainsFunc(h, unicode.IsControl) {
+			return errors.New("表头须为 1-80 字，且不能包含首尾空格或控制字符")
+		}
+		lh := strings.ToLower(h)
+		if seenHeaders[lh] {
+			return errors.New("列名不能重复：" + h)
+		}
+		seenHeaders[lh] = true
+		if c.Field != "" {
+			if seenFields[c.Field] || !slices.Contains(sp.Fields, c.Field) {
+				return errors.New("系统字段无效或重复绑定：" + c.Field)
+			}
+			seenFields[c.Field] = true
+		}
+	}
+	var missing []string
+	for _, req := range sp.Required {
+		if !seenFields[req] {
+			missing = append(missing, req)
+		}
+	}
+	if len(missing) > 0 {
+		return errors.New("缺少必填系统字段：" + strings.Join(missing, "、"))
+	}
+	return nil
+}
+
+func (s *Store) PublishImportTemplate(kind string, cols []model.ImportTemplateColumn, customWorkbook []byte) (int, error) {
+	sp, err := lookupTemplateSpec(kind)
+	if err != nil {
+		return 0, err
+	}
+	if err := validateTemplateColumns(sp, cols); err != nil {
+		return 0, err
+	}
+	if len(customWorkbook) > 2<<20 {
+		return 0, errors.New("模板工作簿大小不能超过 2MB")
+	}
+	var maxVer int
+	_ = s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM quark_import_templates WHERE kind = ?`, sp.Kind).Scan(&maxVer)
+	nextVer := maxVer + 1
+	b, _ := json.Marshal(cols)
+	_, err = s.db.Exec(`INSERT INTO quark_import_templates (kind, version, columns_json, workbook, updated_at) VALUES (?, ?, ?, ?, ?)`,
+		sp.Kind, nextVer, string(b), customWorkbook, time.Now().UnixMilli(),
+	)
+	return nextVer, err
+}
+
+func (s *Store) ResetImportTemplate(kind string) (int, error) {
+	sp, err := lookupTemplateSpec(kind)
+	if err != nil {
+		return 0, err
+	}
+	return s.PublishImportTemplate(sp.Kind, defaultTemplateColumns(sp), nil)
+}
+
+// MapRowByTemplate 将任意已发布版本（或默认表头）的数据行映射到规范字段顺序
+func (s *Store) MapRowByTemplate(kind string, rawHeaders []string) (positions []int, ok bool) {
+	sp, err := lookupTemplateSpec(kind)
+	if err != nil {
+		return nil, false
+	}
+	trimmed := make([]string, len(rawHeaders))
+	for i, h := range rawHeaders {
+		clean := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(h), "*"))
+		trimmed[i] = clean
+	}
+	for len(trimmed) > 0 && trimmed[len(trimmed)-1] == "" {
+		trimmed = trimmed[:len(trimmed)-1]
+	}
+	if kind == "DISTRIBUTION" && len(trimmed) == len(sp.Fields)+1 && trimmed[len(sp.Fields)] == "分发时间" {
+		trimmed = trimmed[:len(sp.Fields)]
+	}
+
+	versions := [][]model.ImportTemplateColumn{defaultTemplateColumns(sp)}
+	rows, qErr := s.db.Query(`SELECT columns_json FROM quark_import_templates WHERE kind = ? ORDER BY version DESC`, sp.Kind)
+	if qErr == nil {
+		for rows.Next() {
+			var cj string
+			if rows.Scan(&cj) == nil {
+				var cols []model.ImportTemplateColumn
+				if json.Unmarshal([]byte(cj), &cols) == nil && len(cols) > 0 {
+					versions = append(versions, cols)
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	for _, cols := range versions {
+		if len(cols) != len(trimmed) {
+			continue
+		}
+		match := true
+		for i, c := range cols {
+			ch := strings.TrimSuffix(strings.TrimSpace(c.Header), "*")
+			if !strings.EqualFold(ch, trimmed[i]) {
+				match = false
+				break
+			}
+		}
+		if !match {
+			continue
+		}
+		pos := make([]int, len(sp.Fields))
+		for i := range pos {
+			pos[i] = -1
+		}
+		for colIdx, c := range cols {
+			if fIdx := slices.Index(sp.Fields, c.Field); fIdx >= 0 {
+				pos[fIdx] = colIdx
+			}
+		}
+		return pos, true
+	}
+	return nil, false
+}
+
+func mapRowCells(raw []string, pos []int) []string {
+	out := make([]string, len(pos))
+	for i, p := range pos {
+		if p >= 0 && p < len(raw) {
+			out[i] = strings.TrimSpace(raw[p])
+		}
+	}
+	return out
+}
+
+// ==================== 3. 供应商提报 / 历史查重库导入与双键查重引擎 ====================
+
+func isBlankRow(row []string) bool {
+	for _, c := range row {
+		if strings.TrimSpace(c) != "" {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Store) ImportAccountsWorkbook(
+	orgID, groupID, actorID int64,
+	actorName, kind, filename, fileHash string,
+	sheetRows [][]string,
+	flags map[int]quarknorm.RowFlags,
+) (*model.QuarkImportBatch, error) {
+	if kind != "SUPPLIER" && kind != "HISTORY" {
+		return nil, errors.New("不支持的导入类型")
+	}
+	if orgID <= 0 {
+		orgID = 1
+	}
+
+	// 同机构同类型原文件 SHA-256 幂等防重传
+	if fileHash != "" {
+		var existingID int64
+		if err := s.db.QueryRow(`SELECT id FROM quark_imports WHERE org_id = ? AND kind = ? AND file_hash = ?`, orgID, kind, fileHash).Scan(&existingID); err == nil && existingID > 0 {
+			return s.GetQuarkImportBatch(existingID)
+		}
+	}
+
+	if len(sheetRows) < 2 {
+		return nil, errors.New("工作簿为空或缺少数据行")
+	}
+	pos, matched := s.MapRowByTemplate(kind, sheetRows[0])
+	if !matched {
+		return nil, errors.New("表头与已发布的导入模板不匹配，请下载最新模板或前往「导入模板配置」核对列名")
+	}
+
+	rules, _ := s.GetQuarkSettings()
+	now := time.Now().UnixMilli()
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	res, err := tx.Exec(`
+		INSERT INTO quark_imports (org_id, group_id, actor_id, actor_name, kind, filename, file_hash, state, min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?)`,
+		orgID, groupID, actorID, actorName, kind, filename, fileHash, rules.MinFollowersDouyin, rules.MinFollowersXiaohongshu, rules.MinFollowersBilibili, rules.MinWorks, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	batchID, _ := res.LastInsertId()
+
+	var total, accepted, rejected, duplicates, keysAdded int
+	batchSeenID := map[string]int{}
+	batchSeenURL := map[string]int{}
+
+	for rIdx := 1; rIdx < len(sheetRows); rIdx++ {
+		rawRow := sheetRows[rIdx]
+		if isBlankRow(rawRow) {
+			continue
+		}
+		rowNo := rIdx + 1
+		total++
+		mapped := mapRowCells(rawRow, pos)
+		rawJSON, _ := json.Marshal(rawRow)
+		rf := flags[rowNo]
+
+		var plat, nick, accID, home, urlKey, worksStr, category, reporter, reason string
+		var fol *int64
+
+		if rf.Formula {
+			reason = "单元格禁止使用 Excel 公式，请粘贴纯文本值"
+		}
+
+		if kind == "SUPPLIER" {
+			// 字段顺序：0提报日期, 1账号昵称, 2账号id, 3主页链接, 4粉丝量, 5作品数, 6类目, 7提报人
+			nick = mapped[1]
+			accID = mapped[2]
+			home = mapped[3]
+			worksStr = mapped[5]
+			category = mapped[6]
+			reporter = mapped[7]
+
+			if reason == "" {
+				if nick == "" || accID == "" || home == "" {
+					reason = "账号昵称、账号id、主页链接均为必填项"
+				} else if quarknorm.ContainsEmoji(nick) {
+					reason = "账号昵称禁止包含 Emoji 表情符号"
+				} else if rf.NumericID && quarknorm.NumericIDHasPrecisionRisk(accID) {
+					reason = "数字格式 ID 超过 Excel 15 位精度或含科学计数法，请将单元格设为文本格式"
+				} else if !quarknorm.IsValidAccountID(accID) {
+					reason = "账号 ID 格式无效（禁止含空格或超过 128 字符）"
+				} else {
+					p, can, _, uErr := quarknorm.NormalizeHomepage(home, true)
+					if uErr != nil {
+						reason = uErr.Error()
+					} else {
+						plat, home, urlKey = p, can, can
+					}
+				}
+			}
+			if reason == "" {
+				parsedFol, fErr := quarknorm.ParseFollowers(mapped[4])
+				if fErr != nil {
+					reason = fErr.Error()
+				} else {
+					fol = parsedFol
+					minF := int64(0)
+					if plat == "抖音" {
+						minF = rules.MinFollowersDouyin
+					} else if plat == "小红书" {
+						minF = rules.MinFollowersXiaohongshu
+					} else if plat == "B站" {
+						minF = rules.MinFollowersBilibili
+					}
+					if minF > 0 && (fol == nil || *fol < minF) {
+						reason = fmt.Sprintf("%s粉丝量未达到准入门槛（最低 %d）", plat, minF)
+					}
+				}
+			}
+			if reason == "" && worksStr != "" {
+				if !quarknorm.IsNonNegativeInt(worksStr) {
+					reason = "作品数须为非负整数"
+				} else if rules.MinWorks > 0 {
+					wNum, _ := strconv.ParseInt(worksStr, 10, 64)
+					if wNum < rules.MinWorks {
+						reason = fmt.Sprintf("作品数未达到准入门槛（最低 %d）", rules.MinWorks)
+					}
+				}
+			}
+		} else {
+			// HISTORY 字段顺序：0平台, 1账号昵称, 2主页链接, 3id
+			plat = quarknorm.NormalizePlatform(mapped[0])
+			nick = mapped[1]
+			home = mapped[2]
+			accID = mapped[3]
+			if reason == "" {
+				if !quarknorm.IsSupportedPlatform(plat) {
+					reason = "平台须为抖音、小红书或B站"
+				} else if home == "" && accID == "" {
+					reason = "历史记录须至少提供主页链接或账号 id"
+				}
+			}
+			if reason == "" && home != "" {
+				p, can, _, uErr := quarknorm.NormalizeHomepage(home, true)
+				if uErr != nil {
+					reason = uErr.Error()
+				} else if p != plat {
+					reason = "平台列与主页链接域名不一致"
+				} else {
+					home, urlKey = can, can
+				}
+			}
+			if reason == "" && accID != "" {
+				if rf.NumericID && quarknorm.NumericIDHasPrecisionRisk(accID) {
+					reason = "数字格式 ID 超过 Excel 15 位精度或含科学计数法"
+				} else if !quarknorm.IsValidAccountID(accID) {
+					reason = "账号 ID 格式无效"
+				}
+			}
+		}
+
+		outcome := "ACCEPTED"
+		if reason != "" {
+			outcome = "REJECTED"
+			rejected++
+		} else {
+			// 文件内重复与全局查重库双键查重
+			idKey := plat + "|" + strings.ToLower(accID)
+			uKey := plat + "|" + urlKey
+			if accID != "" {
+				if prev, ok := batchSeenID[idKey]; ok {
+					outcome = "DUPLICATE"
+					reason = fmt.Sprintf("与本文件第 %d 行账号 ID 重复", prev)
+				}
+			}
+			if outcome == "ACCEPTED" && urlKey != "" {
+				if prev, ok := batchSeenURL[uKey]; ok {
+					outcome = "DUPLICATE"
+					reason = fmt.Sprintf("与本文件第 %d 行主页链接重复", prev)
+				}
+			}
+			if outcome == "ACCEPTED" {
+				var hit int
+				if accID != "" {
+					_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'ID' AND LOWER(key_val) = LOWER(?)`, plat, accID).Scan(&hit)
+				}
+				if hit == 0 && urlKey != "" {
+					_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'URL' AND key_val = ?`, plat, urlKey).Scan(&hit)
+				}
+				if hit > 0 {
+					outcome = "DUPLICATE"
+					reason = "命中全局查重库（其他机构已提报或历史库已存在）"
+				}
+			}
+			if outcome == "DUPLICATE" {
+				duplicates++
+			} else {
+				if accID != "" {
+					batchSeenID[idKey] = rowNo
+				}
+				if urlKey != "" {
+					batchSeenURL[uKey] = rowNo
+				}
+				accepted++
+			}
+		}
+
+		srcRes, sErr := tx.Exec(`
+			INSERT INTO quark_source_rows (batch_id, org_id, row_no, raw_json, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, outcome, reason)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			batchID, orgID, rowNo, string(rawJSON), plat, nick, accID, home, urlKey, fol, worksStr, category, reporter, outcome, reason,
+		)
+		if sErr != nil {
+			return nil, sErr
+		}
+		srcID, _ := srcRes.LastInsertId()
+
+		if outcome == "ACCEPTED" {
+			confirmed := 0
+			if kind == "HISTORY" {
+				confirmed = 1
+			}
+			if accID != "" {
+				if _, kErr := tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, confirmed) VALUES (?, 'ID', ?, ?, ?)`, plat, accID, srcID, confirmed); kErr == nil {
+					keysAdded++
+				}
+			}
+			if urlKey != "" {
+				if _, kErr := tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, confirmed) VALUES (?, 'URL', ?, ?, ?)`, plat, urlKey, srcID, confirmed); kErr == nil {
+					keysAdded++
+				}
+			}
+			if kind == "SUPPLIER" {
+				if _, aErr := tx.Exec(`
+					INSERT INTO quark_accounts (org_id, group_id, actor_id, batch_id, source_row_id, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, status, review_state, imported_at, created_at)
+					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', 'PENDING', ?, ?)`,
+					orgID, groupID, actorID, batchID, srcID, plat, nick, accID, home, urlKey, fol, worksStr, category, reporter, now, now,
+				); aErr != nil {
+					return nil, aErr
+				}
+			}
+		}
+	}
+
+	if _, err := tx.Exec(`UPDATE quark_imports SET total = ?, accepted = ?, rejected = ?, duplicates = ?, keys_added = ? WHERE id = ?`,
+		total, accepted, rejected, duplicates, keysAdded, batchID,
+	); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return s.GetQuarkImportBatch(batchID)
+}
+
+func (s *Store) SubmitSingleQuarkAccount(orgID, groupID, actorID int64, actorName string, row []string) (*model.QuarkImportBatch, error) {
+	headers := []string{"提报日期", "账号昵称", "账号id", "主页链接", "粉丝量", "作品数", "类目", "提报人"}
+	hash := fmt.Sprintf("single-%d-%d-%s", actorID, time.Now().UnixNano(), row[3])
+	return s.ImportAccountsWorkbook(orgID, groupID, actorID, actorName, "SUPPLIER", "单条在线提报", hash, [][]string{headers, row}, nil)
+}
+
+func (s *Store) GetQuarkImportBatch(id int64) (*model.QuarkImportBatch, error) {
+	var b model.QuarkImportBatch
+	err := s.db.QueryRow(`
+		SELECT i.id, i.org_id, COALESCE(o.name, ''), i.group_id, COALESCE(g.name, ''), i.actor_id, i.actor_name,
+		       i.kind, i.filename, i.file_hash, i.state, i.total, i.accepted, i.rejected, i.duplicates, i.keys_added,
+		       i.min_followers_douyin, i.min_followers_xiaohongshu, i.min_followers_bilibili, i.min_works, i.error, i.created_at
+		FROM quark_imports i
+		LEFT JOIN quark_orgs o ON o.id = i.org_id
+		LEFT JOIN quark_groups g ON g.id = i.group_id
+		WHERE i.id = ?`, id).Scan(
+		&b.ID, &b.OrgID, &b.OrgName, &b.GroupID, &b.GroupName, &b.ActorID, &b.ActorName,
+		&b.Kind, &b.Filename, &b.FileHash, &b.State, &b.Total, &b.Accepted, &b.Rejected, &b.Duplicates, &b.KeysAdded,
+		&b.MinFollowersDouyin, &b.MinFollowersXiaohongshu, &b.MinFollowersBilibili, &b.MinWorks, &b.Error, &b.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return &b, nil
+}
+
+func (s *Store) ListQuarkImports(orgID int64, kind string) ([]model.QuarkImportBatch, error) {
+	conds := []string{"1=1"}
+	args := []any{}
+	if orgID != 0 {
+		conds = append(conds, "i.org_id = ?")
+		args = append(args, orgID)
+	}
+	if kind != "" {
+		conds = append(conds, "i.kind = ?")
+		args = append(args, kind)
+	}
+	rows, err := s.db.Query(`
+		SELECT i.id, i.org_id, COALESCE(o.name, ''), i.group_id, COALESCE(g.name, ''), i.actor_id, i.actor_name,
+		       i.kind, i.filename, i.file_hash, i.state, i.total, i.accepted, i.rejected, i.duplicates, i.keys_added,
+		       i.min_followers_douyin, i.min_followers_xiaohongshu, i.min_followers_bilibili, i.min_works, i.error, i.created_at
+		FROM quark_imports i
+		LEFT JOIN quark_orgs o ON o.id = i.org_id
+		LEFT JOIN quark_groups g ON g.id = i.group_id
+		WHERE `+strings.Join(conds, " AND ")+` ORDER BY i.id DESC LIMIT 100`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkImportBatch, 0)
+	for rows.Next() {
+		var b model.QuarkImportBatch
+		if err := rows.Scan(
+			&b.ID, &b.OrgID, &b.OrgName, &b.GroupID, &b.GroupName, &b.ActorID, &b.ActorName,
+			&b.Kind, &b.Filename, &b.FileHash, &b.State, &b.Total, &b.Accepted, &b.Rejected, &b.Duplicates, &b.KeysAdded,
+			&b.MinFollowersDouyin, &b.MinFollowersXiaohongshu, &b.MinFollowersBilibili, &b.MinWorks, &b.Error, &b.CreatedAt,
+		); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+func (s *Store) ListQuarkImportRows(batchID int64, outcome string) ([]model.QuarkSourceRow, error) {
+	conds := []string{"s.batch_id = ?"}
+	args := []any{batchID}
+	if outcome != "" {
+		conds = append(conds, "s.outcome = ?")
+		args = append(args, outcome)
+	}
+	rows, err := s.db.Query(`
+		SELECT s.id, s.batch_id, s.org_id, COALESCE(o.name, ''), s.row_no, s.raw_json, s.platform, s.nickname,
+		       s.account_id, s.homepage, s.url_key, s.followers, s.works, s.category, s.reporter, s.outcome, s.reason
+		FROM quark_source_rows s
+		LEFT JOIN quark_orgs o ON o.id = s.org_id
+		WHERE `+strings.Join(conds, " AND ")+` ORDER BY s.row_no ASC LIMIT 500`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkSourceRow, 0)
+	for rows.Next() {
+		var r model.QuarkSourceRow
+		var rawJSON string
+		var fol sql.NullInt64
+		if err := rows.Scan(
+			&r.ID, &r.BatchID, &r.OrgID, &r.OrgName, &r.RowNo, &rawJSON, &r.Platform, &r.Nickname,
+			&r.AccountID, &r.Homepage, &r.URLKey, &fol, &r.Works, &r.Category, &r.Reporter, &r.Outcome, &r.Reason,
+		); err != nil {
+			return nil, err
+		}
+		if fol.Valid {
+			v := fol.Int64
+			r.Followers = &v
+		}
+		_ = json.Unmarshal([]byte(rawJSON), &r.Raw)
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// LookupDedupHit 只读查询单条平台+ID或主页链接是否命中查重库及来源机构
+func (s *Store) LookupDedupHit(platform, accountID, urlKey string) (hit bool, detail, orgName string) {
+	if accountID != "" {
+		var srcID int64
+		var kind string
+		err := s.db.QueryRow(`
+			SELECT d.source_row_id, i.kind, COALESCE(o.name, '')
+			FROM quark_dedup_keys d
+			JOIN quark_source_rows sr ON sr.id = d.source_row_id
+			JOIN quark_imports i ON i.id = sr.batch_id
+			LEFT JOIN quark_orgs o ON o.id = sr.org_id
+			WHERE d.platform = ? AND d.kind = 'ID' AND LOWER(d.key_val) = LOWER(?) LIMIT 1`, platform, accountID).Scan(&srcID, &kind, &orgName)
+		if err == nil && srcID > 0 {
+			if kind == "HISTORY" {
+				return true, "账号ID命中历史查重库", orgName
+			}
+			return true, "账号ID命中在途/已交付提报库", orgName
+		}
+	}
+	if urlKey != "" {
+		var srcID int64
+		var kind string
+		err := s.db.QueryRow(`
+			SELECT d.source_row_id, i.kind, COALESCE(o.name, '')
+			FROM quark_dedup_keys d
+			JOIN quark_source_rows sr ON sr.id = d.source_row_id
+			JOIN quark_imports i ON i.id = sr.batch_id
+			LEFT JOIN quark_orgs o ON o.id = sr.org_id
+			WHERE d.platform = ? AND d.kind = 'URL' AND d.key_val = ? LIMIT 1`, platform, urlKey).Scan(&srcID, &kind, &orgName)
+		if err == nil && srcID > 0 {
+			if kind == "HISTORY" {
+				return true, "主页链接命中历史查重库", orgName
+			}
+			return true, "主页链接命中在途/已交付提报库", orgName
+		}
+	}
+	return false, "未重复", ""
+}
+
+// ==================== 4. 提报账号查询、终审与 4 列交付导出 ====================
+
+type QuarkAccountFilter struct {
+	OrgID               int64
+	GroupID             int64
+	ActorID             int64
+	Platform            string
+	Status              string
+	ReviewFilter        string // pending | ready | exported | rejected | distributed | customer_approved | customer_rejected
+	CustomerAuditStatus string
+	CustomerLevel       string
+	Reporter            string
+	Keyword             string
+	StartDate           string
+	EndDate             string
+	Page                int
+	Limit               int
+}
+
+func buildAccountWhere(f QuarkAccountFilter) (string, []any) {
+	conds := []string{"1=1"}
+	args := []any{}
+	if f.OrgID != 0 {
+		conds = append(conds, "a.org_id = ?")
+		args = append(args, f.OrgID)
+	}
+	if f.GroupID > 0 {
+		conds = append(conds, "a.group_id = ?")
+		args = append(args, f.GroupID)
+	}
+	if f.ActorID > 0 {
+		conds = append(conds, "a.actor_id = ?")
+		args = append(args, f.ActorID)
+	} else if f.ActorID == -1 {
+		conds = append(conds, "a.actor_id = 0")
+	}
+	if f.Platform != "" {
+		conds = append(conds, "a.platform = ?")
+		args = append(args, f.Platform)
+	}
+	if f.Status != "" {
+		conds = append(conds, "a.status = ?")
+		args = append(args, f.Status)
+	}
+	switch f.ReviewFilter {
+	case "pending":
+		conds = append(conds, "a.status = 'READY' AND a.review_state = 'PENDING'")
+	case "ready":
+		conds = append(conds, "a.status = 'READY' AND a.review_state = 'APPROVED'")
+	case "exported":
+		conds = append(conds, "a.status = 'EXPORTED'")
+	case "rejected":
+		conds = append(conds, "a.status = 'REJECTED'")
+	case "distributed":
+		conds = append(conds, "a.distribute_time <> ''")
+	case "customer_approved":
+		conds = append(conds, "a.customer_audit_status = '审核通过'")
+	case "customer_rejected":
+		conds = append(conds, "a.customer_audit_status = '审核不通过'")
+	}
+	if f.CustomerAuditStatus != "" {
+		conds = append(conds, "a.customer_audit_status = ?")
+		args = append(args, f.CustomerAuditStatus)
+	}
+	if f.CustomerLevel != "" {
+		conds = append(conds, "a.customer_level = ?")
+		args = append(args, f.CustomerLevel)
+	}
+	if f.Reporter != "" {
+		conds = append(conds, "a.reporter LIKE ?")
+		args = append(args, "%"+f.Reporter+"%")
+	}
+	if q := strings.TrimSpace(f.Keyword); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(a.nickname LIKE ? OR a.account_id LIKE ? OR a.homepage LIKE ? OR a.reporter LIKE ? OR a.category LIKE ?)")
+		args = append(args, like, like, like, like, like)
+	}
+	cst := time.FixedZone("CST", 8*3600)
+	if f.StartDate != "" {
+		if t, err := time.ParseInLocation("2006-01-02", f.StartDate, cst); err == nil {
+			conds = append(conds, "a.created_at >= ?")
+			args = append(args, t.UnixMilli())
+		}
+	}
+	if f.EndDate != "" {
+		if t, err := time.ParseInLocation("2006-01-02", f.EndDate, cst); err == nil {
+			conds = append(conds, "a.created_at < ?")
+			args = append(args, t.Add(24*time.Hour).UnixMilli())
+		}
+	}
+	return strings.Join(conds, " AND "), args
+}
+
+func (s *Store) GetQuarkAccountSummary(orgID int64) (model.QuarkAccountSummary, error) {
+	var sum model.QuarkAccountSummary
+	cond := ""
+	args := []any{}
+	if orgID != 0 {
+		cond = " WHERE org_id = ?"
+		args = append(args, orgID)
+	}
+	_ = s.db.QueryRow(`
+		SELECT COUNT(*),
+		       COALESCE(SUM(CASE WHEN status='READY' AND review_state='PENDING' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN status='READY' AND review_state='APPROVED' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN status='EXPORTED' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN status='REJECTED' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN distribute_time <> '' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN customer_audit_status='审核通过' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN customer_audit_status='审核不通过' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN customer_audit_status='待审核' THEN 1 ELSE 0 END), 0)
+		FROM quark_accounts`+cond, args...).Scan(
+		&sum.Total, &sum.PendingReview, &sum.ReadyExport, &sum.Exported, &sum.Rejected,
+		&sum.Distributed, &sum.CustomerApproved, &sum.CustomerRejected, &sum.CustomerPending,
+	)
+	if orgID == 0 {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys`).Scan(&sum.DedupKeyCount)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(accepted), 0) FROM quark_imports WHERE kind = 'HISTORY'`).Scan(&sum.HistoryRowCount)
+	}
+	return sum, nil
+}
+
+func (s *Store) ListQuarkAccounts(f QuarkAccountFilter) ([]model.QuarkAccount, int, error) {
+	where, args := buildAccountWhere(f)
+	var total int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts a WHERE `+where, args...).Scan(&total)
+
+	limit := f.Limit
+	if limit <= 0 || limit > 100000 {
+		limit = 24
+	}
+	offset := 0
+	if f.Page > 1 {
+		offset = (f.Page - 1) * limit
+	}
+	qArgs := append(slices.Clone(args), limit, offset)
+	rows, err := s.db.Query(`
+		SELECT a.id, a.org_id, COALESCE(o.name, ''), a.group_id, COALESCE(g.name, ''), a.actor_id, COALESCE(u.nickname, ''),
+		       a.source_row_id, a.platform, a.nickname, a.account_id, a.homepage, a.url_key, a.followers, a.works, a.category, a.reporter,
+		       a.status, a.review_state, a.reason, a.customer_level, a.customer_audit_status, a.distribute_time,
+		       a.customer_reject_reason, a.customer_note, a.customer_manual, a.customer_manual_at, a.distributed_at,
+		       CASE WHEN a.imported_at > 0 THEN a.imported_at ELSE a.created_at END, a.created_at
+		FROM (SELECT a.id FROM quark_accounts a WHERE `+where+` ORDER BY a.id DESC LIMIT ? OFFSET ?) page
+		JOIN quark_accounts a ON a.id = page.id
+		LEFT JOIN quark_orgs o ON o.id = a.org_id
+		LEFT JOIN quark_groups g ON g.id = a.group_id
+		LEFT JOIN users u ON u.id = a.actor_id
+		ORDER BY a.id DESC`, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkAccount, 0)
+	for rows.Next() {
+		var a model.QuarkAccount
+		var fol sql.NullInt64
+		var manual int
+		if err := rows.Scan(
+			&a.ID, &a.OrgID, &a.OrgName, &a.GroupID, &a.GroupName, &a.ActorID, &a.CreatorName,
+			&a.SourceRowID, &a.Platform, &a.Nickname, &a.AccountID, &a.Homepage, &a.URLKey, &fol, &a.Works, &a.Category, &a.Reporter,
+			&a.Status, &a.ReviewState, &a.Reason, &a.CustomerLevel, &a.CustomerAuditStatus, &a.DistributeTime,
+			&a.CustomerRejectReason, &a.CustomerNote, &manual, &a.CustomerManualAt, &a.DistributedAt,
+			&a.ImportedAt, &a.CreatedAt,
+		); err != nil {
+			return nil, 0, err
+		}
+		if fol.Valid {
+			v := fol.Int64
+			a.Followers = &v
+		}
+		a.CustomerManual = manual == 1
+		out = append(out, a)
+	}
+	return out, total, nil
+}
+
+// ReviewSingleQuarkAccount 单条终审（若驳回则释放该账号未导出的 dedup_keys 查重键）
+func (s *Store) ReviewSingleQuarkAccount(accountID, actorID int64, reviewer, decision, note string) error {
+	note = strings.TrimSpace(note)
+	if decision != "APPROVED" && decision != "REJECTED" {
+		return errors.New("请选择通过或驳回")
+	}
+	if decision == "REJECTED" && note == "" {
+		return errors.New("驳回时必须填写原因")
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var orgID, srcID int64
+	var status, revState string
+	if err := tx.QueryRow(`SELECT org_id, source_row_id, status, review_state FROM quark_accounts WHERE id = ?`, accountID).Scan(&orgID, &srcID, &status, &revState); err != nil {
+		return errors.New("账号不存在")
+	}
+	if status != "READY" || revState != "PENDING" {
+		return errors.New("该账号已处理，请刷新待审列表")
+	}
+	nextStatus := status
+	if decision == "REJECTED" {
+		nextStatus = "REJECTED"
+	}
+	if _, err := tx.Exec(`UPDATE quark_accounts SET review_state = ?, status = ?, reason = ? WHERE id = ?`, decision, nextStatus, note, accountID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO quark_account_reviews (account_id, org_id, actor_id, reviewer, decision, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		accountID, orgID, actorID, reviewer, decision, note, time.Now().UnixMilli(),
+	); err != nil {
+		return err
+	}
+	if decision == "REJECTED" {
+		_, _ = tx.Exec(`DELETE FROM quark_dedup_keys WHERE source_row_id = ? AND export_id = 0`, srcID)
+	}
+	return tx.Commit()
+}
+
+// RevertQuarkAccountReview 导出交付前将已终审账号撤回待终审队列（若原为驳回则检查并恢复未冲突查重键）
+func (s *Store) RevertQuarkAccountReview(accountID, actorID int64, reviewer string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var orgID, srcID int64
+	var plat, aid, urlKey, status, revState string
+	if err := tx.QueryRow(`
+		SELECT org_id, source_row_id, platform, account_id, url_key, status, review_state
+		FROM quark_accounts WHERE id = ?`, accountID,
+	).Scan(&orgID, &srcID, &plat, &aid, &urlKey, &status, &revState); err != nil {
+		return errors.New("账号不存在")
+	}
+	if status == "EXPORTED" {
+		return errors.New("该账号已导出交付给客户，无法撤回终审结论")
+	}
+	if status == "READY" && revState == "PENDING" {
+		return errors.New("该账号当前已在待终审队列中")
+	}
+	if status == "REJECTED" || revState == "REJECTED" {
+		if aid != "" {
+			var c int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'ID' AND LOWER(key_val) = LOWER(?) AND source_row_id <> ?`, plat, aid, srcID).Scan(&c)
+			if c > 0 {
+				return errors.New("该账号 ID 查重键已被后续提报占用，无法撤回待审")
+			}
+		}
+		if urlKey != "" {
+			var c int
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'URL' AND key_val = ? AND source_row_id <> ?`, plat, urlKey, srcID).Scan(&c)
+			if c > 0 {
+				return errors.New("该账号主页查重键已被后续提报占用，无法撤回待审")
+			}
+		}
+		if aid != "" {
+			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'ID', ?, ?, 0, 0)`, plat, strings.ToLower(aid), srcID)
+		}
+		if urlKey != "" {
+			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'URL', ?, ?, 0, 0)`, plat, urlKey, srcID)
+		}
+	}
+	if _, err := tx.Exec(`UPDATE quark_accounts SET status = 'READY', review_state = 'PENDING', reason = '' WHERE id = ?`, accountID); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO quark_account_reviews (account_id, org_id, actor_id, reviewer, decision, note, created_at) VALUES (?, ?, ?, ?, 'REVERT', '撤回至待终审重新核验', ?)`,
+		accountID, orgID, actorID, reviewer, time.Now().UnixMilli(),
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// BatchReviewQuarkAccounts 两步安全批量终审（核对显式 ID 集合与 expectedCount，防止并发错审）
+func (s *Store) BatchReviewQuarkAccounts(ids []int64, expectedCount int, actorID int64, reviewer, decision, note string) (int, error) {
+	note = strings.TrimSpace(note)
+	if len(ids) == 0 || len(ids) > 2000 {
+		return 0, errors.New("单次批量审核数量须在 1-2000 条之间")
+	}
+	if expectedCount != len(ids) {
+		return 0, errors.New("预览范围数量与提交集合不一致，请重新预览")
+	}
+	if decision != "APPROVED" && decision != "REJECTED" {
+		return 0, errors.New("请选择通过或驳回")
+	}
+	if decision == "REJECTED" && note == "" {
+		return 0, errors.New("批量驳回必须填写原因")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UnixMilli()
+	for _, id := range ids {
+		var orgID, srcID int64
+		var status, revState string
+		if err := tx.QueryRow(`SELECT org_id, source_row_id, status, review_state FROM quark_accounts WHERE id = ?`, id).Scan(&orgID, &srcID, &status, &revState); err != nil {
+			return 0, errors.New("部分账号不存在，请刷新预览")
+		}
+		if status != "READY" || revState != "PENDING" {
+			return 0, errors.New("待审集合中有账号已被其他人处理，整批已取消，请刷新重新预览")
+		}
+		nextStatus := "READY"
+		if decision == "REJECTED" {
+			nextStatus = "REJECTED"
+		}
+		if _, err := tx.Exec(`UPDATE quark_accounts SET review_state = ?, status = ?, reason = ? WHERE id = ?`, decision, nextStatus, note, id); err != nil {
+			return 0, err
+		}
+		if _, err := tx.Exec(`INSERT INTO quark_account_reviews (account_id, org_id, actor_id, reviewer, decision, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			id, orgID, actorID, reviewer, decision, note, now,
+		); err != nil {
+			return 0, err
+		}
+		if decision == "REJECTED" {
+			_, _ = tx.Exec(`DELETE FROM quark_dedup_keys WHERE source_row_id = ? AND export_id = 0`, srcID)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	return len(ids), nil
+}
+
+func (s *Store) ListQuarkReviewLogs(orgID int64, decision, keyword string, page, limit int) ([]model.QuarkReviewLog, int, error) {
+	conds := []string{"1=1"}
+	args := []any{}
+	if orgID > 0 {
+		conds = append(conds, "l.org_id = ?")
+		args = append(args, orgID)
+	}
+	if decision != "" {
+		conds = append(conds, "l.decision = ?")
+		args = append(args, decision)
+	}
+	needAccJoin := false
+	if q := strings.TrimSpace(keyword); q != "" {
+		needAccJoin = true
+		like := "%" + q + "%"
+		conds = append(conds, "(a.nickname LIKE ? OR a.account_id LIKE ? OR l.reviewer LIKE ?)")
+		args = append(args, like, like, like)
+	}
+	where := strings.Join(conds, " AND ")
+	var total int
+	if needAccJoin {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_account_reviews l JOIN quark_accounts a ON a.id = l.account_id WHERE `+where, args...).Scan(&total)
+	} else {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_account_reviews l WHERE `+where, args...).Scan(&total)
+	}
+
+	if limit <= 0 || limit > 500 {
+		limit = 50
+	}
+	offset := 0
+	if page > 1 {
+		offset = (page - 1) * limit
+	}
+	qArgs := append(slices.Clone(args), limit, offset)
+	var sqlText string
+	if needAccJoin {
+		sqlText = `
+			SELECT l.id, l.account_id, a.platform, a.nickname, a.account_id, a.homepage, COALESCE(o.name, ''), l.reviewer, l.decision, l.note, a.status, a.review_state, l.created_at
+			FROM quark_account_reviews l
+			JOIN quark_accounts a ON a.id = l.account_id
+			LEFT JOIN quark_orgs o ON o.id = l.org_id
+			WHERE ` + where + ` ORDER BY l.id DESC LIMIT ? OFFSET ?`
+	} else {
+		sqlText = `
+			SELECT l.id, l.account_id, COALESCE(a.platform, ''), COALESCE(a.nickname, ''), COALESCE(a.account_id, ''), COALESCE(a.homepage, ''), COALESCE(o.name, ''), l.reviewer, l.decision, l.note, COALESCE(a.status, ''), COALESCE(a.review_state, ''), l.created_at
+			FROM (SELECT l.id FROM quark_account_reviews l WHERE ` + where + ` ORDER BY l.id DESC LIMIT ? OFFSET ?) p
+			JOIN quark_account_reviews l ON l.id = p.id
+			LEFT JOIN quark_accounts a ON a.id = l.account_id
+			LEFT JOIN quark_orgs o ON o.id = l.org_id
+			ORDER BY l.id DESC`
+	}
+	rows, err := s.db.Query(sqlText, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkReviewLog, 0)
+	for rows.Next() {
+		var r model.QuarkReviewLog
+		if err := rows.Scan(&r.ID, &r.AccountID, &r.Platform, &r.Nickname, &r.ExtID, &r.Homepage, &r.OrgName, &r.Reviewer, &r.Decision, &r.Note, &r.AccountStatus, &r.ReviewState, &r.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, r)
+	}
+	return out, total, nil
+}
+
+// ListBatchRejectedAccounts 查询某导入批次在入库后（终审或导出复核）被驳回的账号明细
+func (s *Store) ListBatchRejectedAccounts(batchID int64) ([]model.QuarkSourceRow, error) {
+	rows, err := s.db.Query(`
+		SELECT s.batch_id, COALESCE(o.name, ''), s.row_no, a.platform, a.nickname, a.account_id, a.homepage, a.reason
+		FROM quark_accounts a
+		JOIN quark_source_rows s ON s.id = a.source_row_id
+		LEFT JOIN quark_orgs o ON o.id = a.org_id
+		WHERE s.batch_id = ? AND s.outcome = 'ACCEPTED' AND a.status = 'REJECTED'
+		ORDER BY s.row_no ASC`, batchID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkSourceRow, 0)
+	for rows.Next() {
+		var r model.QuarkSourceRow
+		if err := rows.Scan(&r.BatchID, &r.OrgName, &r.RowNo, &r.Platform, &r.Nickname, &r.AccountID, &r.Homepage, &r.Reason); err != nil {
+			return nil, err
+		}
+		r.Outcome = "REJECTED_AFTER_IMPORT"
+		out = append(out, r)
+	}
+	return out, nil
+}
+
+// CreateDeliveryExport 导出全部「终审通过且未导出」的账号为标准 4 列文本 ID XLSX
+func (s *Store) CreateDeliveryExport(actorID int64, actorName, requestKey, note string, autoConfirm bool) (*model.QuarkExportBatch, error) {
+	if requestKey == "" {
+		requestKey = fmt.Sprintf("exp-%d-%d", actorID, time.Now().UnixNano())
+	}
+	var existing model.QuarkExportBatch
+	var autoInt int
+	if err := s.db.QueryRow(`SELECT id, actor_id, actor_name, request_key, auto_confirm, note, accepted, rejected, org_name, created_at FROM quark_exports WHERE actor_id = ? AND request_key = ?`, actorID, requestKey).Scan(
+		&existing.ID, &existing.ActorID, &existing.ActorName, &existing.RequestKey, &autoInt, &existing.Note, &existing.Accepted, &existing.Rejected, &existing.OrgName, &existing.CreatedAt,
+	); err == nil {
+		existing.AutoConfirm = autoInt == 1
+		existing.BatchDay = time.UnixMilli(existing.CreatedAt).Format("2006-01-02")
+		return &existing, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	rows, err := tx.Query(`
+		SELECT a.id, a.source_row_id, a.platform, a.nickname, a.account_id, a.homepage, a.url_key, COALESCE(o.name, '')
+		FROM quark_accounts a
+		LEFT JOIN quark_orgs o ON o.id = a.org_id
+		WHERE a.status = 'READY' AND a.review_state = 'APPROVED'
+		ORDER BY a.id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	type cand struct {
+		id, src                     int64
+		pl, nick, aid, url, key, on string
+	}
+	cands := []cand{}
+	for rows.Next() {
+		var c cand
+		if err := rows.Scan(&c.id, &c.src, &c.pl, &c.nick, &c.aid, &c.url, &c.key, &c.on); err == nil {
+			cands = append(cands, c)
+		}
+	}
+	rows.Close()
+	if len(cands) == 0 {
+		return &model.QuarkExportBatch{
+			Accepted: 0, Rejected: 0, AutoConfirm: autoConfirm, Note: note,
+			BatchDay: time.Now().Format("2006-01-02"), CreatedAt: time.Now().UnixMilli(),
+		}, nil
+	}
+
+	var okRows []cand
+	var rejected int
+	orgSet := map[string]bool{}
+	seenBatch := map[string]int64{}
+
+	for _, c := range cands {
+		var conflict int
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND ((kind = 'ID' AND LOWER(key_val) = LOWER(?)) OR (kind = 'URL' AND key_val = ?)) AND source_row_id <> ?`,
+			c.pl, c.aid, c.key, c.src,
+		).Scan(&conflict)
+		idK := c.pl + "|ID|" + strings.ToLower(c.aid)
+		urlK := c.pl + "|URL|" + c.key
+		if conflict > 0 || (seenBatch[idK] > 0 && seenBatch[idK] != c.src) || (seenBatch[urlK] > 0 && seenBatch[urlK] != c.src) {
+			rejected++
+			_, _ = tx.Exec(`UPDATE quark_accounts SET status = 'REJECTED', reason = '导出复核命中历史/其他机构查重键' WHERE id = ?`, c.id)
+			_, _ = tx.Exec(`DELETE FROM quark_dedup_keys WHERE source_row_id = ? AND export_id = 0`, c.src)
+			continue
+		}
+		seenBatch[idK] = c.src
+		seenBatch[urlK] = c.src
+		okRows = append(okRows, c)
+		if c.on != "" {
+			orgSet[c.on] = true
+		}
+	}
+
+	if len(okRows) == 0 {
+		if err := tx.Commit(); err != nil {
+			return nil, err
+		}
+		return &model.QuarkExportBatch{
+			Accepted: 0, Rejected: rejected, AutoConfirm: autoConfirm, Note: note,
+			BatchDay: time.Now().Format("2006-01-02"), CreatedAt: time.Now().UnixMilli(),
+		}, nil
+	}
+
+	f := excelize.NewFile()
+	defer f.Close()
+	sheet := "工作表1"
+	_ = f.SetSheetName("Sheet1", sheet)
+	textFmt := "@"
+	textStyle, _ := f.NewStyle(&excelize.Style{CustomNumFmt: &textFmt})
+	_ = f.SetColStyle(sheet, "C", textStyle)
+	_ = f.SetColWidth(sheet, "A", "A", 14)
+	_ = f.SetColWidth(sheet, "B", "B", 24)
+	_ = f.SetColWidth(sheet, "C", "C", 28)
+	_ = f.SetColWidth(sheet, "D", "D", 54)
+	for i, h := range []string{"平台", "账号昵称", "账号id", "主页链接"} {
+		col, _ := excelize.ColumnNumberToName(i + 1)
+		_ = f.SetCellStr(sheet, col+"1", h)
+	}
+	for idx, r := range okRows {
+		rn := strconv.Itoa(idx + 2)
+		_ = f.SetCellStr(sheet, "A"+rn, r.pl)
+		_ = f.SetCellStr(sheet, "B"+rn, r.nick)
+		_ = f.SetCellStr(sheet, "C"+rn, r.aid)
+		_ = f.SetCellStr(sheet, "D"+rn, r.url)
+	}
+	buf, err := f.WriteToBuffer()
+	if err != nil {
+		return nil, err
+	}
+
+	orgs := make([]string, 0, len(orgSet))
+	for k := range orgSet {
+		orgs = append(orgs, k)
+	}
+	slices.Sort(orgs)
+	orgSummary := strings.Join(orgs, "、")
+	now := time.Now().UnixMilli()
+
+	expRes, err := tx.Exec(`
+		INSERT INTO quark_exports (actor_id, actor_name, request_key, auto_confirm, note, accepted, rejected, org_name, content, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		actorID, actorName, requestKey, boolToInt(autoConfirm), note, len(okRows), rejected, orgSummary, buf.Bytes(), now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	expID, _ := expRes.LastInsertId()
+
+	confInt := boolToInt(autoConfirm)
+	for _, r := range okRows {
+		_, _ = tx.Exec(`UPDATE quark_accounts SET status = 'EXPORTED' WHERE id = ?`, r.id)
+		_, _ = tx.Exec(`INSERT INTO quark_export_items (export_id, account_id) VALUES (?, ?)`, expID, r.id)
+		if r.aid != "" {
+			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'ID', ?, ?, ?, ?)`, r.pl, strings.ToLower(r.aid), r.src, expID, confInt)
+		}
+		if r.key != "" {
+			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'URL', ?, ?, ?, ?)`, r.pl, r.key, r.src, expID, confInt)
+		}
+		_, _ = tx.Exec(`UPDATE quark_dedup_keys SET export_id = ?, confirmed = ? WHERE source_row_id = ?`, expID, confInt, r.src)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &model.QuarkExportBatch{
+		ID: expID, ActorID: actorID, ActorName: actorName, RequestKey: requestKey,
+		AutoConfirm: autoConfirm, Note: note, Accepted: len(okRows), Rejected: rejected,
+		OrgName: orgSummary, BatchDay: time.UnixMilli(now).Format("2006-01-02"), CreatedAt: now,
+	}, nil
+}
+
+func (s *Store) ListQuarkExports() ([]model.QuarkExportBatch, error) {
+	rows, err := s.db.Query(`SELECT id, actor_id, actor_name, request_key, auto_confirm, note, accepted, rejected, org_name, created_at FROM quark_exports ORDER BY id DESC LIMIT 100`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkExportBatch, 0)
+	for rows.Next() {
+		var b model.QuarkExportBatch
+		var auto int
+		if err := rows.Scan(&b.ID, &b.ActorID, &b.ActorName, &b.RequestKey, &auto, &b.Note, &b.Accepted, &b.Rejected, &b.OrgName, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		b.AutoConfirm = auto == 1
+		b.BatchDay = time.UnixMilli(b.CreatedAt).Format("2006-01-02")
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+func (s *Store) GetQuarkExportBytes(id int64) ([]byte, error) {
+	var data []byte
+	err := s.db.QueryRow(`SELECT content FROM quark_exports WHERE id = ?`, id).Scan(&data)
+	return data, err
+}
+
+func (s *Store) ConfirmQuarkExport(id int64) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`UPDATE quark_exports SET auto_confirm = 1 WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`UPDATE quark_dedup_keys SET confirmed = 1 WHERE export_id = ?`, id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// ==================== 5. 16 列客户评级分发对准、冲突确认与人工修正 ====================
+
+func (s *Store) MatchDistributionRows(rows []model.DistributionRow) (model.DistributionSummary, []model.DistributionRow, error) {
+	today := time.Now().Format("2006-01-02")
+	sum := model.DistributionSummary{
+		TotalRows:         len(rows),
+		LevelStats:        map[string]int{},
+		OrgStats:          []model.OrgDistributeStat{},
+		HighlightColumns:  []string{"账号昵称", "主页链接", "小红书号/抖音号", "账号等级", "审核状态", "重复状态", "机审不通过原因", "备注"},
+		CurrentBeijingDay: today,
+	}
+	orgAgg := map[int64]*model.OrgDistributeStat{}
+
+	for i := range rows {
+		r := &rows[i]
+		if r.DistributeTime == "" {
+			r.DistributeTime = today
+		}
+		plat, canonical, _, nErr := quarknorm.NormalizeHomepage(r.Homepage, true)
+		if nErr != nil || canonical == "" {
+			sum.UnmatchedRows++
+			continue
+		}
+		if r.Platform == "" {
+			r.Platform = plat
+		}
+
+		// 1. 优先匹配 quark_accounts
+		var accID, orgID int64
+		var orgName, reporter, category, curLvl, curStatus, curReason, curNote string
+		var accStatus string
+		var manual int
+		qErr := s.db.QueryRow(`
+			SELECT a.id, a.org_id, COALESCE(o.name, ''), a.reporter, a.category, a.status,
+			       a.customer_manual, a.customer_level, a.customer_audit_status, a.customer_reject_reason, a.customer_note
+			FROM quark_accounts a
+			LEFT JOIN quark_orgs o ON o.id = a.org_id
+			WHERE a.url_key = ?
+			ORDER BY (a.status = 'REJECTED') ASC, a.id DESC LIMIT 1`, canonical).Scan(
+			&accID, &orgID, &orgName, &reporter, &category, &accStatus,
+			&manual, &curLvl, &curStatus, &curReason, &curNote,
+		)
+		if qErr == nil && accID > 0 {
+			r.Matched = true
+			r.MatchedFromAccounts = true
+			r.MatchedInternalID = accID
+			r.MatchedOrgID = orgID
+			r.MatchedOrgName = orgName
+			r.MatchedReporter = reporter
+			r.MatchedCategory = category
+			r.MatchedExported = accStatus == "EXPORTED"
+			cur := model.CustomerRatingState{Level: curLvl, AuditStatus: curStatus, RejectReason: curReason, Note: curNote}
+			r.CurrentRating = &cur
+			if manual == 1 && (r.Level != cur.Level || r.AuditStatus != cur.AuditStatus || r.RejectReason != cur.RejectReason || r.Note != cur.Note) {
+				r.Conflict = true
+				sum.ConflictRows++
+			}
+		} else {
+			// 2. 回落匹配历史库 quark_source_rows
+			var srcID int64
+			hErr := s.db.QueryRow(`
+				SELECT s.id, s.org_id, COALESCE(o.name, ''), s.reporter, s.category
+				FROM quark_source_rows s
+				LEFT JOIN quark_orgs o ON o.id = s.org_id
+				WHERE s.url_key = ? ORDER BY s.id ASC LIMIT 1`, canonical).Scan(
+				&srcID, &orgID, &orgName, &reporter, &category,
+			)
+			if hErr == nil && srcID > 0 {
+				r.Matched = true
+				r.MatchedFromAccounts = false
+				r.MatchedInternalID = srcID
+				r.MatchedOrgID = orgID
+				r.MatchedOrgName = orgName
+				r.MatchedReporter = reporter
+				r.MatchedCategory = category
+			}
+		}
+
+		if r.Matched {
+			sum.MatchedRows++
+			st := orgAgg[r.MatchedOrgID]
+			if st == nil {
+				st = &model.OrgDistributeStat{OrgID: r.MatchedOrgID, OrgName: r.MatchedOrgName}
+				orgAgg[r.MatchedOrgID] = st
+			}
+			st.Total++
+			switch r.AuditStatus {
+			case "审核通过":
+				st.Approved++
+			case "审核不通过":
+				st.Rejected++
+			default:
+				st.Pending++
+			}
+		} else {
+			sum.UnmatchedRows++
+		}
+
+		switch r.AuditStatus {
+		case "审核通过":
+			sum.ApprovedRows++
+		case "审核不通过":
+			sum.RejectedRows++
+		default:
+			sum.PendingRows++
+		}
+		if r.Level != "" {
+			sum.LevelStats[strings.ToUpper(r.Level)]++
+		}
+	}
+
+	for _, st := range orgAgg {
+		sum.OrgStats = append(sum.OrgStats, *st)
+	}
+	slices.SortFunc(sum.OrgStats, func(a, b model.OrgDistributeStat) int {
+		return b.Total - a.Total
+	})
+	return sum, rows, nil
+}
+
+func (s *Store) ConfirmDistributionBatch(actorID int64, actorName, filename string, rows []model.DistributionRow, overrideIDs []int64) (*model.DistributionBatch, error) {
+	_, matchedRows, err := s.MatchDistributionRows(rows)
+	if err != nil {
+		return nil, err
+	}
+	overrideSet := map[int64]bool{}
+	for _, id := range overrideIDs {
+		overrideSet[id] = true
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+
+	now := time.Now().UnixMilli()
+	today := time.Now().Format("2006-01-02")
+	var matched, synced, approved, rejected int
+
+	for _, r := range matchedRows {
+		if r.AuditStatus == "审核通过" {
+			approved++
+		} else if r.AuditStatus == "审核不通过" {
+			rejected++
+		}
+		if !r.Matched {
+			continue
+		}
+		matched++
+		if !r.MatchedFromAccounts || r.MatchedInternalID <= 0 {
+			continue
+		}
+		if r.Conflict && !overrideSet[r.MatchedInternalID] {
+			continue
+		}
+
+		distDay := r.DistributeTime
+		if distDay == "" {
+			distDay = today
+		}
+		lvl := strings.ToUpper(strings.TrimSpace(r.Level))
+
+		if r.Conflict && r.CurrentRating != nil {
+			bf, _ := json.Marshal(r.CurrentRating)
+			af, _ := json.Marshal(model.CustomerRatingState{Level: lvl, AuditStatus: r.AuditStatus, RejectReason: r.RejectReason, Note: r.Note})
+			_, _ = tx.Exec(`INSERT INTO quark_customer_edits (account_id, org_id, actor_id, actor_name, source, before_json, after_json, reason, created_at) VALUES (?, ?, ?, ?, 'SHEET_OVERRIDE', ?, ?, ?, ?)`,
+				r.MatchedInternalID, r.MatchedOrgID, actorID, actorName, string(bf), string(af), "上传评级表确认覆盖人工修正："+filename, now,
+			)
+		}
+
+		if _, err := tx.Exec(`
+			UPDATE quark_accounts SET
+				customer_level = ?, customer_audit_status = ?, distribute_time = ?,
+				customer_reject_reason = ?, customer_note = ?,
+				customer_manual = CASE WHEN ? THEN 0 ELSE customer_manual END,
+				distributed_at = ?
+			WHERE id = ?`,
+			lvl, r.AuditStatus, distDay, r.RejectReason, r.Note, r.Conflict, now, r.MatchedInternalID,
+		); err != nil {
+			return nil, err
+		}
+		synced++
+
+		if _, can, _, nErr := quarknorm.NormalizeHomepage(r.Homepage, true); nErr == nil && can != "" && lvl != "" {
+			_, _ = tx.Exec(`
+				INSERT INTO quark_rating_calibration (url_key, platform, homepage, nickname, level, audit_status, updated_at)
+				VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(url_key) DO UPDATE SET level = excluded.level, audit_status = excluded.audit_status, updated_at = excluded.updated_at`,
+				can, r.Platform, can, r.Nickname, lvl, r.AuditStatus, now,
+			)
+		}
+	}
+
+	bRes, err := tx.Exec(`
+		INSERT INTO quark_distribution_batches (actor_id, actor_name, filename, total, matched, synced, approved, rejected, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		actorID, actorName, filename, len(matchedRows), matched, synced, approved, rejected, now,
+	)
+	if err != nil {
+		return nil, err
+	}
+	bID, _ := bRes.LastInsertId()
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return &model.DistributionBatch{
+		ID: bID, ActorName: actorName, Filename: filename,
+		Total: len(matchedRows), Matched: matched, Synced: synced, Approved: approved, Rejected: rejected, CreatedAt: now,
+	}, nil
+}
+
+func (s *Store) ListDistributionBatches() ([]model.DistributionBatch, error) {
+	rows, err := s.db.Query(`SELECT id, actor_name, filename, total, matched, synced, approved, rejected, created_at FROM quark_distribution_batches ORDER BY id DESC LIMIT 50`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.DistributionBatch, 0)
+	for rows.Next() {
+		var b model.DistributionBatch
+		if err := rows.Scan(&b.ID, &b.ActorName, &b.Filename, &b.Total, &b.Matched, &b.Synced, &b.Approved, &b.Rejected, &b.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+func (s *Store) SaveCustomerRatingManual(accountID, actorID int64, actorName string, after model.CustomerRatingState, reason string) error {
+	after.Level = strings.ToUpper(strings.TrimSpace(after.Level))
+	after.AuditStatus = strings.TrimSpace(after.AuditStatus)
+	after.RejectReason = strings.TrimSpace(after.RejectReason)
+	after.Note = strings.TrimSpace(after.Note)
+	reason = strings.TrimSpace(reason)
+
+	if after.AuditStatus != "审核通过" && after.AuditStatus != "审核不通过" && after.AuditStatus != "待审核" {
+		return errors.New("请选择审核通过、审核不通过或待审核")
+	}
+	if after.Level != "" && !slices.Contains([]string{"S", "A", "B", "C", "D"}, after.Level) {
+		return errors.New("账号等级须为 S / A / B / C / D 或留空")
+	}
+	if after.AuditStatus == "审核不通过" && (after.RejectReason == "" || after.RejectReason == "-") {
+		return errors.New("审核不通过时必须填写不通过原因")
+	}
+	if after.AuditStatus != "审核不通过" && after.RejectReason == "" {
+		after.RejectReason = "-"
+	}
+	if reason == "" {
+		return errors.New("必须填写人工修正原因")
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	var orgID int64
+	var before model.CustomerRatingState
+	var distTime, plat, nick, urlKey string
+	if err := tx.QueryRow(`
+		SELECT org_id, customer_level, customer_audit_status, customer_reject_reason, customer_note, distribute_time, platform, nickname, url_key
+		FROM quark_accounts WHERE id = ?`, accountID).Scan(
+		&orgID, &before.Level, &before.AuditStatus, &before.RejectReason, &before.Note, &distTime, &plat, &nick, &urlKey,
+	); err != nil {
+		return errors.New("账号不存在")
+	}
+	if distTime == "" {
+		distTime = time.Now().Format("2006-01-02")
+	}
+	now := time.Now().UnixMilli()
+	if _, err := tx.Exec(`
+		UPDATE quark_accounts SET
+			customer_level = ?, customer_audit_status = ?, customer_reject_reason = ?, customer_note = ?,
+			distribute_time = ?, customer_manual = 1, customer_manual_at = ?
+		WHERE id = ?`,
+		after.Level, after.AuditStatus, after.RejectReason, after.Note, distTime, now, accountID,
+	); err != nil {
+		return err
+	}
+	if urlKey != "" {
+		_, _ = tx.Exec(`
+			INSERT INTO quark_rating_calibration (url_key, platform, homepage, nickname, level, audit_status, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(url_key) DO UPDATE SET level = excluded.level, audit_status = excluded.audit_status, updated_at = excluded.updated_at`,
+			urlKey, plat, urlKey, nick, after.Level, after.AuditStatus, now,
+		)
+	}
+	bf, _ := json.Marshal(before)
+	af, _ := json.Marshal(after)
+	if _, err := tx.Exec(`
+		INSERT INTO quark_customer_edits (account_id, org_id, actor_id, actor_name, source, before_json, after_json, reason, created_at)
+		VALUES (?, ?, ?, ?, 'MANUAL', ?, ?, ?, ?)`,
+		accountID, orgID, actorID, actorName, string(bf), string(af), reason, now,
+	); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func (s *Store) ListCustomerRatingHistory(accountID int64) ([]model.CustomerRatingEdit, error) {
+	rows, err := s.db.Query(`SELECT id, account_id, source, before_json, after_json, reason, actor_name, created_at FROM quark_customer_edits WHERE account_id = ? ORDER BY id DESC LIMIT 50`, accountID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.CustomerRatingEdit, 0)
+	for rows.Next() {
+		var e model.CustomerRatingEdit
+		var bf, af string
+		if err := rows.Scan(&e.ID, &e.AccountID, &e.Source, &bf, &af, &e.Reason, &e.ActorName, &e.CreatedAt); err != nil {
+			return nil, err
+		}
+		_ = json.Unmarshal([]byte(bf), &e.Before)
+		_ = json.Unmarshal([]byte(af), &e.After)
+		out = append(out, e)
+	}
+	return out, nil
+}
+
+// ListQuarkHistoryRecords 分页查询历史查重库有效记录
+func (s *Store) ListQuarkHistoryRecords(platform, keyword string, page, limit int) ([]model.QuarkHistoryRecord, int, error) {
+	conds := []string{"i.kind = 'HISTORY'", "s.outcome = 'ACCEPTED'"}
+	args := []any{}
+	if platform != "" && platform != "ALL" {
+		conds = append(conds, "s.platform = ?")
+		args = append(args, platform)
+	}
+	if keyword != "" {
+		like := "%" + keyword + "%"
+		conds = append(conds, "(s.nickname LIKE ? OR s.account_id LIKE ? OR s.homepage LIKE ?)")
+		args = append(args, like, like, like)
+	}
+	where := strings.Join(conds, " AND ")
+	var total int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_source_rows s JOIN quark_imports i ON i.id = s.batch_id WHERE `+where, args...).Scan(&total)
+
+	if limit <= 0 || limit > 100000 {
+		limit = 50
+	}
+	offset := 0
+	if page > 1 {
+		offset = (page - 1) * limit
+	}
+	qArgs := append(slices.Clone(args), limit, offset)
+	rows, err := s.db.Query(`
+		SELECT s.id, s.batch_id, i.filename, s.platform, s.nickname, s.account_id, s.homepage, i.created_at
+		FROM (
+			SELECT s.id
+			FROM quark_source_rows s
+			JOIN quark_imports i ON i.id = s.batch_id
+			WHERE `+where+`
+			ORDER BY s.id DESC
+			LIMIT ? OFFSET ?
+		) page
+		JOIN quark_source_rows s ON s.id = page.id
+		JOIN quark_imports i ON i.id = s.batch_id
+		ORDER BY s.id DESC`, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkHistoryRecord, 0)
+	for rows.Next() {
+		var rec model.QuarkHistoryRecord
+		if err := rows.Scan(&rec.ID, &rec.BatchID, &rec.Filename, &rec.Platform, &rec.Nickname, &rec.AccountID, &rec.Homepage, &rec.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, rec)
+	}
+	return out, total, nil
+}
+
+// GetQuarkDashboardAnalytics 提报数据看板多维指标（漏斗、等级分布、机构对比、制作人排行）
+func (s *Store) GetQuarkDashboardAnalytics(orgScope int64) (model.QuarkDashboardAnalytics, error) {
+	res := model.QuarkDashboardAnalytics{
+		LevelStats:    map[string]int{"S": 0, "A": 0, "B": 0, "C": 0, "D": 0},
+		Organizations: []model.QuarkDashboardOrgStat{},
+		Makers:        []model.QuarkDashboardMakerStat{},
+	}
+	sum, err := s.GetQuarkAccountSummary(orgScope)
+	if err != nil {
+		return res, err
+	}
+	res.Summary = sum
+
+	orgCond := "1=1"
+	orgArgs := []any{}
+	if orgScope != 0 {
+		orgCond = "a.org_id = ?"
+		orgArgs = append(orgArgs, orgScope)
+	}
+
+	lvlRows, err := s.db.Query(`
+		SELECT UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)), COUNT(*)
+		FROM quark_accounts a
+		WHERE `+orgCond+` AND a.customer_audit_status = '审核通过' AND TRIM(a.customer_level) <> ''
+		GROUP BY UPPER(SUBSTR(TRIM(a.customer_level), 1, 1))`, orgArgs...)
+	if err == nil {
+		for lvlRows.Next() {
+			var k string
+			var c int
+			if lvlRows.Scan(&k, &c) == nil && k != "" {
+				res.LevelStats[k] += c
+			}
+		}
+		lvlRows.Close()
+	}
+
+	oRows, err := s.db.Query(`
+		SELECT a.org_id, COALESCE(o.name, '未知机构'),
+		       COUNT(*),
+		       SUM(CASE WHEN a.status = 'READY' AND a.review_state = 'PENDING' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.status = 'EXPORTED' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.customer_audit_status = '审核通过' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.customer_audit_status = '审核不通过' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.customer_audit_status = '审核通过' AND UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) IN ('S', 'A') THEN 1 ELSE 0 END)
+		FROM quark_accounts a
+		LEFT JOIN quark_orgs o ON o.id = a.org_id
+		WHERE `+orgCond+`
+		GROUP BY a.org_id
+		ORDER BY COUNT(*) DESC`, orgArgs...)
+	if err == nil {
+		for oRows.Next() {
+			var st model.QuarkDashboardOrgStat
+			if oRows.Scan(
+				&st.OrgID, &st.OrgName, &st.Total, &st.PendingReview, &st.Approved,
+				&st.Rejected, &st.Exported, &st.Distributed, &st.CustomerApproved, &st.CustomerRejected, &st.CustomerSA,
+			) == nil {
+				res.Organizations = append(res.Organizations, st)
+			}
+		}
+		oRows.Close()
+	}
+
+	mRows, err := s.db.Query(`
+		SELECT a.org_id, COALESCE(o.name, ''), COALESCE(g.name, ''), COALESCE(NULLIF(TRIM(a.reporter), ''), COALESCE(u.nickname, '未署名')),
+		       COUNT(*),
+		       SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END),
+		       SUM(CASE WHEN a.customer_audit_status = '审核通过' THEN 1 ELSE 0 END)
+		FROM quark_accounts a
+		LEFT JOIN quark_orgs o ON o.id = a.org_id
+		LEFT JOIN quark_groups g ON g.id = a.group_id
+		LEFT JOIN users u ON u.id = a.actor_id
+		WHERE `+orgCond+`
+		GROUP BY a.org_id, a.group_id, COALESCE(NULLIF(TRIM(a.reporter), ''), COALESCE(u.nickname, '未署名'))
+		ORDER BY COUNT(*) DESC LIMIT 100`, orgArgs...)
+	if err == nil {
+		for mRows.Next() {
+			var m model.QuarkDashboardMakerStat
+			if mRows.Scan(&m.OrgID, &m.OrgName, &m.GroupName, &m.Reporter, &m.Total, &m.Approved, &m.Rejected, &m.Distributed, &m.CustomerApproved) == nil {
+				res.Makers = append(res.Makers, m)
+			}
+		}
+		mRows.Close()
+	}
+
+	return res, nil
+}
+
+// GetQuarkReviewFilterOptions 终审工作台筛选项统计（待审总数、按提交人、按日期）
+func (s *Store) GetQuarkReviewFilterOptions(orgID, groupID int64) (model.QuarkReviewFilterOptions, error) {
+	opts := model.QuarkReviewFilterOptions{}
+	conds := []string{"a.status = 'READY'", "a.review_state = 'PENDING'"}
+	args := []any{}
+	if orgID > 0 {
+		conds = append(conds, "a.org_id = ?")
+		args = append(args, orgID)
+	}
+	if groupID > 0 {
+		conds = append(conds, "a.group_id = ?")
+		args = append(args, groupID)
+	}
+	where := strings.Join(conds, " AND ")
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts a WHERE `+where, args...).Scan(&opts.Total)
+
+	uRows, err := s.db.Query(`
+		SELECT a.actor_id, COALESCE(NULLIF(u.nickname, ''), NULLIF(a.reporter, ''), '系统导入'), COUNT(*)
+		FROM quark_accounts a
+		LEFT JOIN users u ON u.id = a.actor_id
+		WHERE `+where+`
+		GROUP BY a.actor_id, COALESCE(NULLIF(u.nickname, ''), NULLIF(a.reporter, ''), '系统导入')
+		ORDER BY COUNT(*) DESC`, args...)
+	if err == nil {
+		for uRows.Next() {
+			var item struct {
+				ID    int64  `json:"id"`
+				Name  string `json:"name"`
+				Count int    `json:"count"`
+			}
+			if uRows.Scan(&item.ID, &item.Name, &item.Count) == nil {
+				opts.Users = append(opts.Users, item)
+			}
+		}
+		uRows.Close()
+	}
+
+	dRows, err := s.db.Query(`
+		SELECT strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch', '+8 hours') AS d, COUNT(*)
+		FROM quark_accounts a
+		WHERE `+where+`
+		GROUP BY d ORDER BY d DESC LIMIT 60`, args...)
+	if err == nil {
+		for dRows.Next() {
+			var item struct {
+				Date  string `json:"date"`
+				Count int    `json:"count"`
+			}
+			if dRows.Scan(&item.Date, &item.Count) == nil && item.Date != "" {
+				opts.Dates = append(opts.Dates, item)
+			}
+		}
+		dRows.Close()
+	}
+	return opts, nil
+}

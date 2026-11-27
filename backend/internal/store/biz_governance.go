@@ -1,0 +1,726 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+)
+
+// ==================== 通用子业务治理（供应商、作业日志、准入规则、业务看板） ====================
+
+func IsNonQuarkGovernanceBiz(bizLine string) bool {
+	return bizLine == "meituan_novel" || bizLine == "jd_graphic" || bizLine == "jd_video"
+}
+
+// ListBizSuppliers 查询指定业务线下的外部合作供应商机构（外部供应商视角仅见自身机构）
+func (s *Store) ListBizSuppliers(bizLine string, scopedOrgID int64) ([]model.QuarkOrg, error) {
+	if bizLine == "" {
+		bizLine = "quark_account"
+	}
+	conds := []string{"o.biz_line = ?", "o.kind = 'SUPPLIER'"}
+	args := []any{bizLine}
+	if scopedOrgID > 0 {
+		conds = append(conds, "o.id = ?")
+		args = append(args, scopedOrgID)
+	}
+
+	countExpr := `(SELECT COUNT(*) FROM quark_accounts a WHERE a.org_id = o.id)`
+	if bizLine == "meituan_novel" {
+		countExpr = `(SELECT COUNT(*) FROM books b WHERE b.org_id = o.id)`
+	} else if bizLine == "jd_graphic" {
+		countExpr = `(SELECT COUNT(*) FROM jd_contents j WHERE j.biz_type = 'graphic' AND j.org_id = o.id)`
+	} else if bizLine == "jd_video" {
+		countExpr = `(SELECT COUNT(*) FROM jd_contents j WHERE j.biz_type = 'video' AND j.org_id = o.id)`
+	}
+
+	sqlText := fmt.Sprintf(`
+		SELECT o.id, o.name, o.kind, o.biz_line, o.active, o.created_at,
+		       (SELECT COUNT(*) FROM quark_groups g WHERE g.org_id = o.id),
+		       (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
+		       %s
+		FROM quark_orgs o
+		WHERE %s
+		ORDER BY o.id DESC`, countExpr, strings.Join(conds, " AND "))
+
+	rows, err := s.db.Query(sqlText, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make([]model.QuarkOrg, 0)
+	for rows.Next() {
+		var o model.QuarkOrg
+		var active int
+		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
+			return nil, err
+		}
+		o.Active = active == 1
+		out = append(out, o)
+	}
+	return out, nil
+}
+
+func (s *Store) GetOrgByID(orgID int64) (*model.QuarkOrg, error) {
+	var o model.QuarkOrg
+	var active int
+	err := s.db.QueryRow(`SELECT id, name, kind, biz_line, active, created_at FROM quark_orgs WHERE id = ?`, orgID).Scan(
+		&o.ID, &o.Name, &o.Kind, &o.BizLine, &active, &o.CreatedAt,
+	)
+	if err != nil {
+		return nil, err
+	}
+	o.Active = active == 1
+	return &o, nil
+}
+
+func (s *Store) SaveBizSupplier(o model.QuarkOrg) (int64, error) {
+	name := strings.TrimSpace(o.Name)
+	if name == "" {
+		return 0, errors.New("供应商机构名称不能为空")
+	}
+	if o.BizLine == "" {
+		o.BizLine = "quark_account"
+	}
+	now := time.Now().UnixMilli()
+	if o.ID > 0 {
+		existing, err := s.GetOrgByID(o.ID)
+		if err != nil || existing == nil || existing.BizLine != o.BizLine {
+			return 0, errors.New("目标合作供应商不存在或不属于当前业务板块")
+		}
+		_, err = s.db.Exec(`UPDATE quark_orgs SET name = ?, active = ? WHERE id = ? AND biz_line = ?`, name, boolToInt(o.Active), o.ID, o.BizLine)
+		if err != nil && strings.Contains(err.Error(), "UNIQUE") {
+			return 0, errors.New("当前业务下已存在同名供应商机构，请勿重复创建")
+		}
+		return o.ID, err
+	}
+	res, err := s.db.Exec(`INSERT INTO quark_orgs (name, kind, biz_line, active, created_at) VALUES (?, 'SUPPLIER', ?, ?, ?)`, name, o.BizLine, boolToInt(o.Active), now)
+	if err != nil {
+		if strings.Contains(err.Error(), "UNIQUE") {
+			return 0, errors.New("当前业务下已存在同名供应商机构，请勿重复创建")
+		}
+		return 0, err
+	}
+	return res.LastInsertId()
+}
+
+func (s *Store) DeleteBizSupplier(id int64, bizLine string) error {
+	if id <= 1 {
+		return errors.New("系统保留自营机构不可删除")
+	}
+	existing, err := s.GetOrgByID(id)
+	if err != nil || existing == nil || existing.BizLine != bizLine {
+		return errors.New("待删除的供应商机构不存在")
+	}
+	var userCnt int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE org_id = ?`, id).Scan(&userCnt)
+	if userCnt > 0 {
+		return errors.New("该机构下仍有成员账号，请先移除成员或改为停用")
+	}
+	var refCnt int
+	if bizLine == "meituan_novel" {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM books WHERE org_id = ?`, id).Scan(&refCnt)
+	} else if bizLine == "jd_graphic" || bizLine == "jd_video" {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM jd_contents WHERE org_id = ?`, id).Scan(&refCnt)
+	} else {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts WHERE org_id = ?`, id).Scan(&refCnt)
+	}
+	if refCnt > 0 {
+		return errors.New("该机构已有历史供稿/提报数据，请停用而非删除")
+	}
+	_, _ = s.db.Exec(`DELETE FROM quark_groups WHERE org_id = ?`, id)
+	_, err = s.db.Exec(`DELETE FROM quark_orgs WHERE id = ?`, id)
+	return err
+}
+
+func (s *Store) ListBizGroups(bizLine string, orgID int64) ([]model.QuarkGroup, error) {
+	conds := []string{"o.biz_line = ?"}
+	args := []any{bizLine}
+	if orgID > 0 {
+		conds = append(conds, "g.org_id = ?")
+		args = append(args, orgID)
+	}
+	rows, err := s.db.Query(`
+		SELECT g.id, g.org_id, COALESCE(o.name, ''), g.name, g.created_at
+		FROM quark_groups g
+		JOIN quark_orgs o ON o.id = g.org_id
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY g.org_id ASC, g.id ASC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkGroup, 0)
+	for rows.Next() {
+		var g model.QuarkGroup
+		if err := rows.Scan(&g.ID, &g.OrgID, &g.OrgName, &g.Name, &g.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, g)
+	}
+	return out, nil
+}
+
+func (s *Store) ListBizSupplierUsers(bizLine string, orgID int64) ([]model.User, error) {
+	conds := []string{"u.org_id > 1", "u.role <> 'admin'", "o.biz_line = ?"}
+	args := []any{bizLine}
+	if orgID > 0 {
+		conds = append(conds, "u.org_id = ?")
+		args = append(args, orgID)
+	}
+	rows, err := s.db.Query(userSelectFrom+` WHERE `+strings.Join(conds, " AND ")+` ORDER BY u.id DESC`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.User, 0)
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, u)
+	}
+	return out, nil
+}
+
+// ==================== 作业与审核日志 ====================
+
+func (s *Store) RecordBizLog(bizLine string, orgID int64, orgName string, actorID int64, actorName, actionType, targetTitle, detail string) {
+	if orgID > 0 && orgName == "" {
+		_ = s.db.QueryRow(`SELECT name FROM quark_orgs WHERE id = ?`, orgID).Scan(&orgName)
+	}
+	_, _ = s.db.Exec(`
+		INSERT INTO biz_operation_logs (biz_line, org_id, org_name, actor_id, actor_name, action_type, target_title, detail, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		bizLine, orgID, orgName, actorID, actorName, actionType, targetTitle, detail, time.Now().UnixMilli(),
+	)
+}
+
+func (s *Store) ListBizLogs(bizLine string, orgID int64, actionType, keyword string, page, pageSize int) ([]model.BizOperationLog, int, error) {
+	conds := []string{"biz_line = ?"}
+	args := []any{bizLine}
+	if orgID > 0 {
+		conds = append(conds, "org_id = ?")
+		args = append(args, orgID)
+	}
+	if actionType != "" {
+		conds = append(conds, "action_type = ?")
+		args = append(args, actionType)
+	}
+	if q := strings.TrimSpace(keyword); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(actor_name LIKE ? OR target_title LIKE ? OR detail LIKE ? OR org_name LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+	where := strings.Join(conds, " AND ")
+
+	var total int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_operation_logs WHERE `+where, args...).Scan(&total)
+
+	if page <= 0 {
+		page = 1
+	}
+	if pageSize <= 0 || pageSize > 200 {
+		pageSize = 20
+	}
+	offset := (page - 1) * pageSize
+	qArgs := append(append([]any{}, args...), pageSize, offset)
+	rows, err := s.db.Query(`
+		SELECT id, biz_line, org_id, org_name, actor_id, actor_name, action_type, target_title, detail, created_at
+		FROM biz_operation_logs
+		WHERE `+where+`
+		ORDER BY id DESC
+		LIMIT ? OFFSET ?`, qArgs...)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	out := make([]model.BizOperationLog, 0)
+	for rows.Next() {
+		var it model.BizOperationLog
+		if err := rows.Scan(&it.ID, &it.BizLine, &it.OrgID, &it.OrgName, &it.ActorID, &it.ActorName, &it.ActionType, &it.TargetTitle, &it.Detail, &it.CreatedAt); err != nil {
+			return nil, 0, err
+		}
+		out = append(out, it)
+	}
+	return out, total, nil
+}
+
+// ==================== 业务规则配置与真实校验 ====================
+
+func (s *Store) GetBizRuleConfig(bizLine string) (model.BizRuleConfig, error) {
+	cfg := model.BizRuleConfig{BizLine: bizLine}
+	var rawJSON, updatedBy string
+	var updatedAt int64
+	err := s.db.QueryRow(`SELECT config_json, updated_by, updated_at FROM biz_rule_configs WHERE biz_line = ?`, bizLine).Scan(&rawJSON, &updatedBy, &updatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	_ = json.Unmarshal([]byte(rawJSON), &cfg)
+	cfg.BizLine = bizLine
+	cfg.UpdatedBy = updatedBy
+	cfg.UpdatedAt = updatedAt
+	return cfg, nil
+}
+
+func (s *Store) SaveBizRuleConfig(cfg model.BizRuleConfig) error {
+	if !IsNonQuarkGovernanceBiz(cfg.BizLine) {
+		return errors.New("不支持的业务规则类型")
+	}
+	if cfg.MinChapterWords < 0 || cfg.MinPublishChapters < 0 || cfg.MinImageCount < 0 || cfg.MinBodyWords < 0 || cfg.MinDurationSec < 0 || cfg.MaxDurationSec < 0 {
+		return errors.New("规则数值门槛不能为负数")
+	}
+	if cfg.MaxDurationSec > 0 && cfg.MinDurationSec > cfg.MaxDurationSec {
+		return errors.New("最短视频时长不能大于最长视频时长")
+	}
+	now := time.Now().UnixMilli()
+	cfg.UpdatedAt = now
+	rawBytes, _ := json.Marshal(cfg)
+	_, err := s.db.Exec(`
+		INSERT INTO biz_rule_configs (biz_line, config_json, updated_by, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(biz_line) DO UPDATE SET
+			config_json = excluded.config_json,
+			updated_by = excluded.updated_by,
+			updated_at = excluded.updated_at`,
+		cfg.BizLine, string(rawBytes), cfg.UpdatedBy, now,
+	)
+	return err
+}
+
+// CheckForbiddenWords 检查文本是否命中配置中的违禁词列表（支持中文/英文逗号与换行分隔）
+func CheckForbiddenWords(forbiddenRaw string, texts ...string) string {
+	raw := strings.NewReplacer("，", ",", "\n", ",", "\r", ",", "；", ",", ";", ",").Replace(forbiddenRaw)
+	if strings.TrimSpace(raw) == "" {
+		return ""
+	}
+	joined := strings.ToLower(strings.Join(texts, "\n"))
+	for _, token := range strings.Split(raw, ",") {
+		word := strings.TrimSpace(token)
+		if word == "" {
+			continue
+		}
+		if strings.Contains(joined, strings.ToLower(word)) {
+			return word
+		}
+	}
+	return ""
+}
+
+// ==================== 业务看板实时聚合 ====================
+
+func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (model.BizDashboardAnalytics, error) {
+	out := model.BizDashboardAnalytics{
+		BizLine:   bizLine,
+		Buckets:   make([]model.BizBucketStat, 0),
+		Suppliers: make([]model.BizSupplierStat, 0),
+		Creators:  make([]model.BizCreatorStat, 0),
+	}
+
+	suppliers, _ := s.ListBizSuppliers(bizLine, scopedOrgID)
+	out.SupplierCount = len(suppliers)
+
+	if bizLine == "meituan_novel" {
+		cond := "1=1"
+		args := []any{}
+		if scopedOrgID > 0 {
+			cond = "org_id = ?"
+			args = append(args, scopedOrgID)
+		}
+		_ = s.db.QueryRow(`
+			SELECT COUNT(*),
+			       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN audit_status = 'rejected' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN published_to_meituan = 1 THEN 1 ELSE 0 END), 0),
+			       COALESCE((SELECT COUNT(*) FROM chapters c JOIN books b2 ON b2.book_id = c.book_id WHERE `+cond+`), 0)
+			FROM books WHERE `+cond, append(args, args...)...).Scan(
+			&out.Total, &out.Pending, &out.Approved, &out.Rejected, &out.Online, &out.ExtraCount,
+		)
+		if out.Total > 0 {
+			out.PassRate = float64(int(float64(out.Approved)*1000/float64(out.Total))) / 10
+		}
+
+		// 频道分布
+		bRows, _ := s.db.Query(`SELECT COALESCE(NULLIF(cate1_name,''), '未分类'), COUNT(*) FROM books WHERE `+cond+` GROUP BY cate1_name ORDER BY COUNT(*) DESC`, args...)
+		if bRows != nil {
+			defer bRows.Close()
+			for bRows.Next() {
+				var bk model.BizBucketStat
+				if err := bRows.Scan(&bk.Name, &bk.Count); err == nil {
+					out.Buckets = append(out.Buckets, bk)
+				}
+			}
+		}
+
+		// 供应商贡献统计（仅内部视角或单机构视角）
+		sRows, _ := s.db.Query(`
+			SELECT b.org_id,
+			       CASE WHEN b.org_id > 0 THEN COALESCE(NULLIF(b.org_name,''), COALESCE(o.name, '合作机构')) ELSE '贝壳自营团队' END,
+			       COUNT(*),
+			       COALESCE(SUM(CASE WHEN b.audit_status = 'pending' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN b.audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN b.audit_status = 'rejected' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN b.published_to_meituan = 1 THEN 1 ELSE 0 END), 0)
+			FROM books b
+			LEFT JOIN quark_orgs o ON o.id = b.org_id
+			WHERE `+strings.ReplaceAll(cond, "org_id", "b.org_id")+`
+			GROUP BY b.org_id
+			ORDER BY COUNT(*) DESC`, args...)
+		if sRows != nil {
+			defer sRows.Close()
+			for sRows.Next() {
+				var sp model.BizSupplierStat
+				if err := sRows.Scan(&sp.OrgID, &sp.OrgName, &sp.Total, &sp.Pending, &sp.Approved, &sp.Rejected, &sp.Online); err == nil {
+					out.Suppliers = append(out.Suppliers, sp)
+				}
+			}
+		}
+
+		// 供稿运营 / 作者产出排行
+		cRows, _ := s.db.Query(`
+			SELECT COALESCE(NULLIF(uploader_name,''), COALESCE(NULLIF(author_name,''), '运营成员')),
+			       CASE WHEN org_id > 0 THEN COALESCE(NULLIF(org_name,''), '合作机构') ELSE '贝壳自营团队' END,
+			       COUNT(*),
+			       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN published_to_meituan = 1 THEN 1 ELSE 0 END), 0)
+			FROM books WHERE `+cond+`
+			GROUP BY COALESCE(NULLIF(uploader_name,''), COALESCE(NULLIF(author_name,''), '运营成员')), org_id
+			ORDER BY COUNT(*) DESC LIMIT 20`, args...)
+		if cRows != nil {
+			defer cRows.Close()
+			for cRows.Next() {
+				var cs model.BizCreatorStat
+				if err := cRows.Scan(&cs.CreatorName, &cs.OrgName, &cs.Total, &cs.Approved, &cs.Online); err == nil {
+					out.Creators = append(out.Creators, cs)
+				}
+			}
+		}
+		return out, nil
+	}
+
+	// 京东图文 / 京东视频
+	jdType := "graphic"
+	if bizLine == "jd_video" {
+		jdType = "video"
+	}
+	cond := "biz_type = ?"
+	args := []any{jdType}
+	if scopedOrgID > 0 {
+		cond += " AND org_id = ?"
+		args = append(args, scopedOrgID)
+	}
+	_ = s.db.QueryRow(`
+		SELECT COUNT(*),
+		       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN audit_status = 'rejected' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN published_online = 1 THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN media_count > 0 THEN 1 ELSE 0 END), 0)
+		FROM jd_contents WHERE `+cond, args...).Scan(
+		&out.Total, &out.Pending, &out.Approved, &out.Rejected, &out.Online, &out.ExtraCount,
+	)
+	if out.Total > 0 {
+		out.PassRate = float64(int(float64(out.Approved)*1000/float64(out.Total))) / 10
+	}
+
+	bRows, _ := s.db.Query(`SELECT COALESCE(NULLIF(channel,''), '未分配阵地'), COUNT(*) FROM jd_contents WHERE `+cond+` GROUP BY channel ORDER BY COUNT(*) DESC`, args...)
+	if bRows != nil {
+		defer bRows.Close()
+		for bRows.Next() {
+			var bk model.BizBucketStat
+			if err := bRows.Scan(&bk.Name, &bk.Count); err == nil {
+				out.Buckets = append(out.Buckets, bk)
+			}
+		}
+	}
+
+	sRows, _ := s.db.Query(`
+		SELECT j.org_id,
+		       CASE WHEN j.org_id > 0 THEN COALESCE(NULLIF(j.org_name,''), COALESCE(o.name, '合作机构')) ELSE '贝壳自营团队' END,
+		       COUNT(*),
+		       COALESCE(SUM(CASE WHEN j.audit_status = 'pending' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN j.audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN j.audit_status = 'rejected' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN j.published_online = 1 THEN 1 ELSE 0 END), 0)
+		FROM jd_contents j
+		LEFT JOIN quark_orgs o ON o.id = j.org_id
+		WHERE j.biz_type = ?`+func() string { if scopedOrgID > 0 { return " AND j.org_id = ?" }; return "" }()+`
+		GROUP BY j.org_id
+		ORDER BY COUNT(*) DESC`, args...)
+	if sRows != nil {
+		defer sRows.Close()
+		for sRows.Next() {
+			var sp model.BizSupplierStat
+			if err := sRows.Scan(&sp.OrgID, &sp.OrgName, &sp.Total, &sp.Pending, &sp.Approved, &sp.Rejected, &sp.Online); err == nil {
+				out.Suppliers = append(out.Suppliers, sp)
+			}
+		}
+	}
+
+	cRows, _ := s.db.Query(`
+		SELECT COALESCE(NULLIF(uploader_name,''), '运营成员'),
+		       CASE WHEN org_id > 0 THEN COALESCE(NULLIF(org_name,''), '合作机构') ELSE '贝壳自营团队' END,
+		       COUNT(*),
+		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN published_online = 1 THEN 1 ELSE 0 END), 0)
+		FROM jd_contents WHERE `+cond+`
+		GROUP BY uploader_name, org_id
+		ORDER BY COUNT(*) DESC LIMIT 20`, args...)
+	if cRows != nil {
+		defer cRows.Close()
+		for cRows.Next() {
+			var cs model.BizCreatorStat
+			if err := cRows.Scan(&cs.CreatorName, &cs.OrgName, &cs.Total, &cs.Approved, &cs.Online); err == nil {
+				out.Creators = append(out.Creators, cs)
+			}
+		}
+	}
+
+	return out, nil
+}
+
+type adminBizMeta struct {
+	DeptCode      string
+	DeptLabel     string
+	BizLine       string
+	ProjectLabel  string
+	BizLabel      string
+	SupplierLabel string
+	UnitLabel     string
+	ManagePath    string
+}
+
+var adminBizOrder = []adminBizMeta{
+	{DeptCode: "ali", DeptLabel: "阿里业务部", BizLine: "quark_account", ProjectLabel: "夸克引入", BizLabel: "阿里业务部 · 夸克引入", SupplierLabel: "阿里业务部 · 夸克引入供应商", UnitLabel: "个账号", ManagePath: "/ali/quark/manage/suppliers"},
+	{DeptCode: "meituan", DeptLabel: "美团业务部", BizLine: "meituan_novel", ProjectLabel: "美团小说", BizLabel: "美团业务部 · 美团小说", SupplierLabel: "美团业务部 · 美团小说供应商", UnitLabel: "本书籍", ManagePath: "/meituan/novel/manage/suppliers"},
+	{DeptCode: "jd", DeptLabel: "京东业务部", BizLine: "jd_graphic", ProjectLabel: "京东图文", BizLabel: "京东业务部 · 京东图文", SupplierLabel: "京东业务部 · 京东图文供应商", UnitLabel: "篇图文", ManagePath: "/jd/graphic/manage/suppliers"},
+	{DeptCode: "jd", DeptLabel: "京东业务部", BizLine: "jd_video", ProjectLabel: "京东视频", BizLabel: "京东业务部 · 京东视频", SupplierLabel: "京东业务部 · 京东视频供应商", UnitLabel: "条视频", ManagePath: "/jd/video/manage/suppliers"},
+}
+
+func findAdminBizMeta(bizLine string) adminBizMeta {
+	for _, m := range adminBizOrder {
+		if m.BizLine == bizLine {
+			return m
+		}
+	}
+	return adminBizOrder[0]
+}
+
+// GetAdminSuppliersOverview 超级管理员跨业务汇总全平台合作供应商统计（各业务严格分离统计）
+func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error) {
+	out := model.AdminSuppliersOverview{
+		ByBiz:         make([]model.AdminBizSupplierSummary, 0, len(adminBizOrder)),
+		Organizations: make([]model.AdminSupplierOrgItem, 0),
+		Users:         make([]model.AdminSupplierUserItem, 0),
+	}
+
+	summaryIdx := make(map[string]int, len(adminBizOrder))
+	for i, m := range adminBizOrder {
+		summaryIdx[m.BizLine] = i
+		out.ByBiz = append(out.ByBiz, model.AdminBizSupplierSummary{
+			DeptCode:     m.DeptCode,
+			DeptLabel:    m.DeptLabel,
+			BizLine:      m.BizLine,
+			ProjectLabel: m.ProjectLabel,
+			BizLabel:     m.BizLabel,
+			UnitLabel:    m.UnitLabel,
+			ManagePath:   m.ManagePath,
+		})
+	}
+
+	type orgCounts struct {
+		Total    int
+		Approved int
+		Online   int
+	}
+	qkStats := map[int64]orgCounts{}
+	if rows, err := s.db.Query(`
+		SELECT org_id, COUNT(*),
+		       COALESCE(SUM(CASE WHEN review_state = 'APPROVED' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN customer_audit_status = '审核通过' THEN 1 ELSE 0 END), 0)
+		FROM quark_accounts
+		WHERE org_id > 1
+		GROUP BY org_id`); err == nil {
+		for rows.Next() {
+			var orgID int64
+			var c orgCounts
+			if rows.Scan(&orgID, &c.Total, &c.Approved, &c.Online) == nil {
+				qkStats[orgID] = c
+			}
+		}
+		rows.Close()
+	}
+
+	mtStats := map[int64]orgCounts{}
+	if rows, err := s.db.Query(`
+		SELECT org_id, COUNT(*),
+		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN published_to_meituan = 1 THEN 1 ELSE 0 END), 0)
+		FROM books
+		WHERE org_id > 1
+		GROUP BY org_id`); err == nil {
+		for rows.Next() {
+			var orgID int64
+			var c orgCounts
+			if rows.Scan(&orgID, &c.Total, &c.Approved, &c.Online) == nil {
+				mtStats[orgID] = c
+			}
+		}
+		rows.Close()
+	}
+
+	jdGraphicStats := map[int64]orgCounts{}
+	jdVideoStats := map[int64]orgCounts{}
+	if rows, err := s.db.Query(`
+		SELECT biz_type, org_id, COUNT(*),
+		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN published_online = 1 THEN 1 ELSE 0 END), 0)
+		FROM jd_contents
+		WHERE org_id > 1
+		GROUP BY biz_type, org_id`); err == nil {
+		for rows.Next() {
+			var bizType string
+			var orgID int64
+			var c orgCounts
+			if rows.Scan(&bizType, &orgID, &c.Total, &c.Approved, &c.Online) == nil {
+				if bizType == "jd_video" {
+					jdVideoStats[orgID] = c
+				} else {
+					jdGraphicStats[orgID] = c
+				}
+			}
+		}
+		rows.Close()
+	}
+
+	groupCountByOrg := map[int64]int{}
+	if rows, err := s.db.Query(`SELECT org_id, COUNT(*) FROM quark_groups GROUP BY org_id`); err == nil {
+		for rows.Next() {
+			var oid int64
+			var cnt int
+			if rows.Scan(&oid, &cnt) == nil {
+				groupCountByOrg[oid] = cnt
+			}
+		}
+		rows.Close()
+	}
+
+	userCountByOrg := map[int64]int{}
+	if rows, err := s.db.Query(`SELECT org_id, COUNT(*) FROM users WHERE org_id > 1 AND role <> 'admin' GROUP BY org_id`); err == nil {
+		for rows.Next() {
+			var oid int64
+			var cnt int
+			if rows.Scan(&oid, &cnt) == nil {
+				userCountByOrg[oid] = cnt
+			}
+		}
+		rows.Close()
+	}
+
+	orgBizMap := map[int64]string{}
+	oRows, err := s.db.Query(`
+		SELECT id, name, COALESCE(NULLIF(biz_line, ''), 'quark_account'), active, created_at
+		FROM quark_orgs
+		WHERE kind = 'SUPPLIER'
+		ORDER BY CASE COALESCE(NULLIF(biz_line, ''), 'quark_account')
+			WHEN 'quark_account' THEN 1
+			WHEN 'meituan_novel' THEN 2
+			WHEN 'jd_graphic' THEN 3
+			WHEN 'jd_video' THEN 4
+			ELSE 5 END, id ASC`)
+	if err != nil {
+		return out, err
+	}
+	defer oRows.Close()
+
+	for oRows.Next() {
+		var item model.AdminSupplierOrgItem
+		var activeInt int
+		if err := oRows.Scan(&item.ID, &item.Name, &item.BizLine, &activeInt, &item.CreatedAt); err != nil {
+			continue
+		}
+		meta := findAdminBizMeta(item.BizLine)
+		item.DeptCode = meta.DeptCode
+		item.DeptLabel = meta.DeptLabel
+		item.BizLine = meta.BizLine
+		item.ProjectLabel = meta.ProjectLabel
+		item.BizLabel = meta.BizLabel
+		item.UnitLabel = meta.UnitLabel
+		item.ManagePath = meta.ManagePath
+		item.Active = activeInt == 1
+		item.GroupCount = groupCountByOrg[item.ID]
+		item.UserCount = userCountByOrg[item.ID]
+		orgBizMap[item.ID] = item.BizLine
+
+		var st orgCounts
+		switch item.BizLine {
+		case "meituan_novel":
+			st = mtStats[item.ID]
+		case "jd_graphic":
+			st = jdGraphicStats[item.ID]
+		case "jd_video":
+			st = jdVideoStats[item.ID]
+		default:
+			st = qkStats[item.ID]
+		}
+		item.TotalSubmitted = st.Total
+		item.TotalApproved = st.Approved
+		item.TotalOnline = st.Online
+		out.Organizations = append(out.Organizations, item)
+
+		idx := summaryIdx[item.BizLine]
+		out.ByBiz[idx].OrgCount++
+		if item.Active {
+			out.ByBiz[idx].ActiveOrgCount++
+			out.ActiveOrgs++
+		}
+		out.ByBiz[idx].GroupCount += item.GroupCount
+		out.ByBiz[idx].UserCount += item.UserCount
+		out.ByBiz[idx].TotalSubmitted += item.TotalSubmitted
+		out.ByBiz[idx].TotalApproved += item.TotalApproved
+		out.ByBiz[idx].TotalOnline += item.TotalOnline
+
+		out.TotalOrgs++
+		out.TotalGroups += item.GroupCount
+		out.TotalSubmitted += item.TotalSubmitted
+		out.TotalApproved += item.TotalApproved
+		out.TotalOnline += item.TotalOnline
+	}
+
+	allUsers, err := s.ListUsers()
+	if err == nil {
+		for _, u := range allUsers {
+			if u.Role == "admin" || (u.BizLine != "quark_supplier" && u.OrgID <= 1) {
+				continue
+			}
+			bizLine := orgBizMap[u.OrgID]
+			if bizLine == "" {
+				if u.BizLine == "quark_supplier" || u.BizLine == "quark_account" || u.BizLine == "" {
+					bizLine = "quark_account"
+				} else {
+					bizLine = u.BizLine
+				}
+			}
+			meta := findAdminBizMeta(bizLine)
+			out.Users = append(out.Users, model.AdminSupplierUserItem{
+				User:             u,
+				SupplierBizLine:  meta.BizLine,
+				SupplierBizLabel: meta.SupplierLabel,
+				ManagePath:       meta.ManagePath,
+			})
+			out.TotalUsers++
+		}
+	}
+
+	return out, nil
+}

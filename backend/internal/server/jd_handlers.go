@@ -1,0 +1,746 @@
+package server
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/xuri/excelize/v2"
+
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
+)
+
+func jdBizLineForType(bizType string) (string, bool) {
+	switch bizType {
+	case "graphic":
+		return "jd_graphic", true
+	case "video":
+		return "jd_video", true
+	default:
+		return "", false
+	}
+}
+
+func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, mediaCount int, checkMedia bool) string {
+	rules, err := s.store.GetBizRuleConfig(bizLine)
+	if err != nil {
+		return ""
+	}
+	if rules.RequireSkuId && strings.TrimSpace(item.SkuID) == "" {
+		return "业务规则要求必须绑定京东商品 SKU 编号"
+	}
+	if hit := store.CheckForbiddenWords(rules.ForbiddenWords, item.Title, item.BodyText, item.ProductName); hit != "" {
+		return fmt.Sprintf("内容标题或正文命中违禁词规则：「%s」", hit)
+	}
+	if bizLine == "jd_graphic" {
+		if rules.MinBodyWords > 0 && len([]rune(strings.TrimSpace(item.BodyText))) < rules.MinBodyWords {
+			return fmt.Sprintf("业务规则要求种草正文不少于 %d 字", rules.MinBodyWords)
+		}
+		if checkMedia && rules.MinImageCount > 0 && mediaCount < rules.MinImageCount {
+			return fmt.Sprintf("业务规则要求至少上传 %d 张实拍图素材", rules.MinImageCount)
+		}
+	}
+	if bizLine == "jd_video" {
+		if rules.MinDurationSec > 0 && (checkMedia || item.DurationSec > 0) && item.DurationSec < rules.MinDurationSec {
+			return fmt.Sprintf("业务规则要求短视频时长不少于 %d 秒", rules.MinDurationSec)
+		}
+		if rules.MaxDurationSec > 0 && item.DurationSec > rules.MaxDurationSec {
+			return fmt.Sprintf("业务规则要求短视频时长不超过 %d 秒", rules.MaxDurationSec)
+		}
+	}
+	return ""
+}
+
+func (s *Server) requireJdBiz(allowedBizRoles ...string) func(http.HandlerFunc) http.HandlerFunc {
+	roleSet := make(map[string]bool, len(allowedBizRoles))
+	for _, r := range allowedBizRoles {
+		roleSet[r] = true
+	}
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			bizType := strings.TrimSpace(r.PathValue("bizType"))
+			expectedBizLine, ok := jdBizLineForType(bizType)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "不支持的京东业务类型")
+				return
+			}
+			claims := getClaims(r)
+			if claims == nil {
+				writeErr(w, http.StatusUnauthorized, "未登录")
+				return
+			}
+			if claims.Role == "admin" {
+				next(w, r)
+				return
+			}
+			if !claims.HasProject(expectedBizLine) {
+				writeErr(w, http.StatusForbidden, "无权跨业务部访问其他京东业务板块数据")
+				return
+			}
+			if len(roleSet) > 0 && !roleSet[claims.Role] {
+				writeErr(w, http.StatusForbidden, "当前运营岗位无此质检或管理权限")
+				return
+			}
+			next(w, r)
+		})
+	}
+}
+
+func (s *Server) handleJdSummary(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if !isSupplier {
+		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
+			orgID = qOrg
+		}
+	}
+	sum, err := s.store.GetJdSummaryScoped(bizType, orgID)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询京东业务汇总失败")
+		return
+	}
+	writeOK(w, sum)
+}
+
+func (s *Server) handleListJdItems(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if !isSupplier {
+		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
+			orgID = qOrg
+		}
+	}
+	q := r.URL.Query()
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	list, err := s.store.ListJdContentsScoped(
+		bizType,
+		strings.TrimSpace(q.Get("auditStatus")),
+		strings.TrimSpace(q.Get("online")),
+		strings.TrimSpace(q.Get("channel")),
+		strings.TrimSpace(q.Get("keyword")),
+		orgID,
+		limit,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询京东内容列表失败")
+		return
+	}
+	writeOK(w, list)
+}
+
+func saveJdUploadedFile(dstDir string, fh *multipart.FileHeader, prefix string, idx int) (*model.JdMediaFile, error) {
+	src, err := fh.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer src.Close()
+
+	origName := filepath.Base(strings.TrimSpace(fh.Filename))
+	ext := strings.ToLower(filepath.Ext(origName))
+	if ext == "" {
+		ext = ".bin"
+	}
+	storedName := fmt.Sprintf("%s_%d_%d%s", prefix, time.Now().UnixMilli(), idx, ext)
+	fullPath := filepath.Join(dstDir, storedName)
+	out, err := os.Create(fullPath)
+	if err != nil {
+		return nil, err
+	}
+	defer out.Close()
+
+	written, err := io.Copy(out, src)
+	if err != nil {
+		return nil, err
+	}
+
+	mtype := fh.Header.Get("Content-Type")
+	if mtype == "" || mtype == "application/octet-stream" {
+		if guessed := mime.TypeByExtension(ext); guessed != "" {
+			mtype = guessed
+		} else {
+			mtype = "application/octet-stream"
+		}
+	}
+
+	return &model.JdMediaFile{
+		Name:       origName,
+		StoredName: storedName,
+		MimeType:   mtype,
+		Size:       written,
+	}, nil
+}
+
+func isAllowedJdExt(bizType, ext string) bool {
+	ext = strings.ToLower(ext)
+	imgExts := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true}
+	vidExts := map[string]bool{".mp4": true, ".mov": true, ".webm": true, ".m4v": true}
+	if bizType == "graphic" {
+		return imgExts[ext]
+	}
+	return vidExts[ext] || imgExts[ext]
+}
+
+func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	bizLine, _ := jdBizLineForType(bizType)
+	var id int64
+	if rawID := r.PathValue("id"); rawID != "" {
+		parsed, err := strconv.ParseInt(rawID, 10, 64)
+		if err != nil || parsed <= 0 {
+			writeErr(w, http.StatusBadRequest, "无效的内容 ID")
+			return
+		}
+		id = parsed
+	}
+
+	uid, orgID, orgName, uploaderName, isSupplier := s.actorOrgScope(r)
+	if id > 0 && isSupplier {
+		existing, _ := s.store.GetJdContent(id)
+		if existing != nil && existing.OrgID != orgID {
+			writeErr(w, http.StatusForbidden, "无权编辑其他供应商的内容稿件")
+			return
+		}
+	}
+
+	ct := r.Header.Get("Content-Type")
+	if strings.HasPrefix(ct, "multipart/form-data") {
+		if err := r.ParseMultipartForm(256 << 20); err != nil {
+			writeErr(w, http.StatusBadRequest, "解析上传表单失败，请确认文件体积不超过 256MB")
+			return
+		}
+		durationSec, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("durationSec")))
+		item := model.JdContentItem{
+			ID:              id,
+			BizType:         bizType,
+			SkuID:           strings.TrimSpace(r.FormValue("skuId")),
+			ProductName:     strings.TrimSpace(r.FormValue("productName")),
+			ProductURL:      strings.TrimSpace(r.FormValue("productUrl")),
+			Category:        strings.TrimSpace(r.FormValue("category")),
+			Channel:         strings.TrimSpace(r.FormValue("channel")),
+			Title:           strings.TrimSpace(r.FormValue("title")),
+			BodyText:        r.FormValue("bodyText"),
+			DurationSec:     durationSec,
+			AspectRatio:     strings.TrimSpace(r.FormValue("aspectRatio")),
+			OnlineContentID: strings.TrimSpace(r.FormValue("onlineContentId")),
+			UploaderID:      uid,
+			UploaderName:    uploaderName,
+			OrgID:           orgID,
+			OrgName:         orgName,
+			AuditStatus:     "pending",
+		}
+
+		// 先校验附件扩展名合法性与业务规则
+		fileHeaders := r.MultipartForm.File["files"]
+		coverHeaders := r.MultipartForm.File["cover"]
+		existingMediaCount := len(fileHeaders)
+		if id > 0 && r.FormValue("replaceMedia") != "1" {
+			if prev, _ := s.store.GetJdContent(id); prev != nil {
+				existingMediaCount += prev.MediaCount
+			}
+		}
+		if errMsg := s.validateJdRules(bizLine, item, existingMediaCount, true); errMsg != "" {
+			writeErr(w, http.StatusBadRequest, errMsg)
+			return
+		}
+		for _, fh := range fileHeaders {
+			ext := strings.ToLower(filepath.Ext(fh.Filename))
+			if !isAllowedJdExt(bizType, ext) {
+				if bizType == "graphic" {
+					writeErr(w, http.StatusBadRequest, "京东图文业务仅支持上传 JPG/PNG/WEBP/GIF 图片素材")
+				} else {
+					writeErr(w, http.StatusBadRequest, "京东视频业务仅支持上传 MP4/MOV/WEBM 视频或封面图片文件")
+				}
+				return
+			}
+		}
+		for _, fh := range coverHeaders {
+			ext := strings.ToLower(filepath.Ext(fh.Filename))
+			if !isAllowedJdExt("graphic", ext) {
+				writeErr(w, http.StatusBadRequest, "封面仅支持 JPG/PNG/WEBP/GIF 图片格式")
+				return
+			}
+		}
+
+		savedID, err := s.store.SaveJdContent(item)
+		if err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+
+		existing, _ := s.store.GetJdContent(savedID)
+		keepExisting := r.FormValue("replaceMedia") != "1"
+		var finalFiles []model.JdMediaFile
+		coverURL := ""
+		if existing != nil && keepExisting {
+			finalFiles = append(finalFiles, existing.MediaFiles...)
+			coverURL = existing.CoverURL
+		}
+
+		if len(fileHeaders) > 0 || len(coverHeaders) > 0 || !keepExisting {
+			itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(savedID, 10))
+			if !keepExisting {
+				_ = os.RemoveAll(itemDir)
+			}
+			if err := os.MkdirAll(itemDir, 0o755); err != nil {
+				writeErr(w, http.StatusInternalServerError, "创建素材存储目录失败")
+				return
+			}
+			if len(coverHeaders) > 0 {
+				cf, err := saveJdUploadedFile(itemDir, coverHeaders[0], "cover", 0)
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, "保存封面文件失败")
+					return
+				}
+				coverURL = fmt.Sprintf("/api/jd/files/%d/%s", savedID, cf.StoredName)
+			}
+			for i, fh := range fileHeaders {
+				mf, err := saveJdUploadedFile(itemDir, fh, "media", i+1)
+				if err != nil {
+					writeErr(w, http.StatusInternalServerError, "保存媒体文件失败")
+					return
+				}
+				mf.URL = fmt.Sprintf("/api/jd/files/%d/%s", savedID, mf.StoredName)
+				finalFiles = append(finalFiles, *mf)
+			}
+			if err := s.store.UpdateJdMediaFiles(savedID, coverURL, finalFiles); err != nil {
+				writeErr(w, http.StatusInternalServerError, "更新媒体文件索引失败")
+				return
+			}
+		}
+
+		updated, _ := s.store.GetJdContent(savedID)
+		action := "提交内容"
+		if id > 0 {
+			action = "编辑内容"
+		}
+		s.store.RecordBizLog(bizLine, orgID, orgName, uid, uploaderName, action, item.Title, fmt.Sprintf("SKU=%s, 附件=%d", item.SkuID, len(finalFiles)))
+		writeOK(w, updated)
+		return
+	}
+
+	var req model.JdContentItem
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	req.ID = id
+	req.BizType = bizType
+	req.UploaderID = uid
+	req.UploaderName = uploaderName
+	req.OrgID = orgID
+	req.OrgName = orgName
+	mediaCnt := 0
+	if id > 0 {
+		if prev, _ := s.store.GetJdContent(id); prev != nil {
+			mediaCnt = prev.MediaCount
+		}
+	}
+	if errMsg := s.validateJdRules(bizLine, req, mediaCnt, true); errMsg != "" {
+		writeErr(w, http.StatusBadRequest, errMsg)
+		return
+	}
+	savedID, err := s.store.SaveJdContent(req)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	saved, _ := s.store.GetJdContent(savedID)
+	action := "提交内容"
+	if id > 0 {
+		action = "编辑内容"
+	}
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, uploaderName, action, req.Title, "SKU="+req.SkuID)
+	writeOK(w, saved)
+}
+
+func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	bizLine, _ := jdBizLineForType(bizType)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的内容 ID")
+		return
+	}
+	var req struct {
+		Status string `json:"status"`
+		Note   string `json:"note"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	uid, _, _, auditorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier {
+		writeErr(w, http.StatusForbidden, "外部供应商无权执行质检审核")
+		return
+	}
+	if req.Status == "pending" {
+		if cur, _ := s.store.GetJdContent(id); cur != nil && cur.PublishedOnline {
+			writeErr(w, http.StatusBadRequest, "已外投上线的内容请先取消外投后再撤回质检")
+			return
+		}
+	}
+	if _, err := s.store.AuditJdContents(bizType, []int64{id}, req.Status, req.Note, auditorName); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, _ := s.store.GetJdContent(id)
+	var targetOrgID int64
+	var targetOrgName, targetTitle string
+	if updated != nil {
+		targetOrgID = updated.OrgID
+		targetOrgName = updated.OrgName
+		targetTitle = updated.Title
+	}
+	s.store.RecordBizLog(bizLine, targetOrgID, targetOrgName, uid, auditorName, "质检审核", targetTitle, fmt.Sprintf("结论=%s %s", req.Status, req.Note))
+	writeOK(w, updated)
+}
+
+func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	bizLine, _ := jdBizLineForType(bizType)
+	var req struct {
+		IDs    []int64 `json:"ids"`
+		Status string  `json:"status"`
+		Note   string  `json:"note"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "请先勾选需要批量质检的内容")
+		return
+	}
+	uid, _, _, auditorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier {
+		writeErr(w, http.StatusForbidden, "外部供应商无权执行批量质检")
+		return
+	}
+	count, err := s.store.AuditJdContents(bizType, req.IDs, req.Status, req.Note, auditorName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.store.RecordBizLog(bizLine, 0, "", uid, auditorName, "批量质检", fmt.Sprintf("%d 条内容", count), fmt.Sprintf("结论=%s %s", req.Status, req.Note))
+	writeOK(w, map[string]int{"updated": count})
+}
+
+func (s *Server) handleSetJdItemOnline(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	bizLine, _ := jdBizLineForType(bizType)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的内容 ID")
+		return
+	}
+	var req struct {
+		PublishedOnline bool   `json:"publishedOnline"`
+		OnlineContentID string `json:"onlineContentId"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	uid, _, _, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier {
+		writeErr(w, http.StatusForbidden, "外部供应商无权操作京东外投上线状态")
+		return
+	}
+	if err := s.store.SetJdContentOnline(id, bizType, req.PublishedOnline, req.OnlineContentID); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	updated, _ := s.store.GetJdContent(id)
+	var targetOrgID int64
+	var targetOrgName, targetTitle string
+	if updated != nil {
+		targetOrgID = updated.OrgID
+		targetOrgName = updated.OrgName
+		targetTitle = updated.Title
+	}
+	action := "取消外投上线"
+	if req.PublishedOnline {
+		action = "标记外投上线"
+	}
+	s.store.RecordBizLog(bizLine, targetOrgID, targetOrgName, uid, actorName, action, targetTitle, "线上ID="+req.OnlineContentID)
+	writeOK(w, updated)
+}
+
+func (s *Server) handleDeleteJdItem(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	bizLine, _ := jdBizLineForType(bizType)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的内容 ID")
+		return
+	}
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	existing, _ := s.store.GetJdContent(id)
+	if existing != nil && isSupplier && existing.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权删除其他供应商的内容")
+		return
+	}
+	if err := s.store.DeleteJdContent(id, bizType); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	title := strconv.FormatInt(id, 10)
+	if existing != nil {
+		title = existing.Title
+	}
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "删除内容", title, "")
+	writeOK(w, nil)
+}
+
+// handleServeJdMediaFile 支持鉴权图片预览与 HTML5 <video> HTTP Range 206 流式播放，严格校验所属京东部门隔离
+func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的内容 ID")
+		return
+	}
+	item, err := s.store.GetJdContent(id)
+	if err != nil || item == nil {
+		writeErr(w, http.StatusNotFound, "媒体记录不存在")
+		return
+	}
+	claims := getClaims(r)
+	_, orgID, _, _, _ := s.actorOrgScope(r)
+	expectedBizLine, ok := jdBizLineForType(item.BizType)
+	if !ok || (claims.Role != "admin" && (!claims.HasProject(expectedBizLine) || (orgID > 1 && item.OrgID != orgID))) {
+		writeErr(w, http.StatusForbidden, "无权跨业务部或跨机构查看该媒体素材")
+		return
+	}
+
+	safeName := filepath.Base(strings.TrimSpace(r.PathValue("name")))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		writeErr(w, http.StatusBadRequest, "无效的文件名")
+		return
+	}
+	fullPath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(id, 10), safeName)
+	st, err := os.Stat(fullPath)
+	if err != nil || st.IsDir() {
+		writeErr(w, http.StatusNotFound, "媒体文件不存在")
+		return
+	}
+	http.ServeFile(w, r, fullPath)
+}
+
+func jdTemplateHeaders(bizType string) []string {
+	if bizType == "video" {
+		return []string{"京东SKU编号", "关联商品名称", "商品链接", "商品一级类目", "投放阵地", "短视频标题", "分镜与口播脚本", "视频时长(秒)", "画面比例"}
+	}
+	return []string{"京东SKU编号", "关联商品名称", "商品链接", "商品一级类目", "投放阵地", "种草图文标题", "种草正文内容"}
+}
+
+func (s *Server) handleJdTemplateXlsx(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	f := excelize.NewFile()
+	defer f.Close()
+
+	sheet := "导入模板"
+	f.SetSheetName("Sheet1", sheet)
+	headers := jdTemplateHeaders(bizType)
+	for i, h := range headers {
+		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
+		_ = f.SetCellValue(sheet, cell, h)
+	}
+	_ = f.SetColWidth(sheet, "A", "I", 22)
+
+	var buf bytes.Buffer
+	if err := f.Write(&buf); err != nil {
+		writeErr(w, http.StatusInternalServerError, "生成模板失败")
+		return
+	}
+	fname := "jd-graphic-template.xlsx"
+	if bizType == "video" {
+		fname = "jd-video-template.xlsx"
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "解析上传文件失败")
+		return
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "请选择需要导入的 Excel 文件")
+		return
+	}
+	defer file.Close()
+
+	xl, err := excelize.OpenReader(file)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "读取 Excel 文件失败，请使用标准 .xlsx 模板")
+		return
+	}
+	defer xl.Close()
+	filename := hdr.Filename
+
+	sheets := xl.GetSheetList()
+	if len(sheets) == 0 {
+		writeErr(w, http.StatusBadRequest, "Excel 工作簿为空")
+		return
+	}
+	rows, err := xl.GetRows(sheets[0])
+	if err != nil || len(rows) <= 1 {
+		writeErr(w, http.StatusBadRequest, "未读取到有效数据行")
+		return
+	}
+
+	uid, orgID, orgName, uploaderName, _ := s.actorOrgScope(r)
+	bizLine, _ := jdBizLineForType(bizType)
+
+	cellAt := func(row []string, idx int) string {
+		if idx < len(row) {
+			return strings.TrimSpace(row[idx])
+		}
+		return ""
+	}
+
+	imported := 0
+	skipped := 0
+	for _, row := range rows[1:] {
+		title := cellAt(row, 5)
+		if title == "" {
+			skipped++
+			continue
+		}
+		item := model.JdContentItem{
+			BizType:      bizType,
+			SkuID:        cellAt(row, 0),
+			ProductName:  cellAt(row, 1),
+			ProductURL:   cellAt(row, 2),
+			Category:     cellAt(row, 3),
+			Channel:      cellAt(row, 4),
+			Title:        title,
+			BodyText:     cellAt(row, 6),
+			UploaderID:   uid,
+			UploaderName: uploaderName,
+			OrgID:        orgID,
+			OrgName:      orgName,
+			AuditStatus:  "pending",
+		}
+		if bizType == "video" {
+			dur, _ := strconv.Atoi(cellAt(row, 7))
+			item.DurationSec = dur
+			item.AspectRatio = cellAt(row, 8)
+		}
+		if errMsg := s.validateJdRules(bizLine, item, 0, false); errMsg != "" {
+			skipped++
+			continue
+		}
+		if _, err := s.store.SaveJdContent(item); err != nil {
+			skipped++
+			continue
+		}
+		imported++
+	}
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, uploaderName, "Excel 批量导入", filename, fmt.Sprintf("成功 %d 条，跳过 %d 条", imported, skipped))
+	writeOK(w, map[string]int{"imported": imported, "skipped": skipped})
+}
+
+func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if !isSupplier {
+		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
+			orgID = qOrg
+		}
+	}
+	q := r.URL.Query()
+	list, err := s.store.ListJdContentsScoped(
+		bizType,
+		strings.TrimSpace(q.Get("auditStatus")),
+		strings.TrimSpace(q.Get("online")),
+		strings.TrimSpace(q.Get("channel")),
+		strings.TrimSpace(q.Get("keyword")),
+		orgID,
+		0,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询导出数据失败")
+		return
+	}
+
+	f := excelize.NewFile()
+	defer f.Close()
+	sheet := "京东内容台账"
+	f.SetSheetName("Sheet1", sheet)
+
+	var headers []string
+	if bizType == "video" {
+		headers = []string{"内容编号", "京东SKU", "商品名称", "一级类目", "投放阵地", "短视频标题", "分镜与口播脚本", "时长(秒)", "画面比例", "媒体文件数", "提报运营", "质检状态", "质检意见", "质检人", "外投状态", "线上内容ID", "更新时间"}
+	} else {
+		headers = []string{"内容编号", "京东SKU", "商品名称", "一级类目", "投放阵地", "种草标题", "种草正文", "图片张数", "提报运营", "质检状态", "质检意见", "质检人", "外投状态", "线上内容ID", "更新时间"}
+	}
+	for i, h := range headers {
+		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
+		_ = f.SetCellValue(sheet, cell, h)
+	}
+
+	auditLabel := func(st string) string {
+		switch st {
+		case "approved":
+			return "质检通过"
+		case "rejected":
+			return "已驳回"
+		default:
+			return "待质检"
+		}
+	}
+
+	for rowIdx, it := range list {
+		rNum := rowIdx + 2
+		onlineStr := "未上线"
+		if it.PublishedOnline {
+			onlineStr = "已外投上线"
+		}
+		updatedStr := ""
+		if it.UpdatedAt > 0 {
+			updatedStr = time.UnixMilli(it.UpdatedAt).Format("2006-01-02 15:04")
+		}
+		var vals []interface{}
+		if bizType == "video" {
+			vals = []interface{}{
+				it.ItemCode, it.SkuID, it.ProductName, it.Category, it.Channel,
+				it.Title, it.BodyText, it.DurationSec, it.AspectRatio, it.MediaCount,
+				it.UploaderName, auditLabel(it.AuditStatus), it.AuditNote, it.AuditorName,
+				onlineStr, it.OnlineContentID, updatedStr,
+			}
+		} else {
+			vals = []interface{}{
+				it.ItemCode, it.SkuID, it.ProductName, it.Category, it.Channel,
+				it.Title, it.BodyText, it.MediaCount,
+				it.UploaderName, auditLabel(it.AuditStatus), it.AuditNote, it.AuditorName,
+				onlineStr, it.OnlineContentID, updatedStr,
+			}
+		}
+		for colIdx, val := range vals {
+			cell, _ := excelize.CoordinatesToCellName(colIdx+1, rNum)
+			_ = f.SetCellValue(sheet, cell, val)
+		}
+	}
+	_ = f.SetColWidth(sheet, "A", "Q", 18)
+
+	var buf bytes.Buffer
+	if err := f.Write(&buf); err != nil {
+		writeErr(w, http.StatusInternalServerError, "导出 Excel 失败")
+		return
+	}
+	fname := fmt.Sprintf("jd-%s-export.xlsx", bizType)
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+	_, _ = w.Write(buf.Bytes())
+}

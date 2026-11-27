@@ -1,0 +1,833 @@
+import { SearchOutlined } from '@ant-design/icons';
+import { PageContainer } from '@ant-design/pro-components';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { history, useAccess, useModel } from '@umijs/max';
+import {
+  Button,
+  Card,
+  Col,
+  Flex,
+  Input,
+  Row,
+  Segmented,
+  Select,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import React, { useMemo, useState } from 'react';
+import {
+  BiConversionFunnel,
+  BiDonutChart,
+  BiOrgCompareChart,
+  type BrandKey,
+  BrandLogo,
+  KpiMetricCard,
+} from '@/components';
+import { novelApi } from '@/services/novel/api';
+import type {
+  BizCreatorStat,
+  BizSupplierStat,
+  GovernanceBizLine,
+} from '@/services/novel/types';
+
+const { Text } = Typography;
+
+const DONUT_PALETTE = [
+  '#2563eb',
+  '#0891b2',
+  '#16a34a',
+  '#d97706',
+  '#7c3aed',
+  '#64748b',
+];
+
+const BIZ_META: Record<
+  GovernanceBizLine,
+  {
+    title: string;
+    brand: BrandKey;
+    extraLabel: string;
+    onlineLabel: string;
+    bucketTitle: string;
+    workPath: string;
+    auditPath: string;
+  }
+> = {
+  meituan_novel: {
+    title: '美团小说 · 业务看板',
+    brand: 'meituan',
+    extraLabel: '总章节数',
+    onlineLabel: '已上架美团',
+    bucketTitle: '频道内容结构',
+    workPath: '/meituan/novel/books',
+    auditPath: '/meituan/novel/books',
+  },
+  jd_graphic: {
+    title: '京东图文 · 业务看板',
+    brand: 'jd',
+    extraLabel: '含实拍素材',
+    onlineLabel: '已外投上线',
+    bucketTitle: '投放阵地分布',
+    workPath: '/jd/graphic',
+    auditPath: '/jd/graphic/audit',
+  },
+  jd_video: {
+    title: '京东视频 · 业务看板',
+    brand: 'jd',
+    extraLabel: '含成片文件',
+    onlineLabel: '已外投上线',
+    bucketTitle: '投放阵地分布',
+    workPath: '/jd/video',
+    auditPath: '/jd/video/audit',
+  },
+};
+
+function pct(num: number, den: number): number {
+  if (!den || den <= 0) return 0;
+  return Math.round((num / den) * 1000) / 10;
+}
+
+function downloadCsv(
+  filename: string,
+  headers: string[],
+  rows: (string | number)[][],
+) {
+  const escapeCell = (val: string | number) =>
+    `"${String(val ?? '').replace(/"/g, '""')}"`;
+  const lines = [
+    headers.map(escapeCell).join(','),
+    ...rows.map((r) => r.map(escapeCell).join(',')),
+  ];
+  const blob = new Blob([`\uFEFF${lines.join('\n')}`], {
+    type: 'text/csv;charset=utf-8;',
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+const CellDataBar: React.FC<{
+  value: number;
+  total: number;
+  color?: string;
+}> = ({ value, total, color = '#2563eb' }) => {
+  const ratio = pct(value, total);
+  return (
+    <Flex vertical gap={3} style={{ minWidth: 88 }}>
+      <Text
+        style={{
+          fontSize: 11.5,
+          color: '#64748b',
+          fontVariantNumeric: 'tabular-nums',
+          textAlign: 'right',
+        }}
+      >
+        {ratio.toFixed(1)}%
+      </Text>
+      <div
+        style={{
+          height: 4,
+          width: '100%',
+          borderRadius: 999,
+          backgroundColor: '#f1f5f9',
+          overflow: 'hidden',
+        }}
+      >
+        <div
+          style={{
+            height: '100%',
+            width: `${ratio > 0 ? Math.max(ratio, 3) : 0}%`,
+            borderRadius: 999,
+            backgroundColor: color,
+          }}
+        />
+      </div>
+    </Flex>
+  );
+};
+
+export const BizDashboardView: React.FC<{
+  bizLine: GovernanceBizLine;
+  embedded?: boolean;
+}> = ({ bizLine, embedded }) => {
+  const access = useAccess();
+  const queryClient = useQueryClient();
+  const { initialState } = useModel('@@initialState');
+  const currentUser = initialState?.currentUser as
+    | (API.CurrentUser & { orgName?: string })
+    | undefined;
+  const meta = BIZ_META[bizLine];
+
+  const [orgFilter, setOrgFilter] = useState<number>(0);
+  const [tableTab, setTableTab] = useState<'suppliers' | 'creators'>(
+    access.isSupplier ? 'creators' : 'suppliers',
+  );
+  const [keyword, setKeyword] = useState<string>('');
+
+  const { data: orgs = [] } = useQuery({
+    queryKey: ['bizSuppliers', bizLine],
+    queryFn: () => novelApi.listBizSuppliers(bizLine),
+  });
+
+  const scopedOrgId =
+    !access.isSupplier && orgFilter > 0 ? orgFilter : undefined;
+
+  const { data: board, isLoading } = useQuery({
+    queryKey: ['bizDashboard', bizLine, scopedOrgId ?? 0],
+    queryFn: () => novelApi.getBizDashboard(bizLine, scopedOrgId),
+  });
+
+  const total = board?.total || 0;
+  const pending = board?.pending || 0;
+  const approved = board?.approved || 0;
+  const rejected = board?.rejected || 0;
+  const online = board?.online || 0;
+  const extraCount = board?.extraCount || 0;
+  const passRate = board?.passRate || 0;
+
+  const funnelStages = useMemo(
+    () => [
+      {
+        key: 'total',
+        label: '累计入库总规模',
+        subLabel: '全量提报',
+        value: total,
+        color: '#2563eb',
+      },
+      {
+        key: 'approved',
+        label: '内部质检通过',
+        subLabel: `通过率 ${passRate.toFixed(1)}%`,
+        value: approved,
+        color: '#4f46e5',
+      },
+      {
+        key: 'online',
+        label: meta.onlineLabel,
+        subLabel: '正式交付上线',
+        value: online,
+        color: '#16a34a',
+      },
+    ],
+    [total, approved, online, passRate, meta.onlineLabel],
+  );
+
+  const bucketSlices = useMemo(
+    () =>
+      (board?.buckets || []).map((b, idx) => ({
+        key: b.name,
+        label: b.name,
+        value: b.count,
+        color: DONUT_PALETTE[idx % DONUT_PALETTE.length],
+      })),
+    [board?.buckets],
+  );
+
+  const orgCompareItems = useMemo(
+    () =>
+      [...(board?.suppliers || [])]
+        .sort((a, b) => b.online - a.online || b.total - a.total)
+        .map((s) => ({
+          key: String(s.orgId),
+          name: s.orgName,
+          primaryValue: s.total,
+          secondaryValue: s.approved,
+          passRate: pct(s.approved, s.total),
+          highlightCount: s.online,
+        })),
+    [board?.suppliers],
+  );
+
+  const keywordNorm = keyword.trim().toLowerCase();
+
+  const filteredSuppliers = useMemo(() => {
+    const list = board?.suppliers || [];
+    if (!keywordNorm) return list;
+    return list.filter((s) => s.orgName.toLowerCase().includes(keywordNorm));
+  }, [board?.suppliers, keywordNorm]);
+
+  const filteredCreators = useMemo(() => {
+    const list = board?.creators || [];
+    if (!keywordNorm) return list;
+    return list.filter(
+      (c) =>
+        c.creatorName.toLowerCase().includes(keywordNorm) ||
+        c.orgName.toLowerCase().includes(keywordNorm),
+    );
+  }, [board?.creators, keywordNorm]);
+
+  const handleExportCsv = () => {
+    if (tableTab === 'suppliers') {
+      downloadCsv(
+        `${meta.title}_合作机构透视.csv`,
+        [
+          '合作机构',
+          '累计提报',
+          '提报份额(%)',
+          '待审核',
+          '内审通过',
+          '已驳回',
+          meta.onlineLabel,
+          '通过率(%)',
+        ],
+        filteredSuppliers.map((s) => [
+          s.orgName,
+          s.total,
+          pct(s.total, total),
+          s.pending,
+          s.approved,
+          s.rejected,
+          s.online,
+          pct(s.approved, s.total),
+        ]),
+      );
+      return;
+    }
+
+    downloadCsv(
+      `${meta.title}_作者制作人透视.csv`,
+      [
+        '作者 / 制作人',
+        '归属机构',
+        '累计提报',
+        '内审通过',
+        meta.onlineLabel,
+        '通过率(%)',
+      ],
+      filteredCreators.map((c) => [
+        c.creatorName,
+        c.orgName,
+        c.total,
+        c.approved,
+        c.online,
+        pct(c.approved, c.total),
+      ]),
+    );
+  };
+
+  const supplierColumns: ColumnsType<BizSupplierStat> = [
+    {
+      title: '合作机构',
+      dataIndex: 'orgName',
+      width: 160,
+      fixed: 'left',
+      render: (name: string) => <Text strong>{name}</Text>,
+    },
+    {
+      title: '提报与质检',
+      children: [
+        {
+          title: '累计提报',
+          dataIndex: 'total',
+          align: 'right',
+          width: 105,
+          sorter: (a, b) => a.total - b.total,
+          render: (val: number) => (
+            <Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {val.toLocaleString()}
+            </Text>
+          ),
+        },
+        {
+          title: '提报份额',
+          key: 'share',
+          width: 120,
+          render: (_: unknown, r) => (
+            <CellDataBar value={r.total} total={total} color="#3b82f6" />
+          ),
+        },
+        {
+          title: '待审核',
+          dataIndex: 'pending',
+          align: 'right',
+          width: 90,
+          render: (val: number) =>
+            val > 0 ? (
+              <Text style={{ color: '#b45309', fontWeight: 600 }}>
+                {val.toLocaleString()}
+              </Text>
+            ) : (
+              <Text type="secondary">0</Text>
+            ),
+        },
+        {
+          title: '内审通过',
+          dataIndex: 'approved',
+          align: 'right',
+          width: 100,
+          render: (val: number) => (
+            <Text strong style={{ color: '#15803d' }}>
+              {val.toLocaleString()}
+            </Text>
+          ),
+        },
+        {
+          title: '已驳回',
+          dataIndex: 'rejected',
+          align: 'right',
+          width: 90,
+          render: (val: number) =>
+            val > 0 ? (
+              <Text type="danger">{val.toLocaleString()}</Text>
+            ) : (
+              <Text type="secondary">0</Text>
+            ),
+        },
+      ],
+    },
+    {
+      title: '交付与通过率',
+      children: [
+        {
+          title: meta.onlineLabel,
+          dataIndex: 'online',
+          align: 'right',
+          width: 110,
+          render: (val: number) => val.toLocaleString(),
+        },
+        {
+          title: '质检通过率',
+          key: 'passRate',
+          align: 'right',
+          width: 105,
+          render: (_: unknown, r) => {
+            const rate = pct(r.approved, r.total);
+            return (
+              <Tag
+                color={rate >= 60 ? 'success' : rate >= 30 ? 'blue' : 'default'}
+                style={{
+                  marginInlineEnd: 0,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {rate}%
+              </Tag>
+            );
+          },
+        },
+      ],
+    },
+  ];
+
+  const creatorColumns: ColumnsType<BizCreatorStat> = [
+    {
+      title: '作者 / 制作人',
+      dataIndex: 'creatorName',
+      width: 200,
+      fixed: 'left',
+      render: (name: string, r) => (
+        <Flex vertical gap={2}>
+          <Text strong>{name}</Text>
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            {r.orgName}
+          </Text>
+        </Flex>
+      ),
+    },
+    {
+      title: '提报与交付表现',
+      children: [
+        {
+          title: '累计提报',
+          dataIndex: 'total',
+          align: 'right',
+          width: 105,
+          sorter: (a, b) => a.total - b.total,
+          render: (val: number) => (
+            <Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {val.toLocaleString()}
+            </Text>
+          ),
+        },
+        {
+          title: '产出份额',
+          key: 'share',
+          width: 125,
+          render: (_: unknown, r) => (
+            <CellDataBar value={r.total} total={total} color="#3b82f6" />
+          ),
+        },
+        {
+          title: '内审通过',
+          dataIndex: 'approved',
+          align: 'right',
+          width: 105,
+          render: (val: number) => (
+            <Text strong style={{ color: '#15803d' }}>
+              {val.toLocaleString()}
+            </Text>
+          ),
+        },
+        {
+          title: meta.onlineLabel,
+          dataIndex: 'online',
+          align: 'right',
+          width: 110,
+          render: (val: number) => val.toLocaleString(),
+        },
+        {
+          title: '质检通过率',
+          key: 'rate',
+          align: 'right',
+          width: 105,
+          render: (_: unknown, r) => {
+            const rate = pct(r.approved, r.total);
+            return (
+              <Tag
+                color={rate >= 60 ? 'success' : rate >= 30 ? 'blue' : 'default'}
+                style={{
+                  marginInlineEnd: 0,
+                  fontVariantNumeric: 'tabular-nums',
+                }}
+              >
+                {rate}%
+              </Tag>
+            );
+          },
+        },
+      ],
+    },
+  ];
+
+  const inner = (
+    <Flex vertical gap={16}>
+      {/* 顶部控制条 */}
+      <Card
+        variant="outlined"
+        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        styles={{ body: { padding: '12px 16px' } }}
+      >
+        <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
+          <Flex align="center" gap={10} wrap="wrap">
+            <BrandLogo brand={meta.brand} size={20} />
+            <Text strong style={{ fontSize: 15, color: '#0f172a' }}>
+              {meta.title}
+            </Text>
+            <Text style={{ fontSize: 12, color: '#64748b' }}>
+              {access.isSupplier
+                ? `当前机构：${currentUser?.orgName || '本机构'} · 综合通过率 ${passRate.toFixed(1)}%`
+                : `合作机构 ${board?.supplierCount || 0} 家 · 综合通过率 ${passRate.toFixed(1)}%`}
+            </Text>
+          </Flex>
+
+          <Flex align="center" gap={10}>
+            {!access.isSupplier && (
+              <Select
+                value={orgFilter}
+                onChange={(val) => setOrgFilter(val)}
+                style={{ width: 168 }}
+                options={[
+                  { label: '全部合作机构', value: 0 },
+                  ...orgs.map((o) => ({ label: o.name, value: o.id })),
+                ]}
+              />
+            )}
+            <Button
+              loading={isLoading}
+              onClick={() =>
+                queryClient.invalidateQueries({
+                  queryKey: ['bizDashboard', bizLine],
+                })
+              }
+            >
+              刷新
+            </Button>
+          </Flex>
+        </Flex>
+      </Card>
+
+      {/* 第 1 层：6 张极简高密度 BI 指标卡 */}
+      <Row gutter={[14, 14]} align="stretch">
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <KpiMetricCard
+            title="累计入库总量"
+            value={total}
+            percent={100}
+            tone="blue"
+            loading={isLoading}
+            footerText="业务线在库作品 / 稿件"
+            actionLabel="进工作台"
+            onClick={() => history.push(meta.workPath)}
+          />
+        </Col>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <KpiMetricCard
+            title="待质检 / 审核"
+            value={pending}
+            suffixText={pending > 0 ? '待处理' : '已清零'}
+            percent={pct(pending, total)}
+            tone="amber"
+            valueHighlight={pending > 0 ? 'warning' : 'default'}
+            loading={isLoading}
+            footerText="等待内部流转审核"
+            actionLabel={access.canAuditData ? '去审核' : '查看'}
+            onClick={() =>
+              history.push(access.canAuditData ? meta.auditPath : meta.workPath)
+            }
+          />
+        </Col>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <KpiMetricCard
+            title="内审已通过"
+            value={approved}
+            suffixText={`${passRate.toFixed(1)}%`}
+            percent={passRate}
+            tone="green"
+            valueHighlight="positive"
+            loading={isLoading}
+            footerText="已达到交付上线标准"
+          />
+        </Col>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <KpiMetricCard
+            title={meta.onlineLabel}
+            value={online}
+            suffixText={`${pct(online, total)}%`}
+            percent={pct(online, total)}
+            tone="cyan"
+            loading={isLoading}
+            footerText="正式发布上线交付"
+          />
+        </Col>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <KpiMetricCard
+            title={meta.extraLabel}
+            value={extraCount}
+            tone="indigo"
+            loading={isLoading}
+            footerText="业务专属扩展维度"
+          />
+        </Col>
+        <Col xs={24} sm={12} md={8} xxl={4}>
+          <KpiMetricCard
+            title="质检驳回数"
+            value={rejected}
+            suffixText={`${pct(rejected, total)}%`}
+            percent={pct(rejected, total)}
+            tone="red"
+            valueHighlight={rejected > 0 ? 'danger' : 'default'}
+            loading={isLoading}
+            footerText="需机构修改重提"
+          />
+        </Col>
+      </Row>
+
+      {/* 第 2 层：转化漏斗 + 结构环形图 */}
+      <Row gutter={[16, 16]} align="stretch">
+        <Col xs={24} lg={13}>
+          <Card
+            variant="outlined"
+            title="业务线全链路转化漏斗"
+            extra={
+              <Text style={{ fontSize: 12, color: '#64748b' }}>
+                入库 → 质检 → 上线
+              </Text>
+            }
+            style={{
+              borderRadius: 12,
+              borderColor: '#e2e8f0',
+              height: '100%',
+            }}
+          >
+            <BiConversionFunnel
+              stages={funnelStages}
+              onStageClick={() => history.push(meta.workPath)}
+            />
+          </Card>
+        </Col>
+
+        <Col xs={24} lg={11}>
+          <Card
+            variant="outlined"
+            title={meta.bucketTitle}
+            style={{
+              borderRadius: 12,
+              borderColor: '#e2e8f0',
+              height: '100%',
+            }}
+          >
+            <BiDonutChart
+              centerTitle="结构总量"
+              slices={bucketSlices}
+              emptyText="暂无频道 / 阵地分布数据"
+            />
+          </Card>
+        </Col>
+      </Row>
+
+      {/* 第 3 层：合作机构产质量对比图 */}
+      {!access.isSupplier && (
+        <Card
+          variant="outlined"
+          title="合作机构产质量对比（累计提报 vs 内审通过）"
+          style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        >
+          <BiOrgCompareChart
+            items={orgCompareItems}
+            primaryLabel="累计提报份额"
+            secondaryLabel="内审通过贡献"
+            highlightLabel={meta.onlineLabel}
+          />
+        </Card>
+      )}
+
+      {/* 第 4 层：多维数据透视表 */}
+      <Card
+        variant="outlined"
+        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        styles={{ body: { padding: '14px 16px' } }}
+      >
+        <Flex
+          justify="space-between"
+          align="center"
+          wrap="wrap"
+          gap={12}
+          style={{ marginBottom: 14 }}
+        >
+          <Flex align="center" gap={12} wrap="wrap">
+            <Text strong style={{ fontSize: 14.5, color: '#0f172a' }}>
+              多维数据透视表
+            </Text>
+            {!access.isSupplier && (
+              <Segmented
+                value={tableTab}
+                onChange={(val) => setTableTab(val as 'suppliers' | 'creators')}
+                options={[
+                  { label: '按合作机构透视', value: 'suppliers' },
+                  { label: '按作者 / 制作人透视', value: 'creators' },
+                ]}
+              />
+            )}
+          </Flex>
+
+          <Flex align="center" gap={8} wrap="wrap">
+            <Input
+              allowClear
+              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              placeholder="搜索机构或作者姓名"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+              style={{ width: 200 }}
+            />
+            <Button onClick={handleExportCsv}>导出透视表 CSV</Button>
+          </Flex>
+        </Flex>
+
+        {tableTab === 'suppliers' && !access.isSupplier ? (
+          <Table<BizSupplierStat>
+            rowKey="orgId"
+            size="middle"
+            bordered
+            loading={isLoading}
+            pagination={false}
+            dataSource={filteredSuppliers}
+            columns={supplierColumns}
+            scroll={{ x: 860 }}
+            summary={(pageData) => {
+              if (pageData.length === 0) return null;
+              const sTotal = pageData.reduce((a, b) => a + b.total, 0);
+              const sPending = pageData.reduce((a, b) => a + b.pending, 0);
+              const sApproved = pageData.reduce((a, b) => a + b.approved, 0);
+              const sRejected = pageData.reduce((a, b) => a + b.rejected, 0);
+              const sOnline = pageData.reduce((a, b) => a + b.online, 0);
+              return (
+                <Table.Summary fixed>
+                  <Table.Summary.Row
+                    style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                  >
+                    <Table.Summary.Cell index={0}>
+                      合计（{pageData.length} 家机构）
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={1} align="right">
+                      {sTotal.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={2}>
+                      {pct(sTotal, total).toFixed(1)}%
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={3} align="right">
+                      {sPending.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={4} align="right">
+                      <span style={{ color: '#15803d' }}>
+                        {sApproved.toLocaleString()}
+                      </span>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={5} align="right">
+                      {sRejected.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={6} align="right">
+                      {sOnline.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={7} align="right">
+                      {pct(sApproved, sTotal).toFixed(1)}%
+                    </Table.Summary.Cell>
+                  </Table.Summary.Row>
+                </Table.Summary>
+              );
+            }}
+          />
+        ) : (
+          <Table<BizCreatorStat>
+            rowKey={(r) => `${r.orgName}_${r.creatorName}`}
+            size="middle"
+            bordered
+            loading={isLoading}
+            pagination={{ pageSize: 12, showSizeChanger: false }}
+            dataSource={filteredCreators}
+            columns={creatorColumns}
+            scroll={{ x: 760 }}
+            summary={(pageData) => {
+              if (pageData.length === 0) return null;
+              const sTotal = pageData.reduce((a, b) => a + b.total, 0);
+              const sApproved = pageData.reduce((a, b) => a + b.approved, 0);
+              const sOnline = pageData.reduce((a, b) => a + b.online, 0);
+              return (
+                <Table.Summary fixed>
+                  <Table.Summary.Row
+                    style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                  >
+                    <Table.Summary.Cell index={0}>
+                      当页小计（{pageData.length} 人）
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={1} align="right">
+                      {sTotal.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={2}>—</Table.Summary.Cell>
+                    <Table.Summary.Cell index={3} align="right">
+                      <span style={{ color: '#15803d' }}>
+                        {sApproved.toLocaleString()}
+                      </span>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={4} align="right">
+                      {sOnline.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={5} align="right">
+                      {pct(sApproved, sTotal).toFixed(1)}%
+                    </Table.Summary.Cell>
+                  </Table.Summary.Row>
+                </Table.Summary>
+              );
+            }}
+          />
+        )}
+      </Card>
+    </Flex>
+  );
+
+  if (embedded) return inner;
+  return (
+    <PageContainer
+      header={{
+        title: meta.title,
+        subTitle: '业务线产质量全链路 BI 透视看板',
+      }}
+    >
+      {inner}
+    </PageContainer>
+  );
+};
