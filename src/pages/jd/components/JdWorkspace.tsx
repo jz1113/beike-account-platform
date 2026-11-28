@@ -1395,6 +1395,8 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
 
       {/* Excel 批量导入弹窗 */}
       <Modal
+        centered
+        width={560}
         title={`Excel 批量导入${isVideo ? '短视频脚本台账' : '种草图文稿件'}`}
         open={importOpen}
         confirmLoading={importing}

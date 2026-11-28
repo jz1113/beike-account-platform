@@ -572,7 +572,7 @@ const ChaptersPage: React.FC = () => {
             volumeIndex: bookVolumes.length + 1,
           }
         }
-        modalProps={{ destroyOnHidden: true }}
+        modalProps={{ centered: true, destroyOnHidden: true }}
         onFinish={async (values) => {
           const volumeId =
             editingVolume?.volumeId ||
@@ -607,6 +607,8 @@ const ChaptersPage: React.FC = () => {
 
       {/* 导入 TXT 文稿弹窗（支持全本覆盖替换或追加） */}
       <Modal
+        centered
+        destroyOnHidden
         title="导入 TXT 正文文稿"
         open={importModalOpen}
         onCancel={() => setImportModalOpen(false)}

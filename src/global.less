@@ -363,8 +363,9 @@ ol {
   }
 }
 
-/* 全局弹窗垂直居中（兼容 Modal / ModalForm / Modal.confirm） */
+/* 全局弹窗垂直居中与视觉打磨（兼容 Modal / ModalForm / Modal.confirm） */
 .ant-modal-root .ant-modal-wrap {
+  padding: 16px;
   text-align: center;
 }
 
@@ -382,4 +383,20 @@ ol {
   padding-bottom: 0;
   text-align: start;
   vertical-align: middle;
+}
+
+.ant-modal-root .ant-modal-container,
+.ant-modal-root .ant-modal-content {
+  border-radius: 14px;
+  box-shadow: 0 20px 48px rgba(15, 23, 42, 0.14);
+}
+
+.ant-modal-root .ant-modal-header {
+  padding-bottom: 12px;
+  margin-bottom: 12px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.ant-modal-root .ant-modal-footer {
+  margin-top: 16px;
 }

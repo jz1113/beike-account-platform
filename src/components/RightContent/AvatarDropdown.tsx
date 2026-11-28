@@ -1,10 +1,4 @@
-import {
-  KeyOutlined,
-  LogoutOutlined,
-  SettingOutlined,
-  TeamOutlined,
-  UserOutlined,
-} from '@ant-design/icons';
+import { LogoutOutlined, UserOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
 import { history, useModel } from '@umijs/max';
 import type { MenuProps } from 'antd';
@@ -70,33 +64,12 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
     return <Spin size="small" />;
   }
 
-  const { currentUser } = initialState;
-
   const menuItems: MenuProps['items'] = [
     {
       key: 'overview',
       icon: <UserOutlined />,
       label: '个人中心',
     },
-    {
-      key: 'profile',
-      icon: <SettingOutlined />,
-      label: '个人设置',
-    },
-    {
-      key: 'security',
-      icon: <KeyOutlined />,
-      label: '修改密码',
-    },
-    ...(currentUser.access === 'admin'
-      ? [
-          {
-            key: 'admin-users',
-            icon: <TeamOutlined />,
-            label: '团队账号管理',
-          },
-        ]
-      : []),
     {
       type: 'divider' as const,
     },
@@ -120,11 +93,7 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
       void loginOut();
       return;
     }
-    if (key === 'admin-users') {
-      history.push('/admin/users');
-      return;
-    }
-    setModalTab(key as AccountModalTab);
+    setModalTab('overview');
     setModalOpen(true);
   };
 

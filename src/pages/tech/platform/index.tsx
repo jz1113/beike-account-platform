@@ -720,7 +720,7 @@ const TechPlatformPage: React.FC = () => {
           open={modalOpen}
           onOpenChange={setModalOpen}
           width={600}
-          modalProps={{ destroyOnHidden: true }}
+          modalProps={{ centered: true, destroyOnHidden: true }}
           initialValues={
             editing || {
               direction: 'outbound',

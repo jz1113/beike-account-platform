@@ -589,6 +589,8 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
       </Card>
 
       <Modal
+        centered
+        destroyOnHidden
         open={Boolean(detailLog)}
         onCancel={() => setDetailLog(null)}
         footer={null}

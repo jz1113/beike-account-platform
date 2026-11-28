@@ -1317,6 +1317,7 @@ const BooksPage: React.FC = () => {
 
       {/* 合并后的批量入库弹窗（Excel 书单导入 + 单链接采集） */}
       <Modal
+        centered
         title="批量入库授权作品"
         open={importModalOpen}
         onCancel={() => setImportModalOpen(false)}

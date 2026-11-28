@@ -1200,7 +1200,7 @@ const TechAiPage: React.FC = () => {
         }
         open={siteModalOpen}
         onOpenChange={setSiteModalOpen}
-        modalProps={{ destroyOnHidden: true }}
+        modalProps={{ centered: true, destroyOnHidden: true }}
         width={680}
         initialValues={
           editingSite
@@ -1351,7 +1351,7 @@ const TechAiPage: React.FC = () => {
         title={editingModel ? `编辑模型：${editingModel.modelId}` : '注册模型'}
         open={modelModalOpen}
         onOpenChange={setModelModalOpen}
-        modalProps={{ destroyOnHidden: true }}
+        modalProps={{ centered: true, destroyOnHidden: true }}
         width={620}
         initialValues={
           editingModel
@@ -1580,6 +1580,7 @@ const TechAiPage: React.FC = () => {
 
       {/* 探测结果弹窗 */}
       <Modal
+        centered
         open={Boolean(probeResult)}
         title={`站点探测结果：${probeResult?.siteName || ''}`}
         onCancel={() => setProbeResult(null)}

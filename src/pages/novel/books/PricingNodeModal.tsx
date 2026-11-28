@@ -138,6 +138,7 @@ export const PricingNodeModal: React.FC<PricingNodeModalProps> = ({
 
   return (
     <Modal
+      centered
       title={
         isBatch
           ? `批量配置付费节点（已选 ${batchBookIds.length} 本作品）`

@@ -1126,6 +1126,9 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
 
       {/* 两步确认批量质检弹窗 */}
       <Modal
+        centered
+        destroyOnHidden
+        width={520}
         title={
           batchModal?.status === 'approved'
             ? `确认批量质检通过（共 ${batchModal.ids.length} 条）`
