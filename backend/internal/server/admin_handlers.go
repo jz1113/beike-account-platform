@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +23,12 @@ import (
 
 type ctxKey string
 
-const claimsKey ctxKey = "auth_claims"
+const (
+	claimsKey ctxKey = "auth_claims"
+	userKey   ctxKey = "auth_user"
+)
+
+var hashedStaticAssetPattern = regexp.MustCompile(`\.[0-9a-f]{8}\.(async\.)?(js|css)$`)
 
 type loginAttemptRecord struct {
 	failures    int
@@ -176,6 +182,13 @@ func getClaims(r *http.Request) *auth.Claims {
 	return nil
 }
 
+func getCurrentUser(r *http.Request) *model.User {
+	if v, ok := r.Context().Value(userKey).(*model.User); ok {
+		return v
+	}
+	return nil
+}
+
 func extractClientIP(r *http.Request) string {
 	remoteHost := strings.TrimSpace(r.RemoteAddr)
 	if host, _, err := net.SplitHostPort(remoteHost); err == nil && host != "" {
@@ -258,6 +271,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 		claims.OrgID = user.OrgID
 		claims.GroupID = user.GroupID
 		ctx := context.WithValue(r.Context(), claimsKey, claims)
+		ctx = context.WithValue(ctx, userKey, user)
 		next(w, r.WithContext(ctx))
 	}
 }
@@ -753,18 +767,28 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/users/{id}/reset-password", s.requirePlatformAdmin(s.handleAdminResetPassword))
 	mux.HandleFunc("DELETE /api/users/{id}", s.requirePlatformAdmin(s.handleDeleteUser))
 
-	// 10. 生产静态前端回退
+	// 10. 生产静态前端回退（内容哈希分包长缓存，SPA index.html 不缓存）
 	if s.staticDir != "" {
 		if info, err := os.Stat(s.staticDir); err == nil && info.IsDir() {
 			fs := http.FileServer(http.Dir(s.staticDir))
+			indexFile := filepath.Join(s.staticDir, "index.html")
 			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 				cleanPath := filepath.Clean(r.URL.Path)
 				full := filepath.Join(s.staticDir, cleanPath)
 				if st, err := os.Stat(full); err == nil && !st.IsDir() {
+					switch {
+					case cleanPath == "/index.html":
+						w.Header().Set("Cache-Control", "no-cache")
+					case hashedStaticAssetPattern.MatchString(cleanPath):
+						w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+					default:
+						w.Header().Set("Cache-Control", "public, max-age=3600")
+					}
 					fs.ServeHTTP(w, r)
 					return
 				}
-				http.ServeFile(w, r, filepath.Join(s.staticDir, "index.html"))
+				w.Header().Set("Cache-Control", "no-cache")
+				http.ServeFile(w, r, indexFile)
 			})
 		}
 	}
@@ -906,11 +930,15 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleProCurrentUser(w http.ResponseWriter, r *http.Request) {
-	claims := getClaims(r)
-	user, err := s.store.GetUserByID(claims.UserID)
-	if err != nil || user == nil {
-		writeErr(w, http.StatusUnauthorized, "用户不存在")
-		return
+	user := getCurrentUser(r)
+	if user == nil {
+		claims := getClaims(r)
+		var err error
+		user, err = s.store.GetUserByID(claims.UserID)
+		if err != nil || user == nil {
+			writeErr(w, http.StatusUnauthorized, "用户不存在")
+			return
+		}
 	}
 	cfg, _ := s.store.GetConfig()
 	res := toProCurrentUser(user, cfg.SupplierName)
@@ -942,11 +970,15 @@ func (s *Server) attachUserAiContext(u *model.User, res map[string]interface{}) 
 }
 
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
-	claims := getClaims(r)
-	user, err := s.store.GetUserByID(claims.UserID)
-	if err != nil || user == nil {
-		writeErr(w, http.StatusNotFound, "用户不存在")
-		return
+	user := getCurrentUser(r)
+	if user == nil {
+		claims := getClaims(r)
+		var err error
+		user, err = s.store.GetUserByID(claims.UserID)
+		if err != nil || user == nil {
+			writeErr(w, http.StatusNotFound, "用户不存在")
+			return
+		}
 	}
 	writeOK(w, user)
 }

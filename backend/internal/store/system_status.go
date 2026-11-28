@@ -441,6 +441,105 @@ func readHostMemoryMB() (totalMB, usedMB int64) {
 	return totalMB, usedMB
 }
 
+type sysStatusBizSnap struct {
+	InternalUsers      int
+	SupplierUsers      int
+	ActiveSupplierOrgs int
+	SkillCount         int
+	MaterialCount      int
+	TechKeyCount       int
+	CoreTableRows      map[string]int64
+}
+
+type sysStatusLogDBSnap struct {
+	DBSizeMB        float64
+	WALSizeMB       float64
+	EngineVersion   string
+	JournalMode     string
+	PullTotal       int
+	PullSuccessRate float64
+	PullAvgMs       float64
+	LogTableRows    map[string]int64
+}
+
+func (s *Store) loadSysStatusBizSnap() (sysStatusBizSnap, error) {
+	return cacheLoadData(s, "sys:biz_snap", 2*time.Minute, func() (sysStatusBizSnap, error) {
+		var out sysStatusBizSnap
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' OR (dept_code <> 'supplier' AND biz_line <> 'quark_supplier' AND org_id <= 1)`).Scan(&out.InternalUsers)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role <> 'admin' AND (dept_code = 'supplier' OR biz_line = 'quark_supplier' OR org_id > 1)`).Scan(&out.SupplierUsers)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_orgs WHERE kind = 'SUPPLIER' AND active = 1`).Scan(&out.ActiveSupplierOrgs)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_skills`).Scan(&out.SkillCount)
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_materials`).Scan(&out.MaterialCount)
+		_ = s.db.QueryRow(`
+			SELECT (SELECT COUNT(*) FROM ai_provider_sites WHERE enabled = 1 AND api_key <> '') +
+			       (SELECT COUNT(*) FROM tech_api_keys WHERE enabled = 1) +
+			       (SELECT CASE WHEN app_secret <> '' THEN 1 ELSE 0 END FROM configs WHERE id = 1)`).Scan(&out.TechKeyCount)
+
+		coreTables := []string{
+			"quark_accounts",
+			"quark_account_reviews",
+			"quark_authorizations",
+			"quark_dedup_keys",
+			"books",
+			"chapters",
+			"jd_contents",
+			"biz_databank_items",
+			"biz_operation_logs",
+		}
+		out.CoreTableRows = make(map[string]int64, len(coreTables))
+		for _, name := range coreTables {
+			var cnt int64
+			_ = s.db.QueryRow(`SELECT COUNT(*) FROM ` + name).Scan(&cnt)
+			out.CoreTableRows[name] = cnt
+		}
+		return out, nil
+	})
+}
+
+func (s *Store) loadSysStatusLogDBSnap() (sysStatusLogDBSnap, error) {
+	return cacheLoadDataAndLog(s, "sys:log_db_snap", 15*time.Second, func() (sysStatusLogDBSnap, error) {
+		var out sysStatusLogDBSnap
+		if s.isPostgres() {
+			var pgBytes int64
+			_ = s.db.QueryRow(`SELECT pg_database_size(current_database())`).Scan(&pgBytes)
+			out.DBSizeMB = round2(float64(pgBytes) / (1024 * 1024))
+			_ = s.db.QueryRow(`SHOW server_version`).Scan(&out.EngineVersion)
+			out.JournalMode = "MVCC-PG"
+		} else {
+			dbPath := s.dbPath
+			if dbPath == "" {
+				dbPath = ResolveDefaultSQLitePath(filepath.Dir(s.dataDir))
+			}
+			if info, err := os.Stat(dbPath); err == nil {
+				out.DBSizeMB = round2(float64(info.Size()) / (1024 * 1024))
+			}
+			if info, err := os.Stat(dbPath + "-wal"); err == nil {
+				out.WALSizeMB = round2(float64(info.Size()) / (1024 * 1024))
+			}
+			_ = s.db.QueryRow(`SELECT sqlite_version()`).Scan(&out.EngineVersion)
+			_ = s.db.QueryRow(`PRAGMA journal_mode`).Scan(&out.JournalMode)
+		}
+
+		var pullTotal, pullValid int
+		var pullAvg float64
+		_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN sign_valid = 1 AND status_code = 200 THEN 1 ELSE 0 END), 0), COALESCE(AVG(duration_ms), 0) FROM pull_logs`).Scan(&pullTotal, &pullValid, &pullAvg)
+		out.PullTotal = pullTotal
+		if pullTotal > 0 {
+			out.PullSuccessRate = round1(float64(pullValid) * 100.0 / float64(pullTotal))
+			out.PullAvgMs = round1(pullAvg)
+		} else {
+			out.PullSuccessRate = 100
+		}
+
+		var pullRows int64
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM pull_logs`).Scan(&pullRows)
+		out.LogTableRows = map[string]int64{
+			"pull_logs": pullRows,
+		}
+		return out, nil
+	})
+}
+
 func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, error) {
 	hostname, _ := os.Hostname()
 	if hostname == "" {
@@ -482,98 +581,70 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 		diskUsedPct = round1(float64(usedBytes) * 100.0 / float64(totalBytes))
 	}
 
+	// 每次实时测量 DB Ping 延迟（毫秒），业务大表行数与容量统计则走写代际自动失效缓存，使 5 秒轮询稳定在 < 2 ms
 	t0 := time.Now()
-	var sqliteVer, journalMode string
-	var dbSizeMB, walSizeMB float64
-	if s.isPostgres() {
-		var pgBytes int64
-		_ = s.db.QueryRow(`SELECT pg_database_size(current_database())`).Scan(&pgBytes)
-		dbSizeMB = round2(float64(pgBytes) / (1024 * 1024))
-		_ = s.db.QueryRow(`SHOW server_version`).Scan(&sqliteVer)
-		journalMode = "MVCC-PG"
-	} else {
-		dbPath := s.dbPath
-		if dbPath == "" {
-			dbPath = ResolveDefaultSQLitePath(filepath.Dir(s.dataDir))
-		}
-		if info, err := os.Stat(dbPath); err == nil {
-			dbSizeMB = round2(float64(info.Size()) / (1024 * 1024))
-		}
-		if info, err := os.Stat(dbPath + "-wal"); err == nil {
-			walSizeMB = round2(float64(info.Size()) / (1024 * 1024))
-		}
-		_ = s.db.QueryRow(`SELECT sqlite_version()`).Scan(&sqliteVer)
-		_ = s.db.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode)
-	}
+	_ = s.db.Ping()
 	dbPingMs := round2(float64(time.Since(t0).Microseconds()) / 1000.0)
+
+	bizSnap, _ := s.loadSysStatusBizSnap()
+	logDBSnap, _ := s.loadSysStatusLogDBSnap()
+
 	goAllocMB := round2(float64(ms.Alloc) / (1024 * 1024))
 	goSysMB := round2(float64(ms.Sys) / (1024 * 1024))
 	goroutines := runtime.NumGoroutine()
 
 	out := model.AdminSystemStatus{
-		Hostname:       hostname,
-		OSArch:         fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
-		OSPretty:       osPretty,
-		GoVersion:      runtime.Version(),
-		PID:            os.Getpid(),
-		CPUCores:       runtime.NumCPU(),
-		CPUUsedPct:     snap.cpuPct,
-		Load1:          snap.load1,
-		Load5:          snap.load5,
-		Load15:         snap.load15,
-		LoadUsedPct:    snap.loadPct,
-		Goroutines:     goroutines,
-		UptimeSec:      uptimeSec,
-		HostMemTotalMB: snap.memTotalMB,
-		HostMemUsedMB:  snap.memUsedMB,
-		HostMemUsedPct: snap.memPct,
-		GoMemAllocMB:   goAllocMB,
-		GoMemSysMB:     goSysMB,
-		DiskTotalGB:    diskTotalGB,
-		DiskUsedGB:     diskUsedGB,
-		DiskFreeGB:     diskFreeGB,
-		DiskUsedPct:    diskUsedPct,
-		NetRxKBps:      snap.netRxKBps,
-		NetTxKBps:      snap.netTxKBps,
-		NetTotalRxGB:   snap.netTotalRx,
-		NetTotalTxGB:   snap.netTotalTx,
-		DBSizeMB:       dbSizeMB,
-		WALSizeMB:      walSizeMB,
-		SQLiteVersion:  sqliteVer,
-		JournalMode:    strings.ToUpper(journalMode),
-		DBPingMs:       dbPingMs,
-		Tables:         make([]model.TableRowStat, 0, 8),
-		History:        hist,
-	}
-
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role = 'admin' OR (dept_code <> 'supplier' AND biz_line <> 'quark_supplier' AND org_id <= 1)`).Scan(&out.InternalUsers)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE role <> 'admin' AND (dept_code = 'supplier' OR biz_line = 'quark_supplier' OR org_id > 1)`).Scan(&out.SupplierUsers)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_orgs WHERE kind = 'SUPPLIER' AND active = 1`).Scan(&out.ActiveSupplierOrgs)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_skills`).Scan(&out.SkillCount)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_materials`).Scan(&out.MaterialCount)
-	_ = s.db.QueryRow(`
-		SELECT (SELECT COUNT(*) FROM ai_provider_sites WHERE enabled = 1 AND api_key <> '') +
-		       (SELECT COUNT(*) FROM tech_api_keys WHERE enabled = 1) +
-		       (SELECT CASE WHEN app_secret <> '' THEN 1 ELSE 0 END FROM configs WHERE id = 1)`).Scan(&out.TechKeyCount)
-
-	var pullTotal, pullValid int
-	var pullAvg float64
-	_ = s.db.QueryRow(`SELECT COUNT(*), COALESCE(SUM(CASE WHEN sign_valid = 1 AND status_code = 200 THEN 1 ELSE 0 END), 0), COALESCE(AVG(duration_ms), 0) FROM pull_logs`).Scan(&pullTotal, &pullValid, &pullAvg)
-	out.PullTotal = pullTotal
-	if pullTotal > 0 {
-		out.PullSuccessRate = round1(float64(pullValid) * 100.0 / float64(pullTotal))
-		out.PullAvgMs = round1(pullAvg)
-	} else {
-		out.PullSuccessRate = 100
+		Hostname:           hostname,
+		OSArch:             fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
+		OSPretty:           osPretty,
+		GoVersion:          runtime.Version(),
+		PID:                os.Getpid(),
+		CPUCores:           runtime.NumCPU(),
+		CPUUsedPct:         snap.cpuPct,
+		Load1:              snap.load1,
+		Load5:              snap.load5,
+		Load15:             snap.load15,
+		LoadUsedPct:        snap.loadPct,
+		Goroutines:         goroutines,
+		UptimeSec:          uptimeSec,
+		HostMemTotalMB:     snap.memTotalMB,
+		HostMemUsedMB:      snap.memUsedMB,
+		HostMemUsedPct:     snap.memPct,
+		GoMemAllocMB:       goAllocMB,
+		GoMemSysMB:         goSysMB,
+		DiskTotalGB:        diskTotalGB,
+		DiskUsedGB:         diskUsedGB,
+		DiskFreeGB:         diskFreeGB,
+		DiskUsedPct:        diskUsedPct,
+		NetRxKBps:          snap.netRxKBps,
+		NetTxKBps:          snap.netTxKBps,
+		NetTotalRxGB:       snap.netTotalRx,
+		NetTotalTxGB:       snap.netTotalTx,
+		DBSizeMB:           logDBSnap.DBSizeMB,
+		WALSizeMB:          logDBSnap.WALSizeMB,
+		SQLiteVersion:      logDBSnap.EngineVersion,
+		JournalMode:        strings.ToUpper(logDBSnap.JournalMode),
+		DBPingMs:           dbPingMs,
+		InternalUsers:      bizSnap.InternalUsers,
+		SupplierUsers:      bizSnap.SupplierUsers,
+		ActiveSupplierOrgs: bizSnap.ActiveSupplierOrgs,
+		SkillCount:         bizSnap.SkillCount,
+		MaterialCount:      bizSnap.MaterialCount,
+		TechKeyCount:       bizSnap.TechKeyCount,
+		PullTotal:          logDBSnap.PullTotal,
+		PullSuccessRate:    logDBSnap.PullSuccessRate,
+		PullAvgMs:          logDBSnap.PullAvgMs,
+		Tables:             make([]model.TableRowStat, 0, 10),
+		History:            hist,
 	}
 
 	dbService := model.SystemServiceItem{
 		Key:      "sqlite",
 		Name:     "SQLite WAL 数据引擎",
-		Version:  sqliteVer,
+		Version:  logDBSnap.EngineVersion,
 		Endpoint: out.JournalMode,
 		Status:   "running",
-		Detail:   fmt.Sprintf("Ping %.2f ms · 库 %.1f MB", dbPingMs, dbSizeMB),
+		Detail:   fmt.Sprintf("Ping %.2f ms · 库 %.1f MB", dbPingMs, logDBSnap.DBSizeMB),
 	}
 	if s.isPostgres() {
 		dbService.Key = "postgres"
@@ -626,7 +697,11 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 	}
 	for _, td := range tableDefs {
 		var cnt int64
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM ` + td.Name).Scan(&cnt)
+		if td.Name == "pull_logs" {
+			cnt = logDBSnap.LogTableRows[td.Name]
+		} else {
+			cnt = bizSnap.CoreTableRows[td.Name]
+		}
 		out.Tables = append(out.Tables, model.TableRowStat{
 			Name:  td.Name,
 			Label: td.Label,

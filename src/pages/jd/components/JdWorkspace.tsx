@@ -5,7 +5,11 @@ import {
   ReloadOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useAccess } from '@umijs/max';
 import {
   App,
@@ -180,11 +184,13 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
   const { data: summary } = useQuery({
     queryKey: ['jd-summary', bizType, scopedOrgId ?? 0],
     queryFn: () => novelApi.getJdSummary(bizType, scopedOrgId),
+    placeholderData: keepPreviousData,
   });
 
   const { data: items = [], isLoading } = useQuery({
     queryKey: ['jd-items', bizType, queryParams],
     queryFn: () => novelApi.listJdItems(bizType, queryParams),
+    placeholderData: keepPreviousData,
   });
 
   const refreshAll = async () => {

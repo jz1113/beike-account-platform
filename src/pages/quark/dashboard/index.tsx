@@ -1,6 +1,10 @@
 import { SearchOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useAccess } from '@umijs/max';
 import {
   Alert,
@@ -190,6 +194,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
         endDate: dateRange[1] || undefined,
         dateField: dateRange[0] || dateRange[1] ? dateField : undefined,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const {
@@ -201,6 +206,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   } = useQuery({
     queryKey: ['quarkSummary', scopedOrgId ?? 0],
     queryFn: () => novelApi.getQuarkSummary(scopedOrgId),
+    placeholderData: keepPreviousData,
   });
 
   const sum = analytics?.summary;

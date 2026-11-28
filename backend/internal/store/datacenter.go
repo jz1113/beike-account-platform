@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -986,6 +987,19 @@ func (s *Store) DeleteTechApiKey(id int64) error {
 // ==================== 工作台按部门与机构隔离统计 ====================
 
 func (s *Store) GetScopedDashboardStats(viewerRole, viewerBizLine string, allowedProjects []string, viewerOrgID int64) (model.DashboardStats, error) {
+	projsCopy := slices.Clone(allowedProjects)
+	slices.Sort(projsCopy)
+	cacheKey := fmt.Sprintf("dash:scoped:%s:%s:%s:%d", viewerRole, viewerBizLine, strings.Join(projsCopy, ","), viewerOrgID)
+	res, err := cacheLoadDataAndLog(s, cacheKey, 30*time.Second, func() (model.DashboardStats, error) {
+		return s.loadScopedDashboardStats(viewerRole, viewerBizLine, allowedProjects, viewerOrgID)
+	})
+	if err != nil {
+		return res, err
+	}
+	return cloneDashboardStats(res), nil
+}
+
+func (s *Store) loadScopedDashboardStats(viewerRole, viewerBizLine string, allowedProjects []string, viewerOrgID int64) (model.DashboardStats, error) {
 	isAdmin := viewerRole == "admin"
 	hasProj := func(key string) bool {
 		if isAdmin {

@@ -145,7 +145,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
         keyword: keyword.trim() || undefined,
         startDate: selectedDate || undefined,
         endDate: selectedDate || undefined,
-        limit: 500,
+        limit: 120,
       }),
   });
 
@@ -251,11 +251,34 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     );
   };
 
+  const removeReviewedFromQueueCache = (reviewedId: number) => {
+    queryClient.setQueryData<{ items: QuarkAccount[]; total: number }>(
+      [
+        'quark-review-queue',
+        orgId,
+        groupId,
+        actorId,
+        platform,
+        selectedDate,
+        keyword,
+      ],
+      (prev) => {
+        if (!prev) return prev;
+        const nextItems = prev.items.filter((it) => it.id !== reviewedId);
+        return {
+          items: nextItems,
+          total: Math.max(0, (prev.total || nextItems.length) - 1),
+        };
+      },
+    );
+  };
+
   const handleApprove = async () => {
     if (!current || saving) return;
+    const target = current;
     setSaving(true);
     try {
-      await novelApi.reviewSingleAccount(current.id, {
+      await novelApi.reviewSingleAccount(target.id, {
         decision: 'APPROVED',
         note: '终审通过',
       });
@@ -266,9 +289,10 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           rejected: prev.rejected,
         }));
       }
-      setLastResult(`刚处理：${current.nickname} · 已通过`);
-      message.success(`「${current.nickname}」已终审通过，进入待交付队列`);
-      await refreshQueue();
+      setLastResult(`刚处理：${target.nickname} · 已通过`);
+      message.success(`「${target.nickname}」已终审通过，进入待交付队列`);
+      removeReviewedFromQueueCache(target.id);
+      void refreshQueue();
     } finally {
       setSaving(false);
     }
@@ -280,9 +304,10 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
       message.warning('请先点选至少一项快捷驳回原因或填写补充驳回说明');
       return;
     }
+    const target = current;
     setSaving(true);
     try {
-      await novelApi.reviewSingleAccount(current.id, {
+      await novelApi.reviewSingleAccount(target.id, {
         decision: 'REJECTED',
         note: composedRejectNote,
       });
@@ -293,12 +318,13 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           rejected: prev.rejected + 1,
         }));
       }
-      setLastResult(`刚处理：${current.nickname} · 已驳回`);
+      setLastResult(`刚处理：${target.nickname} · 已驳回`);
       setRejectModalOpen(false);
       setRejectReasons([]);
       setRejectCustom('');
-      message.success(`「${current.nickname}」已驳回并释放查重键`);
-      await refreshQueue();
+      message.success(`「${target.nickname}」已驳回并释放查重键`);
+      removeReviewedFromQueueCache(target.id);
+      void refreshQueue();
     } finally {
       setSaving(false);
     }

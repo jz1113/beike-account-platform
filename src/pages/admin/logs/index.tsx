@@ -1,7 +1,11 @@
 import { DeleteOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { PageContainer, ProTable } from '@ant-design/pro-components';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useSearchParams } from '@umijs/max';
 import {
   App,
@@ -127,6 +131,7 @@ const AdminOperationLogsPage: React.FC = () => {
         page,
         pageSize,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const isApiCategory =

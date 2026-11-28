@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -1172,39 +1173,116 @@ func buildAccountWhere(f QuarkAccountFilter) (string, []any) {
 	return strings.Join(conds, " AND "), args
 }
 
+type quarkGlobalExtraCounts struct {
+	DedupKeyCount   int
+	HistoryRowCount int
+}
+
+// getQuarkGlobalExtraCounts 缓存 93.8 万行查重主键总数与历史入库行数（写代际自动失效）
+func (s *Store) getQuarkGlobalExtraCounts() (quarkGlobalExtraCounts, error) {
+	return cacheLoadData(s, "quark:global_extra_counts", 5*time.Minute, func() (quarkGlobalExtraCounts, error) {
+		var out quarkGlobalExtraCounts
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys`).Scan(&out.DedupKeyCount)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(accepted), 0) FROM quark_imports WHERE kind = 'HISTORY'`).Scan(&out.HistoryRowCount)
+		return out, nil
+	})
+}
+
 func (s *Store) GetQuarkAccountSummary(orgID int64) (model.QuarkAccountSummary, error) {
-	var sum model.QuarkAccountSummary
-	cond := ""
-	args := []any{}
-	if orgID != 0 {
-		cond = " WHERE org_id = ?"
-		args = append(args, orgID)
+	return cacheLoadData(s, fmt.Sprintf("quark:account_summary:%d", orgID), 2*time.Minute, func() (model.QuarkAccountSummary, error) {
+		var sum model.QuarkAccountSummary
+		cond := ""
+		args := []any{}
+		if orgID != 0 {
+			cond = " WHERE org_id = ?"
+			args = append(args, orgID)
+		}
+		_ = s.db.QueryRow(`
+			SELECT COUNT(*),
+			       COALESCE(SUM(CASE WHEN status='READY' AND review_state='PENDING' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN status='READY' AND review_state='APPROVED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN status='EXPORTED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN status='REJECTED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN distribute_time <> '' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN customer_audit_status='审核通过' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN customer_audit_status='审核不通过' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN customer_audit_status='待审核' THEN 1 ELSE 0 END), 0)
+			FROM quark_accounts`+cond, args...).Scan(
+			&sum.Total, &sum.PendingReview, &sum.ReadyExport, &sum.Exported, &sum.Rejected,
+			&sum.Distributed, &sum.CustomerApproved, &sum.CustomerRejected, &sum.CustomerPending,
+		)
+		if orgID == 0 {
+			extra, _ := s.getQuarkGlobalExtraCounts()
+			sum.DedupKeyCount = extra.DedupKeyCount
+			sum.HistoryRowCount = extra.HistoryRowCount
+		}
+		return sum, nil
+	})
+}
+
+// resolveSummaryTotalIfExact 当筛选条件与 GetQuarkAccountSummary 统计口径 100% 等价时直接复用缓存计数，跳过 43 万行 COUNT(*)
+func (s *Store) resolveSummaryTotalIfExact(f QuarkAccountFilter) (int, bool) {
+	if f.GroupID != 0 || f.ActorID != 0 || f.Platform != "" || f.Status != "" ||
+		f.CustomerLevel != "" || f.Reporter != "" || strings.TrimSpace(f.Keyword) != "" ||
+		f.StartDate != "" || f.EndDate != "" {
+		return 0, false
 	}
-	_ = s.db.QueryRow(`
-		SELECT COUNT(*),
-		       COALESCE(SUM(CASE WHEN status='READY' AND review_state='PENDING' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN status='READY' AND review_state='APPROVED' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN status='EXPORTED' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN status='REJECTED' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN distribute_time <> '' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN customer_audit_status='审核通过' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN customer_audit_status='审核不通过' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN customer_audit_status='待审核' THEN 1 ELSE 0 END), 0)
-		FROM quark_accounts`+cond, args...).Scan(
-		&sum.Total, &sum.PendingReview, &sum.ReadyExport, &sum.Exported, &sum.Rejected,
-		&sum.Distributed, &sum.CustomerApproved, &sum.CustomerRejected, &sum.CustomerPending,
-	)
-	if orgID == 0 {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys`).Scan(&sum.DedupKeyCount)
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(accepted), 0) FROM quark_imports WHERE kind = 'HISTORY'`).Scan(&sum.HistoryRowCount)
+	if f.CustomerAuditStatus != "" {
+		if f.ReviewFilter != "" && f.ReviewFilter != "all" {
+			return 0, false
+		}
+		switch f.CustomerAuditStatus {
+		case "审核通过", "审核不通过", "待审核":
+			sum, err := s.GetQuarkAccountSummary(f.OrgID)
+			if err != nil {
+				return 0, false
+			}
+			switch f.CustomerAuditStatus {
+			case "审核通过":
+				return sum.CustomerApproved, true
+			case "审核不通过":
+				return sum.CustomerRejected, true
+			case "待审核":
+				return sum.CustomerPending, true
+			}
+		default:
+			return 0, false
+		}
 	}
-	return sum, nil
+	switch f.ReviewFilter {
+	case "", "all", "pending", "ready", "exported", "rejected", "distributed", "customer_approved", "customer_rejected":
+		sum, err := s.GetQuarkAccountSummary(f.OrgID)
+		if err != nil {
+			return 0, false
+		}
+		switch f.ReviewFilter {
+		case "", "all":
+			return sum.Total, true
+		case "pending":
+			return sum.PendingReview, true
+		case "ready":
+			return sum.ReadyExport, true
+		case "exported":
+			return sum.Exported, true
+		case "rejected":
+			return sum.Rejected, true
+		case "distributed":
+			return sum.Distributed, true
+		case "customer_approved":
+			return sum.CustomerApproved, true
+		case "customer_rejected":
+			return sum.CustomerRejected, true
+		}
+	}
+	return 0, false
 }
 
 func (s *Store) ListQuarkAccounts(f QuarkAccountFilter) ([]model.QuarkAccount, int, error) {
 	where, args := buildAccountWhere(f)
-	var total int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts a WHERE `+where, args...).Scan(&total)
+	total, ok := s.resolveSummaryTotalIfExact(f)
+	if !ok {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts a WHERE `+where, args...).Scan(&total)
+	}
 
 	limit := f.Limit
 	if limit <= 0 || limit > 100000 {
@@ -2155,170 +2233,265 @@ func buildDashboardDateConds(orgScope int64, startDate, endDate, dateField strin
 	return strings.Join(conds, " AND "), args
 }
 
-// GetQuarkDashboardAnalytics 提报数据看板多维指标（漏斗、等级分布、机构对比、制作人排行，支持时间与口径过滤）
+// GetQuarkDashboardAnalytics 提报数据看板多维指标（漏斗、等级分布、机构对比、制作人排行，单次聚合扫描 + 写代际缓存）
 func (s *Store) GetQuarkDashboardAnalytics(orgScope int64, startDate, endDate, dateField string) (model.QuarkDashboardAnalytics, error) {
-	res := model.QuarkDashboardAnalytics{
-		LevelStats:    map[string]int{"S": 0, "A": 0, "B": 0, "C": 0, "D": 0},
-		Organizations: []model.QuarkDashboardOrgStat{},
-		Makers:        []model.QuarkDashboardMakerStat{},
-	}
-	orgCond, orgArgs := buildDashboardDateConds(orgScope, startDate, endDate, dateField)
-
-	var sum model.QuarkAccountSummary
-	_ = s.db.QueryRow(`
-		SELECT COUNT(*),
-		       COALESCE(SUM(CASE WHEN a.status='READY' AND a.review_state='PENDING' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN a.status='READY' AND a.review_state='APPROVED' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN a.status='EXPORTED' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN a.status='REJECTED' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN a.customer_audit_status='审核通过' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN a.customer_audit_status='审核不通过' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN a.customer_audit_status='待审核' THEN 1 ELSE 0 END), 0)
-		FROM quark_accounts a
-		WHERE `+orgCond, orgArgs...).Scan(
-		&sum.Total, &sum.PendingReview, &sum.ReadyExport, &sum.Exported, &sum.Rejected,
-		&sum.Distributed, &sum.CustomerApproved, &sum.CustomerRejected, &sum.CustomerPending,
-	)
-	if orgScope == 0 {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys`).Scan(&sum.DedupKeyCount)
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(accepted), 0) FROM quark_imports WHERE kind = 'HISTORY'`).Scan(&sum.HistoryRowCount)
-	}
-	res.Summary = sum
-
-	lvlRows, err := s.db.Query(`
-		SELECT UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)), COUNT(*)
-		FROM quark_accounts a
-		WHERE `+orgCond+` AND a.customer_audit_status = '审核通过' AND TRIM(a.customer_level) <> ''
-		GROUP BY UPPER(SUBSTR(TRIM(a.customer_level), 1, 1))`, orgArgs...)
-	if err == nil {
-		for lvlRows.Next() {
-			var k string
-			var c int
-			if lvlRows.Scan(&k, &c) == nil && k != "" {
-				res.LevelStats[k] += c
-			}
+	cacheKey := fmt.Sprintf("quark:dash:%d:%s:%s:%s", orgScope, startDate, endDate, dateField)
+	res, err := cacheLoadData(s, cacheKey, 2*time.Minute, func() (model.QuarkDashboardAnalytics, error) {
+		out := model.QuarkDashboardAnalytics{
+			LevelStats:    map[string]int{"S": 0, "A": 0, "B": 0, "C": 0, "D": 0},
+			Organizations: []model.QuarkDashboardOrgStat{},
+			Makers:        []model.QuarkDashboardMakerStat{},
 		}
-		lvlRows.Close()
-	}
+		orgCond, orgArgs := buildDashboardDateConds(orgScope, startDate, endDate, dateField)
 
-	oRows, err := s.db.Query(`
-		SELECT a.org_id, COALESCE(MAX(o.name), '未知机构'),
-		       COUNT(*),
-		       SUM(CASE WHEN a.status = 'READY' AND a.review_state = 'PENDING' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.status = 'EXPORTED' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.customer_audit_status = '审核通过' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.customer_audit_status = '审核不通过' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.customer_audit_status = '审核通过' AND UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) IN ('S', 'A') THEN 1 ELSE 0 END)
-		FROM quark_accounts a
-		LEFT JOIN quark_orgs o ON o.id = a.org_id
-		WHERE `+orgCond+`
-		GROUP BY a.org_id
-		ORDER BY COUNT(*) DESC`, orgArgs...)
+		// 1. 加载轻量机构/小组/用户名称映射，彻底避免 43 万行大表上的多次 LEFT JOIN
+		orgNames := map[int64]string{}
+		if rows, qErr := s.db.Query(`SELECT id, name FROM quark_orgs`); qErr == nil {
+			for rows.Next() {
+				var id int64
+				var name string
+				if rows.Scan(&id, &name) == nil {
+					orgNames[id] = name
+				}
+			}
+			rows.Close()
+		}
+		groupNames := map[int64]string{}
+		if rows, qErr := s.db.Query(`SELECT id, name FROM quark_groups`); qErr == nil {
+			for rows.Next() {
+				var id int64
+				var name string
+				if rows.Scan(&id, &name) == nil {
+					groupNames[id] = name
+				}
+			}
+			rows.Close()
+		}
+		userNicks := map[int64]string{}
+		if rows, qErr := s.db.Query(`SELECT id, nickname FROM users`); qErr == nil {
+			for rows.Next() {
+				var id int64
+				var nick string
+				if rows.Scan(&id, &nick) == nil {
+					userNicks[id] = nick
+				}
+			}
+			rows.Close()
+		}
+
+		// 2. 单次 GROUP BY a.org_id 同时计算全盘 Summary、客户评级分布与机构对比明细
+		var sum model.QuarkAccountSummary
+		oRows, oErr := s.db.Query(`
+			SELECT a.org_id,
+			       COUNT(*),
+			       COALESCE(SUM(CASE WHEN a.status = 'READY' AND a.review_state = 'PENDING' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.status = 'READY' AND a.review_state = 'APPROVED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.status = 'EXPORTED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核通过' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核不通过' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '待审核' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核通过' AND UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) = 'S' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核通过' AND UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) = 'A' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核通过' AND UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) = 'B' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核通过' AND UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) = 'C' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核通过' AND UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) = 'D' THEN 1 ELSE 0 END), 0)
+			FROM quark_accounts a
+			WHERE `+orgCond+`
+			GROUP BY a.org_id
+			ORDER BY COUNT(*) DESC`, orgArgs...)
+		if oErr != nil {
+			log.Printf("[WARN] GetQuarkDashboardAnalytics summary/organizations 查询失败: %v", oErr)
+		} else {
+			for oRows.Next() {
+				var st model.QuarkDashboardOrgStat
+				var readyExport, custPending, lvlS, lvlA, lvlB, lvlC, lvlD int
+				if oRows.Scan(
+					&st.OrgID, &st.Total, &st.PendingReview, &readyExport, &st.Approved,
+					&st.Rejected, &st.Exported, &st.Distributed, &st.CustomerApproved, &st.CustomerRejected,
+					&custPending, &lvlS, &lvlA, &lvlB, &lvlC, &lvlD,
+				) == nil {
+					if name, ok := orgNames[st.OrgID]; ok && name != "" {
+						st.OrgName = name
+					} else {
+						st.OrgName = "未知机构"
+					}
+					st.CustomerSA = lvlS + lvlA
+					out.Organizations = append(out.Organizations, st)
+
+					sum.Total += st.Total
+					sum.PendingReview += st.PendingReview
+					sum.ReadyExport += readyExport
+					sum.Exported += st.Exported
+					sum.Rejected += st.Rejected
+					sum.Distributed += st.Distributed
+					sum.CustomerApproved += st.CustomerApproved
+					sum.CustomerRejected += st.CustomerRejected
+					sum.CustomerPending += custPending
+
+					out.LevelStats["S"] += lvlS
+					out.LevelStats["A"] += lvlA
+					out.LevelStats["B"] += lvlB
+					out.LevelStats["C"] += lvlC
+					out.LevelStats["D"] += lvlD
+				}
+			}
+			oRows.Close()
+		}
+		if orgScope == 0 {
+			extra, _ := s.getQuarkGlobalExtraCounts()
+			sum.DedupKeyCount = extra.DedupKeyCount
+			sum.HistoryRowCount = extra.HistoryRowCount
+		}
+		out.Summary = sum
+
+		// 3. 无 JOIN 单表聚合 Makers，再在内存中与字典映射后按 (org_id, group_id, reporter) 二次归并并取 TOP 100
+		type makerKey struct {
+			orgID    int64
+			groupID  int64
+			reporter string
+		}
+		makerMap := map[makerKey]*model.QuarkDashboardMakerStat{}
+		mRows, mErr := s.db.Query(`
+			SELECT a.org_id, a.group_id, a.actor_id, TRIM(a.reporter),
+			       COUNT(*),
+			       COALESCE(SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN a.customer_audit_status = '审核通过' THEN 1 ELSE 0 END), 0)
+			FROM quark_accounts a
+			WHERE `+orgCond+`
+			GROUP BY a.org_id, a.group_id, a.actor_id, TRIM(a.reporter)`, orgArgs...)
+		if mErr != nil {
+			log.Printf("[WARN] GetQuarkDashboardAnalytics makers 查询失败: %v", mErr)
+		} else {
+			for mRows.Next() {
+				var orgID, groupID, actorID int64
+				var rawReporter string
+				var tot, app, rej, dist, custApp int
+				if mRows.Scan(&orgID, &groupID, &actorID, &rawReporter, &tot, &app, &rej, &dist, &custApp) != nil {
+					continue
+				}
+				rep := rawReporter
+				if rep == "" {
+					if nick, ok := userNicks[actorID]; ok && nick != "" {
+						rep = nick
+					} else {
+						rep = "未署名"
+					}
+				}
+				k := makerKey{orgID: orgID, groupID: groupID, reporter: rep}
+				agg, exists := makerMap[k]
+				if !exists {
+					agg = &model.QuarkDashboardMakerStat{
+						OrgID:     orgID,
+						OrgName:   orgNames[orgID],
+						GroupName: groupNames[groupID],
+						Reporter:  rep,
+					}
+					makerMap[k] = agg
+				}
+				agg.Total += tot
+				agg.Approved += app
+				agg.Rejected += rej
+				agg.Distributed += dist
+				agg.CustomerApproved += custApp
+			}
+			mRows.Close()
+		}
+		if len(makerMap) > 0 {
+			makers := make([]model.QuarkDashboardMakerStat, 0, len(makerMap))
+			for _, v := range makerMap {
+				makers = append(makers, *v)
+			}
+			sort.Slice(makers, func(i, j int) bool {
+				if makers[i].Total != makers[j].Total {
+					return makers[i].Total > makers[j].Total
+				}
+				if makers[i].Approved != makers[j].Approved {
+					return makers[i].Approved > makers[j].Approved
+				}
+				return makers[i].Reporter < makers[j].Reporter
+			})
+			if len(makers) > 100 {
+				makers = makers[:100]
+			}
+			out.Makers = makers
+		}
+		return out, nil
+	})
 	if err != nil {
-		log.Printf("[WARN] GetQuarkDashboardAnalytics organizations 查询失败: %v", err)
-	} else {
-		for oRows.Next() {
-			var st model.QuarkDashboardOrgStat
-			if oRows.Scan(
-				&st.OrgID, &st.OrgName, &st.Total, &st.PendingReview, &st.Approved,
-				&st.Rejected, &st.Exported, &st.Distributed, &st.CustomerApproved, &st.CustomerRejected, &st.CustomerSA,
-			) == nil {
-				res.Organizations = append(res.Organizations, st)
-			}
-		}
-		oRows.Close()
+		return res, err
 	}
-
-	mRows, err := s.db.Query(`
-		SELECT a.org_id, COALESCE(MAX(o.name), ''), COALESCE(MAX(g.name), ''), COALESCE(NULLIF(TRIM(a.reporter), ''), COALESCE(u.nickname, '未署名')),
-		       COUNT(*),
-		       SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END),
-		       SUM(CASE WHEN a.customer_audit_status = '审核通过' THEN 1 ELSE 0 END)
-		FROM quark_accounts a
-		LEFT JOIN quark_orgs o ON o.id = a.org_id
-		LEFT JOIN quark_groups g ON g.id = a.group_id
-		LEFT JOIN users u ON u.id = a.actor_id
-		WHERE `+orgCond+`
-		GROUP BY a.org_id, a.group_id, COALESCE(NULLIF(TRIM(a.reporter), ''), COALESCE(u.nickname, '未署名'))
-		ORDER BY COUNT(*) DESC LIMIT 100`, orgArgs...)
-	if err != nil {
-		log.Printf("[WARN] GetQuarkDashboardAnalytics makers 查询失败: %v", err)
-	} else {
-		for mRows.Next() {
-			var m model.QuarkDashboardMakerStat
-			if mRows.Scan(&m.OrgID, &m.OrgName, &m.GroupName, &m.Reporter, &m.Total, &m.Approved, &m.Rejected, &m.Distributed, &m.CustomerApproved) == nil {
-				res.Makers = append(res.Makers, m)
-			}
-		}
-		mRows.Close()
-	}
-
-	return res, nil
+	return cloneQuarkDashboardAnalytics(res), nil
 }
 
-// GetQuarkReviewFilterOptions 终审工作台筛选项统计（待审总数、按提交人、按日期）
+// GetQuarkReviewFilterOptions 终审工作台筛选项统计（待审总数、按提交人、按日期，写代际缓存）
 func (s *Store) GetQuarkReviewFilterOptions(orgID, groupID int64) (model.QuarkReviewFilterOptions, error) {
-	opts := model.QuarkReviewFilterOptions{}
-	conds := []string{"a.status = 'READY'", "a.review_state = 'PENDING'"}
-	args := []any{}
-	if orgID > 0 {
-		conds = append(conds, "a.org_id = ?")
-		args = append(args, orgID)
-	}
-	if groupID > 0 {
-		conds = append(conds, "a.group_id = ?")
-		args = append(args, groupID)
-	}
-	where := strings.Join(conds, " AND ")
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts a WHERE `+where, args...).Scan(&opts.Total)
-
-	uRows, err := s.db.Query(`
-		SELECT a.actor_id, COALESCE(NULLIF(u.nickname, ''), NULLIF(a.reporter, ''), '系统导入'), COUNT(*)
-		FROM quark_accounts a
-		LEFT JOIN users u ON u.id = a.actor_id
-		WHERE `+where+`
-		GROUP BY a.actor_id, COALESCE(NULLIF(u.nickname, ''), NULLIF(a.reporter, ''), '系统导入')
-		ORDER BY COUNT(*) DESC`, args...)
-	if err == nil {
-		for uRows.Next() {
-			var item struct {
-				ID    int64  `json:"id"`
-				Name  string `json:"name"`
-				Count int    `json:"count"`
-			}
-			if uRows.Scan(&item.ID, &item.Name, &item.Count) == nil {
-				opts.Users = append(opts.Users, item)
-			}
+	cacheKey := fmt.Sprintf("quark:review_opts:%d:%d", orgID, groupID)
+	opts, err := cacheLoadData(s, cacheKey, 1*time.Minute, func() (model.QuarkReviewFilterOptions, error) {
+		opts := model.QuarkReviewFilterOptions{}
+		conds := []string{"a.status = 'READY'", "a.review_state = 'PENDING'"}
+		args := []any{}
+		if orgID > 0 {
+			conds = append(conds, "a.org_id = ?")
+			args = append(args, orgID)
 		}
-		uRows.Close()
-	}
-
-	dateExpr := "strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch', '+8 hours')"
-	if s.isPostgres() {
-		dateExpr = "to_char(to_timestamp(a.created_at / 1000.0) AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD')"
-	}
-	dRows, err := s.db.Query(`
-		SELECT ` + dateExpr + ` AS d, COUNT(*)
-		FROM quark_accounts a
-		WHERE `+where+`
-		GROUP BY d ORDER BY d DESC LIMIT 60`, args...)
-	if err == nil {
-		for dRows.Next() {
-			var item struct {
-				Date  string `json:"date"`
-				Count int    `json:"count"`
-			}
-			if dRows.Scan(&item.Date, &item.Count) == nil && item.Date != "" {
-				opts.Dates = append(opts.Dates, item)
-			}
+		if groupID > 0 {
+			conds = append(conds, "a.group_id = ?")
+			args = append(args, groupID)
 		}
-		dRows.Close()
+		where := strings.Join(conds, " AND ")
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts a WHERE `+where, args...).Scan(&opts.Total)
+
+		uRows, err := s.db.Query(`
+			SELECT a.actor_id, COALESCE(NULLIF(u.nickname, ''), NULLIF(a.reporter, ''), '系统导入'), COUNT(*)
+			FROM quark_accounts a
+			LEFT JOIN users u ON u.id = a.actor_id
+			WHERE `+where+`
+			GROUP BY a.actor_id, COALESCE(NULLIF(u.nickname, ''), NULLIF(a.reporter, ''), '系统导入')
+			ORDER BY COUNT(*) DESC`, args...)
+		if err == nil {
+			for uRows.Next() {
+				var item struct {
+					ID    int64  `json:"id"`
+					Name  string `json:"name"`
+					Count int    `json:"count"`
+				}
+				if uRows.Scan(&item.ID, &item.Name, &item.Count) == nil {
+					opts.Users = append(opts.Users, item)
+				}
+			}
+			uRows.Close()
+		}
+
+		dateExpr := "strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch', '+8 hours')"
+		if s.isPostgres() {
+			dateExpr = "to_char(to_timestamp(a.created_at / 1000.0) AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD')"
+		}
+		dRows, err := s.db.Query(`
+			SELECT ` + dateExpr + ` AS d, COUNT(*)
+			FROM quark_accounts a
+			WHERE `+where+`
+			GROUP BY d ORDER BY d DESC LIMIT 60`, args...)
+		if err == nil {
+			for dRows.Next() {
+				var item struct {
+					Date  string `json:"date"`
+					Count int    `json:"count"`
+				}
+				if dRows.Scan(&item.Date, &item.Count) == nil && item.Date != "" {
+					opts.Dates = append(opts.Dates, item)
+				}
+			}
+			dRows.Close()
+		}
+		return opts, nil
+	})
+	if err != nil {
+		return opts, err
 	}
-	return opts, nil
+	return cloneQuarkReviewFilterOptions(opts), nil
 }

@@ -1021,48 +1021,57 @@ func (s *Store) DeleteBizDatabankItem(bizLine string, id int64) error {
 	return tx.Commit()
 }
 
-// GetGovernanceDatabankSummary 聚合返回授权子项目维度的数据底库统计
+// GetGovernanceDatabankSummary 聚合返回授权子项目维度的数据底库统计（直取全球查重/历史计数，跳过 43 万行 quark_accounts 扫描）
 func (s *Store) GetGovernanceDatabankSummary(authorizedProjects []string) (model.GovernanceDatabankSummary, error) {
-	out := model.GovernanceDatabankSummary{
-		ByBiz: make([]model.DatabankProjectStat, 0, len(authorizedProjects)),
-	}
-	for _, biz := range authorizedProjects {
-		meta := findAdminBizMeta(biz)
-		stat := model.DatabankProjectStat{
-			BizLine:      biz,
-			DeptCode:     meta.DeptCode,
-			DeptLabel:    meta.DeptLabel,
-			ProjectLabel: meta.ProjectLabel,
-			Channels:     []string{},
+	projs := slices.Clone(authorizedProjects)
+	slices.Sort(projs)
+	cacheKey := "gov:databank_summary:" + strings.Join(projs, ",")
+	res, err := cacheLoadData(s, cacheKey, 2*time.Minute, func() (model.GovernanceDatabankSummary, error) {
+		out := model.GovernanceDatabankSummary{
+			ByBiz: make([]model.DatabankProjectStat, 0, len(authorizedProjects)),
 		}
-		if biz == "quark_account" {
-			qkSum, _ := s.GetQuarkAccountSummary(0)
-			libSum, _ := s.GetQuarkLibrarySummary(QuarkLibraryFilter{})
-			stat.HistoryCount = qkSum.HistoryRowCount
-			stat.WhitelistCount = libSum.Total
-			stat.DedupKeyCount = qkSum.DedupKeyCount
-			stat.Channels = []string{"抖音", "小红书", "B站"}
-		} else {
-			_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_items WHERE biz_line = ? AND databank_kind = 'HISTORY'`, biz).Scan(&stat.HistoryCount)
-			_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_items WHERE biz_line = ? AND databank_kind = 'WHITELIST'`, biz).Scan(&stat.WhitelistCount)
-			_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_keys WHERE biz_line = ?`, biz).Scan(&stat.DedupKeyCount)
-			chRows, chErr := s.db.Query(`SELECT DISTINCT channel FROM biz_databank_items WHERE biz_line = ? AND channel <> '' ORDER BY channel LIMIT 30`, biz)
-			if chErr == nil {
-				for chRows.Next() {
-					var ch string
-					if chRows.Scan(&ch) == nil && strings.TrimSpace(ch) != "" {
-						stat.Channels = append(stat.Channels, strings.TrimSpace(ch))
-					}
-				}
-				chRows.Close()
+		for _, biz := range authorizedProjects {
+			meta := findAdminBizMeta(biz)
+			stat := model.DatabankProjectStat{
+				BizLine:      biz,
+				DeptCode:     meta.DeptCode,
+				DeptLabel:    meta.DeptLabel,
+				ProjectLabel: meta.ProjectLabel,
+				Channels:     []string{},
 			}
+			if biz == "quark_account" {
+				extra, _ := s.getQuarkGlobalExtraCounts()
+				libSum, _ := s.GetQuarkLibrarySummary(QuarkLibraryFilter{})
+				stat.HistoryCount = extra.HistoryRowCount
+				stat.WhitelistCount = libSum.Total
+				stat.DedupKeyCount = extra.DedupKeyCount
+				stat.Channels = []string{"抖音", "小红书", "B站"}
+			} else {
+				_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_items WHERE biz_line = ? AND databank_kind = 'HISTORY'`, biz).Scan(&stat.HistoryCount)
+				_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_items WHERE biz_line = ? AND databank_kind = 'WHITELIST'`, biz).Scan(&stat.WhitelistCount)
+				_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_keys WHERE biz_line = ?`, biz).Scan(&stat.DedupKeyCount)
+				chRows, chErr := s.db.Query(`SELECT DISTINCT channel FROM biz_databank_items WHERE biz_line = ? AND channel <> '' ORDER BY channel LIMIT 30`, biz)
+				if chErr == nil {
+					for chRows.Next() {
+						var ch string
+						if chRows.Scan(&ch) == nil && strings.TrimSpace(ch) != "" {
+							stat.Channels = append(stat.Channels, strings.TrimSpace(ch))
+						}
+					}
+					chRows.Close()
+				}
+			}
+			out.TotalHistory += stat.HistoryCount
+			out.TotalWhitelist += stat.WhitelistCount
+			out.TotalDedupKeys += stat.DedupKeyCount
+			out.ByBiz = append(out.ByBiz, stat)
 		}
-		out.TotalHistory += stat.HistoryCount
-		out.TotalWhitelist += stat.WhitelistCount
-		out.TotalDedupKeys += stat.DedupKeyCount
-		out.ByBiz = append(out.ByBiz, stat)
+		return out, nil
+	})
+	if err != nil {
+		return res, err
 	}
-	return out, nil
+	return cloneGovernanceDatabankSummary(res), nil
 }
 
 type UnifiedDatabankFilter struct {

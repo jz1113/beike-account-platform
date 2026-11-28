@@ -179,6 +179,20 @@ export const request: RequestConfig = {
   ...errorConfig,
 };
 
+// 全局 React Query 平滑缓存策略：窗口切换不强制全量重拉，适度保鲜并降低重复请求抖动
+export const reactQuery = {
+  queryClient: {
+    defaultOptions: {
+      queries: {
+        staleTime: 20_000,
+        gcTime: 5 * 60_000,
+        refetchOnWindowFocus: false,
+        retry: 1,
+      },
+    },
+  },
+};
+
 export function rootContainer(container: React.ReactNode) {
   return (
     <>

@@ -597,8 +597,18 @@ func findAdminBizMeta(bizLine string) adminBizMeta {
 	return adminBizOrder[0]
 }
 
-// GetAdminSuppliersOverview 超级管理员跨业务汇总全平台合作供应商统计（各业务严格分离统计）
+// GetAdminSuppliersOverview 超级管理员跨业务汇总全平台合作供应商统计（各业务严格分离统计，接入写代际缓存）
 func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error) {
+	res, err := cacheLoadData(s, "admin:suppliers_overview", 2*time.Minute, func() (model.AdminSuppliersOverview, error) {
+		return s.loadAdminSuppliersOverview()
+	})
+	if err != nil {
+		return res, err
+	}
+	return cloneAdminSuppliersOverview(res), nil
+}
+
+func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, error) {
 	out := model.AdminSuppliersOverview{
 		ByBiz:         make([]model.AdminBizSupplierSummary, 0, len(adminBizOrder)),
 		Organizations: make([]model.AdminSupplierOrgItem, 0),

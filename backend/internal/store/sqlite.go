@@ -36,7 +36,15 @@ type Store struct {
 	dbPath      string
 	dataDir     string
 	sysMon      *systemMonitor
+	cache       *perfCache
 	quarkAuthMu sync.Mutex
+}
+
+// InvalidateStatsCache 手动递增数据库写代际，使全部统计/列表缓存立即失效
+func (s *Store) InvalidateStatsCache() {
+	if s != nil && s.db != nil {
+		s.db.InvalidateSeqs()
+	}
 }
 
 func (s *Store) DataDir() string {
@@ -137,6 +145,7 @@ func NewWithConfig(cfg Config) (*Store, error) {
 			dialect: DialectPostgres,
 			dbPath:  "",
 			dataDir: uploadDir,
+			cache:   newPerfCache(512),
 		}
 		if err := s.migratePostgres(); err != nil {
 			_ = rawDB.Close()
@@ -147,6 +156,10 @@ func NewWithConfig(cfg Config) (*Store, error) {
 			return nil, err
 		}
 		s.syncPostgresSerials()
+		// 异步刷新 PostgreSQL 优化器统计信息（直连 raw.Exec，不触发写代际递增）
+		go func(db *sql.DB) {
+			_, _ = db.Exec("ANALYZE")
+		}(rawDB)
 		s.initSystemMonitor()
 		return s, nil
 	}
@@ -166,6 +179,7 @@ func NewWithConfig(cfg Config) (*Store, error) {
 		dialect: DialectSQLite,
 		dbPath:  dbPath,
 		dataDir: uploadDir,
+		cache:   newPerfCache(512),
 	}
 	if err := s.migrate(); err != nil {
 		_ = rawDB.Close()
@@ -1340,16 +1354,26 @@ func (s *Store) GetUserByPhone(phone string) (*model.User, error) {
 }
 
 func (s *Store) GetUserByID(id int64) (*model.User, error) {
-	row := s.db.QueryRow(userSelectFrom+` WHERE u.id = ?`, id)
-	u, err := scanUser(row)
+	if id <= 0 {
+		return nil, sql.ErrNoRows
+	}
+	u, err := cacheLoadData(s, fmt.Sprintf("user:%d", id), 2*time.Minute, func() (*model.User, error) {
+		row := s.db.QueryRow(userSelectFrom+` WHERE u.id = ?`, id)
+		loaded, err := scanUser(row)
+		if err != nil {
+			return nil, err
+		}
+		return &loaded, nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	return &u, nil
+	return cloneUserPtr(u), nil
 }
 
 func (s *Store) TouchUserLogin(id int64) {
-	_, _ = s.db.Exec(`UPDATE users SET last_login_at = ? WHERE id = ?`, time.Now().UnixMilli(), id)
+	// 仅更新最后登录时间字段（直接走 raw.Exec，避免登录动作无谓清空全平台业务统计缓存；用户列表与账号自身登录时间由下次读取按需加载）
+	_, _ = s.db.raw.Exec(rebindSQL(s.dialect, `UPDATE users SET last_login_at = ? WHERE id = ?`), time.Now().UnixMilli(), id)
 }
 
 func (s *Store) ListUsers() ([]model.User, error) {
@@ -1628,8 +1652,10 @@ func (s *Store) ListBooksScoped(onlyPublished bool, orgID int64) ([]model.Book, 
 		       b.audit_status, b.org_id, b.org_name, b.uploader_name,
 		       b.source_url, b.source_book_id, b.recommend_title,
 		       b.target_word_count, b.content_status, b.txt_file_path,
-		       (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.book_id) AS chapter_count
-		FROM books b WHERE %s
+		       COALESCE(cc.cnt, 0) AS chapter_count
+		FROM books b
+		LEFT JOIN (SELECT book_id, COUNT(*) AS cnt FROM chapters GROUP BY book_id) cc ON cc.book_id = b.book_id
+		WHERE %s
 		ORDER BY b.rank ASC, b.last_chapter_update_time DESC`, strings.Join(conds, " AND "))
 
 	rows, err := s.db.Query(query, args...)

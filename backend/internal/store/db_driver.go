@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
+	"sync/atomic"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -15,20 +16,162 @@ const (
 	DialectPostgres = "postgres"
 )
 
-// dbAdapter 统一封装 SQLite 与 PostgreSQL 的查询接口、占位符重写与 RETURNING 主键获取
+// dbAdapter 统一封装 SQLite 与 PostgreSQL 的查询接口、占位符重写、写代际追踪与 RETURNING 主键获取
 type dbAdapter struct {
 	raw     *sql.DB
 	dialect string
+	dataSeq atomic.Uint64
+	logSeq  atomic.Uint64
 }
 
 type txAdapter struct {
-	raw     *sql.Tx
-	dialect string
+	raw       *sql.Tx
+	dialect   string
+	owner     *dbAdapter
+	wroteData bool
+	wroteLog  bool
 }
 
 type stmtAdapter struct {
-	raw     *sql.Stmt
-	dialect string
+	raw       *sql.Stmt
+	dialect   string
+	tx        *txAdapter
+	isWrite   bool
+	isLogOnly bool
+}
+
+func (a *dbAdapter) DataSeq() uint64 {
+	return a.dataSeq.Load()
+}
+
+func (a *dbAdapter) LogSeq() uint64 {
+	return a.logSeq.Load()
+}
+
+func (a *dbAdapter) InvalidateSeqs() {
+	a.dataSeq.Add(1)
+	a.logSeq.Add(1)
+}
+
+func (a *dbAdapter) recordWrite(isWrite, isLogOnly bool) {
+	if !isWrite {
+		return
+	}
+	a.logSeq.Add(1)
+	if !isLogOnly {
+		a.dataSeq.Add(1)
+	}
+}
+
+// classifyWriteSQL 识别写操作及目标表是否仅属于高频日志/投递锁表，避免写入 pull_logs 误清百万行级业务统计缓存
+func classifyWriteSQL(query string) (isWrite bool, isLogOnly bool) {
+	tokens := scanSQLHeadTokens(query, 6)
+	if len(tokens) == 0 {
+		return false, false
+	}
+	verb := strings.ToUpper(tokens[0])
+	switch verb {
+	case "SELECT", "WITH", "SHOW", "EXPLAIN", "ANALYZE", "PRAGMA":
+		// WITH ... INSERT/UPDATE/DELETE CTE 极少出现，保守检查是否含写动词
+		if verb == "WITH" {
+			upper := strings.ToUpper(query)
+			if strings.Contains(upper, "INSERT ") || strings.Contains(upper, "UPDATE ") || strings.Contains(upper, "DELETE ") {
+				return true, false
+			}
+		}
+		return false, false
+	case "INSERT", "REPLACE":
+		table := ""
+		for i := 1; i+1 < len(tokens); i++ {
+			if strings.EqualFold(tokens[i], "INTO") {
+				table = cleanSQLTableName(tokens[i+1])
+				break
+			}
+		}
+		return true, isLogOnlyTable(table)
+	case "UPDATE":
+		table := ""
+		for i := 1; i < len(tokens); i++ {
+			u := strings.ToUpper(tokens[i])
+			if u == "OR" && i+1 < len(tokens) {
+				i++
+				continue
+			}
+			table = cleanSQLTableName(tokens[i])
+			break
+		}
+		return true, isLogOnlyTable(table)
+	case "DELETE":
+		table := ""
+		for i := 1; i < len(tokens); i++ {
+			if strings.EqualFold(tokens[i], "FROM") {
+				if i+1 < len(tokens) {
+					table = cleanSQLTableName(tokens[i+1])
+				}
+				break
+			}
+		}
+		if table == "" && len(tokens) > 1 {
+			table = cleanSQLTableName(tokens[1])
+		}
+		return true, isLogOnlyTable(table)
+	default:
+		return true, false
+	}
+}
+
+func isLogOnlyTable(table string) bool {
+	switch table {
+	case "pull_logs", "daily_report_auto_locks", "daily_report_sends":
+		return true
+	default:
+		return false
+	}
+}
+
+func cleanSQLTableName(tok string) string {
+	tok = strings.Trim(tok, "`\"[]();")
+	if idx := strings.LastIndexByte(tok, '.'); idx >= 0 {
+		tok = tok[idx+1:]
+	}
+	return strings.ToLower(strings.Trim(tok, "`\"[]"))
+}
+
+func scanSQLHeadTokens(query string, limit int) []string {
+	var out []string
+	n := len(query)
+	i := 0
+	for i < n && len(out) < limit {
+		c := query[i]
+		if c <= ' ' {
+			i++
+			continue
+		}
+		if c == '-' && i+1 < n && query[i+1] == '-' {
+			for i < n && query[i] != '\n' {
+				i++
+			}
+			continue
+		}
+		if c == '/' && i+1 < n && query[i+1] == '*' {
+			i += 2
+			for i+1 < n && !(query[i] == '*' && query[i+1] == '/') {
+				i++
+			}
+			i += 2
+			continue
+		}
+		start := i
+		for i < n && query[i] > ' ' && query[i] != '(' && query[i] != ';' {
+			i++
+		}
+		if i > start {
+			out = append(out, query[start:i])
+		} else {
+			i++
+		}
+	}
+	return out
 }
 
 func (a *dbAdapter) Ping() error {
@@ -44,7 +187,12 @@ func (a *dbAdapter) Close() error {
 }
 
 func (a *dbAdapter) Exec(query string, args ...any) (sql.Result, error) {
-	return a.raw.Exec(rebindSQL(a.dialect, query), args...)
+	res, err := a.raw.Exec(rebindSQL(a.dialect, query), args...)
+	if err == nil {
+		isW, isLog := classifyWriteSQL(query)
+		a.recordWrite(isW, isLog)
+	}
+	return res, err
 }
 
 func (a *dbAdapter) Query(query string, args ...any) (*sql.Rows, error) {
@@ -52,6 +200,8 @@ func (a *dbAdapter) Query(query string, args ...any) (*sql.Rows, error) {
 }
 
 func (a *dbAdapter) QueryRow(query string, args ...any) *sql.Row {
+	isW, isLog := classifyWriteSQL(query)
+	a.recordWrite(isW, isLog)
 	return a.raw.QueryRow(rebindSQL(a.dialect, query), args...)
 }
 
@@ -59,6 +209,10 @@ func (a *dbAdapter) InsertReturningID(query string, args ...any) (int64, error) 
 	var id int64
 	q := appendReturningID(query)
 	err := a.raw.QueryRow(rebindSQL(a.dialect, q), args...).Scan(&id)
+	if err == nil {
+		isW, isLog := classifyWriteSQL(query)
+		a.recordWrite(isW, isLog)
+	}
 	return id, err
 }
 
@@ -67,11 +221,26 @@ func (a *dbAdapter) Begin() (*txAdapter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &txAdapter{raw: tx, dialect: a.dialect}, nil
+	return &txAdapter{raw: tx, dialect: a.dialect, owner: a}, nil
+}
+
+func (t *txAdapter) markWrite(isWrite, isLogOnly bool) {
+	if !isWrite {
+		return
+	}
+	t.wroteLog = true
+	if !isLogOnly {
+		t.wroteData = true
+	}
 }
 
 func (t *txAdapter) Exec(query string, args ...any) (sql.Result, error) {
-	return t.raw.Exec(rebindSQL(t.dialect, query), args...)
+	res, err := t.raw.Exec(rebindSQL(t.dialect, query), args...)
+	if err == nil {
+		isW, isLog := classifyWriteSQL(query)
+		t.markWrite(isW, isLog)
+	}
+	return res, err
 }
 
 func (t *txAdapter) Query(query string, args ...any) (*sql.Rows, error) {
@@ -79,6 +248,8 @@ func (t *txAdapter) Query(query string, args ...any) (*sql.Rows, error) {
 }
 
 func (t *txAdapter) QueryRow(query string, args ...any) *sql.Row {
+	isW, isLog := classifyWriteSQL(query)
+	t.markWrite(isW, isLog)
 	return t.raw.QueryRow(rebindSQL(t.dialect, query), args...)
 }
 
@@ -86,6 +257,10 @@ func (t *txAdapter) InsertReturningID(query string, args ...any) (int64, error) 
 	var id int64
 	q := appendReturningID(query)
 	err := t.raw.QueryRow(rebindSQL(t.dialect, q), args...).Scan(&id)
+	if err == nil {
+		isW, isLog := classifyWriteSQL(query)
+		t.markWrite(isW, isLog)
+	}
 	return id, err
 }
 
@@ -94,11 +269,16 @@ func (t *txAdapter) Prepare(query string) (*stmtAdapter, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &stmtAdapter{raw: st, dialect: t.dialect}, nil
+	isW, isLog := classifyWriteSQL(query)
+	return &stmtAdapter{raw: st, dialect: t.dialect, tx: t, isWrite: isW, isLogOnly: isLog}, nil
 }
 
 func (t *txAdapter) Commit() error {
-	return t.raw.Commit()
+	err := t.raw.Commit()
+	if err == nil && t.owner != nil && (t.wroteData || t.wroteLog) {
+		t.owner.recordWrite(true, !t.wroteData && t.wroteLog)
+	}
+	return err
 }
 
 func (t *txAdapter) Rollback() error {
@@ -106,7 +286,11 @@ func (t *txAdapter) Rollback() error {
 }
 
 func (s *stmtAdapter) Exec(args ...any) (sql.Result, error) {
-	return s.raw.Exec(args...)
+	res, err := s.raw.Exec(args...)
+	if err == nil && s.tx != nil {
+		s.tx.markWrite(s.isWrite, s.isLogOnly)
+	}
+	return res, err
 }
 
 func (s *stmtAdapter) Close() error {

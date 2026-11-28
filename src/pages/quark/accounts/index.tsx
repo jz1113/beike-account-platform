@@ -13,7 +13,11 @@ import {
   ProFormSelect,
   ProFormText,
 } from '@ant-design/pro-components';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useAccess, useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
@@ -324,6 +328,7 @@ const QuarkAccountsPage: React.FC = () => {
         pageSize: logsPageSize,
       }),
     enabled: deliveryDrawerOpen && hubTab === 'reviews',
+    placeholderData: keepPreviousData,
   });
 
   const { data: orgs = [] } = useQuery({
@@ -347,6 +352,7 @@ const QuarkAccountsPage: React.FC = () => {
       novelApi.getQuarkAccountSummary(
         !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
       ),
+    placeholderData: keepPreviousData,
   });
 
   const { data: globalSummary } = useQuery({
@@ -397,6 +403,7 @@ const QuarkAccountsPage: React.FC = () => {
         page: currentPage,
         pageSize,
       }),
+    placeholderData: keepPreviousData,
   });
 
   const { data: batchRowsPage, isLoading: rowsLoading } = useQuery({
@@ -412,6 +419,7 @@ const QuarkAccountsPage: React.FC = () => {
         pageSize: rowsPageSize,
       }),
     enabled: Boolean(rowsDrawerBatch?.id),
+    placeholderData: keepPreviousData,
   });
   const batchRows = batchRowsPage?.items || [];
   const batchRowsTotal = batchRowsPage?.total ?? 0;

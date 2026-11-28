@@ -118,12 +118,13 @@ const Workplace: FC = () => {
   const [adminBizView, setAdminBizView] = useState<AdminBizSubView>('summary');
   const [chartTab, setChartTab] = useState<'net' | 'sys'>('net');
 
-  // 系统与服务器监控每 5 秒同步一次，驱动宝塔折线图平滑滚动
+  // 系统与服务器监控每 5 秒同步一次，驱动宝塔折线图平滑滚动（切后台自动暂停轮询）
   const { data: sysStatus, isLoading: sysLoading } = useQuery({
     queryKey: ['admin-system-status'],
     queryFn: () => novelApi.getAdminSystemStatus(),
     enabled: access.isPlatformAdmin,
     refetchInterval: adminMode === 'system' ? 5000 : false,
+    refetchIntervalInBackground: false,
   });
 
   const { data: dashStats, isLoading: bizOverviewLoading } = useQuery({

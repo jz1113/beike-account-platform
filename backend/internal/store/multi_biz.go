@@ -188,45 +188,50 @@ func (s *Store) ListQuarkAuthsPaged(f QuarkAuthFilter) ([]model.QuarkAuthItem, i
 }
 
 func (s *Store) GetQuarkSummaryScoped(orgID int64) (model.QuarkSummary, error) {
-	var sum model.QuarkSummary
-	cond := "1=1"
-	args := []any{}
-	if orgID != 0 {
-		cond = "org_id = ? AND nature <> '' AND NOT (source = 'CUSTOMER' AND quark_id = '')"
-		args = append(args, orgID)
-	}
-	pAuthExpr := "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END)"
-	err := s.db.QueryRow(`
-		SELECT COUNT(*),
-		       COALESCE(SUM(CASE WHEN TRIM(linked_at) = '' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN TRIM(linked_at) <> '' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权成功' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` IN ('', '授权中') THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权失败' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '解除授权' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN customer_level = '2' OR account_level LIKE '%25年%' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN nature = '高价值账号' OR account_level LIKE '%高价值%' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN platform = '抖音' AND auth_douyin = '授权成功' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN platform = '抖音' AND auth_douyin = '授权失败' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN platform = '小红书' AND auth_xiaohongshu = '授权成功' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN platform = '小红书' AND auth_xiaohongshu = '授权失败' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0)
-		FROM quark_authorizations
-		WHERE `+cond, args...,
-	).Scan(
-		&sum.Total, &sum.PendingLink, &sum.LinkedCount,
-		&sum.AuthSuccess, &sum.AuthPending, &sum.AuthFailed, &sum.AuthRevoked,
-		&sum.Year2025Count, &sum.HighValueCount,
-		&sum.DouyinSuccess, &sum.DouyinFailed, &sum.XhsSuccess, &sum.XhsFailed,
-		&sum.PendingAuditCount,
-	)
-	if err != nil {
-		return sum, err
-	}
-	if orgID == 0 {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_auth_library`).Scan(&sum.LibraryTotal)
-	}
-	return sum, nil
+	return cacheLoadData(s, fmt.Sprintf("quark:auth_summary:%d", orgID), 2*time.Minute, func() (model.QuarkSummary, error) {
+		var sum model.QuarkSummary
+		cond := "1=1"
+		args := []any{}
+		if orgID != 0 {
+			cond = "org_id = ? AND nature <> '' AND NOT (source = 'CUSTOMER' AND quark_id = '')"
+			args = append(args, orgID)
+		}
+		pAuthExpr := "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END)"
+		err := s.db.QueryRow(`
+			SELECT COUNT(*),
+			       COALESCE(SUM(CASE WHEN TRIM(linked_at) = '' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN TRIM(linked_at) <> '' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权成功' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` IN ('', '授权中') THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权失败' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '解除授权' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN customer_level = '2' OR account_level LIKE '%25年%' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN nature = '高价值账号' OR account_level LIKE '%高价值%' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN platform = '抖音' AND auth_douyin = '授权成功' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN platform = '抖音' AND auth_douyin = '授权失败' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN platform = '小红书' AND auth_xiaohongshu = '授权成功' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN platform = '小红书' AND auth_xiaohongshu = '授权失败' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0)
+			FROM quark_authorizations
+			WHERE `+cond, args...,
+		).Scan(
+			&sum.Total, &sum.PendingLink, &sum.LinkedCount,
+			&sum.AuthSuccess, &sum.AuthPending, &sum.AuthFailed, &sum.AuthRevoked,
+			&sum.Year2025Count, &sum.HighValueCount,
+			&sum.DouyinSuccess, &sum.DouyinFailed, &sum.XhsSuccess, &sum.XhsFailed,
+			&sum.PendingAuditCount,
+		)
+		if err != nil {
+			return sum, err
+		}
+		if orgID == 0 {
+			libSum, lErr := s.GetQuarkLibrarySummary(QuarkLibraryFilter{})
+			if lErr == nil {
+				sum.LibraryTotal = libSum.Total
+			}
+		}
+		return sum, nil
+	})
 }
 
 func (s *Store) recordQuarkAuthEvent(authID int64, actor, action, detail string) {
@@ -686,22 +691,26 @@ func buildQuarkLibraryWhere(f QuarkLibraryFilter) (string, []any) {
 }
 
 func (s *Store) GetQuarkLibrarySummary(f QuarkLibraryFilter) (QuarkLibrarySummary, error) {
-	where, args := buildQuarkLibraryWhere(f)
-	pAuthExpr := "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END)"
-	var sum QuarkLibrarySummary
-	err := s.db.QueryRow(`
-		SELECT COUNT(*),
-		       COALESCE(SUM(CASE WHEN TRIM(linked_at) <> '' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN TRIM(linked_at) = '' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权成功' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` IN ('', '授权中') THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权失败' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '解除授权' THEN 1 ELSE 0 END), 0)
-		FROM quark_auth_library WHERE `+where, args...).Scan(
-		&sum.Total, &sum.LinkedCount, &sum.PendingLink,
-		&sum.AuthSuccess, &sum.AuthPending, &sum.AuthFailed, &sum.AuthRevoked,
-	)
-	return sum, err
+	cacheKey := fmt.Sprintf("quark:lib_summary:%s:%s:%s:%s:%s:%s:%s:%s",
+		f.Platform, f.Linked, f.ChannelResult, f.SubmitStart, f.SubmitEnd, f.LinkedStart, f.LinkedEnd, strings.TrimSpace(f.Keyword))
+	return cacheLoadData(s, cacheKey, 2*time.Minute, func() (QuarkLibrarySummary, error) {
+		where, args := buildQuarkLibraryWhere(f)
+		pAuthExpr := "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END)"
+		var sum QuarkLibrarySummary
+		err := s.db.QueryRow(`
+			SELECT COUNT(*),
+			       COALESCE(SUM(CASE WHEN TRIM(linked_at) <> '' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN TRIM(linked_at) = '' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权成功' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` IN ('', '授权中') THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权失败' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '解除授权' THEN 1 ELSE 0 END), 0)
+			FROM quark_auth_library WHERE `+where, args...).Scan(
+			&sum.Total, &sum.LinkedCount, &sum.PendingLink,
+			&sum.AuthSuccess, &sum.AuthPending, &sum.AuthFailed, &sum.AuthRevoked,
+		)
+		return sum, err
+	})
 }
 
 func (s *Store) ListQuarkLibraryFiltered(f QuarkLibraryFilter) ([]model.QuarkAuthLibraryItem, error) {
@@ -714,7 +723,11 @@ func (s *Store) ListQuarkLibraryFiltered(f QuarkLibraryFilter) ([]model.QuarkAut
 func (s *Store) ListQuarkLibraryPaged(f QuarkLibraryFilter) ([]model.QuarkAuthLibraryItem, int, error) {
 	where, args := buildQuarkLibraryWhere(f)
 	var total int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_auth_library WHERE `+where, args...).Scan(&total)
+	if libSum, err := s.GetQuarkLibrarySummary(f); err == nil {
+		total = libSum.Total
+	} else {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_auth_library WHERE `+where, args...).Scan(&total)
+	}
 
 	limit := f.Limit
 	if limit <= 0 || limit > 30000 {
@@ -726,12 +739,12 @@ func (s *Store) ListQuarkLibraryPaged(f QuarkLibraryFilter) ([]model.QuarkAuthLi
 	}
 	qArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.db.Query(`
-		SELECT id, platform, url_key, homepage, external_id, account_name, author_name, domain,
-		       customer_level, submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
-		       batch_id, filename, updated_at
-		FROM quark_auth_library
-		WHERE id IN (SELECT id FROM quark_auth_library WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?)
-		ORDER BY id DESC`, qArgs...)
+		SELECT l.id, l.platform, l.url_key, l.homepage, l.external_id, l.account_name, l.author_name, l.domain,
+		       l.customer_level, l.submit_auth_at, l.linked_at, l.auth_douyin, l.auth_xiaohongshu, l.auth_dianping, l.auth_ctrip,
+		       l.batch_id, l.filename, l.updated_at
+		FROM (SELECT id FROM quark_auth_library WHERE `+where+` ORDER BY id DESC LIMIT ? OFFSET ?) page
+		JOIN quark_auth_library l ON l.id = page.id
+		ORDER BY l.id DESC`, qArgs...)
 	if err != nil {
 		return nil, 0, err
 	}

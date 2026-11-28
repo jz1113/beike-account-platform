@@ -5,7 +5,11 @@ import {
   SearchOutlined,
 } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { useAccess, useSearchParams } from '@umijs/max';
 import {
   App,
@@ -314,6 +318,7 @@ const GovernanceRulesDatabankPage: React.FC = () => {
         pageSize: 50,
       }),
     enabled: allowedProjects.length > 0,
+    placeholderData: keepPreviousData,
   });
 
   const refreshAll = async () => {

@@ -12,7 +12,11 @@ import {
   ProFormSwitch,
   ProFormText,
 } from '@ant-design/pro-components';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useAccess, useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
@@ -186,6 +190,7 @@ const QuarkAuthPage: React.FC = () => {
       novelApi.getQuarkSummary(
         !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
       ),
+    placeholderData: keepPreviousData,
   });
 
   const channelResultParam = useMemo(
@@ -238,6 +243,7 @@ const QuarkAuthPage: React.FC = () => {
         page: currentPage,
         pageSize,
       }),
+    placeholderData: keepPreviousData,
   });
   const items = authPageData?.items || [];
   const totalCount = authPageData?.total ?? 0;
