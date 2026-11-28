@@ -7,7 +7,7 @@ export default {
   'menu.meituan-novel.chapters': '卷与章节',
   'menu.meituan-novel.reader': '在线阅读',
 
-  'menu.datacenter': 'AI效能中心',
+  'menu.datacenter': 'AGI中心',
   'menu.datacenter.skills': 'Skill技能',
   'menu.datacenter.materials': 'AI数据库',
   'menu.datacenter.projects': '项目AI配置',

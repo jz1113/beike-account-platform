@@ -762,7 +762,7 @@ const AiCenterProjectsPage: React.FC = () => {
                 </Text>
                 <div>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    关闭后，对应业务线将自动隐藏 AI 效能入口与模型调用能力
+                    关闭后，对应业务线将自动隐藏 AGI 中心入口与模型调用能力
                   </Text>
                 </div>
               </div>

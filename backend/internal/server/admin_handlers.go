@@ -294,7 +294,7 @@ func (s *Server) userHasAnyAiEnabledProject(claims *auth.Claims) bool {
 	return false
 }
 
-// requireAiCenterAccess 允许平台管理部（admin）及内部业务线负责人（非供应商 biz_lead）访问 AI 效能中心
+// requireAiCenterAccess 允许平台管理部（admin）及内部业务线负责人（非供应商 biz_lead）访问 AGI中心
 func (s *Server) requireAiCenterAccess(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		claims := getClaims(r)
@@ -308,11 +308,11 @@ func (s *Server) requireAiCenterAccess(next http.HandlerFunc) http.HandlerFunc {
 		}
 		isSupplier := claims.BizLine == "quark_supplier" || claims.OrgID > 1
 		if isSupplier || claims.Role != "biz_lead" {
-			writeErr(w, http.StatusForbidden, "仅平台管理部管理员或内部业务线负责人有权访问 AI 效能中心")
+			writeErr(w, http.StatusForbidden, "仅平台管理部管理员或内部业务线负责人有权访问 AGI中心")
 			return
 		}
 		if !(r.Method == http.MethodGet && r.URL.Path == "/api/datacenter/projects") && !s.userHasAnyAiEnabledProject(claims) {
-			writeErr(w, http.StatusForbidden, "您所负责的业务项目暂未开通 AI 效能服务，请联系平台管理部开启")
+			writeErr(w, http.StatusForbidden, "您所负责的业务项目暂未开通 AGI 中心服务，请联系平台管理部开启")
 			return
 		}
 		next(w, r)

@@ -314,10 +314,10 @@ export default [
   { path: '/jd-video/audit', redirect: '/jd/video/audit' },
   { path: '/admin/suppliers', redirect: '/suppliers/orgs?biz=all' },
 
-  // 5. AI效能中心（平台管理部 + 内部业务线负责人按项目隔离可见）
+  // 5. AGI中心（平台管理部 + 内部业务线负责人按项目隔离可见）
   {
     path: '/datacenter',
-    name: 'AI效能中心',
+    name: 'AGI中心',
     access: 'canViewDataCenter',
     routes: [
       {

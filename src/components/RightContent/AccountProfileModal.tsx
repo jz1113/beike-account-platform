@@ -238,8 +238,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                         {access.canViewDataCenter && (
                           <Tag color="blue">
                             {access.isPlatformAdmin
-                              ? 'AI效能中心（全局管理）'
-                              : 'AI效能中心（本业务）'}
+                              ? 'AGI中心（全局管理）'
+                              : 'AGI中心（本业务）'}
                           </Tag>
                         )}
                         {access.canViewTechCenter && (
