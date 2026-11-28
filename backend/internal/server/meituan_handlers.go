@@ -55,6 +55,10 @@ func (s *Server) withMeituanSign(endpoint string, handler func(w http.ResponseWr
 		}
 
 		recordPullLog := func(signValid bool, statusCode int, msg string) {
+			// 对验签失败或异常扫描流量按 IP 节流写入 pull_logs，防止伪造请求洪泛打爆数据库存储
+			if (!signValid || statusCode >= 400) && !s.guard.AllowPullErrorLog(ip) {
+				return
+			}
 			_ = s.store.InsertPullLog(model.PullLog{
 				Direction:  "inbound",
 				ScopeType:  "project",
@@ -67,6 +71,18 @@ func (s *Server) withMeituanSign(endpoint string, handler func(w http.ResponseWr
 				Message:    msg,
 				DurationMs: time.Since(start).Milliseconds(),
 			})
+		}
+
+		maxPullPerMin := 600
+		if pullCfg.RateLimitQps > 0 {
+			maxPullPerMin = pullCfg.RateLimitQps * 60
+		}
+		if allowed, waitSec := s.guard.AllowMeituanPull(ip, maxPullPerMin); !allowed {
+			msg := fmt.Sprintf("来源 IP 请求过于频繁，请 %d 秒后再试", waitSec)
+			recordPullLog(false, 429, msg)
+			w.Header().Set("Retry-After", fmt.Sprintf("%d", waitSec))
+			writeJSON(w, http.StatusTooManyRequests, model.MeituanResponse{Code: 429, Msg: msg, Data: nil})
+			return
 		}
 
 		if !pullCfg.Enabled {

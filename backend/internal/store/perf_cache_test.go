@@ -169,4 +169,26 @@ func TestPerfCacheZeroStaleReadsAndLogIsolation(t *testing.T) {
 	if st.db.DataSeq() != seqBeforeTx {
 		t.Fatalf("事务回滚不应递增 dataSeq: before=%d, after=%d", seqBeforeTx, st.db.DataSeq())
 	}
+
+	// 4. 验证数据库内核级唯一部分索引 idx_qacc_active_plat_url_uniq
+	// 当存在一条非 REJECTED 记录（哪怕 review_state = APPROVED）时，绕过应用层直接向 DB 插入同 (platform, url_key) 必须被唯一约束拒绝
+	_, dupInsertErr := st.db.Exec(`
+		INSERT INTO quark_accounts (org_id, group_id, actor_id, batch_id, source_row_id, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, status, review_state, created_at)
+		VALUES (?, 0, 1, 1, ?, '抖音', '重复达人01', 'dy001', 'https://www.douyin.com/user/dy001', 'dy001', 12000, '88', '剧情', '测试运营', 'READY', 'PENDING', ?)`,
+		orgID, srcID+100, time.Now().UnixMilli(),
+	)
+	if dupInsertErr == nil || !IsUniqueViolation(dupInsertErr) {
+		t.Fatalf("同 (platform, url_key) 非 REJECTED 重复记录应被数据库唯一部分索引拦截，实际 err=%v", dupInsertErr)
+	}
+	// 将原账号置为 REJECTED 后，同一 (platform, url_key) 允许重新提交入库
+	if _, uErr := st.db.Exec(`UPDATE quark_accounts SET status = 'REJECTED', review_state = 'REJECTED' WHERE id = ?`, accID); uErr != nil {
+		t.Fatalf("更新状态为 REJECTED 失败: %v", uErr)
+	}
+	if _, reErr := st.db.Exec(`
+		INSERT INTO quark_accounts (org_id, group_id, actor_id, batch_id, source_row_id, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, status, review_state, created_at)
+		VALUES (?, 0, 1, 1, ?, '抖音', '释放重提达人01', 'dy001', 'https://www.douyin.com/user/dy001', 'dy001', 12000, '88', '剧情', '测试运营', 'READY', 'PENDING', ?)`,
+		orgID, srcID+101, time.Now().UnixMilli(),
+	); reErr != nil {
+		t.Fatalf("原记录 REJECTED 后重提同主页应被部分索引放行，实际 err=%v", reErr)
+	}
 }

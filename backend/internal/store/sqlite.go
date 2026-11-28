@@ -964,6 +964,13 @@ CREATE INDEX IF NOT EXISTS idx_daily_report_sends_biz_id ON daily_report_sends(b
 		CREATE INDEX IF NOT EXISTS idx_qacc_created ON quark_accounts(created_at);
 		CREATE INDEX IF NOT EXISTS idx_qrev_created ON quark_account_reviews(created_at);
 		CREATE INDEX IF NOT EXISTS idx_qexp_created ON quark_exports(created_at);
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_norm ON users (LOWER(TRIM(username)));
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_uniq ON users (TRIM(phone)) WHERE TRIM(phone) <> '';
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_uniq ON users (LOWER(TRIM(email))) WHERE LOWER(TRIM(email)) <> '';
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_qorgs_biz_name_norm ON quark_orgs (biz_line, LOWER(TRIM(name)));
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_qgroups_org_name_norm ON quark_groups (org_id, LOWER(TRIM(name)));
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_qacc_active_plat_url_uniq ON quark_accounts (platform, url_key) WHERE status <> 'REJECTED' AND url_key <> '';
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_books_name_author_uniq ON books (LOWER(TRIM(book_name)), LOWER(TRIM(author_name)));
 	`)
 	s.addColumnIfMissing("books", "audit_status TEXT NOT NULL DEFAULT 'approved'")
 	_, _ = s.db.Exec(`
@@ -1336,7 +1343,7 @@ const userSelectFrom = `
 	LEFT JOIN quark_groups g ON g.id = u.group_id`
 
 func (s *Store) GetUserByUsername(username string) (*model.User, error) {
-	row := s.db.QueryRow(userSelectFrom+` WHERE u.username = ?`, username)
+	row := s.db.QueryRow(userSelectFrom+` WHERE LOWER(TRIM(u.username)) = LOWER(TRIM(?))`, username)
 	u, err := scanUser(row)
 	if err != nil {
 		return nil, err
@@ -1345,7 +1352,11 @@ func (s *Store) GetUserByUsername(username string) (*model.User, error) {
 }
 
 func (s *Store) GetUserByPhone(phone string) (*model.User, error) {
-	row := s.db.QueryRow(userSelectFrom+` WHERE u.phone = ?`, phone)
+	cleanPhone := strings.TrimSpace(phone)
+	if cleanPhone == "" {
+		return nil, sql.ErrNoRows
+	}
+	row := s.db.QueryRow(userSelectFrom+` WHERE TRIM(u.phone) = TRIM(?)`, cleanPhone)
 	u, err := scanUser(row)
 	if err != nil {
 		return nil, err
@@ -1411,7 +1422,64 @@ func (s *Store) ListUsersByOrg(orgID int64) ([]model.User, error) {
 	return list, nil
 }
 
+// validateUserUniqueness 规范化并检查系统账号、绑定手机号与邮箱的全局唯一性（大小写与首尾空格不敏感）
+func (s *Store) validateUserUniqueness(excludeID int64, u *model.User, checkUsername bool) error {
+	u.Username = strings.TrimSpace(u.Username)
+	u.Nickname = strings.TrimSpace(u.Nickname)
+	u.Phone = strings.TrimSpace(u.Phone)
+	u.Email = strings.TrimSpace(u.Email)
+
+	if checkUsername {
+		if len(u.Username) < 2 || len(u.Username) > 64 {
+			return errors.New("登录账号长度需在 2~64 个字符之间")
+		}
+		for _, r := range u.Username {
+			if r <= 32 || r == 127 {
+				return errors.New("登录账号禁止包含空格或控制字符")
+			}
+		}
+		var dupID int64
+		if err := s.db.QueryRow(`SELECT id FROM users WHERE LOWER(TRIM(username)) = LOWER(?) AND id <> ? LIMIT 1`, u.Username, excludeID).Scan(&dupID); err == nil && dupID > 0 {
+			return errors.New("该登录账号已存在（不区分大小写）")
+		}
+	}
+	if u.Phone != "" {
+		var dupID int64
+		if err := s.db.QueryRow(`SELECT id FROM users WHERE TRIM(phone) = ? AND id <> ? LIMIT 1`, u.Phone, excludeID).Scan(&dupID); err == nil && dupID > 0 {
+			return errors.New("该手机号已被其他账号绑定")
+		}
+	}
+	if u.Email != "" {
+		var dupID int64
+		if err := s.db.QueryRow(`SELECT id FROM users WHERE LOWER(TRIM(email)) = LOWER(?) AND id <> ? LIMIT 1`, u.Email, excludeID).Scan(&dupID); err == nil && dupID > 0 {
+			return errors.New("该邮箱已被其他账号绑定")
+		}
+	}
+	return nil
+}
+
+func mapUserWriteErr(err error) error {
+	if err == nil {
+		return nil
+	}
+	if IsUniqueViolation(err) {
+		msg := strings.ToLower(err.Error())
+		switch {
+		case strings.Contains(msg, "phone"):
+			return errors.New("该手机号已被其他账号绑定")
+		case strings.Contains(msg, "email"):
+			return errors.New("该邮箱已被其他账号绑定")
+		default:
+			return errors.New("该登录账号已存在")
+		}
+	}
+	return err
+}
+
 func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, error) {
+	if err := s.validateUserUniqueness(0, &u, true); err != nil {
+		return nil, err
+	}
 	salt := auth.GenerateSalt()
 	hashed := auth.HashPassword(plainPassword, salt)
 	now := time.Now().UnixMilli()
@@ -1439,12 +1507,15 @@ func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, err
 		u.Username, hashed, salt, u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Bio, u.Role, u.BizLine, u.DeptCode, u.ProjectScopes, u.OrgID, u.GroupID, u.Status, now,
 	)
 	if err != nil {
-		return nil, err
+		return nil, mapUserWriteErr(err)
 	}
 	return s.GetUserByID(id)
 }
 
 func (s *Store) UpdateUserProfile(id int64, u model.User, allowDeptTitle bool) (*model.User, error) {
+	if err := s.validateUserUniqueness(id, &u, false); err != nil {
+		return nil, err
+	}
 	if allowDeptTitle {
 		_, err := s.db.Exec(`
 			UPDATE users SET nickname = ?, email = ?, phone = ?, department = ?, title = ?, avatar_color = ?, bio = ?
@@ -1452,7 +1523,7 @@ func (s *Store) UpdateUserProfile(id int64, u model.User, allowDeptTitle bool) (
 			u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Bio, id,
 		)
 		if err != nil {
-			return nil, err
+			return nil, mapUserWriteErr(err)
 		}
 		return s.GetUserByID(id)
 	}
@@ -1462,12 +1533,15 @@ func (s *Store) UpdateUserProfile(id int64, u model.User, allowDeptTitle bool) (
 		u.Nickname, u.Email, u.Phone, u.AvatarColor, u.Bio, id,
 	)
 	if err != nil {
-		return nil, err
+		return nil, mapUserWriteErr(err)
 	}
 	return s.GetUserByID(id)
 }
 
 func (s *Store) AdminUpdateUser(id int64, u model.User) (*model.User, error) {
+	if err := s.validateUserUniqueness(id, &u, false); err != nil {
+		return nil, err
+	}
 	if u.BizLine == "quark_supplier" || u.OrgID > 1 {
 		if u.OrgID <= 1 {
 			return nil, errors.New("外部供应商账号必须绑定一个合作供应商机构")
@@ -1486,7 +1560,7 @@ func (s *Store) AdminUpdateUser(id int64, u model.User) (*model.User, error) {
 		u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Role, u.BizLine, u.DeptCode, u.ProjectScopes, u.OrgID, u.GroupID, u.Status, id,
 	)
 	if err != nil {
-		return nil, err
+		return nil, mapUserWriteErr(err)
 	}
 	return s.GetUserByID(id)
 }
@@ -1766,6 +1840,9 @@ func (s *Store) SaveBook(b model.Book) error {
 		b.SourceURL, b.SourceBookID, b.RecommendTitle, b.TargetWordCount, b.ContentStatus, b.TxtFilePath,
 	)
 	if err != nil {
+		if IsUniqueViolation(err) {
+			return errors.New("已存在同名同作者书籍，请勿重复创建")
+		}
 		return err
 	}
 

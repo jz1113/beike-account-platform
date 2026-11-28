@@ -65,6 +65,10 @@ func (s *Server) handleSaveAiSite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "站点名称与 Base URL 不能为空")
 		return
 	}
+	if err := ValidateSafeExternalEndpoint(site.BaseURL, !isProductionEnv()); err != nil {
+		writeErr(w, http.StatusBadRequest, "站点 Base URL 安全校验失败: "+err.Error())
+		return
+	}
 	id, err := s.store.SaveAiProviderSite(site)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "保存站点失败: "+err.Error())
@@ -99,6 +103,10 @@ func (s *Server) handleProbeAiSite(w http.ResponseWriter, r *http.Request) {
 	site, err := s.store.GetAiProviderSite(id, true)
 	if err != nil || site == nil {
 		writeErr(w, http.StatusNotFound, "站点不存在")
+		return
+	}
+	if sErr := ValidateSafeExternalEndpoint(site.BaseURL, !isProductionEnv()); sErr != nil {
+		writeErr(w, http.StatusBadRequest, "站点 Base URL 安全校验未通过: "+sErr.Error())
 		return
 	}
 	status, msg, discovered := aigateway.ProbeSite(r.Context(), *site)

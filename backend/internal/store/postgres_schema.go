@@ -752,6 +752,15 @@ CREATE INDEX IF NOT EXISTS idx_daily_report_sends_biz_id ON daily_report_sends(b
 CREATE INDEX IF NOT EXISTS idx_qacc_created ON quark_accounts(created_at);
 CREATE INDEX IF NOT EXISTS idx_qrev_created ON quark_account_reviews(created_at);
 CREATE INDEX IF NOT EXISTS idx_qexp_created ON quark_exports(created_at);
+
+-- 数据库内核级唯一性巩固约束（防应用层竞态/并发绕过产生重复脏数据）
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_norm ON users (LOWER(TRIM(username)));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone_uniq ON users (TRIM(phone)) WHERE TRIM(phone) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_email_uniq ON users (LOWER(TRIM(email))) WHERE LOWER(TRIM(email)) <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_qorgs_biz_name_norm ON quark_orgs (biz_line, LOWER(TRIM(name)));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_qgroups_org_name_norm ON quark_groups (org_id, LOWER(TRIM(name)));
+CREATE UNIQUE INDEX IF NOT EXISTS idx_qacc_active_plat_url_uniq ON quark_accounts (platform, url_key) WHERE status <> 'REJECTED' AND url_key <> '';
+CREATE UNIQUE INDEX IF NOT EXISTS idx_books_name_author_uniq ON books (LOWER(TRIM(book_name)), LOWER(TRIM(author_name)));
 `
 
 func (s *Store) migratePostgres() error {

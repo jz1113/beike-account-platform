@@ -504,6 +504,10 @@ func (s *Server) handleRescrapeBook(w http.ResponseWriter, r *http.Request) {
 		existing.AuditStatus = "pending"
 	}
 	if err := s.store.SaveBook(*existing); err != nil {
+		if strings.Contains(err.Error(), "同名同作者") || store.IsUniqueViolation(err) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "更新书目失败: "+err.Error())
 		return
 	}

@@ -134,7 +134,8 @@ func (s *Store) ListJdContentsScoped(bizType, auditStatus, onlineFilter, channel
 
 	query := `SELECT ` + jdCols + ` FROM jd_contents WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY id DESC`
 	if limit > 0 {
-		query += fmt.Sprintf(" LIMIT %d", limit)
+		query += " LIMIT ?"
+		args = append(args, limit)
 	}
 	rows, err := s.db.Query(query, args...)
 	if err != nil {

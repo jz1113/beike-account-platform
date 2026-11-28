@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""贝壳 AIGC 内容管理平台 · 在线热备份工具（Format-1 快照 + 每日替换保留最新份数）。
+"""贝壳 AIGC 内容管理平台 · 在线热备份工具（Format-1 快照 + 每日替换保留最新份数 + 防删库覆盖熔断）。
 
 输出标准快照目录 <out>/<YYYYMMDDTHHMMSSZ>/：
-- database.dump : PostgreSQL pg_dump 自定义格式热备（或 SQLite Backup API 快照）
+- database.dump : PostgreSQL pg_dump 自定义格式热备（含 pg_restore --list 归档完整性校验）
 - files.tar.gz  : uploads/、novels/、imports/ 压缩归档
-- manifest.json : Format-1 清单及 SHA-256 校验值
+- manifest.json : Format-1 清单、核心表行数（row_counts）及 SHA-256 校验值
 - COMPLETE      : manifest.json 的 SHA-256 摘要标记
 
-在确认新快照完整校验通过并写入 COMPLETE 后，自动清理旧快照（默认 --keep-count 1，即每天替换保留最新 1 份）。
+在确认新快照完整校验通过并写入 COMPLETE 后，先执行【防删库骤降熔断检查】：
+若检测到当前数据库核心业务表行数/体积较上一份健康快照出现异常骤降，立即保留上一份健康快照不被覆盖并输出告警；
+正常情况下自动清理旧快照（默认 --keep-count 1，即每天替换保留最新 1 份）。
 """
 
 from __future__ import annotations
@@ -27,12 +29,62 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 
+CORE_TABLES = (
+    "users",
+    "quark_accounts",
+    "quark_dedup_keys",
+    "quark_authorizations",
+    "books",
+    "chapters",
+)
+
+
 def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with path.open("rb") as f:
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def collect_db_row_counts(is_pg: bool, pg_url: str, src_db: Path) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    if is_pg:
+        psql = shutil.which("psql")
+        if not psql:
+            return counts
+        sql = " UNION ALL ".join(
+            f"SELECT '{tbl}' AS t, COUNT(*)::bigint AS c FROM {tbl}" for tbl in CORE_TABLES
+        )
+        proc = subprocess.run(
+            [psql, pg_url, "-t", "-A", "-F", "|", "-c", sql],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                parts = line.strip().split("|")
+                if len(parts) == 2 and parts[0] in CORE_TABLES:
+                    try:
+                        counts[parts[0]] = int(parts[1])
+                    except ValueError:
+                        pass
+        return counts
+
+    if src_db.exists():
+        conn = sqlite3.connect(f"file:{src_db}?mode=ro", uri=True, timeout=30.0)
+        try:
+            for tbl in CORE_TABLES:
+                try:
+                    row = conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()
+                    if row:
+                        counts[tbl] = int(row[0])
+                except sqlite3.Error:
+                    pass
+        finally:
+            conn.close()
+    return counts
 
 
 def hot_backup_postgres(pg_url: str, dst_dump: Path) -> None:
@@ -52,6 +104,18 @@ def hot_backup_postgres(pg_url: str, dst_dump: Path) -> None:
     if not dst_dump.exists() or dst_dump.stat().st_size == 0:
         raise RuntimeError(f"pg_dump 输出为空: {dst_dump}")
 
+    # 验证自定义格式归档目录结构完整可读，杜绝半截坏包写入 COMPLETE
+    pg_restore = shutil.which("pg_restore")
+    if pg_restore:
+        chk = subprocess.run(
+            [pg_restore, "--list", str(dst_dump)],
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        if chk.returncode != 0 or not chk.stdout.strip():
+            raise RuntimeError(f"pg_restore --list 归档校验失败: {chk.stderr.strip()}")
+
 
 def hot_backup_sqlite(src_db: Path, dst_db: Path) -> None:
     if not src_db.exists():
@@ -70,11 +134,77 @@ def hot_backup_sqlite(src_db: Path, dst_db: Path) -> None:
         src_conn.close()
 
 
-def cleanup_old_snapshots(out_dir: Path, latest_name: str, keep_count: int) -> int:
+def should_preserve_previous_snapshot(
+    out_dir: Path,
+    latest_name: str,
+    new_counts: dict[str, int],
+    new_dump_size: int,
+) -> tuple[bool, str]:
+    """防删库覆盖熔断：比对上一份完整历史快照，若核心表行数或库体积发生断崖式暴跌则保留上一份历史备份。"""
+    if new_counts.get("users", 1) <= 0:
+        return True, "当前库 users 表记录为 0，疑似异常清空"
+
+    prev_dirs = sorted(
+        p
+        for p in out_dir.iterdir()
+        if re.fullmatch(r"20\d{6}T\d{6}Z", p.name)
+        and p.name != latest_name
+        and p.is_dir()
+        and not p.is_symlink()
+        and (p / "COMPLETE").is_file()
+        and (p / "manifest.json").is_file()
+    )
+    if not prev_dirs:
+        return False, ""
+
+    prev = prev_dirs[-1]
+    prev_dump = prev / "database.dump"
+    if prev_dump.is_file():
+        prev_sz = prev_dump.stat().st_size
+        if prev_sz >= 10 * 1024 * 1024 and new_dump_size < int(prev_sz * 0.60):
+            return True, f"database.dump 体积骤降超过 40%（{prev_sz} -> {new_dump_size} 字节）"
+
+    try:
+        prev_manifest = json.loads((prev / "manifest.json").read_text(encoding="utf-8"))
+        prev_counts = prev_manifest.get("row_counts") or {}
+    except Exception:
+        prev_counts = {}
+
+    if isinstance(prev_counts, dict) and prev_counts:
+        prev_qk = int(prev_counts.get("quark_accounts", 0) or 0)
+        new_qk = int(new_counts.get("quark_accounts", 0) or 0)
+        if prev_qk >= 100 and new_qk < int(prev_qk * 0.80):
+            return True, f"quark_accounts 行数骤降超过 20%（{prev_qk} -> {new_qk}）"
+
+        prev_books = int(prev_counts.get("books", 0) or 0)
+        new_books = int(new_counts.get("books", 0) or 0)
+        if prev_books >= 10 and new_books < int(prev_books * 0.70):
+            return True, f"books 行数骤降超过 30%（{prev_books} -> {new_books}）"
+
+    return False, ""
+
+
+def cleanup_old_snapshots(
+    out_dir: Path,
+    latest_name: str,
+    keep_count: int,
+    new_counts: dict[str, int],
+    new_dump_size: int,
+    force_rotate: bool = False,
+) -> int:
     if not (out_dir / latest_name / "COMPLETE").is_file():
         raise RuntimeError(f"最新快照缺少 COMPLETE 标记，拒绝清理旧备份: {latest_name}")
+
+    if not force_rotate:
+        preserve, reason = should_preserve_previous_snapshot(out_dir, latest_name, new_counts, new_dump_size)
+        if preserve:
+            print(
+                f"[SECURITY-CIRCUIT-BREAKER] 检测到核心数据异常骤降（{reason}），已触发防毁库覆盖熔断，保留历史健康快照！",
+                file=sys.stderr,
+            )
+            return 0
+
     removed = 0
-    # 清理早期单文件命名格式 backup-*.tar.gz*
     for child in list(out_dir.iterdir()):
         if child.name.startswith("backup-") and (child.name.endswith(".tar.gz") or child.name.endswith(".sha256")):
             try:
@@ -107,7 +237,7 @@ def cleanup_old_snapshots(out_dir: Path, latest_name: str, keep_count: int) -> i
 def main() -> int:
     data_root = Path(os.environ.get("BEIKE_DATA_DIR", "/mnt/data/beike-aigc/data") or "/mnt/data/beike-aigc/data")
     default_db = os.environ.get("DB_PATH") or str(data_root / "novel.db")
-    parser = argparse.ArgumentParser(description="贝壳 AIGC 内容管理平台热备份工具（Format-1）")
+    parser = argparse.ArgumentParser(description="贝壳 AIGC 内容管理平台热备份工具（Format-1 + 防删库覆盖熔断）")
     parser.add_argument("--pg-url", default=os.environ.get("DATABASE_URL", ""), help="PostgreSQL 连接串（默认读取 DATABASE_URL）")
     parser.add_argument("--db", default=default_db, help="线上 SQLite 数据库路径")
     parser.add_argument("--uploads", default="", help="上传文件目录（若为空则取数据根目录下 uploads）")
@@ -115,6 +245,7 @@ def main() -> int:
     parser.add_argument("--imports", default="", help="原始书单导入目录（若为空则取数据根目录下 imports）")
     parser.add_argument("--out", default="/mnt/data/beike-aigc-backups", help="备份输出根目录")
     parser.add_argument("--keep-count", type=int, default=1, help="保留最新 N 份完整快照（默认 1，即每天替换保留最新 1 份）")
+    parser.add_argument("--force-rotate", action="store_true", help="强制跳过数据骤降保护并按 keep-count 轮转")
     args = parser.parse_args()
 
     pg_url = (args.pg_url or "").strip()
@@ -128,7 +259,6 @@ def main() -> int:
     out_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(out_dir, 0o700)
 
-    # 清理上次异常中断遗留的临时目录
     for item in out_dir.iterdir():
         if item.is_dir() and item.name.startswith(".staging-"):
             shutil.rmtree(item, ignore_errors=True)
@@ -140,6 +270,7 @@ def main() -> int:
 
     try:
         db_file = stage_dir / "database.dump"
+        row_counts = collect_db_row_counts(is_pg, pg_url, src_db)
         if is_pg:
             hot_backup_postgres(pg_url, db_file)
         else:
@@ -155,10 +286,13 @@ def main() -> int:
                 tar.add(imports_dir, arcname="imports")
 
         (stage_dir / "objects").mkdir(exist_ok=True)
+        dump_size = db_file.stat().st_size
         manifest = {
             "format": 1,
             "source_bucket": "",
             "data_dir": str(base_dir),
+            "row_counts": row_counts,
+            "dump_size": dump_size,
             "files": {
                 "database.dump": sha256_file(db_file),
                 "files.tar.gz": sha256_file(files_tar),
@@ -179,8 +313,15 @@ def main() -> int:
             shutil.rmtree(final_dir)
         stage_dir.rename(final_dir)
 
-        removed = cleanup_old_snapshots(out_dir, stamp, args.keep_count)
-        print(f"[OK] Format-1 热备份完成: {final_dir} (manifest={manifest_hash[:16]}..., 清理旧备份={removed})")
+        removed = cleanup_old_snapshots(
+            out_dir,
+            stamp,
+            args.keep_count,
+            row_counts,
+            dump_size,
+            force_rotate=args.force_rotate,
+        )
+        print(f"[OK] Format-1 热备份完成: {final_dir} (manifest={manifest_hash[:16]}..., 行数={row_counts}, 清理旧备份={removed})")
         return 0
     finally:
         if stage_dir.exists():

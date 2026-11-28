@@ -72,25 +72,48 @@ func (l *loginLimiter) check(username, ip string) (bool, int) {
 	return true, 0
 }
 
-func (l *loginLimiter) recordFailure(username, ip string) {
+func (l *loginLimiter) recordFailure(username, ip string) (lockedNow bool) {
 	now := time.Now()
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	bump := func(key string, threshold int) {
+	if len(l.entries) >= 10000 {
+		for k, r := range l.entries {
+			if now.Sub(r.firstFailAt) > 15*time.Minute && !now.Before(r.lockedUntil) {
+				delete(l.entries, k)
+			}
+		}
+		if len(l.entries) >= 10000 {
+			for k := range l.entries {
+				delete(l.entries, k)
+				if len(l.entries) < 8000 {
+					break
+				}
+			}
+		}
+	}
+	bump := func(key string, threshold int) bool {
 		rec, ok := l.entries[key]
 		if !ok || now.Sub(rec.firstFailAt) > 15*time.Minute {
 			rec = &loginAttemptRecord{firstFailAt: now}
 			l.entries[key] = rec
 		}
+		wasLocked := now.Before(rec.lockedUntil)
 		rec.failures++
 		if rec.failures >= threshold {
 			rec.lockedUntil = now.Add(15 * time.Minute)
+			return !wasLocked
+		}
+		return false
+	}
+	if bump("ip:"+ip, 30) {
+		lockedNow = true
+	}
+	if uname := strings.ToLower(strings.TrimSpace(username)); uname != "" {
+		if bump("u:"+uname+"|"+ip, 6) {
+			lockedNow = true
 		}
 	}
-	bump("ip:"+ip, 60)
-	if uname := strings.ToLower(strings.TrimSpace(username)); uname != "" {
-		bump("u:"+uname+"|"+ip, 8)
-	}
+	return lockedNow
 }
 
 func (l *loginLimiter) clear(username, ip string) {
@@ -122,6 +145,7 @@ type Server struct {
 	staticDir             string
 	startedAt             time.Time
 	limiter               *loginLimiter
+	guard                 *securityGuard
 	allowedOrigins        map[string]bool
 	custJobsMu            sync.RWMutex
 	custJobs              map[int64]*quarkCustomerJob
@@ -143,6 +167,7 @@ func New(st *store.Store, jwtSecret, staticDir string) *Server {
 		staticDir:      staticDir,
 		startedAt:      time.Now(),
 		limiter:        newLoginLimiter(),
+		guard:          newSecurityGuard(),
 		allowedOrigins: origins,
 		custJobs:       make(map[int64]*quarkCustomerJob),
 	}
@@ -216,24 +241,44 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
+
+		if strings.ContainsRune(r.URL.Path, 0) || strings.ContainsRune(r.URL.RawQuery, 0) || len(r.URL.RawQuery) > 4096 {
+			writeErr(w, http.StatusBadRequest, "请求路径或参数异常，已被安全网关拒绝")
+			return
+		}
+
 		origin := strings.TrimSpace(r.Header.Get("Origin"))
 		if len(s.allowedOrigins) > 0 {
 			if origin != "" && s.allowedOrigins[origin] {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
 				w.Header().Set("Vary", "Origin")
 			}
-		} else if origin != "" {
+		} else if origin != "" && !isProductionEnv() {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
 			w.Header().Set("Vary", "Origin")
-		} else {
+		} else if !isProductionEnv() {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
+
+		if r.Body != nil {
+			ct := strings.ToLower(r.Header.Get("Content-Type"))
+			if !strings.HasPrefix(ct, "multipart/form-data") {
+				r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
+			}
+		}
+
+		clientIP := extractClientIP(r)
+		if !s.checkRequestRateLimits(w, r, clientIP) {
+			return
+		}
+
 		next.ServeHTTP(w, r)
 	})
 }
@@ -897,7 +942,9 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user == nil || user.Status != 1 {
-		s.limiter.recordFailure(uname, clientIP)
+		if s.limiter.recordFailure(uname, clientIP) && s.store != nil {
+			s.store.RecordBizLog("platform_api", 1, "安全防护中心", 0, uname, "security", "登录暴力破解触发临时锁定", "IP="+clientIP)
+		}
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":           "error",
 			"type":             "account",
@@ -996,7 +1043,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.UpdateUserProfile(claims.UserID, req, claims.Role == "admin")
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新个人资料失败")
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeOK(w, updated)
@@ -1133,7 +1180,7 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	updated, err := s.store.AdminUpdateUser(id, req)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新账号失败")
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	writeOK(w, updated)
@@ -1261,6 +1308,10 @@ func (s *Server) handleSaveBook(w http.ResponseWriter, r *http.Request) {
 		b.AuditStatus = "pending"
 	}
 	if err := s.store.SaveBook(b); err != nil {
+		if strings.Contains(err.Error(), "同名同作者") || store.IsUniqueViolation(err) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "保存书籍失败: "+err.Error())
 		return
 	}
@@ -1310,6 +1361,10 @@ func (s *Server) handleUpdateBook(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := s.store.SaveBook(b); err != nil {
+		if strings.Contains(err.Error(), "同名同作者") || store.IsUniqueViolation(err) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		writeErr(w, http.StatusInternalServerError, "更新书籍失败: "+err.Error())
 		return
 	}

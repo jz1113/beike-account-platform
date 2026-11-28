@@ -121,6 +121,7 @@ func main() {
 		ReadTimeout:       120 * time.Second,
 		WriteTimeout:      180 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
