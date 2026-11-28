@@ -70,9 +70,14 @@ function randomAlphaNum(length: number): string {
 export interface IntegrationPageProps {
   /** 指定单独渲染的二级模块；不传时保留三 Tab 兼容模式 */
   section?: 'logs' | 'debug' | 'gateway';
+  /** 嵌入到其它页面 Tab 内时省略外层 PageContainer 和重复卡片边框 */
+  embedded?: boolean;
 }
 
-const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
+const IntegrationPage: React.FC<IntegrationPageProps> = ({
+  section,
+  embedded,
+}) => {
   const { message } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
@@ -93,6 +98,7 @@ const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
   const { data: logs = [], isLoading: logsLoading } = useQuery({
     queryKey: ['novel-logs'],
     queryFn: () => novelApi.listLogs(),
+    enabled: !section || section === 'logs',
   });
 
   const [endpoint, setEndpoint] = useState<EndpointKey>('book_list');
@@ -325,7 +331,7 @@ const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
       <Alert
         type="info"
         showIcon
-        title="点击「向 Go 后端发起真实拉取」，浏览器将携带计算好的 sign 真实请求本地 Go 服务 (:8080)，检验服务端验签与 SQLite 查询响应。"
+        title="点击「向后端发起真实拉取」，浏览器将携带计算好的 sign 真实请求当前平台接口服务，检验服务端验签与数据库查询响应。"
       />
 
       <Row gutter={[16, 16]}>
@@ -634,7 +640,7 @@ const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
             >
               {liveResult
                 ? JSON.stringify(liveResult.body, null, 2)
-                : `// 准备就绪：GET ${relativePathWithQuery}\n// 点击左侧「向 Go 后端发起真实拉取」查看服务端实时验签与 SQLite 查询响应`}
+                : `// 准备就绪：GET ${relativePathWithQuery}\n// 点击左侧「向 Go 后端发起真实拉取」查看服务端实时验签与数据库查询响应`}
             </pre>
           </ProCard>
         </Col>
@@ -715,12 +721,7 @@ const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
 
   if (section === 'logs') {
     return (
-      <PageContainer
-        header={{
-          title: '接口调用日志',
-          subTitle: '查看渠道接口调用记录、验签状态与请求耗时',
-        }}
-      >
+      <PageContainer header={{ title: false, breadcrumb: {} }}>
         <ProCard variant="outlined" style={{ borderRadius: 12 }}>
           {logsPanel}
         </ProCard>
@@ -729,13 +730,11 @@ const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
   }
 
   if (section === 'debug') {
+    if (embedded) {
+      return debugPanel;
+    }
     return (
-      <PageContainer
-        header={{
-          title: '在线签名联调',
-          subTitle: '5 大接口真实压测、Java/Go 同源签名拆解与异常拦截验证',
-        }}
-      >
+      <PageContainer header={{ title: false, breadcrumb: {} }}>
         <ProCard variant="outlined" style={{ borderRadius: 12 }}>
           {debugPanel}
         </ProCard>
@@ -744,13 +743,11 @@ const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
   }
 
   if (section === 'gateway') {
+    if (embedded) {
+      return gatewayPanel;
+    }
     return (
-      <PageContainer
-        header={{
-          title: '网关对接配置',
-          subTitle: '维护网关公网域名、验签密钥及研发联调对接清单',
-        }}
-      >
+      <PageContainer header={{ title: false, breadcrumb: {} }}>
         <ProCard variant="outlined" style={{ borderRadius: 12 }}>
           {gatewayPanel}
         </ProCard>
@@ -759,12 +756,7 @@ const IntegrationPage: React.FC<IntegrationPageProps> = ({ section }) => {
   }
 
   return (
-    <PageContainer
-      header={{
-        title: '接口日志与联调',
-        subTitle: '查看渠道接口调用日志、在线签名测试与网关参数配置',
-      }}
-    >
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
       <ProCard variant="outlined">
         <Tabs
           defaultActiveKey="logs"

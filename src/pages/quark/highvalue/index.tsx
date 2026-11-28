@@ -26,7 +26,11 @@ import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import { downloadWithAuth, novelApi } from '@/services/novel/api';
-import type { QuarkHighValueItem } from '@/services/novel/types';
+import type {
+  QuarkBatchException,
+  QuarkBatchItem,
+  QuarkHighValueItem,
+} from '@/services/novel/types';
 import { QuarkPillTrack } from '../components/QuarkPillTrack';
 
 const { Text } = Typography;
@@ -68,6 +72,17 @@ const QuarkHighValuePage: React.FC = () => {
   const [assignNote, setAssignNote] = useState('');
   const [assigning, setAssigning] = useState(false);
 
+  // 导入结果回执与批次抽屉
+  const [hvReceipt, setHvReceipt] = useState<{
+    batchId?: number;
+    imported: number;
+    created?: number;
+    updated: number;
+    rejected: number;
+    exceptions: QuarkBatchException[];
+  } | null>(null);
+  const [batchesDrawerOpen, setBatchesDrawerOpen] = useState(false);
+
   // 流转时间轴抽屉
   const [detailItem, setDetailItem] = useState<QuarkHighValueItem | null>(null);
 
@@ -81,9 +96,21 @@ const QuarkHighValuePage: React.FC = () => {
     [orgs],
   );
 
-  const { data: rawItems = [], isLoading } = useQuery({
+  const {
+    data: rawItems = [],
+    isLoading,
+    isError: hvError,
+    error: hvErrObj,
+    refetch: refetchHv,
+  } = useQuery({
     queryKey: ['quark-high-value'],
     queryFn: () => novelApi.listQuarkHighValue(),
+  });
+
+  const { data: hvBatches = [], isLoading: hvBatchesLoading } = useQuery({
+    queryKey: ['quark-hv-batches'],
+    queryFn: () => novelApi.listQuarkBatches('HIGH_VALUE'),
+    enabled: batchesDrawerOpen && access.canQuarkInternalAudit,
   });
 
   const { data: events = [] } = useQuery({
@@ -145,7 +172,51 @@ const QuarkHighValuePage: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 14 }}
-          title="以下为平台派发给贵机构跟进建联的高价值达人账号，达成授权意向后请前往「夸克授权」登记上传凭证。"
+          title="以下为平台派发给贵机构跟进建联的高价值达人账号，达成授权意向后请前往「夸克授权」登记授权档案。"
+        />
+      )}
+
+      {hvReceipt && (
+        <Alert
+          type={hvReceipt.rejected > 0 ? 'warning' : 'success'}
+          showIcon
+          closable={{ onClose: () => setHvReceipt(null) }}
+          style={{ marginBottom: 14 }}
+          title={
+            <Flex justify="space-between" align="center" wrap gap={8}>
+              <span>
+                高价值账号导入完成：新增{' '}
+                <b>{hvReceipt.created ?? hvReceipt.imported}</b> 条，更新{' '}
+                <b>{hvReceipt.updated}</b> 条，异常{' '}
+                <b style={{ color: '#dc2626' }}>{hvReceipt.rejected}</b> 条。
+              </span>
+              {hvReceipt.rejected > 0 && hvReceipt.batchId && (
+                <Button
+                  size="small"
+                  danger
+                  onClick={() =>
+                    void downloadWithAuth(
+                      `/api/quark/batches/${hvReceipt.batchId}/exceptions.xlsx`,
+                      `高价值导入异常明细_${hvReceipt.batchId}.xlsx`,
+                    )
+                  }
+                >
+                  下载异常明细
+                </Button>
+              )}
+            </Flex>
+          }
+          description={
+            hvReceipt.exceptions.length > 0 ? (
+              <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>
+                前 {Math.min(3, hvReceipt.exceptions.length)} 条异常示例：
+                {hvReceipt.exceptions
+                  .slice(0, 3)
+                  .map((e) => `第${e.rowNo}行(${e.reason})`)
+                  .join('；')}
+              </div>
+            ) : undefined
+          }
         />
       )}
 
@@ -194,18 +265,31 @@ const QuarkHighValuePage: React.FC = () => {
           <Space wrap>
             <Button
               style={{ height: 36, borderRadius: 9 }}
-              onClick={() =>
+              onClick={() => {
+                const qs = new URLSearchParams();
+                if (!access.isSupplier && statusFilter !== 'all')
+                  qs.set('status', statusFilter);
+                if (!access.isSupplier && orgFilter > 0)
+                  qs.set('orgId', String(orgFilter));
+                if (platform) qs.set('platform', platform);
+                if (keyword.trim()) qs.set('keyword', keyword.trim());
                 void downloadWithAuth(
-                  '/api/quark/high-value.xlsx',
+                  `/api/quark/high-value.xlsx?${qs.toString()}`,
                   `高价值账号名单_${dayjs().format('YYYYMMDD')}.xlsx`,
-                )
-              }
+                );
+              }}
             >
               导出名单
             </Button>
 
             {access.canQuarkInternalAudit && (
               <>
+                <Button
+                  style={{ height: 36, borderRadius: 9 }}
+                  onClick={() => setBatchesDrawerOpen(true)}
+                >
+                  导入记录
+                </Button>
                 <Button
                   style={{ height: 36, borderRadius: 9 }}
                   onClick={() =>
@@ -262,6 +346,7 @@ const QuarkHighValuePage: React.FC = () => {
                 { label: '全部平台', value: '' },
                 { label: '抖音', value: '抖音' },
                 { label: '小红书', value: '小红书' },
+                { label: '哔哩哔哩', value: 'B站' },
               ]}
             />
             {!access.isSupplier && (
@@ -384,160 +469,182 @@ const QuarkHighValuePage: React.FC = () => {
       </Card>
 
       <Card variant="outlined" style={{ borderRadius: 12 }}>
-        <Table<QuarkHighValueItem>
-          rowKey="id"
-          loading={isLoading}
-          dataSource={filteredItems}
-          rowSelection={
-            access.canQuarkInternalAudit
-              ? {
-                  selectedRowKeys,
-                  onChange: setSelectedRowKeys,
-                }
-              : undefined
-          }
-          pagination={{ pageSize: 24, showSizeChanger: true }}
-          locale={{
-            emptyText: (
-              <Empty
-                description={
-                  access.isSupplier
-                    ? '当前暂无派发给贵机构的高价值账号'
-                    : '暂无高价值账号，可点击右上角导入'
-                }
-              />
-            ),
-          }}
-          columns={[
-            {
-              title: '高价值达人 / 平台',
-              width: 260,
-              render: (_, r) => (
-                <Space size={10}>
-                  <PlatformLogo platform={r.platform} size={34} />
-                  <div>
-                    <Text strong>{r.nickname}</Text>
-                    <div style={{ fontSize: 12, color: '#64748b' }}>
-                      {r.platform}
-                      {r.externalId ? (
-                        <>
-                          {' · '}
-                          {r.externalId}{' '}
-                          <CopyOutlined
-                            style={{ cursor: 'pointer' }}
-                            onClick={() =>
-                              void copyText(r.externalId, '达人 ID')
-                            }
-                          />
-                        </>
-                      ) : null}
-                    </div>
-                  </div>
-                </Space>
+        {hvError ? (
+          <Alert
+            type="error"
+            showIcon
+            title="高价值账号池加载失败"
+            description={
+              hvErrObj instanceof Error
+                ? hvErrObj.message
+                : '请检查网络或重新登录后重试'
+            }
+            action={
+              <Button size="small" onClick={() => void refetchHv()}>
+                重试
+              </Button>
+            }
+          />
+        ) : (
+          <Table<QuarkHighValueItem>
+            rowKey="id"
+            loading={isLoading}
+            dataSource={filteredItems}
+            rowSelection={
+              access.canQuarkInternalAudit
+                ? {
+                    selectedRowKeys,
+                    onChange: setSelectedRowKeys,
+                  }
+                : undefined
+            }
+            pagination={{ pageSize: 24, showSizeChanger: true }}
+            locale={{
+              emptyText: (
+                <Empty
+                  description={
+                    access.isSupplier
+                      ? '当前暂无派发给贵机构的高价值账号'
+                      : '暂无高价值账号，可点击右上角导入'
+                  }
+                />
               ),
-            },
-            {
-              title: '规范主页链接',
-              dataIndex: 'homepage',
-              ellipsis: true,
-              render: (v: string) =>
-                v?.startsWith('http') ? (
-                  <Space size={6}>
-                    <a href={v} target="_blank" rel="noreferrer">
-                      打开主页
-                    </a>
-                    <a onClick={() => void copyText(v, '主页链接')}>复制</a>
-                  </Space>
-                ) : (
-                  v || '-'
-                ),
-            },
-            ...(!access.isSupplier
-              ? [
-                  {
-                    title: '当前派单归属机构',
-                    width: 170,
-                    render: (_: unknown, r: QuarkHighValueItem) =>
-                      r.assignedOrgId > 0 ? (
-                        <Tag color="cyan">
-                          {r.assignedSupplier || `机构#${r.assignedOrgId}`}
-                        </Tag>
-                      ) : (
-                        <Tag>待派单</Tag>
-                      ),
-                  },
-                ]
-              : []),
-            {
-              title: '派单 / 更新时间',
-              width: 150,
-              render: (_, r) =>
-                dayjs(r.assignedAt || r.updatedAt).format('YYYY-MM-DD HH:mm'),
-            },
-            {
-              title: '备注',
-              dataIndex: 'note',
-              width: 160,
-              ellipsis: true,
-              render: (v: string) => v || '—',
-            },
-            {
-              title: '操作',
-              width: access.isSupplier ? 130 : 210,
-              render: (_, r) =>
-                access.isSupplier ? (
-                  <a onClick={() => history.push('/ali/quark/auth')}>
-                    去登记授权
-                  </a>
-                ) : (
+            }}
+            columns={[
+              {
+                title: '高价值达人 / 平台',
+                width: 260,
+                render: (_, r) => (
                   <Space size={10}>
-                    <a
-                      onClick={() => {
-                        setAssignIds([r.id]);
-                        setAssignOrgId(r.assignedOrgId || supplierOrgs[0]?.id);
-                        setAssignNote(r.note || '');
-                      }}
-                    >
-                      {r.assignedOrgId > 0 ? '改派' : '派单'}
-                    </a>
-                    {r.assignedOrgId > 0 && (
-                      <Popconfirm
-                        title="确认收回该高价值账号？"
-                        onConfirm={async () => {
-                          await novelApi.assignQuarkHighValue({
-                            ids: [r.id],
-                            orgId: 0,
-                            note: '收回重新分配',
-                          });
-                          message.success('已收回');
-                          await refreshAll();
-                        }}
-                      >
-                        <a>收回</a>
-                      </Popconfirm>
-                    )}
-                    <a onClick={() => setDetailItem(r)}>轨迹</a>
-                    {access.canDeleteData && (
-                      <Popconfirm
-                        title="确认从高价值池移除？"
-                        onConfirm={async () => {
-                          await novelApi.deleteQuarkHighValue(r.id);
-                          message.success('已移除');
-                          await refreshAll();
-                        }}
-                      >
-                        <a style={{ color: '#ff4d4f' }}>删除</a>
-                      </Popconfirm>
-                    )}
+                    <PlatformLogo platform={r.platform} size={34} />
+                    <div>
+                      <Text strong>{r.nickname}</Text>
+                      <div style={{ fontSize: 12, color: '#64748b' }}>
+                        {r.platform}
+                        {r.externalId ? (
+                          <>
+                            {' · '}
+                            {r.externalId}{' '}
+                            <CopyOutlined
+                              style={{ cursor: 'pointer' }}
+                              onClick={() =>
+                                void copyText(r.externalId, '达人 ID')
+                              }
+                            />
+                          </>
+                        ) : null}
+                      </div>
+                    </div>
                   </Space>
                 ),
-            },
-          ]}
-        />
+              },
+              {
+                title: '规范主页链接',
+                dataIndex: 'homepage',
+                ellipsis: true,
+                render: (v: string) =>
+                  v?.startsWith('http') ? (
+                    <Space size={6}>
+                      <a href={v} target="_blank" rel="noreferrer">
+                        打开主页
+                      </a>
+                      <a onClick={() => void copyText(v, '主页链接')}>复制</a>
+                    </Space>
+                  ) : (
+                    v || '-'
+                  ),
+              },
+              ...(!access.isSupplier
+                ? [
+                    {
+                      title: '当前派单归属机构',
+                      width: 170,
+                      render: (_: unknown, r: QuarkHighValueItem) =>
+                        r.assignedOrgId > 0 ? (
+                          <Tag color="cyan">
+                            {r.assignedSupplier || `机构#${r.assignedOrgId}`}
+                          </Tag>
+                        ) : (
+                          <Tag>待派单</Tag>
+                        ),
+                    },
+                  ]
+                : []),
+              {
+                title: '派单 / 更新时间',
+                width: 150,
+                render: (_, r) =>
+                  dayjs(r.assignedAt || r.updatedAt).format('YYYY-MM-DD HH:mm'),
+              },
+              {
+                title: '备注',
+                dataIndex: 'note',
+                width: 160,
+                ellipsis: true,
+                render: (v: string) => v || '—',
+              },
+              {
+                title: '操作',
+                width: access.isSupplier ? 130 : 210,
+                render: (_, r) =>
+                  access.isSupplier ? (
+                    <a onClick={() => history.push('/ali/quark/auth')}>
+                      去登记授权
+                    </a>
+                  ) : (
+                    <Space size={10}>
+                      <a
+                        onClick={() => {
+                          setAssignIds([r.id]);
+                          setAssignOrgId(
+                            r.assignedOrgId || supplierOrgs[0]?.id,
+                          );
+                          setAssignNote(r.note || '');
+                        }}
+                      >
+                        {r.assignedOrgId > 0 ? '改派' : '派单'}
+                      </a>
+                      {r.assignedOrgId > 0 && (
+                        <Popconfirm
+                          title="确认收回该高价值账号？"
+                          onConfirm={async () => {
+                            await novelApi.assignQuarkHighValue({
+                              ids: [r.id],
+                              orgId: 0,
+                              note: '收回重新分配',
+                            });
+                            message.success('已收回');
+                            await refreshAll();
+                          }}
+                        >
+                          <a>收回</a>
+                        </Popconfirm>
+                      )}
+                      <a onClick={() => setDetailItem(r)}>轨迹</a>
+                      {access.canDeleteData && (
+                        <Popconfirm
+                          title="确认从高价值池移除？"
+                          onConfirm={async () => {
+                            await novelApi.deleteQuarkHighValue(r.id);
+                            message.success('已移除');
+                            await refreshAll();
+                          }}
+                        >
+                          <a style={{ color: '#ff4d4f' }}>删除</a>
+                        </Popconfirm>
+                      )}
+                    </Space>
+                  ),
+              },
+            ]}
+          />
+        )}
       </Card>
 
-      {/* 导入高价值账号弹窗（双模式：文本粘贴 / Excel 文件） */}
+      {/* 导入高价值账号弹窗（双模式：文本粘贴 / Excel/CSV 文件） */}
       <Modal
+        centered
+        destroyOnHidden
         title="导入高价值目标账号"
         open={importOpen}
         confirmLoading={importing}
@@ -554,8 +661,16 @@ const QuarkHighValuePage: React.FC = () => {
               assignedSupplier: targetOrg?.name,
               note: importNote,
             });
+            setHvReceipt({
+              batchId: res.batchId,
+              imported: res.imported,
+              created: res.created,
+              updated: res.updated,
+              rejected: res.rejected,
+              exceptions: res.exceptions || [],
+            });
             message.success(
-              `导入完成：新增 ${res.imported} 条，更新 ${res.updated} 条，异常 ${res.rejected} 条`,
+              `导入完成：新增 ${res.created ?? res.imported} 条，更新 ${res.updated} 条，异常 ${res.rejected} 条`,
             );
             setImportOpen(false);
             await refreshAll();
@@ -571,7 +686,7 @@ const QuarkHighValuePage: React.FC = () => {
               onChange={(v) => setImportMode(v as 'text' | 'file')}
               options={[
                 { label: '多行文本粘贴', value: 'text' },
-                { label: 'Excel 模板上传', value: 'file' },
+                { label: '表格导入 (.xlsx/.csv)', value: 'file' },
               ]}
             />
             <Button
@@ -603,7 +718,7 @@ const QuarkHighValuePage: React.FC = () => {
             </div>
           ) : (
             <Upload.Dragger
-              accept=".xlsx"
+              accept=".xlsx,.csv"
               maxCount={1}
               fileList={
                 importFile
@@ -621,7 +736,7 @@ const QuarkHighValuePage: React.FC = () => {
               <p className="ant-upload-drag-icon">
                 <InboxOutlined />
               </p>
-              <p className="ant-upload-text">点击或拖拽高价值 .xlsx 文件</p>
+              <p className="ant-upload-text">点击或拖拽 .xlsx / .csv 文件</p>
             </Upload.Dragger>
           )}
 
@@ -652,6 +767,8 @@ const QuarkHighValuePage: React.FC = () => {
 
       {/* 单条 / 批量派单改派弹窗 */}
       <Modal
+        centered
+        destroyOnHidden
         title={`派发高价值账号给供应商（共 ${assignIds.length} 个）`}
         open={assignIds.length > 0}
         confirmLoading={assigning}
@@ -731,6 +848,84 @@ const QuarkHighValuePage: React.FC = () => {
             }))}
           />
         )}
+      </Drawer>
+
+      {/* 高价值导入历史批次抽屉 */}
+      <Drawer
+        title="高价值导入历史批次与异常记录"
+        size="large"
+        open={batchesDrawerOpen}
+        onClose={() => setBatchesDrawerOpen(false)}
+      >
+        <Table<QuarkBatchItem>
+          rowKey="id"
+          size="small"
+          loading={hvBatchesLoading}
+          dataSource={hvBatches}
+          pagination={{ pageSize: 12 }}
+          locale={{ emptyText: <Empty description="暂无高价值导入批次" /> }}
+          columns={[
+            {
+              title: '批次',
+              width: 72,
+              render: (_, r) => <Text strong>#{r.id}</Text>,
+            },
+            {
+              title: '文件名 / 机构',
+              ellipsis: true,
+              render: (_, r) => (
+                <div>
+                  <Text strong>{r.filename}</Text>
+                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                    {r.supplierName || '未预设派单'} · {r.operatorName || '-'} ·{' '}
+                    {dayjs(r.createdAt).format('MM-DD HH:mm')}
+                  </div>
+                </div>
+              ),
+            },
+            {
+              title: '更新 / 新增 / 异常',
+              width: 145,
+              align: 'right',
+              render: (_, r) => (
+                <Space size={4}>
+                  <Tag color="blue" style={{ margin: 0 }}>
+                    {r.matched}
+                  </Tag>
+                  <Tag color="success" style={{ margin: 0 }}>
+                    {r.createdCount}
+                  </Tag>
+                  <Tag
+                    color={r.rejected > 0 ? 'error' : 'default'}
+                    style={{ margin: 0 }}
+                  >
+                    {r.rejected}
+                  </Tag>
+                </Space>
+              ),
+            },
+            {
+              title: '操作',
+              width: 90,
+              render: (_, r) =>
+                r.rejected > 0 ? (
+                  <a
+                    style={{ color: '#dc2626' }}
+                    onClick={() =>
+                      void downloadWithAuth(
+                        `/api/quark/batches/${r.id}/exceptions.xlsx`,
+                        `高价值异常明细_${r.id}.xlsx`,
+                      )
+                    }
+                  >
+                    异常明细
+                  </a>
+                ) : (
+                  <Text type="secondary">全部入库</Text>
+                ),
+            },
+          ]}
+        />
       </Drawer>
     </PageContainer>
   );

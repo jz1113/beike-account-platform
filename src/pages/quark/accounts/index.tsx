@@ -9,6 +9,7 @@ import {
 import {
   ModalForm,
   PageContainer,
+  ProFormDependency,
   ProFormSelect,
   ProFormText,
 } from '@ant-design/pro-components';
@@ -218,9 +219,11 @@ const QuarkAccountsPage: React.FC = () => {
   const trackQuery = searchParams.get('track') as ReviewTrackKey | null;
   const resolvedTrackQuery: ReviewTrackKey =
     trackQuery && VALID_TRACKS.includes(trackQuery) ? trackQuery : 'all';
+  const levelQuery = (searchParams.get('level') || '').trim().toUpperCase();
 
-  // 筛选与分页状态（默认以高密度表格展示，支持 ?track= 下钻定位）
+  // 筛选与分页状态（默认以高密度表格展示，支持 ?track= / ?level= 下钻定位）
   const [track, setTrack] = useState<ReviewTrackKey>(resolvedTrackQuery);
+  const [customerLevel, setCustomerLevel] = useState<string>(levelQuery);
   const [keyword, setKeyword] = useState('');
   const [appliedKeyword, setAppliedKeyword] = useState('');
   const [platform, setPlatform] = useState<string>('');
@@ -238,6 +241,13 @@ const QuarkAccountsPage: React.FC = () => {
     }
   }, [trackQuery]);
 
+  useEffect(() => {
+    if (levelQuery) {
+      setCustomerLevel(levelQuery);
+      setCurrentPage(1);
+    }
+  }, [levelQuery]);
+
   // 提报弹窗与最近上传回执
   const [singleOpen, setSingleOpen] = useState(false);
   const [batchOpen, setBatchOpen] = useState(false);
@@ -254,6 +264,18 @@ const QuarkAccountsPage: React.FC = () => {
   // 客户评级人工修正弹窗（仅贝壳内部可见）
   const [ratingTarget, setRatingTarget] = useState<QuarkAccount | null>(null);
   const [historyTarget, setHistoryTarget] = useState<QuarkAccount | null>(null);
+
+  // 批次逐行明细分页与终审日志筛选状态
+  const [rowsPage, setRowsPage] = useState(1);
+  const [rowsPageSize, setRowsPageSize] = useState(20);
+  const [logsPage, setLogsPage] = useState(1);
+  const [logsPageSize, setLogsPageSize] = useState(15);
+  const [logsDecision, setLogsDecision] = useState('');
+  const [logsKeywordInput, setLogsKeywordInput] = useState('');
+  const [logsKeyword, setLogsKeyword] = useState('');
+  const [deliveryRequestKey, setDeliveryRequestKey] = useState(
+    () => `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+  );
 
   // 批次与交付中心抽屉（提报导入批次 + 客户交付包 + 终审日志）
   const [deliveryDrawerOpen, setDeliveryDrawerOpen] = useState(false);
@@ -285,17 +307,23 @@ const QuarkAccountsPage: React.FC = () => {
     });
 
   const { data: reviewLogsPage, isLoading: reviewLogsLoading } = useQuery({
-    queryKey: ['quark-hub-review-logs', orgFilter],
+    queryKey: [
+      'quark-hub-review-logs',
+      orgFilter,
+      logsDecision,
+      logsKeyword,
+      logsPage,
+      logsPageSize,
+    ],
     queryFn: () =>
       novelApi.listQuarkReviewLogsPaged({
         orgId: !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
-        page: 1,
-        pageSize: 30,
+        decision: logsDecision || undefined,
+        keyword: logsKeyword || undefined,
+        page: logsPage,
+        pageSize: logsPageSize,
       }),
-    enabled:
-      deliveryDrawerOpen &&
-      hubTab === 'reviews' &&
-      access.canQuarkInternalAudit,
+    enabled: deliveryDrawerOpen && hubTab === 'reviews',
   });
 
   const { data: orgs = [] } = useQuery({
@@ -335,10 +363,17 @@ const QuarkAccountsPage: React.FC = () => {
     return groups.filter((g) => g.orgId === orgFilter);
   }, [groups, orgFilter]);
 
-  const { data: accountsData, isLoading } = useQuery({
+  const {
+    data: accountsData,
+    isLoading,
+    isError: accountsError,
+    error: accountsErrObj,
+    refetch: refetchAccounts,
+  } = useQuery({
     queryKey: [
       'quark-accounts-list',
       track,
+      customerLevel,
       appliedKeyword,
       platform,
       orgFilter,
@@ -351,6 +386,7 @@ const QuarkAccountsPage: React.FC = () => {
     queryFn: () =>
       novelApi.listQuarkAccounts({
         reviewFilter: track === 'all' ? undefined : track,
+        customerLevel: customerLevel || undefined,
         keyword: appliedKeyword || undefined,
         platform: platform || undefined,
         orgId: !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
@@ -363,11 +399,22 @@ const QuarkAccountsPage: React.FC = () => {
       }),
   });
 
-  const { data: batchRows = [], isLoading: rowsLoading } = useQuery({
-    queryKey: ['quark-import-rows', rowsDrawerBatch?.id],
-    queryFn: () => novelApi.listQuarkImportRows(rowsDrawerBatch?.id || 0),
+  const { data: batchRowsPage, isLoading: rowsLoading } = useQuery({
+    queryKey: [
+      'quark-import-rows',
+      rowsDrawerBatch?.id,
+      rowsPage,
+      rowsPageSize,
+    ],
+    queryFn: () =>
+      novelApi.listQuarkImportRowsPaged(rowsDrawerBatch?.id || 0, {
+        page: rowsPage,
+        pageSize: rowsPageSize,
+      }),
     enabled: Boolean(rowsDrawerBatch?.id),
   });
+  const batchRows = batchRowsPage?.items || [];
+  const batchRowsTotal = batchRowsPage?.total ?? 0;
 
   const { data: ratingHistory = [], isLoading: historyLoading } = useQuery({
     queryKey: ['quark-rating-history', historyTarget?.id],
@@ -402,6 +449,7 @@ const QuarkAccountsPage: React.FC = () => {
 
   const resetFilters = () => {
     setTrack('all');
+    setCustomerLevel('');
     setKeyword('');
     setAppliedKeyword('');
     setPlatform('');
@@ -413,6 +461,7 @@ const QuarkAccountsPage: React.FC = () => {
 
   const hasFilter = Boolean(
     track !== 'all' ||
+      customerLevel ||
       appliedKeyword ||
       platform ||
       orgFilter > 0 ||
@@ -770,7 +819,11 @@ const QuarkAccountsPage: React.FC = () => {
   };
 
   const showTrackCounts =
-    !appliedKeyword && !platform && !dateRange[0] && !dateRange[1];
+    !customerLevel &&
+    !appliedKeyword &&
+    !platform &&
+    !dateRange[0] &&
+    !dateRange[1];
 
   return (
     <PageContainer header={{ title: false, breadcrumb: {} }}>
@@ -793,7 +846,10 @@ const QuarkAccountsPage: React.FC = () => {
               <Space>
                 <Button
                   size="small"
-                  onClick={() => setRowsDrawerBatch(latestBatch)}
+                  onClick={() => {
+                    setRowsPage(1);
+                    setRowsDrawerBatch(latestBatch);
+                  }}
                 >
                   查看逐行明细
                 </Button>
@@ -902,10 +958,13 @@ const QuarkAccountsPage: React.FC = () => {
                   setHubTab(
                     access.canQuarkInternalAudit ? 'exports' : 'imports',
                   );
+                  setDeliveryRequestKey(
+                    `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                  );
                   setDeliveryDrawerOpen(true);
                 }}
               >
-                {access.canQuarkInternalAudit ? '交付导出' : '提报批次'}
+                {access.canQuarkInternalAudit ? '交付导出' : '提报批次 / 日志'}
                 {access.canQuarkInternalAudit &&
                   (summary?.readyExport ?? 0) > 0 && (
                     <Badge
@@ -987,6 +1046,24 @@ const QuarkAccountsPage: React.FC = () => {
               ]}
             />
 
+            <Select
+              style={{ width: 108, height: 36 }}
+              value={customerLevel}
+              onChange={(v) => {
+                setCustomerLevel(v);
+                setCurrentPage(1);
+              }}
+              options={[
+                { label: '全部定级', value: '' },
+                { label: 'S / A 优质', value: 'SA' },
+                { label: 'S 级', value: 'S' },
+                { label: 'A 级', value: 'A' },
+                { label: 'B 级', value: 'B' },
+                { label: 'C 级', value: 'C' },
+                { label: 'D 级', value: 'D' },
+              ]}
+            />
+
             <RangePicker
               style={{ width: 200, height: 36 }}
               value={
@@ -1054,6 +1131,7 @@ const QuarkAccountsPage: React.FC = () => {
               onClick={() => {
                 const qs = new URLSearchParams();
                 if (track !== 'all') qs.set('reviewFilter', track);
+                if (customerLevel) qs.set('customerLevel', customerLevel);
                 if (appliedKeyword) qs.set('keyword', appliedKeyword);
                 if (platform) qs.set('platform', platform);
                 if (!access.isSupplier && orgFilter > 0)
@@ -1088,7 +1166,25 @@ const QuarkAccountsPage: React.FC = () => {
       </Card>
 
       {/* 主内容：达人卡片网格视图 / 表格明细视图 */}
-      {isLoading ? (
+      {accountsError ? (
+        <Card variant="outlined" style={{ borderRadius: 12 }}>
+          <Alert
+            type="error"
+            showIcon
+            title="提报账号列表加载失败"
+            description={
+              accountsErrObj instanceof Error
+                ? accountsErrObj.message
+                : '请检查网络或重新登录后重试'
+            }
+            action={
+              <Button size="small" onClick={() => void refetchAccounts()}>
+                重试
+              </Button>
+            }
+          />
+        </Card>
+      ) : isLoading ? (
         <Card variant="borderless">
           <Flex justify="center" align="center" style={{ padding: 64 }}>
             <Spin size="large" />
@@ -1253,7 +1349,13 @@ const QuarkAccountsPage: React.FC = () => {
                     )}
                     {access.canQuarkInternalAudit && (
                       <>
-                        <a onClick={() => setRatingTarget(r)}>评级</a>
+                        {r.status === 'EXPORTED' ? (
+                          <a onClick={() => setRatingTarget(r)}>评级</a>
+                        ) : (
+                          <Text type="secondary" style={{ fontSize: 12 }}>
+                            待交付
+                          </Text>
+                        )}
                         <a onClick={() => setHistoryTarget(r)}>记录</a>
                       </>
                     )}
@@ -1281,15 +1383,17 @@ const QuarkAccountsPage: React.FC = () => {
         open={singleOpen}
         onOpenChange={setSingleOpen}
         width={560}
-        modalProps={{ destroyOnHidden: true }}
+        modalProps={{ centered: true, destroyOnHidden: true }}
         initialValues={{
-          orgId: access.isSupplier
-            ? currentUser?.orgId
-            : supplierOrgs[0]?.id || 1,
+          orgId: access.isSupplier ? currentUser?.orgId : supplierOrgs[0]?.id,
           groupId: currentUser?.groupId || 0,
           reporter: currentUser?.name || '',
         }}
         onFinish={async (values) => {
+          if (!access.isSupplier && (!values.orgId || values.orgId <= 1)) {
+            message.warning('请先选择有效的外部供应商机构');
+            return false;
+          }
           await novelApi.submitSingleQuarkAccount({
             ...values,
             submitDate: dayjs().format('YYYY-MM-DD'),
@@ -1303,8 +1407,8 @@ const QuarkAccountsPage: React.FC = () => {
           <ProFormSelect
             name="orgId"
             label="归属供应商机构"
-            rules={[{ required: true }]}
-            options={orgs.map((o) => ({ label: o.name, value: o.id }))}
+            rules={[{ required: true, message: '请选择供应商机构' }]}
+            options={supplierOrgs.map((o) => ({ label: o.name, value: o.id }))}
           />
         )}
         <Row gutter={12}>
@@ -1328,12 +1432,49 @@ const QuarkAccountsPage: React.FC = () => {
           label="完整主页链接（支持抖音 / 小红书 / 哔哩哔哩 HTTPS 主页）"
           rules={[{ required: true }]}
         />
+        <ProFormDependency name={['homepage']}>
+          {({ homepage }) => {
+            const raw = String(homepage || '')
+              .trim()
+              .toLowerCase();
+            if (!raw) return null;
+            const detected = raw.includes('douyin.com')
+              ? { name: '抖音', color: 'blue' }
+              : raw.includes('xiaohongshu.com')
+                ? { name: '小红书', color: 'red' }
+                : raw.includes('bilibili.com')
+                  ? { name: '哔哩哔哩 (B站)', color: 'magenta' }
+                  : null;
+            return (
+              <div style={{ marginTop: -10, marginBottom: 12 }}>
+                {detected ? (
+                  <Tag color={detected.color}>
+                    识别平台：{detected.name}（自动清理链接查询参数）
+                  </Tag>
+                ) : (
+                  <Tag color="warning">
+                    暂未识别到抖音 / 小红书 / B站主页域名，请填写完整 HTTPS
+                    主页链接
+                  </Tag>
+                )}
+              </div>
+            );
+          }}
+        </ProFormDependency>
         <Row gutter={12}>
           <Col span={8}>
-            <ProFormText name="followers" label="粉丝量（支持万/W）" />
+            <ProFormText
+              name="followers"
+              label="粉丝量（支持万/W）"
+              rules={[{ required: true, message: '请填写粉丝量' }]}
+            />
           </Col>
           <Col span={8}>
-            <ProFormText name="works" label="作品数" />
+            <ProFormText
+              name="works"
+              label="作品数"
+              rules={[{ required: true, message: '请填写作品数' }]}
+            />
           </Col>
           <Col span={8}>
             <ProFormText name="category" label="内容类目" />
@@ -1353,6 +1494,10 @@ const QuarkAccountsPage: React.FC = () => {
         okButtonProps={{ disabled: !batchFile }}
         onOk={async () => {
           if (!batchFile) return;
+          if (!access.isSupplier && (!batchOrgId || batchOrgId <= 1)) {
+            message.warning('请先选择有效的外部供应商机构后再导入');
+            return;
+          }
           setUploading(true);
           try {
             const batch = await novelApi.uploadQuarkAccountsWorkbook({
@@ -1399,12 +1544,16 @@ const QuarkAccountsPage: React.FC = () => {
                 </div>
                 <Select
                   style={{ width: '100%' }}
-                  value={batchOrgId}
+                  placeholder="请选择供应商机构"
+                  value={batchOrgId && batchOrgId > 1 ? batchOrgId : undefined}
                   onChange={(v) => {
                     setBatchOrgId(v);
                     setBatchGroupId(0);
                   }}
-                  options={orgs.map((o) => ({ label: o.name, value: o.id }))}
+                  options={supplierOrgs.map((o) => ({
+                    label: o.name,
+                    value: o.id,
+                  }))}
                 />
               </Col>
               <Col span={12}>
@@ -1469,7 +1618,17 @@ const QuarkAccountsPage: React.FC = () => {
           rowKey="id"
           loading={rowsLoading}
           dataSource={batchRows}
-          pagination={{ pageSize: 20 }}
+          pagination={{
+            current: rowsPage,
+            pageSize: rowsPageSize,
+            total: batchRowsTotal,
+            showSizeChanger: true,
+            showTotal: (t) => `共 ${t.toLocaleString()} 行`,
+            onChange: (p, ps) => {
+              setRowsPage(p);
+              setRowsPageSize(ps);
+            },
+          }}
           columns={[
             { title: '行号', dataIndex: 'rowNo', width: 65 },
             { title: '平台', dataIndex: 'platform', width: 80 },
@@ -1520,7 +1679,7 @@ const QuarkAccountsPage: React.FC = () => {
         open={Boolean(ratingTarget)}
         onOpenChange={(open) => !open && setRatingTarget(null)}
         width={520}
-        modalProps={{ destroyOnHidden: true }}
+        modalProps={{ centered: true, destroyOnHidden: true }}
         initialValues={
           ratingTarget
             ? {
@@ -1548,6 +1707,7 @@ const QuarkAccountsPage: React.FC = () => {
               label="客户审核状态"
               rules={[{ required: true }]}
               options={[
+                { label: '待审核', value: '待审核' },
                 { label: '审核通过', value: '审核通过' },
                 { label: '审核不通过', value: '审核不通过' },
               ]}
@@ -1568,10 +1728,24 @@ const QuarkAccountsPage: React.FC = () => {
             />
           </Col>
         </Row>
-        <ProFormText
-          name="rejectReason"
-          label="客户不通过原因（审核不通过时必填）"
-        />
+        <ProFormDependency name={['auditStatus']}>
+          {({ auditStatus }) => (
+            <ProFormText
+              name="rejectReason"
+              label="客户不通过原因（审核不通过时必填）"
+              rules={
+                auditStatus === '审核不通过'
+                  ? [
+                      {
+                        required: true,
+                        message: '选择审核不通过时必须填写原因',
+                      },
+                    ]
+                  : undefined
+              }
+            />
+          )}
+        </ProFormDependency>
         <ProFormText name="note" label="客户备注" />
         <ProFormText
           name="reason"
@@ -1630,185 +1804,307 @@ const QuarkAccountsPage: React.FC = () => {
         title={
           access.canQuarkInternalAudit
             ? '批次与客户交付中心'
-            : '历史提报导入批次与失败明细'
+            : '提报导入批次与终审日志'
         }
         open={deliveryDrawerOpen}
         onClose={() => setDeliveryDrawerOpen(false)}
         size="large"
       >
-        {access.canQuarkInternalAudit && (
-          <div style={{ marginBottom: 14 }}>
-            <QuarkPillTrack<'imports' | 'exports' | 'reviews'>
-              nowrap
-              value={hubTab}
-              showCounts={false}
-              items={[
-                { key: 'exports', label: '客户交付包' },
-                { key: 'imports', label: '提报导入批次' },
-                { key: 'reviews', label: '近期终审日志' },
-              ]}
-              onChange={setHubTab}
-            />
-          </div>
-        )}
-
-        {hubTab === 'imports' || !access.canQuarkInternalAudit ? (
-          <Table<QuarkImportBatch>
-            rowKey="id"
-            size="small"
-            loading={supplierImportsLoading}
-            dataSource={supplierImports}
-            pagination={{ pageSize: 12 }}
-            locale={{ emptyText: <Empty description="暂无提报导入批次记录" /> }}
-            columns={[
-              {
-                title: '批次',
-                width: 72,
-                render: (_, r) => <Text strong>#{r.id}</Text>,
-              },
-              {
-                title: '文件 / 机构',
-                ellipsis: true,
-                render: (_, r) => (
-                  <div>
-                    <Text strong style={{ fontSize: 13 }}>
-                      {r.filename}
-                    </Text>
-                    <div style={{ fontSize: 12, color: '#64748b' }}>
-                      {r.orgName || '-'} ·{' '}
-                      {dayjs(r.createdAt).format('MM-DD HH:mm')}
-                    </div>
-                  </div>
-                ),
-              },
-              {
-                title: '入库 / 重复 / 驳回',
-                width: 150,
-                align: 'right',
-                render: (_, r) => (
-                  <Space size={4}>
-                    <Tag color="success" style={{ margin: 0 }}>
-                      {r.accepted}
-                    </Tag>
-                    <Tag color="warning" style={{ margin: 0 }}>
-                      {r.duplicates}
-                    </Tag>
-                    <Tag color="error" style={{ margin: 0 }}>
-                      {r.rejected}
-                    </Tag>
-                  </Space>
-                ),
-              },
-              {
-                title: '操作',
-                width: 155,
-                render: (_, r) => (
-                  <Space size={8}>
-                    <a onClick={() => setRowsDrawerBatch(r)}>逐行明细</a>
-                    {r.rejected + r.duplicates > 0 && (
-                      <a
-                        style={{ color: '#dc2626' }}
-                        onClick={() =>
-                          void downloadWithAuth(
-                            `/api/quark/rejections.xlsx?batchId=${r.id}`,
-                            `提报未通过明细_${r.id}.xlsx`,
-                          )
-                        }
-                      >
-                        失败明细
-                      </a>
-                    )}
-                  </Space>
-                ),
-              },
-            ]}
+        <div style={{ marginBottom: 14 }}>
+          <QuarkPillTrack<'imports' | 'exports' | 'reviews'>
+            nowrap
+            value={hubTab}
+            showCounts={false}
+            items={
+              access.canQuarkInternalAudit
+                ? [
+                    { key: 'exports', label: '客户交付包' },
+                    { key: 'imports', label: '提报导入批次' },
+                    { key: 'reviews', label: '近期终审日志' },
+                  ]
+                : [
+                    { key: 'imports', label: '提报导入批次' },
+                    { key: 'reviews', label: '近期终审日志' },
+                  ]
+            }
+            onChange={(nextTab) => {
+              setHubTab(nextTab);
+              if (nextTab === 'reviews') setLogsPage(1);
+            }}
           />
-        ) : hubTab === 'reviews' ? (
-          <Table<QuarkReviewLog>
-            rowKey="id"
-            size="small"
-            loading={reviewLogsLoading}
-            dataSource={reviewLogsPage?.items || []}
-            pagination={{ pageSize: 12 }}
-            locale={{ emptyText: <Empty description="暂无终审记录" /> }}
-            columns={[
-              {
-                title: '账号',
-                ellipsis: true,
-                render: (_, r) => (
-                  <Flex align="center" gap={10}>
-                    <PlatformLogo platform={r.platform} size={22} />
-                    <div style={{ minWidth: 0 }}>
-                      <Text strong>{r.nickname}</Text>
+        </div>
+
+        {hubTab === 'imports' ? (
+          <>
+            {access.canQuarkInternalAudit && (
+              <Flex justify="end" style={{ marginBottom: 10 }}>
+                <Button
+                  size="small"
+                  danger
+                  onClick={() =>
+                    void downloadWithAuth(
+                      '/api/quark/rejections.xlsx?batchId=0&kind=SUPPLIER',
+                      `全平台提报未通过明细_${dayjs().format('YYYYMMDD')}.xlsx`,
+                    )
+                  }
+                >
+                  下载全平台未通过明细 (.xlsx)
+                </Button>
+              </Flex>
+            )}
+            <Table<QuarkImportBatch>
+              rowKey="id"
+              size="small"
+              loading={supplierImportsLoading}
+              dataSource={supplierImports}
+              pagination={{ pageSize: 12 }}
+              locale={{
+                emptyText: <Empty description="暂无提报导入批次记录" />,
+              }}
+              columns={[
+                {
+                  title: '批次',
+                  width: 72,
+                  render: (_, r) => <Text strong>#{r.id}</Text>,
+                },
+                {
+                  title: '文件 / 机构',
+                  ellipsis: true,
+                  render: (_, r) => (
+                    <div>
+                      <Text strong style={{ fontSize: 13 }}>
+                        {r.filename}
+                      </Text>
                       <div style={{ fontSize: 12, color: '#64748b' }}>
-                        {r.platform} · {r.orgName || '-'}
+                        {r.orgName || '-'} ·{' '}
+                        {dayjs(r.createdAt).format('MM-DD HH:mm')}
                       </div>
                     </div>
-                  </Flex>
-                ),
-              },
-              {
-                title: '结论',
-                width: 90,
-                render: (_, r) =>
-                  r.decision === 'APPROVED' ? (
-                    <Tag color="success">通过</Tag>
-                  ) : r.decision === 'REVERT' ? (
-                    <Tag color="processing">撤回重审</Tag>
-                  ) : (
-                    <Tag color="error">驳回</Tag>
                   ),
-              },
-              {
-                title: '说明 / 原因',
-                dataIndex: 'note',
-                ellipsis: true,
-                render: (v: string) => v || '—',
-              },
-              {
-                title: '审核人 / 时间',
-                width: 155,
-                render: (_, r) =>
-                  `${r.reviewer || '-'} · ${dayjs(r.createdAt).format('MM-DD HH:mm')}`,
-              },
-              {
-                title: '操作',
-                width: 110,
-                align: 'right',
-                render: (_, r) => {
-                  if (r.accountStatus === 'EXPORTED') {
-                    return <Tag>已交付锁定</Tag>;
-                  }
-                  if (r.decision === 'REVERT') {
-                    return <Tag color="default">已撤回</Tag>;
-                  }
-                  if (
-                    r.accountStatus === 'READY' &&
-                    r.reviewState === 'PENDING'
-                  ) {
-                    return <Tag color="gold">待终审</Tag>;
-                  }
-                  return (
-                    <Popconfirm
-                      title="确认将该账号撤回至待终审队列？"
-                      description="未交付前可重新核验；若原为驳回将校验查重键是否可用。"
-                      okText="确认撤回"
-                      cancelText="取消"
-                      onConfirm={() => void handleRevertFromHub(r.accountId)}
-                    >
-                      <Button
-                        size="small"
-                        type="link"
-                        loading={revertingAccountId === r.accountId}
-                      >
-                        撤回重审
-                      </Button>
-                    </Popconfirm>
-                  );
                 },
-              },
-            ]}
-          />
+                {
+                  title: '入库 / 重复 / 驳回',
+                  width: 150,
+                  align: 'right',
+                  render: (_, r) => (
+                    <Space size={4}>
+                      <Tag color="success" style={{ margin: 0 }}>
+                        {r.accepted}
+                      </Tag>
+                      <Tag color="warning" style={{ margin: 0 }}>
+                        {r.duplicates}
+                      </Tag>
+                      <Tag color="error" style={{ margin: 0 }}>
+                        {r.rejected}
+                      </Tag>
+                    </Space>
+                  ),
+                },
+                {
+                  title: '操作',
+                  width: 155,
+                  render: (_, r) => (
+                    <Space size={8}>
+                      <a
+                        onClick={() => {
+                          setRowsPage(1);
+                          setRowsDrawerBatch(r);
+                        }}
+                      >
+                        逐行明细
+                      </a>
+                      {r.rejected + r.duplicates > 0 && (
+                        <a
+                          style={{ color: '#dc2626' }}
+                          onClick={() =>
+                            void downloadWithAuth(
+                              `/api/quark/rejections.xlsx?batchId=${r.id}`,
+                              `提报未通过明细_${r.id}.xlsx`,
+                            )
+                          }
+                        >
+                          失败明细
+                        </a>
+                      )}
+                    </Space>
+                  ),
+                },
+              ]}
+            />
+          </>
+        ) : hubTab === 'reviews' ? (
+          <>
+            <Flex
+              justify="space-between"
+              align="center"
+              wrap
+              gap={8}
+              style={{ marginBottom: 12 }}
+            >
+              <Space wrap size={8}>
+                <Select
+                  style={{ width: 112 }}
+                  value={logsDecision}
+                  onChange={(v) => {
+                    setLogsDecision(v);
+                    setLogsPage(1);
+                  }}
+                  options={[
+                    { label: '全部结论', value: '' },
+                    { label: '通过', value: 'APPROVED' },
+                    { label: '驳回', value: 'REJECTED' },
+                    { label: '撤回重审', value: 'REVERT' },
+                  ]}
+                />
+                <Space.Compact>
+                  <Input
+                    allowClear
+                    style={{ width: 170 }}
+                    placeholder="搜昵称 / 原因 / 审核人"
+                    value={logsKeywordInput}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLogsKeywordInput(val);
+                      if (!val && logsKeyword) {
+                        setLogsKeyword('');
+                        setLogsPage(1);
+                      }
+                    }}
+                    onPressEnter={() => {
+                      setLogsKeyword(logsKeywordInput.trim());
+                      setLogsPage(1);
+                    }}
+                  />
+                  <Button
+                    type="primary"
+                    onClick={() => {
+                      setLogsKeyword(logsKeywordInput.trim());
+                      setLogsPage(1);
+                    }}
+                  >
+                    筛选
+                  </Button>
+                </Space.Compact>
+              </Space>
+              <Button
+                size="small"
+                onClick={() => {
+                  const qs = new URLSearchParams();
+                  if (!access.isSupplier && orgFilter > 0)
+                    qs.set('orgId', String(orgFilter));
+                  if (logsDecision) qs.set('decision', logsDecision);
+                  if (logsKeyword) qs.set('keyword', logsKeyword);
+                  void downloadWithAuth(
+                    `/api/quark/review-logs.xlsx?${qs.toString()}`,
+                    `夸克终审日志_${dayjs().format('YYYYMMDD_HHmm')}.xlsx`,
+                  );
+                }}
+              >
+                导出日志 (.xlsx)
+              </Button>
+            </Flex>
+            <Table<QuarkReviewLog>
+              rowKey="id"
+              size="small"
+              loading={reviewLogsLoading}
+              dataSource={reviewLogsPage?.items || []}
+              pagination={{
+                current: logsPage,
+                pageSize: logsPageSize,
+                total: reviewLogsPage?.total ?? 0,
+                showSizeChanger: true,
+                showTotal: (t) => `共 ${t.toLocaleString()} 条`,
+                onChange: (p, ps) => {
+                  setLogsPage(p);
+                  setLogsPageSize(ps);
+                },
+              }}
+              locale={{ emptyText: <Empty description="暂无终审记录" /> }}
+              columns={[
+                {
+                  title: '账号',
+                  ellipsis: true,
+                  render: (_, r) => (
+                    <Flex align="center" gap={10}>
+                      <PlatformLogo platform={r.platform} size={22} />
+                      <div style={{ minWidth: 0 }}>
+                        <Text strong>{r.nickname}</Text>
+                        <div style={{ fontSize: 12, color: '#64748b' }}>
+                          {r.platform} · {r.orgName || '-'}
+                        </div>
+                      </div>
+                    </Flex>
+                  ),
+                },
+                {
+                  title: '结论',
+                  width: 90,
+                  render: (_, r) =>
+                    r.decision === 'APPROVED' ? (
+                      <Tag color="success">通过</Tag>
+                    ) : r.decision === 'REVERT' ? (
+                      <Tag color="processing">撤回重审</Tag>
+                    ) : (
+                      <Tag color="error">驳回</Tag>
+                    ),
+                },
+                {
+                  title: '说明 / 原因',
+                  dataIndex: 'note',
+                  ellipsis: true,
+                  render: (v: string) => v || '—',
+                },
+                {
+                  title: '审核人 / 时间',
+                  width: 155,
+                  render: (_, r) =>
+                    `${r.reviewer || '-'} · ${dayjs(r.createdAt).format('MM-DD HH:mm')}`,
+                },
+                ...(access.canQuarkInternalAudit
+                  ? [
+                      {
+                        title: '操作',
+                        width: 110,
+                        align: 'right' as const,
+                        render: (_: unknown, r: QuarkReviewLog) => {
+                          if (r.accountStatus === 'EXPORTED') {
+                            return <Tag>已交付锁定</Tag>;
+                          }
+                          if (r.decision === 'REVERT') {
+                            return <Tag color="default">已撤回</Tag>;
+                          }
+                          if (
+                            r.accountStatus === 'READY' &&
+                            r.reviewState === 'PENDING'
+                          ) {
+                            return <Tag color="gold">待终审</Tag>;
+                          }
+                          return (
+                            <Popconfirm
+                              title="确认将该账号撤回至待终审队列？"
+                              description="未交付前可重新核验；若原为驳回将校验查重键是否可用。"
+                              okText="确认撤回"
+                              cancelText="取消"
+                              onConfirm={() =>
+                                void handleRevertFromHub(r.accountId)
+                              }
+                            >
+                              <Button
+                                size="small"
+                                type="link"
+                                loading={revertingAccountId === r.accountId}
+                              >
+                                撤回重审
+                              </Button>
+                            </Popconfirm>
+                          );
+                        },
+                      },
+                    ]
+                  : []),
+              ]}
+            />
+          </>
         ) : (
           <>
             {(() => {
@@ -1905,8 +2201,11 @@ const QuarkAccountsPage: React.FC = () => {
                               const batch = await novelApi.createDeliveryExport(
                                 {
                                   autoConfirm: autoConfirmDelivery,
-                                  requestKey: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+                                  requestKey: deliveryRequestKey,
                                 },
+                              );
+                              setDeliveryRequestKey(
+                                `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
                               );
                               if (!batch.accepted) {
                                 message.info(

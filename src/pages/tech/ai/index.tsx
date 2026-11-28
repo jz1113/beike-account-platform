@@ -1,0 +1,1627 @@
+import {
+  ApiOutlined,
+  DeleteOutlined,
+  DownOutlined,
+  EditOutlined,
+  FileTextOutlined,
+  InfoCircleOutlined,
+  PlusOutlined,
+  RightOutlined,
+  SyncOutlined,
+} from '@ant-design/icons';
+import {
+  ModalForm,
+  PageContainer,
+  ProCard,
+  ProFormDigit,
+  ProFormSelect,
+  ProFormSwitch,
+  ProFormText,
+} from '@ant-design/pro-components';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { history, useAccess, useSearchParams } from '@umijs/max';
+import {
+  App,
+  Badge,
+  Button,
+  Descriptions,
+  Empty,
+  Flex,
+  Form,
+  Input,
+  Modal,
+  Popconfirm,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tabs,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import dayjs from 'dayjs';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  AI_VENDOR_OPTIONS,
+  AiChannelLogo,
+  AiVendorLogo,
+  resolveAiVendor,
+} from '@/components';
+import { novelApi } from '@/services/novel/api';
+import type {
+  AiModality,
+  AiModelCatalogItem,
+  AiProviderSite,
+} from '@/services/novel/types';
+import {
+  ALL_ASPECT_RATIO_OPTIONS,
+  ALL_IMAGE_RESOLUTION_OPTIONS,
+  ALL_VIDEO_RESOLUTION_OPTIONS,
+  getModelDefaultResolution,
+  getModelDurationMeta,
+  getModelSupportedRatios,
+  getModelSupportedResolutions,
+} from '@/utils/aiModelSpecs';
+
+const PROTOCOL_OPTIONS = [
+  { label: '标准适配协议 (自动匹配)', value: 'auto' },
+  { label: '全模态聚合协议 (OpenAI Relay)', value: 'openai_relay' },
+  { label: 'Sand AI 视频协议 (中国站)', value: 'sandai_cn' },
+  { label: '火山方舟协议 (Ark)', value: 'volc_ark' },
+  { label: '阿里百炼协议 (DashScope)', value: 'dashscope' },
+  { label: 'MiniMax 视频协议 (中国站)', value: 'minimax_cn' },
+  { label: 'Anthropic 对话协议', value: 'anthropic' },
+  { label: 'Google Gemini 协议', value: 'gemini' },
+];
+
+const PROTOCOL_BADGE_MAP: Record<string, string> = {
+  openai_relay: '全模态聚合协议',
+  auto: '标准适配协议',
+  sandai_cn: 'Sand AI 视频协议',
+  volc_ark: '火山方舟协议',
+  dashscope: '阿里百炼协议',
+  minimax_cn: 'MiniMax 协议',
+  anthropic: 'Anthropic 协议',
+  gemini: 'Gemini 协议',
+};
+
+const MODALITY_META: Record<AiModality, { label: string; color: string }> = {
+  multimodal: { label: '多模态对话', color: 'blue' },
+  image: { label: '图像生成', color: 'purple' },
+  video: { label: '视频生成', color: 'magenta' },
+};
+
+type SiteFormValues = {
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  protocolMode: string;
+  region: string;
+  allowAnyModel: boolean;
+  priority: number;
+  enabled: boolean;
+  supportedModelsText?: string;
+  modelMappingJson?: string;
+  remark?: string;
+};
+
+type ModelFormValues = {
+  modelId: string;
+  displayName: string;
+  modality: AiModality;
+  vendor: string;
+  resolutions: string[];
+  defaultResolution?: string;
+  aspectRatios: string[];
+  minDuration?: number;
+  maxDuration?: number;
+  regionNote?: string;
+  aliasesText?: string;
+  enabled: boolean;
+  sortOrder: number;
+};
+
+type VendorGroup = {
+  key: string;
+  label: string;
+  sortRank: number;
+  models: AiModelCatalogItem[];
+  readyCount: number;
+  modalityCounts: Partial<Record<AiModality, number>>;
+};
+
+const TechAiPage: React.FC = () => {
+  const { message } = App.useApp();
+  const access = useAccess();
+  const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+  const [modelForm] = Form.useForm<ModelFormValues>();
+  const watchedModality = Form.useWatch('modality', modelForm) || 'multimodal';
+  const watchedResolutions = Form.useWatch('resolutions', modelForm) || [];
+
+  const initialTab = searchParams.get('tab') === 'models' ? 'models' : 'sites';
+  const [activeTab, setActiveTab] = useState<'sites' | 'models'>(initialTab);
+
+  // 模型目录筛选与厂商折叠状态（全下拉化筛选 + 厂商可折叠展开）
+  const [modalityFilter, setModalityFilter] = useState<'all' | AiModality>(
+    'all',
+  );
+  const [vendorFilter, setVendorFilter] = useState<string>('all');
+  const [modelKeyword, setModelKeyword] = useState<string>('');
+  const [expandedVendors, setExpandedVendors] = useState<string[]>(['openai']);
+
+  // 渠道同步与连通探测状态
+  const [syncLoading, setSyncLoading] = useState(false);
+  const [probingSiteId, setProbingSiteId] = useState<number | null>(null);
+  const [probingAll, setProbingAll] = useState(false);
+  const [probeResult, setProbeResult] = useState<{
+    siteName: string;
+    status: string;
+    message: string;
+    discoveredModels: string[];
+  } | null>(null);
+
+  // 弹窗表单状态
+  const [siteModalOpen, setSiteModalOpen] = useState(false);
+  const [editingSite, setEditingSite] = useState<AiProviderSite | null>(null);
+  const [modelModalOpen, setModelModalOpen] = useState(false);
+  const [editingModel, setEditingModel] = useState<AiModelCatalogItem | null>(
+    null,
+  );
+  const [defaultModelVendor, setDefaultModelVendor] =
+    useState<string>('openai');
+
+  useEffect(() => {
+    const qTab = searchParams.get('tab');
+    if (qTab === 'sites' || qTab === 'models') {
+      setActiveTab(qTab);
+    }
+  }, [searchParams]);
+
+  const {
+    data: sites = [],
+    isLoading: sitesLoading,
+    refetch: refetchSites,
+  } = useQuery({
+    queryKey: ['tech-ai-sites'],
+    queryFn: () => novelApi.listAiSites(),
+    enabled: access.canViewTechCenter,
+  });
+
+  const {
+    data: models = [],
+    isLoading: modelsLoading,
+    refetch: refetchModels,
+  } = useQuery({
+    queryKey: ['tech-ai-models'],
+    queryFn: () => novelApi.listAiModels(),
+    enabled: access.canViewTechCenter,
+  });
+
+  // 按当前模态过滤后的模型，用于生成厂商下拉选项及数量
+  const modalityModels = useMemo(() => {
+    if (modalityFilter === 'all') return models;
+    return models.filter((item) => item.modality === modalityFilter);
+  }, [models, modalityFilter]);
+
+  const modalityVendorStats = useMemo(() => {
+    const map = new Map<
+      string,
+      { key: string; label: string; sortRank: number; count: number }
+    >();
+    for (const item of modalityModels) {
+      const v = resolveAiVendor(item.vendor, item.modelId);
+      const prev = map.get(v.key);
+      if (prev) {
+        prev.count += 1;
+      } else {
+        map.set(v.key, {
+          key: v.key,
+          label: v.label,
+          sortRank: v.sortRank,
+          count: 1,
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => a.sortRank - b.sortRank);
+  }, [modalityModels]);
+
+  const allVendorCount = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of models) {
+      set.add(resolveAiVendor(item.vendor, item.modelId).key);
+    }
+    return set.size;
+  }, [models]);
+
+  // 按模态、厂商与关键词过滤后组装为厂商下拉分组
+  const vendorGroups = useMemo<VendorGroup[]>(() => {
+    const kw = modelKeyword.trim().toLowerCase();
+    const map = new Map<string, VendorGroup>();
+
+    for (const item of modalityModels) {
+      const v = resolveAiVendor(item.vendor, item.modelId);
+      if (vendorFilter !== 'all' && v.key !== vendorFilter) {
+        continue;
+      }
+      if (kw) {
+        const hit =
+          item.modelId.toLowerCase().includes(kw) ||
+          item.displayName.toLowerCase().includes(kw) ||
+          v.label.toLowerCase().includes(kw) ||
+          (item.aliases || []).some((a) => a.toLowerCase().includes(kw));
+        if (!hit) continue;
+      }
+      let group = map.get(v.key);
+      if (!group) {
+        group = {
+          key: v.key,
+          label: v.label,
+          sortRank: v.sortRank,
+          models: [],
+          readyCount: 0,
+          modalityCounts: {},
+        };
+        map.set(v.key, group);
+      }
+      group.models.push(item);
+      if (item.routeReady) group.readyCount += 1;
+      group.modalityCounts[item.modality] =
+        (group.modalityCounts[item.modality] || 0) + 1;
+    }
+
+    const list = Array.from(map.values()).sort(
+      (a, b) => a.sortRank - b.sortRank,
+    );
+    for (const group of list) {
+      group.models.sort((a, b) =>
+        a.sortOrder !== b.sortOrder ? a.sortOrder - b.sortOrder : a.id - b.id,
+      );
+    }
+    return list;
+  }, [modalityModels, vendorFilter, modelKeyword]);
+
+  useEffect(() => {
+    if (vendorFilter !== 'all' || modelKeyword.trim() !== '') {
+      setExpandedVendors(vendorGroups.map((g) => g.key));
+    }
+  }, [vendorFilter, modelKeyword, vendorGroups]);
+
+  useEffect(() => {
+    if (
+      vendorGroups.length > 0 &&
+      expandedVendors.length > 0 &&
+      !vendorGroups.some((g) => expandedVendors.includes(g.key))
+    ) {
+      setExpandedVendors([vendorGroups[0].key]);
+    }
+  }, [vendorGroups, expandedVendors]);
+
+  const enabledSiteCount = useMemo(
+    () => sites.filter((s) => s.enabled).length,
+    [sites],
+  );
+  const readyModelCount = useMemo(
+    () => models.filter((m) => m.routeReady).length,
+    [models],
+  );
+
+  const allExpanded =
+    vendorGroups.length > 0 &&
+    vendorGroups.every((g) => expandedVendors.includes(g.key));
+
+  const toggleVendorExpanded = (vendorKey: string) => {
+    setExpandedVendors((prev) =>
+      prev.includes(vendorKey)
+        ? prev.filter((k) => k !== vendorKey)
+        : [...prev, vendorKey],
+    );
+  };
+
+  const refreshAll = async () => {
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['tech-ai-sites'] }),
+      queryClient.invalidateQueries({ queryKey: ['tech-ai-models'] }),
+      refetchSites(),
+      refetchModels(),
+    ]);
+  };
+
+  const openCreateModelModal = (vendorKey?: string) => {
+    const presetVendor =
+      vendorKey || (vendorFilter !== 'all' ? vendorFilter : 'openai');
+    setDefaultModelVendor(presetVendor === 'other' ? 'openai' : presetVendor);
+    setEditingModel(null);
+    setModelModalOpen(true);
+  };
+
+  const handleSyncYuntu = async () => {
+    setSyncLoading(true);
+    try {
+      const res = await novelApi.syncYuntuSites(true);
+      const rep = res.report;
+      message.success(
+        `同步完成：新增 ${rep.importedSites} 个，更新 ${rep.updatedSites} 个渠道（${rep.siteNames.join('、') || '无新增'}）`,
+      );
+      await refreshAll();
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '同步本地渠道配置失败',
+      );
+    } finally {
+      setSyncLoading(false);
+    }
+  };
+
+  const handleProbeSite = async (record: AiProviderSite) => {
+    setProbingSiteId(record.id);
+    try {
+      const res = await novelApi.probeAiSite(record.id);
+      setProbeResult({
+        siteName: record.name,
+        status: res.status,
+        message: res.message,
+        discoveredModels: res.discoveredModels || [],
+      });
+      await refreshAll();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '探测失败');
+    } finally {
+      setProbingSiteId(null);
+    }
+  };
+
+  const handleProbeAll = async () => {
+    const targets = sites.filter((s) => s.enabled && s.hasApiKey);
+    if (targets.length === 0) {
+      message.info('暂无已启用且配置密钥的渠道可供探测');
+      return;
+    }
+    setProbingAll(true);
+    try {
+      const results = await Promise.allSettled(
+        targets.map((s) => novelApi.probeAiSite(s.id)),
+      );
+      let okCount = 0;
+      let errCount = 0;
+      for (const r of results) {
+        if (r.status === 'fulfilled' && r.value.status === 'ok') {
+          okCount++;
+        } else {
+          errCount++;
+        }
+      }
+      await refreshAll();
+      if (errCount === 0) {
+        message.success(`全部 ${okCount} 个渠道连通正常`);
+      } else {
+        message.warning(`探测完成：正常 ${okCount} 个，异常 ${errCount} 个`);
+      }
+    } finally {
+      setProbingAll(false);
+    }
+  };
+
+  const renderChannelRoleTag = (record: AiProviderSite) => {
+    if (record.protocolMode === 'sandai_cn') {
+      return <Tag color="magenta">视频专用</Tag>;
+    }
+    if (record.protocolMode === 'openai_relay') {
+      return <Tag color="blue">全模态聚合</Tag>;
+    }
+    if (record.baseUrl.toLowerCase().includes('api.openai.com')) {
+      return <Tag color="geekblue">官方直连</Tag>;
+    }
+    return <Tag>自定义渠道</Tag>;
+  };
+
+  const siteColumns: ColumnsType<AiProviderSite> = [
+    {
+      title: '顺位',
+      key: 'order',
+      width: 68,
+      align: 'center',
+      render: (_, record, index) => (
+        <Tooltip title={`调度权重：${record.priority}（数值越大越优先路由）`}>
+          <Tag
+            color={index === 0 ? 'gold' : 'default'}
+            style={{ margin: 0, fontWeight: 600 }}
+          >
+            #{index + 1}
+          </Tag>
+        </Tooltip>
+      ),
+    },
+    {
+      title: 'AI 渠道',
+      dataIndex: 'name',
+      width: 220,
+      render: (_, record) => (
+        <Space size={8} wrap={false}>
+          <AiChannelLogo
+            name={record.name}
+            baseUrl={record.baseUrl}
+            protocolMode={record.protocolMode}
+            size={26}
+          />
+          <Typography.Text
+            strong
+            ellipsis
+            style={{ maxWidth: 112, fontSize: 13.5 }}
+          >
+            {record.name}
+          </Typography.Text>
+          {renderChannelRoleTag(record)}
+          {record.remark && (
+            <Tooltip title={record.remark}>
+              <InfoCircleOutlined style={{ color: '#94a3b8', fontSize: 13 }} />
+            </Tooltip>
+          )}
+        </Space>
+      ),
+    },
+    {
+      title: '接口地址 (Base URL)',
+      dataIndex: 'baseUrl',
+      width: 240,
+      render: (val: string) => (
+        <Typography.Text
+          code
+          copyable={{ text: val }}
+          style={{ fontSize: 12.5 }}
+        >
+          {val}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: '协议与模型支持',
+      dataIndex: 'protocolMode',
+      width: 205,
+      render: (_, record) => {
+        const protoLabel =
+          PROTOCOL_BADGE_MAP[record.protocolMode || 'auto'] ||
+          record.protocolMode ||
+          '标准协议';
+        const mapEntries = Object.entries(record.modelMapping || {});
+        const explicitModels = record.supportedModels || [];
+        const scopeBadge = record.allowAnyModel ? (
+          <Tag color="cyan" style={{ margin: 0 }}>
+            支持全量模型
+          </Tag>
+        ) : (
+          <Tooltip
+            title={
+              explicitModels.length > 0
+                ? explicitModels.join(', ')
+                : '未声明白名单模型'
+            }
+          >
+            <Tag style={{ margin: 0 }}>
+              指定模型:{' '}
+              {explicitModels.length > 0
+                ? explicitModels.slice(0, 2).join(', ') +
+                  (explicitModels.length > 2 ? '…' : '')
+                : '0'}
+            </Tag>
+          </Tooltip>
+        );
+        return (
+          <Space orientation="vertical" size={3}>
+            <Typography.Text style={{ fontSize: 12.5 }}>
+              {protoLabel}
+            </Typography.Text>
+            <Space size={4} wrap>
+              {scopeBadge}
+              {mapEntries.length > 0 && (
+                <Tooltip
+                  title={mapEntries.map(([k, v]) => `${k} → ${v}`).join('；')}
+                >
+                  <Tag color="blue" style={{ margin: 0 }}>
+                    {mapEntries.length} 项别名
+                  </Tag>
+                </Tooltip>
+              )}
+            </Space>
+          </Space>
+        );
+      },
+    },
+    {
+      title: 'API 密钥',
+      dataIndex: 'apiKeyMasked',
+      width: 180,
+      render: (_, record) =>
+        record.hasApiKey ? (
+          <Space size={6} wrap={false}>
+            <Badge status="success" />
+            <Typography.Text code style={{ fontSize: 12.5 }}>
+              {record.apiKeyMasked}
+            </Typography.Text>
+          </Space>
+        ) : (
+          <Space size={6}>
+            <Badge status="warning" />
+            <Button
+              type="link"
+              size="small"
+              style={{ padding: 0, color: '#d97706' }}
+              onClick={() => {
+                setEditingSite(record);
+                setSiteModalOpen(true);
+              }}
+            >
+              待配置密钥
+            </Button>
+          </Space>
+        ),
+    },
+    {
+      title: '连通状态',
+      dataIndex: 'lastCheckStatus',
+      width: 190,
+      render: (_, record) => {
+        if (!record.lastCheckStatus) {
+          return (
+            <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+              待探测
+            </Typography.Text>
+          );
+        }
+        const ok = record.lastCheckStatus === 'ok';
+        return (
+          <Space orientation="vertical" size={2}>
+            <Space size={6}>
+              <Tag color={ok ? 'success' : 'error'} style={{ margin: 0 }}>
+                {ok ? '连通正常' : '连接异常'}
+              </Tag>
+              {record.lastCheckAt > 0 && (
+                <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                  {dayjs(record.lastCheckAt).format('HH:mm')}
+                </Typography.Text>
+              )}
+            </Space>
+            {record.lastCheckMsg && (
+              <Tooltip title={record.lastCheckMsg}>
+                <Typography.Text
+                  type="secondary"
+                  ellipsis
+                  style={{ maxWidth: 175, fontSize: 12 }}
+                >
+                  {record.lastCheckMsg}
+                </Typography.Text>
+              </Tooltip>
+            )}
+          </Space>
+        );
+      },
+    },
+    {
+      title: '启用',
+      dataIndex: 'enabled',
+      width: 72,
+      align: 'center',
+      render: (_, record) => (
+        <Switch
+          size="small"
+          checked={record.enabled}
+          onChange={async (checked) => {
+            await novelApi.saveAiSite({
+              id: record.id,
+              name: record.name,
+              baseUrl: record.baseUrl,
+              protocolMode: record.protocolMode,
+              region: record.region,
+              allowAnyModel: record.allowAnyModel,
+              priority: record.priority,
+              enabled: checked,
+              supportedModels: record.supportedModels,
+              modelMapping: record.modelMapping,
+              source: record.source,
+              remark: record.remark,
+            });
+            message.success(`${record.name} 已${checked ? '启用' : '停用'}`);
+            await refreshAll();
+          }}
+        />
+      ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 155,
+      fixed: 'right',
+      render: (_, record) => (
+        <Space size={4}>
+          <Button
+            size="small"
+            icon={<ApiOutlined />}
+            loading={probingSiteId === record.id}
+            onClick={() => handleProbeSite(record)}
+          >
+            探测
+          </Button>
+          <Button
+            size="small"
+            icon={<EditOutlined />}
+            onClick={() => {
+              setEditingSite(record);
+              setSiteModalOpen(true);
+            }}
+          >
+            编辑
+          </Button>
+          <Popconfirm
+            title={`确认删除渠道「${record.name}」？`}
+            onConfirm={async () => {
+              await novelApi.deleteAiSite(record.id);
+              message.success('渠道已删除');
+              await refreshAll();
+            }}
+          >
+            <Button size="small" danger icon={<DeleteOutlined />} />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  const renderModelSpecTags = (record: AiModelCatalogItem) => {
+    const resolutions = getModelSupportedResolutions(record);
+    const ratios = getModelSupportedRatios(record);
+    const dur = getModelDurationMeta(record);
+
+    if (record.modality === 'video') {
+      const isOnly1080p =
+        resolutions.length === 1 && resolutions[0] === '1080P';
+      return (
+        <Space size={4} wrap>
+          {isOnly1080p ? (
+            <Tag color="magenta" style={{ margin: 0 }}>
+              仅支持 1080P
+            </Tag>
+          ) : (
+            <Tag color="blue" style={{ margin: 0 }}>
+              {resolutions.join(' / ')}
+            </Tag>
+          )}
+          {ratios.length > 0 && (
+            <Tag style={{ margin: 0 }}>{ratios.length} 种画幅</Tag>
+          )}
+          <Tag style={{ margin: 0 }}>
+            {dur.min}–{dur.max} 秒
+          </Tag>
+          {record.regionNote && (
+            <Tag color="geekblue" style={{ margin: 0 }}>
+              {record.regionNote}
+            </Tag>
+          )}
+        </Space>
+      );
+    }
+
+    if (record.modality === 'image') {
+      return (
+        <Space size={4} wrap>
+          {resolutions.length > 0 && (
+            <Tag color="purple" style={{ margin: 0 }}>
+              {resolutions.join(' / ')}
+            </Tag>
+          )}
+          {ratios.length > 0 && (
+            <Tag style={{ margin: 0 }}>{ratios.length} 种画幅</Tag>
+          )}
+          <Tag style={{ margin: 0 }}>支持参考图编辑</Tag>
+          {record.peEnabled && (
+            <Tag color="green" style={{ margin: 0 }}>
+              提示词增强
+            </Tag>
+          )}
+        </Space>
+      );
+    }
+
+    return (
+      <Space size={4} wrap>
+        <Tag color="cyan" style={{ margin: 0 }}>
+          图文理解 · 工具调用
+        </Tag>
+        {record.peEnabled && (
+          <Tag color="green" style={{ margin: 0 }}>
+            系统指令增强
+          </Tag>
+        )}
+      </Space>
+    );
+  };
+
+  // 按厂商归组后的模型子表列（统一字号层级 + 清晰展示多档分辨率规格）
+  const vendorModelColumns: ColumnsType<AiModelCatalogItem> = [
+    {
+      title: '模型 ID / 展示名称',
+      dataIndex: 'modelId',
+      width: 270,
+      render: (_, record) => (
+        <Space size={10} align="center">
+          <AiVendorLogo
+            vendor={record.vendor}
+            modelId={record.modelId}
+            size={26}
+            useModelLogo
+          />
+          <Space orientation="vertical" size={1}>
+            <Space size={6}>
+              <Typography.Text
+                strong
+                copyable={{ text: record.modelId }}
+                style={{ fontSize: 13.5 }}
+              >
+                {record.modelId}
+              </Typography.Text>
+              {(record.aliases || []).length > 0 && (
+                <Tooltip title={`可用别名：${record.aliases.join(', ')}`}>
+                  <Tag style={{ margin: 0, fontSize: 11 }}>
+                    {record.aliases.length} 别名
+                  </Tag>
+                </Tooltip>
+              )}
+            </Space>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {record.displayName}
+            </Typography.Text>
+          </Space>
+        </Space>
+      ),
+    },
+    {
+      title: '模态类型',
+      dataIndex: 'modality',
+      width: 112,
+      render: (_, record) => {
+        const meta = MODALITY_META[record.modality] || {
+          label: record.modality,
+          color: 'default',
+        };
+        return <Tag color={meta.color}>{meta.label}</Tag>;
+      },
+    },
+    {
+      title: '支持分辨率与规格（项目可按需配置）',
+      dataIndex: 'fixedResolution',
+      width: 310,
+      render: (_, record) => renderModelSpecTags(record),
+    },
+    {
+      title: '当前路由渠道',
+      dataIndex: 'matchedSiteName',
+      width: 170,
+      render: (_, record) =>
+        record.routeReady ? (
+          <Badge
+            status="success"
+            text={
+              <Typography.Text style={{ fontSize: 13 }}>
+                {record.matchedSiteName}
+              </Typography.Text>
+            }
+          />
+        ) : (
+          <Badge
+            status="warning"
+            text={
+              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                待配置可用渠道
+              </Typography.Text>
+            }
+          />
+        ),
+    },
+    {
+      title: '启用',
+      dataIndex: 'enabled',
+      width: 72,
+      align: 'center',
+      render: (_, record) => (
+        <Switch
+          size="small"
+          checked={record.enabled}
+          onChange={async (checked) => {
+            await novelApi.saveAiModel({ ...record, enabled: checked });
+            message.success(`${record.modelId} 已${checked ? '启用' : '停用'}`);
+            await refreshAll();
+          }}
+        />
+      ),
+    },
+    {
+      title: '操作',
+      key: 'actions',
+      width: 112,
+      fixed: 'right',
+      render: (_, record) => (
+        <Space size={4}>
+          <Button
+            size="small"
+            icon={<EditOutlined />}
+            onClick={() => {
+              setEditingModel(record);
+              setModelModalOpen(true);
+            }}
+          >
+            编辑
+          </Button>
+          <Popconfirm
+            title={`确认移除模型「${record.modelId}」？`}
+            onConfirm={async () => {
+              await novelApi.deleteAiModel(record.id);
+              message.success('模型已移除');
+              await refreshAll();
+            }}
+          >
+            <Button size="small" danger icon={<DeleteOutlined />} />
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  const resolutionChoices =
+    watchedModality === 'video'
+      ? ALL_VIDEO_RESOLUTION_OPTIONS
+      : ALL_IMAGE_RESOLUTION_OPTIONS;
+
+  return (
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
+      <ProCard variant="outlined" style={{ borderRadius: 12 }}>
+        <Tabs
+          activeKey={activeTab}
+          onChange={(key) => setActiveTab(key as 'sites' | 'models')}
+          tabBarExtraContent={
+            activeTab === 'sites' ? (
+              <Space wrap size={8}>
+                <Tag color="success" style={{ margin: 0 }}>
+                  已启用 {enabledSiteCount}/{sites.length} 个渠道
+                </Tag>
+                <Button
+                  icon={<ApiOutlined />}
+                  loading={probingAll}
+                  onClick={handleProbeAll}
+                >
+                  一键探测全部
+                </Button>
+                <Button
+                  icon={<SyncOutlined />}
+                  loading={syncLoading}
+                  onClick={handleSyncYuntu}
+                >
+                  同步本地渠道
+                </Button>
+                <Button
+                  icon={<FileTextOutlined />}
+                  onClick={() => history.push('/admin/logs?category=api_ai')}
+                >
+                  调用日志
+                </Button>
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={() => {
+                    setEditingSite(null);
+                    setSiteModalOpen(true);
+                  }}
+                >
+                  新增 AI 渠道
+                </Button>
+              </Space>
+            ) : (
+              <Space wrap size={8}>
+                <Tag color="processing" style={{ margin: 0 }}>
+                  {allVendorCount} 家厂商 · 已就绪 {readyModelCount}/
+                  {models.length}
+                </Tag>
+                <Button
+                  icon={<FileTextOutlined />}
+                  onClick={() => history.push('/admin/logs?category=api_ai')}
+                >
+                  调用日志
+                </Button>
+                <Button
+                  type="primary"
+                  icon={<PlusOutlined />}
+                  onClick={() => openCreateModelModal()}
+                >
+                  注册模型
+                </Button>
+              </Space>
+            )
+          }
+          items={[
+            {
+              key: 'sites',
+              label: `AI渠道与密钥 (${sites.length})`,
+              children: (
+                <Table
+                  rowKey="id"
+                  size="middle"
+                  loading={sitesLoading}
+                  columns={siteColumns}
+                  dataSource={sites}
+                  scroll={{ x: 1160 }}
+                  pagination={sites.length > 10 ? { pageSize: 10 } : false}
+                />
+              ),
+            },
+            {
+              key: 'models',
+              label: `模型目录 (${models.length})`,
+              children: (
+                <Space
+                  orientation="vertical"
+                  size={12}
+                  style={{ width: '100%' }}
+                >
+                  {/* 全下拉化筛选栏 + 搜索 + 批量展开/收起 */}
+                  <Flex justify="space-between" align="center" wrap gap={10}>
+                    <Space wrap size={10}>
+                      <Select
+                        value={vendorFilter}
+                        style={{ width: 215 }}
+                        popupMatchSelectWidth={240}
+                        onChange={(val) => setVendorFilter(val)}
+                        options={[
+                          {
+                            value: 'all',
+                            label: `全部模型厂商（${modalityVendorStats.length} 家）`,
+                          },
+                          ...modalityVendorStats.map((v) => ({
+                            value: v.key,
+                            label: (
+                              <Space size={8}>
+                                <AiVendorLogo vendor={v.key} size={18} />
+                                <span>{v.label}</span>
+                                <Typography.Text
+                                  type="secondary"
+                                  style={{ fontSize: 12 }}
+                                >
+                                  ({v.count})
+                                </Typography.Text>
+                              </Space>
+                            ),
+                          })),
+                        ]}
+                      />
+                      <Select<'all' | AiModality>
+                        value={modalityFilter}
+                        style={{ width: 155 }}
+                        onChange={(next) => {
+                          setModalityFilter(next);
+                          if (
+                            next !== 'all' &&
+                            vendorFilter !== 'all' &&
+                            !models.some(
+                              (m) =>
+                                m.modality === next &&
+                                resolveAiVendor(m.vendor, m.modelId).key ===
+                                  vendorFilter,
+                            )
+                          ) {
+                            setVendorFilter('all');
+                          }
+                        }}
+                        options={[
+                          { label: '全部模态', value: 'all' },
+                          { label: '多模态对话', value: 'multimodal' },
+                          { label: '图像生成', value: 'image' },
+                          { label: '视频生成', value: 'video' },
+                        ]}
+                      />
+                      <Input.Search
+                        allowClear
+                        placeholder="搜索模型 ID / 名称 / 别名"
+                        value={modelKeyword}
+                        onChange={(e) => setModelKeyword(e.target.value)}
+                        style={{ width: 230 }}
+                      />
+                    </Space>
+                    <Space size={8}>
+                      {vendorGroups.length > 0 && (
+                        <Button
+                          size="small"
+                          icon={
+                            allExpanded ? <DownOutlined /> : <RightOutlined />
+                          }
+                          onClick={() =>
+                            setExpandedVendors(
+                              allExpanded ? [] : vendorGroups.map((g) => g.key),
+                            )
+                          }
+                        >
+                          {allExpanded ? '收起全部厂商' : '展开全部厂商'}
+                        </Button>
+                      )}
+                    </Space>
+                  </Flex>
+
+                  {/* 按模型厂商区分的下拉折叠卡片列表 */}
+                  {vendorGroups.length === 0 ? (
+                    <ProCard variant="outlined" style={{ borderRadius: 10 }}>
+                      <Empty
+                        description={
+                          modelsLoading
+                            ? '正在加载模型目录…'
+                            : '当前筛选条件下暂无匹配模型'
+                        }
+                      />
+                    </ProCard>
+                  ) : (
+                    <Space
+                      orientation="vertical"
+                      size={10}
+                      style={{ width: '100%' }}
+                    >
+                      {vendorGroups.map((group) => {
+                        const isExpanded = expandedVendors.includes(group.key);
+                        const modalityKeys = (
+                          ['multimodal', 'image', 'video'] as AiModality[]
+                        ).filter((m) => (group.modalityCounts[m] || 0) > 0);
+                        return (
+                          <div
+                            key={group.key}
+                            style={{
+                              border: '1px solid #e5e7eb',
+                              borderRadius: 10,
+                              overflow: 'hidden',
+                              background: '#ffffff',
+                            }}
+                          >
+                            <Flex
+                              justify="space-between"
+                              align="center"
+                              style={{
+                                padding: '10px 14px',
+                                background: isExpanded ? '#f8fafc' : '#ffffff',
+                                borderBottom: isExpanded
+                                  ? '1px solid #e5e7eb'
+                                  : 'none',
+                              }}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => toggleVendorExpanded(group.key)}
+                                aria-expanded={isExpanded}
+                                style={{
+                                  flex: 1,
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: 10,
+                                  background: 'transparent',
+                                  border: 'none',
+                                  padding: 0,
+                                  margin: 0,
+                                  cursor: 'pointer',
+                                  textAlign: 'left',
+                                  minWidth: 0,
+                                }}
+                              >
+                                <span
+                                  style={{
+                                    color: '#64748b',
+                                    fontSize: 12,
+                                    width: 14,
+                                    display: 'inline-flex',
+                                    justifyContent: 'center',
+                                  }}
+                                >
+                                  {isExpanded ? (
+                                    <DownOutlined />
+                                  ) : (
+                                    <RightOutlined />
+                                  )}
+                                </span>
+                                <AiVendorLogo vendor={group.key} size={28} />
+                                <Typography.Text
+                                  strong
+                                  style={{ fontSize: 14 }}
+                                >
+                                  {group.label}
+                                </Typography.Text>
+                                <Tag color="blue" style={{ margin: 0 }}>
+                                  {group.models.length} 个模型
+                                </Tag>
+                                <Space size={4} wrap>
+                                  {modalityKeys.map((mod) => (
+                                    <Tag
+                                      key={mod}
+                                      color={MODALITY_META[mod].color}
+                                      style={{ margin: 0, fontSize: 11.5 }}
+                                    >
+                                      {MODALITY_META[mod].label}{' '}
+                                      {group.modalityCounts[mod]}
+                                    </Tag>
+                                  ))}
+                                </Space>
+                              </button>
+                              <Space size={8} style={{ flexShrink: 0 }}>
+                                <Typography.Text
+                                  type="secondary"
+                                  style={{ fontSize: 12.5 }}
+                                >
+                                  路由就绪 {group.readyCount}/
+                                  {group.models.length}
+                                </Typography.Text>
+                                <Button
+                                  type="link"
+                                  size="small"
+                                  icon={<PlusOutlined />}
+                                  style={{ paddingInline: 4 }}
+                                  onClick={() =>
+                                    openCreateModelModal(group.key)
+                                  }
+                                >
+                                  添加模型
+                                </Button>
+                              </Space>
+                            </Flex>
+
+                            {isExpanded && (
+                              <Table
+                                rowKey="id"
+                                size="small"
+                                loading={modelsLoading}
+                                columns={vendorModelColumns}
+                                dataSource={group.models}
+                                scroll={{ x: 960 }}
+                                pagination={false}
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </Space>
+                  )}
+                </Space>
+              ),
+            },
+          ]}
+        />
+      </ProCard>
+
+      {/* 新增 / 编辑 AI 渠道站点弹窗 */}
+      <ModalForm<SiteFormValues>
+        key={
+          editingSite ? `site-${editingSite.id}` : `site-new-${siteModalOpen}`
+        }
+        title={
+          editingSite
+            ? `编辑渠道：${editingSite.name}`
+            : '新增 AI 渠道站点（配置即生效）'
+        }
+        open={siteModalOpen}
+        onOpenChange={setSiteModalOpen}
+        modalProps={{ destroyOnHidden: true }}
+        width={680}
+        initialValues={
+          editingSite
+            ? {
+                name: editingSite.name,
+                baseUrl: editingSite.baseUrl,
+                apiKey: '',
+                protocolMode: editingSite.protocolMode || 'auto',
+                region: editingSite.region || 'cn',
+                allowAnyModel: editingSite.allowAnyModel,
+                priority: editingSite.priority || 100,
+                enabled: editingSite.enabled,
+                supportedModelsText: (editingSite.supportedModels || []).join(
+                  ', ',
+                ),
+                modelMappingJson:
+                  editingSite.modelMapping &&
+                  Object.keys(editingSite.modelMapping).length > 0
+                    ? JSON.stringify(editingSite.modelMapping, null, 2)
+                    : '',
+                remark: editingSite.remark,
+              }
+            : {
+                protocolMode: 'auto',
+                region: 'cn',
+                allowAnyModel: true,
+                priority: 100,
+                enabled: true,
+              }
+        }
+        onFinish={async (values) => {
+          let parsedMapping: Record<string, string> = {};
+          if (values.modelMappingJson?.trim()) {
+            try {
+              parsedMapping = JSON.parse(values.modelMappingJson.trim());
+            } catch {
+              message.error('模型别名映射 JSON 格式无效');
+              return false;
+            }
+          }
+          const supportedModels = (values.supportedModelsText || '')
+            .split(/[,，\n\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+
+          await novelApi.saveAiSite({
+            id: editingSite?.id,
+            name: values.name.trim(),
+            baseUrl: values.baseUrl.trim(),
+            apiKey: values.apiKey?.trim() || undefined,
+            protocolMode: values.protocolMode,
+            region: values.region,
+            allowAnyModel: values.allowAnyModel,
+            priority: Number(values.priority || 100),
+            enabled: values.enabled,
+            supportedModels,
+            modelMapping: parsedMapping,
+            source: editingSite?.source || 'manual',
+            remark: values.remark || '',
+          });
+          message.success('AI 渠道已保存并立即生效');
+          await refreshAll();
+          return true;
+        }}
+      >
+        <ProFormText
+          name="name"
+          label="渠道名称"
+          placeholder="如：Comfly 主站 / Sand AI 中国站"
+          rules={[{ required: true, message: '请输入渠道名称' }]}
+        />
+        <ProFormText
+          name="baseUrl"
+          label="接口地址 (Base URL)"
+          placeholder="如：https://ai.comfly.org 或 https://api.sandai.cn"
+          rules={[{ required: true, message: '请输入接口地址' }]}
+        />
+        <ProFormText.Password
+          name="apiKey"
+          label={
+            editingSite?.hasApiKey
+              ? `API 密钥（留空保留现有密钥 ${editingSite.apiKeyMasked}）`
+              : 'API 密钥'
+          }
+          placeholder={
+            editingSite?.hasApiKey
+              ? '留空则保留现有密钥，如需更换站点密钥请直接粘贴'
+              : 'sk-... 或站点鉴权密钥'
+          }
+        />
+        <Space size={16} style={{ display: 'flex' }}>
+          <ProFormSelect
+            name="protocolMode"
+            label="协议适配"
+            options={PROTOCOL_OPTIONS}
+            width="sm"
+            rules={[{ required: true }]}
+          />
+          <ProFormSelect
+            name="region"
+            label="节点区域"
+            options={[
+              { label: '中国节点 (cn)', value: 'cn' },
+              { label: '国际节点 (global)', value: 'global' },
+            ]}
+            width="xs"
+          />
+          <ProFormDigit
+            name="priority"
+            label="调度权重（越大越优先）"
+            min={1}
+            max={9999}
+            width="xs"
+          />
+        </Space>
+        <Space size={24}>
+          <ProFormSwitch
+            name="allowAnyModel"
+            label="支持全量模型通配（新增模型免单独加白）"
+          />
+          <ProFormSwitch name="enabled" label="启用此渠道" />
+        </Space>
+        <ProFormText
+          name="supportedModelsText"
+          label="指定白名单模型（可选，英文逗号分隔）"
+          placeholder="留空且开启「支持全量模型」时，任意模型名均可直接路由"
+        />
+        <ProFormText
+          name="modelMappingJson"
+          label="模型别名映射 JSON（可选）"
+          placeholder='例如：{"wan3": "wan3.0-video", "seedance-2.5": "doubao-seedance-2.5"}'
+        />
+        <ProFormText
+          name="remark"
+          label="备注"
+          placeholder="可选说明，如速率限制、计费说明或官方节点提示"
+        />
+      </ModalForm>
+
+      {/* 新增 / 编辑模型目录弹窗（全下拉多选支持多档分辨率与画幅比例） */}
+      <ModalForm<ModelFormValues>
+        form={modelForm}
+        key={
+          editingModel
+            ? `model-${editingModel.id}`
+            : `model-new-${defaultModelVendor}-${modelModalOpen}`
+        }
+        title={editingModel ? `编辑模型：${editingModel.modelId}` : '注册模型'}
+        open={modelModalOpen}
+        onOpenChange={setModelModalOpen}
+        modalProps={{ destroyOnHidden: true }}
+        width={620}
+        initialValues={
+          editingModel
+            ? {
+                modelId: editingModel.modelId,
+                displayName: editingModel.displayName,
+                modality: editingModel.modality,
+                vendor: resolveAiVendor(
+                  editingModel.vendor,
+                  editingModel.modelId,
+                ).key,
+                resolutions: getModelSupportedResolutions(editingModel),
+                defaultResolution: getModelDefaultResolution(editingModel),
+                aspectRatios: getModelSupportedRatios(editingModel),
+                minDuration: getModelDurationMeta(editingModel).min,
+                maxDuration: getModelDurationMeta(editingModel).max,
+                regionNote: editingModel.regionNote,
+                aliasesText: (editingModel.aliases || []).join(', '),
+                enabled: editingModel.enabled,
+                sortOrder: editingModel.sortOrder,
+              }
+            : {
+                modality: 'video',
+                vendor: defaultModelVendor,
+                resolutions: ['480P', '720P', '1080P'],
+                defaultResolution: '720P',
+                aspectRatios: ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'],
+                minDuration: 4,
+                maxDuration: 15,
+                enabled: true,
+                sortOrder: 200,
+              }
+        }
+        onFinish={async (values) => {
+          const aliases = (values.aliasesText || '')
+            .split(/[,，\n\s]+/)
+            .map((s) => s.trim())
+            .filter(Boolean);
+          const normResolutions = (values.resolutions || [])
+            .map((r) => r.trim().toUpperCase())
+            .filter(Boolean);
+          const defRes =
+            values.defaultResolution &&
+            normResolutions.includes(values.defaultResolution)
+              ? values.defaultResolution
+              : normResolutions[0] || '';
+          const nextSpec: Record<string, unknown> = {
+            ...(editingModel?.spec || {}),
+          };
+          if (values.modality === 'video' || values.modality === 'image') {
+            nextSpec.resolutions = normResolutions;
+            if (defRes) nextSpec.defaultResolution = defRes;
+            if ((values.aspectRatios || []).length > 0) {
+              nextSpec.aspectRatios = values.aspectRatios;
+            }
+          }
+          if (values.modality === 'video') {
+            nextSpec.minDuration = Number(values.minDuration || 4);
+            nextSpec.maxDuration = Number(values.maxDuration || 15);
+            nextSpec.defaultDuration = Number(
+              editingModel?.spec?.defaultDuration || 5,
+            );
+          }
+
+          await novelApi.saveAiModel({
+            id: editingModel?.id,
+            modelId: values.modelId.trim(),
+            displayName: values.displayName.trim(),
+            modality: values.modality,
+            vendor: values.vendor?.trim() || '',
+            scopeType: 'global',
+            projectKeys: [],
+            fixedResolution:
+              normResolutions.length === 1 ? normResolutions[0] : '',
+            fixedQuality: '',
+            regionNote: values.regionNote?.trim() || '',
+            peEnabled: true,
+            aliases,
+            spec: nextSpec,
+            enabled: values.enabled,
+            sortOrder: Number(values.sortOrder || 200),
+          });
+          message.success('模型规格与目录已保存');
+          await refreshAll();
+          return true;
+        }}
+      >
+        <ProFormText
+          name="modelId"
+          label="标准模型 ID"
+          placeholder="如：doubao-seedance-2.5 / gpt-image-2.6-sunburst"
+          rules={[{ required: true, message: '请输入标准模型 ID' }]}
+        />
+        <ProFormText
+          name="displayName"
+          label="展示名称"
+          rules={[{ required: true, message: '请输入展示名称' }]}
+        />
+        <Space size={16} style={{ display: 'flex' }}>
+          <ProFormSelect
+            name="modality"
+            label="模态类型"
+            options={[
+              { label: '多模态对话', value: 'multimodal' },
+              { label: '图像生成', value: 'image' },
+              { label: '视频生成', value: 'video' },
+            ]}
+            width="sm"
+            rules={[{ required: true }]}
+            fieldProps={{
+              onChange: (nextMod: AiModality) => {
+                if (nextMod === 'video') {
+                  modelForm.setFieldsValue({
+                    resolutions: ['480P', '720P', '1080P'],
+                    defaultResolution: '720P',
+                    aspectRatios: ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'],
+                    minDuration: 4,
+                    maxDuration: 15,
+                  });
+                } else if (nextMod === 'image') {
+                  modelForm.setFieldsValue({
+                    resolutions: ['1K', '2K', '4K'],
+                    defaultResolution: '2K',
+                    aspectRatios: ['1:1', '3:4', '4:3', '9:16', '16:9'],
+                  });
+                } else {
+                  modelForm.setFieldsValue({
+                    resolutions: [],
+                    defaultResolution: undefined,
+                    aspectRatios: [],
+                  });
+                }
+              },
+            }}
+          />
+          <ProFormSelect
+            name="vendor"
+            label="所属厂商"
+            width="sm"
+            rules={[{ required: true, message: '请选择所属厂商' }]}
+            options={AI_VENDOR_OPTIONS.map((v) => ({
+              value: v.key,
+              label: (
+                <Space size={6}>
+                  <AiVendorLogo vendor={v.key} size={18} />
+                  <span>{v.label}</span>
+                </Space>
+              ),
+            }))}
+          />
+        </Space>
+
+        {(watchedModality === 'video' || watchedModality === 'image') && (
+          <>
+            <Space size={16} style={{ display: 'flex' }}>
+              <Form.Item
+                name="resolutions"
+                label="支持分辨率档位（可多选，单选即锁定）"
+                style={{ flex: 1, minWidth: 280 }}
+                rules={[
+                  { required: true, message: '请至少选择一个分辨率档位' },
+                ]}
+              >
+                <Select
+                  mode="multiple"
+                  placeholder="请选择支持的分辨率档位"
+                  options={resolutionChoices}
+                />
+              </Form.Item>
+              <Form.Item
+                name="defaultResolution"
+                label="默认推荐分辨率"
+                style={{ width: 170 }}
+              >
+                <Select
+                  placeholder="默认档位"
+                  options={resolutionChoices.filter((c) =>
+                    watchedResolutions.includes(c.value),
+                  )}
+                />
+              </Form.Item>
+            </Space>
+            <Form.Item name="aspectRatios" label="支持画幅比例（可多选）">
+              <Select
+                mode="multiple"
+                placeholder="选择该模型支持的画幅比例"
+                options={ALL_ASPECT_RATIO_OPTIONS}
+              />
+            </Form.Item>
+          </>
+        )}
+
+        {watchedModality === 'video' && (
+          <Space size={16} style={{ display: 'flex' }}>
+            <ProFormDigit
+              name="minDuration"
+              label="最小时长（秒）"
+              min={1}
+              max={60}
+              width="xs"
+            />
+            <ProFormDigit
+              name="maxDuration"
+              label="最大时长（秒）"
+              min={1}
+              max={60}
+              width="xs"
+            />
+            <ProFormText name="regionNote" label="节点说明" width="sm" />
+          </Space>
+        )}
+
+        {watchedModality !== 'video' && (
+          <ProFormText name="regionNote" label="站点说明（可选）" />
+        )}
+
+        <ProFormText
+          name="aliasesText"
+          label="模型别名（英文逗号分隔，调用时自动归一化匹配）"
+        />
+        <Space size={24}>
+          <ProFormSwitch name="enabled" label="启用此模型" />
+          <ProFormDigit name="sortOrder" label="排序权重" min={1} max={9999} />
+        </Space>
+      </ModalForm>
+
+      {/* 探测结果弹窗 */}
+      <Modal
+        open={Boolean(probeResult)}
+        title={`站点探测结果：${probeResult?.siteName || ''}`}
+        onCancel={() => setProbeResult(null)}
+        onOk={() => setProbeResult(null)}
+        destroyOnHidden
+        width={640}
+      >
+        {probeResult && (
+          <Descriptions column={1} bordered size="small">
+            <Descriptions.Item label="探测状态">
+              <Tag color={probeResult.status === 'ok' ? 'success' : 'error'}>
+                {probeResult.status === 'ok' ? '连通正常' : '探测失败'}
+              </Tag>
+            </Descriptions.Item>
+            <Descriptions.Item label="诊断信息">
+              {probeResult.message}
+            </Descriptions.Item>
+            <Descriptions.Item
+              label={`发现模型 (${probeResult.discoveredModels.length})`}
+            >
+              {probeResult.discoveredModels.length > 0 ? (
+                <div style={{ maxHeight: 240, overflowY: 'auto' }}>
+                  <Space size={[4, 6]} wrap>
+                    {probeResult.discoveredModels.map((m) => (
+                      <Tag key={m} color="blue">
+                        {m}
+                      </Tag>
+                    ))}
+                  </Space>
+                </div>
+              ) : (
+                <Typography.Text type="secondary">
+                  该站点未返回 /models
+                  列表（中国站直连或专用端点仍可直接按型号调用）
+                </Typography.Text>
+              )}
+            </Descriptions.Item>
+          </Descriptions>
+        )}
+      </Modal>
+    </PageContainer>
+  );
+};
+
+export default TechAiPage;

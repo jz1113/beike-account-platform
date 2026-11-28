@@ -9,10 +9,11 @@ import {
   ModalForm,
   PageContainer,
   ProFormSelect,
+  ProFormSwitch,
   ProFormText,
 } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useAccess, useModel, useSearchParams } from '@umijs/max';
+import { history, useAccess, useModel, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App,
@@ -26,10 +27,10 @@ import {
   Dropdown,
   Empty,
   Flex,
-  Image,
   Input,
   Modal,
   Popconfirm,
+  Progress,
   Row,
   Select,
   Space,
@@ -42,12 +43,12 @@ import {
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import {
-  buildAuthedDownloadUrl,
-  downloadWithAuth,
-  novelApi,
-} from '@/services/novel/api';
-import type { QuarkAuthItem, QuarkBatchItem } from '@/services/novel/types';
+import { downloadWithAuth, novelApi } from '@/services/novel/api';
+import type {
+  QuarkAuthItem,
+  QuarkBatchItem,
+  QuarkCustomerJob,
+} from '@/services/novel/types';
 import { QuarkPillTrack } from '../components/QuarkPillTrack';
 
 const { Text } = Typography;
@@ -154,21 +155,20 @@ const QuarkAuthPage: React.FC = () => {
 
   // 登记与客户表弹窗
   const [singleOpen, setSingleOpen] = useState(false);
-  const [shotFile, setShotFile] = useState<File | null>(null);
   const [uploadMode, setUploadMode] = useState<'' | 'supplier' | 'customer'>(
     '',
   );
   const [workFile, setWorkFile] = useState<File | null>(null);
-  const [imagesZip, setImagesZip] = useState<File | null>(null);
   const [uploadOrgId, setUploadOrgId] = useState<number | undefined>(undefined);
   const [uploading, setUploading] = useState(false);
   const [receipt, setReceipt] = useState<QuarkBatchItem | null>(null);
+  const [customerJob, setCustomerJob] = useState<QuarkCustomerJob | null>(null);
   const [syncBusy, setSyncBusy] = useState<'' | 'level' | 'hv'>('');
   const [batchesDrawerOpen, setBatchesDrawerOpen] = useState(false);
 
-  // 详情与修改抽屉
+  // 详情抽屉与全字段修改弹窗
   const [detailRow, setDetailRow] = useState<QuarkAuthItem | null>(null);
-  const [editingDetail, setEditingDetail] = useState(false);
+  const [editModalRow, setEditModalRow] = useState<QuarkAuthItem | null>(null);
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['quark-orgs'],
@@ -176,7 +176,7 @@ const QuarkAuthPage: React.FC = () => {
   });
 
   const supplierOrgs = useMemo(
-    () => orgs.filter((o) => o.kind === 'SUPPLIER'),
+    () => orgs.filter((o) => o.kind === 'SUPPLIER' && o.active),
     [orgs],
   );
 
@@ -193,7 +193,13 @@ const QuarkAuthPage: React.FC = () => {
     [taskKey],
   );
 
-  const { data: authPageData, isLoading } = useQuery({
+  const {
+    data: authPageData,
+    isLoading,
+    isError: authError,
+    error: authErrObj,
+    refetch: refetchAuth,
+  } = useQuery({
     queryKey: [
       'quark-auth-list',
       channelResultParam,
@@ -289,12 +295,75 @@ const QuarkAuthPage: React.FC = () => {
     ]);
   };
 
+  useEffect(() => {
+    if (customerJob?.status !== 'RUNNING') return;
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const next = await novelApi.getQuarkCustomerJob(customerJob.jobId);
+          setCustomerJob(next);
+          if (next.status === 'COMPLETED') {
+            setReceipt(next.batch);
+            message.success('客户授权总表同步完成');
+            await refreshAll();
+          } else if (next.status === 'FAILED') {
+            message.error(next.error || '客户授权总表导入失败');
+          }
+        } catch {
+          // 网络抖动时等待下一次轮询
+        }
+      })();
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [customerJob?.jobId, customerJob?.status]);
+
   return (
     <PageContainer header={{ title: false, breadcrumb: {} }}>
+      {customerJob && customerJob.status !== 'COMPLETED' && (
+        <Alert
+          type={customerJob.status === 'FAILED' ? 'error' : 'info'}
+          showIcon
+          closable={
+            customerJob.status === 'FAILED'
+              ? { onClose: () => setCustomerJob(null) }
+              : undefined
+          }
+          style={{ marginBottom: 14 }}
+          title={
+            customerJob.status === 'FAILED'
+              ? `客户授权表导入任务 #${customerJob.jobId} 失败：${customerJob.error || '未知错误'}`
+              : `客户授权表后台同步中（任务 #${customerJob.jobId}）：已处理 ${customerJob.processed.toLocaleString()} / ${customerJob.total.toLocaleString()} 条`
+          }
+          description={
+            customerJob.status === 'RUNNING' ? (
+              <Progress
+                size="small"
+                status="active"
+                percent={
+                  customerJob.total > 0
+                    ? Math.min(
+                        99,
+                        Math.round(
+                          (customerJob.processed / customerJob.total) * 100,
+                        ),
+                      )
+                    : 10
+                }
+                style={{ marginTop: 6, marginBottom: 0 }}
+              />
+            ) : undefined
+          }
+        />
+      )}
+
       {/* 上传批次结果回执条 */}
       {receipt && (
         <Alert
-          type="success"
+          type={
+            receipt.rejected > 0 || receipt.sheetIssues > 0
+              ? 'warning'
+              : 'success'
+          }
           showIcon
           closable={{ onClose: () => setReceipt(null) }}
           style={{ marginBottom: 14 }}
@@ -304,7 +373,11 @@ const QuarkAuthPage: React.FC = () => {
                 「{receipt.filename}」同步完成：总计 <b>{receipt.total}</b>{' '}
                 行，匹配更新 <b>{receipt.matched}</b> 条，新建{' '}
                 <b>{receipt.createdCount}</b> 条，异常未入库{' '}
-                <b style={{ color: '#dc2626' }}>{receipt.rejected}</b> 条。
+                <b style={{ color: '#dc2626' }}>{receipt.rejected}</b> 条
+                {receipt.sheetIssues > 0
+                  ? `（另有 ${receipt.sheetIssues} 个工作表格式异常已跳过）`
+                  : ''}
+                。
               </span>
               {receipt.rejected > 0 && (
                 <Button
@@ -360,10 +433,7 @@ const QuarkAuthPage: React.FC = () => {
               <>
                 <Button
                   style={{ height: 36, borderRadius: 9 }}
-                  onClick={() => {
-                    setShotFile(null);
-                    setSingleOpen(true);
-                  }}
+                  onClick={() => setSingleOpen(true)}
                 >
                   单条登记
                 </Button>
@@ -372,7 +442,6 @@ const QuarkAuthPage: React.FC = () => {
                   style={{ height: 36, borderRadius: 9 }}
                   onClick={() => {
                     setWorkFile(null);
-                    setImagesZip(null);
                     setUploadOrgId(
                       access.isSupplier
                         ? currentUser?.orgId
@@ -394,6 +463,15 @@ const QuarkAuthPage: React.FC = () => {
             </Button>
 
             {access.canQuarkInternalAudit && (
+              <Button
+                style={{ height: 36, borderRadius: 9 }}
+                onClick={() => history.push('/rules/databank?tab=library')}
+              >
+                官方授权库
+              </Button>
+            )}
+
+            {access.canQuarkInternalAudit && (
               <>
                 <Button
                   type="primary"
@@ -403,7 +481,6 @@ const QuarkAuthPage: React.FC = () => {
                   }}
                   onClick={() => {
                     setWorkFile(null);
-                    setImagesZip(null);
                     setUploadMode('customer');
                   }}
                 >
@@ -815,194 +892,193 @@ const QuarkAuthPage: React.FC = () => {
 
       {/* 清爽 7 列授权档案表格（对齐原项目 QuarkAuthView + 真实平台图标） */}
       <Card variant="outlined" style={{ borderRadius: 12 }}>
-        <Table<QuarkAuthItem>
-          rowKey="id"
-          loading={isLoading}
-          dataSource={items}
-          pagination={{
-            current: currentPage,
-            pageSize,
-            total: totalCount,
-            showSizeChanger: true,
-            showQuickJumper: true,
-            pageSizeOptions: [24, 48, 96],
-            showTotal: (t) => `共 ${t.toLocaleString()} 条授权档案`,
-            onChange: (p, ps) => {
-              setCurrentPage(p);
-              setPageSize(ps);
-            },
-          }}
-          locale={{
-            emptyText: (
-              <Empty description="暂无夸克授权档案，可点击右上角登记上传" />
-            ),
-          }}
-          columns={[
-            {
-              title: '授权账号',
-              render: (_, row) => {
-                const subParts = [
-                  row.platform,
-                  row.domain || '未分类',
-                  row.quarkNickname && row.quarkNickname !== '-'
-                    ? `夸克号 ${row.quarkNickname}`
-                    : '',
-                ].filter(Boolean);
-                return (
-                  <Space
-                    size={10}
-                    style={{ cursor: 'pointer' }}
-                    onClick={() => {
-                      setEditingDetail(false);
-                      setDetailRow(row);
-                    }}
-                  >
-                    <PlatformLogo platform={row.platform} size={36} />
-                    <div>
-                      <Space size={6} align="center">
+        {authError ? (
+          <Alert
+            type="error"
+            showIcon
+            title="授权档案列表加载失败"
+            description={
+              authErrObj instanceof Error
+                ? authErrObj.message
+                : '请检查网络或重新登录后重试'
+            }
+            action={
+              <Button size="small" onClick={() => void refetchAuth()}>
+                重试
+              </Button>
+            }
+          />
+        ) : (
+          <Table<QuarkAuthItem>
+            rowKey="id"
+            loading={isLoading}
+            dataSource={items}
+            pagination={{
+              current: currentPage,
+              pageSize,
+              total: totalCount,
+              showSizeChanger: true,
+              showQuickJumper: true,
+              pageSizeOptions: [24, 48, 96],
+              showTotal: (t) => `共 ${t.toLocaleString()} 条授权档案`,
+              onChange: (p, ps) => {
+                setCurrentPage(p);
+                setPageSize(ps);
+              },
+            }}
+            locale={{
+              emptyText: (
+                <Empty description="暂无夸克授权档案，可点击右上角登记上传" />
+              ),
+            }}
+            columns={[
+              {
+                title: '授权账号',
+                render: (_, row) => {
+                  const subParts = [
+                    row.platform,
+                    row.domain || '未分类',
+                    row.quarkNickname && row.quarkNickname !== '-'
+                      ? `夸克号 ${row.quarkNickname}`
+                      : '',
+                  ].filter(Boolean);
+                  return (
+                    <Space
+                      size={10}
+                      style={{ cursor: 'pointer' }}
+                      onClick={() => setDetailRow(row)}
+                    >
+                      <PlatformLogo platform={row.platform} size={36} />
+                      <div>
                         <span style={{ fontWeight: 600 }}>
                           {row.externalNickname || '未填外站昵称'}
                         </span>
-                        {row.screenshotUrl && (
-                          <Tag
-                            color="success"
-                            style={{ margin: 0, fontSize: 11 }}
-                          >
-                            含凭证
-                          </Tag>
-                        )}
-                      </Space>
-                      <div style={{ fontSize: 12, color: '#64748b' }}>
-                        {subParts.join(' · ')}
+                        <div style={{ fontSize: 12, color: '#64748b' }}>
+                          {subParts.join(' · ')}
+                        </div>
                       </div>
-                    </div>
-                  </Space>
-                );
+                    </Space>
+                  );
+                },
               },
-            },
-            {
-              title: '机构 / 性质',
-              width: 185,
-              render: (_, row) => (
-                <div>
-                  <div>{row.supplierName || '未认领'}</div>
-                  {row.nature === '高价值账号' ? (
-                    <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
-                      高价值账号
+              {
+                title: '机构 / 性质',
+                width: 185,
+                render: (_, row) => (
+                  <div>
+                    <div>{row.supplierName || '未认领'}</div>
+                    {row.nature === '高价值账号' ? (
+                      <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                        高价值账号
+                      </Tag>
+                    ) : (
+                      <Text type="secondary" style={{ fontSize: 12 }}>
+                        {row.nature || '待认领'}
+                      </Text>
+                    )}
+                  </div>
+                ),
+              },
+              {
+                title: '关联情况',
+                width: 115,
+                render: (_, row) => (
+                  <Badge
+                    status={row.linkedAt ? 'success' : 'warning'}
+                    text={row.linkedAt ? '已关联' : '待关联'}
+                  />
+                ),
+              },
+              {
+                title: '渠道结果',
+                width: 125,
+                render: (_, row) => (
+                  <Tag
+                    color={
+                      row.platformAuth === '授权成功'
+                        ? 'success'
+                        : row.platformAuth === '授权失败' ||
+                            row.platformAuth === '解除授权'
+                          ? 'error'
+                          : 'processing'
+                    }
+                  >
+                    {row.platformAuth || '授权中'}
+                  </Tag>
+                ),
+              },
+              {
+                title: '账号等级',
+                width: 115,
+                render: (_, row) =>
+                  row.accountLevel ? (
+                    <Tag color="purple">
+                      {row.accountLevel.endsWith('级')
+                        ? row.accountLevel
+                        : `${row.accountLevel} 级`}
                     </Tag>
                   ) : (
-                    <Text type="secondary" style={{ fontSize: 12 }}>
-                      {row.nature || '待认领'}
-                    </Text>
-                  )}
-                </div>
-              ),
-            },
-            {
-              title: '关联情况',
-              width: 115,
-              render: (_, row) => (
-                <Badge
-                  status={row.linkedAt ? 'success' : 'warning'}
-                  text={row.linkedAt ? '已关联' : '待关联'}
-                />
-              ),
-            },
-            {
-              title: '渠道结果',
-              width: 125,
-              render: (_, row) => (
-                <Tag
-                  color={
-                    row.platformAuth === '授权成功'
-                      ? 'success'
-                      : row.platformAuth === '授权失败' ||
-                          row.platformAuth === '解除授权'
-                        ? 'error'
-                        : 'processing'
-                  }
-                >
-                  {row.platformAuth || '授权中'}
-                </Tag>
-              ),
-            },
-            {
-              title: '账号等级',
-              width: 115,
-              render: (_, row) =>
-                row.accountLevel ? (
-                  <Tag color="purple">
-                    {row.accountLevel.endsWith('级')
-                      ? row.accountLevel
-                      : `${row.accountLevel} 级`}
-                  </Tag>
-                ) : (
-                  <Text type="secondary">—</Text>
+                    <Text type="secondary">—</Text>
+                  ),
+              },
+              {
+                title: '提交授权时间',
+                dataIndex: 'submitAuthAt',
+                width: 150,
+                render: (v: string) => v || '—',
+              },
+              {
+                title: '操作',
+                width: 135,
+                render: (_, row) => (
+                  <Space size={12}>
+                    <a onClick={() => setDetailRow(row)}>详情</a>
+                    {access.canQuarkInternalAudit && (
+                      <a
+                        style={{ color: '#059669' }}
+                        onClick={() => setEditModalRow(row)}
+                      >
+                        修改
+                      </a>
+                    )}
+                  </Space>
                 ),
-            },
-            {
-              title: '提交授权时间',
-              dataIndex: 'submitAuthAt',
-              width: 150,
-              render: (v: string) => v || '—',
-            },
-            {
-              title: '操作',
-              width: 135,
-              render: (_, row) => (
-                <Space size={12}>
-                  <a
-                    onClick={() => {
-                      setEditingDetail(false);
-                      setDetailRow(row);
-                    }}
-                  >
-                    详情
-                  </a>
-                  {access.canQuarkInternalAudit && (
-                    <a
-                      style={{ color: '#059669' }}
-                      onClick={() => {
-                        setEditingDetail(true);
-                        setDetailRow(row);
-                      }}
-                    >
-                      修改
-                    </a>
-                  )}
-                </Space>
-              ),
-            },
-          ]}
-        />
+              },
+            ]}
+          />
+        )}
       </Card>
 
-      {/* 单条登记弹窗（含私信截图上传） */}
+      {/* 单条登记弹窗（业务明确不留存私信截图） */}
       <ModalForm<Partial<QuarkAuthItem>>
         title="单条登记夸克授权档案"
         open={singleOpen}
         onOpenChange={setSingleOpen}
         width={600}
-        modalProps={{ destroyOnHidden: true }}
+        modalProps={{ centered: true, destroyOnHidden: true }}
         initialValues={{
-          orgId: access.isSupplier
-            ? currentUser?.orgId
-            : supplierOrgs[0]?.id || 1,
+          orgId: access.isSupplier ? currentUser?.orgId : supplierOrgs[0]?.id,
           supplierName: access.isSupplier ? currentUser?.orgName : undefined,
           platform: '抖音',
           nature: '普通账号',
           reporter: currentUser?.name || '',
         }}
         onFinish={async (values) => {
-          const matchedOrg = orgs.find((o) => o.id === Number(values.orgId));
-          await novelApi.createQuarkAuth(
-            {
-              ...values,
-              supplierName:
-                matchedOrg?.name || values.supplierName || currentUser?.orgName,
-            },
-            shotFile,
+          if (
+            !access.isSupplier &&
+            (!values.orgId || Number(values.orgId) <= 1)
+          ) {
+            message.warning('请先选择有效的外部供应商机构');
+            return false;
+          }
+          const matchedOrg = supplierOrgs.find(
+            (o) => o.id === Number(values.orgId),
           );
+          await novelApi.createQuarkAuth({
+            ...values,
+            supplierName:
+              matchedOrg?.name || values.supplierName || currentUser?.orgName,
+          });
           message.success('授权档案已登记，并自动与官方授权库匹配');
           await refreshAll();
           return true;
@@ -1012,8 +1088,8 @@ const QuarkAuthPage: React.FC = () => {
           <ProFormSelect
             name="orgId"
             label="归属合作机构"
-            rules={[{ required: true }]}
-            options={orgs.map((o) => ({ label: o.name, value: o.id }))}
+            rules={[{ required: true, message: '请选择供应商机构' }]}
+            options={supplierOrgs.map((o) => ({ label: o.name, value: o.id }))}
           />
         )}
         <Row gutter={12}>
@@ -1068,39 +1144,26 @@ const QuarkAuthPage: React.FC = () => {
             />
           </Col>
           <Col span={8}>
-            <ProFormText name="quarkId" label="夸克 UID" />
+            <ProFormText
+              name="quarkId"
+              label="夸克 UID"
+              rules={[{ required: true, message: '请填写夸克 UID' }]}
+            />
           </Col>
           <Col span={8}>
-            <ProFormText name="reporter" label="登记人" />
+            <ProFormText
+              name="reporter"
+              label="登记人"
+              rules={[{ required: true, message: '请填写登记人' }]}
+            />
           </Col>
         </Row>
-        <div>
-          <div style={{ marginBottom: 6, fontSize: 13 }}>
-            授权私信凭证截图（选填）
-          </div>
-          <Upload
-            accept="image/*"
-            maxCount={1}
-            fileList={
-              shotFile
-                ? [{ uid: '1', name: shotFile.name, status: 'done' }]
-                : []
-            }
-            onChange={(info) => {
-              if (info.fileList.length === 0) setShotFile(null);
-            }}
-            beforeUpload={(f) => {
-              setShotFile(f);
-              return false;
-            }}
-          >
-            <Button>选择图片凭证</Button>
-          </Upload>
-        </div>
       </ModalForm>
 
       {/* 批量登记 / 上传客户授权表弹窗 */}
       <Modal
+        centered
+        destroyOnHidden
         title={
           uploadMode === 'customer'
             ? '上传客户官方授权信息表（覆盖同步至官方授权库）'
@@ -1109,26 +1172,45 @@ const QuarkAuthPage: React.FC = () => {
         open={Boolean(uploadMode)}
         confirmLoading={uploading}
         onCancel={() => setUploadMode('')}
-        okText="开始上传并匹配"
+        okText={
+          uploadMode === 'customer' ? '提交异步同步任务' : '开始上传并匹配'
+        }
         okButtonProps={{ disabled: !workFile }}
         onOk={async () => {
           if (!workFile || !uploadMode) return;
+          if (
+            uploadMode === 'supplier' &&
+            !access.isSupplier &&
+            (!uploadOrgId || uploadOrgId <= 1)
+          ) {
+            message.warning('请先选择有效的外部供应商机构后再上传');
+            return;
+          }
           setUploading(true);
           try {
-            const batch =
-              uploadMode === 'customer'
-                ? await novelApi.importQuarkCustomerFile(workFile)
-                : await novelApi.importQuarkSupplierFile(
-                    workFile,
-                    uploadOrgId,
-                    orgs.find((o) => o.id === uploadOrgId)?.name,
-                    imagesZip,
-                  );
-            setReceipt(batch);
-            setUploadMode('');
-            setImagesZip(null);
-            message.success('工作簿同步处理完成');
-            await refreshAll();
+            if (uploadMode === 'customer') {
+              const job = await novelApi.importQuarkCustomerAsync(workFile);
+              setCustomerJob(job);
+              setUploadMode('');
+              setWorkFile(null);
+              if (job.status === 'COMPLETED') {
+                setReceipt(job.batch);
+                message.success('工作簿同步处理完成');
+                await refreshAll();
+              } else {
+                message.info(`异步同步任务 #${job.jobId} 已提交，正在处理...`);
+              }
+            } else {
+              const batch = await novelApi.importQuarkSupplierFile(
+                workFile,
+                uploadOrgId,
+                supplierOrgs.find((o) => o.id === uploadOrgId)?.name,
+              );
+              setReceipt(batch);
+              setUploadMode('');
+              message.success('工作簿同步处理完成');
+              await refreshAll();
+            }
           } finally {
             setUploading(false);
           }
@@ -1138,7 +1220,7 @@ const QuarkAuthPage: React.FC = () => {
           <Flex justify="space-between" align="center">
             <Text type="secondary">
               {uploadMode === 'customer'
-                ? '支持 .xlsx 或 .csv（UTF-8 / GB18030），自动覆盖同步官方授权库并回填档案'
+                ? '支持 .xlsx 或 .csv（UTF-8 / GB18030），按最新报备时间去重覆盖官方授权库并回填档案'
                 : '按平台 + 规范主页自动认领官方库授权结果与关联时间'}
             </Text>
             <Button
@@ -1164,9 +1246,13 @@ const QuarkAuthPage: React.FC = () => {
               <div style={{ marginBottom: 4, fontSize: 13 }}>归属合作机构</div>
               <Select
                 style={{ width: '100%' }}
-                value={uploadOrgId}
+                placeholder="请选择供应商机构"
+                value={uploadOrgId && uploadOrgId > 1 ? uploadOrgId : undefined}
                 onChange={setUploadOrgId}
-                options={orgs.map((o) => ({ label: o.name, value: o.id }))}
+                options={supplierOrgs.map((o) => ({
+                  label: o.name,
+                  value: o.id,
+                }))}
               />
             </div>
           )}
@@ -1192,33 +1278,6 @@ const QuarkAuthPage: React.FC = () => {
             </p>
             <p className="ant-upload-text">点击或拖拽表格文件至此处</p>
           </Upload.Dragger>
-
-          {uploadMode === 'supplier' && (
-            <div>
-              <div style={{ marginBottom: 4, fontSize: 13 }}>
-                私信授权凭证压缩包
-                .zip（选填，图片名对应表格截图列/账号ID/昵称自动匹配）
-              </div>
-              <Upload
-                accept=".zip"
-                maxCount={1}
-                fileList={
-                  imagesZip
-                    ? [{ uid: 'zip', name: imagesZip.name, status: 'done' }]
-                    : []
-                }
-                onChange={(info) => {
-                  if (info.fileList.length === 0) setImagesZip(null);
-                }}
-                beforeUpload={(f) => {
-                  setImagesZip(f);
-                  return false;
-                }}
-              >
-                <Button>选择 .zip 私信截图包（可选）</Button>
-              </Upload>
-            </div>
-          )}
         </Flex>
       </Modal>
 
@@ -1323,32 +1382,46 @@ const QuarkAuthPage: React.FC = () => {
         />
       </Drawer>
 
-      {/* 授权详情与修改抽屉 */}
+      {/* 授权详情抽屉 */}
       <Drawer
         title={
           detailRow
-            ? `${editingDetail ? '修改授权档案' : '授权档案详情'}：${detailRow.externalNickname || detailRow.quarkNickname}`
+            ? `授权档案详情：${detailRow.externalNickname || detailRow.quarkNickname}`
             : '档案详情'
         }
         size={640}
         open={Boolean(detailRow)}
         onClose={() => setDetailRow(null)}
         extra={
-          detailRow &&
-          access.canDeleteData && (
-            <Popconfirm
-              title="确认删除该条授权档案？"
-              onConfirm={async () => {
-                await novelApi.deleteQuarkAuth(detailRow.id);
-                message.success('档案已删除');
-                setDetailRow(null);
-                await refreshAll();
-              }}
-            >
-              <Button danger size="small">
-                删除档案
-              </Button>
-            </Popconfirm>
+          detailRow && (
+            <Space size={8}>
+              {access.canQuarkInternalAudit && (
+                <Button
+                  size="small"
+                  type="primary"
+                  onClick={() => {
+                    setEditModalRow(detailRow);
+                  }}
+                >
+                  修改档案
+                </Button>
+              )}
+              {access.canDeleteData && (
+                <Popconfirm
+                  title="确认删除该条授权档案？"
+                  onConfirm={async () => {
+                    await novelApi.deleteQuarkAuth(detailRow.id);
+                    message.success('档案已删除');
+                    setDetailRow(null);
+                    await refreshAll();
+                  }}
+                >
+                  <Button danger size="small">
+                    删除档案
+                  </Button>
+                </Popconfirm>
+              )}
+            </Space>
           )
         }
       >
@@ -1406,72 +1479,6 @@ const QuarkAuthPage: React.FC = () => {
               </Descriptions.Item>
             </Descriptions>
 
-            {detailRow.screenshotUrl && (
-              <Card size="small" title="私信授权凭证截图">
-                <Image
-                  src={
-                    detailRow.screenshotUrl.startsWith('/api/')
-                      ? buildAuthedDownloadUrl(detailRow.screenshotUrl)
-                      : detailRow.screenshotUrl
-                  }
-                  referrerPolicy="no-referrer"
-                  alt="授权凭证截图"
-                  style={{ maxHeight: 280, borderRadius: 8 }}
-                />
-              </Card>
-            )}
-
-            {editingDetail && access.canQuarkInternalAudit && (
-              <Card size="small" title="人工修改等级与内部审核状态">
-                <ModalForm<{
-                  accountLevel: string;
-                  auditStatus: string;
-                  auditNote: string;
-                }>
-                  submitter={{
-                    searchConfig: { submitText: '保存修改' },
-                  }}
-                  trigger={<Button type="primary">打开修改面板</Button>}
-                  initialValues={{
-                    accountLevel: detailRow.accountLevel || '',
-                    auditStatus: detailRow.auditStatus || 'approved',
-                    auditNote: detailRow.auditNote || '',
-                  }}
-                  onFinish={async (vals) => {
-                    await novelApi.auditQuarkAuth(detailRow.id, vals);
-                    message.success('授权状态与等级已更新');
-                    setDetailRow(null);
-                    await refreshAll();
-                    return true;
-                  }}
-                >
-                  <ProFormSelect
-                    name="accountLevel"
-                    label="人工指定账号等级（保存后锁定不被自动校准覆盖）"
-                    options={[
-                      { label: '不指定', value: '' },
-                      { label: 'S', value: 'S' },
-                      { label: 'A', value: 'A' },
-                      { label: 'B', value: 'B' },
-                      { label: 'C', value: 'C' },
-                      { label: 'D', value: 'D' },
-                      { label: '25年账号', value: '25年账号' },
-                    ]}
-                  />
-                  <ProFormSelect
-                    name="auditStatus"
-                    label="内部审核结论"
-                    options={[
-                      { label: '已通过', value: 'approved' },
-                      { label: '待审核', value: 'pending' },
-                      { label: '已驳回', value: 'rejected' },
-                    ]}
-                  />
-                  <ProFormText name="auditNote" label="审核备注" />
-                </ModalForm>
-              </Card>
-            )}
-
             <Card size="small" title="流转与同步轨迹">
               {events.length === 0 ? (
                 <Text type="secondary">暂无轨迹</Text>
@@ -1500,6 +1507,170 @@ const QuarkAuthPage: React.FC = () => {
           </Flex>
         )}
       </Drawer>
+
+      {/* 全字段居中编辑弹窗（仅贝壳内部可见） */}
+      <ModalForm<Partial<QuarkAuthItem>>
+        key={editModalRow ? `edit-auth-${editModalRow.id}` : 'edit-auth-closed'}
+        title={
+          editModalRow
+            ? `修改授权档案：${editModalRow.externalNickname || editModalRow.quarkNickname}`
+            : '修改授权档案'
+        }
+        open={Boolean(editModalRow)}
+        onOpenChange={(open) => !open && setEditModalRow(null)}
+        width={640}
+        modalProps={{ centered: true, destroyOnHidden: true }}
+        initialValues={
+          editModalRow
+            ? {
+                submitAuthAt: editModalRow.submitAuthAt || '',
+                linkedAt: editModalRow.linkedAt || '',
+                authDouyin: editModalRow.authDouyin || '',
+                authXiaohongshu: editModalRow.authXiaohongshu || '',
+                authDianping: editModalRow.authDianping || '',
+                authCtrip: editModalRow.authCtrip || '',
+                customerLevel: editModalRow.customerLevel || '',
+                accountLevel: editModalRow.accountLevel || '',
+                accountLevelManual: Boolean(editModalRow.accountLevelManual),
+                auditStatus: editModalRow.auditStatus || 'approved',
+                auditNote: editModalRow.auditNote || '',
+              }
+            : undefined
+        }
+        onFinish={async (vals) => {
+          if (!editModalRow) return false;
+          await novelApi.updateQuarkAuth(editModalRow.id, vals);
+          message.success('授权档案已更新');
+          setEditModalRow(null);
+          setDetailRow(null);
+          await refreshAll();
+          return true;
+        }}
+      >
+        <Row gutter={12}>
+          <Col span={12}>
+            <ProFormText
+              name="submitAuthAt"
+              label="提交授权时间"
+              placeholder="YYYY-MM-DD HH:mm:ss"
+            />
+          </Col>
+          <Col span={12}>
+            <ProFormText
+              name="linkedAt"
+              label="后台关联时间"
+              placeholder="YYYY-MM-DD HH:mm:ss 或留空"
+            />
+          </Col>
+        </Row>
+        <Row gutter={12}>
+          <Col span={12}>
+            <ProFormSelect
+              name="authDouyin"
+              label="抖音渠道授权"
+              options={[
+                { label: '未回传 / 空', value: '' },
+                { label: '授权中', value: '授权中' },
+                { label: '授权成功', value: '授权成功' },
+                { label: '授权失败', value: '授权失败' },
+                { label: '解除授权', value: '解除授权' },
+              ]}
+            />
+          </Col>
+          <Col span={12}>
+            <ProFormSelect
+              name="authXiaohongshu"
+              label="小红书渠道授权"
+              options={[
+                { label: '未回传 / 空', value: '' },
+                { label: '授权中', value: '授权中' },
+                { label: '授权成功', value: '授权成功' },
+                { label: '授权失败', value: '授权失败' },
+                { label: '解除授权', value: '解除授权' },
+              ]}
+            />
+          </Col>
+        </Row>
+        <Row gutter={12}>
+          <Col span={12}>
+            <ProFormSelect
+              name="authDianping"
+              label="大众点评授权"
+              options={[
+                { label: '未回传 / 空', value: '' },
+                { label: '授权中', value: '授权中' },
+                { label: '授权成功', value: '授权成功' },
+                { label: '授权失败', value: '授权失败' },
+                { label: '解除授权', value: '解除授权' },
+              ]}
+            />
+          </Col>
+          <Col span={12}>
+            <ProFormSelect
+              name="authCtrip"
+              label="携程渠道授权"
+              options={[
+                { label: '未回传 / 空', value: '' },
+                { label: '授权中', value: '授权中' },
+                { label: '授权成功', value: '授权成功' },
+                { label: '授权失败', value: '授权失败' },
+                { label: '解除授权', value: '解除授权' },
+              ]}
+            />
+          </Col>
+        </Row>
+        <Row gutter={12}>
+          <Col span={8}>
+            <ProFormSelect
+              name="customerLevel"
+              label="客户评级"
+              options={[
+                { label: '未定级', value: '' },
+                { label: 'SA', value: 'SA' },
+                { label: 'S', value: 'S' },
+                { label: 'A', value: 'A' },
+                { label: 'B', value: 'B' },
+                { label: 'C', value: 'C' },
+                { label: 'D', value: 'D' },
+              ]}
+            />
+          </Col>
+          <Col span={8}>
+            <ProFormSelect
+              name="accountLevel"
+              label="账号等级"
+              options={[
+                { label: '不指定', value: '' },
+                { label: 'S', value: 'S' },
+                { label: 'A', value: 'A' },
+                { label: 'B', value: 'B' },
+                { label: 'C', value: 'C' },
+                { label: 'D', value: 'D' },
+                { label: '25年账号', value: '25年账号' },
+              ]}
+            />
+          </Col>
+          <Col span={8}>
+            <ProFormSwitch name="accountLevelManual" label="人工锁定等级" />
+          </Col>
+        </Row>
+        <Row gutter={12}>
+          <Col span={8}>
+            <ProFormSelect
+              name="auditStatus"
+              label="内部审核结论"
+              options={[
+                { label: '已通过', value: 'approved' },
+                { label: '待审核', value: 'pending' },
+                { label: '已驳回', value: 'rejected' },
+              ]}
+            />
+          </Col>
+          <Col span={16}>
+            <ProFormText name="auditNote" label="审核备注" />
+          </Col>
+        </Row>
+      </ModalForm>
     </PageContainer>
   );
 };

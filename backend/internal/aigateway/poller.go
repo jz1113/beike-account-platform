@@ -1,0 +1,325 @@
+package aigateway
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
+)
+
+// StartBackgroundPoller 启动后台异步任务轮询协程，自动追踪所有 RUNNING/PENDING 的绘图与视频任务
+func StartBackgroundPoller(ctx context.Context, st *store.Store) {
+	go func() {
+		ticker := time.NewTicker(4 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				tasks, err := st.ListPendingAiTasks(20)
+				if err != nil || len(tasks) == 0 {
+					continue
+				}
+				now := time.Now().UnixMilli()
+				for i := range tasks {
+					t := tasks[i]
+					if t.LastPolledAt > 0 && now-t.LastPolledAt < 3500 {
+						continue
+					}
+					_, _ = RefreshAiTask(ctx, st, &t)
+				}
+			}
+		}
+	}()
+}
+
+// RefreshAiTask 主动向对应上游站点查询一次最新任务状态并持久化更新
+func RefreshAiTask(ctx context.Context, st *store.Store, task *model.AiTask) (*model.AiTask, error) {
+	if task == nil || (task.Status != "PENDING" && task.Status != "RUNNING") {
+		return task, nil
+	}
+	if strings.TrimSpace(task.UpstreamTaskID) == "" {
+		return task, nil
+	}
+	sites, err := st.ListAiProviderSites(true)
+	if err != nil {
+		return task, err
+	}
+	siteMap := buildSiteSummaryMap(sites)
+	site, ok := siteMap[task.SiteID]
+	if !ok || strings.TrimSpace(site.APIKey) == "" {
+		return task, nil
+	}
+
+	pollURLs := buildCandidatePollURLs(task, site)
+	task.PollCount++
+	task.LastPolledAt = time.Now().UnixMilli()
+
+	for _, ep := range pollURLs {
+		status, raw, callErr := doHTTPJSON(ctx, http.MethodGet, ep, map[string]string{
+			"Authorization": "Bearer " + site.APIKey,
+		}, nil, 15*time.Second)
+		if callErr != nil || status >= 500 {
+			continue
+		}
+		if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
+			continue
+		}
+		var parsed map[string]any
+		if json.Unmarshal(raw, &parsed) != nil {
+			continue
+		}
+		task.PollURL = ep
+		task.RawResponse = truncateString(string(raw), 8000)
+
+		if task.Modality == "image" {
+			applyImagePollResult(st, task, parsed)
+		} else {
+			applyVideoPollResult(ctx, site, task, parsed)
+		}
+		if task.Status == "SUCCEEDED" || task.Status == "FAILED" {
+			task.DurationMs = time.Now().UnixMilli() - task.CreatedAt
+		}
+		_ = st.SaveAiTask(*task)
+		return task, nil
+	}
+
+	_ = st.SaveAiTask(*task)
+	return task, nil
+}
+
+func buildCandidatePollURLs(task *model.AiTask, site model.AiProviderSite) []string {
+	var urls []string
+	if strings.TrimSpace(task.PollURL) != "" {
+		urls = append(urls, strings.ReplaceAll(task.PollURL, "{taskId}", url.PathEscape(task.UpstreamTaskID)))
+	}
+	root := normalizeRootURL(site.BaseURL)
+	tid := url.PathEscape(task.UpstreamTaskID)
+	if task.Modality == "image" {
+		urls = append(urls,
+			root+"/v1/images/tasks/"+tid,
+			root+"/v1/tasks/"+tid,
+		)
+	} else {
+		family := VideoFamily(task.ModelID)
+		switch family {
+		case "sandai":
+			urls = append(urls,
+				root+"/v2/generations/"+tid,
+				root+"/compatible/ark/api/v3/contents/generations/tasks/"+tid,
+			)
+		case "wan":
+			urls = append(urls,
+				root+"/api/v1/tasks/"+tid,
+				root+"/qwen/api/v1/tasks/"+tid,
+				root+"/wan/api/v1/tasks/"+tid,
+				root+"/v2/videos/generations/"+tid,
+			)
+		case "minimax":
+			urls = append(urls,
+				root+"/v2/query/video_generation/"+tid,
+				root+"/minimax/v2/query/video_generation/"+tid,
+				root+"/v1/videos/"+tid,
+				root+"/v2/videos/generations/"+tid,
+			)
+		case "seedance":
+			urls = append(urls,
+				root+"/api/v3/contents/generations/tasks/"+tid,
+				root+"/seedance/v3/contents/generations/tasks/"+tid,
+				root+"/v2/videos/generations/"+tid,
+				root+"/v1/videos/"+tid,
+			)
+		default:
+			urls = append(urls,
+				root+"/v2/videos/generations/"+tid,
+				root+"/v1/videos/"+tid,
+			)
+		}
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, len(urls))
+	for _, u := range urls {
+		if u != "" && !seen[u] {
+			seen[u] = true
+			out = append(out, u)
+		}
+	}
+	return out
+}
+
+func applyImagePollResult(st *store.Store, task *model.AiTask, parsed map[string]any) {
+	node := unwrapTaskNode(parsed)
+	rawStatus := strings.ToUpper(firstNonEmptyString(node, "status", "task_status", "state"))
+	if rawStatus == "" {
+		rawStatus = strings.ToUpper(firstNonEmptyString(parsed, "status", "task_status", "state"))
+	}
+
+	_, urls := extractImageOutcome(node, st.DataDir())
+	if len(urls) == 0 {
+		_, urls = extractImageOutcome(parsed, st.DataDir())
+	}
+	if len(urls) > 0 || isDoneStatus(rawStatus) {
+		if len(urls) > 0 {
+			task.Status = "SUCCEEDED"
+			task.Progress = "100%"
+			task.ResultURLs = urls
+			return
+		}
+	}
+	if isFailedStatus(rawStatus) {
+		task.Status = "FAILED"
+		task.Progress = "0%"
+		task.ErrorMsg = ExtractUpstreamError(node, nil, 500)
+		return
+	}
+	task.Status = "RUNNING"
+	if p := firstNonEmptyString(node, "progress"); p != "" {
+		task.Progress = p
+	}
+}
+
+func applyVideoPollResult(ctx context.Context, site model.AiProviderSite, task *model.AiTask, parsed map[string]any) {
+	node := unwrapTaskNode(parsed)
+	rawStatus := strings.ToUpper(firstNonEmptyString(node, "task_status", "status", "state"))
+	if rawStatus == "" {
+		rawStatus = strings.ToUpper(firstNonEmptyString(parsed, "task_status", "status", "state"))
+	}
+
+	videoURL := extractVideoResultURL(parsed, node)
+	// MiniMax 官方 /v2/query/video_generation 若返回 file_id，再调 /v1/files/retrieve 换取 download_url
+	if videoURL == "" && VideoFamily(task.ModelID) == "minimax" {
+		if fileID := firstNonEmptyString(node, "file_id"); fileID != "" {
+			videoURL = fetchMiniMaxFileURL(ctx, site, fileID)
+		} else if fileID := firstNonEmptyString(parsed, "file_id"); fileID != "" {
+			videoURL = fetchMiniMaxFileURL(ctx, site, fileID)
+		}
+	}
+
+	if isFailedStatus(rawStatus) {
+		task.Status = "FAILED"
+		task.Progress = "0%"
+		task.ErrorMsg = ExtractUpstreamError(node, nil, 500)
+		return
+	}
+	if videoURL != "" {
+		task.Status = "SUCCEEDED"
+		task.Progress = "100%"
+		task.ResultURLs = []string{videoURL}
+		return
+	}
+	if isDoneStatus(rawStatus) {
+		task.Progress = "95%"
+		return
+	}
+	task.Status = "RUNNING"
+	if p := firstNonEmptyString(node, "progress"); p != "" {
+		task.Progress = p
+	}
+}
+
+func fetchMiniMaxFileURL(ctx context.Context, site model.AiProviderSite, fileID string) string {
+	ep := normalizeRootURL(site.BaseURL) + "/v1/files/retrieve?file_id=" + url.QueryEscape(fileID)
+	status, raw, err := doHTTPJSON(ctx, http.MethodGet, ep, map[string]string{
+		"Authorization": "Bearer " + site.APIKey,
+	}, nil, 10*time.Second)
+	if err != nil || status < 200 || status >= 300 {
+		return ""
+	}
+	var res struct {
+		File struct {
+			DownloadURL string `json:"download_url"`
+		} `json:"file"`
+		DownloadURL string `json:"download_url"`
+	}
+	if json.Unmarshal(raw, &res) == nil {
+		if res.File.DownloadURL != "" {
+			return res.File.DownloadURL
+		}
+		return res.DownloadURL
+	}
+	return ""
+}
+
+func unwrapTaskNode(data map[string]any) map[string]any {
+	for _, k := range []string{"task", "data", "output"} {
+		if sub, ok := data[k].(map[string]any); ok {
+			return sub
+		}
+	}
+	return data
+}
+
+func extractVideoResultURL(roots ...map[string]any) string {
+	for _, r := range roots {
+		if r == nil {
+			continue
+		}
+		if u := firstNonEmptyString(r, "video_url", "videoUrl", "url"); strings.HasPrefix(u, "http") {
+			return u
+		}
+		if out, ok := r["output"].(map[string]any); ok {
+			if u := firstNonEmptyString(out, "videoUrl", "video_url", "url"); strings.HasPrefix(u, "http") {
+				return u
+			}
+		}
+		if s, ok := r["output"].(string); ok && strings.HasPrefix(strings.TrimSpace(s), "http") {
+			return strings.TrimSpace(s)
+		}
+		if content, ok := r["content"].(map[string]any); ok {
+			if u := firstNonEmptyString(content, "video_url", "videoUrl", "url"); strings.HasPrefix(u, "http") {
+				return u
+			}
+		}
+		if vid, ok := r["video"].(map[string]any); ok {
+			if u := firstNonEmptyString(vid, "url", "video_url"); strings.HasPrefix(u, "http") {
+				return u
+			}
+		}
+		if outputs, ok := r["outputs"].([]any); ok {
+			for _, it := range outputs {
+				if obj, ok := it.(map[string]any); ok {
+					if u := firstNonEmptyString(obj, "url", "video_url"); strings.HasPrefix(u, "http") {
+						return u
+					}
+				}
+			}
+		}
+		if tr, ok := r["task_result"].(map[string]any); ok {
+			if u := firstNonEmptyString(tr, "video_url", "url"); strings.HasPrefix(u, "http") {
+				return u
+			}
+			if vids, ok := tr["videos"].([]any); ok && len(vids) > 0 {
+				if v0, ok := vids[0].(map[string]any); ok {
+					if u := firstNonEmptyString(v0, "url", "video_url"); strings.HasPrefix(u, "http") {
+						return u
+					}
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func isDoneStatus(s string) bool {
+	switch s {
+	case "SUCCESS", "SUCCEEDED", "COMPLETED", "FINISHED", "DONE", "SUCCEED":
+		return true
+	default:
+		return false
+	}
+}
+
+func isFailedStatus(s string) bool {
+	switch s {
+	case "FAIL", "FAILED", "FAILURE", "ERROR", "CANCELED", "CANCELLED":
+		return true
+	default:
+		return false
+	}
+}

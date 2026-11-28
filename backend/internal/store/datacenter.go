@@ -3,33 +3,185 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"meituan-novel-backend/internal/model"
 )
 
-// ==================== 数据中心（中台：真实文件级存储） ====================
+// ==================== AI效能中心（Skill技能 & AI数据库真实文件存储） ====================
+
+var validAiProjectOrder = []string{"quark_account", "meituan_novel", "jd_graphic", "jd_video"}
+
+var aiProjectLabelMap = map[string]string{
+	"quark_account": "阿里 · 夸克引入",
+	"meituan_novel": "美团 · 美团小说",
+	"jd_graphic":    "京东 · 京东图文",
+	"jd_video":      "京东 · 京东视频",
+}
+
+// NormalizeAiCenterScope 统一归一化「全局通用」与「指定子项目」作用域及可读标签
+func NormalizeAiCenterScope(scopeType string, projectKeys []string, bizScope string) (string, []string, string) {
+	seen := make(map[string]bool)
+	cleaned := make([]string, 0, len(projectKeys))
+	for _, raw := range projectKeys {
+		k := strings.TrimSpace(raw)
+		if _, ok := aiProjectLabelMap[k]; ok && !seen[k] {
+			seen[k] = true
+			cleaned = append(cleaned, k)
+		}
+	}
+	if len(cleaned) == 0 && strings.TrimSpace(scopeType) != "global" {
+		bs := strings.TrimSpace(bizScope)
+		switch {
+		case strings.Contains(bs, "夸克"):
+			cleaned = append(cleaned, "quark_account")
+		case strings.Contains(bs, "美团") || strings.Contains(bs, "小说"):
+			cleaned = append(cleaned, "meituan_novel")
+		case strings.Contains(bs, "图文"):
+			cleaned = append(cleaned, "jd_graphic")
+		case strings.Contains(bs, "视频"):
+			cleaned = append(cleaned, "jd_video")
+		}
+	}
+	st := strings.TrimSpace(scopeType)
+	if st != "global" && st != "project" {
+		if len(cleaned) > 0 {
+			st = "project"
+		} else {
+			st = "global"
+		}
+	}
+	if st == "global" || len(cleaned) == 0 {
+		return "global", []string{}, "全局通用"
+	}
+	// 按标准业务序稳定排序
+	ordered := make([]string, 0, len(cleaned))
+	cleanSet := make(map[string]bool, len(cleaned))
+	for _, k := range cleaned {
+		cleanSet[k] = true
+	}
+	for _, k := range validAiProjectOrder {
+		if cleanSet[k] {
+			ordered = append(ordered, k)
+		}
+	}
+	labels := make([]string, 0, len(ordered))
+	for _, k := range ordered {
+		labels = append(labels, aiProjectLabelMap[k])
+	}
+	return "project", ordered, strings.Join(labels, " / ")
+}
+
+func splitProjectKeysCSV(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
+
+var validAiCapabilityOrder = []string{"multimodal", "image", "video", "skill_agent", "ai_databank"}
+
+var validAiCapabilitySet = map[string]bool{
+	"multimodal":  true,
+	"image":       true,
+	"video":       true,
+	"skill_agent": true,
+	"ai_databank": true,
+}
+
+// NormalizeAiCapabilities 按标准序去重归一化 AI 能力枚举列表
+func NormalizeAiCapabilities(raw []string) []string {
+	seen := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		k := strings.ToLower(strings.TrimSpace(item))
+		if validAiCapabilitySet[k] {
+			seen[k] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for _, k := range validAiCapabilityOrder {
+		if seen[k] {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+// InferSkillCapabilities 根据显式勾选或内置工具推断 Skill 所需 AI 能力标签
+func InferSkillCapabilities(explicit []string, builtinTools []string) []string {
+	caps := append([]string{}, explicit...)
+	for _, bt := range builtinTools {
+		switch bt {
+		case "generate_image":
+			caps = append(caps, "image")
+		case "generate_video":
+			caps = append(caps, "video")
+		case "search_ai_database":
+			caps = append(caps, "ai_databank")
+		case "run_skill_script", "query_business_snapshot":
+			caps = append(caps, "skill_agent")
+		}
+	}
+	norm := NormalizeAiCapabilities(caps)
+	if len(norm) == 0 {
+		return []string{"multimodal"}
+	}
+	return norm
+}
+
+const skillCols = `id, skill_code, name, scope_type, project_keys, biz_scope, version, description, trigger_desc, auto_invoke, prompt_content, linked_material_ids, builtin_tools_json, capabilities_json, required_tools_json, env_status, env_dir, env_log, env_updated_at, storage_dir, files_json, file_count, total_size, enabled, updated_by, updated_at`
 
 func scanCenterSkill(scanner interface{ Scan(dest ...any) error }) (model.CenterSkill, error) {
 	var sk model.CenterSkill
-	var filesJSON string
-	var en int
+	var projCSV, linkedJSON, builtinJSON, capsJSON, reqToolsJSON, filesJSON string
+	var autoInv, en int
 	err := scanner.Scan(
-		&sk.ID, &sk.SkillCode, &sk.Name, &sk.BizScope, &sk.Version,
-		&sk.Description, &sk.PromptContent, &sk.StorageDir, &filesJSON,
-		&sk.FileCount, &sk.TotalSize, &en, &sk.UpdatedBy, &sk.UpdatedAt,
+		&sk.ID, &sk.SkillCode, &sk.Name, &sk.ScopeType, &projCSV, &sk.BizScope,
+		&sk.Version, &sk.Description, &sk.TriggerDesc, &autoInv, &sk.PromptContent,
+		&linkedJSON, &builtinJSON, &capsJSON, &reqToolsJSON,
+		&sk.EnvStatus, &sk.EnvDir, &sk.EnvLog, &sk.EnvUpdatedAt,
+		&sk.StorageDir, &filesJSON, &sk.FileCount, &sk.TotalSize,
+		&en, &sk.UpdatedBy, &sk.UpdatedAt,
 	)
+	sk.AutoInvoke = autoInv == 1
 	sk.Enabled = en == 1
+	sk.ScopeType, sk.ProjectKeys, sk.BizScope = NormalizeAiCenterScope(sk.ScopeType, splitProjectKeysCSV(projCSV), sk.BizScope)
+	_ = json.Unmarshal([]byte(linkedJSON), &sk.LinkedMaterialIDs)
+	if sk.LinkedMaterialIDs == nil {
+		sk.LinkedMaterialIDs = []int64{}
+	}
+	_ = json.Unmarshal([]byte(builtinJSON), &sk.BuiltinTools)
+	if sk.BuiltinTools == nil {
+		sk.BuiltinTools = []string{}
+	}
+	var rawCaps []string
+	_ = json.Unmarshal([]byte(capsJSON), &rawCaps)
+	sk.Capabilities = InferSkillCapabilities(rawCaps, sk.BuiltinTools)
+	_ = json.Unmarshal([]byte(reqToolsJSON), &sk.RequiredTools)
+	if sk.RequiredTools == nil {
+		sk.RequiredTools = []model.SkillToolSpec{}
+	}
 	_ = json.Unmarshal([]byte(filesJSON), &sk.Files)
 	if sk.Files == nil {
 		sk.Files = []model.SkillFileEntry{}
 	}
+	if sk.EnvStatus == "" {
+		sk.EnvStatus = "none"
+	}
 	return sk, err
 }
-
-const skillCols = `id, skill_code, name, biz_scope, version, description, prompt_content, storage_dir, files_json, file_count, total_size, enabled, updated_by, updated_at`
 
 func (s *Store) ListCenterSkills() ([]model.CenterSkill, error) {
 	rows, err := s.db.Query(`SELECT ` + skillCols + ` FROM center_skills ORDER BY updated_at DESC`)
@@ -68,9 +220,28 @@ func (s *Store) GetCenterSkillByCode(code string) (*model.CenterSkill, error) {
 
 func (s *Store) SaveCenterSkill(sk model.CenterSkill) (int64, error) {
 	now := time.Now().UnixMilli()
+	sk.ScopeType, sk.ProjectKeys, sk.BizScope = NormalizeAiCenterScope(sk.ScopeType, sk.ProjectKeys, sk.BizScope)
+	projCSV := strings.Join(sk.ProjectKeys, ",")
+	if sk.LinkedMaterialIDs == nil {
+		sk.LinkedMaterialIDs = []int64{}
+	}
+	if sk.BuiltinTools == nil {
+		sk.BuiltinTools = []string{}
+	}
+	if sk.RequiredTools == nil {
+		sk.RequiredTools = []model.SkillToolSpec{}
+	}
 	if sk.Files == nil {
 		sk.Files = []model.SkillFileEntry{}
 	}
+	if sk.EnvStatus == "" {
+		sk.EnvStatus = "none"
+	}
+	sk.Capabilities = InferSkillCapabilities(sk.Capabilities, sk.BuiltinTools)
+	linkedB, _ := json.Marshal(sk.LinkedMaterialIDs)
+	builtinB, _ := json.Marshal(sk.BuiltinTools)
+	capsB, _ := json.Marshal(sk.Capabilities)
+	reqToolsB, _ := json.Marshal(sk.RequiredTools)
 	fb, _ := json.Marshal(sk.Files)
 	sk.FileCount = len(sk.Files)
 	var total int64
@@ -82,14 +253,18 @@ func (s *Store) SaveCenterSkill(sk model.CenterSkill) (int64, error) {
 	if sk.ID > 0 {
 		_, err := s.db.Exec(`
 			UPDATE center_skills
-			SET skill_code = ?, name = ?, biz_scope = ?, version = ?, description = ?, prompt_content = ?,
+			SET skill_code = ?, name = ?, scope_type = ?, project_keys = ?, biz_scope = ?, version = ?,
+			    description = ?, trigger_desc = ?, auto_invoke = ?, prompt_content = ?,
+			    linked_material_ids = ?, builtin_tools_json = ?, capabilities_json = ?, required_tools_json = ?,
 			    storage_dir = CASE WHEN ? <> '' THEN ? ELSE storage_dir END,
 			    files_json = CASE WHEN ? > 0 THEN ? ELSE files_json END,
 			    file_count = CASE WHEN ? > 0 THEN ? ELSE file_count END,
 			    total_size = CASE WHEN ? > 0 THEN ? ELSE total_size END,
 			    enabled = ?, updated_by = ?, updated_at = ?
 			WHERE id = ?`,
-			sk.SkillCode, sk.Name, sk.BizScope, sk.Version, sk.Description, sk.PromptContent,
+			sk.SkillCode, sk.Name, sk.ScopeType, projCSV, sk.BizScope, sk.Version,
+			sk.Description, sk.TriggerDesc, boolToInt(sk.AutoInvoke), sk.PromptContent,
+			string(linkedB), string(builtinB), string(capsB), string(reqToolsB),
 			sk.StorageDir, sk.StorageDir,
 			sk.FileCount, string(fb),
 			sk.FileCount, sk.FileCount,
@@ -98,16 +273,36 @@ func (s *Store) SaveCenterSkill(sk model.CenterSkill) (int64, error) {
 		)
 		return sk.ID, err
 	}
-	res, err := s.db.Exec(`
-		INSERT INTO center_skills (skill_code, name, biz_scope, version, description, prompt_content, storage_dir, files_json, file_count, total_size, enabled, updated_by, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		sk.SkillCode, sk.Name, sk.BizScope, sk.Version, sk.Description, sk.PromptContent,
+	return s.db.InsertReturningID(`
+		INSERT INTO center_skills (
+			skill_code, name, scope_type, project_keys, biz_scope, version,
+			description, trigger_desc, auto_invoke, prompt_content,
+			linked_material_ids, builtin_tools_json, capabilities_json, required_tools_json,
+			env_status, env_dir, env_log, env_updated_at,
+			storage_dir, files_json, file_count, total_size, enabled, updated_by, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		sk.SkillCode, sk.Name, sk.ScopeType, projCSV, sk.BizScope, sk.Version,
+		sk.Description, sk.TriggerDesc, boolToInt(sk.AutoInvoke), sk.PromptContent,
+		string(linkedB), string(builtinB), string(capsB), string(reqToolsB),
+		sk.EnvStatus, sk.EnvDir, sk.EnvLog, sk.EnvUpdatedAt,
 		sk.StorageDir, string(fb), sk.FileCount, sk.TotalSize, boolToInt(sk.Enabled), sk.UpdatedBy, now,
 	)
-	if err != nil {
-		return 0, err
+}
+
+func (s *Store) UpdateCenterSkillEnv(id int64, envStatus, envDir, envLog string, requiredTools []model.SkillToolSpec) error {
+	now := time.Now().UnixMilli()
+	if requiredTools == nil {
+		requiredTools = []model.SkillToolSpec{}
 	}
-	return res.LastInsertId()
+	reqB, _ := json.Marshal(requiredTools)
+	_, err := s.db.Exec(`
+		UPDATE center_skills
+		SET env_status = ?, env_dir = CASE WHEN ? <> '' THEN ? ELSE env_dir END,
+		    env_log = ?, env_updated_at = ?, required_tools_json = ?
+		WHERE id = ?`,
+		envStatus, envDir, envDir, envLog, now, string(reqB), id,
+	)
+	return err
 }
 
 func (s *Store) DeleteCenterSkill(id int64) error {
@@ -115,21 +310,57 @@ func (s *Store) DeleteCenterSkill(id int64) error {
 	if _, err := s.db.Exec(`DELETE FROM center_skills WHERE id = ?`, id); err != nil {
 		return err
 	}
-	if existing != nil && existing.StorageDir != "" && strings.HasPrefix(existing.StorageDir, s.dataDir) {
-		_ = os.RemoveAll(existing.StorageDir)
+	if existing != nil {
+		if existing.StorageDir != "" && strings.HasPrefix(existing.StorageDir, s.dataDir) {
+			_ = os.RemoveAll(existing.StorageDir)
+		}
+		if existing.EnvDir != "" && strings.HasPrefix(existing.EnvDir, s.dataDir) {
+			_ = os.RemoveAll(existing.EnvDir)
+		}
 	}
 	return nil
 }
 
-const matCols = `id, title, biz_scope, category, tags, summary, content, file_name, file_path, mime_type, file_size, file_sha256, updated_by, updated_at`
+const matCols = `id, asset_code, title, scope_type, project_keys, biz_scope, category, tags, summary, content, full_text, file_name, file_path, mime_type, file_size, file_sha256, updated_by, updated_at`
 
 func scanCenterMaterial(scanner interface{ Scan(dest ...any) error }) (model.CenterMaterial, error) {
 	var m model.CenterMaterial
+	var projCSV string
 	err := scanner.Scan(
-		&m.ID, &m.Title, &m.BizScope, &m.Category, &m.Tags, &m.Summary, &m.Content,
+		&m.ID, &m.AssetCode, &m.Title, &m.ScopeType, &projCSV, &m.BizScope,
+		&m.Category, &m.Tags, &m.Summary, &m.Content, &m.FullText,
 		&m.FileName, &m.FilePath, &m.MimeType, &m.FileSize, &m.FileSha256, &m.UpdatedBy, &m.UpdatedAt,
 	)
+	m.ScopeType, m.ProjectKeys, m.BizScope = NormalizeAiCenterScope(m.ScopeType, splitProjectKeysCSV(projCSV), m.BizScope)
+	txt := m.FullText
+	if txt == "" {
+		txt = m.Content
+	}
+	m.IndexedChars = utf8.RuneCountInString(txt)
+	m.LinkedSkillNames = []string{}
 	return m, err
+}
+
+func (s *Store) loadMaterialSkillLinks() map[int64][]string {
+	links := make(map[int64][]string)
+	rows, err := s.db.Query(`SELECT name, linked_material_ids FROM center_skills ORDER BY id ASC`)
+	if err != nil {
+		return links
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name, idsJSON string
+		if rows.Scan(&name, &idsJSON) != nil {
+			continue
+		}
+		var ids []int64
+		if json.Unmarshal([]byte(idsJSON), &ids) == nil {
+			for _, mid := range ids {
+				links[mid] = append(links[mid], name)
+			}
+		}
+	}
+	return links
 }
 
 func (s *Store) ListCenterMaterials() ([]model.CenterMaterial, error) {
@@ -146,6 +377,13 @@ func (s *Store) ListCenterMaterials() ([]model.CenterMaterial, error) {
 		}
 		list = append(list, m)
 	}
+	links := s.loadMaterialSkillLinks()
+	for i := range list {
+		if names, ok := links[list[i].ID]; ok {
+			list[i].LinkedSkillCount = len(names)
+			list[i].LinkedSkillNames = names
+		}
+	}
 	return list, nil
 }
 
@@ -155,11 +393,24 @@ func (s *Store) GetCenterMaterial(id int64) (*model.CenterMaterial, error) {
 	if err != nil {
 		return nil, err
 	}
+	links := s.loadMaterialSkillLinks()
+	if names, ok := links[m.ID]; ok {
+		m.LinkedSkillCount = len(names)
+		m.LinkedSkillNames = names
+	}
 	return &m, nil
 }
 
 func (s *Store) SaveCenterMaterial(m model.CenterMaterial) (int64, error) {
 	now := time.Now().UnixMilli()
+	m.ScopeType, m.ProjectKeys, m.BizScope = NormalizeAiCenterScope(m.ScopeType, m.ProjectKeys, m.BizScope)
+	projCSV := strings.Join(m.ProjectKeys, ",")
+	if strings.TrimSpace(m.FullText) == "" && strings.TrimSpace(m.Content) != "" {
+		m.FullText = m.Content
+	}
+	if strings.TrimSpace(m.AssetCode) == "" {
+		m.AssetCode = fmt.Sprintf("mat-%d", now)
+	}
 	if m.ID > 0 {
 		existing, _ := s.GetCenterMaterial(m.ID)
 		if m.FilePath != "" && existing != nil && existing.FilePath != "" && existing.FilePath != m.FilePath && strings.HasPrefix(existing.FilePath, s.dataDir) {
@@ -167,7 +418,9 @@ func (s *Store) SaveCenterMaterial(m model.CenterMaterial) (int64, error) {
 		}
 		_, err := s.db.Exec(`
 			UPDATE center_materials
-			SET title = ?, biz_scope = ?, category = ?, tags = ?, summary = ?, content = ?,
+			SET asset_code = ?, title = ?, scope_type = ?, project_keys = ?, biz_scope = ?,
+			    category = ?, tags = ?, summary = ?, content = ?,
+			    full_text = CASE WHEN ? <> '' THEN ? ELSE full_text END,
 			    file_name = CASE WHEN ? <> '' THEN ? ELSE file_name END,
 			    file_path = CASE WHEN ? <> '' THEN ? ELSE file_path END,
 			    mime_type = CASE WHEN ? <> '' THEN ? ELSE mime_type END,
@@ -175,7 +428,9 @@ func (s *Store) SaveCenterMaterial(m model.CenterMaterial) (int64, error) {
 			    file_sha256 = CASE WHEN ? <> '' THEN ? ELSE file_sha256 END,
 			    updated_by = ?, updated_at = ?
 			WHERE id = ?`,
-			m.Title, m.BizScope, m.Category, m.Tags, m.Summary, m.Content,
+			m.AssetCode, m.Title, m.ScopeType, projCSV, m.BizScope,
+			m.Category, m.Tags, m.Summary, m.Content,
+			m.FullText, m.FullText,
 			m.FileName, m.FileName,
 			m.FilePath, m.FilePath,
 			m.MimeType, m.MimeType,
@@ -185,16 +440,16 @@ func (s *Store) SaveCenterMaterial(m model.CenterMaterial) (int64, error) {
 		)
 		return m.ID, err
 	}
-	res, err := s.db.Exec(`
-		INSERT INTO center_materials (title, biz_scope, category, tags, summary, content, file_name, file_path, mime_type, file_size, file_sha256, updated_by, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		m.Title, m.BizScope, m.Category, m.Tags, m.Summary, m.Content,
-		m.FileName, m.FilePath, m.MimeType, m.FileSize, m.FileSha256, m.UpdatedBy, now,
+	return s.db.InsertReturningID(`
+		INSERT INTO center_materials (
+			asset_code, title, scope_type, project_keys, biz_scope, category,
+			tags, summary, content, full_text, file_name, file_path, mime_type,
+			file_size, file_sha256, updated_by, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		m.AssetCode, m.Title, m.ScopeType, projCSV, m.BizScope, m.Category,
+		m.Tags, m.Summary, m.Content, m.FullText, m.FileName, m.FilePath, m.MimeType,
+		m.FileSize, m.FileSha256, m.UpdatedBy, now,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 func (s *Store) DeleteCenterMaterial(id int64) error {
@@ -208,10 +463,460 @@ func (s *Store) DeleteCenterMaterial(id int64) error {
 	return nil
 }
 
-// ==================== 技术中心（API 密钥仓） ====================
+// SearchScopedMaterials 按业务权限范围检索 AI 数据库资产正文与绑定片段
+func (s *Store) SearchScopedMaterials(allowedProjects []string, isAdmin bool, materialIDs []int64, query string, category string, limit int) ([]model.MaterialSearchHit, error) {
+	if limit <= 0 || limit > 20 {
+		limit = 5
+	}
+	all, err := s.ListCenterMaterials()
+	if err != nil {
+		return nil, err
+	}
+	allowSet := make(map[string]bool, len(allowedProjects))
+	for _, p := range allowedProjects {
+		allowSet[p] = true
+	}
+	linkedSet := make(map[int64]bool, len(materialIDs))
+	for _, id := range materialIDs {
+		linkedSet[id] = true
+	}
+	canSee := func(m model.CenterMaterial) bool {
+		if isAdmin || m.ScopeType == "global" {
+			return true
+		}
+		for _, pk := range m.ProjectKeys {
+			if allowSet[pk] {
+				return true
+			}
+		}
+		return false
+	}
+
+	tokens := tokenizeSearchQuery(query)
+	catFilter := strings.TrimSpace(category)
+	hits := make([]model.MaterialSearchHit, 0)
+	for _, m := range all {
+		if !canSee(m) {
+			continue
+		}
+		if catFilter != "" && m.Category != catFilter && !linkedSet[m.ID] {
+			continue
+		}
+		body := m.FullText
+		if body == "" {
+			body = m.Content
+		}
+		score := 0
+		matchedBy := "search"
+		if linkedSet[m.ID] {
+			score += 100
+			matchedBy = "linked"
+		}
+		lowerTitle := strings.ToLower(m.Title + " " + m.AssetCode)
+		lowerTags := strings.ToLower(m.Tags + " " + m.Category + " " + m.Summary)
+		lowerBody := strings.ToLower(body)
+		for _, tok := range tokens {
+			if strings.Contains(lowerTitle, tok) {
+				score += 20
+			}
+			if strings.Contains(lowerTags, tok) {
+				score += 12
+			}
+			if strings.Contains(lowerBody, tok) {
+				score += 6
+			}
+		}
+		if len(tokens) == 0 && !linkedSet[m.ID] {
+			// 无关键词时，若仅按分类过滤也给基础分
+			if catFilter != "" {
+				score += 10
+			} else {
+				continue
+			}
+		}
+		if score == 0 {
+			continue
+		}
+		hits = append(hits, model.MaterialSearchHit{
+			ID:        m.ID,
+			AssetCode: m.AssetCode,
+			Title:     m.Title,
+			ScopeType: m.ScopeType,
+			BizScope:  m.BizScope,
+			Category:  m.Category,
+			Summary:   m.Summary,
+			Snippet:   extractSearchSnippet(body, tokens, 360),
+			Score:     score,
+			MatchedBy: matchedBy,
+		})
+	}
+	sort.SliceStable(hits, func(i, j int) bool {
+		if hits[i].Score != hits[j].Score {
+			return hits[i].Score > hits[j].Score
+		}
+		return hits[i].ID > hits[j].ID
+	})
+	if len(hits) > limit {
+		hits = hits[:limit]
+	}
+	return hits, nil
+}
+
+func tokenizeSearchQuery(q string) []string {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return nil
+	}
+	replacer := strings.NewReplacer(",", " ", "，", " ", "。", " ", "、", " ", "/", " ", "|", " ", "：", " ", ":", " ", "？", " ", "?", " ", "\n", " ", "\t", " ")
+	q = replacer.Replace(q)
+	raw := strings.Fields(q)
+	seen := make(map[string]bool)
+	out := make([]string, 0, len(raw))
+	for _, w := range raw {
+		if utf8.RuneCountInString(w) < 2 {
+			continue
+		}
+		if !seen[w] {
+			seen[w] = true
+			out = append(out, w)
+		}
+		// 对较长连续中文词做 2-gram 切分提升召回率
+		runes := []rune(w)
+		if len(runes) >= 4 && len(runes) <= 24 {
+			for i := 0; i <= len(runes)-2; i++ {
+				bg := string(runes[i : i+2])
+				if !seen[bg] {
+					seen[bg] = true
+					out = append(out, bg)
+				}
+			}
+		}
+	}
+	if len(out) == 0 && q != "" {
+		out = append(out, q)
+	}
+	return out
+}
+
+func extractSearchSnippet(body string, tokens []string, maxRunes int) string {
+	body = strings.TrimSpace(body)
+	if body == "" {
+		return ""
+	}
+	runes := []rune(body)
+	if len(runes) <= maxRunes {
+		return body
+	}
+	lower := strings.ToLower(body)
+	bestBytePos := -1
+	for _, tok := range tokens {
+		if idx := strings.Index(lower, tok); idx >= 0 {
+			bestBytePos = idx
+			break
+		}
+	}
+	if bestBytePos < 0 {
+		return string(runes[:maxRunes]) + "..."
+	}
+	charStart := utf8.RuneCountInString(body[:bestBytePos]) - maxRunes/4
+	if charStart < 0 {
+		charStart = 0
+	}
+	charEnd := charStart + maxRunes
+	if charEnd > len(runes) {
+		charEnd = len(runes)
+	}
+	prefix := ""
+	suffix := ""
+	if charStart > 0 {
+		prefix = "..."
+	}
+	if charEnd < len(runes) {
+		suffix = "..."
+	}
+	return prefix + string(runes[charStart:charEnd]) + suffix
+}
+
+// migrateAiCenterScopesIfNeeded 幂等标准化存量 Skill 与 AI 数据库的作用域、引用编码与全文索引
+func (s *Store) migrateAiCenterScopesIfNeeded() {
+	skills, err := s.ListCenterSkills()
+	if err == nil {
+		for _, sk := range skills {
+			st, keys, label := NormalizeAiCenterScope(sk.ScopeType, sk.ProjectKeys, sk.BizScope)
+			if st != sk.ScopeType || label != sk.BizScope {
+				_, _ = s.db.Exec(
+					`UPDATE center_skills SET scope_type = ?, project_keys = ?, biz_scope = ? WHERE id = ?`,
+					st, strings.Join(keys, ","), label, sk.ID,
+				)
+			}
+		}
+	}
+	mats, err := s.ListCenterMaterials()
+	if err == nil {
+		for _, m := range mats {
+			st, keys, label := NormalizeAiCenterScope(m.ScopeType, m.ProjectKeys, m.BizScope)
+			code := strings.TrimSpace(m.AssetCode)
+			if code == "" {
+				code = fmt.Sprintf("mat-%d", m.ID)
+			}
+			needFullText := strings.TrimSpace(m.FullText) == "" && strings.TrimSpace(m.Content) != ""
+			if st != m.ScopeType || label != m.BizScope || code != m.AssetCode || needFullText {
+				ft := m.FullText
+				if needFullText {
+					ft = m.Content
+				}
+				_, _ = s.db.Exec(
+					`UPDATE center_materials SET asset_code = ?, scope_type = ?, project_keys = ?, biz_scope = ?, full_text = ? WHERE id = ?`,
+					code, st, strings.Join(keys, ","), label, ft, m.ID,
+				)
+			}
+		}
+	}
+
+	s.ensureDefaultProjectAiCapabilities()
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+// isEmptyProjectAiMediaConfig 判断项目是否尚未配置模型与规格
+func isEmptyProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) bool {
+	return strings.TrimSpace(cfg.ChatModel) == "" &&
+		strings.TrimSpace(cfg.ImageModel) == "" &&
+		strings.TrimSpace(cfg.ImageResolution) == "" &&
+		strings.TrimSpace(cfg.ImageAspectRatio) == "" &&
+		strings.TrimSpace(cfg.ImageCustomSize) == "" &&
+		strings.TrimSpace(cfg.VideoModel) == "" &&
+		strings.TrimSpace(cfg.VideoResolution) == "" &&
+		strings.TrimSpace(cfg.VideoAspectRatio) == "" &&
+		cfg.VideoDuration == 0
+}
+
+// normalizeProjectAiMediaConfig 规整项目默认 AI 模型、分辨率与画幅规格（magi-2 自动锁定 1080P）
+func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.ProjectAiMediaConfig {
+	out := model.ProjectAiMediaConfig{
+		ChatModel:        strings.TrimSpace(cfg.ChatModel),
+		ImageModel:       strings.TrimSpace(cfg.ImageModel),
+		ImageResolution:  strings.ToUpper(strings.TrimSpace(cfg.ImageResolution)),
+		ImageAspectRatio: strings.TrimSpace(cfg.ImageAspectRatio),
+		ImageCustomSize:  strings.ToLower(strings.TrimSpace(cfg.ImageCustomSize)),
+		ImageQuality:     strings.ToLower(strings.TrimSpace(cfg.ImageQuality)),
+		VideoModel:       strings.TrimSpace(cfg.VideoModel),
+		VideoResolution:  strings.ToUpper(strings.TrimSpace(cfg.VideoResolution)),
+		VideoAspectRatio: strings.TrimSpace(cfg.VideoAspectRatio),
+		VideoDuration:    cfg.VideoDuration,
+		VideoAudio:       cfg.VideoAudio,
+	}
+	vLow := strings.ToLower(out.VideoModel)
+	if vLow == "magi-2" || vLow == "magi2" {
+		out.VideoResolution = "1080P"
+	} else if (strings.Contains(vLow, "fast") || strings.Contains(vLow, "mini")) && out.VideoResolution != "" && out.VideoResolution != "480P" && out.VideoResolution != "720P" {
+		out.VideoResolution = "720P"
+	}
+	if out.VideoDuration < 0 {
+		out.VideoDuration = 0
+	}
+	return out
+}
+
+// ensureDefaultProjectAiCapabilities 幂等初始化各业务项目的默认 AI 能力矩阵与默认模型/尺寸规格
+func (s *Store) ensureDefaultProjectAiCapabilities() {
+	defaultProjectAi := map[string]struct {
+		caps   []string
+		remark string
+		cfg    model.ProjectAiMediaConfig
+	}{
+		"quark_account": {
+			caps:   []string{"multimodal", "skill_agent", "ai_databank"},
+			remark: "账号评级辅助与引入规范检索",
+			cfg:    model.ProjectAiMediaConfig{ChatModel: "gpt-6.2-sol"},
+		},
+		"meituan_novel": {
+			caps:   []string{"multimodal", "image", "skill_agent", "ai_databank"},
+			remark: "章节合规巡检与小说封面生成",
+			cfg: model.ProjectAiMediaConfig{
+				ChatModel:        "gpt-6.2-sol",
+				ImageModel:       "gpt-image-2.6-sunburst",
+				ImageResolution:  "2K",
+				ImageAspectRatio: "3:4",
+				ImageQuality:     "high",
+			},
+		},
+		"jd_graphic": {
+			caps:   []string{"multimodal", "image", "skill_agent", "ai_databank"},
+			remark: "图文违禁词预审改写与商品配图生成",
+			cfg: model.ProjectAiMediaConfig{
+				ChatModel:        "gpt-6.2-sol",
+				ImageModel:       "seedream-v5.5",
+				ImageResolution:  "2K",
+				ImageAspectRatio: "3:4",
+				ImageQuality:     "high",
+			},
+		},
+		"jd_video": {
+			caps:   []string{"multimodal", "image", "video", "skill_agent", "ai_databank"},
+			remark: "短视频脚本、AI视频生成与画面合规质检",
+			cfg: model.ProjectAiMediaConfig{
+				ChatModel:        "gpt-6.2-sol",
+				ImageModel:       "seedream-v5.5",
+				ImageResolution:  "2K",
+				ImageAspectRatio: "9:16",
+				ImageQuality:     "high",
+				VideoModel:       "doubao-seedance-2.5",
+				VideoResolution:  "720P",
+				VideoAspectRatio: "9:16",
+				VideoDuration:    5,
+				VideoAudio:       boolPtr(true),
+			},
+		},
+	}
+	if regs, rErr := s.ListProjectRegistry(); rErr == nil {
+		for _, reg := range regs {
+			def, ok := defaultProjectAi[reg.ProjectKey]
+			if !ok {
+				continue
+			}
+			if reg.AiUpdatedAt == 0 && len(reg.AiCapabilities) == 0 {
+				capsB, _ := json.Marshal(NormalizeAiCapabilities(def.caps))
+				remark := reg.AiRemark
+				if strings.TrimSpace(remark) == "" {
+					remark = def.remark
+				}
+				_, _ = s.db.Exec(
+					`UPDATE biz_project_registry SET ai_capabilities_json = ?, ai_remark = ? WHERE project_key = ?`,
+					string(capsB), remark, reg.ProjectKey,
+				)
+			}
+			if isEmptyProjectAiMediaConfig(reg.AiConfig) {
+				cfgB, _ := json.Marshal(def.cfg)
+				_, _ = s.db.Exec(
+					`UPDATE biz_project_registry SET ai_config_json = ? WHERE project_key = ?`,
+					string(cfgB), reg.ProjectKey,
+				)
+			}
+		}
+	}
+}
+
+// GetProjectAiConfig 获取单个业务子项目的 AI 开通与多选能力配置
+func (s *Store) GetProjectAiConfig(projectKey string) (*model.BizProjectRegistryItem, error) {
+	pk := strings.TrimSpace(projectKey)
+	if pk == "" {
+		return nil, fmt.Errorf("业务项目编码不能为空")
+	}
+	regs, err := s.ListProjectRegistry()
+	if err != nil {
+		return nil, err
+	}
+	for _, it := range regs {
+		if it.ProjectKey == pk {
+			cp := it
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
+// ListAiProjectConfigs 汇总授权范围内的项目 AI 配置及关联 Skill/资产数量
+func (s *Store) ListAiProjectConfigs(allowedProjects []string, isAdmin bool) ([]model.AiProjectConfigSummary, error) {
+	regs, err := s.ListProjectRegistry()
+	if err != nil {
+		return nil, err
+	}
+	allowSet := make(map[string]bool, len(allowedProjects))
+	for _, p := range allowedProjects {
+		allowSet[p] = true
+	}
+	skillCountByProj := make(map[string]int)
+	if skills, sErr := s.ListCenterSkills(); sErr == nil {
+		for _, sk := range skills {
+			if sk.ScopeType == "project" {
+				for _, pk := range sk.ProjectKeys {
+					skillCountByProj[pk]++
+				}
+			}
+		}
+	}
+	matCountByProj := make(map[string]int)
+	if mats, mErr := s.ListCenterMaterials(); mErr == nil {
+		for _, m := range mats {
+			if m.ScopeType == "project" {
+				for _, pk := range m.ProjectKeys {
+					matCountByProj[pk]++
+				}
+			}
+		}
+	}
+	out := make([]model.AiProjectConfigSummary, 0, len(regs))
+	for _, reg := range regs {
+		if !isAdmin && !allowSet[reg.ProjectKey] {
+			continue
+		}
+		out = append(out, model.AiProjectConfigSummary{
+			BizProjectRegistryItem: reg,
+			SkillCount:             skillCountByProj[reg.ProjectKey],
+			MaterialCount:          matCountByProj[reg.ProjectKey],
+		})
+	}
+	return out, nil
+}
+
+// UpdateProjectAiConfig 更新指定业务子项目的 AI 开关、多选能力矩阵与场景说明（向后兼容入口）
+func (s *Store) UpdateProjectAiConfig(projectKey string, aiEnabled bool, capabilities []string, remark string, updatedBy string) (*model.BizProjectRegistryItem, error) {
+	return s.UpdateProjectAiConfigWithMedia(projectKey, aiEnabled, capabilities, remark, nil, updatedBy)
+}
+
+// UpdateProjectAiConfigWithMedia 更新指定业务子项目的 AI 开关、多选能力、模型及分辨率尺寸规格与场景说明
+func (s *Store) UpdateProjectAiConfigWithMedia(projectKey string, aiEnabled bool, capabilities []string, remark string, aiConfig *model.ProjectAiMediaConfig, updatedBy string) (*model.BizProjectRegistryItem, error) {
+	pk := strings.TrimSpace(projectKey)
+	existing, err := s.GetProjectAiConfig(pk)
+	if err != nil {
+		return nil, err
+	}
+	if existing == nil {
+		return nil, fmt.Errorf("未找到业务项目: %s", pk)
+	}
+	normCaps := NormalizeAiCapabilities(capabilities)
+	if aiEnabled && len(normCaps) == 0 {
+		normCaps = []string{"multimodal"}
+	}
+	nextCfg := existing.AiConfig
+	if aiConfig != nil {
+		nextCfg = normalizeProjectAiMediaConfig(*aiConfig)
+	}
+	capsB, _ := json.Marshal(normCaps)
+	cfgB, _ := json.Marshal(nextCfg)
+	now := time.Now().UnixMilli()
+	_, err = s.db.Exec(
+		`UPDATE biz_project_registry
+		 SET ai_enabled = ?, ai_capabilities_json = ?, ai_config_json = ?, ai_remark = ?, ai_updated_by = ?, ai_updated_at = ?
+		 WHERE project_key = ?`,
+		boolToInt(aiEnabled), string(capsB), string(cfgB), strings.TrimSpace(remark), strings.TrimSpace(updatedBy), now, pk,
+	)
+	if err != nil {
+		return nil, err
+	}
+	return s.GetProjectAiConfig(pk)
+}
+
+// ==================== API 凭证仓（对外签发 / 外部接入） ====================
+
+func normalizeTechKeyScope(k *model.TechApiKey) {
+	if k.Direction != "inbound" && k.Direction != "outbound" {
+		if strings.Contains(k.Channel, "美团") || strings.Contains(k.Channel, "开放") || strings.Contains(k.Name, "OpenAPI") {
+			k.Direction = "inbound"
+		} else {
+			k.Direction = "outbound"
+		}
+	}
+	st, pks, _ := NormalizeAiCenterScope(k.ScopeType, k.ProjectKeys, k.Channel)
+	k.ScopeType = st
+	k.ProjectKeys = pks
+}
 
 func (s *Store) ListTechApiKeys() ([]model.TechApiKey, error) {
-	rows, err := s.db.Query(`SELECT id, channel, name, endpoint, app_key, app_secret, extra_config, enabled, remark, updated_at FROM tech_api_keys ORDER BY id ASC`)
+	rows, err := s.db.Query(`SELECT id, direction, scope_type, project_keys, channel, name, endpoint, app_key, app_secret, extra_config, enabled, remark, updated_at FROM tech_api_keys ORDER BY id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -219,30 +924,56 @@ func (s *Store) ListTechApiKeys() ([]model.TechApiKey, error) {
 	list := make([]model.TechApiKey, 0)
 	for rows.Next() {
 		var k model.TechApiKey
+		var projCSV string
 		var en int
-		if err := rows.Scan(&k.ID, &k.Channel, &k.Name, &k.Endpoint, &k.AppKey, &k.AppSecret, &k.ExtraConfig, &en, &k.Remark, &k.UpdatedAt); err != nil {
+		if err := rows.Scan(&k.ID, &k.Direction, &k.ScopeType, &projCSV, &k.Channel, &k.Name, &k.Endpoint, &k.AppKey, &k.AppSecret, &k.ExtraConfig, &en, &k.Remark, &k.UpdatedAt); err != nil {
 			return nil, err
 		}
 		k.Enabled = en == 1
+		k.ProjectKeys = splitProjectKeysCSV(projCSV)
+		normalizeTechKeyScope(&k)
 		list = append(list, k)
 	}
 	return list, nil
 }
 
+func (s *Store) FindActiveInboundKey(token string) (*model.TechApiKey, error) {
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return nil, nil
+	}
+	keys, err := s.ListTechApiKeys()
+	if err != nil {
+		return nil, err
+	}
+	for _, k := range keys {
+		if !k.Enabled || k.Direction != "inbound" {
+			continue
+		}
+		if k.AppSecret == token || (k.AppKey != "" && k.AppKey == token) {
+			cp := k
+			return &cp, nil
+		}
+	}
+	return nil, nil
+}
+
 func (s *Store) SaveTechApiKey(k model.TechApiKey) error {
 	now := time.Now().UnixMilli()
+	normalizeTechKeyScope(&k)
+	projCSV := strings.Join(k.ProjectKeys, ",")
 	if k.ID > 0 {
 		_, err := s.db.Exec(`
-			UPDATE tech_api_keys SET channel = ?, name = ?, endpoint = ?, app_key = ?, app_secret = ?, extra_config = ?, enabled = ?, remark = ?, updated_at = ?
+			UPDATE tech_api_keys SET direction = ?, scope_type = ?, project_keys = ?, channel = ?, name = ?, endpoint = ?, app_key = ?, app_secret = ?, extra_config = ?, enabled = ?, remark = ?, updated_at = ?
 			WHERE id = ?`,
-			k.Channel, k.Name, k.Endpoint, k.AppKey, k.AppSecret, k.ExtraConfig, boolToInt(k.Enabled), k.Remark, now, k.ID,
+			k.Direction, k.ScopeType, projCSV, k.Channel, k.Name, k.Endpoint, k.AppKey, k.AppSecret, k.ExtraConfig, boolToInt(k.Enabled), k.Remark, now, k.ID,
 		)
 		return err
 	}
 	_, err := s.db.Exec(`
-		INSERT INTO tech_api_keys (channel, name, endpoint, app_key, app_secret, extra_config, enabled, remark, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		k.Channel, k.Name, k.Endpoint, k.AppKey, k.AppSecret, k.ExtraConfig, boolToInt(k.Enabled), k.Remark, now,
+		INSERT INTO tech_api_keys (direction, scope_type, project_keys, channel, name, endpoint, app_key, app_secret, extra_config, enabled, remark, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		k.Direction, k.ScopeType, projCSV, k.Channel, k.Name, k.Endpoint, k.AppKey, k.AppSecret, k.ExtraConfig, boolToInt(k.Enabled), k.Remark, now,
 	)
 	return err
 }
@@ -375,7 +1106,10 @@ func (s *Store) GetScopedDashboardStats(viewerRole, viewerBizLine string, allowe
 	if isAdmin {
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_skills`).Scan(&stats.SkillCount)
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_materials`).Scan(&stats.MaterialCount)
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM tech_api_keys`).Scan(&stats.TechKeyCount)
+		_ = s.db.QueryRow(`
+			SELECT (SELECT COUNT(*) FROM ai_provider_sites WHERE enabled = 1 AND api_key <> '') +
+			       (SELECT COUNT(*) FROM tech_api_keys WHERE enabled = 1) +
+			       (SELECT CASE WHEN app_secret <> '' THEN 1 ELSE 0 END FROM configs WHERE id = 1)`).Scan(&stats.TechKeyCount)
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&stats.UserCount)
 
 		var totalPulls, validPulls int

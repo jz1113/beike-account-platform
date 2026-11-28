@@ -117,6 +117,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     menu: {
       locale: false,
     },
+    breadcrumbRender: () => [],
     postMenuData: (menuData) => attachSiderBrandIcons(menuData, isSupplier),
     menuTextRender: (item, defaultText) => {
       const subBrand = item.path ? SIDER_SUB_BRAND_MAP[item.path] : undefined;

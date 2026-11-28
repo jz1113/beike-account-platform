@@ -1,0 +1,584 @@
+import {
+  ApiOutlined,
+  CopyOutlined,
+  EyeInvisibleOutlined,
+  EyeOutlined,
+  QuestionCircleOutlined,
+  ReloadOutlined,
+  SafetyCertificateOutlined,
+} from '@ant-design/icons';
+import { history } from '@umijs/max';
+import {
+  App,
+  Button,
+  Card,
+  Col,
+  Flex,
+  Form,
+  Input,
+  InputNumber,
+  Popconfirm,
+  Row,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Tooltip,
+  Typography,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import dayjs from 'dayjs';
+import React, { useEffect, useState } from 'react';
+import { novelApi } from '@/services/novel/api';
+import type { PlatformPullConfig } from '@/services/novel/types';
+import {
+  MEITUAN_STANDARD_ENDPOINTS,
+  PLATFORM_BIZ_META,
+  type StandardEndpointSpec,
+} from './platformMeta';
+
+const { Text } = Typography;
+
+function randomHex(length: number): string {
+  const chars = '0123456789abcdef';
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+function randomAlphaNum(length: number): string {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789';
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[Math.floor(Math.random() * chars.length)];
+  }
+  return out;
+}
+
+export interface PullGatewayConfigPanelProps {
+  config: PlatformPullConfig;
+  onSaved: (saved: PlatformPullConfig) => Promise<void>;
+  onJumpDebug: (endpointKey: string) => void;
+}
+
+export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
+  config,
+  onSaved,
+  onJumpDebug,
+}) => {
+  const { message } = App.useApp();
+  const [form] = Form.useForm<PlatformPullConfig>();
+  const [showSecret, setShowSecret] = useState(false);
+  const [showStaticKey, setShowStaticKey] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const enabledWatch = Form.useWatch('enabled', form) ?? config.enabled;
+  const strictWatch =
+    Form.useWatch('strictSignCheck', form) ?? config.strictSignCheck;
+  const protocolWatch = Form.useWatch('protocol', form) ?? config.protocol;
+  const hostWatch = Form.useWatch('host', form) ?? config.host;
+  const supplierNameWatch =
+    Form.useWatch('supplierName', form) ?? config.supplierName;
+  const supplierCodeWatch =
+    Form.useWatch('supplierCode', form) ?? config.supplierCode;
+  const appSecretWatch = Form.useWatch('appSecret', form) ?? config.appSecret;
+  const staticKeyWatch =
+    Form.useWatch('appSeverAuthStaticKey', form) ??
+    config.appSeverAuthStaticKey;
+  const requiredDateParamWatch =
+    Form.useWatch('requiredDateParam', form) ?? config.requiredDateParam;
+
+  const meta = PLATFORM_BIZ_META.meituan_novel;
+
+  useEffect(() => {
+    form.setFieldsValue(config);
+    setShowSecret(false);
+    setShowStaticKey(false);
+  }, [config, form]);
+
+  const copyText = async (text: string, tip: string) => {
+    if (!text) {
+      message.warning('当前字段为空，暂无可复制内容');
+      return;
+    }
+    await navigator.clipboard.writeText(text);
+    message.success(tip);
+  };
+
+  const trimmedHost = (hostWatch || '').trim();
+  const liveBaseUrl = trimmedHost
+    ? `${protocolWatch || 'https'}://${trimmedHost}`
+    : '';
+
+  const compactCredCard = [
+    `【${meta.title} · 三方拉取对接凭证卡】`,
+    `供稿主体：${supplierNameWatch || config.supplierName}`,
+    ...(supplierCodeWatch ? [`合作编码：${supplierCodeWatch}`] : []),
+    `服务网关：${liveBaseUrl || '（待配置域名）'}`,
+    `验签方式：${meta.authBadge}`,
+    `APP_SECRET：${appSecretWatch || ''}`,
+    `appSeverAuthStaticKey：${staticKeyWatch || ''}`,
+    ...(requiredDateParamWatch
+      ? [`必填日期参数：${requiredDateParamWatch}`]
+      : []),
+    `标准接口数：${MEITUAN_STANDARD_ENDPOINTS.length} 个（完整字段字典与签名代码见配套 .md 对接文档）`,
+  ].join('\n');
+
+  const handleFinish = async (values: PlatformPullConfig) => {
+    setSaving(true);
+    try {
+      const saved = await novelApi.savePlatformPullConfig('meituan_novel', {
+        ...config,
+        ...values,
+        authMode: 'meituan_hmac_md5',
+        appKey: values.appKey || config.appKey || '',
+      });
+      message.success('美团小说网关配置与验签密钥已保存');
+      await onSaved(saved);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const endpointColumns: ColumnsType<StandardEndpointSpec> = [
+    {
+      title: '编号',
+      dataIndex: 'code',
+      width: 68,
+      render: (val: string) => <Text strong>{val}</Text>,
+    },
+    {
+      title: '请求方法与路径',
+      dataIndex: 'path',
+      width: 230,
+      render: (_, row) => (
+        <Space size={6}>
+          <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+            {row.method}
+          </Tag>
+          <Text code copyable={{ text: row.path }} style={{ fontSize: 12.5 }}>
+            {row.path}
+          </Text>
+        </Space>
+      ),
+    },
+    {
+      title: '接口说明',
+      dataIndex: 'name',
+      width: 175,
+      render: (val: string) => <Text>{val}</Text>,
+    },
+    {
+      title: '必传参数',
+      dataIndex: 'requiredParams',
+      width: 210,
+      render: (val: string) => (
+        <Space size={4} wrap>
+          {val.split(',').map((param) => {
+            const p = param.trim();
+            return (
+              <Tag key={p} style={{ margin: 0, fontSize: 11.5 }}>
+                {p}
+              </Tag>
+            );
+          })}
+        </Space>
+      ),
+    },
+    {
+      title: '完整请求模板（随左侧域名实时更新）',
+      key: 'fullUrl',
+      ellipsis: true,
+      render: (_, row) => {
+        const fullUrl = liveBaseUrl
+          ? `${liveBaseUrl}${row.path}?${row.queryTemplate}`
+          : `${row.path}?${row.queryTemplate}`;
+        return (
+          <Text code copyable={{ text: fullUrl }} style={{ fontSize: 12 }}>
+            {fullUrl}
+          </Text>
+        );
+      },
+    },
+    {
+      title: '操作',
+      key: 'action',
+      width: 108,
+      align: 'right',
+      render: (_, row) => (
+        <Button
+          type="link"
+          size="small"
+          style={{ padding: 0 }}
+          onClick={() => onJumpDebug(row.key)}
+        >
+          在线联调 →
+        </Button>
+      ),
+    },
+  ];
+
+  return (
+    <Flex vertical gap={14}>
+      {/* 卡片 1：全宽网关域名与验签密钥配置 */}
+      <Card
+        variant="outlined"
+        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        title={
+          <Space size={8} wrap>
+            <SafetyCertificateOutlined style={{ color: '#1677ff' }} />
+            <Text strong style={{ fontSize: 15 }}>
+              网关域名与验签密钥配置
+            </Text>
+            <Tag color={enabledWatch ? 'success' : 'default'}>
+              {enabledWatch ? '已开放拉取' : '已暂停拉取'}
+            </Tag>
+            <Tag color="purple">{meta.authBadge}</Tag>
+            <Tag
+              color="blue"
+              style={{ cursor: 'pointer' }}
+              onClick={() => history.push(meta.workspacePath)}
+            >
+              {`可拉取：${config.readyCount} ${meta.readyUnit} →`}
+            </Tag>
+          </Space>
+        }
+        extra={
+          config.updatedAt ? (
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              最近保存：{dayjs(config.updatedAt).format('YYYY-MM-DD HH:mm')}
+            </Text>
+          ) : null
+        }
+      >
+        <Form
+          form={form}
+          layout="vertical"
+          initialValues={config}
+          onFinish={handleFinish}
+        >
+          {/* 第 1 行：主体、编码、协议、公网域名 */}
+          <Row gutter={16}>
+            <Col xs={24} md={7}>
+              <Form.Item
+                name="supplierName"
+                label="供应商签约主体名称"
+                rules={[
+                  { required: true, message: '请输入供应商签约主体名称' },
+                ]}
+              >
+                <Input placeholder="如：贝壳AIGC内容管理平台" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={5}>
+              <Form.Item name="supplierCode" label="合作方 / 供应商编码">
+                <Input placeholder="选填，如 cpid / supplierId" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={4}>
+              <Form.Item
+                name="protocol"
+                label="网关协议"
+                rules={[{ required: true }]}
+              >
+                <Select
+                  options={[
+                    { label: 'https', value: 'https' },
+                    { label: 'http', value: 'http' },
+                  ]}
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={8}>
+              <Form.Item
+                name="host"
+                label="提供给美团的公网域名 (host)"
+                rules={[{ required: true, message: '请填写公网网关域名' }]}
+              >
+                <Input placeholder="如：novel-gateway.xingyue.cn" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* 第 2 行：两大核心密钥，各占 12 列 */}
+          <Row gutter={16}>
+            <Col xs={24} md={12}>
+              <Form.Item label="APP_SECRET（提供给美团侧的签名私钥）" required>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Form.Item
+                    name="appSecret"
+                    noStyle
+                    rules={[
+                      {
+                        required: true,
+                        message: '请填写或随机生成 APP_SECRET',
+                      },
+                    ]}
+                  >
+                    <Input
+                      type={showSecret ? 'text' : 'password'}
+                      placeholder="16~64 位十六进制密钥"
+                      style={{
+                        fontFamily:
+                          'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                      suffix={
+                        <Space size={8}>
+                          <Tooltip title={showSecret ? '隐藏明文' : '显示明文'}>
+                            <span
+                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              onClick={() => setShowSecret((v) => !v)}
+                            >
+                              {showSecret ? (
+                                <EyeInvisibleOutlined />
+                              ) : (
+                                <EyeOutlined />
+                              )}
+                            </span>
+                          </Tooltip>
+                          <Tooltip title="复制 APP_SECRET">
+                            <CopyOutlined
+                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              onClick={() =>
+                                copyText(
+                                  form.getFieldValue('appSecret') || '',
+                                  'APP_SECRET 已复制',
+                                )
+                              }
+                            />
+                          </Tooltip>
+                        </Space>
+                      }
+                    />
+                  </Form.Item>
+                  <Popconfirm
+                    title="确认重新生成 APP_SECRET？"
+                    description="生成后需点击「保存网关配置」，并同步更新给美团侧。"
+                    onConfirm={() => {
+                      form.setFieldValue('appSecret', randomHex(32));
+                      setShowSecret(true);
+                      message.info(
+                        '已生成新 APP_SECRET，请点击「保存网关配置」生效',
+                      );
+                    }}
+                  >
+                    <Button icon={<ReloadOutlined />}>随机生成</Button>
+                  </Popconfirm>
+                </Space.Compact>
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={12}>
+              <Form.Item label="appSeverAuthStaticKey（美团静态盐）" required>
+                <Space.Compact style={{ width: '100%' }}>
+                  <Form.Item
+                    name="appSeverAuthStaticKey"
+                    noStyle
+                    rules={[
+                      {
+                        required: true,
+                        message: '请填写或随机生成静态盐 Key',
+                      },
+                    ]}
+                  >
+                    <Input
+                      type={showStaticKey ? 'text' : 'password'}
+                      placeholder="8~16 位静态盐字符串"
+                      style={{
+                        fontFamily:
+                          'ui-monospace, SFMono-Regular, Menlo, monospace',
+                      }}
+                      suffix={
+                        <Space size={8}>
+                          <Tooltip
+                            title={showStaticKey ? '隐藏明文' : '显示明文'}
+                          >
+                            <span
+                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              onClick={() => setShowStaticKey((v) => !v)}
+                            >
+                              {showStaticKey ? (
+                                <EyeInvisibleOutlined />
+                              ) : (
+                                <EyeOutlined />
+                              )}
+                            </span>
+                          </Tooltip>
+                          <Tooltip title="复制静态盐 Key">
+                            <CopyOutlined
+                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              onClick={() =>
+                                copyText(
+                                  form.getFieldValue('appSeverAuthStaticKey') ||
+                                    '',
+                                  '静态盐 Key 已复制',
+                                )
+                              }
+                            />
+                          </Tooltip>
+                        </Space>
+                      }
+                    />
+                  </Form.Item>
+                  <Popconfirm
+                    title="确认重新生成静态盐 Key？"
+                    description="生成后需点击「保存网关配置」，并同步更新给美团侧。"
+                    onConfirm={() => {
+                      form.setFieldValue(
+                        'appSeverAuthStaticKey',
+                        randomAlphaNum(8),
+                      );
+                      setShowStaticKey(true);
+                      message.info(
+                        '已生成新静态盐 Key，请点击「保存网关配置」生效',
+                      );
+                    }}
+                  >
+                    <Button icon={<ReloadOutlined />}>随机生成</Button>
+                  </Popconfirm>
+                </Space.Compact>
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* 第 3 行：安全与限流策略（可选字段） */}
+          <Row gutter={16}>
+            <Col xs={24} md={6}>
+              <Form.Item
+                name="requiredDateParam"
+                label={
+                  <Space size={4}>
+                    <span>强制签名日期参数</span>
+                    <Tooltip title="仅当双方约定在 sign 中额外拼接日期字段（如 date 或 timestamp）时填写；留空则仅按业务参数排序验签">
+                      <QuestionCircleOutlined style={{ color: '#94a3b8' }} />
+                    </Tooltip>
+                  </Space>
+                }
+              >
+                <Input placeholder="选填，如 date / timestamp" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={4}>
+              <Form.Item name="rateLimitQps" label="建议并发阈值 (QPS)">
+                <InputNumber
+                  min={1}
+                  max={500}
+                  style={{ width: '100%' }}
+                  placeholder="50"
+                />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={7}>
+              <Form.Item name="ipWhitelist" label="合作平台出口 IP 白名单">
+                <Input placeholder="选填，多个用逗号分隔，留空不限制" />
+              </Form.Item>
+            </Col>
+            <Col xs={24} md={7}>
+              <Form.Item name="contactNote" label="对接人 / 备注说明">
+                <Input placeholder="选填，将写入配套 .md 对接文档" />
+              </Form.Item>
+            </Col>
+          </Row>
+
+          {/* 底部开关与操作栏 */}
+          <Flex
+            justify="space-between"
+            align="center"
+            wrap
+            gap={12}
+            style={{
+              borderTop: '1px solid #f1f5f9',
+              paddingTop: 14,
+              marginTop: 4,
+            }}
+          >
+            <Space size={24} wrap>
+              <Space size={8}>
+                <Form.Item name="enabled" valuePropName="checked" noStyle>
+                  <Switch checkedChildren="开启" unCheckedChildren="停用" />
+                </Form.Item>
+                <Text>对外开放拉取网关</Text>
+              </Space>
+              <Space size={8}>
+                <Form.Item
+                  name="strictSignCheck"
+                  valuePropName="checked"
+                  noStyle
+                >
+                  <Switch checkedChildren="严格" unCheckedChildren="放行" />
+                </Form.Item>
+                <Text>
+                  严格 sign 验签校验
+                  {!strictWatch && (
+                    <Text
+                      type="warning"
+                      style={{ marginLeft: 6, fontSize: 12 }}
+                    >
+                      （当前仅建议内网调试时放行）
+                    </Text>
+                  )}
+                </Text>
+              </Space>
+            </Space>
+
+            <Space size={10} wrap>
+              <Button
+                icon={<CopyOutlined />}
+                onClick={() =>
+                  copyText(
+                    compactCredCard,
+                    '已复制精简密钥凭证卡，可直接发送给美团侧研发',
+                  )
+                }
+              >
+                复制精简密钥卡
+              </Button>
+              <Button onClick={() => form.setFieldsValue(config)}>重置</Button>
+              <Button
+                type="primary"
+                loading={saving}
+                onClick={() => form.submit()}
+              >
+                保存网关配置
+              </Button>
+            </Space>
+          </Flex>
+        </Form>
+      </Card>
+
+      {/* 卡片 2：全宽美团标准对外拉取接口清单 */}
+      <Card
+        variant="outlined"
+        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        styles={{ body: { padding: 0 } }}
+        title={
+          <Space size={8}>
+            <ApiOutlined style={{ color: '#1677ff' }} />
+            <Text strong style={{ fontSize: 15 }}>
+              美团小说三方供稿标准拉取接口清单
+            </Text>
+            <Tag color="blue">
+              {`${MEITUAN_STANDARD_ENDPOINTS.length} 个标准 GET 接口`}
+            </Tag>
+          </Space>
+        }
+        extra={
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            完整入参字典、响应 JSON 与多语言验签示例可从右上角导出 .md 对接文档
+          </Text>
+        }
+      >
+        <Table<StandardEndpointSpec>
+          rowKey="key"
+          size="middle"
+          pagination={false}
+          dataSource={MEITUAN_STANDARD_ENDPOINTS}
+          columns={endpointColumns}
+          scroll={{ x: 980 }}
+        />
+      </Card>
+    </Flex>
+  );
+};

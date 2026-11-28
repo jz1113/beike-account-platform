@@ -1,0 +1,841 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"meituan-novel-backend/internal/aigateway"
+	"meituan-novel-backend/internal/auth"
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
+)
+
+type agentRunRequest struct {
+	Prompt     string `json:"prompt"`
+	ProjectKey string `json:"projectKey"`
+	SkillID    int64  `json:"skillId"`
+}
+
+type agentToolCallTrace struct {
+	Tool      string `json:"tool"`
+	Input     string `json:"input"`
+	Output    string `json:"output"`
+	Success   bool   `json:"success"`
+	ElapsedMs int64  `json:"elapsedMs"`
+}
+
+type agentActivatedSkill struct {
+	ID          int64  `json:"id"`
+	SkillCode   string `json:"skillCode"`
+	Name        string `json:"name"`
+	BizScope    string `json:"bizScope"`
+	EnvStatus   string `json:"envStatus"`
+	MatchReason string `json:"matchReason"`
+}
+
+type agentRunResponse struct {
+	Mode                string                    `json:"mode"` // "llm" | "auto_route_preview"
+	ProjectKey          string                    `json:"projectKey"`
+	Model               string                    `json:"model,omitempty"`
+	Answer              string                    `json:"answer"`
+	ActivatedSkills     []agentActivatedSkill     `json:"activatedSkills"`
+	ReferencedMaterials []model.MaterialSearchHit `json:"referencedMaterials"`
+	ToolCalls           []agentToolCallTrace      `json:"toolCalls"`
+}
+
+func skillMatchesProjectContext(sk model.CenterSkill, projectKey string) bool {
+	if sk.ScopeType == "global" || len(sk.ProjectKeys) == 0 {
+		return true
+	}
+	if projectKey == "" || projectKey == "global" {
+		return true
+	}
+	for _, pk := range sk.ProjectKeys {
+		if pk == projectKey {
+			return true
+		}
+	}
+	return false
+}
+
+func scoreSkillMatch(sk model.CenterSkill, query string, projectKey string) int {
+	tokens := tokenizeSearchQueryForAgent(query)
+	hayName := strings.ToLower(sk.Name + " " + sk.SkillCode)
+	hayTrig := strings.ToLower(sk.TriggerDesc + " " + sk.Description)
+	hayBody := strings.ToLower(sk.PromptContent)
+	score := 0
+	for _, tok := range tokens {
+		if strings.Contains(hayName, tok) {
+			score += 24
+		}
+		if strings.Contains(hayTrig, tok) {
+			score += 18
+		}
+		if strings.Contains(hayBody, tok) {
+			score += 5
+		}
+	}
+	if projectKey != "" && projectKey != "global" && sk.ScopeType == "project" {
+		for _, pk := range sk.ProjectKeys {
+			if pk == projectKey {
+				score += 12
+				break
+			}
+		}
+	}
+	return score
+}
+
+func tokenizeSearchQueryForAgent(q string) []string {
+	q = strings.ToLower(strings.TrimSpace(q))
+	if q == "" {
+		return nil
+	}
+	replacer := strings.NewReplacer(",", " ", "，", " ", "。", " ", "、", " ", "/", " ", "|", " ", "：", " ", ":", " ", "？", " ", "?", " ", "\n", " ")
+	fields := strings.Fields(replacer.Replace(q))
+	seen := map[string]bool{}
+	out := []string{}
+	for _, f := range fields {
+		if utf8.RuneCountInString(f) < 2 {
+			continue
+		}
+		if !seen[f] {
+			seen[f] = true
+			out = append(out, f)
+		}
+		runes := []rune(f)
+		if len(runes) >= 4 && len(runes) <= 24 {
+			for i := 0; i <= len(runes)-2; i++ {
+				bg := string(runes[i : i+2])
+				if !seen[bg] {
+					seen[bg] = true
+					out = append(out, bg)
+				}
+			}
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, q)
+	}
+	return out
+}
+
+func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
+	var req agentRunRequest
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求参数格式错误")
+		return
+	}
+	req.Prompt = strings.TrimSpace(req.Prompt)
+	if req.Prompt == "" {
+		writeErr(w, http.StatusBadRequest, "请输入测试指令或待处理的任务描述")
+		return
+	}
+
+	allowedProjs := userAllowedProjects(claims)
+	projectKey := strings.TrimSpace(req.ProjectKey)
+	if projectKey != "" && projectKey != "global" {
+		if claims.Role != "admin" && !claims.HasProject(projectKey) {
+			writeErr(w, http.StatusForbidden, "无权切换至未授权业务项目上下文")
+			return
+		}
+	} else if claims.Role != "admin" && len(allowedProjs) > 0 && projectKey == "" {
+		projectKey = allowedProjs[0]
+	}
+
+	var activeProjectCfg *model.BizProjectRegistryItem
+	if projectKey != "" && projectKey != "global" {
+		if cfg, cfgErr := s.store.GetProjectAiConfig(projectKey); cfgErr == nil && cfg != nil {
+			if !cfg.AiEnabled {
+				writeErr(w, http.StatusForbidden, "该项目当前未开启 AI 效能服务")
+				return
+			}
+			if !projectHasCap(cfg.AiCapabilities, "skill_agent") && !projectHasCap(cfg.AiCapabilities, "multimodal") {
+				writeErr(w, http.StatusForbidden, "该项目尚未开通 Skill 小 Agent 或文本推理能力")
+				return
+			}
+			activeProjectCfg = cfg
+		}
+	}
+
+	allSkills, err := s.store.ListCenterSkills()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "加载可用 Skill 失败")
+		return
+	}
+
+	candidateSkills := make([]model.CenterSkill, 0)
+	skillMap := make(map[string]model.CenterSkill)
+	var explicitSkill *model.CenterSkill
+	for _, sk := range allSkills {
+		if !canViewScopedItem(claims, sk.ScopeType, sk.ProjectKeys) {
+			continue
+		}
+		if req.SkillID > 0 && sk.ID == req.SkillID {
+			cp := sk
+			explicitSkill = &cp
+			candidateSkills = append(candidateSkills, sk)
+			skillMap[sk.SkillCode] = sk
+			continue
+		}
+		if !sk.Enabled {
+			continue
+		}
+		if req.SkillID == 0 && !sk.AutoInvoke {
+			continue
+		}
+		if !skillMatchesProjectContext(sk, projectKey) {
+			continue
+		}
+		candidateSkills = append(candidateSkills, sk)
+		skillMap[sk.SkillCode] = sk
+	}
+
+	if req.SkillID > 0 && explicitSkill == nil {
+		writeErr(w, http.StatusNotFound, "指定的 Skill 不存在或无访问权限")
+		return
+	}
+
+	resp := agentRunResponse{
+		ProjectKey:          projectKey,
+		ActivatedSkills:     []agentActivatedSkill{},
+		ReferencedMaterials: []model.MaterialSearchHit{},
+		ToolCalls:           []agentToolCallTrace{},
+	}
+	activatedSeen := map[string]bool{}
+	matSeen := map[int64]bool{}
+
+	appendMatHits := func(hits []model.MaterialSearchHit) {
+		for _, h := range hits {
+			if !matSeen[h.ID] {
+				matSeen[h.ID] = true
+				resp.ReferencedMaterials = append(resp.ReferencedMaterials, h)
+			}
+		}
+	}
+
+	// 内置四大受控 Tool 执行器
+	execActivateSkill := func(skillCode, reason string) string {
+		start := time.Now()
+		sk, ok := skillMap[skillCode]
+		if !ok {
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
+				Tool: "activate_skill", Input: skillCode, Output: "未找到或无权激活技能: " + skillCode, Success: false, ElapsedMs: time.Since(start).Milliseconds(),
+			})
+			return "未找到或无权激活技能: " + skillCode
+		}
+		if !activatedSeen[sk.SkillCode] {
+			activatedSeen[sk.SkillCode] = true
+			resp.ActivatedSkills = append(resp.ActivatedSkills, agentActivatedSkill{
+				ID: sk.ID, SkillCode: sk.SkillCode, Name: sk.Name, BizScope: sk.BizScope, EnvStatus: sk.EnvStatus, MatchReason: reason,
+			})
+		}
+		linkedHits, _ := s.store.SearchScopedMaterials(allowedProjs, claims.Role == "admin", sk.LinkedMaterialIDs, req.Prompt, "", 6)
+		var linkedOnly []model.MaterialSearchHit
+		linkedIDSet := map[int64]bool{}
+		for _, mid := range sk.LinkedMaterialIDs {
+			linkedIDSet[mid] = true
+		}
+		for _, h := range linkedHits {
+			if linkedIDSet[h.ID] {
+				linkedOnly = append(linkedOnly, h)
+			}
+		}
+		appendMatHits(linkedOnly)
+
+		scripts := []string{}
+		for _, f := range sk.Files {
+			low := strings.ToLower(f.Path)
+			if strings.HasSuffix(low, ".py") || strings.HasSuffix(low, ".js") || strings.HasSuffix(low, ".mjs") {
+				scripts = append(scripts, f.Path)
+			}
+		}
+		outObj := map[string]any{
+			"skillCode":       sk.SkillCode,
+			"name":            sk.Name,
+			"bizScope":        sk.BizScope,
+			"envStatus":       sk.EnvStatus,
+			"builtinTools":    sk.BuiltinTools,
+			"scripts":         scripts,
+			"promptContent":   sk.PromptContent,
+			"linkedMaterials": linkedOnly,
+		}
+		b, _ := json.MarshalIndent(outObj, "", "  ")
+		outStr := string(b)
+		if len(outStr) > 12000 {
+			outStr = outStr[:12000] + "\n...(截断)"
+		}
+		resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
+			Tool: "activate_skill", Input: skillCode, Output: fmt.Sprintf("已加载指令（%d 字节），联动资产 %d 份", len(sk.PromptContent), len(linkedOnly)), Success: true, ElapsedMs: time.Since(start).Milliseconds(),
+		})
+		return outStr
+	}
+
+	execSearchAIDB := func(query, category string) string {
+		start := time.Now()
+		hits, sErr := s.store.SearchScopedMaterials(allowedProjs, claims.Role == "admin", nil, query, category, 5)
+		if sErr != nil {
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
+				Tool: "search_ai_database", Input: query, Output: sErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds(),
+			})
+			return "检索失败: " + sErr.Error()
+		}
+		appendMatHits(hits)
+		b, _ := json.MarshalIndent(hits, "", "  ")
+		resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
+			Tool: "search_ai_database", Input: query, Output: fmt.Sprintf("命中 %d 份 AI 数据库资产", len(hits)), Success: true, ElapsedMs: time.Since(start).Milliseconds(),
+		})
+		return string(b)
+	}
+
+	execRunSkillScript := func(skillCode, scriptPath string, args []string) string {
+		start := time.Now()
+		sk, ok := skillMap[skillCode]
+		if !ok || sk.StorageDir == "" {
+			msg := "技能不存在或未落盘脚本目录"
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		allowed := false
+		for _, bt := range sk.BuiltinTools {
+			if bt == "run_skill_script" {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			msg := "该 Skill 未开启 run_skill_script 沙箱执行权限"
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		cleanRel := filepath.ToSlash(filepath.Clean(scriptPath))
+		if cleanRel == "" || strings.HasPrefix(cleanRel, "..") || strings.Contains(cleanRel, "../") {
+			msg := "非法脚本路径"
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		target := filepath.Join(sk.StorageDir, filepath.FromSlash(cleanRel))
+		if !strings.HasPrefix(target, sk.StorageDir) {
+			return "禁止越界执行"
+		}
+		if _, stErr := os.Stat(target); stErr != nil {
+			msg := "脚本文件不存在: " + cleanRel
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		ext := strings.ToLower(filepath.Ext(target))
+		var binPath string
+		if ext == ".py" {
+			venvPy := filepath.Join(sk.EnvDir, "venv", "bin", "python")
+			if sk.EnvDir != "" {
+				if _, err := os.Stat(venvPy); err == nil {
+					binPath = venvPy
+				}
+			}
+			if binPath == "" {
+				binPath = findRuntimeTool("python3")
+			}
+		} else if ext == ".js" || ext == ".mjs" {
+			binPath = findRuntimeTool("node")
+		} else {
+			return "当前仅受控支持执行 .py / .js / .mjs 脚本"
+		}
+		if binPath == "" {
+			return "服务器未找到对应解释器"
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		defer cancel()
+		extraEnv := []string{}
+		if sk.EnvDir != "" {
+			extraEnv = append(extraEnv, "NODE_PATH="+filepath.Join(sk.EnvDir, "node", "node_modules"))
+		}
+		cmdArgs := append([]string{target}, args...)
+		out, rErr := runToolCmd(ctx, sk.StorageDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
+		okRun := rErr == nil
+		if rErr != nil && out == "" {
+			out = rErr.Error()
+		}
+		resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
+			Tool: "run_skill_script", Input: skillCode + ":" + cleanRel, Output: out, Success: okRun, ElapsedMs: time.Since(start).Milliseconds(),
+		})
+		return out
+	}
+
+	execBusinessSnapshot := func(pKey, keyword string) string {
+		start := time.Now()
+		pKey = strings.TrimSpace(pKey)
+		if pKey == "" {
+			pKey = projectKey
+		}
+		if claims.Role != "admin" && !claims.HasProject(pKey) {
+			msg := "无权查询未授权项目业务快照: " + pKey
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "query_business_snapshot", Input: pKey, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		var snap any
+		switch pKey {
+		case "quark_account":
+			sum, _ := s.store.GetQuarkAccountSummary(0)
+			accs, _, _ := s.store.ListQuarkAccounts(store.QuarkAccountFilter{Keyword: keyword, Limit: 5})
+			snap = map[string]any{"project": pKey, "summary": sum, "recentSamples": accs}
+		case "meituan_novel":
+			books, _ := s.store.ListBooksScoped(false, 0)
+			if len(books) > 5 {
+				books = books[:5]
+			}
+			snap = map[string]any{"project": pKey, "sampleBooks": books}
+		case "jd_graphic":
+			sum, _ := s.store.GetJdSummaryScoped("graphic", 0)
+			items, _ := s.store.ListJdContentsScoped("graphic", "", "", "", keyword, 0, 5)
+			snap = map[string]any{"project": pKey, "summary": sum, "recentItems": items}
+		case "jd_video":
+			sum, _ := s.store.GetJdSummaryScoped("video", 0)
+			items, _ := s.store.ListJdContentsScoped("video", "", "", "", keyword, 0, 5)
+			snap = map[string]any{"project": pKey, "summary": sum, "recentItems": items}
+		default:
+			snap = map[string]any{"error": "请指定具体项目键：quark_account / meituan_novel / jd_graphic / jd_video"}
+		}
+		b, _ := json.MarshalIndent(snap, "", "  ")
+		out := string(b)
+		if len(out) > 8000 {
+			out = out[:8000] + "\n...(截断)"
+		}
+		resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{
+			Tool: "query_business_snapshot", Input: pKey + " " + keyword, Output: fmt.Sprintf("返回 %d 字节只读业务快照", len(out)), Success: true, ElapsedMs: time.Since(start).Milliseconds(),
+		})
+		return out
+	}
+
+	execGenerateMedia := func(modality, skillCode, prompt, aspectRatio, modelID string, duration int) string {
+		start := time.Now()
+		toolName := "generate_" + modality
+		reqTool := toolName
+		prompt = strings.TrimSpace(prompt)
+		if prompt == "" {
+			msg := "请提供生成提示词 prompt"
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: skillCode, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		sk, ok := skillMap[skillCode]
+		if !ok {
+			msg := "未找到或无权调用技能: " + skillCode
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: skillCode, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		if !projectHasCap(sk.BuiltinTools, reqTool) {
+			msg := fmt.Sprintf("该 Skill 未开启 %s 生成工具权限", reqTool)
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: skillCode, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		if activeProjectCfg != nil && !projectHasCap(activeProjectCfg.AiCapabilities, modality) {
+			msg := fmt.Sprintf("项目「%s」未开通 %s 生成能力，请先在「项目AI配置」中勾选开启", activeProjectCfg.ProjectLabel, modality)
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: projectKey, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
+		scopeType := "global"
+		if projectKey != "" && projectKey != "global" {
+			scopeType = "project"
+		}
+		actor := s.actorNameForLog(r)
+		ip := extractClientIP(r)
+		if modality == "image" {
+			var imageResolution, imageSize, imageQuality string
+			if activeProjectCfg != nil {
+				if strings.TrimSpace(modelID) == "" {
+					modelID = strings.TrimSpace(activeProjectCfg.AiConfig.ImageModel)
+				}
+				if strings.TrimSpace(aspectRatio) == "" {
+					aspectRatio = strings.TrimSpace(activeProjectCfg.AiConfig.ImageAspectRatio)
+				}
+				imageResolution = strings.TrimSpace(activeProjectCfg.AiConfig.ImageResolution)
+				imageSize = strings.TrimSpace(activeProjectCfg.AiConfig.ImageCustomSize)
+				imageQuality = strings.TrimSpace(activeProjectCfg.AiConfig.ImageQuality)
+			}
+			if strings.TrimSpace(modelID) == "" {
+				modelID = "gpt-image-2.6-sunburst"
+			}
+			task, tErr := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
+				Model:       modelID,
+				Prompt:      prompt,
+				AspectRatio: aspectRatio,
+				Resolution:  imageResolution,
+				Size:        imageSize,
+				Quality:     imageQuality,
+				ScopeType:   scopeType,
+				ProjectKey:  projectKey,
+				CreatedBy:   actor,
+				ClientIP:    ip,
+			})
+			if tErr != nil {
+				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+				return "图像生成提交失败: " + tErr.Error()
+			}
+			b, _ := json.MarshalIndent(map[string]any{
+				"taskId":     task.TaskID,
+				"modelId":    task.ModelID,
+				"status":     task.Status,
+				"resultUrls": task.ResultURLs,
+			}, "", "  ")
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: modelID, Output: fmt.Sprintf("任务 %s (%s)", task.TaskID, task.Status), Success: true, ElapsedMs: time.Since(start).Milliseconds()})
+			return string(b)
+		}
+		var videoResolution string
+		var videoAudio *bool
+		if activeProjectCfg != nil {
+			if strings.TrimSpace(modelID) == "" {
+				modelID = strings.TrimSpace(activeProjectCfg.AiConfig.VideoModel)
+			}
+			if strings.TrimSpace(aspectRatio) == "" {
+				aspectRatio = strings.TrimSpace(activeProjectCfg.AiConfig.VideoAspectRatio)
+			}
+			if duration <= 0 && activeProjectCfg.AiConfig.VideoDuration > 0 {
+				duration = activeProjectCfg.AiConfig.VideoDuration
+			}
+			videoResolution = strings.TrimSpace(activeProjectCfg.AiConfig.VideoResolution)
+			videoAudio = activeProjectCfg.AiConfig.VideoAudio
+		}
+		if strings.TrimSpace(modelID) == "" {
+			modelID = "magi-2"
+		}
+		if duration <= 0 {
+			duration = 5
+		}
+		task, tErr := aigateway.SubmitVideoGeneration(r.Context(), s.store, aigateway.VideoInvokeRequest{
+			Model:         modelID,
+			Prompt:        prompt,
+			AspectRatio:   aspectRatio,
+			Resolution:    videoResolution,
+			Duration:      duration,
+			GenerateAudio: videoAudio,
+			ScopeType:     scopeType,
+			ProjectKey:    projectKey,
+			CreatedBy:     actor,
+			ClientIP:      ip,
+		})
+		if tErr != nil {
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return "视频生成提交失败: " + tErr.Error()
+		}
+		b, _ := json.MarshalIndent(map[string]any{
+			"taskId":   task.TaskID,
+			"modelId":  task.ModelID,
+			"status":   task.Status,
+			"progress": task.Progress,
+			"message":  "视频生成任务已提交，可在「全平台操作日志」追踪调用详情",
+		}, "", "  ")
+		resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: modelID, Output: fmt.Sprintf("异步任务 %s (%s)", task.TaskID, task.Status), Success: true, ElapsedMs: time.Since(start).Milliseconds()})
+		return string(b)
+	}
+
+	endpoint, apiKey, modelName, _ := s.findActiveLLMGateway()
+	if activeProjectCfg != nil && strings.TrimSpace(activeProjectCfg.AiConfig.ChatModel) != "" {
+		modelName = strings.TrimSpace(activeProjectCfg.AiConfig.ChatModel)
+	}
+	if apiKey == "" {
+		// 模式 B：无大模型网关时的离线智能路由与资产联动预检闭环
+		resp.Mode = "auto_route_preview"
+		if explicitSkill != nil {
+			execActivateSkill(explicitSkill.SkillCode, "显式指定调试")
+		} else if len(candidateSkills) > 0 {
+			type scored struct {
+				sk    model.CenterSkill
+				score int
+			}
+			ranked := make([]scored, 0, len(candidateSkills))
+			for _, sk := range candidateSkills {
+				ranked = append(ranked, scored{sk: sk, score: scoreSkillMatch(sk, req.Prompt, projectKey)})
+			}
+			sort.SliceStable(ranked, func(i, j int) bool {
+				return ranked[i].score > ranked[j].score
+			})
+			best := ranked[0]
+			reason := fmt.Sprintf("自动意图路由命中（匹配分 %d）", best.score)
+			if best.score == 0 {
+				reason = "未命中强关键词，默认匹配当前作用域优先 Skill"
+			}
+			execActivateSkill(best.sk.SkillCode, reason)
+		}
+		execSearchAIDB(req.Prompt, "")
+
+		var sb strings.Builder
+		sb.WriteString("### 内部小 Agent 自动路由预检结果\n\n")
+		if len(resp.ActivatedSkills) > 0 {
+			sk := resp.ActivatedSkills[0]
+			sb.WriteString(fmt.Sprintf("- **自动路由命中 Skill**：`%s`（`%s`，作用域：%s，工具环境状态：`%s`）\n", sk.Name, sk.SkillCode, sk.BizScope, sk.EnvStatus))
+		} else {
+			sb.WriteString("- **自动路由命中 Skill**：当前业务作用域下暂无启用的可自动调用 Skill。\n")
+		}
+		sb.WriteString(fmt.Sprintf("- **联动命中 AI 数据库资产**：共匹配 `%d` 份资产。\n", len(resp.ReferencedMaterials)))
+		for i, mat := range resp.ReferencedMaterials {
+			if i >= 3 {
+				break
+			}
+			sb.WriteString(fmt.Sprintf("  - `[%s]` **%s**（%s · 来源：%s）\n", mat.AssetCode, mat.Title, mat.BizScope, mat.MatchedBy))
+		}
+		sb.WriteString("\n> 💡 当前平台「API → AI接口」尚未配置启用的大模型渠道密钥，本次已完成 **Skill 自动意图路由 + AI 数据库资产联动检索 + 工具环境探针** 全流程验证；配置大模型密钥后将自动升级为真实多轮大模型 Tool-Calling 推理。")
+		resp.Answer = sb.String()
+		writeOK(w, resp)
+		return
+	}
+
+	// 模式 A：连接 OpenAI 兼容 /v1/chat/completions 执行真实多轮自动路由与 Tool Calling
+	resp.Mode = "llm"
+	resp.Model = modelName
+
+	var catalogBuf strings.Builder
+	for _, sk := range candidateSkills {
+		trig := sk.TriggerDesc
+		if trig == "" {
+			trig = sk.Description
+		}
+		catalogBuf.WriteString(fmt.Sprintf("- skill_code: `%s` | name: %s | scope: %s | when_to_use: %s\n", sk.SkillCode, sk.Name, sk.BizScope, trig))
+	}
+	if catalogBuf.Len() == 0 {
+		catalogBuf.WriteString("（当前上下文暂无可用的启用 Skill，可直接检索 AI 数据库或只读查询业务快照）\n")
+	}
+
+	sysPrompt := fmt.Sprintf(`你是贝壳AIGC内容管理平台的「内部效能小 Agent」。
+当前业务上下文：%s（仅允许使用全局通用资产或授权业务项目资产）。
+执行规则：
+1. 若用户指定或意图匹配以下 Skill 目录中的某一项，请先调用 activate_skill(skill_code) 加载其完整规范与已绑定的 AI 数据库资产；
+2. 需要参考规则、SOP、违禁词或样本时，调用 search_ai_database(query)；
+3. 仅当激活的 Skill 授权 run_skill_script 时，才调用 run_skill_script 执行包内脚本；
+4. 仅当激活的 Skill 授权 generate_image / generate_video 且当前项目已开通对应能力时，才调用图片或视频生成工具；
+5. 需要业务数据时可调用 query_business_snapshot 读取受控摘要。
+6. 用简体中文输出清晰、可执行的结论，并注明实际依据的 Skill 与 AI 数据库资产编码。
+
+可用 Skill 轻量目录：
+%s`, projectKey, catalogBuf.String())
+
+	if explicitSkill != nil {
+		sysPrompt += fmt.Sprintf("\n用户本次显式指定调试技能 `%s`，请优先激活该技能并按其指令执行。", explicitSkill.SkillCode)
+	}
+
+	messages := []map[string]any{
+		{"role": "system", "content": sysPrompt},
+		{"role": "user", "content": req.Prompt},
+	}
+
+	toolDefs := []map[string]any{
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "activate_skill",
+				"description": "按 skill_code 激活内部 Skill，获取完整 SKILL.md 指令、可执行脚本列表以及该 Skill 绑定的 AI 数据库参考资产。",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"skill_code": map[string]any{"type": "string", "description": "Skill 唯一编码"},
+						"reason":     map[string]any{"type": "string", "description": "选择激活该技能的简短原因"},
+					},
+					"required": []string{"skill_code"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "search_ai_database",
+				"description": "在当前授权项目与全局 AI 数据库中全文检索 SOP、规则、词包与参考样本。",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"query":    map[string]any{"type": "string", "description": "检索关键词"},
+						"category": map[string]any{"type": "string", "description": "可选资产分类过滤"},
+					},
+					"required": []string{"query"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "run_skill_script",
+				"description": "在服务器隔离沙箱中执行已激活 Skill 包内的 .py 或 .js 脚本（需该 Skill 已授权）。",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"skill_code":  map[string]any{"type": "string"},
+						"script_path": map[string]any{"type": "string"},
+						"args":        map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+					},
+					"required": []string{"skill_code", "script_path"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "query_business_snapshot",
+				"description": "只读查询授权业务项目（quark_account/meituan_novel/jd_graphic/jd_video）的实时统计与最近样本。",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"project_key": map[string]any{"type": "string"},
+						"keyword":     map[string]any{"type": "string"},
+					},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "generate_image",
+				"description": "调用平台多模态绘图网关生成图片（需激活的 Skill 已授权 generate_image 且业务项目已开通 image 能力）。",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"skill_code":   map[string]any{"type": "string"},
+						"prompt":       map[string]any{"type": "string"},
+						"aspect_ratio": map[string]any{"type": "string", "description": "如 1:1 / 3:4 / 16:9"},
+						"model":        map[string]any{"type": "string"},
+					},
+					"required": []string{"skill_code", "prompt"},
+				},
+			},
+		},
+		{
+			"type": "function",
+			"function": map[string]any{
+				"name":        "generate_video",
+				"description": "调用平台视频网关异步提交视频生成任务（需激活的 Skill 已授权 generate_video 且业务项目已开通 video 能力）。",
+				"parameters": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"skill_code":   map[string]any{"type": "string"},
+						"prompt":       map[string]any{"type": "string"},
+						"aspect_ratio": map[string]any{"type": "string", "description": "如 9:16 / 16:9"},
+						"duration":     map[string]any{"type": "integer", "description": "视频时长秒数，默认 5"},
+						"model":        map[string]any{"type": "string"},
+					},
+					"required": []string{"skill_code", "prompt"},
+				},
+			},
+		},
+	}
+
+	client := &http.Client{Timeout: 45 * time.Second}
+	finalAnswer := ""
+	for round := 0; round < 6; round++ {
+		reqBody, _ := json.Marshal(map[string]any{
+			"model":       modelName,
+			"messages":    messages,
+			"tools":       toolDefs,
+			"tool_choice": "auto",
+			"temperature": 0.2,
+		})
+		httpReq, _ := http.NewRequestWithContext(r.Context(), http.MethodPost, endpoint+"/chat/completions", bytes.NewReader(reqBody))
+		httpReq.Header.Set("Content-Type", "application/json")
+		httpReq.Header.Set("Authorization", "Bearer "+apiKey)
+		httpResp, hErr := client.Do(httpReq)
+		if hErr != nil {
+			writeErr(w, http.StatusBadGateway, "调用大模型网关失败: "+hErr.Error())
+			return
+		}
+		rawResp, _ := io.ReadAll(io.LimitReader(httpResp.Body, 4<<20))
+		httpResp.Body.Close()
+		if httpResp.StatusCode < 200 || httpResp.StatusCode >= 300 {
+			writeErr(w, http.StatusBadGateway, fmt.Sprintf("大模型网关返回异常 HTTP %d: %s", httpResp.StatusCode, string(rawResp)))
+			return
+		}
+
+		var parsed struct {
+			Choices []struct {
+				Message struct {
+					Role      string `json:"role"`
+					Content   string `json:"content"`
+					ToolCalls []struct {
+						ID       string `json:"id"`
+						Type     string `json:"type"`
+						Function struct {
+							Name      string `json:"name"`
+							Arguments string `json:"arguments"`
+						} `json:"function"`
+					} `json:"tool_calls"`
+				} `json:"message"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal(rawResp, &parsed) != nil || len(parsed.Choices) == 0 {
+			writeErr(w, http.StatusBadGateway, "大模型网关响应解析失败")
+			return
+		}
+		msg := parsed.Choices[0].Message
+		if len(msg.ToolCalls) == 0 {
+			finalAnswer = msg.Content
+			break
+		}
+
+		assistantMsg := map[string]any{
+			"role":       "assistant",
+			"content":    msg.Content,
+			"tool_calls": msg.ToolCalls,
+		}
+		messages = append(messages, assistantMsg)
+
+		for _, tc := range msg.ToolCalls {
+			var argsMap map[string]any
+			_ = json.Unmarshal([]byte(tc.Function.Arguments), &argsMap)
+			strArg := func(k string) string {
+				if v, ok := argsMap[k].(string); ok {
+					return v
+				}
+				return ""
+			}
+			var toolOut string
+			switch tc.Function.Name {
+			case "activate_skill":
+				reason := strArg("reason")
+				if reason == "" {
+					reason = "大模型自动意图路由调用"
+				}
+				toolOut = execActivateSkill(strArg("skill_code"), reason)
+			case "search_ai_database":
+				toolOut = execSearchAIDB(strArg("query"), strArg("category"))
+			case "run_skill_script":
+				var scriptArgs []string
+				if rawArr, ok := argsMap["args"].([]any); ok {
+					for _, item := range rawArr {
+						scriptArgs = append(scriptArgs, fmt.Sprint(item))
+					}
+				}
+				toolOut = execRunSkillScript(strArg("skill_code"), strArg("script_path"), scriptArgs)
+			case "query_business_snapshot":
+				toolOut = execBusinessSnapshot(strArg("project_key"), strArg("keyword"))
+			case "generate_image":
+				toolOut = execGenerateMedia("image", strArg("skill_code"), strArg("prompt"), strArg("aspect_ratio"), strArg("model"), 0)
+			case "generate_video":
+				dur := 5
+				if dv, ok := argsMap["duration"].(float64); ok && dv > 0 {
+					dur = int(dv)
+				}
+				toolOut = execGenerateMedia("video", strArg("skill_code"), strArg("prompt"), strArg("aspect_ratio"), strArg("model"), dur)
+			default:
+				toolOut = "未知工具: " + tc.Function.Name
+			}
+			messages = append(messages, map[string]any{
+				"role":         "tool",
+				"tool_call_id": tc.ID,
+				"content":      toolOut,
+			})
+		}
+	}
+	if finalAnswer == "" {
+		finalAnswer = "已完成工具调用与资产联动检索（已达最大工具轮次上限）。"
+	}
+	resp.Answer = finalAnswer
+	writeOK(w, resp)
+}
+
+// 消除未使用 import 报错占位（若 auth 在后续扩展中引用）
+var _ = auth.Claims{}

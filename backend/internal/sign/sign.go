@@ -6,6 +6,7 @@ import (
 	"crypto/sha1"
 	"encoding/base64"
 	"encoding/hex"
+	"net"
 	"sort"
 	"strings"
 	"unicode"
@@ -98,4 +99,38 @@ func CountWords(content string) int64 {
 		}
 	}
 	return count
+}
+
+// MatchIPWhitelist 校验客户端 IP 是否在白名单内；白名单留空时默认放行
+func MatchIPWhitelist(clientIP, whitelistRaw string) bool {
+	trimmed := strings.TrimSpace(whitelistRaw)
+	if trimmed == "" {
+		return true
+	}
+	ip := net.ParseIP(strings.TrimSpace(clientIP))
+	if ip == nil {
+		return false
+	}
+	tokens := strings.FieldsFunc(trimmed, func(r rune) bool {
+		return r == ',' || r == '，' || r == ';' || r == '；' || r == '\n' || r == '\r' || r == ' ' || r == '\t'
+	})
+	if len(tokens) == 0 {
+		return true
+	}
+	for _, tok := range tokens {
+		entry := strings.TrimSpace(tok)
+		if entry == "" {
+			continue
+		}
+		if strings.Contains(entry, "/") {
+			if _, cidr, err := net.ParseCIDR(entry); err == nil && cidr.Contains(ip) {
+				return true
+			}
+			continue
+		}
+		if allowIP := net.ParseIP(entry); allowIP != nil && allowIP.Equal(ip) {
+			return true
+		}
+	}
+	return false
 }

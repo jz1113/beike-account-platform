@@ -482,19 +482,29 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 		diskUsedPct = round1(float64(usedBytes) * 100.0 / float64(totalBytes))
 	}
 
-	dbPath := filepath.Join(filepath.Dir(s.dataDir), "novel.db")
-	var dbSizeMB, walSizeMB float64
-	if info, err := os.Stat(dbPath); err == nil {
-		dbSizeMB = round2(float64(info.Size()) / (1024 * 1024))
-	}
-	if info, err := os.Stat(dbPath + "-wal"); err == nil {
-		walSizeMB = round2(float64(info.Size()) / (1024 * 1024))
-	}
-
 	t0 := time.Now()
 	var sqliteVer, journalMode string
-	_ = s.db.QueryRow(`SELECT sqlite_version()`).Scan(&sqliteVer)
-	_ = s.db.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode)
+	var dbSizeMB, walSizeMB float64
+	if s.isPostgres() {
+		var pgBytes int64
+		_ = s.db.QueryRow(`SELECT pg_database_size(current_database())`).Scan(&pgBytes)
+		dbSizeMB = round2(float64(pgBytes) / (1024 * 1024))
+		_ = s.db.QueryRow(`SHOW server_version`).Scan(&sqliteVer)
+		journalMode = "MVCC-PG"
+	} else {
+		dbPath := s.dbPath
+		if dbPath == "" {
+			dbPath = ResolveDefaultSQLitePath(filepath.Dir(s.dataDir))
+		}
+		if info, err := os.Stat(dbPath); err == nil {
+			dbSizeMB = round2(float64(info.Size()) / (1024 * 1024))
+		}
+		if info, err := os.Stat(dbPath + "-wal"); err == nil {
+			walSizeMB = round2(float64(info.Size()) / (1024 * 1024))
+		}
+		_ = s.db.QueryRow(`SELECT sqlite_version()`).Scan(&sqliteVer)
+		_ = s.db.QueryRow(`PRAGMA journal_mode`).Scan(&journalMode)
+	}
 	dbPingMs := round2(float64(time.Since(t0).Microseconds()) / 1000.0)
 	goAllocMB := round2(float64(ms.Alloc) / (1024 * 1024))
 	goSysMB := round2(float64(ms.Sys) / (1024 * 1024))
@@ -541,7 +551,10 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_orgs WHERE kind = 'SUPPLIER' AND active = 1`).Scan(&out.ActiveSupplierOrgs)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_skills`).Scan(&out.SkillCount)
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM center_materials`).Scan(&out.MaterialCount)
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM tech_api_keys`).Scan(&out.TechKeyCount)
+	_ = s.db.QueryRow(`
+		SELECT (SELECT COUNT(*) FROM ai_provider_sites WHERE enabled = 1 AND api_key <> '') +
+		       (SELECT COUNT(*) FROM tech_api_keys WHERE enabled = 1) +
+		       (SELECT CASE WHEN app_secret <> '' THEN 1 ELSE 0 END FROM configs WHERE id = 1)`).Scan(&out.TechKeyCount)
 
 	var pullTotal, pullValid int
 	var pullAvg float64
@@ -554,6 +567,20 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 		out.PullSuccessRate = 100
 	}
 
+	dbService := model.SystemServiceItem{
+		Key:      "sqlite",
+		Name:     "SQLite WAL 数据引擎",
+		Version:  sqliteVer,
+		Endpoint: out.JournalMode,
+		Status:   "running",
+		Detail:   fmt.Sprintf("Ping %.2f ms · 库 %.1f MB", dbPingMs, dbSizeMB),
+	}
+	if s.isPostgres() {
+		dbService.Key = "postgres"
+		dbService.Name = "PostgreSQL 云数据库"
+		dbService.Endpoint = "MVCC"
+	}
+
 	out.Services = []model.SystemServiceItem{
 		{
 			Key:      "go-api",
@@ -563,21 +590,14 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 			Status:   "running",
 			Detail:   fmt.Sprintf("PID %d · 协程 %d · 堆 %.1f MB", out.PID, goroutines, goAllocMB),
 		},
-		{
-			Key:      "sqlite",
-			Name:     "SQLite WAL 数据引擎",
-			Version:  sqliteVer,
-			Endpoint: out.JournalMode,
-			Status:   "running",
-			Detail:   fmt.Sprintf("Ping %.2f ms · 库 %.1f MB", dbPingMs, dbSizeMB),
-		},
+		dbService,
 		{
 			Key:      "openapi",
-			Name:     "OpenAPI 验签网关",
-			Version:  "HMAC-SHA256",
-			Endpoint: "/api/open/*",
+			Name:     "API 统一网关（AI / 平台接口）",
+			Version:  "HMAC · AI",
+			Endpoint: "/sign/* · AI",
 			Status:   "running",
-			Detail:   fmt.Sprintf("密钥 %d 项 · 成功率 %.1f%%", out.TechKeyCount, out.PullSuccessRate),
+			Detail:   fmt.Sprintf("凭证 %d 项 · 成功率 %.1f%%", out.TechKeyCount, out.PullSuccessRate),
 		},
 		{
 			Key:      "scheduler",
@@ -600,7 +620,9 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 		{"books", "美团小说书目"},
 		{"chapters", "美团小说章节"},
 		{"jd_contents", "京东图文与短视频"},
+		{"biz_databank_items", "多业务通用数据底库"},
 		{"biz_operation_logs", "通用业务操作日志"},
+		{"pull_logs", "API 接口调用日志"},
 	}
 	for _, td := range tableDefs {
 		var cnt int64
@@ -648,10 +670,11 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 	includeQuarkImports := logProjectMatches(dept, bizLine, "quark_account") && (category == "" || category == "ALL" || category == "import")
 	includeQuarkExports := logProjectMatches(dept, bizLine, "quark_account") && (category == "" || category == "ALL" || category == "publish")
 	includeQuarkReviews := logProjectMatches(dept, bizLine, "quark_account") && (category == "" || category == "ALL" || category == "audit")
+	includePullLogs := (category == "" || category == "ALL" || category == "api" || category == "api_platform" || category == "api_ai")
 
-	var totalBiz, totalImp, totalExp, totalRev int64
+	var totalBiz, totalImp, totalExp, totalRev, totalPull int64
 
-	// 1. 通用业务操作日志（美团小说、京东图文、京东视频、以及后续其它项目）
+	// 1. 通用业务操作日志（美团小说、京东图文、京东视频、中台配置变更及后续其它项目）
 	bizWhere := []string{"1=1"}
 	bizArgs := []any{}
 	if bizLine != "" && bizLine != "ALL" {
@@ -663,6 +686,8 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 		bizWhere = append(bizWhere, "l.biz_line = 'meituan_novel'")
 	} else if dept == "jd" {
 		bizWhere = append(bizWhere, "l.biz_line IN ('jd_graphic', 'jd_video')")
+	} else if dept == "platform" {
+		bizWhere = append(bizWhere, "l.biz_line IN ('ai_gateway', 'platform_api')")
 	}
 	if category != "" && category != "ALL" {
 		switch category {
@@ -726,7 +751,43 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 		}
 	}
 
-	out.Total = totalBiz + totalImp + totalExp + totalRev
+	// 5. API 接口调用日志（平台拉取/推送接口 + AI 外部大模型调用）
+	const (
+		isAiPullExpr       = "(p.model_name <> '' OR p.channel LIKE '外部模型%')"
+		isPlatformPullExpr = "(p.model_name = '' AND p.channel NOT LIKE '外部模型%')"
+	)
+	pullWhere := []string{"1=1"}
+	pullArgs := []any{}
+	switch category {
+	case "api_ai":
+		pullWhere = append(pullWhere, isAiPullExpr)
+	case "api_platform":
+		pullWhere = append(pullWhere, isPlatformPullExpr)
+	}
+	if bizLine == "ai_gateway" {
+		pullWhere = append(pullWhere, isAiPullExpr)
+	} else if bizLine == "platform_api" {
+		pullWhere = append(pullWhere, isPlatformPullExpr)
+	} else if bizLine == "meituan_novel" || (dept == "meituan" && (bizLine == "" || bizLine == "ALL")) {
+		pullWhere = append(pullWhere, "p.channel LIKE '%美团%' AND "+isPlatformPullExpr)
+	} else if bizLine == "quark_account" || (dept == "ali" && (bizLine == "" || bizLine == "ALL")) {
+		pullWhere = append(pullWhere, "(p.channel LIKE '%夸克%' OR p.channel LIKE '%阿里%') AND "+isPlatformPullExpr)
+	} else if bizLine == "jd_graphic" {
+		pullWhere = append(pullWhere, "p.channel LIKE '%京东%' AND p.channel LIKE '%图文%'")
+	} else if bizLine == "jd_video" {
+		pullWhere = append(pullWhere, "p.channel LIKE '%京东%' AND p.channel LIKE '%视频%'")
+	} else if dept == "jd" && (bizLine == "" || bizLine == "ALL") {
+		pullWhere = append(pullWhere, "p.channel LIKE '%京东%'")
+	}
+	if kw != "" {
+		pullWhere = append(pullWhere, "(p.channel LIKE ? OR p.endpoint LIKE ? OR p.model_name LIKE ? OR p.task_id LIKE ? OR p.message LIKE ? OR p.client_ip LIKE ? OR p.query LIKE ?)")
+		pullArgs = append(pullArgs, likeKw, likeKw, likeKw, likeKw, likeKw, likeKw, likeKw)
+	}
+	if includePullLogs {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM pull_logs p WHERE `+strings.Join(pullWhere, " AND "), pullArgs...).Scan(&totalPull)
+	}
+
+	out.Total = totalBiz + totalImp + totalExp + totalRev + totalPull
 	offset := (page - 1) * pageSize
 	if offset >= int(out.Total) && out.Total > 0 {
 		return out, nil
@@ -744,6 +805,9 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 		activeSources++
 	}
 	if totalRev > 0 {
+		activeSources++
+	}
+	if totalPull > 0 {
 		activeSources++
 	}
 
@@ -935,6 +999,113 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 		return nil
 	}
 
+	fetchPull := func(limit, off int) error {
+		args := append(append([]any{}, pullArgs...), limit, off)
+		rows, err := s.db.Query(`
+			SELECT p.id, p.direction, p.scope_type, p.channel, p.endpoint, p.model_name, p.task_id, p.query, p.client_ip, p.sign_valid, p.status_code, p.message, p.duration_ms, p.created_at
+			FROM pull_logs p
+			WHERE `+strings.Join(pullWhere, " AND ")+`
+			ORDER BY p.created_at DESC, p.id DESC LIMIT ? OFFSET ?`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id, dur, ts int64
+			var valid, statusCode int
+			var direction, scopeType, channel, endpoint, modelName, taskID, queryStr, clientIP, msg string
+			if rows.Scan(&id, &direction, &scopeType, &channel, &endpoint, &modelName, &taskID, &queryStr, &clientIP, &valid, &statusCode, &msg, &dur, &ts) == nil {
+				_ = scopeType
+				isAi := strings.TrimSpace(modelName) != "" || strings.HasPrefix(channel, "外部模型")
+				var deptCode, deptLabel, bLine, projLabel, cat, actLabel, actorName, targetTitle string
+				if isAi {
+					deptCode = "platform"
+					deptLabel = "平台中台"
+					bLine = "ai_gateway"
+					projLabel = "AI接口"
+					cat = "api_ai"
+					if statusCode < 400 {
+						actLabel = "AI接口调用"
+					} else {
+						actLabel = "AI调用异常"
+					}
+					actorName = strings.TrimSpace(clientIP)
+					if actorName == "" {
+						actorName = "系统网关"
+					}
+					if strings.TrimSpace(modelName) != "" {
+						targetTitle = fmt.Sprintf("%s · %s", strings.TrimSpace(modelName), endpoint)
+					} else {
+						targetTitle = endpoint
+					}
+				} else {
+					cat = "api_platform"
+					switch {
+					case strings.Contains(channel, "美团"):
+						deptCode, deptLabel, bLine, projLabel = "meituan", "美团业务部", "meituan_novel", "美团小说"
+					case strings.Contains(channel, "夸克") || strings.Contains(channel, "阿里"):
+						deptCode, deptLabel, bLine, projLabel = "ali", "阿里业务部", "quark_account", "夸克引入"
+					case strings.Contains(channel, "京东") && strings.Contains(channel, "视频"):
+						deptCode, deptLabel, bLine, projLabel = "jd", "京东业务部", "jd_video", "京东视频"
+					case strings.Contains(channel, "京东"):
+						deptCode, deptLabel, bLine, projLabel = "jd", "京东业务部", "jd_graphic", "京东图文"
+					default:
+						deptCode, deptLabel, bLine, projLabel = "platform", "平台中台", "platform_api", "平台接口"
+					}
+					switch {
+					case valid == 0:
+						actLabel = "平台验签拦截"
+					case statusCode >= 400:
+						actLabel = "平台接口异常"
+					case direction == "outbound":
+						actLabel = "平台数据推送"
+					default:
+						actLabel = "平台接口拉取"
+					}
+					if strings.TrimSpace(clientIP) != "" {
+						actorName = "IP: " + strings.TrimSpace(clientIP)
+					} else {
+						actorName = "外部平台"
+					}
+					targetTitle = endpoint
+					if strings.TrimSpace(queryStr) != "" {
+						targetTitle = endpoint + "?" + strings.TrimSpace(queryStr)
+					}
+					runes := []rune(targetTitle)
+					if len(runes) > 80 {
+						targetTitle = string(runes[:80]) + "..."
+					}
+				}
+				authLabel := "鉴权通过"
+				if valid == 0 {
+					authLabel = "鉴权失败"
+				}
+				detail := fmt.Sprintf("状态 %d · %s · 耗时 %dms", statusCode, authLabel, dur)
+				if strings.TrimSpace(taskID) != "" {
+					detail += fmt.Sprintf(" · 任务 %s", strings.TrimSpace(taskID))
+				}
+				if strings.TrimSpace(msg) != "" {
+					detail += fmt.Sprintf(" · %s", strings.TrimSpace(msg))
+				}
+				out.Items = append(out.Items, model.AdminOperationLogItem{
+					ID:           fmt.Sprintf("api-%d", id),
+					DeptCode:     deptCode,
+					DeptLabel:    deptLabel,
+					BizLine:      bLine,
+					ProjectLabel: projLabel,
+					OrgName:      channel,
+					ActorName:    actorName,
+					Category:     cat,
+					ActionLabel:  actLabel,
+					TargetTitle:  targetTitle,
+					Detail:       detail,
+					CreatedAt:    ts,
+				})
+			}
+		}
+		return nil
+	}
+
 	if activeSources == 1 {
 		if totalBiz > 0 {
 			if err := fetchBiz(pageSize, offset); err != nil {
@@ -950,6 +1121,10 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 			}
 		} else if totalRev > 0 {
 			if err := fetchRev(pageSize, offset); err != nil {
+				return out, err
+			}
+		} else if totalPull > 0 {
+			if err := fetchPull(pageSize, offset); err != nil {
 				return out, err
 			}
 		}
@@ -977,6 +1152,11 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 	}
 	if totalRev > 0 {
 		if err := fetchRev(fetchCap, 0); err != nil {
+			return out, err
+		}
+	}
+	if totalPull > 0 {
+		if err := fetchPull(fetchCap, 0); err != nil {
 			return out, err
 		}
 	}

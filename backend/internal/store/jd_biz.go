@@ -225,7 +225,7 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 		mediaBytes, _ = json.Marshal(item.MediaFiles)
 	}
 
-	res, err := s.db.Exec(`
+	id, err := s.db.InsertReturningID(`
 		INSERT INTO jd_contents (
 			biz_type, item_code, sku_id, product_name, product_url, category, channel,
 			title, body_text, cover_url, media_files_json, media_count, total_size,
@@ -260,9 +260,9 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 	)
 	if err != nil {
 		// 若极端并发导致编号冲突，追加毫秒尾号重试一次
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if IsUniqueViolation(err) {
 			item.ItemCode = fmt.Sprintf("%s-%d", item.ItemCode, now%1000)
-			res, err = s.db.Exec(`
+			id, err = s.db.InsertReturningID(`
 				INSERT INTO jd_contents (
 					biz_type, item_code, sku_id, product_name, product_url, category, channel,
 					title, body_text, cover_url, media_files_json, media_count, total_size,
@@ -300,7 +300,7 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 			return 0, err
 		}
 	}
-	return res.LastInsertId()
+	return id, nil
 }
 
 func (s *Store) UpdateJdMediaFiles(id int64, coverURL string, files []model.JdMediaFile) error {

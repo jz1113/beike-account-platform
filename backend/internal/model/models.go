@@ -4,7 +4,7 @@ import "strings"
 
 // ==================== 组织、部门与账号权限模型 ====================
 // 一级内部部门 (DeptCode):
-// - platform: 平台管理部（admin，全平台总控，唯一可访问「数据中心」「技术中心」「系统管理」）
+// - platform: 平台管理部（admin，全平台总控，唯一可访问「技术中心」「系统管理」，并管理全平台「AI效能中心」）
 // - ali:      阿里业务部（子项目：quark_account = 夸克引入）
 // - meituan:  美团业务部（子项目：meituan_novel = 美团小说）
 // - jd:       京东业务部（子项目：jd_graphic = 京东图文、jd_video = 京东视频）
@@ -39,6 +39,8 @@ type User struct {
 	GroupID         int64    `json:"groupId"`
 	GroupName       string   `json:"groupName"`
 	Status          int      `json:"status"`
+	TokenVersion    int      `json:"-"`
+	MustChangePwd   bool     `json:"mustChangePwd"`
 	LastLoginAt     int64    `json:"lastLoginAt"`
 	CreatedAt       int64    `json:"createdAt"`
 }
@@ -89,6 +91,9 @@ func InferDeptFromProject(bizLine string) string {
 // HydrateDeptAndScopes 规范化一级大厂部门、子项目授权范围及兼容字段 BizLine/OrgID
 func (u *User) HydrateDeptAndScopes() {
 	if u.Role == "admin" {
+		if strings.TrimSpace(u.Nickname) == "" {
+			u.Nickname = strings.TrimSpace(u.Username)
+		}
 		u.DeptCode = "platform"
 		u.ProjectScopes = "*"
 		u.DeptAllProjects = true
@@ -96,8 +101,13 @@ func (u *User) HydrateDeptAndScopes() {
 		u.BizLine = "ALL"
 		u.OrgID = 0
 		u.GroupID = 0
-		if strings.TrimSpace(u.Department) == "" {
+		trimmedDept := strings.TrimSpace(u.Department)
+		if trimmedDept == "" || trimmedDept == "业务部" || strings.Contains(trimmedDept, "业务部") {
 			u.Department = "平台管理部"
+		}
+		trimmedAdminTitle := strings.TrimSpace(u.Title)
+		if trimmedAdminTitle == "" || trimmedAdminTitle == "业务运营" || trimmedAdminTitle == "业务主管" || trimmedAdminTitle == "审核运营" || trimmedAdminTitle == "上传运营" {
+			u.Title = "超级管理员"
 		}
 		return
 	}
@@ -106,62 +116,114 @@ func (u *User) HydrateDeptAndScopes() {
 		u.Nickname = strings.TrimSpace(u.Username)
 	}
 
-	// 外部合作供应商严格归属单个具体子项目与合作机构
-	if u.BizLine == "quark_supplier" || u.OrgID > 1 {
+	// 外部合作供应商：支持单子项目或多子项目授权（如京东图文+京东视频或跨业务签约）
+	if u.DeptCode == "supplier" || u.BizLine == "quark_supplier" || u.OrgID > 1 {
 		u.DeptCode = "supplier"
 		u.DeptAllProjects = false
-		proj := strings.TrimSpace(u.BizLine)
-		if proj == "" || proj == "quark_supplier" || proj == "quark_account" || proj == "ALL" {
-			proj = "quark_account"
+		projs := NormalizeSupplierProjects(u.ProjectScopes, u.BizLine)
+		u.AllowedProjects = projs
+		u.ProjectScopes = strings.Join(projs, ",")
+		if len(projs) == 1 && projs[0] == "quark_account" {
+			u.BizLine = "quark_supplier"
+		} else if len(projs) > 0 {
+			u.BizLine = projs[0]
 		}
-		u.ProjectScopes = proj
-		u.AllowedProjects = []string{proj}
-		if strings.TrimSpace(u.Title) == "" {
-			if u.Role == "biz_lead" {
+		trimmedSupTitle := strings.TrimSpace(u.Title)
+		if trimmedSupTitle == "" || trimmedSupTitle == "机构管理员" || trimmedSupTitle == "审核" || trimmedSupTitle == "提报人" || trimmedSupTitle == "提报专员" {
+			switch u.Role {
+			case "biz_lead":
 				u.Title = "机构管理员"
-			} else {
-				u.Title = "提报专员"
+			case "biz_auditor":
+				u.Title = "审核"
+			default:
+				u.Title = "提报人"
 			}
 		}
 		return
 	}
 
-	// 内部大厂部门员工
-	dept := strings.TrimSpace(u.DeptCode)
-	if dept != "ali" && dept != "meituan" && dept != "jd" {
-		dept = InferDeptFromProject(u.BizLine)
+	// 内部业务部门员工（支持跨阿里/美团/京东多子项目勾选授权，同时向下兼容历史 "*" 写法）
+	if u.Role != "biz_lead" && u.Role != "biz_auditor" && u.Role != "biz_uploader" {
+		u.Role = "biz_uploader"
 	}
-	u.DeptCode = dept
-	deptProjs := DeptProjects(dept)
-	validSet := make(map[string]bool, len(deptProjs))
-	for _, p := range deptProjs {
-		validSet[p] = true
+
+	allProjects := []string{"quark_account", "meituan_novel", "jd_graphic", "jd_video"}
+	validSet := map[string]bool{
+		"quark_account": true,
+		"meituan_novel": true,
+		"jd_graphic":    true,
+		"jd_video":      true,
 	}
 
 	rawScopes := strings.TrimSpace(u.ProjectScopes)
+	var picked []string
 	if rawScopes == "*" {
-		u.DeptAllProjects = true
-		u.AllowedProjects = append([]string(nil), deptProjs...)
+		dept := strings.TrimSpace(u.DeptCode)
+		if dept != "ali" && dept != "meituan" && dept != "jd" {
+			dept = InferDeptFromProject(u.BizLine)
+		}
+		picked = append([]string(nil), DeptProjects(dept)...)
 	} else {
-		u.DeptAllProjects = false
 		source := rawScopes
 		if source == "" {
 			source = strings.TrimSpace(u.BizLine)
 		}
 		seen := map[string]bool{}
-		picked := make([]string, 0, len(deptProjs))
 		for _, part := range strings.Split(source, ",") {
 			p := strings.TrimSpace(part)
 			if p != "" && validSet[p] && !seen[p] {
 				seen[p] = true
+			}
+		}
+		for _, p := range allProjects {
+			if seen[p] {
 				picked = append(picked, p)
 			}
 		}
-		if len(picked) == 0 && len(deptProjs) > 0 {
-			picked = append(picked, deptProjs[0])
+		if len(picked) == 0 {
+			dept := strings.TrimSpace(u.DeptCode)
+			if dept != "ali" && dept != "meituan" && dept != "jd" {
+				dept = InferDeptFromProject(u.BizLine)
+			}
+			if deptProjs := DeptProjects(dept); len(deptProjs) > 0 {
+				picked = append(picked, deptProjs[0])
+			} else {
+				picked = append(picked, InferDeptFromProject("meituan_novel"))
+			}
 		}
-		u.AllowedProjects = picked
-		u.ProjectScopes = strings.Join(picked, ",")
+	}
+
+	u.AllowedProjects = picked
+	u.ProjectScopes = strings.Join(picked, ",")
+
+	deptOrder := []string{"ali", "meituan", "jd"}
+	deptSeen := map[string]bool{}
+	for _, p := range picked {
+		deptSeen[InferDeptFromProject(p)] = true
+	}
+	coveredDepts := make([]string, 0, len(deptOrder))
+	for _, d := range deptOrder {
+		if deptSeen[d] {
+			coveredDepts = append(coveredDepts, d)
+		}
+	}
+
+	trimmedDeptCode := strings.TrimSpace(u.DeptCode)
+	if !deptSeen[trimmedDeptCode] {
+		u.DeptCode = InferDeptFromProject(picked[0])
+	} else {
+		u.DeptCode = trimmedDeptCode
+	}
+
+	u.DeptAllProjects = len(coveredDepts) == 1 && len(u.AllowedProjects) == len(DeptProjects(coveredDepts[0]))
+	if len(coveredDepts) == 1 {
+		u.Department = DeptDefaultName(coveredDepts[0])
+	} else {
+		deptNames := make([]string, 0, len(coveredDepts))
+		for _, d := range coveredDepts {
+			deptNames = append(deptNames, DeptDefaultName(d))
+		}
+		u.Department = strings.Join(deptNames, " / ")
 	}
 
 	if len(u.AllowedProjects) > 0 {
@@ -174,9 +236,8 @@ func (u *User) HydrateDeptAndScopes() {
 	}
 	u.GroupID = 0
 
-	u.Department = DeptDefaultName(u.DeptCode)
 	trimmedTitle := strings.TrimSpace(u.Title)
-	if trimmedTitle == "" || trimmedTitle == "业务运营" || trimmedTitle == "业务主管" || trimmedTitle == "审核运营" || trimmedTitle == "上传运营" {
+	if trimmedTitle == "" || trimmedTitle == "超级管理员" || trimmedTitle == "业务运营" || trimmedTitle == "业务主管" || trimmedTitle == "审核运营" || trimmedTitle == "上传运营" {
 		switch u.Role {
 		case "biz_lead":
 			u.Title = "业务主管"
@@ -231,6 +292,12 @@ type Book struct {
 	OrgID                 int64  `json:"orgId"`
 	OrgName               string `json:"orgName"`
 	UploaderName          string `json:"uploaderName"`
+	SourceURL             string `json:"sourceUrl"`
+	SourceBookID          string `json:"sourceBookId"`
+	RecommendTitle        string `json:"recommendTitle"`
+	TargetWordCount       int64  `json:"targetWordCount"`
+	ContentStatus         string `json:"contentStatus"`
+	TxtFilePath           string `json:"txtFilePath"`
 }
 
 type Volume struct {
@@ -256,17 +323,84 @@ type Chapter struct {
 
 // ==================== 2. 夸克-账号引入业务（全量迁移自本地夸克引入项目） ====================
 
+// NormalizeSupplierProjects 规范化供应商机构或成员的多子项目授权列表（保留合法项目且去重保序）
+func NormalizeSupplierProjects(projectScopes, fallbackBizLine string) []string {
+	validProjects := map[string]bool{
+		"quark_account": true,
+		"meituan_novel": true,
+		"jd_graphic":    true,
+		"jd_video":      true,
+	}
+	seen := map[string]bool{}
+	out := make([]string, 0, 4)
+	addProj := func(raw string) {
+		p := strings.TrimSpace(raw)
+		if p == "quark_supplier" || p == "" {
+			p = "quark_account"
+		}
+		if validProjects[p] && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	if strings.TrimSpace(projectScopes) != "" && strings.TrimSpace(projectScopes) != "*" {
+		for _, part := range strings.Split(projectScopes, ",") {
+			p := strings.TrimSpace(part)
+			if p != "" {
+				addProj(p)
+			}
+		}
+	}
+	if len(out) == 0 {
+		fb := strings.TrimSpace(fallbackBizLine)
+		if fb == "" || fb == "quark_supplier" || fb == "ALL" {
+			fb = "quark_account"
+		}
+		addProj(fb)
+	}
+	if len(out) == 0 {
+		out = append(out, "quark_account")
+	}
+	return out
+}
+
 // 2.1 供应商机构、群组与准入设置
 type QuarkOrg struct {
-	ID           int64  `json:"id"`
-	Name         string `json:"name"`
-	Kind         string `json:"kind"` // BEIKE | SUPPLIER
-	BizLine      string `json:"bizLine"`
-	Active       bool   `json:"active"`
-	GroupCount   int    `json:"groupCount"`
-	UserCount    int    `json:"userCount"`
-	AccountCount int    `json:"accountCount"`
-	CreatedAt    int64  `json:"createdAt"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	Kind            string   `json:"kind"` // BEIKE | SUPPLIER
+	BizLine         string   `json:"bizLine"`
+	ProjectScopes   string   `json:"projectScopes"`
+	AllowedProjects []string `json:"allowedProjects"`
+	Active          bool     `json:"active"`
+	GroupCount      int      `json:"groupCount"`
+	UserCount       int      `json:"userCount"`
+	AccountCount    int      `json:"accountCount"`
+	CreatedAt       int64    `json:"createdAt"`
+}
+
+func (o *QuarkOrg) HydrateOrgScopes() {
+	if o == nil {
+		return
+	}
+	projs := NormalizeSupplierProjects(o.ProjectScopes, o.BizLine)
+	o.AllowedProjects = projs
+	o.ProjectScopes = strings.Join(projs, ",")
+	if len(projs) > 0 {
+		o.BizLine = projs[0]
+	}
+}
+
+func (o *QuarkOrg) HasProject(proj string) bool {
+	if o == nil {
+		return false
+	}
+	for _, p := range o.AllowedProjects {
+		if p == proj {
+			return true
+		}
+	}
+	return o.BizLine == proj
 }
 
 type QuarkGroup struct {
@@ -292,6 +426,8 @@ type ImportTemplateColumn struct {
 
 type ImportTemplateInfo struct {
 	Kind           string                 `json:"kind"`
+	BizLine        string                 `json:"bizLine"`
+	Category       string                 `json:"category"` // SUBMISSION | DATABANK | CALIBRATION
 	Title          string                 `json:"title"`
 	Filename       string                 `json:"filename"`
 	Version        int                    `json:"version"`
@@ -538,6 +674,7 @@ type DistributionSummary struct {
 	RejectedRows      int                 `json:"rejectedRows"`
 	PendingRows       int                 `json:"pendingRows"`
 	ConflictRows      int                 `json:"conflictRows"`
+	SkippedUnexported int                 `json:"skippedUnexported"`
 	LevelStats        map[string]int      `json:"levelStats"`
 	OrgStats          []OrgDistributeStat `json:"orgStats"`
 	HighlightColumns  []string            `json:"highlightColumns"`
@@ -545,15 +682,16 @@ type DistributionSummary struct {
 }
 
 type DistributionBatch struct {
-	ID        int64  `json:"id"`
-	ActorName string `json:"actorName"`
-	Filename  string `json:"filename"`
-	Total     int    `json:"total"`
-	Matched   int    `json:"matched"`
-	Synced    int    `json:"synced"`
-	Approved  int    `json:"approved"`
-	Rejected  int    `json:"rejected"`
-	CreatedAt int64  `json:"createdAt"`
+	ID                int64  `json:"id"`
+	ActorName         string `json:"actorName"`
+	Filename          string `json:"filename"`
+	Total             int    `json:"total"`
+	Matched           int    `json:"matched"`
+	Synced            int    `json:"synced"`
+	SkippedUnexported int    `json:"skippedUnexported"`
+	Approved          int    `json:"approved"`
+	Rejected          int    `json:"rejected"`
+	CreatedAt         int64  `json:"createdAt"`
 }
 
 type CustomerRatingEdit struct {
@@ -749,7 +887,7 @@ type JdSummary struct {
 	WithMedia int `json:"withMedia"`
 }
 
-// ==================== 3. 数据中心（中台：真实文件级存储，仅平台管理部可见） ====================
+// ==================== 3. AI效能中心（Skill技能 & AI数据库 & 内部小Agent） ====================
 
 type SkillFileEntry struct {
 	Path   string `json:"path"`
@@ -757,41 +895,81 @@ type SkillFileEntry struct {
 	Sha256 string `json:"sha256"`
 }
 
+type SkillToolSpec struct {
+	Kind   string `json:"kind"`   // "builtin" | "pip" | "npm" | "bin"
+	Name   string `json:"name"`   // 工具或依赖包名
+	Source string `json:"source"` // "manual" | "requirements.txt" | "package.json" | "frontmatter"
+	Status string `json:"status"` // "ready" | "installing" | "missing" | "failed"
+	Detail string `json:"detail,omitempty"`
+}
+
 type CenterSkill struct {
-	ID            int64            `json:"id"`
-	SkillCode     string           `json:"skillCode"`
-	Name          string           `json:"name"`
-	BizScope      string           `json:"bizScope"`
-	Version       string           `json:"version"`
-	Description   string           `json:"description"`
-	PromptContent string           `json:"promptContent"`
-	StorageDir    string           `json:"-"`
-	Files         []SkillFileEntry `json:"files"`
-	FileCount     int              `json:"fileCount"`
-	TotalSize     int64            `json:"totalSize"`
-	Enabled       bool             `json:"enabled"`
-	UpdatedBy     string           `json:"updatedBy"`
-	UpdatedAt     int64            `json:"updatedAt"`
+	ID                int64            `json:"id"`
+	SkillCode         string           `json:"skillCode"`
+	Name              string           `json:"name"`
+	ScopeType         string           `json:"scopeType"`
+	ProjectKeys       []string         `json:"projectKeys"`
+	BizScope          string           `json:"bizScope"`
+	Version           string           `json:"version"`
+	Description       string           `json:"description"`
+	TriggerDesc       string           `json:"triggerDesc"`
+	AutoInvoke        bool             `json:"autoInvoke"`
+	PromptContent     string           `json:"promptContent"`
+	LinkedMaterialIDs []int64          `json:"linkedMaterialIds"`
+	BuiltinTools      []string         `json:"builtinTools"`
+	Capabilities      []string         `json:"capabilities"`
+	RequiredTools     []SkillToolSpec  `json:"requiredTools"`
+	EnvStatus         string           `json:"envStatus"`
+	EnvDir            string           `json:"-"`
+	EnvLog            string           `json:"envLog"`
+	EnvUpdatedAt      int64            `json:"envUpdatedAt"`
+	StorageDir        string           `json:"-"`
+	Files             []SkillFileEntry `json:"files"`
+	FileCount         int              `json:"fileCount"`
+	TotalSize         int64            `json:"totalSize"`
+	Enabled           bool             `json:"enabled"`
+	UpdatedBy         string           `json:"updatedBy"`
+	UpdatedAt         int64            `json:"updatedAt"`
 }
 
 type CenterMaterial struct {
-	ID         int64  `json:"id"`
-	Title      string `json:"title"`
-	BizScope   string `json:"bizScope"`
-	Category   string `json:"category"`
-	Tags       string `json:"tags"`
-	Summary    string `json:"summary"`
-	Content    string `json:"content"`
-	FileName   string `json:"fileName"`
-	FilePath   string `json:"-"`
-	MimeType   string `json:"mimeType"`
-	FileSize   int64  `json:"fileSize"`
-	FileSha256 string `json:"fileSha256"`
-	UpdatedBy  string `json:"updatedBy"`
-	UpdatedAt  int64  `json:"updatedAt"`
+	ID               int64    `json:"id"`
+	AssetCode        string   `json:"assetCode"`
+	Title            string   `json:"title"`
+	ScopeType        string   `json:"scopeType"`
+	ProjectKeys      []string `json:"projectKeys"`
+	BizScope         string   `json:"bizScope"`
+	Category         string   `json:"category"`
+	Tags             string   `json:"tags"`
+	Summary          string   `json:"summary"`
+	Content          string   `json:"content"`
+	FullText         string   `json:"-"`
+	IndexedChars     int      `json:"indexedChars"`
+	LinkedSkillCount int      `json:"linkedSkillCount"`
+	LinkedSkillNames []string `json:"linkedSkillNames"`
+	FileName         string   `json:"fileName"`
+	FilePath         string   `json:"-"`
+	MimeType         string   `json:"mimeType"`
+	FileSize         int64    `json:"fileSize"`
+	FileSha256       string   `json:"fileSha256"`
+	UpdatedBy        string   `json:"updatedBy"`
+	UpdatedAt        int64    `json:"updatedAt"`
 }
 
-// ==================== 4. 技术中心（API 密钥与接口日志：仅平台管理部可见） ====================
+type MaterialSearchHit struct {
+	ID        int64  `json:"id"`
+	AssetCode string `json:"assetCode"`
+	Title     string `json:"title"`
+	ScopeType string `json:"scopeType"`
+	BizScope  string `json:"bizScope"`
+	Category  string `json:"category"`
+	Summary   string `json:"summary"`
+	Snippet   string `json:"snippet"`
+	Score     int    `json:"score"`
+	MatchedBy string `json:"matchedBy"`
+}
+
+// ==================== 4. API 中心（外部模型站点、开放接口凭证与调用日志：仅平台管理部可见） ====================
 
 type SystemConfig struct {
 	SupplierName          string `json:"supplierName"`
@@ -803,23 +981,51 @@ type SystemConfig struct {
 	RequiredDateParam     string `json:"requiredDateParam"`
 }
 
+// PlatformPullConfig 分业务三方拉取网关与交付凭证配置
+type PlatformPullConfig struct {
+	BizLine               string `json:"bizLine"`               // meituan_novel | quark_account | jd_graphic | jd_video
+	Enabled               bool   `json:"enabled"`               // 拉取网关总开关
+	SupplierName          string `json:"supplierName"`          // 我方签约主体名称
+	SupplierCode          string `json:"supplierCode"`          // 供应商编码/合作方标识（选填）
+	Protocol              string `json:"protocol"`              // https | http
+	Host                  string `json:"host"`                  // 公网网关域名（不含协议头与斜杠）
+	AuthMode              string `json:"authMode"`              // meituan_hmac_md5 | hmac_sha256
+	AppKey                string `json:"appKey"`                // 平台拉取 AppKey（夸克/京东必填，美团选填备注）
+	AppSecret             string `json:"appSecret"`             // 核心签名密钥（32位 hex）
+	AppSeverAuthStaticKey string `json:"appSeverAuthStaticKey"` // 美团专属静态盐（8位）
+	StrictSignCheck       bool   `json:"strictSignCheck"`       // 开启严格 sign 验签校验
+	RequiredDateParam     string `json:"requiredDateParam"`     // 强制要求参与签名的日期/时间戳参数名（选填）
+	IPWhitelist           string `json:"ipWhitelist"`           // 允许拉取的出口 IP/CIDR 白名单（选填）
+	RateLimitQps          int    `json:"rateLimitQps"`          // 建议并发阈值 QPS（默认 50）
+	ContactNote           string `json:"contactNote"`           // 技术对接备注（写入导出文档，选填）
+	UpdatedAt             int64  `json:"updatedAt"`
+	ReadyCount            int    `json:"readyCount"` // 实时查询：当前可被拉取的合规/上架内容数量
+}
+
 type TechApiKey struct {
-	ID          int64  `json:"id"`
-	Channel     string `json:"channel"`
-	Name        string `json:"name"`
-	Endpoint    string `json:"endpoint"`
-	AppKey      string `json:"appKey"`
-	AppSecret   string `json:"appSecret"`
-	ExtraConfig string `json:"extraConfig"`
-	Enabled     bool   `json:"enabled"`
-	Remark      string `json:"remark"`
-	UpdatedAt   int64  `json:"updatedAt"`
+	ID          int64    `json:"id"`
+	Direction   string   `json:"direction"`   // outbound | inbound
+	ScopeType   string   `json:"scopeType"`   // global | project
+	ProjectKeys []string `json:"projectKeys"` // 归属项目列表
+	Channel     string   `json:"channel"`
+	Name        string   `json:"name"`
+	Endpoint    string   `json:"endpoint"`
+	AppKey      string   `json:"appKey"`
+	AppSecret   string   `json:"appSecret"`
+	ExtraConfig string   `json:"extraConfig"`
+	Enabled     bool     `json:"enabled"`
+	Remark      string   `json:"remark"`
+	UpdatedAt   int64    `json:"updatedAt"`
 }
 
 type PullLog struct {
 	ID         int64  `json:"id"`
+	Direction  string `json:"direction"` // inbound | outbound
+	ScopeType  string `json:"scopeType"` // global | project
 	Channel    string `json:"channel"`
 	Endpoint   string `json:"endpoint"`
+	ModelName  string `json:"modelName"`
+	TaskID     string `json:"taskId"`
 	Query      string `json:"query"`
 	ClientIP   string `json:"clientIp"`
 	SignValid  bool   `json:"signValid"`
@@ -827,6 +1033,82 @@ type PullLog struct {
 	Message    string `json:"message"`
 	DurationMs int64  `json:"durationMs"`
 	CreatedAt  int64  `json:"createdAt"`
+}
+
+type AiProviderSite struct {
+	ID              int64             `json:"id"`
+	Name            string            `json:"name"`
+	BaseURL         string            `json:"baseUrl"`
+	APIKey          string            `json:"apiKey,omitempty"`
+	APIKeyMasked    string            `json:"apiKeyMasked"`
+	HasAPIKey       bool              `json:"hasApiKey"`
+	ProtocolMode    string            `json:"protocolMode"` // auto | openai_relay | volc_ark | dashscope | sandai_cn | minimax_cn | anthropic | gemini
+	Region          string            `json:"region"`       // cn | global | relay
+	SupportedModels []string          `json:"supportedModels"`
+	ModelMapping    map[string]string `json:"modelMapping"`
+	AllowAnyModel   bool              `json:"allowAnyModel"`
+	Priority        int               `json:"priority"`
+	Enabled         bool              `json:"enabled"`
+	Source          string            `json:"source"` // manual | beike_yuntu
+	LastCheckStatus string            `json:"lastCheckStatus"`
+	LastCheckMsg    string            `json:"lastCheckMsg"`
+	LastCheckAt     int64             `json:"lastCheckAt"`
+	Remark          string            `json:"remark"`
+	UpdatedAt       int64             `json:"updatedAt"`
+}
+
+type AiModelCatalogItem struct {
+	ID              int64             `json:"id"`
+	ModelID         string            `json:"modelId"`
+	DisplayName     string            `json:"displayName"`
+	Modality        string            `json:"modality"` // multimodal | image | video
+	Vendor          string            `json:"vendor"`
+	ScopeType       string            `json:"scopeType"` // global | project
+	ProjectKeys     []string          `json:"projectKeys"`
+	FixedResolution string            `json:"fixedResolution"`
+	FixedQuality    string            `json:"fixedQuality"`
+	RegionNote      string            `json:"regionNote"`
+	PEEnabled       bool              `json:"peEnabled"`
+	Aliases         []string          `json:"aliases"`
+	Spec            map[string]any    `json:"spec"`
+	Enabled         bool              `json:"enabled"`
+	SortOrder       int               `json:"sortOrder"`
+	UpdatedAt       int64             `json:"updatedAt"`
+	MatchedSiteID   int64             `json:"matchedSiteId,omitempty"`
+	MatchedSiteName string            `json:"matchedSiteName,omitempty"`
+	RouteReady      bool              `json:"routeReady"`
+}
+
+type AiTask struct {
+	TaskID         string   `json:"taskId"`
+	Modality       string   `json:"modality"`
+	ScopeType      string   `json:"scopeType"`
+	ProjectKey     string   `json:"projectKey"`
+	ModelID        string   `json:"modelId"`
+	WireModel      string   `json:"wireModel"`
+	SiteID         int64    `json:"siteId"`
+	SiteName       string   `json:"siteName"`
+	SiteBaseURL    string   `json:"siteBaseUrl"`
+	UpstreamTaskID string   `json:"upstreamTaskId"`
+	SubmitURL      string   `json:"submitUrl"`
+	PollURL        string   `json:"pollUrl"`
+	Status         string   `json:"status"` // PENDING | RUNNING | SUCCEEDED | FAILED
+	Progress       string   `json:"progress"`
+	PEEnabled      bool     `json:"peEnabled"`
+	PEMode         string   `json:"peMode"`
+	RawPrompt      string   `json:"rawPrompt"`
+	FinalPrompt    string   `json:"finalPrompt"`
+	RequestJSON    string   `json:"requestJson"`
+	ResultURLs     []string `json:"resultUrls"`
+	ResultText     string   `json:"resultText"`
+	RawResponse    string   `json:"rawResponse"`
+	ErrorMsg       string   `json:"errorMsg"`
+	DurationMs     int64    `json:"durationMs"`
+	PollCount      int      `json:"pollCount"`
+	LastPolledAt   int64    `json:"lastPolledAt"`
+	CreatedBy      string   `json:"createdBy"`
+	CreatedAt      int64    `json:"createdAt"`
+	UpdatedAt      int64    `json:"updatedAt"`
 }
 
 // ==================== 5. 工作台分部门实时统计 ====================
@@ -903,9 +1185,134 @@ type BizRuleConfig struct {
 	MinDurationSec        int    `json:"minDurationSec"`
 	MaxDurationSec        int    `json:"maxDurationSec"`
 	RequireSkuId          bool   `json:"requireSkuId"`
+	EnableDatabankDedup   bool   `json:"enableDatabankDedup"`
 	ForbiddenWords        string `json:"forbiddenWords"`
 	UpdatedBy             string `json:"updatedBy"`
 	UpdatedAt             int64  `json:"updatedAt"`
+}
+
+// ProjectAiMediaConfig 单个业务子项目默认绑定的 AI 模型与图像/视频输出规格
+type ProjectAiMediaConfig struct {
+	ChatModel        string `json:"chatModel,omitempty"`
+	ImageModel       string `json:"imageModel,omitempty"`
+	ImageResolution  string `json:"imageResolution,omitempty"`  // 1K | 2K | 4K
+	ImageAspectRatio string `json:"imageAspectRatio,omitempty"` // 1:1 | 3:4 | 4:3 | 9:16 | 16:9 | 2:3 | 3:2 | 21:9
+	ImageCustomSize  string `json:"imageCustomSize,omitempty"`  // 可选自定义像素 WxH
+	ImageQuality     string `json:"imageQuality,omitempty"`     // high | medium | low
+	VideoModel       string `json:"videoModel,omitempty"`
+	VideoResolution  string `json:"videoResolution,omitempty"`  // 480P | 720P | 1080P | 4K（magi-2 仅 1080P）
+	VideoAspectRatio string `json:"videoAspectRatio,omitempty"` // 9:16 | 16:9 | 1:1 | 4:3 | 3:4 | 21:9 | adaptive
+	VideoDuration    int    `json:"videoDuration,omitempty"`    // 默认生成时长（秒）
+	VideoAudio       *bool  `json:"videoAudio,omitempty"`       // 是否生成原生音频
+}
+
+type BizProjectRegistryItem struct {
+	ProjectKey      string               `json:"projectKey"`
+	DeptCode        string               `json:"deptCode"`
+	DeptLabel       string               `json:"deptLabel"`
+	ProjectLabel    string               `json:"projectLabel"`
+	UnitLabel       string               `json:"unitLabel"`
+	DatabankEnabled bool                 `json:"databankEnabled"`
+	SortOrder       int                  `json:"sortOrder"`
+	Enabled         bool                 `json:"enabled"`
+	AiEnabled       bool                 `json:"aiEnabled"`
+	AiCapabilities  []string             `json:"aiCapabilities"`
+	AiConfig        ProjectAiMediaConfig `json:"aiConfig"`
+	AiRemark        string               `json:"aiRemark"`
+	AiUpdatedBy     string               `json:"aiUpdatedBy"`
+	AiUpdatedAt     int64                `json:"aiUpdatedAt"`
+}
+
+type AiProjectConfigSummary struct {
+	BizProjectRegistryItem
+	SkillCount    int `json:"skillCount"`
+	MaterialCount int `json:"materialCount"`
+}
+
+type GovernanceRuleProjectSummary struct {
+	BizLine                string                  `json:"bizLine"`
+	DeptCode               string                  `json:"deptCode"`
+	DeptLabel              string                  `json:"deptLabel"`
+	ProjectLabel           string                  `json:"projectLabel"`
+	UnitLabel              string                  `json:"unitLabel"`
+	QuarkSettings          *QuarkAdmissionSettings `json:"quarkSettings,omitempty"`
+	BizRule                *BizRuleConfig          `json:"bizRule,omitempty"`
+	TemplateCount          int                     `json:"templateCount"`
+	CustomTemplateCount    int                     `json:"customTemplateCount"`
+	DatabankHistoryCount   int                     `json:"databankHistoryCount"`
+	DatabankWhitelistCount int                     `json:"databankWhitelistCount"`
+	DedupKeyCount          int                     `json:"dedupKeyCount"`
+	UpdatedBy              string                  `json:"updatedBy"`
+	UpdatedAt              int64                   `json:"updatedAt"`
+}
+
+type GovernanceRulesOverview struct {
+	Projects  []GovernanceRuleProjectSummary `json:"projects"`
+	Templates []ImportTemplateInfo           `json:"templates"`
+}
+
+type BizDatabankBatch struct {
+	ID           int64  `json:"id"`
+	BizLine      string `json:"bizLine"`
+	DatabankKind string `json:"databankKind"` // HISTORY | WHITELIST
+	Filename     string `json:"filename"`
+	FileHash     string `json:"fileHash"`
+	Total        int    `json:"total"`
+	Accepted     int    `json:"accepted"`
+	Duplicates   int    `json:"duplicates"`
+	Rejected     int    `json:"rejected"`
+	KeysAdded    int    `json:"keysAdded"`
+	ActorID      int64  `json:"actorId"`
+	ActorName    string `json:"actorName"`
+	CreatedAt    int64  `json:"createdAt"`
+}
+
+type UnifiedDatabankItem struct {
+	UID             string `json:"uid"`
+	ID              int64  `json:"id"`
+	BizLine         string `json:"bizLine"`
+	DatabankKind    string `json:"databankKind"` // HISTORY | WHITELIST
+	Channel         string `json:"channel"`
+	PrimaryCode     string `json:"primaryCode"`
+	Title           string `json:"title"`
+	SubTitle        string `json:"subTitle"`
+	URL             string `json:"url"`
+	OnlineID        string `json:"onlineId"`
+	CopyrightHolder string `json:"copyrightHolder"`
+	Note            string `json:"note"`
+	AuthorName      string `json:"authorName"`
+	Domain          string `json:"domain"`
+	CustomerLevel   string `json:"customerLevel"`
+	SubmitAuthAt    string `json:"submitAuthAt"`
+	LinkedAt        string `json:"linkedAt"`
+	AuthDouyin      string `json:"authDouyin"`
+	AuthXiaohongshu string `json:"authXiaohongshu"`
+	AuthDianping    string `json:"authDianping"`
+	AuthCtrip       string `json:"authCtrip"`
+	StatusTag       string `json:"statusTag"`
+	ExtraNote       string `json:"extraNote"`
+	Filename        string `json:"filename"`
+	ActorName       string `json:"actorName"`
+	Deletable       bool   `json:"deletable"`
+	CreatedAt       int64  `json:"createdAt"`
+}
+
+type DatabankProjectStat struct {
+	BizLine        string   `json:"bizLine"`
+	DeptCode       string   `json:"deptCode"`
+	DeptLabel      string   `json:"deptLabel"`
+	ProjectLabel   string   `json:"projectLabel"`
+	HistoryCount   int      `json:"historyCount"`
+	WhitelistCount int      `json:"whitelistCount"`
+	DedupKeyCount  int      `json:"dedupKeyCount"`
+	Channels       []string `json:"channels"`
+}
+
+type GovernanceDatabankSummary struct {
+	TotalHistory   int                   `json:"totalHistory"`
+	TotalWhitelist int                   `json:"totalWhitelist"`
+	TotalDedupKeys int                   `json:"totalDedupKeys"`
+	ByBiz          []DatabankProjectStat `json:"byBiz"`
 }
 
 type BizSupplierStat struct {
@@ -949,22 +1356,25 @@ type BizDashboardAnalytics struct {
 // ==================== 7. 超级管理员：全平台供应商统计总览 ====================
 
 type AdminSupplierOrgItem struct {
-	ID             int64  `json:"id"`
-	Name           string `json:"name"`
-	DeptCode       string `json:"deptCode"`
-	DeptLabel      string `json:"deptLabel"`
-	BizLine        string `json:"bizLine"`
-	ProjectLabel   string `json:"projectLabel"`
-	BizLabel       string `json:"bizLabel"`
-	UnitLabel      string `json:"unitLabel"`
-	ManagePath     string `json:"managePath"`
-	Active         bool   `json:"active"`
-	GroupCount     int    `json:"groupCount"`
-	UserCount      int    `json:"userCount"`
-	TotalSubmitted int    `json:"totalSubmitted"`
-	TotalApproved  int    `json:"totalApproved"`
-	TotalOnline    int    `json:"totalOnline"`
-	CreatedAt      int64  `json:"createdAt"`
+	ID              int64    `json:"id"`
+	Name            string   `json:"name"`
+	DeptCode        string   `json:"deptCode"`
+	DeptLabel       string   `json:"deptLabel"`
+	BizLine         string   `json:"bizLine"`
+	ProjectScopes   string   `json:"projectScopes"`
+	AllowedProjects []string `json:"allowedProjects"`
+	ProjectLabel    string   `json:"projectLabel"`
+	BizLabel        string   `json:"bizLabel"`
+	UnitLabel       string   `json:"unitLabel"`
+	ManagePath      string   `json:"managePath"`
+	Active          bool     `json:"active"`
+	GroupCount      int      `json:"groupCount"`
+	UserCount       int      `json:"userCount"`
+	TotalSubmitted  int      `json:"totalSubmitted"`
+	TotalApproved   int      `json:"totalApproved"`
+	TotalOnline     int      `json:"totalOnline"`
+	PendingReview   int      `json:"pendingReview"`
+	CreatedAt       int64    `json:"createdAt"`
 }
 
 type AdminBizSupplierSummary struct {
@@ -1001,6 +1411,7 @@ type AdminSuppliersOverview struct {
 	TotalOnline    int                       `json:"totalOnline"`
 	ByBiz          []AdminBizSupplierSummary `json:"byBiz"`
 	Organizations  []AdminSupplierOrgItem    `json:"organizations"`
+	Groups         []QuarkGroup              `json:"groups"`
 	Users          []AdminSupplierUserItem   `json:"users"`
 }
 

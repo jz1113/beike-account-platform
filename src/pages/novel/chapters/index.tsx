@@ -1,32 +1,31 @@
 import {
-  DeleteOutlined,
+  BookOutlined,
+  DollarOutlined,
   EditOutlined,
+  ReadOutlined,
+  TableOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import {
-  DrawerForm,
   ModalForm,
   PageContainer,
   ProCard,
-  ProFormDependency,
   ProFormDigit,
-  ProFormSelect,
-  ProFormSwitch,
   ProFormText,
-  ProFormTextArea,
   ProTable,
 } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
-  Alert,
   App,
   Button,
   Empty,
-  List,
+  Flex,
   Modal,
   Popconfirm,
+  Radio,
+  Segmented,
   Select,
   Space,
   Tag,
@@ -41,24 +40,31 @@ import {
   countChapterWords,
   normalizeChapterContent,
 } from '@/utils/meituanSign';
+import { PricingNodeModal } from '../books/PricingNodeModal';
+import { ChapterWriterStudio } from './ChapterWriterStudio';
 
 const { Text } = Typography;
 
 function parseTxtToChapters(
   rawText: string,
-): Array<{ chapterName: string; content: string }> {
+): Array<{ key: string; chapterName: string; content: string }> {
   const lines = rawText.replace(/\r\n/g, '\n').split('\n');
   const headingRegex =
-    /^\s*(第[0-9一二三四五六七八九十百千万零两]+[章节回卷集篇].*|Chapter\s+\d+.*|序章.*|楔子.*)$/i;
+    /^\s*(第[0-9一二三四五六七八九十百千万零两〇]+[章节回卷集篇].*|Chapter\s+\d+.*|序章.*|楔子.*|0?[1-9]|[1-9]\d{1,2})$/i;
 
-  const result: Array<{ chapterName: string; content: string }> = [];
+  const result: Array<{ key: string; chapterName: string; content: string }> =
+    [];
   let currentTitle = '';
   let buffer: string[] = [];
 
   const flush = () => {
     const content = normalizeChapterContent(buffer.join('\n'));
     if (currentTitle && content) {
-      result.push({ chapterName: currentTitle.trim(), content });
+      result.push({
+        key: `preview-${result.length + 1}-${currentTitle.trim()}`,
+        chapterName: currentTitle.trim(),
+        content,
+      });
     }
     buffer = [];
   };
@@ -75,6 +81,7 @@ function parseTxtToChapters(
 
   if (result.length === 0 && rawText.trim()) {
     result.push({
+      key: 'preview-1-default',
       chapterName: '第1章 正文',
       content: normalizeChapterContent(rawText),
     });
@@ -86,7 +93,7 @@ const ChaptersPage: React.FC = () => {
   const { message } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const { data: books = [] } = useQuery({
     queryKey: ['novel-books'],
@@ -94,6 +101,7 @@ const ChaptersPage: React.FC = () => {
   });
 
   const urlBookId = searchParams.get('bookId') || '';
+  const urlChapterId = searchParams.get('chapterId') || '';
   const currentBookId = urlBookId || books[0]?.bookId || '';
   const currentBook = books.find((b) => b.bookId === currentBookId);
 
@@ -109,21 +117,22 @@ const ChaptersPage: React.FC = () => {
     enabled: Boolean(currentBookId),
   });
 
+  const [workMode, setWorkMode] = useState<'studio' | 'directory'>('studio');
   const [selectedVolumeId, setSelectedVolumeId] = useState<string>('ALL');
   const [volumeModalOpen, setVolumeModalOpen] = useState(false);
   const [editingVolume, setEditingVolume] = useState<VolumeItem | null>(null);
 
-  const [chapterDrawerOpen, setChapterDrawerOpen] = useState(false);
-  const [editingChapter, setEditingChapter] = useState<ChapterItem | null>(
-    null,
-  );
-
   const [importModalOpen, setImportModalOpen] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importStrategy, setImportStrategy] = useState<'replace' | 'append'>(
+    'replace',
+  );
+  const [importFile, setImportFile] = useState<File | null>(null);
   const [importPreview, setImportPreview] = useState<
-    Array<{ chapterName: string; content: string }>
+    Array<{ key: string; chapterName: string; content: string }>
   >([]);
   const [importTargetVolume, setImportTargetVolume] = useState<string>('-1');
+  const [pricingModalOpen, setPricingModalOpen] = useState(false);
 
   const bookVolumes = useMemo(() => {
     if (volumes.length === 0 && currentBookId) {
@@ -139,19 +148,26 @@ const ChaptersPage: React.FC = () => {
     return [...volumes].sort((a, b) => a.volumeIndex - b.volumeIndex);
   }, [volumes, currentBookId]);
 
-  const filteredChapters = useMemo(() => {
-    return chapters
-      .filter(
-        (c) => selectedVolumeId === 'ALL' || c.volumeId === selectedVolumeId,
-      )
-      .sort((a, b) => a.chapterIndex - b.chapterIndex);
-  }, [chapters, selectedVolumeId]);
+  const sortedChapters = useMemo(
+    () => [...chapters].sort((a, b) => a.chapterIndex - b.chapterIndex),
+    [chapters],
+  );
 
-  const nextChapterIndex = useMemo(() => {
-    return chapters.length > 0
-      ? Math.max(...chapters.map((c) => c.chapterIndex)) + 1
-      : 0;
-  }, [chapters]);
+  const activeChapterId = useMemo(() => {
+    if (
+      urlChapterId &&
+      sortedChapters.some((c) => c.chapterId === urlChapterId)
+    ) {
+      return urlChapterId;
+    }
+    return sortedChapters[0]?.chapterId || '';
+  }, [sortedChapters, urlChapterId]);
+
+  const filteredChapters = useMemo(() => {
+    return sortedChapters.filter(
+      (c) => selectedVolumeId === 'ALL' || c.volumeId === selectedVolumeId,
+    );
+  }, [sortedChapters, selectedVolumeId]);
 
   const volumeNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -174,59 +190,89 @@ const ChaptersPage: React.FC = () => {
     ]);
   };
 
-  const columns: ProColumns<ChapterItem>[] = [
+  const selectBook = (nextBookId: string) => {
+    setSelectedVolumeId('ALL');
+    setSearchParams({ bookId: nextBookId });
+  };
+
+  const selectChapterInUrl = (chapterId: string) => {
+    if (!currentBookId) return;
+    setSearchParams({ bookId: currentBookId, chapterId });
+  };
+
+  const openChapterInStudio = (chapterId: string) => {
+    selectChapterInUrl(chapterId);
+    setWorkMode('studio');
+  };
+
+  const handleDeleteVolume = async (volumeId: string) => {
+    await novelApi.deleteVolume(currentBookId, volumeId);
+    if (selectedVolumeId === volumeId) {
+      setSelectedVolumeId('ALL');
+    }
+    message.success('分卷已删除，卷内章节已移入正文卷');
+    await syncAll();
+  };
+
+  const handleDeleteChapter = async (chapterId: string) => {
+    await novelApi.deleteChapter(currentBookId, chapterId);
+    message.success('章节已删除');
+    await syncAll();
+  };
+
+  const directoryColumns: ProColumns<ChapterItem>[] = [
     {
-      title: '索引',
+      title: '章序',
       dataIndex: 'chapterIndex',
-      width: 72,
-      tooltip: '美团规范要求章节索引从 0 依次递增',
+      width: 90,
+      render: (_, record) => {
+        const order =
+          sortedChapters.findIndex((c) => c.chapterId === record.chapterId) + 1;
+        return `第 ${order > 0 ? order : record.chapterIndex + 1} 章`;
+      },
     },
     {
-      title: '章节名称',
+      title: '章节标题',
       dataIndex: 'chapterName',
-      width: 230,
+      width: 260,
       render: (_, record) => (
-        <div>
-          <div style={{ fontWeight: 500 }}>{record.chapterName}</div>
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            ID: {record.chapterId}
-          </Text>
-        </div>
+        <a
+          style={{ fontWeight: 500 }}
+          onClick={() => openChapterInStudio(record.chapterId)}
+        >
+          {record.chapterName}
+        </a>
       ),
     },
     {
-      title: '所属卷',
+      title: '所属分卷',
       dataIndex: 'volumeId',
-      width: 135,
+      width: 130,
       render: (_, record) => (
-        <Tag>
-          {volumeNameMap.get(record.volumeId) || `卷(${record.volumeId})`}
-        </Tag>
+        <Tag>{volumeNameMap.get(record.volumeId) || '正文'}</Tag>
       ),
     },
     {
-      title: '字数',
+      title: '净字数',
       dataIndex: 'wordCount',
-      width: 95,
+      width: 105,
       render: (_, record) => `${record.wordCount.toLocaleString()} 字`,
     },
     {
-      title: '收费策略',
+      title: '计费状态',
       dataIndex: 'isPaid',
-      width: 185,
+      width: 175,
       render: (_, record) => {
-        if (!record.isPaid) {
+        if (!currentBook?.isPaid || !record.isPaid) {
           return <Tag color="green">免费阅读</Tag>;
         }
         return (
           <Space size={4} wrap>
-            <Tag color="orange">付费</Tag>
-            {currentBook?.isPaid &&
-              currentBook.priceType === 1 &&
-              record.price !== undefined && (
-                <Tag color="purple">{record.price} 分</Tag>
-              )}
-            {record.freeViewRate !== undefined && (
+            <Tag color="orange">VIP 收费</Tag>
+            {currentBook.priceType === 1 && record.price !== undefined && (
+              <Tag color="purple">{record.price} 分</Tag>
+            )}
+            {record.freeViewRate !== undefined && record.freeViewRate > 0 && (
               <Tag color="blue">试读 {record.freeViewRate}%</Tag>
             )}
           </Space>
@@ -234,9 +280,9 @@ const ChaptersPage: React.FC = () => {
       },
     },
     {
-      title: '更新时间',
+      title: '最后修改',
       dataIndex: 'updateTime',
-      width: 145,
+      width: 150,
       render: (_, record) => (
         <Text type="secondary" style={{ fontSize: 12 }}>
           {dayjs(record.updateTime).format('YYYY-MM-DD HH:mm')}
@@ -246,28 +292,28 @@ const ChaptersPage: React.FC = () => {
     {
       title: '操作',
       valueType: 'option',
-      width: 135,
+      width: 195,
       fixed: 'right',
       render: (_, record) =>
         [
-          <a
-            key="edit"
-            onClick={() => {
-              setEditingChapter(record);
-              setChapterDrawerOpen(true);
-            }}
-          >
-            {access.canEditChapter ? '编辑正文' : '审阅正文'}
+          <a key="write" onClick={() => openChapterInStudio(record.chapterId)}>
+            {access.canEditChapter ? '修改正文' : '查看正文'}
           </a>,
-          access.canEditChapter ? (
+          <a
+            key="read"
+            onClick={() =>
+              history.push(
+                `/meituan/novel/reader?bookId=${encodeURIComponent(record.bookId)}&chapterId=${encodeURIComponent(record.chapterId)}`,
+              )
+            }
+          >
+            阅读预览
+          </a>,
+          access.canDeleteBook ? (
             <Popconfirm
               key="del"
               title="确认删除该章节？"
-              onConfirm={async () => {
-                await novelApi.deleteChapter(record.bookId, record.chapterId);
-                message.success('章节已删除');
-                await syncAll();
-              }}
+              onConfirm={() => void handleDeleteChapter(record.chapterId)}
             >
               <a style={{ color: '#ff4d4f' }}>删除</a>
             </Popconfirm>
@@ -277,404 +323,324 @@ const ChaptersPage: React.FC = () => {
   ];
 
   return (
-    <PageContainer
-      header={{
-        title: '卷与章节管理',
-        subTitle: '维护书籍分卷、章节正文与批量拆章入库',
-        extra: (
-          <Space>
-            <Text type="secondary">切换书籍：</Text>
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
+      {/* 顶部紧凑作家工作台栏 */}
+      <ProCard
+        variant="outlined"
+        size="small"
+        style={{ borderRadius: 12, marginBottom: 12 }}
+      >
+        <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
+          <Space wrap size={10}>
+            {currentBook &&
+              (currentBook.coverImageUrl ? (
+                <img
+                  src={currentBook.coverImageUrl}
+                  alt={currentBook.bookName}
+                  referrerPolicy="no-referrer"
+                  style={{
+                    width: 28,
+                    height: 37,
+                    objectFit: 'cover',
+                    borderRadius: 4,
+                    flexShrink: 0,
+                  }}
+                />
+              ) : (
+                <BookOutlined style={{ fontSize: 18, color: '#1677ff' }} />
+              ))}
+
             <Select
-              style={{ width: 270 }}
-              value={currentBookId || undefined}
-              onChange={(val) => {
-                setSelectedVolumeId('ALL');
-                history.push(
-                  `/meituan/novel/chapters?bookId=${encodeURIComponent(val)}`,
-                );
+              showSearch={{
+                filterOption: (input, option) => {
+                  const q = input.trim().toLowerCase();
+                  if (!q) return true;
+                  const target = String(option?.searchKey || '').toLowerCase();
+                  return target.includes(q);
+                },
               }}
+              style={{ width: 250 }}
+              placeholder="选择正在编辑的作品"
+              value={currentBookId || undefined}
+              onChange={selectBook}
               options={books.map((b) => ({
-                label: `${b.bookName} (${b.bookId})`,
+                label: b.bookName,
                 value: b.bookId,
+                searchKey: `${b.bookName} ${b.authorName} ${b.bookId}`,
               }))}
             />
-          </Space>
-        ),
-      }}
-    >
-      {!currentBook ? (
-        <ProCard>
-          <Empty description="暂无书籍，请先在「书籍管理」中新增书籍" />
-        </ProCard>
-      ) : (
-        <Space direction="vertical" size={16} style={{ width: '100%' }}>
-          <Alert
-            type="info"
-            showIcon
-            title={
-              currentBook.isPaid
-                ? currentBook.priceType === 2
-                  ? `当前书籍为【整本购买】（整本价 ${currentBook.price ?? 0} 分）：免费章设 isPaid=false，收费章设 isPaid=true，无需填写单章价格。`
-                  : '当前书籍为【单章购买】：收费章节需设 isPaid=true 且必填单章价格（单位：分），可配置 0~100% 免费试读比例。'
-                : '当前书籍为【免费书籍】：所有章节建议保持免费状态。'
-            }
-          />
 
-          <ProCard split="vertical" variant="outlined">
-            <ProCard
-              title="卷目录（2.3）"
-              colSpan={{ xs: 24, md: 7, lg: 6 }}
-              extra={
-                access.canEditChapter ? (
+            {currentBook && (
+              <Space size={6} wrap>
+                <Tag color="blue" style={{ margin: 0 }}>
+                  {currentBook.cate1Name}
+                </Tag>
+                <Tag
+                  color={currentBook.bookStatus === 3 ? 'green' : 'processing'}
+                  style={{ margin: 0 }}
+                >
+                  {currentBook.bookStatus === 3
+                    ? '已完本'
+                    : currentBook.bookStatus === 2
+                      ? '暂停'
+                      : '连载中'}
+                </Tag>
+                {currentBook.isPaid ? (
+                  <Tag color="orange" style={{ margin: 0 }}>
+                    {currentBook.priceType === 2
+                      ? `整本 ¥${((currentBook.price || 0) / 100).toFixed(2)}`
+                      : '分章付费'}
+                  </Tag>
+                ) : (
+                  <Tag color="green" style={{ margin: 0 }}>
+                    免费阅读
+                  </Tag>
+                )}
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  共 {chapters.length} 章 ·{' '}
+                  {currentBook.wordCount.toLocaleString()} 字
+                </Text>
+              </Space>
+            )}
+          </Space>
+
+          <Space wrap size={8}>
+            <Segmented
+              value={workMode}
+              onChange={(v) => setWorkMode(v as 'studio' | 'directory')}
+              options={[
+                {
+                  label: '正文修改',
+                  value: 'studio',
+                  icon: <EditOutlined />,
+                },
+                {
+                  label: '章节目录',
+                  value: 'directory',
+                  icon: <TableOutlined />,
+                },
+              ]}
+            />
+
+            {currentBook && (
+              <>
+                {access.canEditChapter && (
                   <Button
-                    size="small"
-                    type="link"
+                    icon={<UploadOutlined />}
                     onClick={() => {
-                      setEditingVolume(null);
-                      setVolumeModalOpen(true);
+                      setImportFile(null);
+                      setImportPreview([]);
+                      setImportTargetVolume(
+                        selectedVolumeId !== 'ALL'
+                          ? selectedVolumeId
+                          : bookVolumes[0]?.volumeId || '-1',
+                      );
+                      setImportModalOpen(true);
                     }}
                   >
-                    新增卷
+                    导入 TXT
                   </Button>
-                ) : null
-              }
-            >
-              <List
-                size="small"
-                dataSource={[
-                  {
-                    bookId: currentBookId,
-                    volumeId: 'ALL',
-                    volumeName: `全部章节（${chapters.length}）`,
-                    volumeIndex: 0,
-                  },
-                  ...bookVolumes,
-                ]}
-                renderItem={(vol) => {
-                  const active = selectedVolumeId === vol.volumeId;
-                  const isAll = vol.volumeId === 'ALL';
-                  return (
-                    <List.Item
-                      style={{
-                        cursor: 'pointer',
-                        padding: '10px 12px',
-                        borderRadius: 6,
-                        marginBottom: 4,
-                        background: active
-                          ? 'rgba(22, 119, 255, 0.1)'
-                          : 'transparent',
-                        color: active ? '#1677ff' : undefined,
-                      }}
-                      onClick={() => setSelectedVolumeId(vol.volumeId)}
-                      actions={
-                        isAll || !access.canEditChapter
-                          ? undefined
-                          : [
-                              <EditOutlined
-                                key="edit"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingVolume(vol);
-                                  setVolumeModalOpen(true);
-                                }}
-                              />,
-                              vol.volumeId !== '-1' ? (
-                                <Popconfirm
-                                  key="del"
-                                  title="删除该卷？"
-                                  description="卷下章节将自动归入默认卷(-1)"
-                                  onConfirm={async (e) => {
-                                    e?.stopPropagation();
-                                    await novelApi.deleteVolume(
-                                      currentBookId,
-                                      vol.volumeId,
-                                    );
-                                    if (selectedVolumeId === vol.volumeId)
-                                      setSelectedVolumeId('ALL');
-                                    message.success('卷已删除');
-                                    await syncAll();
-                                  }}
-                                >
-                                  <DeleteOutlined
-                                    style={{ color: '#ff4d4f' }}
-                                    onClick={(e) => e.stopPropagation()}
-                                  />
-                                </Popconfirm>
-                              ) : null,
-                            ].filter(Boolean)
-                      }
-                    >
-                      <div style={{ minWidth: 0 }}>
-                        <div style={{ fontWeight: active ? 600 : 400 }}>
-                          {vol.volumeName}
-                        </div>
-                        {!isAll && (
-                          <Text type="secondary" style={{ fontSize: 11 }}>
-                            ID: {vol.volumeId} · 序号 {vol.volumeIndex}
-                          </Text>
-                        )}
-                      </div>
-                    </List.Item>
-                  );
-                }}
-              />
-            </ProCard>
+                )}
+                {access.canEditBook && (
+                  <Button
+                    icon={<DollarOutlined />}
+                    onClick={() => setPricingModalOpen(true)}
+                  >
+                    付费节点
+                  </Button>
+                )}
+                <Button
+                  icon={<ReadOutlined />}
+                  onClick={() =>
+                    history.push(
+                      `/meituan/novel/reader?bookId=${encodeURIComponent(currentBook.bookId)}${activeChapterId ? `&chapterId=${encodeURIComponent(activeChapterId)}` : ''}`,
+                    )
+                  }
+                >
+                  阅读预览
+                </Button>
+              </>
+            )}
+          </Space>
+        </Flex>
+      </ProCard>
 
-            <ProCard title={`章节列表（共 ${filteredChapters.length} 章）`}>
-              <ProTable<ChapterItem>
-                rowKey="chapterId"
-                loading={isLoading}
-                columns={columns}
-                dataSource={filteredChapters}
-                search={false}
-                options={{
-                  reload: () => void syncAll(),
-                  density: true,
-                  setting: true,
+      {!currentBook ? (
+        <ProCard variant="outlined" style={{ borderRadius: 12 }}>
+          <Empty description="暂无作品，请先在「书籍管理」中创建或导入作品" />
+        </ProCard>
+      ) : workMode === 'studio' ? (
+        <ChapterWriterStudio
+          key={currentBook.bookId}
+          book={currentBook}
+          volumes={bookVolumes}
+          chapters={sortedChapters}
+          activeChapterId={activeChapterId}
+          canEdit={Boolean(access.canEditChapter)}
+          canDelete={Boolean(access.canDeleteBook)}
+          onSelectChapter={selectChapterInUrl}
+          onOpenVolumeModal={(vol) => {
+            setEditingVolume(vol ?? null);
+            setVolumeModalOpen(true);
+          }}
+          onDeleteVolume={handleDeleteVolume}
+          onDeleteChapter={handleDeleteChapter}
+          onPreviewReader={(chId) =>
+            history.push(
+              `/meituan/novel/reader?bookId=${encodeURIComponent(currentBook.bookId)}${chId ? `&chapterId=${encodeURIComponent(chId)}` : ''}`,
+            )
+          }
+          onSaved={async (savedChapterId) => {
+            selectChapterInUrl(savedChapterId);
+            await syncAll();
+          }}
+        />
+      ) : (
+        <ProCard variant="outlined" style={{ borderRadius: 12 }}>
+          <Flex
+            justify="space-between"
+            align="center"
+            wrap="wrap"
+            gap={10}
+            style={{ marginBottom: 12 }}
+          >
+            <Space wrap size={8}>
+              <Text type="secondary">按分卷筛选：</Text>
+              <Tag.CheckableTag
+                checked={selectedVolumeId === 'ALL'}
+                onChange={() => setSelectedVolumeId('ALL')}
+                style={{ padding: '2px 10px', borderRadius: 14 }}
+              >
+                全部分卷（{chapters.length}）
+              </Tag.CheckableTag>
+              {bookVolumes.map((vol) => (
+                <Tag.CheckableTag
+                  key={vol.volumeId}
+                  checked={selectedVolumeId === vol.volumeId}
+                  onChange={() => setSelectedVolumeId(vol.volumeId)}
+                  style={{ padding: '2px 10px', borderRadius: 14 }}
+                >
+                  {vol.volumeName}
+                </Tag.CheckableTag>
+              ))}
+            </Space>
+
+            {access.canEditChapter && (
+              <Button
+                size="small"
+                onClick={() => {
+                  setEditingVolume(null);
+                  setVolumeModalOpen(true);
                 }}
-                scroll={{ x: 900 }}
-                pagination={{ pageSize: 10 }}
-                toolBarRender={() =>
-                  access.canEditChapter
-                    ? [
-                        <Button
-                          key="import"
-                          onClick={() => {
-                            setImportPreview([]);
-                            setImportTargetVolume(
-                              selectedVolumeId !== 'ALL'
-                                ? selectedVolumeId
-                                : bookVolumes[0]?.volumeId || '-1',
-                            );
-                            setImportModalOpen(true);
-                          }}
-                        >
-                          TXT 批量分章导入
-                        </Button>,
-                        <Button
-                          key="add"
-                          type="primary"
-                          onClick={() => {
-                            setEditingChapter(null);
-                            setChapterDrawerOpen(true);
-                          }}
-                        >
-                          新增章节
-                        </Button>,
-                      ]
-                    : []
-                }
-              />
-            </ProCard>
-          </ProCard>
-        </Space>
+              >
+                新建分卷
+              </Button>
+            )}
+          </Flex>
+
+          <ProTable<ChapterItem>
+            rowKey="chapterId"
+            loading={isLoading}
+            columns={directoryColumns}
+            dataSource={filteredChapters}
+            search={false}
+            options={{
+              reload: () => void syncAll(),
+              density: true,
+              setting: true,
+            }}
+            scroll={{ x: 920 }}
+            pagination={{ pageSize: 15, showSizeChanger: true }}
+          />
+        </ProCard>
       )}
 
+      {/* 清洁版分卷新建 / 编辑弹窗 */}
       <ModalForm<VolumeItem>
         key={
           editingVolume ? editingVolume.volumeId : `new-vol-${volumeModalOpen}`
         }
-        title={editingVolume ? '编辑卷信息' : '新增卷（对齐美团 2.3）'}
+        title={editingVolume ? '重命名分卷' : '新建分卷'}
         open={volumeModalOpen}
         onOpenChange={setVolumeModalOpen}
-        width={460}
+        width={420}
         initialValues={
           editingVolume ?? {
             bookId: currentBookId,
-            volumeId: `VOL${Date.now().toString().slice(-4)}`,
-            volumeName: `第${bookVolumes.length + 1}卷`,
+            volumeId: `VOL${Date.now().toString().slice(-6)}`,
+            volumeName: `第${bookVolumes.length + 1}卷 `,
             volumeIndex: bookVolumes.length + 1,
           }
         }
         modalProps={{ destroyOnHidden: true }}
         onFinish={async (values) => {
+          const volumeId =
+            editingVolume?.volumeId ||
+            values.volumeId?.trim() ||
+            `VOL${Date.now().toString().slice(-6)}`;
           await novelApi.saveVolume(currentBookId, {
             bookId: currentBookId,
-            volumeId: values.volumeId.trim(),
+            volumeId,
             volumeName: values.volumeName.trim(),
             volumeIndex: Number(values.volumeIndex),
           });
-          message.success('卷信息已保存');
+          message.success('分卷信息已保存');
           await syncAll();
           return true;
         }}
       >
         <ProFormText
-          name="volumeId"
-          label="卷 ID（volumeId）"
-          disabled={Boolean(editingVolume)}
-          tooltip="无卷概念时默认使用 -1"
-          rules={[{ required: true }]}
-        />
-        <ProFormText
           name="volumeName"
-          label="卷名称（volumeName）"
-          rules={[{ required: true }]}
+          label="分卷名称"
+          placeholder="例如：第一卷 风起青萍 / 番外篇"
+          rules={[{ required: true, message: '请输入分卷名称' }]}
         />
         <ProFormDigit
           name="volumeIndex"
-          label="卷索引（volumeIndex）"
+          label="分卷排序"
           min={1}
-          tooltip="美团规定从 1 依次递增"
+          tooltip="数字越小在目录中越靠前展示"
           fieldProps={{ precision: 0 }}
-          rules={[{ required: true }]}
+          rules={[{ required: true, message: '请输入分卷排序序号' }]}
         />
       </ModalForm>
 
-      <DrawerForm<ChapterItem>
-        key={
-          editingChapter
-            ? editingChapter.chapterId
-            : `new-ch-${chapterDrawerOpen}`
-        }
-        title={
-          !access.canEditChapter
-            ? `审阅章节：${editingChapter?.chapterName || ''}`
-            : editingChapter
-              ? `编辑章节：${editingChapter.chapterName}`
-              : '新增章节（对齐美团 2.4 & 2.5）'
-        }
-        readonly={!access.canEditChapter}
-        submitter={access.canEditChapter ? undefined : false}
-        open={chapterDrawerOpen}
-        onOpenChange={setChapterDrawerOpen}
-        width={700}
-        initialValues={
-          editingChapter ?? {
-            bookId: currentBookId,
-            chapterId: `CH_${currentBookId}_${nextChapterIndex}`,
-            volumeId:
-              selectedVolumeId !== 'ALL'
-                ? selectedVolumeId
-                : bookVolumes[0]?.volumeId || '-1',
-            chapterName: `第${nextChapterIndex + 1}章 `,
-            chapterIndex: nextChapterIndex,
-            isPaid: false,
-            freeViewRate: 30,
-            content: '',
-          }
-        }
-        drawerProps={{ destroyOnHidden: true }}
-        onFinish={async (values) => {
-          const normalizedContent = normalizeChapterContent(
-            values.content || '',
-          );
-          const isPaid = Boolean(values.isPaid);
-          const payload: ChapterItem = {
-            bookId: currentBookId,
-            chapterId: values.chapterId.trim(),
-            volumeId: values.volumeId || '-1',
-            chapterName: values.chapterName.trim(),
-            chapterIndex: Number(values.chapterIndex),
-            wordCount: countChapterWords(normalizedContent),
-            updateTime: Date.now(),
-            isPaid,
-            price:
-              isPaid && currentBook?.isPaid && currentBook.priceType === 1
-                ? Number(values.price)
-                : undefined,
-            freeViewRate: isPaid ? Number(values.freeViewRate ?? 0) : undefined,
-            content: normalizedContent,
-          };
-          await novelApi.saveChapter(currentBookId, payload);
-          message.success('章节已保存，段落已规范为 \\n\\n 分隔');
-          await syncAll();
-          return true;
-        }}
-      >
-        <Space style={{ display: 'flex' }} size={12} align="start">
-          <ProFormText
-            name="chapterId"
-            label="章节 ID（chapterId）"
-            width="sm"
-            disabled={Boolean(editingChapter)}
-            rules={[{ required: true }]}
-          />
-          <ProFormSelect
-            name="volumeId"
-            label="所属卷（volumeId）"
-            width="sm"
-            options={bookVolumes.map((v) => ({
-              label: `${v.volumeName} (${v.volumeId})`,
-              value: v.volumeId,
-            }))}
-            rules={[{ required: true }]}
-          />
-          <ProFormDigit
-            name="chapterIndex"
-            label="章节索引（chapterIndex）"
-            width="xs"
-            min={0}
-            tooltip="美团规范：从 0 依次递增"
-            fieldProps={{ precision: 0 }}
-            rules={[{ required: true }]}
-          />
-        </Space>
-
-        <ProFormText
-          name="chapterName"
-          label="章节名称（chapterName）"
-          rules={[{ required: true, message: '请输入章节名称' }]}
-        />
-
-        <ProFormSwitch name="isPaid" label="本章是否付费（isPaid）" />
-
-        <ProFormDependency name={['isPaid']}>
-          {({ isPaid }) => {
-            if (!isPaid) return null;
-            return (
-              <Space style={{ display: 'flex' }} size={16} align="start">
-                {currentBook?.isPaid && currentBook.priceType === 1 && (
-                  <ProFormDigit
-                    name="price"
-                    label="单章价格（分，price）"
-                    width="sm"
-                    min={1}
-                    fieldProps={{ precision: 0, addonAfter: '分' }}
-                    rules={[
-                      { required: true, message: '按章购买且本章收费时必传' },
-                    ]}
-                  />
-                )}
-                <ProFormDigit
-                  name="freeViewRate"
-                  label="免费试读比例（freeViewRate）"
-                  width="sm"
-                  min={0}
-                  max={100}
-                  tooltip="取值 0~100，表示免费试读内容比例"
-                  fieldProps={{ precision: 0, addonAfter: '%' }}
-                />
-              </Space>
-            );
-          }}
-        </ProFormDependency>
-
-        <ProFormTextArea
-          name="content"
-          label="章节正文（content，保存时自动以 \n\n 分隔段落）"
-          fieldProps={{ rows: 14, showCount: true }}
-          rules={[{ required: true, message: '请输入章节正文' }]}
-        />
-      </DrawerForm>
-
+      {/* 导入 TXT 文稿弹窗（支持全本覆盖替换或追加） */}
       <Modal
-        title="TXT 小说智能分章批量导入"
+        title="导入 TXT 正文文稿"
         open={importModalOpen}
         onCancel={() => setImportModalOpen(false)}
         width={620}
         confirmLoading={importing}
-        okText={`确认导入（${importPreview.length} 章）`}
-        okButtonProps={{ disabled: importPreview.length === 0 }}
+        okText={
+          importStrategy === 'replace'
+            ? `确认覆盖替换（约 ${importPreview.length} 章）`
+            : `确认追加导入（${importPreview.length} 章）`
+        }
+        okButtonProps={{
+          disabled: importPreview.length === 0 || !importFile,
+        }}
         onOk={async () => {
+          if (!importFile) return;
           setImporting(true);
           try {
-            const res = await novelApi.batchImportChapters(
-              currentBookId,
-              importTargetVolume,
-              importPreview,
-            );
-            message.success(`成功导入 ${res.imported} 个章节`);
+            if (importStrategy === 'replace') {
+              const res = await novelApi.importBookTxt(
+                currentBookId,
+                importFile,
+                { volumeId: importTargetVolume, replaceAll: true },
+              );
+              message.success(
+                `已全本替换正稿：共 ${res.imported} 章（${res.book?.wordCount.toLocaleString()} 字）`,
+              );
+            } else {
+              const res = await novelApi.batchImportChapters(
+                currentBookId,
+                importTargetVolume,
+                importPreview,
+              );
+              message.success(`已追加导入 ${res.imported} 个章节`);
+            }
             setImportModalOpen(false);
             await syncAll();
           } finally {
@@ -682,32 +648,54 @@ const ChaptersPage: React.FC = () => {
           }
         }}
       >
-        <Space direction="vertical" size={14} style={{ width: '100%' }}>
-          <Space>
-            <Text>导入至卷：</Text>
-            <Select
-              style={{ width: 240 }}
-              value={importTargetVolume}
-              onChange={setImportTargetVolume}
-              options={bookVolumes.map((v) => ({
-                label: `${v.volumeName} (${v.volumeId})`,
-                value: v.volumeId,
-              }))}
+        <Flex vertical gap={14}>
+          <Flex justify="space-between" align="center" wrap="wrap" gap={10}>
+            <Radio.Group
+              value={importStrategy}
+              onChange={(e) => setImportStrategy(e.target.value)}
+              optionType="button"
+              buttonStyle="solid"
+              size="small"
+              options={[
+                { label: '全本覆盖替换正稿', value: 'replace' },
+                { label: '按章追加至末尾', value: 'append' },
+              ]}
             />
-          </Space>
+            <Space>
+              <Text>归属分卷：</Text>
+              <Select
+                size="small"
+                style={{ width: 160 }}
+                value={importTargetVolume}
+                onChange={setImportTargetVolume}
+                options={bookVolumes.map((v) => ({
+                  label: v.volumeName,
+                  value: v.volumeId,
+                }))}
+              />
+            </Space>
+          </Flex>
 
           <Upload.Dragger
             accept=".txt"
             maxCount={1}
             beforeUpload={(file) => {
-              const reader = new FileReader();
-              reader.onload = () => {
-                const text = String(reader.result || '');
+              if (file.size > 32 * 1024 * 1024) {
+                message.error('TXT 文稿体积不能超过 32MB');
+                return Upload.LIST_IGNORE;
+              }
+              setImportFile(file);
+              void file.arrayBuffer().then((buf) => {
+                let text = '';
+                try {
+                  text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+                } catch {
+                  text = new TextDecoder('gb18030').decode(buf);
+                }
                 const parsed = parseTxtToChapters(text);
                 setImportPreview(parsed);
-                message.success(`已解析出 ${parsed.length} 个章节`);
-              };
-              reader.readAsText(file, 'utf-8');
+                message.success(`已自动切分出 ${parsed.length} 个章节`);
+              });
               return false;
             }}
           >
@@ -715,10 +703,10 @@ const ChaptersPage: React.FC = () => {
               <UploadOutlined />
             </p>
             <p className="ant-upload-text">
-              点击或拖拽 UTF-8 编码的 .txt 小说文件到此处
+              点击或拖拽 UTF-8 / GBK 编码的 .txt 小说文稿到此处
             </p>
             <p className="ant-upload-hint">
-              自动按「第X章 / 第X回 / Chapter X」切分章节，并将段落规范化为 \n\n
+              自动识别「第X章 / 第X回 / Chapter X」切分章节，并自动清理冗余空行
             </p>
           </Upload.Dragger>
 
@@ -728,28 +716,45 @@ const ChaptersPage: React.FC = () => {
                 maxHeight: 220,
                 overflowY: 'auto',
                 border: '1px solid rgba(0,0,0,0.08)',
-                borderRadius: 6,
-                padding: 8,
+                borderRadius: 8,
+                padding: '6px 10px',
               }}
             >
-              <List
-                size="small"
-                dataSource={importPreview.slice(0, 30)}
-                renderItem={(item, idx) => (
-                  <List.Item>
-                    <Text ellipsis style={{ maxWidth: 380 }}>
-                      [{nextChapterIndex + idx}] {item.chapterName}
+              <Flex vertical gap={6}>
+                {importPreview.slice(0, 30).map((item, idx) => (
+                  <Flex
+                    key={item.key}
+                    justify="space-between"
+                    align="center"
+                    style={{
+                      padding: '4px 2px',
+                      borderBottom: '1px solid rgba(0,0,0,0.04)',
+                    }}
+                  >
+                    <Text ellipsis style={{ maxWidth: 390 }}>
+                      第{' '}
+                      {importStrategy === 'replace'
+                        ? idx + 1
+                        : sortedChapters.length + idx + 1}{' '}
+                      章 · {item.chapterName}
                     </Text>
-                    <Text type="secondary">
-                      {countChapterWords(item.content)} 字
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      {countChapterWords(item.content).toLocaleString()} 字
                     </Text>
-                  </List.Item>
-                )}
-              />
+                  </Flex>
+                ))}
+              </Flex>
             </div>
           )}
-        </Space>
+        </Flex>
       </Modal>
+
+      <PricingNodeModal
+        open={pricingModalOpen}
+        book={currentBook}
+        onClose={() => setPricingModalOpen(false)}
+        onSuccess={syncAll}
+      />
     </PageContainer>
   );
 };

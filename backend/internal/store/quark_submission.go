@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,13 +23,13 @@ import (
 
 func (s *Store) ListQuarkOrgs() ([]model.QuarkOrg, error) {
 	rows, err := s.db.Query(`
-		SELECT o.id, o.name, o.kind, o.biz_line, o.active, o.created_at,
+		SELECT o.id, o.name, o.kind, o.biz_line, COALESCE(o.project_scopes, ''), o.active, o.created_at,
 		       (SELECT COUNT(*) FROM quark_groups g WHERE g.org_id = o.id),
 		       (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
 		       (SELECT COUNT(*) FROM quark_accounts a WHERE a.org_id = o.id)
 		FROM quark_orgs o
-		WHERE o.biz_line = 'quark_account' OR o.biz_line = ''
-		ORDER BY o.id ASC`)
+		WHERE (` + orgHasProjectSQL("o") + ` OR o.kind = 'BEIKE')
+		ORDER BY o.id ASC`, "%,"+"quark_account"+",%")
 	if err != nil {
 		return nil, err
 	}
@@ -37,10 +38,11 @@ func (s *Store) ListQuarkOrgs() ([]model.QuarkOrg, error) {
 	for rows.Next() {
 		var o model.QuarkOrg
 		var active int
-		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
+		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
 			return nil, err
 		}
 		o.Active = active == 1
+		o.HydrateOrgScopes()
 		out = append(out, o)
 	}
 	return out, nil
@@ -56,14 +58,14 @@ func (s *Store) SaveQuarkOrg(o model.QuarkOrg) (int64, error) {
 	}
 	now := time.Now().UnixMilli()
 	if o.ID > 0 {
-		_, err := s.db.Exec(`UPDATE quark_orgs SET name = ?, kind = ?, active = ? WHERE id = ? AND (biz_line = 'quark_account' OR biz_line = '')`, name, o.Kind, boolToInt(o.Active), o.ID)
+		existing, err := s.GetOrgByID(o.ID)
+		if err != nil || existing == nil || !existing.HasProject("quark_account") {
+			return 0, errors.New("目标机构不存在或未签约夸克引入业务")
+		}
+		_, err = s.db.Exec(`UPDATE quark_orgs SET name = ?, kind = ?, active = ? WHERE id = ?`, name, o.Kind, boolToInt(o.Active), o.ID)
 		return o.ID, err
 	}
-	res, err := s.db.Exec(`INSERT INTO quark_orgs (name, kind, biz_line, active, created_at) VALUES (?, ?, 'quark_account', ?, ?)`, name, o.Kind, boolToInt(o.Active), now)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	return s.db.InsertReturningID(`INSERT INTO quark_orgs (name, kind, biz_line, project_scopes, active, created_at) VALUES (?, ?, 'quark_account', 'quark_account', ?, ?)`, name, o.Kind, boolToInt(o.Active), now)
 }
 
 func (s *Store) DeleteQuarkOrg(id int64) error {
@@ -71,17 +73,10 @@ func (s *Store) DeleteQuarkOrg(id int64) error {
 		return errors.New("默认自营机构不可删除")
 	}
 	existing, err := s.GetOrgByID(id)
-	if err != nil || existing == nil || (existing.BizLine != "" && existing.BizLine != "quark_account") {
+	if err != nil || existing == nil || !existing.HasProject("quark_account") {
 		return errors.New("仅可删除夸克引入业务所属合作机构")
 	}
-	var cnt int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts WHERE org_id = ?`, id).Scan(&cnt)
-	if cnt > 0 {
-		return errors.New("该机构已有提报账号记录，请停用而非删除")
-	}
-	_, _ = s.db.Exec(`DELETE FROM quark_groups WHERE org_id = ?`, id)
-	_, err = s.db.Exec(`DELETE FROM quark_orgs WHERE id = ? AND (biz_line = 'quark_account' OR biz_line = '')`, id)
-	return err
+	return s.DeleteGovernanceOrg(id)
 }
 
 func (s *Store) ListQuarkGroups(orgID int64) ([]model.QuarkGroup, error) {
@@ -89,8 +84,8 @@ func (s *Store) ListQuarkGroups(orgID int64) ([]model.QuarkGroup, error) {
 		SELECT g.id, g.org_id, COALESCE(o.name, ''), g.name, g.created_at
 		FROM quark_groups g
 		JOIN quark_orgs o ON o.id = g.org_id
-		WHERE (o.biz_line = 'quark_account' OR o.biz_line = '')`
-	args := []any{}
+		WHERE ` + orgHasProjectSQL("o")
+	args := []any{"%,quark_account,%"}
 	if orgID > 0 {
 		sqlText += ` AND g.org_id = ?`
 		args = append(args, orgID)
@@ -121,11 +116,7 @@ func (s *Store) SaveQuarkGroup(g model.QuarkGroup) (int64, error) {
 		_, err := s.db.Exec(`UPDATE quark_groups SET org_id = ?, name = ? WHERE id = ?`, g.OrgID, name, g.ID)
 		return g.ID, err
 	}
-	res, err := s.db.Exec(`INSERT INTO quark_groups (org_id, name, created_at) VALUES (?, ?, ?)`, g.OrgID, name, time.Now().UnixMilli())
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
+	return s.db.InsertReturningID(`INSERT INTO quark_groups (org_id, name, created_at) VALUES (?, ?, ?)`, g.OrgID, name, time.Now().UnixMilli())
 }
 
 func (s *Store) DeleteQuarkGroup(id int64) error {
@@ -197,9 +188,9 @@ var templateCatalog = []templateSpec{
 	},
 	{
 		Kind: "QUARK_SUPPLIER", Title: "夸克供应商授权", Filename: "quark-supplier-template.xlsx",
-		Fields:     []string{"建联人", "提交授权时间", "夸克昵称", "夸克ID", "领域选择", "平台", "外站昵称", "外站id", "外站主页链接", "账号等级", "私信截图"},
-		Required:   []string{"建联人", "夸克昵称", "夸克ID", "外站昵称", "外站id", "外站主页链接", "私信截图"},
-		TextFields: []int{3, 7}, Widths: []float64{20, 22, 22, 24, 20, 16, 22, 24, 48, 16, 28},
+		Fields:     []string{"建联人", "提交授权时间", "夸克昵称", "夸克ID", "领域选择", "平台", "外站昵称", "外站id", "外站主页链接", "账号等级"},
+		Required:   []string{"建联人", "夸克昵称", "夸克ID", "外站昵称", "外站id", "外站主页链接"},
+		TextFields: []int{3, 7}, Widths: []float64{20, 22, 22, 24, 20, 16, 22, 24, 48, 16},
 	},
 	{
 		Kind: "QUARK_CUSTOMER", Title: "夸克客户授权", Filename: "quark-customer-template.xlsx",
@@ -231,11 +222,24 @@ func defaultTemplateColumns(sp templateSpec) []model.ImportTemplateColumn {
 	return cols
 }
 
+func quarkTemplateCategory(kind string) string {
+	switch kind {
+	case "HISTORY", "QUARK_CUSTOMER", "HIGH_VALUE":
+		return "DATABANK"
+	case "DISTRIBUTION":
+		return "CALIBRATION"
+	default:
+		return "SUBMISSION"
+	}
+}
+
 func (s *Store) ListImportTemplates() ([]model.ImportTemplateInfo, error) {
 	out := make([]model.ImportTemplateInfo, 0, len(templateCatalog))
 	for _, sp := range templateCatalog {
 		info := model.ImportTemplateInfo{
 			Kind:           sp.Kind,
+			BizLine:        "quark_account",
+			Category:       quarkTemplateCategory(sp.Kind),
 			Title:          sp.Title,
 			Filename:       sp.Filename,
 			Version:        0,
@@ -336,7 +340,14 @@ func validateTemplateColumns(sp templateSpec, cols []model.ImportTemplateColumn)
 			return errors.New("列名不能重复：" + h)
 		}
 		seenHeaders[lh] = true
-		if c.Field != "" {
+		if c.Field == "" {
+			cleanH := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(h), "*"))
+			for _, sf := range sp.Fields {
+				if strings.EqualFold(sf, cleanH) {
+					return fmt.Errorf("「%s」为系统字段名，如需采集请绑定对应系统字段；如需作为忽略列请改用其他列名", cleanH)
+				}
+			}
+		} else {
 			if seenFields[c.Field] || !slices.Contains(sp.Fields, c.Field) {
 				return errors.New("系统字段无效或重复绑定：" + c.Field)
 			}
@@ -355,6 +366,26 @@ func validateTemplateColumns(sp templateSpec, cols []model.ImportTemplateColumn)
 	return nil
 }
 
+func templateHeaderSignature(cols []model.ImportTemplateColumn) string {
+	parts := make([]string, len(cols))
+	for i, c := range cols {
+		parts[i] = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(c.Header), "*")))
+	}
+	return strings.Join(parts, "\x00")
+}
+
+func templateMappingEqual(a, b []model.ImportTemplateColumn) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Field != b[i].Field {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *Store) PublishImportTemplate(kind string, cols []model.ImportTemplateColumn, customWorkbook []byte) (int, error) {
 	sp, err := lookupTemplateSpec(kind)
 	if err != nil {
@@ -366,6 +397,46 @@ func (s *Store) PublishImportTemplate(kind string, cols []model.ImportTemplateCo
 	if len(customWorkbook) > 2<<20 {
 		return 0, errors.New("模板工作簿大小不能超过 2MB")
 	}
+	if len(customWorkbook) > 0 {
+		cleanWB, fileHeaders, sErr := quarknorm.SanitizeTemplateWorkbook(customWorkbook, sp.Kind)
+		if sErr != nil {
+			return 0, sErr
+		}
+		if len(fileHeaders) != len(cols) {
+			return 0, fmt.Errorf("上传的工作簿首行共 %d 列，与提交的 %d 列配置不一致", len(fileHeaders), len(cols))
+		}
+		for i, fh := range fileHeaders {
+			ch := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(cols[i].Header), "*"))
+			if !strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(fh), "*"), ch) {
+				return 0, fmt.Errorf("第 %d 列表头「%s」与工作簿首行「%s」不一致，请重新识别后发布", i+1, cols[i].Header, fh)
+			}
+		}
+		customWorkbook = cleanWB
+	}
+
+	// 检查历史版本表头冲突：相同列名序列不能在不同版本绑定不同系统字段
+	sig := templateHeaderSignature(cols)
+	histRows, qErr := s.db.Query(`SELECT columns_json FROM quark_import_templates WHERE kind = ?`, sp.Kind)
+	if qErr == nil {
+		var conflict bool
+		for histRows.Next() {
+			var cj string
+			if histRows.Scan(&cj) == nil {
+				var oldCols []model.ImportTemplateColumn
+				if json.Unmarshal([]byte(cj), &oldCols) == nil && len(oldCols) > 0 {
+					if templateHeaderSignature(oldCols) == sig && !templateMappingEqual(oldCols, cols) {
+						conflict = true
+						break
+					}
+				}
+			}
+		}
+		histRows.Close()
+		if conflict {
+			return 0, errors.New("该组表头列名已在历史版本绑定过其他系统字段，请调整列名后发布以避免旧数据解析歧义")
+		}
+	}
+
 	var maxVer int
 	_ = s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) FROM quark_import_templates WHERE kind = ?`, sp.Kind).Scan(&maxVer)
 	nextVer := maxVer + 1
@@ -476,15 +547,44 @@ func (s *Store) ImportAccountsWorkbook(
 	if kind != "SUPPLIER" && kind != "HISTORY" {
 		return nil, errors.New("不支持的导入类型")
 	}
-	if orgID <= 0 {
+	if kind == "SUPPLIER" {
+		if orgID <= 1 {
+			return nil, errors.New("请选择一个有效的合作供应商机构后再提报")
+		}
+		orgObj, oErr := s.GetOrgByID(orgID)
+		if oErr != nil || orgObj == nil || orgObj.Kind != "SUPPLIER" {
+			return nil, errors.New("目标合作供应商机构不存在")
+		}
+		if !orgObj.Active {
+			return nil, errors.New("所属合作机构已停用，暂停提报")
+		}
+		if groupID > 0 {
+			if ok, gErr := s.ValidateGroupForOrg(groupID, orgID); gErr != nil || !ok {
+				groupID = 0
+			}
+		}
+	} else if orgID <= 0 {
 		orgID = 1
 	}
 
-	// 同机构同类型原文件 SHA-256 幂等防重传
+	// 同机构同类型原文件 SHA-256 幂等防重传；但若旧批次失败或 0 条入库（例如查重键刚被释放），清理旧空批次后允许重传
+	var replaceOldBatchID int64
 	if fileHash != "" {
 		var existingID int64
-		if err := s.db.QueryRow(`SELECT id FROM quark_imports WHERE org_id = ? AND kind = ? AND file_hash = ?`, orgID, kind, fileHash).Scan(&existingID); err == nil && existingID > 0 {
-			return s.GetQuarkImportBatch(existingID)
+		var state string
+		var accCnt, rejCnt, dupCnt int
+		if err := s.db.QueryRow(`SELECT id, state, accepted, rejected, duplicates FROM quark_imports WHERE org_id = ? AND kind = ? AND file_hash = ?`, orgID, kind, fileHash).Scan(&existingID, &state, &accCnt, &rejCnt, &dupCnt); err == nil && existingID > 0 {
+			if state == "FAILED" || (accCnt == 0 && (dupCnt > 0 || rejCnt > 0)) {
+				var linkedAccounts int
+				_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts WHERE batch_id = ?`, existingID).Scan(&linkedAccounts)
+				if linkedAccounts == 0 {
+					replaceOldBatchID = existingID
+				} else {
+					return s.GetQuarkImportBatch(existingID)
+				}
+			} else {
+				return s.GetQuarkImportBatch(existingID)
+			}
 		}
 	}
 
@@ -505,7 +605,12 @@ func (s *Store) ImportAccountsWorkbook(
 	}
 	defer tx.Rollback()
 
-	res, err := tx.Exec(`
+	if replaceOldBatchID > 0 {
+		_, _ = tx.Exec(`DELETE FROM quark_source_rows WHERE batch_id = ?`, replaceOldBatchID)
+		_, _ = tx.Exec(`DELETE FROM quark_imports WHERE id = ?`, replaceOldBatchID)
+	}
+
+	batchID, err := tx.InsertReturningID(`
 		INSERT INTO quark_imports (org_id, group_id, actor_id, actor_name, kind, filename, file_hash, state, min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, 'COMPLETED', ?, ?, ?, ?, ?)`,
 		orgID, groupID, actorID, actorName, kind, filename, fileHash, rules.MinFollowersDouyin, rules.MinFollowersXiaohongshu, rules.MinFollowersBilibili, rules.MinWorks, now,
@@ -513,7 +618,6 @@ func (s *Store) ImportAccountsWorkbook(
 	if err != nil {
 		return nil, err
 	}
-	batchID, _ := res.LastInsertId()
 
 	var total, accepted, rejected, duplicates, keysAdded int
 	batchSeenID := map[string]int{}
@@ -535,6 +639,14 @@ func (s *Store) ImportAccountsWorkbook(
 
 		if rf.Formula {
 			reason = "单元格禁止使用 Excel 公式，请粘贴纯文本值"
+		}
+		if reason == "" {
+			for _, cellVal := range rawRow {
+				if len(cellVal) > 8000 {
+					reason = "存在单元格内容超过 8000 字节上限"
+					break
+				}
+			}
 		}
 
 		if kind == "SUPPLIER" {
@@ -583,8 +695,12 @@ func (s *Store) ImportAccountsWorkbook(
 					}
 				}
 			}
-			if reason == "" && worksStr != "" {
-				if !quarknorm.IsNonNegativeInt(worksStr) {
+			if reason == "" {
+				if worksStr == "" {
+					if rules.MinWorks > 0 {
+						reason = fmt.Sprintf("作品数未达到准入门槛（最低 %d）", rules.MinWorks)
+					}
+				} else if !quarknorm.IsNonNegativeInt(worksStr) {
 					reason = "作品数须为非负整数"
 				} else if rules.MinWorks > 0 {
 					wNum, _ := strconv.ParseInt(worksStr, 10, 64)
@@ -648,7 +764,7 @@ func (s *Store) ImportAccountsWorkbook(
 			if outcome == "ACCEPTED" {
 				var hit int
 				if accID != "" {
-					_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'ID' AND LOWER(key_val) = LOWER(?)`, plat, accID).Scan(&hit)
+					_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'ID' AND key_val = ?`, plat, strings.ToLower(accID)).Scan(&hit)
 				}
 				if hit == 0 && urlKey != "" {
 					_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'URL' AND key_val = ?`, plat, urlKey).Scan(&hit)
@@ -671,7 +787,7 @@ func (s *Store) ImportAccountsWorkbook(
 			}
 		}
 
-		srcRes, sErr := tx.Exec(`
+		srcID, sErr := tx.InsertReturningID(`
 			INSERT INTO quark_source_rows (batch_id, org_id, row_no, raw_json, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, outcome, reason)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			batchID, orgID, rowNo, string(rawJSON), plat, nick, accID, home, urlKey, fol, worksStr, category, reporter, outcome, reason,
@@ -679,30 +795,55 @@ func (s *Store) ImportAccountsWorkbook(
 		if sErr != nil {
 			return nil, sErr
 		}
-		srcID, _ := srcRes.LastInsertId()
 
 		if outcome == "ACCEPTED" {
 			confirmed := 0
 			if kind == "HISTORY" {
 				confirmed = 1
 			}
+			// 原子抢占查重键：高并发多人同时写入时通过唯一约束确保至多一人成功落库，其余转为 DUPLICATE
+			claimed := true
+			addedHere := 0
 			if accID != "" {
-				if _, kErr := tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, confirmed) VALUES (?, 'ID', ?, ?, ?)`, plat, accID, srcID, confirmed); kErr == nil {
-					keysAdded++
+				kRes, kErr := tx.Exec(`INSERT INTO quark_dedup_keys (platform, kind, key_val, source_row_id, confirmed) VALUES (?, 'ID', ?, ?, ?) ON CONFLICT (platform, kind, key_val) DO NOTHING`, plat, strings.ToLower(accID), srcID, confirmed)
+				if kErr != nil {
+					return nil, kErr
+				}
+				if aff, _ := kRes.RowsAffected(); aff > 0 {
+					addedHere++
+				} else {
+					claimed = false
 				}
 			}
-			if urlKey != "" {
-				if _, kErr := tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, confirmed) VALUES (?, 'URL', ?, ?, ?)`, plat, urlKey, srcID, confirmed); kErr == nil {
-					keysAdded++
+			if claimed && urlKey != "" {
+				kRes, kErr := tx.Exec(`INSERT INTO quark_dedup_keys (platform, kind, key_val, source_row_id, confirmed) VALUES (?, 'URL', ?, ?, ?) ON CONFLICT (platform, kind, key_val) DO NOTHING`, plat, urlKey, srcID, confirmed)
+				if kErr != nil {
+					return nil, kErr
+				}
+				if aff, _ := kRes.RowsAffected(); aff > 0 {
+					addedHere++
+				} else {
+					claimed = false
 				}
 			}
-			if kind == "SUPPLIER" {
-				if _, aErr := tx.Exec(`
-					INSERT INTO quark_accounts (org_id, group_id, actor_id, batch_id, source_row_id, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, status, review_state, imported_at, created_at)
-					VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', 'PENDING', ?, ?)`,
-					orgID, groupID, actorID, batchID, srcID, plat, nick, accID, home, urlKey, fol, worksStr, category, reporter, now, now,
-				); aErr != nil {
-					return nil, aErr
+			if !claimed {
+				if addedHere > 0 {
+					_, _ = tx.Exec(`DELETE FROM quark_dedup_keys WHERE source_row_id = ?`, srcID)
+				}
+				dupReason := "命中全局查重库（并发或历史提报已占用）"
+				_, _ = tx.Exec(`UPDATE quark_source_rows SET outcome = 'DUPLICATE', reason = ? WHERE id = ?`, dupReason, srcID)
+				accepted--
+				duplicates++
+			} else {
+				keysAdded += addedHere
+				if kind == "SUPPLIER" {
+					if _, aErr := tx.Exec(`
+						INSERT INTO quark_accounts (org_id, group_id, actor_id, batch_id, source_row_id, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, status, review_state, imported_at, created_at)
+						VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'READY', 'PENDING', ?, ?)`,
+						orgID, groupID, actorID, batchID, srcID, plat, nick, accID, home, urlKey, fol, worksStr, category, reporter, now, now,
+					); aErr != nil {
+						return nil, aErr
+					}
 				}
 			}
 		}
@@ -784,20 +925,41 @@ func (s *Store) ListQuarkImports(orgID int64, kind string) ([]model.QuarkImportB
 }
 
 func (s *Store) ListQuarkImportRows(batchID int64, outcome string) ([]model.QuarkSourceRow, error) {
+	rows, _, err := s.ListQuarkImportRowsPaged(batchID, outcome, 0, 0)
+	return rows, err
+}
+
+func (s *Store) ListQuarkImportRowsPaged(batchID int64, outcome string, page, pageSize int) ([]model.QuarkSourceRow, int, error) {
 	conds := []string{"s.batch_id = ?"}
 	args := []any{batchID}
 	if outcome != "" {
 		conds = append(conds, "s.outcome = ?")
 		args = append(args, outcome)
 	}
-	rows, err := s.db.Query(`
+	where := strings.Join(conds, " AND ")
+	var total int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_source_rows s WHERE `+where, args...).Scan(&total)
+
+	querySQL := `
 		SELECT s.id, s.batch_id, s.org_id, COALESCE(o.name, ''), s.row_no, s.raw_json, s.platform, s.nickname,
 		       s.account_id, s.homepage, s.url_key, s.followers, s.works, s.category, s.reporter, s.outcome, s.reason
 		FROM quark_source_rows s
 		LEFT JOIN quark_orgs o ON o.id = s.org_id
-		WHERE `+strings.Join(conds, " AND ")+` ORDER BY s.row_no ASC LIMIT 500`, args...)
+		WHERE ` + where + ` ORDER BY s.row_no ASC`
+	qArgs := slices.Clone(args)
+	if pageSize > 0 {
+		if page <= 0 {
+			page = 1
+		}
+		if pageSize > 5000 {
+			pageSize = 5000
+		}
+		querySQL += ` LIMIT ? OFFSET ?`
+		qArgs = append(qArgs, pageSize, (page-1)*pageSize)
+	}
+	rows, err := s.db.Query(querySQL, qArgs...)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	defer rows.Close()
 	out := make([]model.QuarkSourceRow, 0)
@@ -809,7 +971,7 @@ func (s *Store) ListQuarkImportRows(batchID int64, outcome string) ([]model.Quar
 			&r.ID, &r.BatchID, &r.OrgID, &r.OrgName, &r.RowNo, &rawJSON, &r.Platform, &r.Nickname,
 			&r.AccountID, &r.Homepage, &r.URLKey, &fol, &r.Works, &r.Category, &r.Reporter, &r.Outcome, &r.Reason,
 		); err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		if fol.Valid {
 			v := fol.Int64
@@ -818,12 +980,64 @@ func (s *Store) ListQuarkImportRows(batchID int64, outcome string) ([]model.Quar
 		_ = json.Unmarshal([]byte(rawJSON), &r.Raw)
 		out = append(out, r)
 	}
+	return out, total, nil
+}
+
+// ListGlobalRejectedRows 导出全局无法入库（REJECTED/DUPLICATE）及入库后驳回的账号明细
+func (s *Store) ListGlobalRejectedRows(kind string) ([]model.QuarkSourceRow, error) {
+	conds := []string{"s.outcome <> 'ACCEPTED'"}
+	args := []any{}
+	if kind != "" {
+		conds = append(conds, "i.kind = ?")
+		args = append(args, strings.ToUpper(strings.TrimSpace(kind)))
+	}
+	rows, err := s.db.Query(`
+		SELECT s.id, s.batch_id, s.org_id, COALESCE(o.name, ''), s.row_no, s.platform, s.nickname,
+		       s.account_id, s.homepage, s.outcome, s.reason
+		FROM quark_source_rows s
+		JOIN quark_imports i ON i.id = s.batch_id
+		LEFT JOIN quark_orgs o ON o.id = s.org_id
+		WHERE `+strings.Join(conds, " AND ")+`
+		ORDER BY s.batch_id DESC, s.row_no ASC
+		LIMIT 100000`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.QuarkSourceRow, 0)
+	for rows.Next() {
+		var r model.QuarkSourceRow
+		if err := rows.Scan(&r.ID, &r.BatchID, &r.OrgID, &r.OrgName, &r.RowNo, &r.Platform, &r.Nickname, &r.AccountID, &r.Homepage, &r.Outcome, &r.Reason); err != nil {
+			return nil, err
+		}
+		out = append(out, r)
+	}
+	if kind == "" || strings.EqualFold(kind, "SUPPLIER") {
+		aRows, aErr := s.db.Query(`
+			SELECT s.batch_id, COALESCE(o.name, ''), s.row_no, a.platform, a.nickname, a.account_id, a.homepage, a.reason
+			FROM quark_accounts a
+			JOIN quark_source_rows s ON s.id = a.source_row_id
+			LEFT JOIN quark_orgs o ON o.id = a.org_id
+			WHERE s.outcome = 'ACCEPTED' AND a.status = 'REJECTED'
+			ORDER BY s.batch_id DESC, s.row_no ASC
+			LIMIT 50000`)
+		if aErr == nil {
+			for aRows.Next() {
+				var r model.QuarkSourceRow
+				if aRows.Scan(&r.BatchID, &r.OrgName, &r.RowNo, &r.Platform, &r.Nickname, &r.AccountID, &r.Homepage, &r.Reason) == nil {
+					r.Outcome = "REJECTED_AFTER_IMPORT"
+					out = append(out, r)
+				}
+			}
+			aRows.Close()
+		}
+	}
 	return out, nil
 }
 
 // LookupDedupHit 只读查询单条平台+ID或主页链接是否命中查重库及来源机构
 func (s *Store) LookupDedupHit(platform, accountID, urlKey string) (hit bool, detail, orgName string) {
-	if accountID != "" {
+	if accountID != "" && platform != "" {
 		var srcID int64
 		var kind string
 		err := s.db.QueryRow(`
@@ -832,7 +1046,7 @@ func (s *Store) LookupDedupHit(platform, accountID, urlKey string) (hit bool, de
 			JOIN quark_source_rows sr ON sr.id = d.source_row_id
 			JOIN quark_imports i ON i.id = sr.batch_id
 			LEFT JOIN quark_orgs o ON o.id = sr.org_id
-			WHERE d.platform = ? AND d.kind = 'ID' AND LOWER(d.key_val) = LOWER(?) LIMIT 1`, platform, accountID).Scan(&srcID, &kind, &orgName)
+			WHERE d.platform = ? AND d.kind = 'ID' AND d.key_val = ? LIMIT 1`, platform, strings.ToLower(accountID)).Scan(&srcID, &kind, &orgName)
 		if err == nil && srcID > 0 {
 			if kind == "HISTORY" {
 				return true, "账号ID命中历史查重库", orgName
@@ -925,8 +1139,13 @@ func buildAccountWhere(f QuarkAccountFilter) (string, []any) {
 		args = append(args, f.CustomerAuditStatus)
 	}
 	if f.CustomerLevel != "" {
-		conds = append(conds, "a.customer_level = ?")
-		args = append(args, f.CustomerLevel)
+		lvl := strings.ToUpper(strings.TrimSpace(f.CustomerLevel))
+		if lvl == "SA" {
+			conds = append(conds, "UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) IN ('S', 'A')")
+		} else {
+			conds = append(conds, "UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)) = ?")
+			args = append(args, lvl)
+		}
 	}
 	if f.Reporter != "" {
 		conds = append(conds, "a.reporter LIKE ?")
@@ -1102,7 +1321,7 @@ func (s *Store) RevertQuarkAccountReview(accountID, actorID int64, reviewer stri
 	if status == "REJECTED" || revState == "REJECTED" {
 		if aid != "" {
 			var c int
-			_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'ID' AND LOWER(key_val) = LOWER(?) AND source_row_id <> ?`, plat, aid, srcID).Scan(&c)
+			_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND kind = 'ID' AND key_val = ? AND source_row_id <> ?`, plat, strings.ToLower(aid), srcID).Scan(&c)
 			if c > 0 {
 				return errors.New("该账号 ID 查重键已被后续提报占用，无法撤回待审")
 			}
@@ -1115,10 +1334,24 @@ func (s *Store) RevertQuarkAccountReview(accountID, actorID int64, reviewer stri
 			}
 		}
 		if aid != "" {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'ID', ?, ?, 0, 0)`, plat, strings.ToLower(aid), srcID)
+			if _, err := tx.Exec(`INSERT INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'ID', ?, ?, 0, 0) ON CONFLICT (platform, kind, key_val) DO NOTHING`, plat, strings.ToLower(aid), srcID); err != nil {
+				return err
+			}
+			var ownerSrcID int64
+			_ = tx.QueryRow(`SELECT source_row_id FROM quark_dedup_keys WHERE platform = ? AND kind = 'ID' AND key_val = ?`, plat, strings.ToLower(aid)).Scan(&ownerSrcID)
+			if ownerSrcID != srcID {
+				return errors.New("该账号 ID 查重键已被并发提报抢占，无法撤回待审")
+			}
 		}
 		if urlKey != "" {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'URL', ?, ?, 0, 0)`, plat, urlKey, srcID)
+			if _, err := tx.Exec(`INSERT INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'URL', ?, ?, 0, 0) ON CONFLICT (platform, kind, key_val) DO NOTHING`, plat, urlKey, srcID); err != nil {
+				return err
+			}
+			var ownerSrcID int64
+			_ = tx.QueryRow(`SELECT source_row_id FROM quark_dedup_keys WHERE platform = ? AND kind = 'URL' AND key_val = ?`, plat, urlKey).Scan(&ownerSrcID)
+			if ownerSrcID != srcID {
+				return errors.New("该账号主页查重键已被并发提报抢占，无法撤回待审")
+			}
 		}
 	}
 	if _, err := tx.Exec(`UPDATE quark_accounts SET status = 'READY', review_state = 'PENDING', reason = '' WHERE id = ?`, accountID); err != nil {
@@ -1137,6 +1370,13 @@ func (s *Store) BatchReviewQuarkAccounts(ids []int64, expectedCount int, actorID
 	note = strings.TrimSpace(note)
 	if len(ids) == 0 || len(ids) > 2000 {
 		return 0, errors.New("单次批量审核数量须在 1-2000 条之间")
+	}
+	seenID := make(map[int64]bool, len(ids))
+	for _, id := range ids {
+		if id <= 0 || seenID[id] {
+			return 0, errors.New("待审集合包含无效或重复账号，请重新预览")
+		}
+		seenID[id] = true
 	}
 	if expectedCount != len(ids) {
 		return 0, errors.New("预览范围数量与提交集合不一致，请重新预览")
@@ -1186,7 +1426,7 @@ func (s *Store) BatchReviewQuarkAccounts(ids []int64, expectedCount int, actorID
 	return len(ids), nil
 }
 
-func (s *Store) ListQuarkReviewLogs(orgID int64, decision, keyword string, page, limit int) ([]model.QuarkReviewLog, int, error) {
+func (s *Store) ListQuarkReviewLogs(orgID int64, decision, startDate, endDate, keyword string, page, limit int) ([]model.QuarkReviewLog, int, error) {
 	conds := []string{"1=1"}
 	args := []any{}
 	if orgID > 0 {
@@ -1197,12 +1437,25 @@ func (s *Store) ListQuarkReviewLogs(orgID int64, decision, keyword string, page,
 		conds = append(conds, "l.decision = ?")
 		args = append(args, decision)
 	}
+	cst := time.FixedZone("CST", 8*3600)
+	if startDate != "" {
+		if t, err := time.ParseInLocation("2006-01-02", startDate, cst); err == nil {
+			conds = append(conds, "l.created_at >= ?")
+			args = append(args, t.UnixMilli())
+		}
+	}
+	if endDate != "" {
+		if t, err := time.ParseInLocation("2006-01-02", endDate, cst); err == nil {
+			conds = append(conds, "l.created_at < ?")
+			args = append(args, t.Add(24*time.Hour).UnixMilli())
+		}
+	}
 	needAccJoin := false
 	if q := strings.TrimSpace(keyword); q != "" {
 		needAccJoin = true
 		like := "%" + q + "%"
-		conds = append(conds, "(a.nickname LIKE ? OR a.account_id LIKE ? OR l.reviewer LIKE ?)")
-		args = append(args, like, like, like)
+		conds = append(conds, "(a.nickname LIKE ? OR a.account_id LIKE ? OR a.homepage LIKE ? OR l.reviewer LIKE ? OR l.note LIKE ?)")
+		args = append(args, like, like, like, like, like)
 	}
 	where := strings.Join(conds, " AND ")
 	var total int
@@ -1212,8 +1465,10 @@ func (s *Store) ListQuarkReviewLogs(orgID int64, decision, keyword string, page,
 		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_account_reviews l WHERE `+where, args...).Scan(&total)
 	}
 
-	if limit <= 0 || limit > 500 {
-		limit = 50
+	if limit <= 0 {
+		limit = 20000
+	} else if limit > 20000 {
+		limit = 20000
 	}
 	offset := 0
 	if page > 1 {
@@ -1299,12 +1554,16 @@ func (s *Store) CreateDeliveryExport(actorID int64, actorName, requestKey, note 
 	}
 	defer tx.Rollback()
 
-	rows, err := tx.Query(`
+	exportSelectSQL := `
 		SELECT a.id, a.source_row_id, a.platform, a.nickname, a.account_id, a.homepage, a.url_key, COALESCE(o.name, '')
 		FROM quark_accounts a
 		LEFT JOIN quark_orgs o ON o.id = a.org_id
 		WHERE a.status = 'READY' AND a.review_state = 'APPROVED'
-		ORDER BY a.id ASC`)
+		ORDER BY a.id ASC`
+	if s.isPostgres() {
+		exportSelectSQL += ` FOR UPDATE OF a SKIP LOCKED`
+	}
+	rows, err := tx.Query(exportSelectSQL)
 	if err != nil {
 		return nil, err
 	}
@@ -1334,8 +1593,8 @@ func (s *Store) CreateDeliveryExport(actorID int64, actorName, requestKey, note 
 
 	for _, c := range cands {
 		var conflict int
-		_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND ((kind = 'ID' AND LOWER(key_val) = LOWER(?)) OR (kind = 'URL' AND key_val = ?)) AND source_row_id <> ?`,
-			c.pl, c.aid, c.key, c.src,
+		_ = tx.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys WHERE platform = ? AND ((kind = 'ID' AND key_val = ?) OR (kind = 'URL' AND key_val = ?)) AND source_row_id <> ?`,
+			c.pl, strings.ToLower(c.aid), c.key, c.src,
 		).Scan(&conflict)
 		idK := c.pl + "|ID|" + strings.ToLower(c.aid)
 		urlK := c.pl + "|URL|" + c.key
@@ -1398,7 +1657,7 @@ func (s *Store) CreateDeliveryExport(actorID int64, actorName, requestKey, note 
 	orgSummary := strings.Join(orgs, "、")
 	now := time.Now().UnixMilli()
 
-	expRes, err := tx.Exec(`
+	expID, err := tx.InsertReturningID(`
 		INSERT INTO quark_exports (actor_id, actor_name, request_key, auto_confirm, note, accepted, rejected, org_name, content, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		actorID, actorName, requestKey, boolToInt(autoConfirm), note, len(okRows), rejected, orgSummary, buf.Bytes(), now,
@@ -1406,17 +1665,16 @@ func (s *Store) CreateDeliveryExport(actorID int64, actorName, requestKey, note 
 	if err != nil {
 		return nil, err
 	}
-	expID, _ := expRes.LastInsertId()
 
 	confInt := boolToInt(autoConfirm)
 	for _, r := range okRows {
 		_, _ = tx.Exec(`UPDATE quark_accounts SET status = 'EXPORTED' WHERE id = ?`, r.id)
-		_, _ = tx.Exec(`INSERT INTO quark_export_items (export_id, account_id) VALUES (?, ?)`, expID, r.id)
+		_, _ = tx.Exec(`INSERT INTO quark_export_items (export_id, account_id) VALUES (?, ?) ON CONFLICT (export_id, account_id) DO NOTHING`, expID, r.id)
 		if r.aid != "" {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'ID', ?, ?, ?, ?)`, r.pl, strings.ToLower(r.aid), r.src, expID, confInt)
+			_, _ = tx.Exec(`INSERT INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'ID', ?, ?, ?, ?) ON CONFLICT (platform, kind, key_val) DO NOTHING`, r.pl, strings.ToLower(r.aid), r.src, expID, confInt)
 		}
 		if r.key != "" {
-			_, _ = tx.Exec(`INSERT OR IGNORE INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'URL', ?, ?, ?, ?)`, r.pl, r.key, r.src, expID, confInt)
+			_, _ = tx.Exec(`INSERT INTO quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed) VALUES (?, 'URL', ?, ?, ?, ?) ON CONFLICT (platform, kind, key_val) DO NOTHING`, r.pl, r.key, r.src, expID, confInt)
 		}
 		_, _ = tx.Exec(`UPDATE quark_dedup_keys SET export_id = ?, confirmed = ? WHERE source_row_id = ?`, expID, confInt, r.src)
 	}
@@ -1509,7 +1767,7 @@ func (s *Store) MatchDistributionRows(rows []model.DistributionRow) (model.Distr
 			FROM quark_accounts a
 			LEFT JOIN quark_orgs o ON o.id = a.org_id
 			WHERE a.url_key = ?
-			ORDER BY (a.status = 'REJECTED') ASC, a.id DESC LIMIT 1`, canonical).Scan(
+			ORDER BY CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END ASC, a.id DESC LIMIT 1`, canonical).Scan(
 			&accID, &orgID, &orgName, &reporter, &category, &accStatus,
 			&manual, &curLvl, &curStatus, &curReason, &curNote,
 		)
@@ -1522,9 +1780,12 @@ func (s *Store) MatchDistributionRows(rows []model.DistributionRow) (model.Distr
 			r.MatchedReporter = reporter
 			r.MatchedCategory = category
 			r.MatchedExported = accStatus == "EXPORTED"
+			if !r.MatchedExported {
+				sum.SkippedUnexported++
+			}
 			cur := model.CustomerRatingState{Level: curLvl, AuditStatus: curStatus, RejectReason: curReason, Note: curNote}
 			r.CurrentRating = &cur
-			if manual == 1 && (r.Level != cur.Level || r.AuditStatus != cur.AuditStatus || r.RejectReason != cur.RejectReason || r.Note != cur.Note) {
+			if r.MatchedExported && manual == 1 && (r.Level != cur.Level || r.AuditStatus != cur.AuditStatus || r.RejectReason != cur.RejectReason || r.Note != cur.Note) {
 				r.Conflict = true
 				sum.ConflictRows++
 			}
@@ -1609,7 +1870,7 @@ func (s *Store) ConfirmDistributionBatch(actorID int64, actorName, filename stri
 
 	now := time.Now().UnixMilli()
 	today := time.Now().Format("2006-01-02")
-	var matched, synced, approved, rejected int
+	var matched, synced, skippedUnexported, approved, rejected int
 
 	for _, r := range matchedRows {
 		if r.AuditStatus == "审核通过" {
@@ -1624,15 +1885,27 @@ func (s *Store) ConfirmDistributionBatch(actorID int64, actorName, filename stri
 		if !r.MatchedFromAccounts || r.MatchedInternalID <= 0 {
 			continue
 		}
+		if !r.MatchedExported {
+			skippedUnexported++
+			continue
+		}
 		if r.Conflict && !overrideSet[r.MatchedInternalID] {
 			continue
 		}
 
-		distDay := r.DistributeTime
-		if distDay == "" {
-			distDay = today
-		}
+		var existingDistTime, curLvl, curAudit, curRej, curNote string
+		_ = tx.QueryRow(`SELECT distribute_time, customer_level, customer_audit_status, customer_reject_reason, customer_note FROM quark_accounts WHERE id = ?`, r.MatchedInternalID).Scan(
+			&existingDistTime, &curLvl, &curAudit, &curRej, &curNote,
+		)
 		lvl := strings.ToUpper(strings.TrimSpace(r.Level))
+		distDay := existingDistTime
+		if distDay == "" || lvl != curLvl || r.AuditStatus != curAudit || r.RejectReason != curRej || r.Note != curNote {
+			if r.DistributeTime != "" {
+				distDay = r.DistributeTime
+			} else if distDay == "" {
+				distDay = today
+			}
+		}
 
 		if r.Conflict && r.CurrentRating != nil {
 			bf, _ := json.Marshal(r.CurrentRating)
@@ -1646,16 +1919,16 @@ func (s *Store) ConfirmDistributionBatch(actorID int64, actorName, filename stri
 			UPDATE quark_accounts SET
 				customer_level = ?, customer_audit_status = ?, distribute_time = ?,
 				customer_reject_reason = ?, customer_note = ?,
-				customer_manual = CASE WHEN ? THEN 0 ELSE customer_manual END,
+				customer_manual = CASE WHEN ? = 1 THEN 0 ELSE customer_manual END,
 				distributed_at = ?
 			WHERE id = ?`,
-			lvl, r.AuditStatus, distDay, r.RejectReason, r.Note, r.Conflict, now, r.MatchedInternalID,
+			lvl, r.AuditStatus, distDay, r.RejectReason, r.Note, boolToInt(r.Conflict), now, r.MatchedInternalID,
 		); err != nil {
 			return nil, err
 		}
 		synced++
 
-		if _, can, _, nErr := quarknorm.NormalizeHomepage(r.Homepage, true); nErr == nil && can != "" && lvl != "" {
+		if _, can, _, nErr := quarknorm.NormalizeHomepage(r.Homepage, true); nErr == nil && can != "" {
 			_, _ = tx.Exec(`
 				INSERT INTO quark_rating_calibration (url_key, platform, homepage, nickname, level, audit_status, updated_at)
 				VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -1665,26 +1938,26 @@ func (s *Store) ConfirmDistributionBatch(actorID int64, actorName, filename stri
 		}
 	}
 
-	bRes, err := tx.Exec(`
-		INSERT INTO quark_distribution_batches (actor_id, actor_name, filename, total, matched, synced, approved, rejected, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		actorID, actorName, filename, len(matchedRows), matched, synced, approved, rejected, now,
+	bID, err := tx.InsertReturningID(`
+		INSERT INTO quark_distribution_batches (actor_id, actor_name, filename, total, matched, synced, skipped_unexported, approved, rejected, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		actorID, actorName, filename, len(matchedRows), matched, synced, skippedUnexported, approved, rejected, now,
 	)
 	if err != nil {
 		return nil, err
 	}
-	bID, _ := bRes.LastInsertId()
 	if err := tx.Commit(); err != nil {
 		return nil, err
 	}
 	return &model.DistributionBatch{
 		ID: bID, ActorName: actorName, Filename: filename,
-		Total: len(matchedRows), Matched: matched, Synced: synced, Approved: approved, Rejected: rejected, CreatedAt: now,
+		Total: len(matchedRows), Matched: matched, Synced: synced, SkippedUnexported: skippedUnexported,
+		Approved: approved, Rejected: rejected, CreatedAt: now,
 	}, nil
 }
 
 func (s *Store) ListDistributionBatches() ([]model.DistributionBatch, error) {
-	rows, err := s.db.Query(`SELECT id, actor_name, filename, total, matched, synced, approved, rejected, created_at FROM quark_distribution_batches ORDER BY id DESC LIMIT 50`)
+	rows, err := s.db.Query(`SELECT id, actor_name, filename, total, matched, synced, skipped_unexported, approved, rejected, created_at FROM quark_distribution_batches ORDER BY id DESC LIMIT 50`)
 	if err != nil {
 		return nil, err
 	}
@@ -1692,7 +1965,7 @@ func (s *Store) ListDistributionBatches() ([]model.DistributionBatch, error) {
 	out := make([]model.DistributionBatch, 0)
 	for rows.Next() {
 		var b model.DistributionBatch
-		if err := rows.Scan(&b.ID, &b.ActorName, &b.Filename, &b.Total, &b.Matched, &b.Synced, &b.Approved, &b.Rejected, &b.CreatedAt); err != nil {
+		if err := rows.Scan(&b.ID, &b.ActorName, &b.Filename, &b.Total, &b.Matched, &b.Synced, &b.SkippedUnexported, &b.Approved, &b.Rejected, &b.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, b)
@@ -1731,13 +2004,16 @@ func (s *Store) SaveCustomerRatingManual(accountID, actorID int64, actorName str
 
 	var orgID int64
 	var before model.CustomerRatingState
-	var distTime, plat, nick, urlKey string
+	var status, distTime, plat, nick, urlKey string
 	if err := tx.QueryRow(`
-		SELECT org_id, customer_level, customer_audit_status, customer_reject_reason, customer_note, distribute_time, platform, nickname, url_key
+		SELECT org_id, status, customer_level, customer_audit_status, customer_reject_reason, customer_note, distribute_time, platform, nickname, url_key
 		FROM quark_accounts WHERE id = ?`, accountID).Scan(
-		&orgID, &before.Level, &before.AuditStatus, &before.RejectReason, &before.Note, &distTime, &plat, &nick, &urlKey,
+		&orgID, &status, &before.Level, &before.AuditStatus, &before.RejectReason, &before.Note, &distTime, &plat, &nick, &urlKey,
 	); err != nil {
 		return errors.New("账号不存在")
+	}
+	if status != "EXPORTED" {
+		return errors.New("仅已导出交付给客户的账号可修改客户评级")
 	}
 	if distTime == "" {
 		distTime = time.Now().Format("2006-01-02")
@@ -1845,25 +2121,70 @@ func (s *Store) ListQuarkHistoryRecords(platform, keyword string, page, limit in
 	return out, total, nil
 }
 
-// GetQuarkDashboardAnalytics 提报数据看板多维指标（漏斗、等级分布、机构对比、制作人排行）
-func (s *Store) GetQuarkDashboardAnalytics(orgScope int64) (model.QuarkDashboardAnalytics, error) {
+func buildDashboardDateConds(orgScope int64, startDate, endDate, dateField string) (string, []any) {
+	conds := []string{"1=1"}
+	args := []any{}
+	if orgScope != 0 {
+		conds = append(conds, "a.org_id = ?")
+		args = append(args, orgScope)
+	}
+	cst := quarknorm.BeijingLocation()
+	if dateField == "distribute" {
+		if startDate != "" {
+			conds = append(conds, "a.distribute_time <> '' AND SUBSTR(a.distribute_time, 1, 10) >= ?")
+			args = append(args, startDate)
+		}
+		if endDate != "" {
+			conds = append(conds, "a.distribute_time <> '' AND SUBSTR(a.distribute_time, 1, 10) <= ?")
+			args = append(args, endDate)
+		}
+	} else {
+		if startDate != "" {
+			if t, err := time.ParseInLocation("2006-01-02", startDate, cst); err == nil {
+				conds = append(conds, "a.created_at >= ?")
+				args = append(args, t.UnixMilli())
+			}
+		}
+		if endDate != "" {
+			if t, err := time.ParseInLocation("2006-01-02", endDate, cst); err == nil {
+				conds = append(conds, "a.created_at < ?")
+				args = append(args, t.Add(24*time.Hour).UnixMilli())
+			}
+		}
+	}
+	return strings.Join(conds, " AND "), args
+}
+
+// GetQuarkDashboardAnalytics 提报数据看板多维指标（漏斗、等级分布、机构对比、制作人排行，支持时间与口径过滤）
+func (s *Store) GetQuarkDashboardAnalytics(orgScope int64, startDate, endDate, dateField string) (model.QuarkDashboardAnalytics, error) {
 	res := model.QuarkDashboardAnalytics{
 		LevelStats:    map[string]int{"S": 0, "A": 0, "B": 0, "C": 0, "D": 0},
 		Organizations: []model.QuarkDashboardOrgStat{},
 		Makers:        []model.QuarkDashboardMakerStat{},
 	}
-	sum, err := s.GetQuarkAccountSummary(orgScope)
-	if err != nil {
-		return res, err
+	orgCond, orgArgs := buildDashboardDateConds(orgScope, startDate, endDate, dateField)
+
+	var sum model.QuarkAccountSummary
+	_ = s.db.QueryRow(`
+		SELECT COUNT(*),
+		       COALESCE(SUM(CASE WHEN a.status='READY' AND a.review_state='PENDING' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN a.status='READY' AND a.review_state='APPROVED' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN a.status='EXPORTED' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN a.status='REJECTED' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN a.distribute_time <> '' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN a.customer_audit_status='审核通过' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN a.customer_audit_status='审核不通过' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN a.customer_audit_status='待审核' THEN 1 ELSE 0 END), 0)
+		FROM quark_accounts a
+		WHERE `+orgCond, orgArgs...).Scan(
+		&sum.Total, &sum.PendingReview, &sum.ReadyExport, &sum.Exported, &sum.Rejected,
+		&sum.Distributed, &sum.CustomerApproved, &sum.CustomerRejected, &sum.CustomerPending,
+	)
+	if orgScope == 0 {
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys`).Scan(&sum.DedupKeyCount)
+		_ = s.db.QueryRow(`SELECT COALESCE(SUM(accepted), 0) FROM quark_imports WHERE kind = 'HISTORY'`).Scan(&sum.HistoryRowCount)
 	}
 	res.Summary = sum
-
-	orgCond := "1=1"
-	orgArgs := []any{}
-	if orgScope != 0 {
-		orgCond = "a.org_id = ?"
-		orgArgs = append(orgArgs, orgScope)
-	}
 
 	lvlRows, err := s.db.Query(`
 		SELECT UPPER(SUBSTR(TRIM(a.customer_level), 1, 1)), COUNT(*)
@@ -1882,7 +2203,7 @@ func (s *Store) GetQuarkDashboardAnalytics(orgScope int64) (model.QuarkDashboard
 	}
 
 	oRows, err := s.db.Query(`
-		SELECT a.org_id, COALESCE(o.name, '未知机构'),
+		SELECT a.org_id, COALESCE(MAX(o.name), '未知机构'),
 		       COUNT(*),
 		       SUM(CASE WHEN a.status = 'READY' AND a.review_state = 'PENDING' THEN 1 ELSE 0 END),
 		       SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END),
@@ -1897,7 +2218,9 @@ func (s *Store) GetQuarkDashboardAnalytics(orgScope int64) (model.QuarkDashboard
 		WHERE `+orgCond+`
 		GROUP BY a.org_id
 		ORDER BY COUNT(*) DESC`, orgArgs...)
-	if err == nil {
+	if err != nil {
+		log.Printf("[WARN] GetQuarkDashboardAnalytics organizations 查询失败: %v", err)
+	} else {
 		for oRows.Next() {
 			var st model.QuarkDashboardOrgStat
 			if oRows.Scan(
@@ -1911,7 +2234,7 @@ func (s *Store) GetQuarkDashboardAnalytics(orgScope int64) (model.QuarkDashboard
 	}
 
 	mRows, err := s.db.Query(`
-		SELECT a.org_id, COALESCE(o.name, ''), COALESCE(g.name, ''), COALESCE(NULLIF(TRIM(a.reporter), ''), COALESCE(u.nickname, '未署名')),
+		SELECT a.org_id, COALESCE(MAX(o.name), ''), COALESCE(MAX(g.name), ''), COALESCE(NULLIF(TRIM(a.reporter), ''), COALESCE(u.nickname, '未署名')),
 		       COUNT(*),
 		       SUM(CASE WHEN a.review_state = 'APPROVED' THEN 1 ELSE 0 END),
 		       SUM(CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END),
@@ -1924,7 +2247,9 @@ func (s *Store) GetQuarkDashboardAnalytics(orgScope int64) (model.QuarkDashboard
 		WHERE `+orgCond+`
 		GROUP BY a.org_id, a.group_id, COALESCE(NULLIF(TRIM(a.reporter), ''), COALESCE(u.nickname, '未署名'))
 		ORDER BY COUNT(*) DESC LIMIT 100`, orgArgs...)
-	if err == nil {
+	if err != nil {
+		log.Printf("[WARN] GetQuarkDashboardAnalytics makers 查询失败: %v", err)
+	} else {
 		for mRows.Next() {
 			var m model.QuarkDashboardMakerStat
 			if mRows.Scan(&m.OrgID, &m.OrgName, &m.GroupName, &m.Reporter, &m.Total, &m.Approved, &m.Rejected, &m.Distributed, &m.CustomerApproved) == nil {
@@ -1974,8 +2299,12 @@ func (s *Store) GetQuarkReviewFilterOptions(orgID, groupID int64) (model.QuarkRe
 		uRows.Close()
 	}
 
+	dateExpr := "strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch', '+8 hours')"
+	if s.isPostgres() {
+		dateExpr = "to_char(to_timestamp(a.created_at / 1000.0) AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD')"
+	}
 	dRows, err := s.db.Query(`
-		SELECT strftime('%Y-%m-%d', a.created_at / 1000, 'unixepoch', '+8 hours') AS d, COUNT(*)
+		SELECT ` + dateExpr + ` AS d, COUNT(*)
 		FROM quark_accounts a
 		WHERE `+where+`
 		GROUP BY d ORDER BY d DESC LIMIT 60`, args...)

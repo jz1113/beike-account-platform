@@ -11,8 +11,9 @@ import {
   ProFormTextArea,
 } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { useAccess, useModel } from '@umijs/max';
+import { history, useAccess, useModel } from '@umijs/max';
 import {
+  Alert,
   App,
   Avatar,
   Button,
@@ -27,6 +28,8 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
+import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
+import { setAuthToken } from '@/requestErrorConfig';
 import { novelApi } from '@/services/novel/api';
 
 const { Text } = Typography;
@@ -115,8 +118,14 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       return false;
     }
     await novelApi.changePassword(values.oldPassword, values.newPassword);
-    message.success('登录密码已更新');
+    message.success('登录密码已更新，请使用新密码重新登录');
     onClose();
+    setAuthToken('');
+    Modal.destroyAll();
+    clearWorkspaceTabsStorage();
+    queryClient.clear();
+    setInitialState((s) => ({ ...s, currentUser: undefined }));
+    history.replace('/user/login');
     return true;
   };
 
@@ -227,10 +236,14 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                           <Tag color="volcano">京东业务部 · 京东视频</Tag>
                         )}
                         {access.canViewDataCenter && (
-                          <Tag color="blue">数据中心</Tag>
+                          <Tag color="blue">
+                            {access.isPlatformAdmin
+                              ? 'AI效能中心（全局管理）'
+                              : 'AI效能中心（本业务）'}
+                          </Tag>
                         )}
                         {access.canViewTechCenter && (
-                          <Tag color="gold">技术中心</Tag>
+                          <Tag color="gold">API</Tag>
                         )}
                       </Flex>
                     </Descriptions.Item>
@@ -369,7 +382,15 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                 </span>
               ),
               children: (
-                <div style={{ maxWidth: 400, paddingTop: 4 }}>
+                <div style={{ maxWidth: 420, paddingTop: 4 }}>
+                  {currentUser?.mustChangePwd && (
+                    <Alert
+                      type="warning"
+                      showIcon
+                      style={{ marginBottom: 14 }}
+                      title="当前账号仍在使用系统初始密码，请立即修改密码以保障数据安全"
+                    />
+                  )}
                   <ProForm<{
                     oldPassword: string;
                     newPassword: string;

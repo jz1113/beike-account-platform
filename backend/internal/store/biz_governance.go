@@ -17,13 +17,21 @@ func IsNonQuarkGovernanceBiz(bizLine string) bool {
 	return bizLine == "meituan_novel" || bizLine == "jd_graphic" || bizLine == "jd_video"
 }
 
+func orgHasProjectSQL(alias string) string {
+	return fmt.Sprintf(`(',' || COALESCE(NULLIF(%s.project_scopes, ''), CASE WHEN %s.biz_line IN ('', 'quark_supplier') THEN 'quark_account' ELSE %s.biz_line END) || ',') LIKE ?`, alias, alias, alias)
+}
+
+func userHasProjectSQL(alias string) string {
+	return fmt.Sprintf(`(',' || COALESCE(NULLIF(%s.project_scopes, ''), CASE WHEN %s.biz_line IN ('', 'quark_supplier') THEN 'quark_account' ELSE %s.biz_line END) || ',') LIKE ?`, alias, alias, alias)
+}
+
 // ListBizSuppliers 查询指定业务线下的外部合作供应商机构（外部供应商视角仅见自身机构）
 func (s *Store) ListBizSuppliers(bizLine string, scopedOrgID int64) ([]model.QuarkOrg, error) {
 	if bizLine == "" {
 		bizLine = "quark_account"
 	}
-	conds := []string{"o.biz_line = ?", "o.kind = 'SUPPLIER'"}
-	args := []any{bizLine}
+	conds := []string{orgHasProjectSQL("o"), "o.kind = 'SUPPLIER'"}
+	args := []any{"%," + bizLine + ",%"}
 	if scopedOrgID > 0 {
 		conds = append(conds, "o.id = ?")
 		args = append(args, scopedOrgID)
@@ -39,7 +47,7 @@ func (s *Store) ListBizSuppliers(bizLine string, scopedOrgID int64) ([]model.Qua
 	}
 
 	sqlText := fmt.Sprintf(`
-		SELECT o.id, o.name, o.kind, o.biz_line, o.active, o.created_at,
+		SELECT o.id, o.name, o.kind, o.biz_line, COALESCE(o.project_scopes, ''), o.active, o.created_at,
 		       (SELECT COUNT(*) FROM quark_groups g WHERE g.org_id = o.id),
 		       (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
 		       %s
@@ -57,10 +65,11 @@ func (s *Store) ListBizSuppliers(bizLine string, scopedOrgID int64) ([]model.Qua
 	for rows.Next() {
 		var o model.QuarkOrg
 		var active int
-		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
+		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
 			return nil, err
 		}
 		o.Active = active == 1
+		o.HydrateOrgScopes()
 		out = append(out, o)
 	}
 	return out, nil
@@ -69,14 +78,61 @@ func (s *Store) ListBizSuppliers(bizLine string, scopedOrgID int64) ([]model.Qua
 func (s *Store) GetOrgByID(orgID int64) (*model.QuarkOrg, error) {
 	var o model.QuarkOrg
 	var active int
-	err := s.db.QueryRow(`SELECT id, name, kind, biz_line, active, created_at FROM quark_orgs WHERE id = ?`, orgID).Scan(
-		&o.ID, &o.Name, &o.Kind, &o.BizLine, &active, &o.CreatedAt,
+	err := s.db.QueryRow(`SELECT id, name, kind, biz_line, COALESCE(project_scopes, ''), active, created_at FROM quark_orgs WHERE id = ?`, orgID).Scan(
+		&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt,
 	)
 	if err != nil {
 		return nil, err
 	}
 	o.Active = active == 1
+	o.HydrateOrgScopes()
 	return &o, nil
+}
+
+// SaveGovernanceOrg 统一保存合作供应商机构（支持一机构签约多业务子项目，同名机构不可重复创建）
+func (s *Store) SaveGovernanceOrg(o model.QuarkOrg) (int64, error) {
+	name := strings.TrimSpace(o.Name)
+	if name == "" {
+		return 0, errors.New("供应商机构名称不能为空")
+	}
+	if o.Kind != "BEIKE" && o.Kind != "SUPPLIER" {
+		o.Kind = "SUPPLIER"
+	}
+	if len(o.AllowedProjects) > 0 && strings.TrimSpace(o.ProjectScopes) == "" {
+		o.ProjectScopes = strings.Join(o.AllowedProjects, ",")
+	}
+	o.HydrateOrgScopes()
+	now := time.Now().UnixMilli()
+
+	var dupID int64
+	_ = s.db.QueryRow(`SELECT id FROM quark_orgs WHERE LOWER(TRIM(name)) = LOWER(?) AND id <> ? LIMIT 1`, name, o.ID).Scan(&dupID)
+	if dupID > 0 {
+		return 0, errors.New("已存在同名合作机构，如需合作多个业务请直接编辑该机构勾选更多业务子项目")
+	}
+
+	if o.ID > 0 {
+		existing, err := s.GetOrgByID(o.ID)
+		if err != nil || existing == nil {
+			return 0, errors.New("目标合作机构不存在")
+		}
+		_, err = s.db.Exec(
+			`UPDATE quark_orgs SET name = ?, biz_line = ?, project_scopes = ?, active = ? WHERE id = ?`,
+			name, o.BizLine, o.ProjectScopes, boolToInt(o.Active), o.ID,
+		)
+		return o.ID, err
+	}
+
+	id, err := s.db.InsertReturningID(
+		`INSERT INTO quark_orgs (name, kind, biz_line, project_scopes, active, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		name, o.Kind, o.BizLine, o.ProjectScopes, boolToInt(o.Active), now,
+	)
+	if err != nil {
+		if IsUniqueViolation(err) {
+			return 0, errors.New("已存在同名合作机构，请勿重复创建")
+		}
+		return 0, err
+	}
+	return id, nil
 }
 
 func (s *Store) SaveBizSupplier(o model.QuarkOrg) (int64, error) {
@@ -87,34 +143,29 @@ func (s *Store) SaveBizSupplier(o model.QuarkOrg) (int64, error) {
 	if o.BizLine == "" {
 		o.BizLine = "quark_account"
 	}
-	now := time.Now().UnixMilli()
 	if o.ID > 0 {
 		existing, err := s.GetOrgByID(o.ID)
-		if err != nil || existing == nil || existing.BizLine != o.BizLine {
-			return 0, errors.New("目标合作供应商不存在或不属于当前业务板块")
+		if err != nil || existing == nil || !existing.HasProject(o.BizLine) {
+			return 0, errors.New("目标合作供应商不存在或未签约当前业务板块")
 		}
-		_, err = s.db.Exec(`UPDATE quark_orgs SET name = ?, active = ? WHERE id = ? AND biz_line = ?`, name, boolToInt(o.Active), o.ID, o.BizLine)
-		if err != nil && strings.Contains(err.Error(), "UNIQUE") {
-			return 0, errors.New("当前业务下已存在同名供应商机构，请勿重复创建")
+		_, err = s.db.Exec(`UPDATE quark_orgs SET name = ?, active = ? WHERE id = ?`, name, boolToInt(o.Active), o.ID)
+		if IsUniqueViolation(err) {
+			return 0, errors.New("已存在同名合作供应商机构，请勿重复创建")
 		}
 		return o.ID, err
 	}
-	res, err := s.db.Exec(`INSERT INTO quark_orgs (name, kind, biz_line, active, created_at) VALUES (?, 'SUPPLIER', ?, ?, ?)`, name, o.BizLine, boolToInt(o.Active), now)
-	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
-			return 0, errors.New("当前业务下已存在同名供应商机构，请勿重复创建")
-		}
-		return 0, err
-	}
-	return res.LastInsertId()
+	o.Kind = "SUPPLIER"
+	o.ProjectScopes = o.BizLine
+	return s.SaveGovernanceOrg(o)
 }
 
-func (s *Store) DeleteBizSupplier(id int64, bizLine string) error {
+// DeleteGovernanceOrg 统一安全删除无历史业务与无成员的合作供应商机构
+func (s *Store) DeleteGovernanceOrg(id int64) error {
 	if id <= 1 {
 		return errors.New("系统保留自营机构不可删除")
 	}
 	existing, err := s.GetOrgByID(id)
-	if err != nil || existing == nil || existing.BizLine != bizLine {
+	if err != nil || existing == nil {
 		return errors.New("待删除的供应商机构不存在")
 	}
 	var userCnt int
@@ -122,25 +173,34 @@ func (s *Store) DeleteBizSupplier(id int64, bizLine string) error {
 	if userCnt > 0 {
 		return errors.New("该机构下仍有成员账号，请先移除成员或改为停用")
 	}
-	var refCnt int
-	if bizLine == "meituan_novel" {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM books WHERE org_id = ?`, id).Scan(&refCnt)
-	} else if bizLine == "jd_graphic" || bizLine == "jd_video" {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM jd_contents WHERE org_id = ?`, id).Scan(&refCnt)
-	} else {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts WHERE org_id = ?`, id).Scan(&refCnt)
-	}
-	if refCnt > 0 {
-		return errors.New("该机构已有历史供稿/提报数据，请停用而非删除")
+	var qkCnt, mtCnt, jdCnt, qkAuthCnt, qkHvCnt int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts WHERE org_id = ?`, id).Scan(&qkCnt)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM books WHERE org_id = ?`, id).Scan(&mtCnt)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM jd_contents WHERE org_id = ?`, id).Scan(&jdCnt)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_authorizations WHERE org_id = ?`, id).Scan(&qkAuthCnt)
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_high_value WHERE assigned_org_id = ?`, id).Scan(&qkHvCnt)
+	if qkCnt+mtCnt+jdCnt+qkAuthCnt+qkHvCnt > 0 {
+		return errors.New("该机构已有历史供稿/提报/授权或高价值派单数据，请停用而非删除")
 	}
 	_, _ = s.db.Exec(`DELETE FROM quark_groups WHERE org_id = ?`, id)
 	_, err = s.db.Exec(`DELETE FROM quark_orgs WHERE id = ?`, id)
 	return err
 }
 
+func (s *Store) DeleteBizSupplier(id int64, bizLine string) error {
+	if id <= 1 {
+		return errors.New("系统保留自营机构不可删除")
+	}
+	existing, err := s.GetOrgByID(id)
+	if err != nil || existing == nil || !existing.HasProject(bizLine) {
+		return errors.New("待删除的供应商机构不存在")
+	}
+	return s.DeleteGovernanceOrg(id)
+}
+
 func (s *Store) ListBizGroups(bizLine string, orgID int64) ([]model.QuarkGroup, error) {
-	conds := []string{"o.biz_line = ?"}
-	args := []any{bizLine}
+	conds := []string{orgHasProjectSQL("o")}
+	args := []any{"%," + bizLine + ",%"}
 	if orgID > 0 {
 		conds = append(conds, "g.org_id = ?")
 		args = append(args, orgID)
@@ -167,8 +227,8 @@ func (s *Store) ListBizGroups(bizLine string, orgID int64) ([]model.QuarkGroup, 
 }
 
 func (s *Store) ListBizSupplierUsers(bizLine string, orgID int64) ([]model.User, error) {
-	conds := []string{"u.org_id > 1", "u.role <> 'admin'", "o.biz_line = ?"}
-	args := []any{bizLine}
+	conds := []string{"u.org_id > 1", "u.role <> 'admin'", "(" + userHasProjectSQL("u") + " OR " + orgHasProjectSQL("o") + ")"}
+	args := []any{"%," + bizLine + ",%", "%," + bizLine + ",%"}
 	if orgID > 0 {
 		conds = append(conds, "u.org_id = ?")
 		args = append(args, orgID)
@@ -255,7 +315,10 @@ func (s *Store) ListBizLogs(bizLine string, orgID int64, actionType, keyword str
 // ==================== 业务规则配置与真实校验 ====================
 
 func (s *Store) GetBizRuleConfig(bizLine string) (model.BizRuleConfig, error) {
-	cfg := model.BizRuleConfig{BizLine: bizLine}
+	cfg := model.BizRuleConfig{
+		BizLine:             bizLine,
+		EnableDatabankDedup: true,
+	}
 	var rawJSON, updatedBy string
 	var updatedAt int64
 	err := s.db.QueryRow(`SELECT config_json, updated_by, updated_at FROM biz_rule_configs WHERE biz_line = ?`, bizLine).Scan(&rawJSON, &updatedBy, &updatedAt)
@@ -365,7 +428,7 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 		// 供应商贡献统计（仅内部视角或单机构视角）
 		sRows, _ := s.db.Query(`
 			SELECT b.org_id,
-			       CASE WHEN b.org_id > 0 THEN COALESCE(NULLIF(b.org_name,''), COALESCE(o.name, '合作机构')) ELSE '贝壳自营团队' END,
+			       CASE WHEN b.org_id > 0 THEN COALESCE(NULLIF(MAX(b.org_name),''), COALESCE(MAX(o.name), '合作机构')) ELSE '贝壳自营团队' END,
 			       COUNT(*),
 			       COALESCE(SUM(CASE WHEN b.audit_status = 'pending' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN b.audit_status = 'approved' THEN 1 ELSE 0 END), 0),
@@ -389,7 +452,7 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 		// 供稿运营 / 作者产出排行
 		cRows, _ := s.db.Query(`
 			SELECT COALESCE(NULLIF(uploader_name,''), COALESCE(NULLIF(author_name,''), '运营成员')),
-			       CASE WHEN org_id > 0 THEN COALESCE(NULLIF(org_name,''), '合作机构') ELSE '贝壳自营团队' END,
+			       CASE WHEN org_id > 0 THEN COALESCE(NULLIF(MAX(org_name),''), '合作机构') ELSE '贝壳自营团队' END,
 			       COUNT(*),
 			       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN published_to_meituan = 1 THEN 1 ELSE 0 END), 0)
@@ -433,7 +496,7 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 		out.PassRate = float64(int(float64(out.Approved)*1000/float64(out.Total))) / 10
 	}
 
-	bRows, _ := s.db.Query(`SELECT COALESCE(NULLIF(channel,''), '未分配阵地'), COUNT(*) FROM jd_contents WHERE `+cond+` GROUP BY channel ORDER BY COUNT(*) DESC`, args...)
+	bRows, _ := s.db.Query(`SELECT COALESCE(NULLIF(channel,''), '未分配阵地'), COUNT(*) FROM jd_contents WHERE `+cond+` GROUP BY COALESCE(NULLIF(channel,''), '未分配阵地') ORDER BY COUNT(*) DESC`, args...)
 	if bRows != nil {
 		defer bRows.Close()
 		for bRows.Next() {
@@ -446,7 +509,7 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 
 	sRows, _ := s.db.Query(`
 		SELECT j.org_id,
-		       CASE WHEN j.org_id > 0 THEN COALESCE(NULLIF(j.org_name,''), COALESCE(o.name, '合作机构')) ELSE '贝壳自营团队' END,
+		       CASE WHEN j.org_id > 0 THEN COALESCE(NULLIF(MAX(j.org_name),''), COALESCE(MAX(o.name), '合作机构')) ELSE '贝壳自营团队' END,
 		       COUNT(*),
 		       COALESCE(SUM(CASE WHEN j.audit_status = 'pending' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN j.audit_status = 'approved' THEN 1 ELSE 0 END), 0),
@@ -469,12 +532,12 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 
 	cRows, _ := s.db.Query(`
 		SELECT COALESCE(NULLIF(uploader_name,''), '运营成员'),
-		       CASE WHEN org_id > 0 THEN COALESCE(NULLIF(org_name,''), '合作机构') ELSE '贝壳自营团队' END,
+		       CASE WHEN org_id > 0 THEN COALESCE(NULLIF(MAX(org_name),''), '合作机构') ELSE '贝壳自营团队' END,
 		       COUNT(*),
 		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN published_online = 1 THEN 1 ELSE 0 END), 0)
 		FROM jd_contents WHERE `+cond+`
-		GROUP BY uploader_name, org_id
+		GROUP BY COALESCE(NULLIF(uploader_name,''), '运营成员'), org_id
 		ORDER BY COUNT(*) DESC LIMIT 20`, args...)
 	if cRows != nil {
 		defer cRows.Close()
@@ -513,6 +576,24 @@ func findAdminBizMeta(bizLine string) adminBizMeta {
 			return m
 		}
 	}
+	switch bizLine {
+	case "ai_gateway":
+		return adminBizMeta{
+			DeptCode:     "platform",
+			DeptLabel:    "平台中台",
+			BizLine:      "ai_gateway",
+			ProjectLabel: "AI接口",
+			BizLabel:     "平台中台 · AI接口",
+		}
+	case "platform_api":
+		return adminBizMeta{
+			DeptCode:     "platform",
+			DeptLabel:    "平台中台",
+			BizLine:      "platform_api",
+			ProjectLabel: "平台接口",
+			BizLabel:     "平台中台 · 平台接口",
+		}
+	}
 	return adminBizOrder[0]
 }
 
@@ -521,6 +602,7 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 	out := model.AdminSuppliersOverview{
 		ByBiz:         make([]model.AdminBizSupplierSummary, 0, len(adminBizOrder)),
 		Organizations: make([]model.AdminSupplierOrgItem, 0),
+		Groups:        make([]model.QuarkGroup, 0),
 		Users:         make([]model.AdminSupplierUserItem, 0),
 	}
 
@@ -540,12 +622,14 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 
 	type orgCounts struct {
 		Total    int
+		Pending  int
 		Approved int
 		Online   int
 	}
 	qkStats := map[int64]orgCounts{}
 	if rows, err := s.db.Query(`
 		SELECT org_id, COUNT(*),
+		       COALESCE(SUM(CASE WHEN status = 'READY' AND review_state = 'PENDING' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN review_state = 'APPROVED' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN customer_audit_status = '审核通过' THEN 1 ELSE 0 END), 0)
 		FROM quark_accounts
@@ -554,7 +638,7 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 		for rows.Next() {
 			var orgID int64
 			var c orgCounts
-			if rows.Scan(&orgID, &c.Total, &c.Approved, &c.Online) == nil {
+			if rows.Scan(&orgID, &c.Total, &c.Pending, &c.Approved, &c.Online) == nil {
 				qkStats[orgID] = c
 			}
 		}
@@ -564,6 +648,7 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 	mtStats := map[int64]orgCounts{}
 	if rows, err := s.db.Query(`
 		SELECT org_id, COUNT(*),
+		       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN published_to_meituan = 1 THEN 1 ELSE 0 END), 0)
 		FROM books
@@ -572,7 +657,7 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 		for rows.Next() {
 			var orgID int64
 			var c orgCounts
-			if rows.Scan(&orgID, &c.Total, &c.Approved, &c.Online) == nil {
+			if rows.Scan(&orgID, &c.Total, &c.Pending, &c.Approved, &c.Online) == nil {
 				mtStats[orgID] = c
 			}
 		}
@@ -583,6 +668,7 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 	jdVideoStats := map[int64]orgCounts{}
 	if rows, err := s.db.Query(`
 		SELECT biz_type, org_id, COUNT(*),
+		       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
 		       COALESCE(SUM(CASE WHEN published_online = 1 THEN 1 ELSE 0 END), 0)
 		FROM jd_contents
@@ -592,8 +678,8 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 			var bizType string
 			var orgID int64
 			var c orgCounts
-			if rows.Scan(&bizType, &orgID, &c.Total, &c.Approved, &c.Online) == nil {
-				if bizType == "jd_video" {
+			if rows.Scan(&bizType, &orgID, &c.Total, &c.Pending, &c.Approved, &c.Online) == nil {
+				if bizType == "video" || bizType == "jd_video" {
 					jdVideoStats[orgID] = c
 				} else {
 					jdGraphicStats[orgID] = c
@@ -604,12 +690,17 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 	}
 
 	groupCountByOrg := map[int64]int{}
-	if rows, err := s.db.Query(`SELECT org_id, COUNT(*) FROM quark_groups GROUP BY org_id`); err == nil {
+	if rows, err := s.db.Query(`
+		SELECT g.id, g.org_id, COALESCE(o.name, ''), g.name, g.created_at
+		FROM quark_groups g
+		JOIN quark_orgs o ON o.id = g.org_id
+		WHERE o.kind = 'SUPPLIER'
+		ORDER BY g.org_id ASC, g.id ASC`); err == nil {
 		for rows.Next() {
-			var oid int64
-			var cnt int
-			if rows.Scan(&oid, &cnt) == nil {
-				groupCountByOrg[oid] = cnt
+			var g model.QuarkGroup
+			if rows.Scan(&g.ID, &g.OrgID, &g.OrgName, &g.Name, &g.CreatedAt) == nil {
+				groupCountByOrg[g.OrgID]++
+				out.Groups = append(out.Groups, g)
 			}
 		}
 		rows.Close()
@@ -629,7 +720,7 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 
 	orgBizMap := map[int64]string{}
 	oRows, err := s.db.Query(`
-		SELECT id, name, COALESCE(NULLIF(biz_line, ''), 'quark_account'), active, created_at
+		SELECT id, name, COALESCE(NULLIF(biz_line, ''), 'quark_account'), COALESCE(project_scopes, ''), active, created_at
 		FROM quark_orgs
 		WHERE kind = 'SUPPLIER'
 		ORDER BY CASE COALESCE(NULLIF(biz_line, ''), 'quark_account')
@@ -646,10 +737,14 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 	for oRows.Next() {
 		var item model.AdminSupplierOrgItem
 		var activeInt int
-		if err := oRows.Scan(&item.ID, &item.Name, &item.BizLine, &activeInt, &item.CreatedAt); err != nil {
+		if err := oRows.Scan(&item.ID, &item.Name, &item.BizLine, &item.ProjectScopes, &activeInt, &item.CreatedAt); err != nil {
 			continue
 		}
-		meta := findAdminBizMeta(item.BizLine)
+		projs := model.NormalizeSupplierProjects(item.ProjectScopes, item.BizLine)
+		item.AllowedProjects = projs
+		item.ProjectScopes = strings.Join(projs, ",")
+		primaryBiz := projs[0]
+		meta := findAdminBizMeta(primaryBiz)
 		item.DeptCode = meta.DeptCode
 		item.DeptLabel = meta.DeptLabel
 		item.BizLine = meta.BizLine
@@ -660,37 +755,43 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 		item.Active = activeInt == 1
 		item.GroupCount = groupCountByOrg[item.ID]
 		item.UserCount = userCountByOrg[item.ID]
-		orgBizMap[item.ID] = item.BizLine
+		orgBizMap[item.ID] = primaryBiz
 
-		var st orgCounts
-		switch item.BizLine {
-		case "meituan_novel":
-			st = mtStats[item.ID]
-		case "jd_graphic":
-			st = jdGraphicStats[item.ID]
-		case "jd_video":
-			st = jdVideoStats[item.ID]
-		default:
-			st = qkStats[item.ID]
+		for _, proj := range projs {
+			var st orgCounts
+			switch proj {
+			case "meituan_novel":
+				st = mtStats[item.ID]
+			case "jd_graphic":
+				st = jdGraphicStats[item.ID]
+			case "jd_video":
+				st = jdVideoStats[item.ID]
+			default:
+				st = qkStats[item.ID]
+			}
+			item.TotalSubmitted += st.Total
+			item.PendingReview += st.Pending
+			item.TotalApproved += st.Approved
+			item.TotalOnline += st.Online
+
+			if idx, ok := summaryIdx[proj]; ok {
+				out.ByBiz[idx].OrgCount++
+				if item.Active {
+					out.ByBiz[idx].ActiveOrgCount++
+				}
+				out.ByBiz[idx].GroupCount += item.GroupCount
+				out.ByBiz[idx].UserCount += item.UserCount
+				out.ByBiz[idx].TotalSubmitted += st.Total
+				out.ByBiz[idx].TotalApproved += st.Approved
+				out.ByBiz[idx].TotalOnline += st.Online
+			}
 		}
-		item.TotalSubmitted = st.Total
-		item.TotalApproved = st.Approved
-		item.TotalOnline = st.Online
-		out.Organizations = append(out.Organizations, item)
 
-		idx := summaryIdx[item.BizLine]
-		out.ByBiz[idx].OrgCount++
+		out.Organizations = append(out.Organizations, item)
+		out.TotalOrgs++
 		if item.Active {
-			out.ByBiz[idx].ActiveOrgCount++
 			out.ActiveOrgs++
 		}
-		out.ByBiz[idx].GroupCount += item.GroupCount
-		out.ByBiz[idx].UserCount += item.UserCount
-		out.ByBiz[idx].TotalSubmitted += item.TotalSubmitted
-		out.ByBiz[idx].TotalApproved += item.TotalApproved
-		out.ByBiz[idx].TotalOnline += item.TotalOnline
-
-		out.TotalOrgs++
 		out.TotalGroups += item.GroupCount
 		out.TotalSubmitted += item.TotalSubmitted
 		out.TotalApproved += item.TotalApproved

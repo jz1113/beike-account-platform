@@ -1,19 +1,16 @@
 package server
 
 import (
-	"archive/zip"
 	"bytes"
-	"crypto/sha256"
 	"encoding/csv"
-	"encoding/hex"
 	"fmt"
 	"io"
-	"mime"
+	"log"
 	"net/http"
-	"os"
-	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -22,8 +19,35 @@ import (
 	"golang.org/x/text/transform"
 
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/quarknorm"
 	"meituan-novel-backend/internal/store"
 )
+
+type quarkCustomerJob struct {
+	ID        int64                `json:"jobId"`
+	Status    string               `json:"status"` // RUNNING | COMPLETED | FAILED
+	Total     int                  `json:"total"`
+	Processed int                  `json:"processed"`
+	Error     string               `json:"error,omitempty"`
+	Batch     model.QuarkBatchItem `json:"batch"`
+	CreatedAt int64                `json:"-"`
+}
+
+func cloneQuarkBatch(b model.QuarkBatchItem) model.QuarkBatchItem {
+	out := b
+	if b.Exceptions != nil {
+		out.Exceptions = slices.Clone(b.Exceptions)
+	}
+	return out
+}
+
+func cloneCustomerJob(j *quarkCustomerJob) quarkCustomerJob {
+	out := *j
+	out.Batch = cloneQuarkBatch(j.Batch)
+	return out
+}
+
+var nextCustomerJobSeq atomic.Int64
 
 // ==================== 夸克授权、官方授权库与高价值池 HTTP 接口 ====================
 
@@ -90,7 +114,7 @@ func (s *Server) handleListQuarkAuths(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, list)
 }
 
-// 支持单条登记同时上传真实私信截图文件（multipart/form-data 或 JSON）
+// 单条登记夸克授权档案（支持 multipart/form-data 或 JSON；业务明确不留存私信截图）
 func (s *Server) handleCreateQuarkAuth(w http.ResponseWriter, r *http.Request) {
 	_, actorOrgID, _, actorName, global := s.currentActor(r)
 	ct := r.Header.Get("Content-Type")
@@ -113,32 +137,23 @@ func (s *Server) handleCreateQuarkAuth(w http.ResponseWriter, r *http.Request) {
 		item.ExternalID = strings.TrimSpace(r.FormValue("externalId"))
 		item.Homepage = strings.TrimSpace(r.FormValue("homepage"))
 		item.SupplierLevel = strings.TrimSpace(r.FormValue("supplierLevel"))
-
-		if file, hdr, fErr := r.FormFile("screenshot"); fErr == nil {
-			defer file.Close()
-			raw, _ := io.ReadAll(io.LimitReader(file, 12<<20))
-			if len(raw) > 0 {
-				sum := sha256.Sum256(raw)
-				ext := strings.ToLower(filepath.Ext(hdr.Filename))
-				if ext == "" {
-					ext = ".png"
-				}
-				fname := fmt.Sprintf("shot-%d-%s%s", time.Now().UnixMilli(), hex.EncodeToString(sum[:6]), ext)
-				dest := filepath.Join(s.store.DataDir(), "quark", fname)
-				if os.WriteFile(dest, raw, 0o644) == nil {
-					item.ScreenshotURL = "/api/quark/screenshots/" + fname
-				}
-			}
-		}
 	} else {
 		if err := decodeJSON(r, &item); err != nil {
 			writeErr(w, http.StatusBadRequest, "参数解析失败")
 			return
 		}
 	}
+	item.ScreenshotURL = ""
 
-	if !global && actorOrgID > 0 {
+	if !global {
+		if actorOrgID <= 1 {
+			writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效合作机构")
+			return
+		}
 		item.OrgID = actorOrgID
+		item.Source = "SUPPLIER"
+	} else if item.OrgID <= 0 {
+		item.OrgID = 1
 	}
 	if item.Reporter == "" {
 		item.Reporter = actorName
@@ -152,26 +167,6 @@ func (s *Server) handleCreateQuarkAuth(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeOK(w, nil)
-}
-
-func (s *Server) handleServeQuarkScreenshot(w http.ResponseWriter, r *http.Request) {
-	name := filepath.Base(r.PathValue("name"))
-	if name == "" || name == "." || strings.Contains(name, "..") {
-		http.NotFound(w, r)
-		return
-	}
-	full := filepath.Join(s.store.DataDir(), "quark", name)
-	data, err := os.ReadFile(full)
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(name)))
-	if ct == "" {
-		ct = http.DetectContentType(data)
-	}
-	w.Header().Set("Content-Type", ct)
-	_, _ = w.Write(data)
 }
 
 func (s *Server) handleUpdateQuarkAuth(w http.ResponseWriter, r *http.Request) {
@@ -239,7 +234,8 @@ func (s *Server) handleDeleteQuarkAuth(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleQuarkSupplierTemplate(w http.ResponseWriter, _ *http.Request) {
 	data, fname, err := s.store.BuildTemplateWorkbookBytes("QUARK_SUPPLIER")
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("生成 QUARK_SUPPLIER 模板失败: %v", err)
+		writeErr(w, http.StatusInternalServerError, "生成导入模板失败")
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -250,7 +246,8 @@ func (s *Server) handleQuarkSupplierTemplate(w http.ResponseWriter, _ *http.Requ
 func (s *Server) handleQuarkCustomerTemplate(w http.ResponseWriter, _ *http.Request) {
 	data, fname, err := s.store.BuildTemplateWorkbookBytes("QUARK_CUSTOMER")
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("生成 QUARK_CUSTOMER 模板失败: %v", err)
+		writeErr(w, http.StatusInternalServerError, "生成导入模板失败")
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -273,85 +270,7 @@ func cellAt(row []string, idx int) string {
 	return strings.TrimSpace(row[idx])
 }
 
-func extractQuarkZipScreenshots(r *http.Request, dataDir string) map[string]string {
-	urls := map[string]string{}
-	zipFile, zipHdr, err := r.FormFile("images")
-	if err != nil || zipHdr == nil {
-		return urls
-	}
-	defer zipFile.Close()
-	rawZip, err := io.ReadAll(io.LimitReader(zipFile, 64<<20))
-	if err != nil || len(rawZip) == 0 {
-		return urls
-	}
-	zr, err := zip.NewReader(bytes.NewReader(rawZip), int64(len(rawZip)))
-	if err != nil {
-		return urls
-	}
-	destDir := filepath.Join(dataDir, "quark")
-	_ = os.MkdirAll(destDir, 0o755)
-	for _, f := range zr.File {
-		if f.FileInfo().IsDir() {
-			continue
-		}
-		if strings.Contains(f.Name, "__MACOSX/") {
-			continue
-		}
-		base := filepath.Base(f.Name)
-		if base == "" || strings.HasPrefix(base, ".") {
-			continue
-		}
-		ext := strings.ToLower(filepath.Ext(base))
-		if ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp" {
-			continue
-		}
-		rc, oErr := f.Open()
-		if oErr != nil {
-			continue
-		}
-		imgBytes, rErr := io.ReadAll(io.LimitReader(rc, 12<<20))
-		_ = rc.Close()
-		if rErr != nil || len(imgBytes) == 0 {
-			continue
-		}
-		sum := sha256.Sum256(imgBytes)
-		fname := fmt.Sprintf("zip-%d-%s%s", time.Now().UnixMilli(), hex.EncodeToString(sum[:6]), ext)
-		if os.WriteFile(filepath.Join(destDir, fname), imgBytes, 0o644) == nil {
-			urlPath := "/api/quark/screenshots/" + fname
-			lowerBase := strings.ToLower(strings.TrimSpace(base))
-			stem := strings.TrimSuffix(lowerBase, ext)
-			urls[lowerBase] = urlPath
-			if stem != "" {
-				urls[stem] = urlPath
-			}
-		}
-	}
-	return urls
-}
-
-func matchZipScreenshot(urls map[string]string, candidates ...string) string {
-	if len(urls) == 0 {
-		return ""
-	}
-	for _, c := range candidates {
-		k := strings.ToLower(strings.TrimSpace(c))
-		if k == "" {
-			continue
-		}
-		if u, ok := urls[k]; ok {
-			return u
-		}
-		stem := strings.TrimSuffix(k, strings.ToLower(filepath.Ext(k)))
-		if stem != "" {
-			if u, ok := urls[stem]; ok {
-				return u
-			}
-		}
-	}
-	return ""
-}
-
-// 供应商 11 列（或已发布自定义列）Excel 批量授权登记上传（支持可选 .zip 私信截图压缩包）
+// 供应商 10 列（或已发布自定义列）Excel 批量授权登记上传（不接收/留存私信截图）
 func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Request) {
 	_, actorOrgID, _, actorName, global := s.currentActor(r)
 	if err := r.ParseMultipartForm(64 << 20); err != nil {
@@ -360,12 +279,15 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 	}
 	orgID := actorOrgID
 	if global {
-		if qOrg, _ := strconv.ParseInt(r.FormValue("orgId"), 10, 64); qOrg > 0 {
+		if qOrg, _ := strconv.ParseInt(r.FormValue("orgId"), 10, 64); qOrg > 1 {
 			orgID = qOrg
+		} else {
+			writeErr(w, http.StatusBadRequest, "请选择一个合作供应商机构后再代为登记")
+			return
 		}
-	}
-	if orgID <= 0 {
-		orgID = 1
+	} else if orgID <= 1 {
+		writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效合作机构")
+		return
 	}
 	supplierName := strings.TrimSpace(r.FormValue("supplierName"))
 	if supplierName == "" {
@@ -384,7 +306,12 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer file.Close()
-	xl, err := excelize.OpenReader(file)
+	rawBytes, rErr := io.ReadAll(io.LimitReader(file, 32<<20))
+	if rErr != nil {
+		writeErr(w, http.StatusBadRequest, "读取上传文件失败")
+		return
+	}
+	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "无法读取 Excel 工作簿")
 		return
@@ -400,8 +327,6 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 		Exceptions:   []model.QuarkBatchException{},
 	}
 
-	zipShots := extractQuarkZipScreenshots(r, s.store.DataDir())
-
 	seenQuarkID := make(map[string]int)
 	seenHomepage := make(map[string]int)
 
@@ -413,10 +338,10 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 		}
 		colIdx := map[string]int{
 			"reporter": -1, "submit": -1, "qnick": -1, "qid": -1, "domain": -1,
-			"platform": -1, "enick": -1, "eid": -1, "homepage": -1, "level": -1, "shot": -1,
+			"platform": -1, "enick": -1, "eid": -1, "homepage": -1, "level": -1,
 		}
-		if pos, ok := s.store.MapRowByTemplate("QUARK_SUPPLIER", rows[0]); ok && len(pos) == 11 {
-			keys := []string{"reporter", "submit", "qnick", "qid", "domain", "platform", "enick", "eid", "homepage", "level", "shot"}
+		if pos, ok := s.store.MapRowByTemplate("QUARK_SUPPLIER", rows[0]); ok && len(pos) == 10 {
+			keys := []string{"reporter", "submit", "qnick", "qid", "domain", "platform", "enick", "eid", "homepage", "level"}
 			for i, k := range keys {
 				colIdx[k] = pos[i]
 			}
@@ -444,8 +369,6 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 					colIdx["homepage"] = i
 				case strings.Contains(h, "等级"):
 					colIdx["level"] = i
-				case strings.Contains(h, "截图"):
-					colIdx["shot"] = i
 				}
 			}
 		}
@@ -476,20 +399,20 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 				}
 				seenQuarkID[qid] = rowNo
 			}
-			if prevRow, dup := seenHomepage[hp]; dup && hp != "" {
+			hpKey := hp
+			if p, can, _, nErr := quarknorm.NormalizeHomepage(hp, false); nErr == nil {
+				hpKey = p + "|" + can
+			}
+			if prevRow, dup := seenHomepage[hpKey]; dup && hp != "" {
 				batch.Rejected++
 				batch.Exceptions = append(batch.Exceptions, model.QuarkBatchException{
 					Sheet: sheet, RowNo: rowNo, Homepage: hp, Reason: fmt.Sprintf("主页链接与本文件第 %d 行重复", prevRow),
 				})
 				continue
 			}
-			seenHomepage[hp] = rowNo
+			seenHomepage[hpKey] = rowNo
 
-			shotVal := cellAt(row, colIdx["shot"])
 			eidVal := cellAt(row, colIdx["eid"])
-			if matchedShot := matchZipScreenshot(zipShots, shotVal, eidVal, qid, enick, qnick); matchedShot != "" {
-				shotVal = matchedShot
-			}
 			item := model.QuarkAuthItem{
 				OrgID:            orgID,
 				SupplierName:     supplierName,
@@ -503,7 +426,6 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 				ExternalID:       eidVal,
 				Homepage:         hp,
 				SupplierLevel:    cellAt(row, colIdx["level"]),
-				ScreenshotURL:    shotVal,
 				AuditStatus:      "pending",
 			}
 			if global {
@@ -530,30 +452,31 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 	writeOK(w, batch)
 }
 
-// 官方客户授权表 12 列上传（支持 .xlsx 及 UTF-8 / GB18030 .csv，同步至官方授权库并覆盖已登记档案）
-func (s *Server) handleQuarkImportCustomer(w http.ResponseWriter, r *http.Request) {
-	_, _, _, actorName, _ := s.currentActor(r)
-	if err := r.ParseMultipartForm(50 << 20); err != nil {
-		writeErr(w, http.StatusBadRequest, "解析上传文件失败")
+func (s *Server) handleGetQuarkCustomerJob(w http.ResponseWriter, r *http.Request) {
+	jobID, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	s.custJobsMu.RLock()
+	job, ok := s.custJobs[jobID]
+	var snap quarkCustomerJob
+	if ok {
+		snap = cloneCustomerJob(job)
+	}
+	s.custJobsMu.RUnlock()
+	if !ok {
+		writeErr(w, http.StatusNotFound, "同步任务不存在或已过期")
 		return
 	}
-	file, hdr, err := r.FormFile("file")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请上传客户授权表 (.xlsx 或 .csv)")
-		return
-	}
-	defer file.Close()
-	rawBytes, err := io.ReadAll(file)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取文件失败")
-		return
-	}
+	writeOK(w, snap)
+}
 
+func decodeCSVOrXlsxRows(filename string, rawBytes []byte) ([]struct {
+	sheet string
+	rows  [][]string
+}, error) {
 	var allSheetRows []struct {
 		sheet string
 		rows  [][]string
 	}
-	if strings.HasSuffix(strings.ToLower(hdr.Filename), ".csv") {
+	if strings.HasSuffix(strings.ToLower(filename), ".csv") {
 		textBytes := bytes.TrimPrefix(rawBytes, []byte{0xEF, 0xBB, 0xBF})
 		if !utf8.Valid(textBytes) {
 			if decoded, decErr := io.ReadAll(transform.NewReader(bytes.NewReader(textBytes), simplifiedchinese.GB18030.NewDecoder())); decErr == nil {
@@ -564,29 +487,54 @@ func (s *Server) handleQuarkImportCustomer(w http.ResponseWriter, r *http.Reques
 		cr.FieldsPerRecord = -1
 		rows, csvErr := cr.ReadAll()
 		if csvErr != nil {
-			writeErr(w, http.StatusBadRequest, "解析 CSV 文件失败")
-			return
+			return nil, fmt.Errorf("解析 CSV 文件失败")
 		}
 		allSheetRows = append(allSheetRows, struct {
 			sheet string
 			rows  [][]string
 		}{sheet: "CSV", rows: rows})
-	} else {
-		xl, xlErr := excelize.OpenReader(bytes.NewReader(rawBytes))
-		if xlErr != nil {
-			writeErr(w, http.StatusBadRequest, "无法打开 Excel 工作簿")
-			return
+		return allSheetRows, nil
+	}
+	xl, xlErr := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
+	if xlErr != nil {
+		return nil, fmt.Errorf("无法打开 Excel 工作簿")
+	}
+	defer xl.Close()
+	for _, sh := range xl.GetSheetList() {
+		rows, rErr := xl.GetRows(sh)
+		if rErr == nil {
+			allSheetRows = append(allSheetRows, struct {
+				sheet string
+				rows  [][]string
+			}{sheet: sh, rows: rows})
 		}
-		defer xl.Close()
-		for _, sh := range xl.GetSheetList() {
-			rows, rErr := xl.GetRows(sh)
-			if rErr == nil {
-				allSheetRows = append(allSheetRows, struct {
-					sheet string
-					rows  [][]string
-				}{sheet: sh, rows: rows})
-			}
-		}
+	}
+	return allSheetRows, nil
+}
+
+// 官方客户授权表 12 列上传（支持 .xlsx 及 UTF-8 / GB18030 .csv；同文件按最新 SubmitAt 择优 + 250 行分段事务同步；支持 ?async=1 后台进度查询）
+func (s *Server) handleQuarkImportCustomer(w http.ResponseWriter, r *http.Request) {
+	_, _, _, actorName, _ := s.currentActor(r)
+	if err := r.ParseMultipartForm(64 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "解析上传文件失败")
+		return
+	}
+	file, hdr, err := r.FormFile("file")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "请上传客户授权表 (.xlsx 或 .csv)")
+		return
+	}
+	defer file.Close()
+	rawBytes, err := io.ReadAll(io.LimitReader(file, 64<<20))
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "读取文件失败")
+		return
+	}
+
+	allSheetRows, parseErr := decodeCSVOrXlsxRows(hdr.Filename, rawBytes)
+	if parseErr != nil {
+		writeErr(w, http.StatusBadRequest, parseErr.Error())
+		return
 	}
 
 	batch := model.QuarkBatchItem{
@@ -597,9 +545,18 @@ func (s *Server) handleQuarkImportCustomer(w http.ResponseWriter, r *http.Reques
 		OperatorName: actorName,
 		Exceptions:   []model.QuarkBatchException{},
 	}
-	// 先建批次回执获取 batchID 供官方授权库记录关联
 	batchID, _ := s.store.InsertQuarkBatch(batch)
 	batch.ID = batchID
+
+	type winnerCandidate struct {
+		item       model.QuarkAuthItem
+		submitTime time.Time
+		hasTime    bool
+		rowOrder   int
+	}
+	winners := make(map[string]winnerCandidate)
+	winnerOrder := make([]string, 0)
+	orderSeq := 0
 
 	for _, sr := range allSheetRows {
 		if len(sr.rows) < 2 {
@@ -660,37 +617,183 @@ func (s *Server) handleQuarkImportCustomer(w http.ResponseWriter, r *http.Reques
 			rowNo := rIdx + 1
 			batch.Total++
 
-			item := model.QuarkAuthItem{
-				Platform:         cellAt(row, colIdx["platform"]),
-				QuarkNickname:    cellAt(row, colIdx["qnick"]),
-				ExternalNickname: cellAt(row, colIdx["enick"]),
-				Domain:           cellAt(row, colIdx["domain"]),
-				Homepage:         hp,
-				SubmitAuthAt:     cellAt(row, colIdx["submit"]),
-				LinkedAt:         cellAt(row, colIdx["linked"]),
-				CustomerLevel:    cellAt(row, colIdx["clevel"]),
-				AuthDouyin:       cellAt(row, colIdx["dy"]),
-				AuthXiaohongshu:  cellAt(row, colIdx["xhs"]),
-				AuthDianping:     cellAt(row, colIdx["dp"]),
-				AuthCtrip:        cellAt(row, colIdx["ctrip"]),
-			}
-			matched, syncErr := s.store.SyncCustomerRowToQuark(item, batchID, hdr.Filename, actorName)
-			if syncErr != nil {
+			plat, canonical, _, normErr := quarknorm.NormalizeHomepage(hp, false)
+			if normErr != nil {
 				batch.Rejected++
 				batch.Exceptions = append(batch.Exceptions, model.QuarkBatchException{
-					Sheet: sr.sheet, RowNo: rowNo, Platform: item.Platform, Homepage: hp, Reason: syncErr.Error(),
+					Sheet: sr.sheet, RowNo: rowNo, Platform: cellAt(row, colIdx["platform"]), Homepage: hp, Reason: normErr.Error(),
 				})
 				continue
 			}
-			if matched {
-				batch.Matched++
+			rawSubmit := cellAt(row, colIdx["submit"])
+			subTime, hasSubTime := quarknorm.ParseBeijingTime(rawSubmit)
+			subStr := rawSubmit
+			if hasSubTime {
+				if n, ok := quarknorm.NormalizeBeijingDateTime(rawSubmit); ok {
+					subStr = n
+				}
+			} else if strings.TrimSpace(rawSubmit) != "" {
+				batch.Rejected++
+				batch.Exceptions = append(batch.Exceptions, model.QuarkBatchException{
+					Sheet: sr.sheet, RowNo: rowNo, Platform: plat, Homepage: hp, Reason: "操作时间格式无法识别：" + rawSubmit,
+				})
+				continue
+			}
+			rawLinked := cellAt(row, colIdx["linked"])
+			linkStr := rawLinked
+			if strings.TrimSpace(rawLinked) != "" {
+				if n, ok := quarknorm.NormalizeBeijingDateTime(rawLinked); ok {
+					linkStr = n
+				} else {
+					batch.Rejected++
+					batch.Exceptions = append(batch.Exceptions, model.QuarkBatchException{
+						Sheet: sr.sheet, RowNo: rowNo, Platform: plat, Homepage: hp, Reason: "关联时间格式无法识别：" + rawLinked,
+					})
+					continue
+				}
+			}
+
+			orderSeq++
+			cand := winnerCandidate{
+				item: model.QuarkAuthItem{
+					Platform:         plat,
+					QuarkNickname:    cellAt(row, colIdx["qnick"]),
+					ExternalNickname: cellAt(row, colIdx["enick"]),
+					Domain:           cellAt(row, colIdx["domain"]),
+					Homepage:         canonical,
+					SubmitAuthAt:     subStr,
+					LinkedAt:         linkStr,
+					CustomerLevel:    cellAt(row, colIdx["clevel"]),
+					AuthDouyin:       cellAt(row, colIdx["dy"]),
+					AuthXiaohongshu:  cellAt(row, colIdx["xhs"]),
+					AuthDianping:     cellAt(row, colIdx["dp"]),
+					AuthCtrip:        cellAt(row, colIdx["ctrip"]),
+				},
+				submitTime: subTime,
+				hasTime:    hasSubTime,
+				rowOrder:   orderSeq,
+			}
+			wKey := plat + "|" + canonical
+			if prev, exists := winners[wKey]; !exists {
+				winners[wKey] = cand
+				winnerOrder = append(winnerOrder, wKey)
 			} else {
-				batch.CreatedCount++
+				// 按最新操作时间决出胜者；时间一致或均缺省时取后出现的行
+				replace := false
+				if cand.hasTime && !prev.hasTime {
+					replace = true
+				} else if cand.hasTime && prev.hasTime {
+					if cand.submitTime.After(prev.submitTime) || (cand.submitTime.Equal(prev.submitTime) && cand.rowOrder > prev.rowOrder) {
+						replace = true
+					}
+				} else if !cand.hasTime && !prev.hasTime && cand.rowOrder > prev.rowOrder {
+					replace = true
+				}
+				if replace {
+					winners[wKey] = cand
+				}
 			}
 		}
 	}
 
-	_ = s.store.UpdateQuarkBatch(batch)
+	winnerItems := make([]model.QuarkAuthItem, 0, len(winnerOrder))
+	for _, k := range winnerOrder {
+		winnerItems = append(winnerItems, winners[k].item)
+	}
+
+	runSync := func(onProgress func(done int, b model.QuarkBatchItem)) error {
+		const chunkSize = 250
+		processed := 0
+		for start := 0; start < len(winnerItems); start += chunkSize {
+			end := start + chunkSize
+			if end > len(winnerItems) {
+				end = len(winnerItems)
+			}
+			mCnt, cCnt, ex, cErr := s.store.SyncCustomerRowsChunk(winnerItems[start:end], batchID, hdr.Filename, actorName)
+			if cErr != nil {
+				return cErr
+			}
+			batch.Matched += mCnt
+			batch.CreatedCount += cCnt
+			if len(ex) > 0 {
+				batch.Rejected += len(ex)
+				batch.Exceptions = append(batch.Exceptions, ex...)
+			}
+			processed = end
+			_ = s.store.UpdateQuarkBatch(batch)
+			if onProgress != nil {
+				onProgress(processed, batch)
+			}
+		}
+		_ = s.store.UpdateQuarkBatch(batch)
+		return nil
+	}
+
+	if r.URL.Query().Get("async") == "1" {
+		jobID := nextCustomerJobSeq.Add(1)
+		nowMs := time.Now().UnixMilli()
+		job := &quarkCustomerJob{
+			ID:        jobID,
+			Status:    "RUNNING",
+			Total:     len(winnerItems),
+			Processed: 0,
+			Batch:     cloneQuarkBatch(batch),
+			CreatedAt: nowMs,
+		}
+		s.custJobsMu.Lock()
+		// 清理已完成且超过 2 小时或超出 100 条的历史任务，防止内存无界增长
+		cutoff := nowMs - 2*int64(time.Hour/time.Millisecond)
+		for k, old := range s.custJobs {
+			if old.Status != "RUNNING" && old.CreatedAt < cutoff {
+				delete(s.custJobs, k)
+			}
+		}
+		for len(s.custJobs) >= 100 {
+			var oldestID int64
+			var oldestAt int64 = nowMs + 1
+			for k, old := range s.custJobs {
+				if old.Status != "RUNNING" && old.CreatedAt < oldestAt {
+					oldestAt = old.CreatedAt
+					oldestID = k
+				}
+			}
+			if oldestID == 0 {
+				break
+			}
+			delete(s.custJobs, oldestID)
+		}
+		s.custJobs[jobID] = job
+		initSnap := cloneCustomerJob(job)
+		s.custJobsMu.Unlock()
+
+		go func() {
+			err := runSync(func(done int, b model.QuarkBatchItem) {
+				bCopy := cloneQuarkBatch(b)
+				s.custJobsMu.Lock()
+				job.Processed = done
+				job.Batch = bCopy
+				s.custJobsMu.Unlock()
+			})
+			finalBatch := cloneQuarkBatch(batch)
+			s.custJobsMu.Lock()
+			if err != nil {
+				job.Status = "FAILED"
+				job.Error = err.Error()
+			} else {
+				job.Status = "COMPLETED"
+				job.Processed = len(winnerItems)
+				job.Batch = finalBatch
+			}
+			s.custJobsMu.Unlock()
+		}()
+		writeOK(w, initSnap)
+		return
+	}
+
+	if err := runSync(nil); err != nil {
+		writeErr(w, http.StatusInternalServerError, "同步客户授权表失败: "+err.Error())
+		return
+	}
 	writeOK(w, batch)
 }
 
@@ -745,37 +848,42 @@ func (s *Server) handleQuarkExportXlsx(w http.ResponseWriter, r *http.Request) {
 	_ = f.Write(w)
 }
 
-func (s *Server) handleListQuarkLibrary(w http.ResponseWriter, r *http.Request) {
+func (s *Server) parseQuarkLibraryFilter(r *http.Request) store.QuarkLibraryFilter {
 	q := r.URL.Query()
 	page, _ := strconv.Atoi(q.Get("page"))
 	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
-	list, total, err := s.store.ListQuarkLibraryPaged(
-		strings.TrimSpace(q.Get("platform")),
-		strings.TrimSpace(q.Get("linked")),
-		strings.TrimSpace(q.Get("channelResult")),
-		strings.TrimSpace(q.Get("keyword")),
-		page,
-		pageSize,
-	)
+	return store.QuarkLibraryFilter{
+		Platform:      strings.TrimSpace(q.Get("platform")),
+		Linked:        strings.TrimSpace(q.Get("linked")),
+		ChannelResult: strings.TrimSpace(q.Get("channelResult")),
+		SubmitStart:   strings.TrimSpace(q.Get("submitStart")),
+		SubmitEnd:     strings.TrimSpace(q.Get("submitEnd")),
+		LinkedStart:   strings.TrimSpace(q.Get("linkedStart")),
+		LinkedEnd:     strings.TrimSpace(q.Get("linkedEnd")),
+		Keyword:       strings.TrimSpace(q.Get("keyword")),
+		Page:          page,
+		Limit:         pageSize,
+	}
+}
+
+func (s *Server) handleListQuarkLibrary(w http.ResponseWriter, r *http.Request) {
+	f := s.parseQuarkLibraryFilter(r)
+	list, total, err := s.store.ListQuarkLibraryPaged(f)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询夸克官方授权库失败")
 		return
 	}
-	if page > 0 {
-		writeOK(w, map[string]any{"items": list, "total": total})
+	sum, _ := s.store.GetQuarkLibrarySummary(f)
+	if f.Page > 0 {
+		writeOK(w, map[string]any{"items": list, "total": total, "summary": sum})
 		return
 	}
 	writeOK(w, list)
 }
 
 func (s *Server) handleExportQuarkLibraryXlsx(w http.ResponseWriter, r *http.Request) {
-	q := r.URL.Query()
-	list, err := s.store.ListQuarkLibraryFiltered(
-		strings.TrimSpace(q.Get("platform")),
-		strings.TrimSpace(q.Get("linked")),
-		strings.TrimSpace(q.Get("channelResult")),
-		strings.TrimSpace(q.Get("keyword")),
-	)
+	fFilter := s.parseQuarkLibraryFilter(r)
+	list, err := s.store.ListQuarkLibraryFiltered(fFilter)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "导出官方授权库失败")
 		return
@@ -845,13 +953,19 @@ func (s *Server) handleListQuarkHV(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "查询高价值账号池失败")
 		return
 	}
+	if !global {
+		for i := range list {
+			list[i].Note = ""
+		}
+	}
 	writeOK(w, list)
 }
 
 func (s *Server) handleHighValueTemplate(w http.ResponseWriter, _ *http.Request) {
 	data, fname, err := s.store.BuildTemplateWorkbookBytes("HIGH_VALUE")
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, err.Error())
+		log.Printf("生成 HIGH_VALUE 模板失败: %v", err)
+		writeErr(w, http.StatusInternalServerError, "生成导入模板失败")
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
@@ -882,31 +996,43 @@ func (s *Server) handleSaveQuarkHV(w http.ResponseWriter, r *http.Request) {
 		note = strings.TrimSpace(r.FormValue("note"))
 		file, hdr, fErr := r.FormFile("file")
 		if fErr != nil {
-			writeErr(w, http.StatusBadRequest, "请上传高价值账号 .xlsx 文件")
+			writeErr(w, http.StatusBadRequest, "请上传高价值账号 .xlsx 或 .csv 文件")
 			return
 		}
 		defer file.Close()
 		filename = hdr.Filename
-		xl, xErr := excelize.OpenReader(file)
-		if xErr != nil {
-			writeErr(w, http.StatusBadRequest, "无法读取 Excel 文件")
+		rawBytes, rErr := io.ReadAll(io.LimitReader(file, 32<<20))
+		if rErr != nil {
+			writeErr(w, http.StatusBadRequest, "读取高价值文件失败")
 			return
 		}
-		defer xl.Close()
-		for _, sh := range xl.GetSheetList() {
-			rows, rErr := xl.GetRows(sh)
-			if rErr != nil || len(rows) < 2 {
+		sheets, pErr := decodeCSVOrXlsxRows(hdr.Filename, rawBytes)
+		if pErr != nil {
+			writeErr(w, http.StatusBadRequest, pErr.Error())
+			return
+		}
+		for _, sr := range sheets {
+			if len(sr.rows) < 2 {
 				continue
 			}
 			nickIdx, urlIdx := 0, 1
-			if pos, ok := s.store.MapRowByTemplate("HIGH_VALUE", rows[0]); ok && len(pos) == 2 {
+			if pos, ok := s.store.MapRowByTemplate("HIGH_VALUE", sr.rows[0]); ok && len(pos) == 2 {
 				nickIdx, urlIdx = pos[0], pos[1]
+			} else {
+				for idx, cell := range sr.rows[0] {
+					h := cleanHeaderName(cell)
+					if strings.Contains(h, "昵称") {
+						nickIdx = idx
+					} else if strings.Contains(h, "链接") || strings.Contains(h, "主页") {
+						urlIdx = idx
+					}
+				}
 			}
-			for i := 1; i < len(rows); i++ {
+			for i := 1; i < len(sr.rows); i++ {
 				entries = append(entries, rawEntry{
 					rowNo: i + 1,
-					nick:  cellAt(rows[i], nickIdx),
-					hp:    cellAt(rows[i], urlIdx),
+					nick:  cellAt(sr.rows[i], nickIdx),
+					hp:    cellAt(sr.rows[i], urlIdx),
 				})
 			}
 		}
@@ -996,14 +1122,25 @@ func (s *Server) handleSaveQuarkHV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	_, _ = s.store.InsertQuarkBatch(model.QuarkBatchItem{
+	hvBatchID, _ := s.store.InsertQuarkBatch(model.QuarkBatchItem{
 		OrgID: 1, Kind: "HIGH_VALUE", Filename: filename, SupplierName: assignedSupplier,
 		OperatorName: actorName, Total: createdCnt + matchedCnt + rejected,
 		Matched: matchedCnt, CreatedCount: createdCnt, Rejected: rejected, Exceptions: exList,
 	})
 	_, _, _, _ = s.store.CalibrateQuarkHighValue()
 
-	writeOK(w, map[string]any{"imported": createdCnt + matchedCnt, "created": createdCnt, "updated": matchedCnt, "rejected": rejected})
+	previewEx := exList
+	if len(previewEx) > 20 {
+		previewEx = previewEx[:20]
+	}
+	writeOK(w, map[string]any{
+		"batchId":    hvBatchID,
+		"imported":   createdCnt + matchedCnt,
+		"created":    createdCnt,
+		"updated":    matchedCnt,
+		"rejected":   rejected,
+		"exceptions": previewEx,
+	})
 }
 
 func (s *Server) handleAssignQuarkHV(w http.ResponseWriter, r *http.Request) {
@@ -1027,11 +1164,14 @@ func (s *Server) handleAssignQuarkHV(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleExportQuarkHVXlsx(w http.ResponseWriter, r *http.Request) {
 	_, actorOrgID, _, _, global := s.currentActor(r)
+	q := r.URL.Query()
 	orgScope := int64(0)
 	if !global {
 		orgScope = actorOrgID
+	} else if qOrg, _ := strconv.ParseInt(q.Get("orgId"), 10, 64); qOrg > 0 {
+		orgScope = qOrg
 	}
-	list, err := s.store.ListQuarkHighValueScoped(orgScope)
+	list, err := s.store.ListQuarkHighValueFiltered(orgScope, q.Get("platform"), strings.TrimSpace(q.Get("status")), strings.TrimSpace(q.Get("keyword")))
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "导出失败")
 		return
@@ -1040,14 +1180,20 @@ func (s *Server) handleExportQuarkHVXlsx(w http.ResponseWriter, r *http.Request)
 	defer wb.Close()
 	sh := "高价值账号池"
 	_ = wb.SetSheetName("Sheet1", sh)
-	headers := []string{"ID", "平台", "达人昵称", "规范主页链接", "外站ID", "定向分配供应商", "备注"}
+	headers := []string{"ID", "平台", "达人昵称", "规范主页链接", "外站ID", "定向分配供应商"}
+	if global {
+		headers = append(headers, "备注")
+	}
 	for i, h := range headers {
 		col, _ := excelize.ColumnNumberToName(i + 1)
 		_ = wb.SetCellStr(sh, col+"1", h)
 	}
 	for idx, it := range list {
 		rn := strconv.Itoa(idx + 2)
-		vals := []string{strconv.FormatInt(it.ID, 10), it.Platform, it.Nickname, it.Homepage, it.ExternalID, it.AssignedSupplier, it.Note}
+		vals := []string{strconv.FormatInt(it.ID, 10), it.Platform, it.Nickname, it.Homepage, it.ExternalID, it.AssignedSupplier}
+		if global {
+			vals = append(vals, it.Note)
+		}
 		for i, v := range vals {
 			col, _ := excelize.ColumnNumberToName(i + 1)
 			_ = wb.SetCellStr(sh, col+rn, v)
@@ -1070,7 +1216,10 @@ func (s *Server) handleListQuarkHVEvents(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleDeleteQuarkHV(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	_ = s.store.DeleteQuarkHighValue(id)
+	if err := s.store.DeleteQuarkHighValue(id); err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	writeOK(w, nil)
 }
 

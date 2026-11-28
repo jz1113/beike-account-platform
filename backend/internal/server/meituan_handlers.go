@@ -2,8 +2,8 @@ package server
 
 import (
 	"fmt"
-	"net"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -11,25 +11,75 @@ import (
 	"meituan-novel-backend/internal/sign"
 )
 
+const legacyDemoMeituanAppSecret = "7231efeff1776f10663a8c7bf7a624e5"
+
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		parts := strings.Split(xff, ",")
-		return strings.TrimSpace(parts[0])
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return extractClientIP(r)
 }
 
-// withMeituanSign 包装美团拉取接口：执行参数提取、日期必填校验、HMAC-SHA1+MD5 验签与调用日志记录
+func isProductionEnv() bool {
+	envMode := strings.ToLower(strings.TrimSpace(os.Getenv("BEIKE_ENV")))
+	if envMode == "" {
+		envMode = strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+	}
+	return envMode == "production"
+}
+
+// withMeituanSign 包装美团拉取接口：执行网关开关、IP 白名单、日期必填、生产密钥校验、HMAC-SHA1+MD5 验签与调用日志记录
 func (s *Server) withMeituanSign(endpoint string, handler func(w http.ResponseWriter, r *http.Request) (int, string, interface{})) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
-		cfg, err := s.store.GetConfig()
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, model.MeituanResponse{Code: 500, Msg: "读取服务配置失败", Data: nil})
+		ip := extractClientIP(r)
+		if ip == "" {
+			ip = clientIP(r)
+		}
+
+		pullCfg, cfgErr := s.store.GetPlatformPullConfig("meituan_novel")
+		if cfgErr != nil || pullCfg == nil {
+			baseCfg, err := s.store.GetConfig()
+			if err != nil {
+				writeJSON(w, http.StatusInternalServerError, model.MeituanResponse{Code: 500, Msg: "读取服务配置失败", Data: nil})
+				return
+			}
+			pullCfg = &model.PlatformPullConfig{
+				BizLine:               "meituan_novel",
+				Enabled:               true,
+				SupplierName:          baseCfg.SupplierName,
+				Protocol:              baseCfg.Protocol,
+				Host:                  baseCfg.Host,
+				AppSecret:             baseCfg.AppSecret,
+				AppSeverAuthStaticKey: baseCfg.AppSeverAuthStaticKey,
+				StrictSignCheck:       baseCfg.StrictSignCheck,
+				RequiredDateParam:     baseCfg.RequiredDateParam,
+			}
+		}
+
+		recordPullLog := func(signValid bool, statusCode int, msg string) {
+			_ = s.store.InsertPullLog(model.PullLog{
+				Direction:  "inbound",
+				ScopeType:  "project",
+				Channel:    "美团-小说业务",
+				Endpoint:   endpoint,
+				Query:      r.URL.RawQuery,
+				ClientIP:   ip,
+				SignValid:  signValid,
+				StatusCode: statusCode,
+				Message:    msg,
+				DurationMs: time.Since(start).Milliseconds(),
+			})
+		}
+
+		if !pullCfg.Enabled {
+			msg := "美团小说拉取网关当前已暂停开放"
+			recordPullLog(false, 503, msg)
+			writeJSON(w, http.StatusOK, model.MeituanResponse{Code: 503, Msg: msg, Data: nil})
+			return
+		}
+
+		if !sign.MatchIPWhitelist(ip, pullCfg.IPWhitelist) {
+			msg := "来源 IP 未在允许白名单内"
+			recordPullLog(false, 403, msg)
+			writeJSON(w, http.StatusOK, model.MeituanResponse{Code: 403, Msg: msg, Data: nil})
 			return
 		}
 
@@ -42,56 +92,39 @@ func (s *Server) withMeituanSign(endpoint string, handler func(w http.ResponseWr
 		providedSign := queryMap["sign"]
 
 		// 检查可选必填日期参数（对应美团文档“需要拼接日期”）
-		if cfg.RequiredDateParam != "" && strings.TrimSpace(queryMap[cfg.RequiredDateParam]) == "" {
-			msg := fmt.Sprintf("缺少必填日期参数: %s", cfg.RequiredDateParam)
-			_ = s.store.InsertPullLog(model.PullLog{
-				Endpoint:   endpoint,
-				Query:      r.URL.RawQuery,
-				ClientIP:   clientIP(r),
-				SignValid:  false,
-				StatusCode: 400,
-				Message:    msg,
-				DurationMs: time.Since(start).Milliseconds(),
-			})
+		if pullCfg.RequiredDateParam != "" && strings.TrimSpace(queryMap[pullCfg.RequiredDateParam]) == "" {
+			msg := fmt.Sprintf("缺少必填日期参数: %s", pullCfg.RequiredDateParam)
+			recordPullLog(false, 400, msg)
 			writeJSON(w, http.StatusOK, model.MeituanResponse{Code: 400, Msg: msg, Data: nil})
 			return
 		}
 
-		signOK, _ := sign.Verify(queryMap, providedSign, cfg.AppSecret, cfg.AppSeverAuthStaticKey)
-		if cfg.StrictSignCheck && !signOK {
+		trimmedSecret := strings.TrimSpace(pullCfg.AppSecret)
+		if pullCfg.StrictSignCheck && (trimmedSecret == "" || (isProductionEnv() && trimmedSecret == legacyDemoMeituanAppSecret)) {
+			msg := "服务端尚未配置正式生产验签密钥"
+			recordPullLog(false, 401, msg)
+			writeJSON(w, http.StatusOK, model.MeituanResponse{Code: 401, Msg: msg, Data: nil})
+			return
+		}
+
+		signOK, _ := sign.Verify(queryMap, providedSign, pullCfg.AppSecret, pullCfg.AppSeverAuthStaticKey)
+		if pullCfg.StrictSignCheck && !signOK {
 			msg := "sign 验签失败"
 			if providedSign == "" {
 				msg = "缺少 sign 签名参数"
 			}
-			_ = s.store.InsertPullLog(model.PullLog{
-				Endpoint:   endpoint,
-				Query:      r.URL.RawQuery,
-				ClientIP:   clientIP(r),
-				SignValid:  false,
-				StatusCode: 401,
-				Message:    msg,
-				DurationMs: time.Since(start).Milliseconds(),
-			})
+			recordPullLog(false, 401, msg)
 			writeJSON(w, http.StatusOK, model.MeituanResponse{Code: 401, Msg: msg, Data: nil})
 			return
 		}
 
 		bizCode, bizMsg, data := handler(w, r)
-		httpStatus := http.StatusOK
 		logStatus := 200
 		if bizCode != 0 {
 			logStatus = bizCode
 		}
-		_ = s.store.InsertPullLog(model.PullLog{
-			Endpoint:   endpoint,
-			Query:      r.URL.RawQuery,
-			ClientIP:   clientIP(r),
-			SignValid:  signOK,
-			StatusCode: logStatus,
-			Message:    bizMsg,
-			DurationMs: time.Since(start).Milliseconds(),
-		})
-		writeJSON(w, httpStatus, model.MeituanResponse{
+		recordPullLog(signOK, logStatus, bizMsg)
+		writeJSON(w, http.StatusOK, model.MeituanResponse{
 			Code: bizCode,
 			Msg:  bizMsg,
 			Data: data,
@@ -116,20 +149,20 @@ func (s *Server) handleMeituanBookList(_ http.ResponseWriter, _ *http.Request) (
 	return 0, "success", out
 }
 
-// 2.2 查询书籍详情信息 GET /book/info?bookId={xxx}&sign={xxx}
-func (s *Server) handleMeituanBookInfo(_ http.ResponseWriter, r *http.Request) (int, string, interface{}) {
-	bookID := strings.TrimSpace(r.URL.Query().Get("bookId"))
-	if bookID == "" {
-		return 400, "缺少必填参数 bookId", nil
+func normalizeCommaTags(raw string) string {
+	s := strings.ReplaceAll(raw, "，", ",")
+	s = strings.ReplaceAll(s, "、", ",")
+	parts := strings.Split(s, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if tp := strings.TrimSpace(p); tp != "" {
+			out = append(out, tp)
+		}
 	}
-	book, err := s.store.GetBook(bookID)
-	if err != nil {
-		return 500, "查询书籍详情异常", nil
-	}
-	if book == nil {
-		return 404, "书籍不存在", nil
-	}
+	return strings.Join(out, ",")
+}
 
+func buildMeituanBookInfoPayload(book *model.Book) map[string]interface{} {
 	payload := map[string]interface{}{
 		"lastChapterUpdateTime": book.LastChapterUpdateTime,
 		"cate1Name":             book.Cate1Name,
@@ -138,12 +171,12 @@ func (s *Server) handleMeituanBookInfo(_ http.ResponseWriter, r *http.Request) (
 		"introduction":          book.Introduction,
 		"authorName":            book.AuthorName,
 		"wordCount":             book.WordCount,
-		"keyword":               book.Keyword,
+		"keyword":               normalizeCommaTags(book.Keyword),
 		"bookStatus":            book.BookStatus,
 		"coverImageUrl":         book.CoverImageURL,
 		"rank":                  book.Rank,
 		"grade":                 book.Grade,
-		"bookTag":               book.BookTag,
+		"bookTag":               normalizeCommaTags(book.BookTag),
 		"isShort":               book.IsShort,
 		"bookName":              book.BookName,
 		"isPaid":                book.IsPaid,
@@ -154,26 +187,12 @@ func (s *Server) handleMeituanBookInfo(_ http.ResponseWriter, r *http.Request) (
 			payload["price"] = *book.Price
 		}
 	}
-	return 0, "success", payload
+	return payload
 }
 
-// 2.3 查询书籍关联卷列表信息 GET /volume/list?bookId={xxx}&sign={xxx}
-func (s *Server) handleMeituanVolumeList(_ http.ResponseWriter, r *http.Request) (int, string, interface{}) {
-	bookID := strings.TrimSpace(r.URL.Query().Get("bookId"))
-	if bookID == "" {
-		return 400, "缺少必填参数 bookId", []model.Volume{}
-	}
-	book, err := s.store.GetBook(bookID)
-	if err != nil || book == nil {
-		return 404, "书籍不存在", []model.Volume{}
-	}
-
-	vols, err := s.store.ListVolumes(bookID)
-	if err != nil {
-		return 500, "查询卷列表异常", []model.Volume{}
-	}
+func buildMeituanVolumeListPayload(bookID string, vols []model.Volume) []model.Volume {
 	if len(vols) == 0 {
-		vols = []model.Volume{
+		return []model.Volume{
 			{
 				BookID:      bookID,
 				VolumeID:    "-1",
@@ -182,25 +201,10 @@ func (s *Server) handleMeituanVolumeList(_ http.ResponseWriter, r *http.Request)
 			},
 		}
 	}
-	return 0, "success", vols
+	return vols
 }
 
-// 2.4 查询书籍关联章节列表信息 GET /chapter/list?bookId={xxx}&sign={xxx}
-func (s *Server) handleMeituanChapterList(_ http.ResponseWriter, r *http.Request) (int, string, interface{}) {
-	bookID := strings.TrimSpace(r.URL.Query().Get("bookId"))
-	if bookID == "" {
-		return 400, "缺少必填参数 bookId", []struct{}{}
-	}
-	book, err := s.store.GetBook(bookID)
-	if err != nil || book == nil {
-		return 404, "书籍不存在", []struct{}{}
-	}
-
-	chapters, err := s.store.ListChapters(bookID)
-	if err != nil {
-		return 500, "查询章节列表异常", []struct{}{}
-	}
-
+func buildMeituanChapterListPayload(book *model.Book, chapters []model.Chapter) []map[string]interface{} {
 	out := make([]map[string]interface{}, 0, len(chapters))
 	for _, c := range chapters {
 		volID := c.VolumeID
@@ -217,17 +221,78 @@ func (s *Server) handleMeituanChapterList(_ http.ResponseWriter, r *http.Request
 			"updateTime":   c.UpdateTime,
 			"isPaid":       c.IsPaid,
 		}
-		// 购买类型为按章（priceType=1），且本章收费时该字段有效，其他场景不传
-		if book.IsPaid && book.PriceType != nil && *book.PriceType == 1 && c.IsPaid && c.Price != nil {
-			item["price"] = *c.Price
-		}
-		// 当 isPaid 为 true 时 freeViewRate 生效
-		if c.IsPaid && c.FreeViewRate != nil {
-			item["freeViewRate"] = *c.FreeViewRate
+		if c.IsPaid {
+			// 购买类型为按章（priceType=1），且本章收费时 price 必传
+			if book.IsPaid && book.PriceType != nil && *book.PriceType == 1 && c.Price != nil {
+				item["price"] = *c.Price
+			}
+			// 当 isPaid 为 true 时 freeViewRate 生效（0~100，未配置默认 0）
+			rate := 0
+			if c.FreeViewRate != nil {
+				rate = *c.FreeViewRate
+				if rate < 0 {
+					rate = 0
+				} else if rate > 100 {
+					rate = 100
+				}
+			}
+			item["freeViewRate"] = rate
 		}
 		out = append(out, item)
 	}
-	return 0, "success", out
+	return out
+}
+
+// 2.2 查询书籍详情信息 GET /book/info?bookId={xxx}&sign={xxx}
+func (s *Server) handleMeituanBookInfo(_ http.ResponseWriter, r *http.Request) (int, string, interface{}) {
+	bookID := strings.TrimSpace(r.URL.Query().Get("bookId"))
+	if bookID == "" {
+		return 400, "缺少必填参数 bookId", nil
+	}
+	book, err := s.store.GetBook(bookID)
+	if err != nil {
+		return 500, "查询书籍详情异常", nil
+	}
+	if book == nil || !book.PublishedToMeituan {
+		return 404, "书籍未上架或不存在", nil
+	}
+	return 0, "success", buildMeituanBookInfoPayload(book)
+}
+
+// 2.3 查询书籍关联卷列表信息 GET /volume/list?bookId={xxx}&sign={xxx}
+func (s *Server) handleMeituanVolumeList(_ http.ResponseWriter, r *http.Request) (int, string, interface{}) {
+	bookID := strings.TrimSpace(r.URL.Query().Get("bookId"))
+	if bookID == "" {
+		return 400, "缺少必填参数 bookId", []model.Volume{}
+	}
+	book, err := s.store.GetBook(bookID)
+	if err != nil || book == nil || !book.PublishedToMeituan {
+		return 404, "书籍未上架或不存在", []model.Volume{}
+	}
+
+	vols, err := s.store.ListVolumes(bookID)
+	if err != nil {
+		return 500, "查询卷列表异常", []model.Volume{}
+	}
+	return 0, "success", buildMeituanVolumeListPayload(bookID, vols)
+}
+
+// 2.4 查询书籍关联章节列表信息 GET /chapter/list?bookId={xxx}&sign={xxx}
+func (s *Server) handleMeituanChapterList(_ http.ResponseWriter, r *http.Request) (int, string, interface{}) {
+	bookID := strings.TrimSpace(r.URL.Query().Get("bookId"))
+	if bookID == "" {
+		return 400, "缺少必填参数 bookId", []map[string]interface{}{}
+	}
+	book, err := s.store.GetBook(bookID)
+	if err != nil || book == nil || !book.PublishedToMeituan {
+		return 404, "书籍未上架或不存在", []map[string]interface{}{}
+	}
+
+	chapters, err := s.store.ListChapters(bookID)
+	if err != nil {
+		return 500, "查询章节列表异常", []map[string]interface{}{}
+	}
+	return 0, "success", buildMeituanChapterListPayload(book, chapters)
 }
 
 // 2.5 查询章节内容信息 GET /chapter/content?bookId={xxx}&chapterId={xxx}&sign={xxx}
@@ -236,6 +301,13 @@ func (s *Server) handleMeituanChapterContent(_ http.ResponseWriter, r *http.Requ
 	chapterID := strings.TrimSpace(r.URL.Query().Get("chapterId"))
 	if bookID == "" || chapterID == "" {
 		return 400, "缺少必填参数 bookId 或 chapterId", nil
+	}
+	book, err := s.store.GetBook(bookID)
+	if err != nil {
+		return 500, "查询书籍状态异常", nil
+	}
+	if book == nil || !book.PublishedToMeituan {
+		return 404, "书籍未上架或不存在", nil
 	}
 	ch, err := s.store.GetChapter(bookID, chapterID)
 	if err != nil {

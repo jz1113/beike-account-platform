@@ -29,6 +29,17 @@ export function setAuthToken(token: string, persist = true): void {
   }
 }
 
+let registeredAuthCleaner: (() => void) | null = null;
+
+export function registerAuthExpiredCleaner(cleaner: () => void): () => void {
+  registeredAuthCleaner = cleaner;
+  return () => {
+    if (registeredAuthCleaner === cleaner) {
+      registeredAuthCleaner = null;
+    }
+  };
+}
+
 enum ErrorShowType {
   SILENT = 0,
   WARN_MESSAGE = 1,
@@ -92,6 +103,7 @@ export const errorConfig: RequestConfig = {
           setAuthToken('');
           Modal.destroyAll();
           clearWorkspaceTabsStorage();
+          registeredAuthCleaner?.();
           if (window.location.pathname !== '/user/login') {
             history.replace('/user/login');
           }
@@ -101,7 +113,7 @@ export const errorConfig: RequestConfig = {
           error.response.data?.errorMessage || error.response.data?.msg;
         message.error(serverMsg || `请求错误 (${error.response.status})`);
       } else if (error.request) {
-        message.error('后端网关无响应，请确认 Go 服务 (:8080) 已启动');
+        message.error('服务连接异常，请稍后重试');
       } else {
         message.error('请求发送异常，请稍后重试');
       }

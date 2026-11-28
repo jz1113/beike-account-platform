@@ -1,5 +1,10 @@
-import { CloudUploadOutlined, FolderOpenOutlined } from '@ant-design/icons';
-import type { ProColumns } from '@ant-design/pro-components';
+import {
+  CloudUploadOutlined,
+  FolderOpenOutlined,
+  PlusOutlined,
+  SearchOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
 import {
   DrawerForm,
   PageContainer,
@@ -7,45 +12,52 @@ import {
   ProFormSelect,
   ProFormText,
   ProFormTextArea,
-  ProTable,
 } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
+  Alert,
   App,
   Button,
+  Card,
   Col,
   Descriptions,
   Drawer,
+  Empty,
   Flex,
+  Form,
   Image,
+  Input,
   Popconfirm,
   Row,
+  Select,
   Space,
+  Table,
   Tag,
   Typography,
   Upload,
 } from 'antd';
+import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
+import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
 import { buildAuthedDownloadUrl, novelApi } from '@/services/novel/api';
 import type { CenterMaterial } from '@/services/novel/types';
+import {
+  AiScopeSelect,
+  AiScopeTagGroup,
+  useAiCenterScope,
+} from '../components/useAiCenterScope';
 
 const { Paragraph, Text } = Typography;
 
-const SCOPE_OPTIONS = [
-  '通用AIGC中台',
-  '美团-小说业务',
-  '夸克-账号引入业务',
-  '京东-图文业务',
-  '京东-视频业务',
-];
-
 const CATEGORY_OPTIONS = [
-  '渠道SOP规范',
+  'SOP作业规范',
   '审核规则与词包',
-  'AIGC参考语料',
-  '业务培训文档',
+  'Few-shot参考样本',
+  '业务知识语料',
   '视觉参考素材',
+  '渠道SOP规范',
+  '业务培训文档',
 ];
 
 function formatBytes(size: number): string {
@@ -55,241 +67,351 @@ function formatBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-const DataCenterMaterialsPage: React.FC = () => {
+interface MaterialFormValues extends Partial<CenterMaterial> {}
+
+const AiDatabaseMaterialsPage: React.FC = () => {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
+  const [form] = Form.useForm<MaterialFormValues>();
+
+  const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [keyword, setKeyword] = useState('');
 
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<CenterMaterial | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<CenterMaterial | null>(null);
 
+  const watchedScopeType = Form.useWatch('scopeType', form);
+
   const { data: materials = [], isLoading } = useQuery({
     queryKey: ['datacenter-materials'],
     queryFn: () => novelApi.listMaterials(),
   });
 
+  const {
+    isPlatformAdmin,
+    canManageGlobal,
+    authorizedProjectKeys,
+    enabledProjectKeys,
+    projectConfigMap,
+    allowedDepts,
+    scopeValue,
+    setScopeValue,
+    matchesScopeFilter,
+    canEditRecord,
+  } = useAiCenterScope();
+
+  const filteredMaterials = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    return materials.filter((m) => {
+      if (!matchesScopeFilter(m)) return false;
+      if (categoryFilter !== 'all' && m.category !== categoryFilter) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        m.title.toLowerCase().includes(q) ||
+        m.fileName.toLowerCase().includes(q) ||
+        m.assetCode.toLowerCase().includes(q) ||
+        m.tags.toLowerCase().includes(q)
+      );
+    });
+  }, [materials, matchesScopeFilter, categoryFilter, keyword]);
+
+  const indexedCount = useMemo(
+    () => filteredMaterials.filter((m) => m.indexedChars > 0).length,
+    [filteredMaterials],
+  );
+
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['datacenter-materials'] }),
+      queryClient.invalidateQueries({ queryKey: ['datacenter-skills'] }),
+      queryClient.invalidateQueries({ queryKey: ['datacenter-ai-projects'] }),
       queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats'] }),
     ]);
   };
 
-  const columns: ProColumns<CenterMaterial>[] = [
+  const columns: ColumnsType<CenterMaterial> = [
     {
-      title: '资料标题 / 原始文件名',
+      title: '资产名称 / 编码',
       dataIndex: 'title',
-      width: 270,
+      ellipsis: true,
       render: (_, r) => (
         <div>
           <a style={{ fontWeight: 600 }} onClick={() => setPreview(r)}>
             <FolderOpenOutlined style={{ marginRight: 6, color: '#1677ff' }} />
             {r.title}
           </a>
-          {r.fileName && (
-            <div>
-              <Text type="secondary" style={{ fontSize: 12 }}>
+          <div style={{ marginTop: 2 }}>
+            <Text code copyable style={{ fontSize: 11 }}>
+              {r.assetCode || `mat-${r.id}`}
+            </Text>
+            {r.fileName && (
+              <Text type="secondary" style={{ fontSize: 11.5, marginLeft: 6 }}>
                 {r.fileName} ({formatBytes(r.fileSize)})
               </Text>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       ),
     },
     {
-      title: '所属业务域',
-      dataIndex: 'bizScope',
-      width: 150,
-      valueType: 'select',
-      valueEnum: Object.fromEntries(SCOPE_OPTIONS.map((v) => [v, { text: v }])),
-      render: (_, r) => <Tag color="blue">{r.bizScope}</Tag>,
+      title: '归属范围',
+      dataIndex: 'scopeType',
+      width: 135,
+      render: (_, r) => (
+        <AiScopeTagGroup scopeType={r.scopeType} projectKeys={r.projectKeys} />
+      ),
     },
     {
-      title: '资料分类',
+      title: '资产分类',
       dataIndex: 'category',
-      width: 145,
-      valueType: 'select',
-      valueEnum: Object.fromEntries(
-        CATEGORY_OPTIONS.map((v) => [v, { text: v }]),
-      ),
+      width: 135,
       render: (_, r) => <Tag color="cyan">{r.category}</Tag>,
     },
     {
-      title: '标签',
-      dataIndex: 'tags',
-      width: 190,
-      search: false,
-      render: (_, r) => (
-        <Space size={[4, 4]} wrap>
-          {(r.tags || '')
-            .split(/[,，]/)
-            .map((t) => t.trim())
-            .filter(Boolean)
-            .map((t) => (
-              <Tag key={t} style={{ margin: 0, fontSize: 11 }}>
-                {t}
+      title: '联动 Skill',
+      key: 'linkedSkills',
+      width: 155,
+      render: (_, r) =>
+        r.linkedSkillCount > 0 ? (
+          <Space size={[4, 4]} wrap>
+            {r.linkedSkillNames.slice(0, 1).map((name) => (
+              <Tag
+                key={name}
+                color="purple"
+                icon={<ThunderboltOutlined />}
+                style={{ margin: 0 }}
+              >
+                {name}
               </Tag>
             ))}
-        </Space>
-      ),
+            {r.linkedSkillCount > 1 && (
+              <Tag style={{ margin: 0 }}>+{r.linkedSkillCount - 1}</Tag>
+            )}
+          </Space>
+        ) : (
+          <Text type="secondary" style={{ fontSize: 12 }}>
+            可动态检索
+          </Text>
+        ),
     },
     {
-      title: '摘要',
-      dataIndex: 'summary',
-      ellipsis: true,
-      search: false,
+      title: '索引状态',
+      key: 'indexedChars',
+      width: 130,
+      render: (_, r) =>
+        r.indexedChars > 0 ? (
+          <Tag color="green">已索引 {r.indexedChars.toLocaleString()} 字</Tag>
+        ) : (
+          <Tag>原件/多模态</Tag>
+        ),
     },
     {
-      title: '上传时间',
+      title: '更新时间',
       dataIndex: 'updatedAt',
-      width: 155,
-      search: false,
+      width: 140,
       render: (_, r) => dayjs(r.updatedAt).format('YYYY-MM-DD HH:mm'),
     },
     {
       title: '操作',
-      valueType: 'option',
-      width: 225,
-      fixed: 'right',
-      render: (_, record) => [
-        <a key="view" onClick={() => setPreview(record)}>
-          预览
-        </a>,
-        <a
-          key="dl"
-          onClick={() =>
-            window.open(
-              buildAuthedDownloadUrl(
-                `/api/datacenter/materials/${record.id}/download`,
-              ),
-              '_blank',
-            )
-          }
-        >
-          下载原件
-        </a>,
-        <a
-          key="edit"
-          onClick={() => {
-            setEditing(record);
-            setSelectedFile(null);
-            setDrawerOpen(true);
-          }}
-        >
-          更新
-        </a>,
-        <Popconfirm
-          key="del"
-          title={`确认删除资料「${record.title}」及物理文件？`}
-          onConfirm={async () => {
-            await novelApi.deleteMaterial(record.id);
-            message.success('资料已删除');
-            await refreshAll();
-          }}
-        >
-          <a style={{ color: '#ff4d4f' }}>删除</a>
-        </Popconfirm>,
-      ],
+      key: 'option',
+      width: 165,
+      align: 'center',
+      render: (_, record) => {
+        const editable = canEditRecord(record);
+        return (
+          <Space size={10}>
+            <a onClick={() => setPreview(record)}>预览</a>
+            <a
+              onClick={() =>
+                window.open(
+                  buildAuthedDownloadUrl(
+                    `/api/datacenter/materials/${record.id}/download`,
+                  ),
+                  '_blank',
+                )
+              }
+            >
+              下载
+            </a>
+            {editable && (
+              <>
+                <a
+                  onClick={() => {
+                    setEditing(record);
+                    setSelectedFile(null);
+                    setDrawerOpen(true);
+                  }}
+                >
+                  编辑
+                </a>
+                <Popconfirm
+                  title={
+                    record.linkedSkillCount > 0
+                      ? `该资产正被 ${record.linkedSkillCount} 个 Skill 联动引用，确认删除「${record.title}」？`
+                      : `确认删除资产「${record.title}」及物理文件？`
+                  }
+                  onConfirm={async () => {
+                    await novelApi.deleteMaterial(record.id);
+                    message.success('资产已删除');
+                    await refreshAll();
+                  }}
+                >
+                  <a style={{ color: '#ff4d4f' }}>删除</a>
+                </Popconfirm>
+              </>
+            )}
+          </Space>
+        );
+      },
     },
   ];
 
   return (
-    <PageContainer
-      header={{
-        title: 'AIGC 参考资料库',
-        subTitle:
-          '支持真实上传管理 PDF、Word、Excel、CSV、Markdown、TXT 及图片资料，提供在线预览与原件下载',
-      }}
-    >
-      <ProTable<CenterMaterial>
-        rowKey="id"
-        loading={isLoading}
-        columns={columns}
-        dataSource={materials}
-        scroll={{ x: 1200 }}
-        search={{ labelWidth: 'auto' }}
-        pagination={{ pageSize: 10 }}
-        options={{ reload: () => void refreshAll(), density: true }}
-        request={async (params) => {
-          const res = materials.filter((m) => {
-            if (
-              params.title &&
-              !m.title.includes(params.title) &&
-              !m.fileName.includes(params.title) &&
-              !m.tags.includes(params.title)
-            ) {
-              return false;
-            }
-            if (params.bizScope && m.bizScope !== params.bizScope) return false;
-            if (params.category && m.category !== params.category) return false;
-            return true;
-          });
-          return { data: res, success: true, total: res.length };
-        }}
-        params={{
-          stamp: materials.map((m) => `${m.id}:${m.updatedAt}`).join(','),
-        }}
-        toolBarRender={() => [
-          <Button
-            key="add"
-            type="primary"
-            onClick={() => {
-              setEditing(null);
-              setSelectedFile(null);
-              setDrawerOpen(true);
-            }}
-          >
-            上传参考资料
-          </Button>,
-        ]}
-      />
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
+      <Card
+        size="small"
+        variant="outlined"
+        style={{ borderRadius: 12 }}
+        styles={{ body: { padding: '14px 18px' } }}
+      >
+        <Flex
+          justify="space-between"
+          align="center"
+          wrap
+          gap={10}
+          style={{ marginBottom: 14 }}
+        >
+          <Space wrap size={8}>
+            <AiScopeSelect
+              isPlatformAdmin={isPlatformAdmin}
+              allowedDepts={allowedDepts}
+              authorizedProjectKeys={authorizedProjectKeys}
+              projectConfigMap={projectConfigMap}
+              value={scopeValue}
+              onChange={setScopeValue}
+            />
 
-      <DrawerForm<Partial<CenterMaterial>>
+            <Select
+              style={{ width: 150 }}
+              popupMatchSelectWidth={false}
+              value={categoryFilter}
+              onChange={(v) => setCategoryFilter(v)}
+              options={[
+                { label: '全部分类', value: 'all' },
+                ...CATEGORY_OPTIONS.map((c) => ({ label: c, value: c })),
+              ]}
+            />
+
+            <Input
+              style={{ width: 210 }}
+              allowClear
+              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              placeholder="搜索资产名称 / 编码 / 标签"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+          </Space>
+
+          <Space wrap size={10}>
+            <Text type="secondary" style={{ fontSize: 12.5 }}>
+              共 <b>{filteredMaterials.length}</b> 份资产 · 已索引{' '}
+              <b>{indexedCount}</b> 份
+            </Text>
+
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                setEditing(null);
+                setSelectedFile(null);
+                setDrawerOpen(true);
+              }}
+            >
+              上传资产
+            </Button>
+          </Space>
+        </Flex>
+
+        <Table<CenterMaterial>
+          bordered
+          size="middle"
+          rowKey="id"
+          loading={isLoading}
+          dataSource={filteredMaterials}
+          pagination={filteredMaterials.length > 10 ? { pageSize: 10 } : false}
+          scroll={filteredMaterials.length > 0 ? { x: 980 } : undefined}
+          locale={{
+            emptyText: (
+              <Empty description="当前筛选范围下暂无 AI 数据库资产，支持上传 .docx / .xlsx / .md 自动建索引" />
+            ),
+          }}
+          columns={columns}
+        />
+      </Card>
+
+      <DrawerForm<MaterialFormValues>
         key={editing ? `edit-${editing.id}` : `new-${drawerOpen}`}
+        form={form}
         title={
-          editing ? `更新资料：${editing.title}` : '上传入库 AIGC 参考资料'
+          editing ? `更新资产：${editing.title}` : '上传入库 AI 数据库资产'
         }
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
-        width={680}
+        width={690}
         drawerProps={{ destroyOnHidden: true }}
         initialValues={
           editing || {
-            bizScope: '通用AIGC中台',
-            category: '渠道SOP规范',
+            scopeType: canManageGlobal ? 'global' : 'project',
+            projectKeys: canManageGlobal ? [] : enabledProjectKeys.slice(0, 1),
+            category: 'SOP作业规范',
           }
         }
         onFinish={async (values) => {
           if (!editing && !selectedFile && !values.content?.trim()) {
-            message.error('请上传资料文件或填写正文内容');
+            message.error('请上传资产文件或填写正文内容');
             return false;
           }
-          await novelApi.saveMaterial({ ...editing, ...values }, selectedFile);
-          message.success('参考资料已落盘入库');
+          const scopeType = canManageGlobal
+            ? values.scopeType || 'global'
+            : 'project';
+          const projectKeys =
+            scopeType === 'project' ? values.projectKeys || [] : [];
+          if (scopeType === 'project' && projectKeys.length === 0) {
+            message.error('请选择至少一个已开启 AI 的归属业务项目');
+            return false;
+          }
+          await novelApi.saveMaterial(
+            {
+              ...editing,
+              ...values,
+              scopeType,
+              projectKeys,
+            },
+            selectedFile,
+          );
+          message.success('资产已入库并建立检索索引');
           setSelectedFile(null);
           await refreshAll();
           return true;
         }}
       >
-        <div style={{ marginBottom: 16 }}>
+        <div style={{ marginBottom: 14 }}>
           <div style={{ fontWeight: 500, marginBottom: 6 }}>
-            上传业务资料文件（支持 .pdf / .docx / .xlsx / .csv / .md / .txt /
+            上传参考资产文件（支持 .docx / .xlsx / .pdf / .csv / .md / .txt /
             .json / 图片）
           </div>
           <Upload.Dragger
             maxCount={1}
             fileList={
               selectedFile
-                ? [
-                    {
-                      uid: '-1',
-                      name: selectedFile.name,
-                      status: 'done',
-                    },
-                  ]
+                ? [{ uid: '-1', name: selectedFile.name, status: 'done' }]
                 : []
             }
+            onChange={() => {}}
             onRemove={() => setSelectedFile(null)}
             beforeUpload={(file) => {
               setSelectedFile(file);
@@ -300,51 +422,98 @@ const DataCenterMaterialsPage: React.FC = () => {
               <CloudUploadOutlined />
             </p>
             <p className="ant-upload-text">
-              点击或拖拽文件上传（自动提取文本或表格预览，保留原件供随时下载）
+              点击或拖拽文件上传（自动提取 .docx / .xlsx / 文本构建 Agent
+              全文检索索引）
             </p>
           </Upload.Dragger>
         </div>
 
-        <ProFormText
-          name="title"
-          label="资料标题（上传文件时留空将自动采用文件名）"
-        />
+        {!canManageGlobal && (
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 14 }}
+            title="业务线负责人上传的资产将严格隔离在您所负责且已开启 AI 的业务项目内，供本项目的 Skill 与 Agent 联动使用。"
+          />
+        )}
+
         <Row gutter={16}>
-          <Col span={12}>
+          <Col span={10}>
             <ProFormSelect
-              name="bizScope"
-              label="归属业务域"
-              options={SCOPE_OPTIONS.map((v) => ({ label: v, value: v }))}
+              name="scopeType"
+              label="适用范围"
+              options={[
+                {
+                  label: '全局通用（全项目可用）',
+                  value: 'global',
+                  disabled: !canManageGlobal,
+                },
+                { label: '指定业务项目（严格隔离）', value: 'project' },
+              ]}
               rules={[{ required: true }]}
             />
           </Col>
+          <Col span={14}>
+            {watchedScopeType === 'project' && (
+              <Form.Item
+                name="projectKeys"
+                label="授权归属业务项目（仅展示已开启 AI 的项目）"
+                rules={[{ required: true, message: '请选择至少一个业务项目' }]}
+              >
+                <BizProjectTreeSelect
+                  availableProjects={enabledProjectKeys}
+                  placeholder="下拉展开业务线并勾选子项目（可多选）"
+                />
+              </Form.Item>
+            )}
+          </Col>
+        </Row>
+
+        <Row gutter={16}>
+          <Col span={15}>
+            <ProFormText
+              name="title"
+              label="资产标题（上传文件时留空将自动采用文件名）"
+            />
+          </Col>
+          <Col span={9}>
+            <ProFormText
+              name="assetCode"
+              label="资产引用编码（留空自动生成）"
+              placeholder="例如：mat-jd-sop-01"
+            />
+          </Col>
+        </Row>
+        <Row gutter={16}>
           <Col span={12}>
             <ProFormSelect
               name="category"
-              label="资料类型"
+              label="资产类型"
               options={CATEGORY_OPTIONS.map((v) => ({ label: v, value: v }))}
               rules={[{ required: true }]}
             />
           </Col>
+          <Col span={12}>
+            <ProFormText name="tags" label="检索标签（多个以逗号分隔）" />
+          </Col>
         </Row>
-        <ProFormText name="tags" label="检索标签（多个以逗号分隔）" />
         <ProFormTextArea
           name="summary"
-          label="资料摘要（选填）"
+          label="资产摘要（选填）"
           fieldProps={{ rows: 2 }}
         />
         <ProFormTextArea
           name="content"
-          label="补充正文或索引备注（上传文本/Excel 文件时自动提取预览）"
-          fieldProps={{ rows: 9 }}
+          label="补充正文或索引备注（上传 Word/Excel/文本时自动提取预览）"
+          fieldProps={{ rows: 8 }}
         />
       </DrawerForm>
 
       <Drawer
-        title={preview?.title || '资料详情与在线预览'}
+        title={preview?.title || 'AI 数据库资产详情'}
         open={Boolean(preview)}
         onClose={() => setPreview(null)}
-        width={760}
+        size={760}
         destroyOnHidden
         extra={
           preview && (
@@ -367,6 +536,17 @@ const DataCenterMaterialsPage: React.FC = () => {
         {preview && (
           <Flex vertical gap={16}>
             <Descriptions bordered size="small" column={2}>
+              <Descriptions.Item label="引用编码">
+                <Text code copyable>
+                  {preview.assetCode || `mat-${preview.id}`}
+                </Text>
+              </Descriptions.Item>
+              <Descriptions.Item label="适用范围">
+                <AiScopeTagGroup
+                  scopeType={preview.scopeType}
+                  projectKeys={preview.projectKeys}
+                />
+              </Descriptions.Item>
               <Descriptions.Item label="原始文件名">
                 {preview.fileName || '-'}
               </Descriptions.Item>
@@ -374,11 +554,21 @@ const DataCenterMaterialsPage: React.FC = () => {
                 {formatBytes(preview.fileSize)} ·{' '}
                 <Text code>{preview.fileSha256 || '-'}</Text>
               </Descriptions.Item>
-              <Descriptions.Item label="业务域 / 分类">
-                {preview.bizScope} · {preview.category}
+              <Descriptions.Item label="资产类型">
+                <Tag color="cyan">{preview.category}</Tag>
               </Descriptions.Item>
-              <Descriptions.Item label="标签">
-                {preview.tags || '-'}
+              <Descriptions.Item label="已联动 Skill">
+                {preview.linkedSkillCount > 0 ? (
+                  <Space size={[4, 4]} wrap>
+                    {preview.linkedSkillNames.map((n) => (
+                      <Tag key={n} color="purple">
+                        {n}
+                      </Tag>
+                    ))}
+                  </Space>
+                ) : (
+                  '暂无显式绑定（支持动态检索）'
+                )}
               </Descriptions.Item>
               <Descriptions.Item label="摘要" span={2}>
                 {preview.summary || '-'}
@@ -388,6 +578,7 @@ const DataCenterMaterialsPage: React.FC = () => {
             {preview.mimeType?.startsWith('image/') && (
               <ProCard title="图片原件预览" variant="outlined" size="small">
                 <Image
+                  alt={preview.title || preview.fileName || '图片预览'}
                   src={buildAuthedDownloadUrl(
                     `/api/datacenter/materials/${preview.id}/download?inline=1`,
                   )}
@@ -410,7 +601,7 @@ const DataCenterMaterialsPage: React.FC = () => {
 
             {preview.content && (
               <ProCard
-                title="提取文本 / 工作表预览"
+                title={`提取正文预览（已索引 ${preview.indexedChars.toLocaleString()} 字）`}
                 variant="outlined"
                 size="small"
               >
@@ -426,4 +617,4 @@ const DataCenterMaterialsPage: React.FC = () => {
   );
 };
 
-export default DataCenterMaterialsPage;
+export default AiDatabaseMaterialsPage;

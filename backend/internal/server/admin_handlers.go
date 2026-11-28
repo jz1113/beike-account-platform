@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"meituan-novel-backend/internal/auth"
@@ -21,19 +24,119 @@ type ctxKey string
 
 const claimsKey ctxKey = "auth_claims"
 
+type loginAttemptRecord struct {
+	failures    int
+	firstFailAt time.Time
+	lockedUntil time.Time
+}
+
+type loginLimiter struct {
+	mu      sync.Mutex
+	entries map[string]*loginAttemptRecord
+}
+
+func newLoginLimiter() *loginLimiter {
+	return &loginLimiter{entries: make(map[string]*loginAttemptRecord)}
+}
+
+func (l *loginLimiter) check(username, ip string) (bool, int) {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	keys := []string{"ip:" + ip}
+	if uname := strings.ToLower(strings.TrimSpace(username)); uname != "" {
+		keys = append(keys, "u:"+uname+"|"+ip)
+	}
+	for _, k := range keys {
+		rec, ok := l.entries[k]
+		if !ok {
+			continue
+		}
+		if now.Before(rec.lockedUntil) {
+			mins := int(time.Until(rec.lockedUntil).Minutes()) + 1
+			if mins < 1 {
+				mins = 1
+			}
+			return false, mins
+		}
+		if now.Sub(rec.firstFailAt) > 15*time.Minute && rec.lockedUntil.IsZero() {
+			delete(l.entries, k)
+		}
+	}
+	return true, 0
+}
+
+func (l *loginLimiter) recordFailure(username, ip string) {
+	now := time.Now()
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	bump := func(key string, threshold int) {
+		rec, ok := l.entries[key]
+		if !ok || now.Sub(rec.firstFailAt) > 15*time.Minute {
+			rec = &loginAttemptRecord{firstFailAt: now}
+			l.entries[key] = rec
+		}
+		rec.failures++
+		if rec.failures >= threshold {
+			rec.lockedUntil = now.Add(15 * time.Minute)
+		}
+	}
+	bump("ip:"+ip, 60)
+	if uname := strings.ToLower(strings.TrimSpace(username)); uname != "" {
+		bump("u:"+uname+"|"+ip, 8)
+	}
+}
+
+func (l *loginLimiter) clear(username, ip string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if uname := strings.ToLower(strings.TrimSpace(username)); uname != "" {
+		delete(l.entries, "u:"+uname+"|"+ip)
+	}
+}
+
+func (l *loginLimiter) clearUsername(username string) {
+	uname := strings.ToLower(strings.TrimSpace(username))
+	if uname == "" {
+		return
+	}
+	prefix := "u:" + uname + "|"
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	for k := range l.entries {
+		if strings.HasPrefix(k, prefix) {
+			delete(l.entries, k)
+		}
+	}
+}
+
 type Server struct {
-	store     *store.Store
-	jwtSecret string
-	staticDir string
-	startedAt time.Time
+	store               *store.Store
+	jwtSecret           string
+	staticDir           string
+	startedAt           time.Time
+	limiter             *loginLimiter
+	allowedOrigins      map[string]bool
+	custJobsMu          sync.RWMutex
+	custJobs            map[int64]*quarkCustomerJob
+	skillProvisionLocks sync.Map
 }
 
 func New(st *store.Store, jwtSecret, staticDir string) *Server {
+	origins := map[string]bool{}
+	for _, raw := range strings.Split(os.Getenv("ALLOWED_ORIGINS"), ",") {
+		if v := strings.TrimSpace(raw); v != "" {
+			origins[v] = true
+		}
+	}
 	return &Server{
-		store:     st,
-		jwtSecret: jwtSecret,
-		staticDir: staticDir,
-		startedAt: time.Now(),
+		store:          st,
+		jwtSecret:      jwtSecret,
+		staticDir:      staticDir,
+		startedAt:      time.Now(),
+		limiter:        newLoginLimiter(),
+		allowedOrigins: origins,
+		custJobs:       make(map[int64]*quarkCustomerJob),
 	}
 }
 
@@ -61,7 +164,7 @@ func writeErr(w http.ResponseWriter, httpCode int, msg string) {
 
 func decodeJSON(r *http.Request, dst interface{}) error {
 	defer r.Body.Close()
-	return json.NewDecoder(r.Body).Decode(dst)
+	return json.NewDecoder(io.LimitReader(r.Body, 16<<20)).Decode(dst)
 }
 
 func getClaims(r *http.Request) *auth.Claims {
@@ -71,9 +174,45 @@ func getClaims(r *http.Request) *auth.Claims {
 	return nil
 }
 
-func corsMiddleware(next http.Handler) http.Handler {
+func extractClientIP(r *http.Request) string {
+	remoteHost := strings.TrimSpace(r.RemoteAddr)
+	if host, _, err := net.SplitHostPort(remoteHost); err == nil && host != "" {
+		remoteHost = host
+	}
+	// 仅当直连来源为本机回环或内网可信反代时，才读取反代透传的真实客户端 IP，防止公网直连伪造请求头绕过限流
+	if ip := net.ParseIP(remoteHost); ip != nil && (ip.IsLoopback() || ip.IsPrivate()) {
+		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" && net.ParseIP(xri) != nil {
+			return xri
+		}
+		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+			parts := strings.Split(xff, ",")
+			for i := len(parts) - 1; i >= 0; i-- {
+				cand := strings.TrimSpace(parts[i])
+				if cand != "" && net.ParseIP(cand) != nil {
+					return cand
+				}
+			}
+		}
+	}
+	return remoteHost
+}
+
+func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		origin := strings.TrimSpace(r.Header.Get("Origin"))
+		if len(s.allowedOrigins) > 0 {
+			if origin != "" && s.allowedOrigins[origin] {
+				w.Header().Set("Access-Control-Allow-Origin", origin)
+				w.Header().Set("Vary", "Origin")
+			}
+		} else if origin != "" {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+			w.Header().Set("Vary", "Origin")
+		} else {
+			w.Header().Set("Access-Control-Allow-Origin", "*")
+		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization")
 		if r.Method == http.MethodOptions {
@@ -84,12 +223,12 @@ func corsMiddleware(next http.Handler) http.Handler {
 	})
 }
 
-// requireAuth 校验登录状态并实时同步数据库中的最新角色与业务线归属
+// requireAuth 校验登录状态并实时同步数据库中的最新角色、令牌版本与业务线归属
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		hdr := r.Header.Get("Authorization")
 		token := strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
-		if token == "" {
+		if token == "" && r.Method == http.MethodGet {
 			token = strings.TrimSpace(r.URL.Query().Get("token"))
 		}
 		if token == "" {
@@ -106,6 +245,10 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			writeErr(w, http.StatusUnauthorized, "账号不存在或已被停用")
 			return
 		}
+		if claims.TokenVer != user.TokenVersion {
+			writeErr(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
+			return
+		}
 		claims.Role = user.Role
 		claims.BizLine = user.BizLine
 		claims.DeptCode = user.DeptCode
@@ -117,12 +260,57 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-// requirePlatformAdmin 仅允许平台管理部（admin）访问（严格隔离数据中心、技术中心与系统管理）
+// requirePlatformAdmin 仅允许平台管理部（admin）访问（严格隔离技术中心与系统管理）
 func (s *Server) requirePlatformAdmin(next http.HandlerFunc) http.HandlerFunc {
 	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
 		claims := getClaims(r)
 		if claims == nil || claims.Role != "admin" {
-			writeErr(w, http.StatusForbidden, "仅平台管理部管理员有权访问数据中心、技术中心或系统管理")
+			writeErr(w, http.StatusForbidden, "仅平台管理部管理员有权访问技术中心或系统管理")
+			return
+		}
+		next(w, r)
+	})
+}
+
+// userHasAnyAiEnabledProject 判断业务负责人名下是否至少有一个已开启 AI 效能服务的项目
+func (s *Server) userHasAnyAiEnabledProject(claims *auth.Claims) bool {
+	if claims == nil {
+		return false
+	}
+	if claims.Role == "admin" {
+		return true
+	}
+	regs, err := s.store.ListProjectRegistry()
+	if err != nil {
+		return true
+	}
+	for _, reg := range regs {
+		if reg.AiEnabled && claims.HasProject(reg.ProjectKey) {
+			return true
+		}
+	}
+	return false
+}
+
+// requireAiCenterAccess 允许平台管理部（admin）及内部业务线负责人（非供应商 biz_lead）访问 AI 效能中心
+func (s *Server) requireAiCenterAccess(next http.HandlerFunc) http.HandlerFunc {
+	return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+		claims := getClaims(r)
+		if claims == nil {
+			writeErr(w, http.StatusUnauthorized, "未登录")
+			return
+		}
+		if claims.Role == "admin" {
+			next(w, r)
+			return
+		}
+		isSupplier := claims.BizLine == "quark_supplier" || claims.OrgID > 1
+		if isSupplier || claims.Role != "biz_lead" {
+			writeErr(w, http.StatusForbidden, "仅平台管理部管理员或内部业务线负责人有权访问 AI 效能中心")
+			return
+		}
+		if !(r.Method == http.MethodGet && r.URL.Path == "/api/datacenter/projects") && !s.userHasAnyAiEnabledProject(claims) {
+			writeErr(w, http.StatusForbidden, "您所负责的业务项目暂未开通 AI 效能服务，请联系平台管理部开启")
 			return
 		}
 		next(w, r)
@@ -156,6 +344,52 @@ func (s *Server) requireBiz(bizLine string, allowedBizRoles ...string) func(http
 			}
 			next(w, r)
 		})
+	}
+}
+
+// requireInternalBiz 仅允许平台管理部（admin）或内部业务线团队访问（严格拦截外部合作供应商越权审核/上架/物理删除）
+func (s *Server) requireInternalBiz(bizLine string, allowedBizRoles ...string) func(http.HandlerFunc) http.HandlerFunc {
+	roleSet := make(map[string]bool, len(allowedBizRoles))
+	for _, r := range allowedBizRoles {
+		roleSet[r] = true
+	}
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			claims := getClaims(r)
+			if claims == nil {
+				writeErr(w, http.StatusUnauthorized, "未登录")
+				return
+			}
+			if claims.Role == "admin" {
+				next(w, r)
+				return
+			}
+			isSupplier := claims.BizLine == "quark_supplier" || claims.DeptCode == "supplier" || claims.OrgID > 1
+			if isSupplier {
+				writeErr(w, http.StatusForbidden, "外部合作供应商无此审核、发布或删除权限")
+				return
+			}
+			if !claims.HasProject(bizLine) {
+				writeErr(w, http.StatusForbidden, "无权跨业务部访问其他业务板块数据")
+				return
+			}
+			if len(roleSet) > 0 && !roleSet[claims.Role] {
+				writeErr(w, http.StatusForbidden, "当前运营岗位无此审核或管理权限")
+				return
+			}
+			next(w, r)
+		})
+	}
+}
+
+func (s *Server) demoteBookOnLowPrivEdit(claims *auth.Claims, isSupplier bool, existing *model.Book) {
+	if existing == nil {
+		return
+	}
+	if isSupplier || (claims != nil && claims.Role == "biz_uploader") {
+		if existing.PublishedToMeituan || existing.AuditStatus == "approved" {
+			_ = s.store.DemoteBookToPending(existing.BookID)
+		}
 	}
 }
 
@@ -219,13 +453,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /chapter/content", s.withMeituanSign("/chapter/content", s.handleMeituanChapterContent))
 
 	// 2. 认证与个人中心（全员通用）
+	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
+		writeOK(w, map[string]string{"status": "ok"})
+	})
 	mux.HandleFunc("GET /api/health", func(w http.ResponseWriter, _ *http.Request) {
 		writeOK(w, map[string]string{"status": "ok"})
 	})
-	mux.HandleFunc("POST /api/login/account", s.handleProLogin)
-	mux.HandleFunc("POST /api/login/outLogin", func(w http.ResponseWriter, _ *http.Request) {
-		writeOK(w, map[string]interface{}{})
+	mux.HandleFunc("GET /api/ready", func(w http.ResponseWriter, _ *http.Request) {
+		if err := s.store.Ping(); err != nil {
+			writeErr(w, http.StatusServiceUnavailable, "数据库未就绪")
+			return
+		}
+		writeOK(w, map[string]any{"status": "ready", "uptimeSec": int64(time.Since(s.startedAt).Seconds())})
 	})
+	mux.HandleFunc("POST /api/login/account", s.handleProLogin)
+	mux.HandleFunc("POST /api/login/outLogin", s.handleOutLogin)
 	mux.HandleFunc("GET /api/currentUser", s.requireAuth(s.handleProCurrentUser))
 	mux.HandleFunc("GET /api/accountSettingCurrentUser", s.requireAuth(s.handleProCurrentUser))
 	mux.HandleFunc("GET /api/notices", s.requireAuth(func(w http.ResponseWriter, _ *http.Request) {
@@ -240,12 +482,23 @@ func (s *Server) Handler() http.Handler {
 
 	// 4. 美团-小说业务（仅平台管理部 或 meituan_novel 业务部）
 	mtAll := s.requireBiz("meituan_novel", "biz_lead", "biz_auditor", "biz_uploader")
-	mtAudit := s.requireBiz("meituan_novel", "biz_lead", "biz_auditor")
-	mtLead := s.requireBiz("meituan_novel", "biz_lead")
+	mtAudit := s.requireInternalBiz("meituan_novel", "biz_lead", "biz_auditor")
+	mtLead := s.requireInternalBiz("meituan_novel", "biz_lead")
 
 	mux.HandleFunc("GET /api/books", mtAll(s.handleListBooks))
 	mux.HandleFunc("POST /api/books", mtAll(s.handleSaveBook))
+	mux.HandleFunc("POST /api/books/import-excel", mtAll(s.handleImportBooksExcel))
+	mux.HandleFunc("POST /api/books/scrape-url", mtAll(s.handleScrapeBookURL))
+	mux.HandleFunc("POST /api/books/batch-action", mtAudit(s.handleBatchBooksAction))
+	mux.HandleFunc("POST /api/books/batch-pricing", mtAudit(s.handleBatchBookPricing))
+	mux.HandleFunc("GET /api/books/export.xlsx", mtAudit(s.handleExportBooksXlsx))
+	mux.HandleFunc("GET /api/books/export-txt.zip", mtAll(s.handleExportBooksTxtZip))
 	mux.HandleFunc("PUT /api/books/{bookId}", mtAll(s.handleUpdateBook))
+	mux.HandleFunc("POST /api/books/{bookId}/rescrape", mtAll(s.handleRescrapeBook))
+	mux.HandleFunc("POST /api/books/{bookId}/import-txt", mtAll(s.handleImportBookTxt))
+	mux.HandleFunc("POST /api/books/{bookId}/pricing-node", mtAll(s.handleSetBookPricingNode))
+	mux.HandleFunc("GET /api/books/{bookId}/meituan-check", mtAll(s.handleCheckBookMeituan))
+	mux.HandleFunc("GET /api/books/{bookId}/export.txt", mtAll(s.handleExportBookTxt))
 	mux.HandleFunc("PATCH /api/books/{bookId}/publish", mtAudit(s.handlePublishBook))
 	mux.HandleFunc("PATCH /api/books/{bookId}/audit", mtAudit(s.handleAuditBook))
 	mux.HandleFunc("DELETE /api/books/{bookId}", mtLead(s.handleDeleteBook))
@@ -310,6 +563,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/quark/accounts/{id}/review", qkAudit(s.handleSingleReviewAccount))
 	mux.HandleFunc("POST /api/quark/accounts/{id}/review-revert", qkAudit(s.handleRevertReviewAccount))
 	mux.HandleFunc("GET /api/quark/review-logs", qkAll(s.handleListQuarkReviewLogs))
+	mux.HandleFunc("GET /api/quark/review-logs.xlsx", qkAll(s.handleExportQuarkReviewLogsXlsx))
 
 	mux.HandleFunc("POST /api/quark/exports", qkAudit(s.handleCreateQuarkDeliveryExport))
 	mux.HandleFunc("GET /api/quark/exports", qkAudit(s.handleListQuarkDeliveryExports))
@@ -332,12 +586,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/quark/authorizations/{id}/audit", qkAudit(s.handleAuditQuarkAuth))
 	mux.HandleFunc("GET /api/quark/authorizations/{id}/events", qkAll(s.handleListQuarkAuthEvents))
 	mux.HandleFunc("DELETE /api/quark/authorizations/{id}", qkLead(s.handleDeleteQuarkAuth))
-	mux.HandleFunc("GET /api/quark/screenshots/{name}", qkAll(s.handleServeQuarkScreenshot))
 
 	mux.HandleFunc("GET /api/quark/template.xlsx", qkAll(s.handleQuarkSupplierTemplate))
 	mux.HandleFunc("GET /api/quark/customer-template.xlsx", qkAudit(s.handleQuarkCustomerTemplate))
 	mux.HandleFunc("POST /api/quark/import/supplier", qkAll(s.handleQuarkImportSupplier))
 	mux.HandleFunc("POST /api/quark/import/customer", qkAudit(s.handleQuarkImportCustomer))
+	mux.HandleFunc("GET /api/quark/customer/jobs/{id}", qkAudit(s.handleGetQuarkCustomerJob))
 	mux.HandleFunc("GET /api/quark/export.xlsx", qkAll(s.handleQuarkExportXlsx))
 	mux.HandleFunc("POST /api/quark/calibrate-high-value", qkAudit(s.handleQuarkCalibrateHV))
 	mux.HandleFunc("POST /api/quark/calibrate-account-level", qkAudit(s.handleQuarkCalibrateLevel))
@@ -397,31 +651,89 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/biz/{bizLine}/rules", bizInternalAudit(s.handleSaveBizRules))
 	mux.HandleFunc("GET /api/biz/{bizLine}/dashboard", bizRead(s.handleGetBizDashboard))
 
-	// 6. 数据中心（中台：真实文件上传与技能包管理 —— 严格仅平台管理部 admin 可见可操作）
-	mux.HandleFunc("GET /api/datacenter/skills", s.requirePlatformAdmin(s.handleListSkills))
-	mux.HandleFunc("POST /api/datacenter/skills", s.requirePlatformAdmin(s.handleSaveSkill))
-	mux.HandleFunc("PUT /api/datacenter/skills/{id}", s.requirePlatformAdmin(s.handleSaveSkill))
-	mux.HandleFunc("GET /api/datacenter/skills/{id}/file", s.requirePlatformAdmin(s.handleReadSkillFile))
-	mux.HandleFunc("GET /api/datacenter/skills/{id}/download", s.requirePlatformAdmin(s.handleDownloadSkillZip))
-	mux.HandleFunc("DELETE /api/datacenter/skills/{id}", s.requirePlatformAdmin(s.handleDeleteSkill))
+	// 5D. 统一跨业务供应商治理接口（支持一机构签约多子项目 & 成员多子项目授权）
+	mux.HandleFunc("POST /api/governance/orgs", s.requireAuth(s.handleSaveGovernanceOrg))
+	mux.HandleFunc("PUT /api/governance/orgs/{id}", s.requireAuth(s.handleSaveGovernanceOrg))
+	mux.HandleFunc("DELETE /api/governance/orgs/{id}", s.requireAuth(s.handleDeleteGovernanceOrg))
+	mux.HandleFunc("POST /api/governance/supplier-users", s.requireAuth(s.handleSaveGovernanceSupplierUser))
+	mux.HandleFunc("PUT /api/governance/supplier-users/{id}", s.requireAuth(s.handleSaveGovernanceSupplierUser))
+	mux.HandleFunc("PUT /api/governance/supplier-users/{id}/reset-password", s.requireAuth(s.handleResetGovernanceSupplierPassword))
+	mux.HandleFunc("DELETE /api/governance/supplier-users/{id}", s.requireAuth(s.handleDeleteGovernanceSupplierUser))
 
-	mux.HandleFunc("GET /api/datacenter/materials", s.requirePlatformAdmin(s.handleListMaterials))
-	mux.HandleFunc("POST /api/datacenter/materials", s.requirePlatformAdmin(s.handleSaveMaterial))
-	mux.HandleFunc("PUT /api/datacenter/materials/{id}", s.requirePlatformAdmin(s.handleSaveMaterial))
-	mux.HandleFunc("GET /api/datacenter/materials/{id}/download", s.requirePlatformAdmin(s.handleDownloadMaterial))
-	mux.HandleFunc("DELETE /api/datacenter/materials/{id}", s.requirePlatformAdmin(s.handleDeleteMaterial))
+	// 5E. 全平台统一业务规则、多业务动态导入模板与多业务数据底库治理接口
+	mux.HandleFunc("GET /api/governance/rules-overview", s.requireAuth(s.handleGovernanceRulesOverview))
+	mux.HandleFunc("GET /api/governance/templates/{bizLine}/{kind}/download", s.requireAuth(s.handleDownloadBizTemplate))
+	mux.HandleFunc("POST /api/governance/templates/{bizLine}/{kind}/inspect", s.requireAuth(s.handleInspectBizTemplate))
+	mux.HandleFunc("PUT /api/governance/templates/{bizLine}/{kind}", s.requireAuth(s.handlePublishBizTemplate))
+	mux.HandleFunc("GET /api/governance/databank/summary", s.requireAuth(s.handleGovernanceDatabankSummary))
+	mux.HandleFunc("GET /api/governance/databank/items", s.requireAuth(s.handleListGovernanceDatabankItems))
+	mux.HandleFunc("POST /api/governance/databank/{bizLine}/import", s.requireAuth(s.handleImportGovernanceDatabank))
+	mux.HandleFunc("POST /api/governance/databank/{bizLine}/dedup-check.xlsx", s.requireAuth(s.handleGovernanceDedupCheckXlsx))
+	mux.HandleFunc("GET /api/governance/databank/export.xlsx", s.requireAuth(s.handleExportGovernanceDatabankXlsx))
+	mux.HandleFunc("DELETE /api/governance/databank/{bizLine}/items/{id}", s.requireAuth(s.handleDeleteGovernanceDatabankItem))
 
-	// 8. 技术中心（API 密钥仓、网关配置与接口联调日志 —— 严格仅平台管理部 admin 可见可操作！）
+	// 6. AI效能中心（Skill技能、AI数据库、Tools自动装配与内部小Agent —— 平台管理员 + 内部业务线负责人按项目隔离访问）
+	mux.HandleFunc("GET /api/datacenter/projects", s.requireAiCenterAccess(s.handleListAiProjects))
+	mux.HandleFunc("PUT /api/datacenter/projects/{projectKey}", s.requirePlatformAdmin(s.handleUpdateAiProject))
+	mux.HandleFunc("GET /api/datacenter/skills", s.requireAiCenterAccess(s.handleListSkills))
+	mux.HandleFunc("POST /api/datacenter/skills", s.requireAiCenterAccess(s.handleSaveSkill))
+	mux.HandleFunc("PUT /api/datacenter/skills/{id}", s.requireAiCenterAccess(s.handleSaveSkill))
+	mux.HandleFunc("GET /api/datacenter/skills/{id}/file", s.requireAiCenterAccess(s.handleReadSkillFile))
+	mux.HandleFunc("GET /api/datacenter/skills/{id}/download", s.requireAiCenterAccess(s.handleDownloadSkillZip))
+	mux.HandleFunc("POST /api/datacenter/skills/{id}/provision", s.requireAiCenterAccess(s.handleProvisionSkill))
+	mux.HandleFunc("DELETE /api/datacenter/skills/{id}", s.requireAiCenterAccess(s.handleDeleteSkill))
+
+	mux.HandleFunc("GET /api/datacenter/materials", s.requireAiCenterAccess(s.handleListMaterials))
+	mux.HandleFunc("POST /api/datacenter/materials", s.requireAiCenterAccess(s.handleSaveMaterial))
+	mux.HandleFunc("PUT /api/datacenter/materials/{id}", s.requireAiCenterAccess(s.handleSaveMaterial))
+	mux.HandleFunc("GET /api/datacenter/materials/{id}/download", s.requireAiCenterAccess(s.handleDownloadMaterial))
+	mux.HandleFunc("DELETE /api/datacenter/materials/{id}", s.requireAiCenterAccess(s.handleDeleteMaterial))
+
+	mux.HandleFunc("GET /api/datacenter/runtime-info", s.requireAiCenterAccess(s.handleGetAiRuntimeInfo))
+	mux.HandleFunc("POST /api/datacenter/agent/run", s.requireAiCenterAccess(s.handleRunInternalAgent))
+
+	// 8. API 中心（外部模型站点池、核心模型目录、异步任务、开放接口凭证与审计日志）
 	mux.HandleFunc("GET /api/tech/keys", s.requirePlatformAdmin(s.handleListTechKeys))
 	mux.HandleFunc("POST /api/tech/keys", s.requirePlatformAdmin(s.handleSaveTechKey))
 	mux.HandleFunc("PUT /api/tech/keys/{id}", s.requirePlatformAdmin(s.handleSaveTechKey))
 	mux.HandleFunc("DELETE /api/tech/keys/{id}", s.requirePlatformAdmin(s.handleDeleteTechKey))
+	mux.HandleFunc("POST /api/tech/keys/generate-openapi", s.requirePlatformAdmin(s.handleGenerateOpenApiToken))
+
+	mux.HandleFunc("GET /api/tech/ai/sites", s.requirePlatformAdmin(s.handleListAiSites))
+	mux.HandleFunc("POST /api/tech/ai/sites", s.requirePlatformAdmin(s.handleSaveAiSite))
+	mux.HandleFunc("PUT /api/tech/ai/sites/{id}", s.requirePlatformAdmin(s.handleSaveAiSite))
+	mux.HandleFunc("DELETE /api/tech/ai/sites/{id}", s.requirePlatformAdmin(s.handleDeleteAiSite))
+	mux.HandleFunc("POST /api/tech/ai/sites/{id}/probe", s.requirePlatformAdmin(s.handleProbeAiSite))
+	mux.HandleFunc("POST /api/tech/ai/sites/sync-yuntu", s.requirePlatformAdmin(s.handleSyncYuntuSites))
+
+	mux.HandleFunc("GET /api/tech/ai/models", s.requirePlatformAdmin(s.handleListAiModels))
+	mux.HandleFunc("POST /api/tech/ai/models", s.requirePlatformAdmin(s.handleSaveAiModel))
+	mux.HandleFunc("PUT /api/tech/ai/models/{id}", s.requirePlatformAdmin(s.handleSaveAiModel))
+	mux.HandleFunc("DELETE /api/tech/ai/models/{id}", s.requirePlatformAdmin(s.handleDeleteAiModel))
+
+	mux.HandleFunc("POST /api/tech/ai/invoke", s.requirePlatformAdmin(s.handleTechAiInvoke))
+	mux.HandleFunc("GET /api/tech/ai/tasks", s.requirePlatformAdmin(s.handleListAiTasks))
+	mux.HandleFunc("GET /api/tech/ai/tasks/{taskId}", s.requirePlatformAdmin(s.handleGetAiTask))
+
+	// 8B. 本平台对外/内部通用开放接口 (/api/open/v1/*)
+	mux.HandleFunc("GET /api/open/v1/models", s.requireOpenAPIAccess(s.handleOpenListModels))
+	mux.HandleFunc("POST /api/open/v1/chat/completions", s.requireOpenAPIAccess(s.handleOpenChatCompletions))
+	mux.HandleFunc("POST /api/open/v1/images/generations", s.requireOpenAPIAccess(s.handleOpenImageGenerations))
+	mux.HandleFunc("POST /api/open/v1/videos/generations", s.requireOpenAPIAccess(s.handleOpenVideoGenerations))
+	mux.HandleFunc("GET /api/open/v1/tasks/{taskId}", s.requireOpenAPIAccess(s.handleOpenGetTask))
+	mux.HandleFunc("GET /api/open/v1/files/{name}", s.handleServeOpenAiFile)
 
 	mux.HandleFunc("GET /api/config", s.requirePlatformAdmin(s.handleGetConfig))
 	mux.HandleFunc("PUT /api/config", s.requirePlatformAdmin(s.handleUpdateConfig))
 	mux.HandleFunc("POST /api/debug/sign", s.requirePlatformAdmin(s.handleDebugSign))
 	mux.HandleFunc("GET /api/logs", s.requirePlatformAdmin(s.handleListLogs))
 	mux.HandleFunc("DELETE /api/logs", s.requirePlatformAdmin(s.handleClearLogs))
+
+	// 8C. 平台拉取网关配置与美团标准 Markdown 对接文档预览/下载（仅平台管理部可见）
+	mux.HandleFunc("GET /api/tech/platform/configs", s.requirePlatformAdmin(s.handleListPlatformPullConfigs))
+	mux.HandleFunc("PUT /api/tech/platform/configs/{bizLine}", s.requirePlatformAdmin(s.handleSavePlatformPullConfig))
+	mux.HandleFunc("GET /api/tech/platform/configs/{bizLine}/doc", s.requirePlatformAdmin(s.handleGetPlatformPullDoc))
+	mux.HandleFunc("GET /api/tech/platform/configs/{bizLine}/doc.md", s.requirePlatformAdmin(s.handleDownloadPlatformPullDoc))
 
 	// 9. 系统管理（部门与账号权限管理 + 全平台供应商统计 + 服务器监控 + 全平台操作日志 —— 严格仅平台管理部 admin 可见！）
 	mux.HandleFunc("GET /api/admin/suppliers-overview", s.requirePlatformAdmin(s.handleAdminSuppliersOverview))
@@ -449,7 +761,7 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 
-	return corsMiddleware(mux)
+	return s.securityMiddleware(mux)
 }
 
 // ==================== 认证与个人中心 ====================
@@ -470,18 +782,18 @@ func toProCurrentUser(u *model.User, supplierName string) map[string]interface{}
 	}
 
 	return map[string]interface{}{
-		"name":        u.Nickname,
-		"username":    u.Username,
-		"avatar":      avatar,
-		"avatarColor": u.AvatarColor,
-		"userid":      strconv.FormatInt(u.ID, 10),
-		"email":       u.Email,
-		"signature":   u.Bio,
-		"profile":     u.Bio,
-		"title":       u.Title,
-		"department":  u.Department,
-		"group":       group,
-		"access":      u.Role,
+		"name":            u.Nickname,
+		"username":        u.Username,
+		"avatar":          avatar,
+		"avatarColor":     u.AvatarColor,
+		"userid":          strconv.FormatInt(u.ID, 10),
+		"email":           u.Email,
+		"signature":       u.Bio,
+		"profile":         u.Bio,
+		"title":           u.Title,
+		"department":      u.Department,
+		"group":           group,
+		"access":          u.Role,
 		"role":            u.Role,
 		"bizLine":         u.BizLine,
 		"deptCode":        u.DeptCode,
@@ -489,17 +801,29 @@ func toProCurrentUser(u *model.User, supplierName string) map[string]interface{}
 		"deptAllProjects": u.DeptAllProjects,
 		"allowedProjects": u.AllowedProjects,
 		"orgId":           u.OrgID,
-		"orgName":     u.OrgName,
-		"groupId":     u.GroupID,
-		"groupName":   u.GroupName,
-		"country":     "China",
-		"phone":       u.Phone,
-		"lastLoginAt": u.LastLoginAt,
+		"orgName":         u.OrgName,
+		"groupId":         u.GroupID,
+		"groupName":       u.GroupName,
+		"mustChangePwd":   u.MustChangePwd,
+		"country":         "China",
+		"phone":           u.Phone,
+		"lastLoginAt":     u.LastLoginAt,
 		"tags": []map[string]string{
 			{"key": "0", "label": u.Department},
 			{"key": "1", "label": u.Title},
 		},
 	}
+}
+
+func (s *Server) handleOutLogin(w http.ResponseWriter, r *http.Request) {
+	hdr := r.Header.Get("Authorization")
+	token := strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
+	if token != "" {
+		if claims, err := auth.ParseToken(s.jwtSecret, token); err == nil && claims != nil {
+			s.store.BumpUserTokenVersion(claims.UserID)
+		}
+	}
+	writeOK(w, map[string]interface{}{})
 }
 
 func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
@@ -519,6 +843,18 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	uname := strings.TrimSpace(req.Username)
+	clientIP := extractClientIP(r)
+	if allowed, waitMins := s.limiter.check(uname, clientIP); !allowed {
+		writeJSON(w, http.StatusOK, map[string]interface{}{
+			"status":           "error",
+			"type":             "account",
+			"currentAuthority": "guest",
+			"errorMessage":     fmt.Sprintf("登录失败次数过多，请 %d 分钟后再试", waitMins),
+			"success":          true,
+		})
+		return
+	}
+
 	var user *model.User
 	u, err := s.store.GetUserByUsername(uname)
 	if (err != nil || u == nil) && uname != "" {
@@ -529,6 +865,7 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if user == nil || user.Status != 1 {
+		s.limiter.recordFailure(uname, clientIP)
 		writeJSON(w, http.StatusOK, map[string]interface{}{
 			"status":           "error",
 			"type":             "account",
@@ -538,8 +875,12 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.limiter.clear(uname, clientIP)
+	if !auth.IsBcryptHash(user.Password) {
+		s.store.UpgradeUserPasswordHash(user.ID, req.Password)
+	}
 	s.store.TouchUserLogin(user.ID)
-	token, err := auth.SignToken(s.jwtSecret, user.ID, user.Username, user.Role, user.BizLine)
+	token, err := auth.SignTokenWithVer(s.jwtSecret, user.ID, user.Username, user.Role, user.BizLine, user.TokenVersion)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "签发登录令牌失败")
 		return
@@ -550,6 +891,7 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 		"type":             "account",
 		"currentAuthority": user.Role,
 		"bizLine":          user.BizLine,
+		"mustChangePwd":    user.MustChangePwd,
 		"token":            token,
 		"success":          true,
 	})
@@ -563,7 +905,32 @@ func (s *Server) handleProCurrentUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cfg, _ := s.store.GetConfig()
-	writeOK(w, toProCurrentUser(user, cfg.SupplierName))
+	res := toProCurrentUser(user, cfg.SupplierName)
+	s.attachUserAiContext(user, res)
+	writeOK(w, res)
+}
+
+func (s *Server) attachUserAiContext(u *model.User, res map[string]interface{}) {
+	if u == nil || res == nil {
+		return
+	}
+	regs, err := s.store.ListProjectRegistry()
+	if err != nil {
+		return
+	}
+	enabledProjects := make([]string, 0, len(regs))
+	capsMap := make(map[string][]string, len(regs))
+	for _, reg := range regs {
+		if u.Role != "admin" && !u.HasProject(reg.ProjectKey) {
+			continue
+		}
+		if reg.AiEnabled {
+			enabledProjects = append(enabledProjects, reg.ProjectKey)
+			capsMap[reg.ProjectKey] = reg.AiCapabilities
+		}
+	}
+	res["aiEnabledProjects"] = enabledProjects
+	res["projectAiCapabilities"] = capsMap
 }
 
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
@@ -587,7 +954,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "姓名/昵称不能为空")
 		return
 	}
-	updated, err := s.store.UpdateUserProfile(claims.UserID, req)
+	updated, err := s.store.UpdateUserProfile(claims.UserID, req, claims.Role == "admin")
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "更新个人资料失败")
 		return
@@ -689,12 +1056,12 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		req.Nickname = req.Username
 	}
 	if req.Username == "" || len(req.Password) < 6 {
-		writeErr(w, http.StatusBadRequest, "账号名称必填，且初始密码不少于 6 位")
+		writeErr(w, http.StatusBadRequest, "登录账号必填，且初始密码不少于 6 位")
 		return
 	}
 	created, err := s.store.CreateUser(req.User, req.Password)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if store.IsUniqueViolation(err) {
 			writeErr(w, http.StatusBadRequest, "该登录账号已存在")
 			return
 		}
@@ -718,6 +1085,10 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	if id == claims.UserID && req.Status == 0 {
 		writeErr(w, http.StatusBadRequest, "不能停用当前正在登录的自身账号")
+		return
+	}
+	if id == claims.UserID && req.Role != "" && req.Role != "admin" {
+		writeErr(w, http.StatusBadRequest, "不能取消当前正在登录超管自身的管理员角色")
 		return
 	}
 	updated, err := s.store.AdminUpdateUser(id, req)
@@ -744,6 +1115,9 @@ func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request
 	if err := s.store.UpdateUserPassword(id, req.NewPassword); err != nil {
 		writeErr(w, http.StatusInternalServerError, "重置密码失败")
 		return
+	}
+	if target, err := s.store.GetUserByID(id); err == nil && target != nil {
+		s.limiter.clearUsername(target.Username)
 	}
 	writeOK(w, nil)
 }
@@ -820,12 +1194,22 @@ func (s *Server) handleSaveBook(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "bookId 与 bookName 不能为空")
 		return
 	}
+	if existing, _ := s.store.GetBook(b.BookID); existing != nil {
+		writeErr(w, http.StatusConflict, "书号 "+b.BookID+" 已存在，请更换书号或在书籍列表中编辑")
+		return
+	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	claims := getClaims(r)
 	if rules, err := s.store.GetBizRuleConfig("meituan_novel"); err == nil {
 		if hit := store.CheckForbiddenWords(rules.ForbiddenWords, b.BookName, b.Introduction, b.Keyword); hit != "" {
 			writeErr(w, http.StatusBadRequest, "书籍名称或简介命中业务违禁词规则：「"+hit+"」，请修改后提交")
 			return
+		}
+		if rules.EnableDatabankDedup {
+			if dup, detail := s.store.CheckBizDatabankSubmission("meituan_novel", b.BookID, b.BookName, b.AuthorName, "", ""); dup {
+				writeErr(w, http.StatusBadRequest, "该书目命中美团小说历史查重底库（「"+detail+"」），已自动拦截重复立项")
+				return
+			}
 		}
 	}
 	b.OrgID = orgID
@@ -853,15 +1237,36 @@ func (s *Server) handleUpdateBook(w http.ResponseWriter, r *http.Request) {
 	}
 	b.BookID = r.PathValue("bookId")
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	claims := getClaims(r)
 	existing, _ := s.store.GetBook(b.BookID)
-	if existing != nil && isSupplier && existing.OrgID != orgID {
+	if existing == nil {
+		writeErr(w, http.StatusNotFound, "书籍不存在")
+		return
+	}
+	if isSupplier && existing.OrgID != orgID {
 		writeErr(w, http.StatusForbidden, "无权修改其他供应商机构名下的书籍")
 		return
+	}
+	b.OrgID = existing.OrgID
+	b.OrgName = existing.OrgName
+	b.UploaderName = existing.UploaderName
+	if isSupplier || (claims != nil && claims.Role == "biz_uploader") {
+		b.PublishedToMeituan = false
+		b.AuditStatus = "pending"
+	} else {
+		b.PublishedToMeituan = existing.PublishedToMeituan
+		b.AuditStatus = existing.AuditStatus
 	}
 	if rules, err := s.store.GetBizRuleConfig("meituan_novel"); err == nil {
 		if hit := store.CheckForbiddenWords(rules.ForbiddenWords, b.BookName, b.Introduction, b.Keyword); hit != "" {
 			writeErr(w, http.StatusBadRequest, "书籍内容命中业务违禁词规则：「"+hit+"」，请修改后保存")
 			return
+		}
+		if rules.EnableDatabankDedup && (!strings.EqualFold(existing.BookName, b.BookName) || !strings.EqualFold(existing.AuthorName, b.AuthorName)) {
+			if dup, detail := s.store.CheckBizDatabankSubmission("meituan_novel", b.BookID, b.BookName, b.AuthorName, "", ""); dup {
+				writeErr(w, http.StatusBadRequest, "该书目命中美团小说历史查重底库（「"+detail+"」），已自动拦截")
+				return
+			}
 		}
 	}
 	if err := s.store.SaveBook(b); err != nil {
@@ -898,6 +1303,11 @@ func (s *Server) handlePublishBook(w http.ResponseWriter, r *http.Request) {
 				writeErr(w, http.StatusBadRequest, fmt.Sprintf("业务规则要求至少 %d 章方可上架美团（当前 %d 章）", rules.MinPublishChapters, existing.ChapterCount))
 				return
 			}
+		}
+		chs, _ := s.store.ListChapters(bookID)
+		if issues := ValidateBookForMeituan(*existing, chs); len(issues) > 0 {
+			writeErr(w, http.StatusBadRequest, "书籍尚不符合美团接口发布规范："+strings.Join(issues, "；"))
+			return
 		}
 	}
 	if err := s.store.SetBookPublish(bookID, req.Published); err != nil {
@@ -995,11 +1405,15 @@ func (s *Server) handleListVolumes(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSaveVolume(w http.ResponseWriter, r *http.Request) {
 	bookID := r.PathValue("bookId")
 	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
-	if isSupplier {
-		if existing, _ := s.store.GetBook(bookID); existing != nil && existing.OrgID != orgID {
-			writeErr(w, http.StatusForbidden, "无权操作其他供应商书籍分卷")
-			return
-		}
+	claims := getClaims(r)
+	existing, _ := s.store.GetBook(bookID)
+	if existing == nil {
+		writeErr(w, http.StatusNotFound, "书籍不存在")
+		return
+	}
+	if isSupplier && existing.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权操作其他供应商书籍分卷")
+		return
 	}
 	var v model.Volume
 	if err := decodeJSON(r, &v); err != nil {
@@ -1014,6 +1428,7 @@ func (s *Server) handleSaveVolume(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "保存卷信息失败")
 		return
 	}
+	s.demoteBookOnLowPrivEdit(claims, isSupplier, existing)
 	writeOK(w, v)
 }
 
@@ -1054,8 +1469,13 @@ func (s *Server) handleListChapters(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleSaveChapter(w http.ResponseWriter, r *http.Request) {
 	bookID := r.PathValue("bookId")
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	claims := getClaims(r)
 	existing, _ := s.store.GetBook(bookID)
-	if existing != nil && isSupplier && existing.OrgID != orgID {
+	if existing == nil {
+		writeErr(w, http.StatusNotFound, "书籍不存在")
+		return
+	}
+	if isSupplier && existing.OrgID != orgID {
 		writeErr(w, http.StatusForbidden, "无权编辑其他供应商书籍章节")
 		return
 	}
@@ -1082,7 +1502,8 @@ func (s *Server) handleSaveChapter(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "保存章节失败: "+err.Error())
 		return
 	}
-	s.store.RecordBizLog("meituan_novel", orgID, orgName, uid, actorName, "保存章节", c.ChapterName, "bookId="+bookID)
+	s.demoteBookOnLowPrivEdit(claims, isSupplier, existing)
+	s.store.RecordBizLog("meituan_novel", existing.OrgID, orgName, uid, actorName, "保存章节", c.ChapterName, "bookId="+bookID)
 	saved, _ := s.store.GetChapter(c.BookID, c.ChapterID)
 	writeOK(w, saved)
 }
@@ -1090,8 +1511,13 @@ func (s *Server) handleSaveChapter(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBatchChapters(w http.ResponseWriter, r *http.Request) {
 	bookID := r.PathValue("bookId")
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	claims := getClaims(r)
 	existing, _ := s.store.GetBook(bookID)
-	if existing != nil && isSupplier && existing.OrgID != orgID {
+	if existing == nil {
+		writeErr(w, http.StatusNotFound, "书籍不存在")
+		return
+	}
+	if isSupplier && existing.OrgID != orgID {
 		writeErr(w, http.StatusForbidden, "无权向其他供应商书籍导入章节")
 		return
 	}
@@ -1123,17 +1549,29 @@ func (s *Server) handleBatchChapters(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "批量导入章节失败: "+err.Error())
 		return
 	}
-	s.store.RecordBizLog("meituan_novel", orgID, orgName, uid, actorName, "批量拆章导入", bookID, fmt.Sprintf("成功导入 %d 章", count))
+	s.demoteBookOnLowPrivEdit(claims, isSupplier, existing)
+	s.store.RecordBizLog("meituan_novel", existing.OrgID, orgName, uid, actorName, "批量拆章导入", bookID, fmt.Sprintf("成功导入 %d 章", count))
 	writeOK(w, map[string]int{"imported": count})
 }
 
 func (s *Server) handleDeleteChapter(w http.ResponseWriter, r *http.Request) {
 	bookID := r.PathValue("bookId")
 	chapterID := r.PathValue("chapterId")
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	existing, _ := s.store.GetBook(bookID)
+	if existing == nil {
+		writeErr(w, http.StatusNotFound, "书籍不存在")
+		return
+	}
+	if isSupplier && existing.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权删除其他供应商名下的书籍章节")
+		return
+	}
 	if err := s.store.DeleteChapter(bookID, chapterID); err != nil {
 		writeErr(w, http.StatusInternalServerError, "删除章节失败")
 		return
 	}
+	s.store.RecordBizLog("meituan_novel", existing.OrgID, orgName, uid, actorName, "删除章节", existing.BookName, "bookId="+bookID+", chapterId="+chapterID)
 	writeOK(w, nil)
 }
 
@@ -1156,6 +1594,7 @@ func (s *Server) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "更新配置失败")
 		return
 	}
+	s.store.RecordBizLog("meituan_novel", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "美团小说供稿接口配置", fmt.Sprintf("更新网关 %s://%s（严格验签=%v）", cfg.Protocol, cfg.Host, cfg.StrictSignCheck))
 	writeOK(w, cfg)
 }
 

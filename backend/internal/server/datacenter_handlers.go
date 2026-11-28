@@ -5,6 +5,8 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"mime"
@@ -19,10 +21,14 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
 
 var safeCodeRe = regexp.MustCompile(`[^a-zA-Z0-9._-]+`)
+
+var allValidAiProjectKeys = []string{"quark_account", "meituan_novel", "jd_graphic", "jd_video"}
 
 func sanitizeSkillCode(raw string) string {
 	s := strings.TrimSpace(raw)
@@ -34,69 +40,299 @@ func sanitizeSkillCode(raw string) string {
 	return strings.ToLower(s)
 }
 
-// parseSkillMarkdown 解析 SKILL.md 的 YAML Frontmatter (name / description) 与完整正文
-func parseSkillMarkdown(text string) (name, desc, body string) {
+func userAllowedProjects(claims *auth.Claims) []string {
+	if claims == nil {
+		return nil
+	}
+	if claims.Role == "admin" {
+		return append([]string(nil), allValidAiProjectKeys...)
+	}
+	out := make([]string, 0, len(allValidAiProjectKeys))
+	for _, k := range allValidAiProjectKeys {
+		if claims.HasProject(k) {
+			out = append(out, k)
+		}
+	}
+	return out
+}
+
+func canViewScopedItem(claims *auth.Claims, scopeType string, projectKeys []string) bool {
+	if claims == nil {
+		return false
+	}
+	if claims.Role == "admin" {
+		return true
+	}
+	if scopeType == "global" || len(projectKeys) == 0 {
+		return true
+	}
+	for _, pk := range projectKeys {
+		if claims.HasProject(pk) {
+			return true
+		}
+	}
+	return false
+}
+
+func canManageScopedItem(claims *auth.Claims, scopeType string, projectKeys []string) (bool, string) {
+	if claims == nil {
+		return false, "未登录"
+	}
+	if claims.Role == "admin" {
+		return true, ""
+	}
+	if scopeType == "global" {
+		return false, "全局通用资产仅平台管理部可创建或修改，请选择您负责的具体业务项目"
+	}
+	if len(projectKeys) == 0 {
+		return false, "请至少选择一个您负责的业务项目"
+	}
+	for _, pk := range projectKeys {
+		if !claims.HasProject(pk) {
+			return false, "无权创建或修改未授权业务项目（" + pk + "）的资产"
+		}
+	}
+	return true, ""
+}
+
+type parsedSkillFrontmatter struct {
+	Name         string
+	Description  string
+	TriggerDesc  string
+	BuiltinTools []string
+	PipPackages  []string
+	NpmPackages  []string
+	SystemBins   []string
+	Body         string
+}
+
+func parseInlineList(val string) []string {
+	val = strings.TrimSpace(val)
+	val = strings.TrimPrefix(val, "[")
+	val = strings.TrimSuffix(val, "]")
+	if val == "" {
+		return nil
+	}
+	parts := strings.Split(val, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.Trim(strings.TrimSpace(p), `"'`)
+		if p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
+// parseSkillMarkdown 解析 SKILL.md 的 YAML Frontmatter (name/description/trigger/tools/dependencies) 与正文
+func parseSkillMarkdown(text string) parsedSkillFrontmatter {
 	trimmed := strings.TrimPrefix(text, "\uFEFF")
-	body = trimmed
+	res := parsedSkillFrontmatter{Body: trimmed}
 	if !strings.HasPrefix(trimmed, "---") {
-		return "", "", body
+		return res
 	}
 	parts := strings.SplitN(trimmed, "---", 3)
 	if len(parts) < 3 {
-		return "", "", body
+		return res
 	}
 	fm := parts[1]
-	for _, line := range strings.Split(fm, "\n") {
-		l := strings.TrimSpace(line)
-		if strings.HasPrefix(l, "name:") {
-			name = strings.Trim(strings.TrimSpace(strings.TrimPrefix(l, "name:")), `"'`)
-		} else if strings.HasPrefix(l, "description:") {
-			v := strings.TrimSpace(strings.TrimPrefix(l, "description:"))
-			if v != ">" && v != "|" {
-				desc = strings.Trim(v, `"'`)
+	currentListKey := ""
+	for _, rawLine := range strings.Split(fm, "\n") {
+		lineTrim := strings.TrimSpace(rawLine)
+		if lineTrim == "" || strings.HasPrefix(lineTrim, "#") {
+			continue
+		}
+		if strings.HasPrefix(lineTrim, "- ") && currentListKey != "" {
+			item := strings.Trim(strings.TrimSpace(strings.TrimPrefix(lineTrim, "- ")), `"'`)
+			if item != "" {
+				switch currentListKey {
+				case "builtin_tools":
+					res.BuiltinTools = append(res.BuiltinTools, item)
+				case "pip", "python_packages":
+					res.PipPackages = append(res.PipPackages, item)
+				case "npm", "npm_packages":
+					res.NpmPackages = append(res.NpmPackages, item)
+				case "bins", "system_bins":
+					res.SystemBins = append(res.SystemBins, item)
+				}
+			}
+			continue
+		}
+		currentListKey = ""
+		colonIdx := strings.Index(lineTrim, ":")
+		if colonIdx <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(lineTrim[:colonIdx]))
+		val := strings.TrimSpace(lineTrim[colonIdx+1:])
+		switch key {
+		case "name":
+			res.Name = strings.Trim(val, `"'`)
+		case "description":
+			if val != ">" && val != "|" {
+				res.Description = strings.Trim(val, `"'`)
+			}
+		case "when_to_use", "trigger", "trigger_desc":
+			if val != ">" && val != "|" {
+				res.TriggerDesc = strings.Trim(val, `"'`)
+			}
+		case "builtin_tools":
+			if val == "" {
+				currentListKey = "builtin_tools"
+			} else {
+				res.BuiltinTools = append(res.BuiltinTools, parseInlineList(val)...)
+			}
+		case "pip", "python_packages":
+			if val == "" {
+				currentListKey = key
+			} else {
+				res.PipPackages = append(res.PipPackages, parseInlineList(val)...)
+			}
+		case "npm", "npm_packages":
+			if val == "" {
+				currentListKey = key
+			} else {
+				res.NpmPackages = append(res.NpmPackages, parseInlineList(val)...)
+			}
+		case "bins", "system_bins":
+			if val == "" {
+				currentListKey = key
+			} else {
+				res.SystemBins = append(res.SystemBins, parseInlineList(val)...)
 			}
 		}
 	}
-	return name, desc, trimmed
+	return res
 }
 
-// ==================== 数据中心：Skill 技能库（真实磁盘压缩包解压、文件树管理与整包下载） ====================
+func parseFlexibleStringSlice(raw string) []string {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	if strings.HasPrefix(raw, "[") {
+		var arr []string
+		if json.Unmarshal([]byte(raw), &arr) == nil {
+			out := make([]string, 0, len(arr))
+			for _, v := range arr {
+				if t := strings.TrimSpace(v); t != "" {
+					out = append(out, t)
+				}
+			}
+			return out
+		}
+	}
+	replacer := strings.NewReplacer("，", ",", "\n", ",", "\r", ",", ";", ",", "；", ",")
+	parts := strings.Split(replacer.Replace(raw), ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if t := strings.TrimSpace(p); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
+}
 
-func (s *Server) handleListSkills(w http.ResponseWriter, _ *http.Request) {
+func parseFlexibleInt64Slice(raw string) []int64 {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil
+	}
+	if strings.HasPrefix(raw, "[") {
+		var arr []int64
+		if json.Unmarshal([]byte(raw), &arr) == nil {
+			return arr
+		}
+	}
+	parts := parseFlexibleStringSlice(raw)
+	out := make([]int64, 0, len(parts))
+	for _, p := range parts {
+		if v, err := strconv.ParseInt(p, 10, 64); err == nil && v > 0 {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// ==================== AI效能中心：Skill技能（真实目录包、AI数据库联动与服务器Tools自动装配） ====================
+
+func (s *Server) handleListSkills(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	list, err := s.store.ListCenterSkills()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询 Skill 技能库失败")
+		writeErr(w, http.StatusInternalServerError, "查询 Skill 技能列表失败")
 		return
 	}
-	writeOK(w, list)
+	filtered := make([]model.CenterSkill, 0, len(list))
+	for _, sk := range list {
+		if canViewScopedItem(claims, sk.ScopeType, sk.ProjectKeys) {
+			filtered = append(filtered, sk)
+		}
+	}
+	writeOK(w, filtered)
+}
+
+type saveSkillPayload struct {
+	model.CenterSkill
+	PipPackages []string `json:"pipPackages"`
+	NpmPackages []string `json:"npmPackages"`
+	SystemBins  []string `json:"systemBins"`
 }
 
 func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	ct := r.Header.Get("Content-Type")
-	var sk model.CenterSkill
+	var payload saveSkillPayload
+	payload.AutoInvoke = true
 	if idStr := r.PathValue("id"); idStr != "" {
-		sk.ID, _ = strconv.ParseInt(idStr, 10, 64)
+		payload.ID, _ = strconv.ParseInt(idStr, 10, 64)
 	}
 
-	claims := getClaims(r)
-	if claims != nil {
-		if u, _ := s.store.GetUserByID(claims.UserID); u != nil {
-			sk.UpdatedBy = u.Nickname
+	var existing *model.CenterSkill
+	if payload.ID > 0 {
+		var err error
+		existing, err = s.store.GetCenterSkill(payload.ID)
+		if err != nil || existing == nil {
+			writeErr(w, http.StatusNotFound, "Skill 不存在")
+			return
+		}
+		if ok, reason := canManageScopedItem(claims, existing.ScopeType, existing.ProjectKeys); !ok {
+			writeErr(w, http.StatusForbidden, reason)
+			return
 		}
 	}
 
+	if claims != nil {
+		if u, _ := s.store.GetUserByID(claims.UserID); u != nil {
+			payload.UpdatedBy = u.Nickname
+		}
+	}
+
+	var fm parsedSkillFrontmatter
 	if strings.HasPrefix(ct, "multipart/form-data") {
 		if err := r.ParseMultipartForm(64 << 20); err != nil {
 			writeErr(w, http.StatusBadRequest, "解析上传文件失败")
 			return
 		}
-		sk.SkillCode = sanitizeSkillCode(r.FormValue("skillCode"))
-		sk.Name = strings.TrimSpace(r.FormValue("name"))
-		sk.BizScope = strings.TrimSpace(r.FormValue("bizScope"))
-		sk.Version = strings.TrimSpace(r.FormValue("version"))
-		sk.Description = strings.TrimSpace(r.FormValue("description"))
-		sk.PromptContent = r.FormValue("promptContent")
-		sk.Enabled = r.FormValue("enabled") != "false" && r.FormValue("enabled") != "0"
+		payload.SkillCode = sanitizeSkillCode(r.FormValue("skillCode"))
+		payload.Name = strings.TrimSpace(r.FormValue("name"))
+		payload.ScopeType = strings.TrimSpace(r.FormValue("scopeType"))
+		payload.ProjectKeys = parseFlexibleStringSlice(r.FormValue("projectKeys"))
+		payload.BizScope = strings.TrimSpace(r.FormValue("bizScope"))
+		payload.Version = strings.TrimSpace(r.FormValue("version"))
+		payload.Description = strings.TrimSpace(r.FormValue("description"))
+		payload.TriggerDesc = strings.TrimSpace(r.FormValue("triggerDesc"))
+		if v := r.FormValue("autoInvoke"); v != "" {
+			payload.AutoInvoke = v != "false" && v != "0"
+		}
+		payload.PromptContent = r.FormValue("promptContent")
+		payload.LinkedMaterialIDs = parseFlexibleInt64Slice(r.FormValue("linkedMaterialIds"))
+		payload.BuiltinTools = parseFlexibleStringSlice(r.FormValue("builtinTools"))
+		payload.Capabilities = parseFlexibleStringSlice(r.FormValue("capabilities"))
+		payload.PipPackages = parseFlexibleStringSlice(r.FormValue("pipPackages"))
+		payload.NpmPackages = parseFlexibleStringSlice(r.FormValue("npmPackages"))
+		payload.SystemBins = parseFlexibleStringSlice(r.FormValue("systemBins"))
+		payload.Enabled = r.FormValue("enabled") != "false" && r.FormValue("enabled") != "0"
 
 		file, hdr, fErr := r.FormFile("file")
 		if fErr == nil {
@@ -107,14 +343,14 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			ext := strings.ToLower(filepath.Ext(hdr.Filename))
-			if sk.SkillCode == "" || strings.HasPrefix(sk.SkillCode, "skill-") {
+			if payload.SkillCode == "" || strings.HasPrefix(payload.SkillCode, "skill-") {
 				base := strings.TrimSuffix(hdr.Filename, filepath.Ext(hdr.Filename))
 				if strings.EqualFold(base, "SKILL") {
 					base = fmt.Sprintf("skill-%d", time.Now().Unix())
 				}
-				sk.SkillCode = sanitizeSkillCode(base)
+				payload.SkillCode = sanitizeSkillCode(base)
 			}
-			targetDir := filepath.Join(s.store.DataDir(), "skills", fmt.Sprintf("%s-%d", sk.SkillCode, time.Now().UnixMilli()))
+			targetDir := filepath.Join(s.store.DataDir(), "skills", fmt.Sprintf("%s-%d", payload.SkillCode, time.Now().UnixMilli()))
 			if err := os.MkdirAll(targetDir, 0o755); err != nil {
 				writeErr(w, http.StatusInternalServerError, "创建技能存储目录失败")
 				return
@@ -127,16 +363,17 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, http.StatusBadRequest, "无效的 .zip 技能压缩包")
 					return
 				}
-				// 检测公共单层根目录前缀并自动剥离
 				commonPrefix := ""
-				for idx, zf := range zr.File {
-					if strings.HasPrefix(zf.Name, "__MACOSX") {
+				firstSeen := false
+				for _, zf := range zr.File {
+					if zf.FileInfo().IsDir() || strings.HasPrefix(zf.Name, "__MACOSX") {
 						continue
 					}
 					clean := filepath.ToSlash(filepath.Clean(zf.Name))
 					if parts := strings.SplitN(clean, "/", 2); len(parts) == 2 {
-						if idx == 0 {
+						if !firstSeen {
 							commonPrefix = parts[0] + "/"
+							firstSeen = true
 						} else if !strings.HasPrefix(clean, commonPrefix) {
 							commonPrefix = ""
 						}
@@ -175,15 +412,18 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 						Sha256: hex.EncodeToString(sum[:8]),
 					})
 					if strings.EqualFold(filepath.Base(rel), "SKILL.md") && utf8.Valid(data) {
-						fmName, fmDesc, body := parseSkillMarkdown(string(data))
-						if sk.PromptContent == "" {
-							sk.PromptContent = body
+						fm = parseSkillMarkdown(string(data))
+						if payload.PromptContent == "" {
+							payload.PromptContent = fm.Body
 						}
-						if sk.Name == "" && fmName != "" {
-							sk.Name = fmName
+						if payload.Name == "" && fm.Name != "" {
+							payload.Name = fm.Name
 						}
-						if sk.Description == "" && fmDesc != "" {
-							sk.Description = fmDesc
+						if payload.Description == "" && fm.Description != "" {
+							payload.Description = fm.Description
+						}
+						if payload.TriggerDesc == "" && fm.TriggerDesc != "" {
+							payload.TriggerDesc = fm.TriggerDesc
 						}
 					}
 				}
@@ -192,7 +432,6 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			} else {
-				// 单文件上传（如 SKILL.md / .md / .txt / .py）
 				fname := filepath.Base(hdr.Filename)
 				if fname == "" || fname == "." {
 					fname = "SKILL.md"
@@ -209,36 +448,90 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					Sha256: hex.EncodeToString(sum[:8]),
 				})
 				if utf8.Valid(rawBytes) {
-					fmName, fmDesc, body := parseSkillMarkdown(string(rawBytes))
-					if sk.PromptContent == "" {
-						sk.PromptContent = body
+					fm = parseSkillMarkdown(string(rawBytes))
+					if payload.PromptContent == "" {
+						payload.PromptContent = fm.Body
 					}
-					if sk.Name == "" && fmName != "" {
-						sk.Name = fmName
+					if payload.Name == "" && fm.Name != "" {
+						payload.Name = fm.Name
 					}
-					if sk.Description == "" && fmDesc != "" {
-						sk.Description = fmDesc
+					if payload.Description == "" && fm.Description != "" {
+						payload.Description = fm.Description
+					}
+					if payload.TriggerDesc == "" && fm.TriggerDesc != "" {
+						payload.TriggerDesc = fm.TriggerDesc
 					}
 				}
 			}
-			sk.StorageDir = targetDir
-			sk.Files = entries
+			payload.StorageDir = targetDir
+			payload.Files = entries
 		}
 	} else {
-		if err := decodeJSON(r, &sk); err != nil {
+		if err := decodeJSON(r, &payload); err != nil {
 			writeErr(w, http.StatusBadRequest, "参数解析失败")
 			return
 		}
-		sk.SkillCode = sanitizeSkillCode(sk.SkillCode)
+		payload.SkillCode = sanitizeSkillCode(payload.SkillCode)
 	}
 
-	if sk.ID > 0 && sk.StorageDir == "" {
-		if existing, err := s.store.GetCenterSkill(sk.ID); err == nil && existing != nil && existing.StorageDir != "" && sk.PromptContent != "" {
-			mdPath := filepath.Join(existing.StorageDir, "SKILL.md")
-			_ = os.WriteFile(mdPath, []byte(sk.PromptContent), 0o644)
+	if payload.PromptContent != "" && fm.Body == "" {
+		fm = parseSkillMarkdown(payload.PromptContent)
+	}
+
+	// 若未显式提交部分字段（例如表格内行开关启停），从现有记录继承关键字段
+	if existing != nil {
+		if payload.ScopeType == "" && len(payload.ProjectKeys) == 0 && payload.BizScope == "" {
+			payload.ScopeType = existing.ScopeType
+			payload.ProjectKeys = existing.ProjectKeys
+			payload.BizScope = existing.BizScope
 		}
+		if payload.StorageDir == "" {
+			payload.StorageDir = existing.StorageDir
+			payload.Files = existing.Files
+		}
+		if payload.EnvDir == "" {
+			payload.EnvDir = existing.EnvDir
+			payload.EnvStatus = existing.EnvStatus
+			payload.EnvLog = existing.EnvLog
+			payload.EnvUpdatedAt = existing.EnvUpdatedAt
+		}
+		if len(payload.Capabilities) == 0 && len(payload.BuiltinTools) == 0 {
+			payload.Capabilities = existing.Capabilities
+			payload.BuiltinTools = existing.BuiltinTools
+		}
+	}
+
+	sk := payload.CenterSkill
+	sk.ScopeType, sk.ProjectKeys, sk.BizScope = store.NormalizeAiCenterScope(sk.ScopeType, sk.ProjectKeys, sk.BizScope)
+	if ok, reason := canManageScopedItem(claims, sk.ScopeType, sk.ProjectKeys); !ok {
+		writeErr(w, http.StatusForbidden, reason)
+		return
+	}
+	sk.Capabilities = store.InferSkillCapabilities(sk.Capabilities, sk.BuiltinTools)
+
+	if sk.ScopeType == "project" {
+		if err := s.validateProjectAiBinding(sk.ProjectKeys, existingProjectsOf(existing), sk.Capabilities, sk.BuiltinTools); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	// 验证关联的 AI 数据库资产对当前作用域可见（防止跨项目越权绑定）
+	if len(sk.LinkedMaterialIDs) > 0 {
+		validLinked := make([]int64, 0, len(sk.LinkedMaterialIDs))
+		for _, mid := range sk.LinkedMaterialIDs {
+			mat, mErr := s.store.GetCenterMaterial(mid)
+			if mErr == nil && mat != nil && canViewScopedItem(claims, mat.ScopeType, mat.ProjectKeys) {
+				validLinked = append(validLinked, mid)
+			}
+		}
+		sk.LinkedMaterialIDs = validLinked
+	}
+
+	if sk.ID > 0 && existing != nil && existing.StorageDir != "" && sk.PromptContent != "" && sk.StorageDir == existing.StorageDir {
+		mdPath := filepath.Join(existing.StorageDir, "SKILL.md")
+		_ = os.WriteFile(mdPath, []byte(sk.PromptContent), 0o644)
 	} else if sk.ID == 0 && sk.StorageDir == "" && sk.PromptContent != "" {
-		// 在线新建时同步在磁盘落盘生成真实 SKILL.md 文件
 		targetDir := filepath.Join(s.store.DataDir(), "skills", fmt.Sprintf("%s-%d", sk.SkillCode, time.Now().UnixMilli()))
 		_ = os.MkdirAll(targetDir, 0o755)
 		raw := []byte(sk.PromptContent)
@@ -251,11 +544,42 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 	if sk.Name == "" {
 		sk.Name = sk.SkillCode
 	}
-	if sk.BizScope == "" {
-		sk.BizScope = "通用AIGC中台"
-	}
 	if sk.Version == "" {
 		sk.Version = "v1.0.0"
+	}
+	if sk.TriggerDesc == "" && sk.Description != "" {
+		sk.TriggerDesc = sk.Description
+	}
+
+	// 发现并合并依赖（包内文件 + Frontmatter + 表单手动输入）
+	manualPip := append([]string{}, payload.PipPackages...)
+	manualNpm := append([]string{}, payload.NpmPackages...)
+	manualBin := append([]string{}, payload.SystemBins...)
+	if len(sk.RequiredTools) > 0 && len(manualPip) == 0 && len(manualNpm) == 0 && len(manualBin) == 0 && existing != nil {
+		for _, t := range sk.RequiredTools {
+			switch t.Kind {
+			case "pip":
+				manualPip = append(manualPip, t.Name)
+			case "npm":
+				manualNpm = append(manualNpm, t.Name)
+			case "bin":
+				manualBin = append(manualBin, t.Name)
+			}
+		}
+	}
+	builtinTools, reqTools, discoverErr := discoverSkillSpecs(sk.StorageDir, fm, sk.BuiltinTools, manualPip, manualNpm, manualBin)
+	if discoverErr != nil {
+		writeErr(w, http.StatusBadRequest, discoverErr.Error())
+		return
+	}
+	sk.BuiltinTools = builtinTools
+	sk.RequiredTools = reqTools
+
+	needProvision := hasExternalInstallSpecs(reqTools) || hasExecutableScripts(sk.Files)
+	if needProvision && (existing == nil || payload.StorageDir != "" || len(payload.PipPackages) > 0 || len(payload.NpmPackages) > 0 || len(payload.SystemBins) > 0) {
+		sk.EnvStatus = "installing"
+	} else if !needProvision {
+		sk.EnvStatus = "none"
 	}
 
 	id, err := s.store.SaveCenterSkill(sk)
@@ -263,16 +587,24 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "保存 Skill 失败: "+err.Error())
 		return
 	}
+	if sk.EnvStatus == "installing" {
+		s.triggerSkillProvisionAsync(id)
+	}
 	saved, _ := s.store.GetCenterSkill(id)
 	writeOK(w, saved)
 }
 
 // 读取技能包内指定文件内容供在线查看
 func (s *Server) handleReadSkillFile(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	sk, err := s.store.GetCenterSkill(id)
 	if err != nil || sk == nil || sk.StorageDir == "" {
 		writeErr(w, http.StatusNotFound, "技能文件不存在")
+		return
+	}
+	if !canViewScopedItem(claims, sk.ScopeType, sk.ProjectKeys) {
+		writeErr(w, http.StatusForbidden, "无权读取其他业务项目的技能文件")
 		return
 	}
 	rel := filepath.ToSlash(filepath.Clean(r.URL.Query().Get("path")))
@@ -299,10 +631,15 @@ func (s *Server) handleReadSkillFile(w http.ResponseWriter, r *http.Request) {
 
 // 打包下载整个 Skill 目录为标准 .zip
 func (s *Server) handleDownloadSkillZip(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	sk, err := s.store.GetCenterSkill(id)
 	if err != nil || sk == nil {
 		writeErr(w, http.StatusNotFound, "Skill 不存在")
+		return
+	}
+	if !canViewScopedItem(claims, sk.ScopeType, sk.ProjectKeys) {
+		writeErr(w, http.StatusForbidden, "无权下载其他业务项目的技能包")
 		return
 	}
 	var buf bytes.Buffer
@@ -336,69 +673,159 @@ func (s *Server) handleDownloadSkillZip(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	existing, err := s.store.GetCenterSkill(id)
+	if err != nil || existing == nil {
+		writeErr(w, http.StatusNotFound, "Skill 不存在")
+		return
+	}
+	if ok, reason := canManageScopedItem(claims, existing.ScopeType, existing.ProjectKeys); !ok {
+		writeErr(w, http.StatusForbidden, reason)
+		return
+	}
 	_ = s.store.DeleteCenterSkill(id)
 	writeOK(w, nil)
 }
 
-// ==================== 数据中心：AIGC 参考资料库（真实多格式文件落盘上传、解析预览与原件下载） ====================
+// ==================== AI效能中心：AI数据库（多格式解析全文索引、资产引用与原件下载） ====================
 
-func extractMaterialPreview(filename string, raw []byte) string {
+func extractDocxText(raw []byte) string {
+	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if err != nil {
+		return ""
+	}
+	for _, f := range zr.File {
+		if f.Name != "word/document.xml" {
+			continue
+		}
+		rc, oErr := f.Open()
+		if oErr != nil {
+			return ""
+		}
+		defer rc.Close()
+		dec := xml.NewDecoder(io.LimitReader(rc, 16<<20))
+		var sb strings.Builder
+		for {
+			tok, tErr := dec.Token()
+			if tErr != nil {
+				break
+			}
+			switch el := tok.(type) {
+			case xml.StartElement:
+				if el.Name.Local == "p" && sb.Len() > 0 {
+					sb.WriteByte('\n')
+				}
+			case xml.CharData:
+				sb.Write(el)
+			}
+			if sb.Len() > 256*1024 {
+				break
+			}
+		}
+		return strings.TrimSpace(sb.String())
+	}
+	return ""
+}
+
+func extractMaterialTexts(filename string, raw []byte) (preview string, fullText string) {
 	ext := strings.ToLower(filepath.Ext(filename))
 	switch ext {
 	case ".md", ".txt", ".csv", ".json", ".yaml", ".yml", ".tsv":
 		if utf8.Valid(raw) {
 			s := string(raw)
-			if len(s) > 32000 {
-				return s[:32000]
+			if len(s) > 256*1024 {
+				fullText = s[:256*1024]
+			} else {
+				fullText = s
 			}
-			return s
+			if len(fullText) > 32000 {
+				preview = fullText[:32000]
+			} else {
+				preview = fullText
+			}
 		}
 	case ".xlsx":
 		f, err := excelize.OpenReader(bytes.NewReader(raw))
 		if err == nil {
 			defer f.Close()
-			var sb strings.Builder
+			var prevBuf strings.Builder
+			var fullBuf strings.Builder
 			for _, sh := range f.GetSheetList() {
-				sb.WriteString("【工作表：" + sh + "】\n")
+				prevBuf.WriteString("【工作表：" + sh + "】\n")
+				fullBuf.WriteString("【工作表：" + sh + "】\n")
 				rows, rErr := f.GetRows(sh)
 				if rErr != nil {
 					continue
 				}
-				limit := len(rows)
-				if limit > 30 {
-					limit = 30
-				}
-				for i := 0; i < limit; i++ {
-					sb.WriteString(strings.Join(rows[i], " | ") + "\n")
+				for i, row := range rows {
+					line := strings.Join(row, " | ") + "\n"
+					if i < 30 {
+						prevBuf.WriteString(line)
+					}
+					if i < 500 && fullBuf.Len() < 256*1024 {
+						fullBuf.WriteString(line)
+					}
 				}
 				if len(rows) > 30 {
-					sb.WriteString(fmt.Sprintf("...（共 %d 行，可下载原工作簿查看完整数据）\n", len(rows)))
+					prevBuf.WriteString(fmt.Sprintf("...（共 %d 行，可下载原工作簿查看完整数据）\n", len(rows)))
 				}
 			}
-			return sb.String()
+			preview = prevBuf.String()
+			fullText = fullBuf.String()
+		}
+	case ".docx":
+		txt := extractDocxText(raw)
+		if txt != "" {
+			fullText = txt
+			if len(txt) > 32000 {
+				preview = txt[:32000]
+			} else {
+				preview = txt
+			}
 		}
 	}
-	return ""
+	return preview, fullText
 }
 
-func (s *Server) handleListMaterials(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListMaterials(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	list, err := s.store.ListCenterMaterials()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询参考资料库失败")
+		writeErr(w, http.StatusInternalServerError, "查询 AI 数据库资产失败")
 		return
 	}
-	writeOK(w, list)
+	filtered := make([]model.CenterMaterial, 0, len(list))
+	for _, m := range list {
+		if canViewScopedItem(claims, m.ScopeType, m.ProjectKeys) {
+			filtered = append(filtered, m)
+		}
+	}
+	writeOK(w, filtered)
 }
 
 func (s *Server) handleSaveMaterial(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	ct := r.Header.Get("Content-Type")
 	var m model.CenterMaterial
 	if idStr := r.PathValue("id"); idStr != "" {
 		m.ID, _ = strconv.ParseInt(idStr, 10, 64)
 	}
 
-	claims := getClaims(r)
+	var existing *model.CenterMaterial
+	if m.ID > 0 {
+		var err error
+		existing, err = s.store.GetCenterMaterial(m.ID)
+		if err != nil || existing == nil {
+			writeErr(w, http.StatusNotFound, "资产不存在")
+			return
+		}
+		if ok, reason := canManageScopedItem(claims, existing.ScopeType, existing.ProjectKeys); !ok {
+			writeErr(w, http.StatusForbidden, reason)
+			return
+		}
+	}
+
 	if claims != nil {
 		if u, _ := s.store.GetUserByID(claims.UserID); u != nil {
 			m.UpdatedBy = u.Nickname
@@ -410,7 +837,10 @@ func (s *Server) handleSaveMaterial(w http.ResponseWriter, r *http.Request) {
 			writeErr(w, http.StatusBadRequest, "解析上传表单失败")
 			return
 		}
+		m.AssetCode = strings.TrimSpace(r.FormValue("assetCode"))
 		m.Title = strings.TrimSpace(r.FormValue("title"))
+		m.ScopeType = strings.TrimSpace(r.FormValue("scopeType"))
+		m.ProjectKeys = parseFlexibleStringSlice(r.FormValue("projectKeys"))
 		m.BizScope = strings.TrimSpace(r.FormValue("bizScope"))
 		m.Category = strings.TrimSpace(r.FormValue("category"))
 		m.Tags = strings.TrimSpace(r.FormValue("tags"))
@@ -445,8 +875,14 @@ func (s *Server) handleSaveMaterial(w http.ResponseWriter, r *http.Request) {
 			if m.Title == "" {
 				m.Title = strings.TrimSuffix(hdr.Filename, ext)
 			}
+			prev, fullTxt := extractMaterialTexts(hdr.Filename, rawBytes)
 			if m.Content == "" {
-				m.Content = extractMaterialPreview(hdr.Filename, rawBytes)
+				m.Content = prev
+			}
+			if fullTxt != "" {
+				m.FullText = fullTxt
+			} else if m.Content != "" {
+				m.FullText = m.Content
 			}
 			if m.Summary == "" {
 				m.Summary = fmt.Sprintf("原始文件：%s（%.1f KB）", hdr.Filename, float64(len(rawBytes))/1024.0)
@@ -459,17 +895,43 @@ func (s *Server) handleSaveMaterial(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if m.Title == "" {
-		writeErr(w, http.StatusBadRequest, "请填写资料标题或上传文件")
+	if existing != nil {
+		if m.AssetCode == "" {
+			m.AssetCode = existing.AssetCode
+		}
+		if m.ScopeType == "" && len(m.ProjectKeys) == 0 && m.BizScope == "" {
+			m.ScopeType = existing.ScopeType
+			m.ProjectKeys = existing.ProjectKeys
+			m.BizScope = existing.BizScope
+		}
+		if m.FullText == "" && m.Content != "" && m.Content != existing.Content {
+			m.FullText = m.Content
+		}
+	}
+
+	m.ScopeType, m.ProjectKeys, m.BizScope = store.NormalizeAiCenterScope(m.ScopeType, m.ProjectKeys, m.BizScope)
+	if ok, reason := canManageScopedItem(claims, m.ScopeType, m.ProjectKeys); !ok {
+		writeErr(w, http.StatusForbidden, reason)
 		return
 	}
-	if m.BizScope == "" {
-		m.BizScope = "通用AIGC中台"
+	if m.ScopeType == "project" {
+		var oldKeys []string
+		if existing != nil {
+			oldKeys = existing.ProjectKeys
+		}
+		if err := s.validateProjectAiBinding(m.ProjectKeys, oldKeys, nil, nil); err != nil {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+
+	if m.Title == "" {
+		writeErr(w, http.StatusBadRequest, "请填写资产标题或上传文件")
+		return
 	}
 	if m.Category == "" {
-		m.Category = "渠道SOP规范"
+		m.Category = "SOP作业规范"
 	}
-	// 纯文本录入且无附件时，同步生成 .md 物理文件落盘，保证每份资料均有真实文件可下载
 	if m.ID == 0 && m.FilePath == "" && m.Content != "" {
 		raw := []byte(m.Content)
 		sum := sha256.Sum256(raw)
@@ -487,7 +949,7 @@ func (s *Server) handleSaveMaterial(w http.ResponseWriter, r *http.Request) {
 
 	id, err := s.store.SaveCenterMaterial(m)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "保存资料失败: "+err.Error())
+		writeErr(w, http.StatusBadRequest, "保存资产失败: "+err.Error())
 		return
 	}
 	saved, _ := s.store.GetCenterMaterial(id)
@@ -495,10 +957,15 @@ func (s *Server) handleSaveMaterial(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDownloadMaterial(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	m, err := s.store.GetCenterMaterial(id)
 	if err != nil || m == nil {
-		writeErr(w, http.StatusNotFound, "资料不存在")
+		writeErr(w, http.StatusNotFound, "资产不存在")
+		return
+	}
+	if !canViewScopedItem(claims, m.ScopeType, m.ProjectKeys) {
+		writeErr(w, http.StatusForbidden, "无权下载其他业务项目的资产")
 		return
 	}
 	inline := r.URL.Query().Get("inline") == "1"
@@ -524,7 +991,17 @@ func (s *Server) handleDownloadMaterial(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleDeleteMaterial(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	existing, err := s.store.GetCenterMaterial(id)
+	if err != nil || existing == nil {
+		writeErr(w, http.StatusNotFound, "资产不存在")
+		return
+	}
+	if ok, reason := canManageScopedItem(claims, existing.ScopeType, existing.ProjectKeys); !ok {
+		writeErr(w, http.StatusForbidden, reason)
+		return
+	}
 	_ = s.store.DeleteCenterMaterial(id)
 	writeOK(w, nil)
 }
@@ -553,11 +1030,142 @@ func (s *Server) handleSaveTechKey(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "保存密钥失败: "+err.Error())
 		return
 	}
+	act := "新增平台接口凭证：" + k.Name
+	if k.ID > 0 {
+		act = "更新平台接口凭证：" + k.Name
+	}
+	s.store.RecordBizLog("platform_api", 1, "平台管理部", 0, s.actorNameForLog(r), "config", act, k.Channel+" · "+k.Endpoint)
 	writeOK(w, nil)
 }
 
 func (s *Server) handleDeleteTechKey(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	_ = s.store.DeleteTechApiKey(id)
+	s.store.RecordBizLog("platform_api", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "删除平台接口凭证 #"+strconv.FormatInt(id, 10), "")
 	writeOK(w, nil)
+}
+
+func existingProjectsOf(sk *model.CenterSkill) []string {
+	if sk == nil {
+		return nil
+	}
+	return sk.ProjectKeys
+}
+
+func projectHasCap(caps []string, target string) bool {
+	for _, c := range caps {
+		if c == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) validateProjectAiBinding(projectKeys []string, existingKeys []string, capabilities []string, builtinTools []string) error {
+	existingSet := make(map[string]bool, len(existingKeys))
+	for _, k := range existingKeys {
+		existingSet[k] = true
+	}
+	var configs []model.BizProjectRegistryItem
+	for _, pk := range projectKeys {
+		cfg, err := s.store.GetProjectAiConfig(pk)
+		if err != nil {
+			return err
+		}
+		if cfg == nil {
+			return fmt.Errorf("未知的业务项目编码: %s", pk)
+		}
+		if !cfg.AiEnabled && !existingSet[pk] {
+			return fmt.Errorf("项目「%s」当前未开启 AI 效能服务，请先在「项目AI配置」中开启", cfg.ProjectLabel)
+		}
+		configs = append(configs, *cfg)
+	}
+	needVideo := projectHasCap(capabilities, "video") || projectHasCap(builtinTools, "generate_video")
+	if needVideo && len(configs) > 0 {
+		anyVideo := false
+		for _, cfg := range configs {
+			if cfg.AiEnabled && projectHasCap(cfg.AiCapabilities, "video") {
+				anyVideo = true
+				break
+			}
+		}
+		if !anyVideo {
+			return fmt.Errorf("所选业务项目均未开通「AI视频生成」能力，请先在「项目AI配置」中勾选对应能力")
+		}
+	}
+	needImage := projectHasCap(capabilities, "image") || projectHasCap(builtinTools, "generate_image")
+	if needImage && len(configs) > 0 {
+		anyImage := false
+		for _, cfg := range configs {
+			if cfg.AiEnabled && projectHasCap(cfg.AiCapabilities, "image") {
+				anyImage = true
+				break
+			}
+		}
+		if !anyImage {
+			return fmt.Errorf("所选业务项目均未开通「AI图像生成」能力，请先在「项目AI配置」中勾选对应能力")
+		}
+	}
+	return nil
+}
+
+func (s *Server) handleListAiProjects(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
+	list, err := s.store.ListAiProjectConfigs(userAllowedProjects(claims), claims != nil && claims.Role == "admin")
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询项目 AI 配置失败")
+		return
+	}
+	writeOK(w, list)
+}
+
+func (s *Server) handleUpdateAiProject(w http.ResponseWriter, r *http.Request) {
+	claims := getClaims(r)
+	projectKey := strings.TrimSpace(r.PathValue("projectKey"))
+	if projectKey == "" {
+		writeErr(w, http.StatusBadRequest, "缺少项目编码")
+		return
+	}
+	var req struct {
+		AiEnabled      bool                        `json:"aiEnabled"`
+		AiCapabilities []string                    `json:"aiCapabilities"`
+		AiConfig       *model.ProjectAiMediaConfig `json:"aiConfig"`
+		AiRemark       string                      `json:"aiRemark"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	actorName := s.actorNameForLog(r)
+	var actorID int64
+	if claims != nil {
+		actorID = claims.UserID
+	}
+	updated, err := s.store.UpdateProjectAiConfigWithMedia(projectKey, req.AiEnabled, req.AiCapabilities, req.AiRemark, req.AiConfig, actorName)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	statusText := "关闭 AI"
+	if updated.AiEnabled {
+		statusText = "开启 AI"
+	}
+	detail := fmt.Sprintf("%s · 开通能力: %s", statusText, strings.Join(updated.AiCapabilities, ","))
+	if updated.AiConfig.ImageModel != "" {
+		detail += fmt.Sprintf(" · 图像(%s %s %s)", updated.AiConfig.ImageModel, updated.AiConfig.ImageResolution, updated.AiConfig.ImageAspectRatio)
+	}
+	if updated.AiConfig.VideoModel != "" {
+		detail += fmt.Sprintf(" · 视频(%s %s %s %ds)", updated.AiConfig.VideoModel, updated.AiConfig.VideoResolution, updated.AiConfig.VideoAspectRatio, updated.AiConfig.VideoDuration)
+	}
+	s.store.RecordBizLog(
+		updated.ProjectKey,
+		0,
+		"",
+		actorID,
+		actorName,
+		"ai_project_config",
+		updated.ProjectLabel,
+		detail,
+	)
+	writeOK(w, updated)
 }

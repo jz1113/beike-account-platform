@@ -821,12 +821,7 @@ export const BizDashboardView: React.FC<{
 
   if (embedded) return inner;
   return (
-    <PageContainer
-      header={{
-        title: meta.title,
-        subTitle: '业务线产质量全链路 BI 透视看板',
-      }}
-    >
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
       {inner}
     </PageContainer>
   );

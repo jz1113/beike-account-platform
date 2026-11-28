@@ -1,0 +1,1198 @@
+import { SearchOutlined, SettingOutlined } from '@ant-design/icons';
+import { PageContainer } from '@ant-design/pro-components';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { history, useAccess, useModel } from '@umijs/max';
+import {
+  Alert,
+  App,
+  Button,
+  Card,
+  Col,
+  Drawer,
+  Empty,
+  Flex,
+  Input,
+  Row,
+  Select,
+  Space,
+  Switch,
+  Table,
+  Tag,
+  Typography,
+} from 'antd';
+import type { ColumnsType } from 'antd/es/table';
+import React, { useMemo, useState } from 'react';
+import { AiVendorLogo } from '@/components';
+import {
+  BIZ_SCOPE_META,
+  BizProjectTag,
+  type ConcreteGovernanceBiz,
+  SUPPLIER_DEPT_META,
+  SUPPLIER_DEPT_ORDER,
+  type SupplierDeptKey,
+} from '@/pages/governance/components/GovernanceScopeBar';
+import { novelApi } from '@/services/novel/api';
+import type {
+  AiCapabilityKey,
+  AiModelCatalogItem,
+  AiProjectConfigSummary,
+  ProjectAiMediaConfig,
+} from '@/services/novel/types';
+import {
+  formatAspectRatioLabel,
+  formatResolutionLabel,
+  getModelDefaultResolution,
+  getModelDurationMeta,
+  getModelSupportedRatios,
+  getModelSupportedResolutions,
+  IMAGE_QUALITY_OPTIONS,
+  resolveImagePixelPreview,
+} from '@/utils/aiModelSpecs';
+import {
+  AI_CAPABILITY_META,
+  AI_CAPABILITY_OPTIONS,
+  AiCapabilityTags,
+} from '../components/useAiCenterScope';
+
+const { Text } = Typography;
+
+interface CapabilityPreset {
+  label: string;
+  capabilities: AiCapabilityKey[];
+  remarkHint: string;
+  aiConfig: ProjectAiMediaConfig;
+}
+
+const CAPABILITY_PRESETS: CapabilityPreset[] = [
+  {
+    label: '纯文本合规审核',
+    capabilities: ['multimodal', 'skill_agent', 'ai_databank'],
+    remarkHint: '适用于标题违禁词预审、账号评级辅助与规则检索',
+    aiConfig: {
+      chatModel: 'gpt-6.2-sol',
+    },
+  },
+  {
+    label: '图文生成 + 合规审核',
+    capabilities: ['multimodal', 'image', 'skill_agent', 'ai_databank'],
+    remarkHint: '适用于图文内容改写、商品配图/封面生成与图文质检',
+    aiConfig: {
+      chatModel: 'gpt-6.2-sol',
+      imageModel: 'seedream-v5.5',
+      imageResolution: '2K',
+      imageAspectRatio: '3:4',
+      imageQuality: 'high',
+    },
+  },
+  {
+    label: '短视频生成 + 全套 AI',
+    capabilities: [
+      'multimodal',
+      'image',
+      'video',
+      'skill_agent',
+      'ai_databank',
+    ],
+    remarkHint: '适用于分镜脚本、AI 视频生成、首尾帧素材与成片质检',
+    aiConfig: {
+      chatModel: 'gpt-6.2-sol',
+      imageModel: 'seedream-v5.5',
+      imageResolution: '2K',
+      imageAspectRatio: '9:16',
+      imageQuality: 'high',
+      videoModel: 'doubao-seedance-2.5',
+      videoResolution: '720P',
+      videoAspectRatio: '9:16',
+      videoDuration: 5,
+      videoAudio: true,
+    },
+  },
+];
+
+const AiCenterProjectsPage: React.FC = () => {
+  const { message } = App.useApp();
+  const access = useAccess();
+  const queryClient = useQueryClient();
+  const { initialState, setInitialState } = useModel('@@initialState');
+  const isPlatformAdmin = Boolean(access.isPlatformAdmin);
+
+  const [deptFilter, setDeptFilter] = useState<SupplierDeptKey | 'all'>('all');
+  const [statusFilter, setStatusFilter] = useState<
+    'all' | 'enabled' | 'disabled'
+  >('all');
+  const [capFilter, setCapFilter] = useState<AiCapabilityKey | 'all'>('all');
+  const [keyword, setKeyword] = useState('');
+  const [savingProjectKey, setSavingProjectKey] = useState<string>('');
+
+  const [editingRow, setEditingRow] = useState<AiProjectConfigSummary | null>(
+    null,
+  );
+  const [draftEnabled, setDraftEnabled] = useState(true);
+  const [draftCaps, setDraftCaps] = useState<AiCapabilityKey[]>([]);
+  const [draftConfig, setDraftConfig] = useState<ProjectAiMediaConfig>({});
+  const [draftRemark, setDraftRemark] = useState('');
+
+  const { data: projects = [], isLoading } = useQuery({
+    queryKey: ['datacenter-ai-projects'],
+    queryFn: () => novelApi.listAiProjects(),
+  });
+
+  const { data: allModels = [] } = useQuery({
+    queryKey: ['datacenter-project-ai-models'],
+    queryFn: () => novelApi.listAiModels(),
+  });
+
+  const enabledModels = useMemo(
+    () => allModels.filter((m) => m.enabled),
+    [allModels],
+  );
+  const chatModels = useMemo(
+    () => enabledModels.filter((m) => m.modality === 'multimodal'),
+    [enabledModels],
+  );
+  const imageModels = useMemo(
+    () => enabledModels.filter((m) => m.modality === 'image'),
+    [enabledModels],
+  );
+  const videoModels = useMemo(
+    () => enabledModels.filter((m) => m.modality === 'video'),
+    [enabledModels],
+  );
+
+  const findModelById = (
+    list: AiModelCatalogItem[],
+    modelId?: string,
+  ): AiModelCatalogItem | undefined => {
+    if (!list.length) return undefined;
+    if (modelId) {
+      const hit = list.find(
+        (m) => m.modelId.toLowerCase() === modelId.toLowerCase(),
+      );
+      if (hit) return hit;
+    }
+    return list[0];
+  };
+
+  const allowedDepts = useMemo<SupplierDeptKey[]>(() => {
+    const set = new Set(projects.map((p) => p.deptCode as SupplierDeptKey));
+    return SUPPLIER_DEPT_ORDER.filter((d) => set.has(d));
+  }, [projects]);
+
+  const syncUserAiContext = async () => {
+    if (initialState?.fetchUserInfo) {
+      const nextUser = await initialState.fetchUserInfo();
+      if (nextUser) {
+        setInitialState((prev) => ({ ...prev, currentUser: nextUser }));
+      }
+    }
+  };
+
+  const handleSaveProject = async (
+    row: AiProjectConfigSummary,
+    nextEnabled: boolean,
+    nextCaps: AiCapabilityKey[],
+    nextRemark: string,
+    nextConfig: ProjectAiMediaConfig | undefined,
+    successText: string,
+  ) => {
+    setSavingProjectKey(row.projectKey);
+    try {
+      await novelApi.updateAiProject(row.projectKey, {
+        aiEnabled: nextEnabled,
+        aiCapabilities: nextCaps,
+        aiConfig: nextConfig,
+        aiRemark: nextRemark,
+      });
+      message.success(successText);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['datacenter-ai-projects'] }),
+        syncUserAiContext(),
+      ]);
+    } finally {
+      setSavingProjectKey('');
+    }
+  };
+
+  const filteredProjects = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    return projects.filter((p) => {
+      if (deptFilter !== 'all' && p.deptCode !== deptFilter) return false;
+      if (statusFilter === 'enabled' && !p.aiEnabled) return false;
+      if (statusFilter === 'disabled' && p.aiEnabled) return false;
+      if (
+        capFilter !== 'all' &&
+        !(p.aiEnabled && p.aiCapabilities?.includes(capFilter))
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      const hay = [p.deptLabel, p.projectLabel, p.projectKey, p.aiRemark]
+        .join(' ')
+        .toLowerCase();
+      return hay.includes(q);
+    });
+  }, [projects, deptFilter, statusFilter, capFilter, keyword]);
+
+  const stats = useMemo(() => {
+    const enabledCount = projects.filter((p) => p.aiEnabled).length;
+    const videoCount = projects.filter(
+      (p) => p.aiEnabled && p.aiCapabilities?.includes('video'),
+    ).length;
+    const imageCount = projects.filter(
+      (p) => p.aiEnabled && p.aiCapabilities?.includes('image'),
+    ).length;
+    return { total: projects.length, enabledCount, videoCount, imageCount };
+  }, [projects]);
+
+  const openPresetDrawer = (row: AiProjectConfigSummary) => {
+    const cur = row.aiConfig || {};
+    const imgModel = findModelById(imageModels, cur.imageModel);
+    const vidModel = findModelById(videoModels, cur.videoModel);
+    const imgResOpts = getModelSupportedResolutions(imgModel);
+    const imgRatioOpts = getModelSupportedRatios(imgModel);
+    const vidResOpts = getModelSupportedResolutions(vidModel);
+    const vidRatioOpts = getModelSupportedRatios(vidModel);
+    const vidDurMeta = getModelDurationMeta(vidModel);
+
+    setEditingRow(row);
+    setDraftEnabled(row.aiEnabled);
+    setDraftCaps(row.aiCapabilities || []);
+    setDraftRemark(row.aiRemark || '');
+    setDraftConfig({
+      chatModel: cur.chatModel || chatModels[0]?.modelId || 'gpt-6.2-sol',
+      imageModel: cur.imageModel || imgModel?.modelId || 'seedream-v5.5',
+      imageResolution:
+        cur.imageResolution && imgResOpts.includes(cur.imageResolution)
+          ? cur.imageResolution
+          : getModelDefaultResolution(imgModel) || '2K',
+      imageAspectRatio:
+        cur.imageAspectRatio && imgRatioOpts.includes(cur.imageAspectRatio)
+          ? cur.imageAspectRatio
+          : '3:4',
+      imageCustomSize: cur.imageCustomSize || '',
+      imageQuality: cur.imageQuality || 'high',
+      videoModel: cur.videoModel || vidModel?.modelId || 'doubao-seedance-2.5',
+      videoResolution:
+        cur.videoResolution && vidResOpts.includes(cur.videoResolution)
+          ? cur.videoResolution
+          : getModelDefaultResolution(vidModel) || '720P',
+      videoAspectRatio:
+        cur.videoAspectRatio && vidRatioOpts.includes(cur.videoAspectRatio)
+          ? cur.videoAspectRatio
+          : '9:16',
+      videoDuration: cur.videoDuration || vidDurMeta.defaultDuration || 5,
+      videoAudio: cur.videoAudio ?? true,
+    });
+  };
+
+  // 切换默认图像模型时，自动同步合法的分辨率档位与画幅比例
+  const handleChangeDraftImageModel = (nextModelId: string) => {
+    const model = findModelById(imageModels, nextModelId);
+    const resOpts = getModelSupportedResolutions(model);
+    const ratioOpts = getModelSupportedRatios(model);
+    setDraftConfig((prev) => ({
+      ...prev,
+      imageModel: nextModelId,
+      imageResolution:
+        prev.imageResolution && resOpts.includes(prev.imageResolution)
+          ? prev.imageResolution
+          : getModelDefaultResolution(model) || resOpts[0] || '2K',
+      imageAspectRatio:
+        prev.imageAspectRatio && ratioOpts.includes(prev.imageAspectRatio)
+          ? prev.imageAspectRatio
+          : ratioOpts[0] || '3:4',
+    }));
+  };
+
+  // 切换默认视频模型时，严格同步合法分辨率（如切换 magi-2 时强制 1080P，切 Fast/Mini 时回退 720P）
+  const handleChangeDraftVideoModel = (nextModelId: string) => {
+    const model = findModelById(videoModels, nextModelId);
+    const resOpts = getModelSupportedResolutions(model);
+    const ratioOpts = getModelSupportedRatios(model);
+    const durMeta = getModelDurationMeta(model);
+    setDraftConfig((prev) => ({
+      ...prev,
+      videoModel: nextModelId,
+      videoResolution:
+        prev.videoResolution && resOpts.includes(prev.videoResolution)
+          ? prev.videoResolution
+          : getModelDefaultResolution(model) || resOpts[0] || '720P',
+      videoAspectRatio:
+        prev.videoAspectRatio && ratioOpts.includes(prev.videoAspectRatio)
+          ? prev.videoAspectRatio
+          : ratioOpts[0] || '9:16',
+      videoDuration:
+        prev.videoDuration && durMeta.options.includes(prev.videoDuration)
+          ? prev.videoDuration
+          : durMeta.defaultDuration,
+    }));
+  };
+
+  const renderProjectSpecSummary = (r: AiProjectConfigSummary) => {
+    if (!r.aiEnabled) {
+      return (
+        <Text type="secondary" style={{ fontSize: 12.5 }}>
+          -
+        </Text>
+      );
+    }
+    const cfg = r.aiConfig || {};
+    const caps = new Set(r.aiCapabilities || []);
+    const items: React.ReactNode[] = [];
+
+    if (caps.has('multimodal')) {
+      items.push(
+        <div key="chat" style={{ fontSize: 12.5, lineHeight: '20px' }}>
+          <Text type="secondary">对话：</Text>
+          <Text strong>{cfg.chatModel || 'gpt-6.2-sol'}</Text>
+        </div>,
+      );
+    }
+    if (caps.has('image')) {
+      const mId = cfg.imageModel || 'seedream-v5.5';
+      const res = cfg.imageResolution || '2K';
+      const ratio = cfg.imageAspectRatio || '3:4';
+      const px =
+        cfg.imageCustomSize || resolveImagePixelPreview(mId, res, ratio);
+      const mLabel = findModelById(allModels, mId)?.displayName || mId;
+      items.push(
+        <div key="image" style={{ fontSize: 12.5, lineHeight: '20px' }}>
+          <Text type="secondary">图像：</Text>
+          <Tag color="purple" style={{ marginInlineEnd: 4 }}>
+            {mLabel}
+          </Tag>
+          <Text>
+            {res} · {ratio}（{px}）
+          </Text>
+        </div>,
+      );
+    }
+    if (caps.has('video')) {
+      const mId = cfg.videoModel || 'doubao-seedance-2.5';
+      const res = cfg.videoResolution || '720P';
+      const ratio = cfg.videoAspectRatio || '9:16';
+      const dur = cfg.videoDuration || 5;
+      const mLabel = findModelById(allModels, mId)?.displayName || mId;
+      items.push(
+        <div key="video" style={{ fontSize: 12.5, lineHeight: '20px' }}>
+          <Text type="secondary">视频：</Text>
+          <Tag color="magenta" style={{ marginInlineEnd: 4 }}>
+            {mLabel}
+          </Tag>
+          <Text>
+            {res} · {ratio} · {dur}秒
+          </Text>
+        </div>,
+      );
+    }
+
+    return items.length > 0 ? (
+      <Flex vertical gap={3}>
+        {items}
+      </Flex>
+    ) : (
+      <Text type="secondary" style={{ fontSize: 12.5 }}>
+        按全局默认
+      </Text>
+    );
+  };
+
+  const columns: ColumnsType<AiProjectConfigSummary> = [
+    {
+      title: '业务线 / 子项目',
+      dataIndex: 'projectLabel',
+      width: 210,
+      render: (_, r) => {
+        const deptMeta = SUPPLIER_DEPT_META[r.deptCode as SupplierDeptKey];
+        const projMeta = BIZ_SCOPE_META[r.projectKey as ConcreteGovernanceBiz];
+        return (
+          <Flex vertical gap={4}>
+            <Space size={6} align="center">
+              {deptMeta?.icon}
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                {r.deptLabel}
+              </Text>
+            </Space>
+            <Space size={6} align="center" wrap>
+              {projMeta ? (
+                <BizProjectTag
+                  bizLine={r.projectKey as ConcreteGovernanceBiz}
+                  showDept={false}
+                />
+              ) : (
+                <Tag style={{ margin: 0 }}>{r.projectLabel}</Tag>
+              )}
+              <Text code style={{ fontSize: 11.5 }}>
+                {r.projectKey}
+              </Text>
+            </Space>
+          </Flex>
+        );
+      },
+    },
+    {
+      title: 'AI 开关',
+      dataIndex: 'aiEnabled',
+      width: 108,
+      align: 'center',
+      render: (_, r) =>
+        isPlatformAdmin ? (
+          <Switch
+            checked={r.aiEnabled}
+            loading={savingProjectKey === r.projectKey}
+            checkedChildren="已开启"
+            unCheckedChildren="已关闭"
+            onChange={(checked) => {
+              const nextCaps =
+                checked && (!r.aiCapabilities || r.aiCapabilities.length === 0)
+                  ? ([
+                      'multimodal',
+                      'skill_agent',
+                      'ai_databank',
+                    ] as AiCapabilityKey[])
+                  : r.aiCapabilities || [];
+              void handleSaveProject(
+                r,
+                checked,
+                nextCaps,
+                r.aiRemark || '',
+                r.aiConfig,
+                checked
+                  ? `已为「${r.projectLabel}」开启 AI 服务`
+                  : `已为「${r.projectLabel}」关闭 AI 服务`,
+              );
+            }}
+          />
+        ) : (
+          <Tag
+            color={r.aiEnabled ? 'success' : 'default'}
+            style={{ margin: 0 }}
+          >
+            {r.aiEnabled ? '已开启' : '未开启'}
+          </Tag>
+        ),
+    },
+    {
+      title: '开通的 AI 能力（可多选）',
+      dataIndex: 'aiCapabilities',
+      width: 310,
+      render: (_, r) => {
+        if (!r.aiEnabled) {
+          return (
+            <Text type="secondary" style={{ fontSize: 12.5 }}>
+              已关闭（业务侧自动隐藏）
+            </Text>
+          );
+        }
+        if (!isPlatformAdmin) {
+          return <AiCapabilityTags capabilities={r.aiCapabilities} />;
+        }
+        return (
+          <Select<AiCapabilityKey[]>
+            mode="multiple"
+            style={{ width: '100%' }}
+            popupMatchSelectWidth={false}
+            placeholder="请多选该项目开通的 AI 能力"
+            loading={savingProjectKey === r.projectKey}
+            value={r.aiCapabilities || []}
+            onChange={(vals) => {
+              if (!vals.length) {
+                message.warning(
+                  '请至少保留一项 AI 能力，或直接关闭左侧 AI 开关',
+                );
+                return;
+              }
+              void handleSaveProject(
+                r,
+                r.aiEnabled,
+                vals,
+                r.aiRemark || '',
+                r.aiConfig,
+                `已更新「${r.projectLabel}」AI 能力组合`,
+              );
+            }}
+            tagRender={(props) => {
+              const meta = AI_CAPABILITY_META[props.value as AiCapabilityKey];
+              return (
+                <Tag
+                  color={meta?.color || 'blue'}
+                  closable={props.closable}
+                  onClose={props.onClose}
+                  style={{ marginInlineEnd: 4, marginBlock: 2 }}
+                >
+                  {meta?.shortLabel || props.label}
+                </Tag>
+              );
+            }}
+            options={AI_CAPABILITY_OPTIONS.map((opt) => ({
+              value: opt.value,
+              label: (
+                <Space size={6}>
+                  {opt.icon}
+                  <span>{opt.label}</span>
+                  <Text type="secondary" style={{ fontSize: 11.5 }}>
+                    ({opt.description})
+                  </Text>
+                </Space>
+              ),
+            }))}
+          />
+        );
+      },
+    },
+    {
+      title: '默认模型与输出规格（分辨率 / 尺寸）',
+      key: 'aiConfig',
+      width: 330,
+      render: (_, r) => renderProjectSpecSummary(r),
+    },
+    {
+      title: '已沉淀资产',
+      key: 'assets',
+      width: 155,
+      render: (_, r) => (
+        <Space size={6} wrap>
+          <a
+            onClick={() =>
+              history.push(`/datacenter/skills?project=${r.projectKey}`)
+            }
+          >
+            {r.skillCount} 个 Skill
+          </a>
+          <Text type="secondary">·</Text>
+          <a
+            onClick={() =>
+              history.push(`/datacenter/materials?project=${r.projectKey}`)
+            }
+          >
+            {r.materialCount} 份资产
+          </a>
+        </Space>
+      ),
+    },
+    {
+      title: '场景说明',
+      dataIndex: 'aiRemark',
+      width: 210,
+      ellipsis: true,
+      render: (_, r) => (
+        <Text
+          type="secondary"
+          ellipsis={{ tooltip: r.aiRemark || '-' }}
+          style={{ fontSize: 12.5 }}
+        >
+          {r.aiRemark || '-'}
+        </Text>
+      ),
+    },
+    ...(isPlatformAdmin
+      ? [
+          {
+            title: '操作',
+            key: 'action',
+            width: 120,
+            fixed: 'right' as const,
+            render: (_: unknown, r: AiProjectConfigSummary) => (
+              <Button
+                type="link"
+                size="small"
+                icon={<SettingOutlined />}
+                onClick={() => openPresetDrawer(r)}
+              >
+                规格配置
+              </Button>
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  const activeImgModel = findModelById(imageModels, draftConfig.imageModel);
+  const activeVidModel = findModelById(videoModels, draftConfig.videoModel);
+  const activeImgResolutions = getModelSupportedResolutions(activeImgModel);
+  const activeImgRatios = getModelSupportedRatios(activeImgModel);
+  const activeVidResolutions = getModelSupportedResolutions(activeVidModel);
+  const activeVidRatios = getModelSupportedRatios(activeVidModel);
+  const activeVidDurMeta = getModelDurationMeta(activeVidModel);
+  const isMagiSelected =
+    (activeVidModel?.modelId || '').toLowerCase() === 'magi-2';
+
+  return (
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
+      <Card
+        size="small"
+        variant="outlined"
+        style={{ borderRadius: 12 }}
+        styles={{ body: { padding: '14px 18px' } }}
+      >
+        <Flex
+          justify="space-between"
+          align="center"
+          wrap
+          gap={10}
+          style={{ marginBottom: 14 }}
+        >
+          <Space wrap size={8}>
+            {allowedDepts.length > 1 && (
+              <Select
+                style={{ width: 140 }}
+                popupMatchSelectWidth={false}
+                value={deptFilter}
+                onChange={(v) => setDeptFilter(v)}
+                options={[
+                  { label: '全部业务线', value: 'all' },
+                  ...allowedDepts.map((dk) => ({
+                    value: dk,
+                    label: (
+                      <Space size={6} align="center">
+                        {SUPPLIER_DEPT_META[dk].icon}
+                        <span>{SUPPLIER_DEPT_META[dk].label}</span>
+                      </Space>
+                    ),
+                  })),
+                ]}
+              />
+            )}
+
+            <Select
+              style={{ width: 140 }}
+              popupMatchSelectWidth={false}
+              value={statusFilter}
+              onChange={(v) => setStatusFilter(v)}
+              options={[
+                { label: '全部开通状态', value: 'all' },
+                { label: '已开启 AI', value: 'enabled' },
+                { label: '未开启 AI', value: 'disabled' },
+              ]}
+            />
+
+            <Select
+              style={{ width: 165 }}
+              popupMatchSelectWidth={false}
+              value={capFilter}
+              onChange={(v) => setCapFilter(v)}
+              options={[
+                { label: '全部 AI 能力', value: 'all' },
+                ...AI_CAPABILITY_OPTIONS.map((c) => ({
+                  value: c.value,
+                  label: (
+                    <Space size={6}>
+                      {c.icon}
+                      <span>{c.label}</span>
+                    </Space>
+                  ),
+                })),
+              ]}
+            />
+
+            <Input
+              style={{ width: 230 }}
+              allowClear
+              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              placeholder="搜索项目名称 / 编码 / 场景说明"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+          </Space>
+
+          <Text type="secondary" style={{ fontSize: 12.5 }}>
+            已开启 AI <b>{stats.enabledCount}</b> / {stats.total} 个项目 ·
+            图像能力 <b>{stats.imageCount}</b> 个 · 视频能力{' '}
+            <b>{stats.videoCount}</b> 个
+          </Text>
+        </Flex>
+
+        <Table<AiProjectConfigSummary>
+          bordered
+          size="middle"
+          rowKey="projectKey"
+          loading={isLoading}
+          dataSource={filteredProjects}
+          pagination={false}
+          scroll={{ x: 'max-content' }}
+          locale={{
+            emptyText: <Empty description="暂无匹配的项目 AI 配置" />,
+          }}
+          columns={columns}
+        />
+      </Card>
+
+      <Drawer
+        title={
+          editingRow
+            ? `项目 AI 能力与输出规格配置 · ${editingRow.projectLabel}`
+            : '项目 AI 规格配置'
+        }
+        open={Boolean(editingRow)}
+        onClose={() => setEditingRow(null)}
+        size={620}
+        destroyOnHidden
+        extra={
+          editingRow && (
+            <Button
+              type="primary"
+              loading={savingProjectKey === editingRow.projectKey}
+              onClick={async () => {
+                if (draftEnabled && draftCaps.length === 0) {
+                  message.warning('开启 AI 时请至少勾选一项 AI 能力');
+                  return;
+                }
+                await handleSaveProject(
+                  editingRow,
+                  draftEnabled,
+                  draftCaps,
+                  draftRemark,
+                  draftConfig,
+                  `已保存「${editingRow.projectLabel}」能力与规格配置`,
+                );
+                setEditingRow(null);
+              }}
+            >
+              保存配置
+            </Button>
+          )
+        }
+      >
+        {editingRow && (
+          <Flex vertical gap={16}>
+            <Flex justify="space-between" align="center">
+              <div>
+                <Text strong style={{ fontSize: 14 }}>
+                  开启本项目 AI 服务
+                </Text>
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    关闭后，对应业务线将自动隐藏 AI 效能入口与模型调用能力
+                  </Text>
+                </div>
+              </div>
+              <Switch
+                checked={draftEnabled}
+                checkedChildren="已开启"
+                unCheckedChildren="已关闭"
+                onChange={setDraftEnabled}
+              />
+            </Flex>
+
+            <div>
+              <Text strong style={{ display: 'block', marginBottom: 8 }}>
+                一键场景预设（自动填充能力与建议规格）
+              </Text>
+              <Space wrap size={8}>
+                {CAPABILITY_PRESETS.map((preset) => (
+                  <Button
+                    key={preset.label}
+                    size="small"
+                    onClick={() => {
+                      setDraftEnabled(true);
+                      setDraftCaps(preset.capabilities);
+                      setDraftConfig((prev) => ({
+                        ...prev,
+                        ...preset.aiConfig,
+                      }));
+                      if (!draftRemark.trim()) {
+                        setDraftRemark(preset.remarkHint);
+                      }
+                    }}
+                  >
+                    {preset.label}
+                  </Button>
+                ))}
+              </Space>
+            </div>
+
+            <div>
+              <Text strong style={{ display: 'block', marginBottom: 8 }}>
+                开通的 AI 能力（可多选）
+              </Text>
+              <Select<AiCapabilityKey[]>
+                mode="multiple"
+                style={{ width: '100%' }}
+                disabled={!draftEnabled}
+                value={draftCaps}
+                onChange={setDraftCaps}
+                placeholder="请选择本项目需要开通的 AI 能力"
+                options={AI_CAPABILITY_OPTIONS.map((opt) => ({
+                  value: opt.value,
+                  label: `${opt.label}（${opt.description}）`,
+                }))}
+              />
+            </div>
+
+            {draftEnabled && draftCaps.includes('multimodal') && (
+              <Card
+                size="small"
+                title={<Text style={{ fontSize: 13.5 }}>多模态对话配置</Text>}
+                style={{ background: '#f8fafc', borderRadius: 10 }}
+              >
+                <Text
+                  type="secondary"
+                  style={{ display: 'block', marginBottom: 6, fontSize: 12 }}
+                >
+                  默认对话推理模型（项目内小 Agent 与文本审核默认调用）
+                </Text>
+                <Select
+                  style={{ width: '100%' }}
+                  value={draftConfig.chatModel}
+                  onChange={(val) =>
+                    setDraftConfig((prev) => ({ ...prev, chatModel: val }))
+                  }
+                  options={chatModels.map((m) => ({
+                    value: m.modelId,
+                    label: (
+                      <Space size={8}>
+                        <AiVendorLogo
+                          vendor={m.vendor}
+                          modelId={m.modelId}
+                          size={18}
+                          useModelLogo
+                        />
+                        <span>{m.displayName}</span>
+                        <Text type="secondary" style={{ fontSize: 12 }}>
+                          ({m.modelId})
+                        </Text>
+                      </Space>
+                    ),
+                  }))}
+                />
+              </Card>
+            )}
+
+            {draftEnabled && draftCaps.includes('image') && (
+              <Card
+                size="small"
+                title={
+                  <Text style={{ fontSize: 13.5 }}>
+                    图像生成默认规格（分辨率 / 尺寸自主配置）
+                  </Text>
+                }
+                style={{ background: '#f8fafc', borderRadius: 10 }}
+              >
+                <Row gutter={[12, 12]}>
+                  <Col span={14}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      默认图像模型
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={activeImgModel?.modelId || draftConfig.imageModel}
+                      onChange={handleChangeDraftImageModel}
+                      options={imageModels.map((m) => ({
+                        value: m.modelId,
+                        label: (
+                          <Space size={6}>
+                            <AiVendorLogo
+                              vendor={m.vendor}
+                              modelId={m.modelId}
+                              size={16}
+                              useModelLogo
+                            />
+                            <span>{m.displayName}</span>
+                          </Space>
+                        ),
+                      }))}
+                    />
+                  </Col>
+                  <Col span={10}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      输出分辨率档位
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={draftConfig.imageResolution}
+                      onChange={(val) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          imageResolution: val,
+                        }))
+                      }
+                      options={activeImgResolutions.map((r) => ({
+                        value: r,
+                        label: formatResolutionLabel(r),
+                      }))}
+                    />
+                  </Col>
+                  <Col span={14}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      画幅比例与目标尺寸
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={draftConfig.imageAspectRatio}
+                      onChange={(val) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          imageAspectRatio: val,
+                        }))
+                      }
+                      options={activeImgRatios.map((ar) => {
+                        const px = resolveImagePixelPreview(
+                          activeImgModel?.modelId,
+                          draftConfig.imageResolution,
+                          ar,
+                        );
+                        return {
+                          value: ar,
+                          label: `${formatAspectRatioLabel(ar)} · ${px}`,
+                        };
+                      })}
+                    />
+                  </Col>
+                  <Col span={10}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      出图画质档位
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={draftConfig.imageQuality || 'high'}
+                      onChange={(val) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          imageQuality: val,
+                        }))
+                      }
+                      options={IMAGE_QUALITY_OPTIONS}
+                    />
+                  </Col>
+                  <Col span={24}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      自定义固定像素尺寸（可选，如
+                      1080x1440；留空按上方比例与档位自动计算）
+                    </Text>
+                    <Input
+                      allowClear
+                      value={draftConfig.imageCustomSize}
+                      onChange={(e) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          imageCustomSize: e.target.value,
+                        }))
+                      }
+                      placeholder={`留空默认输出 ${resolveImagePixelPreview(
+                        activeImgModel?.modelId,
+                        draftConfig.imageResolution,
+                        draftConfig.imageAspectRatio,
+                      )}`}
+                    />
+                  </Col>
+                </Row>
+              </Card>
+            )}
+
+            {draftEnabled && draftCaps.includes('video') && (
+              <Card
+                size="small"
+                title={
+                  <Text style={{ fontSize: 13.5 }}>
+                    视频生成默认规格（分辨率 / 比例 / 时长自主配置）
+                  </Text>
+                }
+                style={{ background: '#f8fafc', borderRadius: 10 }}
+              >
+                <Row gutter={[12, 12]}>
+                  <Col span={14}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      默认视频模型
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={activeVidModel?.modelId || draftConfig.videoModel}
+                      onChange={handleChangeDraftVideoModel}
+                      options={videoModels.map((m) => ({
+                        value: m.modelId,
+                        label: (
+                          <Space size={6}>
+                            <AiVendorLogo
+                              vendor={m.vendor}
+                              modelId={m.modelId}
+                              size={16}
+                              useModelLogo
+                            />
+                            <span>{m.displayName}</span>
+                            <Text type="secondary" style={{ fontSize: 11.5 }}>
+                              ({getModelSupportedResolutions(m).join('/')})
+                            </Text>
+                          </Space>
+                        ),
+                      }))}
+                    />
+                  </Col>
+                  <Col span={10}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      视频分辨率
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={draftConfig.videoResolution}
+                      onChange={(val) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          videoResolution: val,
+                        }))
+                      }
+                      options={activeVidResolutions.map((r) => ({
+                        value: r,
+                        label: isMagiSelected
+                          ? `${formatResolutionLabel(r)}（唯一支持）`
+                          : formatResolutionLabel(r),
+                      }))}
+                    />
+                  </Col>
+
+                  {isMagiSelected && (
+                    <Col span={24}>
+                      <Alert
+                        type="info"
+                        showIcon
+                        title="MAGI-2（Sand AI）仅支持固定 1080P 全高清输出；如需使用 480P / 720P 分辨率降本提速，可切换上方模型为 Seedance 或通义万相。"
+                      />
+                    </Col>
+                  )}
+
+                  <Col span={12}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      视频画幅比例
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={draftConfig.videoAspectRatio}
+                      onChange={(val) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          videoAspectRatio: val,
+                        }))
+                      }
+                      options={activeVidRatios.map((ar) => ({
+                        value: ar,
+                        label: formatAspectRatioLabel(ar),
+                      }))}
+                    />
+                  </Col>
+                  <Col span={7}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 4,
+                        fontSize: 12,
+                      }}
+                    >
+                      默认生成时长
+                    </Text>
+                    <Select
+                      style={{ width: '100%' }}
+                      value={draftConfig.videoDuration}
+                      onChange={(val) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          videoDuration: val,
+                        }))
+                      }
+                      options={activeVidDurMeta.options.map((sec) => ({
+                        value: sec,
+                        label: `${sec} 秒`,
+                      }))}
+                    />
+                  </Col>
+                  <Col span={5}>
+                    <Text
+                      type="secondary"
+                      style={{
+                        display: 'block',
+                        marginBottom: 6,
+                        fontSize: 12,
+                      }}
+                    >
+                      原生音效
+                    </Text>
+                    <Switch
+                      checked={draftConfig.videoAudio ?? true}
+                      checkedChildren="开启"
+                      unCheckedChildren="静音"
+                      onChange={(checked) =>
+                        setDraftConfig((prev) => ({
+                          ...prev,
+                          videoAudio: checked,
+                        }))
+                      }
+                    />
+                  </Col>
+                </Row>
+              </Card>
+            )}
+
+            <div>
+              <Text strong style={{ display: 'block', marginBottom: 8 }}>
+                业务应用场景说明
+              </Text>
+              <Input.TextArea
+                rows={2}
+                value={draftRemark}
+                onChange={(e) => setDraftRemark(e.target.value)}
+                placeholder="简述本项目使用 AI 的核心场景，例如：短视频生成、图文改写、违禁词检测"
+              />
+            </div>
+          </Flex>
+        )}
+      </Drawer>
+    </PageContainer>
+  );
+};
+
+export default AiCenterProjectsPage;

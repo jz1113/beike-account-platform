@@ -1,11 +1,19 @@
-import { request } from '@umijs/max';
-import { getAuthToken } from '@/requestErrorConfig';
+import { history, request } from '@umijs/max';
+import { Modal, message } from 'antd';
+import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
+import { getAuthToken, setAuthToken } from '@/requestErrorConfig';
 import type {
   AdminOperationLogPage,
   AdminSuppliersOverview,
   AdminSystemStatus,
+  AgentRunRequest,
+  AgentRunResponse,
+  AiProjectConfigSummary,
+  AiRuntimeInfo,
   BizDashboardAnalytics,
+  BizDatabankBatch,
   BizOperationLog,
+  BizProjectRegistryItem,
   BizRuleConfig,
   BookItem,
   CenterMaterial,
@@ -19,12 +27,17 @@ import type {
   DistributionBatch,
   DistributionRow,
   DistributionSummary,
+  ExcelImportSummary,
   GovernanceBizLine,
+  GovernanceDatabankSummary,
+  GovernanceRulesOverview,
   ImportTemplateColumn,
   ImportTemplateInfo,
   JdBizType,
   JdContentItem,
   JdSummary,
+  MeituanBookCheckResult,
+  PricingNodePayload,
   PullLogItem,
   QuarkAccount,
   QuarkAccountSummary,
@@ -32,26 +45,43 @@ import type {
   QuarkAuthEvent,
   QuarkAuthItem,
   QuarkAuthLibraryItem,
+  QuarkBatchException,
   QuarkBatchItem,
   QuarkExportBatch,
   QuarkGroup,
   QuarkHighValueEvent,
   QuarkHighValueItem,
   QuarkImportBatch,
+  QuarkLibrarySummary,
+  QuarkCustomerJob,
   QuarkOrg,
   QuarkReviewLog,
   QuarkSourceRow,
   QuarkSummary,
+  AiInvokePayload,
+  AiModelCatalogItem,
+  AiProviderSite,
+  AiTask,
+  ApiScopeType,
+  ChatInvokeResponse,
+  OpenApiTokenResponse,
+  PlatformDocPreview,
+  PlatformPullConfig,
+  ProbeSiteResponse,
+  ProjectAiMediaConfig,
   SystemConfig,
   TechApiKey,
+  UnifiedDatabankItem,
   UserProfile,
   VolumeItem,
+  YuntuSyncReport,
 } from './types';
 
 interface ApiRes<T> {
   success: boolean;
   code: number;
   msg: string;
+  errorMessage?: string;
   data: T;
 }
 
@@ -60,15 +90,97 @@ async function unwrap<T>(promise: Promise<ApiRes<T>>): Promise<T> {
   return res.data;
 }
 
-async function postFormData<T>(path: string, fd: FormData, method = 'POST'): Promise<T> {
-  const res = await fetch(path, {
-    method,
-    headers: { Authorization: `Bearer ${getAuthToken()}` },
-    body: fd,
-  });
-  const json = (await res.json()) as ApiRes<T>;
-  if (!res.ok || !json.success) {
-    throw new Error(json.msg || '操作失败');
+let lastFetchErrorText = '';
+let lastFetchErrorTime = 0;
+
+function showFetchErrorOnce(msg: string) {
+  const now = Date.now();
+  if (msg === lastFetchErrorText && now - lastFetchErrorTime < 450) {
+    return;
+  }
+  lastFetchErrorText = msg;
+  lastFetchErrorTime = now;
+  message.error(msg);
+}
+
+function handleUnauthorizedSession() {
+  setAuthToken('');
+  Modal.destroyAll();
+  clearWorkspaceTabsStorage();
+  if (window.location.pathname !== '/user/login') {
+    history.replace('/user/login');
+  }
+}
+
+async function parseFetchError(
+  res: Response,
+  fallbackMsg: string,
+): Promise<never> {
+  if (res.status === 401) {
+    handleUnauthorizedSession();
+    throw new Error('登录状态已失效，请重新登录');
+  }
+  if (res.status === 413) {
+    const msg = '上传文件体积超出限制（最大 64MB）';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  if (res.status === 502 || res.status === 504) {
+    const msg = '服务处理超时或网关繁忙，请缩小单批数据量后重试';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  const text = await res.text().catch(() => '');
+  let msg = '';
+  if (text) {
+    try {
+      const parsed = JSON.parse(text) as {
+        errorMessage?: string;
+        msg?: string;
+      };
+      msg = parsed.errorMessage || parsed.msg || '';
+    } catch {
+      // 非 JSON 响应（如网关 HTML 错误页）忽略原始标签
+    }
+  }
+  const finalMsg = msg || `${fallbackMsg} (${res.status})`;
+  showFetchErrorOnce(finalMsg);
+  throw new Error(finalMsg);
+}
+
+async function postFormData<T>(
+  path: string,
+  fd: FormData,
+  method = 'POST',
+): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method,
+      headers: { Authorization: `Bearer ${getAuthToken()}` },
+      body: fd,
+    });
+  } catch {
+    const msg = '网络请求异常，请检查连接后重试';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  if (!res.ok) {
+    return parseFetchError(res, '操作失败');
+  }
+  const rawText = await res.text().catch(() => '');
+  let json: ApiRes<T>;
+  try {
+    json = JSON.parse(rawText) as ApiRes<T>;
+  } catch {
+    const msg = '服务端返回格式异常，请稍后重试';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  if (!json.success) {
+    const msg = json.errorMessage || json.msg || '操作失败';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
   }
   return json.data;
 }
@@ -79,17 +191,23 @@ export async function downloadPostBlob(
   filename: string,
 ) {
   const isFd = body instanceof FormData;
-  const res = await fetch(path, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${getAuthToken()}`,
-      ...(isFd ? {} : { 'Content-Type': 'application/json' }),
-    },
-    body: isFd ? body : JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${getAuthToken()}`,
+        ...(isFd ? {} : { 'Content-Type': 'application/json' }),
+      },
+      body: isFd ? body : JSON.stringify(body),
+    });
+  } catch {
+    const msg = '网络请求异常，导出文件失败';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
   if (!res.ok) {
-    const json = await res.json().catch(() => null);
-    throw new Error(json?.msg || '导出文件失败');
+    return parseFetchError(res, '导出文件失败');
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -105,13 +223,19 @@ export async function downloadPostBlob(
 export const downloadPostWithAuth = downloadPostBlob;
 
 export async function downloadWithAuth(path: string, filename: string) {
-  const res = await fetch(path, {
-    method: 'GET',
-    headers: { Authorization: `Bearer ${getAuthToken()}` },
-  });
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${getAuthToken()}` },
+    });
+  } catch {
+    const msg = '网络请求异常，下载文件失败';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
   if (!res.ok) {
-    const json = await res.json().catch(() => null);
-    throw new Error(json?.msg || '下载文件失败');
+    return parseFetchError(res, '下载文件失败');
   }
   const blob = await res.blob();
   const url = URL.createObjectURL(blob);
@@ -281,6 +405,101 @@ export const novelApi = {
         { method: 'DELETE' },
       ),
     ),
+  importBooksExcel: (
+    file: File,
+    opts?: { scrapeUc?: boolean; autoPublish?: boolean },
+  ) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('scrapeUc', opts?.scrapeUc === false ? '0' : '1');
+    fd.append('autoPublish', opts?.autoPublish ? '1' : '0');
+    return postFormData<ExcelImportSummary>('/api/books/import-excel', fd);
+  },
+  scrapeBookUrl: (payload: {
+    sourceUrl: string;
+    bookName?: string;
+    channel?: string;
+    rawCategory?: string;
+    targetWordCount?: number;
+    recommendTitle?: string;
+    autoPublish?: boolean;
+  }) =>
+    unwrap(
+      request<ApiRes<{ book: BookItem; chapters: number; repaired: number }>>(
+        '/api/books/scrape-url',
+        { method: 'POST', data: payload },
+      ),
+    ),
+  rescrapeBook: (bookId: string) =>
+    unwrap(
+      request<ApiRes<{ book: BookItem; chapters: number }>>(
+        `/api/books/${encodeURIComponent(bookId)}/rescrape`,
+        { method: 'POST' },
+      ),
+    ),
+  importBookTxt: (
+    bookId: string,
+    file: File,
+    opts?: { volumeId?: string; replaceAll?: boolean },
+  ) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('volumeId', opts?.volumeId || '-1');
+    fd.append('replaceAll', opts?.replaceAll === false ? '0' : '1');
+    return postFormData<{ imported: number; book: BookItem }>(
+      `/api/books/${encodeURIComponent(bookId)}/import-txt`,
+      fd,
+    );
+  },
+  exportBookTxt: (bookId: string, filename: string) =>
+    downloadWithAuth(
+      `/api/books/${encodeURIComponent(bookId)}/export.txt`,
+      filename,
+    ),
+  exportBooksTxtZip: () =>
+    downloadWithAuth('/api/books/export-txt.zip', '美团小说标准TXT全库.zip'),
+  exportBooksXlsx: (scope: 'published' | 'all' = 'published') =>
+    downloadWithAuth(
+      `/api/books/export.xlsx?scope=${scope}`,
+      '美团小说合作书单.xlsx',
+    ),
+  applyBookPricingNode: (bookId: string, payload: PricingNodePayload) =>
+    unwrap(
+      request<
+        ApiRes<{
+          book: BookItem;
+          freeChapters: number;
+          paidChapters: number;
+          effectiveStartRank: number;
+        }>
+      >(`/api/books/${encodeURIComponent(bookId)}/pricing-node`, {
+        method: 'POST',
+        data: payload,
+      }),
+    ),
+  batchBooksPricing: (payload: PricingNodePayload) =>
+    unwrap(
+      request<ApiRes<{ affected: number; skipped: string[] }>>(
+        '/api/books/batch-pricing',
+        { method: 'POST', data: payload },
+      ),
+    ),
+  checkBookMeituanReadiness: (bookId: string) =>
+    unwrap(
+      request<ApiRes<MeituanBookCheckResult>>(
+        `/api/books/${encodeURIComponent(bookId)}/meituan-check`,
+      ),
+    ),
+  batchBooksAction: (
+    bookIds: string[],
+    action: 'publish' | 'unpublish' | 'approve' | 'reject' | 'delete',
+  ) =>
+    unwrap(
+      request<ApiRes<{ affected: number; skipped: string[] }>>(
+        '/api/books/batch-action',
+        { method: 'POST', data: { bookIds, action } },
+      ),
+    ),
 
   // 2. 夸克-账号引入业务（全套完整接口）
   listQuarkOrgs: () => unwrap(request<ApiRes<QuarkOrg[]>>('/api/quark/orgs')),
@@ -435,16 +654,40 @@ export const novelApi = {
         params: outcome ? { outcome } : undefined,
       }),
     ),
-
-  getQuarkDashboardAnalytics: (orgId?: number) =>
+  listQuarkImportRowsPaged: (
+    batchId: number,
+    params?: { outcome?: string; page?: number; pageSize?: number },
+  ) =>
     unwrap(
-      request<ApiRes<QuarkDashboardAnalytics>>(
-        '/api/quark/dashboard-analytics',
-        {
-          params: orgId ? { orgId } : undefined,
-        },
+      request<ApiRes<{ items: QuarkSourceRow[]; total: number }>>(
+        `/api/quark/imports/${batchId}/rows`,
+        { params },
       ),
     ),
+
+  getQuarkDashboardAnalytics: (
+    paramsOrOrgId?:
+      | number
+      | {
+          orgId?: number;
+          startDate?: string;
+          endDate?: string;
+          dateField?: string;
+        },
+  ) => {
+    const params =
+      typeof paramsOrOrgId === 'number'
+        ? paramsOrOrgId > 0
+          ? { orgId: paramsOrOrgId }
+          : undefined
+        : paramsOrOrgId;
+    return unwrap(
+      request<ApiRes<QuarkDashboardAnalytics>>(
+        '/api/quark/dashboard-analytics',
+        { params },
+      ),
+    );
+  },
   getQuarkAccountSummary: (orgId?: number) =>
     unwrap(
       request<ApiRes<QuarkAccountSummary>>('/api/quark/accounts/summary', {
@@ -616,22 +859,13 @@ export const novelApi = {
         { params },
       ),
     ),
-  createQuarkAuth: (payload: Partial<QuarkAuthItem>, screenshot?: File | null) => {
-    if (screenshot) {
-      const fd = new FormData();
-      Object.entries(payload).forEach(([k, v]) => {
-        if (v !== undefined && v !== null) fd.append(k, String(v));
-      });
-      fd.append('screenshot', screenshot);
-      return postFormData<null>('/api/quark/authorizations', fd);
-    }
-    return unwrap(
+  createQuarkAuth: (payload: Partial<QuarkAuthItem>) =>
+    unwrap(
       request<ApiRes<null>>('/api/quark/authorizations', {
         method: 'POST',
         data: payload,
       }),
-    );
-  },
+    ),
   updateQuarkAuth: (id: number, payload: Partial<QuarkAuthItem>) =>
     unwrap(
       request<ApiRes<null>>(`/api/quark/authorizations/${id}`, {
@@ -665,13 +899,11 @@ export const novelApi = {
     file: File,
     orgId?: number,
     supplierName?: string,
-    imagesZip?: File | null,
   ) => {
     const fd = new FormData();
     fd.append('file', file);
     if (orgId) fd.append('orgId', String(orgId));
     if (supplierName) fd.append('supplierName', supplierName);
-    if (imagesZip) fd.append('images', imagesZip);
     return postFormData<QuarkBatchItem>('/api/quark/import/supplier', fd);
   },
   importQuarkCustomerFile: (file: File) => {
@@ -679,6 +911,18 @@ export const novelApi = {
     fd.append('file', file);
     return postFormData<QuarkBatchItem>('/api/quark/import/customer', fd);
   },
+  importQuarkCustomerAsync: (file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return postFormData<QuarkCustomerJob>(
+      '/api/quark/import/customer?async=1',
+      fd,
+    );
+  },
+  getQuarkCustomerJob: (jobId: number) =>
+    unwrap(
+      request<ApiRes<QuarkCustomerJob>>(`/api/quark/customer/jobs/${jobId}`),
+    ),
   calibrateQuarkHighValue: () =>
     unwrap(
       request<
@@ -698,10 +942,13 @@ export const novelApi = {
     ),
   listQuarkLibraryPaged: (params: Record<string, unknown>) =>
     unwrap(
-      request<ApiRes<{ items: QuarkAuthLibraryItem[]; total: number }>>(
-        '/api/quark/library',
-        { params },
-      ),
+      request<
+        ApiRes<{
+          items: QuarkAuthLibraryItem[];
+          total: number;
+          summary?: QuarkLibrarySummary;
+        }>
+      >('/api/quark/library', { params }),
     ),
 
   listQuarkHighValue: () =>
@@ -722,19 +969,23 @@ export const novelApi = {
         fd.append('assignedSupplier', payload.assignedSupplier);
       if (payload.note) fd.append('note', payload.note);
       return postFormData<{
+        batchId?: number;
         imported: number;
         created: number;
         updated: number;
         rejected: number;
+        exceptions?: QuarkBatchException[];
       }>('/api/quark/high-value', fd);
     }
     return unwrap(
       request<
         ApiRes<{
+          batchId?: number;
           imported: number;
           created: number;
           updated: number;
           rejected: number;
+          exceptions?: QuarkBatchException[];
         }>
       >('/api/quark/high-value', { method: 'POST', data: payload }),
     );
@@ -1003,19 +1254,203 @@ export const novelApi = {
       }),
     ),
 
-  // 3. 数据中心（真实文件上传、内容读取与下载）
+  // 2D. 统一跨业务供应商治理接口（支持一机构签约多子项目 & 成员多子项目授权）
+  saveGovernanceOrg: (payload: Partial<QuarkOrg>) =>
+    unwrap(
+      request<ApiRes<{ id: number }>>(
+        payload.id
+          ? `/api/governance/orgs/${payload.id}`
+          : '/api/governance/orgs',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  deleteGovernanceOrg: (id: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/governance/orgs/${id}`, {
+        method: 'DELETE',
+      }),
+    ),
+  saveGovernanceSupplierUser: (
+    payload: Partial<UserProfile> & { password?: string },
+  ) =>
+    unwrap(
+      request<ApiRes<UserProfile>>(
+        payload.id
+          ? `/api/governance/supplier-users/${payload.id}`
+          : '/api/governance/supplier-users',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  resetGovernanceSupplierPassword: (id: number, newPassword: string) =>
+    unwrap(
+      request<ApiRes<null>>(
+        `/api/governance/supplier-users/${id}/reset-password`,
+        { method: 'PUT', data: { newPassword } },
+      ),
+    ),
+  deleteGovernanceSupplierUser: (id: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/governance/supplier-users/${id}`, {
+        method: 'DELETE',
+      }),
+    ),
+
+  // 2E. 全平台统一业务规则、多业务动态导入模板与多业务数据底库治理接口
+  getGovernanceRulesOverview: () =>
+    unwrap(
+      request<ApiRes<GovernanceRulesOverview>>('/api/governance/rules-overview'),
+    ),
+  inspectGovernanceTemplate: (bizLine: string, kind: string, file: File) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    return postFormData<{ columns: ImportTemplateColumn[] }>(
+      `/api/governance/templates/${encodeURIComponent(bizLine)}/${encodeURIComponent(kind)}/inspect`,
+      fd,
+    );
+  },
+  publishGovernanceTemplate: (
+    bizLine: string,
+    kind: string,
+    columns: ImportTemplateColumn[],
+    file?: File | null,
+  ) => {
+    const base = `/api/governance/templates/${encodeURIComponent(bizLine)}/${encodeURIComponent(kind)}`;
+    if (file) {
+      const fd = new FormData();
+      fd.append('columns', JSON.stringify(columns));
+      fd.append('file', file);
+      return postFormData<{ version: number }>(base, fd, 'PUT');
+    }
+    return unwrap(
+      request<ApiRes<{ version: number }>>(base, {
+        method: 'PUT',
+        data: { columns },
+      }),
+    );
+  },
+  resetGovernanceTemplate: (bizLine: string, kind: string) =>
+    unwrap(
+      request<ApiRes<{ version: number }>>(
+        `/api/governance/templates/${encodeURIComponent(bizLine)}/${encodeURIComponent(kind)}`,
+        { method: 'PUT', data: { reset: true } },
+      ),
+    ),
+
+  getGovernanceDatabankSummary: () =>
+    unwrap(
+      request<ApiRes<GovernanceDatabankSummary>>(
+        '/api/governance/databank/summary',
+      ),
+    ),
+  listGovernanceDatabankItems: (params?: {
+    bizLine?: string;
+    databankKind?: 'HISTORY' | 'WHITELIST';
+    channel?: string;
+    keyword?: string;
+    linked?: string;
+    channelResult?: string;
+    submitStart?: string;
+    submitEnd?: string;
+    linkedStart?: string;
+    linkedEnd?: string;
+    page?: number;
+    pageSize?: number;
+  }) =>
+    unwrap(
+      request<
+        ApiRes<{
+          items: UnifiedDatabankItem[];
+          total: number;
+          libSummary?: QuarkLibrarySummary | null;
+        }>
+      >('/api/governance/databank/items', { params }),
+    ),
+  importGovernanceDatabank: (params: {
+    bizLine: string;
+    databankKind: 'HISTORY' | 'WHITELIST';
+    file: File;
+  }) => {
+    const fd = new FormData();
+    fd.append('file', params.file);
+    fd.append('databankKind', params.databankKind);
+    return postFormData<QuarkImportBatch | QuarkBatchItem | BizDatabankBatch>(
+      `/api/governance/databank/${encodeURIComponent(params.bizLine)}/import`,
+      fd,
+    );
+  },
+  deleteGovernanceDatabankItem: (bizLine: string, id: number) =>
+    unwrap(
+      request<ApiRes<null>>(
+        `/api/governance/databank/${encodeURIComponent(bizLine)}/items/${id}`,
+        { method: 'DELETE' },
+      ),
+    ),
+
+  // 3. AI效能中心（Skill技能、AI数据库、Tools自动装配、项目AI能力矩阵与内部小Agent）
+  listAiProjects: () =>
+    unwrap(request<ApiRes<AiProjectConfigSummary[]>>('/api/datacenter/projects')),
+  updateAiProject: (
+    projectKey: string,
+    data: {
+      aiEnabled: boolean;
+      aiCapabilities: string[];
+      aiConfig?: ProjectAiMediaConfig;
+      aiRemark?: string;
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<BizProjectRegistryItem>>(
+        `/api/datacenter/projects/${encodeURIComponent(projectKey)}`,
+        { method: 'PUT', data },
+      ),
+    ),
   listSkills: () =>
     unwrap(request<ApiRes<CenterSkill[]>>('/api/datacenter/skills')),
-  saveSkill: (payload: Partial<CenterSkill>, file?: File | null) => {
+  saveSkill: (
+    payload: Partial<CenterSkill> & {
+      pipPackages?: string[];
+      npmPackages?: string[];
+      systemBins?: string[];
+    },
+    file?: File | null,
+  ) => {
     if (file) {
       const fd = new FormData();
       if (payload.skillCode) fd.append('skillCode', payload.skillCode);
       if (payload.name) fd.append('name', payload.name);
+      if (payload.scopeType) fd.append('scopeType', payload.scopeType);
+      if (payload.projectKeys?.length) {
+        fd.append('projectKeys', JSON.stringify(payload.projectKeys));
+      }
       if (payload.bizScope) fd.append('bizScope', payload.bizScope);
       if (payload.version) fd.append('version', payload.version);
       if (payload.description) fd.append('description', payload.description);
-      if (payload.promptContent)
+      if (payload.triggerDesc) fd.append('triggerDesc', payload.triggerDesc);
+      fd.append('autoInvoke', String(payload.autoInvoke !== false));
+      if (payload.promptContent) {
         fd.append('promptContent', payload.promptContent);
+      }
+      if (payload.linkedMaterialIds) {
+        fd.append(
+          'linkedMaterialIds',
+          JSON.stringify(payload.linkedMaterialIds),
+        );
+      }
+      if (payload.builtinTools) {
+        fd.append('builtinTools', JSON.stringify(payload.builtinTools));
+      }
+      if (payload.capabilities) {
+        fd.append('capabilities', JSON.stringify(payload.capabilities));
+      }
+      if (payload.pipPackages) {
+        fd.append('pipPackages', JSON.stringify(payload.pipPackages));
+      }
+      if (payload.npmPackages) {
+        fd.append('npmPackages', JSON.stringify(payload.npmPackages));
+      }
+      if (payload.systemBins) {
+        fd.append('systemBins', JSON.stringify(payload.systemBins));
+      }
       fd.append('enabled', String(payload.enabled !== false));
       fd.append('file', file);
       return postFormData<CenterSkill>(
@@ -1035,6 +1470,12 @@ export const novelApi = {
       ),
     );
   },
+  provisionSkill: (id: number) =>
+    unwrap(
+      request<ApiRes<CenterSkill>>(`/api/datacenter/skills/${id}/provision`, {
+        method: 'POST',
+      }),
+    ),
   readSkillFile: (id: number, path: string) =>
     unwrap(
       request<ApiRes<{ binary: boolean; size: number; content: string }>>(
@@ -1054,7 +1495,12 @@ export const novelApi = {
   saveMaterial: (payload: Partial<CenterMaterial>, file?: File | null) => {
     if (file) {
       const fd = new FormData();
+      if (payload.assetCode) fd.append('assetCode', payload.assetCode);
       if (payload.title) fd.append('title', payload.title);
+      if (payload.scopeType) fd.append('scopeType', payload.scopeType);
+      if (payload.projectKeys?.length) {
+        fd.append('projectKeys', JSON.stringify(payload.projectKeys));
+      }
       if (payload.bizScope) fd.append('bizScope', payload.bizScope);
       if (payload.category) fd.append('category', payload.category);
       if (payload.tags) fd.append('tags', payload.tags);
@@ -1085,9 +1531,18 @@ export const novelApi = {
       }),
     ),
 
-  // 4. 技术中心
-  listTechKeys: () =>
-    unwrap(request<ApiRes<TechApiKey[]>>('/api/tech/keys')),
+  getAiRuntimeInfo: () =>
+    unwrap(request<ApiRes<AiRuntimeInfo>>('/api/datacenter/runtime-info')),
+  runInternalAgent: (payload: AgentRunRequest) =>
+    unwrap(
+      request<ApiRes<AgentRunResponse>>('/api/datacenter/agent/run', {
+        method: 'POST',
+        data: payload,
+      }),
+    ),
+
+  // 4. API 管理与多模态模型网关
+  listTechKeys: () => unwrap(request<ApiRes<TechApiKey[]>>('/api/tech/keys')),
   saveTechKey: (payload: Partial<TechApiKey>) =>
     unwrap(
       request<ApiRes<null>>(
@@ -1097,6 +1552,115 @@ export const novelApi = {
     ),
   deleteTechKey: (id: number) =>
     unwrap(request<ApiRes<null>>(`/api/tech/keys/${id}`, { method: 'DELETE' })),
+  generateOpenApiToken: (payload: {
+    name?: string;
+    scopeType?: ApiScopeType;
+    projectKeys?: string[];
+    remark?: string;
+  }) =>
+    unwrap(
+      request<ApiRes<OpenApiTokenResponse>>('/api/tech/keys/generate-openapi', {
+        method: 'POST',
+        data: payload,
+      }),
+    ),
+
+  listPlatformPullConfigs: () =>
+    unwrap(request<ApiRes<PlatformPullConfig[]>>('/api/tech/platform/configs')),
+  savePlatformPullConfig: (
+    bizLine: string,
+    payload: Partial<PlatformPullConfig>,
+  ) =>
+    unwrap(
+      request<ApiRes<PlatformPullConfig>>(
+        `/api/tech/platform/configs/${encodeURIComponent(bizLine)}`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
+  getPlatformPullDoc: (bizLine: string, masked = false) =>
+    unwrap(
+      request<ApiRes<PlatformDocPreview>>(
+        `/api/tech/platform/configs/${encodeURIComponent(bizLine)}/doc?masked=${masked ? '1' : '0'}`,
+      ),
+    ),
+  downloadPlatformPullDoc: (
+    bizLine: string,
+    filename: string,
+    masked = false,
+  ) =>
+    downloadWithAuth(
+      `/api/tech/platform/configs/${encodeURIComponent(bizLine)}/doc.md?masked=${masked ? '1' : '0'}`,
+      filename,
+    ),
+
+  listAiSites: () =>
+    unwrap(request<ApiRes<AiProviderSite[]>>('/api/tech/ai/sites')),
+  saveAiSite: (payload: Partial<AiProviderSite>) =>
+    unwrap(
+      request<ApiRes<AiProviderSite>>(
+        payload.id
+          ? `/api/tech/ai/sites/${payload.id}`
+          : '/api/tech/ai/sites',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  deleteAiSite: (id: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/tech/ai/sites/${id}`, { method: 'DELETE' }),
+    ),
+  probeAiSite: (id: number) =>
+    unwrap(
+      request<ApiRes<ProbeSiteResponse>>(`/api/tech/ai/sites/${id}/probe`, {
+        method: 'POST',
+      }),
+    ),
+  syncYuntuSites: (overwrite = true) =>
+    unwrap(
+      request<ApiRes<{ report: YuntuSyncReport; sites: AiProviderSite[] }>>(
+        `/api/tech/ai/sites/sync-yuntu?overwrite=${overwrite ? '1' : '0'}`,
+        { method: 'POST' },
+      ),
+    ),
+
+  listAiModels: () =>
+    unwrap(request<ApiRes<AiModelCatalogItem[]>>('/api/tech/ai/models')),
+  saveAiModel: (payload: Partial<AiModelCatalogItem>) =>
+    unwrap(
+      request<ApiRes<AiModelCatalogItem>>(
+        payload.id
+          ? `/api/tech/ai/models/${payload.id}`
+          : '/api/tech/ai/models',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  deleteAiModel: (id: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/tech/ai/models/${id}`, { method: 'DELETE' }),
+    ),
+
+  invokeAiModel: (payload: AiInvokePayload) =>
+    unwrap(
+      request<ApiRes<ChatInvokeResponse | AiTask>>('/api/tech/ai/invoke', {
+        method: 'POST',
+        data: payload,
+        timeout: 120000,
+      }),
+    ),
+  listAiTasks: (params?: {
+    modality?: string;
+    status?: string;
+    keyword?: string;
+    limit?: number;
+  }) => unwrap(request<ApiRes<AiTask[]>>('/api/tech/ai/tasks', { params })),
+  getAiTask: (taskId: string, refresh = true) =>
+    unwrap(
+      request<ApiRes<AiTask>>(
+        `/api/tech/ai/tasks/${encodeURIComponent(taskId)}?refresh=${refresh ? '1' : '0'}`,
+      ),
+    ),
 
   getConfig: () => unwrap(request<ApiRes<SystemConfig>>('/api/config')),
   updateConfig: (cfg: SystemConfig) =>

@@ -121,6 +121,13 @@ export default [
             path: '/meituan/novel/chapters',
             component: './novel/chapters',
           },
+          {
+            name: '在线阅读',
+            icon: 'fileText',
+            path: '/meituan/novel/reader',
+            hideInMenu: true,
+            component: './novel/reader',
+          },
         ],
       },
     ],
@@ -207,7 +214,7 @@ export default [
       {
         name: '数据底库',
         path: '/rules/databank',
-        access: 'canQuarkInternalAudit',
+        access: 'canViewGovernanceRules',
         component: './governance/rules/databank',
       },
     ],
@@ -295,8 +302,10 @@ export default [
   { path: '/meituan-novel', redirect: '/meituan/novel/books' },
   { path: '/meituan-novel/books', redirect: '/meituan/novel/books' },
   { path: '/meituan-novel/chapters', redirect: '/meituan/novel/chapters' },
+  { path: '/meituan-novel/reader', redirect: '/meituan/novel/reader' },
   { path: '/novel/books', redirect: '/meituan/novel/books' },
   { path: '/novel/chapters', redirect: '/meituan/novel/chapters' },
+  { path: '/novel/reader', redirect: '/meituan/novel/reader' },
   { path: '/jd-graphic', redirect: '/jd/graphic' },
   { path: '/jd-graphic/contents', redirect: '/jd/graphic' },
   { path: '/jd-graphic/audit', redirect: '/jd/graphic/audit' },
@@ -305,10 +314,10 @@ export default [
   { path: '/jd-video/audit', redirect: '/jd/video/audit' },
   { path: '/admin/suppliers', redirect: '/suppliers/orgs?biz=all' },
 
-  // 5. 数据中心（仅平台管理部可见）
+  // 5. AI效能中心（平台管理部 + 内部业务线负责人按项目隔离可见）
   {
     path: '/datacenter',
-    name: '数据中心',
+    name: 'AI效能中心',
     access: 'canViewDataCenter',
     routes: [
       {
@@ -316,47 +325,69 @@ export default [
         redirect: '/datacenter/skills',
       },
       {
-        name: 'AIGC Skill 技能库',
+        name: 'Skill技能',
         path: '/datacenter/skills',
         component: './datacenter/skills',
       },
       {
-        name: 'AIGC 参考资料库',
+        name: 'AI数据库',
         path: '/datacenter/materials',
         component: './datacenter/materials',
       },
+      {
+        name: '项目AI配置',
+        path: '/datacenter/projects',
+        component: './datacenter/projects',
+      },
     ],
   },
+  { path: '/ai-center', redirect: '/datacenter/skills' },
+  { path: '/ai-center/skills', redirect: '/datacenter/skills' },
+  { path: '/ai-center/materials', redirect: '/datacenter/materials' },
 
-  // 6. 技术中心（仅平台管理部可见，拆分为独立二级菜单）
+  // 6. API（仅平台管理部可见，收敛为「AI接口」与「平台接口」两大模块，调用日志统一收口至全平台操作日志）
   {
     path: '/tech',
-    name: '技术中心',
+    name: 'API',
     access: 'canViewTechCenter',
     routes: [
       {
         path: '/tech',
-        redirect: '/tech/keys',
+        redirect: '/tech/ai',
       },
       {
-        name: 'API 密钥管理',
-        path: '/tech/keys',
-        component: './tech/keys',
+        name: 'AI接口',
+        path: '/tech/ai',
+        component: './tech/ai',
       },
       {
-        name: '接口调用日志',
-        path: '/tech/logs',
-        component: './tech/logs',
+        name: '平台接口',
+        path: '/tech/platform',
+        component: './tech/platform',
       },
       {
-        name: '在线签名联调',
-        path: '/tech/debug',
-        component: './tech/debug',
+        path: '/tech/models',
+        redirect: '/tech/ai',
       },
       {
-        name: '网关对接配置',
+        path: '/tech/tasks',
+        redirect: '/tech/ai',
+      },
+      {
         path: '/tech/gateway',
-        component: './tech/gateway',
+        redirect: '/tech/platform',
+      },
+      {
+        path: '/tech/keys',
+        redirect: '/tech/platform?tab=registry',
+      },
+      {
+        path: '/tech/debug',
+        redirect: '/tech/platform?tab=meituan&sub=debug',
+      },
+      {
+        path: '/tech/logs',
+        redirect: '/admin/logs?category=api',
       },
     ],
   },

@@ -121,10 +121,14 @@ const resolvePostLoginPath = (
   if (role === 'admin') {
     return safe;
   }
+  const isInternalBizLead =
+    role === 'biz_lead' &&
+    userInfo?.bizLine !== 'quark_supplier' &&
+    Number(userInfo?.orgId || 0) <= 1;
   if (
     safe.startsWith('/admin') ||
     safe.startsWith('/tech') ||
-    safe.startsWith('/datacenter')
+    (safe.startsWith('/datacenter') && !isInternalBizLead)
   ) {
     return '/dashboard/workplace';
   }

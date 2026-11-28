@@ -30,7 +30,7 @@ func jdBizLineForType(bizType string) (string, bool) {
 	}
 }
 
-func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, mediaCount int, checkMedia bool) string {
+func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, mediaCount int, checkMedia bool, checkDatabank bool) string {
 	rules, err := s.store.GetBizRuleConfig(bizLine)
 	if err != nil {
 		return ""
@@ -40,6 +40,15 @@ func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, media
 	}
 	if hit := store.CheckForbiddenWords(rules.ForbiddenWords, item.Title, item.BodyText, item.ProductName); hit != "" {
 		return fmt.Sprintf("内容标题或正文命中违禁词规则：「%s」", hit)
+	}
+	if checkDatabank && rules.EnableDatabankDedup {
+		if dup, detail := s.store.CheckBizDatabankSubmission(bizLine, item.SkuID, item.Title, item.ProductName, item.OnlineContentID, item.ProductURL); dup {
+			label := "京东图文"
+			if bizLine == "jd_video" {
+				label = "京东视频"
+			}
+			return fmt.Sprintf("内容命中%s历史查重底库（「%s」），已自动拦截重复提交", label, detail)
+		}
 	}
 	if bizLine == "jd_graphic" {
 		if rules.MinBodyWords > 0 && len([]rune(strings.TrimSpace(item.BodyText))) < rules.MinBodyWords {
@@ -242,12 +251,18 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 		fileHeaders := r.MultipartForm.File["files"]
 		coverHeaders := r.MultipartForm.File["cover"]
 		existingMediaCount := len(fileHeaders)
-		if id > 0 && r.FormValue("replaceMedia") != "1" {
+		checkDatabank := id == 0
+		if id > 0 {
 			if prev, _ := s.store.GetJdContent(id); prev != nil {
-				existingMediaCount += prev.MediaCount
+				if r.FormValue("replaceMedia") != "1" {
+					existingMediaCount += prev.MediaCount
+				}
+				if !strings.EqualFold(prev.SkuID, item.SkuID) || !strings.EqualFold(prev.Title, item.Title) || !strings.EqualFold(prev.OnlineContentID, item.OnlineContentID) {
+					checkDatabank = true
+				}
 			}
 		}
-		if errMsg := s.validateJdRules(bizLine, item, existingMediaCount, true); errMsg != "" {
+		if errMsg := s.validateJdRules(bizLine, item, existingMediaCount, true, checkDatabank); errMsg != "" {
 			writeErr(w, http.StatusBadRequest, errMsg)
 			return
 		}
@@ -339,12 +354,16 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 	req.OrgID = orgID
 	req.OrgName = orgName
 	mediaCnt := 0
+	checkDatabank := id == 0
 	if id > 0 {
 		if prev, _ := s.store.GetJdContent(id); prev != nil {
 			mediaCnt = prev.MediaCount
+			if !strings.EqualFold(prev.SkuID, req.SkuID) || !strings.EqualFold(prev.Title, req.Title) || !strings.EqualFold(prev.OnlineContentID, req.OnlineContentID) {
+				checkDatabank = true
+			}
 		}
 	}
-	if errMsg := s.validateJdRules(bizLine, req, mediaCnt, true); errMsg != "" {
+	if errMsg := s.validateJdRules(bizLine, req, mediaCnt, true, checkDatabank); errMsg != "" {
 		writeErr(w, http.StatusBadRequest, errMsg)
 		return
 	}
@@ -539,32 +558,24 @@ func jdTemplateHeaders(bizType string) []string {
 	return []string{"京东SKU编号", "关联商品名称", "商品链接", "商品一级类目", "投放阵地", "种草图文标题", "种草正文内容"}
 }
 
+func jdImportTemplateKind(bizType string) (string, string) {
+	if bizType == "video" {
+		return "jd_video", "JD_VIDEO_IMPORT"
+	}
+	return "jd_graphic", "JD_GRAPHIC_IMPORT"
+}
+
 func (s *Server) handleJdTemplateXlsx(w http.ResponseWriter, r *http.Request) {
 	bizType := r.PathValue("bizType")
-	f := excelize.NewFile()
-	defer f.Close()
-
-	sheet := "导入模板"
-	f.SetSheetName("Sheet1", sheet)
-	headers := jdTemplateHeaders(bizType)
-	for i, h := range headers {
-		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
-		_ = f.SetCellValue(sheet, cell, h)
-	}
-	_ = f.SetColWidth(sheet, "A", "I", 22)
-
-	var buf bytes.Buffer
-	if err := f.Write(&buf); err != nil {
+	bizLine, tplKind := jdImportTemplateKind(bizType)
+	data, fname, err := s.store.BuildBizTemplateWorkbookBytes(bizLine, tplKind)
+	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "生成模板失败")
 		return
 	}
-	fname := "jd-graphic-template.xlsx"
-	if bizType == "video" {
-		fname = "jd-video-template.xlsx"
-	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
-	_, _ = w.Write(buf.Bytes())
+	_, _ = w.Write(data)
 }
 
 func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
@@ -600,32 +611,39 @@ func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
 	}
 
 	uid, orgID, orgName, uploaderName, _ := s.actorOrgScope(r)
-	bizLine, _ := jdBizLineForType(bizType)
+	bizLine, tplKind := jdImportTemplateKind(bizType)
+	pos, tplMatched := s.store.MapBizRowByTemplate(bizLine, tplKind, rows[0])
 
-	cellAt := func(row []string, idx int) string {
-		if idx < len(row) {
-			return strings.TrimSpace(row[idx])
+	cellAt := func(row []string, fieldIdx int, fallbackIdx int) string {
+		colIdx := fallbackIdx
+		if tplMatched && fieldIdx >= 0 && fieldIdx < len(pos) {
+			colIdx = pos[fieldIdx]
+		}
+		if colIdx >= 0 && colIdx < len(row) {
+			return strings.TrimSpace(row[colIdx])
 		}
 		return ""
 	}
 
+	rules, _ := s.store.GetBizRuleConfig(bizLine)
 	imported := 0
 	skipped := 0
+	duplicates := 0
 	for _, row := range rows[1:] {
-		title := cellAt(row, 5)
+		title := cellAt(row, 5, 5)
 		if title == "" {
 			skipped++
 			continue
 		}
 		item := model.JdContentItem{
 			BizType:      bizType,
-			SkuID:        cellAt(row, 0),
-			ProductName:  cellAt(row, 1),
-			ProductURL:   cellAt(row, 2),
-			Category:     cellAt(row, 3),
-			Channel:      cellAt(row, 4),
+			SkuID:        cellAt(row, 0, 0),
+			ProductName:  cellAt(row, 1, 1),
+			ProductURL:   cellAt(row, 2, 2),
+			Category:     cellAt(row, 3, 3),
+			Channel:      cellAt(row, 4, 4),
 			Title:        title,
-			BodyText:     cellAt(row, 6),
+			BodyText:     cellAt(row, 6, 6),
 			UploaderID:   uid,
 			UploaderName: uploaderName,
 			OrgID:        orgID,
@@ -633,11 +651,18 @@ func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
 			AuditStatus:  "pending",
 		}
 		if bizType == "video" {
-			dur, _ := strconv.Atoi(cellAt(row, 7))
+			dur, _ := strconv.Atoi(cellAt(row, 7, 7))
 			item.DurationSec = dur
-			item.AspectRatio = cellAt(row, 8)
+			item.AspectRatio = cellAt(row, 8, 8)
 		}
-		if errMsg := s.validateJdRules(bizLine, item, 0, false); errMsg != "" {
+		if rules.EnableDatabankDedup {
+			if dup, _ := s.store.CheckBizDatabankSubmission(bizLine, item.SkuID, item.Title, item.ProductName, item.OnlineContentID, item.ProductURL); dup {
+				duplicates++
+				skipped++
+				continue
+			}
+		}
+		if errMsg := s.validateJdRules(bizLine, item, 0, false, false); errMsg != "" {
 			skipped++
 			continue
 		}
@@ -647,8 +672,8 @@ func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
 		}
 		imported++
 	}
-	s.store.RecordBizLog(bizLine, orgID, orgName, uid, uploaderName, "Excel 批量导入", filename, fmt.Sprintf("成功 %d 条，跳过 %d 条", imported, skipped))
-	writeOK(w, map[string]int{"imported": imported, "skipped": skipped})
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, uploaderName, "Excel 批量导入", filename, fmt.Sprintf("成功 %d 条，跳过 %d 条（其中底库查重 %d 条）", imported, skipped, duplicates))
+	writeOK(w, map[string]int{"imported": imported, "skipped": skipped, "duplicates": duplicates})
 }
 
 func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {

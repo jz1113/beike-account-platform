@@ -1,49 +1,174 @@
 package store
 
 import (
+	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
-
-	_ "github.com/mattn/go-sqlite3"
 
 	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/novelops"
+	"meituan-novel-backend/internal/quarknorm"
 	"meituan-novel-backend/internal/sign"
 )
 
-// Store SQLite 全业务数据访问层
+// Config 数据库与上传目录配置
+type Config struct {
+	DBPath       string
+	DatabaseURL  string
+	DataDir      string
+	MaxOpenConns int
+	MaxIdleConns int
+}
+
+// Store 全业务数据访问层（支持 PostgreSQL 云数据库并发引擎与 SQLite 本地回退）
 type Store struct {
-	db      *sql.DB
-	dataDir string
-	sysMon  *systemMonitor
+	db          *dbAdapter
+	dialect     string
+	dbPath      string
+	dataDir     string
+	sysMon      *systemMonitor
+	quarkAuthMu sync.Mutex
 }
 
 func (s *Store) DataDir() string {
 	return s.dataDir
 }
 
+// NovelsDir 返回标准小说 TXT 存储目录（<data>/novels）
+func (s *Store) NovelsDir() string {
+	if s.dataDir == "" {
+		return filepath.Join("./data", "novels")
+	}
+	return filepath.Join(filepath.Dir(s.dataDir), "novels")
+}
+
+func (s *Store) Dialect() string {
+	return s.dialect
+}
+
+func (s *Store) isPostgres() bool {
+	return s.dialect == DialectPostgres
+}
+
+func (s *Store) Ping() error {
+	return s.db.Ping()
+}
+
 func New(dbPath string) (*Store, error) {
-	baseDir := filepath.Dir(dbPath)
+	return NewWithConfig(Config{DBPath: dbPath})
+}
+
+// ResolveDefaultSQLitePath 优先沿用已有数据库文件（优先 beike_aigc.db，若存在旧库 novel.db 则无缝沿用，全新环境默认创建 beike_aigc.db）
+func ResolveDefaultSQLitePath(dataDir string) string {
+	dir := strings.TrimSpace(dataDir)
+	if dir == "" {
+		dir = "./data"
+	}
+	newPath := filepath.Join(dir, "beike_aigc.db")
+	if _, err := os.Stat(newPath); err == nil {
+		return newPath
+	}
+	legacyPath := filepath.Join(dir, "novel.db")
+	if _, err := os.Stat(legacyPath); err == nil {
+		return legacyPath
+	}
+	return newPath
+}
+
+func NewWithConfig(cfg Config) (*Store, error) {
+	dbPath := strings.TrimSpace(cfg.DBPath)
+	baseDir := strings.TrimSpace(cfg.DataDir)
+	if dbPath == "" {
+		if baseDir != "" {
+			dbPath = ResolveDefaultSQLitePath(baseDir)
+		} else {
+			dbPath = ResolveDefaultSQLitePath("./data")
+		}
+	}
+	if baseDir == "" {
+		baseDir = filepath.Dir(dbPath)
+	}
 	uploadDir := filepath.Join(baseDir, "uploads")
-	for _, sub := range []string{"skills", "materials", "quark", "jd"} {
+	for _, sub := range []string{"skills", "materials", "jd", "skill-envs", "skill-cache", "ai-outputs"} {
 		if err := os.MkdirAll(filepath.Join(uploadDir, sub), 0o755); err != nil {
 			return nil, err
 		}
 	}
-	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_busy_timeout=10000&_synchronous=NORMAL", dbPath)
-	db, err := sql.Open("sqlite3", dsn)
+	if err := os.MkdirAll(filepath.Join(baseDir, "novels"), 0o755); err != nil {
+		return nil, err
+	}
+
+	dbURL := strings.TrimSpace(cfg.DatabaseURL)
+	if strings.HasPrefix(dbURL, "postgres://") || strings.HasPrefix(dbURL, "postgresql://") {
+		rawDB, err := sql.Open("pgx", dbURL)
+		if err != nil {
+			return nil, fmt.Errorf("打开 PostgreSQL 连接失败: %w", err)
+		}
+		maxOpen := cfg.MaxOpenConns
+		if maxOpen <= 0 {
+			maxOpen = 64
+		}
+		maxIdle := cfg.MaxIdleConns
+		if maxIdle <= 0 {
+			maxIdle = 24
+		}
+		if maxIdle > maxOpen {
+			maxIdle = maxOpen
+		}
+		rawDB.SetMaxOpenConns(maxOpen)
+		rawDB.SetMaxIdleConns(maxIdle)
+		rawDB.SetConnMaxLifetime(30 * time.Minute)
+		rawDB.SetConnMaxIdleTime(10 * time.Minute)
+		if err := rawDB.Ping(); err != nil {
+			_ = rawDB.Close()
+			return nil, fmt.Errorf("连通 PostgreSQL 失败: %w", err)
+		}
+		s := &Store{
+			db:      &dbAdapter{raw: rawDB, dialect: DialectPostgres},
+			dialect: DialectPostgres,
+			dbPath:  "",
+			dataDir: uploadDir,
+		}
+		if err := s.migratePostgres(); err != nil {
+			_ = rawDB.Close()
+			return nil, err
+		}
+		if err := s.seedIfEmpty(); err != nil {
+			_ = rawDB.Close()
+			return nil, err
+		}
+		s.syncPostgresSerials()
+		s.initSystemMonitor()
+		return s, nil
+	}
+
+	if !sqliteDriverAvailable {
+		return nil, errors.New("当前二进制以无 CGO 纯静态模式编译，请配置 DATABASE_URL 使用 PostgreSQL，或使用 CGO_ENABLED=1 编译以启用 SQLite")
+	}
+	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_busy_timeout=15000&_synchronous=NORMAL&_txlock=immediate&_foreign_keys=on", dbPath)
+	rawDB, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
 	}
-	db.SetMaxOpenConns(4)
+	rawDB.SetMaxOpenConns(8)
 
-	s := &Store{db: db, dataDir: uploadDir}
+	s := &Store{
+		db:      &dbAdapter{raw: rawDB, dialect: DialectSQLite},
+		dialect: DialectSQLite,
+		dbPath:  dbPath,
+		dataDir: uploadDir,
+	}
 	if err := s.migrate(); err != nil {
+		_ = rawDB.Close()
 		return nil, err
 	}
 	if err := s.seedIfEmpty(); err != nil {
@@ -454,15 +579,27 @@ CREATE TABLE IF NOT EXISTS quark_batches (
 	created_at INTEGER NOT NULL
 );
 
--- 数据中心（中台：真实文件存储）
+-- AI效能中心（Skill技能与AI数据库真实文件存储）
 CREATE TABLE IF NOT EXISTS center_skills (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	skill_code TEXT NOT NULL UNIQUE,
 	name TEXT NOT NULL,
+	scope_type TEXT NOT NULL DEFAULT 'global',
+	project_keys TEXT NOT NULL DEFAULT '',
 	biz_scope TEXT NOT NULL DEFAULT '通用',
 	version TEXT NOT NULL DEFAULT 'v1.0.0',
 	description TEXT NOT NULL DEFAULT '',
+	trigger_desc TEXT NOT NULL DEFAULT '',
+	auto_invoke INTEGER NOT NULL DEFAULT 1,
 	prompt_content TEXT NOT NULL DEFAULT '',
+	linked_material_ids TEXT NOT NULL DEFAULT '[]',
+	builtin_tools_json TEXT NOT NULL DEFAULT '[]',
+	capabilities_json TEXT NOT NULL DEFAULT '[]',
+	required_tools_json TEXT NOT NULL DEFAULT '[]',
+	env_status TEXT NOT NULL DEFAULT 'none',
+	env_dir TEXT NOT NULL DEFAULT '',
+	env_log TEXT NOT NULL DEFAULT '',
+	env_updated_at INTEGER NOT NULL DEFAULT 0,
 	storage_dir TEXT NOT NULL DEFAULT '',
 	files_json TEXT NOT NULL DEFAULT '[]',
 	file_count INTEGER NOT NULL DEFAULT 0,
@@ -474,12 +611,16 @@ CREATE TABLE IF NOT EXISTS center_skills (
 
 CREATE TABLE IF NOT EXISTS center_materials (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	asset_code TEXT NOT NULL DEFAULT '',
 	title TEXT NOT NULL,
+	scope_type TEXT NOT NULL DEFAULT 'global',
+	project_keys TEXT NOT NULL DEFAULT '',
 	biz_scope TEXT NOT NULL DEFAULT '通用',
-	category TEXT NOT NULL DEFAULT '渠道SOP',
+	category TEXT NOT NULL DEFAULT 'SOP作业规范',
 	tags TEXT NOT NULL DEFAULT '',
 	summary TEXT NOT NULL DEFAULT '',
 	content TEXT NOT NULL DEFAULT '',
+	full_text TEXT NOT NULL DEFAULT '',
 	file_name TEXT NOT NULL DEFAULT '',
 	file_path TEXT NOT NULL DEFAULT '',
 	mime_type TEXT NOT NULL DEFAULT '',
@@ -501,6 +642,26 @@ CREATE TABLE IF NOT EXISTS tech_api_keys (
 	enabled INTEGER NOT NULL DEFAULT 1,
 	remark TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL
+);
+
+-- 分业务三方平台拉取网关与交付凭证配置
+CREATE TABLE IF NOT EXISTS platform_pull_configs (
+	biz_line TEXT PRIMARY KEY,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	supplier_name TEXT NOT NULL DEFAULT '贝壳AIGC内容管理平台',
+	supplier_code TEXT NOT NULL DEFAULT '',
+	protocol TEXT NOT NULL DEFAULT 'https',
+	host TEXT NOT NULL DEFAULT '',
+	auth_mode TEXT NOT NULL DEFAULT 'hmac_sha256',
+	app_key TEXT NOT NULL DEFAULT '',
+	app_secret TEXT NOT NULL DEFAULT '',
+	app_sever_auth_static_key TEXT NOT NULL DEFAULT '',
+	strict_sign_check INTEGER NOT NULL DEFAULT 1,
+	required_date_param TEXT NOT NULL DEFAULT '',
+	ip_whitelist TEXT NOT NULL DEFAULT '',
+	rate_limit_qps INTEGER NOT NULL DEFAULT 50,
+	contact_note TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS jd_contents (
@@ -553,6 +714,161 @@ CREATE TABLE IF NOT EXISTS biz_rule_configs (
 	updated_by TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS biz_project_registry (
+	project_key TEXT PRIMARY KEY,
+	dept_code TEXT NOT NULL,
+	dept_label TEXT NOT NULL,
+	project_label TEXT NOT NULL,
+	unit_label TEXT NOT NULL DEFAULT '条',
+	databank_enabled INTEGER NOT NULL DEFAULT 1,
+	sort_order INTEGER NOT NULL DEFAULT 100,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	ai_enabled INTEGER NOT NULL DEFAULT 1,
+	ai_capabilities_json TEXT NOT NULL DEFAULT '[]',
+	ai_remark TEXT NOT NULL DEFAULT '',
+	ai_updated_by TEXT NOT NULL DEFAULT '',
+	ai_updated_at INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS biz_import_templates (
+	biz_line TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	version INTEGER NOT NULL,
+	columns_json TEXT NOT NULL,
+	workbook BLOB,
+	updated_by TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (biz_line, kind, version)
+);
+
+CREATE TABLE IF NOT EXISTS biz_databank_batches (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	biz_line TEXT NOT NULL,
+	databank_kind TEXT NOT NULL DEFAULT 'HISTORY',
+	filename TEXT NOT NULL,
+	file_hash TEXT NOT NULL,
+	total INTEGER NOT NULL DEFAULT 0,
+	accepted INTEGER NOT NULL DEFAULT 0,
+	duplicates INTEGER NOT NULL DEFAULT 0,
+	rejected INTEGER NOT NULL DEFAULT 0,
+	keys_added INTEGER NOT NULL DEFAULT 0,
+	actor_id INTEGER NOT NULL DEFAULT 0,
+	actor_name TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bdb_batches_biz ON biz_databank_batches(biz_line, databank_kind, id DESC);
+
+CREATE TABLE IF NOT EXISTS biz_databank_items (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	batch_id INTEGER NOT NULL DEFAULT 0,
+	biz_line TEXT NOT NULL,
+	databank_kind TEXT NOT NULL DEFAULT 'HISTORY',
+	channel TEXT NOT NULL DEFAULT '',
+	primary_code TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	sub_title TEXT NOT NULL DEFAULT '',
+	url TEXT NOT NULL DEFAULT '',
+	online_id TEXT NOT NULL DEFAULT '',
+	status_tag TEXT NOT NULL DEFAULT '',
+	extra_note TEXT NOT NULL DEFAULT '',
+	filename TEXT NOT NULL DEFAULT '',
+	actor_name TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bdb_items_biz_kind ON biz_databank_items(biz_line, databank_kind, id DESC);
+CREATE INDEX IF NOT EXISTS idx_bdb_items_biz_code ON biz_databank_items(biz_line, primary_code);
+CREATE INDEX IF NOT EXISTS idx_bdb_items_biz_title ON biz_databank_items(biz_line, title);
+
+CREATE TABLE IF NOT EXISTS biz_databank_keys (
+	biz_line TEXT NOT NULL,
+	databank_kind TEXT NOT NULL DEFAULT 'HISTORY',
+	key_kind TEXT NOT NULL,
+	key_val TEXT NOT NULL,
+	item_id INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (biz_line, databank_kind, key_kind, key_val)
+);
+CREATE INDEX IF NOT EXISTS idx_bdb_keys_item ON biz_databank_keys(item_id);
+
+CREATE VIEW IF NOT EXISTS gov_orgs AS SELECT * FROM quark_orgs;
+CREATE VIEW IF NOT EXISTS gov_groups AS SELECT * FROM quark_groups;
+
+CREATE TABLE IF NOT EXISTS ai_provider_sites (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	name TEXT NOT NULL,
+	base_url TEXT NOT NULL,
+	api_key TEXT NOT NULL DEFAULT '',
+	protocol_mode TEXT NOT NULL DEFAULT 'auto',
+	region TEXT NOT NULL DEFAULT 'cn',
+	supported_models_json TEXT NOT NULL DEFAULT '[]',
+	model_mapping_json TEXT NOT NULL DEFAULT '{}',
+	allow_any_model INTEGER NOT NULL DEFAULT 1,
+	priority INTEGER NOT NULL DEFAULT 100,
+	enabled INTEGER NOT NULL DEFAULT 1,
+	source TEXT NOT NULL DEFAULT 'manual',
+	last_check_status TEXT NOT NULL DEFAULT '',
+	last_check_msg TEXT NOT NULL DEFAULT '',
+	last_check_at INTEGER NOT NULL DEFAULT 0,
+	remark TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ai_sites_priority ON ai_provider_sites(enabled, priority DESC, id ASC);
+
+CREATE TABLE IF NOT EXISTS ai_model_catalog (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	model_id TEXT NOT NULL UNIQUE,
+	display_name TEXT NOT NULL,
+	modality TEXT NOT NULL,
+	vendor TEXT NOT NULL DEFAULT '',
+	scope_type TEXT NOT NULL DEFAULT 'global',
+	project_keys TEXT NOT NULL DEFAULT '',
+	fixed_resolution TEXT NOT NULL DEFAULT '',
+	fixed_quality TEXT NOT NULL DEFAULT '',
+	region_note TEXT NOT NULL DEFAULT '',
+	pe_enabled INTEGER NOT NULL DEFAULT 1,
+	aliases_json TEXT NOT NULL DEFAULT '[]',
+	spec_json TEXT NOT NULL DEFAULT '{}',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	sort_order INTEGER NOT NULL DEFAULT 100,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ai_models_mod ON ai_model_catalog(modality, sort_order ASC, id ASC);
+
+CREATE TABLE IF NOT EXISTS ai_tasks (
+	task_id TEXT PRIMARY KEY,
+	modality TEXT NOT NULL,
+	scope_type TEXT NOT NULL DEFAULT 'global',
+	project_key TEXT NOT NULL DEFAULT '',
+	model_id TEXT NOT NULL,
+	wire_model TEXT NOT NULL DEFAULT '',
+	site_id INTEGER NOT NULL DEFAULT 0,
+	site_name TEXT NOT NULL DEFAULT '',
+	site_base_url TEXT NOT NULL DEFAULT '',
+	upstream_task_id TEXT NOT NULL DEFAULT '',
+	submit_url TEXT NOT NULL DEFAULT '',
+	poll_url TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'PENDING',
+	progress TEXT NOT NULL DEFAULT '0%',
+	pe_enabled INTEGER NOT NULL DEFAULT 1,
+	pe_mode TEXT NOT NULL DEFAULT '',
+	raw_prompt TEXT NOT NULL DEFAULT '',
+	final_prompt TEXT NOT NULL DEFAULT '',
+	request_json TEXT NOT NULL DEFAULT '{}',
+	result_urls_json TEXT NOT NULL DEFAULT '[]',
+	result_text TEXT NOT NULL DEFAULT '',
+	raw_response_json TEXT NOT NULL DEFAULT '{}',
+	error_msg TEXT NOT NULL DEFAULT '',
+	duration_ms INTEGER NOT NULL DEFAULT 0,
+	poll_count INTEGER NOT NULL DEFAULT 0,
+	last_polled_at INTEGER NOT NULL DEFAULT 0,
+	created_by TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_poll ON ai_tasks(status, last_polled_at);
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_created ON ai_tasks(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_upstream ON ai_tasks(upstream_task_id);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
@@ -566,12 +882,20 @@ CREATE TABLE IF NOT EXISTS biz_rule_configs (
 	s.addColumnIfMissing("books", "org_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("books", "org_name TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("books", "uploader_name TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("books", "source_url TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("books", "source_book_id TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("books", "recommend_title TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("books", "target_word_count INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("books", "content_status TEXT NOT NULL DEFAULT 'complete'")
+	s.addColumnIfMissing("books", "txt_file_path TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("jd_contents", "org_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("jd_contents", "org_name TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("biz_databank_items", "online_id TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("quark_settings", "min_followers_bilibili INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_imports", "min_followers_bilibili INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_accounts", "batch_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_accounts", "imported_at INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("quark_distribution_batches", "skipped_unexported INTEGER NOT NULL DEFAULT 0")
 
 	// 百万级夸克真实业务表高性能复合索引
 	_, _ = s.db.Exec(`
@@ -588,7 +912,19 @@ CREATE TABLE IF NOT EXISTS biz_rule_configs (
 		CREATE INDEX IF NOT EXISTS idx_qlib_id_desc ON quark_auth_library(id DESC);
 	`)
 	s.addColumnIfMissing("books", "audit_status TEXT NOT NULL DEFAULT 'approved'")
+	_, _ = s.db.Exec(`
+		CREATE INDEX IF NOT EXISTS idx_books_org ON books(org_id);
+		CREATE INDEX IF NOT EXISTS idx_books_pub ON books(published_to_meituan, audit_status);
+		CREATE INDEX IF NOT EXISTS idx_books_src ON books(source_book_id);
+	`)
 	s.addColumnIfMissing("pull_logs", "channel TEXT NOT NULL DEFAULT '美团-小说业务'")
+	s.addColumnIfMissing("pull_logs", "direction TEXT NOT NULL DEFAULT 'inbound'")
+	s.addColumnIfMissing("pull_logs", "scope_type TEXT NOT NULL DEFAULT 'project'")
+	s.addColumnIfMissing("pull_logs", "model_name TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("pull_logs", "task_id TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("tech_api_keys", "direction TEXT NOT NULL DEFAULT 'outbound'")
+	s.addColumnIfMissing("tech_api_keys", "scope_type TEXT NOT NULL DEFAULT 'global'")
+	s.addColumnIfMissing("tech_api_keys", "project_keys TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("quark_authorizations", "org_id INTEGER NOT NULL DEFAULT 1")
 	s.addColumnIfMissing("quark_batches", "org_id INTEGER NOT NULL DEFAULT 1")
 	s.addColumnIfMissing("quark_high_value", "assigned_org_id INTEGER NOT NULL DEFAULT 0")
@@ -597,6 +933,22 @@ CREATE TABLE IF NOT EXISTS biz_rule_configs (
 	s.addColumnIfMissing("center_skills", "files_json TEXT NOT NULL DEFAULT '[]'")
 	s.addColumnIfMissing("center_skills", "file_count INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("center_skills", "total_size INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("center_skills", "scope_type TEXT NOT NULL DEFAULT 'global'")
+	s.addColumnIfMissing("center_skills", "project_keys TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("center_skills", "trigger_desc TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("center_skills", "auto_invoke INTEGER NOT NULL DEFAULT 1")
+	s.addColumnIfMissing("center_skills", "linked_material_ids TEXT NOT NULL DEFAULT '[]'")
+	s.addColumnIfMissing("center_skills", "builtin_tools_json TEXT NOT NULL DEFAULT '[]'")
+	s.addColumnIfMissing("center_skills", "capabilities_json TEXT NOT NULL DEFAULT '[]'")
+	s.addColumnIfMissing("center_skills", "required_tools_json TEXT NOT NULL DEFAULT '[]'")
+	s.addColumnIfMissing("center_skills", "env_status TEXT NOT NULL DEFAULT 'none'")
+	s.addColumnIfMissing("center_skills", "env_dir TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("center_skills", "env_log TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("center_skills", "env_updated_at INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("center_materials", "asset_code TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("center_materials", "scope_type TEXT NOT NULL DEFAULT 'global'")
+	s.addColumnIfMissing("center_materials", "project_keys TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("center_materials", "full_text TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("center_materials", "file_name TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("center_materials", "file_path TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("center_materials", "mime_type TEXT NOT NULL DEFAULT ''")
@@ -604,13 +956,93 @@ CREATE TABLE IF NOT EXISTS biz_rule_configs (
 	s.addColumnIfMissing("center_materials", "file_sha256 TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("users", "dept_code TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("users", "project_scopes TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("users", "token_version INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("users", "must_change_pwd INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("quark_orgs", "project_scopes TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("biz_project_registry", "ai_enabled INTEGER NOT NULL DEFAULT 1")
+	s.addColumnIfMissing("biz_project_registry", "ai_capabilities_json TEXT NOT NULL DEFAULT '[]'")
+	s.addColumnIfMissing("biz_project_registry", "ai_config_json TEXT NOT NULL DEFAULT '{}'")
+	s.addColumnIfMissing("biz_project_registry", "ai_remark TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("biz_project_registry", "ai_updated_by TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("biz_project_registry", "ai_updated_at INTEGER NOT NULL DEFAULT 0")
+	_, _ = s.db.Exec(`
+		UPDATE quark_orgs
+		SET project_scopes = CASE WHEN biz_line IN ('', 'quark_supplier') THEN 'quark_account' ELSE biz_line END
+		WHERE TRIM(project_scopes) = ''`)
 
 	if err := s.ensureQuarkOrgsCompositeUnique(); err != nil {
 		return err
 	}
 	s.migrateUserDeptsIfNeeded()
+	s.migrateLegacyDedupAndDatesIfNeeded()
+	s.migrateAiCenterScopesIfNeeded()
 
 	return nil
+}
+
+// migrateLegacyDedupAndDatesIfNeeded 幂等统一存量 ID 查重键为小写，并标准化存量夸克授权时间字符串
+func (s *Store) migrateLegacyDedupAndDatesIfNeeded() {
+	if s.isPostgres() {
+		_, _ = s.db.Exec(`
+			DELETE FROM quark_dedup_keys a
+			USING quark_dedup_keys b
+			WHERE a.kind = 'ID' AND b.kind = 'ID'
+			  AND a.platform = b.platform
+			  AND LOWER(a.key_val) = LOWER(b.key_val)
+			  AND a.key_val <> LOWER(a.key_val)`)
+		_, _ = s.db.Exec(`UPDATE quark_dedup_keys SET key_val = LOWER(key_val) WHERE kind = 'ID' AND key_val <> LOWER(key_val)`)
+	} else {
+		_, _ = s.db.Exec(`UPDATE OR IGNORE quark_dedup_keys SET key_val = LOWER(key_val) WHERE kind = 'ID' AND key_val <> LOWER(key_val)`)
+		_, _ = s.db.Exec(`DELETE FROM quark_dedup_keys WHERE kind = 'ID' AND key_val <> LOWER(key_val)`)
+	}
+
+	normalizeDateCols := func(table string) {
+		querySQL := fmt.Sprintf(`
+			SELECT id, submit_auth_at, linked_at FROM %s
+			WHERE submit_auth_at LIKE '%%/%%' OR linked_at LIKE '%%/%%'
+			   OR (submit_auth_at GLOB '[0-9][0-9][0-9][0-9][0-9]*' AND submit_auth_at NOT LIKE '%%-%%')
+			   OR (linked_at GLOB '[0-9][0-9][0-9][0-9][0-9]*' AND linked_at NOT LIKE '%%-%%')
+			LIMIT 2000`, table)
+		if s.isPostgres() {
+			querySQL = fmt.Sprintf(`
+				SELECT id, submit_auth_at, linked_at FROM %s
+				WHERE submit_auth_at LIKE '%%/%%' OR linked_at LIKE '%%/%%'
+				   OR (submit_auth_at ~ '^[0-9]{5,}' AND submit_auth_at NOT LIKE '%%-%%')
+				   OR (linked_at ~ '^[0-9]{5,}' AND linked_at NOT LIKE '%%-%%')
+				LIMIT 2000`, table)
+		}
+		rows, err := s.db.Query(querySQL)
+		if err != nil {
+			return
+		}
+		type item struct {
+			id             int64
+			submit, linked string
+		}
+		var todo []item
+		for rows.Next() {
+			var it item
+			if rows.Scan(&it.id, &it.submit, &it.linked) == nil {
+				todo = append(todo, it)
+			}
+		}
+		rows.Close()
+		for _, it := range todo {
+			sNorm, ok1 := quarknorm.NormalizeBeijingDateTime(it.submit)
+			lNorm, ok2 := quarknorm.NormalizeBeijingDateTime(it.linked)
+			if !ok1 {
+				sNorm = it.submit
+			}
+			if !ok2 {
+				lNorm = it.linked
+			}
+			if sNorm != it.submit || lNorm != it.linked {
+				_, _ = s.db.Exec(fmt.Sprintf(`UPDATE %s SET submit_auth_at = ?, linked_at = ? WHERE id = ?`, table), sNorm, lNorm, it.id)
+			}
+		}
+	}
+	normalizeDateCols("quark_authorizations")
+	normalizeDateCols("quark_auth_library")
 }
 
 // migrateUserDeptsIfNeeded 幂等将存量员工与供应商账号归位至「平台 / 阿里 / 美团 / 京东」大厂一级部门架构
@@ -641,7 +1073,7 @@ func (s *Store) migrateUserDeptsIfNeeded() {
 		WHERE role <> 'admin' AND org_id <= 1 AND biz_line IN ('jd_graphic', 'jd_video') AND dept_code = ''`)
 }
 
-// ensureQuarkOrgsCompositeUnique 将旧版单列 name UNIQUE 升级为 UNIQUE(biz_line, name)，并保留现有机构 ID 不变
+// ensureQuarkOrgsCompositeUnique 将旧版单列 name UNIQUE 升级为 UNIQUE(biz_line, name)，并保留现有机构 ID 与 project_scopes 不变
 func (s *Store) ensureQuarkOrgsCompositeUnique() error {
 	var createSQL string
 	err := s.db.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'quark_orgs'`).Scan(&createSQL)
@@ -650,6 +1082,24 @@ func (s *Store) ensureQuarkOrgsCompositeUnique() error {
 	}
 	if strings.Contains(createSQL, "UNIQUE(biz_line, name)") || strings.Contains(createSQL, "UNIQUE (biz_line, name)") {
 		return nil
+	}
+	hasScopes := false
+	if cRows, cErr := s.db.Query(`PRAGMA table_info(quark_orgs)`); cErr == nil {
+		for cRows.Next() {
+			var cid int
+			var colName, colType string
+			var notNull int
+			var dflt sql.NullString
+			var pk int
+			if cRows.Scan(&cid, &colName, &colType, &notNull, &dflt, &pk) == nil && colName == "project_scopes" {
+				hasScopes = true
+			}
+		}
+		cRows.Close()
+	}
+	scopesExpr := "''"
+	if hasScopes {
+		scopesExpr = "COALESCE(project_scopes, '')"
 	}
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -662,6 +1112,7 @@ func (s *Store) ensureQuarkOrgsCompositeUnique() error {
 			name TEXT NOT NULL,
 			kind TEXT NOT NULL DEFAULT 'SUPPLIER',
 			biz_line TEXT NOT NULL DEFAULT 'quark_account',
+			project_scopes TEXT NOT NULL DEFAULT '',
 			active INTEGER NOT NULL DEFAULT 1,
 			created_at INTEGER NOT NULL,
 			UNIQUE(biz_line, name)
@@ -669,8 +1120,8 @@ func (s *Store) ensureQuarkOrgsCompositeUnique() error {
 		return err
 	}
 	if _, err := tx.Exec(`
-		INSERT INTO quark_orgs_v2 (id, name, kind, biz_line, active, created_at)
-		SELECT id, name, kind, COALESCE(NULLIF(biz_line, ''), 'quark_account'), active, created_at FROM quark_orgs`); err != nil {
+		INSERT INTO quark_orgs_v2 (id, name, kind, biz_line, project_scopes, active, created_at)
+		SELECT id, name, kind, COALESCE(NULLIF(biz_line, ''), 'quark_account'), ` + scopesExpr + `, active, created_at FROM quark_orgs`); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(`DROP TABLE quark_orgs`); err != nil {
@@ -682,19 +1133,53 @@ func (s *Store) ensureQuarkOrgsCompositeUnique() error {
 	return tx.Commit()
 }
 
+func generateRandomPassword(length int) string {
+	const charset = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+	out := make([]byte, length)
+	for i := range out {
+		n, err := rand.Int(rand.Reader, big.NewInt(int64(len(charset))))
+		if err != nil {
+			out[i] = charset[i%len(charset)]
+			continue
+		}
+		out[i] = charset[n.Int64()]
+	}
+	return string(out)
+}
+
 func (s *Store) seedIfEmpty() error {
 	now := time.Now().UnixMilli()
 
-	// 1. 仅确保唯一超级管理员账号「金卓」存在
+	// 1. 仅在空白新库首次初始化超级管理员「金卓」（绝不覆盖已有库密码）
 	var adminCount int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE username = '金卓'`).Scan(&adminCount)
 	if adminCount == 0 {
+		initPwd := strings.TrimSpace(os.Getenv("ADMIN_INIT_PASSWORD"))
+		mustChange := 0
+		if initPwd == "" {
+			initPwd = generateRandomPassword(16)
+			mustChange = 1
+			credDir := filepath.Dir(s.dbPath)
+			if s.dataDir != "" {
+				credDir = filepath.Dir(s.dataDir)
+			}
+			if credDir == "" || credDir == "." {
+				credDir = "./data"
+			}
+			_ = os.MkdirAll(credDir, 0o755)
+			credPath := filepath.Join(credDir, "admin-init-password.txt")
+			if wErr := os.WriteFile(credPath, []byte("初始超级管理员账号: 金卓\n初始随机密码: "+initPwd+"\n请首次登录后立即修改密码。\n"), 0o600); wErr != nil {
+				log.Printf("[警告] 写入初始超级管理员密码文件失败 (%s): %v；请配置 ADMIN_INIT_PASSWORD 环境变量或检查数据目录写权限", credPath, wErr)
+			} else {
+				log.Printf("已初始化超级管理员「金卓」，随机初始密码已保存至: %s", credPath)
+			}
+		}
 		salt := auth.GenerateSalt()
-		pwd := auth.HashPassword("123456", salt)
+		pwd := auth.HashPassword(initPwd, salt)
 		_, err := s.db.Exec(`
-			INSERT INTO users (username, password, salt, nickname, email, phone, department, title, avatar_color, bio, role, biz_line, org_id, group_id, status, last_login_at, created_at)
-			VALUES ('金卓', ?, ?, '金卓', '', '', '平台管理部', '平台总负责人', '#1677ff', '', 'admin', 'ALL', 0, 0, 1, ?, ?)`,
-			pwd, salt, now, now,
+			INSERT INTO users (username, password, salt, nickname, email, phone, department, title, avatar_color, bio, role, biz_line, org_id, group_id, status, token_version, must_change_pwd, last_login_at, created_at)
+			VALUES ('金卓', ?, ?, '金卓', '', '', '平台管理部', '平台总负责人', '#1677ff', '', 'admin', 'ALL', 0, 0, 1, 0, ?, ?, ?)`,
+			pwd, salt, mustChange, now, now,
 		)
 		if err != nil {
 			return err
@@ -707,26 +1192,63 @@ func (s *Store) seedIfEmpty() error {
 	var orgCount int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_orgs`).Scan(&orgCount)
 	if orgCount == 0 {
-		_, _ = s.db.Exec(`INSERT OR IGNORE INTO quark_orgs (id, name, kind, active, created_at) VALUES (1, '贝壳', 'BEIKE', 1, ?)`, now)
+		_, _ = s.db.Exec(`INSERT INTO quark_orgs (id, name, kind, biz_line, project_scopes, active, created_at) VALUES (1, '贝壳', 'BEIKE', 'quark_account', 'quark_account', 1, ?) ON CONFLICT (id) DO NOTHING`, now)
 	}
-	_, _ = s.db.Exec(`INSERT OR IGNORE INTO quark_settings (id, min_followers_douyin, min_followers_xiaohongshu, min_works) VALUES (1, 0, 0, 50)`)
+	_, _ = s.db.Exec(`INSERT INTO quark_settings (id, min_followers_douyin, min_followers_xiaohongshu, min_works) VALUES (1, 0, 0, 50) ON CONFLICT (id) DO NOTHING`)
 
-	// 3. 初始化网关基础配置行（不含任何示例假域名）
+	// 3. 初始化网关基础配置行（生产环境严禁自动填入公开文档示例密钥）
+	isProd := strings.EqualFold(strings.TrimSpace(os.Getenv("BEIKE_ENV")), "production") ||
+		strings.EqualFold(strings.TrimSpace(os.Getenv("APP_ENV")), "production")
 	var cfgCount int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM configs`).Scan(&cfgCount); err != nil {
 		return err
 	}
 	if cfgCount == 0 {
+		defSecret := "7231efeff1776f10663a8c7bf7a624e5"
+		defStaticKey := "8HqMITUN"
+		if isProd {
+			defSecret = ""
+			defStaticKey = ""
+			log.Printf("[安全提示] 生产环境首次初始化美团接口配置，已留空示例密钥；请在上线后登录管理后台「API -> 平台接口」配置正式美团 AppSecret")
+		}
 		_, err := s.db.Exec(`
 			INSERT INTO configs (id, supplier_name, protocol, host, app_secret, app_sever_auth_static_key, strict_sign_check, required_date_param)
-			VALUES (1, '贝壳AIGC内容管理平台', 'https', '', '', '', 1, '')
-		`)
+			VALUES (1, '贝壳AIGC内容管理平台', 'https', '', ?, ?, 1, '')
+		`, defSecret, defStaticKey)
 		if err != nil {
 			return err
 		}
 	} else {
 		_, _ = s.db.Exec(`UPDATE configs SET host = '' WHERE host IN ('gateway.beike-aigc.cn', 'novel-gateway.example.com')`)
+		if !isProd {
+			_, _ = s.db.Exec(`
+				UPDATE configs
+				SET app_secret = '7231efeff1776f10663a8c7bf7a624e5',
+				    app_sever_auth_static_key = '8HqMITUN'
+				WHERE id = 1 AND TRIM(app_secret) = '' AND TRIM(app_sever_auth_static_key) = ''`)
+		}
 	}
+
+	// 4. 幂等初始化业务线与子项目元数据注册表（便于后期多部门扩展）
+	defaultProjects := []struct {
+		key, dept, deptLabel, projLabel, unit string
+		sort                                  int
+	}{
+		{"quark_account", "ali", "阿里业务", "夸克引入", "个", 10},
+		{"meituan_novel", "meituan", "美团业务", "美团小说", "本", 20},
+		{"jd_graphic", "jd", "京东业务", "京东图文", "篇", 30},
+		{"jd_video", "jd", "京东业务", "京东视频", "条", 40},
+	}
+	for _, p := range defaultProjects {
+		_, _ = s.db.Exec(`
+			INSERT INTO biz_project_registry (project_key, dept_code, dept_label, project_label, unit_label, databank_enabled, sort_order, enabled, created_at)
+			VALUES (?, ?, ?, ?, ?, 1, ?, 1, ?)
+			ON CONFLICT (project_key) DO NOTHING`,
+			p.key, p.dept, p.deptLabel, p.projLabel, p.unit, p.sort, now,
+		)
+	}
+	s.ensureDefaultProjectAiCapabilities()
+	s.ensurePlatformPullConfigs()
 	return nil
 }
 
@@ -734,15 +1256,18 @@ func (s *Store) seedIfEmpty() error {
 
 func scanUser(scanner interface{ Scan(dest ...any) error }) (model.User, error) {
 	var u model.User
+	var mustChange int
 	err := scanner.Scan(
 		&u.ID, &u.Username, &u.Password, &u.Salt, &u.Nickname,
 		&u.Email, &u.Phone, &u.Department, &u.Title, &u.AvatarColor,
 		&u.Bio, &u.Role, &u.BizLine, &u.DeptCode, &u.ProjectScopes,
-		&u.OrgID, &u.OrgName, &u.GroupID, &u.GroupName, &u.Status, &u.LastLoginAt, &u.CreatedAt,
+		&u.OrgID, &u.OrgName, &u.GroupID, &u.GroupName, &u.Status,
+		&u.TokenVersion, &mustChange, &u.LastLoginAt, &u.CreatedAt,
 	)
 	if err != nil {
 		return u, err
 	}
+	u.MustChangePwd = mustChange == 1
 	u.HydrateDeptAndScopes()
 	return u, nil
 }
@@ -750,7 +1275,8 @@ func scanUser(scanner interface{ Scan(dest ...any) error }) (model.User, error) 
 const userSelectFrom = `
 	SELECT u.id, u.username, u.password, u.salt, u.nickname, u.email, u.phone, u.department, u.title, u.avatar_color,
 	       u.bio, u.role, u.biz_line, u.dept_code, u.project_scopes,
-	       u.org_id, COALESCE(o.name, ''), u.group_id, COALESCE(g.name, ''), u.status, u.last_login_at, u.created_at
+	       u.org_id, COALESCE(o.name, ''), u.group_id, COALESCE(g.name, ''), u.status,
+	       u.token_version, u.must_change_pwd, u.last_login_at, u.created_at
 	FROM users u
 	LEFT JOIN quark_orgs o ON o.id = u.org_id
 	LEFT JOIN quark_groups g ON g.id = u.group_id`
@@ -831,19 +1357,19 @@ func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, err
 	if u.Role == "" {
 		u.Role = "biz_uploader"
 	}
-	if u.BizLine == "quark_supplier" {
+	if u.BizLine == "quark_supplier" || u.OrgID > 1 {
 		if u.OrgID <= 1 {
-			return nil, errors.New("夸克供应商账号必须绑定一个外部合作供应商机构")
+			return nil, errors.New("外部供应商账号必须绑定一个合作供应商机构")
 		}
-		if u.Role != "biz_lead" && u.Role != "biz_uploader" {
+		if u.Role != "biz_lead" && u.Role != "biz_auditor" && u.Role != "biz_uploader" {
 			u.Role = "biz_uploader"
 		}
 		if u.Department == "" || u.Department == "供应商协作部" {
-			u.Department = "夸克引入供应商"
+			u.Department = "外部合作供应商"
 		}
 	}
 	u.HydrateDeptAndScopes()
-	res, err := s.db.Exec(`
+	id, err := s.db.InsertReturningID(`
 		INSERT INTO users (username, password, salt, nickname, email, phone, department, title, avatar_color, bio, role, biz_line, dept_code, project_scopes, org_id, group_id, status, last_login_at, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
 		u.Username, hashed, salt, u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Bio, u.Role, u.BizLine, u.DeptCode, u.ProjectScopes, u.OrgID, u.GroupID, u.Status, now,
@@ -851,15 +1377,25 @@ func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, err
 	if err != nil {
 		return nil, err
 	}
-	id, _ := res.LastInsertId()
 	return s.GetUserByID(id)
 }
 
-func (s *Store) UpdateUserProfile(id int64, u model.User) (*model.User, error) {
+func (s *Store) UpdateUserProfile(id int64, u model.User, allowDeptTitle bool) (*model.User, error) {
+	if allowDeptTitle {
+		_, err := s.db.Exec(`
+			UPDATE users SET nickname = ?, email = ?, phone = ?, department = ?, title = ?, avatar_color = ?, bio = ?
+			WHERE id = ?`,
+			u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Bio, id,
+		)
+		if err != nil {
+			return nil, err
+		}
+		return s.GetUserByID(id)
+	}
 	_, err := s.db.Exec(`
-		UPDATE users SET nickname = ?, email = ?, phone = ?, department = ?, title = ?, avatar_color = ?, bio = ?
+		UPDATE users SET nickname = ?, email = ?, phone = ?, avatar_color = ?, bio = ?
 		WHERE id = ?`,
-		u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Bio, id,
+		u.Nickname, u.Email, u.Phone, u.AvatarColor, u.Bio, id,
 	)
 	if err != nil {
 		return nil, err
@@ -868,15 +1404,15 @@ func (s *Store) UpdateUserProfile(id int64, u model.User) (*model.User, error) {
 }
 
 func (s *Store) AdminUpdateUser(id int64, u model.User) (*model.User, error) {
-	if u.BizLine == "quark_supplier" {
+	if u.BizLine == "quark_supplier" || u.OrgID > 1 {
 		if u.OrgID <= 1 {
-			return nil, errors.New("夸克供应商账号必须绑定一个外部合作供应商机构")
+			return nil, errors.New("外部供应商账号必须绑定一个合作供应商机构")
 		}
-		if u.Role != "biz_lead" && u.Role != "biz_uploader" {
+		if u.Role != "biz_lead" && u.Role != "biz_auditor" && u.Role != "biz_uploader" {
 			u.Role = "biz_uploader"
 		}
 		if u.Department == "" || u.Department == "供应商协作部" {
-			u.Department = "夸克引入供应商"
+			u.Department = "外部合作供应商"
 		}
 	}
 	u.HydrateDeptAndScopes()
@@ -891,11 +1427,37 @@ func (s *Store) AdminUpdateUser(id int64, u model.User) (*model.User, error) {
 	return s.GetUserByID(id)
 }
 
+func (s *Store) UpgradeUserPasswordHash(id int64, plainPassword string) {
+	hashed := auth.HashPassword(plainPassword, "")
+	if auth.IsBcryptHash(hashed) {
+		_, _ = s.db.Exec(`UPDATE users SET password = ?, salt = '' WHERE id = ?`, hashed, id)
+	}
+}
+
+func (s *Store) BumpUserTokenVersion(id int64) {
+	_, _ = s.db.Exec(`UPDATE users SET token_version = token_version + 1 WHERE id = ?`, id)
+}
+
 func (s *Store) UpdateUserPassword(id int64, newPlainPassword string) error {
 	salt := auth.GenerateSalt()
 	hashed := auth.HashPassword(newPlainPassword, salt)
-	_, err := s.db.Exec(`UPDATE users SET password = ?, salt = ? WHERE id = ?`, hashed, salt, id)
+	_, err := s.db.Exec(`UPDATE users SET password = ?, salt = ?, token_version = token_version + 1, must_change_pwd = 0 WHERE id = ?`, hashed, salt, id)
 	return err
+}
+
+func (s *Store) ValidateGroupForOrg(groupID, orgID int64) (bool, error) {
+	if groupID <= 0 {
+		return true, nil
+	}
+	var gOrgID int64
+	err := s.db.QueryRow(`SELECT org_id FROM quark_groups WHERE id = ?`, groupID).Scan(&gOrgID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	return gOrgID == orgID, nil
 }
 
 func (s *Store) DeleteUser(id int64) error {
@@ -931,16 +1493,29 @@ func (s *Store) UpdateConfig(c model.SystemConfig) error {
 	if c.StrictSignCheck {
 		strict = 1
 	}
+	cleanHost := sanitizeGatewayHost(c.Host)
+	proto := strings.ToLower(strings.TrimSpace(c.Protocol))
+	if proto != "http" {
+		proto = "https"
+	}
+	now := time.Now().UnixMilli()
 	_, err := s.db.Exec(`
 		UPDATE configs SET supplier_name = ?, protocol = ?, host = ?, app_secret = ?, app_sever_auth_static_key = ?, strict_sign_check = ?, required_date_param = ?
 		WHERE id = 1`,
-		c.SupplierName, c.Protocol, c.Host, c.AppSecret, c.AppSeverAuthStaticKey, strict, c.RequiredDateParam,
+		c.SupplierName, proto, cleanHost, c.AppSecret, c.AppSeverAuthStaticKey, strict, c.RequiredDateParam,
+	)
+	// 同步更新分业务拉取网关表里的美团小说配置
+	_, _ = s.db.Exec(`
+		UPDATE platform_pull_configs
+		SET supplier_name = ?, protocol = ?, host = ?, app_secret = ?, app_sever_auth_static_key = ?, strict_sign_check = ?, required_date_param = ?, updated_at = ?
+		WHERE biz_line = 'meituan_novel'`,
+		c.SupplierName, proto, cleanHost, c.AppSecret, c.AppSeverAuthStaticKey, strict, c.RequiredDateParam, now,
 	)
 	// 同步更新技术中心密钥仓里的美团网关条目
 	_, _ = s.db.Exec(`
 		UPDATE tech_api_keys SET endpoint = ?, app_key = ?, app_secret = ?, updated_at = ?
 		WHERE channel = '美团-小说业务'`,
-		c.Protocol+"://"+c.Host, c.AppSeverAuthStaticKey, c.AppSecret, time.Now().UnixMilli(),
+		proto+"://"+cleanHost, c.AppSeverAuthStaticKey, c.AppSecret, now,
 	)
 	return err
 }
@@ -963,7 +1538,10 @@ func scanBook(scanner interface{ Scan(dest ...any) error }) (model.Book, error) 
 		&b.Cate1Name, &b.Cate2Name, &b.Cate3Name, &b.WordCount, &b.Keyword,
 		&b.BookTag, &b.BookStatus, &b.Rank, &b.Grade, &isShort, &isPaid,
 		&priceType, &price, &b.LastChapterUpdateTime, &pub, &b.AuditStatus,
-		&b.OrgID, &b.OrgName, &b.UploaderName, &b.ChapterCount,
+		&b.OrgID, &b.OrgName, &b.UploaderName,
+		&b.SourceURL, &b.SourceBookID, &b.RecommendTitle,
+		&b.TargetWordCount, &b.ContentStatus, &b.TxtFilePath,
+		&b.ChapterCount,
 	)
 	if err != nil {
 		return b, err
@@ -973,6 +1551,9 @@ func scanBook(scanner interface{ Scan(dest ...any) error }) (model.Book, error) 
 	b.PublishedToMeituan = pub == 1
 	if b.AuditStatus == "" {
 		b.AuditStatus = "approved"
+	}
+	if b.ContentStatus == "" {
+		b.ContentStatus = "complete"
 	}
 	if priceType.Valid {
 		v := int(priceType.Int64)
@@ -1005,6 +1586,8 @@ func (s *Store) ListBooksScoped(onlyPublished bool, orgID int64) ([]model.Book, 
 		       b.book_tag, b.book_status, b.rank, b.grade, b.is_short, b.is_paid,
 		       b.price_type, b.price, b.last_chapter_update_time, b.published_to_meituan,
 		       b.audit_status, b.org_id, b.org_name, b.uploader_name,
+		       b.source_url, b.source_book_id, b.recommend_title,
+		       b.target_word_count, b.content_status, b.txt_file_path,
 		       (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.book_id) AS chapter_count
 		FROM books b WHERE %s
 		ORDER BY b.rank ASC, b.last_chapter_update_time DESC`, strings.Join(conds, " AND "))
@@ -1033,6 +1616,8 @@ func (s *Store) GetBook(bookID string) (*model.Book, error) {
 		       b.book_tag, b.book_status, b.rank, b.grade, b.is_short, b.is_paid,
 		       b.price_type, b.price, b.last_chapter_update_time, b.published_to_meituan,
 		       b.audit_status, b.org_id, b.org_name, b.uploader_name,
+		       b.source_url, b.source_book_id, b.recommend_title,
+		       b.target_word_count, b.content_status, b.txt_file_path,
 		       (SELECT COUNT(*) FROM chapters c WHERE c.book_id = b.book_id) AS chapter_count
 		FROM books b WHERE b.book_id = ?`, bookID)
 	b, err := scanBook(row)
@@ -1052,6 +1637,15 @@ func (s *Store) SaveBook(b model.Book) error {
 	if b.AuditStatus == "" {
 		b.AuditStatus = "pending"
 	}
+	if b.ContentStatus == "" {
+		if b.WordCount == 0 {
+			b.ContentStatus = "empty"
+		} else if b.TargetWordCount > 0 && float64(b.WordCount) < float64(b.TargetWordCount)*0.85 {
+			b.ContentStatus = "partial_preview"
+		} else {
+			b.ContentStatus = "complete"
+		}
+	}
 	var pt, pr interface{}
 	if b.IsPaid && b.PriceType != nil {
 		pt = *b.PriceType
@@ -1065,8 +1659,9 @@ func (s *Store) SaveBook(b model.Book) error {
 			cate1_name, cate2_name, cate3_name, word_count, keyword,
 			book_tag, book_status, rank, grade, is_short, is_paid,
 			price_type, price, last_chapter_update_time, published_to_meituan, audit_status,
-			org_id, org_name, uploader_name
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			org_id, org_name, uploader_name,
+			source_url, source_book_id, recommend_title, target_word_count, content_status, txt_file_path
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(book_id) DO UPDATE SET
 			book_name = excluded.book_name,
 			author_name = excluded.author_name,
@@ -1087,15 +1682,22 @@ func (s *Store) SaveBook(b model.Book) error {
 			price = excluded.price,
 			published_to_meituan = excluded.published_to_meituan,
 			audit_status = excluded.audit_status,
-			org_id = CASE WHEN books.org_id = 0 THEN excluded.org_id ELSE books.org_id END,
+			org_id = books.org_id,
 			org_name = CASE WHEN books.org_name = '' THEN excluded.org_name ELSE books.org_name END,
-			uploader_name = CASE WHEN books.uploader_name = '' THEN excluded.uploader_name ELSE books.uploader_name END
+			uploader_name = CASE WHEN books.uploader_name = '' THEN excluded.uploader_name ELSE books.uploader_name END,
+			source_url = CASE WHEN excluded.source_url <> '' THEN excluded.source_url ELSE books.source_url END,
+			source_book_id = CASE WHEN excluded.source_book_id <> '' THEN excluded.source_book_id ELSE books.source_book_id END,
+			recommend_title = CASE WHEN excluded.recommend_title <> '' THEN excluded.recommend_title ELSE books.recommend_title END,
+			target_word_count = CASE WHEN excluded.target_word_count > 0 THEN excluded.target_word_count ELSE books.target_word_count END,
+			content_status = excluded.content_status,
+			txt_file_path = CASE WHEN excluded.txt_file_path <> '' THEN excluded.txt_file_path ELSE books.txt_file_path END
 	`,
 		b.BookID, b.BookName, b.AuthorName, b.CoverImageURL, b.Introduction,
 		b.Cate1Name, b.Cate2Name, b.Cate3Name, b.WordCount, b.Keyword,
 		b.BookTag, b.BookStatus, b.Rank, b.Grade, boolToInt(b.IsShort), boolToInt(b.IsPaid),
 		pt, pr, b.LastChapterUpdateTime, boolToInt(b.PublishedToMeituan), b.AuditStatus,
 		b.OrgID, b.OrgName, b.UploaderName,
+		b.SourceURL, b.SourceBookID, b.RecommendTitle, b.TargetWordCount, b.ContentStatus, b.TxtFilePath,
 	)
 	if err != nil {
 		return err
@@ -1106,6 +1708,7 @@ func (s *Store) SaveBook(b model.Book) error {
 	if volCount == 0 {
 		_ = s.SaveVolume(model.Volume{BookID: b.BookID, VolumeID: "-1", VolumeName: "正文", VolumeIndex: 1})
 	}
+	_, _ = s.SyncBookTxtFile(b.BookID)
 	return nil
 }
 
@@ -1120,12 +1723,13 @@ func (s *Store) SetBookPublish(bookID string, published bool) error {
 }
 
 func (s *Store) AuditBook(bookID, status string) error {
-	pub := 0
-	if status == "approved" {
-		pub = 1
-	}
-	_, err := s.db.Exec(`UPDATE books SET audit_status = ?, published_to_meituan = CASE WHEN ? = 'rejected' THEN 0 ELSE published_to_meituan END WHERE book_id = ?`, status, status, bookID)
-	_ = pub
+	_, err := s.db.Exec(`UPDATE books SET audit_status = ?, published_to_meituan = CASE WHEN ? IN ('rejected', 'pending') THEN 0 ELSE published_to_meituan END WHERE book_id = ?`, status, status, bookID)
+	return err
+}
+
+// DemoteBookToPending 当外部供应商或上传运营修改已上架/已审核书籍内容或定价时，强制下架并退回待审核
+func (s *Store) DemoteBookToPending(bookID string) error {
+	_, err := s.db.Exec(`UPDATE books SET published_to_meituan = 0, audit_status = 'pending' WHERE book_id = ?`, bookID)
 	return err
 }
 
@@ -1144,7 +1748,11 @@ func (s *Store) DeleteBook(bookID string) error {
 	if _, err := tx.Exec(`DELETE FROM books WHERE book_id = ?`, bookID); err != nil {
 		return err
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	novelops.RemoveBookTxt(s.NovelsDir(), bookID)
+	return nil
 }
 
 func (s *Store) ListVolumes(bookID string) ([]model.Volume, error) {
@@ -1197,11 +1805,25 @@ func (s *Store) DeleteVolume(bookID, volumeID string) error {
 func (s *Store) recalcBookStats(bookID string) {
 	var totalWords, maxTime sql.NullInt64
 	_ = s.db.QueryRow(`SELECT SUM(word_count), MAX(update_time) FROM chapters WHERE book_id = ?`, bookID).Scan(&totalWords, &maxTime)
+	var targetWords int64
+	_ = s.db.QueryRow(`SELECT target_word_count FROM books WHERE book_id = ?`, bookID).Scan(&targetWords)
+
+	wc := int64(0)
 	if totalWords.Valid {
-		_, _ = s.db.Exec(`UPDATE books SET word_count = ?, last_chapter_update_time = ? WHERE book_id = ?`,
-			totalWords.Int64, maxTime.Int64, bookID)
+		wc = totalWords.Int64
+	}
+	status := "complete"
+	if wc == 0 {
+		status = "empty"
+	} else if targetWords > 0 && float64(wc) < float64(targetWords)*0.85 {
+		status = "partial_preview"
+	}
+
+	if totalWords.Valid && maxTime.Valid {
+		_, _ = s.db.Exec(`UPDATE books SET word_count = ?, last_chapter_update_time = ?, content_status = ? WHERE book_id = ?`,
+			wc, maxTime.Int64, status, bookID)
 	} else {
-		_, _ = s.db.Exec(`UPDATE books SET word_count = 0 WHERE book_id = ?`, bookID)
+		_, _ = s.db.Exec(`UPDATE books SET word_count = ?, content_status = ? WHERE book_id = ?`, wc, status, bookID)
 	}
 }
 
@@ -1247,6 +1869,45 @@ func (s *Store) ListChapters(bookID string) ([]model.Chapter, error) {
 		list = append(list, c)
 	}
 	return list, nil
+}
+
+// GetFirstPaidChapterMap 轻量查询每本书首个收费章节元数据（不加载正文字段，防止大书库导出 OOM）
+func (s *Store) GetFirstPaidChapterMap() (map[string][]model.Chapter, error) {
+	rows, err := s.db.Query(`
+		SELECT book_id, chapter_id, volume_id, chapter_name, chapter_index,
+		       word_count, update_time, is_paid, price, free_view_rate
+		FROM chapters WHERE is_paid = 1 ORDER BY book_id ASC, chapter_index ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	out := make(map[string][]model.Chapter)
+	for rows.Next() {
+		var c model.Chapter
+		var isPaid int
+		var price, rate sql.NullInt64
+		if err := rows.Scan(
+			&c.BookID, &c.ChapterID, &c.VolumeID, &c.ChapterName, &c.ChapterIndex,
+			&c.WordCount, &c.UpdateTime, &isPaid, &price, &rate,
+		); err != nil {
+			return nil, err
+		}
+		if _, exists := out[c.BookID]; exists {
+			continue
+		}
+		c.IsPaid = isPaid == 1
+		if price.Valid {
+			v := int(price.Int64)
+			c.Price = &v
+		}
+		if rate.Valid {
+			v := int(rate.Int64)
+			c.FreeViewRate = &v
+		}
+		out[c.BookID] = []model.Chapter{c}
+	}
+	return out, nil
 }
 
 func (s *Store) GetChapter(bookID, chapterID string) (*model.Chapter, error) {
@@ -1306,6 +1967,7 @@ func (s *Store) SaveChapter(c model.Chapter) error {
 		return err
 	}
 	s.recalcBookStats(c.BookID)
+	_, _ = s.SyncBookTxtFile(c.BookID)
 	return nil
 }
 
@@ -1355,7 +2017,101 @@ func (s *Store) BatchImportChapters(bookID, volumeID string, items []struct {
 		return 0, err
 	}
 	s.recalcBookStats(bookID)
+	_, _ = s.SyncBookTxtFile(bookID)
 	return len(items), nil
+}
+
+// ReplaceBookChapters 用解析后的整本章节全量覆盖指定书籍的章节，并同步重算字数与标准 TXT 文件
+func (s *Store) ReplaceBookChapters(bookID, volumeID string, items []novelops.ParsedChapter) (int, error) {
+	if strings.TrimSpace(volumeID) == "" {
+		volumeID = "-1"
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM chapters WHERE book_id = ?`, bookID); err != nil {
+		return 0, err
+	}
+	now := time.Now().UnixMilli()
+	stmt, err := tx.Prepare(`
+		INSERT INTO chapters (book_id, chapter_id, volume_id, chapter_name, chapter_index, word_count, update_time, is_paid, content)
+		VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)`)
+	if err != nil {
+		return 0, err
+	}
+	defer stmt.Close()
+
+	for i, item := range items {
+		norm := sign.NormalizeContent(item.Content)
+		words := sign.CountWords(norm)
+		chID := fmt.Sprintf("CH_%s_%03d", bookID, i)
+		if _, err := stmt.Exec(bookID, chID, volumeID, strings.TrimSpace(item.ChapterName), i, words, now+int64(i), norm); err != nil {
+			return 0, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	s.recalcBookStats(bookID)
+	_, _ = s.SyncBookTxtFile(bookID)
+	return len(items), nil
+}
+
+// SyncBookTxtFile 将指定书籍（书头元信息+简介+全章节）同步落盘为起点/番茄标准 UTF-8 TXT 文件
+func (s *Store) SyncBookTxtFile(bookID string) (string, error) {
+	bk, err := s.GetBook(bookID)
+	if err != nil || bk == nil {
+		return "", err
+	}
+	vols, err := s.ListVolumes(bookID)
+	if err != nil {
+		vols = nil
+	}
+	chs, err := s.ListChapters(bookID)
+	if err != nil {
+		chs = nil
+	}
+	relPath, err := novelops.WriteBookTxt(s.NovelsDir(), *bk, vols, chs)
+	if err != nil {
+		return "", err
+	}
+	if relPath != "" && relPath != bk.TxtFilePath {
+		_, _ = s.db.Exec(`UPDATE books SET txt_file_path = ? WHERE book_id = ?`, relPath, bookID)
+	}
+	return relPath, nil
+}
+
+// SyncAllBookTxtManifest 刷新 novels/manifest.json 书库索引
+func (s *Store) SyncAllBookTxtManifest() error {
+	books, err := s.ListBooks(false)
+	if err != nil {
+		return err
+	}
+	return novelops.WriteManifest(s.NovelsDir(), books)
+}
+
+// FindBookBySourceOrName 按源站 ID / 源站链接 / 书名查重并返回已有书籍
+func (s *Store) FindBookBySourceOrName(sourceBookID, sourceURL, bookName string) (*model.Book, error) {
+	var bookID string
+	if sid := strings.TrimSpace(sourceBookID); sid != "" {
+		if err := s.db.QueryRow(`SELECT book_id FROM books WHERE source_book_id = ? LIMIT 1`, sid).Scan(&bookID); err == nil && bookID != "" {
+			return s.GetBook(bookID)
+		}
+	}
+	if su := strings.TrimSpace(sourceURL); su != "" {
+		if err := s.db.QueryRow(`SELECT book_id FROM books WHERE source_url = ? LIMIT 1`, su).Scan(&bookID); err == nil && bookID != "" {
+			return s.GetBook(bookID)
+		}
+	}
+	if bn := strings.TrimSpace(bookName); bn != "" {
+		if err := s.db.QueryRow(`SELECT book_id FROM books WHERE book_name = ? LIMIT 1`, bn).Scan(&bookID); err == nil && bookID != "" {
+			return s.GetBook(bookID)
+		}
+	}
+	return nil, nil
 }
 
 func (s *Store) DeleteChapter(bookID, chapterID string) error {
@@ -1363,7 +2119,105 @@ func (s *Store) DeleteChapter(bookID, chapterID string) error {
 		return err
 	}
 	s.recalcBookStats(bookID)
+	_, _ = s.SyncBookTxtFile(bookID)
 	return nil
+}
+
+// ApplyBookPricingNode 事务批量配置书籍的付费模式（免费 / 整本付费 / 分章付费）与付费节点起始章
+func (s *Store) ApplyBookPricingNode(
+	bookID string,
+	isPaid bool,
+	priceType int,
+	bookPriceFen int,
+	startPaidChapterOrder int,
+	chapterPriceFen int,
+	freeViewRate int,
+) (freeCount int, paidCount int, effectiveStart int, err error) {
+	bk, err := s.GetBook(bookID)
+	if err != nil || bk == nil {
+		return 0, 0, 0, fmt.Errorf("书籍不存在")
+	}
+	chs, err := s.ListChapters(bookID)
+	if err != nil {
+		return 0, 0, 0, err
+	}
+
+	if freeViewRate < 0 {
+		freeViewRate = 0
+	} else if freeViewRate > 100 {
+		freeViewRate = 100
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, 0, err
+	}
+	defer tx.Rollback()
+
+	if !isPaid {
+		if _, err := tx.Exec(`UPDATE books SET is_paid = 0, price_type = NULL, price = NULL WHERE book_id = ?`, bookID); err != nil {
+			return 0, 0, 0, err
+		}
+		if _, err := tx.Exec(`UPDATE chapters SET is_paid = 0, price = NULL, free_view_rate = NULL WHERE book_id = ?`, bookID); err != nil {
+			return 0, 0, 0, err
+		}
+		if err := tx.Commit(); err != nil {
+			return 0, 0, 0, err
+		}
+		return len(chs), 0, 0, nil
+	}
+
+	if priceType != 1 && priceType != 2 {
+		return 0, 0, 0, fmt.Errorf("付费类型 priceType 必须为 1(分章) 或 2(整本)")
+	}
+	if priceType == 2 && bookPriceFen <= 0 {
+		return 0, 0, 0, fmt.Errorf("整本购买模式下整本价格必须大于 0 分")
+	}
+	if priceType == 1 && chapterPriceFen <= 0 {
+		return 0, 0, 0, fmt.Errorf("分章购买模式下单章价格必须大于 0 分")
+	}
+
+	var bPrice interface{}
+	if priceType == 2 {
+		bPrice = bookPriceFen
+	}
+	if _, err := tx.Exec(`UPDATE books SET is_paid = 1, price_type = ?, price = ? WHERE book_id = ?`, priceType, bPrice, bookID); err != nil {
+		return 0, 0, 0, err
+	}
+
+	if len(chs) > 0 {
+		effectiveStart = startPaidChapterOrder
+		if effectiveStart <= 0 {
+			effectiveStart = 1
+		}
+		if effectiveStart > len(chs) {
+			effectiveStart = len(chs)
+		}
+
+		for idx, ch := range chs {
+			order := idx + 1
+			if order < effectiveStart {
+				if _, err := tx.Exec(`UPDATE chapters SET is_paid = 0, price = NULL, free_view_rate = NULL WHERE book_id = ? AND chapter_id = ?`, bookID, ch.ChapterID); err != nil {
+					return 0, 0, 0, err
+				}
+				freeCount++
+			} else {
+				var chPrice interface{}
+				if priceType == 1 {
+					chPrice = chapterPriceFen
+				}
+				if _, err := tx.Exec(`UPDATE chapters SET is_paid = 1, price = ?, free_view_rate = ? WHERE book_id = ? AND chapter_id = ?`, chPrice, freeViewRate, bookID, ch.ChapterID); err != nil {
+					return 0, 0, 0, err
+				}
+				paidCount++
+			}
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, 0, err
+	}
+	return freeCount, paidCount, effectiveStart, nil
 }
 
 // ==================== 审计日志 ====================
@@ -1375,20 +2229,30 @@ func (s *Store) InsertPullLog(l model.PullLog) error {
 	if l.Channel == "" {
 		l.Channel = "美团-小说业务"
 	}
+	if l.Direction == "" {
+		l.Direction = "inbound"
+	}
+	if l.ScopeType == "" {
+		if strings.Contains(l.Channel, "通用") || strings.Contains(l.Channel, "模型") {
+			l.ScopeType = "global"
+		} else {
+			l.ScopeType = "project"
+		}
+	}
 	_, err := s.db.Exec(`
-		INSERT INTO pull_logs (channel, endpoint, query, client_ip, sign_valid, status_code, message, duration_ms, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		l.Channel, l.Endpoint, l.Query, l.ClientIP, boolToInt(l.SignValid), l.StatusCode, l.Message, l.DurationMs, l.CreatedAt,
+		INSERT INTO pull_logs (direction, scope_type, channel, endpoint, model_name, task_id, query, client_ip, sign_valid, status_code, message, duration_ms, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		l.Direction, l.ScopeType, l.Channel, l.Endpoint, l.ModelName, l.TaskID, l.Query, l.ClientIP, boolToInt(l.SignValid), l.StatusCode, l.Message, l.DurationMs, l.CreatedAt,
 	)
 	return err
 }
 
 func (s *Store) ListPullLogs(limit int) ([]model.PullLog, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
+	if limit <= 0 || limit > 300 {
+		limit = 100
 	}
 	rows, err := s.db.Query(`
-		SELECT id, channel, endpoint, query, client_ip, sign_valid, status_code, message, duration_ms, created_at
+		SELECT id, direction, scope_type, channel, endpoint, model_name, task_id, query, client_ip, sign_valid, status_code, message, duration_ms, created_at
 		FROM pull_logs ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -1399,7 +2263,7 @@ func (s *Store) ListPullLogs(limit int) ([]model.PullLog, error) {
 	for rows.Next() {
 		var l model.PullLog
 		var valid int
-		if err := rows.Scan(&l.ID, &l.Channel, &l.Endpoint, &l.Query, &l.ClientIP, &valid, &l.StatusCode, &l.Message, &l.DurationMs, &l.CreatedAt); err != nil {
+		if err := rows.Scan(&l.ID, &l.Direction, &l.ScopeType, &l.Channel, &l.Endpoint, &l.ModelName, &l.TaskID, &l.Query, &l.ClientIP, &valid, &l.StatusCode, &l.Message, &l.DurationMs, &l.CreatedAt); err != nil {
 			return nil, err
 		}
 		l.SignValid = valid == 1

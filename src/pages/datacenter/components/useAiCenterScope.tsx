@@ -1,0 +1,380 @@
+import {
+  DatabaseOutlined,
+  FileTextOutlined,
+  GlobalOutlined,
+  PictureOutlined,
+  RobotOutlined,
+  VideoCameraOutlined,
+} from '@ant-design/icons';
+import { useQuery } from '@tanstack/react-query';
+import { useAccess, useSearchParams } from '@umijs/max';
+import { Select, Space, Tag } from 'antd';
+import React, { useMemo, useState } from 'react';
+import {
+  BIZ_SCOPE_META,
+  BIZ_SCOPE_ORDER,
+  BizProjectTag,
+  type ConcreteGovernanceBiz,
+  normalizeProjectList,
+  SUPPLIER_DEPT_META,
+  SUPPLIER_DEPT_ORDER,
+  type SupplierDeptKey,
+} from '@/pages/governance/components/GovernanceScopeBar';
+import { novelApi } from '@/services/novel/api';
+import type {
+  AiCapabilityKey,
+  AiProjectConfigSummary,
+} from '@/services/novel/types';
+
+export type AiScopeValue =
+  | 'all'
+  | 'global'
+  | `dept:${SupplierDeptKey}`
+  | ConcreteGovernanceBiz;
+
+export interface AiScopedRecord {
+  scopeType?: string;
+  projectKeys?: string[];
+}
+
+export interface AiCapabilityMeta {
+  key: AiCapabilityKey;
+  label: string;
+  shortLabel: string;
+  description: string;
+  color: string;
+  icon: React.ReactNode;
+}
+
+export const AI_CAPABILITY_ORDER: AiCapabilityKey[] = [
+  'multimodal',
+  'image',
+  'video',
+  'skill_agent',
+  'ai_databank',
+];
+
+export const AI_CAPABILITY_META: Record<AiCapabilityKey, AiCapabilityMeta> = {
+  multimodal: {
+    key: 'multimodal',
+    label: '文本审核与改写',
+    shortLabel: '文本推理',
+    description: '多模态理解、违禁词检测、文案改写与评级辅助',
+    color: 'blue',
+    icon: <FileTextOutlined />,
+  },
+  image: {
+    key: 'image',
+    label: 'AI 图像生成',
+    shortLabel: 'AI 绘图',
+    description: '商品配图、小说封面生成与 4K/2K 视觉素材编辑',
+    color: 'purple',
+    icon: <PictureOutlined />,
+  },
+  video: {
+    key: 'video',
+    label: 'AI 视频生成',
+    shortLabel: 'AI 视频',
+    description: '短视频生成、首尾帧生视频与分镜脚本转成片',
+    color: 'magenta',
+    icon: <VideoCameraOutlined />,
+  },
+  skill_agent: {
+    key: 'skill_agent',
+    label: 'Skill 小 Agent',
+    shortLabel: 'Agent 路由',
+    description: '自动意图路由、包内隔离脚本执行与业务快照联动',
+    color: 'geekblue',
+    icon: <RobotOutlined />,
+  },
+  ai_databank: {
+    key: 'ai_databank',
+    label: 'AI 知识数据库',
+    shortLabel: 'AI 数据库',
+    description: 'SOP 规范、违禁词表与正反例样本全文检索',
+    color: 'cyan',
+    icon: <DatabaseOutlined />,
+  },
+};
+
+export const AI_CAPABILITY_OPTIONS = AI_CAPABILITY_ORDER.map((key) => {
+  const m = AI_CAPABILITY_META[key];
+  return {
+    value: key,
+    label: m.label,
+    shortLabel: m.shortLabel,
+    description: m.description,
+    color: m.color,
+    icon: m.icon,
+  };
+});
+
+export const AiCapabilityTags: React.FC<{
+  capabilities?: string[];
+  compact?: boolean;
+}> = ({ capabilities, compact = false }) => {
+  const list = (capabilities || []).filter(
+    (c): c is AiCapabilityKey => c in AI_CAPABILITY_META,
+  );
+  if (list.length === 0) {
+    return (
+      <span style={{ color: '#94a3b8', fontSize: 12 }}>未配置能力标签</span>
+    );
+  }
+  return (
+    <Space size={[4, 4]} wrap>
+      {list.map((cap) => {
+        const meta = AI_CAPABILITY_META[cap];
+        return (
+          <Tag
+            key={cap}
+            color={meta.color}
+            icon={meta.icon}
+            style={{ margin: 0, fontSize: compact ? 11 : 12 }}
+          >
+            {compact ? meta.shortLabel : meta.label}
+          </Tag>
+        );
+      })}
+    </Space>
+  );
+};
+
+/**
+ * 统一解析「AI效能中心」分组单下拉作用域过滤、项目 AI 开关状态与能力矩阵
+ */
+export function useAiCenterScope() {
+  const access = useAccess();
+  const [searchParams] = useSearchParams();
+  const isPlatformAdmin = Boolean(access.isPlatformAdmin);
+
+  const authorizedProjectKeys = useMemo<ConcreteGovernanceBiz[]>(() => {
+    if (isPlatformAdmin) {
+      return [...BIZ_SCOPE_ORDER];
+    }
+    return normalizeProjectList(
+      access.allowedProjects,
+      undefined,
+      access.bizLine,
+    );
+  }, [isPlatformAdmin, access.allowedProjects, access.bizLine]);
+
+  const { data: aiProjects = [], isLoading: projectsLoading } = useQuery({
+    queryKey: ['datacenter-ai-projects'],
+    queryFn: () => novelApi.listAiProjects(),
+  });
+
+  const projectConfigMap = useMemo(() => {
+    const map: Record<string, AiProjectConfigSummary> = {};
+    for (const item of aiProjects) {
+      map[item.projectKey] = item;
+    }
+    return map;
+  }, [aiProjects]);
+
+  const enabledProjectKeys = useMemo<ConcreteGovernanceBiz[]>(() => {
+    if (aiProjects.length === 0) {
+      return authorizedProjectKeys;
+    }
+    return authorizedProjectKeys.filter((pk) => {
+      const cfg = projectConfigMap[pk];
+      return cfg ? cfg.aiEnabled : true;
+    });
+  }, [aiProjects.length, authorizedProjectKeys, projectConfigMap]);
+
+  const urlProject = searchParams.get(
+    'project',
+  ) as ConcreteGovernanceBiz | null;
+  const initialScope: AiScopeValue =
+    urlProject && authorizedProjectKeys.includes(urlProject)
+      ? urlProject
+      : 'all';
+
+  const [scopeValue, setScopeValue] = useState<AiScopeValue>(initialScope);
+
+  const allowedDepts = useMemo<SupplierDeptKey[]>(() => {
+    const deptSet = new Set(
+      authorizedProjectKeys.map((pk) => BIZ_SCOPE_META[pk]?.deptKey),
+    );
+    return SUPPLIER_DEPT_ORDER.filter((dk) => deptSet.has(dk));
+  }, [authorizedProjectKeys]);
+
+  const projectSelectOptions = useMemo(
+    () =>
+      enabledProjectKeys.map((pk) => ({
+        value: pk,
+        label: BIZ_SCOPE_META[pk]?.label || pk,
+      })),
+    [enabledProjectKeys],
+  );
+
+  const matchesScopeFilter = (rec: AiScopedRecord): boolean => {
+    if (scopeValue === 'all') return true;
+    if (scopeValue === 'global') return rec.scopeType === 'global';
+    if (scopeValue.startsWith('dept:')) {
+      const deptKey = scopeValue.slice(5) as SupplierDeptKey;
+      const deptProjects = SUPPLIER_DEPT_META[deptKey]?.projects || [];
+      return (
+        rec.scopeType === 'project' &&
+        Array.isArray(rec.projectKeys) &&
+        rec.projectKeys.some((pk) =>
+          deptProjects.includes(pk as ConcreteGovernanceBiz),
+        )
+      );
+    }
+    return (
+      rec.scopeType === 'project' &&
+      Array.isArray(rec.projectKeys) &&
+      rec.projectKeys.includes(scopeValue)
+    );
+  };
+
+  const canEditRecord = (rec: AiScopedRecord): boolean => {
+    if (isPlatformAdmin) return true;
+    if (rec.scopeType !== 'project') return false;
+    const keys = rec.projectKeys || [];
+    if (keys.length === 0) return false;
+    return keys.every((pk) =>
+      authorizedProjectKeys.includes(pk as ConcreteGovernanceBiz),
+    );
+  };
+
+  return {
+    isPlatformAdmin,
+    canManageGlobal: isPlatformAdmin,
+    authorizedProjectKeys,
+    enabledProjectKeys,
+    projectSelectOptions,
+    aiProjects,
+    projectsLoading,
+    projectConfigMap,
+    allowedDepts,
+    scopeValue,
+    setScopeValue,
+    matchesScopeFilter,
+    canEditRecord,
+  };
+}
+
+export const AiScopeSelect: React.FC<{
+  isPlatformAdmin: boolean;
+  allowedDepts: SupplierDeptKey[];
+  authorizedProjectKeys: ConcreteGovernanceBiz[];
+  projectConfigMap: Record<string, AiProjectConfigSummary>;
+  value: AiScopeValue;
+  onChange: (next: AiScopeValue) => void;
+}> = ({
+  isPlatformAdmin,
+  allowedDepts,
+  authorizedProjectKeys,
+  projectConfigMap,
+  value,
+  onChange,
+}) => {
+  const authorizedSet = useMemo(
+    () => new Set(authorizedProjectKeys),
+    [authorizedProjectKeys],
+  );
+
+  const options = useMemo(() => {
+    const groups = allowedDepts
+      .map((dk) => {
+        const deptMeta = SUPPLIER_DEPT_META[dk];
+        const projects = deptMeta.projects.filter((pk) => {
+          if (!authorizedSet.has(pk)) return false;
+          if (!isPlatformAdmin && projectConfigMap[pk]?.aiEnabled === false) {
+            return false;
+          }
+          return true;
+        });
+        if (projects.length === 0) return null;
+        const childOpts = [
+          ...(projects.length > 1
+            ? [
+                {
+                  value: `dept:${dk}` as AiScopeValue,
+                  label: (
+                    <Space size={6} align="center">
+                      {deptMeta.icon}
+                      <span>全部{deptMeta.label}</span>
+                    </Space>
+                  ),
+                },
+              ]
+            : []),
+          ...projects.map((pk) => {
+            const pm = BIZ_SCOPE_META[pk];
+            const cfg = projectConfigMap[pk];
+            const closed = cfg && !cfg.aiEnabled;
+            return {
+              value: pk as AiScopeValue,
+              label: (
+                <Space size={6} align="center">
+                  {pm.icon}
+                  <span>{pm.shortLabel}</span>
+                  {closed && (
+                    <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                      (未开AI)
+                    </span>
+                  )}
+                </Space>
+              ),
+            };
+          }),
+        ];
+        return {
+          label: deptMeta.label,
+          options: childOpts,
+        };
+      })
+      .filter(Boolean);
+
+    return [
+      { label: '全部归属范围', value: 'all' },
+      {
+        value: 'global',
+        label: (
+          <Space size={6} align="center">
+            <GlobalOutlined style={{ color: '#1677ff' }} />
+            <span>全局通用</span>
+          </Space>
+        ),
+      },
+      ...groups,
+    ];
+  }, [allowedDepts, authorizedSet, isPlatformAdmin, projectConfigMap]);
+
+  return (
+    <Select<AiScopeValue>
+      style={{ width: 175 }}
+      popupMatchSelectWidth={220}
+      value={value}
+      onChange={onChange}
+      options={options as any}
+    />
+  );
+};
+
+export const AiScopeTagGroup: React.FC<{
+  scopeType?: string;
+  projectKeys?: string[];
+}> = ({ scopeType, projectKeys }) => {
+  if (scopeType === 'global' || !projectKeys?.length) {
+    return (
+      <Tag color="geekblue" icon={<GlobalOutlined />} style={{ margin: 0 }}>
+        全局通用
+      </Tag>
+    );
+  }
+  return (
+    <Space size={[4, 4]} wrap>
+      {projectKeys.map((pk) => (
+        <BizProjectTag
+          key={pk}
+          bizLine={pk as ConcreteGovernanceBiz}
+          showDept={false}
+        />
+      ))}
+    </Space>
+  );
+};

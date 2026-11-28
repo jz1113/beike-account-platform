@@ -1,21 +1,25 @@
 import { SearchOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { history, useAccess, useModel } from '@umijs/max';
+import { history, useAccess } from '@umijs/max';
 import {
+  Alert,
   Button,
   Card,
   Col,
+  DatePicker,
   Flex,
   Input,
   Row,
   Segmented,
   Select,
+  Space,
   Table,
   Tag,
   Typography,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
+import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
 import {
   BiConversionFunnel,
@@ -32,6 +36,7 @@ import type {
 } from '@/services/novel/types';
 
 const { Text } = Typography;
+const { RangePicker } = DatePicker;
 
 const LEVEL_META = [
   { key: 'S', label: 'S 级', color: '#d97706', extra: '头部优质' },
@@ -144,13 +149,13 @@ type PivotDimension = 'orgs' | 'org_groups' | 'makers';
 const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   const access = useAccess();
   const queryClient = useQueryClient();
-  const { initialState } = useModel('@@initialState');
-  const currentUser = initialState?.currentUser as
-    | (API.CurrentUser & { orgName?: string })
-    | undefined;
 
   const [boardMode, setBoardMode] = useState<BoardMode>('submit');
   const [orgFilter, setOrgFilter] = useState<number>(0);
+  const [dateField, setDateField] = useState<'storage' | 'distribute'>(
+    'storage',
+  );
+  const [dateRange, setDateRange] = useState<[string, string]>(['', '']);
   const [pivotDim, setPivotDim] = useState<PivotDimension>(
     access.isSupplier ? 'org_groups' : 'orgs',
   );
@@ -164,12 +169,36 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
   const scopedOrgId =
     !access.isSupplier && orgFilter > 0 ? orgFilter : undefined;
 
-  const { data: analytics, isLoading: analyticsLoading } = useQuery({
-    queryKey: ['quarkDashboardAnalytics', scopedOrgId ?? 0],
-    queryFn: () => novelApi.getQuarkDashboardAnalytics(scopedOrgId),
+  const {
+    data: analytics,
+    isLoading: analyticsLoading,
+    isError: analyticsError,
+    error: analyticsErrObj,
+    refetch: refetchAnalytics,
+  } = useQuery({
+    queryKey: [
+      'quarkDashboardAnalytics',
+      scopedOrgId ?? 0,
+      dateRange[0],
+      dateRange[1],
+      dateField,
+    ],
+    queryFn: () =>
+      novelApi.getQuarkDashboardAnalytics({
+        orgId: scopedOrgId,
+        startDate: dateRange[0] || undefined,
+        endDate: dateRange[1] || undefined,
+        dateField: dateRange[0] || dateRange[1] ? dateField : undefined,
+      }),
   });
 
-  const { data: authSummary, isLoading: authLoading } = useQuery({
+  const {
+    data: authSummary,
+    isLoading: authLoading,
+    isError: authError,
+    error: authErrObj,
+    refetch: refetchAuthSummary,
+  } = useQuery({
     queryKey: ['quarkSummary', scopedOrgId ?? 0],
     queryFn: () => novelApi.getQuarkSummary(scopedOrgId),
   });
@@ -373,6 +402,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           '提报总数',
           '提报份额(%)',
           '内审通过',
+          '终审未通过',
           '待终审',
           '已交付客户',
           '客户通过',
@@ -385,6 +415,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           r.total,
           pct(r.total, total),
           r.approved,
+          r.rejected,
           r.pendingReview,
           r.distributed,
           r.customerApproved,
@@ -491,6 +522,23 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
               {val.toLocaleString()}
             </span>
           ),
+        },
+        {
+          title: '终审未通过',
+          dataIndex: 'rejected',
+          align: 'right',
+          width: 105,
+          render: (val: number) =>
+            val > 0 ? (
+              <Text
+                type="danger"
+                style={{ fontVariantNumeric: 'tabular-nums' }}
+              >
+                {val.toLocaleString()}
+              </Text>
+            ) : (
+              <Text type="secondary">0</Text>
+            ),
         },
         {
           title: '待终审',
@@ -933,6 +981,74 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           </Flex>
 
           <Flex align="center" gap={10} wrap="wrap">
+            {boardMode === 'submit' && (
+              <Space wrap size={6}>
+                <Segmented
+                  size="small"
+                  value={dateField}
+                  onChange={(v) => setDateField(v as 'storage' | 'distribute')}
+                  options={[
+                    { label: '入库时间', value: 'storage' },
+                    { label: '分发时间', value: 'distribute' },
+                  ]}
+                />
+                <Button
+                  size="small"
+                  type={!dateRange[0] && !dateRange[1] ? 'primary' : 'default'}
+                  onClick={() => setDateRange(['', ''])}
+                >
+                  全部
+                </Button>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    setDateRange([
+                      dayjs().subtract(6, 'day').format('YYYY-MM-DD'),
+                      dayjs().format('YYYY-MM-DD'),
+                    ])
+                  }
+                >
+                  近7天
+                </Button>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    setDateRange([
+                      dayjs().subtract(29, 'day').format('YYYY-MM-DD'),
+                      dayjs().format('YYYY-MM-DD'),
+                    ])
+                  }
+                >
+                  近30天
+                </Button>
+                <Button
+                  size="small"
+                  onClick={() =>
+                    setDateRange([
+                      dayjs().startOf('month').format('YYYY-MM-DD'),
+                      dayjs().format('YYYY-MM-DD'),
+                    ])
+                  }
+                >
+                  本月
+                </Button>
+                <RangePicker
+                  size="small"
+                  style={{ width: 215 }}
+                  value={
+                    dateRange[0] && dateRange[1]
+                      ? [dayjs(dateRange[0]), dayjs(dateRange[1])]
+                      : null
+                  }
+                  onChange={(dates) => {
+                    setDateRange([
+                      dates?.[0] ? dates[0].format('YYYY-MM-DD') : '',
+                      dates?.[1] ? dates[1].format('YYYY-MM-DD') : '',
+                    ]);
+                  }}
+                />
+              </Space>
+            )}
             <Text style={{ fontSize: 12, color: '#64748b' }}>
               查重底库：{dedupKeyCount.toLocaleString()} 键 / 历史{' '}
               {historyRowCount.toLocaleString()} 条
@@ -960,6 +1076,23 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
 
       {boardMode === 'submit' ? (
         <>
+          {analyticsError && (
+            <Alert
+              type="error"
+              showIcon
+              title="账号提报看板数据加载失败"
+              description={
+                analyticsErrObj instanceof Error
+                  ? analyticsErrObj.message
+                  : '请检查网络或重新登录后重试'
+              }
+              action={
+                <Button size="small" onClick={() => void refetchAnalytics()}>
+                  重试
+                </Button>
+              }
+            />
+          )}
           {/* 第 1 层：6 张极简高密度 BI 指标卡 */}
           <Row gutter={[14, 14]} align="stretch">
             <Col xs={24} sm={12} md={8} xxl={4}>
@@ -1015,7 +1148,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 percent={pct(distributed, total)}
                 tone="cyan"
                 loading={analyticsLoading}
-                footerText={`含已导出 ${exported.toLocaleString()} 条`}
+                footerText={`已导出 ${exported.toLocaleString()} · 待导出 ${readyExport.toLocaleString()}`}
                 actionLabel="查看"
                 onClick={() => history.push('/ali/quark/accounts')}
               />
@@ -1047,7 +1180,9 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 footerText={`已定级 ${levelTotal.toLocaleString()} 个达人`}
                 actionLabel="看优质"
                 onClick={() =>
-                  history.push('/ali/quark/accounts?track=customer_approved')
+                  history.push(
+                    '/ali/quark/accounts?track=customer_approved&level=SA',
+                  )
                 }
               />
             </Col>
@@ -1075,10 +1210,11 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                   onStageClick={(stage) => {
                     if (stage.key === 'ready') {
                       history.push('/ali/quark/accounts?track=ready');
-                    } else if (
-                      stage.key === 'customer_approved' ||
-                      stage.key === 'sa'
-                    ) {
+                    } else if (stage.key === 'sa') {
+                      history.push(
+                        '/ali/quark/accounts?track=customer_approved&level=SA',
+                      );
+                    } else if (stage.key === 'customer_approved') {
                       history.push(
                         '/ali/quark/accounts?track=customer_approved',
                       );
@@ -1192,6 +1328,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                     (s, x) => s + x.approved,
                     0,
                   );
+                  const sumRejected = pageData.reduce(
+                    (s, x) => s + x.rejected,
+                    0,
+                  );
                   const sumPending = pageData.reduce(
                     (s, x) => s + x.pendingReview,
                     0,
@@ -1223,23 +1363,26 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                           {sumApproved.toLocaleString()}
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={4} align="right">
-                          {sumPending.toLocaleString()}
+                          {sumRejected.toLocaleString()}
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={5} align="right">
-                          {sumDist.toLocaleString()}
+                          {sumPending.toLocaleString()}
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={6} align="right">
+                          {sumDist.toLocaleString()}
+                        </Table.Summary.Cell>
+                        <Table.Summary.Cell index={7} align="right">
                           <span style={{ color: '#15803d' }}>
                             {sumCustApproved.toLocaleString()}
                           </span>
                         </Table.Summary.Cell>
-                        <Table.Summary.Cell index={7}>
+                        <Table.Summary.Cell index={8}>
                           {pct(sumCustApproved, customerApproved).toFixed(1)}%
                         </Table.Summary.Cell>
-                        <Table.Summary.Cell index={8} align="right">
+                        <Table.Summary.Cell index={9} align="right">
                           {pct(sumCustApproved, sumDist).toFixed(1)}%
                         </Table.Summary.Cell>
-                        <Table.Summary.Cell index={9} align="right">
+                        <Table.Summary.Cell index={10} align="right">
                           {sumSA.toLocaleString()}
                         </Table.Summary.Cell>
                       </Table.Summary.Row>
@@ -1381,6 +1524,23 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
       ) : (
         /* 夸克授权看板：极简指标卡 + 结构环形图 + 平台覆盖对比 + 平台透视表 */
         <>
+          {authError && (
+            <Alert
+              type="error"
+              showIcon
+              title="夸克授权看板数据加载失败"
+              description={
+                authErrObj instanceof Error
+                  ? authErrObj.message
+                  : '请检查网络或重新登录后重试'
+              }
+              action={
+                <Button size="small" onClick={() => void refetchAuthSummary()}>
+                  重试
+                </Button>
+              }
+            />
+          )}
           <Row gutter={[14, 14]} align="stretch">
             <Col xs={24} sm={12} md={8} xxl={4}>
               <KpiMetricCard
@@ -1670,14 +1830,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
 
   if (embedded) return inner;
   return (
-    <PageContainer
-      header={{
-        title: '数据看板',
-        subTitle: access.isSupplier
-          ? `当前机构视角：${currentUser?.orgName || '合作供应商'}`
-          : '阿里业务 · 夸克引入项目实时转化透视',
-      }}
-    >
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
       {inner}
     </PageContainer>
   );

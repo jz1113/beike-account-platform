@@ -3,6 +3,7 @@ import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { history, useSearchParams } from '@umijs/max';
 import {
+  Alert,
   App,
   Button,
   Card,
@@ -20,7 +21,7 @@ import {
   Typography,
 } from 'antd';
 import dayjs from 'dayjs';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import { novelApi } from '@/services/novel/api';
 import type { QuarkAccount } from '@/services/novel/types';
@@ -71,11 +72,16 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
 
   // 抽查模式状态：默认关闭（逐条审核），开启后展开抽查进度与批量放行/驳回动作
   const [samplingEnabled, setSamplingEnabled] = useState(false);
+  const [samplingOffset, setSamplingOffset] = useState(0);
   const [samplingStats, setSamplingStats] = useState({
     reviewed: 0,
     approved: 0,
     rejected: 0,
   });
+
+  useEffect(() => {
+    setSamplingOffset(0);
+  }, [orgId, groupId, actorId, platform, selectedDate, keyword]);
 
   // 单条居中驳回原因弹窗状态
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
@@ -87,6 +93,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     decision: 'APPROVED' | 'REJECTED';
     ids: number[];
     batchCount: number;
+    scopeTotal: number;
   } | null>(null);
   const [batchReasons, setBatchReasons] = useState<string[]>([]);
   const [batchCustom, setBatchCustom] = useState('');
@@ -112,7 +119,13 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     queryFn: () => novelApi.getQuarkReviewFilters(orgId, groupId),
   });
 
-  const { data: pendingData, isLoading } = useQuery({
+  const {
+    data: pendingData,
+    isLoading,
+    isError: queueError,
+    error: queueErrObj,
+    refetch: refetchQueue,
+  } = useQuery({
     queryKey: [
       'quark-review-queue',
       orgId,
@@ -139,14 +152,18 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
   const queue: QuarkAccount[] = pendingData?.items || [];
   const totalPending = pendingData?.total ?? queue.length;
 
-  const current: QuarkAccount | undefined = queue[0];
+  const current: QuarkAccount | undefined =
+    queue.length > 0
+      ? queue[samplingEnabled ? samplingOffset % queue.length : 0]
+      : undefined;
 
   const followerThreshold = useMemo(() => {
     if (!current || !rules) return 0;
     if (current.platform === '抖音') return rules.minFollowersDouyin || 0;
     if (current.platform === '小红书')
       return rules.minFollowersXiaohongshu || 0;
-    if (current.platform === 'B站') return rules.minFollowersBilibili || 0;
+    if (current.platform === 'B站' || current.platform === '哔哩哔哩')
+      return rules.minFollowersBilibili || 0;
     return 0;
   }, [current, rules]);
 
@@ -288,27 +305,29 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
   };
 
   // 安全键盘快捷键：Ctrl/Cmd+Enter 快速通过，R 弹出居中驳回窗
+  const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  keyHandlerRef.current = (e: KeyboardEvent) => {
+    if (rejectModalOpen || batchModal || saving || !current) return;
+    const tag = (document.activeElement?.tagName || '').toUpperCase();
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void handleApprove();
+    } else if (
+      !e.metaKey &&
+      !e.ctrlKey &&
+      !e.altKey &&
+      e.key.toLowerCase() === 'r'
+    ) {
+      e.preventDefault();
+      openRejectModal();
+    }
+  };
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (rejectModalOpen || batchModal || saving || !current) return;
-      const tag = (document.activeElement?.tagName || '').toUpperCase();
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
-        e.preventDefault();
-        void handleApprove();
-      } else if (
-        !e.metaKey &&
-        !e.ctrlKey &&
-        !e.altKey &&
-        e.key.toLowerCase() === 'r'
-      ) {
-        e.preventDefault();
-        openRejectModal();
-      }
-    };
+    const onKeyDown = (e: KeyboardEvent) => keyHandlerRef.current(e);
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   const openBatchPreview = async (decision: 'APPROVED' | 'REJECTED') => {
     setBatchBusy(true);
@@ -332,6 +351,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
         decision,
         ids: preview.ids,
         batchCount: preview.batchCount,
+        scopeTotal: preview.scopeTotal,
       });
     } finally {
       setBatchBusy(false);
@@ -346,6 +366,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
 
   const toggleSamplingMode = (checked: boolean) => {
     setSamplingEnabled(checked);
+    setSamplingOffset(0);
     if (checked) {
       setSamplingStats({
         reviewed: 0,
@@ -413,10 +434,19 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 }}
                 options={[
                   { label: '全部提报人', value: 0 },
-                  ...(filterStats?.users || []).map((u) => ({
-                    label: `${u.name} (${u.count})`,
-                    value: u.id === 0 ? -1 : u.id,
-                  })),
+                  ...(filterStats?.users || [])
+                    .filter((u, idx, arr) => {
+                      const val = u.id === 0 ? -1 : u.id;
+                      return (
+                        arr.findIndex(
+                          (x) => (x.id === 0 ? -1 : x.id) === val,
+                        ) === idx
+                      );
+                    })
+                    .map((u) => ({
+                      label: `${u.name} (${u.count})`,
+                      value: u.id === 0 ? -1 : u.id,
+                    })),
                 ]}
               />
 
@@ -545,6 +575,18 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               <Space wrap size={8}>
                 <Button
                   size="small"
+                  disabled={queue.length <= 1 || saving}
+                  onClick={() =>
+                    setSamplingOffset(
+                      (prev) =>
+                        prev + Math.max(1, Math.floor(queue.length / 7)),
+                    )
+                  }
+                >
+                  换一条抽检
+                </Button>
+                <Button
+                  size="small"
                   onClick={() =>
                     setSamplingStats({
                       reviewed: 0,
@@ -579,7 +621,25 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
         </Card>
 
         {/* 2. 紧凑丰满的一体化终审主卡片（无内部断层留白，右侧配齐来源溯源卡与右下角审核按钮） */}
-        {isLoading ? (
+        {queueError ? (
+          <Card variant="outlined" style={{ borderRadius: 16 }}>
+            <Alert
+              type="error"
+              showIcon
+              title="待终审队列加载失败"
+              description={
+                queueErrObj instanceof Error
+                  ? queueErrObj.message
+                  : '请检查网络或重新登录后重试'
+              }
+              action={
+                <Button size="small" onClick={() => void refetchQueue()}>
+                  重试
+                </Button>
+              }
+            />
+          </Card>
+        ) : isLoading ? (
           <Card
             variant="outlined"
             style={{ borderRadius: 16, padding: '80px 0', textAlign: 'center' }}
@@ -1517,14 +1577,51 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   ? composedBatchNote
                   : '抽查达标批量终审通过',
             });
+            if (samplingEnabled) {
+              setSamplingStats((prev) => ({
+                reviewed: prev.reviewed + res.reviewed,
+                approved:
+                  prev.approved +
+                  (batchModal.decision === 'APPROVED' ? res.reviewed : 0),
+                rejected:
+                  prev.rejected +
+                  (batchModal.decision === 'REJECTED' ? res.reviewed : 0),
+              }));
+            }
             message.success(`已完成批量终审：共处理 ${res.reviewed} 条账号`);
             setBatchModal(null);
+            setSamplingOffset(0);
             await refreshQueue();
           } finally {
             setBatchBusy(false);
           }
         }}
       >
+        <div
+          style={{
+            marginBottom: 12,
+            padding: '8px 12px',
+            borderRadius: 8,
+            background: '#f8fafc',
+            border: '1px solid #e2e8f0',
+            fontSize: 12.5,
+            color: '#475569',
+          }}
+        >
+          当前锁定范围：
+          {orgId > 0
+            ? `机构「${orgs.find((o) => o.id === orgId)?.name || orgId}」`
+            : '全部机构'}
+          {platform ? ` · ${platform}` : ''}
+          {selectedDate ? ` · ${selectedDate}` : ''}
+          {keyword ? ` · 关键词「${keyword}」` : ''}
+          {(batchModal?.scopeTotal ?? 0) > (batchModal?.batchCount ?? 0) && (
+            <span style={{ color: '#d97706', marginLeft: 6 }}>
+              （筛选总计 {batchModal?.scopeTotal} 条，单批最多处理前{' '}
+              {batchModal?.batchCount} 条，剩余请再次批量确认）
+            </span>
+          )}
+        </div>
         {batchModal?.decision === 'APPROVED' ? (
           <p style={{ margin: 0, lineHeight: 1.7, color: '#334155' }}>
             系统已锁定当前筛选范围内的 <b>{batchModal.batchCount}</b>{' '}

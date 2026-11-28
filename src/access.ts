@@ -11,6 +11,8 @@ export default function access(
           projectScopes?: string;
           deptAllProjects?: boolean;
           allowedProjects?: string[];
+          aiEnabledProjects?: string[];
+          projectAiCapabilities?: Record<string, string[]>;
           orgId?: number;
           orgName?: string;
         };
@@ -58,7 +60,11 @@ export default function access(
 
   // 夸克机构与成员管理（内部主管/审核管全部机构，供应商机构管理员仅管本机构小组与提报员）
   const canQuarkManageOrg =
-    canQuarkInternalAudit || (isSupplier && role === 'biz_lead' && orgId > 1);
+    canQuarkInternalAudit ||
+    (isSupplier &&
+      hasProject('quark_account') &&
+      role === 'biz_lead' &&
+      orgId > 1);
 
   // 各业务通用供应商管理权限
   const canManageBizSuppliers =
@@ -72,12 +78,26 @@ export default function access(
     isPlatformAdmin ||
     (!isSupplier && ['biz_lead', 'biz_auditor'].includes(role));
 
+  const aiEnabledProjects = Array.isArray(currentUser?.aiEnabledProjects)
+    ? currentUser.aiEnabledProjects
+    : undefined;
+  const projectAiCapabilities =
+    currentUser?.projectAiCapabilities &&
+    typeof currentUser.projectAiCapabilities === 'object'
+      ? currentUser.projectAiCapabilities
+      : {};
+  const hasAnyAiEnabledProject =
+    isPlatformAdmin ||
+    (aiEnabledProjects === undefined ? true : aiEnabledProjects.length > 0);
+
   return {
     role,
     bizLine,
     deptCode,
     deptAllProjects,
     allowedProjects,
+    aiEnabledProjects: aiEnabledProjects || [],
+    projectAiCapabilities,
     orgId,
     isPlatformAdmin,
     isSupplier,
@@ -105,7 +125,10 @@ export default function access(
     canQuarkInternalAudit,
     canQuarkManageOrg,
     canManageBizSuppliers,
-    canViewDataCenter: isPlatformAdmin,
+    canViewDataCenter:
+      isPlatformAdmin ||
+      (!isSupplier && role === 'biz_lead' && hasAnyAiEnabledProject),
+    canManageGlobalAiCenter: isPlatformAdmin,
     canViewTechCenter: isPlatformAdmin,
 
     // 操作细粒度权限

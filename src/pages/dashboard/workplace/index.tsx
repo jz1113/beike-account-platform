@@ -582,7 +582,7 @@ const Workplace: FC = () => {
                     variant="outlined"
                     className={styles.overviewTile}
                     style={{ width: '100%' }}
-                    onClick={() => history.push('/tech/keys')}
+                    onClick={() => history.push('/tech/ai')}
                   >
                     <Flex justify="space-between" align="center">
                       <div>
@@ -600,7 +600,7 @@ const Workplace: FC = () => {
                           {sysStatus?.pullSuccessRate ?? 100}%
                         </div>
                         <Text type="secondary" style={{ fontSize: 12 }}>
-                          密钥 {sysStatus?.techKeyCount ?? 0} · Skill{' '}
+                          接口凭证 {sysStatus?.techKeyCount ?? 0} · Skill{' '}
                           {sysStatus?.skillCount ?? 0} · 资料{' '}
                           {sysStatus?.materialCount ?? 0}
                         </Text>
@@ -1263,8 +1263,10 @@ const Workplace: FC = () => {
                 >
                   {isSupplier
                     ? access.role === 'biz_lead'
-                      ? '供应商机构管理员'
-                      : '供应商提报专员'
+                      ? '机构管理员'
+                      : access.role === 'biz_auditor'
+                        ? '审核'
+                        : '提报人'
                     : access.role === 'biz_lead'
                       ? '业务主管'
                       : access.role === 'biz_auditor'

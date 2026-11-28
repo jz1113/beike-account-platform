@@ -9,9 +9,9 @@ import { useQueryClient } from '@tanstack/react-query';
 import { history, useModel } from '@umijs/max';
 import type { MenuProps } from 'antd';
 import { Modal, Spin } from 'antd';
-import React, { startTransition, useState } from 'react';
+import React, { startTransition, useEffect, useRef, useState } from 'react';
 import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
-import { setAuthToken } from '@/requestErrorConfig';
+import { registerAuthExpiredCleaner, setAuthToken } from '@/requestErrorConfig';
 import { outLogin } from '@/services/ant-design-pro/api';
 import HeaderDropdown from '../HeaderDropdown';
 import {
@@ -44,6 +44,27 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
   const queryClient = useQueryClient();
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<AccountModalTab>('overview');
+  const pwdPromptedRef = useRef(false);
+
+  useEffect(
+    () =>
+      registerAuthExpiredCleaner(() => {
+        queryClient.clear();
+        startTransition(() => {
+          setInitialState((s) => ({ ...s, currentUser: undefined }));
+        });
+      }),
+    [queryClient, setInitialState],
+  );
+
+  useEffect(() => {
+    const cu = initialState?.currentUser;
+    if (cu?.mustChangePwd && !pwdPromptedRef.current) {
+      pwdPromptedRef.current = true;
+      setModalTab('security');
+      setModalOpen(true);
+    }
+  }, [initialState?.currentUser]);
 
   if (!initialState?.currentUser) {
     return <Spin size="small" />;

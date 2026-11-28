@@ -38,6 +38,7 @@ export interface UserProfile {
   orgName: string;
   groupId: number;
   groupName: string;
+  mustChangePwd?: boolean;
   status: number;
   lastLoginAt: number;
   createdAt: number;
@@ -66,6 +67,52 @@ export interface BookItem {
   publishedToMeituan: boolean;
   auditStatus?: 'pending' | 'approved' | 'rejected';
   chapterCount?: number;
+  sourceUrl?: string;
+  sourceBookId?: string;
+  recommendTitle?: string;
+  targetWordCount?: number;
+  contentStatus?: 'complete' | 'partial_preview' | 'empty';
+  txtFilePath?: string;
+}
+
+export interface ExcelImportSummary {
+  totalRows: number;
+  importedBooks: number;
+  skippedDuplicates: number;
+  failedScrapes: number;
+  scrapedChapters: number;
+  totalWords: number;
+  previewOnlyBooks: number;
+  anomalies: string[];
+}
+
+export interface PricingNodePayload {
+  bookIds?: string[];
+  isPaid: boolean;
+  priceType: 1 | 2;
+  bookPriceFen: number;
+  startPaidChapterOrder: number;
+  chapterPriceFen: number;
+  freeViewRate: number;
+}
+
+export interface MeituanBookCheckResult {
+  ready: boolean;
+  issues: string[];
+  paidSummary: {
+    isPaid: boolean;
+    priceType?: number;
+    price?: number;
+    freeChapters: number;
+    paidChapters: number;
+    startPaidOrder: number;
+  };
+  preview: {
+    bookInfo: Record<string, unknown>;
+    volumeList: unknown[];
+    chapterList: unknown[];
+    chapterContent: Record<string, unknown> | null;
+  };
 }
 
 export interface VolumeItem {
@@ -96,6 +143,8 @@ export interface QuarkOrg {
   name: string;
   kind: 'BEIKE' | 'SUPPLIER';
   bizLine?: string;
+  projectScopes?: string;
+  allowedProjects?: string[];
   active: boolean;
   groupCount: number;
   userCount?: number;
@@ -124,13 +173,9 @@ export interface ImportTemplateColumn {
 }
 
 export interface ImportTemplateInfo {
-  kind:
-    | 'SUPPLIER'
-    | 'HISTORY'
-    | 'DISTRIBUTION'
-    | 'QUARK_SUPPLIER'
-    | 'QUARK_CUSTOMER'
-    | 'HIGH_VALUE';
+  kind: string;
+  bizLine?: string;
+  category?: 'SUBMISSION' | 'DATABANK' | 'CALIBRATION' | string;
   title: string;
   filename: string;
   version: number;
@@ -367,6 +412,7 @@ export interface DistributionSummary {
   rejectedRows: number;
   pendingRows: number;
   conflictRows: number;
+  skippedUnexported?: number;
   levelStats: Record<string, number>;
   orgStats: OrgDistributeStat[];
   highlightColumns: string[];
@@ -380,6 +426,7 @@ export interface DistributionBatch {
   total: number;
   matched: number;
   synced: number;
+  skippedUnexported?: number;
   approved: number;
   rejected: number;
   createdAt: number;
@@ -427,6 +474,25 @@ export interface QuarkAuthItem {
   source: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface QuarkLibrarySummary {
+  total: number;
+  linkedCount: number;
+  pendingLink: number;
+  authSuccess: number;
+  authPending: number;
+  authFailed: number;
+  authRevoked: number;
+}
+
+export interface QuarkCustomerJob {
+  jobId: number;
+  status: 'RUNNING' | 'COMPLETED' | 'FAILED';
+  total: number;
+  processed: number;
+  error?: string;
+  batch: QuarkBatchItem;
 }
 
 export interface QuarkAuthLibraryItem {
@@ -579,7 +645,7 @@ export interface JdSummary {
   withMedia: number;
 }
 
-// ==================== 数据中心（真实文件存储） ====================
+// ==================== AI效能中心（Skill技能 & AI数据库 & 内部小Agent） ====================
 
 export interface SkillFileEntry {
   path: string;
@@ -587,14 +653,76 @@ export interface SkillFileEntry {
   sha256: string;
 }
 
+export interface SkillToolSpec {
+  kind: 'builtin' | 'pip' | 'npm' | 'bin';
+  name: string;
+  source: string;
+  status: 'ready' | 'installing' | 'missing' | 'failed';
+  detail?: string;
+}
+
+export type AiCapabilityKey =
+  | 'multimodal'
+  | 'image'
+  | 'video'
+  | 'skill_agent'
+  | 'ai_databank';
+
+export interface ProjectAiMediaConfig {
+  chatModel?: string;
+  imageModel?: string;
+  imageResolution?: string;
+  imageAspectRatio?: string;
+  imageCustomSize?: string;
+  imageQuality?: string;
+  videoModel?: string;
+  videoResolution?: string;
+  videoAspectRatio?: string;
+  videoDuration?: number;
+  videoAudio?: boolean;
+}
+
+export interface BizProjectRegistryItem {
+  projectKey: string;
+  deptCode: string;
+  deptLabel: string;
+  projectLabel: string;
+  unitLabel: string;
+  databankEnabled: boolean;
+  sortOrder: number;
+  enabled: boolean;
+  aiEnabled: boolean;
+  aiCapabilities: AiCapabilityKey[];
+  aiConfig?: ProjectAiMediaConfig;
+  aiRemark: string;
+  aiUpdatedBy: string;
+  aiUpdatedAt: number;
+}
+
+export interface AiProjectConfigSummary extends BizProjectRegistryItem {
+  skillCount: number;
+  materialCount: number;
+}
+
 export interface CenterSkill {
   id: number;
   skillCode: string;
   name: string;
+  scopeType: 'global' | 'project';
+  projectKeys: string[];
   bizScope: string;
   version: string;
   description: string;
+  triggerDesc: string;
+  autoInvoke: boolean;
   promptContent: string;
+  linkedMaterialIds: number[];
+  builtinTools: string[];
+  capabilities: AiCapabilityKey[];
+  requiredTools: SkillToolSpec[];
+  envStatus: 'none' | 'installing' | 'ready' | 'failed';
+  envLog: string;
+  envUpdatedAt: number;
   files: SkillFileEntry[];
   fileCount: number;
   totalSize: number;
@@ -605,12 +733,18 @@ export interface CenterSkill {
 
 export interface CenterMaterial {
   id: number;
+  assetCode: string;
   title: string;
+  scopeType: 'global' | 'project';
+  projectKeys: string[];
   bizScope: string;
   category: string;
   tags: string;
   summary: string;
   content: string;
+  indexedChars: number;
+  linkedSkillCount: number;
+  linkedSkillNames: string[];
   fileName: string;
   mimeType: string;
   fileSize: number;
@@ -619,10 +753,79 @@ export interface CenterMaterial {
   updatedAt: number;
 }
 
+export interface RuntimeToolProbe {
+  name: string;
+  available: boolean;
+  version: string;
+  path: string;
+}
+
+export interface AiRuntimeInfo {
+  os: string;
+  arch: string;
+  envRoot: string;
+  tools: RuntimeToolProbe[];
+  llmConfigured: boolean;
+  llmSource: string;
+  llmModel: string;
+}
+
+export interface MaterialSearchHit {
+  id: number;
+  assetCode: string;
+  title: string;
+  scopeType: string;
+  bizScope: string;
+  category: string;
+  summary: string;
+  snippet: string;
+  score: number;
+  matchedBy: 'linked' | 'search';
+}
+
+export interface AgentToolCallTrace {
+  tool: string;
+  input: string;
+  output: string;
+  success: boolean;
+  elapsedMs: number;
+}
+
+export interface AgentActivatedSkill {
+  id: number;
+  skillCode: string;
+  name: string;
+  bizScope: string;
+  envStatus: string;
+  matchReason: string;
+}
+
+export interface AgentRunRequest {
+  prompt: string;
+  projectKey?: string;
+  skillId?: number;
+}
+
+export interface AgentRunResponse {
+  mode: 'llm' | 'auto_route_preview';
+  projectKey: string;
+  model?: string;
+  answer: string;
+  activatedSkills: AgentActivatedSkill[];
+  referencedMaterials: MaterialSearchHit[];
+  toolCalls: AgentToolCallTrace[];
+}
+
+export type ApiScopeType = 'global' | 'project';
+export type ApiKeyDirection = 'inbound' | 'outbound';
+
 export interface TechApiKey {
   id: number;
   channel: string;
   name: string;
+  direction: ApiKeyDirection;
+  scopeType: ApiScopeType;
+  projectKeys: string[];
   endpoint: string;
   appKey: string;
   appSecret: string;
@@ -642,9 +845,42 @@ export interface SystemConfig {
   requiredDateParam: string;
 }
 
+export type PlatformPullAuthMode = 'meituan_hmac_md5' | 'hmac_sha256';
+
+export interface PlatformPullConfig {
+  bizLine: 'meituan_novel' | 'quark_account' | 'jd_graphic' | 'jd_video';
+  enabled: boolean;
+  supplierName: string;
+  supplierCode: string;
+  protocol: 'https' | 'http';
+  host: string;
+  authMode: PlatformPullAuthMode;
+  appKey: string;
+  appSecret: string;
+  appSeverAuthStaticKey: string;
+  strictSignCheck: boolean;
+  requiredDateParam: string;
+  ipWhitelist: string;
+  rateLimitQps: number;
+  contactNote: string;
+  updatedAt: number;
+  readyCount: number;
+}
+
+export interface PlatformDocPreview {
+  bizLine: string;
+  filename: string;
+  masked: boolean;
+  markdown: string;
+}
+
 export interface PullLogItem {
   id: number;
+  direction: string;
+  scopeType: string;
   channel: string;
+  modelName: string;
+  taskId: string;
   endpoint: string;
   query: string;
   clientIp: string;
@@ -653,6 +889,153 @@ export interface PullLogItem {
   message: string;
   durationMs: number;
   createdAt: number;
+}
+
+export type AiProtocolMode =
+  | 'auto'
+  | 'openai_relay'
+  | 'volc_ark'
+  | 'dashscope'
+  | 'sandai_cn'
+  | 'minimax_cn'
+  | 'anthropic'
+  | 'gemini';
+
+export type AiModality = 'multimodal' | 'image' | 'video';
+
+export interface AiProviderSite {
+  id: number;
+  name: string;
+  baseUrl: string;
+  apiKey?: string;
+  apiKeyMasked: string;
+  hasApiKey: boolean;
+  protocolMode: AiProtocolMode | string;
+  region: string;
+  supportedModels: string[];
+  modelMapping: Record<string, string>;
+  allowAnyModel: boolean;
+  priority: number;
+  enabled: boolean;
+  source: string;
+  lastCheckStatus: string;
+  lastCheckMsg: string;
+  lastCheckAt: number;
+  remark: string;
+  updatedAt: number;
+}
+
+export interface AiModelCatalogItem {
+  id: number;
+  modelId: string;
+  displayName: string;
+  modality: AiModality;
+  vendor: string;
+  scopeType: ApiScopeType;
+  projectKeys: string[];
+  fixedResolution: string;
+  fixedQuality: string;
+  regionNote: string;
+  peEnabled: boolean;
+  aliases: string[];
+  spec: Record<string, unknown>;
+  enabled: boolean;
+  sortOrder: number;
+  updatedAt: number;
+  matchedSiteId?: number;
+  matchedSiteName?: string;
+  routeReady: boolean;
+}
+
+export type AiTaskStatus = 'PENDING' | 'RUNNING' | 'SUCCEEDED' | 'FAILED';
+
+export interface AiTask {
+  taskId: string;
+  modality: AiModality;
+  scopeType: string;
+  projectKey: string;
+  modelId: string;
+  wireModel: string;
+  siteId: number;
+  siteName: string;
+  siteBaseUrl: string;
+  upstreamTaskId: string;
+  submitUrl: string;
+  pollUrl: string;
+  status: AiTaskStatus;
+  progress: string;
+  peEnabled: boolean;
+  peMode: string;
+  rawPrompt: string;
+  finalPrompt: string;
+  requestJson: string;
+  resultUrls: string[];
+  resultText: string;
+  rawResponse: string;
+  errorMsg: string;
+  durationMs: number;
+  pollCount: number;
+  lastPolledAt: number;
+  createdBy: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface ChatInvokeResponse {
+  taskId: string;
+  model: string;
+  wireModel: string;
+  siteId: number;
+  siteName: string;
+  peEnabled: boolean;
+  peMode: string;
+  content: string;
+  durationMs: number;
+  rawResponse?: Record<string, unknown>;
+}
+
+export interface YuntuSyncReport {
+  importedSites: number;
+  updatedSites: number;
+  skippedSites: number;
+  siteNames: string[];
+}
+
+export interface ProbeSiteResponse {
+  status: string;
+  message: string;
+  discoveredModels: string[];
+  site: AiProviderSite;
+}
+
+export interface OpenApiTokenResponse {
+  appKey: string;
+  appSecret: string;
+  name: string;
+}
+
+export interface AiInvokePayload {
+  model: string;
+  modality: AiModality;
+  siteId?: number;
+  scopeType?: ApiScopeType;
+  projectKey?: string;
+  prompt?: string;
+  systemPrompt?: string;
+  messages?: Array<{ role: string; content: unknown }>;
+  images?: string[];
+  refs?: string[];
+  aspectRatio?: string;
+  size?: string;
+  quality?: string;
+  duration?: number;
+  resolution?: string;
+  generateAudio?: boolean;
+  firstFrame?: string;
+  lastFrame?: string;
+  videos?: string[];
+  audios?: string[];
+  seed?: number;
 }
 
 export interface DashboardStats {
@@ -723,9 +1106,96 @@ export interface BizRuleConfig {
   minDurationSec: number;
   maxDurationSec: number;
   requireSkuId: boolean;
+  enableDatabankDedup: boolean;
   forbiddenWords: string;
   updatedBy: string;
   updatedAt: number;
+}
+
+export interface GovernanceRuleProjectSummary {
+  bizLine: string;
+  deptCode: string;
+  deptLabel: string;
+  projectLabel: string;
+  unitLabel: string;
+  quarkSettings?: QuarkAdmissionSettings;
+  bizRule?: BizRuleConfig;
+  templateCount: number;
+  customTemplateCount: number;
+  databankHistoryCount: number;
+  databankWhitelistCount: number;
+  dedupKeyCount: number;
+  updatedBy: string;
+  updatedAt: number;
+}
+
+export interface GovernanceRulesOverview {
+  projects: GovernanceRuleProjectSummary[];
+  templates: ImportTemplateInfo[];
+}
+
+export interface BizDatabankBatch {
+  id: number;
+  bizLine: string;
+  databankKind: 'HISTORY' | 'WHITELIST';
+  filename: string;
+  fileHash: string;
+  total: number;
+  accepted: number;
+  duplicates: number;
+  rejected: number;
+  keysAdded: number;
+  actorId: number;
+  actorName: string;
+  createdAt: number;
+}
+
+export interface UnifiedDatabankItem {
+  uid: string;
+  id: number;
+  bizLine: string;
+  databankKind: 'HISTORY' | 'WHITELIST';
+  channel: string;
+  primaryCode: string;
+  title: string;
+  subTitle: string;
+  url: string;
+  onlineId?: string;
+  copyrightHolder?: string;
+  note?: string;
+  authorName?: string;
+  domain?: string;
+  customerLevel?: string;
+  submitAuthAt?: string;
+  linkedAt?: string;
+  authDouyin?: string;
+  authXiaohongshu?: string;
+  authDianping?: string;
+  authCtrip?: string;
+  statusTag: string;
+  extraNote: string;
+  filename: string;
+  actorName: string;
+  deletable: boolean;
+  createdAt: number;
+}
+
+export interface DatabankProjectStat {
+  bizLine: string;
+  deptCode: string;
+  deptLabel: string;
+  projectLabel: string;
+  historyCount: number;
+  whitelistCount: number;
+  dedupKeyCount: number;
+  channels?: string[];
+}
+
+export interface GovernanceDatabankSummary {
+  totalHistory: number;
+  totalWhitelist: number;
+  totalDedupKeys: number;
+  byBiz: DatabankProjectStat[];
 }
 
 export interface BizSupplierStat {
@@ -772,6 +1242,8 @@ export interface AdminSupplierOrgItem {
   deptCode: string;
   deptLabel: string;
   bizLine: string;
+  projectScopes?: string;
+  allowedProjects?: string[];
   projectLabel: string;
   bizLabel: string;
   unitLabel: string;
@@ -782,6 +1254,7 @@ export interface AdminSupplierOrgItem {
   totalSubmitted: number;
   totalApproved: number;
   totalOnline: number;
+  pendingReview?: number;
   createdAt: number;
 }
 
@@ -818,6 +1291,7 @@ export interface AdminSuppliersOverview {
   totalOnline: number;
   byBiz: AdminBizSupplierSummary[];
   organizations: AdminSupplierOrgItem[];
+  groups?: QuarkGroup[];
   users: AdminSupplierUserItem[];
 }
 

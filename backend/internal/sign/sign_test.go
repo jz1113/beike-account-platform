@@ -40,3 +40,22 @@ func TestNormalizeContentAndWordCount(t *testing.T) {
 		t.Fatalf("字数统计错误: got %d, want 10", words)
 	}
 }
+
+func TestMatchIPWhitelist(t *testing.T) {
+	if !MatchIPWhitelist("10.0.0.1", "") {
+		t.Fatal("空白名单应默认放行")
+	}
+	wl := "114.80.12.34， 10.20.0.0/16\n192.168.1.100"
+	if !MatchIPWhitelist("114.80.12.34", wl) {
+		t.Fatal("精确 IP 应匹配白名单")
+	}
+	if !MatchIPWhitelist("10.20.5.88", wl) {
+		t.Fatal("CIDR 网段应匹配白名单")
+	}
+	if MatchIPWhitelist("8.8.8.8", wl) {
+		t.Fatal("未授权公网 IP 不应放行")
+	}
+	if MatchIPWhitelist("invalid-ip", wl) {
+		t.Fatal("非法 IP 字符串不应放行")
+	}
+}

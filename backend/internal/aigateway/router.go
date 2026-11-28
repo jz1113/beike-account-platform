@@ -1,0 +1,266 @@
+package aigateway
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"slices"
+	"strings"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+)
+
+// ResolveProtocol 根据站点配置和 BaseURL 自动推断底层通信协议
+func ResolveProtocol(site model.AiProviderSite) string {
+	mode := strings.ToLower(strings.TrimSpace(site.ProtocolMode))
+	if mode != "" && mode != "auto" {
+		return mode
+	}
+	u, err := url.Parse(strings.TrimSpace(site.BaseURL))
+	if err != nil {
+		return "openai_relay"
+	}
+	host := strings.ToLower(u.Hostname())
+	switch {
+	case host == "api.sandai.cn" || host == "api.sand.ai":
+		return "sandai_cn"
+	case strings.HasPrefix(host, "ark.") && strings.HasSuffix(host, ".volces.com"):
+		return "volc_ark"
+	case strings.Contains(host, "dashscope") && strings.HasSuffix(host, ".aliyuncs.com"):
+		return "dashscope"
+	case host == "api.minimaxi.com" || host == "api.minimax.cn" || host == "api.minimax.io":
+		return "minimax_cn"
+	case host == "api.anthropic.com":
+		return "anthropic"
+	case host == "generativelanguage.googleapis.com" || strings.HasSuffix(host, ".googleapis.com"):
+		return "gemini"
+	default:
+		return "openai_relay"
+	}
+}
+
+func normalizeRootURL(raw string) string {
+	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
+	for _, suf := range []string{"/v1", "/api/v3", "/compatible-mode/v1"} {
+		if strings.HasSuffix(strings.ToLower(trimmed), suf) {
+			trimmed = strings.TrimRight(trimmed[:len(trimmed)-len(suf)], "/")
+			break
+		}
+	}
+	return trimmed
+}
+
+func isComflyHost(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "ai.comfly.org" || h == "comfly.org" || strings.HasSuffix(h, ".comfly.org")
+}
+
+func isSoonStudioHost(baseURL string) bool {
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	h := strings.ToLower(u.Hostname())
+	return h == "soonstudio.ai" || strings.HasSuffix(h, ".soonstudio.ai")
+}
+
+// ResolveWireModel 根据站点映射或官方模型 ID 规范计算真实请求上游的 model 字段
+func ResolveWireModel(site model.AiProviderSite, canonicalModel string) string {
+	if mapped, ok := site.ModelMapping[canonicalModel]; ok && strings.TrimSpace(mapped) != "" {
+		return strings.TrimSpace(mapped)
+	}
+	lower := strings.ToLower(strings.TrimSpace(canonicalModel))
+	for k, v := range site.ModelMapping {
+		if strings.ToLower(strings.TrimSpace(k)) == lower && strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	proto := ResolveProtocol(site)
+	if proto == "volc_ark" {
+		switch lower {
+		case "seedream-v5.5":
+			return "doubao-seedream-5-5-261028"
+		case "doubao-seedance-2.5":
+			return "doubao-seedance-2-5-260628"
+		case "doubao-seedance-2.0-mini":
+			return "doubao-seedance-2-0-mini-260615"
+		}
+	}
+	return canonicalModel
+}
+
+func siteSupportsExplicitModel(site model.AiProviderSite, canonical string, aliases []string) bool {
+	targets := append([]string{canonical}, aliases...)
+	for _, m := range site.SupportedModels {
+		ml := strings.ToLower(strings.TrimSpace(m))
+		for _, t := range targets {
+			if ml == strings.ToLower(strings.TrimSpace(t)) {
+				return true
+			}
+		}
+	}
+	for k := range site.ModelMapping {
+		kl := strings.ToLower(strings.TrimSpace(k))
+		for _, t := range targets {
+			if kl == strings.ToLower(strings.TrimSpace(t)) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// MatchSitesForModel 按优先级返回可用于调用目标模型的所有启用站点（已含 Key）
+func MatchSitesForModel(sites []model.AiProviderSite, canonical string, aliases []string, preferredSiteID int64) []model.AiProviderSite {
+	if preferredSiteID > 0 {
+		for _, s := range sites {
+			if s.ID == preferredSiteID && s.Enabled && strings.TrimSpace(s.APIKey) != "" {
+				return []model.AiProviderSite{s}
+			}
+		}
+	}
+
+	family := VideoFamily(canonical)
+	var exactMatched []model.AiProviderSite
+	var wildcardMatched []model.AiProviderSite
+
+	for _, s := range sites {
+		if !s.Enabled || strings.TrimSpace(s.APIKey) == "" {
+			continue
+		}
+		proto := ResolveProtocol(s)
+		// Sand AI 专属站点仅服务 magi-2
+		if proto == "sandai_cn" {
+			if family == "sandai" {
+				exactMatched = append(exactMatched, s)
+			}
+			continue
+		}
+		// MiniMax 官方站点仅服务 MiniMax 系列
+		if proto == "minimax_cn" && family != "minimax" {
+			continue
+		}
+		// 火山方舟官方仅服务 seedance / seedream / deepseek
+		if proto == "volc_ark" && !strings.Contains(strings.ToLower(canonical), "seedance") && !strings.Contains(strings.ToLower(canonical), "seedream") && !strings.Contains(strings.ToLower(canonical), "deepseek") {
+			continue
+		}
+		if siteSupportsExplicitModel(s, canonical, aliases) {
+			exactMatched = append(exactMatched, s)
+			continue
+		}
+		if s.AllowAnyModel {
+			// magi-2 优先走 sandai_cn；其他模型走任意聚合站
+			if family == "sandai" && proto == "openai_relay" {
+				continue
+			}
+			wildcardMatched = append(wildcardMatched, s)
+		}
+	}
+	return append(exactMatched, wildcardMatched...)
+}
+
+// ProbeSite 探测站点连通性并尝试拉取上游可用模型列表（不产生任何计费）
+func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, msg string, models []string) {
+	if strings.TrimSpace(site.BaseURL) == "" {
+		return "error", "站点 Base URL 为空", nil
+	}
+	if strings.TrimSpace(site.APIKey) == "" {
+		return "error", "尚未填写 API Key", nil
+	}
+	proto := ResolveProtocol(site)
+	client := &http.Client{Timeout: 12 * time.Second}
+	root := normalizeRootURL(site.BaseURL)
+
+	if proto == "sandai_cn" {
+		probeURL := root + "/v2/generations/9223372036854775807"
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(site.APIKey))
+		resp, err := client.Do(req)
+		if err != nil {
+			return "error", "连接 Sand AI 中国站失败: " + err.Error(), nil
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode == http.StatusNotFound && strings.Contains(string(raw), "generation_not_found") || resp.StatusCode == http.StatusOK {
+			return "ok", "Sand AI 中国站鉴权通过（MAGI-2 就绪）", []string{"magi-2"}
+		}
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "error", fmt.Sprintf("Sand AI 鉴权失败 (HTTP %d)", resp.StatusCode), nil
+		}
+		return "error", fmt.Sprintf("Sand AI 探测返回 HTTP %d", resp.StatusCode), nil
+	}
+
+	var probeURL string
+	switch proto {
+	case "volc_ark":
+		probeURL = root + "/api/v3/models"
+	case "dashscope":
+		probeURL = root + "/compatible-mode/v1/models"
+	case "gemini":
+		probeURL = root + "/v1beta/models"
+	case "anthropic":
+		probeURL = root + "/v1/models"
+	default:
+		probeURL = root + "/v1/models"
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+	if err != nil {
+		return "error", err.Error(), nil
+	}
+	if proto == "anthropic" {
+		req.Header.Set("x-api-key", site.APIKey)
+		req.Header.Set("anthropic-version", "2023-06-01")
+	} else if proto == "gemini" {
+		req.Header.Set("x-goog-api-key", site.APIKey)
+	} else {
+		req.Header.Set("Authorization", "Bearer "+site.APIKey)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return "error", "连接失败: " + err.Error(), nil
+	}
+	defer resp.Body.Close()
+	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+		return "error", fmt.Sprintf("API Key 鉴权失败 (HTTP %d)", resp.StatusCode), nil
+	}
+
+	var parsed struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+		Models []struct {
+			Name string `json:"name"`
+		} `json:"models"`
+	}
+	if json.Unmarshal(raw, &parsed) == nil {
+		for _, d := range parsed.Data {
+			if id := strings.TrimSpace(d.ID); id != "" && !slices.Contains(models, id) {
+				models = append(models, id)
+			}
+		}
+		for _, m := range parsed.Models {
+			name := strings.TrimPrefix(strings.TrimSpace(m.Name), "models/")
+			if name != "" && !slices.Contains(models, name) {
+				models = append(models, name)
+			}
+		}
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if len(models) > 0 {
+			return "ok", fmt.Sprintf("连通正常，已拉取 %d 个可用模型", len(models)), models
+		}
+		return "ok", "连通正常（该站点支持直接按模型 ID 路由调用）", nil
+	}
+	return "warn", fmt.Sprintf("站点已连通但 /models 返回 HTTP %d（不影响直接发起生成请求）", resp.StatusCode), nil
+}

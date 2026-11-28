@@ -1,19 +1,22 @@
-import { FileTextOutlined, SearchOutlined } from '@ant-design/icons';
+import { DeleteOutlined, SearchOutlined } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { PageContainer, ProTable } from '@ant-design/pro-components';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from '@umijs/max';
 import {
+  App,
   Button,
   Card,
   Flex,
   Input,
+  Popconfirm,
   Select,
   Space,
   Tag,
   Typography,
 } from 'antd';
 import dayjs from 'dayjs';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { novelApi } from '@/services/novel/api';
 import type { AdminOperationLogItem } from '@/services/novel/types';
 
@@ -26,6 +29,8 @@ const DEPT_PROJECT_MAP: Record<string, { label: string; value: string }[]> = {
     { label: '美团小说', value: 'meituan_novel' },
     { label: '京东图文', value: 'jd_graphic' },
     { label: '京东视频', value: 'jd_video' },
+    { label: 'AI接口', value: 'ai_gateway' },
+    { label: '平台接口', value: 'platform_api' },
   ],
   ali: [
     { label: '全部阿里子项目', value: 'ALL' },
@@ -40,13 +45,20 @@ const DEPT_PROJECT_MAP: Record<string, { label: string; value: string }[]> = {
     { label: '京东图文', value: 'jd_graphic' },
     { label: '京东视频', value: 'jd_video' },
   ],
+  platform: [
+    { label: '全部接口模块', value: 'ALL' },
+    { label: 'AI接口 (调用外部)', value: 'ai_gateway' },
+    { label: '平台接口 (拉取/推送)', value: 'platform_api' },
+  ],
 };
 
 const CATEGORY_TAG: Record<string, { label: string; color: string }> = {
   import: { label: '录入/提报', color: 'blue' },
   audit: { label: '审核质检', color: 'green' },
   publish: { label: '交付/上架', color: 'purple' },
-  rule: { label: '规则/供应商', color: 'orange' },
+  rule: { label: '规则/配置', color: 'orange' },
+  api_platform: { label: '平台接口', color: 'geekblue' },
+  api_ai: { label: 'AI接口', color: 'magenta' },
 };
 
 const PROJECT_COLOR: Record<string, string> = {
@@ -54,16 +66,47 @@ const PROJECT_COLOR: Record<string, string> = {
   meituan_novel: 'purple',
   jd_graphic: 'red',
   jd_video: 'volcano',
+  ai_gateway: 'magenta',
+  platform_api: 'geekblue',
 };
 
 const AdminOperationLogsPage: React.FC = () => {
-  const [dept, setDept] = useState<string>('ALL');
-  const [bizLine, setBizLine] = useState<string>('ALL');
-  const [category, setCategory] = useState<string>('ALL');
-  const [keywordInput, setKeywordInput] = useState<string>('');
-  const [appliedKeyword, setAppliedKeyword] = useState<string>('');
+  const { message } = App.useApp();
+  const queryClient = useQueryClient();
+  const [searchParams] = useSearchParams();
+
+  const [dept, setDept] = useState<string>(searchParams.get('dept') || 'ALL');
+  const [bizLine, setBizLine] = useState<string>(
+    searchParams.get('bizLine') || 'ALL',
+  );
+  const [category, setCategory] = useState<string>(
+    searchParams.get('category') || 'ALL',
+  );
+  const [keywordInput, setKeywordInput] = useState<string>(
+    searchParams.get('keyword') || '',
+  );
+  const [appliedKeyword, setAppliedKeyword] = useState<string>(
+    searchParams.get('keyword') || '',
+  );
   const [page, setPage] = useState<number>(1);
   const [pageSize, setPageSize] = useState<number>(20);
+
+  useEffect(() => {
+    const qDept = searchParams.get('dept');
+    const qBiz = searchParams.get('bizLine');
+    const qCat = searchParams.get('category');
+    const qKw = searchParams.get('keyword');
+    if (qDept) setDept(qDept);
+    if (qBiz) setBizLine(qBiz);
+    if (qCat) setCategory(qCat);
+    if (qKw !== null) {
+      setKeywordInput(qKw);
+      setAppliedKeyword(qKw);
+    }
+    if (qDept || qBiz || qCat || qKw !== null) {
+      setPage(1);
+    }
+  }, [searchParams]);
 
   const { data, isLoading, refetch } = useQuery({
     queryKey: [
@@ -85,6 +128,18 @@ const AdminOperationLogsPage: React.FC = () => {
         pageSize,
       }),
   });
+
+  const isApiCategory =
+    category === 'api' || category === 'api_platform' || category === 'api_ai';
+
+  const handleClearApiLogs = async () => {
+    await novelApi.clearLogs();
+    message.success('接口调用日志已清空');
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['admin-operation-logs'] }),
+      refetch(),
+    ]);
+  };
 
   const columns: ProColumns<AdminOperationLogItem>[] = [
     {
@@ -148,18 +203,7 @@ const AdminOperationLogsPage: React.FC = () => {
   ];
 
   return (
-    <PageContainer
-      header={{
-        title: (
-          <span>
-            <FileTextOutlined style={{ marginRight: 8 }} />
-            全平台操作日志
-          </span>
-        ),
-        subTitle:
-          '统一收口全平台各业务子项目的提报导入、审核质检、交付上架与规则变更审计流水（业务菜单已保持纯净）',
-      }}
-    >
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
       <Card
         variant="outlined"
         styles={{ body: { padding: '14px 18px' } }}
@@ -168,7 +212,7 @@ const AdminOperationLogsPage: React.FC = () => {
         <Flex justify="space-between" align="center" wrap gap={10}>
           <Space wrap size={8}>
             <Select
-              style={{ width: 145 }}
+              style={{ width: 155 }}
               value={dept}
               onChange={(v) => {
                 setDept(v);
@@ -180,10 +224,11 @@ const AdminOperationLogsPage: React.FC = () => {
                 { label: '阿里业务部', value: 'ali' },
                 { label: '美团业务部', value: 'meituan' },
                 { label: '京东业务部', value: 'jd' },
+                { label: '平台中台 (API)', value: 'platform' },
               ]}
             />
             <Select
-              style={{ width: 155 }}
+              style={{ width: 165 }}
               value={bizLine}
               onChange={(v) => {
                 setBizLine(v);
@@ -192,7 +237,7 @@ const AdminOperationLogsPage: React.FC = () => {
               options={DEPT_PROJECT_MAP[dept] || DEPT_PROJECT_MAP.ALL}
             />
             <Select
-              style={{ width: 145 }}
+              style={{ width: 185 }}
               value={category}
               onChange={(v) => {
                 setCategory(v);
@@ -203,7 +248,10 @@ const AdminOperationLogsPage: React.FC = () => {
                 { label: '录入与提报导入', value: 'import' },
                 { label: '审核与质检', value: 'audit' },
                 { label: '交付与上架发布', value: 'publish' },
-                { label: '规则与供应商变更', value: 'rule' },
+                { label: '规则与配置变更', value: 'rule' },
+                { label: 'API调用汇总（平台+AI）', value: 'api' },
+                { label: '平台接口调用（拉取/推送）', value: 'api_platform' },
+                { label: 'AI接口调用（外部模型）', value: 'api_ai' },
               ]}
             />
             <Input
@@ -244,9 +292,21 @@ const AdminOperationLogsPage: React.FC = () => {
               </Button>
             )}
           </Space>
-          <Text type="secondary" style={{ fontSize: 13 }}>
-            匹配审计记录 <b>{(data?.total ?? 0).toLocaleString()}</b> 条
-          </Text>
+          <Space size={10} wrap>
+            <Text type="secondary" style={{ fontSize: 13 }}>
+              匹配审计记录 <b>{(data?.total ?? 0).toLocaleString()}</b> 条
+            </Text>
+            {isApiCategory && (
+              <Popconfirm
+                title="确定清空所有 API 接口调用日志？"
+                onConfirm={handleClearApiLogs}
+              >
+                <Button size="small" danger icon={<DeleteOutlined />}>
+                  清空接口调用日志
+                </Button>
+              </Popconfirm>
+            )}
+          </Space>
         </Flex>
       </Card>
 

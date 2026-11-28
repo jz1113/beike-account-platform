@@ -5,13 +5,20 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	_ "image/png"
 	"io"
 	"math/big"
 	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
+
+	"github.com/xuri/excelize/v2"
 )
 
 var (
@@ -190,29 +197,44 @@ type rowXML struct {
 	Cells []cellXML `xml:"c"`
 }
 
-// InspectXlsxSheet1Flags 扫描首个工作表 XML，拦截公式单元格与数字格式的超长 ID 风险
+// InspectXlsxSheet1Flags 扫描首个工作表 XML，拦截公式单元格与数字格式的超长 ID 风险，并校验唯一可见工作表与总解压大小
 func InspectXlsxSheet1Flags(rawBytes []byte, idColName string) (map[int]RowFlags, error) {
 	z, err := zip.NewReader(bytes.NewReader(rawBytes), int64(len(rawBytes)))
 	if err != nil {
 		return nil, errors.New("无法解析工作簿结构")
 	}
 	var expanded uint64
+	var sheetFiles []string
+	hasSheet1 := false
 	for _, f := range z.File {
 		expanded += f.UncompressedSize64
-		if expanded > 512<<20 || strings.Contains(strings.ToLower(f.Name), "vbaproject") {
+		if expanded > 256<<20 || strings.Contains(strings.ToLower(f.Name), "vbaproject") {
 			return nil, errors.New("文件解压后过大或包含宏")
 		}
+		if strings.HasPrefix(f.Name, "xl/worksheets/") && strings.HasSuffix(f.Name, ".xml") {
+			sheetFiles = append(sheetFiles, f.Name)
+			if f.Name == "xl/worksheets/sheet1.xml" {
+				hasSheet1 = true
+			}
+		}
+	}
+	if len(sheetFiles) == 0 {
+		return nil, errors.New("工作簿缺少工作表")
+	}
+	targetSheet := sheetFiles[0]
+	if hasSheet1 {
+		targetSheet = "xl/worksheets/sheet1.xml"
 	}
 	flags := map[int]RowFlags{}
 	for _, f := range z.File {
-		if f.Name != "xl/worksheets/sheet1.xml" {
+		if f.Name != targetSheet {
 			continue
 		}
 		rc, openErr := f.Open()
 		if openErr != nil {
 			return nil, openErr
 		}
-		dec := xml.NewDecoder(rc)
+		dec := xml.NewDecoder(io.LimitReader(rc, 64<<20))
 		for {
 			tok, tokErr := dec.Token()
 			if tokErr == io.EOF {
@@ -245,4 +267,89 @@ func InspectXlsxSheet1Flags(rawBytes []byte, idColName string) (map[int]RowFlags
 		rc.Close()
 	}
 	return flags, nil
+}
+
+// BeijingLocation 返回北京时间（Asia/Shanghai）时区
+func BeijingLocation() *time.Location {
+	loc, err := time.LoadLocation("Asia/Shanghai")
+	if err != nil {
+		return time.FixedZone("CST", 8*3600)
+	}
+	return loc
+}
+
+// ParseBeijingTime 解析多种日期时间格式及 Excel 序列号为北京时间
+func ParseBeijingTime(raw string) (time.Time, bool) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return time.Time{}, false
+	}
+	loc := BeijingLocation()
+	for _, layout := range []string{
+		"2006-01-02 15:04:05", "2006-01-02 15:04", "2006-01-02",
+		"2006-1-2 15:04:05", "2006-1-2 15:04", "2006-1-2",
+		"2006-01-02T15:04:05", "2006-01-02T15:04",
+		"2006/01/02 15:04:05", "2006/01/02 15:04", "2006/01/02",
+		"2006/1/2 15:04:05", "2006/1/2 15:04", "2006/1/2",
+	} {
+		if parsed, err := time.ParseInLocation(layout, raw, loc); err == nil {
+			return parsed, true
+		}
+	}
+	serial, err := strconv.ParseFloat(raw, 64)
+	if err != nil || serial < 20000 || serial > 80000 {
+		return time.Time{}, false
+	}
+	parsed, err := excelize.ExcelDateToTime(serial, false)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return time.Date(parsed.Year(), parsed.Month(), parsed.Day(), parsed.Hour(), parsed.Minute(), parsed.Second(), 0, loc), true
+}
+
+// NormalizeBeijingDateTime 将常见日期/时间或 Excel 序列号归一化为 YYYY-MM-DD HH:MM:SS（纯日期保留 YYYY-MM-DD）
+func NormalizeBeijingDateTime(raw string) (string, bool) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", true
+	}
+	t, ok := ParseBeijingTime(trimmed)
+	if !ok {
+		return "", false
+	}
+	if t.Hour() == 0 && t.Minute() == 0 && t.Second() == 0 && !strings.Contains(trimmed, ":") {
+		return t.Format("2006-01-02"), true
+	}
+	return t.Format("2006-01-02 15:04:05"), true
+}
+
+// ValidateImageBytes 严格解码校验上传文件是否为真实图片（JPG/PNG/GIF/WEBP），防 SVG/HTML 存储型 XSS 与恶意超大图片
+func ValidateImageBytes(raw []byte) (ext string, mimeType string, err error) {
+	if len(raw) == 0 {
+		return "", "", errors.New("图片内容不能为空")
+	}
+	if len(raw) > 10<<20 {
+		return "", "", errors.New("私信截图大小不能超过 10MB")
+	}
+	// 先校验 WEBP（标准库未注册 WEBP 解码器）
+	if len(raw) >= 12 && string(raw[:4]) == "RIFF" && string(raw[8:12]) == "WEBP" {
+		return ".webp", "image/webp", nil
+	}
+	cfg, format, decErr := image.DecodeConfig(bytes.NewReader(raw))
+	if decErr != nil {
+		return "", "", errors.New("私信截图仅支持 JPG、PNG、GIF 或 WEBP 真实图片文件")
+	}
+	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 25000000 {
+		return "", "", errors.New("图片分辨率异常或超过 2500 万像素限制")
+	}
+	switch strings.ToLower(format) {
+	case "jpeg":
+		return ".jpg", "image/jpeg", nil
+	case "png":
+		return ".png", "image/png", nil
+	case "gif":
+		return ".gif", "image/gif", nil
+	default:
+		return "", "", errors.New("不支持的图片格式：" + format)
+	}
 }

@@ -1,180 +1,254 @@
-import { CloudUploadOutlined, ThunderboltOutlined } from '@ant-design/icons';
-import type { ProColumns } from '@ant-design/pro-components';
 import {
-  DrawerForm,
-  PageContainer,
-  ProCard,
-  ProFormSelect,
-  ProFormSwitch,
-  ProFormText,
-  ProFormTextArea,
-  ProTable,
-} from '@ant-design/pro-components';
+  DatabaseOutlined,
+  PlusOutlined,
+  RobotOutlined,
+  SearchOutlined,
+  ThunderboltOutlined,
+} from '@ant-design/icons';
+import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App,
+  Badge,
   Button,
-  Col,
-  Descriptions,
-  Drawer,
+  Card,
+  Empty,
   Flex,
-  Menu,
+  Input,
   Popconfirm,
-  Row,
+  Select,
   Space,
   Switch,
+  Table,
   Tag,
+  Tooltip,
   Typography,
-  Upload,
 } from 'antd';
-import dayjs from 'dayjs';
-import React, { useEffect, useState } from 'react';
-import { buildAuthedDownloadUrl, novelApi } from '@/services/novel/api';
-import type { CenterSkill } from '@/services/novel/types';
+import type { ColumnsType } from 'antd/es/table';
+import React, { useMemo, useState } from 'react';
+import { novelApi } from '@/services/novel/api';
+import type { AiCapabilityKey, CenterSkill } from '@/services/novel/types';
+import {
+  AI_CAPABILITY_OPTIONS,
+  AiCapabilityTags,
+  AiScopeSelect,
+  AiScopeTagGroup,
+  useAiCenterScope,
+} from '../components/useAiCenterScope';
+import { AgentTestDrawer } from './AgentTestDrawer';
+import { SkillDetailDrawer } from './SkillDetailDrawer';
+import { SkillFormDrawer } from './SkillFormDrawer';
 
-const { Paragraph, Text } = Typography;
+const { Text } = Typography;
 
-const SCOPE_OPTIONS = [
-  '通用AIGC中台',
-  '美团-小说业务',
-  '夸克-账号引入业务',
-  '京东-图文业务',
-  '京东-视频业务',
-];
+const ENV_STATUS_MAP: Record<
+  string,
+  { status: 'success' | 'processing' | 'error' | 'default'; text: string }
+> = {
+  ready: { status: 'success', text: '环境就绪' },
+  installing: { status: 'processing', text: '自动安装中...' },
+  failed: { status: 'error', text: '装配异常' },
+  none: { status: 'default', text: '免外部依赖' },
+};
 
-function formatBytes(size: number): string {
-  if (!size) return '0 B';
-  if (size < 1024) return `${size} B`;
-  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-  return `${(size / (1024 * 1024)).toFixed(2)} MB`;
-}
-
-const DataCenterSkillsPage: React.FC = () => {
+const AiCenterSkillsPage: React.FC = () => {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
 
+  const [capabilityFilter, setCapabilityFilter] = useState<
+    AiCapabilityKey | 'all'
+  >('all');
+  const [keyword, setKeyword] = useState('');
+
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [editing, setEditing] = useState<CenterSkill | null>(null);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
-
-  const [preview, setPreview] = useState<CenterSkill | null>(null);
-  const [activeFilePath, setActiveFilePath] = useState<string>('');
-  const [activeFileContent, setActiveFileContent] = useState<string>('');
-  const [loadingFile, setLoadingFile] = useState(false);
+  const [detailSkill, setDetailSkill] = useState<CenterSkill | null>(null);
+  const [agentOpen, setAgentOpen] = useState(false);
+  const [agentSkillId, setAgentSkillId] = useState<number>(0);
 
   const { data: skills = [], isLoading } = useQuery({
     queryKey: ['datacenter-skills'],
     queryFn: () => novelApi.listSkills(),
+    refetchInterval: (query) => {
+      const list = query.state.data || [];
+      return list.some((s) => s.envStatus === 'installing') ? 3000 : false;
+    },
   });
 
-  useEffect(() => {
-    if (!preview) {
-      setActiveFilePath('');
-      setActiveFileContent('');
-      return;
-    }
-    const defaultFile =
-      preview.files?.find((f) => f.path.toLowerCase().endsWith('skill.md'))
-        ?.path ||
-      preview.files?.[0]?.path ||
-      '';
-    if (defaultFile) {
-      setActiveFilePath(defaultFile);
-      setLoadingFile(true);
-      novelApi
-        .readSkillFile(preview.id, defaultFile)
-        .then((res) =>
-          setActiveFileContent(
-            res.binary
-              ? `（二进制文件，大小 ${formatBytes(res.size)}）`
-              : res.content,
-          ),
-        )
-        .catch(() => setActiveFileContent(preview.promptContent))
-        .finally(() => setLoadingFile(false));
-    } else {
-      setActiveFileContent(preview.promptContent);
-    }
-  }, [preview]);
+  const { data: materials = [] } = useQuery({
+    queryKey: ['datacenter-materials'],
+    queryFn: () => novelApi.listMaterials(),
+  });
 
-  const handleSelectSkillFile = async (path: string) => {
-    if (!preview) return;
-    setActiveFilePath(path);
-    setLoadingFile(true);
-    try {
-      const res = await novelApi.readSkillFile(preview.id, path);
-      setActiveFileContent(
-        res.binary
-          ? `（二进制文件，大小 ${formatBytes(res.size)}）`
-          : res.content,
-      );
-    } finally {
-      setLoadingFile(false);
+  const { data: runtimeInfo } = useQuery({
+    queryKey: ['datacenter-runtime-info'],
+    queryFn: () => novelApi.getAiRuntimeInfo(),
+  });
+
+  const {
+    isPlatformAdmin,
+    canManageGlobal,
+    authorizedProjectKeys,
+    enabledProjectKeys,
+    projectSelectOptions,
+    projectConfigMap,
+    allowedDepts,
+    scopeValue,
+    setScopeValue,
+    matchesScopeFilter,
+    canEditRecord,
+  } = useAiCenterScope();
+
+  const materialNameMap = useMemo(() => {
+    const m = new Map<number, string>();
+    for (const item of materials) {
+      m.set(item.id, item.title);
     }
-  };
+    return m;
+  }, [materials]);
 
   const refreshAll = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['datacenter-skills'] }),
+      queryClient.invalidateQueries({ queryKey: ['datacenter-materials'] }),
+      queryClient.invalidateQueries({ queryKey: ['datacenter-ai-projects'] }),
       queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats'] }),
     ]);
   };
 
-  const columns: ProColumns<CenterSkill>[] = [
+  const filteredSkills = useMemo(() => {
+    const q = keyword.trim().toLowerCase();
+    return skills.filter((s) => {
+      if (!matchesScopeFilter(s)) return false;
+      if (
+        capabilityFilter !== 'all' &&
+        !(s.capabilities || []).includes(capabilityFilter)
+      ) {
+        return false;
+      }
+      if (!q) return true;
+      return (
+        s.name.toLowerCase().includes(q) ||
+        s.skillCode.toLowerCase().includes(q) ||
+        s.triggerDesc.toLowerCase().includes(q) ||
+        s.description.toLowerCase().includes(q)
+      );
+    });
+  }, [skills, matchesScopeFilter, capabilityFilter, keyword]);
+
+  const columns: ColumnsType<CenterSkill> = [
     {
-      title: 'Skill 名称 / 编码',
+      title: 'Skill 名称',
       dataIndex: 'name',
-      width: 250,
+      width: 210,
       render: (_, r) => (
         <div>
-          <a style={{ fontWeight: 600 }} onClick={() => setPreview(r)}>
-            <ThunderboltOutlined style={{ marginRight: 4, color: '#722ed1' }} />
-            {r.name}
-          </a>
+          <Space size={6}>
+            <a style={{ fontWeight: 600 }} onClick={() => setDetailSkill(r)}>
+              <ThunderboltOutlined
+                style={{ marginRight: 4, color: '#722ed1' }}
+              />
+              {r.name}
+            </a>
+            {r.autoInvoke && (
+              <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                自动
+              </Tag>
+            )}
+          </Space>
           <div>
             <Text code style={{ fontSize: 11 }}>
               {r.skillCode}
+            </Text>
+            <Text type="secondary" style={{ fontSize: 11, marginLeft: 6 }}>
+              {r.version}
             </Text>
           </div>
         </div>
       ),
     },
     {
-      title: '赋能业务域',
-      dataIndex: 'bizScope',
-      width: 150,
-      valueType: 'select',
-      valueEnum: Object.fromEntries(SCOPE_OPTIONS.map((v) => [v, { text: v }])),
-      render: (_, r) => <Tag color="purple">{r.bizScope}</Tag>,
-    },
-    {
-      title: '版本 / 磁盘文件数',
-      key: 'pkg',
-      width: 155,
-      search: false,
+      title: '归属范围',
+      dataIndex: 'scopeType',
+      width: 130,
       render: (_, r) => (
-        <Space size={4}>
-          <Tag color="geekblue">{r.version}</Tag>
-          <Tag>
-            {r.fileCount || 1} 文件 ({formatBytes(r.totalSize)})
-          </Tag>
-        </Space>
+        <AiScopeTagGroup scopeType={r.scopeType} projectKeys={r.projectKeys} />
       ),
     },
     {
-      title: '职责说明',
-      dataIndex: 'description',
-      ellipsis: true,
-      search: false,
+      title: 'AI 能力',
+      dataIndex: 'capabilities',
+      width: 175,
+      render: (_, r) => (
+        <AiCapabilityTags capabilities={r.capabilities} compact />
+      ),
     },
     {
-      title: '启用',
+      title: '触发条件与职责',
+      dataIndex: 'triggerDesc',
+      ellipsis: true,
+      render: (_, r) => {
+        const text = r.triggerDesc || r.description || '-';
+        return (
+          <Tooltip title={text}>
+            <Text
+              ellipsis
+              style={{ maxWidth: '100%', display: 'inline-block' }}
+            >
+              {text}
+            </Text>
+          </Tooltip>
+        );
+      },
+    },
+    {
+      title: '联动资产 & 环境',
+      key: 'envStatus',
+      width: 155,
+      render: (_, r) => {
+        const meta = ENV_STATUS_MAP[r.envStatus] || ENV_STATUS_MAP.none;
+        const ids = r.linkedMaterialIds || [];
+        const linkedNames = ids
+          .map((mid) => materialNameMap.get(mid) || `#${mid}`)
+          .join('、');
+        return (
+          <Flex vertical gap={4}>
+            <a onClick={() => setDetailSkill(r)}>
+              <Badge status={meta.status} text={meta.text} />
+            </a>
+            {ids.length > 0 ? (
+              <Tooltip title={`联动资产：${linkedNames}`}>
+                <Tag
+                  icon={<DatabaseOutlined />}
+                  color="cyan"
+                  style={{ margin: 0, width: 'fit-content', fontSize: 11 }}
+                >
+                  绑 {ids.length} 份
+                </Tag>
+              </Tooltip>
+            ) : (
+              <Text type="secondary" style={{ fontSize: 11.5 }}>
+                动态检索
+              </Text>
+            )}
+          </Flex>
+        );
+      },
+    },
+    {
+      title: '状态',
       dataIndex: 'enabled',
-      width: 95,
-      search: false,
+      width: 88,
+      align: 'center',
+      filters: [
+        { text: '启用中', value: true },
+        { text: '已停用', value: false },
+      ],
+      onFilter: (value, record) => record.enabled === value,
       render: (_, r) => (
         <Switch
           checked={r.enabled}
+          disabled={!canEditRecord(r)}
           checkedChildren="启用"
           unCheckedChildren="停用"
           onChange={async (checked) => {
@@ -186,312 +260,183 @@ const DataCenterSkillsPage: React.FC = () => {
       ),
     },
     {
-      title: '更新时间',
-      dataIndex: 'updatedAt',
-      width: 155,
-      search: false,
-      render: (_, r) => dayjs(r.updatedAt).format('YYYY-MM-DD HH:mm'),
-    },
-    {
       title: '操作',
-      valueType: 'option',
-      width: 245,
-      fixed: 'right',
-      render: (_, record) => [
-        <a key="view" onClick={() => setPreview(record)}>
-          浏览文件
-        </a>,
-        <a
-          key="zip"
-          onClick={() =>
-            window.open(
-              buildAuthedDownloadUrl(
-                `/api/datacenter/skills/${record.id}/download`,
-              ),
-              '_blank',
-            )
-          }
-        >
-          下载包
-        </a>,
-        <a
-          key="edit"
-          onClick={() => {
-            setEditing(record);
-            setSelectedFile(null);
-            setDrawerOpen(true);
-          }}
-        >
-          更新
-        </a>,
-        <Popconfirm
-          key="del"
-          title={`确认删除技能「${record.name}」及磁盘文件包？`}
-          onConfirm={async () => {
-            await novelApi.deleteSkill(record.id);
-            message.success('已删除');
-            await refreshAll();
-          }}
-        >
-          <a style={{ color: '#ff4d4f' }}>删除</a>
-        </Popconfirm>,
-      ],
+      key: 'option',
+      width: 165,
+      align: 'center',
+      render: (_, record) => {
+        const editable = canEditRecord(record);
+        return (
+          <Space size={10}>
+            <a onClick={() => setDetailSkill(record)}>详情</a>
+            <a
+              onClick={() => {
+                setAgentSkillId(record.id);
+                setAgentOpen(true);
+              }}
+            >
+              测试
+            </a>
+            {editable && (
+              <>
+                <a
+                  onClick={() => {
+                    setEditing(record);
+                    setDrawerOpen(true);
+                  }}
+                >
+                  编辑
+                </a>
+                <Popconfirm
+                  title={`确认删除技能「${record.name}」及其服务器隔离环境？`}
+                  onConfirm={async () => {
+                    await novelApi.deleteSkill(record.id);
+                    message.success('已删除');
+                    await refreshAll();
+                  }}
+                >
+                  <a style={{ color: '#ff4d4f' }}>删除</a>
+                </Popconfirm>
+              </>
+            )}
+          </Space>
+        );
+      },
     },
   ];
 
   return (
-    <PageContainer
-      header={{
-        title: 'Skill 技能库',
-        subTitle:
-          '支持直接上传 .zip 技能压缩包或 SKILL.md 文件并自动解析入库，提供包内文件树浏览与整包下载',
-      }}
-    >
-      <ProTable<CenterSkill>
-        rowKey="id"
-        loading={isLoading}
-        columns={columns}
-        dataSource={skills}
-        scroll={{ x: 1200 }}
-        search={{ labelWidth: 'auto' }}
-        pagination={{ pageSize: 10 }}
-        options={{ reload: () => void refreshAll(), density: true }}
-        request={async (params) => {
-          const res = skills.filter((s) => {
-            if (
-              params.name &&
-              !s.name.includes(params.name) &&
-              !s.skillCode.includes(params.name)
-            ) {
-              return false;
-            }
-            if (params.bizScope && s.bizScope !== params.bizScope) return false;
-            return true;
-          });
-          return { data: res, success: true, total: res.length };
-        }}
-        params={{
-          stamp: skills
-            .map((s) => `${s.id}:${s.enabled}:${s.version}:${s.updatedAt}`)
-            .join(','),
-        }}
-        toolBarRender={() => [
-          <Button
-            key="add"
-            type="primary"
-            onClick={() => {
-              setEditing(null);
-              setSelectedFile(null);
-              setDrawerOpen(true);
-            }}
-          >
-            上传 / 新建 Skill
-          </Button>,
-        ]}
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
+      <Card
+        size="small"
+        variant="outlined"
+        style={{ borderRadius: 12 }}
+        styles={{ body: { padding: '14px 18px' } }}
+      >
+        <Flex
+          justify="space-between"
+          align="center"
+          wrap
+          gap={10}
+          style={{ marginBottom: 14 }}
+        >
+          <Space wrap size={8}>
+            <AiScopeSelect
+              isPlatformAdmin={isPlatformAdmin}
+              allowedDepts={allowedDepts}
+              authorizedProjectKeys={authorizedProjectKeys}
+              projectConfigMap={projectConfigMap}
+              value={scopeValue}
+              onChange={setScopeValue}
+            />
+
+            <Select
+              style={{ width: 148 }}
+              popupMatchSelectWidth={false}
+              value={capabilityFilter}
+              onChange={(v) => setCapabilityFilter(v)}
+              options={[
+                { label: '全部 AI 能力', value: 'all' },
+                ...AI_CAPABILITY_OPTIONS.map((c) => ({
+                  value: c.value,
+                  label: (
+                    <Space size={6}>
+                      {c.icon}
+                      <span>{c.label}</span>
+                    </Space>
+                  ),
+                })),
+              ]}
+            />
+
+            <Input
+              style={{ width: 210 }}
+              allowClear
+              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              placeholder="搜索 Skill 名称 / 编码"
+              value={keyword}
+              onChange={(e) => setKeyword(e.target.value)}
+            />
+          </Space>
+
+          <Space wrap size={10}>
+            <Text type="secondary" style={{ fontSize: 12.5 }}>
+              共 <b>{filteredSkills.length}</b> 个 Skill
+            </Text>
+
+            <Button
+              icon={<RobotOutlined />}
+              onClick={() => {
+                setAgentSkillId(0);
+                setAgentOpen(true);
+              }}
+            >
+              Agent 测试台
+            </Button>
+
+            <Button
+              type="primary"
+              icon={<PlusOutlined />}
+              onClick={() => {
+                setEditing(null);
+                setDrawerOpen(true);
+              }}
+            >
+              新建 Skill
+            </Button>
+          </Space>
+        </Flex>
+
+        <Table<CenterSkill>
+          bordered
+          size="middle"
+          rowKey="id"
+          loading={isLoading}
+          dataSource={filteredSkills}
+          pagination={filteredSkills.length > 10 ? { pageSize: 10 } : false}
+          scroll={filteredSkills.length > 0 ? { x: 1020 } : undefined}
+          locale={{
+            emptyText: (
+              <Empty description="当前筛选范围下暂无 Skill，点击右上角「新建 Skill」即可创建" />
+            ),
+          }}
+          columns={columns}
+        />
+      </Card>
+
+      <SkillFormDrawer
+        open={drawerOpen}
+        editing={editing}
+        canManageGlobal={canManageGlobal}
+        enabledProjectKeys={enabledProjectKeys}
+        projectConfigMap={projectConfigMap}
+        materials={materials}
+        onOpenChange={setDrawerOpen}
+        onSaved={refreshAll}
       />
 
-      <DrawerForm<Partial<CenterSkill>>
-        key={editing ? `edit-${editing.id}` : `new-${drawerOpen}`}
-        title={
-          editing ? `更新 Skill：${editing.name}` : '上传或创建 AIGC Skill'
-        }
-        open={drawerOpen}
-        onOpenChange={setDrawerOpen}
-        width={680}
-        drawerProps={{ destroyOnHidden: true }}
-        initialValues={
-          editing || {
-            bizScope: '通用AIGC中台',
-            version: 'v1.0.0',
-            enabled: true,
-          }
-        }
-        onFinish={async (values) => {
-          if (!editing && !selectedFile && !values.promptContent?.trim()) {
-            message.error('请上传技能包文件（.zip / SKILL.md）或填写指令内容');
-            return false;
-          }
-          await novelApi.saveSkill({ ...editing, ...values }, selectedFile);
-          message.success('Skill 已持久化落盘保存');
-          setSelectedFile(null);
-          await refreshAll();
-          return true;
+      <SkillDetailDrawer
+        skill={detailSkill}
+        materials={materials}
+        canEdit={detailSkill ? canEditRecord(detailSkill) : false}
+        onClose={() => setDetailSkill(null)}
+        onProvisioned={(updated) => {
+          setDetailSkill(updated);
+          void refreshAll();
         }}
-      >
-        <div style={{ marginBottom: 16 }}>
-          <div style={{ fontWeight: 500, marginBottom: 6 }}>
-            上传技能包文件（支持包含 SKILL.md 与 scripts/ 的 .zip 压缩包或单个
-            .md 文件）
-          </div>
-          <Upload.Dragger
-            accept=".zip,.md,.txt,.py,.js,.ts,.json,.yaml,.yml"
-            maxCount={1}
-            fileList={
-              selectedFile
-                ? [
-                    {
-                      uid: '-1',
-                      name: selectedFile.name,
-                      status: 'done',
-                    },
-                  ]
-                : []
-            }
-            onRemove={() => setSelectedFile(null)}
-            beforeUpload={(file) => {
-              setSelectedFile(file);
-              return false;
-            }}
-          >
-            <p className="ant-upload-drag-icon">
-              <CloudUploadOutlined />
-            </p>
-            <p className="ant-upload-text">
-              点击或拖拽 .zip 技能目录压缩包 / SKILL.md 到此处（自动提取 YAML
-              名称与描述）
-            </p>
-          </Upload.Dragger>
-        </div>
+      />
 
-        <Row gutter={16}>
-          <Col span={14}>
-            <ProFormText
-              name="name"
-              label="Skill 名称（上传 SKILL.md 时可留空自动解析）"
-            />
-          </Col>
-          <Col span={10}>
-            <ProFormText
-              name="skillCode"
-              label="唯一编码（留空自动根据文件名生成）"
-            />
-          </Col>
-          <Col span={12}>
-            <ProFormSelect
-              name="bizScope"
-              label="赋能业务域"
-              options={SCOPE_OPTIONS.map((v) => ({ label: v, value: v }))}
-              rules={[{ required: true }]}
-            />
-          </Col>
-          <Col span={6}>
-            <ProFormText
-              name="version"
-              label="版本号"
-              rules={[{ required: true }]}
-            />
-          </Col>
-          <Col span={6}>
-            <ProFormSwitch name="enabled" label="启用状态" />
-          </Col>
-        </Row>
-        <ProFormTextArea
-          name="description"
-          label="技能说明（上传 SKILL.md 时可留空自动解析）"
-          fieldProps={{ rows: 2 }}
-        />
-        <ProFormTextArea
-          name="promptContent"
-          label="SKILL.md 核心指令内容（上传压缩包或 .md 文件时自动填充）"
-          fieldProps={{ rows: 11, style: { fontFamily: 'monospace' } }}
-        />
-      </DrawerForm>
-
-      <Drawer
-        title={preview?.name || 'Skill 包文件浏览'}
-        open={Boolean(preview)}
-        onClose={() => setPreview(null)}
-        width={820}
-        destroyOnHidden
-        extra={
-          preview && (
-            <Space>
-              <Button
-                onClick={async () => {
-                  await navigator.clipboard.writeText(
-                    activeFileContent || preview.promptContent,
-                  );
-                  message.success('已复制当前文件内容');
-                }}
-              >
-                复制内容
-              </Button>
-              <Button
-                type="primary"
-                onClick={() =>
-                  window.open(
-                    buildAuthedDownloadUrl(
-                      `/api/datacenter/skills/${preview.id}/download`,
-                    ),
-                    '_blank',
-                  )
-                }
-              >
-                下载完整 .zip 技能包
-              </Button>
-            </Space>
-          )
-        }
-      >
-        {preview && (
-          <Flex vertical gap={16}>
-            <Descriptions bordered size="small" column={3}>
-              <Descriptions.Item label="编码">
-                <Text code>{preview.skillCode}</Text>
-              </Descriptions.Item>
-              <Descriptions.Item label="版本">
-                <Tag color="geekblue">{preview.version}</Tag>
-              </Descriptions.Item>
-              <Descriptions.Item label="包内文件">
-                {preview.fileCount} 个文件（共 {formatBytes(preview.totalSize)}
-                ）
-              </Descriptions.Item>
-              <Descriptions.Item label="说明" span={3}>
-                {preview.description || '-'}
-              </Descriptions.Item>
-            </Descriptions>
-
-            <Row gutter={12}>
-              {preview.files?.length > 0 && (
-                <Col span={7}>
-                  <ProCard title="包内文件清单" variant="outlined" size="small">
-                    <Menu
-                      mode="inline"
-                      selectedKeys={[activeFilePath]}
-                      onClick={({ key }) => void handleSelectSkillFile(key)}
-                      items={preview.files.map((f) => ({
-                        key: f.path,
-                        label: `${f.path} (${formatBytes(f.size)})`,
-                      }))}
-                    />
-                  </ProCard>
-                </Col>
-              )}
-              <Col span={preview.files?.length > 0 ? 17 : 24}>
-                <ProCard
-                  title={activeFilePath || 'SKILL.md'}
-                  variant="outlined"
-                  size="small"
-                  loading={loadingFile}
-                >
-                  <Paragraph
-                    style={{
-                      whiteSpace: 'pre-wrap',
-                      fontFamily: 'monospace',
-                      fontSize: 12.5,
-                      marginBottom: 0,
-                    }}
-                  >
-                    {activeFileContent}
-                  </Paragraph>
-                </ProCard>
-              </Col>
-            </Row>
-          </Flex>
-        )}
-      </Drawer>
+      <AgentTestDrawer
+        open={agentOpen}
+        initialSkillId={agentSkillId}
+        skills={skills}
+        projectSelectOptions={projectSelectOptions}
+        projectConfigMap={projectConfigMap}
+        runtimeInfo={runtimeInfo}
+        onClose={() => setAgentOpen(false)}
+      />
     </PageContainer>
   );
 };
 
-export default DataCenterSkillsPage;
+export default AiCenterSkillsPage;

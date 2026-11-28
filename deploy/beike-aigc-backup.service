@@ -1,0 +1,10 @@
+[Unit]
+Description=Beike AIGC Daily Hot Backup (Format-1, Keep Latest 1)
+After=postgresql@14-beikeplatform.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/beike-aigc/env.production
+ExecStart=/usr/bin/python3 /mnt/data/beike-aigc/current/deploy/backup.py --out /mnt/data/beike-aigc-backups --keep-count 1
+Nice=10
+UMask=0077

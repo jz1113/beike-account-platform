@@ -69,6 +69,10 @@ const ROUTE_TAB_META: Record<string, RouteMeta> = {
     title: '卷与章节',
     icon: <BrandLogo brand="meituan" size={14} />,
   },
+  '/meituan/novel/reader': {
+    title: '在线阅读',
+    icon: <BrandLogo brand="meituan" size={14} />,
+  },
   '/jd/graphic': {
     title: '京东图文',
     icon: <BrandLogo brand="jd" size={14} />,
@@ -98,22 +102,19 @@ const ROUTE_TAB_META: Record<string, RouteMeta> = {
     title: '数据底库',
   },
   '/datacenter/skills': {
-    title: 'Skill 技能库',
+    title: 'Skill技能',
   },
   '/datacenter/materials': {
-    title: '参考资料库',
+    title: 'AI数据库',
   },
-  '/tech/keys': {
-    title: 'API 密钥',
+  '/datacenter/projects': {
+    title: '项目AI配置',
   },
-  '/tech/logs': {
-    title: '调用日志',
+  '/tech/ai': {
+    title: 'AI接口',
   },
-  '/tech/debug': {
-    title: '在线联调',
-  },
-  '/tech/gateway': {
-    title: '网关配置',
+  '/tech/platform': {
+    title: '平台接口',
   },
   '/admin/users': {
     title: '部门与账号',

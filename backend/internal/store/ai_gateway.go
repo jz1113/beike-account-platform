@@ -1,0 +1,536 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+)
+
+// ==================== API 中心：上游模型站点、模型目录与异步任务存储 ====================
+
+// SanitizeAPIKey 清洗云图凭据库中可能残留的 JSON 数组/引号/多值，提取首条纯净密钥
+func SanitizeAPIKey(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		var arr []string
+		if json.Unmarshal([]byte(s), &arr) == nil {
+			for _, item := range arr {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					s = trimmed
+					break
+				}
+			}
+		}
+	}
+	s = strings.TrimSpace(strings.Trim(s, `"'`))
+	for _, part := range strings.FieldsFunc(s, func(r rune) bool {
+		return r == ',' || r == '\n' || r == '\r'
+	}) {
+		if k := strings.TrimSpace(strings.Trim(part, `"'`)); k != "" {
+			return k
+		}
+	}
+	return s
+}
+
+// NormalizeDefaultSiteName 统一规整 4 个默认渠道名称，去除历史同步后缀
+func NormalizeDefaultSiteName(name, baseURL string) string {
+	trimmed := strings.TrimSpace(name)
+	trimmed = strings.TrimSuffix(trimmed, "（贝壳云图同步）")
+	trimmed = strings.TrimSpace(trimmed)
+	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
+	lowerName := strings.ToLower(trimmed)
+	switch {
+	case strings.Contains(lowerURL, "api.sandai.cn") || strings.Contains(lowerURL, "api.sand.ai"):
+		if trimmed == "" || strings.Contains(lowerName, "sand ai") || strings.Contains(lowerName, "sandai") {
+			return "Sand AI"
+		}
+	case strings.Contains(lowerURL, "ai.comfly.org"):
+		if trimmed == "" || strings.Contains(lowerName, "comfly") {
+			return "Comfly"
+		}
+	case strings.Contains(lowerURL, "api.soonstudio.ai"):
+		if trimmed == "" || strings.Contains(lowerName, "soon") {
+			return "Soon Studio"
+		}
+	case strings.Contains(lowerURL, "api.openai.com"):
+		if trimmed == "" || strings.Contains(lowerName, "openai") {
+			return "OpenAI"
+		}
+	}
+	return trimmed
+}
+
+func MaskAPIKey(raw string) string {
+	s := SanitizeAPIKey(raw)
+	if s == "" {
+		return ""
+	}
+	runes := []rune(s)
+	if len(runes) <= 8 {
+		return strings.Repeat("•", len(runes))
+	}
+	return string(runes[:4]) + "••••••••" + string(runes[len(runes)-4:])
+}
+
+const aiSiteCols = `id, name, base_url, api_key, protocol_mode, region, supported_models_json, model_mapping_json, allow_any_model, priority, enabled, source, last_check_status, last_check_msg, last_check_at, remark, updated_at`
+
+func scanAiSite(scanner interface{ Scan(dest ...any) error }) (model.AiProviderSite, error) {
+	var s model.AiProviderSite
+	var modelsJSON, mapJSON string
+	var allowAny, enabled int
+	err := scanner.Scan(
+		&s.ID, &s.Name, &s.BaseURL, &s.APIKey, &s.ProtocolMode, &s.Region,
+		&modelsJSON, &mapJSON, &allowAny, &s.Priority, &enabled, &s.Source,
+		&s.LastCheckStatus, &s.LastCheckMsg, &s.LastCheckAt, &s.Remark, &s.UpdatedAt,
+	)
+	if err != nil {
+		return s, err
+	}
+	s.AllowAnyModel = allowAny == 1
+	s.Enabled = enabled == 1
+	s.APIKey = SanitizeAPIKey(s.APIKey)
+	s.HasAPIKey = s.APIKey != ""
+	s.APIKeyMasked = MaskAPIKey(s.APIKey)
+	_ = json.Unmarshal([]byte(modelsJSON), &s.SupportedModels)
+	if s.SupportedModels == nil {
+		s.SupportedModels = []string{}
+	}
+	_ = json.Unmarshal([]byte(mapJSON), &s.ModelMapping)
+	if s.ModelMapping == nil {
+		s.ModelMapping = map[string]string{}
+	}
+	return s, nil
+}
+
+func (s *Store) ListAiProviderSites(includeSecrets bool) ([]model.AiProviderSite, error) {
+	rows, err := s.db.Query(`SELECT ` + aiSiteCols + ` FROM ai_provider_sites ORDER BY priority DESC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.AiProviderSite, 0)
+	for rows.Next() {
+		item, scanErr := scanAiSite(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		if !includeSecrets {
+			item.APIKey = ""
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (s *Store) GetAiProviderSite(id int64, includeSecret bool) (*model.AiProviderSite, error) {
+	row := s.db.QueryRow(`SELECT `+aiSiteCols+` FROM ai_provider_sites WHERE id = ?`, id)
+	item, err := scanAiSite(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if !includeSecret {
+		item.APIKey = ""
+	}
+	return &item, nil
+}
+
+func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
+	now := time.Now().UnixMilli()
+	site.BaseURL = strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
+	site.Name = NormalizeDefaultSiteName(site.Name, site.BaseURL)
+	if site.ProtocolMode == "" {
+		site.ProtocolMode = "auto"
+	}
+	if site.Region == "" {
+		site.Region = "cn"
+	}
+	if site.Source == "" {
+		site.Source = "manual"
+	}
+	if site.SupportedModels == nil {
+		site.SupportedModels = []string{}
+	}
+	if site.ModelMapping == nil {
+		site.ModelMapping = map[string]string{}
+	}
+	modelsB, _ := json.Marshal(site.SupportedModels)
+	mapB, _ := json.Marshal(site.ModelMapping)
+
+	if site.ID > 0 {
+		existing, _ := s.GetAiProviderSite(site.ID, true)
+		apiKey := SanitizeAPIKey(site.APIKey)
+		if apiKey == "" && existing != nil {
+			apiKey = SanitizeAPIKey(existing.APIKey)
+		}
+		_, err := s.db.Exec(`
+			UPDATE ai_provider_sites
+			SET name = ?, base_url = ?, api_key = ?, protocol_mode = ?, region = ?,
+			    supported_models_json = ?, model_mapping_json = ?, allow_any_model = ?,
+			    priority = ?, enabled = ?, source = ?, remark = ?, updated_at = ?
+			WHERE id = ?`,
+			site.Name, site.BaseURL, apiKey, site.ProtocolMode, site.Region,
+			string(modelsB), string(mapB), boolToInt(site.AllowAnyModel),
+			site.Priority, boolToInt(site.Enabled), site.Source, site.Remark, now, site.ID,
+		)
+		return site.ID, err
+	}
+	cleanKey := SanitizeAPIKey(site.APIKey)
+	return s.db.InsertReturningID(`
+		INSERT INTO ai_provider_sites (
+			name, base_url, api_key, protocol_mode, region,
+			supported_models_json, model_mapping_json, allow_any_model,
+			priority, enabled, source, last_check_status, last_check_msg, last_check_at, remark, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		site.Name, site.BaseURL, cleanKey, site.ProtocolMode, site.Region,
+		string(modelsB), string(mapB), boolToInt(site.AllowAnyModel),
+		site.Priority, boolToInt(site.Enabled), site.Source, site.LastCheckStatus, site.LastCheckMsg, site.LastCheckAt, site.Remark, now,
+	)
+}
+
+// CleanupLegacyAiSites 原地自愈历史同步遗留的渠道名称尾巴与 JSON 数组方括号密钥
+func (s *Store) CleanupLegacyAiSites() error {
+	rows, err := s.db.Query(`SELECT id, name, base_url, api_key FROM ai_provider_sites`)
+	if err != nil {
+		return err
+	}
+	type legacyFix struct {
+		id     int64
+		name   string
+		apiKey string
+	}
+	var fixes []legacyFix
+	for rows.Next() {
+		var id int64
+		var name, baseURL, rawKey string
+		if rows.Scan(&id, &name, &baseURL, &rawKey) != nil {
+			continue
+		}
+		cleanName := NormalizeDefaultSiteName(name, baseURL)
+		cleanKey := SanitizeAPIKey(rawKey)
+		if cleanName != name || cleanKey != rawKey {
+			fixes = append(fixes, legacyFix{id: id, name: cleanName, apiKey: cleanKey})
+		}
+	}
+	rows.Close()
+	for _, f := range fixes {
+		_, _ = s.db.Exec(`UPDATE ai_provider_sites SET name = ?, api_key = ? WHERE id = ?`, f.name, f.apiKey, f.id)
+	}
+	return nil
+}
+
+func (s *Store) UpdateAiSiteCheck(id int64, status, msg string, discoveredModels []string) error {
+	now := time.Now().UnixMilli()
+	if len(discoveredModels) > 0 {
+		modelsB, _ := json.Marshal(discoveredModels)
+		_, err := s.db.Exec(`
+			UPDATE ai_provider_sites
+			SET last_check_status = ?, last_check_msg = ?, last_check_at = ?, supported_models_json = ?, updated_at = ?
+			WHERE id = ?`,
+			status, msg, now, string(modelsB), now, id,
+		)
+		return err
+	}
+	_, err := s.db.Exec(`
+		UPDATE ai_provider_sites
+		SET last_check_status = ?, last_check_msg = ?, last_check_at = ?, updated_at = ?
+		WHERE id = ?`,
+		status, msg, now, now, id,
+	)
+	return err
+}
+
+func (s *Store) DeleteAiProviderSite(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM ai_provider_sites WHERE id = ?`, id)
+	return err
+}
+
+const aiModelCols = `id, model_id, display_name, modality, vendor, scope_type, project_keys, fixed_resolution, fixed_quality, region_note, pe_enabled, aliases_json, spec_json, enabled, sort_order, updated_at`
+
+func scanAiModel(scanner interface{ Scan(dest ...any) error }) (model.AiModelCatalogItem, error) {
+	var m model.AiModelCatalogItem
+	var projCSV, aliasesJSON, specJSON string
+	var peEn, enabled int
+	err := scanner.Scan(
+		&m.ID, &m.ModelID, &m.DisplayName, &m.Modality, &m.Vendor,
+		&m.ScopeType, &projCSV, &m.FixedResolution, &m.FixedQuality, &m.RegionNote,
+		&peEn, &aliasesJSON, &specJSON, &enabled, &m.SortOrder, &m.UpdatedAt,
+	)
+	if err != nil {
+		return m, err
+	}
+	m.PEEnabled = peEn == 1
+	m.Enabled = enabled == 1
+	m.ScopeType, m.ProjectKeys, _ = NormalizeAiCenterScope(m.ScopeType, splitProjectKeysCSV(projCSV), "")
+	_ = json.Unmarshal([]byte(aliasesJSON), &m.Aliases)
+	if m.Aliases == nil {
+		m.Aliases = []string{}
+	}
+	_ = json.Unmarshal([]byte(specJSON), &m.Spec)
+	if m.Spec == nil {
+		m.Spec = map[string]any{}
+	}
+	return m, nil
+}
+
+func (s *Store) ListAiModels() ([]model.AiModelCatalogItem, error) {
+	rows, err := s.db.Query(`SELECT ` + aiModelCols + ` FROM ai_model_catalog ORDER BY sort_order ASC, id ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.AiModelCatalogItem, 0)
+	for rows.Next() {
+		item, scanErr := scanAiModel(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, item)
+	}
+	return out, nil
+}
+
+func (s *Store) GetAiModelByID(id int64) (*model.AiModelCatalogItem, error) {
+	row := s.db.QueryRow(`SELECT `+aiModelCols+` FROM ai_model_catalog WHERE id = ?`, id)
+	item, err := scanAiModel(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (s *Store) SaveAiModel(m model.AiModelCatalogItem) (int64, error) {
+	now := time.Now().UnixMilli()
+	m.ModelID = strings.TrimSpace(m.ModelID)
+	m.DisplayName = strings.TrimSpace(m.DisplayName)
+	if m.DisplayName == "" {
+		m.DisplayName = m.ModelID
+	}
+	m.ScopeType, m.ProjectKeys, _ = NormalizeAiCenterScope(m.ScopeType, m.ProjectKeys, "")
+	if m.Aliases == nil {
+		m.Aliases = []string{}
+	}
+	if m.Spec == nil {
+		m.Spec = map[string]any{}
+	}
+	aliasesB, _ := json.Marshal(m.Aliases)
+	specB, _ := json.Marshal(m.Spec)
+	projCSV := strings.Join(m.ProjectKeys, ",")
+	if m.SortOrder <= 0 {
+		m.SortOrder = 100
+	}
+
+	if m.ID > 0 {
+		_, err := s.db.Exec(`
+			UPDATE ai_model_catalog
+			SET model_id = ?, display_name = ?, modality = ?, vendor = ?, scope_type = ?, project_keys = ?,
+			    fixed_resolution = ?, fixed_quality = ?, region_note = ?, pe_enabled = ?,
+			    aliases_json = ?, spec_json = ?, enabled = ?, sort_order = ?, updated_at = ?
+			WHERE id = ?`,
+			m.ModelID, m.DisplayName, m.Modality, m.Vendor, m.ScopeType, projCSV,
+			m.FixedResolution, m.FixedQuality, m.RegionNote, boolToInt(m.PEEnabled),
+			string(aliasesB), string(specB), boolToInt(m.Enabled), m.SortOrder, now, m.ID,
+		)
+		return m.ID, err
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO ai_model_catalog (
+			model_id, display_name, modality, vendor, scope_type, project_keys,
+			fixed_resolution, fixed_quality, region_note, pe_enabled, aliases_json, spec_json, enabled, sort_order, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(model_id) DO UPDATE SET
+			display_name = excluded.display_name,
+			modality = excluded.modality,
+			vendor = excluded.vendor,
+			fixed_resolution = excluded.fixed_resolution,
+			fixed_quality = excluded.fixed_quality,
+			region_note = excluded.region_note,
+			pe_enabled = excluded.pe_enabled,
+			aliases_json = excluded.aliases_json,
+			spec_json = excluded.spec_json,
+			sort_order = excluded.sort_order,
+			updated_at = excluded.updated_at`,
+		m.ModelID, m.DisplayName, m.Modality, m.Vendor, m.ScopeType, projCSV,
+		m.FixedResolution, m.FixedQuality, m.RegionNote, boolToInt(m.PEEnabled),
+		string(aliasesB), string(specB), boolToInt(m.Enabled), m.SortOrder, now,
+	)
+	if err != nil {
+		return 0, err
+	}
+	var id int64
+	_ = s.db.QueryRow(`SELECT id FROM ai_model_catalog WHERE model_id = ?`, m.ModelID).Scan(&id)
+	return id, nil
+}
+
+func (s *Store) DeleteAiModel(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM ai_model_catalog WHERE id = ?`, id)
+	return err
+}
+
+const aiTaskCols = `task_id, modality, scope_type, project_key, model_id, wire_model, site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url, status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt, request_json, result_urls_json, result_text, raw_response_json, error_msg, duration_ms, poll_count, last_polled_at, created_by, created_at, updated_at`
+
+func scanAiTask(scanner interface{ Scan(dest ...any) error }) (model.AiTask, error) {
+	var t model.AiTask
+	var urlsJSON string
+	var peEn int
+	err := scanner.Scan(
+		&t.TaskID, &t.Modality, &t.ScopeType, &t.ProjectKey, &t.ModelID, &t.WireModel,
+		&t.SiteID, &t.SiteName, &t.SiteBaseURL, &t.UpstreamTaskID, &t.SubmitURL, &t.PollURL,
+		&t.Status, &t.Progress, &peEn, &t.PEMode, &t.RawPrompt, &t.FinalPrompt,
+		&t.RequestJSON, &urlsJSON, &t.ResultText, &t.RawResponse, &t.ErrorMsg,
+		&t.DurationMs, &t.PollCount, &t.LastPolledAt, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt,
+	)
+	if err != nil {
+		return t, err
+	}
+	t.PEEnabled = peEn == 1
+	_ = json.Unmarshal([]byte(urlsJSON), &t.ResultURLs)
+	if t.ResultURLs == nil {
+		t.ResultURLs = []string{}
+	}
+	return t, nil
+}
+
+func (s *Store) SaveAiTask(t model.AiTask) error {
+	now := time.Now().UnixMilli()
+	if t.CreatedAt == 0 {
+		t.CreatedAt = now
+	}
+	t.UpdatedAt = now
+	if t.ResultURLs == nil {
+		t.ResultURLs = []string{}
+	}
+	urlsB, _ := json.Marshal(t.ResultURLs)
+	if t.RequestJSON == "" {
+		t.RequestJSON = "{}"
+	}
+	if t.RawResponse == "" {
+		t.RawResponse = "{}"
+	}
+	_, err := s.db.Exec(`
+		INSERT INTO ai_tasks (
+			task_id, modality, scope_type, project_key, model_id, wire_model,
+			site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url,
+			status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt,
+			request_json, result_urls_json, result_text, raw_response_json, error_msg,
+			duration_ms, poll_count, last_polled_at, created_by, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT(task_id) DO UPDATE SET
+			wire_model = excluded.wire_model,
+			site_id = excluded.site_id,
+			site_name = excluded.site_name,
+			site_base_url = excluded.site_base_url,
+			upstream_task_id = excluded.upstream_task_id,
+			submit_url = excluded.submit_url,
+			poll_url = excluded.poll_url,
+			status = excluded.status,
+			progress = excluded.progress,
+			pe_enabled = excluded.pe_enabled,
+			pe_mode = excluded.pe_mode,
+			raw_prompt = excluded.raw_prompt,
+			final_prompt = excluded.final_prompt,
+			request_json = excluded.request_json,
+			result_urls_json = excluded.result_urls_json,
+			result_text = excluded.result_text,
+			raw_response_json = excluded.raw_response_json,
+			error_msg = excluded.error_msg,
+			duration_ms = excluded.duration_ms,
+			poll_count = excluded.poll_count,
+			last_polled_at = excluded.last_polled_at,
+			updated_at = excluded.updated_at`,
+		t.TaskID, t.Modality, t.ScopeType, t.ProjectKey, t.ModelID, t.WireModel,
+		t.SiteID, t.SiteName, t.SiteBaseURL, t.UpstreamTaskID, t.SubmitURL, t.PollURL,
+		t.Status, t.Progress, boolToInt(t.PEEnabled), t.PEMode, t.RawPrompt, t.FinalPrompt,
+		t.RequestJSON, string(urlsB), t.ResultText, t.RawResponse, t.ErrorMsg,
+		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.CreatedAt, t.UpdatedAt,
+	)
+	return err
+}
+
+func (s *Store) GetAiTask(idOrUpstream string) (*model.AiTask, error) {
+	q := strings.TrimSpace(idOrUpstream)
+	if q == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT `+aiTaskCols+` FROM ai_tasks WHERE task_id = ? OR upstream_task_id = ? ORDER BY created_at DESC LIMIT 1`, q, q)
+	t, err := scanAiTask(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &t, nil
+}
+
+func (s *Store) ListAiTasks(modality, status, keyword string, limit int) ([]model.AiTask, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 60
+	}
+	conds := []string{"1=1"}
+	args := []any{}
+	if m := strings.TrimSpace(modality); m != "" && m != "all" {
+		conds = append(conds, "modality = ?")
+		args = append(args, m)
+	}
+	if st := strings.TrimSpace(status); st != "" && st != "all" {
+		conds = append(conds, "status = ?")
+		args = append(args, st)
+	}
+	if kw := strings.TrimSpace(keyword); kw != "" {
+		like := "%" + kw + "%"
+		conds = append(conds, "(task_id LIKE ? OR upstream_task_id LIKE ? OR model_id LIKE ? OR raw_prompt LIKE ? OR site_name LIKE ?)")
+		args = append(args, like, like, like, like, like)
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(`SELECT `+aiTaskCols+` FROM ai_tasks WHERE `+strings.Join(conds, " AND ")+` ORDER BY created_at DESC LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.AiTask, 0)
+	for rows.Next() {
+		t, scanErr := scanAiTask(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+func (s *Store) ListPendingAiTasks(limit int) ([]model.AiTask, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 30
+	}
+	rows, err := s.db.Query(`
+		SELECT `+aiTaskCols+` FROM ai_tasks
+		WHERE status IN ('PENDING', 'RUNNING') AND upstream_task_id <> ''
+		ORDER BY last_polled_at ASC, created_at ASC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.AiTask, 0)
+	for rows.Next() {
+		t, scanErr := scanAiTask(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}

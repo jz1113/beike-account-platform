@@ -14,7 +14,7 @@ import (
 	"golang.org/x/crypto/bcrypt"
 )
 
-// Claims 登录令牌载荷（含角色、一级部门、授权子项目列表与供应商机构归属）
+// Claims 登录令牌载荷（含角色、一级部门、授权子项目列表、供应商机构归属与令牌版本号）
 type Claims struct {
 	UserID          int64    `json:"uid"`
 	Username        string   `json:"sub"`
@@ -24,6 +24,7 @@ type Claims struct {
 	AllowedProjects []string `json:"projs,omitempty"`
 	OrgID           int64    `json:"org"`
 	GroupID         int64    `json:"grp"`
+	TokenVer        int      `json:"tv,omitempty"`
 	Exp             int64    `json:"exp"`
 }
 
@@ -51,7 +52,11 @@ func GenerateSalt() string {
 	return hex.EncodeToString(buf)
 }
 
-func HashPassword(password, salt string) string {
+func IsBcryptHash(hash string) bool {
+	return strings.HasPrefix(hash, "$2a$") || strings.HasPrefix(hash, "$2b$") || strings.HasPrefix(hash, "$2y$")
+}
+
+func legacyHashPassword(password, salt string) string {
 	h := sha256.Sum256([]byte(salt + ":" + password))
 	for i := 0; i < 1000; i++ {
 		h = sha256.Sum256(append(h[:], []byte(salt)...))
@@ -59,20 +64,33 @@ func HashPassword(password, salt string) string {
 	return hex.EncodeToString(h[:])
 }
 
+func HashPassword(password, salt string) string {
+	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err == nil {
+		return string(hashed)
+	}
+	return legacyHashPassword(password, salt)
+}
+
 func VerifyPassword(password, salt, expectedHash string) bool {
-	if strings.HasPrefix(expectedHash, "$2a$") || strings.HasPrefix(expectedHash, "$2b$") || strings.HasPrefix(expectedHash, "$2y$") {
+	if IsBcryptHash(expectedHash) {
 		return bcrypt.CompareHashAndPassword([]byte(expectedHash), []byte(password)) == nil
 	}
-	actual := HashPassword(password, salt)
+	actual := legacyHashPassword(password, salt)
 	return hmac.Equal([]byte(actual), []byte(expectedHash))
 }
 
 func SignToken(secret string, userID int64, username, role, bizLine string) (string, error) {
+	return SignTokenWithVer(secret, userID, username, role, bizLine, 0)
+}
+
+func SignTokenWithVer(secret string, userID int64, username, role, bizLine string, tokenVer int) (string, error) {
 	claims := Claims{
 		UserID:   userID,
 		Username: username,
 		Role:     role,
 		BizLine:  bizLine,
+		TokenVer: tokenVer,
 		Exp:      time.Now().Add(7 * 24 * time.Hour).Unix(),
 	}
 	payloadBytes, err := json.Marshal(claims)

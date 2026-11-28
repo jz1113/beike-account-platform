@@ -107,6 +107,10 @@ def main() -> int:
                 env=env,
                 check=True,
             )
+        data_dir = BACKEND_DIR / "data"
+        db_file = data_dir / "beike_aigc.db"
+        if not db_file.exists() and (data_dir / "novel.db").exists():
+            db_file = data_dir / "novel.db"
         pid = launch_process(
             "backend",
             [
@@ -114,7 +118,7 @@ def main() -> int:
                 "-addr",
                 ":8080",
                 "-db",
-                "./data/novel.db",
+                str(db_file),
                 "-static",
                 "../dist",
             ],

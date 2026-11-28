@@ -59,9 +59,12 @@ e2e-out
 # 本地运行时（启动脚本日志 / pid）
 /.runtime/
 
-# Go 后端编译产物与本地数据（SQLite 主库、WAL、上传文件）
+# Go 后端编译产物与本地数据（SQLite 主库、WAL、上传文件、密钥与发布包）
 /backend/bin/
 /backend/data/
+/release/
 *.db
 *.db-shm
 *.db-wal
+.jwt_secret
+admin-init-password.txt

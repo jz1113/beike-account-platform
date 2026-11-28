@@ -29,8 +29,8 @@ func (s *Server) currentActor(r *http.Request) (userID, orgID, groupID int64, na
 	if err != nil || u == nil {
 		return claims.UserID, -1, claims.GroupID, claims.Username, claims.Role == "admin"
 	}
-	// 平台管理部管理员 或 夸克引入业务部（贝壳内部 orgId <= 1）拥有全局夸克视角
-	global := u.Role == "admin" || (u.BizLine == "quark_account" && u.OrgID <= 1)
+	// 平台管理部管理员 或 拥有夸克引入权限的贝壳内部成员（orgId <= 1）拥有全局夸克视角
+	global := u.Role == "admin" || (u.HasProject("quark_account") && u.OrgID <= 1)
 	scopedOrg := u.OrgID
 	if !global && scopedOrg <= 1 {
 		scopedOrg = -1
@@ -186,17 +186,32 @@ func (s *Server) handleSaveQuarkSettings(w http.ResponseWriter, r *http.Request)
 
 // ==================== 2. 6 套在线导入模板配置与下载 ====================
 
-func (s *Server) handleListImportTemplates(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListImportTemplates(w http.ResponseWriter, r *http.Request) {
+	_, _, _, _, global := s.currentActor(r)
 	list, err := s.store.ListImportTemplates()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "获取模板列表失败")
 		return
 	}
+	if !global {
+		filtered := make([]model.ImportTemplateInfo, 0, 2)
+		for _, it := range list {
+			if it.Kind == "SUPPLIER" || it.Kind == "QUARK_SUPPLIER" {
+				filtered = append(filtered, it)
+			}
+		}
+		list = filtered
+	}
 	writeOK(w, list)
 }
 
 func (s *Server) handleDownloadImportTemplate(w http.ResponseWriter, r *http.Request) {
+	_, _, _, _, global := s.currentActor(r)
 	kind := r.PathValue("kind")
+	if !global && kind != "SUPPLIER" && kind != "QUARK_SUPPLIER" {
+		writeErr(w, http.StatusForbidden, "无权下载内部业务模板")
+		return
+	}
 	data, fname, err := s.store.BuildTemplateWorkbookBytes(kind)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
@@ -207,7 +222,7 @@ func (s *Server) handleDownloadImportTemplate(w http.ResponseWriter, r *http.Req
 	_, _ = w.Write(data)
 }
 
-// 解析上传的空白模板工作簿首行表头并返回字段自动绑定建议
+// 解析上传的空白模板工作簿首行表头并返回字段自动绑定建议（同时校验表头下方无残留数据）
 func (s *Server) handleInspectImportTemplate(w http.ResponseWriter, r *http.Request) {
 	kind := r.PathValue("kind")
 	list, _ := s.store.ListImportTemplates()
@@ -232,35 +247,20 @@ func (s *Server) handleInspectImportTemplate(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	defer file.Close()
-	raw, err := io.ReadAll(io.LimitReader(file, 3<<20))
+	raw, err := io.ReadAll(io.LimitReader(file, 3<<20+1024))
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "读取工作簿失败")
 		return
 	}
-	xl, err := excelize.OpenReader(bytes.NewReader(raw))
+	headers, err := quarknorm.InspectTemplateHeaders(raw, kind)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "无效的 .xlsx 工作簿")
+		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	defer xl.Close()
-	sheets := xl.GetSheetList()
-	if len(sheets) == 0 {
-		writeErr(w, http.StatusBadRequest, "工作簿为空")
-		return
-	}
-	rows, err := xl.GetRows(sheets[0])
-	if err != nil || len(rows) == 0 || len(rows[0]) == 0 {
-		writeErr(w, http.StatusBadRequest, "首个工作表缺少表头行")
-		return
-	}
-	cols := []model.ImportTemplateColumn{}
-	for _, h := range rows[0] {
-		ht := strings.TrimSpace(h)
-		if ht == "" {
-			continue
-		}
+	cols := make([]model.ImportTemplateColumn, 0, len(headers))
+	for _, ht := range headers {
 		bound := ""
-		cleanH := strings.TrimSuffix(ht, "*")
+		cleanH := strings.TrimSpace(strings.TrimSuffix(ht, "*"))
 		for _, sf := range current.SystemFields {
 			if strings.EqualFold(sf, cleanH) {
 				bound = sf
@@ -349,11 +349,14 @@ func (s *Server) handleUploadQuarkAccounts(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	orgID := actorOrgID
-	if global {
-		if qOrg, _ := strconv.ParseInt(r.FormValue("orgId"), 10, 64); qOrg > 0 {
+	if kind == "HISTORY" {
+		orgID = 1
+	} else if global {
+		if qOrg, _ := strconv.ParseInt(r.FormValue("orgId"), 10, 64); qOrg > 1 {
 			orgID = qOrg
 		} else {
-			orgID = 1
+			writeErr(w, http.StatusBadRequest, "请选择一个合作供应商机构后再代为提报")
+			return
 		}
 	} else if orgID <= 1 {
 		writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效合作机构")
@@ -382,7 +385,7 @@ func (s *Server) handleUploadQuarkAccounts(w http.ResponseWriter, r *http.Reques
 	sum := sha256.Sum256(rawBytes)
 	fileHash := hex.EncodeToString(sum[:])
 
-	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true})
+	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "无法读取 Excel 工作簿")
 		return
@@ -444,10 +447,11 @@ func (s *Server) handleSingleSubmitQuarkAccount(w http.ResponseWriter, r *http.R
 	}
 	orgID := actorOrgID
 	if global {
-		if req.OrgID > 0 {
+		if req.OrgID > 1 {
 			orgID = req.OrgID
 		} else {
-			orgID = 1
+			writeErr(w, http.StatusBadRequest, "请选择一个合作供应商机构后再提报")
+			return
 		}
 	} else if orgID <= 1 {
 		writeErr(w, http.StatusForbidden, "当前供应商账号未绑定有效合作机构")
@@ -509,10 +513,17 @@ func (s *Server) handleListQuarkImportRows(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	outcome := strings.TrimSpace(r.URL.Query().Get("outcome"))
-	rows, err := s.store.ListQuarkImportRows(id, outcome)
+	q := r.URL.Query()
+	outcome := strings.TrimSpace(q.Get("outcome"))
+	page, _ := strconv.Atoi(q.Get("page"))
+	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
+	rows, total, err := s.store.ListQuarkImportRowsPaged(id, outcome, page, pageSize)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取批次行明细失败")
+		return
+	}
+	if page > 0 || pageSize > 0 {
+		writeOK(w, map[string]any{"items": rows, "total": total})
 		return
 	}
 	writeOK(w, rows)
@@ -530,7 +541,7 @@ func (s *Server) handleDedupCheckXlsx(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	book, err := excelize.OpenReader(file, excelize.Options{RawCellValue: true})
+	book, err := excelize.OpenReader(file, excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "无法读取工作簿")
 		return
@@ -676,7 +687,7 @@ func (s *Server) parseAccountFilter(r *http.Request) store.QuarkAccountFilter {
 		OrgID:               orgID,
 		GroupID:             grpID,
 		ActorID:             actorID,
-		Platform:            strings.TrimSpace(q.Get("platform")),
+		Platform:            quarknorm.NormalizePlatform(q.Get("platform")),
 		Status:              strings.TrimSpace(q.Get("status")),
 		ReviewFilter:        strings.TrimSpace(q.Get("reviewFilter")),
 		CustomerAuditStatus: strings.TrimSpace(q.Get("customerAuditStatus")),
@@ -761,6 +772,7 @@ func (s *Server) handleExportQuarkAccountsXlsx(w http.ResponseWriter, r *http.Re
 
 func (s *Server) handleExportQuarkRejectionsXlsx(w http.ResponseWriter, r *http.Request) {
 	batchID, _ := strconv.ParseInt(r.URL.Query().Get("batchId"), 10, 64)
+	kind := strings.TrimSpace(r.URL.Query().Get("kind"))
 	_, actorOrgID, _, _, global := s.currentActor(r)
 	if !global {
 		if batchID <= 0 {
@@ -782,9 +794,9 @@ func (s *Server) handleExportQuarkRejectionsXlsx(w http.ResponseWriter, r *http.
 		col, _ := excelize.ColumnNumberToName(i + 1)
 		_ = wb.SetCellStr(sh, col+"1", h)
 	}
+	rnIdx := 2
 	if batchID > 0 {
 		rows, _ := s.store.ListQuarkImportRows(batchID, "")
-		rnIdx := 2
 		for _, row := range rows {
 			if row.Outcome == "ACCEPTED" {
 				continue
@@ -808,6 +820,17 @@ func (s *Server) handleExportQuarkRejectionsXlsx(w http.ResponseWriter, r *http.
 				}
 			}
 		}
+	} else {
+		rows, _ := s.store.ListGlobalRejectedRows(kind)
+		for _, row := range rows {
+			rn := strconv.Itoa(rnIdx)
+			rnIdx++
+			vals := []string{strconv.FormatInt(row.BatchID, 10), row.OrgName, strconv.Itoa(row.RowNo), row.Platform, row.Nickname, row.AccountID, row.Homepage, row.Outcome, row.Reason}
+			for i, v := range vals {
+				col, _ := excelize.ColumnNumberToName(i + 1)
+				_ = wb.SetCellStr(sh, col+rn, v)
+			}
+		}
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", `attachment; filename="quark-rejections.xlsx"`)
@@ -827,7 +850,7 @@ func (s *Server) handlePreviewBatchReview(w http.ResponseWriter, r *http.Request
 	}
 	_ = decodeJSON(r, &req)
 	items, total, err := s.store.ListQuarkAccounts(store.QuarkAccountFilter{
-		OrgID: req.OrgID, GroupID: req.GroupID, ActorID: req.ActorID, Platform: req.Platform,
+		OrgID: req.OrgID, GroupID: req.GroupID, ActorID: req.ActorID, Platform: quarknorm.NormalizePlatform(req.Platform),
 		Keyword: req.Keyword, StartDate: req.StartDate, EndDate: req.EndDate,
 		ReviewFilter: "pending", Limit: 2000,
 	})
@@ -903,10 +926,15 @@ func (s *Server) handleListQuarkReviewLogs(w http.ResponseWriter, r *http.Reques
 		orgID = actorOrgID
 	}
 	decision := strings.TrimSpace(q.Get("decision"))
+	startDate := strings.TrimSpace(q.Get("startDate"))
+	endDate := strings.TrimSpace(q.Get("endDate"))
 	keyword := strings.TrimSpace(q.Get("keyword"))
 	page, _ := strconv.Atoi(q.Get("page"))
 	pageSize, _ := strconv.Atoi(q.Get("pageSize"))
-	logs, total, err := s.store.ListQuarkReviewLogs(orgID, decision, keyword, page, pageSize)
+	if pageSize <= 0 {
+		pageSize = 50
+	}
+	logs, total, err := s.store.ListQuarkReviewLogs(orgID, decision, startDate, endDate, keyword, page, pageSize)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询审核日志失败")
 		return
@@ -916,6 +944,58 @@ func (s *Server) handleListQuarkReviewLogs(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	writeOK(w, logs)
+}
+
+func (s *Server) handleExportQuarkReviewLogsXlsx(w http.ResponseWriter, r *http.Request) {
+	_, actorOrgID, _, _, global := s.currentActor(r)
+	q := r.URL.Query()
+	orgID, _ := strconv.ParseInt(q.Get("orgId"), 10, 64)
+	if !global {
+		orgID = actorOrgID
+	}
+	decision := strings.TrimSpace(q.Get("decision"))
+	startDate := strings.TrimSpace(q.Get("startDate"))
+	endDate := strings.TrimSpace(q.Get("endDate"))
+	keyword := strings.TrimSpace(q.Get("keyword"))
+	logs, _, err := s.store.ListQuarkReviewLogs(orgID, decision, startDate, endDate, keyword, 1, 20000)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "导出审核日志失败")
+		return
+	}
+	wb := excelize.NewFile()
+	defer wb.Close()
+	sh := "终审日志"
+	_ = wb.SetSheetName("Sheet1", sh)
+	headers := []string{"日志ID", "账号ID", "来源机构", "平台", "账号昵称", "外站ID", "规范主页链接", "审核决策", "审核人", "原因/备注", "审核时间"}
+	for i, h := range headers {
+		col, _ := excelize.ColumnNumberToName(i + 1)
+		_ = wb.SetCellStr(sh, col+"1", h)
+	}
+	cst := quarknorm.BeijingLocation()
+	for idx, lg := range logs {
+		rn := strconv.Itoa(idx + 2)
+		decLabel := lg.Decision
+		switch lg.Decision {
+		case "APPROVED":
+			decLabel = "通过"
+		case "REJECTED":
+			decLabel = "驳回"
+		case "REVERT":
+			decLabel = "撤回重审"
+		}
+		ts := time.UnixMilli(lg.CreatedAt).In(cst).Format("2006-01-02 15:04:05")
+		vals := []string{
+			strconv.FormatInt(lg.ID, 10), strconv.FormatInt(lg.AccountID, 10), lg.OrgName, lg.Platform,
+			lg.Nickname, lg.ExtID, lg.Homepage, decLabel, lg.Reviewer, lg.Note, ts,
+		}
+		for i, v := range vals {
+			col, _ := excelize.ColumnNumberToName(i + 1)
+			_ = wb.SetCellStr(sh, col+rn, v)
+		}
+	}
+	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", `attachment; filename="quark-review-logs.xlsx"`)
+	_ = wb.Write(w)
 }
 
 func (s *Server) handleCreateQuarkDeliveryExport(w http.ResponseWriter, r *http.Request) {
@@ -977,7 +1057,7 @@ func (s *Server) handleMatchDistribution(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	defer file.Close()
-	xl, err := excelize.OpenReader(file, excelize.Options{RawCellValue: true})
+	xl, err := excelize.OpenReader(file, excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "无法解析工作簿")
 		return
@@ -988,29 +1068,40 @@ func (s *Server) handleMatchDistribution(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "工作簿为空")
 		return
 	}
-	sheetRows, err := xl.GetRows(sheets[0])
-	if err != nil || len(sheetRows) < 2 {
-		writeErr(w, http.StatusBadRequest, "工作表缺少数据行")
-		return
+	var matchedRows [][]string
+	var pos []int
+	for _, sh := range sheets {
+		vis, _ := xl.GetSheetVisible(sh)
+		if !vis {
+			continue
+		}
+		rows, rErr := xl.GetRows(sh)
+		if rErr != nil || len(rows) < 2 {
+			continue
+		}
+		if p, ok := s.store.MapRowByTemplate("DISTRIBUTION", rows[0]); ok {
+			matchedRows = rows
+			pos = p
+			break
+		}
 	}
-	pos, ok := s.store.MapRowByTemplate("DISTRIBUTION", sheetRows[0])
-	if !ok {
+	if matchedRows == nil {
 		writeErr(w, http.StatusBadRequest, "表头与 16 列客户评级模板不匹配，请下载标准模板核对")
 		return
 	}
 	today := time.Now().Format("2006-01-02")
-	distRows := make([]model.DistributionRow, 0, len(sheetRows)-1)
-	for rIdx := 1; rIdx < len(sheetRows); rIdx++ {
-		if isEmptyStrings(sheetRows[rIdx]) {
+	distRows := make([]model.DistributionRow, 0, len(matchedRows)-1)
+	for rIdx := 1; rIdx < len(matchedRows); rIdx++ {
+		if isEmptyStrings(matchedRows[rIdx]) {
 			continue
 		}
 		m := make([]string, len(pos))
 		for fi, ci := range pos {
-			if ci >= 0 && ci < len(sheetRows[rIdx]) {
-				m[fi] = strings.TrimSpace(sheetRows[rIdx][ci])
+			if ci >= 0 && ci < len(matchedRows[rIdx]) {
+				m[fi] = strings.TrimSpace(matchedRows[rIdx][ci])
 			}
 		}
-		lvlClean, auditClean := normalizeDistributionRating(m[7], m[10])
+		lvlClean, auditClean := normalizeDistributionRating(m[7], m[10], m[14])
 		distRows = append(distRows, model.DistributionRow{
 			RowNo:             rIdx + 1,
 			Platform:          quarknorm.NormalizePlatform(m[1]),
@@ -1043,7 +1134,7 @@ func (s *Server) handleMatchDistribution(w http.ResponseWriter, r *http.Request)
 	})
 }
 
-func normalizeDistributionRating(rawLevel, rawAudit string) (string, string) {
+func normalizeDistributionRating(rawLevel, rawAudit, rawRejectReason string) (string, string) {
 	lvl := strings.ToUpper(strings.TrimSpace(rawLevel))
 	lvl = strings.TrimSuffix(lvl, "级")
 	switch lvl {
@@ -1063,6 +1154,8 @@ func normalizeDistributionRating(rawLevel, rawAudit string) (string, string) {
 		if lvl == "S" || lvl == "A" || lvl == "B" || lvl == "C" {
 			audit = "审核通过"
 		} else if lvl == "D" {
+			audit = "审核不通过"
+		} else if rej := strings.TrimSpace(rawRejectReason); rej != "" && rej != "-" {
 			audit = "审核不通过"
 		} else {
 			audit = ""
@@ -1108,15 +1201,20 @@ func (s *Server) handleListDistributionBatches(w http.ResponseWriter, _ *http.Re
 	writeOK(w, list)
 }
 
-// 导出带黄色重点列表头标记（#FFF2CC）的 17 列供应商分发表
+// 导出带黄色重点列表头标记（#FFF2CC）的 17 列供应商分发表（未覆盖的人工冲突行自动回填库内人工评级）
 func (s *Server) handleExportDistributionXlsx(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		OrgID int64                   `json:"orgId"`
-		Rows  []model.DistributionRow `json:"rows"`
+		OrgID       int64                   `json:"orgId"`
+		Rows        []model.DistributionRow `json:"rows"`
+		OverrideIDs []int64                 `json:"overrideIds"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
+	}
+	overrideSet := map[int64]bool{}
+	for _, id := range req.OverrideIDs {
+		overrideSet[id] = true
 	}
 	wb := excelize.NewFile()
 	defer wb.Close()
@@ -1126,7 +1224,7 @@ func (s *Server) handleExportDistributionXlsx(w http.ResponseWriter, r *http.Req
 		"序号", "平台", "是否失效数据", "账号昵称", "主页链接", "跨平台昵称重复", "小红书号/抖音号", "账号等级",
 		"粉丝总数", "作品总数", "审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因", "备注", "分发时间",
 	}
-	highlightIdx := []int{3, 4, 6, 7, 10, 11, 14, 15}
+	highlightIdx := []int{3, 4, 6, 7, 10, 11, 14, 15, 16}
 	baseStyle, _ := wb.NewStyle(&excelize.Style{
 		Font: &excelize.Font{Bold: true},
 		Fill: excelize.Fill{Type: "pattern", Color: []string{"E8EEF5"}, Pattern: 1},
@@ -1149,11 +1247,21 @@ func (s *Server) handleExportDistributionXlsx(w http.ResponseWriter, r *http.Req
 		if req.OrgID > 0 && (!row.Matched || row.MatchedOrgID != req.OrgID) {
 			continue
 		}
+		lvl := row.Level
+		audit := row.AuditStatus
+		rej := row.RejectReason
+		note := row.Note
+		if row.Conflict && row.CurrentRating != nil && !overrideSet[row.MatchedInternalID] {
+			lvl = row.CurrentRating.Level
+			audit = row.CurrentRating.AuditStatus
+			rej = row.CurrentRating.RejectReason
+			note = row.CurrentRating.Note
+		}
 		rn := strconv.Itoa(outRow)
 		vals := []string{
 			strconv.Itoa(outRow - 1), row.Platform, row.InvalidStatus, row.Nickname, row.Homepage,
-			row.DupAcrossPlatform, row.AccountID, row.Level, row.Followers, row.Works,
-			row.AuditStatus, row.DupStatus, row.SubmitTime, row.UploadStatus, row.RejectReason, row.Note, row.DistributeTime,
+			row.DupAcrossPlatform, row.AccountID, lvl, row.Followers, row.Works,
+			audit, row.DupStatus, row.SubmitTime, row.UploadStatus, rej, note, row.DistributeTime,
 		}
 		for i, v := range vals {
 			col, _ := excelize.ColumnNumberToName(i + 1)
@@ -1204,13 +1312,17 @@ func (s *Server) handleCustomerRatingHistory(w http.ResponseWriter, r *http.Requ
 
 func (s *Server) handleQuarkDashboardAnalytics(w http.ResponseWriter, r *http.Request) {
 	_, actorOrgID, _, _, global := s.currentActor(r)
+	q := r.URL.Query()
 	orgScope := int64(0)
 	if !global {
 		orgScope = actorOrgID
-	} else if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
+	} else if qOrg, _ := strconv.ParseInt(q.Get("orgId"), 10, 64); qOrg > 0 {
 		orgScope = qOrg
 	}
-	data, err := s.store.GetQuarkDashboardAnalytics(orgScope)
+	startDate := strings.TrimSpace(q.Get("startDate"))
+	endDate := strings.TrimSpace(q.Get("endDate"))
+	dateField := strings.TrimSpace(q.Get("dateField"))
+	data, err := s.store.GetQuarkDashboardAnalytics(orgScope, startDate, endDate, dateField)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取数据看板失败")
 		return
@@ -1240,7 +1352,7 @@ func (s *Server) handleQuarkReviewFilterOptions(w http.ResponseWriter, r *http.R
 
 func (s *Server) handleListQuarkHistoryRecords(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	platform := strings.TrimSpace(q.Get("platform"))
+	platform := quarknorm.NormalizePlatform(q.Get("platform"))
 	keyword := strings.TrimSpace(q.Get("keyword"))
 	page, _ := strconv.Atoi(q.Get("page"))
 	limit, _ := strconv.Atoi(q.Get("limit"))
@@ -1256,7 +1368,7 @@ func (s *Server) handleListQuarkHistoryRecords(w http.ResponseWriter, r *http.Re
 }
 
 func (s *Server) handleExportQuarkHistoryValidXlsx(w http.ResponseWriter, r *http.Request) {
-	platform := strings.TrimSpace(r.URL.Query().Get("platform"))
+	platform := quarknorm.NormalizePlatform(r.URL.Query().Get("platform"))
 	keyword := strings.TrimSpace(r.URL.Query().Get("keyword"))
 	items, _, err := s.store.ListQuarkHistoryRecords(platform, keyword, 1, 100000)
 	if err != nil {
@@ -1307,7 +1419,7 @@ func (s *Server) handleListQuarkOrgUsers(w http.ResponseWriter, r *http.Request)
 	}
 	filtered := make([]model.User, 0)
 	for _, u := range all {
-		if u.OrgID > 1 && u.Role != "admin" && (u.BizLine == "quark_supplier" || u.BizLine == "quark_account") {
+		if u.OrgID > 1 && u.Role != "admin" && (u.BizLine == "quark_supplier" || u.HasProject("quark_account")) {
 			filtered = append(filtered, u)
 		}
 	}
@@ -1316,6 +1428,8 @@ func (s *Server) handleListQuarkOrgUsers(w http.ResponseWriter, r *http.Request)
 
 func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) {
 	actorID, actorOrgID, _, _, global := s.currentActor(r)
+	actorUser, _ := s.store.GetUserByID(actorID)
+	isPlatformAdmin := actorUser != nil && actorUser.Role == "admin"
 	var req struct {
 		model.User
 		Password string `json:"password"`
@@ -1331,6 +1445,7 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		req.OrgID = actorOrgID
+		req.DeptCode = "supplier"
 		req.BizLine = "quark_supplier"
 		req.Department = "夸克引入供应商"
 		if id > 0 {
@@ -1343,25 +1458,102 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 				writeErr(w, http.StatusBadRequest, "不能停用自身账号")
 				return
 			}
-			if id == actorID || existing.Role == "biz_lead" {
+			if existing.Role == "biz_lead" && id != actorID {
+				writeErr(w, http.StatusForbidden, "供应商机构管理员无权修改同级管理员账号")
+				return
+			}
+			if id == actorID {
 				req.Role = existing.Role
-			} else {
+			} else if req.Role != "biz_auditor" {
 				req.Role = "biz_uploader"
 			}
+			// 严禁外部供应商通过请求体注入其他业务子项目权限
+			keptScopes := model.NormalizeSupplierProjects(existing.ProjectScopes, existing.BizLine)
+			if len(keptScopes) == 0 {
+				keptScopes = []string{"quark_account"}
+			}
+			req.AllowedProjects = keptScopes
+			req.ProjectScopes = strings.Join(keptScopes, ",")
+			if len(keptScopes) == 1 && keptScopes[0] == "quark_account" {
+				req.BizLine = "quark_supplier"
+			} else {
+				req.BizLine = keptScopes[0]
+			}
 		} else {
-			req.Role = "biz_uploader"
+			if req.Role != "biz_auditor" {
+				req.Role = "biz_uploader"
+			}
+			req.AllowedProjects = []string{"quark_account"}
+			req.ProjectScopes = "quark_account"
 		}
 	} else {
-		if req.OrgID > 1 {
-			req.BizLine = "quark_supplier"
-			if req.Department == "" {
-				req.Department = "夸克引入供应商"
-			}
-			if req.Role != "biz_lead" && req.Role != "biz_uploader" {
-				req.Role = "biz_uploader"
-			}
-		} else {
+		if req.OrgID <= 1 {
 			writeErr(w, http.StatusBadRequest, "请选择归属合作供应商机构")
+			return
+		}
+		orgObj, oErr := s.store.GetOrgByID(req.OrgID)
+		if oErr != nil || orgObj == nil || !orgObj.HasProject("quark_account") {
+			writeErr(w, http.StatusBadRequest, "目标供应商机构不存在或未签约夸克引入业务")
+			return
+		}
+		var existing *model.User
+		if id > 0 {
+			ex, eErr := s.store.GetUserByID(id)
+			if eErr != nil || ex == nil || ex.Role == "admin" || ex.OrgID <= 1 {
+				writeErr(w, http.StatusForbidden, "无权通过供应商成员接口修改平台超管或内部员工账号")
+				return
+			}
+			if !isPlatformAdmin && !ex.HasProject("quark_account") && ex.BizLine != "quark_supplier" {
+				writeErr(w, http.StatusForbidden, "无权修改其他业务部供应商成员")
+				return
+			}
+			existing = ex
+		}
+
+		if len(req.AllowedProjects) > 0 && strings.TrimSpace(req.ProjectScopes) == "" {
+			req.ProjectScopes = strings.Join(req.AllowedProjects, ",")
+		}
+		requested := model.NormalizeSupplierProjects(req.ProjectScopes, "quark_account")
+		validProjs := make([]string, 0, len(requested))
+		for _, p := range requested {
+			if !orgObj.HasProject(p) {
+				continue
+			}
+			if !isPlatformAdmin && (actorUser == nil || !actorUser.HasProject(p)) {
+				continue
+			}
+			validProjs = append(validProjs, p)
+		}
+		if existing != nil && !isPlatformAdmin {
+			for _, p := range existing.AllowedProjects {
+				if (actorUser == nil || !actorUser.HasProject(p)) && orgObj.HasProject(p) {
+					validProjs = append(validProjs, p)
+				}
+			}
+			validProjs = model.NormalizeSupplierProjects(strings.Join(validProjs, ","), "")
+		}
+		if len(validProjs) == 0 {
+			validProjs = []string{"quark_account"}
+		}
+		req.DeptCode = "supplier"
+		req.AllowedProjects = validProjs
+		req.ProjectScopes = strings.Join(validProjs, ",")
+		if len(validProjs) == 1 && validProjs[0] == "quark_account" {
+			req.BizLine = "quark_supplier"
+		} else {
+			req.BizLine = validProjs[0]
+		}
+		if req.Department == "" {
+			req.Department = "夸克引入供应商"
+		}
+		if req.Role != "biz_lead" && req.Role != "biz_auditor" && req.Role != "biz_uploader" {
+			req.Role = "biz_uploader"
+		}
+	}
+	if req.GroupID > 0 {
+		ok, gErr := s.store.ValidateGroupForOrg(req.GroupID, req.OrgID)
+		if gErr != nil || !ok {
+			writeErr(w, http.StatusBadRequest, "所选二级作业小组不属于目标供应商机构")
 			return
 		}
 	}
@@ -1386,7 +1578,7 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 	}
 	created, err := s.store.CreateUser(req.User, req.Password)
 	if err != nil {
-		if strings.Contains(err.Error(), "UNIQUE") {
+		if store.IsUniqueViolation(err) {
 			writeErr(w, http.StatusBadRequest, "该登录账号已存在")
 			return
 		}
@@ -1397,7 +1589,9 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleResetQuarkOrgUserPassword(w http.ResponseWriter, r *http.Request) {
-	_, actorOrgID, _, _, global := s.currentActor(r)
+	actorID, actorOrgID, _, _, global := s.currentActor(r)
+	actorUser, _ := s.store.GetUserByID(actorID)
+	isPlatformAdmin := actorUser != nil && actorUser.Role == "admin"
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	var req struct {
 		NewPassword string `json:"newPassword"`
@@ -1407,35 +1601,54 @@ func (s *Server) handleResetQuarkOrgUserPassword(w http.ResponseWriter, r *http.
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" {
+	if err != nil || target == nil || target.Role == "admin" || target.OrgID <= 1 {
 		writeErr(w, http.StatusForbidden, "无权重置该账号密码")
 		return
 	}
-	if !global && target.OrgID != actorOrgID {
-		writeErr(w, http.StatusForbidden, "无权重置其他机构成员密码")
+	if !isPlatformAdmin && !target.HasProject("quark_account") && target.BizLine != "quark_supplier" {
+		writeErr(w, http.StatusForbidden, "无权跨业务重置其他部门供应商密码")
+		return
+	}
+	if !global && (target.OrgID != actorOrgID || (target.Role == "biz_lead" && target.ID != actorID)) {
+		writeErr(w, http.StatusForbidden, "无权重置其他机构或同级管理员密码")
 		return
 	}
 	if err := s.store.UpdateUserPassword(id, req.NewPassword); err != nil {
 		writeErr(w, http.StatusInternalServerError, "重置密码失败")
 		return
 	}
+	s.limiter.clearUsername(target.Username)
 	writeOK(w, nil)
 }
 
 func (s *Server) handleDeleteQuarkOrgUser(w http.ResponseWriter, r *http.Request) {
 	actorID, actorOrgID, _, _, global := s.currentActor(r)
+	actorUser, _ := s.store.GetUserByID(actorID)
+	isPlatformAdmin := actorUser != nil && actorUser.Role == "admin"
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if id == actorID {
 		writeErr(w, http.StatusBadRequest, "不能删除当前登录账号")
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" {
+	if err != nil || target == nil || target.Role == "admin" || target.OrgID <= 1 {
 		writeErr(w, http.StatusForbidden, "无权删除该账号")
 		return
 	}
-	if !global && target.OrgID != actorOrgID {
-		writeErr(w, http.StatusForbidden, "无权删除其他机构成员")
+	if !isPlatformAdmin && !target.HasProject("quark_account") && target.BizLine != "quark_supplier" {
+		writeErr(w, http.StatusForbidden, "无权跨业务删除其他部门供应商账号")
+		return
+	}
+	if !isPlatformAdmin {
+		for _, p := range target.AllowedProjects {
+			if actorUser == nil || !actorUser.HasProject(p) {
+				writeErr(w, http.StatusForbidden, "该成员同时服务其他业务部门，仅平台超管可删除")
+				return
+			}
+		}
+	}
+	if !global && (target.OrgID != actorOrgID || target.Role == "biz_lead") {
+		writeErr(w, http.StatusForbidden, "无权删除其他机构或同级管理员账号")
 		return
 	}
 	if err := s.store.DeleteUser(id); err != nil {

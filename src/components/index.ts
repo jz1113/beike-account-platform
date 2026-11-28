@@ -1,5 +1,13 @@
 import { AvatarDropdown } from './RightContent/AvatarDropdown';
 
+export type { AiVendorMeta } from './AiVendorLogo';
+export {
+  AI_VENDOR_CATALOG,
+  AI_VENDOR_OPTIONS,
+  AiChannelLogo,
+  AiVendorLogo,
+  resolveAiVendor,
+} from './AiVendorLogo';
 export type {
   BiConversionFunnelProps,
   BiDonutChartProps,

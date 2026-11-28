@@ -1,4 +1,11 @@
-import { InboxOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  ArrowDownOutlined,
+  ArrowUpOutlined,
+  DeleteOutlined,
+  InboxOutlined,
+  PlusOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import { PageContainer, ProCard } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { history } from '@umijs/max';
@@ -8,6 +15,7 @@ import {
   Button,
   Card,
   Col,
+  DatePicker,
   Drawer,
   Flex,
   Input,
@@ -24,7 +32,7 @@ import {
   Typography,
   Upload,
 } from 'antd';
-import dayjs from 'dayjs';
+import dayjs, { type Dayjs } from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import {
@@ -120,11 +128,26 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
   const [dedupFile, setDedupFile] = useState<File | null>(null);
   const [dedupBusy, setDedupBusy] = useState(false);
 
+  type EditableTemplateColumn = ImportTemplateColumn & { _uid: string };
+
+  let tplColSeq = 1;
+  function withUid(c: ImportTemplateColumn): EditableTemplateColumn {
+    return { ...c, _uid: `tpl-col-${tplColSeq++}` };
+  }
+
   // ---------- 4. 夸克官方授权库状态 ----------
   const [libPlatform, setLibPlatform] = useState('');
   const [libLinked, setLibLinked] = useState('');
+  const [libChannelResult, setLibChannelResult] = useState('');
+  const [libSubmitRange, setLibSubmitRange] = useState<
+    [Dayjs | null, Dayjs | null] | null
+  >(null);
+  const [libLinkedRange, setLibLinkedRange] = useState<
+    [Dayjs | null, Dayjs | null] | null
+  >(null);
   const [libKeyword, setLibKeyword] = useState('');
   const [libPage, setLibPage] = useState(1);
+  const [libUploading, setLibUploading] = useState(false);
 
   // ---------- 5. 准入规则设置状态 ----------
   const [rulesForm, setRulesForm] = useState<QuarkAdmissionSettings>({
@@ -137,7 +160,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
 
   // ---------- 6. 导入模板配置状态 ----------
   const [editingTpl, setEditingTpl] = useState<ImportTemplateInfo | null>(null);
-  const [tplCols, setTplCols] = useState<ImportTemplateColumn[]>([]);
+  const [tplCols, setTplCols] = useState<EditableTemplateColumn[]>([]);
   const [tplFile, setTplFile] = useState<File | null>(null);
   const [tplSaving, setTplSaving] = useState(false);
 
@@ -170,11 +193,29 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
       (activeTab === 'databank' && databankTab === 'history'),
   });
 
+  const libSubmitStart = libSubmitRange?.[0]
+    ? libSubmitRange[0].format('YYYY-MM-DD')
+    : undefined;
+  const libSubmitEnd = libSubmitRange?.[1]
+    ? libSubmitRange[1].format('YYYY-MM-DD')
+    : undefined;
+  const libLinkedStart = libLinkedRange?.[0]
+    ? libLinkedRange[0].format('YYYY-MM-DD')
+    : undefined;
+  const libLinkedEnd = libLinkedRange?.[1]
+    ? libLinkedRange[1].format('YYYY-MM-DD')
+    : undefined;
+
   const { data: libPageData, isLoading: libLoading } = useQuery({
     queryKey: [
       'quark-auth-library',
       libPlatform,
       libLinked,
+      libChannelResult,
+      libSubmitStart,
+      libSubmitEnd,
+      libLinkedStart,
+      libLinkedEnd,
       libKeyword,
       libPage,
     ],
@@ -182,6 +223,11 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
       novelApi.listQuarkLibraryPaged({
         platform: libPlatform || undefined,
         linked: libLinked || undefined,
+        channelResult: libChannelResult || undefined,
+        submitStart: libSubmitStart,
+        submitEnd: libSubmitEnd,
+        linkedStart: libLinkedStart,
+        linkedEnd: libLinkedEnd,
         keyword: libKeyword || undefined,
         page: libPage,
         pageSize: 50,
@@ -192,6 +238,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
   });
   const libItems = libPageData?.items || [];
   const libTotal = libPageData?.total ?? 0;
+  const libSummary = libPageData?.summary;
 
   const { data: serverRules } = useQuery({
     queryKey: ['quark-settings'],
@@ -400,7 +447,9 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                       });
                       setDistSynced(true);
                       message.success(
-                        `已同步落库 ${b.synced} 条账号客户评级结果`,
+                        b.skippedUnexported
+                          ? `已同步落库 ${b.synced} 条已交付账号（跳过 ${b.skippedUnexported} 条未导出账号）`
+                          : `已同步落库 ${b.synced} 条账号客户评级结果`,
                       );
                       await Promise.all([
                         queryClient.invalidateQueries({
@@ -410,7 +459,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                           queryKey: ['quark-accounts-list'],
                         }),
                         queryClient.invalidateQueries({
-                          queryKey: ['quark-dashboard-analytics'],
+                          queryKey: ['quarkDashboardAnalytics'],
                         }),
                       ]);
                     } finally {
@@ -452,6 +501,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                       {
                         orgId: distExportOrgId,
                         rows: distRows,
+                        overrideIds,
                       },
                       `${orgLabel}_客户评级分发表_${distSummary.currentBeijingDay}.xlsx`,
                     );
@@ -1289,7 +1339,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 key="edit"
                 onClick={() => {
                   setEditingTpl(tpl);
-                  setTplCols(tpl.columns.map((c) => ({ ...c })));
+                  setTplCols(tpl.columns.map((c) => withUid(c)));
                   setTplFile(null);
                 }}
               >
@@ -1552,6 +1602,16 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             >
               导出历史数据
             </Button>
+            <Button
+              onClick={() =>
+                void downloadWithAuth(
+                  '/api/quark/rejections.xlsx?kind=HISTORY',
+                  '历史库导入异常明细.xlsx',
+                )
+              }
+            >
+              下载异常明细
+            </Button>
             <Button onClick={() => setDedupModalOpen(true)}>
               只读批量查重
             </Button>
@@ -1592,16 +1652,62 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             </Upload>
           </Space>
         ) : (
-          <Button
-            onClick={() =>
-              void downloadWithAuth(
-                '/api/quark/library.xlsx',
-                `夸克官方授权库_${dayjs().format('YYYYMMDD')}.xlsx`,
-              )
-            }
-          >
-            导出官方库
-          </Button>
+          <Space wrap size={8}>
+            <Upload
+              accept=".xlsx,.csv"
+              showUploadList={false}
+              disabled={libUploading}
+              beforeUpload={(file) => {
+                void (async () => {
+                  setLibUploading(true);
+                  try {
+                    const b = await novelApi.importQuarkCustomerFile(file);
+                    message.success(
+                      `客户授权表同步完成：命中 ${b.matched} 条，待认领 ${b.createdCount} 条`,
+                    );
+                    await Promise.all([
+                      queryClient.invalidateQueries({
+                        queryKey: ['quark-auth-library'],
+                      }),
+                      queryClient.invalidateQueries({
+                        queryKey: ['quark-auths'],
+                      }),
+                      queryClient.invalidateQueries({
+                        queryKey: ['quark-summary'],
+                      }),
+                    ]);
+                  } finally {
+                    setLibUploading(false);
+                  }
+                })();
+                return false;
+              }}
+            >
+              <Button type="primary" loading={libUploading}>
+                上传客户授权表 (.xlsx / .csv)
+              </Button>
+            </Upload>
+            <Button
+              onClick={() => {
+                const p = new URLSearchParams();
+                if (libPlatform) p.set('platform', libPlatform);
+                if (libLinked) p.set('linked', libLinked);
+                if (libChannelResult) p.set('channelResult', libChannelResult);
+                if (libSubmitStart) p.set('submitStart', libSubmitStart);
+                if (libSubmitEnd) p.set('submitEnd', libSubmitEnd);
+                if (libLinkedStart) p.set('linkedStart', libLinkedStart);
+                if (libLinkedEnd) p.set('linkedEnd', libLinkedEnd);
+                if (libKeyword.trim()) p.set('keyword', libKeyword.trim());
+                const qs = p.toString();
+                void downloadWithAuth(
+                  `/api/quark/library.xlsx${qs ? `?${qs}` : ''}`,
+                  `夸克官方授权库_${dayjs().format('YYYYMMDD')}.xlsx`,
+                );
+              }}
+            >
+              导出官方库
+            </Button>
+          </Space>
         )}
       </Flex>
 
@@ -1713,14 +1819,46 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               {
                 title: '导入批次文件',
                 dataIndex: 'filename',
-                width: 200,
+                width: 190,
                 ellipsis: true,
+              },
+              {
+                title: '导入时间',
+                dataIndex: 'createdAt',
+                width: 150,
+                render: (v: number) =>
+                  v ? dayjs(v).format('YYYY-MM-DD HH:mm') : '-',
               },
             ]}
           />
         </>
       ) : (
         <>
+          {libSummary && (
+            <Flex wrap gap={8} style={{ padding: '8px 0 6px' }}>
+              <Tag color="blue" style={{ margin: 0 }}>
+                总档案 {libSummary.total.toLocaleString()}
+              </Tag>
+              <Tag color="cyan" style={{ margin: 0 }}>
+                已关联 {libSummary.linkedCount.toLocaleString()}
+              </Tag>
+              <Tag style={{ margin: 0 }}>
+                待关联 {libSummary.pendingLink.toLocaleString()}
+              </Tag>
+              <Tag color="success" style={{ margin: 0 }}>
+                授权成功 {libSummary.authSuccess.toLocaleString()}
+              </Tag>
+              <Tag color="processing" style={{ margin: 0 }}>
+                授权中 {libSummary.authPending.toLocaleString()}
+              </Tag>
+              <Tag color="error" style={{ margin: 0 }}>
+                授权失败 {libSummary.authFailed.toLocaleString()}
+              </Tag>
+              <Tag color="warning" style={{ margin: 0 }}>
+                解除授权 {libSummary.authRevoked.toLocaleString()}
+              </Tag>
+            </Flex>
+          )}
           <Flex
             justify="space-between"
             align="center"
@@ -1733,7 +1871,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
           >
             <Space wrap size={8}>
               <Select
-                style={{ width: 125 }}
+                style={{ width: 115 }}
                 value={libPlatform}
                 onChange={(v) => {
                   setLibPlatform(v);
@@ -1746,7 +1884,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 ]}
               />
               <Select
-                style={{ width: 125 }}
+                style={{ width: 115 }}
                 value={libLinked}
                 onChange={(v) => {
                   setLibLinked(v);
@@ -1758,8 +1896,39 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                   { label: '待关联', value: 'pending' },
                 ]}
               />
+              <Select
+                style={{ width: 120 }}
+                value={libChannelResult}
+                onChange={(v) => {
+                  setLibChannelResult(v);
+                  setLibPage(1);
+                }}
+                options={[
+                  { label: '全部结果', value: '' },
+                  { label: '授权成功', value: '授权成功' },
+                  { label: '授权中', value: '授权中' },
+                  { label: '授权失败', value: '授权失败' },
+                  { label: '解除授权', value: '解除授权' },
+                ]}
+              />
+              <DatePicker.RangePicker
+                placeholder={['提交授权起', '提交授权止']}
+                value={libSubmitRange}
+                onChange={(vals) => {
+                  setLibSubmitRange(vals);
+                  setLibPage(1);
+                }}
+              />
+              <DatePicker.RangePicker
+                placeholder={['后台关联起', '后台关联止']}
+                value={libLinkedRange}
+                onChange={(vals) => {
+                  setLibLinkedRange(vals);
+                  setLibPage(1);
+                }}
+              />
               <Input
-                style={{ width: 250 }}
+                style={{ width: 220 }}
                 allowClear
                 placeholder="搜索夸克名 / 外站作者 / 主页"
                 prefix={<SearchOutlined />}
@@ -1929,6 +2098,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
         title="只读批量查重工具（全库比对 · 不入库）"
         open={dedupModalOpen}
         width={640}
+        centered
         destroyOnHidden
         footer={null}
         onCancel={() => setDedupModalOpen(false)}
@@ -2015,7 +2185,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
         title={
           editingTpl ? `配置模板表头映射：${editingTpl.title}` : '配置模板'
         }
-        size={600}
+        size={680}
         open={Boolean(editingTpl)}
         onClose={() => setEditingTpl(null)}
         extra={
@@ -2024,11 +2194,48 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             loading={tplSaving}
             onClick={async () => {
               if (!editingTpl) return;
+              const trimmedCols = tplCols.map((c) => ({
+                field: c.field,
+                header: c.header.trim(),
+              }));
+              if (trimmedCols.length === 0) {
+                message.error('模板至少需要保留 1 列');
+                return;
+              }
+              const seenH = new Set<string>();
+              const boundFields = new Set<string>();
+              for (let i = 0; i < trimmedCols.length; i += 1) {
+                const c = trimmedCols[i];
+                if (!c.header) {
+                  message.error(`第 ${i + 1} 列表头名称不能为空`);
+                  return;
+                }
+                const lh = c.header.toLowerCase();
+                if (seenH.has(lh)) {
+                  message.error(`列名重复：${c.header}`);
+                  return;
+                }
+                seenH.add(lh);
+                if (c.field) {
+                  if (boundFields.has(c.field)) {
+                    message.error(`系统字段「${c.field}」不能重复绑定`);
+                    return;
+                  }
+                  boundFields.add(c.field);
+                }
+              }
+              const missingReq = editingTpl.requiredFields.filter(
+                (rf) => !boundFields.has(rf),
+              );
+              if (missingReq.length > 0) {
+                message.error(`缺少必填系统字段：${missingReq.join('、')}`);
+                return;
+              }
               setTplSaving(true);
               try {
                 const res = await novelApi.publishImportTemplate(
                   editingTpl.kind,
-                  tplCols,
+                  trimmedCols,
                   tplFile,
                 );
                 message.success(`已发布模板新版本 v${res.version}`);
@@ -2047,66 +2254,179 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
       >
         {editingTpl && (
           <Flex vertical gap={14}>
-            <Upload
-              accept=".xlsx"
-              showUploadList={false}
-              beforeUpload={(f) => {
-                void (async () => {
-                  const res = await novelApi.inspectImportTemplate(
-                    editingTpl.kind,
-                    f,
-                  );
-                  setTplFile(f);
-                  setTplCols(res.columns);
-                  message.success(`已读取工作簿首行 ${res.columns.length} 列`);
-                })();
-                return false;
-              }}
-            >
-              <Button>上传自定义空白 .xlsx 自动识别首行表头</Button>
-            </Upload>
+            <Flex justify="space-between" align="center" wrap gap={8}>
+              <Upload
+                accept=".xlsx"
+                showUploadList={false}
+                beforeUpload={(f) => {
+                  void (async () => {
+                    const res = await novelApi.inspectImportTemplate(
+                      editingTpl.kind,
+                      f,
+                    );
+                    setTplFile(f);
+                    setTplCols(res.columns.map((c) => withUid(c)));
+                    message.success(
+                      `已读取工作簿首行 ${res.columns.length} 列`,
+                    );
+                  })();
+                  return false;
+                }}
+              >
+                <Button>上传自定义空白 .xlsx 自动识别首行表头</Button>
+              </Upload>
+              <Button
+                icon={<PlusOutlined />}
+                onClick={() => {
+                  setTplFile(null);
+                  setTplCols((prev) => [
+                    ...prev,
+                    withUid({ field: '', header: '' }),
+                  ]);
+                }}
+              >
+                添加列名
+              </Button>
+            </Flex>
 
-            <Table<ImportTemplateColumn>
+            <Flex wrap gap={6} align="center">
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                必填字段校验：
+              </Text>
+              {editingTpl.requiredFields.map((rf) => {
+                const bound = tplCols.some((c) => c.field === rf);
+                return (
+                  <Tag
+                    key={rf}
+                    color={bound ? 'success' : 'error'}
+                    style={{ margin: 0 }}
+                  >
+                    {rf}
+                    {bound ? ' ✓' : ' (未绑定)'}
+                  </Tag>
+                );
+              })}
+            </Flex>
+
+            <Table<EditableTemplateColumn>
               size="small"
-              rowKey={(r) => `${r.field}-${r.header}`}
+              rowKey="_uid"
               pagination={false}
               dataSource={tplCols}
               columns={[
+                {
+                  title: '序号',
+                  width: 52,
+                  render: (_, __, idx) => idx + 1,
+                },
                 {
                   title: 'Excel 表头名称',
                   render: (_, r, idx) => (
                     <Input
                       value={r.header}
+                      placeholder="请输入列名"
                       onChange={(e) => {
-                        const next = [...tplCols];
-                        next[idx] = { ...next[idx], header: e.target.value };
-                        setTplCols(next);
+                        const val = e.target.value;
+                        setTplFile(null);
+                        setTplCols((prev) =>
+                          prev.map((item, i) =>
+                            i === idx ? { ...item, header: val } : item,
+                          ),
+                        );
                       }}
                     />
                   ),
                 },
                 {
                   title: '绑定系统字段',
-                  width: 210,
-                  render: (_, r, idx) => (
-                    <Select
-                      style={{ width: '100%' }}
-                      value={r.field}
-                      onChange={(val) => {
-                        const next = [...tplCols];
-                        next[idx] = { ...next[idx], field: val };
-                        setTplCols(next);
-                      }}
-                      options={[
-                        { label: '不绑定（忽略列）', value: '' },
-                        ...editingTpl.systemFields.map((sf) => ({
-                          label: editingTpl.requiredFields.includes(sf)
-                            ? `${sf}（必填）`
-                            : sf,
-                          value: sf,
-                        })),
-                      ]}
-                    />
+                  width: 200,
+                  render: (_, r, idx) => {
+                    const usedByOthers = new Set(
+                      tplCols
+                        .filter((_, i) => i !== idx)
+                        .map((c) => c.field)
+                        .filter(Boolean),
+                    );
+                    return (
+                      <Select
+                        style={{ width: '100%' }}
+                        value={r.field}
+                        onChange={(val) => {
+                          setTplCols((prev) =>
+                            prev.map((item, i) =>
+                              i === idx ? { ...item, field: val } : item,
+                            ),
+                          );
+                        }}
+                        options={[
+                          { label: '不绑定（忽略列）', value: '' },
+                          ...editingTpl.systemFields.map((sf) => ({
+                            label: editingTpl.requiredFields.includes(sf)
+                              ? `${sf}（必填）`
+                              : sf,
+                            value: sf,
+                            disabled: usedByOthers.has(sf),
+                          })),
+                        ]}
+                      />
+                    );
+                  },
+                },
+                {
+                  title: '列序 / 操作',
+                  width: 112,
+                  render: (_, __, idx) => (
+                    <Space size={4}>
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<ArrowUpOutlined />}
+                        disabled={idx === 0}
+                        onClick={() => {
+                          setTplFile(null);
+                          setTplCols((prev) => {
+                            if (idx <= 0) return prev;
+                            const next = [...prev];
+                            [next[idx - 1], next[idx]] = [
+                              next[idx],
+                              next[idx - 1],
+                            ];
+                            return next;
+                          });
+                        }}
+                      />
+                      <Button
+                        size="small"
+                        type="text"
+                        icon={<ArrowDownOutlined />}
+                        disabled={idx === tplCols.length - 1}
+                        onClick={() => {
+                          setTplFile(null);
+                          setTplCols((prev) => {
+                            if (idx >= prev.length - 1) return prev;
+                            const next = [...prev];
+                            [next[idx], next[idx + 1]] = [
+                              next[idx + 1],
+                              next[idx],
+                            ];
+                            return next;
+                          });
+                        }}
+                      />
+                      <Button
+                        size="small"
+                        type="text"
+                        danger
+                        icon={<DeleteOutlined />}
+                        disabled={tplCols.length <= 1}
+                        onClick={() => {
+                          setTplFile(null);
+                          setTplCols((prev) =>
+                            prev.filter((_, i) => i !== idx),
+                          );
+                        }}
+                      />
+                    </Space>
                   ),
                 },
               ]}
@@ -2119,11 +2439,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
 
   if (embedded) return inner;
   return (
-    <PageContainer
-      header={{
-        title: '数据库与规则',
-      }}
-    >
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
       {inner}
     </PageContainer>
   );

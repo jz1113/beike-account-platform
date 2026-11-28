@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -57,6 +58,7 @@ func scanQuarkAuth(scanner interface{ Scan(dest ...any) error }) (model.QuarkAut
 		&q.ScreenshotURL, &q.AuditStatus, &q.AuditNote, &q.Source, &q.CreatedAt, &q.UpdatedAt,
 	)
 	q.AccountLevelManual = manual == 1
+	q.ScreenshotURL = ""
 	q.PlatformAuth = computePlatformAuth(q.Platform, q.AuthDouyin, q.AuthXiaohongshu)
 	return q, err
 }
@@ -86,7 +88,7 @@ func buildQuarkAuthWhere(f QuarkAuthFilter) (string, []any) {
 	}
 	if f.Platform != "" {
 		conds = append(conds, "platform = ?")
-		args = append(args, f.Platform)
+		args = append(args, quarknorm.NormalizePlatform(f.Platform))
 	}
 	if f.Nature != "" {
 		conds = append(conds, "nature = ?")
@@ -255,11 +257,13 @@ func (s *Store) ListQuarkAuthEvents(authID int64) ([]model.QuarkAuthEvent, error
 
 // SaveQuarkAuth 保存或更新单条夸克授权档案，并自动与「高价值池」「官方授权库」「客户评级校准库」碰撞对齐
 func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (created bool, err error) {
+	s.quarkAuthMu.Lock()
+	defer s.quarkAuthMu.Unlock()
 	plat, canonical, extID, normErr := quarknorm.NormalizeHomepage(item.Homepage, false)
 	if normErr != nil {
 		return false, normErr
 	}
-	if item.Platform != "" && item.Platform != plat {
+	if item.Platform != "" && quarknorm.NormalizePlatform(item.Platform) != plat {
 		return false, errors.New("所选平台与主页链接域名不匹配")
 	}
 	if quarknorm.ContainsEmoji(item.QuarkNickname) || quarknorm.ContainsEmoji(item.ExternalNickname) {
@@ -275,6 +279,26 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 	if item.OrgID <= 0 {
 		item.OrgID = 1
 	}
+	if item.Source == "" {
+		item.Source = "SUPPLIER"
+	}
+	if item.Source == "SUPPLIER" {
+		if item.OrgID <= 1 && item.SupplierName == "" {
+			return false, errors.New("请选择归属合作供应商机构")
+		}
+		if item.OrgID > 1 {
+			orgObj, oErr := s.GetOrgByID(item.OrgID)
+			if oErr != nil || orgObj == nil || !orgObj.Active {
+				return false, errors.New("所属合作机构已停用或不存在，暂停登记")
+			}
+			if strings.TrimSpace(item.SupplierName) == "" {
+				item.SupplierName = orgObj.Name
+			}
+		}
+		if strings.TrimSpace(item.Reporter) == "" || strings.TrimSpace(item.QuarkNickname) == "" || strings.TrimSpace(item.QuarkID) == "" || strings.TrimSpace(item.ExternalNickname) == "" || strings.TrimSpace(item.ExternalID) == "" {
+			return false, errors.New("建联人、夸克昵称、夸克ID、外站昵称、外站ID均为必填项")
+		}
+	}
 	if strings.TrimSpace(item.SupplierName) == "" {
 		_ = s.db.QueryRow(`SELECT name FROM quark_orgs WHERE id = ?`, item.OrgID).Scan(&item.SupplierName)
 	}
@@ -284,11 +308,29 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 	if item.AuditStatus == "" {
 		item.AuditStatus = "approved"
 	}
-	if item.Source == "" {
-		item.Source = "SUPPLIER"
-	}
 	if strings.TrimSpace(item.SubmitAuthAt) == "" {
-		item.SubmitAuthAt = time.Now().Format("2006-01-02 15:04:05")
+		item.SubmitAuthAt = time.Now().In(quarknorm.BeijingLocation()).Format("2006-01-02 15:04:05")
+	} else {
+		subNorm, ok := quarknorm.NormalizeBeijingDateTime(item.SubmitAuthAt)
+		if !ok {
+			return false, errors.New("提交授权时间格式无法识别")
+		}
+		item.SubmitAuthAt = subNorm
+	}
+	if strings.TrimSpace(item.LinkedAt) != "" {
+		linkNorm, ok := quarknorm.NormalizeBeijingDateTime(item.LinkedAt)
+		if !ok {
+			return false, errors.New("关联时间格式无法识别")
+		}
+		item.LinkedAt = linkNorm
+	}
+
+	// 校验全局 quark_id 唯一性（同一夸克 ID 不可绑定不同外站主页）
+	if qid := strings.TrimSpace(item.QuarkID); qid != "" {
+		var conflictURL string
+		if cErr := s.db.QueryRow(`SELECT url_key FROM quark_authorizations WHERE quark_id = ? AND url_key <> ? LIMIT 1`, qid, item.URLKey).Scan(&conflictURL); cErr == nil && conflictURL != "" {
+			return false, errors.New("该夸克ID已被其他外站主页档案占用，请核对后重试")
+		}
 	}
 
 	// 1. 自动匹配高价值池
@@ -344,41 +386,37 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 	var existingID, existingOrgID int64
 	var manualLock int
 	var curLevel string
-	qErr := s.db.QueryRow(`
+	_ = s.db.QueryRow(`
 		SELECT id, org_id, account_level_manual, account_level
 		FROM quark_authorizations
-		WHERE platform = ? AND url_key = ? AND nature = ?
-		LIMIT 1`, item.Platform, item.URLKey, item.Nature).Scan(&existingID, &existingOrgID, &manualLock, &curLevel)
-
-	if qErr == sql.ErrNoRows {
-		// 同样检查是否存在未认领的客户表单独建档记录（nature=''）并直接认领
-		_ = s.db.QueryRow(`SELECT id, org_id, account_level_manual, account_level FROM quark_authorizations WHERE platform = ? AND url_key = ? AND nature = '' LIMIT 1`, item.Platform, item.URLKey).Scan(&existingID, &existingOrgID, &manualLock, &curLevel)
-	}
+		WHERE platform = ? AND url_key = ?
+		ORDER BY CASE WHEN org_id = 0 THEN 1 ELSE 0 END ASC, id ASC LIMIT 1`, item.Platform, item.URLKey).Scan(&existingID, &existingOrgID, &manualLock, &curLevel)
 
 	if existingID > 0 && existingOrgID > 1 && item.OrgID > 1 && existingOrgID != item.OrgID {
 		return false, errors.New("该达人主页已由其他合作机构登记建档，不可跨机构覆盖")
 	}
+	// 业务明确不留存夸克私信截图
+	item.ScreenshotURL = ""
 
 	if existingID == 0 {
-		res, execErr := s.db.Exec(`
+		newID, execErr := s.db.InsertReturningID(`
 			INSERT INTO quark_authorizations (
 				org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform,
 				external_nickname, external_id, homepage, url_key, supplier_level,
 				submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
 				customer_level, account_level, account_level_manual, screenshot_url,
 				audit_status, audit_note, source, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
 			item.OrgID, item.SupplierName, item.Nature, item.Reporter, item.QuarkNickname, item.QuarkID,
 			item.Domain, item.Platform, item.ExternalNickname, item.ExternalID, item.Homepage, item.URLKey,
 			item.SupplierLevel, item.SubmitAuthAt, item.LinkedAt, item.AuthDouyin, item.AuthXiaohongshu,
 			item.AuthDianping, item.AuthCtrip, item.CustomerLevel, item.AccountLevel,
-			boolToInt(item.AccountLevelManual), item.ScreenshotURL, item.AuditStatus, item.AuditNote,
+			boolToInt(item.AccountLevelManual), item.AuditStatus, item.AuditNote,
 			item.Source, now, now,
 		)
 		if execErr != nil {
 			return false, execErr
 		}
-		newID, _ := res.LastInsertId()
 		s.recordQuarkAuthEvent(newID, actorName, "登记入库", item.SupplierName+" 登记 "+item.Platform+" 档案")
 		return true, nil
 	}
@@ -407,7 +445,7 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 			auth_ctrip = CASE WHEN ? <> '' THEN ? ELSE auth_ctrip END,
 			customer_level = CASE WHEN ? <> '' THEN ? ELSE customer_level END,
 			account_level = ?,
-			screenshot_url = CASE WHEN ? <> '' THEN ? ELSE screenshot_url END,
+			screenshot_url = '',
 			updated_at = ?
 		WHERE id = ?`,
 		item.OrgID, item.OrgID,
@@ -428,167 +466,263 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 		item.AuthCtrip, item.AuthCtrip,
 		item.CustomerLevel, item.CustomerLevel,
 		finalLevel,
-		item.ScreenshotURL, item.ScreenshotURL,
 		now, existingID,
 	)
 	s.recordQuarkAuthEvent(existingID, actorName, "档案更新", "自动认领或更新授权信息")
 	return false, execErr
 }
 
-// SyncCustomerRowToQuark 同步官方客户授权表行：写入「夸克官方授权库」并无时间门槛覆盖匹配到的授权档案
+// SyncCustomerRowToQuark 同步单条官方客户授权表行
 func (s *Store) SyncCustomerRowToQuark(row model.QuarkAuthItem, batchID int64, filename, actorName string) (matched bool, err error) {
-	plat, canonical, extID, normErr := quarknorm.NormalizeHomepage(row.Homepage, false)
-	if normErr != nil {
-		return false, normErr
-	}
-	now := time.Now().UnixMilli()
+	m, _, _, err := s.SyncCustomerRowsChunk([]model.QuarkAuthItem{row}, batchID, filename, actorName)
+	return m > 0, err
+}
 
-	// 1. 无条件覆盖写入独立「夸克官方授权库」 quark_auth_library
-	_, libErr := s.db.Exec(`
-		INSERT INTO quark_auth_library (
-			platform, url_key, homepage, external_id, account_name, author_name, domain,
-			customer_level, submit_auth_at, linked_at,
-			auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
-			batch_id, filename, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-		ON CONFLICT(platform, url_key) DO UPDATE SET
-			homepage = excluded.homepage,
-			external_id = CASE WHEN excluded.external_id <> '' THEN excluded.external_id ELSE quark_auth_library.external_id END,
-			account_name = CASE WHEN excluded.account_name <> '' THEN excluded.account_name ELSE quark_auth_library.account_name END,
-			author_name = CASE WHEN excluded.author_name <> '' THEN excluded.author_name ELSE quark_auth_library.author_name END,
-			domain = CASE WHEN excluded.domain <> '' THEN excluded.domain ELSE quark_auth_library.domain END,
-			customer_level = excluded.customer_level,
-			submit_auth_at = CASE WHEN excluded.submit_auth_at <> '' THEN excluded.submit_auth_at ELSE quark_auth_library.submit_auth_at END,
-			linked_at = excluded.linked_at,
-			auth_douyin = excluded.auth_douyin,
-			auth_xiaohongshu = excluded.auth_xiaohongshu,
-			auth_dianping = excluded.auth_dianping,
-			auth_ctrip = excluded.auth_ctrip,
-			batch_id = excluded.batch_id,
-			filename = excluded.filename,
-			updated_at = excluded.updated_at`,
-		plat, canonical, canonical, extID, row.QuarkNickname, row.ExternalNickname, row.Domain,
-		row.CustomerLevel, row.SubmitAuthAt, row.LinkedAt,
-		row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
-		batchID, filename, now,
-	)
-	if libErr != nil {
-		return false, libErr
+// SyncCustomerRowsChunk 在单个事务内同步最多 250 行官方客户授权数据至「夸克官方授权库」与「夸克授权台账」
+func (s *Store) SyncCustomerRowsChunk(chunk []model.QuarkAuthItem, batchID int64, filename, actorName string) (matchedCnt, createdCnt int, exList []model.QuarkBatchException, err error) {
+	if len(chunk) == 0 {
+		return 0, 0, nil, nil
 	}
-
-	// 2. 匹配所有相同 (platform, url_key) 的已提报授权档案并无门槛覆盖渠道授权结果
-	rows, err := s.db.Query(`SELECT id, account_level_manual, account_level FROM quark_authorizations WHERE platform = ? AND url_key = ?`, plat, canonical)
+	tx, err := s.db.Begin()
 	if err != nil {
-		return false, err
+		return 0, 0, nil, err
 	}
-	type hit struct {
-		id     int64
-		manual int
-		level  string
-	}
-	hits := []hit{}
-	for rows.Next() {
-		var h hit
-		if err := rows.Scan(&h.id, &h.manual, &h.level); err == nil {
-			hits = append(hits, h)
-		}
-	}
-	rows.Close()
+	defer tx.Rollback()
 
-	if len(hits) == 0 {
-		// 未挂接供应商时保留在 quark_auth_library，同时建一条待认领记录供后续认领
-		nextLevel := row.AccountLevel
-		if row.CustomerLevel == "2" && nextLevel == "" {
-			nextLevel = "25年账号"
+	now := time.Now().UnixMilli()
+	for _, row := range chunk {
+		plat, canonical, extID, normErr := quarknorm.NormalizeHomepage(row.Homepage, false)
+		if normErr != nil {
+			exList = append(exList, model.QuarkBatchException{Platform: row.Platform, Homepage: row.Homepage, Reason: normErr.Error()})
+			continue
 		}
-		_, execErr := s.db.Exec(`
-			INSERT INTO quark_authorizations (
-				org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform,
-				external_nickname, external_id, homepage, url_key, supplier_level,
-				submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
-				customer_level, account_level, account_level_manual, screenshot_url,
-				audit_status, audit_note, source, created_at, updated_at
-			) VALUES (0, '官方未认领', '', '', ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 'approved', '', 'CUSTOMER', ?, ?)`,
-			row.QuarkNickname, row.Domain, plat, row.ExternalNickname, extID, canonical, canonical,
-			row.SubmitAuthAt, row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
-			row.CustomerLevel, nextLevel, now, now,
-		)
-		return false, execErr
-	}
+		if subNorm, ok := quarknorm.NormalizeBeijingDateTime(row.SubmitAuthAt); ok {
+			row.SubmitAuthAt = subNorm
+		}
+		if linkNorm, ok := quarknorm.NormalizeBeijingDateTime(row.LinkedAt); ok {
+			row.LinkedAt = linkNorm
+		}
 
-	for _, h := range hits {
-		nextLevel := h.level
-		if h.manual == 0 {
-			if row.CustomerLevel == "2" {
-				nextLevel = "25年账号"
-			} else if row.AccountLevel != "" {
-				nextLevel = row.AccountLevel
+		if _, libErr := tx.Exec(`
+			INSERT INTO quark_auth_library (
+				platform, url_key, homepage, external_id, account_name, author_name, domain,
+				customer_level, submit_auth_at, linked_at,
+				auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
+				batch_id, filename, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(platform, url_key) DO UPDATE SET
+				homepage = excluded.homepage,
+				external_id = CASE WHEN excluded.external_id <> '' THEN excluded.external_id ELSE quark_auth_library.external_id END,
+				account_name = CASE WHEN excluded.account_name <> '' THEN excluded.account_name ELSE quark_auth_library.account_name END,
+				author_name = CASE WHEN excluded.author_name <> '' THEN excluded.author_name ELSE quark_auth_library.author_name END,
+				domain = CASE WHEN excluded.domain <> '' THEN excluded.domain ELSE quark_auth_library.domain END,
+				customer_level = excluded.customer_level,
+				submit_auth_at = CASE WHEN excluded.submit_auth_at <> '' THEN excluded.submit_auth_at ELSE quark_auth_library.submit_auth_at END,
+				linked_at = excluded.linked_at,
+				auth_douyin = excluded.auth_douyin,
+				auth_xiaohongshu = excluded.auth_xiaohongshu,
+				auth_dianping = excluded.auth_dianping,
+				auth_ctrip = excluded.auth_ctrip,
+				batch_id = excluded.batch_id,
+				filename = excluded.filename,
+				updated_at = excluded.updated_at`,
+			plat, canonical, canonical, extID, row.QuarkNickname, row.ExternalNickname, row.Domain,
+			row.CustomerLevel, row.SubmitAuthAt, row.LinkedAt,
+			row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
+			batchID, filename, now,
+		); libErr != nil {
+			return 0, 0, nil, libErr
+		}
+
+		rows, qErr := tx.Query(`SELECT id, account_level_manual, account_level FROM quark_authorizations WHERE platform = ? AND url_key = ?`, plat, canonical)
+		if qErr != nil {
+			return 0, 0, nil, qErr
+		}
+		type hit struct {
+			id     int64
+			manual int
+			level  string
+		}
+		var hits []hit
+		for rows.Next() {
+			var h hit
+			if rows.Scan(&h.id, &h.manual, &h.level) == nil {
+				hits = append(hits, h)
 			}
 		}
-		_, _ = s.db.Exec(`
-			UPDATE quark_authorizations SET
-				domain = CASE WHEN ? <> '' THEN ? ELSE domain END,
-				submit_auth_at = CASE WHEN ? <> '' THEN ? ELSE submit_auth_at END,
-				linked_at = ?,
-				auth_douyin = ?,
-				auth_xiaohongshu = ?,
-				auth_dianping = ?,
-				auth_ctrip = ?,
-				customer_level = ?,
-				account_level = ?,
-				updated_at = ?
-			WHERE id = ?`,
-			row.Domain, row.Domain,
-			row.SubmitAuthAt, row.SubmitAuthAt,
-			row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
-			row.CustomerLevel, nextLevel, now, h.id,
-		)
-		s.recordQuarkAuthEvent(h.id, actorName, "官方表覆盖同步", "来源文件："+filename)
+		rows.Close()
+
+		if len(hits) == 0 {
+			nextLevel := row.AccountLevel
+			if row.CustomerLevel == "2" && nextLevel == "" {
+				nextLevel = "25年账号"
+			}
+			if _, execErr := tx.Exec(`
+				INSERT INTO quark_authorizations (
+					org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform,
+					external_nickname, external_id, homepage, url_key, supplier_level,
+					submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
+					customer_level, account_level, account_level_manual, screenshot_url,
+					audit_status, audit_note, source, created_at, updated_at
+				) VALUES (0, '官方未认领', '', '', ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 'approved', '', 'CUSTOMER', ?, ?)`,
+				row.QuarkNickname, row.Domain, plat, row.ExternalNickname, extID, canonical, canonical,
+				row.SubmitAuthAt, row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
+				row.CustomerLevel, nextLevel, now, now,
+			); execErr != nil {
+				return 0, 0, nil, execErr
+			}
+			createdCnt++
+			continue
+		}
+
+		matchedCnt++
+		for _, h := range hits {
+			nextLevel := h.level
+			if h.manual == 0 {
+				if row.CustomerLevel == "2" {
+					nextLevel = "25年账号"
+				} else if row.AccountLevel != "" {
+					nextLevel = row.AccountLevel
+				}
+			}
+			if _, uErr := tx.Exec(`
+				UPDATE quark_authorizations SET
+					domain = CASE WHEN ? <> '' THEN ? ELSE domain END,
+					submit_auth_at = CASE WHEN ? <> '' THEN ? ELSE submit_auth_at END,
+					linked_at = ?,
+					auth_douyin = ?,
+					auth_xiaohongshu = ?,
+					auth_dianping = ?,
+					auth_ctrip = ?,
+					customer_level = ?,
+					account_level = ?,
+					updated_at = ?
+				WHERE id = ?`,
+				row.Domain, row.Domain,
+				row.SubmitAuthAt, row.SubmitAuthAt,
+				row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
+				row.CustomerLevel, nextLevel, now, h.id,
+			); uErr != nil {
+				return 0, 0, nil, uErr
+			}
+			_, _ = tx.Exec(`INSERT INTO quark_auth_events (authorization_id, actor_name, action, detail, created_at) VALUES (?, ?, '官方表覆盖同步', ?, ?)`,
+				h.id, actorName, "来源文件："+filename, now,
+			)
+		}
 	}
-	return true, nil
+
+	if err := tx.Commit(); err != nil {
+		return 0, 0, nil, err
+	}
+	return matchedCnt, createdCnt, exList, nil
 }
 
-func (s *Store) ListQuarkLibraryFiltered(platform, linked, channelResult, keyword string) ([]model.QuarkAuthLibraryItem, error) {
-	list, _, err := s.ListQuarkLibraryPaged(platform, linked, channelResult, keyword, 1, 30000)
-	return list, err
+type QuarkLibraryFilter struct {
+	Platform      string
+	Linked        string
+	ChannelResult string
+	SubmitStart   string
+	SubmitEnd     string
+	LinkedStart   string
+	LinkedEnd     string
+	Keyword       string
+	Page          int
+	Limit         int
 }
 
-func (s *Store) ListQuarkLibraryPaged(platform, linked, channelResult, keyword string, page, limit int) ([]model.QuarkAuthLibraryItem, int, error) {
+type QuarkLibrarySummary struct {
+	Total       int `json:"total"`
+	LinkedCount int `json:"linkedCount"`
+	PendingLink int `json:"pendingLink"`
+	AuthSuccess int `json:"authSuccess"`
+	AuthPending int `json:"authPending"`
+	AuthFailed  int `json:"authFailed"`
+	AuthRevoked int `json:"authRevoked"`
+}
+
+func buildQuarkLibraryWhere(f QuarkLibraryFilter) (string, []any) {
 	conds := []string{"1=1"}
 	args := []any{}
-	if platform != "" {
+	if f.Platform != "" {
 		conds = append(conds, "platform = ?")
-		args = append(args, platform)
+		args = append(args, quarknorm.NormalizePlatform(f.Platform))
 	}
-	switch linked {
+	switch f.Linked {
 	case "pending":
 		conds = append(conds, "linked_at = ''")
 	case "linked":
 		conds = append(conds, "linked_at <> ''")
 	}
-	if channelResult != "" {
-		if channelResult == "授权中" {
+	if f.ChannelResult != "" {
+		if f.ChannelResult == "授权中" {
 			conds = append(conds, "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END) IN ('', '授权中')")
 		} else {
 			conds = append(conds, "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END) = ?")
-			args = append(args, channelResult)
+			args = append(args, f.ChannelResult)
 		}
 	}
-	if q := strings.TrimSpace(keyword); q != "" {
+	if f.SubmitStart != "" {
+		conds = append(conds, "substr(submit_auth_at, 1, 10) >= ?")
+		args = append(args, f.SubmitStart)
+	}
+	if f.SubmitEnd != "" {
+		conds = append(conds, "substr(submit_auth_at, 1, 10) <= ?")
+		args = append(args, f.SubmitEnd)
+	}
+	if f.LinkedStart != "" {
+		conds = append(conds, "linked_at <> '' AND substr(linked_at, 1, 10) >= ?")
+		args = append(args, f.LinkedStart)
+	}
+	if f.LinkedEnd != "" {
+		conds = append(conds, "linked_at <> '' AND substr(linked_at, 1, 10) <= ?")
+		args = append(args, f.LinkedEnd)
+	}
+	if q := strings.TrimSpace(f.Keyword); q != "" {
 		like := "%" + q + "%"
 		conds = append(conds, "(account_name LIKE ? OR author_name LIKE ? OR external_id LIKE ? OR homepage LIKE ? OR domain LIKE ? OR filename LIKE ?)")
 		args = append(args, like, like, like, like, like, like)
 	}
-	where := strings.Join(conds, " AND ")
+	return strings.Join(conds, " AND "), args
+}
+
+func (s *Store) GetQuarkLibrarySummary(f QuarkLibraryFilter) (QuarkLibrarySummary, error) {
+	where, args := buildQuarkLibraryWhere(f)
+	pAuthExpr := "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END)"
+	var sum QuarkLibrarySummary
+	err := s.db.QueryRow(`
+		SELECT COUNT(*),
+		       COALESCE(SUM(CASE WHEN TRIM(linked_at) <> '' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN TRIM(linked_at) = '' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权成功' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` IN ('', '授权中') THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '授权失败' THEN 1 ELSE 0 END), 0),
+		       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '解除授权' THEN 1 ELSE 0 END), 0)
+		FROM quark_auth_library WHERE `+where, args...).Scan(
+		&sum.Total, &sum.LinkedCount, &sum.PendingLink,
+		&sum.AuthSuccess, &sum.AuthPending, &sum.AuthFailed, &sum.AuthRevoked,
+	)
+	return sum, err
+}
+
+func (s *Store) ListQuarkLibraryFiltered(f QuarkLibraryFilter) ([]model.QuarkAuthLibraryItem, error) {
+	f.Page = 1
+	f.Limit = 30000
+	list, _, err := s.ListQuarkLibraryPaged(f)
+	return list, err
+}
+
+func (s *Store) ListQuarkLibraryPaged(f QuarkLibraryFilter) ([]model.QuarkAuthLibraryItem, int, error) {
+	where, args := buildQuarkLibraryWhere(f)
 	var total int
 	_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_auth_library WHERE `+where, args...).Scan(&total)
 
+	limit := f.Limit
 	if limit <= 0 || limit > 30000 {
 		limit = 50
 	}
 	offset := 0
-	if page > 1 {
-		offset = (page - 1) * limit
+	if f.Page > 1 {
+		offset = (f.Page - 1) * limit
 	}
 	qArgs := append(append([]any{}, args...), limit, offset)
 	rows, err := s.db.Query(`
@@ -622,18 +756,97 @@ func (s *Store) UpdateQuarkAuth(id int64, item model.QuarkAuthItem, actorName st
 	if quarknorm.ContainsEmoji(item.QuarkNickname) || quarknorm.ContainsEmoji(item.ExternalNickname) {
 		return errors.New("昵称禁止包含表情符号（Emoji）")
 	}
-	_, err := s.db.Exec(`
+	var existing model.QuarkAuthItem
+	var manualInt int
+	err := s.db.QueryRow(`
+		SELECT supplier_name, nature, reporter, quark_nickname, quark_id, domain, external_nickname, external_id,
+		       submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
+		       customer_level, account_level, account_level_manual, audit_status, audit_note
+		FROM quark_authorizations WHERE id = ?`, id).Scan(
+		&existing.SupplierName, &existing.Nature, &existing.Reporter, &existing.QuarkNickname, &existing.QuarkID,
+		&existing.Domain, &existing.ExternalNickname, &existing.ExternalID,
+		&existing.SubmitAuthAt, &existing.LinkedAt, &existing.AuthDouyin, &existing.AuthXiaohongshu,
+		&existing.AuthDianping, &existing.AuthCtrip,
+		&existing.CustomerLevel, &existing.AccountLevel, &manualInt, &existing.AuditStatus, &existing.AuditNote,
+	)
+	if err != nil {
+		return errors.New("授权档案不存在")
+	}
+	existing.AccountLevelManual = manualInt == 1
+
+	subAt := existing.SubmitAuthAt
+	if strings.TrimSpace(item.SubmitAuthAt) != "" {
+		norm, ok := quarknorm.NormalizeBeijingDateTime(item.SubmitAuthAt)
+		if !ok {
+			return errors.New("提交授权时间格式无效")
+		}
+		subAt = norm
+	}
+	linkAt := strings.TrimSpace(item.LinkedAt)
+	if linkAt != "" {
+		norm, ok := quarknorm.NormalizeBeijingDateTime(linkAt)
+		if !ok {
+			return errors.New("后台关联时间格式无效")
+		}
+		linkAt = norm
+	}
+
+	pick := func(nextVal, curVal string) string {
+		v := strings.TrimSpace(nextVal)
+		if v == "" {
+			return curVal
+		}
+		return v
+	}
+
+	supplierName := pick(item.SupplierName, existing.SupplierName)
+	nature := pick(item.Nature, existing.Nature)
+	reporter := pick(item.Reporter, existing.Reporter)
+	quarkNick := pick(item.QuarkNickname, existing.QuarkNickname)
+	quarkID := pick(item.QuarkID, existing.QuarkID)
+	domain := pick(item.Domain, existing.Domain)
+	extNick := pick(item.ExternalNickname, existing.ExternalNickname)
+	extID := pick(item.ExternalID, existing.ExternalID)
+	auditStatus := pick(item.AuditStatus, existing.AuditStatus)
+
+	s.quarkAuthMu.Lock()
+	defer s.quarkAuthMu.Unlock()
+	if strings.TrimSpace(quarkID) != "" {
+		var conflictID int64
+		if cErr := s.db.QueryRow(`SELECT id FROM quark_authorizations WHERE quark_id = ? AND id <> ? LIMIT 1`, quarkID, id).Scan(&conflictID); cErr == nil && conflictID > 0 {
+			return errors.New("该夸克ID已被其他授权档案占用，请核对后重试")
+		}
+	}
+
+	_, err = s.db.Exec(`
 		UPDATE quark_authorizations SET
 			supplier_name = ?, nature = ?, reporter = ?, quark_nickname = ?, quark_id = ?,
-			domain = ?, external_nickname = ?, external_id = ?, account_level = ?,
-			account_level_manual = ?, audit_status = ?, audit_note = ?, updated_at = ?
+			domain = ?, external_nickname = ?, external_id = ?,
+			submit_auth_at = ?, linked_at = ?,
+			auth_douyin = ?, auth_xiaohongshu = ?, auth_dianping = ?, auth_ctrip = ?,
+			customer_level = ?, account_level = ?, account_level_manual = ?,
+			audit_status = ?, audit_note = ?, updated_at = ?
 		WHERE id = ?`,
-		item.SupplierName, item.Nature, item.Reporter, item.QuarkNickname, item.QuarkID,
-		item.Domain, item.ExternalNickname, item.ExternalID, item.AccountLevel,
-		boolToInt(item.AccountLevelManual), item.AuditStatus, item.AuditNote, time.Now().UnixMilli(), id,
+		supplierName, nature, reporter, quarkNick, quarkID,
+		domain, extNick, extID,
+		subAt, linkAt,
+		strings.TrimSpace(item.AuthDouyin), strings.TrimSpace(item.AuthXiaohongshu),
+		strings.TrimSpace(item.AuthDianping), strings.TrimSpace(item.AuthCtrip),
+		strings.TrimSpace(item.CustomerLevel), strings.TrimSpace(item.AccountLevel),
+		boolToInt(item.AccountLevelManual),
+		auditStatus, strings.TrimSpace(item.AuditNote), time.Now().UnixMilli(), id,
 	)
 	if err == nil {
-		s.recordQuarkAuthEvent(id, actorName, "人工编辑校准", "账号等级："+item.AccountLevel)
+		detail := fmt.Sprintf("关联：%s，等级：%s，抖音：%s，小红书：%s",
+			func() string {
+				if linkAt == "" {
+					return "待关联"
+				}
+				return linkAt
+			}(),
+			item.AccountLevel, item.AuthDouyin, item.AuthXiaohongshu,
+		)
+		s.recordQuarkAuthEvent(id, actorName, "人工编辑校准", detail)
 	}
 	return err
 }
@@ -689,17 +902,23 @@ func (s *Store) CalibrateQuarkHighValue() (poolTotal, newlyMarked, alreadyMarked
 	return poolTotal, newlyMarked, alreadyMarked, nil
 }
 
-// CalibrateQuarkAccountLevels 按客户评级校准表自动回填未人工锁定的夸克授权账号等级
+// CalibrateQuarkAccountLevels 联合客户评级校准表与已分发账号评级，自动回填/清空未人工锁定的夸克授权账号等级
 func (s *Store) CalibrateQuarkAccountLevels() (updated int, err error) {
+	now := time.Now().UnixMilli()
 	res, err := s.db.Exec(`
 		UPDATE quark_authorizations
-		SET account_level = (
-			SELECT c.level FROM quark_rating_calibration c WHERE c.url_key = quark_authorizations.url_key
+		SET account_level = COALESCE(
+			(SELECT c.level FROM quark_rating_calibration c WHERE c.url_key = quark_authorizations.url_key LIMIT 1),
+			(SELECT a.customer_level FROM quark_accounts a WHERE a.url_key = quark_authorizations.url_key AND a.status = 'EXPORTED' ORDER BY a.id DESC LIMIT 1),
+			account_level
 		),
 		updated_at = ?
 		WHERE account_level_manual = 0
-		  AND EXISTS (SELECT 1 FROM quark_rating_calibration c WHERE c.url_key = quark_authorizations.url_key AND c.level <> '')`,
-		time.Now().UnixMilli(),
+		  AND (
+		    EXISTS (SELECT 1 FROM quark_rating_calibration c WHERE c.url_key = quark_authorizations.url_key AND c.level <> quark_authorizations.account_level)
+		    OR EXISTS (SELECT 1 FROM quark_accounts a WHERE a.url_key = quark_authorizations.url_key AND a.status = 'EXPORTED' AND a.customer_level <> '' AND a.customer_level <> quark_authorizations.account_level)
+		  )`,
+		now,
 	)
 	if err != nil {
 		return 0, err
@@ -711,13 +930,32 @@ func (s *Store) CalibrateQuarkAccountLevels() (updated int, err error) {
 // ==================== 高价值账号池 ====================
 
 func (s *Store) ListQuarkHighValueScoped(orgID int64) ([]model.QuarkHighValueItem, error) {
-	sqlText := `SELECT id, platform, nickname, homepage, url_key, external_id, assigned_org_id, assigned_supplier, assigned_at, note, updated_at FROM quark_high_value`
+	return s.ListQuarkHighValueFiltered(orgID, "", "", "")
+}
+
+func (s *Store) ListQuarkHighValueFiltered(orgID int64, platform, status, keyword string) ([]model.QuarkHighValueItem, error) {
+	conds := []string{"1=1"}
 	args := []any{}
 	if orgID != 0 {
-		sqlText += ` WHERE assigned_org_id = ?`
+		conds = append(conds, "assigned_org_id = ?")
 		args = append(args, orgID)
 	}
-	sqlText += ` ORDER BY id DESC`
+	if p := quarknorm.NormalizePlatform(platform); p != "" {
+		conds = append(conds, "platform = ?")
+		args = append(args, p)
+	}
+	switch status {
+	case "assigned":
+		conds = append(conds, "assigned_org_id > 0")
+	case "unassigned":
+		conds = append(conds, "assigned_org_id = 0")
+	}
+	if q := strings.TrimSpace(keyword); q != "" {
+		like := "%" + q + "%"
+		conds = append(conds, "(nickname LIKE ? OR homepage LIKE ? OR external_id LIKE ? OR assigned_supplier LIKE ?)")
+		args = append(args, like, like, like, like)
+	}
+	sqlText := `SELECT id, platform, nickname, homepage, url_key, external_id, assigned_org_id, assigned_supplier, assigned_at, note, updated_at FROM quark_high_value WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY id DESC`
 	rows, err := s.db.Query(sqlText, args...)
 	if err != nil {
 		return nil, err
@@ -753,17 +991,26 @@ func (s *Store) UpsertQuarkHighValue(item model.QuarkHighValueItem) (created boo
 		)
 		return err == nil, err
 	}
+	var assignedAt int64
+	if item.AssignedOrgID > 0 {
+		assignedAt = item.AssignedAt
+		if assignedAt == 0 {
+			assignedAt = now
+		}
+	}
 	_, err = s.db.Exec(`
 		UPDATE quark_high_value SET
 			nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END,
 			assigned_org_id = CASE WHEN ? > 0 THEN ? ELSE assigned_org_id END,
 			assigned_supplier = CASE WHEN ? <> '' THEN ? ELSE assigned_supplier END,
+			assigned_at = CASE WHEN ? > 0 AND assigned_org_id <> ? THEN ? ELSE assigned_at END,
 			note = CASE WHEN ? <> '' THEN ? ELSE note END,
 			updated_at = ?
 		WHERE id = ?`,
 		item.Nickname, item.Nickname,
 		item.AssignedOrgID, item.AssignedOrgID,
 		item.AssignedSupplier, item.AssignedSupplier,
+		item.AssignedOrgID, item.AssignedOrgID, assignedAt,
 		item.Note, item.Note,
 		now, existingID,
 	)
@@ -772,26 +1019,42 @@ func (s *Store) UpsertQuarkHighValue(item model.QuarkHighValueItem) (created boo
 
 func (s *Store) AssignQuarkHighValueToOrg(ids []int64, orgID int64, supplierName, note, actorName string) error {
 	now := time.Now().UnixMilli()
-	if orgID > 0 && supplierName == "" {
-		_ = s.db.QueryRow(`SELECT name FROM quark_orgs WHERE id = ?`, orgID).Scan(&supplierName)
+	if orgID > 0 {
+		if orgID == 1 {
+			return errors.New("不可将高价值账号派发给系统内部机构")
+		}
+		orgObj, err := s.GetOrgByID(orgID)
+		if err != nil || orgObj == nil || !orgObj.HasProject("quark_account") {
+			return errors.New("目标供应商机构不存在或未签约夸克引入业务")
+		}
+		if supplierName == "" {
+			supplierName = orgObj.Name
+		}
 	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	for _, id := range ids {
 		var prevSupplier string
-		_ = s.db.QueryRow(`SELECT assigned_supplier FROM quark_high_value WHERE id = ?`, id).Scan(&prevSupplier)
+		_ = tx.QueryRow(`SELECT assigned_supplier FROM quark_high_value WHERE id = ?`, id).Scan(&prevSupplier)
 		assignedAt := now
 		action := "定向下发"
 		if orgID == 0 && supplierName == "" {
 			assignedAt = 0
 			action = "收回公海"
 		}
-		if _, err := s.db.Exec(`UPDATE quark_high_value SET assigned_org_id = ?, assigned_supplier = ?, assigned_at = ?, updated_at = ? WHERE id = ?`, orgID, supplierName, assignedAt, now, id); err != nil {
+		if _, err := tx.Exec(`UPDATE quark_high_value SET assigned_org_id = ?, assigned_supplier = ?, assigned_at = ?, updated_at = ? WHERE id = ?`, orgID, supplierName, assignedAt, now, id); err != nil {
 			return err
 		}
-		_, _ = s.db.Exec(`INSERT INTO quark_hv_events (account_id, actor_name, action, from_org, to_org, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		if _, err := tx.Exec(`INSERT INTO quark_hv_events (account_id, actor_name, action, from_org, to_org, note, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
 			id, actorName, action, prevSupplier, supplierName, note, now,
-		)
+		); err != nil {
+			return err
+		}
 	}
-	return nil
+	return tx.Commit()
 }
 
 func (s *Store) ListQuarkHighValueEvents(accountID int64) ([]model.QuarkHighValueEvent, error) {
@@ -812,8 +1075,19 @@ func (s *Store) ListQuarkHighValueEvents(accountID int64) ([]model.QuarkHighValu
 }
 
 func (s *Store) DeleteQuarkHighValue(id int64) error {
+	var assignedOrgID int64
+	err := s.db.QueryRow(`SELECT assigned_org_id FROM quark_high_value WHERE id = ?`, id).Scan(&assignedOrgID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return errors.New("高价值账号不存在")
+		}
+		return err
+	}
+	if assignedOrgID > 0 {
+		return errors.New("该高价值账号已定向下发给合作机构，请先收回公海后再删除")
+	}
 	_, _ = s.db.Exec(`DELETE FROM quark_hv_events WHERE account_id = ?`, id)
-	_, err := s.db.Exec(`DELETE FROM quark_high_value WHERE id = ?`, id)
+	_, err = s.db.Exec(`DELETE FROM quark_high_value WHERE id = ?`, id)
 	return err
 }
 
@@ -825,16 +1099,12 @@ func (s *Store) InsertQuarkBatch(b model.QuarkBatchItem) (int64, error) {
 		b.Exceptions = []model.QuarkBatchException{}
 	}
 	eb, _ := json.Marshal(b.Exceptions)
-	res, err := s.db.Exec(`
+	return s.db.InsertReturningID(`
 		INSERT INTO quark_batches (org_id, kind, filename, supplier_name, operator_name, total, matched, created_count, rejected, sheet_issues, exceptions_json, created_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		b.OrgID, b.Kind, b.Filename, b.SupplierName, b.OperatorName,
 		b.Total, b.Matched, b.CreatedCount, b.Rejected, b.SheetIssues, string(eb), b.CreatedAt,
 	)
-	if err != nil {
-		return 0, err
-	}
-	return res.LastInsertId()
 }
 
 func (s *Store) ListQuarkBatchesScoped(orgID int64, kind string) ([]model.QuarkBatchItem, error) {
