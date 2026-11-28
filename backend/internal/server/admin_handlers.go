@@ -111,15 +111,17 @@ func (l *loginLimiter) clearUsername(username string) {
 }
 
 type Server struct {
-	store               *store.Store
-	jwtSecret           string
-	staticDir           string
-	startedAt           time.Time
-	limiter             *loginLimiter
-	allowedOrigins      map[string]bool
-	custJobsMu          sync.RWMutex
-	custJobs            map[int64]*quarkCustomerJob
-	skillProvisionLocks sync.Map
+	store                 *store.Store
+	jwtSecret             string
+	staticDir             string
+	startedAt             time.Time
+	limiter               *loginLimiter
+	allowedOrigins        map[string]bool
+	custJobsMu            sync.RWMutex
+	custJobs              map[int64]*quarkCustomerJob
+	skillProvisionLocks   sync.Map
+	dailyReportMu         sync.Mutex
+	dailyReportHTTPClient *http.Client
 }
 
 func New(st *store.Store, jwtSecret, staticDir string) *Server {
@@ -734,6 +736,12 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/tech/platform/configs/{bizLine}", s.requirePlatformAdmin(s.handleSavePlatformPullConfig))
 	mux.HandleFunc("GET /api/tech/platform/configs/{bizLine}/doc", s.requirePlatformAdmin(s.handleGetPlatformPullDoc))
 	mux.HandleFunc("GET /api/tech/platform/configs/{bizLine}/doc.md", s.requirePlatformAdmin(s.handleDownloadPlatformPullDoc))
+
+	// 8D. 分业务每日日报群机器人推送配置与手动测试/补发（仅平台管理部可见）
+	mux.HandleFunc("GET /api/tech/daily-reports", s.requirePlatformAdmin(s.handleListDailyReports))
+	mux.HandleFunc("PUT /api/tech/daily-reports/{bizLine}", s.requirePlatformAdmin(s.handleSaveDailyReportConfig))
+	mux.HandleFunc("GET /api/tech/daily-reports/{bizLine}/preview", s.requirePlatformAdmin(s.handlePreviewDailyReport))
+	mux.HandleFunc("POST /api/tech/daily-reports/{bizLine}/send", s.requirePlatformAdmin(s.handleSendDailyReport))
 
 	// 9. 系统管理（部门与账号权限管理 + 全平台供应商统计 + 服务器监控 + 全平台操作日志 —— 严格仅平台管理部 admin 可见！）
 	mux.HandleFunc("GET /api/admin/suppliers-overview", s.requirePlatformAdmin(s.handleAdminSuppliersOverview))

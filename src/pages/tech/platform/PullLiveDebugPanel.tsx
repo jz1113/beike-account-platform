@@ -1,10 +1,11 @@
-import { CopyOutlined } from '@ant-design/icons';
-import { ProCard } from '@ant-design/pro-components';
+import { BugOutlined, CopyOutlined, KeyOutlined } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   App,
   Button,
+  Card,
   Col,
+  Collapse,
   Flex,
   Input,
   Row,
@@ -201,19 +202,44 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
   };
 
   return (
-    <Row gutter={[16, 16]}>
-      <Col xs={24} lg={11}>
-        <ProCard
-          title="参数构造与 Java/Go 同源签名拆解"
-          variant="outlined"
-          size="small"
-          style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
-        >
-          <Flex vertical gap={12}>
-            <div>
+    <Flex vertical gap={14}>
+      {/* 第 1 段（全宽单栏）：顶部请求参数构造与触发条 */}
+      <Card
+        variant="outlined"
+        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        title={
+          <Space size={8}>
+            <BugOutlined style={{ color: '#1677ff' }} />
+            <Text strong style={{ fontSize: 15 }}>
+              在线签名请求构造
+            </Text>
+          </Space>
+        }
+        extra={
+          <Space size={8} wrap>
+            <Button
+              danger
+              loading={liveLoading}
+              onClick={() => void runLiveRequest(true)}
+            >
+              模拟错误签名拦截
+            </Button>
+            <Button
+              type="primary"
+              loading={liveLoading}
+              onClick={() => void runLiveRequest(false)}
+            >
+              向 Go 后端发起真实拉取
+            </Button>
+          </Space>
+        }
+      >
+        <Flex vertical gap={12}>
+          <Row gutter={[12, 12]}>
+            <Col xs={24} md={8}>
               <Text
                 type="secondary"
-                style={{ display: 'block', marginBottom: 4 }}
+                style={{ display: 'block', marginBottom: 4, fontSize: 12.5 }}
               >
                 选择美团拉取接口
               </Text>
@@ -226,17 +252,18 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
                   value: ep.key,
                 }))}
               />
-            </div>
+            </Col>
 
             {currentEndpoint.key !== 'book_list' && (
-              <div>
+              <Col xs={24} md={8}>
                 <Text
                   type="secondary"
-                  style={{ display: 'block', marginBottom: 4 }}
+                  style={{ display: 'block', marginBottom: 4, fontSize: 12.5 }}
                 >
                   选择测试书籍（bookId）
                 </Text>
                 <Select
+                  showSearch={{ optionFilterProp: 'label' }}
                   style={{ width: '100%' }}
                   value={currentBook?.bookId}
                   onChange={setSelectedBookId}
@@ -245,18 +272,19 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
                     value: b.bookId,
                   }))}
                 />
-              </div>
+              </Col>
             )}
 
             {currentEndpoint.key === 'chapter_content' && (
-              <div>
+              <Col xs={24} md={8}>
                 <Text
                   type="secondary"
-                  style={{ display: 'block', marginBottom: 4 }}
+                  style={{ display: 'block', marginBottom: 4, fontSize: 12.5 }}
                 >
                   选择测试章节（chapterId）
                 </Text>
                 <Select
+                  showSearch={{ optionFilterProp: 'label' }}
                   style={{ width: '100%' }}
                   value={selectedChapterId || undefined}
                   onChange={setSelectedChapterId}
@@ -265,203 +293,220 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
                     value: c.chapterId,
                   }))}
                 />
-              </div>
+              </Col>
             )}
 
-            <Row gutter={8}>
-              <Col span={11}>
-                <Space.Compact block>
-                  <Space.Addon>日期键</Space.Addon>
+            <Col xs={24} md={currentEndpoint.key === 'book_list' ? 16 : 8}>
+              <Text
+                type="secondary"
+                style={{ display: 'block', marginBottom: 4, fontSize: 12.5 }}
+              >
+                附加日期参数（选填，留空则不参与签名）
+              </Text>
+              <Row gutter={8}>
+                <Col span={10}>
                   <Input
-                    placeholder="选填"
+                    placeholder="参数名，如 date"
                     value={dateParamKey}
                     onChange={(e) => setDateParamKey(e.target.value)}
                   />
-                </Space.Compact>
-              </Col>
-              <Col span={13}>
-                <Space.Compact block>
-                  <Space.Addon>日期值</Space.Addon>
+                </Col>
+                <Col span={14}>
                   <Input
                     value={dateParamVal}
                     disabled={!dateParamKey.trim()}
                     onChange={(e) => setDateParamVal(e.target.value)}
                   />
-                </Space.Compact>
-              </Col>
-            </Row>
+                </Col>
+              </Row>
+            </Col>
+          </Row>
 
-            <Space wrap style={{ paddingTop: 4 }}>
-              <Button
-                type="primary"
-                loading={liveLoading}
-                onClick={() => void runLiveRequest(false)}
-              >
-                向 Go 后端发起真实拉取
-              </Button>
-              <Button
-                danger
-                loading={liveLoading}
-                onClick={() => void runLiveRequest(true)}
-              >
-                模拟错误签名测试拦截
-              </Button>
-            </Space>
-
-            <div
+          {/* 实时拼接 URL 展示条 */}
+          <Flex
+            justify="space-between"
+            align="center"
+            gap={10}
+            style={{
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: 8,
+              padding: '8px 12px',
+            }}
+          >
+            <Text
+              code
               style={{
-                border: '1px solid #f0f0f0',
-                borderRadius: 8,
-                overflow: 'hidden',
+                fontSize: 12.5,
+                wordBreak: 'break-all',
+                background: 'transparent',
+                border: 'none',
               }}
             >
-              {signStepsRows.map((row, idx, arr) => (
-                <Flex
-                  key={row.label}
-                  align="stretch"
-                  style={{
-                    borderBottom:
-                      idx < arr.length - 1 ? '1px solid #f0f0f0' : 'none',
-                  }}
-                >
-                  <div
+              {externalUrl}
+            </Text>
+            <Button
+              size="small"
+              icon={<CopyOutlined />}
+              style={{ flexShrink: 0 }}
+              onClick={() =>
+                void copyText(externalUrl, '已复制完整公网请求 URL')
+              }
+            >
+              复制 URL
+            </Button>
+          </Flex>
+        </Flex>
+      </Card>
+
+      {/* 第 2 段（全宽可折叠）：Java/Go 同源 5 步签名过程拆解 */}
+      <Collapse
+        style={{
+          borderRadius: 12,
+          border: '1px solid #e2e8f0',
+          background: '#ffffff',
+        }}
+        items={[
+          {
+            key: 'sign-steps',
+            label: (
+              <Flex justify="space-between" align="center" wrap gap={8}>
+                <Space size={8}>
+                  <KeyOutlined style={{ color: '#1677ff' }} />
+                  <Text strong>Java / Go 同源 5 步签名拆解</Text>
+                </Space>
+                <Space size={6} onClick={(e) => e.stopPropagation()}>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    当前 sign：
+                  </Text>
+                  <Tag
+                    color="blue"
                     style={{
-                      width: 122,
-                      flexShrink: 0,
-                      background: '#fafafa',
-                      padding: '8px 10px',
-                      fontSize: 12.5,
-                      color: 'rgba(0, 0, 0, 0.65)',
-                      borderRight: '1px solid #f0f0f0',
+                      fontFamily: 'monospace',
+                      margin: 0,
                     }}
                   >
-                    {row.label}
-                  </div>
-                  <div
+                    {computedSign}
+                  </Tag>
+                  <Button
+                    type="link"
+                    size="small"
+                    icon={<CopyOutlined />}
+                    onClick={() => void copyText(computedSign, '已复制 sign')}
+                  />
+                </Space>
+              </Flex>
+            ),
+            children: (
+              <div
+                style={{
+                  border: '1px solid #f0f0f0',
+                  borderRadius: 8,
+                  overflow: 'hidden',
+                }}
+              >
+                {signStepsRows.map((row, idx, arr) => (
+                  <Flex
+                    key={row.label}
+                    align="stretch"
                     style={{
-                      flex: 1,
-                      minWidth: 0,
-                      padding: '8px 10px',
-                      wordBreak: 'break-all',
+                      borderBottom:
+                        idx < arr.length - 1 ? '1px solid #f0f0f0' : 'none',
                     }}
                   >
-                    {row.highlight ? (
-                      <Flex align="center" gap={6} wrap>
-                        <Tag
-                          color="blue"
-                          style={{
-                            fontFamily: 'monospace',
-                            whiteSpace: 'normal',
-                            wordBreak: 'break-all',
-                            margin: 0,
-                          }}
-                        >
-                          {row.value}
-                        </Tag>
-                        <Button
-                          type="link"
-                          size="small"
-                          icon={<CopyOutlined />}
-                          onClick={() =>
-                            void copyText(row.value, '已复制 sign')
-                          }
-                        />
-                      </Flex>
-                    ) : (
+                    <div
+                      style={{
+                        width: 150,
+                        flexShrink: 0,
+                        background: '#fafafa',
+                        padding: '8px 12px',
+                        fontSize: 12.5,
+                        color: 'rgba(0, 0, 0, 0.65)',
+                        borderRight: '1px solid #f0f0f0',
+                      }}
+                    >
+                      {row.label}
+                    </div>
+                    <div
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        padding: '8px 12px',
+                        wordBreak: 'break-all',
+                      }}
+                    >
                       <Text code style={{ wordBreak: 'break-all' }}>
                         {row.value}
                       </Text>
-                    )}
-                  </div>
-                </Flex>
-              ))}
-            </div>
-
-            <div>
-              <Space style={{ marginBottom: 4 }}>
-                <Text strong>公网示例请求地址</Text>
-                <Button
-                  type="link"
-                  size="small"
-                  onClick={() => void copyText(externalUrl, '已复制公网 URL')}
-                >
-                  复制 URL
-                </Button>
-              </Space>
-              <div
-                style={{
-                  border: '1px solid rgba(0,0,0,0.08)',
-                  borderRadius: 6,
-                  padding: '8px 10px',
-                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
-                  fontSize: 12,
-                  wordBreak: 'break-all',
-                }}
-              >
-                {externalUrl}
+                    </div>
+                  </Flex>
+                ))}
               </div>
-            </div>
-          </Flex>
-        </ProCard>
-      </Col>
+            ),
+          },
+        ]}
+      />
 
-      <Col xs={24} lg={13}>
-        <ProCard
-          title={
-            liveResult ? (
-              <Space>
-                <span>Go 服务端真实返回报文</span>
-                <Tag color={liveResult.tampered ? 'red' : 'green'}>
-                  {liveResult.tampered
-                    ? '篡改签名验证'
-                    : `耗时 ${liveResult.latencyMs} ms`}
-                </Tag>
-              </Space>
-            ) : (
-              'Go 服务端真实返回报文（点击左侧按钮发起请求）'
-            )
-          }
-          variant="outlined"
-          size="small"
-          style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
-          extra={
-            liveResult && (
-              <Button
-                size="small"
-                onClick={() =>
-                  void copyText(
-                    JSON.stringify(liveResult.body, null, 2),
-                    '已复制返回 JSON',
-                  )
-                }
-              >
-                复制 JSON
-              </Button>
-            )
-          }
+      {/* 第 3 段（全宽单栏）：Go 服务端真实返回报文 */}
+      <Card
+        variant="outlined"
+        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        title={
+          liveResult ? (
+            <Space>
+              <Text strong style={{ fontSize: 15 }}>
+                Go 服务端真实返回报文
+              </Text>
+              <Tag color={liveResult.tampered ? 'red' : 'green'}>
+                {liveResult.tampered
+                  ? '篡改签名验证（预期拦截）'
+                  : `耗时 ${liveResult.latencyMs} ms`}
+              </Tag>
+            </Space>
+          ) : (
+            <Text strong style={{ fontSize: 15 }}>
+              Go 服务端真实返回报文
+            </Text>
+          )
+        }
+        extra={
+          liveResult && (
+            <Button
+              size="small"
+              icon={<CopyOutlined />}
+              onClick={() =>
+                void copyText(
+                  JSON.stringify(liveResult.body, null, 2),
+                  '已复制返回 JSON',
+                )
+              }
+            >
+              复制 JSON
+            </Button>
+          )
+        }
+      >
+        <pre
+          style={{
+            margin: 0,
+            minHeight: 280,
+            maxHeight: 520,
+            overflow: 'auto',
+            whiteSpace: 'pre-wrap',
+            wordBreak: 'break-word',
+            background: '#0f172a',
+            color: '#e2e8f0',
+            padding: 16,
+            borderRadius: 8,
+            fontSize: 12.5,
+            lineHeight: 1.6,
+          }}
         >
-          <pre
-            style={{
-              margin: 0,
-              minHeight: 420,
-              maxHeight: 560,
-              overflow: 'auto',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-word',
-              background: '#0f172a',
-              color: '#e2e8f0',
-              padding: 16,
-              borderRadius: 8,
-              fontSize: 12.5,
-              lineHeight: 1.6,
-            }}
-          >
-            {liveResult
-              ? JSON.stringify(liveResult.body, null, 2)
-              : `// 准备就绪：GET ${relativePathWithQuery}\n// 点击左侧「向 Go 后端发起真实拉取」查看服务端实时验签与数据库响应`}
-          </pre>
-        </ProCard>
-      </Col>
-    </Row>
+          {liveResult
+            ? JSON.stringify(liveResult.body, null, 2)
+            : `// 准备就绪：GET ${relativePathWithQuery}\n// 点击上方「向 Go 后端发起真实拉取」查看服务端实时验签与数据库响应`}
+        </pre>
+      </Card>
+    </Flex>
   );
 };

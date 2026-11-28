@@ -1,9 +1,8 @@
 import {
   ApiOutlined,
+  BellOutlined,
   BugOutlined,
   CopyOutlined,
-  DownloadOutlined,
-  DownOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
   FileTextOutlined,
@@ -14,6 +13,7 @@ import {
 import {
   ModalForm,
   PageContainer,
+  ProCard,
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
@@ -26,7 +26,6 @@ import {
   Card,
   Col,
   ConfigProvider,
-  Dropdown,
   Empty,
   Flex,
   Popconfirm,
@@ -36,6 +35,7 @@ import {
   Spin,
   Switch,
   Table,
+  Tabs,
   Tag,
   Typography,
 } from 'antd';
@@ -47,13 +47,14 @@ import {
   BIZ_SCOPE_META,
   SUPPLIER_DEPT_META,
 } from '@/pages/governance/components/GovernanceScopeBar';
-import { QuarkPillTrack } from '@/pages/quark/components/QuarkPillTrack';
 import { novelApi } from '@/services/novel/api';
 import type {
   ApiKeyDirection,
+  DailyReportConfig,
   PlatformPullConfig,
   TechApiKey,
 } from '@/services/novel/types';
+import { DailyReportConfigPanel } from './DailyReportConfigPanel';
 import { PlatformDocDrawer } from './PlatformDocDrawer';
 import { PullGatewayConfigPanel } from './PullGatewayConfigPanel';
 import { PullLiveDebugPanel } from './PullLiveDebugPanel';
@@ -65,7 +66,7 @@ import {
 
 const { Text } = Typography;
 
-type WorkspaceSection = 'gateway' | 'debug' | 'outbound';
+type WorkspaceTab = 'gateway' | 'daily' | 'debug' | 'outbound';
 
 const PLATFORM_CHANNEL_OPTIONS = [
   '美团-小说业务',
@@ -103,6 +104,19 @@ function getBrandKey(
   return 'jd_video';
 }
 
+function resolveTabFromParams(
+  biz: PlatformPullBizKey,
+  params: URLSearchParams,
+): WorkspaceTab {
+  const hasGateway = PLATFORM_BIZ_META[biz].hasPullGateway;
+  const qTab = params.get('tab');
+  const qSub = params.get('sub');
+  if (qTab === 'registry' || qTab === 'outbound') return 'outbound';
+  if (qTab === 'daily') return 'daily';
+  if (hasGateway && (qTab === 'debug' || qSub === 'debug')) return 'debug';
+  return hasGateway ? 'gateway' : 'daily';
+}
+
 const TechPlatformPage: React.FC = () => {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
@@ -114,22 +128,17 @@ const TechPlatformPage: React.FC = () => {
     ? (searchParams.get('biz') as PlatformPullBizKey)
     : 'meituan_novel';
 
-  const initialSection: WorkspaceSection =
-    searchParams.get('tab') === 'registry'
-      ? 'outbound'
-      : searchParams.get('sub') === 'debug'
-        ? 'debug'
-        : 'gateway';
-
   const [currentBiz, setCurrentBiz] = useState<PlatformPullBizKey>(initialBiz);
-  const [section, setSection] = useState<WorkspaceSection>(initialSection);
+  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
+    resolveTabFromParams(initialBiz, searchParams),
+  );
   const [debugEndpointKey, setDebugEndpointKey] = useState<string | undefined>(
     undefined,
   );
   const [docDrawerOpen, setDocDrawerOpen] = useState(false);
   const [docDownloading, setDocDownloading] = useState(false);
 
-  // 扩展/外部接口凭证筛选与编辑状态
+  // 扩展凭证筛选与编辑弹窗状态
   const [channelScope, setChannelScope] = useState<'current' | 'all'>(
     'current',
   );
@@ -142,25 +151,27 @@ const TechPlatformPage: React.FC = () => {
 
   useEffect(() => {
     const qBiz = searchParams.get('biz');
-    const qTab = searchParams.get('tab');
-    const qSub = searchParams.get('sub');
+    const resolvedBiz = isValidPlatformBiz(qBiz) ? qBiz : currentBiz;
     if (isValidPlatformBiz(qBiz)) {
       setCurrentBiz(qBiz);
     }
-    if (qTab === 'registry') {
-      setSection('outbound');
-    } else if (qSub === 'debug') {
-      setSection('debug');
-    } else if (qSub === 'gateway') {
-      setSection('gateway');
+    const qTab = searchParams.get('tab');
+    const qSub = searchParams.get('sub');
+    if (qTab || qSub) {
+      setActiveTab(resolveTabFromParams(resolvedBiz, searchParams));
     }
-  }, [searchParams]);
+  }, [searchParams, currentBiz]);
 
   const currentMeta = PLATFORM_BIZ_META[currentBiz];
 
   const { data: pullConfigs = [], isLoading: configsLoading } = useQuery({
     queryKey: ['platform-pull-configs'],
     queryFn: () => novelApi.listPlatformPullConfigs(),
+  });
+
+  const { data: dailyOverview, isLoading: dailyLoading } = useQuery({
+    queryKey: ['tech-daily-reports'],
+    queryFn: () => novelApi.listDailyReports(),
   });
 
   const { data: keys = [], isLoading: keysLoading } = useQuery({
@@ -193,26 +204,60 @@ const TechPlatformPage: React.FC = () => {
     );
   }, [pullConfigs]);
 
-  const channelKeyCounts = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const k of keys) {
-      if (IGNORED_LEGACY_CHANNELS.has(k.channel)) continue;
-      counts.set(k.channel, (counts.get(k.channel) || 0) + 1);
+  const dailyConfigsByBiz = useMemo(() => {
+    const map = new Map<string, DailyReportConfig>();
+    for (const cfg of dailyOverview?.configs || []) {
+      map.set(cfg.bizLine, cfg);
     }
-    return counts;
-  }, [keys]);
+    return map;
+  }, [dailyOverview]);
+
+  const currentDailyConfig: DailyReportConfig = useMemo(() => {
+    return (
+      dailyConfigsByBiz.get(currentBiz) || {
+        bizLine: currentBiz,
+        enabled: false,
+        channelType: 'wecom',
+        webhookUrl: '',
+        webhookMasked: '',
+        hasWebhook: false,
+        deadline: '18:00',
+        skipWeekend: false,
+        lastSentDate: '',
+        lastSentAt: 0,
+        lastStatus: '',
+        lastError: '',
+        updatedBy: '',
+        updatedAt: 0,
+      }
+    );
+  }, [dailyConfigsByBiz, currentBiz]);
 
   const handleChangeBiz = (nextBiz: PlatformPullBizKey) => {
     setCurrentBiz(nextBiz);
     setDebugEndpointKey(undefined);
-    if (!PLATFORM_BIZ_META[nextBiz].hasPullGateway) {
-      setSection('outbound');
-      setChannelScope('current');
-    } else if (section === 'outbound') {
-      setSection('gateway');
-    }
+    const hasGateway = PLATFORM_BIZ_META[nextBiz].hasPullGateway;
+    const nextTab: WorkspaceTab = hasGateway
+      ? activeTab === 'daily' || activeTab === 'outbound'
+        ? activeTab
+        : 'gateway'
+      : activeTab === 'outbound'
+        ? 'outbound'
+        : 'daily';
+    setActiveTab(nextTab);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('biz', nextBiz);
+    nextParams.set('tab', nextTab);
+    nextParams.delete('sub');
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const handleChangeTab = (nextTab: WorkspaceTab) => {
+    setActiveTab(nextTab);
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.set('biz', currentBiz);
+    nextParams.set('tab', nextTab);
+    nextParams.delete('sub');
     setSearchParams(nextParams, { replace: true });
   };
 
@@ -235,12 +280,12 @@ const TechPlatformPage: React.FC = () => {
         options: dept.projects.map((pk) => {
           const pm = BIZ_SCOPE_META[pk];
           const bMeta = PLATFORM_BIZ_META[pk as PlatformPullBizKey];
-          const regCount = channelKeyCounts.get(bMeta.channelName) || 0;
+          const dailyCfg = dailyConfigsByBiz.get(pk);
           return {
             value: pk,
             hasPullGateway: bMeta.hasPullGateway,
             gatewayEnabled: meituanConfig.enabled,
-            regCount,
+            dailyEnabled: Boolean(dailyCfg?.enabled),
             label: (
               <Space size={6} align="center">
                 <BrandLogo brand={getBrandKey(pk)} size={14} />
@@ -251,7 +296,7 @@ const TechPlatformPage: React.FC = () => {
         }),
       };
     });
-  }, [channelKeyCounts, meituanConfig.enabled]);
+  }, [dailyConfigsByBiz, meituanConfig.enabled]);
 
   const platformKeys = useMemo(() => {
     return keys.filter((k) => {
@@ -274,6 +319,7 @@ const TechPlatformPage: React.FC = () => {
   const refreshAllConfigs = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['platform-pull-configs'] }),
+      queryClient.invalidateQueries({ queryKey: ['tech-daily-reports'] }),
       queryClient.invalidateQueries({ queryKey: ['novel-config'] }),
       queryClient.invalidateQueries({ queryKey: ['platform-pull-doc'] }),
       queryClient.invalidateQueries({ queryKey: ['tech-api-keys'] }),
@@ -482,7 +528,7 @@ const TechPlatformPage: React.FC = () => {
               description={
                 currentMeta.hasPullGateway
                   ? '暂无扩展推送凭证记录，需要额外登记时可点击右上角新增'
-                  : `「${currentMeta.title}」当前暂无外部对接接口；如后续开通三方 API，可点击右上角登记`
+                  : `「${currentMeta.title}」当前暂无额外扩展对接凭证，需要时可点击右上角登记`
               }
             />
           ),
@@ -491,39 +537,125 @@ const TechPlatformPage: React.FC = () => {
     </Card>
   );
 
+  const tabItems = useMemo(() => {
+    const dailyItem = {
+      key: 'daily',
+      label: (
+        <Space size={6}>
+          <BellOutlined />
+          <span>每日日报推送</span>
+          {currentDailyConfig.enabled && (
+            <Tag color="success" style={{ margin: 0, fontSize: 11 }}>
+              已启用
+            </Tag>
+          )}
+        </Space>
+      ),
+      children: (
+        <DailyReportConfigPanel
+          bizLine={currentBiz}
+          config={currentDailyConfig}
+          sends={dailyOverview?.sends || []}
+          loading={dailyLoading}
+          onUpdated={refreshAllConfigs}
+        />
+      ),
+    };
+
+    const outboundItem = {
+      key: 'outbound',
+      label: (
+        <Space size={6}>
+          <SendOutlined />
+          <span>扩展凭证台账</span>
+        </Space>
+      ),
+      children: registryCard,
+    };
+
+    if (!currentMeta.hasPullGateway) {
+      return [dailyItem, outboundItem];
+    }
+
+    return [
+      {
+        key: 'gateway',
+        label: (
+          <Space size={6}>
+            <ApiOutlined />
+            <span>对外拉取网关</span>
+          </Space>
+        ),
+        children: configsLoading ? (
+          <Flex justify="center" align="center" style={{ minHeight: 280 }}>
+            <Spin size="large" />
+          </Flex>
+        ) : (
+          <PullGatewayConfigPanel
+            config={meituanConfig}
+            docDownloading={docDownloading}
+            onPreviewDoc={() => setDocDrawerOpen(true)}
+            onDownloadDoc={handleDownloadDoc}
+            onSaved={async () => {
+              await refreshAllConfigs();
+            }}
+            onJumpDebug={(epKey) => {
+              setDebugEndpointKey(epKey);
+              handleChangeTab('debug');
+            }}
+          />
+        ),
+      },
+      dailyItem,
+      {
+        key: 'debug',
+        label: (
+          <Space size={6}>
+            <BugOutlined />
+            <span>在线签名联调</span>
+          </Space>
+        ),
+        children: (
+          <PullLiveDebugPanel
+            config={meituanConfig}
+            initialEndpointKey={debugEndpointKey}
+          />
+        ),
+      },
+      outboundItem,
+    ];
+  }, [
+    currentMeta.hasPullGateway,
+    currentBiz,
+    currentDailyConfig,
+    dailyOverview?.sends,
+    dailyLoading,
+    configsLoading,
+    meituanConfig,
+    docDownloading,
+    debugEndpointKey,
+    registryCard,
+  ]);
+
   return (
     <ConfigProvider variant="outlined">
-      <PageContainer
-        title={false}
-        breadcrumb={undefined}
-        style={{ background: 'transparent' }}
-      >
-        {/* 独立干净的顶部导航卡 */}
-        <Card
-          variant="outlined"
-          style={{
-            borderRadius: 12,
-            borderColor: '#e2e8f0',
-            marginBottom: 14,
-          }}
-          styles={{ body: { padding: '12px 18px' } }}
-        >
-          <Flex justify="space-between" align="center" wrap gap={12}>
-            <Flex align="center" gap={12} wrap>
-              <Space size={8} align="center">
-                <Text type="secondary" style={{ fontSize: 13 }}>
-                  对接业务
-                </Text>
+      <PageContainer header={{ title: false, breadcrumb: {} }}>
+        <ProCard variant="outlined" style={{ borderRadius: 12 }}>
+          <Tabs
+            activeKey={activeTab}
+            onChange={(key) => handleChangeTab(key as WorkspaceTab)}
+            tabBarExtraContent={
+              <Space wrap size={8}>
                 <Select<PlatformPullBizKey>
                   value={currentBiz}
-                  style={{ width: 225 }}
+                  style={{ width: 230 }}
                   onChange={handleChangeBiz}
                   options={bizSelectOptions}
                   optionRender={(opt) => {
                     const data = opt.data as {
                       hasPullGateway?: boolean;
                       gatewayEnabled?: boolean;
-                      regCount?: number;
+                      dailyEnabled?: boolean;
                     };
                     return (
                       <Flex
@@ -533,190 +665,40 @@ const TechPlatformPage: React.FC = () => {
                         style={{ width: '100%' }}
                       >
                         <span>{opt.label}</span>
-                        {data.hasPullGateway ? (
+                        <Space size={4}>
+                          {data.hasPullGateway && (
+                            <Tag
+                              color={data.gatewayEnabled ? 'blue' : 'default'}
+                              style={{ margin: 0, fontSize: 11 }}
+                            >
+                              {data.gatewayEnabled ? '网关开' : '网关停'}
+                            </Tag>
+                          )}
                           <Tag
-                            color={data.gatewayEnabled ? 'success' : 'default'}
+                            color={data.dailyEnabled ? 'success' : 'default'}
                             style={{ margin: 0, fontSize: 11 }}
                           >
-                            {data.gatewayEnabled ? '已接入网关' : '网关暂停'}
+                            {data.dailyEnabled ? '日报开' : '日报停'}
                           </Tag>
-                        ) : (
-                          <Tag style={{ margin: 0, fontSize: 11 }}>
-                            {data.regCount
-                              ? `${data.regCount} 条凭证`
-                              : '表格流转'}
-                          </Tag>
-                        )}
+                        </Space>
                       </Flex>
                     );
                   }}
                 />
-              </Space>
-
-              <span
-                style={{
-                  width: 1,
-                  height: 20,
-                  background: '#e2e8f0',
-                  display: 'inline-block',
-                }}
-              />
-
-              {currentMeta.hasPullGateway ? (
-                <QuarkPillTrack<WorkspaceSection>
-                  value={section}
-                  onChange={setSection}
-                  nowrap
-                  items={[
-                    {
-                      key: 'gateway',
-                      label: '网关与密钥配置',
-                      icon: <ApiOutlined />,
-                    },
-                    {
-                      key: 'debug',
-                      label: '在线签名联调',
-                      icon: <BugOutlined />,
-                    },
-                    {
-                      key: 'outbound',
-                      label: '扩展凭证登记',
-                      icon: <SendOutlined />,
-                    },
-                  ]}
-                />
-              ) : (
-                <Space size={6} wrap>
-                  <Tag style={{ margin: 0 }}>
-                    无外部平台接口 · 表格导入导出交付
-                  </Tag>
-                  <Tag color="blue" style={{ margin: 0 }}>
-                    {currentMeta.authBadge}
-                  </Tag>
-                </Space>
-              )}
-            </Flex>
-
-            <Space size={8} wrap>
-              {currentMeta.hasPullGateway ? (
-                <>
-                  <Button
-                    icon={<EyeOutlined />}
-                    onClick={() => setDocDrawerOpen(true)}
-                  >
-                    预览对接文档
-                  </Button>
-                  <Space.Compact>
-                    <Button
-                      type="primary"
-                      icon={<DownloadOutlined />}
-                      loading={docDownloading}
-                      onClick={() => handleDownloadDoc(false)}
-                    >
-                      下载 .md 文档
-                    </Button>
-                    <Dropdown
-                      menu={{
-                        items: [
-                          {
-                            key: 'full',
-                            label: '下载完整版（含真实密钥，私密交付）',
-                            onClick: () => handleDownloadDoc(false),
-                          },
-                          {
-                            key: 'masked',
-                            label: '下载脱敏版（密钥掩码，群发评审）',
-                            onClick: () => handleDownloadDoc(true),
-                          },
-                        ],
-                      }}
-                    >
-                      <Button
-                        type="primary"
-                        icon={<DownOutlined />}
-                        loading={docDownloading}
-                      />
-                    </Dropdown>
-                  </Space.Compact>
-                </>
-              ) : (
-                <Button
-                  type="primary"
-                  ghost
-                  onClick={() => history.push(currentMeta.workspacePath)}
-                >
+                <Button onClick={() => history.push(currentMeta.workspacePath)}>
                   前往{currentMeta.readyHint}
                 </Button>
-              )}
-              <Button
-                icon={<FileTextOutlined />}
-                onClick={() => history.push('/tech/logs')}
-              >
-                调用日志
-              </Button>
-            </Space>
-          </Flex>
-        </Card>
-
-        {/* 主内容区 */}
-        {configsLoading ? (
-          <Flex justify="center" align="center" style={{ minHeight: 320 }}>
-            <Spin size="large" />
-          </Flex>
-        ) : currentMeta.hasPullGateway ? (
-          <>
-            {section === 'gateway' && (
-              <PullGatewayConfigPanel
-                config={meituanConfig}
-                onSaved={async () => {
-                  await refreshAllConfigs();
-                }}
-                onJumpDebug={(epKey) => {
-                  setDebugEndpointKey(epKey);
-                  setSection('debug');
-                }}
-              />
-            )}
-            {section === 'debug' && (
-              <PullLiveDebugPanel
-                config={meituanConfig}
-                initialEndpointKey={debugEndpointKey}
-              />
-            )}
-            {section === 'outbound' && registryCard}
-          </>
-        ) : (
-          <Flex vertical gap={14}>
-            <Card
-              variant="outlined"
-              style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
-            >
-              <Flex justify="space-between" align="center" wrap gap={12}>
-                <Space size={12} align="center">
-                  <BrandLogo brand={getBrandKey(currentBiz)} size={28} />
-                  <Flex vertical gap={2}>
-                    <Space size={8} align="center">
-                      <Text strong style={{ fontSize: 15 }}>
-                        {currentMeta.title}
-                      </Text>
-                      <Tag style={{ margin: 0 }}>暂未接入外部接口</Tag>
-                    </Space>
-                    <Text type="secondary" style={{ fontSize: 13 }}>
-                      {currentMeta.modeDesc}
-                    </Text>
-                  </Flex>
-                </Space>
                 <Button
-                  type="primary"
-                  onClick={() => history.push(currentMeta.workspacePath)}
+                  icon={<FileTextOutlined />}
+                  onClick={() => history.push('/admin/logs?category=api')}
                 >
-                  进入{currentMeta.readyHint} →
+                  调用日志
                 </Button>
-              </Flex>
-            </Card>
-            {registryCard}
-          </Flex>
-        )}
+              </Space>
+            }
+            items={tabItems}
+          />
+        </ProCard>
 
         {currentMeta.hasPullGateway && (
           <PlatformDocDrawer

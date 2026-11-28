@@ -712,6 +712,46 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_poll ON ai_tasks(status, last_polled_at);
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_created ON ai_tasks(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_upstream ON ai_tasks(upstream_task_id);
+
+CREATE TABLE IF NOT EXISTS daily_report_configs (
+	biz_line TEXT PRIMARY KEY,
+	enabled BIGINT NOT NULL DEFAULT 0,
+	channel_type TEXT NOT NULL DEFAULT 'wecom',
+	webhook_url TEXT NOT NULL DEFAULT '',
+	deadline TEXT NOT NULL DEFAULT '18:00',
+	skip_weekend BIGINT NOT NULL DEFAULT 0,
+	last_sent_date TEXT NOT NULL DEFAULT '',
+	last_sent_at BIGINT NOT NULL DEFAULT 0,
+	last_status TEXT NOT NULL DEFAULT '',
+	last_error TEXT NOT NULL DEFAULT '',
+	updated_by TEXT NOT NULL DEFAULT '',
+	updated_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS daily_report_auto_locks (
+	biz_line TEXT NOT NULL,
+	report_date TEXT NOT NULL,
+	sent_at BIGINT NOT NULL,
+	PRIMARY KEY (biz_line, report_date)
+);
+
+CREATE TABLE IF NOT EXISTS daily_report_sends (
+	id BIGSERIAL PRIMARY KEY,
+	biz_line TEXT NOT NULL,
+	report_date TEXT NOT NULL,
+	trigger_type TEXT NOT NULL DEFAULT 'auto',
+	deadline TEXT NOT NULL DEFAULT '18:00',
+	status TEXT NOT NULL DEFAULT 'ok',
+	content_preview TEXT NOT NULL DEFAULT '',
+	error_msg TEXT NOT NULL DEFAULT '',
+	duration_ms BIGINT NOT NULL DEFAULT 0,
+	actor_name TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_daily_report_sends_biz_id ON daily_report_sends(biz_line, id DESC);
+CREATE INDEX IF NOT EXISTS idx_qacc_created ON quark_accounts(created_at);
+CREATE INDEX IF NOT EXISTS idx_qrev_created ON quark_account_reviews(created_at);
+CREATE INDEX IF NOT EXISTS idx_qexp_created ON quark_exports(created_at);
 `
 
 func (s *Store) migratePostgres() error {
@@ -769,7 +809,7 @@ func (s *Store) syncPostgresSerials() {
 		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
 		"quark_batches", "center_skills", "center_materials", "tech_api_keys",
 		"jd_contents", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
-		"ai_provider_sites", "ai_model_catalog",
+		"ai_provider_sites", "ai_model_catalog", "daily_report_sends",
 	}
 	for _, tbl := range tables {
 		_, _ = s.db.Exec(`SELECT setval(pg_get_serial_sequence('` + tbl + `', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM ` + tbl + `), 1), true)`)

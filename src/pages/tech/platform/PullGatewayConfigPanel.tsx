@@ -1,6 +1,8 @@
 import {
   ApiOutlined,
   CopyOutlined,
+  DownloadOutlined,
+  DownOutlined,
   EyeInvisibleOutlined,
   EyeOutlined,
   QuestionCircleOutlined,
@@ -13,6 +15,8 @@ import {
   Button,
   Card,
   Col,
+  Collapse,
+  Dropdown,
   Flex,
   Form,
   Input,
@@ -62,12 +66,18 @@ export interface PullGatewayConfigPanelProps {
   config: PlatformPullConfig;
   onSaved: (saved: PlatformPullConfig) => Promise<void>;
   onJumpDebug: (endpointKey: string) => void;
+  onPreviewDoc: () => void;
+  onDownloadDoc: (masked: boolean) => Promise<void>;
+  docDownloading?: boolean;
 }
 
 export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
   config,
   onSaved,
   onJumpDebug,
+  onPreviewDoc,
+  onDownloadDoc,
+  docDownloading,
 }) => {
   const { message } = App.useApp();
   const [form] = Form.useForm<PlatformPullConfig>();
@@ -174,7 +184,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
     {
       title: '必传参数',
       dataIndex: 'requiredParams',
-      width: 210,
+      width: 205,
       render: (val: string) => (
         <Space size={4} wrap>
           {val.split(',').map((param) => {
@@ -189,7 +199,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
       ),
     },
     {
-      title: '完整请求模板（随左侧域名实时更新）',
+      title: '完整请求模板',
       key: 'fullUrl',
       ellipsis: true,
       render: (_, row) => {
@@ -223,27 +233,106 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
 
   return (
     <Flex vertical gap={14}>
-      {/* 卡片 1：全宽网关域名与验签密钥配置 */}
+      {/* 卡片 1：单行精简状态概览与对接文档入口（避免多处重复按钮） */}
+      <Card
+        variant="outlined"
+        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        styles={{ body: { padding: '12px 18px' } }}
+      >
+        <Flex justify="space-between" align="center" wrap gap={12}>
+          <Space size={10} wrap>
+            <Tag
+              color={enabledWatch ? 'success' : 'default'}
+              style={{ margin: 0 }}
+            >
+              {enabledWatch ? '网关运行中' : '网关已暂停'}
+            </Tag>
+            <Tag color="purple" style={{ margin: 0 }}>
+              {meta.authBadge}
+            </Tag>
+            <Space size={6}>
+              <Text type="secondary" style={{ fontSize: 12.5 }}>
+                公网网关：
+              </Text>
+              <Text
+                code
+                copyable={{ text: liveBaseUrl || '待配置' }}
+                style={{ fontSize: 12.5 }}
+              >
+                {liveBaseUrl || '待配置域名'}
+              </Text>
+            </Space>
+            <Tag
+              color="blue"
+              style={{ margin: 0, cursor: 'pointer' }}
+              onClick={() => history.push(meta.workspacePath)}
+            >
+              {`可拉取 ${config.readyCount} ${meta.readyUnit} →`}
+            </Tag>
+          </Space>
+
+          <Space size={8} wrap>
+            <Button
+              size="small"
+              icon={<CopyOutlined />}
+              onClick={() =>
+                void copyText(
+                  compactCredCard,
+                  '已复制精简密钥凭证卡，可直接发送给美团研发',
+                )
+              }
+            >
+              复制精简密钥卡
+            </Button>
+            <Button size="small" icon={<EyeOutlined />} onClick={onPreviewDoc}>
+              预览对接文档
+            </Button>
+            <Space.Compact size="small">
+              <Button
+                type="primary"
+                icon={<DownloadOutlined />}
+                loading={docDownloading}
+                onClick={() => void onDownloadDoc(false)}
+              >
+                下载 .md 文档
+              </Button>
+              <Dropdown
+                menu={{
+                  items: [
+                    {
+                      key: 'full',
+                      label: '完整版（含真实密钥，私密交付）',
+                      onClick: () => void onDownloadDoc(false),
+                    },
+                    {
+                      key: 'masked',
+                      label: '脱敏版（密钥打码，群发评审）',
+                      onClick: () => void onDownloadDoc(true),
+                    },
+                  ],
+                }}
+              >
+                <Button
+                  type="primary"
+                  icon={<DownOutlined />}
+                  loading={docDownloading}
+                />
+              </Dropdown>
+            </Space.Compact>
+          </Space>
+        </Flex>
+      </Card>
+
+      {/* 卡片 2：全宽单栏网关域名与验签密钥配置表单 */}
       <Card
         variant="outlined"
         style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
         title={
-          <Space size={8} wrap>
+          <Space size={8}>
             <SafetyCertificateOutlined style={{ color: '#1677ff' }} />
             <Text strong style={{ fontSize: 15 }}>
               网关域名与验签密钥配置
             </Text>
-            <Tag color={enabledWatch ? 'success' : 'default'}>
-              {enabledWatch ? '已开放拉取' : '已暂停拉取'}
-            </Tag>
-            <Tag color="purple">{meta.authBadge}</Tag>
-            <Tag
-              color="blue"
-              style={{ cursor: 'pointer' }}
-              onClick={() => history.push(meta.workspacePath)}
-            >
-              {`可拉取：${config.readyCount} ${meta.readyUnit} →`}
-            </Tag>
           </Space>
         }
         extra={
@@ -260,9 +349,9 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
           initialValues={config}
           onFinish={handleFinish}
         >
-          {/* 第 1 行：主体、编码、协议、公网域名 */}
+          {/* 第 1 行：主体与编码 */}
           <Row gutter={16}>
-            <Col xs={24} md={7}>
+            <Col xs={24} md={14}>
               <Form.Item
                 name="supplierName"
                 label="供应商签约主体名称"
@@ -273,12 +362,16 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                 <Input placeholder="如：贝壳AIGC内容管理平台" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={5}>
+            <Col xs={24} md={10}>
               <Form.Item name="supplierCode" label="合作方 / 供应商编码">
                 <Input placeholder="选填，如 cpid / supplierId" />
               </Form.Item>
             </Col>
-            <Col xs={24} md={4}>
+          </Row>
+
+          {/* 第 2 行：协议与公网网关域名 */}
+          <Row gutter={16}>
+            <Col xs={24} md={6}>
               <Form.Item
                 name="protocol"
                 label="网关协议"
@@ -286,24 +379,24 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
               >
                 <Select
                   options={[
-                    { label: 'https', value: 'https' },
+                    { label: 'https（推荐）', value: 'https' },
                     { label: 'http', value: 'http' },
                   ]}
                 />
               </Form.Item>
             </Col>
-            <Col xs={24} md={8}>
+            <Col xs={24} md={18}>
               <Form.Item
                 name="host"
-                label="提供给美团的公网域名 (host)"
+                label="提供给美团的公网网关域名 (host)"
                 rules={[{ required: true, message: '请填写公网网关域名' }]}
               >
-                <Input placeholder="如：novel-gateway.xingyue.cn" />
+                <Input placeholder="如：api.beikeagc.online" />
               </Form.Item>
             </Col>
           </Row>
 
-          {/* 第 2 行：两大核心密钥，各占 12 列 */}
+          {/* 第 3 行：两大核心密钥 */}
           <Row gutter={16}>
             <Col xs={24} md={12}>
               <Form.Item label="APP_SECRET（提供给美团侧的签名私钥）" required>
@@ -356,12 +449,12 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                   </Form.Item>
                   <Popconfirm
                     title="确认重新生成 APP_SECRET？"
-                    description="生成后需点击「保存网关配置」，并同步更新给美团侧。"
+                    description="生成后需点击「保存配置」，并同步更新给美团侧。"
                     onConfirm={() => {
                       form.setFieldValue('appSecret', randomHex(32));
                       setShowSecret(true);
                       message.info(
-                        '已生成新 APP_SECRET，请点击「保存网关配置」生效',
+                        '已生成新 APP_SECRET，请点击「保存配置」生效',
                       );
                     }}
                   >
@@ -424,7 +517,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                   </Form.Item>
                   <Popconfirm
                     title="确认重新生成静态盐 Key？"
-                    description="生成后需点击「保存网关配置」，并同步更新给美团侧。"
+                    description="生成后需点击「保存配置」，并同步更新给美团侧。"
                     onConfirm={() => {
                       form.setFieldValue(
                         'appSeverAuthStaticKey',
@@ -432,7 +525,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                       );
                       setShowStaticKey(true);
                       message.info(
-                        '已生成新静态盐 Key，请点击「保存网关配置」生效',
+                        '已生成新静态盐 Key，请点击「保存配置」生效',
                       );
                     }}
                   >
@@ -443,46 +536,69 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
             </Col>
           </Row>
 
-          {/* 第 3 行：安全与限流策略（可选字段） */}
-          <Row gutter={16}>
-            <Col xs={24} md={6}>
-              <Form.Item
-                name="requiredDateParam"
-                label={
-                  <Space size={4}>
-                    <span>强制签名日期参数</span>
-                    <Tooltip title="仅当双方约定在 sign 中额外拼接日期字段（如 date 或 timestamp）时填写；留空则仅按业务参数排序验签">
-                      <QuestionCircleOutlined style={{ color: '#94a3b8' }} />
-                    </Tooltip>
-                  </Space>
-                }
-              >
-                <Input placeholder="选填，如 date / timestamp" />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={4}>
-              <Form.Item name="rateLimitQps" label="建议并发阈值 (QPS)">
-                <InputNumber
-                  min={1}
-                  max={500}
-                  style={{ width: '100%' }}
-                  placeholder="50"
-                />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={7}>
-              <Form.Item name="ipWhitelist" label="合作平台出口 IP 白名单">
-                <Input placeholder="选填，多个用逗号分隔，留空不限制" />
-              </Form.Item>
-            </Col>
-            <Col xs={24} md={7}>
-              <Form.Item name="contactNote" label="对接人 / 备注说明">
-                <Input placeholder="选填，将写入配套 .md 对接文档" />
-              </Form.Item>
-            </Col>
-          </Row>
+          {/* 折叠高级安全与限流选填项 */}
+          <Collapse
+            ghost
+            size="small"
+            style={{ marginBottom: 12, background: '#f8fafc', borderRadius: 8 }}
+            items={[
+              {
+                key: 'advanced',
+                label: (
+                  <Text type="secondary" style={{ fontSize: 13 }}>
+                    高级安全与限流选填项（IP 白名单 / 强制日期参数 / 并发阈值 /
+                    对接备注）
+                  </Text>
+                ),
+                children: (
+                  <Row gutter={16} style={{ paddingTop: 6 }}>
+                    <Col xs={24} md={6}>
+                      <Form.Item
+                        name="requiredDateParam"
+                        label={
+                          <Space size={4}>
+                            <span>强制签名日期参数</span>
+                            <Tooltip title="仅当双方约定在 sign 中额外拼接日期字段（如 date 或 timestamp）时填写；留空则仅按业务参数排序验签">
+                              <QuestionCircleOutlined
+                                style={{ color: '#94a3b8' }}
+                              />
+                            </Tooltip>
+                          </Space>
+                        }
+                      >
+                        <Input placeholder="选填，如 date / timestamp" />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} md={4}>
+                      <Form.Item name="rateLimitQps" label="建议并发阈值 (QPS)">
+                        <InputNumber
+                          min={1}
+                          max={500}
+                          style={{ width: '100%' }}
+                          placeholder="50"
+                        />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} md={7}>
+                      <Form.Item
+                        name="ipWhitelist"
+                        label="合作平台出口 IP 白名单"
+                      >
+                        <Input placeholder="多个用逗号分隔，留空不限制" />
+                      </Form.Item>
+                    </Col>
+                    <Col xs={24} md={7}>
+                      <Form.Item name="contactNote" label="对接人 / 备注说明">
+                        <Input placeholder="选填，将写入配套 .md 对接文档" />
+                      </Form.Item>
+                    </Col>
+                  </Row>
+                ),
+              },
+            ]}
+          />
 
-          {/* 底部开关与操作栏 */}
+          {/* 底部开关与保存操作栏 */}
           <Flex
             justify="space-between"
             align="center"
@@ -491,7 +607,6 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
             style={{
               borderTop: '1px solid #f1f5f9',
               paddingTop: 14,
-              marginTop: 4,
             }}
           >
             <Space size={24} wrap>
@@ -524,31 +639,20 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
             </Space>
 
             <Space size={10} wrap>
-              <Button
-                icon={<CopyOutlined />}
-                onClick={() =>
-                  copyText(
-                    compactCredCard,
-                    '已复制精简密钥凭证卡，可直接发送给美团侧研发',
-                  )
-                }
-              >
-                复制精简密钥卡
-              </Button>
               <Button onClick={() => form.setFieldsValue(config)}>重置</Button>
               <Button
                 type="primary"
                 loading={saving}
                 onClick={() => form.submit()}
               >
-                保存网关配置
+                保存配置
               </Button>
             </Space>
           </Flex>
         </Form>
       </Card>
 
-      {/* 卡片 2：全宽美团标准对外拉取接口清单 */}
+      {/* 卡片 3：全宽美团标准对外拉取接口清单 */}
       <Card
         variant="outlined"
         style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
@@ -564,11 +668,6 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
             </Tag>
           </Space>
         }
-        extra={
-          <Text type="secondary" style={{ fontSize: 12 }}>
-            完整入参字典、响应 JSON 与多语言验签示例可从右上角导出 .md 对接文档
-          </Text>
-        }
       >
         <Table<StandardEndpointSpec>
           rowKey="key"
@@ -576,7 +675,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
           pagination={false}
           dataSource={MEITUAN_STANDARD_ENDPOINTS}
           columns={endpointColumns}
-          scroll={{ x: 980 }}
+          scroll={{ x: 960 }}
         />
       </Card>
     </Flex>

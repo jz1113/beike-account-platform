@@ -1384,3 +1384,49 @@ export interface AdminOperationLogPage {
   total: number;
   items: AdminOperationLogItem[];
 }
+
+export type DailyReportChannelType = 'wecom' | 'feishu' | 'dingtalk';
+
+export interface DailyReportConfig {
+  bizLine: 'quark_account' | 'meituan_novel' | 'jd_graphic' | 'jd_video';
+  enabled: boolean;
+  channelType: DailyReportChannelType;
+  webhookUrl: string;
+  webhookMasked: string;
+  hasWebhook: boolean;
+  deadline: string;
+  skipWeekend: boolean;
+  lastSentDate: string;
+  lastSentAt: number;
+  lastStatus: string;
+  lastError: string;
+  updatedBy: string;
+  updatedAt: number;
+}
+
+export interface DailyReportSendLog {
+  id: number;
+  bizLine: string;
+  reportDate: string;
+  triggerType: 'auto' | 'test' | 'manual' | string;
+  deadline: string;
+  status: 'ok' | 'error' | string;
+  contentPreview: string;
+  errorMsg: string;
+  durationMs: number;
+  actorName: string;
+  createdAt: number;
+}
+
+export interface DailyReportPreview {
+  bizLine: string;
+  reportDate: string;
+  windowLabel: string;
+  content: string;
+  chunks: string[];
+}
+
+export interface DailyReportsOverview {
+  configs: DailyReportConfig[];
+  sends: DailyReportSendLog[];
+}

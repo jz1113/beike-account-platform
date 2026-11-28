@@ -20,6 +20,9 @@ import type {
   CenterSkill,
   ChapterItem,
   CustomerRatingEdit,
+  DailyReportConfig,
+  DailyReportPreview,
+  DailyReportsOverview,
   QuarkDashboardAnalytics,
   QuarkHistoryRecord,
   QuarkReviewFilterOptions,
@@ -1670,4 +1673,47 @@ export const novelApi = {
   listLogs: () => unwrap(request<ApiRes<PullLogItem[]>>('/api/logs')),
   clearLogs: () =>
     unwrap(request<ApiRes<null>>('/api/logs', { method: 'DELETE' })),
+
+  listDailyReports: () =>
+    unwrap(request<ApiRes<DailyReportsOverview>>('/api/tech/daily-reports')),
+  saveDailyReportConfig: (
+    bizLine: string,
+    payload: Partial<DailyReportConfig>,
+  ) =>
+    unwrap(
+      request<ApiRes<DailyReportConfig>>(
+        `/api/tech/daily-reports/${encodeURIComponent(bizLine)}`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
+  previewDailyReport: (
+    bizLine: string,
+    mode: 'realtime' | 'deadline' = 'realtime',
+  ) =>
+    unwrap(
+      request<ApiRes<DailyReportPreview>>(
+        `/api/tech/daily-reports/${encodeURIComponent(bizLine)}/preview?mode=${mode}`,
+      ),
+    ),
+  sendDailyReport: (
+    bizLine: string,
+    payload: {
+      triggerType: 'test' | 'manual';
+      channelType?: string;
+      webhookUrl?: string;
+      deadline?: string;
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<DailyReportPreview>>(
+        `/api/tech/daily-reports/${encodeURIComponent(bizLine)}/send`,
+        {
+          method: 'POST',
+          data: payload,
+        },
+      ),
+    ),
 };

@@ -19,14 +19,16 @@ import (
 	"meituan-novel-backend/internal/store"
 )
 
-// StartBackgroundServices 启动模型网关异步任务轮询与内置目录/本地配置幂等初始化
+// StartBackgroundServices 启动模型网关异步任务轮询、每日日报推送及内置目录初始化
 func (s *Server) StartBackgroundServices(ctx context.Context) {
 	_ = aigateway.EnsureBuiltinCatalog(s.store)
 	_ = s.store.CleanupLegacyAiSites()
 	if sites, err := s.store.ListAiProviderSites(false); err == nil && len(sites) == 0 {
 		_, _ = aigateway.SyncFromBeikeYuntu(s.store, false)
 	}
+	_ = s.store.EnsureDailyReportConfigs()
 	aigateway.StartBackgroundPoller(ctx, s.store)
+	go s.runDailyReportWorker(ctx)
 }
 
 func (s *Server) actorNameForLog(r *http.Request) string {
