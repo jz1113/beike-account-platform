@@ -43,7 +43,7 @@ func (s *Store) ensurePlatformPullConfigs() {
 	baseCfg, _ := s.GetConfig()
 	baseSupplier := strings.TrimSpace(baseCfg.SupplierName)
 	if baseSupplier == "" {
-		baseSupplier = "贝壳AIGC内容管理平台"
+		baseSupplier = "贝壳AGI"
 	}
 	baseProto := strings.ToLower(strings.TrimSpace(baseCfg.Protocol))
 	if baseProto != "http" {

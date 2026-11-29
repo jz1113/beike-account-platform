@@ -16,6 +16,7 @@
       "!**/src/services",
       "!**/mock",
       "!**/dist",
+      "!**/.runtime",
       "!**/server",
       "!**/public",
       "!**/coverage",
@@ -25,6 +26,7 @@
       "!package-lock.json",
       "!**/.worktrees",
       "!**/.claude",
+      "!**/yuntu",
       "!**/*.md"
     ]
   },

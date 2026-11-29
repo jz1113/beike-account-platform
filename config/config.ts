@@ -5,12 +5,15 @@ import proxy from './proxy';
 import routes from './routes';
 
 const { UMI_ENV = 'dev' } = process.env;
-const PUBLIC_PATH: string = '/';
+const PUBLIC_PATH: string = '/manage/';
 
 export default defineConfig({
   alias: {
     '@root': join(__dirname, '..'),
   },
+  base: '/manage/',
+  outputPath:
+    process.env.NODE_ENV === 'development' ? '.runtime/umi-dev' : 'dist',
   hash: true,
   publicPath: PUBLIC_PATH,
   routes,
@@ -21,7 +24,8 @@ export default defineConfig({
   manifest: {},
   model: {},
   initialState: {},
-  title: '贝壳AIGC内容管理平台',
+  title: '贝壳AGI',
+  metas: [{ name: 'google', content: 'notranslate' }],
   layout: {
     locale: false,
     ...defaultSettings,
@@ -45,7 +49,7 @@ export default defineConfig({
       theme: {
         token: {
           fontFamily:
-            'AlibabaSans, -apple-system, BlinkMacSystemFont, PingFang SC, Microsoft YaHei, sans-serif',
+            '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif',
         },
       },
     },
@@ -53,7 +57,7 @@ export default defineConfig({
   request: {},
   reactQuery: {},
   access: {},
-  headScripts: [{ src: join(PUBLIC_PATH, 'scripts/loading.js'), async: true }],
+  headScripts: [{ src: `${PUBLIC_PATH}scripts/loading.js`, async: true }],
   tailwindcss: {},
   mock: false,
   utoopack: {
@@ -67,7 +71,7 @@ export default defineConfig({
     },
     devServer: {
       dynamicHmrChunkLists: true,
-      lazyDynamicImports: true,
+      lazyDynamicImports: false,
     },
   },
   exportStatic: {},

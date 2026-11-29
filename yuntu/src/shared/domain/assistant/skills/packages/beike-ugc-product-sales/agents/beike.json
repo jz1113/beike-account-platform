@@ -1,0 +1,49 @@
+{
+  "id": "beike-ugc-product-sales",
+  "name": "beike-ugc-product-sales",
+  "displayName": "达人带货",
+  "description": "基于真实商品信息制作自然口播、演示镜头与可执行的 UGC 带货视频提示词。",
+  "category": "营销广告",
+  "author": "贝壳",
+  "version": "1.0.0",
+  "icon": "sparkles",
+  "colorTheme": "cyan",
+  "isBuiltin": true,
+  "createdAt": 0,
+  "updatedAt": 0,
+  "tools": [
+    "list_user_products",
+    "parse_product_url",
+    "read_attached_document"
+  ],
+  "runtimeTools": [
+    "list_user_products",
+    "parse_product_url",
+    "read_attached_document",
+    "run_canvas_workflow",
+    "inspect_canvas_workflow"
+  ],
+  "outputFormat": "code_blocks",
+  "usageGuide": "### 使用方式\n上传商品图或选择商品，补充真实卖点、受众和视频时长。\n\n输出提示词后，可在对话中的生成面板选择模型、绑定参考素材并提交。",
+  "meta": {
+    "kind": "creation",
+    "genres": [
+      "视频"
+    ],
+    "tags": [
+      "电商带货",
+      "UGC"
+    ],
+    "promptGuide": "上传商品图或选择商品，补充真实卖点、受众和视频时长。",
+    "assetGuide": "上传商品图或选择商品，补充真实卖点、受众和视频时长。"
+  },
+  "source": {
+    "kind": "local",
+    "url": "/skills",
+    "revision": "1.0.0",
+    "license": "随贝壳项目维护",
+    "files": {
+      "SKILL.md": "9ea84ebc4203d5034720d30e34a7cc0debd7aff862222b193cdf35d545a43ed5"
+    }
+  }
+}

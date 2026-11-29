@@ -185,7 +185,7 @@ const TechPlatformPage: React.FC = () => {
       found || {
         bizLine: 'meituan_novel',
         enabled: true,
-        supplierName: '贝壳AIGC内容管理平台',
+        supplierName: '贝壳AGI',
         supplierCode: '',
         protocol: 'https',
         host: '',
@@ -264,7 +264,7 @@ const TechPlatformPage: React.FC = () => {
   const handleDownloadDoc = async (masked: boolean) => {
     setDocDownloading(true);
     try {
-      const filename = `贝壳AIGC_美团小说_三方供稿拉取接口对接文档${masked ? '_脱敏版' : ''}.md`;
+      const filename = `贝壳AGI_美团小说_三方供稿拉取接口对接文档${masked ? '_脱敏版' : ''}.md`;
       await novelApi.downloadPlatformPullDoc('meituan_novel', filename, masked);
       message.success(`已下载 ${filename}`);
     } finally {

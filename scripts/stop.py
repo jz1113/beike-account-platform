@@ -89,8 +89,9 @@ def main() -> int:
     if not RUNTIME.exists():
         print("• 当前暂无启动器运行记录")
         return 0
-    stop_target("frontend", "前端开发服 (:5174)", ("max", "node", "npx"))
-    stop_target("backend", "Go 后端服务 (:8080)", ("novel-server",))
+    stop_target("yuntu", "贝壳AGI门户前端 (:5173)", ("vite", "pnpm", "node", "5173"))
+    stop_target("frontend", "贝壳AGI管理中心前端 (:5174)", ("max", "node", "npx"))
+    stop_target("backend", "双域融合 Go 后端 (:8080)", ("novel-server",))
     return 0
 
 

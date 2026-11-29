@@ -136,12 +136,7 @@ func (g *securityGuard) AllowPullErrorLog(ip string) bool {
 }
 
 func (s *Server) actorKeyForRateLimit(r *http.Request, clientIP string) (bucketKey string, actorID int64, actorName string) {
-	hdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	token := strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
-	if token == "" && r.Method == http.MethodGet {
-		token = strings.TrimSpace(r.URL.Query().Get("token"))
-	}
-	if token != "" {
+	for _, token := range s.extractAuthTokens(r) {
 		if claims, err := auth.ParseToken(s.jwtSecret, token); err == nil && claims != nil && claims.UserID > 0 {
 			name := strings.TrimSpace(claims.Username)
 			if name == "" {

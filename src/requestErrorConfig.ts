@@ -1,8 +1,8 @@
 ﻿import type { RequestOptions } from '@@/plugin-request/request';
 import type { RequestConfig } from '@umijs/max';
-import { history } from '@umijs/max';
 import { Modal, message, notification } from 'antd';
 import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
+import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
 
 export const TOKEN_STORAGE_KEY = 'meituan_novel_auth_token';
 
@@ -30,6 +30,82 @@ export function setAuthToken(token: string, persist = true): void {
 }
 
 let registeredAuthCleaner: (() => void) | null = null;
+
+const LEGACY_MANAGE_PREFIXES = [
+  '/dashboard',
+  '/ali',
+  '/meituan',
+  '/jd',
+  '/suppliers',
+  '/rules',
+  '/datacenter',
+  '/tech',
+  '/novel',
+  '/quark-account',
+  '/meituan-novel',
+  '/jd-graphic',
+  '/jd-video',
+  '/ai-center',
+  '/account',
+  '/user',
+  '/admin',
+];
+
+/** 解析统一同源根路径（开发态自动从子开发服 :5174 收敛回统一入口 :5173，兼容 aigc./yuntu. 子域） */
+export function resolveUnifiedRootUrl(path: string): string {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  if (typeof window === 'undefined') return normalizedPath;
+  const { protocol, hostname, port } = window.location;
+  if (port === '5174') {
+    return `${protocol}//${hostname}:5173${normalizedPath}`;
+  }
+  if (hostname.startsWith('aigc.') && !normalizedPath.startsWith('/manage')) {
+    const portPart = port ? `:${port}` : '';
+    return `${protocol}//yuntu.${hostname.slice(5)}${portPart}${normalizedPath}`;
+  }
+  return normalizedPath;
+}
+
+/** 开发态若直接访问 :5174，自动无感迁移至统一同源入口 :5173，防止跨模块跳转白屏 */
+export function ensureUnifiedDevOrigin(): boolean {
+  if (typeof window === 'undefined' || window.location.port !== '5174') {
+    return false;
+  }
+  const { protocol, hostname, pathname, search, hash } = window.location;
+  const isLegacyManage = LEGACY_MANAGE_PREFIXES.some(
+    (prefix) => pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+  let nextPath = pathname || '/';
+  if (pathname === '/manage') {
+    nextPath = '/manage/';
+  } else if (pathname.startsWith('/manage/')) {
+    nextPath = pathname;
+  } else if (pathname === '/' && !search.includes('auth=')) {
+    nextPath = '/manage/dashboard/workplace';
+  } else if (isLegacyManage) {
+    nextPath = `/manage${pathname}`;
+  }
+  window.location.replace(
+    `${protocol}//${hostname}:5173${nextPath}${search}${hash}`,
+  );
+  return true;
+}
+
+export function redirectToUnifiedLogin(explicitRedirect?: string): void {
+  if (typeof window === 'undefined') return;
+  const raw =
+    explicitRedirect ||
+    `${window.location.pathname}${window.location.search}${window.location.hash}`;
+  const safeTarget =
+    raw.startsWith('/manage') && !raw.startsWith('/manage/user/login')
+      ? raw
+      : '/manage/dashboard/workplace';
+  window.location.replace(
+    resolveUnifiedRootUrl(
+      `/?auth=login&redirect=${encodeURIComponent(safeTarget)}`,
+    ),
+  );
+}
 
 export function registerAuthExpiredCleaner(cleaner: () => void): () => void {
   registeredAuthCleaner = cleaner;
@@ -92,7 +168,7 @@ export const errorConfig: RequestConfig = {
               });
               break;
             case ErrorShowType.REDIRECT:
-              history.push('/user/login');
+              redirectToUnifiedLogin();
               break;
             default:
               message.error(errorMessage);
@@ -101,12 +177,11 @@ export const errorConfig: RequestConfig = {
       } else if (error.response) {
         if (error.response.status === 401) {
           setAuthToken('');
+          clearUnifiedSessionSnapshot();
           Modal.destroyAll();
           clearWorkspaceTabsStorage();
           registeredAuthCleaner?.();
-          if (window.location.pathname !== '/user/login') {
-            history.replace('/user/login');
-          }
+          redirectToUnifiedLogin();
           return;
         }
         const serverMsg =

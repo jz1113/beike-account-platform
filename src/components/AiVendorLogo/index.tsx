@@ -1,4 +1,5 @@
 import { ApiOutlined } from '@ant-design/icons';
+import { theme } from 'antd';
 import React from 'react';
 
 export interface AiVendorMeta {
@@ -12,115 +13,115 @@ export const AI_VENDOR_CATALOG: Record<string, AiVendorMeta> = {
   openai: {
     key: 'openai',
     label: 'OpenAI',
-    vendorLogo: '/model-logos/openai.svg',
+    vendorLogo: '/manage/model-logos/openai.svg',
     sortRank: 10,
   },
   anthropic: {
     key: 'anthropic',
     label: 'Anthropic',
-    vendorLogo: '/model-logos/claude.svg',
+    vendorLogo: '/manage/model-logos/claude.svg',
     sortRank: 20,
   },
   google: {
     key: 'google',
     label: 'Google',
-    vendorLogo: '/model-logos/google.svg',
+    vendorLogo: '/manage/model-logos/google.svg',
     sortRank: 30,
   },
   deepseek: {
     key: 'deepseek',
     label: 'DeepSeek',
-    vendorLogo: '/model-logos/deepseek.svg',
+    vendorLogo: '/manage/model-logos/deepseek.svg',
     sortRank: 40,
   },
   bytedance: {
     key: 'bytedance',
     label: '字节跳动',
-    vendorLogo: '/model-logos/bytedance.svg',
+    vendorLogo: '/manage/model-logos/bytedance.svg',
     sortRank: 50,
   },
   sandai: {
     key: 'sandai',
     label: 'Sand AI',
-    vendorLogo: '/model-logos/sandai.svg',
+    vendorLogo: '/manage/model-logos/sandai.svg',
     sortRank: 60,
   },
   alibaba: {
     key: 'alibaba',
     label: '阿里通义',
-    vendorLogo: '/model-logos/qwen.svg',
+    vendorLogo: '/manage/model-logos/qwen.svg',
     sortRank: 70,
   },
   minimax: {
     key: 'minimax',
     label: 'MiniMax',
-    vendorLogo: '/model-logos/minimax.svg',
+    vendorLogo: '/manage/model-logos/minimax.svg',
     sortRank: 80,
   },
   xai: {
     key: 'xai',
     label: 'xAI',
-    vendorLogo: '/model-logos/grok.svg',
+    vendorLogo: '/manage/model-logos/grok.svg',
     sortRank: 90,
   },
   kuaishou: {
     key: 'kuaishou',
     label: '快手可灵',
-    vendorLogo: '/model-logos/kling.svg',
+    vendorLogo: '/manage/model-logos/kling.svg',
     sortRank: 100,
   },
   vidu: {
     key: 'vidu',
     label: '生数 Vidu',
-    vendorLogo: '/model-logos/vidu.svg',
+    vendorLogo: '/manage/model-logos/vidu.svg',
     sortRank: 110,
   },
   zhipu: {
     key: 'zhipu',
     label: '智谱 AI',
-    vendorLogo: '/model-logos/zhipu.svg',
+    vendorLogo: '/manage/model-logos/zhipu.svg',
     sortRank: 120,
   },
   moonshot: {
     key: 'moonshot',
     label: '月之暗面',
-    vendorLogo: '/model-logos/kimi.svg',
+    vendorLogo: '/manage/model-logos/kimi.svg',
     sortRank: 130,
   },
   meta: {
     key: 'meta',
     label: 'Meta',
-    vendorLogo: '/model-logos/meta.svg',
+    vendorLogo: '/manage/model-logos/meta.svg',
     sortRank: 140,
   },
   flux: {
     key: 'flux',
     label: 'FLUX',
-    vendorLogo: '/model-logos/flux.svg',
+    vendorLogo: '/manage/model-logos/flux.svg',
     sortRank: 150,
   },
   midjourney: {
     key: 'midjourney',
     label: 'Midjourney',
-    vendorLogo: '/model-logos/midjourney.svg',
+    vendorLogo: '/manage/model-logos/midjourney.svg',
     sortRank: 160,
   },
   hunyuan: {
     key: 'hunyuan',
     label: '腾讯混元',
-    vendorLogo: '/model-logos/hunyuan.svg',
+    vendorLogo: '/manage/model-logos/hunyuan.svg',
     sortRank: 170,
   },
   baidu: {
     key: 'baidu',
     label: '百度文心',
-    vendorLogo: '/model-logos/baidu.svg',
+    vendorLogo: '/manage/model-logos/baidu.svg',
     sortRank: 180,
   },
   other: {
     key: 'other',
     label: '其他厂商',
-    vendorLogo: '/model-logos/unknown.svg',
+    vendorLogo: '/manage/model-logos/unknown.svg',
     sortRank: 999,
   },
 };
@@ -135,9 +136,9 @@ function resolveModelSpecificLogo(
 ): string {
   const m = modelId.trim().toLowerCase();
   if (!m) return vendorMeta.vendorLogo;
-  if (m.includes('sora')) return '/model-logos/sora.svg';
+  if (m.includes('sora')) return '/manage/model-logos/sora.svg';
   if (m.includes('gemini') || m.includes('veo') || m.includes('banana')) {
-    return '/model-logos/gemini.svg';
+    return '/manage/model-logos/gemini.svg';
   }
   if (
     m.includes('seedream') ||
@@ -145,7 +146,7 @@ function resolveModelSpecificLogo(
     m.includes('doubao') ||
     m.includes('jimeng')
   ) {
-    return '/model-logos/jimeng.svg';
+    return '/manage/model-logos/jimeng.svg';
   }
   return vendorMeta.vendorLogo;
 }
@@ -266,8 +267,8 @@ export const AiVendorLogo: React.FC<{
         height: size,
         padding,
         borderRadius: Math.max(5, Math.round(size * 0.26)),
-        background: '#f8fafc',
-        border: '1px solid #eef2f6',
+        background: 'rgba(148, 163, 184, 0.12)',
+        border: '1px solid rgba(148, 163, 184, 0.22)',
         flexShrink: 0,
         boxSizing: 'border-box',
         ...style,
@@ -295,6 +296,7 @@ export const AiChannelLogo: React.FC<{
   protocolMode?: string;
   size?: number;
 }> = ({ name = '', baseUrl = '', protocolMode = '', size = 24 }) => {
+  const { token } = theme.useToken();
   const lowName = name.toLowerCase();
   const lowUrl = baseUrl.toLowerCase();
   const lowProto = protocolMode.toLowerCase();
@@ -306,11 +308,98 @@ export const AiChannelLogo: React.FC<{
     lowUrl.includes('sand.ai') ||
     lowName.includes('sand')
   ) {
-    src = '/model-logos/sandai.svg';
+    src = '/manage/model-logos/sandai.svg';
   } else if (lowUrl.includes('comfly') || lowName.includes('comfly')) {
-    src = '/model-logos/comfly.svg';
+    src = '/manage/model-logos/comfly.svg';
+  } else if (
+    lowProto === 'volc_ark' ||
+    lowUrl.includes('volces.com') ||
+    lowUrl.includes('volcengine') ||
+    lowUrl.includes('ark.') ||
+    lowName.includes('火山') ||
+    lowName.includes('方舟') ||
+    lowName.includes('豆包')
+  ) {
+    src = '/manage/model-logos/bytedance.svg';
+  } else if (
+    lowUrl.includes('fal.run') ||
+    lowUrl.includes('fal.ai') ||
+    lowName.includes('fal')
+  ) {
+    src = '/manage/model-logos/fal.svg';
+  } else if (lowUrl.includes('siliconflow') || lowName.includes('硅基')) {
+    src = '/manage/model-logos/siliconflow.svg';
+  } else if (lowUrl.includes('kling') || lowName.includes('可灵')) {
+    src = '/manage/model-logos/kling.svg';
+  } else if (
+    lowUrl.includes('dashscope') ||
+    lowUrl.includes('qianwenaiapi') ||
+    lowName.includes('通义') ||
+    lowName.includes('千问') ||
+    lowName.includes('qwen')
+  ) {
+    src = '/manage/model-logos/qwen.svg';
+  } else if (lowUrl.includes('deepseek') || lowName.includes('deepseek')) {
+    src = '/manage/model-logos/deepseek.svg';
+  } else if (
+    lowUrl.includes('minimax') ||
+    lowUrl.includes('minimaxi') ||
+    lowUrl.includes('metaso') ||
+    lowName.includes('minimax') ||
+    lowName.includes('海螺') ||
+    lowName.includes('秘塔')
+  ) {
+    src = '/manage/model-logos/minimax.svg';
+  } else if (
+    lowUrl.includes('generativelanguage.googleapis') ||
+    lowName.includes('gemini') ||
+    lowName.includes('google')
+  ) {
+    src = '/manage/model-logos/google.svg';
+  } else if (lowUrl.includes('anthropic') || lowName.includes('claude')) {
+    src = '/manage/model-logos/claude.svg';
+  } else if (lowUrl.includes('openrouter') || lowName.includes('openrouter')) {
+    src = '/manage/model-logos/openrouter.svg';
+  } else if (lowUrl.includes('together') || lowName.includes('together')) {
+    src = '/manage/model-logos/together.svg';
   } else if (lowUrl.includes('api.openai.com') || lowName.includes('openai')) {
-    src = '/model-logos/openai.svg';
+    src = '/manage/model-logos/openai.svg';
+  } else if (
+    lowUrl.includes('moark') ||
+    lowUrl.includes('ai.gitee') ||
+    lowName.includes('模力') ||
+    lowName.includes('moark')
+  ) {
+    return (
+      <span
+        style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: size,
+          height: size,
+          borderRadius: Math.max(6, Math.round(size * 0.26)),
+          flexShrink: 0,
+          overflow: 'hidden',
+          background: '#0f172a',
+          color: '#ffffff',
+        }}
+      >
+        <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
+          <title>模力方舟</title>
+          <circle cx="12" cy="12" r="7.5" stroke="#ffffff" strokeWidth="1.6" />
+          <ellipse
+            cx="12"
+            cy="12"
+            rx="3.6"
+            ry="7.5"
+            stroke="#ffffff"
+            strokeWidth="1.3"
+          />
+          <path d="M4.8 12h14.4" stroke="#ffffff" strokeWidth="1.3" />
+        </svg>
+      </span>
+    );
   } else if (lowUrl.includes('soonstudio') || lowName.includes('soon')) {
     return (
       <span
@@ -368,8 +457,8 @@ export const AiChannelLogo: React.FC<{
           height: size,
           padding,
           borderRadius: Math.max(5, Math.round(size * 0.26)),
-          background: '#f8fafc',
-          border: '1px solid #eef2f6',
+          background: token.colorFillTertiary,
+          border: `1px solid ${token.colorBorderSecondary}`,
           flexShrink: 0,
           boxSizing: 'border-box',
         }}
@@ -399,9 +488,9 @@ export const AiChannelLogo: React.FC<{
         width: size,
         height: size,
         borderRadius: Math.max(5, Math.round(size * 0.26)),
-        background: '#eff6ff',
-        border: '1px solid #dbeafe',
-        color: '#2563eb',
+        background: token.colorPrimaryBg,
+        border: `1px solid ${token.colorPrimaryBorder}`,
+        color: token.colorPrimary,
         fontSize: Math.round(size * 0.56),
         flexShrink: 0,
       }}

@@ -109,7 +109,9 @@ const CAPABILITY_PRESETS: CapabilityPreset[] = [
   },
 ];
 
-const AiCenterProjectsPage: React.FC = () => {
+export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
+  embedded = false,
+}) => {
   const { message } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
@@ -282,6 +284,7 @@ const AiCenterProjectsPage: React.FC = () => {
           : '9:16',
       videoDuration: cur.videoDuration || vidDurMeta.defaultDuration || 5,
       videoAudio: cur.videoAudio ?? true,
+      creativeStudioEnabled: cur.creativeStudioEnabled ?? true,
     });
   };
 
@@ -473,6 +476,47 @@ const AiCenterProjectsPage: React.FC = () => {
         ),
     },
     {
+      title: '开放创作工具',
+      key: 'creativeStudioEnabled',
+      width: 118,
+      align: 'center',
+      render: (_, r) => {
+        const studioOpen = r.aiConfig?.creativeStudioEnabled ?? true;
+        return isPlatformAdmin ? (
+          <Switch
+            checked={studioOpen}
+            disabled={!r.aiEnabled}
+            loading={savingProjectKey === r.projectKey}
+            checkedChildren="开放"
+            unCheckedChildren="关闭"
+            onChange={(checked) => {
+              const nextCfg: ProjectAiMediaConfig = {
+                ...(r.aiConfig || {}),
+                creativeStudioEnabled: checked,
+              };
+              void handleSaveProject(
+                r,
+                r.aiEnabled,
+                r.aiCapabilities || [],
+                r.aiRemark || '',
+                nextCfg,
+                checked
+                  ? `已向「${r.projectLabel}」成员开放创作工具`
+                  : `已关闭「${r.projectLabel}」成员创作工具入口`,
+              );
+            }}
+          />
+        ) : (
+          <Tag
+            color={r.aiEnabled && studioOpen ? 'blue' : 'default'}
+            style={{ margin: 0 }}
+          >
+            {r.aiEnabled && studioOpen ? '已开放' : '未开放'}
+          </Tag>
+        );
+      },
+    },
+    {
       title: '开通的 AI 能力（可多选）',
       dataIndex: 'aiCapabilities',
       width: 310,
@@ -617,13 +661,13 @@ const AiCenterProjectsPage: React.FC = () => {
   const isMagiSelected =
     (activeVidModel?.modelId || '').toLowerCase() === 'magi-2';
 
-  return (
-    <PageContainer header={{ title: false, breadcrumb: {} }}>
+  const panelContent = (
+    <>
       <Card
         size="small"
-        variant="outlined"
+        variant={embedded ? 'borderless' : 'outlined'}
         style={{ borderRadius: 12 }}
-        styles={{ body: { padding: '14px 18px' } }}
+        styles={{ body: { padding: embedded ? '4px 0' : '14px 18px' } }}
       >
         <Flex
           justify="space-between"
@@ -771,6 +815,31 @@ const AiCenterProjectsPage: React.FC = () => {
                 checkedChildren="已开启"
                 unCheckedChildren="已关闭"
                 onChange={setDraftEnabled}
+              />
+            </Flex>
+
+            <Flex justify="space-between" align="center">
+              <div>
+                <Text strong style={{ fontSize: 14 }}>
+                  向项目业务成员开放「创作工具」
+                </Text>
+                <div>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    关闭后，仅归属该项目的内部员工与供应商将隐藏创作/画布等创作工具入口，仅使用业务管理后台
+                  </Text>
+                </div>
+              </div>
+              <Switch
+                checked={draftConfig.creativeStudioEnabled ?? true}
+                disabled={!draftEnabled}
+                checkedChildren="开放"
+                unCheckedChildren="关闭"
+                onChange={(checked) =>
+                  setDraftConfig((prev) => ({
+                    ...prev,
+                    creativeStudioEnabled: checked,
+                  }))
+                }
               />
             </Flex>
 
@@ -1191,8 +1260,18 @@ const AiCenterProjectsPage: React.FC = () => {
           </Flex>
         )}
       </Drawer>
+    </>
+  );
+
+  if (embedded) return panelContent;
+
+  return (
+    <PageContainer header={{ title: false, breadcrumb: {} }}>
+      {panelContent}
     </PageContainer>
   );
 };
+
+const AiCenterProjectsPage: React.FC = () => <ProjectAiConfigPanel />;
 
 export default AiCenterProjectsPage;

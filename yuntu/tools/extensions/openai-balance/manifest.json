@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "贝壳 OpenAI 余额",
+  "description": "将 OpenAI 官方账单页显示的 API 余额提供给本机贝壳创作档案。",
+  "version": "1.0.0",
+  "minimum_chrome_version": "109",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqj99GfNXKVTpVvEKIlvS+h9ntPi2KrPH9Uj/m4kYBF0yCV1/AHPNN8HQH/3RaE0HPiG/l8NcvoZV8qyVW+epkVDSO6HJDkFbm2uS4X0DRwix2s2isS2oYLiRUYk1d7ohq3MGbR4qmXLZiB9FUeBYwN5r05KmQV4dnt907kyWzBvlebP8YBxAmlBbYcgd1M/M/fBloFYpfS+VFkYzYGH9IN5aXVa1c6JFFuDALq88O2F2/wtdIxuHj1sdhJYNqGt8zMwxJNkPJZUEuwUSB5c2JkDg4XM2yYDk5elmY2tiVwvuUW0EO8FQt4ebVLDr9hvTRtEctyP1mbH+7X6VMfkx8wIDAQAB",
+  "incognito": "not_allowed",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "externally_connectable": {
+    "matches": [
+      "http://127.0.0.1:3000/*",
+      "http://127.0.0.1:5173/*",
+      "http://localhost:3000/*",
+      "http://localhost:5173/*"
+    ]
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://platform.openai.com/settings/organization/billing/overview"],
+      "js": ["billing.js"],
+      "run_at": "document_idle"
+    }
+  ]
+}

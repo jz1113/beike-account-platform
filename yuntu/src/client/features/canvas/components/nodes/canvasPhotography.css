@@ -1,0 +1,422 @@
+.canvas-generation-dock, .canvas-photography-dialog {
+  --photo-panel: #ffffff;
+  --photo-surface: #f1f1f2;
+  --photo-foreground: #242426;
+  --photo-muted: #626267;
+  --photo-border: #dfdfe2;
+  --photo-accent: #4c4c53;
+  --photo-accent-soft: #e7e7ea;
+  --photo-action: #29292d;
+  --photo-action-text: #fafafa;
+}
+
+.dark :is(.canvas-generation-dock, .canvas-photography-dialog) {
+  --photo-panel: #222224;
+  --photo-surface: #2c2c2f;
+  --photo-foreground: #f1f1f2;
+  --photo-muted: #b4b4b9;
+  --photo-border: #39393c;
+  --photo-accent: #ececf0;
+  --photo-accent-soft: #38383d;
+  --photo-action: #eeeeef;
+  --photo-action-text: #242426;
+}
+
+.canvas-photography-controls {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 7px;
+  margin-top: 12px;
+}
+
+.canvas-photography-trigger {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 48px;
+  gap: 9px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: color-mix(in srgb, var(--photo-surface) 52%, var(--photo-panel));
+  color: var(--photo-muted);
+  text-align: start;
+  cursor: pointer;
+}
+
+.canvas-photography-trigger[data-photography-applied] {
+  color: var(--photo-foreground);
+}
+
+.canvas-photography-trigger-preview {
+  display: grid;
+  flex: 0 0 42px;
+  place-items: center;
+  width: 42px;
+  height: 30px;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #252529;
+  color: #dddde3;
+}
+
+.canvas-photography-trigger:not([data-photography-applied]) .canvas-photography-trigger-preview {
+  filter: grayscale(1);
+  opacity: .68;
+}
+
+.canvas-photography-trigger-preview .canvas-photography-preview {
+  height: 100%;
+  border-radius: 0;
+}
+
+.canvas-photography-trigger-preview > .canvas-photography-swatches {
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-photography-trigger-preview .canvas-photography-guide path {
+  stroke-dasharray: none;
+  stroke-width: 1;
+}
+
+.canvas-photography-trigger-preview > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.canvas-photography-trigger-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.canvas-photography-trigger-text :is(span, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-photography-trigger-text small {
+  margin-top: 1px;
+  color: var(--photo-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.canvas-photography-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(860px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--photo-border);
+  border-radius: 20px;
+  background: var(--photo-panel);
+  color: var(--photo-foreground);
+  box-shadow: 0 28px 90px rgb(0 0 0 / 45%);
+  overflow: hidden;
+}
+
+.canvas-photography-dialog::backdrop { background: rgb(0 0 0 / 64%); }
+.canvas-photography-shell { display: flex; flex-direction: column; max-height: calc(100dvh - 30px); }
+.canvas-photography-header, .canvas-photography-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+}
+
+.canvas-photography-header { justify-content: space-between; border-bottom: 1px solid var(--photo-border); }
+.canvas-photography-header h2 { font-size: 17px; font-weight: 700; }
+.canvas-photography-header-actions { display: flex; align-items: center; gap: 8px; }
+.canvas-photography-footer { justify-content: flex-end; border-top: 1px solid var(--photo-border); }
+.canvas-photography-footer:empty { display: none; }
+.canvas-photography-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 20px; scrollbar-gutter: stable; }
+
+.canvas-photography-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.canvas-photography-search {
+  display: flex;
+  flex: 1 1 170px;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 11px;
+  border: 1px solid var(--photo-border);
+  border-radius: 9px;
+  background: var(--photo-surface);
+  color: var(--photo-muted);
+}
+
+.canvas-photography-search input { flex: 1; min-width: 0; color: var(--photo-foreground); font-size: 13px; }
+.canvas-photography-search input::placeholder { color: var(--photo-muted); }
+.canvas-photography-search input:focus-visible { outline: 0; }
+.canvas-photography-search:focus-within { outline: 2px solid var(--photo-accent); outline-offset: 2px; }
+
+.canvas-photography-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.canvas-photography-card {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--photo-border);
+  border-radius: 12px;
+  background: var(--photo-surface);
+}
+
+.canvas-photography-card:has([aria-pressed="true"].canvas-photography-card-choice) { border-color: var(--photo-accent); background: var(--photo-accent-soft); }
+.canvas-photography-card-choice { display: block; width: 100%; border-radius: 11px; text-align: start; cursor: pointer; }
+.canvas-photography-card-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  min-height: 37px;
+  padding: 7px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.canvas-photography-card-label svg { flex: none; color: var(--photo-accent); }
+.canvas-photography-preview {
+  height: 100%;
+  border-radius: 0;
+}
+
+.canvas-photography-trigger-preview > .canvas-photography-swatches {
+  width: 100%;
+  height: 100%;
+}
+
+.canvas-photography-trigger-preview .canvas-photography-guide path {
+  stroke-dasharray: none;
+  stroke-width: 1;
+}
+
+.canvas-photography-trigger-preview > img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.canvas-photography-trigger-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.canvas-photography-trigger-text :is(span, small) {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.canvas-photography-trigger-text small {
+  margin-top: 1px;
+  color: var(--photo-muted);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.canvas-photography-dialog {
+  position: fixed;
+  inset: 0;
+  width: min(860px, calc(100vw - 28px));
+  max-width: none;
+  max-height: calc(100dvh - 28px);
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--photo-border);
+  border-radius: 20px;
+  background: var(--photo-panel);
+  color: var(--photo-foreground);
+  box-shadow: 0 28px 90px rgb(0 0 0 / 45%);
+  overflow: hidden;
+}
+
+.canvas-photography-dialog::backdrop { background: rgb(0 0 0 / 64%); }
+.canvas-photography-shell { display: flex; flex-direction: column; max-height: calc(100dvh - 30px); }
+.canvas-photography-header, .canvas-photography-footer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 12px 20px;
+}
+
+.canvas-photography-header { justify-content: space-between; border-bottom: 1px solid var(--photo-border); }
+.canvas-photography-header h2 { font-size: 17px; font-weight: 700; }
+.canvas-photography-footer { justify-content: flex-end; border-top: 1px solid var(--photo-border); }
+.canvas-photography-footer:empty { display: none; }
+.canvas-photography-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 16px 20px 20px; scrollbar-gutter: stable; }
+
+.canvas-photography-tools { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.canvas-photography-search {
+  display: flex;
+  flex: 1 1 170px;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 11px;
+  border: 1px solid var(--photo-border);
+  border-radius: 9px;
+  background: var(--photo-surface);
+  color: var(--photo-muted);
+}
+
+.canvas-photography-search input { flex: 1; min-width: 0; color: var(--photo-foreground); font-size: 13px; }
+.canvas-photography-search input::placeholder { color: var(--photo-muted); }
+.canvas-photography-search input:focus-visible { outline: 0; }
+.canvas-photography-search:focus-within { outline: 2px solid var(--photo-accent); outline-offset: 2px; }
+
+.canvas-photography-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.canvas-photography-card {
+  position: relative;
+  min-width: 0;
+  border: 1px solid var(--photo-border);
+  border-radius: 12px;
+  background: var(--photo-surface);
+}
+
+.canvas-photography-card:has([aria-pressed="true"].canvas-photography-card-choice) { border-color: var(--photo-accent); background: var(--photo-accent-soft); }
+.canvas-photography-card-choice { display: block; width: 100%; border-radius: 11px; text-align: start; cursor: pointer; }
+.canvas-photography-card-label {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 4px;
+  min-height: 37px;
+  padding: 7px 9px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.canvas-photography-card-label svg { flex: none; color: var(--photo-accent); }
+.canvas-photography-card-actions { display: flex; gap: 4px; position: absolute; right: 6px; top: 6px; }
+.canvas-photography-card-actions .canvas-photography-icon {
+  width: 30px;
+  min-height: 30px;
+  background: rgb(12 17 26 / 82%);
+  color: #fff;
+  box-shadow: 0 0 0 1px rgb(255 255 255 / 25%);
+}
+.canvas-photography-card-actions .canvas-photography-icon[aria-pressed="true"] { color: #ffd37f; }
+
+.canvas-photography-preview {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: 11px 11px 0 0;
+  background: var(--palette-gradient, var(--photo-surface));
+  isolation: isolate;
+}
+
+.canvas-photography-image {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.canvas-photography-scene {
+  position: absolute;
+  inset: 50% 0 auto;
+  aspect-ratio: 4 / 3;
+  transform: translateY(-50%);
+  background-image: url('../../../../assets/photography/cinematic-scenes.webp');
+  background-size: 400% 300%;
+}
+
+.canvas-photography-preview[data-palette-preview] .canvas-photography-scene {
+  filter: grayscale(1);
+  opacity: .82;
+  mix-blend-mode: luminosity;
+}
+
+.canvas-photography-guide { position: absolute; inset: 0; width: 100%; height: 100%; }
+.canvas-photography-guide path { fill: none; stroke: #fff; stroke-dasharray: 3 3; stroke-width: 1.1; filter: drop-shadow(0 0 2px #000); }
+
+.canvas-photography-swatches { display: flex; overflow: hidden; }
+.canvas-photography-swatches span { flex: 1; }
+.canvas-photography-swatches span:first-child { flex: 1.5; }
+.canvas-photography-preview .canvas-photography-swatches { position: absolute; inset: auto 0 0; height: 18%; }
+
+.canvas-photography-button, .canvas-photography-icon, .canvas-photography-tabs button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 34px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  padding: 0 11px;
+  font-size: 12px;
+  font-weight: 620;
+  cursor: pointer;
+}
+
+.canvas-photography-button { background: var(--photo-surface); border-color: var(--photo-border); }
+.canvas-photography-button.is-subtle { background: transparent; border-color: transparent; color: var(--photo-muted); }
+.canvas-photography-button.is-primary { background: var(--photo-action); color: var(--photo-action-text); border-color: transparent; }
+.canvas-photography-icon { width: 34px; padding: 0; color: var(--photo-muted); }
+.canvas-photography-icon:hover, .canvas-photography-button:not(:disabled):hover { border-color: var(--photo-accent); }
+.canvas-photography-trigger:not(:disabled):hover { background: var(--photo-surface); }
+.canvas-photography-controls button:disabled, .canvas-photography-dialog button:disabled { opacity: .45; cursor: default; }
+.canvas-photography-controls button:focus-visible, .canvas-photography-dialog :is(button, select, input:not([type="search"])):focus-visible {
+  outline: 2px solid var(--photo-accent);
+  outline-offset: 2px;
+}
+
+.canvas-photography-tabs { display: flex; gap: 2px; padding: 2px; border: 1px solid var(--photo-border); border-radius: 10px; background: var(--photo-surface); }
+.canvas-photography-tabs button { min-height: 30px; color: var(--photo-muted); }
+.canvas-photography-tabs button[aria-pressed="true"] { color: var(--photo-accent); background: var(--photo-panel); }
+.canvas-photography-selection { flex: 1 1 145px; overflow-wrap: anywhere; color: var(--photo-muted); font-size: 12px; }
+.canvas-photography-empty { padding: 45px 0; font-size: 14px; color: var(--photo-muted); text-align: center; }
+.canvas-photography-error { margin: 8px 0; color: #b12530; font-size: 12px; }
+.dark .canvas-photography-error { color: #ff9b9b; }
+
+.canvas-photography-field { display: grid; gap: 6px; min-width: 0; color: var(--photo-muted); font-size: 12px; }
+.canvas-photography-input {
+  min-width: 0;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 1px solid var(--photo-border);
+  border-radius: 8px;
+  background: var(--photo-surface);
+  color: var(--photo-foreground);
+  font-size: 13px;
+}
+
+@media (max-width: 690px) {
+  .canvas-photography-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@container (max-width: 435px) {
+  .canvas-photography-controls { gap: 5px; }
+  .canvas-photography-trigger { gap: 5px; padding-inline: 5px; }
+  .canvas-photography-trigger-preview { flex-basis: 29px; width: 29px; height: 23px; }
+}
+
+@container (max-width: 365px) {
+  .canvas-photography-trigger { flex-direction: column; justify-content: center; align-items: center; gap: 3px; }
+  .canvas-photography-trigger-preview { flex: none; }
+  .canvas-photography-trigger-text { flex: none; max-width: 100%; text-align: center; }
+}
+
+@media (max-width: 490px) {
+  .canvas-photography-header, .canvas-photography-footer, .canvas-photography-body { padding-inline: 12px; }
+  .canvas-photography-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}

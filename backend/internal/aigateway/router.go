@@ -216,6 +216,8 @@ func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, m
 	if err != nil {
 		return "error", err.Error(), nil
 	}
+	req.Header.Set("User-Agent", "BeikeAIGC-Gateway/1.0")
+	req.Header.Set("Accept", "application/json")
 	if proto == "anthropic" {
 		req.Header.Set("x-api-key", site.APIKey)
 		req.Header.Set("anthropic-version", "2023-06-01")

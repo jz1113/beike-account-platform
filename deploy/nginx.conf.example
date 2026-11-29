@@ -1,5 +1,8 @@
-# 贝壳 AIGC 内容管理平台 · Nginx 反向代理参考配置
+# 贝壳云图 × 贝壳AGI · 同源一体化 Nginx 反向代理参考配置
 # 将文件放入 /etc/nginx/conf.d/beike-aigc.conf 并替换为真实域名与证书路径
+# 主域统一承载：
+#   - `/`           贝壳云图门户与创作工作台
+#   - `/manage/*`   贝壳AGI 内容与算力管理中心
 
 upstream beike_aigc_backend {
     server 127.0.0.1:8080;
@@ -8,28 +11,27 @@ upstream beike_aigc_backend {
 
 server {
     listen 80;
-    server_name aigc.example.com;
+    server_name yuntu.example.com aigc.example.com;
     return 301 https://$host$request_uri;
 }
 
 server {
     listen 443 ssl http2;
-    server_name aigc.example.com;
+    server_name yuntu.example.com;
 
-    ssl_certificate     /etc/nginx/ssl/aigc.example.com.fullchain.pem;
-    ssl_certificate_key /etc/nginx/ssl/aigc.example.com.key;
+    ssl_certificate     /etc/nginx/ssl/yuntu.example.com.fullchain.pem;
+    ssl_certificate_key /etc/nginx/ssl/yuntu.example.com.key;
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_session_timeout 1d;
 
-    # 允许上传大体积 Excel、CSV 及私信截图 ZIP 压缩包
-    client_max_body_size 64m;
+    # 允许上传创作素材、Excel、CSV 及媒体压缩包
+    client_max_body_size 128m;
 
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options SAMEORIGIN always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
 
-    # API、导出与异步任务接口透传 Go 后端（避免缓冲大文件导出）
-    # 注意：Nginx 作为边缘入口覆写 X-Real-IP；若前端还有 CDN/SLB，请配置 set_real_ip_from 防止限流归并
+    # API、导出、生成流式响应透传 Go 后端
     location /api/ {
         proxy_pass http://beike_aigc_backend;
         proxy_http_version 1.1;
@@ -38,12 +40,22 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 15s;
-        proxy_read_timeout 180s;
-        proxy_send_timeout 180s;
+        proxy_read_timeout 300s;
+        proxy_send_timeout 300s;
         proxy_buffering off;
     }
 
-    # 美团小说 5 大公开拉取接口必须显式透传至 Go 后端（即使后续改为 Nginx 直接托管 dist/ 也不可被 SPA 拦截）
+    # 云图工作区本地媒体存储代理
+    location /storage/ {
+        proxy_pass http://beike_aigc_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # 美团小说 5 大公开拉取接口必须显式透传至 Go 后端
     location ~ ^/(sign/book/list|book/info|volume/list|chapter/list|chapter/content)$ {
         proxy_pass http://beike_aigc_backend;
         proxy_http_version 1.1;
@@ -53,14 +65,14 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 
-    # 健康检查与就绪探针
+    # 统一健康检查与就绪探针
     location ~ ^/(healthz|api/health|api/ready)$ {
         proxy_pass http://beike_aigc_backend;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
     }
 
-    # 前端 SPA 路由与静态资源统一交由 Go 后端托管
+    # `/`（贝壳云图）与 `/manage/*`（贝壳AGI）全量前端路由统一由 Go 网关同源分发
     location / {
         proxy_pass http://beike_aigc_backend;
         proxy_http_version 1.1;
@@ -70,3 +82,12 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
     }
 }
+
+# 可选兼容：若历史书签或外部回调仍访问旧子域名 aigc.example.com，301 平滑合并至主域名 /manage/
+# server {
+#     listen 443 ssl http2;
+#     server_name aigc.example.com;
+#     ssl_certificate     /etc/nginx/ssl/aigc.example.com.fullchain.pem;
+#     ssl_certificate_key /etc/nginx/ssl/aigc.example.com.key;
+#     return 301 https://yuntu.example.com/manage$request_uri;
+# }

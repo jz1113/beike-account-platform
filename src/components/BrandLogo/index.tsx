@@ -12,10 +12,10 @@ export type BrandKey =
 
 const BRAND_IMAGE_MAP: Partial<Record<BrandKey, { src: string; alt: string }>> =
   {
-    ali: { src: '/brands/alibaba.svg', alt: '阿里巴巴' },
-    quark: { src: '/brands/quark.png', alt: '夸克' },
-    meituan: { src: '/brands/meituan.svg', alt: '美团' },
-    jd: { src: '/brands/jd.png', alt: '京东' },
+    ali: { src: '/manage/brands/alibaba.svg', alt: '阿里巴巴' },
+    quark: { src: '/manage/brands/quark.png', alt: '夸克' },
+    meituan: { src: '/manage/brands/meituan.svg', alt: '美团' },
+    jd: { src: '/manage/brands/jd.png', alt: '京东' },
   };
 
 function renderSubBrandSvg(
@@ -167,23 +167,38 @@ export const BrandLogo: React.FC<{
 }> = ({ brand, size = 18, style }) => {
   const imgMeta = BRAND_IMAGE_MAP[brand];
   if (imgMeta) {
+    const innerSize = Math.max(12, size - 4);
     return (
-      <img
-        src={imgMeta.src}
-        alt={imgMeta.alt}
-        width={size}
-        height={size}
+      <span
         style={{
+          display: 'inline-flex',
+          alignItems: 'center',
+          justifyContent: 'center',
           width: size,
           height: size,
-          borderRadius: Math.max(4, Math.round(size * 0.24)),
-          objectFit: 'contain',
-          display: 'inline-block',
-          verticalAlign: 'middle',
+          borderRadius: Math.max(5, Math.round(size * 0.3)),
+          background: 'rgba(255, 255, 255, 0.96)',
+          border: '1px solid rgba(148, 163, 184, 0.32)',
+          boxShadow: '0 1px 2px rgba(15, 23, 42, 0.06)',
+          overflow: 'hidden',
           flexShrink: 0,
           ...style,
         }}
-      />
+      >
+        <img
+          src={imgMeta.src}
+          alt={imgMeta.alt}
+          width={innerSize}
+          height={innerSize}
+          style={{
+            width: innerSize,
+            height: innerSize,
+            borderRadius: Math.max(3, Math.round(innerSize * 0.24)),
+            objectFit: 'contain',
+            display: 'block',
+          }}
+        />
+      </span>
     );
   }
 
@@ -209,15 +224,15 @@ export const BrandLogo: React.FC<{
 };
 
 const PLATFORM_SRC_MAP: Record<string, { src: string; alt: string }> = {
-  douyin: { src: '/platforms/douyin.svg', alt: '抖音' },
-  抖音: { src: '/platforms/douyin.svg', alt: '抖音' },
-  xhs: { src: '/platforms/xiaohongshu.svg', alt: '小红书' },
-  xiaohongshu: { src: '/platforms/xiaohongshu.svg', alt: '小红书' },
-  小红书: { src: '/platforms/xiaohongshu.svg', alt: '小红书' },
-  小红薯: { src: '/platforms/xiaohongshu.svg', alt: '小红书' },
-  bilibili: { src: '/platforms/bilibili.svg?v=pink', alt: '哔哩哔哩' },
-  b站: { src: '/platforms/bilibili.svg?v=pink', alt: '哔哩哔哩' },
-  哔哩哔哩: { src: '/platforms/bilibili.svg?v=pink', alt: '哔哩哔哩' },
+  douyin: { src: '/manage/platforms/douyin.svg', alt: '抖音' },
+  抖音: { src: '/manage/platforms/douyin.svg', alt: '抖音' },
+  xhs: { src: '/manage/platforms/xiaohongshu.svg', alt: '小红书' },
+  xiaohongshu: { src: '/manage/platforms/xiaohongshu.svg', alt: '小红书' },
+  小红书: { src: '/manage/platforms/xiaohongshu.svg', alt: '小红书' },
+  小红薯: { src: '/manage/platforms/xiaohongshu.svg', alt: '小红书' },
+  bilibili: { src: '/manage/platforms/bilibili.svg?v=pink', alt: '哔哩哔哩' },
+  b站: { src: '/manage/platforms/bilibili.svg?v=pink', alt: '哔哩哔哩' },
+  哔哩哔哩: { src: '/manage/platforms/bilibili.svg?v=pink', alt: '哔哩哔哩' },
 };
 
 export const PlatformLogo: React.FC<{

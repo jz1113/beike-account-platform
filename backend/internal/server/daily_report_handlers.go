@@ -41,7 +41,7 @@ func (s *Server) postWebhookChunk(ctx context.Context, channelType, webhookURL, 
 		bodyMap = map[string]any{
 			"msgtype": "markdown",
 			"markdown": map[string]string{
-				"title": "贝壳AIGC业务日报",
+				"title": "贝壳AGI业务日报",
 				"text":  content,
 			},
 		}

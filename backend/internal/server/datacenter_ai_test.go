@@ -597,4 +597,38 @@ func TestProjectAiToggleAndMultiCapabilities(t *testing.T) {
 	if recInvokeDenied.Code != http.StatusForbidden {
 		t.Fatalf("invoking video modality for jd_graphic without video cap should return 403, got %d %s", recInvokeDenied.Code, recInvokeDenied.Body.String())
 	}
+
+	// 验证项目关闭「开放创作工具」后，仅归属该项目的内部员工有效创作工具权限变为 false 且无法签发 SSO 票据
+	recStudioClose := doJSONRequest(t, h, http.MethodPut, "/api/datacenter/projects/quark_account", tokAdmin, map[string]any{
+		"aiEnabled":      true,
+		"aiCapabilities": []string{"multimodal"},
+		"aiConfig": map[string]any{
+			"chatModel":             "gpt-6.2-sol",
+			"creativeStudioEnabled": false,
+		},
+	})
+	if recStudioClose.Code != http.StatusOK {
+		t.Fatalf("close quark_account creativeStudioEnabled failed: %d %s", recStudioClose.Code, recStudioClose.Body.String())
+	}
+	recQuarkMe := doJSONRequest(t, h, http.MethodGet, "/api/currentUser", tokQuark, nil)
+	if recQuarkMe.Code != http.StatusOK {
+		t.Fatalf("quark /api/currentUser failed: %d %s", recQuarkMe.Code, recQuarkMe.Body.String())
+	}
+	var quarkMeResp struct {
+		Data struct {
+			YuntuEnabled bool `json:"yuntuEnabled"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recQuarkMe.Body.Bytes(), &quarkMeResp)
+	if quarkMeResp.Data.YuntuEnabled {
+		t.Fatalf("expected quarkLead effective yuntuEnabled=false when creativeStudioEnabled=false")
+	}
+	recTicketDenied := doJSONRequest(t, h, http.MethodPost, "/api/auth/sso-ticket", tokQuark, nil)
+	if recTicketDenied.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 on sso-ticket when project creativeStudioEnabled=false, got %d", recTicketDenied.Code)
+	}
+	recTicketAdmin := doJSONRequest(t, h, http.MethodPost, "/api/auth/sso-ticket", tokAdmin, nil)
+	if recTicketAdmin.Code != http.StatusOK {
+		t.Fatalf("admin sso-ticket should remain 200 regardless of single project toggle, got %d", recTicketAdmin.Code)
+	}
 }

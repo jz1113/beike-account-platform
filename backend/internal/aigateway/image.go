@@ -285,6 +285,12 @@ func buildImageRequestPlan(
 		switch qLower {
 		case "low", "medium", "high":
 			forcedQuality = qLower
+		case "xhigh", "max":
+			if strings.Contains(strings.ToLower(canonical), "2.5") || strings.Contains(strings.ToLower(canonical), "2.6") {
+				forcedQuality = qLower
+			} else {
+				forcedQuality = "high"
+			}
 		default:
 			forcedQuality = "high"
 		}
@@ -297,10 +303,25 @@ func buildImageRequestPlan(
 			}
 			finalSize = ResolveSeedreamSize(aspect, resTier, isArk)
 		}
+	case strings.Contains(strings.ToLower(canonical), "nano-banana"):
+		if customSz, ok := normalizeCustomImageSize(reqSize, 0); ok {
+			finalSize = customSz
+		} else {
+			if resTier == "" {
+				resTier = "2K"
+			}
+			finalSize = ResolveSeedreamSize(aspect, resTier, false)
+		}
+		if qLower == "low" || qLower == "medium" || qLower == "high" {
+			forcedQuality = qLower
+		}
 	default:
 		if customSz, ok := normalizeCustomImageSize(reqSize, 0); ok {
 			finalSize = customSz
 		} else {
+			if resTier == "" {
+				resTier = "2K"
+			}
 			finalSize = ResolveSeedreamSize(aspect, resTier, false)
 		}
 		forcedQuality = qLower
@@ -313,6 +334,18 @@ func buildImageRequestPlan(
 	}
 	if forcedQuality != "" {
 		payload["quality"] = forcedQuality
+	}
+	if strings.Contains(strings.ToLower(canonical), "nano-banana") && aspect != "" {
+		payload["aspect_ratio"] = aspect
+		if resTier != "" {
+			payload["image_size"] = resTier
+		}
+	}
+	if strings.EqualFold(canonical, "qwen-image-3") && peEnabled {
+		payload["prompt_extend"] = true
+	}
+	if strings.EqualFold(canonical, "minimax-h3-image") && peEnabled {
+		payload["prompt_optimizer"] = true
 	}
 	if !IsSeedream55Model(canonical) {
 		payload["n"] = 1

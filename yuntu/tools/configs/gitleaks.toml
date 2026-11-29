@@ -1,0 +1,35 @@
+title = "Beike credential scanning"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "generic-api-key"
+
+  [[rules.allowlists]]
+  description = "Official prompt asset sourceKey values are SHA-256 content hashes."
+  condition = "AND"
+  paths = ['''(^|/)src/shared/data/promptAssets\.json$''']
+  regexTarget = "match"
+  regexes = ['''^sourceKey": "[0-9a-f]{64}"$''']
+
+  [[rules.allowlists]]
+  description = "This fixed browser storage prefix identifies dismissed model defaults."
+  condition = "AND"
+  paths = ['''(^|/)src/client/shared/models/modalityStorage\.ts$''']
+  regexTarget = "match"
+  regexes = ['''^DISMISSED_DEFAULTS_KEY_PREFIX\s*=\s*'beike_modality_dismissed_defaults_v1_'$''']
+
+  [[rules.allowlists]]
+  description = "The relay test compares a response field after the literal /api/usage/token route."
+  condition = "AND"
+  paths = ['''(^|/)src/backend/internal/relay/channels_test\.go$''']
+  regexTarget = "match"
+  regexes = ['''^token" \|\| resp3\.BalanceRaw\s*$''']
+
+  [[rules.allowlists]]
+  description = "Chrome extension manifest public RSA key (SubjectPublicKeyInfo) pins the extension ID."
+  condition = "AND"
+  paths = ['''(^|/)tools/extensions/openai-balance/manifest\.json$''']
+  regexTarget = "match"
+  regexes = ['''^key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A[A-Za-z0-9+/]{360}"$''']

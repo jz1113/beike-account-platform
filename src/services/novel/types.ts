@@ -39,6 +39,12 @@ export interface UserProfile {
   groupId: number;
   groupName: string;
   mustChangePwd?: boolean;
+  yuntuEnabled?: boolean;
+  aiQuotaMicros?: number;
+  aiQuotaPoints?: number;
+  aiUsedPoints?: number;
+  aiReservedPoints?: number;
+  aiAvailablePoints?: number;
   status: number;
   lastLoginAt: number;
   createdAt: number;
@@ -680,6 +686,7 @@ export interface ProjectAiMediaConfig {
   videoAspectRatio?: string;
   videoDuration?: number;
   videoAudio?: boolean;
+  creativeStudioEnabled?: boolean;
 }
 
 export interface BizProjectRegistryItem {

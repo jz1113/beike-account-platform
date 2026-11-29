@@ -8,415 +8,200 @@ import (
 	"meituan-novel-backend/internal/store"
 )
 
-// BuiltinCoreModels 返回本平台默认预置的全模态核心模型目录
+// BuiltinCoreModels 返回平台严格收敛后的 37 款全模态主力模型目录
 func BuiltinCoreModels() []model.AiModelCatalogItem {
+	chatSpec := map[string]any{"supportsVision": true, "supportsTools": true, "peMode": "system_pe"}
+	gptImgRes := []string{"1K", "2K", "4K"}
+	imgRatios := []string{"1:1", "3:4", "4:3", "9:16", "16:9", "3:2", "2:3", "21:9"}
+	vidRatios := []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
+	vidAdaptiveRatios := []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"}
+
 	return []model.AiModelCatalogItem{
-		// 1. 大语言多模态模型
+		// ── 1. 多模态大语言模型（15 款）
+		{ModelID: "gpt-6.2-sol", DisplayName: "GPT-6.2 Sol", Modality: "multimodal", Vendor: "openai", ScopeType: "global", PEEnabled: true, Aliases: []string{"gpt-6.2-sol"}, Spec: chatSpec, Enabled: true, SortOrder: 10},
+		{ModelID: "gpt-6.1-terra", DisplayName: "GPT-6.1 Terra", Modality: "multimodal", Vendor: "openai", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 20},
+		{ModelID: "gpt-6.1-sol", DisplayName: "GPT-6.1 Sol", Modality: "multimodal", Vendor: "openai", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 30},
+		{ModelID: "gemini-4-neon", DisplayName: "Gemini 4 Neon", Modality: "multimodal", Vendor: "google", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 40},
+		{ModelID: "gemini-4-hydrogen", DisplayName: "Gemini 4 Hydrogen", Modality: "multimodal", Vendor: "google", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 50},
+		{ModelID: "gemini-4-argon", DisplayName: "Gemini 4 Argon", Modality: "multimodal", Vendor: "google", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 60},
+		{ModelID: "claude-fable-5-2", DisplayName: "Claude Fable 5.2", Modality: "multimodal", Vendor: "anthropic", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 70},
+		{ModelID: "claude-haiku-5-5", DisplayName: "Claude Haiku 5.5", Modality: "multimodal", Vendor: "anthropic", ScopeType: "global", PEEnabled: true, Aliases: []string{"claude-haiku-5.5"}, Spec: chatSpec, Enabled: true, SortOrder: 80},
+		{ModelID: "grok-4.7", DisplayName: "Grok 4.7", Modality: "multimodal", Vendor: "xai", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 90},
+		{ModelID: "muse-wonder-1.0", DisplayName: "Muse Wonder 1.0", Modality: "multimodal", Vendor: "meta", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 100},
+		{ModelID: "deepseek-v4.1-flash-1017", DisplayName: "DeepSeek V4.1 Flash", Modality: "multimodal", Vendor: "deepseek", ScopeType: "global", PEEnabled: true, Aliases: []string{"deepseek-v4.1-flash"}, Spec: chatSpec, Enabled: true, SortOrder: 110},
+		{ModelID: "kimi-k3.1-pro", DisplayName: "Kimi K3.1 Pro", Modality: "multimodal", Vendor: "moonshot", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 120},
+		{ModelID: "qwen3.8-max", DisplayName: "Qwen 3.8 Max", Modality: "multimodal", Vendor: "alibaba", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 130},
+		{ModelID: "glm-5.3-flash", DisplayName: "GLM-5.3-Flash", Modality: "multimodal", Vendor: "zhipu", ScopeType: "global", PEEnabled: true, Aliases: []string{"GLM-5.3-Flash"}, Spec: chatSpec, Enabled: true, SortOrder: 140},
+		{ModelID: "glm-5.3", DisplayName: "GLM-5.3", Modality: "multimodal", Vendor: "zhipu", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 150},
+
+		// ── 2. 图像生成模型（10 款）
 		{
-			ModelID:     "gpt-6.2-sol",
-			DisplayName: "GPT-6.2 Sol",
-			Modality:    "multimodal",
-			Vendor:      "openai",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{"gpt-6.2-sol"},
-			Spec:        map[string]any{"supportsVision": true, "supportsTools": true, "peMode": "system_pe"},
-			Enabled:     true,
-			SortOrder:   10,
+			ModelID: "gpt-image-2.6-flare", DisplayName: "GPT-Image-2.6 Flare", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
+			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 160,
 		},
 		{
-			ModelID:     "claude-haiku-5-5",
-			DisplayName: "Claude Haiku 5.5",
-			Modality:    "multimodal",
-			Vendor:      "anthropic",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{"claude-haiku-5.5"},
-			Spec:        map[string]any{"supportsVision": true, "supportsTools": true, "peMode": "system_pe"},
-			Enabled:     true,
-			SortOrder:   20,
+			ModelID: "gpt-image-2.6-sunburst", DisplayName: "GPT-Image-2.6 Sunburst", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
+			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 165,
 		},
 		{
-			ModelID:     "gemini-4-hydrogen",
-			DisplayName: "Gemini 4 Hydrogen",
-			Modality:    "multimodal",
-			Vendor:      "google",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{"gemini-4-hydrogen"},
-			Spec:        map[string]any{"supportsVision": true, "supportsTools": true, "peMode": "system_pe"},
-			Enabled:     true,
-			SortOrder:   30,
+			ModelID: "gpt-image-2.5-flare", DisplayName: "GPT-Image-2.5 Flare", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
+			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 170,
 		},
 		{
-			ModelID:     "deepseek-v4.1-flash-1017",
-			DisplayName: "DeepSeek V4.1 Flash 1017",
-			Modality:    "multimodal",
-			Vendor:      "deepseek",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{"deepseek-v4.1-flash"},
-			Spec:        map[string]any{"supportsVision": true, "supportsTools": true, "peMode": "system_pe"},
-			Enabled:     true,
-			SortOrder:   40,
+			ModelID: "gpt-image-2.5-sunburst", DisplayName: "GPT-Image-2.5 Sunburst", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
+			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 175,
+		},
+		{
+			ModelID: "gpt-image-2", DisplayName: "GPT-Image-2", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
+			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 180,
+		},
+		{
+			ModelID: "gemini-nano-banana-2.1", DisplayName: "Nano Banana 2.1", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"nano-banana-2.1", "nano-banana-2.1-preview"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 185,
+		},
+		{
+			ModelID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", Modality: "image", Vendor: "minimax", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"MiniMax-h3-image", "MiniMax-H3-Image"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "prompt_optimizer"},
+			Enabled: true, SortOrder: 190,
+		},
+		{
+			ModelID: "seedream-v5.5", DisplayName: "Seedream 5.5", Modality: "image", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"doubao-seedream-5-5-261028", "doubao-seedream-5-5"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K", "4K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "optimize_prompt_options"},
+			Enabled: true, SortOrder: 195,
+		},
+		{
+			ModelID: "doubao-seedream-5-0-flash-260915", DisplayName: "Seedream 5.0 Flash", Modality: "image", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"Seedream-5.0-Flash", "seedream-v5-flash", "Dola-Seedream-5.0-Flash"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "optimize_prompt_options"},
+			Enabled: true, SortOrder: 200,
+		},
+		{
+			ModelID: "qwen-image-3", DisplayName: "Qwen Image 3", Modality: "image", Vendor: "alibaba", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"alibaba/qwen-image-3/text-to-image", "alibaba/qwen-image-3/edit"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "prompt_extend"},
+			Enabled: true, SortOrder: 205,
 		},
 
-		// 2. 绘图模型（支持 1K / 2K / 4K 多档分辨率与画幅比例配置；项目默认可选按需覆盖）
+		// ── 3. 视频生成模型（12 款）
 		{
-			ModelID:     "gpt-image-2.6-sunburst",
-			DisplayName: "GPT-Image-2.6 Sunburst",
-			Modality:    "image",
-			Vendor:      "openai",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{},
-			Spec: map[string]any{
-				"resolutions":        []string{"1K", "2K", "4K"},
-				"defaultResolution":  "4K",
-				"qualities":          []string{"high", "medium", "low"},
-				"defaultQuality":     "high",
-				"aspectRatios":       []string{"1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "4:5", "5:4", "21:9"},
-				"defaultAspectRatio": "3:4",
-				"supportsEdits":      true,
-				"maxRefs":            16,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 110,
+			ModelID: "gemini-omni-1.2-flash", DisplayName: "Gemini Omni 1.2 Flash", Modality: "video", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Spec:    map[string]any{"resolutions": []string{"360P", "720P", "1080P", "4K"}, "defaultResolution": "1080P", "aspectRatios": []string{"16:9", "9:16"}, "durations": []int{3, 4, 5, 6, 8, 10, 12, 15}, "minDuration": 3, "maxDuration": 15, "defaultDuration": 5, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 210,
 		},
 		{
-			ModelID:     "gpt-image-2.6-flare",
-			DisplayName: "GPT-Image-2.6 Flare",
-			Modality:    "image",
-			Vendor:      "openai",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{},
-			Spec: map[string]any{
-				"resolutions":        []string{"1K", "2K", "4K"},
-				"defaultResolution":  "4K",
-				"qualities":          []string{"high", "medium", "low"},
-				"defaultQuality":     "high",
-				"aspectRatios":       []string{"1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "4:5", "5:4", "21:9"},
-				"defaultAspectRatio": "3:4",
-				"supportsEdits":      true,
-				"maxRefs":            16,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 120,
+			ModelID: "wan3.0-video", DisplayName: "Wan 3.0", Modality: "video", Vendor: "alibaba", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"wan3", "wan3.0"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "720P", "1080P"}, "defaultResolution": "720P", "aspectRatios": vidAdaptiveRatios, "durations": []int{2, 4, 5, 8, 10, 15, 20, 30}, "minDuration": 2, "maxDuration": 30, "defaultDuration": 5, "peMode": "prompt_extend"},
+			Enabled: true, SortOrder: 220,
 		},
 		{
-			ModelID:     "gpt-image-2.5-sunburst",
-			DisplayName: "GPT-Image-2.5 Sunburst",
-			Modality:    "image",
-			Vendor:      "openai",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{},
-			Spec: map[string]any{
-				"resolutions":        []string{"1K", "2K", "4K"},
-				"defaultResolution":  "4K",
-				"qualities":          []string{"high", "medium", "low"},
-				"defaultQuality":     "high",
-				"aspectRatios":       []string{"1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "4:5", "5:4", "21:9"},
-				"defaultAspectRatio": "3:4",
-				"supportsEdits":      true,
-				"maxRefs":            16,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 130,
+			ModelID: "wan3.0-video-prime", DisplayName: "Wan 3.0 Prime", Modality: "video", Vendor: "alibaba", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"wan3-prime"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "720P", "1080P"}, "defaultResolution": "720P", "aspectRatios": vidAdaptiveRatios, "durations": []int{2, 4, 5, 8, 10, 15, 20, 30}, "minDuration": 2, "maxDuration": 30, "defaultDuration": 5, "peMode": "prompt_extend"},
+			Enabled: true, SortOrder: 225,
 		},
 		{
-			ModelID:     "gpt-image-2.5-flare",
-			DisplayName: "GPT-Image-2.5 Flare",
-			Modality:    "image",
-			Vendor:      "openai",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{},
-			Spec: map[string]any{
-				"resolutions":        []string{"1K", "2K", "4K"},
-				"defaultResolution":  "4K",
-				"qualities":          []string{"high", "medium", "low"},
-				"defaultQuality":     "high",
-				"aspectRatios":       []string{"1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "4:5", "5:4", "21:9"},
-				"defaultAspectRatio": "3:4",
-				"supportsEdits":      true,
-				"maxRefs":            16,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 140,
+			ModelID: "magi-2", DisplayName: "MAGI-2", Modality: "video", Vendor: "sandai", ScopeType: "global", FixedResolution: "1080P", RegionNote: "中国站 · 仅 1080P", PEEnabled: true,
+			Aliases: []string{"MAGI-2", "magi2"},
+			Spec:    map[string]any{"resolutions": []string{"1080P"}, "defaultResolution": "1080P", "aspectRatios": vidRatios, "durations": []int{4, 5, 8, 10, 15, 20, 30}, "minDuration": 4, "maxDuration": 30, "defaultDuration": 5, "peMode": "enhance_prompt"},
+			Enabled: true, SortOrder: 230,
 		},
 		{
-			ModelID:     "gpt-image-2",
-			DisplayName: "GPT-Image-2",
-			Modality:    "image",
-			Vendor:      "openai",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{"gpt-image-2-all"},
-			Spec: map[string]any{
-				"resolutions":        []string{"1K", "2K", "4K"},
-				"defaultResolution":  "4K",
-				"qualities":          []string{"high", "medium", "low"},
-				"defaultQuality":     "high",
-				"aspectRatios":       []string{"1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "4:5", "5:4", "21:9"},
-				"defaultAspectRatio": "3:4",
-				"supportsEdits":      true,
-				"maxRefs":            16,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 150,
+			ModelID: "kling-4.0", DisplayName: "Kling 4.0", Modality: "video", Vendor: "kuaishou", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"Kling 4.0", "kling-video-4.0"},
+			Spec:    map[string]any{"resolutions": []string{"720P", "1080P"}, "defaultResolution": "1080P", "aspectRatios": []string{"16:9", "9:16", "1:1", "21:9", "adaptive"}, "durations": []int{3, 4, 5, 8, 10, 15, 20, 30}, "minDuration": 3, "maxDuration": 30, "defaultDuration": 5, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 235,
 		},
 		{
-			ModelID:     "seedream-v5.5",
-			DisplayName: "Seedream 5.5",
-			Modality:    "image",
-			Vendor:      "bytedance",
-			ScopeType:   "global",
-			PEEnabled:   true,
-			Aliases:     []string{"doubao-seedream-5-5-261028", "doubao-seedream-5-5"},
-			Spec: map[string]any{
-				"resolutions":        []string{"1K", "2K"},
-				"defaultResolution":  "2K",
-				"aspectRatios":       []string{"1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2", "21:9"},
-				"defaultAspectRatio": "3:4",
-				"supportsEdits":      true,
-				"maxRefs":            10,
-				"peMode":             "optimize_prompt_options+gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 160,
-		},
-
-		// 3. 视频模型（仅 MAGI-2 固定 1080P，其余视频模型按官方支持 480P / 720P / 1080P / 4K 多档分辨率）
-		{
-			ModelID:         "magi-2",
-			DisplayName:     "MAGI-2（Sand AI）",
-			Modality:        "video",
-			Vendor:          "sandai",
-			ScopeType:       "global",
-			FixedResolution: "1080P",
-			RegionNote:      "中国站 (api.sandai.cn)",
-			PEEnabled:       true,
-			Aliases:         []string{"magi2"},
-			Spec: map[string]any{
-				"resolutions":        []string{"1080P"},
-				"defaultResolution":  "1080P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
-				"defaultAspectRatio": "16:9",
-				"durations":          []int{4, 5, 6, 8, 10, 12, 15, 20, 30},
-				"minDuration":        4,
-				"maxDuration":        30,
-				"defaultDuration":    5,
-				"peMode":             "enhance_prompt",
-			},
-			Enabled:   true,
-			SortOrder: 210,
+			ModelID: "minimax-h3-max", DisplayName: "MiniMax-H3-Max", Modality: "video", Vendor: "minimax", ScopeType: "global", RegionNote: "中国站 / 聚合", PEEnabled: true,
+			Aliases: []string{"MiniMax-H3-Max", "MiniMax-H3", "minimax-h3", "h3"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "768P", "1080P"}, "defaultResolution": "768P", "aspectRatios": vidAdaptiveRatios, "durations": []int{4, 5, 6, 8, 10, 12, 15}, "minDuration": 4, "maxDuration": 15, "defaultDuration": 6, "peMode": "prompt_optimizer"},
+			Enabled: true, SortOrder: 240,
 		},
 		{
-			ModelID:    "doubao-seedance-2.5",
-			DisplayName: "Seedance 2.5",
-			Modality:   "video",
-			Vendor:     "bytedance",
-			ScopeType:  "global",
-			RegionNote: "中国站",
-			PEEnabled:  true,
-			Aliases:    []string{"seedance-2.5", "seedance-2-5", "doubao-seedance-2-5-260628"},
-			Spec: map[string]any{
-				"resolutions":        []string{"480P", "720P", "1080P"},
-				"defaultResolution":  "720P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
-				"defaultAspectRatio": "9:16",
-				"durations":          []int{4, 5, 6, 8, 10, 12, 15, 20, 30},
-				"minDuration":        4,
-				"maxDuration":        30,
-				"defaultDuration":    5,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 220,
+			ModelID: "doubao-seedance-2.5-flash", DisplayName: "Seedance 2.5 Flash", Modality: "video", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"seedance-2.5-flash", "doubao-seedance-2-5-flash-261115"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "720P"}, "defaultResolution": "720P", "aspectRatios": vidAdaptiveRatios, "durations": []int{4, 5, 8, 10, 15, 20, 30}, "minDuration": 4, "maxDuration": 30, "defaultDuration": 5, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 245,
 		},
 		{
-			ModelID:    "doubao-seedance-2-0-260128",
-			DisplayName: "Seedance 2.0 标准版",
-			Modality:   "video",
-			Vendor:     "bytedance",
-			ScopeType:  "global",
-			RegionNote: "中国站",
-			PEEnabled:  true,
-			Aliases:    []string{"seedance-2-0", "seedance-2.0", "doubao-seedance-2.0"},
-			Spec: map[string]any{
-				"resolutions":        []string{"480P", "720P", "1080P", "4K"},
-				"defaultResolution":  "720P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
-				"defaultAspectRatio": "9:16",
-				"durations":          []int{4, 5, 6, 8, 10, 12, 15},
-				"minDuration":        4,
-				"maxDuration":        15,
-				"defaultDuration":    5,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 230,
+			ModelID: "doubao-seedance-2.5", DisplayName: "Seedance 2.5", Modality: "video", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"seedance-2.5", "seedance-2-5", "doubao-seedance-2-5-260628"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "720P", "1080P"}, "defaultResolution": "720P", "aspectRatios": vidAdaptiveRatios, "durations": []int{4, 5, 8, 10, 15, 20, 30}, "minDuration": 4, "maxDuration": 30, "defaultDuration": 5, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 250,
 		},
 		{
-			ModelID:    "doubao-seedance-2-0-fast-260128",
-			DisplayName: "Seedance 2.0 Fast",
-			Modality:   "video",
-			Vendor:     "bytedance",
-			ScopeType:  "global",
-			RegionNote: "中国站",
-			PEEnabled:  true,
-			Aliases:    []string{"seedance-2-0-fast", "seedance-2.0-fast"},
-			Spec: map[string]any{
-				"resolutions":        []string{"480P", "720P"},
-				"defaultResolution":  "720P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
-				"defaultAspectRatio": "9:16",
-				"durations":          []int{4, 5, 6, 8, 10, 12, 15},
-				"minDuration":        4,
-				"maxDuration":        15,
-				"defaultDuration":    5,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 240,
+			ModelID: "doubao-seedance-2-0-260128", DisplayName: "Seedance 2.0", Modality: "video", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"doubao-seedance-2.0", "seedance-2.0", "seedance-2-0"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "720P", "1080P", "4K"}, "defaultResolution": "720P", "aspectRatios": vidAdaptiveRatios, "durations": []int{4, 5, 8, 10, 12, 15}, "minDuration": 4, "maxDuration": 15, "defaultDuration": 5, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 255,
 		},
 		{
-			ModelID:    "doubao-seedance-2.0-mini",
-			DisplayName: "Seedance 2.0 Mini",
-			Modality:   "video",
-			Vendor:     "bytedance",
-			ScopeType:  "global",
-			RegionNote: "中国站",
-			PEEnabled:  true,
-			Aliases:    []string{"seedance-2-0-mini", "seedance-2.0-mini", "doubao-seedance-2-0-mini-260615"},
-			Spec: map[string]any{
-				"resolutions":        []string{"480P", "720P"},
-				"defaultResolution":  "720P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
-				"defaultAspectRatio": "9:16",
-				"durations":          []int{4, 5, 6, 8, 10, 12, 15},
-				"minDuration":        4,
-				"maxDuration":        15,
-				"defaultDuration":    5,
-				"peMode":             "gateway_pe",
-			},
-			Enabled:   true,
-			SortOrder: 250,
+			ModelID: "doubao-seedance-2-0-fast-260128", DisplayName: "Seedance 2.0 Fast", Modality: "video", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"doubao-seedance-2.0-fast", "seedance-2.0-fast", "seedance-2-0-fast"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "720P"}, "defaultResolution": "720P", "aspectRatios": vidAdaptiveRatios, "durations": []int{4, 5, 8, 10, 12, 15}, "minDuration": 4, "maxDuration": 15, "defaultDuration": 5, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 260,
 		},
 		{
-			ModelID:    "wan3.0-video",
-			DisplayName: "Wan 3.0（通义万相）",
-			Modality:   "video",
-			Vendor:     "alibaba",
-			ScopeType:  "global",
-			RegionNote: "中国站",
-			PEEnabled:  true,
-			Aliases:    []string{"wan3", "wan3.0", "wan-3.0"},
-			Spec: map[string]any{
-				"resolutions":        []string{"480P", "720P", "1080P"},
-				"defaultResolution":  "720P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
-				"defaultAspectRatio": "16:9",
-				"durations":          []int{2, 5, 8, 10, 15, 20, 30},
-				"minDuration":        2,
-				"maxDuration":        30,
-				"defaultDuration":    5,
-				"peMode":             "prompt_extend",
-			},
-			Enabled:   true,
-			SortOrder: 260,
+			ModelID: "doubao-seedance-2.0-mini", DisplayName: "Seedance 2.0 Mini", Modality: "video", Vendor: "bytedance", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"doubao-seedance-2-0-mini", "doubao-seedance-2-0-mini-260615", "seedance-2.0-mini", "seedance-2-0-mini"},
+			Spec:    map[string]any{"resolutions": []string{"480P", "720P"}, "defaultResolution": "720P", "aspectRatios": vidAdaptiveRatios, "durations": []int{4, 5, 8, 10, 12, 15}, "minDuration": 4, "maxDuration": 15, "defaultDuration": 5, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 265,
 		},
 		{
-			ModelID:    "wan3.0-video-prime",
-			DisplayName: "Wan 3.0 Prime（高速版）",
-			Modality:   "video",
-			Vendor:     "alibaba",
-			ScopeType:  "global",
-			RegionNote: "中国站",
-			PEEnabled:  true,
-			Aliases:    []string{"wan3-prime"},
-			Spec: map[string]any{
-				"resolutions":        []string{"480P", "720P", "1080P"},
-				"defaultResolution":  "720P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9", "adaptive"},
-				"defaultAspectRatio": "16:9",
-				"durations":          []int{2, 5, 8, 10, 15, 20, 30},
-				"minDuration":        2,
-				"maxDuration":        30,
-				"defaultDuration":    5,
-				"peMode":             "prompt_extend",
-			},
-			Enabled:   true,
-			SortOrder: 265,
-		},
-		{
-			ModelID:    "MiniMax-H3",
-			DisplayName: "MiniMax-H3",
-			Modality:   "video",
-			Vendor:     "minimax",
-			ScopeType:  "global",
-			RegionNote: "中国站",
-			PEEnabled:  true,
-			Aliases:    []string{"minimax-h3", "h3"},
-			Spec: map[string]any{
-				"resolutions":        []string{"720P", "1080P"},
-				"defaultResolution":  "720P",
-				"aspectRatios":       []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"},
-				"defaultAspectRatio": "16:9",
-				"durations":          []int{4, 5, 6, 8, 10, 12, 15},
-				"minDuration":        4,
-				"maxDuration":        15,
-				"defaultDuration":    6,
-				"peMode":             "prompt_optimizer",
-			},
-			Enabled:   true,
-			SortOrder: 270,
+			ModelID: "viduq4-preview", DisplayName: "Vidu Q4", Modality: "video", Vendor: "vidu", ScopeType: "global", PEEnabled: true,
+			Aliases: []string{"vidu-q4", "viduq4", "vidu-q4-preview"},
+			Spec:    map[string]any{"resolutions": []string{"540P", "720P", "1080P", "2K", "4K"}, "defaultResolution": "720P", "aspectRatios": []string{"16:9", "9:16", "1:1", "4:3", "3:4"}, "durations": []int{3, 4, 5, 6, 8, 10, 12, 16}, "minDuration": 3, "maxDuration": 16, "defaultDuration": 5, "peMode": "is_rec"},
+			Enabled: true, SortOrder: 270,
 		},
 	}
 }
 
-// EnsureBuiltinCatalog 首次灌入核心模型，并将旧版硬编码单分辨率条目幂等升级为多档分辨率规格（不复活已删模型）
+// EnsureBuiltinCatalog 幂等对齐 37 款内置主力模型目录，删除不在白名单内的旧版 global 模型并保留现有启用与 PE 状态
 func EnsureBuiltinCatalog(st *store.Store) error {
 	existing, err := st.ListAiModels()
 	if err != nil {
 		return err
 	}
 	builtin := BuiltinCoreModels()
-	if len(existing) == 0 {
-		for _, item := range builtin {
-			if _, err := st.SaveAiModel(item); err != nil {
-				return err
-			}
-		}
-		return nil
-	}
 	builtinMap := make(map[string]model.AiModelCatalogItem, len(builtin))
 	for _, b := range builtin {
 		builtinMap[strings.ToLower(b.ModelID)] = b
 	}
+
+	existingByLower := make(map[string]model.AiModelCatalogItem, len(existing))
 	for _, cur := range existing {
-		if cur.Spec != nil && cur.Spec["resolutions"] != nil {
-			continue
-		}
-		b, ok := builtinMap[strings.ToLower(cur.ModelID)]
-		if !ok {
-			continue
-		}
-		if cur.Modality == "image" || cur.Modality == "video" {
-			cur.FixedResolution = b.FixedResolution
-			cur.FixedQuality = b.FixedQuality
-			if strings.TrimSpace(cur.RegionNote) == "" {
-				cur.RegionNote = b.RegionNote
+		key := strings.ToLower(strings.TrimSpace(cur.ModelID))
+		if _, allowed := builtinMap[key]; !allowed {
+			if strings.TrimSpace(cur.ScopeType) == "" || cur.ScopeType == "global" {
+				_ = st.DeleteAiModel(cur.ID)
 			}
-			cur.Spec = b.Spec
-			_, _ = st.SaveAiModel(cur)
+			continue
+		}
+		existingByLower[key] = cur
+	}
+
+	for _, b := range builtin {
+		key := strings.ToLower(strings.TrimSpace(b.ModelID))
+		if cur, ok := existingByLower[key]; ok {
+			b.ID = cur.ID
+			b.Enabled = cur.Enabled
+			b.PEEnabled = cur.PEEnabled
+			if strings.TrimSpace(cur.RegionNote) != "" && b.RegionNote == "" {
+				b.RegionNote = cur.RegionNote
+			}
+		}
+		if _, err := st.SaveAiModel(b); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -439,24 +224,39 @@ func CanonicalizeModelInput(raw string, catalog []model.AiModelCatalogItem) (can
 	}
 	// 硬编码高频别名兜底
 	builtinAlias := map[string]string{
-		"wan3":                          "wan3.0-video",
-		"wan3.0":                        "wan3.0-video",
-		"wan3-prime":                    "wan3.0-video-prime",
-		"seedance-2.5":                  "doubao-seedance-2.5",
-		"seedance-2-5":                  "doubao-seedance-2.5",
-		"doubao-seedance-2-5-260628":    "doubao-seedance-2.5",
-		"seedance-2-0":                  "doubao-seedance-2-0-260128",
-		"seedance-2.0":                  "doubao-seedance-2-0-260128",
-		"seedance-2-0-fast":             "doubao-seedance-2-0-fast-260128",
-		"seedance-2.0-fast":             "doubao-seedance-2-0-fast-260128",
-		"seedance-2-0-mini":             "doubao-seedance-2.0-mini",
-		"seedance-2.0-mini":             "doubao-seedance-2.0-mini",
-		"doubao-seedance-2-0-mini-260615": "doubao-seedance-2.0-mini",
-		"minimax-h3":                    "MiniMax-H3",
-		"h3":                            "MiniMax-H3",
-		"doubao-seedream-5-5":           "seedream-v5.5",
-		"doubao-seedream-5-5-261028":    "seedream-v5.5",
-		"deepseek-v4.1-flash":           "deepseek-v4.1-flash-1017",
+		"wan3":                             "wan3.0-video",
+		"wan3.0":                           "wan3.0-video",
+		"wan3-prime":                       "wan3.0-video-prime",
+		"seedance-2.5":                     "doubao-seedance-2.5",
+		"seedance-2-5":                     "doubao-seedance-2.5",
+		"doubao-seedance-2-5-260628":       "doubao-seedance-2.5",
+		"seedance-2.5-flash":               "doubao-seedance-2.5-flash",
+		"doubao-seedance-2-5-flash-261115": "doubao-seedance-2.5-flash",
+		"seedance-2-0":                     "doubao-seedance-2-0-260128",
+		"seedance-2.0":                     "doubao-seedance-2-0-260128",
+		"doubao-seedance-2.0":              "doubao-seedance-2-0-260128",
+		"seedance-2-0-fast":                "doubao-seedance-2-0-fast-260128",
+		"seedance-2.0-fast":                "doubao-seedance-2-0-fast-260128",
+		"doubao-seedance-2.0-fast":         "doubao-seedance-2-0-fast-260128",
+		"seedance-2-0-mini":                "doubao-seedance-2.0-mini",
+		"seedance-2.0-mini":                "doubao-seedance-2.0-mini",
+		"doubao-seedance-2-0-mini":         "doubao-seedance-2.0-mini",
+		"doubao-seedance-2-0-mini-260615":  "doubao-seedance-2.0-mini",
+		"minimax-h3":                       "minimax-h3-max",
+		"h3":                               "minimax-h3-max",
+		"minimax-h3-max":                   "minimax-h3-max",
+		"kling-video-4.0":                  "kling-4.0",
+		"vidu-q4":                          "viduq4-preview",
+		"viduq4":                           "viduq4-preview",
+		"vidu-q4-preview":                  "viduq4-preview",
+		"nano-banana-2.1":                  "gemini-nano-banana-2.1",
+		"doubao-seedream-5-5":              "seedream-v5.5",
+		"doubao-seedream-5-5-261028":       "seedream-v5.5",
+		"seedream-v5-flash":                "doubao-seedream-5-0-flash-260915",
+		"seedream-5.0-flash":               "doubao-seedream-5-0-flash-260915",
+		"dola-seedream-5.0-flash":          "doubao-seedream-5-0-flash-260915",
+		"deepseek-v4.1-flash":              "deepseek-v4.1-flash-1017",
+		"magi2":                            "magi-2",
 	}
 	if mapped, ok := builtinAlias[lower]; ok {
 		for i := range catalog {
@@ -475,7 +275,7 @@ func IsGptImageModel(modelID string) bool {
 	return strings.Contains(lower, "gpt-image")
 }
 
-// IsSeedream55Model 判断是否为 seedream-v5.5（含系列兼容）
+// IsSeedream55Model 判断是否为 Seedream 5 系列模型（含 5.5 与 5.0 Flash）
 func IsSeedream55Model(modelID string) bool {
 	lower := strings.ToLower(strings.TrimSpace(modelID))
 	return strings.Contains(lower, "seedream")
@@ -591,7 +391,7 @@ func ResolveSeedream2KSize(aspectRatio string, isArkOfficial bool) string {
 		}
 		return "2048x2048"
 	}
-	// 聚合网关（如 Comfly）单边限制 <= 2048
+	// 聚合网关单边限制 <= 2048
 	relayTable := map[string]string{
 		"1:1":  "2048x2048",
 		"16:9": "2048x1152",
@@ -618,12 +418,18 @@ func VideoFamily(modelID string) string {
 		return "wan"
 	case strings.Contains(lower, "minimax") || lower == "h3":
 		return "minimax"
+	case strings.Contains(lower, "kling"):
+		return "kling"
+	case strings.Contains(lower, "vidu"):
+		return "vidu"
+	case strings.Contains(lower, "omni"):
+		return "omni"
 	default:
 		return "generic_video"
 	}
 }
 
-// SupportedVideoResolutions 返回视频模型支持的分辨率档位（仅 magi-2 固定 1080P，其余模型支持 480P / 720P / 1080P / 4K 等多档位）
+// SupportedVideoResolutions 返回视频模型支持的分辨率档位（仅 magi-2 固定 1080P，其余模型支持多档位）
 func SupportedVideoResolutions(canonical string, meta *model.AiModelCatalogItem) []string {
 	family := VideoFamily(canonical)
 	if family == "sandai" {
@@ -657,7 +463,7 @@ func SupportedVideoResolutions(canonical string, meta *model.AiModelCatalogItem)
 	lower := strings.ToLower(strings.TrimSpace(canonical))
 	switch family {
 	case "seedance":
-		if strings.Contains(lower, "fast") || strings.Contains(lower, "mini") {
+		if strings.Contains(lower, "fast") || strings.Contains(lower, "mini") || strings.Contains(lower, "2.5-flash") {
 			return []string{"480P", "720P"}
 		}
 		if strings.Contains(lower, "2-0-260128") || strings.Contains(lower, "2.0") {
@@ -667,7 +473,13 @@ func SupportedVideoResolutions(canonical string, meta *model.AiModelCatalogItem)
 	case "wan":
 		return []string{"480P", "720P", "1080P"}
 	case "minimax":
+		return []string{"480P", "768P", "1080P"}
+	case "kling":
 		return []string{"720P", "1080P"}
+	case "vidu":
+		return []string{"540P", "720P", "1080P", "2K", "4K"}
+	case "omni":
+		return []string{"360P", "720P", "1080P", "4K"}
 	default:
 		return []string{"480P", "720P", "1080P"}
 	}
@@ -677,7 +489,7 @@ func SupportedVideoResolutions(canonical string, meta *model.AiModelCatalogItem)
 func NormalizeVideoResolutionForModel(canonical, raw string, meta *model.AiModelCatalogItem) string {
 	supported := SupportedVideoResolutions(canonical, meta)
 	u := strings.ToUpper(strings.TrimSpace(raw))
-	if u == "768P" && VideoFamily(canonical) == "minimax" {
+	if u == "768P" && VideoFamily(canonical) == "minimax" && !slices.Contains(supported, "768P") {
 		u = "720P"
 	}
 	if u != "" && slices.Contains(supported, u) {
@@ -705,6 +517,12 @@ func asString(v any) string {
 }
 
 func AllowedVideoRatios(family string) []string {
+	if family == "omni" {
+		return []string{"16:9", "9:16"}
+	}
+	if family == "vidu" {
+		return []string{"16:9", "9:16", "1:1", "4:3", "3:4"}
+	}
 	if family == "sandai" || family == "minimax" {
 		return []string{"16:9", "9:16", "1:1", "4:3", "3:4", "21:9"}
 	}

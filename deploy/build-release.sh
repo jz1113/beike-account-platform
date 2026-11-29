@@ -24,9 +24,13 @@ RELEASE_NAME="beike-aigc-${TARGET_OS}-${TARGET_ARCH}-${STAMP}"
 STAGE_DIR="${ROOT_DIR}/release/${RELEASE_NAME}"
 TAR_PATH="${ROOT_DIR}/release/${RELEASE_NAME}.tar.gz"
 
-echo "==> [1/4] 构建前端生产产物 (dist/)"
+echo "==> [1/4] 构建 AIGC 管理前端 (dist/) 与贝壳云图前端 (yuntu/tools/build/ui/)"
 cd "${ROOT_DIR}"
 npm run build
+if [[ -d "${ROOT_DIR}/yuntu" ]]; then
+  cd "${ROOT_DIR}/yuntu"
+  npx --yes pnpm@10.13.1 run build:ui
+fi
 
 echo "==> [2/4] 检验并准备 Go 后端 (${TARGET_OS}/${TARGET_ARCH})"
 mkdir -p "${STAGE_DIR}/backend"
@@ -79,10 +83,20 @@ if [[ "${BUILT_BINARY}" -eq 0 ]]; then
   tar -C "${ROOT_DIR}/backend" \
     --exclude="./bin" --exclude="./data" --exclude="*.db*" --exclude=".jwt_secret" --exclude="admin-init-password.txt" \
     -cf - . | tar -C "${STAGE_DIR}/backend" -xf -
+  if [[ -d "${ROOT_DIR}/yuntu" ]]; then
+    mkdir -p "${STAGE_DIR}/yuntu"
+    tar -C "${ROOT_DIR}/yuntu" \
+      --exclude="./node_modules" --exclude="./.local" --exclude="./.pnpm-store" --exclude="./tools/build" --exclude="./.env*" \
+      -cf - . | tar -C "${STAGE_DIR}/yuntu" -xf -
+  fi
 fi
 
-echo "==> [3/4] 组装前端静态资源与部署脚本"
+echo "==> [3/4] 组装双前端静态资源与部署脚本"
 cp -R "${ROOT_DIR}/dist" "${STAGE_DIR}/dist"
+if [[ -d "${ROOT_DIR}/yuntu/tools/build/ui" ]]; then
+  mkdir -p "${STAGE_DIR}/yuntu/tools/build"
+  cp -R "${ROOT_DIR}/yuntu/tools/build/ui" "${STAGE_DIR}/yuntu/tools/build/ui"
+fi
 cp -R "${ROOT_DIR}/deploy" "${STAGE_DIR}/deploy"
 chmod +x "${STAGE_DIR}/deploy/backup.py" "${STAGE_DIR}/deploy/build-release.sh" "${STAGE_DIR}/deploy/server-compile.sh"
 

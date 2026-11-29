@@ -1,42 +1,59 @@
-@font-face {
-  font-family: "AlibabaSans";
-  font-style: normal;
-  font-weight: 300;
-  font-display: swap;
-  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*1GSgSYDD_aIAAAAAQsAAAAgAegCCAQ/AlibabaSans-Light.woff2")
-    format("woff2");
+@view-transition {
+  navigation: auto;
 }
-@font-face {
-  font-family: "AlibabaSans";
-  font-style: normal;
-  font-weight: 400;
-  font-display: swap;
-  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*2zEUQqnPNesAAAAAQtAAAAgAegCCAQ/AlibabaSans-Regular.woff2")
-    format("woff2");
+
+:root {
+  --shell-sidebar-w: 240px;
+  --shell-topbar-h: 52px;
+  --shell-brand-font: 17px;
+  --shell-nav-font: 14.5px;
+  --shell-nav-sub-font: 13.75px;
+  --shell-nav-h: 39px;
+  --shell-nav-sub-h: 36px;
+  --shell-nav-icon: 20px;
+  --shell-tab-font: 13.75px;
 }
-@font-face {
-  font-family: "AlibabaSans";
-  font-style: normal;
-  font-weight: 500;
-  font-display: swap;
-  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*E_cxRbMlZqUAAAAAQuAAAAgAegCCAQ/AlibabaSans-Medium.woff2")
-    format("woff2");
+
+@media (min-width: 1536px) {
+  :root {
+    --shell-sidebar-w: 250px;
+    --shell-topbar-h: 54px;
+    --shell-brand-font: 18px;
+    --shell-nav-font: 15px;
+    --shell-nav-sub-font: 14.25px;
+    --shell-nav-h: 41px;
+    --shell-nav-sub-h: 38px;
+    --shell-nav-icon: 21px;
+    --shell-tab-font: 14.25px;
+  }
 }
-@font-face {
-  font-family: "AlibabaSans";
-  font-style: normal;
-  font-weight: 600;
-  font-display: swap;
-  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*E_cxRbMlZqUAAAAAQuAAAAgAegCCAQ/AlibabaSans-Bold.woff2")
-    format("woff2");
+
+@media (min-width: 1920px) {
+  :root {
+    --shell-sidebar-w: 266px;
+    --shell-topbar-h: 56px;
+    --shell-brand-font: 19px;
+    --shell-nav-font: 15.5px;
+    --shell-nav-sub-font: 14.75px;
+    --shell-nav-h: 43px;
+    --shell-nav-sub-h: 40px;
+    --shell-nav-icon: 22px;
+    --shell-tab-font: 14.75px;
+  }
 }
-@font-face {
-  font-family: "AlibabaSans";
-  font-style: normal;
-  font-weight: 700;
-  font-display: swap;
-  src: url("//mdn.alipayobjects.com/huamei_iwk9zp/afts/file/A*E_cxRbMlZqUAAAAAQuAAAAgAegCCAQ/AlibabaSans-Heavy.woff2")
-    format("woff2");
+
+@media (min-width: 2400px) {
+  :root {
+    --shell-sidebar-w: 282px;
+    --shell-topbar-h: 58px;
+    --shell-brand-font: 20px;
+    --shell-nav-font: 16px;
+    --shell-nav-sub-font: 15.25px;
+    --shell-nav-h: 45px;
+    --shell-nav-sub-h: 42px;
+    --shell-nav-icon: 22px;
+    --shell-tab-font: 15.25px;
+  }
 }
 
 html,
@@ -45,8 +62,9 @@ body,
   height: 100%;
   margin: 0;
   padding: 0;
+  font-size: 14.5px;
   font-family:
-    AlibabaSans, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans',
+    -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', 'Segoe UI', Roboto,
     sans-serif, 'Apple Color Emoji', 'Segoe UI Emoji', 'Segoe UI Symbol', 'Noto Color Emoji';
 }
 
@@ -96,8 +114,9 @@ body,
   font-weight: 600;
 }
 
-/* 侧边栏菜单：增强当前激活项视觉辨识度（实体竖条 + 高对比度，不只依赖颜色区分） */
-.ant-pro-sider .ant-menu-light .ant-menu-item {
+/* 侧边栏菜单：统一与创作端 13.5px/36px 字号节奏、图标槽位及选中指示条 */
+.ant-pro-sider .ant-menu-light .ant-menu-item,
+.ant-pro-sider .ant-menu-dark .ant-menu-item {
   position: relative;
   border-radius: 8px;
   transition:
@@ -115,10 +134,26 @@ body,
   content: '';
   position: absolute;
   inset-inline-start: 0;
-  inset-block: 7px;
+  inset-block: 6px;
   width: 3px;
   border-radius: 999px;
   background-color: #1d4ed8;
+}
+
+.ant-pro-sider .ant-menu-dark .ant-menu-item-selected {
+  font-weight: 600;
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.1);
+}
+
+.ant-pro-sider .ant-menu-dark .ant-menu-item-selected::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 6px;
+  width: 3px;
+  border-radius: 999px;
+  background-color: #60a5fa;
 }
 
 .ant-pro-sider .ant-menu-light .ant-menu-submenu-selected > .ant-menu-submenu-title {
@@ -126,19 +161,56 @@ body,
   color: #1d4ed8;
 }
 
-/* 左侧导航栏展开态字号与行高优化：提升一级与二三级菜单可读性，不影响折叠态居中图标 */
+.ant-pro-sider .ant-menu-dark .ant-menu-submenu-selected > .ant-menu-submenu-title {
+  font-weight: 600;
+  color: #ffffff;
+}
+
+/* 侧栏容器留白与 extra 区对齐修正：消除上下分组水平偏移与断层 */
+.ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-layout-sider-children {
+  padding-inline: 12px !important;
+  padding-block: 6px 12px !important;
+}
+
+.ant-pro-sider .ant-pro-sider-extra {
+  margin: 0 0 2px 0 !important;
+  padding: 0 !important;
+}
+
+.ant-pro-sider-logo {
+  border-block-end: none !important;
+  border-bottom: none !important;
+}
+
+/* 左侧导航栏展开态字号与行高统一：多尺寸屏幕自适应 */
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-item,
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-submenu > .ant-menu-submenu-title {
-  height: 44px;
-  line-height: 44px;
-  font-size: 15.5px;
+  width: 100% !important;
+  height: var(--shell-nav-h, 39px);
+  line-height: var(--shell-nav-h, 39px);
+  margin-inline: 0 !important;
+  margin-block: 1px !important;
+  padding-inline: 12px !important;
+  border-radius: 10px;
+  font-size: var(--shell-nav-font, 14.5px);
   font-weight: 500;
 }
 
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-item .ant-pro-base-menu-inline-item-text,
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-submenu > .ant-menu-submenu-title .ant-pro-base-menu-inline-item-text {
-  font-size: 15.5px;
+  font-size: var(--shell-nav-font, 14.5px);
   font-weight: 500;
+}
+
+.ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline .ant-pro-base-menu-inline-item-title {
+  gap: 11px !important;
+}
+
+.ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-item .ant-pro-base-menu-inline-item-icon,
+.ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-submenu > .ant-menu-submenu-title .ant-pro-base-menu-inline-item-icon {
+  width: var(--shell-nav-icon, 20px);
+  height: var(--shell-nav-icon, 20px);
+  flex-shrink: 0;
 }
 
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-item .anticon,
@@ -148,21 +220,25 @@ body,
 
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-sub.ant-menu-inline .ant-menu-item,
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-sub.ant-menu-inline .ant-menu-submenu-title {
-  height: 40px;
-  line-height: 40px;
-  font-size: 14.5px;
-  color: #334155;
+  width: 100% !important;
+  height: var(--shell-nav-sub-h, 36px);
+  line-height: var(--shell-nav-sub-h, 36px);
+  margin-inline: 0 !important;
+  margin-block: 1px !important;
+  border-radius: 9px;
+  font-size: var(--shell-nav-sub-font, 13.75px);
 }
 
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-sub.ant-menu-inline .ant-menu-item .ant-pro-base-menu-inline-item-text,
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-sub.ant-menu-inline .ant-menu-submenu-title .ant-pro-base-menu-inline-item-text {
-  font-size: 14.5px;
+  font-size: var(--shell-nav-sub-font, 13.75px);
 }
 
+.ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-item-selected .ant-pro-base-menu-inline-item-text,
+.ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-root.ant-menu-inline > .ant-menu-submenu-selected > .ant-menu-submenu-title .ant-pro-base-menu-inline-item-text,
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-sub.ant-menu-inline .ant-menu-item-selected,
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-sub.ant-menu-inline .ant-menu-item-selected .ant-pro-base-menu-inline-item-text {
   font-weight: 600;
-  color: #1d4ed8;
 }
 
 @media (forced-colors: active) {
@@ -171,7 +247,38 @@ body,
   }
 }
 
-/* 顶栏 Google Chrome 风格标签页轨道（底部贴合主内容区 + 顶部大圆角 + 外扩反圆角裙边） */
+/* 顶栏 Google Chrome 风格标签页轨道（底部贴合主内容区 + 顶部大圆角 + 外扩反圆角裙边）与品牌标题同步 */
+.ant-layout-header.ant-pro-layout-header,
+.ant-pro-global-header {
+  border-block-end: none !important;
+  border-bottom: none !important;
+  box-shadow: none !important;
+  height: var(--shell-topbar-h, 52px) !important;
+  line-height: var(--shell-topbar-h, 52px) !important;
+}
+
+@media (min-width: 768px) {
+  .ant-pro-global-header-logo {
+    min-width: 204px;
+    margin-inline-end: 16px !important;
+  }
+}
+
+.ant-pro-global-header-logo img,
+.ant-pro-global-header-logo svg {
+  width: 28px !important;
+  height: 28px !important;
+  object-fit: contain;
+}
+
+.ant-pro-global-header-logo h1 {
+  margin-inline-start: 9px !important;
+  font-size: var(--shell-brand-font, 17px) !important;
+  font-weight: 700 !important;
+  line-height: 24px !important;
+  letter-spacing: -0.015em;
+}
+
 .ant-pro-global-header > div[style*='flex: 1'] {
   min-width: 0;
   height: 100%;
@@ -193,13 +300,19 @@ body,
 .beike-chrome-scroll {
   display: flex;
   align-items: flex-end;
+  gap: 0;
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding-inline: 10px;
+  padding-inline: 12px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+}
+
+.beike-chrome-scroll.is-sorting {
+  cursor: default;
+  user-select: none;
 }
 
 .beike-chrome-scroll::-webkit-scrollbar {
@@ -210,21 +323,42 @@ body,
   position: relative;
   display: inline-flex;
   align-items: center;
-  flex: 0 1 176px;
-  min-width: 116px;
-  max-width: 196px;
-  height: 38px;
+  flex: 0 1 208px;
+  min-width: 118px;
+  max-width: 232px;
+  height: 42px;
   margin-top: auto;
-  padding-inline: 2px 6px;
+  padding-inline: 6px 8px;
   border-radius: 10px 10px 0 0;
   color: #475569;
-  transition:
-    background-color 0.14s ease,
-    color 0.14s ease;
+  user-select: none;
+  cursor: default;
+  will-change: transform;
+  transition: color 0.14s ease;
 }
 
-/* 非激活标签右侧 Chrome 细竖线（紧邻激活标签或悬停时自动隐去） */
-.beike-chrome-tab:not(.is-active):not(.is-before-active):not(:hover):not(:last-child)::after {
+@media (min-width: 1536px) {
+  .beike-chrome-tab {
+    height: 44px;
+  }
+}
+
+/* Chrome Refresh 非激活内缩圆角胶囊背景，远离底部 4px 以避免与相邻激活裙边相撞 */
+.beike-chrome-tab:not(.is-active)::before {
+  content: '';
+  position: absolute;
+  inset: 4px 3px;
+  border-radius: 8px;
+  background: #dfe5ee;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    background-color 0.14s ease;
+}
+
+/* 非激活标签右侧 Chrome 细竖线（通过 opacity 平滑显隐，避免切硬边闪烁） */
+.beike-chrome-tab:not(.is-active)::after {
   content: '';
   position: absolute;
   right: 0;
@@ -233,19 +367,35 @@ body,
   width: 1px;
   height: 16px;
   background: #cbd5e1;
+  opacity: 1;
   pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.beike-chrome-tab:not(.is-active):hover::after,
+.beike-chrome-tab.is-before-active::after,
+.beike-chrome-tab.is-dragging::after,
+.beike-chrome-tab.is-settling::after,
+.beike-chrome-tab:last-child::after,
+.beike-chrome-tab:has(+ .beike-chrome-tab:hover)::after,
+.beike-chrome-tab:has(+ .beike-chrome-tab.is-dragging)::after,
+.beike-chrome-tab:has(+ .beike-chrome-tab.is-settling)::after {
+  opacity: 0;
 }
 
 .beike-chrome-tab:not(.is-active):hover {
-  background: rgba(255, 255, 255, 0.62);
   color: #0f172a;
+}
+
+.beike-chrome-tab:not(.is-active):hover::before {
+  opacity: 1;
 }
 
 .beike-chrome-tab.is-active {
   z-index: 2;
   background: #ffffff;
   color: #0f172a;
-  box-shadow: 0 -1px 4px rgba(15, 23, 42, 0.05);
+  filter: drop-shadow(0 -1px 2px rgba(15, 23, 42, 0.05));
 }
 
 /* Chrome 标志性底部左右外扩平滑反圆角裙边 */
@@ -273,21 +423,44 @@ body,
   );
 }
 
+/* 拖拽与归位阶段保持 100% 不透明，防止反圆角裙边与底色叠加穿帮 */
+.beike-chrome-tab.is-active.is-dragging,
+.beike-chrome-tab.is-active.is-settling {
+  z-index: 8;
+  opacity: 1;
+  filter: drop-shadow(0 -1px 3px rgba(15, 23, 42, 0.08));
+}
+
+.beike-chrome-tab:not(.is-active).is-dragging,
+.beike-chrome-tab:not(.is-active).is-settling {
+  z-index: 7;
+  color: #0f172a;
+}
+
+.beike-chrome-tab:not(.is-active).is-dragging::before,
+.beike-chrome-tab:not(.is-active).is-settling::before {
+  opacity: 1;
+  background: #dce4ef;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
+}
+
 .beike-chrome-tab-main {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding: 0 4px 0 10px;
+  padding: 0 6px 0 10px;
   border: none;
   background: transparent;
   color: inherit;
-  font-size: 12.5px;
+  font-size: var(--shell-tab-font, 14px);
   font-weight: 500;
   line-height: 1;
-  cursor: pointer;
+  cursor: default;
   white-space: nowrap;
 }
 
@@ -300,7 +473,7 @@ body,
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  font-size: 13.5px;
+  font-size: 16px;
 }
 
 .beike-chrome-tab-title {
@@ -310,12 +483,14 @@ body,
 }
 
 .beike-chrome-tab-close {
+  position: relative;
+  z-index: 1;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  width: 18px;
-  height: 18px;
+  width: 20px;
+  height: 20px;
   border: none;
   border-radius: 999px;
   background: transparent;
@@ -329,12 +504,66 @@ body,
 }
 
 .beike-chrome-tab-close:hover {
-  background: #e2e8f0;
+  background: rgba(15, 23, 42, 0.08);
   color: #0f172a;
 }
 
 .beike-chrome-tab.is-active .beike-chrome-tab-close:hover {
   background: #f1f5f9;
+}
+
+/* 暗色模式：对齐 Chrome 外贴圆角标签页与弹窗分隔线 */
+html.dark .beike-chrome-tab {
+  color: #a1a1aa;
+}
+html.dark .beike-chrome-tab:not(.is-active)::before {
+  background: rgba(255, 255, 255, 0.09);
+}
+html.dark .beike-chrome-tab:not(.is-active)::after {
+  background: rgba(255, 255, 255, 0.14);
+}
+html.dark .beike-chrome-tab:not(.is-active):hover {
+  color: #f4f4f5;
+}
+html.dark .beike-chrome-tab.is-active {
+  background: #1e1f26;
+  color: #ffffff;
+  filter: none;
+}
+html.dark .beike-chrome-tab.is-active::before {
+  background: radial-gradient(circle at 0 0, transparent 10px, #1e1f26 10.5px);
+}
+html.dark .beike-chrome-tab.is-active::after {
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent 10px,
+    #1e1f26 10.5px
+  );
+}
+html.dark .beike-chrome-tab.is-active.is-dragging,
+html.dark .beike-chrome-tab.is-active.is-settling {
+  filter: drop-shadow(0 -1px 4px rgba(0, 0, 0, 0.32));
+}
+html.dark .beike-chrome-tab:not(.is-active).is-dragging,
+html.dark .beike-chrome-tab:not(.is-active).is-settling {
+  color: #ffffff;
+}
+html.dark .beike-chrome-tab:not(.is-active).is-dragging::before,
+html.dark .beike-chrome-tab:not(.is-active).is-settling::before {
+  opacity: 1;
+  background: #282b36;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.36);
+}
+html.dark .beike-chrome-tab-close {
+  color: #a1a1aa;
+}
+html.dark .beike-chrome-tab-close:hover,
+html.dark .beike-chrome-tab.is-active .beike-chrome-tab-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}
+html.dark .ant-modal-root .ant-modal-header {
+  border-bottom-color: rgba(255, 255, 255, 0.1);
 }
 
 canvas {

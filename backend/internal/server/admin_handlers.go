@@ -152,6 +152,7 @@ type Server struct {
 	skillProvisionLocks   sync.Map
 	dailyReportMu         sync.Mutex
 	dailyReportHTTPClient *http.Client
+	yuntuHook             YuntuSyncHook
 }
 
 func New(st *store.Store, jwtSecret, staticDir string) *Server {
@@ -286,27 +287,16 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 // requireAuth 校验登录状态并实时同步数据库中的最新角色、令牌版本与业务线归属
 func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		hdr := r.Header.Get("Authorization")
-		token := strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
-		if token == "" && r.Method == http.MethodGet {
-			token = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
-		if token == "" {
-			writeErr(w, http.StatusUnauthorized, "请先登录系统")
+		claims, user, errCode, errMsg := s.verifyAnyRequestUser(r)
+		if errCode != 0 || claims == nil || user == nil {
+			if errCode == 0 {
+				errCode = http.StatusUnauthorized
+			}
+			writeErr(w, errCode, errMsg)
 			return
 		}
-		claims, err := auth.ParseToken(s.jwtSecret, token)
-		if err != nil {
-			writeErr(w, http.StatusUnauthorized, err.Error())
-			return
-		}
-		user, err := s.store.GetUserByID(claims.UserID)
-		if err != nil || user == nil || user.Status != 1 {
-			writeErr(w, http.StatusUnauthorized, "账号不存在或已被停用")
-			return
-		}
-		if claims.TokenVer != user.TokenVersion {
-			writeErr(w, http.StatusUnauthorized, "登录状态已失效，请重新登录")
+		if user.Role == "c_user" {
+			writeErr(w, http.StatusForbidden, "公众创作者账号无权访问管理后台接口")
 			return
 		}
 		claims.Role = user.Role
@@ -535,6 +525,9 @@ func (s *Server) Handler() http.Handler {
 		writeOK(w, []interface{}{})
 	}))
 	mux.HandleFunc("GET /api/auth/me", s.requireAuth(s.handleGetMe))
+	mux.HandleFunc("GET /api/auth/profile", s.requireAuth(s.handleGetMe))
+	mux.HandleFunc("GET /api/auth/sso-status", s.handleGetSSOStatus)
+	mux.HandleFunc("POST /api/auth/sso-ticket", s.requireAuth(s.handleCreateSSOTicket))
 	mux.HandleFunc("PUT /api/auth/profile", s.requireAuth(s.handleUpdateProfile))
 	mux.HandleFunc("PUT /api/auth/password", s.requireAuth(s.handleChangePassword))
 
@@ -563,6 +556,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PATCH /api/books/{bookId}/publish", mtAudit(s.handlePublishBook))
 	mux.HandleFunc("PATCH /api/books/{bookId}/audit", mtAudit(s.handleAuditBook))
 	mux.HandleFunc("DELETE /api/books/{bookId}", mtLead(s.handleDeleteBook))
+	mux.HandleFunc("GET /api/covers/{name}", s.requireAuth(s.handleServeCoverFile))
 
 	mux.HandleFunc("GET /api/books/{bookId}/volumes", mtAll(s.handleListVolumes))
 	mux.HandleFunc("POST /api/books/{bookId}/volumes", mtAll(s.handleSaveVolume))
@@ -719,6 +713,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/governance/supplier-users", s.requireAuth(s.handleSaveGovernanceSupplierUser))
 	mux.HandleFunc("PUT /api/governance/supplier-users/{id}", s.requireAuth(s.handleSaveGovernanceSupplierUser))
 	mux.HandleFunc("PUT /api/governance/supplier-users/{id}/reset-password", s.requireAuth(s.handleResetGovernanceSupplierPassword))
+	mux.HandleFunc("PUT /api/governance/supplier-users/{id}/ai-quota", s.requireAuth(s.handleUpdateSupplierUserAiQuota))
 	mux.HandleFunc("DELETE /api/governance/supplier-users/{id}", s.requireAuth(s.handleDeleteGovernanceSupplierUser))
 
 	// 5E. 全平台统一业务规则、多业务动态导入模板与多业务数据底库治理接口
@@ -812,13 +807,25 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("PUT /api/users/{id}/reset-password", s.requirePlatformAdmin(s.handleAdminResetPassword))
 	mux.HandleFunc("DELETE /api/users/{id}", s.requirePlatformAdmin(s.handleDeleteUser))
 
-	// 10. 生产静态前端回退（内容哈希分包长缓存，SPA index.html 不缓存）
+	// 10. 生产静态前端回退（内容哈希分包长缓存，SPA index.html 不缓存，支持 /manage/* 同源挂载）
 	if s.staticDir != "" {
 		if info, err := os.Stat(s.staticDir); err == nil && info.IsDir() {
 			fs := http.FileServer(http.Dir(s.staticDir))
 			indexFile := filepath.Join(s.staticDir, "index.html")
 			mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-				cleanPath := filepath.Clean(r.URL.Path)
+				reqPath := r.URL.Path
+				if reqPath == "/manage" {
+					http.Redirect(w, r, "/manage/", http.StatusFound)
+					return
+				}
+				trimmed := reqPath
+				if strings.HasPrefix(trimmed, "/manage/") {
+					trimmed = "/" + strings.TrimPrefix(trimmed, "/manage/")
+				}
+				cleanPath := filepath.Clean(trimmed)
+				if cleanPath == "." {
+					cleanPath = "/"
+				}
 				full := filepath.Join(s.staticDir, cleanPath)
 				if st, err := os.Stat(full); err == nil && !st.IsDir() {
 					switch {
@@ -829,7 +836,9 @@ func (s *Server) Handler() http.Handler {
 					default:
 						w.Header().Set("Cache-Control", "public, max-age=3600")
 					}
-					fs.ServeHTTP(w, r)
+					r2 := r.Clone(r.Context())
+					r2.URL.Path = cleanPath
+					fs.ServeHTTP(w, r2)
 					return
 				}
 				w.Header().Set("Cache-Control", "no-cache")
@@ -844,7 +853,7 @@ func (s *Server) Handler() http.Handler {
 // ==================== 认证与个人中心 ====================
 
 func toProCurrentUser(u *model.User, supplierName string) map[string]interface{} {
-	avatar := "/logo.png"
+	avatar := "/manage/logo.png"
 	if strings.HasPrefix(u.AvatarColor, "http://") || strings.HasPrefix(u.AvatarColor, "https://") || strings.HasPrefix(u.AvatarColor, "data:image/") || strings.HasPrefix(u.AvatarColor, "/") {
 		avatar = u.AvatarColor
 	}
@@ -877,12 +886,18 @@ func toProCurrentUser(u *model.User, supplierName string) map[string]interface{}
 		"projectScopes":   u.ProjectScopes,
 		"deptAllProjects": u.DeptAllProjects,
 		"allowedProjects": u.AllowedProjects,
-		"orgId":           u.OrgID,
-		"orgName":         u.OrgName,
-		"groupId":         u.GroupID,
-		"groupName":       u.GroupName,
-		"mustChangePwd":   u.MustChangePwd,
-		"country":         "China",
+		"orgId":             u.OrgID,
+		"orgName":           u.OrgName,
+		"groupId":           u.GroupID,
+		"groupName":         u.GroupName,
+		"mustChangePwd":     u.MustChangePwd,
+		"yuntuEnabled":      u.YuntuEnabled,
+		"aiQuotaMicros":     u.AiQuotaMicros,
+		"aiQuotaPoints":     u.AiQuotaPoints,
+		"aiUsedPoints":      u.AiUsedPoints,
+		"aiReservedPoints":  u.AiReservedPoints,
+		"aiAvailablePoints": u.AiAvailablePoints,
+		"country":           "China",
 		"phone":           u.Phone,
 		"lastLoginAt":     u.LastLoginAt,
 		"tags": []map[string]string{
@@ -893,13 +908,12 @@ func toProCurrentUser(u *model.User, supplierName string) map[string]interface{}
 }
 
 func (s *Server) handleOutLogin(w http.ResponseWriter, r *http.Request) {
-	hdr := r.Header.Get("Authorization")
-	token := strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
-	if token != "" {
+	for _, token := range s.extractAuthTokens(r) {
 		if claims, err := auth.ParseToken(s.jwtSecret, token); err == nil && claims != nil {
 			s.store.BumpUserTokenVersion(claims.UserID)
 		}
 	}
+	ClearSSOCookie(w, r)
 	writeOK(w, map[string]interface{}{})
 }
 
@@ -964,6 +978,7 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "签发登录令牌失败")
 		return
 	}
+	SetSSOCookie(w, r, token)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"status":           "ok",
@@ -971,6 +986,7 @@ func (s *Server) handleProLogin(w http.ResponseWriter, r *http.Request) {
 		"currentAuthority": user.Role,
 		"bizLine":          user.BizLine,
 		"mustChangePwd":    user.MustChangePwd,
+		"yuntuEnabled":     s.isUserYuntuEffective(user),
 		"token":            token,
 		"success":          true,
 	})
@@ -987,6 +1003,7 @@ func (s *Server) handleProCurrentUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.enrichUserQuota(r.Context(), user)
 	cfg, _ := s.store.GetConfig()
 	res := toProCurrentUser(user, cfg.SupplierName)
 	s.attachUserAiContext(user, res)
@@ -1014,6 +1031,7 @@ func (s *Server) attachUserAiContext(u *model.User, res map[string]interface{}) 
 	}
 	res["aiEnabledProjects"] = enabledProjects
 	res["projectAiCapabilities"] = capsMap
+	res["yuntuEnabled"] = s.isUserYuntuEffective(u)
 }
 
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
@@ -1027,6 +1045,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.enrichUserQuota(r.Context(), user)
 	writeOK(w, user)
 }
 
@@ -1087,6 +1106,9 @@ func (s *Server) handleAdminSuppliersOverview(w http.ResponseWriter, r *http.Req
 		writeErr(w, http.StatusInternalServerError, "汇总全平台供应商统计失败: "+err.Error())
 		return
 	}
+	for i := range overview.Users {
+		s.enrichUserQuota(r.Context(), &overview.Users[i].User)
+	}
 	writeOK(w, overview)
 }
 
@@ -1119,21 +1141,19 @@ func (s *Server) handleAdminOperationLogs(w http.ResponseWriter, r *http.Request
 	writeOK(w, res)
 }
 
-func (s *Server) handleListUsers(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 	users, err := s.store.ListUsers()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询账号列表失败")
 		return
 	}
+	s.enrichUsersQuota(r.Context(), users)
 	writeOK(w, users)
 }
 
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		model.User
-		Password string `json:"password"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
+	req, err := decodeUserMutationRequest(r)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
@@ -1146,6 +1166,17 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "登录账号必填，且初始密码不少于 6 位")
 		return
 	}
+	if req.Quota.hasAny() {
+		req.User.HasExplicitYuntu = true
+		req.User.HydrateDeptAndScopes()
+		enabled, micros, qErr := req.Quota.resolveRequestedQuota(!req.User.IsExternalSupplier(), req.User.DefaultInitialQuotaMicros())
+		if qErr != nil {
+			writeErr(w, http.StatusBadRequest, qErr.Error())
+			return
+		}
+		req.User.YuntuEnabled = enabled
+		req.User.AiQuotaMicros = micros
+	}
 	created, err := s.store.CreateUser(req.User, req.Password)
 	if err != nil {
 		if store.IsUniqueViolation(err) {
@@ -1155,6 +1186,8 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "创建账号失败: "+err.Error())
 		return
 	}
+	s.syncUserQuotaToYuntu(r.Context(), created)
+	s.enrichUserQuota(r.Context(), created)
 	writeOK(w, created)
 }
 
@@ -1165,8 +1198,8 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims := getClaims(r)
-	var req model.User
-	if err := decodeJSON(r, &req); err != nil {
+	req, err := decodeUserMutationRequest(r)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
@@ -1178,12 +1211,20 @@ func (s *Server) handleAdminUpdateUser(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "不能取消当前正在登录超管自身的管理员角色")
 		return
 	}
-	updated, err := s.store.AdminUpdateUser(id, req)
+	updated, err := s.store.AdminUpdateUser(id, req.User)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeOK(w, updated)
+	actor := getCurrentUser(r)
+	if actor == nil {
+		actor, _ = s.store.GetUserByID(claims.UserID)
+	}
+	finalUser, ok := s.applyQuotaOnUserSave(w, r, actor, updated, req.Quota, false)
+	if !ok {
+		return
+	}
+	writeOK(w, finalUser)
 }
 
 func (s *Server) handleAdminResetPassword(w http.ResponseWriter, r *http.Request) {

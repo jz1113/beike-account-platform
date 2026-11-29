@@ -1,5 +1,5 @@
 import { RightOutlined } from '@ant-design/icons';
-import { Card, Flex, Skeleton, Typography } from 'antd';
+import { Card, Flex, Skeleton, Typography, theme } from 'antd';
 import React from 'react';
 
 const { Text } = Typography;
@@ -17,23 +17,41 @@ const TONE_PALETTE: Record<
   KpiTone,
   { accent: string; softBg: string; pillText: string }
 > = {
-  blue: { accent: '#2563eb', softBg: '#eff6ff', pillText: '#1d4ed8' },
-  amber: { accent: '#d97706', softBg: '#fffbeb', pillText: '#b45309' },
-  indigo: { accent: '#4f46e5', softBg: '#eef2ff', pillText: '#4338ca' },
-  cyan: { accent: '#0891b2', softBg: '#ecfeff', pillText: '#0e7490' },
-  green: { accent: '#16a34a', softBg: '#f0fdf4', pillText: '#15803d' },
-  red: { accent: '#dc2626', softBg: '#fef2f2', pillText: '#b91c1c' },
-  purple: { accent: '#7c3aed', softBg: '#f5f3ff', pillText: '#6d28d9' },
-};
-
-const VALUE_COLOR_MAP: Record<
-  NonNullable<KpiMetricCardProps['valueHighlight']>,
-  string
-> = {
-  default: '#0f172a',
-  positive: '#15803d',
-  warning: '#b45309',
-  danger: '#b91c1c',
+  blue: {
+    accent: '#2563eb',
+    softBg: 'rgba(37, 99, 235, 0.12)',
+    pillText: '#2563eb',
+  },
+  amber: {
+    accent: '#d97706',
+    softBg: 'rgba(217, 119, 6, 0.12)',
+    pillText: '#d97706',
+  },
+  indigo: {
+    accent: '#4f46e5',
+    softBg: 'rgba(79, 70, 229, 0.12)',
+    pillText: '#4f46e5',
+  },
+  cyan: {
+    accent: '#0891b2',
+    softBg: 'rgba(8, 145, 178, 0.12)',
+    pillText: '#0891b2',
+  },
+  green: {
+    accent: '#16a34a',
+    softBg: 'rgba(22, 163, 74, 0.12)',
+    pillText: '#16a34a',
+  },
+  red: {
+    accent: '#dc2626',
+    softBg: 'rgba(220, 38, 38, 0.12)',
+    pillText: '#dc2626',
+  },
+  purple: {
+    accent: '#7c3aed',
+    softBg: 'rgba(124, 58, 237, 0.12)',
+    pillText: '#7c3aed',
+  },
 };
 
 export interface KpiMetricCardProps {
@@ -65,7 +83,17 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
   actionLabel,
   onClick,
 }) => {
+  const { token } = theme.useToken();
   const palette = TONE_PALETTE[tone];
+  const valueColors: Record<
+    NonNullable<KpiMetricCardProps['valueHighlight']>,
+    string
+  > = {
+    default: token.colorTextHeading,
+    positive: token.colorSuccess,
+    warning: token.colorWarning,
+    danger: token.colorError,
+  };
   const displayVal = typeof value === 'number' ? value.toLocaleString() : value;
   const clampedPercent =
     typeof percent === 'number' && Number.isFinite(percent)
@@ -81,8 +109,8 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
       style={{
         borderRadius: 10,
         height: '100%',
-        borderColor: '#e2e8f0',
-        backgroundColor: '#ffffff',
+        borderColor: token.colorBorderSecondary,
+        backgroundColor: token.colorBgContainer,
         boxShadow: 'none',
         cursor: onClick ? 'pointer' : undefined,
       }}
@@ -103,7 +131,7 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
             style={{
               fontSize: 12.5,
               fontWeight: 500,
-              color: '#64748b',
+              color: token.colorTextSecondary,
               lineHeight: '18px',
             }}
           >
@@ -143,7 +171,7 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
                   fontWeight: 700,
                   lineHeight: 1.18,
                   letterSpacing: '-0.02em',
-                  color: VALUE_COLOR_MAP[valueHighlight],
+                  color: valueColors[valueHighlight],
                   fontVariantNumeric: 'tabular-nums',
                 }}
               >
@@ -160,7 +188,7 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
                     height: 4,
                     width: '100%',
                     borderRadius: 999,
-                    backgroundColor: '#f1f5f9',
+                    backgroundColor: token.colorFillSecondary,
                     overflow: 'hidden',
                   }}
                 >
@@ -187,9 +215,9 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
           gap={6}
           style={{
             paddingTop: 8,
-            borderTop: '1px solid #f1f5f9',
+            borderTop: `1px solid ${token.colorBorderSecondary}`,
             fontSize: 12,
-            color: '#64748b',
+            color: token.colorTextSecondary,
           }}
         >
           <span

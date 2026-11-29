@@ -44,6 +44,7 @@ func SanitizeAPIKey(raw string) string {
 func NormalizeDefaultSiteName(name, baseURL string) string {
 	trimmed := strings.TrimSpace(name)
 	trimmed = strings.TrimSuffix(trimmed, "（贝壳云图同步）")
+	trimmed = strings.TrimSuffix(trimmed, "（贝壳AGI同步）")
 	trimmed = strings.TrimSpace(trimmed)
 	lowerURL := strings.ToLower(strings.TrimSpace(baseURL))
 	lowerName := strings.ToLower(trimmed)

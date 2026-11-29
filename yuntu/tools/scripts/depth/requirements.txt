@@ -1,0 +1,13 @@
+# Verified depth/segmentation runtime. Upgrade these together after offline inference checks.
+# Python 3.9–3.12; this pins core dependencies, not a cross-platform transitive lock.
+numpy==2.0.2
+opencv-python-headless==5.0.0.93
+Pillow==11.3.0
+scipy==1.13.1
+pydantic==2.12.5
+torch==2.8.0
+transformers==4.57.6
+accelerate==1.10.1
+huggingface-hub==0.36.2
+safetensors==0.7.0
+tokenizers==0.22.2

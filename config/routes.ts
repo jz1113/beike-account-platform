@@ -334,18 +334,14 @@ export default [
         path: '/datacenter/materials',
         component: './datacenter/materials',
       },
-      {
-        name: '项目AI配置',
-        path: '/datacenter/projects',
-        component: './datacenter/projects',
-      },
     ],
   },
+  { path: '/datacenter/projects', redirect: '/tech/ai/projects' },
   { path: '/ai-center', redirect: '/datacenter/skills' },
   { path: '/ai-center/skills', redirect: '/datacenter/skills' },
   { path: '/ai-center/materials', redirect: '/datacenter/materials' },
 
-  // 6. API（仅平台管理部可见，收敛为「AI接口」与「平台接口」两大模块，调用日志统一收口至全平台操作日志）
+  // 6. API（仅平台管理部可见，将 AI 接口拆分为 4 项二级子菜单 + 平台接口，去掉重复算力页）
   {
     path: '/tech',
     name: 'API',
@@ -353,12 +349,37 @@ export default [
     routes: [
       {
         path: '/tech',
-        redirect: '/tech/ai',
+        redirect: '/tech/ai/channels',
       },
       {
         name: 'AI接口',
         path: '/tech/ai',
-        component: './tech/ai',
+        routes: [
+          {
+            path: '/tech/ai',
+            redirect: '/tech/ai/channels',
+          },
+          {
+            name: '渠道与密钥',
+            path: '/tech/ai/channels',
+            component: './tech/ai',
+          },
+          {
+            name: '模型与定价',
+            path: '/tech/ai/models',
+            component: './tech/ai',
+          },
+          {
+            name: '项目AI配置',
+            path: '/tech/ai/projects',
+            component: './tech/ai',
+          },
+          {
+            name: '算力卡密',
+            path: '/tech/ai/keys',
+            component: './tech/ai',
+          },
+        ],
       },
       {
         name: '平台接口',
@@ -366,12 +387,16 @@ export default [
         component: './tech/platform',
       },
       {
+        path: '/tech/commercial',
+        redirect: '/tech/ai/keys',
+      },
+      {
         path: '/tech/models',
-        redirect: '/tech/ai',
+        redirect: '/tech/ai/models',
       },
       {
         path: '/tech/tasks',
-        redirect: '/tech/ai',
+        redirect: '/tech/ai/channels',
       },
       {
         path: '/tech/gateway',
@@ -416,6 +441,15 @@ export default [
         path: '/admin/logs',
         name: '全平台操作日志',
         component: './admin/logs',
+      },
+      {
+        path: '/admin/settings',
+        name: '注册与邮件设置',
+        component: './admin/c-users',
+      },
+      {
+        path: '/admin/c-users',
+        redirect: '/admin/settings',
       },
     ],
   },

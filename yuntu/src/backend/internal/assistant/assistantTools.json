@@ -1,0 +1,789 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "update_plan",
+      "description": "为复杂、多步骤任务维护简短执行清单。首次规划及步骤状态变化时更新；简单问答无需调用。completed 必须附已验证结果，blocked 必须说明阻碍。计划不是执行成功的证明。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "steps": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "title": {
+                  "type": "string",
+                  "maxLength": 160
+                },
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "pending",
+                    "in_progress",
+                    "completed",
+                    "blocked"
+                  ]
+                },
+                "evidence": {
+                  "type": "string",
+                  "maxLength": 600
+                }
+              },
+              "required": [
+                "title",
+                "status"
+              ]
+            }
+          }
+        },
+        "required": [
+          "steps"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "prepare_canvas_drafts",
+      "description": "用户要求画布节点、拆分镜或批量媒体时调用一次。每个镜头或媒体输出单独一项，包含完整、可独立执行的提示词，分镜默认 image，明确要求视频则用 video。referenceIds 只能填写本轮实际使用的画布节点真实 id。草稿供用户预览，可加入画布或确认并行生成，调用此工具只准备清单。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "nodes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 8,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "kind": {
+                  "type": "string",
+                  "enum": [
+                    "text",
+                    "image",
+                    "video"
+                  ]
+                },
+                "title": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 100
+                },
+                "text": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 8000,
+                  "description": "节点正文或完整的生成提示词。用户指定的画幅、时长写在对应项内。"
+                },
+                "referenceIds": {
+                  "type": "array",
+                  "maxItems": 8,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 255
+                  }
+                },
+                "frameReferences": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "description": "仅用于首尾帧视频。填写本轮引用的两张图片节点的真实 ID。用户指定角色时按指定角色填写；用户只说用两张图作首尾帧时，按消息中的 @ 出现顺序。其他上下文节点放在 referenceIds。",
+                  "properties": {
+                    "firstNodeId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    },
+                    "lastNodeId": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 255
+                    }
+                  },
+                  "required": [
+                    "firstNodeId",
+                    "lastNodeId"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "title",
+                "text"
+              ]
+            }
+          }
+        },
+        "required": [
+          "nodes"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "run_canvas_workflow",
+      "description": "仅当本轮画布快照含 workflow（商品封面 poster、商品图文 workshop、商品短片 sales）且用户要求执行、重做或批量制作时调用，每轮最多一次。只转达用户意图、事实与素材序号：不要自己撰写最终绘图或分镜提示词，提示词一律由工作流内的技能/文本节点构建并自动驱动下游节点。图片用本条用户消息中的图片序号（从 1 开始，按发送顺序）；不填 productImage 则沿用工作流现有商品图。模型由用户在画布节点选择，不可指定。返回只表示已交给工作流执行，不代表已生成成功。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "stage": {
+            "type": "string",
+            "enum": [
+              "single",
+              "batch_import_and_run",
+              "batch_preflight",
+              "batch_generate",
+              "batch_retry_failed",
+              "all",
+              "scene",
+              "copy",
+              "video",
+              "spoken"
+            ],
+            "description": "执行阶段：封面(poster)用 single / batch_import_and_run / batch_preflight / batch_generate / batch_retry_failed；图文(workshop)用 all(场景图+文案) / scene / copy；短片(sales)用 video(分镜+首帧+视频，默认) / all(含独立旁白) / spoken(仅旁白)"
+          },
+          "title": {
+            "type": "string",
+            "maxLength": 200,
+            "description": "封面主标题（poster 单张时填写，照用户原文；要求无字封面时传空字符串）"
+          },
+          "brief": {
+            "type": "string",
+            "maxLength": 2000,
+            "description": "商品名称、已核实卖点、受众、时长或创作要求（workshop / sales 必填或沿用已有节点）"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 1000,
+            "description": "用户本次补充要求，如风格、配色、版式编号、批次统一要求；没有就省略"
+          },
+          "productImage": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "商品图在本条用户消息图片中的序号"
+          },
+          "styleImage": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 50,
+            "description": "风格参考图在本条用户消息图片中的序号（仅 poster 单张可用）"
+          },
+          "clearStyle": {
+            "type": "boolean",
+            "description": "用户明确要求去掉风格参考图时为 true"
+          },
+          "ratio": {
+            "type": "string",
+            "enum": [
+              "3:4",
+              "1:1"
+            ],
+            "description": "poster 单张仅在用户明确指定竖版(3:4)或方图(1:1)时填写"
+          },
+          "stagedBatchId": {
+            "type": "string",
+            "maxLength": 255,
+            "description": "poster 批量导入时填入 workflow.stagedBatch.id"
+          },
+          "folderRatio": {
+            "type": "string",
+            "enum": [
+              "3:4",
+              "4:3"
+            ],
+            "description": "仅当 stagedBatch.sourceKind 为 folder 且用户口头指定整批竖版(3:4)或横版(4:3)时填写；表格批次严禁填写（画幅跟随表格各行）"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "inspect_canvas_workflow",
+      "description": "读取当前画布工作流的详细状态及批量条目明细（如失败行号、标题、画幅、使用版式与报错原因）。当用户询问批量进度、哪些条目失败或需要排查原因时调用。",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "status": {
+            "type": "string",
+            "enum": [
+              "all",
+              "failed",
+              "completed",
+              "pending",
+              "preflighted",
+              "generating"
+            ],
+            "description": "按状态筛选批量条目，默认 all；排查失败原因时传 failed"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "起始条数偏移，默认 0"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100,
+            "description": "返回条数上限，默认 50"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_skill",
+      "description": "读取本轮技能目录中的一份技能正文和资料路径。用户点名技能，或任务与目录用途明显匹配时，必须先读完再行动。已在系统提示中展开的点选技能视为已读。不要一次读取无关技能，也不要把阅读交给子任务。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "description": "技能目录中的 id"
+          }
+        },
+        "required": [
+          "skill_id"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_skill_file",
+      "description": "读取已指定或经 read_skill 读取的技能文件。path 必须与资料目录一致；skill_id 区分不同技能的同名文件。长文件按返回的 nextOffset 继续读取，只读取任务需要的资料。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "资料目录中的路径，例如 examples.md"
+          },
+          "skill_id": {
+            "type": "string",
+            "description": "read_skill 返回的技能 id；多个技能有同名文件时必填"
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "字符起始偏移，默认 0；使用 nextOffset 继续读取"
+          },
+          "length": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 12000,
+            "description": "本次字符数，默认 8000"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_tool_result",
+      "description": "分页读取本轮已存储的较大工具输出。使用工具返回的 storedResult，不会访问文件系统或其他会话。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "result_id": {
+            "type": "string"
+          },
+          "offset": {
+            "type": "number"
+          },
+          "length": {
+            "type": "number",
+            "maximum": 8000
+          }
+        },
+        "required": [
+          "result_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "execute_code",
+      "description": "在本地隔离 JavaScript 沙箱执行数据整理、计算和批量工具编排，无需额外模型请求。支持 await tools.工具名({...})、Promise.all 和 text(value) 输出摘要。input.documents 为当前文档，input.workspace 为工作台快照。没有文件系统、process、require、fetch 或任意网络权限。工具调用仍受当前技能权限和审批约束。代码应 await 所有调用，纯对话直接回答，不调用此工具。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "JavaScript 代码。使用 text() 返回必要结果，不输出完整原始数据。"
+          },
+          "title": {
+            "type": "string",
+            "description": "简短中文操作说明，例如“汇总参考图编号”"
+          }
+        },
+        "required": [
+          "code",
+          "title"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "parse_product_url",
+      "description": "解析电商商品详情链接或京东 SKU，返回商品标题、封面、示例图片和规格。用户提供商品详情链接或明确请求查询商品时调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "description": "完整的 http(s) 电商商品详情链接，或纯数字京东 SKU"
+          }
+        },
+        "required": [
+          "url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "read_attached_document",
+      "description": "读取当前会话近期已上传文档的文本片段，优先最新文档。可按关键词搜索，或按字符偏移截取。当需要引用文档细节、核对规格或长文未完整展示时调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "document_name": {
+            "type": "string",
+            "description": "文档文件名（可部分匹配）。不传则使用第一份文档。"
+          },
+          "query": {
+            "type": "string",
+            "description": "可选关键词，返回匹配附近的上下文片段。"
+          },
+          "offset": {
+            "type": "number",
+            "description": "可选字符起始偏移，默认 0。"
+          },
+          "length": {
+            "type": "number",
+            "description": "截取长度，默认 4000，最大 8000。"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "list_user_products",
+      "description": "列出用户本地商品库中最近采集/保存的商品摘要（标题、平台、封面）。当用户询问「我有哪些商品」「商品库」「历史采集」时调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "limit": {
+            "type": "number",
+            "description": "返回条数，默认 10，最大 30。"
+          },
+          "keyword": {
+            "type": "string",
+            "description": "可选标题关键词过滤。"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "query_asset_library",
+      "description": "搜索提示词资产库（场景/穿搭/动作/人设/完整提示词），返回摘要列表（id、code、title）。查看某条资产的完整提示词正文须再调用 get_prompt_asset_detail。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset_type": {
+            "type": "string",
+            "enum": [
+              "scene",
+              "outfit",
+              "action",
+              "persona",
+              "full_prompt",
+              "all"
+            ],
+            "description": "资产类型"
+          },
+          "keyword": {
+            "type": "string",
+            "description": "搜索关键词"
+          },
+          "limit": {
+            "type": "number",
+            "description": "返回条数，默认 10，最大 30"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_prompt_asset_detail",
+      "description": "读取提示词资产库中单条资产的完整详情（含 reversePromptZh 九段式全文、九维分析、四维摘要）。当用户要查看某条资产的具体提示词内容、或已通过 query_asset_library 获得 id 后需要全文时调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "asset_type": {
+            "type": "string",
+            "enum": [
+              "scene",
+              "outfit",
+              "action",
+              "persona",
+              "full_prompt"
+            ],
+            "description": "资产类型，默认 full_prompt"
+          },
+          "asset_id": {
+            "type": "string",
+            "description": "资产数据库 id（非 code）；可先 query_asset_library 搜索获得"
+          }
+        },
+        "required": [
+          "asset_id"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "deconstruct_image",
+      "description": "对图片调用反推引擎，提取可写入资产库的生图提示词。附图已经在对话里时直接根据画面作答，不要调用本工具。只有用户明确要求反推引擎或写入资产库时才调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "image_url": {
+            "type": "string",
+            "description": "要反推的图片 URL"
+          }
+        },
+        "required": [
+          "image_url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_workshop_state",
+      "description": "获取用户当前工作台状态，包括所在视图和已载入商品。当需要感知用户当前工作环境时调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "workspace_navigate",
+      "description": "工作台视图调度导航。当用户明确要求「去电商图文」「去极速生图」「查看资产中心」「返回首页」或需要跨模块执行任务时调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "target_view": {
+            "type": "string",
+            "enum": [
+              "workshop",
+              "generate",
+              "assets",
+              "home"
+            ],
+            "description": "目标工作台视图"
+          },
+          "reason": {
+            "type": "string",
+            "description": "跳转或调度原因"
+          }
+        },
+        "required": [
+          "target_view"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "workspace_load_workshop_product",
+      "description": "核实当前工作区已保存商品资料及图片后，请求将商品载入电商图文；不能用未采集的编号建立空壳商品。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "itemId": {
+            "type": "string",
+            "description": "商品 itemId 或 SKU"
+          },
+          "title": {
+            "type": "string",
+            "description": "商品标题"
+          }
+        },
+        "required": [
+          "itemId"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "trigger_generate",
+      "description": "将提示词和参考图载入首页生图草稿，使用已有模型设置；由用户确认后才生成。用户明确要求准备生图时调用，返回请求不表示已经生成。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "prompt": {
+            "type": "string",
+            "description": "生图提示词正文"
+          }
+        },
+        "required": [
+          "prompt"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "trigger_generate_batch",
+      "description": "仅在用户明确要求生成图片或视频时，请求客户端批量提交本轮 clientContext.generationBatches 清单中的条目。sourceId 和 entryIds 必须来自同一清单，不能从模型正文或任意提示词创建条目；写提示词、整理方案不代表生成授权。每次 1–30 条，重复 ID 将去重。只返回提交请求，客户端校验后执行；不得声称已经提交成功或生成成功。仍须遵守当前技能工具权限。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "sourceId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 255,
+            "description": "本轮客户端清单中的来源 ID"
+          },
+          "entryIds": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 30,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 255
+            },
+            "description": "同一来源内的条目 ID，按提交顺序排列，重复项去重"
+          }
+        },
+        "required": [
+          "sourceId",
+          "entryIds"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "get_view_capabilities",
+      "description": "查询当前工作台能力及限制。生图工具只准备首页草稿。当 agent 即将执行跨视图操作前、或需要根据工作台当前能力调整下一步动作时调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "view": {
+            "type": "string",
+            "enum": [
+              "home",
+              "workshop",
+              "generate",
+              "assets",
+              "collect",
+              "settings",
+              "canvas",
+              "replicate"
+            ],
+            "description": "要查询的视图；留空则使用当前视图"
+          }
+        },
+        "required": []
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "inspect_video_media",
+      "description": "分析视频物理参数（精确时长、分辨率、帧率、长宽比、大小）。当用户要求拆解视频、短片基调、拍摄参数推测或实拍复刻时，必须在任何深入分析的第一步调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "video_url": {
+            "type": "string",
+            "description": "视频文件路径、名称或 URL"
+          }
+        },
+        "required": [
+          "video_url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "extract_video_storyboard",
+      "description": "对视频进行全片等距/关键帧抽样，并自动拼合成一张全景故事板联系表（Contact Sheet 九宫格大图）。调用后系统会将故事板大图动态提供给视觉模型，用于鸟瞰全片结构、固定机位与转场节奏变化。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "video_url": {
+            "type": "string",
+            "description": "视频路径、文件名或 URL"
+          },
+          "sample_count": {
+            "type": "number",
+            "description": "抽样帧数，默认 12，推荐 8-16"
+          }
+        },
+        "required": [
+          "video_url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "extract_video_detailed_frames",
+      "description": "针对视频特定时间段（如前3秒开头、特写镜头、换装转场瞬间）深度截取多张高清连续帧。调用后系统会将抽出的高清图片呈递给视觉模型，用于像素级细看人物服装纹理、妆容细节、道具、字幕文字或微表情。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "video_url": {
+            "type": "string",
+            "description": "视频路径、文件名或 URL"
+          },
+          "start_time": {
+            "type": "number",
+            "description": "起始秒数，例如 0"
+          },
+          "end_time": {
+            "type": "number",
+            "description": "结束秒数，例如 3"
+          },
+          "frame_count": {
+            "type": "number",
+            "description": "截取张数，默认 4"
+          }
+        },
+        "required": [
+          "video_url"
+        ]
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "search_mcp_tools",
+      "description": "按名称或描述检索本轮已连接的外部 MCP 工具。只返回名称和短描述，不执行工具。外部工具较多或未出现在函数列表中时先检索。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "名称或用途关键词，可留空以查看一批工具"
+          },
+          "limit": {
+            "type": "number",
+            "description": "返回条数，默认 8，最大 20"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "load_mcp_tool",
+      "description": "把一个尚未直接暴露的 MCP 工具 schema 加入后续轮次。先用 search_mcp_tools 确认名称。加载后从下一轮才能调用。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "search_mcp_tools 返回的工具名"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "additionalProperties": false
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "spawn_subagent",
+      "description": "启动一个子任务执行可分开的工作。主代理必须先自己读完相关技能，并把必要指令写进 prompt。子任务不能再读技能，也不能再拆分子任务。",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "skill_id": {
+            "type": "string",
+            "description": "子智能体使用的技能 ID（如 \"prompt-engineer\", \"data-analyst\"）"
+          },
+          "prompt": {
+            "type": "string",
+            "description": "给子智能体的具体任务指令"
+          }
+        },
+        "required": [
+          "skill_id",
+          "prompt"
+        ]
+      }
+    }
+  }
+]

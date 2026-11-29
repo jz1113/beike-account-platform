@@ -1,0 +1,15 @@
+---
+description: 贝壳云图工程规则
+alwaysApply: true
+---
+
+以根目录 [AGENTS.md](../../AGENTS.md) 为准。
+
+- 新建及重构后的生产文件最多 500 物理行。Go HTTP/SQL 混写、前端反向依赖与目录循环按根规则及现有精确基线收紧。
+- 单 package 项目；根目录执行 Node.js 22、pnpm 10.13.1 与 Go 1.26 命令。
+- 源码分为 `src/client`、`src/backend`、`src/shared`。对外 API、数据库迁移和官方种子都在 `src/backend`（Go 1.26）。禁止恢复 apps/packages/workspace 架构。
+- 功能组件、hooks、接口、业务规则按职责归类，具体位置见[目录与分层](../../docs/README.md#layout)。
+- 工程工具在 `tools`，部署模板在 `tools/deploy`，操作步骤见项目手册的[服务器部署与排障](../../docs/README.md#deployment)章节。
+- 正式测试可保留；不在产品目录保留临时 Agent 计划、QA fixture、截图或一次性报告。
+- 数据库、环境配置、密钥、备份和用户素材不是垃圾文件。
+- 修改后运行 `pnpm check`；门禁包含静态检查、单元测试和构建。

@@ -1,7 +1,12 @@
-import { history, request } from '@umijs/max';
+import { request } from '@umijs/max';
 import { Modal, message } from 'antd';
 import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
-import { getAuthToken, setAuthToken } from '@/requestErrorConfig';
+import {
+  getAuthToken,
+  redirectToUnifiedLogin,
+  setAuthToken,
+} from '@/requestErrorConfig';
+import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
 import type {
   AdminOperationLogPage,
   AdminSuppliersOverview,
@@ -108,11 +113,10 @@ function showFetchErrorOnce(msg: string) {
 
 function handleUnauthorizedSession() {
   setAuthToken('');
+  clearUnifiedSessionSnapshot();
   Modal.destroyAll();
   clearWorkspaceTabsStorage();
-  if (window.location.pathname !== '/user/login') {
-    history.replace('/user/login');
-  }
+  redirectToUnifiedLogin();
 }
 
 async function parseFetchError(
@@ -257,9 +261,18 @@ export function buildAuthedDownloadUrl(path: string): string {
   return `${path}${sep}token=${encodeURIComponent(token)}`;
 }
 
+export const resolveYuntuBaseUrl = (): string => {
+  if (typeof window === 'undefined') return '/';
+  const { hostname } = window.location;
+  if (hostname.startsWith('yuntu.')) {
+    return window.location.origin;
+  }
+  return window.location.origin;
+};
+
 export const novelApi = {
   // 个人中心
-  getMe: () => unwrap(request<ApiRes<UserProfile>>('/api/auth/me')),
+  getMe: () => unwrap(request<ApiRes<UserProfile>>('/api/auth/profile')),
   updateProfile: (payload: Partial<UserProfile>) =>
     unwrap(
       request<ApiRes<UserProfile>>('/api/auth/profile', {
@@ -300,6 +313,35 @@ export const novelApi = {
     ),
   deleteUser: (id: number) =>
     unwrap(request<ApiRes<null>>(`/api/users/${id}`, { method: 'DELETE' })),
+  createSSOTicket: () =>
+    unwrap(
+      request<ApiRes<{ ticket: string; expiresInSec: number }>>(
+        '/api/auth/sso-ticket',
+        { method: 'POST' },
+      ),
+    ),
+  getSSOStatus: () =>
+    unwrap(
+      request<
+        ApiRes<{
+          authenticated: boolean;
+          user?: Record<string, unknown>;
+        }>
+      >('/api/auth/sso-status'),
+    ),
+  updateSupplierUserAiQuota: (
+    id: number,
+    payload: { yuntuEnabled?: boolean; aiQuotaPoints?: number },
+  ) =>
+    unwrap(
+      request<ApiRes<UserProfile>>(
+        `/api/governance/supplier-users/${id}/ai-quota`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
   getAdminSuppliersOverview: () =>
     unwrap(
       request<ApiRes<AdminSuppliersOverview>>('/api/admin/suppliers-overview'),

@@ -1,5 +1,7 @@
 import {
+  ArrowLeftOutlined,
   KeyOutlined,
+  LineChartOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
   UploadOutlined,
@@ -11,7 +13,7 @@ import {
   ProFormTextArea,
 } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { history, useAccess, useModel } from '@umijs/max';
+import { useAccess, useModel } from '@umijs/max';
 import {
   Alert,
   App,
@@ -25,16 +27,37 @@ import {
   Spin,
   Tag,
   Typography,
+  theme,
   Upload,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
-import { setAuthToken } from '@/requestErrorConfig';
+import { redirectToUnifiedLogin, setAuthToken } from '@/requestErrorConfig';
 import { novelApi } from '@/services/novel/api';
+import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
+import { AccountUsagePanel } from './AccountUsagePanel';
 
 const { Text } = Typography;
 
-export type AccountModalTab = 'overview' | 'profile' | 'security';
+export type AccountModalTab =
+  | 'usage'
+  | 'account'
+  | 'overview'
+  | 'profile'
+  | 'security';
+
+type PrimaryAccountTab = 'usage' | 'account';
+type AccountSubMode = 'view' | 'profile' | 'security';
+
+function resolveModalTabs(tab: AccountModalTab): {
+  primary: PrimaryAccountTab;
+  subMode: AccountSubMode;
+} {
+  if (tab === 'usage') return { primary: 'usage', subMode: 'view' };
+  if (tab === 'profile') return { primary: 'account', subMode: 'profile' };
+  if (tab === 'security') return { primary: 'account', subMode: 'security' };
+  return { primary: 'account', subMode: 'view' };
+}
 
 type AccountProfileModalProps = {
   open: boolean;
@@ -52,43 +75,47 @@ const ROLE_NAME_MAP: Record<string, string> = {
 const UserAvatarFrame: React.FC<{ src: string; size?: number }> = ({
   src,
   size = 58,
-}) => (
-  <div
-    style={{
-      width: size,
-      height: size,
-      borderRadius: '50%',
-      background: '#ffffff',
-      border: '1px solid #e2e8f0',
-      boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)',
-      display: 'flex',
-      alignItems: 'center',
-      justifyContent: 'center',
-      overflow: 'hidden',
-      flexShrink: 0,
-      padding: size >= 72 ? 6 : 4,
-    }}
-  >
-    <img
-      src={src}
-      alt="用户头像"
+}) => {
+  const { token } = theme.useToken();
+  return (
+    <div
       style={{
-        width: '100%',
-        height: '100%',
-        objectFit: 'contain',
+        width: size,
+        height: size,
         borderRadius: '50%',
-        display: 'block',
+        background: token.colorBgContainer,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        boxShadow: '0 2px 8px rgba(15, 23, 42, 0.06)',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        overflow: 'hidden',
+        flexShrink: 0,
+        padding: size >= 72 ? 6 : 4,
       }}
-    />
-  </div>
-);
+    >
+      <img
+        src={src}
+        alt="用户头像"
+        style={{
+          width: '100%',
+          height: '100%',
+          objectFit: 'contain',
+          borderRadius: '50%',
+          display: 'block',
+        }}
+      />
+    </div>
+  );
+};
 
 export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
   open,
-  initialTab = 'overview',
+  initialTab = 'usage',
   onClose,
 }) => {
   const { message } = App.useApp();
+  const { token } = theme.useToken();
   const access = useAccess();
   const queryClient = useQueryClient();
   const { initialState, setInitialState } = useModel('@@initialState');
@@ -96,12 +123,19 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     | (API.CurrentUser & { orgName?: string; groupName?: string })
     | undefined;
 
-  const [activeTab, setActiveTab] = useState<AccountModalTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<PrimaryAccountTab>(
+    () => resolveModalTabs(initialTab).primary,
+  );
+  const [subMode, setSubMode] = useState<AccountSubMode>(
+    () => resolveModalTabs(initialTab).subMode,
+  );
   const [customAvatar, setCustomAvatar] = useState<string>('');
 
   useEffect(() => {
     if (open) {
-      setActiveTab(initialTab);
+      const next = resolveModalTabs(initialTab);
+      setActiveTab(next.primary);
+      setSubMode(next.subMode);
     }
   }, [open, initialTab]);
 
@@ -115,7 +149,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     customAvatar ||
     (me?.avatarColor?.startsWith('http') || me?.avatarColor?.startsWith('data:')
       ? me.avatarColor
-      : currentUser?.avatar || '/logo.png');
+      : currentUser?.avatar || '/manage/logo.png');
 
   const handleSaveProfile = async (values: {
     nickname: string;
@@ -140,7 +174,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     }
     await queryClient.invalidateQueries({ queryKey: ['auth-me'] });
     message.success('个人资料已保存');
-    setActiveTab('overview');
+    setSubMode('view');
   };
 
   const handleChangePassword = async (values: {
@@ -156,11 +190,12 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     message.success('登录密码已更新，请使用新密码重新登录');
     onClose();
     setAuthToken('');
+    clearUnifiedSessionSnapshot();
     Modal.destroyAll();
     clearWorkspaceTabsStorage();
     queryClient.clear();
     setInitialState((s) => ({ ...s, currentUser: undefined }));
-    history.replace('/user/login');
+    redirectToUnifiedLogin('/manage/dashboard/workplace');
     return true;
   };
 
@@ -182,7 +217,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       open={open}
       onCancel={onClose}
       footer={null}
-      width={620}
+      width={680}
       centered
       destroyOnHidden
       styles={{
@@ -198,39 +233,36 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
           <Segmented
             block
             value={activeTab}
-            onChange={(val) => setActiveTab(val as AccountModalTab)}
+            onChange={(val) => {
+              const next = val as PrimaryAccountTab;
+              setActiveTab(next);
+              if (next === 'account') setSubMode('view');
+            }}
             options={[
               {
-                value: 'overview',
+                value: 'usage',
+                label: (
+                  <Flex align="center" justify="center" gap={6}>
+                    <LineChartOutlined />
+                    <span>创作算力</span>
+                  </Flex>
+                ),
+              },
+              {
+                value: 'account',
                 label: (
                   <Flex align="center" justify="center" gap={6}>
                     <UserOutlined />
-                    <span>账号与权限</span>
-                  </Flex>
-                ),
-              },
-              {
-                value: 'profile',
-                label: (
-                  <Flex align="center" justify="center" gap={6}>
-                    <SettingOutlined />
-                    <span>基本资料</span>
-                  </Flex>
-                ),
-              },
-              {
-                value: 'security',
-                label: (
-                  <Flex align="center" justify="center" gap={6}>
-                    <KeyOutlined />
-                    <span>登录密码</span>
+                    <span>账号与安全</span>
                   </Flex>
                 ),
               },
             ]}
           />
 
-          {activeTab === 'overview' && (
+          {activeTab === 'usage' && <AccountUsagePanel />}
+
+          {activeTab === 'account' && subMode === 'view' && (
             <Flex vertical gap={14}>
               <Flex
                 align="center"
@@ -239,9 +271,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                 wrap
                 style={{
                   padding: '14px 16px',
-                  background:
-                    'linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%)',
-                  border: '1px solid #e2e8f0',
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorderSecondary}`,
                   borderRadius: 12,
                 }}
               >
@@ -249,7 +280,10 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                   <UserAvatarFrame src={displayAvatar} size={56} />
                   <div>
                     <Flex align="center" gap={8} wrap>
-                      <Text strong style={{ fontSize: 16, color: '#0f172a' }}>
+                      <Text
+                        strong
+                        style={{ fontSize: 16, color: token.colorTextHeading }}
+                      >
                         {me?.nickname || currentUser?.name || '-'}
                       </Text>
                       <Tag
@@ -272,14 +306,14 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                   <Button
                     size="small"
                     icon={<SettingOutlined />}
-                    onClick={() => setActiveTab('profile')}
+                    onClick={() => setSubMode('profile')}
                   >
                     编辑资料
                   </Button>
                   <Button
                     size="small"
                     icon={<KeyOutlined />}
-                    onClick={() => setActiveTab('security')}
+                    onClick={() => setSubMode('security')}
                   >
                     改密
                   </Button>
@@ -294,8 +328,8 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                   label: {
                     width: 112,
                     whiteSpace: 'nowrap',
-                    background: '#f8fafc',
-                    color: '#475569',
+                    background: token.colorFillAlter,
+                    color: token.colorTextSecondary,
                     fontWeight: 500,
                   },
                 }}
@@ -320,6 +354,12 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                 </Descriptions.Item>
                 <Descriptions.Item label="授权子项目" span={2}>
                   <Flex gap={6} wrap>
+                    {(currentUser as { yuntuEnabled?: boolean })
+                      ?.yuntuEnabled && (
+                      <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
+                        AI 创作空间
+                      </Tag>
+                    )}
                     {access.deptAllProjects && !access.isPlatformAdmin && (
                       <Tag color="processing" style={{ marginInlineEnd: 0 }}>
                         本部门全部子项目
@@ -396,16 +436,25 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
             </Flex>
           )}
 
-          {activeTab === 'profile' && me && (
+          {activeTab === 'account' && subMode === 'profile' && me && (
             <Flex vertical gap={14}>
+              <div>
+                <Button
+                  size="small"
+                  icon={<ArrowLeftOutlined />}
+                  onClick={() => setSubMode('view')}
+                >
+                  返回账号概览
+                </Button>
+              </div>
               <Flex
                 vertical
                 align="center"
                 gap={10}
                 style={{
                   padding: '12px 16px',
-                  background: '#f8fafc',
-                  border: '1px solid #e2e8f0',
+                  background: token.colorFillAlter,
+                  border: `1px solid ${token.colorBorderSecondary}`,
                   borderRadius: 12,
                 }}
               >
@@ -444,7 +493,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                   searchConfig: { submitText: '保存基本资料' },
                   render: (_, dom) => (
                     <Flex justify="center" gap={12} style={{ paddingTop: 6 }}>
-                      <Button onClick={onClose}>取消</Button>
+                      <Button onClick={() => setSubMode('view')}>取消</Button>
                       {dom[1]}
                     </Flex>
                   ),
@@ -495,63 +544,74 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
             </Flex>
           )}
 
-          {activeTab === 'security' && (
-            <div
-              style={{ width: '100%', maxWidth: 420, margin: '6px auto 4px' }}
-            >
-              {currentUser?.mustChangePwd ? (
-                <Alert
-                  type="warning"
-                  showIcon
-                  style={{ marginBottom: 14 }}
-                  title="当前账号仍在使用系统初始密码，请立即修改密码以保障数据安全"
-                />
-              ) : (
-                <Alert
-                  type="info"
-                  showIcon
-                  style={{ marginBottom: 14 }}
-                  title="建议定期更换高强度密码，修改成功后需重新登录"
-                />
-              )}
-              <ProForm<{
-                oldPassword: string;
-                newPassword: string;
-                confirmPassword: string;
-              }>
-                layout="vertical"
-                onFinish={handleChangePassword}
-                requiredMark={false}
-                submitter={{
-                  searchConfig: { submitText: '确认修改密码' },
-                  render: (_, dom) => (
-                    <Flex justify="center" gap={12} style={{ paddingTop: 6 }}>
-                      <Button onClick={onClose}>取消</Button>
-                      {dom[1]}
-                    </Flex>
-                  ),
-                }}
+          {activeTab === 'account' && subMode === 'security' && (
+            <Flex vertical gap={12}>
+              <div>
+                <Button
+                  size="small"
+                  icon={<ArrowLeftOutlined />}
+                  onClick={() => setSubMode('view')}
+                >
+                  返回账号概览
+                </Button>
+              </div>
+              <div
+                style={{ width: '100%', maxWidth: 420, margin: '6px auto 4px' }}
               >
-                <ProFormText.Password
-                  name="oldPassword"
-                  label="当前登录密码"
-                  rules={[{ required: true, message: '请输入当前密码' }]}
-                />
-                <ProFormText.Password
-                  name="newPassword"
-                  label="新登录密码"
-                  rules={[
-                    { required: true, message: '请输入新密码' },
-                    { min: 6, message: '新密码不少于 6 位' },
-                  ]}
-                />
-                <ProFormText.Password
-                  name="confirmPassword"
-                  label="确认新密码"
-                  rules={[{ required: true, message: '请再次输入新密码' }]}
-                />
-              </ProForm>
-            </div>
+                {currentUser?.mustChangePwd ? (
+                  <Alert
+                    type="warning"
+                    showIcon
+                    style={{ marginBottom: 14 }}
+                    title="当前账号仍在使用系统初始密码，请立即修改密码以保障数据安全"
+                  />
+                ) : (
+                  <Alert
+                    type="info"
+                    showIcon
+                    style={{ marginBottom: 14 }}
+                    title="建议定期更换高强度密码，修改成功后需重新登录"
+                  />
+                )}
+                <ProForm<{
+                  oldPassword: string;
+                  newPassword: string;
+                  confirmPassword: string;
+                }>
+                  layout="vertical"
+                  onFinish={handleChangePassword}
+                  requiredMark={false}
+                  submitter={{
+                    searchConfig: { submitText: '确认修改密码' },
+                    render: (_, dom) => (
+                      <Flex justify="center" gap={12} style={{ paddingTop: 6 }}>
+                        <Button onClick={() => setSubMode('view')}>取消</Button>
+                        {dom[1]}
+                      </Flex>
+                    ),
+                  }}
+                >
+                  <ProFormText.Password
+                    name="oldPassword"
+                    label="当前登录密码"
+                    rules={[{ required: true, message: '请输入当前密码' }]}
+                  />
+                  <ProFormText.Password
+                    name="newPassword"
+                    label="新登录密码"
+                    rules={[
+                      { required: true, message: '请输入新密码' },
+                      { min: 6, message: '新密码不少于 6 位' },
+                    ]}
+                  />
+                  <ProFormText.Password
+                    name="confirmPassword"
+                    label="确认新密码"
+                    rules={[{ required: true, message: '请再次输入新密码' }]}
+                  />
+                </ProForm>
+              </div>
+            </Flex>
           )}
         </Flex>
       )}

@@ -132,3 +132,60 @@ func ParseToken(secret, token string) (*Claims, error) {
 	}
 	return &claims, nil
 }
+
+// HandoffClaims 跨子域/跨端口 60 秒一次性 SSO 免登跳转票据载荷
+type HandoffClaims struct {
+	UserID   int64  `json:"uid"`
+	TokenVer int    `json:"tv"`
+	Nonce    string `json:"nonce"`
+	Exp      int64  `json:"exp"`
+}
+
+// SignHandoffTicket 签发有效期 60 秒的跨端免登票据
+func SignHandoffTicket(secret string, userID int64, tokenVer int) (string, error) {
+	buf := make([]byte, 8)
+	_, _ = rand.Read(buf)
+	claims := HandoffClaims{
+		UserID:   userID,
+		TokenVer: tokenVer,
+		Nonce:    hex.EncodeToString(buf),
+		Exp:      time.Now().Add(60 * time.Second).Unix(),
+	}
+	payloadBytes, err := json.Marshal(claims)
+	if err != nil {
+		return "", err
+	}
+	payloadB64 := base64.RawURLEncoding.EncodeToString(payloadBytes)
+	mac := hmac.New(sha256.New, []byte("beike-handoff:"+secret))
+	mac.Write([]byte(payloadB64))
+	sigB64 := base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+	return payloadB64 + "." + sigB64, nil
+}
+
+// ParseHandoffTicket 校验跨端免登票据签名与时效
+func ParseHandoffTicket(secret, ticket string) (*HandoffClaims, error) {
+	parts := strings.Split(strings.TrimSpace(ticket), ".")
+	if len(parts) != 2 {
+		return nil, errors.New("免登票据格式无效")
+	}
+	mac := hmac.New(sha256.New, []byte("beike-handoff:"+secret))
+	mac.Write([]byte(parts[0]))
+	expectedSig := mac.Sum(nil)
+
+	actualSig, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil || !hmac.Equal(actualSig, expectedSig) {
+		return nil, errors.New("免登票据签名无效")
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return nil, errors.New("免登票据载荷损坏")
+	}
+	var claims HandoffClaims
+	if err := json.Unmarshal(payloadBytes, &claims); err != nil {
+		return nil, errors.New("免登票据解析失败")
+	}
+	if time.Now().Unix() > claims.Exp {
+		return nil, errors.New("免登票据已过期")
+	}
+	return &claims, nil
+}

@@ -342,6 +342,28 @@ const UsersPage: React.FC = () => {
         ),
     },
     {
+      title: '云图 / AI 配额',
+      width: 175,
+      align: 'center',
+      render: (_, r) => (
+        <Flex vertical align="center" gap={2}>
+          <Tag
+            color={r.yuntuEnabled ? 'green' : 'default'}
+            style={{ margin: 0 }}
+          >
+            {r.yuntuEnabled ? '云图已开通' : '云图关闭'}
+          </Tag>
+          <Text
+            type="secondary"
+            style={{ fontSize: 11.5, fontVariantNumeric: 'tabular-nums' }}
+          >
+            余 {Number(r.aiAvailablePoints ?? 0).toFixed(1)} /{' '}
+            {Number(r.aiQuotaPoints ?? 0).toFixed(1)} 积分
+          </Text>
+        </Flex>
+      ),
+    },
+    {
       title: '状态',
       width: 95,
       align: 'center',

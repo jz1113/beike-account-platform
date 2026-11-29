@@ -1,0 +1,12 @@
+@media (hover: hover) and (pointer: fine) {
+  .canvas-preset-card-action {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .canvas-preset-card:hover .canvas-preset-card-action,
+  .canvas-preset-card:focus-within .canvas-preset-card-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}

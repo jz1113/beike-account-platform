@@ -276,6 +276,10 @@ def main() -> int:
         else:
             hot_backup_sqlite(src_db, db_file)
 
+        yuntu_db = base_dir / "yuntu" / "yuntu.db"
+        if yuntu_db.exists():
+            hot_backup_sqlite(yuntu_db, stage_dir / "yuntu.db.dump")
+
         files_tar = stage_dir / "files.tar.gz"
         with tarfile.open(files_tar, "w:gz") as tar:
             if uploads_dir.exists():
@@ -284,6 +288,18 @@ def main() -> int:
                 tar.add(novels_dir, arcname="novels")
             if imports_dir.exists():
                 tar.add(imports_dir, arcname="imports")
+            yuntu_storage = base_dir / "yuntu" / "storage"
+            if yuntu_storage.exists():
+                tar.add(yuntu_storage, arcname="yuntu_storage")
+            jd_dir = base_dir / "jd"
+            if jd_dir.exists():
+                tar.add(jd_dir, arcname="jd")
+            covers_dir = base_dir / "covers"
+            if covers_dir.exists():
+                tar.add(covers_dir, arcname="covers")
+            materials_dir = base_dir / "materials"
+            if materials_dir.exists():
+                tar.add(materials_dir, arcname="materials")
 
         (stage_dir / "objects").mkdir(exist_ok=True)
         dump_size = db_file.stat().st_size

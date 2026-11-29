@@ -459,12 +459,15 @@ func buildVideoSubmitPlan(
 		}
 
 		officialBody := map[string]any{
-			"model":            "MiniMax-H3",
+			"model":            wireModel,
 			"content":          content,
 			"duration":         clampInt(duration, 4, 15),
 			"resolution":       res,
 			"ratio":            ratio,
 			"prompt_optimizer": peEnabled,
+		}
+		if officialBody["model"] == "" {
+			officialBody["model"] = "MiniMax-H3-Max"
 		}
 		if proto == "minimax_cn" {
 			return videoSubmitPlan{
@@ -495,13 +498,16 @@ func buildVideoSubmitPlan(
 			mode = "multimodal-to-video"
 		}
 		relayBody := map[string]any{
-			"model":            "MiniMax-H3",
+			"model":            wireModel,
 			"prompt":           prompt,
 			"seconds":          strconv.Itoa(clampInt(duration, 4, 15)),
 			"aspect_ratio":     ratio,
 			"resolution":       res,
 			"mode":             mode,
 			"prompt_optimizer": peEnabled,
+		}
+		if relayBody["model"] == "" {
+			relayBody["model"] = "MiniMax-H3-Max"
 		}
 		if len(imgUrls) > 0 {
 			relayBody["imageUrls"] = imgUrls
@@ -521,6 +527,76 @@ func buildVideoSubmitPlan(
 			EndpointPayloads: []map[string]any{relayBody, relayBody, officialBody},
 		}, nil
 
+	case "vidu":
+		ff := strings.TrimSpace(req.FirstFrame)
+		lf := strings.TrimSpace(req.LastFrame)
+		refImgs := cleanStringList(req.Images)
+		isFirstFrameOnly := ff != "" && lf == "" && len(refImgs) == 0
+		body := map[string]any{
+			"model":      wireModel,
+			"prompt":     prompt,
+			"duration":   clampInt(duration, 3, 16),
+			"resolution": strings.ToLower(resolution),
+			"audio":      genAudio,
+		}
+		if isFirstFrameOnly {
+			// Vidu 仅 img2video 首帧模式支持 is_rec，reference2video 传递该字段会报 unsupported reference request field is_rec
+			body["is_rec"] = peEnabled
+		}
+		var imgs []string
+		if ff != "" {
+			imgs = append(imgs, ff)
+		}
+		if lf != "" {
+			imgs = append(imgs, lf)
+		}
+		imgs = append(imgs, refImgs...)
+		if len(imgs) > 0 {
+			body["images"] = imgs
+		} else {
+			body["aspect_ratio"] = ratio
+		}
+		if req.Seed != nil && *req.Seed >= 0 {
+			body["seed"] = *req.Seed
+		}
+		primarySubmit := root + "/vidu/v2/reference2video"
+		if isFirstFrameOnly {
+			primarySubmit = root + "/vidu/v2/img2video"
+		} else if len(imgs) == 0 {
+			primarySubmit = root + "/vidu/v2/text2video"
+		}
+		return videoSubmitPlan{
+			SubmitURLs: []string{primarySubmit, root + "/v2/videos/generations", root + "/v1/videos"},
+			PollURLs:   []string{root + "/vidu/v2/tasks/{taskId}/creations", root + "/v2/videos/generations/{taskId}", root + "/v1/videos/{taskId}"},
+			Payload:    body,
+		}, nil
+
+	case "kling":
+		body := map[string]any{
+			"model":        wireModel,
+			"prompt":       prompt,
+			"duration":     clampInt(duration, 3, 30),
+			"aspect_ratio": ratio,
+			"resolution":   strings.ToLower(resolution),
+			"sound":        map[bool]string{true: "on", false: "off"}[genAudio],
+		}
+		var imgs []string
+		if ff := strings.TrimSpace(req.FirstFrame); ff != "" {
+			imgs = append(imgs, ff)
+		}
+		if lf := strings.TrimSpace(req.LastFrame); lf != "" {
+			imgs = append(imgs, lf)
+		}
+		imgs = append(imgs, cleanStringList(req.Images)...)
+		if len(imgs) > 0 {
+			body["images"] = imgs
+		}
+		return videoSubmitPlan{
+			SubmitURLs: []string{root + "/v2/videos/generations", root + "/v1/videos"},
+			PollURLs:   []string{root + "/v2/videos/generations/{taskId}", root + "/v1/videos/{taskId}"},
+			Payload:    body,
+		}, nil
+
 	default:
 		body := map[string]any{
 			"model":        wireModel,
@@ -531,6 +607,9 @@ func buildVideoSubmitPlan(
 		}
 		if len(req.Images) > 0 {
 			body["images"] = cleanStringList(req.Images)
+		}
+		if req.Seed != nil && *req.Seed >= 0 {
+			body["seed"] = *req.Seed
 		}
 		return videoSubmitPlan{
 			SubmitURLs: []string{root + "/v2/videos/generations", root + "/v1/videos"},

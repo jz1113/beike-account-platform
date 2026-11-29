@@ -3,12 +3,14 @@ import {
   ModalForm,
   ProForm,
   ProFormDependency,
+  ProFormDigit,
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
 } from '@ant-design/pro-components';
-import { App, Col, Flex, Row, Tag, Typography } from 'antd';
+import { Alert, App, Col, Flex, Row, Tag, Typography } from 'antd';
 import React, { useRef } from 'react';
+import { novelApi } from '@/services/novel/api';
 import type { QuarkGroup, UserProfile } from '@/services/novel/types';
 import {
   BIZ_SCOPE_META,
@@ -40,6 +42,9 @@ interface SupplierMemberModalsProps {
   onUserModalOpenChange: (open: boolean) => void;
   resetMember: UnifiedSupplierMemberRow | null;
   onResetMemberChange: (member: UnifiedSupplierMemberRow | null) => void;
+  quotaMember?: UnifiedSupplierMemberRow | null;
+  onQuotaMemberChange?: (member: UnifiedSupplierMemberRow | null) => void;
+  canManageAiQuota?: boolean;
   onSaved: () => Promise<void>;
 }
 
@@ -58,6 +63,9 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
   onUserModalOpenChange,
   resetMember,
   onResetMemberChange,
+  quotaMember = null,
+  onQuotaMemberChange,
+  canManageAiQuota = false,
   onSaved,
 }) => {
   const { message } = App.useApp();
@@ -539,6 +547,54 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
           ]}
         />
       </ModalForm>
+
+      {canManageAiQuota && (
+        <ModalForm<{ yuntuEnabled: boolean; aiQuotaPoints: number }>
+          key={quotaMember ? `quota-${quotaMember.id}` : 'quota-closed'}
+          title={`配置供应商 AI 特批白名单：${quotaMember?.nickname || quotaMember?.username || ''}`}
+          open={Boolean(quotaMember)}
+          onOpenChange={(open) => !open && onQuotaMemberChange?.(null)}
+          width={480}
+          modalProps={{ centered: true, destroyOnHidden: true }}
+          initialValues={{
+            yuntuEnabled: Boolean(quotaMember?.yuntuEnabled),
+            aiQuotaPoints: Number(quotaMember?.aiQuotaPoints ?? 0),
+          }}
+          onFinish={async (vals) => {
+            if (!quotaMember) return false;
+            await novelApi.updateSupplierUserAiQuota(quotaMember.id, {
+              yuntuEnabled: Boolean(vals.yuntuEnabled),
+              aiQuotaPoints: Number(vals.aiQuotaPoints ?? 0),
+            });
+            message.success('供应商云图白名单与 AI 配额已更新');
+            onQuotaMemberChange?.(null);
+            await onSaved();
+            return true;
+          }}
+        >
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 16, borderRadius: 8 }}
+            title="外部合作供应商账号默认关闭创作工具权限；需同时满足本人白名单已开启、积分充足且所属项目开放创作工具方可使用。"
+          />
+          <ProFormSwitch
+            name="yuntuEnabled"
+            label="允许访问贝壳AGI创作工具（特批白名单）"
+          />
+          <ProFormDigit
+            name="aiQuotaPoints"
+            label="划拨 AI 算力总额上限（积分）"
+            min={0}
+            max={10000000}
+            fieldProps={{ precision: 2, addonAfter: '积分' }}
+            tooltip="已消耗额度：可在成员列表查看实时剩余可用积分"
+            rules={[
+              { required: true, message: '请输入限额积分（不允许无限制）' },
+            ]}
+          />
+        </ModalForm>
+      )}
     </>
   );
 };

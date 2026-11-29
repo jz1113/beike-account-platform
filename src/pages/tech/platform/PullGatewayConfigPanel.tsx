@@ -359,7 +359,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                   { required: true, message: '请输入供应商签约主体名称' },
                 ]}
               >
-                <Input placeholder="如：贝壳AIGC内容管理平台" />
+                <Input placeholder="如：贝壳AGI" />
               </Form.Item>
             </Col>
             <Col xs={24} md={10}>

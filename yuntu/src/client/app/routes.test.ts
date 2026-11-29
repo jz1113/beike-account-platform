@@ -1,0 +1,166 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { isAppView, normalizeAppView } from '@client/store/appView';
+import type { ChatSession, GenerationTask } from '@client/store/appStoreTypes';
+import {
+  authModeFromPathname,
+  buildRouteUrl,
+  buildViewSearchParams,
+  isAuthPathname,
+  isWorkspacePathname,
+  parseAssetLibraryTab,
+  parseViewFromLocation,
+  parseViewFromSearchParams,
+  readRouteSearch,
+  syncViewToHistory,
+} from './routes';
+import { SidebarHistory } from './SidebarHistory';
+
+const state = vi.hoisted(() => ({ sessions: [] as ChatSession[], currentSessionId: 'chat' }));
+vi.mock('@client/store', () => ({ useAppStore: (select: (value: typeof state) => unknown) => select(state) }));
+vi.mock('@client/shared/api/apiClient', () => ({ proxyMediaUrl: (url: string) => url }));
+const render = () => renderToStaticMarkup(createElement(SidebarHistory, {
+  currentView: 'generate', onOpenSession: vi.fn(), onCreateConversation: vi.fn(),
+}));
+const agent = { id: 'agent-task-current', mediaType: 'agent', prompt: 'hello', status: 'SUCCESS', createdAt: 3 } as GenerationTask;
+
+describe('retired studio views', () => {
+  it.each(['ppt_generator', 'avatar', 'digital_human', 'workshop', 'buyer_show', 'headline_poster', 'keyword_review', 'video_sales', 'daihuo'])('returns %s links and saved views to home', (view) => {
+    expect(normalizeAppView(view)).toBe('home');
+    expect(parseViewFromSearchParams(`?view=${view}`)).toBe('home');
+    expect(isAppView(view)).toBe(false);
+  });
+});
+
+describe('path-based workspace routing', () => {
+  it.each([
+    ['/home', '', 'home'],
+    ['/skill', '', 'skills'],
+    ['/skills', '', 'skills'],
+    ['/canvas', '', 'canvas'],
+    ['/canvas', '?project=proj-1', 'canvas'],
+    ['/generate', '', 'generate'],
+    ['/library', '', 'asset_library'],
+    ['/assets', '', 'asset_library'],
+    ['/history', '', 'assets'],
+    ['/history', '?tab=canvas', 'assets'],
+    ['/settings', '', 'settings'],
+    ['/', '?view=skills', 'skills'],
+  ] as const)('resolves %s%s to %s', (pathname, search, expected) => {
+    expect(parseViewFromLocation(pathname, search)).toBe(expected);
+  });
+
+  it('builds clean path URLs without query clutter', () => {
+    expect(buildRouteUrl('home')).toBe('/home');
+    expect(buildRouteUrl('home', { mode: 'canvas' })).toBe('/canvas');
+    expect(buildRouteUrl('canvas', { project: 'proj-9' })).toBe('/canvas?project=proj-9');
+    expect(buildRouteUrl('skills')).toBe('/skill');
+    expect(buildRouteUrl('asset_library')).toBe('/library');
+    expect(buildRouteUrl('assets')).toBe('/history');
+    expect(buildRouteUrl('assets', { tab: 'canvas' })).toBe('/history?tab=canvas');
+    expect(buildRouteUrl('generate')).toBe('/generate');
+  });
+
+  it('distinguishes portal root and auth pages from workspace paths', () => {
+    expect(isWorkspacePathname('/')).toBe(false);
+    expect(isWorkspacePathname('/portal')).toBe(false);
+    expect(isWorkspacePathname('/login')).toBe(false);
+    expect(isWorkspacePathname('/register')).toBe(false);
+    expect(isWorkspacePathname('/reset-password')).toBe(false);
+    expect(isWorkspacePathname('/home')).toBe(true);
+    expect(isWorkspacePathname('/skill')).toBe(true);
+    expect(isWorkspacePathname('/canvas')).toBe(true);
+    expect(isAuthPathname('/login')).toBe(true);
+    expect(isAuthPathname('/register')).toBe(true);
+    expect(isAuthPathname('/reset-password')).toBe(true);
+    expect(isAuthPathname('/')).toBe(false);
+    expect(authModeFromPathname('/login')).toBe('login');
+    expect(authModeFromPathname('/register')).toBe('register');
+    expect(authModeFromPathname('/reset-password')).toBe('reset');
+  });
+
+  it.each(['/', '/portal', '/home', '/canvas', '/unknown'])('does not trigger auth modal mode for %s', (pathname) => {
+    expect(authModeFromPathname(pathname)).toBeNull();
+  });
+});
+
+describe('history and library navigation', () => {
+  it.each(['assets', 'asset_library'] as const)('round trips the %s view independently', (view) => {
+    expect(parseViewFromSearchParams(buildViewSearchParams(view))).toBe(view);
+    expect(isAppView(view)).toBe(true);
+  });
+});
+
+describe('asset library tab links', () => {
+  it('restores the canvas tab from a shareable asset page URL', () => {
+    const search = buildViewSearchParams('assets', { tab: 'canvas' });
+    expect(parseViewFromSearchParams(search)).toBe('assets');
+    expect(parseAssetLibraryTab(search)).toBe('canvas');
+  });
+  it('redirects the earlier library canvas link to the asset workspace', () => {
+    expect(parseViewFromSearchParams('?view=asset_library&tab=canvas')).toBe('assets');
+  });
+  it.each(['', '?view=asset_library', '?view=asset_library&tab=unknown'])('keeps legacy and unknown links in the media library: %s', search => {
+    expect(parseAssetLibraryTab(search)).toBe('media');
+  });
+});
+
+it('upgrades legacy links to clean paths and avoids duplicate history entries', () => {
+  const location = { pathname: '/', search: '?view=skills', hash: '' };
+  const applyUrl = (url: string) => {
+    const parsed = new URL(url, 'https://example.test');
+    location.pathname = parsed.pathname;
+    location.search = parsed.search;
+    location.hash = parsed.hash;
+  };
+  const history = {
+    state: null as { beikeRoute: string } | null,
+    replaceState: vi.fn((nextState: { beikeRoute: string }, _title: string, url: string) => {
+      history.state = nextState;
+      applyUrl(url);
+    }),
+    pushState: vi.fn((nextState: { beikeRoute: string }, _title: string, url: string) => {
+      history.state = nextState;
+      applyUrl(url);
+    }),
+  };
+  vi.stubGlobal('window', { location, history });
+  try {
+    expect(readRouteSearch(location, { beikeRoute: 'view=canvas' })).toBe('?view=skills');
+    syncViewToHistory('skills', {}, true);
+    expect(history.replaceState).toHaveBeenCalledWith({ beikeRoute: 'view=skills' }, '', '/skill');
+    syncViewToHistory('assets', { tab: 'canvas' });
+    syncViewToHistory('assets', { tab: 'canvas' });
+    expect(history.pushState).toHaveBeenCalledExactlyOnceWith({ beikeRoute: 'view=assets&tab=canvas' }, '', '/history?tab=canvas');
+    const restored = readRouteSearch(location, history.state);
+    expect(parseViewFromLocation(location.pathname, restored)).toBe('assets');
+    expect(parseAssetLibraryTab(restored)).toBe('canvas');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+describe('sidebar conversation history', () => {
+  it('lists Agent and media conversations while excluding canvas projects and empty drafts', () => {
+    state.sessions = [
+      { id: 'canvas-session:project-a', canvasProjectId: 'project-a', title: '画布专属对话', createdAt: 4, tasks: [agent] },
+      { id: 'chat', title: '当前 Agent 对话', createdAt: 3, tasks: [agent] },
+      { id: 'image', title: '普通生成记录', createdAt: 2, tasks: [{ ...agent, id: 'image-task', mediaType: 'image' }] },
+      { id: 'empty', title: '空白草稿', createdAt: 1, tasks: [] },
+    ];
+    const html = render();
+    expect(html).toContain('创作对话');
+    expect(html).toContain('当前 Agent 对话');
+    expect(html).not.toContain('>Agent<');
+    expect(html).not.toContain('画布专属对话');
+    expect(html).toContain('普通生成记录');
+    expect(html).not.toContain('空白草稿');
+    expect(html).not.toContain('尚无创作对话');
+  });
+
+  it('shows the empty state when existing records contain no Agent conversation', () => {
+    state.sessions = [{ id: 'empty', title: '空白草稿', createdAt: 1, tasks: [] }];
+    expect(render()).toContain('尚无创作对话');
+  });
+});

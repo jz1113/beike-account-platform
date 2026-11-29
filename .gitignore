@@ -68,3 +68,21 @@ e2e-out
 *.db-wal
 .jwt_secret
 admin-init-password.txt
+
+# 贝壳云图子项目本地运行缓存与构建产物
+/yuntu/node_modules/
+/yuntu/.local/
+/yuntu/.local-api-port
+/yuntu/.pnpm-store/
+/yuntu/tools/build/
+/yuntu/.env
+/yuntu/.env.*
+
+# 根目录与管理后端本地环境配置（禁止入库任何密钥）
+.env
+.env.*
+!.env.example
+/backend/.env
+/backend/.env.*
+!/backend/.env.example
+!/yuntu/.env.example

@@ -60,6 +60,7 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
 
   const isAdmin = Boolean(access.isPlatformAdmin);
   const isSupplier = Boolean(access.isSupplier);
+  const canManageAiQuota = Boolean(access.canManageSupplierAiQuota);
 
   const allowedProjects = useMemo<ConcreteGovernanceBiz[]>(() => {
     if (isAdmin) return BIZ_SCOPE_ORDER;
@@ -97,6 +98,8 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
   const [editingMember, setEditingMember] =
     useState<UnifiedSupplierMemberRow | null>(null);
   const [resetMember, setResetMember] =
+    useState<UnifiedSupplierMemberRow | null>(null);
+  const [quotaMember, setQuotaMember] =
     useState<UnifiedSupplierMemberRow | null>(null);
 
   useEffect(() => {
@@ -485,6 +488,29 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
       },
     },
     {
+      title: '云图白名单 / AI 额度',
+      width: 175,
+      align: 'center',
+      render: (_, r) => (
+        <Flex vertical align="center" gap={2}>
+          <Tag
+            color={r.yuntuEnabled ? 'purple' : 'default'}
+            style={{ margin: 0 }}
+          >
+            {r.yuntuEnabled ? '特批白名单' : '默认禁用'}
+          </Tag>
+          <Text
+            type="secondary"
+            style={{ fontSize: 11.5, fontVariantNumeric: 'tabular-nums' }}
+          >
+            {r.yuntuEnabled
+              ? `余 ${Number(r.aiAvailablePoints ?? 0).toFixed(1)} / ${Number(r.aiQuotaPoints ?? 0).toFixed(1)}`
+              : '0 积分'}
+          </Text>
+        </Flex>
+      ),
+    },
+    {
       title: '状态',
       width: 105,
       align: 'center',
@@ -560,6 +586,9 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
             >
               编辑
             </a>
+            {canManageAiQuota && (
+              <a onClick={() => setQuotaMember(r)}>AI配额</a>
+            )}
             <a onClick={() => setResetMember(r)}>
               <KeyOutlined /> 改密
             </a>
@@ -768,6 +797,9 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
             onUserModalOpenChange={setUserModalOpen}
             resetMember={resetMember}
             onResetMemberChange={setResetMember}
+            quotaMember={quotaMember}
+            onQuotaMemberChange={setQuotaMember}
+            canManageAiQuota={canManageAiQuota}
             onSaved={refreshAll}
           />
         </>

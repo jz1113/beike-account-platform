@@ -1,0 +1,41 @@
+{
+  "id": "beike-character-three-view",
+  "name": "beike-character-three-view",
+  "displayName": "人物三视图",
+  "description": "根据文字设定或参考图，生成固定 16:9 画幅、1×4 网格的人物全身三视图与正面头肩特写设定板，内置多风格防抽卡母版。",
+  "category": "人物设定",
+  "author": "贝壳",
+  "version": "2.1.1",
+  "icon": "sparkles",
+  "colorTheme": "cyan",
+  "isBuiltin": true,
+  "createdAt": 0,
+  "updatedAt": 0,
+  "tools": [],
+  "outputFormat": "code_blocks",
+  "usageGuide": "### 使用方式\n1. 选择技能后画幅将自动切换并锁定为 16:9 横版（1×4 等宽四格：正面全身、左侧 90° 全身、背面 180° 全身、正面头肩脸部特写）。\n2. 可在创作设置中锁定画风，再输入角色设定或上传参考图。技能自动识别参考图用途，并根据角色设定和素材调整特写配饰。\n3. 输出可执行提示词后，在生成面板确认模型与参考图绑定即可一键出图。",
+  "meta": {
+    "kind": "creation",
+    "genres": [
+      "图片"
+    ],
+    "tags": [
+      "人物设定",
+      "三视图",
+      "脸部特写",
+      "多风格"
+    ],
+    "promptGuide": "描述外貌穿搭、锁脸换装或目标画风，自动套用 16:9 防抽卡母版。",
+    "assetGuide": "上传人物/穿搭参考图"
+  },
+  "source": {
+    "kind": "local",
+    "url": "/skills",
+    "revision": "2.1.1",
+    "license": "随贝壳项目维护",
+    "files": {
+      "SKILL.md": "2f6f726b21c394c5ffdb64e381f994504e75288930d6741b628d7dd68488c414",
+      "references/style-profiles.md": "3bc61ee4fcd74105c7c86b0f8e630da0e4ec6c9ab937395e5b8a20dfcb4d1e44"
+    }
+  }
+}

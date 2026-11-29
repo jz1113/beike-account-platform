@@ -1,0 +1,218 @@
+import { useState } from 'react';
+import { ChevronDown, ChevronRight, FolderKanban } from 'lucide-react';
+import { resolveAigcManageBaseUrl } from '@client/shared/api/authClient';
+import type { ManageShortcutItem } from './AppSidebar';
+import { BizGovernanceIcon, PlatformBizIcon, SystemHubIcon } from './UnifiedSidebarIcons';
+
+const PLATFORM_BIZ_KEYS = new Set(['ali', 'meituan', 'jd']);
+const GOVERNANCE_KEYS = new Set(['suppliers', 'rules']);
+const SYSTEM_HUB_KEYS = new Set(['datacenter', 'tech', 'admin']);
+
+function prefetchManageTarget(url: string): void {
+  if (typeof document === 'undefined' || !url) return;
+  if (document.head.querySelector(`link[rel="prefetch"][href="${url}"]`)) return;
+  const link = document.createElement('link');
+  link.rel = 'prefetch';
+  link.href = url;
+  document.head.appendChild(link);
+}
+
+function openManageTarget(path: string, event: React.MouseEvent<HTMLButtonElement>): void {
+  const target = `${resolveAigcManageBaseUrl()}${path}`;
+  if (event.metaKey || event.ctrlKey) {
+    window.open(target, '_blank', 'noopener,noreferrer');
+    return;
+  }
+  window.location.assign(target);
+}
+
+interface SidebarNavButtonProps {
+  label: string;
+  icon: React.ReactNode;
+  showLabel: boolean;
+  indented?: boolean;
+  trailing?: React.ReactNode;
+  onHover?: () => void;
+  onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
+}
+
+function SidebarNavButton({
+  label,
+  icon,
+  showLabel,
+  indented = false,
+  trailing,
+  onHover,
+  onClick,
+}: SidebarNavButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      onMouseEnter={onHover}
+      aria-label={label}
+      className={`group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-700 transition-colors duration-100 hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-950/25 dark:text-zinc-200 dark:hover:bg-white/[0.06] ${
+        showLabel
+          ? indented
+            ? 'md:h-[var(--shell-nav-sub-h,36px)] md:w-full md:justify-start md:gap-[9px] md:rounded-[9px] md:pl-[30px] md:pr-[12px]'
+            : 'md:h-[var(--shell-nav-h,39px)] md:w-full md:justify-start md:gap-[11px] md:rounded-[10px] md:px-[12px]'
+          : ''
+      }`}
+    >
+      <span
+        className={`grid shrink-0 place-items-center ${
+          showLabel
+            ? indented
+              ? 'h-5 w-5 md:h-[18px] md:w-[18px] [&_img]:h-[17px] [&_img]:w-[17px] [&_svg]:h-[17px] [&_svg]:w-[17px]'
+              : 'h-5 w-5 md:h-[var(--shell-nav-icon,20px)] md:w-[var(--shell-nav-icon,20px)]'
+            : 'h-5 w-5'
+        }`}
+      >
+        {icon}
+      </span>
+      {showLabel && (
+        <span className={`hidden min-w-0 flex-1 truncate text-left leading-[22px] font-medium md:inline ${indented ? 'text-[length:var(--shell-nav-sub-font,13.75px)]' : 'text-[length:var(--shell-nav-font,14.5px)]'}`}>
+          {label}
+        </span>
+      )}
+      {showLabel && trailing && (
+        <span className="hidden shrink-0 text-slate-400 dark:text-zinc-400 md:inline-flex">{trailing}</span>
+      )}
+    </button>
+  );
+}
+
+function CollapsibleManageGroup({
+  label,
+  icon,
+  items,
+  open,
+  onToggle,
+  collapsed,
+  showLabel,
+}: {
+  label: string;
+  icon: React.ReactNode;
+  items: ManageShortcutItem[];
+  open: boolean;
+  onToggle: () => void;
+  collapsed: boolean;
+  showLabel: boolean;
+}) {
+  return (
+    <div className="flex w-full flex-col items-center gap-0.5 md:items-stretch">
+      <SidebarNavButton
+        label={label}
+        icon={icon}
+        showLabel={showLabel}
+        onHover={() => prefetchManageTarget(`${resolveAigcManageBaseUrl()}${items[0].path}`)}
+        onClick={(event) => {
+          if (collapsed) {
+            openManageTarget(items[0].path, event);
+            return;
+          }
+          onToggle();
+        }}
+        trailing={open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+      />
+      {showLabel && open && items.map((sub) => (
+        <SidebarNavButton
+          key={sub.key}
+          label={sub.label}
+          icon={sub.icon}
+          indented
+          showLabel={showLabel}
+          onHover={() => prefetchManageTarget(`${resolveAigcManageBaseUrl()}${sub.path}`)}
+          onClick={(event) => openManageTarget(sub.path, event)}
+        />
+      ))}
+    </div>
+  );
+}
+
+export function ManageSidebarSection({
+  items,
+  collapsed,
+  showLabel,
+}: {
+  items: ManageShortcutItem[];
+  collapsed: boolean;
+  showLabel: boolean;
+}) {
+  const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({});
+  if (items.length === 0) return null;
+
+  const platformBizItems = items.filter((item) => PLATFORM_BIZ_KEYS.has(item.key));
+  const governanceItems = items.filter((item) => GOVERNANCE_KEYS.has(item.key));
+  const systemHubItems = items.filter((item) => SYSTEM_HUB_KEYS.has(item.key));
+  const toggleGroup = (key: string) => setOpenGroups((prev) => ({ ...prev, [key]: !prev[key] }));
+
+  let renderedBiz = false;
+  let renderedGovernance = false;
+  let renderedSystemHub = false;
+
+  return (
+    <div className={`flex w-full flex-col items-center gap-1 ${collapsed ? '' : 'md:items-stretch md:gap-[3px]'}`}>
+      {items.map((item) => {
+        if (PLATFORM_BIZ_KEYS.has(item.key)) {
+          if (renderedBiz) return null;
+          renderedBiz = true;
+          return (
+            <CollapsibleManageGroup
+              key="platform-biz"
+              label="平台业务"
+              icon={<PlatformBizIcon className="h-[var(--shell-nav-icon,20px)] w-[var(--shell-nav-icon,20px)]" />}
+              items={platformBizItems}
+              open={Boolean(openGroups['platform-biz'])}
+              onToggle={() => toggleGroup('platform-biz')}
+              collapsed={collapsed}
+              showLabel={showLabel}
+            />
+          );
+        }
+        if (GOVERNANCE_KEYS.has(item.key) && governanceItems.length >= 2) {
+          if (renderedGovernance) return null;
+          renderedGovernance = true;
+          return (
+            <CollapsibleManageGroup
+              key="biz-governance"
+              label="业务治理"
+              icon={<BizGovernanceIcon className="h-[var(--shell-nav-icon,20px)] w-[var(--shell-nav-icon,20px)]" />}
+              items={governanceItems}
+              open={Boolean(openGroups['biz-governance'])}
+              onToggle={() => toggleGroup('biz-governance')}
+              collapsed={collapsed}
+              showLabel={showLabel}
+            />
+          );
+        }
+        if (SYSTEM_HUB_KEYS.has(item.key) && systemHubItems.length >= 2) {
+          if (renderedSystemHub) return null;
+          renderedSystemHub = true;
+          return (
+            <CollapsibleManageGroup
+              key="system-hub"
+              label="中台与系统"
+              icon={<SystemHubIcon className="h-[var(--shell-nav-icon,20px)] w-[var(--shell-nav-icon,20px)]" />}
+              items={systemHubItems}
+              open={Boolean(openGroups['system-hub'])}
+              onToggle={() => toggleGroup('system-hub')}
+              collapsed={collapsed}
+              showLabel={showLabel}
+            />
+          );
+        }
+        return (
+          <SidebarNavButton
+            key={item.key}
+            label={item.label}
+            icon={item.icon ?? <FolderKanban className="h-[var(--shell-nav-icon,20px)] w-[var(--shell-nav-icon,20px)]" strokeWidth={1.85} />}
+            showLabel={showLabel}
+            onHover={() => prefetchManageTarget(`${resolveAigcManageBaseUrl()}${item.path}`)}
+            onClick={(event) => openManageTarget(item.path, event)}
+          />
+        );
+      })}
+    </div>
+  );
+}

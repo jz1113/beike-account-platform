@@ -16,7 +16,9 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / ".runtime"
 BACKEND_DIR = ROOT / "backend"
 BACKEND_BIN = BACKEND_DIR / "bin" / "novel-server"
+YUNTU_DIR = ROOT / "yuntu"
 FRONTEND_PORT = 5174
+YUNTU_PORT = 5173
 
 
 def build_env() -> dict:
@@ -51,7 +53,21 @@ def api_alive() -> bool:
 
 def web_alive() -> bool:
     req = urllib.request.Request(
-        f"http://127.0.0.1:{FRONTEND_PORT}/",
+        f"http://127.0.0.1:{FRONTEND_PORT}/manage/",
+        headers={"Accept": "text/html"},
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2) as resp:
+            return resp.status == 200
+    except OSError:
+        return False
+
+
+def yuntu_alive() -> bool:
+    if not YUNTU_DIR.exists():
+        return True
+    req = urllib.request.Request(
+        f"http://127.0.0.1:{YUNTU_PORT}/",
         headers={"Accept": "text/html"},
     )
     try:
@@ -91,22 +107,22 @@ def main() -> int:
     backend_log = RUNTIME / "backend.log"
     frontend_log = RUNTIME / "frontend.log"
 
-    # 1. 启动 Go 后端（:8080）
+    # 1. 启动双域融合 Go 后端（:8080）
     if api_alive():
         print("✔ 后端服务 (:8080) 已在运行，跳过重复启动")
     else:
-        if not BACKEND_BIN.exists():
-            go_bin = shutil.which("go", path=env["PATH"])
-            if not go_bin:
-                print("❌ 未找到后端可执行文件且未检测到 Go 编译器，请先安装 Go。")
-                return 1
-            print("⏳ 正在编译 Go 后端二进制...")
+        go_bin = shutil.which("go", path=env["PATH"])
+        if go_bin:
+            print("⏳ 正在编译双域融合 Go 后端二进制...")
             subprocess.run(
                 [go_bin, "build", "-o", str(BACKEND_BIN), "./cmd/server"],
                 cwd=str(BACKEND_DIR),
                 env=env,
                 check=True,
             )
+        elif not BACKEND_BIN.exists():
+            print("❌ 未找到后端可执行文件且未检测到 Go 编译器，请先安装 Go。")
+            return 1
         data_dir = BACKEND_DIR / "data"
         db_file = data_dir / "beike_aigc.db"
         if not db_file.exists() and (data_dir / "novel.db").exists():
@@ -125,13 +141,13 @@ def main() -> int:
             BACKEND_DIR,
             env,
         )
-        print(f"▶ 已启动 Go 后端 (:8080, PID {pid})")
+        print(f"▶ 已启动双域融合 Go 后端 (:8080, PID {pid})")
 
-    # 2. 启动前端开发服（:5174）
+    # 2. 启动 AIGC 管理前端开发服（:5174）
+    npx_bin = shutil.which("npx", path=env["PATH"])
     if web_alive():
-        print(f"✔ 前端服务 (:{FRONTEND_PORT}) 已在运行，跳过重复启动")
+        print(f"✔ AIGC 管理前端 (:{FRONTEND_PORT}) 已在运行，跳过重复启动")
     else:
-        npx_bin = shutil.which("npx", path=env["PATH"])
         if not npx_bin:
             print("❌ 未找到 npx，请确认 Node.js 已正确安装。")
             return 1
@@ -145,25 +161,52 @@ def main() -> int:
             }
         )
         pid = launch_process("frontend", [npx_bin, "max", "dev"], ROOT, fe_env)
-        print(f"▶ 已启动前端开发服 (:{FRONTEND_PORT}, PID {pid})")
+        print(f"▶ 已启动 AIGC 管理前端 (:{FRONTEND_PORT}, PID {pid})")
 
-    # 3. 轮询等待两端就绪（最长 35 秒）
-    print("⏳ 正在等待前后端就绪...")
-    for _ in range(70):
-        if api_alive() and web_alive():
+    # 3. 启动贝壳云图前端开发服（:5173，经由 Vite 代理携带 X-Beike-Surface: yuntu 直连 :8080）
+    yuntu_log = RUNTIME / "yuntu.log"
+    if not YUNTU_DIR.exists():
+        print("• 未检测到 yuntu 目录，跳过云图前端启动")
+    elif yuntu_alive():
+        print(f"✔ 贝壳云图前端 (:{YUNTU_PORT}) 已在运行，跳过重复启动")
+    else:
+        if not npx_bin:
+            print("❌ 未找到 npx，无法启动贝壳云图前端。")
+            return 1
+        yt_env = env.copy()
+        yt_env.update({"BEIKE_DEV_API_PORT": "8080"})
+        pid = launch_process(
+            "yuntu",
+            [npx_bin, "--yes", "pnpm@10.13.1", "run", "dev:ui"],
+            YUNTU_DIR,
+            yt_env,
+        )
+        print(f"▶ 已启动贝壳云图前端 (:{YUNTU_PORT}, PID {pid})")
+
+    # 4. 轮询等待全栈就绪（最长 40 秒）
+    print("⏳ 正在等待同源融合后端与前端就绪...")
+    for _ in range(80):
+        if api_alive() and web_alive() and yuntu_alive():
             print("")
-            print("✅ 贝壳AIGC内容管理平台启动成功！")
-            print(f"   访问地址：http://127.0.0.1:{FRONTEND_PORT}")
-            print("   后端网关：http://127.0.0.1:8080")
-            print(f"   运行日志：{RUNTIME}")
+            print("✅ 贝壳AGI（同源一体化平台）启动成功！")
+            if YUNTU_DIR.exists():
+                print(f"   创作空间入口：http://127.0.0.1:{YUNTU_PORT}/")
+                print(f"   管理中心入口：http://127.0.0.1:{YUNTU_PORT}/manage/dashboard/workplace")
+            else:
+                print(f"   管理中心入口：http://127.0.0.1:{FRONTEND_PORT}/manage/dashboard/workplace")
+            print("   统一后端网关：http://127.0.0.1:8080")
+            print(f"   运行日志目录：{RUNTIME}")
             return 0
         time.sleep(0.5)
 
-    print("❌ 启动超时（35s 内未全部就绪），请检查日志：")
+    print("❌ 启动超时（40s 内未全部就绪），请检查日志：")
     print("--- backend.log ---")
     print(tail_log(backend_log))
     print("--- frontend.log ---")
     print(tail_log(frontend_log))
+    if YUNTU_DIR.exists():
+        print("--- yuntu.log ---")
+        print(tail_log(yuntu_log))
     return 1
 
 

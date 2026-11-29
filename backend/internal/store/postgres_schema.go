@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS users (
 	status BIGINT NOT NULL DEFAULT 1,
 	token_version BIGINT NOT NULL DEFAULT 0,
 	must_change_pwd BIGINT NOT NULL DEFAULT 0,
+	yuntu_enabled BIGINT NOT NULL DEFAULT -1,
+	ai_quota_micros BIGINT NOT NULL DEFAULT -1,
 	last_login_at BIGINT NOT NULL DEFAULT 0,
 	created_at BIGINT NOT NULL
 );
@@ -488,7 +490,7 @@ CREATE TABLE IF NOT EXISTS tech_api_keys (
 CREATE TABLE IF NOT EXISTS platform_pull_configs (
 	biz_line TEXT PRIMARY KEY,
 	enabled BIGINT NOT NULL DEFAULT 1,
-	supplier_name TEXT NOT NULL DEFAULT '贝壳AIGC内容管理平台',
+	supplier_name TEXT NOT NULL DEFAULT '贝壳AGI',
 	supplier_code TEXT NOT NULL DEFAULT '',
 	protocol TEXT NOT NULL DEFAULT 'https',
 	host TEXT NOT NULL DEFAULT '',
@@ -803,6 +805,8 @@ func (s *Store) migratePostgres() error {
 	s.addColumnIfMissing("biz_project_registry", "ai_remark TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("biz_project_registry", "ai_updated_by TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("biz_project_registry", "ai_updated_at BIGINT NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("users", "yuntu_enabled BIGINT NOT NULL DEFAULT -1")
+	s.addColumnIfMissing("users", "ai_quota_micros BIGINT NOT NULL DEFAULT -1")
 	s.migrateUserDeptsIfNeeded()
 	s.migrateLegacyDedupAndDatesIfNeeded()
 	s.migrateAiCenterScopesIfNeeded()

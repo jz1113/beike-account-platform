@@ -1,0 +1,6 @@
+{
+  "comment": "Existing feature edges only. Remove resolved entries and keep sharedStore empty.",
+  "edges": [],
+  "sharedStore": [],
+  "featureCycles": []
+}

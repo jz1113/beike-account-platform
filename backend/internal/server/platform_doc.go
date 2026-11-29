@@ -26,7 +26,7 @@ func BuildPlatformIntegrationDoc(cfg model.PlatformPullConfig, masked bool) (str
 	if masked {
 		suffix = "_脱敏版"
 	}
-	filename := fmt.Sprintf("贝壳AIGC_美团小说_三方供稿拉取接口对接文档%s.md", suffix)
+	filename := fmt.Sprintf("贝壳AGI_美团小说_三方供稿拉取接口对接文档%s.md", suffix)
 
 	proto := strings.TrimSpace(cfg.Protocol)
 	if proto == "" {
@@ -40,7 +40,7 @@ func BuildPlatformIntegrationDoc(cfg model.PlatformPullConfig, masked bool) (str
 
 	supplierName := strings.TrimSpace(cfg.SupplierName)
 	if supplierName == "" {
-		supplierName = "贝壳AIGC内容管理平台"
+		supplierName = "贝壳AGI"
 	}
 	supplierCode := strings.TrimSpace(cfg.SupplierCode)
 	if supplierCode == "" {

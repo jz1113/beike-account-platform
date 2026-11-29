@@ -1019,6 +1019,8 @@ CREATE INDEX IF NOT EXISTS idx_daily_report_sends_biz_id ON daily_report_sends(b
 	s.addColumnIfMissing("users", "project_scopes TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("users", "token_version INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("users", "must_change_pwd INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("users", "yuntu_enabled INTEGER NOT NULL DEFAULT -1")
+	s.addColumnIfMissing("users", "ai_quota_micros INTEGER NOT NULL DEFAULT -1")
 	s.addColumnIfMissing("quark_orgs", "project_scopes TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("biz_project_registry", "ai_enabled INTEGER NOT NULL DEFAULT 1")
 	s.addColumnIfMissing("biz_project_registry", "ai_capabilities_json TEXT NOT NULL DEFAULT '[]'")
@@ -1274,7 +1276,7 @@ func (s *Store) seedIfEmpty() error {
 		}
 		_, err := s.db.Exec(`
 			INSERT INTO configs (id, supplier_name, protocol, host, app_secret, app_sever_auth_static_key, strict_sign_check, required_date_param)
-			VALUES (1, '贝壳AIGC内容管理平台', 'https', '', ?, ?, 1, '')
+			VALUES (1, '贝壳AGI', 'https', '', ?, ?, 1, '')
 		`, defSecret, defStaticKey)
 		if err != nil {
 			return err
@@ -1318,18 +1320,21 @@ func (s *Store) seedIfEmpty() error {
 func scanUser(scanner interface{ Scan(dest ...any) error }) (model.User, error) {
 	var u model.User
 	var mustChange int
+	var rawYuntuEnabled int
+	var rawQuotaMicros int64
 	err := scanner.Scan(
 		&u.ID, &u.Username, &u.Password, &u.Salt, &u.Nickname,
 		&u.Email, &u.Phone, &u.Department, &u.Title, &u.AvatarColor,
 		&u.Bio, &u.Role, &u.BizLine, &u.DeptCode, &u.ProjectScopes,
 		&u.OrgID, &u.OrgName, &u.GroupID, &u.GroupName, &u.Status,
-		&u.TokenVersion, &mustChange, &u.LastLoginAt, &u.CreatedAt,
+		&u.TokenVersion, &mustChange, &rawYuntuEnabled, &rawQuotaMicros, &u.LastLoginAt, &u.CreatedAt,
 	)
 	if err != nil {
 		return u, err
 	}
 	u.MustChangePwd = mustChange == 1
 	u.HydrateDeptAndScopes()
+	u.HydrateQuotaFromRaw(rawYuntuEnabled, rawQuotaMicros)
 	return u, nil
 }
 
@@ -1337,7 +1342,7 @@ const userSelectFrom = `
 	SELECT u.id, u.username, u.password, u.salt, u.nickname, u.email, u.phone, u.department, u.title, u.avatar_color,
 	       u.bio, u.role, u.biz_line, u.dept_code, u.project_scopes,
 	       u.org_id, COALESCE(o.name, ''), u.group_id, COALESCE(g.name, ''), u.status,
-	       u.token_version, u.must_change_pwd, u.last_login_at, u.created_at
+	       u.token_version, u.must_change_pwd, u.yuntu_enabled, u.ai_quota_micros, u.last_login_at, u.created_at
 	FROM users u
 	LEFT JOIN quark_orgs o ON o.id = u.org_id
 	LEFT JOIN quark_groups g ON g.id = u.group_id`
@@ -1357,6 +1362,19 @@ func (s *Store) GetUserByPhone(phone string) (*model.User, error) {
 		return nil, sql.ErrNoRows
 	}
 	row := s.db.QueryRow(userSelectFrom+` WHERE TRIM(u.phone) = TRIM(?)`, cleanPhone)
+	u, err := scanUser(row)
+	if err != nil {
+		return nil, err
+	}
+	return &u, nil
+}
+
+func (s *Store) GetUserByEmail(email string) (*model.User, error) {
+	cleanEmail := strings.TrimSpace(email)
+	if cleanEmail == "" {
+		return nil, sql.ErrNoRows
+	}
+	row := s.db.QueryRow(userSelectFrom+` WHERE LOWER(TRIM(u.email)) = LOWER(TRIM(?))`, cleanEmail)
 	u, err := scanUser(row)
 	if err != nil {
 		return nil, err
@@ -1501,15 +1519,44 @@ func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, err
 		}
 	}
 	u.HydrateDeptAndScopes()
+	yuntuEnabledVal := 0
+	quotaMicrosVal := int64(0)
+	if u.HasExplicitYuntu {
+		if u.YuntuEnabled {
+			yuntuEnabledVal = 1
+		}
+		if u.AiQuotaMicros > 0 {
+			quotaMicrosVal = u.AiQuotaMicros
+		}
+	} else if !u.IsExternalSupplier() {
+		yuntuEnabledVal = 1
+		quotaMicrosVal = u.DefaultInitialQuotaMicros()
+	}
 	id, err := s.db.InsertReturningID(`
-		INSERT INTO users (username, password, salt, nickname, email, phone, department, title, avatar_color, bio, role, biz_line, dept_code, project_scopes, org_id, group_id, status, last_login_at, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
-		u.Username, hashed, salt, u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Bio, u.Role, u.BizLine, u.DeptCode, u.ProjectScopes, u.OrgID, u.GroupID, u.Status, now,
+		INSERT INTO users (username, password, salt, nickname, email, phone, department, title, avatar_color, bio, role, biz_line, dept_code, project_scopes, org_id, group_id, status, yuntu_enabled, ai_quota_micros, last_login_at, created_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+		u.Username, hashed, salt, u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Bio, u.Role, u.BizLine, u.DeptCode, u.ProjectScopes, u.OrgID, u.GroupID, u.Status, yuntuEnabledVal, quotaMicrosVal, now,
 	)
 	if err != nil {
 		return nil, mapUserWriteErr(err)
 	}
 	return s.GetUserByID(id)
+}
+
+// UpdateUserYuntuQuota 单独更新账号的云图访问开关（特批白名单）与 AI 总额度（微积分）
+func (s *Store) UpdateUserYuntuQuota(id int64, yuntuEnabled bool, quotaMicros int64) error {
+	if id <= 0 {
+		return errors.New("无效的用户 ID")
+	}
+	if quotaMicros < 0 {
+		quotaMicros = 0
+	}
+	enabledInt := 0
+	if yuntuEnabled {
+		enabledInt = 1
+	}
+	_, err := s.db.Exec(`UPDATE users SET yuntu_enabled = ?, ai_quota_micros = ? WHERE id = ?`, enabledInt, quotaMicros, id)
+	return err
 }
 
 func (s *Store) UpdateUserProfile(id int64, u model.User, allowDeptTitle bool) (*model.User, error) {

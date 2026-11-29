@@ -40,7 +40,7 @@ func TestCatalogAliasesAndFixedSpecs(t *testing.T) {
 		"seedance-2-0":        "doubao-seedance-2-0-260128",
 		"seedance-2-0-fast":   "doubao-seedance-2-0-fast-260128",
 		"seedance-2-0-mini":   "doubao-seedance-2.0-mini",
-		"minimax-h3":          "MiniMax-H3",
+		"minimax-h3":          "minimax-h3-max",
 		"deepseek-v4.1-flash": "deepseek-v4.1-flash-1017",
 	}
 	for input, want := range aliasCases {

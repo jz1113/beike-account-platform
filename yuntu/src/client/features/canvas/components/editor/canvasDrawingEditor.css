@@ -1,0 +1,76 @@
+[data-canvas-editor-backdrop] {
+  position: fixed;
+  inset: 0;
+  z-index: 83;
+  background: rgb(0 0 0 / 72%);
+}
+
+[data-canvas-node-editor][data-canvas-editor-expanded],
+[data-text-node-fullscreen-ui] {
+  width: min(800px, calc(100% - 32px));
+  height: min(680px, 70dvh);
+}
+
+[data-canvas-node-editor][data-canvas-editor-expanded] {
+  position: fixed;
+  inset: 0;
+  z-index: 84;
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  animation: none;
+}
+
+[data-canvas-editor-expanded] > :not([data-canvas-editor-body]) {
+  flex-shrink: 0;
+}
+
+[data-canvas-editor-expanded] > [data-canvas-editor-body] {
+  flex: 1;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+
+[data-canvas-editor-expanded] > div[data-canvas-editor-body] {
+  display: flex;
+  flex-direction: column;
+}
+
+[data-canvas-editor-expanded] > [data-canvas-editor-body] textarea,
+[data-canvas-editor-expanded] [data-canvas-prompt-input-row] {
+  flex: 1;
+  min-height: 0;
+}
+
+[data-canvas-editor-expanded] [data-canvas-prompt-input-scroll] {
+  align-self: stretch;
+  min-height: 0;
+  max-height: none;
+}
+
+[data-canvas-editor-expanded] [data-canvas-prompt-input-scroll] > div {
+  box-sizing: border-box;
+  height: 100%;
+  min-height: 0;
+}
+
+[data-canvas-editor-expanded] [data-canvas-prompt-input-scroll] [contenteditable="true"] {
+  align-self: stretch;
+  max-height: none;
+  overscroll-behavior: contain;
+}
+
+@media (max-width: 600px), (max-height: 550px) {
+  [data-canvas-node-editor][data-canvas-editor-expanded],
+  [data-text-node-fullscreen-ui] {
+    height: calc(100dvh - 32px);
+  }
+
+  [data-canvas-node-editor][data-canvas-editor-expanded] {
+    width: calc(100% - 24px);
+  }
+
+  [data-text-node-fullscreen-ui] {
+    width: 100%;
+  }
+}

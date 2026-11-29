@@ -10,6 +10,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"meituan-novel-backend/internal/model"
@@ -97,21 +98,21 @@ func decryptVaultRef(secretMaterial, workbenchDir, ref string) (string, error) {
 	return "", errors.New("凭据内容为空")
 }
 
-// SyncFromBeikeYuntu 从本地贝壳云图项目与 ~/.gemini/config/ai-media.env 读取模型渠道配置（仅只读来源）
+// SyncFromBeikeYuntu 从 ~/.gemini/config/ai-media.env 及环境变量读取并校准核心 AI 渠道配置
 func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncReport, error) {
 	var rep YuntuSyncReport
 	home, _ := os.UserHomeDir()
 
 	yuntuRoot := strings.TrimSpace(os.Getenv("BEIKE_YUNTU_ROOT"))
-	if yuntuRoot == "" {
-		yuntuRoot = filepath.Join(home, "Downloads", "贝壳云图")
-	}
 	workbenchDir := strings.TrimSpace(os.Getenv("BEIKE_WORKBENCH_DIR"))
 	if workbenchDir == "" {
 		workbenchDir = filepath.Join(home, "Library", "Application Support", "com.azhuo.workbench")
 	}
 
-	yuntuEnv := parseSimpleEnvFile(filepath.Join(yuntuRoot, ".env"))
+	yuntuEnv := map[string]string{}
+	if yuntuRoot != "" {
+		yuntuEnv = parseSimpleEnvFile(filepath.Join(yuntuRoot, ".env"))
+	}
 	wbEnv := parseSimpleEnvFile(filepath.Join(workbenchDir, ".env"))
 	mediaEnv := parseSimpleEnvFile(filepath.Join(home, ".gemini", "config", "ai-media.env"))
 
@@ -314,5 +315,138 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 			rep.SiteNames = append(rep.SiteNames, cand.Name)
 		}
 	}
+	_ = CalibrateProviderSites(st)
 	return rep, nil
+}
+
+// FilterDiscoveredModelsForCatalog 将上游返回的原始模型列表收敛并映射为平台 37 标准模型 ID 清单
+func FilterDiscoveredModelsForCatalog(discovered []string, catalog []model.AiModelCatalogItem) ([]string, string) {
+	if len(discovered) == 0 {
+		return nil, ""
+	}
+	allowed := make(map[string]model.AiModelCatalogItem, len(catalog))
+	for _, m := range catalog {
+		allowed[strings.ToLower(strings.TrimSpace(m.ModelID))] = m
+	}
+	seen := map[string]bool{}
+	matched := make([]string, 0, len(catalog))
+	for _, raw := range discovered {
+		canonical, _ := CanonicalizeModelInput(raw, catalog)
+		key := strings.ToLower(strings.TrimSpace(canonical))
+		if item, ok := allowed[key]; ok && !seen[key] {
+			seen[key] = true
+			matched = append(matched, item.ModelID)
+		}
+	}
+	slices.Sort(matched)
+	return matched, "ok"
+}
+
+// CalibrateProviderSites 根据实时探测与 Wire ID 差异校准 4 大渠道（Sand AI / Comfly / Soon Studio / OpenAI）的模型白名单、映射与通配符权限
+func CalibrateProviderSites(st *store.Store) error {
+	if st == nil {
+		return nil
+	}
+	sites, err := st.ListAiProviderSites(true)
+	if err != nil {
+		return err
+	}
+	catalog, _ := st.ListAiModels()
+	allowed := make(map[string]string, len(catalog))
+	for _, m := range catalog {
+		allowed[strings.ToLower(strings.TrimSpace(m.ModelID))] = m.ModelID
+	}
+
+	comflyModels := []string{
+		"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gemini-4-hydrogen", "gemini-4-argon",
+		"claude-fable-5-2", "claude-haiku-5-5", "grok-4.7", "muse-wonder-1.0",
+		"deepseek-v4.1-flash-1017", "kimi-k3.1-pro", "qwen3.8-max", "glm-5.3-flash", "glm-5.3",
+		"wan3.0-video", "wan3.0-video-prime", "doubao-seedance-2.5", "doubao-seedance-2-0-260128",
+		"doubao-seedance-2-0-fast-260128", "doubao-seedance-2.0-mini", "viduq4-preview",
+		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
+		"gpt-image-2", "gemini-nano-banana-2.1", "seedream-v5.5", "doubao-seedream-5-0-flash-260915",
+	}
+	soonModels := []string{
+		"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",
+		"claude-fable-5-2", "claude-haiku-5-5", "grok-4.7", "muse-wonder-1.0",
+		"deepseek-v4.1-flash-1017", "kimi-k3.1-pro", "qwen3.8-max", "glm-5.3-flash", "glm-5.3",
+		"gemini-omni-1.2-flash", "wan3.0-video", "wan3.0-video-prime", "kling-4.0", "minimax-h3-max",
+		"doubao-seedance-2.5-flash", "doubao-seedance-2.5", "doubao-seedance-2-0-260128",
+		"doubao-seedance-2-0-fast-260128", "doubao-seedance-2.0-mini", "viduq4-preview",
+		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
+		"gpt-image-2", "gemini-nano-banana-2.1", "minimax-h3-image", "seedream-v5.5",
+		"doubao-seedream-5-0-flash-260915", "qwen-image-3",
+	}
+	openaiModels := []string{
+		"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol",
+		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2",
+	}
+
+	filterModels := func(list []string) []string {
+		if len(allowed) == 0 {
+			return list
+		}
+		out := make([]string, 0, len(list))
+		for _, id := range list {
+			if canon, ok := allowed[strings.ToLower(strings.TrimSpace(id))]; ok {
+				out = append(out, canon)
+			}
+		}
+		return out
+	}
+
+	for _, site := range sites {
+		baseLower := strings.ToLower(strings.TrimSpace(site.BaseURL))
+		changed := false
+		switch {
+		case strings.Contains(baseLower, "sandai.cn") || strings.Contains(baseLower, "sand.ai"):
+			site.SupportedModels = []string{"magi-2"}
+			site.AllowAnyModel = false
+			if site.Priority <= 0 {
+				site.Priority = 120
+			}
+			changed = true
+		case isComflyHost(site.BaseURL):
+			site.SupportedModels = filterModels(comflyModels)
+			if site.ModelMapping == nil {
+				site.ModelMapping = map[string]string{}
+			}
+			site.ModelMapping["doubao-seedream-5-0-flash-260915"] = "seedream-v5-flash"
+			site.AllowAnyModel = false
+			if site.Priority <= 0 {
+				site.Priority = 100
+			}
+			changed = true
+		case isSoonStudioHost(site.BaseURL):
+			site.SupportedModels = filterModels(soonModels)
+			if site.ModelMapping == nil {
+				site.ModelMapping = map[string]string{}
+			}
+			site.ModelMapping["doubao-seedream-5-0-flash-260915"] = "Dola-Seedream-5.0-Flash"
+			site.ModelMapping["minimax-h3-max"] = "MiniMax-H3-Max"
+			site.ModelMapping["minimax-h3-image"] = "MiniMax-h3-image"
+			site.AllowAnyModel = false
+			if site.Priority <= 0 {
+				site.Priority = 90
+			}
+			changed = true
+		case strings.Contains(baseLower, "api.openai.com"):
+			site.SupportedModels = filterModels(openaiModels)
+			site.AllowAnyModel = false
+			if site.Priority <= 0 {
+				site.Priority = 85
+			}
+			changed = true
+		default:
+			if len(allowed) > 0 && len(site.SupportedModels) > 0 {
+				cleaned, _ := FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
+				site.SupportedModels = cleaned
+				changed = true
+			}
+		}
+		if changed {
+			_, _ = st.SaveAiProviderSite(site)
+		}
+	}
+	return nil
 }

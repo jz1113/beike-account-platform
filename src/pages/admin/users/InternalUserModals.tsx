@@ -3,6 +3,7 @@ import {
   ModalForm,
   ProForm,
   ProFormDependency,
+  ProFormDigit,
   ProFormSelect,
   ProFormSwitch,
   ProFormText,
@@ -34,6 +35,8 @@ interface InternalUserModalValues {
   phone?: string;
   password?: string;
   enabled?: boolean;
+  yuntuEnabled?: boolean;
+  aiQuotaPoints?: number;
 }
 
 interface InternalUserModalsProps {
@@ -85,6 +88,8 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
         nickname: editingUser.nickname || '',
         phone: editingUser.phone || '',
         enabled: editingUser.status === 1,
+        yuntuEnabled: editingUser.yuntuEnabled ?? true,
+        aiQuotaPoints: Number(editingUser.aiQuotaPoints ?? 0),
       }
     : {
         accountScope: defaultScope,
@@ -95,6 +100,8 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
         phone: '',
         password: '',
         enabled: true,
+        yuntuEnabled: true,
+        aiQuotaPoints: defaultScope === 'platform' ? 50000 : 1000,
       };
 
   return (
@@ -167,6 +174,8 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
                 : values.enabled
                   ? 1
                   : 0,
+              yuntuEnabled: Boolean(values.yuntuEnabled),
+              aiQuotaPoints: Number(values.aiQuotaPoints ?? 0),
             };
           } else {
             const rawPicked = Array.isArray(values.allowedProjects)
@@ -210,6 +219,8 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
                 : values.enabled
                   ? 1
                   : 0,
+              yuntuEnabled: Boolean(values.yuntuEnabled),
+              aiQuotaPoints: Number(values.aiQuotaPoints ?? 0),
             };
           }
 
@@ -394,6 +405,27 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
             </Col>
           </Row>
         )}
+
+        <Row gutter={12} align="middle">
+          <Col span={10}>
+            <ProFormSwitch
+              name="yuntuEnabled"
+              label="创作工具权限"
+              tooltip="开启后且所属项目同时在「项目AI配置」中开放创作工具时，允许使用贝壳AGI视觉创作工具"
+            />
+          </Col>
+          <Col span={14}>
+            <ProFormDigit
+              name="aiQuotaPoints"
+              label="AI 算力上限（积分）"
+              min={0}
+              max={100000000}
+              fieldProps={{ precision: 2, addonAfter: '积分' }}
+              tooltip="内部员工同样实行有限额度管控，调大可补充总额"
+              rules={[{ required: true, message: '请输入 AI 算力总额度' }]}
+            />
+          </Col>
+        </Row>
       </ModalForm>
 
       <ModalForm<{ newPassword: string }>

@@ -26,6 +26,8 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	if sites, err := s.store.ListAiProviderSites(false); err == nil && len(sites) == 0 {
 		_, _ = aigateway.SyncFromBeikeYuntu(s.store, false)
 	}
+	_ = aigateway.CalibrateProviderSites(s.store)
+	s.syncYuntuChannelsAsync(ctx)
 	_ = s.store.EnsureDailyReportConfigs()
 	aigateway.StartBackgroundPoller(ctx, s.store)
 	go s.runDailyReportWorker(ctx)
@@ -80,6 +82,7 @@ func (s *Server) handleSaveAiSite(w http.ResponseWriter, r *http.Request) {
 		actionMsg = "更新 AI 渠道：" + site.Name
 	}
 	s.store.RecordBizLog("ai_gateway", 1, "平台管理部", 0, s.actorNameForLog(r), "config", actionMsg, site.BaseURL)
+	s.syncYuntuChannelsAsync(r.Context())
 	writeOK(w, saved)
 }
 
@@ -95,6 +98,7 @@ func (s *Server) handleDeleteAiSite(w http.ResponseWriter, r *http.Request) {
 		targetName = existing.Name
 	}
 	s.store.RecordBizLog("ai_gateway", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "删除 AI 渠道："+targetName, "")
+	s.syncYuntuChannelsAsync(r.Context())
 	writeOK(w, nil)
 }
 
@@ -110,12 +114,19 @@ func (s *Server) handleProbeAiSite(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	status, msg, discovered := aigateway.ProbeSite(r.Context(), *site)
-	_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, discovered)
+	catalog, _ := s.store.ListAiModels()
+	filtered, matchedMsg := aigateway.FilterDiscoveredModelsForCatalog(discovered, catalog)
+	if status == "ok" && matchedMsg != "" && len(discovered) > 0 {
+		msg = fmt.Sprintf("连通正常，上游返回 %d 个模型（已收敛匹配平台 %d/37 个标准模型）", len(discovered), len(filtered))
+	}
+	_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, filtered)
+	_ = aigateway.CalibrateProviderSites(s.store)
+	s.syncYuntuChannelsAsync(r.Context())
 	updated, _ := s.store.GetAiProviderSite(site.ID, false)
 	writeOK(w, map[string]any{
 		"status":           status,
 		"message":          msg,
-		"discoveredModels": discovered,
+		"discoveredModels": filtered,
 		"site":             updated,
 	})
 }
@@ -125,10 +136,12 @@ func (s *Server) handleSyncYuntuSites(w http.ResponseWriter, r *http.Request) {
 	_ = aigateway.EnsureBuiltinCatalog(s.store)
 	rep, err := aigateway.SyncFromBeikeYuntu(s.store, overwrite)
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "同步本地贝壳云图配置失败: "+err.Error())
+		writeErr(w, http.StatusInternalServerError, "同步本地贝壳AGI渠道配置失败: "+err.Error())
 		return
 	}
-	s.store.RecordBizLog("ai_gateway", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "同步本地贝壳云图 AI 渠道", strings.Join(rep.SiteNames, "、"))
+	_ = aigateway.CalibrateProviderSites(s.store)
+	s.syncYuntuChannelsAsync(r.Context())
+	s.store.RecordBizLog("ai_gateway", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "同步本地贝壳AGI AI 渠道", strings.Join(rep.SiteNames, "、"))
 	sites, _ := s.store.ListAiProviderSites(false)
 	writeOK(w, map[string]any{
 		"report": rep,
@@ -168,19 +181,20 @@ func (s *Server) handleSaveAiModel(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "模型 ID 与模态类型不能为空")
 		return
 	}
-	m.PEEnabled = true // 全局强制开启 PE
 	id, err := s.store.SaveAiModel(m)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "保存模型失败: "+err.Error())
 		return
 	}
 	saved, _ := s.store.GetAiModelByID(id)
+	s.syncYuntuChannelsAsync(r.Context())
 	writeOK(w, saved)
 }
 
 func (s *Server) handleDeleteAiModel(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	_ = s.store.DeleteAiModel(id)
+	s.syncYuntuChannelsAsync(r.Context())
 	writeOK(w, nil)
 }
 
@@ -459,6 +473,13 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 				caller := "User:" + user.Nickname
 				if user.Role == "admin" {
 					caller = "Admin:" + user.Nickname
+				}
+				if r.Method == http.MethodPost {
+					opID := fmt.Sprintf("open:%d:%d", user.ID, time.Now().UnixNano())
+					if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), user, opID, r.URL.Path, "开放接口调用"); code != 0 {
+						writeErr(w, code, msg)
+						return
+					}
 				}
 				next(w, r, caller)
 				return

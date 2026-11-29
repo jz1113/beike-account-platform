@@ -1409,6 +1409,7 @@ func (s *Server) handleListQuarkOrgUsers(w http.ResponseWriter, r *http.Request)
 			writeErr(w, http.StatusInternalServerError, "查询机构成员失败")
 			return
 		}
+		s.enrichUsersQuota(r.Context(), list)
 		writeOK(w, list)
 		return
 	}
@@ -1423,6 +1424,7 @@ func (s *Server) handleListQuarkOrgUsers(w http.ResponseWriter, r *http.Request)
 			filtered = append(filtered, u)
 		}
 	}
+	s.enrichUsersQuota(r.Context(), filtered)
 	writeOK(w, filtered)
 }
 
@@ -1430,11 +1432,8 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 	actorID, actorOrgID, _, _, global := s.currentActor(r)
 	actorUser, _ := s.store.GetUserByID(actorID)
 	isPlatformAdmin := actorUser != nil && actorUser.Role == "admin"
-	var req struct {
-		model.User
-		Password string `json:"password"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
+	req, err := decodeUserMutationRequest(r)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
@@ -1564,7 +1563,11 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeOK(w, updated)
+		finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, updated, req.Quota, false)
+		if !ok {
+			return
+		}
+		writeOK(w, finalUser)
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
@@ -1585,7 +1588,11 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeOK(w, created)
+	finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, created, req.Quota, true)
+	if !ok {
+		return
+	}
+	writeOK(w, finalUser)
 }
 
 func (s *Server) handleResetQuarkOrgUserPassword(w http.ResponseWriter, r *http.Request) {

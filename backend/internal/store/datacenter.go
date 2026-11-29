@@ -697,17 +697,18 @@ func isEmptyProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) bool {
 // normalizeProjectAiMediaConfig 规整项目默认 AI 模型、分辨率与画幅规格（magi-2 自动锁定 1080P）
 func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.ProjectAiMediaConfig {
 	out := model.ProjectAiMediaConfig{
-		ChatModel:        strings.TrimSpace(cfg.ChatModel),
-		ImageModel:       strings.TrimSpace(cfg.ImageModel),
-		ImageResolution:  strings.ToUpper(strings.TrimSpace(cfg.ImageResolution)),
-		ImageAspectRatio: strings.TrimSpace(cfg.ImageAspectRatio),
-		ImageCustomSize:  strings.ToLower(strings.TrimSpace(cfg.ImageCustomSize)),
-		ImageQuality:     strings.ToLower(strings.TrimSpace(cfg.ImageQuality)),
-		VideoModel:       strings.TrimSpace(cfg.VideoModel),
-		VideoResolution:  strings.ToUpper(strings.TrimSpace(cfg.VideoResolution)),
-		VideoAspectRatio: strings.TrimSpace(cfg.VideoAspectRatio),
-		VideoDuration:    cfg.VideoDuration,
-		VideoAudio:       cfg.VideoAudio,
+		ChatModel:             strings.TrimSpace(cfg.ChatModel),
+		ImageModel:            strings.TrimSpace(cfg.ImageModel),
+		ImageResolution:       strings.ToUpper(strings.TrimSpace(cfg.ImageResolution)),
+		ImageAspectRatio:      strings.TrimSpace(cfg.ImageAspectRatio),
+		ImageCustomSize:       strings.ToLower(strings.TrimSpace(cfg.ImageCustomSize)),
+		ImageQuality:          strings.ToLower(strings.TrimSpace(cfg.ImageQuality)),
+		VideoModel:            strings.TrimSpace(cfg.VideoModel),
+		VideoResolution:       strings.ToUpper(strings.TrimSpace(cfg.VideoResolution)),
+		VideoAspectRatio:      strings.TrimSpace(cfg.VideoAspectRatio),
+		VideoDuration:         cfg.VideoDuration,
+		VideoAudio:            cfg.VideoAudio,
+		CreativeStudioEnabled: cfg.CreativeStudioEnabled,
 	}
 	vLow := strings.ToLower(out.VideoModel)
 	if vLow == "magi-2" || vLow == "magi2" {

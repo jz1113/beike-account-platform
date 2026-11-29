@@ -232,17 +232,15 @@ func (s *Server) handleListBizSupplierUsers(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusInternalServerError, "查询供应商成员失败")
 		return
 	}
+	s.enrichUsersQuota(r.Context(), list)
 	writeOK(w, list)
 }
 
 func (s *Server) handleSaveBizSupplierUser(w http.ResponseWriter, r *http.Request) {
 	bizLine, actorID, actorOrgID, _, _, isAdmin, isSupplier, _, _ := s.bizGovActor(r)
 	actorUser, _ := s.store.GetUserByID(actorID)
-	var req struct {
-		model.User
-		Password string `json:"password"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
+	req, err := decodeUserMutationRequest(r)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
@@ -357,7 +355,11 @@ func (s *Server) handleSaveBizSupplierUser(w http.ResponseWriter, r *http.Reques
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
-		writeOK(w, updated)
+		finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, updated, req.Quota, false)
+		if !ok {
+			return
+		}
+		writeOK(w, finalUser)
 		return
 	}
 	req.Username = strings.TrimSpace(req.Username)
@@ -378,7 +380,11 @@ func (s *Server) handleSaveBizSupplierUser(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	writeOK(w, created)
+	finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, created, req.Quota, true)
+	if !ok {
+		return
+	}
+	writeOK(w, finalUser)
 }
 
 func (s *Server) handleResetBizSupplierUserPassword(w http.ResponseWriter, r *http.Request) {
@@ -632,11 +638,8 @@ func (s *Server) handleSaveGovernanceSupplierUser(w http.ResponseWriter, r *http
 		return
 	}
 
-	var req struct {
-		model.User
-		Password string `json:"password"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
+	req, err := decodeUserMutationRequest(r)
+	if err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
@@ -742,7 +745,11 @@ func (s *Server) handleSaveGovernanceSupplierUser(w http.ResponseWriter, r *http
 			writeErr(w, http.StatusBadRequest, uErr.Error())
 			return
 		}
-		writeOK(w, updated)
+		finalUser, ok := s.applyQuotaOnUserSave(w, r, actor, updated, req.Quota, false)
+		if !ok {
+			return
+		}
+		writeOK(w, finalUser)
 		return
 	}
 
@@ -764,7 +771,11 @@ func (s *Server) handleSaveGovernanceSupplierUser(w http.ResponseWriter, r *http
 		writeErr(w, http.StatusBadRequest, cErr.Error())
 		return
 	}
-	writeOK(w, created)
+	finalUser, ok := s.applyQuotaOnUserSave(w, r, actor, created, req.Quota, true)
+	if !ok {
+		return
+	}
+	writeOK(w, finalUser)
 }
 
 func (s *Server) handleResetGovernanceSupplierPassword(w http.ResponseWriter, r *http.Request) {

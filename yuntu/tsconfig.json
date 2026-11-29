@@ -1,0 +1,23 @@
+{
+  "extends": "./tools/configs/tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@client/*": [
+        "./src/client/*"
+      ],
+      "@shared/*": [
+        "./src/shared/*"
+      ]
+    }
+  },
+  "include": [
+    "src/**/*.ts",
+    "src/**/*.tsx",
+    "tools/configs/*.ts"
+  ],
+  "exclude": [
+    "node_modules",
+    "tools/build",
+    ".local"
+  ]
+}

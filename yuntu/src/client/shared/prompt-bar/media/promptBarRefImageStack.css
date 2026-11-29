@@ -1,0 +1,326 @@
+.prompt-ref-deck {
+  --ref-width: clamp(36px, 12vw, 46px);
+  --ref-height: clamp(48px, 16vw, 62px);
+  --ref-gap: 10px;
+  --ref-edge: #cbd5e1;
+  --ref-surface: #f1f5f9;
+  --ref-hover: #e2e8f0;
+  --ref-ink: #475569;
+  --ref-motion: 280ms cubic-bezier(0.22, 1, 0.36, 1);
+  --ref-open: 0;
+  position: relative;
+  display: flex;
+  width: max-content;
+  min-width: var(--ref-width);
+  height: calc(var(--ref-height) + 8px);
+  align-items: center;
+  margin-inline-end: 16px;
+  isolation: isolate;
+}
+
+.dark .prompt-ref-deck {
+  --ref-edge: #494d54;
+  --ref-surface: #292d32;
+  --ref-hover: #383d43;
+  --ref-ink: #d5d9df;
+}
+
+@media (min-width: 640px) {
+  .prompt-ref-deck {
+    --ref-width: 50px;
+    --ref-height: 66px;
+    margin-inline-end: 18px;
+  }
+}
+
+.prompt-ref-slot {
+  position: relative;
+  width: var(--ref-width);
+  height: var(--ref-height);
+  transition: width var(--ref-motion);
+}
+
+.prompt-ref-slot:first-child {
+  z-index: 1;
+}
+
+.prompt-ref-slot:nth-child(2) {
+  width: calc(7px + var(--ref-open) * (var(--ref-width) + var(--ref-gap) - 7px));
+}
+
+.prompt-ref-tile,
+.prompt-ref-empty {
+  width: var(--ref-width);
+  height: var(--ref-height);
+  transform: rotate(-7deg);
+  transition: transform var(--ref-motion);
+}
+
+.prompt-ref-slot:nth-child(2) .prompt-ref-tile {
+  transform: translateX(calc(5px - var(--ref-width) + var(--ref-open) * (var(--ref-width) + var(--ref-gap) - 5px)))
+    rotate(calc(7deg - 4deg * var(--ref-open)));
+  pointer-events: none;
+}
+
+.prompt-ref-card {
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--ref-edge);
+  border-radius: 7px;
+  background: var(--ref-surface);
+  color: var(--ref-ink);
+  box-shadow: 0 2px 5px rgb(0 0 0 / 12%);
+}
+
+.prompt-ref-empty {
+  cursor: pointer;
+  transition: transform var(--ref-motion), background-color 160ms ease, border-color 160ms ease;
+}
+
+.prompt-ref-empty:is(:hover, :focus-visible),
+[data-reference-dragging] .prompt-ref-empty {
+  transform: rotate(0deg) translateY(-2px);
+  border-color: var(--ref-ink);
+  background: var(--ref-hover);
+}
+
+.prompt-ref-empty:active {
+  transform: scale(0.95);
+}
+
+.prompt-ref-empty:disabled {
+  cursor: wait;
+}
+
+.prompt-ref-preview {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  cursor: zoom-in;
+}
+
+.prompt-ref-action {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--ref-edge);
+  border-radius: 999px;
+  background: var(--ref-surface);
+  color: var(--ref-ink);
+  cursor: pointer;
+  box-shadow: 0 1px 4px rgb(0 0 0 / 20%);
+  transition: background-color 160ms ease, transform var(--ref-motion), opacity 160ms ease;
+}
+
+.prompt-ref-action:hover {
+  background: var(--ref-hover);
+}
+
+.prompt-ref-gallery {
+  bottom: 0;
+  left: -4px;
+  height: 23px;
+  width: 23px;
+}
+
+.prompt-ref-add-slot {
+  align-self: stretch;
+  position: relative;
+  width: calc(var(--ref-open) * (var(--ref-width) + var(--ref-gap)));
+  transition: width var(--ref-motion);
+}
+
+.prompt-ref-add {
+  left: calc(var(--ref-add-offset, -18px) + var(--ref-open) * (var(--ref-gap) - var(--ref-add-offset, -18px)));
+  bottom: calc(4px * var(--ref-open));
+  width: calc(23px + var(--ref-open) * (var(--ref-width) - 23px));
+  height: calc(23px + var(--ref-open) * (var(--ref-height) - 23px));
+  border-radius: calc(12px - 5px * var(--ref-open));
+  transform: rotate(calc(-7deg * var(--ref-open)));
+  transition: left var(--ref-motion), bottom var(--ref-motion), width var(--ref-motion),
+    height var(--ref-motion), border-radius var(--ref-motion), transform var(--ref-motion),
+    background-color 160ms ease;
+}
+
+.prompt-ref-remove {
+  top: -6px;
+  right: -6px;
+  width: 21px;
+  height: 21px;
+  opacity: 0;
+  transform: scale(0.8);
+  pointer-events: none;
+}
+
+.prompt-ref-tile:is(:hover, :focus-within) .prompt-ref-remove {
+  opacity: 1;
+  transform: scale(1);
+  pointer-events: auto;
+}
+
+.prompt-ref-deck:has(:focus-visible) {
+  --ref-open: 1;
+}
+
+.prompt-ref-deck:has(:focus-visible) .prompt-ref-slot:nth-child(2) .prompt-ref-tile {
+  pointer-events: auto;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .prompt-ref-deck:hover {
+    --ref-open: 1;
+  }
+
+  .prompt-ref-deck:hover .prompt-ref-slot:nth-child(2) .prompt-ref-tile {
+    pointer-events: auto;
+  }
+
+  .prompt-ref-deck:hover .prompt-ref-slot:first-child .prompt-ref-tile {
+    transform: rotate(-3deg);
+  }
+}
+
+@media (pointer: coarse) {
+  .prompt-ref-deck:has(.prompt-ref-slot:nth-child(2)) {
+    --ref-open: 1;
+  }
+
+  .prompt-ref-slot:nth-child(2) .prompt-ref-tile {
+    pointer-events: auto;
+  }
+
+  .prompt-ref-slot .prompt-ref-remove {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+}
+
+.prompt-ref-deck button:focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompt-ref-deck :is(.prompt-ref-slot, .prompt-ref-tile, .prompt-ref-empty, .prompt-ref-action, .prompt-ref-add-slot) {
+    transition: none;
+  }
+}
+
+.prompt-ref-frame-row {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  overflow-x: auto;
+  padding: 8px;
+  scrollbar-width: thin;
+}
+
+.prompt-ref-frame-row .prompt-ref-deck {
+  flex-shrink: 0;
+  margin-inline-end: 12px;
+}
+
+.prompt-ref-documents {
+  margin-block-end: 16px;
+}
+
+.prompt-ref-document-name {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + 4px);
+  width: var(--ref-width);
+  text-align: center;
+}
+
+.prompt-ref-slot:nth-child(2) .prompt-ref-document-name {
+  margin-inline-start: var(--ref-gap);
+  opacity: var(--ref-open);
+  pointer-events: none;
+}
+
+.prompt-ref-frame-pair .prompt-ref-tile {
+  margin-inline-end: 12px;
+}
+
+.prompt-ref-frame-slot {
+  flex: none;
+  width: var(--ref-width);
+  transition: width var(--ref-motion);
+}
+
+.prompt-ref-frame-slot:first-child {
+  z-index: 1;
+}
+
+.prompt-ref-frame-slot + .prompt-ref-frame-slot {
+  --ref-peek: 8px;
+  width: calc(var(--ref-peek) + var(--ref-open) * (var(--ref-width) + var(--ref-gap) - var(--ref-peek)));
+}
+
+.prompt-ref-frame-slot + .prompt-ref-frame-slot .prompt-ref-tile {
+  transform: translateX(calc(var(--ref-peek) - var(--ref-width) + var(--ref-open) * (var(--ref-width) + var(--ref-gap) - var(--ref-peek))))
+    rotate(calc(var(--ref-frame-tilt, 1) * (7deg - 4deg * var(--ref-open))));
+}
+
+.prompt-ref-frame-slot:nth-child(odd) {
+  --ref-frame-tilt: -1;
+}
+
+.prompt-ref-frame-row .prompt-ref-tile:is(:hover, :focus-within) {
+  z-index: 1;
+}
+
+.prompt-ref-caption {
+  position: absolute;
+  inset-inline: 1px;
+  bottom: 4px;
+  color: inherit;
+  text-align: center;
+  font-size: 10px;
+  line-height: 13px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.prompt-ref-preview .prompt-ref-caption {
+  inset-inline: 0;
+  bottom: 0;
+  padding-block: 6px 3px;
+  background: linear-gradient(transparent, rgb(0 0 0 / 78%));
+  color: white;
+}
+
+.prompt-ref-add .prompt-ref-caption {
+  opacity: var(--ref-open);
+  transition: opacity var(--ref-motion);
+}
+
+.prompt-ref-sequence {
+  --ref-add-offset: -8px;
+}
+
+.prompt-ref-sequence .prompt-ref-add {
+  z-index: 3;
+}
+
+@media (pointer: coarse) {
+  .prompt-ref-sequence {
+    --ref-open: 1;
+  }
+
+  .prompt-ref-frame-row .prompt-ref-remove {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .prompt-ref-frame-slot,
+  .prompt-ref-add .prompt-ref-caption {
+    transition: none;
+  }
+}

@@ -1,0 +1,302 @@
+package relay
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+
+	"beike.local/cloud/src/backend/internal/auth"
+	"beike.local/cloud/src/backend/internal/config"
+	"beike.local/cloud/src/backend/internal/gateway"
+	"beike.local/cloud/src/backend/internal/platform/database"
+	dbrelay "beike.local/cloud/src/backend/internal/platform/database/relay"
+)
+
+// EnterpriseUserID 返回企业用户在云图库中的确定性 User ID。
+func EnterpriseUserID(aigcID int64) string {
+	return fmt.Sprintf("ent_u_%d", aigcID)
+}
+
+// EnterpriseWorkspaceID 返回企业用户在云图工作区的确定性隔离目录名。
+func EnterpriseWorkspaceID(aigcID int64) string {
+	return fmt.Sprintf("ent_ws_%d", aigcID)
+}
+
+// EnterpriseKeyID 返回企业用户在云图积分账本中的确定性 PlatformKey ID。
+func EnterpriseKeyID(aigcID int64) string {
+	return fmt.Sprintf("ent_key_%d", aigcID)
+}
+
+func enterpriseKeyCredential(cfg config.Config, aigcID int64) (keyID, keyHash, keyPrefix string) {
+	keyID = EnterpriseKeyID(aigcID)
+	raw := fmt.Sprintf("sk-bk-ent-%d-%s", aigcID, auth.SecretMaterial(cfg))
+	sum := sha256.Sum256([]byte(raw))
+	keyHash = hex.EncodeToString(sum[:])
+	keyPrefix = fmt.Sprintf("ent_%d", aigcID)
+	return keyID, keyHash, keyPrefix
+}
+
+func ensureEnterpriseEmail(identity *config.EnterpriseIdentity) string {
+	if identity == nil {
+		return ""
+	}
+	u := strings.TrimSpace(identity.Username)
+	if u == "" {
+		return fmt.Sprintf("emp_%d@internal.beike", identity.AIGCUserID)
+	}
+	if strings.Contains(u, "@") {
+		return u
+	}
+	return u + "@internal.beike"
+}
+
+// SyncEnterpriseUser 将 AIGC 管理平台的用户开通状态与有限 AI 总额幂等同步至云图账本。
+func SyncEnterpriseUser(ctx context.Context, cfg config.Config, identity *config.EnterpriseIdentity) (dbrelay.EnterpriseAccountSnapshot, error) {
+	if identity == nil || identity.AIGCUserID <= 0 {
+		return dbrelay.EnterpriseAccountSnapshot{}, errors.New("无效的企业用户身份")
+	}
+	if strings.TrimSpace(cfg.SQLiteFile()) == "" {
+		return dbrelay.EnterpriseAccountSnapshot{}, errors.New("云图数据库路径未配置")
+	}
+	db, err := database.OpenRequired(cfg.SQLiteFile())
+	if err != nil {
+		return dbrelay.EnterpriseAccountSnapshot{}, err
+	}
+	defer db.Close()
+
+	uid := strings.TrimSpace(identity.YuntuUserID)
+	if uid == "" {
+		uid = EnterpriseUserID(identity.AIGCUserID)
+	}
+	wsID := strings.TrimSpace(identity.WorkspaceID)
+	if wsID == "" {
+		wsID = EnterpriseWorkspaceID(identity.AIGCUserID)
+	}
+	keyID, keyHash, keyPrefix := enterpriseKeyCredential(cfg, identity.AIGCUserID)
+	if strings.TrimSpace(identity.YuntuKeyID) != "" {
+		keyID = strings.TrimSpace(identity.YuntuKeyID)
+	}
+	nickname := strings.TrimSpace(identity.Nickname)
+	if nickname == "" {
+		nickname = strings.TrimSpace(identity.Username)
+	}
+	return dbrelay.SyncEnterpriseAccount(
+		ctx,
+		db,
+		uid,
+		ensureEnterpriseEmail(identity),
+		nickname,
+		wsID,
+		keyID,
+		keyHash,
+		keyPrefix,
+		identity.YuntuEnabled,
+		identity.AiQuotaMicros,
+	)
+}
+
+// GetEnterpriseUserQuota 查询企业账号当前累计已用微积分与在途预扣微积分。
+func GetEnterpriseUserQuota(ctx context.Context, cfg config.Config, aigcUserID int64) (usedMicros, reservedMicros int64, ok bool) {
+	if aigcUserID <= 0 || strings.TrimSpace(cfg.SQLiteFile()) == "" {
+		return 0, 0, false
+	}
+	db, err := database.OpenRequired(cfg.SQLiteFile())
+	if err != nil {
+		return 0, 0, false
+	}
+	defer db.Close()
+	return dbrelay.ReadEnterpriseKeySummary(ctx, db, EnterpriseKeyID(aigcUserID))
+}
+
+// ConsumeEnterpriseUserQuota 从 AIGC 管理平台接口或内部 Agent 调用中实时校验并扣减统一 AI 额度。
+func ConsumeEnterpriseUserQuota(
+	ctx context.Context,
+	cfg config.Config,
+	identity *config.EnterpriseIdentity,
+	amountMicros int64,
+	opID, modelID, note string,
+) error {
+	if _, err := SyncEnterpriseUser(ctx, cfg, identity); err != nil {
+		return err
+	}
+	db, err := database.OpenRequired(cfg.SQLiteFile())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	uid := strings.TrimSpace(identity.YuntuUserID)
+	if uid == "" {
+		uid = EnterpriseUserID(identity.AIGCUserID)
+	}
+	keyID := EnterpriseKeyID(identity.AIGCUserID)
+	return dbrelay.ConsumeEnterpriseQuota(ctx, db, uid, keyID, amountMicros, opID, modelID, note)
+}
+
+func normalizeEnterpriseProtocol(raw, baseURL string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "gemini", "google":
+		return "gemini"
+	case "anthropic", "claude":
+		return "anthropic"
+	case "volc_ark", "ark", "volcengine", "doubao":
+		return "ark"
+	case "kling":
+		return "kling"
+	case "vidu":
+		return "vidu"
+	case "sandai_cn", "openai", "openai_relay", "openai_official", "sora":
+		return "openai"
+	default:
+		lowURL := strings.ToLower(strings.TrimSpace(baseURL))
+		if strings.Contains(lowURL, "volces.com") || strings.Contains(lowURL, "volcengine") || strings.Contains(lowURL, "ark.") {
+			return "ark"
+		}
+		if strings.Contains(lowURL, "anthropic") {
+			return "anthropic"
+		}
+		if strings.Contains(lowURL, "generativelanguage.googleapis") {
+			return "gemini"
+		}
+		return "openai"
+	}
+}
+
+// SyncEnterpriseChannels 从 AIGC 管理平台共享站点池全量同步通道与模型绑定至云图算力调度器。
+func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
+	if cfg.Enterprise == nil || strings.TrimSpace(cfg.SQLiteFile()) == "" {
+		return nil
+	}
+	sites, catalogModels, err := cfg.Enterprise.ListSharedChannels(ctx)
+	if err != nil {
+		return err
+	}
+	db, err := database.OpenRequired(cfg.SQLiteFile())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	if err := EnsureCatalogPricesSeeded(ctx, db, cfg.Root); err != nil {
+		return err
+	}
+
+	modelModality := make(map[string]string, len(catalogModels))
+	enabledModels := make(map[string]bool, len(catalogModels))
+	peStates := make(map[string]bool, len(catalogModels))
+	for _, m := range catalogModels {
+		key := strings.ToLower(strings.TrimSpace(m.ModelID))
+		if key == "" {
+			continue
+		}
+		if norm := NormalizeModality(m.Modality); norm != "" {
+			modelModality[key] = norm
+		}
+		enabledModels[key] = m.Enabled
+		peStates[key] = m.PEEnabled
+	}
+	if len(peStates) > 0 {
+		gateway.SetModelPEStates(peStates)
+	}
+	for modelID, en := range enabledModels {
+		enInt := 0
+		if en {
+			enInt = 1
+		}
+		_, _ = db.ExecContext(ctx, `UPDATE "ModelPrice" SET "enabled" = ? WHERE LOWER("modelId") = ?`, enInt, modelID)
+	}
+
+	rows := make([]dbrelay.SharedChannelRow, 0, len(sites))
+	for _, site := range sites {
+		baseURL := strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
+		apiKey := strings.TrimSpace(site.APIKey)
+		if !site.Enabled || baseURL == "" || apiKey == "" {
+			continue
+		}
+		chID := fmt.Sprintf("ent_site_%d", site.ID)
+		encodedKeys, _ := json.Marshal([]string{apiKey})
+		keysRef, err := auth.StoreChannelCredential(cfg, chID, baseURL, auth.ChannelKeyPool, string(encodedKeys))
+		if err != nil {
+			return err
+		}
+
+		priority := site.Priority
+		if priority <= 0 {
+			priority = 100
+		}
+		// 统一兼容多模态、生图、生视频模型 ID：同时保留别名映射与原始模型标识。
+		candidateModels := make([]string, 0, len(site.SupportedModels)+len(site.ModelMapping))
+		seenRaw := map[string]bool{}
+		for _, m := range site.SupportedModels {
+			trimmed := strings.TrimSpace(m)
+			if trimmed != "" && !seenRaw[strings.ToLower(trimmed)] {
+				seenRaw[strings.ToLower(trimmed)] = true
+				candidateModels = append(candidateModels, trimmed)
+			}
+		}
+		for k := range site.ModelMapping {
+			trimmed := strings.TrimSpace(k)
+			if trimmed != "" && !seenRaw[strings.ToLower(trimmed)] {
+				seenRaw[strings.ToLower(trimmed)] = true
+				candidateModels = append(candidateModels, trimmed)
+			}
+		}
+		if site.AllowAnyModel {
+			for _, m := range catalogModels {
+				trimmed := strings.TrimSpace(m.ModelID)
+				if m.Enabled && trimmed != "" && !seenRaw[strings.ToLower(trimmed)] {
+					seenRaw[strings.ToLower(trimmed)] = true
+					candidateModels = append(candidateModels, trimmed)
+				}
+			}
+		}
+
+		bindings := make([]dbrelay.SharedBindingRow, 0, len(candidateModels))
+		seenBinding := map[string]bool{}
+		for _, rawModel := range candidateModels {
+			fallbackMod := modelModality[strings.ToLower(rawModel)]
+			canonical, mod := CanonicalizeModelID(cfg.Root, rawModel, fallbackMod)
+			if canonical == "" {
+				canonical = rawModel
+			}
+			canonKey := strings.ToLower(strings.TrimSpace(canonical))
+			if len(enabledModels) > 0 && !enabledModels[canonKey] {
+				continue
+			}
+			if mod == "" {
+				mod = "multimodal"
+			}
+			upstream := rawModel
+			if mapped := strings.TrimSpace(site.ModelMapping[rawModel]); mapped != "" {
+				upstream = mapped
+			}
+			dedupeKey := mod + "|" + strings.ToLower(canonical)
+			if seenBinding[dedupeKey] {
+				continue
+			}
+			seenBinding[dedupeKey] = true
+			bindings = append(bindings, dbrelay.SharedBindingRow{
+				ID:               fmt.Sprintf("ent_b_%d_%s_%s", site.ID, mod, canonical),
+				CanonicalModelID: canonical,
+				UpstreamModelID:  upstream,
+				Modality:         mod,
+			})
+		}
+
+		rows = append(rows, dbrelay.SharedChannelRow{
+			ID:       chID,
+			Name:     fmt.Sprintf("[平台共享] %s", strings.TrimSpace(site.Name)),
+			Protocol: normalizeEnterpriseProtocol(site.ProtocolMode, baseURL),
+			BaseURL:  baseURL,
+			KeysRef:  keysRef,
+			Priority: priority,
+			Enabled:  true,
+			Bindings: bindings,
+		})
+	}
+	return dbrelay.UpsertEnterpriseChannels(ctx, db, rows)
+}

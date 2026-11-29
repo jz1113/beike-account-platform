@@ -1,0 +1,241 @@
+[data-native-canvas-world] {
+  --canvas-edge-idle: #737373;
+  --canvas-edge-mid: #646464;
+  --canvas-edge-active: #404040;
+  --canvas-guide-stroke: #646464;
+}
+
+.dark [data-native-canvas-world] {
+  --canvas-edge-idle: #a3a3a3;
+  --canvas-edge-mid: #c9c9c9;
+  --canvas-edge-active: #ededed;
+  --canvas-guide-stroke: #bcbcbc;
+}
+
+.canvas-selection-frame,
+.canvas-group-frame {
+  box-sizing: border-box;
+  border-radius: 12px;
+}
+
+.canvas-selection-frame {
+  border: 1px dashed color-mix(in srgb, #52525b 70%, transparent);
+  background: color-mix(in srgb, #71717a 7%, transparent);
+}
+
+.dark .canvas-selection-frame {
+  border-color: color-mix(in srgb, #d4d4d8 65%, transparent);
+  background-color: color-mix(in srgb, #d4d4d8 8%, transparent);
+}
+
+.canvas-group-frame {
+  --group-accent: var(--canvas-group-accent, #71717a);
+  --group-ink: #45454d;
+  --group-fill: color-mix(in srgb, var(--group-accent) 11%, transparent);
+  --group-border: color-mix(in srgb, var(--group-accent) 40%, #71717a30);
+  --group-active-border: color-mix(in srgb, var(--group-accent) 60%, #52525b);
+  border: 1px solid var(--group-border);
+  background: var(--group-fill);
+}
+
+.dark .canvas-group-frame {
+  --group-accent: var(--canvas-group-accent, #b0b0b5);
+  --group-ink: #d4d4d8;
+  --group-fill: color-mix(in srgb, var(--group-accent) 13%, transparent);
+  --group-border: color-mix(in srgb, var(--group-accent) 37%, #ffffff0a);
+  --group-active-border: color-mix(in srgb, var(--group-accent) 75%, #fff);
+}
+
+.canvas-group-frame[data-active="true"] {
+  border-color: var(--group-active-border);
+}
+
+.canvas-group-heading {
+  position: absolute;
+  inset: 5px auto auto 8px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: calc(100% - 16px);
+  color: var(--group-ink);
+}
+
+.canvas-group-heading > button {
+  pointer-events: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  white-space: nowrap;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.canvas-group-heading > [data-group-label] {
+  min-width: 0;
+  font-size: 12px;
+}
+
+.canvas-group-heading svg {
+  flex: none;
+}
+
+[data-node-multi-selected] {
+  --canvas-node-selection-width: 1px;
+}
+
+[data-node-multi-selected] .canvas-node-toolbar {
+  display: none;
+}
+
+[data-compact-port]:not(:hover, :focus-visible) > span {
+  width: 22px;
+  height: 22px;
+  border-width: 1px;
+  opacity: 0.85;
+}
+
+[data-compact-port]:not(:hover, :focus-visible) > span > svg {
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.5;
+}
+
+.canvas-selection-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  max-width: calc(100% - 24px);
+  border-radius: 20px;
+  user-select: none;
+}
+
+.canvas-selection-toolbar button,
+.canvas-group-heading button {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+:is(.canvas-selection-toolbar, .canvas-group-heading) button:is(:hover, [aria-expanded="true"]):not(:disabled) {
+  background-color: color-mix(in srgb, currentColor 10%, transparent);
+}
+
+:is(.canvas-selection-toolbar, .canvas-group-heading) button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: -2px;
+}
+
+:is(.canvas-selection-toolbar, .canvas-group-heading) button:disabled {
+  cursor: default;
+  opacity: 0.42;
+}
+
+.canvas-selection-toolbar button > svg {
+  flex: none;
+}
+
+.canvas-selection-toolbar > button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-width: 32px;
+  min-height: 32px;
+  padding-inline: 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+}
+
+.canvas-selection-count {
+  padding-inline: 9px 7px;
+  color: #52525b;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.dark .canvas-selection-count {
+  color: #b5b5be;
+}
+
+.canvas-selection-divider {
+  width: 1px;
+  height: 16px;
+  flex: none;
+  background: color-mix(in srgb, currentColor 15%, transparent);
+}
+
+.canvas-selection-panel {
+  position: absolute;
+  display: grid;
+  gap: 2px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid #e4e4e7;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+}
+
+.dark .canvas-selection-panel {
+  border-color: #ffffff1a;
+  background: #202022;
+  box-shadow: 0 10px 24px rgb(0 0 0 / 42%);
+}
+
+.canvas-selection-panel > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 5px 8px;
+  text-align: start;
+  line-height: 1.3;
+  border-radius: 7px;
+}
+
+.canvas-selection-panel-divider {
+  height: 1px;
+  margin: 2px 4px;
+  background: color-mix(in srgb, currentColor 13%, transparent);
+}
+
+.canvas-group-palette {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  padding: 6px;
+}
+
+.canvas-group-palette > button {
+  justify-content: center;
+  min-height: 32px;
+  padding: 3px;
+}
+
+.canvas-group-swatch {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border: 1px solid #17171a28;
+  border-radius: 50%;
+  color: #18181b;
+}
+
+.dark .canvas-group-swatch {
+  border-color: #ffffff42;
+}
+
+.canvas-group-palette .canvas-group-swatch {
+  width: 23px;
+  height: 23px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .canvas-selection-toolbar button,
+  .canvas-group-heading button {
+    transition: none;
+  }
+}

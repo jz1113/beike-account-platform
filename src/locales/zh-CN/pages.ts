@@ -1,5 +1,5 @@
 export default {
-  'pages.layouts.userLayout.title': '贝壳AIGC内容管理平台',
+  'pages.layouts.userLayout.title': '贝壳AGI',
   'pages.login.accountLogin.tab': '账户密码登录',
   'pages.login.failure': '登录失败，请重试！',
   'pages.login.success': '登录成功！',

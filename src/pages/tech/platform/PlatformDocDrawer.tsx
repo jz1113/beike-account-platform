@@ -168,7 +168,7 @@ export const PlatformDocDrawer: React.FC<PlatformDocDrawerProps> = ({
     try {
       const fname =
         docPreview?.filename ||
-        `贝壳AIGC_${meta.title.replace(/[·\s]/g, '')}_对接文档${masked ? '_脱敏版' : ''}.md`;
+        `贝壳AGI_${meta.title.replace(/[·\s]/g, '')}_对接文档${masked ? '_脱敏版' : ''}.md`;
       await novelApi.downloadPlatformPullDoc(bizLine, fname, masked);
       message.success(`已下载 ${fname}`);
     } catch (err) {

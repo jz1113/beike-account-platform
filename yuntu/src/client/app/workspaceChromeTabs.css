@@ -1,0 +1,293 @@
+/* 创作端与管理后台 100% 同源的 Chrome 底部贴合式多标签页样式 */
+.beike-chrome-strip {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+  padding-inline: 8px 6px;
+}
+
+.beike-chrome-scroll {
+  display: flex;
+  align-items: flex-end;
+  gap: 0;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding-inline: 12px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+.beike-chrome-scroll.is-sorting {
+  cursor: default;
+  user-select: none;
+}
+
+.beike-chrome-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.beike-chrome-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 1 208px;
+  min-width: 118px;
+  max-width: 232px;
+  height: 42px;
+  margin-top: auto;
+  padding-inline: 6px 8px;
+  border-radius: 10px 10px 0 0;
+  color: #475569;
+  user-select: none;
+  cursor: default;
+  will-change: transform;
+  transition: color 0.14s ease;
+}
+
+@media (min-width: 1536px) {
+  .beike-chrome-tab {
+    height: 44px;
+  }
+}
+
+/* Chrome Refresh 非激活内缩圆角胶囊背景，远离底部 4px 以避免与相邻激活裙边相撞 */
+.beike-chrome-tab:not(.is-active)::before {
+  content: '';
+  position: absolute;
+  inset: 4px 3px;
+  border-radius: 8px;
+  background: #dfe5ee;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    background-color 0.14s ease;
+}
+
+/* 非激活标签右侧 Chrome 细竖线（通过 opacity 平滑显隐，避免切硬边闪烁） */
+.beike-chrome-tab:not(.is-active)::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 1px;
+  height: 16px;
+  background: #cbd5e1;
+  opacity: 1;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+
+.beike-chrome-tab:not(.is-active):hover::after,
+.beike-chrome-tab.is-before-active::after,
+.beike-chrome-tab.is-dragging::after,
+.beike-chrome-tab.is-settling::after,
+.beike-chrome-tab:last-child::after,
+.beike-chrome-tab:has(+ .beike-chrome-tab:hover)::after,
+.beike-chrome-tab:has(+ .beike-chrome-tab.is-dragging)::after,
+.beike-chrome-tab:has(+ .beike-chrome-tab.is-settling)::after {
+  opacity: 0;
+}
+
+.beike-chrome-tab:not(.is-active):hover {
+  color: #0f172a;
+}
+
+.beike-chrome-tab:not(.is-active):hover::before {
+  opacity: 1;
+}
+
+.beike-chrome-tab.is-active {
+  z-index: 2;
+  background: #ffffff;
+  color: #0f172a;
+  filter: drop-shadow(0 -1px 2px rgba(15, 23, 42, 0.05));
+}
+
+/* Chrome 标志性底部左右外扩平滑反圆角裙边 */
+.beike-chrome-tab.is-active::before,
+.beike-chrome-tab.is-active::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  width: 10px;
+  height: 10px;
+  pointer-events: none;
+}
+
+.beike-chrome-tab.is-active::before {
+  left: -10px;
+  background: radial-gradient(circle at 0 0, transparent 10px, #ffffff 10.5px);
+}
+
+.beike-chrome-tab.is-active::after {
+  right: -10px;
+  background: radial-gradient(circle at 100% 0, transparent 10px, #ffffff 10.5px);
+}
+
+/* 拖拽与归位阶段保持 100% 不透明，防止反圆角裙边与底色叠加穿帮 */
+.beike-chrome-tab.is-active.is-dragging,
+.beike-chrome-tab.is-active.is-settling {
+  z-index: 8;
+  opacity: 1;
+  filter: drop-shadow(0 -1px 3px rgba(15, 23, 42, 0.08));
+}
+
+.beike-chrome-tab:not(.is-active).is-dragging,
+.beike-chrome-tab:not(.is-active).is-settling {
+  z-index: 7;
+  color: #0f172a;
+}
+
+.beike-chrome-tab:not(.is-active).is-dragging::before,
+.beike-chrome-tab:not(.is-active).is-settling::before {
+  opacity: 1;
+  background: #dce4ef;
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.12);
+}
+
+.beike-chrome-tab-main {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0 6px 0 10px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-size: var(--shell-tab-font, 14px);
+  font-weight: 500;
+  line-height: 1;
+  cursor: default;
+  white-space: nowrap;
+}
+
+.beike-chrome-tab.is-active .beike-chrome-tab-main {
+  font-weight: 600;
+}
+
+.beike-chrome-tab-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+
+.beike-chrome-tab-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.beike-chrome-tab-close {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: #64748b;
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background-color 0.12s ease,
+    color 0.12s ease;
+}
+
+.beike-chrome-tab-close:hover {
+  background: rgba(15, 23, 42, 0.08);
+  color: #0f172a;
+}
+
+.beike-chrome-tab.is-active .beike-chrome-tab-close:hover {
+  background: #f1f5f9;
+}
+
+html.dark .beike-chrome-tab,
+.dark .beike-chrome-tab {
+  color: #a1a1aa;
+}
+
+html.dark .beike-chrome-tab:not(.is-active)::before,
+.dark .beike-chrome-tab:not(.is-active)::before {
+  background: rgba(255, 255, 255, 0.09);
+}
+
+html.dark .beike-chrome-tab:not(.is-active)::after,
+.dark .beike-chrome-tab:not(.is-active)::after {
+  background: rgba(255, 255, 255, 0.14);
+}
+
+html.dark .beike-chrome-tab:not(.is-active):hover,
+.dark .beike-chrome-tab:not(.is-active):hover {
+  color: #f4f4f5;
+}
+
+html.dark .beike-chrome-tab.is-active,
+.dark .beike-chrome-tab.is-active {
+  background: #1e1f26;
+  color: #ffffff;
+  filter: none;
+}
+
+html.dark .beike-chrome-tab.is-active::before,
+.dark .beike-chrome-tab.is-active::before {
+  background: radial-gradient(circle at 0 0, transparent 10px, #1e1f26 10.5px);
+}
+
+html.dark .beike-chrome-tab.is-active::after,
+.dark .beike-chrome-tab.is-active::after {
+  background: radial-gradient(circle at 100% 0, transparent 10px, #1e1f26 10.5px);
+}
+
+html.dark .beike-chrome-tab.is-active.is-dragging,
+html.dark .beike-chrome-tab.is-active.is-settling,
+.dark .beike-chrome-tab.is-active.is-dragging,
+.dark .beike-chrome-tab.is-active.is-settling {
+  filter: drop-shadow(0 -1px 4px rgba(0, 0, 0, 0.32));
+}
+
+html.dark .beike-chrome-tab:not(.is-active).is-dragging,
+html.dark .beike-chrome-tab:not(.is-active).is-settling,
+.dark .beike-chrome-tab:not(.is-active).is-dragging,
+.dark .beike-chrome-tab:not(.is-active).is-settling {
+  color: #ffffff;
+}
+
+html.dark .beike-chrome-tab:not(.is-active).is-dragging::before,
+html.dark .beike-chrome-tab:not(.is-active).is-settling::before,
+.dark .beike-chrome-tab:not(.is-active).is-dragging::before,
+.dark .beike-chrome-tab:not(.is-active).is-settling::before {
+  opacity: 1;
+  background: #282b36;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.36);
+}
+
+html.dark .beike-chrome-tab-close,
+.dark .beike-chrome-tab-close {
+  color: #a1a1aa;
+}
+
+html.dark .beike-chrome-tab-close:hover,
+html.dark .beike-chrome-tab.is-active .beike-chrome-tab-close:hover,
+.dark .beike-chrome-tab-close:hover,
+.dark .beike-chrome-tab.is-active .beike-chrome-tab-close:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
+}

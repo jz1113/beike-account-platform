@@ -451,6 +451,13 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		if projectKey != "" && projectKey != "global" {
 			scopeType = "project"
 		}
+		if cu := getCurrentUser(r); cu != nil {
+			opID := fmt.Sprintf("agent_media:%d:%d", cu.ID, time.Now().UnixNano())
+			if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), cu, opID, modality, "内部Agent媒体生成"); code != 0 {
+				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+				return msg
+			}
+		}
 		actor := s.actorNameForLog(r)
 		ip := extractClientIP(r)
 		if modality == "image" {
@@ -551,6 +558,13 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusBadRequest, "大模型网关地址未通过安全校验: "+err.Error())
 			return
 		}
+		if cu := getCurrentUser(r); cu != nil {
+			opID := fmt.Sprintf("agent_llm:%d:%d", cu.ID, time.Now().UnixNano())
+			if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), cu, opID, modelName, "内部Agent多轮推理"); code != 0 {
+				writeErr(w, code, msg)
+				return
+			}
+		}
 	}
 	if apiKey == "" {
 		// 模式 B：无大模型网关时的离线智能路由与资产联动预检闭环
@@ -615,7 +629,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		catalogBuf.WriteString("（当前上下文暂无可用的启用 Skill，可直接检索 AI 数据库或只读查询业务快照）\n")
 	}
 
-	sysPrompt := fmt.Sprintf(`你是贝壳AIGC内容管理平台的「内部效能小 Agent」。
+	sysPrompt := fmt.Sprintf(`你是贝壳AGI的「内部效能小 Agent」。
 当前业务上下文：%s（仅允许使用全局通用资产或授权业务项目资产）。
 执行规则：
 1. 若用户指定或意图匹配以下 Skill 目录中的某一项，请先调用 activate_skill(skill_code) 加载其完整规范与已绑定的 AI 数据库资产；

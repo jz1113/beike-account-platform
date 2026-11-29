@@ -16,33 +16,87 @@ import "strings"
 // - biz_auditor:  业务审核运营（所授权子项目下上传、终审、导出与分发）
 // - biz_uploader: 数据上传运营（所授权子项目下录入导入提审）
 
+const MicrosPerAiPoint int64 = 1_000_000
+
 type User struct {
-	ID              int64    `json:"id"`
-	Username        string   `json:"username"`
-	Password        string   `json:"-"`
-	Salt            string   `json:"-"`
-	Nickname        string   `json:"nickname"`
-	Email           string   `json:"email"`
-	Phone           string   `json:"phone"`
-	Department      string   `json:"department"`
-	Title           string   `json:"title"`
-	AvatarColor     string   `json:"avatarColor"`
-	Bio             string   `json:"bio"`
-	Role            string   `json:"role"`
-	BizLine         string   `json:"bizLine"`
-	DeptCode        string   `json:"deptCode"`
-	ProjectScopes   string   `json:"projectScopes"`
-	DeptAllProjects bool     `json:"deptAllProjects"`
-	AllowedProjects []string `json:"allowedProjects"`
-	OrgID           int64    `json:"orgId"`
-	OrgName         string   `json:"orgName"`
-	GroupID         int64    `json:"groupId"`
-	GroupName       string   `json:"groupName"`
-	Status          int      `json:"status"`
-	TokenVersion    int      `json:"-"`
-	MustChangePwd   bool     `json:"mustChangePwd"`
-	LastLoginAt     int64    `json:"lastLoginAt"`
-	CreatedAt       int64    `json:"createdAt"`
+	ID                int64    `json:"id"`
+	Username          string   `json:"username"`
+	Password          string   `json:"-"`
+	Salt              string   `json:"-"`
+	Nickname          string   `json:"nickname"`
+	Email             string   `json:"email"`
+	Phone             string   `json:"phone"`
+	Department        string   `json:"department"`
+	Title             string   `json:"title"`
+	AvatarColor       string   `json:"avatarColor"`
+	Bio               string   `json:"bio"`
+	Role              string   `json:"role"`
+	BizLine           string   `json:"bizLine"`
+	DeptCode          string   `json:"deptCode"`
+	ProjectScopes     string   `json:"projectScopes"`
+	DeptAllProjects   bool     `json:"deptAllProjects"`
+	AllowedProjects   []string `json:"allowedProjects"`
+	OrgID             int64    `json:"orgId"`
+	OrgName           string   `json:"orgName"`
+	GroupID           int64    `json:"groupId"`
+	GroupName         string   `json:"groupName"`
+	Status            int      `json:"status"`
+	TokenVersion      int      `json:"-"`
+	MustChangePwd     bool     `json:"mustChangePwd"`
+	YuntuEnabled      bool     `json:"yuntuEnabled"`
+	HasExplicitYuntu  bool     `json:"-"`
+	AiQuotaMicros     int64    `json:"aiQuotaMicros"`
+	AiQuotaPoints     float64  `json:"aiQuotaPoints"`
+	AiUsedPoints      float64  `json:"aiUsedPoints"`
+	AiReservedPoints  float64  `json:"aiReservedPoints"`
+	AiAvailablePoints float64  `json:"aiAvailablePoints"`
+	LastLoginAt       int64    `json:"lastLoginAt"`
+	CreatedAt         int64    `json:"createdAt"`
+}
+
+// IsExternalSupplier 判断账号是否为外部合作供应商成员
+func (u *User) IsExternalSupplier() bool {
+	if u == nil || u.Role == "admin" {
+		return false
+	}
+	return u.DeptCode == "supplier" || u.BizLine == "quark_supplier" || u.OrgID > 1
+}
+
+// DefaultInitialQuotaMicros 返回各角色默认的有限 AI 算力总额度（微积分）
+func (u *User) DefaultInitialQuotaMicros() int64 {
+	if u == nil {
+		return 0
+	}
+	if u.IsExternalSupplier() {
+		return 0
+	}
+	switch u.Role {
+	case "admin":
+		return 10000 * MicrosPerAiPoint
+	case "biz_lead":
+		return 2000 * MicrosPerAiPoint
+	default:
+		return 500 * MicrosPerAiPoint
+	}
+}
+
+// HydrateQuotaFromRaw 根据数据库原始字段（-1 表示按角色默认规则）计算并填充用户配额展示字段
+func (u *User) HydrateQuotaFromRaw(rawEnabled int, rawMicros int64) {
+	if u == nil {
+		return
+	}
+	if rawEnabled < 0 {
+		u.YuntuEnabled = !u.IsExternalSupplier()
+	} else {
+		u.YuntuEnabled = rawEnabled == 1
+	}
+	if rawMicros < 0 {
+		u.AiQuotaMicros = u.DefaultInitialQuotaMicros()
+	} else {
+		u.AiQuotaMicros = rawMicros
+	}
+	u.AiQuotaPoints = float64(u.AiQuotaMicros) / float64(MicrosPerAiPoint)
+	u.AiAvailablePoints = u.AiQuotaPoints
 }
 
 func DeptProjects(deptCode string) []string {
@@ -1241,17 +1295,23 @@ type BizRuleConfig struct {
 
 // ProjectAiMediaConfig 单个业务子项目默认绑定的 AI 模型与图像/视频输出规格
 type ProjectAiMediaConfig struct {
-	ChatModel        string `json:"chatModel,omitempty"`
-	ImageModel       string `json:"imageModel,omitempty"`
-	ImageResolution  string `json:"imageResolution,omitempty"`  // 1K | 2K | 4K
-	ImageAspectRatio string `json:"imageAspectRatio,omitempty"` // 1:1 | 3:4 | 4:3 | 9:16 | 16:9 | 2:3 | 3:2 | 21:9
-	ImageCustomSize  string `json:"imageCustomSize,omitempty"`  // 可选自定义像素 WxH
-	ImageQuality     string `json:"imageQuality,omitempty"`     // high | medium | low
-	VideoModel       string `json:"videoModel,omitempty"`
-	VideoResolution  string `json:"videoResolution,omitempty"`  // 480P | 720P | 1080P | 4K（magi-2 仅 1080P）
-	VideoAspectRatio string `json:"videoAspectRatio,omitempty"` // 9:16 | 16:9 | 1:1 | 4:3 | 3:4 | 21:9 | adaptive
-	VideoDuration    int    `json:"videoDuration,omitempty"`    // 默认生成时长（秒）
-	VideoAudio       *bool  `json:"videoAudio,omitempty"`       // 是否生成原生音频
+	ChatModel             string `json:"chatModel,omitempty"`
+	ImageModel            string `json:"imageModel,omitempty"`
+	ImageResolution       string `json:"imageResolution,omitempty"`       // 1K | 2K | 4K
+	ImageAspectRatio      string `json:"imageAspectRatio,omitempty"`      // 1:1 | 3:4 | 4:3 | 9:16 | 16:9 | 2:3 | 3:2 | 21:9
+	ImageCustomSize       string `json:"imageCustomSize,omitempty"`       // 可选自定义像素 WxH
+	ImageQuality          string `json:"imageQuality,omitempty"`          // high | medium | low
+	VideoModel            string `json:"videoModel,omitempty"`
+	VideoResolution       string `json:"videoResolution,omitempty"`       // 480P | 720P | 1080P | 4K（magi-2 仅 1080P）
+	VideoAspectRatio      string `json:"videoAspectRatio,omitempty"`      // 9:16 | 16:9 | 1:1 | 4:3 | 3:4 | 21:9 | adaptive
+	VideoDuration         int    `json:"videoDuration,omitempty"`         // 默认生成时长（秒）
+	VideoAudio            *bool  `json:"videoAudio,omitempty"`            // 是否生成原生音频
+	CreativeStudioEnabled *bool  `json:"creativeStudioEnabled,omitempty"` // 是否向该项目成员开放贝壳AGI创作工具（nil 默认开放）
+}
+
+// IsCreativeStudioOpen 返回该项目是否向业务成员开放创作工具（未显式配置时默认 true）。
+func (c ProjectAiMediaConfig) IsCreativeStudioOpen() bool {
+	return c.CreativeStudioEnabled == nil || *c.CreativeStudioEnabled
 }
 
 type BizProjectRegistryItem struct {

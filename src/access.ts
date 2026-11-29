@@ -125,6 +125,8 @@ export default function access(
     canQuarkInternalAudit,
     canQuarkManageOrg,
     canManageBizSuppliers,
+    canManageSupplierAiQuota:
+      isPlatformAdmin || (!isSupplier && role === 'biz_lead'),
     canViewDataCenter:
       isPlatformAdmin ||
       (!isSupplier && role === 'biz_lead' && hasAnyAiEnabledProject),

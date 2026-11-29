@@ -1,21 +1,36 @@
-import { LogoutOutlined, UserOutlined } from '@ant-design/icons';
 import { useQueryClient } from '@tanstack/react-query';
-import { history, useModel } from '@umijs/max';
-import type { MenuProps } from 'antd';
-import { Modal, Spin } from 'antd';
+import { useModel } from '@umijs/max';
+import { Dropdown, Modal, Spin } from 'antd';
 import React, { startTransition, useEffect, useRef, useState } from 'react';
 import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
-import { registerAuthExpiredCleaner, setAuthToken } from '@/requestErrorConfig';
+import { useUnifiedTheme } from '@/hooks/useUnifiedTheme';
+import {
+  registerAuthExpiredCleaner,
+  resolveUnifiedRootUrl,
+  setAuthToken,
+} from '@/requestErrorConfig';
 import { outLogin } from '@/services/ant-design-pro/api';
-import HeaderDropdown from '../HeaderDropdown';
+import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
 import {
   type AccountModalTab,
   AccountProfileModal,
 } from './AccountProfileModal';
+import { ManageAccountCard } from './ManageAccountCard';
 
 type GlobalHeaderRightProps = {
   children?: React.ReactNode;
 };
+
+export const OPEN_MANAGE_ACCOUNT_EVENT = 'beike:open-manage-account';
+
+export function openManageAccountModal(tab: AccountModalTab = 'usage') {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(
+    new CustomEvent<{ tab: AccountModalTab }>(OPEN_MANAGE_ACCOUNT_EVENT, {
+      detail: { tab },
+    }),
+  );
+}
 
 const loginOut = async () => {
   try {
@@ -24,10 +39,11 @@ const loginOut = async () => {
     // 忽略登出异常
   }
   setAuthToken('');
+  clearUnifiedSessionSnapshot();
   Modal.destroyAll();
   clearWorkspaceTabsStorage();
-  if (window.location.pathname !== '/user/login') {
-    history.replace('/user/login');
+  if (typeof window !== 'undefined') {
+    window.location.replace(resolveUnifiedRootUrl('/'));
   }
 };
 
@@ -36,13 +52,57 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
 }) => {
   const { initialState, setInitialState } = useModel('@@initialState');
   const queryClient = useQueryClient();
+  const { isDark, toggleTheme } = useUnifiedTheme();
+  const [dropdownOpen, setDropdownOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
-  const [modalTab, setModalTab] = useState<AccountModalTab>('overview');
+  const [modalTab, setModalTab] = useState<AccountModalTab>('usage');
   const pwdPromptedRef = useRef(false);
+  const snapshotSyncedRef = useRef(false);
+
+  // 快照秒开后，后台静默向服务端校准一次最新用户权限与积分
+  useEffect(() => {
+    const stateAny = initialState as
+      | (typeof initialState & { hydratedFromSnapshot?: boolean })
+      | undefined;
+    if (
+      stateAny?.hydratedFromSnapshot &&
+      !snapshotSyncedRef.current &&
+      initialState?.fetchUserInfo
+    ) {
+      snapshotSyncedRef.current = true;
+      void initialState.fetchUserInfo().then((fresh) => {
+        if (fresh) {
+          startTransition(() => {
+            setInitialState((s) => ({
+              ...s,
+              currentUser: fresh,
+              hydratedFromSnapshot: false,
+            }));
+          });
+        }
+      });
+    }
+  }, [initialState, setInitialState]);
+
+  // 实时把统一主题同步到 ProLayout 顶栏/侧栏配置
+  useEffect(() => {
+    const targetNavTheme = isDark ? 'realDark' : 'light';
+    const curNavTheme = initialState?.settings?.navTheme;
+    if (curNavTheme !== targetNavTheme) {
+      setInitialState((s) => ({
+        ...s,
+        settings: {
+          ...s?.settings,
+          navTheme: targetNavTheme,
+        },
+      }));
+    }
+  }, [isDark, initialState?.settings?.navTheme, setInitialState]);
 
   useEffect(
     () =>
       registerAuthExpiredCleaner(() => {
+        clearUnifiedSessionSnapshot();
         queryClient.clear();
         startTransition(() => {
           setInitialState((s) => ({ ...s, currentUser: undefined }));
@@ -60,56 +120,83 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
     }
   }, [initialState?.currentUser]);
 
+  useEffect(() => {
+    const handleOpen = (event: Event) => {
+      const detail = (event as CustomEvent<{ tab?: AccountModalTab }>).detail;
+      setModalTab(detail?.tab || 'usage');
+      setModalOpen(true);
+    };
+    window.addEventListener(OPEN_MANAGE_ACCOUNT_EVENT, handleOpen);
+    return () =>
+      window.removeEventListener(OPEN_MANAGE_ACCOUNT_EVENT, handleOpen);
+  }, []);
+
   if (!initialState?.currentUser) {
     return <Spin size="small" />;
   }
 
-  const menuItems: MenuProps['items'] = [
-    {
-      key: 'overview',
-      icon: <UserOutlined />,
-      label: '个人中心',
-    },
-    {
-      type: 'divider' as const,
-    },
-    {
-      key: 'logout',
-      icon: <LogoutOutlined />,
-      label: '退出登录',
-    },
-  ];
+  const cu = initialState?.currentUser as
+    | (API.CurrentUser & {
+        role?: string;
+        bizLine?: string;
+        orgId?: number;
+        yuntuEnabled?: boolean;
+        aiAvailablePoints?: number;
+      })
+    | undefined;
+  const avail = Number(cu?.aiAvailablePoints || 0);
+  const pointsText = Number.isInteger(avail)
+    ? `${avail} 积分`
+    : `${avail.toFixed(1)} 积分`;
+  const uidText = String(cu?.userid || '').replace(/^ent_(?:u_)?/, '') || '-';
+  const isSupplier = Boolean(
+    cu &&
+      cu.role !== 'admin' &&
+      (cu.bizLine === 'quark_supplier' || Number(cu.orgId || 0) > 1),
+  );
 
-  const onMenuClick: MenuProps['onClick'] = (event) => {
-    const { key } = event;
-    if (key === 'logout') {
-      setModalOpen(false);
-      Modal.destroyAll();
-      clearWorkspaceTabsStorage();
-      queryClient.clear();
-      startTransition(() => {
-        setInitialState((s) => ({ ...s, currentUser: undefined }));
-      });
-      void loginOut();
-      return;
-    }
-    setModalTab('overview');
-    setModalOpen(true);
+  const handleLogout = () => {
+    setDropdownOpen(false);
+    setModalOpen(false);
+    Modal.destroyAll();
+    clearWorkspaceTabsStorage();
+    clearUnifiedSessionSnapshot();
+    queryClient.clear();
+    startTransition(() => {
+      setInitialState((s) => ({ ...s, currentUser: undefined }));
+    });
+    void loginOut();
   };
 
   return (
     <>
-      <HeaderDropdown
+      <Dropdown
+        open={dropdownOpen}
+        onOpenChange={setDropdownOpen}
+        trigger={['click']}
         placement="bottomRight"
-        menu={{
-          selectedKeys: [],
-          onClick: onMenuClick,
-          items: menuItems,
-        }}
-        arrow
+        popupRender={() => (
+          <ManageAccountCard
+            displayName={cu?.name || '运营用户'}
+            uidText={uidText}
+            avatarSrc={cu?.avatar}
+            role={cu?.role}
+            isSupplier={isSupplier}
+            yuntuEnabled={cu?.yuntuEnabled}
+            pointsText={pointsText}
+            isDark={isDark}
+            onOpenModal={(tab) => {
+              setDropdownOpen(false);
+              setModalTab(tab);
+              setModalOpen(true);
+            }}
+            onToggleTheme={toggleTheme}
+            onLogout={handleLogout}
+          />
+        )}
       >
         {children}
-      </HeaderDropdown>
+      </Dropdown>
       <AccountProfileModal
         open={modalOpen}
         initialTab={modalTab}

@@ -9,15 +9,15 @@ const Settings: ProLayoutProps & {
   contentWidth: 'Fluid',
   fixedHeader: false,
   fixSiderbar: true,
-  siderWidth: 224,
+  siderWidth: 240,
   colorWeak: false,
-  title: '贝壳AIGC内容管理平台',
-  logo: '/logo.png',
+  title: '贝壳AGI',
+  logo: '/manage/logo.png',
   iconfontUrl: '',
   token: {
     header: {
       colorBgHeader: '#eef2f6',
-      heightLayoutHeader: 50,
+      heightLayoutHeader: 52,
     },
   },
 };

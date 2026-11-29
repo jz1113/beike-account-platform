@@ -1,0 +1,74 @@
+# 管理后台独立子域名，由 enable-admin-domain.sh 在证书签发后安装。
+# 主域名已对 /admin 与 /api/admin/ 返回 404，后台只能经由此入口访问。
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __ADMIN_DOMAIN__;
+
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/html;
+        default_type text/plain;
+    }
+    location / {
+        return 301 https://__ADMIN_DOMAIN__$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+    server_name __ADMIN_DOMAIN__;
+    ssl_certificate /etc/letsencrypt/live/__ADMIN_DOMAIN__/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/__ADMIN_DOMAIN__/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    client_max_body_size 16m;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "no-referrer" always;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+    add_header Strict-Transport-Security "max-age=31536000" always;
+
+    # 第一道门：Nginx 二次口令，与后台管理员密码相互独立。
+    auth_basic "Beike Console";
+    auth_basic_user_file /etc/nginx/.htpasswd-admin;
+
+    # 可选第二道门：有固定出口 IP 时取消注释，只放行白名单。
+    # allow 203.0.113.10;
+    # deny all;
+
+    # 后台入口只暴露管理界面、前端资源与管理接口。
+    location = / {
+        return 302 /admin;
+    }
+    location ^~ /api/admin/ {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Beike-Web-User "";
+        proxy_set_header Connection "";
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+    # 其他业务接口与素材不在后台入口开放。
+    location ^~ /api/ {
+        return 404;
+    }
+    location ^~ /storage/ {
+        return 404;
+    }
+    location / {
+        proxy_pass http://127.0.0.1:3000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Beike-Web-User "";
+        proxy_set_header Connection "";
+    }
+}

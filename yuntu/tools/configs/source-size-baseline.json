@@ -1,0 +1,4 @@
+{
+  "comment": "Production source files have no per-file exemptions. The gate excludes localization dictionaries and the generated OpenAPI contract.",
+  "files": {}
+}

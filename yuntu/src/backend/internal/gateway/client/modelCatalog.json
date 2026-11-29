@@ -1,0 +1,1119 @@
+{
+  "retiredMultimodalModels": [
+    "claude-opus-4-8",
+    "deepseek-v4.1-flash",
+    "doubao-seed-2-0-code-preview-260215",
+    "gpt-5.6-luna",
+    "gpt-5.6-luna-2026-07-09",
+    "gpt-5.6-sol",
+    "gpt-5.6-sol-2026-07-09",
+    "gpt-5.6-terra",
+    "gpt-5.6-terra-2026-07-09",
+    "kimi-k3.1-pro-highspeed",
+    "mimo-v2-pro",
+    "mimo-v2.5",
+    "mimo-v2.5-pro",
+    "mimo-v2.6-flash",
+    "mimo-v2.6-pro"
+  ],
+  "retiredImageModels": [
+    "gemini-3-pro-image",
+    "gemini-3.1-flash-image",
+    "gemini-3.1-flash-image-preview",
+    "gemini-3.1-flash-lite-image",
+    "gpt-image-2-all",
+    "nano-banana-lite",
+    "nano-banana-pro",
+    "wan2.7-image",
+    "wan2.7-image-pro"
+  ],
+  "retiredVideoModels": [
+    "gemini-omni-1.1-flash",
+    "grok-imagine-video",
+    "grok-imagine-video-1-5",
+    "grok-imagine-video-1.5",
+    "grok-imagine-video-1.5-preview",
+    "omni-flash-10s",
+    "omni_flash-10s",
+    "veo-3.1-components",
+    "veo3.1-components"
+  ],
+  "models": [
+    {
+      "id": "gpt-image-2.6-flare",
+      "capability": "image",
+      "vendor": "openai",
+      "name": "GPT-Image-2.6 Flare",
+      "shortName": "GPT-Image-2.6 Flare",
+      "adapter": "openai-dalle",
+      "docs": "docs/README.md#models",
+      "badge": "2.6 旗舰",
+      "description": "OpenAI GPT-Image-2.6 Flare 高速生图与多参考图编辑，支持 low/medium/high/xhigh/max（≤4K 8.29MP）",
+      "isPrimary": true,
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low",
+        "xhigh",
+        "max"
+      ],
+      "defaultSize": "1024x1024",
+      "supportEdits": true
+    },
+    {
+      "id": "gpt-image-2.6-sunburst",
+      "capability": "image",
+      "vendor": "openai",
+      "name": "GPT-Image-2.6 Sunburst",
+      "shortName": "GPT-Image-2.6 Sunburst",
+      "adapter": "openai-dalle",
+      "docs": "docs/README.md#models",
+      "badge": "2.6 精绘",
+      "description": "OpenAI GPT-Image-2.6 Sunburst 高精度商业生图与多图编辑，支持 low/medium/high/xhigh/max（≤4K 8.29MP）",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low",
+        "xhigh",
+        "max"
+      ],
+      "defaultSize": "1024x1024",
+      "supportEdits": true
+    },
+    {
+      "id": "gpt-image-2.5-flare",
+      "capability": "image",
+      "vendor": "openai",
+      "name": "GPT-Image-2.5 Flare",
+      "shortName": "GPT-Image-2.5 Flare",
+      "adapter": "openai-dalle",
+      "docs": "docs/README.md#models",
+      "badge": "2.5 旗舰",
+      "description": "OpenAI 新一代生图，支持 low/medium/high/xhigh/max 与最多 16 张参考图编辑",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low",
+        "xhigh",
+        "max"
+      ],
+      "defaultSize": "1024x1024",
+      "supportEdits": true
+    },
+    {
+      "id": "gpt-image-2.5-sunburst",
+      "capability": "image",
+      "vendor": "openai",
+      "name": "GPT-Image-2.5 Sunburst",
+      "shortName": "GPT-Image-2.5 Sunburst",
+      "adapter": "openai-dalle",
+      "docs": "docs/README.md#models",
+      "badge": "2.5",
+      "description": "OpenAI 2.5 高精度生图与编辑通道，支持 low/medium/high/xhigh/max 与最多 16 张参考图",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low",
+        "xhigh",
+        "max"
+      ],
+      "defaultSize": "1024x1024",
+      "supportEdits": true
+    },
+    {
+      "id": "gpt-image-2",
+      "capability": "image",
+      "vendor": "openai",
+      "name": "GPT-Image-2",
+      "shortName": "GPT-Image-2",
+      "adapter": "openai-dalle",
+      "docs": "docs/README.md#models",
+      "description": "OpenAI GPT-Image-2 标准商业生图与多图编辑模型",
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultSize": "1024x1536",
+      "supportEdits": true
+    },
+    {
+      "id": "gemini-nano-banana-2.1",
+      "capability": "image",
+      "vendor": "google",
+      "name": "Nano Banana 2.1",
+      "shortName": "Nano Banana 2.1",
+      "adapter": "gemini-nano",
+      "docs": "docs/README.md#models",
+      "badge": "2.1 主力",
+      "description": "Google Gemini Nano Banana 2.1 高效主力生图与智能修图，支持 1K/2K/4K 与 14 种比例",
+      "isPrimary": true,
+      "supportedQualities": [
+        "high",
+        "medium",
+        "low"
+      ],
+      "defaultSize": "2048x2048",
+      "supportEdits": true
+    },
+    {
+      "id": "minimax-h3-image",
+      "capability": "image",
+      "vendor": "minimax",
+      "name": "MiniMax-H3-Image",
+      "shortName": "MiniMax-H3-Image",
+      "adapter": "minimax-h3-image",
+      "docs": "docs/README.md#models",
+      "description": "MiniMax H3 生图与多参考图编辑",
+      "supportEdits": true
+    },
+    {
+      "id": "seedream-v5.5",
+      "capability": "image",
+      "vendor": "bytedance",
+      "name": "Seedream 5.5",
+      "shortName": "Seedream 5.5",
+      "adapter": "seedream",
+      "docs": "docs/README.md#models",
+      "badge": "即梦旗舰",
+      "description": "字节即梦 Seedream 5.5，支持文生图、多参考图编辑与提示词增强",
+      "defaultSize": "2048x2048",
+      "supportEdits": true
+    },
+    {
+      "id": "doubao-seedream-5-0-flash-260915",
+      "capability": "image",
+      "vendor": "bytedance",
+      "name": "Seedream 5.0 Flash",
+      "shortName": "Seedream 5.0 Flash",
+      "adapter": "seedream",
+      "docs": "docs/README.md#models",
+      "description": "火山方舟 Seedream 5.0 Flash 高速图片生成与编辑模型",
+      "defaultSize": "2048x2048",
+      "supportEdits": true
+    },
+    {
+      "id": "qwen-image-3",
+      "capability": "image",
+      "vendor": "alibaba",
+      "name": "Qwen Image 3",
+      "shortName": "Qwen Image 3",
+      "adapter": "fal",
+      "docs": "docs/README.md#models",
+      "description": "通义千问 Qwen Image 3 文生图与多参考图编辑",
+      "defaultSize": "1024x1024",
+      "supportEdits": true
+    },
+    {
+      "id": "gemini-omni-1.2-flash",
+      "capability": "video",
+      "vendor": "google",
+      "name": "Gemini Omni 1.2 Flash",
+      "shortName": "Omni 1.2 Flash",
+      "adapter": "fal-omni",
+      "docs": "docs/README.md#models",
+      "description": "全模态视频生成 · 文生、首帧、首尾帧、全能参考、编辑和延长",
+      "supportedDurations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supportedResolutions": [
+        "360P",
+        "720P",
+        "1080P",
+        "4K"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16"
+      ],
+      "audioSupport": "prompt_controlled"
+    },
+    {
+      "id": "wan3.0-video",
+      "capability": "video",
+      "vendor": "alibaba",
+      "name": "Wan 3.0",
+      "shortName": "Wan 3.0",
+      "adapter": "wan",
+      "docs": "docs/README.md#models",
+      "badge": "万相旗舰",
+      "description": "通义万相 3.0，统一文生/图生/参考生视频，支持 prompt_extend 提示词扩展",
+      "isPrimary": true,
+      "supportedDurations": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supportedResolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "wan3.0-video-prime",
+      "capability": "video",
+      "vendor": "alibaba",
+      "name": "Wan 3.0 Prime",
+      "shortName": "Wan 3.0 Prime",
+      "adapter": "wan",
+      "docs": "docs/README.md#models",
+      "description": "通义万相 3.0 高速版，支持文生、图生与参考生视频",
+      "supportedDurations": [
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supportedResolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "magi-2",
+      "capability": "video",
+      "vendor": "sandai",
+      "name": "MAGI-2",
+      "shortName": "MAGI-2",
+      "adapter": "sandai",
+      "docs": "docs/README.md#models",
+      "badge": "音画同步",
+      "description": "Sand AI MAGI-2 原生音画同步视频（4-30s 1080P），支持文字、首尾帧、多模态参考与 enhancePrompt",
+      "supportedDurations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supportedResolutions": [
+        "1080P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "kling-4.0",
+      "capability": "video",
+      "vendor": "kuaishou",
+      "name": "Kling 4.0",
+      "shortName": "Kling 4.0",
+      "adapter": "kling",
+      "docs": "docs/README.md#models",
+      "description": "可灵 4.0 文生、图生、全能参考和视频编辑",
+      "supportedDurations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supportedResolutions": [
+        "720P",
+        "1080P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "prompt_controlled"
+    },
+    {
+      "id": "minimax-h3-max",
+      "capability": "video",
+      "vendor": "minimax",
+      "name": "MiniMax-H3-Max",
+      "shortName": "MiniMax-H3-Max",
+      "adapter": "fal-video",
+      "docs": "docs/README.md#models",
+      "description": "MiniMax H3 Max 高质感视频生成，支持 prompt_optimizer 提示词优化",
+      "supportedDurations": [
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supportedResolutions": [
+        "480P",
+        "768P",
+        "1080P"
+      ],
+      "supportedAspectRatios": [
+        "adaptive",
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9"
+      ],
+      "audioSupport": "prompt_controlled"
+    },
+    {
+      "id": "doubao-seedance-2.5-flash",
+      "capability": "video",
+      "vendor": "bytedance",
+      "name": "Seedance 2.5 Flash",
+      "shortName": "Seedance 2.5 Flash",
+      "adapter": "seedance",
+      "docs": "docs/README.md#models",
+      "description": "即梦 Seedance 2.5 Flash，支持首尾帧与图片、视频、音频联合参考",
+      "supportedDurations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supportedResolutions": [
+        "480P",
+        "720P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "doubao-seedance-2.5",
+      "capability": "video",
+      "vendor": "bytedance",
+      "name": "Seedance 2.5",
+      "shortName": "Seedance 2.5",
+      "adapter": "seedance",
+      "docs": "docs/README.md#models",
+      "badge": "最强模型",
+      "description": "即梦 Seedance 2.5 旗舰视频",
+      "isPrimary": true,
+      "supportedDurations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "supportedResolutions": [
+        "480P",
+        "720P",
+        "1080P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "doubao-seedance-2-0-260128",
+      "capability": "video",
+      "vendor": "bytedance",
+      "name": "Seedance 2.0",
+      "shortName": "Seedance 2.0",
+      "adapter": "seedance",
+      "docs": "docs/README.md#models",
+      "badge": "全模态",
+      "description": "即梦 Seedance 2.0 标准全模态视频",
+      "supportedDurations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supportedResolutions": [
+        "480P",
+        "720P",
+        "1080P",
+        "4K"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "doubao-seedance-2-0-fast-260128",
+      "capability": "video",
+      "vendor": "bytedance",
+      "name": "Seedance 2.0 Fast",
+      "shortName": "Seedance 2.0 Fast",
+      "adapter": "seedance",
+      "docs": "docs/README.md#models",
+      "badge": "极速",
+      "description": "即梦 Seedance 2.0 Fast",
+      "supportedDurations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supportedResolutions": [
+        "480P",
+        "720P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "doubao-seedance-2.0-mini",
+      "capability": "video",
+      "vendor": "bytedance",
+      "name": "Seedance 2.0 Mini",
+      "shortName": "Seedance 2.0 Mini",
+      "adapter": "seedance",
+      "docs": "docs/README.md#models",
+      "badge": "性价比",
+      "description": "即梦 Seedance 2.0 mini",
+      "isPrimary": true,
+      "supportedDurations": [
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15
+      ],
+      "supportedResolutions": [
+        "480P",
+        "720P"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4",
+        "21:9",
+        "adaptive"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "viduq4-preview",
+      "capability": "video",
+      "vendor": "vidu",
+      "name": "Vidu Q4",
+      "shortName": "Vidu Q4",
+      "adapter": "vidu",
+      "docs": "docs/README.md#models",
+      "badge": "新世代",
+      "description": "生数 Vidu Q4，首帧、首尾帧与多图参考生视频（支持 is_rec 提示词改写）",
+      "supportedDurations": [
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16
+      ],
+      "supportedResolutions": [
+        "540P",
+        "720P",
+        "1080P",
+        "2K",
+        "4K"
+      ],
+      "supportedAspectRatios": [
+        "16:9",
+        "9:16",
+        "1:1",
+        "4:3",
+        "3:4"
+      ],
+      "audioSupport": "controllable"
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "capability": "multimodal",
+      "vendor": "openai",
+      "name": "GPT-6.2 Sol",
+      "shortName": "GPT-6.2 Sol",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "badge": "旗舰主力",
+      "description": "OpenAI GPT-6.2 Sol 旗舰多模态推理",
+      "isPrimary": true,
+      "isThinking": true
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "capability": "multimodal",
+      "vendor": "openai",
+      "name": "GPT-6.1 Terra",
+      "shortName": "GPT-6.1 Terra",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "isThinking": true
+    },
+    {
+      "id": "gpt-6.1-sol",
+      "capability": "multimodal",
+      "vendor": "openai",
+      "name": "GPT-6.1 Sol",
+      "shortName": "GPT-6.1 Sol",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "isThinking": true
+    },
+    {
+      "id": "gemini-4-neon",
+      "capability": "multimodal",
+      "vendor": "google",
+      "name": "Gemini 4 Neon",
+      "shortName": "Gemini 4 Neon",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "badge": "多模态推理",
+      "isThinking": true
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "capability": "multimodal",
+      "vendor": "google",
+      "name": "Gemini 4 Hydrogen",
+      "shortName": "Gemini 4 Hydrogen",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "isThinking": true
+    },
+    {
+      "id": "gemini-4-argon",
+      "capability": "multimodal",
+      "vendor": "google",
+      "name": "Gemini 4 Argon",
+      "shortName": "Gemini 4 Argon",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "isThinking": true
+    },
+    {
+      "id": "claude-fable-5-2",
+      "capability": "multimodal",
+      "vendor": "anthropic",
+      "name": "Claude Fable 5.2",
+      "shortName": "Claude Fable 5.2",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "badge": "创作编程",
+      "isThinking": true
+    },
+    {
+      "id": "claude-haiku-5-5",
+      "capability": "multimodal",
+      "vendor": "anthropic",
+      "name": "Claude Haiku 5.5",
+      "shortName": "Claude Haiku 5.5",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "isThinking": true
+    },
+    {
+      "id": "grok-4.7",
+      "capability": "multimodal",
+      "vendor": "xai",
+      "name": "Grok 4.7",
+      "shortName": "Grok 4.7",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "badge": "多模态",
+      "description": "xAI Grok 4.7 多模态"
+    },
+    {
+      "id": "muse-wonder-1.0",
+      "capability": "multimodal",
+      "vendor": "meta",
+      "name": "Muse Wonder 1.0",
+      "shortName": "Muse Wonder 1.0",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "description": "Meta Muse Wonder 1.0 多模态"
+    },
+    {
+      "id": "deepseek-v4.1-flash-1017",
+      "capability": "multimodal",
+      "vendor": "deepseek",
+      "name": "DeepSeek V4.1 Flash",
+      "shortName": "DeepSeek V4.1 Flash",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "badge": "高性价比",
+      "description": "DeepSeek V4.1 Flash (1017)",
+      "isThinking": true
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "capability": "multimodal",
+      "vendor": "moonshot",
+      "name": "Kimi K3.1 Pro",
+      "shortName": "Kimi K3.1 Pro",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "isThinking": true
+    },
+    {
+      "id": "qwen3.8-max",
+      "capability": "multimodal",
+      "vendor": "alibaba",
+      "name": "Qwen 3.8 Max",
+      "shortName": "Qwen 3.8 Max",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "badge": "通义旗舰",
+      "description": "通义千问 3.8 Max",
+      "isThinking": true
+    },
+    {
+      "id": "glm-5.3-flash",
+      "capability": "multimodal",
+      "vendor": "zhipu",
+      "name": "GLM-5.3-Flash",
+      "shortName": "GLM-5.3-Flash",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "description": "智谱 GLM-5.3-Flash 高速多模态",
+      "isThinking": true
+    },
+    {
+      "id": "glm-5.3",
+      "capability": "multimodal",
+      "vendor": "zhipu",
+      "name": "GLM-5.3",
+      "shortName": "GLM-5.3",
+      "adapter": "openai-chat",
+      "docs": "docs/README.md#models",
+      "description": "智谱 GLM-5.3 旗舰多模态",
+      "isThinking": true
+    }
+  ],
+  "aliases": {
+    "alibaba/qwen-image-3/edit": "qwen-image-3",
+    "alibaba/qwen-image-3/text-to-image": "qwen-image-3",
+    "doubao-seedance-2-0-mini": "doubao-seedance-2.0-mini",
+    "doubao-seedance-2-0-mini-260615": "doubao-seedance-2.0-mini",
+    "doubao-seedance-2-5": "doubao-seedance-2.5",
+    "doubao-seedance-2-5-260628": "doubao-seedance-2.5",
+    "doubao-seedance-2-5-flash": "doubao-seedance-2.5-flash",
+    "doubao-seedance-2-5-flash-261115": "doubao-seedance-2.5-flash",
+    "doubao-seedance-2.0": "doubao-seedance-2-0-260128",
+    "doubao-seedance-2.0-fast": "doubao-seedance-2-0-fast-260128",
+    "seedance-2.0": "doubao-seedance-2-0-260128",
+    "seedance-2.0-fast": "doubao-seedance-2-0-fast-260128",
+    "seedance-2.0-mini": "doubao-seedance-2.0-mini",
+    "seedance-2.5": "doubao-seedance-2.5",
+    "seedance-2.5-flash": "doubao-seedance-2.5-flash",
+    "doubao-seedream-5-5": "seedream-v5.5",
+    "doubao-seedream-5-5-261028": "seedream-v5.5",
+    "seedream-v5-flash": "doubao-seedream-5-0-flash-260915",
+    "seedream-5.0-flash": "doubao-seedream-5-0-flash-260915",
+    "dola-seedream-5.0-flash": "doubao-seedream-5-0-flash-260915",
+    "gemini-nano-banana-2.1-preview": "gemini-nano-banana-2.1",
+    "nano-banana-2.1": "gemini-nano-banana-2.1",
+    "nano-banana-2.1-preview": "gemini-nano-banana-2.1",
+    "kling-video-4.0": "kling-4.0",
+    "magi2": "magi-2",
+    "vidu-q4": "viduq4-preview",
+    "vidu-q4-preview": "viduq4-preview",
+    "viduq4": "viduq4-preview"
+  },
+  "submissionAliases": {},
+  "voice": [],
+  "selectionRules": [
+    {
+      "profile": "gemini-4-neon",
+      "pattern": "gemini-4-neon(?:-preview|-thinking-(?:low|medium|high|xhigh))?"
+    },
+    {
+      "profile": "gemini-4-hydrogen",
+      "pattern": "gemini-4-hydrogen(?:-preview|-thinking-(?:low|medium|high|xhigh))?"
+    },
+    {
+      "profile": "gemini-4-argon",
+      "pattern": "gemini-4-argon(?:-preview)?"
+    },
+    {
+      "profile": "gpt-6.2-sol",
+      "pattern": "gpt-6[.]2-sol(?:-thinking-(?:low|medium|high|xhigh|max))?(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "gpt-6.1-terra",
+      "pattern": "gpt-6[.]1-terra(?:-thinking-(?:low|medium|high|xhigh|max))?(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "gpt-6.1-sol",
+      "pattern": "gpt-6[.]1-sol(?:-thinking-(?:low|medium|high|xhigh|max))?(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "claude-fable-5-2",
+      "pattern": "claude-fable-5-2(?:-20[0-9]{6})?"
+    },
+    {
+      "profile": "claude-haiku-5-5",
+      "pattern": "claude-(?:haiku-5[-.]5|5[-.]5-haiku)(?:-20[0-9]{6})?"
+    },
+    {
+      "profile": "grok-4.7",
+      "pattern": "grok-4\\.7(?:-(?:thinking|reasoning|non-reasoning))?"
+    },
+    {
+      "profile": "qwen3.8-max",
+      "pattern": "qwen3\\.8-max"
+    },
+    {
+      "profile": "muse-wonder-1.0",
+      "pattern": "muse-wonder-1\\.0"
+    },
+    {
+      "profile": "deepseek-v4.1-flash-1017",
+      "pattern": "deepseek-v4\\.1-flash-1017"
+    },
+    {
+      "profile": "kimi-k3.1-pro",
+      "pattern": "kimi-(?:k)?3\\.1-pro"
+    },
+    {
+      "profile": "glm-5.3-flash",
+      "pattern": "glm-5\\.3-flash"
+    },
+    {
+      "profile": "glm-5.3",
+      "pattern": "glm-5\\.3"
+    },
+    {
+      "profile": "gpt-image-2.6-sunburst",
+      "pattern": "gpt-image-2\\.6-sunburst(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "gpt-image-2.6-flare",
+      "pattern": "gpt-image-2\\.6-flare(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "gpt-image-2.5-sunburst",
+      "pattern": "gpt-image-2\\.5-sunburst(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "gpt-image-2.5-flare",
+      "pattern": "gpt-image-2\\.5-flare(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "gpt-image-2",
+      "pattern": "gpt-image-2(?:-20[0-9]{2}-[0-9]{2}-[0-9]{2})?"
+    },
+    {
+      "profile": "seedream-v5.5",
+      "pattern": "(?:seedream-v5[.]5|doubao-seedream-5[.-]5(?:-261028)?)"
+    },
+    {
+      "profile": "doubao-seedream-5-0-flash-260915",
+      "pattern": "(?:doubao-seedream-5[.-]0-flash(?:-260915)?|seedream-(?:v5|5[.]0)-flash|dola-seedream-5[.]0-flash)"
+    },
+    {
+      "profile": "gemini-nano-banana-2.1",
+      "pattern": "(?:gemini-)?nano-banana-2\\.1(?:-preview)?"
+    },
+    {
+      "profile": "qwen-image-3",
+      "pattern": "qwen-image-3"
+    },
+    {
+      "profile": "minimax-h3-image",
+      "pattern": "minimax-h3-image"
+    },
+    {
+      "profile": "doubao-seedance-2.5-flash",
+      "pattern": "(?:doubao-)?seedance-2[.-]5-flash(?:-261115)?"
+    },
+    {
+      "profile": "doubao-seedance-2.5",
+      "pattern": "(?:doubao-)?seedance-2[.-]5(?:-[0-9]{6})?"
+    },
+    {
+      "profile": "doubao-seedance-2-0-260128",
+      "pattern": "(?:doubao-)?seedance-2[.-]0(?:-(?:260128))?"
+    },
+    {
+      "profile": "doubao-seedance-2-0-fast-260128",
+      "pattern": "(?:doubao-)?seedance-2[.-]0-fast(?:-(?:260128))?"
+    },
+    {
+      "profile": "doubao-seedance-2.0-mini",
+      "pattern": "(?:doubao-)?seedance-2[.-]0-mini(?:-[0-9]{6})?"
+    },
+    {
+      "profile": "wan3.0-video",
+      "pattern": "wan3\\.0-video"
+    },
+    {
+      "profile": "wan3.0-video-prime",
+      "pattern": "wan3\\.0-video-prime"
+    },
+    {
+      "profile": "magi-2",
+      "pattern": "magi-?2"
+    },
+    {
+      "profile": "minimax-h3-max",
+      "pattern": "minimax-h3(?:-max)?"
+    },
+    {
+      "profile": "kling-4.0",
+      "pattern": "kling-(?:video-)?4\\.0"
+    },
+    {
+      "profile": "gemini-omni-1.2-flash",
+      "pattern": "gemini-omni-1\\.2-flash"
+    },
+    {
+      "profile": "viduq4-preview",
+      "pattern": "vidu-?q4(?:-preview)?"
+    }
+  ]
+}
