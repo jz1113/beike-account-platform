@@ -11,7 +11,7 @@ require (
 	golang.org/x/text v0.43.0
 )
 
-replace beike.local/cloud => ../yuntu
+replace beike.local/cloud => ../creator
 
 require (
 	github.com/aliyun/alibabacloud-oss-go-sdk-v2 v1.6.1 // indirect

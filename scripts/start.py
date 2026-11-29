@@ -16,9 +16,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 RUNTIME = ROOT / ".runtime"
 BACKEND_DIR = ROOT / "backend"
 BACKEND_BIN = BACKEND_DIR / "bin" / "novel-server"
-YUNTU_DIR = ROOT / "yuntu"
+ADMIN_WEB_DIR = ROOT / "admin-web"
+CREATOR_DIR = ROOT / "creator"
 FRONTEND_PORT = 5174
-YUNTU_PORT = 5173
+CREATOR_PORT = 5173
 
 
 def build_env() -> dict:
@@ -63,11 +64,11 @@ def web_alive() -> bool:
         return False
 
 
-def yuntu_alive() -> bool:
-    if not YUNTU_DIR.exists():
+def creator_alive() -> bool:
+    if not CREATOR_DIR.exists():
         return True
     req = urllib.request.Request(
-        f"http://127.0.0.1:{YUNTU_PORT}/",
+        f"http://127.0.0.1:{CREATOR_PORT}/",
         headers={"Accept": "text/html"},
     )
     try:
@@ -136,17 +137,17 @@ def main() -> int:
                 "-db",
                 str(db_file),
                 "-static",
-                "../dist",
+                "../admin-web/dist",
             ],
             BACKEND_DIR,
             env,
         )
         print(f"▶ 已启动双域融合 Go 后端 (:8080, PID {pid})")
 
-    # 2. 启动 AIGC 管理前端开发服（:5174）
+    # 2. 启动管理中心与业务工作台前端开发服（:5174）
     npx_bin = shutil.which("npx", path=env["PATH"])
     if web_alive():
-        print(f"✔ AIGC 管理前端 (:{FRONTEND_PORT}) 已在运行，跳过重复启动")
+        print(f"✔ 管理中心前端 (:{FRONTEND_PORT}) 已在运行，跳过重复启动")
     else:
         if not npx_bin:
             print("❌ 未找到 npx，请确认 Node.js 已正确安装。")
@@ -160,38 +161,38 @@ def main() -> int:
                 "MOCK": "none",
             }
         )
-        pid = launch_process("frontend", [npx_bin, "max", "dev"], ROOT, fe_env)
-        print(f"▶ 已启动 AIGC 管理前端 (:{FRONTEND_PORT}, PID {pid})")
+        pid = launch_process("frontend", [npx_bin, "max", "dev"], ADMIN_WEB_DIR, fe_env)
+        print(f"▶ 已启动管理中心前端 (:{FRONTEND_PORT}, PID {pid})")
 
-    # 3. 启动贝壳云图前端开发服（:5173，经由 Vite 代理携带 X-Beike-Surface: yuntu 直连 :8080）
-    yuntu_log = RUNTIME / "yuntu.log"
-    if not YUNTU_DIR.exists():
-        print("• 未检测到 yuntu 目录，跳过云图前端启动")
-    elif yuntu_alive():
-        print(f"✔ 贝壳云图前端 (:{YUNTU_PORT}) 已在运行，跳过重复启动")
+    # 3. 启动 AI 创作工作台前端开发服（:5173，经由 Vite 同源代理直连 :8080）
+    creator_log = RUNTIME / "creator.log"
+    if not CREATOR_DIR.exists():
+        print("• 未检测到 creator 目录，跳过创作前端启动")
+    elif creator_alive():
+        print(f"✔ AI 创作工作台前端 (:{CREATOR_PORT}) 已在运行，跳过重复启动")
     else:
         if not npx_bin:
-            print("❌ 未找到 npx，无法启动贝壳云图前端。")
+            print("❌ 未找到 npx，无法启动 AI 创作工作台前端。")
             return 1
         yt_env = env.copy()
         yt_env.update({"BEIKE_DEV_API_PORT": "8080"})
         pid = launch_process(
-            "yuntu",
+            "creator",
             [npx_bin, "--yes", "pnpm@10.13.1", "run", "dev:ui"],
-            YUNTU_DIR,
+            CREATOR_DIR,
             yt_env,
         )
-        print(f"▶ 已启动贝壳云图前端 (:{YUNTU_PORT}, PID {pid})")
+        print(f"▶ 已启动 AI 创作工作台前端 (:{CREATOR_PORT}, PID {pid})")
 
     # 4. 轮询等待全栈就绪（最长 40 秒）
-    print("⏳ 正在等待同源融合后端与前端就绪...")
+    print("⏳ 正在等待同源融合后端与双前端就绪...")
     for _ in range(80):
-        if api_alive() and web_alive() and yuntu_alive():
+        if api_alive() and web_alive() and creator_alive():
             print("")
             print("✅ 贝壳AGI（同源一体化平台）启动成功！")
-            if YUNTU_DIR.exists():
-                print(f"   创作空间入口：http://127.0.0.1:{YUNTU_PORT}/")
-                print(f"   管理中心入口：http://127.0.0.1:{YUNTU_PORT}/manage/dashboard/workplace")
+            if CREATOR_DIR.exists():
+                print(f"   统一门户 / 创作空间：http://127.0.0.1:{CREATOR_PORT}/")
+                print(f"   管理中心与业务工作台：http://127.0.0.1:{CREATOR_PORT}/manage/dashboard/workplace")
             else:
                 print(f"   管理中心入口：http://127.0.0.1:{FRONTEND_PORT}/manage/dashboard/workplace")
             print("   统一后端网关：http://127.0.0.1:8080")
@@ -204,9 +205,9 @@ def main() -> int:
     print(tail_log(backend_log))
     print("--- frontend.log ---")
     print(tail_log(frontend_log))
-    if YUNTU_DIR.exists():
-        print("--- yuntu.log ---")
-        print(tail_log(yuntu_log))
+    if CREATOR_DIR.exists():
+        print("--- creator.log ---")
+        print(tail_log(creator_log))
     return 1
 
 

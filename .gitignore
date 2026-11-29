@@ -2,59 +2,37 @@
 
 # dependencies
 **/node_modules
-# roadhog-api-doc ignore
-/src/utils/request-temp.js
-_roadhog-api-doc
 
-# production
-/dist
+# admin-web build & umi generated files
+/admin-web/dist/
+/admin-web/coverage/
+/admin-web/.vitest/
+/admin-web/e2e-out/
+/admin-web/.turbopack/
+/admin-web/.runtime/
+/admin-web/src/utils/request-temp.js
+/admin-web/src/.umi/
+/admin-web/src/.umi-production/
+/admin-web/src/.umi-test/
+/admin-web/src/.umi-undefined/
 
 # misc
 .DS_Store
 npm-debug.log*
 yarn-error.log
-
-/coverage
 .idea
 yarn.lock
 *bak
 .vscode
-
-
-# visual studio code
 .history
 *.log
 functions/*
 .temp/**
-
-# claude code local settings
 .claude/settings.local.json
-
-# umi
-.umi
-.umi-production
-.umi-test
-.umi-undefined
-.turbopack
-
-# screenshot
-screenshot
-.firebase
-
-build
-
-# worktrees
 .worktrees
-
-# superpowers docs
 docs/superpowers
-
-# cloudflare wrangler
 .wrangler
 requestRecord.mock.js
-
-.vitest
-e2e-out
 
 # 本地运行时（启动脚本日志 / pid）
 /.runtime/
@@ -69,14 +47,16 @@ e2e-out
 .jwt_secret
 admin-init-password.txt
 
-# 贝壳云图子项目本地运行缓存与构建产物
-/yuntu/node_modules/
-/yuntu/.local/
-/yuntu/.local-api-port
-/yuntu/.pnpm-store/
-/yuntu/tools/build/
-/yuntu/.env
-/yuntu/.env.*
+# 创作模块（creator）本地运行缓存、权重与构建产物
+/creator/node_modules/
+/creator/.local/
+/creator/.local-api-port
+/creator/.pnpm-store/
+/creator/tools/build/
+/creator/.env
+/creator/.env.*
+/creator/models/*
+!/creator/models/builtin/
 
 # 根目录与管理后端本地环境配置（禁止入库任何密钥）
 .env
@@ -85,4 +65,4 @@ admin-init-password.txt
 /backend/.env
 /backend/.env.*
 !/backend/.env.example
-!/yuntu/.env.example
+!/creator/.env.example

@@ -170,8 +170,15 @@ func (u *User) HydrateDeptAndScopes() {
 		u.Nickname = strings.TrimSpace(u.Username)
 	}
 
+	if u.Role == "c_user" {
+		u.DeptCode, u.BizLine, u.ProjectScopes = "", "", ""
+		u.DeptAllProjects, u.AllowedProjects = false, nil
+		u.OrgID, u.GroupID = 0, 0
+		return
+	}
+
 	// 外部合作供应商：支持单子项目或多子项目授权（如京东图文+京东视频或跨业务签约）
-	if u.DeptCode == "supplier" || u.BizLine == "quark_supplier" || u.OrgID > 1 {
+	if u.IsExternalSupplier() {
 		u.DeptCode = "supplier"
 		u.DeptAllProjects = false
 		projs := NormalizeSupplierProjects(u.ProjectScopes, u.BizLine)
@@ -420,17 +427,22 @@ func NormalizeSupplierProjects(projectScopes, fallbackBizLine string) []string {
 
 // 2.1 供应商机构、群组与准入设置
 type QuarkOrg struct {
-	ID              int64    `json:"id"`
-	Name            string   `json:"name"`
-	Kind            string   `json:"kind"` // BEIKE | SUPPLIER
-	BizLine         string   `json:"bizLine"`
-	ProjectScopes   string   `json:"projectScopes"`
-	AllowedProjects []string `json:"allowedProjects"`
-	Active          bool     `json:"active"`
-	GroupCount      int      `json:"groupCount"`
-	UserCount       int      `json:"userCount"`
-	AccountCount    int      `json:"accountCount"`
-	CreatedAt       int64    `json:"createdAt"`
+	AiAllocatedMicros int64    `json:"aiAllocatedMicros"`
+	AiBudgetMicros    int64    `json:"aiBudgetMicros"`
+	AiBudgetPoints    float64  `json:"aiBudgetPoints"`
+	AiAllocatedPoints float64  `json:"aiAllocatedPoints"`
+	AiRemainingPoints float64  `json:"aiRemainingPoints"`
+	ID                int64    `json:"id"`
+	Name              string   `json:"name"`
+	Kind              string   `json:"kind"` // BEIKE | SUPPLIER
+	BizLine           string   `json:"bizLine"`
+	ProjectScopes     string   `json:"projectScopes"`
+	AllowedProjects   []string `json:"allowedProjects"`
+	Active            bool     `json:"active"`
+	GroupCount        int      `json:"groupCount"`
+	UserCount         int      `json:"userCount"`
+	AccountCount      int      `json:"accountCount"`
+	CreatedAt         int64    `json:"createdAt"`
 }
 
 func (o *QuarkOrg) HydrateOrgScopes() {
@@ -630,17 +642,17 @@ type QuarkAccount struct {
 }
 
 type QuarkAccountSummary struct {
-	Total               int `json:"total"`
-	PendingReview       int `json:"pendingReview"`
-	ReadyExport         int `json:"readyExport"`
-	Exported            int `json:"exported"`
-	Rejected            int `json:"rejected"`
-	Distributed         int `json:"distributed"`
-	CustomerApproved    int `json:"customerApproved"`
-	CustomerRejected    int `json:"customerRejected"`
-	CustomerPending     int `json:"customerPending"`
-	DedupKeyCount       int `json:"dedupKeyCount"`
-	HistoryRowCount     int `json:"historyRowCount"`
+	Total            int `json:"total"`
+	PendingReview    int `json:"pendingReview"`
+	ReadyExport      int `json:"readyExport"`
+	Exported         int `json:"exported"`
+	Rejected         int `json:"rejected"`
+	Distributed      int `json:"distributed"`
+	CustomerApproved int `json:"customerApproved"`
+	CustomerRejected int `json:"customerRejected"`
+	CustomerPending  int `json:"customerPending"`
+	DedupKeyCount    int `json:"dedupKeyCount"`
+	HistoryRowCount  int `json:"historyRowCount"`
 }
 
 type QuarkReviewLog struct {
@@ -1160,25 +1172,25 @@ type AiProviderSite struct {
 }
 
 type AiModelCatalogItem struct {
-	ID              int64             `json:"id"`
-	ModelID         string            `json:"modelId"`
-	DisplayName     string            `json:"displayName"`
-	Modality        string            `json:"modality"` // multimodal | image | video
-	Vendor          string            `json:"vendor"`
-	ScopeType       string            `json:"scopeType"` // global | project
-	ProjectKeys     []string          `json:"projectKeys"`
-	FixedResolution string            `json:"fixedResolution"`
-	FixedQuality    string            `json:"fixedQuality"`
-	RegionNote      string            `json:"regionNote"`
-	PEEnabled       bool              `json:"peEnabled"`
-	Aliases         []string          `json:"aliases"`
-	Spec            map[string]any    `json:"spec"`
-	Enabled         bool              `json:"enabled"`
-	SortOrder       int               `json:"sortOrder"`
-	UpdatedAt       int64             `json:"updatedAt"`
-	MatchedSiteID   int64             `json:"matchedSiteId,omitempty"`
-	MatchedSiteName string            `json:"matchedSiteName,omitempty"`
-	RouteReady      bool              `json:"routeReady"`
+	ID              int64          `json:"id"`
+	ModelID         string         `json:"modelId"`
+	DisplayName     string         `json:"displayName"`
+	Modality        string         `json:"modality"` // multimodal | image | video
+	Vendor          string         `json:"vendor"`
+	ScopeType       string         `json:"scopeType"` // global | project
+	ProjectKeys     []string       `json:"projectKeys"`
+	FixedResolution string         `json:"fixedResolution"`
+	FixedQuality    string         `json:"fixedQuality"`
+	RegionNote      string         `json:"regionNote"`
+	PEEnabled       bool           `json:"peEnabled"`
+	Aliases         []string       `json:"aliases"`
+	Spec            map[string]any `json:"spec"`
+	Enabled         bool           `json:"enabled"`
+	SortOrder       int            `json:"sortOrder"`
+	UpdatedAt       int64          `json:"updatedAt"`
+	MatchedSiteID   int64          `json:"matchedSiteId,omitempty"`
+	MatchedSiteName string         `json:"matchedSiteName,omitempty"`
+	RouteReady      bool           `json:"routeReady"`
 }
 
 type AiTask struct {
@@ -1216,19 +1228,19 @@ type AiTask struct {
 // ==================== 5. 工作台分部门实时统计 ====================
 
 type DashboardStats struct {
-	ViewerBizLine        string          `json:"viewerBizLine"`
-	TotalBooks           int             `json:"totalBooks"`
-	PublishedBooks       int             `json:"publishedBooks"`
-	MeituanPendingAudit  int             `json:"meituanPendingAudit"`
-	PaidBooks            int             `json:"paidBooks"`
-	SerialBooks          int             `json:"serialBooks"`
-	FinishedBooks        int             `json:"finishedBooks"`
-	TotalChapters        int             `json:"totalChapters"`
-	TotalWords           int64           `json:"totalWords"`
-	Cate1Counts          map[string]int  `json:"cate1Counts"`
-	QuarkAccountTotal    int             `json:"quarkAccountTotal"`
-	QuarkAccountPending  int             `json:"quarkAccountPending"`
-	QuarkAccountExported int             `json:"quarkAccountExported"`
+	ViewerBizLine         string          `json:"viewerBizLine"`
+	TotalBooks            int             `json:"totalBooks"`
+	PublishedBooks        int             `json:"publishedBooks"`
+	MeituanPendingAudit   int             `json:"meituanPendingAudit"`
+	PaidBooks             int             `json:"paidBooks"`
+	SerialBooks           int             `json:"serialBooks"`
+	FinishedBooks         int             `json:"finishedBooks"`
+	TotalChapters         int             `json:"totalChapters"`
+	TotalWords            int64           `json:"totalWords"`
+	Cate1Counts           map[string]int  `json:"cate1Counts"`
+	QuarkAccountTotal     int             `json:"quarkAccountTotal"`
+	QuarkAccountPending   int             `json:"quarkAccountPending"`
+	QuarkAccountExported  int             `json:"quarkAccountExported"`
 	QuarkTotal            int             `json:"quarkTotal"`
 	QuarkAuthSuccess      int             `json:"quarkAuthSuccess"`
 	QuarkHighValue        int             `json:"quarkHighValue"`
@@ -1297,10 +1309,10 @@ type BizRuleConfig struct {
 type ProjectAiMediaConfig struct {
 	ChatModel             string `json:"chatModel,omitempty"`
 	ImageModel            string `json:"imageModel,omitempty"`
-	ImageResolution       string `json:"imageResolution,omitempty"`       // 1K | 2K | 4K
-	ImageAspectRatio      string `json:"imageAspectRatio,omitempty"`      // 1:1 | 3:4 | 4:3 | 9:16 | 16:9 | 2:3 | 3:2 | 21:9
-	ImageCustomSize       string `json:"imageCustomSize,omitempty"`       // 可选自定义像素 WxH
-	ImageQuality          string `json:"imageQuality,omitempty"`          // high | medium | low
+	ImageResolution       string `json:"imageResolution,omitempty"`  // 1K | 2K | 4K
+	ImageAspectRatio      string `json:"imageAspectRatio,omitempty"` // 1:1 | 3:4 | 4:3 | 9:16 | 16:9 | 2:3 | 3:2 | 21:9
+	ImageCustomSize       string `json:"imageCustomSize,omitempty"`  // 可选自定义像素 WxH
+	ImageQuality          string `json:"imageQuality,omitempty"`     // high | medium | low
 	VideoModel            string `json:"videoModel,omitempty"`
 	VideoResolution       string `json:"videoResolution,omitempty"`       // 480P | 720P | 1080P | 4K（magi-2 仅 1080P）
 	VideoAspectRatio      string `json:"videoAspectRatio,omitempty"`      // 9:16 | 16:9 | 1:1 | 4:3 | 3:4 | 21:9 | adaptive
@@ -1464,25 +1476,30 @@ type BizDashboardAnalytics struct {
 // ==================== 7. 超级管理员：全平台供应商统计总览 ====================
 
 type AdminSupplierOrgItem struct {
-	ID              int64    `json:"id"`
-	Name            string   `json:"name"`
-	DeptCode        string   `json:"deptCode"`
-	DeptLabel       string   `json:"deptLabel"`
-	BizLine         string   `json:"bizLine"`
-	ProjectScopes   string   `json:"projectScopes"`
-	AllowedProjects []string `json:"allowedProjects"`
-	ProjectLabel    string   `json:"projectLabel"`
-	BizLabel        string   `json:"bizLabel"`
-	UnitLabel       string   `json:"unitLabel"`
-	ManagePath      string   `json:"managePath"`
-	Active          bool     `json:"active"`
-	GroupCount      int      `json:"groupCount"`
-	UserCount       int      `json:"userCount"`
-	TotalSubmitted  int      `json:"totalSubmitted"`
-	TotalApproved   int      `json:"totalApproved"`
-	TotalOnline     int      `json:"totalOnline"`
-	PendingReview   int      `json:"pendingReview"`
-	CreatedAt       int64    `json:"createdAt"`
+	AiBudgetMicros    int64    `json:"aiBudgetMicros"`
+	AiBudgetPoints    float64  `json:"aiBudgetPoints"`
+	AiAllocatedMicros int64    `json:"aiAllocatedMicros"`
+	AiAllocatedPoints float64  `json:"aiAllocatedPoints"`
+	AiRemainingPoints float64  `json:"aiRemainingPoints"`
+	ID                int64    `json:"id"`
+	Name              string   `json:"name"`
+	DeptCode          string   `json:"deptCode"`
+	DeptLabel         string   `json:"deptLabel"`
+	BizLine           string   `json:"bizLine"`
+	ProjectScopes     string   `json:"projectScopes"`
+	AllowedProjects   []string `json:"allowedProjects"`
+	ProjectLabel      string   `json:"projectLabel"`
+	BizLabel          string   `json:"bizLabel"`
+	UnitLabel         string   `json:"unitLabel"`
+	ManagePath        string   `json:"managePath"`
+	Active            bool     `json:"active"`
+	GroupCount        int      `json:"groupCount"`
+	UserCount         int      `json:"userCount"`
+	TotalSubmitted    int      `json:"totalSubmitted"`
+	TotalApproved     int      `json:"totalApproved"`
+	TotalOnline       int      `json:"totalOnline"`
+	PendingReview     int      `json:"pendingReview"`
+	CreatedAt         int64    `json:"createdAt"`
 }
 
 type AdminBizSupplierSummary struct {
@@ -1613,4 +1630,72 @@ type AdminOperationLogItem struct {
 type AdminOperationLogPage struct {
 	Total int64                   `json:"total"`
 	Items []AdminOperationLogItem `json:"items"`
+}
+
+type QuotaApprovalRequest struct {
+	ID             int64   `json:"id"`
+	OrgID          int64   `json:"orgId"`
+	OrgName        string  `json:"orgName"`
+	TargetUserID   int64   `json:"targetUserId"`
+	TargetNickname string  `json:"targetNickname"`
+	OldQuotaPoints float64 `json:"oldQuotaPoints"`
+	NewQuotaPoints float64 `json:"newQuotaPoints"`
+	YuntuEnabled   bool    `json:"yuntuEnabled"`
+	TargetUserName string  `json:"targetUserName"`
+	RequesterID    int64   `json:"requesterId"`
+	RequesterName  string  `json:"requesterName"`
+	BizLine        string  `json:"bizLine"`
+	OldMicros      int64   `json:"oldMicros"`
+	DeltaMicros    int64   `json:"deltaMicros"`
+	NewMicros      int64   `json:"newMicros"`
+	Reason         string  `json:"reason"`
+	Status         string  `json:"status"`
+	ReviewerID     int64   `json:"reviewerId"`
+	ReviewerName   string  `json:"reviewerName"`
+	ReviewNote     string  `json:"reviewNote"`
+	CreatedAt      int64   `json:"createdAt"`
+	ReviewedAt     int64   `json:"reviewedAt"`
+}
+
+// ==================== 9. B2B 批量工单与创作空间投递幂等 ====================
+
+// 工单状态常量：open 待创作投递 → delivered 已投递待质检 → approved 已质检通过
+const (
+	WorkOrderStatusOpen      = "open"
+	WorkOrderStatusDelivered = "delivered"
+	WorkOrderStatusApproved  = "approved"
+)
+
+// BizWorkOrder 描述内部主管向业务线/供应商机构批量派发的创作工单。
+// 创作空间按工单领取素材要求，投递成功后回填 DeliveredRecordID 形成「派单 → 创作 → 回填 → 质检」闭环。
+type BizWorkOrder struct {
+	ID                int64  `json:"id"`
+	BizLine           string `json:"bizLine"`
+	OrgID             int64  `json:"orgId"`
+	OrgName           string `json:"orgName"`
+	AssigneeUserID    int64  `json:"assigneeUserId"`
+	Title             string `json:"title"`
+	BookID            string `json:"bookId,omitempty"`
+	BookTitle         string `json:"bookTitle,omitempty"`
+	SkuID             string `json:"skuId,omitempty"`
+	ProductName       string `json:"productName,omitempty"`
+	ProductURL        string `json:"productUrl,omitempty"`
+	Category          string `json:"category,omitempty"`
+	DurationSec       int    `json:"durationSec,omitempty"`
+	AspectRatio       string `json:"aspectRatio,omitempty"`
+	Status            string `json:"status"`
+	DeliveredRecordID string `json:"deliveredRecordId,omitempty"`
+	IdempotencyKey    string `json:"idempotencyKey,omitempty"`
+	CreatedBy         string `json:"createdBy"`
+	CreatedAt         int64  `json:"createdAt"`
+	UpdatedAt         int64  `json:"updatedAt"`
+}
+
+// DeliveryIdempotencyRecord 缓存按 (user_id, idempotency_key) 唯一的已成功投递回执，防止网络重试重复建档。
+type DeliveryIdempotencyRecord struct {
+	UserID         int64  `json:"userId"`
+	IdempotencyKey string `json:"idempotencyKey"`
+	TargetProject  string `json:"targetProject"`
+	ResultJSON     string `json:"resultJson"`
+	CreatedAt      int64  `json:"createdAt"`
 }

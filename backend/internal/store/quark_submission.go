@@ -24,12 +24,12 @@ import (
 
 func (s *Store) ListQuarkOrgs() ([]model.QuarkOrg, error) {
 	rows, err := s.db.Query(`
-		SELECT o.id, o.name, o.kind, o.biz_line, COALESCE(o.project_scopes, ''), o.active, o.created_at,
+		SELECT o.id, o.name, o.kind, o.biz_line, COALESCE(o.project_scopes, ''), o.active, o.created_at, o.ai_budget_micros, (SELECT COALESCE(SUM(CASE WHEN u.ai_quota_micros > 0 THEN u.ai_quota_micros ELSE 0 END), 0) FROM users u WHERE u.org_id = o.id),
 		       (SELECT COUNT(*) FROM quark_groups g WHERE g.org_id = o.id),
 		       (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
 		       (SELECT COUNT(*) FROM quark_accounts a WHERE a.org_id = o.id)
 		FROM quark_orgs o
-		WHERE (` + orgHasProjectSQL("o") + ` OR o.kind = 'BEIKE')
+		WHERE (`+orgHasProjectSQL("o")+` OR o.kind = 'BEIKE')
 		ORDER BY o.id ASC`, "%,"+"quark_account"+",%")
 	if err != nil {
 		return nil, err
@@ -39,14 +39,17 @@ func (s *Store) ListQuarkOrgs() ([]model.QuarkOrg, error) {
 	for rows.Next() {
 		var o model.QuarkOrg
 		var active int
-		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
+		var allocated int64
+		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt, &o.AiBudgetMicros, &allocated, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
 			return nil, err
 		}
 		o.Active = active == 1
 		o.HydrateOrgScopes()
+		hydrateOrgBudget(&o, allocated)
+		hydrateOrgBudget(&o, allocated)
 		out = append(out, o)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) SaveQuarkOrg(o model.QuarkOrg) (int64, error) {
@@ -2472,7 +2475,7 @@ func (s *Store) GetQuarkReviewFilterOptions(orgID, groupID int64) (model.QuarkRe
 			dateExpr = "to_char(to_timestamp(a.created_at / 1000.0) AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD')"
 		}
 		dRows, err := s.db.Query(`
-			SELECT ` + dateExpr + ` AS d, COUNT(*)
+			SELECT `+dateExpr+` AS d, COUNT(*)
 			FROM quark_accounts a
 			WHERE `+where+`
 			GROUP BY d ORDER BY d DESC LIMIT 60`, args...)

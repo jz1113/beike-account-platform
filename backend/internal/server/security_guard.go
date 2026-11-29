@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net"
@@ -15,7 +16,7 @@ import (
 )
 
 type rateCounter struct {
-	count   int
+	hits    []time.Time
 	resetAt time.Time
 }
 
@@ -77,28 +78,24 @@ func (l *boundedRateLimiter) Allow(key string, limit int) (bool, int) {
 		}
 	}
 
-	c, ok := l.buckets[key]
-	if !ok || !now.Before(c.resetAt) {
-		l.buckets[key] = &rateCounter{
-			count:   1,
-			resetAt: now.Add(l.window),
-		}
-		return true, 0
+	c := l.buckets[key]
+	if c == nil {
+		c = &rateCounter{}
+		l.buckets[key] = c
 	}
-	if c.count >= limit {
-		waitSec := int(time.Until(c.resetAt).Seconds()) + 1
-		if waitSec < 1 {
-			waitSec = 1
-		}
-		return false, waitSec
+	for len(c.hits) > 0 && !now.Before(c.hits[0].Add(l.window)) {
+		c.hits = c.hits[1:]
 	}
-	c.count++
+	if len(c.hits) >= limit {
+		return false, int(c.hits[len(c.hits)-limit].Add(l.window).Sub(now).Seconds()) + 1
+	}
+	c.hits = append(c.hits, now)
+	c.resetAt = now.Add(l.window)
 	return true, 0
 }
 
 // securityGuard 应用层多维防攻击哨兵：针对高频删库、破甲AI额度耗尽、导入/导出洪水及伪造拉取日志写爆盘实施实时熔断
 type securityGuard struct {
-	apiIPLimiter       *boundedRateLimiter
 	destructLimiter    *boundedRateLimiter
 	aiLimiter          *boundedRateLimiter
 	heavyWriteLimiter  *boundedRateLimiter
@@ -108,7 +105,6 @@ type securityGuard struct {
 
 func newSecurityGuard() *securityGuard {
 	return &securityGuard{
-		apiIPLimiter:       newBoundedRateLimiter(time.Minute, 480, 16384),
 		destructLimiter:    newBoundedRateLimiter(time.Minute, 25, 8192),
 		aiLimiter:          newBoundedRateLimiter(time.Minute, 35, 8192),
 		heavyWriteLimiter:  newBoundedRateLimiter(time.Minute, 30, 8192),
@@ -155,13 +151,6 @@ func (s *Server) checkRequestRateLimits(w http.ResponseWriter, r *http.Request, 
 	p := r.URL.Path
 	if !strings.HasPrefix(p, "/api/") {
 		return true
-	}
-
-	// 1. 单 IP 常规 /api/* 请求总上限（防自动化脚本高并发洪泛）
-	if ok, waitSec := s.guard.apiIPLimiter.Allow("api:"+clientIP, 480); !ok {
-		w.Header().Set("Retry-After", strconv.Itoa(waitSec))
-		writeErr(w, http.StatusTooManyRequests, fmt.Sprintf("请求过于频繁，请 %d 秒后再试", waitSec))
-		return false
 	}
 
 	actorKey, actorID, actorName := s.actorKeyForRateLimit(r, clientIP)
@@ -294,4 +283,42 @@ func ValidateSafeExternalEndpoint(rawURL string, allowLoopbackForDev bool) error
 		}
 	}
 	return nil
+}
+
+type hostGuardKey struct{}
+
+func hostGateway(next http.Handler) http.Handler {
+	limiter := newBoundedRateLimiter(time.Minute, 480, 16384)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Context().Value(hostGuardKey{}) != nil {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
+		p := r.URL.Path
+		if strings.HasPrefix(p, "/api/") {
+			if ok, wait := limiter.Allow(extractClientIP(r), 480); !ok {
+				w.Header().Set("Retry-After", strconv.Itoa(wait))
+				writeErr(w, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
+				return
+			}
+			var limit int64 = 16 << 20
+			for _, root := range []string{"/api/assets", "/api/workspace/deliver", "/api/datacenter", "/api/covers"} {
+				if p == root || strings.HasPrefix(p, root+"/") {
+					limit = 128 << 20
+					break
+				}
+			}
+			if r.ContentLength > limit {
+				writeErr(w, http.StatusRequestEntityTooLarge, "请求体超过大小限制")
+				return
+			}
+			if r.Body != nil {
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
+			}
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), hostGuardKey{}, true)))
+	})
 }

@@ -2,18 +2,24 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net"
 	"net/http"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 
 	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
 
 const ssoCookieName = "beike_sso_token"
@@ -277,7 +283,9 @@ func (s *Server) enrichUsersQuota(ctx context.Context, list []model.User) {
 
 func (s *Server) syncUserQuotaToYuntu(ctx context.Context, u *model.User) {
 	if s.yuntuHook != nil && u != nil {
-		_ = s.yuntuHook.SyncUserQuota(ctx, u)
+		if err := s.yuntuHook.SyncUserQuota(ctx, u); err != nil {
+			log.Printf("同步成员云图配额失败：用户=%d，错误=%v", u.ID, err)
+		}
 	}
 }
 
@@ -290,6 +298,8 @@ func (s *Server) syncYuntuChannelsAsync(ctx context.Context) {
 
 // quotaInput 接收可选的云图开关与额度（指针用于区分未传入与显式置 false/0）
 type quotaInput struct {
+	Reason        string   `json:"reason"`
+	BizLine       string   `json:"bizLine"`
 	YuntuEnabled  *bool    `json:"yuntuEnabled"`
 	AiQuotaPoints *float64 `json:"aiQuotaPoints"`
 	AiQuotaMicros *int64   `json:"aiQuotaMicros"`
@@ -387,52 +397,10 @@ func (s *Server) handleUpdateSupplierUserAiQuota(w http.ResponseWriter, r *http.
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
-	nextEnabled := target.YuntuEnabled
-	if req.YuntuEnabled != nil {
-		nextEnabled = *req.YuntuEnabled
+	updated, ok := s.applyQuotaOnUserSave(w, r, actor, target, req, false)
+	if ok {
+		writeOK(w, updated)
 	}
-	nextMicros := target.AiQuotaMicros
-	if req.AiQuotaPoints != nil {
-		m, vErr := validateQuotaPoints(*req.AiQuotaPoints)
-		if vErr != nil {
-			writeErr(w, http.StatusBadRequest, vErr.Error())
-			return
-		}
-		nextMicros = m
-	} else if req.AiQuotaMicros != nil {
-		if *req.AiQuotaMicros < 0 {
-			writeErr(w, http.StatusBadRequest, "AI 额度不能为负数")
-			return
-		}
-		nextMicros = *req.AiQuotaMicros
-	}
-
-	if err := s.store.UpdateUserYuntuQuota(id, nextEnabled, nextMicros); err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新 AI 配额失败")
-		return
-	}
-	updated, err := s.store.GetUserByID(id)
-	if err != nil || updated == nil {
-		writeErr(w, http.StatusInternalServerError, "读取更新后成员失败")
-		return
-	}
-	s.syncUserQuotaToYuntu(r.Context(), updated)
-	s.enrichUserQuota(r.Context(), updated)
-
-	bizLine := target.BizLine
-	if len(target.AllowedProjects) > 0 {
-		bizLine = target.AllowedProjects[0]
-	}
-	statusText := "关闭云图白名单"
-	if updated.YuntuEnabled {
-		statusText = "开启云图特批白名单"
-	}
-	s.store.RecordBizLog(
-		bizLine, updated.OrgID, updated.OrgName, actor.ID, actor.Nickname,
-		"ai_quota", updated.Nickname,
-		fmt.Sprintf("%s · 划拨额度 %.2f 积分", statusText, updated.AiQuotaPoints),
-	)
-	writeOK(w, updated)
 }
 
 func (q quotaInput) resolveRequestedQuota(fallbackEnabled bool, fallbackMicros int64) (bool, int64, error) {
@@ -448,8 +416,8 @@ func (q quotaInput) resolveRequestedQuota(fallbackEnabled bool, fallbackMicros i
 		}
 		micros = m
 	} else if q.AiQuotaMicros != nil {
-		if *q.AiQuotaMicros < 0 {
-			return false, 0, fmt.Errorf("AI 额度不能为负数")
+		if *q.AiQuotaMicros < 0 || *q.AiQuotaMicros > 1_000_000_000*model.MicrosPerAiPoint {
+			return false, 0, fmt.Errorf("AI 额度必须在 0 ~ 1,000,000,000 积分之间")
 		}
 		micros = *q.AiQuotaMicros
 	}
@@ -480,8 +448,25 @@ func (s *Server) applyQuotaOnUserSave(w http.ResponseWriter, r *http.Request, ac
 		writeErr(w, http.StatusForbidden, msg)
 		return nil, false
 	}
-	if err := s.store.UpdateUserYuntuQuota(target.ID, nextEnabled, nextMicros); err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新 AI 额度失败")
+	projects := supplierAuditProjects(r, actor, target.AllowedProjects, target.BizLine)
+	if project := strings.TrimSpace(qi.BizLine); project != "" {
+		if !slices.Contains(projects, project) {
+			writeErr(w, http.StatusForbidden, "无权在该业务项目下配置成员 AI 额度")
+			return nil, false
+		}
+		projects = []string{project}
+	}
+	approvalID, err := s.store.SaveUserQuotaRequest(target, actor, nextEnabled, nextMicros, projects, strings.TrimSpace(qi.Reason))
+	if err != nil {
+		if errors.Is(err, store.ErrQuotaConflict) {
+			writeErr(w, http.StatusConflict, err.Error())
+		} else {
+			writeErr(w, http.StatusInternalServerError, "更新 AI 额度失败")
+		}
+		return nil, false
+	}
+	if approvalID > 0 {
+		writeOK(w, map[string]any{"pendingApproval": true, "approvalId": approvalID, "message": "已超出直批限额或机构可用算力池，已提交平台超管二级审批"})
 		return nil, false
 	}
 	updated, err := s.store.GetUserByID(target.ID)
@@ -491,21 +476,6 @@ func (s *Server) applyQuotaOnUserSave(w http.ResponseWriter, r *http.Request, ac
 	}
 	s.syncUserQuotaToYuntu(r.Context(), updated)
 	s.enrichUserQuota(r.Context(), updated)
-	if target.IsExternalSupplier() && actor != nil {
-		bizLine := updated.BizLine
-		if len(updated.AllowedProjects) > 0 {
-			bizLine = updated.AllowedProjects[0]
-		}
-		statusText := "关闭云图白名单"
-		if updated.YuntuEnabled {
-			statusText = "开启云图特批白名单"
-		}
-		s.store.RecordBizLog(
-			bizLine, updated.OrgID, updated.OrgName, actor.ID, actor.Nickname,
-			"ai_quota", updated.Nickname,
-			fmt.Sprintf("%s · 划拨额度 %.2f 积分", statusText, updated.AiQuotaPoints),
-		)
-	}
 	return updated, true
 }
 
@@ -514,8 +484,35 @@ func (s *Server) checkAndConsumeActorAiQuota(ctx context.Context, user *model.Us
 	if user == nil || s.yuntuHook == nil {
 		return 0, ""
 	}
-	const minStandardCallMicros int64 = 100_000 // 0.1 积分保底记账单位
-	if err := s.yuntuHook.ConsumeQuota(ctx, user, minStandardCallMicros, opID, modelID, note); err != nil {
+	modelKey := strings.ToLower(strings.TrimSpace(modelID))
+	if s.store != nil && modelKey != "" && !strings.HasPrefix(modelKey, "/") && modelKey != "image" && modelKey != "video" {
+		models, err := s.store.ListAiModels()
+		if err == nil {
+			for _, candidate := range models {
+				if strings.EqualFold(candidate.ModelID, modelID) || slices.ContainsFunc(candidate.Aliases, func(alias string) bool { return strings.EqualFold(alias, modelID) }) {
+					modelKey = strings.ToLower(strings.TrimSpace(candidate.Modality))
+					break
+				}
+			}
+		}
+	}
+	var amount int64 = 100_000
+	switch {
+	case strings.Contains(modelKey, "video"), strings.Contains(modelKey, "seedance"), strings.Contains(modelKey, "kling"), strings.HasPrefix(modelKey, "veo"), strings.HasPrefix(modelKey, "sora"), strings.HasPrefix(modelKey, "wan"), strings.HasPrefix(modelKey, "w3"):
+		amount = 5_000_000
+	case strings.Contains(modelKey, "image"), strings.Contains(modelKey, "seedream"), strings.Contains(modelKey, "flux"), strings.Contains(modelKey, "dall-e"), strings.HasPrefix(modelKey, "gpt-image"), strings.Contains(modelKey, "ideogram"):
+		amount = 1_000_000
+	case modelKey == "text" || modelKey == "multimodal" || strings.Contains(modelKey, "/chat/") || strings.HasPrefix(modelKey, "gpt-") || strings.HasPrefix(modelKey, "claude") || strings.HasPrefix(modelKey, "deepseek") || strings.HasPrefix(modelKey, "gemini"):
+		amount = 200_000
+	}
+	if strings.TrimSpace(opID) == "" {
+		var random [16]byte
+		if _, err := rand.Read(random[:]); err != nil {
+			return http.StatusInternalServerError, "生成扣费流水号失败"
+		}
+		opID = "host:" + hex.EncodeToString(random[:])
+	}
+	if err := s.yuntuHook.ConsumeQuota(ctx, user, max(amount, 100_000), opID, modelID, note); err != nil {
 		msg := err.Error()
 		if strings.Contains(msg, "不足") || strings.Contains(msg, "耗尽") {
 			return http.StatusPaymentRequired, msg
@@ -523,4 +520,27 @@ func (s *Server) checkAndConsumeActorAiQuota(ctx context.Context, user *model.Us
 		return http.StatusForbidden, msg
 	}
 	return 0, ""
+}
+
+func supplierAuditProjects(r *http.Request, actor *model.User, allowed []string, fallback string) []string {
+	project := r.PathValue("bizLine")
+	if strings.HasPrefix(r.URL.Path, "/api/quark/") {
+		project = "quark_account"
+	}
+	if project != "" && slices.Contains(allowed, project) && actor.HasProject(project) {
+		return []string{project}
+	}
+	var projects []string
+	for _, project := range allowed {
+		if actor.HasProject(project) {
+			projects = append(projects, project)
+		}
+	}
+	if len(projects) == 0 {
+		if fallback == "" {
+			fallback = "platform_api"
+		}
+		projects = []string{fallback}
+	}
+	return projects
 }

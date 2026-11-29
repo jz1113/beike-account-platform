@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"slices"
@@ -320,6 +321,56 @@ func (s *Store) DeleteCenterSkill(id int64) error {
 		}
 	}
 	return nil
+}
+
+const disabledBuiltinSkillsRuleKey = "platform_disabled_builtin_skills"
+
+type disabledBuiltinSkillsDoc struct {
+	DisabledIDs []string `json:"disabledIds"`
+}
+
+// GetDisabledBuiltinSkillIDs 读取平台管理员在 Skill 总控中停用的系统内置技能 ID 列表。
+func (s *Store) GetDisabledBuiltinSkillIDs() ([]string, error) {
+	var rawJSON string
+	err := s.db.QueryRow(`SELECT config_json FROM biz_rule_configs WHERE biz_line = ?`, disabledBuiltinSkillsRuleKey).Scan(&rawJSON)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return []string{}, nil
+		}
+		return nil, err
+	}
+	var doc disabledBuiltinSkillsDoc
+	_ = json.Unmarshal([]byte(rawJSON), &doc)
+	if doc.DisabledIDs == nil {
+		return []string{}, nil
+	}
+	return doc.DisabledIDs, nil
+}
+
+// SetDisabledBuiltinSkillIDs 持久化管理员配置的内置技能停用列表。
+func (s *Store) SetDisabledBuiltinSkillIDs(ids []string, updatedBy string) error {
+	seen := make(map[string]bool, len(ids))
+	clean := make([]string, 0, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		clean = append(clean, id)
+	}
+	rawBytes, _ := json.Marshal(disabledBuiltinSkillsDoc{DisabledIDs: clean})
+	now := time.Now().UnixMilli()
+	_, err := s.db.Exec(`
+		INSERT INTO biz_rule_configs (biz_line, config_json, updated_by, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(biz_line) DO UPDATE SET
+			config_json = excluded.config_json,
+			updated_by = excluded.updated_by,
+			updated_at = excluded.updated_at`,
+		disabledBuiltinSkillsRuleKey, string(rawBytes), strings.TrimSpace(updatedBy), now,
+	)
+	return err
 }
 
 const matCols = `id, asset_code, title, scope_type, project_keys, biz_scope, category, tags, summary, content, full_text, file_name, file_path, mime_type, file_size, file_sha256, updated_by, updated_at`

@@ -1,0 +1,458 @@
+@import "tailwindcss";
+
+/*
+ * 封面主标题使用系统里已有的中文粗体，不从外站加载字体。
+ * 无法匹配时，画布会在 PosterStudio 中显式退回系统中文粗体。
+ */
+
+@custom-variant compact (&:is(:where(html[data-layout="compact"]) *));
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: #f8fafc;
+  --foreground: #0F172A;
+  --card: #FFFFFF;
+  --card-foreground: #0F172A;
+  --popover: #FFFFFF;
+  --popover-foreground: #0F172A;
+  --primary: #0F172A;
+  --primary-foreground: #FFFFFF;
+  --secondary: #F0F1F3;
+  --secondary-foreground: #0F172A;
+  --muted: #F0F1F3;
+  --muted-foreground: #8E8E93;
+  --accent: #F0F1F3;
+  --accent-foreground: #0F172A;
+  --destructive: #EF4444;
+  --destructive-foreground: #FFFFFF;
+  --border: rgba(0, 0, 0, 0.06);
+  --input: rgba(0, 0, 0, 0.06);
+  --ring: #3B82F6;
+
+  /* 正文使用开源与系统通用无衬线字体，保证小字号中文在桌面端清晰可读，杜绝专有商用版权风险。 */
+  --font-ui: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Noto Sans SC", "Source Han Sans SC", "PingFang SC", "Hiragino Sans GB", sans-serif;
+  /* 展示字体统一采用免费可商用开源字体体系（霞鹜文楷/思源宋体），杜绝商业版权风险。 */
+  --font-handwritten: "LXGW WenKai", "Source Han Serif SC", "Noto Serif SC", serif, cursive;
+  --ui-density: 1;
+  --ui-space: 1;
+
+  /* 壳层多屏幕响应式排版与导航尺寸（笔记本 ~ 4K 自动平滑放大） */
+  --shell-sidebar-w: 240px;
+  --shell-topbar-h: 52px;
+  --shell-brand-font: 17px;
+  --shell-nav-font: 14.5px;
+  --shell-nav-sub-font: 13.75px;
+  --shell-nav-h: 39px;
+  --shell-nav-sub-h: 36px;
+  --shell-nav-icon: 20px;
+  --shell-section-font: 13px;
+  --shell-chat-font: 14px;
+  --shell-tab-font: 13.75px;
+
+  /* 通用面板设计变量。 */
+
+  /* 圆角 */
+  --radius-panel: 1.5rem;   /* 24px - 模态/大面板 */
+  --radius-card: 1rem;      /* 16px - 内容卡片 */
+  --radius-btn: 0.75rem;    /* 12px - 按钮/输入框 */
+  --radius-chip: 0.5rem;    /* 8px  - 小标签/徽标 */
+
+  /* 间距（基于 4px 网格） */
+  --space-1: 0.25rem;       /* 4px */
+  --space-2: 0.5rem;        /* 8px */
+  --space-3: 0.75rem;       /* 12px */
+  --space-4: 1rem;          /* 16px */
+  --space-5: 1.25rem;       /* 20px */
+  --space-6: 1.5rem;        /* 24px */
+
+  /* 阴影 */
+  --shadow-panel: 0 25px 70px rgba(0, 0, 0, 0.12);
+  --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-popover: 0 8px 24px rgba(15, 23, 42, 0.12);
+
+  /* 主色（蓝色品牌） */
+  --color-brand-50: #EFF6FF;
+  --color-brand-100: #DBEAFE;
+  --color-brand-500: #3B82F6;
+  --color-brand-600: #2563EB;
+  --color-brand-700: #1D4ED8;
+
+  /* 状态色 */
+  --color-success-50: #ECFDF5;
+  --color-success-500: #10B981;
+  --color-success-600: #059669;
+  --color-danger-50: #FEF2F2;
+  --color-danger-500: #EF4444;
+  --color-danger-600: #DC2626;
+  --color-warning-50: #FFFBEB;
+  --color-warning-500: #F59E0B;
+  --color-warning-600: #D97706;
+}
+
+.dark,
+html.dark {
+  --background: #121214;
+  --foreground: #EDEDED;
+  --card: #1B1B1E;
+  --card-foreground: #EDEDED;
+  --popover: #1B1B1E;
+  --popover-foreground: #EDEDED;
+  --primary: #4F46E5;
+  --primary-foreground: #FFFFFF;
+  --secondary: #26262B;
+  --secondary-foreground: #E5E5EA;
+  --muted: #26262B;
+  --muted-foreground: #8E8E93;
+  --accent: #26262B;
+  --accent-foreground: #FFFFFF;
+  --destructive: #DC2626;
+  --destructive-foreground: #FFFFFF;
+  --border: rgba(255, 255, 255, 0.08);
+  --input: rgba(255, 255, 255, 0.08);
+  --ring: #60A5FA;
+
+  --shadow-panel: 0 25px 70px rgba(0, 0, 0, 0.75);
+  --shadow-card: 0 1px 3px rgba(0, 0, 0, 0.5);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.65);
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+
+  --font-sans: var(--font-ui);
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+  /* 将圆角 CSS 变量映射到 Tailwind */
+  --radius-panel: var(--radius-panel);
+  --radius-card: var(--radius-card);
+  --radius-btn: var(--radius-btn);
+  --radius-chip: var(--radius-chip);
+}
+
+@media (min-width: 1536px) {
+  :root {
+    --shell-sidebar-w: 250px;
+    --shell-topbar-h: 54px;
+    --shell-brand-font: 18px;
+    --shell-nav-font: 15px;
+    --shell-nav-sub-font: 14.25px;
+    --shell-nav-h: 41px;
+    --shell-nav-sub-h: 38px;
+    --shell-nav-icon: 21px;
+    --shell-section-font: 13.5px;
+    --shell-chat-font: 14.5px;
+    --shell-tab-font: 14.25px;
+  }
+}
+
+@media (min-width: 1920px) {
+  :root {
+    --shell-sidebar-w: 266px;
+    --shell-topbar-h: 56px;
+    --shell-brand-font: 19px;
+    --shell-nav-font: 15.5px;
+    --shell-nav-sub-font: 14.75px;
+    --shell-nav-h: 43px;
+    --shell-nav-sub-h: 40px;
+    --shell-nav-icon: 22px;
+    --shell-section-font: 14px;
+    --shell-chat-font: 15px;
+    --shell-tab-font: 14.75px;
+  }
+}
+
+@media (min-width: 2400px) {
+  :root {
+    --shell-sidebar-w: 282px;
+    --shell-topbar-h: 58px;
+    --shell-brand-font: 20px;
+    --shell-nav-font: 16px;
+    --shell-nav-sub-font: 15.25px;
+    --shell-nav-h: 45px;
+    --shell-nav-sub-h: 42px;
+    --shell-nav-icon: 22px;
+    --shell-section-font: 14.5px;
+    --shell-chat-font: 15.5px;
+    --shell-tab-font: 15.25px;
+  }
+}
+
+html {
+  color-scheme: light;
+  scrollbar-color: rgba(148, 163, 184, 0.45) transparent;
+  font-size: clamp(14px, calc(16px * var(--ui-density, 1)), 18px);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+html.dark {
+  color-scheme: dark;
+  scrollbar-color: rgba(255, 255, 255, 0.28) transparent;
+}
+
+.text-\[10px\] {
+  font-size: max(10.5px, calc(10.5px * var(--ui-density, 1)));
+}
+
+.text-\[11px\] {
+  font-size: max(11.5px, calc(11.5px * var(--ui-density, 1)));
+}
+
+/* 管理后台专属无衬线排版作用域：隔离创作端密度缩放，保证数字与中文混排清晰舒适 */
+.admin-console-root {
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+  letter-spacing: -0.006em;
+}
+
+.admin-console-root .text-\[10px\] {
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.admin-console-root .text-\[11px\] {
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+.admin-console-root input[type="number"] {
+  font-variant-numeric: tabular-nums;
+}
+
+body {
+  background: var(--background);
+  color: var(--foreground);
+  font-family: var(--font-ui);
+  overflow-x: hidden;
+  font-size: 0.96875rem;
+  line-height: 1.5;
+}
+
+/* 品牌展示文字与全站字体保持一致，供语义化标题样式继续使用。 */
+
+/* 部分浏览器不会让输入控件自动继承 body 字体，置于 base 层使默认值继承 body 且不压制 Tailwind 工具类。 */
+@layer base {
+  button,
+  input,
+  textarea,
+  select {
+    font: inherit;
+  }
+}
+
+/* 独立的多行文本输入/输出区：统一为轻量虚线卡片。聊天编辑器、画布便签等专属组件不使用此类。 */
+.soft-textarea {
+  border: 2px dashed rgb(203 213 225 / 0.95);
+  border-radius: 1.5rem;
+  background-color: rgb(255 255 255 / 0.72);
+  box-shadow: none;
+  outline: none;
+  transition: border-color 160ms ease, background-color 160ms ease;
+}
+
+.soft-textarea:hover {
+  border-color: rgb(147 197 253 / 0.9);
+  background-color: rgb(255 255 255 / 0.9);
+}
+
+.soft-textarea:focus {
+  border-color: rgb(96 165 250 / 0.95);
+  background-color: rgb(255 255 255 / 0.96);
+  box-shadow: none;
+  outline: none;
+}
+
+.soft-textarea:disabled {
+  cursor: not-allowed;
+  opacity: 0.65;
+}
+
+.dark .soft-textarea,
+html.dark .soft-textarea {
+  border-color: rgba(255, 255, 255, 0.16);
+  background-color: rgba(255, 255, 255, 0.04);
+  color: #ededed;
+}
+
+.dark .soft-textarea:hover,
+html.dark .soft-textarea:hover {
+  border-color: rgba(147, 197, 253, 0.55);
+  background-color: rgba(255, 255, 255, 0.07);
+}
+
+.dark .soft-textarea:focus,
+html.dark .soft-textarea:focus {
+  border-color: rgba(96, 165, 250, 0.75);
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* 禁用浏览器默认的图片拖拽幽灵（Logo / 图标 / UI 配图） */
+img {
+  -webkit-user-drag: none;
+  user-drag: none;
+}
+
+/* 骨架屏的 shimmer 动画。 */
+
+button, [role="button"] {
+  -webkit-tap-highlight-color: transparent;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* 排除全局媒体大图/视频触发器卡片，防止点击放大图瞬间整块缩放造成视觉顿挫 */
+button:active:not(:disabled):not([data-context-media-trigger]),
+[role="button"]:active:not([aria-disabled="true"]):not([data-context-media-trigger]) {
+  transform: scale(0.97);
+  transition: transform 0.05s ease;
+}
+
+/* Custom Sleek Scrollbar (Light Luxury) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.02);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.4);
+  border-radius: 9999px;
+  transition: background 0.2s;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(99, 102, 241, 0.6);
+}
+
+.dark ::-webkit-scrollbar-track,
+html.dark ::-webkit-scrollbar-track {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.dark ::-webkit-scrollbar-thumb,
+html.dark ::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover,
+html.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(129, 140, 248, 0.7);
+}
+
+.no-scrollbar,
+.scrollbar-none,
+.rich-mention-contenteditable,
+.rich-mention-contenteditable * {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar,
+.rich-mention-contenteditable::-webkit-scrollbar,
+.rich-mention-contenteditable *::-webkit-scrollbar {
+  display: none !important;
+  width: 0 !important;
+  height: 0 !important;
+  background: transparent !important;
+}
+
+
+/* Shimmer Button Effect */
+.btn-shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.btn-shimmer::after {
+  content: '';
+  position: absolute;
+  top: -50%;
+  left: -50%;
+  width: 200%;
+  height: 200%;
+  background: linear-gradient(
+    60deg,
+    transparent 20%,
+    rgba(255, 255, 255, 0.25) 50%,
+    transparent 80%
+  );
+  transform: rotate(30deg);
+  animation: shimmerMove 4s infinite linear;
+}
+
+@keyframes shimmerMove {
+  0% {
+    transform: translateX(-100%) rotate(30deg);
+  }
+  100% {
+    transform: translateX(100%) rotate(30deg);
+  }
+}
+
+/* 门户 Geist 瑞士建筑网格与混合排印作用域（全离线系统字体栈） */
+.portal-geist-root {
+  font-family: "Geist", "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Noto Sans SC", "Microsoft YaHei", sans-serif;
+  font-feature-settings: "rlig" 1, "calt" 1, "ss01" 1;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+.portal-geist-mono {
+  font-family: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.portal-stroke-word {
+  color: transparent;
+  -webkit-text-stroke: 1.25px rgba(24, 24, 27, 0.56);
+  transition: -webkit-text-stroke-color 220ms ease, color 220ms ease;
+}
+
+.portal-stroke-word:hover {
+  -webkit-text-stroke-color: rgba(24, 24, 27, 0.88);
+}
+
+.dark .portal-stroke-word,
+html.dark .portal-stroke-word {
+  color: transparent;
+  -webkit-text-stroke: 1.25px rgba(255, 255, 255, 0.58);
+}
+
+.dark .portal-stroke-word:hover,
+html.dark .portal-stroke-word:hover {
+  -webkit-text-stroke-color: rgba(255, 255, 255, 0.92);
+}
+
+/* Futuristic AI Generating Animations - 纯 GPU 合成层硬件加速，0 Reflow 0 Repaint */
+
+/* 取景器与背景渲染效果。 */
+
+/* 生产交付模块专用动画 */
+
+/* 进度条填充动画 */

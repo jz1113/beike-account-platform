@@ -9,10 +9,10 @@ mkdir -p "$ROOT/.runtime"
 LOG="$ROOT/.runtime/launcher.log"
 
 notify() {
-  osascript -e "display notification \"$1\" with title \"贝壳AIGC内容管理平台\"" >/dev/null 2>&1 || true
+  osascript -e "display notification \"$1\" with title \"贝壳AGI平台\"" >/dev/null 2>&1 || true
 }
 
-URL="http://127.0.0.1:5174"
+URL="http://127.0.0.1:5173"
 
 is_running() {
   local api web
@@ -28,7 +28,7 @@ fi
 
 if [ "$ACTION" = "toggle" ]; then
   if is_running; then
-    choice="$(osascript -e 'button returned of (display dialog "贝壳AIGC内容管理平台正在运行中（http://127.0.0.1:5174）。" with title "贝壳AIGC内容管理平台" buttons {"取消", "停止平台", "打开网页"} default button "打开网页")' 2>/dev/null || echo "取消")"
+    choice="$(osascript -e 'button returned of (display dialog "贝壳AGI一体化平台正在运行中（http://127.0.0.1:5173）。" with title "贝壳AGI平台" buttons {"取消", "停止平台", "打开网页"} default button "打开网页")' 2>/dev/null || echo "取消")"
     case "$choice" in
       "打开网页") open "$URL"; exit 0 ;;
       "停止平台") ACTION="stop" ;;
@@ -40,7 +40,7 @@ if [ "$ACTION" = "toggle" ]; then
 fi
 
 if [ "$ACTION" = "stop" ]; then
-  echo "正在停止贝壳AIGC内容管理平台..."
+  echo "正在停止贝壳AGI一体化平台..."
   /usr/bin/python3 "$ROOT/scripts/stop.py"
   notify "前后端服务已安全停止"
   echo ""
@@ -48,14 +48,14 @@ if [ "$ACTION" = "stop" ]; then
   exit 0
 fi
 
-echo "正在启动贝壳AIGC内容管理平台，请稍候..."
+echo "正在启动贝壳AGI一体化平台，请稍候..."
 notify "正在启动服务，请稍候…"
 
 if ! /usr/bin/python3 "$ROOT/scripts/start.py" 2>&1 | tee "$LOG"; then
   detail="$(tail -n 12 "$LOG" | tr '\n' ' ' | cut -c1-400)"
   osascript - "$detail" <<'EOF' || true
 on run argv
-  display alert "贝壳AIGC内容管理平台启动失败" message (item 1 of argv) as critical buttons {"好"} default button 1
+  display alert "贝壳AGI平台启动失败" message (item 1 of argv) as critical buttons {"好"} default button 1
 end run
 EOF
   echo ""

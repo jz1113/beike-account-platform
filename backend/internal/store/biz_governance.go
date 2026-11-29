@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"time"
 
@@ -47,13 +48,13 @@ func (s *Store) ListBizSuppliers(bizLine string, scopedOrgID int64) ([]model.Qua
 	}
 
 	sqlText := fmt.Sprintf(`
-		SELECT o.id, o.name, o.kind, o.biz_line, COALESCE(o.project_scopes, ''), o.active, o.created_at,
+		SELECT o.id, o.name, o.kind, o.biz_line, COALESCE(o.project_scopes, ''), o.active, o.created_at, o.ai_budget_micros, %s,
 		       (SELECT COUNT(*) FROM quark_groups g WHERE g.org_id = o.id),
 		       (SELECT COUNT(*) FROM users u WHERE u.org_id = o.id),
 		       %s
 		FROM quark_orgs o
 		WHERE %s
-		ORDER BY o.id DESC`, countExpr, strings.Join(conds, " AND "))
+		ORDER BY o.id DESC`, allocatedOrgQuotaSQL, countExpr, strings.Join(conds, " AND "))
 
 	rows, err := s.db.Query(sqlText, args...)
 	if err != nil {
@@ -65,27 +66,32 @@ func (s *Store) ListBizSuppliers(bizLine string, scopedOrgID int64) ([]model.Qua
 	for rows.Next() {
 		var o model.QuarkOrg
 		var active int
-		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
+		var allocated int64
+		if err := rows.Scan(&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt, &o.AiBudgetMicros, &allocated, &o.GroupCount, &o.UserCount, &o.AccountCount); err != nil {
 			return nil, err
 		}
 		o.Active = active == 1
 		o.HydrateOrgScopes()
+		hydrateOrgBudget(&o, allocated)
 		out = append(out, o)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 func (s *Store) GetOrgByID(orgID int64) (*model.QuarkOrg, error) {
 	var o model.QuarkOrg
 	var active int
-	err := s.db.QueryRow(`SELECT id, name, kind, biz_line, COALESCE(project_scopes, ''), active, created_at FROM quark_orgs WHERE id = ?`, orgID).Scan(
-		&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt,
+	var allocated int64
+	err := s.db.QueryRow(`SELECT o.id, o.name, o.kind, o.biz_line, COALESCE(o.project_scopes, ''), o.active, o.created_at, o.ai_budget_micros,
+        `+allocatedOrgQuotaSQL+` FROM quark_orgs o WHERE o.id = ?`, orgID).Scan(
+		&o.ID, &o.Name, &o.Kind, &o.BizLine, &o.ProjectScopes, &active, &o.CreatedAt, &o.AiBudgetMicros, &allocated,
 	)
 	if err != nil {
 		return nil, err
 	}
 	o.Active = active == 1
 	o.HydrateOrgScopes()
+	hydrateOrgBudget(&o, allocated)
 	return &o, nil
 }
 
@@ -255,11 +261,20 @@ func (s *Store) RecordBizLog(bizLine string, orgID int64, orgName string, actorI
 	if orgID > 0 && orgName == "" {
 		_ = s.db.QueryRow(`SELECT name FROM quark_orgs WHERE id = ?`, orgID).Scan(&orgName)
 	}
-	_, _ = s.db.Exec(`
-		INSERT INTO biz_operation_logs (biz_line, org_id, org_name, actor_id, actor_name, action_type, target_title, detail, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+	if err := writeBizLog(s.db, bizLine, orgID, orgName, actorID, actorName, actionType, targetTitle, detail); err != nil {
+		log.Printf("写入业务审计日志失败：业务=%s，机构=%d，操作人=%d，动作=%s，错误=%v", bizLine, orgID, actorID, actionType, err)
+	}
+}
+
+func writeBizLog(db interface {
+	Exec(string, ...any) (sql.Result, error)
+}, bizLine string, orgID int64, orgName string, actorID int64, actorName, actionType, targetTitle, detail string) error {
+	_, err := db.Exec(`
+  INSERT INTO biz_operation_logs (biz_line, org_id, org_name, actor_id, actor_name, action_type, target_title, detail, created_at)
+  VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		bizLine, orgID, orgName, actorID, actorName, actionType, targetTitle, detail, time.Now().UnixMilli(),
 	)
+	return err
 }
 
 func (s *Store) ListBizLogs(bizLine string, orgID int64, actionType, keyword string, page, pageSize int) ([]model.BizOperationLog, int, error) {
@@ -328,7 +343,9 @@ func (s *Store) GetBizRuleConfig(bizLine string) (model.BizRuleConfig, error) {
 		}
 		return cfg, err
 	}
-	_ = json.Unmarshal([]byte(rawJSON), &cfg)
+	if err := json.Unmarshal([]byte(rawJSON), &cfg); err != nil {
+		return cfg, err
+	}
 	cfg.BizLine = bizLine
 	cfg.UpdatedBy = updatedBy
 	cfg.UpdatedAt = updatedAt
@@ -517,7 +534,12 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 		       COALESCE(SUM(CASE WHEN j.published_online = 1 THEN 1 ELSE 0 END), 0)
 		FROM jd_contents j
 		LEFT JOIN quark_orgs o ON o.id = j.org_id
-		WHERE j.biz_type = ?`+func() string { if scopedOrgID > 0 { return " AND j.org_id = ?" }; return "" }()+`
+		WHERE j.biz_type = ?`+func() string {
+		if scopedOrgID > 0 {
+			return " AND j.org_id = ?"
+		}
+		return ""
+	}()+`
 		GROUP BY j.org_id
 		ORDER BY COUNT(*) DESC`, args...)
 	if sRows != nil {
@@ -730,7 +752,7 @@ func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, erro
 
 	orgBizMap := map[int64]string{}
 	oRows, err := s.db.Query(`
-		SELECT id, name, COALESCE(NULLIF(biz_line, ''), 'quark_account'), COALESCE(project_scopes, ''), active, created_at
+		SELECT id, name, COALESCE(NULLIF(biz_line, ''), 'quark_account'), COALESCE(project_scopes, ''), active, created_at, ai_budget_micros, (SELECT COALESCE(SUM(CASE WHEN u.ai_quota_micros > 0 THEN u.ai_quota_micros ELSE 0 END), 0) FROM users u WHERE u.org_id = quark_orgs.id)
 		FROM quark_orgs
 		WHERE kind = 'SUPPLIER'
 		ORDER BY CASE COALESCE(NULLIF(biz_line, ''), 'quark_account')
@@ -747,9 +769,14 @@ func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, erro
 	for oRows.Next() {
 		var item model.AdminSupplierOrgItem
 		var activeInt int
-		if err := oRows.Scan(&item.ID, &item.Name, &item.BizLine, &item.ProjectScopes, &activeInt, &item.CreatedAt); err != nil {
+		var budget model.QuarkOrg
+		var allocated int64
+		if err := oRows.Scan(&item.ID, &item.Name, &item.BizLine, &item.ProjectScopes, &activeInt, &item.CreatedAt, &budget.AiBudgetMicros, &allocated); err != nil {
 			continue
 		}
+		hydrateOrgBudget(&budget, allocated)
+		item.AiBudgetMicros, item.AiAllocatedMicros = budget.AiBudgetMicros, budget.AiAllocatedMicros
+		item.AiBudgetPoints, item.AiAllocatedPoints, item.AiRemainingPoints = budget.AiBudgetPoints, budget.AiAllocatedPoints, budget.AiRemainingPoints
 		projs := model.NormalizeSupplierProjects(item.ProjectScopes, item.BizLine)
 		item.AllowedProjects = projs
 		item.ProjectScopes = strings.Join(projs, ",")

@@ -9,6 +9,23 @@ upstream beike_aigc_backend {
     keepalive 32;
 }
 
+# 限流区（须位于 http 上下文，conf.d 下文件天然满足）：
+#   - beike_api_zone  : 常规 API，每 IP 30 r/s，突发 60
+#   - beike_auth_zone : 登录/注册/验证码等认证接口，每 IP 5 r/s，突发 10，防暴力破解与短信邮件轰炸
+limit_req_zone $binary_remote_addr zone=beike_api_zone:10m rate=30r/s;
+limit_req_zone $binary_remote_addr zone=beike_auth_zone:10m rate=5r/s;
+limit_req_status 429;
+
+# 文本类响应压缩（图片/视频等已压缩格式不重复压缩）
+gzip on;
+gzip_vary on;
+gzip_proxied any;
+gzip_comp_level 5;
+gzip_min_length 1024;
+gzip_types
+    text/plain text/css text/xml application/json application/javascript
+    application/xml application/xml+rss image/svg+xml;
+
 server {
     listen 80;
     server_name yuntu.example.com aigc.example.com;
@@ -31,8 +48,22 @@ server {
     add_header X-Frame-Options SAMEORIGIN always;
     add_header Referrer-Policy strict-origin-when-cross-origin always;
 
+    # 认证接口单独收紧限流（登录 / 注册 / 验证码 / 重置密码），须写在通用 /api/ 之前
+    location ~ ^/api/(auth|login|register|password|email)(/|$) {
+        limit_req zone=beike_auth_zone burst=10 nodelay;
+        proxy_pass http://beike_aigc_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 15s;
+        proxy_read_timeout 60s;
+    }
+
     # API、导出、生成流式响应透传 Go 后端
     location /api/ {
+        limit_req zone=beike_api_zone burst=60 nodelay;
         proxy_pass http://beike_aigc_backend;
         proxy_http_version 1.1;
         proxy_set_header Host $host;
@@ -45,7 +76,8 @@ server {
         proxy_buffering off;
     }
 
-    # 云图工作区本地媒体存储代理
+    # 云图工作区本地媒体存储代理：对象文件名唯一，允许浏览器/CDN 缓存 7 天
+    # 注意：location 内的 add_header 会覆盖 server 级安全头，因此此处需重复声明
     location /storage/ {
         proxy_pass http://beike_aigc_backend;
         proxy_http_version 1.1;
@@ -53,6 +85,10 @@ server {
         proxy_set_header X-Real-IP $remote_addr;
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_hide_header Cache-Control;
+        add_header Cache-Control "public, max-age=604800" always;
+        add_header X-Content-Type-Options nosniff always;
+        add_header Referrer-Policy strict-origin-when-cross-origin always;
     }
 
     # 美团小说 5 大公开拉取接口必须显式透传至 Go 后端

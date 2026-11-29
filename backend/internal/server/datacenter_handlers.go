@@ -21,6 +21,7 @@ import (
 
 	"github.com/xuri/excelize/v2"
 
+	yuntuembed "beike.local/cloud/src/backend/embed"
 	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
@@ -686,6 +687,85 @@ func (s *Server) handleDeleteSkill(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.DeleteCenterSkill(id)
 	writeOK(w, nil)
+}
+
+type builtinSkillControlItem struct {
+	yuntuembed.BuiltinSkillPackageSummary
+	Enabled bool `json:"enabled"`
+}
+
+// handleListBuiltinSkills 列出系统内置的全部创作/运行技能及当前管理后台启停主控状态。
+func (s *Server) handleListBuiltinSkills(w http.ResponseWriter, r *http.Request) {
+	disabledIDs, err := s.store.GetDisabledBuiltinSkillIDs()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取内置技能状态失败")
+		return
+	}
+	disabledMap := make(map[string]bool, len(disabledIDs))
+	for _, id := range disabledIDs {
+		disabledMap[id] = true
+	}
+	pkgs := yuntuembed.ListBuiltinSkillPackages()
+	out := make([]builtinSkillControlItem, 0, len(pkgs))
+	for _, pkg := range pkgs {
+		out = append(out, builtinSkillControlItem{
+			BuiltinSkillPackageSummary: pkg,
+			Enabled:                    !disabledMap[pkg.ID],
+		})
+	}
+	writeOK(w, out)
+}
+
+// handleToggleBuiltinSkill 允许平台管理员在 Skill总控 中统一启用或停用指定系统内置技能（实时作用于创作台与 C 端）。
+func (s *Server) handleToggleBuiltinSkill(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("id"))
+	if id == "" {
+		writeErr(w, http.StatusBadRequest, "缺少内置技能 ID")
+		return
+	}
+	var found bool
+	for _, pkg := range yuntuembed.ListBuiltinSkillPackages() {
+		if pkg.ID == id {
+			found = true
+			break
+		}
+	}
+	if !found {
+		writeErr(w, http.StatusNotFound, "未找到对应的系统内置技能")
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
+		writeErr(w, http.StatusBadRequest, "请求参数格式无效")
+		return
+	}
+	disabledIDs, err := s.store.GetDisabledBuiltinSkillIDs()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取内置技能状态失败")
+		return
+	}
+	next := make([]string, 0, len(disabledIDs)+1)
+	for _, cur := range disabledIDs {
+		if cur != id {
+			next = append(next, cur)
+		}
+	}
+	if !body.Enabled {
+		next = append(next, id)
+	}
+	operator := ""
+	if claims := getClaims(r); claims != nil {
+		if u, _ := s.store.GetUserByID(claims.UserID); u != nil {
+			operator = u.Nickname
+		}
+	}
+	if err := s.store.SetDisabledBuiltinSkillIDs(next, operator); err != nil {
+		writeErr(w, http.StatusInternalServerError, "保存内置技能开关状态失败")
+		return
+	}
+	writeOK(w, map[string]any{"id": id, "enabled": body.Enabled})
 }
 
 // ==================== AI效能中心：AI数据库（多格式解析全文索引、资产引用与原件下载） ====================

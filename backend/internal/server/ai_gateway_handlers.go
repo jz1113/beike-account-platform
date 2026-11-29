@@ -456,7 +456,7 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 		// 2. 兼容已登录管理后台的用户 JWT Token（外部供应商及未开启 AI 服务的业务线禁止直连开放网关）
 		if claims, err := auth.ParseToken(s.jwtSecret, token); err == nil && claims != nil {
 			if user, uErr := s.store.GetUserByID(claims.UserID); uErr == nil && user != nil && user.Status == 1 && claims.TokenVer == user.TokenVersion {
-				isSupplier := user.Role != "admin" && (user.DeptCode == "supplier" || user.BizLine == "quark_supplier" || user.OrgID > 1)
+				isSupplier := user.IsExternalSupplier()
 				if isSupplier {
 					writeErr(w, http.StatusForbidden, "外部合作供应商账号无权直接调用开放 AI 接口")
 					return

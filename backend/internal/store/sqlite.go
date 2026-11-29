@@ -302,9 +302,33 @@ CREATE TABLE IF NOT EXISTS quark_orgs (
 	kind TEXT NOT NULL DEFAULT 'SUPPLIER',
 	biz_line TEXT NOT NULL DEFAULT 'quark_account',
 	active INTEGER NOT NULL DEFAULT 1,
+	ai_budget_micros INTEGER NOT NULL DEFAULT 0,
 	created_at INTEGER NOT NULL,
 	UNIQUE(biz_line, name)
 );
+
+CREATE TABLE IF NOT EXISTS quota_approval_requests (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	org_id INTEGER NOT NULL DEFAULT 0,
+	org_name TEXT NOT NULL DEFAULT '',
+	target_user_id INTEGER NOT NULL DEFAULT 0,
+	target_user_name TEXT NOT NULL DEFAULT '',
+	requester_id INTEGER NOT NULL DEFAULT 0,
+	requester_name TEXT NOT NULL DEFAULT '',
+	biz_line TEXT NOT NULL DEFAULT '',
+	old_micros INTEGER NOT NULL DEFAULT 0,
+	delta_micros INTEGER NOT NULL DEFAULT 0,
+	new_micros INTEGER NOT NULL DEFAULT 0,
+	reason TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	reviewer_id INTEGER NOT NULL DEFAULT 0,
+	reviewer_name TEXT NOT NULL DEFAULT '',
+	review_note TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	reviewed_at INTEGER NOT NULL DEFAULT 0,
+	yuntu_enabled INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_quota_approvals_status ON quota_approval_requests(status, id);
 
 CREATE TABLE IF NOT EXISTS quark_groups (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -920,6 +944,42 @@ CREATE TABLE IF NOT EXISTS daily_report_sends (
 	created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_daily_report_sends_biz_id ON daily_report_sends(biz_line, id DESC);
+
+-- B2B 批量工单：内部主管派发 → 创作空间领取 → 投递回填 → 质检闭环
+CREATE TABLE IF NOT EXISTS biz_work_orders (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	biz_line TEXT NOT NULL,
+	org_id INTEGER NOT NULL DEFAULT 0,
+	org_name TEXT NOT NULL DEFAULT '',
+	assignee_user_id INTEGER NOT NULL DEFAULT 0,
+	title TEXT NOT NULL DEFAULT '',
+	book_id TEXT NOT NULL DEFAULT '',
+	book_title TEXT NOT NULL DEFAULT '',
+	sku_id TEXT NOT NULL DEFAULT '',
+	product_name TEXT NOT NULL DEFAULT '',
+	product_url TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	duration_sec INTEGER NOT NULL DEFAULT 0,
+	aspect_ratio TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'open',
+	delivered_record_id TEXT NOT NULL DEFAULT '',
+	idempotency_key TEXT NOT NULL DEFAULT '',
+	created_by TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_biz_work_orders_scope ON biz_work_orders(biz_line, status, org_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_biz_work_orders_idem ON biz_work_orders(biz_line, idempotency_key) WHERE idempotency_key <> '';
+
+-- 创作空间投递幂等回执缓存：(user_id, idempotency_key) 唯一
+CREATE TABLE IF NOT EXISTS delivery_idempotency (
+	user_id INTEGER NOT NULL,
+	idempotency_key TEXT NOT NULL,
+	target_project TEXT NOT NULL DEFAULT '',
+	result_json TEXT NOT NULL DEFAULT '{}',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (user_id, idempotency_key)
+);
 `
 	if _, err := s.db.Exec(schema); err != nil {
 		return err
@@ -1037,6 +1097,8 @@ CREATE INDEX IF NOT EXISTS idx_daily_report_sends_biz_id ON daily_report_sends(b
 		return err
 	}
 	s.migrateUserDeptsIfNeeded()
+	s.addColumnIfMissing("quark_orgs", "ai_budget_micros INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("quota_approval_requests", "yuntu_enabled INTEGER NOT NULL DEFAULT 0")
 	s.migrateLegacyDedupAndDatesIfNeeded()
 	s.migrateAiCenterScopesIfNeeded()
 
@@ -1507,7 +1569,7 @@ func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, err
 	if u.Role == "" {
 		u.Role = "biz_uploader"
 	}
-	if u.BizLine == "quark_supplier" || u.OrgID > 1 {
+	if u.IsExternalSupplier() {
 		if u.OrgID <= 1 {
 			return nil, errors.New("外部供应商账号必须绑定一个合作供应商机构")
 		}
@@ -1589,7 +1651,7 @@ func (s *Store) AdminUpdateUser(id int64, u model.User) (*model.User, error) {
 	if err := s.validateUserUniqueness(id, &u, false); err != nil {
 		return nil, err
 	}
-	if u.BizLine == "quark_supplier" || u.OrgID > 1 {
+	if u.IsExternalSupplier() {
 		if u.OrgID <= 1 {
 			return nil, errors.New("外部供应商账号必须绑定一个合作供应商机构")
 		}

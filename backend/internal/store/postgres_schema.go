@@ -119,9 +119,33 @@ CREATE TABLE IF NOT EXISTS quark_orgs (
 	biz_line TEXT NOT NULL DEFAULT 'quark_account',
 	project_scopes TEXT NOT NULL DEFAULT '',
 	active BIGINT NOT NULL DEFAULT 1,
+	ai_budget_micros BIGINT NOT NULL DEFAULT 0,
 	created_at BIGINT NOT NULL,
 	UNIQUE(biz_line, name)
 );
+
+CREATE TABLE IF NOT EXISTS quota_approval_requests (
+	id BIGSERIAL PRIMARY KEY,
+	org_id BIGINT NOT NULL DEFAULT 0,
+	org_name TEXT NOT NULL DEFAULT '',
+	target_user_id BIGINT NOT NULL DEFAULT 0,
+	target_user_name TEXT NOT NULL DEFAULT '',
+	requester_id BIGINT NOT NULL DEFAULT 0,
+	requester_name TEXT NOT NULL DEFAULT '',
+	biz_line TEXT NOT NULL DEFAULT '',
+	old_micros BIGINT NOT NULL DEFAULT 0,
+	delta_micros BIGINT NOT NULL DEFAULT 0,
+	new_micros BIGINT NOT NULL DEFAULT 0,
+	reason TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT '',
+	reviewer_id BIGINT NOT NULL DEFAULT 0,
+	reviewer_name TEXT NOT NULL DEFAULT '',
+	review_note TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL DEFAULT 0,
+	reviewed_at BIGINT NOT NULL DEFAULT 0,
+	yuntu_enabled BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_quota_approvals_status ON quota_approval_requests(status, id);
 
 CREATE TABLE IF NOT EXISTS quark_groups (
 	id BIGSERIAL PRIMARY KEY,
@@ -751,6 +775,42 @@ CREATE TABLE IF NOT EXISTS daily_report_sends (
 	created_at BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_daily_report_sends_biz_id ON daily_report_sends(biz_line, id DESC);
+
+-- B2B 批量工单：内部主管派发 → 创作空间领取 → 投递回填 → 质检闭环
+CREATE TABLE IF NOT EXISTS biz_work_orders (
+	id BIGSERIAL PRIMARY KEY,
+	biz_line TEXT NOT NULL,
+	org_id BIGINT NOT NULL DEFAULT 0,
+	org_name TEXT NOT NULL DEFAULT '',
+	assignee_user_id BIGINT NOT NULL DEFAULT 0,
+	title TEXT NOT NULL DEFAULT '',
+	book_id TEXT NOT NULL DEFAULT '',
+	book_title TEXT NOT NULL DEFAULT '',
+	sku_id TEXT NOT NULL DEFAULT '',
+	product_name TEXT NOT NULL DEFAULT '',
+	product_url TEXT NOT NULL DEFAULT '',
+	category TEXT NOT NULL DEFAULT '',
+	duration_sec BIGINT NOT NULL DEFAULT 0,
+	aspect_ratio TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'open',
+	delivered_record_id TEXT NOT NULL DEFAULT '',
+	idempotency_key TEXT NOT NULL DEFAULT '',
+	created_by TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_biz_work_orders_scope ON biz_work_orders(biz_line, status, org_id, id DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_biz_work_orders_idem ON biz_work_orders(biz_line, idempotency_key) WHERE idempotency_key <> '';
+
+-- 创作空间投递幂等回执缓存：(user_id, idempotency_key) 唯一
+CREATE TABLE IF NOT EXISTS delivery_idempotency (
+	user_id BIGINT NOT NULL,
+	idempotency_key TEXT NOT NULL,
+	target_project TEXT NOT NULL DEFAULT '',
+	result_json TEXT NOT NULL DEFAULT '{}',
+	created_at BIGINT NOT NULL DEFAULT 0,
+	PRIMARY KEY (user_id, idempotency_key)
+);
 CREATE INDEX IF NOT EXISTS idx_qacc_created ON quark_accounts(created_at);
 CREATE INDEX IF NOT EXISTS idx_qrev_created ON quark_account_reviews(created_at);
 CREATE INDEX IF NOT EXISTS idx_qexp_created ON quark_exports(created_at);
@@ -769,6 +829,8 @@ func (s *Store) migratePostgres() error {
 	if _, err := s.db.Exec(postgresSchemaSQL); err != nil {
 		return err
 	}
+	s.addColumnIfMissing("quark_orgs", "ai_budget_micros BIGINT NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("quota_approval_requests", "yuntu_enabled BIGINT NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("center_skills", "scope_type TEXT NOT NULL DEFAULT 'global'")
 	s.addColumnIfMissing("center_skills", "project_keys TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("center_skills", "trigger_desc TEXT NOT NULL DEFAULT ''")
@@ -822,7 +884,7 @@ func (s *Store) syncPostgresSerials() {
 		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
 		"quark_batches", "center_skills", "center_materials", "tech_api_keys",
 		"jd_contents", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
-		"ai_provider_sites", "ai_model_catalog", "daily_report_sends",
+		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders",
 	}
 	for _, tbl := range tables {
 		_, _ = s.db.Exec(`SELECT setval(pg_get_serial_sequence('` + tbl + `', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM ` + tbl + `), 1), true)`)

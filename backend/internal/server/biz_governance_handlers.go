@@ -1,6 +1,7 @@
 package server
 
 import (
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -16,35 +17,14 @@ func (s *Server) bizGovActor(r *http.Request) (bizLine string, actorID, orgID in
 	if !store.IsNonQuarkGovernanceBiz(bizLine) {
 		return "", 0, 0, "", "", false, false, "", false
 	}
-	claims := getClaims(r)
-	if claims == nil {
-		return "", 0, 0, "", "", false, false, "", false
+	u := getCurrentUser(r)
+	if u == nil || !u.HasProject(bizLine) {
+		return bizLine, 0, 0, "", "", false, false, "", false
 	}
-	u, err := s.store.GetUserByID(claims.UserID)
-	if err == nil && u != nil {
-		role = u.Role
-		actorID = u.ID
-		actorName = u.Nickname
-		orgID = u.OrgID
-		orgName = u.OrgName
-		isAdmin = u.Role == "admin"
-		if !isAdmin && !u.HasProject(bizLine) {
-			return bizLine, 0, 0, "", "", false, false, "", false
-		}
-	} else {
-		role = claims.Role
-		actorID = claims.UserID
-		actorName = claims.Username
-		orgID = claims.OrgID
-		isAdmin = claims.Role == "admin"
-		if !isAdmin && !claims.HasProject(bizLine) {
-			return bizLine, 0, 0, "", "", false, false, "", false
-		}
-	}
-	if actorName == "" {
-		actorName = claims.Username
-	}
-	isSupplier = !isAdmin && orgID > 1
+	role, actorID, orgID, orgName = u.Role, u.ID, u.OrgID, u.OrgName
+	actorName = firstNonEmptyStr(u.Nickname, u.Username)
+	isAdmin, isSupplier = u.Role == "admin", u.IsExternalSupplier()
+
 	return bizLine, actorID, orgID, orgName, actorName, isAdmin, isSupplier, role, true
 }
 
@@ -134,7 +114,7 @@ func (s *Server) handleDeleteBizSupplier(w http.ResponseWriter, r *http.Request)
 	if existing != nil {
 		name = existing.Name
 	}
-	s.store.RecordBizLog(bizLine, 0, "", actorID, actorName, "删除合作供应商", name, "清理无业务数据合作供应商")
+	s.store.RecordBizLog(bizLine, id, name, actorID, actorName, "删除合作供应商", name, "清理无业务数据合作供应商")
 	writeOK(w, nil)
 }
 
@@ -292,7 +272,7 @@ func (s *Server) handleSaveBizSupplierUser(w http.ResponseWriter, r *http.Reques
 		var existing *model.User
 		if id > 0 {
 			ex, eErr := s.store.GetUserByID(id)
-			if eErr != nil || ex == nil || ex.Role == "admin" || ex.OrgID <= 1 {
+			if eErr != nil || ex == nil || !ex.IsExternalSupplier() {
 				writeErr(w, http.StatusForbidden, "无权通过供应商成员接口修改平台超管或内部员工账号")
 				return
 			}
@@ -349,12 +329,22 @@ func (s *Server) handleSaveBizSupplierUser(w http.ResponseWriter, r *http.Reques
 		req.Department = ""
 	}
 
+	var previous *model.User
+	if id > 0 {
+		previous, _ = s.store.GetUserByID(id)
+	}
+	if !isAdmin && (req.Role == "biz_lead" && (previous == nil || previous.Role != "biz_lead" || previous.OrgID != req.OrgID)) {
+		writeErr(w, http.StatusForbidden, "仅平台超管可以任命供应商机构管理员")
+		return
+	}
+
 	if id > 0 {
 		updated, err := s.store.AdminUpdateUser(id, req.User)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.auditSupplierMember(r, actorUser, updated, previous, "编辑供应商成员")
 		finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, updated, req.Quota, false)
 		if !ok {
 			return
@@ -380,6 +370,7 @@ func (s *Server) handleSaveBizSupplierUser(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditSupplierMember(r, actorUser, created, nil, "创建供应商成员")
 	finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, created, req.Quota, true)
 	if !ok {
 		return
@@ -398,7 +389,7 @@ func (s *Server) handleResetBizSupplierUserPassword(w http.ResponseWriter, r *ht
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" || !target.HasProject(bizLine) || target.OrgID <= 1 {
+	if err != nil || target == nil || !target.IsExternalSupplier() || !target.HasProject(bizLine) {
 		writeErr(w, http.StatusForbidden, "无权重置该账号密码")
 		return
 	}
@@ -411,6 +402,7 @@ func (s *Server) handleResetBizSupplierUserPassword(w http.ResponseWriter, r *ht
 		return
 	}
 	s.limiter.clearUsername(target.Username)
+	s.auditSupplierMember(r, getCurrentUser(r), target, nil, "重置供应商密码")
 	writeOK(w, nil)
 }
 
@@ -423,7 +415,7 @@ func (s *Server) handleDeleteBizSupplierUser(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" || !target.HasProject(bizLine) || target.OrgID <= 1 {
+	if err != nil || target == nil || !target.IsExternalSupplier() || !target.HasProject(bizLine) {
 		writeErr(w, http.StatusForbidden, "无权删除该账号")
 		return
 	}
@@ -443,6 +435,7 @@ func (s *Server) handleDeleteBizSupplierUser(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditSupplierMember(r, getCurrentUser(r), target, nil, "删除供应商成员")
 	writeOK(w, nil)
 }
 
@@ -511,17 +504,9 @@ func (s *Server) handleGetBizDashboard(w http.ResponseWriter, r *http.Request) {
 // ==================== 7. 统一治理接口（支持一机构多业务子项目签约与授权） ====================
 
 func (s *Server) resolveGovernanceActor(r *http.Request) (*model.User, bool, bool) {
-	claims := getClaims(r)
-	if claims == nil {
-		return nil, false, false
-	}
-	u, err := s.store.GetUserByID(claims.UserID)
-	if err != nil || u == nil {
-		return nil, false, false
-	}
-	isAdmin := u.Role == "admin"
-	isSupplier := !isAdmin && (u.DeptCode == "supplier" || u.BizLine == "quark_supplier" || u.OrgID > 1)
-	return u, isAdmin, isSupplier
+	u := getCurrentUser(r)
+	return u, u != nil && u.Role == "admin", u.IsExternalSupplier()
+
 }
 
 func (s *Server) handleSaveGovernanceOrg(w http.ResponseWriter, r *http.Request) {
@@ -588,10 +573,28 @@ func (s *Server) handleSaveGovernanceOrg(w http.ResponseWriter, r *http.Request)
 		req.BizLine = requested[0]
 	}
 
+	var prior *model.QuarkOrg
+	if req.ID > 0 {
+		prior, _ = s.store.GetOrgByID(req.ID)
+	}
 	id, err := s.store.SaveGovernanceOrg(req)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	action := "创建合作供应商"
+	if req.ID > 0 {
+		action = "编辑合作供应商"
+	}
+	if prior != nil && prior.Active != req.Active {
+		action = "变更合作供应商状态"
+	}
+	projects := req.ProjectScopes
+	if prior != nil {
+		projects = prior.ProjectScopes + "," + projects
+	}
+	for _, project := range supplierAuditProjects(r, actor, model.NormalizeSupplierProjects(projects, req.BizLine), req.BizLine) {
+		s.store.RecordBizLog(project, id, req.Name, actor.ID, actor.Nickname, action, req.Name, fmt.Sprintf("启用=%t · 签约项目=%s", req.Active, req.ProjectScopes))
 	}
 	writeOK(w, map[string]int64{"id": id})
 }
@@ -603,12 +606,12 @@ func (s *Server) handleDeleteGovernanceOrg(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	existing, err := s.store.GetOrgByID(id)
+	if err != nil || existing == nil {
+		writeErr(w, http.StatusBadRequest, "待删除的合作机构不存在")
+		return
+	}
 	if !isAdmin {
-		existing, err := s.store.GetOrgByID(id)
-		if err != nil || existing == nil {
-			writeErr(w, http.StatusBadRequest, "待删除的合作机构不存在")
-			return
-		}
 		for _, p := range existing.AllowedProjects {
 			if !actor.HasProject(p) {
 				writeErr(w, http.StatusForbidden, "该机构同时服务其他业务部门，仅平台超管可删除")
@@ -619,6 +622,9 @@ func (s *Server) handleDeleteGovernanceOrg(w http.ResponseWriter, r *http.Reques
 	if err := s.store.DeleteGovernanceOrg(id); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
+	}
+	for _, project := range supplierAuditProjects(r, actor, existing.AllowedProjects, existing.BizLine) {
+		s.store.RecordBizLog(project, id, existing.Name, actor.ID, actor.Nickname, "删除合作供应商", existing.Name, "清理无业务数据合作供应商")
 	}
 	writeOK(w, nil)
 }
@@ -706,7 +712,7 @@ func (s *Server) handleSaveGovernanceSupplierUser(w http.ResponseWriter, r *http
 		}
 		if id > 0 {
 			existing, eErr := s.store.GetUserByID(id)
-			if eErr != nil || existing == nil || existing.Role == "admin" || existing.OrgID <= 1 {
+			if eErr != nil || existing == nil || !existing.IsExternalSupplier() {
 				writeErr(w, http.StatusForbidden, "无权通过供应商成员接口修改平台超管或内部员工账号")
 				return
 			}
@@ -739,12 +745,22 @@ func (s *Server) handleSaveGovernanceSupplierUser(w http.ResponseWriter, r *http
 		req.BizLine = validProjs[0]
 	}
 
+	var previous *model.User
+	if id > 0 {
+		previous, _ = s.store.GetUserByID(id)
+	}
+	if !isAdmin && (req.Role == "biz_lead" && (previous == nil || previous.Role != "biz_lead" || previous.OrgID != req.OrgID)) {
+		writeErr(w, http.StatusForbidden, "仅平台超管可以任命供应商机构管理员")
+		return
+	}
+
 	if id > 0 {
 		updated, uErr := s.store.AdminUpdateUser(id, req.User)
 		if uErr != nil {
 			writeErr(w, http.StatusBadRequest, uErr.Error())
 			return
 		}
+		s.auditSupplierMember(r, actor, updated, previous, "编辑供应商成员")
 		finalUser, ok := s.applyQuotaOnUserSave(w, r, actor, updated, req.Quota, false)
 		if !ok {
 			return
@@ -771,6 +787,7 @@ func (s *Server) handleSaveGovernanceSupplierUser(w http.ResponseWriter, r *http
 		writeErr(w, http.StatusBadRequest, cErr.Error())
 		return
 	}
+	s.auditSupplierMember(r, actor, created, nil, "创建供应商成员")
 	finalUser, ok := s.applyQuotaOnUserSave(w, r, actor, created, req.Quota, true)
 	if !ok {
 		return
@@ -793,7 +810,7 @@ func (s *Server) handleResetGovernanceSupplierPassword(w http.ResponseWriter, r 
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" || target.OrgID <= 1 {
+	if err != nil || target == nil || !target.IsExternalSupplier() {
 		writeErr(w, http.StatusForbidden, "无权重置该账号密码")
 		return
 	}
@@ -824,6 +841,7 @@ func (s *Server) handleResetGovernanceSupplierPassword(w http.ResponseWriter, r 
 		return
 	}
 	s.limiter.clearUsername(target.Username)
+	s.auditSupplierMember(r, actor, target, nil, "重置供应商密码")
 	writeOK(w, nil)
 }
 
@@ -839,7 +857,7 @@ func (s *Server) handleDeleteGovernanceSupplierUser(w http.ResponseWriter, r *ht
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" || target.OrgID <= 1 {
+	if err != nil || target == nil || !target.IsExternalSupplier() {
 		writeErr(w, http.StatusForbidden, "无权删除该账号")
 		return
 	}
@@ -864,5 +882,24 @@ func (s *Server) handleDeleteGovernanceSupplierUser(w http.ResponseWriter, r *ht
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditSupplierMember(r, actor, target, nil, "删除供应商成员")
 	writeOK(w, nil)
+}
+
+func (s *Server) auditSupplierMember(r *http.Request, actor, target, previous *model.User, action string) {
+	if actor == nil || target == nil {
+		return
+	}
+	detail := fmt.Sprintf("角色=%s · 项目=%s · 状态=%d", target.Role, target.ProjectScopes, target.Status)
+	if previous != nil && (previous.Role != target.Role || previous.ProjectScopes != target.ProjectScopes || previous.OrgID != target.OrgID) {
+		action = "变更供应商成员权限"
+		detail = fmt.Sprintf("原角色=%s · 原项目=%s · 原机构=%d · %s", previous.Role, previous.ProjectScopes, previous.OrgID, detail)
+	}
+	projects := target.AllowedProjects
+	if previous != nil {
+		projects = model.NormalizeSupplierProjects(previous.ProjectScopes+","+target.ProjectScopes, target.BizLine)
+	}
+	for _, project := range supplierAuditProjects(r, actor, projects, target.BizLine) {
+		s.store.RecordBizLog(project, target.OrgID, target.OrgName, actor.ID, actor.Nickname, action, target.Nickname, detail)
+	}
 }

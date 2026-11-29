@@ -103,7 +103,18 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 	var rep YuntuSyncReport
 	home, _ := os.UserHomeDir()
 
-	yuntuRoot := strings.TrimSpace(os.Getenv("BEIKE_YUNTU_ROOT"))
+	yuntuRoot := strings.TrimSpace(os.Getenv("BEIKE_CREATOR_ROOT"))
+	if yuntuRoot == "" {
+		yuntuRoot = strings.TrimSpace(os.Getenv("BEIKE_YUNTU_ROOT"))
+	}
+	if yuntuRoot == "" {
+		for _, candidate := range []string{"../creator", "./creator", "../yuntu", "./yuntu"} {
+			if info, statErr := os.Stat(filepath.Join(candidate, ".env")); statErr == nil && !info.IsDir() {
+				yuntuRoot = candidate
+				break
+			}
+		}
+	}
 	workbenchDir := strings.TrimSpace(os.Getenv("BEIKE_WORKBENCH_DIR"))
 	if workbenchDir == "" {
 		workbenchDir = filepath.Join(home, "Library", "Application Support", "com.azhuo.workbench")

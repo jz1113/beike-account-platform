@@ -33,7 +33,7 @@ func jdBizLineForType(bizType string) (string, bool) {
 func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, mediaCount int, checkMedia bool, checkDatabank bool) string {
 	rules, err := s.store.GetBizRuleConfig(bizLine)
 	if err != nil {
-		return ""
+		return "读取业务规则失败，暂无法提交"
 	}
 	if rules.RequireSkuId && strings.TrimSpace(item.SkuID) == "" {
 		return "业务规则要求必须绑定京东商品 SKU 编号"
@@ -421,8 +421,12 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 		targetTitle = updated.Title
 	}
 	s.store.RecordBizLog(bizLine, targetOrgID, targetOrgName, uid, auditorName, "质检审核", targetTitle, fmt.Sprintf("结论=%s %s", req.Status, req.Note))
+	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, []string{strconv.FormatInt(id, 10)}, req.Status == "approved")
 	writeOK(w, updated)
 }
+
+// maxJdBatchAuditSize 单次批量质检上限，防止超大批量操作拖垮数据库与误操作面过大。
+const maxJdBatchAuditSize = 200
 
 func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request) {
 	bizType := r.PathValue("bizType")
@@ -436,16 +440,59 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "请先勾选需要批量质检的内容")
 		return
 	}
+	if len(req.IDs) > maxJdBatchAuditSize {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("单次批量质检最多 %d 条，请分批操作", maxJdBatchAuditSize))
+		return
+	}
 	uid, _, _, auditorName, isSupplier := s.actorOrgScope(r)
 	if isSupplier {
 		writeErr(w, http.StatusForbidden, "外部供应商无权执行批量质检")
 		return
 	}
-	count, err := s.store.AuditJdContents(bizType, req.IDs, req.Status, req.Note, auditorName)
+
+	// 逐条加载稿件：去重、剔除不属于当前京东业务类型的 ID，并为后续审计日志保留质检前快照
+	seen := make(map[int64]bool, len(req.IDs))
+	validIDs := make([]int64, 0, len(req.IDs))
+	before := make(map[int64]model.JdContentItem, len(req.IDs))
+	for _, id := range req.IDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		cur, _ := s.store.GetJdContent(id)
+		if cur == nil || cur.BizType != bizType {
+			continue
+		}
+		if req.Status == "pending" && cur.PublishedOnline {
+			writeErr(w, http.StatusBadRequest, "已外投上线的内容请先取消外投后再撤回质检")
+			return
+		}
+		validIDs = append(validIDs, id)
+		before[id] = *cur
+	}
+	if len(validIDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "未找到可批量质检的内容")
+		return
+	}
+
+	count, err := s.store.AuditJdContents(bizType, validIDs, req.Status, req.Note, auditorName)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	// 对实际发生状态变更的稿件逐条留痕（含真实机构与标题），并同步关联工单的质检状态
+	changedRecordIDs := make([]string, 0, len(validIDs))
+	for _, id := range validIDs {
+		prev := before[id]
+		if prev.AuditStatus == req.Status {
+			continue
+		}
+		changedRecordIDs = append(changedRecordIDs, strconv.FormatInt(id, 10))
+		s.store.RecordBizLog(bizLine, prev.OrgID, prev.OrgName, uid, auditorName, "批量质检", prev.Title,
+			fmt.Sprintf("稿件ID=%d, %s -> %s %s", id, prev.AuditStatus, req.Status, req.Note))
+	}
+	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, changedRecordIDs, req.Status == "approved")
 	s.store.RecordBizLog(bizLine, 0, "", uid, auditorName, "批量质检", fmt.Sprintf("%d 条内容", count), fmt.Sprintf("结论=%s %s", req.Status, req.Note))
 	writeOK(w, map[string]int{"updated": count})
 }

@@ -240,9 +240,6 @@ func extractClientIP(r *http.Request) string {
 
 func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "SAMEORIGIN")
-		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
 
 		if strings.ContainsRune(r.URL.Path, 0) || strings.ContainsRune(r.URL.RawQuery, 0) || len(r.URL.RawQuery) > 4096 {
 			writeErr(w, http.StatusBadRequest, "请求路径或参数异常，已被安全网关拒绝")
@@ -266,13 +263,6 @@ func (s *Server) securityMiddleware(next http.Handler) http.Handler {
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return
-		}
-
-		if r.Body != nil {
-			ct := strings.ToLower(r.Header.Get("Content-Type"))
-			if !strings.HasPrefix(ct, "multipart/form-data") {
-				r.Body = http.MaxBytesReader(w, r.Body, 16<<20)
-			}
 		}
 
 		clientIP := extractClientIP(r)
@@ -333,7 +323,7 @@ func (s *Server) userHasAnyAiEnabledProject(claims *auth.Claims) bool {
 	}
 	regs, err := s.store.ListProjectRegistry()
 	if err != nil {
-		return true
+		return false
 	}
 	for _, reg := range regs {
 		if reg.AiEnabled && claims.HasProject(reg.ProjectKey) {
@@ -355,7 +345,7 @@ func (s *Server) requireAiCenterAccess(next http.HandlerFunc) http.HandlerFunc {
 			next(w, r)
 			return
 		}
-		isSupplier := claims.BizLine == "quark_supplier" || claims.OrgID > 1
+		isSupplier := getCurrentUser(r).IsExternalSupplier()
 		if isSupplier || claims.Role != "biz_lead" {
 			writeErr(w, http.StatusForbidden, "仅平台管理部管理员或内部业务线负责人有权访问 AGI中心")
 			return
@@ -415,7 +405,7 @@ func (s *Server) requireInternalBiz(bizLine string, allowedBizRoles ...string) f
 				next(w, r)
 				return
 			}
-			isSupplier := claims.BizLine == "quark_supplier" || claims.DeptCode == "supplier" || claims.OrgID > 1
+			isSupplier := getCurrentUser(r).IsExternalSupplier()
 			if isSupplier {
 				writeErr(w, http.StatusForbidden, "外部合作供应商无此审核、发布或删除权限")
 				return
@@ -465,7 +455,7 @@ func (s *Server) requireQuarkAccess(internalOnly bool, orgManage bool, internalR
 				writeErr(w, http.StatusForbidden, "无权访问夸克引入业务板块")
 				return
 			}
-			isSupplier := claims.BizLine == "quark_supplier" || claims.OrgID > 1
+			isSupplier := getCurrentUser(r).IsExternalSupplier()
 			if internalOnly && isSupplier {
 				writeErr(w, http.StatusForbidden, "外部供应商无权访问贝壳内部终审、数据库与规则管理接口")
 				return
@@ -683,6 +673,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/jd/{bizType}/export.xlsx", jdAll(s.handleJdExportXlsx))
 	mux.HandleFunc("GET /api/jd/files/{id}/{name}", s.requireAuth(s.handleServeJdMediaFile))
 
+	// 5B-2. B2B 批量工单（主管批量派发 → 创作空间领取 → 投递回填 → 质检闭环；权限在处理器内按业务线与机构校验）
+	mux.HandleFunc("GET /api/biz/work-orders", s.requireAuth(s.handleListBizWorkOrders))
+	mux.HandleFunc("POST /api/biz/work-orders/batch", s.requireAuth(s.handleBatchCreateWorkOrders))
+
 	// 5C. 通用子业务治理（美团小说 / 京东图文 / 京东视频 各自的供应商管理、作业日志、业务规则与看板）
 	bizRead := s.requireBizGov(false, false)
 	bizManageSup := s.requireBizGov(false, true)
@@ -708,6 +702,9 @@ func (s *Server) Handler() http.Handler {
 
 	// 5D. 统一跨业务供应商治理接口（支持一机构签约多子项目 & 成员多子项目授权）
 	mux.HandleFunc("POST /api/governance/orgs", s.requireAuth(s.handleSaveGovernanceOrg))
+	mux.HandleFunc("PUT /api/governance/orgs/{id}/ai-budget", s.requirePlatformAdmin(s.handleSetOrgAiBudget))
+	mux.HandleFunc("GET /api/admin/quota-approvals", s.requirePlatformAdmin(s.handleListQuotaApprovals))
+	mux.HandleFunc("POST /api/admin/quota-approvals/{id}/review", s.requirePlatformAdmin(s.handleReviewQuotaApproval))
 	mux.HandleFunc("PUT /api/governance/orgs/{id}", s.requireAuth(s.handleSaveGovernanceOrg))
 	mux.HandleFunc("DELETE /api/governance/orgs/{id}", s.requireAuth(s.handleDeleteGovernanceOrg))
 	mux.HandleFunc("POST /api/governance/supplier-users", s.requireAuth(s.handleSaveGovernanceSupplierUser))
@@ -738,6 +735,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/datacenter/skills/{id}/download", s.requireAiCenterAccess(s.handleDownloadSkillZip))
 	mux.HandleFunc("POST /api/datacenter/skills/{id}/provision", s.requireAiCenterAccess(s.handleProvisionSkill))
 	mux.HandleFunc("DELETE /api/datacenter/skills/{id}", s.requireAiCenterAccess(s.handleDeleteSkill))
+	mux.HandleFunc("GET /api/datacenter/builtin-skills", s.requireAiCenterAccess(s.handleListBuiltinSkills))
+	mux.HandleFunc("PUT /api/datacenter/builtin-skills/{id}/enabled", s.requirePlatformAdmin(s.handleToggleBuiltinSkill))
 
 	mux.HandleFunc("GET /api/datacenter/materials", s.requireAiCenterAccess(s.handleListMaterials))
 	mux.HandleFunc("POST /api/datacenter/materials", s.requireAiCenterAccess(s.handleSaveMaterial))
@@ -847,7 +846,7 @@ func (s *Server) Handler() http.Handler {
 		}
 	}
 
-	return s.securityMiddleware(mux)
+	return hostGateway(s.securityMiddleware(mux))
 }
 
 // ==================== 认证与个人中心 ====================
@@ -868,24 +867,24 @@ func toProCurrentUser(u *model.User, supplierName string) map[string]interface{}
 	}
 
 	return map[string]interface{}{
-		"name":            u.Nickname,
-		"username":        u.Username,
-		"avatar":          avatar,
-		"avatarColor":     u.AvatarColor,
-		"userid":          strconv.FormatInt(u.ID, 10),
-		"email":           u.Email,
-		"signature":       u.Bio,
-		"profile":         u.Bio,
-		"title":           u.Title,
-		"department":      u.Department,
-		"group":           group,
-		"access":          u.Role,
-		"role":            u.Role,
-		"bizLine":         u.BizLine,
-		"deptCode":        u.DeptCode,
-		"projectScopes":   u.ProjectScopes,
-		"deptAllProjects": u.DeptAllProjects,
-		"allowedProjects": u.AllowedProjects,
+		"name":              u.Nickname,
+		"username":          u.Username,
+		"avatar":            avatar,
+		"avatarColor":       u.AvatarColor,
+		"userid":            strconv.FormatInt(u.ID, 10),
+		"email":             u.Email,
+		"signature":         u.Bio,
+		"profile":           u.Bio,
+		"title":             u.Title,
+		"department":        u.Department,
+		"group":             group,
+		"access":            u.Role,
+		"role":              u.Role,
+		"bizLine":           u.BizLine,
+		"deptCode":          u.DeptCode,
+		"projectScopes":     u.ProjectScopes,
+		"deptAllProjects":   u.DeptAllProjects,
+		"allowedProjects":   u.AllowedProjects,
 		"orgId":             u.OrgID,
 		"orgName":           u.OrgName,
 		"groupId":           u.GroupID,
@@ -898,8 +897,8 @@ func toProCurrentUser(u *model.User, supplierName string) map[string]interface{}
 		"aiReservedPoints":  u.AiReservedPoints,
 		"aiAvailablePoints": u.AiAvailablePoints,
 		"country":           "China",
-		"phone":           u.Phone,
-		"lastLoginAt":     u.LastLoginAt,
+		"phone":             u.Phone,
+		"lastLoginAt":       u.LastLoginAt,
 		"tags": []map[string]string{
 			{"key": "0", "label": u.Department},
 			{"key": "1", "label": u.Title},
@@ -1282,22 +1281,15 @@ func (s *Server) handleDashboardStats(w http.ResponseWriter, r *http.Request) {
 
 // actorOrgScope 返回当前请求用户的姓名与外部机构 ID/名称（若为内部员工则 orgID=0）
 func (s *Server) actorOrgScope(r *http.Request) (userID, orgID int64, orgName, actorName string, isSupplier bool) {
-	claims := getClaims(r)
-	if claims == nil {
-		return 0, 0, "", "", false
+	u := getCurrentUser(r)
+	if u == nil {
+		return 0, -1, "", "", true
 	}
-	u, err := s.store.GetUserByID(claims.UserID)
-	if err == nil && u != nil {
-		actorName = u.Nickname
-		if actorName == "" {
-			actorName = u.Username
-		}
-		if u.Role != "admin" && u.OrgID > 1 {
-			return u.ID, u.OrgID, u.OrgName, actorName, true
-		}
-		return u.ID, 0, "", actorName, false
+	actorName = firstNonEmptyStr(u.Nickname, u.Username)
+	if u.IsExternalSupplier() {
+		return u.ID, u.OrgID, u.OrgName, actorName, true
 	}
-	return claims.UserID, 0, "", claims.Username, false
+	return u.ID, 0, "", actorName, false
 }
 
 func (s *Server) handleListBooks(w http.ResponseWriter, r *http.Request) {

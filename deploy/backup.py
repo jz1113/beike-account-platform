@@ -7,9 +7,10 @@
 - manifest.json : Format-1 清单、核心表行数（row_counts）及 SHA-256 校验值
 - COMPLETE      : manifest.json 的 SHA-256 摘要标记
 
-在确认新快照完整校验通过并写入 COMPLETE 后，先执行【防删库骤降熔断检查】：
+在确认新快照写入 `.staging_<timestamp>` 临时目录、校验数据库文件存在且非空并写入 COMPLETE、再原子重命名为正式快照目录后，
+先执行【防删库骤降熔断检查】：
 若检测到当前数据库核心业务表行数/体积较上一份健康快照出现异常骤降，立即保留上一份健康快照不被覆盖并输出告警；
-正常情况下自动清理旧快照（默认 --keep-count 1，即每天替换保留最新 1 份）。
+正常情况下才清理超出保留份数的旧快照（默认 --keep-count 7，即保留最新 7 份；严禁在新快照成功前删除旧备份）。
 """
 
 from __future__ import annotations
@@ -28,6 +29,8 @@ import tarfile
 from pathlib import Path
 from urllib.parse import urlparse
 
+
+STAGING_PREFIX = ".staging_"
 
 CORE_TABLES = (
     "users",
@@ -132,6 +135,19 @@ def hot_backup_sqlite(src_db: Path, dst_db: Path) -> None:
     finally:
         dst_conn.close()
         src_conn.close()
+
+
+def validate_staged_snapshot(stage_dir: Path, has_yuntu: bool = False) -> None:
+    """切换正式目录前校验：数据库备份（SQLite/PostgreSQL）与文件归档必须存在且非空。"""
+    required = ["database.dump", "files.tar.gz"]
+    if has_yuntu:
+        required.append("yuntu.db.dump")
+    for name in required:
+        target = stage_dir / name
+        if not target.is_file():
+            raise RuntimeError(f"备份校验失败：缺少 {name}，已中止并保留既有备份")
+        if target.stat().st_size == 0:
+            raise RuntimeError(f"备份校验失败：{name} 为空文件，已中止并保留既有备份")
 
 
 def should_preserve_previous_snapshot(
@@ -244,7 +260,7 @@ def main() -> int:
     parser.add_argument("--novels", default="", help="小说标准 TXT 归档目录（若为空则取数据根目录下 novels）")
     parser.add_argument("--imports", default="", help="原始书单导入目录（若为空则取数据根目录下 imports）")
     parser.add_argument("--out", default="/mnt/data/beike-aigc-backups", help="备份输出根目录")
-    parser.add_argument("--keep-count", type=int, default=1, help="保留最新 N 份完整快照（默认 1，即每天替换保留最新 1 份）")
+    parser.add_argument("--keep-count", type=int, default=7, help="保留最新 N 份完整快照（默认 7，新快照校验并原子切换成功后才清理更早的备份）")
     parser.add_argument("--force-rotate", action="store_true", help="强制跳过数据骤降保护并按 keep-count 轮转")
     args = parser.parse_args()
 
@@ -260,11 +276,11 @@ def main() -> int:
     os.chmod(out_dir, 0o700)
 
     for item in out_dir.iterdir():
-        if item.is_dir() and item.name.startswith(".staging-"):
+        if item.is_dir() and item.name.startswith((STAGING_PREFIX, ".staging-", ".replaced_")):
             shutil.rmtree(item, ignore_errors=True)
 
     stamp = dt.datetime.now(dt.timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    stage_dir = out_dir / f".staging-{stamp}"
+    stage_dir = out_dir / f"{STAGING_PREFIX}{stamp}"
     stage_dir.mkdir(parents=True, exist_ok=True)
     final_dir = out_dir / stamp
 
@@ -302,6 +318,8 @@ def main() -> int:
                 tar.add(materials_dir, arcname="materials")
 
         (stage_dir / "objects").mkdir(exist_ok=True)
+        # 切换为正式目录前的最终校验：数据库备份文件必须存在且非空，否则中止（旧备份保持原样）
+        validate_staged_snapshot(stage_dir, has_yuntu=yuntu_db.exists())
         dump_size = db_file.stat().st_size
         manifest = {
             "format": 1,
@@ -325,10 +343,24 @@ def main() -> int:
             os.chmod(p, 0o700 if p.is_dir() else 0o600)
         os.chmod(stage_dir, 0o700)
 
+        # 原子切换：先将同名旧目录（仅同秒重复执行时出现）挪到旁路目录，新快照改名成功后再删除，
+        # 任何一步失败都不会提前丢失已有备份
+        replaced_dir: Path | None = None
         if final_dir.exists():
-            shutil.rmtree(final_dir)
-        stage_dir.rename(final_dir)
+            replaced_dir = out_dir / f".replaced_{stamp}"
+            if replaced_dir.exists():
+                shutil.rmtree(replaced_dir, ignore_errors=True)
+            final_dir.rename(replaced_dir)
+        try:
+            stage_dir.rename(final_dir)
+        except OSError:
+            if replaced_dir is not None and replaced_dir.exists() and not final_dir.exists():
+                replaced_dir.rename(final_dir)
+            raise
+        if replaced_dir is not None:
+            shutil.rmtree(replaced_dir, ignore_errors=True)
 
+        # 仅在新快照已完成原子切换后才清理超出保留份数的旧备份
         removed = cleanup_old_snapshots(
             out_dir,
             stamp,

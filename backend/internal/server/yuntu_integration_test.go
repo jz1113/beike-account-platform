@@ -146,7 +146,7 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 		OrgID:           1,
 		OrgName:         "平台内部",
 		YuntuEnabled:    true,
-		AiQuotaMicros:   100_000, // 有限额度：0.1 积分
+		AiQuotaMicros:   200_000, // 有限额度：0.2 积分
 	}, "Pass123456")
 
 	jdLead := mustCreateTestUser(t, st, model.User{
@@ -282,10 +282,10 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 
 	// 3. 验证内部员工有限配额及耗尽拦截 (402)
 	empTok := mustSignToken(t, srv.jwtSecret, internalEmp)
-	if code, msg := srv.checkAndConsumeActorAiQuota(context.Background(), internalEmp, "op-1", "test-model", "call1"); code != 0 {
-		t.Fatalf("expected first 0.1 point call to succeed, got %d: %s", code, msg)
+	if code, msg := srv.checkAndConsumeActorAiQuota(context.Background(), internalEmp, "op-1", "text", "call1"); code != 0 {
+		t.Fatalf("expected first 0.2 point call to succeed, got %d: %s", code, msg)
 	}
-	if code, _ := srv.checkAndConsumeActorAiQuota(context.Background(), internalEmp, "op-2", "test-model", "call2"); code != http.StatusPaymentRequired {
+	if code, _ := srv.checkAndConsumeActorAiQuota(context.Background(), internalEmp, "op-2", "text", "call2"); code != http.StatusPaymentRequired {
 		t.Fatalf("expected 402 PaymentRequired when quota exhausted, got %d", code)
 	}
 
@@ -308,13 +308,74 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 		t.Fatalf("expected 403 when unrelated biz_lead tries cross-project grant, got %d: %s", crossGrant.Code, crossGrant.Body.String())
 	}
 
+	budgetAdmin := mustCreateTestUser(t, st, model.User{
+		Username: "admin_budget",
+		Nickname: "超管预算审",
+		Role:     "admin",
+		OrgID:    1,
+		OrgName:  "贝壳集团",
+	}, "Pass123456")
+	adminTokForBudget := mustSignToken(t, srv.jwtSecret, budgetAdmin)
+	budgetRes := doJSONReq(t, handler, http.MethodPut, fmt.Sprintf("/api/governance/orgs/%d/ai-budget", supplierOrgID), "aigc.beike.test", adminTokForBudget, nil, map[string]any{
+		"aiBudgetPoints": 100,
+		"note":           "测试机构预算池充值",
+	})
+	if budgetRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 setting supplier org ai budget, got %d: %s", budgetRes.Code, budgetRes.Body.String())
+	}
+
+	superAdmin := mustCreateTestUser(t, st, model.User{
+		Username:      "super_admin_test",
+		Nickname:      "系统超管",
+		Role:          "admin",
+		OrgID:         1,
+		OrgName:       "平台内部",
+		YuntuEnabled:  true,
+		AiQuotaMicros: 5_000_000,
+	}, "Pass123456")
+	adminTok := mustSignToken(t, srv.jwtSecret, superAdmin)
+
 	jdLeadTok := mustSignToken(t, srv.jwtSecret, jdLead)
-	validGrant := doJSONReq(t, handler, http.MethodPut, fmt.Sprintf("/api/governance/supplier-users/%d/ai-quota", supplierMember.ID), "aigc.beike.test", jdLeadTok, nil, map[string]any{
+	directGrant := doJSONReq(t, handler, http.MethodPut, fmt.Sprintf("/api/governance/supplier-users/%d/ai-quota", supplierMember.ID), "aigc.beike.test", jdLeadTok, nil, map[string]any{
+		"yuntuEnabled":  true,
+		"aiQuotaPoints": 40,
+		"reason":        "首笔小额试产额度",
+	})
+	if directGrant.Code != http.StatusOK {
+		t.Fatalf("expected 200 when matching jd biz_lead grants <=50 quota, got %d: %s", directGrant.Code, directGrant.Body.String())
+	}
+
+	largeGrant := doJSONReq(t, handler, http.MethodPut, fmt.Sprintf("/api/governance/supplier-users/%d/ai-quota", supplierMember.ID), "aigc.beike.test", jdLeadTok, nil, map[string]any{
 		"yuntuEnabled":  true,
 		"aiQuotaPoints": 200,
+		"reason":        "大额扩充额度申请",
 	})
-	if validGrant.Code != http.StatusOK {
-		t.Fatalf("expected 200 when matching internal jd biz_lead grants quota, got %d: %s", validGrant.Code, validGrant.Body.String())
+	if largeGrant.Code != http.StatusOK {
+		t.Fatalf("expected 200 pendingApproval for >50 grant, got %d: %s", largeGrant.Code, largeGrant.Body.String())
+	}
+	var pendingBody struct {
+		Data struct {
+			PendingApproval bool  `json:"pendingApproval"`
+			ApprovalID      int64 `json:"approvalId"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(largeGrant.Body.Bytes(), &pendingBody)
+	if !pendingBody.Data.PendingApproval || pendingBody.Data.ApprovalID <= 0 {
+		t.Fatalf("expected pendingApproval=true for >50 quota grant, got %s", largeGrant.Body.String())
+	}
+	reviewURL := fmt.Sprintf("/api/admin/quota-approvals/%d/review", pendingBody.Data.ApprovalID)
+	review := map[string]string{"action": "approve", "reviewNote": "同意扩充额度"}
+	blockedReview := doJSONReq(t, handler, http.MethodPost, reviewURL, "aigc.beike.test", adminTokForBudget, nil, review)
+	if blockedReview.Code != http.StatusConflict {
+		t.Fatalf("expected approval blocked by insufficient budget, got %d: %s", blockedReview.Code, blockedReview.Body.String())
+	}
+	budgetRes = doJSONReq(t, handler, http.MethodPut, fmt.Sprintf("/api/governance/orgs/%d/ai-budget", supplierOrgID), "aigc.beike.test", adminTokForBudget, nil, map[string]any{"aiBudgetPoints": 200})
+	if budgetRes.Code != http.StatusOK {
+		t.Fatalf("set supplier budget failed: %d %s", budgetRes.Code, budgetRes.Body.String())
+	}
+	reviewRes := doJSONReq(t, handler, http.MethodPost, reviewURL, "aigc.beike.test", adminTokForBudget, nil, review)
+	if reviewRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 approving quota request, got %d: %s", reviewRes.Code, reviewRes.Body.String())
 	}
 
 	// 5. 验证跨端 SSO Ticket 兑换与白名单后登录云图成功
@@ -432,17 +493,6 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 	}
 
 	// 9. 验证超级管理员放开 C 端注册后，C 端用户注册登录且被严格隔离于管理端与项目投递
-	superAdmin := mustCreateTestUser(t, st, model.User{
-		Username:      "super_admin_test",
-		Nickname:      "系统超管",
-		Role:          "admin",
-		OrgID:         1,
-		OrgName:       "平台内部",
-		YuntuEnabled:  true,
-		AiQuotaMicros: 5_000_000,
-	}, "Pass123456")
-	adminTok := mustSignToken(t, srv.jwtSecret, superAdmin)
-
 	policyRes := doJSONReq(t, handler, http.MethodPut, "/api/admin/system/auth-policy", "127.0.0.1:8080", adminTok, nil, map[string]any{
 		"allowPublicRegister":      true,
 		"requireMembershipForByok": false,
@@ -584,5 +634,209 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 	}
 	if !updatedQuotaEmp.YuntuEnabled || updatedQuotaEmp.AiQuotaMicros != 350*model.MicrosPerAiPoint {
 		t.Fatalf("expected yuntuEnabled=true & aiQuotaMicros=350000000 after update, got enabled=%v micros=%d", updatedQuotaEmp.YuntuEnabled, updatedQuotaEmp.AiQuotaMicros)
+	}
+}
+
+func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
+	_, handler, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	adminUser := mustCreateTestUser(t, st, model.User{
+		Username:     "skill_admin",
+		Nickname:     "技能超管",
+		Role:         "admin",
+		OrgID:        1,
+		OrgName:      "平台管理部",
+		YuntuEnabled: true,
+	}, "Pass123456")
+	adminTok := mustSignToken(t, "test-dual-surface-jwt-secret-key-0123456789", adminUser)
+
+	// 开启 jd_graphic 的 AI 能力（供测试项目专属 Skill）
+	projRes := doJSONReq(t, handler, http.MethodPut, "/api/datacenter/projects/jd_graphic", "127.0.0.1:8080", adminTok, nil, map[string]any{
+		"aiEnabled":      true,
+		"aiCapabilities": []string{"multimodal", "image", "skill_agent", "ai_databank"},
+	})
+	if projRes.Code != http.StatusOK {
+		t.Fatalf("enable jd_graphic ai failed: %d %s", projRes.Code, projRes.Body.String())
+	}
+
+	// 1. 管理员查看内置技能总控列表，应包含 14 个系统内置技能且默认全部开启
+	builtinRes := doJSONReq(t, handler, http.MethodGet, "/api/datacenter/builtin-skills", "127.0.0.1:8080", adminTok, nil, nil)
+	if builtinRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 for /api/datacenter/builtin-skills, got %d: %s", builtinRes.Code, builtinRes.Body.String())
+	}
+	var builtinListResp struct {
+		Success bool `json:"success"`
+		Data    []struct {
+			ID      string `json:"id"`
+			Enabled bool   `json:"enabled"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(builtinRes.Body.Bytes(), &builtinListResp)
+	if !builtinListResp.Success || len(builtinListResp.Data) < 14 {
+		t.Fatalf("expected at least 14 builtin skills, got %d", len(builtinListResp.Data))
+	}
+
+	// 2. 管理员创建 1 个全局开放（含 C 端可用）Skill 与 1 个项目专属 Skill
+	globalSkillRes := doJSONReq(t, handler, http.MethodPost, "/api/datacenter/skills", "127.0.0.1:8080", adminTok, nil, map[string]any{
+		"skillCode":     "global-poster-helper",
+		"name":          "全局电商海报大师",
+		"scopeType":     "global",
+		"description":   "全平台与 C 端创作者共用的海报规范技能",
+		"triggerDesc":   "制作电商促销海报时使用",
+		"promptContent": "请先提炼卖点，再给出构图与文案。",
+		"capabilities":  []string{"image", "skill_agent"},
+		"enabled":       true,
+	})
+	if globalSkillRes.Code != http.StatusOK {
+		t.Fatalf("create global skill failed: %d %s", globalSkillRes.Code, globalSkillRes.Body.String())
+	}
+
+	projSkillRes := doJSONReq(t, handler, http.MethodPost, "/api/datacenter/skills", "127.0.0.1:8080", adminTok, nil, map[string]any{
+		"skillCode":     "jd-internal-sop",
+		"name":          "京东内部质检SOP",
+		"scopeType":     "project",
+		"projectKeys":   []string{"jd_graphic"},
+		"description":   "仅限京东图文内部团队使用",
+		"promptContent": "严格检查京东违禁词与主图占比。",
+		"capabilities":  []string{"multimodal", "skill_agent"},
+		"enabled":       true,
+	})
+	if projSkillRes.Code != http.StatusOK {
+		t.Fatalf("create project skill failed: %d %s", projSkillRes.Code, projSkillRes.Body.String())
+	}
+
+	// 3. 管理员停用系统内置技能 beike-character-three-view
+	toggleRes := doJSONReq(t, handler, http.MethodPut, "/api/datacenter/builtin-skills/beike-character-three-view/enabled", "127.0.0.1:8080", adminTok, nil, map[string]any{
+		"enabled": false,
+	})
+	if toggleRes.Code != http.StatusOK {
+		t.Fatalf("toggle builtin skill failed: %d %s", toggleRes.Code, toggleRes.Body.String())
+	}
+
+	// 4. 开启公众注册并注册 C 端用户，校验主控 Skill 同步与权限隔离
+	policyRes := doJSONReq(t, handler, http.MethodPut, "/api/admin/system/auth-policy", "127.0.0.1:8080", adminTok, nil, map[string]any{
+		"allowPublicRegister":      true,
+		"requireMembershipForByok": false,
+	})
+	if policyRes.Code != http.StatusOK {
+		t.Fatalf("enable public register failed: %d %s", policyRes.Code, policyRes.Body.String())
+	}
+
+	cRegRes := doJSONReq(t, handler, http.MethodPost, "/api/auth/register", "127.0.0.1:8080", "", nil, map[string]any{
+		"email":    "c_skill_creator@example.com",
+		"password": "UserPass123",
+		"nickname": "C端技能调用者",
+	})
+	if cRegRes.Code != http.StatusOK && cRegRes.Code != http.StatusCreated {
+		t.Fatalf("register c_user failed: %d %s", cRegRes.Code, cRegRes.Body.String())
+	}
+	var cCookieStr string
+	for i, ck := range cRegRes.Result().Cookies() {
+		if i > 0 {
+			cCookieStr += "; "
+		}
+		cCookieStr += ck.Name + "=" + ck.Value
+	}
+	if cCookieStr == "" {
+		t.Fatalf("expected SSO cookie after C-end register")
+	}
+
+	// C 端用户请求创作端 /api/catalog/skills
+	cSkillsRes := doJSONReq(t, handler, http.MethodGet, "/api/catalog/skills", "127.0.0.1:8080", "", map[string]string{
+		"Cookie":          cCookieStr,
+		"X-Beike-Surface": "yuntu",
+	}, nil)
+	if cSkillsRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 for C-end GET /api/catalog/skills, got %d: %s", cSkillsRes.Code, cSkillsRes.Body.String())
+	}
+	var cSkillsPayload struct {
+		Success bool `json:"success"`
+		Skills  []struct {
+			Kind    string         `json:"kind"`
+			Content map[string]any `json:"content"`
+		} `json:"skills"`
+		DisabledBuiltinIDs      []string `json:"disabledBuiltinIds"`
+		CanManagePlatformSkills bool     `json:"canManagePlatformSkills"`
+	}
+	if err := json.Unmarshal(cSkillsRes.Body.Bytes(), &cSkillsPayload); err != nil {
+		t.Fatalf("decode /api/catalog/skills failed: %v", err)
+	}
+	if cSkillsPayload.CanManagePlatformSkills {
+		t.Fatalf("expected C-end user canManagePlatformSkills=false")
+	}
+	var sawGlobal, sawProj bool
+	for _, item := range cSkillsPayload.Skills {
+		id, _ := item.Content["id"].(string)
+		if id == "platform-global-poster-helper" {
+			sawGlobal = true
+		}
+		if id == "platform-jd-internal-sop" {
+			sawProj = true
+		}
+	}
+	if !sawGlobal {
+		t.Fatalf("expected C-end user to receive global master skill platform-global-poster-helper")
+	}
+	if sawProj {
+		t.Fatalf("expected project-only skill platform-jd-internal-sop to be hidden from C-end user")
+	}
+	var sawDisabledThreeView bool
+	for _, did := range cSkillsPayload.DisabledBuiltinIDs {
+		if did == "beike-character-three-view" {
+			sawDisabledThreeView = true
+		}
+	}
+	if !sawDisabledThreeView {
+		t.Fatalf("expected disabledBuiltinIds to include beike-character-three-view, got %v", cSkillsPayload.DisabledBuiltinIDs)
+	}
+
+	// C 端用户无法删除平台主控下发的 Skill
+	delPlatformRes := doJSONReq(t, handler, http.MethodDelete, "/api/catalog/skills?id=platform-global-poster-helper", "127.0.0.1:8080", "", map[string]string{
+		"Cookie":          cCookieStr,
+		"X-Beike-Surface": "yuntu",
+	}, nil)
+	if delPlatformRes.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 when creator tries deleting platform skill, got %d: %s", delPlatformRes.Code, delPlatformRes.Body.String())
+	}
+
+	// C 端用户可以收藏全局主控 Skill
+	favPlatformRes := doJSONReq(t, handler, http.MethodPost, "/api/catalog/skills?action=favorite", "127.0.0.1:8080", "", map[string]string{
+		"Cookie":          cCookieStr,
+		"X-Beike-Surface": "yuntu",
+	}, map[string]any{
+		"kind":       "assistant",
+		"id":         "platform-global-poster-helper",
+		"isFavorite": true,
+	})
+	if favPlatformRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 favoriting platform skill, got %d: %s", favPlatformRes.Code, favPlatformRes.Body.String())
+	}
+
+	// 管理员请求 /api/catalog/skills 可以同时看到 global 和 project 技能，且 canManagePlatformSkills=true
+	adminSkillsRes := doJSONReq(t, handler, http.MethodGet, "/api/catalog/skills", "127.0.0.1:8080", adminTok, map[string]string{
+		"X-Beike-Surface": "yuntu",
+	}, nil)
+	if adminSkillsRes.Code != http.StatusOK {
+		t.Fatalf("expected 200 for admin GET /api/catalog/skills, got %d", adminSkillsRes.Code)
+	}
+	var adminSkillsPayload struct {
+		Skills []struct {
+			Content map[string]any `json:"content"`
+		} `json:"skills"`
+		CanManagePlatformSkills bool `json:"canManagePlatformSkills"`
+	}
+	_ = json.Unmarshal(adminSkillsRes.Body.Bytes(), &adminSkillsPayload)
+	if !adminSkillsPayload.CanManagePlatformSkills {
+		t.Fatalf("expected admin canManagePlatformSkills=true")
+	}
+	var adminSawProj bool
+	for _, item := range adminSkillsPayload.Skills {
+		if item.Content["id"] == "platform-jd-internal-sop" {
+			adminSawProj = true
+		}
+	}
+	if !adminSawProj {
+		t.Fatalf("expected admin to see project-scoped platform-jd-internal-sop in catalog")
 	}
 }

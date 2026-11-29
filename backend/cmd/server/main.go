@@ -110,14 +110,27 @@ func resolveJWTSecret(dbPath string) string {
 	return generated
 }
 
+func firstExistingDir(candidates ...string) string {
+	for _, c := range candidates {
+		c = strings.TrimSpace(c)
+		if c == "" {
+			continue
+		}
+		if info, err := os.Stat(c); err == nil && info.IsDir() {
+			return c
+		}
+	}
+	return ""
+}
+
 func main() {
 	addr := flag.String("addr", ":8080", "HTTP 服务监听地址")
 	dbPath := flag.String("db", "", "SQLite 数据库文件路径（未设置 DATABASE_URL 时生效，默认自动沿用已有库）")
 	databaseURLFlag := flag.String("database-url", "", "PostgreSQL 连接串（也可通过环境变量 DATABASE_URL 配置）")
-	staticDir := flag.String("static", "../dist", "前端打包产物目录（可选）")
+	staticDir := flag.String("static", "", "前端打包产物目录（可选）")
 	flag.Parse()
 
-	loadOptionalDotEnvFiles("../yuntu/.env", "./yuntu/.env", "../.env", "./.env")
+	loadOptionalDotEnvFiles("../creator/.env", "./creator/.env", "../yuntu/.env", "./yuntu/.env", "../.env", "./.env")
 
 	dbURL := strings.TrimSpace(*databaseURLFlag)
 	if dbURL == "" {
@@ -172,20 +185,31 @@ func main() {
 		log.Printf("提示：当前使用 SQLite 本地库；若遇数百人以上高并发写入，建议配置 DATABASE_URL 切换至 PostgreSQL")
 	}
 
-	srv := server.New(st, jwtSecret, *staticDir)
+	resolvedStaticDir := strings.TrimSpace(*staticDir)
+	if resolvedStaticDir == "" {
+		resolvedStaticDir = firstExistingDir("../admin-web/dist", "./admin-web/dist", "../dist", "./dist")
+	}
+	srv := server.New(st, jwtSecret, resolvedStaticDir)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// 创作引擎数据目录仍固定沿用 yuntu 子目录，保障既有本地与线上数据零迁移丢失
 	yuntuDataDir := filepath.Join(filepath.Dir(resolvedDBPath), "yuntu")
 	if dataDir != "" {
 		yuntuDataDir = filepath.Join(dataDir, "yuntu")
 	}
-	yuntuStaticDir := strings.TrimSpace(os.Getenv("YUNTU_STATIC_DIR"))
+	yuntuStaticDir := strings.TrimSpace(os.Getenv("CREATOR_STATIC_DIR"))
 	if yuntuStaticDir == "" {
-		if info, sErr := os.Stat("../yuntu/tools/build/ui"); sErr == nil && info.IsDir() {
-			yuntuStaticDir = "../yuntu/tools/build/ui"
-		}
+		yuntuStaticDir = strings.TrimSpace(os.Getenv("YUNTU_STATIC_DIR"))
+	}
+	if yuntuStaticDir == "" {
+		yuntuStaticDir = firstExistingDir(
+			"../creator/tools/build/ui",
+			"./creator/tools/build/ui",
+			"../yuntu/tools/build/ui",
+			"./yuntu/tools/build/ui",
+		)
 	}
 	envMode := strings.ToLower(strings.TrimSpace(os.Getenv("BEIKE_ENV")))
 	if envMode == "" {
@@ -205,7 +229,8 @@ func main() {
 	} else {
 		yuntuBridge.SetRuntime(yuntuRT)
 		srv.SetYuntuHook(yuntuBridge)
-		rootHandler = server.HostSwitchHandler(srv.Handler(), yuntuRT.Handler)
+		// 分流入口先执行共享网关，管理端内层通过请求上下文跳过同一层限流。
+		rootHandler = server.HostSwitchHandler(rootHandler, yuntuRT.Handler)
 		log.Printf("贝壳AGI 创作引擎嵌入式运行时已就绪（数据目录: %s）", yuntuDataDir)
 	}
 

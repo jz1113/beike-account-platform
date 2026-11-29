@@ -21,16 +21,11 @@ import (
 )
 
 func (s *Server) currentActor(r *http.Request) (userID, orgID, groupID int64, name string, isGlobal bool) {
-	claims := getClaims(r)
-	if claims == nil {
+	u := getCurrentUser(r)
+	if u == nil {
 		return 0, -1, 0, "", false
 	}
-	u, err := s.store.GetUserByID(claims.UserID)
-	if err != nil || u == nil {
-		return claims.UserID, -1, claims.GroupID, claims.Username, claims.Role == "admin"
-	}
-	// 平台管理部管理员 或 拥有夸克引入权限的贝壳内部成员（orgId <= 1）拥有全局夸克视角
-	global := u.Role == "admin" || (u.HasProject("quark_account") && u.OrgID <= 1)
+	global := u.Role == "admin" || (u.HasProject("quark_account") && !u.IsExternalSupplier())
 	scopedOrg := u.OrgID
 	if !global && scopedOrg <= 1 {
 		scopedOrg = -1
@@ -1420,7 +1415,7 @@ func (s *Server) handleListQuarkOrgUsers(w http.ResponseWriter, r *http.Request)
 	}
 	filtered := make([]model.User, 0)
 	for _, u := range all {
-		if u.OrgID > 1 && u.Role != "admin" && (u.BizLine == "quark_supplier" || u.HasProject("quark_account")) {
+		if u.IsExternalSupplier() && u.HasProject("quark_account") {
 			filtered = append(filtered, u)
 		}
 	}
@@ -1498,7 +1493,7 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 		var existing *model.User
 		if id > 0 {
 			ex, eErr := s.store.GetUserByID(id)
-			if eErr != nil || ex == nil || ex.Role == "admin" || ex.OrgID <= 1 {
+			if eErr != nil || ex == nil || !ex.IsExternalSupplier() {
 				writeErr(w, http.StatusForbidden, "无权通过供应商成员接口修改平台超管或内部员工账号")
 				return
 			}
@@ -1557,12 +1552,22 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
+	var previous *model.User
+	if id > 0 {
+		previous, _ = s.store.GetUserByID(id)
+	}
+	if !isPlatformAdmin && req.Role == "biz_lead" && (previous == nil || previous.Role != "biz_lead" || previous.OrgID != req.OrgID) {
+		writeErr(w, http.StatusForbidden, "仅平台超管可以任命供应商机构管理员")
+		return
+	}
+
 	if id > 0 {
 		updated, err := s.store.AdminUpdateUser(id, req.User)
 		if err != nil {
 			writeErr(w, http.StatusBadRequest, err.Error())
 			return
 		}
+		s.auditSupplierMember(r, actorUser, updated, previous, "编辑供应商成员")
 		finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, updated, req.Quota, false)
 		if !ok {
 			return
@@ -1588,6 +1593,7 @@ func (s *Server) handleSaveQuarkOrgUser(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditSupplierMember(r, actorUser, created, nil, "创建供应商成员")
 	finalUser, ok := s.applyQuotaOnUserSave(w, r, actorUser, created, req.Quota, true)
 	if !ok {
 		return
@@ -1608,7 +1614,7 @@ func (s *Server) handleResetQuarkOrgUserPassword(w http.ResponseWriter, r *http.
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" || target.OrgID <= 1 {
+	if err != nil || target == nil || !target.IsExternalSupplier() {
 		writeErr(w, http.StatusForbidden, "无权重置该账号密码")
 		return
 	}
@@ -1625,6 +1631,7 @@ func (s *Server) handleResetQuarkOrgUserPassword(w http.ResponseWriter, r *http.
 		return
 	}
 	s.limiter.clearUsername(target.Username)
+	s.auditSupplierMember(r, actorUser, target, nil, "重置供应商密码")
 	writeOK(w, nil)
 }
 
@@ -1638,7 +1645,7 @@ func (s *Server) handleDeleteQuarkOrgUser(w http.ResponseWriter, r *http.Request
 		return
 	}
 	target, err := s.store.GetUserByID(id)
-	if err != nil || target == nil || target.Role == "admin" || target.OrgID <= 1 {
+	if err != nil || target == nil || !target.IsExternalSupplier() {
 		writeErr(w, http.StatusForbidden, "无权删除该账号")
 		return
 	}
@@ -1662,5 +1669,6 @@ func (s *Server) handleDeleteQuarkOrgUser(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	s.auditSupplierMember(r, actorUser, target, nil, "删除供应商成员")
 	writeOK(w, nil)
 }

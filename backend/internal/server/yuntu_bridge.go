@@ -4,16 +4,21 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/fnv"
 	"mime"
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	yuntuembed "beike.local/cloud/src/backend/embed"
 	"meituan-novel-backend/internal/auth"
@@ -23,8 +28,24 @@ import (
 
 // YuntuBridge 实现贝壳云图与 AIGC 管理平台的双向桥接（身份认证、配额账本同步、渠道共享与作品投递）。
 type YuntuBridge struct {
-	server  *Server
-	runtime *yuntuembed.Runtime
+	server         *Server
+	runtime        *yuntuembed.Runtime
+	quotaMu        sync.Mutex
+	quotaSnapshots map[int64]quotaSnapshot
+	// deliveryLocks 按 (user, idempotencyKey) 哈希分片串行化同键投递，避免并发重试在首次回执落库前重复建档
+	deliveryLocks [64]sync.Mutex
+}
+
+// lockDelivery 对同一用户的同一幂等键加互斥锁，返回解锁函数；无幂等键时不加锁。
+func (b *YuntuBridge) lockDelivery(userID int64, key string) func() {
+	if strings.TrimSpace(key) == "" {
+		return func() {}
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(strconv.FormatInt(userID, 10) + ":" + key))
+	mu := &b.deliveryLocks[h.Sum32()%uint32(len(b.deliveryLocks))]
+	mu.Lock()
+	return mu.Unlock
 }
 
 // NewYuntuBridge 创建挂接在 AIGC Server 上的桥接适配器。
@@ -87,7 +108,9 @@ func (b *YuntuBridge) toEnterpriseIdentity(u *model.User) *yuntuembed.Enterprise
 		return nil
 	}
 	accountType := "internal"
-	if u.Role == "admin" {
+	if u.Role == "c_user" {
+		accountType = "c_user"
+	} else if u.Role == "admin" {
 		accountType = "admin"
 	} else if u.IsExternalSupplier() {
 		accountType = "supplier"
@@ -120,7 +143,7 @@ func (b *YuntuBridge) toEnterpriseIdentity(u *model.User) *yuntuembed.Enterprise
 		YuntuEnabled:       effectiveYuntu,
 		CanAccessManage:    u.Role != "c_user",
 		ManageEntryPath:    resolveManageEntryPath(u),
-		CanUseCustomApiKey: true,
+		CanUseCustomApiKey: u.Role != "c_user" || b == nil || b.runtime == nil || !b.runtime.RequiresMembershipForBYOK(context.Background()),
 		AiQuotaMicros:      u.AiQuotaMicros,
 		YuntuUserID:        fmt.Sprintf("ent_u_%d", u.ID),
 		WorkspaceID:        fmt.Sprintf("ent_ws_%d", u.ID),
@@ -130,10 +153,17 @@ func (b *YuntuBridge) toEnterpriseIdentity(u *model.User) *yuntuembed.Enterprise
 
 // SyncUserQuota 实现 server.YuntuSyncHook。
 func (b *YuntuBridge) SyncUserQuota(ctx context.Context, u *model.User) error {
-	if b == nil || b.runtime == nil || u == nil {
-		return nil
+	if b == nil || b.server == nil || b.runtime == nil || u == nil {
+		return errors.New("云图配额服务未就绪")
 	}
-	return b.runtime.SyncUserQuota(ctx, b.toEnterpriseIdentity(u))
+	b.quotaMu.Lock()
+	defer b.quotaMu.Unlock()
+	delete(b.quotaSnapshots, u.ID)
+	current, err := b.server.store.GetUserByID(u.ID)
+	if err != nil {
+		return err
+	}
+	return b.runtime.SyncUserQuota(ctx, b.toEnterpriseIdentity(current))
 }
 
 // GetUserQuotaSummary 实现 server.YuntuSyncHook。
@@ -155,9 +185,17 @@ func (b *YuntuBridge) SyncChannels(ctx context.Context) error {
 // ConsumeQuota 实现 server.YuntuSyncHook。
 func (b *YuntuBridge) ConsumeQuota(ctx context.Context, u *model.User, amountMicros int64, opID, modelID, note string) error {
 	if b == nil || b.runtime == nil || u == nil {
-		return nil
+		return errors.New("云图配额服务未就绪")
 	}
 	return b.runtime.ConsumeQuota(ctx, b.toEnterpriseIdentity(u), amountMicros, opID, modelID, note)
+}
+
+type quotaSnapshot struct {
+	version, status    int
+	enabled, effective bool
+	micros             int64
+	role               string
+	expires            time.Time
 }
 
 // AuthenticateRequest 校验请求的统一同源会话态（自动穿透失效 Authorization 头尝试有效 SSO Cookie），返回映射身份。
@@ -174,7 +212,31 @@ func (b *YuntuBridge) AuthenticateRequest(ctx context.Context, r *http.Request) 
 	}
 	ent := b.toEnterpriseIdentity(u)
 	if b.runtime != nil {
-		_ = b.runtime.SyncUserQuota(ctx, ent)
+		b.quotaMu.Lock()
+		defer b.quotaMu.Unlock()
+		now := time.Now()
+		snapshot := quotaSnapshot{u.TokenVersion, u.Status, u.YuntuEnabled, ent.YuntuEnabled, u.AiQuotaMicros, u.Role, time.Time{}}
+		old := b.quotaSnapshots[u.ID]
+		expires := old.expires
+		old.expires = time.Time{}
+		if snapshot != old || !now.Before(expires) {
+			// 进入同步锁后重新读取，避免并发配额变更被先前读取的身份覆盖。
+			current, err := b.server.store.GetUserByID(u.ID)
+			if err != nil || current == nil || current.TokenVersion != u.TokenVersion || current.Status != 1 {
+				return nil, errors.New("账号状态已变更")
+			}
+			ent = b.toEnterpriseIdentity(current)
+			if err := b.runtime.SyncUserQuota(ctx, ent); err != nil {
+				return nil, err
+			}
+			if b.quotaSnapshots == nil {
+				b.quotaSnapshots = make(map[int64]quotaSnapshot)
+			}
+			if len(b.quotaSnapshots) >= 16384 {
+				clear(b.quotaSnapshots)
+			}
+			b.quotaSnapshots[u.ID] = quotaSnapshot{current.TokenVersion, current.Status, current.YuntuEnabled, ent.YuntuEnabled, current.AiQuotaMicros, current.Role, now.Add(30 * time.Second)}
+		}
 	}
 	return ent, nil
 }
@@ -201,7 +263,7 @@ func (b *YuntuBridge) ExchangeSSOTicket(ctx context.Context, ticket string) (*yu
 	}
 	ent := b.toEnterpriseIdentity(u)
 	if b.runtime != nil {
-		_ = b.runtime.SyncUserQuota(ctx, ent)
+		_ = b.SyncUserQuota(ctx, u)
 	}
 	return ent, token, nil
 }
@@ -243,7 +305,7 @@ func (b *YuntuBridge) LoginWithCredentials(ctx context.Context, account, passwor
 	}
 	ent := b.toEnterpriseIdentity(user)
 	if b.runtime != nil {
-		_ = b.runtime.SyncUserQuota(ctx, ent)
+		_ = b.SyncUserQuota(ctx, user)
 	}
 	return ent, token, nil
 }
@@ -318,7 +380,7 @@ func (b *YuntuBridge) UpdateUserProfile(
 	}
 	ent := b.toEnterpriseIdentity(updated)
 	if b.runtime != nil {
-		_ = b.runtime.SyncUserQuota(ctx, ent)
+		_ = b.SyncUserQuota(ctx, updated)
 	}
 	return ent, nil
 }
@@ -395,7 +457,7 @@ func (b *YuntuBridge) RecordPlatformUsage(_ context.Context, entry yuntuembed.Us
 		return
 	}
 	u, err := b.server.store.GetUserByID(entry.AIGCUserID)
-	if err != nil || u == nil {
+	if err != nil || u == nil || u.Role == "c_user" {
 		return
 	}
 	bizLine := "ai_yuntu"
@@ -412,7 +474,7 @@ func (b *YuntuBridge) RecordPlatformUsage(_ context.Context, entry yuntuembed.Us
 // ListDeliveryTargets 根据登录员工或供应商白名单权限返回可投递的内容管理项目与小说书目候选。
 func (b *YuntuBridge) ListDeliveryTargets(_ context.Context, aigcUserID int64, bookKeyword string) (yuntuembed.DeliveryTargetsView, error) {
 	u, err := b.server.store.GetUserByID(aigcUserID)
-	if err != nil || u == nil || u.Status != 1 || !b.server.isUserYuntuEffective(u) {
+	if err != nil || u == nil || u.Role == "c_user" || u.Status != 1 || !b.server.isUserYuntuEffective(u) {
 		return yuntuembed.DeliveryTargetsView{}, errors.New("当前账号或其所属项目未开放创作空间权限")
 	}
 	isAdmin := u.Role == "admin"
@@ -480,10 +542,88 @@ func (b *YuntuBridge) ListDeliveryTargets(_ context.Context, aigcUserID int64, b
 	}, nil
 }
 
+// ListWorkspaceWorkOrders 返回创作空间可领取的企业工单（实现 yuntuembed.EnterpriseWorkOrderBridge）。
+// 仅限内部员工/外部供应商账号；供应商只能看到本机构或指派给自己的未完结工单。
+func (b *YuntuBridge) ListWorkspaceWorkOrders(_ context.Context, aigcUserID int64, targetProject string) ([]yuntuembed.WorkspaceWorkOrderItem, error) {
+	u, err := b.server.store.GetUserByID(aigcUserID)
+	if err != nil || u == nil || u.Role == "c_user" || u.Status != 1 || !b.server.isUserYuntuEffective(u) {
+		return nil, errors.New("当前账号或其所属项目未开放创作空间权限")
+	}
+	orders, err := b.server.store.ListWorkspaceWorkOrders(u, strings.TrimSpace(targetProject))
+	if err != nil {
+		return nil, fmt.Errorf("查询创作空间工单失败: %w", err)
+	}
+	items := make([]yuntuembed.WorkspaceWorkOrderItem, 0, len(orders))
+	for _, o := range orders {
+		items = append(items, yuntuembed.WorkspaceWorkOrderItem{
+			ID:            o.ID,
+			TargetProject: o.BizLine,
+			Title:         o.Title,
+			BookID:        o.BookID,
+			BookTitle:     o.BookTitle,
+			SkuID:         o.SkuID,
+			ProductName:   o.ProductName,
+			ProductURL:    o.ProductURL,
+			Category:      o.Category,
+			DurationSec:   o.DurationSec,
+			AspectRatio:   o.AspectRatio,
+			Status:        o.Status,
+		})
+	}
+	return items, nil
+}
+
+// userCanAccessWorkOrder 判断账号是否有权领取并回填指定工单（超管/内部按项目授权，供应商按机构或指派人）。
+func userCanAccessWorkOrder(u *model.User, wo *model.BizWorkOrder) bool {
+	if u == nil || wo == nil {
+		return false
+	}
+	if u.Role == "admin" {
+		return true
+	}
+	if !u.HasProject(wo.BizLine) {
+		return false
+	}
+	if u.IsExternalSupplier() {
+		return wo.OrgID == u.OrgID || wo.AssigneeUserID == u.ID
+	}
+	return true
+}
+
+// fillDeliveryInputFromWorkOrder 以工单要求补全投递请求中缺失的业务字段（请求显式填写的值优先）。
+func fillDeliveryInputFromWorkOrder(in yuntuembed.ProjectDeliveryInput, wo *model.BizWorkOrder) yuntuembed.ProjectDeliveryInput {
+	if strings.TrimSpace(in.Title) == "" {
+		in.Title = wo.Title
+	}
+	if strings.TrimSpace(in.SkuID) == "" {
+		in.SkuID = wo.SkuID
+	}
+	if strings.TrimSpace(in.ProductName) == "" {
+		in.ProductName = wo.ProductName
+	}
+	if strings.TrimSpace(in.ProductURL) == "" {
+		in.ProductURL = wo.ProductURL
+	}
+	if strings.TrimSpace(in.Category) == "" {
+		in.Category = wo.Category
+	}
+	if strings.TrimSpace(in.BookID) == "" {
+		in.BookID = wo.BookID
+	}
+	if in.DurationSec <= 0 {
+		in.DurationSec = wo.DurationSec
+	}
+	if strings.TrimSpace(in.AspectRatio) == "" {
+		in.AspectRatio = wo.AspectRatio
+	}
+	return in
+}
+
 // DeliverToProject 直接将云图创作完成的字节内容写入 AIGC 宿主目录并创建/更新对应业务记录。
+// 支持幂等键（防网络重试重复建档）与工单回填（成功后工单置为 delivered）。
 func (b *YuntuBridge) DeliverToProject(_ context.Context, aigcUserID int64, input yuntuembed.ProjectDeliveryInput) (yuntuembed.ProjectDeliveryResult, error) {
 	u, err := b.server.store.GetUserByID(aigcUserID)
-	if err != nil || u == nil || u.Status != 1 || !b.server.isUserYuntuEffective(u) {
+	if err != nil || u == nil || u.Role == "c_user" || u.Status != 1 || !b.server.isUserYuntuEffective(u) {
 		return yuntuembed.ProjectDeliveryResult{}, errors.New("当前账号或其所属项目未开放创作空间权限")
 	}
 	if len(input.MediaItems) == 0 {
@@ -491,15 +631,99 @@ func (b *YuntuBridge) DeliverToProject(_ context.Context, aigcUserID int64, inpu
 	}
 	target := strings.TrimSpace(input.TargetProject)
 	switch target {
-	case "jd_graphic", "jd_video":
-		return b.deliverToJD(u, target, input)
-	case "meituan_novel":
-		return b.deliverToMeituanNovel(u, input)
-	case "datacenter_material":
-		return b.deliverToDatacenter(u, input)
+	case "jd_graphic", "jd_video", "meituan_novel", "datacenter_material":
 	default:
 		return yuntuembed.ProjectDeliveryResult{}, errors.New("不支持的投递目标项目")
 	}
+
+	// 幂等：同一用户同一幂等键串行处理，命中已成功回执则直接返回，不重复建档
+	idemKey := strings.TrimSpace(input.IdempotencyKey)
+	defer b.lockDelivery(u.ID, idemKey)()
+	if idemKey != "" {
+		if rec, fErr := b.server.store.FindDeliveryIdempotency(u.ID, idemKey); fErr == nil && rec != nil && rec.TargetProject == target {
+			var cached yuntuembed.ProjectDeliveryResult
+			if json.Unmarshal([]byte(rec.ResultJSON), &cached) == nil && cached.RecordID != "" {
+				return cached, nil
+			}
+		}
+	}
+
+	// 工单校验：必须存在、未完结、业务线匹配且账号有权领取
+	var workOrder *model.BizWorkOrder
+	if rawWO := strings.TrimSpace(input.WorkOrderID); rawWO != "" {
+		woID, pErr := strconv.ParseInt(rawWO, 10, 64)
+		if pErr != nil || woID <= 0 {
+			return yuntuembed.ProjectDeliveryResult{}, errors.New("无效的工单编号")
+		}
+		wo, gErr := b.server.store.GetBizWorkOrder(woID)
+		if gErr != nil {
+			return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("查询工单失败: %w", gErr)
+		}
+		if wo == nil {
+			return yuntuembed.ProjectDeliveryResult{}, errors.New("工单不存在")
+		}
+		if wo.Status != model.WorkOrderStatusOpen {
+			return yuntuembed.ProjectDeliveryResult{}, errors.New("该工单已完结，请勿重复投递")
+		}
+		if wo.BizLine != target {
+			return yuntuembed.ProjectDeliveryResult{}, errors.New("工单所属业务线与投递目标不一致")
+		}
+		if !userCanAccessWorkOrder(u, wo) {
+			return yuntuembed.ProjectDeliveryResult{}, errors.New("无权使用该工单投递")
+		}
+		input = fillDeliveryInputFromWorkOrder(input, wo)
+		workOrder = wo
+	}
+
+	var result yuntuembed.ProjectDeliveryResult
+	switch target {
+	case "jd_graphic", "jd_video":
+		result, err = b.deliverToJD(u, target, input)
+	case "meituan_novel":
+		result, err = b.deliverToMeituanNovel(u, input)
+	default:
+		result, err = b.deliverToDatacenter(u, input)
+	}
+	if err != nil {
+		return yuntuembed.ProjectDeliveryResult{}, err
+	}
+
+	if workOrder != nil {
+		markOrg := int64(0)
+		if u.IsExternalSupplier() && workOrder.OrgID == u.OrgID {
+			markOrg = u.OrgID
+		}
+		if mErr := b.server.store.MarkWorkOrderDelivered(workOrder.ID, markOrg, result.RecordID); mErr != nil {
+			b.server.store.RecordBizLog(target, u.OrgID, u.OrgName, u.ID, u.Nickname, "工单回填失败", workOrder.Title, fmt.Sprintf("workOrderId=%d recordId=%s err=%v", workOrder.ID, result.RecordID, mErr))
+		} else {
+			b.server.store.RecordBizLog(target, workOrder.OrgID, workOrder.OrgName, u.ID, u.Nickname, "工单投递完成", workOrder.Title, fmt.Sprintf("workOrderId=%d recordId=%s", workOrder.ID, result.RecordID))
+		}
+	}
+	if idemKey != "" {
+		if raw, mErr := json.Marshal(result); mErr == nil {
+			_ = b.server.store.SaveDeliveryIdempotency(u.ID, idemKey, target, string(raw))
+		}
+	}
+	return result, nil
+}
+
+// probeVideoDurationSec 使用系统 ffprobe 探测视频真实秒数；未安装 ffprobe 或探测失败时返回 0（由上层保持原逻辑）。
+func probeVideoDurationSec(path string) int {
+	bin, err := exec.LookPath("ffprobe")
+	if err != nil {
+		return 0
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, bin, "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", path).Output()
+	if err != nil {
+		return 0
+	}
+	sec, err := strconv.ParseFloat(strings.TrimSpace(string(out)), 64)
+	if err != nil || sec <= 0 {
+		return 0
+	}
+	return int(sec + 0.5)
 }
 
 func resolveDeliveryExt(item yuntuembed.ProjectDeliveryMediaItem, fallbackExt string) string {
@@ -534,6 +758,11 @@ func (b *YuntuBridge) deliverToJD(u *model.User, target string, input yuntuembed
 		title = fmt.Sprintf("云图创作-%s", time.Now().Format("0102-1504"))
 	}
 
+	skuID := strings.TrimSpace(input.SkuID)
+	if skuID == "" {
+		return yuntuembed.ProjectDeliveryResult{}, errors.New("请填写商品 SKU 后再投递至京东项目")
+	}
+
 	for _, it := range input.MediaItems {
 		fallback := ".png"
 		if strings.HasPrefix(it.MimeType, "video/") {
@@ -545,16 +774,82 @@ func (b *YuntuBridge) deliverToJD(u *model.User, target string, input yuntuembed
 		}
 	}
 
+	// 第一步：先把全部媒体落盘到唯一暂存目录；任一文件写入失败则整体清理，绝不产生「有稿件记录却缺文件」的半成品
+	jdRoot := filepath.Join(b.server.store.DataDir(), "jd")
+	if err := os.MkdirAll(jdRoot, 0o755); err != nil {
+		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("创建京东素材目录失败: %w", err)
+	}
+	stagingDir := filepath.Join(jdRoot, fmt.Sprintf("pending_%d_%d", u.ID, time.Now().UnixNano()))
+	if err := os.MkdirAll(stagingDir, 0o755); err != nil {
+		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("创建京东素材暂存目录失败: %w", err)
+	}
+	stagingActive := true
+	defer func() {
+		if stagingActive {
+			_ = os.RemoveAll(stagingDir)
+		}
+	}()
+
+	type stagedJdFile struct {
+		storedName string
+		origName   string
+		mimeType   string
+		size       int64
+		isVideo    bool
+	}
+	staged := make([]stagedJdFile, 0, len(input.MediaItems))
+	nowMs := time.Now().UnixMilli()
+	for idx, it := range input.MediaItems {
+		fallback := ".png"
+		if strings.HasPrefix(it.MimeType, "video/") {
+			fallback = ".mp4"
+		}
+		ext := resolveDeliveryExt(it, fallback)
+		storedName := fmt.Sprintf("yuntu_%d_%d%s", nowMs, idx+1, ext)
+		if err := os.WriteFile(filepath.Join(stagingDir, storedName), it.Data, 0o644); err != nil {
+			return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("保存投递媒体失败: %w", err)
+		}
+		origName := filepath.Base(strings.TrimSpace(it.Filename))
+		if origName == "" || origName == "." || origName == "/" {
+			origName = storedName
+		}
+		mimeType := it.MimeType
+		if mimeType == "" {
+			mimeType = mime.TypeByExtension(ext)
+		}
+		staged = append(staged, stagedJdFile{
+			storedName: storedName,
+			origName:   origName,
+			mimeType:   mimeType,
+			size:       int64(len(it.Data)),
+			isVideo:    !isAllowedJdExt("graphic", ext),
+		})
+	}
+
+	// 第二步：京东视频未传时长时，用 ffprobe 探测首个视频文件的真实秒数（无 ffprobe 或探测失败则保持原逻辑）
+	durationSec := input.DurationSec
+	if target == "jd_video" && durationSec <= 0 {
+		for _, sf := range staged {
+			if !sf.isVideo {
+				continue
+			}
+			if sec := probeVideoDurationSec(filepath.Join(stagingDir, sf.storedName)); sec > 0 {
+				durationSec = sec
+				break
+			}
+		}
+	}
+
 	item := model.JdContentItem{
 		BizType:      bizType,
-		SkuID:        strings.TrimSpace(input.SkuID),
+		SkuID:        skuID,
 		ProductName:  strings.TrimSpace(input.ProductName),
 		ProductURL:   strings.TrimSpace(input.ProductURL),
 		Category:     strings.TrimSpace(input.Category),
 		Channel:      strings.TrimSpace(input.Channel),
 		Title:        title,
 		BodyText:     input.BodyText,
-		DurationSec:  input.DurationSec,
+		DurationSec:  durationSec,
 		AspectRatio:  strings.TrimSpace(input.AspectRatio),
 		UploaderID:   u.ID,
 		UploaderName: u.Nickname,
@@ -566,56 +861,46 @@ func (b *YuntuBridge) deliverToJD(u *model.User, target string, input yuntuembed
 		return yuntuembed.ProjectDeliveryResult{}, errors.New(msg)
 	}
 
+	// 第三步：文件已全部就绪，才写入稿件记录，再把暂存目录原子改名为正式 ID 目录；失败则连同稿件记录一并回滚
 	savedID, err := b.server.store.SaveJdContent(item)
 	if err != nil {
 		return yuntuembed.ProjectDeliveryResult{}, err
 	}
-	itemDir := filepath.Join(b.server.store.DataDir(), "jd", strconv.FormatInt(savedID, 10))
-	if err := os.MkdirAll(itemDir, 0o755); err != nil {
-		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("创建京东素材目录失败: %w", err)
+	finalDir := filepath.Join(jdRoot, strconv.FormatInt(savedID, 10))
+	rollbackRecord := func() {
+		_ = b.server.store.DeleteJdContent(savedID, bizType)
+		_ = os.RemoveAll(finalDir)
 	}
+	_ = os.RemoveAll(finalDir)
+	if err := os.Rename(stagingDir, finalDir); err != nil {
+		rollbackRecord()
+		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("落地京东素材目录失败: %w", err)
+	}
+	stagingActive = false
 
-	files := make([]model.JdMediaFile, 0, len(input.MediaItems))
-	savedURLs := make([]string, 0, len(input.MediaItems))
+	files := make([]model.JdMediaFile, 0, len(staged))
+	savedURLs := make([]string, 0, len(staged))
 	coverURL := ""
-	nowMs := time.Now().UnixMilli()
-	for idx, it := range input.MediaItems {
-		fallback := ".png"
-		if strings.HasPrefix(it.MimeType, "video/") {
-			fallback = ".mp4"
-		}
-		ext := resolveDeliveryExt(it, fallback)
-		storedName := fmt.Sprintf("yuntu_%d_%d%s", nowMs, idx+1, ext)
-		fullPath := filepath.Join(itemDir, storedName)
-		if err := os.WriteFile(fullPath, it.Data, 0o644); err != nil {
-			return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("保存投递媒体失败: %w", err)
-		}
-		origName := filepath.Base(strings.TrimSpace(it.Filename))
-		if origName == "" || origName == "." || origName == "/" {
-			origName = storedName
-		}
-		fileURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, storedName)
-		if coverURL == "" && isAllowedJdExt("graphic", ext) {
+	for _, sf := range staged {
+		fileURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, sf.storedName)
+		if coverURL == "" && !sf.isVideo {
 			coverURL = fileURL
 		}
-		mimeType := it.MimeType
-		if mimeType == "" {
-			mimeType = mime.TypeByExtension(ext)
-		}
 		files = append(files, model.JdMediaFile{
-			Name:       origName,
-			StoredName: storedName,
-			MimeType:   mimeType,
-			Size:       int64(len(it.Data)),
+			Name:       sf.origName,
+			StoredName: sf.storedName,
+			MimeType:   sf.mimeType,
+			Size:       sf.size,
 			URL:        fileURL,
 		})
 		savedURLs = append(savedURLs, fileURL)
 	}
 	if err := b.server.store.UpdateJdMediaFiles(savedID, coverURL, files); err != nil {
+		rollbackRecord()
 		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("更新京东稿件媒体索引失败: %w", err)
 	}
 
-	b.server.store.RecordBizLog(target, u.OrgID, u.OrgName, u.ID, u.Nickname, "云图直投", title, fmt.Sprintf("SKU=%s, 附件=%d", item.SkuID, len(files)))
+	b.server.store.RecordBizLog(target, u.OrgID, u.OrgName, u.ID, u.Nickname, "云图直投", title, fmt.Sprintf("SKU=%s, 附件=%d, 时长=%ds", item.SkuID, len(files), durationSec))
 	return yuntuembed.ProjectDeliveryResult{
 		TargetProject: target,
 		TargetLabel:   targetLabel,
@@ -652,18 +937,35 @@ func (b *YuntuBridge) deliverToMeituanNovel(u *model.User, input yuntuembed.Proj
 	}
 	sum := sha256.Sum256(first.Data)
 	storedName := fmt.Sprintf("cover_%s_%d_%s%s", bookID, time.Now().UnixMilli(), hex.EncodeToString(sum[:4]), ext)
-	if err := os.WriteFile(filepath.Join(coverDir, storedName), first.Data, 0o644); err != nil {
+	coverPath := filepath.Join(coverDir, storedName)
+	// 先写磁盘封面文件，成功后才更新数据库；数据库更新失败时清理刚写入的新封面，避免孤儿文件
+	if err := os.WriteFile(coverPath, first.Data, 0o644); err != nil {
 		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("写入小说封面文件失败: %w", err)
 	}
 	coverURL := "/api/covers/" + storedName
+	oldCover := bk.CoverImageURL
+	// 已上架/已审核通过的书籍被覆盖封面后，无论操作者角色，都必须退回待复审；供应商与上传运营即使书籍未上架也沿用原有降级规则
+	wasPublished := bk.PublishedToMeituan || bk.AuditStatus == "approved"
+	needReview := wasPublished || u.IsExternalSupplier() || u.Role == "biz_uploader"
 	bk.CoverImageURL = coverURL
+	if needReview {
+		bk.PublishedToMeituan = false
+		bk.AuditStatus = "pending"
+	}
 	if err := b.server.store.SaveBook(*bk); err != nil {
+		_ = os.Remove(coverPath)
 		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("更新书籍封面记录失败: %w", err)
 	}
-	if u.IsExternalSupplier() || u.Role == "biz_uploader" {
+	if needReview {
+		// SaveBook 已一并写入待审状态，此处再次显式降级以兜底并保证与历史行为一致
 		_ = b.server.store.DemoteBookToPending(bk.BookID)
 	}
-	b.server.store.RecordBizLog("meituan_novel", bk.OrgID, bk.OrgName, u.ID, u.Nickname, "云图直投封面", bk.BookName, "bookId="+bk.BookID)
+	oldShown := oldCover
+	if strings.TrimSpace(oldShown) == "" {
+		oldShown = "（无）"
+	}
+	b.server.store.RecordBizLog("meituan_novel", bk.OrgID, bk.OrgName, u.ID, u.Nickname, "云图直投封面", bk.BookName,
+		fmt.Sprintf("bookId=%s, 封面 %s -> %s, 已退回待复审=%t", bk.BookID, oldShown, coverURL, needReview))
 	return yuntuembed.ProjectDeliveryResult{
 		TargetProject: "meituan_novel",
 		TargetLabel:   "美团 · 小说封面图",
@@ -677,6 +979,9 @@ func (b *YuntuBridge) deliverToMeituanNovel(u *model.User, input yuntuembed.Proj
 func (b *YuntuBridge) deliverToDatacenter(u *model.User, input yuntuembed.ProjectDeliveryInput) (yuntuembed.ProjectDeliveryResult, error) {
 	if u.Role != "admin" && (u.IsExternalSupplier() || u.Role != "biz_lead") {
 		return yuntuembed.ProjectDeliveryResult{}, errors.New("仅平台超管或内部业务主管可将创作资产沉淀至资料中心")
+	}
+	if u.Role != "admin" && (strings.TrimSpace(input.Channel) == "" || !u.HasProject(strings.TrimSpace(input.Channel))) {
+		return yuntuembed.ProjectDeliveryResult{}, errors.New("无权投递至该项目")
 	}
 	first := input.MediaItems[0]
 	ext := resolveDeliveryExt(first, ".png")
@@ -731,6 +1036,7 @@ func (b *YuntuBridge) deliverToDatacenter(u *model.User, input yuntuembed.Projec
 	if err != nil {
 		return yuntuembed.ProjectDeliveryResult{}, fmt.Errorf("保存资料中心记录失败: %w", err)
 	}
+	b.server.store.RecordBizLog(bizScope, u.OrgID, u.OrgName, u.ID, u.Nickname, "云图投递资料中心", title, fmt.Sprintf("素材编号=%d", savedID))
 	return yuntuembed.ProjectDeliveryResult{
 		TargetProject: "datacenter_material",
 		TargetLabel:   "资料中心 · 资产素材库",
@@ -752,7 +1058,7 @@ func firstNonEmptyStr(vals ...string) string {
 // HostSwitchHandler 同源路径感知与双子域兼容统一入口分发器（`/` 为门户与云图创作台，`/manage/*` 为贝壳AGI管理中心）。
 func HostSwitchHandler(aigcHandler, yuntuHandler http.Handler) http.Handler {
 	explicitHost := strings.ToLower(strings.TrimSpace(os.Getenv("YUNTU_HOST")))
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	return hostGateway(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if yuntuHandler == nil {
 			aigcHandler.ServeHTTP(w, r)
 			return
@@ -788,7 +1094,7 @@ func HostSwitchHandler(aigcHandler, yuntuHandler http.Handler) http.Handler {
 			return
 		}
 		aigcHandler.ServeHTTP(w, r)
-	})
+	}))
 }
 
 func resolveLegacyAdminRedirectPath(p string) (string, bool) {
@@ -858,6 +1164,7 @@ func isManageGatewayPath(p string) bool {
 		"/api/admin/suppliers-overview",
 		"/api/admin/system-status",
 		"/api/admin/operation-logs",
+		"/api/admin/quota-approvals",
 	}
 	for _, exact := range exactPaths {
 		if p == exact {
@@ -880,6 +1187,7 @@ func isManageGatewayPath(p string) bool {
 		"/api/jd/",
 		"/api/biz/",
 		"/api/governance/",
+		"/api/admin/quota-approvals/",
 		"/api/datacenter/",
 		"/api/tech/",
 		"/api/open/",
@@ -924,10 +1232,254 @@ func (s *Server) handleServeCoverFile(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	u := getCurrentUser(r)
+	if u == nil || (u.Role != "admin" && !u.HasProject("meituan_novel")) {
+		http.NotFound(w, r)
+		return
+	}
+	orgID := int64(0)
+	if u.IsExternalSupplier() {
+		orgID = u.OrgID
+		if orgID <= 1 {
+			http.NotFound(w, r)
+			return
+		}
+	}
+	if !s.store.CanReadBookCover("/api/covers/"+name, orgID) {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "private, no-store")
 	fullPath := filepath.Join(s.store.DataDir(), "covers", name)
 	if _, err := os.Stat(fullPath); err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	http.ServeFile(w, r, fullPath)
+}
+
+func firstNonEmptySkillText(values ...string) string {
+	for _, v := range values {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
+}
+
+func mapPlatformSkillGenres(caps []string) []string {
+	seen := map[string]bool{}
+	out := []string{}
+	add := func(g string) {
+		if !seen[g] {
+			seen[g] = true
+			out = append(out, g)
+		}
+	}
+	for _, c := range caps {
+		switch strings.TrimSpace(c) {
+		case "image":
+			add("图片")
+		case "video":
+			add("视频")
+		case "multimodal", "skill_agent", "ai_databank":
+			add("文本")
+		}
+	}
+	if len(out) == 0 {
+		out = append(out, "文本")
+	}
+	return out
+}
+
+func readPlatformSkillAttachments(sk model.CenterSkill) []map[string]any {
+	if strings.TrimSpace(sk.StorageDir) == "" || len(sk.Files) == 0 {
+		return nil
+	}
+	out := []map[string]any{}
+	total := 0
+	for _, entry := range sk.Files {
+		rel := filepath.ToSlash(filepath.Clean(entry.Path))
+		if rel == "" || strings.EqualFold(rel, "SKILL.md") || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
+			continue
+		}
+		target := filepath.Join(sk.StorageDir, filepath.FromSlash(rel))
+		if !strings.HasPrefix(target, sk.StorageDir) {
+			continue
+		}
+		raw, err := os.ReadFile(target)
+		if err != nil || len(raw) == 0 || len(raw) > 64*1024 || !utf8.Valid(raw) {
+			continue
+		}
+		text := string(raw)
+		if total+len(text) > 256*1024 {
+			break
+		}
+		total += len(text)
+		out = append(out, map[string]any{"path": rel, "content": text})
+		if len(out) >= 12 {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ListEnterpriseSkills 将管理系统 Skill总控 的启用状态、全局/项目自建技能同步下发到创作工具与 C 端工作台。
+func (b *YuntuBridge) ListEnterpriseSkills(_ context.Context, r *http.Request) ([]map[string]any, []string, bool, error) {
+	if b == nil || b.server == nil {
+		return nil, nil, false, nil
+	}
+	disabledIDs, err := b.server.store.GetDisabledBuiltinSkillIDs()
+	if err != nil {
+		disabledIDs = []string{}
+	}
+
+	var currentUser *model.User
+	if r != nil {
+		_, u, errCode, _ := b.server.verifyAnyRequestUser(r)
+		if errCode == 0 && u != nil && u.Status == 1 {
+			currentUser = u
+		}
+	}
+	canManage := currentUser != nil && (currentUser.Role == "admin" || (!currentUser.IsExternalSupplier() && currentUser.Role == "biz_lead"))
+
+	skills, err := b.server.store.ListCenterSkills()
+	if err != nil {
+		return nil, disabledIDs, canManage, err
+	}
+
+	materialMap := map[int64]model.CenterMaterial{}
+	if mats, mErr := b.server.store.ListCenterMaterials(); mErr == nil {
+		for _, m := range mats {
+			materialMap[m.ID] = m
+		}
+	}
+
+	out := make([]map[string]any, 0, len(skills))
+	for _, sk := range skills {
+		if !sk.Enabled {
+			continue
+		}
+		// 作用域权限过滤：global 对全部创作者（含未登或 c_user）开放；project 仅限管理员及已授权该项目的成员
+		if sk.ScopeType != "global" {
+			if currentUser == nil {
+				continue
+			}
+			if currentUser.Role != "admin" {
+				matched := false
+				for _, pk := range sk.ProjectKeys {
+					if currentUser.HasProject(pk) {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					continue
+				}
+			}
+		}
+
+		title := firstNonEmptySkillText(sk.Name, sk.SkillCode)
+		desc := firstNonEmptySkillText(sk.TriggerDesc, sk.Description, title)
+		prompt := strings.TrimSpace(sk.PromptContent)
+		if prompt == "" {
+			prompt = firstNonEmptySkillText(sk.Description, sk.TriggerDesc, title)
+		}
+
+		// 若绑定了作用域内可见的 AI 知识库资料，则附带参考摘要供 Agent 推理调用
+		var refLines []string
+		for _, mid := range sk.LinkedMaterialIDs {
+			mat, exists := materialMap[mid]
+			if !exists {
+				continue
+			}
+			if mat.ScopeType != "global" && (currentUser == nil || (currentUser.Role != "admin" && !canUserAccessProjectKeys(currentUser, mat.ProjectKeys))) {
+				continue
+			}
+			body := firstNonEmptySkillText(mat.Summary, mat.FullText, mat.Content)
+			runes := []rune(body)
+			if len(runes) > 1500 {
+				body = string(runes[:1500]) + "…"
+			}
+			if body != "" {
+				refLines = append(refLines, fmt.Sprintf("### %s\n%s", mat.Title, body))
+			}
+			if len(refLines) >= 4 {
+				break
+			}
+		}
+		if len(refLines) > 0 {
+			prompt = prompt + "\n\n【管理后台联动 AI 知识库参考】\n" + strings.Join(refLines, "\n\n")
+		}
+
+		ver := firstNonEmptySkillText(sk.Version, "v1.0.0")
+		cat := "平台全局精选"
+		if sk.ScopeType != "global" {
+			cat = firstNonEmptySkillText(sk.BizScope, "项目专属技能")
+		}
+		tags := []string{}
+		if sk.ScopeType == "global" {
+			tags = append(tags, "平台统配")
+		} else {
+			tags = append(tags, "项目专属")
+		}
+		for _, g := range mapPlatformSkillGenres(sk.Capabilities) {
+			if len(tags) >= 3 {
+				break
+			}
+			tags = append(tags, g)
+		}
+
+		item := map[string]any{
+			"id":                 "platform-" + sk.SkillCode,
+			"name":               title,
+			"displayName":        title,
+			"description":        desc,
+			"displayDescription": firstNonEmptySkillText(sk.Description, sk.TriggerDesc, title),
+			"prompt":             prompt,
+			"markdownDoc":        prompt,
+			"category":           cat,
+			"author":             "贝壳AGI中台",
+			"version":            ver,
+			"createdAt":          sk.UpdatedAt,
+			"updatedAt":          sk.UpdatedAt,
+			"libraryVersion":     fmt.Sprintf("platform-%d-%d", sk.ID, sk.UpdatedAt),
+			"source": map[string]any{
+				"kind":     "platform",
+				"url":      "/manage/datacenter/skills",
+				"revision": ver,
+				"license":  "管理系统统一主控",
+				"files":    map[string]string{},
+			},
+			"meta": map[string]any{
+				"kind":     "agent",
+				"genres":   mapPlatformSkillGenres(sk.Capabilities),
+				"tags":     tags,
+				"isPublic": sk.ScopeType == "global",
+			},
+		}
+		if files := readPlatformSkillAttachments(sk); len(files) > 0 {
+			item["files"] = files
+		}
+		out = append(out, item)
+	}
+	return out, disabledIDs, canManage, nil
+}
+
+func canUserAccessProjectKeys(u *model.User, projectKeys []string) bool {
+	if u == nil {
+		return false
+	}
+	if u.Role == "admin" {
+		return true
+	}
+	for _, pk := range projectKeys {
+		if u.HasProject(pk) {
+			return true
+		}
+	}
+	return false
 }
