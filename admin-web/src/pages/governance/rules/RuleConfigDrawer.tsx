@@ -15,13 +15,14 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
+import { governanceApi } from '@/services/manage/governance';
+import { quarkApi } from '@/services/manage/quark';
 import type {
   BizRuleConfig,
   GovernanceBizLine,
   GovernanceRuleProjectSummary,
   QuarkAdmissionSettings,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   type ConcreteGovernanceBiz,
@@ -100,10 +101,10 @@ export const RuleConfigDrawer: React.FC<RuleConfigDrawerProps> = ({
     setSaving(true);
     try {
       if (project.bizLine === 'quark_account') {
-        await novelApi.saveQuarkSettings(quarkForm);
+        await quarkApi.saveQuarkSettings(quarkForm);
         message.success('夸克账号准入阈值规则已保存并即时生效');
       } else {
-        await novelApi.saveBizRules(
+        await governanceApi.saveBizRules(
           project.bizLine as GovernanceBizLine,
           bizForm,
         );
@@ -119,8 +120,8 @@ export const RuleConfigDrawer: React.FC<RuleConfigDrawerProps> = ({
   const fieldCardStyle: React.CSSProperties = {
     padding: '10px 12px',
     borderRadius: 10,
-    background: '#f8fafc',
-    border: '1px solid #f1f5f9',
+    background: 'var(--ant-color-fill-tertiary)',
+    border: '1px solid var(--ant-color-border-secondary)',
   };
 
   return (
@@ -168,10 +169,10 @@ export const RuleConfigDrawer: React.FC<RuleConfigDrawerProps> = ({
                 style={{
                   padding: '10px 12px',
                   borderRadius: 8,
-                  background: '#eff6ff',
-                  border: '1px solid #dbeafe',
+                  background: 'var(--ant-color-primary-bg)',
+                  border: '1px solid var(--ant-color-primary-border)',
                   fontSize: 12.5,
-                  color: '#1e40af',
+                  color: 'var(--ant-blue-8)',
                 }}
               >
                 数值设为 0
@@ -247,10 +248,10 @@ export const RuleConfigDrawer: React.FC<RuleConfigDrawerProps> = ({
                 style={{
                   padding: '10px 12px',
                   borderRadius: 8,
-                  background: '#eff6ff',
-                  border: '1px solid #dbeafe',
+                  background: 'var(--ant-color-primary-bg)',
+                  border: '1px solid var(--ant-color-primary-border)',
                   fontSize: 12.5,
-                  color: '#1e40af',
+                  color: 'var(--ant-blue-8)',
                 }}
               >
                 数值设为 0 表示不限制；保存后在新建、编辑、Excel

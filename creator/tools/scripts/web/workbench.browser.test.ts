@@ -163,6 +163,22 @@ test('publishes, updates and removes a canvas video and its workflow snapshot', 
   await expect(page.getByRole('link', { name: '画布', exact: true })).toHaveAttribute('aria-current', 'page');
 });
 
+test('资产库可以打开改过的旧电商画布，刷新后保留用户节点', async ({ page }) => {
+  const project = { id: 'canvas-proj-0ce0a1ff-d832-4e8c-bdbc-4958e0173073', title: '我保存的广告分镜',
+    createdAt: 5, updatedAt: 5, nodes: [{ id: 'my-story', type: 'note', title: '我的分镜',
+      content: '开场保留工作室的灯光', x: 120, y: 120, width: 280, height: 180, createdAt: 5 }] };
+  await page.addInitScript(project => {
+    const key = 'beike_canvas_projects_store';
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ state: { projects: [project] }, version: 0 }));
+  }, project);
+  await page.goto('/?view=assets&tab=canvas');
+  await page.getByRole('button', { name: `打开画布：${project.title}`, exact: true }).click();
+  const note = page.locator('[data-canvas-node-id="my-story"]');
+  await expect(note).toContainText('开场保留工作室的灯光');
+  await page.reload();
+  await expect(note).toContainText('开场保留工作室的灯光');
+});
+
 test('protects the built-in canvases and permanently removes a user canvas', async ({ page }) => {
   const backupKey = 'beike_canvas_projects_store';
   const userProject = { id: 'ordinary-canvas', title: '待删除画布', createdAt: 1, updatedAt: 1, nodes: [] };
@@ -176,7 +192,8 @@ test('protects the built-in canvases and permanently removes a user canvas', asy
   ] });
   await page.goto('/?view=assets&tab=canvas');
 
-  const titles = ['封面生成', '电商视频 · 新版', '电商图文'];
+  const titles = ['电商视频 · 新版', '电商图文'];
+  await expect(page.getByRole('button', { name: '封面生成的更多选项', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '电商视频的更多选项', exact: true })).toHaveCount(0);
   for (const title of titles) {
     const trigger = page.getByRole('button', { name: `${title}的更多选项`, exact: true });
@@ -186,9 +203,9 @@ test('protects the built-in canvases and permanently removes a user canvas', asy
     await expect(menu.getByRole('menuitem', { name: '删除' })).toHaveCount(0);
     await page.keyboard.press('Escape');
   }
-  await page.getByRole('button', { name: '封面生成的更多选项', exact: true }).click();
+  await page.getByRole('button', { name: '电商图文的更多选项', exact: true }).click();
   await page.getByRole('menuitem', { name: '复制项目' }).click();
-  const copyMenu = page.getByRole('button', { name: '封面生成 副本的更多选项', exact: true });
+  const copyMenu = page.getByRole('button', { name: '电商图文 副本的更多选项', exact: true });
   await copyMenu.click();
   await expect(page.getByRole('menuitem', { name: '删除' })).toBeVisible();
   await page.keyboard.press('Escape');
@@ -226,7 +243,7 @@ test('protects the built-in canvases and permanently removes a user canvas', asy
   await expect.poll(() => page.evaluate(async name => (await indexedDB.databases()).some(db => db.name === name), cacheName)).toBe(false);
 
   await page.reload();
-  for (const title of [...titles, '其他画布', '封面生成 副本']) {
+  for (const title of [...titles, '其他画布', '电商图文 副本']) {
     await expect(page.getByRole('button', { name: `打开画布：${title}`, exact: true })).toBeVisible();
   }
   await expect(page.getByRole('button', { name: '打开画布：待删除画布' })).toHaveCount(0);
@@ -391,7 +408,7 @@ test('the video copy source upload follows the portrait video proportions', asyn
   await expect.poll(videoSize).toEqual({ width: 160, height: 90, ratio: expect.closeTo(160 / 90, 2) });
 });
 
-test('the built-in video copy canvas extracts local storyboards and generates from the approved prompt', async ({ page }) => {
+test('the built-in video copy canvas extracts local storyboards and directly generates from the selected script', async ({ page }) => {
   await page.setViewportSize({ width: 1700, height: 900 });
   let uploads = 0;
   let maskedSheetPath = '';
@@ -407,7 +424,7 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
     localStorage.setItem('ai_api_key', 'fixture-only');
     localStorage.setItem('beike_api_providers_v2', JSON.stringify([comflyProvider]));
     localStorage.setItem('beike_modality_models_v1_chat', JSON.stringify([
-      { id: 'fixture-chat', name: '测试文本模型', modelId: 'gpt-6-luna', channelId: comflyProvider.id, modality: 'chat' },
+      { id: 'fixture-chat', name: '测试文本模型', modelId: 'gpt-6.2-sol', channelId: comflyProvider.id, modality: 'chat' },
       { id: 'fixture-alt-chat', name: '测试备用模型', modelId: 'gpt-6.1-sol', channelId: comflyProvider.id, modality: 'chat' },
     ]));
     localStorage.setItem('beike_modality_models_v1_image', JSON.stringify([
@@ -438,7 +455,8 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
     }
     const body = route.request().postDataJSON();
     const analysis = body.beikeStoryboardAnalysis === true;
-    steps.push(analysis ? 'analysis' : 'optimize');
+    expect(analysis).toBe(true);
+    steps.push('analysis');
     if (analysis) {
       const parts = body.messages[0].content;
       expect(parts.map((part: { type: string }) => part.type)).toEqual(['text', 'video_url', 'image_url', 'image_url', 'image_url', 'image_url']);
@@ -453,19 +471,12 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
       expect(analysisPrompt).not.toContain('canvas-node:');
       expect(body.clientTaskId).toBeTruthy();
       expect(body.clientTaskId).not.toBe(analysisOperationKey);
-      expect(body.model).toBe(analysisOperationKey ? 'gpt-6.1-sol' : 'gpt-6-luna');
+      expect(body.model).toBe(analysisOperationKey ? 'gpt-6.1-sol' : 'gpt-6.2-sol');
       analysisOperationKey = body.clientTaskId;
       await new Promise<void>(resume => { resumeAnalysis = resume; });
       return route.abort('connectionreset');
     }
-    const input = JSON.parse(body.messages[1].content);
-    expect(body.messages[0].content).toContain(input.model === 'doubao-seedance-2.0-mini' ? '上游技能：sd2-pe' : '上游技能：sd25-pe');
-    expect(input).toMatchObject({
-      model: expect.stringMatching(/^doubao-seedance-2\.(?:0-mini|5)$/),duration:15,references:{images:1,videos:0},
-      originalPrompt:expect.stringContaining('输出一条可直接投喂的中文视频提示词'),
-    });
-    await route.fulfill({ json: { success: true, operationKey: body.clientTaskId, text: script,
-      choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: script } }] } });
+    return route.abort();
   });
   await page.route('**/api/generate/image', async route => {
     steps.push('image');
@@ -609,6 +620,8 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
   await priorText.dblclick();
   await priorText.fill('上一次分镜正文');
   await priorText.press('Escape');
+  await page.getByRole('button', { name: '文本模型', exact: true }).click();
+  await page.getByRole('dialog', { name: '选择模型', exact: true }).getByText('GPT-6.2 Sol', { exact: true }).click();
   await page.getByRole('button', { name: '生成文本', exact: true }).click();
   await expect(analysis.getByRole('status', { name: '正在分析…' })).toBeVisible();
   await expect(priorText).not.toContainText('上一次分镜正文');
@@ -637,11 +650,9 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
   const opening = viewport.locator('[data-canvas-node-id$="-wardrobe"]');
   const video = viewport.locator('[data-canvas-node-id$="-video"]');
   await video.getByTestId('drawing-preview').click();
-  await page.getByRole('button', { name: '优化提示词', exact: true }).click();
-  const blockedOptimization = video.getByRole('alert');
-  await expect(blockedOptimization).toContainText('提示词优化失败');
-  await expect(blockedOptimization).toContainText('06 试穿三视图尚未生成');
-  await expect(blockedOptimization.getByRole('button')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '优化提示词', exact: true })).toHaveCount(0);
+  await page.getByRole('button', { name: '开始生成视频' }).click();
+  await expect(video.locator('[data-canvas-node-error]')).toContainText('三视图');
   expect(steps).toEqual(['analysis', 'analysis']);
   await opening.getByTestId('drawing-preview').click();
   await expect(page.getByRole('button', { name: '点击引用文本 1', exact: true })).toHaveCount(0);
@@ -668,30 +679,12 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
   await expect.poll(() => openingImage.evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);
   expect(steps).toEqual(['analysis', 'analysis', 'image']);
   await video.getByTestId('drawing-preview').click();
-  const optimize = page.getByRole('button', { name: '优化提示词', exact: true });
-  const approval = page.getByRole('dialog', { name: '确认视频提示词' });
-  await optimize.click();
-  await expect(approval.getByText(/本次 Skill：Seedance 2.0 官方提示词/)).toBeVisible();
-  await expect(blockedOptimization).toHaveCount(0);
-  await approval.getByRole('button', { name: '取消', exact: true }).click();
-  await expect(approval).toBeHidden();
-  expect(steps).toEqual(['analysis', 'analysis', 'image', 'optimize']);
   await page.getByRole('button', { name: '视频模型', exact: true }).click();
   await page.getByRole('dialog', { name: '选择视频模型', exact: true }).getByRole('button', { name: /Seedance 2\.5/ }).click();
-  await optimize.click();
-  await expect(approval).toBeVisible({ timeout: 20_000 });
-  await expect(approval.getByText(/本次 Skill：Seedance 2.5 官方提示词/)).toBeVisible();
-  expect(steps).toEqual(['analysis', 'analysis', 'image', 'optimize', 'optimize']);
-  await approval.getByRole('button', { name: '应用优化稿' }).click();
-  await expect(approval).toBeHidden();
-  expect(steps).toEqual(['analysis', 'analysis', 'image', 'optimize', 'optimize']);
   await page.getByRole('button', { name: '开始生成视频' }).click();
   await expect(video.locator('video')).toHaveAttribute('src', new RegExp(resultUrl));
-  await page.getByRole('button', { name: '提示词优化设置' }).click();
-  await expect(page.getByText('此成片使用的 PE · Seedance 2.5 官方提示词', { exact: true })).toBeVisible();
-  await page.keyboard.press('Escape');
   await expect(viewport.locator('[data-canvas-node-id$="-preview"] video')).toHaveAttribute('src', new RegExp(resultUrl));
-  expect(steps).toEqual(['analysis', 'analysis', 'image', 'optimize', 'optimize', 'video']);
+  expect(steps).toEqual(['analysis', 'analysis', 'image', 'video']);
   const exportButton = viewport.locator('[data-canvas-node-id$="-save"]').getByRole('button', { name: '一键导出全部素材 (1)' });
   await expect(exportButton).toBeEnabled();
   const downloaded = page.waitForEvent('download', { timeout: 10_000 });
@@ -711,7 +704,7 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
   const probe = execFileSync('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'csv=p=0',
     join(process.env.BEIKE_BROWSER_DATA_DIR!, output)], { encoding: 'utf8' });
   expect(probe.trim().split('\n').sort()).toEqual(['audio', 'video']);
-  expect(steps).toEqual(['analysis', 'analysis', 'image', 'optimize', 'optimize', 'video']);
+  expect(steps).toEqual(['analysis', 'analysis', 'image', 'video']);
   await page.route('**/api/system/depth-env', route => route.fulfill({ json: { depthModelReady: true } }));
   await page.route('**/api/generate/depth-video**', async route => {
     if (route.request().method() === 'GET') {
@@ -733,7 +726,7 @@ test('the built-in video copy canvas extracts local storyboards and generates fr
     const depthNode = viewport.locator('[data-canvas-node-id]').filter({ hasText: `深度视频 · ${resolution}` });
     await expect(depthNode.locator('video')).toHaveAttribute('src', new RegExp(resultUrl), { timeout: 15_000 });
   }
-  expect(steps).toEqual(['analysis', 'analysis', 'image', 'optimize', 'optimize', 'video', 'depth-480p', 'depth-720p']);
+  expect(steps).toEqual(['analysis', 'analysis', 'image', 'video', 'depth-480p', 'depth-720p']);
   const analysisNode = viewport.locator('[data-canvas-node-id$="-analysis"]');
   await analysisNode.dispatchEvent('click');
   const referenceInput = page.locator('input[accept="image/*,video/*"][multiple]');
@@ -967,90 +960,7 @@ test('canvas minimap keeps nodes visible when the main viewport is far away', as
   await expect(viewport.locator('[data-canvas-node-id="minimap-1"]')).toBeInViewport();
 });
 
-test('cover candidate follows a replaced prompt node and releases export after review', async ({ page }) => {
-  await page.setViewportSize({ width: 1600, height: 1000 });
-  await page.emulateMedia({ reducedMotion: 'reduce' });
-  const id = 'studio-cover-flow';
-  const writerId = 'replaced-cover-prompt';
-  const productUrl = '/storage/local/browser-test/cover-product.png';
-  const resultUrl = '/storage/local/browser-test/cover-result.png';
-  const sampleUrl = '/cover-layouts/v0.2.0/phone-04.webp';
-  const skills: Array<{ id: string; version: string }> = JSON.parse(await readFile(
-    'src/shared/domain/assistant/skills/compiledSkillPackages.json', 'utf8',
-  ));
-  const skillVersion = skills.find(skill => skill.id === 'cover-prompt-writer')!.version.replace(/\./g, '-');
-  const text = [
-    '画幅与构图：PHONE-04｜主体略斜', '背景：浅室内散景', '商品外观：按 @图片1',
-    '标题与排版：', '第1行：“新品上手”｜字号：大｜位置：左上｜样式：粗白',
-    '字体与视觉风格：粗细对比', '光线和画质：左侧窗光', '保真约束：保留镜头数量',
-  ].join('\n');
-  const view = { x: 20, y: 50, zoom: 0.55 };
-  const project = {
-    id, title: '封面节点测试', createdAt: 1, updatedAt: 1, nodes: [], viewport: view,
-    nativeCommerce: { kind: 'poster', version: 1 },
-    studioScene: {
-      view, groups: [], strokes: [], textBoxes: [],
-      nodes: [
-        { id: id + '-product', type: 'input-image', x: 85, y: 105, imageUrl: productUrl, nodeName: '商品参考图' },
-        { id: writerId, type: 'text-node', x: 510, y: 100, nodeName: '封面提示词',
-          settings: { beikeCoverPromptWriter: true, textNodeDisplayText: text, beikeCoverSourceUrl: productUrl,
-            beikeCoverPromptOperationId: `cover-${skillVersion}-browser-fixture` } },
-        { id: id + '-image', type: 'gen-image', x: 925, y: 100, nodeName: '封面生成', settings: { ratio: '3:4', model: 'beike:image:gpt-image-2' } },
-        { id: id + '-save', type: 'local-save', x: 2000, y: 100, nodeName: '下载封面' },
-      ],
-      connections: [['product', 'design'], ['product', 'image'], ['design', 'image'], ['image', 'save']]
-        .map(([from, to]) => ({ id: from + '-' + to, from: from === 'design' ? writerId : id + '-' + from,
-          to: to === 'design' ? writerId : id + '-' + to })),
-    },
-  };
-  await page.addInitScript(({ value, provider }) => {
-    localStorage.setItem('beike_canvas_projects_store', JSON.stringify({ state: { projects: [value] }, version: 0 }));
-    localStorage.setItem('ai_base_url', 'https://ai.comfly.org');
-    localStorage.setItem('ai_api_key', 'fixture-only');
-    localStorage.setItem('beike_api_providers_v2', JSON.stringify([provider]));
-    localStorage.setItem('beike_modality_models_v1_image', JSON.stringify([
-      { id: 'gpt-image-2', name: '测试图片模型', modelId: 'gpt-image-2', channelId: provider.id, modality: 'image' },
-    ]));
-  }, { value: project, provider: fixtureProvider });
-  await page.route('**/storage/local/browser-test/cover-*.png', route => route.fulfill({ path: 'src/client/public/app_logo.png' }));
-  await page.route('**/api/generate/image', async route => {
-    expect(route.request().postDataJSON().images).toHaveLength(2);
-    await route.fulfill({ json: { success: true, status: 'SUCCESS', resultUrl } });
-  });
-  await page.goto('/?view=canvas&project=' + id);
-  const canvasNode = (suffix: string) => page.locator(`[data-canvas-node-id="${id}-${suffix}"]`);
-  const candidate = canvasNode('cover-layout');
-  await expect(candidate.getByRole('img', { name: '版式参考样张' })).toHaveAttribute('src', sampleUrl);
-  await expect(canvasNode('product')).toHaveCSS('transform', /^matrix\(1, 0, 0, 1, 85,/);
-  await expect(canvasNode('brief').getByRole('textbox', { name: '文本内容' })).toBeVisible();
-  const product = canvasNode('product');
-  await expect(canvasNode('cover-check')).toHaveCount(0);
-  await expect(product).toHaveAttribute('data-node-kind', 'image');
-  await expect(product.locator('[data-upload-node]')).toBeVisible();
-  await expect(product.locator(`img[src="${productUrl}"]`)).toBeVisible();
-  await expect(canvasNode('cover-compare').getByRole('img', { name: '原始图片' })).toHaveCount(0);
-  await canvasNode('image').getByTestId('drawing-preview').click();
-  await expect(page.getByRole('button', { name: '绘图模型', exact: true })).toContainText('GPT Image 2');
-  await page.getByRole('button', { name: '开始绘图', exact: true }).click();
-  await expect(candidate.getByRole('img', { name: 'AI 生成图' })).toHaveAttribute('src', resultUrl);
-  await expect(candidate.getByRole('img', { name: '版式参考样张' })).toHaveCount(0);
-  await expect(canvasNode('cover-compare').getByRole('img', { name: '原始图片' })).toHaveAttribute('src', productUrl);
-  await expect(canvasNode('cover-compare').getByRole('img', { name: '生成图片' })).toHaveAttribute('src', resultUrl);
-  const save = canvasNode('save');
-  await expect(save.getByText('请先完成成图质检')).toBeVisible();
-  await canvasNode('cover-review').getByRole('button', { name: '成图质检', exact: true }).click();
-  const review = page.getByRole('dialog', { name: '成图质检' });
-  await expect(review.getByRole('img', { name: '封面成品' })).toHaveAttribute('src', resultUrl);
-  for (const box of await review.getByRole('checkbox').all()) await box.check();
-  await review.getByRole('button', { name: '通过质检' }).click();
-  await expect(review).toHaveCount(0);
-  await expect(save.getByRole('button', { name: '一键导出全部素材 (1)' })).toBeEnabled();
-  await page.reload();
-  await expect(candidate.getByRole('img', { name: 'AI 生成图' })).toHaveAttribute('src', resultUrl);
-  await expect(save.getByRole('button', { name: '一键导出全部素材 (1)' })).toBeEnabled();
-});
-
-test('existing cover batches stay hidden on the workflow board', async ({ page }) => {
+test('旧封面画布可读取已保存图片，批量工具已下线', async ({ page }) => {
   const id = 'cover-map-browser';
   const source = id + '-product';
   const prefix = 'cover-11111111-2222-4333-8444-555555555555';
@@ -1082,14 +992,14 @@ test('existing cover batches stay hidden on the workflow board', async ({ page }
   }, project);
   await page.goto('/?view=canvas&project=' + id);
   const minimap = page.getByRole('img', { name: '点击缩略图定位画布' });
-  await expect(minimap.locator('[data-minimap-node-id]')).toHaveCount(3);
-  await expect(minimap.locator(`[data-minimap-node-id="${render}"]`)).toHaveCount(0);
-  const product = page.locator(`[data-canvas-node-id="${source}"]`);
-  await expect(product).toBeInViewport();
-  await expect(product.getByRole('button', { name: '上传', exact: true })).toBeVisible();
+  await expect(minimap).toBeVisible();
   await expect(page.getByRole('button', { name: /批量封面|上传 Excel|更换 Excel/ })).toHaveCount(0);
   await expect(page.getByLabel('选择 Excel 文件')).toHaveCount(0);
-  await expect(page.locator(`[data-canvas-node-id="${render}"]`)).toHaveCount(0);
+  const saved = await page.evaluate(() => localStorage.getItem('beike_canvas_projects_store'));
+  expect(saved).toContain(render);
+  expect(saved).toContain(archived);
+  expect(saved).toContain(imageUrl);
+
 });
 
 test('native canvas connects a selection and supports reverse port dragging', async ({ page }) => {
@@ -1303,8 +1213,11 @@ test('open canvas picker refreshes after another tab replaces and deletes a shar
   expect(replacement).toMatch(/^\/storage\//);
   const newImage = card.getByRole('button', { name: '预览 ' + title, exact: true }).locator('img');
   await expect.poll(async () => new URL(await newImage.getAttribute('src') || '', workspace.url()).pathname).toBe(replacement);
+  await page.bringToFront();
+  await canvasImage.scrollIntoViewIfNeeded();
   await expect(canvasImage).toHaveAttribute('src', (await newImage.getAttribute('src'))!);
 
+  await workspace.bringToFront();
   await card.hover();
   await card.getByRole('button', { name: '删除 ' + title }).click();
   const removal = workspace.waitForResponse(response => response.request().method() === 'DELETE'
@@ -1602,7 +1515,7 @@ test('native canvas renders every implemented creation type with the shared card
         vite.ssrLoadModule('/features/canvas/model/canvasNodeDefaults.ts') as Promise<typeof import('../../../src/client/features/canvas/model/canvasNodeDefaults')>,
       ]);
       const tools: CanvasQuickNodeType[] = [
-        'file','prompt','cover-prompt-writer','image-generation','video-generation','audio',
+        'file','prompt','image-generation','video-generation','audio',
         'storyboard-node','storyboard-chart-node','video-timeline','doodle-canvas','compare','save','preview','smart-build',
         ...Object.keys(CANVAS_LOCAL_TOOLS) as Array<keyof typeof CANVAS_LOCAL_TOOLS>,
         ...Object.keys(CANVAS_PRIORITY_TOOLS) as Array<keyof typeof CANVAS_PRIORITY_TOOLS>,
@@ -1636,7 +1549,6 @@ const promptPanelCases = [
   { title: '文本', type: 'prompt', x: 85, y: 130, atBottom: false },
   { title: '绘图', type: 'drawing', x: 805, y: 525, atBottom: true },
   { title: '视频生成', type: 'drawing', generationKind: 'video', x: 85, y: 525, atBottom: true },
-  { title: '提示词优化', type: 'prompt', studioSubType: 'video-prompt-optimizer', x: 805, y: 425, atBottom: true },
   { title: '音频', type: 'audio', x: 125, y: 525, atBottom: true, panel: '[data-audio-prompt-panel]' },
   { title: '音频', type: 'audio', x: 85, y: 130, atBottom: false, panel: '[data-audio-prompt-panel]' },
   { title: '3D', type: 'note', studioSubType: 'gen-3d', x: 805, y: 525, atBottom: true, panel: '[data-three-d-prompt-panel]' },
@@ -1680,19 +1592,6 @@ for (const { atBottom, panel: panelSelector, ...fixture } of promptPanelCases) {
       return 'overlap';
     };
     await expect.poll(position).toBe('below');
-    if (fixture.studioSubType === 'video-prompt-optimizer') {
-      const toolbar = card.getByRole('toolbar', { name: '提示词 Skill 工具栏' });
-      await expect(toolbar.getByRole('button', { name: '对比' })).toBeVisible();
-      await expect(toolbar.getByRole('button', { name: '卡片内切换提示词 Skill' })).toHaveCount(0);
-      const selector = panel.getByRole('button', { name: '选择模型提示词 Skill' });
-      await selector.click();
-      const list = panel.getByRole('listbox', { name: '模型提示词 Skill 列表' });
-      const option = list.getByRole('option', { selected: false }).first();
-      const label = (await option.locator('span.truncate').innerText()).trim();
-      await option.click();
-      await expect(list).toBeHidden();
-      await expect(selector).toContainText(label);
-    }
 
     const bounds = (await viewport.boundingBox())!;
     await page.mouse.move(bounds.x + bounds.width * (fixture.x < 500 ? 0.7 : 0.3), bounds.y + 260);
@@ -1762,7 +1661,7 @@ for (const side of ['right', 'left'] as const) {
         { id: 'text', type: 'prompt', title: '文本', x: 45, y: 350, width: 160, height: 150 },
         { id: 'drawing', type: 'drawing', title: '绘图', x: 410, y: 320, width: 160, height: 150, referenceNodeIds: ['image', 'text'] },
         { id: 'audio', type: 'audio', title: '音频', x: 645, y: 85, width: 265, height: 150, referenceNodeIds: ['text'] },
-        { id: 'skill', type: 'prompt', studioSubType: 'video-prompt-optimizer', title: '提示词优化', x: 670, y: 475, width: 235, height: 220, referenceNodeIds: ['text'] },
+        { id: 'skill', type: 'prompt', title: '成片要求', x: 670, y: 475, width: 235, height: 220, referenceNodeIds: ['text'] },
         { id: 'compare', type: 'compare', title: '对比', x: 1080, y: 475, width: 200, height: 140, referenceNodeIds: ['image', 'drawing'] },
         { id: 'video', type: 'drawing', generationKind: 'video', title: '视频生成', x: 1015, y: 730, width: 180, height: 180, referenceNodeIds: ['drawing', 'audio', 'skill'] },
       ].map(node => ({

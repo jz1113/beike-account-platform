@@ -36,12 +36,21 @@ func probeWanbang(ctx context.Context, client *http.Client, key, secret string, 
 			}
 			continue
 		}
-		code := stringifyConfig(data["error_code"])
-		if code == "4005" || code == "1001" || code == "4001" {
+		code := strings.TrimSpace(stringifyConfig(data["error_code"]))
+		if code == "4005" || code == "1001" {
 			return false, "", "万邦接口鉴权失败 [" + code + "]: " + configReason(data, "请检查 Key 与 Secret")
 		}
-		if code != "" && code != "0000" {
+		if code != "" && code != "0000" && code != "0" {
 			last = "万邦接口返回异常 [" + code + "]: " + configReason(data, "未知错误")
+			continue
+		}
+		item, _ := data["item"].(map[string]any)
+		if code == "" && len(item) == 0 {
+			last = "万邦接口未返回商品或业务状态，请检查接口权限"
+			continue
+		}
+		if wanbangProbeHasError(data["error"]) || wanbangProbeHasError(item["error"]) {
+			last = "万邦接口返回业务错误，请检查凭据与采集权限"
 			continue
 		}
 		return true, wanbangQuota(stringifyConfig(data["api_info"])), ""
@@ -50,6 +59,15 @@ func probeWanbang(ctx context.Context, client *http.Client, key, secret string, 
 		last = "万邦网关响应异常，请检查 Key 与 Secret"
 	}
 	return false, "", last
+}
+
+func wanbangProbeHasError(value any) bool {
+	switch strings.ToLower(strings.TrimSpace(stringifyConfig(value))) {
+	case "", "ok", "success":
+		return false
+	default:
+		return true
+	}
 }
 
 func wanbangQuota(info string) string {
@@ -166,7 +184,9 @@ func doJSON(client *http.Client, request *http.Request) (map[string]any, int, er
 	var data map[string]any
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.UseNumber()
-	_ = decoder.Decode(&data)
+	if err := decoder.Decode(&data); err != nil {
+		return nil, response.StatusCode, err
+	}
 	return data, response.StatusCode, nil
 }
 

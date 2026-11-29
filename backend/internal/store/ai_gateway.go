@@ -4,6 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"net"
+	"net/url"
 	"strings"
 	"time"
 
@@ -146,6 +148,23 @@ func (s *Store) GetAiProviderSite(id int64, includeSecret bool) (*model.AiProvid
 	return &item, nil
 }
 
+// providerOrigin 将默认端口归一，路径变化不改变已有凭据的归属。
+func providerOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Hostname() == "" || u.User != nil {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		if u.Scheme == "https" {
+			port = "443"
+		} else {
+			port = "80"
+		}
+	}
+	return u.Scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
+}
+
 func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 	now := time.Now().UnixMilli()
 	site.BaseURL = strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
@@ -169,12 +188,27 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 	mapB, _ := json.Marshal(site.ModelMapping)
 
 	if site.ID > 0 {
-		existing, _ := s.GetAiProviderSite(site.ID, true)
-		apiKey := SanitizeAPIKey(site.APIKey)
-		if apiKey == "" && existing != nil {
-			apiKey = SanitizeAPIKey(existing.APIKey)
+		tx, err := s.db.Begin()
+		if err != nil {
+			return 0, err
 		}
-		_, err := s.db.Exec(`
+		defer tx.Rollback()
+		query := "SELECT base_url, api_key FROM ai_provider_sites WHERE id = ?"
+		if s.dialect == DialectPostgres {
+			query += " FOR UPDATE"
+		}
+		var previousURL, previousKey string
+		if err := tx.QueryRow(query, site.ID).Scan(&previousURL, &previousKey); err != nil {
+			return 0, err
+		}
+		apiKey := SanitizeAPIKey(site.APIKey)
+		if apiKey == "" && SanitizeAPIKey(previousKey) != "" {
+			if previousURL != site.BaseURL && (providerOrigin(previousURL) == "" || providerOrigin(previousURL) != providerOrigin(site.BaseURL)) {
+				return 0, errors.New("变更渠道来源时请重新填写该站点的 API Key")
+			}
+			apiKey = SanitizeAPIKey(previousKey)
+		}
+		_, err = tx.Exec(`
 			UPDATE ai_provider_sites
 			SET name = ?, base_url = ?, api_key = ?, protocol_mode = ?, region = ?,
 			    supported_models_json = ?, model_mapping_json = ?, allow_any_model = ?,
@@ -184,7 +218,10 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 			string(modelsB), string(mapB), boolToInt(site.AllowAnyModel),
 			site.Priority, boolToInt(site.Enabled), site.Source, site.Remark, now, site.ID,
 		)
-		return site.ID, err
+		if err != nil {
+			return 0, err
+		}
+		return site.ID, tx.Commit()
 	}
 	cleanKey := SanitizeAPIKey(site.APIKey)
 	return s.db.InsertReturningID(`
@@ -206,9 +243,10 @@ func (s *Store) CleanupLegacyAiSites() error {
 		return err
 	}
 	type legacyFix struct {
-		id     int64
-		name   string
-		apiKey string
+		id                                     int64
+		name                                   string
+		apiKey                                 string
+		originalURL, originalName, originalKey string
 	}
 	var fixes []legacyFix
 	for rows.Next() {
@@ -220,14 +258,30 @@ func (s *Store) CleanupLegacyAiSites() error {
 		cleanName := NormalizeDefaultSiteName(name, baseURL)
 		cleanKey := SanitizeAPIKey(rawKey)
 		if cleanName != name || cleanKey != rawKey {
-			fixes = append(fixes, legacyFix{id: id, name: cleanName, apiKey: cleanKey})
+			fixes = append(fixes, legacyFix{id: id, name: cleanName, apiKey: cleanKey, originalURL: baseURL, originalName: name, originalKey: rawKey})
 		}
 	}
 	rows.Close()
 	for _, f := range fixes {
-		_, _ = s.db.Exec(`UPDATE ai_provider_sites SET name = ?, api_key = ? WHERE id = ?`, f.name, f.apiKey, f.id)
+		if _, err := s.db.Exec(`UPDATE ai_provider_sites SET name = ?, api_key = ? WHERE id = ? AND base_url = ? AND name = ? AND api_key = ?`, f.name, f.apiKey, f.id, f.originalURL, f.originalName, f.originalKey); err != nil {
+			return err
+		}
 	}
 	return nil
+}
+
+// CalibrateAiSiteModels 只更新模型校准字段；并发编辑过的站点在下轮校准读取。
+func (s *Store) CalibrateAiSiteModels(site model.AiProviderSite) error {
+	models, err := json.Marshal(site.SupportedModels)
+	if err != nil {
+		return err
+	}
+	mapping, err := json.Marshal(site.ModelMapping)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.Exec(`UPDATE ai_provider_sites SET supported_models_json=?, model_mapping_json=?, allow_any_model=?, priority=?, updated_at=? WHERE id=? AND base_url=? AND updated_at=?`, string(models), string(mapping), boolToInt(site.AllowAnyModel), site.Priority, time.Now().UnixMilli(), site.ID, site.BaseURL, site.UpdatedAt)
+	return err
 }
 
 func (s *Store) UpdateAiSiteCheck(id int64, status, msg string, discoveredModels []string) error {
@@ -381,7 +435,7 @@ func (s *Store) DeleteAiModel(id int64) error {
 	return err
 }
 
-const aiTaskCols = `task_id, modality, scope_type, project_key, model_id, wire_model, site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url, status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt, request_json, result_urls_json, result_text, raw_response_json, error_msg, duration_ms, poll_count, last_polled_at, created_by, created_at, updated_at`
+const aiTaskCols = `task_id, modality, scope_type, project_key, model_id, wire_model, site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url, status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt, request_json, result_urls_json, result_text, raw_response_json, error_msg, duration_ms, poll_count, last_polled_at, created_by, owner_subject, created_at, updated_at`
 
 func scanAiTask(scanner interface{ Scan(dest ...any) error }) (model.AiTask, error) {
 	var t model.AiTask
@@ -392,7 +446,7 @@ func scanAiTask(scanner interface{ Scan(dest ...any) error }) (model.AiTask, err
 		&t.SiteID, &t.SiteName, &t.SiteBaseURL, &t.UpstreamTaskID, &t.SubmitURL, &t.PollURL,
 		&t.Status, &t.Progress, &peEn, &t.PEMode, &t.RawPrompt, &t.FinalPrompt,
 		&t.RequestJSON, &urlsJSON, &t.ResultText, &t.RawResponse, &t.ErrorMsg,
-		&t.DurationMs, &t.PollCount, &t.LastPolledAt, &t.CreatedBy, &t.CreatedAt, &t.UpdatedAt,
+		&t.DurationMs, &t.PollCount, &t.LastPolledAt, &t.CreatedBy, &t.OwnerSubject, &t.CreatedAt, &t.UpdatedAt,
 	)
 	if err != nil {
 		return t, err
@@ -427,8 +481,8 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 			site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url,
 			status, progress, pe_enabled, pe_mode, raw_prompt, final_prompt,
 			request_json, result_urls_json, result_text, raw_response_json, error_msg,
-			duration_ms, poll_count, last_polled_at, created_by, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			duration_ms, poll_count, last_polled_at, created_by, owner_subject, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(task_id) DO UPDATE SET
 			wire_model = excluded.wire_model,
 			site_id = excluded.site_id,
@@ -456,7 +510,7 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 		t.SiteID, t.SiteName, t.SiteBaseURL, t.UpstreamTaskID, t.SubmitURL, t.PollURL,
 		t.Status, t.Progress, boolToInt(t.PEEnabled), t.PEMode, t.RawPrompt, t.FinalPrompt,
 		t.RequestJSON, string(urlsB), t.ResultText, t.RawResponse, t.ErrorMsg,
-		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.CreatedAt, t.UpdatedAt,
+		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.OwnerSubject, t.CreatedAt, t.UpdatedAt,
 	)
 	return err
 }

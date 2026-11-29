@@ -1,3 +1,4 @@
+import { isExternalSupplier } from '@/utils/supplier';
 /**
  * 贝壳AIGC内容管理平台 - 四大一级部门 + 子项目勾选授权 + 独立治理权限模型
  */
@@ -31,13 +32,7 @@ export default function access(
   const orgId = Number(currentUser?.orgId || 0);
   const isPlatformAdmin = role === 'admin';
 
-  // 口径需与后端 model.IsExternalSupplier() 严格对齐：
-  // 非超管且（后端显式 isSupplier 标记 || quark_supplier 业务线 || 机构 ID > 1）
-  const isSupplier =
-    !isPlatformAdmin &&
-    (Boolean(currentUser?.isSupplier) ||
-      bizLine === 'quark_supplier' ||
-      orgId > 1);
+  const isSupplier = isExternalSupplier(currentUser);
   const hasProject = (projKey: string): boolean => {
     if (isPlatformAdmin) return true;
     if (allowedProjects.length > 0) {

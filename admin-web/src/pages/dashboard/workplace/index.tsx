@@ -14,25 +14,25 @@ import {
   Segmented,
   Skeleton,
   Space,
-  Statistic,
-  Table,
   Tag,
   Typography,
 } from 'antd';
-import dayjs from 'dayjs';
-import React, { type FC, useMemo, useState } from 'react';
-import { type BrandKey, BrandLogo } from '@/components';
-import { BizDashboardView } from '@/pages/biz/components/BizDashboardView';
-import { QuarkPillTrack } from '@/pages/quark/components/QuarkPillTrack';
-import QuarkDashboardPage from '@/pages/quark/dashboard';
-import { novelApi } from '@/services/novel/api';
+import React, { type FC, lazy, Suspense, useMemo, useState } from 'react';
+import { type BrandKey, BrandLogo } from '@/components/BrandLogo';
+import { FilterTabs } from '@/components/FilterTabs';
+import { adminApi } from '@/services/manage/admin';
 import type {
-  AdminBizSupplierSummary,
   GovernanceBizLine,
   SystemServiceItem,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import { BaotaMonitorChart, formatKBps } from './BaotaMonitorChart';
 import useStyles from './style.style';
+
+const WorkplaceBusinessSummary = lazy(() => import('./WorkplaceBusinessSummary'));
+const QuarkDashboardPage = lazy(() => import('@/pages/quark/dashboard'));
+const BizDashboardView = lazy(async () => ({
+  default: (await import('@/pages/biz/components/BizDashboardView')).BizDashboardView,
+}));
 
 const { Text } = Typography;
 
@@ -63,9 +63,9 @@ function formatMB(mb: number): string {
 
 /** 宝塔面板三色警戒阈值：<70% 翠绿、70~85% 琥珀橙、>=85% 红 */
 function getBaotaRingColor(pct: number): string {
-  if (pct >= 85) return '#ef4444';
-  if (pct >= 70) return '#f59e0b';
-  return '#20a53a';
+  if (pct >= 85) return 'var(--ant-red-7)';
+  if (pct >= 70) return 'var(--ant-gold-8)';
+  return 'var(--ant-green-8)';
 }
 
 function getBaotaLoadTag(pct: number): { color: string; text: string } {
@@ -120,30 +120,13 @@ const Workplace: FC = () => {
 
   // 系统与服务器监控每 5 秒同步一次，驱动宝塔折线图平滑滚动（切后台自动暂停轮询）
   const { data: sysStatus, isLoading: sysLoading } = useQuery({
-    queryKey: ['admin-system-status'],
-    queryFn: () => novelApi.getAdminSystemStatus(),
-    enabled: access.isPlatformAdmin,
-    refetchInterval: adminMode === 'system' ? 5000 : false,
+    queryKey: ['admin-system-status', currentUser?.userid],
+    queryFn: ({ signal }) => adminApi.getAdminSystemStatus(signal),
+    enabled: access.isPlatformAdmin && adminMode === 'system',
+    subscribed: access.isPlatformAdmin && adminMode === 'system',
+    staleTime: 5000,
+    refetchInterval: 5000,
     refetchIntervalInBackground: false,
-  });
-
-  const { data: dashStats, isLoading: bizOverviewLoading } = useQuery({
-    queryKey: ['novel-dashboard-stats', currentUser?.userid],
-    queryFn: () => novelApi.getDashboardStats(),
-    enabled: access.isPlatformAdmin && adminMode === 'business',
-  });
-
-  const { data: supplierOverview, isLoading: supplierOverviewLoading } =
-    useQuery({
-      queryKey: ['admin-suppliers-overview'],
-      queryFn: () => novelApi.getAdminSuppliersOverview(),
-      enabled: access.isPlatformAdmin && adminMode === 'business',
-    });
-
-  const { data: recentLogsPage, isLoading: recentLogsLoading } = useQuery({
-    queryKey: ['admin-workplace-recent-logs'],
-    queryFn: () => novelApi.listAdminOperationLogs({ page: 1, pageSize: 7 }),
-    enabled: access.isPlatformAdmin && adminMode === 'business',
   });
 
   const visibleBizBoards = useMemo(() => {
@@ -211,7 +194,7 @@ const Workplace: FC = () => {
               )}
 
               <Flex align="center" gap={10} style={{ flexShrink: 0 }}>
-                <QuarkPillTrack<'system' | 'business'>
+                <FilterTabs<'system' | 'business'>
                   nowrap
                   value={adminMode}
                   showCounts={false}
@@ -221,27 +204,24 @@ const Workplace: FC = () => {
                   ]}
                   onChange={setAdminMode}
                 />
-                <Button
-                  style={{ height: 36, borderRadius: 9 }}
-                  onClick={() =>
-                    void Promise.all([
-                      queryClient.invalidateQueries({
-                        queryKey: ['admin-system-status'],
-                      }),
-                      queryClient.invalidateQueries({
-                        queryKey: ['novel-dashboard-stats'],
-                      }),
-                      queryClient.invalidateQueries({
-                        queryKey: ['admin-suppliers-overview'],
-                      }),
-                      queryClient.invalidateQueries({
-                        queryKey: ['admin-workplace-recent-logs'],
-                      }),
-                    ])
-                  }
-                >
-                  刷新
-                </Button>
+                {(adminMode === 'system' || adminBizView === 'summary') && (
+                  <Button
+                    style={{ height: 36, borderRadius: 9 }}
+                    onClick={() => {
+                      if (adminMode === 'system') {
+                        void queryClient.invalidateQueries({ queryKey: ['admin-system-status', currentUser?.userid] });
+                      } else {
+                        void Promise.all([
+                          queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats', 'summary', currentUser?.userid] }),
+                          queryClient.invalidateQueries({ queryKey: ['admin-suppliers-overview', 'summary', currentUser?.userid] }),
+                          queryClient.invalidateQueries({ queryKey: ['admin-workplace-recent-logs', currentUser?.userid] }),
+                        ]);
+                      }
+                    }}
+                  >
+                    刷新
+                  </Button>
+                )}
               </Flex>
             </Flex>
           </div>
@@ -274,13 +254,13 @@ const Workplace: FC = () => {
                         size={112}
                         strokeWidth={9}
                         strokeColor={getBaotaRingColor(loadPct)}
-                        railColor="#f1f5f9"
+                        railColor="var(--ant-color-fill-secondary)"
                         format={(p) => (
                           <span
                             style={{
                               fontSize: 22,
                               fontWeight: 700,
-                              color: '#0f172a',
+                              color: 'var(--ant-color-text-heading)',
                             }}
                           >
                             {p}%
@@ -295,8 +275,8 @@ const Workplace: FC = () => {
                       justify="space-between"
                       style={{
                         fontSize: 12,
-                        color: '#64748b',
-                        borderTop: '1px solid #f1f5f9',
+                        color: 'var(--ant-color-text-secondary)',
+                        borderTop: '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -330,13 +310,13 @@ const Workplace: FC = () => {
                         size={112}
                         strokeWidth={9}
                         strokeColor={getBaotaRingColor(cpuPct)}
-                        railColor="#f1f5f9"
+                        railColor="var(--ant-color-fill-secondary)"
                         format={(p) => (
                           <span
                             style={{
                               fontSize: 22,
                               fontWeight: 700,
-                              color: '#0f172a',
+                              color: 'var(--ant-color-text-heading)',
                             }}
                           >
                             {p}%
@@ -351,8 +331,8 @@ const Workplace: FC = () => {
                       justify="space-between"
                       style={{
                         fontSize: 12,
-                        color: '#64748b',
-                        borderTop: '1px solid #f1f5f9',
+                        color: 'var(--ant-color-text-secondary)',
+                        borderTop: '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -386,13 +366,13 @@ const Workplace: FC = () => {
                         size={112}
                         strokeWidth={9}
                         strokeColor={getBaotaRingColor(memPct)}
-                        railColor="#f1f5f9"
+                        railColor="var(--ant-color-fill-secondary)"
                         format={(p) => (
                           <span
                             style={{
                               fontSize: 22,
                               fontWeight: 700,
-                              color: '#0f172a',
+                              color: 'var(--ant-color-text-heading)',
                             }}
                           >
                             {p}%
@@ -408,8 +388,8 @@ const Workplace: FC = () => {
                       justify="space-between"
                       style={{
                         fontSize: 12,
-                        color: '#64748b',
-                        borderTop: '1px solid #f1f5f9',
+                        color: 'var(--ant-color-text-secondary)',
+                        borderTop: '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -446,13 +426,13 @@ const Workplace: FC = () => {
                         size={112}
                         strokeWidth={9}
                         strokeColor={getBaotaRingColor(diskPct)}
-                        railColor="#f1f5f9"
+                        railColor="var(--ant-color-fill-secondary)"
                         format={(p) => (
                           <span
                             style={{
                               fontSize: 22,
                               fontWeight: 700,
-                              color: '#0f172a',
+                              color: 'var(--ant-color-text-heading)',
                             }}
                           >
                             {p}%
@@ -468,8 +448,8 @@ const Workplace: FC = () => {
                       justify="space-between"
                       style={{
                         fontSize: 12,
-                        color: '#64748b',
-                        borderTop: '1px solid #f1f5f9',
+                        color: 'var(--ant-color-text-secondary)',
+                        borderTop: '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -499,7 +479,7 @@ const Workplace: FC = () => {
                             fontSize: 24,
                             fontWeight: 700,
                             lineHeight: '34px',
-                            color: '#0f172a',
+                            color: 'var(--ant-color-text-heading)',
                           }}
                         >
                           4 <span style={{ fontSize: 13 }}>个</span>
@@ -517,7 +497,7 @@ const Workplace: FC = () => {
                     variant="outlined"
                     className={styles.overviewTile}
                     style={{ width: '100%' }}
-                    onClick={() => history.push('/suppliers')}
+                    onClick={() => history.push('/suppliers/orgs')}
                   >
                     <Flex justify="space-between" align="center">
                       <div>
@@ -529,7 +509,7 @@ const Workplace: FC = () => {
                             fontSize: 24,
                             fontWeight: 700,
                             lineHeight: '34px',
-                            color: '#0f172a',
+                            color: 'var(--ant-color-text-heading)',
                           }}
                         >
                           {sysStatus?.activeSupplierOrgs ?? 0}{' '}
@@ -561,7 +541,7 @@ const Workplace: FC = () => {
                             fontSize: 24,
                             fontWeight: 700,
                             lineHeight: '34px',
-                            color: '#0f172a',
+                            color: 'var(--ant-color-text-heading)',
                           }}
                         >
                           {sysStatus?.dbSizeMB ?? 0}{' '}
@@ -569,7 +549,7 @@ const Workplace: FC = () => {
                         </div>
                         <Text type="secondary" style={{ fontSize: 12 }}>
                           {sysStatus?.journalMode || 'WAL'} · 延迟{' '}
-                          <b style={{ color: '#20a53a' }}>
+                          <b style={{ color: 'var(--ant-green-8)' }}>
                             {sysStatus?.dbPingMs ?? 0} ms
                           </b>
                         </Text>
@@ -583,7 +563,7 @@ const Workplace: FC = () => {
                     variant="outlined"
                     className={styles.overviewTile}
                     style={{ width: '100%' }}
-                    onClick={() => history.push('/tech/ai')}
+                    onClick={() => history.push('/ai/channels')}
                   >
                     <Flex justify="space-between" align="center">
                       <div>
@@ -595,7 +575,7 @@ const Workplace: FC = () => {
                             fontSize: 24,
                             fontWeight: 700,
                             lineHeight: '34px',
-                            color: '#059669',
+                            color: 'var(--ant-green-8)',
                           }}
                         >
                           {sysStatus?.pullSuccessRate ?? 100}%
@@ -642,7 +622,7 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: '#1677ff' }}>●</span>{' '}
+                              <span style={{ color: 'var(--ant-blue-7)' }}>●</span>{' '}
                               上行速率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
@@ -653,7 +633,7 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: '#20a53a' }}>●</span>{' '}
+                              <span style={{ color: 'var(--ant-green-8)' }}>●</span>{' '}
                               下行速率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
@@ -687,7 +667,7 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: '#2563eb' }}>●</span> CPU
+                              <span style={{ color: 'var(--ant-blue-7)' }}>●</span> CPU
                               使用率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
@@ -698,7 +678,7 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: '#20a53a' }}>●</span>{' '}
+                              <span style={{ color: 'var(--ant-green-8)' }}>●</span>{' '}
                               内存使用率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
@@ -753,7 +733,7 @@ const Workplace: FC = () => {
                               <div>
                                 <Space size={6}>
                                   <CheckCircleFilled
-                                    style={{ color: '#20a53a', fontSize: 14 }}
+                                    style={{ color: 'var(--ant-green-8)', fontSize: 14 }}
                                   />
                                   <Text strong style={{ fontSize: 13 }}>
                                     {svc.name}
@@ -765,7 +745,7 @@ const Workplace: FC = () => {
                                 <div
                                   style={{
                                     fontSize: 12,
-                                    color: '#64748b',
+                                    color: 'var(--ant-color-text-secondary)',
                                     marginLeft: 20,
                                     marginTop: 2,
                                   }}
@@ -826,8 +806,8 @@ const Workplace: FC = () => {
                                 percent={ratio}
                                 showInfo={false}
                                 size="small"
-                                railColor="#f1f5f9"
-                                strokeColor="#1677ff"
+                                railColor="var(--ant-color-fill-secondary)"
+                                strokeColor="var(--ant-blue-7)"
                               />
                             </div>
                           );
@@ -851,7 +831,7 @@ const Workplace: FC = () => {
                 styles={{ body: { padding: '10px 14px' } }}
               >
                 <Flex justify="space-between" align="center" wrap gap={10}>
-                  <QuarkPillTrack<AdminBizSubView>
+                  <FilterTabs<AdminBizSubView>
                     nowrap
                     value={adminBizView}
                     showCounts={false}
@@ -871,343 +851,19 @@ const Workplace: FC = () => {
                 </Flex>
               </Card>
 
-              {adminBizView === 'quark_account' ? (
-                <QuarkDashboardPage embedded />
-              ) : adminBizView !== 'summary' ? (
-                <BizDashboardView
-                  key={adminBizView}
-                  bizLine={adminBizView}
-                  embedded
-                />
-              ) : (
-                <>
-                  <Row gutter={[16, 16]} align="stretch">
-                    {[
-                      {
-                        title: '阿里业务 · 夸克引入',
-                        brand: 'quark' as BrandKey,
-                        color: '#0D53FF',
-                        path: '/ali/quark/accounts',
-                        mainLabel: '提报总数 / 授权成功',
-                        mainVal: `${(dashStats?.quarkAccountTotal ?? 0).toLocaleString()} / ${(dashStats?.quarkAuthSuccess ?? 0).toLocaleString()}`,
-                        pending: dashStats?.quarkAccountPending ?? 0,
-                        rateLabel: '交付转化率',
-                        rate:
-                          (dashStats?.quarkAccountTotal ?? 0) > 0
-                            ? Math.round(
-                                ((dashStats?.quarkAccountExported ?? 0) /
-                                  (dashStats?.quarkAccountTotal ?? 1)) *
-                                  100,
-                              )
-                            : 0,
-                      },
-                      {
-                        title: '美团业务 · 美团小说',
-                        brand: 'meituan' as BrandKey,
-                        color: '#722ed1',
-                        path: '/meituan/novel/books',
-                        mainLabel: '已上架 / 总书目',
-                        mainVal: `${dashStats?.publishedBooks ?? 0} / ${dashStats?.totalBooks ?? 0} 本`,
-                        pending: dashStats?.meituanPendingAudit ?? 0,
-                        rateLabel: '书目上架率',
-                        rate:
-                          (dashStats?.totalBooks ?? 0) > 0
-                            ? Math.round(
-                                ((dashStats?.publishedBooks ?? 0) /
-                                  (dashStats?.totalBooks ?? 1)) *
-                                  100,
-                              )
-                            : 0,
-                      },
-                      {
-                        title: '京东业务 · 京东图文',
-                        brand: 'jd' as BrandKey,
-                        color: '#e1251b',
-                        path: '/jd/graphic',
-                        mainLabel: '已外投 / 图文总稿件',
-                        mainVal: `${dashStats?.jdGraphicOnline ?? 0} / ${dashStats?.jdGraphicTotal ?? 0} 篇`,
-                        pending: dashStats?.jdGraphicPendingAudit ?? 0,
-                        rateLabel: '图文外投率',
-                        rate:
-                          (dashStats?.jdGraphicTotal ?? 0) > 0
-                            ? Math.round(
-                                ((dashStats?.jdGraphicOnline ?? 0) /
-                                  (dashStats?.jdGraphicTotal ?? 1)) *
-                                  100,
-                              )
-                            : 0,
-                      },
-                      {
-                        title: '京东业务 · 京东视频',
-                        brand: 'jd' as BrandKey,
-                        color: '#fa541c',
-                        path: '/jd/video',
-                        mainLabel: '已外投 / 短视频成片',
-                        mainVal: `${dashStats?.jdVideoOnline ?? 0} / ${dashStats?.jdVideoTotal ?? 0} 条`,
-                        pending: dashStats?.jdVideoPendingAudit ?? 0,
-                        rateLabel: '视频外投率',
-                        rate:
-                          (dashStats?.jdVideoTotal ?? 0) > 0
-                            ? Math.round(
-                                ((dashStats?.jdVideoOnline ?? 0) /
-                                  (dashStats?.jdVideoTotal ?? 1)) *
-                                  100,
-                              )
-                            : 0,
-                      },
-                    ].map((item) => (
-                      <Col
-                        xs={24}
-                        sm={12}
-                        xl={6}
-                        key={item.title}
-                        className={styles.stretchCol}
-                      >
-                        <ProCard
-                          variant="outlined"
-                          hoverable
-                          loading={bizOverviewLoading}
-                          onClick={() => history.push(item.path)}
-                          className={styles.ringCard}
-                          style={{
-                            borderTop: `3px solid ${item.color}`,
-                          }}
-                        >
-                          <Flex
-                            justify="space-between"
-                            align="center"
-                            style={{ marginBottom: 12 }}
-                          >
-                            <Space size={8} align="center">
-                              <BrandLogo brand={item.brand} size={20} />
-                              <Text strong style={{ fontSize: 14.5 }}>
-                                {item.title}
-                              </Text>
-                            </Space>
-                            <Tag
-                              color={item.pending > 0 ? 'warning' : 'success'}
-                              style={{ margin: 0 }}
-                            >
-                              待审 {item.pending}
-                            </Tag>
-                          </Flex>
-                          <Statistic
-                            title={item.mainLabel}
-                            value={item.mainVal}
-                          />
-                          <div style={{ marginTop: 12 }}>
-                            <Flex
-                              justify="space-between"
-                              style={{
-                                fontSize: 12,
-                                color: '#64748b',
-                                marginBottom: 4,
-                              }}
-                            >
-                              <span>{item.rateLabel}</span>
-                              <span>{item.rate}%</span>
-                            </Flex>
-                            <Progress
-                              percent={item.rate}
-                              showInfo={false}
-                              size="small"
-                              strokeColor={item.color}
-                              railColor="#f1f5f9"
-                            />
-                            <Flex
-                              justify="flex-end"
-                              style={{ marginTop: 10, fontSize: 12 }}
-                            >
-                              <Text type="secondary">进入作业台</Text>
-                            </Flex>
-                          </div>
-                        </ProCard>
-                      </Col>
-                    ))}
-                  </Row>
-
-                  <Row gutter={[16, 16]} align="stretch">
-                    <Col xs={24} xl={14} className={styles.stretchCol}>
-                      <Card
-                        variant="outlined"
-                        className={styles.stretchCard}
-                        title="四大业务产能与供应商贡献总览"
-                        extra={
-                          <Button
-                            type="link"
-                            size="small"
-                            onClick={() => history.push('/suppliers')}
-                          >
-                            管理全部供应商
-                          </Button>
-                        }
-                      >
-                        <Table<AdminBizSupplierSummary>
-                          rowKey="bizLine"
-                          size="middle"
-                          pagination={false}
-                          loading={supplierOverviewLoading}
-                          dataSource={supplierOverview?.byBiz || []}
-                          columns={[
-                            {
-                              title: '业务项目',
-                              dataIndex: 'projectLabel',
-                              render: (v: string, r) => {
-                                const brandMap: Record<string, BrandKey> = {
-                                  quark_account: 'quark',
-                                  meituan_novel: 'meituan',
-                                  jd_graphic: 'jd',
-                                  jd_video: 'jd',
-                                };
-                                return (
-                                  <Space size={8}>
-                                    <BrandLogo
-                                      brand={brandMap[r.bizLine] || 'quark'}
-                                      size={16}
-                                    />
-                                    <Tag style={{ margin: 0 }}>
-                                      {r.deptLabel}
-                                    </Tag>
-                                    <Text strong>{v}</Text>
-                                  </Space>
-                                );
-                              },
-                            },
-                            {
-                              title: '合作机构',
-                              dataIndex: 'activeOrgCount',
-                              align: 'right',
-                              render: (v: number, r) =>
-                                `${v} / ${r.orgCount} 家`,
-                            },
-                            {
-                              title: '累计提报',
-                              dataIndex: 'totalSubmitted',
-                              align: 'right',
-                              render: (v: number, r) =>
-                                `${v.toLocaleString()} ${r.unitLabel}`,
-                            },
-                            {
-                              title: '审核通过',
-                              dataIndex: 'totalApproved',
-                              align: 'right',
-                              render: (v: number) => (
-                                <b style={{ color: '#16a34a' }}>
-                                  {v.toLocaleString()}
-                                </b>
-                              ),
-                            },
-                            {
-                              title: '通过转化率',
-                              width: 140,
-                              render: (_, r) => {
-                                const pct =
-                                  r.totalSubmitted > 0
-                                    ? Math.round(
-                                        (r.totalApproved / r.totalSubmitted) *
-                                          1000,
-                                      ) / 10
-                                    : 0;
-                                return (
-                                  <Progress
-                                    percent={pct}
-                                    size="small"
-                                    railColor="#f1f5f9"
-                                  />
-                                );
-                              },
-                            },
-                            {
-                              title: '操作',
-                              width: 72,
-                              align: 'center',
-                              render: (_, r) => (
-                                <Button
-                                  type="link"
-                                  size="small"
-                                  onClick={() =>
-                                    history.push(
-                                      `/suppliers/orgs?biz=${r.bizLine}`,
-                                    )
-                                  }
-                                >
-                                  查看
-                                </Button>
-                              ),
-                            },
-                          ]}
-                        />
-                      </Card>
-                    </Col>
-
-                    <Col xs={24} xl={10} className={styles.stretchCol}>
-                      <Card
-                        variant="outlined"
-                        className={styles.stretchCard}
-                        title="全平台最新操作审计动态"
-                        loading={recentLogsLoading}
-                        extra={
-                          <Button
-                            type="link"
-                            size="small"
-                            onClick={() => history.push('/admin/logs')}
-                          >
-                            完整审计日志
-                          </Button>
-                        }
-                      >
-                        {!recentLogsPage?.items?.length ? (
-                          <Empty
-                            image={Empty.PRESENTED_IMAGE_SIMPLE}
-                            description="暂无近期操作日志"
-                          />
-                        ) : (
-                          <div>
-                            {recentLogsPage.items.map((lg) => (
-                              <div key={lg.id} className={styles.logRow}>
-                                <div style={{ minWidth: 0, flex: 1 }}>
-                                  <Space size={6} wrap>
-                                    <Tag color="blue" style={{ margin: 0 }}>
-                                      {lg.projectLabel}
-                                    </Tag>
-                                    <Text strong style={{ fontSize: 13 }}>
-                                      {lg.actorName}
-                                    </Text>
-                                    <Tag style={{ margin: 0 }}>
-                                      {lg.actionLabel}
-                                    </Tag>
-                                  </Space>
-                                  <div
-                                    style={{
-                                      fontSize: 12.5,
-                                      color: '#475569',
-                                      marginTop: 3,
-                                      overflow: 'hidden',
-                                      textOverflow: 'ellipsis',
-                                      whiteSpace: 'nowrap',
-                                    }}
-                                  >
-                                    {lg.targetTitle}
-                                    {lg.orgName ? ` · ${lg.orgName}` : ''}
-                                  </div>
-                                </div>
-                                <Text
-                                  type="secondary"
-                                  style={{ fontSize: 11.5, flexShrink: 0 }}
-                                >
-                                  {dayjs
-                                    .unix(lg.createdAt)
-                                    .format('MM-DD HH:mm')}
-                                </Text>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </Card>
-                    </Col>
-                  </Row>
-                </>
-              )}
+              <Suspense fallback={<Skeleton active />}>
+                {adminBizView === 'quark_account' ? (
+                  <QuarkDashboardPage embedded />
+                ) : adminBizView !== 'summary' ? (
+                  <BizDashboardView
+                    key={adminBizView}
+                    bizLine={adminBizView}
+                    embedded
+                  />
+                ) : (
+                  <WorkplaceBusinessSummary userId={currentUser?.userid} />
+                )}
+              </Suspense>
             </>
           )}
         </Flex>
@@ -1288,7 +944,7 @@ const Workplace: FC = () => {
 
             {visibleBizBoards.length > 1 && (
               <Flex align="center" gap={10} style={{ flexShrink: 0 }}>
-                <QuarkPillTrack<BizBoardKey>
+                <FilterTabs<BizBoardKey>
                   nowrap
                   value={activeBizBoard}
                   showCounts={false}
@@ -1304,19 +960,21 @@ const Workplace: FC = () => {
           </Flex>
         </div>
 
-        {visibleBizBoards.length === 0 ? (
-          <Card variant="outlined" style={{ borderRadius: 12 }}>
-            <Empty description="当前账号暂未分配可查看的业务数据看板" />
-          </Card>
-        ) : activeBizBoard === 'quark_account' ? (
-          <QuarkDashboardPage embedded />
-        ) : (
-          <BizDashboardView
-            key={activeBizBoard}
-            bizLine={activeBizBoard}
-            embedded
-          />
-        )}
+        <Suspense fallback={<Skeleton active />}>
+          {visibleBizBoards.length === 0 ? (
+            <Card variant="outlined" style={{ borderRadius: 12 }}>
+              <Empty description="当前账号暂未分配可查看的业务数据看板" />
+            </Card>
+          ) : activeBizBoard === 'quark_account' ? (
+            <QuarkDashboardPage embedded />
+          ) : (
+            <BizDashboardView
+              key={activeBizBoard}
+              bizLine={activeBizBoard}
+              embedded
+            />
+          )}
+        </Suspense>
       </Flex>
     </PageContainer>
   );

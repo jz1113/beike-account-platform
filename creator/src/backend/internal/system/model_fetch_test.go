@@ -283,7 +283,7 @@ func TestNativeConnectionProbeUsesSelectedProtocol(t *testing.T) {
 	if status != 200 || body["success"] != true || body["textProtocol"] != "gemini" {
 		t.Fatalf("%d %v", status, body)
 	}
-	if gateway.TextProtocol(gateway.WithTextProtocol(context.Background(), "openai"), "gemini-4-argon") != "openai" {
+	if gateway.TextProtocolForBase(gateway.WithTextProtocol(context.Background(), "openai"), "gemini-4-argon", "") != "openai" {
 		t.Fatal("explicit compatible protocol ignored")
 	}
 }

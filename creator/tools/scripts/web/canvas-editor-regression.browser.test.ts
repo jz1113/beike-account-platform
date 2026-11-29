@@ -127,7 +127,7 @@ test('canvas retires script parsing while opening its saved text and creating a 
   await expect(storyboard.getByText('S1', { exact: true })).toBeVisible();
 });
 
-test('canvas offers cover prompt writing and keeps video prompt optimization inside the video node', async ({ page }) => {
+test('画布保留生成节点并移除封面撰写和视频提示词优化入口', async ({ page }) => {
   await configureModalityModels(page, [{ modality: 'video', models: [
     { id: 'canvas-video', modality: 'video', modelId: 'doubao-seedance-2.5', name: 'Seedance 2.5', isCustom: true },
   ] }]);
@@ -139,26 +139,17 @@ test('canvas offers cover prompt writing and keeps video prompt optimization ins
     }),
   ]);
   const menu = page.getByTestId('canvas-context-command-menu');
-  const skills = menu.getByRole('menu', { name: '提示词 Skill', exact: true });
-  const openSkills = async () => {
-    await menu.getByRole('menuitem', { name: '提示词 Skill', exact: true }).click();
-    await expect(skills.getByRole('menuitem')).toHaveText(['封面提示词撰写']);
-  };
-
   await viewport.dblclick({ position: { x: 440, y: 110 } });
-  await openSkills();
+  await expect(menu.getByRole('menuitem', { name: '提示词 Skill', exact: true })).toHaveCount(0);
   await expect(menu.getByTestId('canvas-context-menu-item-video-generation')).toBeVisible();
   await page.keyboard.press('Escape');
 
   await viewport.locator('[data-port-node="source"].connector-right').click();
-  await openSkills();
-  await skills.getByRole('menuitem', { name: '封面提示词撰写' }).click();
-  await expect(menu).toBeHidden();
-  await expect(viewport.locator('[data-studio-subtype="cover-prompt-writer"]')).toBeVisible();
-  await expect(page.getByRole('button', { name: '撰写封面提示词', exact: true })).toBeVisible();
+  await expect(menu.getByRole('menuitem', { name: '提示词 Skill', exact: true })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 
   await viewport.locator('[data-canvas-node-id="video"]').getByTestId('drawing-preview').click();
-  await expect(page.getByRole('button', { name: '优化提示词', exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '优化提示词', exact: true })).toHaveCount(0);
   const more = page.getByRole('button', { name: '展开生成参数' });
   await more.click();
   const parameters = page.getByRole('dialog', { name: '展开生成参数' });
@@ -166,26 +157,19 @@ test('canvas offers cover prompt writing and keeps video prompt optimization ins
   await expect(parameters.getByRole('button', { name: /创建并连接提示词 Skill/ })).toHaveCount(0);
 });
 
-test('video node rematches prompt rules on a model switch and submits the edited draft', async ({ page }) => {
+test('普通视频节点更换模型后直接提交已连接的提示词', async ({ page }) => {
   await configureModalityModels(page, [
-    { modality: 'chat', models: [{ id: 'optimizer-text', modality: 'chat', modelId: 'gpt-6.1-sol', name: '测试优化模型' }] },
     { modality: 'video', models: [
-      { id: 'optimizer-h3', modality: 'video', modelId: 'minimax-h3', name: 'MiniMax H3', isCustom: true },
-      { id: 'optimizer-veo', modality: 'video', modelId: 'veo3.1-fast', name: 'Veo 3.1 Fast', isCustom: true },
+      { id: 'video-h3', modality: 'video', modelId: 'minimax-h3', name: 'MiniMax H3', isCustom: true },
+      { id: 'video-veo', modality: 'video', modelId: 'veo3.1-fast', name: 'Veo 3.1 Fast', isCustom: true },
     ] },
   ]);
-  await page.addInitScript(() => localStorage.setItem('beike_assistant_selected_model', 'optimizer-text'));
   const original = '一盏台灯照亮窗边，镜头缓慢推进。';
-  const h3Draft = '台灯保持微光，镜头沿窗边平稳前进。';
-  const veoDraft = '一次连续推镜，从窗外雨滴移向桌上的台灯。';
-  const edited = '0–3 秒：窗边台灯亮起。\n3–5 秒：镜头继续推进，始终保持构图。';
-  const optimizations: { instructions: string; input: Record<string, unknown> }[] = [];
+  let textRequests = 0;
   const submissions: Record<string, unknown>[] = [];
   await page.route('**/api/generate/canvas-text', route => {
-    const body = route.request().postDataJSON();
-    optimizations.push({ instructions: body.messages[0].content, input: JSON.parse(body.messages.at(-1).content) });
-    const content = optimizations.length === 1 ? h3Draft : veoDraft;
-    return route.fulfill({ json: { success: true, operationKey: body.clientTaskId, choices: [{ finish_reason: 'stop', message: { content } }] } });
+    textRequests++;
+    return route.abort();
   });
   await page.route('**/api/generate/video', route => {
     submissions.push(route.request().postDataJSON());
@@ -196,43 +180,19 @@ test('video node rematches prompt rules on a model switch and submits the edited
     node('script', 170, { type: 'prompt', content: original }),
     node('video', 560, {
       y: 140, type: 'drawing', generationKind: 'video', width: 350, height: 210, referenceNodeIds: ['script'],
-      drawing: { model: 'optimizer-h3', refMode: 'text', quality: '720P', aspect: '16:9', duration: 5, count: 1, references: [] },
+      drawing: { model: 'video-h3', refMode: 'text', quality: '720P', aspect: '16:9', duration: 5, count: 1, references: [] },
     }),
   ], [{ id: 'script-video', sourceNodeId: 'script', targetNodeId: 'video' }]);
   await viewport.locator('[data-canvas-node-id="video"]').getByTestId('drawing-preview').click();
-  const optimize = page.getByRole('button', { name: '优化提示词', exact: true });
   const generate = page.getByRole('button', { name: '开始生成视频', exact: true });
-  const review = page.getByRole('dialog', { name: '确认视频提示词', exact: true });
-  const draft = review.getByRole('textbox', { name: '优化后的提示词', exact: true });
-  await expect(optimize).toHaveAttribute('title', /MiniMax H3/);
-  await optimize.click();
-  await expect(review.getByText(/本次 Skill：MiniMax H3.*h3-prompt-writing/)).toBeVisible();
-  await expect(draft).toHaveValue(h3Draft);
-  await review.getByRole('button', { name: '应用优化稿', exact: true }).click();
-  await expect(review).toBeHidden();
-  expect(submissions).toHaveLength(0);
-  expect(optimizations[0].instructions).toContain('上游技能：h3-prompt-writing');
-  expect(optimizations[0].input).toMatchObject({ model: 'minimax-h3', mode: 'text', originalPrompt: original });
-
   await page.getByRole('button', { name: '视频模型', exact: true }).click();
   const models = page.getByRole('dialog', { name: '选择视频模型', exact: true });
   await models.getByRole('button', { name: /Veo 3\.1 Fast/ }).click();
-  await expect(optimize).toHaveAttribute('title', /Veo 3\.1/);
   await generate.click();
-  await expect(review.getByText(/本次 Skill：.*Veo.*scenario-veo/)).toBeVisible();
-  await expect(draft).toHaveValue(veoDraft);
-  expect(optimizations).toHaveLength(2);
-  expect(optimizations[1].instructions).toContain('## Prompt one continuous shot');
-  expect(optimizations[1].instructions).not.toContain('上游技能：h3-prompt-writing');
-  expect(optimizations[1].input).toMatchObject({ model: 'veo3.1-fast', mode: 'text', originalPrompt: original });
-  expect(submissions).toHaveLength(0);
-
-  await draft.fill(edited);
-  await review.getByRole('button', { name: '确认生成视频', exact: true }).click();
   await expect.poll(() => submissions).toEqual([expect.objectContaining({
-    model: 'veo3.1-fast', ref_mode: 'text', prompt: edited, preserve_prompt: true,
+    model: 'veo3.1-fast', ref_mode: 'text', prompt: original,
   })]);
-  expect(optimizations).toHaveLength(2);
+  expect(textRequests).toBe(0);
 });
 
 test('a failed drawing uses a centered notice inside the output card', async ({ page }) => {
@@ -284,7 +244,7 @@ test('a failed video keeps the previous clip and centers the same generation not
 
 const retiredImages = [
   'gpt-image-2.6-flare-2k', 'gpt-image-2.6-flare-4k', 'gemini-3.1-flash-image-preview',
-  'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'nano-banana-2.1', 'gemini-3-pro-image', 'gemini-3-pro-image-preview',
+  'gemini-3.1-flash-image', 'gemini-3.1-flash-lite-image', 'nano-banana-pro', 'gemini-3-pro-image', 'wan2.7-image-pro',
 ];
 const retiredVideos = ['veo3.1-components', 'omni_flash-10s'];
 const retainedImage = 'gpt-image-2.6-flare';
@@ -403,7 +363,7 @@ test('canvas drawing lists a manually added global Seedream model under Comfly',
   const viewport = await openProject(page, [node('picker-image', 160, { type: 'drawing', generationKind: 'image' })]);
   await viewport.locator('[data-canvas-node-id="picker-image"]').click();
   const model = page.locator('[data-gen-dropdown-type="model"]:visible');
-  await expect(model).toContainText('GPT Image 2');
+  await expect(model).toContainText('GPT-Image-2');
   await page.keyboard.press('Control+,');
   const settings = page.getByRole('dialog', { name: '设置', exact: true });
   await settings.getByRole('button', { name: /^绘画 / }).click();
@@ -414,7 +374,7 @@ test('canvas drawing lists a manually added global Seedream model under Comfly',
   await settings.getByRole('button', { name: '关闭', exact: true }).click();
   await model.click();
   const menu = page.getByRole('dialog').filter({ has: page.locator('[role="button"][title]') });
-  await expect(menu.getByRole('button', { name: 'Comfly', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(menu.getByRole('button', { name: '自配', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await modelRow(menu, modelId).click();
   await expect(model).toContainText('Seedream 5.5');
 });
@@ -437,8 +397,8 @@ test('canvas blocks a retired saved route and offers supported Fal, Moark and Me
       { id: 'comfly-qwen', modelId: 'qwen-image-3', name: 'Qwen Image 3', modality: 'image', channelId: 'comfly_gateway', isCustom: true },
       { id: 'comfly-gpt', modelId: 'gpt-image-2', name: 'GPT-Image-2', modality: 'image', channelId: 'comfly_gateway' },
       { id: 'fal-qwen', modelId: 'qwen-image-3', name: 'Qwen Image 3', modality: 'image', channelId: 'fal_official' },
-      { id: 'fal-muse', modelId: 'muse-image', name: 'Muse Image', modality: 'image', channelId: 'fal_official' },
-      { id: 'comfly-muse', modelId: 'muse-image', name: 'Muse Image', modality: 'image', channelId: 'comfly_gateway' },
+      { id: 'fal-muse', modelId: 'muse-image', name: 'Muse Image', modality: 'image', isCustom: true, channelId: 'fal_official' },
+      { id: 'comfly-muse', modelId: 'muse-image', name: 'Muse Image', modality: 'image', isCustom: true, channelId: 'comfly_gateway' },
       { id: 'official-h3', modelId: 'minimax-h3-image', name: 'MiniMax H3 Image', modality: 'image', channelId: 'minimax_official' },
       { id: 'moark-h3', modelId: 'minimax-h3-image', name: 'MiniMax H3 Image', modality: 'image', channelId: 'moark' },
       { id: 'metaso-h3-image', modelId: 'minimax-h3-image', name: 'MiniMax H3 Image', modality: 'image', channelId: 'mita' },
@@ -457,20 +417,21 @@ test('canvas blocks a retired saved route and offers supported Fal, Moark and Me
   await expect(rejection).toBeVisible();
   expect(requests).toEqual([]);
   await expect(rejection).toContainText('此模型在所选线路不可用，请切换到支持它的渠道。');
-  await expect(model).not.toContainText('GPT Image 2');
+  await expect(model).not.toContainText('GPT-Image-2');
   await expect.poll(async () => (await readSavedCanvasProject(page))?.nodes[0]?.drawing?.model).toBe('comfly-qwen');
   await model.click();
   const menu = page.getByRole('dialog').filter({ has: page.locator('[role="button"][title]') });
-  await menu.getByRole('button', { name: 'API', exact: true }).click();
+  await menu.getByRole('button', { name: '自配', exact: true }).click();
+  await menu.getByRole('button', { name: 'Comfly', exact: true }).click();
   await expectRetiredModelsHidden(menu, ['qwen-image-3', 'muse-image']);
-  await menu.getByRole('button', { name: 'Fal', exact: true }).click();
-  await expectRetiredModelsHidden(menu, ['qwen-image-3']);
+  await menu.getByRole('button', { name: 'Fal 直连', exact: true }).click();
+  await expect(modelRow(menu, 'qwen-image-3')).toBeVisible();
   await expect(modelRow(menu, 'muse-image')).toBeVisible();
   await expect(menu.getByRole('button', { name: 'MiniMax 官方', exact: true })).toHaveCount(0);
-  await menu.getByRole('button', { name: 'API', exact: true }).click();
+  await menu.getByRole('button', { name: '自配', exact: true }).click();
   await menu.getByRole('button', { name: '模力方舟', exact: true }).click();
   await modelRow(menu, 'minimax-h3-image').click();
-  await expect(model).toContainText('MiniMax H3 Image');
+  await expect(model).toContainText('MiniMax-H3-Image');
   await model.click();
   await menu.getByRole('button', { name: '秘塔海螺 H3', exact: true }).click();
   await modelRow(menu, 'minimax-h3-image').click();
@@ -992,8 +953,8 @@ test('generated videos switch from a static poster fan and keep a single player'
   await expect(main).toHaveAttribute('controls', '');
   await expect(model).toContainText(/Veo\s*3\.1/i);
   await expect.poll(async () => (await readSavedCanvasProject(page))?.nodes[0]?.activeRunIndex).toBe(1);
-  await expect.poll(async () => (await readSavedCanvasProject(page))?.studioScene?.nodes[0]?.settings?.beikeVideoModelOverride)
-    .toBe('beike:video:veo3.1-fast');
+  await expect.poll(async () => (await readSavedCanvasProject(page))?.studioScene?.nodes.find(item => item.id === 'video-versions')?.settings?.model)
+    .toBe('veo3.1-fast');
   await viewport.click({ position: { x: 105, y: viewportBounds.height - 40 } });
   await expect(fan).toHaveCount(0);
   await expect(node.locator('video')).toHaveCount(1);
@@ -1005,6 +966,7 @@ test('generated videos switch from a static poster fan and keep a single player'
   await expect(cards).toHaveText(['01', '03', '04', '05']);
   await fan.getByRole('button', { name: '版本 5', exact: true }).press('Enter');
   await expect(main).toHaveAttribute('src', source + '?v=4');
+  await expect(model).toContainText(/Seedance\s*2\.5/i);
   await expect(cards).toHaveText(['01', '02', '03', '04']);
   await expect(fan.getByRole('button', { name: '版本 4', exact: true })).toBeFocused();
 
@@ -1069,7 +1031,7 @@ test('drawing result model switches the next request and leaves missing historic
   await expect(card.getByRole('alert')).toContainText('请先配置并选择可用的模型');
   expect(requests).toBe(0);
   await fan.getByRole('button', { name: '版本 2', exact: true }).click();
-  await expect(model).toContainText('Nano Banana 2');
+  await expect(model).toContainText('gemini-3.1-flash-image');
   await expect(card.getByRole('img', { name: '绘图结果' })).toHaveAttribute('src', /result=2/);
   await generate.click();
   await expect(card.getByRole('alert')).toContainText('请先配置并选择可用的模型');
@@ -1591,7 +1553,7 @@ test('a grouped video keeps its first and last frame slots', async ({ page }) =>
     node('video', 490, {
       type: 'drawing', generationKind: 'video', groupId: 'mixed',
       drawing: { model: 'veo3.1-fast', aspect: '16:9', quality: '720P', count: 1,
-        references: [], audio: true, optimizePrompt: false, refMode: 'first_last_frame' },
+        references: [], audio: true, refMode: 'first_last_frame' },
     }),
     node('note', 810, { groupId: 'mixed' }),
   ]);
@@ -1828,17 +1790,17 @@ test('motion control input ports are independently reachable by pointer', async 
 const approvedDisplayChoices = [
   { modality: 'chat', modelId: 'openai/gpt-6.1-sol', label: 'GPT-6.1 Sol',
     nodeFields: { studioSubType: 'table-editor-node', width: 460, height: 250 } },
-  { modality: 'image', modelId: 'doubao-seedream-5-0-pro-260628', label: 'Seedream 5.0 Pro',
+  { modality: 'image', modelId: 'seedream-v5.5', label: 'Seedream 5.5',
     nodeFields: { type: 'drawing', generationKind: 'image' } },
-  { modality: 'video', modelId: 'veo-3.1-fast', label: 'Veo 3.1 Fast',
+  { modality: 'video', modelId: 'wan3.0-video', label: 'Wan 3.0',
     nodeFields: { type: 'drawing', generationKind: 'video' } },
-  { modality: 'voice', modelId: 'speech-2.8-hd', label: 'MiniMax Speech 2.8 HD',
+  { modality: 'voice', modelId: 'speech-2.8-hd', label: '自配语音模型',
     nodeFields: { type: 'audio' } },
 ] as const;
 
 for (const { modality, modelId, label, nodeFields } of approvedDisplayChoices) {
-  test(`canvas shows the approved ${modality} model display name`, async ({ page }) => {
-    const stored = { id: `old-${modality}`, name: '历史配置名', modelId, modality, isCustom: true, isDefault: true };
+  test(`canvas preserves the ${modality} model display name and route`, async ({ page }) => {
+    const stored = { id: `old-${modality}`, name: modality === 'voice' ? label : '历史配置名', modelId, modality, isCustom: true, isDefault: true };
     await configureModalityModels(page, [{ modality, models: [stored] }]);
     const viewport = await openProject(page, [node('display-model', 240, nodeFields)]);
     const card = viewport.locator('[data-canvas-node-id="display-model"]');
@@ -2109,20 +2071,10 @@ test('photography guidance persists on a drawing node and reaches the image requ
   expect(submitted.match(/【摄影指导】/g)).toHaveLength(1);
 });
 
-test('photography guidance survives video prompt review and respects cleared selections', async ({ page }) => {
+test('摄影指导随视频提示词直接提交并保留已清除的选项', async ({ page }) => {
   await configureModalityModels(page, [
-    { modality: 'chat', models: [{ id: 'photography-text', modality: 'chat', modelId: 'gpt-6.1-sol', name: '测试优化模型' }] },
     { modality: 'video', models: [{ id: 'photography-veo', modality: 'video', modelId: 'veo3.1-fast', name: 'Veo 3.1 Fast', isCustom: true }] },
   ]);
-  await page.addInitScript(() => localStorage.setItem('beike_assistant_selected_model', 'photography-text'));
-  let optimizationInput = '';
-  await page.route('**/api/generate/canvas-text', route => {
-    const body = route.request().postDataJSON();
-    optimizationInput = JSON.parse(body.messages.at(-1).content).originalPrompt;
-    return route.fulfill({
-      json: { success: true, operationKey: body.clientTaskId, choices: [{ finish_reason: 'stop', message: { content: '镜头慢慢沿窗移动，台灯渐亮。' } }] },
-    });
-  });
   await page.route('**/api/generate/video', route => route.fulfill({
     json: { success: true, status: 'SUCCESS', resultUrl: '/storage/local/browser-test/timeline.mp4' },
   }));
@@ -2170,20 +2122,12 @@ test('photography guidance survives video prompt review and respects cleared sel
 
   await toggle.click();
   await expect(toolbar).toHaveCount(0);
-  await page.getByRole('button', { name: '开始生成视频', exact: true }).click();
-  const review = page.getByRole('dialog', { name: '确认视频提示词', exact: true });
-  const draft = review.getByRole('textbox', { name: '优化后的提示词', exact: true });
-  await expect(draft).toHaveValue('镜头慢慢沿窗移动，台灯渐亮。');
-  await expect(review.locator('details[open]').getByText(/35mm focal length/)).toBeVisible();
-  expect(optimizationInput).toContain('风格：纸雕定格，分层剪裁的纸片轮廓');
-  expect(optimizationInput).not.toContain('#123E82');
-  await draft.fill('灯光缓慢亮起，保留窗外的雨滴。');
   const [request] = await Promise.all([
     page.waitForRequest(req => req.url().endsWith('/api/generate/video') && req.method() === 'POST'),
-    review.getByRole('button', { name: '确认生成视频', exact: true }).click(),
+    page.getByRole('button', { name: '开始生成视频', exact: true }).click(),
   ]);
   const submitted = String(request.postDataJSON().prompt);
-  expect(submitted).toContain('灯光缓慢亮起，保留窗外的雨滴。');
+  expect(submitted).toContain('雨后窗边的台灯逐渐变亮。');
   expect(submitted).toContain('风格：纸雕定格，分层剪裁的纸片轮廓');
   expect(submitted).toContain('构图：框中框构图');
   expect(submitted).toContain('shot on Sony Venice');
@@ -2255,7 +2199,7 @@ for (const kind of ['image', 'video'] as const) {
       node('target', 420, {
         type: 'drawing', generationKind: kind, y: 90, content: '请参考 ',
         drawing: { model: modelId, quality: kind === 'video' ? '720P' : 'medium', aspect: '16:9',
-          count: 1, references: [image], ...(kind === 'video' ? { refMode: 'omni', duration: 5, optimizePrompt: false } : {}) },
+          count: 1, references: [image], ...(kind === 'video' ? { refMode: 'omni', duration: 5 } : {}) },
       }),
     ]);
     await viewport.locator('[data-canvas-node-id="target"]').getByTestId('drawing-preview').click();
@@ -2350,7 +2294,7 @@ test('video mode and parameters are separate and Seedance references are prechec
     model: videoModel, items: [{ url: '/app_logo.png', mediaType: 'image' }],
   })]);
   await page.keyboard.press('Escape');
-  await expect(panel.getByRole('button', { name: '优化提示词', exact: true })).toHaveAttribute('title', '提示词优化 · Seedance 2.5 官方提示词');
+  await expect(panel.getByRole('button', { name: '优化提示词', exact: true })).toHaveCount(0);
 });
 
 test('old restricted image ratios and custom pixels match the canvas preview', async ({ page }) => {

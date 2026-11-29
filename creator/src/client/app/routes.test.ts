@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from 'vitest';
 import { isAppView, normalizeAppView } from '@client/store/appView';
 import type { ChatSession, GenerationTask } from '@client/store/appStoreTypes';
 import {
-  authModeFromPathname,
   buildRouteUrl,
   buildViewSearchParams,
   isAuthPathname,
@@ -72,16 +71,13 @@ describe('path-based workspace routing', () => {
     expect(isWorkspacePathname('/skill')).toBe(true);
     expect(isWorkspacePathname('/canvas')).toBe(true);
     expect(isAuthPathname('/login')).toBe(true);
-    expect(isAuthPathname('/register')).toBe(true);
-    expect(isAuthPathname('/reset-password')).toBe(true);
+    expect(isAuthPathname('/register')).toBe(false);
+    expect(isAuthPathname('/reset-password')).toBe(false);
     expect(isAuthPathname('/')).toBe(false);
-    expect(authModeFromPathname('/login')).toBe('login');
-    expect(authModeFromPathname('/register')).toBe('register');
-    expect(authModeFromPathname('/reset-password')).toBe('reset');
   });
 
-  it.each(['/', '/portal', '/home', '/canvas', '/unknown'])('does not trigger auth modal mode for %s', (pathname) => {
-    expect(authModeFromPathname(pathname)).toBeNull();
+  it.each(['/', '/portal', '/home', '/canvas', '/unknown'])('does not trigger login for %s', (pathname) => {
+    expect(isAuthPathname(pathname)).toBe(false);
   });
 });
 

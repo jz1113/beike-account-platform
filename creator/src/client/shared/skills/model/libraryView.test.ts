@@ -42,16 +42,11 @@ describe('unified skill library', () => {
     expect(librarySkillItem({ kind: 'workshop', content: { ...content, sampleImages: 'invalid' } }).showcaseUrls).toEqual([]);
   });
 
-  it('exposes all encapsulated builtin Agent skills grouped into Codex categories', () => {
-    expect(BUILTIN_ASSISTANT_SKILLS.length).toBe(14);
-    const ids = BUILTIN_ASSISTANT_SKILLS.map((skill) => skill.id);
-    const community = BUILTIN_ASSISTANT_SKILLS.find(skill => skill.source?.kind === 'community')!;
-    expect(librarySkillItem({ kind: 'assistant', content: community })).toMatchObject({ isBuiltin: true, isOfficial: false });
-    expect(ids).toEqual(expect.arrayContaining(['wan3-pe','sd2-pe','sd25-pe','h3-prompt-writing']));
-    const grouped = groupAssistantSkillsByCategory(BUILTIN_ASSISTANT_SKILLS);
-    expect(grouped.map(group=>group.category)).toEqual(expect.arrayContaining(['官方视频提示词','社区视频提示词']));
-    expect(grouped.length).toBe(6);
-    expect(grouped.reduce((sum, section) => sum + section.skills.length, 0)).toBe(BUILTIN_ASSISTANT_SKILLS.length);
+  it('只将人物三视图作为系统自带技能展示', () => {
+    expect(BUILTIN_ASSISTANT_SKILLS.map(skill => skill.id)).toEqual(['beike-character-three-view']);
+    const [skill] = BUILTIN_ASSISTANT_SKILLS;
+    expect(librarySkillItem({ kind: 'assistant', content: skill })).toMatchObject({ title: '人物三视图', isBuiltin: true });
+    expect(groupAssistantSkillsByCategory([skill])).toEqual([{ category: '人物设定', skills: [skill] }]);
   });
 });
 

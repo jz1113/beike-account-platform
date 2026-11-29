@@ -9,25 +9,33 @@ const PUBLIC_PATH: string = '/manage/';
 
 export default defineConfig({
   alias: {
-    '@root': join(__dirname, '..'),
+    '@shell/warmWorkspaceAssets': join(__dirname, '../../creator/src/client/shared/browser/warmWorkspaceAssets.ts'),
+    '@shell': join(__dirname, '../../creator/src/shared/domain/shell'),
   },
-  base: '/manage/',
+  base: '/manage',
   outputPath:
     process.env.NODE_ENV === 'development' ? '.runtime/umi-dev' : 'dist',
   hash: true,
   publicPath: PUBLIC_PATH,
+  // 两个前端共用图标原图，管理端保持已发布的静态地址。
+  copy: [
+    { from: '../creator/src/client/public/brands', to: 'brands' },
+    { from: '../creator/src/client/assets/model-logos', to: 'model-logos' },
+  ],
   routes,
   ignoreMomentLocale: true,
   proxy: proxy[UMI_ENV as keyof typeof proxy],
   fastRefresh: true,
-  // 开发态禁用 routePrefetch / manifest，避免 Umi 一次并发预拉 200+ 个 .async.js 打爆本地代理队列
-  ...(process.env.NODE_ENV === 'production'
-    ? { routePrefetch: {}, manifest: {} }
-    : {}),
+  // 菜单只在用户停留或键盘聚焦时准备目标路由，初次展开菜单不会并发下载各业务。
+  routePrefetch: { defaultPrefetch: 'none' },
+  ...(process.env.NODE_ENV === 'production' ? { manifest: {} } : {}),
   model: {},
   initialState: {},
   title: '贝壳AGI',
-  metas: [{ name: 'google', content: 'notranslate' }],
+  metas: [
+    { name: 'google', content: 'notranslate' },
+    { name: 'theme-color', content: '#f8fafc' },
+  ],
   layout: {
     locale: false,
     ...defaultSettings,
@@ -65,25 +73,13 @@ export default defineConfig({
   tailwindcss: {},
   mock: false,
   utoopack: {
-    module: {
-      rules: {
-        '*.md': {
-          loaders: [{ loader: join(__dirname, 'md-raw-loader.cjs') }],
-          as: '*.js',
-        },
-      },
-    },
+    root: '..',
+    // 缓存对应包含共享导航源码的仓库根，与旧版仅管理目录的模块图隔离。
+    cacheDirectory: '.runtime/utoo-workspace-cache',
     devServer: {
       dynamicHmrChunkLists: true,
       lazyDynamicImports: false,
     },
   },
   exportStatic: {},
-  define: {
-    'process.env.CI': process.env.CI,
-    'process.env.COMMIT_HASH': '',
-    __APP_VERSION__: require('./../package.json').version,
-    __UMI_VERSION__: require('@umijs/max/package.json').version,
-    __UTOO_VERSION__: require('@utoo/pack/package.json').version,
-  },
 });

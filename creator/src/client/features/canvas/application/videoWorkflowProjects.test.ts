@@ -14,7 +14,7 @@ describe('复刻节点工作流',()=>{
     expect(p.title).toBe('W3复刻模板');
     expect(s.nodes.filter(n=>n.type==='input-image').map(n=>n.id)).toEqual(['source','product','person','background'].map(k=>`template-${k}`));
     const video=s.nodes.find(n=>n.id==='template-video')!;
-    expect(video.settings).toMatchObject({model:'MiniMax-H3',resolution:'768P',duration:'15s',beikeVideoMode:'first_frame',beikeVideoAudio:false,beikeOptimizePrompt:false});
+    expect(video.settings).toMatchObject({model:'MiniMax-H3',resolution:'768P',duration:'15s',beikeVideoMode:'first_frame',beikeVideoAudio:false});
     expect(s.connections.filter(e=>e.to===video.id).map(e=>e.from)).toEqual(['template-keyframe','template-analysis']);
     expect(s.connections.filter(e=>e.to==='template-keyframe').map(e=>e.from)).toEqual(['product','person','brief','analysis','background'].map(k=>`template-${k}`));
     expect(s.connections.filter(e=>e.from==='template-source').map(e=>e.to)).toEqual(['template-analysis','template-frames']);
@@ -249,7 +249,7 @@ it('keeps sheets at 05 and submits one dressed reference with the confirmed stor
  expect(node('prompt')).toBeUndefined();
  const videoNode=node('video');
  const video=resolveStudioInputs(scene,videoNode.id);
- expect(video.prompt).toContain('整理稿须在相应动作区间保留05已写明的视线、表情变化和收势');
+ expect(video.prompt).not.toContain('07整理要求');
  expect(video.prompt).toContain('8–15秒：抬眼看向镜头，嘴角轻提，合书后神态回落');
  expect(video.refs.map(ref=>ref.nodeId)).toEqual(['copy-wardrobe']);
  expect(video.prompt).toContain('@图片1：同一目标人物实际穿着目标商品');
@@ -288,7 +288,7 @@ it('updates the full workflow and keeps its direct preview usable without option
  expect(scene.nodes.find(n=>n.id==='latest-timeline')).toBeUndefined();
  expect(scene.nodes.find(n=>n.id==='latest-compose')?.nodeName).toContain('可选');
  expect(scene.nodes.find(n=>n.id==='latest-prompt')).toBeUndefined();
- expect(compilerSettings(scene.nodes.find(n=>n.id==='latest-video')!)).toMatchObject({model:'doubao-seedance-2.0-mini',resolution:'480P',duration:'15s',beikeOptimizePrompt:true});
+ expect(compilerSettings(scene.nodes.find(n=>n.id==='latest-video')!)).toMatchObject({model:'doubao-seedance-2.0-mini',resolution:'480P',duration:'15s'});
  for(const to of ['preview','save'])expect(scene.connections.some(e=>e.from==='latest-video'&&e.to==='latest-'+to)).toBe(true);
  expect(upgradeVideoWorkflowProject(project)).toBe(project);
 });
@@ -306,7 +306,7 @@ it('migrates the saved compiler and graph without losing previous video, selecte
  expect(updated.nodes.some(node=>node.id===compiler.id)).toBe(false);
  expect(updated.nodes.find(node=>node.id===video.id)).toMatchObject({videoUrl:video.content,content:expect.stringContaining('保留衣领细节')});
  expect(updated.studioScene?.nodes.find(node=>node.id===video.id)?.settings).toMatchObject({
-   model:'beike:video:configured',resolution:'720P',beikePromptTextModel:'beike:chat:route',
+   model:'beike:video:configured',resolution:'720P',
    beikeArchivedPromptCompiler:{content:'此前确认的提示词'},
  });
  expect(updated.studioScene?.connections.some(edge=>edge.from==='saved-pe-analysis'&&edge.to===video.id)).toBe(true);

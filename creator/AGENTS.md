@@ -6,7 +6,7 @@
 
 ## 单项目结构
 
-这是一个单 package 的全栈应用，不使用 monorepo、workspace 协议或子目录 package.json。Node 依赖只声明在根 package.json，根 pnpm-lock.yaml 锁定版本；Go 依赖在 go.mod / go.sum。Node.js 22、pnpm 10.13.1、Go 1.26。
+创作模块是单 package 的全栈应用。下文的模块根目录指 `creator/`。Node 依赖在该目录的 package.json 声明，由 pnpm-lock.yaml 锁定。Go 依赖在 go.mod / go.sum。使用 Node.js 22、pnpm 10.13.1、Go 1.26。
 
 - `src/client`：浏览器界面，入口链为 `src/client/index.html` → `main.tsx` → `app/App.tsx`，创作工作台由 `app/CreatorWorkspaceApp.tsx` 挂载，按 `app / features / shared / store / assets / public / styles` 分工。
 - `src/backend`：对外 API、数据库迁移和官方种子。入口在 `cmd/api`，接口按领域放在 `internal`，迁移在 `internal/platform/database/migrate`。`pnpm dev`、`pnpm start` 与 `pnpm db:migrate` 都走这里。需要 Go 1.26。
@@ -14,8 +14,8 @@
 - `src/shared/domain`：浏览器安全的业务规则、模型适配、类型与种子。
 - `models`：本地模型资源。`builtin` 保存随前端打包的模型与许可证；下载的深度、分割、OCR 权重及模型缓存统一放这里（可用 `BEIKE_MODELS_DIR` 改位置），不提交 Git。Python 依赖环境留在应用数据目录，安装与迁移规则见[本地模型](docs/README.md#local-models)。
 - 数据库连接与公共数据访问位于 Go 后端 `internal/platform/database`，schema、迁移与官方种子初始化统一在其 `migrate` 子目录，不保留第二套历史 SQL。运行数据库及 WAL/SHM、素材和常规备份放仓库外的数据目录，默认使用系统应用数据目录，可显式配置 `AZHUO_DATA_DIR` 或 `DATABASE_URL`；仓库根不创建 `database`。历史库整理须有用户明确授权，禁止按忽略状态自动清理。维护规则见[数据库维护](docs/README.md#database)。
-- `src/client/public`：无需编译的前端公开资源；`tools/configs`：环境模板和 Vite 等工程配置；`tools/scripts`：工程脚本；`tools/launchers`：Windows PowerShell 启动器实现；`tools/deploy`：部署模板；`tools/build/ui`：自动生成的前端产物。
-- 根目录保留 `启动贝壳云图.bat` 和 `启动贝壳云图.command`，分别作为 Windows 与 macOS 双击入口。Windows 入口调用 `tools/launchers` 下的 PowerShell 实现；macOS 实现直接放在根目录，保留可执行权限，不在其他目录保留副本。环境模板位于 `tools/configs/env.example`，本机 `.env` 保留在根目录。
+- `src/client/public` 保存无需编译的前端公开资源，`tools/configs` 保存环境模板和 Vite 等工程配置，`tools/scripts` 保存工程脚本。独立部署模板位于 `tools/deploy`，前端构建写入 `tools/build/ui`。
+- 完整平台从仓库根目录的 `贝壳平台.command` 或 `python3 scripts/start.py` 启动。单独调试创作模块可在模块根目录运行 `pnpm dev`。环境模板位于 `tools/configs/env.example`，本机配置为模块根目录的 `.env`。
 
 ## 依赖与分类
 
@@ -27,7 +27,7 @@
 - feature 内的同级子目录禁止形成循环，包含多跳环。按实际需要设置 `components / hooks / api / model / application`。
 - feature 的 model 不引用功能 UI/hooks/views；跨功能复用优先下沉最小共享能力，禁止扩充边界豁免。
 - 组件分类目录直接存放实现文件，不用仅向上转发的 index.ts 代替实际分类。
-- 商品图文、短片和封面从 `features/canvas` 的原生项目进入。带货素材与脚本位于 `features/sales`，图文批次与规则在 Go 和共享层保留 `workshop` 域。新目录沿用实际产品归属和既有领域名。模型网关使用 `gateway`。源码改名时保留已有接口地址、网址参数和持久化标识的兼容性。
+- 商品图文和短片从 `features/canvas` 的原生项目进入。带货素材与脚本位于 `features/sales`，图文批次与规则在 Go 和共享层保留 `workshop` 域。新目录沿用实际产品归属和既有领域名。模型网关使用 `gateway`。源码改名时保留已有接口地址、网址参数和持久化标识的兼容性。
 - 模型与媒体单向依赖边界：`src/shared/domain/model-registry` 为零上层依赖的只读静态模型注册表与规格层，严禁反向引入其他 `domain` 子域；`src/shared/domain/models` 与 `src/shared/domain/media` 仅单向依赖 `model-registry`，严禁双向互引；`src/client/shared/models` 保持纯模型状态与渠道偏好职责，严禁反向引入 `src/client/shared/prompt-bar` 界面控件。
 - 领域内部导出收敛规范：`src/shared/domain/**` 仅对外导出跨模块真实消费的符号；文件内自用符号禁止 `export`；仅同子域兄弟文件使用的符号通过点对点导入共享，禁止经 `index.ts` 或 `export *` 向域外透传；仅供 `*.test.ts` 使用的符号由单测直接从实现文件导入并标注 `/** @internal 仅供单测使用 */`。
 
@@ -39,7 +39,7 @@
 - `src/backend/internal/platform/**` 外的生产 Go 文件禁止同时导入 `net/http` 和 `database/sql` 或 `internal/platform/database/**`。`*_http.go` 也禁止直接导入数据库包。common 只依赖非数据库标准库与同层 common 包。
 - 多供应商协议、请求映射和供应商域名判定集中在 `src/backend/internal/gateway`。业务包禁止硬编码供应商 URL。
 - 任何扣费或外部生成操作必须先用稳定的 `operationId` 原子领取，再调用供应商，并通过 settlement 记录结算或退款结果。未知结果按原 ID 和回执核对，禁止新建 ID 自动重放。
-- 配置在启动时加载和验证，环境变量覆盖显式配置文件；非法端口、URL、时长及枚举不得静默回退。敏感配置不进入浏览器静态数据。可在线编辑的 SMTP、渠道和计费配置继续沿用既有持久化机制。
+- 配置在启动时加载和验证，环境变量覆盖显式配置文件；非法端口、URL、时长及枚举不得静默回退。敏感配置不进入浏览器静态数据。可在线编辑的渠道和计费配置继续沿用既有持久化机制。
 - 日志使用结构化字段及请求/任务上下文，不记录凭据、完整提示词或媒体正文。统一错误模型与异常边界不得更改已有 HTTP 状态、响应字段、SSE 和 CLI stdout 协议。
 - 外部调用必须可取消且有超时；未知的收费提交通过原幂等标识和回执核对，禁止自动重放。结算、退款、检查点等关键写入错误必须可观测。
 

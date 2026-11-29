@@ -99,10 +99,6 @@ func listMCPToolsContext(ctx context.Context, servers []any) ([]map[string]any, 
 	return listMCPToolsWithContext(ctx, network.SafeClient(), servers)
 }
 
-func listMCPToolsWith(client *http.Client, servers []any) ([]map[string]any, map[string]mcpBinding) {
-	return listMCPToolsWithContext(context.Background(), client, servers)
-}
-
 func listMCPToolsWithContext(ctx context.Context, client *http.Client, servers []any) ([]map[string]any, map[string]mcpBinding) {
 	direct := []map[string]any{}
 	bindings := map[string]mcpBinding{}

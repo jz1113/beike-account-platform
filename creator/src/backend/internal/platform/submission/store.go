@@ -64,7 +64,8 @@ func Read(ctx context.Context, path, workspace, kind, key string) (Receipt, erro
 	return read(ctx, db, workspace, kind, key)
 }
 
-func claim(ctx context.Context, path, workspace, kind, key, fingerprint string) (Receipt, bool, error) {
+// Claim 在派发任务前占用回执，只有取得回执的调用方才能派发。
+func Claim(ctx context.Context, path, workspace, kind, key, fingerprint string) (Receipt, bool, error) {
 	db, err := database.OpenRequired(path)
 	if err != nil {
 		return Receipt{}, false, err
@@ -110,7 +111,8 @@ func CloseMissing(ctx context.Context, path, workspace, kind, key string) error 
 	return err
 }
 
-func finish(ctx context.Context, path string, receipt Receipt, status int, body map[string]any) error {
+// Finish 保存核销结果。写入失败时保留待核对状态。
+func Finish(ctx context.Context, path string, receipt Receipt, status int, body map[string]any) error {
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -130,16 +132,6 @@ func finish(ctx context.Context, path string, receipt Receipt, status int, body 
 		return errors.New("operation receipt settlement was not confirmed")
 	}
 	return err
-}
-
-// Claim atomically reserves an internal billable stage. Only its owner may dispatch.
-func Claim(ctx context.Context, path, workspace, kind, key, fingerprint string) (Receipt, bool, error) {
-	return claim(ctx, path, workspace, kind, key, fingerprint)
-}
-
-// Finish durably settles a claimed stage; a failed settlement leaves it unknown.
-func Finish(ctx context.Context, path string, receipt Receipt, status int, body map[string]any) error {
-	return finish(ctx, path, receipt, status, body)
 }
 
 const interruptedReceiptBody = `{"success":false,"submissionUnknown":true,"submissionRejected":false,"error":"操作超时或服务重启，结果待核对；请核对上游记录或重新发起新操作"}`

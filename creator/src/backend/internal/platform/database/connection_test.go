@@ -2,11 +2,9 @@ package database
 
 import (
 	"context"
-	"errors"
 	"os"
 	"path/filepath"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -46,8 +44,7 @@ func TestDatabaseMaintenanceUsesTheSameSpecialPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = db.Exec(`CREATE TABLE "_BeikeMigration" (version TEXT); INSERT INTO "_BeikeMigration" VALUES ('test');
-		CREATE TABLE "ImageTask" (workspaceId TEXT); INSERT INTO "ImageTask" VALUES ('owner')`)
+	_, err = db.Exec(`CREATE TABLE "_BeikeMigration" (version TEXT); INSERT INTO "_BeikeMigration" VALUES ('test')`)
 	db.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -58,10 +55,7 @@ func TestDatabaseMaintenanceUsesTheSameSpecialPath(t *testing.T) {
 	if err := Checkpoint(dbPath); err != nil {
 		t.Fatal(err)
 	}
-	counts, err := CountRecords(dbPath, "owner")
-	if err != nil || counts.ImageTaskCount != 1 {
-		t.Fatalf("record count opened a different database: %+v %v", counts, err)
-	}
+
 }
 
 func TestFailOrphanTasksHandlesPendingPlaceholdersAndStaleness(t *testing.T) {
@@ -290,28 +284,7 @@ func TestPoolDetectsInodeReplacementAndFlushesStaleConns(t *testing.T) {
 	}
 }
 
-func TestRetryBusyAndCheckpointModes(t *testing.T) {
-	var attempts atomic.Int32
-	err := RetryBusy(context.Background(), func() error {
-		if attempts.Add(1) < 3 {
-			return errors.New("database is locked (SQLITE_BUSY_SNAPSHOT)")
-		}
-		return nil
-	})
-	if err != nil || attempts.Load() != 3 {
-		t.Fatalf("expected RetryBusy to succeed on 3rd attempt, attempts=%d err=%v", attempts.Load(), err)
-	}
-
-	nonBusy := errors.New("constraint failed")
-	attempts.Store(0)
-	err = RetryBusy(context.Background(), func() error {
-		attempts.Add(1)
-		return nonBusy
-	})
-	if !errors.Is(err, nonBusy) || attempts.Load() != 1 {
-		t.Fatalf("expected non-busy error to return without retry, attempts=%d err=%v", attempts.Load(), err)
-	}
-
+func TestCheckpointModes(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "ckpt.db")
 	t.Cleanup(func() { ClosePath(dbPath) })
 	db, err := OpenWrite(dbPath)

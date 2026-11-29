@@ -109,7 +109,7 @@ export function UserAccountPopover({
       role="menu"
       aria-label="账号快捷菜单"
       style={portalStyle}
-      className={`${portalClassName} w-[348px] xl:w-[364px] rounded-[20px] border border-slate-200/90 bg-white p-[15px] text-slate-900 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.18)] dark:border-white/[0.1] dark:bg-[#1f2024] dark:text-zinc-100 dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.72)]`}
+      className={`${portalClassName} w-[348px] max-w-[calc(100vw-24px)] xl:w-[364px] rounded-[20px] border border-slate-200/90 bg-white p-[15px] text-slate-900 shadow-[0_20px_50px_-12px_rgba(15,23,42,0.18)] dark:border-white/[0.1] dark:bg-[#1f2024] dark:text-zinc-100 dark:shadow-[0_24px_60px_-12px_rgba(0,0,0,0.72)]`}
     >
       {/* 顶部身份区：第一行 昵称 + 角色徽章，第二行 独立单行 UID 复制，右侧 个人中心 */}
       <div className="flex items-center justify-between gap-3 px-1 pt-0.5 pb-3.5">

@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"strings"
 
 	"beike.local/cloud/src/backend/internal/config"
@@ -54,13 +55,20 @@ func (s relayStore) recordBindingProbeOutcome(ctx context.Context, b ChannelMode
 	b.LastProbeAt = ts
 	b.UpdatedAt = ts
 	if probeErr != nil {
+		bStatus := b.VerifiedStatus
 		b.VerifiedStatus = "failed"
+		if errors.As(probeErr, new(inconclusiveBindingProbe)) {
+			b.VerifiedStatus = "unverified"
+			if bStatus == "bypassed" {
+				b.VerifiedStatus = bStatus
+			}
+		}
 		b.LastProbeError = probeErr.Error()
 		_, err := s.db.ExecContext(ctx, `
 			UPDATE "ChannelModelBinding"
-			SET "verifiedStatus" = 'failed', "lastProbeAt" = ?, "lastProbeError" = ?, "updatedAt" = ?
+			SET "verifiedStatus" = ?, "lastProbeAt" = ?, "lastProbeError" = ?, "updatedAt" = ?
 			WHERE "id" = ?
-		`, ts, b.LastProbeError, ts, b.ID)
+		`, b.VerifiedStatus, ts, b.LastProbeError, ts, b.ID)
 		return b, err
 	}
 

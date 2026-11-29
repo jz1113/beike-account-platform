@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import type { SystemMetricPoint } from '@/services/novel/types';
+import type { SystemMetricPoint } from '@/services/manage/types';
 
 interface BaotaMonitorChartProps {
   data: SystemMetricPoint[];
@@ -123,8 +123,8 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
   const activePoint = hoverIdx !== null ? series[hoverIdx] : null;
   const activeX = hoverIdx !== null ? ptsA[hoverIdx]?.x : null;
 
-  const colorA = isNet ? '#1677ff' : '#2563eb';
-  const colorB = isNet ? '#20a53a' : '#20a53a';
+  const colorA = 'var(--ant-blue-7)';
+  const colorB = 'var(--ant-green-8)';
   const labelA = isNet ? '上行' : 'CPU';
   const labelB = isNet ? '下行' : '内存';
 
@@ -176,7 +176,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
                 y1={y}
                 x2={width - padR}
                 y2={y}
-                stroke={r === 0 ? '#cbd5e1' : '#f1f5f9'}
+                stroke={r === 0 ? 'var(--ant-color-border)' : 'var(--ant-color-border-secondary)'}
                 strokeDasharray={r === 0 ? undefined : '4 3'}
                 strokeWidth={1}
               />
@@ -185,7 +185,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
                 y={y + 3.5}
                 textAnchor="end"
                 fontSize={10.5}
-                fill="#94a3b8"
+                fill="var(--ant-color-text-secondary)"
               >
                 {text}
               </text>
@@ -223,7 +223,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
               y1={padT}
               x2={activeX}
               y2={padT + plotH}
-              stroke="#94a3b8"
+              stroke="var(--ant-color-text-secondary)"
               strokeDasharray="3 3"
               strokeWidth={1}
             />
@@ -231,7 +231,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
               cx={ptsA[hoverIdx].x}
               cy={ptsA[hoverIdx].y}
               r={4}
-              fill="#fff"
+              fill="var(--ant-color-bg-container)"
               stroke={colorA}
               strokeWidth={2}
             />
@@ -239,7 +239,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
               cx={ptsB[hoverIdx].x}
               cy={ptsB[hoverIdx].y}
               r={4}
-              fill="#fff"
+              fill="var(--ant-color-bg-container)"
               stroke={colorB}
               strokeWidth={2}
             />
@@ -256,7 +256,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
               idx === 0 ? 'start' : idx === series.length - 1 ? 'end' : 'middle'
             }
             fontSize={10.5}
-            fill="#94a3b8"
+            fill="var(--ant-color-text-secondary)"
           >
             {series[idx]?.time || ''}
           </text>
@@ -270,21 +270,21 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
             position: 'absolute',
             top: 8,
             right: 12,
-            background: 'rgba(15, 23, 42, 0.88)',
-            color: '#f8fafc',
+            background: 'var(--ant-color-bg-elevated)',
+            color: 'var(--ant-color-text)',
             padding: '6px 10px',
             borderRadius: 8,
             fontSize: 12,
             lineHeight: '18px',
             pointerEvents: 'none',
-            boxShadow: '0 4px 12px rgba(15,23,42,0.18)',
+            boxShadow: 'var(--ant-box-shadow-secondary)',
           }}
         >
-          <div style={{ color: '#94a3b8', marginBottom: 2 }}>
+          <div style={{ color: 'var(--ant-color-text-secondary)', marginBottom: 2 }}>
             采样 {activePoint.time}
           </div>
           <div>
-            <span style={{ color: '#60a5fa' }}>● {labelA}：</span>
+            <span style={{ color: 'var(--ant-blue-7)' }}>● {labelA}：</span>
             <b>
               {isNet
                 ? formatKBps(activePoint.netTxKBps)
@@ -292,7 +292,7 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
             </b>
           </div>
           <div>
-            <span style={{ color: '#4ade80' }}>● {labelB}：</span>
+            <span style={{ color: 'var(--ant-green-8)' }}>● {labelB}：</span>
             <b>
               {isNet
                 ? formatKBps(activePoint.netRxKBps)

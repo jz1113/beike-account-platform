@@ -261,7 +261,7 @@ export default function LegalDocumentView({
                 onClick={onOpenAuth}
                 className="inline-flex h-9 items-center rounded-full bg-[#3B82F6] px-4 text-[13px] font-medium text-white shadow-2xs transition hover:bg-[#2563EB]"
               >
-                登录 / 注册
+                登录
               </button>
             )}
           </div>

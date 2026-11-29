@@ -10,27 +10,10 @@ import (
 	dbauth "beike.local/cloud/src/backend/internal/platform/database/auth"
 )
 
-func (s *Service) mergeRuntimePolicy(ctx context.Context, base AuthPolicy) AuthPolicy {
-	if strings.TrimSpace(s.cfg.SQLiteFile()) == "" {
-		base.AllowPublicRegister = s.cfg.Enterprise == nil
-		return base
-	}
-	db, err := database.OpenRequired(s.cfg.SQLiteFile())
-	if err != nil {
-		base.AllowPublicRegister = s.cfg.Enterprise == nil
-		return base
-	}
-	defer db.Close()
-	allowReg, reqMember := dbauth.ReadRuntimePolicy(ctx, db, s.cfg.Enterprise != nil)
-	base.AllowPublicRegister = allowReg
-	base.RequireMembershipForByok = reqMember
-	return base
-}
-
-func (s *Service) standaloneUserSummary(ctx context.Context, user domain.Profile, policy AuthPolicy) UserSummary {
+func (s *Service) standaloneUserSummary(ctx context.Context, user domain.Profile) UserSummary {
 	summary := accountUserResponse(user)
 	summary.EnterpriseMode = s.cfg.Enterprise != nil
-	summary.CanUseCustomApiKey = !policy.RequireMembershipForByok || summary.ActiveKeyID != ""
+	summary.CanUseCustomApiKey = summary.ActiveKeyID != "" || !RequiresMembershipForBYOK(ctx, s.cfg)
 	if strings.TrimSpace(s.cfg.SQLiteFile()) == "" {
 		return summary
 	}
@@ -46,7 +29,7 @@ func (s *Service) standaloneUserSummary(ctx context.Context, user domain.Profile
 }
 
 func (s *Service) updateStandaloneProfile(ctx context.Context, userID, nickname, avatar, signature string) (domain.Profile, string, string, error) {
-	db, err := s.adminDatabase()
+	db, err := s.accountDatabase()
 	if err != nil {
 		return domain.Profile{}, "", "", err
 	}
@@ -71,7 +54,7 @@ func (s *Service) changeStandalonePassword(ctx context.Context, userID, oldPassw
 	if err := domain.ValidatePassword(newPassword); err != nil {
 		return &apperrors.Error{Code: apperrors.InvalidInput, Message: err.Error(), Cause: err}
 	}
-	db, err := s.adminDatabase()
+	db, err := s.accountDatabase()
 	if err != nil {
 		return err
 	}
@@ -80,15 +63,19 @@ func (s *Service) changeStandalonePassword(ctx context.Context, userID, oldPassw
 	if err != nil {
 		return &apperrors.Error{Code: apperrors.NotFound, Message: err.Error(), Cause: err}
 	}
-	if !VerifyPassword(oldPassword, currentHash) {
+	if !VerifyPassword(currentHash, oldPassword) {
 		return &apperrors.Error{Code: apperrors.InvalidInput, Message: "原密码校验不正确"}
 	}
 	nextHash, err := HashPassword(newPassword)
 	if err != nil {
 		return &apperrors.Error{Code: apperrors.InvalidInput, Message: err.Error(), Cause: err}
 	}
-	if err := dbauth.UpdateStandaloneUserPassword(ctx, db, userID, nextHash, formatTS(s.now())); err != nil {
+	changed, err := dbauth.UpdateStandaloneUserPassword(ctx, db, userID, currentHash, nextHash, formatTS(s.now()))
+	if err != nil {
 		return &apperrors.Error{Code: apperrors.Internal, Message: "更新密码失败", Cause: err}
+	}
+	if !changed {
+		return &apperrors.Error{Code: apperrors.Conflict, Message: "账号密码已变化，请重新登录"}
 	}
 	return nil
 }

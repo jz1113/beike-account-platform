@@ -217,29 +217,6 @@ html.dark {
   font-size: max(11.5px, calc(11.5px * var(--ui-density, 1)));
 }
 
-/* 管理后台专属无衬线排版作用域：隔离创作端密度缩放，保证数字与中文混排清晰舒适 */
-.admin-console-root {
-  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "SF Pro Display", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", sans-serif;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
-  letter-spacing: -0.006em;
-}
-
-.admin-console-root .text-\[10px\] {
-  font-size: 11px;
-  line-height: 1.45;
-}
-
-.admin-console-root .text-\[11px\] {
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.admin-console-root input[type="number"] {
-  font-variant-numeric: tabular-nums;
-}
-
 body {
   background: var(--background);
   color: var(--foreground);
@@ -427,32 +404,3 @@ html.dark ::-webkit-scrollbar-thumb:hover {
   font-family: "Geist Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace;
   font-variant-numeric: tabular-nums;
 }
-
-.portal-stroke-word {
-  color: transparent;
-  -webkit-text-stroke: 1.25px rgba(24, 24, 27, 0.56);
-  transition: -webkit-text-stroke-color 220ms ease, color 220ms ease;
-}
-
-.portal-stroke-word:hover {
-  -webkit-text-stroke-color: rgba(24, 24, 27, 0.88);
-}
-
-.dark .portal-stroke-word,
-html.dark .portal-stroke-word {
-  color: transparent;
-  -webkit-text-stroke: 1.25px rgba(255, 255, 255, 0.58);
-}
-
-.dark .portal-stroke-word:hover,
-html.dark .portal-stroke-word:hover {
-  -webkit-text-stroke-color: rgba(255, 255, 255, 0.92);
-}
-
-/* Futuristic AI Generating Animations - 纯 GPU 合成层硬件加速，0 Reflow 0 Repaint */
-
-/* 取景器与背景渲染效果。 */
-
-/* 生产交付模块专用动画 */
-
-/* 进度条填充动画 */

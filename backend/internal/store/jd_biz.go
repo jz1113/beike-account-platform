@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"meituan-novel-backend/internal/model"
 )
 
@@ -74,10 +76,6 @@ func scanJdContent(sc jdScanner) (model.JdContentItem, error) {
 		}
 	}
 	return item, nil
-}
-
-func (s *Store) GetJdSummary(bizType string) (model.JdSummary, error) {
-	return s.GetJdSummaryScoped(bizType, 0)
 }
 
 func (s *Store) GetJdSummaryScoped(bizType string, orgID int64) (model.JdSummary, error) {
@@ -166,15 +164,15 @@ func (s *Store) GetJdContent(id int64) (*model.JdContentItem, error) {
 	return &item, nil
 }
 
-func (s *Store) generateJdItemCode(bizType string) string {
+func generateJdItemCode(db deliveryDB, bizType string) (string, error) {
 	prefix := "JDG"
 	if bizType == "video" {
 		prefix = "JDV"
 	}
 	datePart := time.Now().Format("20060102")
 	var seq int
-	_ = s.db.QueryRow(`SELECT COALESCE(MAX(id), 0) + 1 FROM jd_contents`).Scan(&seq)
-	return fmt.Sprintf("%s-%s-%04d", prefix, datePart, seq)
+	err := db.QueryRow(`SELECT COALESCE(MAX(id), 0) + 1 FROM jd_contents`).Scan(&seq)
+	return fmt.Sprintf("%s-%s-%04d", prefix, datePart, seq), err
 }
 
 func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
@@ -218,93 +216,72 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 		return item.ID, err
 	}
 
-	if strings.TrimSpace(item.ItemCode) == "" {
-		item.ItemCode = s.generateJdItemCode(item.BizType)
-	}
-	mediaBytes := []byte("[]")
-	if len(item.MediaFiles) > 0 {
-		mediaBytes, _ = json.Marshal(item.MediaFiles)
-	}
+	return insertJdContent(s.db, item, now)
+}
 
-	id, err := s.db.InsertReturningID(`
+func insertJdContent(db deliveryDB, item model.JdContentItem, now int64) (int64, error) {
+	if strings.TrimSpace(item.ItemCode) == "" {
+		code, err := generateJdItemCode(db, item.BizType)
+		if err != nil {
+			return 0, err
+		}
+		item.ItemCode = code
+	}
+	mediaBytes, err := json.Marshal(item.MediaFiles)
+	if err != nil {
+		return 0, err
+	}
+	if len(item.MediaFiles) == 0 {
+		mediaBytes = []byte("[]")
+	}
+	insert := func() (int64, error) {
+		return db.InsertReturningID(`
 		INSERT INTO jd_contents (
 			biz_type, item_code, sku_id, product_name, product_url, category, channel,
 			title, body_text, cover_url, media_files_json, media_count, total_size,
 			duration_sec, aspect_ratio, uploader_id, uploader_name, org_id, org_name,
 			audit_status, audit_note, auditor_name, audited_at,
 			published_online, online_content_id, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?, ?, ?)`,
-		item.BizType,
-		strings.TrimSpace(item.ItemCode),
-		strings.TrimSpace(item.SkuID),
-		strings.TrimSpace(item.ProductName),
-		strings.TrimSpace(item.ProductURL),
-		strings.TrimSpace(item.Category),
-		strings.TrimSpace(item.Channel),
-		item.Title,
-		item.BodyText,
-		item.CoverURL,
-		string(mediaBytes),
-		len(item.MediaFiles),
-		item.TotalSize,
-		item.DurationSec,
-		strings.TrimSpace(item.AspectRatio),
-		item.UploaderID,
-		strings.TrimSpace(item.UploaderName),
-		item.OrgID,
-		strings.TrimSpace(item.OrgName),
-		item.AuditStatus,
-		boolToInt(item.PublishedOnline),
-		strings.TrimSpace(item.OnlineContentID),
-		now,
-		now,
-	)
-	if err != nil {
-		// 若极端并发导致编号冲突，追加毫秒尾号重试一次
-		if IsUniqueViolation(err) {
-			item.ItemCode = fmt.Sprintf("%s-%d", item.ItemCode, now%1000)
-			id, err = s.db.InsertReturningID(`
-				INSERT INTO jd_contents (
-					biz_type, item_code, sku_id, product_name, product_url, category, channel,
-					title, body_text, cover_url, media_files_json, media_count, total_size,
-					duration_sec, aspect_ratio, uploader_id, uploader_name, org_id, org_name,
-					audit_status, audit_note, auditor_name, audited_at,
-					published_online, online_content_id, created_at, updated_at
-				) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?, ?, ?)`,
-				item.BizType,
-				item.ItemCode,
-				strings.TrimSpace(item.SkuID),
-				strings.TrimSpace(item.ProductName),
-				strings.TrimSpace(item.ProductURL),
-				strings.TrimSpace(item.Category),
-				strings.TrimSpace(item.Channel),
-				item.Title,
-				item.BodyText,
-				item.CoverURL,
-				string(mediaBytes),
-				len(item.MediaFiles),
-				item.TotalSize,
-				item.DurationSec,
-				strings.TrimSpace(item.AspectRatio),
-				item.UploaderID,
-				strings.TrimSpace(item.UploaderName),
-				item.OrgID,
-				strings.TrimSpace(item.OrgName),
-				item.AuditStatus,
-				boolToInt(item.PublishedOnline),
-				strings.TrimSpace(item.OnlineContentID),
-				now,
-				now,
-			)
-		}
-		if err != nil {
-			return 0, err
-		}
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?, ?, ?) ON CONFLICT(item_code) DO NOTHING`,
+			item.BizType,
+			strings.TrimSpace(item.ItemCode),
+			strings.TrimSpace(item.SkuID),
+			strings.TrimSpace(item.ProductName),
+			strings.TrimSpace(item.ProductURL),
+			strings.TrimSpace(item.Category),
+			strings.TrimSpace(item.Channel),
+			item.Title,
+			item.BodyText,
+			item.CoverURL,
+			string(mediaBytes),
+			len(item.MediaFiles),
+			item.TotalSize,
+			item.DurationSec,
+			strings.TrimSpace(item.AspectRatio),
+			item.UploaderID,
+			strings.TrimSpace(item.UploaderName),
+			item.OrgID,
+			strings.TrimSpace(item.OrgName),
+			item.AuditStatus,
+			boolToInt(item.PublishedOnline),
+			strings.TrimSpace(item.OnlineContentID),
+			now,
+			now,
+		)
 	}
-	return id, nil
+	id, err := insert()
+	if errors.Is(err, sql.ErrNoRows) {
+		item.ItemCode += "-" + uuid.NewString()
+		return insert()
+	}
+	return id, err
 }
 
 func (s *Store) UpdateJdMediaFiles(id int64, coverURL string, files []model.JdMediaFile) error {
+	return updateJdMediaFiles(s.db, id, coverURL, files)
+}
+
+func updateJdMediaFiles(db deliveryDB, id int64, coverURL string, files []model.JdMediaFile) error {
 	var totalSize int64
 	for i := range files {
 		files[i].URL = fmt.Sprintf("/api/jd/files/%d/%s", id, files[i].StoredName)
@@ -319,7 +296,7 @@ func (s *Store) UpdateJdMediaFiles(id int64, coverURL string, files []model.JdMe
 		}
 	}
 	mediaBytes, _ := json.Marshal(files)
-	_, err := s.db.Exec(`
+	_, err := db.Exec(`
 		UPDATE jd_contents
 		SET cover_url = ?, media_files_json = ?, media_count = ?, total_size = ?, updated_at = ?
 		WHERE id = ?`,

@@ -10,7 +10,6 @@ import { announceSkillLibraryChange, setLibrarySkillFavorite } from '@client/sha
 import { confirmAction } from '@client/shared/utils/confirmAction';
 import type { BaseStyleSkill } from '@client/shared/modals/style-extract/RecipeEditorPanel';
 import { BUILTIN_ASSISTANT_SKILLS, mergeAssistantSkills, type AssistantSkill } from '@shared/domain/assistant/skills';
-import { isBuiltinVideoPromptSkill } from '@shared/domain/assistant/skills/builtin';
 import { skillEntryKey, type SkillLibrary, type SkillLibraryEntry, type SkillRuntime, type WorkshopSkill } from '@shared/domain/skills/library';
 import { buildSkillFromStudio, studioStateFromSkill, type SkillStudioPayload } from '@client/shared/skills/model/buildSkillFromStudio';
 import { parseLocalSkillFiles } from '@client/shared/skills/model/skillPackageParser';
@@ -140,8 +139,7 @@ export function useSkillsWorkspace({ initialRuntime = 'all', onApplyWorkshopSkil
     const customAssistants = library.skills.flatMap((entry) => entry.kind === 'assistant' ? [entry.content] : []);
     const disabledSet = new Set(disabledBuiltinSkillIds);
     const enabledBuiltins = BUILTIN_ASSISTANT_SKILLS.filter((skill) => !disabledSet.has(skill.id));
-    const allAssistants = mergeAssistantSkills(customAssistants, enabledBuiltins)
-      .filter(skill => !isBuiltinVideoPromptSkill(skill.id));
+    const allAssistants = mergeAssistantSkills(customAssistants, enabledBuiltins);
     const workshops = library.skills.filter((entry): entry is Extract<SkillLibraryEntry, { kind: 'workshop' }> => entry.kind === 'workshop');
     return [...allAssistants.map((content): SkillLibraryEntry => ({ kind: 'assistant', content })), ...workshops];
   }, [library.skills, disabledBuiltinSkillIds]);

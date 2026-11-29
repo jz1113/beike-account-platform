@@ -10,13 +10,13 @@ const modelCatalog = JSON.parse(readFileSync(new URL('../../../src/shared/data/m
 test('model settings only offer configured vendor filters and manual model entry', async ({ page }) => {
   await configureModalityModels(page, [
     { modality: 'chat', models: [
-      { id: 'existing-chat', name: 'Existing Claude', modelId: 'openai/claude-opus-5-5', modality: 'chat', vendor: 'openai', isCustom: true, isDefault: true },
+      { id: 'existing-chat', name: 'Existing Claude', modelId: 'openai/claude-fable-5-2', modality: 'chat', vendor: 'openai', isCustom: true, isDefault: true },
     ] },
     { modality: 'image', models: [
       { id: 'existing-image', name: 'Existing Seedream', modelId: 'doubao-seedream-5-5-261028', modality: 'image', vendor: 'bytedance', isCustom: true },
     ] },
     { modality: 'video', models: [
-      { id: 'existing-video', name: 'Existing Veo', modelId: 'veo3.1', modality: 'video', vendor: 'google', isCustom: true },
+      { id: 'existing-video', name: 'Existing Omni', modelId: 'gemini-omni-1.2-flash', modality: 'video', vendor: 'google', isCustom: true },
     ] },
     { modality: 'voice', models: [
       { id: 'existing-voice', name: 'Speech preset', modelId: 'speech-2.8-hd', modality: 'voice', vendor: 'minimax', isCustom: true },
@@ -32,10 +32,10 @@ test('model settings only offer configured vendor filters and manual model entry
   const settings = page.getByRole('dialog', { name: '设置', exact: true });
   const vendorButtons = settings.locator('button[data-vendor-id]');
   for (const [section, vendor, name] of [
-    ['多模态', 'anthropic', 'Claude Opus 5.5'],
+    ['多模态', 'anthropic', 'Claude Fable 5.2'],
     ['绘画', 'bytedance', 'Seedream 5.5'],
-    ['视频', 'google', 'Veo 3.1'],
-    ['语音', 'minimax', 'MiniMax Speech 2.8 HD'],
+    ['视频', 'google', 'Gemini Omni 1.2 Flash'],
+    ['语音', 'minimax', 'Speech preset'],
   ]) {
     await settings.getByRole('button', { name: new RegExp(`^${section} `) }).click();
     await expect(vendorButtons).toHaveCount(1);
@@ -99,7 +99,7 @@ test('manual add keeps precise IDs and binds each channel independently', async 
 
 test('multimodal settings list the retained versions with their existing channels', async ({ page }) => {
   const retained = [
-    ['OpenAI', 'gpt-6-sol'], ['Google', 'gemini-3.8-flash'], ['Anthropic', 'claude-fable-5-1'],
+    ['OpenAI', 'gpt-6.2-sol'], ['Google', 'gemini-4-neon'], ['Anthropic', 'claude-fable-5-2'],
     ['DeepSeek', 'deepseek-v4.1-flash-1017'],
   ];
   const hidden = ['gpt-5.6-luna-2026-07-01', 'gemini-3.7-flash', 'claude-fable-5', 'deepseek-v4.1-flash-0917'];
@@ -138,8 +138,8 @@ test('media settings hide retired routes and display long model names in full', 
     'gemini-nano-banana-2.1', 'nano-banana-2.1', 'qwen-image-3.0-pro',
   ];
   const retiredImageIds = [...modelCatalog.retiredImageModels, 'google/nano-banana-lite',
-    'gemini-3.1-flash-image-preview-512px', 'fal-ai/nano-banana-pro/edit', 'alibaba/qwen-image-3/text-to-image'];
-  const videoIds = ['veo3.1-fast', 'gemini-omni-1.1-flash', longName];
+    'gemini-3.1-flash-image-preview-512px', 'fal-ai/nano-banana-pro/edit'];
+  const videoIds = ['veo3.1-fast', 'gemini-omni-1.2-flash', longName];
   const retiredVideoIds = [...modelCatalog.retiredVideoModels, 'google/gemini-omni-1.1-flash',
     'vendor/net-veo-3.1-components-4k', 'xai/grok-imagine-video-1-5'];
   const rows = (ids: string[], modality: 'image' | 'video') => ids.map((modelId, index) => ({
@@ -161,7 +161,7 @@ test('media settings hide retired routes and display long model names in full', 
   const saved = await page.evaluate(() => JSON.parse(localStorage.getItem('beike_modality_models_v1_image') || '[]'));
   expect(saved.map((model: { modelId: string }) => model.modelId)).toEqual(imageIds);
   await settings.getByRole('button', { name: '手动添加', exact: true }).first().click();
-  await settings.getByRole('textbox', { name: /模型 ID/ }).fill('alibaba/qwen-image-3/edit');
+  await settings.getByRole('textbox', { name: /模型 ID/ }).fill('google/nano-banana-pro');
   await settings.getByRole('button', { name: '添加', exact: true }).click();
   await expect(page.getByText('该模型已下架，请填写其他模型 ID', { exact: true })).toBeVisible();
   await settings.getByRole('button', { name: '取消', exact: true }).click();
@@ -169,7 +169,7 @@ test('media settings hide retired routes and display long model names in full', 
   await settings.getByRole('button', { name: '视频 3', exact: true }).click();
   await settings.getByRole('button', { name: 'Google', exact: true }).click();
   await expect(settings.getByRole('article')).toHaveCount(2);
-  await expect(settings.getByRole('article', { name: 'gemini-omni-1.1-flash', exact: true })).toBeVisible();
+  await expect(settings.getByRole('article', { name: 'gemini-omni-1.2-flash', exact: true })).toBeVisible();
   const savedVideos = await page.evaluate(() => JSON.parse(localStorage.getItem('beike_modality_models_v1_video') || '[]'));
   expect(savedVideos.map((model: { modelId: string }) => model.modelId)).toEqual(videoIds);
   await settings.getByRole('button', { name: '手动添加', exact: true }).first().click();
@@ -263,11 +263,11 @@ test('model channels can be checked and bound independently without rewriting ex
   const flash = settings.getByRole('article', { name: modelId, exact: true });
   const standard = settings.getByRole('article', { name: 'kling-4.0', exact: true });
   await expect(standard).toHaveCount(1);
-  await expect(standard.getByRole('button', { name: '云图', exact: true })).toBeVisible();
+  await expect(standard.getByRole('button', { name: '平台', exact: true })).toBeVisible();
   await expect(standard.getByRole('button', { name: '测试渠道', exact: true })).toBeVisible();
   await standard.getByRole('button', { name: '管理渠道', exact: true }).click();
   const standardSetup = page.getByRole('dialog', { name: '配置渠道 · Kling 4.0', exact: true });
-  await expect(standardSetup.getByRole('listitem', { name: '云图', exact: true })).toContainText('目录支持');
+  await expect(standardSetup.getByRole('listitem', { name: '平台', exact: true })).toContainText('目录支持');
   await expect(standardSetup.getByRole('listitem', { name: fixtureProvider.name, exact: true })).toContainText('已绑定');
   await standardSetup.getByRole('button', { name: '关闭', exact: true }).click();
 
@@ -276,7 +276,7 @@ test('model channels can be checked and bound independently without rewriting ex
   const setup = page.getByRole('dialog', { name: '配置渠道 · 可灵 4.0 Flash', exact: true });
   await expect(setup.getByRole('textbox', { name: '模型 ID', exact: true })).toHaveValue(modelId);
   await expect(setup.getByRole('textbox', { name: '模型 ID', exact: true })).toHaveAttribute('readonly', '');
-  await expect(setup.getByRole('listitem', { name: '云图', exact: true })).toContainText('目录未收录');
+  await expect(setup.getByRole('listitem', { name: '平台', exact: true })).toContainText('目录未收录');
   const firstChannel = setup.getByRole('listitem', { name: fixtureProvider.name, exact: true });
   const firstBind = firstChannel.getByRole('button', { name: '绑定渠道', exact: true });
   const firstVerify = firstChannel.getByRole('button', { name: '核对渠道目录', exact: true });

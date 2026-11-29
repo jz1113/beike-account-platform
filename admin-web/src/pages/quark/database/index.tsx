@@ -31,15 +31,13 @@ import {
   Tag,
   Typography,
   Upload,
+  theme,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import {
-  downloadPostWithAuth,
-  downloadWithAuth,
-  novelApi,
-} from '@/services/novel/api';
+import { downloadPostWithAuth, downloadWithAuth } from '@/services/manage/transport';
+import { quarkApi } from '@/services/manage/quark';
 import type {
   DistributionBatch,
   DistributionRow,
@@ -49,8 +47,8 @@ import type {
   QuarkAdmissionSettings,
   QuarkAuthLibraryItem,
   QuarkHistoryRecord,
-} from '@/services/novel/types';
-import { QuarkPillTrack } from '../components/QuarkPillTrack';
+} from '@/services/manage/types';
+import { FilterTabs } from '@/components/FilterTabs';
 
 const { Text } = Typography;
 
@@ -83,6 +81,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
   initialTab,
   initialDedupOpen,
 }) => {
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
 
@@ -166,7 +165,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
 
   const { data: accSummary } = useQuery({
     queryKey: ['quark-accounts-summary', 0],
-    queryFn: () => novelApi.getQuarkAccountSummary(),
+    queryFn: () => quarkApi.getQuarkAccountSummary(),
     enabled:
       activeTab === 'history' ||
       activeTab === 'dedup_check' ||
@@ -175,14 +174,14 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
 
   const { data: distBatches = [] } = useQuery({
     queryKey: ['quark-dist-batches'],
-    queryFn: () => novelApi.listDistributionBatches(),
+    queryFn: () => quarkApi.listDistributionBatches(),
     enabled: activeTab === 'distribution',
   });
 
   const { data: historyData, isLoading: histLoading } = useQuery({
     queryKey: ['quark-history-records', histPlatform, histAppliedQ, histPage],
     queryFn: () =>
-      novelApi.listQuarkHistoryRecords({
+      quarkApi.listQuarkHistoryRecords({
         platform: histPlatform,
         keyword: histAppliedQ || undefined,
         page: histPage,
@@ -220,7 +219,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
       libPage,
     ],
     queryFn: () =>
-      novelApi.listQuarkLibraryPaged({
+      quarkApi.listQuarkLibraryPaged({
         platform: libPlatform || undefined,
         linked: libLinked || undefined,
         channelResult: libChannelResult || undefined,
@@ -242,7 +241,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
 
   const { data: serverRules } = useQuery({
     queryKey: ['quark-settings'],
-    queryFn: () => novelApi.getQuarkSettings(),
+    queryFn: () => quarkApi.getQuarkSettings(),
     enabled: activeTab === 'settings' || activeTab === 'config',
   });
 
@@ -259,7 +258,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
 
   const { data: templates = [], isLoading: tplLoading } = useQuery({
     queryKey: ['quark-import-templates'],
-    queryFn: () => novelApi.listImportTemplates(),
+    queryFn: () => quarkApi.listImportTemplates(),
     enabled: activeTab === 'templates' || activeTab === 'config',
   });
 
@@ -296,7 +295,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             </Button>
             <Button
               size="small"
-              onClick={() => history.push('/ali/quark/accounts')}
+              onClick={() => history.push('/quark/accounts')}
             >
               前往账号提报 / 交付导出
             </Button>
@@ -311,7 +310,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             void (async () => {
               setDistLoading(true);
               try {
-                const res = await novelApi.matchDistributionWorkbook(file);
+                const res = await quarkApi.matchDistributionWorkbook(file);
                 setDistFilename(res.filename);
                 setDistSummary(res.summary);
                 setDistRows(res.rows);
@@ -348,7 +347,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 <Statistic
                   title="匹配成功"
                   value={distSummary.matchedRows}
-                  styles={{ content: { color: '#059669' } }}
+                  styles={{ content: { color: token.green8 } }}
                 />
               </Col>
               <Col xs={12} sm={4}>
@@ -358,14 +357,14 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 <Statistic
                   title="审核通过"
                   value={distSummary.approvedRows}
-                  styles={{ content: { color: '#2563eb' } }}
+                  styles={{ content: { color: token.blue8 } }}
                 />
               </Col>
               <Col xs={12} sm={4}>
                 <Statistic
                   title="审核不通过"
                   value={distSummary.rejectedRows}
-                  styles={{ content: { color: '#dc2626' } }}
+                  styles={{ content: { color: token.red8 } }}
                 />
               </Col>
               <Col xs={12} sm={4}>
@@ -375,7 +374,9 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                   styles={{
                     content: {
                       color:
-                        distSummary.conflictRows > 0 ? '#d97706' : '#64748b',
+                        distSummary.conflictRows > 0
+                          ? token.gold9
+                          : token.colorTextSecondary,
                     },
                   }}
                 />
@@ -428,7 +429,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               gap={12}
               style={{
                 padding: '12px 16px',
-                background: '#f8fafc',
+                background: token.colorFillQuaternary,
                 borderRadius: 10,
               }}
             >
@@ -440,7 +441,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                   onClick={async () => {
                     setDistLoading(true);
                     try {
-                      const b = await novelApi.confirmDistributionBatch({
+                      const b = await quarkApi.confirmDistributionBatch({
                         filename: distFilename,
                         rows: distRows,
                         overrideIds,
@@ -646,7 +647,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                   void (async () => {
                     setHistUploading(true);
                     try {
-                      const b = await novelApi.uploadQuarkAccountsWorkbook({
+                      const b = await quarkApi.uploadQuarkAccountsWorkbook({
                         file,
                         kind: 'HISTORY',
                         orgId: 1,
@@ -922,8 +923,8 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                     height: '100%',
                     padding: '10px 12px',
                     borderRadius: 10,
-                    background: '#f8fafc',
-                    border: '1px solid #f1f5f9',
+                    background: token.colorFillQuaternary,
+                    border: `1px solid ${token.colorSplit}`,
                   }}
                 >
                   <Statistic
@@ -940,8 +941,8 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                     height: '100%',
                     padding: '10px 12px',
                     borderRadius: 10,
-                    background: '#f0fdf4',
-                    border: '1px solid #dcfce7',
+                    background: token.green1,
+                    border: `1px solid ${token.green3}`,
                   }}
                 >
                   <Statistic
@@ -958,8 +959,8 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                     height: '100%',
                     padding: '10px 12px',
                     borderRadius: 10,
-                    background: '#eff6ff',
-                    border: '1px solid #dbeafe',
+                    background: token.blue1,
+                    border: `1px solid ${token.blue3}`,
                   }}
                 >
                   <Statistic
@@ -976,14 +977,18 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               style={{
                 padding: '12px 14px',
                 borderRadius: 10,
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
+                background: token.colorFillQuaternary,
+                border: `1px solid ${token.colorBorderSecondary}`,
               }}
             >
               <Text strong style={{ display: 'block', marginBottom: 8 }}>
                 三级匹配与输出规则说明
               </Text>
-              <Flex vertical gap={6} style={{ fontSize: 13, color: '#475569' }}>
+              <Flex
+                vertical
+                gap={6}
+                style={{ fontSize: 13, color: token.colorTextSecondary }}
+              >
                 <div>
                   1. <b>URL 规范化匹配</b>：自动剥离主页链接 `?`
                   后追踪参数，比对全局规范主页。
@@ -1223,7 +1228,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 onClick={async () => {
                   setRulesSaving(true);
                   try {
-                    await novelApi.saveQuarkSettings(rulesForm);
+                    await quarkApi.saveQuarkSettings(rulesForm);
                     message.success('账号准入阈值规则已保存');
                     await queryClient.invalidateQueries({
                       queryKey: ['quark-settings'],
@@ -1277,8 +1282,8 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 style={{
                   padding: '10px 12px',
                   borderRadius: 8,
-                  background: '#f8fafc',
-                  border: '1px solid #f1f5f9',
+                  background: token.colorFillQuaternary,
+                  border: `1px solid ${token.colorSplit}`,
                 }}
               >
                 <Text style={{ fontSize: 13 }}>{item.label}</Text>
@@ -1297,10 +1302,10 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               style={{
                 padding: '10px 12px',
                 borderRadius: 8,
-                background: '#f0fdf4',
-                border: '1px solid #dcfce7',
+                background: token.green1,
+                border: `1px solid ${token.green3}`,
                 fontSize: 12.5,
-                color: '#166534',
+                color: token.green8,
                 lineHeight: 1.6,
               }}
             >
@@ -1349,7 +1354,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 key="reset"
                 title="确认恢复为系统初始表头模板？"
                 onConfirm={async () => {
-                  await novelApi.resetImportTemplate(tpl.kind);
+                  await quarkApi.resetImportTemplate(tpl.kind);
                   message.success('已恢复默认模板');
                   await queryClient.invalidateQueries({
                     queryKey: ['quark-import-templates'],
@@ -1420,7 +1425,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               onClick={async () => {
                 setRulesSaving(true);
                 try {
-                  await novelApi.saveQuarkSettings(rulesForm);
+                  await quarkApi.saveQuarkSettings(rulesForm);
                   message.success('账号准入阈值规则已保存');
                   await queryClient.invalidateQueries({
                     queryKey: ['quark-settings'],
@@ -1465,8 +1470,8 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                   style={{
                     padding: '10px 12px',
                     borderRadius: 10,
-                    background: '#f8fafc',
-                    border: '1px solid #f1f5f9',
+                    background: token.colorFillQuaternary,
+                    border: `1px solid ${token.colorSplit}`,
                   }}
                 >
                   <Flex
@@ -1551,7 +1556,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
         style={{ marginBottom: 12 }}
       >
         <Space wrap size={10} align="center">
-          <QuarkPillTrack<'history' | 'library'>
+          <FilterTabs<'history' | 'library'>
             nowrap
             value={databankTab}
             showCounts={false}
@@ -1623,7 +1628,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 void (async () => {
                   setHistUploading(true);
                   try {
-                    const b = await novelApi.uploadQuarkAccountsWorkbook({
+                    const b = await quarkApi.uploadQuarkAccountsWorkbook({
                       file,
                       kind: 'HISTORY',
                       orgId: 1,
@@ -1661,7 +1666,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 void (async () => {
                   setLibUploading(true);
                   try {
-                    const b = await novelApi.importQuarkCustomerFile(file);
+                    const b = await quarkApi.importQuarkCustomerFile(file);
                     message.success(
                       `客户授权表同步完成：命中 ${b.matched} 条，待认领 ${b.createdCount} 条`,
                     );
@@ -1720,7 +1725,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             gap={10}
             style={{
               padding: '10px 0 12px',
-              borderTop: '1px solid #f1f5f9',
+              borderTop: `1px solid ${token.colorSplit}`,
             }}
           >
             <Space wrap size={8}>
@@ -1866,7 +1871,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             gap={10}
             style={{
               padding: '10px 0 12px',
-              borderTop: '1px solid #f1f5f9',
+              borderTop: `1px solid ${token.colorSplit}`,
             }}
           >
             <Space wrap size={8}>
@@ -2038,7 +2043,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             styles={{ body: { padding: '12px 18px' } }}
             style={{ marginBottom: 16, borderRadius: 12 }}
           >
-            <QuarkPillTrack
+            <FilterTabs
               value={tab}
               showCounts={false}
               items={[
@@ -2233,7 +2238,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               }
               setTplSaving(true);
               try {
-                const res = await novelApi.publishImportTemplate(
+                const res = await quarkApi.publishImportTemplate(
                   editingTpl.kind,
                   trimmedCols,
                   tplFile,
@@ -2260,7 +2265,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 showUploadList={false}
                 beforeUpload={(f) => {
                   void (async () => {
-                    const res = await novelApi.inspectImportTemplate(
+                    const res = await quarkApi.inspectImportTemplate(
                       editingTpl.kind,
                       f,
                     );

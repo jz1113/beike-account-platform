@@ -39,7 +39,7 @@ test('API access fills the details pane with a bordered card and a bottom action
   await expect(overview.getByRole('heading', { name: provider.name, exact: true })).toBeVisible();
   const cardTitle = overview.getByRole('heading', { name: '接入模型，开始创作' });
   const primaryColor = await cardTitle.evaluate(element => getComputedStyle(element).color);
-  await expect(settings.getByText('全局设置', { exact: true })).toHaveCSS('color', primaryColor);
+  await expect(settings.getByText('设置', { exact: true })).toHaveCSS('color', primaryColor);
   await expect(settings.getByRole('heading', { name: 'API 接入', exact: true })).toHaveCSS('color', primaryColor);
   await expect(settings.getByRole('button', { name: 'API 接入', exact: true })).toHaveCSS('color', primaryColor);
   await expect(providerOption).toHaveCSS('color', primaryColor);
@@ -96,6 +96,47 @@ test('API access fills the details pane with a bordered card and a bottom action
   await expect(settings.getByRole('button', { name: /千问创作/ }).getByRole('img', { name: 'Qwen', exact: true })).toBeVisible();
 });
 
+test('Gemini and Anthropic gateways take a manual address and clear the previous channel credential', async ({ page }) => {
+  await page.setViewportSize({ width: 1220, height: 790 });
+  await page.goto('/settings');
+  const settings = page.getByRole('dialog', { name: '设置', exact: true });
+  await settings.getByRole('button', { name: 'API 接入', exact: true }).click();
+
+  for (const [providerType, catalogPath] of [['gemini', '/v1beta/models'], ['anthropic', '/v1/models']]) {
+    await settings.getByRole('button', { name: '添加服务商', exact: true }).click();
+    const presets = settings.getByRole('combobox', { name: '从服务商预设填写' });
+    await expect(presets.locator('option[value="Anthropic"], option[value="Google Gemini"]')).toHaveCount(0);
+    await presets.selectOption('OpenAI');
+    const form = settings.locator('form').filter({ has: page.getByRole('combobox', { name: '服务商类型' }) });
+    const address = form.getByPlaceholder('https://...', { exact: true });
+    const key = form.getByPlaceholder('可选，可在添加后配置');
+    const save = form.getByRole('button', { name: '创建并保存' });
+    const protocol = form.getByRole('combobox', { name: '服务商类型' });
+    await expect(address).toHaveValue('https://api.openai.com');
+    await key.fill('fixture-previous-channel');
+    await protocol.selectOption('custom');
+    await expect(address).toHaveValue('https://api.openai.com');
+    await expect(key).toHaveValue('fixture-previous-channel');
+    await protocol.selectOption(providerType);
+    await expect(address).toHaveValue('');
+    await expect(key).toHaveValue('');
+    await expect(save).toBeDisabled();
+
+    const name = `自定义网关 ${providerType}`;
+    const baseUrl = `https://${providerType}.gateway.example`;
+    await form.getByPlaceholder('例如：Comfly 网关 / OpenAI').fill(name);
+    await address.fill(baseUrl);
+    await save.click();
+    await expect(settings.getByRole('region', { name, exact: true })).toBeVisible();
+    const saved = await page.evaluate(name => {
+      const rows: { name: string; apiKey: string; providerType: string; baseUrl: string; catalogPath: string }[]
+        = JSON.parse(localStorage.getItem('beike_api_providers_v2') || '[]');
+      return rows.find(row => row.name === name);
+    }, name);
+    expect(saved).toMatchObject({ name, providerType, baseUrl, catalogPath, apiKey: '' });
+  }
+});
+
 test('API access logos use white tiles across themes and views', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   await page.goto('/settings');
@@ -130,9 +171,11 @@ test('API access logos use white tiles across themes and views', async ({ page }
       expect(await detail.locator('..').evaluate(element => parseFloat(getComputedStyle(element).width))).toBeCloseTo(2.75 * rem, 1);
     }
     const extension = nav.getByRole('button', { name: '万邦电商采集' });
-    await expect(extension.locator('svg').locator('..')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    const logo = extension.getByRole('img', { name: 'OneBound' });
+    await expect.poll(() => logo.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBeGreaterThan(0);
+    await expect(logo.locator('..')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
     await extension.click();
-    await expect(settings.locator('.settings-service-identity svg').locator('..')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
+    await expect(settings.locator('.settings-service-identity').getByRole('img', { name: 'OneBound' }).locator('..')).toHaveCSS('background-color', 'rgb(255, 255, 255)');
   }
 });
 
@@ -258,7 +301,7 @@ test('platform compute fills the details pane and keeps key binding usable on a 
   }));
   await page.route('**/api/relay/catalog', route => route.fulfill({
     json: {
-      pointsPerYuan: 10,
+      success: true, pointsPerYuan: 10,
       items: [
         { modelId: 'gpt-6-luna', name: '测试文本模型', modality: 'multimodal' },
         { modelId: 'gpt-image-2.6-sunburst', name: '测试图像模型', modality: 'image' },
@@ -270,7 +313,7 @@ test('platform compute fills the details pane and keeps key binding usable on a 
     const { key } = route.request().postDataJSON();
     if (key !== fixtureKey) return route.fulfill({ status: 400, json: { error: '测试密钥无效' } });
     hasActiveKey = true;
-    return route.fulfill({ json: { activeKey: { keyPrefix: 'sk-bk-test…' } } });
+    return route.fulfill({ json: { success: true, activeKey: { keyPrefix: 'sk-bk-test…' } } });
   });
   await page.addInitScript(() => localStorage.setItem('beike_theme', 'dark'));
   await page.setViewportSize({ width: 1290, height: 850 });
@@ -287,7 +330,7 @@ test('platform compute fills the details pane and keeps key binding usable on a 
   await expect(steps).toHaveCount(3);
   await expect(steps.nth(0)).toContainText('向管理员领取');
   await expect(steps.nth(1)).toContainText('在下方验证并绑定');
-  await expect(steps.nth(2)).toContainText('切到「云图」');
+  await expect(steps.nth(2)).toContainText('切到「平台算力」');
   await expectCardToFillPane(card);
 
   await page.setViewportSize({ width: 390, height: 650 });
@@ -354,8 +397,12 @@ for (const alreadyConfigured of [true, false]) {
     const trigger = page.locator('[data-gen-dropdown-type="model"]:visible');
     await trigger.click();
     const menu = page.getByRole('dialog', { name: '选择绘图模型', exact: true });
-    await menu.getByRole('button', { name: '官渠', exact: true }).click();
-    await menu.getByRole('button', { name: '千问创作', exact: true }).click();
+    await menu.getByRole('button', { name: '自配', exact: true }).click();
+    if (alreadyConfigured) {
+      await expect(menu.getByRole('group', { name: '服务商筛选' })).toHaveCount(0);
+    } else {
+      await menu.getByRole('button', { name: '千问创作', exact: true }).click();
+    }
     const model = menu.locator('[role="button"][title]').and(menu.getByTitle(/\nqwen-image-3\.0-pro(?: · |\n|$)/));
     await expect(model).toBeVisible();
     await model.click();

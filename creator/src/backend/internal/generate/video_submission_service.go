@@ -84,11 +84,7 @@ func claimVideoSubmissionWithRoute(ctx context.Context, cfg config.Config, works
 	return row, nil
 }
 
-func lookupVideoSubmission(cfg config.Config, r *http.Request, key string) (videoSubmission, error) {
-	return lookupVideoSubmissionInput(r.Context(), cfg, MediaInputFrom(r), key)
-}
-
-func lookupVideoSubmissionInput(ctx context.Context, cfg config.Config, input MediaInput, key string) (videoSubmission, error) {
+func lookupVideoSubmission(ctx context.Context, cfg config.Config, key string) (videoSubmission, error) {
 	store, err := openGenerationStore(cfg)
 	if err != nil {
 		return videoSubmission{}, err
@@ -165,7 +161,7 @@ func pollVideoSubmissionResultInput(ctx context.Context, cfg config.Config, inpu
 		return http.StatusBadRequest, map[string]any{"success": false, "error": "任务标识无效"}
 
 	}
-	row, err := lookupVideoSubmissionInput(ctx, cfg, input, key)
+	row, err := lookupVideoSubmission(ctx, cfg, key)
 	if err == nil && !row.found && input.Query.Get("closeMissing") == "true" {
 		row, err = closeMissingVideoSubmission(ctx, cfg, httpx.WorkspaceIn(ctx), key)
 	}

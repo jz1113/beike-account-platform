@@ -33,6 +33,7 @@ type statusBreakdownRow struct {
 }
 
 type migrationReport struct {
+	TargetConflict    string               `json:"targetConflict,omitempty"`
 	Mode              string               `json:"mode"`
 	CheckedAt         string               `json:"checkedAt"`
 	SourceReadOnly    bool                 `json:"sourceReadOnly"`
@@ -43,7 +44,6 @@ type migrationReport struct {
 	UploadFilesTotal  int                  `json:"uploadFilesTotal"`
 	UploadBytesTotal  int64                `json:"uploadBytesTotal"`
 	MissingImportFile int                  `json:"missingImportFiles"`
-	AuthScreenshots   map[string]int64     `json:"authScreenshots"`
 	AllTablesMatched  bool                 `json:"allTablesMatched"`
 	ElapsedSeconds    float64              `json:"elapsedSeconds"`
 }
@@ -62,7 +62,7 @@ func main() {
 	targetPG := flag.String("target-pg", "", "新平台 PostgreSQL 连接串（默认读取 TARGET_PG 或 DATABASE_URL，apply 模式写入）")
 	sourceFiles := flag.String("source-files", "/srv/beike-platform/app", "旧夸克上传附件目录（只读巡检）")
 	targetDataDir := flag.String("target-data-dir", "/mnt/data/beike-aigc/data", "新平台 DATA_DIR")
-	mode := flag.String("mode", "dry-run", "运行模式：dry-run（纯只读验证）或 apply（向目标库执行全量试迁/增量更新+对账）")
+	mode := flag.String("mode", "dry-run", "运行模式：dry-run（纯只读验证）或 apply（向目标库补录数据并对账，账号冲突须先核对）")
 	reportOut := flag.String("report", "", "可选 JSON 报告输出路径")
 	flag.Parse()
 
@@ -93,7 +93,7 @@ func main() {
 		log.Fatalf("连通源库失败: %v", err)
 	}
 
-	roTx, err := srcDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	roTx, err := srcDB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		log.Fatalf("开启源库只读快照事务失败: %v", err)
 	}
@@ -105,13 +105,12 @@ func main() {
 	}
 
 	rep := migrationReport{
-		Mode:            *mode,
-		CheckedAt:       time.Now().Format(time.RFC3339),
-		SourceReadOnly:  true,
-		AuthScreenshots: map[string]int64{},
+		Mode:           *mode,
+		CheckedAt:      time.Now().Format(time.RFC3339),
+		SourceReadOnly: true,
 	}
 
-	// 1. 只读统计源库 18 张业务表行数与上传附件巡检
+	// 1. 只读统计源库 21 张业务表行数与上传附件巡检
 	pairs := [][2]string{
 		{"organizations", "quark_orgs"},
 		{"groups", "quark_groups"},
@@ -148,7 +147,7 @@ func main() {
 		})
 	}
 
-	// 巡检用户映射preview
+	// 巡检用户映射
 	uRows, err := roTx.QueryContext(ctx, `
 		SELECT u.id, u.org_id, COALESCE(u.group_id,0), u.username, u.nickname, u.role, COALESCE(o.name,'')
 		FROM users u LEFT JOIN organizations o ON o.id = u.org_id ORDER BY u.id ASC`)
@@ -165,21 +164,11 @@ func main() {
 		rep.UsersMapped = append(rep.UsersMapped, fmt.Sprintf("id=%d %s(%s) -> username=%s role=%s biz=%s dept=%s orgId=%d grpId=%d",
 			id, uname, role, mUname, mRole, mBiz, mDept, mapOrgID(id, orgID), mapGroupID(id, orgID, groupID)))
 	}
-	uRows.Close()
-
-	// 巡检授权截图来源分布
-	var emptyShot, httpShot, localShot int64
-	if err := roTx.QueryRowContext(ctx, `
-		SELECT
-		  COALESCE(SUM(CASE WHEN screenshot_key = '' THEN 1 ELSE 0 END), 0),
-		  COALESCE(SUM(CASE WHEN screenshot_key LIKE 'http%' THEN 1 ELSE 0 END), 0),
-		  COALESCE(SUM(CASE WHEN screenshot_key <> '' AND screenshot_key NOT LIKE 'http%' THEN 1 ELSE 0 END), 0)
-		FROM quark_authorizations`).Scan(&emptyShot, &httpShot, &localShot); err != nil {
-		log.Fatalf("统计截图分布失败: %v", err)
+	if err := uRows.Err(); err != nil {
+		uRows.Close()
+		log.Fatalf("读取迁移快照失败: %v", err)
 	}
-	rep.AuthScreenshots["empty"] = emptyShot
-	rep.AuthScreenshots["external_http"] = httpShot
-	rep.AuthScreenshots["local_object"] = localShot
+	uRows.Close()
 
 	// 巡检附件目录可读性与 imports.blob_path 命中率
 	if *sourceFiles != "" {
@@ -211,29 +200,30 @@ func main() {
 						}
 					}
 				}
+				if err := bRows.Err(); err != nil {
+					bRows.Close()
+					log.Fatalf("读取迁移快照失败: %v", err)
+				}
 				bRows.Close()
 			}
 		}
 	}
 
 	if *mode == "dry-run" {
+		if explicitTarget := firstNonEmpty(*targetPG, os.Getenv("TARGET_PG")); explicitTarget != "" {
+			if err := checkMigrationTarget(ctx, roTx, explicitTarget); err != nil {
+				rep.TargetConflict = err.Error()
+				rep.ElapsedSeconds = time.Since(started).Seconds()
+				printAndSaveReport(rep, *reportOut)
+				log.Fatalf("目标预检失败: %v", err)
+			}
+		}
 		rep.ElapsedSeconds = time.Since(started).Seconds()
 		printAndSaveReport(rep, *reportOut)
 		return
 	}
 
 	// ==================== apply 模式：向隔离新库写入并严格逐表对账 ====================
-	// 先通过 store.NewWithConfig 自动完成目标库建表、索引与平滑迁移
-	st, err := store.NewWithConfig(store.Config{
-		DatabaseURL:  dstDSN,
-		DataDir:      *targetDataDir,
-		MaxOpenConns: 16,
-	})
-	if err != nil {
-		log.Fatalf("初始化新平台目标库 Schema 失败: %v", err)
-	}
-	st.Close()
-
 	dstDB, err := sql.Open("pgx", dstDSN)
 	if err != nil {
 		log.Fatalf("连接目标库失败: %v", err)
@@ -243,61 +233,59 @@ func main() {
 		log.Fatalf("连通目标库失败: %v", err)
 	}
 
-	log.Println("[1/7] 迁移基础机构、分组、用户、规则与导入模板...")
-	if err := migrateBaseTables(ctx, roTx, dstDB); err != nil {
-		log.Fatalf("迁移基础表失败: %v", err)
+	// 同一实例、数据库的不同连接串也必须在初始化目标表前拒绝。
+	const identitySQL = `SELECT current_database(), COALESCE(inet_server_addr()::text, ''), current_setting('port'), EXTRACT(EPOCH FROM pg_postmaster_start_time())::text`
+	var sourceID, targetID [4]string
+	if err := roTx.QueryRowContext(ctx, identitySQL).Scan(&sourceID[0], &sourceID[1], &sourceID[2], &sourceID[3]); err != nil {
+		log.Fatalf("无法辨认源库: %v", err)
+	}
+	if err := dstDB.QueryRowContext(ctx, identitySQL).Scan(&targetID[0], &targetID[1], &targetID[2], &targetID[3]); err != nil {
+		log.Fatalf("无法辨认目标库: %v", err)
+	}
+	if srcDSN == dstDSN || sourceID[0] == targetID[0] && sourceID[2] == targetID[2] && sourceID[3] == targetID[3] {
+		log.Fatal("源库与目标库相同，取消迁移")
 	}
 
-	log.Println("[2/7] 迁移导入批次 quark_imports...")
-	if err := migrateImports(ctx, roTx, dstDB); err != nil {
-		log.Fatalf("迁移 imports 失败: %v", err)
+	var emptyBeforeInit bool
+	if err := dstDB.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM pg_class WHERE relnamespace=current_schema()::regnamespace AND relkind IN ('r','p'))`).Scan(&emptyBeforeInit); err != nil {
+		log.Fatalf("识别目标库失败: %v", err)
 	}
-
-	log.Println("[3/7] 流式迁移原始提报行 quark_source_rows...")
-	if err := migrateSourceRows(ctx, roTx, dstDB); err != nil {
-		log.Fatalf("迁移 source_rows 失败: %v", err)
-	}
-
-	log.Println("[4/7] 流式迁移账号池 quark_accounts...")
-	if err := migrateAccounts(ctx, roTx, dstDB); err != nil {
-		log.Fatalf("迁移 accounts 失败: %v", err)
-	}
-
-	log.Println("[5/7] 流式迁移全局查重键 quark_dedup_keys...")
-	if err := migrateDedupKeys(ctx, roTx, dstDB); err != nil {
-		log.Fatalf("迁移 dedup_keys 失败: %v", err)
-	}
-
-	log.Println("[6/7] 流式迁移终审、导出、分发、评级校准数据...")
-	if err := migrateReviewExportDist(ctx, roTx, dstDB); err != nil {
-		log.Fatalf("迁移终审/导出/分发失败: %v", err)
-	}
-
-	log.Println("[7/7] 迁移夸克授权链与高价值账号池...")
-	if err := migrateQuarkAuthAndHV(ctx, roTx, dstDB); err != nil {
-		log.Fatalf("迁移夸克授权/高价值表失败: %v", err)
-	}
-
-	// 推进全部 BIGSERIAL 自增序列
-	serialTables := []string{
-		"users", "quark_orgs", "quark_groups", "quark_imports",
-		"quark_source_rows", "quark_accounts", "quark_account_reviews", "quark_exports",
-		"quark_distribution_batches", "quark_customer_edits", "quark_authorizations",
-		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
-		"quark_batches",
-	}
-	for _, tbl := range serialTables {
-		_, err := dstDB.ExecContext(ctx, `SELECT setval(pg_get_serial_sequence('`+tbl+`', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM `+tbl+`), 1), true)`)
+	if emptyBeforeInit {
+		st, err := store.NewWithConfig(store.Config{DatabaseURL: dstDSN, DataDir: *targetDataDir, MaxOpenConns: 16})
 		if err != nil {
-			log.Fatalf("同步序列 %s 失败: %v", tbl, err)
+			log.Fatalf("初始化新平台目标库失败: %v", err)
 		}
+		if err := st.Close(); err != nil {
+			log.Fatal(err)
+		}
+	}
+	dst, err := dstDB.BeginTx(ctx, nil)
+	if err != nil {
+		log.Fatalf("开启目标迁移事务失败: %v", err)
+	}
+	defer dst.Rollback()
+	writer := &migrationTarget{tx: dst}
+	if emptyBeforeInit {
+		// 新建库只包含 Store 刚生成的两个占位行；在同一事务中用源业务记录初始化。
+		if _, err := dst.ExecContext(ctx, `DELETE FROM quark_orgs WHERE id=1 AND name='贝壳'`); err != nil {
+			log.Fatal(err)
+		}
+		if _, err := dst.ExecContext(ctx, `DELETE FROM quark_settings WHERE id=1`); err != nil {
+			log.Fatal(err)
+		}
+	}
+	if err := migrateBusinessTables(ctx, roTx, writer, emptyBeforeInit); err != nil {
+		rep.TargetConflict = err.Error()
+		_ = dst.Rollback()
+		printAndSaveReport(rep, *reportOut)
+		log.Fatalf("迁移未提交: %v", err)
 	}
 
 	// 逐表精确对账
 	allOK := true
 	for i := range rep.Tables {
 		var tCnt int64
-		if err := dstDB.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+rep.Tables[i].TargetTable).Scan(&tCnt); err != nil {
+		if err := dst.QueryRowContext(ctx, `SELECT COUNT(*) FROM `+rep.Tables[i].TargetTable).Scan(&tCnt); err != nil {
 			log.Fatalf("统计目标表 %s 失败: %v", rep.Tables[i].TargetTable, err)
 		}
 		rep.Tables[i].TargetCount = tCnt
@@ -314,17 +302,37 @@ func main() {
 	rep.AllTablesMatched = allOK
 
 	// 校验 accounts vs quark_accounts 状态分布一致性
-	statusDistOK, breakdown, err := verifyAccountStatusBreakdown(ctx, roTx, dstDB)
+	statusDistOK, breakdown, err := verifyAccountStatusBreakdown(ctx, roTx, dst)
 	if err != nil {
 		log.Fatalf("核验账号状态分布失败: %v", err)
 	}
 	rep.StatusBreakdown = breakdown
 	rep.StatusDistMatched = statusDistOK
 	rep.ElapsedSeconds = time.Since(started).Seconds()
-	printAndSaveReport(rep, *reportOut)
 	if !allOK || !statusDistOK {
+		_ = dst.Rollback()
+		printAndSaveReport(rep, *reportOut)
 		log.Fatalf("迁移对账未全部通过（allTablesMatched=%v, statusDistMatched=%v），请核查上述不匹配项！", allOK, statusDistOK)
 	}
+	// 推进全部 BIGSERIAL 自增序列
+	serialTables := []string{
+		"users", "quark_orgs", "quark_groups", "quark_imports",
+		"quark_source_rows", "quark_accounts", "quark_account_reviews", "quark_exports",
+		"quark_distribution_batches", "quark_customer_edits", "quark_authorizations",
+		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
+		"quark_batches",
+	}
+	for _, tbl := range serialTables {
+		_, err := dst.ExecContext(ctx, `WITH seq AS (SELECT pg_get_serial_sequence('`+tbl+`','id')::regclass AS name), top AS (SELECT MAX(id) AS id FROM `+tbl+`) SELECT setval(name, id, true) FROM seq, top WHERE id > COALESCE(pg_sequence_last_value(name),0)`)
+		if err != nil {
+			log.Fatalf("同步序列 %s 失败: %v", tbl, err)
+		}
+	}
+
+	if err := dst.Commit(); err != nil {
+		log.Fatalf("提交目标库迁移失败: %v", err)
+	}
+	printAndSaveReport(rep, *reportOut)
 }
 
 func mapOrgID(userID, orgID int64) int64 {
@@ -342,7 +350,7 @@ func mapGroupID(userID, orgID, groupID int64) int64 {
 }
 
 func mapUserFields(id, orgID int64, uname, nick, srcRole, orgName string) (username, role, bizLine, deptCode, projScopes string) {
-	if id == 2 || (uname == "18354116822" && nick == "金卓") {
+	if id == 2 && uname == "18354116822" && nick == "金卓" && orgID == 1 && srcRole == "SUPER_ADMIN" {
 		return "金卓", "admin", "ALL", "platform", "*"
 	}
 	if orgID == 1 && srcRole == "SUPER_ADMIN" {
@@ -354,7 +362,19 @@ func mapUserFields(id, orgID int64, uname, nick, srcRole, orgName string) (usern
 	return uname, "biz_uploader", "quark_supplier", "supplier", "quark_account"
 }
 
-func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+func migrateBusinessTables(ctx context.Context, src *sql.Tx, dst *migrationTarget, fresh bool) error {
+	if err := migrateBaseTables(ctx, src, dst, fresh); err != nil {
+		return err
+	}
+	for _, step := range []func(context.Context, *sql.Tx, *migrationTarget) error{migrateImports, migrateSourceRows, migrateAccounts, migrateDedupKeys, migrateReviewExportDist, migrateQuarkAuthAndHV} {
+		if err := step(ctx, src, dst); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *migrationTarget, emptyBeforeInit bool) error {
 	// 1. organizations -> quark_orgs
 	rows, err := src.QueryContext(ctx, `
 		SELECT id, name, kind, CASE WHEN active THEN 1 ELSE 0 END, (EXTRACT(EPOCH FROM created_at)*1000)::bigint
@@ -369,16 +389,17 @@ func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			rows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_orgs (id, name, kind, biz_line, project_scopes, active, created_at)
-			VALUES ($1, $2, $3, 'quark_account', 'quark_account', $4, $5)
-			ON CONFLICT (id) DO UPDATE SET
-				name = EXCLUDED.name, kind = EXCLUDED.kind, biz_line = EXCLUDED.biz_line,
-				project_scopes = EXCLUDED.project_scopes, active = EXCLUDED.active, created_at = EXCLUDED.created_at`,
-			id, name, kind, active, createdAt); err != nil {
+		if err := dst.row(ctx, "quark_orgs",
+			`id, name, kind, biz_line, project_scopes, active, created_at`,
+			id, name, kind, "quark_account", "quark_account", active, createdAt,
+		); err != nil {
 			rows.Close()
 			return err
 		}
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return err
 	}
 	rows.Close()
 
@@ -395,20 +416,29 @@ func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			gRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_groups (id, org_id, name, created_at)
-			VALUES ($1, $2, $3, $4)
-			ON CONFLICT (id) DO UPDATE SET org_id = EXCLUDED.org_id, name = EXCLUDED.name`,
-			id, orgID, name, nowMs); err != nil {
+		if err := dst.row(ctx, "quark_groups",
+			`id, org_id, name, created_at`,
+			id, orgID, name, nowMs,
+		); err != nil {
 			gRows.Close()
 			return err
 		}
 	}
+	if err := gRows.Err(); err != nil {
+		gRows.Close()
+		return err
+	}
 	gRows.Close()
 
-	// 3. users -> users (先规避 seedIfEmpty 在 id=1 插入的默认占位账号金卓与源 id=2 金卓重名)
-	if _, err := dst.ExecContext(ctx, `DELETE FROM users WHERE username = '金卓' AND id <> 2`); err != nil {
+	// 只允许移除本次建空库所生成的占位管理员；已经投入使用的目标账号必须保留。
+	var hasMappedAdmin bool
+	if err := src.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id=2 AND org_id=1 AND username='18354116822' AND nickname='金卓' AND role='SUPER_ADMIN')`).Scan(&hasMappedAdmin); err != nil {
 		return err
+	}
+	if emptyBeforeInit && hasMappedAdmin && !dst.checkOnly {
+		if _, err := dst.tx.ExecContext(ctx, `DELETE FROM users WHERE username = '金卓' AND id = 1 AND last_login_at = 0`); err != nil {
+			return err
+		}
 	}
 	uRows, err := src.QueryContext(ctx, `
 		SELECT u.id, u.org_id, COALESCE(u.group_id,0), u.username, u.nickname, u.password_hash, u.role,
@@ -428,6 +458,11 @@ func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			return err
 		}
 		mUname, mRole, mBiz, mDept, mScopes := mapUserFields(id, orgID, uname, nick, srcRole, orgName)
+		if id == 2 && mRole != "admin" {
+			uRows.Close()
+			return fmt.Errorf("旧库成员映射与预期平台管理员身份不符，取消迁移")
+		}
+
 		phone := ""
 		dept := orgName
 		title := "提报人"
@@ -441,26 +476,18 @@ func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 		} else if mRole == "biz_lead" {
 			title = "机构管理员"
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO users (
-				id, username, password, salt, nickname, email, phone, department, title,
-				avatar_color, bio, role, biz_line, dept_code, project_scopes, org_id, group_id,
-				status, token_version, must_change_pwd, last_login_at, created_at
-			) VALUES ($1,$2,$3,'',$4,'',$5,$6,$7,'#1677ff','',$8,$9,$10,$11,$12,$13,$14,0,$15,0,$16)
-			ON CONFLICT (id) DO UPDATE SET
-				username = EXCLUDED.username, password = EXCLUDED.password, salt = '',
-				nickname = EXCLUDED.nickname, phone = EXCLUDED.phone, department = EXCLUDED.department,
-				title = EXCLUDED.title, role = EXCLUDED.role, biz_line = EXCLUDED.biz_line,
-				dept_code = EXCLUDED.dept_code, project_scopes = EXCLUDED.project_scopes,
-				org_id = EXCLUDED.org_id, group_id = EXCLUDED.group_id, status = EXCLUDED.status,
-				must_change_pwd = EXCLUDED.must_change_pwd, created_at = EXCLUDED.created_at`,
-			id, mUname, pwdHash, nick, phone, dept, title,
-			mRole, mBiz, mDept, mScopes, mapOrgID(id, orgID), mapGroupID(id, orgID, groupID),
-			status, mustPwd, createdAt,
+		if err := dst.row(ctx, "users",
+			`id, username, password, salt, nickname, email, phone, department, title, avatar_color, bio, role, biz_line, dept_code, project_scopes, org_id, group_id, status, token_version, must_change_pwd, last_login_at, created_at`,
+			id, mUname, pwdHash, "", nick, "", phone, dept, title, "#1677ff", "", mRole, mBiz, mDept, mScopes, mapOrgID(id, orgID), mapGroupID(id, orgID, groupID), status, 0, mustPwd, 0, createdAt,
 		); err != nil {
 			uRows.Close()
 			return err
 		}
+
+	}
+	if err := uRows.Err(); err != nil {
+		uRows.Close()
+		return err
 	}
 	uRows.Close()
 
@@ -471,15 +498,10 @@ func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 		FROM settings WHERE id = 1`).Scan(&sID, &dy, &xhs, &bili, &works); err != nil {
 		return err
 	}
-	if _, err := dst.ExecContext(ctx, `
-		INSERT INTO quark_settings (id, min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works)
-		VALUES ($1, $2, $3, $4, $5)
-		ON CONFLICT (id) DO UPDATE SET
-			min_followers_douyin = EXCLUDED.min_followers_douyin,
-			min_followers_xiaohongshu = EXCLUDED.min_followers_xiaohongshu,
-			min_followers_bilibili = EXCLUDED.min_followers_bilibili,
-			min_works = EXCLUDED.min_works`,
-		sID, dy, xhs, bili, works); err != nil {
+	if err := dst.row(ctx, "quark_settings",
+		`id, min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works`,
+		sID, dy, xhs, bili, works,
+	); err != nil {
 		return err
 	}
 
@@ -498,21 +520,19 @@ func migrateBaseTables(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			tRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_import_templates (kind, version, columns_json, workbook, updated_at)
-			VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT (kind, version) DO UPDATE SET
-				columns_json = EXCLUDED.columns_json, workbook = EXCLUDED.workbook, updated_at = EXCLUDED.updated_at`,
-			kind, ver, colsJSON, wb, updatedAt); err != nil {
+		if err := dst.row(ctx, "quark_import_templates",
+			`kind, version, columns_json, workbook, updated_at`,
+			kind, ver, colsJSON, wb, updatedAt,
+		); err != nil {
 			tRows.Close()
 			return err
 		}
 	}
 	tRows.Close()
-	return nil
+	return tRows.Err()
 }
 
-func migrateImports(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+func migrateImports(ctx context.Context, src *sql.Tx, dst *migrationTarget) error {
 	rows, err := src.QueryContext(ctx, `
 		SELECT i.id, i.org_id, COALESCE(i.group_id,0), i.actor_id, COALESCE(u.nickname,''),
 		       i.kind, i.filename, i.file_hash, i.state, i.total, i.accepted, i.rejected, i.duplicates, i.keys_added,
@@ -524,12 +544,6 @@ func migrateImports(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 	}
 	defer rows.Close()
 
-	tx, err := dst.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
 	for rows.Next() {
 		var id, orgID, groupID, actorID, total, acc, rej, dup, keysAdd, dy, xhs, bili, works, createdAt int64
 		var actorName, kind, fname, fhash, state, errMsg string
@@ -538,65 +552,17 @@ func migrateImports(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			&dy, &xhs, &bili, &works, &errMsg, &createdAt); err != nil {
 			return err
 		}
-		if _, err := tx.ExecContext(ctx, `
-			INSERT INTO quark_imports (
-				id, org_id, group_id, actor_id, actor_name, kind, filename, file_hash, state,
-				total, accepted, rejected, duplicates, keys_added,
-				min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works, error, created_at
-			) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20)
-			ON CONFLICT (id) DO UPDATE SET
-				org_id=EXCLUDED.org_id, group_id=EXCLUDED.group_id, actor_id=EXCLUDED.actor_id, actor_name=EXCLUDED.actor_name,
-				kind=EXCLUDED.kind, filename=EXCLUDED.filename, file_hash=EXCLUDED.file_hash, state=EXCLUDED.state,
-				total=EXCLUDED.total, accepted=EXCLUDED.accepted, rejected=EXCLUDED.rejected, duplicates=EXCLUDED.duplicates,
-				keys_added=EXCLUDED.keys_added, error=EXCLUDED.error, created_at=EXCLUDED.created_at`,
-			id, orgID, groupID, actorID, actorName, kind, fname, fhash, state,
-			total, acc, rej, dup, keysAdd, dy, xhs, bili, works, errMsg, createdAt); err != nil {
+		if err := dst.row(ctx, "quark_imports",
+			`id, org_id, group_id, actor_id, actor_name, kind, filename, file_hash, state, total, accepted, rejected, duplicates, keys_added, min_followers_douyin, min_followers_xiaohongshu, min_followers_bilibili, min_works, error, created_at`,
+			id, orgID, groupID, actorID, actorName, kind, fname, fhash, state, total, acc, rej, dup, keysAdd, dy, xhs, bili, works, errMsg, createdAt,
+		); err != nil {
 			return err
 		}
 	}
-	return tx.Commit()
+	return rows.Err()
 }
 
-func execBatchInsert(ctx context.Context, dst *sql.DB, tableCols, conflictClause string, colCount int, rowArgs [][]any) error {
-	if len(rowArgs) == 0 {
-		return nil
-	}
-	tx, err := dst.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-
-	var sb strings.Builder
-	sb.WriteString("INSERT INTO ")
-	sb.WriteString(tableCols)
-	sb.WriteString(" VALUES ")
-	args := make([]any, 0, len(rowArgs)*colCount)
-	p := 1
-	for i, r := range rowArgs {
-		if i > 0 {
-			sb.WriteByte(',')
-		}
-		sb.WriteByte('(')
-		for j := 0; j < colCount; j++ {
-			if j > 0 {
-				sb.WriteByte(',')
-			}
-			sb.WriteString(fmt.Sprintf("$%d", p))
-			p++
-			args = append(args, r[j])
-		}
-		sb.WriteByte(')')
-	}
-	sb.WriteByte(' ')
-	sb.WriteString(conflictClause)
-	if _, err := tx.ExecContext(ctx, sb.String(), args...); err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
-func migrateSourceRows(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+func migrateSourceRows(ctx context.Context, src *sql.Tx, dst *migrationTarget) error {
 	var lastID int64
 	for {
 		rows, err := src.QueryContext(ctx, `
@@ -622,20 +588,23 @@ func migrateSourceRows(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			batch = append(batch, []any{id, batchID, orgID, rowNo, rawJSON, platform, nick, accID, hp, urlKey, fol, "", cat, rep, outcome, reason})
 			lastID = id
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst,
-			`quark_source_rows (id, batch_id, org_id, row_no, raw_json, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, outcome, reason)`,
-			`ON CONFLICT (id) DO NOTHING`, 16, batch); err != nil {
+		if err := dst.batch(ctx, "quark_source_rows",
+			`id, batch_id, org_id, row_no, raw_json, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, outcome, reason`, batch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func migrateAccounts(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+func migrateAccounts(ctx context.Context, src *sql.Tx, dst *migrationTarget) error {
 	var lastID int64
 	for {
 		rows, err := src.QueryContext(ctx, `
@@ -684,33 +653,22 @@ func migrateAccounts(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			})
 			lastID = id
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst,
-			`quark_accounts (id, org_id, group_id, actor_id, batch_id, source_row_id, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, status, review_state, reason, customer_level, customer_audit_status, distribute_time, customer_reject_reason, customer_note, customer_manual, customer_manual_at, distributed_at, imported_at, created_at)`,
-			`ON CONFLICT (id) DO UPDATE SET
-				org_id = EXCLUDED.org_id,
-				group_id = EXCLUDED.group_id,
-				status = EXCLUDED.status,
-				review_state = EXCLUDED.review_state,
-				reason = EXCLUDED.reason,
-				customer_level = EXCLUDED.customer_level,
-				customer_audit_status = EXCLUDED.customer_audit_status,
-				distribute_time = EXCLUDED.distribute_time,
-				customer_reject_reason = EXCLUDED.customer_reject_reason,
-				customer_note = EXCLUDED.customer_note,
-				customer_manual = EXCLUDED.customer_manual,
-				customer_manual_at = EXCLUDED.customer_manual_at,
-				distributed_at = EXCLUDED.distributed_at`, 28, batch); err != nil {
+		if err := dst.batch(ctx, "quark_accounts", `id, org_id, group_id, actor_id, batch_id, source_row_id, platform, nickname, account_id, homepage, url_key, followers, works, category, reporter, status, review_state, reason, customer_level, customer_audit_status, distribute_time, customer_reject_reason, customer_note, customer_manual, customer_manual_at, distributed_at, imported_at, created_at`, batch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func migrateDedupKeys(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+func migrateDedupKeys(ctx context.Context, src *sql.Tx, dst *migrationTarget) error {
 	var lastP, lastK, lastV string
 	first := true
 	for {
@@ -741,23 +699,23 @@ func migrateDedupKeys(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
 			batch = append(batch, []any{p, k, v, srcRowID, expID, conf})
 			lastP, lastK, lastV = p, k, v
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst,
-			`quark_dedup_keys (platform, kind, key_val, source_row_id, export_id, confirmed)`,
-			`ON CONFLICT (platform, kind, key_val) DO UPDATE SET
-				source_row_id = EXCLUDED.source_row_id,
-				export_id = EXCLUDED.export_id,
-				confirmed = EXCLUDED.confirmed`, 6, batch); err != nil {
+		if err := dst.batch(ctx, "quark_dedup_keys",
+			`platform, kind, key_val, source_row_id, export_id, confirmed`, batch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *migrationTarget) error {
 	// account_reviews -> quark_account_reviews
 	var lastRevID int64
 	for {
@@ -780,13 +738,16 @@ func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *sql.DB) erro
 			batch = append(batch, []any{id, accID, orgID, actorID, revName, dec, note, createdAt})
 			lastRevID = id
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst,
-			`quark_account_reviews (id, account_id, org_id, actor_id, reviewer, decision, note, created_at)`,
-			`ON CONFLICT (id) DO NOTHING`, 8, batch); err != nil {
+		if err := dst.batch(ctx, "quark_account_reviews",
+			`id, account_id, org_id, actor_id, reviewer, decision, note, created_at`, batch); err != nil {
 			return err
 		}
 	}
@@ -808,19 +769,17 @@ func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *sql.DB) erro
 			expRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_exports (id, actor_id, actor_name, request_key, auto_confirm, note, accepted, rejected, org_name, content, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,'',$9,$10)
-			ON CONFLICT (id) DO UPDATE SET
-				auto_confirm = EXCLUDED.auto_confirm,
-				note = EXCLUDED.note,
-				accepted = EXCLUDED.accepted,
-				rejected = EXCLUDED.rejected,
-				content = EXCLUDED.content`,
-			id, actorID, actorName, reqKey, autoConf, note, acc, rej, content, createdAt); err != nil {
+		if err := dst.row(ctx, "quark_exports",
+			`id, actor_id, actor_name, request_key, auto_confirm, note, accepted, rejected, org_name, content, created_at`,
+			id, actorID, actorName, reqKey, autoConf, note, acc, rej, "", content, createdAt,
+		); err != nil {
 			expRows.Close()
 			return err
 		}
+	}
+	if err := expRows.Err(); err != nil {
+		expRows.Close()
+		return err
 	}
 	expRows.Close()
 
@@ -848,11 +807,16 @@ func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *sql.DB) erro
 			batch = append(batch, []any{eid, aid})
 			lastExpID, lastAccID = eid, aid
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst, `quark_export_items (export_id, account_id)`, `ON CONFLICT (export_id, account_id) DO NOTHING`, 2, batch); err != nil {
+		if err := dst.batch(ctx, "quark_export_items",
+			`export_id, account_id`, batch); err != nil {
 			return err
 		}
 	}
@@ -872,16 +836,17 @@ func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *sql.DB) erro
 			dRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_distribution_batches (id, actor_id, actor_name, filename, total, matched, synced, skipped_unexported, approved, rejected, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,0,$8,$9,$10)
-			ON CONFLICT (id) DO UPDATE SET
-				total = EXCLUDED.total, matched = EXCLUDED.matched, synced = EXCLUDED.synced,
-				approved = EXCLUDED.approved, rejected = EXCLUDED.rejected`,
-			id, actorID, actorName, filename, total, matched, synced, approved, rejected, createdAt); err != nil {
+		if err := dst.row(ctx, "quark_distribution_batches",
+			`id, actor_id, actor_name, filename, total, matched, synced, skipped_unexported, approved, rejected, created_at`,
+			id, actorID, actorName, filename, total, matched, synced, 0, approved, rejected, createdAt,
+		); err != nil {
 			dRows.Close()
 			return err
 		}
+	}
+	if err := dRows.Err(); err != nil {
+		dRows.Close()
+		return err
 	}
 	dRows.Close()
 
@@ -900,13 +865,17 @@ func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *sql.DB) erro
 			eRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_customer_edits (id, account_id, org_id, actor_id, actor_name, source, before_json, after_json, reason, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT (id) DO NOTHING`,
-			id, accID, orgID, actorID, actorName, source, beforeJSON, afterJSON, reason, createdAt); err != nil {
+		if err := dst.row(ctx, "quark_customer_edits",
+			`id, account_id, org_id, actor_id, actor_name, source, before_json, after_json, reason, created_at`,
+			id, accID, orgID, actorID, actorName, source, beforeJSON, afterJSON, reason, createdAt,
+		); err != nil {
 			eRows.Close()
 			return err
 		}
+	}
+	if err := eRows.Err(); err != nil {
+		eRows.Close()
+		return err
 	}
 	eRows.Close()
 
@@ -928,23 +897,29 @@ func migrateReviewExportDist(ctx context.Context, src *sql.Tx, dst *sql.DB) erro
 		}
 		rcBatch = append(rcBatch, []any{uk, p, hp, nick, lvl, st, upd})
 		if len(rcBatch) >= 1000 {
-			if err := execBatchInsert(ctx, dst, `quark_rating_calibration (url_key, platform, homepage, nickname, level, audit_status, updated_at)`, `ON CONFLICT (url_key) DO UPDATE SET level = EXCLUDED.level, audit_status = EXCLUDED.audit_status, updated_at = EXCLUDED.updated_at`, 7, rcBatch); err != nil {
+			if err := dst.batch(ctx, "quark_rating_calibration",
+				`url_key, platform, homepage, nickname, level, audit_status, updated_at`, rcBatch); err != nil {
 				rcRows.Close()
 				return err
 			}
 			rcBatch = rcBatch[:0]
 		}
 	}
+	if err := rcRows.Err(); err != nil {
+		rcRows.Close()
+		return err
+	}
 	rcRows.Close()
 	if len(rcBatch) > 0 {
-		if err := execBatchInsert(ctx, dst, `quark_rating_calibration (url_key, platform, homepage, nickname, level, audit_status, updated_at)`, `ON CONFLICT (url_key) DO UPDATE SET level = EXCLUDED.level, audit_status = EXCLUDED.audit_status, updated_at = EXCLUDED.updated_at`, 7, rcBatch); err != nil {
+		if err := dst.batch(ctx, "quark_rating_calibration",
+			`url_key, platform, homepage, nickname, level, audit_status, updated_at`, rcBatch); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error {
+func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *migrationTarget) error {
 	// quark_batches
 	bRows, err := src.QueryContext(ctx, `
 		SELECT qb.id, qb.org_id, qb.kind, qb.filename, COALESCE(o.name,''), COALESCE(u.nickname,''),
@@ -963,16 +938,17 @@ func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error 
 			bRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_batches (id, org_id, kind, filename, supplier_name, operator_name, total, matched, created_count, rejected, sheet_issues, exceptions_json, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)
-			ON CONFLICT (id) DO UPDATE SET
-				total = EXCLUDED.total, matched = EXCLUDED.matched, created_count = EXCLUDED.created_count,
-				rejected = EXCLUDED.rejected, sheet_issues = EXCLUDED.sheet_issues, exceptions_json = EXCLUDED.exceptions_json`,
-			id, orgID, kind, fname, supName, opName, total, matched, createdCnt, rej, issues, exJSON, createdAt); err != nil {
+		if err := dst.row(ctx, "quark_batches",
+			`id, org_id, kind, filename, supplier_name, operator_name, total, matched, created_count, rejected, sheet_issues, exceptions_json, created_at`,
+			id, orgID, kind, fname, supName, opName, total, matched, createdCnt, rej, issues, exJSON, createdAt,
+		); err != nil {
 			bRows.Close()
 			return err
 		}
+	}
+	if err := bRows.Err(); err != nil {
+		bRows.Close()
+		return err
 	}
 	bRows.Close()
 
@@ -987,7 +963,7 @@ func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error 
 			       COALESCE(to_char(qa.linked_at AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'), ''),
 			       qa.auth_douyin, qa.auth_xiaohongshu, qa.auth_dianping, qa.auth_ctrip,
 			       qa.customer_level, qa.account_level, CASE WHEN qa.account_level_manual THEN 1 ELSE 0 END,
-			       qa.screenshot_key, qa.source,
+			       qa.source,
 			       (EXTRACT(EPOCH FROM qa.created_at)*1000)::bigint,
 			       (EXTRACT(EPOCH FROM qa.updated_at)*1000)::bigint
 			FROM quark_authorizations qa
@@ -999,35 +975,28 @@ func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error 
 		batch := make([][]any, 0, 1500)
 		for rows.Next() {
 			var id, orgID, manual, createdAt, updatedAt int64
-			var supName, nature, rep, qNick, qID, dom, plat, eNick, eID, hp, uk, sLvl, subAt, lnkAt, aDy, aXhs, aDp, aCt, cLvl, aLvl, shot, srcKind string
+			var supName, nature, rep, qNick, qID, dom, plat, eNick, eID, hp, uk, sLvl, subAt, lnkAt, aDy, aXhs, aDp, aCt, cLvl, aLvl, srcKind string
 			if err := rows.Scan(&id, &orgID, &supName, &nature, &rep, &qNick, &qID, &dom, &plat, &eNick, &eID, &hp, &uk,
-				&sLvl, &subAt, &lnkAt, &aDy, &aXhs, &aDp, &aCt, &cLvl, &aLvl, &manual, &shot, &srcKind, &createdAt, &updatedAt); err != nil {
+				&sLvl, &subAt, &lnkAt, &aDy, &aXhs, &aDp, &aCt, &cLvl, &aLvl, &manual, &srcKind, &createdAt, &updatedAt); err != nil {
 				rows.Close()
 				return err
 			}
 			batch = append(batch, []any{
 				id, orgID, supName, nature, rep, qNick, qID, dom, plat, eNick, eID, hp, uk,
-				sLvl, subAt, lnkAt, aDy, aXhs, aDp, aCt, cLvl, aLvl, manual, shot, "approved", "", srcKind, createdAt, updatedAt,
+				sLvl, subAt, lnkAt, aDy, aXhs, aDp, aCt, cLvl, aLvl, manual, "approved", "", srcKind, createdAt, updatedAt,
 			})
 			lastAuthID = id
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst,
-			`quark_authorizations (id, org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform, external_nickname, external_id, homepage, url_key, supplier_level, submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip, customer_level, account_level, account_level_manual, screenshot_url, audit_status, audit_note, source, created_at, updated_at)`,
-			`ON CONFLICT (id) DO UPDATE SET
-				org_id = EXCLUDED.org_id, supplier_name = EXCLUDED.supplier_name, nature = EXCLUDED.nature,
-				reporter = EXCLUDED.reporter, quark_nickname = EXCLUDED.quark_nickname, quark_id = EXCLUDED.quark_id,
-				domain = EXCLUDED.domain, platform = EXCLUDED.platform, external_nickname = EXCLUDED.external_nickname,
-				external_id = EXCLUDED.external_id, homepage = EXCLUDED.homepage, url_key = EXCLUDED.url_key,
-				supplier_level = EXCLUDED.supplier_level, submit_auth_at = EXCLUDED.submit_auth_at, linked_at = EXCLUDED.linked_at,
-				auth_douyin = EXCLUDED.auth_douyin, auth_xiaohongshu = EXCLUDED.auth_xiaohongshu,
-				auth_dianping = EXCLUDED.auth_dianping, auth_ctrip = EXCLUDED.auth_ctrip,
-				customer_level = EXCLUDED.customer_level, account_level = EXCLUDED.account_level,
-				account_level_manual = EXCLUDED.account_level_manual, screenshot_url = EXCLUDED.screenshot_url,
-				source = EXCLUDED.source, updated_at = EXCLUDED.updated_at`, 29, batch); err != nil {
+		if err := dst.batch(ctx, "quark_authorizations",
+			`id, org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform, external_nickname, external_id, homepage, url_key, supplier_level, submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip, customer_level, account_level, account_level_manual, audit_status, audit_note, source, created_at, updated_at`, batch); err != nil {
 			return err
 		}
 	}
@@ -1057,19 +1026,16 @@ func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error 
 			batch = append(batch, []any{id, plat, uk, hp, eid, accName, autName, dom, cLvl, subAt, lnkAt, aDy, aXhs, aDp, aCt, batchID, fname, updatedAt})
 			lastLibID = id
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst,
-			`quark_auth_library (id, platform, url_key, homepage, external_id, account_name, author_name, domain, customer_level, submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip, batch_id, filename, updated_at)`,
-			`ON CONFLICT (id) DO UPDATE SET
-				homepage = EXCLUDED.homepage, external_id = EXCLUDED.external_id, account_name = EXCLUDED.account_name,
-				author_name = EXCLUDED.author_name, domain = EXCLUDED.domain, customer_level = EXCLUDED.customer_level,
-				submit_auth_at = EXCLUDED.submit_auth_at, linked_at = EXCLUDED.linked_at,
-				auth_douyin = EXCLUDED.auth_douyin, auth_xiaohongshu = EXCLUDED.auth_xiaohongshu,
-				auth_dianping = EXCLUDED.auth_dianping, auth_ctrip = EXCLUDED.auth_ctrip,
-				batch_id = EXCLUDED.batch_id, filename = EXCLUDED.filename, updated_at = EXCLUDED.updated_at`, 18, batch); err != nil {
+		if err := dst.batch(ctx, "quark_auth_library",
+			`id, platform, url_key, homepage, external_id, account_name, author_name, domain, customer_level, submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip, batch_id, filename, updated_at`, batch); err != nil {
 			return err
 		}
 	}
@@ -1096,13 +1062,16 @@ func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error 
 			batch = append(batch, []any{id, authID, actorName, action, detail, createdAt})
 			lastEvtID = id
 		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
 		rows.Close()
 		if len(batch) == 0 {
 			break
 		}
-		if err := execBatchInsert(ctx, dst,
-			`quark_auth_events (id, authorization_id, actor_name, action, detail, created_at)`,
-			`ON CONFLICT (id) DO NOTHING`, 6, batch); err != nil {
+		if err := dst.batch(ctx, "quark_auth_events",
+			`id, authorization_id, actor_name, action, detail, created_at`, batch); err != nil {
 			return err
 		}
 	}
@@ -1125,18 +1094,17 @@ func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error 
 			hvRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_high_value (id, platform, nickname, homepage, url_key, external_id, assigned_org_id, assigned_supplier, assigned_at, note, updated_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
-			ON CONFLICT (id) DO UPDATE SET
-				nickname = EXCLUDED.nickname, homepage = EXCLUDED.homepage, url_key = EXCLUDED.url_key,
-				external_id = EXCLUDED.external_id, assigned_org_id = EXCLUDED.assigned_org_id,
-				assigned_supplier = EXCLUDED.assigned_supplier, assigned_at = EXCLUDED.assigned_at,
-				note = EXCLUDED.note, updated_at = EXCLUDED.updated_at`,
-			id, plat, nick, hp, uk, eid, assOrgID, assSup, assAt, note, updAt); err != nil {
+		if err := dst.row(ctx, "quark_high_value",
+			`id, platform, nickname, homepage, url_key, external_id, assigned_org_id, assigned_supplier, assigned_at, note, updated_at`,
+			id, plat, nick, hp, uk, eid, assOrgID, assSup, assAt, note, updAt,
+		); err != nil {
 			hvRows.Close()
 			return err
 		}
+	}
+	if err := hvRows.Err(); err != nil {
+		hvRows.Close()
+		return err
 	}
 	hvRows.Close()
 
@@ -1160,19 +1128,19 @@ func migrateQuarkAuthAndHV(ctx context.Context, src *sql.Tx, dst *sql.DB) error 
 			hveRows.Close()
 			return err
 		}
-		if _, err := dst.ExecContext(ctx, `
-			INSERT INTO quark_hv_events (id, account_id, actor_name, action, from_org, to_org, note, created_at)
-			VALUES ($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT (id) DO NOTHING`,
-			id, accID, actorName, action, fromOrg, toOrg, note, createdAt); err != nil {
+		if err := dst.row(ctx, "quark_hv_events",
+			`id, account_id, actor_name, action, from_org, to_org, note, created_at`,
+			id, accID, actorName, action, fromOrg, toOrg, note, createdAt,
+		); err != nil {
 			hveRows.Close()
 			return err
 		}
 	}
 	hveRows.Close()
-	return nil
+	return hveRows.Err()
 }
 
-func verifyAccountStatusBreakdown(ctx context.Context, src *sql.Tx, dst *sql.DB) (bool, []statusBreakdownRow, error) {
+func verifyAccountStatusBreakdown(ctx context.Context, src *sql.Tx, dst *sql.Tx) (bool, []statusBreakdownRow, error) {
 	srcMap := map[string]int64{}
 	sRows, err := src.QueryContext(ctx, `SELECT status, review_state, customer_audit_status, COUNT(*) FROM accounts GROUP BY 1,2,3`)
 	if err != nil {
@@ -1186,6 +1154,10 @@ func verifyAccountStatusBreakdown(ctx context.Context, src *sql.Tx, dst *sql.DB)
 			return false, nil, err
 		}
 		srcMap[st+"|"+rev+"|"+cust] = cnt
+	}
+	if err := sRows.Err(); err != nil {
+		sRows.Close()
+		return false, nil, err
 	}
 	sRows.Close()
 
@@ -1202,6 +1174,10 @@ func verifyAccountStatusBreakdown(ctx context.Context, src *sql.Tx, dst *sql.DB)
 			return false, nil, err
 		}
 		dstMap[st+"|"+rev+"|"+cust] = cnt
+	}
+	if err := dRows.Err(); err != nil {
+		dRows.Close()
+		return false, nil, err
 	}
 	dRows.Close()
 
@@ -1231,8 +1207,6 @@ func printAndSaveReport(rep migrationReport, reportOut string) {
 	fmt.Printf("=== 夸克历史库无损迁移与对账报告 [%s] ===\n", rep.Mode)
 	fmt.Printf("只读保护: %v | 耗时: %.2fs | 附件数: %d (%.2f MB) | 缺失Import文件: %d\n",
 		rep.SourceReadOnly, rep.ElapsedSeconds, rep.UploadFilesTotal, float64(rep.UploadBytesTotal)/(1024*1024), rep.MissingImportFile)
-	fmt.Printf("授权截图统计: empty=%d external_http=%d local_object=%d\n",
-		rep.AuthScreenshots["empty"], rep.AuthScreenshots["external_http"], rep.AuthScreenshots["local_object"])
 	for _, u := range rep.UsersMapped {
 		fmt.Println("  USER:", u)
 	}
@@ -1252,8 +1226,13 @@ func printAndSaveReport(rep migrationReport, reportOut string) {
 		fmt.Printf("--- 账号状态分布校验 (matched=%v, 组合数=%d) ---\n", rep.StatusDistMatched, len(rep.StatusBreakdown))
 	}
 	if reportOut != "" {
-		raw, _ := json.MarshalIndent(rep, "", "  ")
-		_ = os.WriteFile(reportOut, raw, 0o644)
+		raw, err := json.MarshalIndent(rep, "", "  ")
+		if err != nil {
+			log.Fatalf("生成 JSON 报告失败: %v", err)
+		}
+		if err := os.WriteFile(reportOut, raw, 0o600); err != nil {
+			log.Fatalf("保存 JSON 报告失败: %v", err)
+		}
 		fmt.Printf("JSON 报告已写入: %s\n", reportOut)
 	}
 }

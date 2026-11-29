@@ -198,6 +198,16 @@ type SharedBindingRow struct {
 	Modality         string
 }
 
+// EnterpriseChannelCredential 返回共享渠道的现有来源和凭据引用。
+func EnterpriseChannelCredential(ctx context.Context, db *sql.DB, id string) (string, string, error) {
+	var base, ref string
+	err := db.QueryRowContext(ctx, `SELECT "baseUrl", "apiKeysEncrypted" FROM "RelayChannel" WHERE id=?`, id).Scan(&base, &ref)
+	if err == sql.ErrNoRows {
+		return "", "", nil
+	}
+	return base, ref, err
+}
+
 // UpsertEnterpriseChannels 将 AIGC 管理平台启用的模型渠道与模型绑定幂等写入云图库
 func UpsertEnterpriseChannels(ctx context.Context, db *sql.DB, channels []SharedChannelRow) error {
 	if db == nil {

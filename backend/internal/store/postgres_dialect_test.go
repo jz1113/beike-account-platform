@@ -4,9 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"meituan-novel-backend/internal/model"
 )
@@ -186,5 +189,53 @@ func TestProductionSeedAndDashboardAnalyticsCompatibility(t *testing.T) {
 	}
 	if _, mErr := st.GetBizDashboardAnalytics("meituan_novel", 0); mErr != nil {
 		t.Fatalf("GetBizDashboardAnalytics(meituan_novel) 执行失败: %v", mErr)
+	}
+}
+
+func TestPostgresDeliveryClaimsOptional(t *testing.T) {
+	url := strings.TrimSpace(os.Getenv("TEST_POSTGRES_URL"))
+	if url == "" {
+		t.Skip("未配置独立测试 PostgreSQL")
+	}
+	st, err := NewWithConfig(Config{DatabaseURL: url, DataDir: t.TempDir()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	key := fmt.Sprintf("delivery-test-%d", time.Now().UnixNano())
+	orders, err := st.CreateBizWorkOrdersBatch([]model.BizWorkOrder{{BizLine: "jd_graphic", Title: "待投递工单", IdempotencyKey: key}, {BizLine: "jd_graphic", Title: "待投递工单", IdempotencyKey: key}})
+	if err != nil || len(orders) != 2 || orders[0].ID != orders[1].ID {
+		t.Fatalf("工单幂等失败 %v", err)
+	}
+	order := orders[0].ID
+	defer st.db.Exec("DELETE FROM biz_work_orders WHERE id=?", order)
+	defer st.db.Exec("DELETE FROM delivery_idempotency WHERE user_id=? AND idempotency_key=?", 1, key)
+	var calls atomic.Int32
+	write := func(w *DeliveryWriter) (string, string, error) {
+		calls.Add(1)
+		id, err := w.InsertJd(model.JdContentItem{BizType: "graphic", Title: key, AuditStatus: "pending"})
+		if err != nil {
+			return "", "", err
+		}
+		return strconv.FormatInt(id, 10), "ok", nil
+	}
+	defer st.db.Exec("DELETE FROM jd_contents WHERE title=?", key)
+	var workers sync.WaitGroup
+	for range 6 {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			result, err := st.CommitProjectDelivery(1, key, "jd_graphic", order, write)
+			if err != nil || result != "ok" {
+				t.Errorf("并发回执错误 %v", err)
+			}
+		}()
+	}
+	workers.Wait()
+	if calls.Load() != 1 {
+		t.Fatalf("落库次数 %d", calls.Load())
+	}
+	if _, err := st.CommitProjectDelivery(1, key+"-other", "jd_graphic", order, write); err == nil {
+		t.Fatal("不同键不能重复完成同一工单")
 	}
 }

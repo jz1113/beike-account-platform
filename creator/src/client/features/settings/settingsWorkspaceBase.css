@@ -52,11 +52,9 @@
 .settings-details > summary { cursor: pointer; font-weight: 500; color: #475569; }
 .settings-details > summary > span { margin-left: 8px; color: #94a3b8; font-weight: 400; }
 .settings-detail-content { display: flex; flex-direction: column; gap: 12px; padding: 16px 0 4px; line-height: 1.8; }
-.settings-empty-state { border: 1px dashed #e2e8f0; border-radius: 12px; padding: 18px 16px; text-align: center; font-size: 13px; color: #64748b; }
 @media (max-width: 767px) { .settings-fields-grid { grid-template-columns: 1fr; } .settings-service-links { gap: 12px; } }
 .settings-creator { display: flex; max-width: 860px; margin-inline: auto; flex-direction: column; gap: 24px; padding-bottom: 12px; }
 .settings-creator > * { min-width: 0; }
-.settings-creator-hero { display: flex; flex-direction: column; gap: 14px; }
 .settings-milestone-head, .settings-footprint header, .settings-footprint footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .settings-range > button { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border: 1px solid #e7e5e4; border-radius: 10px; background: white; color: #44403c; font-size: 12px; transition: background .15s, border-color .15s; }
 .settings-range > button:hover { background: #fafaf9; border-color: #d6d3d1; }
@@ -130,11 +128,6 @@
   .settings-service-tools .settings-form-actions { margin-left: 0; }
   .settings-service-title { gap: 6px 10px; }
 }
-
-.settings-row-order { flex-shrink: 0; display: flex; flex-direction: column; align-items: center; color: #64748b; }
-.settings-row-order button { padding: 4px; border-radius: 4px; }
-.settings-row-order button:hover { color: #4f46e5; background: #eef2ff; }
-.settings-row-order button:disabled { opacity: .25; }
 
 .settings-shell { background: #f4f2ee; }
 .settings-shell .settings-sidebar { background: transparent; }
@@ -283,11 +276,6 @@ html.dark .settings-workspace .settings-range [role="option"]:hover {
 .dark .settings-workspace .settings-details,
 html.dark .settings-workspace .settings-details {
   border-color: rgba(255, 255, 255, 0.08);
-}
-.dark .settings-workspace .settings-empty-state,
-html.dark .settings-workspace .settings-empty-state {
-  border-color: rgba(255, 255, 255, 0.1);
-  color: #8e8e93;
 }
 .dark .settings-workspace .settings-footprint-grid button,
 .dark .settings-workspace .settings-footprint-scale i,

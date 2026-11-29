@@ -25,22 +25,22 @@ import {
   BrandLogo,
   KpiMetricCard,
 } from '@/components';
-import { novelApi } from '@/services/novel/api';
+import { governanceApi } from '@/services/manage/governance';
 import type {
   BizCreatorStat,
   BizSupplierStat,
   GovernanceBizLine,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 
 const { Text } = Typography;
 
 const DONUT_PALETTE = [
-  '#2563eb',
-  '#0891b2',
-  '#16a34a',
-  '#d97706',
-  '#7c3aed',
-  '#64748b',
+  'var(--ant-blue-7)',
+  'var(--ant-cyan-8)',
+  'var(--ant-green-8)',
+  'var(--ant-orange-8)',
+  'var(--ant-purple-7)',
+  'var(--ant-color-text-secondary)',
 ];
 
 const BIZ_META: Record<
@@ -61,8 +61,8 @@ const BIZ_META: Record<
     extraLabel: '总章节数',
     onlineLabel: '已上架美团',
     bucketTitle: '频道内容结构',
-    workPath: '/meituan/novel/books',
-    auditPath: '/meituan/novel/books',
+    workPath: '/novel/books',
+    auditPath: '/novel/books',
   },
   jd_graphic: {
     title: '京东图文 · 业务看板',
@@ -115,14 +115,14 @@ const CellDataBar: React.FC<{
   value: number;
   total: number;
   color?: string;
-}> = ({ value, total, color = '#2563eb' }) => {
+}> = ({ value, total, color = 'var(--ant-blue-7)' }) => {
   const ratio = pct(value, total);
   return (
     <Flex vertical gap={3} style={{ minWidth: 88 }}>
       <Text
         style={{
           fontSize: 11.5,
-          color: '#64748b',
+          color: 'var(--ant-color-text-secondary)',
           fontVariantNumeric: 'tabular-nums',
           textAlign: 'right',
         }}
@@ -134,7 +134,7 @@ const CellDataBar: React.FC<{
           height: 4,
           width: '100%',
           borderRadius: 999,
-          backgroundColor: '#f1f5f9',
+          backgroundColor: 'var(--ant-color-fill-secondary)',
           overflow: 'hidden',
         }}
       >
@@ -171,7 +171,8 @@ export const BizDashboardView: React.FC<{
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['bizSuppliers', bizLine],
-    queryFn: () => novelApi.listBizSuppliers(bizLine),
+    enabled: !access.isSupplier,
+    queryFn: ({ signal }) => governanceApi.listBizSuppliers(bizLine, signal),
   });
 
   const scopedOrgId =
@@ -179,7 +180,7 @@ export const BizDashboardView: React.FC<{
 
   const { data: board, isLoading } = useQuery({
     queryKey: ['bizDashboard', bizLine, scopedOrgId ?? 0],
-    queryFn: () => novelApi.getBizDashboard(bizLine, scopedOrgId),
+    queryFn: ({ signal }) => governanceApi.getBizDashboard(bizLine, scopedOrgId, signal),
   });
 
   const total = board?.total || 0;
@@ -197,21 +198,21 @@ export const BizDashboardView: React.FC<{
         label: '累计入库总规模',
         subLabel: '全量提报',
         value: total,
-        color: '#2563eb',
+        color: 'var(--ant-blue-7)',
       },
       {
         key: 'approved',
         label: '内部质检通过',
         subLabel: `通过率 ${passRate.toFixed(1)}%`,
         value: approved,
-        color: '#4f46e5',
+        color: 'var(--ant-geekblue-7)',
       },
       {
         key: 'online',
         label: meta.onlineLabel,
         subLabel: '正式交付上线',
         value: online,
-        color: '#16a34a',
+        color: 'var(--ant-green-8)',
       },
     ],
     [total, approved, online, passRate, meta.onlineLabel],
@@ -338,7 +339,7 @@ export const BizDashboardView: React.FC<{
           key: 'share',
           width: 120,
           render: (_: unknown, r) => (
-            <CellDataBar value={r.total} total={total} color="#3b82f6" />
+            <CellDataBar value={r.total} total={total} color="var(--ant-blue-7)" />
           ),
         },
         {
@@ -348,7 +349,7 @@ export const BizDashboardView: React.FC<{
           width: 90,
           render: (val: number) =>
             val > 0 ? (
-              <Text style={{ color: '#b45309', fontWeight: 600 }}>
+              <Text style={{ color: 'var(--ant-orange-8)', fontWeight: 600 }}>
                 {val.toLocaleString()}
               </Text>
             ) : (
@@ -361,7 +362,7 @@ export const BizDashboardView: React.FC<{
           align: 'right',
           width: 100,
           render: (val: number) => (
-            <Text strong style={{ color: '#15803d' }}>
+            <Text strong style={{ color: 'var(--ant-green-8)' }}>
               {val.toLocaleString()}
             </Text>
           ),
@@ -449,7 +450,7 @@ export const BizDashboardView: React.FC<{
           key: 'share',
           width: 125,
           render: (_: unknown, r) => (
-            <CellDataBar value={r.total} total={total} color="#3b82f6" />
+            <CellDataBar value={r.total} total={total} color="var(--ant-blue-7)" />
           ),
         },
         {
@@ -458,7 +459,7 @@ export const BizDashboardView: React.FC<{
           align: 'right',
           width: 105,
           render: (val: number) => (
-            <Text strong style={{ color: '#15803d' }}>
+            <Text strong style={{ color: 'var(--ant-green-8)' }}>
               {val.toLocaleString()}
             </Text>
           ),
@@ -499,16 +500,16 @@ export const BizDashboardView: React.FC<{
       {/* 顶部控制条 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         styles={{ body: { padding: '12px 16px' } }}
       >
         <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
           <Flex align="center" gap={10} wrap="wrap">
             <BrandLogo brand={meta.brand} size={20} />
-            <Text strong style={{ fontSize: 15, color: '#0f172a' }}>
+            <Text strong style={{ fontSize: 15, color: 'var(--ant-color-text-heading)' }}>
               {meta.title}
             </Text>
-            <Text style={{ fontSize: 12, color: '#64748b' }}>
+            <Text style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)' }}>
               {access.isSupplier
                 ? `当前机构：${currentUser?.orgName || '本机构'} · 综合通过率 ${passRate.toFixed(1)}%`
                 : `合作机构 ${board?.supplierCount || 0} 家 · 综合通过率 ${passRate.toFixed(1)}%`}
@@ -624,13 +625,13 @@ export const BizDashboardView: React.FC<{
             variant="outlined"
             title="业务线全链路转化漏斗"
             extra={
-              <Text style={{ fontSize: 12, color: '#64748b' }}>
+              <Text style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)' }}>
                 入库 → 质检 → 上线
               </Text>
             }
             style={{
               borderRadius: 12,
-              borderColor: '#e2e8f0',
+              borderColor: 'var(--ant-color-border-secondary)',
               height: '100%',
             }}
           >
@@ -647,7 +648,7 @@ export const BizDashboardView: React.FC<{
             title={meta.bucketTitle}
             style={{
               borderRadius: 12,
-              borderColor: '#e2e8f0',
+              borderColor: 'var(--ant-color-border-secondary)',
               height: '100%',
             }}
           >
@@ -665,7 +666,7 @@ export const BizDashboardView: React.FC<{
         <Card
           variant="outlined"
           title="合作机构产质量对比（累计提报 vs 内审通过）"
-          style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+          style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         >
           <BiOrgCompareChart
             items={orgCompareItems}
@@ -679,7 +680,7 @@ export const BizDashboardView: React.FC<{
       {/* 第 4 层：多维数据透视表 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         styles={{ body: { padding: '14px 16px' } }}
       >
         <Flex
@@ -690,7 +691,7 @@ export const BizDashboardView: React.FC<{
           style={{ marginBottom: 14 }}
         >
           <Flex align="center" gap={12} wrap="wrap">
-            <Text strong style={{ fontSize: 14.5, color: '#0f172a' }}>
+            <Text strong style={{ fontSize: 14.5, color: 'var(--ant-color-text-heading)' }}>
               多维数据透视表
             </Text>
             {!access.isSupplier && (
@@ -708,7 +709,7 @@ export const BizDashboardView: React.FC<{
           <Flex align="center" gap={8} wrap="wrap">
             <Input
               allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
               placeholder="搜索机构或作者姓名"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -738,7 +739,7 @@ export const BizDashboardView: React.FC<{
               return (
                 <Table.Summary fixed>
                   <Table.Summary.Row
-                    style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                    style={{ backgroundColor: 'var(--ant-color-fill-tertiary)', fontWeight: 700 }}
                   >
                     <Table.Summary.Cell index={0}>
                       合计（{pageData.length} 家机构）
@@ -753,7 +754,7 @@ export const BizDashboardView: React.FC<{
                       {sPending.toLocaleString()}
                     </Table.Summary.Cell>
                     <Table.Summary.Cell index={4} align="right">
-                      <span style={{ color: '#15803d' }}>
+                      <span style={{ color: 'var(--ant-green-8)' }}>
                         {sApproved.toLocaleString()}
                       </span>
                     </Table.Summary.Cell>
@@ -789,7 +790,7 @@ export const BizDashboardView: React.FC<{
               return (
                 <Table.Summary fixed>
                   <Table.Summary.Row
-                    style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                    style={{ backgroundColor: 'var(--ant-color-fill-tertiary)', fontWeight: 700 }}
                   >
                     <Table.Summary.Cell index={0}>
                       当页小计（{pageData.length} 人）
@@ -799,7 +800,7 @@ export const BizDashboardView: React.FC<{
                     </Table.Summary.Cell>
                     <Table.Summary.Cell index={2}>—</Table.Summary.Cell>
                     <Table.Summary.Cell index={3} align="right">
-                      <span style={{ color: '#15803d' }}>
+                      <span style={{ color: 'var(--ant-green-8)' }}>
                         {sApproved.toLocaleString()}
                       </span>
                     </Table.Summary.Cell>

@@ -29,12 +29,12 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import React, { useMemo, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
+import { aiCenterApi } from '@/services/manage/aiCenter';
 import type {
   AiCapabilityKey,
   BuiltinPlatformSkill,
   CenterSkill,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import {
   AI_CAPABILITY_OPTIONS,
   AiCapabilityTags,
@@ -100,7 +100,7 @@ const AiCenterSkillsPage: React.FC = () => {
 
   const { data: skills = [], isLoading: loadingCustom } = useQuery({
     queryKey: ['datacenter-skills'],
-    queryFn: () => novelApi.listSkills(),
+    queryFn: () => aiCenterApi.listSkills(),
     refetchInterval: (query) => {
       const list = query.state.data || [];
       return list.some((s) => s.envStatus === 'installing') ? 3000 : false;
@@ -109,17 +109,17 @@ const AiCenterSkillsPage: React.FC = () => {
 
   const { data: builtinSkills = [], isLoading: loadingBuiltin } = useQuery({
     queryKey: ['datacenter-builtin-skills'],
-    queryFn: () => novelApi.listBuiltinSkills(),
+    queryFn: () => aiCenterApi.listBuiltinSkills(),
   });
 
   const { data: materials = [] } = useQuery({
     queryKey: ['datacenter-materials'],
-    queryFn: () => novelApi.listMaterials(),
+    queryFn: () => aiCenterApi.listMaterials(),
   });
 
   const { data: runtimeInfo } = useQuery({
     queryKey: ['datacenter-runtime-info'],
-    queryFn: () => novelApi.getAiRuntimeInfo(),
+    queryFn: () => aiCenterApi.getAiRuntimeInfo(),
   });
 
   const {
@@ -219,7 +219,7 @@ const AiCenterSkillsPage: React.FC = () => {
 
   const columns: ColumnsType<UnifiedSkillRow> = [
     {
-      title: 'Skill 名称',
+      title: '技能名称',
       key: 'name',
       width: 240,
       render: (_, row) => {
@@ -233,7 +233,7 @@ const AiCenterSkillsPage: React.FC = () => {
                   onClick={() => setBuiltinDetail(b)}
                 >
                   <AppstoreOutlined
-                    style={{ marginRight: 4, color: '#0284c7' }}
+                    style={{ marginRight: 4, color: 'var(--ant-cyan-8)' }}
                   />
                   {b.displayName || b.name}
                 </a>
@@ -268,7 +268,7 @@ const AiCenterSkillsPage: React.FC = () => {
             <Space size={6} wrap>
               <a style={{ fontWeight: 600 }} onClick={() => setDetailSkill(r)}>
                 <ThunderboltOutlined
-                  style={{ marginRight: 4, color: '#722ed1' }}
+                  style={{ marginRight: 4, color: 'var(--ant-purple-7)' }}
                 />
                 {r.name}
               </a>
@@ -294,7 +294,7 @@ const AiCenterSkillsPage: React.FC = () => {
       },
     },
     {
-      title: '归属与 C 端可见范围',
+      title: '适用范围',
       key: 'scopeType',
       width: 170,
       render: (_, row) => {
@@ -302,7 +302,7 @@ const AiCenterSkillsPage: React.FC = () => {
           return (
             <Space size={4} wrap>
               <Tag color="green" style={{ margin: 0 }}>
-                全局开放（含C端）
+                全局（含 C 端）
               </Tag>
               {row.raw.category && (
                 <Tag style={{ margin: 0 }}>{row.raw.category}</Tag>
@@ -326,7 +326,7 @@ const AiCenterSkillsPage: React.FC = () => {
       },
     },
     {
-      title: 'AI 能力 / 模态',
+      title: '能力类型',
       key: 'capabilities',
       width: 175,
       render: (_, row) => {
@@ -346,7 +346,7 @@ const AiCenterSkillsPage: React.FC = () => {
       },
     },
     {
-      title: '触发条件与职责',
+      title: '技能说明',
       key: 'triggerDesc',
       ellipsis: true,
       render: (_, row) => {
@@ -367,7 +367,7 @@ const AiCenterSkillsPage: React.FC = () => {
       },
     },
     {
-      title: '联动资产 & 运行环境',
+      title: '运行环境与资料',
       key: 'envStatus',
       width: 155,
       render: (_, row) => {
@@ -375,9 +375,9 @@ const AiCenterSkillsPage: React.FC = () => {
           const count = row.raw.files?.length || 0;
           return (
             <Flex vertical gap={4}>
-              <Badge status="success" text="内置运行时就绪" />
+              <Badge status="success" text="环境就绪" />
               <Text type="secondary" style={{ fontSize: 11.5 }}>
-                {count > 0 ? `含 ${count} 份参考文档` : '单文件指令包'}
+                {count > 0 ? `${count} 份参考文档` : '仅含主指令'}
               </Text>
             </Flex>
           );
@@ -413,7 +413,7 @@ const AiCenterSkillsPage: React.FC = () => {
       },
     },
     {
-      title: '开放状态',
+      title: '启用状态',
       key: 'enabled',
       width: 96,
       align: 'center',
@@ -437,7 +437,7 @@ const AiCenterSkillsPage: React.FC = () => {
                 onChange={async (checked) => {
                   setTogglingBuiltinId(b.id);
                   try {
-                    await novelApi.toggleBuiltinSkill(b.id, checked);
+                    await aiCenterApi.toggleBuiltinSkill(b.id, checked);
                     message.success(
                       checked
                         ? `已向创作台与 C 端开放「${b.displayName || b.name}」`
@@ -460,7 +460,7 @@ const AiCenterSkillsPage: React.FC = () => {
             checkedChildren="启用"
             unCheckedChildren="停用"
             onChange={async (checked) => {
-              await novelApi.saveSkill({ ...r, enabled: checked });
+              await aiCenterApi.saveSkill({ ...r, enabled: checked });
               message.success(checked ? '已启用并同步下发' : '已停用');
               await refreshAll();
             }}
@@ -473,13 +473,22 @@ const AiCenterSkillsPage: React.FC = () => {
       key: 'option',
       width: 180,
       align: 'center',
+      onCell: () => ({ style: { whiteSpace: 'nowrap' } }),
       render: (_, row) => {
         if (row.rowKind === 'builtin') {
           const b = row.raw;
           return (
             <Space size={10}>
-              <a onClick={() => setBuiltinDetail(b)}>详情与指令</a>
-              <a href="/skill">去创作端查看</a>
+              <Button
+                type="link"
+                size="small"
+                autoInsertSpace={false}
+                style={{ paddingInline: 0 }}
+                onClick={() => setBuiltinDetail(b)}
+              >
+                详情
+              </Button>
+              <a href="/skill">打开技能库</a>
             </Space>
           );
         }
@@ -509,12 +518,12 @@ const AiCenterSkillsPage: React.FC = () => {
                 <Popconfirm
                   title={`确认删除技能「${record.name}」及其服务器隔离环境？`}
                   onConfirm={async () => {
-                    await novelApi.deleteSkill(record.id);
+                    await aiCenterApi.deleteSkill(record.id);
                     message.success('已删除');
                     await refreshAll();
                   }}
                 >
-                  <a style={{ color: '#ff4d4f' }}>删除</a>
+                  <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
                 </Popconfirm>
               </>
             )}
@@ -539,7 +548,7 @@ const AiCenterSkillsPage: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 14 }}
-          title="统一 Skill 主控台：系统内置技能开关与在此发布的「全局开放」技能，会实时下发至创作工具（/skill、首页 Agent 与画布）及 C 端用户工作台；C 端用户无需访问管理后台即可直接调用。"
+          title="内置技能和全局技能启用后，可在创作工具和用户工作台使用。"
         />
 
         <Flex
@@ -556,7 +565,7 @@ const AiCenterSkillsPage: React.FC = () => {
               options={[
                 { label: `全部 (${totalCount})`, value: 'all' },
                 {
-                  label: `平台下发与项目 (${filteredCustomSkills.length})`,
+                  label: `自定义 (${filteredCustomSkills.length})`,
                   value: 'custom',
                 },
                 {
@@ -597,18 +606,14 @@ const AiCenterSkillsPage: React.FC = () => {
             <Input
               style={{ width: 210 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
-              placeholder="搜索 Skill 名称 / 编码"
+              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+              placeholder="搜索技能名称或编码"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />
           </Space>
 
           <Space wrap size={10}>
-            <Text type="secondary" style={{ fontSize: 12.5 }}>
-              当前展示 <b>{unifiedRows.length}</b> 项 Skill
-            </Text>
-
             <Button
               icon={<RobotOutlined />}
               onClick={() => {
@@ -627,7 +632,7 @@ const AiCenterSkillsPage: React.FC = () => {
                 setDrawerOpen(true);
               }}
             >
-              新建 / 下发 Skill
+              新建技能
             </Button>
           </Space>
         </Flex>
@@ -642,7 +647,7 @@ const AiCenterSkillsPage: React.FC = () => {
           scroll={unifiedRows.length > 0 ? { x: 1080 } : undefined}
           locale={{
             emptyText: (
-              <Empty description="当前筛选范围下暂无 Skill，点击右上角「新建 / 下发 Skill」即可创建" />
+              <Empty description="暂无符合条件的技能" />
             ),
           }}
           columns={columns}

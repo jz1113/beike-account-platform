@@ -30,8 +30,10 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
-import { buildAuthedDownloadUrl, novelApi } from '@/services/novel/api';
-import type { JdBizType, JdContentItem } from '@/services/novel/types';
+import { buildAuthedDownloadUrl } from '@/services/manage/transport';
+import { governanceApi } from '@/services/manage/governance';
+import { jdApi } from '@/services/manage/jd';
+import type { JdBizType, JdContentItem } from '@/services/manage/types';
 
 const { Text } = Typography;
 
@@ -115,13 +117,13 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['biz-suppliers', bizLine],
-    queryFn: () => novelApi.listBizSuppliers(bizLine),
+    queryFn: () => governanceApi.listBizSuppliers(bizLine),
     enabled: !access.isSupplier,
   });
 
   const { data: rules } = useQuery({
     queryKey: ['biz-rules', bizLine],
-    queryFn: () => novelApi.getBizRules(bizLine),
+    queryFn: () => governanceApi.getBizRules(bizLine),
   });
 
   const { data: pendingList = [], isLoading } = useQuery({
@@ -136,7 +138,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
       },
     ],
     queryFn: () =>
-      novelApi.listJdItems(bizType, {
+      jdApi.listJdItems(bizType, {
         orgId: orgId > 0 ? orgId : undefined,
         auditStatus: 'pending',
         channel: channelFilter || undefined,
@@ -151,7 +153,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
       { orgId: orgId > 0 ? orgId : undefined, scope: 'audit_logs' },
     ],
     queryFn: () =>
-      novelApi.listJdItems(bizType, {
+      jdApi.listJdItems(bizType, {
         orgId: orgId > 0 ? orgId : undefined,
       }),
   });
@@ -268,7 +270,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
     }
     setSubmitting(true);
     try {
-      await novelApi.auditJdItem(
+      await jdApi.auditJdItem(
         bizType,
         current.id,
         status,
@@ -303,7 +305,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
   const handleRevertAudit = async (id: number) => {
     setRevertingId(id);
     try {
-      await novelApi.auditJdItem(bizType, id, 'pending', '撤回重检');
+      await jdApi.auditJdItem(bizType, id, 'pending', '撤回重检');
       message.success('已撤回至待质检队列');
       await refreshAll();
     } finally {
@@ -398,7 +400,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
               <Input
                 allowClear
                 style={{ width: 190 }}
-                prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
                 placeholder="搜编号 / SKU / 标题"
                 value={keywordInput}
                 onChange={(e) => {
@@ -465,15 +467,15 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                 style={{
                   padding: '4px 10px',
                   borderRadius: 999,
-                  background: samplingEnabled ? '#eff6ff' : '#f8fafc',
-                  border: `1px solid ${samplingEnabled ? '#93c5fd' : '#e2e8f0'}`,
+                  background: samplingEnabled ? 'var(--ant-color-primary-bg)' : 'var(--ant-color-fill-tertiary)',
+                  border: `1px solid ${samplingEnabled ? 'var(--ant-color-primary-border-hover)' : 'var(--ant-color-border-secondary)'}`,
                 }}
               >
                 <Text
                   style={{
                     fontSize: 12.5,
                     fontWeight: samplingEnabled ? 600 : 500,
-                    color: samplingEnabled ? '#1d4ed8' : '#475569',
+                    color: samplingEnabled ? 'var(--ant-blue-8)' : 'var(--ant-color-text-secondary)',
                   }}
                 >
                   抽查模式
@@ -506,15 +508,15 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                 marginTop: 10,
                 padding: '10px 14px',
                 borderRadius: 10,
-                background: '#eff6ff',
-                border: '1px solid #bfdbfe',
+                background: 'var(--ant-color-primary-bg)',
+                border: '1px solid var(--ant-color-primary-border)',
               }}
             >
               <Space wrap size={12}>
                 <Tag color="blue" style={{ margin: 0, fontWeight: 600 }}>
                   抽查中
                 </Tag>
-                <Text style={{ fontSize: 13, color: '#1e3a8a' }}>
+                <Text style={{ fontSize: 13, color: 'var(--ant-blue-8)' }}>
                   已抽检 <b>{samplingStats.reviewed}</b> 条（通过{' '}
                   <b>{samplingStats.approved}</b> · 驳回{' '}
                   <b>{samplingStats.rejected}</b>）· 抽检通过率{' '}
@@ -624,7 +626,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     ) : (
                       <FileImageOutlined style={{ fontSize: 18 }} />
                     )}
-                    <Text strong style={{ fontSize: 18, color: '#0f172a' }}>
+                    <Text strong style={{ fontSize: 18, color: 'var(--ant-color-text-heading)' }}>
                       {current.title}
                     </Text>
                     <Tag style={{ margin: 0 }}>{current.itemCode}</Tag>
@@ -806,7 +808,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
 
                     <Space
                       style={{
-                        background: '#f1f5f9',
+                        background: 'var(--ant-color-fill-secondary)',
                         padding: '3px 6px',
                         borderRadius: 999,
                       }}
@@ -856,8 +858,8 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     style={{
                       padding: '14px 16px',
                       borderRadius: 12,
-                      background: rejectHint ? '#fff5f5' : '#f8fafc',
-                      border: `1px solid ${rejectHint ? '#f87171' : '#e2e8f0'}`,
+                      background: rejectHint ? 'var(--ant-color-error-bg)' : 'var(--ant-color-fill-tertiary)',
+                      border: `1px solid ${rejectHint ? 'var(--ant-color-error-border-hover)' : 'var(--ant-color-border-secondary)'}`,
                     }}
                   >
                     <Flex
@@ -867,7 +869,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                       gap={6}
                       style={{ marginBottom: 10 }}
                     >
-                      <Text strong style={{ fontSize: 13, color: '#334155' }}>
+                      <Text strong style={{ fontSize: 13, color: 'var(--ant-color-text)' }}>
                         快捷驳回原因（可多选）
                       </Text>
                       <Text type="secondary" style={{ fontSize: 11.5 }}>
@@ -924,7 +926,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                         style={{
                           marginTop: 8,
                           fontSize: 12,
-                          color: '#dc2626',
+                          color: 'var(--ant-red-7)',
                           fontWeight: 500,
                         }}
                       >
@@ -937,7 +939,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                 <Flex
                   vertical
                   gap={10}
-                  style={{ paddingTop: 14, borderTop: '1px solid #f1f5f9' }}
+                  style={{ paddingTop: 14, borderTop: '1px solid var(--ant-color-border-secondary)' }}
                 >
                   <Row gutter={12}>
                     <Col span={11}>
@@ -959,15 +961,14 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     <Col span={13}>
                       <Button
                         block
-                        type="primary"
+                        color="green"
+                        variant="solid"
                         loading={submitting}
                         style={{
                           height: 44,
                           fontWeight: 600,
                           borderRadius: 10,
                           fontSize: 14,
-                          backgroundColor: '#16a34a',
-                          borderColor: '#16a34a',
                         }}
                         onClick={() => void submitAudit('approved')}
                       >
@@ -992,7 +993,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
         {/* 3. 下半屏：近期质检记录与外投前一键撤回重检 */}
         <Card
           variant="outlined"
-          style={{ borderRadius: 14, borderColor: '#e2e8f0' }}
+          style={{ borderRadius: 14, borderColor: 'var(--ant-color-border-secondary)' }}
           styles={{ body: { padding: '14px 18px' } }}
         >
           <Flex
@@ -1003,7 +1004,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
             style={{ marginBottom: 12 }}
           >
             <Flex align="center" gap={10} wrap>
-              <Text strong style={{ fontSize: 14.5, color: '#0f172a' }}>
+              <Text strong style={{ fontSize: 14.5, color: 'var(--ant-color-text-heading)' }}>
                 近期质检记录
               </Text>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -1061,7 +1062,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     <Text strong ellipsis style={{ maxWidth: 240 }}>
                       {r.title}
                     </Text>
-                    <div style={{ fontSize: 11.5, color: '#64748b' }}>
+                    <div style={{ fontSize: 11.5, color: 'var(--ant-color-text-secondary)' }}>
                       {r.itemCode}
                       {r.channel ? ` · ${r.channel}` : ''}
                     </div>
@@ -1149,7 +1150,7 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
           }
           setSubmitting(true);
           try {
-            const res = await novelApi.batchAuditJdItems(
+            const res = await jdApi.batchAuditJdItems(
               bizType,
               batchModal.ids,
               batchModal.status,

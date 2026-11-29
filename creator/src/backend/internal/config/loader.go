@@ -81,6 +81,19 @@ func (c Config) Budget(key string) time.Duration {
 // Load captures environment once and validates before any database or listener
 // is opened. File values use the same names and schema as environment variables.
 func Load() (Config, error) {
+	return load("")
+}
+
+// LoadEmbedded 在校验前选用宿主分配给创作引擎的 SQLite，管理库连接仅供宿主使用。
+func LoadEmbedded(databasePath string) (Config, error) {
+	path := filepath.ToSlash(databasePath)
+	if !strings.HasPrefix(path, "/") {
+		path = "/" + path
+	}
+	return load((&url.URL{Scheme: "file", Path: path}).String())
+}
+
+func load(embeddedDatabaseURL string) (Config, error) {
 	root, err := os.Getwd()
 	if err != nil {
 		return Config{}, errors.New("无法确定应用根目录")
@@ -103,6 +116,10 @@ func Load() (Config, error) {
 		if _, explicit := sources[key]; !explicit && knownFileKey(key) {
 			sources[key] = "file"
 		}
+	}
+	if embeddedDatabaseURL != "" {
+		values["DATABASE_URL"] = embeddedDatabaseURL
+		sources["DATABASE_URL"] = "host"
 	}
 	values["BEIKE_DEFAULT_DATA_DIR"] = DefaultAppDataDir()
 	cfg, err := loadValues(root, values)
@@ -139,6 +156,9 @@ func mergeConfigFile(root string, values map[string]string) error {
 	}
 	for key, value := range defaults {
 		switch key {
+		case "SMTP_HOST", "SMTP_PORT", "SMTP_SECURE", "SMTP_USER", "SMTP_PASS", "SMTP_FROM":
+			// 忽略旧配置文件的邮件设置。
+			continue
 		case "EXTERNAL_SCRAPER_ID", "EXTERNAL_SCRAPER_SECRET", "QIYUN_APP_ID", "QIYUN_APP_KEY":
 			// Older explicit configuration files can still load without enabling these providers.
 			continue
@@ -161,7 +181,7 @@ func knownFileKey(key string) bool {
 	case "PORT", "HOSTNAME", "NODE_ENV", "LOCAL_ACCESS_TOKEN", "ADMIN_ACCESS_TOKEN", "BEIKE_PUBLIC_WEB",
 		"CANVAS_MCP_TOKEN", "CANVAS_MCP_WORKSPACE_ID", "CANVAS_PUBLIC_URL", "WEB_DIST_DIR", "DATABASE_URL",
 		"PUBLIC_WEB_ORIGIN", "PUBLIC_WEB_ORIGINS", "BEIKE_ADMIN_USERNAME", "BEIKE_ADMIN_PASSWORD_HASH",
-		"BEIKE_RELAY_SECRET", "SMTP_HOST", "SMTP_PORT", "SMTP_SECURE", "SMTP_USER", "SMTP_PASS", "SMTP_FROM",
+		"BEIKE_RELAY_SECRET", "BEIKE_RELAY_PREVIOUS_SECRETS",
 		"AZHUO_DATA_DIR", "AZHUO_CACHE_DIR", "AI_DRAWING_BASE_URL", "AI_DRAWING_API_KEY", "ALLOW_CUSTOM_BASE_URL",
 		"AI_DRAWING_API_BASE_URL", "AI_API_BASE", "AI_BASE_URL", "WANBANG_API_KEY", "WANBANG_API_SECRET",
 		"FAL_BASE_URL", "FAL_KEY", "FAL_API_KEY", "DEPTH_VIDEO_PYTHON", "OCR_PYTHON", "BEIKE_MODELS_DIR",
@@ -189,10 +209,6 @@ func loadValues(root string, values map[string]string) (Config, error) {
 	if err != nil {
 		return Config{}, err
 	}
-	smtpPort, err := configPort(read("SMTP_PORT", "465"), "SMTP_PORT")
-	if err != nil {
-		return Config{}, err
-	}
 	cfg := Config{
 		Hostname: read("HOSTNAME", "127.0.0.1"), Port: port, NodeEnv: read("NODE_ENV", "development"),
 		AccessToken: read("LOCAL_ACCESS_TOKEN", ""), AdminToken: read("ADMIN_ACCESS_TOKEN", ""),
@@ -202,9 +218,20 @@ func loadValues(root string, values map[string]string) (Config, error) {
 		DatabaseURL: read("DATABASE_URL", ""), Root: root,
 		ExtraOrigins:  splitOrigins(read("PUBLIC_WEB_ORIGIN", read("PUBLIC_WEB_ORIGINS", ""))),
 		AdminUsername: read("BEIKE_ADMIN_USERNAME", "jinzhuo"), AdminPasswordHash: read("BEIKE_ADMIN_PASSWORD_HASH", ""),
-		RelaySecretKey: read("BEIKE_RELAY_SECRET", ""), SMTPHost: read("SMTP_HOST", ""), SMTPPort: smtpPort,
-		SMTPSecure: strings.ToLower(read("SMTP_SECURE", "ssl")), SMTPUser: read("SMTP_USER", ""),
-		SMTPPass: values["SMTP_PASS"], SMTPFrom: read("SMTP_FROM", ""), values: values,
+		RelaySecretKey: read("BEIKE_RELAY_SECRET", ""), values: values,
+	}
+	if raw := read("BEIKE_RELAY_PREVIOUS_SECRETS", ""); raw != "" {
+		var previous []string
+		if err := json.Unmarshal([]byte(raw), &previous); err != nil || previous == nil {
+			return Config{}, errors.New("BEIKE_RELAY_PREVIOUS_SECRETS 必须是历史密钥字符串的 JSON 数组")
+		}
+		for _, value := range previous {
+			key := strings.TrimSpace(value)
+			if key == "" {
+				return Config{}, errors.New("BEIKE_RELAY_PREVIOUS_SECRETS 包含无效历史密钥")
+			}
+			cfg.PreviousRelayKeys = append(cfg.PreviousRelayKeys, key)
+		}
 	}
 	if cfg.AccessToken == "" && !cfg.Production() {
 		cfg.AccessToken = "azhuo-local-dev"
@@ -232,13 +259,9 @@ func (c Config) validate() error {
 	for key, choices := range map[string][]string{
 		"NODE_ENV":         {"", "development", "test", "production"},
 		"BEIKE_PUBLIC_WEB": {"", "0", "1"}, "ALLOW_CUSTOM_BASE_URL": {"", "true", "false"},
-		"SMTP_SECURE":     {"", "ssl", "tls", "smtps", "starttls", "none", "plain"},
 		"BEIKE_LOG_LEVEL": {"", "debug", "info", "warn", "error"},
 	} {
 		value := strings.TrimSpace(c.Environment(key))
-		if key == "SMTP_SECURE" {
-			value = strings.ToLower(value)
-		}
 		valid := false
 		for _, choice := range choices {
 			valid = valid || value == choice

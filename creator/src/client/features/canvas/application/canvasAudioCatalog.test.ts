@@ -65,10 +65,10 @@ describe('canvasAudioCatalog two-tier source and provider filtering', () => {
       }),
     ));
     expect(emptyProviderHtml.match(/>(平台算力|自配)<\/button>/g)).toEqual(['>平台算力</button>', '>自配</button>']);
-    expect(emptyProviderHtml).not.toContain('>全部服务商</button>');
-    expect(emptyProviderHtml).not.toContain('>默认</button>');
-    expect(emptyProviderHtml).toContain('>Comfly 网关</button>');
-    expect(emptyProviderHtml).toMatch(/aria-pressed="true"[^>]*>111<\/button>/);
+    expect(emptyProviderHtml).not.toContain('>全部服务商<');
+    expect(emptyProviderHtml).not.toContain('>默认<');
+    expect(emptyProviderHtml).toContain('>Comfly 网关</span>');
+    expect(emptyProviderHtml).toMatch(/aria-pressed="true"[^>]*><span[^>]*>111<\/span><\/button>/);
     expect(emptyProviderHtml).toContain('暂未配置自配模型');
     expect(emptyProviderHtml).toContain('>去配置自配接口</button>');
   });

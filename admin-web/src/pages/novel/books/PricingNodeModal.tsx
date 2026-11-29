@@ -11,8 +11,8 @@ import {
   Typography,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { BookItem, PricingNodePayload } from '@/services/novel/types';
+import { novelApi } from '@/services/manage/novels';
+import type { BookItem, PricingNodePayload } from '@/services/manage/types';
 
 const { Text } = Typography;
 

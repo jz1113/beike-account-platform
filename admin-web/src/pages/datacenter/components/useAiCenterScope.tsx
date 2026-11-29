@@ -20,11 +20,11 @@ import {
   SUPPLIER_DEPT_ORDER,
   type SupplierDeptKey,
 } from '@/pages/governance/components/GovernanceScopeBar';
-import { novelApi } from '@/services/novel/api';
+import { aiCenterApi } from '@/services/manage/aiCenter';
 import type {
   AiCapabilityKey,
   AiProjectConfigSummary,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 
 export type AiScopeValue =
   | 'all'
@@ -118,7 +118,7 @@ export const AiCapabilityTags: React.FC<{
   );
   if (list.length === 0) {
     return (
-      <span style={{ color: '#94a3b8', fontSize: 12 }}>未配置能力标签</span>
+      <span style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}>未配置能力标签</span>
     );
   }
   return (
@@ -161,7 +161,7 @@ export function useAiCenterScope() {
 
   const { data: aiProjects = [], isLoading: projectsLoading } = useQuery({
     queryKey: ['datacenter-ai-projects'],
-    queryFn: () => novelApi.listAiProjects(),
+    queryFn: () => aiCenterApi.listAiProjects(),
   });
 
   const projectConfigMap = useMemo(() => {
@@ -313,7 +313,7 @@ export const AiScopeSelect: React.FC<{
                   {pm.icon}
                   <span>{pm.shortLabel}</span>
                   {closed && (
-                    <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                    <span style={{ fontSize: 11, color: 'var(--ant-color-text-secondary)' }}>
                       (未开AI)
                     </span>
                   )}
@@ -335,7 +335,7 @@ export const AiScopeSelect: React.FC<{
         value: 'global',
         label: (
           <Space size={6} align="center">
-            <GlobalOutlined style={{ color: '#1677ff' }} />
+            <GlobalOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <span>全局通用</span>
           </Space>
         ),

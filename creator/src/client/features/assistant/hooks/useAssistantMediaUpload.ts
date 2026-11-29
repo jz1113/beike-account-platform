@@ -12,31 +12,19 @@ import {
   isDocumentFile,
   extractAssistantDocument,
 } from '@client/shared/api/assistantDocuments';
-import {
-  extractDroppedFolderImages,
-  stageCanvasFolderBatch,
-  stageCanvasSpreadsheetBatch,
-} from '@client/shared/workspace/canvasBatchStaging';
-import type { CanvasWorkflowKind } from '@shared/contracts/assistant';
 import { useAppStore, type MediaAttachment } from '@client/store';
 
 interface UseAssistantMediaUploadOptions {
   isAssistantOpen: boolean;
   sessionId: string;
-  canvasProjectId?: string;
-  workflowKind?: CanvasWorkflowKind;
   addAssistantAttachment: (attachment: MediaAttachment) => void;
   showToast: (msg: string) => void;
 }
 
-const XLSX_EXT_RE = /\.xlsx$/i;
-const DELIMITED_EXT_RE = /\.(?:csv|tsv)$/i;
 
 export function useAssistantMediaUpload({
   isAssistantOpen,
   sessionId,
-  canvasProjectId,
-  workflowKind,
   addAssistantAttachment,
   showToast,
 }: UseAssistantMediaUploadOptions) {
@@ -62,35 +50,6 @@ export function useAssistantMediaUpload({
     return () => controllers.forEach(controller => controller.abort());
   }, [sessionId]);
 
-  const handleFolderFiles = useCallback(
-    (files: FileList | File[], preferredName?: string) => {
-      if (!canvasProjectId || workflowKind !== 'poster') return;
-      try {
-        const staged = stageCanvasFolderBatch(canvasProjectId, sessionId, preferredName || '', files);
-        const count = staged.sourceKind === 'folder' ? staged.files.length : 0;
-        showToast(t('assistant.workflowBar.stagedFolderToast', { name: staged.name, count }));
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : t('assistant.messageUi.readAttachmentFailed'));
-      }
-    },
-    [canvasProjectId, sessionId, showToast, workflowKind],
-  );
-
-  const handleSheetFiles = useCallback(
-    async (files: FileList | File[]) => {
-      const file = files[0];
-      if (!file || !canvasProjectId || workflowKind !== 'poster') return;
-      try {
-        const staged = await stageCanvasSpreadsheetBatch(canvasProjectId, sessionId, file);
-        const count = staged.sourceKind === 'spreadsheet' ? staged.rows.length : 0;
-        showToast(t('assistant.workflowBar.stagedSheetToast', { name: staged.name, count }));
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : t('assistant.messageUi.documentParseFailed'));
-      }
-    },
-    [canvasProjectId, sessionId, showToast, workflowKind],
-  );
-
   const handleFiles = useCallback(async (files: FileList | File[]) => {
     const controller = new AbortController();
     controllersRef.current.add(controller);
@@ -99,34 +58,12 @@ export function useAssistantMediaUpload({
     pendingCountsRef.current.set(sessionId, (pendingCountsRef.current.get(sessionId) || 0) + 1);
     setIsUploading(true);
     let processed = 0;
-    let stagedCount = 0;
     const failures: Array<{ name?: string; message: ServiceMessage }> = [];
     let truncatedDocuments = 0;
-    const isPosterWorkflow = Boolean(canvasProjectId && workflowKind === 'poster');
     try {
       for (const file of Array.from(files)) {
         if (!isCurrent()) break;
         try {
-          if (isPosterWorkflow && canvasProjectId && XLSX_EXT_RE.test(file.name)) {
-            const staged = await stageCanvasSpreadsheetBatch(canvasProjectId, sessionId, file);
-            if (!isCurrent()) break;
-            const count = staged.sourceKind === 'spreadsheet' ? staged.rows.length : 0;
-            stagedCount += 1;
-            showToast(t('assistant.workflowBar.stagedSheetToast', { name: staged.name, count }));
-            continue;
-          }
-          if (isPosterWorkflow && canvasProjectId && DELIMITED_EXT_RE.test(file.name)) {
-            try {
-              const staged = await stageCanvasSpreadsheetBatch(canvasProjectId, sessionId, file);
-              if (!isCurrent()) break;
-              const count = staged.sourceKind === 'spreadsheet' ? staged.rows.length : 0;
-              stagedCount += 1;
-              showToast(t('assistant.workflowBar.stagedSheetToast', { name: staged.name, count }));
-              continue;
-            } catch {
-              // 非封面批量清单格式的普通 CSV 回退至常规文档解析
-            }
-          }
           if (LEGACY_OFFICE_EXT_RE.test(file.name)) {
             failures.push({ name: file.name, message: { key: 'assistant.messageUi.oldDocument' } });
             continue;
@@ -170,12 +107,12 @@ export function useAssistantMediaUpload({
           const details = failures.slice(0, 3).map(({ name, message }) => [name, t(message.key, message.params)].filter(Boolean).join(' — '));
           if (failures.length > 3) details.push(t('assistant.messageUi.moreFailed', { count: failures.length - 3 }));
           if (truncation) details.push(truncation);
-          showToast(t('assistant.messageUi.partialFiles', { added: processed + stagedCount, failed: failures.length, details: details.join(' · ') }));
+          showToast(t('assistant.messageUi.partialFiles', { added: processed, failed: failures.length, details: details.join(' · ') }));
         } else if (processed) {
           showToast([t('assistant.messageUi.filesAdded', { count: processed }), truncation].filter(Boolean).join(' · '));
         }
       }
-      return processed + stagedCount;
+      return processed;
     } finally {
       controllersRef.current.delete(controller);
       const pending = (pendingCountsRef.current.get(sessionId) || 1) - 1;
@@ -183,29 +120,10 @@ export function useAssistantMediaUpload({
       else pendingCountsRef.current.delete(sessionId);
       if (mountedRef.current) setIsUploading((pendingCountsRef.current.get(useAppStore.getState().currentAssistantSessionId) || 0) > 0);
     }
-  }, [sessionId, canvasProjectId, workflowKind, addAssistantAttachment, showToast]);
-
-  const handleDropTransfer = useCallback(
-    async (dataTransfer: DataTransfer): Promise<boolean> => {
-      if (!canvasProjectId || workflowKind !== 'poster') return false;
-      try {
-        const folder = await extractDroppedFolderImages(dataTransfer);
-        if (!folder) return false;
-        const staged = stageCanvasFolderBatch(canvasProjectId, sessionId, folder.name, folder.files);
-        const count = staged.sourceKind === 'folder' ? staged.files.length : 0;
-        showToast(t('assistant.workflowBar.stagedFolderToast', { name: staged.name, count }));
-        return true;
-      } catch (error) {
-        showToast(error instanceof Error ? error.message : t('assistant.messageUi.readAttachmentFailed'));
-        return true;
-      }
-    },
-    [canvasProjectId, sessionId, showToast, workflowKind],
-  );
+  }, [sessionId, addAssistantAttachment, showToast]);
 
   const { dropZoneProps, isDragging } = useFileDropZone({
     onFiles: files => { void handleFiles(files); },
-    onDropTransfer: handleDropTransfer,
     disabled: !isAssistantOpen,
   });
 
@@ -231,8 +149,6 @@ export function useAssistantMediaUpload({
   return {
     fileInputRef,
     handleFiles,
-    handleFolderFiles,
-    handleSheetFiles,
     handlePaste,
     dropZoneProps,
     isUploading,

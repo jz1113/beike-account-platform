@@ -43,17 +43,19 @@ import {
   Timeline,
   Typography,
   Upload,
+  theme,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { downloadWithAuth, novelApi } from '@/services/novel/api';
+import { downloadWithAuth } from '@/services/manage/transport';
+import { quarkApi } from '@/services/manage/quark';
 import type {
   QuarkAuthItem,
   QuarkBatchItem,
   QuarkCustomerJob,
-} from '@/services/novel/types';
-import { QuarkPillTrack } from '../components/QuarkPillTrack';
+} from '@/services/manage/types';
+import { FilterTabs } from '@/components/FilterTabs';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -99,6 +101,7 @@ const TASK_VIEWS: Array<{
 ];
 
 const QuarkAuthPage: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
@@ -176,7 +179,7 @@ const QuarkAuthPage: React.FC = () => {
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['quark-orgs'],
-    queryFn: () => novelApi.listQuarkOrgs(),
+    queryFn: () => quarkApi.listQuarkOrgs(),
   });
 
   const supplierOrgs = useMemo(
@@ -187,7 +190,7 @@ const QuarkAuthPage: React.FC = () => {
   const { data: summary } = useQuery({
     queryKey: ['quark-auth-summary', orgFilter],
     queryFn: () =>
-      novelApi.getQuarkSummary(
+      quarkApi.getQuarkSummary(
         !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
       ),
     placeholderData: keepPreviousData,
@@ -224,7 +227,7 @@ const QuarkAuthPage: React.FC = () => {
       pageSize,
     ],
     queryFn: () =>
-      novelApi.listQuarkAuthsPaged({
+      quarkApi.listQuarkAuthsPaged({
         channelResult: channelResultParam || undefined,
         sourceFilter: !access.isSupplier
           ? sourceFilter || undefined
@@ -250,13 +253,13 @@ const QuarkAuthPage: React.FC = () => {
 
   const { data: events = [] } = useQuery({
     queryKey: ['quark-auth-events', detailRow?.id],
-    queryFn: () => novelApi.listQuarkAuthEvents(detailRow?.id || 0),
+    queryFn: () => quarkApi.listQuarkAuthEvents(detailRow?.id || 0),
     enabled: Boolean(detailRow?.id),
   });
 
   const { data: authBatches = [], isLoading: authBatchesLoading } = useQuery({
     queryKey: ['quark-auth-batches-drawer'],
-    queryFn: () => novelApi.listQuarkBatches(),
+    queryFn: () => quarkApi.listQuarkBatches(),
     enabled: batchesDrawerOpen,
   });
 
@@ -306,7 +309,7 @@ const QuarkAuthPage: React.FC = () => {
     const timer = window.setInterval(() => {
       void (async () => {
         try {
-          const next = await novelApi.getQuarkCustomerJob(customerJob.jobId);
+          const next = await quarkApi.getQuarkCustomerJob(customerJob.jobId);
           setCustomerJob(next);
           if (next.status === 'COMPLETED') {
             setReceipt(next.batch);
@@ -379,7 +382,7 @@ const QuarkAuthPage: React.FC = () => {
                 「{receipt.filename}」同步完成：总计 <b>{receipt.total}</b>{' '}
                 行，匹配更新 <b>{receipt.matched}</b> 条，新建{' '}
                 <b>{receipt.createdCount}</b> 条，异常未入库{' '}
-                <b style={{ color: '#dc2626' }}>{receipt.rejected}</b> 条
+                <b style={{ color: token.red8 }}>{receipt.rejected}</b> 条
                 {receipt.sheetIssues > 0
                   ? `（另有 ${receipt.sheetIssues} 个工作表格式异常已跳过）`
                   : ''}
@@ -417,7 +420,7 @@ const QuarkAuthPage: React.FC = () => {
           gap={12}
           style={{ marginBottom: 12 }}
         >
-          <QuarkPillTrack<AuthTaskKey>
+          <FilterTabs<AuthTaskKey>
             nowrap
             value={taskKey}
             showCounts={
@@ -504,7 +507,7 @@ const QuarkAuthPage: React.FC = () => {
                           setSyncBusy('level');
                           try {
                             const res =
-                              await novelApi.calibrateQuarkAccountLevel();
+                              await quarkApi.calibrateQuarkAccountLevel();
                             message.success(
                               `账号等级自动校准完成：共更新 ${res.updated} 条档案`,
                             );
@@ -523,7 +526,7 @@ const QuarkAuthPage: React.FC = () => {
                           setSyncBusy('hv');
                           try {
                             const res =
-                              await novelApi.calibrateQuarkHighValue();
+                              await quarkApi.calibrateQuarkHighValue();
                             message.success(
                               `高价值校准完成：新增标记 ${res.newlyMarked} 条（已标 ${res.alreadyMarked} 条）`,
                             );
@@ -556,14 +559,16 @@ const QuarkAuthPage: React.FC = () => {
           align="center"
           wrap
           gap={10}
-          style={{ paddingTop: 12, borderTop: '1px solid #f1f5f9' }}
+          style={{ paddingTop: 12, borderTop: `1px solid ${token.colorSplit}` }}
         >
           <Space wrap size={8}>
             <Input
               style={{ width: 230, height: 36 }}
               allowClear
               placeholder="搜索达人昵称 / ID / 夸克号"
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={
+                <SearchOutlined style={{ color: token.colorTextSecondary }} />
+              }
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
               onPressEnter={() => {
@@ -677,7 +682,7 @@ const QuarkAuthPage: React.FC = () => {
             style={{
               marginTop: 12,
               paddingTop: 12,
-              borderTop: '1px dashed #e2e8f0',
+              borderTop: `1px dashed ${token.colorBorderSecondary}`,
             }}
           >
             <Space wrap size={[14, 10]}>
@@ -809,7 +814,7 @@ const QuarkAuthPage: React.FC = () => {
             style={{
               marginTop: 10,
               paddingTop: 10,
-              borderTop: '1px dashed #e2e8f0',
+              borderTop: `1px dashed ${token.colorBorderSecondary}`,
             }}
           >
             <Text type="secondary" style={{ fontSize: 12 }}>
@@ -959,7 +964,12 @@ const QuarkAuthPage: React.FC = () => {
                         <span style={{ fontWeight: 600 }}>
                           {row.externalNickname || '未填外站昵称'}
                         </span>
-                        <div style={{ fontSize: 12, color: '#64748b' }}>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: token.colorTextSecondary,
+                          }}
+                        >
                           {subParts.join(' · ')}
                         </div>
                       </div>
@@ -1041,7 +1051,7 @@ const QuarkAuthPage: React.FC = () => {
                     <a onClick={() => setDetailRow(row)}>详情</a>
                     {access.canQuarkInternalAudit && (
                       <a
-                        style={{ color: '#059669' }}
+                        style={{ color: token.green8 }}
                         onClick={() => setEditModalRow(row)}
                       >
                         修改
@@ -1080,7 +1090,7 @@ const QuarkAuthPage: React.FC = () => {
           const matchedOrg = supplierOrgs.find(
             (o) => o.id === Number(values.orgId),
           );
-          await novelApi.createQuarkAuth({
+          await quarkApi.createQuarkAuth({
             ...values,
             supplierName:
               matchedOrg?.name || values.supplierName || currentUser?.orgName,
@@ -1195,7 +1205,7 @@ const QuarkAuthPage: React.FC = () => {
           setUploading(true);
           try {
             if (uploadMode === 'customer') {
-              const job = await novelApi.importQuarkCustomerAsync(workFile);
+              const job = await quarkApi.importQuarkCustomerAsync(workFile);
               setCustomerJob(job);
               setUploadMode('');
               setWorkFile(null);
@@ -1207,7 +1217,7 @@ const QuarkAuthPage: React.FC = () => {
                 message.info(`异步同步任务 #${job.jobId} 已提交，正在处理...`);
               }
             } else {
-              const batch = await novelApi.importQuarkSupplierFile(
+              const batch = await quarkApi.importQuarkSupplierFile(
                 workFile,
                 uploadOrgId,
                 supplierOrgs.find((o) => o.id === uploadOrgId)?.name,
@@ -1336,7 +1346,9 @@ const QuarkAuthPage: React.FC = () => {
                   <Text strong style={{ fontSize: 13 }}>
                     {r.filename}
                   </Text>
-                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                  <div
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     {r.supplierName || '-'} · {r.operatorName || '-'} ·{' '}
                     {dayjs(r.createdAt).format('MM-DD HH:mm')}
                   </div>
@@ -1370,7 +1382,7 @@ const QuarkAuthPage: React.FC = () => {
               render: (_, r) =>
                 r.rejected > 0 ? (
                   <a
-                    style={{ color: '#dc2626' }}
+                    style={{ color: token.red8 }}
                     onClick={() =>
                       void downloadWithAuth(
                         `/api/quark/batches/${r.id}/exceptions.xlsx`,
@@ -1416,7 +1428,7 @@ const QuarkAuthPage: React.FC = () => {
                 <Popconfirm
                   title="确认删除该条授权档案？"
                   onConfirm={async () => {
-                    await novelApi.deleteQuarkAuth(detailRow.id);
+                    await quarkApi.deleteQuarkAuth(detailRow.id);
                     message.success('档案已删除');
                     setDetailRow(null);
                     await refreshAll();
@@ -1500,7 +1512,12 @@ const QuarkAuthPage: React.FC = () => {
                           {dayjs(ev.createdAt).format('MM-DD HH:mm')})
                         </Text>
                         {ev.detail && (
-                          <div style={{ fontSize: 12, color: '#64748b' }}>
+                          <div
+                            style={{
+                              fontSize: 12,
+                              color: token.colorTextSecondary,
+                            }}
+                          >
                             {ev.detail}
                           </div>
                         )}
@@ -1545,7 +1562,7 @@ const QuarkAuthPage: React.FC = () => {
         }
         onFinish={async (vals) => {
           if (!editModalRow) return false;
-          await novelApi.updateQuarkAuth(editModalRow.id, vals);
+          await quarkApi.updateQuarkAuth(editModalRow.id, vals);
           message.success('授权档案已更新');
           setEditModalRow(null);
           setDetailRow(null);

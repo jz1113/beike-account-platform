@@ -180,11 +180,6 @@ func WithTextRoute(ctx context.Context, protocol, endpointOverride string) conte
 	return ctx
 }
 
-func TextProtocol(ctx context.Context, model string) string {
-	p, _ := ctx.Value(textProtocolKey{}).(string)
-	return ResolveTextProtocol(model, p)
-}
-
 func TextProtocolForBase(ctx context.Context, model, base string) string {
 	p, _ := ctx.Value(textProtocolKey{}).(string)
 	return ResolveTextProtocolForBase(model, p, base)

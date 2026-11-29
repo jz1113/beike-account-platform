@@ -37,16 +37,20 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { BookItem, ChapterItem, VolumeItem } from '@/services/novel/types';
+import { novelApi } from '@/services/manage/novels';
+import type { BookItem, ChapterItem, VolumeItem } from '@/services/manage/types';
 import {
   countChapterWords,
   normalizeChapterContent,
 } from '@/utils/meituanSign';
+import {
+  NovelPaperSurface,
+  platformPaper,
+} from '../components/NovelPaperSurface';
 
 const { Text } = Typography;
 
-type PaperThemeKey = 'white' | 'parchment' | 'green';
+type PaperThemeKey = 'platform' | 'white' | 'parchment' | 'green';
 
 interface PaperThemeConfig {
   label: string;
@@ -59,6 +63,11 @@ interface PaperThemeConfig {
 }
 
 const PAPER_THEMES: Record<PaperThemeKey, PaperThemeConfig> = {
+  platform: {
+    ...platformPaper,
+    canvasBg: 'var(--shell-page-bg)',
+    paperBg: 'var(--ant-color-bg-container)',
+  },
   white: {
     label: '纯白稿纸',
     swatch: '#FFFFFF',
@@ -105,7 +114,7 @@ function loadWriterPrefs(): WriterPrefs {
         paperTheme:
           parsed.paperTheme && parsed.paperTheme in PAPER_THEMES
             ? parsed.paperTheme
-            : 'white',
+            : 'platform',
         fontSize:
           parsed.fontSize === 16 ||
           parsed.fontSize === 18 ||
@@ -118,7 +127,7 @@ function loadWriterPrefs(): WriterPrefs {
   } catch {
     // 忽略本地存储异常
   }
-  return { paperTheme: 'white', fontSize: 18, sidebarCollapsed: false };
+  return { paperTheme: 'platform', fontSize: 18, sidebarCollapsed: false };
 }
 
 /**
@@ -513,8 +522,8 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
         minHeight: 'calc(100vh - 200px)',
         borderRadius: 12,
         overflow: 'hidden',
-        border: '1px solid rgba(15, 23, 42, 0.08)',
-        background: '#FFFFFF',
+        border: '1px solid var(--ant-color-border-secondary)',
+        background: 'var(--ant-color-bg-container)',
       }}
     >
       {/* 左侧可折叠分卷与章节树 */}
@@ -523,8 +532,8 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
           style={{
             width: 276,
             flexShrink: 0,
-            borderRight: '1px solid rgba(15, 23, 42, 0.08)',
-            background: '#FAFBFC',
+            borderRight: '1px solid var(--ant-color-border-secondary)',
+            background: 'var(--ant-color-bg-container)',
             display: 'flex',
             flexDirection: 'column',
             maxHeight: 'calc(100vh - 180px)',
@@ -533,7 +542,7 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
           <div
             style={{
               padding: '12px 12px 10px',
-              borderBottom: '1px solid rgba(15, 23, 42, 0.06)',
+              borderBottom: '1px solid var(--ant-color-border-secondary)',
             }}
           >
             <Flex gap={8} style={{ marginBottom: 10 }}>
@@ -581,15 +590,15 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                   padding: '9px 10px',
                   borderRadius: 8,
                   marginBottom: 8,
-                  background: '#E6F4FF',
-                  border: '1px solid #91CAFF',
+                  background: 'var(--ant-color-primary-bg)',
+                  border: '1px solid var(--ant-color-primary-border)',
                 }}
               >
                 <Flex justify="space-between" align="center" gap={6}>
                   <Text
                     strong
                     ellipsis
-                    style={{ color: '#1677FF', fontSize: 13 }}
+                    style={{ color: 'var(--ant-blue-7)', fontSize: 13 }}
                   >
                     ● {draft.chapterName.trim() || '新建章节草稿'}
                   </Text>
@@ -621,14 +630,14 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                         padding: '4px 8px',
                         marginBottom: 4,
                         borderRadius: 6,
-                        background: 'rgba(15, 23, 42, 0.035)',
+                        background: 'var(--ant-color-fill-tertiary)',
                       }}
                     >
                       <Text
                         strong
                         style={{
                           fontSize: 12.5,
-                          color: 'rgba(15, 23, 42, 0.72)',
+                          color: 'var(--ant-color-text-secondary)',
                         }}
                       >
                         {volume.volumeName}（{items.length}）
@@ -639,7 +648,7 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                             <EditOutlined
                               style={{
                                 fontSize: 12,
-                                color: 'rgba(0,0,0,0.45)',
+                                color: 'var(--ant-color-text-secondary)',
                                 cursor: 'pointer',
                               }}
                               onClick={() => onOpenVolumeModal(volume)}
@@ -656,7 +665,7 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                               <DeleteOutlined
                                 style={{
                                   fontSize: 12,
-                                  color: '#ff4d4f',
+                                  color: 'var(--ant-red-7)',
                                   cursor: 'pointer',
                                 }}
                               />
@@ -687,10 +696,10 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                               borderRadius: 8,
                               cursor: 'pointer',
                               background: isSelected
-                                ? 'rgba(22, 119, 255, 0.1)'
+                                ? 'var(--ant-color-primary-bg)'
                                 : 'transparent',
                               border: isSelected
-                                ? '1px solid rgba(22, 119, 255, 0.28)'
+                                ? '1px solid var(--ant-color-primary-border)'
                                 : '1px solid transparent',
                               transition: 'background 0.15s ease',
                             }}
@@ -706,8 +715,8 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                                 style={{
                                   fontSize: 13,
                                   color: isSelected
-                                    ? '#1677FF'
-                                    : 'rgba(15, 23, 42, 0.88)',
+                                    ? 'var(--ant-blue-7)'
+                                    : 'var(--ant-color-text)',
                                   flex: 1,
                                   minWidth: 0,
                                 }}
@@ -839,8 +848,8 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
         <div
           style={{
             padding: '10px 18px',
-            background: '#FFFFFF',
-            borderBottom: '1px solid rgba(15, 23, 42, 0.08)',
+            background: 'var(--ant-color-bg-container)',
+            borderBottom: '1px solid var(--ant-color-border-secondary)',
           }}
         >
           <Flex justify="space-between" align="center" wrap="wrap" gap={10}>
@@ -997,6 +1006,8 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                     <Tooltip key={key} title={item.label}>
                       <button
                         type="button"
+                        aria-label={item.label}
+                        aria-pressed={active}
                         onClick={() =>
                           setPrefs((p) => ({ ...p, paperTheme: key }))
                         }
@@ -1006,8 +1017,8 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                           borderRadius: '50%',
                           background: item.swatch,
                           border: active
-                            ? '2px solid #1677FF'
-                            : '1px solid rgba(0, 0, 0, 0.2)',
+                            ? '2px solid var(--ant-blue-7)'
+                            : '1px solid var(--ant-color-border)',
                           cursor: 'pointer',
                           padding: 0,
                         }}
@@ -1064,7 +1075,7 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
               style={{
                 marginTop: 10,
                 paddingTop: 10,
-                borderTop: '1px dashed rgba(15, 23, 42, 0.1)',
+                borderTop: '1px dashed var(--ant-color-border-secondary)',
               }}
             >
               <Input
@@ -1112,7 +1123,8 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
             padding: '24px clamp(16px, 3vw, 36px) 32px',
           }}
         >
-          <div
+          <NovelPaperSurface
+            appearance={prefs.paperTheme === 'platform' ? 'platform' : 'light'}
             style={{
               maxWidth: 880,
               margin: '0 auto',
@@ -1259,7 +1271,7 @@ export const ChapterWriterStudio: React.FC<ChapterWriterStudioProps> = ({
                 </Space>
               )}
             </Flex>
-          </div>
+          </NovelPaperSurface>
         </div>
       </div>
     </div>

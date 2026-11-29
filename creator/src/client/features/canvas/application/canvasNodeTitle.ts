@@ -14,8 +14,6 @@ const labels: Partial<Record<NonNullable<CanvasNode['defaultTitleKind']>, Transl
   'shot-breakdown': 'canvasNodes.titles.shotBreakdown',
   'image-tile': 'canvasNodes.titles.imageTile',
   'table-editor-node': 'canvas.nodeMenu.table.label',
-  'video-prompt-optimizer': 'canvas.nodeMenu.optimize.label',
-  'cover-prompt-writer': 'canvas.nodeMenu.cover.label',
   'file': 'canvasNodes.titles.upload',
   'prompt': 'canvas.nodeMenu.text.label',
   'image-generation': 'assets.image',
@@ -39,8 +37,6 @@ function legacyDefaultKind(node: CanvasNode): NonNullable<CanvasNode['defaultTit
     if (!node.title || node.title === defaultTitle) return kind;
   }
   if (kind === 'director-3d' && node.specialized?.smartBuild && node.title === '智能搭建') return 'smart-build';
-  if (kind === 'video-prompt-optimizer' && node.title === '视频提示词优化') return kind;
-  if (kind === 'cover-prompt-writer' && node.title === '封面提示词撰写') return kind;
   if (kind === 'storyboard-node' && node.title === '分镜视表') return kind;
   if (kind === 'storyboard-chart-node' && node.title === '分镜图表') return kind;
   if (kind === 'video-timeline' && node.title === '视频多轨剪辑') return kind;

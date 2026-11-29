@@ -3,32 +3,17 @@ import { describeServiceError, formatServiceError, type ServiceMessage } from '@
 import { createPortal } from 'react-dom';
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { History, ListTodo, X } from 'lucide-react';
-import { hasVideoPromptRecovery } from '@client/shared/agent/videoPromptOperation';
-import type { VideoPromptOptimization } from '@client/shared/agent/videoPromptOptimizer';
 import { useAppStore } from '@client/store';
 import { isImageTaskActive, isImageTaskFailed, isImageTaskSucceeded } from '@shared/domain/core/taskStatus';
 import { useCommerceWorkflowHost } from '../../hooks/useCommerceWorkflowHost';
-import { useCoverWorkflowHost } from '../../hooks/useCoverWorkflowHost';
 import { NativeStudioCommandsContext, useNativeStudioCommands } from '../../hooks/useNativeStudioCommands';
-import { compilerSettings, studioNodeLabel } from "../../model/studioConnections";
-import {
-  recoverStudioVideoPromptOperation,
-  studioMatchingPromptOptimization,
-  studioPromptBadge,
-  studioPromptSkill,
-} from "../../application/studioPromptOperation";
+import { studioNodeLabel } from "../../model/studioConnections";
 import { findStudioTask, prepareStudioRetry, stopStudioTask, studioNodeTaskId, studioProjectGenerationHistory, type StudioTaskCommands } from "../../application/studioTaskState";
 import { applyStudioTaskResult } from "../../application/studioHostRuntime";
 import type { CanvasProject, StudioScene } from '../../model/types';
 import { videoWorkflowKind } from "../../model/videoWorkflowMigrations";
 import { createW3CopyRunner, finishW3CopyVideo, w3PendingDelivery, type W3CopyStage } from "../../application/w3CopyRunner";
-import {
-  StudioPromptCompilerDialog,
-  StudioStoryboardTools,
-  VideoPromptOptimizationDetails,
-  VideoPromptReviewDialog,
-  VideoPromptSkillBadge,
-} from '../video/StudioStoryboardDialog';
+import { StudioStoryboardTools } from '../video/StudioStoryboardDialog';
 import { StudioGenerationHistory, CANCELLED_TASK_PREFIX } from "./StudioGenerationHistory";
 
 export { StudioGenerationHistory } from "./StudioGenerationHistory";
@@ -74,8 +59,8 @@ function StudioW3Run({commands,enabled,onSave,scene}:{commands:StudioTaskCommand
   </aside>;
 }
 
-function StudioTasksDialog({projectId,commands,onStop,onRetry,onResume,onRecoverPrompt,onClose}:{
-  projectId:string; onRecoverPrompt:(id:string)=>Promise<unknown>; commands:StudioTaskCommands; onStop:(id:string,taskId:string)=>Promise<void>;
+function StudioTasksDialog({projectId,commands,onStop,onRetry,onResume,onClose}:{
+  projectId:string; commands:StudioTaskCommands; onStop:(id:string,taskId:string)=>Promise<void>;
   onRetry:(id:string,taskId:string)=>Promise<void>; onResume:(id:string,taskId:string)=>Promise<void>; onClose:()=>void;
 }) {
   const { t } = useI18n();
@@ -92,7 +77,7 @@ function StudioTasksDialog({projectId,commands,onStop,onRetry,onResume,onRecover
   const taskById=new Map(entries.map(entry=>[entry.id,entry.task]));
   const actionable=nodes.filter(node=>{
     const id=studioNodeTaskId(node),task=id?taskById.get(id):undefined;
-    return !!(node.isGenerating || node.beikePromptRecoveryRequired || (node.type==='gen-video' && hasVideoPromptRecovery({projectId,nodeId:node.id,stage:'video'}))
+    return !!(node.isGenerating
       || (task && (isImageTaskActive(task.status) || task.submissionRecoveryRequired || isImageTaskFailed(task.status) || (node.beikeTaskStopped && task.resultUrl))));
   });
   async function run(id:string,action:()=>Promise<unknown>) {
@@ -121,7 +106,6 @@ function StudioTasksDialog({projectId,commands,onStop,onRetry,onResume,onRecover
       {error && <p role="alert" className="break-words text-red-300">{t(error.key, error.params)}</p>}
       <ul className="grid min-w-0 gap-3">
         {actionable.map(node=>{
-          const promptRecovery=node.type==='gen-video'&&hasVideoPromptRecovery({projectId,nodeId:node.id,stage:'video',recoveryOnly:node.beikePromptRecoveryRequired===true});
           const taskId=studioNodeTaskId(node),task=taskId?taskById.get(taskId):undefined;
           const operation=(node.settings as Record<string,unknown>)?.beikeOperation;
           const compose=operation==='compose-original',depth=operation==='depth-video';
@@ -129,9 +113,9 @@ function StudioTasksDialog({projectId,commands,onStop,onRetry,onResume,onRecover
           const stopped=!!node.beikeTaskStopped;
           const routeIssue=active?task?.routeQueryBlock:undefined;
           const completed=!!task && (!!task.resultUrl || isImageTaskSucceeded(task.status));
-          const status=promptRecovery?t('canvasMedia.history.optimizationPending'):routeIssue?t('canvasMedia.history.restoreRoute'):active ? task?.submissionRecoveryRequired?t('canvasMedia.history.checking'):t('canvasMedia.history.generating')
+          const status=routeIssue?t('canvasMedia.history.restoreRoute'):active ? task?.submissionRecoveryRequired?t('canvasMedia.history.checking'):t('canvasMedia.history.generating')
             : completed?t('canvasNodes.threeD.complete'):task?.failReason?.startsWith(CANCELLED_TASK_PREFIX)?t('canvasMedia.history.cancelled'):task && isImageTaskFailed(task.status)?t('serviceErrors.generationFailed')
-            : node.isGenerating?compose?t('canvasMedia.history.composing'):node.beikePromptReviewPending?t('canvasMedia.history.reviewPrompt'):node.beikePromptOptimizing?t('canvasMedia.history.optimizing'):t('canvasMedia.history.preparing')
+            : node.isGenerating?compose?t('canvasMedia.history.composing'):t('canvasMedia.history.preparing')
             : !historyReady&&taskId?t('canvasMedia.history.restoring'):stopped?t('canvasMedia.history.stopped'):node.errorMsg?compose?t('canvasMedia.history.composeFailed'):t('serviceErrors.generationFailed'):node.content?compose?t('canvasMedia.history.composed'):depth?t('canvasMedia.history.depthResult'):t('canvasMedia.history.hasResults'):t('canvasMedia.history.notRun');
           const refs=task?.referenceImages||task?.images||[];
           const videos=task?.referenceVideoUrls||[];
@@ -140,7 +124,6 @@ function StudioTasksDialog({projectId,commands,onStop,onRetry,onResume,onRecover
           const issue=routeIssue||task?.failReason||node.errorMsg;
           return <li key={node.id} className="min-w-0" aria-label={studioNodeLabel(node)}><SpotlightCard className="grid min-w-0 gap-2 !rounded-lg !border-white/15 !bg-[#202023] p-3 !shadow-none">
             <h3 className="break-words font-medium">{compose?t('canvasMedia.history.compose'):depth?t('canvasMedia.history.depth'):studioNodeLabel(node)}</h3>
-            {node.type==='gen-video' && <VideoPromptSkillBadge skillId={studioPromptSkill(node,scene)?.id} model={studioPromptSkill(node,scene)?.modelIcon} label={studioPromptBadge(node,scene)}/>}
             <p role="status">{stopped && ![t('canvasMedia.history.cancelled'),t('canvasMedia.history.stopped')].includes(status)?`${t('canvasMedia.history.stopped')} · `:''}{status}{active && !routeIssue && task?.progress?` ${task.progress}`:''}</p>
             {compose||depth
               ? <p className="text-xs text-stone-400">{t('canvasMedia.history.local')}</p>
@@ -150,12 +133,9 @@ function StudioTasksDialog({projectId,commands,onStop,onRetry,onResume,onRecover
                   {task.referenceAudioUrls?.length ? ` · ${t('canvasMedia.audioRefs', { count: task.referenceAudioUrls.length })}` : ''}
                 </>}
               </p>}
-            <VideoPromptOptimizationDetails dark historical={!studioMatchingPromptOptimization(node,scene)} value={node.beikePromptOptimization as VideoPromptOptimization|undefined}/>
             {prompt && <details className="text-xs"><summary className="cursor-pointer">{compose||depth?t('canvasMedia.history.instructions'):task?t('canvasMedia.history.taskPrompt'):t('canvasMedia.history.nodePrompt')}</summary><p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">{prompt}</p></details>}
             {Boolean(issue) && <p className={`break-words text-xs ${active?'text-amber-200':'text-red-300'}`}>{formatServiceError(issue, t, routeIssue ? 'serviceErrors.receiptRoute' : 'serviceErrors.canvasGenerationFailed')}</p>}
             <div className="flex flex-wrap gap-2">
-              {promptRecovery && <button disabled={busy.includes(node.id)} className="rounded border border-white/20 px-3 py-2"
-                onClick={()=>void run(node.id,()=>onRecoverPrompt(node.id))}>{t('canvasNodes.drawing.checkOptimization')}</button>}
               {!!node.isGenerating && taskId && <button disabled={busy.includes(node.id)} className="rounded border border-white/20 px-3 py-2"
                 onClick={()=>void run(node.id,()=>onStop(node.id,taskId))}>{t('canvasMedia.history.stopWaiting')}</button>}
               {stopped && taskId && active && <button disabled={busy.includes(node.id)} className="rounded border border-white/20 px-3 py-2"
@@ -188,47 +168,8 @@ export function NativeStudioHostOverlays({
   children,
 }: NativeStudioHostOverlaysProps) {
   const projectId = project.id;
-  const [compiler, setCompiler] = useState<{
-    nodeId: string;
-    commands: StudioTaskCommands;
-    textModel?: string;
-    finish?: (approved: boolean) => void;
-  } | null>(null);
-  const compilerPending = useRef<typeof compiler>(null);
-
-  const { taskCommands, saveScene, review } = useNativeStudioCommands({
-    projectId,
-    onFocusNode,
-    onOpenCompiler: (payload) => {
-      if (compilerPending.current) {
-        payload.finish(false);
-        return;
-      }
-      compilerPending.current = payload;
-      setCompiler(payload);
-    },
-  });
-
-  useCoverWorkflowHost(project, taskCommands, onFocusNode);
+  const { taskCommands, saveScene } = useNativeStudioCommands({ projectId, onFocusNode });
   useCommerceWorkflowHost(project, taskCommands, onFocusNode);
-
-  useEffect(
-    () => () => {
-      compilerPending.current?.finish?.(false);
-      compilerPending.current = null;
-      setCompiler(null);
-    },
-    [projectId],
-  );
-
-  useEffect(() => {
-    const onOpenCompilerEvent = (event: Event) => {
-      const detail = (event as CustomEvent<{ nodeId?: string }>).detail;
-      if (detail?.nodeId) void taskCommands.runCompiler?.(detail.nodeId);
-    };
-    window.addEventListener('canvas:open-prompt-compiler', onOpenCompilerEvent);
-    return () => window.removeEventListener('canvas:open-prompt-compiler', onOpenCompilerEvent);
-  }, [taskCommands]);
 
   const wfKind = videoWorkflowKind(project.studioScene);
 
@@ -237,27 +178,10 @@ export function NativeStudioHostOverlays({
       {children}
       <StudioStoryboardTools key={`native-storyboard:${projectId}`} commands={taskCommands} onSave={saveScene} />
       <StudioW3Run key={`native-w3:${projectId}`} commands={taskCommands} enabled={wfKind === 'w3-copy'} scene={project.studioScene} onSave={saveScene} />
-      {compiler && (
-        <StudioPromptCompilerDialog
-          projectId={projectId}
-          key={compiler.nodeId}
-          {...compiler}
-          onSave={saveScene}
-          onClose={(approved) => {
-            compilerPending.current = null;
-            const node = compiler.commands.read().nodes.find((n) => n.id === compiler.nodeId);
-            if (node) compiler.commands.update(node.id, studioNodeTaskId(node), { beikeCompilerRunning: false });
-            compiler.finish?.(approved === true);
-            setCompiler(null);
-          }}
-        />
-      )}
-      {review && <VideoPromptReviewDialog key={review.id} review={review} />}
       {historyHost && createPortal(
         <StudioTasksDialog
           projectId={projectId}
           commands={taskCommands}
-          onRecoverPrompt={(nodeId) => recoverStudioVideoPromptOperation(projectId, nodeId, taskCommands, saveScene)}
           onClose={onCloseTasks}
           onStop={async (nodeId, taskId) => {
             stopStudioTask(taskId);
@@ -291,8 +215,6 @@ export function NativeStudioHostOverlays({
             if (!previous || previous.isGenerating || studioNodeTaskId(previous) !== taskId) {
               throw new Error('节点任务已改变，请重新检查');
             }
-            const previousSettings = compilerSettings(previous);
-            const coverAttempt = previousSettings.beikeCoverImageAttempt as { runId?: string; taskId?: string } | undefined;
             taskCommands.update(nodeId, taskId, {
               beikeTaskId: attempt.id,
               beikeTaskRecord: attempt,
@@ -303,10 +225,6 @@ export function NativeStudioHostOverlays({
               ...(typeof previous.beikeLastTaskPrompt === 'string' ? { prompt: previous.beikeLastTaskPrompt } : {}),
               settings: {
                 ...((previous.beikeLastTaskSettings as Record<string, unknown>) || {}),
-                ...(previousSettings.beikeCoverReviewTaskId === taskId ? {
-                  beikeCoverReviewTaskId: attempt.id, beikeCoverReview: undefined, beikeCoverReviewUrl: undefined,
-                } : {}),
-                ...(coverAttempt?.taskId === taskId ? { beikeCoverImageAttempt: { ...coverAttempt, taskId: attempt.id } } : {}),
                 isGenerating: true,
                 progress: 0,
                 error: undefined,
@@ -315,10 +233,7 @@ export function NativeStudioHostOverlays({
             try {
               await saveScene(taskCommands.read());
             } catch (error) {
-              taskCommands.update(nodeId, attempt.id, { ...previous, settings: {
-                beikeCoverReviewTaskId: undefined, beikeCoverReview: undefined, beikeCoverReviewUrl: undefined,
-                beikeCoverImageAttempt: undefined, ...previousSettings,
-              } });
+              taskCommands.update(nodeId, attempt.id, previous);
               throw error;
             }
             const current = taskCommands.read().nodes.find(node => node.id === nodeId);

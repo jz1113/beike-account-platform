@@ -3,7 +3,6 @@ import { PageContainer } from '@ant-design/pro-components';
 import {
   keepPreviousData,
   useQuery,
-  useQueryClient,
 } from '@tanstack/react-query';
 import { history, useAccess } from '@umijs/max';
 import {
@@ -21,6 +20,7 @@ import {
   Table,
   Tag,
   Typography,
+  theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
@@ -33,21 +33,21 @@ import {
   KpiMetricCard,
   PlatformLogo,
 } from '@/components';
-import { novelApi } from '@/services/novel/api';
+import { quarkApi } from '@/services/manage/quark';
 import type {
   QuarkDashboardMakerStat,
   QuarkDashboardOrgStat,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
 
 const LEVEL_META = [
-  { key: 'S', label: 'S 级', color: '#d97706', extra: '头部优质' },
-  { key: 'A', label: 'A 级', color: '#2563eb', extra: '重点达人' },
-  { key: 'B', label: 'B 级', color: '#16a34a', extra: '标准达标' },
-  { key: 'C', label: 'C 级', color: '#64748b', extra: '基础备选' },
-  { key: 'D', label: 'D 级', color: '#dc2626', extra: '待观察/淘汰' },
+  { key: 'S', label: 'S 级', color: 'gold9', extra: '头部优质' },
+  { key: 'A', label: 'A 级', color: 'blue8', extra: '重点达人' },
+  { key: 'B', label: 'B 级', color: 'green8', extra: '标准达标' },
+  { key: 'C', label: 'C 级', color: 'colorTextSecondary', extra: '基础备选' },
+  { key: 'D', label: 'D 级', color: 'red8', extra: '待观察/淘汰' },
 ] as const;
 
 function pct(num: number, den: number): number {
@@ -83,7 +83,8 @@ const CellDataBar: React.FC<{
   total: number;
   color?: string;
   countText?: string;
-}> = ({ value, total, color = '#2563eb', countText }) => {
+}> = ({ value, total, color, countText }) => {
+  const { token } = theme.useToken();
   const ratio = pct(value, total);
   return (
     <Flex vertical gap={3} style={{ minWidth: 92 }}>
@@ -93,7 +94,7 @@ const CellDataBar: React.FC<{
             style={{
               fontSize: 12.5,
               fontWeight: 600,
-              color: '#0f172a',
+              color: token.colorText,
               fontVariantNumeric: 'tabular-nums',
             }}
           >
@@ -103,7 +104,7 @@ const CellDataBar: React.FC<{
         <Text
           style={{
             fontSize: 11.5,
-            color: '#64748b',
+            color: token.colorTextSecondary,
             fontVariantNumeric: 'tabular-nums',
             marginLeft: 'auto',
           }}
@@ -116,7 +117,7 @@ const CellDataBar: React.FC<{
           height: 4,
           width: '100%',
           borderRadius: 999,
-          backgroundColor: '#f1f5f9',
+          backgroundColor: token.colorFillSecondary,
           overflow: 'hidden',
         }}
       >
@@ -125,7 +126,7 @@ const CellDataBar: React.FC<{
             height: '100%',
             width: `${ratio > 0 ? Math.max(ratio, 3) : 0}%`,
             borderRadius: 999,
-            backgroundColor: color,
+            backgroundColor: color || token.blue7,
           }}
         />
       </div>
@@ -151,8 +152,8 @@ type BoardMode = 'submit' | 'auth';
 type PivotDimension = 'orgs' | 'org_groups' | 'makers';
 
 const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
+  const { token } = theme.useToken();
   const access = useAccess();
-  const queryClient = useQueryClient();
 
   const [boardMode, setBoardMode] = useState<BoardMode>('submit');
   const [orgFilter, setOrgFilter] = useState<number>(0);
@@ -167,7 +168,8 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['quarkOrgs'],
-    queryFn: () => novelApi.listQuarkOrgs(),
+    enabled: !access.isSupplier,
+    queryFn: ({ signal }) => quarkApi.listQuarkOrgs(signal),
   });
 
   const scopedOrgId =
@@ -185,15 +187,17 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
       scopedOrgId ?? 0,
       dateRange[0],
       dateRange[1],
-      dateField,
+      dateRange[0] || dateRange[1] ? dateField : '',
     ],
-    queryFn: () =>
-      novelApi.getQuarkDashboardAnalytics({
+    enabled: boardMode === 'submit',
+    subscribed: boardMode === 'submit',
+    queryFn: ({ signal }) =>
+      quarkApi.getQuarkDashboardAnalytics({
         orgId: scopedOrgId,
         startDate: dateRange[0] || undefined,
         endDate: dateRange[1] || undefined,
         dateField: dateRange[0] || dateRange[1] ? dateField : undefined,
-      }),
+      }, signal),
     placeholderData: keepPreviousData,
   });
 
@@ -205,7 +209,9 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
     refetch: refetchAuthSummary,
   } = useQuery({
     queryKey: ['quarkSummary', scopedOrgId ?? 0],
-    queryFn: () => novelApi.getQuarkSummary(scopedOrgId),
+    enabled: boardMode === 'auth',
+    subscribed: boardMode === 'auth',
+    queryFn: ({ signal }) => quarkApi.getQuarkSummary(scopedOrgId, signal),
     placeholderData: keepPreviousData,
   });
 
@@ -237,38 +243,38 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
         label: '提报入库总数',
         subLabel: '全量在库池',
         value: total,
-        color: '#2563eb',
+        color: token.blue8,
       },
       {
         key: 'ready',
         label: '内部审核通过',
         subLabel: '含待导出 + 已导出',
         value: approvedTotal,
-        color: '#4f46e5',
+        color: token.geekblue8,
       },
       {
         key: 'distributed',
         label: '已交付客户',
         subLabel: '分发表已发出',
         value: distributed,
-        color: '#0891b2',
+        color: token.cyan8,
       },
       {
         key: 'customer_approved',
         label: '客户审核通过',
         subLabel: '客户回执确认',
         value: customerApproved,
-        color: '#16a34a',
+        color: token.green8,
       },
       {
         key: 'sa',
         label: 'S / A 级优质',
         subLabel: '高价值引入池',
         value: saTotal,
-        color: '#d97706',
+        color: token.gold9,
       },
     ],
-    [total, approvedTotal, distributed, customerApproved, saTotal],
+    [total, approvedTotal, distributed, customerApproved, saTotal, token],
   );
 
   const levelSlices = useMemo(
@@ -277,10 +283,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
         key: item.key,
         label: item.label,
         value: levelStats[item.key] || 0,
-        color: item.color,
+        color: token[item.color],
         extra: item.extra,
       })),
-    [levelStats],
+    [levelStats, token],
   );
 
   const orgCompareItems = useMemo(
@@ -391,12 +397,11 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
     if (!access.isSupplier && orgFilter > 0) {
       qs.set('orgId', String(orgFilter));
     }
-    history.push(`/ali/quark/auth?${qs.toString()}`);
+    history.push(`/quark/auth?${qs.toString()}`);
   };
 
   const handleRefresh = () => {
-    queryClient.invalidateQueries({ queryKey: ['quarkDashboardAnalytics'] });
-    queryClient.invalidateQueries({ queryKey: ['quarkSummary'] });
+    void (boardMode === 'submit' ? refetchAnalytics() : refetchAuthSummary());
   };
 
   const handleExportPivotCsv = () => {
@@ -515,7 +520,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           key: 'submitShare',
           width: 130,
           render: (_: unknown, r) => (
-            <CellDataBar value={r.total} total={total} color="#3b82f6" />
+            <CellDataBar value={r.total} total={total} color={token.blue7} />
           ),
         },
         {
@@ -553,7 +558,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           width: 90,
           render: (val: number) =>
             val > 0 ? (
-              <Text style={{ color: '#b45309', fontWeight: 600 }}>
+              <Text style={{ color: token.gold9, fontWeight: 600 }}>
                 {val.toLocaleString()}
               </Text>
             ) : (
@@ -585,7 +590,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           render: (val: number) => (
             <Text
               strong
-              style={{ color: '#15803d', fontVariantNumeric: 'tabular-nums' }}
+              style={{
+                color: token.green8,
+                fontVariantNumeric: 'tabular-nums',
+              }}
             >
               {val.toLocaleString()}
             </Text>
@@ -599,7 +607,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             <CellDataBar
               value={r.customerApproved}
               total={customerApproved}
-              color="#16a34a"
+              color={token.green8}
             />
           ),
         },
@@ -682,7 +690,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             <CellDataBar
               value={r.total}
               total={makerTotalSum || total}
-              color="#3b82f6"
+              color={token.blue7}
             />
           ),
         },
@@ -723,7 +731,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           align: 'right',
           width: 105,
           render: (val: number) => (
-            <Text strong style={{ color: '#15803d' }}>
+            <Text strong style={{ color: token.green8 }}>
               {val.toLocaleString()}
             </Text>
           ),
@@ -736,7 +744,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             <CellDataBar
               value={r.customerApproved}
               total={makerApprovedSum || customerApproved}
-              color="#16a34a"
+              color={token.green8}
             />
           ),
         },
@@ -802,7 +810,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             <CellDataBar
               value={r.total}
               total={makerTotalSum || total}
-              color="#3b82f6"
+              color={token.blue7}
             />
           ),
         },
@@ -844,7 +852,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           width: 105,
           sorter: (a, b) => a.customerApproved - b.customerApproved,
           render: (val: number) => (
-            <Text strong style={{ color: '#15803d' }}>
+            <Text strong style={{ color: token.green8 }}>
               {val.toLocaleString()}
             </Text>
           ),
@@ -857,7 +865,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
             <CellDataBar
               value={r.customerApproved}
               total={makerApprovedSum || customerApproved}
-              color="#16a34a"
+              color={token.green8}
             />
           ),
         },
@@ -904,28 +912,28 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
         key: 'success',
         label: '有效已授权',
         value: authSuccess,
-        color: '#16a34a',
+        color: token.green8,
       },
       {
         key: 'pending',
         label: '待授权 / 流程中',
         value: authPending,
-        color: '#2563eb',
+        color: token.blue8,
       },
       {
         key: 'failed',
         label: '授权失败',
         value: authFailed,
-        color: '#dc2626',
+        color: token.red8,
       },
       {
         key: 'revoked',
         label: '已取消授权',
         value: authRevoked,
-        color: '#94a3b8',
+        color: token.colorTextTertiary,
       },
     ],
-    [authSuccess, authPending, authFailed, authRevoked],
+    [authSuccess, authPending, authFailed, authRevoked, token],
   );
 
   const authPlatformRows = useMemo(
@@ -965,14 +973,14 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
       {/* 顶部控制条：项目品牌 + 看板切换 + 合作机构筛选 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: token.colorBorderSecondary }}
         styles={{ body: { padding: '12px 16px' } }}
       >
         <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
           <Flex align="center" gap={12} wrap="wrap">
             <Flex align="center" gap={8}>
               <BrandLogo brand="quark" size={20} />
-              <Text strong style={{ fontSize: 15, color: '#0f172a' }}>
+              <Text strong style={{ fontSize: 15, color: token.colorText }}>
                 阿里 · 夸克引入看板
               </Text>
             </Flex>
@@ -1055,10 +1063,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 />
               </Space>
             )}
-            <Text style={{ fontSize: 12, color: '#64748b' }}>
+            {boardMode === 'submit' && (<Text style={{ fontSize: 12, color: token.colorTextSecondary }}>
               查重底库：{dedupKeyCount.toLocaleString()} 键 / 历史{' '}
               {historyRowCount.toLocaleString()} 条
-            </Text>
+            </Text>)}
             {!access.isSupplier && (
               <Select
                 value={orgFilter}
@@ -1110,7 +1118,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 loading={analyticsLoading}
                 footerText="有效在库达人总池"
                 actionLabel="看台账"
-                onClick={() => history.push('/ali/quark/accounts?track=all')}
+                onClick={() => history.push('/quark/accounts?track=all')}
               />
             </Col>
             <Col xs={24} sm={12} md={8} xxl={4}>
@@ -1127,8 +1135,8 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 onClick={() =>
                   history.push(
                     access.canQuarkInternalAudit
-                      ? '/ali/quark/review'
-                      : '/ali/quark/accounts?track=pending',
+                      ? '/quark/review'
+                      : '/quark/accounts?track=pending',
                   )
                 }
               />
@@ -1143,7 +1151,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 loading={analyticsLoading}
                 footerText="内审已过待导出交付"
                 actionLabel="去交付"
-                onClick={() => history.push('/ali/quark/accounts?track=ready')}
+                onClick={() => history.push('/quark/accounts?track=ready')}
               />
             </Col>
             <Col xs={24} sm={12} md={8} xxl={4}>
@@ -1156,7 +1164,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 loading={analyticsLoading}
                 footerText={`已导出 ${exported.toLocaleString()} · 待导出 ${readyExport.toLocaleString()}`}
                 actionLabel="查看"
-                onClick={() => history.push('/ali/quark/accounts')}
+                onClick={() => history.push('/quark/accounts')}
               />
             </Col>
             <Col xs={24} sm={12} md={8} xxl={4}>
@@ -1171,7 +1179,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 footerText={`驳回 ${customerRejected.toLocaleString()} · 待判 ${customerPending.toLocaleString()}`}
                 actionLabel="筛选通过"
                 onClick={() =>
-                  history.push('/ali/quark/accounts?track=customer_approved')
+                  history.push('/quark/accounts?track=customer_approved')
                 }
               />
             </Col>
@@ -1187,7 +1195,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 actionLabel="看优质"
                 onClick={() =>
                   history.push(
-                    '/ali/quark/accounts?track=customer_approved&level=SA',
+                    '/quark/accounts?track=customer_approved&level=SA',
                   )
                 }
               />
@@ -1201,13 +1209,15 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 variant="outlined"
                 title="全链路提报转化漏斗（入库 → S/A 优质）"
                 extra={
-                  <Text style={{ fontSize: 12, color: '#64748b' }}>
+                  <Text
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     点击环节可钻取明细
                   </Text>
                 }
                 style={{
                   borderRadius: 12,
-                  borderColor: '#e2e8f0',
+                  borderColor: token.colorBorderSecondary,
                   height: '100%',
                 }}
               >
@@ -1215,17 +1225,17 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                   stages={funnelStages}
                   onStageClick={(stage) => {
                     if (stage.key === 'ready') {
-                      history.push('/ali/quark/accounts?track=ready');
+                      history.push('/quark/accounts?track=ready');
                     } else if (stage.key === 'sa') {
                       history.push(
-                        '/ali/quark/accounts?track=customer_approved&level=SA',
+                        '/quark/accounts?track=customer_approved&level=SA',
                       );
                     } else if (stage.key === 'customer_approved') {
                       history.push(
-                        '/ali/quark/accounts?track=customer_approved',
+                        '/quark/accounts?track=customer_approved',
                       );
                     } else {
-                      history.push('/ali/quark/accounts?track=all');
+                      history.push('/quark/accounts?track=all');
                     }
                   }}
                 />
@@ -1237,13 +1247,15 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 variant="outlined"
                 title="客户通过账号等级结构"
                 extra={
-                  <Text style={{ fontSize: 12, color: '#64748b' }}>
+                  <Text
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     已定级 {levelTotal.toLocaleString()} 个
                   </Text>
                 }
                 style={{
                   borderRadius: 12,
-                  borderColor: '#e2e8f0',
+                  borderColor: token.colorBorderSecondary,
                   height: '100%',
                 }}
               >
@@ -1262,11 +1274,14 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
               variant="outlined"
               title="各合作机构产质量对比（提报量份额 vs 客户通过贡献）"
               extra={
-                <Text style={{ fontSize: 12, color: '#64748b' }}>
+                <Text style={{ fontSize: 12, color: token.colorTextSecondary }}>
                   点击机构行可快捷筛选看板范围
                 </Text>
               }
-              style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+              style={{
+                borderRadius: 12,
+                borderColor: token.colorBorderSecondary,
+              }}
             >
               <BiOrgCompareChart
                 items={orgCompareItems}
@@ -1283,7 +1298,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           {/* 第 4 层：多维数据透视表 */}
           <Card
             variant="outlined"
-            style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+            style={{
+              borderRadius: 12,
+              borderColor: token.colorBorderSecondary,
+            }}
             styles={{ body: { padding: '14px 16px' } }}
           >
             <Flex
@@ -1294,7 +1312,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
               style={{ marginBottom: 14 }}
             >
               <Flex align="center" gap={12} wrap="wrap">
-                <Text strong style={{ fontSize: 14.5, color: '#0f172a' }}>
+                <Text strong style={{ fontSize: 14.5, color: token.colorText }}>
                   多维数据透视表
                 </Text>
                 <Segmented
@@ -1307,7 +1325,11 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
               <Flex align="center" gap={8} wrap="wrap">
                 <Input
                   allowClear
-                  prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                  prefix={
+                    <SearchOutlined
+                      style={{ color: token.colorTextSecondary }}
+                    />
+                  }
                   placeholder="搜索机构 / 小组 / 制作人"
                   value={pivotKeyword}
                   onChange={(e) => setPivotKeyword(e.target.value)}
@@ -1354,7 +1376,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                   return (
                     <Table.Summary fixed>
                       <Table.Summary.Row
-                        style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                        style={{
+                          backgroundColor: token.colorFillQuaternary,
+                          fontWeight: 700,
+                        }}
                       >
                         <Table.Summary.Cell index={0}>
                           合计（{pageData.length} 家机构）
@@ -1378,7 +1403,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                           {sumDist.toLocaleString()}
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={7} align="right">
-                          <span style={{ color: '#15803d' }}>
+                          <span style={{ color: token.green8 }}>
                             {sumCustApproved.toLocaleString()}
                           </span>
                         </Table.Summary.Cell>
@@ -1428,7 +1453,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                   return (
                     <Table.Summary fixed>
                       <Table.Summary.Row
-                        style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                        style={{
+                          backgroundColor: token.colorFillQuaternary,
+                          fontWeight: 700,
+                        }}
                       >
                         <Table.Summary.Cell index={0}>
                           当页小计（{pageData.length} 个小组）
@@ -1447,7 +1475,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                           {sumDist.toLocaleString()}
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={6} align="right">
-                          <span style={{ color: '#15803d' }}>
+                          <span style={{ color: token.green8 }}>
                             {sumCustApproved.toLocaleString()}
                           </span>
                         </Table.Summary.Cell>
@@ -1492,7 +1520,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                   return (
                     <Table.Summary fixed>
                       <Table.Summary.Row
-                        style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                        style={{
+                          backgroundColor: token.colorFillQuaternary,
+                          fontWeight: 700,
+                        }}
                       >
                         <Table.Summary.Cell index={0}>
                           当页小计（{pageData.length} 名制作人）
@@ -1511,7 +1542,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                           {sumDist.toLocaleString()}
                         </Table.Summary.Cell>
                         <Table.Summary.Cell index={6} align="right">
-                          <span style={{ color: '#15803d' }}>
+                          <span style={{ color: token.green8 }}>
                             {sumCustApproved.toLocaleString()}
                           </span>
                         </Table.Summary.Cell>
@@ -1557,7 +1588,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 loading={authLoading}
                 footerText="夸克授权全量名单池"
                 actionLabel="看明细"
-                onClick={() => history.push('/ali/quark/auth')}
+                onClick={() => history.push('/quark/auth')}
               />
             </Col>
             <Col xs={24} sm={12} md={8} xxl={4}>
@@ -1625,7 +1656,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 loading={authLoading}
                 footerText="重点派单与跟进对象"
                 actionLabel="高价值台账"
-                onClick={() => history.push('/ali/quark/highvalue')}
+                onClick={() => history.push('/quark/highvalue')}
               />
             </Col>
           </Row>
@@ -1636,13 +1667,15 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 variant="outlined"
                 title="账号授权结果分布"
                 extra={
-                  <Text style={{ fontSize: 12, color: '#64748b' }}>
+                  <Text
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     点击图例可下钻查看列表
                   </Text>
                 }
                 style={{
                   borderRadius: 12,
-                  borderColor: '#e2e8f0',
+                  borderColor: token.colorBorderSecondary,
                   height: '100%',
                 }}
               >
@@ -1670,13 +1703,15 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 variant="outlined"
                 title="核心内容平台授权覆盖对比"
                 extra={
-                  <Text style={{ fontSize: 12, color: '#64748b' }}>
+                  <Text
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     按外站平台分拆成功率
                   </Text>
                 }
                 style={{
                   borderRadius: 12,
-                  borderColor: '#e2e8f0',
+                  borderColor: token.colorBorderSecondary,
                   height: '100%',
                 }}
               >
@@ -1689,8 +1724,8 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                         style={{
                           padding: '12px 14px',
                           borderRadius: 10,
-                          border: '1px solid #f1f5f9',
-                          backgroundColor: '#fafafa',
+                          border: `1px solid ${token.colorSplit}`,
+                          backgroundColor: token.colorFillQuaternary,
                         }}
                       >
                         <Flex
@@ -1704,7 +1739,12 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                               <Text strong style={{ fontSize: 14 }}>
                                 {row.name}
                               </Text>
-                              <div style={{ fontSize: 12, color: '#64748b' }}>
+                              <div
+                                style={{
+                                  fontSize: 12,
+                                  color: token.colorTextSecondary,
+                                }}
+                              >
                                 已进入授权 {row.total.toLocaleString()} 个 ·
                                 成功率 {rate}%
                               </div>
@@ -1725,7 +1765,9 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                           value={row.success}
                           total={row.total}
                           color={
-                            row.platform === 'douyin' ? '#0f172a' : '#ef4444'
+                            row.platform === 'douyin'
+                              ? token.colorText
+                              : token.red7
                           }
                           countText={`已授权 ${row.success.toLocaleString()} / 失败 ${row.failed.toLocaleString()}`}
                         />
@@ -1740,7 +1782,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
           <Card
             variant="outlined"
             title="授权平台透视汇总"
-            style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+            style={{
+              borderRadius: 12,
+              borderColor: token.colorBorderSecondary,
+            }}
           >
             <Table
               rowKey="key"
@@ -1771,7 +1816,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                   dataIndex: 'success',
                   align: 'right',
                   render: (val: number) => (
-                    <Text strong style={{ color: '#15803d' }}>
+                    <Text strong style={{ color: token.green8 }}>
                       {val.toLocaleString()}
                     </Text>
                   ),
@@ -1794,7 +1839,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                     <CellDataBar
                       value={r.success}
                       total={r.total}
-                      color="#16a34a"
+                      color={token.green8}
                     />
                   ),
                 },
@@ -1806,14 +1851,17 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 return (
                   <Table.Summary fixed>
                     <Table.Summary.Row
-                      style={{ backgroundColor: '#f8fafc', fontWeight: 700 }}
+                      style={{
+                        backgroundColor: token.colorFillQuaternary,
+                        fontWeight: 700,
+                      }}
                     >
                       <Table.Summary.Cell index={0}>合计</Table.Summary.Cell>
                       <Table.Summary.Cell index={1} align="right">
                         {sTotal.toLocaleString()}
                       </Table.Summary.Cell>
                       <Table.Summary.Cell index={2} align="right">
-                        <span style={{ color: '#15803d' }}>
+                        <span style={{ color: token.green8 }}>
                           {sSuccess.toLocaleString()}
                         </span>
                       </Table.Summary.Cell>

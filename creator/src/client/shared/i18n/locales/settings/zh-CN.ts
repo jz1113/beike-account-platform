@@ -392,7 +392,7 @@ export const settings = {
     addModelShort: '手动添加',
   },
   configLoadFailed: '服务配置加载失败',
-  dialog: '模型与 API 设置',
+  dialog: '设置',
   closeSettings: '关闭设置',
   section: '设置分类',
   configuredModelCount: "已配置的模型数量",
@@ -424,7 +424,7 @@ export const settings = {
   interfaceLanguage: '界面语言',
   interfaceLanguageDesc: '选择界面显示语言，切换后立即生效并自动保存。',
   currentLanguage: '当前使用',
-  globalSettings: '模型与 API 设置',
+  globalSettings: '设置',
   nav: {
     profile: '创作档案',
     security: '账号安全',

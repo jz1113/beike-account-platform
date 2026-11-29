@@ -18,7 +18,7 @@ describe('creation skill detail metadata', () => {
     vi.stubGlobal('document', { body: {} });
     try {
       const html = renderToStaticMarkup(createElement(CreationSkillDetailModal, {
-        item: { ...item, id: 'assistant:beike-cinematic-storyboard', coverUrl: '/station.mp4', coverPosterUrl: '/poster.jpg',
+        item: { ...item, id: 'assistant:beike-character-three-view', coverUrl: '/station.mp4', coverPosterUrl: '/poster.jpg',
           example: { prompt: '雨后车站，10秒16:9，先给分镜表。', referenceImages: ['/reference.jpg'] } }, onClose: vi.fn(), onUse: vi.fn(),
       }));
       expect(html).toContain('poster="/poster.jpg"');
@@ -80,7 +80,7 @@ describe('creation skill detail metadata', () => {
 });
 
 const skill: SkillItem = {
-  id: 'assistant:storyboard', title: '电影分镜', description: '生成镜头方案',
+  id: 'assistant:station-notes', title: '我的车站场记', description: '生成镜头方案',
   models: '已配置视频模型 · 已配置图像模型', category: '专业影视', runtime: 'assistant',
 };
 const actions = { onUseSkill: vi.fn(), onDetail: vi.fn(), onEdit: vi.fn(), onDelete: vi.fn(), onFeed: vi.fn() };
@@ -96,17 +96,17 @@ describe('creation skill discovery', () => {
       if (node.props['aria-label'] === label) { node.props.onClick?.(); return true; }
       return click(node.props.children, label);
     };
-    expect(click(tree, '使用示例 电影分镜')).toBe(true);
+    expect(click(tree, '使用示例 我的车站场记')).toBe(true);
     expect(onUseSkill).toHaveBeenLastCalledWith(example, true);
-    expect(click(tree, '使用技能 电影分镜')).toBe(true);
+    expect(click(tree, '使用技能 我的车站场记')).toBe(true);
     expect(onUseSkill).toHaveBeenLastCalledWith(example);
   });
   it('exposes a favorite control independently from opening or using the skill', () => {
     const html = renderToStaticMarkup(createElement(SkillCard, { skill, ...actions, isFavorite: true, onToggleFavorite: vi.fn() }));
-    expect(html).toContain('aria-label="取消收藏 电影分镜"');
+    expect(html).toContain('aria-label="取消收藏 我的车站场记"');
     expect(html).toContain('aria-pressed="true"');
     expect(html).toContain('已配置视频模型 · 已配置图像模型');
-    expect(html).toContain('aria-label="使用技能 电影分镜"');
+    expect(html).toContain('aria-label="使用技能 我的车站场记"');
   });
 
   it('does not invent a default model when the skill declares none', () => {

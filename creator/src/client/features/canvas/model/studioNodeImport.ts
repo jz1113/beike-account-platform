@@ -1,4 +1,4 @@
-import { coverSizes } from '@client/features/canvas/model/coverBatch';
+import { retireStudioPromptNode } from './retiredVideoPrompt';
 import { CANVAS_LOCAL_TOOLS, CANVAS_PRIORITY_TOOLS, isCanvasLocalTool, isCanvasPriorityTool } from "./canvasNodeDefaults";
 import { studioEdgeSources, studioNodeKind, studioNodeMedia } from "./studioConnections";
 import type { CanvasNode, CanvasStudioGroup, NodeRunHistory, StudioScene } from '@client/features/canvas/model/types';
@@ -41,7 +41,7 @@ function mapStudioVersionsToRuns(settings: Record<string, unknown>, kind: Return
 
 // Retired tools are loaded as ordinary nodes without discarding their saved output.
 export function normalizeRetiredStudioTool(node: StudioNode): StudioNode {
-  if (node.type !== 'inpaint-crop' && node.type !== 'inpaint-stitch') return normalizeRetiredStudioScriptParse(node);
+  if (node.type !== 'inpaint-crop' && node.type !== 'inpaint-stitch') return retireStudioPromptNode(normalizeRetiredStudioScriptParse(node));
   const imageUrl = asText(node.imageUrl) || studioNodeMedia(node).url;
   const settings = { ...asRecord(node.settings) };
   const content = asText(node.prompt) || asText(settings.text) || asText(settings.beikeToolContent);
@@ -63,13 +63,7 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
   const media = studioNodeMedia(node);
   const mediaKind = studioNodeKind(node);
   const isGenerating = Boolean(node.isGenerating || settings.isGenerating || settings.textNodeIsAnalyzing);
-  const approvedPrompt = asText(settings.beikeCompilerApproved);
-  const hasSavedCompilerResult = settings.beikePromptCompiler === true && Boolean(approvedPrompt) && approvedPrompt === asText(settings.text);
-  const currentError = asText(node.errorMsg);
-  const mirroredError = asText(settings.error);
-  // Older compiler saves could preserve a resolved error in both renderer fields.
-  const errorText = hasSavedCompilerResult && currentError === mirroredError
-    ? '' : currentError || (hasSavedCompilerResult ? '' : mirroredError || asText(settings.beikeTextRunError));
+  const errorText = asText(node.errorMsg) || asText(settings.error) || asText(settings.beikeTextRunError);
   const status: CanvasNode['status'] = isGenerating
     ? 'generating'
     : errorText
@@ -81,9 +75,6 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
   const legacyLayer = asRecord(settings.beikeLegacyLayerTask);
   const base: CanvasNode = {
     id: node.id,
-    coverSourceUrl: asText(settings.beikeCoverSourceUrl) || undefined,
-    coverPromptOperationId: asText(settings.beikeCoverPromptOperationId) || undefined,
-    coverPromptInputKey: asText(settings.beikeSingleCoverInputKey) || undefined,
     originalFileName: asText(settings.beikeOriginalFileName) || undefined,
     studioRaw: structuredClone(node),
     type: 'note',
@@ -136,7 +127,7 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
     return {
       ...base,
       type: node.type === 'video-analyze' ? 'prompt' : node.type === 'motion-control' ? 'drawing' : 'note',
-      ...(node.type === 'motion-control' ? {generationKind:'video' as const, drawing:{ model:stripStudioPrefix(asText(settings.model)), quality:asText(settings.resolution) || '720P', aspect:'1:1', count:1, references:Array.isArray(settings.beikeMotionReferences) ? settings.beikeMotionReferences.filter((value): value is string => typeof value === 'string') : [], refMode:'motion_control' as const, audio:settings.beikeVideoAudio !== false, optimizePrompt:false }} : {}),
+      ...(node.type === 'motion-control' ? {generationKind:'video' as const, drawing:{ model:stripStudioPrefix(asText(settings.model)), quality:asText(settings.resolution) || '720P', aspect:'1:1', count:1, references:Array.isArray(settings.beikeMotionReferences) ? settings.beikeMotionReferences.filter((value): value is string => typeof value === 'string') : [], refMode:'motion_control' as const, audio:settings.beikeVideoAudio !== false }} : {}),
       title: base.title || tool.title,
       width: asNumber(node.width, tool.width),
       height: asNumber(node.height, tool.height),
@@ -171,18 +162,13 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
 
   if (node.type === 'text-node' || node.type === 'custom-agent') {
     const bodyText = asText(settings.textNodeDisplayText) || asText(settings.text) || asText(node.content);
-    const subType = node.type === 'text-node' && settings.beikeCoverPromptWriter ? 'cover-prompt-writer' : node.type === 'text-node' && settings.beikePromptCompiler ? 'video-prompt-optimizer' : undefined;
     const draft = asText(settings.textNodeDraftPrompt);
     const instruction = asText(node.prompt);
-    const separateDraft = subType === 'video-prompt-optimizer' && settings.beikeScriptOnly === true;
-    const promptInstruction = separateDraft ? (draft === instruction ? '' : draft) : draft || instruction;
+    const promptInstruction = draft || instruction;
     return {
       ...base,
       type: settings.beikeCanvasType === 'note' || settings.beikeCanvasType === 'frame' || settings.beikeCanvasType === 'group'
         ? settings.beikeCanvasType : 'prompt',
-      ...(subType === 'cover-prompt-writer' || settings.beikeBatchCoverWriter === true
-        ? { width: 250, height: 250 } : {}),
-      studioSubType: subType,
       content: bodyText === errorText && status === 'error' ? '' : bodyText,
       textPrompt: promptInstruction || undefined,
       textModel: stripStudioPrefix(asText(settings.textNodeChatModel) || asText(settings.model)) || undefined,
@@ -196,9 +182,6 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
         ? settings.textNodeGeminiTier as CanvasNode['textTier'] : undefined,
       textReasoningEffort: ['auto','low','medium','high','xhigh','max'].includes(asText(settings.textNodeReasoningEffort))
         ? settings.textNodeReasoningEffort as CanvasNode['textReasoningEffort'] : undefined,
-      ...(subType === 'video-prompt-optimizer' && settings.beikeCompilerDrawing && typeof settings.beikeCompilerDrawing === 'object'
-        ? { drawing: settings.beikeCompilerDrawing as CanvasNode['drawing'] }
-        : {}),
       ...(node.beikePromptOptimization && typeof node.beikePromptOptimization === 'object'
         ? { promptOptimization: node.beikePromptOptimization as CanvasNode['promptOptimization'] }
         : {}),
@@ -237,7 +220,7 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
     let dimensions: readonly [number, number] | undefined;
     if (media.url && settings.beikeSizedCoverUrl === media.url) {
       if (coverRatio === '1:1' && squareSize > 0) dimensions = [squareSize, squareSize];
-      else if (coverRatio === '3:4' || coverRatio === '4:3') dimensions = coverSizes[coverRatio];
+      else if (coverRatio === '3:4' || coverRatio === '4:3') dimensions = coverRatio === '3:4' ? [720, 960] : [960, 720];
     }
     return {
       ...base,
@@ -255,8 +238,6 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
       videoUrl: isVideo ? media.url || undefined : undefined,
       drawing: {
         model: rawModel,
-        ...(isVideo && settings.beikeCompilerSource && typeof settings.beikeVideoModelOverride === 'string'
-          ? { videoModelOverride: stripStudioPrefix(settings.beikeVideoModelOverride) } : {}),
         quality,
         aspect,
         count: asNumber(settings.batchCount, 1),
@@ -264,7 +245,6 @@ export function projectStudioNode(saved: StudioNode, references: Set<string> | u
         references: Array.isArray(settings.beikeDrawingReferences) ? settings.beikeDrawingReferences : [],
         duration: isVideo ? duration : undefined,
         refMode: isVideo ? asText(settings.beikeVideoMode) || undefined : undefined,
-        optimizePrompt: settings.beikeOptimizePrompt !== false,
         audio: typeof settings.beikeVideoAudio === 'boolean' ? settings.beikeVideoAudio : undefined,
       },
     };

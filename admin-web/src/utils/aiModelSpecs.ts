@@ -1,4 +1,4 @@
-import type { AiModelCatalogItem } from '@/services/novel/types';
+import type { AiModelCatalogItem } from '@/services/manage/types';
 
 export const VIDEO_RESOLUTION_LABELS: Record<string, string> = {
   '480P': '480P 标清',

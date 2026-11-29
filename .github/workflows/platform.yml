@@ -1,0 +1,104 @@
+name: 平台质量检查
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: beike_ci
+          POSTGRES_USER: beike_ci
+          POSTGRES_PASSWORD: local-ci-only
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U beike_ci -d beike_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    defaults:
+      run:
+        working-directory: creator
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 扫描整个仓库的密钥
+        working-directory: .
+        run: |
+          curl -sSfL "https://github.com/gitleaks/gitleaks/releases/download/v8.24.3/gitleaks_8.24.3_linux_x64.tar.gz" | tar -xz -C /tmp
+          scan_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$scan_dir"' EXIT
+          git archive HEAD | tar -xf - -C "$scan_dir"
+          /tmp/gitleaks detect --no-git --redact --config creator/tools/configs/gitleaks.toml --source "$scan_dir" --exit-code 1
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: creator/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: pnpm
+          cache-dependency-path: creator/pnpm-lock.yaml
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: backend/go.mod
+          cache-dependency-path: |
+            backend/go.sum
+            creator/go.sum
+          cache: true
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install locked dependencies
+        run: pnpm install --frozen-lockfile
+      - name: 管理端与统一后端
+        working-directory: .
+        env:
+          TEST_POSTGRES_URL: postgres://beike_ci:local-ci-only@127.0.0.1:5432/beike_ci?sslmode=disable
+        run: |
+          npm ci --prefix admin-web
+          npm --prefix admin-web run lint
+          npm --prefix admin-web test
+          npm --prefix admin-web run build
+          node scripts/backend-go.mjs test ./...
+          node scripts/backend-go.mjs vet ./...
+          python3 -m unittest discover -s deploy/tests
+          npm run lint:secrets
+      - name: Full quality gate (same as local)
+        env:
+          BEIKE_ARCHITECTURE_BASE_REF: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: pnpm run check
+      - name: Install Chromium for browser regression
+        run: |
+          pnpm exec playwright install --with-deps chromium
+          command -v ffmpeg && command -v ffprobe || sudo apt-get install -y ffmpeg
+      - name: 管理中心浏览器回归
+        working-directory: admin-web
+        run: npm run e2e
+      - name: Browser regression with simulated model responses
+        env:
+          TMPDIR: ${{ runner.temp }}
+        run: pnpm test:browser
+      - name: Preserve failed browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-diagnostics
+          path: |
+            ${{ runner.temp }}/beike-browser-results-*/
+            admin-web/e2e-out/results/
+          if-no-files-found: ignore
+          retention-days: 7

@@ -14,7 +14,6 @@
 
 - [商品图片采集](#product-collection)：图片分类、SKU、缓存与收费刷新。
 - [电商图文](#workshop-reference-generation)：当前画布输入、类目技能学习、历史批次与素材保护。
-- [商品封面](#poster)：当前单张与批量画布、PNG 导出、任务恢复及历史数据保留。
 - [无限画布](#canvas)：节点参考、项目与素材、对话助手、视频复刻和任务恢复。
 - [画布远程 MCP](#canvas-mcp)：WorkBuddy / Codex 远程创建与更新画布草稿。
 - [商品短片与电商视频素材](#video-sales)：原生短片画布、人物与场景、历史脚本与素材。
@@ -49,18 +48,17 @@
 | --- | --- | --- | --- |
 | 首页 | `features/home` | `catalog` | 灵感作品、创作工具入口 |
 | 平台管理与计费 | 已统一收口至 `../admin-web`（`/manage/*`） | `auth`、`relay`、`system` | 管理员鉴权、渠道、模型价格、平台密钥与结算 |
-| 登录与注册 | `features/auth` | `auth` | 账号表单、登录页面与门户展示 |
+| 账号登录 | `features/auth` | `auth` | 账号表单、登录页面与门户展示 |
 | AI 生成 | `features/generate` | `generate` | 独立生图、视频与 Agent 生成任务 |
 | 无限画布 | `features/canvas` | `canvas`、`generate`、`catalog` | 原生节点画布与自由创作 |
 | 电商图文 | `features/canvas`（`nativeCommerce: workshop`） | `generate`、`catalog`、`platform/database/learning` | 原生场景图与文案；后台学习和历史批次另行保留，见 [电商图文](#workshop-reference-generation) |
-| 封面 | `features/canvas`（`nativeCommerce: poster`） | `generate` | 画布通过通用文本与生图链路制作，见 [商品封面](#poster) |
 | 电商视频 | `features/canvas`（`nativeCommerce: sales`）、`features/sales` | `generate`、`sales`、`catalog` | 原生短片画布、带货资产与脚本，见 [商品短片与电商视频素材](#video-sales) |
 | 资产库 / 素材库 | `app/media-library`、`features/assets`、`features/sales` | `assets`（文件存储）、`library`（图组/查重/反推）、`catalog`、`sales` | 侧栏「资产库」与画布「素材库」共用同一套索引 |
 | AI 助手 | `features/assistant` | `assistant` | 回合、工具、记忆与沙箱，见 [助手执行机制](#assistant-runtime) |
-| 技能 | `features/skills`、`shared/skills` | `catalog`、`platform/database` | 工作台页面与导航位于 `features/skills`，跨功能卡片与详情弹窗位于 `shared/skills`，见 [Agent 技能库与上游来源](#skills) |
+| 技能 | `features/skills`、`shared/skills` | `catalog`、`platform/database` | 工作台页面与导航位于 `features/skills`，跨功能卡片与详情弹窗位于 `shared/skills`，见 [Agent 技能库](#skills) |
 | 设置 | `features/settings` | `system` | 模型渠道、模态配置、存储、外观与用量 |
 
-> **历史兼容说明**：电商图文、封面、电商视频的原独立工作台已移除，统一从画布项目进入（`createNativeCommerceProject`）。画布只打开原生编辑器。PPT 没有当前产品入口。历史迁移与已保存的人物素材保留。源码目录改名时，浏览器 URL 参数、HTTP 接口地址、草稿存储键与数据库标识保持原有兼容形式。
+> **历史兼容说明**：商品图文和商品短片从画布项目进入（`createNativeCommerceProject`）。旧封面作品可在原画布查看。画布只打开原生编辑器。PPT 没有当前产品入口。历史迁移与已保存的人物素材保留。源码目录改名时，浏览器 URL 参数、HTTP 接口地址、草稿存储键与数据库标识保持原有兼容形式。
 
 ---
 
@@ -121,7 +119,6 @@ src/client/
 | `settings` | `storage` / `creator` / `appearance` | 存储配置 / 创作档案 / 主题与语言 |
 | `canvas` | `editor` / `nodes` / `tools` / `projects` | 画布编辑器与连线 / 各类画布节点 / 打光、拆图、导入与模型选择 / 项目列表 |
 | `canvas` | `prompt` / `stage` / `video` | 提示词输入 / 舞台 / 视频与分镜 |
-| `canvas` | `cover` | 封面版式预览与质检组件 |
 | `assistant` | `message` / `panels` / `document` / `skill` | 对话消息 / 会话面板 / 文档 / 技能 |
 
 #### 浏览器共享能力（`src/client/shared`）
@@ -138,7 +135,7 @@ src/client/
 
 ### Go 后端（`src/backend`）
 
-`src/backend/cmd/api` 是唯一进程入口。`pnpm dev`、`pnpm start`、双击启动器与数据库维护命令均走同一套 Go API 与迁移链。
+独立调试时，`pnpm dev` 和 `pnpm start` 从 `src/backend/cmd/api` 启动。完整平台通过宿主 `backend/cmd/server` 装配 `creator/src/backend/embed`，两种启动方式共用引擎路由与迁移账本。
 
 素材查重、共享素材、视频任务绑定、内存清理和媒体审查仍有已登记的 HTTP 接口。退役前应核对外部集成和运维调用方。方法与路径见 [OpenAPI 契约](../src/shared/contracts/openapi.yaml)。
 
@@ -163,7 +160,7 @@ src/client/
 
 图文和带货任务记录共用 `generate/application` 的筛选和分页用例，由 `platform/database/generate` 读取 SQLite。商品内建类目和命名由 `catalog/domain` 定义，媒体临时审核清单由 `platform/storage` 写入。
 
-`src/shared/contracts/openapi.yaml` 与 Go 路由同步，记录请求和响应的媒体类型、参数及字段。浏览器的 `apiRequest` 可使用生成的 JSON 请求类型，也支持 FormData 和二进制请求体。通用传输负责应用鉴权，模型入口通过 `modelRequests.ts` 附加渠道设置。上传、轮询、流式连接和邮件验证码的超时可在环境模板中分别配置。
+`src/shared/contracts/openapi.yaml` 与 Go 路由同步，记录请求和响应的媒体类型、参数及字段。浏览器的 `apiRequest` 可使用生成的 JSON 请求类型，也支持 FormData 和二进制请求体。通用传输负责应用鉴权，模型入口通过 `modelRequests.ts` 附加渠道设置。上传、轮询和流式连接的超时可在环境模板中分别配置。
 
 Go 服务启动时按环境变量、显式 JSON 配置文件、缺省值的顺序解析配置。启动日志只记录显式配置项的名称和来源。请求及后台任务共用启动时解析的媒体目录，对象存储的工作区设置仍可在线覆盖服务器默认值。
 
@@ -198,7 +195,7 @@ flowchart TD
 - **模型请求**。前端通过 `modelFetch` 或 `prepareTextRequest` 显式准备文本与多模态请求。各调用入口声明是否使用本地降级顺序和助手附件校验。Go 的 `gateway` 负责供应商请求、端点和响应解析，业务层负责工作区归属、任务回执及结算。
 
 - **共享数据同步**。`src/shared/data` 保存官方种子与主机规则。修改 `data/modelCatalog.json`、`domain/models/textModelCapabilities.json` 或 `domain/assistant/tools/defs.ts` 的真源后，运行 `pnpm run sync:shared-data` 生成跨端快照，再用 `pnpm run check:shared-data` 核验。两个命令都只读校验 `officialMasterRecipes.json`，该文件由 `pnpm seed:export` 更新。
-- **技能包构建**：Agent 技能文件包位于 `src/shared/domain/assistant/skills/packages/<skill-id>/`（主文件 `SKILL.md`），通过 `pnpm skills:build` 生成浏览器安全目录，由 `pnpm check:skills` 校验一致性（见 [Agent 技能库与上游来源](#skills)）。
+- **技能包构建**：Agent 技能文件包位于 `src/shared/domain/assistant/skills/packages/<skill-id>/`（主文件 `SKILL.md`），通过 `pnpm skills:build` 生成浏览器安全目录，由 `pnpm check:skills` 校验一致性（见 [Agent 技能库](#skills)）。
 
 ---
 
@@ -227,7 +224,7 @@ flowchart TD
 ### 运行、构建与状态约定
 
 - **构建与启动**：`pnpm dev` 同时启动 Go API 与 Vite，`pnpm dev:ui` 仅启动 Vite；`pnpm build` 输出前端至 `tools/build/ui`、后端至 `tools/build/beike-api`；`pnpm start` 仅运行已构建产物。Go 工具链查找集中在 `tools/scripts/common/go-toolchain.mjs`；API 构建通过 `tools/scripts/web/go-build.mjs` 优先使用本机模块缓存。
-- **进程与隔离模式**：日常与隔离模式端口/进程分别记录在 `.local/api-port`、`.local/web-processes.json` 与 `.local/isolated-*`，只按匹配的 PID、启动时间、目录与配置停止进程。设置 `BEIKE_ISOLATED_DEV=1`（及独立 `AZHUO_DATA_DIR`）可启动隔离开发模式（UI 端口 5174）。
+- **进程与隔离模式**：日常与隔离模式端口/进程分别记录在 `.local/api-port`、`.local/web-processes.json` 与 `.local/isolated-*`，只按匹配的 PID、启动时间、目录与配置停止进程。设置 `BEIKE_ISOLATED_DEV=1`（及独立 `AZHUO_DATA_DIR`）可启动隔离开发模式（UI 端口 5176）。
 - **清理命令**：`pnpm clean`（仅 `tools/build/ui`）、`pnpm clean:build`（完整 `tools/build`）、`pnpm clean:cache`（Vite/Vitest 缓存）、`pnpm clean:all`（构建产物 + `node_modules`）。
 - **前端初始化与导航**：`main.tsx` 在首次渲染前调用 `store/bootstrap.ts` 的 `bootstrapAppStore`（支持 `ready / dispose` 与 HMR 释放）。主导航提供创作入口、画布、技能和素材库，生成记录与素材共用资产工作区；侧边栏对话列表仅展示含 Agent 任务的非画布会话。
 - **语言加载**：中文词库提供基础界面，英文、日文、韩文按需下载；启动时先恢复已保存语言再首次渲染。切换成功后才更新当前语言与本地偏好；下载失败保留原语言，快速连续切换以最后一次选择为准。可选资源加载失败由调用方提示，不全局强制刷新；页面模块的版本失效恢复由 `lazyWithRetry` 统一处理。
@@ -286,7 +283,7 @@ flowchart TD
 
 图片、视频、语音及带货视频拆解提交渠道前，系统按原预扣记录本次派发。超时、断线或暂缺上游任务号时继续冻结。收到确定结果后，后台按原预扣补写账务；这一过程只读原回执，不会再次调用模型。语音渠道已经返回有效音频时按已生成结算，本地没有保存成品会在原任务留下交付失败记录。
 
-需要人工核对时，在管理后台的「API 调用日志」找到原预扣，选择「核对上游」，核实供应商账单或正式回执后，填写凭据类型、公开编号及结论。系统保存审核人与证据编号。同一预扣只结算或退回一次。升级前已冻结且缺少派发证据的历史记录继续待核对，确认成功时须有可识别的原模型及实际计量。
+需要人工核对时，在管理后台打开「渠道与密钥 → 算力账单」，找到原预扣记录，选择「核对上游」，核实供应商账单或正式回执后，填写凭据类型、公开编号及结论。系统保存审核人与证据编号。同一预扣只结算或退回一次。升级前已冻结且缺少派发证据的历史记录继续待核对，确认成功时须有可识别的原模型及实际计量。
 
 `20261105_01_generation_submissions` 新增 `GenerationSubmission`，以工作区、阶段和操作标识建立唯一约束，保存输入摘要和最终响应。原始密钥不进入回执输入摘要；渠道凭证仅参与不可逆摘要。模型调用前必须成功领取回执，成功或失败响应由独立结算上下文保存。未结算记录不能作为过期缓存清理，否则会破坏重复提交保护；迁移保留已有任务，不推测或补建旧调用的阶段身份。
 
@@ -324,11 +321,18 @@ WHERE name IN ('ImageTask_workspaceId_taskId_key', 'ImageTask_taskId_workspace_m
 
 macOS 系统应用数据目录为 `~/Library/Application Support/com.azhuo.workbench`；Windows 为 `%APPDATA%/com.azhuo.workbench`；Linux 为 `~/.local/share/com.azhuo.workbench`。生产数据目录以服务环境配置为准。
 
+迁移 `20261130_01_retire_public_registration` 删除邮箱验证码表、公众注册开关和 SMTP 发信配置。已有账号、自配渠道权限和登录凭据随库升级。可在升级后的创作库执行以下只读查询。两条查询均应返回空结果。
+
+```sql
+SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN ('EmailCode', 'RuntimePolicy');
+SELECT name FROM pragma_table_info('PricingSetting') WHERE name LIKE 'smtp%' OR name = 'registerRequireEmailCode';
+```
+
 迁移 `20261103_03_library_preferences` 新增 `WorkspaceLibraryPreferences`，按工作区保存跨工作区共享状态，默认关闭。`showEntry` 字段供旧版接口兼容，当前首页侧栏始终显示资产库入口。
 
 迁移 `20261103_02_sales_prompt_template_version` 给提示词编辑记录加上所属模板版本。读取工作区时清除已退役或与当前模板版本不符的编辑记录，任务和脚本历史保留。
 
-迁移 `20261103_01_sales_media_jobs` 新增按工作区隔离的 `SalesMediaJob` 和参考视频分析配置指纹。旧参考脚本继续可读、可编辑。缺少指纹的历史拆解不会自动作为新配置的缓存。服务端任务记录包含阶段回执和恢复所需的资料；模型凭证在执行或重试请求中提供。
+迁移 `20261103_01_sales_media_jobs` 新增了按工作区隔离的 `SalesMediaJob` 和参考视频分析配置指纹。旧任务的阶段回执及重试输入仍保存在原工作区，原媒体任务执行与重试接口已下线。已有参考脚本仍可在素材库查看。
 
 <a id="database-检查备份与恢复"></a>
 
@@ -357,7 +361,7 @@ pnpm db:migrate /绝对路径/目标.db          # 写操作：初始化或升�
 
 ### 官方种子导出
 
-`pnpm seed:export [数据库路径]` 先生成一致性快照，再从同一个快照读取架构与资产。官方架构种子写入 `src/shared/data/officialMasterRecipes.json`，资产种子及其统计写入 `src/shared/data/promptAssets.json`。导出只读取 `official` 工作区，保留记录 ID，移除工作区与时间戳等运行字段。Go 启动和迁移直接读取这两份种子，前端技能库通过 API 读取数据库中的架构。导出会更新仓库官方种子，执行前应确认数据来源。
+`pnpm seed:export [数据库路径]` 从一致性快照导出 `official` 工作区的提示词架构，保留记录 ID，并写入 `src/shared/data/officialMasterRecipes.json`。Go 启动时同步这份架构。素材库由各工作区录入和管理，旧版随包分发的素材已退役。升级会按原始记录 ID、归属及内容指纹清理样例，保留用户录入、编辑过的素材与作品引用。
 
 快照保存在 `.local/deploy-backup/azhuo-<时间>-<随机标识>.db`，命令输出本次实际路径，不覆盖已有的 `azhuo.db` 或其他历史备份。导出与备份使用 `SQLITE_BACKUP_PYTHON` 指定的 Python，默认 `python3`。
 
@@ -378,6 +382,8 @@ pnpm db:migrate /绝对路径/目标.db          # 写操作：初始化或升�
 
 ## 服务器部署与排障
 
+完整平台部署见[统一部署说明](../../deploy/部署说明.md)。本节说明单独部署创作引擎及其前端的流程，以下命令中的仓库目录指创作模块根目录。
+
 仓库采用单 package、单 Go module。以下以 Ubuntu 22.04 / 24.04、代码目录 `/opt/beike`、数据目录 `/var/lib/beike`、服务用户 `beike` 为例；自定义目录时同步服务模板、环境变量与 Nginx 代理配置。数据库维护细则统一见[数据库维护](#database)。
 
 ### 目录、环境与模板
@@ -386,7 +392,7 @@ pnpm db:migrate /绝对路径/目标.db          # 写操作：初始化或升�
 - `pnpm build` 执行类型检查并构建 `tools/build/ui/` 与 `tools/build/beike-api`；`pnpm build:api` 可单独更新后端。Windows API 为 `.exe`，服务器须使用目标系统的构建产物。
 - Go 提供 API、静态页与素材访问；systemd 运行 `tools/scripts/web/start-web.mjs`，Nginx 反向代理到 `127.0.0.1:3000`。
 - 生产数据库、`.env`、`storage/` 与备份放在数据目录，不随源码发布覆盖。API 启动时执行版本化迁移与官方种子；迁移失败须排障，不能删除用户库。
-- 执行模板在 `tools/deploy/`：`bootstrap-ubuntu.sh`、`beike.service`、`env.production.example`、HTTP / HTTPS Nginx 配置及 `enable-https.sh`，以及管理后台子域名用的 `nginx.admin.conf.example` 与 `enable-admin-domain.sh`。
+- 执行模板在 `tools/deploy/`：`bootstrap-ubuntu.sh`、`beike.service`、`env.production.example`、HTTP / HTTPS Nginx 配置及 `enable-https.sh`，以及兼容旧后台书签用的 `nginx.admin.conf.example` 与 `enable-admin-domain.sh`。
 
 网络放行 SSH、80、443，SSH 来源限制为管理端；应用 3000 端口只供本机代理，不向公网开放。公网地址和域名使用实际部署值，不在文档中保存某台服务器 IP 或登录信息。
 
@@ -402,7 +408,7 @@ HTTPS 公共入口设置 `BEIKE_PUBLIC_WEB=1`，打开页面即由 Go 签发 Sec
 
 使用私有 HTTPS 入口时，关闭 `BEIKE_PUBLIC_WEB`，在 Nginx 启用 `auth_basic`，并用 `proxy_set_header X-Beike-Web-User $remote_user;` 覆盖客户端同名请求头。独立认证的 MCP 入口应清空该头。
 
-普通密码登录按账号与来源 IP 组合采用阶梯式防爆破冷却：连续失败 5 次起按 1 分钟 → 3 分钟 → 5 分钟 → 15 分钟阶梯暂停，并在连续出错接近阈值时提示剩余次数与 `Retry-After` 等待秒数；成功登录、邮箱验证码登录或重置密码会自动解除锁定。若无 SMTP 环境下账号受限或遗忘密码，管理员可在管理后台「用户管理」中一键「解除锁定」或「重置密码」，也可在服务器运行 `./tools/build/beike-api unlock-user <email|--all>` 或 `./tools/build/beike-api reset-user-password <email> [newPassword]` 应急恢复；多跳反向代理部署（如容器网桥）可配置 `BEIKE_TRUSTED_PROXIES`（逗号分隔 IP/CIDR）以精准提取客户端真实公网 IP。匿名邮箱验证码接口对有效格式的邮箱统一提示「如该邮箱符合条件，将收到验证码」。服务端按资格、冷却期和频率限制决定是否投递，实际投递故障可从服务端日志核对。
+普通密码登录按账号与来源 IP 组合采用阶梯式防爆破冷却：连续失败 5 次起按 1 分钟 → 3 分钟 → 5 分钟 → 15 分钟阶梯暂停，并在连续出错接近阈值时提示剩余次数与 `Retry-After` 等待秒数；成功登录后清除失败计数。账号受限或遗忘密码时，管理员可在管理后台「用户管理」中一键「解除锁定」或「重置密码」，也可在服务器运行 `./tools/build/beike-api unlock-user <email|--all>` 或 `./tools/build/beike-api reset-user-password <email> [newPassword]` 应急恢复；多跳反向代理部署（如容器网桥）可配置 `BEIKE_TRUSTED_PROXIES`（逗号分隔 IP/CIDR）以精准提取客户端真实公网 IP。
 
 <a id="deployment-本机-chrome-同步-openai-余额"></a>
 
@@ -470,7 +476,7 @@ sudo systemctl status beike --no-pager
 curl --fail http://127.0.0.1:3000/api/health
 ```
 
-此阶段只检查本机健康接口和证书签发所需的连通性；公网业务验收在下方 HTTPS 配置完成后进行，不在公网 HTTP 页面输入网页密码或上游凭据。部署需保留 `src/shared/data/officialMasterRecipes.json` 和 `src/shared/data/promptAssets.json`，供 Go 启动同步官方种子。需要更新种子时，按[种子导出](#database-官方种子导出)选择数据源并运行 `pnpm seed:export`。
+此阶段只检查本机健康接口和证书签发所需的连通性；公网业务验收在下方 HTTPS 配置完成后进行，不在公网 HTTP 页面输入网页密码或上游凭据。部署需保留 `src/shared/data/officialMasterRecipes.json`，供 Go 启动同步官方提示词架构。需要更新种子时，按[种子导出](#database-官方种子导出)选择数据源并运行 `pnpm seed:export`。
 
 ### HTTPS
 
@@ -488,19 +494,16 @@ sudo bash /opt/beike/tools/deploy/enable-https.sh example.com ops@example.com
 
 ### 管理后台独立子域名
 
-主域名 HTTPS 模板对 `/admin` 与 `/api/admin/` 返回 `404`，管理后台只从独立子域名访问；两个入口仍反代同一个本机 Go 进程，不新开端口。
+管理工作台在完整平台的 `/manage/` 下。部署管理前端与双域 Go 服务时使用[统一部署说明](../../deploy/部署说明.md)。单独运行创作引擎的开发者可以直接打开完整平台网址。原有独立后台子域名仍可作为旧书签入口。
 
-1. 选一个不易猜测的子域名（如 `console-8f3k.example.com`，避免 `admin.`、`manage.` 等常见前缀），添加 A 记录指向本服务器。
-2. 创建与后台管理员账号互不相同的 Nginx 口令：`sudo htpasswd -c /etc/nginx/.htpasswd-admin <口令用户名>`，密码保存到密码管理器。
-3. 已部署的主域名需先用当前版本重新执行 `enable-https.sh`，确认主域名配置已包含 `/admin` 屏蔽规则。
-   已有自定义 Nginx 站点时，先备份并在原站点加入模板中的三条后台屏蔽规则，避免覆盖其他线上规则；下一步通过 `MAIN_NGINX_CONFIG=/etc/nginx/sites-available/<实际站点>` 指定主站配置路径。
-4. 执行 `sudo bash /opt/beike/tools/deploy/enable-admin-domain.sh <后台子域名> ops@example.com`。脚本签发证书、安装 `nginx.admin.conf.example`，并把口令文件权限设为 `root:www-data 640`。
-   复用已有 ACME 账户且不修改联系邮箱时，可设置 `CERTBOT_ACCOUNT=<已有账户标识>` 并省略邮箱参数。
-5. 把后台来源追加到 `PUBLIC_WEB_ORIGIN`（逗号分隔）后重启服务。
+如果需要延续旧域名，例如 `console.example.com`，先确认完整平台 `https://platform.example.com/manage/` 可登录并能打开管理页面。随后在旧域名所在的创作服务器操作。
 
-后台入口只放行管理界面、前端资源和 `/api/admin/`，其他业务接口与 `/storage/` 返回 `404`，并带 `noindex`、`DENY` 帧嵌入与 HSTS 头。有固定出口 IP 时，可在 `/etc/nginx/sites-available/beike-admin` 取消 `allow` / `deny` 注释启用白名单，`sudo nginx -t` 通过后重载。管理员 Cookie 仅签发给后台子域名，与主站会话互不共享。同时将 `BEIKE_ADMIN_USERNAME` 改为非默认值，并使用强密码生成 `BEIKE_ADMIN_PASSWORD_HASH`。
+1. 将旧域名解析到创作服务器。保留现有 `/etc/nginx/.htpasswd-admin`，首次使用时运行 `sudo htpasswd -c /etc/nginx/.htpasswd-admin <口令用户名>`。
+2. 核对独立创作主域名使用 `enable-https.sh` 的现行配置，并保留对 `/admin` 与 `/api/admin/` 的访问限制。使用自定义站点时通过 `MAIN_NGINX_CONFIG` 指定配置文件。
+3. 执行 `sudo bash /opt/beike/tools/deploy/enable-admin-domain.sh console.example.com ops@example.com platform.example.com`。第三个参数可通过 `BEIKE_PLATFORM_DOMAIN` 提供。复用 Certbot 账户时设置 `CERTBOT_ACCOUNT` 并将第二个参数传为空字符串。安装脚本签发旧域证书并校验 Nginx 配置。
+4. 访问旧域根路径，输入原 Nginx 口令后应跳到完整平台工作台。旧书签 `/admin/channels`、`/ai/relay-channels` 和 `/tech/ai/relay-channels` 应进入完整平台的「渠道与密钥」页 `/manage/ai/channels`。旧控制台的 `/admin/logs` 与 `/admin/keys` 分别进入该页的算力账单和算力卡密分栏。`/manage/admin/logs` 仍进入企业操作日志，`/manage/novel/books` 进入书籍管理。登录与会话由完整平台在自身域名处理。
 
-验收：主域名 `/admin`、`/api/admin/auth/me` 返回 `404`；后台子域名未通过口令时返回 `401`，通过后可打开登录页，`/api/health` 返回 `404`。
+现有客户端仍可在旧域使用受口令保护的创作引擎 `/api/admin/` 接口。其他 `/api/` 与 `/storage/` 路径继续返回 404。旧域与完整平台分别有自己的访问控制；完整平台可通过自身网址直接访问。
 
 ### 签发与手动轮换 API 密钥
 
@@ -516,7 +519,15 @@ sudo bash /opt/beike/tools/deploy/enable-https.sh example.com ops@example.com
 
 已执行 `20261120_07_channel_credential_cleanup` 的数据库可直接用新版启动器升级。`08` 为初版补齐渠道凭据写入保护。如果数据库已采用扩展版保护，但当时的程序可能跳过历史错误日志脱敏，`09` 会在保持写入保护的同时安排一次补扫。两种升级路径都会保留原迁移记录。
 
-含旧版凭据的环境在首次升级前须保留原 `BEIKE_ADMIN_PASSWORD_HASH`、`LOCAL_ACCESS_TOKEN` 与 `BEIKE_RELAY_SECRET`。API 启动和 `pnpm db:migrate` 会把渠道的旧版密文迁入独立加密凭据库，并在事务中将数据库字段替换为引用。SMTP 密码继续使用数据库内的 `v2` 密文。服务使用 `BEIKE_RELAY_SECRET` 解密，原先使用 `LOCAL_ACCESS_TOKEN` 作为加密材料的环境仍需保留该配置。升级前的备份可能包含旧渠道密文，请限制访问，并在供应商处完成手动轮换。回退旧程序时须使用升级前的数据库快照及对应配置。
+升级前应同时备份创作数据库、同一数据目录下的渠道凭据仓和原配置，分别保存在受控位置。服务端使用 `BEIKE_RELAY_SECRET` 为新凭据加密；融合部署未单独配置时沿用宿主 JWT 材料，独立部署未单独配置时沿用 `LOCAL_ACCESS_TOKEN`。管理员的日常登录密码与凭据主密钥独立。
+
+**轮换顺序**
+
+1. 保留旧环境实际使用的密钥，配置新的 `BEIKE_RELAY_SECRET`。在后端 `BEIKE_RELAY_PREVIOUS_SECRETS` 中以 JSON 字符串数组列出仍需解密的原材料。旧融合实例要保留当时的 `NOVEL_JWT_SECRET`（含由宿主持久保存的原值），旧独立实例要保留原 `BEIKE_RELAY_SECRET` 或旧 `LOCAL_ACCESS_TOKEN`。早期由管理员哈希加密的内联 v1 记录还需要原 `BEIKE_ADMIN_PASSWORD_HASH`；启用新主密钥时，可将该旧哈希显式加入历史数组。
+2. 先在隔离的数据库与凭据仓副本上启动，并验证渠道凭据。新密钥负责此后的写入。读取已有 v2 仓文件时会尝试历史材料，读取本身保留原密文。首次打开仍含内联 v1 的历史库时，已有迁移会把渠道密文迁入凭据仓。
+3. 需要撤下旧密钥时，逐项显式重新保存渠道凭据，并在隔离副本中清空历史数组后复验。共享企业渠道同步时保留内容相同的原引用，仍使用旧密钥的记录须继续保留对应历史材料。保有旧版备份期间，也要分开保管其对应密钥。新版写入发生后，要回退操作应恢复配套的数据库、凭据仓和旧配置。
+
+融合模式会额外尝试当前宿主 JWT 读取旧凭据，轮换宿主 JWT 前须先将旧值加入历史数组。仅轮换凭据主密钥时，已有的企业身份映射、管理令牌与媒体临时签名保持原派生来源。更换宿主 JWT 或独立部署的访问令牌可能使旧会话或媒体链接需重新获取；历史凭据密钥仅供解密使用。
 
 1. 记录当前发布提交，保留旧源码、前端产物、API 可执行文件及部署配置，作为同一版本的回退集。
 2. 暂停新生产请求，等待已提交的生成与后台反推收尾；维护命令在仓库根目录以服务用户执行：
@@ -646,7 +657,7 @@ Go API、`pnpm dev`、`pnpm start` 和 `setup:depth-env` 优先使用 `DEPTH_VID
 
 ### 展示、导出与错误
 
-当前商品采集可由助手发起，结果以商品卡展示商品资料与图片分类；采集服务与画布生成分别执行。将确认的商品图和事实用于商品图文、短片或封面时，由对应原生画布节点核对输入并运行，见[商品画布工作流](#canvas-商品画布工作流)。采集失败保留明确原因，不自动发起后续生成。
+当前商品采集可由助手发起，结果以商品卡展示商品资料与图片分类；采集服务与画布生成分别执行。将确认的商品图和事实用于商品图文或短片时，由对应原生画布节点核对输入并运行，见[商品画布工作流](#canvas-商品画布工作流)。采集失败保留明确原因，不自动发起后续生成。
 
 图库分批渲染、代理生成预览缩略图和下载分卷只影响展示或交付方式，不减少完整商品素材目录。模型参考图预算也不等于采集图片数量限制。
 
@@ -711,72 +722,11 @@ Go API、`pnpm dev`、`pnpm start` 和 `setup:depth-env` 优先使用 `DEPTH_VID
 - 当前画布：`src/client/features/canvas/model/creativeWorkflowProjects.ts`、`src/client/features/canvas/hooks/useCommerceWorkflowHost.ts`。
 - 类目学习：`src/backend/internal/catalog/category_skills.go`、`src/backend/internal/catalog/category_skill_learn.go`、`src/backend/internal/platform/database/learning/`。
 
-<a id="poster"></a>
-
-## 商品封面
-
-### 当前入口与单张制作
-
-从「新建画布 → 商品封面」进入原生节点项目（`nativeCommerce: poster`）。商品素材、标题确认、可选风格参考、封面提示词、版式候选、成图对照、质检和下载在同一画布中完成。项目保存、节点操作与任务恢复见[无限画布](#canvas)。
-
-上传一张目标商品图，在「标题确认」中写明确定的主标题和可选副标题，也可由助手整理原标题与商品事实。助手只把素材、标题和补充要求写入输入节点，最终设计由 `cover-prompt-writer` 技能节点生成，再触发图片节点。指定标题须逐字保留，只允许按设计断行；自动改写不添加无依据的参数、价格或宣传结论，型号优先作为辅助文字。
-
-技能先识别商品品类和可见面，再按标题长度、关键部件位置和裁切要求筛选版式，在兼容版式中轮换，输出完整七段绘图提示词。手机只选择原图支持的一面；正面亮屏使用协调的生活感壁纸，不从宣传字推断商品结构。耳机等非手机商品按实物结构和开合状态迁移排版，不复制版式样张中的另一种商品。
-
-提示词分析以商品图为身份依据，可选风格图只提供排版、布光与色调。实际生图使用当前商品图和所选目录版式样张，分别作为第一、第二张参考；版式不能覆盖商品外观。节点保留实际版式与已提交提示词，避免后续换版改变历史结果的说明。
-
-「版式候选」在生成前显示参考样张，完成后显示生成图；「成图对照」并排显示本次实际使用的商品原图与成品，旧结果缺少原图记录时只展示成品。质检关联当前任务与结果地址，旧结果的通过状态不能用于新成图。质检通过后可从下载节点导出，模型协议与参考容量见[图像接入](#models-生图与图像编辑)。
-
-### 批量导入与提示词预检
-
-封面画布的助手输入框可从左下角 `+` 菜单添加图片文件夹或表格，也可直接拖入。尚未确认运行的批次以单行胶囊暂存，不自动生成；暂存内容与当前会话、画布关联。批次挂载后，输入、技能和生成节点在画布中隐藏组织，由回复卡片显示汇总、进度和操作。
-
-表格支持 `.xlsx`、`.csv`，解析器兼容 `.tsv`；文件最多 5 MiB、每批最多 500 行。前三列依次为原标题、商品图片 HTTP(S) 地址、画幅。画幅接受竖版/`3:4`/`720×960`，或横版/`4:3`/`960×720`；表头、空行和逐行错误按解析器处理。
-
-文件夹批次可以统一选择 `3:4` 或 `4:3`。表格批次严格沿用各行画幅，不接受统一画幅覆盖。单张封面的 `1:1` 生成设置与表格中的横版交付标记分开保存。
-
-运行分为导入、提示词预检、生图和导出。预检通过封面技能生成并校验设计，保存原文本操作标识、商品图、标题、画幅、备注与模型等输入快照，以及对应的预检印章。先完成预检，再并发绘图。预检不是画面质量验收，最终成图仍需查看。
-
-仅重试失败项时，输入与预检印章仍匹配的条目复用已完成正文，不再次调用文本模型；商品、标题、画幅、补充要求或相关模型改变后须重新核对。已经提交但结果未知的图片任务先查询原回执，不能把断线当成可重新付费生成的依据。
-
-### 导出规格
-
-当前批量 ZIP 使用 PNG，并附带带 UTF-8 BOM 的 `封面明细.csv`，记录原表行号、标题、画幅、版式与文件名。重名标题使用编号后缀，避免覆盖。
-
-| 批次画幅 | 当前生成与导出行为 |
-| --- | --- |
-| `3:4` 竖版 | 导出 720×960 PNG，等比居中绘制。 |
-| `4:3` 横版标记 | 按 `1:1` 居中安全区生成；导出原尺寸方图 PNG。源图不是方图时拒绝导出，不裁切成 960×720，也不加白边凑横图。 |
-
-单张节点下载与其他画布媒体使用同一下载机制。文件格式和尺寸以实际生成结果及上述导出代码为准。
-
-### 提交、恢复与用量
-
-提示词生成、图片生成与项目保存按阶段记录操作标识。派发前先保存本次输入和项目关联，保存失败不提交。刷新、断连或响应丢失时沿用原文本操作或图片任务查询，恢复结果与当前输入不一致时不覆盖现有方案。跨标签页及复制项目的规则见[画布任务与重试](#canvas-任务与重试)。
-
-本机 `/storage/` 参考图由后端按工作区权限读取，不把浏览器开发端口交给上游。缓存素材使用稳定身份，刷新产生的新 Blob 地址不能被当作另一件商品。停止等待只停止当前等待或后续步骤，已提交的上游任务仍需核对。
-
-模型与用量归属在提交前固定，恢复按原操作合并，不重复计费；清空统计后的旧回执不能重新补入。
-
-### 历史数据保留
-
-旧独立封面工作台的专属后台与接口已移除。当前画布通过 `/api/generate/canvas-text` 和统一图片生成接口制作封面，版式规范随应用技能发布，不读取旧模板或记忆。
-
-`CoverMemorySample`、`CoverMemoryEntry`、`CoverMemoryUsage`、`CoverMemoryRevision` 历史表、迁移及工作区归属继续保留，已有记录、原图、提交回执与备份不随代码清理删除。数据目录与备份规则见[数据库维护](#database)。
-
-### 实现入口
-
-- 当前单张与批量调度：`src/client/features/canvas/hooks/useCoverWorkflowHost.ts`。
-- 技能提示词、版式、预检与 PNG 导出：`src/client/features/canvas/application/singleCoverPrompt.ts`、`src/client/features/canvas/model/coverBatch.ts` 和 `src/client/features/canvas/application/coverExport.ts`。
-- 表格、文件夹与暂存：`src/client/shared/workspace/canvasBatchStaging.ts`。
-- 当前成图对照与质检：`src/client/features/canvas/components/cover/CoverWorkflowNodes.tsx`。
-- 文本与图片编排：`src/backend/internal/generate/`；接口以 `src/shared/contracts/openapi.yaml` 为准。
-
 <a id="canvas"></a>
 
 ## 无限画布
 
-当前项目由 `CanvasWorkspaceView.tsx` 挂载 `InfiniteCanvasEditor.tsx`，统一在原生编辑器中操作。本文集中说明画布、项目、素材、复刻与任务恢复；商品封面、图文和短片的专属规则分别链接到对应文档。
+当前项目由 `CanvasWorkspaceView.tsx` 挂载 `InfiniteCanvasEditor.tsx`，统一在原生编辑器中操作。本文集中说明画布、项目、素材、复刻与任务恢复；商品图文和短片的规则见对应章节。
 
 ### 节点与参考
 
@@ -826,7 +776,7 @@ Studio 的「更多工具 → 生成任务」按节点显示本次任务状态�
 
 画布项目结构保存在浏览器 IndexedDB `beike-canvas-projects`，写入按队列串行执行，只保存改动项目，加载完成后才保存。仅打开和查看项目不会改变修改时间或保存版本。两个窗口编辑同一项目时，较旧窗口的保存会提示冲突并保留窗口内的编辑，可先导出副本再重开。旧 localStorage 项目迁移保留备份，项目删除时同步移除对应的备份条目。保存失败会提示；清理浏览器站点数据会丢失本地项目结构，服务端媒体任务记录不能还原全部节点布局。
 
-首页最近画布在桌面宽度下固定为一排四列：一个新建入口和最多三个最近项目，新建卡片不随项目数量扩宽。项目名称叠在封面底部。「全部画布」跳转到资产页并选中画布标签（`?view=assets&tab=canvas`），展示完整网格、搜索、时间范围、修改或创建时间排序、修改日期与导入恢复入口。链接支持刷新恢复与浏览器前进后退。小屏按两列或一列排列。首页画布模式只展示最近项目与创作工具小卡片，不设置创作想法输入栏或左侧创作推荐大卡片。项目卡片可重命名、复制和删除。电商视频 · 新版、封面生成和电商图文是系统内置、供内部使用的画布，按固定项目 ID 保护，重命名后仍不能删除，复制出的普通项目可以删除。新浏览器使用内置工作流初始化，已有项目沿用原画布。`Ctrl/Cmd+S` 保存当前画布，失败后可重试保存。项目读取失败时先重试读取，不使用旧备份或空列表覆盖现有项目。普通项目确认后永久删除，写入失败会恢复项目供重试。复制会保留节点、连线和生成版本，并独立复制项目范围内的素材缓存，不续接原项目进行中的生成任务。
+首页最近画布在桌面宽度下固定为一排四列：一个新建入口和最多三个最近项目，新建卡片不随项目数量扩宽。项目名称叠在封面底部。「全部画布」跳转到资产页并选中画布标签（`?view=assets&tab=canvas`），展示完整网格、搜索、时间范围、修改或创建时间排序、修改日期与导入恢复入口。链接支持刷新恢复与浏览器前进后退。小屏按两列或一列排列。首页画布模式只展示最近项目与创作工具小卡片，不设置创作想法输入栏或左侧创作推荐大卡片。项目卡片可重命名、复制和删除。电商视频 · 新版和电商图文是系统内置、供内部使用的画布，按固定项目 ID 保护，重命名后仍不能删除，复制出的普通项目可以删除。新浏览器使用内置工作流初始化，已有项目沿用原画布。旧版电商视频示例中，带有改名、素材或编辑记录的项目继续显示，系统只隐藏与原始空模板一致的项目。`Ctrl/Cmd+S` 保存当前画布，失败后可重试保存。项目读取失败时先重试读取，不使用旧备份或空列表覆盖现有项目。普通项目确认后永久删除，写入失败会恢复项目供重试。复制会保留节点、连线和生成版本，并独立复制项目范围内的素材缓存，不续接原项目进行中的生成任务。
 
 工具栏的「导出项目」生成完整 ZIP 备份，保留节点及尺寸位置、连线与参考关系、分组、文本批注、笔迹、视口、生成参数、媒体及项目内已保存的生成版本，并兼容旧画布项目的数据格式。只备份项目中仍保留的结果，不包含已删历史、撤销栈、正在执行的远程任务、全局账号、模型配置或项目外的资产库。普通附件、PDF、3D 文件及第三方软件的任意 ZIP 不属于本备份格式的支持范围。素材无法完整读取时不提供部分成功的备份，可修复素材后重试。备份和素材总量限制为 500 MB，恢复还受浏览器可用存储空间限制；旧画布的内嵌媒体编码会比 ZIP 素材占用更多本机空间。空间不足或写入失败时保留原有项目，释放空间后可重试。
 
@@ -842,15 +792,14 @@ WorkBuddy 或 Codex 可以通过[画布远程 MCP](#canvas-mcp)创建线上草�
 
 ### 商品画布工作流
 
-从「画布 → 新建画布」选择「商品短片」「商品图文」或「商品封面」，建立已连接的独立项目。三类流程复用素材、文字、图片生成、视频生成、语音、预览与本机下载节点；创建、复制和打开不调用模型。
+从「画布 → 新建画布」选择「商品短片」或「商品图文」，建立已连接的独立项目。两类流程复用素材、文字、图片生成、视频生成、语音、预览与本机下载节点；创建、复制和打开不调用模型。
 
-右侧助手将商品素材、确定标题、商品事实摘要和补充要求写入输入节点，由工作流内的技能或文字节点构建最终提示词，再调用下游生成节点。回复卡片支持进度、定位与停止；封面由 `useCoverWorkflowHost` 调度，图文与短片由 `useCommerceWorkflowHost` 调度。工具权限和会话恢复见[助手执行机制](#assistant-runtime-工具与上下文)。
+右侧助手将商品素材、确定标题、商品事实摘要和补充要求写入输入节点，由工作流内的技能或文字节点构建最终提示词，再调用下游生成节点。`useCommerceWorkflowHost` 调度图文与短片。回复卡片可查看进度、定位节点或停止执行。工具权限和会话恢复见[助手执行机制](#assistant-runtime-工具与上下文)。
 
 | 工作流 | 生成分支与详细规则 |
 | --- | --- |
 | 商品图文 | 场景设计 → 场景图，以及发布文案；见[图文输入、技能与历史兼容](#workshop-reference-generation)。 |
 | 商品短片 | 分镜 → 首帧 → 视频；可选独立旁白单独生成与下载。素材和脚本管理见[电商视频](#video-sales)。 |
-| 商品封面 | 标题确认 → 封面技能 → 成图与对照、质检、下载；单张及批量导入见[封面](#poster)。 |
 
 图片、视频和音频以实际格式下载，文字连接本机下载节点导出 TXT。旧业务项目迁入原生编辑器时保存 `legacyScene`、业务草稿和已有成果；重新打开时只按原批次或任务标识查询未完成结果，不自动重做。旧独立工作台的批量导入、审核、字幕编辑与成片页面不再作为当前操作入口。
 
@@ -890,7 +839,7 @@ WorkBuddy 或 Codex 可以通过[画布远程 MCP](#canvas-mcp)创建线上草�
 
 ### 全能参考视频复刻
 
-电商视频默认用 01 原片、02 白底商品图、03 目标人物图。原片自动抽帧并遮脸，分镜页进入 05。02 和 03 直接进入 06，可在分析前生成一张白底试穿三视图。07 只接收一张试穿图与 05 文字分镜，确认提示词后生成。已有合格的试穿图时，可上传为图片节点，断开 06 再接入 07。原声合成按需执行，剪辑时间线可另行添加。
+电商视频默认用 01 原片、02 白底商品图、03 目标人物图。原片自动抽帧并遮脸，分镜页进入 05。02 和 03 直接进入 06，可在分析前生成一张白底试穿三视图。07 使用试穿图、05 文字分镜和节点中的提示词生成视频。已有合格的试穿图时，可上传为图片节点，断开 06 再接入 07。原声合成按需执行，剪辑时间线可另行添加。
 
 上传或替换原片后，保存事件自动触发本地抽帧和遮脸。默认每 0.5 秒一帧，超过 30 秒时每秒一帧，每页 16 格。原片素材身份用于去重，刷新 Blob 地址不会重复抽帧。人脸检测使用内置 MediaPipe，检测失败时停止。可放大检查遮挡，并通过分镜图片的「人脸打码」工具补涂。标准白底四栏人物卡仍可在 03 节点使用人脸打码，素材库原图保留。
 
@@ -898,7 +847,7 @@ WorkBuddy 或 Codex 可以通过[画布远程 MCP](#canvas-mcp)创建线上草�
 
 06 默认生成一张横版高分辨率试穿图，在同样的白底、光线和比例下展示同一人物穿着目标商品的正面、侧面和背面。02 提供颜色、纹理、领口、扣件和版型，03 提供身份和体态。更换商品或人物参考后重新运行 05 和 06。旧开场图及成片结果保留，旧开场图退出默认生成连线。
 
-07 的发送键旁有「优化提示词」按钮。点击后按所选视频模型和生成模式匹配对应技能，展示可编辑的优化稿。「应用优化稿」仅保存确认文本。模型、参数、分镜及参考输入一致时，发送直接使用已确认的稿件。未先应用优化稿时，发送仍按节点设置运行生成前优化。新成片所用的技能、版本、文本模型和提交稿可在「…」的记录中查看。静音与保留原声模式以静音参数生成，生成声音须有已确认的台词和声音要求。
+07 使用所选视频模型和生成参数提交当前分镜。静音与保留原声模式以静音参数生成，生成声音须有已确认的台词和声音要求。旧项目的独立优化节点按普通文本打开，可继续编辑已保存的草稿。
 
 原声合成只读取直接连接的片段并按顺序拼接，再回贴原片音轨；浏览器实时导出 WebM，运行时保持页面可见。逐段读取并释放视频，原声短于画面时尾部静音；原片音轨会完整解码到内存，无音轨或不可解码时提示直接下载片段。新台词不能用旧原声替代。
 
@@ -908,7 +857,7 @@ WorkBuddy 或 Codex 可以通过[画布远程 MCP](#canvas-mcp)创建线上草�
 
 #### W3 首帧复刻兼容
 
-W3 模板使用原视频、商品图、人物图、背景图四项输入，默认秘塔 MiniMax-H3、首帧模式、768P、15 秒、静音，关闭额外的视频提示词优化。05 分析四项素材并输出一条完整 15 秒分镜，06 只接收一致性与首帧描述生成单张首帧，08 只连接分镜和目标首帧，不上传原视频、三张原图或音频。原片抽帧用于人工检查，视频结果直达预览和保存。
+W3 模板使用原视频、商品图、人物图、背景图四项输入，默认秘塔 MiniMax-H3、首帧模式、768P、15 秒、静音。05 分析四项素材并输出一条完整 15 秒分镜，06 只接收一致性与首帧描述生成单张首帧，08 只连接分镜和目标首帧，不上传原视频、三张原图或音频。原片抽帧用于人工检查，视频结果直达预览和保存。
 
 「一键运行W3复刻」按 05 → 06 → 08 执行，最后去音轨并校验 15 秒、768P；运行时保持画布打开。四项素材、连线、模型和参数先校验，修改输入会停止后续步骤。停止只阻止后续提交，已受理任务仍可在生成历史核对；无声处理失败可单独重试。
 
@@ -924,9 +873,6 @@ W3 模板使用原视频、商品图、人物图、背景图四项输入，默�
 
 上游明确返回 HTTP 401 时，文本请求按鉴权拒绝结束，并提示检查当前模型渠道的密钥。历史上被标成结果未知的同类回执也按原操作核对后解除恢复状态；查询本身不重新调用模型，修正密钥后再手动生成。
 
-07视频提示词优化与视频生成前优化分别保存独立的阶段操作，按工作区、项目、节点及阶段隔离。首次调用前持久化操作标识、原输入绑定与技能版本，并确认场景保存；本机快照不保存渠道凭据。后端复用文本接口的原子领取与整体／最终阶段回执。响应丢失、损坏、结果未知或回执暂不可用时，始终查询原标识，不因修改参数、切换模型、刷新或跨标签页而换键调用。
-
-优化恢复先于当前模型、技能与素材校验。07恢复成功后保存为待确认草稿；视频前优化恢复只取回原稿，不自动提交视频。原输入已变化时不将旧稿绑定为新输入；原操作终态已确认后，用户可再次明确发起当前输入的优化。已完成阶段也会保存本机结果，避免场景写入失败后再次调用模型；场景保存成功后才解除恢复标记。缺少原标识或快照的历史未知操作停止提交；复制项目和节点不继承原操作身份。
 
 画布配音在调用前按工作区、项目与节点保存独立操作标识，等待项目保存成功。断线、停止等待、刷新或修改文本、音色与模型后，未知结果仍只核对原标识；查询失败、记录暂缺或本机存储失败不创建替代操作。明确终态后用户再次主动生成才建立新操作；复制、导入副本清除任务关联并保留已有音频。
 
@@ -1087,7 +1033,7 @@ Agent 按用户消息和助手回复展示，后续追问带入当前会话最�
 
 首尾帧视频草稿用 `frameReferences` 将两张 `@` 引用图片分别绑定到首帧和尾帧。清单支持预览、更换和互换两帧。「加入画布」保存可编辑节点及其连线，确认生成才提交视频任务。提交参数和画布连线均使用确认时的帧顺序。
 
-画布商品工作流（`poster` 商品封面、`workshop` 商品图文、`sales` 商品短片）由侧边助手统一调度：打开对应画布时，编辑器注册无界面工作流宿主（`useCoverWorkflowHost`、`useCommerceWorkflowHost`）。每轮快照中的 `workflow` 只携带紧凑状态摘要（工作流类型、各分支就绪与忙碌状态、画幅、素材与事实摘要是否存在、节点当前所选模型名称，以及封面待导入批次摘要 `stagedBatch` 与已挂载批次统计 `batch`）；大批量逐行状态与失败原因不默认塞入每轮系统提示，按需通过只读工具 `inspect_canvas_workflow` 筛选分页读取。`run_canvas_workflow` 每轮最多调用一次，需要逐轮审批，只转达目标分支／批次阶段、主标题原文、商品事实摘要、补充要求、本条消息图片序号与合法画幅（表格批次画幅跟随各行，服务端拒绝传入 `folderRatio`），不接受模型自写的最终提示词或模型 ID；激活 `cover-prompt-writer` 或 `beike-ugc-product-sales` 技能时仍保留这两个画布调度工具。客户端核对原会话与画布后，把附件或暂存批次写入工作流输入节点，统一交由工作流内的技能／文本节点构建提示词并调用下游生成节点。同一 `operationId` 在本地登记回执，断线重放或刷新恢复不会重复提交；进度、定位节点、停止、失败重试与批次 ZIP 导出统一显示在回复卡片与画布节点上。
+在商品图文（`workshop`）或商品短片（`sales`）画布中，右侧助手通过 `inspect_canvas_workflow` 查看模型、素材和各分支的就绪状态。用户确认执行后，`run_canvas_workflow` 每轮最多调度一次，接收阶段、商品事实、补充要求及本条消息中的商品图片序号。客户端核对会话和画布后，由工作流文字节点编写提示词并调用下游生成节点。同一 `operationId` 的回执用于去重。用户可以在回复卡片查看进度、定位节点或停止执行。
 
 助手工具定义以 `src/shared/domain/assistant/tools/defs.ts` 为准，并导出到 `src/backend/internal/assistant/assistantTools.json` 供 Go 构建时嵌入。图像反推、视频规格和抽帧在服务端执行；抽帧结果会作为下一轮的视觉上下文，每次抽帧最多 24 张、合计 8MB；超过大小预算的帧不进入视觉上下文。全片分镜按实际时长均匀采样，结果包含采样时间；采样位置不是精确切镜点，可针对时间段补抽。抽帧输出使用独立文件名，保留之前的抽帧结果。
 
@@ -1097,7 +1043,7 @@ Agent 按用户消息和助手回复展示，后续追问带入当前会话最�
 
 内置运行技能以独立 `SKILL.md` 文件包为真源，使用指南、文件阅读器与执行正文同源；顶部「技能文件」入口解释目录和导入限制，详情支持文本包 ZIP 导出。「通过 Agent 创建」将需求带入技能创建器对话，需用户发送后才调用模型。`read_skill_file` 通过 `skill_id` 隔离不同技能的同名文件，长文件按 `nextOffset` 续读，已发送的资料快照不被目录新版覆盖。目录、编译命令和能力边界见[技能包维护](#skills)。
 
-选中的技能把主指令和资料目录放进系统提示，并作为本轮工具上限。请求另带 `skillCatalog`：系统提示只列出各技能的名称、用途和 id。用户点名或任务明显匹配时，主代理调用 `read_skill` 读取正文和资料路径，再用 `read_skill_file` 按路径读取细则。目录最多 16 项；内置技能传固定版本引用，由 Go 按需从构建时的内置快照读取，版本必须一致。自定义包的正文与资料仍遵守 120,000 字总预算，超出后的后续技能只保留名称和用途。已发送或点选的历史快照优先，不被内置目录覆盖。未点选技能时，读到声明了工具的技能后，后续调用收窄为这些工具的并集，并始终保留 `update_plan`、`read_skill`、`read_skill_file`、`read_tool_result`。已点选技能的工具列表不能被 `read_skill` 扩大。
+选中的技能把主指令和资料目录放进系统提示，并作为本轮工具上限。请求另带 `skillCatalog`：系统提示只列出各技能的名称、用途和 id。用户点名或任务明显匹配时，主代理调用 `read_skill` 读取正文和资料路径，再用 `read_skill_file` 按路径读取细则。目录最多 48 项；内置技能传固定版本引用，由 Go 按需从构建时的内置快照读取，版本必须一致。自定义包的正文与资料仍遵守 120,000 字总预算，超出后的后续技能只保留名称和用途。已发送或点选的历史快照优先，不被内置目录覆盖。未点选技能时，读到声明了工具的技能后，后续调用收窄为这些工具的并集，并始终保留 `update_plan`、`read_skill`、`read_skill_file`、`read_tool_result`。已点选技能的工具列表不能被 `read_skill` 扩大。
 
 请求可以带 `mcpServers`，可选 `headers` 只发给该服务，不进入模型上下文或日志。后端先完成 MCP `initialize` 与 `notifications/initialized`，保存 `Mcp-Session-Id`，再按 cursor 调用 `tools/list`。工具名形如 `mcp_服务__工具`。schema 不超过约 8KB 的工具最多直接暴露 8 个；其余用 `search_mcp_tools` 检索，并用 `load_mcp_tool` 把 schema 加入后续轮次。只有明确 `readOnlyHint` 且没有 `destructiveHint` 或 `openWorldHint` 的外部工具可以和其他只读工具并行。返回给模型的是文本；图片二进制不进入文本，小图在单轮 20 张、合计 5MB 的视觉预算内交给下一轮。工具列表按入口能力筛选。创作页处理批量生成请求，助手侧栏另支持切页、载入生图草稿、载入电商图文和修改架构。`spawn_subagent` 在当前回合内启动最多 2 轮的子任务，子任务将正文、完成状态和停止原因返回给主任务，子任务正文不写入父轮回复。子任务不能再拆分，也不能读取技能或调用非只读外部工具。
 
@@ -1145,81 +1091,33 @@ Agent 按用户消息和助手回复展示，后续追问带入当前会话最�
 
 依据：[OpenAI Agents 架构](https://developers.openai.com/api/docs/guides/agents-api/architecture)、[DeepSeek 思考与工具调用](https://api-docs.deepseek.com/guides/thinking_mode/)、[DeepSeek Oh My Pi 集成](https://api-docs.deepseek.com/quick_start/agent_integrations/oh_my_pi/)。
 
-内置运行库收录 10 个固定版本的原版包，其中 5 个来自官方、5 个来自 GitHub 社区，按视频模型和生成模式匹配。视频节点和技能详情会标明来源。旧的本地编写运行包和金榜题名创作示例已移除，用户自建及导入内容保留。上游正文与引用文件保持原文，来源、固定版本、文件摘要及许可证情况见[技能库与上游来源](#skills)。视频节点在入队前按模型匹配技能，通过文本模型整理提示词，展示可编辑稿并由用户确认后才提交；无匹配技能时使用原文，不假冒官方支持。
-
 <a id="skills"></a>
 
-## Agent 技能库与上游来源
+## Agent 技能库
 
 ### 当前内置库
 
-Agent 运行库提供模型提示词规范，创作库提供素材分析、分镜、人物设定和带货工作流。用户可自建、导入和收藏技能；全局技能库同时管理工作区图文技能。类目学习与兼容分析见[电商图文](#workshop-reference-generation)。
+平台内置「人物三视图」。输入角色设定或参考图后，技能输出可编辑的 16:9 人物设定板提示词，四格依次对应正面、侧面、背面全身图和正面头肩特写。可在创作设置中锁定画风，再到生成面板确认模型和参考图后出图。
 
-| 技能 | 来源 | 固定版本 | 视频节点用途 |
-| --- | --- | --- | --- |
-| `h3-prompt-writing` | [MiniMax-AI 官方仓库](https://github.com/MiniMax-AI/MiniMax-H3/tree/199b7d0e1fd95e7b3eafa8c15eca692534142427/skills/h3-prompt-writing) | `199b7d0e1fd95e7b3eafa8c15eca692534142427` | MiniMax H3；按首尾帧或全参考选择原版 guide |
-| `sd2-pe` | [火山方舟官方分发目录](https://arkdocs.tos-cn-beijing.volces.com/skills/.well-known/agent-skills/index.json) | `0.1.0` | Seedance 2.0；主体、动作、镜头与多模态绑定 |
-| `sd25-pe` | [火山方舟官方教程](https://docs.volcengine.com/docs/ark/seedance-2-5?lang=zh) | `0.1.1` | Seedance 2.5；生成、关键帧、编辑与延长分别组织 |
-| `wan3-pe` | [阿里云百炼官方提示词指南](https://help.aliyun.cn/zh/model-studio/wan3-video-generation-prompt-guide) | `0.2.0` | Wan 3.0；整理原始请求，不自行扩写剧情；直接编辑模式跳过 |
-| `gemini-omni-flash-api` | [Google Gemini 官方仓库](https://github.com/google-gemini/gemini-skills/tree/e1f29deb4d81af6d3e4bf6d22112e640d94015a9/skills/gemini-omni-flash-api) | `e1f29deb…` | Gemini Omni Flash；仅运行原版 Prompting 章节，SDK 脚本只供阅读 |
-| `kling-3-prompting` | [aedev-tools 社区仓库](https://github.com/aedev-tools/kling-3-prompting-skill/tree/3beb4cbb2c5cd7580d9b5f945238074514e8b5a3/skills/kling-3-prompting) | `3beb4cbb…` | 可灵 3.0 与 3.0 Omni；动作、运镜、对白和首尾帧 |
-| `scenario-kling` | [Scenario 社区原版](https://github.com/scenario-labs/skills/tree/e24bc7d40be97b428e7b9fd467c415366e1dd974/skills/scenario-kling) | `e24bc7d4…` | 可灵 2.6；参考输入、声音与示例中的提示词写法 |
-| `scenario-veo` | [Scenario 社区原版](https://github.com/scenario-labs/skills/tree/e24bc7d40be97b428e7b9fd467c415366e1dd974/skills/scenario-veo) | `e24bc7d4…` | Veo 3.1、Fast、Pro 与 Components；连续镜头、动作、对白与环境声 |
-| `scenario-grok-imagine-video` | [Scenario 社区原版](https://github.com/scenario-labs/skills/tree/e24bc7d40be97b428e7b9fd467c415366e1dd974/skills/scenario-grok-imagine-video) | `e24bc7d4…` | Grok Imagine Video 1.5；首帧/参考素材职责、动作和声音 |
-| `scenario-vidu` | [Scenario 社区原版](https://github.com/scenario-labs/skills/tree/e24bc7d40be97b428e7b9fd467c415366e1dd974/skills/scenario-vidu) | `e24bc7d4…` | Vidu Q3 / Mix / Turbo / Pro；按模式选择镜头描述或参考绑定 |
-
-项目随应用编译 15 个技能包，包括 4 个创作工作流、10 个视频提示词运行包和 `cover-prompt-writer`。技能库和助手选择器提供创作工作流和工作区自定义技能。视频提示词运行包由画布的提示词优化和视频生成节点按实际模型与生成模式匹配，助手历史草稿和完整斜杠命令继续兼容。10 个运行包中有 5 个来自官方、5 个来自 GitHub 社区。Google 包保留 Apache-2.0，其余新增社区包保留 MIT 许可证；新增包的全部文件均逐一匹配固定提交的 Git blob，再记录 SHA-256。封面包见[商品封面](#poster)。
-
-官方分发没有附带独立许可证的包，元数据如实注明，不能补写 MIT 或 Apache 等授权。Seedance 两个 ZIP 的 SHA-256 与官方分发目录逐一核对；Wan ZIP 记录下载摘要；H3 文件逐一匹配固定提交中的 Git blob。完整来源、版本、文件摘要及下载链接保存在各包 `agents/beike.json` 的 `source` 字段。
-
-### 贝壳创作工作流
-
-四项工作流可在技能库或创作栏中选用。详情页显示素材要求、交付内容、三个使用步骤和可直接填入的示例；点击使用后在创作栏提供可编辑的起始需求，保留已有草稿和素材。提取须有图片或视频，其余三项可用文字或素材开始；没有有效输入时不发起模型请求。它们按当前模型配置输出可由对话生成面板识别的 `image-prompt` / `video-prompt`，用户选择模型并绑定参考素材后提交真实生成任务。
-
-| 技能 | 输入与交付 |
-| --- | --- |
-| 提示词提取 | 图片直接视觉理解；视频通过物理参数、联系表和局部抽帧分析，输出逐镜提示词 |
-| 电影分镜 | 故事与时长生成连续分镜、各镜视频提示词，可选关键帧图片提示词；不假称自动剪辑 |
-| 人物三视图 | 人物参考图或文字设定生成固定 16:9 画幅、1×4 网格（正面/左侧 90°/背面 180° 全身 + 正面头肩脸部特写）防抽卡多风格设定板提示词 |
-| 达人带货 | 商品图文、链接或商品库信息生成事实约束下的口播脚本和演示镜头提示词 |
-
-在首页创作栏或画布助手输入框键入 `/` 或 `／` 打开技能列表，继续输入关键词筛选。用方向键选择，再按 Enter 或 Tab 确认，也可点击技能。确认时保留当前正文和素材，发送时调用技能。
-
-人物三视图的创作设置仅提供画风锁定。技能按文字和素材自动判断参考图用途及特写配饰，画幅自动使用 16:9。创作设置只展示为该技能明确提供的控件，自动推断的参数由技能根据本轮输入处理。
-
-四项创作工作流随贝壳发布并维护。维护入口分别是 `src/shared/domain/assistant/skills/packages/` 下的 `beike-prompt-extraction`、`beike-cinematic-storyboard`、`beike-character-three-view`、`beike-ugc-product-sales`；版本和主文件 SHA-256 参与编译校验。
+在首页创作栏或画布助手输入框键入 `/` 或 `／` 可查找技能。用方向键选择，再按 Enter 或 Tab 确认，也可点击技能。选中技能时保留已有草稿和素材。工作区还支持自建、导入和收藏技能，类目学习见[电商图文](#workshop-reference-generation)。
 
 ### 真源与校验
 
-技能页统一展示创作、图文和用户自建技能，使用 16:9 卡片，常规桌面四列，小屏自动减列。四项本地技能分别使用用途预览，人物三视图使用实际生成小样并完整展示人物；缺封面时使用默认封面，封面、名称可打开详情，“使用”将助手技能应用到创作栏，图文技能记录显式选择并转到商品画布入口；收藏按钮与打开详情互不触发。归属筛选为“全部 / 我的 / 收藏”，分类来自当前场景下实际存在的主分类；标签保留用于搜索，搜索同时匹配名称、介绍、作者、模型和标签。详情展示真实作者、已记录的统计、默认模型、分类与可展开的完整文件；未声明模型时显示“跟随当前创作配置”，不填造模型、使用次数或收藏数。创建菜单提供 Agent 创建、本地 Skill 导入、手动编辑，支持键盘操作；原有导入、工作区保存和运行时权限沿用同一条链路。
+技能页统一展示创作、图文和用户自建技能，使用 16:9 卡片，常规桌面四列，小屏自动减列。人物三视图的封面使用实际生成小样并完整展示人物；缺封面时使用默认封面，封面、名称可打开详情，“使用”将助手技能应用到创作栏，图文技能记录显式选择并转到商品画布入口；收藏按钮与打开详情互不触发。归属筛选为“全部 / 我的 / 收藏”，分类来自当前场景下实际存在的主分类；标签保留用于搜索，搜索同时匹配名称、介绍、作者、模型和标签。详情展示真实作者、已记录的统计、默认模型、分类与可展开的完整文件；未声明模型时显示“跟随当前创作配置”，不填造模型、使用次数或收藏数。创建菜单提供 Agent 创建、本地 Skill 导入、手动编辑，支持键盘操作；原有导入、工作区保存和运行时权限沿用同一条链路。
 
-已导入的案例链接支持图片和视频；列表视频复用可见性与并发播放调度，减少动态效果时停止自动播放，详情打开后暂停后台预览，案例视频由用户手动播放。“我的”只包含用户创建或导入的技能，内置社区技能仍属于内置库。
+已导入的案例链接支持图片和视频；列表视频复用可见性与并发播放调度，减少动态效果时停止自动播放，详情打开后暂停后台预览，案例视频由用户手动播放。“我的”包含用户创建或导入的技能。
 
-内置包位于 `src/shared/domain/assistant/skills/packages/<skill-id>/`。`SKILL.md` 与上游引用文件保留原文，应用展示、来源、允许工具放在独立 `agents/beike.json`。中文简介与使用说明分别维护在 `displayDescription`、`usageGuide`，默认详情页显示中文说明，原版指令在技能文件阅读器中保留；`modelIcon` 指定对应模型标识，复用应用品牌图标，Wan 使用官网图标。不为迎合长度限制重写上游 Skill；长正文由资源阅读器分段读取。
+人物三视图的主指令位于 `src/shared/domain/assistant/skills/packages/beike-character-three-view/SKILL.md`，风格参考位于同包的 `references/style-profiles.md`。应用展示名称、简介、用法和文件校验值由 `agents/beike.json` 维护。
 
-运行 `pnpm skills:build` 同时生成浏览器 `compiledSkillPackages.json` 和 Go API 的 `internal/assistant/builtinSkillPackages.json` 内置快照，`pnpm check:skills` 校验来源元数据、原始文件摘要、工具与编译结果。修改上游正文会使摘要校验失败；升级时应从上游取得新包，核验并更新版本与摘要。页面显示来源、版本及实际许可证信息，导出 ZIP 保留主文件和附属文本文件。
+运行 `pnpm skills:build` 生成浏览器目录 `compiledSkillPackages.json` 和 Go 内嵌快照 `internal/assistant/builtinSkillPackages.json`。`pnpm check:skills` 校验来源、文件摘要、工具声明和编译结果。更新内置包后重新构建前端和后端，并重启服务以加载新快照。
 
 自定义技能保存到当前工作区的服务端技能库，不静默改动个人 `.codex/skills`。删除内置包不删除用户导入的副本，也不覆盖历史消息中的技能快照。当前文本导入限制为单文件 256 KB、整个包 1 MB；图片等二进制素材不在文本 ZIP 备份范围内。
-
-<a id="skills-视频生成前优化"></a>
-
-### 视频生成前优化
-
-电商视频在「07 生成视频」接收 05 分镜和一张白底试穿三视图。点击「优化提示词」可先应用一份按当前模型和生成模式整理的稿件，再用发送键生成。直接点击发送也可进入优化与确认流程。分镜时长、声音和素材职责按选定片段及当前连线校验。切换模型、参数或参考后需要按新输入重新确认。已结算的旧模板优化节点并入视频节点，旧稿保存在视频节点的项目数据中。
-
-普通视频节点在用户点击生成后、加入视频生成队列前运行：解析实际模型与渠道参数 → 匹配已核验 Skill（明确官方或社区来源） → 用已启用的文本模型整理提示词 → 自动打开可编辑预览 → 用户点击“确认生成视频” → 保存本次固定输入并提交现有视频队列。优先使用当前助手文本模型，未启用时使用已启用文本列表首项。没有文本模型时提示配置或关闭优化。
-
-普通新建视频节点默认开启，可在原生画布“更多工具 → 生成任务”按节点调整。只有当前模型与模式匹配 Skill 才会运行。电商视频复刻需要匹配 Skill 才可继续。节点显示待用、已用的技能中文名称、对应模型图标与待确认状态，点击技能按钮可查看中文介绍、用法与官方来源。切换模型或渠道时，标识立即按当前实际模型重新匹配；旧稿只作为历史记录展示。草稿复用同时校验模型、渠道、模式、素材、提示词、参数、技能与固定版本；优化或确认期间修改输入会终止本次准备，重新优化、确认后才能提交。界面注明额外的一次文本模型调用，显示优化中状态，可取消准备。优化完成只产生草稿，尚未提交视频；预览中显示 Skill、固定版本、优化模型和原文，用户可编辑后确认生成，取消或关闭不提交。刷新保留草稿并解除待确认锁定，不自动恢复为视频任务。未收录或不适用的模型与模式直接使用原文，不套用相近模型的 Skill。图片、语音、深度转换及原声合成不参与此优化。
-
-优化仅接收文字、参考数量、编号和真实提交参数，不读取参考媒体内容；不得声称看过画面或听过音轨。全能参考分镜复刻仅提取所选片段及全片一致性，同时保留其他已连接文字中的素材用途与商品约束及其原编号；未选片段与原片观察报告不带入生成。上游 Skill 的安装、自升级命令不在这个纯文本运行环境执行。H3 只带入当前模式所需的 base 或 ref 指南。`src/shared/domain/assistant/skills/videoPromptSkills.ts` 按模型选择原版提示词章节或独立指南；原始 Skill 和脚本完整保留供阅读，MCP/SDK/CLI、账号、报价和生成操作不参与节点优化。原始提示词保留，节点记录 AI 优化稿、用户编辑稿、文本模型、技能 ID、版本及来源，任务记录保存用户确认的提交正文。支持控制扩写的线路沿用网关的保稿设置，避免再次扩写。
-
-文本调用失败、正文为空、输出截断或超过长度限制时，视频尚未入队，不静默使用原文继续。取消或切换项目后的迟到结果不能提交任务。重试本次任务沿用已保存的正文和参考，不再次调用优化；按当前连线生成才重新优化。
 
 ### 助手执行与资源读取
 
 详情中的“本次指定”只影响当前对话；未指定时 Agent 根据目录按需 `read_skill`、`read_skill_file`。资源按技能 ID 与相对路径隔离；历史消息快照不受当前库升级影响。分页按 Unicode 字符计数，默认 8,000、单次最多 12,000 字符。
 
-当前每技能最多 24 个资源、单资源 40,000 个 JavaScript 字符；自动发现目录最多 16 项，正文与资料总预算 120,000 字符。内置技能目录只携带 id 和固定来源版本，由 Go 在 `read_skill` 时从同一次构建的内置快照按需读取；版本不一致会拒绝，不用当前版本替换历史快照。用户自定义包继续遵守原有消息预算。此机制不增加目录、单文件或请求预算。新增后端快照随应用重新启动加载。运行时无终端执行权限，脚本作为参考文本，不自动执行。
+当前每技能最多 24 个资源、单资源 40,000 个 JavaScript 字符；自动发现目录最多 48 项，正文与资料总预算 120,000 字符。内置技能目录只携带 id 和固定来源版本，由 Go 在 `read_skill` 时从同一次构建的内置快照按需读取；版本不一致会拒绝，不用当前版本替换历史快照。用户自定义包继续遵守原有消息预算。此机制不增加目录、单文件或请求预算。新增后端快照随应用重新启动加载。运行时无终端执行权限，脚本作为参考文本，不自动执行。
 
 <a id="models"></a>
 
@@ -1262,8 +1160,8 @@ Agent 运行库提供模型提示词规范，创作库提供素材分析、分�
 | 服务商 | 贝壳协议 | Base URL | 调用与模型选择 | 官方资料 |
 | --- | --- | --- | --- | --- |
 | OpenAI | `openai` | `https://api.openai.com` | 使用该账户可见的型号；官网渠道默认走 `/v1/responses`（Responses API），也可在设置中切回 `/v1/chat/completions` | [Responses API](https://developers.openai.com/api/docs/quickstart) · [Chat Completions](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create) |
-| Google Gemini | `gemini` | `https://generativelanguage.googleapis.com` | 使用 Google 模型 ID，文本、图片与视频理解走 `generateContent` 或 `streamGenerateContent` | [Gemini API](https://ai.google.dev/api/generate-content) · [视频理解](https://aistudio.google.com/docs/video-understanding?hl=zh-cn) |
-| Anthropic | `anthropic` | `https://api.anthropic.com` | 使用 Anthropic 模型 ID，走 `/v1/messages` | [Messages](https://platform.claude.com/docs/en/api/messages) |
+| Gemini 兼容网关 | `gemini` | 手动填写网关地址 | 填写网关提供的模型 ID 和密钥，文本、图片与视频理解走 `generateContent` 或 `streamGenerateContent` | [Gemini API](https://ai.google.dev/api/generate-content) · [视频理解](https://aistudio.google.com/docs/video-understanding?hl=zh-cn) |
+| Anthropic 兼容网关 | `anthropic` | 手动填写网关地址 | 填写网关提供的 Claude 模型 ID 和密钥，走 `/v1/messages` | [Messages](https://platform.claude.com/docs/en/api/messages) |
 | xAI | `openai` | `https://api.x.ai` | `grok-4.7` 的文字和图片请求默认走 `/v1/responses` | [Responses API](https://docs.x.ai/developers/rest-api-reference/inference/responses) |
 | DeepSeek | `openai` | `https://api.deepseek.com` | 官方 `deepseek-flash` 和 `deepseek-v4-pro` 默认走 `/responses`，其中 Flash 支持图片输入 | [DeepSeek Responses](https://api-docs.deepseek.com/guides/responses_api/) |
 | Kimi | `openai` | `https://api.moonshot.cn/v1` | `kimi-k3.1-pro`，走 `/v1/chat/completions` | [K3.1 Pro](https://platform.kimi.com/docs/guide/kimi-k3-1-pro-quickstart) |
@@ -1278,7 +1176,7 @@ Agent 运行库提供模型提示词规范，创作库提供素材分析、分�
 | --- | --- | --- | --- | --- |
 | 火山方舟 Seedream | `custom` | `https://ark.cn-beijing.volces.com/api/v3` | `doubao-seedream-5-0-pro-260628`、`doubao-seedream-5-0-flash-260915`、`doubao-seedream-5-0-260128`、`doubao-seedream-4-5-251128` 等账户已开通型号，提交到 `/api/v3/images/generations` | [图片生成](https://console.volcengine.com/ark/region:cn-beijing/docs/image-generation-api) · [方舟模型列表](https://console.volcengine.com/ark/region:cn-beijing/docs/model-list) |
 | OpenAI GPT Image | `openai` | `https://api.openai.com` | 可填 `gpt-image-2`、`gpt-image-2.5-flare`、`gpt-image-2.5-sunburst`、`gpt-image-2.6-flare`、`gpt-image-2.6-sunburst`，走 `/v1/images/generations` 或 `/v1/images/edits` | [生成](https://developers.openai.com/api/reference/resources/images/methods/generate) · [编辑](https://developers.openai.com/api/reference/resources/images/methods/edit) |
-| Google Nano Banana | `gemini` | `https://generativelanguage.googleapis.com` | 使用 `gemini-nano-banana-2.1`，走 `/v1beta/models/{model}:generateContent`。网关 ID 见下表 | [图片生成与尺寸](https://aistudio.google.com/docs/image-generation?hl=zh-cn) |
+| Nano Banana 兼容网关 | `gemini` | 手动填写支持该模型的网关地址 | 按网关提供的模型 ID 调用 `/v1beta/models/{model}:generateContent`。各渠道型号见下表 | [图片生成与尺寸](https://aistudio.google.com/docs/image-generation?hl=zh-cn) |
 | Grok Imagine Image 2.0 | `openai` | `https://api.x.ai` | `grok-imagine-image-2.0` | [xAI 模型文档](https://docs.x.ai/developers/models/grok-imagine-image-2.0) |
 | Grok 4.2 Image | `openai` | 填支持该型号的渠道地址 | `grok-4.2-image`，用该渠道的生图与编辑协议 | [网关生成](https://gpt-best.apifox.cn/api-512857860) · [网关编辑](https://gpt-best.apifox.cn/api-512878064) |
 
@@ -1359,7 +1257,6 @@ Agent 运行库提供模型提示词规范，创作库提供素材分析、分�
 - 助手回合使用 `/api/assistant/turn/start`，带会话与工具上下文。
 - 原生商品图文与短片的文字节点使用 `/api/generate/canvas-text`，图片、视频及配音使用对应媒体生成接口。
 - 素材反推使用 `/api/catalog/assets/deconstruct`。旧后台图集任务继续通过 `GET /api/catalog/assets/deconstruct/jobs` 查询，通过同路径的 `POST` 传入 `action=stop` 停止。新任务提交已关闭，旧提交请求返回 HTTP 410。
-- 原生封面使用画布文字与图片接口，旧模板及记忆接口见[商品封面](#poster)；电商视频资产与处理服务使用 `/api/sales`，流程见[商品短片与电商视频素材](#video-sales)。
 
 #### 对话 · 验证与参考
 
@@ -1501,8 +1398,6 @@ OpenAI 兼容协议内仍有模型差异：Gemini / Nano Banana 系列（`gemini
 模板保存在浏览器服务商配置，提交时使用 `requestTemplate`，轮询时使用 `x-request-template`。占位符为 `{{model}}`、`{{prompt}}`、`{{size}}`、`{{width}}`、`{{height}}`、`{{n}}`、`{{images}}`、`{{negativePrompt}}`、`{{taskId}}`；`{{apiKey}}` 仅允许出现在请求头。地址须为公网 HTTPS，禁止设置 Host、Cookie，整体不超过 32KB。
 
 结果路径用点号，例如 `output.choices.0.message.content.0.image`。异步模板需额外设置轮询地址、状态路径、成功值及失败值；设置页提供千问同步和异步预设。
-
-新增协议实现 `imageProtocol` 并在 `resolveImageProtocol` 注册，提交和查询必须同时适配。代码入口为 `src/backend/internal/generate/image_submit.go`，同目录的 `image_run.go` 与 `image_execute.go` 处理适配和执行。封面和电商图文的业务规则分别见[商品封面](#poster)、[图文生产输入与技能](#workshop-reference-generation)。
 
 <a id="models-视频生成"></a>
 
@@ -1840,7 +1735,7 @@ Comfly 的 GPT-Image-2 带参考图时用 multipart 上传到 `/v1/images/edits`
 
 [秘塔 API 示例](https://metaso.cn/minimax-h3) · [模力方舟 API](https://moark.com/docs/openapi/v1) · [Fal 队列](https://fal.ai/docs/documentation/model-apis/inference/queue)
 
-- 音频、封面标题与封面设计在模型调用前持久保存操作回执。调用方以 `x-idempotency-key` 标识一次用户意图；音频同时提供 `clientTaskId` 时二者必须一致。回执按工作区、阶段和操作标识隔离，同键同输入只执行一次，同键不同输入或渠道返回冲突。无客户端标识的旧调用会获分配服务端标识，但不同无标识请求仍是不同操作，不能据此识别重复用户意图。
+- 音频在模型调用前持久保存操作回执。调用方以 `x-idempotency-key` 标识一次用户意图；音频同时提供 `clientTaskId` 时二者必须一致。回执按工作区、阶段和操作标识隔离，同键同输入只执行一次，同键不同输入或渠道返回冲突。无客户端标识的旧调用会获分配服务端标识，但不同无标识请求仍是不同操作，不能据此识别重复用户意图。
 - 统一幂等层在回执读取、领取或结算存储失败时保留原操作标识并返回未知状态，不将“本次未执行”推断为“原操作被拒绝”，也不返回互相矛盾的明确拒绝标记；恢复存储后核对原操作，不自动换标识补发。
 - 音频 POST 先领取或核对幂等回执，再校验文本与接口配置。同键参数或凭证变化返回冲突，不另写失败任务覆盖原操作；首次明确校验拒绝也保存回执，重复提交和 GET 查询返回原拒绝结果。
 - 带货视频在 POST 前按工作区与生成输入持久保存操作标识，并先保存页面恢复回执；任务名称不参与身份。提交结果未知时复用原标识，只查询原 taskKey，不因刷新、重试或换渠道自动换键补发。只有原操作明确拒绝或提交前取消才释放；已确认完成后的新生成可分配新标识。
@@ -1848,7 +1743,6 @@ Comfly 的 GPT-Image-2 带参考图时用 multipart 上传到 `/v1/images/edits`
 - 带货配音在提交前持久保存按工作区与配音输入关联的操作标识；首次回执丢失后，同输入继续核对原音频回执，不分配新标识。后台配音失败仍保留原操作键、未知标志及已收到的用量。浏览器无法保存标识时不提交；已知拒绝与提交前取消可以释放该标识，未知结果不释放。操作领取、完成和明确拒绝后的释放使用同源跨页面排他锁；多页面并发只分配一个待确认标识，普通延迟提交复用已完成操作，只有显式再次生成才能领取新标识。无法取得安全锁时阻止新提交，原任务仍可通过已有回执恢复。
 - 普通生成区图片、音频提交结果未知时，使用原 `taskKey` 查询并携带 `closeMissing=true`。后端按工作区、媒体类型原子封闭确实缺失的操作标识，与原 POST 的占位写入竞争；封闭成功后迟到的旧 POST 不调用模型。已有占位、未知回执及历史音频任务不被覆盖；存储故障或旧服务仅返回“查无记录”时保持恢复保护，不能按查询次数超时换键。收到明确失败或已封闭回执后，用户重试才创建新操作。
 - 深度任务回执区分确实不存在、执行中、读取失败和已结算。执行中与读取失败均保留恢复保护，不能累计为“未找到任务”后自动放弃原操作。
-- 封面客户端先保存每个阶段的操作标识和模型，再调用模型；刷新或断连后先用原接口的 `GET ?operationKey=...` 查询。只有明确的 `operation_not_found` 才可使用原标识提交；回执未知、查询故障或旧后端不支持回执接口时不补发。回执重放保留原用量，客户端按阶段标识去重记账。旧历史中正在进行的文本阶段若没有回执标识，保留待核对状态，不自动重做。
 - 浏览器断连不取消已领取的后台操作，执行与结算使用有界独立上下文。服务重启后遗留的未结算回执表示结果未知，不按“仍在运行”推断，也不因等待超时重新调用模型。音频传输错误、408、5xx 或已报告用量的失败不切换端点；只有明确、未报告用量的 404/405/415 协议拒绝允许兼容回退。
 - 流式文本失败，以及非流式文本或 Responses 输出校验失败，仍返回已观察到的模型身份和用量，并标记提交结果未知；不携带可被误当成完整回复的正文或工具调用。未收到的用量不估算，已收到的失败用量仍可对账。
 - 图片、视频已受理后，状态查询的 401、403、429 和服务异常不作为生成失败证据，继续保留原任务并核对；只有明确的任务终态才结束原任务，不因查询受阻自动重新生成。
@@ -1859,7 +1753,6 @@ Comfly 的 GPT-Image-2 带参考图时用 multipart 上传到 `/v1/images/edits`
 - 生成区 Agent 在提交前保存用量范围，以原 turnId 关联流式累计用量与恢复快照。重放不重复计数，较旧快照不减少已收到用量；恢复不将用量归入当前新渠道。缺少原范围的旧任务不猜测归属。
 - 普通生成区图片、视频和音频以及共享生图 API 仅在确认结果成功后增加成功产出。提交接受回执本身不计成功；进行中、失败或未知回执若带已报告用量则保留消耗，以原操作和记录编号累计合并，成功后提升同一条记录，旧回执不撤销成功。图片失败任务按原 `taskKey` 恢复时同时返回已保存用量、`recordId` 和真实 `taskId`，不依赖再次访问上游。
 - 生成区刷新恢复、会话合并与数据库同步统一按原记录编号和本地任务身份匹配，并核对已知工作区、渠道摘要与媒体类型。上游任务号不是全局身份，仅在原统计范围一致、候选唯一且没有记录编号冲突时作为兼容别名；历史缺少原范围时不按任务号猜测合并。数据库回执未包含统计范围时保留本地原范围，不能覆盖为当前渠道。
-- 封面按原 `taskKey` 恢复终态时，在导出前按原用量范围补存计费与成功产出；导出失败不丢弃生图回执，重复恢复不重复入账，清空前回执不进入新统计。
 - 工坊单图提交前持久保存原用量范围，收到回执后在轮询前确认原记录编号已保存；批次刷新恢复保留这些字段。恢复只查询原任务，并补全同一条用量记录；未保存编号的旧任务优先用原操作键查询，缺少原用量范围时不猜测归属。明确新尝试清除旧编号和用量范围。
 - 客户端用量去重按工作区、有效渠道与媒体类型隔离，再关联本地操作标识及服务端记录编号。渠道与工作区只保存摘要，不保存密钥；操作恢复使用提交前保存的原范围。用户明确重试或再次生成会分配新任务标识，并在新提交前重新记录当前工作区和渠道范围，不继承原任务的统计归属；原任务记录不变。多个渠道存在同号任务时，查询通过 `x-task-record-id` 指定原记录，缺少编号则不猜测。旧用量日志缺少范围时保留原样，不自动归属当前工作区或合并进新记录。
 - 部分用量补全后更新同一条日志及其参考成本，不增加调用次数或素材数量；明确记录的成本（包括本地深度处理的零成本）不被默认估算覆盖。参考成本仍不代表渠道实际扣费。

@@ -83,7 +83,7 @@ func (f *videoSubmitFlow) claimRequest(ctx context.Context) (int, map[string]any
 	route, status, body := resolvePreparedGenerateRoute(ctx, f.cfg, f.routing, "vid:"+f.key, f.estimate)
 	if status != 0 {
 		if body["code"] == "ORIGINAL_MEDIA_RECEIPT" {
-			row, err := lookupVideoSubmissionInput(ctx, f.cfg, MediaInput{}, f.key)
+			row, err := lookupVideoSubmission(ctx, f.cfg, f.key)
 			if err == nil && row.found && row.recordID != "" && row.recordID == body["recordId"] {
 				return videoSubmissionResult(row, true)
 			}

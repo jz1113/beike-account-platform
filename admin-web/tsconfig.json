@@ -13,10 +13,11 @@
     "resolveJsonModule": true,
     "types": ["vitest/globals", "node"],
     "paths": {
+      "@shell/warmWorkspaceAssets": ["../creator/src/client/shared/browser/warmWorkspaceAssets.ts"],
+      "@shell/*": ["../creator/src/shared/domain/shell/*"],
       "@/*": ["./src/*"],
       "@@/*": ["./src/.umi/*"],
-      "@@test/*": ["./src/.umi-test/*"],
-      "@root/*": ["./*"]
+      "@@test/*": ["./src/.umi-test/*"]
     }
   },
   "include": ["./**/*.d.ts", "./**/*.ts", "./**/*.tsx"],

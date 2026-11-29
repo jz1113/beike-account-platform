@@ -14,7 +14,7 @@ pnpm dev
 
 开发界面默认在 `http://127.0.0.1:5173`，终端显示实际访问地址。Vite 将 `/api`、`/storage` 代理给 Go。首次配置可从 [env.example](tools/configs/env.example) 创建根 `.env`，已有文件继续沿用。进程环境优先于开发配置。可用 `GO_BIN` 指定 Go。
 
-调试迁移、生成任务或导入时，可在 macOS/Linux 上运行 `BEIKE_ISOLATED_DEV=1 pnpm dev`。该模式使用独立数据目录及 5174 UI 端口。日常开发和生产会读取实际应用数据。OCR 和深度推理按需安装，模型状态用 `pnpm models:status` 查看。[本地模型说明](docs/README.md#local-models)
+调试迁移、生成任务或导入时，可在 macOS/Linux 上运行 `BEIKE_ISOLATED_DEV=1 pnpm dev`。该模式使用独立数据目录及 5176 UI 端口。日常开发和生产会读取实际应用数据。OCR 和深度推理按需安装，模型状态用 `pnpm models:status` 查看。[本地模型说明](docs/README.md#local-models)
 
 ## 架构与源码
 

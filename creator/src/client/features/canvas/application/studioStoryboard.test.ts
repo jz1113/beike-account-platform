@@ -1,9 +1,8 @@
 import { expect, it } from 'vitest';
-import { compilerSettings, studioCompilerKey } from "../model/studioConnections";
+import { compilerSettings } from "../model/studioConnections";
 import { resolveStudioInputs } from './studioConnections';
 import { pendingStudioStoryboards, storyboardSampleTimes, storyboardSourceChanged, storyboardTimecode, studioStoryboardNode } from "./studioStoryboard";
 import { wireStudioStoryboards } from "../model/studioStoryboardWiring";
-import type { StudioScene } from "../model/types";
 import { createVideoWorkflowProject, upgradeVideoWorkflowProject } from "../model/videoWorkflowProjects";
 
 it('covers short clips every half second without seeking past the end',()=>{
@@ -85,22 +84,4 @@ it('does not attach unmasked, retired, or unrelated sheets',()=>{
  const sheet=studioStoryboardNode(source,'/sheet.jpg',16,'sheet');
  scene.nodes.push({...sheet,settings:{...sheet.settings as object,beikeStoryboardFacesMasked:false}});
  expect(wireStudioStoryboards(scene)).toBe(scene);
-});
-
-it('includes only processed sheets from the compiler source lineage and invalidates 08 after sheet changes',()=>{
- const scene:StudioScene={nodes:[
-  {id:'source',type:'input-image',content:'/original.mp4',settings:{mediaType:'video'}},
-  {id:'analysis',type:'text-node',content:'完整15秒分析'},
-  {id:'compiler',type:'text-node',prompt:'完整15秒',settings:{beikePromptCompiler:true,duration:15}},
-  {id:'sheet',type:'input-image',content:'/masked.jpg',settings:{beikeStoryboardSourceId:'source',beikeStoryboardFacesMasked:true}},
-  {id:'other',type:'input-image',content:'/unrelated.jpg',settings:{beikeStoryboardSourceId:'other-source',beikeStoryboardFacesMasked:true}},
-  {id:'legacy',type:'input-image',content:'/unmasked.jpg',settings:{beikeStoryboardSourceId:'source'}},
-  {id:'video',type:'gen-video'}
- ],connections:[{id:'a',from:'source',to:'analysis'},{id:'b',from:'analysis',to:'compiler'},{id:'c',from:'compiler',to:'video'}],groups:[],textBoxes:[],strokes:[],view:{x:0,y:0,zoom:1}};
- const inputs=resolveStudioInputs(scene,'compiler');
- expect(inputs.refs.map(ref=>ref.url)).toEqual(['/masked.jpg']);
- const compiler=scene.nodes[2];compiler.settings={...compilerSettings(compiler),beikeCompilerApproved:'正式15秒稿',text:'正式15秒稿',beikeCompilerInputKey:studioCompilerKey(compiler,inputs)};
- expect(resolveStudioInputs(scene,'video').refs).toEqual(inputs.refs);
- scene.nodes[3].content='/new-masked.jpg';
- expect(()=>resolveStudioInputs(scene,'video')).toThrow('重新优化');
 });

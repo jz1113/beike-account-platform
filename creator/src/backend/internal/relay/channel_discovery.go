@@ -254,6 +254,9 @@ func fetchUpstreamChannelModels(ctx context.Context, client *http.Client, protoc
 
 func discoveryEndpointCandidates(protocol, root string) []string {
 	cleanRoot := strings.TrimRight(root, "/")
+	if gateway.IsDashScopeGateway(cleanRoot) || gateway.IsMetasoBase(cleanRoot) || gateway.IsMoarkBase(cleanRoot) {
+		return []string{gateway.ModelsURL(cleanRoot)}
+	}
 	if protocol == "gemini" {
 		if strings.HasSuffix(cleanRoot, "/v1beta") {
 			return []string{cleanRoot + "/models"}
@@ -278,6 +281,9 @@ func parseUpstreamModelDirectory(protocol string, raw []byte) ([]upstreamRawMode
 	var body map[string]any
 	if err := json.Unmarshal(raw, &body); err != nil {
 		return nil, errors.New("上游模型目录响应非有效 JSON")
+	}
+	if body["success"] == false || body["error"] != nil {
+		return nil, errors.New("上游模型目录返回错误")
 	}
 	var list []any
 	if arr, ok := body["data"].([]any); ok {

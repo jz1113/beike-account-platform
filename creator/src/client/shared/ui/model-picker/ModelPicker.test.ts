@@ -47,11 +47,11 @@ describe('assistant ModelPicker channel and provider filter', () => {
 
     expect(html.match(/>(平台算力|自配)<\/button>/g)).toEqual(['>平台算力</button>', '>自配</button>']);
     expect(html).not.toContain('>自定义</button>');
-    expect(html).not.toContain('>全部服务商</button>');
-    expect(html).not.toContain('>默认</button>');
-    expect(html).toMatch(/aria-pressed="true"[^>]*>全部<\/button>/);
-    expect(html).toContain('>Comfly 网关</button>');
-    expect(html).toContain('>111</button>');
+    expect(html).not.toContain('>全部服务商<');
+    expect(html).not.toContain('>默认<');
+    expect(html).toMatch(/aria-pressed="true"[^>]*><span[^>]*>全部<\/span><\/button>/);
+    expect(html).toContain('>Comfly 网关<');
+    expect(html).toContain('>111<');
     expect(html).toContain('GPT-5');
     expect(html).toContain('Claude 5');
     expect(html).toContain('DeepSeek 4.1 Flash');
@@ -86,8 +86,8 @@ describe('assistant ModelPicker channel and provider filter', () => {
     }));
 
     expect(html.match(/>(平台算力|自配)<\/button>/g)).toEqual(['>平台算力</button>', '>自配</button>']);
-    expect(html).not.toContain('>全部服务商</button>');
-    expect(html).not.toContain('>默认</button>');
+    expect(html).not.toContain('>全部服务商<');
+    expect(html).not.toContain('>默认<');
     expect(html).toContain('当前模态暂无平台算力模型');
     expect(html).toContain('>切换至自配</button>');
   });

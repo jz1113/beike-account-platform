@@ -47,7 +47,6 @@ export function buildQuickCanvasNode(
           references: [],
           refMode: 'motion_control',
           audio: true,
-          optimizePrompt: false,
         };
       }
       ({ title, ...dimensions } = CANVAS_PRIORITY_TOOLS[studioSubType]);
@@ -73,12 +72,6 @@ export function buildQuickCanvasNode(
       type = 'prompt';
       dimensions = { width: 250, height: 250 };
       title = '文本';
-      break;
-    case 'cover-prompt-writer':
-      type = 'prompt';
-      studioSubType = 'cover-prompt-writer';
-      dimensions = { width: 250, height: 250 };
-      title = '封面提示词撰写';
       break;
     case 'image-generation':
       type = 'drawing';
@@ -106,7 +99,6 @@ export function buildQuickCanvasNode(
         count: 1,
         duration: 5,
         references: [],
-        optimizePrompt: true,
       };
       break;
     case 'audio':

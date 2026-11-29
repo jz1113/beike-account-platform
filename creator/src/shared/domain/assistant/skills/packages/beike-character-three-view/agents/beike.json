@@ -3,6 +3,7 @@
   "name": "beike-character-three-view",
   "displayName": "人物三视图",
   "description": "根据文字设定或参考图，生成固定 16:9 画幅、1×4 网格的人物全身三视图与正面头肩特写设定板，内置多风格防抽卡母版。",
+  "displayDescription": "根据文字或参考图生成人物设定板提示词，包含正面、侧面、背面全身图和正面头肩特写。",
   "category": "人物设定",
   "author": "贝壳",
   "version": "2.1.1",

@@ -11,12 +11,10 @@ import { PORTRAIT_TEXTURE_GROUPS } from "../../model/canvasPortraitTexture";
 import { formatCanvasNodeReadableTitle } from "../../application/canvasNodeTitle";
 import { CanvasPromptInput } from '../prompt/CanvasPromptInput';
 import { CanvasGridSkillChip } from '../stage/CanvasImageToolSubmenus';
-import { CanvasVideoPromptTools } from '../video/CanvasVideoPromptTools';
 import { useCanvasDrawingPromptPanel } from "./useCanvasDrawingPromptPanel";
 import type { Props } from "./useCanvasDrawingPromptPanel";
 import { asRecord } from '../../model/studioNodeValues';
 import { usesStudioDrawingRunner } from '../../model/studioGeneration';
-import { acceptsCanvasPromptPreset } from '../../model/canvasPromptPresets';
 import { photographyPrompt } from '../../model/canvasPhotography';
 import './canvasGenerationComposer.css';
 
@@ -28,13 +26,9 @@ export function CanvasDrawingPromptPanel(props: Props) {
     addEdge, projectId, updateNode, showPromptLibrary, handleApplyPromptTemplate, disconnectTextReference,
     setShowPromptLibrary, isPortraitTextureMode, portraitPopoverOpen, setPortraitChipHover, setPortraitPopoverOpen, portraitChipHover, portraitTexture,
     activeGridSkill, onGenerate, models, selectedModel, config, duration, isMotionControl,
-    optimizing, onCancelOptimize, connectedOptimizer, matchedVideoSkill,
-    recovering, matchingOptimization, error, onOptimize,
   } = useCanvasDrawingPromptPanel(props);
   const settings = asRecord(node.studioRaw?.settings);
-  const inlineVideoPrompt = settings.beikeInlineVideoPrompt === true;
   const singleWardrobe = settings.beikeWardrobeStage === 'video';
-  const peRecord = props.resultOptimization ?? node.promptOptimization;
   const [showPhotography, setShowPhotography] = useState(false);
   const photographyId = useId();
   const generationComposer = useRef<HTMLDivElement>(null);
@@ -43,7 +37,7 @@ export function CanvasDrawingPromptPanel(props: Props) {
   const photographyLabel = t('canvasFields.photography.toggle');
   const presetLabel = t('canvasNodes.presets.title');
   const presetTrigger = useRef<HTMLButtonElement>(null);
-  const presetsSupported = acceptsCanvasPromptPreset(node, props.nodes);
+  const presetsSupported = node.type === 'drawing';
   const presetDisabled = busy || Boolean(node.layerLocked);
   const closePromptLibrary = () => {
     setShowPromptLibrary(false);
@@ -304,26 +298,8 @@ export function CanvasDrawingPromptPanel(props: Props) {
 
         {renderCanvasDrawingModelControls({
           node, isVideo, t, models, selectedModel, config, onChangeConfig, videoMode,
-          duration, refs, busy, isMotionControl, recovering, uploading, onGenerate,
-          singleOutput: usesStudioDrawingRunner(settings) || linkedNodes.some(item => item.studioSubType === 'cover-prompt-writer'),
-          promptTools: isVideo && !isMotionControl && (
-            <CanvasVideoPromptTools
-              model={selectedModel}
-              mode={videoMode}
-              disabled={presetDisabled || uploading}
-              recovering={recovering}
-              optimizing={optimizing}
-              onCancel={onCancelOptimize}
-              skillName={matchedVideoSkill?.displayName}
-              onOptimize={!connectedOptimizer && !settings.beikeOperation && !settings.beikeCompilerSource &&
-                (matchedVideoSkill || recovering) ? onOptimize : undefined}
-              automatic={!connectedOptimizer && !inlineVideoPrompt && matchedVideoSkill ? config.optimizePrompt !== false : undefined}
-              onAutomaticChange={enabled => onChangeConfig({ optimizePrompt: enabled })}
-              value={peRecord}
-              result={Boolean(props.resultOptimization)}
-              historical={Boolean(node.videoUrl) || !matchingOptimization}
-            />
-          ),
+          duration, refs, busy, isMotionControl, uploading, onGenerate,
+          singleOutput: usesStudioDrawingRunner(settings),
         })}
       </div>
 
@@ -337,11 +313,6 @@ export function CanvasDrawingPromptPanel(props: Props) {
         />
       )}
 
-      {error && (
-        <p role="status" className="mt-1.5 px-1 text-xs text-amber-600 dark:text-amber-400">
-          {error}
-        </p>
-      )}
     </CanvasDrawingEditor>
   );
 }

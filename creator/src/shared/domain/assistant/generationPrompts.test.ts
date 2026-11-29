@@ -125,7 +125,7 @@ describe('direct multimodal video analysis', () => {
     const image = { role: 'user', content: '看一下这张图', attachments: [{ type: 'image', url: '/storage/local/ref.png' }] };
     const latest = { role: 'user', content: '只提取构图与光线' };
     const promoted = [{ ...image.attachments[0], mentionName: '附件1' }];
-    expect(prepareAgentMediaRequest([image, latest], 'beike-prompt-extraction', true).messages.at(-1)).toHaveProperty('attachments', promoted);
+    expect(prepareAgentMediaRequest([image, latest], 'user-media-analysis', true).messages.at(-1)).toHaveProperty('attachments', promoted);
     expect(prepareAgentMediaRequest([image, { ...latest, content: '重看刚才那张图' }]).messages.at(-1)).toHaveProperty('attachments', promoted);
     expect(prepareAgentMediaRequest([image, latest]).messages.at(-1)).not.toHaveProperty('attachments');
   });

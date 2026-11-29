@@ -220,7 +220,7 @@ export const PORTAL_INFO_DOCS: Record<PortalInfoDocKey, PortalInfoDoc> = {
     sections: [
       {
         heading: '1. 快速开启工作台',
-        body: '注册并完成登录验证后，即可在对话创作、无限节点画布（/canvas）与技能管理间自由切换；从画布左侧拖入或上传参考素材即可连线生成图像与视频。',
+        body: '使用已有账号登录后，即可在对话创作、无限节点画布（/canvas）与技能管理间自由切换；从画布左侧拖入或上传参考素材即可连线生成图像与视频。',
       },
       {
         heading: '2. 平台算力与自有 API 双模式',

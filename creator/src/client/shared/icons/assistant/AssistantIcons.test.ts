@@ -40,20 +40,10 @@ describe('resolveAssistantSkillVisual', () => {
     expect(cover.modelId).toBeUndefined();
     expect(cover.kind).toBe('image');
 
-    const ugc = BUILTIN_ASSISTANT_SKILLS.find((skill) => /ugc|带货|sales/i.test(`${skill.id} ${skill.name}`));
-    if (ugc) {
-      expect(resolveAssistantSkillVisual(ugc).kind).toBe('shirt');
-    }
-
-    const storyboard = BUILTIN_ASSISTANT_SKILLS.find((skill) => /storyboard|分镜/i.test(`${skill.id} ${skill.name}`));
-    if (storyboard) {
-      expect(resolveAssistantSkillVisual(storyboard).kind).toBe('film');
-    }
-
-    const threeView = BUILTIN_ASSISTANT_SKILLS.find((skill) => /three-view|三视图/i.test(`${skill.id} ${skill.name}`));
-    if (threeView) {
-      expect(resolveAssistantSkillVisual(threeView).kind).toBe('camera');
-    }
+    expect(resolveAssistantSkillVisual('自建带货脚本').kind).toBe('shirt');
+    expect(resolveAssistantSkillVisual('自建分镜脚本').kind).toBe('film');
+    const [threeView] = BUILTIN_ASSISTANT_SKILLS;
+    expect(resolveAssistantSkillVisual(threeView).kind).toBe('camera');
   });
 
   it('支持从用户自定义技能的默认模型元数据解析 Logo', () => {

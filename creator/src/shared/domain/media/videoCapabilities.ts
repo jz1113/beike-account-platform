@@ -24,7 +24,7 @@ export interface VideoModeOption {
     | 'veoReferences' | 'grok' | 'kling4' | 'klingOmni' | 'veoNative' | 'veoLastFrame';
 }
 
-export const isSeedance25 = (id: string) => /seedance-2[.-]5/i.test(id);
+const isSeedance25 = (id: string) => /seedance-2[.-]5/i.test(id);
 export const isSeedance = (id: string) => /seedance/i.test(id);
 const isKling4 = (id: string) => /^kling-(?:video-)?4\.0(?:-flash)?$/i.test(id);
 const isLegacyH3 = (id: string) => id === 'minimax-h3' || id === 'h3';

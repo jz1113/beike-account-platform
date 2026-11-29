@@ -1,10 +1,16 @@
 import { configureAgentModel, expect, fixtureAuthSession, fixtureProvider, test } from './browser-fixtures';
 
-for (const channel of ['云图', 'API'] as const) {
-  test(`a nonempty platform catalog keeps ${channel} dispatch on the selected route`, async ({ page }) => {
+for (const [channel, enterpriseMode] of [
+  ['平台算力', false], ['自配', false], ['平台算力', true], ['自配', true],
+] as const) {
+  test(`a nonempty catalog keeps ${channel} dispatch in ${enterpriseMode ? 'enterprise' : 'standalone'} mode`, async ({ page }) => {
     await configureAgentModel(page);
     await page.route('**/api/auth/me', route => route.fulfill({
-      json: { ...fixtureAuthSession, quota: { ...fixtureAuthSession.quota, hasActiveKey: true, pointsAvailable: 100 } },
+      json: {
+        ...fixtureAuthSession, enterpriseMode,
+        user: { ...fixtureAuthSession.user, enterpriseMode, canUseCustomApiKey: true, yuntuEnabled: true },
+        quota: { ...fixtureAuthSession.quota, hasActiveKey: true, pointsAvailable: 100 },
+      },
     }));
     await page.route('**/api/relay/catalog', route => route.fulfill({ json: {
       success: true, pointsPerYuan: 10, items: [{
@@ -18,8 +24,8 @@ for (const channel of ['云图', 'API'] as const) {
     await composer.getByTitle(/^当前模型：/).click();
     const picker = page.getByRole('dialog', { name: '选择模型' });
     await picker.getByRole('button', { name: channel, exact: true }).click();
-    if (channel === 'API') {
-      await picker.getByRole('group', { name: '服务商筛选' }).getByRole('button', { name: fixtureProvider.name, exact: true }).click();
+    if (channel === '自配') {
+      await expect(picker.getByRole('group', { name: '服务商筛选' })).toHaveCount(0);
     }
     await picker.getByRole('button', { name: /Sol/i }).first().click();
     await expect(picker).toBeHidden();
@@ -29,8 +35,8 @@ for (const channel of ['云图', 'API'] as const) {
     const request = await pending;
     const body = request.postDataJSON();
     expect(body.model).toBe('gpt-6.1-sol');
-    expect(request.headers()['x-relay-mode']).toBe(channel === '云图' ? 'platform_only' : 'byok_only');
-    if (channel === '云图') {
+    expect(request.headers()['x-relay-mode']).toBe(channel === '平台算力' ? 'platform_only' : 'byok_only');
+    if (channel === '平台算力') {
       expect(body.customBaseUrl || '').toBe('');
       expect(body.customApiKey || '').toBe('');
       expect(request.headers()['x-custom-api-key']).toBeUndefined();

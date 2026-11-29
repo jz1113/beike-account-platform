@@ -1,3 +1,4 @@
+import { retireStudioVideoTools } from './retiredVideoPrompt';
 import { compilerSettings, mirrorStudioCompilerConnections } from "./studioConnections";
 import { inlineStudioVideoPrompt, upgradeStudioCompiler } from "./studioCompilerMigration";
 import { studioEdgeSources, studioNodeKind, studioNodeMedia } from "./studioConnections";
@@ -34,16 +35,16 @@ const storyboardPortraitInstructions=`【真人实拍质感】
 避免磨皮蜡面、塑料高光、统一增白、大眼尖下巴、过度对称、贴脸边缘、锐化毛孔、影楼补光和强行虚化。只呈现该景别下实际看得见的细节。`;
 const storyboardVideoPrompt=depthCopyVideoPrompt
  .replace(/^@图片1[^\n]+/m,opening+'06整合图补充目标人物脸和商品外观；各镜场景、道具、机位和光线以对应分镜格为准。整合图不是首尾帧，不把其开场背景套到后续镜头。')
- +'\n优化稿必须保留各编号图片的职责及逐镜的场景、道具交互、动作、光线和切点。旧分镜文字若与遮脸分镜的场景冲突，以对应画面为准。';
+ +'\n画面须保留各编号图片的职责及逐镜的场景、道具交互、动作、光线和切点。旧分镜文字若与遮脸分镜的场景冲突，以对应画面为准。';
 
-const storyboardSceneGuide='上传01参考视频、02商品/服装图、03目标人物图。01自动抽帧并处理人脸；请检查分镜图是否有漏遮。原片分镜负责背景、道具、动作、镜头与光线，无需另传背景。\n05分析分镜 → 06生成一张整合图（保留开场场景与光线，换成目标人物和服装）→ 07优化并确认 → 08生成视频。已有画布更新后，从05重新运行。需要保留原声时再用09回贴。';
+const storyboardSceneGuide='上传01参考视频、02商品/服装图、03目标人物图。01自动抽帧并处理人脸；请检查分镜图是否有漏遮。原片分镜负责背景、道具、动作、镜头与光线，无需另传背景。\n05分析分镜 → 06生成一张整合图（保留开场场景与光线，换成目标人物和服装）→ 选择目标片段并生成视频。已有画布更新后，从05重新运行。需要保留原声时再用09回贴。';
 
 const workflowNodeNames:Record<string,string>={
  brief:'04 创作要求 · 商品与声音',analysis:'05 分析原片与改编分镜',keyframe:'06 人物、服装与场景整合图 · 默认1张',
- prompt:'07 官方技能 · 视频提示词优化',video:'08 视频生成',compose:'可选 · 09 回贴原声 / 合成 WebM',
+ prompt:'分镜文字',video:'08 视频生成',compose:'可选 · 09 回贴原声 / 合成 WebM',
  preview:'10 预览成片',timeline:'11 剪辑时间线 · 可选',save:'12 保存生成结果',guide:'使用顺序与成本说明',
 };
-const workflowNodesGuide='01原视频：更多工具 → 免费抽帧，每0.5秒一帧、每页16格，自动遮脸并连接当前复刻流程。02商品/服装和03目标人物保留原图；04场景可上传，也可从原片选帧。\n05分析完整原片，输出一个15秒片段，内部保留真实切镜与动作顺序。06只生成一张人物、服装、场景整合图，先检查身份、服装细节和光影。不再保留独立06a/b/c补图节点；已有场景参考自动沿用。\n选中07，在文字面板选择优化模型，按需补充要求后提交。核对目标视频模型、时长、清晰度及声音，优化后确认。选中08查看确认稿和生成参数，再点击生成；改动上游后需要重新确认。抽帧页只提供动作、构图、场景与光线，不提供原人物或服装身份。\n10默认预览08结果，12下载生成文件；09仅在需要回贴原声时手动使用，输出WebM。需要剪辑时从左侧工具栏添加时间线。\n按图片0.10元、视频2.50元估算，默认一图一视频为2.60元，未含文字分析、抓取和失败重试。新模板默认15秒；已有画布保留已选模型、配置、素材和结果。';
+const workflowNodesGuide='01原视频：更多工具 → 免费抽帧，每0.5秒一帧、每页16格，自动遮脸并连接当前复刻流程。02商品/服装和03目标人物保留原图；04场景可上传，也可从原片选帧。\n05分析完整原片，输出一个15秒片段，内部保留真实切镜与动作顺序。06只生成一张人物、服装、场景整合图，先检查身份、服装细节和光影。不再保留独立06a/b/c补图节点；已有场景参考自动沿用。\n核对分镜、参考图、时长与声音，选择视频模型后点击生成。抽帧页只提供动作、构图、场景与光线，不提供原人物或服装身份。\n10默认预览08结果，12下载生成文件；09仅在需要回贴原声时手动使用，输出WebM。需要剪辑时从左侧工具栏添加时间线。\n按图片0.10元、视频2.50元估算，默认一图一视频为2.60元，未含文字分析、抓取和失败重试。新模板默认15秒；已有画布保留已选模型、配置、素材和结果。';
 
 /** Template roles follow actual connected sources, including the user's reference ordering. */
 export function bindVideoWorkflowReferences(scene:StudioScene,node:StudioScene['nodes'][number],prompt:string,canonical:string):string {
@@ -86,7 +87,7 @@ export function upgradeVideoReferencePreparation(project:CanvasProject):CanvasPr
  for(const id of inputIds)if(!connections.some(e=>e.from===id&&e.to===frame.id))connections.push({id:`${id}-integrated-${frame.id}`,from:id,to:frame.id});
  if(analysis&&!connections.some(e=>e.from===analysis.id&&e.to===frame.id))connections.push({id:analysis.id+'-integrated-'+frame.id,from:analysis.id,to:frame.id});
  for(const to of [compiler.id,video.id])if(!connections.some(e=>e.from===frame.id&&e.to===to))connections.push({id:frame.id+'-prepared-'+to,from:frame.id,to});
- const updated=scene.nodes.map(n=>preparations.includes(n)?{...n,nodeName:String(n.nodeName||'').startsWith('可选 · ')?n.nodeName:'可选 · '+String(n.nodeName||'参考补图')}:n.id.endsWith('-guide')?{...n,settings:{...compilerSettings(n),text:'低成本流程：原视频菜单免费抽帧并遮脸 → 05分析完整分镜 → 06只生成一张人物、服装、场景整合参考图 → 检查脸、服装细节和场景 → 07使用官方技能优化并确认 → 08继承模型、480P和15秒配置生成。\n06a/06b/06c仅为可选补图，已有图保留复用，一键准备不会自动生成。抽帧图自动作为07/08动作与镜头参考，不作为目标人物和服装依据。09仅在需要保留原声时手动运行。'}}:n.id===frame.id?{...n,settings:{...compilerSettings(n),beikeRequiredInputs:inputIds,beikeReferenceInputIds:inputIds,beikeOmniReferenceImage:true,beikeReferencePreparationVersion:3}}:n.id===compiler.id?{...n,settings:{...compilerSettings(n),beikeCompilerApproved:undefined,beikeCompilerInputKey:undefined,beikePreparedReferences:true}}:n.id===video.id?{...n,settings:{...compilerSettings(n),beikePreparedReferences:true}}:n);
+ const updated=scene.nodes.map(n=>preparations.includes(n)?{...n,nodeName:String(n.nodeName||'').startsWith('可选 · ')?n.nodeName:'可选 · '+String(n.nodeName||'参考补图')}:n.id.endsWith('-guide')?{...n,settings:{...compilerSettings(n),text:'低成本流程：原视频菜单免费抽帧并遮脸 → 05分析完整分镜 → 06只生成一张人物、服装、场景整合参考图 → 检查脸、服装细节和场景 → 选择视频模型与参数后生成。\n06a/06b/06c仅为可选补图，已有图保留复用，一键准备不会自动生成。抽帧图自动作为07/08动作与镜头参考，不作为目标人物和服装依据。09仅在需要保留原声时手动运行。'}}:n.id===frame.id?{...n,settings:{...compilerSettings(n),beikeRequiredInputs:inputIds,beikeReferenceInputIds:inputIds,beikeOmniReferenceImage:true,beikeReferencePreparationVersion:3}}:n.id===compiler.id?{...n,settings:{...compilerSettings(n),beikeCompilerApproved:undefined,beikeCompilerInputKey:undefined,beikePreparedReferences:true}}:n.id===video.id?{...n,settings:{...compilerSettings(n),beikePreparedReferences:true}}:n);
  const preparedScene={...scene,nodes:updated,connections};
  const framePrompt=String(frame.prompt||'');
  const bound=updated.map(n=>n.id===frame.id&&framePrompt.startsWith('输入对应：')&&framePrompt.includes('【整合参考图验收】')?{...n,prompt:bindVideoWorkflowReferences(preparedScene,n,framePrompt.replace(/^[^\n]*/,videoCopyKeyframePrompt.split('\n')[0]).replace('与身份单图一致','与目标人物参考一致').replace('与干净服装图一致。只采用空场景图中的','与商品/服装参考一致。只采用目标场景参考中的'),videoCopyKeyframePrompt)}:n);
@@ -271,7 +272,7 @@ export function createVideoWorkflowProject(kind: VideoWorkflowKind, id: string, 
     if (!placement) return node;
     return { ...node, ...placement };
   });
-  return { ...project, studioScene: { ...scene, nodes, view: { ...scene.view, zoom: 0.43 } } };
+  return retireStudioVideoTools({ ...project, studioScene: { ...scene, nodes, view: { ...scene.view, zoom: 0.43 } } });
 }
 
 /** Base graph also used to recover the original delivered templates. */
@@ -304,7 +305,7 @@ export function buildVideoWorkflowProject(kind: VideoWorkflowKind, id: string, n
     link('source','frames');
   }
   node('video','gen-video',depth?'08 生成复刻视频':'08 生成15秒静音视频 · 秘塔H3 / 768P',1340,350,{ratio:'9:16',resolution:depth?'480P':'768P',duration:'15s',beikeRequiredInputs:[`${id}-keyframe`,`${id}-analysis`],
-    beikeAnalysisHandoffVersion:1,beikeVideoWorkflow:kind,...(depth?{model:'doubao-seedance-2.0-mini',beikeReferenceVersion:3,beikeScriptOnly:true,beikeScriptModeVersion:2,beikeOptimizePrompt:true,beikeVideoMode:'omni'}:{}),...(!depth ? {model:'MiniMax-H3',beikeVideoWorkflow:'w3-copy',beikeWorkflowVersion:W3_WORKFLOW_VERSION,beikeVideoMode:'first_frame',beikeVideoAudio:false,beikeOptimizePrompt:false} : {})},depth ? depthCopyVideoPrompt : w3CopyVideoPrompt);
+    beikeAnalysisHandoffVersion:1,beikeVideoWorkflow:kind,...(depth?{model:'doubao-seedance-2.0-mini',beikeReferenceVersion:3,beikeScriptOnly:true,beikeScriptModeVersion:2,beikeVideoMode:'omni'}:{}),...(!depth ? {model:'MiniMax-H3',beikeVideoWorkflow:'w3-copy',beikeWorkflowVersion:W3_WORKFLOW_VERSION,beikeVideoMode:'first_frame',beikeVideoAudio:false} : {})},depth ? depthCopyVideoPrompt : w3CopyVideoPrompt);
 
   link('keyframe','video');link('analysis','video');
   if(depth) {
@@ -318,15 +319,15 @@ export function buildVideoWorkflowProject(kind: VideoWorkflowKind, id: string, n
   node('save','local-save','12 保存生成结果',2600,120);
   link(depth?'compose':'video','save');
   node('guide','text-node','使用顺序与成片要求',1340,900,{aiGenerated:true,text:
-    depth ? '从左向右操作：上传素材 → 编辑商品要求 → 运行分镜分析 → 生成人物、商品与场景参考图 → 检查文字分镜 → 按所选模型优化提示词 → 以目标图作全能参考生成 → 预览 → 在剪辑时间线选取生成片段 → 保存。\n长片按已确认的分镜复制视频节点并分别设置时长，不能用默认 5 秒代替整片。\n原声合成节点会将连接的生成片段顺序拼接并回贴原声，输出 WebM（不是 MP4），需保持页面可见；原声不足时尾部静音。改写台词请直接预览和下载生成节点的模型声音，不运行原声回贴。去字幕尚未接入。时间线用于修剪预览，其桌面合并导出不适用于浏览器。当前使用贝壳模型网关。07深度转换仅供人工检查，不提交给视频模型。'
-    : '先复制本模板，再替换01原视频、02商品图、03人物图、04背景图。节点提示词与连线已经配置，无需重新填写。\n换好四项素材后，点击画布右下角“一键运行W3复刻”，自动分析分镜 → 生成单张首帧 → H3生成视频 → 移除音轨并校验15秒768P成片。任一步失败停止后续步骤；无声处理失败可单独重试，不重新生成。运行时保持画布打开。07抽帧仅供人工检查，剪辑时间线为可选工具。\n默认秘塔MiniMax-H3、首帧模式、768P、15秒、静音，不调用额外的视频提示词优化。05只输出一个【视频片段 01｜时长 15 秒】，06只接收全片一致性和首帧姿态，不接收动作时间轴，不画分镜拼图。\n原视频只进入05分析和07人工抽帧。08只连接05分镜与06目标首帧，不上传原视频、人物原图、商品原图、背景原图或音频；画面结果直接进入预览和保存，不回贴原声。\n本模板没有预置素材、分镜结果、关键帧、成片或任务记录；复制后再运行。'});
+    depth ? '从左向右操作：上传素材 → 编辑商品要求 → 运行分镜分析 → 生成人物、商品与场景参考图 → 检查文字分镜 → 以目标图作全能参考生成 → 预览 → 在剪辑时间线选取生成片段 → 保存。\n长片按已确认的分镜复制视频节点并分别设置时长，不能用默认 5 秒代替整片。\n原声合成节点会将连接的生成片段顺序拼接并回贴原声，输出 WebM（不是 MP4），需保持页面可见；原声不足时尾部静音。改写台词请直接预览和下载生成节点的模型声音，不运行原声回贴。去字幕尚未接入。时间线用于修剪预览，其桌面合并导出不适用于浏览器。当前使用贝壳模型网关。07深度转换仅供人工检查，不提交给视频模型。'
+    : '先复制本模板，再替换01原视频、02商品图、03人物图、04背景图。节点提示词与连线已经配置，无需重新填写。\n换好四项素材后，点击画布右下角“一键运行W3复刻”，自动分析分镜 → 生成单张首帧 → H3生成视频 → 移除音轨并校验15秒768P成片。任一步失败停止后续步骤；无声处理失败可单独重试，不重新生成。运行时保持画布打开。07抽帧仅供人工检查，剪辑时间线为可选工具。\n默认秘塔MiniMax-H3、首帧模式、768P、15秒、静音。05只输出一个【视频片段 01｜时长 15 秒】，06只接收全片一致性和首帧姿态，不接收动作时间轴，不画分镜拼图。\n原视频只进入05分析和07人工抽帧。08只连接05分镜与06目标首帧，不上传原视频、人物原图、商品原图、背景原图或音频；画面结果直接进入预览和保存，不回贴原声。\n本模板没有预置素材、分镜结果、关键帧、成片或任务记录；复制后再运行。'});
   return pruneVideoWorkflowNodes(upgradeVideoWorkflowNodes(upgradeVideoReferencePreparation(upgradeStudioCompiler({id,title:depth?'深度视频复刻 · 电商视频':'W3复刻模板',createdAt:now,updatedAt:now,draft:false,nodes:[],edges:[],
     studioScene:{nodes,connections,groups:[],textBoxes:[],strokes:[],view:{x:40,y:60,zoom:0.55}}}))));
 }
 
 /** Upgrade the two delivered projects and retire their eight obsolete explanatory cards. */
 export function upgradeVideoWorkflowProject(project:CanvasProject):CanvasProject {
-  return upgradeVideoWardrobeWorkflow(inlineStudioVideoPrompt(applyOriginalStoryboardScene(recoverVideoWorkflowProject(project))), storyboardVideoPrompt);
+  return retireStudioVideoTools(upgradeVideoWardrobeWorkflow(inlineStudioVideoPrompt(applyOriginalStoryboardScene(recoverVideoWorkflowProject(project))), storyboardVideoPrompt));
 }
 
 function recoverVideoWorkflowProject(project:CanvasProject):CanvasProject {

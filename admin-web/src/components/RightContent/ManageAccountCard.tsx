@@ -116,27 +116,22 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
     width: '100%',
     height: 40,
     padding: '0 10px',
-    border: 'none',
     borderRadius: 10,
-    background: 'transparent',
-    color: token.colorText,
     fontSize: 14,
     fontWeight: 500,
-    cursor: 'pointer',
-    transition: 'background-color 0.14s ease',
   };
 
   return (
     <div
+      className="beike-account-popover"
       style={{
         width: 'clamp(348px, 22vw, 364px)',
         padding: 15,
         borderRadius: 20,
-        background: isDark ? '#1f2024' : '#ffffff',
-        border: `1px solid ${isDark ? 'rgba(255,255,255,0.1)' : 'rgba(226,232,240,0.95)'}`,
-        boxShadow: isDark
-          ? '0 24px 60px -12px rgba(0,0,0,0.72)'
-          : '0 20px 50px -12px rgba(15,23,42,0.18)',
+        background: token.colorBgElevated,
+        color: token.colorText,
+        border: `1px solid ${token.colorBorderSecondary}`,
+        boxShadow: token.boxShadowSecondary,
       }}
     >
       {/* 顶部身份区：第一行 昵称 + 角色徽章，第二行 独立单行 UID 复制，右侧 个人中心 */}
@@ -155,7 +150,7 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
               overflow: 'hidden',
               flexShrink: 0,
               border: `1px solid ${token.colorBorderSecondary}`,
-              background: isDark ? '#18181b' : '#ffffff',
+              background: token.colorBgContainer,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -192,8 +187,8 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
                 style={{
                   padding: '1px 8px',
                   borderRadius: 6,
-                  background: isDark ? 'rgba(59,130,246,0.16)' : '#eff6ff',
-                  color: isDark ? '#93c5fd' : '#1d4ed8',
+                  background: token.colorPrimaryBg,
+                  color: token.colorPrimaryText,
                   fontSize: 11.5,
                   fontWeight: 500,
                   lineHeight: '16px',
@@ -228,7 +223,9 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
                   UID {uidText}
                 </span>
                 {copiedUid ? (
-                  <CheckOutlined style={{ fontSize: 12, color: '#10b981' }} />
+                  <CheckOutlined
+                    style={{ fontSize: 12, color: token.colorSuccessText }}
+                  />
                 ) : (
                   <CopyOutlined style={{ fontSize: 12, opacity: 0.75 }} />
                 )}
@@ -261,8 +258,8 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
             marginBottom: 10,
             padding: 13,
             borderRadius: 14,
-            background: isDark ? 'rgba(255,255,255,0.055)' : '#f1f5f9',
-            border: `1px solid ${isDark ? 'rgba(255,255,255,0.06)' : 'rgba(226,232,240,0.85)'}`,
+            background: token.colorFillQuaternary,
+            border: `1px solid ${token.colorBorderSecondary}`,
           }}
         >
           <Flex align="baseline" gap={8}>
@@ -317,19 +314,7 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
       )}
 
       {/* 极简底部操作区：深浅模式 + 退出登录 */}
-      <button
-        type="button"
-        style={rowStyle}
-        onClick={onToggleTheme}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.background = isDark
-            ? 'rgba(255,255,255,0.07)'
-            : 'rgba(15,23,42,0.045)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.background = 'transparent';
-        }}
-      >
+      <Button type="text" style={rowStyle} onClick={onToggleTheme}>
         <Flex align="center" gap={10}>
           {isDark ? <SunSmallIcon /> : <MoonSmallIcon />}
           <span>{isDark ? '切换为浅色模式' : '切换为深色模式'}</span>
@@ -337,36 +322,21 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
         <Flex
           align="center"
           gap={6}
-          style={{ fontSize: 12, color: token.colorTextQuaternary }}
+          style={{ fontSize: 12, color: token.colorTextSecondary }}
         >
           <span>{isDark ? '深色' : '浅色'}</span>
           <RightOutlined style={{ fontSize: 11 }} />
         </Flex>
-      </button>
+      </Button>
 
       <Divider style={{ margin: '8px 0' }} />
 
-      <button
-        type="button"
-        style={{
-          ...rowStyle,
-          color: '#e11d48',
-        }}
-        onClick={onLogout}
-        onMouseEnter={(e) => {
-          e.currentTarget.style.background = isDark
-            ? 'rgba(244,63,94,0.14)'
-            : 'rgba(244,63,94,0.08)';
-        }}
-        onMouseLeave={(e) => {
-          e.currentTarget.style.background = 'transparent';
-        }}
-      >
+      <Button type="text" danger style={rowStyle} onClick={onLogout}>
         <Flex align="center" gap={10}>
           <LogoutOutlined style={{ fontSize: 15 }} />
           <span>退出登录</span>
         </Flex>
-      </button>
+      </Button>
     </div>
   );
 };

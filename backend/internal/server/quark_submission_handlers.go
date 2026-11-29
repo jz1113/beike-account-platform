@@ -704,6 +704,15 @@ func (s *Server) handleQuarkAccountSummary(w http.ResponseWriter, r *http.Reques
 	} else if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
 		orgScope = qOrg
 	}
+	if r.URL.Query().Get("view") == "tracks" {
+		tracks, err := s.store.GetQuarkAccountTracks(orgScope)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "统计提报分项失败")
+			return
+		}
+		writeOK(w, tracks)
+		return
+	}
 	sum, err := s.store.GetQuarkAccountSummary(orgScope)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "统计提报看板失败")

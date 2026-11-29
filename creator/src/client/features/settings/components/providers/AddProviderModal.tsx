@@ -14,12 +14,17 @@ interface ProviderPreset {
 }
 
 const comflyFalUrl = 'https://ai.comfly.org/fal';
+const protocolBaseUrls: Partial<Record<ApiProviderProtocol, string>> = {
+  openai: 'https://api.openai.com',
+  dashscope: 'https://maas.qianwenaiapi.com',
+  fal: 'https://queue.fal.run',
+  gemini: '',
+  anthropic: '',
+};
 
 /** 手动选择后才填入表单，不改已配置的渠道或密钥。 */
 const providerPresets: readonly ProviderPreset[] = [
   { name: 'OpenAI', protocol: 'openai', baseUrl: 'https://api.openai.com' },
-  { name: 'Anthropic', protocol: 'anthropic', baseUrl: 'https://api.anthropic.com' },
-  { name: 'Google Gemini', protocol: 'gemini', baseUrl: 'https://generativelanguage.googleapis.com' },
   { name: 'DeepSeek', protocol: 'openai', baseUrl: 'https://api.deepseek.com' },
   { name: '阿里云百炼', protocol: 'dashscope', baseUrl: 'https://dashscope.aliyuncs.com' },
   { name: 'Comfly · Fal', protocol: 'fal', baseUrl: comflyFalUrl },
@@ -56,18 +61,13 @@ export function AddProviderModal({ isOpen, onClose, onAdd }: Props) {
   const handleTypeChange = (type: ApiProviderProtocol) => {
     setProviderType(type);
     const opt = PROTOCOL_OPTIONS.find(o => o.id === type);
-    if (opt) {
-      setCatalogPath(opt.defaultCatalog);
-      if (type === 'gemini') {
-        setBaseUrl('https://generativelanguage.googleapis.com');
-      } else if (type === 'anthropic') {
-        setBaseUrl('https://api.anthropic.com');
-      } else if (type === 'openai') {
-        setBaseUrl('https://api.openai.com');
-      } else if (type === 'dashscope') {
-        setBaseUrl('https://maas.qianwenaiapi.com');
-      } else if (type === 'fal') {
-        setBaseUrl('https://queue.fal.run');
+    if (opt) setCatalogPath(opt.defaultCatalog);
+    const nextBaseUrl = protocolBaseUrls[type];
+    if (nextBaseUrl !== undefined) {
+      setBaseUrl(nextBaseUrl);
+      if (!nextBaseUrl || nextBaseUrl !== baseUrl.trim()) {
+        setApiKey('');
+        setShowKey(false);
       }
     }
   };
@@ -79,6 +79,7 @@ export function AddProviderModal({ isOpen, onClose, onAdd }: Props) {
     setBaseUrl(preset.baseUrl);
     setName(preset.name);
     setApiKey('');
+    setShowKey(false);
   };
 
   const handleBaseUrl = (value: string) => {
@@ -91,7 +92,7 @@ export function AddProviderModal({ isOpen, onClose, onAdd }: Props) {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return;
+    if (!name.trim() || !baseUrl.trim()) return;
     const added = onAdd({
       name: name.trim(),
       providerType,
@@ -241,6 +242,7 @@ export function AddProviderModal({ isOpen, onClose, onAdd }: Props) {
             {t('settings.provider.type')}
           </label>
           <select
+            aria-label={t('settings.provider.type')}
             value={providerType}
             onChange={e => handleTypeChange(e.target.value as ApiProviderProtocol)}
             className="w-full h-11 px-3.5 text-sm rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.04] text-slate-900 dark:text-slate-100 focus:bg-white dark:focus:bg-[#141619] focus:border-indigo-500 outline-none transition-all"

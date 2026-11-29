@@ -2,7 +2,7 @@
 (function () {
   var dark = false;
   try {
-    var theme = localStorage.getItem('beike_agi_theme');
+    var theme = (localStorage.getItem('beike_agi_theme') ?? localStorage.getItem('beike_theme'));
     dark =
       theme === 'dark' ||
       (theme === 'system' &&

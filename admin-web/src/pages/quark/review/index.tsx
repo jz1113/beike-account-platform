@@ -19,12 +19,13 @@ import {
   Switch,
   Tag,
   Typography,
+  theme,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { novelApi } from '@/services/novel/api';
-import type { QuarkAccount } from '@/services/novel/types';
+import { quarkApi } from '@/services/manage/quark';
+import type { QuarkAccount } from '@/services/manage/types';
 
 const { Text } = Typography;
 
@@ -40,6 +41,7 @@ const REJECTION_OPTIONS = [
 ];
 
 const QuarkReviewWorkbenchPage: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
@@ -101,22 +103,22 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['quark-orgs'],
-    queryFn: () => novelApi.listQuarkOrgs(),
+    queryFn: () => quarkApi.listQuarkOrgs(),
   });
 
   const { data: groups = [] } = useQuery({
     queryKey: ['quark-groups'],
-    queryFn: () => novelApi.listQuarkGroups(),
+    queryFn: () => quarkApi.listQuarkGroups(),
   });
 
   const { data: rules } = useQuery({
     queryKey: ['quark-settings'],
-    queryFn: () => novelApi.getQuarkSettings(),
+    queryFn: () => quarkApi.getQuarkSettings(),
   });
 
   const { data: filterStats } = useQuery({
     queryKey: ['quark-review-filters', orgId, groupId],
-    queryFn: () => novelApi.getQuarkReviewFilters(orgId, groupId),
+    queryFn: () => quarkApi.getQuarkReviewFilters(orgId, groupId),
   });
 
   const {
@@ -136,7 +138,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
       keyword,
     ],
     queryFn: () =>
-      novelApi.listQuarkAccounts({
+      quarkApi.listQuarkAccounts({
         reviewFilter: 'pending',
         orgId: orgId > 0 ? orgId : undefined,
         groupId: groupId > 0 ? groupId : undefined,
@@ -278,7 +280,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     const target = current;
     setSaving(true);
     try {
-      await novelApi.reviewSingleAccount(target.id, {
+      await quarkApi.reviewSingleAccount(target.id, {
         decision: 'APPROVED',
         note: '终审通过',
       });
@@ -307,7 +309,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     const target = current;
     setSaving(true);
     try {
-      await novelApi.reviewSingleAccount(target.id, {
+      await quarkApi.reviewSingleAccount(target.id, {
         decision: 'REJECTED',
         note: composedRejectNote,
       });
@@ -358,7 +360,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
   const openBatchPreview = async (decision: 'APPROVED' | 'REJECTED') => {
     setBatchBusy(true);
     try {
-      const preview = await novelApi.previewBatchReview({
+      const preview = await quarkApi.previewBatchReview({
         orgId: orgId > 0 ? orgId : undefined,
         groupId: groupId > 0 ? groupId : undefined,
         actorId: actorId !== 0 ? actorId : undefined,
@@ -511,7 +513,9 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               <Input
                 allowClear
                 style={{ width: 158 }}
-                prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                prefix={
+                  <SearchOutlined style={{ color: token.colorTextSecondary }} />
+                }
                 placeholder="搜昵称 / 账号 ID"
                 value={keywordInput}
                 onChange={(e) => {
@@ -548,15 +552,19 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 style={{
                   padding: '4px 12px',
                   borderRadius: 999,
-                  background: samplingEnabled ? '#eff6ff' : '#f8fafc',
-                  border: `1px solid ${samplingEnabled ? '#93c5fd' : '#e2e8f0'}`,
+                  background: samplingEnabled
+                    ? token.blue1
+                    : token.colorFillQuaternary,
+                  border: `1px solid ${samplingEnabled ? token.blue4 : token.colorBorderSecondary}`,
                 }}
               >
                 <Text
                   style={{
                     fontSize: 13,
                     fontWeight: samplingEnabled ? 600 : 500,
-                    color: samplingEnabled ? '#1d4ed8' : '#475569',
+                    color: samplingEnabled
+                      ? token.blue8
+                      : token.colorTextSecondary,
                   }}
                 >
                   抽查模式
@@ -581,15 +589,15 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 marginTop: 10,
                 padding: '10px 14px',
                 borderRadius: 10,
-                background: '#eff6ff',
-                border: '1px solid #bfdbfe',
+                background: token.blue1,
+                border: `1px solid ${token.blue3}`,
               }}
             >
               <Space wrap size={12}>
                 <Tag color="blue" style={{ margin: 0, fontWeight: 600 }}>
                   抽查中
                 </Tag>
-                <Text style={{ fontSize: 13, color: '#1e3a8a' }}>
+                <Text style={{ fontSize: 13, color: token.blue9 }}>
                   已抽检 <b>{samplingStats.reviewed}</b> 条（通过{' '}
                   <b>{samplingStats.approved}</b> · 驳回{' '}
                   <b>{samplingStats.rejected}</b>）· 抽检通过率{' '}
@@ -685,7 +693,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 <Button
                   type="primary"
                   onClick={() =>
-                    history.push('/ali/quark/accounts?track=ready')
+                    history.push('/quark/accounts?track=ready')
                   }
                 >
                   前往账号提报（交付导出）
@@ -698,8 +706,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
             variant="outlined"
             style={{
               borderRadius: 16,
-              borderColor: '#e2e8f0',
-              boxShadow: '0 4px 18px rgba(15, 23, 42, 0.04)',
+              borderColor: token.colorBorderSecondary,
+              boxShadow: token.boxShadowTertiary,
             }}
             styles={{
               body: {
@@ -718,7 +726,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               gap={16}
               style={{
                 paddingBottom: 18,
-                borderBottom: '1px solid #eef2f7',
+                borderBottom: `1px solid ${token.colorSplit}`,
               }}
             >
               <Flex align="center" gap={16} style={{ minWidth: 0, flex: 1 }}>
@@ -730,7 +738,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         fontSize: 26,
                         fontWeight: 700,
-                        color: '#0f172a',
+                        color: token.colorText,
                         lineHeight: 1.2,
                         letterSpacing: '-0.01em',
                       }}
@@ -767,11 +775,14 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                     style={{
                       marginTop: 7,
                       fontSize: 13.5,
-                      color: '#64748b',
+                      color: token.colorTextSecondary,
                     }}
                   >
                     记录编号：
-                    <Text strong style={{ color: '#334155', fontSize: 13.5 }}>
+                    <Text
+                      strong
+                      style={{ color: token.colorText, fontSize: 13.5 }}
+                    >
                       #{current.id}
                     </Text>{' '}
                     · 当前状态：待内部终审
@@ -784,8 +795,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 wrap="nowrap"
                 style={{
                   borderRadius: 12,
-                  background: '#f8fafc',
-                  border: '1px solid #e2e8f0',
+                  background: token.colorFillQuaternary,
+                  border: `1px solid ${token.colorBorderSecondary}`,
                   overflow: 'hidden',
                   flexShrink: 0,
                 }}
@@ -793,10 +804,12 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 <div
                   style={{
                     padding: '10px 18px',
-                    borderRight: '1px solid #e2e8f0',
+                    borderRight: `1px solid ${token.colorBorderSecondary}`,
                   }}
                 >
-                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                  <div
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     归属合作机构 / 小组
                   </div>
                   <div
@@ -804,7 +817,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       marginTop: 2,
                       fontSize: 15,
                       fontWeight: 600,
-                      color: '#0f172a',
+                      color: token.colorText,
                     }}
                   >
                     {current.orgName || '自营'}
@@ -812,7 +825,9 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   </div>
                 </div>
                 <div style={{ padding: '10px 18px' }}>
-                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                  <div
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     提报人 / 提报时间
                   </div>
                   <div
@@ -820,7 +835,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       marginTop: 2,
                       fontSize: 14.5,
                       fontWeight: 600,
-                      color: '#334155',
+                      color: token.colorText,
                       fontVariantNumeric: 'tabular-nums',
                     }}
                   >
@@ -838,9 +853,9 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               style={{
                 padding: '18px 22px',
                 borderRadius: 12,
-                background: 'linear-gradient(135deg, #f8fafc 0%, #eff6ff 100%)',
-                border: '1px solid #bfdbfe',
-                borderLeft: '4px solid #2563eb',
+                background: `linear-gradient(135deg, ${token.colorFillQuaternary} 0%, ${token.blue1} 100%)`,
+                border: `1px solid ${token.blue3}`,
+                borderLeft: `4px solid ${token.blue8}`,
               }}
             >
               <Flex justify="space-between" align="center" wrap gap={16}>
@@ -848,7 +863,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   <div
                     style={{
                       fontSize: 13,
-                      color: '#1d4ed8',
+                      color: token.blue8,
                       fontWeight: 600,
                     }}
                   >
@@ -858,7 +873,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                     style={{
                       fontSize: 16.5,
                       fontWeight: 600,
-                      color: '#0f172a',
+                      color: token.colorText,
                       wordBreak: 'break-all',
                       marginTop: 5,
                       lineHeight: 1.45,
@@ -904,9 +919,9 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   style={{
                     height: '100%',
                     borderRadius: 14,
-                    borderColor: '#e2e8f0',
-                    borderTop: '3px solid #2563eb',
-                    boxShadow: '0 2px 10px rgba(15, 23, 42, 0.03)',
+                    borderColor: token.colorBorderSecondary,
+                    borderTop: `3px solid ${token.blue8}`,
+                    boxShadow: token.boxShadowTertiary,
                   }}
                   styles={{
                     body: {
@@ -929,7 +944,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                         style={{
                           fontSize: 14,
                           fontWeight: 600,
-                          color: '#475569',
+                          color: token.colorTextSecondary,
                         }}
                       >
                         平台账号 ID
@@ -950,7 +965,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         fontSize: 25,
                         fontWeight: 700,
-                        color: '#0f172a',
+                        color: token.colorText,
                         wordBreak: 'break-all',
                         lineHeight: 1.25,
                         fontVariantNumeric: 'tabular-nums',
@@ -965,7 +980,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         height: 4,
                         borderRadius: 999,
-                        background: '#2563eb',
+                        background: token.blue8,
                         marginBottom: 10,
                       }}
                     />
@@ -973,7 +988,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         fontSize: 13,
                         fontWeight: 600,
-                        color: '#16a34a',
+                        color: token.green8,
                       }}
                     >
                       已通过系统全局查重校验
@@ -989,9 +1004,9 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   style={{
                     height: '100%',
                     borderRadius: 14,
-                    borderColor: '#e2e8f0',
-                    borderTop: `3px solid ${meetsFollowers ? '#16a34a' : '#dc2626'}`,
-                    boxShadow: '0 2px 10px rgba(15, 23, 42, 0.03)',
+                    borderColor: token.colorBorderSecondary,
+                    borderTop: `3px solid ${meetsFollowers ? token.green8 : token.red8}`,
+                    boxShadow: token.boxShadowTertiary,
                   }}
                   styles={{
                     body: {
@@ -1014,7 +1029,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                         style={{
                           fontSize: 14,
                           fontWeight: 600,
-                          color: '#475569',
+                          color: token.colorTextSecondary,
                         }}
                       >
                         粉丝总量
@@ -1040,7 +1055,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         fontSize: 32,
                         fontWeight: 700,
-                        color: '#0f172a',
+                        color: token.colorText,
                         fontVariantNumeric: 'tabular-nums',
                         lineHeight: 1.18,
                         letterSpacing: '-0.02em',
@@ -1057,7 +1072,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         height: 4,
                         borderRadius: 999,
-                        background: '#f1f5f9',
+                        background: token.colorFillSecondary,
                         overflow: 'hidden',
                         marginBottom: 10,
                       }}
@@ -1067,7 +1082,9 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                           height: '100%',
                           width: `${followerPercent > 0 ? Math.max(followerPercent, 4) : 0}%`,
                           borderRadius: 999,
-                          background: meetsFollowers ? '#16a34a' : '#dc2626',
+                          background: meetsFollowers
+                            ? token.green8
+                            : token.red8,
                         }}
                       />
                     </div>
@@ -1075,7 +1092,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         fontSize: 13,
                         fontWeight: 600,
-                        color: meetsFollowers ? '#16a34a' : '#dc2626',
+                        color: meetsFollowers ? token.green8 : token.red8,
                       }}
                     >
                       {followerThreshold > 0
@@ -1095,9 +1112,9 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   style={{
                     height: '100%',
                     borderRadius: 14,
-                    borderColor: '#e2e8f0',
-                    borderTop: `3px solid ${meetsWorks ? '#16a34a' : '#dc2626'}`,
-                    boxShadow: '0 2px 10px rgba(15, 23, 42, 0.03)',
+                    borderColor: token.colorBorderSecondary,
+                    borderTop: `3px solid ${meetsWorks ? token.green8 : token.red8}`,
+                    boxShadow: token.boxShadowTertiary,
                   }}
                   styles={{
                     body: {
@@ -1120,7 +1137,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                         style={{
                           fontSize: 14,
                           fontWeight: 600,
-                          color: '#475569',
+                          color: token.colorTextSecondary,
                         }}
                       >
                         有效作品数
@@ -1146,7 +1163,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         fontSize: 32,
                         fontWeight: 700,
-                        color: '#0f172a',
+                        color: token.colorText,
                         fontVariantNumeric: 'tabular-nums',
                         lineHeight: 1.18,
                         letterSpacing: '-0.02em',
@@ -1161,7 +1178,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         height: 4,
                         borderRadius: 999,
-                        background: '#f1f5f9',
+                        background: token.colorFillSecondary,
                         overflow: 'hidden',
                         marginBottom: 10,
                       }}
@@ -1171,7 +1188,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                           height: '100%',
                           width: `${worksPercent > 0 ? Math.max(worksPercent, 4) : 0}%`,
                           borderRadius: 999,
-                          background: meetsWorks ? '#16a34a' : '#dc2626',
+                          background: meetsWorks ? token.green8 : token.red8,
                         }}
                       />
                     </div>
@@ -1179,7 +1196,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       style={{
                         fontSize: 13,
                         fontWeight: 600,
-                        color: meetsWorks ? '#16a34a' : '#dc2626',
+                        color: meetsWorks ? token.green8 : token.red8,
                       }}
                     >
                       {(rules?.minWorks || 0) > 0
@@ -1200,8 +1217,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   style={{
                     padding: '15px 20px',
                     borderRadius: 12,
-                    background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
+                    background: token.colorFillQuaternary,
+                    border: `1px solid ${token.colorBorderSecondary}`,
                   }}
                 >
                   <Text
@@ -1215,7 +1232,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       marginTop: 6,
                       fontSize: 15,
                       fontWeight: 600,
-                      color: '#1e293b',
+                      color: token.colorText,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -1231,8 +1248,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   style={{
                     padding: '15px 20px',
                     borderRadius: 12,
-                    background: '#f8fafc',
-                    border: '1px solid #e2e8f0',
+                    background: token.colorFillQuaternary,
+                    border: `1px solid ${token.colorBorderSecondary}`,
                   }}
                 >
                   <Text
@@ -1246,7 +1263,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       marginTop: 6,
                       fontSize: 15,
                       fontWeight: 600,
-                      color: '#1e293b',
+                      color: token.colorText,
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
                       whiteSpace: 'nowrap',
@@ -1266,7 +1283,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               gap={16}
               style={{
                 paddingTop: 18,
-                borderTop: '1px solid #eef2f7',
+                borderTop: `1px solid ${token.colorSplit}`,
               }}
             >
               <Space size={12} wrap>
@@ -1299,7 +1316,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   审核驳回
                 </Button>
                 <Button
-                  type="primary"
+                  variant="solid"
+                  color="green"
                   loading={saving}
                   style={{
                     minWidth: 168,
@@ -1307,8 +1325,6 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                     fontWeight: 600,
                     borderRadius: 10,
                     fontSize: 15,
-                    backgroundColor: '#16a34a',
-                    borderColor: '#16a34a',
                   }}
                   onClick={() => void handleApprove()}
                 >
@@ -1356,7 +1372,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           footer: {
             marginTop: 18,
             paddingTop: 14,
-            borderTop: '1px solid #f1f5f9',
+            borderTop: `1px solid ${token.colorSplit}`,
           },
         }}
         onOk={() => void handleConfirmReject()}
@@ -1370,8 +1386,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               style={{
                 padding: '12px 14px',
                 borderRadius: 10,
-                background: '#f8fafc',
-                border: '1px solid #e2e8f0',
+                background: token.colorFillQuaternary,
+                border: `1px solid ${token.colorBorderSecondary}`,
               }}
             >
               <Flex align="center" gap={12} style={{ minWidth: 0, flex: 1 }}>
@@ -1382,7 +1398,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                     ellipsis
                     style={{
                       display: 'block',
-                      color: '#0f172a',
+                      color: token.colorText,
                       fontSize: 14.5,
                     }}
                   >
@@ -1407,7 +1423,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               style={{ marginBottom: 10 }}
             >
               <Space size={8} align="center">
-                <Text strong style={{ fontSize: 13.5, color: '#0f172a' }}>
+                <Text strong style={{ fontSize: 13.5, color: token.colorText }}>
                   快捷驳回原因（可多选）
                 </Text>
                 {rejectReasons.length > 0 && (
@@ -1448,9 +1464,11 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       height: 40,
                       paddingInline: 14,
                       borderRadius: 9,
-                      border: `1px solid ${active ? '#ef4444' : '#e2e8f0'}`,
-                      backgroundColor: active ? '#fef2f2' : '#ffffff',
-                      color: active ? '#dc2626' : '#334155',
+                      border: `1px solid ${active ? token.red7 : token.colorBorderSecondary}`,
+                      backgroundColor: active
+                        ? token.red1
+                        : token.colorBgContainer,
+                      color: active ? token.red8 : token.colorText,
                       fontWeight: active ? 600 : 500,
                       fontSize: 13,
                       display: 'flex',
@@ -1458,7 +1476,6 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       justifyContent: 'space-between',
                       gap: 8,
                       cursor: 'pointer',
-                      transition: 'all 0.15s ease',
                       textAlign: 'left',
                     }}
                   >
@@ -1475,7 +1492,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       <CheckCircleOutlined
                         style={{
                           fontSize: 14,
-                          color: '#dc2626',
+                          color: token.red8,
                           flexShrink: 0,
                         }}
                       />
@@ -1492,7 +1509,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               align="center"
               style={{ marginBottom: 6 }}
             >
-              <Text strong style={{ fontSize: 13.5, color: '#0f172a' }}>
+              <Text strong style={{ fontSize: 13.5, color: token.colorText }}>
                 补充说明（选填）
               </Text>
               <Text
@@ -1530,10 +1547,10 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
               style={{
                 padding: '9px 12px',
                 borderRadius: 9,
-                background: '#fef2f2',
-                border: '1px solid #fecaca',
+                background: token.red1,
+                border: `1px solid ${token.red3}`,
                 fontSize: 12.5,
-                color: '#dc2626',
+                color: token.red8,
                 fontWeight: 500,
                 lineHeight: 1.5,
               }}
@@ -1583,7 +1600,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           footer: {
             marginTop: 18,
             paddingTop: 14,
-            borderTop: '1px solid #f1f5f9',
+            borderTop: `1px solid ${token.colorSplit}`,
           },
         }}
         onOk={async () => {
@@ -1594,7 +1611,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           }
           setBatchBusy(true);
           try {
-            const res = await novelApi.executeBatchReview({
+            const res = await quarkApi.executeBatchReview({
               ids: batchModal.ids,
               expectedCount: batchModal.batchCount,
               decision: batchModal.decision,
@@ -1628,10 +1645,10 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
             marginBottom: 12,
             padding: '8px 12px',
             borderRadius: 8,
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
+            background: token.colorFillQuaternary,
+            border: `1px solid ${token.colorBorderSecondary}`,
             fontSize: 12.5,
-            color: '#475569',
+            color: token.colorTextSecondary,
           }}
         >
           当前锁定范围：
@@ -1642,14 +1659,14 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           {selectedDate ? ` · ${selectedDate}` : ''}
           {keyword ? ` · 关键词「${keyword}」` : ''}
           {(batchModal?.scopeTotal ?? 0) > (batchModal?.batchCount ?? 0) && (
-            <span style={{ color: '#d97706', marginLeft: 6 }}>
+            <span style={{ color: token.gold9, marginLeft: 6 }}>
               （筛选总计 {batchModal?.scopeTotal} 条，单批最多处理前{' '}
               {batchModal?.batchCount} 条，剩余请再次批量确认）
             </span>
           )}
         </div>
         {batchModal?.decision === 'APPROVED' ? (
-          <p style={{ margin: 0, lineHeight: 1.7, color: '#334155' }}>
+          <p style={{ margin: 0, lineHeight: 1.7, color: token.colorText }}>
             系统已锁定当前筛选范围内的 <b>{batchModal.batchCount}</b>{' '}
             条待审账号（单批上限 2,000
             条，新提报账号不会混入）。确认后将全部标记为「内审通过」并进入客户交付待导出池。
@@ -1685,9 +1702,11 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       height: 38,
                       paddingInline: 12,
                       borderRadius: 9,
-                      border: `1px solid ${active ? '#ef4444' : '#e2e8f0'}`,
-                      backgroundColor: active ? '#fef2f2' : '#ffffff',
-                      color: active ? '#dc2626' : '#334155',
+                      border: `1px solid ${active ? token.red7 : token.colorBorderSecondary}`,
+                      backgroundColor: active
+                        ? token.red1
+                        : token.colorBgContainer,
+                      color: active ? token.red8 : token.colorText,
                       fontWeight: active ? 600 : 500,
                       fontSize: 12.5,
                       display: 'flex',
@@ -1711,7 +1730,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                       <CheckCircleOutlined
                         style={{
                           fontSize: 13.5,
-                          color: '#dc2626',
+                          color: token.red8,
                           flexShrink: 0,
                         }}
                       />

@@ -67,7 +67,7 @@ func TestVideoUnknownSubmissionReconcilesTerminalWithoutResubmit(t *testing.T) {
 			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"status":"`+item.status+`"`) {
 				t.Fatalf("terminal poll: %d %s", response.Code, response.Body.String())
 			}
-			row, err := lookupVideoSubmission(cfg, request, "reconcile")
+			row, err := lookupVideoSubmission(request.Context(), cfg, "reconcile")
 			if err != nil || row.status != item.status || row.result != item.result {
 				t.Fatalf("persisted terminal: %+v %v", row, err)
 			}
@@ -92,7 +92,7 @@ func TestVideoUnknownSubmissionReconcilesTerminalWithoutResubmit(t *testing.T) {
 			if late["status"] != row.status || late["resultUrl"] != row.result || late["failReason"] != row.reason {
 				t.Fatalf("late poll contradicted stored receipt: %#v", late)
 			}
-			after, _ := lookupVideoSubmission(cfg, request, "reconcile")
+			after, _ := lookupVideoSubmission(request.Context(), cfg, "reconcile")
 			if after.status != row.status || after.reason != row.reason || after.result != row.result {
 				t.Fatalf("terminal receipt overwritten: before=%+v after=%+v", row, after)
 			}
@@ -179,7 +179,7 @@ func TestVideoCloseMissingPreservesUnknownReceipt(t *testing.T) {
 	if !strings.Contains(response.Body.String(), `"submissionUnknown":true`) || strings.Contains(response.Body.String(), `"submissionRejected":true`) {
 		t.Fatal(response.Body.String())
 	}
-	row, err := lookupVideoSubmission(cfg, req, "paid")
+	row, err := lookupVideoSubmission(req.Context(), cfg, "paid")
 	if err != nil || row.status != "SUBMISSION_UNKNOWN" {
 		t.Fatalf("changed paid receipt: %+v %v", row, err)
 	}

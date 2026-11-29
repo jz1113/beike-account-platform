@@ -35,10 +35,6 @@ func TestAppSessionAuthWorkspaceProtectionAndAdminIsolation(t *testing.T) {
 	}
 	handler := New(cfg)
 
-	// 1. 通过数据库直接预置账号并用真实 HTTP 接口 /api/auth/login/password 获取会话 Cookie。
-	codeSvc := auth.NewService(cfg)
-	_ = codeSvc
-
 	// 先通过 /api/auth/me 检查未登录返回 200 + authenticated=false
 	reqMe := httptest.NewRequest("GET", "/api/auth/me", nil)
 	rrMe := httptest.NewRecorder()
@@ -55,7 +51,7 @@ func TestAppSessionAuthWorkspaceProtectionAndAdminIsolation(t *testing.T) {
 		t.Fatalf("expected 401 without session or token, got %d", rrUnauth.Code)
 	}
 
-	// 模拟管理员通过真实 HTTP 路由登录并访问 SMTP 设置
+	// 模拟管理员通过真实 HTTP 路由登录并读取受保护的卡密批次列表
 	reqAdmin := httptest.NewRequest("POST", "/api/admin/auth/login", strings.NewReader(`{"username":"jinzhuo","password":"JinzhuoProd#999"}`))
 	rrAdmin := httptest.NewRecorder()
 	handler.ServeHTTP(rrAdmin, reqAdmin)
@@ -72,16 +68,16 @@ func TestAppSessionAuthWorkspaceProtectionAndAdminIsolation(t *testing.T) {
 		t.Fatal("expected admin session cookie")
 	}
 
-	reqSMTP := httptest.NewRequest("GET", "/api/admin/system/smtp", nil)
-	reqSMTP.AddCookie(adminCookie)
-	rrSMTP := httptest.NewRecorder()
-	handler.ServeHTTP(rrSMTP, reqSMTP)
-	if rrSMTP.Code != http.StatusOK {
-		t.Fatalf("expected 200 on /api/admin/system/smtp with admin cookie, got %d body=%s", rrSMTP.Code, rrSMTP.Body.String())
+	reqBatches := httptest.NewRequest("GET", "/api/admin/redeem-batches", nil)
+	reqBatches.AddCookie(adminCookie)
+	rrBatches := httptest.NewRecorder()
+	handler.ServeHTTP(rrBatches, reqBatches)
+	if rrBatches.Code != http.StatusOK {
+		t.Fatalf("expected 200 on /api/admin/redeem-batches with admin cookie, got %d body=%s", rrBatches.Code, rrBatches.Body.String())
 	}
 
 	// 即便带全局 access-token + workspace-token 访问受保护用户接口可以成功，也不能访问管理员接口！
-	reqTokenAdmin := httptest.NewRequest("GET", "/api/admin/system/smtp", nil)
+	reqTokenAdmin := httptest.NewRequest("GET", "/api/admin/redeem-batches", nil)
 	reqTokenAdmin.Header.Set("x-app-token", cfg.AccessToken)
 	rrTokenAdmin := httptest.NewRecorder()
 	handler.ServeHTTP(rrTokenAdmin, reqTokenAdmin)
@@ -119,7 +115,7 @@ func TestAppSessionAuthWorkspaceProtectionAndAdminIsolation(t *testing.T) {
 	}
 	_ = db.Close()
 
-	reqUserLogin := httptest.NewRequest("POST", "/api/auth/login/password", strings.NewReader(`{"email":"httpuser@qq.com","password":"CreatorPass#123"}`))
+	reqUserLogin := httptest.NewRequest("POST", "/api/auth/login/password", strings.NewReader(`{"account":"httpuser@qq.com","password":"CreatorPass#123"}`))
 	rrUserLogin := httptest.NewRecorder()
 	handler.ServeHTTP(rrUserLogin, reqUserLogin)
 	if rrUserLogin.Code != http.StatusOK {
@@ -158,7 +154,7 @@ func TestAppSessionAuthWorkspaceProtectionAndAdminIsolation(t *testing.T) {
 	}
 
 	// 普通用户 Cookie 访问后台管理路由也必须被拦截
-	reqUserToAdmin := httptest.NewRequest("GET", "/api/admin/system/smtp", nil)
+	reqUserToAdmin := httptest.NewRequest("GET", "/api/admin/redeem-batches", nil)
 	reqUserToAdmin.AddCookie(userCookie)
 	rrUserToAdmin := httptest.NewRecorder()
 	handler.ServeHTTP(rrUserToAdmin, reqUserToAdmin)

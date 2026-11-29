@@ -40,8 +40,9 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
 import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
-import { buildAuthedDownloadUrl, novelApi } from '@/services/novel/api';
-import type { CenterMaterial } from '@/services/novel/types';
+import { buildAuthedDownloadUrl } from '@/services/manage/transport';
+import { aiCenterApi } from '@/services/manage/aiCenter';
+import type { CenterMaterial } from '@/services/manage/types';
 import {
   AiScopeSelect,
   AiScopeTagGroup,
@@ -86,7 +87,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
 
   const { data: materials = [], isLoading } = useQuery({
     queryKey: ['datacenter-materials'],
-    queryFn: () => novelApi.listMaterials(),
+    queryFn: () => aiCenterApi.listMaterials(),
   });
 
   const {
@@ -141,7 +142,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
       render: (_, r) => (
         <div>
           <a style={{ fontWeight: 600 }} onClick={() => setPreview(r)}>
-            <FolderOpenOutlined style={{ marginRight: 6, color: '#1677ff' }} />
+            <FolderOpenOutlined style={{ marginRight: 6, color: 'var(--ant-blue-7)' }} />
             {r.title}
           </a>
           <div style={{ marginTop: 2 }}>
@@ -255,12 +256,12 @@ const AiDatabaseMaterialsPage: React.FC = () => {
                       : `确认删除资产「${record.title}」及物理文件？`
                   }
                   onConfirm={async () => {
-                    await novelApi.deleteMaterial(record.id);
+                    await aiCenterApi.deleteMaterial(record.id);
                     message.success('资产已删除');
                     await refreshAll();
                   }}
                 >
-                  <a style={{ color: '#ff4d4f' }}>删除</a>
+                  <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
                 </Popconfirm>
               </>
             )}
@@ -309,7 +310,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
             <Input
               style={{ width: 210 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
               placeholder="搜索资产名称 / 编码 / 标签"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -384,7 +385,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
             message.error('请选择至少一个已开启 AI 的归属业务项目');
             return false;
           }
-          await novelApi.saveMaterial(
+          await aiCenterApi.saveMaterial(
             {
               ...editing,
               ...values,

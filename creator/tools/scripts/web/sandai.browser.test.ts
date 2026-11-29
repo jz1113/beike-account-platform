@@ -58,8 +58,7 @@ test('saving a Sand AI key exposes MAGI-2 in the creation conversation and submi
   await page.getByRole('button', { name: '视频生成', exact: true }).click();
   await composer.getByTitle(/^当前模型：/).click();
   const picker = page.getByRole('dialog', { name: '选择模型' });
-  await picker.getByRole('button', { name: '官渠', exact: true }).click();
-  await picker.getByRole('group', { name: '服务商筛选' }).getByRole('button', { name: 'Sand AI', exact: true }).click();
+  await picker.getByRole('button', { name: '自配', exact: true }).click();
   await picker.getByRole('button', { name: /MAGI-2/i }).click();
   await expect(composer.getByRole('button', { name: /9:16 · 1080P · 8秒/ })).toBeVisible();
   await editor.fill(prompt);

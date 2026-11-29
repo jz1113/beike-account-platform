@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -77,6 +78,7 @@ func TestQuarkScreenshotRouteRemovedAndJSONAuthSubmission(t *testing.T) {
 		"homepage":         "https://www.douyin.com/user/MS4wLjABAAAAnoshot001",
 		"quarkNickname":    "夸克无图",
 		"quarkId":          "QKNOSHOT001",
+		"screenshotUrl":    "https://example.invalid/retired-screenshot",
 	})
 	reqCreate := httptest.NewRequest(http.MethodPost, "/api/quark/authorizations", bytes.NewReader(payload))
 	reqCreate.Header.Set("Authorization", "Bearer "+tokA)
@@ -91,8 +93,27 @@ func TestQuarkScreenshotRouteRemovedAndJSONAuthSubmission(t *testing.T) {
 	if listErr != nil || len(items) != 1 {
 		t.Fatalf("查询已创建授权档案失败: err=%v len=%d", listErr, len(items))
 	}
-	if items[0].ScreenshotURL != "" {
-		t.Fatalf("授权档案应强制清空截图路径，实际=%q", items[0].ScreenshotURL)
+	// 在临时库模拟历史版本遗留的列，确认授权列表不会读取或返回旧链接。
+	db, err := sql.Open("sqlite3", filepath.Join(filepath.Dir(st.DataDir()), "srv.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`ALTER TABLE quark_authorizations ADD COLUMN screenshot_url TEXT NOT NULL DEFAULT ''`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE quark_authorizations SET screenshot_url = ? WHERE id = ?`, "https://example.invalid/legacy-link", items[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	reqList := httptest.NewRequest(http.MethodGet, "/api/quark/authorizations", nil)
+	reqList.Header.Set("Authorization", "Bearer "+tokA)
+	recList := httptest.NewRecorder()
+	h.ServeHTTP(recList, reqList)
+	if recList.Code != http.StatusOK || !strings.Contains(recList.Body.String(), "NOSHOT001") {
+		t.Fatal("列表应返回刚登记的授权档案")
+	}
+	if strings.Contains(recList.Body.String(), "screenshotUrl") || strings.Contains(recList.Body.String(), "example.invalid") {
+		t.Fatal("授权列表不得返回旧截图字段或地址")
 	}
 }
 

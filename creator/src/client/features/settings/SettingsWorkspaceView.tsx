@@ -4,7 +4,7 @@ import { useI18n, type Translator } from '@client/shared/i18n';
 import { useState, useEffect, useCallback } from 'react';
 import { useToast } from '@client/shared/hooks/useToast';
 import {
-  AudioLines, HardDrive, MessageSquare,
+  AudioLines, HardDrive, Languages, MessageSquare,
   Palette, Plug, Video, X,
 } from 'lucide-react';
 import { useAuthSession } from '@client/shared/hooks/useAuthSession';
@@ -32,6 +32,7 @@ const SECTION_ICONS = {
   video: Video,
   voice: AudioLines,
   storage: HardDrive,
+  language: Languages,
 } satisfies Record<SettingsNavSection, typeof Plug>;
 
 function SettingsSidebar({
@@ -164,7 +165,7 @@ export default function SettingsWorkspaceView({ onBack }: Props) {
   const [modalityHeaderActions, setModalityHeaderActions] = useState<HTMLDivElement | null>(null);
   const [addingChannel, setAddingChannel] = useState<ModelChannel>('comfly');
   const busy = config.isSavingConfig || config.isMigratingStorage;
-  const { t } = useI18n();
+  const { t, locale, locales, setLocale, localeLoadFailed } = useI18n();
   const handleBackToApp = useSettingsLeaveGuard(config.hasUnsavedChanges, leaveSettings, busy, showToast, t);
   const dialogRef = useSettingsDialogFocus<HTMLDivElement>(true);
   const changeSection = (section: SettingsNavSection) => {
@@ -239,7 +240,21 @@ export default function SettingsWorkspaceView({ onBack }: Props) {
             {config.configLoadError || t('settings.loadingConfig')}
             {config.configLoadError && <button type="button" onClick={() => void config.reloadConfig()} className="ml-3 text-indigo-600">{t('common.reload')}</button>}
           </div>}
-          {navSection === 'api' || storageOpen ? (
+          {navSection === 'language' ? (
+            <section className="space-y-4 p-5" aria-label={t('settings.interfaceLanguage')}>
+              <p>{t('settings.interfaceLanguageDesc')}</p>
+              {localeLoadFailed && <p role="alert">{t('settings.languageLoadFailed')}</p>}
+              <div className="flex flex-wrap gap-2">
+                {locales.map((option) => (
+                  <button key={option.id} type="button" lang={option.id} aria-pressed={option.id === locale}
+                    onClick={() => void setLocale(option.id)}
+                    className="rounded-md border px-3 py-2 aria-pressed:border-blue-500 aria-pressed:text-blue-600 dark:aria-pressed:text-blue-300">
+                    {option.nativeLabel}
+                  </button>
+                ))}
+              </div>
+            </section>
+          ) : navSection === 'api' || storageOpen ? (
             <div className="flex-1 min-h-0 flex flex-col overflow-hidden @container/settings-modal bg-white dark:bg-[#141416]">
               <div className="flex-1 min-h-0 flex overflow-hidden">
                 <ApiServicesTab config={config} models={models} group={storageOpen ? 'storage' : 'all'}

@@ -7,13 +7,6 @@ useDefault = true
 id = "generic-api-key"
 
   [[rules.allowlists]]
-  description = "Official prompt asset sourceKey values are SHA-256 content hashes."
-  condition = "AND"
-  paths = ['''(^|/)src/shared/data/promptAssets\.json$''']
-  regexTarget = "match"
-  regexes = ['''^sourceKey": "[0-9a-f]{64}"$''']
-
-  [[rules.allowlists]]
   description = "This fixed browser storage prefix identifies dismissed model defaults."
   condition = "AND"
   paths = ['''(^|/)src/client/shared/models/modalityStorage\.ts$''']
@@ -33,3 +26,86 @@ id = "generic-api-key"
   paths = ['''(^|/)tools/extensions/openai-balance/manifest\.json$''']
   regexTarget = "match"
   regexes = ['''^key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8A[A-Za-z0-9+/]{360}"$''']
+
+  [[rules.allowlists]]
+  description = "仅允许本用例已知的固定测试输入。"
+  condition = "AND"
+  paths = ['''(^|/)admin\-web/tests/browser/admin\-platform\-keys\.spec\.ts$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*const next[S]ecret = 'fixture\-rotated\-1002';\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许本用例已知的固定测试输入。"
+  condition = "AND"
+  paths = ['''(^|/)backend/internal/sign/sign_test\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*app[S]ecret := "7231efeff1776f10663a8c7bf7a624e5"\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许本用例已知的固定测试输入。"
+  condition = "AND"
+  paths = ['''(^|/)backend/internal/server/platform_pull_test\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*jwt[S]ecret := "test\-jwt\-[s]ecret\-[k]ey\-32\-characters\-long"\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许开发初始化或生产拒绝判断中的已公开美团演示签名样本。"
+  condition = "AND"
+  paths = ['''(^|/)backend/internal/server/meituan_handlers\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*const legacyDemoMeituanApp[S]ecret = "7231efeff1776f10663a8c7bf7a624e5"\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许本用例已知的固定测试输入。"
+  condition = "AND"
+  paths = ['''(^|/)backend/internal/server/yuntu_integration_test\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*jwt[S]ecret := "test\-dual\-surface\-jwt\-[s]ecret\-[k]ey\-0123456789"\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许本用例已知的固定测试输入。"
+  condition = "AND"
+  paths = ['''(^|/)backend/internal/server/quark_security_test\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*[s]ecret := "test\-[s]ecret\-[k]ey\-at\-least\-32\-characters\-long"\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许本用例已知的固定测试输入。"
+  condition = "AND"
+  paths = ['''(^|/)backend/internal/store/daily_report_test\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*url:     "https://qyapi\.weixin\.qq\.com/cgi\-bin/webhook/send\?[k]ey=12345678\-abcd\-efgh",\s*$''',
+    '''^\s*url:     "https://oapi\.dingtalk\.com/robot/send\?access_[t]oken=dingtok123456",\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许开发初始化或生产拒绝判断中的已公开美团演示签名样本。"
+  condition = "AND"
+  paths = ['''(^|/)backend/internal/store/sqlite\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*def[S]ecret := "7231efeff1776f10663a8c7bf7a624e5"\s*$''',
+    '''^\s*SET app_[s]ecret = '7231efeff1776f10663a8c7bf7a624e5',\s*$'''
+  ]
+
+  [[rules.allowlists]]
+  description = "仅允许本用例已知的固定测试输入。"
+  condition = "AND"
+  paths = ['''(^|/)src/backend/internal/auth/auth_test\.go$''']
+  regexTarget = "line"
+  regexes = [
+    '''^\s*`\{"email":"ops@qq\.com","[p]assword":"NewStrongPass2"\}`, "198\.51\.100\.30:1234"\)\s*$'''
+  ]

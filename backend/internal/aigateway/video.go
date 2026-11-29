@@ -36,6 +36,7 @@ type VideoInvokeRequest struct {
 	ProjectKey    string   `json:"projectKey"`
 	DisablePE     bool     `json:"disablePe"`
 	CreatedBy     string   `json:"createdBy"`
+	OwnerSubject  string   `json:"-"`
 	ClientIP      string   `json:"clientIp"`
 }
 
@@ -164,8 +165,11 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 						RawResponse:    truncateString(lastRaw, 8000),
 						DurationMs:     dur,
 						CreatedBy:      req.CreatedBy,
+						OwnerSubject:   req.OwnerSubject,
 					}
-					_ = st.SaveAiTask(task)
+					if err := saveAcceptedTask(st, task); err != nil {
+						return nil, err
+					}
 					_ = st.InsertPullLog(model.PullLog{
 						Direction:  "outbound",
 						ScopeType:  scopeType,
@@ -207,22 +211,23 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 	if lastErr != nil {
 		errText = lastErr.Error()
 	}
-	_ = st.SaveAiTask(model.AiTask{
-		TaskID:      taskID,
-		Modality:    "video",
-		ScopeType:   scopeType,
-		ProjectKey:  req.ProjectKey,
-		ModelID:     canonical,
-		Status:      "FAILED",
-		Progress:    "0%",
-		PEEnabled:   peEnabled,
-		PEMode:      peMode,
-		RawPrompt:   strings.TrimSpace(req.Prompt),
-		FinalPrompt: finalPrompt,
-		RawResponse: truncateString(lastRaw, 4000),
-		ErrorMsg:    errText,
-		DurationMs:  dur,
-		CreatedBy:   req.CreatedBy,
+	saveErr := st.SaveAiTask(model.AiTask{
+		TaskID:       taskID,
+		Modality:     "video",
+		ScopeType:    scopeType,
+		ProjectKey:   req.ProjectKey,
+		ModelID:      canonical,
+		Status:       "FAILED",
+		Progress:     "0%",
+		PEEnabled:    peEnabled,
+		PEMode:       peMode,
+		RawPrompt:    strings.TrimSpace(req.Prompt),
+		FinalPrompt:  finalPrompt,
+		RawResponse:  truncateString(lastRaw, 4000),
+		ErrorMsg:     errText,
+		DurationMs:   dur,
+		CreatedBy:    req.CreatedBy,
+		OwnerSubject: req.OwnerSubject,
 	})
 	_ = st.InsertPullLog(model.PullLog{
 		Direction:  "outbound",
@@ -237,6 +242,9 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 		Message:    errText,
 		DurationMs: dur,
 	})
+	if saveErr != nil {
+		return nil, errors.Join(errors.New(errText), fmt.Errorf("任务 %s 的失败记录未能保存：%w", taskID, saveErr))
+	}
 	return nil, errors.New(errText)
 }
 
@@ -748,10 +756,6 @@ func extractVideoTaskID(family string, data map[string]any) string {
 		return strings.TrimSpace(s)
 	}
 	return ""
-}
-
-func normalizeVideoResolution(family, raw string) string {
-	return NormalizeVideoResolutionForModel(family, raw, nil)
 }
 
 func clampInt(v, minV, maxV int) int {

@@ -285,8 +285,8 @@ func TestTextNativeThinkingMappings(t *testing.T) {
 			if (err == nil) != tc.valid {
 				t.Fatalf("out=%v err=%v", out, err)
 			}
-			if tc.valid && textThinkingMode(tc.model) != tc.mode {
-				t.Fatal(textThinkingMode(tc.model))
+			if mode := textKnownCapabilities[tc.model].Mode; tc.valid && mode != tc.mode {
+				t.Fatal(mode)
 			}
 			if tc.valid && tc.mode == "adaptive" && textMap(out["thinking"])["type"] != "adaptive" {
 				t.Fatal(out)

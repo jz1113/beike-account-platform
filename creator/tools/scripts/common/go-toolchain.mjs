@@ -18,8 +18,8 @@ function supportsVersion(output, minimum) {
   return true;
 }
 
-export function resolveGo() {
-  const required = /^go (\d+)\.(\d+)(?:\.(\d+))?$/m.exec(readFileSync(join(root, 'go.mod'), 'utf8'));
+export function resolveGo(moduleFile = join(root, 'go.mod')) {
+  const required = /^go (\d+)\.(\d+)(?:\.(\d+))?$/m.exec(readFileSync(moduleFile, 'utf8'));
   if (!required) throw new Error('go.mod 缺少 Go 版本要求');
   const minimum = required.slice(1).map(value => Number(value || 0));
   const configured = process.env.GO_BIN?.trim();

@@ -4,13 +4,10 @@ import { X } from 'lucide-react';
 import type { AuthSessionPayload } from '@client/shared/api/authClient';
 import { useModalDialog } from '@client/shared/hooks/useModalDialog';
 import { useScrollLock } from '@client/shared/hooks/useSafeTimeout';
-import AuthFormCard, { type AuthFormMode } from './AuthFormCard';
-
-export type AuthTabMode = 'register' | 'password' | 'login' | 'reset';
+import AuthFormCard from './AuthFormCard';
 
 interface AuthDialogProps {
   open: boolean;
-  initialMode?: AuthTabMode;
   onClose: () => void;
   onSuccess?: (session: AuthSessionPayload) => void;
 }
@@ -34,23 +31,15 @@ const SHOWCASE_SLIDES = [
   },
 ] as const;
 
-function toAuthFormMode(mode?: AuthTabMode): AuthFormMode {
-  if (mode === 'register') return 'register';
-  if (mode === 'reset') return 'reset';
-  return 'login';
-}
-
 /**
  * 全局统一账号认证弹窗（一体化双栏圆角卡片 + 右上角内嵌悬浮关闭按钮 + 防误触遮罩）：
  * 左侧为 3:4 精选视觉橱窗，右侧为极简账号认证面板。
  */
 export default function AuthDialog({
   open,
-  initialMode = 'login',
   onClose,
   onSuccess,
 }: AuthDialogProps) {
-  const [mode, setMode] = useState<AuthFormMode>(() => toAuthFormMode(initialMode));
   const [slideIdx, setSlideIdx] = useState(0);
   const [slidePaused, setSlidePaused] = useState(false);
   const backdropPressedRef = useRef(false);
@@ -59,12 +48,6 @@ export default function AuthDialog({
     initialFocusSelector: '#auth-email',
   });
   useScrollLock(open, 'body');
-
-  useEffect(() => {
-    if (open) {
-      setMode(toAuthFormMode(initialMode));
-    }
-  }, [open, initialMode]);
 
   useEffect(() => {
     if (!open || slidePaused) return;
@@ -95,7 +78,7 @@ export default function AuthDialog({
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
-        aria-label="贝壳AGI账号登录与注册"
+        aria-label="贝壳AGI账号登录"
         tabIndex={-1}
         className="relative grid w-full max-w-[780px] grid-cols-1 overflow-hidden overscroll-contain rounded-[24px] bg-white shadow-[0_32px_90px_-20px_rgba(0,0,0,0.62)] ring-1 ring-black/[0.08] outline-none md:grid-cols-[348px_minmax(0,1fr)] dark:bg-[#0C0C0F] dark:ring-white/[0.12]"
       >
@@ -148,8 +131,6 @@ export default function AuthDialog({
 
         {/* 右栏：认证表单面板 */}
         <AuthFormCard
-          mode={mode}
-          onModeChange={setMode}
           onSuccess={(session) => {
             onSuccess?.(session);
             onClose();

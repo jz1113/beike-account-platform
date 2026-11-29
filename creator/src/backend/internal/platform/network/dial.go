@@ -26,16 +26,6 @@ var safeTransport = &http.Transport{
 	ExpectContinueTimeout: 1 * time.Second,
 }
 
-// Keep a separate pool so a retry cannot reuse the slow IPv4 connection.
-var safeIPv6FirstTransport = func() *http.Transport {
-	transport := safeTransport.Clone()
-	transport.DialContext = func(ctx context.Context, networkName, address string) (net.Conn, error) {
-		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
-		return dialPublicWithPreference(ctx, dialer, networkName, address, true)
-	}
-	return transport
-}()
-
 var safeHTTP2KeepAliveTransport = func() *http.Transport {
 	transport := safeTransport.Clone()
 	transport.ForceAttemptHTTP2 = true
@@ -71,12 +61,6 @@ func MediaClient(ctx context.Context) *http.Client {
 	return SafeClient()
 }
 
-// SafeClientIPv6First retries public downloads through IPv6 when an IPv4 route
-// is slow. Hosts without working IPv6 still fall back to public IPv4 addresses.
-func SafeClientIPv6First() *http.Client {
-	return &http.Client{Transport: safeIPv6FirstTransport, CheckRedirect: safeRedirect}
-}
-
 func dialPublicContext(ctx context.Context, networkName, address string) (net.Conn, error) {
 	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 	return dialPublic(ctx, dialer, networkName, address)
@@ -93,10 +77,6 @@ func safeRedirect(request *http.Request, via []*http.Request) error {
 }
 
 func dialPublic(ctx context.Context, dialer *net.Dialer, networkName, address string) (net.Conn, error) {
-	return dialPublicWithPreference(ctx, dialer, networkName, address, false)
-}
-
-func dialPublicWithPreference(ctx context.Context, dialer *net.Dialer, networkName, address string, ipv6First bool) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
 	if err != nil {
 		return nil, err
@@ -114,7 +94,7 @@ func dialPublicWithPreference(ctx context.Context, dialer *net.Dialer, networkNa
 	if err != nil || len(records) == 0 {
 		return nil, errors.New("DNS lookup failed for host")
 	}
-	targets, err := dialableIPsWithPreference(records, ipv6First)
+	targets, err := dialableIPs(records)
 	if err != nil {
 		return nil, err
 	}
@@ -135,10 +115,6 @@ func dialPublicWithPreference(ctx context.Context, dialer *net.Dialer, networkNa
 // Public addresses are dialed IPv4 first. One unreachable record must not hide
 // another that works, and any private address still rejects the whole name.
 func dialableIPs(records []net.IPAddr) ([]net.IP, error) {
-	return dialableIPsWithPreference(records, false)
-}
-
-func dialableIPsWithPreference(records []net.IPAddr, ipv6First bool) ([]net.IP, error) {
 	if len(records) == 0 {
 		return nil, errors.New("DNS lookup failed for host")
 	}
@@ -156,9 +132,6 @@ func dialableIPsWithPreference(records []net.IPAddr, ipv6First bool) ([]net.IP, 
 			continue
 		}
 		v6 = append(v6, record.IP)
-	}
-	if ipv6First {
-		return append(v6, v4...), nil
 	}
 	return append(v4, v6...), nil
 }

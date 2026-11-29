@@ -1,3 +1,5 @@
+import { canonicalManageHref } from '@shared/domain/shell/manageNavigation';
+import { restoreWorkspaceTabs, type UnifiedTabIconKey, type UnifiedWorkspaceTab } from '@shared/domain/shell/workspaceTabs';
 import {
   useEffect,
   useLayoutEffect,
@@ -7,9 +9,11 @@ import {
   type ReactNode,
 } from 'react';
 import { FileText, X } from 'lucide-react';
-import { resolveAigcManageBaseUrl } from '@client/shared/api/authClient';
+import { resolveAigcManageBaseUrl, resolveSessionUserKey } from '@client/shared/api/authClient';
 import { useAuthSession } from '@client/shared/hooks/useAuthSession';
 import { useAppStore } from '@client/store';
+import { isSessionDeleted, loadGenerationTombstones } from '@client/store/persist/generationArchive';
+import { subscribeDrawingDeletions } from '@client/store/persist/generation';
 import type { AppView } from '@client/store/appView';
 import { useDraggableWorkspaceTabs } from './useDraggableWorkspaceTabs';
 import {
@@ -30,34 +34,6 @@ import './workspaceChromeTabs.css';
 export const UNIFIED_TABS_PREFIX = 'beike_unified_tabs_v1_';
 const LEGACY_TABS_PREFIX = 'beike_chrome_tabs_';
 export const CLEAR_TABS_EVENT = 'beike:workspace-tabs-clear';
-
-export type UnifiedTabIconKey =
-  | 'create'
-  | 'canvas'
-  | 'skills'
-  | 'assets'
-  | 'chat'
-  | 'workplace'
-  | 'quark'
-  | 'meituan'
-  | 'jd'
-  | 'suppliers'
-  | 'rules'
-  | 'agi'
-  | 'api'
-  | 'admin';
-
-export interface UnifiedWorkspaceTab {
-  id: string;
-  surface: 'creator' | 'manage';
-  title: string;
-  href: string;
-  managePath?: string;
-  creatorView?: AppView;
-  homeMode?: 'generate' | 'canvas';
-  sessionId?: string;
-  iconKey?: UnifiedTabIconKey;
-}
 
 export function clearUnifiedTabsStorage(): void {
   if (typeof window === 'undefined') return;
@@ -83,32 +59,7 @@ export function resolveManageTabUrl(
   href: string,
   baseUrl = resolveAigcManageBaseUrl(),
 ): string {
-  const trimmed = href.trim();
-  if (!trimmed) return `${baseUrl}/manage/dashboard/workplace`;
-  const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  const managePath =
-    normalized === '/manage' || normalized.startsWith('/manage/')
-      ? normalized
-      : `/manage${normalized}`;
-  return `${baseUrl}${managePath}`;
-}
-
-/**
- * 统一标签页缓存的用户 key（与管理端 WorkspaceTabs.resolveTabUserKey 保持同一优先级）：
- * aigcUserId(>0) → userid → id，并剥离企业前缀 ent_ / ent_u_，保证同一账号跨端共享标签页缓存。
- */
-function resolveTabUserKey(
-  user: {
-    id?: string | number | null;
-    userid?: string | number | null;
-    aigcUserId?: number | string | null;
-  } | null,
-): string {
-  if (!user) return '';
-  const aigcUserId = Number(user.aigcUserId);
-  if (Number.isFinite(aigcUserId) && aigcUserId > 0) return String(aigcUserId);
-  const raw = String(user.userid ?? user.id ?? '').trim();
-  return raw.replace(/^ent_(?:u_)?/, '');
+  return `${baseUrl}/manage${canonicalManageHref(href)}`;
 }
 
 function readStoredTabs(storageKey: string): UnifiedWorkspaceTab[] {
@@ -116,15 +67,25 @@ function readStoredTabs(storageKey: string): UnifiedWorkspaceTab[] {
   try {
     const raw = window.sessionStorage.getItem(storageKey);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is UnifiedWorkspaceTab =>
-        Boolean(item?.id && item?.title && item?.href && (item?.surface === 'creator' || item?.surface === 'manage')),
-    );
+    return restoreWorkspaceTabs(JSON.parse(raw), window.location.origin);
   } catch {
     return [];
   }
+}
+
+function saveStoredTabs(storageKey: string, tabs: UnifiedWorkspaceTab[]): void {
+  if (!storageKey || typeof window === 'undefined') return;
+  try {
+    window.sessionStorage.setItem(storageKey, JSON.stringify(tabs));
+  } catch {
+    /* 存储受限时继续使用当前标签。 */
+  }
+}
+
+function removeDeletedSessionTabs(tabs: UnifiedWorkspaceTab[]): UnifiedWorkspaceTab[] {
+  // 明确的删除记录与会话水合分开处理，未载入的历史和管理标签不会误删。
+  const remaining = tabs.filter((tab) => !isSessionDeleted(tab.sessionId));
+  return remaining.length === tabs.length ? tabs : remaining;
 }
 
 function renderTabIcon(iconKey?: UnifiedTabIconKey): ReactNode {
@@ -194,7 +155,7 @@ export function hasInitialCreatorTabs(
   if (typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === '1') {
     return true;
   }
-  const userKey = resolveTabUserKey(user);
+  const userKey = resolveSessionUserKey(user);
   if (!userKey) return false;
   return readStoredTabs(`${UNIFIED_TABS_PREFIX}${userKey}`).length > 0;
 }
@@ -223,11 +184,12 @@ export function CreatorWorkspaceTabs({
   const { authenticated, user } = useAuthSession();
   const sessions = useAppStore((s) => s.sessions);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
-  const userKey = authenticated ? resolveTabUserKey(user) : '';
+  const userKey = authenticated ? resolveSessionUserKey(user) : '';
   const storageKey = userKey ? `${UNIFIED_TABS_PREFIX}${userKey}` : '';
 
   const [tabs, setTabs] = useState<UnifiedWorkspaceTab[]>(() => readStoredTabs(storageKey));
   const loadedKeyRef = useRef(storageKey);
+  const activeTabRef = useRef<HTMLDivElement>(null);
   const {
     scrollRef,
     draggingId,
@@ -241,6 +203,11 @@ export function CreatorWorkspaceTabs({
     [sessions, currentSessionId],
   );
   const explicitTabQuery = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === '1';
+
+  useEffect(() => subscribeDrawingDeletions(() => {
+    loadGenerationTombstones();
+    setTabs(removeDeletedSessionTabs);
+  }), []);
 
   useEffect(() => {
     const clear = () => {
@@ -280,8 +247,9 @@ export function CreatorWorkspaceTabs({
         activeSession?.title,
         explicitTabQuery || prev.length > 0,
       );
-      let changed = false;
-      const synced = prev.map((tab) => {
+      const remaining = removeDeletedSessionTabs(prev);
+      let changed = remaining !== prev;
+      const synced = remaining.map((tab) => {
         if (tab.sessionId) {
           const match = sessions.find((s) => s.id === tab.sessionId);
           const nextTitle = match?.title?.trim() || tab.title;
@@ -292,7 +260,7 @@ export function CreatorWorkspaceTabs({
         }
         return tab;
       });
-      if (!candidate) return changed ? synced : prev;
+      if (!candidate || isSessionDeleted(candidate.sessionId)) return changed ? synced : prev;
       const idx = synced.findIndex((t) => t.id === candidate.id);
       if (idx >= 0) {
         if (synced[idx].title === candidate.title && synced[idx].href === candidate.href) {
@@ -307,18 +275,13 @@ export function CreatorWorkspaceTabs({
   }, [storageKey, currentView, homeMode, currentSessionId, activeSession?.title, sessions, explicitTabQuery]);
 
   useEffect(() => {
-    if (!storageKey || loadedKeyRef.current !== storageKey || typeof window === 'undefined') return;
-    try {
-      window.sessionStorage.setItem(storageKey, JSON.stringify(tabs));
-    } catch {
-      /* 忽略隐私模式异常 */
-    }
+    if (loadedKeyRef.current === storageKey) saveStoredTabs(storageKey, tabs);
   }, [tabs, storageKey]);
 
   const ssrFallbackTab = typeof window === 'undefined'
     ? deriveCurrentTab(currentView, homeMode, currentSessionId, activeSession?.title, false)
     : null;
-  const displayTabs = tabs.length > 0 ? tabs : (ssrFallbackTab ? [ssrFallbackTab] : []);
+  const displayTabs = tabs.length > 0 ? tabs.filter((tab) => tab.surface === 'creator') : (ssrFallbackTab ? [ssrFallbackTab] : []);
   const activeTab = deriveCurrentTab(currentView, homeMode, currentSessionId, activeSession?.title, true);
   const activeTabId = currentView === 'home' && homeMode === 'generate' && !displayTabs.some((t) => t.id === 'creator:create')
     ? ''
@@ -329,7 +292,27 @@ export function CreatorWorkspaceTabs({
     onTabsPresenceChange?.(hasDisplayTabs);
   }, [hasDisplayTabs, onTabsPresenceChange]);
 
+  useLayoutEffect(() => {
+    const active = activeTabRef.current;
+    const rail = scrollRef.current;
+    if (!active || !rail) return;
+    const reveal = (tab: Element) => {
+      const tabBounds = tab.getBoundingClientRect();
+      const railBounds = rail.getBoundingClientRect();
+      if (tabBounds.left < railBounds.left) rail.scrollLeft += tabBounds.left - railBounds.left;
+      else if (tabBounds.right > railBounds.right) rail.scrollLeft += tabBounds.right - railBounds.right;
+    };
+    reveal(active);
+    const observer = new ResizeObserver(() => {
+      const focused = document.activeElement?.closest('[data-workspace-tab-id]');
+      reveal(focused && rail.contains(focused) ? focused : active);
+    });
+    observer.observe(rail);
+    return () => observer.disconnect();
+  }, [activeTabId, displayTabs.length, scrollRef]);
+
   const activateTab = (tab: UnifiedWorkspaceTab) => {
+    if (tab.id === activeTabId) return;
     if (tab.surface === 'manage') {
       window.location.assign(resolveManageTabUrl(tab.href));
       return;
@@ -348,6 +331,8 @@ export function CreatorWorkspaceTabs({
     const idx = tabs.findIndex((t) => t.id === target.id);
     if (idx < 0) return;
     const next = tabs.filter((t) => t.id !== target.id);
+    // 回退标签可能位于管理端，离开本页前完成关闭状态的写入。
+    saveStoredTabs(storageKey, next);
     setTabs(next);
     if (target.id === activeTabId) {
       const fallback = next[idx] || next[idx - 1];
@@ -364,13 +349,13 @@ export function CreatorWorkspaceTabs({
       >
         {displayTabs.map((tab, idx) => {
           const active = tab.id === activeTabId;
-          const nextTab = idx + 1 < displayTabs.length ? displayTabs[idx + 1] : undefined;
-          const nextActive = Boolean(nextTab && nextTab.id === activeTabId);
+          const nextActive = displayTabs[idx + 1]?.id === activeTabId;
           const isDragging = draggingId === tab.id;
           const isSettling = settlingId === tab.id;
           return (
             <div
               key={tab.id}
+              ref={active ? activeTabRef : undefined}
               data-workspace-tab-id={tab.id}
               onDragStart={(e) => e.preventDefault()}
               onPointerDown={(e) => handleTabPointerDown(tab.id, e)}
@@ -394,7 +379,7 @@ export function CreatorWorkspaceTabs({
                 <span className="beike-chrome-tab-icon" aria-hidden="true">
                   {renderTabIcon(tab.iconKey)}
                 </span>
-                <span className="beike-chrome-tab-title">{tab.title}</span>
+                <span className="beike-chrome-tab-title" title={tab.title}>{tab.title}</span>
               </button>
               {tabs.length > 0 && (
                 <button

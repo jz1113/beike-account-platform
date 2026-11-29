@@ -55,10 +55,9 @@ func scanQuarkAuth(scanner interface{ Scan(dest ...any) error }) (model.QuarkAut
 		&q.Domain, &q.Platform, &q.ExternalNickname, &q.ExternalID, &q.Homepage, &q.URLKey,
 		&q.SupplierLevel, &q.SubmitAuthAt, &q.LinkedAt, &q.AuthDouyin, &q.AuthXiaohongshu,
 		&q.AuthDianping, &q.AuthCtrip, &q.CustomerLevel, &q.AccountLevel, &manual,
-		&q.ScreenshotURL, &q.AuditStatus, &q.AuditNote, &q.Source, &q.CreatedAt, &q.UpdatedAt,
+		&q.AuditStatus, &q.AuditNote, &q.Source, &q.CreatedAt, &q.UpdatedAt,
 	)
 	q.AccountLevelManual = manual == 1
-	q.ScreenshotURL = ""
 	q.PlatformAuth = computePlatformAuth(q.Platform, q.AuthDouyin, q.AuthXiaohongshu)
 	return q, err
 }
@@ -68,7 +67,7 @@ const quarkSelectCols = `
 	domain, platform, external_nickname, external_id, homepage, url_key,
 	supplier_level, submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu,
 	auth_dianping, auth_ctrip, customer_level, account_level, account_level_manual,
-	screenshot_url, audit_status, audit_note, source, created_at, updated_at`
+	audit_status, audit_note, source, created_at, updated_at`
 
 func buildQuarkAuthWhere(f QuarkAuthFilter) (string, []any) {
 	conds := []string{"1=1"}
@@ -400,8 +399,6 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 	if existingID > 0 && existingOrgID > 1 && item.OrgID > 1 && existingOrgID != item.OrgID {
 		return false, errors.New("该达人主页已由其他合作机构登记建档，不可跨机构覆盖")
 	}
-	// 业务明确不留存夸克私信截图
-	item.ScreenshotURL = ""
 
 	if existingID == 0 {
 		newID, execErr := s.db.InsertReturningID(`
@@ -409,9 +406,9 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 				org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform,
 				external_nickname, external_id, homepage, url_key, supplier_level,
 				submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
-				customer_level, account_level, account_level_manual, screenshot_url,
+				customer_level, account_level, account_level_manual,
 				audit_status, audit_note, source, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 			item.OrgID, item.SupplierName, item.Nature, item.Reporter, item.QuarkNickname, item.QuarkID,
 			item.Domain, item.Platform, item.ExternalNickname, item.ExternalID, item.Homepage, item.URLKey,
 			item.SupplierLevel, item.SubmitAuthAt, item.LinkedAt, item.AuthDouyin, item.AuthXiaohongshu,
@@ -450,7 +447,6 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 			auth_ctrip = CASE WHEN ? <> '' THEN ? ELSE auth_ctrip END,
 			customer_level = CASE WHEN ? <> '' THEN ? ELSE customer_level END,
 			account_level = ?,
-			screenshot_url = '',
 			updated_at = ?
 		WHERE id = ?`,
 		item.OrgID, item.OrgID,
@@ -567,9 +563,9 @@ func (s *Store) SyncCustomerRowsChunk(chunk []model.QuarkAuthItem, batchID int64
 					org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform,
 					external_nickname, external_id, homepage, url_key, supplier_level,
 					submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
-					customer_level, account_level, account_level_manual, screenshot_url,
+					customer_level, account_level, account_level_manual,
 					audit_status, audit_note, source, created_at, updated_at
-				) VALUES (0, '官方未认领', '', '', ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, '', 'approved', '', 'CUSTOMER', ?, ?)`,
+				) VALUES (0, '官方未认领', '', '', ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 'approved', '', 'CUSTOMER', ?, ?)`,
 				row.QuarkNickname, row.Domain, plat, row.ExternalNickname, extID, canonical, canonical,
 				row.SubmitAuthAt, row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
 				row.CustomerLevel, nextLevel, now, now,

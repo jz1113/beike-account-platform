@@ -69,7 +69,7 @@ export function CanvasConnections(props: CanvasConnectionsProps) {
     startPort, sourceGroup, groupPorts, setCursor, setMenu,
     root, message, t, menu, source, sourcePort, direction,
     dismiss, handleSelectDownstreamNode, hoverTarget, highlightedRefNodeId, nodeById, stackLeaders, nodes,
-    selected, hoveredEdge, selectedNodeIds, visibleBounds, coverWorkflow, projectId, setHoveredEdge,
+    selected, hoveredEdge, selectedNodeIds, visibleBounds, setHoveredEdge,
     setSelected, disconnectEdge, reconnectButton, disconnectButton, cursor, batchIds, zoom,
     setFramePicker, setReconnecting, reconnecting, graphNodes, reconnectEdge, framePicker, pickerNode,
     pickFrame, sourceId, framePress, activateFrame,
@@ -174,12 +174,8 @@ export function CanvasConnections(props: CanvasConnectionsProps) {
               Math.min(a.x, b.x) - margin > visibleBounds.right || Math.max(a.y, b.y) < visibleBounds.top ||
               Math.min(a.y, b.y) > visibleBounds.bottom)) return null;
             const path = connectionCurve(a, b);
-            const coverPrompt = coverWorkflow && id === projectId + '-design' && target.id === projectId + '-image';
-            const coverDelivery = coverWorkflow && id === projectId + '-image' &&
-              (target.id === projectId + '-preview' || target.id === projectId + '-save');
-            const coverReference = coverWorkflow && id === projectId + '-reference' && target.id === projectId + '-design';
             const color = active ? 'var(--canvas-edge-active)' : isTargetGenerating ? 'url(#flow-line-grad)'
-              : coverPrompt || coverDelivery || isTextSource(from) ? 'var(--canvas-edge-mid)' : 'var(--canvas-edge-idle)';
+              : isTextSource(from) ? 'var(--canvas-edge-mid)' : 'var(--canvas-edge-idle)';
             return (
               <g
                 key={`${id}-${target.id}`}
@@ -188,9 +184,9 @@ export function CanvasConnections(props: CanvasConnectionsProps) {
               >
                 <path
                   d={path} fill="none" stroke={color}
-                  strokeOpacity={active ? 0.92 : isTargetGenerating ? 0.95 : isEndpointSelected || coverPrompt || coverDelivery ? 0.72 : 0.48}
+                  strokeOpacity={active ? 0.92 : isTargetGenerating ? 0.95 : isEndpointSelected ? 0.72 : 0.48}
                   strokeWidth={active ? 2 : isTargetGenerating ? 2 : 1.5}
-                  strokeDasharray={isTargetGenerating ? '6 4' : coverReference ? '4 5' : undefined}
+                  strokeDasharray={isTargetGenerating ? '6 4' : undefined}
                   className={isTargetGenerating ? 'animate-pulse' : undefined}
                   vectorEffect="non-scaling-stroke"
                 />

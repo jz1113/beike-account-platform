@@ -24,10 +24,6 @@ const authState = vi.hoisted(() => ({
     expiresAt: '2026-12-31T23:59:59Z',
     billingPreference: 'relay_first' as const,
   },
-  authPolicy: {
-    requireEmailCodeOnRegister: false,
-    smtpConfigured: false,
-  },
   refresh: vi.fn(async () => {}),
   signOut: vi.fn(async () => {}),
   openAuthModal: vi.fn(),

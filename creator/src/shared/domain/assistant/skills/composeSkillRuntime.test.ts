@@ -1,10 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { BUILTIN_AGENT_RUNTIME_SKILLS, BUILTIN_ASSISTANT_SKILLS } from './builtin';
-import { collectSkillResources, composeSkillRuntime, skillRuntimeInstructions } from './composeSkillRuntime';
+import { BUILTIN_ASSISTANT_SKILLS } from './builtin';
+import { collectSkillResources, composeSkillRuntime } from './composeSkillRuntime';
 import { composeSkillCatalog, SKILL_CATALOG_ENTRY_LIMIT, SKILL_CATALOG_PAYLOAD_LIMIT } from './index';
 import { parseSkillFileContent } from './parseSkillFile';
 import { resolveSkillKind, type AssistantSkill } from './types';
-import { prepareAgentMediaRequest } from '../mediaAnalysis';
 import { OPENAI_TOOLS } from '../tools/defs';
 
 function skill(partial: Partial<AssistantSkill> = {}): AssistantSkill {
@@ -130,68 +129,29 @@ describe('composeSkillCatalog', () => {
   });
 });
 
-describe('maintained builtin packages', () => {
-  const skills = BUILTIN_ASSISTANT_SKILLS.filter(item => resolveSkillKind(item) === 'agent');
-  it('uses the same full instructions in the reader and runtime, with real tools', () => {
-    expect(skills.map(item => item.id).sort()).toEqual(['gemini-omni-flash-api', 'h3-prompt-writing', 'kling-3-prompting', 'scenario-grok-imagine-video', 'scenario-kling', 'scenario-veo', 'scenario-vidu', 'sd2-pe', 'sd25-pe', 'wan3-pe']);
-    const toolNames = new Set(OPENAI_TOOLS.map(tool => tool.function.name));
-    for (const item of skills) {
-      expect(parseSkillFileContent(item.markdownDoc!, 'SKILL.md').skill.prompt, item.id).toBe(item.prompt);
-      expect(item.tools?.every(tool => toolNames.has(tool)), item.id).toBe(true);
-      expect(item.source?.url, item.id).toMatch(/^https:\/\//);
-      expect(item.source?.files['SKILL.md'], item.id).toMatch(/^[a-f0-9]{64}$/);
-    }
-  });
-  it('keeps every builtin discoverable by revision and every individual package readable without raising budgets', () => {
-    const catalog = composeSkillCatalog(BUILTIN_ASSISTANT_SKILLS);
-    expect(catalog).toHaveLength(skills.length);
-    for (const item of skills) {
-      const entry = catalog.find(row => row.id === item.id)!;
-      expect(entry.builtinRevision, item.id).toBe(item.source?.revision);
-      expect(entry.prompt, item.id).toBeUndefined();
-      expect(entry.resources, item.id).toBeUndefined();
-      expect(skillRuntimeInstructions(item).length, item.id).toBeLessThanOrEqual(12000);
-      const resources = collectSkillResources(item);
-      for (const file of item.files || []) {
-        expect(resources.find(resource => resource.path === file.path)?.content, `${item.id}/${file.path}`).toBe(file.content.trim());
-      }
-    }
-  });
-});
-
-const creations = BUILTIN_ASSISTANT_SKILLS.filter(item => item.meta?.kind === 'creation');
-describe('Beike creation workflow integration', () => {
-  it('retains creation purpose across export/import without consuming discovery slots', () => {
-    expect(creations).toHaveLength(4);
-    const discovery = composeSkillCatalog(BUILTIN_ASSISTANT_SKILLS);
-    for (const item of creations) {
-      expect(parseSkillFileContent(item.markdownDoc!, 'SKILL.md').skill.meta?.kind).toBe('creation');
-      expect(discovery.some(entry => entry.id === item.id)).toBe(false);
-      expect(item.source?.kind).toBe('local');
-      const runtime = composeSkillRuntime(item)!;
-      expect(runtime.systemPrompt).toContain(item.prompt);
-      expect(runtime.systemPrompt.length).toBeLessThanOrEqual(12000);
-      expect(runtime.allowedTools?.every(name => OPENAI_TOOLS.some(tool => tool.function.name === name))).toBe(true);
-      expect(runtime.allowedTools).not.toContain('trigger_generate_batch');
-    }
-  });
-  it('keeps video extraction tools enabled when the user explicitly selects the extraction workflow', () => {
-    const item = creations.find(row => row.id === 'beike-prompt-extraction')!;
-    const messages = [{ role: 'user', content: '提取这个视频的提示词', attachments: [{ type: 'video' }] }];
-    expect(prepareAgentMediaRequest(messages, item.id).enableAgentTools).toBe(true);
-    expect(composeSkillRuntime(item)?.allowedTools).toEqual(expect.arrayContaining(['inspect_video_media', 'extract_video_storyboard', 'extract_video_detailed_frames']));
+describe('内置创作技能', () => {
+  it('仅发布人物三视图，按原始指令和参考文件运行', () => {
+    expect(BUILTIN_ASSISTANT_SKILLS.map(item => item.id)).toEqual(['beike-character-three-view']);
+    const [item] = BUILTIN_ASSISTANT_SKILLS;
+    const parsed = parseSkillFileContent(item.markdownDoc!, 'SKILL.md').skill;
+    expect(parsed.meta?.kind).toBe('creation');
+    expect(parsed.prompt).toBe(item.prompt);
+    expect(item.source?.kind).toBe('local');
+    expect(item.source?.files['SKILL.md']).toMatch(/^[a-f0-9]{64}$/);
+    expect(composeSkillCatalog(BUILTIN_ASSISTANT_SKILLS)).toEqual([]);
+    const runtime = composeSkillRuntime(item)!;
+    expect(runtime.systemPrompt).toContain(item.prompt);
+    expect(runtime.systemPrompt.length).toBeLessThanOrEqual(12000);
+    expect(runtime.allowedTools).toContain('read_skill_file');
+    expect(runtime.allowedTools).not.toContain('trigger_generate_batch');
+    expect(runtime.allowedTools?.every(name => OPENAI_TOOLS.some(tool => tool.function.name === name))).toBe(true);
+    expect(collectSkillResources(item).map(file => file.path)).toContain('references/style-profiles.md');
   });
 });
 
 const baseSkill: AssistantSkill = { id: 'user', name: '视频技能', prompt: '完整正文', description: '任务描述' };
 
 describe('runtime skills and creation templates', () => {
-  it('keeps explicit creation workflows out of automatic runtime discovery', () => {
-    expect(BUILTIN_AGENT_RUNTIME_SKILLS).toHaveLength(10);
-    expect(BUILTIN_AGENT_RUNTIME_SKILLS.every(item => item.meta?.kind === 'agent')).toBe(true);
-    expect(BUILTIN_ASSISTANT_SKILLS.filter(item => resolveSkillKind(item) === 'creation')).toHaveLength(4);
-    expect(composeSkillCatalog(BUILTIN_ASSISTANT_SKILLS).map(item => item.id)).toEqual(BUILTIN_AGENT_RUNTIME_SKILLS.map(item => item.id));
-  });
   it('does not discover templates automatically, but preserves explicit use and supporting files', () => {
     const creation: AssistantSkill = { ...baseSkill, meta: { kind: 'creation', genres: ['视频'], tags: [] }, files: [{ path: 'shots.md', content: '分镜正文' }] };
     expect(composeSkillCatalog([creation, { ...baseSkill, id: 'runtime' }]).map(item => item.id)).toEqual(['runtime']);

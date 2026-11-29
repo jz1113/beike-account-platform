@@ -70,7 +70,7 @@ func TestVideoSubmissionConcurrentClaimAndConflict(t *testing.T) {
 	var cfg config.Config
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := calls.Add(1)
-		row, err := lookupVideoSubmission(cfg, r, "concurrent")
+		row, err := lookupVideoSubmission(r.Context(), cfg, "concurrent")
 		if err != nil || !row.found || !imageTaskStillSubmitting(row.taskID) {
 			t.Errorf("receipt must be persisted before upstream request: %+v %v", row, err)
 		}

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/gateway"
@@ -57,15 +58,17 @@ func serveWanbangProbe(w http.ResponseWriter, r *http.Request, payload map[strin
 		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"error": "请先在输入框中填入万邦 API Key 与 API Secret 后再测试"})
 		return
 	}
+	started := time.Now()
 	ok, quota, message := probeWanbang(r.Context(), client, key, secret, []string{
 		"https://api-gw.onebound.cn/taobao/item_get/?num_iid=520813250866&cache=yes&is_promotion=1",
 		"https://api-gw.onebound.cn/jd/item_get_pro/?num_iid=10057467958584&cache=yes&watermark=1",
 	})
+	latency := time.Since(started).Milliseconds()
 	if !ok {
-		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": message, "latencyMs": 0})
+		httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": message, "latencyMs": latency})
 		return
 	}
-	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "type": "wanbang", "latencyMs": 0, "quotaInfo": quota, "message": "万邦电商采集接口连通正常！响应延迟 0ms" + quota})
+	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "type": "wanbang", "latencyMs": latency, "quotaInfo": quota, "message": "万邦电商采集接口连通正常" + quota})
 }
 
 func serveModelProbe(w http.ResponseWriter, r *http.Request, cfg config.Config, payload map[string]any, client *http.Client) {

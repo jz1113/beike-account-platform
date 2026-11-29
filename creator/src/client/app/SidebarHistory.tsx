@@ -224,6 +224,7 @@ export function SidebarHistory({
         createPortal(
           <div
             ref={menuRef}
+            data-history-overlay
             role="dialog"
             aria-label={t('sidebar.history.actions')}
             tabIndex={-1}
@@ -272,7 +273,7 @@ export function SidebarHistory({
 
       {deleteTarget &&
         createPortal(
-          <div className="fixed inset-0 z-[250] flex items-center justify-center bg-black/40 p-4" onClick={() => setDeleteTarget(null)}>
+          <div data-history-overlay className="fixed inset-0 z-[250] flex items-center justify-center bg-black/40 p-4" onClick={() => setDeleteTarget(null)}>
             <div
               ref={deleteRef}
               className="relative w-full max-w-[440px] rounded-3xl border border-slate-100 bg-white p-6 shadow-2xl dark:border-white/[0.08] dark:bg-[#1B1B1E]"

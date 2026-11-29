@@ -1,42 +1,39 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useSyncExternalStore } from 'react';
 
-/** 解析后的实际明暗模式（用于 DOM / antd 算法） */
 export type UnifiedThemeMode = 'light' | 'dark';
-/** 用户存储的主题偏好：支持跟随系统 */
 export type UnifiedThemePreference = UnifiedThemeMode | 'system';
 
 export const UNIFIED_THEME_STORAGE_KEY = 'beike_agi_theme';
 export const UNIFIED_THEME_CHANGE_EVENT = 'beike:theme-change';
-
 const DARK_MEDIA_QUERY = '(prefers-color-scheme: dark)';
 
-function systemPrefersDark(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return false;
-  }
-  try {
-    return window.matchMedia(DARK_MEDIA_QUERY).matches;
-  } catch {
-    return false;
-  }
-}
+// 浏览器拒绝写入存储时，本页仍可切换主题。
+let sessionPreference: UnifiedThemePreference | undefined;
 
-/** 读取 localStorage 中存储的偏好；空值/异常值按浅色处理（与 theme-init.js 保持一致） */
 export function readUnifiedThemePreference(): UnifiedThemePreference {
-  if (typeof window === 'undefined') return 'light';
+  if (sessionPreference) return sessionPreference;
   try {
-    const saved = window.localStorage.getItem(UNIFIED_THEME_STORAGE_KEY);
+    const saved = (window.localStorage.getItem(UNIFIED_THEME_STORAGE_KEY) ?? window.localStorage.getItem('beike_theme'));
     if (saved === 'dark' || saved === 'system') return saved;
   } catch {
-    /* 忽略无存储权限 */
+    /* 服务端或无存储权限时使用默认主题 */
   }
   return 'light';
+}
+
+function getSystemMedia() {
+  try {
+    return window.matchMedia(DARK_MEDIA_QUERY);
+  } catch {
+    return undefined;
+  }
 }
 
 export function resolveUnifiedTheme(
   preference: UnifiedThemePreference,
 ): UnifiedThemeMode {
-  if (preference === 'system') return systemPrefersDark() ? 'dark' : 'light';
+  if (preference === 'system')
+    return getSystemMedia()?.matches ? 'dark' : 'light';
   return preference;
 }
 
@@ -48,121 +45,117 @@ export function getUnifiedIsDark(): boolean {
   return readUnifiedTheme() === 'dark';
 }
 
+let restoreShellMotionFrame = 0;
+
 export function applyUnifiedThemeToDom(mode: UnifiedThemeMode): void {
   if (typeof document === 'undefined') return;
+  const root = document.documentElement;
   const isDark = mode === 'dark';
-  document.documentElement.classList.toggle('dark', isDark);
-  document.documentElement.style.colorScheme = isDark ? 'dark' : 'light';
-  document.documentElement.style.backgroundColor = isDark
-    ? '#121214'
-    : '#f8fafc';
-  const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) {
-    meta.setAttribute('content', isDark ? '#121214' : '#f8fafc');
+  const color = isDark ? '#121214' : '#f8fafc';
+  if (root.classList.contains('dark') !== isDark) {
+    // 让嵌套菜单和顶栏在同一帧换色，下一次绘制后恢复正常的悬停、折叠动效。
+    root.dataset.switchingShellTheme = '';
+    window.cancelAnimationFrame(restoreShellMotionFrame);
+    restoreShellMotionFrame = window.requestAnimationFrame(() => {
+      restoreShellMotionFrame = window.requestAnimationFrame(() => {
+        delete root.dataset.switchingShellTheme;
+        restoreShellMotionFrame = 0;
+      });
+    });
   }
+  root.classList.toggle('dark', isDark);
+  root.style.colorScheme = mode;
+  root.style.backgroundColor = color;
+  document
+    .querySelector('meta[name="theme-color"]')
+    ?.setAttribute('content', color);
 }
 
-/**
- * 写入主题偏好。传入 'system' 时存储 'system'（不会被解析后的 light/dark 覆写），
- * 并立即按系统当前明暗应用到 DOM。
- */
 export function setUnifiedTheme(preference: UnifiedThemePreference): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(UNIFIED_THEME_STORAGE_KEY, preference);
+    sessionPreference = undefined;
   } catch {
-    /* 忽略存储写入异常 */
+    sessionPreference = preference;
   }
   applyUnifiedThemeToDom(resolveUnifiedTheme(preference));
   window.dispatchEvent(
-    new CustomEvent<UnifiedThemePreference>(UNIFIED_THEME_CHANGE_EVENT, {
-      detail: preference,
-    }),
+    new CustomEvent(UNIFIED_THEME_CHANGE_EVENT, { detail: preference }),
   );
 }
 
-/** 切换明暗：以当前实际明暗为基准翻转，并存储为显式 light/dark */
 export function toggleUnifiedTheme(): UnifiedThemeMode {
-  const next: UnifiedThemeMode = getUnifiedIsDark() ? 'light' : 'dark';
+  const next = getUnifiedIsDark() ? 'light' : 'dark';
   setUnifiedTheme(next);
   return next;
 }
 
-export function useUnifiedTheme() {
-  const [preference, setPreference] = useState<UnifiedThemePreference>(() =>
-    readUnifiedThemePreference(),
-  );
-  const [themeMode, setThemeMode] = useState<UnifiedThemeMode>(() =>
-    readUnifiedTheme(),
-  );
+// 管理壳层、账号菜单与独立挂载的通知/弹窗共享同一组浏览器监听。
+const listeners = new Set<() => void>();
+let stopListening: (() => void) | undefined;
 
-  useEffect(() => {
-    const sync = () => {
-      const nextPreference = readUnifiedThemePreference();
-      const resolved = resolveUnifiedTheme(nextPreference);
-      applyUnifiedThemeToDom(resolved);
-      setPreference(nextPreference);
-      setThemeMode(resolved);
-    };
-    sync();
-
-    const onStorage = (event: StorageEvent) => {
-      if (!event.key || event.key === UNIFIED_THEME_STORAGE_KEY) {
-        sync();
-      }
-    };
-    const onThemeEvent = () => sync();
-
-    // 跟随系统：仅当偏好为 system 时响应系统明暗变化，且不改写 localStorage
-    let mql: MediaQueryList | null = null;
-    const onSystemChange = () => {
-      if (readUnifiedThemePreference() === 'system') sync();
-    };
-    if (typeof window.matchMedia === 'function') {
-      try {
-        mql = window.matchMedia(DARK_MEDIA_QUERY);
-        if (typeof mql.addEventListener === 'function') {
-          mql.addEventListener('change', onSystemChange);
-        } else if (typeof mql.addListener === 'function') {
-          mql.addListener(onSystemChange);
-        }
-      } catch {
-        mql = null;
-      }
+function listenForThemeChanges() {
+  const sync = () => {
+    applyUnifiedThemeToDom(readUnifiedTheme());
+    for (const listener of listeners) listener();
+  };
+  const onStorage = (event: StorageEvent) => {
+    if (event.key === null || event.key === UNIFIED_THEME_STORAGE_KEY) {
+      sessionPreference = undefined;
+      sync();
     }
+  };
+  const onSystemChange = () => {
+    if (readUnifiedThemePreference() === 'system') sync();
+  };
+  const media = getSystemMedia();
+  if (media?.addEventListener) media.addEventListener('change', onSystemChange);
+  else media?.addListener(onSystemChange);
 
-    window.addEventListener('storage', onStorage);
-    window.addEventListener('pageshow', sync);
-    window.addEventListener('focus', sync);
-    window.addEventListener(UNIFIED_THEME_CHANGE_EVENT, onThemeEvent);
-    return () => {
-      window.removeEventListener('storage', onStorage);
-      window.removeEventListener('pageshow', sync);
-      window.removeEventListener('focus', sync);
-      window.removeEventListener(UNIFIED_THEME_CHANGE_EVENT, onThemeEvent);
-      if (mql) {
-        if (typeof mql.removeEventListener === 'function') {
-          mql.removeEventListener('change', onSystemChange);
-        } else if (typeof mql.removeListener === 'function') {
-          mql.removeListener(onSystemChange);
-        }
-      }
-    };
-  }, []);
+  window.addEventListener('storage', onStorage);
+  window.addEventListener('pageshow', sync);
+  window.addEventListener('focus', sync);
+  window.addEventListener(UNIFIED_THEME_CHANGE_EVENT, sync);
+  sync();
 
-  const setMode = useCallback((next: UnifiedThemePreference) => {
-    setUnifiedTheme(next);
-  }, []);
+  return () => {
+    if (media?.removeEventListener)
+      media.removeEventListener('change', onSystemChange);
+    else media?.removeListener(onSystemChange);
+    window.removeEventListener('storage', onStorage);
+    window.removeEventListener('pageshow', sync);
+    window.removeEventListener('focus', sync);
+    window.removeEventListener(UNIFIED_THEME_CHANGE_EVENT, sync);
+  };
+}
 
-  const toggle = useCallback(() => toggleUnifiedTheme(), []);
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  if (listeners.size === 1) stopListening = listenForThemeChanges();
+  return () => {
+    listeners.delete(listener);
+    if (!listeners.size) {
+      stopListening?.();
+      stopListening = undefined;
+    }
+  };
+}
 
+const serverTheme = () => 'light' as const;
+
+export function useUnifiedTheme() {
+  const preference = useSyncExternalStore(
+    subscribe,
+    readUnifiedThemePreference,
+    serverTheme,
+  );
+  const theme = useSyncExternalStore(subscribe, readUnifiedTheme, serverTheme);
   return {
-    /** 解析后的实际明暗（向后兼容：仍为 'light' | 'dark'） */
-    theme: themeMode,
-    /** 存储的偏好：'light' | 'dark' | 'system' */
+    theme,
     preference,
-    isDark: themeMode === 'dark',
-    setTheme: setMode,
-    toggleTheme: toggle,
+    isDark: theme === 'dark',
+    setTheme: setUnifiedTheme,
+    toggleTheme: toggleUnifiedTheme,
   };
 }

@@ -3,7 +3,7 @@ import type { StudioScene } from './types';
 import { isCanvasLocalTool, isCanvasPriorityTool } from "./canvasNodeDefaults";
 import { studioNodeKind, studioNodeMedia } from "./studioConnections";
 import type { CanvasNode } from '@client/features/canvas/model/types';
-import { asRecord, asText, stripStudioPrefix } from './studioNodeValues';
+import { asRecord, asText } from './studioNodeValues';
 
 type StudioNode = StudioScene['nodes'][number];
 
@@ -17,9 +17,6 @@ export function canvasNodeToStudioNode(node: CanvasNode, previous?: StudioNode):
   const settings: Record<string, unknown> = { ...asRecord(raw.settings) };
   const previousVideo = (raw.type === 'video-input' || raw.type === 'input-image') && studioNodeKind(raw) === 'video'
     ? studioNodeMedia(raw) : undefined;
-  settings.beikeCoverSourceUrl = node.coverSourceUrl;
-  settings.beikeCoverPromptOperationId = node.coverPromptOperationId;
-  settings.beikeSingleCoverInputKey = node.coverPromptInputKey;
   settings.beikeOriginalFileName = node.originalFileName;
   Object.assign(raw, {
     id: node.id,
@@ -127,49 +124,18 @@ export function canvasNodeToStudioNode(node: CanvasNode, previous?: StudioNode):
     if (raw.type === 'custom-agent' || (!previous && !node.studioRaw)) {
       raw.type = 'text-node';
     }
-    if (node.studioSubType === 'cover-prompt-writer') {
-      settings.beikeCoverPromptWriter = true;
-      if (node.status === 'success' && !node.textRecoveryRequired) delete settings.beikeTextRunError;
-    }
-    if (node.studioSubType === 'video-prompt-optimizer') {
-      settings.beikePromptCompiler = true;
-      settings.beikeScriptOnly ??= false;
-      settings.textNodeComposerOpen = true;
-      if (node.drawing) {
-        const previousDrawing = asRecord(settings.beikeCompilerDrawing);
-        settings.beikeCompilerDrawing = node.drawing;
-        if (settings.beikeScriptOnly === true) {
-          const { aspect, quality, duration, audio, model } = node.drawing;
-          if (model?.startsWith('beike:video:') && model !== previousDrawing.model) settings.model = model;
-          if (aspect && aspect !== previousDrawing.aspect) settings.ratio = aspect;
-          if (quality && quality !== previousDrawing.quality) settings.resolution = quality;
-          if (duration && duration !== previousDrawing.duration) {
-            settings.duration = `${duration}s`;
-            settings.beikeCompilerDurationEdited = true;
-          }
-          if (typeof audio === 'boolean' && audio !== previousDrawing.audio) settings.beikeVideoAudio = audio;
-        }
-      }
-      if (node.promptOptimization) raw.beikePromptOptimization = node.promptOptimization;
-    }
     if (node.status !== 'error') {
       const body = node.content ?? '';
       raw.content = body;
       settings.text = body;
       if (settings.beikeTextResultRequired) settings.textNodeDisplayText = body;
     }
-    if (settings.beikePromptCompiler && settings.beikeScriptOnly === true) {
-      // The template owns the segment selector. The canvas textarea only stores extra directions.
-      if (node.textPrompt !== undefined) settings.textNodeDraftPrompt = node.textPrompt;
-      else if (settings.textNodeDraftPrompt === raw.prompt) delete settings.textNodeDraftPrompt;
-    } else if (node.textPrompt !== undefined) {
+    if (node.textPrompt !== undefined) {
       raw.prompt = node.textPrompt;
       settings.textNodeDraftPrompt = node.textPrompt;
     }
     if (node.textModel) {
-      settings.textNodeChatModel = settings.beikePromptCompiler
-        ? `beike:chat:${stripStudioPrefix(node.textModel)}`
-        : node.textModel;
+      settings.textNodeChatModel = node.textModel;
     }
     settings.beikeTextHtml = node.textHtml;
     settings.textNodeBackgroundColor = node.textBackground;
@@ -201,14 +167,10 @@ export function canvasNodeToStudioNode(node: CanvasNode, previous?: StudioNode):
       if (node.drawing.aspect) settings.ratio = node.drawing.aspect;
       if (node.drawing.count) settings.batchCount = node.drawing.count;
       if (isVideo) {
-        if (settings.beikeCompilerSource && node.drawing.videoModelOverride) {
-          settings.beikeVideoModelOverride = `beike:video:${stripStudioPrefix(node.drawing.videoModelOverride)}`;
-        }
         if (node.drawing.quality) settings.resolution = node.drawing.quality;
         if (node.drawing.duration) settings.duration = `${node.drawing.duration}s`;
         if (node.drawing.refMode) settings.beikeVideoMode = node.drawing.refMode;
         if (typeof node.drawing.audio === 'boolean') settings.beikeVideoAudio = node.drawing.audio;
-        if (typeof node.drawing.optimizePrompt === 'boolean') settings.beikeOptimizePrompt = node.drawing.optimizePrompt;
       } else if (node.drawing.quality) {
         settings.gptImageQuality = node.drawing.quality;
       }

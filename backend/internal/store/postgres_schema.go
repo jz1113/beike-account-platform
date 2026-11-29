@@ -363,8 +363,7 @@ CREATE TABLE IF NOT EXISTS quark_authorizations (
 	customer_level TEXT NOT NULL DEFAULT '',
 	account_level TEXT NOT NULL DEFAULT '',
 	account_level_manual BIGINT NOT NULL DEFAULT 0,
-	screenshot_url TEXT NOT NULL DEFAULT '',
-	audit_status TEXT NOT NULL DEFAULT 'approved',
+		audit_status TEXT NOT NULL DEFAULT 'approved',
 	audit_note TEXT NOT NULL DEFAULT '',
 	source TEXT NOT NULL DEFAULT 'SUPPLIER',
 	created_at BIGINT NOT NULL,
@@ -732,9 +731,11 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
 	poll_count BIGINT NOT NULL DEFAULT 0,
 	last_polled_at BIGINT NOT NULL DEFAULT 0,
 	created_by TEXT NOT NULL DEFAULT '',
+	owner_subject TEXT NOT NULL DEFAULT '',
 	created_at BIGINT NOT NULL DEFAULT 0,
 	updated_at BIGINT NOT NULL DEFAULT 0
 );
+ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS owner_subject TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_status_poll ON ai_tasks(status, last_polled_at);
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_created ON ai_tasks(created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_upstream ON ai_tasks(upstream_task_id);
@@ -826,7 +827,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_books_name_author_uniq ON books (LOWER(TRI
 `
 
 func (s *Store) migratePostgres() error {
-	if _, err := s.db.Exec(postgresSchemaSQL); err != nil {
+	if _, err := s.db.Exec(postgresSchemaSQL + handoffTicketSchema); err != nil {
 		return err
 	}
 	s.addColumnIfMissing("quark_orgs", "ai_budget_micros BIGINT NOT NULL DEFAULT 0")

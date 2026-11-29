@@ -100,10 +100,10 @@ func TestTextProtocolResolution(t *testing.T) {
 		}
 	}
 	ctx := WithTextProtocol(context.Background(), "openai")
-	if got := TextProtocol(ctx, "claude-5.5-haiku"); got != "openai" {
+	if got := TextProtocolForBase(ctx, "claude-5.5-haiku", ""); got != "openai" {
 		t.Fatal(got)
 	}
-	if got := TextProtocol(WithTextProtocol(ctx, "auto"), "claude-5.5-haiku"); got != "anthropic" {
+	if got := TextProtocolForBase(WithTextProtocol(ctx, "auto"), "claude-5.5-haiku", ""); got != "anthropic" {
 		t.Fatal(got)
 	}
 	if got := TextProtocolForBase(WithTextProtocol(ctx, "auto"), "gemini-2.5-flash", "https://api.openai.com"); got != "gemini" {

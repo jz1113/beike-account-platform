@@ -7,7 +7,7 @@ import {
 } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { history, useAccess, useModel } from '@umijs/max';
+import { history, useAccess, useLocation, useModel } from '@umijs/max';
 import {
   App,
   Button,
@@ -25,8 +25,10 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import React, { useMemo, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { QuarkGroup } from '@/services/novel/types';
+import { adminApi } from '@/services/manage/admin';
+import { governanceApi } from '@/services/manage/governance';
+import { quarkApi } from '@/services/manage/quark';
+import type { QuarkGroup } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   BIZ_SCOPE_ORDER,
@@ -54,6 +56,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
   const { message } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
+  const location = useLocation();
   const { initialState } = useModel('@@initialState');
   const currentUser = initialState?.currentUser as
     | (API.CurrentUser & {
@@ -85,10 +88,22 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
     return SUPPLIER_DEPT_ORDER.filter((d) => set.has(d));
   }, [allowedProjects]);
 
-  const [deptFilter, setDeptFilter] = useState<SupplierDeptKey | 'all'>('all');
-  const [projFilter, setProjFilter] = useState<ConcreteGovernanceBiz | 'all'>(
-    'all',
-  );
+  const params = new URLSearchParams(location.search);
+  const bizParam = params.get('biz');
+  const projFilter = allowedProjects.find((p) => p === bizParam) ?? 'all';
+  const deptParam = params.get('dept');
+  const projectDept = projFilter === 'all' ? undefined : BIZ_SCOPE_META[projFilter].deptKey;
+  const permittedDept = allowedDepts.find((dept) => dept === deptParam);
+  const deptFilter = deptParam === 'all' ? 'all' : projectDept ?? permittedDept ?? 'all';
+  const changeScope = (dept: SupplierDeptKey | 'all', project: ConcreteGovernanceBiz | 'all') => {
+    if (dept === deptFilter && project === projFilter) return;
+    const next = new URLSearchParams(location.search);
+    if (project === 'all') next.delete('biz');
+    else next.set('biz', project);
+    if (dept === 'all' && project === 'all') next.delete('dept');
+    else next.set('dept', dept);
+    history.push({ pathname: location.pathname, search: next.toString(), hash: location.hash });
+  };
   const [orgKeyword, setOrgKeyword] = useState<string>('');
   const [orgStatusFilter, setOrgStatusFilter] = useState<
     'ALL' | 'ACTIVE' | 'INACTIVE'
@@ -112,8 +127,8 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
 
   // 超管走全平台聚合接口；非超管按自身授权项目聚合（支持一机构多业务）
   const { data: overview, isLoading: overviewLoading } = useQuery({
-    queryKey: ['admin-suppliers-overview'],
-    queryFn: () => novelApi.getAdminSuppliersOverview(),
+    queryKey: ['admin-suppliers-overview', 'organizations', currentUser?.userid],
+    queryFn: ({ signal }) => adminApi.getAdminSupplierDirectory(signal),
     enabled: isAdmin,
   });
 
@@ -121,10 +136,10 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
     queryKey: ['gov-orgs-quark'],
     queryFn: async () => {
       const [orgs, groups, members, analytics] = await Promise.all([
-        novelApi.listQuarkOrgs(),
-        novelApi.listQuarkGroups(),
-        novelApi.listQuarkOrgUsers(),
-        novelApi.getQuarkDashboardAnalytics().catch(() => null),
+        quarkApi.listQuarkOrgs(),
+        quarkApi.listQuarkGroups(),
+        quarkApi.listQuarkOrgUsers(),
+        quarkApi.getQuarkDashboardAnalytics().catch(() => null),
       ]);
       return { orgs, groups, members, analytics };
     },
@@ -137,9 +152,9 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
       const results = await Promise.all(
         nonQuarkProjects.map(async (biz) => {
           const [orgs, groups, dash] = await Promise.all([
-            novelApi.listBizSuppliers(biz),
-            novelApi.listBizGroups(biz),
-            novelApi.getBizDashboard(biz).catch(() => null),
+            governanceApi.listBizSuppliers(biz),
+            governanceApi.listBizGroups(biz),
+            governanceApi.getBizDashboard(biz).catch(() => null),
           ]);
           return { biz, orgs, groups, dash };
         }),
@@ -443,11 +458,8 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
               key={pk}
               bizLine={pk}
               onClick={
-                allowedProjects.length > 1
-                  ? () => {
-                      setDeptFilter(BIZ_SCOPE_META[pk].deptKey);
-                      setProjFilter(pk);
-                    }
+                allowedProjects.length > 1 && allowedProjects.includes(pk)
+                  ? () => changeScope(BIZ_SCOPE_META[pk].deptKey, pk)
                   : undefined
               }
             />
@@ -484,7 +496,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
             <Text
               style={{
                 fontSize: 12,
-                color: org.active ? '#16a34a' : '#94a3b8',
+                color: org.active ? 'var(--ant-green-8)' : 'var(--ant-color-text-secondary)',
               }}
             >
               {org.active ? '合作中' : '停用'}
@@ -521,7 +533,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                 >
                   <span>{g.name}</span>
                   <EditOutlined
-                    style={{ color: '#64748b', cursor: 'pointer' }}
+                    style={{ color: 'var(--ant-color-text-secondary)', cursor: 'pointer' }}
                     onClick={() => {
                       setEditingGroup(g);
                       setPresetOrgId(g.orgId);
@@ -541,7 +553,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                     }}
                   >
                     <DeleteOutlined
-                      style={{ color: '#ff4d4f', cursor: 'pointer' }}
+                      style={{ color: 'var(--ant-red-7)', cursor: 'pointer' }}
                     />
                   </Popconfirm>
                 </Tag>
@@ -612,7 +624,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
           gap={6}
           style={{ fontVariantNumeric: 'tabular-nums' }}
         >
-          <Text style={{ color: '#16a34a', fontWeight: 600 }}>
+          <Text style={{ color: 'var(--ant-green-8)', fontWeight: 600 }}>
             {org.totalApproved.toLocaleString()}
           </Text>
           {org.pendingReview > 0 && (
@@ -633,7 +645,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                   org.allowedProjects.includes('quark_account') &&
                   access.canQuarkInternalAudit
                 ) {
-                  history.push(`/ali/quark/review?orgId=${org.id}`);
+                  history.push(`/quark/review?orgId=${org.id}`);
                 }
               }}
             >
@@ -654,7 +666,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
           gap={4}
           style={{ fontVariantNumeric: 'tabular-nums' }}
         >
-          <Text strong style={{ color: '#16a34a' }}>
+          <Text strong style={{ color: 'var(--ant-green-8)' }}>
             {org.totalOnline.toLocaleString()}
           </Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
@@ -691,7 +703,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
             <Text strong>{budget.toFixed(1)}</Text>
             <Text type="secondary" style={{ fontSize: 11.5 }}>
               已划拨 {allocated.toFixed(1)} · 剩余{' '}
-              <span style={{ color: remaining <= 0 ? '#ff4d4f' : '#16a34a' }}>
+              <span style={{ color: remaining <= 0 ? 'var(--ant-red-7)' : 'var(--ant-green-8)' }}>
                 {remaining.toFixed(1)}
               </span>
             </Text>
@@ -735,7 +747,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                 await refreshAll();
               }}
             >
-              <a style={{ color: '#ff4d4f' }}>删除</a>
+              <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
             </Popconfirm>
           )}
         </Flex>
@@ -766,13 +778,11 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
             >
               <Space wrap size={8}>
                 {!isSupplier && allowedDepts.length > 1 && (
-                  <Select
+                  <Select<SupplierDeptKey | 'all'>
+                    aria-label="筛选机构业务线"
                     style={{ width: 138 }}
                     value={deptFilter}
-                    onChange={(v) => {
-                      setDeptFilter(v);
-                      setProjFilter('all');
-                    }}
+                    onChange={(v) => changeScope(v, 'all')}
                     options={[
                       { label: '全部业务线', value: 'all' },
                       ...allowedDepts.map((dk) => ({
@@ -789,10 +799,11 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                 )}
 
                 {!isSupplier && availableProjectOptions.length > 1 && (
-                  <Select
+                  <Select<ConcreteGovernanceBiz | 'all'>
+                    aria-label="筛选机构子项目"
                     style={{ width: 145 }}
                     value={projFilter}
-                    onChange={setProjFilter}
+                    onChange={(v) => changeScope(deptFilter, v)}
                     options={[
                       { label: '全部子项目', value: 'all' },
                       ...availableProjectOptions,
@@ -814,7 +825,7 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                 <Input
                   style={{ width: 215 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
                   placeholder="搜索机构名称 / 二级小组"
                   value={orgKeyword}
                   onChange={(e) => setOrgKeyword(e.target.value)}

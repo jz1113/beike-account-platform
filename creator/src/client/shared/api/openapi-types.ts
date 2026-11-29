@@ -453,6 +453,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/redeem-batches/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description 删除批次及未兑换卡密，保留已兑换积分和核销记录。 */
+        delete: operations["delete_api_admin_redeem_batches_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/redeem-batches/{id}/status": {
         parameters: {
             query?: never;
@@ -463,54 +480,6 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["post_api_admin_redeem_batches_id_status"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/system/auth-policy": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_api_admin_system_auth_policy"];
-        put: operations["put_api_admin_system_auth_policy"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/system/smtp": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_api_admin_system_smtp"];
-        put: operations["put_api_admin_system_smtp"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/admin/system/smtp/test": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["post_api_admin_system_smtp_test"];
         delete?: never;
         options?: never;
         head?: never;
@@ -805,38 +774,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/auth/email/send-code": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["post_api_auth_email_send_code"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/login/code": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["post_api_auth_login_code"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/auth/login/password": {
         parameters: {
             query?: never;
@@ -879,38 +816,6 @@ export interface paths {
         get: operations["get_api_auth_me"];
         put?: never;
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/password/reset": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["post_api_auth_password_reset"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/auth/register": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        post: operations["post_api_auth_register"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1647,35 +1552,29 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        AuthEmailCodeRequest: {
-            email: string;
-            /** @enum {string} */
-            purpose: "register" | "login" | "reset";
-        };
-        AuthCodeLoginRequest: {
-            email: string;
-            code: string;
-        };
         AuthPasswordLoginRequest: {
-            email: string;
             password: string;
-        };
-        AuthRegistrationPolicy: {
-            requireEmailCodeOnRegister: boolean;
-            smtpConfigured: boolean;
-            allowPublicRegister?: boolean;
-            requireMembershipForByok?: boolean;
-        };
+        } & ({
+            /** @description 现有账号的登录标识 */
+            account: string;
+        } | {
+            /** @description 兼容旧客户端的登录字段 */
+            email: string;
+        } | {
+            /** @description 兼容旧客户端的登录字段 */
+            username: string;
+        });
         AuthAnonymous: {
+            enterpriseMode?: boolean;
             /** @enum {boolean} */
             success: true;
             /** @enum {boolean} */
             authenticated: false;
             /** @enum {object|null} */
             user: never | null;
-            authPolicy: components["schemas"]["AuthRegistrationPolicy"];
         };
         AuthSignedIn: {
+            enterpriseMode?: boolean;
             /** @enum {boolean} */
             success: true;
             /** @enum {boolean} */
@@ -1691,7 +1590,6 @@ export interface components {
                 createdAt: string;
             };
             quota: components["schemas"]["AuthKeyQuota"];
-            authPolicy?: components["schemas"]["AuthRegistrationPolicy"];
         };
         AuthKeyQuota: {
             hasActiveKey: boolean;
@@ -1905,15 +1803,6 @@ export interface components {
         AdminIdentity: {
             username: string;
             expiresAt: string;
-        };
-        SMTPConfig: {
-            smtpHost: string;
-            smtpPort: number;
-            smtpSecure: string;
-            smtpUser: string;
-            smtpFrom: string;
-            hasPassword: boolean;
-            source: string;
         };
         RelayChannelRecord: {
             id: string;
@@ -2979,7 +2868,7 @@ export interface components {
                 "application/json": components["schemas"]["AuthSignedIn"];
             };
         };
-        /** @description 参数、凭证、账号状态、发信或存储错误 */
+        /** @description 参数、凭证、账号状态或存储错误 */
         AuthError: {
             headers: {
                 [name: string]: unknown;
@@ -2990,7 +2879,6 @@ export interface components {
                     success: false;
                     error: string;
                     code?: string;
-                    authPolicy?: components["schemas"]["AuthRegistrationPolicy"];
                     retryAfterSec?: number;
                     remainingAttempts?: number;
                 };
@@ -4867,6 +4755,55 @@ export interface operations {
             };
         };
     };
+    delete_api_admin_redeem_batches_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 卡密批次已删除 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationSuccess"];
+                };
+            };
+            /** @description 管理员会话无效 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 批次不存在或已删除 */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 删除批次失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+        };
+    };
     post_api_admin_redeem_batches_id_status: {
         parameters: {
             query?: never;
@@ -4927,278 +4864,6 @@ export interface operations {
             };
             /** @description 更新失败 */
             500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-        };
-    };
-    get_api_admin_system_auth_policy: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 用户注册邮箱验证策略 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {boolean} */
-                        success: true;
-                        authPolicy: components["schemas"]["AuthRegistrationPolicy"];
-                    };
-                };
-            };
-            /** @description 会话无效或需要登录 */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 服务或存储处理失败 */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-        };
-    };
-    put_api_admin_system_auth_policy: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    requireEmailCodeOnRegister?: boolean;
-                    allowPublicRegister?: boolean;
-                    requireMembershipForByok?: boolean;
-                };
-            };
-        };
-        responses: {
-            /** @description 保存后的用户注册验证策略 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {boolean} */
-                        success: true;
-                        authPolicy: components["schemas"]["AuthRegistrationPolicy"];
-                    };
-                };
-            };
-            /** @description 请求参数无效 */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 会话无效或需要登录 */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 服务或存储处理失败 */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-        };
-    };
-    get_api_admin_system_smtp: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description 当前生效的 SMTP 配置和密码存在标记 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {boolean} */
-                        success: true;
-                        smtp: components["schemas"]["SMTPConfig"];
-                    };
-                };
-            };
-            /** @description 会话无效或需要登录 */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 服务或存储处理失败 */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-        };
-    };
-    put_api_admin_system_smtp: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    smtpHost?: string;
-                    smtpPort?: number;
-                    smtpSecure?: string;
-                    smtpUser?: string;
-                    smtpPass?: string;
-                    smtpFrom?: string;
-                    clearPassword?: boolean;
-                };
-            };
-        };
-        responses: {
-            /** @description 保存后的脱敏 SMTP 配置 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {boolean} */
-                        success: true;
-                        smtp: components["schemas"]["SMTPConfig"];
-                    };
-                };
-            };
-            /** @description 请求参数无效 */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 会话无效或需要登录 */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 服务或存储处理失败 */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-        };
-    };
-    post_api_admin_system_smtp_test: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    to: string;
-                };
-            };
-        };
-        responses: {
-            /** @description SMTP 测试邮件已投递 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {boolean} */
-                        success: true;
-                        message: string;
-                    };
-                };
-            };
-            /** @description 请求参数无效 */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 会话无效或需要登录 */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 服务或存储处理失败 */
-            500: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["OperationError"];
-                };
-            };
-            /** @description 上游服务调用失败 */
-            502: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6736,53 +6401,6 @@ export interface operations {
             };
         };
     };
-    post_api_auth_email_send_code: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AuthEmailCodeRequest"];
-            };
-        };
-        responses: {
-            /** @description 已受理请求。如邮箱符合条件且未超过投递限额，可收到验证码。返回统一的冷却时间和有效期（秒）。 */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        /** @enum {boolean} */
-                        success: true;
-                        cooldownSec: number;
-                        expiresInSec: number;
-                    };
-                };
-            };
-            default: components["responses"]["AuthError"];
-        };
-    };
-    post_api_auth_login_code: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AuthCodeLoginRequest"];
-            };
-        };
-        responses: {
-            200: components["responses"]["AuthSignedIn"];
-            default: components["responses"]["AuthError"];
-        };
-    };
     post_api_auth_login_password: {
         parameters: {
             query?: never;
@@ -6833,55 +6451,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 当前登录状态和注册策略。已登录时同时返回用户和专属 Key 额度 */
+            /** @description 当前登录状态。已登录时同时返回用户和专属 Key 额度 */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": (components["schemas"]["AuthSignedIn"] & {
-                        authPolicy: components["schemas"]["AuthRegistrationPolicy"];
-                    }) | components["schemas"]["AuthAnonymous"];
+                    "application/json": components["schemas"]["AuthSignedIn"] | components["schemas"]["AuthAnonymous"];
                 };
             };
-            default: components["responses"]["AuthError"];
-        };
-    };
-    post_api_auth_password_reset: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AuthCodeLoginRequest"] & components["schemas"]["AuthPasswordLoginRequest"];
-            };
-        };
-        responses: {
-            200: components["responses"]["AuthSignedIn"];
-            default: components["responses"]["AuthError"];
-        };
-    };
-    post_api_auth_register: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["AuthPasswordLoginRequest"] & {
-                    /** @description 开启注册邮箱验证时提供 */
-                    code?: string;
-                    nickname?: string;
-                };
-            };
-        };
-        responses: {
-            201: components["responses"]["AuthSignedIn"];
             default: components["responses"]["AuthError"];
         };
     };

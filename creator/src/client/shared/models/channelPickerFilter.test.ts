@@ -2,6 +2,7 @@ import { describe, expect, it, afterEach, vi } from 'vitest';
 import { configureBrowserRuntime } from '@client/shared/config/runtime';
 import { API_PROVIDERS_STORAGE_KEY, getModalityStorageKey, modalityPickerSelections } from '@client/shared/models/modalityPreferences';
 import { setPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
+import { pickerProviderBrands } from './providerBrands';
 import {
   ALL_PROVIDERS_CHIP,
   buildChannelPickerSummary,
@@ -17,6 +18,15 @@ afterEach(() => {
 });
 
 describe('channelPickerFilter', () => {
+  it('规范品牌拼写并保留用户命名的独立渠道', () => {
+    const brands = pickerProviderBrands(['Soon studio', 'Openai', 'Openai', '我的 OpenAI 线路']);
+    expect(brands.get('Soon studio')?.label).toBe('SoonStudio');
+    expect(brands.get('Openai')?.label).toBe('OpenAI');
+    expect(brands.get('我的 OpenAI 线路')).toEqual({ label: '我的 OpenAI 线路', logo: undefined });
+    const aliases = pickerProviderBrands(['Openai', 'OpenAI']);
+    expect([...aliases.values()].map(brand => brand.label)).toEqual(['Openai', 'OpenAI']);
+  });
+
   it.each([
     ['https://ai.comfly.org/v1/', 'Comfly'],
     ['https://another.example/v1', '全局默认'],

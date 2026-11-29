@@ -9,7 +9,6 @@ import (
 	"os"
 	"strings"
 	"sync/atomic"
-	"time"
 )
 
 type pooledConnector struct {
@@ -292,45 +291,4 @@ func leadingSQLKeyword(query string) string {
 		end++
 	}
 	return strings.ToUpper(trimmed[:end])
-}
-
-// IsSQLiteBusy 判断错误是否属于可重试的 SQLite 锁竞争或快照冲突。
-func IsSQLiteBusy(err error) bool {
-	if err == nil {
-		return false
-	}
-	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "sqlite_busy") ||
-		strings.Contains(msg, "database is locked") ||
-		strings.Contains(msg, "database table is locked") ||
-		strings.Contains(msg, "busy_snapshot")
-}
-
-// RetryBusy 对遭遇瞬时 SQLite 锁竞争的数据库操作执行有界退避重试。
-func RetryBusy(ctx context.Context, fn func() error) error {
-	var err error
-	delay := 20 * time.Millisecond
-	for attempt := 0; attempt < 8; attempt++ {
-		if err = fn(); err == nil || !IsSQLiteBusy(err) {
-			return err
-		}
-		if ctx != nil && ctx.Err() != nil {
-			return err
-		}
-		timer := time.NewTimer(delay)
-		if ctx != nil {
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return err
-			case <-timer.C:
-			}
-		} else {
-			<-timer.C
-		}
-		if delay < 200*time.Millisecond {
-			delay *= 2
-		}
-	}
-	return err
 }

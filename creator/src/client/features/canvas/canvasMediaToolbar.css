@@ -263,30 +263,3 @@ html:not(.dark) [data-tapnow-float-toolbar] button.w-10[data-toolbar-active="tru
   opacity: 0.45;
   cursor: not-allowed;
 }
-
-.beike-compiler-parameters {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0 8px;
-  font-size: 12px;
-}
-
-.beike-compiler-parameter {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 8px 0 10px;
-  border: 1px solid color-mix(in srgb, currentColor 12%, transparent);
-  border-radius: 8px;
-  background: color-mix(in srgb, currentColor 4%, transparent);
-  white-space: nowrap;
-}
-
-.beike-compiler-parameter > span {
-  opacity: 0.76;
-}
-
-/* Reference labels use the same position and treatment in every prompt editor. */

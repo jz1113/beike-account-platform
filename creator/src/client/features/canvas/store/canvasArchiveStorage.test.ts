@@ -154,27 +154,40 @@ it('does not publish the import when saving a fresh concurrent merge fails', asy
   expect(mocks.state.projects).toBe(latest);
 });
 
-it('opens a restored split cover workbook on the shared input before the next reload', async () => {
-  const { createNativeCommerceProject } = await import("../model/creativeWorkflowProjects");
-  const { readCanvasArchive } = await import("../application/canvasArchive");
-  const source = createNativeCommerceProject('poster', 'old-cover', 1);
+it('恢复旧封面时显示批量成图和提示词，并保留原工作区', async () => {
+  const { buildCanvasArchive, readCanvasArchive } = await import("../application/canvasArchive");
   const row = 'cover-12345678-1234-1234-1234-123456789abc-2-render';
-  const workbook = { name: '旧批次.xlsx', ids: [row], runId: 'old-run' };
-  source.studioScene!.nodes.push(
-    { id: 'old-cover-cover-batch', type: 'text-node', settings: { beikeCoverBatch: workbook } },
-    { id: row, type: 'gen-image', settings: { beikeLayerHidden: true } },
-  );
-  const parsed = await readCanvasArchive(new Blob([JSON.stringify(source)]));
+  const writer = row + '-writer';
+  const source: CanvasProject = { id: 'old-cover', title: '旧作品', createdAt: 1, updatedAt: 1, nodes: [],
+    nativeCommerce: { kind: 'poster', version: 1 },
+    studioScene: { nodes: [
+      { id: writer, type: 'text-node', settings: { beikeBatchCoverWriter: true, beikeLayerHidden: true, textNodeDisplayText: '已保存的设计' } },
+      { id: row, type: 'gen-image', imageUrl: 'local-asset://saved-cover', settings: { beikeLayerHidden: true } },
+      { id: 'compare', type: 'image-compare', settings: { beikeCoverStage: 'compare' } },
+      { id: 'review', type: 'preview', settings: { beikeCoverStage: 'review' } },
+      { id: 'save', type: 'local-save' },
+      { id: 'my-hidden-layer', type: 'text-node', settings: { text: '手动隐藏', beikeLayerHidden: true } },
+    ], connections: [{ id: 'a', from: row, to: 'compare' }, { id: 'b', from: 'compare', to: 'review' },
+      { id: 'c', from: 'review', to: 'save' }], groups: [], strokes: [], textBoxes: [], view: { x: 0, y: 0, zoom: 1 } },
+  };
+  const picture = new Blob(['saved image bytes'], { type: 'image/png' });
+  const file = await buildCanvasArchive(source, async () => picture, async () => { throw new Error('归档应读取本机素材'); });
+  const parsed = await readCanvasArchive(file);
+  mocks.open.mockResolvedValue({ transaction: () => ({ store: { put: vi.fn() }, done: Promise.resolve() }), close: vi.fn() });
   mocks.state.projects = [source];
   const { restoreCanvasArchive } = await import("../application/canvasArchiveStorage");
   const restored = await restoreCanvasArchive(parsed, () => {});
   expect(restored.id).not.toBe(source.id);
-  expect(restored.studioScene?.nodes.find(node => node.id === 'old-cover-product')?.settings)
-    .toMatchObject({ beikeCoverBatch: workbook });
-  expect(restored.studioScene?.nodes.some(node => node.id === 'old-cover-cover-batch')).toBe(false);
-  expect(restored.nodes.some(node => node.id === 'old-cover-product')).toBe(true);
-  expect(source.studioScene?.nodes.some(node => node.id === 'old-cover-cover-batch')).toBe(true);
-  expect(mocks.publish).toHaveBeenCalledWith({ projects: [restored, source] });
+  expect(restored.nodes.find(node => node.id === row)?.imageUrl).toBe('local-asset://saved-cover');
+  expect(restored.nodes.find(node => node.id === writer)?.content).toBe('已保存的设计');
+  expect(restored.nodes.find(node => node.id === row)?.layerHidden).toBeFalsy();
+  expect(restored.nodes.find(node => node.id === writer)).toMatchObject({ type: 'prompt', layerHidden: undefined });
+  expect(restored.nodes.find(node => node.id === 'my-hidden-layer')?.layerHidden).toBe(true);
+  expect(restored.nodes.find(node => node.id === 'save')?.referenceNodeIds).toEqual([row]);
+  const { normalizeCanvasProjects } = await import('./canvasProjectDefaults');
+  const hiddenAgain = { ...restored, nodes: restored.nodes.map(node => node.id === row ? { ...node, layerHidden: true } : node) };
+  expect(normalizeCanvasProjects([hiddenAgain])[0].nodes.find(node => node.id === row)?.layerHidden).toBe(true);
+  expect(source.studioScene?.nodes[0].settings).toMatchObject({ beikeLayerHidden: true });
 });
 
 it('keeps an explicitly restored blank project visible alongside hidden automatic drafts', async () => {
@@ -341,6 +354,20 @@ describe('canvasPersistence & canvasProjectDefaults', () => {
     expect(visibleCanvasProjects([draft, strokes, text]).map(p => p.id)).toEqual(['text', 'draw']);
   });
 
+  it('旧安装保留已编辑的封面作品，隐藏自动添加的空模板', async () => {
+    const { normalizeCanvasProjects, visibleCanvasProjects } = await import('./canvasProjectDefaults');
+    const id = 'canvas-proj-a714dcc3-884f-4d7e-8506-75bb9f236d51';
+    const untouched: CanvasProject = { id, title: '封面生成', nodes: [], createdAt: 1, updatedAt: 1,
+      nativeCommerce: { kind: 'poster', version: 1 }, studioScene: { ...baseScene,
+        nodes: [{ id: id + '-design', type: 'text-node', settings: { beikeCoverPromptWriter: true } }] } };
+    expect(visibleCanvasProjects([untouched])).toEqual([]);
+    expect(normalizeCanvasProjects([untouched])[0].id).toBe(id);
+    expect(visibleCanvasProjects([{ ...untouched, updatedAt: 2 }])).toHaveLength(1);
+    expect(visibleCanvasProjects([{ ...untouched, studioScene: { ...baseScene, nodes: [
+      { id: id + '-design', type: 'text-node', settings: { text: '已编辑' } },
+    ] } }])).toHaveLength(1);
+  });
+
   it('跳过临时地址及音视频正文，使用后续可恢复的图片', async () => {
     vi.doUnmock('./canvasProjectDefaults');
     vi.resetModules();
@@ -366,6 +393,38 @@ describe('canvasPersistence & canvasProjectDefaults', () => {
     expect(visible.map(project => project.title)).toContain('电商视频 · 新版');
     expect(visible).toContainEqual(ordinary);
     expect(normalizeCanvasProjects(projects).map(project => project.id)).toContain(legacy.id);
+  });
+
+  it('旧电商示例保留改名、已编辑或有成片的项目', async () => {
+    const { visibleCanvasProjects } = await import('./canvasProjectDefaults');
+    for (const id of ['canvas-proj-70fc9c00-d162-423f-b5bf-4d6be5860b0c', 'canvas-proj-0ce0a1ff-d832-4e8c-bdbc-4958e0173073']) {
+      const original = { ...draft, id, title: '电商视频', draft: false };
+      expect(visibleCanvasProjects([original])).toHaveLength(0);
+      const edited = [
+        { ...original, title: '我的新版广告' },
+        { ...original, updatedAt: original.createdAt + 1 },
+        { ...original, studioScene: { ...baseScene, strokes: [{}] } },
+        { ...original, thumbnail: '/storage/user-poster.jpg' },
+        { ...original, sales: { draftId: 'user-draft' } },
+        { ...original, productionDraft: { text: '尚未导出的用户草稿' } },
+      ];
+      for (const project of edited) expect(visibleCanvasProjects([project])[0]).toMatchObject(project);
+    }
+  });
+
+  it('只清理原始 Unsplash 样例，保留改变封面、布局或更新时间的项目', async () => {
+    const { normalizeCanvasProjects } = await import('./canvasProjectDefaults');
+    const thumbnail = 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=800&auto=format&fit=crop&q=80';
+    const project: CanvasProject = { id: 'project-preset-2', title: '未命名项目', subtitle: '画布 · 1天前修改', thumbnail,
+      createdAt: 1, updatedAt: 2 * 86400000 + 1,
+      nodes: [{ id: 'node-3', type: 'image', title: '三视图设定稿', imageUrl: thumbnail, createdAt: 1,
+        x: 140, y: 100, width: 380, height: 260 }],
+    };
+    expect(normalizeCanvasProjects([project])).toHaveLength(0);
+    for (const edit of [{ thumbnail: '/storage/local/my-poster.jpg' }, { updatedAt: 999 },
+      { nodes: [{ ...project.nodes[0], x: 222 }] }, { viewport: { x: 20, y: 10, zoom: 1 } }]) {
+      expect(normalizeCanvasProjects([{ ...project, ...edit }])[0]).toMatchObject({ id: project.id, ...edit });
+    }
   });
 
   it('saves an ordinary project when another tab already initialized the same demos', async () => {

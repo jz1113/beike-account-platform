@@ -18,7 +18,6 @@ export function parseHttpConfig(env: Record<string, unknown>) {
     streamIdleTimeoutMs: duration.default(300_000),
     uploadTimeoutMs: duration.optional(),
     pollTimeoutMs: duration.optional(),
-    emailCodeTimeoutMs: duration.default(45_000),
     authTimeoutMs: duration.default(15_000),
   }).parse({
     apiBase: env.VITE_API_BASE || '',
@@ -27,7 +26,6 @@ export function parseHttpConfig(env: Record<string, unknown>) {
     streamIdleTimeoutMs: env.VITE_API_STREAM_IDLE_TIMEOUT_MS || undefined,
     uploadTimeoutMs: env.VITE_API_UPLOAD_TIMEOUT_MS || undefined,
     pollTimeoutMs: env.VITE_API_POLL_TIMEOUT_MS || undefined,
-    emailCodeTimeoutMs: env.VITE_API_EMAIL_CODE_TIMEOUT_MS || undefined,
     authTimeoutMs: env.VITE_API_AUTH_TIMEOUT_MS || undefined,
   });
   return {
@@ -51,7 +49,6 @@ export function requestTimeout(path: string, init?: RequestInit): number {
   if (path.includes('/assistant/turn/') || path.includes('/stream')) {
     return httpConfig.streamTimeoutMs;
   }
-  if (path === '/api/auth/email/send-code') return Math.min(httpConfig.requestTimeoutMs, httpConfig.emailCodeTimeoutMs);
   if (path.startsWith('/api/auth/') || path.startsWith('/api/admin/auth/')) {
     return Math.min(httpConfig.requestTimeoutMs, httpConfig.authTimeoutMs);
   }

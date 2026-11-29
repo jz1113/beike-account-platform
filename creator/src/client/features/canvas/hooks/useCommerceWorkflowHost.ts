@@ -6,13 +6,13 @@ type CanvasWorkflowRun,
 type CanvasWorkflowStatus,
 } from '@client/shared/workspace/canvasWorkspace';
 import { useEffect,useRef } from 'react';
-import { commerceBriefPlaceholder } from "../model/creativeWorkflowProjects";
+import { readCommerceBrief } from "../model/creativeWorkflowProjects";
 import { compilerSettings, studioNodeMedia } from "../model/studioConnections";
 import { selectStudioModelFor } from "../application/studioHostRuntime";
 import { stopStudioTask,studioNodeTaskId,type StudioTaskCommands } from "../application/studioTaskState";
 import type { CanvasNode,CanvasProject,StudioScene } from '../model/types';
 import { saveCanvasProjects,useCanvasStore } from '../store/useCanvasStore';
-import { buildCoverMediaPatch,nodeMedia,persistAssistantMedia,stripWorkflowNoteSuffix } from '../application/coverWorkflowMedia';
+import { buildCommerceMediaPatch,nodeMedia,persistAssistantMedia,stripWorkflowNoteSuffix } from '../application/commerceWorkflowMedia';
 
 type CommerceKind = 'workshop' | 'sales';
 
@@ -33,10 +33,7 @@ function readNodeRatio(node: CanvasNode | undefined, fallback: string): string {
 
 function readBriefContent(node: CanvasNode | undefined, studioNode?: StudioScene['nodes'][number]): string {
   const settings = studioNode ? compilerSettings(studioNode) : node?.studioRaw ? compilerSettings(node.studioRaw) : undefined;
-  const raw = String(settings?.text ?? studioNode?.content ?? node?.content ?? '')
-    .replace(commerceBriefPlaceholder, '')
-    .trim();
-  return raw;
+  return readCommerceBrief(settings?.text ?? studioNode?.content ?? node?.content);
 }
 
 function readTextResult(scene: StudioScene, nodeId: string): string {
@@ -122,7 +119,7 @@ export function useCommerceWorkflowHost(
       const current = readProject();
       const active = !disposed && activeRun !== null;
       if (!current) {
-        return { kind, ready: false, running: active, ratio: kind === 'sales' ? '9:16' : '3:4', hasProduct: false, hasStyle: false };
+        return { kind, ready: false, running: active, ratio: kind === 'sales' ? '9:16' : '3:4', hasProduct: false };
       }
       const scene = live.current.commands.read();
       const found = findCommerceNodes(current, kind);
@@ -148,7 +145,6 @@ export function useCommerceWorkflowHost(
           running: active,
           ratio: readNodeRatio(found.image, '3:4'),
           hasProduct: Boolean(nodeMedia(found.product, '商品参考图')),
-          hasStyle: false,
           hasBrief: Boolean(briefText),
           ...(briefText ? { title: briefText.slice(0, 200) } : {}),
           ...(models.text ? { textModel: models.text.name.slice(0, 200) } : {}),
@@ -178,7 +174,6 @@ export function useCommerceWorkflowHost(
         running: active,
         ratio: readNodeRatio(found.video, '9:16'),
         hasProduct: Boolean(nodeMedia(found.product, '商品参考图')),
-        hasStyle: false,
         hasBrief: Boolean(briefText),
         ...(briefText ? { title: briefText.slice(0, 200) } : {}),
         ...(models.text ? { textModel: models.text.name.slice(0, 200) } : {}),
@@ -292,7 +287,7 @@ export function useCommerceWorkflowHost(
               ? await persistAssistantMedia(request.product, signal)
               : nodeMedia(found.product, '商品参考图');
             if (!productMedia) throw new Error('请在对话中附上一张商品参考图，或在画布「商品参考图」节点上传');
-            const mediaPatch = buildCoverMediaPatch(found.product, productMedia);
+            const mediaPatch = buildCommerceMediaPatch(found.product, productMedia);
             patchNode(found.product, mediaPatch.canvasUpdates, mediaPatch.studioSettings, mediaPatch.studioUpdates);
             if (request.ratio) {
               patchNode(
@@ -364,7 +359,7 @@ export function useCommerceWorkflowHost(
             ? await persistAssistantMedia(request.product, signal)
             : nodeMedia(found.product, '商品参考图');
           if (!productMedia) throw new Error('请在对话中附上一张商品参考图，或在画布「商品参考图」节点上传');
-          const mediaPatch = buildCoverMediaPatch(found.product, productMedia);
+          const mediaPatch = buildCommerceMediaPatch(found.product, productMedia);
           patchNode(found.product, mediaPatch.canvasUpdates, mediaPatch.studioSettings, mediaPatch.studioUpdates);
         }
         await saveCanvasProjects();

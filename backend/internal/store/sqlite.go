@@ -92,6 +92,34 @@ func ResolveDefaultSQLitePath(dataDir string) string {
 	return newPath
 }
 
+// RuntimeConfig 统一解析服务与维护命令的数据库和文件存储位置。
+func RuntimeConfig(dbPath, databaseURL string) Config {
+	dbPath = strings.TrimSpace(dbPath)
+	databaseURL = strings.TrimSpace(databaseURL)
+	if dbPath == "" {
+		dbPath = strings.TrimSpace(os.Getenv("DB_PATH"))
+	}
+	if databaseURL == "" {
+		databaseURL = strings.TrimSpace(os.Getenv("DATABASE_URL"))
+	}
+	dataDir := strings.TrimSpace(os.Getenv("BEIKE_DATA_DIR"))
+	if dbPath == "" && dataDir == "" {
+		mode := strings.TrimSpace(os.Getenv("BEIKE_ENV"))
+		if mode == "" {
+			mode = strings.TrimSpace(os.Getenv("APP_ENV"))
+		}
+		if strings.EqualFold(mode, "production") {
+			if info, err := os.Stat("/var/lib/beike-aigc"); err == nil && info.IsDir() {
+				dataDir = "/var/lib/beike-aigc"
+			}
+		}
+	}
+	if dbPath == "" {
+		dbPath = ResolveDefaultSQLitePath(dataDir)
+	}
+	return Config{DBPath: dbPath, DatabaseURL: databaseURL, DataDir: dataDir}
+}
+
 func NewWithConfig(cfg Config) (*Store, error) {
 	dbPath := strings.TrimSpace(cfg.DBPath)
 	baseDir := strings.TrimSpace(cfg.DataDir)
@@ -116,7 +144,8 @@ func NewWithConfig(cfg Config) (*Store, error) {
 	}
 
 	dbURL := strings.TrimSpace(cfg.DatabaseURL)
-	if strings.HasPrefix(dbURL, "postgres://") || strings.HasPrefix(dbURL, "postgresql://") {
+	// 显式配置的连接串由 pgx 解析（支持 URL 和 key=value），配置错误时禁止回退新建本地库。
+	if dbURL != "" {
 		rawDB, err := sql.Open("pgx", dbURL)
 		if err != nil {
 			return nil, fmt.Errorf("打开 PostgreSQL 连接失败: %w", err)
@@ -186,6 +215,7 @@ func NewWithConfig(cfg Config) (*Store, error) {
 		return nil, err
 	}
 	if err := s.seedIfEmpty(); err != nil {
+		_ = rawDB.Close()
 		return nil, err
 	}
 	s.initSystemMonitor()
@@ -535,8 +565,7 @@ CREATE TABLE IF NOT EXISTS quark_authorizations (
 	customer_level TEXT NOT NULL DEFAULT '',
 	account_level TEXT NOT NULL DEFAULT '',
 	account_level_manual INTEGER NOT NULL DEFAULT 0,
-	screenshot_url TEXT NOT NULL DEFAULT '',
-	audit_status TEXT NOT NULL DEFAULT 'approved',
+		audit_status TEXT NOT NULL DEFAULT 'approved',
 	audit_note TEXT NOT NULL DEFAULT '',
 	source TEXT NOT NULL DEFAULT 'SUPPLIER',
 	created_at INTEGER NOT NULL,
@@ -901,6 +930,7 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
 	poll_count INTEGER NOT NULL DEFAULT 0,
 	last_polled_at INTEGER NOT NULL DEFAULT 0,
 	created_by TEXT NOT NULL DEFAULT '',
+	owner_subject TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL DEFAULT 0,
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
@@ -981,11 +1011,24 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	PRIMARY KEY (user_id, idempotency_key)
 );
 `
-	if _, err := s.db.Exec(schema); err != nil {
+	if _, err := s.db.Exec(schema + handoffTicketSchema); err != nil {
 		return err
 	}
 
 	// 平滑升级已有表新增列
+	var hasTaskOwner bool
+	if err := s.db.QueryRow("SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_tasks') WHERE name='owner_subject')").Scan(&hasTaskOwner); err != nil {
+		return err
+	}
+	if !hasTaskOwner {
+		if _, err := s.db.Exec("ALTER TABLE ai_tasks ADD COLUMN owner_subject TEXT NOT NULL DEFAULT ''"); err != nil {
+			// 并发启动时，另一个进程可能已经完成这项迁移。
+			if err := s.db.QueryRow("SELECT COUNT(*) FROM (SELECT owner_subject FROM ai_tasks LIMIT 0)").Scan(new(int)); err != nil {
+				return err
+			}
+		}
+	}
+
 	s.addColumnIfMissing("users", "biz_line TEXT NOT NULL DEFAULT 'meituan_novel'")
 	s.addColumnIfMissing("users", "org_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("users", "group_id INTEGER NOT NULL DEFAULT 0")
@@ -1102,7 +1145,7 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	s.migrateLegacyDedupAndDatesIfNeeded()
 	s.migrateAiCenterScopesIfNeeded()
 
-	return nil
+	return s.migrateQuarkDedupCount()
 }
 
 // migrateLegacyDedupAndDatesIfNeeded 幂等统一存量 ID 查重键为小写，并标准化存量夸克授权时间字符串
@@ -1855,7 +1898,7 @@ func (s *Store) ListBooksScoped(onlyPublished bool, orgID int64) ([]model.Book, 
 		}
 		list = append(list, b)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 func (s *Store) GetBook(bookID string) (*model.Book, error) {
@@ -2024,7 +2067,7 @@ func (s *Store) ListVolumes(bookID string) ([]model.Volume, error) {
 		}
 		list = append(list, v)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 func (s *Store) SaveVolume(v model.Volume) error {
@@ -2120,7 +2163,7 @@ func (s *Store) ListChapters(bookID string) ([]model.Chapter, error) {
 		}
 		list = append(list, c)
 	}
-	return list, nil
+	return list, rows.Err()
 }
 
 // GetFirstPaidChapterMap 轻量查询每本书首个收费章节元数据（不加载正文字段，防止大书库导出 OOM）
@@ -2320,11 +2363,11 @@ func (s *Store) SyncBookTxtFile(bookID string) (string, error) {
 	}
 	vols, err := s.ListVolumes(bookID)
 	if err != nil {
-		vols = nil
+		return "", err
 	}
 	chs, err := s.ListChapters(bookID)
 	if err != nil {
-		chs = nil
+		return "", err
 	}
 	relPath, err := novelops.WriteBookTxt(s.NovelsDir(), *bk, vols, chs)
 	if err != nil {

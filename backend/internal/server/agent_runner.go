@@ -15,7 +15,6 @@ import (
 	"unicode/utf8"
 
 	"meituan-novel-backend/internal/aigateway"
-	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
@@ -901,6 +900,3 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 	resp.Answer = finalAnswer
 	writeOK(w, resp)
 }
-
-// 消除未使用 import 报错占位（若 auth 在后续扩展中引用）
-var _ = auth.Claims{}

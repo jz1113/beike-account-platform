@@ -109,7 +109,6 @@ export const InfiniteCanvasEditor: React.FC<InfiniteCanvasEditorProps> = ({ proj
   const [publishOpen, setPublishOpen] = useState(false);
   const [showStudioTasks, setShowStudioTasks] = useState(false);
   const [historyHost, setHistoryHost] = useState<HTMLDivElement | null>(null);
-  const isCover = currentProject?.nativeCommerce?.kind === 'poster';
   const openAssistant = () => useAppStore.getState().openCanvasAssistant(projectId);
 
   const history = useCanvasHistory(projectId);
@@ -220,7 +219,7 @@ export const InfiniteCanvasEditor: React.FC<InfiniteCanvasEditorProps> = ({ proj
   }
 
   return (
-    <div className={`relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#f5f5f7] select-none dark:bg-[#191919] ${isCover ? '' : 'rounded-[18px] border border-black/10 dark:border-white/10'}`}>
+    <div className={`relative flex h-full min-h-0 w-full flex-1 flex-col overflow-hidden bg-[#f5f5f7] select-none dark:bg-[#191919] rounded-[18px] border border-black/10 dark:border-white/10`}>
       <CanvasProjectBar title={currentProject.title} onHome={onHome} onOpenProjects={onOpenProjects} />
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {showStudioTasks && <div ref={setHistoryHost}

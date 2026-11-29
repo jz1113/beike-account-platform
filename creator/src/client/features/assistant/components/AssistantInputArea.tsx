@@ -7,7 +7,7 @@ import AssistantSkillsMenu from '@client/features/assistant/components/skill/Ass
 import { type AssistantSkillInputRequirement } from '@shared/domain/assistant/skills/types';
 import { stripSkillPromptDirectives } from '@client/shared/skills/model/creationSkillFlows';
 import { PromptBarSkillSlots } from '@client/shared/prompt-bar/controls/PromptBarSkillSlots';
-import { AssistantAttachmentPreviewStrip, AssistantComposerPopovers, AssistantPendingFollowChips, AssistantStagedBatchBar } from './AssistantComposerOverlays';
+import { AssistantAttachmentPreviewStrip, AssistantComposerPopovers, AssistantPendingFollowChips } from './AssistantComposerOverlays';
 import { RichPromptInput, type DeletedPillInfo } from '@client/shared/prompt-bar/RichPromptInput';
 import { SKILL_MENTION_REGEX } from '@client/shared/prompt-bar/promptMentionDom';
 import { useAssistantInput, buildCanvasNodeSubject } from "./useAssistantInput";
@@ -42,10 +42,10 @@ export default function AssistantInputArea(props: AssistantInputAreaProps) {
   const {
     inputContent, activeSkill, setActiveAssistantSkillId, setInputContent, canvasContext, atQuery, setAtQuery,
     mentionOptions, setAtActiveIdx, safeAtActiveIdx, selectMentionOption, slashQuery, setSlashQuery, slashOptions,
-    setSlashActiveIdx, safeSlashActiveIdx, activateSkillInline, isSending, handleKeyDown, stagedBatch, assistantAttachments,
-    pendingFollowRefs, unavailableLabel, richInputRef, sessionId, composerRef, resolveAssistantMediaSrc, setChatPreview,
+    setSlashActiveIdx, safeSlashActiveIdx, activateSkillInline, isSending, handleKeyDown, assistantAttachments,
+    pendingFollowRefs, unavailableLabel, richInputRef, composerRef, resolveAssistantMediaSrc, setChatPreview,
     removeAssistantAttachment, t, handleFiles, allSubjects, quickRefImages, allSkills, locale,
-    mentionMenuRef, fileInputRef, slashMenuRef, showToast, workflowStatus, handleFolderFiles, handleSheetFiles,
+    mentionMenuRef, fileInputRef, slashMenuRef, showToast,
     creationSkill, creationModifiable, availableAssistantModels, assistantModel, currentModelObj, setAssistantModel,
     reasoningEffort, onReasoningEffortChange, showModelMenu, setShowModelMenu, modelMenuRef, isSendingCurrent, handleStopGeneration,
     handleSendMessage,
@@ -148,7 +148,6 @@ export default function AssistantInputArea(props: AssistantInputAreaProps) {
   const canSend =
     Boolean(strippedDraft) ||
     Boolean(activeSkill) ||
-    Boolean(stagedBatch) ||
     assistantAttachments.length > 0;
 
   const missingRequirements = getMissingRequirements(
@@ -174,9 +173,6 @@ export default function AssistantInputArea(props: AssistantInputAreaProps) {
 
   return (
     <div className="agent-composer-wrap">
-      {canvasContext && stagedBatch && (
-        <AssistantStagedBatchBar sessionId={sessionId} stagedBatch={stagedBatch} />
-      )}
 
       <div
         ref={composerRef}
@@ -224,9 +220,7 @@ export default function AssistantInputArea(props: AssistantInputAreaProps) {
               pendingFollowRefs.length > 0
                 ? ''
                 : t(
-                    stagedBatch
-                      ? 'assistant.workflowBar.batchDraftPlaceholder'
-                      : activeSkill
+                    activeSkill
                         ? 'assistant.skillDraft'
                         : canvasContext
                           ? 'assistant.canvasDraft'
@@ -313,9 +307,6 @@ export default function AssistantInputArea(props: AssistantInputAreaProps) {
             <AssistantSkillsMenu
               showToast={showToast}
               onUploadFiles={() => fileInputRef.current?.click()}
-              enableBatchImport={workflowStatus?.kind === 'poster'}
-              onSelectFolderFiles={handleFolderFiles}
-              onSelectSheetFiles={handleSheetFiles}
               onSkillSelected={(skill) => activateSkillInline(skill)}
             />
             {creationSkill && creationModifiable && creationModifiable.slots.length > 0 && (

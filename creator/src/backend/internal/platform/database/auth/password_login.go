@@ -47,11 +47,6 @@ func (t *accountTransaction) SavePasswordAttempt(ctx context.Context, email, ip 
 	return nil
 }
 
-func (t *accountTransaction) ClearPasswordAttemptsByEmail(ctx context.Context, email string) error {
-	_, err := t.tx.ExecContext(ctx, `DELETE FROM PasswordLoginAttempt WHERE email=?`, email)
-	return err
-}
-
 // ClearEmailPasswordAttempts 清除指定邮箱在所有来源 IP 下的登录失败锁定记录。
 func ClearEmailPasswordAttempts(ctx context.Context, db *sql.DB, email string) (int64, error) {
 	res, err := db.ExecContext(ctx, `DELETE FROM PasswordLoginAttempt WHERE email=?`, email)

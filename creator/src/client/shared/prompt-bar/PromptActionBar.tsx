@@ -1,7 +1,7 @@
 import { collectionValidationMessage } from './promptBarValidation';
 import { useEffect, useId, useImperativeHandle, type DragEventHandler, type Ref } from 'react';
 import { PromptBarAgentDocuments } from './PromptBarAgentDocuments';
-import { CREATION_SKILL_MEDIA_REQUIRED, creationSkillFlow, stripSkillPromptDirectives } from '@client/shared/skills/model/creationSkillFlows';
+import { creationSkillFlow, stripSkillPromptDirectives } from '@client/shared/skills/model/creationSkillFlows';
 import { FileAudio, Plus, X } from 'lucide-react';
 import { usePromptBarBindings } from '@client/shared/prompt-bar/PromptBarProvider';
 import { resolveSkillKind } from '@shared/domain/assistant/skills/types';
@@ -110,15 +110,13 @@ export default function PromptActionBar(props: PromptActionBarOptions & { homeCo
   const showReferenceStack = (usesHomeReferenceCards || creationSkill || showInlinePolaroid) && !isReferenceGalleryOpen && hasVisualRefImages;
   const uploadIssue = media.skillUploadIssue?.skillId === creationSkill?.id ? media.skillUploadIssue?.message : undefined;
   const mediaRequirementId = useId();
-  const needsSkillMedia = skillIssue === CREATION_SKILL_MEDIA_REQUIRED;
-  const showEmptyRefCard = !hasVisualRefImages && documentRefs.length === 0
-    && (usesHomeReferenceCards || (flow?.requiresMedia && (needsSkillMedia || readingAttachments)));
+  const showEmptyRefCard = usesHomeReferenceCards && !hasVisualRefImages && documentRefs.length === 0;
   const wrapPromptAroundReferences = usesHomeReferenceCards && !skillSuggestion
     && (showInlineDocuments || showReferenceStack || showEmptyRefCard);
   const referenceUploadLabel = flow?.inputLabel || t(quickGenMode === 'image' ? 'promptBar.uploadReferenceImage' : 'promptBar.uploadReference');
   const isDraggingReference = (usesHomeReferenceCards || creationSkill) && media.isDragging;
-  const mediaRequirement = needsSkillMedia && !readingAttachments
-    ? { message: t('promptBar.skillMediaRequired'), descriptionId: mediaRequirementId }
+  const mediaRequirement = skillIssue && !readingAttachments
+    ? { message: skillIssue, descriptionId: mediaRequirementId }
     : undefined;
   const collectionIssue = quickGenMode === 'collect' && quickPrompt.trim() ? collectionValidationMessage(quickPrompt) : null;
   const openReferencePicker = () => media.fileInputRef.current?.click();

@@ -54,8 +54,8 @@ import {
 } from 'antd';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { KpiMetricCard } from '@/components';
-import { novelApi } from '@/services/novel/api';
-import type { BookItem, ExcelImportSummary } from '@/services/novel/types';
+import { novelApi } from '@/services/manage/novels';
+import type { BookItem, ExcelImportSummary } from '@/services/manage/types';
 import { MeituanSopDrawer } from './MeituanSopDrawer';
 import { PricingNodeModal } from './PricingNodeModal';
 
@@ -77,11 +77,17 @@ const STATUS_ENUM = {
   3: { text: '完本', status: 'Success' as const },
 };
 
-const GRADE_COLORS: Record<string, string> = {
-  S: '#d48806',
-  A: '#1677ff',
-  B: '#389e0d',
-  C: '#8c8c8c',
+const GRADE_COLORS: Record<
+  string,
+  Pick<React.CSSProperties, 'color' | 'backgroundColor'>
+> = {
+  S: { color: 'var(--ant-gold-9)', backgroundColor: 'var(--ant-gold-1)' },
+  A: { color: 'var(--ant-blue-8)', backgroundColor: 'var(--ant-blue-1)' },
+  B: { color: 'var(--ant-green-8)', backgroundColor: 'var(--ant-green-1)' },
+  C: {
+    color: 'var(--ant-color-text-secondary)',
+    backgroundColor: 'var(--ant-color-bg-elevated)',
+  },
 };
 
 function formatWordsWan(words: number): string {
@@ -187,8 +193,7 @@ const BookCoverCard: React.FC<{
           borderRadius: 4,
           fontSize: 11,
           fontWeight: 700,
-          color: '#fff',
-          background: GRADE_COLORS[book.grade] || '#1677ff',
+          ...(GRADE_COLORS[book.grade] || GRADE_COLORS.A),
           boxShadow: '0 2px 6px rgba(0,0,0,0.2)',
         }}
       >
@@ -407,8 +412,8 @@ const BooksPage: React.FC = () => {
             style={{
               flexShrink: 0,
               borderRadius: 6,
-              background: '#e6f4ff',
-              color: '#1677ff',
+              background: 'var(--ant-color-primary-bg)',
+              color: 'var(--ant-blue-7)',
             }}
           >
             {record.bookName.slice(0, 1)}
@@ -418,7 +423,7 @@ const BooksPage: React.FC = () => {
               style={{ fontWeight: 600, display: 'block', marginBottom: 2 }}
               onClick={() =>
                 history.push(
-                  `/meituan/novel/reader?bookId=${encodeURIComponent(record.bookId)}`,
+                  `/novel/reader?bookId=${encodeURIComponent(record.bookId)}`,
                 )
               }
             >
@@ -456,7 +461,7 @@ const BooksPage: React.FC = () => {
             <div
               style={{
                 fontSize: 12,
-                color: 'rgba(0,0,0,0.45)',
+                color: 'var(--ant-color-text-secondary)',
                 marginTop: 2,
               }}
             >
@@ -579,7 +584,7 @@ const BooksPage: React.FC = () => {
             key="read"
             onClick={() =>
               history.push(
-                `/meituan/novel/reader?bookId=${encodeURIComponent(record.bookId)}`,
+                `/novel/reader?bookId=${encodeURIComponent(record.bookId)}`,
               )
             }
           >
@@ -589,7 +594,7 @@ const BooksPage: React.FC = () => {
             key="chapters"
             onClick={() =>
               history.push(
-                `/meituan/novel/chapters?bookId=${encodeURIComponent(record.bookId)}`,
+                `/novel/chapters?bookId=${encodeURIComponent(record.bookId)}`,
               )
             }
           >
@@ -603,7 +608,7 @@ const BooksPage: React.FC = () => {
           access.canAuditData && record.auditStatus !== 'approved' ? (
             <a
               key="audit-pass"
-              style={{ color: '#16a34a' }}
+              style={{ color: 'var(--ant-green-8)' }}
               onClick={async () => {
                 await novelApi.auditBook(record.bookId, 'approved');
                 message.success(`《${record.bookName}》已审核通过`);
@@ -624,7 +629,7 @@ const BooksPage: React.FC = () => {
                 await refreshAll();
               }}
             >
-              <a style={{ color: '#d97706' }}>驳回</a>
+              <a style={{ color: 'var(--ant-orange-8)' }}>驳回</a>
             </Popconfirm>
           ) : null,
           <a
@@ -648,7 +653,7 @@ const BooksPage: React.FC = () => {
                 await refreshAll();
               }}
             >
-              <a style={{ color: '#ff4d4f' }}>删除</a>
+              <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
             </Popconfirm>
           ) : null,
         ].filter(Boolean),
@@ -1011,7 +1016,7 @@ const BooksPage: React.FC = () => {
                           book={book}
                           onClick={() =>
                             history.push(
-                              `/meituan/novel/reader?bookId=${encodeURIComponent(book.bookId)}`,
+                              `/novel/reader?bookId=${encodeURIComponent(book.bookId)}`,
                             )
                           }
                         />
@@ -1025,13 +1030,13 @@ const BooksPage: React.FC = () => {
                               <a
                                 onClick={() =>
                                   history.push(
-                                    `/meituan/novel/reader?bookId=${encodeURIComponent(book.bookId)}`,
+                                    `/novel/reader?bookId=${encodeURIComponent(book.bookId)}`,
                                   )
                                 }
                                 style={{
                                   fontSize: 16,
                                   fontWeight: 700,
-                                  color: 'rgba(0,0,0,0.88)',
+                                  color: 'var(--ant-color-text)',
                                   overflow: 'hidden',
                                   textOverflow: 'ellipsis',
                                   whiteSpace: 'nowrap',
@@ -1071,7 +1076,7 @@ const BooksPage: React.FC = () => {
                               style={{
                                 marginTop: 8,
                                 fontSize: 12.5,
-                                color: 'rgba(0,0,0,0.62)',
+                                color: 'var(--ant-color-text-secondary)',
                                 lineHeight: 1.55,
                                 display: '-webkit-box',
                                 WebkitLineClamp: 2,
@@ -1094,7 +1099,7 @@ const BooksPage: React.FC = () => {
                             style={{
                               marginTop: 10,
                               paddingTop: 8,
-                              borderTop: '1px solid rgba(0,0,0,0.05)',
+                              borderTop: '1px solid var(--ant-color-border-secondary)',
                             }}
                           >
                             <Space size={6}>
@@ -1104,7 +1109,7 @@ const BooksPage: React.FC = () => {
                                 icon={<ReadOutlined />}
                                 onClick={() =>
                                   history.push(
-                                    `/meituan/novel/reader?bookId=${encodeURIComponent(book.bookId)}`,
+                                    `/novel/reader?bookId=${encodeURIComponent(book.bookId)}`,
                                   )
                                 }
                               >
@@ -1115,7 +1120,7 @@ const BooksPage: React.FC = () => {
                                 icon={<EditOutlined />}
                                 onClick={() =>
                                   history.push(
-                                    `/meituan/novel/chapters?bookId=${encodeURIComponent(book.bookId)}`,
+                                    `/novel/chapters?bookId=${encodeURIComponent(book.bookId)}`,
                                   )
                                 }
                               >
@@ -1459,7 +1464,7 @@ const BooksPage: React.FC = () => {
                             style={{
                               padding: '6px 8px',
                               borderRadius: 6,
-                              background: 'rgba(0,0,0,0.03)',
+                              background: 'var(--ant-color-fill-tertiary)',
                             }}
                           >
                             {item}
@@ -1650,7 +1655,7 @@ const BooksPage: React.FC = () => {
               style={{
                 borderRadius: 10,
                 marginBottom: 18,
-                background: 'rgba(15, 23, 42, 0.02)',
+                background: 'var(--ant-color-fill-quaternary)',
               }}
             >
               <Flex gap={16} align="start">

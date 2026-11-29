@@ -6,12 +6,10 @@ import (
 	"crypto/cipher"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -28,14 +26,10 @@ const (
 	UserSessionCookieName  = "beike_user_session"
 	AdminSessionCookieName = "beike_admin_session"
 
-	UserSessionTTL         = 30 * 24 * time.Hour
-	AdminSessionTTL        = 12 * time.Hour
-	EmailCodeTTL           = 10 * time.Minute
-	EmailCodeCooldown      = 60 * time.Second
-	EmailCodeIPHourlyLimit = 20
-	EmailCodeMaxAttempts   = 5
-	AdminMaxFailures       = 5
-	AdminLockDuration      = 15 * time.Minute
+	UserSessionTTL    = 30 * 24 * time.Hour
+	AdminSessionTTL   = 12 * time.Hour
+	AdminMaxFailures  = 5
+	AdminLockDuration = 15 * time.Minute
 )
 
 // bcryptSemaphore 限制进程内并发密码哈希校验数量，避免高并发登录耗尽服务器 CPU。
@@ -93,32 +87,6 @@ func NewSessionToken() (raw string, hash string, err error) {
 func HashToken(raw string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(raw)))
 	return hex.EncodeToString(sum[:])
-}
-
-// NewNumericCode 生成指定位数的密码学安全数字验证码。
-func NewNumericCode(digits int) (string, error) {
-	if digits <= 0 {
-		digits = 6
-	}
-	var builder strings.Builder
-	builder.Grow(digits)
-	ten := big.NewInt(10)
-	for i := 0; i < digits; i++ {
-		n, err := rand.Int(rand.Reader, ten)
-		if err != nil {
-			return "", err
-		}
-		builder.WriteByte(byte('0' + n.Int64()))
-	}
-	return builder.String(), nil
-}
-
-// EqualConstantTime 对两个摘要字符串执行常量时间比对。
-func EqualConstantTime(a, b string) bool {
-	if len(a) != len(b) || len(a) == 0 {
-		return false
-	}
-	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
 // SecretMaterial 返回用于本地凭据加密的密钥材料（与管理员登录密码解耦，避免改密导致库内密文失效）。

@@ -1,3 +1,5 @@
+import { IssuedKeyDialog } from './IssuedKeyDialog';
+import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
 import {
   CopyOutlined,
   PlusOutlined,
@@ -8,7 +10,7 @@ import {
   ProFormDigit,
   ProFormText,
 } from '@ant-design/pro-components';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
   App,
@@ -54,22 +56,6 @@ const KEY_STATUS_META: Record<string, { label: string; color: string }> = {
   revoked: { label: '已吊销', color: 'error' },
 };
 
-async function requestKeysJson<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-    ...init,
-  });
-  const body = (await res.json().catch(() => ({}))) as {
-    success?: boolean;
-    error?: string;
-    message?: string;
-  } & T;
-  if (!res.ok || body.success === false) {
-    throw new Error(body.error || body.message || `请求失败 (${res.status})`);
-  }
-  return body;
-}
 
 export const AiKeysPanel: React.FC = () => {
   const { message } = App.useApp();
@@ -82,7 +68,7 @@ export const AiKeysPanel: React.FC = () => {
   const { data: keys = [], isLoading } = useQuery({
     queryKey: ['tech-ai-keys'],
     queryFn: async () => {
-      const res = await requestKeysJson<{ keys?: PlatformKeyDTO[] }>(
+      const res = await requestCreatorAdminJson<{ keys?: PlatformKeyDTO[] }>(
         '/api/admin/keys',
       );
       return res.keys || [];
@@ -95,7 +81,7 @@ export const AiKeysPanel: React.FC = () => {
   ) => {
     setBusyKeyId(row.id);
     try {
-      await requestKeysJson(
+      await requestCreatorAdminJson(
         `/api/admin/keys/${encodeURIComponent(row.id)}/status`,
         {
           method: 'POST',
@@ -118,11 +104,11 @@ export const AiKeysPanel: React.FC = () => {
       width: 230,
       render: (_, r) => (
         <div>
-          <Text code copyable={{ text: r.keyPrefix }}>
+          <Text code>
             {r.keyPrefix}
           </Text>
           {r.note && (
-            <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
+            <div style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)', marginTop: 2 }}>
               {r.note}
             </div>
           )}
@@ -142,7 +128,7 @@ export const AiKeysPanel: React.FC = () => {
               '通用待绑'}
           </Text>
           {r.boundUserEmail && r.boundUserName && (
-            <div style={{ fontSize: 11.5, color: '#64748b' }}>
+            <div style={{ fontSize: 11.5, color: 'var(--ant-color-text-secondary)' }}>
               {r.boundUserEmail}
             </div>
           )}
@@ -224,6 +210,21 @@ export const AiKeysPanel: React.FC = () => {
             </Button>
           )}
           {r.status !== 'revoked' && (
+            <Popconfirm title="换发后原密钥失效，可用额度将迁移至新密钥。" okText="确认换发" cancelText="取消" onConfirm={async () => {
+              setBusyKeyId(r.id);
+              try {
+                const res = await requestCreatorAdminJson<{newRawKey: string}>(`/api/admin/keys/${encodeURIComponent(r.id)}/replace`, { method: 'POST', body: JSON.stringify({ note: r.note || '' }) });
+                if (!res.newRawKey) throw new Error('换发响应未包含完整密钥，请核对记录');
+                setIssuedRawKey(res.newRawKey);
+                void queryClient.invalidateQueries({ queryKey: ['tech-ai-keys'] });
+              } catch (error) {
+                message.error(error instanceof Error ? error.message : '换发失败');
+              } finally {
+                setBusyKeyId('');
+              }
+            }}><Button type="link" size="small" loading={busyKeyId === r.id}>换发</Button></Popconfirm>
+          )}
+          {r.status !== 'revoked' && (
             <Popconfirm
               title="吊销后无法恢复，确认吊销？"
               onConfirm={() => handleSetStatus(r, 'revoked')}
@@ -254,7 +255,7 @@ export const AiKeysPanel: React.FC = () => {
           icon={<PlusOutlined />}
           onClick={() => setCreateOpen(true)}
         >
-          签发算力卡密
+          签发专属 Key
         </Button>
       </Flex>
 
@@ -275,6 +276,7 @@ export const AiKeysPanel: React.FC = () => {
         note?: string;
       }>
         title="签发新算力卡密"
+        submitter={{ searchConfig: { submitText: '确认签发' } }}
         open={createOpen}
         onOpenChange={setCreateOpen}
         modalProps={{ centered: true, destroyOnHidden: true }}
@@ -282,7 +284,7 @@ export const AiKeysPanel: React.FC = () => {
         initialValues={{ points: 1000, paidYuan: 0 }}
         onFinish={async (vals) => {
           try {
-            const res = await requestKeysJson<{ rawKey: string }>(
+            const res = await requestCreatorAdminJson<{ rawKey: string }>(
               '/api/admin/keys',
               {
                 method: 'POST',
@@ -294,7 +296,8 @@ export const AiKeysPanel: React.FC = () => {
                 }),
               },
             );
-            setIssuedRawKey(res.rawKey || '');
+            if (!res.rawKey) throw new Error('签发响应未包含完整密钥，请核对记录');
+            setIssuedRawKey(res.rawKey);
             message.success('算力卡密已签发');
             await queryClient.invalidateQueries({ queryKey: ['tech-ai-keys'] });
             return true;
@@ -342,7 +345,7 @@ export const AiKeysPanel: React.FC = () => {
         onFinish={async (vals) => {
           if (!topupTarget) return true;
           try {
-            await requestKeysJson(
+            await requestCreatorAdminJson(
               `/api/admin/keys/${encodeURIComponent(topupTarget.id)}/topup`,
               {
                 method: 'POST',
@@ -379,39 +382,7 @@ export const AiKeysPanel: React.FC = () => {
         <ProFormText name="note" label="充值备注" />
       </ModalForm>
 
-      <Modal
-        centered
-        destroyOnHidden
-        open={Boolean(issuedRawKey)}
-        title="请立即保存新签发算力卡密"
-        onCancel={() => setIssuedRawKey('')}
-        footer={
-          <Space>
-            <Button
-              icon={<CopyOutlined />}
-              onClick={() => {
-                void navigator.clipboard.writeText(issuedRawKey);
-                message.success('已复制完整密钥');
-              }}
-            >
-              复制密钥
-            </Button>
-            <Button type="primary" onClick={() => setIssuedRawKey('')}>
-              我已保存
-            </Button>
-          </Space>
-        }
-      >
-        <Alert
-          type="warning"
-          showIcon
-          style={{ marginBottom: 12 }}
-          title="出于安全原因，完整卡密仅本次展示一次"
-        />
-        <Text code copyable={{ text: issuedRawKey }} style={{ fontSize: 14 }}>
-          {issuedRawKey}
-        </Text>
-      </Modal>
+      {issuedRawKey && <IssuedKeyDialog secret={issuedRawKey} onClose={() => setIssuedRawKey('')} />}
       <Divider />
       <RedeemBatchesPanel />
     </Flex>
@@ -461,7 +432,7 @@ function RedeemBatchesPanel() {
   const { data: batches = [], isLoading, error } = useQuery({
     queryKey: redeemBatchesQueryKey,
     queryFn: async () => {
-      const res = await requestKeysJson<{ batches: RedeemBatchDTO[] }>(redeemBatchesUrl);
+      const res = await requestCreatorAdminJson<{ batches: RedeemBatchDTO[] }>(redeemBatchesUrl);
       return res.batches;
     },
   });
@@ -470,7 +441,7 @@ function RedeemBatchesPanel() {
     const status = row.status === 'active' ? 'disabled' : 'active';
     setBusyBatch(row.id);
     try {
-      await requestKeysJson(`${redeemBatchesUrl}/${encodeURIComponent(row.id)}/status`, {
+      await requestCreatorAdminJson(`${redeemBatchesUrl}/${encodeURIComponent(row.id)}/status`, {
         method: 'POST',
         body: JSON.stringify({ status }),
       });
@@ -482,6 +453,24 @@ function RedeemBatchesPanel() {
       setBusyBatch(null);
     }
   };
+
+  const deleteBatch = useMutation({
+    mutationFn: (id: string) => requestCreatorAdminJson(
+      `${redeemBatchesUrl}/${encodeURIComponent(id)}`, { method: 'DELETE' },
+    ),
+    onSuccess: (_, id) => {
+      queryClient.setQueryData<RedeemBatchDTO[]>(redeemBatchesQueryKey, rows =>
+        rows?.filter(row => row.id !== id),
+      );
+      message.success('卡密批次已删除');
+    },
+    onError: (error) => {
+      message.error(error.message || '删除卡密批次失败');
+    },
+    onSettled: () => queryClient.invalidateQueries({ queryKey: redeemBatchesQueryKey }),
+  });
+
+  const batchActionPending = busyBatch !== null || deleteBatch.isPending;
 
   const columns: ColumnsType<RedeemBatchDTO> = [
     {
@@ -515,14 +504,34 @@ function RedeemBatchesPanel() {
       title: '操作',
       key: 'actions',
       render: (_, row) => (
-        <Popconfirm
-          title={row.status === 'active' ? '停用后，此批次的未兑换卡密将暂停兑换。' : '确认启用该批次？'}
-          onConfirm={() => handleBatchStatus(row)}
-        >
-          <Button type="link" size="small" disabled={busyBatch !== null} loading={busyBatch === row.id}>
-            {row.status === 'active' ? '停用' : '启用'}
-          </Button>
-        </Popconfirm>
+        <Space size={4}>
+          <Popconfirm
+            title={row.status === 'active' ? '停用后，此批次的未兑换卡密将暂停兑换。' : '确认启用该批次？'}
+            onConfirm={() => handleBatchStatus(row)}
+          >
+            <Button type="link" size="small" disabled={batchActionPending} loading={busyBatch === row.id}>
+              {row.status === 'active' ? '停用' : '启用'}
+            </Button>
+          </Popconfirm>
+          <Popconfirm
+            title={`删除批次「${row.name}」？`}
+            description="未兑换的卡密将永久失效。已兑换的积分和流水会保留。"
+            okText="确认删除"
+            cancelText="取消"
+            okButtonProps={{ danger: true }}
+            onConfirm={() => deleteBatch.mutate(row.id)}
+          >
+            <Button
+              type="link"
+              size="small"
+              danger
+              disabled={batchActionPending}
+              loading={deleteBatch.isPending && deleteBatch.variables === row.id}
+            >
+              删除
+            </Button>
+          </Popconfirm>
+        </Space>
       ),
     },
   ];
@@ -563,7 +572,7 @@ function RedeemBatchesPanel() {
         initialValues={{ points: 100, count: 10, paidYuan: 0 }}
         onFinish={async (values) => {
           try {
-            const result = await requestKeysJson<IssuedRedeemBatch>(redeemBatchesUrl, {
+            const result = await requestCreatorAdminJson<IssuedRedeemBatch>(redeemBatchesUrl, {
               method: 'POST',
               body: JSON.stringify({
                 name: values.name.trim(),

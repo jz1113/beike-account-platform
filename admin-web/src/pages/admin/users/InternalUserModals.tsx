@@ -17,8 +17,8 @@ import {
   type ConcreteGovernanceBiz,
 } from '@/pages/governance/components/GovernanceScopeBar';
 import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
-import { novelApi } from '@/services/novel/api';
-import type { UserProfile, UserRole } from '@/services/novel/types';
+import { adminApi } from '@/services/manage/admin';
+import type { UserProfile, UserRole } from '@/services/manage/types';
 
 export interface InternalUserRow extends UserProfile {
   isPlatformAdmin: boolean;
@@ -225,7 +225,7 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
           }
 
           if (editingUser) {
-            await novelApi.updateUser(editingUser.id, payload);
+            await adminApi.updateUser(editingUser.id, payload);
             message.success('内部账号信息已更新');
             if (editingUser.id === currentUserId) {
               const freshUser = await initialState?.fetchUserInfo?.();
@@ -234,7 +234,7 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
               }
             }
           } else {
-            await novelApi.createUser({
+            await adminApi.createUser({
               ...payload,
               password: values.password || '',
             });
@@ -308,9 +308,9 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
                   marginBottom: 18,
                   padding: '9px 12px',
                   borderRadius: 8,
-                  background: '#eff6ff',
-                  border: '1px solid #bfdbfe',
-                  color: '#1e40af',
+                  background: 'var(--ant-color-primary-bg)',
+                  border: '1px solid var(--ant-color-primary-border)',
+                  color: 'var(--ant-blue-8)',
                   fontSize: 12.5,
                   lineHeight: 1.6,
                 }}
@@ -437,7 +437,7 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
         modalProps={{ centered: true, destroyOnHidden: true }}
         onFinish={async (values) => {
           if (!resetPwdUser) return false;
-          await novelApi.resetUserPassword(resetPwdUser.id, values.newPassword);
+          await adminApi.resetUserPassword(resetPwdUser.id, values.newPassword);
           message.success('密码已重置');
           onResetPwdUserChange(null);
           return true;

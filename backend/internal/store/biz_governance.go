@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"slices"
 	"strings"
 	"time"
 
@@ -586,10 +587,10 @@ type adminBizMeta struct {
 }
 
 var adminBizOrder = []adminBizMeta{
-	{DeptCode: "ali", DeptLabel: "阿里业务部", BizLine: "quark_account", ProjectLabel: "夸克引入", BizLabel: "阿里业务部 · 夸克引入", SupplierLabel: "阿里业务部 · 夸克引入供应商", UnitLabel: "个账号", ManagePath: "/ali/quark/manage/suppliers"},
-	{DeptCode: "meituan", DeptLabel: "美团业务部", BizLine: "meituan_novel", ProjectLabel: "美团小说", BizLabel: "美团业务部 · 美团小说", SupplierLabel: "美团业务部 · 美团小说供应商", UnitLabel: "本书籍", ManagePath: "/meituan/novel/manage/suppliers"},
-	{DeptCode: "jd", DeptLabel: "京东业务部", BizLine: "jd_graphic", ProjectLabel: "京东图文", BizLabel: "京东业务部 · 京东图文", SupplierLabel: "京东业务部 · 京东图文供应商", UnitLabel: "篇图文", ManagePath: "/jd/graphic/manage/suppliers"},
-	{DeptCode: "jd", DeptLabel: "京东业务部", BizLine: "jd_video", ProjectLabel: "京东视频", BizLabel: "京东业务部 · 京东视频", SupplierLabel: "京东业务部 · 京东视频供应商", UnitLabel: "条视频", ManagePath: "/jd/video/manage/suppliers"},
+	{DeptCode: "ali", DeptLabel: "阿里业务部", BizLine: "quark_account", ProjectLabel: "夸克引入", BizLabel: "阿里业务部 · 夸克引入", SupplierLabel: "阿里业务部 · 夸克引入供应商", UnitLabel: "个账号", ManagePath: "/suppliers/orgs?biz=quark_account"},
+	{DeptCode: "meituan", DeptLabel: "美团业务部", BizLine: "meituan_novel", ProjectLabel: "美团小说", BizLabel: "美团业务部 · 美团小说", SupplierLabel: "美团业务部 · 美团小说供应商", UnitLabel: "本书籍", ManagePath: "/suppliers/orgs?biz=meituan_novel"},
+	{DeptCode: "jd", DeptLabel: "京东业务部", BizLine: "jd_graphic", ProjectLabel: "京东图文", BizLabel: "京东业务部 · 京东图文", SupplierLabel: "京东业务部 · 京东图文供应商", UnitLabel: "篇图文", ManagePath: "/suppliers/orgs?biz=jd_graphic"},
+	{DeptCode: "jd", DeptLabel: "京东业务部", BizLine: "jd_video", ProjectLabel: "京东视频", BizLabel: "京东业务部 · 京东视频", SupplierLabel: "京东业务部 · 京东视频供应商", UnitLabel: "条视频", ManagePath: "/suppliers/orgs?biz=jd_video"},
 }
 
 func findAdminBizMeta(bizLine string) adminBizMeta {
@@ -622,7 +623,11 @@ func findAdminBizMeta(bizLine string) adminBizMeta {
 // GetAdminSuppliersOverview 超级管理员跨业务汇总全平台合作供应商统计（各业务严格分离统计，接入写代际缓存）
 func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error) {
 	res, err := cacheLoadData(s, "admin:suppliers_overview", 2*time.Minute, func() (model.AdminSuppliersOverview, error) {
-		return s.loadAdminSuppliersOverview()
+		out, err := s.adminSupplierOrgOverview()
+		if err != nil {
+			return out, err
+		}
+		return s.attachSupplierUsers(out)
 	})
 	if err != nil {
 		return res, err
@@ -630,7 +635,27 @@ func (s *Store) GetAdminSuppliersOverview() (model.AdminSuppliersOverview, error
 	return cloneAdminSuppliersOverview(res), nil
 }
 
-func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, error) {
+// 工作台仅展示分业务指标，与机构管理共用聚合结果。
+func (s *Store) GetAdminSupplierBusinessSummary() ([]model.AdminBizSupplierSummary, error) {
+	out, err := s.adminSupplierOrgOverview()
+	return slices.Clone(out.ByBiz), err
+}
+
+// GetAdminSupplierDirectory 返回机构页所需的明细，人员配额只在人员页读取。
+func (s *Store) GetAdminSupplierDirectory() ([]model.AdminSupplierOrgItem, []model.QuarkGroup, error) {
+	out, err := s.adminSupplierOrgOverview()
+	if err != nil {
+		return nil, nil, err
+	}
+	directory := cloneAdminSuppliersOverview(out)
+	return directory.Organizations, directory.Groups, nil
+}
+
+func (s *Store) adminSupplierOrgOverview() (model.AdminSuppliersOverview, error) {
+	return cacheLoadData(s, "admin:supplier_org_overview", 2*time.Minute, s.loadAdminSupplierOrgOverview)
+}
+
+func (s *Store) loadAdminSupplierOrgOverview() (model.AdminSuppliersOverview, error) {
 	out := model.AdminSuppliersOverview{
 		ByBiz:         make([]model.AdminBizSupplierSummary, 0, len(adminBizOrder)),
 		Organizations: make([]model.AdminSupplierOrgItem, 0),
@@ -652,105 +677,54 @@ func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, erro
 		})
 	}
 
-	type orgCounts struct {
-		Total    int
-		Pending  int
-		Approved int
-		Online   int
-	}
-	qkStats := map[int64]orgCounts{}
-	if rows, err := s.db.Query(`
-		SELECT org_id, COUNT(*),
-		       COALESCE(SUM(CASE WHEN status = 'READY' AND review_state = 'PENDING' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN review_state = 'APPROVED' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN customer_audit_status = '审核通过' THEN 1 ELSE 0 END), 0)
-		FROM quark_accounts
-		WHERE org_id > 1
-		GROUP BY org_id`); err == nil {
-		for rows.Next() {
-			var orgID int64
-			var c orgCounts
-			if rows.Scan(&orgID, &c.Total, &c.Pending, &c.Approved, &c.Online) == nil {
-				qkStats[orgID] = c
-			}
-		}
-		rows.Close()
-	}
-
-	mtStats := map[int64]orgCounts{}
-	if rows, err := s.db.Query(`
-		SELECT org_id, COUNT(*),
-		       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN published_to_meituan = 1 THEN 1 ELSE 0 END), 0)
-		FROM books
-		WHERE org_id > 1
-		GROUP BY org_id`); err == nil {
-		for rows.Next() {
-			var orgID int64
-			var c orgCounts
-			if rows.Scan(&orgID, &c.Total, &c.Pending, &c.Approved, &c.Online) == nil {
-				mtStats[orgID] = c
-			}
-		}
-		rows.Close()
-	}
-
-	jdGraphicStats := map[int64]orgCounts{}
-	jdVideoStats := map[int64]orgCounts{}
-	if rows, err := s.db.Query(`
-		SELECT biz_type, org_id, COUNT(*),
-		       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN audit_status = 'approved' THEN 1 ELSE 0 END), 0),
-		       COALESCE(SUM(CASE WHEN published_online = 1 THEN 1 ELSE 0 END), 0)
-		FROM jd_contents
-		WHERE org_id > 1
-		GROUP BY biz_type, org_id`); err == nil {
-		for rows.Next() {
-			var bizType string
-			var orgID int64
-			var c orgCounts
-			if rows.Scan(&bizType, &orgID, &c.Total, &c.Pending, &c.Approved, &c.Online) == nil {
-				if bizType == "video" || bizType == "jd_video" {
-					jdVideoStats[orgID] = c
-				} else {
-					jdGraphicStats[orgID] = c
-				}
-			}
-		}
-		rows.Close()
+	projectCounts, err := s.adminSupplierSubmissionCounts()
+	if err != nil {
+		return out, err
 	}
 
 	groupCountByOrg := map[int64]int{}
-	if rows, err := s.db.Query(`
+	rows, err := s.db.Query(`
 		SELECT g.id, g.org_id, COALESCE(o.name, ''), g.name, g.created_at
 		FROM quark_groups g
 		JOIN quark_orgs o ON o.id = g.org_id
 		WHERE o.kind = 'SUPPLIER'
-		ORDER BY g.org_id ASC, g.id ASC`); err == nil {
-		for rows.Next() {
-			var g model.QuarkGroup
-			if rows.Scan(&g.ID, &g.OrgID, &g.OrgName, &g.Name, &g.CreatedAt) == nil {
-				groupCountByOrg[g.OrgID]++
-				out.Groups = append(out.Groups, g)
-			}
+		ORDER BY g.org_id ASC, g.id ASC`)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var g model.QuarkGroup
+		if err := rows.Scan(&g.ID, &g.OrgID, &g.OrgName, &g.Name, &g.CreatedAt); err != nil {
+			rows.Close()
+			return out, err
 		}
-		rows.Close()
+		groupCountByOrg[g.OrgID]++
+		out.Groups = append(out.Groups, g)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
 	}
 
 	userCountByOrg := map[int64]int{}
-	if rows, err := s.db.Query(`SELECT org_id, COUNT(*) FROM users WHERE org_id > 1 AND role <> 'admin' GROUP BY org_id`); err == nil {
-		for rows.Next() {
-			var oid int64
-			var cnt int
-			if rows.Scan(&oid, &cnt) == nil {
-				userCountByOrg[oid] = cnt
-			}
+	rows, err = s.db.Query(`SELECT org_id, COUNT(*) FROM users WHERE org_id > 1 AND role <> 'admin' GROUP BY org_id`)
+	if err != nil {
+		return out, err
+	}
+	for rows.Next() {
+		var oid int64
+		var cnt int
+		if err := rows.Scan(&oid, &cnt); err != nil {
+			rows.Close()
+			return out, err
 		}
-		rows.Close()
+		userCountByOrg[oid] = cnt
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
 	}
 
-	orgBizMap := map[int64]string{}
 	oRows, err := s.db.Query(`
 		SELECT id, name, COALESCE(NULLIF(biz_line, ''), 'quark_account'), COALESCE(project_scopes, ''), active, created_at, ai_budget_micros, (SELECT COALESCE(SUM(CASE WHEN u.ai_quota_micros > 0 THEN u.ai_quota_micros ELSE 0 END), 0) FROM users u WHERE u.org_id = quark_orgs.id)
 		FROM quark_orgs
@@ -772,7 +746,7 @@ func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, erro
 		var budget model.QuarkOrg
 		var allocated int64
 		if err := oRows.Scan(&item.ID, &item.Name, &item.BizLine, &item.ProjectScopes, &activeInt, &item.CreatedAt, &budget.AiBudgetMicros, &allocated); err != nil {
-			continue
+			return out, err
 		}
 		hydrateOrgBudget(&budget, allocated)
 		item.AiBudgetMicros, item.AiAllocatedMicros = budget.AiBudgetMicros, budget.AiAllocatedMicros
@@ -792,20 +766,9 @@ func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, erro
 		item.Active = activeInt == 1
 		item.GroupCount = groupCountByOrg[item.ID]
 		item.UserCount = userCountByOrg[item.ID]
-		orgBizMap[item.ID] = primaryBiz
 
 		for _, proj := range projs {
-			var st orgCounts
-			switch proj {
-			case "meituan_novel":
-				st = mtStats[item.ID]
-			case "jd_graphic":
-				st = jdGraphicStats[item.ID]
-			case "jd_video":
-				st = jdVideoStats[item.ID]
-			default:
-				st = qkStats[item.ID]
-			}
+			st := projectCounts[supplierProjectKey{orgID: item.ID, project: proj}]
 			item.TotalSubmitted += st.Total
 			item.PendingReview += st.Pending
 			item.TotalApproved += st.Approved
@@ -835,30 +798,47 @@ func (s *Store) loadAdminSuppliersOverview() (model.AdminSuppliersOverview, erro
 		out.TotalOnline += item.TotalOnline
 	}
 
-	allUsers, err := s.ListUsers()
-	if err == nil {
-		for _, u := range allUsers {
-			if u.Role == "admin" || (u.BizLine != "quark_supplier" && u.OrgID <= 1) {
-				continue
-			}
-			bizLine := orgBizMap[u.OrgID]
-			if bizLine == "" {
-				if u.BizLine == "quark_supplier" || u.BizLine == "quark_account" || u.BizLine == "" {
-					bizLine = "quark_account"
-				} else {
-					bizLine = u.BizLine
-				}
-			}
-			meta := findAdminBizMeta(bizLine)
-			out.Users = append(out.Users, model.AdminSupplierUserItem{
-				User:             u,
-				SupplierBizLine:  meta.BizLine,
-				SupplierBizLabel: meta.SupplierLabel,
-				ManagePath:       meta.ManagePath,
-			})
-			out.TotalUsers++
+	return out, oRows.Err()
+}
+
+func (s *Store) attachSupplierUsers(out model.AdminSuppliersOverview) (model.AdminSuppliersOverview, error) {
+	orgBizMap := make(map[int64]string, len(out.Organizations))
+	for _, org := range out.Organizations {
+		orgBizMap[org.ID] = org.BizLine
+	}
+	rows, err := s.db.Query(userSelectFrom + `
+		WHERE u.role NOT IN ('admin', 'c_user') AND (u.org_id > 1 OR u.biz_line = 'quark_supplier' OR u.dept_code = 'supplier')
+		ORDER BY u.id ASC`)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		u, err := scanUser(rows)
+		if err != nil {
+			return out, err
 		}
+		// 无机构的旧账号按补全后的业务线判断，兼容旧部门码和多项目授权。
+		if u.OrgID <= 1 && u.BizLine != "quark_supplier" {
+			continue
+		}
+		bizLine := orgBizMap[u.OrgID]
+		if bizLine == "" {
+			if u.BizLine == "quark_supplier" || u.BizLine == "quark_account" || u.BizLine == "" {
+				bizLine = "quark_account"
+			} else {
+				bizLine = u.BizLine
+			}
+		}
+		meta := findAdminBizMeta(bizLine)
+		out.Users = append(out.Users, model.AdminSupplierUserItem{
+			User:             u,
+			SupplierBizLine:  meta.BizLine,
+			SupplierBizLabel: meta.SupplierLabel,
+			ManagePath:       meta.ManagePath,
+		})
+		out.TotalUsers++
 	}
 
-	return out, nil
+	return out, rows.Err()
 }

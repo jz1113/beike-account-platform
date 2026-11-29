@@ -187,6 +187,8 @@ export function useDraggableWorkspaceTabs<T extends { id: string }>(
 
   const handleTabPointerDown = (tabId: string, event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || tabsRef.current.length <= 1) return;
+    const rail = scrollRef.current;
+    if (event.pointerType === 'touch' && rail && rail.scrollWidth > rail.clientWidth) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('[data-tab-close="true"]')) return;
 
@@ -226,7 +228,7 @@ export function useDraggableWorkspaceTabs<T extends { id: string }>(
       let draggedEl: HTMLElement | null = null;
       for (const node of nodes) {
         const id = node.dataset.workspaceTabId;
-        if (!id) continue;
+        if (!id || node.offsetWidth === 0) continue;
         slots.push({ id, offsetLeft: node.offsetLeft, width: node.offsetWidth });
         if (id === tabId) draggedEl = node;
       }

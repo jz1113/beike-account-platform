@@ -22,7 +22,12 @@ if (result.status !== 0) {
 }
 console.log('[dependencies] OK; circular imports, orphans and shared boundaries checked.');
 if (process.argv.includes('--dependencies-only')) process.exit(0);
-const applicationRoots = ['src/client/main.tsx', 'src/client/public/theme-init.js'];
+// index.html 直接加载的首屏主题和壳层脚本没有模块导入边。
+const applicationRoots = [
+  'src/client/main.tsx',
+  'src/client/public/theme-init.js',
+  'src/client/public/shell-backdrop.js',
+];
 // Wire definitions are explicit contract entrypoints, independent of UI use.
 const contractRoots = ['src/shared/domain/assistant/events.ts'];
 const testRoots = modules.map((module) => module.source).filter((source) => /\.test\.tsx?$/.test(source));

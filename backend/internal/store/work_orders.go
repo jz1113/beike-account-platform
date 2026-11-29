@@ -27,8 +27,8 @@ func scanBizWorkOrder(scanner interface{ Scan(dest ...any) error }) (model.BizWo
 	return o, err
 }
 
-func (s *Store) findBizWorkOrderByIdempotency(bizLine, key string) (*model.BizWorkOrder, error) {
-	row := s.db.QueryRow(`SELECT `+bizWorkOrderColumns+` FROM biz_work_orders WHERE biz_line = ? AND idempotency_key = ? LIMIT 1`, bizLine, key)
+func findBizWorkOrderByIdempotency(tx *txAdapter, bizLine, key string) (*model.BizWorkOrder, error) {
+	row := tx.QueryRow(`SELECT `+bizWorkOrderColumns+` FROM biz_work_orders WHERE biz_line = ? AND idempotency_key = ? LIMIT 1`, bizLine, key)
 	o, err := scanBizWorkOrder(row)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -64,12 +64,11 @@ func (s *Store) CreateBizWorkOrdersBatch(orders []model.BizWorkOrder) ([]model.B
 	}
 	now := time.Now().UnixMilli()
 	out := make([]model.BizWorkOrder, 0, len(orders))
-	insertedIDs := make([]int64, 0, len(orders))
-	rollback := func() {
-		for _, id := range insertedIDs {
-			_, _ = s.db.Exec(`DELETE FROM biz_work_orders WHERE id = ?`, id)
-		}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
 	}
+	defer tx.Rollback()
 
 	for idx, o := range orders {
 		o.BizLine = strings.TrimSpace(o.BizLine)
@@ -83,7 +82,6 @@ func (s *Store) CreateBizWorkOrdersBatch(orders []model.BizWorkOrder) ([]model.B
 		o.AspectRatio = strings.TrimSpace(o.AspectRatio)
 		o.IdempotencyKey = strings.TrimSpace(o.IdempotencyKey)
 		if o.BizLine == "" {
-			rollback()
 			return nil, fmt.Errorf("第 %d 条工单缺少业务线", idx+1)
 		}
 		if o.Title == "" {
@@ -93,7 +91,6 @@ func (s *Store) CreateBizWorkOrdersBatch(orders []model.BizWorkOrder) ([]model.B
 			o.Title = o.BookTitle
 		}
 		if o.Title == "" {
-			rollback()
 			return nil, fmt.Errorf("第 %d 条工单缺少标题", idx+1)
 		}
 		if o.DurationSec < 0 {
@@ -104,42 +101,31 @@ func (s *Store) CreateBizWorkOrdersBatch(orders []model.BizWorkOrder) ([]model.B
 		o.CreatedAt = now
 		o.UpdatedAt = now
 
-		if o.IdempotencyKey != "" {
-			existing, err := s.findBizWorkOrderByIdempotency(o.BizLine, o.IdempotencyKey)
-			if err != nil {
-				rollback()
-				return nil, err
-			}
-			if existing != nil {
-				out = append(out, *existing)
-				continue
-			}
-		}
-
-		id, err := s.db.InsertReturningID(`
+		id, err := tx.InsertReturningID(`
 			INSERT INTO biz_work_orders (
 				biz_line, org_id, org_name, assignee_user_id, title, book_id, book_title, sku_id,
 				product_name, product_url, category, duration_sec, aspect_ratio, status, delivered_record_id,
 				idempotency_key, created_by, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (biz_line, idempotency_key) WHERE idempotency_key <> '' DO NOTHING`,
 			o.BizLine, o.OrgID, o.OrgName, o.AssigneeUserID, o.Title, o.BookID, o.BookTitle, o.SkuID,
 			o.ProductName, o.ProductURL, o.Category, o.DurationSec, o.AspectRatio, o.Status, o.DeliveredRecordID,
 			o.IdempotencyKey, o.CreatedBy, o.CreatedAt, o.UpdatedAt,
 		)
 		if err != nil {
 			// 并发重复提交同一幂等键时唯一索引兜底：回查已存在记录并复用
-			if o.IdempotencyKey != "" && IsUniqueViolation(err) {
-				if existing, qErr := s.findBizWorkOrderByIdempotency(o.BizLine, o.IdempotencyKey); qErr == nil && existing != nil {
+			if o.IdempotencyKey != "" && errors.Is(err, sql.ErrNoRows) {
+				if existing, qErr := findBizWorkOrderByIdempotency(tx, o.BizLine, o.IdempotencyKey); qErr == nil && existing != nil {
 					out = append(out, *existing)
 					continue
 				}
 			}
-			rollback()
 			return nil, fmt.Errorf("创建第 %d 条工单失败: %w", idx+1, err)
 		}
 		o.ID = id
-		insertedIDs = append(insertedIDs, id)
 		out = append(out, o)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
 	}
 	return out, nil
 }
@@ -229,33 +215,6 @@ func (s *Store) ListWorkspaceWorkOrders(user *model.User, targetProject string) 
 	return list, rows.Err()
 }
 
-// MarkWorkOrderDelivered 将 open 工单置为 delivered 并回填投递产出的业务记录 ID。
-// orgID>1 表示外部供应商机构，要求工单必须归属该机构（派单时指派给个人的工单也会写入其所属机构）；
-// orgID<=1 视为内部账号，不限机构。
-func (s *Store) MarkWorkOrderDelivered(workOrderID int64, orgID int64, recordID string) error {
-	if workOrderID <= 0 {
-		return errors.New("无效的工单 ID")
-	}
-	now := time.Now().UnixMilli()
-	scopeCond := ""
-	scopeArgs := []any{}
-	if orgID > 1 {
-		scopeCond = ` AND org_id = ?`
-		scopeArgs = append(scopeArgs, orgID)
-	}
-	var cnt int
-	checkArgs := append([]any{workOrderID}, scopeArgs...)
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM biz_work_orders WHERE id = ? AND status = 'open'`+scopeCond, checkArgs...).Scan(&cnt); err != nil {
-		return err
-	}
-	if cnt == 0 {
-		return errors.New("工单不存在、已完结或不属于当前机构")
-	}
-	updateArgs := append([]any{strings.TrimSpace(recordID), now, workOrderID}, scopeArgs...)
-	_, err := s.db.Exec(`UPDATE biz_work_orders SET status = 'delivered', delivered_record_id = ?, updated_at = ? WHERE id = ? AND status = 'open'`+scopeCond, updateArgs...)
-	return err
-}
-
 // SyncWorkOrdersAuditByRecords 在质检结论变更后同步工单状态：
 // approved=true 时 delivered→approved；否则（退回/撤回待审）approved→delivered。
 func (s *Store) SyncWorkOrdersAuditByRecords(bizLine string, recordIDs []string, approved bool) error {
@@ -297,16 +256,4 @@ func (s *Store) FindDeliveryIdempotency(userID int64, key string) (*model.Delive
 		return nil, err
 	}
 	return &rec, nil
-}
-
-// SaveDeliveryIdempotency 缓存成功投递回执 JSON；同一 (user_id, key) 已存在时保持首次回执不变。
-func (s *Store) SaveDeliveryIdempotency(userID int64, key, targetProject, resultJSON string) error {
-	key = strings.TrimSpace(key)
-	if userID <= 0 || key == "" {
-		return nil
-	}
-	_, err := s.db.Exec(`INSERT INTO delivery_idempotency (user_id, idempotency_key, target_project, result_json, created_at)
-		VALUES (?, ?, ?, ?, ?) ON CONFLICT (user_id, idempotency_key) DO NOTHING`,
-		userID, key, strings.TrimSpace(targetProject), resultJSON, time.Now().UnixMilli())
-	return err
 }

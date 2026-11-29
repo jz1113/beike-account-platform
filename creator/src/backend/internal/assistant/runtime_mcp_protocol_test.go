@@ -66,7 +66,7 @@ func TestMCPHandshakePaginatesDefersSchemaAndHidesHeaders(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	direct, bindings := listMCPToolsWith(server.Client(), []any{map[string]any{
+	direct, bindings := listMCPToolsWithContext(t.Context(), server.Client(), []any{map[string]any{
 		"name": "demo", "url": server.URL, "headers": map[string]any{"Authorization": "Bearer secret"},
 	}})
 	if !sawAuth {
@@ -232,17 +232,17 @@ func TestTurnMessagesStripsProductWidgetAndStreamIncludesUsageAndBounds(t *testi
 		t.Fatalf("unexpected prepared Responses stream body: %s", wire)
 	}
 
-	ready := map[string]any{"kind": "poster", "ready": true, "running": false, "ratio": "3:4", "hasProduct": true}
-	canvas := readCanvasTurnContext(coverWorkflowClient(ready), "asst-canvas:cover:session")
+	ready := map[string]any{"kind": "workshop", "ready": true, "running": false, "ratio": "3:4", "hasProduct": true}
+	canvas := readCanvasTurnContext(commerceWorkflowClient(ready), "asst-canvas:commerce:session")
 	canvas.setTurnImageCount(0)
-	if res := canvas.runWorkflow(map[string]any{"title": "新品", "productImage": float64(1)}); !toolFailed(res) {
+	if res := canvas.runWorkflow(map[string]any{"brief": "新品", "productImage": float64(1)}); !toolFailed(res) {
 		t.Fatalf("expected rejection when 0 turn images attached: %s", res)
 	}
 	canvas.setTurnImageCount(1)
-	if res := canvas.runWorkflow(map[string]any{"title": "新品", "productImage": float64(2)}); !toolFailed(res) {
+	if res := canvas.runWorkflow(map[string]any{"brief": "新品", "productImage": float64(2)}); !toolFailed(res) {
 		t.Fatalf("expected rejection when productImage exceeds turnImageCount: %s", res)
 	}
-	if res := canvas.runWorkflow(map[string]any{"title": "新品", "productImage": float64(1)}); toolFailed(res) {
+	if res := canvas.runWorkflow(map[string]any{"brief": "新品", "productImage": float64(1)}); toolFailed(res) {
 		t.Fatalf("expected valid productImage=1 to succeed: %s", res)
 	}
 }

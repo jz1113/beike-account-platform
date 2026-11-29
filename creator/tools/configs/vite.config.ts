@@ -52,7 +52,21 @@ export default defineConfig({
     ? resolve(process.env.BEIKE_BROWSER_DATA_DIR, 'vite-cache')
     : resolve(workspaceRoot, 'node_modules/.vite', process.env.BEIKE_ISOLATED_DEV === '1' ? 'isolated' : 'workbench'),
   envDir: process.env.BEIKE_BROWSER_DATA_DIR || workspaceRoot,
-  plugins: [react(), tailwindcss()],
+  plugins: [
+    react(),
+    tailwindcss(),
+    {
+      name: 'builtin-model-license',
+      apply: 'build',
+      generateBundle() {
+        this.emitFile({
+          type: 'asset',
+          fileName: 'licenses/face-detection.txt',
+          source: readFileSync(resolve(workspaceRoot, 'models/builtin/face-detection/LICENSE.txt')),
+        });
+      },
+    },
+  ],
   publicDir: resolve(clientRoot, 'public'),
   resolve: {
     alias: {
@@ -130,11 +144,6 @@ export default defineConfig({
         target: `http://127.0.0.1:${apiPort}`,
         changeOrigin: true,
         agent: apiProxyAgent,
-      },
-      '/brands': {
-        target: 'http://127.0.0.1:5174',
-        changeOrigin: true,
-        agent: manageProxyAgent,
       },
       '/model-logos': {
         target: 'http://127.0.0.1:5174',

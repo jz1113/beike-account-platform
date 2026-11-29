@@ -101,7 +101,7 @@ func TestProbeObjectStore(t *testing.T) {
 		ApiPrefix:       "seedance/",
 	}
 
-	urlStr, err := ProbeObjectStore(context.Background(), cfg)
+	urlStr, err := ProbeObjectStoreWithAccessCheck(t.Context(), cfg, nil)
 	if err != nil {
 		t.Fatalf("unexpected probe error: %v", err)
 	}

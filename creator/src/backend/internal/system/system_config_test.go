@@ -97,6 +97,30 @@ func TestProbeWanbangReadsQuota(t *testing.T) {
 	}
 }
 
+func TestProbeWanbangChecksBusinessResponse(t *testing.T) {
+	for _, sample := range []struct {
+		body string
+		ok   bool
+	}{
+		{`{"error_code":0,"item":{"num_iid":"123"}}`, true},
+		{`{"error_code":"0000","error":"ok","item":{"error":"权限不足"}}`, false},
+		{`{"item":{"num_iid":"123"}}`, true},
+		{`{"error":"permission denied"}`, false},
+		{`{"error_code":"4005"}`, false},
+		{`{}`, false},
+		{`<html>temporary proxy page</html>`, false},
+	} {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(sample.body))
+		}))
+		ok, _, _ := probeWanbang(context.Background(), server.Client(), "fixture-key", "fixture-secret", []string{server.URL})
+		server.Close()
+		if ok != sample.ok {
+			t.Errorf("响应 %s，期望连通 %v，实际 %v", sample.body, sample.ok, ok)
+		}
+	}
+}
+
 func TestProbeMediaCatalogSeesModel(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer key" {

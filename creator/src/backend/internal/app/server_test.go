@@ -372,7 +372,8 @@ func TestNativeRoutesAreInOpenAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	spec := string(raw)
-	for _, pattern := range NativePatterns() {
+	for _, route := range nativeRoutes(config.Config{}) {
+		pattern := route.pattern
 		method, path, ok := strings.Cut(pattern, " ")
 		if !ok {
 			t.Fatalf("路由格式不正确: %s", pattern)
@@ -516,6 +517,25 @@ func TestStaticHandlerReadsCurrentIndexAndRejectsMissingAsset(t *testing.T) {
 	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/assets/old.js", nil))
 	if response.Code != http.StatusNotFound {
 		t.Fatalf("missing asset = %d", response.Code)
+	}
+}
+
+func TestStaticCacheOnlyForFingerprintedBundles(t *testing.T) {
+	dist := t.TempDir()
+	if err := os.Mkdir(filepath.Join(dist, "assets"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	handler := staticHandler(config.Config{WebDistDir: dist})
+	for _, urlPath := range []string{"assets/index-AB9_de1x.js", "assets/app-Xyz34567.css", "assets/fixed.js", "theme-init.js"} {
+		if err := os.WriteFile(filepath.Join(dist, urlPath), []byte("test"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		response := httptest.NewRecorder()
+		handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/"+urlPath, nil))
+		wantImmutable := urlPath == "assets/index-AB9_de1x.js" || urlPath == "assets/app-Xyz34567.css"
+		if response.Code != http.StatusOK || strings.Contains(response.Header().Get("Cache-Control"), "immutable") != wantImmutable {
+			t.Errorf("%s 的缓存策略不符合资源版本: %d %q", urlPath, response.Code, response.Header().Get("Cache-Control"))
+		}
 	}
 }
 

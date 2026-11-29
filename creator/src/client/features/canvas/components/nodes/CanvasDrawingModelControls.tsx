@@ -1,6 +1,5 @@
 import { isVideoMediaUrl } from '@client/shared/media/mediaHelper';
 import { ArrowUp, Loader2 } from 'lucide-react';
-import type { ReactNode } from 'react';
 import { CanvasModelPicker } from '../tools/CanvasModelControls';
 import { CanvasImageParameters } from '../video/CanvasImageParameters';
 import { resolveVideoParameters } from '@shared/domain/media/videoCapabilities';
@@ -12,12 +11,12 @@ import { useCanvasDrawingPromptPanel } from "./useCanvasDrawingPromptPanel";
 
 type renderCanvasDrawingModelControlsProps = Pick<ReturnType<typeof useCanvasDrawingPromptPanel>,
   "node" | "isVideo" | "t" | "models" | "selectedModel" | "config" | "onChangeConfig" | "videoMode" |
-  "duration" | "refs" | "busy" | "isMotionControl" | "recovering" | "uploading" | "onGenerate"
-> & { promptTools?: ReactNode; singleOutput: boolean };
+  "duration" | "refs" | "busy" | "isMotionControl" | "uploading" | "onGenerate"
+> & { singleOutput: boolean };
 
 export function renderCanvasDrawingModelControls({
   node, isVideo, t, models, selectedModel, config, onChangeConfig, videoMode,
-  duration, refs, busy, isMotionControl, recovering, uploading, onGenerate, promptTools, singleOutput,
+  duration, refs, busy, isMotionControl, uploading, onGenerate, singleOutput,
 }: renderCanvasDrawingModelControlsProps) {
   const generateLabel = t(isMotionControl ? 'canvasNodes.drawing.generateMotion'
     : isVideo ? 'canvasNodes.drawing.generateVideo' : 'canvasNodes.drawing.generateImage');
@@ -126,12 +125,10 @@ export function renderCanvasDrawingModelControls({
       </div>
 
       <div className="qiaodoumayi-gen-submit-wrap ml-auto flex shrink-0 items-center gap-1.5">
-        {promptTools}
         <button
           type="button"
           aria-label={generateLabel}
           aria-busy={busy || undefined}
-          title={recovering ? t('canvasNodes.drawing.checkOptimization') : undefined}
           disabled={disabled || uploading}
           onClick={onGenerate}
           className="qiaodoumayi-gen-submit cursor-pointer"

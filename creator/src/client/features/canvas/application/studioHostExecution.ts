@@ -1,12 +1,8 @@
 import { prepareStudioGeneration,submitStudioDepth } from '@client/features/canvas/application/studioGeneration';
 import { type StudioRequest } from '@client/features/canvas/model/studioGeneration';
 import { useAppStore } from '@client/store';
-import { mediaData } from './canvasNodeFactory';
-import { batchCoverSkill,coverBatchCopyInputs,coverBatchGenerationRatio,coverBatchPreflightMatches,coverBatchPromptFormat,coverBatchTitlePrompt,coverLayoutId,coverLayoutInstructions,coverSquareSafeArea,formatCoverSkillReply,getCoverBatch,isBatchCover,isCurrentCoverTextOperation,newCoverTextOperationId,validateCoverPromptFormat } from "../model/coverBatch";
-import { inheritStudioCompiler } from "../model/studioConnections";
-import { studioVideoSettings } from "./studioCompilerState";
+import { studioVideoSettings } from "./studioVideoSettings";
 import { composeStudioVideo } from './studioCompose';
-import { compilerSettings, studioNodeMedia } from "../model/studioConnections";
 import { resolveStudioInputs, wardrobeReferenceKey } from "./studioConnections";
 import {
 normalizeStudioNode,
@@ -15,20 +11,13 @@ selectStudioModelFor,
 selectStudioResultModel,
 } from './studioHostRuntime';
 import { studioOriginalVideo } from './studioPreview';
-import {
-assertStudioPromptPreparation,
-prepareStudioVideoPrompt,
-recoverStudioVideoPromptOperation,
-reviewVideoPrompt,
-studioPromptPreparationKey,
-} from './studioPromptOperation';
+import { assertStudioPromptPreparation, studioPromptPreparationKey } from './studioVideoInput';
 import { canvasSpeechRequest } from './studioSpeech';
 import {
 restoreStudioTaskResult,
 studioGenerationFailure,
 studioMediaRunBlock,
 studioNodeTaskId,
-type StudioRunOptions,
 type StudioTaskCommands,
 } from './studioTaskState';
 import type { CanvasNode, StudioScene } from "../model/types";
@@ -40,7 +29,6 @@ export interface StudioHostExecutionOptions {
   commands: StudioTaskCommands;
   saveScene: (scene: StudioScene) => Promise<void>;
   loadAsset?: (url: string, localId: string | null) => Promise<Blob | undefined>;
-  requestReview?: Parameters<typeof reviewVideoPrompt>[2];
 }
 
 const TASK_SETTING_KEYS = [
@@ -52,7 +40,6 @@ const TASK_SETTING_KEYS = [
   'beikeDrawingExtras',
   'beikeOperation',
   'beikeOriginalNodeId',
-  'beikeOptimizePrompt',
   'beikeVideoWorkflow',
   'beikeVideoMode',
   'beikeVideoAudio',
@@ -62,30 +49,15 @@ export async function executeStudioNodeGeneration(
   nodeId: string,
   options: StudioHostExecutionOptions,
   signal?: AbortSignal,
-  { cover, coverBatchRunId, optimizeOnly }: StudioRunOptions = {},
 ): Promise<boolean> {
-  const { projectId, projectTitle, commands, saveScene, loadAsset, requestReview } = options;
-  let node = commands.read().nodes.find((n) => n.id === nodeId);
+  const { projectId, projectTitle, commands, saveScene, loadAsset } = options;
+  const node = commands.read().nodes.find((n) => n.id === nodeId);
   if (!node || (node.settings as Record<string, unknown> | undefined)?.beikeLayerLocked) return false;
-  if (optimizeOnly && (node.type !== 'gen-video' || compilerSettings(node).beikeCompilerSource || compilerSettings(node).beikeOperation)) return false;
-
-  if (node.type === 'gen-video') {
-    try {
-      if (await recoverStudioVideoPromptOperation(projectId, node.id, commands, saveScene)) return false;
-    } catch (error) {
-      commands.update(node.id, studioNodeTaskId(node), {
-        beikePromptOptimizationError: true,
-        errorMsg: error instanceof Error ? error.message : '原优化结果待核对，请查询原操作',
-      });
-      return false;
-    }
-  }
-
   if (node.type !== 'gen-speech' && node.isGenerating && node.beikeTaskId) return false;
   if (node.type === 'gen-image' || node.type === 'gen-video') {
     const blocked = studioMediaRunBlock(node.beikeLastTaskId, Boolean(node.beikeTaskStopped && node.beikeTaskRecord));
     if (blocked) {
-      commands.update(node.id, studioNodeTaskId(node), { errorMsg: blocked, beikePromptOptimizationError: optimizeOnly || undefined });
+      commands.update(node.id, studioNodeTaskId(node), { errorMsg: blocked });
       return false;
     }
   }
@@ -98,30 +70,10 @@ export async function executeStudioNodeGeneration(
   let taskId = node.type === 'gen-speech' && speechRecovery && previousSpeechId ? previousSpeechId : `studio-${crypto.randomUUID()}`;
 
   const snapshot = commands.read();
-  node = inheritStudioCompiler(node, snapshot);
-  const rawSettings = (node.settings as Record<string, unknown>) || {};
-  const settings: Record<string, unknown> = {
-    ...(rawSettings.beikeCompilerSource ? rawSettings : (normalizeStudioNode(node).settings as Record<string, unknown>)),
-  };
+  const settings: Record<string, unknown> = { ...(normalizeStudioNode(node).settings as Record<string, unknown>) };
   if (settings.beikeResultModelRunId) settings.model = selectStudioResultModel({ ...node, settings });
 
   try {
-    const batchRatio = settings.beikeCoverExportRatio;
-    if (node.type === 'gen-image' && (batchRatio === '3:4' || batchRatio === '4:3')) {
-      const batch = snapshot.nodes.map(getCoverBatch).find(value => value?.ids.includes(node!.id));
-      const writer = snapshot.nodes.find(item => item.id === node!.id + '-writer');
-      const reference = snapshot.nodes.find(item => item.id === node!.id.replace(/-render$/, '-ref'));
-      const writerSettings = writer && compilerSettings(writer);
-      const sourceUrl = reference && studioNodeMedia(reference).url;
-      const design = typeof writerSettings?.textNodeDisplayText === 'string' ? writerSettings.textNodeDisplayText.trim() : '';
-      if (!coverBatchRunId || batch?.runId !== coverBatchRunId || !writerSettings || !sourceUrl ||
-          !coverBatchPreflightMatches(settings, writerSettings, writer?.beikeTextOperationId, design, sourceUrl, batch.textModel)) {
-        commands.update(node.id, studioNodeTaskId(node), { errorMsg: '请在右侧助手发起批量封面预检与生成' });
-        return false;
-      }
-      settings.ratio = coverBatchGenerationRatio(batchRatio);
-      settings.beikeCoverImageAttempt = { runId: coverBatchRunId, taskId };
-    }
     const videoSettings = studioVideoSettings({ ...node, settings }, snapshot);
     if (videoSettings) {
       Object.assign(settings, {
@@ -137,7 +89,7 @@ export async function executeStudioNodeGeneration(
       settings.beikeSilentDelivery = false;
     }
     const taskSettings = Object.fromEntries(TASK_SETTING_KEYS.filter(k => settings[k] !== undefined).map(k => [k, settings[k]]));
-    const model = cover?.model ?? settings.model;
+    const model = settings.model;
     settings.error = undefined;
 
     commands.update(node.id, studioNodeTaskId(node), {
@@ -145,9 +97,6 @@ export async function executeStudioNodeGeneration(
       beikeTaskId: taskId,
       beikeLastTaskId: taskId,
       beikeTaskStopped: false,
-      beikePromptOptimizing: false,
-      beikePromptReviewPending: false,
-      beikePromptOptimizationError: undefined,
       beikeTaskRecord: undefined,
       beikeLastTaskPrompt: node.prompt,
       beikeLastTaskSettings: taskSettings,
@@ -163,31 +112,14 @@ export async function executeStudioNodeGeneration(
       );
     }
 
-    const liveScene = commands.read();
-    const inputScene = cover ? { ...liveScene, nodes: liveScene.nodes.map(item => item.id === node!.id
-      ? { ...item, settings: { ...(item.settings as Record<string, unknown>), ratio: cover.ratio } }
-      : item) } : liveScene;
+    const inputScene = commands.read();
     const canvasInputKey = node.type === 'gen-video' && !settings.beikeOperation ? studioPromptPreparationKey(inputScene, node.id) : undefined;
-    const { prompt: inputPrompt, refs: inputs, duration: storyboardDuration, audio: storyboardAudio, coverReferencePath } = resolveStudioInputs(inputScene, node.id);
+    const { prompt: inputPrompt, refs: inputs, duration: storyboardDuration, audio: storyboardAudio } = resolveStudioInputs(inputScene, node.id);
     if (settings.beikeWardrobeStage === 'reference') {
       settings.beikeWardrobeInputKey = wardrobeReferenceKey(inputs);
       commands.update(node.id, taskId, { settings: { beikeWardrobeInputKey: settings.beikeWardrobeInputKey } });
     }
-    let prompt = inputPrompt;
-
-    const coverWriters = inputScene.nodes.filter(source =>
-      (source.settings as Record<string, unknown> | undefined)?.beikeCoverPromptWriter === true &&
-      inputScene.connections.some(edge => edge.to === node!.id && edge.from === source.id));
-    if (coverWriters.length) {
-      const writerSettings = coverWriters[0].settings as Record<string, unknown>;
-      if (node.type !== 'gen-image' || coverWriters.length !== 1 || inputs.length !== 1 ||
-          inputs[0].type !== 'image' || inputs[0].url !== writerSettings.beikeCoverSourceUrl) {
-        throw new Error('请连接撰写提示词时使用的同一张商品图，换图后重新撰写');
-      }
-      if (!coverReferencePath && !/@图片1(?!\d)/.test(prompt)) prompt = `以 @图片1 为商品外观基准，保留实物结构和配色。\n${prompt}`;
-      const product = inputScene.nodes.find(source => source.id === inputs[0].nodeId);
-      settings.beikeOriginalFileName = (product?.settings as Record<string, unknown> | undefined)?.beikeOriginalFileName;
-    }
+    const prompt = inputPrompt;
 
     if (settings.beikeVideoWorkflow === 'w3-copy' || settings.beikeStoryboardKeyframe === true) {
       const upstream = new Set(inputScene.connections.filter(edge => edge.to === node!.id).map(edge => edge.from));
@@ -245,21 +177,6 @@ export async function executeStudioNodeGeneration(
     }
 
     const refs = await Promise.all(inputs.map((item) => resolveStableStudioReference(item, loadAsset)));
-    if (coverReferencePath) {
-      settings.beikeCoverReviewTaskId = isBatchCover(settings) ? undefined : taskId;
-      settings.beikeCoverReview = undefined;
-      settings.beikeCoverReviewUrl = undefined;
-      settings.beikeCoverSubmittedPrompt = prompt;
-      settings.beikeCoverSubmittedReferencePath = coverReferencePath;
-      settings.beikeCoverSubmittedSourceUrl = inputs[0]?.url;
-      commands.update(node.id, taskId, { settings });
-      const url = await mediaData(coverReferencePath, 'image', signal ?? new AbortController().signal)
-        .catch(error => {
-          signal?.throwIfAborted();
-          throw new Error('无法读取所选封面版式图，图片未提交', { cause: error });
-        });
-      refs.push({ type: 'image', url });
-    }
     if (canvasInputKey) assertStudioPromptPreparation(commands.read(), node.id, taskId, canvasInputKey);
 
     if (settings.beikeOperation === 'compose-original') {
@@ -280,8 +197,7 @@ export async function executeStudioNodeGeneration(
       return true;
     }
 
-    const compilerSource = typeof settings.beikeCompilerSource === 'string' ? inputScene.nodes.find((item) => item.id === settings.beikeCompilerSource) : undefined;
-    const scriptOnly = settings.beikeScriptOnly === true || Boolean(compilerSource && (compilerSource.settings as Record<string, unknown>)?.beikeScriptOnly !== false);
+    const scriptOnly = settings.beikeScriptOnly === true;
     const explicitAudio = typeof settings.beikeVideoAudio === 'boolean' ? settings.beikeVideoAudio : undefined;
 
     const drawingOptions = settings.beikeDrawingExtras as CanvasNode['drawing'];
@@ -296,7 +212,7 @@ export async function executeStudioNodeGeneration(
       scriptOnly,
       videoMode: typeof settings.beikeVideoMode === 'string' ? settings.beikeVideoMode : undefined,
       audio:
-        settings.beikeScriptOnly === true || settings.beikeCompilerSource
+        scriptOnly
           ? storyboardAudio
           : settings.beikeVideoMode === 'first_frame'
             ? (storyboardAudio ?? explicitAudio)
@@ -305,30 +221,21 @@ export async function executeStudioNodeGeneration(
       prompt,
       photographyPrompt: settings.beikeOperation ? undefined : photographyPrompt(drawingOptions),
       refs,
-      requiresCoverStyleReference: Boolean(coverReferencePath),
       imageQuality: drawingOptions?.generationQuality,
       imageBackgroundMode: drawingOptions?.backgroundMode,
-      imageSize: node.type === 'gen-image' && !cover && settings.ratio === 'custom'
+      imageSize: node.type === 'gen-image' && settings.ratio === 'custom'
         ? `${drawingOptions?.customWidth || 1024}x${drawingOptions?.customHeight || 1024}` : undefined,
-      ratio: cover?.ratio ?? (typeof settings.ratio === 'string' ? settings.ratio : undefined),
+      ratio: typeof settings.ratio === 'string' ? settings.ratio : undefined,
       resolution: node.type === 'gen-image' ? imageResolution : typeof settings.resolution === 'string' ? settings.resolution : undefined,
-      duration: settings.beikeScriptOnly === true || settings.beikeCompilerSource ? storyboardDuration : parseFloat(String(settings.duration || '')) || undefined,
-      optimizePrompt: optimizeOnly || settings.beikeInlineVideoPrompt === true || settings.beikeOptimizePrompt !== false,
+      duration: scriptOnly ? storyboardDuration : parseFloat(String(settings.duration || '')) || undefined,
     };
 
     signal?.throwIfAborted();
     const executionSignal = signal ?? new AbortController().signal;
 
-    let prepared = request.operation === 'depth-video' ? undefined : prepareStudioGeneration(request);
+    const prepared = request.operation === 'depth-video' ? undefined : prepareStudioGeneration(request);
     if (request.operation !== 'depth-video' && !prepared) return false;
     if (prepared) {
-      prepared = await prepareStudioVideoPrompt({prepared,request,node,projectId,commands,saveScene,requestReview,signal:executionSignal,optimizeOnly});
-      if (optimizeOnly) {
-        commands.update(node.id,taskId,{isGenerating:false,beikeTaskId:undefined,beikeLastTaskId:node.beikeLastTaskId,settings:{isGenerating:false}});
-        await saveScene(commands.read());
-        return Boolean(prepared);
-      }
-      if (!prepared) return false;
       prepared.task = { ...prepared.task, canvasProjectId: projectId, sessionTitle: projectTitle };
       commands.update(node.id, request.taskId, {
         beikeTaskRecord: prepared.task,
@@ -352,7 +259,6 @@ export async function executeStudioNodeGeneration(
     const isRejected = Boolean(error && typeof error === 'object' && 'submissionRejected' in error && (error as { submissionRejected?: boolean }).submissionRejected === true);
     commands.update(node.id, taskId, {
       ...studioGenerationFailure((current.settings as Record<string, unknown>) || settings, message),
-      beikePromptOptimizationError: (optimizeOnly || current.beikePromptOptimizing === true || current.beikePromptReviewPending === true) || undefined,
       ...(node.type === 'gen-speech' && speechPrepared ? { beikeSpeechRecoveryRequired: !isRejected } : {}),
       content: restoreStudioTaskResult(current).content,
     });
@@ -381,17 +287,7 @@ export async function executeStudioTextNodeAnalysis(
   const model = selectStudioModelFor('text-node', settings.textNodeChatModel);
   if (!model) throw new Error('请先在渠道管理中启用文本模型');
   const inputs = resolveStudioInputs(scene, nodeId);
-  const skill = settings.beikeBatchCoverWriter === true ? batchCoverSkill : undefined;
-  if (settings.beikeBatchCoverWriter === true && !skill) throw new Error('封面提示词 Skill 未加载');
-  const offset = Number(settings.beikeCoverRotationOffset) || 0;
-  const used = Array.isArray(settings.beikeCoverUsedLayouts) ? settings.beikeCoverUsedLayouts.filter((id): id is string => typeof id === 'string') : [];
-  const coverTarget = skill && scene.nodes.find(item => item.id + '-writer' === nodeId);
-  const coverSettings = coverTarget && (coverTarget.settings as Record<string, unknown> | undefined);
-  const { title, exactTitle, ratio, note } = coverBatchCopyInputs(coverSettings || {});
-  const selection = { offset, used, title: exactTitle ?? title, ratio };
-  const coverDraft = skill ? { offset, title, exactTitle, ratio, ...(note ? { note } : {}), sourceUrl: inputs.refs[0]?.url, model, used } : undefined;
-
-  const runId = skill ? newCoverTextOperationId() : crypto.randomUUID();
+  const runId = crypto.randomUUID();
   const wardrobeStartedAt = settings.beikeWardrobeStage === 'analysis'
     ? Math.max(Date.now(), Number(settings.beikeWardrobeScriptUpdatedAt || 0))
     : undefined;
@@ -399,12 +295,11 @@ export async function executeStudioTextNodeAnalysis(
     ...(submitNew ? { content: '', beikeTextOperationId: runId, beikeTextRecoveryRequired: false } : {}),
     errorMsg: undefined,
     settings: { ...settings, ...(submitNew ? { text: '', textNodeDisplayText: '', beikeTextHtml: undefined, beikeTextUnconfirmedFinal: false } : {}), textNodeIsAnalyzing: true, error: undefined, beikeTextRunError: undefined,
-      ...(coverDraft ? { beikeCoverDraftRequest: coverDraft } : {}),
       ...(wardrobeStartedAt ? { beikeWardrobeAnalysisStartedAt: wardrobeStartedAt } : {}) },
   });
   const ownsRun = () => !submitNew || commands.read().nodes.find(item => item.id === nodeId)?.beikeTextOperationId === runId;
   try {
-    const instruction = skill && typeof title === 'string' ? coverBatchTitlePrompt(title, exactTitle, note) : storyboardAnalysisInstruction(scene, nodeId, inputs.prompt);
+    const instruction = storyboardAnalysisInstruction(scene, nodeId, inputs.prompt);
     const contentParts: Array<Record<string, unknown>> = [{ type: 'text', text: instruction }];
     for (const ref of inputs.refs) {
       if (ref.type === 'audio') continue;
@@ -421,12 +316,6 @@ export async function executeStudioTextNodeAnalysis(
     const payload: Record<string, unknown> = {
       model,
       messages: [
-        ...(skill ? [{ role: 'system', content: [skill.prompt,
-          coverBatchPromptFormat,
-          coverLayoutInstructions(selection),
-          '每行独立设计。以商品图为外观依据。不要用原标题推断商品结构。',
-          coverSettings?.beikeCoverExportRatio === '4:3' ? coverSquareSafeArea : '按 3:4 竖屏构图。',
-        ].filter(Boolean).join('\n\n') }] : []),
         { role: 'user', content: contentParts },
       ],
       beikeTextContext: {
@@ -435,24 +324,17 @@ export async function executeStudioTextNodeAnalysis(
         previousOperationId: typeof node.beikeTextOperationId === 'string' ? node.beikeTextOperationId : undefined,
         recoveryOnly: !submitNew && node.beikeTextRecoveryRequired === true,
         submitNew,
-        acceptSettledIncomplete: Boolean(skill || settings.beikeTextResultRequired),
+        acceptSettledIncomplete: Boolean(settings.beikeTextResultRequired),
       },
-      ...(skill ? { response_format: { type: 'json_object' }, max_tokens: 8192 } : {}),
-      beikeStoryboardAnalysis: !skill && Boolean(settings.beikeTextResultRequired),
+      beikeStoryboardAnalysis: Boolean(settings.beikeTextResultRequired),
     };
     const response = await studioTextRequest(projectId, payload, signal, commands, saveScene);
     const data = await response.json();
     if (!ownsRun()) return;
     const choices = data.choices as Array<{ message?: { content?: unknown } }> | undefined;
-    let resultText = typeof data.text === 'string' ? data.text : String(choices?.[0]?.message?.content || '');
+    const resultText = typeof data.text === 'string' ? data.text : String(choices?.[0]?.message?.content || '');
     if (!resultText.trim()) throw new Error('文本模型返回内容为空');
     validateStoryboardAnalysis(commands.read(), nodeId, resultText);
-    if (skill) {
-      const operationId = commands.read().nodes.find(item => item.id === nodeId)?.beikeTextOperationId;
-      if (!isCurrentCoverTextOperation(operationId)) throw new Error('旧版提示词回执已核对，请重新执行以使用新版素材');
-      resultText = formatCoverSkillReply(resultText, exactTitle, selection);
-      validateCoverPromptFormat(resultText, exactTitle, true);
-    }
     const latest = commands.read().nodes.find((n) => n.id === nodeId);
     const latestSettings = (latest?.settings as Record<string, unknown>) || settings;
     commands.update(nodeId, latest ? studioNodeTaskId(latest) : undefined, {
@@ -466,10 +348,6 @@ export async function executeStudioTextNodeAnalysis(
         textNodeDisplayText: resultText,
         beikeTextHtml: undefined,
         error: undefined,
-        ...(coverDraft ? {
-          beikeCoverSourceUrl: coverDraft.sourceUrl,
-          beikeBatchCoverLayout: coverLayoutId(resultText),
-        } : {}),
         aiGenerated: true,
         _chatCompletedAt: wardrobeStartedAt ?? Date.now(),
         textNodeIsAnalyzing: false,

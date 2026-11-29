@@ -34,8 +34,8 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useEffect, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { PlatformPullConfig } from '@/services/novel/types';
+import { platformApi } from '@/services/manage/platform';
+import type { PlatformPullConfig } from '@/services/manage/types';
 import {
   MEITUAN_STANDARD_ENDPOINTS,
   PLATFORM_BIZ_META,
@@ -140,7 +140,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
   const handleFinish = async (values: PlatformPullConfig) => {
     setSaving(true);
     try {
-      const saved = await novelApi.savePlatformPullConfig('meituan_novel', {
+      const saved = await platformApi.savePlatformPullConfig('meituan_novel', {
         ...config,
         ...values,
         authMode: 'meituan_hmac_md5',
@@ -236,7 +236,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
       {/* 卡片 1：单行精简状态概览与对接文档入口（避免多处重复按钮） */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         styles={{ body: { padding: '12px 18px' } }}
       >
         <Flex justify="space-between" align="center" wrap gap={12}>
@@ -326,10 +326,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
       {/* 卡片 2：全宽单栏网关域名与验签密钥配置表单 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         title={
           <Space size={8}>
-            <SafetyCertificateOutlined style={{ color: '#1677ff' }} />
+            <SafetyCertificateOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <Text strong style={{ fontSize: 15 }}>
               网关域名与验签密钥配置
             </Text>
@@ -422,7 +422,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                         <Space size={8}>
                           <Tooltip title={showSecret ? '隐藏明文' : '显示明文'}>
                             <span
-                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
                               onClick={() => setShowSecret((v) => !v)}
                             >
                               {showSecret ? (
@@ -434,7 +434,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                           </Tooltip>
                           <Tooltip title="复制 APP_SECRET">
                             <CopyOutlined
-                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
                               onClick={() =>
                                 copyText(
                                   form.getFieldValue('appSecret') || '',
@@ -489,7 +489,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                             title={showStaticKey ? '隐藏明文' : '显示明文'}
                           >
                             <span
-                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
                               onClick={() => setShowStaticKey((v) => !v)}
                             >
                               {showStaticKey ? (
@@ -501,7 +501,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                           </Tooltip>
                           <Tooltip title="复制静态盐 Key">
                             <CopyOutlined
-                              style={{ cursor: 'pointer', color: '#64748b' }}
+                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
                               onClick={() =>
                                 copyText(
                                   form.getFieldValue('appSeverAuthStaticKey') ||
@@ -540,7 +540,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
           <Collapse
             ghost
             size="small"
-            style={{ marginBottom: 12, background: '#f8fafc', borderRadius: 8 }}
+            style={{ marginBottom: 12, background: 'var(--ant-color-fill-tertiary)', borderRadius: 8 }}
             items={[
               {
                 key: 'advanced',
@@ -560,7 +560,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                             <span>强制签名日期参数</span>
                             <Tooltip title="仅当双方约定在 sign 中额外拼接日期字段（如 date 或 timestamp）时填写；留空则仅按业务参数排序验签">
                               <QuestionCircleOutlined
-                                style={{ color: '#94a3b8' }}
+                                style={{ color: 'var(--ant-color-text-secondary)' }}
                               />
                             </Tooltip>
                           </Space>
@@ -605,7 +605,7 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
             wrap
             gap={12}
             style={{
-              borderTop: '1px solid #f1f5f9',
+              borderTop: '1px solid var(--ant-color-border-secondary)',
               paddingTop: 14,
             }}
           >
@@ -655,11 +655,11 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
       {/* 卡片 3：全宽美团标准对外拉取接口清单 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         styles={{ body: { padding: 0 } }}
         title={
           <Space size={8}>
-            <ApiOutlined style={{ color: '#1677ff' }} />
+            <ApiOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <Text strong style={{ fontSize: 15 }}>
               美团小说三方供稿标准拉取接口清单
             </Text>

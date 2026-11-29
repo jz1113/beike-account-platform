@@ -187,7 +187,7 @@ function formatVariantName(variantKey: string, original: boolean): string {
     .join(' ');
 }
 
-export function isLegacyOrDiscontinuedModel(rawModelId: string): boolean {
+function isLegacyOrDiscontinuedModel(rawModelId: string): boolean {
   const id = rawModelId.toLowerCase().trim();
   if (!id) return false;
 

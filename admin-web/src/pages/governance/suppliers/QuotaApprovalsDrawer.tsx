@@ -153,7 +153,7 @@ export const QuotaApprovalsDrawer: React.FC<Props> = ({
           <Space size={8}>
             <a onClick={() => setTarget({ row: r, action: 'approve' })}>通过</a>
             <a
-              style={{ color: '#ff4d4f' }}
+              style={{ color: 'var(--ant-red-7)' }}
               onClick={() => setTarget({ row: r, action: 'reject' })}
             >
               驳回

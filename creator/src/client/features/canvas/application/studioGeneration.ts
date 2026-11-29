@@ -1,7 +1,7 @@
 import { appendPhotographyPrompt } from '../model/canvasPhotography';
 import { applyCanvasImageBackground } from './canvasImageBackground';
 import { requestCanvasText,type CanvasTextContext } from "@client/features/canvas/application/canvasTextRequest";
-import { assertStudioReferenceNumbers,assertStudioTextReferences,normalizeStudioReferenceNumbers,sortStudioModels,supportsCoverStyleReference,type StudioRequest } from '@client/features/canvas/model/studioGeneration';
+import { assertStudioReferenceNumbers,assertStudioTextReferences,normalizeStudioReferenceNumbers,sortStudioModels,type StudioRequest } from '@client/features/canvas/model/studioGeneration';
 import { availableBatchModels,buildGenerationPromptBatch } from '@client/shared/agent/buildGenerationPromptBatch';
 import { currentBatchSettings } from '@client/store/agentBatchAdapter';
 import { apiFetch } from '@client/shared/api/apiClient';
@@ -52,10 +52,6 @@ export function prepareStudioGeneration(request: StudioRequest) {
     if(typeof request.duration!=='number' || !Number.isInteger(request.duration) || request.duration<4 || request.duration>15)throw new Error('分镜片段时长必须为 4–15 秒的整数');
     if(typeof request.audio!=='boolean')throw new Error('请在分镜中确定静音或生成声音');
   }
-  if (request.requiresCoverStyleReference &&
-      (channel.kind !== 'image' || !supportsCoverStyleReference(channel.modelId))) {
-    throw new Error('所选模型不支持同时使用商品图和版式图，请更换图片模型');
-  }
   const prompt = request.prompt.trim() || (!request.scriptOnly && request.photographyPrompt) || '';
   if (!prompt) throw new Error('请先填写提示词或连接文字节点');
   if ([...store.generationTasks, ...store.sessions.flatMap(s => s.tasks)].some(task => task.id === request.taskId)) return;
@@ -66,12 +62,10 @@ export function prepareStudioGeneration(request: StudioRequest) {
     if(type!=='audio')registerRefMediaKind(url, type);
     return {id:String(index), name:`参考${type === 'video' ? '视频' : type === 'audio' ? '音频' : '图'} ${index + 1}`, type, url};
   });
-  // The cover compiler has already bound both references. Keep its formatted
-  // prompt out of generic cleanup, which can rewrite literal text in titles.
-  const taskBuilderPrompt = request.requiresCoverStyleReference ? '商品图 @图片1，版式样张 @图片2' : prompt;
-  assertStudioReferenceNumbers(taskBuilderPrompt,media);
-  assertStudioTextReferences(taskBuilderPrompt);
-  const providerPrompt = taskBuilderPrompt.replace(/@文本(\d+)/g,'文本$1');
+  assertStudioReferenceNumbers(prompt,media);
+  assertStudioTextReferences(prompt);
+  const submittedPrompt = request.scriptOnly ? prompt.replace(/^【@?文本\d+ · 已连接文本（提取后）】[ \t]*\r?\n/gm, '') : prompt;
+  const providerPrompt = submittedPrompt.replace(/@文本(\d+)/g,'文本$1');
   if(channel.kind==='image' && media.some(item=>item.type!=='image'))throw new Error('图片生成不支持视频引用或音频引用，请移除后重试');
   const visual = media.flatMap(item=>item.type==='audio'?[]:[{...item,type:item.type}]);
   const audios = media.filter(item=>item.type==='audio').map(item=>item.url);
@@ -142,19 +136,15 @@ export function prepareStudioGeneration(request: StudioRequest) {
     }
   }
   const entry = {
-    id: request.taskId, title: (request.requiresCoverStyleReference ? prompt : providerPrompt).slice(0, 40),
+    id: request.taskId, title: providerPrompt.slice(0, 40),
     prompt: normalizeStudioReferenceNumbers(providerPrompt, media), mediaType: channel.kind,
     referenceIndexes: visual.map((_, index) => index), referenceAudioUrls:audios,
     aspect, duration, imageSize, imageResolution: request.resolution === '512px' ? '512px' as const : undefined,
   };
   const [task] = buildGenerationPromptBatch([entry], visual, settings, false); // 渠道已与当前的宿主目录校验。
-  if (request.requiresCoverStyleReference && (task.referenceImages?.length !== 2 ||
-      task.referenceImages.some((url, index) => url !== media[index]?.url))) {
-    throw new Error('商品图或版式图未按顺序进入生图请求，图片未提交');
-  }
-  if (request.requiresCoverStyleReference) task.prompt = prompt;
-  if (!request.scriptOnly) task.prompt = appendPhotographyPrompt(task.prompt, request.photographyPrompt);
+  task.prompt = appendPhotographyPrompt(task.prompt, request.photographyPrompt);
   if (channel.kind === 'image') applyCanvasImageBackground(task, backgroundMode, visual.length > 0);
+  if (request.scriptOnly) task.videoPreservePrompt = true;
   if(request.scriptOnly&&task.videoDuration!==request.duration)throw new Error('最终提交时长与分镜不一致，视频尚未提交');
   if(request.scriptOnly&&task.generateAudio!==request.audio)throw new Error('当前模型无法落实分镜声音参数，请切换模型或声音模式，视频尚未提交');
   const videoUrls=new Set(media.filter(item=>item.type==='video').map(item=>item.url));

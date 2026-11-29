@@ -80,10 +80,6 @@ func VerifyPassword(password, salt, expectedHash string) bool {
 	return hmac.Equal([]byte(actual), []byte(expectedHash))
 }
 
-func SignToken(secret string, userID int64, username, role, bizLine string) (string, error) {
-	return SignTokenWithVer(secret, userID, username, role, bizLine, 0)
-}
-
 func SignTokenWithVer(secret string, userID int64, username, role, bizLine string, tokenVer int) (string, error) {
 	claims := Claims{
 		UserID:   userID,
@@ -144,7 +140,9 @@ type HandoffClaims struct {
 // SignHandoffTicket 签发有效期 60 秒的跨端免登票据
 func SignHandoffTicket(secret string, userID int64, tokenVer int) (string, error) {
 	buf := make([]byte, 8)
-	_, _ = rand.Read(buf)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
 	claims := HandoffClaims{
 		UserID:   userID,
 		TokenVer: tokenVer,

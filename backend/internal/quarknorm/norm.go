@@ -5,10 +5,6 @@ import (
 	"bytes"
 	"encoding/xml"
 	"errors"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"math/big"
 	"net/url"
@@ -321,35 +317,4 @@ func NormalizeBeijingDateTime(raw string) (string, bool) {
 		return t.Format("2006-01-02"), true
 	}
 	return t.Format("2006-01-02 15:04:05"), true
-}
-
-// ValidateImageBytes 严格解码校验上传文件是否为真实图片（JPG/PNG/GIF/WEBP），防 SVG/HTML 存储型 XSS 与恶意超大图片
-func ValidateImageBytes(raw []byte) (ext string, mimeType string, err error) {
-	if len(raw) == 0 {
-		return "", "", errors.New("图片内容不能为空")
-	}
-	if len(raw) > 10<<20 {
-		return "", "", errors.New("私信截图大小不能超过 10MB")
-	}
-	// 先校验 WEBP（标准库未注册 WEBP 解码器）
-	if len(raw) >= 12 && string(raw[:4]) == "RIFF" && string(raw[8:12]) == "WEBP" {
-		return ".webp", "image/webp", nil
-	}
-	cfg, format, decErr := image.DecodeConfig(bytes.NewReader(raw))
-	if decErr != nil {
-		return "", "", errors.New("私信截图仅支持 JPG、PNG、GIF 或 WEBP 真实图片文件")
-	}
-	if cfg.Width <= 0 || cfg.Height <= 0 || int64(cfg.Width)*int64(cfg.Height) > 25000000 {
-		return "", "", errors.New("图片分辨率异常或超过 2500 万像素限制")
-	}
-	switch strings.ToLower(format) {
-	case "jpeg":
-		return ".jpg", "image/jpeg", nil
-	case "png":
-		return ".png", "image/png", nil
-	case "gif":
-		return ".gif", "image/gif", nil
-	default:
-		return "", "", errors.New("不支持的图片格式：" + format)
-	}
 }

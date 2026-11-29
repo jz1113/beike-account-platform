@@ -7,7 +7,7 @@ export function legacyDepthProject(id:string,now:number) {
  scene.nodes=scene.nodes.filter(n=>n!==compiler&&!compilerSettings(n).beikeReferencePreparationRole).map(n=>{
   if(n.id===`${id}-keyframe`){const s={...compilerSettings(n)};delete s.beikeReferencePreparationVersion;s.beikeRequiredInputs=[`${id}-product`,`${id}-person`];return {...n,settings:s};}
   if(n.id!==`${id}-video`)return n;
-  const settings:Record<string,unknown>={...compilerSettings(n),beikeScriptOnly:true,beikeOptimizePrompt:true};
+  const settings:Record<string,unknown>={...compilerSettings(n),beikeScriptOnly:true};
   delete settings.beikeCompilerSource;
   return {...n,prompt:compiler.prompt,settings};
  });

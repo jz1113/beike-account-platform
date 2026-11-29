@@ -1,4 +1,5 @@
 import type React from 'react';
+import { pickerProviderBrands } from './providerBrands';
 import { useI18n, type Translator } from '@client/shared/i18n';
 import { CUSTOM_PICKER_CHANNEL, PLATFORM_PICKER_CHANNEL } from '@shared/domain/models/platformRelayCatalog';
 
@@ -59,23 +60,14 @@ export function ChannelProviderFilterHeader({
     }`;
   };
 
-  const providerRowClass = dark
-    ? 'mb-1.5 grid grid-cols-4 gap-x-0.5 gap-y-1 border-b border-white/[0.08] pb-1.5'
-    : 'mb-1 grid grid-cols-4 gap-x-0.5 gap-y-1 border-b border-slate-100 pb-1.5 dark:border-white/[0.08]';
-
+  const brands = pickerProviderBrands(providers);
   const providerChipClass = (selected: boolean) => {
     if (dark) {
-      return `min-w-0 cursor-pointer truncate rounded-md px-px py-0.5 text-[11px] font-medium transition-colors ${
-        selected
-          ? 'bg-white/[0.16] font-semibold text-white'
-          : 'text-zinc-400 hover:bg-white/[0.07] hover:text-zinc-200'
-      }`;
+      return selected ? 'bg-white/15 text-white' : 'text-zinc-300 hover:bg-white/[0.07]';
     }
-    return `min-w-0 cursor-pointer truncate rounded-md px-px py-0.5 text-[11px] font-medium transition-colors ${
-      selected
-        ? 'bg-slate-900/[0.08] font-semibold text-slate-950 dark:bg-white/[0.16] dark:text-white'
-        : 'text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/[0.07] dark:hover:text-slate-200'
-    }`;
+    return selected
+      ? 'bg-slate-200 text-slate-950 dark:bg-white/15 dark:text-white'
+      : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/[0.07]';
   };
 
   return (
@@ -96,18 +88,19 @@ export function ChannelProviderFilterHeader({
       </div>
 
       {providers.length > 0 && (
-        <div role="group" aria-label={t('promptBar.providerFilter')} className={providerRowClass}>
-          {providers.map((provider) => (
+        <div role="group" aria-label={t('promptBar.providerFilter')} className={`mb-1 flex max-h-36 shrink-0 flex-wrap gap-1 overflow-y-auto overscroll-contain border-b py-1 [scrollbar-width:thin] ${dark ? 'border-white/10' : 'border-slate-200/75 dark:border-white/10'}`}>
+          {Array.from(brands, ([provider, { label, logo }]) => (
             <button
               key={provider}
               type="button"
               aria-pressed={activeProvider === provider}
               onMouseDown={handleMouseDown}
               onClick={() => onSelectProvider(provider)}
-              className={providerChipClass(activeProvider === provider)}
-              title={provider}
+              className={`inline-flex min-h-7 max-w-full shrink-0 cursor-pointer items-center gap-1.5 rounded-lg px-2 text-xs font-medium leading-none whitespace-nowrap transition-colors focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-500 ${providerChipClass(activeProvider === provider)}`}
+              title={label}
             >
-              {provider}
+              {logo && <img src={logo} alt="" draggable={false} className="size-4 shrink-0 rounded-sm bg-white object-contain" />}
+              <span className="truncate">{label}</span>
             </button>
           ))}
         </div>

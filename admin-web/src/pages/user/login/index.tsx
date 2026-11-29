@@ -9,7 +9,7 @@ import { redirectToUnifiedLogin } from '@/requestErrorConfig';
 const UnifiedLoginRedirect: React.FC = () => {
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const redirect = params.get('redirect') || '/manage/dashboard/workplace';
+    const redirect = params.get('redirect') || '/manage/';
     redirectToUnifiedLogin(redirect);
   }, []);
 
@@ -32,7 +32,7 @@ const UnifiedLoginRedirect: React.FC = () => {
           <Button
             type="primary"
             onClick={() =>
-              redirectToUnifiedLogin('/manage/dashboard/workplace')
+              redirectToUnifiedLogin('/manage/')
             }
           >
             立即前往登录

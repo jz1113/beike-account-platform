@@ -1,15 +1,16 @@
 import { ApiOutlined } from '@ant-design/icons';
 import { theme } from 'antd';
 import React from 'react';
+import { channelBrandImage } from './channelBrand';
 
-export interface AiVendorMeta {
+interface AiVendorMeta {
   key: string;
   label: string;
   vendorLogo: string;
   sortRank: number;
 }
 
-export const AI_VENDOR_CATALOG: Record<string, AiVendorMeta> = {
+const AI_VENDOR_CATALOG: Record<string, AiVendorMeta> = {
   openai: {
     key: 'openai',
     label: 'OpenAI',
@@ -295,155 +296,9 @@ export const AiChannelLogo: React.FC<{
   baseUrl?: string;
   protocolMode?: string;
   size?: number;
-}> = ({ name = '', baseUrl = '', protocolMode = '', size = 24 }) => {
+}> = ({ name = '', baseUrl = '', size = 24 }) => {
   const { token } = theme.useToken();
-  const lowName = name.toLowerCase();
-  const lowUrl = baseUrl.toLowerCase();
-  const lowProto = protocolMode.toLowerCase();
-
-  let src: string | null = null;
-  if (
-    lowProto === 'sandai_cn' ||
-    lowUrl.includes('sandai') ||
-    lowUrl.includes('sand.ai') ||
-    lowName.includes('sand')
-  ) {
-    src = '/manage/model-logos/sandai.svg';
-  } else if (lowUrl.includes('comfly') || lowName.includes('comfly')) {
-    src = '/manage/model-logos/comfly.svg';
-  } else if (
-    lowProto === 'volc_ark' ||
-    lowUrl.includes('volces.com') ||
-    lowUrl.includes('volcengine') ||
-    lowUrl.includes('ark.') ||
-    lowName.includes('火山') ||
-    lowName.includes('方舟') ||
-    lowName.includes('豆包')
-  ) {
-    src = '/manage/model-logos/bytedance.svg';
-  } else if (
-    lowUrl.includes('fal.run') ||
-    lowUrl.includes('fal.ai') ||
-    lowName.includes('fal')
-  ) {
-    src = '/manage/model-logos/fal.svg';
-  } else if (lowUrl.includes('siliconflow') || lowName.includes('硅基')) {
-    src = '/manage/model-logos/siliconflow.svg';
-  } else if (lowUrl.includes('kling') || lowName.includes('可灵')) {
-    src = '/manage/model-logos/kling.svg';
-  } else if (
-    lowUrl.includes('dashscope') ||
-    lowUrl.includes('qianwenaiapi') ||
-    lowName.includes('通义') ||
-    lowName.includes('千问') ||
-    lowName.includes('qwen')
-  ) {
-    src = '/manage/model-logos/qwen.svg';
-  } else if (lowUrl.includes('deepseek') || lowName.includes('deepseek')) {
-    src = '/manage/model-logos/deepseek.svg';
-  } else if (
-    lowUrl.includes('minimax') ||
-    lowUrl.includes('minimaxi') ||
-    lowUrl.includes('metaso') ||
-    lowName.includes('minimax') ||
-    lowName.includes('海螺') ||
-    lowName.includes('秘塔')
-  ) {
-    src = '/manage/model-logos/minimax.svg';
-  } else if (
-    lowUrl.includes('generativelanguage.googleapis') ||
-    lowName.includes('gemini') ||
-    lowName.includes('google')
-  ) {
-    src = '/manage/model-logos/google.svg';
-  } else if (lowUrl.includes('anthropic') || lowName.includes('claude')) {
-    src = '/manage/model-logos/claude.svg';
-  } else if (lowUrl.includes('openrouter') || lowName.includes('openrouter')) {
-    src = '/manage/model-logos/openrouter.svg';
-  } else if (lowUrl.includes('together') || lowName.includes('together')) {
-    src = '/manage/model-logos/together.svg';
-  } else if (lowUrl.includes('api.openai.com') || lowName.includes('openai')) {
-    src = '/manage/model-logos/openai.svg';
-  } else if (
-    lowUrl.includes('moark') ||
-    lowUrl.includes('ai.gitee') ||
-    lowName.includes('模力') ||
-    lowName.includes('moark')
-  ) {
-    return (
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: size,
-          height: size,
-          borderRadius: Math.max(6, Math.round(size * 0.26)),
-          flexShrink: 0,
-          overflow: 'hidden',
-          background: '#0f172a',
-          color: '#ffffff',
-        }}
-      >
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-          <title>模力方舟</title>
-          <circle cx="12" cy="12" r="7.5" stroke="#ffffff" strokeWidth="1.6" />
-          <ellipse
-            cx="12"
-            cy="12"
-            rx="3.6"
-            ry="7.5"
-            stroke="#ffffff"
-            strokeWidth="1.3"
-          />
-          <path d="M4.8 12h14.4" stroke="#ffffff" strokeWidth="1.3" />
-        </svg>
-      </span>
-    );
-  } else if (lowUrl.includes('soonstudio') || lowName.includes('soon')) {
-    return (
-      <span
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          width: size,
-          height: size,
-          borderRadius: Math.max(6, Math.round(size * 0.26)),
-          flexShrink: 0,
-          overflow: 'hidden',
-        }}
-      >
-        <svg width={size} height={size} viewBox="0 0 24 24" fill="none">
-          <title>Soon Studio</title>
-          <defs>
-            <linearGradient
-              id="beike-soon-studio-logo"
-              x1="0"
-              y1="0"
-              x2="24"
-              y2="24"
-              gradientUnits="userSpaceOnUse"
-            >
-              <stop offset="0%" stopColor="#6366F1" />
-              <stop offset="100%" stopColor="#8B5CF6" />
-            </linearGradient>
-          </defs>
-          <rect
-            width="24"
-            height="24"
-            rx="6"
-            fill="url(#beike-soon-studio-logo)"
-          />
-          <path
-            d="M15.4 8.6C14.7 7.9 13.6 7.5 12.2 7.5C10.1 7.5 8.7 8.6 8.7 10.1C8.7 11.7 10 12.4 12.2 12.8C13.8 13.1 14.5 13.5 14.5 14.3C14.5 15.2 13.6 15.8 12.1 15.8C10.8 15.8 9.6 15.3 8.8 14.5L7.6 15.9C8.6 16.9 10.2 17.5 12 17.5C14.5 17.5 16.3 16.3 16.3 14.2C16.3 12.4 15 11.7 12.7 11.2C11.1 10.9 10.5 10.6 10.5 9.9C10.5 9.3 11.2 8.9 12.3 8.9C13.3 8.9 14.1 9.2 14.7 9.8L15.4 8.6Z"
-            fill="#FFFFFF"
-          />
-        </svg>
-      </span>
-    );
-  }
-
+  const src = channelBrandImage(name, baseUrl);
   if (src) {
     const padding = Math.max(2, Math.round(size * 0.14));
     const innerSize = Math.max(10, size - padding * 2);

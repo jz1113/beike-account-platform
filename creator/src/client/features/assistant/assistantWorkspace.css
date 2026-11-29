@@ -190,27 +190,6 @@ html.dark .agent-canvas-welcome h2 { color:#f3f4f6; }
 .dark .agent-canvas-draft :is(small,div>span) { color:#a4a4ad; }
 .dark .agent-canvas-draft>button { background:#efeff2; color:#232428; }
 
-.agent-workflow-bar { display:flex; align-items:center; justify-content:space-between; flex-wrap:nowrap; gap:8px; height:32px; padding:0 9px; margin:0 0 8px; border-radius:10px; border:1px solid rgba(6,144,174,0.32); background:rgba(6,144,174,0.07); font-size:11.5px; color:#374151; overflow:hidden; white-space:nowrap; }
-.agent-workflow-bar-main { display:inline-flex; align-items:center; gap:6px; min-width:0; flex:1; overflow:hidden; }
-.agent-workflow-bar-main strong { font-weight:600; color:#1f2329; overflow:hidden; text-overflow:ellipsis; max-width:160px; }
-.agent-workflow-bar-main small { font-size:11px; color:#6b7280; overflow:hidden; text-overflow:ellipsis; min-width:0; flex:1; }
-.agent-workflow-bar-actions { display:inline-flex; align-items:center; gap:4px; flex-shrink:0; }
-.agent-workflow-chip { display:inline-flex; align-items:center; gap:4px; height:22px; padding:0 7px; border-radius:6px; border:1px solid #dcdfe6; background:#fff; color:#374151; font-size:11px; font-weight:500; cursor:pointer; transition:border-color .15s,background .15s,color .15s; }
-.agent-workflow-chip:hover { border-color:#0690ae; color:#05748d; }
-.agent-workflow-chip[data-readonly=true] { cursor:default; border-style:dashed; background:rgba(255,255,255,0.65); color:#4b5563; }
-.agent-workflow-chip[data-readonly=true]:hover { border-color:#dcdfe6; color:#4b5563; }
-.agent-workflow-icon-btn { display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px; border-radius:6px; color:#6b7280; cursor:pointer; }
-.agent-workflow-icon-btn:hover { background:rgba(0,0,0,0.06); color:#111827; }
-.dark .agent-workflow-bar { border-color:rgba(7,184,221,0.38); background:rgba(7,184,221,0.11); color:#d4d4d8; }
-.dark .agent-workflow-bar-main strong { color:#f4f4f5; }
-.dark .agent-workflow-bar-main small { color:#a1a1aa; }
-.dark .agent-workflow-chip { border-color:rgba(255,255,255,0.12); background:#28282e; color:#e4e4e7; }
-.dark .agent-workflow-chip:hover { border-color:#07b8dd; color:#67e8f9; }
-.dark .agent-workflow-chip[data-readonly=true] { background:rgba(255,255,255,0.05); color:#a1a1aa; }
-.dark .agent-workflow-chip[data-readonly=true]:hover { border-color:rgba(255,255,255,0.12); color:#a1a1aa; }
-.dark .agent-workflow-icon-btn { color:#a1a1aa; }
-.dark .agent-workflow-icon-btn:hover { background:rgba(255,255,255,0.08); color:#fff; }
-
 .agent-workflow-run .agent-workflow-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }
 .agent-workflow-run .agent-workflow-title { display:flex; flex-direction:column; gap:2px; min-width:0; }
 .agent-workflow-run .agent-workflow-title strong { font-size:12.5px; overflow-wrap:anywhere; }
@@ -230,16 +209,6 @@ html.dark .agent-canvas-welcome h2 { color:#f3f4f6; }
 .agent-workflow-audio { display:block; width:100%; max-width:280px; height:36px; margin-top:8px; }
 .agent-workflow-excerpt { margin-top:8px; padding:8px 10px; border-radius:8px; background:rgba(0,0,0,0.035); color:#374151; font-size:12px; line-height:1.55; white-space:pre-wrap; overflow-wrap:anywhere; max-height:140px; overflow:auto; }
 .agent-workflow-error { margin-top:8px; color:#c2410c; font-size:12px; overflow-wrap:anywhere; }
-.agent-workflow-batch { margin-top:10px; display:grid; gap:8px; }
-.agent-workflow-progress-track { width:100%; height:5px; border-radius:999px; background:#e5e7eb; overflow:hidden; }
-.agent-workflow-progress-fill { height:100%; border-radius:999px; background:#0690ae; transition:width .25s ease; }
-.agent-workflow-run[data-stage=done] .agent-workflow-progress-fill { background:#10b981; }
-.agent-workflow-batch-meta { display:flex; align-items:center; justify-content:space-between; font-size:11px; color:#6b7280; }
-.agent-workflow-thumbs { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:6px; }
-.agent-workflow-thumbs button { aspect-ratio:3/4; border-radius:7px; overflow:hidden; border:1px solid rgba(0,0,0,0.08); background:#18181b; cursor:zoom-in; padding:0; }
-.agent-workflow-thumbs img { width:100%; height:100%; object-fit:cover; display:block; }
-.agent-workflow-batch-actions { display:flex; flex-wrap:wrap; align-items:center; justify-content:flex-end; gap:6px; }
-.dark .agent-workflow-run .agent-workflow-title span,.dark .agent-workflow-batch-meta { color:#a4a4ad; }
 .dark .agent-workflow-run[data-stage=done] .agent-workflow-title span { color:#86efac; }
 .dark .agent-workflow-btn { border-color:rgba(255,255,255,0.12); background:#2a2a30; color:#e4e4e7; }
 .dark .agent-workflow-btn:hover:not(:disabled) { border-color:rgba(255,255,255,0.22); background:#32323a; }
@@ -248,5 +217,3 @@ html.dark .agent-canvas-welcome h2 { color:#f3f4f6; }
 .dark .agent-workflow-btn[data-danger=true] { border-color:rgba(248,113,113,0.35); color:#fca5a5; }
 .dark .agent-workflow-excerpt { background:rgba(255,255,255,0.05); color:#d4d4d8; }
 .dark .agent-workflow-error { color:#fdba74; }
-.dark .agent-workflow-progress-track { background:rgba(255,255,255,0.1); }
-.dark .agent-workflow-thumbs button { border-color:rgba(255,255,255,0.12); }

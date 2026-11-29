@@ -31,12 +31,9 @@ type Config struct {
 	AdminUsername     string
 	AdminPasswordHash string
 	RelaySecretKey    string
-	SMTPHost          string
-	SMTPPort          int
-	SMTPSecure        string
-	SMTPUser          string
-	SMTPPass          string
-	SMTPFrom          string
+	PreviousRelayKeys []string
+	// 宿主身份派生材料保持原有来源，独立于可轮换的渠道凭据主密钥。
+	EnterpriseIdentitySecret string
 
 	// values is a private snapshot. Config literals retain legacy environment defaults.
 	values     map[string]string
@@ -72,7 +69,7 @@ func IsPlaceholderToken(token string) bool {
 		return false
 	}
 	switch strings.ToLower(trimmed) {
-	case "请改成随机长令牌", "change-me", "changeme", "replace-me", "your-token-here", "example-token", "azhuo-local-dev":
+	case "请改成随机长令牌", "请替换为_openssl_rand_hex_32_生成的64位随机字符串", "change-me", "changeme", "replace-me", "your-token-here", "example-token", "azhuo-local-dev":
 		return true
 	default:
 		return false

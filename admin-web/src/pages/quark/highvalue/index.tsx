@@ -21,22 +21,25 @@ import {
   Timeline,
   Typography,
   Upload,
+  theme,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { downloadWithAuth, novelApi } from '@/services/novel/api';
+import { downloadWithAuth } from '@/services/manage/transport';
+import { quarkApi } from '@/services/manage/quark';
 import type {
   QuarkBatchException,
   QuarkBatchItem,
   QuarkHighValueItem,
-} from '@/services/novel/types';
-import { QuarkPillTrack } from '../components/QuarkPillTrack';
+} from '@/services/manage/types';
+import { FilterTabs } from '@/components/FilterTabs';
 
 const { Text } = Typography;
 const { TextArea } = Input;
 
 const QuarkHighValuePage: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
@@ -88,7 +91,7 @@ const QuarkHighValuePage: React.FC = () => {
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['quark-orgs'],
-    queryFn: () => novelApi.listQuarkOrgs(),
+    queryFn: () => quarkApi.listQuarkOrgs(),
   });
 
   const supplierOrgs = useMemo(
@@ -104,18 +107,18 @@ const QuarkHighValuePage: React.FC = () => {
     refetch: refetchHv,
   } = useQuery({
     queryKey: ['quark-high-value'],
-    queryFn: () => novelApi.listQuarkHighValue(),
+    queryFn: () => quarkApi.listQuarkHighValue(),
   });
 
   const { data: hvBatches = [], isLoading: hvBatchesLoading } = useQuery({
     queryKey: ['quark-hv-batches'],
-    queryFn: () => novelApi.listQuarkBatches('HIGH_VALUE'),
+    queryFn: () => quarkApi.listQuarkBatches('HIGH_VALUE'),
     enabled: batchesDrawerOpen && access.canQuarkInternalAudit,
   });
 
   const { data: events = [] } = useQuery({
     queryKey: ['quark-hv-events', detailItem?.id],
-    queryFn: () => novelApi.listQuarkHighValueEvents(detailItem?.id || 0),
+    queryFn: () => quarkApi.listQuarkHighValueEvents(detailItem?.id || 0),
     enabled: Boolean(detailItem?.id),
   });
 
@@ -188,7 +191,7 @@ const QuarkHighValuePage: React.FC = () => {
                 高价值账号导入完成：新增{' '}
                 <b>{hvReceipt.created ?? hvReceipt.imported}</b> 条，更新{' '}
                 <b>{hvReceipt.updated}</b> 条，异常{' '}
-                <b style={{ color: '#dc2626' }}>{hvReceipt.rejected}</b> 条。
+                <b style={{ color: token.red8 }}>{hvReceipt.rejected}</b> 条。
               </span>
               {hvReceipt.rejected > 0 && hvReceipt.batchId && (
                 <Button
@@ -208,7 +211,13 @@ const QuarkHighValuePage: React.FC = () => {
           }
           description={
             hvReceipt.exceptions.length > 0 ? (
-              <div style={{ fontSize: 12, color: '#64748b', marginTop: 4 }}>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: token.colorTextSecondary,
+                  marginTop: 4,
+                }}
+              >
                 前 {Math.min(3, hvReceipt.exceptions.length)} 条异常示例：
                 {hvReceipt.exceptions
                   .slice(0, 3)
@@ -233,7 +242,7 @@ const QuarkHighValuePage: React.FC = () => {
           style={{ marginBottom: 12 }}
         >
           {!access.isSupplier ? (
-            <QuarkPillTrack<'all' | 'unassigned' | 'assigned'>
+            <FilterTabs<'all' | 'unassigned' | 'assigned'>
               nowrap
               value={statusFilter}
               items={[
@@ -327,14 +336,16 @@ const QuarkHighValuePage: React.FC = () => {
           align="center"
           wrap
           gap={10}
-          style={{ paddingTop: 12, borderTop: '1px solid #f1f5f9' }}
+          style={{ paddingTop: 12, borderTop: `1px solid ${token.colorSplit}` }}
         >
           <Space wrap size={8}>
             <Input
               style={{ width: 250, height: 36 }}
               allowClear
               placeholder="搜索达人昵称 / 主页链接 / 外站 ID"
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={
+                <SearchOutlined style={{ color: token.colorTextSecondary }} />
+              }
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />
@@ -393,12 +404,12 @@ const QuarkHighValuePage: React.FC = () => {
               marginTop: 12,
               padding: '10px 14px',
               borderRadius: 10,
-              background: '#eff6ff',
-              border: '1px solid #bfdbfe',
+              background: token.blue1,
+              border: `1px solid ${token.blue3}`,
             }}
           >
             <Space wrap size={10}>
-              <Text strong style={{ color: '#1d4ed8' }}>
+              <Text strong style={{ color: token.blue8 }}>
                 已选中 {selectedRowKeys.length} 个高价值账号
               </Text>
               <Select
@@ -425,7 +436,7 @@ const QuarkHighValuePage: React.FC = () => {
                     const targetOrg = supplierOrgs.find(
                       (o) => o.id === targetId,
                     );
-                    await novelApi.assignQuarkHighValue({
+                    await quarkApi.assignQuarkHighValue({
                       ids: selectedRowKeys.map(Number),
                       orgId: targetId,
                       supplierName: targetOrg?.name,
@@ -447,7 +458,7 @@ const QuarkHighValuePage: React.FC = () => {
                 onConfirm={async () => {
                   setInlineBusy(true);
                   try {
-                    await novelApi.assignQuarkHighValue({
+                    await quarkApi.assignQuarkHighValue({
                       ids: selectedRowKeys.map(Number),
                       orgId: 0,
                       note: '批量收回待重新分配',
@@ -519,7 +530,12 @@ const QuarkHighValuePage: React.FC = () => {
                     <PlatformLogo platform={r.platform} size={34} />
                     <div>
                       <Text strong>{r.nickname}</Text>
-                      <div style={{ fontSize: 12, color: '#64748b' }}>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: token.colorTextSecondary,
+                        }}
+                      >
                         {r.platform}
                         {r.externalId ? (
                           <>
@@ -588,7 +604,7 @@ const QuarkHighValuePage: React.FC = () => {
                 width: access.isSupplier ? 130 : 210,
                 render: (_, r) =>
                   access.isSupplier ? (
-                    <a onClick={() => history.push('/ali/quark/auth')}>
+                    <a onClick={() => history.push('/quark/auth')}>
                       去登记授权
                     </a>
                   ) : (
@@ -608,7 +624,7 @@ const QuarkHighValuePage: React.FC = () => {
                         <Popconfirm
                           title="确认收回该高价值账号？"
                           onConfirm={async () => {
-                            await novelApi.assignQuarkHighValue({
+                            await quarkApi.assignQuarkHighValue({
                               ids: [r.id],
                               orgId: 0,
                               note: '收回重新分配',
@@ -625,12 +641,12 @@ const QuarkHighValuePage: React.FC = () => {
                         <Popconfirm
                           title="确认从高价值池移除？"
                           onConfirm={async () => {
-                            await novelApi.deleteQuarkHighValue(r.id);
+                            await quarkApi.deleteQuarkHighValue(r.id);
                             message.success('已移除');
                             await refreshAll();
                           }}
                         >
-                          <a style={{ color: '#ff4d4f' }}>删除</a>
+                          <a style={{ color: token.red8 }}>删除</a>
                         </Popconfirm>
                       )}
                     </Space>
@@ -654,7 +670,7 @@ const QuarkHighValuePage: React.FC = () => {
           setImporting(true);
           try {
             const targetOrg = supplierOrgs.find((o) => o.id === importOrgId);
-            const res = await novelApi.importQuarkHighValue({
+            const res = await quarkApi.importQuarkHighValue({
               file: importMode === 'file' ? importFile : null,
               batchText: importMode === 'text' ? batchText : undefined,
               assignedOrgId: importOrgId || undefined,
@@ -706,7 +722,11 @@ const QuarkHighValuePage: React.FC = () => {
           {importMode === 'text' ? (
             <div>
               <div
-                style={{ marginBottom: 4, fontSize: 12.5, color: '#64748b' }}
+                style={{
+                  marginBottom: 4,
+                  fontSize: 12.5,
+                  color: token.colorTextSecondary,
+                }}
               >
                 每行一条，格式：账号昵称 + 空格/制表符/逗号 + 完整主页链接
               </div>
@@ -782,7 +802,7 @@ const QuarkHighValuePage: React.FC = () => {
           setAssigning(true);
           try {
             const targetOrg = supplierOrgs.find((o) => o.id === assignOrgId);
-            await novelApi.assignQuarkHighValue({
+            await quarkApi.assignQuarkHighValue({
               ids: assignIds,
               orgId: assignOrgId,
               supplierName: targetOrg?.name,
@@ -839,7 +859,9 @@ const QuarkHighValuePage: React.FC = () => {
                   <Text type="secondary">
                     {ev.actorName} ({dayjs(ev.createdAt).format('MM-DD HH:mm')})
                   </Text>
-                  <div style={{ fontSize: 12, color: '#475569' }}>
+                  <div
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     {ev.fromOrg || '未分配'} → {ev.toOrg || '待派单池'}
                     {ev.note ? `（${ev.note}）` : ''}
                   </div>
@@ -876,7 +898,9 @@ const QuarkHighValuePage: React.FC = () => {
               render: (_, r) => (
                 <div>
                   <Text strong>{r.filename}</Text>
-                  <div style={{ fontSize: 12, color: '#64748b' }}>
+                  <div
+                    style={{ fontSize: 12, color: token.colorTextSecondary }}
+                  >
                     {r.supplierName || '未预设派单'} · {r.operatorName || '-'} ·{' '}
                     {dayjs(r.createdAt).format('MM-DD HH:mm')}
                   </div>
@@ -910,7 +934,7 @@ const QuarkHighValuePage: React.FC = () => {
               render: (_, r) =>
                 r.rejected > 0 ? (
                   <a
-                    style={{ color: '#dc2626' }}
+                    style={{ color: token.red8 }}
                     onClick={() =>
                       void downloadWithAuth(
                         `/api/quark/batches/${r.id}/exceptions.xlsx`,

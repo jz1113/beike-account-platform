@@ -1,6 +1,6 @@
 #!/bin/bash
 # 贝壳AIGC内容管理平台 - macOS 启动/停止控制台脚本
-set -u
+set -uo pipefail
 
 ACTION="${1:-toggle}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -15,10 +15,7 @@ notify() {
 URL="http://127.0.0.1:5173"
 
 is_running() {
-  local api web
-  api="$(curl -s -o /dev/null -m 2 -w '%{http_code}' http://127.0.0.1:8080/api/currentUser || true)"
-  web="$(curl -s -o /dev/null -m 2 -w '%{http_code}' "$URL/" || true)"
-  [ "$api" = "200" ] || [ "$api" = "401" ] || [ "$web" = "200" ]
+  /usr/bin/python3 "$ROOT/scripts/start.py" --status
 }
 
 if [ "$ACTION" = "status" ]; then
@@ -41,7 +38,7 @@ fi
 
 if [ "$ACTION" = "stop" ]; then
   echo "正在停止贝壳AGI一体化平台..."
-  /usr/bin/python3 "$ROOT/scripts/stop.py"
+  /usr/bin/python3 "$ROOT/scripts/stop.py" || exit 1
   notify "前后端服务已安全停止"
   echo ""
   read -r -p "操作完成，按回车关闭此窗口..." _

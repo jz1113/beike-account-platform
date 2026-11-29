@@ -64,7 +64,7 @@ func scanRedeemBatch(row interface{ Scan(...any) error }) (redeemBatch, error) {
 }
 
 func (s relayStore) listRedeemBatches(ctx context.Context) ([]redeemBatch, error) {
-	rows, err := s.db.QueryContext(ctx, redeemBatchSelect+` ORDER BY "createdAt" DESC, "id" DESC`)
+	rows, err := s.db.QueryContext(ctx, redeemBatchSelect+` WHERE "status" <> 'deleted' ORDER BY "createdAt" DESC, "id" DESC`)
 	if err != nil {
 		return nil, err
 	}
@@ -146,8 +146,34 @@ func (s relayStore) createRedeemBatch(ctx context.Context, batch redeemBatch, mi
 func (s relayStore) setRedeemBatchStatus(ctx context.Context, id, status string) (redeemBatch, error) {
 	// 核销与停用共用批次状态，重新启用时已核销卡密仍保留原状态。
 	return scanRedeemBatch(s.db.QueryRowContext(ctx, `UPDATE "RedeemBatch" SET "status" = ?, "updatedAt" = ?
-		WHERE "id" = ? RETURNING "id", "name", "batchCode", "faceValueMicros", "count", "redeemedCount",
+		WHERE "id" = ? AND "status" <> 'deleted' RETURNING "id", "name", "batchCode", "faceValueMicros", "count", "redeemedCount",
 		"paidCents", "status", "expiresAt", "note", "createdBy", "createdAt", "updatedAt"`, status, nowTS(), id))
+}
+
+func (s relayStore) deleteRedeemBatch(ctx context.Context, id string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// 与兑换共用写事务锁，先封存批次，再清理未核销的凭据。
+	var redeemedCount int
+	if err := tx.QueryRowContext(ctx, `UPDATE "RedeemBatch" SET "status" = 'deleted', "updatedAt" = ?
+		WHERE "id" = ? AND "status" <> 'deleted' RETURNING "redeemedCount"`, nowTS(), id).Scan(&redeemedCount); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM "RedeemCode"
+		WHERE "batchId" = ? AND "status" <> 'redeemed' AND "redeemedAt" = ''`, id); err != nil {
+		return err
+	}
+	if redeemedCount == 0 {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM "RedeemBatch"
+			WHERE "id" = ? AND NOT EXISTS (SELECT 1 FROM "RedeemCode" WHERE "batchId" = ?)`, id, id); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 type redeemReceipt struct {

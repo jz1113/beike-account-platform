@@ -125,10 +125,6 @@ func (store defaultObjectStore) Delete(ctx context.Context, config ObjectConfig,
 	return err
 }
 
-func ProbeObjectStore(ctx context.Context, config ObjectConfig) (string, error) {
-	return ProbeObjectStoreWithAccessCheck(ctx, config, nil)
-}
-
 // ProbeObjectStoreWithAccessCheck 验证存储写入与清理；传入 client 时同步探测公网外链是否可直接读取。
 func ProbeObjectStoreWithAccessCheck(ctx context.Context, config ObjectConfig, verifyClient *http.Client) (string, error) {
 	prefix := strings.Trim(config.ApiPrefix, "/")

@@ -254,11 +254,6 @@ func RetrySettlements(ctx context.Context, cfg config.Config) (int, error) {
 	return n, first
 }
 
-// An authenticated operator attests to the provider receipt. Its reference survives journal cleanup.
-func ReconcileAwaitingSettlement(ctx context.Context, cfg config.Config, id, outcome, evidenceRef, actorID string) error {
-	return ReconcileAwaitingSettlementUsage(ctx, cfg, id, outcome, evidenceRef, actorID, 0, 0, 0)
-}
-
 func ReconcileAwaitingSettlementUsage(ctx context.Context, cfg config.Config, id, outcome, evidenceRef, actorID string, actualUnits float64, promptTokens, completionTokens int64) error {
 	if math.IsInf(actualUnits, 0) || math.IsNaN(actualUnits) || actualUnits < 0 || actualUnits > 1e9 || promptTokens < 0 || completionTokens < 0 || promptTokens > 1e12 || completionTokens > 1e12 {
 		return errors.New("回执用量超出有效范围")

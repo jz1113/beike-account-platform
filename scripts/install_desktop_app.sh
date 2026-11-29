@@ -1,11 +1,13 @@
 #!/bin/bash
-# 按需运行：在桌面生成双击即用的「贝壳AIGC内容管理平台.app」快捷应用（使用项目 public/logo.png 图标）
+# 按需运行：在桌面生成双击即用的「贝壳AIGC内容管理平台.app」快捷应用（使用项目 admin-web/public/logo.png 图标）
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$HOME/Desktop/贝壳AIGC内容管理平台.app"
-LOGO="$ROOT/public/logo.png"
-ICONSET="$(mktemp -d)/AppIcon.iconset"
+LOGO="$ROOT/admin-web/public/logo.png"
+ICON_TMP="$(mktemp -d)"
+trap 'rm -rf -- "$ICON_TMP"' EXIT
+ICONSET="$ICON_TMP/AppIcon.iconset"
 mkdir -p "$ICONSET" "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 if [ -f "$LOGO" ]; then

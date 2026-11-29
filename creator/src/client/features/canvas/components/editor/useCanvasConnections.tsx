@@ -75,7 +75,6 @@ export function findPortTarget(
 export type CanvasConnectionsProps = {
   nodes: CanvasNode[];
   projectId: string;
-  coverWorkflow: boolean;
   zoom: number;
   selectedNodeIds: string[];
   groupFrames: CanvasGroupFrame[];
@@ -85,7 +84,7 @@ export type CanvasConnectionsProps = {
 };
 
 export function useCanvasConnections({
-  nodes: graphNodes, projectId, coverWorkflow, zoom, selectedNodeIds, groupFrames, visibleBounds, onSelectCreatedNode, onPreviewFrame,
+  nodes: graphNodes, projectId, zoom, selectedNodeIds, groupFrames, visibleBounds, onSelectCreatedNode, onPreviewFrame,
 }: CanvasConnectionsProps) {
   const { t } = useI18n();
   const root = useRef<HTMLDivElement>(null);
@@ -466,7 +465,7 @@ export function useCanvasConnections({
     startPort, sourceGroup, groupPorts, setCursor, setMenu,
     root, message, t, menu, source, sourcePort, direction,
     dismiss, handleSelectDownstreamNode, hoverTarget, highlightedRefNodeId, nodeById, stackLeaders, nodes,
-    selected, hoveredEdge, selectedNodeIds, visibleBounds, coverWorkflow, projectId, setHoveredEdge,
+    selected, hoveredEdge, selectedNodeIds, visibleBounds, setHoveredEdge,
     setSelected, disconnectEdge, reconnectButton, disconnectButton, cursor, batchIds, zoom,
     setFramePicker, setReconnecting, reconnecting, graphNodes, reconnectEdge, framePicker, pickerNode,
     pickFrame, sourceId, framePress, activateFrame,

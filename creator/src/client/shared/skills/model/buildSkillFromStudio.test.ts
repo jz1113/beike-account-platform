@@ -101,13 +101,8 @@ describe('creation skill activation flows', () => {
     expect(flow.starter).toBeTruthy();
     expect(prompt.trim()).toBe(`#[skill:${skill.displayName}]`);
     const summary = resolveCreationSkillModifiableSummary(skill);
-    if (skill.id === 'beike-character-three-view') {
-      expect(flow.fixedImageAspect).toBe('16:9');
-      expect(summary.slots.map((slot) => slot.id)).toEqual(['visualStyle']);
-    } else {
-      expect(flow.fixedImageAspect).toBeUndefined();
-      expect(summary.slots).toEqual([]);
-    }
+    expect(flow.fixedImageAspect).toBe('16:9');
+    expect(summary.slots.map((slot) => slot.id)).toEqual(['visualStyle']);
     expect(composeSkillRuntime(skill)?.systemPrompt).toContain(skill.prompt);
     expect(creationSkillInputIssue(skill.id, prompt, false)).toBeTruthy();
     expect(creationSkillInputIssue(skill.id, prompt, true)).toBeUndefined();
@@ -115,21 +110,18 @@ describe('creation skill activation flows', () => {
   });
   it('replaces an old generated starter when switching, but preserves authored notes', () => {
     const old = `#[skill:${skills[0].displayName}] ${creationSkillFlow(skills[0].id)!.starter}`;
-    const next = skillActivationPrompt(skills[1].displayName!, old);
-    expect(next.trim()).toBe(`#[skill:${skills[1].displayName}]`);
-    expect(skillActivationPrompt(skills[1].displayName!, '#[skill:旧技能] 保留我写的雨夜故事')).toContain('保留我写的雨夜故事');
+    const next = skillActivationPrompt('我的审校', old);
+    expect(next.trim()).toBe('#[skill:我的审校]');
+    expect(skillActivationPrompt('我的审校', '#[skill:旧技能] 保留我写的雨夜故事')).toContain('保留我写的雨夜故事');
   });
-  it('requires media for extraction and accepts text-only briefs for the other three', () => {
-    for (const skill of skills) {
-      const issue = creationSkillInputIssue(skill.id, '原创角色或商品的详细描述', false);
-      expect(Boolean(issue)).toBe(skill.id === 'beike-prompt-extraction');
-    }
+  it('人物三视图支持纯文字设定，自建技能使用自己的输入规则', () => {
+    expect(creationSkillInputIssue('beike-character-three-view', '原创角色的详细描述', false)).toBeUndefined();
     expect(creationSkillInputIssue('custom-skill', '', false)).toBeUndefined();
   });
   it('uses the chosen example exactly once and never stacks old skill tokens', () => {
     const id = 'beike-character-three-view';
     const example = creationSkillFlow(id)!.example;
-    const prompt = skillActivationPrompt('人物三视图', '#[skill:电影分镜] 旧草稿', `#[skill:人物三视图] ${example}`);
+    const prompt = skillActivationPrompt('人物三视图', '#[skill:我的车站场记] 旧草稿', `#[skill:人物三视图] ${example}`);
     expect(prompt.match(/#\[skill:/g)).toHaveLength(1);
     expect(prompt).toContain(example);
     expect(prompt).not.toContain('旧草稿');

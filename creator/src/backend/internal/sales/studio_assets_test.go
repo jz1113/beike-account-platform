@@ -330,9 +330,9 @@ func TestStudioSceneViewsPersistAndReload(t *testing.T) {
 		t.Fatalf("lost created views: %+v", items)
 	}
 	next := `{"sceneViews":{"main":"/main.jpg","left":"/left.jpg","right":"/right.jpg","reverse":"/reverse.jpg"},"room":"living"}`
-	_, err = dblibrary.UpdateLibraryAsset(ctx, db, "local", "scene", created.ID, map[string]any{
+	_, err = dblibrary.UpdateLibraryAssetIfCurrent(ctx, db, "local", "scene", created.ID, map[string]any{
 		"dimensions": next, "sourceImages": `["/main.jpg","/left.jpg","/right.jpg","/reverse.jpg"]`,
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

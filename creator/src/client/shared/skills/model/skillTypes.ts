@@ -1,12 +1,6 @@
 import { t as currentTranslation } from '@client/shared/i18n';
 import { skillDisplayDescription } from '@shared/domain/assistant/skills/skillDisplay';
-import extraction from '@client/assets/skill-examples/prompt-extraction.jpg';
-import storyboard from '@client/assets/skill-examples/cinematic-storyboard.mp4';
-import storyboardReference from '@client/assets/skill-examples/cinematic-storyboard.jpg';
 import threeView from '@client/assets/skill-examples/character-three-view.jpg';
-import sales from '@client/assets/skill-examples/ugc-product-sales.mp4';
-import salesPoster from '@client/assets/skill-examples/ugc-product-sales.jpg';
-import productReference from '@client/assets/creative-tools/product-angles.jpg';
 import type { AssistantSkill } from '@shared/domain/assistant/skills/types';
 import type { TranslationKey, Translator } from '@client/shared/i18n/types';
 
@@ -19,21 +13,9 @@ export interface SkillExampleInput {
 export const BUILTIN_SKILL_PREVIEWS: Record<string, {
   cover: string; poster?: string; fit?: 'contain'; example: SkillExampleInput;
 }> = {
-  'beike-prompt-extraction': {
-    cover: extraction,
-    example: { referenceImages: [productReference], prompt: '分析附图，提取主体外观、构图、光线、材质，分别列出可见事实与推测。请给一条横向16:9的完整图片提示词，保留耳机蓝白配色。' },
-  },
-  'beike-cinematic-storyboard': {
-    cover: storyboard, poster: storyboardReference,
-    example: { referenceImages: [storyboardReference], prompt: '参考图中的人物与雨后车站，一位成年摄影师拾起旧照片，抬头看向空站台。10秒、16:9，只需一个连续镜头。先给分镜表，再给一条可独立生成的完整视频提示词。' },
-  },
   'beike-character-three-view': {
     cover: threeView, fit: 'contain',
     example: { referenceImages: [threeView], prompt: '保留参考图中的同一成年男性：黑发高束、灰黑色层叠布衣、黑色靴子，背负圆形编织斗笠。按写实影视角色定妆摄影质感生成固定 16:9 横版、1×4 等宽四格纯白无缝底设定板，从左到右依次为正面全身、左侧90°全身、背面180°全身与正面头肩脸部特写，头顶与鞋底留安全边距。给一条含负面提示词的可执行完整图片提示词。' },
-  },
-  'beike-ugc-product-sales': {
-    cover: sales, poster: salesPoster,
-    example: { referenceImages: [productReference], prompt: '商品为附图的米白与深蓝色头戴式耳机，仅展示外观和佩戴动作，不编造性能参数。面向成年年轻通勤人群，10秒9:16。先给简短口播及镜头安排，再给一条完整视频提示词。' },
   },
 };
 
@@ -75,8 +57,6 @@ const skillCategoryKeys = new Map<string, TranslationKey>([
   ['素材分析', 'skills.cards.analysis'],
   ['人物设定', 'skills.cards.character'],
   ['通用', 'skills.studio.library.general'],
-  ['官方视频提示词', 'skills.studio.runtime.officialVideo'],
-  ['社区视频提示词', 'skills.studio.runtime.communityVideo'],
   ['📱 手机数码 / 电脑办公', 'skills.studio.workshop.categories.digital_3c'],
   ['💎 珠宝首饰', 'skills.studio.workshop.categories.jewelry_luxury'],
   ['🌐 通用生活买家秀', 'skills.studio.workshop.categories.general'],
@@ -84,26 +64,14 @@ const skillCategoryKeys = new Map<string, TranslationKey>([
     .map(tag => [tag, `skills.studio.tags.${tag}`] as const),
 ]);
 
-const BUILTIN_DISPLAY_KEYS = {
-  'beike-prompt-extraction': 'promptExtraction',
-  'beike-cinematic-storyboard': 'cinematicStoryboard',
-  'beike-character-three-view': 'characterThreeView',
-  'beike-ugc-product-sales': 'ugcProductSales',
-} as const;
-
-function builtinDisplayKey(skill: AssistantSkill) {
-  if (!skill.isBuiltin || !Object.hasOwn(BUILTIN_DISPLAY_KEYS, skill.id)) return;
-  return BUILTIN_DISPLAY_KEYS[skill.id as keyof typeof BUILTIN_DISPLAY_KEYS];
-}
-
 export function assistantSkillTitle(skill: AssistantSkill, t: Translator = currentTranslation): string {
-  const key = builtinDisplayKey(skill);
-  return key ? t(`skills.builtin.${key}.title`) : skill.displayName || skill.name;
+  return skill.isBuiltin && skill.id === 'beike-character-three-view'
+    ? t('skills.builtin.characterThreeView.title') : skill.displayName || skill.name;
 }
 
 export function assistantSkillDescription(skill: AssistantSkill, t: Translator = currentTranslation): string {
-  const key = builtinDisplayKey(skill);
-  return key ? t(`skills.builtin.${key}.description`) : skillDisplayDescription(skill);
+  return skill.isBuiltin && skill.id === 'beike-character-three-view'
+    ? t('skills.builtin.characterThreeView.description') : skillDisplayDescription(skill);
 }
 
 export function skillCategoryLabel(category: string, t: Translator): string {

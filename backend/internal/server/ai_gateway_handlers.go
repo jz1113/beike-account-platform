@@ -4,19 +4,15 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"meituan-novel-backend/internal/aigateway"
-	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
-	"meituan-novel-backend/internal/store"
 )
 
 // StartBackgroundServices 启动模型网关异步任务轮询、每日日报推送及内置目录初始化
@@ -27,7 +23,9 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 		_, _ = aigateway.SyncFromBeikeYuntu(s.store, false)
 	}
 	_ = aigateway.CalibrateProviderSites(s.store)
-	s.syncYuntuChannelsAsync(ctx)
+	if err := s.syncYuntuChannels(ctx); err != nil {
+		log.Printf("启动时同步创作渠道失败: %v", err)
+	}
 	_ = s.store.EnsureDailyReportConfigs()
 	aigateway.StartBackgroundPoller(ctx, s.store)
 	go s.runDailyReportWorker(ctx)
@@ -82,7 +80,10 @@ func (s *Server) handleSaveAiSite(w http.ResponseWriter, r *http.Request) {
 		actionMsg = "更新 AI 渠道：" + site.Name
 	}
 	s.store.RecordBizLog("ai_gateway", 1, "平台管理部", 0, s.actorNameForLog(r), "config", actionMsg, site.BaseURL)
-	s.syncYuntuChannelsAsync(r.Context())
+	if err := s.syncYuntuChannels(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "管理配置已保存，创作渠道同步失败，请重新同步")
+		return
+	}
 	writeOK(w, saved)
 }
 
@@ -98,7 +99,10 @@ func (s *Server) handleDeleteAiSite(w http.ResponseWriter, r *http.Request) {
 		targetName = existing.Name
 	}
 	s.store.RecordBizLog("ai_gateway", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "删除 AI 渠道："+targetName, "")
-	s.syncYuntuChannelsAsync(r.Context())
+	if err := s.syncYuntuChannels(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "管理配置已保存，创作渠道同步失败，请重新同步")
+		return
+	}
 	writeOK(w, nil)
 }
 
@@ -121,7 +125,10 @@ func (s *Server) handleProbeAiSite(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, filtered)
 	_ = aigateway.CalibrateProviderSites(s.store)
-	s.syncYuntuChannelsAsync(r.Context())
+	if err := s.syncYuntuChannels(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "管理配置已保存，创作渠道同步失败，请重新同步")
+		return
+	}
 	updated, _ := s.store.GetAiProviderSite(site.ID, false)
 	writeOK(w, map[string]any{
 		"status":           status,
@@ -140,7 +147,10 @@ func (s *Server) handleSyncYuntuSites(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = aigateway.CalibrateProviderSites(s.store)
-	s.syncYuntuChannelsAsync(r.Context())
+	if err := s.syncYuntuChannels(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "管理配置已保存，创作渠道同步失败，请重新同步")
+		return
+	}
 	s.store.RecordBizLog("ai_gateway", 1, "平台管理部", 0, s.actorNameForLog(r), "config", "同步本地贝壳AGI AI 渠道", strings.Join(rep.SiteNames, "、"))
 	sites, _ := s.store.ListAiProviderSites(false)
 	writeOK(w, map[string]any{
@@ -187,14 +197,23 @@ func (s *Server) handleSaveAiModel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, _ := s.store.GetAiModelByID(id)
-	s.syncYuntuChannelsAsync(r.Context())
+	if err := s.syncYuntuChannels(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "管理配置已保存，创作渠道同步失败，请重新同步")
+		return
+	}
 	writeOK(w, saved)
 }
 
 func (s *Server) handleDeleteAiModel(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	_ = s.store.DeleteAiModel(id)
-	s.syncYuntuChannelsAsync(r.Context())
+	if err := s.store.DeleteAiModel(id); err != nil {
+		writeErr(w, http.StatusInternalServerError, "删除管理配置失败")
+		return
+	}
+	if err := s.syncYuntuChannels(r.Context()); err != nil {
+		writeErr(w, http.StatusServiceUnavailable, "管理配置已保存，创作渠道同步失败，请重新同步")
+		return
+	}
 	writeOK(w, nil)
 }
 
@@ -220,6 +239,19 @@ type techAiInvokeReq struct {
 	SiteID        int64            `json:"siteId"`
 	ScopeType     string           `json:"scopeType"`
 	ProjectKey    string           `json:"projectKey"`
+}
+
+func aiInvokeErrorStatus(err error) int {
+	var accepted *aigateway.AcceptedTaskSaveError
+	if errors.As(err, &accepted) {
+		return http.StatusConflict
+	}
+	return http.StatusBadGateway
+}
+
+func writeAiPollError(w http.ResponseWriter, taskID string, err error) {
+	log.Printf("刷新任务 %s 失败：%v", taskID, err)
+	writeErr(w, http.StatusInternalServerError, "无法刷新任务状态。请使用原任务号 "+taskID+" 重新查询。")
 }
 
 func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +302,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			ClientIP:     ip,
 		})
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
+			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return
 		}
 		writeOK(w, res)
@@ -312,7 +344,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			ClientIP:    ip,
 		})
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
+			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return
 		}
 		writeOK(w, task)
@@ -359,7 +391,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			ClientIP:      ip,
 		})
 		if err != nil {
-			writeErr(w, http.StatusBadGateway, err.Error())
+			writeErr(w, aiInvokeErrorStatus(err), err.Error())
 			return
 		}
 		writeOK(w, task)
@@ -387,7 +419,10 @@ func (s *Server) handleGetAiTask(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Query().Get("refresh") != "0" && (task.Status == "PENDING" || task.Status == "RUNNING") {
-		_, _ = aigateway.RefreshAiTask(r.Context(), s.store, task)
+		if _, err := aigateway.RefreshAiTask(r.Context(), s.store, task); err != nil {
+			writeAiPollError(w, task.TaskID, err)
+			return
+		}
 	}
 	writeOK(w, task)
 }
@@ -431,216 +466,3 @@ func (s *Server) handleGenerateOpenApiToken(w http.ResponseWriter, r *http.Reque
 	}
 	writeOK(w, map[string]any{"appKey": appKey, "appSecret": secret, "name": name})
 }
-
-// ==================== 2. 本平台对外/内部通用开放网关 (/api/open/v1/*) ====================
-
-func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.Request, caller string)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		token := strings.TrimSpace(r.Header.Get("X-API-Key"))
-		if token == "" {
-			hdr := strings.TrimSpace(r.Header.Get("Authorization"))
-			token = strings.TrimSpace(strings.TrimPrefix(hdr, "Bearer"))
-		}
-		if token == "" {
-			token = strings.TrimSpace(r.URL.Query().Get("token"))
-		}
-		if token == "" {
-			writeErr(w, http.StatusUnauthorized, "缺少 API Key 或登录令牌（Authorization: Bearer <key>）")
-			return
-		}
-		// 1. 优先校验本平台签发的入站 OpenAPI Key
-		if k, err := s.store.FindActiveInboundKey(token); err == nil && k != nil {
-			next(w, r, "APIKey:"+k.Name)
-			return
-		}
-		// 2. 兼容已登录管理后台的用户 JWT Token（外部供应商及未开启 AI 服务的业务线禁止直连开放网关）
-		if claims, err := auth.ParseToken(s.jwtSecret, token); err == nil && claims != nil {
-			if user, uErr := s.store.GetUserByID(claims.UserID); uErr == nil && user != nil && user.Status == 1 && claims.TokenVer == user.TokenVersion {
-				isSupplier := user.IsExternalSupplier()
-				if isSupplier {
-					writeErr(w, http.StatusForbidden, "外部合作供应商账号无权直接调用开放 AI 接口")
-					return
-				}
-				claims.Role = user.Role
-				claims.BizLine = user.BizLine
-				claims.DeptCode = user.DeptCode
-				claims.AllowedProjects = user.AllowedProjects
-				claims.OrgID = user.OrgID
-				if user.Role != "admin" && !s.userHasAnyAiEnabledProject(claims) {
-					writeErr(w, http.StatusForbidden, "当前账号所属业务项目暂未开启 AI 效能服务")
-					return
-				}
-				caller := "User:" + user.Nickname
-				if user.Role == "admin" {
-					caller = "Admin:" + user.Nickname
-				}
-				if r.Method == http.MethodPost {
-					opID := fmt.Sprintf("open:%d:%d", user.ID, time.Now().UnixNano())
-					if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), user, opID, r.URL.Path, "开放接口调用"); code != 0 {
-						writeErr(w, code, msg)
-						return
-					}
-				}
-				next(w, r, caller)
-				return
-			}
-		}
-		_ = s.store.InsertPullLog(model.PullLog{
-			Direction:  "inbound",
-			ScopeType:  "global",
-			Channel:    "通用开放API",
-			Endpoint:   r.URL.Path,
-			ClientIP:   extractClientIP(r),
-			SignValid:  false,
-			StatusCode: http.StatusUnauthorized,
-			Message:    "无效的 OpenAPI Bearer Token",
-		})
-		writeErr(w, http.StatusUnauthorized, "API Key 无效或已停用")
-	}
-}
-
-func (s *Server) handleOpenListModels(w http.ResponseWriter, _ *http.Request, _ string) {
-	_ = aigateway.EnsureBuiltinCatalog(s.store)
-	models, err := s.store.ListAiModels()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "读取可用模型失败")
-		return
-	}
-	sites, _ := s.store.ListAiProviderSites(true)
-	items := make([]map[string]any, 0, len(models))
-	for _, m := range models {
-		if !m.Enabled {
-			continue
-		}
-		matched := aigateway.MatchSitesForModel(sites, m.ModelID, m.Aliases, 0)
-		items = append(items, map[string]any{
-			"id":              m.ModelID,
-			"object":          "model",
-			"displayName":     m.DisplayName,
-			"modality":        m.Modality,
-			"vendor":          m.Vendor,
-			"fixedResolution": m.FixedResolution,
-			"fixedQuality":    m.FixedQuality,
-			"regionNote":      m.RegionNote,
-			"peEnabled":       m.PEEnabled,
-			"routeReady":      len(matched) > 0,
-		})
-	}
-	writeOK(w, map[string]any{"object": "list", "data": items})
-}
-
-func (s *Server) handleOpenChatCompletions(w http.ResponseWriter, r *http.Request, caller string) {
-	start := time.Now()
-	var req aigateway.ChatInvokeRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
-		return
-	}
-	req.CreatedBy = caller
-	req.ClientIP = extractClientIP(r)
-	res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, req)
-	if err != nil {
-		_ = s.store.InsertPullLog(model.PullLog{
-			Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/chat/completions",
-			ModelName: req.Model, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusBadGateway,
-			Message: err.Error(), DurationMs: time.Since(start).Milliseconds(),
-		})
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	_ = s.store.InsertPullLog(model.PullLog{
-		Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/chat/completions",
-		ModelName: res.Model, TaskID: res.TaskID, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusOK,
-		Message: "对外多模态对话成功", DurationMs: time.Since(start).Milliseconds(),
-	})
-	writeOK(w, res)
-}
-
-func (s *Server) handleOpenImageGenerations(w http.ResponseWriter, r *http.Request, caller string) {
-	start := time.Now()
-	var req aigateway.ImageInvokeRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
-		return
-	}
-	req.CreatedBy = caller
-	req.ClientIP = extractClientIP(r)
-	task, err := aigateway.SubmitImageGeneration(r.Context(), s.store, req)
-	if err != nil {
-		_ = s.store.InsertPullLog(model.PullLog{
-			Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/images/generations",
-			ModelName: req.Model, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusBadGateway,
-			Message: err.Error(), DurationMs: time.Since(start).Milliseconds(),
-		})
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	_ = s.store.InsertPullLog(model.PullLog{
-		Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/images/generations",
-		ModelName: task.ModelID, TaskID: task.TaskID, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusOK,
-		Message: "对外绘图任务提交成功", DurationMs: time.Since(start).Milliseconds(),
-	})
-	writeOK(w, task)
-}
-
-func (s *Server) handleOpenVideoGenerations(w http.ResponseWriter, r *http.Request, caller string) {
-	start := time.Now()
-	var req aigateway.VideoInvokeRequest
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
-		return
-	}
-	req.CreatedBy = caller
-	req.ClientIP = extractClientIP(r)
-	task, err := aigateway.SubmitVideoGeneration(r.Context(), s.store, req)
-	if err != nil {
-		_ = s.store.InsertPullLog(model.PullLog{
-			Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/videos/generations",
-			ModelName: req.Model, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusBadGateway,
-			Message: err.Error(), DurationMs: time.Since(start).Milliseconds(),
-		})
-		writeErr(w, http.StatusBadGateway, err.Error())
-		return
-	}
-	_ = s.store.InsertPullLog(model.PullLog{
-		Direction: "inbound", ScopeType: "global", Channel: "通用开放API", Endpoint: "/api/open/v1/videos/generations",
-		ModelName: task.ModelID, TaskID: task.TaskID, ClientIP: req.ClientIP, SignValid: true, StatusCode: http.StatusOK,
-		Message: "对外视频任务提交成功", DurationMs: time.Since(start).Milliseconds(),
-	})
-	writeOK(w, task)
-}
-
-func (s *Server) handleOpenGetTask(w http.ResponseWriter, r *http.Request, caller string) {
-	taskID := r.PathValue("taskId")
-	task, err := s.store.GetAiTask(taskID)
-	if err != nil || task == nil {
-		writeErr(w, http.StatusNotFound, "任务不存在")
-		return
-	}
-	if strings.HasPrefix(caller, "User:") && task.CreatedBy != caller {
-		writeErr(w, http.StatusForbidden, "无权查看其他成员发起的 AI 任务")
-		return
-	}
-	if task.Status == "PENDING" || task.Status == "RUNNING" {
-		_, _ = aigateway.RefreshAiTask(r.Context(), s.store, task)
-	}
-	writeOK(w, task)
-}
-
-func (s *Server) handleServeOpenAiFile(w http.ResponseWriter, r *http.Request) {
-	name := filepath.Base(strings.TrimSpace(r.PathValue("name")))
-	if name == "" || name == "." || strings.Contains(name, "..") {
-		writeErr(w, http.StatusBadRequest, "无效的文件名")
-		return
-	}
-	full := filepath.Join(s.store.DataDir(), "ai-outputs", name)
-	if _, err := os.Stat(full); err != nil {
-		writeErr(w, http.StatusNotFound, "文件不存在")
-		return
-	}
-	http.ServeFile(w, r, full)
-}
-
-// 消除未使用包告警（确保 store/json 在所有构建条件下均被引用）
-var _ = store.MaskAPIKey
-var _ = json.Marshal

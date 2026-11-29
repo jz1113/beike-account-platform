@@ -59,7 +59,7 @@ func Execute(ctx context.Context, path, kind string, input OperationInput, optio
 		}
 	}
 	fingerprint["baseHeader"] = input.BaseURL
-	row, owned, err := claim(ctx, path, input.Workspace, kind, key, Hash(fingerprint))
+	row, owned, err := Claim(ctx, path, input.Workspace, kind, key, Hash(fingerprint))
 	if err != nil {
 		status, message := 503, "操作回执暂时无法核对；请保留原操作标识，恢复存储后查询，不要重新提交"
 		if errors.Is(err, ErrConflict) {
@@ -84,7 +84,7 @@ func Execute(ctx context.Context, path, kind string, input OperationInput, optio
 	}
 	settlement, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if err := finish(settlement, path, row, status, body); err != nil {
+	if err := Finish(settlement, path, row, status, body); err != nil {
 		logging.From(ctx).ErrorContext(ctx, "submission.receipt_finish_failed", "kind", kind, "operation_key", key)
 		body["success"], body["submissionUnknown"], body["submissionRejected"] = false, true, false
 		body["error"] = "操作已执行，但回执结算未确认；请核对原操作，不要重新提交"

@@ -1,11 +1,11 @@
 import { useState, useEffect, useRef, useCallback, Suspense } from 'react';
 import { useAppStore } from '@client/store';
-import { subscribeAuthModalRequests, useAuthSession, type AuthDialogMode } from '@client/shared/hooks/useAuthSession';
+import { subscribeAuthModalRequests, useAuthSession } from '@client/shared/hooks/useAuthSession';
 import { resolveAigcManageBaseUrl, resolveAigcManageEntryPath, type AuthSessionPayload } from '@client/shared/api/authClient';
 import ErrorNotice from '@client/shared/ui/ErrorNotice';
 import { useI18n } from '@client/shared/i18n';
+import { canonicalManageHref } from '@shared/domain/shell/manageNavigation';
 import {
-  authModeFromPathname,
   isAuthPathname,
   isLegacyManagePathname,
   isWorkspacePathname,
@@ -25,23 +25,21 @@ function isAdminPathname(): boolean {
   return window.location.pathname === '/admin' || window.location.pathname.startsWith('/admin/');
 }
 
-function resolveEnterpriseAdminRedirect(pathname: string): string {
-  if (pathname === '/admin' || pathname === '/admin/' || pathname === '/admin/overview' || pathname.startsWith('/admin/overview/') || pathname === '/admin/channels' || pathname.startsWith('/admin/channels/')) {
-    return '/manage/tech/ai/channels';
+function legacyAdminManagePath(pathname: string): string {
+  switch (pathname.split('/')[2] || '') {
+    case '':
+    case 'overview':
+    case 'channels':
+      return '/ai/channels';
+    case 'plaza':
+      return '/ai/models';
+    case 'keys':
+      return '/ai/keys';
+    case 'logs':
+      return '/ai/billing-logs';
+    default:
+      return pathname;
   }
-  if (pathname === '/admin/plaza' || pathname.startsWith('/admin/plaza/')) {
-    return '/manage/tech/ai/models';
-  }
-  if (pathname === '/admin/keys' || pathname.startsWith('/admin/keys/')) {
-    return '/manage/tech/ai/keys';
-  }
-  if (pathname === '/admin/logs' || pathname.startsWith('/admin/logs/')) {
-    return '/manage/admin/logs';
-  }
-  if (pathname === '/admin/settings' || pathname.startsWith('/admin/settings/')) {
-    return '/manage/admin/settings';
-  }
-  return '/manage/dashboard/workplace';
 }
 
 /** 一体化融合部署下，访问旧 /admin* 路径时统一跳转至管理中台 /manage/*，已永久退役旧独立管理端壳页。 */
@@ -49,8 +47,9 @@ function AdminRouteShell() {
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const manageOrigin = resolveAigcManageBaseUrl();
-    const targetPath = resolveEnterpriseAdminRedirect(window.location.pathname);
-    window.location.replace(`${manageOrigin}${targetPath}${window.location.search}${window.location.hash}`);
+    const { pathname, search, hash } = window.location;
+    const href = canonicalManageHref(legacyAdminManagePath(pathname) + search + hash);
+    window.location.replace(`${manageOrigin}/manage${href}`);
   }, []);
 
   return <div className="min-h-screen w-full bg-[#f8fafc] dark:bg-[#121214]" />;
@@ -73,19 +72,20 @@ const MANAGE_REDIRECT_STORAGE_KEY = '__beike_manage_redirect';
 
 function readSafeManageRedirect(search: string, allowSessionFallback = false): string | null {
   const raw = new URLSearchParams(search).get('redirect');
-  if (raw && raw.startsWith('/manage') && !raw.startsWith('//')) {
+  if (raw && /^\/manage(?:[/?#]|$)/.test(raw)) {
+    const target = '/manage' + canonicalManageHref(raw);
     try {
-      sessionStorage.setItem(MANAGE_REDIRECT_STORAGE_KEY, raw);
+      sessionStorage.setItem(MANAGE_REDIRECT_STORAGE_KEY, target);
     } catch {
       /* ignore */
     }
-    return raw;
+    return target;
   }
   if (!allowSessionFallback || typeof window === 'undefined') return null;
   try {
     const saved = sessionStorage.getItem(MANAGE_REDIRECT_STORAGE_KEY);
-    if (saved && saved.startsWith('/manage') && !saved.startsWith('//')) {
-      return saved;
+    if (saved && /^\/manage(?:[/?#]|$)/.test(saved)) {
+      return '/manage' + canonicalManageHref(saved);
     }
   } catch {
     /* ignore */
@@ -126,12 +126,6 @@ function allowManageBounce(): boolean {
   }
 }
 
-function readRequestedAuthMode(search: string): AuthDialogMode | null {
-  const mode = new URLSearchParams(search).get('auth');
-  if (mode === 'login' || mode === 'register' || mode === 'reset') return mode;
-  return null;
-}
-
 export default function App() {
   const [adminRoute, setAdminRoute] = useState(isAdminPathname);
   const [legacyManageRoute] = useState(() =>
@@ -144,7 +138,8 @@ export default function App() {
 
   useEffect(() => {
     if (legacyManageRoute && typeof window !== 'undefined') {
-      window.location.replace(`/manage${window.location.pathname}${window.location.search}${window.location.hash}`);
+      const { pathname, search, hash } = window.location;
+      window.location.replace(resolveAigcManageBaseUrl() + '/manage' + canonicalManageHref(pathname + search + hash));
       return;
     }
     const sync = () => {
@@ -178,7 +173,6 @@ function PublicAppShell() {
     typeof window !== 'undefined' ? legalDocFromPathname(window.location.pathname) : null,
   );
   const [authDialogOpen, setAuthDialogOpen] = useState(false);
-  const [authDialogMode, setAuthDialogMode] = useState<AuthDialogMode>('login');
   const pendingDraftPromptRef = useRef('');
   const pendingManageRedirectRef = useRef<string | null>(
     typeof window !== 'undefined' ? readSafeManageRedirect(window.location.search, true) : null,
@@ -196,39 +190,27 @@ function PublicAppShell() {
       setPortalRoute(isPortalPathname());
       setLegalDoc(legalDocFromPathname(window.location.pathname));
       if (!authSession.ready || authSession.authenticated) return;
-      const requestedAuth = readRequestedAuthMode(window.location.search);
+      const loginRequested = new URLSearchParams(window.location.search).get('auth') === 'login';
       const safeManageRedirect = readSafeManageRedirect(window.location.search);
       if (safeManageRedirect) {
         pendingManageRedirectRef.current = safeManageRedirect;
       }
-      if (requestedAuth) {
-        const allowReg = authSession.authPolicy.allowPublicRegister !== false;
-        const effectiveMode = !allowReg && authSession.enterpriseMode ? 'login' : requestedAuth;
-        window.history.replaceState({ ...window.history.state, portalAuthMode: effectiveMode }, '', '/');
+      if (loginRequested || isAuthPathname(window.location.pathname)) {
+        window.history.replaceState({ ...window.history.state, portalAuthMode: 'login' }, '', '/');
       }
       if (isWorkspacePathname(window.location.pathname)) {
         pendingWorkspaceUrlRef.current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
         window.history.replaceState({ ...window.history.state, portalAuthMode: 'login' }, '', '/');
       }
-      const entryMode = authModeFromPathname(window.location.pathname);
-      if (entryMode) {
-        const allowReg = authSession.authPolicy.allowPublicRegister !== false;
-        const effectiveMode = !allowReg && authSession.enterpriseMode ? 'login' : entryMode;
-        window.history.replaceState({ ...window.history.state, portalAuthMode: effectiveMode }, '', '/');
-      }
-      const mode = window.history.state?.portalAuthMode;
-      const open = mode === 'login' || mode === 'register' || mode === 'reset';
-      if (open) setAuthDialogMode(mode);
-      setAuthDialogOpen(open);
+      setAuthDialogOpen(window.history.state?.portalAuthMode === 'login');
     };
     sync();
     window.addEventListener('popstate', sync);
     return () => window.removeEventListener('popstate', sync);
-  }, [authSession.authenticated, authSession.ready, authSession.enterpriseMode, authSession.authPolicy.allowPublicRegister]);
+  }, [authSession.authenticated, authSession.ready]);
 
   useEffect(() => {
-    return subscribeAuthModalRequests((mode) => {
-      setAuthDialogMode(mode);
+    return subscribeAuthModalRequests(() => {
       setAuthDialogOpen(true);
     });
   }, []);
@@ -280,12 +262,11 @@ function PublicAppShell() {
     }
   }, [authSession.ready, authSession.authenticated, authSession.user, authSession.yuntuDisabled, portalRoute, redirectUserAfterAuth]);
 
-  const openPortalAuthDialog = (mode: 'login' | 'register', draftPrompt?: string) => {
+  const openPortalAuthDialog = (draftPrompt?: string) => {
     if (draftPrompt) {
       pendingDraftPromptRef.current = draftPrompt;
     }
-    window.history.pushState({ ...window.history.state, portalAuthMode: mode }, '');
-    setAuthDialogMode(mode);
+    window.history.pushState({ ...window.history.state, portalAuthMode: 'login' }, '');
     setAuthDialogOpen(true);
   };
 
@@ -339,7 +320,7 @@ function PublicAppShell() {
               setLegalDoc(null);
               setPortalRoute(false);
             }}
-            onOpenAuth={() => openPortalAuthDialog('login')}
+            onOpenAuth={() => openPortalAuthDialog()}
             onEnterWorkspace={() => leavePortalToWorkspace()}
           />
         </Suspense>
@@ -347,7 +328,6 @@ function PublicAppShell() {
           <Suspense fallback={null}>
             <AuthDialog
               open={authDialogOpen}
-              initialMode={authDialogMode}
               onClose={closeAuthDialog}
               onSuccess={(session) => leavePortalToWorkspace(undefined, session)}
             />
@@ -383,7 +363,6 @@ function PublicAppShell() {
         <Suspense fallback={null}>
           <AuthDialog
             open={authDialogOpen}
-            initialMode={authDialogMode}
             onClose={closeAuthDialog}
             onSuccess={(session) => leavePortalToWorkspace(undefined, session)}
           />

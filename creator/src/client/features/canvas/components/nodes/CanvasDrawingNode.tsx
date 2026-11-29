@@ -2,7 +2,6 @@ import { portraitTextureEnabled } from '../../model/canvasPortraitTexture';
 import { useCanvasNodeIssue } from '../CanvasNodeIssue';
 import { resolveCanvasImageConfig } from '../video/CanvasVideoPlayer';
 import { isCanvasGridSkillTitle } from '../stage/CanvasImageToolSubmenus';
-import { CoverResultReview } from '../cover/CoverWorkflowNodes';
 import { CanvasDrawingPromptPanel } from './CanvasDrawingPromptPanel';
 import { CanvasGenerationPreview } from '../CanvasGenerationPreview';
 import { Image as ImageIcon, WandSparkles, Video } from 'lucide-react';
@@ -10,7 +9,6 @@ import { proxyMediaUrl } from '@client/shared/api/apiClient';
 import type { CanvasNode } from '../../model/types';
 import { drawingGeometry } from '../../model/canvasNodeGeometry';
 import { CanvasDrawingResultFan } from './CanvasDrawingResultFan';
-import { VideoPromptReviewDialog, VideoPromptSkillBadge } from '../video/StudioStoryboardDialog';
 
 import { useCanvasDrawingNodeActions } from '../../hooks/useCanvasDrawingNodeActions';
 
@@ -21,19 +19,17 @@ export function CanvasDrawingNode({
   selected?: boolean; highlighted?: boolean; showResultFan: boolean; onPreview?: (url: string) => void;
 }) {
   const {
-    t, studioCommands, submitting, editorAnchor, motion, isVideo, review, imagePreview,
+    t, submitting, editorAnchor, motion, isVideo, imagePreview,
     imagePreviewReady, setFailedImageUrl, imageLoadFailed, geometry, showGeneration, hasMedia,
-    promptSkill, promptSkillLabel, matchingOptimization, hasCoverReview, hasReviewNode,
     resultRuns, activeRunIdx, switchNodeRun,
-    updateNode, config, models, selectedModel, videoModel,
-    videoMode, duration, busy, uploading, recovering, optimizing,
-    nodeIssue, errorText, refs, referenceNames, frameNodes, firstFrame, lastFrame,
+    updateNode, config, models, selectedModel,
+    videoMode, duration, busy, uploading,
+    nodeIssue, refs, referenceNames, frameNodes, firstFrame, lastFrame,
     linkedNodes, linkedTextNodes, change, uploadReferences, handleMoveMediaRef, handleReorderMediaRef,
-    optimizationRequest, generate,
+    generate,
   } = useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCanvasImageConfig });
 
-  const recovered = errorText === t('canvasMedia.optimizationRecovered');
-  useCanvasNodeIssue(recovered ? undefined : nodeIssue);
+  useCanvasNodeIssue(nodeIssue);
 
   const syncResultDimensions = (resultWidth: number, resultHeight: number) => {
     if (!resultWidth || !resultHeight || (node.resultWidth === resultWidth && node.resultHeight === resultHeight)) return;
@@ -53,15 +49,7 @@ export function CanvasDrawingNode({
 
   return (
     <div ref={editorAnchor} className="pointer-events-none relative text-slate-600 dark:text-slate-300" aria-label={motion ? t('canvasNodes.drawing.motionNode') : isVideo ? t('canvasNodes.drawing.videoNode') : t('canvasNodes.drawing.imageNode')}>
-      {review && <VideoPromptReviewDialog key={review.id} review={review} />}
-      {isVideo && !motion && review && (
-        <div className="pointer-events-auto mb-1.5 flex items-center justify-between gap-1.5">
-          <VideoPromptSkillBadge skillId={promptSkill?.id} model={videoModel} label={promptSkillLabel} />
-        </div>
-      )}
-
       <div className="relative mx-auto" style={{ width: geometry.width, height: geometry.height }}>
-        {!isVideo && studioCommands && hasCoverReview && !hasReviewNode && <CoverResultReview key={node.taskId + (node.imageUrl || '')} node={node} commands={studioCommands} />}
         <div
           data-testid="drawing-preview"
           data-compact-gen-preview="true"
@@ -172,16 +160,13 @@ export function CanvasDrawingNode({
       {selected && (
         <CanvasDrawingPromptPanel
           editorAnchor={editorAnchor} node={node} projectId={projectId} nodes={nodes} isVideo={isVideo} config={config}
-          models={models} selectedModel={selectedModel} videoModel={videoModel} videoMode={videoMode} duration={duration}
-          busy={busy} uploading={uploading} recovering={recovering} optimizing={optimizing}
-          error={recovered ? errorText : ''} refs={refs} referenceNames={referenceNames}
+          models={models} selectedModel={selectedModel} videoMode={videoMode} duration={duration}
+          busy={busy} uploading={uploading}
+          refs={refs} referenceNames={referenceNames}
           frameUrls={frameNodes ? { first: firstFrame, last: lastFrame } : undefined}
-          linkedNodes={linkedNodes} linkedTextNodes={linkedTextNodes} matchingOptimization={matchingOptimization}
-          resultOptimization={hasMedia ? node.runs?.[activeRunIdx]?.promptOptimization : undefined}
+          linkedNodes={linkedNodes} linkedTextNodes={linkedTextNodes}
           onChangeConfig={change} onUploadFiles={(files) => void uploadReferences(files)}
           onMoveMediaRef={handleMoveMediaRef} onReorderMediaRef={handleReorderMediaRef}
-          onCancelOptimize={() => optimizationRequest.current?.abort()}
-          onOptimize={() => void generate(true)}
           onGenerate={() => void generate()}
         />
       )}

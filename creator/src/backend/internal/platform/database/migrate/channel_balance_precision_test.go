@@ -2,6 +2,7 @@ package migrate
 
 import (
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"beike.local/cloud/src/backend/internal/platform/database"
@@ -15,7 +16,11 @@ func TestChannelPrecisionUpgradePreservesExistingBalances(t *testing.T) {
 	}
 	defer db.Close()
 	items := mustMigrations()
-	if err := applyPending(t.Context(), db, items[:len(items)-1]); err != nil {
+	index := slices.IndexFunc(items, func(item migration) bool { return item.version == "20261116_02_channel_balance_precision" })
+	if index < 0 {
+		t.Fatal("缺少待测迁移")
+	}
+	if err := applyPending(t.Context(), db, items[:index]); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(`INSERT INTO "RelayChannel" ("id","name","baseUrl","balanceRaw","balanceCnyCents","createdAt","updatedAt") VALUES ('existing','existing','https://example.test',12.34,1234,'','')`); err != nil {

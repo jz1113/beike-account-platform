@@ -111,11 +111,6 @@
   padding: 24px 28px;
 }
 
-.settings-workspace .settings-shell .settings-appearance-scroll {
-  padding: 12px 14px 14px;
-  scrollbar-gutter: auto;
-}
-
 .settings-workspace .settings-shell .settings-provider-scroll {
   padding: 16px;
 }
@@ -209,10 +204,6 @@
   .settings-workspace .settings-shell .settings-page-scroll {
     padding: 20px;
   }
-
-  .settings-workspace .settings-shell .settings-appearance-scroll {
-    padding: 10px 12px 12px;
-  }
 }
 
 @media (max-width: 767px) {
@@ -226,10 +217,6 @@
   .settings-workspace .settings-page-scroll,
   .settings-workspace .settings-shell .settings-page-scroll {
     padding: 16px;
-  }
-
-  .settings-workspace .settings-shell .settings-appearance-scroll {
-    padding: 10px 12px 12px;
   }
 }
 

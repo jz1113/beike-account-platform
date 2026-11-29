@@ -3,7 +3,7 @@ import { formatServiceError } from '@client/shared/i18n/serviceError';
 import { memo, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, Clapperboard, FolderInput, Image as ImageIcon, MountainSnow, Music4, RefreshCw, Trash2, UserRound, Video } from 'lucide-react';
 import InlineAudioPlayer from '@client/shared/media/widgets/InlineAudioPlayer';
-import { mediaThumbnailUrl, proxyMediaUrl } from '@client/shared/api/apiClient';
+import { LibraryCardPreview } from './LibraryCardPreview';
 import { invalidateGlobalAssetCache } from '@client/shared/api/assetLibraryCache';
 import { deleteSalesMaterial, deleteSalesSound } from '@client/features/sales/api/salesMaterials';
 import { deleteSalesScript } from '@client/features/sales/api/salesScripts';
@@ -194,9 +194,9 @@ export const LibraryMediaCard = memo(function LibraryMediaCard({ item, folder, o
         ) : (
           <button type="button" className="bml-preview" aria-label={t('assets.production.previewName', { name: current.name })} onClick={() => onPreview(current)}>
             {thumbnail ? (
-              <img src={mediaThumbnailUrl(thumbnail, 640)} draggable={false} loading="lazy" decoding="async" alt="" onError={() => markBroken(thumbnail)}/>
+              <LibraryCardPreview key={thumbnail} url={thumbnail} width={640} onError={() => markBroken(thumbnail)}/>
             ) : previewVideo ? (
-              <video src={proxyMediaUrl(previewVideo, { asVideo: true })} preload="metadata" muted playsInline aria-hidden onError={() => setVideoBroken(true)}/>
+              <LibraryCardPreview key={previewVideo} url={previewVideo} onError={() => setVideoBroken(true)}/>
             ) : (
               <span className="bml-fallback-cover" data-kind={personaFolder ? 'persona' : sceneFolder ? 'scene' : item.kind}>
                 <span className="bml-fallback-icon"><FallbackIcon size={26} strokeWidth={1.6}/></span>
@@ -215,7 +215,7 @@ export const LibraryMediaCard = memo(function LibraryMediaCard({ item, folder, o
           const label = t(angle.labelKey, angle.labelParams);
           return <button type="button" key={angle.url} title={label} aria-label={label}
             aria-pressed={angle.url === view.url} onClick={() => setSelectedUrl(angle.url)}>
-            <img src={mediaThumbnailUrl(angle.url, 160)} draggable={false} loading="lazy" decoding="async" alt="" onError={() => markBroken(angle.url)}/>
+            <LibraryCardPreview url={angle.url} width={160} onError={() => markBroken(angle.url)}/>
           </button>;
         })}
       </div>}

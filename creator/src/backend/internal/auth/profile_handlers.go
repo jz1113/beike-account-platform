@@ -76,12 +76,11 @@ func (s *Service) HandleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, err)
 		return
 	}
-	policy := s.effectiveAuthPolicy(r.Context())
 	summary := accountUserResponse(prof)
 	summary.EnterpriseMode = s.cfg.Enterprise != nil
 	summary.Avatar = avatar
 	summary.Signature = sig
-	summary.CanUseCustomApiKey = !policy.RequireMembershipForByok || summary.ActiveKeyID != ""
+	summary.CanUseCustomApiKey = summary.ActiveKeyID != "" || !RequiresMembershipForBYOK(r.Context(), s.cfg)
 	httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true, "user": summary})
 }
 

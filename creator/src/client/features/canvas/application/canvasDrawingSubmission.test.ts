@@ -1,7 +1,7 @@
 import { beforeEach, expect, it, vi } from 'vitest';
 import { buildQuickCanvasNode } from './canvasQuickNode';
-import { submitCanvasDrawingNode } from './canvasDrawingSubmission';
 import { linkCanvasPromptPreset } from './canvasPromptPresetReference';
+import { submitCanvasDrawingNode } from './canvasDrawingSubmission';
 import { useCanvasStore } from '../store/useCanvasStore';
 import type { CanvasNode } from '../model/types';
 
@@ -29,13 +29,12 @@ const project = () => useCanvasStore.getState().projects[0];
 function submit(node: CanvasNode) {
   const updateNode = useCanvasStore.getState().updateNode;
   return submitCanvasDrawingNode({
-    node, nodes: project().nodes, projectId, lock: { current: false }, busy: false, isCoverDrawing: false,
-    studioCommands: null, recovering: false, setError: vi.fn(), optimizationRequest: { current: null },
-    setOptimizing: vi.fn(), updateNode, promptContext: () => { throw new Error('unexpected optimizer'); },
+    node, nodes: project().nodes, projectId, lock: { current: false }, busy: false,
+    studioCommands: null, setError: vi.fn(), updateNode,
     linkedNodes: [], models: [{ id: model, name: model }], selectedModel: model, isVideo: false,
     videoSubmitIssue: undefined, config: node.drawing!, refs: [], submitVideoMode: 'text', frameNodes: undefined,
     firstFrame: undefined, lastFrame: undefined, audioRefs: [], videoAspect: '16:9', duration: 5, motion: false,
-    setSubmitting: vi.fn(), optimizerNodes: [], videoModel: '', setReviewing: vi.fn(), requestReview: vi.fn(),
+    setSubmitting: vi.fn(),
   });
 }
 
@@ -98,19 +97,9 @@ it('rejects multi-hop and in-batch cycles while preserving pre-linked handles an
   expect(project().edges?.[1]).toMatchObject({ sourceNodeId: 'b', targetNodeId: 'c', sourceHandle: 'output-image' });
 });
 
-it('prevents orphan preset nodes for batch covers and linked cover writers, and allows normal image drawings', () => {
+it('将绘图预设连接为普通图像节点的文本输入', () => {
   const node = imageDrawing();
-  const writer = buildQuickCanvasNode('cover-prompt-writer', { x: 10, y: 20 });
   const preset = { id: 'style', name: '冷光', prompt: '保持冷光。' };
-  for (const cover of [
-    { ...node, studioRaw: { id: node.id, type: 'gen-image', settings: { beikeCoverExportRatio: '3:4' } } },
-    { ...node, referenceNodeIds: [writer.id] },
-    { ...node, studioRaw: { id: node.id, type: 'gen-image', settings: { beikeRequiredInputs: [writer.id] } } },
-  ]) {
-    setNodes(writer, cover);
-    expect(linkCanvasPromptPreset(projectId, node.id, preset)).toBe(false);
-    expect(project().nodes).toHaveLength(2);
-  }
   setNodes(node);
   expect(linkCanvasPromptPreset(projectId, node.id, preset)).toBe(true);
   expect(project().nodes[0].referenceNodeIds).toEqual([project().nodes[1].id]);

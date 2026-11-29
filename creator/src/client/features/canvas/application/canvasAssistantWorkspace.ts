@@ -1,11 +1,6 @@
-import { useAppStore } from '@client/store';
 import type { MediaAttachment } from '@client/store/appStoreTypes';
 import { translate } from '@client/shared/i18n';
 import { LocalizedServiceError } from '@client/shared/i18n/serviceError';
-import {
-  getActiveStagedCanvasBatch,
-  toStagedBatchSnapshot,
-} from '@client/shared/workspace/canvasBatchStaging';
 import {
   canvasDraftNodeId, canvasReferenceLimit, getCanvasWorkflowStatus, nextCanvasReference, registerCanvasWorkspaceBridge,
   type CanvasNodeReference, type CanvasReferenceCandidate,
@@ -185,14 +180,7 @@ registerCanvasWorkspaceBridge({
       counts[node.type] = (counts[node.type] || 0) + 1;
       return counts;
     }, {});
-    const baseWorkflow = getCanvasWorkflowStatus(project.id);
-    const stagedBatch =
-      baseWorkflow?.kind === 'poster'
-        ? toStagedBatchSnapshot(getActiveStagedCanvasBatch(useAppStore.getState().currentAssistantSessionId, project.id))
-        : undefined;
-    const workflow = baseWorkflow
-      ? { ...baseWorkflow, ...(stagedBatch ? { stagedBatch } : {}) }
-      : undefined;
+    const workflow = getCanvasWorkflowStatus(project.id);
     return {
       snapshot: {
         workspaceType: 'canvas',

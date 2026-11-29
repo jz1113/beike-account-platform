@@ -160,7 +160,7 @@ export function PlatformRelayKeyCard({ showToast }: PlatformRelayKeyCardProps) {
       )}
       {ready && !signedIn && (
         <footer className="flex justify-end pt-5">
-          <button type="button" onClick={() => openAuthModal('login')} className="settings-button-primary h-auto! min-h-11! cursor-pointer py-2!">
+          <button type="button" onClick={() => openAuthModal()} className="settings-button-primary h-auto! min-h-11! cursor-pointer py-2!">
             登录
             <ArrowRight aria-hidden="true" className="h-4 w-4 shrink-0" />
           </button>

@@ -2,12 +2,16 @@ package main
 
 import (
 	"compress/gzip"
+	"database/sql"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
+	"time"
 
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
@@ -28,16 +32,29 @@ type novelSnapshot struct {
 
 func main() {
 	exportJSON := flag.String("export-json", "", "导出本地小说库为 gzip JSON 文件路径")
-	dbPath := flag.String("db", "./data/novel.db", "本地 SQLite 数据库路径（export 模式使用）")
+	dbPath := flag.String("db", "", "本地 SQLite 数据库路径（export 模式使用）")
 	importJSON := flag.String("import-json", "", "从 gzip JSON 导入小说数据包到远端库")
 	targetPG := flag.String("target-pg", "", "远端 PostgreSQL 连接串（默认读取 TARGET_PG 或 DATABASE_URL，import 模式使用）")
-	dataDir := flag.String("data-dir", "/mnt/data/beike-aigc/data", "数据目录（落盘 novels/*.txt 与 manifest.json）")
+	dataDir := flag.String("data-dir", "", "数据目录（落盘 novels/*.txt 与 manifest.json）")
 	gatewayHost := flag.String("gateway-host", "", "可选覆盖美团对外网关域名（如 api.beikeagc.online）")
 	gatewayProto := flag.String("gateway-proto", "https", "协议（https/http）")
 	flag.Parse()
 
 	if *exportJSON != "" {
-		runExport(*dbPath, *dataDir, *exportJSON)
+		dir := strings.TrimSpace(*dataDir)
+		if dir == "" {
+			dir = os.Getenv("BEIKE_DATA_DIR")
+		}
+		source := strings.TrimSpace(*dbPath)
+		if source == "" {
+			source = strings.TrimSpace(os.Getenv("DB_PATH"))
+		}
+		if source == "" {
+			source = store.ResolveDefaultSQLitePath(dir)
+		}
+		if err := runExport(source, *exportJSON); err != nil {
+			log.Fatal(err)
+		}
 		return
 	}
 	if *importJSON != "" {
@@ -48,31 +65,78 @@ func main() {
 		if pgDSN == "" {
 			pgDSN = strings.TrimSpace(os.Getenv("DATABASE_URL"))
 		}
-		runImport(*importJSON, pgDSN, *dataDir, *gatewayHost, *gatewayProto)
+		dir := strings.TrimSpace(*dataDir)
+		if dir == "" {
+			dir = os.Getenv("BEIKE_DATA_DIR")
+		}
+		if dir == "" {
+			dir = "/mnt/data/beike-aigc/data"
+		}
+		runImport(*importJSON, pgDSN, dir, *gatewayHost, *gatewayProto)
 		return
 	}
 	log.Fatal("请指定 -export-json 或 -import-json 参数")
 }
 
-func runExport(dbPath, dataDir, outPath string) {
-	st, err := store.NewWithConfig(store.Config{DBPath: dbPath, DataDir: dataDir})
+// 通过 SQLite 在线快照包含 WAL 中已提交的数据，仅在临时副本上运行旧版库兼容迁移。
+func runExport(dbPath, outPath string) error {
+	sourceInfo, err := os.Stat(dbPath)
 	if err != nil {
-		log.Fatalf("打开本地 SQLite 失败: %v", err)
+		return fmt.Errorf("打开源数据库失败: %w", err)
+	}
+	if !sourceInfo.Mode().IsRegular() {
+		return fmt.Errorf("源数据库必须是普通文件")
+	}
+	if targetInfo, err := os.Stat(outPath); err == nil && os.SameFile(sourceInfo, targetInfo) {
+		return fmt.Errorf("导出文件与源数据库相同")
+	}
+	abs, err := filepath.Abs(dbPath)
+	if err != nil {
+		return err
+	}
+	dsn := url.URL{Scheme: "file", Path: abs, RawQuery: "mode=ro"}
+	raw, err := sql.Open("sqlite3", dsn.String())
+	if err != nil {
+		return err
+	}
+	defer raw.Close()
+	tmp, err := os.MkdirTemp("", "beike-novel-export-")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	copyPath := filepath.Join(tmp, "snapshot.db")
+	var hasBooks bool
+	if err := raw.QueryRow("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type='table' AND name='books')").Scan(&hasBooks); err != nil {
+		return err
+	}
+	if !hasBooks {
+		return fmt.Errorf("源文件不包含小说数据库")
+	}
+	if _, err := raw.Exec("VACUUM INTO ?", copyPath); err != nil {
+		return fmt.Errorf("创建只读快照失败: %w", err)
+	}
+	st, err := store.NewWithConfig(store.Config{DBPath: copyPath, DataDir: tmp})
+	if err != nil {
+		return err
 	}
 	defer st.Close()
 
 	cfg, err := st.GetConfig()
 	if err != nil {
-		log.Fatalf("读取系统配置 configs 失败: %v", err)
+		return fmt.Errorf("读取系统配置 configs 失败: %v", err)
 	}
-	pullCfg, _ := st.GetPlatformPullConfig("meituan_novel")
+	pullCfg, err := st.GetPlatformPullConfig("meituan_novel")
+	if err != nil {
+		return err
+	}
 	books, err := st.ListBooks(false)
 	if err != nil {
-		log.Fatalf("读取书籍列表失败: %v", err)
+		return fmt.Errorf("读取书籍列表失败: %v", err)
 	}
 
 	snap := novelSnapshot{
-		ExportedAt: "meituan-novel-bundle",
+		ExportedAt: time.Now().UTC().Format(time.RFC3339),
 		Config:     cfg,
 		PullConfig: pullCfg,
 		Books:      make([]bookBundle, 0, len(books)),
@@ -81,11 +145,11 @@ func runExport(dbPath, dataDir, outPath string) {
 	for _, bk := range books {
 		vols, err := st.ListVolumes(bk.BookID)
 		if err != nil {
-			log.Fatalf("读取 %s 卷列表失败: %v", bk.BookID, err)
+			return fmt.Errorf("读取 %s 卷列表失败: %v", bk.BookID, err)
 		}
 		chs, err := st.ListChapters(bk.BookID)
 		if err != nil {
-			log.Fatalf("读取 %s 章节列表失败: %v", bk.BookID, err)
+			return fmt.Errorf("读取 %s 章节列表失败: %v", bk.BookID, err)
 		}
 		totalChapters += len(chs)
 		snap.Books = append(snap.Books, bookBundle{
@@ -95,22 +159,33 @@ func runExport(dbPath, dataDir, outPath string) {
 		})
 	}
 
-	f, err := os.Create(outPath)
+	f, err := os.CreateTemp(filepath.Dir(outPath), ".novel-bundle-")
 	if err != nil {
-		log.Fatalf("创建导出文件失败: %v", err)
+		return fmt.Errorf("创建导出文件失败: %v", err)
 	}
+	defer os.Remove(f.Name())
 	defer f.Close()
 	gw := gzip.NewWriter(f)
 	enc := json.NewEncoder(gw)
 	if err := enc.Encode(snap); err != nil {
-		log.Fatalf("编码小说数据包失败: %v", err)
+		return fmt.Errorf("编码小说数据包失败: %v", err)
 	}
 	if err := gw.Close(); err != nil {
-		log.Fatalf("写入 gzip 尾帧失败: %v", err)
+		return fmt.Errorf("写入 gzip 尾帧失败: %v", err)
 	}
-	fi, _ := os.Stat(outPath)
+	fi, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(f.Name(), outPath); err != nil {
+		return err
+	}
 	fmt.Printf("导出完成：%d 本书 / %d 章节 -> %s (%.2f MB)\n",
 		len(snap.Books), totalChapters, outPath, float64(fi.Size())/(1024*1024))
+	return nil
 }
 
 func runImport(inPath, pgURL, dataDir, gatewayHost, gatewayProto string) {

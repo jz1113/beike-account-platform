@@ -37,7 +37,7 @@ async function seedImageResults(page: Page, includeBatch = false, prompt?: strin
 async function openImageResult(page: Page) {
   await seedImageResults(page);
   await page.goto('/');
-  await page.getByRole('button', { name: sessionTitle, exact: true }).click({ timeout: 5000 });
+  await page.getByRole('complementary').getByRole('button', { name: sessionTitle, exact: true }).click({ timeout: 5000 });
   await page.getByRole('button', { name: '预览生成图片', exact: true }).click({ timeout: 5000 });
 }
 
@@ -181,7 +181,7 @@ test('localizes generated image previews, smart edit and outpaint after switchin
   };
   await seedImageResults(page, true);
   await page.goto('/');
-  const conversation = page.getByRole('button', { name: sessionTitle, exact: true });
+  const conversation = page.getByRole('complementary').getByRole('button', { name: sessionTitle, exact: true });
   await expect(conversation).toBeVisible();
 
   const checkResultTools = async (copy: typeof labels['zh-CN']) => {
@@ -233,7 +233,7 @@ test('switching languages preserves original prompts without calling a text mode
 
   await page.goto('/');
   await switchDisplayLanguage(page, 'zh-CN', 'en-US');
-  await page.getByRole('button', { name: sessionTitle, exact: true }).click();
+  await page.getByRole('complementary').getByRole('button', { name: sessionTitle, exact: true }).click();
   await expect(page.getByTitle(prompt, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Details', exact: true }).click();
   const preview = page.getByRole('dialog', { name: 'Image preview', exact: true });

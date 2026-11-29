@@ -1,13 +1,13 @@
 import { buildQuickCanvasNode } from './canvasQuickNode';
 import { isCanvasNodeVisible, nodeBounds, syncEdgesWithNodeReferences } from '../model/canvasGraph';
-import { acceptsCanvasPromptPreset, type CanvasPromptTemplate } from '../model/canvasPromptPresets';
+import { type CanvasPromptTemplate } from '../model/canvasPromptPresets';
 import { useCanvasStore } from '../store/useCanvasStore';
 
 export function linkCanvasPromptPreset(projectId: string, targetId: string, preset: CanvasPromptTemplate): boolean {
   const state = useCanvasStore.getState();
   const project = state.projects.find(item => item.id === projectId);
   const target = project?.nodes.find(node => node.id === targetId);
-  if (!project || !target || !acceptsCanvasPromptPreset(target, project.nodes) || target.layerLocked || target.status === 'generating') return false;
+  if (!project || !target || target.type !== 'drawing' || target.layerLocked || target.status === 'generating') return false;
 
   const title = preset.name;
   const content = preset.prompt;

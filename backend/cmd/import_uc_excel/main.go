@@ -15,15 +15,20 @@ import (
 )
 
 func main() {
-	dbPath := flag.String("db", "./data/novel.db", "SQLite 数据库文件路径")
-	xlsxPath := flag.String("xlsx", "./data/imports/小说库书目_100条.xlsx", "Excel 书单文件路径")
+	dbPath := flag.String("db", "", "SQLite 数据库文件路径，默认与主服务一致")
+	databaseURL := flag.String("database-url", "", "PostgreSQL 连接串，默认读取 DATABASE_URL")
+	xlsxPath := flag.String("xlsx", "", "导入用的 Excel 书单路径")
 	workers := flag.Int("workers", 8, "并发抓取协程数")
 	autoPublish := flag.Bool("publish", true, "导入后是否自动审核通过并开放美团拉取")
 	refreshTxt := flag.Bool("refresh-txt", false, "仅根据数据库现存书目与章节重新生成标准 TXT 文件与 manifest.json")
 	flag.Parse()
+	if !*refreshTxt && strings.TrimSpace(*xlsxPath) == "" {
+		log.Fatal("请通过 -xlsx 指定要导入的书单文件")
+	}
+	cfg := store.RuntimeConfig(*dbPath, *databaseURL)
 
 	if *refreshTxt {
-		st, err := store.New(*dbPath)
+		st, err := store.NewWithConfig(cfg)
 		if err != nil {
 			log.Fatalf("打开数据库失败: %v", err)
 		}
@@ -61,7 +66,7 @@ func main() {
 	defer cancel()
 	results := novelops.BatchFetchUCStores(ctx, rows, *workers)
 
-	st, err := store.New(*dbPath)
+	st, err := store.NewWithConfig(cfg)
 	if err != nil {
 		log.Fatalf("打开数据库失败: %v", err)
 	}

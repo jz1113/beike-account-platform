@@ -9,16 +9,13 @@ import type { StudioScene } from "../model/types";
 type Node = StudioScene['nodes'][number];
 type Kind = 'image' | 'video' | 'audio';
 
-export type StudioCoverRunSettings = { model: string; ratio: '3:4' | '1:1' };
-export type StudioRunOptions = { cover?: StudioCoverRunSettings; coverBatchRunId?: string; optimizeOnly?: boolean };
 
 export interface StudioTaskCommands {
   read:()=>StudioScene;
   connect?:(connections:StudioScene['connections'])=>void;
   insert?:(node:Node)=>void;
   update:(nodeId:string,expectedTaskId:string|undefined,updates:Partial<Node>)=>void;
-  run:(nodeId:string,signal?:AbortSignal,options?:StudioRunOptions)=>Promise<unknown>;
-  runCompiler?:(nodeId:string)=>Promise<boolean>;
+  run:(nodeId:string,signal?:AbortSignal)=>Promise<unknown>;
   runText?:(nodeId:string,signal:AbortSignal,recoveryOnly?:boolean,submitNew?:boolean)=>Promise<void>;
   focus?:(nodeId:string)=>void;
   stop:(nodeId:string,taskId:string)=>void;
@@ -44,13 +41,13 @@ export function recoverStudioTaskRecord(node:Node):GenerationTask|undefined {
     failReason:'正在核对上次提交结果，请勿重复生成'};
 }
 
-/** A preview is never a durable submission intent; refresh keeps its draft without enqueueing it. */
+/** 恢复旧画布中停在提示词预览阶段的视频，已提交的任务继续按原回执查询。 */
 export function recoverStudioPromptReview(node:Node):Node {
-  if(!node.beikePromptReviewPending)return node;
+  if (!node.beikePromptReviewPending && (!node.beikePromptOptimizing && !node.beikePromptRecoveryRequired || node.beikeTaskRecord)) return node;
   return {...restoreStudioTaskResult(node),isGenerating:false,beikeTaskId:undefined,beikeTaskRecord:undefined,
-    beikePromptReviewPending:false,beikePromptOptimizing:false,
+    beikePromptReviewPending:false,beikePromptOptimizing:false,beikePromptRecoveryRequired:false,
     settings:{...(node.settings as Record<string,unknown>||{}),_preGenerateSnapshot:undefined,isGenerating:false},
-    errorMsg:'上次提示词尚未确认，视频未提交；可查看保留的草稿后重新生成'};
+    errorMsg:'上次视频未提交，可核对已保存的内容后生成'};
 }
 
 /** Native generation clears content while retaining the selected version and its original URL. */

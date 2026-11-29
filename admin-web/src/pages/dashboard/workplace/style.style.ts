@@ -26,7 +26,7 @@ const useStyles = createStyles(({ token }) => {
       transition: 'border-color 0.2s ease, box-shadow 0.2s ease',
       '&:hover': {
         borderColor: token.colorPrimaryBorderHover,
-        boxShadow: '0 4px 12px rgba(15, 23, 42, 0.05)',
+        boxShadow: token.boxShadowTertiary,
       },
       '.ant-card-body': {
         padding: '14px 18px',
@@ -49,8 +49,8 @@ const useStyles = createStyles(({ token }) => {
       },
     },
     chartMetricBox: {
-      background: '#f8fafc',
-      border: '1px solid #f1f5f9',
+      background: token.colorFillTertiary,
+      border: `1px solid ${token.colorBorderSecondary}`,
       borderRadius: 8,
       padding: '8px 12px',
     },
@@ -60,8 +60,8 @@ const useStyles = createStyles(({ token }) => {
       justifyContent: 'space-between',
       padding: '8px 10px',
       borderRadius: 8,
-      background: '#f8fafc',
-      border: '1px solid #f1f5f9',
+      background: token.colorFillTertiary,
+      border: `1px solid ${token.colorBorderSecondary}`,
     },
     logRow: {
       display: 'flex',

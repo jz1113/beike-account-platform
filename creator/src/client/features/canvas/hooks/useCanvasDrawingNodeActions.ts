@@ -1,9 +1,7 @@
 import { useI18n } from '@client/shared/i18n';
 import { describeServiceError, LocalizedServiceError, type ServiceMessage } from '@client/shared/i18n/serviceError';
 import { videoInputMessage } from '@client/shared/i18n/videoModeText';
-import { coverReviewSource, coverWorkflowRole } from '../model/coverBatch';
 import { NativeStudioCommandsContext } from '../hooks/useNativeStudioCommands';
-import { hasVideoPromptRecovery, type VideoPromptContext } from '@client/shared/agent/videoPromptOperation';
 import { mediaReferenceSlots } from '@client/shared/media/videoReferences';
 import { resolveVideoParameters, videoInputIssue, videoModeIds } from '@shared/domain/media/videoCapabilities';
 import { isVideoMediaUrl } from '@client/shared/media/mediaHelper';
@@ -11,18 +9,15 @@ import { drawingGeometry } from "../model/canvasNodeGeometry";
 import { loadCanvasGenerationModels, persistCanvasMedia, selectCanvasDrawingModel } from "../application/canvasNodeFactory";
 import { useContext, useEffect, useRef, useState } from 'react';
 import { useAppStore } from '@client/store';
-import { saveCanvasProjects, useCanvasStore } from '../store/useCanvasStore';
+import { useCanvasStore } from '../store/useCanvasStore';
 import { getVideoModelById } from '@shared/domain/media/video';
 import { upstreamModalityModelId } from '@client/shared/models/modalityPreferences';
 import { getGatewayClientBaseUrl } from '@client/shared/api/gatewayClient';
 import type { CanvasNode } from '../model/types';
-import { asRecord, asText, stripStudioPrefix } from '../model/studioNodeValues';
+import { asRecord } from '../model/studioNodeValues';
 import { canReference, canvasVideoFrameImages, canvasVideoFrameNodes, isTextSource, linkedPrompt, withCanvasVideoFrameNodes } from "../model/canvasGraph";
 import { remapPromptMediaMentions } from "../application/canvasReferenceRemap";
 import { useCanvasImagePreview } from "./useCanvasImagePreview";
-import { videoPromptSkill } from '@shared/domain/assistant/skills/videoPromptSkills';
-import { useVideoPromptReview } from '../hooks/useCanvasSelectionActions';
-import { videoPromptBindingMatches } from "../application/studioPromptOperation";
 
 import { submitCanvasDrawingNode } from '../application/canvasDrawingSubmission';
 
@@ -36,7 +31,7 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
   const initial = useAppStore.getState();
   const isVideo = node.generationKind === 'video';
   const { preview: imagePreview, ready: imagePreviewReady } = useCanvasImagePreview(isVideo ? undefined : node.imageUrl);
-  const localConfig: NonNullable<CanvasNode['drawing']> = node.drawing || {
+  const storedConfig: NonNullable<CanvasNode['drawing']> = node.drawing || {
     model: node.model || (isVideo ? initial.quickVideoModel : initial.quickModel),
     quality: isVideo ? initial.quickVideoResolution : initial.quickQuality,
     aspect: isVideo ? initial.quickVideoAspectId : initial.quickAspectId,
@@ -45,19 +40,6 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
   };
   const workflowSettings = asRecord(node.studioRaw?.settings);
   const inlineVideoPrompt = workflowSettings.beikeInlineVideoPrompt === true;
-  const compilerId = asText(workflowSettings.beikeCompilerSource);
-  const compilerSettings = compilerId && asRecord(nodes.find(item => item.id === compilerId)?.studioRaw?.settings);
-  const storedConfig = compilerSettings ? {
-    ...localConfig,
-    model: localConfig.videoModelOverride || stripStudioPrefix(asText(compilerSettings.model)) || localConfig.model,
-    ...(localConfig.videoModelOverride ? {} : {
-      quality: asText(compilerSettings.resolution) || localConfig.quality,
-      aspect: asText(compilerSettings.ratio) || localConfig.aspect,
-    }),
-    refMode: asText(compilerSettings.beikeVideoMode) || localConfig.refMode,
-    duration: parseFloat(asText(compilerSettings.duration)) || localConfig.duration,
-    audio: typeof compilerSettings.beikeVideoAudio === 'boolean' ? compilerSettings.beikeVideoAudio : localConfig.audio,
-  } : localConfig;
   const studioCommands = useContext(NativeStudioCommandsContext);
   const motion = node.studioSubType === 'motion-control';
   const [allModels, setModels] = useState(() => loadCanvasGenerationModels(isVideo, motion));
@@ -65,12 +47,7 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
   const [failedImageUrl, setFailedImageUrl] = useState<string>();
   const imageLoadFailed = Boolean(node.imageUrl && failedImageUrl === node.imageUrl);
   const lock = useRef(false);
-  const optimizationRequest = useRef<AbortController | null>(null);
-  const [optimizing, setOptimizing] = useState(false);
-  const [reviewing, setReviewing] = useState(false);
   const [submitting, setSubmitting] = useState(false);
-  const { requestReview, review } = useVideoPromptReview();
-  useEffect(() => () => optimizationRequest.current?.abort(), []);
   const uploadLock = useRef(false);
   const [uploading, setUploading] = useState(false);
 
@@ -112,7 +89,6 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
       ...(patch.aspect && !node.imageUrl && !node.videoUrl ? { width: Math.round(size.width), height: Math.round(size.height) } : {}),
       drawing: {
         ...nextConfig,
-        ...(compilerId && patch.model ? { videoModelOverride: patch.model } : {}),
         ...(patch.references
           ? {
               references: patch.references.filter((url) => !linkedUrls.includes(url)),
@@ -125,43 +101,24 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
   };
 
   const models = allModels;
-  const busy = node.status === 'generating' || submitting || optimizing || reviewing;
+  const busy = node.status === 'generating' || submitting;
   const selectedModel = selectCanvasDrawingModel(node, storedConfig.model, models);
   const videoModel = upstreamModalityModelId('video', selectedModel);
   const videoBaseUrl = getGatewayClientBaseUrl(selectedModel);
 
   const linkedNodes = (node.referenceNodeIds || []).map((id) => nodes.find((item) => item.id === id)).filter((item): item is CanvasNode => Boolean(item));
-  const isCoverDrawing = linkedNodes.some(item => item.studioSubType === 'cover-prompt-writer');
-  const hasCoverReview = Boolean((node.studioRaw?.settings as Record<string, unknown> | undefined)?.beikeCoverReviewTaskId);
-  const hasReviewNode = hasCoverReview && nodes.some(item => !item.layerHidden && !item.foldedInGroupId &&
-    coverWorkflowRole(item) === 'review' && coverReviewSource(item, nodes)?.id === node.id);
   const linkedTextNodes = linkedNodes.filter(isTextSource);
-  const optimizerNodes = linkedNodes.filter((item) => item.studioSubType === 'video-prompt-optimizer');
-  const optimizerMediaUrls = optimizerNodes.flatMap((optNode) => {
-    const optUpstream = (optNode.referenceNodeIds || [])
-      .map((id) => nodes.find((item) => item.id === id))
-      .filter((item): item is CanvasNode => Boolean(item));
-    return [
-      ...(optNode.drawing?.references || []),
-      ...optUpstream
-        .filter((item) => canReference(item) || (isVideo && item.videoUrl && !item.missingMedia))
-        .map((item) => (isVideo ? item.videoUrl || item.imageUrl! : item.imageUrl!)),
-    ];
-  });
   const rawUnorderedRefs = [
     ...new Set([
       ...storedConfig.references,
       ...linkedNodes.filter((item) => canReference(item) || (isVideo && item.videoUrl && !item.missingMedia)).map((item) => (isVideo ? item.videoUrl || item.imageUrl! : item.imageUrl!)),
-      ...optimizerMediaUrls,
     ]),
   ];
   const savedOrder = storedConfig.referenceOrder?.filter((url) => rawUnorderedRefs.includes(url));
   const unorderedRefs = savedOrder?.length
     ? [...savedOrder, ...rawUnorderedRefs.filter((url) => !savedOrder.includes(url))]
     : rawUnorderedRefs;
-  const audioRefs = [...new Set([...linkedNodes, ...optimizerNodes.flatMap(optimizer =>
-    (optimizer.referenceNodeIds || []).flatMap(id => nodes.filter(item => item.id === id))
-  )].flatMap(item => item.audioUrl && !item.missingMedia ? [item.audioUrl] : []))];
+  const audioRefs = [...new Set(linkedNodes.flatMap(item => item.audioUrl && !item.missingMedia ? [item.audioUrl] : []))];
   const videoParams = resolveVideoParameters(videoModel, {
     mode: motion ? 'motion_control' : storedConfig.refMode || 'omni',
     aspect: storedConfig.aspect, resolution: storedConfig.quality, duration: storedConfig.duration,
@@ -191,11 +148,10 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
       : videoMode;
   const preparationSignature = JSON.stringify({ model: selectedModel, videoModel, videoMode, config, prompt: linkedPrompt(node, nodes), refs, audioRefs });
   useEffect(() => {
-    optimizationRequest.current?.abort();
     setError((prev) => (Array.isArray(prev) ? prev : undefined));
   }, [preparationSignature]);
 
-  const specialExecution = Boolean(workflowSettings.beikeOperation || workflowSettings.beikeCompilerSource || workflowSettings.beikeVideoWorkflow);
+  const specialExecution = Boolean(workflowSettings.beikeOperation || workflowSettings.beikeVideoWorkflow);
   const missingFrame = frameNodes && (!firstFrame || !lastFrame || firstFrame === lastFrame);
   const validationIssue = isVideo && !specialExecution
     ? videoInputIssue({ model: videoModel, baseUrl: videoBaseUrl, refMode: submitVideoMode, images: refs.filter((url) => !isVideoMediaUrl(url)), videos: refs.filter(isVideoMediaUrl), audios: audioRefs, audio: config.audio, duration, resolution: config.quality, aspectRatio: videoAspect })
@@ -226,7 +182,7 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
           const drawing = current.drawing || config;
           updateNode(projectId, node.id, { drawing: { ...drawing, references: [...new Set([...drawing.references, mediaUrl])] } });
         } catch (cause) {
-          failures.push({ name: file.name, message: describeServiceError(cause, 'canvasNodes.optimizer.uploadFailed') });
+          failures.push({ name: file.name, message: describeServiceError(cause, 'canvasMedia.uploadFailed') });
         }
       }
       if (failures.length) setError(failures);
@@ -256,29 +212,10 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
   const handleMoveMediaRef = (index: number, direction: -1 | 1) => {
     handleReorderMediaRef(index, index + direction);
   };
-  const promptContext = (): VideoPromptContext => {
-    const current = useCanvasStore.getState().projects.find((p) => p.id === projectId)?.nodes.find((n) => n.id === node.id);
-    if (!current) throw new Error('原节点已不存在');
-    return {
-      projectId, nodeId: node.id, stage: 'video', runId: crypto.randomUUID(),
-      readAssistantModel: () => useAppStore.getState().assistantModel,
-      previousOperationId: current.promptOperationId, recoveryOnly: current.promptRecoveryRequired,
-      onOperation: async (id) => { updateNode(projectId, node.id, { promptOperationId: id, promptRecoveryRequired: true }); await saveCanvasProjects(); },
-      onResolved: async () => { updateNode(projectId, node.id, { promptRecoveryRequired: false }); await saveCanvasProjects(); },
-    };
-  };
-
-  const recovering = isVideo && hasVideoPromptRecovery({ projectId, nodeId: node.id, stage: 'video', recoveryOnly: node.promptRecoveryRequired });
-
-  const generate = (optimizeOnly = false) => submitCanvasDrawingNode({
-    node, nodes, projectId, lock, busy, isCoverDrawing,
-    studioCommands, recovering, setError: (issue) => setError(
-      optimizeOnly && issue && !Array.isArray(issue) ? { ...issue, titleKey: 'canvasNodes.optimizer.failed' } : issue,
-    ), optimizationRequest, setOptimizing, updateNode,
-    promptContext, linkedNodes, models, selectedModel, isVideo, videoSubmitIssue,
-    config, refs, submitVideoMode, frameNodes, firstFrame, lastFrame,
-    audioRefs, videoAspect, duration, motion, setSubmitting, optimizerNodes,
-    videoModel, setReviewing, requestReview, optimizeOnly,
+  const generate = () => submitCanvasDrawingNode({
+    node, nodes, projectId, lock, busy, studioCommands, setError, updateNode,
+    linkedNodes, models, selectedModel, isVideo, videoSubmitIssue, config, refs,
+    submitVideoMode, frameNodes, firstFrame, lastFrame, audioRefs, videoAspect, duration, motion, setSubmitting,
   });
 
   const generateRef = useRef(generate);
@@ -297,19 +234,10 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
   const switchNodeRun = useCanvasStore((s) => s.switchNodeRun);
 
   const geometry = drawingGeometry(node);
-  const promptSkill = !motion && config.optimizePrompt !== false ? videoPromptSkill(videoModel, videoMode) : undefined;
-  const promptRoute = inlineVideoPrompt ? `beike:video:${selectedModel}` : selectedModel;
-  const matchingOptimization = promptSkill && videoPromptBindingMatches(node.promptOptimization, { model: videoModel, mode: videoMode }, promptRoute) ? node.promptOptimization : undefined;
-  const promptSkillName = promptSkill?.displayName || promptSkill?.name || '视频提示词技能';
-  const promptSkillLabel = !promptSkill
-    ? config.optimizePrompt === false ? '提示词技能：未启用' : '提示词技能：暂无匹配'
-    : (reviewing || node.studioRaw?.beikePromptReviewPending === true) && matchingOptimization ? `待确认 · ${promptSkillName}`
-    : optimizing || node.studioRaw?.beikePromptOptimizing === true ? `优化中 · ${promptSkillName}`
-    : matchingOptimization ? `${matchingOptimization.submitted ? '已用' : '已优化'} · ${promptSkillName}` : `待用 · ${promptSkillName}`;
   const showGeneration = submitting || node.status === 'generating';
   const hasMedia = !showGeneration && Boolean(node.imageUrl || node.videoUrl);
   const activeUrl = isVideo ? node.videoUrl : node.imageUrl;
-  const resultRuns = isCoverDrawing ? [] : (node.runs ?? []).flatMap((run, index) => {
+  const resultRuns = (node.runs ?? []).flatMap((run, index) => {
     const url = isVideo ? run.videoUrl : run.imageUrl;
     return url ? [{ id: run.id, index, url }] : [];
   });
@@ -318,14 +246,13 @@ export function useCanvasDrawingNodeActions({ node, projectId, nodes, resolveCan
   const activeRunIdx = activeRun?.index ?? node.activeRunIndex ?? 0;
 
   return {
-    t, studioCommands, submitting, editorAnchor, motion, isVideo, review, imagePreview,
+    t, submitting, editorAnchor, motion, isVideo, imagePreview,
     imagePreviewReady, setFailedImageUrl, imageLoadFailed, geometry, showGeneration, hasMedia,
-    promptSkill, promptSkillLabel, matchingOptimization, hasCoverReview, hasReviewNode,
     resultRuns, activeRunIdx, switchNodeRun,
-    updateNode, config, models, selectedModel, videoModel,
-    videoMode, duration, busy, uploading, recovering, optimizing,
-    nodeIssue: Array.isArray(error) ? errorText : error, errorText, refs, referenceNames, frameNodes, firstFrame, lastFrame,
+    updateNode, config, models, selectedModel,
+    videoMode, duration, busy, uploading,
+    nodeIssue: Array.isArray(error) ? errorText : error, refs, referenceNames, frameNodes, firstFrame, lastFrame,
     linkedNodes, linkedTextNodes, change, uploadReferences, handleMoveMediaRef, handleReorderMediaRef,
-    optimizationRequest, generate,
+    generate,
   };
 }

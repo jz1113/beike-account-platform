@@ -69,8 +69,6 @@ export function CanvasStageNodeMedia({
     if (current && !current.layerLocked) {
       updateNode(projectId, node.id, {
         ...media,
-        ...(current.studioRaw?.settings && (current.studioRaw.settings as Record<string, unknown>).beikeCoverSharedInput === true
-          ? { title: current.title } : {}),
         mediaUpload: true,
         ...(current.type !== media.type && { activeUploadTool: null }),
       });
@@ -111,7 +109,7 @@ export function CanvasStageNodeMedia({
 
   const featureProps = {
     node, nodes, projectId, isSelected, isPrimarySelected, isCurrentDragging, multiSelected, editingDrawingId,
-    audioPanelDismissed, drawingPanelDismissed, updateNode, setPreviewMedia, t,
+    audioPanelDismissed, drawingPanelDismissed, updateNode, setPreviewMedia,
   };
   const primaryNode = renderFeatureNode('primary', featureProps);
   if (primaryNode) return primaryNode;

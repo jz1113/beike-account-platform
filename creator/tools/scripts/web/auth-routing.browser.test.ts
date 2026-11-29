@@ -5,54 +5,54 @@ let signedIn = false;
 test.beforeEach(async ({ page }) => {
   signedIn = false;
   await page.route('**/api/auth/me', route => route.fulfill({
-    json: signedIn
-      ? {
-          success: true,
-          ...fixtureAuthSession,
-          authPolicy: { requireEmailCodeOnRegister: false, smtpConfigured: true },
-        }
-      : {
-          success: true,
-          authenticated: false,
-          user: null,
-          quota: null,
-          authPolicy: { requireEmailCodeOnRegister: false, smtpConfigured: true },
-        },
+    json: signedIn ? fixtureAuthSession : { success: true, authenticated: false, user: null },
   }));
+});
+
+test('从管理端返回后，跟随系统的偏好仍实时响应系统切换', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('beike_agi_theme', 'system'));
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await page.goto('/');
+  await expect(page.locator('header')).toBeVisible();
+  const root = page.locator('html');
+  await expect(root).toHaveCSS('color-scheme', 'dark');
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect(root).toHaveCSS('color-scheme', 'light');
+  await expect(root).toHaveCSS('background-color', 'rgb(248, 250, 252)');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f8fafc');
+  expect(await page.evaluate(() => localStorage.getItem('beike_agi_theme'))).toBe('system');
 });
 
 for (const pathname of ['/', '/portal']) {
   test(`guest ${pathname} opens the portal without auto-popping auth modal`, async ({ page }) => {
     await page.goto(pathname);
-    await expect(page.getByRole('heading', { level: 1 })).toContainText('灵感输入');
-    await expect(page.getByRole('dialog', { name: '贝壳AGI账号登录与注册' })).toHaveCount(0);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('创意灵感');
+    await expect(page.getByRole('dialog', { name: '贝壳AGI账号登录' })).toHaveCount(0);
     await page.reload();
-    await expect(page.getByRole('heading', { level: 1 })).toContainText('多模协同');
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('无限画布');
     await expect(page).toHaveURL(new RegExp(`${pathname === '/' ? '/' : '/portal'}$`));
   });
 }
 
-test('portal login opens modal overlay instead of a standalone page and supports mode switching', async ({ page }) => {
+test('门户弹窗只提供已有账号密码登录，关闭后支持浏览器前进后退', async ({ page }) => {
   await page.goto('/');
   const portalHeading = page.getByRole('heading', { level: 1 });
-  await expect(portalHeading).toContainText('灵感输入');
+  await expect(portalHeading).toContainText('创意灵感');
 
   await page.locator('header').getByRole('button', { name: '登录', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '贝壳AGI账号登录与注册' });
+  const dialog = page.getByRole('dialog', { name: '贝壳AGI账号登录' });
   await expect(dialog).toBeVisible();
   await expect(page).toHaveURL(/\/$/);
   await expect(dialog.getByRole('heading', { name: '欢迎使用贝壳AGI', exact: true })).toBeVisible();
-  await expect(portalHeading).toContainText('灵感输入');
+  await expect(portalHeading).toContainText('创意灵感');
 
-  await dialog.getByRole('button', { name: '通过邮箱验证码登录' }).click();
-  await expect(dialog.getByRole('button', { name: '发送验证码' })).toBeVisible();
-
-  await dialog.getByRole('button', { name: '立即免费注册' }).click();
-  await expect(dialog.getByRole('heading', { name: '欢迎注册贝壳AGI', exact: true })).toBeVisible();
+  await expect(dialog.getByLabel('邮箱地址')).toBeVisible();
+  await expect(dialog.getByLabel('登录密码')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: /注册|验证码|找回密码/ })).toHaveCount(0);
 
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
-  await expect(portalHeading).toContainText('灵感输入');
+  await expect(portalHeading).toContainText('创意灵感');
   await page.goBack();
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading', { name: '欢迎使用贝壳AGI', exact: true })).toBeVisible();
@@ -63,7 +63,7 @@ test('portal login opens modal overlay instead of a standalone page and supports
 
 test('legacy /login and guest workspace deep links open the auth modal over the portal', async ({ page }) => {
   await page.goto('/login');
-  const dialog = page.getByRole('dialog', { name: '贝壳AGI账号登录与注册' });
+  const dialog = page.getByRole('dialog', { name: '贝壳AGI账号登录' });
   await expect(page).toHaveURL(/\/$/);
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole('heading', { name: '欢迎使用贝壳AGI', exact: true })).toBeVisible();
@@ -73,9 +73,10 @@ test('legacy /login and guest workspace deep links open the auth modal over the 
   await expect(dialog).toBeVisible();
 
   await page.route('**/api/auth/login/password', route => {
+    expect(route.request().postDataJSON()).toEqual({ account: 'creator@fixture.local', password: 'password123' });
     signedIn = true;
     return route.fulfill({
-      json: { success: true, ...fixtureAuthSession },
+      json: { ...fixtureAuthSession },
     });
   });
   await dialog.getByLabel('邮箱地址').fill('creator@fixture.local');
@@ -87,10 +88,23 @@ test('legacy /login and guest workspace deep links open the auth modal over the 
   await expect(dialog).toHaveCount(0);
 });
 
+test('旧注册与找回密码链接均无法打开自助表单', async ({ page }) => {
+  for (const path of ['/register', '/reset-password']) {
+    await page.goto(path);
+    await expect(page.getByText('页面未找到', { exact: true })).toBeVisible();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+  for (const mode of ['register', 'reset']) {
+    await page.goto('/?auth=' + mode);
+    await expect(page.getByRole('heading', { level: 1 })).toContainText('创意灵感');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+  }
+});
+
 test('standalone /terms and /privacy pages render full legal content, switch cleanly, and support click-to-copy', async ({ page }) => {
   await page.goto('/');
   await page.locator('header').getByRole('button', { name: '登录', exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: '贝壳AGI账号登录与注册' });
+  const dialog = page.getByRole('dialog', { name: '贝壳AGI账号登录' });
   await expect(dialog.getByRole('link', { name: '《服务条款》' })).toHaveAttribute('href', '/terms');
   await expect(dialog.getByRole('link', { name: '《服务条款》' })).toHaveAttribute('target', '_blank');
   await expect(dialog.getByRole('link', { name: '《隐私政策》' })).toHaveAttribute('href', '/privacy');
@@ -109,3 +123,29 @@ test('standalone /terms and /privacy pages render full legal content, switch cle
   await expect(page.getByRole('link', { name: '隐私政策', exact: true })).toHaveAttribute('aria-current', 'page');
   await expect(page.getByRole('region', { name: /汇总表/ })).toBeVisible();
 });
+
+for (const [legacy, target] of [
+  ['/admin/channels', '/manage/ai/channels'],
+  ['/ai/relay-channels', '/manage/ai/channels'],
+  ['/tech/ai/relay-channels', '/manage/ai/channels'],
+  ['/admin/users', '/manage/admin/users'],
+  ['/ali/quark/accounts', '/manage/quark/accounts'],
+]) {
+  test(`旧入口 ${legacy} 保留查询与锚点跳转到对应管理页面`, async ({ page }) => {
+    await page.route('**/manage/**', route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }));
+    await page.goto(legacy + '?from=bookmark#table');
+    await expect(page).toHaveURL(url => url.pathname === target && url.search === '?from=bookmark' && url.hash === '#table');
+  });
+}
+
+for (const [legacy, view] of [
+  ['/admin/logs', 'billing'], ['/ai/billing-logs', 'billing'], ['/tech/ai/billing-logs', 'billing'],
+  ['/admin/keys', 'keys'], ['/ai/keys', 'keys'], ['/tech/ai/keys', 'keys'], ['/tech/commercial', 'keys'],
+]) {
+  test(`旧入口 ${legacy} 进入对应渠道分栏并保留筛选和锚点`, async ({ page }) => {
+    await page.route('**/manage/**', route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }));
+    await page.goto(legacy + '?view=storage&tab=keys&tab=list&filter=a&filter=b#results');
+    await expect(page).toHaveURL(url => url.pathname === '/manage/ai/channels' &&
+      url.search === `?view=${view}&tab=list&filter=a&filter=b` && url.hash === '#results');
+  });
+}

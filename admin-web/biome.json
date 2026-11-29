@@ -16,6 +16,7 @@
       "!**/src/services",
       "!**/mock",
       "!**/dist",
+      "!**/e2e-out",
       "!**/.runtime",
       "!**/server",
       "!**/public",

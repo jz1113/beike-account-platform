@@ -10,8 +10,8 @@ import (
 
 func TestLoadRejectsInvalidExplicitConfiguration(t *testing.T) {
 	for _, tc := range []struct{ key, value string }{
-		{"PORT", "abc"}, {"PORT", "0"}, {"SMTP_PORT", "65536"}, {"NODE_ENV", "prod"},
-		{"BEIKE_PUBLIC_WEB", "yes"}, {"SMTP_SECURE", "unknown"}, {"DATABASE_URL", "https://example.invalid/db"},
+		{"PORT", "abc"}, {"PORT", "0"}, {"NODE_ENV", "prod"},
+		{"BEIKE_PUBLIC_WEB", "yes"}, {"DATABASE_URL", "https://example.invalid/db"},
 		{"AI_DRAWING_BASE_URL", "https://secret@example.invalid"}, {"FAL_BASE_URL", "file:/tmp/fal"},
 		{"STORAGE_ENABLED", "sometimes"}, {"S3_ENDPOINT", "https://secret@example.invalid"},
 		{"BEIKE_IMAGE_POLL_INTERVAL", "0s"}, {"BEIKE_SETTLEMENT_TIMEOUT", "25h"},
@@ -26,6 +26,21 @@ func TestLoadRejectsInvalidExplicitConfiguration(t *testing.T) {
 				t.Fatal("configuration error leaked a value")
 			}
 		})
+	}
+}
+
+func TestEmbeddedDatabaseIndependentOfHost(t *testing.T) {
+	t.Setenv("DATABASE_URL", "postgres://db.example.invalid/manage")
+	name := filepath.Join(t.TempDir(), "创作资料 #1", "yuntu.db")
+	cfg, err := LoadEmbedded(name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.DatabasePath != name || cfg.SQLiteFile() != name || cfg.Environment("DATABASE_URL") != cfg.DatabaseURL {
+		t.Fatal("嵌入引擎没有统一使用宿主分配的创作库")
+	}
+	if _, err = Load(); err == nil || !strings.Contains(err.Error(), "DATABASE_URL") {
+		t.Fatal("独立模式仍应校验自己的 DATABASE_URL")
 	}
 }
 
@@ -68,7 +83,7 @@ func TestConfigFilePrecedenceAndSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Port != 4200 || cfg.SMTPPort != 587 || cfg.Policy.ShutdownTimeout != 8*time.Second {
+	if cfg.Port != 4200 || cfg.Environment("SMTP_PORT") != "" || cfg.Policy.ShutdownTimeout != 8*time.Second {
 		t.Fatal("precedence/defaults changed")
 	}
 	t.Setenv("AZHUO_DATA_DIR", "changed")
@@ -101,5 +116,19 @@ func TestConfigFileRejectsOversizedValidPrefix(t *testing.T) {
 	}
 	if err := mergeConfigFile("", map[string]string{"BEIKE_CONFIG_FILE": file}); err == nil {
 		t.Fatal("oversized configuration accepted")
+	}
+}
+
+func TestLoadPreviousRelayKeys(t *testing.T) {
+	t.Setenv("BEIKE_RELAY_PREVIOUS_SECRETS", `["previous-test-material","second,material"]`)
+	cfg, err := Load()
+	if err != nil || len(cfg.PreviousRelayKeys) != 2 || cfg.PreviousRelayKeys[1] != "second,material" {
+		t.Fatalf("历史密钥数组解析异常：%v", err)
+	}
+	for _, invalid := range []string{`[""]`, `null`, `unquoted-test-material`, `[null]`} {
+		t.Setenv("BEIKE_RELAY_PREVIOUS_SECRETS", invalid)
+		if _, err := Load(); err == nil || strings.Contains(err.Error(), invalid) {
+			t.Fatal("无效配置应返回不含配置值的错误")
+		}
 	}
 }

@@ -1,8 +1,6 @@
-import { Card, Flex, Space, Tag, Typography } from 'antd';
+import { Tag } from 'antd';
 import React from 'react';
 import { BrandLogo } from '@/components';
-
-const { Text } = Typography;
 
 export type SupplierDeptKey = 'ali' | 'meituan' | 'jd';
 
@@ -25,7 +23,7 @@ export const SUPPLIER_DEPT_META: Record<SupplierDeptKey, SupplierDeptMeta> = {
   ali: {
     key: 'ali',
     label: '阿里业务',
-    color: '#ff6a00',
+    color: 'var(--ant-orange-8)',
     tagColor: 'orange',
     icon: <BrandLogo brand="ali" size={14} />,
     projects: ['quark_account'],
@@ -33,7 +31,7 @@ export const SUPPLIER_DEPT_META: Record<SupplierDeptKey, SupplierDeptMeta> = {
   meituan: {
     key: 'meituan',
     label: '美团业务',
-    color: '#d97706',
+    color: 'var(--ant-orange-8)',
     tagColor: 'gold',
     icon: <BrandLogo brand="meituan" size={14} />,
     projects: ['meituan_novel'],
@@ -41,7 +39,7 @@ export const SUPPLIER_DEPT_META: Record<SupplierDeptKey, SupplierDeptMeta> = {
   jd: {
     key: 'jd',
     label: '京东业务',
-    color: '#e1251b',
+    color: 'var(--ant-red-8)',
     tagColor: 'red',
     icon: <BrandLogo brand="jd" size={14} />,
     projects: ['jd_graphic', 'jd_video'],
@@ -69,7 +67,7 @@ export const BIZ_SCOPE_META: Record<ConcreteGovernanceBiz, BizScopeMeta> = {
     deptLabel: '阿里业务',
     shortLabel: '夸克引入',
     label: '阿里 · 夸克引入',
-    color: '#1677ff',
+    color: 'var(--ant-blue-8)',
     tagColor: 'blue',
     unitLabel: '个',
     icon: <BrandLogo brand="quark" size={14} />,
@@ -80,7 +78,7 @@ export const BIZ_SCOPE_META: Record<ConcreteGovernanceBiz, BizScopeMeta> = {
     deptLabel: '美团业务',
     shortLabel: '美团小说',
     label: '美团 · 美团小说',
-    color: '#722ed1',
+    color: 'var(--ant-purple-8)',
     tagColor: 'purple',
     unitLabel: '本',
     icon: <BrandLogo brand="meituan_novel" size={14} />,
@@ -91,7 +89,7 @@ export const BIZ_SCOPE_META: Record<ConcreteGovernanceBiz, BizScopeMeta> = {
     deptLabel: '京东业务',
     shortLabel: '京东图文',
     label: '京东 · 京东图文',
-    color: '#e1251b',
+    color: 'var(--ant-red-8)',
     tagColor: 'red',
     unitLabel: '篇',
     icon: <BrandLogo brand="jd_graphic" size={14} />,
@@ -102,7 +100,7 @@ export const BIZ_SCOPE_META: Record<ConcreteGovernanceBiz, BizScopeMeta> = {
     deptLabel: '京东业务',
     shortLabel: '京东视频',
     label: '京东 · 京东视频',
-    color: '#fa541c',
+    color: 'var(--ant-volcano-8)',
     tagColor: 'volcano',
     unitLabel: '条',
     icon: <BrandLogo brand="jd_video" size={14} />,
@@ -174,58 +172,5 @@ export const BizProjectTag: React.FC<{
       {meta.icon}
       <span>{showDept ? meta.label : meta.shortLabel}</span>
     </Tag>
-  );
-};
-
-export interface GovernanceScopeBarProps {
-  title?: React.ReactNode;
-  badges?: React.ReactNode;
-  subtitle?: React.ReactNode;
-  switcher?: React.ReactNode;
-  extra?: React.ReactNode;
-}
-
-/**
- * 治理专区（业务规则）顶层导航栏：
- * 将业务域切换器固定在页面顶层右侧，彻底与下方操作按钮分离。
- */
-export const GovernanceScopeBar: React.FC<GovernanceScopeBarProps> = ({
-  title,
-  badges,
-  subtitle,
-  switcher,
-  extra,
-}) => {
-  const rightSlot = switcher || extra;
-  return (
-    <Card
-      size="small"
-      variant="outlined"
-      style={{ borderRadius: 12, marginBottom: 14 }}
-      styles={{ body: { padding: '12px 18px' } }}
-    >
-      <Flex justify="space-between" align="center" wrap gap={12}>
-        <Flex vertical gap={subtitle ? 4 : 0}>
-          <Space size={10} wrap align="center">
-            {title ? (
-              <Text strong style={{ fontSize: 15.5 }}>
-                {title}
-              </Text>
-            ) : null}
-            {badges}
-          </Space>
-          {subtitle && (
-            <Text type="secondary" style={{ fontSize: 12.5 }}>
-              {subtitle}
-            </Text>
-          )}
-        </Flex>
-        {rightSlot && (
-          <Flex align="center" wrap gap={8}>
-            {rightSlot}
-          </Flex>
-        )}
-      </Flex>
-    </Card>
   );
 };

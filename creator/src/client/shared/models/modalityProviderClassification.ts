@@ -1,3 +1,4 @@
+import { OFFICIAL_MODEL_HOSTS } from '@shared/domain/models/officialModelHosts';
 import { falRelayBase, isFalDirectBase, isSandAIBase } from '@shared/domain/media/videoChannels';
 import {
   CUSTOM_PICKER_CHANNEL,
@@ -38,31 +39,10 @@ export function isOfficialOpenAIHost(urlOrHost?: string): boolean {
   return extractNormalizedHost(urlOrHost).replace(/\.$/, '') === 'api.openai.com';
 }
 
-const OFFICIAL_EXACT_HOSTS = new Set([
-  'api.openai.com',
-  'api.anthropic.com',
-  'generativelanguage.googleapis.com',
-  'api.x.ai',
-  'api.deepseek.com',
-  'api.moonshot.cn',
-  'api.moonshot.ai',
-  'open.bigmodel.cn',
-  'api.xiaomimimo.com',
-  'api.vidu.cn',
-  'api.vidu.com',
-  'api.minimax.cn',
-  'api.minimax.io',
-  'api.minimaxi.com',
-  'dashscope.aliyuncs.com',
-  'dashscope-intl.aliyuncs.com',
-  'maas.qianwenaiapi.com',
-  'api.elevenlabs.io',
-]);
-
 export function isOfficialProviderHost(urlOrHost?: string): boolean {
   const host = extractNormalizedHost(urlOrHost);
   if (!host) return false;
-  if (OFFICIAL_EXACT_HOSTS.has(host) || isSandAIBase(`https://${host}`)) return true;
+  if (OFFICIAL_MODEL_HOSTS.has(host)) return true;
   return host.endsWith('.googleapis.com') || host.endsWith('.volces.com') || host.endsWith('.klingai.com');
 }
 

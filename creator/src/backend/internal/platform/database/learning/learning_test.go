@@ -97,9 +97,9 @@ func TestDatasetRequiresScopedCompleteUniqueOriginalGroups(t *testing.T) {
 		t.Fatal(err)
 	}
 	sample.Fingerprint = "edited"
-	raw, err := Observation(ctx, db, "a", testFolder, sample)
-	if err != nil || raw != nil {
-		t.Fatal("edited source reused old observation")
+	memory, err := ReadMemory(ctx, db, "a", testFolder, Dataset{Samples: []Sample{sample}})
+	if err != nil || memory.Stale != 1 || len(memory.Sources) != 0 {
+		t.Fatalf("来源已修改，预期将原观察标记过期：%+v %v", memory, err)
 	}
 }
 

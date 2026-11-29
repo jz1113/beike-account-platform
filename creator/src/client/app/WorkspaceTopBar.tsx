@@ -1,13 +1,13 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { resolveSessionUserKey } from '@client/shared/api/authClient';
+import { Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, LogIn } from 'lucide-react';
 import { useAuthSession } from '@client/shared/hooks/useAuthSession';
 import { useAppTheme } from '@client/shared/hooks/useAppTheme';
 import { useCreatorProfile } from '@client/features/settings/hooks/useCreatorProfile';
-import { PlatformQuotaModal } from '@client/features/settings/components/models/PlatformQuotaModal';
 import type { AppView } from '@client/store/appView';
 import { CreatorAvatar } from './CreatorDockControls';
-import { AccountCenterModal } from './AccountCenterModal';
+import { lazyWithRetry } from './routes';
 import { resolveAccountDisplayName, type AccountCenterTabKey } from './AccountCenterTabs';
 import {
   clearUnifiedTabsStorage,
@@ -15,6 +15,13 @@ import {
   hasInitialCreatorTabs,
 } from './CreatorWorkspaceTabs';
 import { UserAccountPopover } from './UserAccountPopover';
+
+const AccountCenterModal = lazyWithRetry(async () => ({
+  default: (await import('./AccountCenterModal')).AccountCenterModal,
+}));
+const PlatformQuotaModal = lazyWithRetry(async () => ({
+  default: (await import('@client/features/settings/components/models/PlatformQuotaModal')).PlatformQuotaModal,
+}));
 
 export const OPEN_ACCOUNT_CENTER_EVENT = 'beike:open-account-center';
 
@@ -63,6 +70,7 @@ export function WorkspaceTopBar({
   const menuPortalRef = useRef<HTMLDivElement>(null);
 
   const openAccount = (tab: AccountCenterTabKey = 'usage') => {
+    triggerRef.current?.focus();
     setMenuOpen(false);
     setAccountTab(tab);
     setAccountOpen(true);
@@ -151,6 +159,7 @@ export function WorkspaceTopBar({
         }`}
       >
         <CreatorWorkspaceTabs
+          key={authenticated ? resolveSessionUserKey(user) : ''}
           currentView={currentView}
           homeMode={homeMode}
           onNavigateHub={onNavigateHub}
@@ -182,7 +191,7 @@ export function WorkspaceTopBar({
           ) : ready ? (
             <button
               type="button"
-              onClick={() => openAuthModal('login')}
+              onClick={() => openAuthModal()}
               className="inline-flex h-9 items-center gap-1.5 rounded-full bg-slate-900 px-3.5 text-[14px] font-medium text-white hover:bg-slate-800 dark:bg-white dark:text-slate-900 dark:hover:bg-zinc-200"
             >
               <LogIn className="h-4 w-4" />
@@ -194,17 +203,15 @@ export function WorkspaceTopBar({
 
       {typeof document !== 'undefined' && menuNode ? createPortal(menuNode, document.body) : null}
 
-      <AccountCenterModal
-        open={accountOpen}
-        initialTab={accountTab}
-        onClose={() => setAccountOpen(false)}
-        onOpenApiSettings={() => onOpenSettings('api')}
-      />
-
-      <PlatformQuotaModal
-        open={quotaModalOpen}
-        onClose={() => setQuotaModalOpen(false)}
-      />
+      <Suspense fallback={null}>
+        {accountOpen && <AccountCenterModal
+          open
+          initialTab={accountTab}
+          onClose={() => setAccountOpen(false)}
+          onOpenApiSettings={() => onOpenSettings('api')}
+        />}
+        {quotaModalOpen && <PlatformQuotaModal open onClose={() => setQuotaModalOpen(false)} />}
+      </Suspense>
     </>
   );
 }

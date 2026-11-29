@@ -69,7 +69,7 @@ it('keeps optional depth media outside the compiler and rejects bypassing 07',()
  const next=upgradeVideoWorkflowProject(p).studioScene!;
  expect(next.nodes.find(n=>n.id==='script-depth')!.content).toBe('/storage/depth.mp4');
  expect(next.connections.filter(e=>e.to===video.id).map(e=>e.from)).toEqual(['script-prompt','script-keyframe','script-product','script-person','script-background']);
- expect(next.nodes.find(n=>n.id===video.id)!.settings).toMatchObject({beikeScriptOnly:false,beikeOptimizePrompt:false,beikeCompilerSource:'script-prompt'});
+ expect(next.nodes.find(n=>n.id===video.id)!.settings).toMatchObject({beikeScriptOnly:false,beikeCompilerSource:'script-prompt'});
 });
 
 it('upgrades first-frame defaults to omni appearance references without losing user additions',()=>{

@@ -1,16 +1,3 @@
-import { asRecord } from './studioNodeValues';
-import { isBatchCover } from './coverDraftState';
-import type { CanvasNode } from './types';
-
-export function acceptsCanvasPromptPreset(target: CanvasNode, nodes: readonly CanvasNode[]) {
-  if (target.type !== 'drawing') return false;
-  const settings = asRecord(target.studioRaw?.settings);
-  const required = Array.isArray(settings.beikeRequiredInputs) ? settings.beikeRequiredInputs : [];
-  const sources = new Set([...(target.referenceNodeIds ?? []), ...required]);
-  return !isBatchCover(settings) && !nodes.some(source =>
-    sources.has(source.id) && (source.studioSubType === 'cover-prompt-writer' || asRecord(source.studioRaw?.settings).beikeCoverPromptWriter === true));
-}
-
 export type CanvasPromptCategory = 'storyboard' | 'design' | 'edit' | 'product' | 'quality' | 'camera' | 'motion' | 'audio';
 
 export interface CanvasPromptTemplate {

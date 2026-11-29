@@ -330,6 +330,7 @@ function validateProject(value: unknown): CanvasProject {
     // The editor rebuilds these projections from Studio's authoritative graph.
     nodes:[],
     thumbnail:typeof raw.thumbnail==='string'?raw.thumbnail:undefined,studioScene:scene,
+    ...(raw.retiredCoverNodesMigrated === true && { retiredCoverNodesMigrated: true }),
     poster: raw.poster && typeof raw.poster === 'object' && [1, 2].includes(Number((raw.poster as Record<string, unknown>).version)) ? { version: Number((raw.poster as Record<string, unknown>).version) as 1 | 2,
       hiddenOutputIds: Array.isArray((raw.poster as Record<string, unknown>).hiddenOutputIds) ? (raw.poster as { hiddenOutputIds: unknown[] }).hiddenOutputIds.filter((id): id is string => typeof id === 'string') : undefined } : undefined,
     nativeCommerce: raw.nativeCommerce && typeof raw.nativeCommerce === 'object' && ['sales','workshop','poster'].includes(String((raw.nativeCommerce as Record<string, unknown>).kind)) ? { kind: (raw.nativeCommerce as { kind: 'sales' | 'workshop' | 'poster' }).kind, version: 1,

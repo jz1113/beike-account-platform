@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 校验 APPROVED_MODELS 每条都有文档、都能匹配到适配器，防止清单与文档漂移。
+ * 校验模型目录中的每条记录都有文档、都能匹配到适配器，防止清单与文档漂移。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -26,8 +26,8 @@ const adapterIds = new Set([
 ]);
 
 const blocks = catalog.models;
-if (blocks.length === 0) {
-  console.error('[check:model-catalog] 未能解析 APPROVED_MODELS');
+if (!Array.isArray(blocks) || blocks.length === 0) {
+  console.error('[check:model-catalog] modelCatalog.json 缺少模型列表或列表为空');
   process.exit(1);
 }
 

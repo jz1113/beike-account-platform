@@ -1796,6 +1796,41 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperationError'
+  '/api/admin/redeem-batches/{id}':
+    delete:
+      operationId: delete_api_admin_redeem_batches_id
+      description: 删除批次及未兑换卡密，保留已兑换积分和核销记录。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 卡密批次已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationSuccess'
+        '401':
+          description: 管理员会话无效
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '404':
+          description: 批次不存在或已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '500':
+          description: 删除批次失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
   '/api/admin/redeem-batches/{id}/status':
     post:
       operationId: post_api_admin_redeem_batches_id_status
@@ -1850,233 +1885,6 @@ paths:
                 $ref: '#/components/schemas/OperationError'
         '500':
           description: 更新失败
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-  /api/admin/system/auth-policy:
-    get:
-      operationId: get_api_admin_system_auth_policy
-      responses:
-        '200':
-          description: 用户注册邮箱验证策略
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum:
-                      - true
-                  authPolicy:
-                    $ref: '#/components/schemas/AuthRegistrationPolicy'
-                required:
-                  - success
-                  - authPolicy
-        '401':
-          description: 会话无效或需要登录
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '500':
-          description: 服务或存储处理失败
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-    put:
-      operationId: put_api_admin_system_auth_policy
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                requireEmailCodeOnRegister:
-                  type: boolean
-                allowPublicRegister:
-                  type: boolean
-                requireMembershipForByok:
-                  type: boolean
-      responses:
-        '200':
-          description: 保存后的用户注册验证策略
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum:
-                      - true
-                  authPolicy:
-                    $ref: '#/components/schemas/AuthRegistrationPolicy'
-                required:
-                  - success
-                  - authPolicy
-        '400':
-          description: 请求参数无效
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '401':
-          description: 会话无效或需要登录
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '500':
-          description: 服务或存储处理失败
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-  /api/admin/system/smtp:
-    get:
-      operationId: get_api_admin_system_smtp
-      responses:
-        '200':
-          description: 当前生效的 SMTP 配置和密码存在标记
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum:
-                      - true
-                  smtp:
-                    $ref: '#/components/schemas/SMTPConfig'
-                required:
-                  - success
-                  - smtp
-        '401':
-          description: 会话无效或需要登录
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '500':
-          description: 服务或存储处理失败
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-    put:
-      operationId: put_api_admin_system_smtp
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                smtpHost:
-                  type: string
-                smtpPort:
-                  type: integer
-                smtpSecure:
-                  type: string
-                smtpUser:
-                  type: string
-                smtpPass:
-                  type: string
-                smtpFrom:
-                  type: string
-                clearPassword:
-                  type: boolean
-      responses:
-        '200':
-          description: 保存后的脱敏 SMTP 配置
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum:
-                      - true
-                  smtp:
-                    $ref: '#/components/schemas/SMTPConfig'
-                required:
-                  - success
-                  - smtp
-        '400':
-          description: 请求参数无效
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '401':
-          description: 会话无效或需要登录
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '500':
-          description: 服务或存储处理失败
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-  /api/admin/system/smtp/test:
-    post:
-      operationId: post_api_admin_system_smtp_test
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              properties:
-                to:
-                  type: string
-              required:
-                - to
-      responses:
-        '200':
-          description: SMTP 测试邮件已投递
-          content:
-            application/json:
-              schema:
-                type: object
-                properties:
-                  success:
-                    type: boolean
-                    enum:
-                      - true
-                  message:
-                    type: string
-                required:
-                  - success
-                  - message
-        '400':
-          description: 请求参数无效
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '401':
-          description: 会话无效或需要登录
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '500':
-          description: 服务或存储处理失败
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/OperationError'
-        '502':
-          description: 上游服务调用失败
           content:
             application/json:
               schema:
@@ -3508,47 +3316,6 @@ paths:
           required: true
           schema:
             type: string
-  /api/auth/email/send-code:
-    post:
-      operationId: post_api_auth_email_send_code
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AuthEmailCodeRequest'
-      responses:
-        '200':
-          description: 已受理请求。如邮箱符合条件且未超过投递限额，可收到验证码。返回统一的冷却时间和有效期（秒）。
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [success, cooldownSec, expiresInSec]
-                properties:
-                  success:
-                    type: boolean
-                    enum: [true]
-                  cooldownSec:
-                    type: integer
-                  expiresInSec:
-                    type: integer
-        default:
-          $ref: '#/components/responses/AuthError'
-  /api/auth/login/code:
-    post:
-      operationId: post_api_auth_login_code
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              $ref: '#/components/schemas/AuthCodeLoginRequest'
-      responses:
-        '200':
-          $ref: '#/components/responses/AuthSignedIn'
-        default:
-          $ref: '#/components/responses/AuthError'
   /api/auth/login/password:
     post:
       operationId: post_api_auth_login_password
@@ -3585,57 +3352,13 @@ paths:
       operationId: get_api_auth_me
       responses:
         '200':
-          description: 当前登录状态和注册策略。已登录时同时返回用户和专属 Key 额度
+          description: 当前登录状态。已登录时同时返回用户和专属 Key 额度
           content:
             application/json:
               schema:
                 oneOf:
-                  - allOf:
-                      - $ref: '#/components/schemas/AuthSignedIn'
-                      - type: object
-                        required: [authPolicy]
-                        properties:
-                          authPolicy:
-                            $ref: '#/components/schemas/AuthRegistrationPolicy'
+                  - $ref: '#/components/schemas/AuthSignedIn'
                   - $ref: '#/components/schemas/AuthAnonymous'
-        default:
-          $ref: '#/components/responses/AuthError'
-  /api/auth/password/reset:
-    post:
-      operationId: post_api_auth_password_reset
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              allOf:
-                - $ref: '#/components/schemas/AuthCodeLoginRequest'
-                - $ref: '#/components/schemas/AuthPasswordLoginRequest'
-      responses:
-        '200':
-          $ref: '#/components/responses/AuthSignedIn'
-        default:
-          $ref: '#/components/responses/AuthError'
-  /api/auth/register:
-    post:
-      operationId: post_api_auth_register
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              allOf:
-                - $ref: '#/components/schemas/AuthPasswordLoginRequest'
-                - type: object
-                  properties:
-                    code:
-                      type: string
-                      description: 开启注册邮箱验证时提供
-                    nickname:
-                      type: string
-      responses:
-        '201':
-          $ref: '#/components/responses/AuthSignedIn'
         default:
           $ref: '#/components/responses/AuthError'
   /api/auth/user/password:
@@ -8601,7 +8324,7 @@ components:
           schema:
             $ref: '#/components/schemas/AuthSignedIn'
     AuthError:
-      description: 参数、凭证、账号状态、发信或存储错误
+      description: 参数、凭证、账号状态或存储错误
       content:
         application/json:
           schema:
@@ -8615,8 +8338,6 @@ components:
                 type: string
               code:
                 type: string
-              authPolicy:
-                $ref: '#/components/schemas/AuthRegistrationPolicy'
               retryAfterSec:
                 type: integer
               remainingAttempts:
@@ -8658,47 +8379,38 @@ components:
           schema:
             $ref: '#/components/schemas/OperationError'
   schemas:
-    AuthEmailCodeRequest:
-      type: object
-      required: [email, purpose]
-      properties:
-        email:
-          type: string
-        purpose:
-          type: string
-          enum: [register, login, reset]
-    AuthCodeLoginRequest:
-      type: object
-      required: [email, code]
-      properties:
-        email:
-          type: string
-        code:
-          type: string
     AuthPasswordLoginRequest:
-      type: object
-      required: [email, password]
-      properties:
-        email:
-          type: string
-        password:
-          type: string
-    AuthRegistrationPolicy:
-      type: object
-      required: [requireEmailCodeOnRegister, smtpConfigured]
-      properties:
-        requireEmailCodeOnRegister:
-          type: boolean
-        smtpConfigured:
-          type: boolean
-        allowPublicRegister:
-          type: boolean
-        requireMembershipForByok:
-          type: boolean
+      allOf:
+        - type: object
+          required: [password]
+          properties:
+            password:
+              type: string
+        - anyOf:
+            - type: object
+              required: [account]
+              properties:
+                account:
+                  type: string
+                  description: 现有账号的登录标识
+            - type: object
+              required: [email]
+              properties:
+                email:
+                  type: string
+                  description: 兼容旧客户端的登录字段
+            - type: object
+              required: [username]
+              properties:
+                username:
+                  type: string
+                  description: 兼容旧客户端的登录字段
     AuthAnonymous:
       type: object
-      required: [success, authenticated, user, authPolicy]
+      required: [success, authenticated, user]
       properties:
+        enterpriseMode:
+          type: boolean
         success:
           type: boolean
           enum: [true]
@@ -8709,12 +8421,12 @@ components:
           type: object
           nullable: true
           enum: [null]
-        authPolicy:
-          $ref: '#/components/schemas/AuthRegistrationPolicy'
     AuthSignedIn:
       type: object
       required: [success, authenticated, user, quota]
       properties:
+        enterpriseMode:
+          type: boolean
         success:
           type: boolean
           enum: [true]
@@ -8743,8 +8455,6 @@ components:
               type: string
         quota:
           $ref: '#/components/schemas/AuthKeyQuota'
-        authPolicy:
-          $ref: '#/components/schemas/AuthRegistrationPolicy'
     AuthKeyQuota:
       type: object
       required: [hasActiveKey, microsTotal, microsUsed, microsReserved, microsAvailable, pointsTotal, pointsUsed, pointsReserved, pointsAvailable]
@@ -9162,31 +8872,6 @@ components:
       required:
         - username
         - expiresAt
-    SMTPConfig:
-      type: object
-      properties:
-        smtpHost:
-          type: string
-        smtpPort:
-          type: integer
-        smtpSecure:
-          type: string
-        smtpUser:
-          type: string
-        smtpFrom:
-          type: string
-        hasPassword:
-          type: boolean
-        source:
-          type: string
-      required:
-        - smtpHost
-        - smtpPort
-        - smtpSecure
-        - smtpUser
-        - smtpFrom
-        - hasPassword
-        - source
     RelayChannelRecord:
       type: object
       properties:

@@ -10,7 +10,7 @@ import {
 } from '@ant-design/pro-components';
 import { Alert, App, Col, Flex, Row, Tag, Typography } from 'antd';
 import React, { useRef } from 'react';
-import type { QuarkGroup, UserProfile } from '@/services/novel/types';
+import type { QuarkGroup, UserProfile } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   type ConcreteGovernanceBiz,
@@ -374,8 +374,8 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
                           marginBottom: 16,
                           padding: '8px 12px',
                           borderRadius: 8,
-                          background: '#f8fafc',
-                          border: '1px solid #e2e8f0',
+                          background: 'var(--ant-color-fill-tertiary)',
+                          border: '1px solid var(--ant-color-border-secondary)',
                         }}
                       >
                         <Text type="secondary" style={{ fontSize: 12 }}>

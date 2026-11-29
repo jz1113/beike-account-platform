@@ -157,49 +157,67 @@ func renderTemplateWorkbookBytes(sp templateSpec, cols []model.ImportTemplateCol
 
 // ListBizImportTemplates 查询指定子项目的导入模板列表（夸克桥接旧表，其余业务读取 biz_import_templates）
 func (s *Store) ListBizImportTemplates(bizLine string) ([]model.ImportTemplateInfo, error) {
+	var catalog []bizTemplateSpec
+	query := `SELECT kind, version, columns_json, COALESCE(LENGTH(workbook), 0), updated_at
+		FROM biz_import_templates WHERE biz_line = ? AND (kind, version) IN (
+			SELECT kind, MAX(version) FROM biz_import_templates WHERE biz_line = ? GROUP BY kind
+		)`
+	args := []any{bizLine, bizLine}
 	if bizLine == "quark_account" {
-		return s.ListImportTemplates()
-	}
-	out := make([]model.ImportTemplateInfo, 0, 4)
-	for _, entry := range bizTemplateCatalog {
-		if entry.BizLine != bizLine {
-			continue
+		for _, spec := range templateCatalog {
+			catalog = append(catalog, bizTemplateSpec{BizLine: bizLine, Category: quarkTemplateCategory(spec.Kind), Spec: spec})
 		}
-		sp := entry.Spec
-		info := model.ImportTemplateInfo{
-			Kind:           sp.Kind,
-			BizLine:        entry.BizLine,
-			Category:       entry.Category,
-			Title:          sp.Title,
-			Filename:       sp.Filename,
-			Version:        0,
-			SystemFields:   slices.Clone(sp.Fields),
-			RequiredFields: slices.Clone(sp.Required),
-			Columns:        defaultTemplateColumns(sp),
-		}
-		var ver int
-		var colsJSON string
-		var wb []byte
-		var updatedAt int64
-		err := s.db.QueryRow(`
-			SELECT version, columns_json, workbook, updated_at
-			FROM biz_import_templates
-			WHERE biz_line = ? AND kind = ?
-			ORDER BY version DESC LIMIT 1`,
-			bizLine, sp.Kind,
-		).Scan(&ver, &colsJSON, &wb, &updatedAt)
-		if err == nil {
-			info.Version = ver
-			info.UpdatedAt = updatedAt
-			info.HasCustomFile = len(wb) > 0
-			var customCols []model.ImportTemplateColumn
-			if json.Unmarshal([]byte(colsJSON), &customCols) == nil && len(customCols) > 0 {
-				info.Columns = customCols
+		query = `SELECT kind, version, columns_json, COALESCE(LENGTH(workbook), 0), updated_at
+			FROM quark_import_templates WHERE (kind, version) IN (
+				SELECT kind, MAX(version) FROM quark_import_templates GROUP BY kind
+			)`
+		args = nil
+	} else {
+		for _, entry := range bizTemplateCatalog {
+			if entry.BizLine == bizLine {
+				catalog = append(catalog, entry)
 			}
 		}
-		out = append(out, info)
 	}
-	return out, nil
+
+	out := make([]model.ImportTemplateInfo, 0, len(catalog))
+	positions := make(map[string]int, len(catalog))
+	for _, entry := range catalog {
+		sp := entry.Spec
+		positions[sp.Kind] = len(out)
+		out = append(out, model.ImportTemplateInfo{
+			Kind: sp.Kind, BizLine: bizLine, Category: entry.Category, Title: sp.Title, Filename: sp.Filename,
+			SystemFields: slices.Clone(sp.Fields), RequiredFields: slices.Clone(sp.Required), Columns: defaultTemplateColumns(sp),
+		})
+	}
+	if len(out) == 0 {
+		return out, nil
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, cols string
+		var version, workbookSize int
+		var updatedAt int64
+		if err := rows.Scan(&kind, &version, &cols, &workbookSize, &updatedAt); err != nil {
+			return nil, err
+		}
+		i, ok := positions[kind]
+		if !ok {
+			continue
+		}
+		out[i].Version = version
+		out[i].UpdatedAt = updatedAt
+		out[i].HasCustomFile = workbookSize > 0
+		var customCols []model.ImportTemplateColumn
+		if json.Unmarshal([]byte(cols), &customCols) == nil && len(customCols) > 0 {
+			out[i].Columns = customCols
+		}
+	}
+	return out, rows.Err()
 }
 
 // ListAuthorizedImportTemplates 按授权子项目列表汇聚全部导入模板
@@ -436,7 +454,10 @@ func (s *Store) GetGovernanceRulesOverview(authorizedProjects []string) (model.G
 		}
 	}
 
-	dbStats, _ := s.GetGovernanceDatabankSummary(authorizedProjects)
+	dbStats, err := s.GetGovernanceDatabankSummary(authorizedProjects)
+	if err != nil {
+		return out, err
+	}
 	statByBiz := map[string]model.DatabankProjectStat{}
 	for _, st := range dbStats.ByBiz {
 		statByBiz[st.BizLine] = st
@@ -455,9 +476,10 @@ func (s *Store) GetGovernanceRulesOverview(authorizedProjects []string) (model.G
 		}
 
 		tpls, err := s.ListBizImportTemplates(biz)
-		if err == nil {
-			out.Templates = append(out.Templates, tpls...)
+		if err != nil {
+			return out, err
 		}
+		out.Templates = append(out.Templates, tpls...)
 		customTplCount := 0
 		var latestTplAt int64
 		for _, t := range tpls {
@@ -1023,10 +1045,7 @@ func (s *Store) DeleteBizDatabankItem(bizLine string, id int64) error {
 
 // GetGovernanceDatabankSummary 聚合返回授权子项目维度的数据底库统计（直取全球查重/历史计数，跳过 43 万行 quark_accounts 扫描）
 func (s *Store) GetGovernanceDatabankSummary(authorizedProjects []string) (model.GovernanceDatabankSummary, error) {
-	projs := slices.Clone(authorizedProjects)
-	slices.Sort(projs)
-	cacheKey := "gov:databank_summary:" + strings.Join(projs, ",")
-	res, err := cacheLoadData(s, cacheKey, 2*time.Minute, func() (model.GovernanceDatabankSummary, error) {
+	load := func() (model.GovernanceDatabankSummary, error) {
 		out := model.GovernanceDatabankSummary{
 			ByBiz: make([]model.DatabankProjectStat, 0, len(authorizedProjects)),
 		}
@@ -1040,16 +1059,27 @@ func (s *Store) GetGovernanceDatabankSummary(authorizedProjects []string) (model
 				Channels:     []string{},
 			}
 			if biz == "quark_account" {
-				extra, _ := s.getQuarkGlobalExtraCounts()
-				libSum, _ := s.GetQuarkLibrarySummary(QuarkLibraryFilter{})
+				extra, err := s.getQuarkGlobalExtraCounts()
+				if err != nil {
+					return out, err
+				}
+				// 规则与底库页面只展示总量，授权进展各状态留给授权库按筛选条件查询。
+				if err := s.db.QueryRow(`SELECT COUNT(*) FROM quark_auth_library`).Scan(&stat.WhitelistCount); err != nil {
+					return out, err
+				}
 				stat.HistoryCount = extra.HistoryRowCount
-				stat.WhitelistCount = libSum.Total
 				stat.DedupKeyCount = extra.DedupKeyCount
 				stat.Channels = []string{"抖音", "小红书", "B站"}
 			} else {
-				_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_items WHERE biz_line = ? AND databank_kind = 'HISTORY'`, biz).Scan(&stat.HistoryCount)
-				_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_items WHERE biz_line = ? AND databank_kind = 'WHITELIST'`, biz).Scan(&stat.WhitelistCount)
-				_ = s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_keys WHERE biz_line = ?`, biz).Scan(&stat.DedupKeyCount)
+				if err := s.db.QueryRow(`SELECT
+					COUNT(CASE WHEN databank_kind = 'HISTORY' THEN 1 END),
+					COUNT(CASE WHEN databank_kind = 'WHITELIST' THEN 1 END)
+					FROM biz_databank_items WHERE biz_line = ?`, biz).Scan(&stat.HistoryCount, &stat.WhitelistCount); err != nil {
+					return out, err
+				}
+				if err := s.db.QueryRow(`SELECT COUNT(*) FROM biz_databank_keys WHERE biz_line = ?`, biz).Scan(&stat.DedupKeyCount); err != nil {
+					return out, err
+				}
 				chRows, chErr := s.db.Query(`SELECT DISTINCT channel FROM biz_databank_items WHERE biz_line = ? AND channel <> '' ORDER BY channel LIMIT 30`, biz)
 				if chErr == nil {
 					for chRows.Next() {
@@ -1067,7 +1097,11 @@ func (s *Store) GetGovernanceDatabankSummary(authorizedProjects []string) (model
 			out.ByBiz = append(out.ByBiz, stat)
 		}
 		return out, nil
-	})
+	}
+	if s.dialect == DialectSQLite {
+		return load()
+	}
+	res, err := cacheLoadData(s, "gov:databank_summary:"+strings.Join(authorizedProjects, ","), 2*time.Minute, load)
 	if err != nil {
 		return res, err
 	}

@@ -2,7 +2,6 @@ import { studioChannels } from '@client/features/canvas/application/studioGenera
 import { startBlobDataUrlRead } from '@client/shared/media/image-utils';
 import { compilerSettings, restoreStudioReference, studioNodeMedia } from "../model/studioConnections";
 import { recordStudioResultVersion,syncStudioPreviews } from './studioPreview';
-import { recoverStudioPromptOperationNode } from './studioPromptOperation';
 import { recoverStudioSpeechNode } from './studioSpeech';
 import {
 recoverStudioIdleNode,
@@ -71,16 +70,6 @@ export function normalizeStudioNode(
   if (settings.beikeOperation === 'depth-video') {
     return { ...restored, settings: { ...settings, model: 'beike:depth:video' } };
   }
-  if (settings.beikePromptCompiler) {
-    return {
-      ...restored,
-      settings: {
-        ...settings,
-        textNodeChatModel: selectStudioModelFor('text-node', settings.textNodeChatModel, channels),
-        model: selectStudioModelFor('gen-video', settings.model, channels),
-      },
-    };
-  }
   if (!kindForNode[restored.type]) return restored;
   const field = restored.type === 'text-node' ? 'textNodeChatModel' : 'model';
   if (field === 'model' && settings.beikeResultModelRunId) return restored;
@@ -112,7 +101,7 @@ function clearSavedMediaFailure(node: StudioNode): StudioNode {
   const settings = compilerSettings(node);
   if (!(node.errorMsg || settings.error) || node.missingMedia || node.isGenerating ||
     node.beikeTaskId || node.beikeTaskRecord || node.beikeCanvasTaskId || node.beikePromptRecoveryRequired ||
-    node.beikePromptOptimizing || node.beikePromptOptimizationError || settings.beikeOperation || settings.beikeCoverExportRatio) return node;
+    node.beikePromptOptimizing || node.beikePromptOptimizationError || settings.beikeOperation) return node;
   if (!studioNodeMedia(node).url) return node;
 
   // Reopen on the retained result without changing task history.
@@ -127,9 +116,7 @@ export function recoverLoadedStudioScene(
   return syncStudioPreviews({
     ...scene,
     nodes: scene.nodes.map((original) => {
-      const promptRecovered = recoverStudioPromptOperationNode(
-        recoverStudioPromptReview({ ...clearSavedMediaFailure(original), beikeCompilerRunning: undefined }),
-      );
+      const promptRecovered = recoverStudioPromptReview(clearSavedMediaFailure(original));
       const textRecovered = recoverStudioTextNode(projectId, promptRecovered);
       const settings = (textRecovered.settings as Record<string, unknown>) || {};
       const next =
@@ -217,7 +204,6 @@ export function applyStudioTaskResult(
     isGenerating: false,
     progress: url ? 100 : 0,
     error,
-    ...(url && rawSettings.beikeCoverReviewTaskId === taskId ? { beikeCoverReviewUrl: url } : {}),
   };
   const update: Partial<StudioNode> = {
     beikeTaskId: undefined,

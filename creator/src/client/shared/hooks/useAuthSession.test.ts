@@ -37,3 +37,27 @@ it('an old account refresh cannot restore its workspace after logout and signing
     stop();
   }
 });
+
+it('冷启动使用当前 Cookie 查询账号，历史快照不能恢复上次的工作区或权限', async () => {
+  const stale = {
+    ts: Date.now(),
+    manageUser: { userid: '99', role: 'admin' },
+    yuntuPayload: { authenticated: true, user: { id: 'ent_u_99', role: 'admin', workspaceId: 'old' } },
+  };
+  vi.stubGlobal('window', {
+    location: { href: 'http://localhost/home', search: '' },
+    sessionStorage: { getItem: () => JSON.stringify(stale), setItem: vi.fn(), removeItem: vi.fn() },
+  });
+  try {
+    vi.resetModules();
+    const { fetchAuthMe: fetchCurrent } = await import('@client/shared/api/authClient');
+    vi.mocked(fetchCurrent).mockResolvedValueOnce(session('current'));
+    const { refreshAuthSession: firstRefresh } = await import('./useAuthSession');
+    const resolved = await firstRefresh(false);
+    expect(fetchCurrent).toHaveBeenCalled();
+    expect(resolved.user?.workspaceId).toBe('current');
+    expect(resolved.user?.role).toBeUndefined();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

@@ -1,4 +1,4 @@
-import { failedAgentReply, configureAgentModel, configureModalityModels, expect, test, openAssistantDrawer } from './browser-fixtures';
+import { fixtureVideoPath, configureCustomReviewSkill, failedAgentReply, configureAgentModel, configureModalityModels, expect, test, openAssistantDrawer } from './browser-fixtures';
 
 const providers = [
   { id: 'provider-a', name: '渠道甲', baseUrl: 'https://route-a.example/v1', apiKey: 'test-route-a', providerType: 'openai', enabled: true },
@@ -212,8 +212,8 @@ test('a new Agent conversation clears an unsent creation skill', async ({ page }
   const composer = page.locator('[data-prompt-composer]:visible');
   await composer.getByRole('textbox', { name: '提示词' }).click();
   await composer.getByRole('button', { name: '技能', exact: true }).click();
-  await page.getByRole('button', { name: '使用技能 电影分镜', exact: true }).click();
-  await expect(composer.locator('[data-skill-name]')).toHaveText('电影分镜');
+  await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).click();
+  await expect(composer.locator('[data-skill-name]')).toHaveText('人物三视图');
   await page.getByRole('button', { name: '新建对话', exact: true }).click();
   await composer.getByRole('textbox', { name: '提示词' }).fill('新的普通对话');
   const sent = page.waitForRequest('**/api/assistant/turn/start');
@@ -278,6 +278,7 @@ test('home removes reference audio tokens before text-to-speech and keeps @ as p
 });
 
 test('retry after reload keeps original media and skill without resending uploads', async ({ page }) => {
+  await configureCustomReviewSkill(page);
   await configureAgentModel(page);
   await page.addInitScript(() => {
     localStorage.setItem('beike_assistant_selected_model', 'fixture-chat');
@@ -298,7 +299,7 @@ test('retry after reload keeps original media and skill without resending upload
     return route.fulfill({ status: 422, json: { error: posts.length === 1 ? '测试首轮明确失败' : '测试重试已捕获' } });
   });
   await page.goto('/');
-  const session = page.getByRole('button', { name: '重试素材历史', exact: true });
+  const session = page.getByRole('complementary').getByRole('button', { name: '重试素材历史', exact: true });
   await session.click();
   const composer = page.locator('[data-prompt-composer]:visible');
   const select = async (name: string) => {
@@ -306,22 +307,22 @@ test('retry after reload keeps original media and skill without resending upload
     await composer.getByRole('button', { name: '技能', exact: true }).click();
     await page.getByRole('button', { name: '使用技能 ' + name, exact: true }).click();
   };
-  await select('提示词提取');
+  await select('我的素材审校');
   await page.keyboard.insertText('对比这段新视频和上一轮的视频');
-  await composer.locator('input[type="file"]').first().setInputFiles('src/client/assets/skill-examples/ugc-product-sales.mp4');
+  await composer.locator('input[type="file"]').first().setInputFiles(fixtureVideoPath());
   await composer.getByRole('button', { name: '发送给 Agent 助手' }).click();
   await expect(page.getByText('助手请求失败，请重试。', { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => localStorage.getItem('drawing_history_v2'))).toContain('agentInput');
   await page.reload();
   await session.click();
-  await select('电影分镜');
+  await select('人物三视图');
   await page.keyboard.insertText('当前分镜草稿');
   await page.getByRole('alert').filter({ hasText: '助手请求失败，请重试。' }).locator('..')
     .getByRole('button', { name: '重新生成回答', exact: true }).click();
   await expect.poll(() => posts.length).toBe(2);
   expect(uploads).toBe(1);
   expect(posts).toHaveLength(2);
-  expect(posts[0]).toMatchObject({ skillId: 'beike-prompt-extraction', model: 'gpt-6.1-sol' });
+  expect(posts[0]).toMatchObject({ skillId: 'custom-media-review', model: 'gpt-6.1-sol' });
   expect(posts[0].messages.at(-1)).toMatchObject({ attachments: [
     { url: '/storage/local/assistant-attachments/current.mp4', mentionName: '附件1' },
     { url: '/storage/local/browser-test/source.mp4', mentionName: '附件2' },
@@ -440,7 +441,7 @@ test('direct video never posts if its provider is disabled while the reference i
   await page.getByRole('button', { name: '视频生成', exact: true }).click();
   await expect(composer.getByTitle(/当前模型：.*Seedance 2\.0 Mini.*渠道甲/)).toBeVisible();
   await composer.getByRole('textbox', { name: '提示词' }).fill('根据参考视频继续生成');
-  await composer.locator('input[type="file"]').first().setInputFiles('src/client/assets/skill-examples/ugc-product-sales.mp4');
+  await composer.locator('input[type="file"]').first().setInputFiles(fixtureVideoPath());
   const upload = page.waitForRequest(request => isUpload(new URL(request.url())));
   await composer.getByRole('button', { name: '开始生成视频' }).click();
   try {
@@ -458,6 +459,7 @@ test('direct video never posts if its provider is disabled while the reference i
 });
 
 test('Agent sends only the named PDF beyond the history window', async ({ page }) => {
+  await configureCustomReviewSkill(page);
   await configureAgentModel(page);
   await page.addInitScript(() => {
     const start = Date.now() - 5000;
@@ -479,12 +481,12 @@ test('Agent sends only the named PDF beyond the history window', async ({ page }
   const composer = page.locator('[data-prompt-composer]:visible');
   await composer.getByRole('textbox', { name: '提示词' }).click();
   await composer.getByRole('button', { name: '技能', exact: true }).click();
-  await page.getByRole('button', { name: '使用技能 电影分镜', exact: true }).click();
+  await page.getByRole('button', { name: '使用技能 我的素材审校', exact: true }).click();
   await page.keyboard.insertText('只用第一轮上传的 original.pdf 做分镜');
   const sent = page.waitForRequest('**/api/assistant/turn/start');
   await composer.getByRole('button', { name: '发送给 Agent 助手' }).click();
   const body = (await sent).postDataJSON();
-  expect(body.skillId).toBe('beike-cinematic-storyboard');
+  expect(body.skillId).toBe('custom-media-review');
   expect(body.messages[0].content).toBe('会话内容 3');
   expect(body.messages.flatMap((message: { attachments?: unknown[] }) => message.attachments ?? [])).toEqual([
     expect.objectContaining({ name: 'original.pdf', type: 'document', extractedText: 'original.pdf 正文' }),
@@ -738,7 +740,7 @@ test('an old card explicitly reroutes the original prompt, skill and saved media
       id: 'agent-task-reroute-old', mediaType: 'agent', sessionId: 'reroute-old', model: 'gpt-6.1-sol',
       prompt: '提取原参考图的构图', createdAt, status: 'FAILURE', failReason: '对话已中断，可重试',
       referenceImages: ['/storage/local/assistant-attachments/original.png'],
-      agentRequest: { skill: { skillId: 'beike-prompt-extraction', systemPrompt: '保留原技能指令', resources: [] }, reasoningEffort: 'low' },
+      agentRequest: { skill: { skillId: 'custom-media-review', systemPrompt: '保留原技能指令', resources: [] }, reasoningEffort: 'low' },
     };
     localStorage.setItem('drawing_sessions', JSON.stringify([{ id: task.sessionId, title: '旧任务重选线路', createdAt, tasks: [task] }]));
   }, { providers, models });
@@ -753,7 +755,7 @@ test('an old card explicitly reroutes the original prompt, skill and saved media
   await composer.getByRole('textbox', { name: '提示词' }).click();
   await composer.getByTitle('未配置模型', { exact: true }).click();
   const picker = page.getByRole('dialog', { name: '选择模型' });
-  await picker.getByRole('button', { name: 'API', exact: true }).click();
+  await picker.getByRole('button', { name: '自配', exact: true }).click();
   await picker.getByRole('group', { name: '服务商筛选' }).getByRole('button', { name: '渠道乙', exact: true }).click();
   await picker.getByRole('button', { name: /Sol/i }).first().click();
   const original = failedAgentReply(page);
@@ -763,7 +765,7 @@ test('an old card explicitly reroutes the original prompt, skill and saved media
   await original.getByRole('button', { name: '用当前线路重发', exact: true }).click();
   await expect.poll(() => posts.length).toBe(1);
   expect(posts).toHaveLength(1);
-  expect(posts[0]).toMatchObject({ model: 'gpt-6.1-sol', customBaseUrl: providers[1].baseUrl, skillId: 'beike-prompt-extraction' });
+  expect(posts[0]).toMatchObject({ model: 'gpt-6.1-sol', customBaseUrl: providers[1].baseUrl, skillId: 'custom-media-review' });
   expect(posts[0].systemPrompt).toContain('保留原技能指令');
   expect(posts[0].messages.at(-1)).toMatchObject({
     content: '提取原参考图的构图', attachments: [{ url: '/storage/local/assistant-attachments/original.png', mentionName: '附件1' }],
@@ -834,8 +836,8 @@ for (const storageCondition of ['autosave disabled', 'receipt quota exceeded'] a
 
 for (const originState of ['explicit 400', 'terminal failure'] as const) {
   test(`sidebar deduplicates two stale tabs after ${originState}`, async ({ page, context }) => {
-    const sessionId = 'sidebar-stale';
-    const oldTurn = 'sidebar-original';
+    const sessionId = 'sidebar-stale-' + crypto.randomUUID();
+    const oldTurn = sessionId + '-original';
     await context.addInitScript(({ providers, models, sessionId, oldTurn, originState }) => {
       if (localStorage.getItem('sidebar-stale-seeded')) return;
       localStorage.setItem('sidebar-stale-seeded', 'yes');
@@ -887,6 +889,8 @@ for (const originState of ['explicit 400', 'terminal failure'] as const) {
       await expect(other.getByText('这条消息正在另一个页面重试。', { exact: true })).toBeVisible();
       release();
       await expect(drawer.getByText('本次侧栏重试已完成', { exact: true })).toBeVisible();
+      // 回答先显示，归档完成后输入框才结束发送状态并释放跨页重试锁。
+      await expect(drawer.getByRole('button', { name: '发送消息', exact: true })).toBeVisible();
       await retry(stale).click();
       await expect(stale.getByText('找回另一页的回答', { exact: true })).toBeVisible();
       expect(posts).toHaveLength(1);

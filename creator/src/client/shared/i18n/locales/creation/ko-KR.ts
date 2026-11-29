@@ -79,8 +79,6 @@ export const skillStudio = {
   },
   runtime: {
     emptyRuntime: "일치하는 에이전트 스킬이 없습니다",
-    officialVideo: "공식 동영상 프롬프트",
-    communityVideo: "커뮤니티 동영상 프롬프트",
     dialog: "{name} 스킬",
     guide: "사용 가이드",
     files: "스킬 파일 {count}개",

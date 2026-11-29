@@ -119,7 +119,7 @@ func TestMultiCurrencyFXAndDualTrackCost(t *testing.T) {
 	if rawCur != "USD" || rawCost != 0.02 {
 		t.Fatalf("expected ExtractUpstreamCost (0.02, USD), got (%v, %q)", rawCost, rawCur)
 	}
-	costA, srcA, _, _ := relaydomain.ComputeActualCostCNYMicros(rawCost, rawCur, relaydomain.ChannelFX{BillingCurrency: "USD", CostFactor: 0.5}, 7.25, "", 0, relaydomain.ModelPrice{}, 1, 1000, 500)
+	costA, srcA, _, _ := relaydomain.ComputeActualCostCNYMicrosWithOut(rawCost, rawCur, relaydomain.ChannelFX{BillingCurrency: "USD", CostFactor: 0.5}, 7.25, "", 0, 0, relaydomain.ModelPrice{}, 1, 1000, 500)
 	if srcA != "upstream_receipt" || costA != 72500 {
 		t.Fatalf("expected upstream_receipt 72500, got (%q, %d)", srcA, costA)
 	}
@@ -135,7 +135,7 @@ func TestMultiCurrencyFXAndDualTrackCost(t *testing.T) {
 		PriceInMicros:        5 * relaydomain.MicrosPerPoint,
 		PriceOutMicros:       12 * relaydomain.MicrosPerPoint,
 	}
-	costB, srcB, _, _ := relaydomain.ComputeActualCostCNYMicros(0, "", relaydomain.ChannelFX{BillingCurrency: "CNY", CostFactor: 0.5}, 7.25, "", 0, tokenPrice, 1, 500_000, 500_000)
+	costB, srcB, _, _ := relaydomain.ComputeActualCostCNYMicrosWithOut(0, "", relaydomain.ChannelFX{BillingCurrency: "CNY", CostFactor: 0.5}, 7.25, "", 0, 0, tokenPrice, 1, 500_000, 500_000)
 	if srcB != "calculated_by_usage" || costB != 2_000_000 {
 		t.Fatalf("expected calculated_by_usage 2000000, got (%q, %d)", srcB, costB)
 	}
@@ -269,7 +269,7 @@ func TestChannelVerifyLossGuardStrategyPinAndSettle(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"chat-1","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":100,"completion_tokens":50}}`))
 		case strings.HasSuffix(r.URL.Path, "/v1/models"):
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"data":[{"id":"nano-banana-2.1"}]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"nano-banana-2.1"},{"id":"nano-banana-2.1-upstream"}]}`))
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
@@ -863,7 +863,7 @@ func TestVerifyChannelBindingsBatchDeduplicatesMediaAndProbesChat(t *testing.T) 
 		switch r.URL.Path {
 		case "/v1/models":
 			modelsCalls.Add(1)
-			_, _ = w.Write([]byte(`{"data":[]}`))
+			_, _ = w.Write([]byte(`{"data":[{"id":"gpt-image-2"},{"id":"sora-2"}]}`))
 		case "/v1/chat/completions":
 			chatCalls.Add(1)
 			_, _ = w.Write([]byte(`{"id":"chat-1","choices":[{"message":{"role":"assistant","content":"ok"}}]}`))
@@ -896,8 +896,13 @@ func TestVerifyChannelBindingsBatchDeduplicatesMediaAndProbesChat(t *testing.T) 
 	}
 
 	checked, passed, results, err := VerifyChannelBindingsBatch(ctx, db, cfg, srv.Client(), ch.ID)
-	if err != nil || checked != 4 || passed != 4 || len(results) != 4 {
+	if err != nil || checked != 4 || passed != 3 || len(results) != 4 {
 		t.Fatalf("unexpected batch result: checked=%d passed=%d len=%d err=%v", checked, passed, len(results), err)
+	}
+	for _, binding := range results {
+		if binding.UpstreamModelID == "seedream-v5-pro" && binding.VerifiedStatus != "unverified" {
+			t.Fatalf("missing model inherited another model's probe: %+v", binding)
+		}
 	}
 	if modelsCalls.Load() != 1 || chatCalls.Load() != 1 {
 		t.Fatalf("expected /v1/models called once and chat called once, got models=%d chat=%d", modelsCalls.Load(), chatCalls.Load())

@@ -25,10 +25,7 @@ for (const [name, , rawImports] of packages) {
   const imports = rawImports.split(',').filter(Boolean);
   for (const dependency of imports.filter(value => value.startsWith(prefix))) {
     const target = dependency.slice(prefix.length);
-    if (source.startsWith('mediajobs') && /^sales(\/|$)/.test(target)) {
-      errors.push(`${source} -> ${target}: media jobs must use injected sales stages`);
-    }
-    if (source.startsWith('gateway') && /^(app|assistant|generate|mediajobs|relay|sales|system)(\/|$)/.test(target)) {
+    if (source.startsWith('gateway') && /^(app|assistant|generate|relay|sales|system)(\/|$)/.test(target)) {
       errors.push(`${source} -> ${target}: gateway must stay independent of API orchestration`);
     }
   }

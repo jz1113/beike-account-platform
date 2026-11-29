@@ -8,29 +8,28 @@ import (
 )
 
 func (canvas *canvasTurnContext) parseWorkflowImageArgs(args map[string]any, action map[string]any) string {
-	for _, key := range []string{"productImage", "styleImage"} {
-		value, exists := args[key]
-		if !exists {
-			continue
-		}
-		number, ok := value.(float64)
-		if !ok || number != float64(int(number)) || number < 1 || number > 50 {
-			return key + " 需为本条消息中的图片序号（1–50）"
-		}
-		if canvas != nil && canvas.hasTurnImageCount {
-			if canvas.turnImageCount == 0 {
-				return "本条消息未附带图片，无法指定 " + key
-			}
-			if int(number) > canvas.turnImageCount {
-				return key + " 超出本条消息附带图片数量（1–" + strconv.Itoa(canvas.turnImageCount) + "）"
-			}
-		}
-		action[key] = int(number)
+	const key = "productImage"
+	value, exists := args[key]
+	if !exists {
+		return ""
 	}
+	number, ok := value.(float64)
+	if !ok || number != float64(int(number)) || number < 1 || number > 50 {
+		return key + " 需为本条消息中的图片序号（1–50）"
+	}
+	if canvas != nil && canvas.hasTurnImageCount {
+		if canvas.turnImageCount == 0 {
+			return "本条消息未附带图片，无法指定 " + key
+		}
+		if int(number) > canvas.turnImageCount {
+			return key + " 超出本条消息附带图片数量（1–" + strconv.Itoa(canvas.turnImageCount) + "）"
+		}
+	}
+	action[key] = int(number)
 	return ""
 }
 
-// runWorkflow 只校验并转交用户意图，提示词由客户端工作流内的技能/文本节点撰写。
+// runWorkflow 只校验并转交用户意图，提示词由客户端工作流内的文本节点撰写。
 func (canvas *canvasTurnContext) runWorkflow(args map[string]any) string {
 	if canvas == nil || canvas.Workflow == nil {
 		return toolJSON(false, "当前画布没有可调度的工作流")
@@ -39,7 +38,7 @@ func (canvas *canvasTurnContext) runWorkflow(args map[string]any) string {
 	if canvas.dispatched {
 		return toolJSON(false, "本轮已交给画布工作流一次，请等待结果后再继续")
 	}
-	if flow.Running || (flow.Batch != nil && flow.Batch.Running) {
+	if flow.Running {
 		return toolJSON(false, "画布工作流正在运行，请等待完成或先停止")
 	}
 	stage, _ := args["stage"].(string)
@@ -62,83 +61,6 @@ func (canvas *canvasTurnContext) runWorkflow(args map[string]any) string {
 	}
 
 	switch flow.Kind {
-	case "poster":
-		if !flow.Ready {
-			return toolJSON(false, "封面工作流未就绪：请检查节点连线并在工作流节点选择提示词模型和绘图模型")
-		}
-		if stage == "" {
-			if _, hasTitle := args["title"]; !hasTitle && flow.StagedBatch != nil {
-				stage = "batch_import_and_run"
-			} else {
-				stage = "single"
-			}
-		}
-		action["stage"] = stage
-		switch stage {
-		case "single":
-			title, ok := args["title"].(string)
-			if !ok || len([]rune(title)) > 200 {
-				return toolJSON(false, "title 需为 200 字以内的主标题，无字封面传空字符串")
-			}
-			if _, exists := action["productImage"]; !exists && !flow.HasProduct {
-				return toolJSON(false, "工作流还没有商品图，请让用户附上商品图后再调度")
-			}
-			if clear, ok := args["clearStyle"].(bool); ok && clear {
-				action["clearStyle"] = true
-			}
-			if ratio, ok := args["ratio"].(string); ok {
-				if ratio != "3:4" && ratio != "1:1" {
-					return toolJSON(false, "ratio 只能是 3:4 或 1:1")
-				}
-				action["ratio"] = ratio
-			}
-			action["title"] = strings.TrimSpace(title)
-			action["message"] = "已交给封面工作流，技能节点撰写提示词后自动出图；结果尚未生成。"
-		case "batch_import_and_run", "batch_preflight":
-			if flow.StagedBatch == nil {
-				if stage == "batch_preflight" && flow.Batch != nil && flow.Batch.Total > 0 {
-					action["message"] = "已交给封面工作流执行批量提示词预检；结果尚未生成。"
-					break
-				}
-				return toolJSON(false, "当前没有待导入的文件夹或表格批次，请先让用户在输入栏拖入文件夹或表格")
-			}
-			batchID, _ := args["stagedBatchId"].(string)
-			batchID = strings.TrimSpace(batchID)
-			if batchID == "" {
-				batchID = flow.StagedBatch.ID
-			}
-			if batchID != flow.StagedBatch.ID {
-				return toolJSON(false, "stagedBatchId 与当前待导入批次不一致")
-			}
-			action["stagedBatchId"] = batchID
-			if folderRatio, exists := args["folderRatio"]; exists {
-				if flow.StagedBatch.SourceKind == "spreadsheet" {
-					return toolJSON(false, "表格批次的画幅严格跟随表格各行，不能指定 folderRatio")
-				}
-				ratioStr, ok := folderRatio.(string)
-				if !ok || (ratioStr != "3:4" && ratioStr != "4:3") {
-					return toolJSON(false, "folderRatio 只能是 3:4 或 4:3")
-				}
-				action["folderRatio"] = ratioStr
-			}
-			action["title"] = flow.StagedBatch.Name
-			action["message"] = "已交给封面工作流执行批量任务，由技能节点逐条撰写提示词并自动出图；结果尚未生成。"
-		case "batch_generate":
-			if flow.Batch == nil || flow.Batch.Total == 0 {
-				return toolJSON(false, "当前画布没有已导入的封面批次")
-			}
-			action["title"] = flow.Batch.Name
-			action["message"] = "已交给封面工作流继续批量出图；结果尚未生成。"
-		case "batch_retry_failed":
-			if flow.Batch == nil || flow.Batch.Failed == 0 {
-				return toolJSON(false, "当前封面批次没有失败条目可重试")
-			}
-			action["title"] = flow.Batch.Name
-			action["message"] = "已交给封面工作流重试失败条目；结果尚未生成。"
-		default:
-			return toolJSON(false, "poster 工作流不支持 stage: "+stage)
-		}
-
 	case "workshop":
 		if stage == "" {
 			stage = "all"
@@ -213,35 +135,11 @@ func (canvas *canvasTurnContext) runWorkflow(args map[string]any) string {
 	return string(body)
 }
 
-func (canvas *canvasTurnContext) inspectWorkflow(args map[string]any) string {
+func (canvas *canvasTurnContext) inspectWorkflow() string {
 	if canvas == nil || canvas.Workflow == nil {
 		return toolJSON(false, "当前画布没有可查看的工作流状态")
 	}
-	flow := canvas.Workflow
-	filter, _ := args["status"].(string)
-	if filter == "" {
-		filter = "all"
-	}
-	offset := max(0, intArg(args, "offset"))
-	limit := min(100, max(1, intArgDefault(args, "limit", 50)))
-	matched := make([]canvasWorkflowBatchRow, 0, len(flow.batchRows))
-	for _, row := range flow.batchRows {
-		if filter == "all" || row.Status == filter {
-			matched = append(matched, row)
-		}
-	}
-	start := min(offset, len(matched))
-	end := min(start+limit, len(matched))
-	body, _ := json.Marshal(map[string]any{
-		"success":   true,
-		"projectId": canvas.ProjectID,
-		"workflow":  flow,
-		"status":    filter,
-		"totalRows": len(matched),
-		"offset":    start,
-		"hasMore":   end < len(matched),
-		"rows":      matched[start:end],
-	})
+	body, _ := json.Marshal(map[string]any{"success": true, "projectId": canvas.ProjectID, "workflow": canvas.Workflow})
 	return string(body)
 }
 

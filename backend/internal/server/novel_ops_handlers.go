@@ -1156,6 +1156,3 @@ func (s *Server) handleBatchBooksAction(w http.ResponseWriter, r *http.Request) 
 		"skipped":  errorsList,
 	})
 }
-
-// Unused helper guard if needed elsewhere
-var _ = sign.NormalizeContent

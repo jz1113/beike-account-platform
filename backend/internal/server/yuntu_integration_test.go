@@ -214,15 +214,6 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 		t.Fatalf("expected external supplier default denied & 0 quota, got enabled=%v quota=%d", supplierMember.YuntuEnabled, supplierMember.AiQuotaMicros)
 	}
 
-	// 2. 验证同源与双域名路由、默认关闭注册、及 yuntuEnabled=false 仅进管理后台边界
-	regRes := doJSONReq(t, handler, http.MethodPost, "/api/auth/register", "127.0.0.1:8080", "", nil, map[string]string{
-		"email":    "outsider@example.com",
-		"password": "Password123",
-	})
-	if regRes.Code != http.StatusForbidden {
-		t.Fatalf("expected 403 for disabled yuntu register, got %d: %s", regRes.Code, regRes.Body.String())
-	}
-
 	// 未授权云图的外部供应商仍可在同源门户登录以进入管理台，但不能使用云图 AI 创作目录
 	supLoginRes := doJSONReq(t, handler, http.MethodPost, "/api/auth/login/password", "127.0.0.1:8080", "", nil, map[string]string{
 		"account":  "sup_member",
@@ -471,8 +462,8 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 		} `json:"result"`
 	}
 	_ = json.Unmarshal(deliverNovel.Body.Bytes(), &deliverNovelBody)
-	if deliverNovelBody.Result.ManagePath != "/manage/meituan/novel/books" {
-		t.Fatalf("expected novel managePath /manage/meituan/novel/books, got %+v (%s)", deliverNovelBody, deliverNovel.Body.String())
+	if deliverNovelBody.Result.ManagePath != "/manage/novel/books" {
+		t.Fatalf("expected novel managePath /manage/novel/books, got %+v (%s)", deliverNovelBody, deliverNovel.Body.String())
 	}
 	updatedBook, err := st.GetBook("MT_YUNTU_1")
 	if err != nil || updatedBook == nil || updatedBook.CoverImageURL == "" {
@@ -492,33 +483,8 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 		t.Fatalf("expected host DB nickname updated, got %+v (err=%v)", updatedEmp, err)
 	}
 
-	// 9. 验证超级管理员放开 C 端注册后，C 端用户注册登录且被严格隔离于管理端与项目投递
-	policyRes := doJSONReq(t, handler, http.MethodPut, "/api/admin/system/auth-policy", "127.0.0.1:8080", adminTok, nil, map[string]any{
-		"allowPublicRegister":      true,
-		"requireMembershipForByok": false,
-	})
-	if policyRes.Code != http.StatusOK {
-		t.Fatalf("expected 200 enabling public register, got %d: %s", policyRes.Code, policyRes.Body.String())
-	}
-
-	cRegRes := doJSONReq(t, handler, http.MethodPost, "/api/auth/register", "127.0.0.1:8080", "", nil, map[string]string{
-		"email":    "c_user_demo@example.com",
-		"password": "Password123",
-		"nickname": "C端体验官",
-	})
-	if cRegRes.Code != http.StatusOK && cRegRes.Code != http.StatusCreated {
-		t.Fatalf("expected 200/201 for enabled C-end register, got %d: %s", cRegRes.Code, cRegRes.Body.String())
-	}
-	cCookieStr := ""
-	for i, c := range cRegRes.Result().Cookies() {
-		if i > 0 {
-			cCookieStr += "; "
-		}
-		cCookieStr += c.Name + "=" + c.Value
-	}
-	if cCookieStr == "" {
-		t.Fatalf("expected C-end session cookie after register")
-	}
+	// 已有 C 端账号仍可使用原密码登录，管理端与项目投递继续隔离。
+	cCookieStr := existingCUserSession(t, handler, st, "c_user_demo@example.com")
 
 	cMeRes := doJSONReq(t, handler, http.MethodGet, "/api/auth/me", "127.0.0.1:8080", "", map[string]string{"Cookie": cCookieStr}, nil)
 	if cMeRes.Code != http.StatusOK {
@@ -554,30 +520,50 @@ func TestYuntuDualSurfaceQuotaGovernanceAndDelivery(t *testing.T) {
 	if manageIndexRes.Code != http.StatusOK || !bytes.Contains(manageIndexRes.Body.Bytes(), []byte("贝壳AGI")) {
 		t.Fatalf("expected 200 with 贝壳AGI HTML for /manage/, got %d: %s", manageIndexRes.Code, manageIndexRes.Body.String())
 	}
-	manageSpaRes := doJSONReq(t, handler, http.MethodGet, "/manage/dashboard/workplace", "127.0.0.1:8080", "", nil, nil)
+	manageSpaRes := doJSONReq(t, handler, http.MethodGet, "/manage/quark/accounts", "127.0.0.1:8080", "", nil, nil)
 	if manageSpaRes.Code != http.StatusOK || !bytes.Contains(manageSpaRes.Body.Bytes(), []byte("贝壳AGI")) {
-		t.Fatalf("expected 200 SPA fallback for /manage/dashboard/workplace, got %d: %s", manageSpaRes.Code, manageSpaRes.Body.String())
+		t.Fatalf("expected 200 SPA fallback for /manage/quark/accounts, got %d: %s", manageSpaRes.Code, manageSpaRes.Body.String())
 	}
 	manageAssetRes := doJSONReq(t, handler, http.MethodGet, "/manage/umi.test.js", "127.0.0.1:8080", "", nil, nil)
 	if manageAssetRes.Code != http.StatusOK || !bytes.Contains(manageAssetRes.Body.Bytes(), []byte("console.log('ok')")) {
 		t.Fatalf("expected 200 static asset for /manage/umi.test.js, got %d: %s", manageAssetRes.Code, manageAssetRes.Body.String())
 	}
 	legacyBookmarkRes := doJSONReq(t, handler, http.MethodGet, "/dashboard/workplace?tab=overview", "127.0.0.1:8080", "", nil, nil)
-	if legacyBookmarkRes.Code != http.StatusFound || legacyBookmarkRes.Header().Get("Location") != "/manage/dashboard/workplace?tab=overview" {
-		t.Fatalf("expected 302 -> /manage/dashboard/workplace?tab=overview for legacy bookmark, got %d loc=%q", legacyBookmarkRes.Code, legacyBookmarkRes.Header().Get("Location"))
+	if legacyBookmarkRes.Code != http.StatusFound || legacyBookmarkRes.Header().Get("Location") != "/manage/?tab=overview" {
+		t.Fatalf("expected 302 -> /manage/?tab=overview for legacy bookmark, got %d loc=%q", legacyBookmarkRes.Code, legacyBookmarkRes.Header().Get("Location"))
 	}
 	for _, tc := range []struct {
 		req  string
 		want string
 	}{
-		{req: "/admin", want: "/manage/tech/ai/channels"},
-		{req: "/admin/plaza?tab=video", want: "/manage/tech/ai/models?tab=video"},
+		{req: "/admin", want: "/manage/ai/channels"},
+		{req: "/admin/channels?provider=demo", want: "/manage/ai/channels?provider=demo"},
+		{req: "/admin/channels/legacy", want: "/manage/ai/channels"},
+		{req: "/ai/relay-channels", want: "/manage/ai/channels"},
+		{req: "/tech/ai/relay-channels/?provider=a&provider=b", want: "/manage/ai/channels?provider=a&provider=b"},
+		{req: "/admin/logs", want: "/manage/ai/channels?view=billing"},
+		{req: "/admin/logs/archived?view=keys&tab=list&tab=keys&order=new", want: "/manage/ai/channels?view=billing&tab=list&order=new"},
+		{req: "/admin/keys?tab=models&view=storage&tag=a&tag=b", want: "/manage/ai/channels?view=keys&tag=a&tag=b"},
+		{req: "/ai/billing-logs?tab=keys", want: "/manage/ai/channels?view=billing"},
+		{req: "/tech/ai/billing-logs/?user=a%2Bb", want: "/manage/ai/channels?view=billing&user=a%2Bb"},
+		{req: "/ai/keys?tab=list", want: "/manage/ai/channels?view=keys&tab=list"},
+		{req: "/tech/ai/keys", want: "/manage/ai/channels?view=keys"},
+		{req: "/tech/commercial", want: "/manage/ai/channels?view=keys"},
+		{req: "/admin/plaza?tab=video", want: "/manage/ai/models?tab=video"},
+		{req: "/admin/settings", want: "/manage/admin/settings"},
+		{req: "/admin/c-users", want: "/manage/admin/c-users"},
 		{req: "/admin/users", want: "/manage/admin/users"},
+		{req: "/manage/user/login?redirect=%2Fmanage%2Fnovel%2Freader%3FbookId%3D123%23chapter", want: "/?auth=login&redirect=%2Fmanage%2Fnovel%2Freader%3FbookId%3D123%23chapter"},
 	} {
 		adminRedirRes := doJSONReq(t, handler, http.MethodGet, tc.req, "127.0.0.1:8080", "", nil, nil)
 		if adminRedirRes.Code != http.StatusFound || adminRedirRes.Header().Get("Location") != tc.want {
 			t.Fatalf("expected 302 -> %s for %s, got %d loc=%q", tc.want, tc.req, adminRedirRes.Code, adminRedirRes.Header().Get("Location"))
 		}
+	}
+
+	audit := doJSONReq(t, handler, http.MethodGet, "/manage/admin/logs?category=api", "127.0.0.1:8080", "", nil, nil)
+	if audit.Code != http.StatusOK || audit.Header().Get("Location") != "" || !bytes.Contains(audit.Body.Bytes(), []byte("贝壳AGI")) {
+		t.Fatalf("企业操作日志应由管理端处理，状态 %d，跳转 %q", audit.Code, audit.Header().Get("Location"))
 	}
 
 	// 11. 验证防闪烁回归：当同时携带过期/伪造的 Authorization 头与有效的 SSO Cookie 时，仍能回退 Cookie 成功认证
@@ -660,7 +646,10 @@ func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
 		t.Fatalf("enable jd_graphic ai failed: %d %s", projRes.Code, projRes.Body.String())
 	}
 
-	// 1. 管理员查看内置技能总控列表，应包含 14 个系统内置技能且默认全部开启
+	// 1. 旧版本的停用记录不应影响当前目录。
+	if err := st.SetDisabledBuiltinSkillIDs([]string{"retired-test-package"}, "历史配置"); err != nil {
+		t.Fatal(err)
+	}
 	builtinRes := doJSONReq(t, handler, http.MethodGet, "/api/datacenter/builtin-skills", "127.0.0.1:8080", adminTok, nil, nil)
 	if builtinRes.Code != http.StatusOK {
 		t.Fatalf("expected 200 for /api/datacenter/builtin-skills, got %d: %s", builtinRes.Code, builtinRes.Body.String())
@@ -672,9 +661,11 @@ func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
 			Enabled bool   `json:"enabled"`
 		} `json:"data"`
 	}
-	_ = json.Unmarshal(builtinRes.Body.Bytes(), &builtinListResp)
-	if !builtinListResp.Success || len(builtinListResp.Data) < 14 {
-		t.Fatalf("expected at least 14 builtin skills, got %d", len(builtinListResp.Data))
+	if err := json.Unmarshal(builtinRes.Body.Bytes(), &builtinListResp); err != nil {
+		t.Fatal(err)
+	}
+	if !builtinListResp.Success || len(builtinListResp.Data) != 1 || builtinListResp.Data[0].ID != "beike-character-three-view" || !builtinListResp.Data[0].Enabled {
+		t.Fatalf("预期只列出已启用的人物三视图，实际为 %+v", builtinListResp)
 	}
 
 	// 2. 管理员创建 1 个全局开放（含 C 端可用）Skill 与 1 个项目专属 Skill
@@ -714,33 +705,8 @@ func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
 		t.Fatalf("toggle builtin skill failed: %d %s", toggleRes.Code, toggleRes.Body.String())
 	}
 
-	// 4. 开启公众注册并注册 C 端用户，校验主控 Skill 同步与权限隔离
-	policyRes := doJSONReq(t, handler, http.MethodPut, "/api/admin/system/auth-policy", "127.0.0.1:8080", adminTok, nil, map[string]any{
-		"allowPublicRegister":      true,
-		"requireMembershipForByok": false,
-	})
-	if policyRes.Code != http.StatusOK {
-		t.Fatalf("enable public register failed: %d %s", policyRes.Code, policyRes.Body.String())
-	}
-
-	cRegRes := doJSONReq(t, handler, http.MethodPost, "/api/auth/register", "127.0.0.1:8080", "", nil, map[string]any{
-		"email":    "c_skill_creator@example.com",
-		"password": "UserPass123",
-		"nickname": "C端技能调用者",
-	})
-	if cRegRes.Code != http.StatusOK && cRegRes.Code != http.StatusCreated {
-		t.Fatalf("register c_user failed: %d %s", cRegRes.Code, cRegRes.Body.String())
-	}
-	var cCookieStr string
-	for i, ck := range cRegRes.Result().Cookies() {
-		if i > 0 {
-			cCookieStr += "; "
-		}
-		cCookieStr += ck.Name + "=" + ck.Value
-	}
-	if cCookieStr == "" {
-		t.Fatalf("expected SSO cookie after C-end register")
-	}
+	// 已有 C 端账号仍可访问开放技能。
+	cCookieStr := existingCUserSession(t, handler, st, "c_skill_creator@example.com")
 
 	// C 端用户请求创作端 /api/catalog/skills
 	cSkillsRes := doJSONReq(t, handler, http.MethodGet, "/api/catalog/skills", "127.0.0.1:8080", "", map[string]string{
@@ -781,14 +747,8 @@ func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
 	if sawProj {
 		t.Fatalf("expected project-only skill platform-jd-internal-sop to be hidden from C-end user")
 	}
-	var sawDisabledThreeView bool
-	for _, did := range cSkillsPayload.DisabledBuiltinIDs {
-		if did == "beike-character-three-view" {
-			sawDisabledThreeView = true
-		}
-	}
-	if !sawDisabledThreeView {
-		t.Fatalf("expected disabledBuiltinIds to include beike-character-three-view, got %v", cSkillsPayload.DisabledBuiltinIDs)
+	if len(cSkillsPayload.DisabledBuiltinIDs) != 1 || cSkillsPayload.DisabledBuiltinIDs[0] != "beike-character-three-view" {
+		t.Fatalf("预期只下发人物三视图的停用状态，实际为 %v", cSkillsPayload.DisabledBuiltinIDs)
 	}
 
 	// C 端用户无法删除平台主控下发的 Skill

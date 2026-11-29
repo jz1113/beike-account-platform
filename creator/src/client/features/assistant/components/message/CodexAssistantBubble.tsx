@@ -255,7 +255,6 @@ export default function CodexAssistantBubble({
         {!isSendingCurrent && !msg.turnRecoveryPending ? <AssistantImageBatch sessionId={sessionId} replyId={msg.id} /> : null}
         <CanvasWorkflowRunCards
           message={msg}
-          showToast={showToast}
           onPreviewMedia={(url, type) => setChatPreview({ url, type })}
         />
         {!isSendingCurrent && msg.deferredToolActions?.length ? <DeferredAssistantTools sessionId={sessionId} message={msg} showToast={showToast} /> : null}

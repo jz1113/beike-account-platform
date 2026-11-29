@@ -10,9 +10,8 @@ import (
 )
 
 func TestPasswordPauseIsScopedToAccountAndSource(t *testing.T) {
-	cfg, mailer, now := setupAuthTestDB(t, "")
-	service := NewService(cfg, WithMailer(mailer), WithClock(func() time.Time { return *now }))
-	register := http.HandlerFunc(service.HandleRegister)
+	cfg, now := setupAuthTestDB(t, "")
+	service := NewService(cfg, WithClock(func() time.Time { return *now }))
 	db, err := database.OpenRequired(cfg.SQLiteFile())
 	if err != nil {
 		t.Fatal(err)
@@ -20,10 +19,7 @@ func TestPasswordPauseIsScopedToAccountAndSource(t *testing.T) {
 	defer db.Close()
 	body := func(email string) string { return `{"email":"` + email + `","password":"ExamplePass123"}` }
 	for _, email := range []string{"first@example.test", "second@example.test"} {
-		res := execHandler(register, "POST", "/api/auth/register", body(email), "192.0.2.1:12345")
-		if res.Code != http.StatusCreated {
-			t.Fatalf("register: %d %s", res.Code, res.Body.String())
-		}
+		seedLoginAccount(t, cfg, email, "ExamplePass123")
 	}
 	_, err = db.ExecContext(context.Background(), `INSERT INTO PasswordLoginAttempt(email,ip,failures,lockedUntil) VALUES (?,?,?,?)`, "first@example.test", "192.0.2.1", 4, "")
 	if err != nil {
@@ -69,43 +65,5 @@ func TestPasswordPauseIsScopedToAccountAndSource(t *testing.T) {
 	var n int
 	if err := db.QueryRow(`SELECT COUNT(*) FROM PasswordLoginAttempt`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("pause after successful sign-in: %d, %v", n, err)
-	}
-}
-
-func TestEmailCodeAcknowledgmentAndRecipientEligibility(t *testing.T) {
-	cfg, mailer, now := setupAuthTestDB(t, "")
-	service := NewService(cfg, WithMailer(mailer), WithClock(func() time.Time { return *now }))
-	for _, email := range []string{"active@example.test", "disabled@example.test"} {
-		res := execHandler(http.HandlerFunc(service.HandleRegister), "POST", "/api/auth/register", `{"email":"`+email+`","password":"ExamplePass123"}`, "192.0.2.1:12345")
-		if res.Code != http.StatusCreated {
-			t.Fatal(res.Body.String())
-		}
-	}
-	db, err := database.OpenRequired(cfg.SQLiteFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if _, err := db.Exec(`UPDATE User SET status='disabled' WHERE email='disabled@example.test'`); err != nil {
-		t.Fatal(err)
-	}
-	var publicReply string
-	for _, test := range []struct {
-		email, purpose string
-		deliver        bool
-	}{
-		{"fresh@example.test", "register", true}, {"active@example.test", "register", false},
-		{"disabled@example.test", "register", false}, {"active@example.test", "reset", true},
-		{"disabled@example.test", "reset", false}, {"fresh@example.test", "reset", false},
-		{"active@example.test", "login", true}, {"disabled@example.test", "login", false}, {"fresh@example.test", "login", false},
-	} {
-		n := len(mailer.sent)
-		res := execHandler(http.HandlerFunc(service.HandleSendEmailCode), "POST", "/api/auth/email/send-code", `{"email":"`+test.email+`","purpose":"`+test.purpose+`"}`, "192.0.2.1:12345")
-		if publicReply == "" {
-			publicReply = res.Body.String()
-		}
-		if res.Code != http.StatusOK || res.Body.String() != publicReply || (len(mailer.sent) == n+1) != test.deliver {
-			t.Fatalf("acknowledgment/delivery mismatch for %s %s", test.email, test.purpose)
-		}
 	}
 }

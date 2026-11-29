@@ -6,6 +6,7 @@ import { type PreferenceModelItem } from '../hooks/usePromptBarWorkflowModels';
 import { useI18n } from '@client/shared/i18n';
 import { usePromptBarPopoverLayout } from '../hooks/usePromptBarPopoverLayout';
 import { usePromptBarBindings } from '@client/shared/prompt-bar/PromptBarProvider';
+import { pickerProviderBrands } from '@client/shared/models/providerBrands';
 import { useChannelProviderState } from '@client/shared/models/channelPickerFilter';
 import { findConfiguredModalityModel } from '@client/shared/models/modalityPreferences';
 import {
@@ -75,8 +76,6 @@ export function PromptBarModelPickerModal({
 }: PromptBarModelPickerModalProps) {
   const promptBar = usePromptBarBindings();
   const { t } = useI18n();
-  const panelWidth = { chat: 280, image: 316, video: 292, audio: 300 }[modalityKind];
-  const { panelRef, opensUp, panelStyle } = usePromptBarPopoverLayout(isOpen, isUp, triggerRef, panelWidth, 460, false, true, { align, minimumAbove: 120 });
   const {
     fixedChannels,
     activeChannel,
@@ -93,6 +92,8 @@ export function PromptBarModelPickerModal({
     isOpen,
     lazyWhenClosed: true,
   });
+  const panelWidth = providersForChannel.length ? 360 : { chat: 280, image: 316, video: 292, audio: 300 }[modalityKind];
+  const { panelRef, opensUp, panelStyle } = usePromptBarPopoverLayout(isOpen, isUp, triggerRef, panelWidth, 460, false, true, { align, minimumAbove: 120 });
   const [routeChoice, setRouteChoice] = useState<string | null>(null);
   const names = useMemo(() => {
     const map = new Map<string, string>();
@@ -212,6 +213,8 @@ export function PromptBarModelPickerModal({
   };
   const routeOptions = routeChoice ? pickerModelRoutes(channelModels, routeChoice) : [];
 
+  const routeBrands = pickerProviderBrands(routeOptions.map(route => route.provider));
+
   const panel = (
     <div
       ref={panelRef}
@@ -268,7 +271,7 @@ export function PromptBarModelPickerModal({
                 className="w-full rounded-xl px-2.5 py-2 text-left text-sm [overflow-wrap:anywhere] hover:bg-slate-50 aria-pressed:bg-slate-100 dark:hover:bg-white/5 dark:aria-pressed:bg-white/10">
                 {findConfiguredModalityModel(route.id)?.useGlobalChannel
                   ? t('settings.modality.globalDefaultChannel')
-                  : route.provider || getModelDisplayName(route.upstreamId || route.id) || route.name || route.upstreamId}
+                  : routeBrands.get(route.provider || '')?.label || getModelDisplayName(route.upstreamId || route.id) || route.name || route.upstreamId}
               </button>
             ))}
           </>

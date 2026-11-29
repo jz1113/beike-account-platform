@@ -23,15 +23,10 @@ const workspaceNodeSchema = z.object({
   status: z.string().max(40).optional(),
 });
 
-const canvasWorkflowKindSchema = z.enum(['poster', 'workshop', 'sales']);
+const canvasWorkflowKindSchema = z.enum(['workshop', 'sales']);
 export type CanvasWorkflowKind = z.infer<typeof canvasWorkflowKindSchema>;
 
 const canvasWorkflowStageSchema = z.enum([
-  'single',
-  'batch_import_and_run',
-  'batch_preflight',
-  'batch_generate',
-  'batch_retry_failed',
   'all',
   'scene',
   'copy',
@@ -39,32 +34,6 @@ const canvasWorkflowStageSchema = z.enum([
   'spoken',
 ]);
 export type CanvasWorkflowStage = z.infer<typeof canvasWorkflowStageSchema>;
-
-const canvasWorkflowStagedBatchSchema = z.object({
-  id: assistantIdSchema,
-  name: z.string().max(200),
-  sourceKind: z.enum(['folder', 'spreadsheet']),
-  count: z.number().int().min(1).max(500),
-  ratioMode: z.enum(['follow_sheet', '3:4', '4:3']),
-});
-
-const canvasWorkflowBatchSummarySchema = z.object({
-  name: z.string().max(200),
-  total: z.number().int().min(1).max(500),
-  completed: z.number().int().min(0).max(500),
-  failed: z.number().int().min(0).max(500),
-  preflighted: z.number().int().min(0).max(500),
-  running: z.boolean(),
-});
-
-const canvasWorkflowBatchRowSchema = z.object({
-  row: z.number().int().min(1).max(500),
-  title: z.string().max(200),
-  ratio: z.enum(['3:4', '4:3']),
-  status: z.enum(['pending', 'preflighted', 'generating', 'completed', 'failed']),
-  layout: z.string().max(32).optional(),
-  error: z.string().max(300).optional(),
-});
 
 export const workspaceSnapshotSchema = z.object({
   /** 非引用节点仅传摘要；显式引用的文本单独截取，媒体经附件通道传输。 */
@@ -93,7 +62,6 @@ export const workspaceSnapshotSchema = z.object({
     running: z.boolean(),
     ratio: z.string().max(16).optional(),
     hasProduct: z.boolean(),
-    hasStyle: z.boolean().optional(),
     hasBrief: z.boolean().optional(),
     copyReady: z.boolean().optional(),
     spokenReady: z.boolean().optional(),
@@ -103,13 +71,10 @@ export const workspaceSnapshotSchema = z.object({
     imageModel: z.string().max(200).optional(),
     videoModel: z.string().max(200).optional(),
     speechModel: z.string().max(200).optional(),
-    stagedBatch: canvasWorkflowStagedBatchSchema.optional(),
-    batch: canvasWorkflowBatchSummarySchema.optional(),
-    batchRows: z.array(canvasWorkflowBatchRowSchema).max(500).optional(),
   }).optional(),
 }).optional();
 
-/** 助手调度画布工作流：只传用户意图与素材序号，提示词由工作流内的技能节点撰写。 */
+/** 助手调度画布工作流：只传用户意图与素材序号，提示词由工作流内的文本节点撰写。 */
 export const canvasWorkflowActionSchema = z.object({
   action: z.literal('run_canvas_workflow'),
   projectId: assistantIdSchema,
@@ -120,11 +85,6 @@ export const canvasWorkflowActionSchema = z.object({
   brief: z.string().max(2_000).optional(),
   note: z.string().max(1_000).optional(),
   productImage: z.number().int().min(1).max(50).optional(),
-  styleImage: z.number().int().min(1).max(50).optional(),
-  clearStyle: z.boolean().optional(),
-  ratio: z.enum(['3:4', '1:1']).optional(),
-  stagedBatchId: assistantIdSchema.optional(),
-  folderRatio: z.enum(['3:4', '4:3']).optional(),
 });
 
 export type CanvasWorkflowAction = z.infer<typeof canvasWorkflowActionSchema>;

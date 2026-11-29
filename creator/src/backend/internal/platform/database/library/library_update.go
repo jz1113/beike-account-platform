@@ -20,10 +20,6 @@ type LibraryUpdateError struct{ Message string }
 
 func (err LibraryUpdateError) Error() string { return err.Message }
 
-func UpdateLibraryAsset(ctx context.Context, db *sql.DB, workspace, assetType, id string, data map[string]any) (json.RawMessage, error) {
-	return UpdateLibraryAssetIfCurrent(ctx, db, workspace, assetType, id, data, nil)
-}
-
 func UpdateLibraryAssetIfCurrent(ctx context.Context, db *sql.DB, workspace, assetType, id string, data map[string]any, expected map[string]string) (json.RawMessage, error) {
 	table, columns, ok := libraryAssetTable(assetType)
 	if !ok {

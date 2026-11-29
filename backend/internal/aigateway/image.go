@@ -19,20 +19,21 @@ import (
 )
 
 type ImageInvokeRequest struct {
-	Model       string   `json:"model"`
-	Prompt      string   `json:"prompt"`
-	AspectRatio string   `json:"aspectRatio"`
-	Resolution  string   `json:"resolution"`
-	Size        string   `json:"size"`
-	Quality     string   `json:"quality"`
-	Refs        []string `json:"refs"`
-	Async       *bool    `json:"async"`
-	SiteID      int64    `json:"siteId"`
-	ScopeType   string   `json:"scopeType"`
-	ProjectKey  string   `json:"projectKey"`
-	DisablePE   bool     `json:"disablePe"`
-	CreatedBy   string   `json:"createdBy"`
-	ClientIP    string   `json:"clientIp"`
+	Model        string   `json:"model"`
+	Prompt       string   `json:"prompt"`
+	AspectRatio  string   `json:"aspectRatio"`
+	Resolution   string   `json:"resolution"`
+	Size         string   `json:"size"`
+	Quality      string   `json:"quality"`
+	Refs         []string `json:"refs"`
+	Async        *bool    `json:"async"`
+	SiteID       int64    `json:"siteId"`
+	ScopeType    string   `json:"scopeType"`
+	ProjectKey   string   `json:"projectKey"`
+	DisablePE    bool     `json:"disablePe"`
+	CreatedBy    string   `json:"createdBy"`
+	OwnerSubject string   `json:"-"`
+	ClientIP     string   `json:"clientIp"`
 }
 
 // SubmitImageGeneration 提交绘图任务（支持按项目/请求自定义 1K/2K/4K、尺寸与画质，并开启全局 PE）
@@ -166,6 +167,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			RawResponse:    truncateString(lastRaw, 8000),
 			DurationMs:     dur,
 			CreatedBy:      req.CreatedBy,
+			OwnerSubject:   req.OwnerSubject,
 		}
 
 		if len(directURLs) > 0 {
@@ -185,7 +187,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			continue
 		}
 
-		_ = st.SaveAiTask(task)
+		if err := saveAcceptedTask(st, task); err != nil {
+			return nil, err
+		}
 		_ = st.InsertPullLog(model.PullLog{
 			Direction:  "outbound",
 			ScopeType:  scopeType,
@@ -207,22 +211,23 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	if lastErr != nil {
 		errText = lastErr.Error()
 	}
-	_ = st.SaveAiTask(model.AiTask{
-		TaskID:      taskID,
-		Modality:    "image",
-		ScopeType:   scopeType,
-		ProjectKey:  req.ProjectKey,
-		ModelID:     canonical,
-		Status:      "FAILED",
-		Progress:    "0%",
-		PEEnabled:   peEnabled,
-		PEMode:      peMode,
-		RawPrompt:   strings.TrimSpace(req.Prompt),
-		FinalPrompt: finalPrompt,
-		RawResponse: truncateString(lastRaw, 4000),
-		ErrorMsg:    errText,
-		DurationMs:  dur,
-		CreatedBy:   req.CreatedBy,
+	saveErr := st.SaveAiTask(model.AiTask{
+		TaskID:       taskID,
+		Modality:     "image",
+		ScopeType:    scopeType,
+		ProjectKey:   req.ProjectKey,
+		ModelID:      canonical,
+		Status:       "FAILED",
+		Progress:     "0%",
+		PEEnabled:    peEnabled,
+		PEMode:       peMode,
+		RawPrompt:    strings.TrimSpace(req.Prompt),
+		FinalPrompt:  finalPrompt,
+		RawResponse:  truncateString(lastRaw, 4000),
+		ErrorMsg:     errText,
+		DurationMs:   dur,
+		CreatedBy:    req.CreatedBy,
+		OwnerSubject: req.OwnerSubject,
 	})
 	_ = st.InsertPullLog(model.PullLog{
 		Direction:  "outbound",
@@ -237,6 +242,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		Message:    errText,
 		DurationMs: dur,
 	})
+	if saveErr != nil {
+		return nil, errors.Join(errors.New(errText), fmt.Errorf("任务 %s 的失败记录未能保存：%w", taskID, saveErr))
+	}
 	return nil, errors.New(errText)
 }
 

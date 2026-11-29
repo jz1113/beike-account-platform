@@ -285,13 +285,19 @@ func (m *systemMonitor) sample() {
 	load1, load5, load15, loadPct := readLoadAvg(cores)
 	rxNow, txNow := readNetBytes()
 
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
+	// 主机探针可能等待系统命令，采样期间仍允许工作台读取上一份完整快照。
 	var cpuPct float64
+	var total, idle uint64
+	var haveCPUTimes bool
 	if runtime.GOOS == "darwin" {
 		cpuPct = readDarwinCPUUsedPct(cores)
-	} else if total, idle, ok := readLinuxCPUTimes(); ok {
+	} else {
+		total, idle, haveCPUTimes = readLinuxCPUTimes()
+	}
+
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if haveCPUTimes {
 		if m.lastCPUTotal > 0 && total > m.lastCPUTotal {
 			dTotal := total - m.lastCPUTotal
 			dIdle := uint64(0)
@@ -531,11 +537,7 @@ func (s *Store) loadSysStatusLogDBSnap() (sysStatusLogDBSnap, error) {
 			out.PullSuccessRate = 100
 		}
 
-		var pullRows int64
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM pull_logs`).Scan(&pullRows)
-		out.LogTableRows = map[string]int64{
-			"pull_logs": pullRows,
-		}
+		out.LogTableRows = map[string]int64{"pull_logs": int64(pullTotal)}
 		return out, nil
 	})
 }

@@ -73,13 +73,13 @@ describe('WorkspaceTabs reorderWorkspaceTabs', () => {
 
   it('strips redundant /manage prefix before internal Umi history navigation', () => {
     expect(resolveInternalManageRoute('/manage/ali/quark/accounts')).toBe(
-      '/ali/quark/accounts',
+      '/quark/accounts',
     );
     expect(resolveInternalManageRoute('/ali/quark/accounts?page=2')).toBe(
-      '/ali/quark/accounts?page=2',
+      '/quark/accounts?page=2',
     );
-    expect(resolveInternalManageRoute('/manage')).toBe('/dashboard/workplace');
-    expect(resolveInternalManageRoute('')).toBe('/dashboard/workplace');
+    expect(resolveInternalManageRoute('/manage')).toBe('/');
+    expect(resolveInternalManageRoute('')).toBe('/');
   });
 
   it('computes Chrome TabStrip 50%-center swap targets and clamps drag offsets', () => {

@@ -190,10 +190,7 @@ export const zhCN = {
   },
   skills: {
     builtin: {
-      promptExtraction: { title: "提示词提取", description: "从图片或视频提取可复用的视觉提示词，区分可见事实与推测。" },
-      cinematicStoryboard: { title: "电影分镜", description: "将故事创意拆成有连续性、可分别生成的电影镜头与关键帧提示词。" },
       characterThreeView: { title: "人物三视图", description: "根据文字设定或参考图，生成固定 16:9 画幅的人物全身三视图与脸部特写 1×4 设定板。" },
-      ugcProductSales: { title: "达人带货", description: "基于真实商品信息制作自然口播、演示镜头与可执行的 UGC 带货视频提示词。" },
     },
     studio: skillStudio,
     detail: {
@@ -316,6 +313,7 @@ export const zhCN = {
     usageSaveFailed: '用量保存失败，已有历史已保留。新增记录暂留本页，请释放存储空间后重试，补存前不要关闭页面。',
   },
   common: {
+    officialSource: "官方来源",
     hide: '隐藏',
     show: '显示',
     home: '返回首页',
@@ -420,7 +418,7 @@ export const zhCN = {
     previewReferenceAt: '预览参考素材 {index}',
     removeReferenceAt: '删除参考素材 {index}',
     viewAllReferences: '查看全部参考素材',
-    skillMediaRequired: '请先上传要分析的图片或视频。',
+
     reasoning: {
       label: '思考强度',
       effort: '思考强度：{level}',
@@ -497,7 +495,6 @@ export const zhCN = {
     videoFirstLastFrame: '输入文字，描述你想创作的画面内容、运动过程...',
     imageDefault: '上传参考图、输入文字或 @ 主体，描述你想生成的图片。',
     imageDock: '上传参考图、输入文字或 @ 主体...',
-    optimize: '提示词优化',
     preferences: '创作偏好',
     canvasLink: '画布',
     canvasLinkTitle: '开启/关闭画布协作联动',
@@ -518,7 +515,6 @@ export const zhCN = {
   canvas: {
     loading: '正在载入画布',
     nodeMenu: {
-      promptSkills: '提示词 Skill',
       upload: {
         label: '上传',
         description: '支持图片、视频和音频',
@@ -546,13 +542,6 @@ export const zhCN = {
       },
       audio: {
         description: '生成语音、音乐与音效',
-      },
-      optimize: {
-        label: '视频提示词优化',
-      },
-      cover: {
-        label: '封面提示词撰写',
-        description: '根据手机商品图撰写封面标题与绘图提示词',
       },
       compare: {
         label: '对比',

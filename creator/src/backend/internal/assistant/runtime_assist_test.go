@@ -67,7 +67,7 @@ func TestCompressHistorySummarizesOverflow(t *testing.T) {
 }
 
 func TestToolGroupsKeepWriteBarrier(t *testing.T) {
-	groups := toolGroups([]string{"query_asset_library", "list_user_products", "update_plan", "get_workshop_state", "mcp_demo"})
+	groups := toolGroupsWith([]string{"query_asset_library", "list_user_products", "update_plan", "get_workshop_state", "mcp_demo"}, isParallelSafe)
 	if len(groups) != 4 || len(groups[0]) != 2 || groups[1][0] != 2 || groups[2][0] != 3 || groups[3][0] != 4 {
 		t.Fatalf("groups %#v", groups)
 	}
@@ -117,4 +117,8 @@ func TestDirectProductID(t *testing.T) {
 			t.Errorf("%q: got %q %q %v", tc.input, id, platform, ok)
 		}
 	}
+}
+
+func isParallelSafe(name string) bool {
+	return parallelSafe(name, mcpBinding{}, false)
 }

@@ -1,9 +1,9 @@
-import { Empty, Flex, Typography } from 'antd';
+import { Empty, Flex, theme, Typography } from 'antd';
 import React, { useMemo, useState } from 'react';
 
 const { Text } = Typography;
 
-export interface BiFunnelStage {
+interface BiFunnelStage {
   key: string;
   label: string;
   value: number;
@@ -11,7 +11,7 @@ export interface BiFunnelStage {
   subLabel?: string;
 }
 
-export interface BiConversionFunnelProps {
+interface BiConversionFunnelProps {
   stages: BiFunnelStage[];
   emptyText?: string;
   onStageClick?: (stage: BiFunnelStage) => void;
@@ -23,6 +23,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
   emptyText = '暂无漏斗统计数据',
   onStageClick,
 }) => {
+  const { token } = theme.useToken();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const topVal = stages[0]?.value || 0;
   const maxVal = useMemo(
@@ -76,7 +77,9 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
             style={{
               padding: '6px 8px',
               borderRadius: 8,
-              backgroundColor: isHovered ? '#f8fafc' : 'transparent',
+              backgroundColor: isHovered
+                ? token.colorFillQuaternary
+                : 'transparent',
               cursor: onStageClick ? 'pointer' : 'default',
               transition: 'background-color 0.15s ease',
             }}
@@ -108,7 +111,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
                   style={{
                     fontSize: 12.5,
                     fontWeight: 600,
-                    color: '#1e293b',
+                    color: token.colorText,
                     whiteSpace: 'nowrap',
                   }}
                 >
@@ -118,7 +121,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
                   <Text
                     style={{
                       fontSize: 11.5,
-                      color: '#94a3b8',
+                      color: token.colorTextSecondary,
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',
                       textOverflow: 'ellipsis',
@@ -134,8 +137,8 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
                       borderRadius: 4,
                       fontSize: 11,
                       fontWeight: 600,
-                      backgroundColor: '#fef3c7',
-                      color: '#b45309',
+                      backgroundColor: token.gold1,
+                      color: token.gold9,
                       whiteSpace: 'nowrap',
                       flexShrink: 0,
                     }}
@@ -150,7 +153,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
                   style={{
                     fontSize: 13,
                     fontWeight: 700,
-                    color: '#0f172a',
+                    color: token.colorTextHeading,
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
@@ -161,7 +164,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
                     minWidth: 74,
                     textAlign: 'right',
                     fontSize: 11.5,
-                    color: idx === 0 ? '#64748b' : '#475569',
+                    color: token.colorTextSecondary,
                     fontVariantNumeric: 'tabular-nums',
                   }}
                 >
@@ -176,7 +179,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
                   flex: 1,
                   height: 16,
                   borderRadius: 4,
-                  backgroundColor: '#f1f5f9',
+                  backgroundColor: token.colorFillSecondary,
                   display: 'flex',
                   justifyContent: 'center',
                   alignItems: 'center',
@@ -200,7 +203,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
                   width: 54,
                   textAlign: 'right',
                   fontSize: 11.5,
-                  color: '#64748b',
+                  color: token.colorTextSecondary,
                   fontVariantNumeric: 'tabular-nums',
                   flexShrink: 0,
                 }}
@@ -215,7 +218,7 @@ export const BiConversionFunnel: React.FC<BiConversionFunnelProps> = ({
   );
 };
 
-export interface BiDonutSlice {
+interface BiDonutSlice {
   key: string;
   label: string;
   value: number;
@@ -223,7 +226,7 @@ export interface BiDonutSlice {
   extra?: string;
 }
 
-export interface BiDonutChartProps {
+interface BiDonutChartProps {
   slices: BiDonutSlice[];
   centerTitle?: string;
   emptyText?: string;
@@ -237,6 +240,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
   emptyText = '暂无结构分布数据',
   onSliceClick,
 }) => {
+  const { token } = theme.useToken();
   const [activeKey, setActiveKey] = useState<string | null>(null);
 
   const total = useMemo(
@@ -309,7 +313,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
             cy={cy}
             r={radius}
             fill="none"
-            stroke="#f1f5f9"
+            stroke={token.colorFillSecondary}
             strokeWidth={strokeWidth}
           />
           <g transform={`rotate(-90 ${cx} ${cy})`}>
@@ -357,7 +361,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
           <span
             style={{
               fontSize: 11.5,
-              color: '#64748b',
+              color: token.colorTextSecondary,
               lineHeight: '16px',
             }}
           >
@@ -367,7 +371,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
             style={{
               fontSize: 20,
               fontWeight: 700,
-              color: '#0f172a',
+              color: token.colorTextHeading,
               fontVariantNumeric: 'tabular-nums',
               lineHeight: 1.2,
               marginTop: 2,
@@ -382,7 +386,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
               style={{
                 fontSize: 11.5,
                 fontWeight: 600,
-                color: activeSlice.color,
+                color: token.colorTextSecondary,
                 fontVariantNumeric: 'tabular-nums',
                 marginTop: 1,
               }}
@@ -402,7 +406,9 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
               style={{
                 padding: '5px 8px',
                 borderRadius: 6,
-                backgroundColor: isActive ? '#f8fafc' : 'transparent',
+                backgroundColor: isActive
+                  ? token.colorFillQuaternary
+                  : 'transparent',
                 cursor: onSliceClick ? 'pointer' : 'default',
                 transition: 'background-color 0.15s ease',
               }}
@@ -425,13 +431,15 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
                     style={{
                       fontSize: 12.5,
                       fontWeight: 600,
-                      color: '#1e293b',
+                      color: token.colorText,
                     }}
                   >
                     {seg.label}
                   </Text>
                   {seg.extra && (
-                    <Text style={{ fontSize: 11, color: '#94a3b8' }}>
+                    <Text
+                      style={{ fontSize: 11, color: token.colorTextSecondary }}
+                    >
                       {seg.extra}
                     </Text>
                   )}
@@ -441,7 +449,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
                     style={{
                       fontSize: 12.5,
                       fontWeight: 600,
-                      color: '#0f172a',
+                      color: token.colorTextHeading,
                       fontVariantNumeric: 'tabular-nums',
                     }}
                   >
@@ -452,7 +460,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
                       width: 44,
                       textAlign: 'right',
                       fontSize: 11.5,
-                      color: '#64748b',
+                      color: token.colorTextSecondary,
                       fontVariantNumeric: 'tabular-nums',
                     }}
                   >
@@ -466,7 +474,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
                   height: 4,
                   width: '100%',
                   borderRadius: 999,
-                  backgroundColor: '#f1f5f9',
+                  backgroundColor: token.colorFillSecondary,
                   overflow: 'hidden',
                 }}
               >
@@ -487,7 +495,7 @@ export const BiDonutChart: React.FC<BiDonutChartProps> = ({
   );
 };
 
-export interface BiOrgCompareItem {
+interface BiOrgCompareItem {
   key: string;
   name: string;
   primaryValue: number;
@@ -496,7 +504,7 @@ export interface BiOrgCompareItem {
   highlightCount?: number;
 }
 
-export interface BiOrgCompareChartProps {
+interface BiOrgCompareChartProps {
   items: BiOrgCompareItem[];
   primaryLabel?: string;
   secondaryLabel?: string;
@@ -514,6 +522,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
   emptyText = '暂无机构对比数据',
   onItemClick,
 }) => {
+  const { token } = theme.useToken();
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
 
   const primaryTotal = useMemo(
@@ -555,10 +564,10 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                 width: 10,
                 height: 6,
                 borderRadius: 2,
-                backgroundColor: '#3b82f6',
+                backgroundColor: token.blue6,
               }}
             />
-            <Text style={{ fontSize: 12, color: '#475569' }}>
+            <Text style={{ fontSize: 12, color: token.colorTextSecondary }}>
               {primaryLabel}
             </Text>
           </Flex>
@@ -568,15 +577,15 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                 width: 10,
                 height: 6,
                 borderRadius: 2,
-                backgroundColor: '#16a34a',
+                backgroundColor: token.green6,
               }}
             />
-            <Text style={{ fontSize: 12, color: '#475569' }}>
+            <Text style={{ fontSize: 12, color: token.colorTextSecondary }}>
               {secondaryLabel}
             </Text>
           </Flex>
         </Flex>
-        <Text style={{ fontSize: 11.5, color: '#94a3b8' }}>
+        <Text style={{ fontSize: 11.5, color: token.colorTextSecondary }}>
           单条长度按榜首缩放，右侧展示占总盘比重与客户通过率
         </Text>
       </Flex>
@@ -605,8 +614,10 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
               style={{
                 padding: '8px 10px',
                 borderRadius: 8,
-                border: '1px solid #f1f5f9',
-                backgroundColor: isHovered ? '#f8fafc' : '#ffffff',
+                border: `1px solid ${token.colorBorderSecondary}`,
+                backgroundColor: isHovered
+                  ? token.colorFillQuaternary
+                  : token.colorBgContainer,
                 cursor: onItemClick ? 'pointer' : 'default',
                 transition: 'background-color 0.15s ease',
               }}
@@ -620,7 +631,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                   style={{
                     width: 104,
                     fontSize: 13,
-                    color: '#0f172a',
+                    color: token.colorTextHeading,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -637,7 +648,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                         flex: 1,
                         height: 8,
                         borderRadius: 4,
-                        backgroundColor: '#eff6ff',
+                        backgroundColor: token.blue1,
                         overflow: 'hidden',
                       }}
                     >
@@ -646,7 +657,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                           height: '100%',
                           width: `${primaryBar}%`,
                           borderRadius: 4,
-                          backgroundColor: '#3b82f6',
+                          backgroundColor: token.blue6,
                         }}
                       />
                     </div>
@@ -655,7 +666,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                         width: 112,
                         textAlign: 'right',
                         fontSize: 11.5,
-                        color: '#334155',
+                        color: token.colorText,
                         fontVariantNumeric: 'tabular-nums',
                         flexShrink: 0,
                       }}
@@ -671,7 +682,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                         flex: 1,
                         height: 8,
                         borderRadius: 4,
-                        backgroundColor: '#f0fdf4',
+                        backgroundColor: token.green1,
                         overflow: 'hidden',
                       }}
                     >
@@ -680,7 +691,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                           height: '100%',
                           width: `${secondaryBar}%`,
                           borderRadius: 4,
-                          backgroundColor: '#16a34a',
+                          backgroundColor: token.green6,
                         }}
                       />
                     </div>
@@ -689,7 +700,7 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                         width: 112,
                         textAlign: 'right',
                         fontSize: 11.5,
-                        color: '#15803d',
+                        color: token.green8,
                         fontWeight: 600,
                         fontVariantNumeric: 'tabular-nums',
                         flexShrink: 0,
@@ -708,7 +719,9 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                   style={{ width: 176, flexShrink: 0 }}
                 >
                   <div style={{ textAlign: 'right' }}>
-                    <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                    <div
+                      style={{ fontSize: 11, color: token.colorTextSecondary }}
+                    >
                       客户通过率
                     </div>
                     <div
@@ -717,10 +730,10 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                         fontWeight: 700,
                         color:
                           item.passRate >= 30
-                            ? '#15803d'
+                            ? token.green8
                             : item.passRate >= 15
-                              ? '#1d4ed8'
-                              : '#475569',
+                              ? token.blue8
+                              : token.colorTextSecondary,
                         fontVariantNumeric: 'tabular-nums',
                       }}
                     >
@@ -729,14 +742,19 @@ export const BiOrgCompareChart: React.FC<BiOrgCompareChartProps> = ({
                   </div>
                   {item.highlightCount !== undefined && (
                     <div style={{ textAlign: 'right', minWidth: 64 }}>
-                      <div style={{ fontSize: 11, color: '#94a3b8' }}>
+                      <div
+                        style={{
+                          fontSize: 11,
+                          color: token.colorTextSecondary,
+                        }}
+                      >
                         {highlightLabel}
                       </div>
                       <div
                         style={{
                           fontSize: 13.5,
                           fontWeight: 700,
-                          color: '#0f172a',
+                          color: token.colorTextHeading,
                           fontVariantNumeric: 'tabular-nums',
                         }}
                       >

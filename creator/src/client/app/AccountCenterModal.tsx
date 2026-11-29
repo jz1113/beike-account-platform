@@ -107,7 +107,7 @@ export function AccountCenterModal({
               type="button"
               onClick={() => {
                 onClose();
-                openAuthModal('login');
+                openAuthModal();
               }}
               className="inline-flex h-9 items-center rounded-lg bg-[#1677ff] px-5 text-xs font-medium text-white hover:bg-[#1668dc]"
             >
@@ -202,7 +202,7 @@ export function AccountCenterModal({
                     onPasswordChanged={async () => {
                       onClose();
                       await signOut();
-                      openAuthModal('login');
+                      openAuthModal();
                     }}
                     onCancel={() => setSubMode('view')}
                   />

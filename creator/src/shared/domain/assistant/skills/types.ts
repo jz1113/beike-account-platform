@@ -78,7 +78,7 @@ export interface AssistantSkill {
   version?: string;
   createdAt?: number;
   updatedAt?: number;
-  /** 中文展示名称（如：Seedance 2.5 官方提示词） */
+  /** 中文展示名称（如：人物三视图） */
   displayName?: string;
   /** 技能陈列分组名称（如：视觉反推与图像生成） */
   category?: string;

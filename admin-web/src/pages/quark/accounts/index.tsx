@@ -31,6 +31,7 @@ import {
   Drawer,
   Empty,
   Flex,
+  type GlobalToken,
   Input,
   Modal,
   Pagination,
@@ -45,11 +46,13 @@ import {
   Tooltip,
   Typography,
   Upload,
+  theme,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { downloadWithAuth, novelApi } from '@/services/novel/api';
+import { downloadWithAuth } from '@/services/manage/transport';
+import { quarkApi } from '@/services/manage/quark';
 import type {
   CustomerRatingEdit,
   QuarkAccount,
@@ -57,8 +60,8 @@ import type {
   QuarkImportBatch,
   QuarkReviewLog,
   QuarkSourceRow,
-} from '@/services/novel/types';
-import { QuarkPillTrack } from '../components/QuarkPillTrack';
+} from '@/services/manage/types';
+import { FilterTabs } from '@/components/FilterTabs';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -107,133 +110,81 @@ const VALID_TRACKS: ReviewTrackKey[] = [
   'customer_approved',
 ];
 
-// 等级徽标色走 CSS 变量（global.less 中为 :root / html.dark 分别定义），
-// 深色模式下使用低饱和半透明底 + 高亮文字以保证对比度；var() 第二参数为浅色兜底
-const LEVEL_COLOR_MAP: Record<
-  string,
-  { bg: string; color: string; border: string }
-> = {
-  S: {
-    bg: 'var(--quark-level-s-bg, #fffbeb)',
-    color: 'var(--quark-level-s-color, #b45309)',
-    border: 'var(--quark-level-s-border, #fcd34d)',
-  },
-  A: {
-    bg: 'var(--quark-level-a-bg, #eff6ff)',
-    color: 'var(--quark-level-a-color, #1d4ed8)',
-    border: 'var(--quark-level-a-border, #93c5fd)',
-  },
-  B: {
-    bg: 'var(--quark-level-b-bg, #ecfdf5)',
-    color: 'var(--quark-level-b-color, #047857)',
-    border: 'var(--quark-level-b-border, #6ee7b7)',
-  },
-  C: {
-    bg: 'var(--quark-level-c-bg, #f8fafc)',
-    color: 'var(--quark-level-c-color, #475569)',
-    border: 'var(--quark-level-c-border, #cbd5e1)',
-  },
-  D: {
-    bg: 'var(--quark-level-d-bg, #fef2f2)',
-    color: 'var(--quark-level-d-color, #b91c1c)',
-    border: 'var(--quark-level-d-border, #fca5a5)',
-  },
+type AccountTone =
+  | 'neutral'
+  | 'red'
+  | 'green'
+  | 'gold'
+  | 'blue'
+  | 'purple'
+  | 'orange'
+  | 'magenta'
+  | 'cyan';
+type AccountFlow = { label: string; tone: AccountTone };
+const LEVEL_TONES: Record<string, AccountTone> = {
+  S: 'gold',
+  A: 'blue',
+  B: 'green',
+  C: 'neutral',
+  D: 'red',
 };
+const ORG_TONES = [
+  'blue',
+  'green',
+  'purple',
+  'orange',
+  'magenta',
+  'cyan',
+] as const;
 
-const ORG_TONE_COLORS = [
-  { bg: '#eff6ff', color: '#1d4ed8', border: '#bfdbfe' },
-  { bg: '#ecfdf5', color: '#047857', border: '#a7f3d0' },
-  { bg: '#f5f3ff', color: '#6d28d9', border: '#ddd6fe' },
-  { bg: '#fff7ed', color: '#c2410c', border: '#fed7aa' },
-  { bg: '#fdf2f8', color: '#be185d', border: '#fbcfe8' },
-  { bg: '#ecfeff', color: '#0e7490', border: '#a5f3fc' },
-];
-
-function getBeikeFlow(acc: QuarkAccount): {
-  label: string;
-  bg: string;
-  color: string;
-  border: string;
-} {
-  if (acc.reviewState === 'REJECTED' || acc.status === 'REJECTED') {
+function accountToneStyle(tone: AccountTone, token: GlobalToken) {
+  if (tone === 'neutral') {
     return {
-      label: '内审 不通过',
-      bg: '#fef2f2',
-      color: '#dc2626',
-      border: '#fecaca',
-    };
-  }
-  if (acc.reviewState === 'APPROVED') {
-    return {
-      label: '内审 通过',
-      bg: '#ecfdf5',
-      color: '#059669',
-      border: '#a7f3d0',
+      background: token.colorFillTertiary,
+      color: token.colorTextSecondary,
+      borderColor: token.colorBorder,
+      transition: 'none',
     };
   }
   return {
-    label: '内审 待终审',
-    bg: '#fffbeb',
-    color: '#d97706',
-    border: '#fde68a',
+    background: token[`${tone}1`],
+    color: token[`${tone}9`],
+    borderColor: token[`${tone}3`],
+    transition: 'none',
   };
 }
 
-function getCustomerFlow(acc: QuarkAccount): {
-  label: string;
-  bg: string;
-  color: string;
-  border: string;
-} {
+function getBeikeFlow(acc: QuarkAccount): AccountFlow {
   if (acc.reviewState === 'REJECTED' || acc.status === 'REJECTED') {
-    return {
-      label: '未进入交付',
-      bg: '#f8fafc',
-      color: '#94a3b8',
-      border: '#e2e8f0',
-    };
+    return { label: '内审 不通过', tone: 'red' };
+  }
+  if (acc.reviewState === 'APPROVED') {
+    return { label: '内审 通过', tone: 'green' };
+  }
+  return { label: '内审 待终审', tone: 'gold' };
+}
+
+function getCustomerFlow(acc: QuarkAccount): AccountFlow {
+  if (acc.reviewState === 'REJECTED' || acc.status === 'REJECTED') {
+    return { label: '未进入交付', tone: 'neutral' };
   }
   if (acc.customerAuditStatus === '审核通过') {
-    return {
-      label: '客户 通过',
-      bg: '#ecfdf5',
-      color: '#059669',
-      border: '#a7f3d0',
-    };
+    return { label: '客户 通过', tone: 'green' };
   }
   if (acc.customerAuditStatus === '审核不通过') {
-    return {
-      label: '客户 驳回',
-      bg: '#fef2f2',
-      color: '#dc2626',
-      border: '#fecaca',
-    };
+    return { label: '客户 驳回', tone: 'red' };
   }
   if (acc.customerAuditStatus === '待审核') {
-    return {
-      label: '客户 待审核',
-      bg: '#fffbeb',
-      color: '#d97706',
-      border: '#fde68a',
-    };
+    return { label: '客户 待审核', tone: 'gold' };
   }
   if (acc.distributeTime || acc.status === 'EXPORTED') {
-    return {
-      label: '客户 已交付',
-      bg: '#eff6ff',
-      color: '#2563eb',
-      border: '#bfdbfe',
-    };
+    return { label: '客户 已交付', tone: 'blue' };
   }
-  return {
-    label: '客户 待交付',
-    bg: '#f8fafc',
-    color: '#64748b',
-    border: '#e2e8f0',
-  };
+  return { label: '客户 待交付', tone: 'neutral' };
 }
 
 const QuarkAccountsPage: React.FC = () => {
+  const { token } = theme.useToken();
   const { message } = App.useApp();
   const access = useAccess();
   const queryClient = useQueryClient();
@@ -314,7 +265,7 @@ const QuarkAccountsPage: React.FC = () => {
 
   const { data: exportBatches = [], isLoading: exportsLoading } = useQuery({
     queryKey: ['quark-delivery-exports'],
-    queryFn: () => novelApi.listDeliveryExports(),
+    queryFn: () => quarkApi.listDeliveryExports(),
     enabled:
       deliveryDrawerOpen &&
       hubTab === 'exports' &&
@@ -325,7 +276,7 @@ const QuarkAccountsPage: React.FC = () => {
     useQuery({
       queryKey: ['quark-imports-supplier', orgFilter],
       queryFn: () =>
-        novelApi.listQuarkImports({
+        quarkApi.listQuarkImports({
           orgId: !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
           kind: 'SUPPLIER',
         }),
@@ -342,7 +293,7 @@ const QuarkAccountsPage: React.FC = () => {
       logsPageSize,
     ],
     queryFn: () =>
-      novelApi.listQuarkReviewLogsPaged({
+      quarkApi.listQuarkReviewLogsPaged({
         orgId: !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
         decision: logsDecision || undefined,
         keyword: logsKeyword || undefined,
@@ -355,12 +306,12 @@ const QuarkAccountsPage: React.FC = () => {
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['quark-orgs'],
-    queryFn: () => novelApi.listQuarkOrgs(),
+    queryFn: () => quarkApi.listQuarkOrgs(),
   });
 
   const { data: groups = [] } = useQuery({
     queryKey: ['quark-groups'],
-    queryFn: () => novelApi.listQuarkGroups(),
+    queryFn: () => quarkApi.listQuarkGroups(),
   });
 
   const supplierOrgs = useMemo(
@@ -369,17 +320,17 @@ const QuarkAccountsPage: React.FC = () => {
   );
 
   const { data: summary } = useQuery({
-    queryKey: ['quark-accounts-summary', orgFilter],
+    queryKey: ['quark-accounts-summary', 'tracks', orgFilter],
     queryFn: () =>
-      novelApi.getQuarkAccountSummary(
+      quarkApi.getQuarkAccountTracks(
         !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
       ),
     placeholderData: keepPreviousData,
   });
 
   const { data: globalSummary } = useQuery({
-    queryKey: ['quark-accounts-summary', 0],
-    queryFn: () => novelApi.getQuarkAccountSummary(undefined),
+    queryKey: ['quark-accounts-summary', 'tracks', 0],
+    queryFn: () => quarkApi.getQuarkAccountTracks(undefined),
     enabled:
       deliveryDrawerOpen &&
       hubTab === 'exports' &&
@@ -412,7 +363,7 @@ const QuarkAccountsPage: React.FC = () => {
       pageSize,
     ],
     queryFn: () =>
-      novelApi.listQuarkAccounts({
+      quarkApi.listQuarkAccounts({
         reviewFilter: track === 'all' ? undefined : track,
         customerLevel: customerLevel || undefined,
         keyword: appliedKeyword || undefined,
@@ -436,7 +387,7 @@ const QuarkAccountsPage: React.FC = () => {
       rowsPageSize,
     ],
     queryFn: () =>
-      novelApi.listQuarkImportRowsPaged(rowsDrawerBatch?.id || 0, {
+      quarkApi.listQuarkImportRowsPaged(rowsDrawerBatch?.id || 0, {
         page: rowsPage,
         pageSize: rowsPageSize,
       }),
@@ -448,7 +399,7 @@ const QuarkAccountsPage: React.FC = () => {
 
   const { data: ratingHistory = [], isLoading: historyLoading } = useQuery({
     queryKey: ['quark-rating-history', historyTarget?.id],
-    queryFn: () => novelApi.listCustomerRatingHistory(historyTarget?.id || 0),
+    queryFn: () => quarkApi.listCustomerRatingHistory(historyTarget?.id || 0),
     enabled: Boolean(historyTarget?.id),
   });
 
@@ -469,7 +420,7 @@ const QuarkAccountsPage: React.FC = () => {
   const handleRevertFromHub = async (accountId: number) => {
     setRevertingAccountId(accountId);
     try {
-      await novelApi.revertReviewAccount(accountId);
+      await quarkApi.revertReviewAccount(accountId);
       message.success('已将该账号撤回至待终审队列');
       await refreshAll();
     } finally {
@@ -509,13 +460,15 @@ const QuarkAccountsPage: React.FC = () => {
   const renderAccountCard = (acc: QuarkAccount) => {
     const beike = getBeikeFlow(acc);
     const cust = getCustomerFlow(acc);
-    const tone =
-      ORG_TONE_COLORS[Math.abs(acc.orgId || 0) % ORG_TONE_COLORS.length];
+    const orgTone = ORG_TONES[Math.abs(acc.orgId || 0) % ORG_TONES.length];
     const lvlLetter = (acc.customerLevel || '')
       .trim()
       .slice(0, 1)
       .toUpperCase();
-    const lvlStyle = LEVEL_COLOR_MAP[lvlLetter] || LEVEL_COLOR_MAP.C;
+    const lvlStyle = accountToneStyle(
+      LEVEL_TONES[lvlLetter] || 'neutral',
+      token,
+    );
     const hasCustResult = Boolean(
       acc.customerLevel ||
         (acc.customerRejectReason && acc.customerRejectReason !== '-') ||
@@ -539,7 +492,7 @@ const QuarkAccountsPage: React.FC = () => {
         style={{
           height: '100%',
           borderRadius: 12,
-          borderColor: '#e2e8f0',
+          borderColor: token.colorBorderSecondary,
         }}
       >
         {/* 1. 顶部：平台图标 + 昵称/ID/提报人 + 机构徽章 */}
@@ -577,11 +530,19 @@ const QuarkAccountsPage: React.FC = () => {
               <Flex
                 align="center"
                 gap={6}
-                style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}
+                style={{
+                  fontSize: 12,
+                  color: token.colorTextSecondary,
+                  marginTop: 2,
+                }}
               >
                 <Text
                   ellipsis={{ tooltip: acc.accountId }}
-                  style={{ fontSize: 12, color: '#64748b', maxWidth: 155 }}
+                  style={{
+                    fontSize: 12,
+                    color: token.colorTextSecondary,
+                    maxWidth: 155,
+                  }}
                 >
                   ID {acc.accountId}
                 </Text>
@@ -600,7 +561,7 @@ const QuarkAccountsPage: React.FC = () => {
                   style={{
                     display: 'block',
                     fontSize: 11.5,
-                    color: '#94a3b8',
+                    color: token.colorTextSecondary,
                     marginTop: 2,
                   }}
                 >
@@ -619,14 +580,13 @@ const QuarkAccountsPage: React.FC = () => {
                 borderRadius: 999,
                 fontSize: 11.5,
                 fontWeight: 600,
-                background: tone.bg,
-                color: tone.color,
-                border: `1px solid ${tone.border}`,
+                border: '1px solid',
+                ...accountToneStyle(orgTone, token),
               }}
             >
               {acc.orgName || '自营'}
             </span>
-            <span style={{ fontSize: 11, color: '#94a3b8' }}>
+            <span style={{ fontSize: 11, color: token.colorTextSecondary }}>
               {dayjs(acc.importedAt || acc.createdAt).format('MM-DD HH:mm')}
             </span>
           </Flex>
@@ -640,7 +600,7 @@ const QuarkAccountsPage: React.FC = () => {
             margin: '12px 0',
             padding: '6px 10px',
             borderRadius: 8,
-            background: '#f8fafc',
+            background: token.colorFillQuaternary,
           }}
         >
           <Tooltip
@@ -656,9 +616,8 @@ const QuarkAccountsPage: React.FC = () => {
                 borderRadius: 999,
                 fontSize: 12,
                 fontWeight: 600,
-                background: beike.bg,
-                color: beike.color,
-                border: `1px solid ${beike.border}`,
+                border: '1px solid',
+                ...accountToneStyle(beike.tone, token),
               }}
             >
               {beike.label}
@@ -668,7 +627,7 @@ const QuarkAccountsPage: React.FC = () => {
             style={{
               flex: 1,
               height: 1,
-              background: '#cbd5e1',
+              background: token.colorBorder,
             }}
           />
           <span
@@ -677,9 +636,8 @@ const QuarkAccountsPage: React.FC = () => {
               borderRadius: 999,
               fontSize: 12,
               fontWeight: 600,
-              background: cust.bg,
-              color: cust.color,
-              border: `1px solid ${cust.border}`,
+              border: '1px solid',
+              ...accountToneStyle(cust.tone, token),
             }}
           >
             {cust.label}
@@ -691,23 +649,39 @@ const QuarkAccountsPage: React.FC = () => {
           <Row
             gutter={8}
             style={{
-              background: '#f8fafc',
+              background: token.colorFillQuaternary,
               borderRadius: 8,
               padding: '8px 10px',
               marginBottom: 10,
             }}
           >
             <Col span={12}>
-              <div style={{ fontSize: 11.5, color: '#64748b' }}>粉丝量</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: 11.5, color: token.colorTextSecondary }}>
+                粉丝量
+              </div>
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: token.colorText,
+                }}
+              >
                 {acc.followers !== undefined
                   ? acc.followers.toLocaleString()
                   : '—'}
               </div>
             </Col>
             <Col span={12}>
-              <div style={{ fontSize: 11.5, color: '#64748b' }}>作品数</div>
-              <div style={{ fontSize: 15, fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: 11.5, color: token.colorTextSecondary }}>
+                作品数
+              </div>
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 700,
+                  color: token.colorText,
+                }}
+              >
                 {acc.works?.trim() || '—'}
               </div>
             </Col>
@@ -718,8 +692,8 @@ const QuarkAccountsPage: React.FC = () => {
               style={{
                 padding: '6px 10px',
                 borderRadius: 8,
-                background: '#fef2f2',
-                color: '#b91c1c',
+                background: token.red1,
+                color: token.red8,
                 fontSize: 12,
               }}
             >
@@ -730,8 +704,8 @@ const QuarkAccountsPage: React.FC = () => {
               style={{
                 padding: '7px 10px',
                 borderRadius: 8,
-                background: lvlStyle.bg,
-                border: `1px solid ${lvlStyle.border}`,
+                background: lvlStyle.background,
+                border: `1px solid ${lvlStyle.borderColor}`,
                 fontSize: 12,
               }}
             >
@@ -777,7 +751,7 @@ const QuarkAccountsPage: React.FC = () => {
                   ellipsis={{ tooltip: acc.customerRejectReason }}
                   style={{
                     display: 'block',
-                    color: '#b91c1c',
+                    color: token.red8,
                     fontSize: 12,
                     marginTop: 4,
                   }}
@@ -790,7 +764,7 @@ const QuarkAccountsPage: React.FC = () => {
                   ellipsis={{ tooltip: acc.customerNote }}
                   style={{
                     display: 'block',
-                    color: '#475569',
+                    color: token.colorTextSecondary,
                     fontSize: 12,
                     marginTop: 2,
                   }}
@@ -805,7 +779,7 @@ const QuarkAccountsPage: React.FC = () => {
               align="center"
               style={{ minHeight: 24 }}
             >
-              <span style={{ fontSize: 12, color: '#94a3b8' }}>
+              <span style={{ fontSize: 12, color: token.colorTextSecondary }}>
                 {acc.status === 'EXPORTED'
                   ? '已交付客户，待评级回执'
                   : '待内审通过后交付'}
@@ -829,11 +803,11 @@ const QuarkAccountsPage: React.FC = () => {
           style={{
             marginTop: 12,
             paddingTop: 10,
-            borderTop: '1px solid #f1f5f9',
+            borderTop: `1px solid ${token.colorSplit}`,
             fontSize: 12,
           }}
         >
-          <span style={{ color: '#64748b' }}>
+          <span style={{ color: token.colorTextSecondary }}>
             {acc.distributeTime
               ? `分发 ${acc.distributeTime}`
               : `提报 ${dayjs(acc.importedAt || acc.createdAt).format('YYYY-MM-DD')}`}
@@ -869,9 +843,9 @@ const QuarkAccountsPage: React.FC = () => {
               <span>
                 工作簿「{latestBatch.filename}」处理完成：总计{' '}
                 <b>{latestBatch.total}</b> 行，成功入库{' '}
-                <b style={{ color: '#16a34a' }}>{latestBatch.accepted}</b>{' '}
+                <b style={{ color: token.green8 }}>{latestBatch.accepted}</b>{' '}
                 条，重复拦截 <b>{latestBatch.duplicates}</b> 条，格式/门槛未通过{' '}
-                <b style={{ color: '#dc2626' }}>{latestBatch.rejected}</b> 条。
+                <b style={{ color: token.red8 }}>{latestBatch.rejected}</b> 条。
               </span>
               <Space>
                 <Button
@@ -916,7 +890,7 @@ const QuarkAccountsPage: React.FC = () => {
           gap={12}
           style={{ marginBottom: 12 }}
         >
-          <QuarkPillTrack<ReviewTrackKey>
+          <FilterTabs<ReviewTrackKey>
             value={track}
             showCounts={showTrackCounts}
             items={TRACK_ITEMS.map((it) => ({
@@ -964,7 +938,7 @@ const QuarkAccountsPage: React.FC = () => {
                   height: 36,
                   borderRadius: 9,
                 }}
-                onClick={() => history.push('/ali/quark/review')}
+                onClick={() => history.push('/quark/review')}
               >
                 终审
                 {summary?.pendingReview !== undefined && (
@@ -973,8 +947,8 @@ const QuarkAccountsPage: React.FC = () => {
                     overflowCount={9999}
                     style={{
                       marginLeft: 6,
-                      backgroundColor: '#ffffff',
-                      color: '#1677ff',
+                      backgroundColor: token.colorBgContainer,
+                      color: token.blue8,
                       fontWeight: 700,
                     }}
                   />
@@ -1002,9 +976,9 @@ const QuarkAccountsPage: React.FC = () => {
                       overflowCount={9999}
                       style={{
                         marginLeft: 6,
-                        backgroundColor: '#ecfdf5',
-                        color: '#047857',
-                        borderColor: '#a7f3d0',
+                        backgroundColor: token.green1,
+                        color: token.green8,
+                        borderColor: token.green3,
                         fontWeight: 700,
                       }}
                     />
@@ -1014,7 +988,7 @@ const QuarkAccountsPage: React.FC = () => {
             {access.canQuarkInternalAudit && (
               <Button
                 style={{ height: 36, borderRadius: 9 }}
-                onClick={() => history.push('/ali/quark/distribution')}
+                onClick={() => history.push('/quark/distribution')}
               >
                 客户评级校准
               </Button>
@@ -1027,7 +1001,7 @@ const QuarkAccountsPage: React.FC = () => {
           align="center"
           wrap
           gap={8}
-          style={{ paddingTop: 12, borderTop: '1px solid #f1f5f9' }}
+          style={{ paddingTop: 12, borderTop: `1px solid ${token.colorSplit}` }}
         >
           <Space wrap size={6}>
             {!access.isSupplier && (
@@ -1115,7 +1089,9 @@ const QuarkAccountsPage: React.FC = () => {
                 style={{ width: 162, height: 36 }}
                 allowClear
                 placeholder="昵称 / ID / 提报人"
-                prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                prefix={
+                  <SearchOutlined style={{ color: token.colorTextSecondary }} />
+                }
                 value={keyword}
                 onChange={(e) => {
                   const val = e.target.value;
@@ -1294,7 +1270,9 @@ const QuarkAccountsPage: React.FC = () => {
                 render: (_, r) => (
                   <div>
                     <Text strong>{r.nickname}</Text>
-                    <div style={{ fontSize: 12, color: '#64748b' }}>
+                    <div
+                      style={{ fontSize: 12, color: token.colorTextSecondary }}
+                    >
                       ID: {r.accountId}{' '}
                       <CopyOutlined
                         style={{ cursor: 'pointer' }}
@@ -1331,15 +1309,7 @@ const QuarkAccountsPage: React.FC = () => {
                 render: (_, r) => {
                   const b = getBeikeFlow(r);
                   return (
-                    <Tag
-                      style={{
-                        color: b.color,
-                        borderColor: b.border,
-                        background: b.bg,
-                      }}
-                    >
-                      {b.label}
-                    </Tag>
+                    <Tag style={accountToneStyle(b.tone, token)}>{b.label}</Tag>
                   );
                 },
               },
@@ -1350,17 +1320,20 @@ const QuarkAccountsPage: React.FC = () => {
                   const c = getCustomerFlow(r);
                   return (
                     <Space size={4}>
-                      <Tag
-                        style={{
-                          color: c.color,
-                          borderColor: c.border,
-                          background: c.bg,
-                        }}
-                      >
+                      <Tag style={accountToneStyle(c.tone, token)}>
                         {c.label}
                       </Tag>
                       {r.customerLevel && (
-                        <Tag color="purple">{r.customerLevel}</Tag>
+                        <Tag
+                          style={accountToneStyle(
+                            LEVEL_TONES[
+                              r.customerLevel.trim().charAt(0).toUpperCase()
+                            ] || 'neutral',
+                            token,
+                          )}
+                        >
+                          {r.customerLevel}
+                        </Tag>
                       )}
                     </Space>
                   );
@@ -1424,7 +1397,7 @@ const QuarkAccountsPage: React.FC = () => {
             message.warning('请先选择有效的外部供应商机构');
             return false;
           }
-          await novelApi.submitSingleQuarkAccount({
+          await quarkApi.submitSingleQuarkAccount({
             ...values,
             submitDate: dayjs().format('YYYY-MM-DD'),
           });
@@ -1530,7 +1503,7 @@ const QuarkAccountsPage: React.FC = () => {
           }
           setUploading(true);
           try {
-            const batch = await novelApi.uploadQuarkAccountsWorkbook({
+            const batch = await quarkApi.uploadQuarkAccountsWorkbook({
               file: batchFile,
               kind: 'SUPPLIER',
               orgId: batchOrgId,
@@ -1723,7 +1696,7 @@ const QuarkAccountsPage: React.FC = () => {
         }
         onFinish={async (values) => {
           if (!ratingTarget) return false;
-          await novelApi.saveCustomerRatingManual(ratingTarget.id, values);
+          await quarkApi.saveCustomerRatingManual(ratingTarget.id, values);
           message.success('客户评级修正已保存并记入审计轨迹');
           setRatingTarget(null);
           await refreshAll();
@@ -1841,7 +1814,7 @@ const QuarkAccountsPage: React.FC = () => {
         size="large"
       >
         <div style={{ marginBottom: 14 }}>
-          <QuarkPillTrack<'imports' | 'exports' | 'reviews'>
+          <FilterTabs<'imports' | 'exports' | 'reviews'>
             nowrap
             value={hubTab}
             showCounts={false}
@@ -1905,7 +1878,12 @@ const QuarkAccountsPage: React.FC = () => {
                       <Text strong style={{ fontSize: 13 }}>
                         {r.filename}
                       </Text>
-                      <div style={{ fontSize: 12, color: '#64748b' }}>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: token.colorTextSecondary,
+                        }}
+                      >
                         {r.orgName || '-'} ·{' '}
                         {dayjs(r.createdAt).format('MM-DD HH:mm')}
                       </div>
@@ -1945,7 +1923,7 @@ const QuarkAccountsPage: React.FC = () => {
                       </a>
                       {r.rejected + r.duplicates > 0 && (
                         <a
-                          style={{ color: '#dc2626' }}
+                          style={{ color: token.red8 }}
                           onClick={() =>
                             void downloadWithAuth(
                               `/api/quark/rejections.xlsx?batchId=${r.id}`,
@@ -2059,7 +2037,12 @@ const QuarkAccountsPage: React.FC = () => {
                       <PlatformLogo platform={r.platform} size={22} />
                       <div style={{ minWidth: 0 }}>
                         <Text strong>{r.nickname}</Text>
-                        <div style={{ fontSize: 12, color: '#64748b' }}>
+                        <div
+                          style={{
+                            fontSize: 12,
+                            color: token.colorTextSecondary,
+                          }}
+                        >
                           {r.platform} · {r.orgName || '-'}
                         </div>
                       </div>
@@ -2149,8 +2132,8 @@ const QuarkAccountsPage: React.FC = () => {
                   style={{
                     marginBottom: 16,
                     borderRadius: 10,
-                    background: '#f8fafc',
-                    borderColor: '#e2e8f0',
+                    background: token.colorFillQuaternary,
+                    borderColor: token.colorBorderSecondary,
                   }}
                 >
                   <Flex vertical gap={10}>
@@ -2158,13 +2141,15 @@ const QuarkAccountsPage: React.FC = () => {
                       <div>
                         <Text
                           strong
-                          style={{ fontSize: 13.5, color: '#0f172a' }}
+                          style={{ fontSize: 13.5, color: token.colorText }}
                         >
                           当前全平台待交付汇总池：
                           <span
                             style={{
                               color:
-                                globalReadyCount > 0 ? '#059669' : '#64748b',
+                                globalReadyCount > 0
+                                  ? token.green8
+                                  : token.colorTextSecondary,
                               marginLeft: 4,
                             }}
                           >
@@ -2174,7 +2159,7 @@ const QuarkAccountsPage: React.FC = () => {
                         <div
                           style={{
                             fontSize: 12,
-                            color: '#64748b',
+                            color: token.colorTextSecondary,
                             marginTop: 2,
                           }}
                         >
@@ -2187,7 +2172,7 @@ const QuarkAccountsPage: React.FC = () => {
                           type="link"
                           onClick={() => {
                             setDeliveryDrawerOpen(false);
-                            history.push('/ali/quark/review');
+                            history.push('/quark/review');
                           }}
                         >
                           去终审 ({globalPendingCount}) →
@@ -2200,7 +2185,10 @@ const QuarkAccountsPage: React.FC = () => {
                       align="center"
                       wrap
                       gap={12}
-                      style={{ paddingTop: 8, borderTop: '1px solid #e2e8f0' }}
+                      style={{
+                        paddingTop: 8,
+                        borderTop: `1px solid ${token.colorBorderSecondary}`,
+                      }}
                     >
                       <Checkbox
                         checked={autoConfirmDelivery}
@@ -2216,7 +2204,7 @@ const QuarkAccountsPage: React.FC = () => {
                           size="small"
                           onClick={() => {
                             setDeliveryDrawerOpen(false);
-                            history.push('/ali/quark/distribution');
+                            history.push('/quark/distribution');
                           }}
                         >
                           前往客户评级校准 →
@@ -2228,7 +2216,7 @@ const QuarkAccountsPage: React.FC = () => {
                           onClick={async () => {
                             setDeliveryExportBusy(true);
                             try {
-                              const batch = await novelApi.createDeliveryExport(
+                              const batch = await quarkApi.createDeliveryExport(
                                 {
                                   autoConfirm: autoConfirmDelivery,
                                   requestKey: deliveryRequestKey,
@@ -2299,7 +2287,7 @@ const QuarkAccountsPage: React.FC = () => {
                   width: 84,
                   align: 'right',
                   render: (v: number) => (
-                    <b style={{ color: '#059669' }}>{v.toLocaleString()}</b>
+                    <b style={{ color: token.green8 }}>{v.toLocaleString()}</b>
                   ),
                 },
                 {
@@ -2348,9 +2336,9 @@ const QuarkAccountsPage: React.FC = () => {
                       )}
                       {!r.autoConfirm && r.accepted > 0 && (
                         <a
-                          style={{ color: '#059669' }}
+                          style={{ color: token.green8 }}
                           onClick={async () => {
-                            await novelApi.confirmDeliveryExport(r.id);
+                            await quarkApi.confirmDeliveryExport(r.id);
                             message.success(`批次 #${r.id} 已确认锁键`);
                             await queryClient.invalidateQueries({
                               queryKey: ['quark-delivery-exports'],

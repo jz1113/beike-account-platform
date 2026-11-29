@@ -35,6 +35,7 @@ afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); configureBrowserRun
 import { getUsageLogs, getUsageSummary } from '@client/shared/utils/usageTracker';
 
 const task: GenerationTask = { id: 'agent-task-current', batchId: 'agent-batch', sessionId: 'session-a', mediaType: 'agent', title: '生成', prompt: '把上面的这些视频全部生成', model: 'gpt-6.1-sol', size: '-', quality: 'high', status: 'IN_PROGRESS', progress: '0%', useReferenceImage: false, createdAt: 2 };
+const customSkill = { id: 'custom-review', name: '素材审校', description: '核对素材', prompt: '使用当前用户的检查清单核对素材。' };
 const action = { action: 'generate_batch', sourceId: 'source-a', entryIds: ['entry-1'], operationId: 'operation-a' };
 const completed = { type: 'item/toolCall/completed', itemId: 'tool-a', name: 'trigger_generate_batch', status: 'done', action };
 const reply = [{ type: 'item/started', kind: 'agentMessage', itemId: 'reply' }, { type: 'item/agentMessage/completed', itemId: 'reply', content: '已请求提交，请在清单查看进度。' }, { type: 'turn/completed' }];
@@ -56,12 +57,12 @@ beforeEach(() => {
 });
 
 describe('Agent batch action stream integration', () => {
-  it.each(['beike-prompt-extraction', 'beike-cinematic-storyboard', 'beike-character-three-view', 'beike-ugc-product-sales'])('sends selected creation skill %s to the real runtime composer', async id => {
+  it('将人物三视图交给实际运行时', async () => {
+    const id = 'beike-character-three-view';
     const skill = getBuiltinAssistantSkill(id)!;
     expect(skill).toBeDefined();
     mocks.events = reply;
-    const referenceImages = id === 'beike-prompt-extraction' ? ['/storage/local/assistant-attachments/sample.png'] : [];
-    await submitAgentTask({ ...task, prompt: '按照选用技能处理本次素材', referenceImages,
+    await submitAgentTask({ ...task, prompt: '按照角色文字设定制作三视图',
       agentRequest: { skill: composeSkillRuntime(skill), reasoningEffort: 'low' } }, vi.fn());
     const body = JSON.parse(mocks.fetch.mock.calls[0][1].body);
     expect(body.skillId).toBe(id);
@@ -158,7 +159,7 @@ describe('Agent batch action stream integration', () => {
     const reference = (id: string) => `/storage/local/assistant-attachments/${id}.webm`;
     const old = { ...task, id: 'older', createdAt: 1, status: 'SUCCESS' as const, prompt: '第一段素材', referenceImages: [reference('old')] };
     const original = { ...task, prompt: '对比这段新视频和上一轮的视频', referenceImages: [reference('current')],
-      modelRouteKey: 'fixture-chat', agentRequest: { skill: composeSkillRuntime(getBuiltinAssistantSkill('beike-prompt-extraction')!), reasoningEffort: 'medium' as const } };
+      modelRouteKey: 'fixture-chat', agentRequest: { skill: composeSkillRuntime(customSkill), reasoningEffort: 'medium' as const } };
     mocks.state.sessions = [{ id: 'session-a', tasks: [old, original] }];
     mocks.fetch.mockResolvedValueOnce({ ok: false, status: 422, text: async () => '{"error":"本轮失败"}' });
     await submitAgentTask(original, (_id, patch) => { Object.assign(original, patch); });
@@ -172,7 +173,7 @@ describe('Agent batch action stream integration', () => {
     const [first, second] = mocks.fetch.mock.calls.map(([, init]) => JSON.parse(init.body));
     expect(first.messages.at(-1).attachments.map(({ url, mentionName }: { url: string; mentionName: string }) => [url, mentionName]))
       .toEqual([[reference('current'), '附件1'], [reference('old'), '附件2']]);
-    expect(second).toMatchObject({ messages: first.messages, skillId: 'beike-prompt-extraction', model: 'fixture-chat', threadId: first.threadId });
+    expect(second).toMatchObject({ messages: first.messages, skillId: customSkill.id, model: 'fixture-chat', threadId: first.threadId });
     expect(second.turnId).not.toBe(first.turnId);
   });
   it('does not count a retry as a separate historical upload when selecting a video by number', async () => {
@@ -200,10 +201,10 @@ describe('Agent batch action stream integration', () => {
     mocks.state.sessions = [{ id: 'session-a', tasks: [failedVideo, document(2, '正确的正文'), document(3, '后续的正文')] }];
     mocks.events = reply;
     await submitAgentTask({ ...task, createdAt: 4, prompt: '请读取第二轮上传的文档',
-      agentRequest: { skill: composeSkillRuntime(getBuiltinAssistantSkill('beike-cinematic-storyboard')!), reasoningEffort: 'medium' } }, vi.fn());
+      agentRequest: { skill: composeSkillRuntime(customSkill), reasoningEffort: 'medium' } }, vi.fn());
     expect(mocks.fetch).toHaveBeenCalledTimes(1);
     const body = JSON.parse(mocks.fetch.mock.calls[0][1].body);
-    expect(body.skillId).toBe('beike-cinematic-storyboard');
+    expect(body.skillId).toBe(customSkill.id);
     expect(body.messages.flatMap((message: { attachments?: unknown[] }) => message.attachments || []))
       .toEqual([expect.objectContaining({ extractedText: '正确的正文', mentionName: '附件1' })]);
   });
@@ -224,18 +225,18 @@ describe('Agent batch action stream integration', () => {
   });
   it('rejects an incompatible current skill attachment before uploading or calling the runtime', async () => {
     const update = vi.fn();
-    const skill = composeSkillRuntime(getBuiltinAssistantSkill('beike-cinematic-storyboard')!);
+    const skill = composeSkillRuntime(getBuiltinAssistantSkill('beike-character-three-view')!);
     await submitAgentTask({ ...task, prompt: '构思分镜', referenceImages: ['/storage/local/assistant-attachments/reference.mp4'], agentRequest: { skill, reasoningEffort: 'medium' } }, update);
     expect(mocks.fetch).not.toHaveBeenCalled();
     expect(update).toHaveBeenLastCalledWith(task.id, expect.objectContaining({ status: 'FAILURE', failReason: expect.stringContaining('请移除不支持的素材') }));
   });
-  it('sends a persisted image from a failed prior turn as current visual input for prompt extraction', async () => {
+  it('sends a persisted image from a failed prior turn as current visual input for character reference', async () => {
     const url = '/storage/local/assistant-attachments/saved-before-failure.png';
     const failed = { ...task, id: 'agent-task-failed', createdAt: 1, status: 'FAILURE' as const, referenceImages: [url], prompt: '分析参考图' };
     mocks.state.sessions = [{ id: 'session-a', tasks: [failed] }];
     mocks.events = reply;
-    const skill = composeSkillRuntime(getBuiltinAssistantSkill('beike-prompt-extraction')!);
-    await submitAgentTask({ ...task, prompt: '只提取构图', agentRequest: { skill, reasoningEffort: 'medium' } }, vi.fn());
+    const skill = composeSkillRuntime(getBuiltinAssistantSkill('beike-character-three-view')!);
+    await submitAgentTask({ ...task, prompt: '#[skill:人物三视图]', agentRequest: { skill, reasoningEffort: 'medium' } }, vi.fn());
     const body = JSON.parse(mocks.fetch.mock.calls[0][1].body);
     expect(body.messages[0].attachments).toEqual([]);
     expect(body.messages.at(-1).attachments).toEqual([expect.objectContaining({ type: 'image', url })]);

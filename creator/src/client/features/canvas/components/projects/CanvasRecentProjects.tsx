@@ -87,7 +87,6 @@ const CanvasRecentProjects: React.FC<CanvasRecentProjectsProps> = (props: Canvas
         {assetView ? <div className="group/card flex min-w-0 flex-col rounded-xl p-1.5 transition-colors hover:bg-slate-100/80 dark:hover:bg-white/[0.04]">{createCard}<span className="mt-2 px-0.5 text-[13px] font-medium leading-5 text-slate-900 dark:text-[#EDEDED]">{t('canvas.newProjectLabel')}</span></div> : createCard}
         {displayedProjects.map((proj) => {
           const builtInCover = {
-            'canvas-proj-a714dcc3-884f-4d7e-8506-75bb9f236d51': 'cover-generation.jpg',
             'canvas-proj-48b418d5-2107-4be4-aecf-15550440a32a': 'commerce-images.jpg',
             'canvas-proj-ae2b76ea-4b54-486d-b93b-553972331709': 'commerce-video.jpg',
           }[proj.id];

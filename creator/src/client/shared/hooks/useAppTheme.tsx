@@ -17,12 +17,9 @@ const BG_STORAGE_KEY = 'beike_bg_style';
 function getInitialTheme(): AppTheme {
   if (typeof window === 'undefined') return 'light';
   try {
-    const saved = localStorage.getItem(STORAGE_KEY) as AppTheme | null;
-    if (saved === 'light' || saved === 'dark') {
+    const saved = (localStorage.getItem(STORAGE_KEY) ?? localStorage.getItem('beike_theme')) as AppTheme | null;
+    if (saved === 'light' || saved === 'dark' || saved === 'system') {
       return saved;
-    }
-    if (saved === 'system') {
-      return window.matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
     }
   } catch {
     // 忽略浏览器存储读取异常
@@ -34,7 +31,7 @@ function resolveIsDark(theme: AppTheme): boolean {
   if (typeof window === 'undefined') return false;
   if (theme === 'dark') return true;
   if (theme === 'light') return false;
-  return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false;
 }
 
 function applyThemeToHtml(theme: AppTheme) {
@@ -48,7 +45,9 @@ function applyThemeToHtml(theme: AppTheme) {
     root.classList.remove('dark');
   }
   root.style.colorScheme = isDark ? 'dark' : 'light';
-  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', isDark ? '#121214' : '#f8fafc');
+  const background = isDark ? '#121214' : '#f8fafc';
+  root.style.backgroundColor = background;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', background);
 }
 
 type AppThemeContextValue = {
@@ -81,7 +80,7 @@ function useAppThemeState(): AppThemeContextValue {
     applyThemeToHtml(theme);
     setIsDark(resolveIsDark(theme));
 
-    if (theme === 'system') {
+    if (theme === 'system' && window.matchMedia) {
       const media = window.matchMedia('(prefers-color-scheme: dark)');
       const listener = () => {
         applyThemeToHtml('system');
@@ -105,7 +104,7 @@ function useAppThemeState(): AppThemeContextValue {
     };
     const onCustomTheme = (event: Event) => {
       const detail = (event as CustomEvent<AppTheme>).detail;
-      if (detail === 'light' || detail === 'dark') {
+      if (detail === 'light' || detail === 'dark' || detail === 'system') {
         applyThemeToHtml(detail);
         setThemeState(detail);
         setIsDark(resolveIsDark(detail));

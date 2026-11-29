@@ -41,6 +41,13 @@ it('keeps an unapproved draft on refresh while preventing submission recovery',(
   expect(restored.beikeTaskId).toBeUndefined();expect(restored.beikeTaskRecord).toBeUndefined();
   expect(recoverStudioTaskRecord(restored)).toBeUndefined();
 });
+it('释放尚未提交的旧优化任务，已提交的视频按原回执恢复', () => {
+  const pending = { id: 'video', type: 'gen-video', isGenerating: true, beikePromptOptimizing: true, beikeTaskId: 'draft' };
+  expect(recoverStudioPromptReview(pending)).toMatchObject({ isGenerating: false, beikeTaskId: undefined });
+  const submitted = { ...pending, beikeTaskRecord: task({ id: 'draft' }) };
+  expect(recoverStudioPromptReview(submitted)).toBe(submitted);
+  expect(recoverStudioTaskRecord(submitted)?.id).toBe('draft');
+});
 it('does not unlock an active or tracked backend task',()=>{
   for(const state of [{isGenerating:true},{isGenerating:false,beikeTaskId:'pending'}]) {
     const node={id:'image',type:'gen-image',...state,settings:{isGenerating:true}};

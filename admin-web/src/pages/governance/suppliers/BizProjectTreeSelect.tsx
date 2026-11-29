@@ -112,7 +112,7 @@ export const BizProjectTreeSelect: React.FC<BizProjectTreeSelectProps> = ({
             <Flex
               align="center"
               gap={8}
-              style={{ fontWeight: 600, color: '#0f172a' }}
+              style={{ fontWeight: 600, color: 'var(--ant-color-text-heading)' }}
             >
               {dept.icon}
               <span>{dept.label}</span>
@@ -122,8 +122,8 @@ export const BizProjectTreeSelect: React.FC<BizProjectTreeSelectProps> = ({
                 style={{
                   fontSize: 12,
                   fontWeight: 500,
-                  color: '#1677ff',
-                  background: '#eff6ff',
+                  color: 'var(--ant-blue-7)',
+                  background: 'var(--ant-color-primary-bg)',
                   padding: '1px 8px',
                   borderRadius: 999,
                   lineHeight: '18px',
@@ -132,7 +132,7 @@ export const BizProjectTreeSelect: React.FC<BizProjectTreeSelectProps> = ({
                 已选 {checkedCount}/{children.length}
               </span>
             ) : (
-              <span style={{ fontSize: 12, fontWeight: 400, color: '#94a3b8' }}>
+              <span style={{ fontSize: 12, fontWeight: 400, color: 'var(--ant-color-text-secondary)' }}>
                 {children.length} 个子项目
               </span>
             )}
@@ -206,9 +206,9 @@ export const BizProjectTreeSelect: React.FC<BizProjectTreeSelectProps> = ({
                   style={{
                     padding: '8px 12px 4px',
                     marginTop: 4,
-                    borderTop: '1px solid #f1f5f9',
+                    borderTop: '1px solid var(--ant-color-border-secondary)',
                     fontSize: 12,
-                    color: '#64748b',
+                    color: 'var(--ant-color-text-secondary)',
                   }}
                 >
                   {resolvedHint}

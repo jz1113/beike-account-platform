@@ -152,27 +152,6 @@ func CalculateUsagePointsMicros(price ModelPrice, units float64, promptTokens, c
 	return total
 }
 
-// ComputeActualCostCNYMicros 双轨计算本次调用的真实折算人民币成本：
-// 轨道 A：上游回执了实扣金额或配额（upstream_receipt）
-// 轨道 B：按实际用量 × 渠道/模型单价折算（calculated_by_usage）
-func ComputeActualCostCNYMicros(
-	rawUpstreamCost float64,
-	rawCurrency string,
-	fx ChannelFX,
-	globalUSDToCNY float64,
-	bindingOverrideCurrency string,
-	bindingOverrideMicros int64,
-	price ModelPrice,
-	units float64,
-	promptTokens, completionTokens int64,
-) (costCNYMicros int64, costSource string, usedRawCost float64, usedCurrency string) {
-	return ComputeActualCostCNYMicrosWithOut(
-		rawUpstreamCost, rawCurrency, fx, globalUSDToCNY,
-		bindingOverrideCurrency, bindingOverrideMicros, 0,
-		price, units, promptTokens, completionTokens,
-	)
-}
-
 // ComputeActualCostCNYMicrosWithOut 双轨计算本次调用的真实折算人民币成本（支持分离输入/输出 Token 单价）。
 func ComputeActualCostCNYMicrosWithOut(
 	rawUpstreamCost float64,

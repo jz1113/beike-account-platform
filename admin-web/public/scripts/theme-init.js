@@ -9,12 +9,11 @@
   var isDark = false;
   try {
     var saved = localStorage.getItem('beike_agi_theme');
-    var prefersDark =
-      typeof window.matchMedia === 'function' &&
-      window.matchMedia('(prefers-color-scheme: dark)').matches;
-    // 与创作端一致：仅 'dark' 或 'system'+系统深色 时为深色，空值/异常值按浅色处理
-    if (saved === 'dark') isDark = true;
-    else if (saved === 'system') isDark = prefersDark;
+    isDark =
+      saved === 'dark' ||
+      (saved === 'system' &&
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-color-scheme: dark)').matches);
   } catch (e) {
     /* 存储被禁用时保持浅色，应用启动后会再次对齐 */
   }

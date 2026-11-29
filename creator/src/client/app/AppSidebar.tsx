@@ -4,6 +4,8 @@ import { type AuthUserSummary } from '@client/shared/api/authClient';
 import { useAuthSession } from '@client/shared/hooks/useAuthSession';
 import type { AppView } from '@client/store/appView';
 import { useAppTheme } from '@client/shared/hooks/useAppTheme';
+import { useMediaQuery } from '@client/shared/hooks/useMediaQuery';
+import { useModalDialog } from '@client/shared/hooks/useModalDialog';
 import { useToast } from '@client/shared/hooks/useToast';
 import { useI18n } from '@client/shared/i18n';
 import { SidebarTooltip } from './CreatorDockControls';
@@ -61,16 +63,17 @@ export function buildManageShortcuts(user: AuthUserSummary | null): ManageShortc
   const subIconClass = 'h-[18px] w-[18px]';
 
   const items: ManageShortcutItem[] = [
-    { key: 'workplace', label: '工作台', path: '/manage/dashboard/workplace', icon: <WorkplaceGridIcon className={iconClass} /> },
+    { key: 'workplace', label: '工作台', path: '/manage/', icon: <WorkplaceGridIcon className={iconClass} /> },
   ];
-  if (canViewAli) items.push({ key: 'ali', label: '阿里业务', path: '/manage/ali/quark/accounts', icon: <BrandSquareBadge><img src="/brands/alibaba.svg" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
-  if (canViewMeituan) items.push({ key: 'meituan', label: '美团业务', path: '/manage/meituan/novel/books', icon: <BrandSquareBadge><img src="/brands/meituan.svg" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
+  if (canViewAli) items.push({ key: 'ali', label: '夸克引入', path: '/manage/quark/accounts', icon: <BrandSquareBadge><img src="/brands/quark.png" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
+  if (canViewMeituan) items.push({ key: 'meituan', label: '美团小说', path: '/manage/novel/books', icon: <BrandSquareBadge><img src="/brands/meituan.svg" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
   if (canViewJd) items.push({ key: 'jd', label: '京东业务', path: canViewJdGraphic ? '/manage/jd/graphic' : '/manage/jd/video', icon: <BrandSquareBadge><img src="/brands/jd.png" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
   if (canViewSuppliers) items.push({ key: 'suppliers', label: isSupplier ? '团队管理' : '供应商管理', path: '/manage/suppliers/orgs', icon: <SupplierBuildingIcon className={subIconClass} /> });
   if (canViewRules) items.push({ key: 'rules', label: '业务规则', path: '/manage/rules/config', icon: <RulesSlidersIcon className={subIconClass} /> });
   if (canViewDataCenter) items.push({ key: 'datacenter', label: 'AGI中心', path: '/manage/datacenter/skills', icon: <AgiCpuIcon className={subIconClass} /> });
   if (isAdmin) {
-    items.push({ key: 'tech', label: 'API', path: '/manage/tech/ai/channels', icon: <ApiPlugIcon className={subIconClass} /> });
+    items.push({ key: 'tech', label: 'AI接口', path: '/manage/ai/channels', icon: <ApiPlugIcon className={subIconClass} /> });
+    items.push({ key: 'platform', label: '平台接口', path: '/manage/tech/platform', icon: <ApiPlugIcon className={subIconClass} /> });
     items.push({ key: 'admin', label: '系统管理', path: '/manage/admin/users', icon: <AdminShieldIcon className={subIconClass} /> });
   }
   return items;
@@ -158,19 +161,21 @@ export default function AppSidebar({
   const [collapsedHistoryOpen, setCollapsedHistoryOpen] = useState(false);
   const [historyPos, setHistoryPos] = useState<{ left: number; top: number }>({ left: 74, top: 80 });
   const collapsedHistoryBtnRef = useRef<HTMLButtonElement>(null);
-  const collapsedHistoryPopoverRef = useRef<HTMLDivElement>(null);
+  const desktop = useMediaQuery('(min-width: 768px)');
+  const compactHistory = collapsed || !desktop;
+  const collapsedHistoryPopoverRef = useModalDialog(collapsedHistoryOpen && compactHistory, () => setCollapsedHistoryOpen(false), { escapeCapture: false });
   const { message: toastMsg } = useToast(2500);
   const { backgroundStyle = 'clean' } = useAppTheme();
   const hasDynamicBg = backgroundStyle !== 'clean';
   const { t } = useI18n();
   const { authenticated, user } = useAuthSession();
   const manageShortcuts = authenticated ? buildManageShortcuts(user) : [];
-  const showLabel = !collapsed;
+  const showLabel = !collapsed && desktop;
   const showExpandOnLogo = collapsed && logoHover;
 
   useEffect(() => {
-    if (!collapsed) setCollapsedHistoryOpen(false);
-  }, [collapsed]);
+    if (!compactHistory) setCollapsedHistoryOpen(false);
+  }, [compactHistory]);
 
   useEffect(() => {
     if (!collapsedHistoryOpen || typeof window === 'undefined') return;
@@ -185,24 +190,20 @@ export default function AppSidebar({
       const target = event.target as Node;
       if (
         !collapsedHistoryBtnRef.current?.contains(target) &&
-        !collapsedHistoryPopoverRef.current?.contains(target)
+        !collapsedHistoryPopoverRef.current?.contains(target) &&
+        !(target instanceof Element && target.closest('[data-history-overlay]'))
       ) {
         setCollapsedHistoryOpen(false);
       }
     };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setCollapsedHistoryOpen(false);
-    };
     syncPosition();
     window.addEventListener('resize', syncPosition);
     window.addEventListener('pointerdown', handlePointerDown);
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       window.removeEventListener('resize', syncPosition);
       window.removeEventListener('pointerdown', handlePointerDown);
-      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [collapsedHistoryOpen]);
+  }, [collapsedHistoryOpen, collapsedHistoryPopoverRef]);
 
   const toggleCollapsed = () => {
     setCollapsed((current) => {
@@ -238,10 +239,10 @@ export default function AppSidebar({
           }}
           onMouseLeave={() => setLogoHover(false)}
           onClick={() => {
-            if (showExpandOnLogo) toggleCollapsed();
+            if (collapsed && desktop) toggleCollapsed();
             else onNavigateHub();
           }}
-          aria-label={t(showExpandOnLogo ? 'sidebar.expand' : 'sidebar.home')}
+          aria-label={t(collapsed && desktop ? 'sidebar.expand' : 'sidebar.home')}
           className={`group flex h-10 w-10 items-center justify-center gap-2 rounded-xl focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-950/25 ${
             collapsed ? '' : 'md:h-[42px] md:min-w-0 md:flex-1 md:justify-start md:gap-[9px]'
           }`}
@@ -271,6 +272,9 @@ export default function AppSidebar({
 
       <div className="mt-1.5 flex min-h-0 w-full flex-1 flex-col gap-3 overflow-y-auto overflow-x-visible pr-0.5">
         <nav className={`flex w-full flex-col items-center gap-1 ${collapsed ? '' : 'md:items-stretch md:gap-[3px]'}`} aria-label={t('sidebar.navigation')}>
+          {manageShortcuts.length > 0 && showLabel && (
+            <div className="px-3 pt-[5px] pb-[3px] text-xs font-semibold leading-[18px] text-slate-600 dark:text-zinc-400">创作空间</div>
+          )}
           <NavItem
             label={t('sidebar.create')}
             active={createActive}
@@ -303,7 +307,7 @@ export default function AppSidebar({
           <ManageSidebarSection items={manageShortcuts} collapsed={collapsed} showLabel={showLabel} />
         </nav>
 
-        {showLabel && authenticated && (
+        {!compactHistory && authenticated && (
           <div className="mt-2 w-full">
             <SidebarHistory
               currentView={currentView}
@@ -314,7 +318,7 @@ export default function AppSidebar({
         )}
       </div>
 
-      {collapsed && authenticated && (
+      {compactHistory && authenticated && (
         <div className="mt-2 flex w-full shrink-0 justify-center">
           <button
             ref={collapsedHistoryBtnRef}
@@ -334,14 +338,14 @@ export default function AppSidebar({
         </div>
       )}
 
-      {collapsed && collapsedHistoryOpen && typeof document !== 'undefined' &&
+      {compactHistory && collapsedHistoryOpen && typeof document !== 'undefined' &&
         createPortal(
           <div
             ref={collapsedHistoryPopoverRef}
             role="dialog"
             aria-label={t('sidebar.history.heading')}
             style={{ left: `${historyPos.left}px`, top: `${historyPos.top}px` }}
-            className="fixed z-[230] flex max-h-[min(70vh,440px)] w-[272px] flex-col overflow-y-auto rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-xl dark:border-white/12 dark:bg-[#1e1e24]"
+            className="fixed z-[230] flex max-h-[min(70vh,440px)] w-[min(272px,calc(100vw-76px))] flex-col overflow-y-auto rounded-2xl border border-slate-200/90 bg-white p-2.5 shadow-xl dark:border-white/12 dark:bg-[#1e1e24]"
           >
             <SidebarHistory
               currentView={currentView}

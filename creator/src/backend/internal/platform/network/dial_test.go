@@ -11,7 +11,7 @@ import (
 
 func TestSafeClientReusesTransport(t *testing.T) {
 	for name, newClient := range map[string]func() *http.Client{
-		"default": SafeClient, "ipv6-first": SafeClientIPv6First,
+		"default":         SafeClient,
 		"http2-keepalive": func() *http.Client { return WithHTTP2KeepAlive(SafeClient()) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -31,9 +31,6 @@ func TestSafeClientReusesTransport(t *testing.T) {
 			}
 		})
 	}
-	if SafeClient().Transport == SafeClientIPv6First().Transport {
-		t.Fatal("IPv6 retry must not reuse an existing IPv4 connection")
-	}
 	if SafeClient().Transport == WithHTTP2KeepAlive(SafeClient()).Transport {
 		t.Fatal("HTTP/2 keepalive requires a separate connection pool")
 	}
@@ -41,7 +38,7 @@ func TestSafeClientReusesTransport(t *testing.T) {
 
 func TestSafeClientRejectsPrivateHost(t *testing.T) {
 	for name, newClient := range map[string]func() *http.Client{
-		"default": SafeClient, "ipv6-first": SafeClientIPv6First,
+		"default":         SafeClient,
 		"http2-keepalive": func() *http.Client { return WithHTTP2KeepAlive(SafeClient()) },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -78,7 +75,7 @@ func TestDialableIPsPreferIPv4AndRejectPrivate(t *testing.T) {
 	}
 }
 
-func TestDialableIPsIPv6FirstKeepsIPv4Fallback(t *testing.T) {
+func TestDialableIPsKeepsAllPublicAddresses(t *testing.T) {
 	v4a, v4b := net.ParseIP("8.8.8.8"), net.ParseIP("1.1.1.1")
 	v6a, v6b := net.ParseIP("2606:4700:4700::1111"), net.ParseIP("2001:4860:4860::8888")
 	for _, tc := range []struct {
@@ -86,12 +83,12 @@ func TestDialableIPsIPv6FirstKeepsIPv4Fallback(t *testing.T) {
 		records []net.IPAddr
 		want    []net.IP
 	}{
-		{"dual stack", []net.IPAddr{{IP: v4a}, {IP: v6a}, {IP: v4b}, {IP: v6b}}, []net.IP{v6a, v6b, v4a, v4b}},
+		{"dual stack", []net.IPAddr{{IP: v4a}, {IP: v6a}, {IP: v4b}, {IP: v6b}}, []net.IP{v4a, v4b, v6a, v6b}},
 		{"IPv4 only", []net.IPAddr{{IP: v4a}, {IP: v4b}}, []net.IP{v4a, v4b}},
 		{"IPv6 only", []net.IPAddr{{IP: v6a}, {IP: v6b}}, []net.IP{v6a, v6b}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := dialableIPsWithPreference(tc.records, true)
+			got, err := dialableIPs(tc.records)
 			if err != nil || len(got) != len(tc.want) {
 				t.Fatalf("addresses %v, error %v", got, err)
 			}
@@ -106,12 +103,10 @@ func TestDialableIPsIPv6FirstKeepsIPv4Fallback(t *testing.T) {
 
 func TestDialableIPsValidatesEveryRecordBeforeReturningTargets(t *testing.T) {
 	public := []net.IPAddr{{IP: net.ParseIP("8.8.8.8")}, {IP: net.ParseIP("2606:4700:4700::1111")}}
-	for _, ipv6First := range []bool{false, true} {
-		for _, invalid := range []string{"10.1.2.3", "::1", "fc00::1", "::ffff:127.0.0.1", "invalid"} {
-			records := append(append([]net.IPAddr{}, public...), net.IPAddr{IP: net.ParseIP(invalid)})
-			if targets, err := dialableIPsWithPreference(records, ipv6First); err == nil || len(targets) != 0 {
-				t.Fatalf("ipv6First=%v: %s must reject the whole answer, targets=%v err=%v", ipv6First, invalid, targets, err)
-			}
+	for _, invalid := range []string{"10.1.2.3", "::1", "fc00::1", "::ffff:127.0.0.1", "invalid"} {
+		records := append(append([]net.IPAddr{}, public...), net.IPAddr{IP: net.ParseIP(invalid)})
+		if targets, err := dialableIPs(records); err == nil || len(targets) != 0 {
+			t.Fatalf("%s must reject the whole answer, targets=%v err=%v", invalid, targets, err)
 		}
 	}
 }

@@ -168,61 +168,29 @@ test('localizes canvas backup progress after switching languages and reloading',
   });
 });
 
-test('localizes stock backgrounds and built-in skill cards', async ({ page }) => {
-  const copy = {
-    'zh-CN': { appearance: '外观与主题', customize: '定制「气旋碎片」参数', field: '碎片颜色', preset: '紫晶气旋', close: '关闭', skill: '提示词提取' },
-    'en-US': { appearance: 'Appearance', customize: 'Customize Cyclone Shards', field: 'Shard color', preset: 'Amethyst cyclone', close: 'Close', skill: 'Prompt Extraction' },
-    'ja-JP': { appearance: '外観とテーマ', customize: '「旋風の欠片」をカスタマイズ', field: '欠片の色', preset: 'アメジストの旋風', close: '閉じる', skill: 'プロンプト抽出' },
-    'ko-KR': { appearance: '화면 및 테마', customize: '소용돌이 조각 커스터마이즈', field: '조각 색상', preset: '자수정 회오리', close: '닫기', skill: '프롬프트 추출' },
-  };
+test('内置技能卡片跟随语言选择，刷新后保留', async ({ page }) => {
+  const skill = { 'zh-CN': '人物三视图', 'en-US': 'Character Turnaround', 'ja-JP': 'キャラクター三面図', 'ko-KR': '캐릭터 삼면도' };
   await checkAfterSwitchAndReload(page, '/?view=skills', async locale => {
-    const labels = copy[locale];
-    await expect(page.getByText(labels.skill, { exact: true })).toBeVisible();
-    const settings = await openSettings(page, settingsCopy[locale]);
-    await settings.getByRole('button', { name: labels.appearance, exact: true }).click();
-    await settings.getByRole('button', { name: labels.customize, exact: true }).click();
-    await expect(settings.getByText(labels.field, { exact: true })).toBeVisible();
-    await settings.locator('[data-studio-select="preset"] button').click();
-    await expect(page.getByRole('option', { name: labels.preset, exact: true })).toBeAttached();
-    await settings.getByRole('button', { name: labels.close, exact: true }).click();
+    await expect(page.getByText(skill[locale], { exact: true })).toBeVisible();
   });
 });
 
-test('applies the selected background on the creation home and conversation', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('beike_theme', 'dark'));
+test('旧动态背景偏好迁移到统一纯色工作台，主题在首页和会话中保持', async ({ page }) => {
+  await page.addInitScript(() => {
+    if (!localStorage.getItem('fixture-bg-initialized')) {
+      localStorage.setItem('beike_theme', 'dark');
+      localStorage.setItem('beike_bg_style', 'shards');
+      localStorage.setItem('fixture-bg-initialized', '1');
+    }
+  });
   await page.goto('/');
-  const home = page.locator('[data-hub-scroll]');
-  const conversation = page.locator('[data-view-panel="generate"] > div');
-  const shards = page.locator('[data-app-background="shards"] .aero-shards-canvas');
-  const dots = page.locator('[data-app-background="dots"] .dot-grid__canvas');
-  const copy = settingsCopy['zh-CN'];
-
-  const selectBackground = async (name: string) => {
-    const settings = await openSettings(page, copy);
-    await settings.getByRole('button', { name: '外观与主题', exact: true }).click();
-    await settings.getByRole('button', { name: `使用「${name}」背景`, exact: true }).click();
-    await settings.getByRole('button', { name: '关闭', exact: true }).click();
-    await expect(settings).toBeHidden();
-  };
-
-  await expect(home).toBeVisible();
-  await selectBackground('气旋碎片');
-  await expect(shards).toBeVisible();
-  await expect(home).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-
+  await expect(page.locator('[data-hub-scroll]')).toBeVisible();
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  expect(await page.evaluate(() => localStorage.getItem('beike_bg_style'))).toBeNull();
   await page.getByRole('button', { name: '新建对话', exact: true }).click();
-  await expect(conversation).toBeVisible();
-  await expect(shards).toBeVisible();
-  await expect(conversation).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
-  await selectBackground('工程点阵');
-  await expect(dots).toBeVisible();
-  await expect(shards).toHaveCount(0);
-
-  await page.getByRole('navigation', { name: '主导航' }).getByRole('button', { name: '创作', exact: true }).click();
+  await expect(page.locator('[data-view-panel="generate"]')).toBeVisible();
   await page.reload();
-  await expect(home).toBeVisible();
-  await expect(dots).toBeVisible();
-  await selectBackground('系统内置');
-  await expect(dots).toHaveCount(0);
-  await expect(home).toHaveCSS('background-color', 'rgb(17, 19, 24)');
+  await expect(page.locator('[data-view-panel="generate"]')).toBeVisible();
+  await expect(page.locator('html')).toHaveCSS('color-scheme', 'dark');
+  await expect(page.locator('[data-app-background="shards"], [data-app-background="dots"]')).toHaveCount(0);
 });

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import type { BrowserContext, Page } from '@playwright/test';
-import { failedAgentReply, expect, test, openAssistantDrawer } from './browser-fixtures';
+import { fixtureVideoPath, failedAgentReply, expect, test, openAssistantDrawer } from './browser-fixtures';
 
 const route = { id: 'recovery-route', modelId: 'gpt-6.1-sol', name: '恢复测试模型', channelId: 'recovery-provider', modality: 'chat' };
 const provider = { id: 'recovery-provider', name: '恢复测试渠道', baseUrl: 'https://recovery.example/v1', apiKey: 'test-fixture', providerType: 'openai', enabled: true };
@@ -150,7 +150,7 @@ for (const source of ['local', 'older-archive', 'local-completed', 'slow-archive
       }, source === 'failed-archive');
     }
     await page.goto('/');
-    const session = page.getByRole('button', { name: '归档恢复测试', exact: true });
+    const session = page.getByRole('complementary').getByRole('button', { name: '归档恢复测试', exact: true });
     await session.click();
     if (source === 'slow-archive' || source === 'failed-archive') {
       await failedAgentReply(page).getByRole('button', { name: '重新生成回答' }).click();
@@ -192,7 +192,7 @@ for (const scenario of ['turn', 'turn-marker-quota', 'session-marker-quota', 'se
     try {
       for (const tab of [page, other]) {
         await tab.goto('/');
-        await tab.getByRole('button', { name: '删除前打开两页', exact: true }).click();
+        await tab.getByRole('complementary').getByRole('button', { name: '删除前打开两页', exact: true }).click();
         await expect(tab.getByText('已删除的原提示词', { exact: true })).toBeVisible();
       }
       if (scenario.endsWith('-quota')) {
@@ -549,7 +549,7 @@ for (const scenario of ['document', 'current-video', 'exclude-old-video', 'keep-
     }, { originalImage, firstVideo, latestVideo });
     const posts: Array<{ messages: Array<{ attachments?: unknown[] }> }> = [];
     const uploads: number[] = [];
-    const video = readFileSync('src/client/assets/skill-examples/ugc-product-sales.mp4');
+    const video = readFileSync(fixtureVideoPath());
     const files = Array.from({ length: videoCount }, (_, index) => Buffer.concat([video, Buffer.alloc(index + 1)]));
     await page.route('**/api/assistant/media', request => {
       const slot = files.findIndex(file => file.equals(request.request().postDataBuffer() || Buffer.alloc(0))) + 1;
@@ -564,7 +564,7 @@ for (const scenario of ['document', 'current-video', 'exclude-old-video', 'keep-
       return request.fulfill({ status: 422, json: { error: '已记录素材请求' } });
     });
     await page.goto('/');
-    await page.getByRole('button', { name: '素材来源回归', exact: true }).click();
+    await page.getByRole('complementary').getByRole('button', { name: '素材来源回归', exact: true }).click();
     const composer = page.locator('[data-prompt-composer]:visible');
     const prompt = {
       document: '读取上一轮的 视频分析.pdf',
@@ -593,7 +593,7 @@ for (const scenario of ['document', 'current-video', 'exclude-old-video', 'keep-
         : [expect.objectContaining({ url: originalImage })]);
     if (scenario === 'exclude-first-current-video') {
       await page.reload();
-      await page.getByRole('button', { name: '素材来源回归', exact: true }).click();
+      await page.getByRole('complementary').getByRole('button', { name: '素材来源回归', exact: true }).click();
       await failedAgentReply(page, '助手请求失败，请重试。').getByRole('button', { name: '重新生成回答' }).click();
       await expect.poll(() => posts.length).toBe(2);
       expect(uploads).toEqual([2]);
@@ -622,7 +622,7 @@ test('retry preserves the original historical document exclusions after deleting
     return r.fulfill({status:422,json:{error:'已捕获文档请求'}});
   });
   await page.goto('/');
-  await page.getByRole('button',{name:'文档范围检查',exact:true}).click();
+  await page.getByRole('complementary').getByRole('button',{name:'文档范围检查',exact:true}).click();
   const composer = page.locator('[data-prompt-composer]:visible');
   await composer.getByRole('textbox',{name:'提示词'}).fill('概括当前任务，不使用第二轮的文档');
   await composer.getByRole('button',{name:'发送给 Agent 助手'}).click();
@@ -631,7 +631,7 @@ test('retry preserves the original historical document exclusions after deleting
   await oldReply.locator('xpath=ancestor::*[.//button[@aria-label="删除本轮对话"]][1]').getByRole('button',{name:'删除本轮对话',exact:true}).click();
   await expect(oldReply).toHaveCount(0);
   await page.reload();
-  await page.getByRole('button',{name:'文档范围检查',exact:true}).click();
+  await page.getByRole('complementary').getByRole('button',{name:'文档范围检查',exact:true}).click();
   await failedAgentReply(page, '助手请求失败，请重试。').getByRole('button',{name:'重新生成回答'}).click();
   await expect.poll(()=>posts.length).toBe(2);
   expect(posts).toEqual([
@@ -766,7 +766,7 @@ for (const scenario of [
       return request.fulfill({status:422,json:{error:'已捕获 PDF 请求'}});
     });
     await page.goto('/');
-    const session=page.getByRole('button',{name:'长对话同名文档',exact:true});
+    const session=page.getByRole('complementary').getByRole('button',{name:'长对话同名文档',exact:true});
     await session.click();
     const composer=page.locator('[data-prompt-composer]:visible');
     const namedExclusion = scenario.startsWith('legacy-named-');
@@ -876,7 +876,9 @@ test('deletion stops the old tab recovery after its archive has already failed',
   });
   await stale.goto('/');
   await expect.poll(()=>calls).toContain('stale-before-delete');
-  await stale.getByRole('button',{name:'归档报错后删除',exact:true}).click();
+  await stale.getByRole('complementary').getByRole('button',{name:'归档报错后删除',exact:true}).click();
+  const openTab = stale.locator('[data-workspace-tab-id="chat:late-delete-after-failure"]');
+  await expect(openTab).toBeVisible();
   await page.goto('/');
   await page.getByRole('button',{name:'归档报错后删除更多操作',exact:true}).click();
   await page.getByRole('dialog',{name:'对话操作'}).getByRole('button',{name:'删除',exact:true}).click();
@@ -884,7 +886,8 @@ test('deletion stops the old tab recovery after its archive has already failed',
   await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('drawing_history_v2')||'{}').deletedSessionIds)).toContain('late-delete-after-failure');
   deleted = true;
   release();
-  await expect(stale.getByRole('button', { name: '归档报错后删除', exact: true })).toHaveCount(0);
+  await expect(stale.getByRole('complementary').getByRole('button', { name: '归档报错后删除', exact: true })).toHaveCount(0);
+  await expect(openTab).toHaveCount(0);
   await stale.clock.runFor(20_000);
   expect(calls.filter(call => call.startsWith('stale-'))).toEqual(['stale-before-delete']);
 });

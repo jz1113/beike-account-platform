@@ -6,12 +6,10 @@ import type { CanvasNode } from '../../model/types';
 import { canReference, canReferenceVideo, isTextSource } from "../../model/canvasGraph";
 import { DEFAULT_PORTRAIT_TEXTURE, portraitTextureEnabled } from "../../model/canvasPortraitTexture";
 import { getCanvasGridSkillPreset } from '../stage/CanvasImageToolSubmenus';
-import { videoPromptSkill } from '@shared/domain/assistant/skills/videoPromptSkills';
 import { linkCanvasPromptPreset } from '../../application/canvasPromptPresetReference';
 import type { CanvasPromptTemplate } from '../../model/canvasPromptPresets';
 import { useCanvasStore } from '../../store/useCanvasStore';
 import type { loadCanvasGenerationModels } from "../../application/canvasNodeFactory";
-import type { VideoPromptOptimization } from '@client/shared/agent/videoPromptOptimizer';
 
 type CanvasDrawingConfig = NonNullable<CanvasNode['drawing']>;
 
@@ -24,27 +22,19 @@ export interface Props {
   config: CanvasDrawingConfig;
   models: ReturnType<typeof loadCanvasGenerationModels>;
   selectedModel: string;
-  videoModel: string;
   videoMode: ReturnType<typeof resolveVideoMode>;
   duration: number;
   busy: boolean;
   uploading: boolean;
-  recovering: boolean;
-  optimizing: boolean;
-  error: string;
   refs: string[];
   frameUrls?: { first?: string; last?: string };
   referenceNames: string[];
   linkedNodes: CanvasNode[];
   linkedTextNodes: CanvasNode[];
-  matchingOptimization?: VideoPromptOptimization;
-  resultOptimization?: VideoPromptOptimization;
   onChangeConfig: (patch: Partial<CanvasDrawingConfig>) => void;
   onUploadFiles: (files: File[]) => void;
   onMoveMediaRef: (index: number, direction: -1 | 1) => void;
   onReorderMediaRef?: (fromIndex: number, toIndex: number) => void;
-  onCancelOptimize: () => void;
-  onOptimize?: () => void;
   onGenerate: () => void;
 }
 
@@ -57,26 +47,19 @@ export function useCanvasDrawingPromptPanel({
   config,
   models,
   selectedModel,
-  videoModel,
   videoMode,
   duration,
   busy,
   uploading,
-  recovering,
-  optimizing,
-  error,
   refs,
   frameUrls,
   referenceNames,
   linkedNodes,
   linkedTextNodes,
-  matchingOptimization,
   onChangeConfig,
   onUploadFiles,
   onMoveMediaRef,
   onReorderMediaRef,
-  onCancelOptimize,
-  onOptimize,
   onGenerate,
 }: Props) {
   const { t } = useI18n();
@@ -128,10 +111,6 @@ export function useCanvasDrawingPromptPanel({
     return Boolean(url && !referenceUrls.has(url) && (canReference(candidate) || (isVideo && canReferenceVideo(candidate))));
   });
 
-  const connectedOptimizer = isVideo
-    ? linkedNodes.find((item) => item.studioSubType === 'video-prompt-optimizer')
-    : undefined;
-  const matchedVideoSkill = isVideo ? videoPromptSkill(videoModel, videoMode) : undefined;
   const isMotionControl = isVideo && node.studioSubType === 'motion-control';
 
   function disconnectTextReference(id: string) {
@@ -155,7 +134,5 @@ export function useCanvasDrawingPromptPanel({
     addEdge, projectId, updateNode, showPromptLibrary, handleApplyPromptTemplate, disconnectTextReference,
     setShowPromptLibrary, isPortraitTextureMode, portraitPopoverOpen, setPortraitChipHover, setPortraitPopoverOpen, portraitChipHover, portraitTexture,
     activeGridSkill, onGenerate, models, selectedModel, config, duration, isMotionControl,
-    optimizing, onCancelOptimize, connectedOptimizer, matchedVideoSkill,
-    recovering, matchingOptimization, error, onOptimize,
   };
 }

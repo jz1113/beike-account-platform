@@ -4,7 +4,6 @@ import { getMultimodalClientOverrides } from '@client/shared/api/gatewayClient';
 import { getUsageLogs } from '@client/shared/utils/usageTracker';
 import { setLegacyUsageClearMarker } from '@client/shared/utils/usageStorage.test-support';
 import { readCanvasTextOperation, requestCanvasText } from './canvasTextRequest';
-import { coverLayoutOptions, newCoverTextOperationId } from "../model/coverBatch";
 import { cloneCanvasProject } from "../model/canvasProjectList";
 import { executeStudioTextNodeAnalysis } from './studioHostExecution';
 import { studioNodeToCanvasNode } from "../model/studioNodeImport";
@@ -172,17 +171,6 @@ it('reads the same receipt again if the original analysis is still running', asy
    vi.useRealTimers();
  }
 });
-
-it('ends the recovery click after checking an obsolete cover receipt', async () => {
- nodes[0].beikeTextOperationId = 'original';
- nodes[0].beikeTextRecoveryRequired = true;
- nodes[0].settings = { text: 'old content', beikeBatchCoverWriter: true };
- vi.mocked(apiFetch).mockResolvedValueOnce(complete());
- await expect(executeStudioTextNodeAnalysis('project', 'analysis', commands, save, new AbortController().signal))
-   .rejects.toThrow('旧版提示词回执已核对');
- expect(nodes[0].beikeTextRecoveryRequired).toBe(false);
- expect(vi.mocked(apiFetch).mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET']);
-});
 it('S11 overlapping node runs keep separate identities when replies finish in reverse order',async()=>{
  let release!:(value:Response)=>void;vi.mocked(apiFetch).mockImplementationOnce(()=>new Promise(resolve=>{release=resolve}));
  const first=studioTextRequest('project',payload(),new AbortController().signal,commands,save);await vi.waitFor(()=>expect(release).toBeDefined());
@@ -248,34 +236,6 @@ it('an unconfirmed 401-looking error remains query-only', async () => {
  }, { status: 502 }));
  await expect(run()).rejects.toMatchObject({ recoveryRequired: true });
  expect(readCanvasTextOperation(context)?.status).toBe('pending');
-});
-
-it('recovers rewritten cover copy without changing the original title or sending a second POST', async () => {
- const operation = newCoverTextOperationId();
- const originalTitle = '红米保持原文';
- const displayedTitle = '红米使用体验';
- const layout = coverLayoutOptions(7, 'phone-back')[0].id;
- nodes[0].settings = {
-   beikeBatchCoverWriter: true, beikeCoverRotationOffset: 8,
-   beikeCoverDraftRequest: { offset: 7, title: originalTitle, sourceUrl: '/storage/original.png', model: 'test' },
- };
- vi.mocked(apiFetch).mockRejectedValueOnce(new Error('lost reply'));
- await expect(studioTextRequest('project', payload('analysis', operation), new AbortController().signal, commands, save)).rejects.toThrow();
- vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({
-   success: true, operationKey: operation, text: JSON.stringify({
-     layout, profile: 'phone-back', composition: '正面背面一起', background: '麦田',
-     product: '红米正反面', typography: '蜡笔字', lighting: '暖光', constraints: '同时画两面',
-     titleLines: [{ text: displayedTitle, size: '大', position: '左上', style: '浅黄' }],
-   }),
- }));
- expect(await recoverStudioTextRun('project', 'analysis', commands, save)).toBe(true);
- expect(nodes[0].content).toContain('单台手机只展示背面');
- expect(nodes[0].content).toContain(displayedTitle);
- expect(nodes[0].settings).toMatchObject({
-   beikeCoverSourceUrl: '/storage/original.png', beikeBatchCoverLayout: layout,
-   beikeCoverDraftRequest: { title: originalTitle },
- });
- expect(vi.mocked(apiFetch).mock.calls.map(([, init]) => init?.method || 'GET')).toEqual(['POST', 'GET']);
 });
 
 it('ends a legacy observation query and preserves the old receipt until the user explicitly generates again', async () => {

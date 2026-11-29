@@ -85,6 +85,16 @@ func TestBuiltinRuntimeToolsPreserveUpstreamDeclarations(t *testing.T) {
 	}
 }
 
+func TestBuiltinSkillCatalogListsOnlyCharacterSheet(t *testing.T) {
+	catalog := ListBuiltinSkillPackages()
+	if len(catalog) != 1 || catalog[0].ID != "beike-character-three-view" || catalog[0].Kind != "creation" {
+		t.Fatalf("内置技能目录与发布清单不一致: %+v", catalog)
+	}
+	if !strings.Contains(catalog[0].Description, "正面头肩特写") || strings.Contains(catalog[0].Description, "母版") {
+		t.Fatalf("展示文案异常: %q", catalog[0].Description)
+	}
+}
+
 func TestBuiltinSkillsLazyReadAllVerifiedPackages(t *testing.T) {
 	all := builtinSkillSnapshots()
 	var declared []struct {
@@ -131,19 +141,19 @@ func TestBuiltinSkillsLazyReadAllVerifiedPackages(t *testing.T) {
 }
 
 func TestBuiltinSkillReferenceCannotReplaceCustomOrPinnedSnapshot(t *testing.T) {
-	box := &toolBox{skills: parseSkillCatalog(json.RawMessage(`[{"id":"scenario-veo","name":"我的副本","prompt":"自定义正文"}]`))}
-	if !strings.Contains(box.readSkill(map[string]any{"skill_id": "scenario-veo"}), "自定义正文") {
+	box := &toolBox{skills: parseSkillCatalog(json.RawMessage(`[{"id":"beike-character-three-view","name":"我的副本","prompt":"自定义正文"}]`))}
+	if !strings.Contains(box.readSkill(map[string]any{"skill_id": "beike-character-three-view"}), "自定义正文") {
 		t.Fatal("custom content was overwritten")
 	}
-	box = &toolBox{skills: parseSkillCatalog(json.RawMessage(`[{"id":"scenario-veo","builtinRevision":"unknown-version"}]`))}
-	if !strings.Contains(box.readSkill(map[string]any{"skill_id": "scenario-veo"}), "固定版本与服务器不一致") {
+	box = &toolBox{skills: parseSkillCatalog(json.RawMessage(`[{"id":"beike-character-three-view","builtinRevision":"unknown-version"}]`))}
+	if !strings.Contains(box.readSkill(map[string]any{"skill_id": "beike-character-three-view"}), "固定版本与服务器不一致") {
 		t.Fatal("wrong revision accepted")
 	}
-	box = &toolBox{pinnedSkillID: "scenario-veo", skillFiles: []skillResource{{Path: "SKILL.md", Content: "历史快照"}}, skills: box.skills}
-	if strings.Contains(box.readSkill(map[string]any{"skill_id": "scenario-veo"}), "固定版本与服务器不一致") {
+	box = &toolBox{pinnedSkillID: "beike-character-three-view", skillFiles: []skillResource{{Path: "SKILL.md", Content: "历史快照"}}, skills: box.skills}
+	if strings.Contains(box.readSkill(map[string]any{"skill_id": "beike-character-three-view"}), "固定版本与服务器不一致") {
 		t.Fatal("pinned snapshot replaced by current catalog")
 	}
-	if !strings.Contains(box.readSkillFile(map[string]any{"skill_id": "scenario-veo", "path": "SKILL.md"}), "历史快照") {
+	if !strings.Contains(box.readSkillFile(map[string]any{"skill_id": "beike-character-three-view", "path": "SKILL.md"}), "历史快照") {
 		t.Fatal("history lost")
 	}
 }

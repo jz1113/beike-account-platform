@@ -1,0 +1,142 @@
+import { request } from '@umijs/max';
+import { type ApiRes, unwrap, downloadWithAuth } from './transport';
+import type {
+  AiModelCatalogItem,
+  AiProviderSite,
+  DailyReportConfig,
+  DailyReportPreview,
+  DailyReportsOverview,
+  PlatformDocPreview,
+  PlatformPullConfig,
+  ProbeSiteResponse,
+  TechApiKey,
+} from './types';
+
+export const platformApi = {
+  // 4. API 管理与多模态模型网关
+  listTechKeys: () => unwrap(request<ApiRes<TechApiKey[]>>('/api/tech/keys')),
+  saveTechKey: (payload: Partial<TechApiKey>) =>
+    unwrap(
+      request<ApiRes<null>>(
+        payload.id ? `/api/tech/keys/${payload.id}` : '/api/tech/keys',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  deleteTechKey: (id: number) =>
+    unwrap(request<ApiRes<null>>(`/api/tech/keys/${id}`, { method: 'DELETE' })),
+
+  listPlatformPullConfigs: () =>
+    unwrap(request<ApiRes<PlatformPullConfig[]>>('/api/tech/platform/configs')),
+  savePlatformPullConfig: (
+    bizLine: string,
+    payload: Partial<PlatformPullConfig>,
+  ) =>
+    unwrap(
+      request<ApiRes<PlatformPullConfig>>(
+        `/api/tech/platform/configs/${encodeURIComponent(bizLine)}`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
+  getPlatformPullDoc: (bizLine: string, masked = false) =>
+    unwrap(
+      request<ApiRes<PlatformDocPreview>>(
+        `/api/tech/platform/configs/${encodeURIComponent(bizLine)}/doc?masked=${masked ? '1' : '0'}`,
+      ),
+    ),
+  downloadPlatformPullDoc: (
+    bizLine: string,
+    filename: string,
+    masked = false,
+  ) =>
+    downloadWithAuth(
+      `/api/tech/platform/configs/${encodeURIComponent(bizLine)}/doc.md?masked=${masked ? '1' : '0'}`,
+      filename,
+    ),
+
+  listAiSites: () =>
+    unwrap(request<ApiRes<AiProviderSite[]>>('/api/tech/ai/sites')),
+  saveAiSite: (payload: Partial<AiProviderSite>) =>
+    unwrap(
+      request<ApiRes<AiProviderSite>>(
+        payload.id
+          ? `/api/tech/ai/sites/${payload.id}`
+          : '/api/tech/ai/sites',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  deleteAiSite: (id: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/tech/ai/sites/${id}`, { method: 'DELETE' }),
+    ),
+  probeAiSite: (id: number) =>
+    unwrap(
+      request<ApiRes<ProbeSiteResponse>>(`/api/tech/ai/sites/${id}/probe`, {
+        method: 'POST',
+      }),
+    ),
+
+  listAiModels: () =>
+    unwrap(request<ApiRes<AiModelCatalogItem[]>>('/api/tech/ai/models')),
+  saveAiModel: (payload: Partial<AiModelCatalogItem>) =>
+    unwrap(
+      request<ApiRes<AiModelCatalogItem>>(
+        payload.id
+          ? `/api/tech/ai/models/${payload.id}`
+          : '/api/tech/ai/models',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  deleteAiModel: (id: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/tech/ai/models/${id}`, { method: 'DELETE' }),
+    ),
+
+  clearLogs: () =>
+    unwrap(request<ApiRes<null>>('/api/logs', { method: 'DELETE' })),
+
+  listDailyReports: () =>
+    unwrap(request<ApiRes<DailyReportsOverview>>('/api/tech/daily-reports')),
+  saveDailyReportConfig: (
+    bizLine: string,
+    payload: Partial<DailyReportConfig>,
+  ) =>
+    unwrap(
+      request<ApiRes<DailyReportConfig>>(
+        `/api/tech/daily-reports/${encodeURIComponent(bizLine)}`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
+  previewDailyReport: (
+    bizLine: string,
+    mode: 'realtime' | 'deadline' = 'realtime',
+  ) =>
+    unwrap(
+      request<ApiRes<DailyReportPreview>>(
+        `/api/tech/daily-reports/${encodeURIComponent(bizLine)}/preview?mode=${mode}`,
+      ),
+    ),
+  sendDailyReport: (
+    bizLine: string,
+    payload: {
+      triggerType: 'test' | 'manual';
+      channelType?: string;
+      webhookUrl?: string;
+      deadline?: string;
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<DailyReportPreview>>(
+        `/api/tech/daily-reports/${encodeURIComponent(bizLine)}/send`,
+        {
+          method: 'POST',
+          data: payload,
+        },
+      ),
+    ),
+};

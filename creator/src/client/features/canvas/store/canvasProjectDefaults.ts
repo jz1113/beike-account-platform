@@ -1,8 +1,11 @@
+import { isRetiredCommerceDemoId, isUnusedCommerceDemo, isUnusedLegacyPreset } from '../model/retiredCanvasDemos';
+import { retireCanvasPromptNode } from '../model/retiredVideoPrompt';
 import { isRetiredImageAspect } from '@shared/domain/media/imageCapabilities';
 import { openDB } from 'idb';
 import { LocalizedServiceError } from '@client/shared/i18n/serviceError';
 import type { PersistStorage, StorageValue } from 'zustand/middleware';
 import { createNativeCommerceProject, importSavedLegacySalesMedia, upgradeNativeCommerceProject } from "../model/creativeWorkflowProjects";
+import { isUnusedCoverDemo, retireCoverNodes } from '../model/retiredCoverNodes';
 import { normalizeCanvasProjectTitles } from "../model/canvasProjectList";
 import { createVideoWorkflowProject, upgradeVideoWorkflowProject } from "../model/videoWorkflowProjects";
 import { normalizeRetiredStudioTool } from "../model/studioNodeImport";
@@ -11,20 +14,12 @@ import { compilerSettings } from "../model/studioConnections";
 import { studioSceneToCanvasGraph } from "../model/studioSceneAdapter";
 import type {CanvasProject, CanvasStudioGroup, StudioScene} from '../model/types';
 
-const legacyCommerceVideoId = 'canvas-proj-0ce0a1ff-d832-4e8c-bdbc-4958e0173073';
 const builtInProjects = [
   { id: 'canvas-proj-ae2b76ea-4b54-486d-b93b-553972331709', title: '电商视频 · 新版', kind: 'depth-copy' },
-  { id: 'canvas-proj-a714dcc3-884f-4d7e-8506-75bb9f236d51', title: '封面生成', kind: 'poster' },
   { id: 'canvas-proj-48b418d5-2107-4be4-aecf-15550440a32a', title: '电商图文', kind: 'workshop' },
 ] as const;
-const retiredSalesProjectId = 'canvas-proj-70fc9c00-d162-423f-b5bf-4d6be5860b0c';
-
-function isRetiredCanvasDemo(id: string): boolean {
-  return id === retiredSalesProjectId || id === legacyCommerceVideoId;
-}
-
 export function isBuiltInCanvasProject(id: string): boolean {
-  return isRetiredCanvasDemo(id) || builtInProjects.some(project => project.id === id);
+  return isRetiredCommerceDemoId(id) || builtInProjects.some(project => project.id === id);
 }
 
 let generatedSeedIds = new Set<string>();
@@ -307,64 +302,6 @@ export const canvasProjectStorage: PersistStorage<CanvasSnapshot['state']> = {
   },
 };
 
-/** 仅用于滤掉早期内置 Unsplash 演示项目，不再作为运行时素材来源。 */
-const LEGACY_PROJECTS: CanvasProject[] = [
-  {
-    id: 'project-preset-1',
-    title: '未命名项目',
-    subtitle: '画布 · 1天前修改',
-    thumbnail: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=80',
-    createdAt: Date.now() - 86400000 * 2,
-    updatedAt: Date.now() - 86400000,
-    nodes: [
-      {
-        id: 'node-1',
-        type: 'image',
-        title: '魔幻角色多视角分镜',
-        imageUrl: 'https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=800&auto=format&fit=crop&q=80',
-        x: 100,
-        y: 120,
-        width: 320,
-        height: 240,
-        createdAt: Date.now(),
-      },
-      {
-        id: 'node-2',
-        type: 'note',
-        title: '分镜灵感便签',
-        content: '主色调以深邃星光与晨曦微金为主，强调景深层级与人物表情生动度。',
-        x: 460,
-        y: 120,
-        width: 260,
-        height: 180,
-        createdAt: Date.now(),
-      },
-    ],
-  },
-  {
-    id: 'project-preset-2',
-    title: '未命名项目',
-    subtitle: '画布 · 1天前修改',
-    thumbnail: 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=800&auto=format&fit=crop&q=80',
-    createdAt: Date.now() - 86400000 * 3,
-    updatedAt: Date.now() - 86400000,
-    nodes: [
-      {
-        id: 'node-3',
-        type: 'image',
-        title: '三视图设定稿',
-        imageUrl: 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119?w=800&auto=format&fit=crop&q=80',
-        x: 140,
-        y: 100,
-        width: 380,
-        height: 260,
-        createdAt: Date.now(),
-      },
-    ],
-  },
-];
-
-
 export function hasStudioContent(scene?: StudioScene): boolean {
   return !!scene && [scene.nodes, scene.connections, scene.groups, scene.strokes, scene.textBoxes].some(list => list?.length > 0);
 }
@@ -392,17 +329,8 @@ export function studioCover(scene?: StudioScene): string | undefined {
 }
 
 export function normalizeCanvasProjects(projects:CanvasProject[]) {
-  const normalized = projects.filter(project=> !LEGACY_PROJECTS.some(legacy=>{
-    if(hasStudioContent(project.studioScene) || project.id!==legacy.id || project.title!==legacy.title || project.nodes.length!==legacy.nodes.length)return false;
-    return project.nodes.every((node,index)=>{
-      const expected=legacy.nodes[index];
-      const keys=new Set([...Object.keys(node),...Object.keys(expected)]);
-      return [...keys].every(key=>key==='createdAt' || JSON.stringify(node[key as keyof typeof node])===JSON.stringify(expected[key as keyof typeof expected]));
-    });
-  })).map(project => {
-    const rest = { ...importSavedLegacySalesMedia(upgradeNativeCommerceProject(upgradeVideoWorkflowProject(project))) } as CanvasProject & { productionDraft?: unknown };
-    if (rest.id === legacyCommerceVideoId && rest.title === '视频复刻') rest.title = '电商视频';
-    delete rest.productionDraft;
+  const normalized = projects.filter(project => !isUnusedLegacyPreset(project)).map(project => {
+    const rest = { ...importSavedLegacySalesMedia(upgradeNativeCommerceProject(upgradeVideoWorkflowProject(retireCoverNodes(project)))) };
     const groupColors = new Map((rest.studioScene?.groups as CanvasStudioGroup[] | undefined)
       ?.filter(group => typeof group?.color === 'string')
       .map(group => [group.id, group.color]));
@@ -413,7 +341,7 @@ export function normalizeCanvasProjects(projects:CanvasProject[]) {
       if (node.type === 'drawing' && node.generationKind !== 'video' && node.drawing && isRetiredImageAspect(node.drawing.aspect)) {
         node = { ...node, drawing: { ...node.drawing, aspect: '3:4' }, ...(isRetiredImageAspect(node.aspectRatio) ? { aspectRatio: '3:4' } : {}) };
       }
-      const textNode = normalizeRetiredCanvasScriptParse(node);
+      const textNode = retireCanvasPromptNode(normalizeRetiredCanvasScriptParse(node));
       if (textNode !== node) {
         retiredScriptIds.add(node.id);
         return textNode;
@@ -452,6 +380,19 @@ export function normalizeCanvasProjects(projects:CanvasProject[]) {
       rest.nodes = graph.nodes;
       rest.edges = graph.edges;
       rest.viewport = rest.viewport ?? graph.viewport;
+    } else if (rest.studioScene && project.studioScene?.nodes.some(node => compilerSettings(node).beikePromptCompiler)) {
+      // 自定义画布仅同步受迁移影响的视频参数和连线，同一画布的其他编辑沿用已有保存值。
+      const before = new Map(project.studioScene.nodes.map(node => [node.id, node]));
+      const videos = new Set(rest.studioScene.nodes.filter(node => node.type === 'gen-video' && before.get(node.id) !== node).map(node => node.id));
+      const graph = studioSceneToCanvasGraph(rest.studioScene);
+      const byId = new Map(graph.nodes.map(node => [node.id, node]));
+      rest.nodes = rest.nodes.map(node => {
+        const migrated = videos.has(node.id) && byId.get(node.id);
+        return migrated ? { ...node, studioRaw: migrated.studioRaw, drawing: migrated.drawing, model: migrated.model,
+          referenceNodeIds: migrated.referenceNodeIds } : node;
+      });
+      const previousEdges = new Set(rest.edges?.map(edge => edge.id));
+      rest.edges = [...rest.edges ?? [], ...graph.edges.filter(edge => videos.has(edge.targetNodeId) && !previousEdges.has(edge.id))];
     }
     const title = rest.title?.trim() || '';
     // 早期草稿可能被错误写入单个数字（如 "1"）。无节点时这不是有效名称，统一回到未命名状态。
@@ -465,12 +406,12 @@ export function normalizeCanvasProjects(projects:CanvasProject[]) {
       draft: rest.draft !== false && !rest.nodes.length && !hasStudioContent(rest.studioScene),
     };
   });
-  const visible = normalizeCanvasProjectTitles(normalized.filter(project => !isRetiredCanvasDemo(project.id)));
+  const visible = normalizeCanvasProjectTitles(normalized.filter(project => !isUnusedCommerceDemo(project) && !isUnusedCoverDemo(project)));
   const byId = new Map(visible.map(project => [project.id, project]));
   return normalized.map(project => byId.get(project.id) ?? project);
 }
 export const visibleCanvasProjects = (projects:CanvasProject[]) => normalizeCanvasProjects(projects)
-  .filter(project => !isRetiredCanvasDemo(project.id))
+  .filter(project => !isUnusedCommerceDemo(project) && !isUnusedCoverDemo(project))
   .filter(project => !project.draft || project.nodes.length > 0 || hasStudioContent(project.studioScene))
   .sort((a,b) => b.updatedAt - a.updatedAt);
 

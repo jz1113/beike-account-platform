@@ -30,34 +30,28 @@ import { openAccountCenterModal, WorkspaceTopBar } from './WorkspaceTopBar';
 import { queueSettingsSection } from '@client/features/settings/model/settingsNavigation';
 
 import HomePage from '@client/features/home/HomePage';
-import SkillsWorkspaceView from '@client/features/skills/SkillsWorkspaceView';
+const SkillsWorkspaceView = lazyWithRetry(() => import('@client/features/skills/SkillsWorkspaceView'));
 
 const SettingsWorkspaceView = lazyWithRetry(() => import('@client/features/settings/SettingsWorkspaceView'));
 const AIAssistantDrawer = lazyWithRetry(() => import('@client/features/assistant/components/AIAssistantDrawer'));
 const ImageLightboxModal = lazyWithRetry(() => import('@client/app/lightbox/ImageLightboxModal'));
 const CanvasWorkspaceView = lazyWithRetry(() => import('@client/features/canvas/CanvasWorkspaceView'));
-// 首页与技能库同步打入首包，彻底消除从管理端切回创作空间时的转圈闪烁。
 const GenerateWorkspace = lazyWithRetry(() => import('@client/features/generate/GenerateWorkspace'));
 const ProjectDeliveryModal = lazyWithRetry(() => import('@client/features/delivery/ProjectDeliveryModal'));
 
 function resolveManageAiSettingsUrl(section?: string): string {
   const base = resolveAigcManageBaseUrl();
   if (section === 'chat' || section === 'image' || section === 'video' || section === 'voice') {
-    return `${base}/manage/tech/ai/models`;
+    return `${base}/manage/ai/models`;
   }
   if (section === 'storage') {
-    return `${base}/manage/tech/ai/channels?view=storage`;
+    return `${base}/manage/ai/channels?view=storage`;
   }
-  return `${base}/manage/tech/ai/channels`;
+  return `${base}/manage/ai/channels`;
 }
 
 export function CreatorWorkspaceApp() {
   const { t, locale, setLocale } = useI18n();
-  useEffect(() => {
-    if (locale !== 'zh-CN') {
-      void setLocale('zh-CN');
-    }
-  }, [locale, setLocale]);
   const [pendingMedia, setPendingMedia] = useState<PendingMediaInsert|null>(null);
   const [homeMode, setHomeMode] = useState<'generate' | 'canvas'>('generate');
   const [libraryTab, setLibraryTab] = useState(() => parseAssetLibraryTab(
@@ -95,6 +89,11 @@ export function CreatorWorkspaceApp() {
     })),
   );
   const { user, enterpriseMode } = useAuthSession();
+  useEffect(() => {
+    if (enterpriseMode && locale !== 'zh-CN') {
+      void setLocale('zh-CN');
+    }
+  }, [enterpriseMode, locale, setLocale]);
   const canUseCustomSettings = !user || user.canUseCustomApiKey !== false;
   const openAccountUsage = useCallback(() => openAccountCenterModal('usage'), []);
   const handleOpenWorkspaceSettings = useCallback((section?: string) => {
@@ -108,11 +107,11 @@ export function CreatorWorkspaceApp() {
     }
     if (canUseCustomSettings) {
       queueSettingsSection(section || 'api');
-      setCurrentView('settings');
+      useAppStore.getState().navigateToSettings();
     } else {
       openAccountCenterModal('usage');
     }
-  }, [enterpriseMode, user?.role, canUseCustomSettings, setCurrentView]);
+  }, [enterpriseMode, user?.role, canUseCustomSettings]);
 
   useEffect(() => {
     if (currentView !== 'settings') return;
@@ -170,7 +169,7 @@ export function CreatorWorkspaceApp() {
 
   // 桌面原生全局快捷键 (Cmd/Ctrl + 1~4, Cmd/Ctrl + , Cmd/Ctrl + N, Cmd/Ctrl + Enter)
   useDesktopShortcuts({
-    onOpenSettings: openAccountUsage,
+    onOpenSettings: handleOpenWorkspaceSettings,
     onNavigateAssets: openAssetWorkspace,
   });
 

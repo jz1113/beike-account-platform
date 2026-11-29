@@ -34,12 +34,12 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useEffect, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
+import { platformApi } from '@/services/manage/platform';
 import type {
   DailyReportChannelType,
   DailyReportConfig,
   DailyReportSendLog,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import { PLATFORM_BIZ_META, type PlatformPullBizKey } from './platformMeta';
 
 const { Text } = Typography;
@@ -126,7 +126,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
     refetch: refetchPreview,
   } = useQuery({
     queryKey: ['daily-report-preview', bizLine, previewMode],
-    queryFn: () => novelApi.previewDailyReport(bizLine, previewMode),
+    queryFn: () => platformApi.previewDailyReport(bizLine, previewMode),
   });
 
   const bizSends = sends.filter((item) => item.bizLine === bizLine);
@@ -141,7 +141,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
   const handleSave = async (values: DailyReportConfig) => {
     setSaving(true);
     try {
-      await novelApi.saveDailyReportConfig(bizLine, {
+      await platformApi.saveDailyReportConfig(bizLine, {
         ...config,
         ...values,
         bizLine,
@@ -167,7 +167,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
     }
     setSendingMode(triggerType);
     try {
-      const res = await novelApi.sendDailyReport(bizLine, {
+      const res = await platformApi.sendDailyReport(bizLine, {
         triggerType,
         channelType: vals.channelType || config.channelType,
         webhookUrl: webhook,
@@ -275,10 +275,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
       <Card
         variant="outlined"
         loading={loading}
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         title={
           <Space size={8} wrap>
-            <BellOutlined style={{ color: '#1677ff' }} />
+            <BellOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <Text strong style={{ fontSize: 15 }}>
               {meta.title} · 每日日报群机器人推送
             </Text>
@@ -328,7 +328,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                 label={
                   <Space size={8}>
                     <span>每日统计截止与推送时间（北京时间 HH:MM）</span>
-                    <ClockCircleOutlined style={{ color: '#94a3b8' }} />
+                    <ClockCircleOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />
                   </Space>
                 }
                 required
@@ -398,7 +398,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                   <Space size={8}>
                     <Tooltip title={showWebhook ? '隐藏密钥' : '显示完整地址'}>
                       <span
-                        style={{ cursor: 'pointer', color: '#64748b' }}
+                        style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
                         onClick={() => setShowWebhook((v) => !v)}
                       >
                         {showWebhook ? (
@@ -410,7 +410,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                     </Tooltip>
                     <Tooltip title="复制 Webhook 地址">
                       <CopyOutlined
-                        style={{ cursor: 'pointer', color: '#64748b' }}
+                        style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
                         onClick={async () => {
                           const val = form.getFieldValue('webhookUrl') || '';
                           if (!val) {
@@ -434,7 +434,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
             wrap
             gap={12}
             style={{
-              borderTop: '1px solid #f1f5f9',
+              borderTop: '1px solid var(--ant-color-border-secondary)',
               paddingTop: 14,
               marginTop: 4,
             }}
@@ -491,10 +491,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
       {/* 区块 2：全宽实时日报内容预览 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         title={
           <Space size={8} wrap>
-            <FileTextOutlined style={{ color: '#1677ff' }} />
+            <FileTextOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <Text strong style={{ fontSize: 15 }}>
               日报正文实时预览
             </Text>
@@ -543,9 +543,9 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
             margin: 0,
             padding: 16,
             borderRadius: 8,
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            color: '#0f172a',
+            background: 'var(--ant-color-fill-tertiary)',
+            border: '1px solid var(--ant-color-border-secondary)',
+            color: 'var(--ant-color-text-heading)',
             fontSize: 13,
             lineHeight: 1.7,
             fontFamily:
@@ -563,11 +563,11 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
       {/* 区块 3：全宽最近推送记录 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         styles={{ body: { padding: 0 } }}
         title={
           <Space size={8}>
-            <ClockCircleOutlined style={{ color: '#1677ff' }} />
+            <ClockCircleOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <Text strong style={{ fontSize: 15 }}>
               最近推送记录
             </Text>
@@ -606,8 +606,8 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
             margin: 0,
             padding: 14,
             borderRadius: 8,
-            background: '#0f172a',
-            color: '#e2e8f0',
+            background: 'var(--ant-color-fill-tertiary)',
+            color: 'var(--ant-color-text)',
             fontSize: 12.5,
             lineHeight: 1.65,
             whiteSpace: 'pre-wrap',

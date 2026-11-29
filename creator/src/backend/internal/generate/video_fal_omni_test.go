@@ -47,7 +47,7 @@ func TestComflyFalPoolRejectionClosesOriginalReceipt(t *testing.T) {
 	if !strings.Contains(submitted.Body.String(), `"submissionRejected":true`) {
 		t.Fatalf("expected definite rejection: %d %s", submitted.Code, submitted.Body.String())
 	}
-	row, err := lookupVideoSubmission(cfg, request, key)
+	row, err := lookupVideoSubmission(request.Context(), cfg, key)
 	if err != nil || row.status != "FAILURE" || row.diagnostics == nil {
 		t.Fatalf("rejection was not stored: status=%s error=%v", row.status, err)
 	}
@@ -59,7 +59,7 @@ func TestComflyFalPoolRejectionClosesOriginalReceipt(t *testing.T) {
 	if err := writeVideoSubmissionDiagnostics(cfg, "local", row.recordID, row.diagnostics); err != nil {
 		t.Fatal(err)
 	}
-	legacy, err := lookupVideoSubmission(cfg, request, key)
+	legacy, err := lookupVideoSubmission(request.Context(), cfg, key)
 	if err != nil || legacy.status != "SUBMISSION_UNKNOWN" || !strings.HasPrefix(legacy.taskID, "pending_") || legacy.usage != "" {
 		t.Fatalf("invalid legacy fixture: status=%s task=%q usage=%q error=%v", legacy.status, legacy.taskID, legacy.usage, err)
 	}
@@ -69,7 +69,7 @@ func TestComflyFalPoolRejectionClosesOriginalReceipt(t *testing.T) {
 			t.Fatalf("legacy rejection was not restored: %d %s", polled.Code, polled.Body.String())
 		}
 	}
-	row, err = lookupVideoSubmission(cfg, request, key)
+	row, err = lookupVideoSubmission(request.Context(), cfg, key)
 	if err != nil || row.status != "FAILURE" || calls != 1 {
 		t.Fatalf("unexpected persisted state: status=%s provider calls=%d error=%v", row.status, calls, err)
 	}

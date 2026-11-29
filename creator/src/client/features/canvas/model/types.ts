@@ -1,3 +1,16 @@
+/** 旧画布保留的已写稿件。 */
+interface SavedVideoPrompt {
+  draft?: string;
+  approvedDraft?: string;
+  submitted?: string;
+  original: string;
+  optimized: string;
+  skillId?: string;
+  revision?: string;
+  sourceUrl?: string;
+  textModel?: string;
+}
+
 export interface NodeRunHistory {
   id: string;
   taskId?: string;
@@ -92,7 +105,6 @@ export type CanvasQuickNodeType =
   | 'smart-build'
   | CanvasLocalTool
   | 'prompt'
-  | 'cover-prompt-writer'
   | 'file'
   | 'image-generation'
   | 'video-generation'
@@ -144,7 +156,7 @@ export interface CanvasEdge {
 export type CanvasVideoFrameNodes = { first?: string; last?: string };
 
 export interface CanvasNode {
-  promptOptimization?: import('@client/shared/agent/videoPromptOptimizer').VideoPromptOptimization;
+  promptOptimization?: SavedVideoPrompt;
   generationIntent?: import('@client/store/appStoreTypes').GenerationTask;
   /** Original StudioScene node snapshot retained for lossless round-trip serialization. */
   studioRaw?: StudioScene['nodes'][number];
@@ -189,10 +201,7 @@ export interface CanvasNode {
   specialized?: CanvasSpecializedSettings;
   modelUrl?: string;
   originalFileName?: string;
-  coverSourceUrl?: string;
-  coverPromptOperationId?: string;
-  coverPromptInputKey?: string;
-  studioSubType?: CanvasLocalTool | CanvasPriorityTool | 'video-prompt-optimizer' | 'cover-prompt-writer' | 'storyboard-node' | 'storyboard-chart-node' | 'video-timeline' | 'doodle-canvas';
+  studioSubType?: CanvasLocalTool | CanvasPriorityTool | 'video-prompt-optimizer' | 'storyboard-node' | 'storyboard-chart-node' | 'video-timeline' | 'doodle-canvas';
   inpaintMaskUrl?: string;
   timelineSnap?: boolean;
   timelineClips?: CanvasTimelineClip[];
@@ -209,11 +218,9 @@ export interface CanvasNode {
   previewAutoPlay?: boolean;
   generationKind?: 'image' | 'video';
   drawing?: {
-    optimizePrompt?: boolean;
     duration?: number;
     refMode?: string;
     model: string;
-    videoModelOverride?: string;
     quality: string;
     generationQuality?: 'max' | 'xhigh' | 'high' | 'medium' | 'low';
     backgroundMode?: 'auto' | 'preserve' | 'transparent';
@@ -271,6 +278,7 @@ export interface StudioScene {
 }
 
 export interface CanvasProject {
+  retiredCoverNodesMigrated?: true;
   nativeCommerce?: { kind: 'sales' | 'workshop' | 'poster'; version: 1; legacyScene?: StudioScene; legacyMediaImported?: true; productKey?: string; coverFlowNodes?: true };
   poster?: { version: 1 | 2; hiddenOutputIds?: string[] };
   sales?: { draftId?: string; draft?: unknown; hiddenOutputIds?: string[] };

@@ -1,4 +1,4 @@
-import { useEffect,useRef,useState,useSyncExternalStore } from 'react';
+import { useEffect,useState,useSyncExternalStore } from 'react';
 import type { GenerationTask,MediaAttachment } from '@client/shared/media/creationTypes';
 import type {
 CanvasDraftAction,
@@ -7,7 +7,6 @@ CanvasWorkflowKind,
 CanvasWorkflowStage,
 WorkspaceSnapshot,
 } from '@shared/contracts/assistant';
-import type { CoverBatchExportRatio,StagedCanvasBatch } from './canvasBatchStaging';
 
 export const canvasReferenceLimit = 8;
 export type CanvasNodeReference = { id: string; mentionName: string };
@@ -166,11 +165,7 @@ export type CanvasWorkflowRequest = {
   brief?: string;
   note?: string;
   product?: CanvasWorkflowMedia;
-  style?: CanvasWorkflowMedia;
-  clearStyle?: boolean;
   ratio?: '3:4' | '1:1';
-  stagedBatch?: StagedCanvasBatch;
-  folderRatio?: CoverBatchExportRatio;
 };
 export type CanvasWorkflowRun = {
   projectId?: string;
@@ -184,11 +179,6 @@ export type CanvasWorkflowRun = {
   audioUrl?: string;
   textExcerpt?: string;
   focusNodeId?: string;
-  batchTotal?: number;
-  batchDone?: number;
-  batchFailed?: number;
-  previewUrls?: string[];
-  canDownloadZip?: boolean;
   error?: string;
 };
 export type CanvasWorkflowHost = {
@@ -197,8 +187,6 @@ export type CanvasWorkflowHost = {
   runSingle: (request: CanvasWorkflowRequest, report: (run: Partial<CanvasWorkflowRun>) => void) => Promise<void>;
   stop?: () => void;
   focus?: (nodeId?: string) => void;
-  downloadBatchZip?: () => Promise<void>;
-  retryBatchFailed?: (report: (run: Partial<CanvasWorkflowRun>) => void) => Promise<void>;
 };
 
 const workflowHosts = new Map<string, CanvasWorkflowHost>();
@@ -228,28 +216,6 @@ export function registerCanvasWorkflowHost(host: CanvasWorkflowHost) {
 
 export function getCanvasWorkflowStatus(projectId: string): CanvasWorkflowStatus | undefined {
   return workflowHosts.get(projectId)?.status();
-}
-
-export function useCanvasWorkflowStatus(projectId?: string): CanvasWorkflowStatus | undefined {
-  const cacheRef = useRef<{ json: string; value: CanvasWorkflowStatus | undefined }>({ json: '', value: undefined });
-  return useSyncExternalStore(
-    listener => {
-      const unsubWorkspace = subscribeCanvasWorkspace(listener);
-      const unsubRuns = subscribeCanvasWorkflowRuns(listener);
-      return () => {
-        unsubWorkspace();
-        unsubRuns();
-      };
-    },
-    () => {
-      const next = projectId ? getCanvasWorkflowStatus(projectId) : undefined;
-      const json = next ? JSON.stringify(next) : '';
-      if (cacheRef.current.json === json) return cacheRef.current.value;
-      cacheRef.current = { json, value: next };
-      return next;
-    },
-    () => undefined,
-  );
 }
 
 function readWorkflowReceipts(): string[] {
@@ -296,21 +262,6 @@ export function subscribeCanvasWorkflowRuns(listener: () => void) {
 function validateWorkflowRequest(status: CanvasWorkflowStatus, request: CanvasWorkflowRequest) {
   if (!request.operationId?.trim()) throw new Error('缺少工作流操作标识');
   if (request.kind && request.kind !== status.kind) throw new Error('当前画布工作流类型与请求不匹配');
-  if (status.kind === 'poster') {
-    if (request.stage && request.stage !== 'single') {
-      if (request.stage === 'batch_import_and_run' || request.stagedBatch) {
-        const staged = request.stagedBatch;
-        if (!staged) throw new Error('未找到待导入的封面批次，请重新拖入图片文件夹或表格');
-        if (staged.sourceKind === 'spreadsheet' && !staged.rows?.length) throw new Error('表格中没有有效的封面行');
-        if (staged.sourceKind !== 'spreadsheet' && !staged.files?.length) throw new Error('文件夹中没有可导入的商品图片');
-      } else if (!status.batch) {
-        throw new Error('当前画布没有可处理的封面批次');
-      }
-    } else if (!status.hasProduct && !request.product) {
-      throw new Error('请在对话中附上一张商品图');
-    }
-    return;
-  }
   const hasBrief = Boolean(request.brief?.trim() || status.hasBrief || request.title?.trim() || request.note?.trim());
   if (!hasBrief) throw new Error('请提供商品信息与核心卖点（或在画布「商品信息与创作要求」节点中填写）');
   if (status.kind === 'workshop') {
@@ -341,13 +292,13 @@ export function startCanvasWorkflowSingle(projectId: string, request: CanvasWork
         ? Boolean(status.spokenReady || status.ready)
         : status.ready;
   if (!stageReady) throw new Error('工作流节点不完整，请检查输入、技能/文本与生成节点的连线及模型选择');
-  if (status.running || status.batch?.running) throw new Error('当前工作流正在运行，请等待完成或先停止');
+  if (status.running) throw new Error('当前工作流正在运行，请等待完成或先停止');
   validateWorkflowRequest(status, request);
   if (!claimWorkflowOperation(request.operationId)) return false;
   setWorkflowRun(request.operationId, {
     projectId,
     kind: request.kind ?? status.kind,
-    workflowStage: request.stage ?? 'single',
+    workflowStage: request.stage ?? (status.kind === 'sales' ? 'video' : 'all'),
     stage: 'queued',
     title: request.title,
   });
@@ -367,37 +318,6 @@ export function stopCanvasWorkflowRun(operationId: string, projectId?: string) {
 
 export function focusCanvasWorkflowNode(projectId: string, nodeId?: string) {
   workflowHosts.get(projectId)?.focus?.(nodeId);
-}
-
-export async function downloadCanvasWorkflowBatch(projectId: string) {
-  const host = workflowHosts.get(projectId);
-  if (!host?.downloadBatchZip) throw new Error('当前画布没有可导出的批次封面');
-  await host.downloadBatchZip();
-}
-
-export async function retryCanvasWorkflowBatchFailed(operationId: string, projectId?: string) {
-  const run = workflowRuns.get(operationId);
-  const resolvedProjectId = run?.projectId ?? projectId;
-  const host = resolvedProjectId ? workflowHosts.get(resolvedProjectId) : undefined;
-  if (!host?.retryBatchFailed) throw new Error('当前批次暂不支持重试失败项');
-  const status = host.status();
-  if (status.running || status.batch?.running) throw new Error('当前工作流正在运行，请等待完成或先停止');
-  setWorkflowRun(operationId, {
-    projectId: resolvedProjectId,
-    kind: run?.kind ?? status.kind,
-    workflowStage: 'batch_retry_failed',
-    stage: 'queued',
-    title: run?.title || status.batch?.name || '',
-    stepLabel: '正在准备重试失败条目…',
-    error: undefined,
-  });
-  try {
-    await host.retryBatchFailed(patch => setWorkflowRun(operationId, patch));
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '重试失败项未能完成';
-    setWorkflowRun(operationId, { stage: 'error', error: message });
-    throw error;
-  }
 }
 
 export const canvasLibraryDragType = 'application/x-beike-library-media';

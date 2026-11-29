@@ -1,3 +1,4 @@
+import { warmWorkspaceAssets } from '@client/shared/browser/warmWorkspaceAssets';
 import { useState } from 'react';
 import { ChevronDown, ChevronRight, FolderKanban } from 'lucide-react';
 import { resolveAigcManageBaseUrl } from '@client/shared/api/authClient';
@@ -6,16 +7,7 @@ import { BizGovernanceIcon, PlatformBizIcon, SystemHubIcon } from './UnifiedSide
 
 const PLATFORM_BIZ_KEYS = new Set(['ali', 'meituan', 'jd']);
 const GOVERNANCE_KEYS = new Set(['suppliers', 'rules']);
-const SYSTEM_HUB_KEYS = new Set(['datacenter', 'tech', 'admin']);
-
-function prefetchManageTarget(url: string): void {
-  if (typeof document === 'undefined' || !url) return;
-  if (document.head.querySelector(`link[rel="prefetch"][href="${url}"]`)) return;
-  const link = document.createElement('link');
-  link.rel = 'prefetch';
-  link.href = url;
-  document.head.appendChild(link);
-}
+const SYSTEM_HUB_KEYS = new Set(['datacenter', 'tech', 'platform', 'admin']);
 
 function openManageTarget(path: string, event: React.MouseEvent<HTMLButtonElement>): void {
   const target = `${resolveAigcManageBaseUrl()}${path}`;
@@ -32,6 +24,7 @@ interface SidebarNavButtonProps {
   showLabel: boolean;
   indented?: boolean;
   trailing?: React.ReactNode;
+  expanded?: boolean;
   onHover?: () => void;
   onClick: (event: React.MouseEvent<HTMLButtonElement>) => void;
 }
@@ -43,6 +36,7 @@ function SidebarNavButton({
   indented = false,
   trailing,
   onHover,
+  expanded,
   onClick,
 }: SidebarNavButtonProps) {
   return (
@@ -50,6 +44,9 @@ function SidebarNavButton({
       type="button"
       onClick={onClick}
       onMouseEnter={onHover}
+      onFocus={onHover}
+      title={showLabel ? undefined : label}
+      aria-expanded={expanded}
       aria-label={label}
       className={`group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-700 transition-colors duration-100 hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-950/25 dark:text-zinc-200 dark:hover:bg-white/[0.06] ${
         showLabel
@@ -88,7 +85,6 @@ function CollapsibleManageGroup({
   items,
   open,
   onToggle,
-  collapsed,
   showLabel,
 }: {
   label: string;
@@ -96,23 +92,35 @@ function CollapsibleManageGroup({
   items: ManageShortcutItem[];
   open: boolean;
   onToggle: () => void;
-  collapsed: boolean;
   showLabel: boolean;
 }) {
+  if (!showLabel) {
+    return (
+      <label title={label} className="relative grid h-10 w-10 place-items-center rounded-xl text-slate-700 hover:bg-black/[0.04] focus-within:ring-2 focus-within:ring-blue-500 dark:text-zinc-200 dark:hover:bg-white/[0.06]">
+        <span aria-hidden="true">{icon}</span>
+        <select
+          aria-label={label}
+          value=""
+          className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+          onChange={(event) => {
+            const target = items.find((item) => item.key === event.target.value);
+            if (target) window.location.assign(`${resolveAigcManageBaseUrl()}${target.path}`);
+          }}
+        >
+          <option value="" hidden>{label}</option>
+          {items.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+        </select>
+      </label>
+    );
+  }
   return (
     <div className="flex w-full flex-col items-center gap-0.5 md:items-stretch">
       <SidebarNavButton
         label={label}
         icon={icon}
         showLabel={showLabel}
-        onHover={() => prefetchManageTarget(`${resolveAigcManageBaseUrl()}${items[0].path}`)}
-        onClick={(event) => {
-          if (collapsed) {
-            openManageTarget(items[0].path, event);
-            return;
-          }
-          onToggle();
-        }}
+        expanded={open}
+        onClick={onToggle}
         trailing={open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
       />
       {showLabel && open && items.map((sub) => (
@@ -122,7 +130,7 @@ function CollapsibleManageGroup({
           icon={sub.icon}
           indented
           showLabel={showLabel}
-          onHover={() => prefetchManageTarget(`${resolveAigcManageBaseUrl()}${sub.path}`)}
+          onHover={() => warmWorkspaceAssets(`${resolveAigcManageBaseUrl()}${sub.path}`)}
           onClick={(event) => openManageTarget(sub.path, event)}
         />
       ))}
@@ -152,7 +160,8 @@ export function ManageSidebarSection({
   let renderedSystemHub = false;
 
   return (
-    <div className={`flex w-full flex-col items-center gap-1 ${collapsed ? '' : 'md:items-stretch md:gap-[3px]'}`}>
+    <div className={`mt-2 flex w-full flex-col items-center gap-1 border-t border-slate-200 pt-1.5 dark:border-zinc-700 ${collapsed ? '' : 'md:items-stretch md:gap-[3px]'}`}>
+      {showLabel && <div className="px-3 pt-[5px] pb-[3px] text-xs font-semibold leading-[18px] text-slate-600 dark:text-zinc-400">管理中心</div>}
       {items.map((item) => {
         if (PLATFORM_BIZ_KEYS.has(item.key)) {
           if (renderedBiz) return null;
@@ -165,7 +174,6 @@ export function ManageSidebarSection({
               items={platformBizItems}
               open={Boolean(openGroups['platform-biz'])}
               onToggle={() => toggleGroup('platform-biz')}
-              collapsed={collapsed}
               showLabel={showLabel}
             />
           );
@@ -181,7 +189,6 @@ export function ManageSidebarSection({
               items={governanceItems}
               open={Boolean(openGroups['biz-governance'])}
               onToggle={() => toggleGroup('biz-governance')}
-              collapsed={collapsed}
               showLabel={showLabel}
             />
           );
@@ -197,7 +204,6 @@ export function ManageSidebarSection({
               items={systemHubItems}
               open={Boolean(openGroups['system-hub'])}
               onToggle={() => toggleGroup('system-hub')}
-              collapsed={collapsed}
               showLabel={showLabel}
             />
           );
@@ -208,7 +214,7 @@ export function ManageSidebarSection({
             label={item.label}
             icon={item.icon ?? <FolderKanban className="h-[var(--shell-nav-icon,20px)] w-[var(--shell-nav-icon,20px)]" strokeWidth={1.85} />}
             showLabel={showLabel}
-            onHover={() => prefetchManageTarget(`${resolveAigcManageBaseUrl()}${item.path}`)}
+            onHover={() => warmWorkspaceAssets(`${resolveAigcManageBaseUrl()}${item.path}`)}
             onClick={(event) => openManageTarget(item.path, event)}
           />
         );

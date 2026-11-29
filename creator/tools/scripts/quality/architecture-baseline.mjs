@@ -10,8 +10,8 @@ export function readArchitectureBaseline(root, file) {
   const current = JSON.parse(fs.readFileSync(path.join(root, file), 'utf8'));
   const configured = process.env.BEIKE_ARCHITECTURE_BASE_REF?.trim();
   const ref = configured && !/^0+$/.test(configured) ? configured : 'HEAD';
-  const top = git(root, ['rev-parse', '--show-toplevel']);
-  if (top.status !== 0 || fs.realpathSync(top.stdout.trim()) !== fs.realpathSync(root)) {
+  const checkout = git(root, ['rev-parse', '--is-inside-work-tree']);
+  if (checkout.status !== 0 || checkout.stdout.trim() !== 'true') {
     if (ref !== 'HEAD') throw new Error(`Cannot compare architecture baseline to ${ref} outside the Git checkout`);
     return { current, previous: undefined };
   }
@@ -21,7 +21,8 @@ export function readArchitectureBaseline(root, file) {
   const tree = git(root, ['ls-tree', sha, '--', file]);
   if (tree.status !== 0) throw new Error(`Cannot inspect ${file} at ${sha}: ${tree.stderr.trim()}`);
   if (!tree.stdout) return { current, previous: undefined };
-  const blob = git(root, ['show', `${sha}:${file}`]);
+  // 路径相对于当前模块，在独立仓库和一体化仓库中都能读取相同的基线。
+  const blob = git(root, ['show', `${sha}:./${file}`]);
   if (blob.status !== 0) throw new Error(`Cannot read ${file} at ${sha}: ${blob.stderr.trim()}`);
   return { current, previous: JSON.parse(blob.stdout) };
 }

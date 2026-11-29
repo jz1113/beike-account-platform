@@ -19,17 +19,29 @@ func EncryptCredential(cfg config.Config, plaintext string) (string, error) {
 	return "v2:" + strings.TrimPrefix(sealed, "v1:"), nil
 }
 
-// DecryptCredential accepts the former admin-hash key only for unversioned-key v1 data.
+// DecryptCredential 只将历史密钥用于读取。旧密码哈希的隐式兼容仅适用于原 v1 格式。
 func DecryptCredential(cfg config.Config, encoded string) (string, error) {
 	trimmed := strings.TrimSpace(encoded)
-	if strings.HasPrefix(trimmed, "v2:") {
-		return DecryptSecret(SecretMaterial(cfg), "v1:"+strings.TrimPrefix(trimmed, "v2:"))
+	legacyFormat := strings.HasPrefix(trimmed, "v1:")
+	if raw, ok := strings.CutPrefix(trimmed, "v2:"); ok {
+		trimmed = "v1:" + raw
 	}
-	plain, err := DecryptSecret(SecretMaterial(cfg), trimmed)
-	if err == nil || !strings.HasPrefix(trimmed, "v1:") || strings.TrimSpace(cfg.RelaySecretKey) != "" || strings.TrimSpace(cfg.AdminPasswordHash) == "" {
+	primary := SecretMaterial(cfg)
+	plain, err := DecryptSecret(primary, trimmed)
+	if err == nil || !strings.HasPrefix(trimmed, "v1:") {
 		return plain, err
 	}
-	return DecryptSecret(strings.TrimSpace(cfg.AdminPasswordHash), trimmed)
+	for _, previous := range cfg.PreviousRelayKeys {
+		if previous != "" && previous != primary {
+			if recovered, readErr := DecryptSecret(previous, trimmed); readErr == nil {
+				return recovered, nil
+			}
+		}
+	}
+	if legacyFormat && strings.TrimSpace(cfg.RelaySecretKey) == "" && strings.TrimSpace(cfg.AdminPasswordHash) != "" {
+		return DecryptSecret(strings.TrimSpace(cfg.AdminPasswordHash), trimmed)
+	}
+	return "", err
 }
 
 // MigrateCredentials upgrades inline channel ciphertext before the CLI exits or the server listens.
@@ -78,9 +90,6 @@ func migrateCredentialRows(ctx context.Context, conn *sql.Conn, cfg config.Confi
 	}()
 	// Acquire the writer lock before taking a snapshot, also on concurrent process startup.
 	if _, err := tx.ExecContext(ctx, `UPDATE RelayChannel SET id=id WHERE 0`); err != nil {
-		return err
-	}
-	if err := migrateSMTP(ctx, tx, cfg); err != nil {
 		return err
 	}
 	var scanDiagnostics bool
@@ -176,24 +185,4 @@ func discardUncommittedChannelRefs(cfg config.Config, refs []string) {
 	for _, ref := range refs {
 		_ = root.Remove(strings.TrimPrefix(ref, channelRefPrefix))
 	}
-}
-
-func migrateSMTP(ctx context.Context, tx *sql.Tx, cfg config.Config) error {
-	var smtp string
-	if err := tx.QueryRowContext(ctx, `SELECT "smtpPassEncrypted" FROM "PricingSetting" WHERE "id"=1`).Scan(&smtp); err != nil && err != sql.ErrNoRows {
-		return err
-	}
-	if !strings.HasPrefix(strings.TrimSpace(smtp), "v1:") {
-		return nil
-	}
-	plain, err := DecryptCredential(cfg, smtp)
-	if err != nil {
-		return fmt.Errorf("升级 SMTP 凭据失败（请保留原 BEIKE_ADMIN_PASSWORD_HASH 和加密密钥）: %w", err)
-	}
-	sealed, err := EncryptCredential(cfg, plain)
-	if err != nil {
-		return err
-	}
-	_, err = tx.ExecContext(ctx, `UPDATE "PricingSetting" SET "smtpPassEncrypted"=? WHERE "id"=1`, sealed)
-	return err
 }

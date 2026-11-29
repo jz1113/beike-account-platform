@@ -1,50 +1,27 @@
+import { isExternalSupplier } from '@/utils/supplier';
 import { useQueryClient } from '@tanstack/react-query';
 import { useModel } from '@umijs/max';
 import { Dropdown, Modal, Spin } from 'antd';
 import React, { startTransition, useEffect, useRef, useState } from 'react';
-import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
+import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 import { useUnifiedTheme } from '@/hooks/useUnifiedTheme';
 import {
   registerAuthExpiredCleaner,
   resolveUnifiedRootUrl,
   setAuthToken,
 } from '@/requestErrorConfig';
+import { fetchManageUser } from '@/services/manageSession';
 import { outLogin } from '@/services/ant-design-pro/api';
 import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
-import {
-  type AccountModalTab,
-  AccountProfileModal,
-} from './AccountProfileModal';
+import type { AccountModalTab } from './AccountProfileModal';
 import { ManageAccountCard } from './ManageAccountCard';
+
+const AccountProfileModal = React.lazy(async () => ({
+  default: (await import('./AccountProfileModal')).AccountProfileModal,
+}));
 
 type GlobalHeaderRightProps = {
   children?: React.ReactNode;
-};
-
-export const OPEN_MANAGE_ACCOUNT_EVENT = 'beike:open-manage-account';
-
-export function openManageAccountModal(tab: AccountModalTab = 'usage') {
-  if (typeof window === 'undefined') return;
-  window.dispatchEvent(
-    new CustomEvent<{ tab: AccountModalTab }>(OPEN_MANAGE_ACCOUNT_EVENT, {
-      detail: { tab },
-    }),
-  );
-}
-
-const loginOut = async () => {
-  try {
-    await outLogin();
-  } catch {
-    // 忽略登出异常
-  }
-  setAuthToken('');
-  clearUnifiedSessionSnapshot();
-  Modal.destroyAll();
-  clearWorkspaceTabsStorage();
-  if (typeof window !== 'undefined') {
-    window.location.replace(resolveUnifiedRootUrl('/'));
-  }
 };
 
 export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
@@ -56,57 +33,45 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [modalOpen, setModalOpen] = useState(false);
   const [modalTab, setModalTab] = useState<AccountModalTab>('usage');
-  const pwdPromptedRef = useRef(false);
-  const snapshotSyncedRef = useRef(false);
-
-  // 快照秒开后，后台静默向服务端校准最新用户权限与积分；仅当核心展示或权限字段有实质变化时才刷新 initialState
+  const currentUser = initialState?.currentUser;
   useEffect(() => {
-    const stateAny = initialState as
-      | (typeof initialState & { hydratedFromSnapshot?: boolean })
-      | undefined;
-    if (
-      stateAny?.hydratedFromSnapshot &&
-      !snapshotSyncedRef.current &&
-      initialState?.fetchUserInfo
-    ) {
-      snapshotSyncedRef.current = true;
-      void initialState.fetchUserInfo().then((fresh) => {
-        if (!fresh) return;
-        const prevUser = initialState.currentUser as
-          | (API.CurrentUser & Record<string, unknown>)
-          | undefined;
-        const freshRec = fresh as API.CurrentUser & Record<string, unknown>;
-        const buildUserSig = (
-          u?: (API.CurrentUser & Record<string, unknown>) | undefined,
-        ) =>
-          JSON.stringify([
-            u?.userid ?? '',
-            u?.name ?? '',
-            u?.avatar ?? '',
-            u?.role ?? '',
-            u?.bizLine ?? '',
-            u?.deptCode ?? '',
-            u?.orgId ?? 0,
-            Boolean(u?.isSupplier),
-            Boolean(u?.yuntuEnabled),
-            Boolean(u?.mustChangePwd),
-            Number(u?.aiAvailablePoints ?? 0),
-            Array.isArray(u?.allowedProjects) ? u.allowedProjects : [],
-            Array.isArray(u?.aiEnabledProjects) ? u.aiEnabledProjects : [],
-          ]);
-        if (buildUserSig(prevUser) === buildUserSig(freshRec)) {
-          return;
+    if (!currentUser) return;
+    let mounted = true;
+    let checking = false;
+    async function checkVisibleSession() {
+      if (document.visibilityState !== 'visible' || checking) return;
+      checking = true;
+      try {
+        const fresh = await fetchManageUser();
+        if (!mounted || !fresh) return;
+        if (currentUser?.userid !== fresh.userid) {
+          queryClient.clear();
+          window.location.reload();
+        } else if (JSON.stringify(fresh) !== JSON.stringify(currentUser)) {
+          queryClient.clear();
+          setInitialState((state) => ({ ...state, currentUser: fresh }));
         }
-        startTransition(() => {
-          setInitialState((s) => ({
-            ...s,
-            currentUser: fresh,
-            hydratedFromSnapshot: false,
-          }));
-        });
-      });
+      } catch {
+        // 暂时断网时保留当前登录态，由请求层处理后续请求。
+      } finally {
+        checking = false;
+      }
     }
-  }, [initialState, setInitialState]);
+    document.addEventListener('visibilitychange', checkVisibleSession);
+    return () => {
+      mounted = false;
+      document.removeEventListener('visibilitychange', checkVisibleSession);
+    };
+  }, [currentUser, queryClient, setInitialState]);
+  const pwdPromptedRef = useRef(false);
+  // 从浏览器往返缓存恢复时，重新校验 Cookie 对应账号再挂载业务页面。
+  useEffect(() => {
+    const checkRestoredSession = (event: PageTransitionEvent) => {
+      if (event.persisted) window.location.reload();
+    };
+    window.addEventListener('pageshow', checkRestoredSession);
+    return () => window.removeEventListener('pageshow', checkRestoredSession);
+  }, []);
 
   useEffect(
     () =>
@@ -129,17 +94,6 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
     }
   }, [initialState?.currentUser]);
 
-  useEffect(() => {
-    const handleOpen = (event: Event) => {
-      const detail = (event as CustomEvent<{ tab?: AccountModalTab }>).detail;
-      setModalTab(detail?.tab || 'usage');
-      setModalOpen(true);
-    };
-    window.addEventListener(OPEN_MANAGE_ACCOUNT_EVENT, handleOpen);
-    return () =>
-      window.removeEventListener(OPEN_MANAGE_ACCOUNT_EVENT, handleOpen);
-  }, []);
-
   if (!initialState?.currentUser) {
     return <Spin size="small" />;
   }
@@ -158,13 +112,16 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
     ? `${avail} 积分`
     : `${avail.toFixed(1)} 积分`;
   const uidText = String(cu?.userid || '').replace(/^ent_(?:u_)?/, '') || '-';
-  const isSupplier = Boolean(
-    cu &&
-      cu.role !== 'admin' &&
-      (cu.bizLine === 'quark_supplier' || Number(cu.orgId || 0) > 1),
-  );
+  const isSupplier = isExternalSupplier(cu);
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    try {
+      await outLogin();
+    } catch {
+      // 请求层展示失败原因；保留当前会话以便重试退出。
+      return;
+    }
+    setAuthToken('');
     setDropdownOpen(false);
     setModalOpen(false);
     Modal.destroyAll();
@@ -174,7 +131,7 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
     startTransition(() => {
       setInitialState((s) => ({ ...s, currentUser: undefined }));
     });
-    void loginOut();
+    window.location.replace(resolveUnifiedRootUrl('/'));
   };
 
   return (
@@ -206,11 +163,11 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
       >
         {children}
       </Dropdown>
-      <AccountProfileModal
-        open={modalOpen}
-        initialTab={modalTab}
-        onClose={() => setModalOpen(false)}
-      />
+      {modalOpen && (
+        <React.Suspense fallback={null}>
+          <AccountProfileModal open initialTab={modalTab} onClose={() => setModalOpen(false)} />
+        </React.Suspense>
+      )}
     </>
   );
 };

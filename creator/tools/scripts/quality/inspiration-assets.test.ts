@@ -4,13 +4,17 @@ import { describe, expect, it } from 'vitest';
 import { INSPIRATION_ITEMS } from '../../../src/client/features/home/data/inspirationData';
 
 const publicRoot = path.resolve(import.meta.dirname, '../../../src/client/public');
-const paths = [...new Set(INSPIRATION_ITEMS.flatMap(item => [item.image, item.video, item.poster, item.thumbnail, ...(item.referenceImages || [])]).filter((url): url is string => Boolean(url)))];
+const paths = [...new Set(INSPIRATION_ITEMS.flatMap(item => [
+  item.image, item.video, item.poster, item.thumbnail, ...(item.referenceImages || []),
+  item.thumbnail?.startsWith('/generated/workbook/thumbs/') ? item.thumbnail.replace('/thumbs/', '/thumbs-640/') : undefined,
+]).filter((url): url is string => Boolean(url)))];
 
 describe('home inspiration catalogue', () => {
   it('retains all 47 current images and 9 videos with unique identifiers after removing retired cases', () => {
     expect(INSPIRATION_ITEMS.filter(item => item.mediaType === 'video')).toHaveLength(9);
     expect(INSPIRATION_ITEMS.filter(item => item.mediaType !== 'video')).toHaveLength(47);
     expect(new Set(INSPIRATION_ITEMS.map(item => item.id)).size).toBe(INSPIRATION_ITEMS.length);
+    expect(paths).toHaveLength(125);
   });
 
   it.each(paths)('resolves a real, nonempty media asset at %s', url => {

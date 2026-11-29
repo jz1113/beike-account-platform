@@ -25,10 +25,6 @@ vi.mock('../../store/useCanvasStore', () => ({
   ),
 }));
 
-vi.mock('../video/StudioStoryboardDialog', () => ({
-  VideoPromptOptimizationDetails: () => null,
-}));
-
 const noop = () => {};
 
 describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () => {
@@ -50,14 +46,10 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
         config: firstFrameVideo.drawing!,
         models: [{ id: 'doubao-seedance-2.5', name: 'Seedance 2.5', modelId: 'doubao-seedance-2.5' }],
         selectedModel: 'doubao-seedance-2.5',
-        videoModel: 'doubao-seedance-2.5',
         videoMode: 'first_frame',
         duration: 5,
         busy: false,
         uploading: false,
-        recovering: false,
-        optimizing: false,
-        error: '',
         refs: [],
         referenceNames: [],
         linkedNodes: [],
@@ -65,8 +57,6 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
         onChangeConfig: noop,
         onUploadFiles: noop,
         onMoveMediaRef: noop,
-        onCancelOptimize: noop,
-        onOptimize: noop,
         onGenerate: noop,
       }),
     );
@@ -87,7 +77,7 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
     expect(html).not.toContain('语音');
   });
 
-  it('全能参考默认视频节点展示精简工具栏，并在点击提交校验失败时才展示错误提示', () => {
+  it('全能参考视频节点提供生成参数和影视指导，并移除提示词优化入口', () => {
     const omniVideo = buildQuickCanvasNode('video-generation', { x: 400, y: 300 }, { id: 'vid-2' });
     omniVideo.drawing = {
       ...omniVideo.drawing!,
@@ -104,14 +94,10 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
         config: omniVideo.drawing!,
         models: [{ id: 'doubao-seedance-2.5', name: 'Seedance 2.5', modelId: 'doubao-seedance-2.5' }],
         selectedModel: 'doubao-seedance-2.5',
-        videoModel: 'doubao-seedance-2.5',
         videoMode: 'omni',
         duration: 5,
         busy: false,
         uploading: false,
-        recovering: false,
-        optimizing: false,
-        error: '请输入描述你想生成的视频提示词或上传参考素材',
         refs: [],
         referenceNames: [],
         linkedNodes: [],
@@ -119,8 +105,6 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
         onChangeConfig: noop,
         onUploadFiles: noop,
         onMoveMediaRef: noop,
-        onCancelOptimize: noop,
-        onOptimize: noop,
         onGenerate: noop,
       }),
     );
@@ -129,9 +113,7 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
     expect(html).toContain('自适应 · 480p · 5s · 1个');
     expect(html).toMatch(/aria-label="影视指导"[^>]*aria-expanded="false"/);
     expect(html).not.toContain('aria-label="摄影指导"');
-    expect(html).toContain('aria-label="优化提示词"');
-    expect(html).toContain('role="status"');
-    expect(html).toContain('请输入描述你想生成的视频提示词或上传参考素材');
+    expect(html).not.toContain('aria-label="优化提示词"');
   });
 
   it('绘图节点默认只显示收起的影视指导入口', () => {
@@ -151,14 +133,10 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
         config: node.drawing!,
         models: [{ id: 'nano-banana-2', name: 'Nano Banana 2', modelId: 'nano-banana-2' }],
         selectedModel: 'nano-banana-2',
-        videoModel: '',
         videoMode: 'omni',
         duration: 5,
         busy: false,
         uploading: false,
-        recovering: false,
-        optimizing: false,
-        error: '',
         refs: [],
         referenceNames: [],
         linkedNodes: [],
@@ -166,16 +144,12 @@ describe('CanvasDrawingPromptPanel 对标图1外观与有效功能测试', () =>
         onChangeConfig: noop,
         onUploadFiles: noop,
         onMoveMediaRef: noop,
-        onCancelOptimize: noop,
-        onOptimize: noop,
         onGenerate: noop,
       }),
     );
 
     const html = renderNode(imageNode);
     expect(html).toContain('aria-label="预设提示词"');
-    const cover = { ...imageNode, studioRaw: { type: 'gen-image', id: imageNode.id, settings: { beikeCoverExportRatio: '4:3' } } };
-    expect(renderNode(cover)).not.toContain('aria-label="预设提示词"');
     const portrait = { ...imageNode, title: '人像质感调节' };
     expect(renderNode(portrait)).toContain('data-portrait-texture-chip="true"');
     expect(renderNode({ ...portrait, drawing: { ...portrait.drawing!, portraitTexture: { isActive: false } } }))

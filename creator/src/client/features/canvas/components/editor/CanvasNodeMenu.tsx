@@ -1,8 +1,7 @@
 import { useI18n } from '@client/shared/i18n';
 import { createContext, useContext, useCallback, useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { AlignLeft, AudioLines, Box, ChevronRight, Film, GitCompare, Image as ImageIcon, Maximize2, Minimize2, Table2, Upload, Video } from 'lucide-react';
-import { AssistantSkillIcon } from '@client/shared/icons/assistant/AssistantIcons';
+import { AlignLeft, AudioLines, Box, Film, GitCompare, Image as ImageIcon, Maximize2, Minimize2, Table2, Upload, Video } from 'lucide-react';
 import type { CanvasNode, CanvasPortType, CanvasQuickNodeType } from '../../model/types';
 import './canvasRichText.css';
 import './canvasDrawingEditor.css';
@@ -173,12 +172,10 @@ const imageGenEntry: Entry = { id: 'gen-image', type: 'image-generation', label:
 const videoGenEntry: Entry = { id: 'gen-video', type: 'video-generation', label: 'assets.video', Icon: Video, description: 'canvas.nodeMenu.video.description', accepts: context };
 const threeDEntry: Entry = { id: 'gen-3d', type: 'gen-3d', label: 'canvas.nodeMenu.threeD.label', Icon: Box, description: 'canvas.nodeMenu.threeD.description', accepts: context };
 const audioEntry: Entry = { id: 'gen-music', type: 'audio', label: 'assets.audio', Icon: AudioLines, description: 'canvas.nodeMenu.audio.description', accepts: context };
-const coverPromptEntry: Entry = { id: 'cover-prompt-writer', type: 'cover-prompt-writer', label: 'canvas.nodeMenu.cover.label', Icon: AssistantSkillIcon, description: 'canvas.nodeMenu.cover.description', accepts: ['prompt', ...visual] };
 const compareEntry: Entry = { id: 'image-compare', type: 'compare', label: 'canvas.nodeMenu.compare.label', Icon: GitCompare, description: 'canvas.nodeMenu.compare.description', accepts: visual };
 
 const textConnectionEntries: Entry[] = [
   textEntry,
-  coverPromptEntry,
   tableEditorEntry,
   imageGenEntry,
   videoGenEntry,
@@ -187,19 +184,16 @@ const textConnectionEntries: Entry[] = [
 ];
 const imageConnectionEntries: Entry[] = [
   textEntry,
-  coverPromptEntry,
   imageGenEntry,
   videoGenEntry,
   audioEntry,
   compareEntry,
 ];
-const legacyOptimizerConnectionEntries: Entry[] = [videoGenEntry, imageGenEntry, textEntry, audioEntry];
-const tableConnectionEntries: Entry[] = [textEntry, coverPromptEntry, imageGenEntry, videoGenEntry];
-const common: Entry[] = [upload, textEntry, coverPromptEntry, storyboardEntry, imageGenEntry, videoGenEntry, threeDEntry, audioEntry, compareEntry];
+const tableConnectionEntries: Entry[] = [textEntry, imageGenEntry, videoGenEntry];
+const common: Entry[] = [upload, textEntry, storyboardEntry, imageGenEntry, videoGenEntry, threeDEntry, audioEntry, compareEntry];
 
 function resolveMenuEntries(sourcePortType?: CanvasPortType, sourceNode?: CanvasNode): Entry[] {
   if (!sourcePortType) return common;
-  if (sourceNode?.studioSubType === 'video-prompt-optimizer') return legacyOptimizerConnectionEntries;
   if (sourceNode?.studioSubType === 'table-editor-node') return tableConnectionEntries;
   if (sourcePortType === 'prompt' || sourceNode?.type === 'prompt' || sourceNode?.type === 'note') {
     return textConnectionEntries;
@@ -234,19 +228,7 @@ export function CanvasNodeMenu({ x, y, onSelect, onClose, sourcePortType, source
     };
   }, [onClose]);
 
-  const [skillPosition, setSkillPosition] = useState<{ left: number; top: number }>();
-  const openSkills = (button: HTMLButtonElement) => {
-    const row = button.getBoundingClientRect();
-    const panel = menu.current?.getBoundingClientRect() ?? row;
-    const right = panel.right - 8;
-    setSkillPosition({
-      left: right + 216 <= window.innerWidth ? right : Math.max(8, panel.left - 208),
-      top: Math.max(8, Math.min(row.top, window.innerHeight - 68)),
-    });
-  };
-  const entries = resolveMenuEntries(sourcePortType, sourceNode).filter(
-    entry => entry !== coverPromptEntry || !sourcePortType || entry.accepts?.includes(sourcePortType),
-  );
+  const entries = resolveMenuEntries(sourcePortType, sourceNode);
   const entryButton = 'group flex min-h-[46px] w-full items-center gap-3 rounded-[12px] px-2.5 py-1.5 text-left text-[13px] font-semibold text-zinc-800 transition-colors hover:bg-black/[0.05] focus-visible:bg-black/[0.05] focus-visible:outline-none dark:text-[#f4f4f5] dark:hover:bg-white/[0.08] dark:focus-visible:bg-white/[0.08] disabled:opacity-50';
 
   return createPortal(
@@ -273,16 +255,9 @@ export function CanvasNodeMenu({ x, y, onSelect, onClose, sourcePortType, source
       className="canvas-node-menu fixed z-[200] w-[232px] max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-[16px] border border-black/10 bg-white p-1.5 text-zinc-800 shadow-[0_20px_50px_rgba(0,0,0,0.45)] outline-none dark:border-white/[0.08] dark:bg-[#1b1b1e] dark:text-[#f4f4f5] dark:shadow-[0_24px_60px_rgba(0,0,0,0.72)]"
       style={{ left: Math.max(8, Math.min(x, window.innerWidth - 244)), top: Math.max(8, Math.min(y, window.innerHeight - 460)), maxHeight: 'min(560px, calc(100dvh - 16px))' }}>
       <div role="menu" aria-label={t('canvas.nodeTypes')} className="space-y-0.5">
-        {entries.map(({ id, type, label, description, Icon }) => id === coverPromptEntry.id ? (
-          <button key={id} role="menuitem" type="button" className={entryButton}
-            aria-haspopup="menu" aria-expanded={Boolean(skillPosition)}
-            onMouseEnter={event => openSkills(event.currentTarget)} onClick={event => openSkills(event.currentTarget)}>
-            <span className="grid size-8 shrink-0 place-items-center"><Icon size={16} /></span>
-            <span className="flex-1">{t('canvas.nodeMenu.promptSkills')}</span><ChevronRight size={14} />
-          </button>
-        ) : (
+        {entries.map(({ id, type, label, description, Icon }) => (
           <button key={id} role="menuitem" type="button" title={t(description)}
-            data-testid={`canvas-context-menu-item-${type}`} className={entryButton} onMouseEnter={() => setSkillPosition(undefined)} onClick={() => onSelect(type)}>
+            data-testid={`canvas-context-menu-item-${type}`} className={entryButton} onClick={() => onSelect(type)}>
             <span className="grid size-8 shrink-0 place-items-center rounded-[9px] bg-black/[0.05] text-zinc-700 transition-colors group-hover:bg-black/[0.08] dark:bg-white/[0.06] dark:text-zinc-200 dark:group-hover:bg-white/[0.1]"><Icon size={16} strokeWidth={1.75} /></span>
             <span className="min-w-0 flex-1">
               <span className="block truncate leading-tight">{t(label)}</span>
@@ -291,15 +266,6 @@ export function CanvasNodeMenu({ x, y, onSelect, onClose, sourcePortType, source
           </button>
         ))}
       </div>
-      {skillPosition && (
-        <div role="menu" aria-label={t('canvas.nodeMenu.promptSkills')} style={skillPosition}
-          className="fixed w-[216px] rounded-[14px] border border-black/10 bg-white p-1.5 shadow-xl dark:border-white/10 dark:bg-[#202022]">
-          <button role="menuitem" type="button" title={t(coverPromptEntry.description)}
-            data-testid={`canvas-context-menu-item-${coverPromptEntry.type}`} className={entryButton} onClick={() => onSelect(coverPromptEntry.type)}>
-            <AssistantSkillIcon size={16} />{t(coverPromptEntry.label)}
-          </button>
-        </div>
-      )}
     </div>,
     document.body,
   );

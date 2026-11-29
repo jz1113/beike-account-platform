@@ -12,6 +12,17 @@ import (
 	dbrelay "beike.local/cloud/src/backend/internal/platform/database/relay"
 )
 
+// EnterpriseKeyHash 保持账号算力身份哈希稳定，渠道密钥轮换不影响已有账本。
+func EnterpriseKeyHash(cfg config.Config, userID int64) string {
+	secret := cfg.EnterpriseIdentitySecret
+	if secret == "" {
+		secret = SecretMaterial(cfg)
+	}
+	raw := fmt.Sprintf("sk-bk-ent-%d-%s", userID, secret)
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
 func buildEnterpriseKeyIdentity(cfg config.Config, identity *config.EnterpriseIdentity) (userID, wsID, keyID, keyHash, keyPrefix, email, nickname string) {
 	userID = strings.TrimSpace(identity.YuntuUserID)
 	if userID == "" {
@@ -25,9 +36,7 @@ func buildEnterpriseKeyIdentity(cfg config.Config, identity *config.EnterpriseId
 	if keyID == "" {
 		keyID = fmt.Sprintf("ent_key_%d", identity.AIGCUserID)
 	}
-	raw := fmt.Sprintf("sk-bk-ent-%d-%s", identity.AIGCUserID, SecretMaterial(cfg))
-	sum := sha256.Sum256([]byte(raw))
-	keyHash = hex.EncodeToString(sum[:])
+	keyHash = EnterpriseKeyHash(cfg, identity.AIGCUserID)
 	keyPrefix = fmt.Sprintf("ent_%d", identity.AIGCUserID)
 	email = strings.TrimSpace(identity.Username)
 	if email == "" {

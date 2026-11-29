@@ -13,7 +13,6 @@ import { isAppView, requestEcommerceCanvas } from '@client/store/appView';
 import { getReplyReferenceMedia,prepareAssistantImagePrompt } from '@client/shared/agent/batchReferences';
 import { runAssistantSessionAction,runAssistantSessionOperation,verifyAssistantSessionDeleted } from '@client/store/persist/index';
 import { canvasDraftActionSchema,canvasWorkflowActionSchema } from '@shared/contracts/assistant';
-import { consumeStagedCanvasBatch,peekStagedCanvasBatch } from '@client/shared/workspace/canvasBatchStaging';
 import {
 applyCanvasWorkspaceDrafts,
 canvasAssistantProjectId,
@@ -189,12 +188,7 @@ async function applyClientToolAction(
         if (!image) throw new Error(`本条消息没有第 ${position} 张图片`);
         return { url: image.url, name: image.name };
       };
-      const workflowLabel =
-        parsed.data.kind === 'workshop'
-          ? '商品图文工作流'
-          : parsed.data.kind === 'sales'
-            ? '商品短片工作流'
-            : '封面工作流';
+      const workflowLabel = parsed.data.kind === 'sales' ? '商品短片工作流' : '商品图文工作流';
       try {
         const {
           operationId,
@@ -203,20 +197,10 @@ async function applyClientToolAction(
           title,
           brief,
           note,
-          ratio,
-          clearStyle,
-          stagedBatchId,
-          folderRatio,
         } = parsed.data;
         if (hasCanvasWorkflowOperation(operationId)) {
           showToast(`这次${workflowLabel}调度已提交过，不会重复执行`);
           return true;
-        }
-        const stagedBatch = stagedBatchId
-          ? peekStagedCanvasBatch(stagedBatchId, parsed.data.projectId)
-          : undefined;
-        if (stagedBatchId && !stagedBatch) {
-          throw new Error('待导入的批次已失效，请重新拖入图片文件夹或表格');
         }
         const started = startCanvasWorkflow(parsed.data.projectId, {
           operationId,
@@ -225,16 +209,8 @@ async function applyClientToolAction(
           title,
           brief,
           note,
-          ratio,
-          clearStyle,
-          folderRatio,
-          stagedBatch,
           product: pick(parsed.data.productImage),
-          style: pick(parsed.data.styleImage),
         });
-        if (stagedBatchId) {
-          consumeStagedCanvasBatch(stagedBatchId, parsed.data.projectId);
-        }
         showToast(
           started
             ? `已交给${workflowLabel}：由画布节点构建提示词并执行`

@@ -289,11 +289,11 @@ func (s *Server) syncUserQuotaToYuntu(ctx context.Context, u *model.User) {
 	}
 }
 
-func (s *Server) syncYuntuChannelsAsync(ctx context.Context) {
+func (s *Server) syncYuntuChannels(ctx context.Context) error {
 	if s.yuntuHook == nil {
-		return
+		return nil
 	}
-	_ = s.yuntuHook.SyncChannels(ctx)
+	return s.yuntuHook.SyncChannels(ctx)
 }
 
 // quotaInput 接收可选的云图开关与额度（指针用于区分未传入与显式置 false/0）

@@ -265,3 +265,36 @@ test('keeps a replacement archived while an earlier expiry check is returning', 
   await page.reload();
   await expect(restored).toBeVisible();
 });
+
+test('素材库只下载两个可视预览，离开后取消排队，返回可重试且保留错误占位', async ({ page }) => {
+  await configureLibrary(page);
+  await page.addInitScript(() => {
+    localStorage.setItem('beike.custom_assets', JSON.stringify(Array.from({ length: 40 }, (_, index) => ({
+      id: 'limit-' + index, name: '限流角色' + index, category: 'file', folder: '人物/男/青年',
+      mediaKind: 'image', mediaUrl: '/storage/sample/library-limit-' + index + '.png', createdAt: index + 1,
+    }))));
+  });
+  const requests: import('@playwright/test').Route[] = [];
+  await page.route('**/storage/sample/library-limit-*.png?*', route => { requests.push(route); });
+  await page.goto('/library', { waitUntil: 'domcontentloaded' });
+  const images = page.locator('.bml-preview img[src*="library-limit-"]');
+  await expect(images).toHaveCount(2);
+  await expect.poll(() => requests.length).toBe(2);
+  const pendingNodes = await images.elementHandles();
+  await page.locator('a[href="/history"]').first().click();
+  await expect(page).toHaveURL(/\/history$/);
+  for (const node of pendingNodes) await expect.poll(() => node.getAttribute('src')).toBeNull();
+  await page.locator('a[href="/library"]').first().click();
+  await expect(images).toHaveCount(2);
+  await expect.poll(() => requests.length).toBe(4);
+
+  const failed = requests[2];
+  const broken = new URL(failed.request().url()).pathname;
+  const card = page.locator('article').filter({ has: page.locator('img[src*="' + broken + '"]') });
+  const name = await card.locator('.bml-caption strong').innerText();
+  await failed.fulfill({ status: 404 });
+  await expect(page.locator('article').filter({ hasText: name }).locator('.bml-fallback-cover').first()).toBeVisible();
+  await expect.poll(() => requests.length).toBe(5);
+  await requests[3].fulfill({ contentType: 'image/png', body: png, headers: { 'cache-control': 'public, max-age=3600' } });
+  await expect.poll(() => images.evaluateAll(nodes => nodes.some(n => (n as HTMLImageElement).naturalWidth > 0))).toBe(true);
+});

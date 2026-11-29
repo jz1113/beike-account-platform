@@ -74,7 +74,7 @@ func TestVideoSilentOwnershipAndActualMedia(t *testing.T) {
 	if err := json.Unmarshal(res.Body.Bytes(), &result); err != nil || res.Code != 200 || result.Duration != 15 || result.HasAudio {
 		t.Fatalf("delivery: %d %s %v", res.Code, res.Body.String(), err)
 	}
-	output := storage.StoredFile(strings.TrimPrefix(result.URL, "/storage/"))
+	output := storage.StoredFileAt(cache, strings.TrimPrefix(result.URL, "/storage/"))
 	probe, err := system.ProbeLocalVideo(gateway.WithModelHTTP(t.Context(), server.Client()), root, output)
 	if err != nil || !validSilentDelivery(probe) {
 		t.Fatalf("actual delivery: %#v %v", probe, err)

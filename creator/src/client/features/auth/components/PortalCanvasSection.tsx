@@ -8,7 +8,6 @@ import {
   MoreHorizontal,
   Pause,
   Plus,
-  Sparkles,
   Video as VideoIcon,
   Volume2,
 } from 'lucide-react';
@@ -350,15 +349,6 @@ export function PortalCanvasSection({
                   </div>
 
                   <div className="ml-auto flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={onStartAction}
-                      title={authenticated ? '进入画布开启提示词优化' : '登录体验提示词优化'}
-                      aria-label="提示词自动优化"
-                      className="flex h-7 w-7 items-center justify-center rounded-full bg-indigo-500/12 text-indigo-600 transition hover:bg-indigo-500/20 dark:bg-white/[0.12] dark:text-amber-300"
-                    >
-                      <Sparkles className="h-3.5 w-3.5" strokeWidth={1.85} />
-                    </button>
 
                     <button
                       type="button"

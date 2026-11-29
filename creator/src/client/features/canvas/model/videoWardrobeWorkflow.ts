@@ -12,7 +12,10 @@ const analysisHandoff = `【新版交接｜单张试穿三视图】
 
 const videoInstructions = '唯一图片是目标人物已经穿好目标服装的白底三视图。三栏是同一人和同一件商品的正、侧、背外观，只用于还原身份、衣着与材质。画面是一段连续视频，实际场景、光线、道具、机位、分秒动作和剪切按05文字执行。人物与商品保持可辨，运动中保留可见的针织纹理和服装轮廓。不复制白底、三栏排版、站姿或照明，不把三视图当作首尾帧。';
 
-const guide = '01 上传原片，检查自动抽帧和人脸遮挡。02 尽量上传高清白底原商品图，保留颜色、扣件和布料细节。03 上传清晰的目标人物图。\n05 把原片动作、场景、光线和换装要求整理为文字分镜。06 用02和03生成一张已经穿着目标商品的白底三视图，检查脸、服装结构和纹理。已有合格三视图也可上传为图片节点，断开06后单独接到07。\n07 只使用一张三视图和05文字分镜。选择支持的全能参考视频模型后点击生成，核对 PE 确认稿再提交。原片分镜表留给05，原声可在成片后回贴。';
+const guide = '01 上传原片，检查自动抽帧和人脸遮挡。02 尽量上传高清白底原商品图，保留颜色、扣件和布料细节。03 上传清晰的目标人物图。\n05 把原片动作、场景、光线和换装要求整理为文字分镜。06 用02和03生成一张已经穿着目标商品的白底三视图，检查脸、服装结构和纹理。已有合格三视图也可上传为图片节点，断开06后单独接到07。\n07 只使用一张三视图和05文字分镜。选择支持全能参考的视频模型，核对分镜和参数后点击生成。原片分镜表留给05，原声可在成片后回贴。';
+
+// 仅更新旧版模板的原始说明，用户自行编辑的说明继续保留。
+const previousGuide = guide.replace('选择支持全能参考的视频模型，核对分镜和参数后点击生成。', '选择支持的全能参考视频模型后点击生成，核对 PE 确认稿再提交。');
 
 function updatedVideoPrompt(node: StudioScene['nodes'][number], previousDefault: string) {
   const previous = String(node.prompt || '');
@@ -28,7 +31,14 @@ function updatedVideoPrompt(node: StudioScene['nodes'][number], previousDefault:
 export function upgradeVideoWardrobeWorkflow(project: CanvasProject, previousVideoPrompt: string): CanvasProject {
   const scene = project.studioScene;
   const video = scene?.nodes.find(node => node.id.endsWith('-video') && compilerSettings(node).beikeInlineVideoPrompt === true);
-  if (!scene || !video || compilerSettings(video).beikeWardrobeStage === 'video' || video.isGenerating ||
+  if (scene && video && compilerSettings(video).beikeWardrobeStage === 'video') {
+    const guideId = video.id.slice(0, -6) + '-guide';
+    const original = scene.nodes.find(node => node.id === guideId && compilerSettings(node).text === previousGuide);
+    if (!original) return project;
+    return { ...project, studioScene: { ...scene, nodes: scene.nodes.map(node => node === original
+      ? { ...node, settings: { ...compilerSettings(node), text: guide } } : node) } };
+  }
+  if (!scene || !video || video.isGenerating ||
       video.beikePromptReviewPending || video.beikePromptRecoveryRequired) return project;
   const prefix = video.id.slice(0, -6);
   const opening = scene.nodes.find(node => node.id === prefix + '-keyframe');

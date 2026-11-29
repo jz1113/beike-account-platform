@@ -1,3 +1,4 @@
+import { isExternalSupplier } from '@/utils/supplier';
 import { KeyOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -31,8 +32,8 @@ import {
   SUPPLIER_DEPT_ORDER,
   type SupplierDeptKey,
 } from '@/pages/governance/components/GovernanceScopeBar';
-import { novelApi } from '@/services/novel/api';
-import type { UserProfile, UserRole } from '@/services/novel/types';
+import { adminApi } from '@/services/manage/admin';
+import type { UserProfile, UserRole } from '@/services/manage/types';
 import { InternalUserModals, type InternalUserRow } from './InternalUserModals';
 
 const { Text } = Typography;
@@ -50,12 +51,6 @@ const ROLE_TAG_MAP: Record<UserRole, { label: string; color: string }> = {
   biz_uploader: { label: '上传运营', color: 'green' },
 };
 
-function isExternalSupplier(u: UserProfile): boolean {
-  return (
-    u.role !== 'admin' &&
-    (u.deptCode === 'supplier' || u.bizLine === 'quark_supplier' || u.orgId > 1)
-  );
-}
 
 function resolveInternalRow(u: UserProfile): InternalUserRow {
   const isPlatformAdmin = u.role === 'admin' || u.deptCode === 'platform';
@@ -106,7 +101,7 @@ const UsersPage: React.FC = () => {
 
   const { data: users = [], isLoading } = useQuery({
     queryKey: ['admin-users'],
-    queryFn: () => novelApi.listUsers(),
+    queryFn: () => adminApi.listUsers(),
   });
 
   const [deptFilter, setDeptFilter] = useState<
@@ -374,7 +369,7 @@ const UsersPage: React.FC = () => {
             checked={r.status === 1}
             disabled={r.id === currentUserId}
             onChange={async (checked) => {
-              await novelApi.updateUser(r.id, {
+              await adminApi.updateUser(r.id, {
                 ...r,
                 projectScopes: r.isPlatformAdmin
                   ? '*'
@@ -389,7 +384,7 @@ const UsersPage: React.FC = () => {
           <Text
             style={{
               fontSize: 12,
-              color: r.status === 1 ? '#16a34a' : '#94a3b8',
+              color: r.status === 1 ? 'var(--ant-green-8)' : 'var(--ant-color-text-secondary)',
             }}
           >
             {r.status === 1 ? '启用' : '停用'}
@@ -434,12 +429,12 @@ const UsersPage: React.FC = () => {
             <Popconfirm
               title={`确认删除账号「${r.nickname || r.username}」？`}
               onConfirm={async () => {
-                await novelApi.deleteUser(r.id);
+                await adminApi.deleteUser(r.id);
                 message.success('账号已删除');
                 await reload();
               }}
             >
-              <a style={{ color: '#ff4d4f' }}>删除</a>
+              <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
             </Popconfirm>
           )}
         </Flex>
@@ -523,7 +518,7 @@ const UsersPage: React.FC = () => {
             <Input
               style={{ width: 195 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
               placeholder="搜索姓名 / 登录号 / 手机号"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}

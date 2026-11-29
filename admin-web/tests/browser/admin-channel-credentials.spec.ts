@@ -1,0 +1,86 @@
+import { expect, test } from './management-fixture';
+
+test('AI接口侧栏只显示三个入口，旧渠道书签均打开统一列表', async ({ page }) => {
+  await page.route('**/api/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/currentUser') return route.fallback();
+    if (path === '/api/admin/channels') return route.fulfill({ json: { channels: [] } });
+    return route.fulfill({ json: { success: true, data: [] } });
+  });
+  await page.goto('/manage/ai/models');
+  const sidebar = page.locator('aside:visible');
+  const aiMenu = sidebar.getByRole('menuitem', { name: 'AI接口', exact: true }).locator('+ ul');
+  await expect(aiMenu.getByRole('link')).toHaveText(['渠道与密钥', '模型与定价', '项目AI配置']);
+  const directory = aiMenu.getByRole('link', { name: '渠道与密钥', exact: true });
+  await expect(directory).toHaveCount(1);
+  await expect(directory).toHaveAttribute('href', '/manage/ai/channels');
+  await expect(sidebar.getByText('创作算力渠道', { exact: true })).toHaveCount(0);
+  await directory.click();
+  const search = page.getByRole('textbox', { name: '搜索渠道' });
+  await expect(page).toHaveURL(/\/manage\/ai\/channels$/);
+  await expect(search).toBeVisible();
+
+  for (const path of ['/manage/ai/relay-channels', '/manage/tech/ai/relay-channels']) {
+    await page.goto(`${path}?from=bookmark#credentials`);
+    await expect(page).toHaveURL(/\/manage\/ai\/channels\?from=bookmark#credentials$/);
+    await expect(search).toBeVisible();
+    await expect(sidebar.locator('a[href$="/relay-channels"]')).toHaveCount(0);
+  }
+});
+
+test('editing a channel clears credential drafts and requests new credentials for a changed origin', async ({ page }) => {
+  let channel = {
+    id: 'channel-fixture', name: '测试渠道', protocol: 'openai', baseUrl: 'https://one.example.test/v1',
+    keyCount: 1, maskedKeys: ['••••1234'], hasSystemToken: true, maskedSystemToken: '••••5678',
+    status: 'enabled', billingCurrency: 'CNY', balanceQueryMode: 'user_self', balanceCnyCents: 0, successRate: 1,
+  };
+  let submitted: Record<string, unknown> | undefined;
+  await page.route('**/api/tech/ai/sites', route => route.fulfill({ json: { success: true, data: [] } }));
+  await page.route('**/api/system/config', route => route.fulfill({ json: { success: true, data: {} } }));
+  await page.route('**/api/admin/channels', route => route.fulfill({ json: { channels: [channel] } }));
+  await page.route('**/api/admin/channels/channel-fixture', route => {
+    const body = route.request().postDataJSON();
+    submitted = body;
+    channel = { ...channel, baseUrl: body.baseUrl, hasSystemToken: !body.clearSystemToken };
+    return route.fulfill({ json: { channel } });
+  });
+  await page.route('**/api/admin/channels/channel-fixture/sync-balance', route => route.fulfill({ json: { channel } }));
+  await page.goto('/manage/ai/channels');
+  const row = page.getByRole('row').filter({ has: page.getByText(channel.name, { exact: true }) });
+  await expect(row).toContainText('1 把密钥');
+  await expect(row).toContainText('含系统令牌');
+  const edit = row.getByRole('button', { name: /^编\s*辑$/ });
+  await edit.click();
+  const keys = page.getByRole('textbox', { name: /上游 API Key 池/ });
+  const token = page.locator('input[type=password]');
+  const save = page.getByRole('button', { name: '保存修改' });
+  const url = page.getByPlaceholder('https://ai.comfly.org');
+  await expect(keys).toHaveValue('');
+  await expect(token).toHaveValue('');
+  await keys.fill('first-draft');
+  await token.fill('system-draft');
+  await url.fill('https://one.example.test:443/v2');
+  await expect(keys).toHaveValue('first-draft');
+  await url.fill('https://two.example.test/v1');
+  await expect(keys).toHaveValue('');
+  await expect(token).toHaveValue('');
+  await expect(save).toBeDisabled();
+  await keys.fill('next-draft');
+  await expect(save).toBeDisabled();
+  await page.getByLabel('保存时清除旧地址的系统令牌').check();
+  await expect(save).toBeEnabled();
+  await page.getByRole('button', { name: /^取\s*消$/ }).click();
+  await edit.click();
+  await expect(keys).toHaveValue('');
+  await expect(token).toHaveValue('');
+
+  await url.fill('https://two.example.test/v1');
+  await keys.fill('new-channel-key');
+  await token.fill('new-channel-token');
+  await save.click();
+  await expect(keys).toHaveCount(0);
+  expect(submitted).toMatchObject({ apiKeys: ['new-channel-key'], systemToken: 'new-channel-token' });
+  await edit.click();
+  await expect(keys).toHaveValue('');
+  await expect(token).toHaveValue('');
+});

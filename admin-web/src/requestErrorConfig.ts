@@ -1,31 +1,32 @@
 ﻿import type { RequestOptions } from '@@/plugin-request/request';
 import type { RequestConfig } from '@umijs/max';
 import { Modal, message, notification } from 'antd';
-import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
+import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
 
 export const TOKEN_STORAGE_KEY = 'meituan_novel_auth_token';
 
 export function getAuthToken(): string {
-  return (
-    localStorage.getItem(TOKEN_STORAGE_KEY) ||
-    sessionStorage.getItem(TOKEN_STORAGE_KEY) ||
-    ''
-  );
+  for (const name of ['localStorage', 'sessionStorage'] as const) {
+    try {
+      const token = window[name].getItem(TOKEN_STORAGE_KEY);
+      if (token) return token;
+    } catch {
+      /* 继续使用可用的存储或同源 Cookie。 */
+    }
+  }
+  return '';
 }
 
 export function setAuthToken(token: string, persist = true): void {
-  if (token) {
-    if (persist) {
-      localStorage.setItem(TOKEN_STORAGE_KEY, token);
-      sessionStorage.removeItem(TOKEN_STORAGE_KEY);
-    } else {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, token);
-      localStorage.removeItem(TOKEN_STORAGE_KEY);
+  const target = persist ? 'localStorage' : 'sessionStorage';
+  for (const name of ['localStorage', 'sessionStorage'] as const) {
+    try {
+      if (token && name === target) window[name].setItem(TOKEN_STORAGE_KEY, token);
+      else window[name].removeItem(TOKEN_STORAGE_KEY);
+    } catch {
+      /* 浏览器禁止访问某个存储时仍处理另一份旧令牌。 */
     }
-  } else {
-    localStorage.removeItem(TOKEN_STORAGE_KEY);
-    sessionStorage.removeItem(TOKEN_STORAGE_KEY);
   }
 }
 
@@ -48,7 +49,6 @@ const LEGACY_MANAGE_PREFIXES = [
   '/ai-center',
   '/account',
   '/user',
-  '/admin',
 ];
 
 /** 解析统一同源根路径（开发态自动从子开发服 :5174 收敛回统一入口 :5173，兼容 aigc./yuntu. 子域） */
@@ -81,7 +81,7 @@ export function ensureUnifiedDevOrigin(): boolean {
   } else if (pathname.startsWith('/manage/')) {
     nextPath = pathname;
   } else if (pathname === '/' && !search.includes('auth=')) {
-    nextPath = '/manage/dashboard/workplace';
+    nextPath = '/manage/';
   } else if (isLegacyManage) {
     nextPath = `/manage${pathname}`;
   }
@@ -99,7 +99,7 @@ export function redirectToUnifiedLogin(explicitRedirect?: string): void {
   const safeTarget =
     raw.startsWith('/manage') && !raw.startsWith('/manage/user/login')
       ? raw
-      : '/manage/dashboard/workplace';
+      : '/manage/';
   window.location.replace(
     resolveUnifiedRootUrl(
       `/?auth=login&redirect=${encodeURIComponent(safeTarget)}`,
@@ -114,6 +114,15 @@ export function registerAuthExpiredCleaner(cleaner: () => void): () => void {
       registeredAuthCleaner = null;
     }
   };
+}
+
+export function expireManageSession(): void {
+  setAuthToken('');
+  clearUnifiedSessionSnapshot();
+  Modal.destroyAll();
+  clearWorkspaceTabsStorage();
+  registeredAuthCleaner?.();
+  redirectToUnifiedLogin();
 }
 
 enum ErrorShowType {
@@ -147,7 +156,7 @@ export const errorConfig: RequestConfig = {
       }
     },
     errorHandler: (error: any, opts: any) => {
-      if (opts?.skipErrorHandler) throw error;
+      if (opts?.skipErrorHandler || error.code === 'ERR_CANCELED') throw error;
       if (error.name === 'BizError') {
         const errorInfo: ResponseStructure | undefined = error.info;
         if (errorInfo) {
@@ -176,12 +185,7 @@ export const errorConfig: RequestConfig = {
         }
       } else if (error.response) {
         if (error.response.status === 401) {
-          setAuthToken('');
-          clearUnifiedSessionSnapshot();
-          Modal.destroyAll();
-          clearWorkspaceTabsStorage();
-          registeredAuthCleaner?.();
-          redirectToUnifiedLogin();
+          expireManageSession();
           return;
         }
         const serverMsg =
@@ -196,7 +200,7 @@ export const errorConfig: RequestConfig = {
   },
   requestInterceptors: [
     (config: RequestOptions) => {
-      const token = getAuthToken();
+      const token = config.cookieSessionOnly ? '' : getAuthToken();
       if (token) {
         config.headers = {
           ...config.headers,

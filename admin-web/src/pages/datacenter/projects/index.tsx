@@ -31,13 +31,14 @@ import {
   SUPPLIER_DEPT_ORDER,
   type SupplierDeptKey,
 } from '@/pages/governance/components/GovernanceScopeBar';
-import { novelApi } from '@/services/novel/api';
+import { aiCenterApi } from '@/services/manage/aiCenter';
+import { platformApi } from '@/services/manage/platform';
 import type {
   AiCapabilityKey,
   AiModelCatalogItem,
   AiProjectConfigSummary,
   ProjectAiMediaConfig,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import {
   formatAspectRatioLabel,
   formatResolutionLabel,
@@ -136,12 +137,12 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
 
   const { data: projects = [], isLoading } = useQuery({
     queryKey: ['datacenter-ai-projects'],
-    queryFn: () => novelApi.listAiProjects(),
+    queryFn: () => aiCenterApi.listAiProjects(),
   });
 
   const { data: allModels = [] } = useQuery({
     queryKey: ['datacenter-project-ai-models'],
-    queryFn: () => novelApi.listAiModels(),
+    queryFn: () => platformApi.listAiModels(),
   });
 
   const enabledModels = useMemo(
@@ -199,7 +200,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
   ) => {
     setSavingProjectKey(row.projectKey);
     try {
-      await novelApi.updateAiProject(row.projectKey, {
+      await aiCenterApi.updateAiProject(row.projectKey, {
         aiEnabled: nextEnabled,
         aiCapabilities: nextCaps,
         aiConfig: nextConfig,
@@ -732,7 +733,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
             <Input
               style={{ width: 230 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
               placeholder="搜索项目名称 / 编码 / 场景说明"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -892,7 +893,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
               <Card
                 size="small"
                 title={<Text style={{ fontSize: 13.5 }}>多模态对话配置</Text>}
-                style={{ background: '#f8fafc', borderRadius: 10 }}
+                style={{ background: 'var(--ant-color-fill-tertiary)', borderRadius: 10 }}
               >
                 <Text
                   type="secondary"
@@ -935,7 +936,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                     图像生成默认规格（分辨率 / 尺寸自主配置）
                   </Text>
                 }
-                style={{ background: '#f8fafc', borderRadius: 10 }}
+                style={{ background: 'var(--ant-color-fill-tertiary)', borderRadius: 10 }}
               >
                 <Row gutter={[12, 12]}>
                   <Col span={14}>
@@ -1091,7 +1092,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                     视频生成默认规格（分辨率 / 比例 / 时长自主配置）
                   </Text>
                 }
-                style={{ background: '#f8fafc', borderRadius: 10 }}
+                style={{ background: 'var(--ant-color-fill-tertiary)', borderRadius: 10 }}
               >
                 <Row gutter={[12, 12]}>
                   <Col span={14}>

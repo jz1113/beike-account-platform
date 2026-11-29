@@ -31,9 +31,9 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { clearWorkspaceTabsStorage } from '@/components/WorkspaceTabs';
+import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 import { redirectToUnifiedLogin, setAuthToken } from '@/requestErrorConfig';
-import { novelApi } from '@/services/novel/api';
+import { adminApi } from '@/services/manage/admin';
 import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
 import { AccountUsagePanel } from './AccountUsagePanel';
 
@@ -141,7 +141,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
 
   const { data: me, isLoading } = useQuery({
     queryKey: ['auth-me'],
-    queryFn: () => novelApi.getMe(),
+    queryFn: () => adminApi.getMe(),
     enabled: open,
   });
 
@@ -159,7 +159,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     title?: string;
     bio?: string;
   }) => {
-    await novelApi.updateProfile({
+    await adminApi.updateProfile({
       nickname: values.nickname,
       email: values.email || '',
       phone: values.phone || '',
@@ -186,7 +186,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
       message.error('两次输入的新密码不一致');
       return false;
     }
-    await novelApi.changePassword(values.oldPassword, values.newPassword);
+    await adminApi.changePassword(values.oldPassword, values.newPassword);
     message.success('登录密码已更新，请使用新密码重新登录');
     onClose();
     setAuthToken('');
@@ -195,7 +195,7 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
     clearWorkspaceTabsStorage();
     queryClient.clear();
     setInitialState((s) => ({ ...s, currentUser: undefined }));
-    redirectToUnifiedLogin('/manage/dashboard/workplace');
+    redirectToUnifiedLogin('/manage/');
     return true;
   };
 

@@ -38,7 +38,8 @@ export type SettingsNavSection =
   | 'image'
   | 'video'
   | 'voice'
-  | 'storage';
+  | 'storage'
+  | 'language';
 
 export const SETTINGS_NAV_ITEMS: readonly SettingsNavSection[] = [
   'api',
@@ -47,6 +48,7 @@ export const SETTINGS_NAV_ITEMS: readonly SettingsNavSection[] = [
   'video',
   'voice',
   'storage',
+  'language',
 ];
 
 export function queueSettingsSection(section: SettingsNavSection | string) {

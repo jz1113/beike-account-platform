@@ -238,36 +238,7 @@ func quarkTemplateCategory(kind string) string {
 }
 
 func (s *Store) ListImportTemplates() ([]model.ImportTemplateInfo, error) {
-	out := make([]model.ImportTemplateInfo, 0, len(templateCatalog))
-	for _, sp := range templateCatalog {
-		info := model.ImportTemplateInfo{
-			Kind:           sp.Kind,
-			BizLine:        "quark_account",
-			Category:       quarkTemplateCategory(sp.Kind),
-			Title:          sp.Title,
-			Filename:       sp.Filename,
-			Version:        0,
-			SystemFields:   slices.Clone(sp.Fields),
-			RequiredFields: slices.Clone(sp.Required),
-			Columns:        defaultTemplateColumns(sp),
-		}
-		var ver int
-		var colsJSON string
-		var wb []byte
-		var updatedAt int64
-		err := s.db.QueryRow(`SELECT version, columns_json, workbook, updated_at FROM quark_import_templates WHERE kind = ? ORDER BY version DESC LIMIT 1`, sp.Kind).Scan(&ver, &colsJSON, &wb, &updatedAt)
-		if err == nil {
-			info.Version = ver
-			info.UpdatedAt = updatedAt
-			info.HasCustomFile = len(wb) > 0
-			var customCols []model.ImportTemplateColumn
-			if json.Unmarshal([]byte(colsJSON), &customCols) == nil && len(customCols) > 0 {
-				info.Columns = customCols
-			}
-		}
-		out = append(out, info)
-	}
-	return out, nil
+	return s.ListBizImportTemplates("quark_account")
 }
 
 func (s *Store) BuildTemplateWorkbookBytes(kind string) ([]byte, string, error) {
@@ -1181,18 +1152,8 @@ type quarkGlobalExtraCounts struct {
 	HistoryRowCount int
 }
 
-// getQuarkGlobalExtraCounts 缓存 93.8 万行查重主键总数与历史入库行数（写代际自动失效）
-func (s *Store) getQuarkGlobalExtraCounts() (quarkGlobalExtraCounts, error) {
-	return cacheLoadData(s, "quark:global_extra_counts", 5*time.Minute, func() (quarkGlobalExtraCounts, error) {
-		var out quarkGlobalExtraCounts
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_dedup_keys`).Scan(&out.DedupKeyCount)
-		_ = s.db.QueryRow(`SELECT COALESCE(SUM(accepted), 0) FROM quark_imports WHERE kind = 'HISTORY'`).Scan(&out.HistoryRowCount)
-		return out, nil
-	})
-}
-
 func (s *Store) GetQuarkAccountSummary(orgID int64) (model.QuarkAccountSummary, error) {
-	return cacheLoadData(s, fmt.Sprintf("quark:account_summary:%d", orgID), 2*time.Minute, func() (model.QuarkAccountSummary, error) {
+	sum, err := cacheLoadData(s, fmt.Sprintf("quark:account_summary:%d", orgID), 2*time.Minute, func() (model.QuarkAccountSummary, error) {
 		var sum model.QuarkAccountSummary
 		cond := ""
 		args := []any{}
@@ -1200,7 +1161,7 @@ func (s *Store) GetQuarkAccountSummary(orgID int64) (model.QuarkAccountSummary, 
 			cond = " WHERE org_id = ?"
 			args = append(args, orgID)
 		}
-		_ = s.db.QueryRow(`
+		err := s.db.QueryRow(`
 			SELECT COUNT(*),
 			       COALESCE(SUM(CASE WHEN status='READY' AND review_state='PENDING' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN status='READY' AND review_state='APPROVED' THEN 1 ELSE 0 END), 0),
@@ -1214,77 +1175,25 @@ func (s *Store) GetQuarkAccountSummary(orgID int64) (model.QuarkAccountSummary, 
 			&sum.Total, &sum.PendingReview, &sum.ReadyExport, &sum.Exported, &sum.Rejected,
 			&sum.Distributed, &sum.CustomerApproved, &sum.CustomerRejected, &sum.CustomerPending,
 		)
-		if orgID == 0 {
-			extra, _ := s.getQuarkGlobalExtraCounts()
-			sum.DedupKeyCount = extra.DedupKeyCount
-			sum.HistoryRowCount = extra.HistoryRowCount
-		}
-		return sum, nil
+		return sum, err
 	})
-}
-
-// resolveSummaryTotalIfExact 当筛选条件与 GetQuarkAccountSummary 统计口径 100% 等价时直接复用缓存计数，跳过 43 万行 COUNT(*)
-func (s *Store) resolveSummaryTotalIfExact(f QuarkAccountFilter) (int, bool) {
-	if f.GroupID != 0 || f.ActorID != 0 || f.Platform != "" || f.Status != "" ||
-		f.CustomerLevel != "" || f.Reporter != "" || strings.TrimSpace(f.Keyword) != "" ||
-		f.StartDate != "" || f.EndDate != "" {
-		return 0, false
+	if err != nil || orgID != 0 {
+		return sum, err
 	}
-	if f.CustomerAuditStatus != "" {
-		if f.ReviewFilter != "" && f.ReviewFilter != "all" {
-			return 0, false
-		}
-		switch f.CustomerAuditStatus {
-		case "审核通过", "审核不通过", "待审核":
-			sum, err := s.GetQuarkAccountSummary(f.OrgID)
-			if err != nil {
-				return 0, false
-			}
-			switch f.CustomerAuditStatus {
-			case "审核通过":
-				return sum.CustomerApproved, true
-			case "审核不通过":
-				return sum.CustomerRejected, true
-			case "待审核":
-				return sum.CustomerPending, true
-			}
-		default:
-			return 0, false
-		}
+	extra, err := s.getQuarkGlobalExtraCounts()
+	if err != nil {
+		return model.QuarkAccountSummary{}, err
 	}
-	switch f.ReviewFilter {
-	case "", "all", "pending", "ready", "exported", "rejected", "distributed", "customer_approved", "customer_rejected":
-		sum, err := s.GetQuarkAccountSummary(f.OrgID)
-		if err != nil {
-			return 0, false
-		}
-		switch f.ReviewFilter {
-		case "", "all":
-			return sum.Total, true
-		case "pending":
-			return sum.PendingReview, true
-		case "ready":
-			return sum.ReadyExport, true
-		case "exported":
-			return sum.Exported, true
-		case "rejected":
-			return sum.Rejected, true
-		case "distributed":
-			return sum.Distributed, true
-		case "customer_approved":
-			return sum.CustomerApproved, true
-		case "customer_rejected":
-			return sum.CustomerRejected, true
-		}
-	}
-	return 0, false
+	sum.DedupKeyCount = extra.DedupKeyCount
+	sum.HistoryRowCount = extra.HistoryRowCount
+	return sum, nil
 }
 
 func (s *Store) ListQuarkAccounts(f QuarkAccountFilter) ([]model.QuarkAccount, int, error) {
 	where, args := buildAccountWhere(f)
-	total, ok := s.resolveSummaryTotalIfExact(f)
-	if !ok {
-		_ = s.db.QueryRow(`SELECT COUNT(*) FROM quark_accounts a WHERE `+where, args...).Scan(&total)
+	total, err := s.quarkAccountListTotal(f.OrgID, where, args)
+	if err != nil {
+		return nil, 0, err
 	}
 
 	limit := f.Limit
@@ -2343,11 +2252,6 @@ func (s *Store) GetQuarkDashboardAnalytics(orgScope int64, startDate, endDate, d
 			}
 			oRows.Close()
 		}
-		if orgScope == 0 {
-			extra, _ := s.getQuarkGlobalExtraCounts()
-			sum.DedupKeyCount = extra.DedupKeyCount
-			sum.HistoryRowCount = extra.HistoryRowCount
-		}
 		out.Summary = sum
 
 		// 3. 无 JOIN 单表聚合 Makers，再在内存中与字典映射后按 (org_id, group_id, reporter) 二次归并并取 TOP 100
@@ -2427,6 +2331,14 @@ func (s *Store) GetQuarkDashboardAnalytics(orgScope int64, startDate, endDate, d
 	})
 	if err != nil {
 		return res, err
+	}
+	if orgScope == 0 {
+		extra, err := s.getQuarkGlobalExtraCounts()
+		if err != nil {
+			return res, err
+		}
+		res.Summary.DedupKeyCount = extra.DedupKeyCount
+		res.Summary.HistoryRowCount = extra.HistoryRowCount
 	}
 	return cloneQuarkDashboardAnalytics(res), nil
 }

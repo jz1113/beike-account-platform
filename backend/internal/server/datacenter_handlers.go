@@ -694,26 +694,31 @@ type builtinSkillControlItem struct {
 	Enabled bool `json:"enabled"`
 }
 
-// handleListBuiltinSkills 列出系统内置的全部创作/运行技能及当前管理后台启停主控状态。
-func (s *Server) handleListBuiltinSkills(w http.ResponseWriter, r *http.Request) {
+// builtinSkillControls 以当前安装的技能包为准，忽略历史版本留下的停用记录。
+func (s *Server) builtinSkillControls() ([]builtinSkillControlItem, error) {
 	disabledIDs, err := s.store.GetDisabledBuiltinSkillIDs()
+	if err != nil {
+		return nil, err
+	}
+	disabled := make(map[string]bool, len(disabledIDs))
+	for _, id := range disabledIDs {
+		disabled[id] = true
+	}
+	packages := yuntuembed.ListBuiltinSkillPackages()
+	items := make([]builtinSkillControlItem, 0, len(packages))
+	for _, pkg := range packages {
+		items = append(items, builtinSkillControlItem{BuiltinSkillPackageSummary: pkg, Enabled: !disabled[pkg.ID]})
+	}
+	return items, nil
+}
+
+func (s *Server) handleListBuiltinSkills(w http.ResponseWriter, r *http.Request) {
+	items, err := s.builtinSkillControls()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "读取内置技能状态失败")
 		return
 	}
-	disabledMap := make(map[string]bool, len(disabledIDs))
-	for _, id := range disabledIDs {
-		disabledMap[id] = true
-	}
-	pkgs := yuntuembed.ListBuiltinSkillPackages()
-	out := make([]builtinSkillControlItem, 0, len(pkgs))
-	for _, pkg := range pkgs {
-		out = append(out, builtinSkillControlItem{
-			BuiltinSkillPackageSummary: pkg,
-			Enabled:                    !disabledMap[pkg.ID],
-		})
-	}
-	writeOK(w, out)
+	writeOK(w, items)
 }
 
 // handleToggleBuiltinSkill 允许平台管理员在 Skill总控 中统一启用或停用指定系统内置技能（实时作用于创作台与 C 端）。
@@ -723,11 +728,18 @@ func (s *Server) handleToggleBuiltinSkill(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusBadRequest, "缺少内置技能 ID")
 		return
 	}
-	var found bool
-	for _, pkg := range yuntuembed.ListBuiltinSkillPackages() {
-		if pkg.ID == id {
+	items, err := s.builtinSkillControls()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取内置技能状态失败")
+		return
+	}
+	found := false
+	next := make([]string, 0, len(items))
+	for _, item := range items {
+		if item.ID == id {
 			found = true
-			break
+		} else if !item.Enabled {
+			next = append(next, item.ID)
 		}
 	}
 	if !found {
@@ -740,17 +752,6 @@ func (s *Server) handleToggleBuiltinSkill(w http.ResponseWriter, r *http.Request
 	if err := json.NewDecoder(io.LimitReader(r.Body, 4096)).Decode(&body); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求参数格式无效")
 		return
-	}
-	disabledIDs, err := s.store.GetDisabledBuiltinSkillIDs()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "读取内置技能状态失败")
-		return
-	}
-	next := make([]string, 0, len(disabledIDs)+1)
-	for _, cur := range disabledIDs {
-		if cur != id {
-			next = append(next, cur)
-		}
 	}
 	if !body.Enabled {
 		next = append(next, id)

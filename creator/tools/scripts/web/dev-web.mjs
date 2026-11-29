@@ -30,7 +30,8 @@ const started = Date.now();
 const workspaceRoot = getWorkspaceRoot();
 const isolated = process.env.BEIKE_ISOLATED_DEV === '1';
 let apiPort = readApiPort(workspaceRoot, { isolated });
-const vitePort = isolated ? VITE_PORT + 1 : VITE_PORT;
+// 5174 供同源管理中心代理使用，隔离实例使用独立的前端端口。
+const vitePort = isolated ? 5176 : VITE_PORT;
 const appDataDir = resolve(process.env.AZHUO_DATA_DIR || (isolated ? join(resolveAppDataDir(), 'development') : resolveAppDataDir()));
 let gatewayChild = null;
 let viteChild = null;
@@ -39,12 +40,12 @@ let shuttingDown = false;
 const shutdown = (code = 0) => {
   if (shuttingDown) return;
   shuttingDown = true;
-  killChild(viteChild);
-  if (!gatewayChild || gatewayChild.exitCode !== null || gatewayChild.signalCode !== null || !gatewayChild.pid) {
-    process.exit(code);
-  }
-  gatewayChild.once('exit', () => process.exit(code));
-  killChild(gatewayChild);
+  const children = [viteChild, gatewayChild].filter(child =>
+    child?.pid && child.exitCode === null && child.signalCode === null);
+  // 两个子进程都退出后再结束启动器，让各自的退出回调清理进程记录。
+  const stopped = children.map(child => new Promise(resolve => child.once('exit', resolve)));
+  children.forEach(killChild);
+  void Promise.all(stopped).then(() => process.exit(code));
   setTimeout(() => process.exit(code), 25000).unref();
 };
 process.on('SIGINT', () => shutdown());

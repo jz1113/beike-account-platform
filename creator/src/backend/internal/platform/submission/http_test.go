@@ -47,7 +47,7 @@ func TestS09ConcurrentAndSequentialDuplicateUseOneDurableReceipt(t *testing.T) {
 	path := receiptDB(t)
 	var calls atomic.Int32
 	started, release := make(chan struct{}), make(chan struct{})
-	handler := Guard(path, "poster-title", func(_ context.Context, _ GuardInput) (int, map[string]any) {
+	handler := GuardWithOptions(path, "poster-title", GuardOptions{}, func(_ context.Context, _ GuardInput) (int, map[string]any) {
 		calls.Add(1)
 		close(started)
 		<-release
@@ -112,7 +112,10 @@ func TestS09ReceiptSurvivesClientDisconnectAndFreshHandler(t *testing.T) {
 	r = r.WithContext(ctx)
 	r.Header.Set("x-idempotency-key", "disconnect")
 	done := make(chan struct{})
-	go func() { defer close(done); Guard(path, "phase", fn).ServeHTTP(httptest.NewRecorder(), r) }()
+	go func() {
+		defer close(done)
+		GuardWithOptions(path, "phase", GuardOptions{}, fn).ServeHTTP(httptest.NewRecorder(), r)
+	}()
 	select {
 	case <-started:
 	case <-time.After(3 * time.Second):
@@ -125,7 +128,7 @@ func TestS09ReceiptSurvivesClientDisconnectAndFreshHandler(t *testing.T) {
 	case <-time.After(3 * time.Second):
 		t.Fatal("settlement blocked")
 	}
-	replay := receiptRequest(Guard(path, "phase", fn), "GET", "disconnect", "local", ``)
+	replay := receiptRequest(GuardWithOptions(path, "phase", GuardOptions{}, fn), "GET", "disconnect", "local", ``)
 	if replay.Code != 200 || !strings.Contains(replay.Body.String(), "finished") || calls.Load() != 1 {
 		t.Fatalf("lost receipt %d %s", replay.Code, replay.Body.String())
 	}
@@ -133,7 +136,7 @@ func TestS09ReceiptSurvivesClientDisconnectAndFreshHandler(t *testing.T) {
 
 func TestS09InterruptedProcessAndSettlementFailureNeverRedispatch(t *testing.T) {
 	path := receiptDB(t)
-	if _, owned, err := claim(context.Background(), path, "local", "phase", "process-lost", Hash(map[string]any{"prompt": "one", "baseHeader": ""})); err != nil || !owned {
+	if _, owned, err := Claim(context.Background(), path, "local", "phase", "process-lost", Hash(map[string]any{"prompt": "one", "baseHeader": ""})); err != nil || !owned {
 		t.Fatal(owned, err)
 	}
 	var calls atomic.Int32
@@ -141,7 +144,7 @@ func TestS09InterruptedProcessAndSettlementFailureNeverRedispatch(t *testing.T) 
 		calls.Add(1)
 		return 200, map[string]any{"success": true, "data": "paid"}
 	}
-	handler := Guard(path, "phase", fn)
+	handler := GuardWithOptions(path, "phase", GuardOptions{}, fn)
 	pending := receiptRequest(handler, "POST", "process-lost", "local", `{"prompt":"one"}`)
 	if pending.Code != 409 || calls.Load() != 0 || strings.Contains(pending.Body.String(), "IN_PROGRESS") {
 		t.Fatalf("restart %d %s", pending.Code, pending.Body.String())
@@ -159,7 +162,7 @@ func TestS09InterruptedProcessAndSettlementFailureNeverRedispatch(t *testing.T) 
 	if failed.Code != 503 || !strings.Contains(failed.Body.String(), `"submissionUnknown":true`) {
 		t.Fatalf("settlement %d %s", failed.Code, failed.Body.String())
 	}
-	again := receiptRequest(Guard(path, "phase", fn), "POST", "settlement-lost", "local", `{"prompt":"one"}`)
+	again := receiptRequest(GuardWithOptions(path, "phase", GuardOptions{}, fn), "POST", "settlement-lost", "local", `{"prompt":"one"}`)
 	if again.Code != 409 || calls.Load() != 1 {
 		t.Fatalf("resubmitted %d calls=%d", again.Code, calls.Load())
 	}
@@ -171,12 +174,12 @@ func TestS09NoStorageMeansNoBillableCallAndKindsRemainSeparate(t *testing.T) {
 		calls.Add(1)
 		return 200, map[string]any{"success": true}
 	}
-	if w := receiptRequest(Guard(filepath.Join(t.TempDir(), "missing.db"), "phase", fn), "POST", "one", "local", `{}`); w.Code != 503 || calls.Load() != 0 {
+	if w := receiptRequest(GuardWithOptions(filepath.Join(t.TempDir(), "missing.db"), "phase", GuardOptions{}, fn), "POST", "one", "local", `{}`); w.Code != 503 || calls.Load() != 0 {
 		t.Fatalf("called without receipt %d", w.Code)
 	}
 	path := receiptDB(t)
 	for _, kind := range []string{"poster-title", "poster-design"} {
-		if w := receiptRequest(Guard(path, kind, fn), "POST", "same-key", "local", `{}`); w.Code != 200 {
+		if w := receiptRequest(GuardWithOptions(path, kind, GuardOptions{}, fn), "POST", "same-key", "local", `{}`); w.Code != 200 {
 			t.Fatalf("kind %s %d %s", kind, w.Code, w.Body.String())
 		}
 	}
@@ -188,7 +191,7 @@ func TestS09NoStorageMeansNoBillableCallAndKindsRemainSeparate(t *testing.T) {
 func TestAPIKeyRotationAndInterruptedRecovery(t *testing.T) {
 	path := receiptDB(t)
 	var calls atomic.Int32
-	panicking := Guard(path, "phase", func(_ context.Context, _ GuardInput) (int, map[string]any) {
+	panicking := GuardWithOptions(path, "phase", GuardOptions{}, func(_ context.Context, _ GuardInput) (int, map[string]any) {
 		panic("boom")
 	})
 	w := receiptRequest(panicking, "POST", "panic-op", "local", `{"prompt":"one"}`)
@@ -200,7 +203,7 @@ func TestAPIKeyRotationAndInterruptedRecovery(t *testing.T) {
 		t.Fatalf("expected settled receipt after panic, got %d %s", recheck.Code, recheck.Body.String())
 	}
 
-	handler := Guard(path, "phase", func(_ context.Context, _ GuardInput) (int, map[string]any) {
+	handler := GuardWithOptions(path, "phase", GuardOptions{}, func(_ context.Context, _ GuardInput) (int, map[string]any) {
 		calls.Add(1)
 		return http.StatusOK, map[string]any{"success": true, "ok": true}
 	})
@@ -221,7 +224,7 @@ func TestAPIKeyRotationAndInterruptedRecovery(t *testing.T) {
 		t.Fatalf("rotated apiKey should replay without 409 conflict: %d %s calls=%d", w2.Code, w2.Body.String(), calls.Load())
 	}
 
-	if _, _, err := claim(context.Background(), path, "local", "phase", "stale-pending", Hash(map[string]any{"prompt": "two", "baseHeader": ""})); err != nil {
+	if _, _, err := Claim(context.Background(), path, "local", "phase", "stale-pending", Hash(map[string]any{"prompt": "two", "baseHeader": ""})); err != nil {
 		t.Fatal(err)
 	}
 	db, err := database.OpenRequired(path)
@@ -234,7 +237,7 @@ func TestAPIKeyRotationAndInterruptedRecovery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := claim(context.Background(), path, "local", "phase", "active-pending", Hash(map[string]any{"prompt": "three", "baseHeader": ""})); err != nil {
+	if _, _, err := Claim(context.Background(), path, "local", "phase", "active-pending", Hash(map[string]any{"prompt": "three", "baseHeader": ""})); err != nil {
 		t.Fatal(err)
 	}
 	settled, err := FailStalePending(path, time.Now().Add(-15*time.Minute))

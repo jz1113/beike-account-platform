@@ -2,14 +2,16 @@ import { studioEdgeSources, studioIncomingReferences, studioVideoFrameRole, stud
 import { canvasVideoFrameNodes, syncEdgesWithNodeReferences, withCanvasVideoFrameNodes } from "./canvasGraph";
 import type { CanvasEdge, CanvasNode, CanvasProject, CanvasStudioGroup, CanvasVideoFrameNodes, StudioScene } from '@client/features/canvas/model/types';
 import { asRecord } from './studioNodeValues';
+import { retireStudioVideoScene } from './retiredVideoPrompt';
 import { projectStudioNode } from './studioNodeImport';
 import { canvasNodeToStudioNode } from './studioNodeExport';
 
-export function studioSceneToCanvasGraph(scene: StudioScene, now = Date.now()): {
+export function studioSceneToCanvasGraph(savedScene: StudioScene, now = Date.now()): {
   nodes: CanvasNode[];
   edges: CanvasEdge[];
   viewport: { x: number; y: number; zoom: number };
 } {
+  const scene = retireStudioVideoScene(savedScene);
   const refs = studioIncomingReferences(scene);
   const frameNodes = new Map<string, CanvasVideoFrameNodes>();
   for (const edge of scene.connections) {

@@ -38,7 +38,7 @@
     } else if (pathname.startsWith('/manage/')) {
       nextPath = pathname;
     } else if (pathname === '/' && !search.includes('auth=')) {
-      nextPath = '/manage/dashboard/workplace';
+      nextPath = '/manage/';
     } else if (isLegacyManage) {
       nextPath = `/manage${pathname}`;
     }
@@ -55,7 +55,7 @@
 
   let isDarkTheme = false;
   try {
-    const savedTheme = window.localStorage.getItem('beike_agi_theme');
+    const savedTheme = (window.localStorage.getItem('beike_agi_theme') ?? window.localStorage.getItem('beike_theme'));
     isDarkTheme =
       savedTheme === 'dark' ||
       (savedTheme === 'system' &&

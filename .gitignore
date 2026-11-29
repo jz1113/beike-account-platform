@@ -66,3 +66,6 @@ admin-init-password.txt
 /backend/.env.*
 !/backend/.env.example
 !/creator/.env.example
+
+# Python 启停和备份工具生成的字节码
+__pycache__/

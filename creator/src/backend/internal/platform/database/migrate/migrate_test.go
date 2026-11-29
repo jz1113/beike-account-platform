@@ -12,6 +12,8 @@ import (
 
 func TestChecksumsMatchNodeLedger(t *testing.T) {
 	want := map[string]string{
+		"20261130_01_retire_public_registration":               "0a9fe5ebaa381fc1f70c15745835adeefa71a22f436a6732695e8622789a9b2b",
+		"20261129_02_retire_sample_materials":                  "64b74581f40242ce454e535ca887889df8dc3d89b31b049481d68a3c43bb3a9d",
 		"20261126_01_image_history_receipts":                   "c1dccdbe4e1995b73a2bcc3130a461e24f33c83be72fdd66ae31e5791b1e02ef",
 		"20261122_01_retire_multimodal_bindings":               "214cae17a523cfa258a05f72d1e71a30293a9bb866327efe0364c866eace38ef",
 		"20261122_02_retire_image_bindings":                    "9ead3e1776c03181e7ea918bf5e7bf50f4f1f987e14aa165f7b3e5fee666c816",

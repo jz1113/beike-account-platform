@@ -129,6 +129,8 @@ func mustMigrations() []migration {
 		{version: "20261126_01_image_history_receipts", checksum: file("image_history_receipts.sql"), apply: script("image_history_receipts.sql", true)},
 		{version: "20261126_02_canvas_task_project", checksum: file("canvas_task_project.sql"), apply: script("canvas_task_project.sql", true)},
 		{version: "20261129_01_unified_ledger_and_redeem", checksum: file("unified_ledger_and_redeem.sql"), apply: script("unified_ledger_and_redeem.sql", true)},
+		{version: "20261129_02_retire_sample_materials", checksum: file("retired_material_fingerprints.json"), apply: retireSampleMaterials},
+		{version: "20261130_01_retire_public_registration", checksum: file("retire_public_registration.sql"), apply: script("retire_public_registration.sql", false)},
 	}
 }
 

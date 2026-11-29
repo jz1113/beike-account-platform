@@ -37,9 +37,8 @@ const copyUploadSlots = {
 export function canvasWorkflowUploadSlot(project: CanvasProject | undefined, nodeId: string) {
  if (!project) return;
  const role = nodeId.slice(nodeId.lastIndexOf('-') + 1);
- if (project.nativeCommerce) {
-  if (role === 'product') return { kind: 'image', label: project.nativeCommerce.kind === 'poster' ? 'canvasMedia.productAssetSlot' : 'canvasMedia.productReferenceSlot' } as const;
-  if (role === 'reference' && project.nativeCommerce.kind === 'poster') return { kind: 'image', label: 'canvasMedia.coverStyleSlot' } as const;
+ if (project.nativeCommerce?.kind === 'sales' || project.nativeCommerce?.kind === 'workshop') {
+  if (role === 'product') return { kind: 'image', label: 'canvasMedia.productReferenceSlot' } as const;
  }
  const workflow = videoWorkflowKind(project.studioScene);
  if ((workflow || project.studioScene?.nodes.some(node => settings(node).beikeStoryboardSceneSourceId)) && Object.hasOwn(copyUploadSlots, role)) {
@@ -121,7 +120,7 @@ export function upgradeDepthScriptInputs(project:CanvasProject):CanvasProject {
  if(!video||settings(video).beikeCompilerSource||settings(video).beikeScriptOnly===true&&settings(video).beikeScriptModeVersion===2)return project;
  const prefix=video.id.slice(0,-6),old=typeof video.prompt==='string'?video.prompt:'';
  const prompt=old.startsWith(legacyScriptVideoPrompt)?depthCopyVideoPrompt+old.slice(legacyScriptVideoPrompt.length):old.startsWith(legacyDepthCopyVideoPrompt)?depthCopyVideoPrompt+old.slice(legacyDepthCopyVideoPrompt.length):old.startsWith('输入对应：@视频')?depthCopyVideoPrompt:old||depthCopyVideoPrompt;
- const nodes=scene.nodes.map(n=>n!==video?n:{...n,prompt,settings:{...settings(n),beikeScriptOnly:true,beikeScriptModeVersion:2,beikeReferenceVersion:3,beikeOptimizePrompt:true,beikeVideoMode:'omni',beikeRequiredInputs:[`${prefix}-keyframe`,`${prefix}-analysis`]}});
+ const nodes=scene.nodes.map(n=>n!==video?n:{...n,prompt,settings:{...settings(n),beikeScriptOnly:true,beikeScriptModeVersion:2,beikeReferenceVersion:3,beikeVideoMode:'omni',beikeRequiredInputs:[`${prefix}-keyframe`,`${prefix}-analysis`]}});
  const connections=scene.connections.filter(e=>e.to!==video.id||[e.from,...(Array.isArray(e.fromGroupNodeIds)?e.fromGroupNodeIds as string[]:[])].every(id=>{const n=nodes.find(n=>n.id===id);return n&&['text-node','gen-image'].includes(n.type);}));
  return {...project,studioScene:{...scene,nodes,connections}};
 }

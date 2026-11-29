@@ -65,7 +65,11 @@ func ReadStandaloneUserPasswordHash(ctx context.Context, db *sql.DB, userID stri
 }
 
 // UpdateStandaloneUserPassword 更新独立/C端用户密码哈希。
-func UpdateStandaloneUserPassword(ctx context.Context, db *sql.DB, userID, nextHash, updatedAt string) error {
-	_, err := db.ExecContext(ctx, `UPDATE "User" SET "passwordHash"=?, "updatedAt"=? WHERE "id"=?`, nextHash, updatedAt, userID)
-	return err
+func UpdateStandaloneUserPassword(ctx context.Context, db *sql.DB, userID, currentHash, nextHash, updatedAt string) (bool, error) {
+	result, err := db.ExecContext(ctx, `UPDATE "User" SET "passwordHash"=?, "updatedAt"=? WHERE "id"=? AND "passwordHash"=?`, nextHash, updatedAt, userID, currentHash)
+	if err != nil {
+		return false, err
+	}
+	changed, err := result.RowsAffected()
+	return changed == 1, err
 }

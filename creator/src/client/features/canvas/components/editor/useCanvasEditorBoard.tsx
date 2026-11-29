@@ -86,7 +86,6 @@ export function useCanvasEditorBoard(p: CanvasEditorBoardProps) {
     handleSaveNodeTitle, handleAddNodeToComposer, setPreviewMedia,
     updateNode, deleteNode,
   } = p;
-  const coverWorkflow = currentProject.nativeCommerce?.kind === 'poster';
 
   const contextNode = contextMenu?.projectId === currentProject.id
     ? nodes.find(node => node.id === contextMenu.nodeId && !node.layerHidden)
@@ -245,7 +244,7 @@ export function useCanvasEditorBoard(p: CanvasEditorBoardProps) {
     p, canvasViewportRef, canvasFileDrop, t, openNodeMenuAt, setContextMenu, handleMouseDownCanvas,
     isPanning, isHandMode, pan, zoom, isDark, nodeMenu, handleCreateQuickNode,
     contextNode, contextRun, contextMenuRef, handleAddNodeToComposer, handleStartEditNodeTitle, updateNode, currentProject, alignmentGuides,
-    nodes, coverWorkflow, visibleBounds, effectiveNodes, handlePreviewFrame, handleSelectCreatedNode, visibleNodes,
+    nodes, visibleBounds, effectiveNodes, handlePreviewFrame, handleSelectCreatedNode, visibleNodes,
     selectedIds, highlightedRefNodeId, stableNodeHandlers, draggingNodeId, draggingNodePos, editingDrawingId, editingNodeTitleId,
     tempNodeTitle, drawingPress, fileInputRef, replacementNodeRef, setSelectedNodeId, setEditingDrawingId, setTempNodeTitle,
     setEditingNodeTitleId, setPreviewMedia, deleteNode, viewportSize,

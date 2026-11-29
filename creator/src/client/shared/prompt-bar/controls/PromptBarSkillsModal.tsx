@@ -11,7 +11,6 @@ import { CodexAgentSkillSection } from '@client/shared/skills/components/CodexAg
 import { CodexSkillDetailModal } from '@client/shared/skills/components/CodexSkillDetailModal';
 import { loadSkillFavorites, saveSkillFavorites } from '@client/shared/skills/model/skillTypes';
 import { BUILTIN_ASSISTANT_SKILLS, mergeAssistantSkills, type AssistantSkill } from '@shared/domain/assistant/skills';
-import { isBuiltinVideoPromptSkill } from '@shared/domain/assistant/skills/builtin';
 
 const SKILL_TABS = [
   { key: 'all', label: 'assets.all' },
@@ -65,7 +64,7 @@ export default function PromptBarSkillsModal({
   const skills = useMemo(() => {
     const disabled = new Set(disabledBuiltinSkillIds || []);
     const enabledBuiltins = BUILTIN_ASSISTANT_SKILLS.filter((skill) => !disabled.has(skill.id));
-    return mergeAssistantSkills(customSkills, enabledBuiltins).filter(skill => !isBuiltinVideoPromptSkill(skill.id));
+    return mergeAssistantSkills(customSkills, enabledBuiltins);
   }, [customSkills, disabledBuiltinSkillIds]);
   const hasAgentSkills = skills.some(skill => skillPresentation(skill) === 'agent');
   const presentation = hasAgentSkills ? preferredPresentation : 'creation';

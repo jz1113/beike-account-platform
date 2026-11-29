@@ -26,6 +26,7 @@ type ChatInvokeRequest struct {
 	ProjectKey   string           `json:"projectKey"`
 	DisablePE    bool             `json:"disablePe"`
 	CreatedBy    string           `json:"createdBy"`
+	OwnerSubject string           `json:"-"`
 	ClientIP     string           `json:"clientIp"`
 }
 
@@ -100,29 +101,34 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 			content := extractChatText(proto, parsed)
 			dur := time.Since(started).Milliseconds()
 			reqJSON, _ := json.Marshal(body)
-			_ = st.SaveAiTask(model.AiTask{
-				TaskID:      taskID,
-				Modality:    "multimodal",
-				ScopeType:   scopeType,
-				ProjectKey:  req.ProjectKey,
-				ModelID:     canonical,
-				WireModel:   wireModel,
-				SiteID:      site.ID,
-				SiteName:    site.Name,
-				SiteBaseURL: site.BaseURL,
-				SubmitURL:   endpoint,
-				Status:      "SUCCEEDED",
-				Progress:    "100%",
-				PEEnabled:   peEnabled,
-				PEMode:      peMode,
-				RawPrompt:   extractUserPromptText(req),
-				FinalPrompt: multimodalPESystemPrefix,
-				RequestJSON: truncateString(string(reqJSON), 4000),
-				ResultText:  content,
-				RawResponse: truncateString(lastRaw, 8000),
-				DurationMs:  dur,
-				CreatedBy:   req.CreatedBy,
-			})
+			task := model.AiTask{
+				TaskID:         taskID,
+				Modality:       "multimodal",
+				ScopeType:      scopeType,
+				ProjectKey:     req.ProjectKey,
+				ModelID:        canonical,
+				WireModel:      wireModel,
+				SiteID:         site.ID,
+				SiteName:       site.Name,
+				SiteBaseURL:    site.BaseURL,
+				UpstreamTaskID: firstNonEmptyString(parsed, "id", "request_id"),
+				SubmitURL:      endpoint,
+				Status:         "SUCCEEDED",
+				Progress:       "100%",
+				PEEnabled:      peEnabled,
+				PEMode:         peMode,
+				RawPrompt:      extractUserPromptText(req),
+				FinalPrompt:    multimodalPESystemPrefix,
+				RequestJSON:    truncateString(string(reqJSON), 4000),
+				ResultText:     content,
+				RawResponse:    truncateString(lastRaw, 8000),
+				DurationMs:     dur,
+				CreatedBy:      req.CreatedBy,
+				OwnerSubject:   req.OwnerSubject,
+			}
+			if err := saveAcceptedTask(st, task); err != nil {
+				return nil, err
+			}
 			_ = st.InsertPullLog(model.PullLog{
 				Direction:  "outbound",
 				ScopeType:  scopeType,
@@ -162,21 +168,22 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 	if lastErr != nil {
 		errText = lastErr.Error()
 	}
-	_ = st.SaveAiTask(model.AiTask{
-		TaskID:      taskID,
-		Modality:    "multimodal",
-		ScopeType:   scopeType,
-		ProjectKey:  req.ProjectKey,
-		ModelID:     canonical,
-		Status:      "FAILED",
-		Progress:    "0%",
-		PEEnabled:   peEnabled,
-		PEMode:      peMode,
-		RawPrompt:   extractUserPromptText(req),
-		RawResponse: truncateString(lastRaw, 4000),
-		ErrorMsg:    errText,
-		DurationMs:  dur,
-		CreatedBy:   req.CreatedBy,
+	saveErr := st.SaveAiTask(model.AiTask{
+		TaskID:       taskID,
+		Modality:     "multimodal",
+		ScopeType:    scopeType,
+		ProjectKey:   req.ProjectKey,
+		ModelID:      canonical,
+		Status:       "FAILED",
+		Progress:     "0%",
+		PEEnabled:    peEnabled,
+		PEMode:       peMode,
+		RawPrompt:    extractUserPromptText(req),
+		RawResponse:  truncateString(lastRaw, 4000),
+		ErrorMsg:     errText,
+		DurationMs:   dur,
+		CreatedBy:    req.CreatedBy,
+		OwnerSubject: req.OwnerSubject,
 	})
 	_ = st.InsertPullLog(model.PullLog{
 		Direction:  "outbound",
@@ -191,6 +198,9 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 		Message:    errText,
 		DurationMs: dur,
 	})
+	if saveErr != nil {
+		return nil, errors.Join(errors.New(errText), fmt.Errorf("任务 %s 的失败记录未能保存：%w", taskID, saveErr))
+	}
 	return nil, errors.New(errText)
 }
 

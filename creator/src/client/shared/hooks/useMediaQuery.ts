@@ -1,5 +1,4 @@
 import { useState,useEffect } from 'react';
-export const MD_QUERY = '(min-width: 768px)';
 
 export type ViewportDensity = 'sm' | 'md' | 'lg' | 'xl' | '2xl';
 

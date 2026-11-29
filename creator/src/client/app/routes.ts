@@ -96,22 +96,13 @@ const LEGACY_MANAGE_PATH_PREFIXES = [
 
 export function isLegacyManagePathname(pathname: string): boolean {
   const normalized = normalizePathname(pathname);
-  return LEGACY_MANAGE_PATH_PREFIXES.some(
+  return ['/ai/relay-channels', '/ai/billing-logs', '/ai/keys'].includes(normalized) || LEGACY_MANAGE_PATH_PREFIXES.some(
     (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
   );
 }
 
 export function isAuthPathname(pathname: string): boolean {
-  const normalized = normalizePathname(pathname);
-  return normalized === '/login' || normalized === '/register' || normalized === '/reset-password';
-}
-
-export function authModeFromPathname(pathname: string): 'login' | 'register' | 'reset' | null {
-  const normalized = normalizePathname(pathname);
-  if (normalized === '/register') return 'register';
-  if (normalized === '/reset-password') return 'reset';
-  if (normalized === '/login') return 'login';
-  return null;
+  return normalizePathname(pathname) === '/login';
 }
 
 export function legalDocFromPathname(pathname: string): 'terms' | 'privacy' | null {

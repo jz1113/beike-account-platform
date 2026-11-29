@@ -29,7 +29,7 @@ server {
     # auth_basic_user_file /etc/nginx/.htpasswd;
     # set $beike_web_user $remote_user;
 
-    # 管理后台只从独立子域名访问（见 nginx.admin.conf.example），主域名统一返回 404。
+    # 独立创作站保留原有后台访问限制。完整管理界面由融合平台 /manage/ 提供。
     location ^~ /admin {
         return 404;
     }

@@ -151,8 +151,9 @@ export default function ApiServicesTab({
     onProviderRemoved: () => m.reloadStoredModels(),
   });
 
-  const { authenticated, user, quota } = useAuthSession();
-  const isPlatformAdmin = user?.role === 'admin';
+  const { authenticated, user, quota, enterpriseMode } = useAuthSession();
+  // 独立创作使用当前浏览器的个人扩展凭据，企业托管扩展由管理员维护。
+  const canConfigureExtensions = authenticated && (!enterpriseMode || user?.role === 'admin');
 
   // 如果 selectedServiceId 是统一算力/集成服务（platform_relay、wanbang），或独立存储页的 cloud_storage
   const isPlatformRelay = selectedServiceId === 'platform_relay' && group !== 'storage';
@@ -230,7 +231,7 @@ export default function ApiServicesTab({
           providers={providers}
           selectedId={isIntegrationService ? selectedServiceId : (currentProvider?.id || selectedProviderId)}
           isAdding={isAddModalOpen}
-          showExtensions={isPlatformAdmin}
+          showExtensions={canConfigureExtensions}
           onSelect={handleSelectNav}
           onOpenAddModal={() => setIsAddModalOpen(true)}
           searchQuery={serviceSearch}
@@ -262,7 +263,7 @@ export default function ApiServicesTab({
                     {apiProviderDisplayName(p, t)}
                   </option>
                 ))}
-                {isPlatformAdmin && (
+                {canConfigureExtensions && (
                   <option value="wanbang_ecommerce" className="dark:bg-[#1a1c20]">
                     {t('serviceSettings.wanbang')}
                   </option>

@@ -117,10 +117,10 @@ func TestTextProtocolBodyOverridesHeaderAndValidates(t *testing.T) {
 			}
 			continue
 		}
-		if !ok || gateway.TextProtocol(bound.Context(), "gemini-2.5-flash") != tc.want {
+		if !ok || gateway.TextProtocolForBase(bound.Context(), "gemini-2.5-flash", "") != tc.want {
 			t.Fatalf("protocol %#v", tc)
 		}
-		if gateway.TextProtocol(r.Context(), "gemini-2.5-flash") != "gemini" {
+		if gateway.TextProtocolForBase(r.Context(), "gemini-2.5-flash", "") != "gemini" {
 			t.Fatal("request context mutated")
 		}
 	}

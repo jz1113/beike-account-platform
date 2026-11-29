@@ -13,6 +13,7 @@ import (
 	"beike.local/cloud/src/backend/internal/app"
 	"beike.local/cloud/src/backend/internal/assistant"
 	"beike.local/cloud/src/backend/internal/auth"
+	"beike.local/cloud/src/backend/internal/common/logging"
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/relay"
 )
@@ -21,7 +22,6 @@ import (
 type (
 	EnterpriseBridge           = config.EnterpriseBridge
 	EnterpriseWorkOrderBridge  = config.EnterpriseWorkOrderBridge
-	EnterpriseAuthenticator    = config.EnterpriseAuthenticator
 	EnterpriseIdentity         = config.EnterpriseIdentity
 	EnterpriseProfileUpdate    = config.EnterpriseProfileUpdate
 	SharedChannelSpec          = config.SharedChannelSpec
@@ -37,6 +37,9 @@ type (
 	BuiltinSkillFileSummary    = assistant.BuiltinSkillFileSummary
 	BuiltinSkillPackageSummary = assistant.BuiltinSkillPackageSummary
 )
+
+// ErrEnterpriseAccountNotFound 供宿主区分账号不存在与已有账号认证失败。
+var ErrEnterpriseAccountNotFound = config.ErrEnterpriseAccountNotFound
 
 // ListBuiltinSkillPackages 对外导出系统内置技能摘要列表，供宿主管理台统一展示与控制。
 func ListBuiltinSkillPackages() []BuiltinSkillPackageSummary {
@@ -89,6 +92,29 @@ type Runtime struct {
 	inner   *app.EmbeddedRuntime
 }
 
+// 显式配置决定新凭据的加密密钥，宿主材料继续用于企业身份与原有短期令牌。
+func configureEmbeddedSecrets(cfg *config.Config, hostSecret, dataDir string) {
+	hostSecret = strings.TrimSpace(hostSecret)
+	if hostSecret == "" {
+		sum := sha256.Sum256([]byte("beike-yuntu-embed:" + dataDir))
+		hostSecret = hex.EncodeToString(sum[:])
+	}
+	cfg.EnterpriseIdentitySecret = hostSecret
+	if strings.TrimSpace(cfg.RelaySecretKey) == "" {
+		cfg.RelaySecretKey = hostSecret
+	} else if cfg.RelaySecretKey != hostSecret {
+		cfg.PreviousRelayKeys = append(cfg.PreviousRelayKeys, hostSecret)
+	}
+	if strings.TrimSpace(cfg.AccessToken) == "" || config.IsPlaceholderToken(cfg.AccessToken) {
+		sum := sha256.Sum256([]byte("beike-yuntu-media:" + hostSecret))
+		cfg.AccessToken = hex.EncodeToString(sum[:])
+	}
+	if strings.TrimSpace(cfg.AdminToken) == "" || config.IsPlaceholderToken(cfg.AdminToken) {
+		sum := sha256.Sum256([]byte("beike-yuntu-admin:" + hostSecret))
+		cfg.AdminToken = hex.EncodeToString(sum[:])
+	}
+}
+
 // NewEmbeddedRuntime 初始化贝壳云图嵌入式运行时，并完成共享 AI 渠道初次全量同步。
 func NewEmbeddedRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 	dataDir := strings.TrimSpace(opts.DataDir)
@@ -101,25 +127,24 @@ func NewEmbeddedRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 	if err := os.MkdirAll(dataDir, 0o755); err != nil {
 		return nil, fmt.Errorf("创建云图数据目录失败: %w", err)
 	}
-	storageRoot := filepath.Join(dataDir, "storage")
-	_ = os.MkdirAll(storageRoot, 0o755)
 	dbPath := filepath.Join(dataDir, "yuntu.db")
 
-	cfg, err := config.Load()
+	cfg, err := config.LoadEmbedded(dbPath)
 	if err != nil {
 		return nil, fmt.Errorf("加载云图运行时配置失败: %w", err)
 	}
 	projectRoot := resolveYuntuProjectRoot(opts.ProjectRoot, dataDir)
 	cfg.Root = projectRoot
 	cfg.SetDefaultEnv("AZHUO_DATA_DIR", dataDir)
+	if err := os.MkdirAll(cfg.StorageRoot(), 0o755); err != nil {
+		return nil, fmt.Errorf("创建创作素材目录失败: %w", err)
+	}
 	if modelsDir := filepath.Join(projectRoot, "models"); func() bool {
 		info, statErr := os.Stat(modelsDir)
 		return statErr == nil && info.IsDir()
 	}() {
 		cfg.SetDefaultEnv("BEIKE_MODELS_DIR", modelsDir)
 	}
-	cfg.DatabasePath = dbPath
-	cfg.DatabaseURL = "file:" + dbPath
 	cfg.WebDistDir = strings.TrimSpace(opts.StaticDir)
 	cfg.Enterprise = opts.Enterprise
 	if opts.Production {
@@ -128,19 +153,9 @@ func NewEmbeddedRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		cfg.NodeEnv = "development"
 	}
 
-	relaySecret := strings.TrimSpace(opts.RelaySecretKey)
-	if relaySecret == "" {
-		sum := sha256.Sum256([]byte("beike-yuntu-embed:" + dataDir))
-		relaySecret = hex.EncodeToString(sum[:])
-	}
-	cfg.RelaySecretKey = relaySecret
-	if strings.TrimSpace(cfg.AccessToken) == "" || config.IsPlaceholderToken(cfg.AccessToken) {
-		sum := sha256.Sum256([]byte("beike-yuntu-media:" + relaySecret))
-		cfg.AccessToken = hex.EncodeToString(sum[:])
-	}
-	if strings.TrimSpace(cfg.AdminToken) == "" || config.IsPlaceholderToken(cfg.AdminToken) {
-		sum := sha256.Sum256([]byte("beike-yuntu-admin:" + relaySecret))
-		cfg.AdminToken = hex.EncodeToString(sum[:])
+	configureEmbeddedSecrets(&cfg, opts.RelaySecretKey, dataDir)
+	if err := cfg.ValidateProduction(); err != nil {
+		return nil, err
 	}
 
 	inner, err := app.StartEmbedded(ctx, cfg)
@@ -153,7 +168,9 @@ func NewEmbeddedRuntime(ctx context.Context, opts Options) (*Runtime, error) {
 		inner:   inner,
 	}
 	if opts.Enterprise != nil {
-		_ = rt.SyncChannels(ctx)
+		if err := rt.SyncChannels(ctx); err != nil {
+			logging.From(ctx).WarnContext(ctx, "启动时共享渠道同步失败，请检查管理站点和创作凭据目录")
+		}
 	}
 	return rt, nil
 }
@@ -199,12 +216,7 @@ func (r *Runtime) SyncChannels(ctx context.Context) error {
 	return relay.SyncEnterpriseChannels(ctx, r.cfg)
 }
 
-// AllowsPublicRegistration 读取云图运行时的公众自助注册策略。
-func (rt *Runtime) AllowsPublicRegistration(ctx context.Context) bool {
-	return rt != nil && rt.inner != nil && auth.RuntimePolicy(ctx, rt.cfg).AllowPublicRegister
-}
-
 // RequiresMembershipForBYOK 读取云图的自定义密钥会员策略。
 func (rt *Runtime) RequiresMembershipForBYOK(ctx context.Context) bool {
-	return rt != nil && rt.inner != nil && auth.RuntimePolicy(ctx, rt.cfg).RequireMembershipForByok
+	return rt == nil || rt.inner == nil || auth.RequiresMembershipForBYOK(ctx, rt.cfg)
 }

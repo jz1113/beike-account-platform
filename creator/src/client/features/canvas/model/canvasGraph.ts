@@ -2,7 +2,7 @@ import { buildPortraitTexturePrompt } from './canvasPortraitTexture';
 import type { TranslationKey } from '@client/shared/i18n';
 import { isVideoMediaUrl } from '@client/shared/media/mediaHelper';
 import { drawingGeometry } from "./canvasNodeGeometry";
-import { asRecord, stripStudioPrefix } from './studioNodeValues';
+import { stripStudioPrefix } from './studioNodeValues';
 import type { CanvasNode, CanvasEdge, CanvasPortType, CanvasProject, CanvasVideoFrameNodes, NodeRunHistory } from '@client/features/canvas/model/types';
 
 const isProviderTool = (node: CanvasNode) => node.studioSubType === 'rh-app' || node.studioSubType === 'rh-comfy';
@@ -315,8 +315,6 @@ export function rollbackNodeRun(node: CanvasNode, runIndex: number): Partial<Can
       ...(node.drawing ? { drawing: {
         ...node.drawing,
         model: selection,
-        ...(node.generationKind === 'video' && asRecord(node.studioRaw?.settings).beikeCompilerSource
-          ? { videoModelOverride: selection } : {}),
       } } : {}),
     } : {}),
   };

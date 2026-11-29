@@ -78,7 +78,7 @@ func TestTurnSendsSelectedHistoryImageAndEarlierVideoToProvider(t *testing.T) {
 	payload := map[string]any{
 		"turnId": "media-route-turn", "threadId": "media-route-thread", "model": "gemini-3.8-flash", "textProtocol": "gemini",
 		"customBaseUrl": upstream.URL, "customApiKey": "fixture-route-key", "enableAgentTools": true,
-		"strictImageAttachments": true, "skillId": "beike-cinematic-storyboard", "systemPrompt": "只按选定技能整理分镜",
+		"strictImageAttachments": true, "skillId": "user-storyboard", "systemPrompt": "只按选定技能整理分镜",
 		"messages": []map[string]any{
 			{"role": "user", "content": "已上传第一段视频和参考图"},
 			{"role": "assistant", "content": "已分析第一段"},

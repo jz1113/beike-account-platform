@@ -52,7 +52,7 @@ export interface Props extends CanvasStageNodeProps {
 }
 
 export function useCanvasStageToolbar({
-  node, nodes, isSelected, isGenerating, editingNodeTitleId, tempNodeTitle, projectId,
+  node, isSelected, isGenerating, editingNodeTitleId, tempNodeTitle, projectId,
   fileInputRef, replacementNodeRef,
   setTempNodeTitle, setEditingNodeTitleId, handleSaveNodeTitle, handleStartEditNodeTitle,
   setPreviewMedia,
@@ -269,11 +269,8 @@ export function useCanvasStageToolbar({
     updateNode(projectId, node.id, { colorPins: next });
   };
 
-  const isCoverDrawing = node.type === 'drawing' && nodes.some(
-    item => item.studioSubType === 'cover-prompt-writer' && node.referenceNodeIds?.includes(item.id),
-  );
   const usesResultFan = node.type === 'drawing' && (!node.studioSubType || node.studioSubType === 'motion-control');
-  const totalRuns = isCoverDrawing || usesResultFan ? 0 : (node.runs?.length ?? 0);
+  const totalRuns = usesResultFan ? 0 : (node.runs?.length ?? 0);
   const activeRun = node.activeRunIndex ?? 0;
   const activePins = node.colorPins || [];
   const hasActiveTool = Boolean(toolsMenuOpen || imageTool);

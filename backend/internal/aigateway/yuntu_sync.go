@@ -4,7 +4,6 @@ import (
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -135,64 +134,44 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 	var candidates []model.AiProviderSite
 
 	// 1. 从贝壳云图 azhuo.db 只读提取 RelayChannel + ChannelModelBinding
-	azhuoDB := filepath.Join(workbenchDir, "azhuo.db")
-	if _, err := os.Stat(azhuoDB); err == nil {
-		if db, oErr := sql.Open("sqlite3", "file:"+azhuoDB+"?mode=ro"); oErr == nil {
-			defer db.Close()
-			bindingMap := map[string][]string{}
-			if bRows, bErr := db.Query(`SELECT channelId, canonicalModelId FROM ChannelModelBinding WHERE enabled = 1`); bErr == nil {
-				for bRows.Next() {
-					var cid, mid string
-					if bRows.Scan(&cid, &mid) == nil && mid != "" {
-						bindingMap[cid] = append(bindingMap[cid], mid)
-					}
+	channels, err := readWorkbenchChannels(filepath.Join(workbenchDir, "azhuo.db"))
+	if err != nil {
+		return rep, err
+	}
+	for _, c := range channels {
+		if strings.EqualFold(c.protocol, "fal") {
+			continue // 与 Comfly 同域名的 Fal 通道不在本网关重复导入
+		}
+		apiKey, decErr := decryptVaultRef(secretMaterial, workbenchDir, c.keyRef)
+		if decErr != nil || apiKey == "" {
+			// 若为 AI_DRAWING_BASE_URL 同域名则回退 env key
+			if strings.EqualFold(strings.TrimRight(c.baseURL, "/"), strings.TrimRight(yuntuEnv["AI_DRAWING_BASE_URL"], "/")) {
+				apiKey = yuntuEnv["AI_DRAWING_API_KEY"]
+				if apiKey == "" {
+					apiKey = wbEnv["AI_DRAWING_API_KEY"]
 				}
-				bRows.Close()
-			}
-			if cRows, cErr := db.Query(`SELECT id, name, protocol, baseUrl, apiKeysEncrypted, priority, status FROM RelayChannel ORDER BY priority DESC`); cErr == nil {
-				for cRows.Next() {
-					var cid, name, proto, baseURL, keyRef, status string
-					var prio int
-					if cRows.Scan(&cid, &name, &proto, &baseURL, &keyRef, &prio, &status) != nil {
-						continue
-					}
-					if strings.EqualFold(proto, "fal") {
-						continue // 与 Comfly 同域名的 Fal 通道不在本网关重复导入
-					}
-					apiKey, decErr := decryptVaultRef(secretMaterial, workbenchDir, keyRef)
-					if decErr != nil || apiKey == "" {
-						// 若为 AI_DRAWING_BASE_URL 同域名则回退 env key
-						if strings.EqualFold(strings.TrimRight(baseURL, "/"), strings.TrimRight(yuntuEnv["AI_DRAWING_BASE_URL"], "/")) {
-							apiKey = yuntuEnv["AI_DRAWING_API_KEY"]
-							if apiKey == "" {
-								apiKey = wbEnv["AI_DRAWING_API_KEY"]
-							}
-						}
-					}
-					protoMode := "openai_relay"
-					region := "relay"
-					if strings.Contains(strings.ToLower(baseURL), "api.openai.com") {
-						protoMode = "auto"
-						region = "global"
-					}
-					cleanBaseURL := strings.TrimRight(baseURL, "/")
-					candidates = append(candidates, model.AiProviderSite{
-						Name:            store.NormalizeDefaultSiteName(name, cleanBaseURL),
-						BaseURL:         cleanBaseURL,
-						APIKey:          store.SanitizeAPIKey(apiKey),
-						ProtocolMode:    protoMode,
-						Region:          region,
-						SupportedModels: bindingMap[cid],
-						AllowAnyModel:   true,
-						Priority:        prio,
-						Enabled:         status == "enabled" && store.SanitizeAPIKey(apiKey) != "",
-						Source:          "beike_yuntu",
-						Remark:          "默认聚合接入渠道，支持全模型路由与换站直调",
-					})
-				}
-				cRows.Close()
 			}
 		}
+		protoMode := "openai_relay"
+		region := "relay"
+		if strings.Contains(strings.ToLower(c.baseURL), "api.openai.com") {
+			protoMode = "auto"
+			region = "global"
+		}
+		cleanBaseURL := strings.TrimRight(c.baseURL, "/")
+		candidates = append(candidates, model.AiProviderSite{
+			Name:            store.NormalizeDefaultSiteName(c.name, cleanBaseURL),
+			BaseURL:         cleanBaseURL,
+			APIKey:          store.SanitizeAPIKey(apiKey),
+			ProtocolMode:    protoMode,
+			Region:          region,
+			SupportedModels: c.models,
+			AllowAnyModel:   true,
+			Priority:        c.priority,
+			Enabled:         c.status == "enabled" && store.SanitizeAPIKey(apiKey) != "",
+			Source:          "beike_yuntu",
+			Remark:          "默认聚合接入渠道，支持全模型路由与换站直调",
+		})
 	}
 
 	// 2. 若未从 azhuo.db 读到 AI_DRAWING_BASE_URL，补充读取 .env 绘图网关
@@ -293,7 +272,7 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 		}
 	}
 
-	existingSites, err := st.ListAiProviderSites(true)
+	existingSites, err := st.ListAiProviderSites(false)
 	if err != nil {
 		return rep, err
 	}
@@ -312,16 +291,19 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 			}
 			cand.ID = old.ID
 			if cand.APIKey == "" {
-				cand.APIKey = old.APIKey
 				cand.Enabled = old.Enabled
 			}
-			if _, sErr := st.SaveAiProviderSite(cand); sErr == nil {
+			if _, sErr := st.SaveAiProviderSite(cand); sErr != nil {
+				return rep, sErr
+			} else {
 				rep.UpdatedSites++
 				rep.SiteNames = append(rep.SiteNames, cand.Name)
 			}
 			continue
 		}
-		if _, sErr := st.SaveAiProviderSite(cand); sErr == nil {
+		if _, sErr := st.SaveAiProviderSite(cand); sErr != nil {
+			return rep, sErr
+		} else {
 			rep.ImportedSites++
 			rep.SiteNames = append(rep.SiteNames, cand.Name)
 		}
@@ -358,7 +340,7 @@ func CalibrateProviderSites(st *store.Store) error {
 	if st == nil {
 		return nil
 	}
-	sites, err := st.ListAiProviderSites(true)
+	sites, err := st.ListAiProviderSites(false)
 	if err != nil {
 		return err
 	}
@@ -456,7 +438,9 @@ func CalibrateProviderSites(st *store.Store) error {
 			}
 		}
 		if changed {
-			_, _ = st.SaveAiProviderSite(site)
+			if err := st.CalibrateAiSiteModels(site); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

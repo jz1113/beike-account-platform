@@ -18,12 +18,12 @@ import {
 } from 'antd';
 import { createStyles } from 'antd-style';
 import React, { useState } from 'react';
-import { novelApi } from '@/services/novel/api';
+import { platformApi } from '@/services/manage/platform';
 import { PLATFORM_BIZ_META, type PlatformPullBizKey } from './platformMeta';
 
 const useStyles = createStyles(() => ({
   docBody: {
-    color: '#1e293b',
+    color: 'var(--ant-color-text)',
     fontSize: 14,
     lineHeight: 1.7,
     wordBreak: 'break-word',
@@ -32,7 +32,7 @@ const useStyles = createStyles(() => ({
       fontWeight: 700,
       lineHeight: 1.4,
       margin: '0 0 14px',
-      color: '#0f172a',
+      color: 'var(--ant-color-text-heading)',
     },
     '& h2': {
       fontSize: 17,
@@ -40,20 +40,20 @@ const useStyles = createStyles(() => ({
       lineHeight: 1.5,
       margin: '26px 0 12px',
       paddingBottom: 8,
-      borderBottom: '1px solid #e2e8f0',
-      color: '#0f172a',
+      borderBottom: '1px solid var(--ant-color-border-secondary)',
+      color: 'var(--ant-color-text-heading)',
     },
     '& h3': {
       fontSize: 15,
       fontWeight: 600,
       margin: '18px 0 10px',
-      color: '#0f172a',
+      color: 'var(--ant-color-text-heading)',
     },
     '& h4': {
       fontSize: 14,
       fontWeight: 600,
       margin: '14px 0 8px',
-      color: '#0f172a',
+      color: 'var(--ant-color-text-heading)',
     },
     '& p': {
       margin: '0 0 12px',
@@ -61,10 +61,10 @@ const useStyles = createStyles(() => ({
     '& blockquote': {
       margin: '0 0 18px',
       padding: '10px 14px',
-      borderLeft: '3px solid #94a3b8',
-      background: '#f8fafc',
+      borderLeft: '3px solid var(--ant-color-border)',
+      background: 'var(--ant-color-fill-tertiary)',
       borderRadius: '0 6px 6px 0',
-      color: '#475569',
+      color: 'var(--ant-color-text-secondary)',
       fontSize: 13,
       '& p:last-child': {
         marginBottom: 0,
@@ -79,16 +79,16 @@ const useStyles = createStyles(() => ({
     '& th': {
       textAlign: 'left',
       fontWeight: 600,
-      color: '#0f172a',
+      color: 'var(--ant-color-text-heading)',
       padding: '10px 12px',
-      borderBottom: '1.5px solid #cbd5e1',
+      borderBottom: '1.5px solid var(--ant-color-border)',
       background: 'transparent',
     },
     '& td': {
       padding: '10px 12px',
-      borderBottom: '1px solid #e2e8f0',
+      borderBottom: '1px solid var(--ant-color-border-secondary)',
       verticalAlign: 'top',
-      color: '#334155',
+      color: 'var(--ant-color-text)',
     },
     '& ul, & ol': {
       paddingLeft: 22,
@@ -103,16 +103,16 @@ const useStyles = createStyles(() => ({
       fontSize: 12.5,
       padding: '2px 6px',
       borderRadius: 4,
-      background: '#f1f5f9',
-      color: '#0f172a',
-      border: '1px solid #e2e8f0',
+      background: 'var(--ant-color-fill-secondary)',
+      color: 'var(--ant-color-text-heading)',
+      border: '1px solid var(--ant-color-border-secondary)',
     },
     '& pre': {
       margin: '8px 0 18px',
       padding: '14px 16px',
       borderRadius: 8,
-      background: '#f8fafc',
-      border: '1px solid #e2e8f0',
+      background: 'var(--ant-color-fill-tertiary)',
+      border: '1px solid var(--ant-color-border-secondary)',
       overflowX: 'auto',
     },
     '& pre code': {
@@ -121,13 +121,13 @@ const useStyles = createStyles(() => ({
       padding: 0,
       fontSize: 12.5,
       lineHeight: 1.65,
-      color: '#1e293b',
+      color: 'var(--ant-color-text)',
       whiteSpace: 'pre-wrap',
       wordBreak: 'break-word',
     },
     '& hr': {
       border: 0,
-      borderTop: '1px solid #e2e8f0',
+      borderTop: '1px solid var(--ant-color-border-secondary)',
       margin: '20px 0',
     },
   },
@@ -153,7 +153,7 @@ export const PlatformDocDrawer: React.FC<PlatformDocDrawerProps> = ({
 
   const { data: docPreview, isLoading } = useQuery({
     queryKey: ['platform-pull-doc', bizLine, masked],
-    queryFn: () => novelApi.getPlatformPullDoc(bizLine, masked),
+    queryFn: () => platformApi.getPlatformPullDoc(bizLine, masked),
     enabled: open,
   });
 
@@ -169,7 +169,7 @@ export const PlatformDocDrawer: React.FC<PlatformDocDrawerProps> = ({
       const fname =
         docPreview?.filename ||
         `贝壳AGI_${meta.title.replace(/[·\s]/g, '')}_对接文档${masked ? '_脱敏版' : ''}.md`;
-      await novelApi.downloadPlatformPullDoc(bizLine, fname, masked);
+      await platformApi.downloadPlatformPullDoc(bizLine, fname, masked);
       message.success(`已下载 ${fname}`);
     } catch (err) {
       message.error(err instanceof Error ? err.message : '下载对接文档失败');
@@ -186,7 +186,7 @@ export const PlatformDocDrawer: React.FC<PlatformDocDrawerProps> = ({
       destroyOnHidden
       title={
         <Space size={8}>
-          <FileMarkdownOutlined style={{ color: '#1677ff' }} />
+          <FileMarkdownOutlined style={{ color: 'var(--ant-blue-7)' }} />
           <span>对接文档预览</span>
           <Tag color="geekblue">{meta.title}</Tag>
         </Space>

@@ -18,11 +18,12 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
-import { downloadWithAuth, novelApi } from '@/services/novel/api';
+import { downloadWithAuth } from '@/services/manage/transport';
+import { governanceApi } from '@/services/manage/governance';
 import type {
   GovernanceRuleProjectSummary,
   ImportTemplateInfo,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   BIZ_SCOPE_ORDER,
@@ -48,8 +49,8 @@ function countForbiddenWords(raw?: string): number {
 }
 
 const WORKSPACE_PATH_BY_BIZ: Record<ConcreteGovernanceBiz, string> = {
-  quark_account: '/ali/quark/accounts',
-  meituan_novel: '/meituan/novel/books',
+  quark_account: '/quark/accounts',
+  meituan_novel: '/novel/books',
   jd_graphic: '/jd/graphic',
   jd_video: '/jd/video',
 };
@@ -110,7 +111,7 @@ const GovernanceRulesConfigPage: React.FC = () => {
 
   const { data: overview, isLoading } = useQuery({
     queryKey: ['governance-rules-overview'],
-    queryFn: () => novelApi.getGovernanceRulesOverview(),
+    queryFn: () => governanceApi.getGovernanceRulesOverview(),
     enabled: allowedProjects.length > 0,
   });
 
@@ -517,7 +518,7 @@ const GovernanceRulesConfigPage: React.FC = () => {
               <Popconfirm
                 title={`确认将「${row.title}」恢复为默认结构？`}
                 onConfirm={async () => {
-                  await novelApi.resetGovernanceTemplate(targetBiz, row.kind);
+                  await governanceApi.resetGovernanceTemplate(targetBiz, row.kind);
                   message.success('已恢复默认模板');
                   await refreshAll();
                 }}
@@ -601,7 +602,7 @@ const GovernanceRulesConfigPage: React.FC = () => {
                 <Input
                   style={{ width: 230 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
                   placeholder={
                     viewDim === 'rules'
                       ? '搜索子项目 / 违禁词'

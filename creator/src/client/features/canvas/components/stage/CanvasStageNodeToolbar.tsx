@@ -3,7 +3,6 @@ import { type SVGProps } from 'react';
 import { drawingGeometry, calculateDisplayResolution } from "../../model/canvasNodeGeometry";
 import '../../canvasMediaToolbar.css';
 import { downloadMediaOrOpen } from '@client/shared/media/downloadMedia';
-import { coverBatchFileName } from '../../model/coverBatch';
 import { AudioLines, Ban, Check, ChevronLeft, ChevronRight, Crop, Download, Eye, GitCompare, Highlighter, Image as ImageIcon, ImagePlus, Maximize2, PenLine, Upload, Video as VideoIcon } from 'lucide-react';
 import { SeedanceComplianceBadge } from '@client/shared/ui/SeedanceComplianceBadge';
 import { useCanvasStore } from '../../store/useCanvasStore';
@@ -352,10 +351,8 @@ export function CanvasStageNodeToolbar(props: Props) {
               aria-label={t('canvasNodes.tools.downloadMedia')}
               onClick={() => {
                 closeAllMenus();
-                const originalTitle = (node.studioRaw?.settings as Record<string, unknown> | undefined)?.beikeCoverTitle;
-                const name = !isVideo && typeof originalTitle === 'string'
-                  ? coverBatchFileName(originalTitle) : `${node.title || '画布素材'}.${isVideo ? 'mp4' : 'png'}`;
-                void downloadMediaOrOpen(mediaUrl, name).catch(console.error);
+                const filename = `${node.title || '画布素材'}.${isVideo ? 'mp4' : 'png'}`;
+                void downloadMediaOrOpen(mediaUrl, filename).catch(console.error);
               }}
             >
               <Download size={16} />

@@ -1,5 +1,6 @@
-import { novelApi } from '@/services/novel/api';
-import type { QuarkGroup, QuarkOrg, UserProfile } from '@/services/novel/types';
+import { governanceApi } from '@/services/manage/governance';
+import { quarkApi } from '@/services/manage/quark';
+import type { QuarkGroup, QuarkOrg, UserProfile } from '@/services/manage/types';
 import type { ConcreteGovernanceBiz } from '../components/GovernanceScopeBar';
 
 export interface UnifiedSupplierOrgRow {
@@ -29,19 +30,12 @@ export interface UnifiedSupplierMemberRow extends UserProfile {
   resolvedProjects: ConcreteGovernanceBiz[];
 }
 
-export function normalizeConcreteBiz(biz?: string): ConcreteGovernanceBiz {
-  if (biz === 'meituan_novel' || biz === 'jd_graphic' || biz === 'jd_video') {
-    return biz;
-  }
-  return 'quark_account';
-}
-
 export async function saveGovernanceOrgUnified(payload: Partial<QuarkOrg>) {
-  return novelApi.saveGovernanceOrg(payload);
+  return governanceApi.saveGovernanceOrg(payload);
 }
 
 export async function deleteGovernanceOrgUnified(id: number) {
-  return novelApi.deleteGovernanceOrg(id);
+  return governanceApi.deleteGovernanceOrg(id);
 }
 
 export async function saveGroupByBiz(
@@ -49,9 +43,9 @@ export async function saveGroupByBiz(
   payload: Partial<QuarkGroup>,
 ) {
   if (bizLine === 'quark_account') {
-    return novelApi.saveQuarkGroup(payload);
+    return quarkApi.saveQuarkGroup(payload);
   }
-  return novelApi.saveBizGroup(bizLine, payload);
+  return governanceApi.saveBizGroup(bizLine, payload);
 }
 
 export async function deleteGroupByBiz(
@@ -59,24 +53,24 @@ export async function deleteGroupByBiz(
   id: number,
 ) {
   if (bizLine === 'quark_account') {
-    return novelApi.deleteQuarkGroup(id);
+    return quarkApi.deleteQuarkGroup(id);
   }
-  return novelApi.deleteBizGroup(bizLine, id);
+  return governanceApi.deleteBizGroup(bizLine, id);
 }
 
 export async function saveGovernanceSupplierUserUnified(
   payload: Partial<UserProfile> & { password?: string },
 ) {
-  return novelApi.saveGovernanceSupplierUser(payload);
+  return governanceApi.saveGovernanceSupplierUser(payload);
 }
 
 export async function resetGovernanceSupplierPasswordUnified(
   id: number,
   newPassword: string,
 ) {
-  return novelApi.resetGovernanceSupplierPassword(id, newPassword);
+  return governanceApi.resetGovernanceSupplierPassword(id, newPassword);
 }
 
 export async function deleteGovernanceSupplierUserUnified(id: number) {
-  return novelApi.deleteGovernanceSupplierUser(id);
+  return governanceApi.deleteGovernanceSupplierUser(id);
 }

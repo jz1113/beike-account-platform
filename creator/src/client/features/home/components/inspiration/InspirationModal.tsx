@@ -217,7 +217,7 @@ export default function InspirationModal({ item, allItems, isOpen, onClose, onUs
       className="fixed inset-0 z-[9999] overflow-y-auto overscroll-contain bg-black/60 flex items-start justify-center px-4 pb-4 pt-16 sm:px-6 lg:px-10 lg:py-12 select-none font-sans animate-fade-in cursor-zoom-out"
       onClick={onClose}
     >
-      <div className="relative flex w-full max-w-[1920px] flex-col items-center justify-center gap-4 pointer-events-none lg:my-auto lg:flex-row lg:gap-6 xl:gap-8">
+      <div className="relative flex w-full max-w-[1920px] flex-col items-center justify-center gap-4 pointer-events-none lg:my-auto lg:flex-row lg:gap-6 xl:gap-7">
         <div
           className={`grid w-full min-w-0 items-center pointer-events-none ${
             showNavigation ? 'grid-cols-2 gap-x-2 gap-y-5 sm:grid-cols-[auto_minmax(0,1fr)_auto] sm:gap-x-3' : 'grid-cols-1'

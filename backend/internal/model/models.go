@@ -797,7 +797,6 @@ type QuarkAuthItem struct {
 	CustomerLevel      string `json:"customerLevel"`
 	AccountLevel       string `json:"accountLevel"`
 	AccountLevelManual bool   `json:"accountLevelManual"`
-	ScreenshotURL      string `json:"screenshotUrl"`
 	AuditStatus        string `json:"auditStatus"`
 	AuditNote          string `json:"auditNote"`
 	Source             string `json:"source"`
@@ -1223,49 +1222,54 @@ type AiTask struct {
 	CreatedBy      string   `json:"createdBy"`
 	CreatedAt      int64    `json:"createdAt"`
 	UpdatedAt      int64    `json:"updatedAt"`
+	OwnerSubject   string   `json:"-"`
 }
 
 // ==================== 5. 工作台分部门实时统计 ====================
 
+type WorkplaceBusinessStats struct {
+	TotalBooks            int `json:"totalBooks"`
+	PublishedBooks        int `json:"publishedBooks"`
+	MeituanPendingAudit   int `json:"meituanPendingAudit"`
+	QuarkAccountTotal     int `json:"quarkAccountTotal"`
+	QuarkAccountPending   int `json:"quarkAccountPending"`
+	QuarkAccountExported  int `json:"quarkAccountExported"`
+	QuarkAuthSuccess      int `json:"quarkAuthSuccess"`
+	JdGraphicTotal        int `json:"jdGraphicTotal"`
+	JdGraphicPendingAudit int `json:"jdGraphicPendingAudit"`
+	JdGraphicOnline       int `json:"jdGraphicOnline"`
+	JdVideoTotal          int `json:"jdVideoTotal"`
+	JdVideoPendingAudit   int `json:"jdVideoPendingAudit"`
+	JdVideoOnline         int `json:"jdVideoOnline"`
+}
+
 type DashboardStats struct {
-	ViewerBizLine         string          `json:"viewerBizLine"`
-	TotalBooks            int             `json:"totalBooks"`
-	PublishedBooks        int             `json:"publishedBooks"`
-	MeituanPendingAudit   int             `json:"meituanPendingAudit"`
-	PaidBooks             int             `json:"paidBooks"`
-	SerialBooks           int             `json:"serialBooks"`
-	FinishedBooks         int             `json:"finishedBooks"`
-	TotalChapters         int             `json:"totalChapters"`
-	TotalWords            int64           `json:"totalWords"`
-	Cate1Counts           map[string]int  `json:"cate1Counts"`
-	QuarkAccountTotal     int             `json:"quarkAccountTotal"`
-	QuarkAccountPending   int             `json:"quarkAccountPending"`
-	QuarkAccountExported  int             `json:"quarkAccountExported"`
-	QuarkTotal            int             `json:"quarkTotal"`
-	QuarkAuthSuccess      int             `json:"quarkAuthSuccess"`
-	QuarkHighValue        int             `json:"quarkHighValue"`
-	QuarkPendingAudit     int             `json:"quarkPendingAudit"`
-	JdGraphicTotal        int             `json:"jdGraphicTotal"`
-	JdGraphicPendingAudit int             `json:"jdGraphicPendingAudit"`
-	JdGraphicApproved     int             `json:"jdGraphicApproved"`
-	JdGraphicOnline       int             `json:"jdGraphicOnline"`
-	JdVideoTotal          int             `json:"jdVideoTotal"`
-	JdVideoPendingAudit   int             `json:"jdVideoPendingAudit"`
-	JdVideoApproved       int             `json:"jdVideoApproved"`
-	JdVideoOnline         int             `json:"jdVideoOnline"`
-	SkillCount            int             `json:"skillCount"`
-	MaterialCount         int             `json:"materialCount"`
-	TechKeyCount          int             `json:"techKeyCount"`
-	UserCount             int             `json:"userCount"`
-	TotalPullCount        int             `json:"totalPullCount"`
-	SuccessPullRate       float64         `json:"successPullRate"`
-	AvgLatencyMs          float64         `json:"avgLatencyMs"`
-	RecentLogs            []PullLog       `json:"recentLogs"`
-	RecentBooks           []Book          `json:"recentBooks"`
-	RecentQuarkAccounts   []QuarkAccount  `json:"recentQuarkAccounts"`
-	RecentQuark           []QuarkAuthItem `json:"recentQuark"`
-	RecentJdGraphic       []JdContentItem `json:"recentJdGraphic"`
-	RecentJdVideo         []JdContentItem `json:"recentJdVideo"`
+	WorkplaceBusinessStats
+	ViewerBizLine       string          `json:"viewerBizLine"`
+	PaidBooks           int             `json:"paidBooks"`
+	SerialBooks         int             `json:"serialBooks"`
+	FinishedBooks       int             `json:"finishedBooks"`
+	TotalChapters       int             `json:"totalChapters"`
+	TotalWords          int64           `json:"totalWords"`
+	Cate1Counts         map[string]int  `json:"cate1Counts"`
+	QuarkTotal          int             `json:"quarkTotal"`
+	QuarkHighValue      int             `json:"quarkHighValue"`
+	QuarkPendingAudit   int             `json:"quarkPendingAudit"`
+	JdGraphicApproved   int             `json:"jdGraphicApproved"`
+	JdVideoApproved     int             `json:"jdVideoApproved"`
+	SkillCount          int             `json:"skillCount"`
+	MaterialCount       int             `json:"materialCount"`
+	TechKeyCount        int             `json:"techKeyCount"`
+	UserCount           int             `json:"userCount"`
+	TotalPullCount      int             `json:"totalPullCount"`
+	SuccessPullRate     float64         `json:"successPullRate"`
+	AvgLatencyMs        float64         `json:"avgLatencyMs"`
+	RecentLogs          []PullLog       `json:"recentLogs"`
+	RecentBooks         []Book          `json:"recentBooks"`
+	RecentQuarkAccounts []QuarkAccount  `json:"recentQuarkAccounts"`
+	RecentQuark         []QuarkAuthItem `json:"recentQuark"`
+	RecentJdGraphic     []JdContentItem `json:"recentJdGraphic"`
+	RecentJdVideo       []JdContentItem `json:"recentJdVideo"`
 }
 
 type MeituanResponse struct {

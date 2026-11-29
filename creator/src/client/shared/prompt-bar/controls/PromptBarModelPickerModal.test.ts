@@ -45,12 +45,12 @@ describe('model picker labels', () => {
         const html = render(selected);
         expect(html.match(/>(平台算力|自配)<\/button>/g)).toEqual(['>平台算力</button>', '>自配</button>']);
         expect(html).toMatch(/aria-pressed="true"[^>]*>自配<\/button>/);
-        expect(html).toMatch(/aria-pressed="true"[^>]*>全部<\/button>/);
-        expect(html).toContain('>Comfly 网关</button>');
-        expect(html).toContain('>Fal 直连</button>');
-        expect(html).toContain('>OpenAI 官方</button>');
-        expect(html).not.toContain('>全部服务商</button>');
-        expect(html).not.toContain('>默认</button>');
+        expect(html).toMatch(/aria-pressed="true"[^>]*><span[^>]*>全部<\/span><\/button>/);
+        expect(html).toContain('>Comfly 网关<');
+        expect(html).toContain('>Fal 直连<');
+        expect(html).toContain('>OpenAI 官方<');
+        expect(html).not.toContain('>全部服务商<');
+        expect(html).not.toContain('>默认<');
         expect(html).toContain(image ? 'GPT-Image-2' : 'Wan 3.0');
         expect(html).toContain(models[2].upstreamId);
         expect(html).toContain(models[3].upstreamId);
@@ -98,13 +98,13 @@ describe('model picker labels', () => {
         models, selectedModelId: 'chat_comfly', modalityKind: 'chat', isOpen: true, onClose() {}, onSelectModel() {}, triggerRef: { current: null },
       }));
       expect(customHtml.match(/>(平台算力|自配)<\/button>/g)).toEqual(['>平台算力</button>', '>自配</button>']);
-      expect(customHtml).not.toContain('>API</button>');
-      expect(customHtml).not.toContain('>官渠</button>');
+      expect(customHtml).not.toContain('>API<');
+      expect(customHtml).not.toContain('>官渠<');
       expect(customHtml).toMatch(/aria-pressed="true"[^>]*>自配<\/button>/);
-      expect(customHtml).toMatch(/aria-pressed="true"[^>]*>全部<\/button>/);
-      expect(customHtml).toContain('>Comfly 网关</button>');
-      expect(customHtml).toContain('>OpenRouter</button>');
-      expect(customHtml).toContain('>111</button>');
+      expect(customHtml).toMatch(/aria-pressed="true"[^>]*><span[^>]*>全部<\/span><\/button>/);
+      expect(customHtml).toContain('>Comfly 网关<');
+      expect(customHtml).toContain('>OpenRouter<');
+      expect(customHtml).toContain('>111<');
       expect(customHtml).toContain('GPT-5');
       expect(customHtml).toContain('Claude Opus 5.5');
       expect(customHtml).toContain('GPT-5.4');
@@ -300,7 +300,7 @@ describe('model picker labels', () => {
       }));
       expect(html.match(/>(平台算力|自配)<\/button>/g)).toEqual(['>平台算力</button>', '>自配</button>']);
       expect(html).toMatch(/aria-pressed="true"[^>]*>平台算力<\/button>/);
-      expect(html).not.toContain('>OpenAI 官方</button>');
+      expect(html).not.toContain('>OpenAI 官方<');
     } finally {
       setPlatformRelayCatalog([]);
     }

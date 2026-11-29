@@ -24,34 +24,23 @@ import type { StudioScene } from '../model/types';
 import { replaceCanvasRuntimeProjection, setCanvasProjectSerializer } from '../store/canvasProjectDefaults';
 import { hydrateCanvasScene, readCanvasAsset } from "../application/canvasArchiveStorage";
 import { saveCanvasProjects, useCanvasStore } from '../store/useCanvasStore';
-import { useVideoPromptReview } from './useCanvasSelectionActions';
 
 export const NativeStudioCommandsContext = createContext<StudioTaskCommands | null>(null);
 
 export interface UseNativeStudioCommandsOptions {
   projectId: string;
   onFocusNode?: (nodeId: string) => void;
-  onOpenCompiler?: (payload: {
-    nodeId: string;
-    commands: StudioTaskCommands;
-    textModel?: string;
-    finish: (approved: boolean) => void;
-  }) => void;
 }
 
 export function useNativeStudioCommands({
   projectId,
   onFocusNode,
-  onOpenCompiler,
 }: UseNativeStudioCommandsOptions) {
-  const { requestReview, review } = useVideoPromptReview();
   const mediaSession = useRef<Awaited<ReturnType<typeof hydrateCanvasScene>> | undefined>(
     undefined,
   );
   const focusRef = useRef(onFocusNode);
   focusRef.current = onFocusNode;
-  const compilerRef = useRef(onOpenCompiler);
-  compilerRef.current = onOpenCompiler;
 
   const readCurrentScene = useCallback((): StudioScene => {
     const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
@@ -150,7 +139,7 @@ export function useNativeStudioCommands({
         useCanvasStore.getState().selectNode(nodeId);
         focusRef.current?.(nodeId);
       },
-      run: async (nodeId, signal, options) => {
+      run: async (nodeId, signal) => {
         const project = useCanvasStore.getState().projects.find((item) => item.id === projectId);
         validateNativeCommerceInputs(project, nodeId);
         const submitted = await executeStudioNodeGeneration(nodeId, {
@@ -158,9 +147,8 @@ export function useNativeStudioCommands({
           projectTitle: project?.title || '未命名项目',
           commands,
           saveScene,
-          requestReview,
-        }, signal, options);
-        if (!submitted || !signal || options?.optimizeOnly) return submitted;
+        }, signal);
+        if (!submitted || !signal) return submitted;
         signal.throwIfAborted();
         const taskId = commands.read().nodes.find((node) => node.id === nodeId)?.beikeLastTaskId;
         return new Promise<boolean>((resolve, reject) => {
@@ -184,28 +172,6 @@ export function useNativeStudioCommands({
           check();
         });
       },
-      runCompiler: (nodeId) =>
-        new Promise<boolean>((resolve) => {
-          const node = commands.read().nodes.find((item) => item.id === nodeId);
-          if (!node || !compilerRef.current) {
-            resolve(false);
-            return;
-          }
-          const settings = (node.settings as Record<string, unknown>) || {};
-          commands.update(nodeId, studioNodeTaskId(node), {
-            beikeCompilerRunning: true,
-            errorMsg: '',
-          });
-          compilerRef.current({
-            nodeId,
-            commands,
-            textModel:
-              typeof settings.textNodeChatModel === 'string'
-                ? settings.textNodeChatModel
-                : undefined,
-            finish: resolve,
-          });
-        }),
       runText: (nodeId, signal, recoveryOnly, submitNew) =>
         executeStudioTextNodeAnalysis(projectId, nodeId, commands, saveScene, signal, {
           recoveryOnly, submitNew,
@@ -213,7 +179,7 @@ export function useNativeStudioCommands({
         }),
     };
     return commands;
-  }, [projectId, readCurrentScene, commitScene, saveScene, requestReview]);
+  }, [projectId, readCurrentScene, commitScene, saveScene]);
 
   // Hydrate cached local-asset:// references and recover interrupted tasks on mount or after Undo restores unhydrated refs
   useEffect(() => {
@@ -375,6 +341,5 @@ export function useNativeStudioCommands({
   return {
     taskCommands,
     saveScene,
-    review,
   };
 }

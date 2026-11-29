@@ -21,8 +21,9 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { AdminOperationLogItem } from '@/services/novel/types';
+import { adminApi } from '@/services/manage/admin';
+import { platformApi } from '@/services/manage/platform';
+import type { AdminOperationLogItem } from '@/services/manage/types';
 
 const { Text } = Typography;
 
@@ -123,7 +124,7 @@ const AdminOperationLogsPage: React.FC = () => {
       pageSize,
     ],
     queryFn: () =>
-      novelApi.listAdminOperationLogs({
+      adminApi.listAdminOperationLogs({
         dept,
         bizLine,
         category,
@@ -138,7 +139,7 @@ const AdminOperationLogsPage: React.FC = () => {
     category === 'api' || category === 'api_platform' || category === 'api_ai';
 
   const handleClearApiLogs = async () => {
-    await novelApi.clearLogs();
+    await platformApi.clearLogs();
     message.success('接口调用日志已清空');
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['admin-operation-logs'] }),
@@ -262,7 +263,7 @@ const AdminOperationLogsPage: React.FC = () => {
             <Input
               style={{ width: 220 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
               value={keywordInput}
               onChange={(e) => setKeywordInput(e.target.value)}
               onPressEnter={() => {

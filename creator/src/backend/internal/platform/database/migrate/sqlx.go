@@ -54,23 +54,6 @@ func exec(ctx context.Context, db execer, query string, args ...any) error {
 	return err
 }
 
-func queryStrings(ctx context.Context, db execer, query string, args ...any) ([]string, error) {
-	rows, err := db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []string
-	for rows.Next() {
-		var value string
-		if err := rows.Scan(&value); err != nil {
-			return nil, err
-		}
-		out = append(out, value)
-	}
-	return out, rows.Err()
-}
-
 func tableExists(ctx context.Context, db execer, name string) (bool, error) {
 	var found string
 	err := db.QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?`, name).Scan(&found)

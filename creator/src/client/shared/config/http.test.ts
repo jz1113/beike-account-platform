@@ -13,11 +13,9 @@ describe('HTTP runtime configuration', () => {
     }
   });
 
-  it('uses short auth timeouts for login/register while keeping 45s for email delivery', () => {
-    expect(requestTimeout('/api/auth/register', { method: 'POST' })).toBeLessThanOrEqual(15_000);
+  it('uses short auth timeouts for creator and admin password logins', () => {
     expect(requestTimeout('/api/auth/login/password', { method: 'POST' })).toBeLessThanOrEqual(15_000);
     expect(requestTimeout('/api/admin/auth/login', { method: 'POST' })).toBeLessThanOrEqual(15_000);
-    expect(requestTimeout('/api/auth/email/send-code', { method: 'POST' })).toBe(45_000);
   });
 
   it('preserves an already aborted caller and its reason', () => {

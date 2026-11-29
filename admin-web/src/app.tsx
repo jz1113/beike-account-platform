@@ -1,11 +1,16 @@
-import type {
-  Settings as LayoutSettings,
-  MenuDataItem,
-  ProLayoutProps,
+import { warmWorkspaceAssets } from '@shell/warmWorkspaceAssets';
+import { isExternalSupplier } from '@/utils/supplier';
+import ManageLayout from '@@/plugin-layout/Layout';
+import {
+  type Settings as LayoutSettings,
+  type MenuDataItem,
+  ProConfigProvider,
+  type ProLayoutProps,
 } from '@ant-design/pro-components';
 import type { RequestConfig, RunTimeLayoutConfig } from '@umijs/max';
-import { history, Link, useModel } from '@umijs/max';
-import { theme as antdTheme, ConfigProvider, Tooltip } from 'antd';
+import { history } from '@umijs/max';
+import { ManagePageLink } from '@/components/ManagePageLink';
+import { Button, ConfigProvider, Result, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import 'dayjs/locale/zh-cn';
 import relativeTime from 'dayjs/plugin/relativeTime';
@@ -33,26 +38,28 @@ import {
   SystemHubIcon,
   WorkplaceGridIcon,
 } from '@/components/UnifiedNavIcons';
-import { getUnifiedIsDark, useUnifiedTheme } from '@/hooks/useUnifiedTheme';
-import { currentUser as queryCurrentUser } from '@/services/ant-design-pro/api';
-import {
-  clearUnifiedSessionSnapshot,
-  readManageUserSnapshot,
-  saveManageUserSnapshot,
-} from '@/utils/sessionSnapshot';
+import { useUnifiedTheme } from '@/hooks/useUnifiedTheme';
+import { fetchManageUser } from '@/services/manageSession';
+import { manageThemes } from '@/theme/manageThemes';
 import defaultSettings from '../config/defaultSettings';
 import {
   ensureUnifiedDevOrigin,
   errorConfig,
   redirectToUnifiedLogin,
   resolveUnifiedRootUrl,
-  setAuthToken,
 } from './requestErrorConfig';
 
 dayjs.extend(relativeTime);
 dayjs.locale('zh-cn');
 
 const loginPath = '/user/login';
+
+/** 公共外壳随入口同步可用，各业务页面仍按路由独立加载。 */
+export function patchRoutes({ routeComponents }: {
+  routeComponents: Record<string, React.ComponentType>;
+}) {
+  routeComponents['ant-design-pro-layout'] = ManageLayout;
+}
 
 /** 与创作端共享的侧栏折叠本地键（'true' / 'false'；读取兼容 '1'） */
 const SIDEBAR_COLLAPSED_STORAGE_KEY = 'beike.sidebar.collapsed';
@@ -81,7 +88,8 @@ function readSidebarCollapsed(): boolean {
 }
 
 function writeSidebarCollapsed(collapsed: boolean): void {
-  if (typeof window === 'undefined') return;
+  // 窄屏抽屉的自动收起属于临时布局，保留用户桌面侧栏的手动选择。
+  if (typeof window === 'undefined' || window.innerWidth < 768) return;
   try {
     window.localStorage.setItem(
       SIDEBAR_COLLAPSED_STORAGE_KEY,
@@ -92,163 +100,101 @@ function writeSidebarCollapsed(collapsed: boolean): void {
   }
 }
 
-/**
- * 主题 → ProLayout navTheme 联动：监听统一主题（含 system 跟随）变化，
- * 将 realDark / light 回写到 initialState.settings，使侧栏、顶栏 token 与深色背景同步。
- */
-const ThemeNavSync: React.FC = () => {
-  const { isDark } = useUnifiedTheme();
-  const { initialState, setInitialState } = useModel('@@initialState');
-  const nextNavTheme = isDark ? 'realDark' : 'light';
-  const currentNavTheme = initialState?.settings?.navTheme;
-  React.useEffect(() => {
-    if (currentNavTheme === nextNavTheme) return;
-    setInitialState((prev) => ({
-      ...prev,
-      settings: { ...prev?.settings, navTheme: nextNavTheme },
-    }));
-  }, [currentNavTheme, nextNavTheme, setInitialState]);
-  return null;
+const {
+  token: _defaultToken,
+  navTheme: _defaultNavTheme,
+  ...initialLayoutSettings
+} = defaultSettings as Partial<LayoutSettings> & Pick<ProLayoutProps, 'token'>;
+
+const shellLayoutToken: ProLayoutProps['token'] = {
+  bgLayout: 'var(--shell-page-bg)',
+  header: {
+    colorBgHeader: 'var(--shell-header-bg)',
+    colorTextRightActionsItem: 'var(--shell-nav-text)',
+    heightLayoutHeader: 52,
+  },
+  sider: {
+    colorMenuBackground: 'var(--shell-surface-bg)',
+    colorTextMenu: 'var(--shell-nav-text)',
+    colorTextMenuItemHover: 'var(--shell-nav-hover-text)',
+    colorBgMenuItemHover: 'var(--shell-nav-hover-bg)',
+    colorTextMenuSelected: 'var(--shell-nav-selected-text)',
+    colorBgMenuItemSelected: 'var(--shell-nav-selected-bg)',
+  },
 };
 
-function buildLayoutThemeSettings(isDark: boolean): Partial<LayoutSettings> {
-  const { token: _defaultToken, ...restSettings } =
-    defaultSettings as Partial<LayoutSettings> & { token?: unknown };
-  return {
-    ...restSettings,
-    navTheme: isDark ? 'realDark' : 'light',
-  };
-}
-
-function buildLayoutThemeToken(isDark: boolean): ProLayoutProps['token'] {
-  return {
-    bgLayout: isDark ? '#121214' : '#f8fafc',
-    header: {
-      colorBgHeader: isDark ? '#141519' : '#eef2f6',
-      heightLayoutHeader: 52,
+// ProLayout 只将侧栏配色写入 Menu 的浅色 token，深色菜单另有一组独立 token。
+const shellMenuTheme = {
+  components: {
+    Menu: {
+      subMenuItemSelectedColor: 'var(--shell-nav-selected-text)',
+      darkItemColor: 'var(--shell-nav-text)',
+      darkItemHoverColor: 'var(--shell-nav-hover-text)',
+      darkItemHoverBg: 'var(--shell-nav-hover-bg)',
+      darkItemSelectedColor: 'var(--shell-nav-selected-text)',
+      darkItemSelectedBg: 'var(--shell-nav-selected-bg)',
     },
-    sider: {
-      colorMenuBackground: isDark ? '#16161a' : '#ffffff',
-      colorTextMenu: isDark ? '#e4e4e7' : '#334155',
-      colorTextMenuSelected: isDark ? '#ffffff' : '#1d4ed8',
-      colorBgMenuItemSelected: isDark ? 'rgba(255, 255, 255, 0.1)' : '#eff6ff',
-    },
-  };
-}
-
-function prefetchCrossOriginUrl(href: string): void {
-  if (typeof document === 'undefined' || !href) return;
-  const selector = `link[rel="prefetch"][href="${href}"]`;
-  if (document.head.querySelector(selector)) return;
-  const link = document.createElement('link');
-  link.rel = 'prefetch';
-  link.href = href;
-  document.head.appendChild(link);
-}
+  },
+};
 
 export async function getInitialState(): Promise<{
   settings?: Partial<LayoutSettings>;
   currentUser?: API.CurrentUser;
   loading?: boolean;
   fetchUserInfo?: () => Promise<API.CurrentUser | undefined>;
-  settingDrawerOpen?: boolean;
-  hydratedFromSnapshot?: boolean;
+  sessionUnavailable?: boolean;
+  redirectPending?: boolean;
 }> {
-  const initialLayoutSettings = buildLayoutThemeSettings(getUnifiedIsDark());
   if (ensureUnifiedDevOrigin()) {
     return {
       settings: initialLayoutSettings,
-      settingDrawerOpen: false,
     };
   }
-  const fetchUserInfo = async () => {
-    try {
-      const msg = await queryCurrentUser({
-        skipErrorHandler: true,
-      });
-      const user = msg.data as
-        | (API.CurrentUser & { role?: string })
-        | undefined;
-      if (user?.role === 'c_user' && typeof window !== 'undefined') {
-        clearUnifiedSessionSnapshot();
-        window.location.replace(resolveUnifiedRootUrl('/home'));
-        return undefined;
-      }
-      if (msg.data) {
-        saveManageUserSnapshot(
-          msg.data as API.CurrentUser & Record<string, unknown>,
-        );
-      }
-      return msg.data;
-    } catch (_error) {
-      setAuthToken('');
-      clearUnifiedSessionSnapshot();
-      if (history.location.pathname !== loginPath) {
-        redirectToUnifiedLogin();
-      }
-    }
-    return undefined;
-  };
-
-  const { location } = history;
-  if (location.pathname !== loginPath) {
-    const cachedUser = readManageUserSnapshot();
-    if (cachedUser) {
-      return {
-        fetchUserInfo,
-        currentUser: cachedUser,
-        settings: initialLayoutSettings,
-        settingDrawerOpen: false,
-        hydratedFromSnapshot: true,
-      };
-    }
-    const currentUser = await fetchUserInfo();
-    return {
-      fetchUserInfo,
-      currentUser,
-      settings: initialLayoutSettings,
-      settingDrawerOpen: false,
-    };
-  }
-  return {
-    fetchUserInfo,
+  const defaults = {
+    fetchUserInfo: fetchManageUser,
     settings: initialLayoutSettings,
-    settingDrawerOpen: false,
   };
+  if (history.location.pathname === loginPath) return defaults;
+  try {
+    const currentUser = await fetchManageUser();
+    return { ...defaults, currentUser, redirectPending: !currentUser };
+  } catch {
+    return { ...defaults, sessionUnavailable: true };
+  }
 }
 
 const SIDER_TOP_ICON_MAP: Record<string, React.ReactNode> = {
-  '/dashboard/workplace': <WorkplaceGridIcon size={20} />,
-  '/ali': <BrandLogo brand="ali" size={20} />,
-  '/meituan': <BrandLogo brand="meituan" size={20} />,
+  '/': <WorkplaceGridIcon size={20} />,
+  '/quark': <BrandLogo brand="quark" size={20} />,
+  '/novel': <BrandLogo brand="meituan" size={20} />,
   '/jd': <BrandLogo brand="jd" size={20} />,
   '/suppliers': <SupplierBuildingIcon size={19} />,
   '/rules': <RulesSlidersIcon size={19} />,
   '/datacenter': <AgiCpuIcon size={19} />,
-  '/tech': <ApiPlugIcon size={19} />,
+  '/ai': <ApiPlugIcon size={19} />,
+  '/tech/platform': <ApiPlugIcon size={19} />,
   '/admin': <AdminShieldIcon size={19} />,
 };
 
 const SIDER_NESTED_ICON_MAP: Record<string, React.ReactNode> = {
-  '/ali': <BrandLogo brand="ali" size={16} />,
-  '/meituan': <BrandLogo brand="meituan" size={16} />,
+  '/quark': <BrandLogo brand="quark" size={16} />,
+  '/novel': <BrandLogo brand="meituan" size={16} />,
   '/jd': <BrandLogo brand="jd" size={16} />,
-  '/ali/quark': <BrandLogo brand="quark" size={16} />,
-  '/meituan/novel': <BrandLogo brand="meituan_novel" size={16} />,
   '/jd/graphic': <BrandLogo brand="jd_graphic" size={16} />,
   '/jd/video': <BrandLogo brand="jd_video" size={16} />,
   '/suppliers': <SupplierBuildingIcon size={16} />,
   '/rules': <RulesSlidersIcon size={16} />,
   '/datacenter': <AgiCpuIcon size={16} />,
-  '/tech': <ApiPlugIcon size={16} />,
+  '/ai': <ApiPlugIcon size={16} />,
+  '/tech/platform': <ApiPlugIcon size={16} />,
   '/admin': <AdminShieldIcon size={16} />,
 };
 
 type ScopedMenuDataItem = MenuDataItem & { isRootLevel?: boolean };
 
-const PLATFORM_BIZ_ROOT_PATHS = new Set(['/ali', '/meituan', '/jd']);
+const PLATFORM_BIZ_ROOT_PATHS = new Set(['/quark', '/novel', '/jd']);
 const GOVERNANCE_ROOT_PATHS = new Set(['/suppliers', '/rules']);
-const SYSTEM_HUB_ROOT_PATHS = new Set(['/datacenter', '/tech', '/admin']);
+const SYSTEM_HUB_ROOT_PATHS = new Set(['/datacenter', '/ai', '/tech/platform', '/admin']);
 const VIRTUAL_GROUP_PATHS = new Set([
   '/platform-biz',
   '/biz-governance',
@@ -279,7 +225,7 @@ function attachSiderBrandIcons(
     const topIcon =
       isRoot && item.path ? SIDER_TOP_ICON_MAP[item.path] : undefined;
     let nextName = item.name;
-    if (isSupplier) {
+    if (isSupplier && item.name) {
       if (item.path === '/suppliers') nextName = '团队管理';
       else if (item.path === '/suppliers/orgs') nextName = '本机构与小组';
       else if (item.path === '/suppliers/members') nextName = '成员账号';
@@ -303,7 +249,7 @@ function attachSiderBrandIcons(
   if (!isRoot) return mapped;
 
   const isVisibleRoot = (item: ScopedMenuDataItem, set: Set<string>) =>
-    Boolean(item.path && set.has(item.path) && !item.hideInMenu);
+    Boolean(item.name && item.path && set.has(item.path) && !item.hideInMenu);
 
   const bizItems = stripNestedMenuIcons(
     mapped.filter((item) => isVisibleRoot(item, PLATFORM_BIZ_ROOT_PATHS)),
@@ -411,19 +357,22 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
         aiAvailablePoints?: number;
       })
     | undefined;
-  const isSupplier = Boolean(
-    cu &&
-      cu.role !== 'admin' &&
-      (cu.bizLine === 'quark_supplier' || Number(cu.orgId || 0) > 1),
-  );
-  const isDarkLayout = initialState?.settings?.navTheme === 'realDark';
+  const isSupplier = isExternalSupplier(cu);
   return {
     menu: {
       locale: false,
     },
-    token: buildLayoutThemeToken(isDarkLayout),
+    token: shellLayoutToken,
     breadcrumbRender: () => [],
-    postMenuData: (menuData) => attachSiderBrandIcons(menuData, isSupplier),
+    // 分组须参与 ProLayout 的路由匹配，直达子页面时才会自动展开整个祖先链。
+    menuDataRender: (menuData) => attachSiderBrandIcons(menuData, isSupplier),
+    menuContentRender: (_, menu) => (
+      <ConfigProvider theme={shellMenuTheme}>{menu}</ConfigProvider>
+    ),
+    menuProps: {
+      classNames: { popup: { root: 'beike-sider-popup' } },
+      styles: { popup: { root: { background: 'transparent' } } },
+    },
     menuTextRender: (item, defaultText) => {
       if ((item as ScopedMenuDataItem).isRootLevel) return defaultText;
       const nestedIcon = item.path
@@ -457,20 +406,15 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     menuItemRender: (item, dom) => {
       if (item.path && !VIRTUAL_GROUP_PATHS.has(item.path)) {
         return (
-          <Link to={item.path} prefetch={process.env.NODE_ENV === 'production'}>
+          <ManagePageLink to={item.path}>
             {dom}
-          </Link>
+          </ManagePageLink>
         );
       }
       return dom;
     },
     menuExtraRender: ({ collapsed }) => {
       if (!cu?.yuntuEnabled) return null;
-      const isDark = isDarkLayout;
-      const itemColor = isDark ? '#e4e4e7' : '#334155';
-      const hoverBg = isDark
-        ? 'rgba(255, 255, 255, 0.06)'
-        : 'rgba(0, 0, 0, 0.04)';
 
       return (
         <div
@@ -480,19 +424,17 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
             gap: 2,
           }}
         >
+          {!collapsed && <div className="beike-nav-heading">创作空间</div>}
           {CREATIVE_TOOL_SHORTCUTS.map((item) => {
             const targetUrl = resolveUnifiedRootUrl(item.path);
             const btn = (
               <button
                 key={item.key}
                 type="button"
-                onMouseEnter={(e) => {
-                  e.currentTarget.style.background = hoverBg;
-                  prefetchCrossOriginUrl(targetUrl);
-                }}
-                onMouseLeave={(e) => {
-                  e.currentTarget.style.background = 'transparent';
-                }}
+                className="beike-sider-shortcut"
+                aria-label={item.label}
+                onMouseEnter={() => warmWorkspaceAssets(targetUrl)}
+                onFocus={() => warmWorkspaceAssets(targetUrl)}
                 onClick={(e) => {
                   if (e.metaKey || e.ctrlKey) {
                     window.open(targetUrl, '_blank', 'noopener,noreferrer');
@@ -510,8 +452,6 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
                   padding: collapsed ? '0' : '0 12px',
                   borderRadius: 10,
                   border: 'none',
-                  background: 'transparent',
-                  color: itemColor,
                   fontSize: 'var(--shell-nav-font, 14.5px)',
                   fontWeight: 500,
                   lineHeight: '22px',
@@ -541,27 +481,34 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
               btn
             );
           })}
+          <div className="beike-nav-section-break">
+            {!collapsed && <div className="beike-nav-heading">管理中心</div>}
+          </div>
         </div>
       );
     },
     actionsRender: () => [],
-    headerContentRender: () => (
-      <>
-        <ThemeNavSync />
-        <WorkspaceTabs />
-      </>
-    ),
+    headerContentRender: () => <WorkspaceTabs />,
     avatarProps: {
-      src: initialState?.currentUser?.avatar,
-      title: initialState?.currentUser?.name || '运营用户',
+      src: initialState?.currentUser?.avatar || '/manage/logo.svg',
+      title: <span className="beike-nav-account-name">{initialState?.currentUser?.name || '运营用户'}</span>,
       render: (_, avatarChildren) => (
         <AvatarDropdown>{avatarChildren}</AvatarDropdown>
       ),
     },
     footerRender: false,
+    childrenRender: (children) =>
+      initialState?.redirectPending ? null : initialState?.sessionUnavailable ? (
+        <Result
+          status="warning"
+          title="暂时无法连接管理服务"
+          subTitle="请检查网络连接后重试。"
+          extra={<Button type="primary" onClick={() => window.location.reload()}>重新连接</Button>}
+        />
+      ) : children,
     onPageChange: () => {
       const { location } = history;
-      if (!initialState?.currentUser && location.pathname !== loginPath) {
+      if (!initialState?.currentUser && !initialState?.redirectPending && !initialState?.sessionUnavailable && location.pathname !== loginPath) {
         redirectToUnifiedLogin();
       }
     },
@@ -569,9 +516,12 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     ErrorBoundary,
     menuHeaderRender: undefined,
     ...initialState?.settings,
+    // 覆盖 Umi 插件的固定 navTheme，ProLayout 与页面在同一次渲染继承统一主题。
+    navTheme: undefined,
     // 侧栏宽度与折叠态：在 settings 展开之后覆写，确保与创作端共享断点与本地键
     siderWidth: resolveShellSidebarWidth(),
     collapsedWidth: 64,
+    breakpoint: false,
     defaultCollapsed: readSidebarCollapsed(),
     onCollapse: writeSidebarCollapsed,
     logo: <BrandShellMark size={28} />,
@@ -603,21 +553,19 @@ const UnifiedThemeProvider: React.FC<{ children: React.ReactNode }> = ({
   const { isDark } = useUnifiedTheme();
   return (
     <ConfigProvider
-      theme={{
-        algorithm: isDark
-          ? antdTheme.darkAlgorithm
-          : antdTheme.defaultAlgorithm,
-        token: {
-          fontSize: 14,
-          fontFamily:
-            '-apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif',
-        },
-      }}
+      theme={{ token: manageThemes[isDark ? 'dark' : 'light'].token }}
     >
-      {children}
+      <ProConfigProvider dark={isDark}>{children}</ProConfigProvider>
     </ConfigProvider>
   );
 };
+
+// Ant 的静态确认框、消息和通知使用独立 React 根，也要订阅当前主题。
+ConfigProvider.config({
+  holderRender: (children) => (
+    <UnifiedThemeProvider>{children}</UnifiedThemeProvider>
+  ),
+});
 
 export function rootContainer(container: React.ReactNode) {
   ensureUnifiedDevOrigin();

@@ -1,3 +1,4 @@
+import { skipToken, useQuery } from '@tanstack/react-query';
 import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
 import {
@@ -17,9 +18,10 @@ import {
   Typography,
 } from 'antd';
 import dayjs from 'dayjs';
-import React, { useEffect, useState } from 'react';
-import { buildAuthedDownloadUrl, novelApi } from '@/services/novel/api';
-import type { CenterMaterial, CenterSkill } from '@/services/novel/types';
+import React, { useState } from 'react';
+import { buildAuthedDownloadUrl } from '@/services/manage/transport';
+import { aiCenterApi } from '@/services/manage/aiCenter';
+import type { CenterMaterial, CenterSkill } from '@/services/manage/types';
 import {
   AiCapabilityTags,
   AiScopeTagGroup,
@@ -64,62 +66,23 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
   onProvisioned,
 }) => {
   const { message } = App.useApp();
-  const [activeFilePath, setActiveFilePath] = useState('');
-  const [activeFileContent, setActiveFileContent] = useState('');
-  const [loadingFile, setLoadingFile] = useState(false);
+  const [selection, setSelection] = useState<{ skillId: number; path: string }>();
   const [provisioning, setProvisioning] = useState(false);
-
-  useEffect(() => {
-    if (!skill) {
-      setActiveFilePath('');
-      setActiveFileContent('');
-      return;
-    }
-    const defaultFile =
-      skill.files?.find((f) => f.path.toLowerCase().endsWith('skill.md'))
-        ?.path ||
-      skill.files?.[0]?.path ||
-      '';
-    if (defaultFile) {
-      setActiveFilePath(defaultFile);
-      setLoadingFile(true);
-      novelApi
-        .readSkillFile(skill.id, defaultFile)
-        .then((res) =>
-          setActiveFileContent(
-            res.binary
-              ? `（二进制文件，大小 ${formatBytes(res.size)}）`
-              : res.content,
-          ),
-        )
-        .catch(() => setActiveFileContent(skill.promptContent))
-        .finally(() => setLoadingFile(false));
-    } else {
-      setActiveFileContent(skill.promptContent);
-    }
-  }, [skill]);
-
-  const handleSelectFile = async (path: string) => {
-    if (!skill) return;
-    setActiveFilePath(path);
-    setLoadingFile(true);
-    try {
-      const res = await novelApi.readSkillFile(skill.id, path);
-      setActiveFileContent(
-        res.binary
-          ? `（二进制文件，大小 ${formatBytes(res.size)}）`
-          : res.content,
-      );
-    } finally {
-      setLoadingFile(false);
-    }
-  };
-
+  const activeFilePath =
+    (skill && selection?.skillId === skill.id && skill.files?.some((file) => file.path === selection.path) && selection.path) ||
+    skill?.files?.find((file) => file.path.toLowerCase().endsWith('skill.md'))?.path ||
+    skill?.files?.[0]?.path || '';
+  const file = useQuery({
+    queryKey: ['skill-file', skill?.id, skill?.version, activeFilePath],
+    queryFn: skill && activeFilePath ? () => aiCenterApi.readSkillFile(skill.id, activeFilePath) : skipToken,
+  });
+  const activeFileContent = activeFilePath ? (file.data?.binary ?
+    `（二进制文件，大小 ${formatBytes(file.data.size)}）` : file.data?.content) : skill?.promptContent;
   const handleProvision = async () => {
     if (!skill) return;
     setProvisioning(true);
     try {
-      const updated = await novelApi.provisionSkill(skill.id);
+      const updated = await aiCenterApi.provisionSkill(skill.id);
       message.success('服务器隔离工具环境检查与配置完成');
       onProvisioned(updated);
     } finally {
@@ -139,7 +102,7 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
       title={
         skill ? (
           <Space>
-            <ThunderboltOutlined style={{ color: '#722ed1' }} />
+            <ThunderboltOutlined style={{ color: 'var(--ant-purple-7)' }} />
             <span>{skill.name}</span>
             <Tag color="geekblue">{skill.version}</Tag>
           </Space>
@@ -164,10 +127,9 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
               </Button>
             )}
             <Button
+              disabled={activeFileContent === undefined || file.isError || file.data?.binary}
               onClick={async () => {
-                await navigator.clipboard.writeText(
-                  activeFileContent || skill.promptContent,
-                );
+                await navigator.clipboard.writeText(activeFileContent ?? '');
                 message.success('已复制当前文件内容');
               }}
             >
@@ -237,7 +199,7 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                           <Menu
                             mode="inline"
                             selectedKeys={[activeFilePath]}
-                            onClick={({ key }) => void handleSelectFile(key)}
+                            onClick={({ key }) => setSelection({ skillId: skill.id, path: key })}
                             items={skill.files.map((f) => ({
                               key: f.path,
                               label: `${f.path} (${formatBytes(f.size)})`,
@@ -251,7 +213,7 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                         title={activeFilePath || 'SKILL.md'}
                         variant="outlined"
                         size="small"
-                        loading={loadingFile}
+                        loading={file.isLoading}
                       >
                         <Paragraph
                           style={{
@@ -261,7 +223,7 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                             marginBottom: 0,
                           }}
                         >
-                          {activeFileContent}
+                          {file.isError ? '读取当前文件失败，请重新选择或刷新。' : activeFileContent}
                         </Paragraph>
                       </ProCard>
                     </Col>
@@ -328,8 +290,8 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                           whiteSpace: 'pre-wrap',
                           fontFamily: 'monospace',
                           fontSize: 12,
-                          background: '#0f172a',
-                          color: '#e2e8f0',
+                          background: 'var(--ant-color-fill-tertiary)',
+                          color: 'var(--ant-color-text)',
                           padding: 12,
                           borderRadius: 8,
                           marginBottom: 0,

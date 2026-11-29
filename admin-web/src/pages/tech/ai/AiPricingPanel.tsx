@@ -1,3 +1,4 @@
+import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
 import {
   EditOutlined,
   RiseOutlined,
@@ -75,22 +76,6 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
   unconfigured: { label: '未绑渠道', color: 'default' },
 };
 
-async function fetchJsonStrict<T>(url: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(url, {
-    credentials: 'include',
-    headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) },
-    ...init,
-  });
-  const body = (await res.json().catch(() => ({}))) as {
-    success?: boolean;
-    error?: string;
-    message?: string;
-  } & T;
-  if (!res.ok || body.success === false) {
-    throw new Error(body.error || body.message || `请求失败 (${res.status})`);
-  }
-  return body;
-}
 
 export const AiPricingPanel: React.FC = () => {
   const { message } = App.useApp();
@@ -107,7 +92,7 @@ export const AiPricingPanel: React.FC = () => {
   const { data, isLoading } = useQuery({
     queryKey: ['tech-ai-pricing'],
     queryFn: () =>
-      fetchJsonStrict<{
+      requestCreatorAdminJson<{
         setting: PricingSettingDTO;
         models: PricingModelItemDTO[];
       }>('/api/admin/pricing'),
@@ -139,7 +124,7 @@ export const AiPricingPanel: React.FC = () => {
       const targetUrl = row.modelId.includes('/')
         ? `/api/admin/pricing/models/_?modelId=${encodeURIComponent(row.modelId)}`
         : `/api/admin/pricing/models/${encodeURIComponent(row.modelId)}`;
-      await fetchJsonStrict(targetUrl, {
+      await requestCreatorAdminJson(targetUrl, {
         method: 'PUT',
         body: JSON.stringify({ modelId: row.modelId, enabled }),
       });
@@ -157,7 +142,7 @@ export const AiPricingPanel: React.FC = () => {
   const handleAutoRaise = async () => {
     setAutoRaising(true);
     try {
-      const res = await fetchJsonStrict<{ updatedCount: number }>(
+      const res = await requestCreatorAdminJson<{ updatedCount: number }>(
         '/api/admin/pricing/auto-raise',
         { method: 'POST', body: '{}' },
       );
@@ -188,7 +173,7 @@ export const AiPricingPanel: React.FC = () => {
               {r.modelId}
             </Text>
             {r.name && r.name !== r.modelId && (
-              <div style={{ fontSize: 11.5, color: '#64748b' }}>{r.name}</div>
+              <div style={{ fontSize: 11.5, color: 'var(--ant-color-text-secondary)' }}>{r.name}</div>
             )}
           </div>
         </Space>
@@ -342,7 +327,7 @@ export const AiPricingPanel: React.FC = () => {
           <Input
             allowClear
             style={{ width: 240 }}
-            prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+            prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
             placeholder="搜索模型 ID / 名称 / 厂商"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}
@@ -393,7 +378,7 @@ export const AiPricingPanel: React.FC = () => {
         }
         onFinish={async (vals) => {
           try {
-            await fetchJsonStrict('/api/admin/pricing/setting', {
+            await requestCreatorAdminJson('/api/admin/pricing/setting', {
               method: 'PUT',
               body: JSON.stringify({
                 pointsPerYuan: Number(vals.pointsPerYuan),
@@ -484,7 +469,7 @@ export const AiPricingPanel: React.FC = () => {
             const targetUrl = editingModel.modelId.includes('/')
               ? `/api/admin/pricing/models/_?modelId=${encodeURIComponent(editingModel.modelId)}`
               : `/api/admin/pricing/models/${encodeURIComponent(editingModel.modelId)}`;
-            await fetchJsonStrict(targetUrl, {
+            await requestCreatorAdminJson(targetUrl, {
               method: 'PUT',
               body: JSON.stringify({
                 modelId: editingModel.modelId,

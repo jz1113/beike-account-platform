@@ -1,15 +1,12 @@
-import { coverBatchGenerationRatio,coverLayoutImageInput,isCurrentCoverTextOperation,normalizeBatchCoverPrompt,validateCoverPromptFormat } from '@client/features/canvas/model/coverBatch';
 import { resolveRefMediaIdentity } from '@client/shared/media/refMediaRegistry';
 import { parseSubjectMention,PROMPT_MENTION_REGEX } from '@shared/domain/prompts/prompt-engine/mentions';
 import type { StudioScene } from '@client/features/canvas/model/types';
-import { compilerSettings, isWardrobeVideoReference, sortStudioMediaReferences, studioStoryboardRoleBlock, studioCompilerSource, studioCompilerKeyMatches, studioNodeKind, studioEdgeSources, studioVideoFrameRole, studioReferenceEdges, studioNodeMedia, studioNodeLabel } from '../model/studioConnections';
+import { compilerSettings, isWardrobeVideoReference, sortStudioMediaReferences, studioStoryboardRoleBlock, studioNodeKind, studioEdgeSources, studioVideoFrameRole, studioReferenceEdges, studioNodeMedia, studioNodeLabel } from '../model/studioConnections';
 
 type Node = StudioScene['nodes'][number];
 const settingsOf = compilerSettings;
 const text = (value: unknown) => typeof value === 'string' ? value.trim() : '';
 
-const rolesPattern=/【素材职责】[\s\S]*?【素材职责结束】/g;
-export const stripVideoPromptRoles=(prompt:string)=>prompt.replace(rolesPattern,'').trim();
 
 export function wardrobeReferenceKey(refs:ReadonlyArray<{nodeId:string;url:string;assetId?:string}>) {
  return JSON.stringify(refs.map(ref=>[ref.nodeId,ref.assetId&&/^(blob:|local-asset:)/.test(ref.url)?`asset:${ref.assetId}`:ref.url]).sort());
@@ -100,19 +97,18 @@ function assertNoCompetingScript(value:string,source:string) {
  if(/【(?:全片一致性|视频片段|本次片段|使用片段|素材职责|07整理要求)|(?:开场画面|本地时间轴|结束状态|素材职责)[* \t]*(?:[：:]|[（(])|^\s*@图片\d+\s*[：:]/m.test(value)||ranges.length>1||ranges.some(m=>Number(m[1])===0))
   throw new Error(`${source}含第二套分镜脚本或素材职责。请移除冲突内容，只保留简短补充要求；时间轴和素材职责由05与当前连线确定。`);
 }
-export function omniCopyVideoInputs(texts:string[],prompt:string,{draft='',textNames=[],analysisIndex=-1,editorial='',singleWardrobe=false}:{draft?:string;textNames?:string[];analysisIndex?:number;editorial?:string;singleWardrobe?:boolean}={}) {
+export function omniCopyVideoInputs(texts:string[],prompt:string,{textNames=[],analysisIndex=-1,singleWardrobe=false}:{textNames?:string[];analysisIndex?:number;singleWardrobe?:boolean}={}) {
  const sourceIndex=analysisIndex>=0?analysisIndex:texts.findIndex(value=>value.includes('【全片一致性】'));
  texts.forEach((value,index)=>{if(index!==sourceIndex)assertNoCompetingScript(value,`已连接文本「${textNames[index]||`文本${index+1}`}」`);});
  assertNoCompetingScript(prompt.replace(/【使用片段[：:]\s*\d+】/g,''),'07节点正文');
- assertNoCompetingScript(draft,'07草稿');
  const script=scriptOf(texts),consistency=section(script,'全片一致性');
  const selections=[...prompt.matchAll(/【使用片段[：:]\s*(\d+)】/g)];
- if(selections.length!==1)throw new Error('请在08明确且只填写一个【使用片段：01】编号');
+ if(selections.length!==1)throw new Error('所选分镜片段缺失或重复，请在视频节点填写一个【使用片段：01】编号');
  const selected=Number(selections[0][1]);
  const segments=[...script.matchAll(/【视频片段\s+(\d+)｜时长\s+(\d+)\s+秒】([\s\S]*?)【视频片段结束】/g)];
  const matches=segments.filter(m=>Number(m[1])===selected);
  if(!segments.length)throw new Error('05分镜尚无可执行视频片段');
- if(matches.length!==1||!matches[0][3].trim())throw new Error('所选分镜片段缺失、重复或不完整，请检查05与08片段编号');
+ if(matches.length!==1||!matches[0][3].trim())throw new Error('所选分镜片段缺失、重复或不完整，请检查05分镜与视频节点的片段编号');
  const segment=matches[0],duration=Number(segment[2]);
  if(!Number.isSafeInteger(duration)||duration<=0)throw new Error('分镜时长必须为正整数秒');
  const modes=[...consistency.matchAll(/【声音模式[：:]\s*(静音|保留原声|生成声音)】/g)];
@@ -132,11 +128,10 @@ export function omniCopyVideoInputs(texts:string[],prompt:string,{draft='',textN
  const cleanBody=body.replace(/(?:^|\n)(?:源片范围|源片取舍)[：:][^\n]*/g,'').replace(audio?/$^/:/(?:^|\n)声音[：:][^\n]*/g,'').trim();
  if(singleWardrobe&&/(?:@?\s*(?:图片|图像|视频|图|音频)|@(?:img|video|image|audio))\s*\d+|参考(?:上图|分镜页|原片)/i.test(cleanConsistency+'\n'+cleanBody))
   throw new Error('05的执行分镜仍引用原片或素材编号，请把场景、光线和动作写成具体描述后再生成');
- const instruction=[prompt.replace(/【使用片段[：:]\s*\d+】/g,'').trim(),draft.trim()].filter(Boolean).join('\n');
- const directions=editorial?`【07整理要求】\n${[instruction,editorial].filter(Boolean).join('\n')}\n【07整理要求结束】`:instruction;
+ const instruction=prompt.replace(/【使用片段[：:]\s*\d+】/g,'').trim();
  const selectedText=`【全片一致性】\n${cleanConsistency.trim()}\n【本次片段｜时长 ${duration} 秒】\n${cleanBody}`;
  const sources=texts.map((value,index)=>sourceText(index,value===script?selectedText:value));
- return {duration,audio,soundMode,prompt:`${sources.join('\n')}\n${directions}\n声音：${audio?'仅按已确认的台词和声音要求生成。':'全程静音，无台词、音乐、环境声或音效。'}`};
+ return {duration,audio,soundMode,prompt:`${sources.join('\n')}\n${instruction}\n声音：${audio?'仅按已确认的台词和声音要求生成。':'全程静音，无台词、音乐、环境声或音效。'}`};
 }
 
 export function omniCopyPreparationInputs(texts:string[],prompt:string,role:string) {
@@ -149,19 +144,10 @@ export function omniCopyPreparationInputs(texts:string[],prompt:string,role:stri
 /** Native thumbnail blob URLs belong to the old document; rebuild them from the retained media. */
 /** Every visible upstream input must be ready; never silently downgrade an incomplete graph to text-only. */
 export function resolveStudioInputs(scene:StudioScene,targetId:string):{
-  prompt:string; refs:Array<{nodeId:string;type:'image'|'video'|'audio';url:string;assetId?:string}>; duration?:number; audio?:boolean; soundMode?:string; coverReferencePath?:string;
+  prompt:string; refs:Array<{nodeId:string;type:'image'|'video'|'audio';url:string;assetId?:string}>; duration?:number; audio?:boolean; soundMode?:string;
 } {
   const target=scene.nodes.find(node=>node.id===targetId);
   if(!target)throw new Error('生成节点已不存在');
-  const compiler=studioCompilerSource(scene,targetId);
-  if(compiler && target.type==='gen-video') {
-    const inputs=resolveStudioInputs(scene,compiler.id),s=compilerSettings(compiler);
-    if(compiler.isGenerating || !s.beikeCompilerApproved || !studioCompilerKeyMatches(s.beikeCompilerInputKey,compiler,inputs))throw new Error('07提示词尚未确认或上游已修改，请先重新优化并确认');
-    const output=text(s.text);
-    if(!output || output!==s.beikeCompilerApproved)throw new Error('07确认稿已修改，请重新确认提示词');
-    const roles=s.beikeStoryboardSceneSourceId&&inputs.prompt.match(/【素材职责】[\s\S]*?【素材职责结束】/)?.[0];
-    return {...inputs,prompt:roles?roles+'\n\n'+stripVideoPromptRoles(output):output};
-  }
   const nodes=new Map(scene.nodes.map(node=>[node.id,node]));
   const ids=[...new Set(studioReferenceEdges(scene, true).filter(edge=>edge.to===targetId)
     .flatMap(edge=>studioEdgeSources(edge,scene)))];
@@ -196,7 +182,7 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
     }
   }
   const storyboardVideo=targetSettings.beikeVideoWorkflow==='w3-copy';
-  const scriptOnly=targetSettings.beikeScriptOnly===true;
+  const scriptOnly=target.type==='gen-video'&&targetSettings.beikeScriptOnly===true;
   const inlinePrompt=targetSettings.beikeInlineVideoPrompt===true;
   const storyboardFirstFrame=storyboardVideo && (!targetSettings.beikeVideoMode || targetSettings.beikeVideoMode==='first_frame');
   const refs:Array<{nodeId:string;type:'image'|'video'|'audio';url:string;assetId?:string}>=[];
@@ -211,7 +197,7 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
       const media = original && studioNodeMedia(original);
       const key = media?.assetId ? `asset:${media.assetId}` : media?.url;
       if (key !== settings.beikeStoryboardSourceKey) {
-        throw new Error('原视频已更换，请等待新分镜图完成后重新分析并确认提示词');
+        throw new Error('原视频已更换，请等待新分镜图完成后重新分析，再生成视频');
       }
     }
     if(source.isGenerating || settings.isGenerating || settings.textNodeIsAnalyzing)throw new Error(`请先完成上游节点：${name}`);
@@ -219,9 +205,9 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
     const type=studioNodeKind(source);
     if(type==='text') {
       if(singleWardrobe&&Number(settings.beikeWardrobeScriptUpdatedAt)>Number(settings._chatCompletedAt||0))throw new Error('素材流程已改为单张试穿三视图，请先重新运行05分析分镜');
-      if(Number(settings.beikeSourceVideoChangedAt)>Number(settings._chatCompletedAt||0))throw new Error('原视频已更换，请先重新运行05分析，再生成06并确认提示词');
-      if(Number(settings.beikePersonReferenceEditedAt)>Number(settings._chatCompletedAt||0))throw new Error('目标人物参考图已更新，请先重新运行05分析，再生成06并确认提示词');
-      if(Number(settings.beikeStoryboardEditedAt)>Number(settings._chatCompletedAt||0))throw new Error('分镜图已更新，请先重新运行05分析，再生成06并确认提示词');
+      if(Number(settings.beikeSourceVideoChangedAt)>Number(settings._chatCompletedAt||0))throw new Error('原视频已更换，请先重新运行05分析，再生成06参考图');
+      if(Number(settings.beikePersonReferenceEditedAt)>Number(settings._chatCompletedAt||0))throw new Error('目标人物参考图已更新，请先重新运行05分析，再生成06参考图');
+      if(Number(settings.beikeStoryboardEditedAt)>Number(settings._chatCompletedAt||0))throw new Error('分镜图已更新，请先重新运行05分析，再生成06参考图');
       const value=(settings.beikeTextResultRequired ? text(settings.textNodeDisplayText) : '')||text(settings.text)||text(source.content)||(settings.beikeTextResultRequired ? '' : text(source.prompt));
       if(!value && settings.beikeTextResultRequired)throw new Error(`请先运行分镜分析并检查结果：${name}`);
       if(!value)throw new Error(`请先填写上游文字节点：${name}`);
@@ -231,7 +217,6 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
     if(!type)throw new Error(`此参考节点尚未接入生成：${name}`);
     if(type==='video'&&storyboardSceneSource&&targetSettings.beikeTextResultRequired===true&&id!==storyboardSceneSource)
       throw new Error('05逐镜分析只接受01原片，请断开额外的视频参考');
-    if(targetSettings.beikePromptCompiler===true&&!scriptOnly&&type!=='image')throw new Error('提示词优化支持文本和图片参考，请断开视频或音频连线');
     if((scriptOnly||storyboardFirstFrame) && type!=='image')throw new Error('分镜复刻生成不接收视频或音频，请断开原片连线，只连接分析分镜和目标参考图');
     const media=studioNodeMedia(source);
     if(!media.url || source.missingMedia) {
@@ -240,26 +225,6 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
     }
     if(target.type==='gen-image'&&type!=='image')throw new Error('图片生成只支持图片和文字参考，请断开视频或音频参考');
     refs.push({nodeId:id,type,...media});
-  }
-  // A locally processed sheet follows its original video's downstream analysis into 07.
-  // 08 inherits these exact references through the approved compiler input key.
-  if(targetSettings.beikePromptCompiler===true&&!storyboardSceneSource) {
-    const ancestors=new Set<string>(),pending=[targetId];
-    while(pending.length) {
-      const id=pending.pop()!;
-      for(const edge of scene.connections.filter(edge=>edge.to===id))for(const sourceId of studioEdgeSources(edge,scene)) {
-        if(!ancestors.has(sourceId)){ancestors.add(sourceId);pending.push(sourceId);}
-      }
-    }
-    const pages=scene.nodes.filter(n=>ancestors.has(String(settingsOf(n).beikeStoryboardSourceId)));
-    if(pages.length&&!pages.some(n=>settingsOf(n).beikeStoryboardActive!==false))throw new Error('新视频分镜图尚未完成，请等待抽帧完成后重新分析并确认07');
-    for(const sheet of scene.nodes) {
-      const settings=settingsOf(sheet),sourceId=settings.beikeStoryboardSourceId;
-      if(settings.beikeStoryboardActive===false||typeof sourceId!=='string'||!ancestors.has(sourceId)||settings.beikeStoryboardFacesMasked!==true||refs.some(ref=>ref.nodeId===sheet.id))continue;
-      const media=studioNodeMedia(sheet);
-      if(!media.url||sheet.missingMedia)throw new Error('打码分镜图未就绪，请重新抽帧');
-      refs.push({nodeId:sheet.id,type:'image',...media});
-    }
   }
   const frame=target.id.endsWith('-analysis')?nodes.get(target.id.replace(/-analysis$/,'-keyframe')):ids.map(id=>nodes.get(id)).find(n=>n?.id.endsWith('-keyframe'));
   const selectedScene=frame&&settingsOf(frame).beikeSceneFrameUrl;
@@ -283,15 +248,6 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
     if(refs.length!==2||product<0||person<0)throw new Error('06三视图只需要02白底商品图和03目标人物图');
     return {prompt:[`@图片${product+1}：目标商品及服装实物细节。\n@图片${person+1}：目标人物身份、面部与体态。`,text(target.prompt),...texts].join('\n\n'),refs};
   }
-  if(targetSettings.beikePromptCompiler===true&&!scriptOnly) {
-    const prompt=[...texts,text(targetSettings.textNodeDraftPrompt)||text(target.prompt)].filter(Boolean).join('\n\n');
-    if(!prompt)throw new Error('请输入视频提示词，或连接一个文本节点');
-    const value=String(targetSettings.duration??'5s').trim();
-    const duration=/^\d+(?:s|秒)?$/.test(value)?parseInt(value,10):NaN;
-    if(!Number.isSafeInteger(duration)||duration<=0)throw new Error('视频时长必须为正整数秒');
-    const audio=typeof targetSettings.beikeVideoAudio==='boolean'?targetSettings.beikeVideoAudio:undefined;
-    return {prompt,refs,duration,audio};
-  }
   if(scriptOnly) {
     if(singleWardrobe&&!textIds.includes(targetId.replace(/-video$/,'-analysis')))
       throw new Error('请先运行 05 分镜分析，并将结果连接到 07');
@@ -310,15 +266,9 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
     }
     if(!singleWardrobe&&inlinePrompt&&(!refs.some(ref=>ref.nodeId===targetId.replace(/-video$/,'-keyframe'))||
        !textIds.includes(targetId.replace(/-video$/,'-analysis'))))throw new Error('请连接并完成05分镜分析和06开场整合图');
-    if(!inlinePrompt&&targetSettings.beikePromptCompiler!==true&&refs.length!==1)throw new Error('全能参考复刻只连接一张06参考图与05分镜');
-    const extra=targetSettings.beikePromptCompiler===true?text(targetSettings.textNodeDraftPrompt):'';
-    const editorial=inlinePrompt||storyboardSceneSource&&targetSettings.beikePromptCompiler===true
-      ? '输出一条可直接投喂的中文视频提示词，按素材职责、开场、连续时间轴、收尾与声音组织。整理稿须在相应动作区间保留05已写明的视线、表情变化和收势。每段以可拍的动作和画面变化为主，脸不可见的区间不补表情。优先表达商品可见结构、手与商品接触及触碰后的材质变化；不添未核实卖点，不写分析过程，不堆画质词。清晰度由实际提交参数确定，正文省略像素清晰度。' : '';
-    const inputs=omniCopyVideoInputs(texts,text(target.prompt),{draft:extra,editorial,singleWardrobe,textNames:textIds.map(id=>studioNodeLabel(nodes.get(id)!)),analysisIndex:textIds.findIndex(id=>id.endsWith('-analysis')&&settingsOf(nodes.get(id)!).beikeTextResultRequired===true)});
-    if(targetSettings.beikePromptCompiler===true||inlinePrompt) {
-      const value=String(targetSettings.duration??inputs.duration).trim();
-      const duration=/^\d+(?:s|秒)?$/.test(value)?Number(value.replace(/(?:s|秒)$/,'')):NaN;
-      if(!inlinePrompt&&duration!==inputs.duration)throw new Error(`07时长必须与所选分镜片段一致：05所选片段为${inputs.duration}秒，07填写为${value}。若要生成完整15秒，请重新运行05输出一个15秒片段，再到07确认；仅修改07时长不能延长旧分镜。`);
+    if(!inlinePrompt&&refs.length!==1)throw new Error('全能参考复刻只连接一张06参考图与05分镜');
+    const inputs=omniCopyVideoInputs(texts,text(target.prompt),{singleWardrobe,textNames:textIds.map(id=>studioNodeLabel(nodes.get(id)!)),analysisIndex:textIds.findIndex(id=>id.endsWith('-analysis')&&settingsOf(nodes.get(id)!).beikeTextResultRequired===true)});
+    if(inlinePrompt) {
       const audio=typeof targetSettings.beikeVideoAudio==='boolean'?targetSettings.beikeVideoAudio:inputs.audio;
       if(audio && inputs.soundMode!=='生成声音')throw new Error('05尚未确认生成声音的台词，请先在分镜中确认声音要求');
       if(!audio)inputs.prompt=inputs.prompt.replace(/(?:^|\n)声音[：:][^\n]*/g,'')+'\n声音：全程静音，无台词、音乐、环境声或音效。';
@@ -354,45 +304,6 @@ export function resolveStudioInputs(scene:StudioScene,targetId:string):{
     const selected=storyboardVideo ? selectVideoCopyStoryboard(texts,text(target.prompt),names) : selectVideoCopyKeyframe(texts,text(target.prompt),names);
     if(storyboardFirstFrame && !refs.length)throw new Error('请先生成并连接本片段的目标关键帧');
     return {...selected,refs};
-  }
-  if (target.type === 'gen-image') {
-    const batchRatio = targetSettings.beikeCoverExportRatio;
-    const batchCover = batchRatio === '3:4' || batchRatio === '4:3';
-    const required = Array.isArray(targetSettings.beikeRequiredInputs) ? targetSettings.beikeRequiredInputs : [];
-    const singleWriter = scene.nodes.find(source =>
-      settingsOf(source).beikeCoverPromptWriter === true &&
-      (required.includes(source.id) || ids.includes(source.id)));
-    if (batchCover || singleWriter) {
-      const writerId = batchCover ? target.id + '-writer' : singleWriter?.id;
-      const writer = writerId ? nodes.get(writerId) : undefined;
-      const writerSettings = writer && settingsOf(writer);
-      if (!writer || !ids.includes(writer.id) || writer.errorMsg || writer.beikeTextRecoveryRequired ||
-          (batchCover && writerSettings?.beikeBatchCoverWriter !== true)) {
-        throw new Error('请先完成并连接本张封面的 Skill 提示词');
-      }
-      const output = text(writerSettings?.textNodeDisplayText) || text(writerSettings?.text) || text(writer.content);
-      if (!output || output === text(writer.prompt)) throw new Error('缺少已生成的封面设计正文，请先运行 Skill');
-      if (refs.length !== 1 || refs[0].type !== 'image' ||
-          (batchCover && refs[0].nodeId !== target.id.replace(/-render$/, '-ref')) ||
-          refs[0].url !== writerSettings?.beikeCoverSourceUrl) {
-        throw new Error('请连接撰写提示词时使用的同一张商品图');
-      }
-      const layout = writerSettings?.beikeBatchCoverLayout;
-      if (batchCover && typeof layout !== 'string') throw new Error('缺少批量封面版式');
-      const design = typeof layout === 'string' && batchCover ? normalizeBatchCoverPrompt(output, layout) : output;
-      const operationId = batchCover ? writer.beikeTextOperationId : writerSettings?.beikeCoverPromptOperationId;
-      if (!isCurrentCoverTextOperation(operationId)) throw new Error('版式素材库已更新，请重新撰写封面提示词');
-      const visual = coverLayoutImageInput(
-        design,
-        batchCover ? coverBatchGenerationRatio(batchRatio) : String(targetSettings.ratio || '3:4'),
-        batchRatio === '4:3',
-      );
-      if (!visual) throw new Error('封面提示词缺少有效的版式编号，请重新撰写');
-      validateCoverPromptFormat(design, undefined, batchCover);
-      const prompt = visual.prompt;
-      if (batchCover) validateCoverPromptFormat(prompt, undefined, true);
-      return { prompt, refs, coverReferencePath: visual.referencePath };
-    }
   }
   const labeledTexts=texts.map((value,index)=>`【@文本${index+1}】\n${value}`);
   const draft = target.type === 'text-node' && targetSettings.beikeTextResultRequired === true

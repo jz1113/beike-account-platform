@@ -23,11 +23,12 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { downloadWithAuth, novelApi } from '@/services/novel/api';
+import { downloadWithAuth } from '@/services/manage/transport';
+import { governanceApi } from '@/services/manage/governance';
 import type {
   ImportTemplateColumn,
   ImportTemplateInfo,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   type ConcreteGovernanceBiz,
@@ -141,7 +142,7 @@ export const TemplateManageDrawer: React.FC<TemplateManageDrawerProps> = ({
 
     setSaving(true);
     try {
-      const res = await novelApi.publishGovernanceTemplate(
+      const res = await governanceApi.publishGovernanceTemplate(
         targetBiz,
         editingTpl.kind,
         trimmedCols,
@@ -198,7 +199,7 @@ export const TemplateManageDrawer: React.FC<TemplateManageDrawerProps> = ({
               onConfirm={async () => {
                 const targetBiz =
                   editingTpl.bizLine || bizLine || 'quark_account';
-                await novelApi.resetGovernanceTemplate(
+                await governanceApi.resetGovernanceTemplate(
                   targetBiz,
                   editingTpl.kind,
                 );
@@ -236,7 +237,7 @@ export const TemplateManageDrawer: React.FC<TemplateManageDrawerProps> = ({
                 void (async () => {
                   const targetBiz =
                     editingTpl.bizLine || bizLine || 'quark_account';
-                  const res = await novelApi.inspectGovernanceTemplate(
+                  const res = await governanceApi.inspectGovernanceTemplate(
                     targetBiz,
                     editingTpl.kind,
                     f,
@@ -477,7 +478,7 @@ export const TemplateManageDrawer: React.FC<TemplateManageDrawerProps> = ({
                       <Popconfirm
                         title={`确认将「${tpl.title}」恢复为默认模板？`}
                         onConfirm={async () => {
-                          await novelApi.resetGovernanceTemplate(
+                          await governanceApi.resetGovernanceTemplate(
                             targetBiz,
                             tpl.kind,
                           );

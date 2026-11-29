@@ -191,10 +191,7 @@ export const jaJP: TranslationSchema = {
   },
   skills: {
     builtin: {
-      promptExtraction: { title: "プロンプト抽出", description: "画像や動画で確認できる事実と推測を分け、再利用できるプロンプトを抽出します。" },
-      cinematicStoryboard: { title: "映画風絵コンテ", description: "物語のアイデアを、個別に生成できる連続したショットとキーフレームのプロンプトにまとめます。" },
       characterThreeView: { title: "キャラクター三面図", description: "画像や文章の設定から、16:9 固定の 1×4 全身三面図（正面・側面・背面）と顔アップ設定シートを作成します。" },
-      ugcProductSales: { title: "UGC 商品紹介動画", description: "実際の商品情報から、自然なセリフ、実演ショット、UGC 動画用のプロンプトを作ります。" },
     },
     studio: skillStudio,
     detail: {
@@ -317,6 +314,7 @@ export const jaJP: TranslationSchema = {
     usageSaveFailed: '使用量を保存できませんでした。過去の履歴は保持されています。このページを開いたまま容量を空け、再試行してください。',
   },
   common: {
+    officialSource: "公式出典",
     hide: '非表示',
     show: '表示',
     home: 'ホームに戻る',
@@ -421,7 +419,7 @@ export const jaJP: TranslationSchema = {
     previewReferenceAt: '参照素材 {index} をプレビュー',
     removeReferenceAt: '参照素材 {index} を削除',
     viewAllReferences: 'すべての参照素材を表示',
-    skillMediaRequired: '分析する画像または動画をアップロードしてください。',
+
     reasoning: {
       label: '推論の強度',
       effort: '推論の強度：{level}',
@@ -498,7 +496,6 @@ export const jaJP: TranslationSchema = {
     videoFirstLastFrame: '表現したい画面内容やカメラワークをテキストで入力...',
     imageDefault: '参照画像をアップロード、テキストを入力、または @ で主題を指定してください。',
     imageDock: '参照画像の追加、文字入力、または @ 指定...',
-    optimize: 'プロンプト最適化',
     preferences: '詳細設定',
     canvasLink: 'キャンバス',
     canvasLinkTitle: 'キャンバス連携の切り替え',
@@ -519,7 +516,6 @@ export const jaJP: TranslationSchema = {
   canvas: {
     loading: 'キャンバスを読み込み中',
     nodeMenu: {
-      promptSkills: 'プロンプトスキル',
       upload: {
         label: 'アップロード',
         description: '画像・動画・音声ファイルを追加します',
@@ -547,13 +543,6 @@ export const jaJP: TranslationSchema = {
       },
       audio: {
         description: '音声、音楽、効果音を生成します',
-      },
-      optimize: {
-        label: '動画プロンプトの最適化',
-      },
-      cover: {
-        label: 'カバー用プロンプトの作成',
-        description: 'スマートフォンの商品画像からカバータイトルと画像プロンプトを作成します',
       },
       compare: {
         label: '比較',

@@ -23,12 +23,16 @@ import {
   Typography,
 } from 'antd';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { BookItem, ChapterItem } from '@/services/novel/types';
+import { novelApi } from '@/services/manage/novels';
+import type { BookItem, ChapterItem } from '@/services/manage/types';
+import {
+  NovelPaperSurface,
+  platformPaper,
+} from '../components/NovelPaperSurface';
 
 const { Text, Title, Paragraph } = Typography;
 
-type ReaderThemeKey = 'parchment' | 'white' | 'green' | 'night';
+type ReaderThemeKey = 'platform' | 'parchment' | 'white' | 'green' | 'night';
 type ReaderFontKey = 'serif' | 'sans' | 'kai';
 
 interface ThemeStyle {
@@ -43,6 +47,12 @@ interface ThemeStyle {
 }
 
 const READER_THEMES: Record<ReaderThemeKey, ThemeStyle> = {
+  platform: {
+    ...platformPaper,
+    pageBg: 'var(--shell-page-bg)',
+    sheetBg: 'var(--ant-color-bg-container)',
+    headerBg: 'var(--ant-color-bg-elevated)',
+  },
   parchment: {
     label: '起点羊皮',
     swatch: '#F6F1E7',
@@ -124,7 +134,7 @@ function loadPrefs(): ReaderPrefs {
         theme:
           parsed.theme && parsed.theme in READER_THEMES
             ? parsed.theme
-            : 'parchment',
+            : 'platform',
         font:
           parsed.font && parsed.font in FONT_FAMILY_MAP ? parsed.font : 'serif',
         fontSize:
@@ -137,7 +147,7 @@ function loadPrefs(): ReaderPrefs {
   } catch {
     // 忽略本地存储异常
   }
-  return { theme: 'parchment', font: 'serif', fontSize: 19, maxWidth: 840 };
+  return { theme: 'platform', font: 'serif', fontSize: 19, maxWidth: 840 };
 }
 
 function formatReaderWords(words: number): string {
@@ -328,7 +338,7 @@ const NovelReaderPage: React.FC = () => {
         <Empty description="暂无可阅读书目，请先在「书籍管理」中录入或导入书籍">
           <Button
             type="primary"
-            onClick={() => history.push('/meituan/novel/books')}
+            onClick={() => history.push('/novel/books')}
           >
             前往书籍管理
           </Button>
@@ -344,7 +354,14 @@ const NovelReaderPage: React.FC = () => {
       : '按章付费';
 
   return (
-    <div
+    <NovelPaperSurface
+      appearance={
+        prefs.theme === 'platform'
+          ? 'platform'
+          : prefs.theme === 'night'
+            ? 'dark'
+            : 'light'
+      }
       style={{
         minHeight: 'calc(100vh - 56px)',
         background: theme.pageBg,
@@ -409,6 +426,8 @@ const NovelReaderPage: React.FC = () => {
                   <Tooltip key={key} title={t.label}>
                     <button
                       type="button"
+                      aria-label={t.label}
+                      aria-pressed={active}
                       onClick={() => setPrefs((p) => ({ ...p, theme: key }))}
                       style={{
                         width: 22,
@@ -416,8 +435,8 @@ const NovelReaderPage: React.FC = () => {
                         borderRadius: '50%',
                         background: t.swatch,
                         border: active
-                          ? '2px solid #ff5c38'
-                          : '1px solid rgba(120,120,120,0.35)',
+                          ? '2px solid var(--ant-blue-8)'
+                          : '1px solid var(--ant-color-border)',
                         cursor: 'pointer',
                         padding: 0,
                       }}
@@ -488,7 +507,7 @@ const NovelReaderPage: React.FC = () => {
                 icon={<EditOutlined />}
                 onClick={() =>
                   history.push(
-                    `/meituan/novel/chapters?bookId=${encodeURIComponent(currentBook.bookId)}${currentChapter ? `&chapterId=${encodeURIComponent(currentChapter.chapterId)}` : ''}`,
+                    `/novel/chapters?bookId=${encodeURIComponent(currentBook.bookId)}${currentChapter ? `&chapterId=${encodeURIComponent(currentChapter.chapterId)}` : ''}`,
                   )
                 }
               >
@@ -727,9 +746,9 @@ const NovelReaderPage: React.FC = () => {
                   padding: '10px 12px',
                   borderRadius: 8,
                   border: active
-                    ? '1px solid #1677ff'
-                    : '1px solid rgba(0,0,0,0.06)',
-                  background: active ? 'rgba(22,119,255,0.08)' : 'transparent',
+                    ? '1px solid var(--ant-blue-7)'
+                    : '1px solid var(--ant-color-border-secondary)',
+                  background: active ? 'var(--ant-color-primary-bg)' : 'transparent',
                   cursor: 'pointer',
                   display: 'flex',
                   justifyContent: 'space-between',
@@ -740,7 +759,7 @@ const NovelReaderPage: React.FC = () => {
                 <span
                   style={{
                     fontWeight: active ? 600 : 400,
-                    color: active ? '#1677ff' : undefined,
+                    color: active ? 'var(--ant-blue-7)' : undefined,
                     overflow: 'hidden',
                     textOverflow: 'ellipsis',
                     whiteSpace: 'nowrap',
@@ -763,7 +782,7 @@ const NovelReaderPage: React.FC = () => {
           })}
         </Flex>
       </Drawer>
-    </div>
+    </NovelPaperSurface>
   );
 };
 

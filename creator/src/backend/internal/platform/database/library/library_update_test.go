@@ -18,7 +18,7 @@ func TestUpdateLibraryAssetChangesCurrentScene(t *testing.T) {
 		('official','official','官方','2026-01-01T00:00:00.000Z','2026-01-01T00:00:00.000Z',0,0,0)`); err != nil {
 		t.Fatal(err)
 	}
-	item, err := UpdateLibraryAsset(context.Background(), db, "local", "scene", "mine", map[string]any{"title": "新标题"})
+	item, err := UpdateLibraryAssetIfCurrent(context.Background(), db, "local", "scene", "mine", map[string]any{"title": "新标题"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestUpdateLibraryAssetChangesCurrentScene(t *testing.T) {
 	if err := db.QueryRow(`SELECT "title" FROM "SceneAsset" WHERE "id" = 'official'`).Scan(&official); err != nil || official != "官方" {
 		t.Fatalf("official %s %v", official, err)
 	}
-	if _, err := UpdateLibraryAsset(context.Background(), db, "local", "scene", "official", map[string]any{"title": "改官方"}); !errors.Is(err, ErrLibraryRecordMissing) {
+	if _, err := UpdateLibraryAssetIfCurrent(context.Background(), db, "local", "scene", "official", map[string]any{"title": "改官方"}, nil); !errors.Is(err, ErrLibraryRecordMissing) {
 		t.Fatalf("official update %v", err)
 	}
 }
@@ -62,7 +62,7 @@ func TestUpdateLibraryAssetRejectsMissingScene(t *testing.T) {
 	if _, err := db.Exec(`CREATE TABLE "SceneAsset" ("id" TEXT, "workspaceId" TEXT)`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := UpdateLibraryAsset(context.Background(), db, "local", "action", "pose", map[string]any{"sceneId": "missing"})
+	_, err := UpdateLibraryAssetIfCurrent(context.Background(), db, "local", "action", "pose", map[string]any{"sceneId": "missing"}, nil)
 	if err == nil || err.Error() != "场景不存在或不属于当前工作区" {
 		t.Fatalf("error %v", err)
 	}
@@ -96,10 +96,10 @@ func TestUpdateFullPromptStoresBuiltinSubcategory(t *testing.T) {
 		('official','official','album','[]',NULL,0,1,0,0)`); err != nil {
 		t.Fatal(err)
 	}
-	_, err := UpdateLibraryAsset(context.Background(), db, "local", "full_prompt", "group", map[string]any{
+	_, err := UpdateLibraryAssetIfCurrent(context.Background(), db, "local", "full_prompt", "group", map[string]any{
 		"productCategoryIds": `["digital_3c"]`,
 		"productSubcategory": "prompt_subcategory:digital_3c:phone",
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -117,7 +117,7 @@ func TestUpdateFullPromptStoresBuiltinSubcategory(t *testing.T) {
 	if err := db.QueryRow(`SELECT "productCategoryId" FROM "PromptAlbum" WHERE "id" = 'album'`).Scan(&albumCategory); err != nil || albumCategory.String != "digital_3c" {
 		t.Fatalf("album %#v %v", albumCategory, err)
 	}
-	if _, err := UpdateLibraryAsset(context.Background(), db, "local", "full_prompt", "official", map[string]any{"title": "改官方"}); err == nil || err.Error() != "官方图组不可修改" {
+	if _, err := UpdateLibraryAssetIfCurrent(context.Background(), db, "local", "full_prompt", "official", map[string]any{"title": "改官方"}, nil); err == nil || err.Error() != "官方图组不可修改" {
 		t.Fatalf("official %v", err)
 	}
 }

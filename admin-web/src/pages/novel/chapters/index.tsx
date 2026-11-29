@@ -34,8 +34,8 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { ChapterItem, VolumeItem } from '@/services/novel/types';
+import { novelApi } from '@/services/manage/novels';
+import type { ChapterItem, VolumeItem } from '@/services/manage/types';
 import {
   countChapterWords,
   normalizeChapterContent,
@@ -303,7 +303,7 @@ const ChaptersPage: React.FC = () => {
             key="read"
             onClick={() =>
               history.push(
-                `/meituan/novel/reader?bookId=${encodeURIComponent(record.bookId)}&chapterId=${encodeURIComponent(record.chapterId)}`,
+                `/novel/reader?bookId=${encodeURIComponent(record.bookId)}&chapterId=${encodeURIComponent(record.chapterId)}`,
               )
             }
           >
@@ -315,7 +315,7 @@ const ChaptersPage: React.FC = () => {
               title="确认删除该章节？"
               onConfirm={() => void handleDeleteChapter(record.chapterId)}
             >
-              <a style={{ color: '#ff4d4f' }}>删除</a>
+              <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
             </Popconfirm>
           ) : null,
         ].filter(Boolean),
@@ -347,7 +347,7 @@ const ChaptersPage: React.FC = () => {
                   }}
                 />
               ) : (
-                <BookOutlined style={{ fontSize: 18, color: '#1677ff' }} />
+                <BookOutlined style={{ fontSize: 18, color: 'var(--ant-blue-7)' }} />
               ))}
 
             <Select
@@ -453,7 +453,7 @@ const ChaptersPage: React.FC = () => {
                   icon={<ReadOutlined />}
                   onClick={() =>
                     history.push(
-                      `/meituan/novel/reader?bookId=${encodeURIComponent(currentBook.bookId)}${activeChapterId ? `&chapterId=${encodeURIComponent(activeChapterId)}` : ''}`,
+                      `/novel/reader?bookId=${encodeURIComponent(currentBook.bookId)}${activeChapterId ? `&chapterId=${encodeURIComponent(activeChapterId)}` : ''}`,
                     )
                   }
                 >
@@ -487,7 +487,7 @@ const ChaptersPage: React.FC = () => {
           onDeleteChapter={handleDeleteChapter}
           onPreviewReader={(chId) =>
             history.push(
-              `/meituan/novel/reader?bookId=${encodeURIComponent(currentBook.bookId)}${chId ? `&chapterId=${encodeURIComponent(chId)}` : ''}`,
+              `/novel/reader?bookId=${encodeURIComponent(currentBook.bookId)}${chId ? `&chapterId=${encodeURIComponent(chId)}` : ''}`,
             )
           }
           onSaved={async (savedChapterId) => {
@@ -717,7 +717,7 @@ const ChaptersPage: React.FC = () => {
               style={{
                 maxHeight: 220,
                 overflowY: 'auto',
-                border: '1px solid rgba(0,0,0,0.08)',
+                border: '1px solid var(--ant-color-border-secondary)',
                 borderRadius: 8,
                 padding: '6px 10px',
               }}
@@ -730,7 +730,7 @@ const ChaptersPage: React.FC = () => {
                     align="center"
                     style={{
                       padding: '4px 2px',
-                      borderBottom: '1px solid rgba(0,0,0,0.04)',
+                      borderBottom: '1px solid var(--ant-color-border-secondary)',
                     }}
                   >
                     <Text ellipsis style={{ maxWidth: 390 }}>

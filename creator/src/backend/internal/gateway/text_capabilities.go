@@ -54,10 +54,6 @@ var textKnownCapabilities = func() map[string]textThinkingCapability {
 	return data.Models
 }()
 
-func textThinkingMode(model string) string {
-	return textKnownCapabilities[strings.ToLower(strings.TrimSpace(model))].Mode
-}
-
 // Normalize stale UI preferences using exactly the same ordered levels as TS.
 func nativeTextEffort(model, effort string) string {
 	capability, ok := textKnownCapabilities[strings.ToLower(strings.TrimSpace(model))]

@@ -2,8 +2,7 @@ import { expect, it } from 'vitest';
 import { canConnectStudioNodes, changeStudioConnection, filterStudioConnections, restoreStudioReference } from "../model/studioConnections";
 import { omniCopyReferenceInputs, omniCopyVideoInputs, resolveStudioInputs, selectVideoCopyKeyframe, selectVideoCopyStoryboard } from "./studioConnections";
 import type { StudioScene } from "../model/types";
-import { buildVideoWorkflowProject } from "../model/videoWorkflowProjects";
-import { newCoverTextOperationId, validateCoverPromptFormat } from "../model/coverBatch";
+import { createVideoWorkflowProject } from "../model/videoWorkflowProjects";
 import { studioSceneToCanvasGraph, syncCanvasGraphToStudioScene } from "../model/studioSceneAdapter";
 import { withCanvasVideoFrameNodes } from "../model/canvasGraph";
 
@@ -184,102 +183,6 @@ it('rejects unfinished, missing, ambiguous or out-of-range scripts rather than s
   expect(()=>selectVideoCopyStoryboard([shared+segment(),shared+segment()],'')).toThrow('一份');
 });
 
-it('requires the matching batch Skill result before preparing a cover for image generation', () => {
-  const value = scene();
-  value.nodes = [
-    { id: 'row-ref', type: 'input-image', content: '/storage/product.png' },
-    { id: 'row-render', type: 'gen-image', prompt: '保留表格标题', settings: { beikeCoverExportRatio: '4:3' } },
-    { id: 'row-render-writer', type: 'text-node', prompt: '批量写作要求', settings: {
-      beikeBatchCoverWriter: true, beikeBatchCoverLayout: 'PHONE-30', beikeCoverSourceUrl: '/storage/product.png',
-      textNodeDisplayText: '画幅与构图：PHONE-30｜商品靠右，标题靠左。',
-    } },
-  ];
-  value.connections = [{ id: 'photo', from: 'row-ref', to: 'row-render' }];
-  expect(() => resolveStudioInputs(value, 'row-render')).toThrow('Skill 提示词');
-  value.connections.push({ id: 'design', from: 'row-render-writer', to: 'row-render' });
-  expect(() => resolveStudioInputs(value, 'row-render')).toThrow('素材库已更新');
-  const writerSettings = value.nodes[2].settings as Record<string, unknown>;
-  writerSettings.textNodeDisplayText = '画幅与构图：PHONE-30\nNEED_INPUT';
-  expect(() => resolveStudioInputs(value, 'row-render')).toThrow('NEED_INPUT');
-  value.nodes[0].content = '/storage/replaced.png';
-  expect(() => resolveStudioInputs(value, 'row-render')).toThrow('同一张商品图');
-});
-
-it('requires the original reference and completed design for a single cover', () => {
-  const value = scene();
-  value.nodes[0].settings = { beikeCoverPromptWriter: true, beikeCoverSourceUrl: 'local-asset://image' };
-  value.nodes[2].settings = { beikeRequiredInputs: ['ref', 'text'] };
-  value.connections = [{ id: 'photo', from: 'ref', to: 'image' }];
-  expect(() => resolveStudioInputs(value, 'image')).toThrow('Skill 提示词');
-  value.connections.push({ id: 'design', from: 'text', to: 'image' });
-  expect(() => resolveStudioInputs(value, 'image')).toThrow('素材库已更新');
-  value.nodes[1].content = '/storage/changed.png';
-  expect(() => resolveStudioInputs(value, 'image')).toThrow('同一张商品图');
-});
-
-it('uses the selected sample while adapting square Excel covers to the central crop', () => {
-  const design = [
-    '画幅与构图：PHONE-04｜主体略斜',
-    '背景：浅室内散景',
-    '商品外观：按 @图片1',
-    '标题与排版：',
-    '第1行：“原文，”｜字号：大｜位置：左上｜样式：粗白',
-    '第2行：“不改字”｜字号：小｜位置：第一行下方｜样式：细白',
-    '字体与视觉风格：粗细对比',
-    '光线和画质：左侧窗光和镜头暗部',
-    '保真约束：保留镜头数量',
-  ].join('\n');
-  for (const batch of [false, true]) {
-    const value = scene();
-    const writerId = batch ? 'row-render-writer' : 'text';
-    const imageId = batch ? 'row-render' : 'image';
-    const productId = batch ? 'row-ref' : 'ref';
-    const product = 'https://example.com/target.webp';
-    const operationId = newCoverTextOperationId();
-    value.nodes = [
-      { id: writerId, type: 'text-node', content: design, beikeTextOperationId: operationId, settings: batch
-        ? { beikeBatchCoverWriter: true, beikeBatchCoverLayout: 'PHONE-04', beikeCoverSourceUrl: product }
-        : { beikeCoverPromptWriter: true, beikeCoverSourceUrl: product, beikeCoverPromptOperationId: operationId } },
-      { id: productId, type: 'input-image', content: product },
-      { id: imageId, type: 'gen-image', settings: batch
-        ? { beikeCoverExportRatio: '4:3', beikeCoverTitle: '原文，不改字' }
-        : { ratio: '3:4' } },
-    ];
-    value.connections = [{ id: 'photo', from: productId, to: imageId }, { id: 'design', from: writerId, to: imageId }];
-    const inputs = resolveStudioInputs(value, imageId);
-    expect(inputs.refs).toMatchObject([{ nodeId: productId, url: product }]);
-    expect(inputs.coverReferencePath).toBe('/cover-layouts/v0.2.0/phone-04.webp');
-    expect(inputs.prompt).toMatch(/^画幅与构图：PHONE-04｜\n@图片1 是唯一商品外观依据[^\n]+\n@图片2 是版式样张/);
-    expect(inputs.prompt).toContain(batch ? '1:1 为准' : '3:4 为准');
-    if (batch) {
-      expect(inputs.prompt).toContain('输出完整 1:1 方图');
-      expect(inputs.prompt).toContain('横向 25%–75%');
-      expect(inputs.prompt).toContain('只借用样张的字体风格');
-      expect(inputs.prompt).toContain('位置：中央安全区内居中');
-      expect(inputs.prompt).not.toContain('位置：左上');
-      expect(inputs.prompt).not.toContain('主体略斜');
-    } else {
-      expect(inputs.prompt).toContain('白色圆头粗黑');
-      expect(inputs.prompt).toContain(design.slice(design.indexOf('｜') + 1));
-    }
-    expect(() => validateCoverPromptFormat(inputs.prompt, '原文，不改字')).not.toThrow();
-    if (batch) {
-      value.nodes[0].content = design.replace('不改字', '改字');
-      expect(resolveStudioInputs(value, imageId).prompt).toContain('第2行：“改字”');
-      expect(value.nodes[2].settings).toMatchObject({ beikeCoverTitle: '原文，不改字' });
-      value.nodes[0].content = design.replace(/第1行：[^\n]+\n第2行：[^\n]+/, '无上图文字');
-      expect(() => resolveStudioInputs(value, imageId)).toThrow('批量封面缺少上图文案');
-    } else {
-      value.nodes[0].content = design.replace('PHONE-04', 'PHONE-08');
-      const reference = resolveStudioInputs(value, imageId);
-      expect(reference.coverReferencePath).toBe('/cover-layouts/v0.2.0/phone-08.webp');
-      expect(reference.prompt).toContain('浅黄粗蜡笔字');
-      (value.nodes[0].settings as Record<string, unknown>).beikeCoverPromptOperationId = 'old-operation';
-      expect(() => resolveStudioInputs(value, imageId)).toThrow('素材库已更新');
-    }
-  }
-});
-
 const script=(mode='保留原声')=>`【原片观察】原片红衣【原片风格分析】原片观察报告
 【全片一致性】目标蓝衣【风格执行要求】柔和侧光【声音模式：${mode}】【全片一致性结束】
 【参考图制作要求】中性展示【参考图制作要求结束】
@@ -312,18 +215,28 @@ it('maps all three sound modes explicitly and fails closed on malformed selectio
  for(const prompt of ['', '【使用片段：03】','【使用片段：01】【使用片段：02】'])expect(()=>omniCopyVideoInputs([script()],prompt)).toThrow();
  for(const value of [script().replace('本地时间轴：0至5秒','本地时间轴：1至5秒'),script().replace('本地时间轴：0至5秒','本地时间轴：0至4秒'),script().replace('【声音模式：保留原声】',''),script().replace('结束状态：停稳','缺少收势'),script()+script()])expect(()=>omniCopyVideoInputs([value],'【使用片段：01】')).toThrow();
 });
-it('enforces the same filtering and image-only input at the real graph boundary',()=>{
- const s=buildVideoWorkflowProject('depth-copy','omni',1).studioScene!;
- s.nodes.find(n=>n.id==='omni-prompt')!.settings={...s.nodes.find(n=>n.id==='omni-prompt')!.settings as object,duration:'5s'};
- for(const key of ['product','person','background','keyframe'])s.nodes.find(n=>n.id===`omni-${key}`)!.content='/storage/'+key+'.png';
- s.nodes.find(n=>n.id==='omni-prompt')!.settings={...s.nodes.find(n=>n.id==='omni-prompt')!.settings as object,duration:'5s'};
- const analysis=s.nodes.find(n=>n.id==='omni-analysis')!;
- analysis.settings={...analysis.settings as object,textNodeDisplayText:script()};
- const video=resolveStudioInputs(s,'omni-prompt'),image=resolveStudioInputs(s,'omni-keyframe');
- expect(video).toMatchObject({duration:5,audio:false});expect(video.refs.map(r=>r.type)).toEqual(['image','image','image','image']);
- expect(video.prompt).not.toContain('转身');expect(image.prompt).not.toContain('本地时间轴');
- s.connections.push({id:'bad',from:'omni-source',to:'omni-prompt'});
- expect(()=>resolveStudioInputs(s,'omni-prompt')).toThrow('不接收视频');
+function depthVideoScene(soundMode = '保留原声') {
+  const scene = createVideoWorkflowProject('depth-copy', 'copy', 1).studioScene!;
+  const video = scene.nodes.find(node => node.id === 'copy-video')!;
+  const analysis = scene.nodes.find(node => node.id === 'copy-analysis')!;
+  const wardrobe = scene.nodes.find(node => node.id === 'copy-wardrobe')!;
+  wardrobe.content = '/storage/wardrobe.png';
+  analysis.settings = { ...analysis.settings as object,
+    textNodeDisplayText: script(soundMode).replace('声音：后期回贴', '声音：已确认台词“蓝色商品”，无音乐') };
+  return { scene, video };
+}
+
+it('向07视频节点提交所选分镜和试穿图，仅使用直接连接的图片', () => {
+  const { scene, video } = depthVideoScene();
+  scene.nodes.push({ id: 'unconnected-sheet', type: 'input-image', content: '/storage/sheet.png',
+    settings: { beikeStoryboardSourceId: 'copy-source', beikeStoryboardFacesMasked: true } });
+  const result = resolveStudioInputs(scene, video.id);
+  expect(result).toMatchObject({ duration: 5, audio: false });
+  expect(result.refs.map(ref => ref.nodeId)).toEqual(['copy-wardrobe']);
+  expect(result.prompt).toContain('抬手');
+  expect(result.prompt).not.toContain('转身');
+  scene.connections.push({ id: 'bad', from: 'copy-source', to: video.id });
+  expect(() => resolveStudioInputs(scene, video.id)).toThrow('不接收视频');
 });
 
 it('preserves confirmed dialogue for generated sound while removing source-only notes',()=>{
@@ -331,50 +244,40 @@ it('preserves confirmed dialogue for generated sound while removing source-only 
  expect(omniCopyVideoInputs([value],'【使用片段：01】').prompt).toContain('这件是蓝色的');
 });
 
-it('retains numbered text provenance after filtering at the generation boundary',async()=>{
- const {assertStudioTextReferences}=await import("../model/studioGeneration");
- const s=buildVideoWorkflowProject('depth-copy','numbered',1).studioScene!;
- s.nodes.find(n=>n.id==='numbered-prompt')!.settings={...s.nodes.find(n=>n.id==='numbered-prompt')!.settings as object,duration:'5s'};
- for(const key of ['product','person','background','keyframe'])s.nodes.find(n=>n.id===`numbered-${key}`)!.content='/storage/'+key+'.png';
- s.nodes.find(n=>n.id==='numbered-prompt')!.settings={...s.nodes.find(n=>n.id==='numbered-prompt')!.settings as object,duration:'5s'};
- const analysis=s.nodes.find(n=>n.id==='numbered-analysis')!;
- analysis.settings={...analysis.settings as object,textNodeDisplayText:script()};
- s.nodes.find(n=>n.id==='numbered-keyframe')!.prompt='商品要求 @文本1，分析 @文本2';
- s.nodes.find(n=>n.id==='numbered-prompt')!.prompt='【使用片段：01】按 @文本1 生成';
- for(const key of ['keyframe','prompt']){
-  const result=resolveStudioInputs(s,`numbered-${key}`);
-  expect(()=>assertStudioTextReferences(result.prompt)).not.toThrow();
+it('07直接生成保留分镜和额外文字的引用编号', async () => {
+  const { assertStudioTextReferences } = await import('../model/studioGeneration');
+  const { scene, video } = depthVideoScene();
+  scene.nodes.push({ id: 'extra', type: 'text-node', content: '保留蓝色商品' });
+  scene.connections.push({ id: 'extra-video', from: 'extra', to: video.id });
+  video.prompt = '【使用片段：01】按 @文本1 和 @文本2 生成';
+  const result = resolveStudioInputs(scene, video.id);
+  expect(() => assertStudioTextReferences(result.prompt)).not.toThrow();
+  expect(result.prompt).toContain('保留蓝色商品');
   expect(result.prompt).not.toContain('原片观察报告');
- }
 });
 
-it('preserves other connected text requirements and their numbering for video optimization',async()=>{
- const {videoPromptMessages}=await import('@shared/domain/assistant/skills/videoPromptSkills');
+it('preserves other connected text requirements and their numbering for video generation',async()=>{
  const {assertStudioTextReferences}=await import("../model/studioGeneration");
  const result=omniCopyVideoInputs(['图片1仅提供人物外观，保留蓝色商品，不参考背景',script(),'镜头保持固定，不新增字幕'],'【使用片段：01】按 @文本1 与 @文本3 执行');
  for(const value of ['图片1仅提供人物外观','不参考背景','镜头保持固定','【@文本1','【@文本2','【@文本3'])expect(result.prompt).toContain(value);
  expect(result.prompt).not.toContain('原片观察报告');
  expect(result.prompt).not.toContain('转身');
  expect(()=>assertStudioTextReferences(result.prompt)).not.toThrow();
- const messages=videoPromptMessages({model:'doubao-seedance-2.0-mini',mode:'omni',prompt:result.prompt,duration:result.duration,audio:result.audio,images:1,videos:0})!;
- expect(JSON.parse(messages[1].content)).toMatchObject({originalPrompt:result.prompt,duration:5,audio:false,references:{images:1,videos:0}});
+
 });
 
-it('uses the compiler sound choice consistently in parameters, prompt and soundtrack composition',()=>{
- for(const [original,override,expected] of [['生成声音',false,'静音'],['生成声音',true,'生成声音'],['保留原声',false,'静音']] as const) {
-  const scene=buildVideoWorkflowProject('depth-copy','sound',1).studioScene!;
-  const frame=scene.nodes.find(n=>n.id==='sound-keyframe')!,analysis=scene.nodes.find(n=>n.id==='sound-analysis')!,compiler=scene.nodes.find(n=>n.id==='sound-prompt')!;
-  for(const key of ['product','person','background'])scene.nodes.find(n=>n.id===`sound-${key}`)!.content=`/storage/${key}.png`;
-  frame.content='/storage/retained.png';analysis.settings={...analysis.settings as object,textNodeDisplayText:script(original).replace('声音：后期回贴','声音：已确认台词“蓝色商品”，无音乐')};
-  compiler.settings={...compiler.settings as object,duration:'5s',beikeVideoAudio:override};
-  const result=resolveStudioInputs(scene,compiler.id);
-  expect(result).toMatchObject({audio:override,soundMode:expected});
-  expect(result.prompt).not.toContain('后期回贴');
-  if(!override)expect(result.prompt).toContain('声音：全程静音，无台词、音乐、环境声或音效。');
-  else expect(result.prompt).not.toContain('声音：全程静音');
-  const restored=JSON.parse(JSON.stringify(scene)) as typeof scene;
-  expect(resolveStudioInputs(restored,compiler.id)).toEqual(result);
- }
+it('07视频节点的声音选择与提交参数、提示词和原声合成模式一致', () => {
+  for (const [original, override, expected] of [['生成声音', false, '静音'], ['生成声音', true, '生成声音'], ['保留原声', false, '静音']] as const) {
+    const { scene, video } = depthVideoScene(original);
+    video.settings = { ...video.settings as object, beikeVideoAudio: override };
+    const result = resolveStudioInputs(scene, video.id);
+    expect(result).toMatchObject({ audio: override, soundMode: expected });
+    expect(result.prompt).not.toContain('后期回贴');
+    if (override) expect(result.prompt).toContain('已确认台词“蓝色商品”');
+    else expect(result.prompt).toContain('声音：全程静音，无台词、音乐、环境声或音效。');
+    const restored = JSON.parse(JSON.stringify(scene)) as typeof scene;
+    expect(resolveStudioInputs(restored, video.id)).toEqual(result);
+  }
 });
 
 it('accepts Markdown field labels in a completed storyboard without forwarding source notes',()=>{
@@ -391,9 +294,8 @@ it('accepts Markdown field labels in a completed storyboard without forwarding s
  expect(result.prompt).not.toContain('后期回贴');
 });
 
-it('rejects a competing wood table script before optimization and names its source',()=>{
+it('提交视频前排除重复的分镜脚本，并标明来源',()=>{
  const old='开场画面：趴在木桌上，百叶窗硬光。\n0–1秒：看窗户。\n1–15秒：蹲姿收尾。';
- expect(()=>omniCopyVideoInputs([script()], '【使用片段：01】', {draft:old})).toThrow(/07草稿.*第二套/);
  expect(()=>omniCopyVideoInputs([script(),old], '【使用片段：01】', {textNames:['05分镜','旧木桌脚本']})).toThrow(/旧木桌脚本.*第二套/);
  expect(()=>omniCopyVideoInputs([script()], '【使用片段：01】\n'+old)).toThrow(/07节点正文.*第二套/);
 });

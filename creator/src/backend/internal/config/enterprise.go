@@ -2,8 +2,12 @@ package config
 
 import (
 	"context"
+	"errors"
 	"net/http"
 )
+
+// ErrEnterpriseAccountNotFound 表示宿主确认该登录名不属于企业账号。
+var ErrEnterpriseAccountNotFound = errors.New("账号或密码错误")
 
 // EnterpriseIdentity 描述由宿主 AIGC 内容管理平台认证通过的用户身份与配额信息
 type EnterpriseIdentity struct {
@@ -141,11 +145,6 @@ type ProjectDeliveryResult struct {
 	Message       string   `json:"message"`
 	ManagePath    string   `json:"managePath"`
 	SavedURLs     []string `json:"savedUrls,omitempty"`
-}
-
-// EnterpriseAuthenticator 为支持公众注册的宿主提供统一会话和账本开户入口。
-type EnterpriseAuthenticator interface {
-	RegisterCUser(ctx context.Context, email, nickname, password string) (*EnterpriseIdentity, string, error)
 }
 
 // WorkspaceWorkOrderItem 描述创作空间可查询的企业工单。

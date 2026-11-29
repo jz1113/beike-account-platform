@@ -364,25 +364,20 @@ test('renders inline node/skill pills with hash cleanup, keyboard pill navigatio
   await input.locator('.inline-skill-pill [data-skill-remove-trigger="true"]').click();
   await expect(input.locator('.inline-skill-pill')).toHaveCount(0);
 
-  // 完整旧命令仍可使用，内联胶囊保留厂商标识。
-  await input.fill('/MiniMax');
-  await expect(skillMenu.getByRole('option', { name: /MiniMax H3/ })).toHaveCount(0);
+  // 已下线的精确命令没有候选，人物三视图仍可用中文查找。
   await input.fill('/h3-prompt-writing');
-  await expect(skillMenu.getByRole('option', { name: /MiniMax H3/ })).toBeVisible();
+  await expect(skillMenu.getByRole('option')).toHaveCount(0);
+  await input.fill('/人物三视图');
+  await expect(skillMenu.getByRole('option', { name: /人物三视图/ })).toBeVisible();
   await input.press('Enter');
-  const minimaxPill = input.locator('.inline-skill-pill', { hasText: 'MiniMax H3' });
-  await expect(minimaxPill).toHaveCount(1);
-  const visiblePillLogo = minimaxPill.locator('img:visible');
-  await expect(visiblePillLogo).toHaveCount(1);
-  await expect
-    .poll(() => visiblePillLogo.evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
-    .toBe(true);
+  const skillPill = input.locator('.inline-skill-pill', { hasText: '人物三视图' });
+  await expect(skillPill).toHaveCount(1);
   const skillButton = drawer.getByRole('button', { name: '选择技能' });
   await expect(skillButton).toHaveAttribute('data-active', 'true');
   await expect(skillButton.locator('img')).toHaveCount(0);
   await expect(skillButton.locator('svg').first()).toHaveAttribute('stroke-width', '2.2');
-  await minimaxPill.locator('[data-skill-remove-trigger="true"]').click();
-  await expect(minimaxPill).toHaveCount(0);
+  await skillPill.locator('[data-skill-remove-trigger="true"]').click();
+  await expect(skillPill).toHaveCount(0);
   await expect(skillButton).toHaveAttribute('data-active', 'false');
 
   await skillButton.click();
@@ -420,19 +415,19 @@ test('renders inline node/skill pills with hash cleanup, keyboard pill navigatio
   await skillButton.click();
 
   const searchSkills = skillPicker.getByRole('textbox', { name: '搜索技能' });
-  const storyboardSkill = skillPicker.getByRole('button', { name: /电影分镜/ });
+  const threeViewSkill = skillPicker.getByRole('button', { name: /人物三视图/ });
   const h3Skill = skillPicker.getByRole('button', { name: /MiniMax H3 官方提示词/ });
   await expect(skillPicker.getByRole('button', { name: '提示词优化', exact: true })).toHaveCount(0);
-  await expect(storyboardSkill).toBeVisible();
-  await expect(storyboardSkill.locator('img')).toHaveCount(0);
-  await expect(storyboardSkill.locator('svg').first()).toHaveAttribute('stroke-width', '2.2');
+  await expect(threeViewSkill).toBeVisible();
+  await expect(threeViewSkill.locator('img')).toHaveCount(0);
+  await expect(threeViewSkill.locator('svg').first()).toHaveAttribute('stroke-width', '2.2');
   await expect(h3Skill).toHaveCount(0);
   await searchSkills.fill('/h3-prompt-writing');
   await expect(skillPicker.locator('.agent-skill-option')).toHaveCount(0);
-  await searchSkills.fill('电影分镜');
-  await storyboardSkill.click();
+  await searchSkills.fill('人物三视图');
+  await threeViewSkill.click();
   await expect(skillPicker).toBeHidden();
-  await expect(input.locator('.inline-skill-pill', { hasText: '电影分镜' })).toBeVisible();
+  await expect(input.locator('.inline-skill-pill', { hasText: '人物三视图' })).toBeVisible();
 
   // 从生成节点的「＋」菜单连接一张画布参考图。
   await drawer.getByRole('button', { name: '收起助手' }).click();
@@ -464,39 +459,21 @@ test('renders inline node/skill pills with hash cleanup, keyboard pill navigatio
   await expect(nodeEditor).toContainText('前景 图片 2 融合背景 图片 1');
 });
 
-test('focuses referenced nodes and opens the optimizer reference menu while preserving prompt remapping', async ({ page }) => {
+test('画布助手可从内联引用定位到视野外的节点', async ({ page }) => {
   const imgA = '/storage/local/assistant-attachments/opt-a.png';
   const imgB = '/storage/local/assistant-attachments/opt-b.png';
   const projId = 'canvas-phase2-pills';
   const project: CanvasProject = {
     id: projId,
-    title: '双向定位与优化画布',
+    title: '节点定位画布',
     viewport: { x: 0, y: 0, zoom: 1 },
     createdAt: 1,
     updatedAt: 2,
     nodes: [
       canvasNode('far-hero', '女主三视图', 2200, { type: 'image', imageUrl: imgA }),
       canvasNode('city-bg', '霓虹加油站', 320, { type: 'image', imageUrl: imgB }),
-      canvasNode('opt-node', '提示词 Skill', 620, {
-        type: 'prompt',
-        studioSubType: 'video-prompt-optimizer',
-        textPrompt: '主角 @图片1 站在场景 @图片2 中央',
-        content: '',
-        referenceNodeIds: ['far-hero', 'city-bg'],
-        drawing: {
-          model: 'doubao-seedance-2.0',
-          aspect: '16:9',
-          quality: '720P',
-          duration: 5,
-          count: 1,
-          refMode: 'omni',
-          references: [],
-        },
-      }),
     ],
     edges: [
-      { id: 'e-opt-1', sourceNodeId: 'far-hero', targetNodeId: 'opt-node' },
-      { id: 'e-opt-2', sourceNodeId: 'city-bg', targetNodeId: 'opt-node' },
     ],
   };
   await page.addInitScript(saved => {
@@ -516,7 +493,7 @@ test('focuses referenced nodes and opens the optimizer reference menu while pres
     );
   }
 
-  await openProject(page, projId, '双向定位与优化画布');
+  await openProject(page, projId, '节点定位画布');
   const board = page.getByTestId('canvas-viewport');
   const world = board.locator('[data-native-canvas-world]');
   const farNodeCard = board.locator('[data-canvas-node-id="far-hero"]');
@@ -545,39 +522,7 @@ test('focuses referenced nodes and opens the optimizer reference menu while pres
   await assistantPill.hover();
   await expect(farNodeCard).toHaveAttribute('data-highlighted', 'true');
 
-  // 2. 通过内联胶囊将视口定位回提示词优化节点（opt-node），收起助手并选中该节点，验证极简参考菜单与重排原子重映射
-  await input.fill('定位 @提示词');
-  await drawer.getByRole('option', { name: /提示词 Skill/ }).click();
-  await input.locator('[data-mention-name]', { hasText: '提示词 Skill' }).dblclick();
-  await drawer.getByRole('button', { name: '收起助手' }).click();
-  const optCard = board.locator('[data-canvas-node-id="opt-node"]');
-  await expect(optCard).toBeVisible();
-  await optCard.click({ position: { x: 60, y: 60 } });
 
-  const optInput = page.getByRole('textbox', { name: '提示词与修改要求', exact: true });
-  const optPanel = page.locator('[data-canvas-node-editor]').filter({ has: optInput });
-  const optEditor = optPanel.getByRole('textbox', { name: '提示词与修改要求', exact: true });
-  await expect(optEditor).toBeVisible();
-  await expect(optEditor).toContainText('主角 图片 1 站在场景 图片 2 中央');
-
-  // 从优化节点的「＋」菜单打开本地文件选择器。
-  const optAddRef = optPanel.getByRole('button', { name: '上传或添加参考素材', exact: true });
-  const menu = optPanel.getByRole('menu');
-  await optAddRef.click();
-  await expect(menu.getByRole('menuitem', { name: '角色库', exact: true })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: /^画布参考/ })).toBeVisible();
-  const [chooser] = await Promise.all([
-    page.waitForEvent('filechooser'),
-    menu.getByRole('menuitem', { name: '选择参考素材文件', exact: true }).click(),
-  ]);
-  expect(chooser.isMultiple()).toBe(true);
-  await expect(optAddRef).toHaveAttribute('aria-expanded', 'false');
-  await expect(menu).toBeHidden();
-
-  // 重排第 1 张参考图后，提示词内 @图片1 与 @图片2 自动重映射互换
-  await optPanel.getByRole('button', { name: '引用图片1', exact: true }).focus();
-  await page.keyboard.press('Alt+ArrowRight');
-  await expect(optEditor).toContainText('主角 图片 2 站在场景 图片 1 中央');
 });
 
 test('localizes both canvas reference menus and keeps the language after reload', async ({ page }) => {
@@ -610,10 +555,9 @@ test('localizes both canvas reference menus and keeps the language after reload'
         generationKind: 'image',
         drawing: { model: 'gpt-image-2', aspect: '16:9', quality: '1K', count: 1, references: [] },
       }),
-      canvasNode('optimizer', '海岸分镜', 810, {
-        type: 'prompt',
-        studioSubType: 'video-prompt-optimizer',
-        textPrompt: '镜头沿海岸推进',
+      canvasNode('video', '海岸分镜', 810, {
+        type: 'drawing', generationKind: 'video',
+        content: '镜头沿海岸推进',
         drawing: {
           model: 'doubao-seedance-2.0', aspect: '16:9', quality: '720P',
           duration: 5, count: 1, refMode: 'omni', references: [],
@@ -632,7 +576,7 @@ test('localizes both canvas reference menus and keeps the language after reload'
   const board = page.getByTestId('canvas-viewport');
   const html = page.locator('html');
   const checkMenus = async (copy: typeof labels['zh-CN']) => {
-    for (const nodeId of ['generation', 'optimizer']) {
+    for (const nodeId of ['generation', 'video']) {
       await test.step(`Open the ${nodeId} reference menu`, async () => {
         await board.click({ position: { x: 80, y: 100 } });
         const node = board.locator(`[data-canvas-node-id="${nodeId}"]`);

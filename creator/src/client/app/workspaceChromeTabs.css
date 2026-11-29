@@ -1,5 +1,6 @@
 /* 创作端与管理后台 100% 同源的 Chrome 底部贴合式多标签页样式 */
 .beike-chrome-strip {
+  container: workspace-tabs / inline-size;
   display: flex;
   align-items: flex-end;
   gap: 6px;
@@ -16,10 +17,16 @@
   flex: 1;
   min-width: 0;
   height: 100%;
-  padding-inline: 12px;
+  padding-inline: 4px;
   overflow-x: auto;
   overflow-y: hidden;
   scrollbar-width: none;
+}
+
+@container workspace-tabs (max-width: 220px) {
+  .beike-chrome-tab .beike-chrome-tab-icon { display: none; }
+  .beike-chrome-scroll .beike-chrome-tab { padding-inline: 2px; }
+  .beike-chrome-tab .beike-chrome-tab-main { gap: 0; padding-inline: 4px; }
 }
 
 .beike-chrome-scroll.is-sorting {
@@ -35,9 +42,9 @@
   position: relative;
   display: inline-flex;
   align-items: center;
-  flex: 0 1 208px;
-  min-width: 118px;
-  max-width: 232px;
+  flex: none;
+  min-width: 0;
+  max-width: min(160px, 100%);
   height: 42px;
   margin-top: auto;
   padding-inline: 6px 8px;

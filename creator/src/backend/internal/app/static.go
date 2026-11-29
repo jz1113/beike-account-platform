@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"beike.local/cloud/src/backend/internal/auth"
@@ -145,6 +146,9 @@ func health(cfg config.Config) http.HandlerFunc {
 	}
 }
 
+// Vite 的内容指纹随构建产物变化，跨工作区返回时可直接复用这些资源。
+var fingerprintedAsset = regexp.MustCompile(`^/assets/[^/]+-[A-Za-z0-9_-]{8}\.(js|css)$`)
+
 func staticHandler(cfg config.Config) http.Handler {
 	dist := cfg.WebDistDir
 	indexPath := filepath.Join(dist, "index.html")
@@ -171,6 +175,9 @@ func staticHandler(cfg config.Config) http.Handler {
 		}
 		info, err := os.Stat(target)
 		if err == nil && !info.IsDir() {
+			if fingerprintedAsset.MatchString(r.URL.Path) {
+				w.Header().Set("Cache-Control", "public, max-age=31536000, immutable")
+			}
 			fileServer.ServeHTTP(w, r)
 			return
 		}

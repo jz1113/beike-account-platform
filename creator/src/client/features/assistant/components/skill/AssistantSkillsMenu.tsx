@@ -2,12 +2,11 @@ import { useI18n } from '@client/shared/i18n';
 import { formatServiceError } from '@client/shared/i18n/serviceError';
 import { useModalDialog } from '@client/shared/hooks/useModalDialog';
 import { useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, FileSpreadsheet, FolderOpen, ImagePlus, Plus, Search, Upload } from 'lucide-react';
+import { Check, ChevronDown, Plus, Search, Upload } from 'lucide-react';
 import { AssistantSkillIcon } from '@client/shared/icons/assistant/AssistantIcons';
 import { useShallow } from 'zustand/react/shallow';
 import { useAppStore } from '@client/store';
 import type { AssistantSkill } from '@shared/domain/assistant/skills/types';
-import { isBuiltinVideoPromptSkill } from '@shared/domain/assistant/skills/builtin';
 import { ManualSkillStudioModal } from '@client/shared/skills/components/ManualSkillStudioModal';
 import { buildSkillFromStudio, type SkillStudioPayload } from '@client/shared/skills/model/buildSkillFromStudio';
 import type { SkillFileNode } from '@client/shared/skills/model/skillFileTree';
@@ -19,18 +18,12 @@ const skillStrokeWidth = 2.2;
 interface Props {
   showToast: (msg: string) => void;
   onUploadFiles: () => void;
-  enableBatchImport?: boolean;
-  onSelectFolderFiles?: (files: FileList | File[]) => void;
-  onSelectSheetFiles?: (files: FileList | File[]) => void;
   onSkillSelected?: (skill: AssistantSkill | null) => void;
 }
 
 export default function AssistantSkillsMenu({
   showToast,
   onUploadFiles,
-  enableBatchImport = false,
-  onSelectFolderFiles,
-  onSelectSheetFiles,
   onSkillSelected,
 }: Props) {
   const { t } = useI18n();
@@ -45,14 +38,12 @@ export default function AssistantSkillsMenu({
     })),
   );
   const [open, setOpen] = useState(false);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [createOpen, setCreateOpen] = useState(false);
   const [studioOpen, setStudioOpen] = useState(false);
   const [studioFiles, setStudioFiles] = useState<SkillFileNode[] | null>(null);
   const [studioDraft, setStudioDraft] = useState<Partial<SkillDraftData> | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
-  const plusRootRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const createRootRef = useRef<HTMLDivElement>(null);
   const createTriggerRef = useRef<HTMLButtonElement>(null);
@@ -71,12 +62,9 @@ export default function AssistantSkillsMenu({
     }
   }, { initialFocusSelector: 'input' });
   const fileRef = useRef<HTMLInputElement>(null);
-  const folderInputRef = useRef<HTMLInputElement>(null);
-  const sheetInputRef = useRef<HTMLInputElement>(null);
 
   const search = query.trim().toLowerCase().replace(/^\//, '');
   const filtered = store.getSkills()
-    .filter((skill) => !isBuiltinVideoPromptSkill(skill.id))
     .map((skill) => ({ skill, title: assistantSkillTitle(skill, t), description: assistantSkillDescription(skill, t) }))
     .filter(({ skill, title, description }) =>
       `${title} ${skill.name} ${description} ${skill.description}`.toLowerCase().includes(search),
@@ -108,81 +96,21 @@ export default function AssistantSkillsMenu({
     return () => document.removeEventListener('mousedown', outside);
   }, [open]);
 
-  useEffect(() => {
-    if (!plusMenuOpen) return;
-    const outside = (event: MouseEvent) => {
-      if (!plusRootRef.current?.contains(event.target as Node)) setPlusMenuOpen(false);
-    };
-    const onEscape = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPlusMenuOpen(false);
-    };
-    document.addEventListener('mousedown', outside);
-    document.addEventListener('keydown', onEscape);
-    return () => {
-      document.removeEventListener('mousedown', outside);
-      document.removeEventListener('keydown', onEscape);
-    };
-  }, [plusMenuOpen]);
-
   return (
     <>
-      <div className="relative shrink-0" ref={plusRootRef}>
+      <div className="relative shrink-0">
         <button
           type="button"
           className="agent-attachment-button"
-          aria-expanded={enableBatchImport ? plusMenuOpen : undefined}
           onClick={() => {
             dismissMenu();
-            if (enableBatchImport) {
-              setPlusMenuOpen((prev) => !prev);
-            } else {
-              onUploadFiles();
-            }
+            onUploadFiles();
           }}
           aria-label={t('assistant.upload')}
           title={t('assistant.uploadHint')}
         >
           <Plus size={16} strokeWidth={1.9} aria-hidden="true" />
         </button>
-        {enableBatchImport && plusMenuOpen && (
-          <div className="agent-popover agent-plus-menu" role="menu">
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                setPlusMenuOpen(false);
-                onUploadFiles();
-              }}
-            >
-              <ImagePlus size={14} aria-hidden="true" />
-              <span>{t('assistant.upload')}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              title={t('assistant.workflowBar.importFolderHint')}
-              onClick={() => {
-                setPlusMenuOpen(false);
-                folderInputRef.current?.click();
-              }}
-            >
-              <FolderOpen size={14} aria-hidden="true" />
-              <span>{t('assistant.workflowBar.importFolder')}</span>
-            </button>
-            <button
-              type="button"
-              role="menuitem"
-              title={t('assistant.workflowBar.importSheetHint')}
-              onClick={() => {
-                setPlusMenuOpen(false);
-                sheetInputRef.current?.click();
-              }}
-            >
-              <FileSpreadsheet size={14} aria-hidden="true" />
-              <span>{t('assistant.workflowBar.importSheet')}</span>
-            </button>
-          </div>
-        )}
       </div>
 
       <span className="agent-composer-divider" aria-hidden="true" />
@@ -196,7 +124,6 @@ export default function AssistantSkillsMenu({
           aria-expanded={open}
           data-active={Boolean(store.activeId)}
           onClick={() => {
-            setPlusMenuOpen(false);
             if (open) dismissMenu();
             else setOpen(true);
           }}
@@ -292,33 +219,6 @@ export default function AssistantSkillsMenu({
           </section>
         )}
       </div>
-
-      {enableBatchImport && (
-        <>
-          <input
-            ref={folderInputRef}
-            type="file"
-            multiple
-            // @ts-expect-error webkitdirectory 为主流浏览器标准目录选择属性
-            webkitdirectory=""
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) onSelectFolderFiles?.(e.target.files);
-              e.target.value = '';
-            }}
-          />
-          <input
-            ref={sheetInputRef}
-            type="file"
-            accept=".xlsx,.csv,.tsv"
-            className="hidden"
-            onChange={(e) => {
-              if (e.target.files?.length) onSelectSheetFiles?.(e.target.files);
-              e.target.value = '';
-            }}
-          />
-        </>
-      )}
 
       <input
         ref={fileRef}

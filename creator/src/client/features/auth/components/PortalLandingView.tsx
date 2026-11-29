@@ -11,7 +11,7 @@ interface PortalLandingViewProps {
   user: AuthUserSummary | null;
   enterpriseMode?: boolean;
   mediaPaused?: boolean;
-  onOpenAuth: (mode: 'login' | 'register', draftPrompt?: string) => void;
+  onOpenAuth: (draftPrompt?: string) => void;
   onEnterWorkspace: (draftPrompt?: string) => void;
 }
 
@@ -168,7 +168,7 @@ export default function PortalLandingView({
     (draftPrompt?: unknown) => {
       const normalizedDraft = typeof draftPrompt === 'string' ? draftPrompt : undefined;
       if (authenticated) onEnterWorkspace(normalizedDraft);
-      else onOpenAuth('login', normalizedDraft);
+      else onOpenAuth(normalizedDraft);
     },
     [authenticated, onEnterWorkspace, onOpenAuth],
   );
@@ -305,7 +305,7 @@ export default function PortalLandingView({
             ) : (
               <button
                 type="button"
-                onClick={() => onOpenAuth('login')}
+                onClick={() => onOpenAuth()}
                 className={`inline-flex min-h-9 items-center rounded-full px-5 py-1.5 text-[0.84375rem] font-medium leading-[1.2] transition-opacity hover:opacity-90 ${
                   headerOverDark ? 'bg-white text-zinc-950' : 'bg-zinc-950 text-white'
                 }`}

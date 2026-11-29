@@ -47,11 +47,6 @@ type GuardInput struct {
 
 type GuardOperation func(context.Context, GuardInput) (int, map[string]any)
 
-// Guard allocates a durable receipt before invoking a billable operation.
-func Guard(path, kind string, next GuardOperation) http.Handler {
-	return GuardWithOptions(path, kind, GuardOptions{}, next)
-}
-
 // GuardOptions allows large image stages to retain their existing request and execution limits.
 type GuardOptions struct {
 	MaxBytes int64

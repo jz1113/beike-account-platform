@@ -598,13 +598,6 @@ func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) 
 	http.ServeFile(w, r, fullPath)
 }
 
-func jdTemplateHeaders(bizType string) []string {
-	if bizType == "video" {
-		return []string{"京东SKU编号", "关联商品名称", "商品链接", "商品一级类目", "投放阵地", "短视频标题", "分镜与口播脚本", "视频时长(秒)", "画面比例"}
-	}
-	return []string{"京东SKU编号", "关联商品名称", "商品链接", "商品一级类目", "投放阵地", "种草图文标题", "种草正文内容"}
-}
-
 func jdImportTemplateKind(bizType string) (string, string) {
 	if bizType == "video" {
 		return "jd_video", "JD_VIDEO_IMPORT"

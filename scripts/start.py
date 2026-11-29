@@ -3,6 +3,7 @@
 贝壳AIGC内容管理平台 - 一键启动守护脚本
 检测前后端端口并拉起独立会话进程，等待服务就绪。
 """
+import json
 import os
 import pathlib
 import shutil
@@ -12,8 +13,7 @@ import time
 import urllib.error
 import urllib.request
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
-RUNTIME = ROOT / ".runtime"
+from launcher_state import ROOT, RUNTIME, launcher_lock, record_process
 BACKEND_DIR = ROOT / "backend"
 BACKEND_BIN = BACKEND_DIR / "bin" / "novel-server"
 ADMIN_WEB_DIR = ROOT / "admin-web"
@@ -42,40 +42,30 @@ def build_env() -> dict:
 
 
 def api_alive() -> bool:
-    req = urllib.request.Request("http://127.0.0.1:8080/api/currentUser")
     try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
-            return resp.status in (200, 401)
-    except urllib.error.HTTPError as e:
-        return e.code in (200, 401)
-    except OSError:
+        with urllib.request.urlopen("http://127.0.0.1:8080/api/ready", timeout=2) as resp:
+            response = json.load(resp)
+            return isinstance(response, dict) and response.get("data", {}).get("status") == "ready"
+    except (OSError, ValueError, AttributeError):
+        return False
+
+
+def frontend_alive(port: int, path: str, marker: str) -> bool:
+    url = f"http://127.0.0.1:{port}{path}"
+    try:
+        request = urllib.request.Request(url, headers={"Accept": "text/html"})
+        with urllib.request.urlopen(request, timeout=2) as resp:
+            return resp.headers.get_content_type() == "text/html" and marker in resp.read(65536).decode("utf-8")
+    except (OSError, ValueError):
         return False
 
 
 def web_alive() -> bool:
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{FRONTEND_PORT}/manage/",
-        headers={"Accept": "text/html"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
-            return resp.status == 200
-    except OSError:
-        return False
+    return frontend_alive(FRONTEND_PORT, "/manage/", "/manage/")
 
 
 def creator_alive() -> bool:
-    if not CREATOR_DIR.exists():
-        return True
-    req = urllib.request.Request(
-        f"http://127.0.0.1:{CREATOR_PORT}/",
-        headers={"Accept": "text/html"},
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=2) as resp:
-            return resp.status == 200
-    except OSError:
-        return False
+    return frontend_alive(CREATOR_PORT, "/", "/@vite/client")
 
 
 def tail_log(path: pathlib.Path, lines: int = 20) -> str:
@@ -97,7 +87,7 @@ def launch_process(name: str, cmd: list, cwd: pathlib.Path, env: dict) -> int:
             stderr=logf,
             start_new_session=True,
         )
-    (RUNTIME / f"{name}.pid").write_text(str(proc.pid), encoding="utf-8")
+    record_process(name, proc.pid)
     return proc.pid
 
 
@@ -107,6 +97,10 @@ def main() -> int:
 
     backend_log = RUNTIME / "backend.log"
     frontend_log = RUNTIME / "frontend.log"
+
+    if not (CREATOR_DIR / "go.mod").is_file():
+        print("❌ 缺少 creator/go.mod，无法启动融合服务")
+        return 1
 
     # 1. 启动双域融合 Go 后端（:8080）
     if api_alive():
@@ -124,18 +118,12 @@ def main() -> int:
         elif not BACKEND_BIN.exists():
             print("❌ 未找到后端可执行文件且未检测到 Go 编译器，请先安装 Go。")
             return 1
-        data_dir = BACKEND_DIR / "data"
-        db_file = data_dir / "beike_aigc.db"
-        if not db_file.exists() and (data_dir / "novel.db").exists():
-            db_file = data_dir / "novel.db"
         pid = launch_process(
             "backend",
             [
                 str(BACKEND_BIN),
                 "-addr",
                 ":8080",
-                "-db",
-                str(db_file),
                 "-static",
                 "../admin-web/dist",
             ],
@@ -166,9 +154,7 @@ def main() -> int:
 
     # 3. 启动 AI 创作工作台前端开发服（:5173，经由 Vite 同源代理直连 :8080）
     creator_log = RUNTIME / "creator.log"
-    if not CREATOR_DIR.exists():
-        print("• 未检测到 creator 目录，跳过创作前端启动")
-    elif creator_alive():
+    if creator_alive():
         print(f"✔ AI 创作工作台前端 (:{CREATOR_PORT}) 已在运行，跳过重复启动")
     else:
         if not npx_bin:
@@ -190,11 +176,8 @@ def main() -> int:
         if api_alive() and web_alive() and creator_alive():
             print("")
             print("✅ 贝壳AGI（同源一体化平台）启动成功！")
-            if CREATOR_DIR.exists():
-                print(f"   统一门户 / 创作空间：http://127.0.0.1:{CREATOR_PORT}/")
-                print(f"   管理中心与业务工作台：http://127.0.0.1:{CREATOR_PORT}/manage/dashboard/workplace")
-            else:
-                print(f"   管理中心入口：http://127.0.0.1:{FRONTEND_PORT}/manage/dashboard/workplace")
+            print(f"   统一门户 / 创作空间：http://127.0.0.1:{CREATOR_PORT}/")
+            print(f"   管理中心与业务工作台：http://127.0.0.1:{CREATOR_PORT}/manage/")
             print("   统一后端网关：http://127.0.0.1:8080")
             print(f"   运行日志目录：{RUNTIME}")
             return 0
@@ -212,4 +195,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:] == ["--status"]:
+        sys.exit(0 if api_alive() and web_alive() and creator_alive() else 1)
+    with launcher_lock():
+        sys.exit(main())

@@ -63,7 +63,7 @@ export function w3CopyInputKey(scene:StudioScene) {
     notes:plan.notes.map(n=>[n.id,w3Settings(n).text||n.content||n.prompt]),
     analysis:[w3Settings(plan.analysis).textNodeDraftPrompt,w3Settings(plan.analysis).textNodeChatModel],
     image:[plan.keyframe.prompt,w3Settings(plan.keyframe).model,w3Settings(plan.keyframe).ratio,w3Settings(plan.keyframe).gptImageQuality],
-    video:[plan.video.prompt,w3Settings(plan.video).model,w3Settings(plan.video).beikeVideoMode,w3Settings(plan.video).resolution,w3Settings(plan.video).duration,w3Settings(plan.video).beikeVideoAudio,w3Settings(plan.video).beikeOptimizePrompt],
+    video:[plan.video.prompt,w3Settings(plan.video).model,w3Settings(plan.video).beikeVideoMode,w3Settings(plan.video).resolution,w3Settings(plan.video).duration,w3Settings(plan.video).beikeVideoAudio],
     edges:scene.connections.filter(e=>critical.has(e.to)).map(e=>[e.to,studioEdgeSources(e,scene),e.inputType||'default']),
   });
 }

@@ -1,4 +1,4 @@
-import type { PlatformPullConfig } from '@/services/novel/types';
+import type { PlatformPullConfig } from '@/services/manage/types';
 
 export type PlatformPullBizKey = PlatformPullConfig['bizLine'];
 
@@ -46,7 +46,7 @@ export const PLATFORM_BIZ_META: Record<
     authBadge: 'HMAC-SHA1 + MD5',
     readyUnit: '本',
     readyHint: '已开放美团拉取书籍',
-    workspacePath: '/meituan/novel/books',
+    workspacePath: '/novel/books',
   },
   quark_account: {
     bizLine: 'quark_account',
@@ -59,7 +59,7 @@ export const PLATFORM_BIZ_META: Record<
     authBadge: '表格导入导出',
     readyUnit: '个',
     readyHint: '夸克达人台账',
-    workspacePath: '/ali/quark/accounts',
+    workspacePath: '/quark/accounts',
   },
   jd_graphic: {
     bizLine: 'jd_graphic',

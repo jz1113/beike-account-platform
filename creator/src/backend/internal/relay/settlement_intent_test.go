@@ -48,7 +48,7 @@ func TestUnknownHoldNeedsEvidenceAndSettlesOnlyOnce(t *testing.T) {
 			}
 			evidence := "provider_invoice:invoice123"
 			reconcile := func(outcome, ref string) error {
-				return ReconcileAwaitingSettlement(ctx, cfg, route.ReservationID, outcome, ref, "operator")
+				return ReconcileAwaitingSettlementUsage(ctx, cfg, route.ReservationID, outcome, ref, "operator", 0, 0, 0)
 			}
 			if err := reconcile(outcome, evidence); err == nil {
 				t.Fatal("could manually close active dispatch")

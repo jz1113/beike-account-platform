@@ -105,16 +105,16 @@ describe('presentAgentTurn', () => {
 
   it('formats skill and skill resource reads cleanly with a separator', () => {
     const [block] = presentAgentTurn([
-      call('skill', 'read_skill', '{"skill_id":"beike-prompt-extraction"}'),
-      result('skill', 'read_skill', '已读取技能 提示词反推专家'),
-      call('file', 'read_skill_file', '{"path":"assetDeconstruct/REVERSE_ENGINE_CORE_SPEC"}'),
-      result('file', 'read_skill_file', '已读取 assetDeconstruct/REVERSE_ENGINE_CORE_SPEC'),
+      call('skill', 'read_skill', '{"skill_id":"beike-character-three-view"}'),
+      result('skill', 'read_skill', '已读取技能 人物三视图'),
+      call('file', 'read_skill_file', '{"path":"references/style-profiles.md"}'),
+      result('file', 'read_skill_file', '已读取 references/style-profiles.md'),
     ]);
     if (block?.kind !== 'tools') throw new Error('expected a tool group');
     expect(block.group.summary).toBe('读取了技能、读取了技能资料');
     expect(block.group.lines.map((line) => line.text)).toEqual([
-      '已读取技能 提示词反推专家',
-      '已读取 assetDeconstruct/REVERSE_ENGINE_CORE_SPEC',
+      '已读取技能 人物三视图',
+      '已读取 references/style-profiles.md',
     ]);
     expect(block.group.lines.map((line) => line.details)).toEqual([[], []]);
   });

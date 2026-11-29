@@ -4,7 +4,7 @@ import React from 'react';
 
 const { Text } = Typography;
 
-export type KpiTone =
+type KpiTone =
   | 'blue'
   | 'amber'
   | 'indigo'
@@ -13,48 +13,17 @@ export type KpiTone =
   | 'red'
   | 'purple';
 
-const TONE_PALETTE: Record<
-  KpiTone,
-  { accent: string; softBg: string; pillText: string }
-> = {
-  blue: {
-    accent: '#2563eb',
-    softBg: 'rgba(37, 99, 235, 0.12)',
-    pillText: '#2563eb',
-  },
-  amber: {
-    accent: '#d97706',
-    softBg: 'rgba(217, 119, 6, 0.12)',
-    pillText: '#d97706',
-  },
-  indigo: {
-    accent: '#4f46e5',
-    softBg: 'rgba(79, 70, 229, 0.12)',
-    pillText: '#4f46e5',
-  },
-  cyan: {
-    accent: '#0891b2',
-    softBg: 'rgba(8, 145, 178, 0.12)',
-    pillText: '#0891b2',
-  },
-  green: {
-    accent: '#16a34a',
-    softBg: 'rgba(22, 163, 74, 0.12)',
-    pillText: '#16a34a',
-  },
-  red: {
-    accent: '#dc2626',
-    softBg: 'rgba(220, 38, 38, 0.12)',
-    pillText: '#dc2626',
-  },
-  purple: {
-    accent: '#7c3aed',
-    softBg: 'rgba(124, 58, 237, 0.12)',
-    pillText: '#7c3aed',
-  },
-};
+const TONE_COLORS = {
+  blue: 'blue',
+  amber: 'gold',
+  indigo: 'geekblue',
+  cyan: 'cyan',
+  green: 'green',
+  red: 'red',
+  purple: 'purple',
+} as const satisfies Record<KpiTone, string>;
 
-export interface KpiMetricCardProps {
+interface KpiMetricCardProps {
   title: React.ReactNode;
   value: string | number;
   suffixText?: string;
@@ -63,7 +32,7 @@ export interface KpiMetricCardProps {
   icon?: React.ReactNode;
   /** 0-100 百分比进度，传入后在主数值下方渲染 4px 细进度条 */
   percent?: number;
-  /** 主数值强调色，默认冷黑 #0f172a */
+  /** 主数值强调色，默认使用当前主题的标题色 */
   valueHighlight?: 'default' | 'positive' | 'warning' | 'danger';
   loading?: boolean;
   footerText?: React.ReactNode;
@@ -84,15 +53,15 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
   onClick,
 }) => {
   const { token } = theme.useToken();
-  const palette = TONE_PALETTE[tone];
+  const color = TONE_COLORS[tone];
   const valueColors: Record<
     NonNullable<KpiMetricCardProps['valueHighlight']>,
     string
   > = {
     default: token.colorTextHeading,
-    positive: token.colorSuccess,
-    warning: token.colorWarning,
-    danger: token.colorError,
+    positive: token.green8,
+    warning: token.gold9,
+    danger: token.red8,
   };
   const displayVal = typeof value === 'number' ? value.toLocaleString() : value;
   const clampedPercent =
@@ -144,8 +113,8 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
                 borderRadius: 6,
                 fontSize: 11.5,
                 fontWeight: 600,
-                backgroundColor: palette.softBg,
-                color: palette.pillText,
+                backgroundColor: token[`${color}1`],
+                color: token[`${color}9`],
                 fontVariantNumeric: 'tabular-nums',
                 whiteSpace: 'nowrap',
                 flexShrink: 0,
@@ -197,7 +166,7 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
                       height: '100%',
                       width: `${clampedPercent > 0 ? Math.max(clampedPercent, 2) : 0}%`,
                       borderRadius: 999,
-                      backgroundColor: palette.accent,
+                      backgroundColor: token[`${color}6`],
                       transition: 'width 0.25s ease',
                     }}
                   />
@@ -232,7 +201,7 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
           {onClick && (
             <span
               style={{
-                color: '#334155',
+                color: token.colorText,
                 fontWeight: 500,
                 flexShrink: 0,
                 display: 'inline-flex',
@@ -241,7 +210,9 @@ export const KpiMetricCard: React.FC<KpiMetricCardProps> = ({
               }}
             >
               <span>{actionLabel || '明细'}</span>
-              <RightOutlined style={{ fontSize: 10, color: '#64748b' }} />
+              <RightOutlined
+                style={{ fontSize: 10, color: token.colorTextSecondary }}
+              />
             </span>
           )}
         </Flex>

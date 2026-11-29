@@ -25,8 +25,10 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { QuarkGroup, UserProfile } from '@/services/novel/types';
+import { adminApi } from '@/services/manage/admin';
+import { governanceApi } from '@/services/manage/governance';
+import { quarkApi } from '@/services/manage/quark';
+import type { QuarkGroup, UserProfile } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   BIZ_SCOPE_ORDER,
@@ -126,8 +128,8 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
   );
 
   const { data: overview, isLoading: overviewLoading } = useQuery({
-    queryKey: ['admin-suppliers-overview'],
-    queryFn: () => novelApi.getAdminSuppliersOverview(),
+    queryKey: ['admin-suppliers-overview', 'members', currentUser?.userid],
+    queryFn: ({ signal }) => adminApi.getAdminSuppliersOverview(signal),
     enabled: isAdmin,
   });
 
@@ -135,9 +137,9 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
     queryKey: ['gov-members-quark'],
     queryFn: async () => {
       const [orgs, groups, members] = await Promise.all([
-        novelApi.listQuarkOrgs(),
-        novelApi.listQuarkGroups(),
-        novelApi.listQuarkOrgUsers(),
+        quarkApi.listQuarkOrgs(),
+        quarkApi.listQuarkGroups(),
+        quarkApi.listQuarkOrgUsers(),
       ]);
       return { orgs, groups, members };
     },
@@ -150,9 +152,9 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
       const results = await Promise.all(
         nonQuarkProjects.map(async (biz) => {
           const [orgs, groups, members] = await Promise.all([
-            novelApi.listBizSuppliers(biz),
-            novelApi.listBizGroups(biz),
-            novelApi.listBizSupplierUsers(biz),
+            governanceApi.listBizSuppliers(biz),
+            governanceApi.listBizGroups(biz),
+            governanceApi.listBizSupplierUsers(biz),
           ]);
           return { biz, orgs, groups, members };
         }),
@@ -455,7 +457,7 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
       align: 'center',
       render: (_, r) => (
         <Flex justify="center" align="center" gap={6} wrap>
-          <Text strong style={{ color: '#c2410c' }}>
+          <Text strong style={{ color: 'var(--ant-volcano-8)' }}>
             {r.orgName || `机构#${r.orgId}`}
           </Text>
           {r.groupName ? (
@@ -544,7 +546,7 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
             <Text
               style={{
                 fontSize: 12,
-                color: r.status === 1 ? '#16a34a' : '#94a3b8',
+                color: r.status === 1 ? 'var(--ant-green-8)' : 'var(--ant-color-text-secondary)',
               }}
             >
               {r.status === 1 ? '启用' : '停用'}
@@ -608,7 +610,7 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
                   await refreshAll();
                 }}
               >
-                <a style={{ color: '#ff4d4f' }}>删除</a>
+                <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
               </Popconfirm>
             )}
           </Flex>
@@ -746,7 +748,7 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
                 <Input
                   style={{ width: 175 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
                   placeholder="搜索姓名 / 登录号 / 机构"
                   value={userKeyword}
                   onChange={(e) => setUserKeyword(e.target.value)}

@@ -1,4 +1,3 @@
-import { imageCapabilities } from '@shared/domain/media/imageCapabilities';
 import { canonicalModelId,compareModelDisplayOrder } from '@shared/domain/models/modelCatalog';
 import { inferVendorId } from '@shared/domain/models/modelSorting';
 import type { CanvasNode } from './types';
@@ -63,13 +62,10 @@ export function assertStudioTextReferences(prompt:string):void {
   }
 }
 
-export function supportsCoverStyleReference(modelId: string) {
-  return (imageCapabilities(modelId).maxReferenceImages ?? 2) >= 2;
-}
 
 export function usesStudioDrawingRunner(settings: Record<string, unknown> | undefined): boolean {
   return Boolean(settings && (settings.beikeVideoWorkflow || settings.beikeStoryboardKeyframe ||
-    settings.beikeOmniReferenceImage || settings.beikeReferencePreparationRole || settings.beikeCompilerSource ||
+    settings.beikeOmniReferenceImage || settings.beikeReferencePreparationRole ||
     settings.beikeOperation || settings.beikeRequiredInputs));
 }
 
@@ -81,7 +77,6 @@ export interface StudioRequest {
   prompt: string;
   photographyPrompt?: string;
   refs: Array<string | {type:'image' | 'video' | 'audio'; url:string}>;
-  requiresCoverStyleReference?: boolean;
   imageQuality?: string;
   imageBackgroundMode?: NonNullable<CanvasNode['drawing']>['backgroundMode'];
   imageSize?: string;
@@ -89,7 +84,6 @@ export interface StudioRequest {
   duration?: number;
   resolution?: string;
   videoMode?: string;
-  optimizePrompt?: boolean;
   scriptOnly?: boolean;
   videoWorkflow?: 'w3-copy';
   audio?: boolean;

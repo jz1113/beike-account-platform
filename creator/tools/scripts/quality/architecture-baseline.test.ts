@@ -1,5 +1,9 @@
-import { expect, it } from 'vitest';
-import { checkBaselineSet, checkFileCaps } from './architecture-baseline.mjs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { expect, it, vi } from 'vitest';
+import { checkBaselineSet, checkFileCaps, readArchitectureBaseline } from './architecture-baseline.mjs';
 
 it('allows deleting exact obsolete exemptions', () => {
   const kept = new Set(['shared/a.ts -> store/a.ts']);
@@ -27,4 +31,25 @@ it('rejects new oversized files and upward changes to historical line caps', () 
     'size: remove stale exemption b.go',
     'size: baseline cannot add or raise the line cap for b.go',
   ]);
+});
+
+
+it('从 Git 子目录比较创作模块的历史基线', () => {
+  const root = mkdtempSync(join(tmpdir(), 'creator-git-baseline-'));
+  const mod = join(root, 'creator');
+  try {
+    mkdirSync(mod);
+    writeFileSync(join(root, 'baseline.json'), '[100]');
+    writeFileSync(join(mod, 'baseline.json'), '[1]');
+    execFileSync('git', ['init', '-q', root]);
+    execFileSync('git', ['add', '.'], { cwd: root });
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+      '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'fixture'], { cwd: root });
+    writeFileSync(join(mod, 'baseline.json'), '[2]');
+    vi.stubEnv('BEIKE_ARCHITECTURE_BASE_REF', 'HEAD');
+    expect(readArchitectureBaseline(mod, 'baseline.json')).toEqual({ previous: [1], current: [2] });
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

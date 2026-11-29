@@ -61,76 +61,24 @@ export function studioStoryboardRoleBlock(scene:StudioScene,targetId:string,medi
  return rows.length?`【素材职责】\n${rows.map(({token,role})=>`${token}：${role}`).join('\n')}\n【素材职责结束】`:'';
 }
 
-export function studioCompilerSource(scene:StudioScene,nodeId:string) {
-  const target=scene.nodes.find(n=>n.id===nodeId),declared=target&&compilerSettings(target).beikeCompilerSource;
-  const edges=scene.connections.filter(e=>e.to===nodeId);
-  const sources=edges.map(e=>scene.nodes.find(n=>n.id===e.from)).filter(n=>n&&compilerSettings(n).beikePromptCompiler===true);
-  if(sources.length>1)throw new Error('08只能连接一个07提示词优化节点');
-  if(declared && (!sources[0] || sources[0].id!==declared))throw new Error('07提示词优化节点已断开，请恢复连线并重新确认');
-  if(sources[0]) {
-    const images=new Set(scene.connections.filter(e=>e.to===sources[0]!.id).map(e=>e.from));
-    if(edges.some(e=>e.from!==sources[0]!.id && (!images.has(e.from)||!scene.nodes.some(n=>n.id===e.from&&(n.type==='gen-image'||n.type==='input-image'&&!['video','audio'].includes(String(compilerSettings(n).mediaType)))))))throw new Error('08参考素材须与07一致，请先将素材连接到07并重新优化确认');
-  }
-  return sources[0];
-}
-
-export function studioCompilerKey(node:StudioScene['nodes'][number],inputs:unknown) {
- const s=compilerSettings(node);
- return JSON.stringify({storyboardContract:s.beikeScriptOnly===true?1:undefined,inputs:stableCompilerInputs(inputs),model:s.model,duration:s.duration,audio:s.beikeVideoAudio,ratio:s.ratio,resolution:s.resolution,mode:s.beikeVideoMode});
-}
-
-/** Only cache-backed media can change URL without changing its identity. */
-function stableCompilerInputs(inputs:unknown):unknown {
- if(!inputs||typeof inputs!=='object'||!('refs' in inputs)||!Array.isArray(inputs.refs))return inputs;
- return {...inputs,refs:inputs.refs.map((ref:Record<string,unknown>)=>ref.assetId&&typeof ref.url==='string'&&/^(blob:|local-asset:)/.test(ref.url)?{...ref,url:`local-asset://${encodeURIComponent(String(ref.assetId))}`}:ref)};
-}
-
-export function studioCompilerKeyMatches(saved:unknown,node:StudioScene['nodes'][number],inputs:unknown):boolean {
- if(typeof saved!=='string')return false;
- try {
-  const previous=JSON.parse(saved);
-  const current=JSON.parse(studioCompilerKey(node,inputs));
-  if(previous.storyboardContract===1 && current.storyboardContract===1) {
-   return JSON.stringify(approvedStoryboardInputs(previous.inputs))===JSON.stringify(approvedStoryboardInputs(current.inputs));
-  }
-  return JSON.stringify({...previous,inputs:stableCompilerInputs(previous.inputs)})===JSON.stringify(current);
- }catch{return false;}
-}
-
-function approvedStoryboardInputs(inputs:unknown):unknown {
- const stable=stableCompilerInputs(inputs);
- if(!stable||typeof stable!=='object'||!('prompt' in stable)||typeof stable.prompt!=='string')return stable;
- // Changes to optimization instructions affect the next draft, not the saved generation text.
- return {...stable,prompt:stable.prompt.replace(/\n【07整理要求】\n[\s\S]*?\n【07整理要求结束】(?=\n|$)/,'')};
-}
-
-/** Use the compiler defaults until the user selects a route on 08. */
-export function inheritStudioCompiler(node:StudioScene['nodes'][number],scene:StudioScene) {
- const source=studioCompilerSource(scene,node.id);
- if(!source)return node;
- const s=compilerSettings(source),local=compilerSettings(node),override=local.beikeVideoModelOverride;
- return {...node,prompt:'',settings:{...local,model:override||s.model,duration:s.duration,ratio:override?local.ratio||s.ratio:s.ratio,resolution:override?local.resolution||s.resolution:s.resolution,beikeVideoAudio:s.beikeVideoAudio,beikeVideoMode:s.beikeVideoMode,beikeScriptOnly:false,beikeOptimizePrompt:false,inputItemOrder:s.inputItemOrder,inputImageOrder:s.inputImageOrder,beikeCompilerSource:source.id}};
-}
-
 const imageNode=(scene:StudioScene,id:string)=>{const n=scene.nodes.find(n=>n.id===id);return n&&(n.type==='gen-image'||n.type==='input-image'&&!['video','audio'].includes(String(compilerSettings(n).mediaType)));};
 
-/** Both visible inputs are the same ordered image set; changes on either end update its pair. */
-export function mirrorStudioCompilerConnections(scene:StudioScene,proposed=scene.connections) {
- let edges=[...proposed];
- for(const compiler of scene.nodes.filter(n=>compilerSettings(n).beikePromptCompiler)) {
-  const videos=scene.nodes.filter(n=>compilerSettings(n).beikeCompilerSource===compiler.id);
-  for(const video of videos) {
-   const targets=new Set([compiler.id,video.id]);
-   const old=scene.connections.filter(e=>targets.has(e.to)&&imageNode(scene,e.from));
-   const current=edges.filter(e=>targets.has(e.to)&&imageNode(scene,e.from));
-   const removed=new Set(old.filter(e=>!current.some(n=>n.from===e.from&&n.to===e.to)).map(e=>e.from));
-   const added=current.filter(e=>!old.some(n=>n.from===e.from&&n.to===e.to)).map(e=>e.from);
-   const ids=[...new Set([...current.filter(e=>e.to===compiler.id).map(e=>e.from),...added])].filter(id=>!removed.has(id)||added.includes(id));
-   edges=edges.filter(e=>!targets.has(e.to)||!imageNode(scene,e.from));
-   for(const to of [compiler.id,video.id])for(const from of ids)edges.push(current.find(e=>e.from===from&&e.to===to)||{id:`${from}-shared-${to}`,from,to});
+/** 迁移旧画布时，把原提示词节点的图片顺序还原到关联的视频节点。 */
+export function mirrorStudioCompilerConnections(scene: StudioScene) {
+  let edges = [...scene.connections];
+  for (const compiler of scene.nodes.filter(node => settingsOf(node).beikePromptCompiler)) {
+    const videos = scene.nodes.filter(node => settingsOf(node).beikeCompilerSource === compiler.id);
+    for (const video of videos) {
+      const targets = new Set([compiler.id, video.id]);
+      const current = edges.filter(edge => targets.has(edge.to) && imageNode(scene, edge.from));
+      const sources = new Set(current.filter(edge => edge.to === compiler.id).map(edge => edge.from));
+      edges = edges.filter(edge => !targets.has(edge.to) || !imageNode(scene, edge.from));
+      for (const to of targets) for (const from of sources) {
+        edges.push(current.find(edge => edge.from === from && edge.to === to) || { id: `${from}-shared-${to}`, from, to });
+      }
+    }
   }
- }
- return edges;
+  return edges;
 }
 
 export function restoreStudioReference(node:Node):Node {
@@ -208,7 +156,7 @@ export function disconnectStudioReference(scene: StudioScene, from: string, to: 
     else delete next.fromGroupNodeIds;
     return [next];
   });
-  return changed ? { ...scene, connections: mirrorStudioCompilerConnections(scene, connections) } : scene;
+  return changed ? { ...scene, connections } : scene;
 }
 
 export function canConnectStudioNodes(from:Node, to:Node, edges:Edge[] = [], inputType?:string):boolean|undefined {
@@ -235,17 +183,14 @@ export function canConnectStudioNodes(from:Node, to:Node, edges:Edge[] = [], inp
     seen.add(id);
     for (const target of downstream.get(id) ?? []) pending.push(target);
   }
-  if(settingsOf(to).beikeCompilerSource && from.id!==settingsOf(to).beikeCompilerSource&&!['gen-image','input-image'].includes(from.type))return false;
   const kind=studioNodeKind(from);
   const targetSettings=settingsOf(to);
   if(targetSettings.beikeWardrobeStage==='video') {
     return !inputType || inputType==='default'
       ? kind==='text'||isWardrobeVideoReference(from,to) : false;
   }
-  if (targetSettings.beikeCoverStage === 'layout') return kind === 'image' || kind === 'text';
   if(kind==='video'&&targetSettings.beikeTextResultRequired===true&&typeof targetSettings.beikeStoryboardSceneSourceId==='string')
     return from.id===targetSettings.beikeStoryboardSceneSourceId;
-  if(settingsOf(to).beikePromptCompiler===true&&settingsOf(to).beikeScriptOnly===false) return kind==='image'||kind==='text';
   if (!kind) return undefined;
   if (to.type==='gen-image') return kind==='image'||kind==='text';
   if (to.type==='gen-video' || to.type==='text-node' || to.type==='table-editor-node') return true;
@@ -258,7 +203,7 @@ export function canConnectStudioNodes(from:Node, to:Node, edges:Edge[] = [], inp
 }
 
 export function changeStudioConnection(scene:StudioScene, change:StudioConnectionChange):StudioScene {
-  if(change.kind==='remove') return {...scene,connections:mirrorStudioCompilerConnections(scene,scene.connections.filter(edge=>edge.id!==change.id))};
+  if(change.kind==='remove') return {...scene,connections:scene.connections.filter(edge=>edge.id!==change.id)};
   const from=scene.nodes.find(node=>node.id===change.from),to=scene.nodes.find(node=>node.id===change.to);
   if(!from||!to)throw new LocalizedServiceError({ key: 'canvasNodes.connectionValidation.missingNode' });
   const previous=change.kind==='reconnect'?scene.connections.find(edge=>edge.id===change.id):undefined;
@@ -272,7 +217,7 @@ export function changeStudioConnection(scene:StudioScene, change:StudioConnectio
   const edge:Edge={...previous,id:previous?.id || `conn-${crypto.randomUUID()}`,from:from.id,to:to.id};
   if (inputType === undefined) delete edge.inputType;
   for(const field of ['fromGroupId','fromGroupNodeIds','toGroupId','toGroupNodeIds']) delete edge[field];
-  return {...scene,connections:mirrorStudioCompilerConnections(scene,previous?scene.connections.map(item=>item===previous?edge:item):[...scene.connections,edge])};
+  return {...scene,connections:previous?scene.connections.map(item=>item===previous?edge:item):[...scene.connections,edge]};
 }
 
 /** Pointer and keyboard wiring use the same rules; retain untouched legacy edges. */
@@ -289,7 +234,7 @@ export function filterStudioConnections(scene:StudioScene, proposed:Edge[]):Edge
     const from=nodes.get(edge.from),to=nodes.get(edge.to);
     if(from && to && canConnectStudioNodes(from,to,accepted,edge.inputType as string|undefined)!==false){accepted.push(edge);ids.add(edge.id);}
   }
-  return mirrorStudioCompilerConnections(scene,proposed.filter(edge=>ids.has(edge.id)));
+  return proposed.filter(edge=>ids.has(edge.id));
 }
 
 export function studioNodeMedia(node:Node):{url:string;assetId?:string} {

@@ -76,53 +76,22 @@ func countLatestTurnImages(payload map[string]json.RawMessage) int {
 	return 0
 }
 
-type canvasWorkflowStagedBatch struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	SourceKind string `json:"sourceKind"`
-	Count      int    `json:"count"`
-	RatioMode  string `json:"ratioMode"`
-}
-
-type canvasWorkflowBatchSummary struct {
-	Name        string `json:"name"`
-	Total       int    `json:"total"`
-	Completed   int    `json:"completed"`
-	Failed      int    `json:"failed"`
-	Preflighted int    `json:"preflighted"`
-	Running     bool   `json:"running"`
-}
-
-type canvasWorkflowBatchRow struct {
-	Row    int    `json:"row"`
-	Title  string `json:"title"`
-	Ratio  string `json:"ratio"`
-	Status string `json:"status"`
-	Layout string `json:"layout,omitempty"`
-	Error  string `json:"error,omitempty"`
-}
-
 // canvasWorkflow 是画布内置工作流的就绪状态；模型与画幅由用户在界面选择，这里只读。
 type canvasWorkflow struct {
-	Kind        string                      `json:"kind"`
-	Ready       bool                        `json:"ready"`
-	Running     bool                        `json:"running"`
-	Ratio       string                      `json:"ratio,omitempty"`
-	HasProduct  bool                        `json:"hasProduct"`
-	HasStyle    bool                        `json:"hasStyle,omitempty"`
-	HasBrief    bool                        `json:"hasBrief,omitempty"`
-	CopyReady   bool                        `json:"copyReady,omitempty"`
-	SpokenReady bool                        `json:"spokenReady,omitempty"`
-	Title       string                      `json:"title,omitempty"`
-	Brief       string                      `json:"brief,omitempty"`
-	TextModel   string                      `json:"textModel,omitempty"`
-	ImageModel  string                      `json:"imageModel,omitempty"`
-	VideoModel  string                      `json:"videoModel,omitempty"`
-	SpeechModel string                      `json:"speechModel,omitempty"`
-	StagedBatch *canvasWorkflowStagedBatch  `json:"stagedBatch,omitempty"`
-	Batch       *canvasWorkflowBatchSummary `json:"batch,omitempty"`
-	BatchRows   []canvasWorkflowBatchRow    `json:"batchRows,omitempty"`
-	batchRows   []canvasWorkflowBatchRow
+	Kind        string `json:"kind"`
+	Ready       bool   `json:"ready"`
+	Running     bool   `json:"running"`
+	Ratio       string `json:"ratio,omitempty"`
+	HasProduct  bool   `json:"hasProduct"`
+	HasBrief    bool   `json:"hasBrief,omitempty"`
+	CopyReady   bool   `json:"copyReady,omitempty"`
+	SpokenReady bool   `json:"spokenReady,omitempty"`
+	Title       string `json:"title,omitempty"`
+	Brief       string `json:"brief,omitempty"`
+	TextModel   string `json:"textModel,omitempty"`
+	ImageModel  string `json:"imageModel,omitempty"`
+	VideoModel  string `json:"videoModel,omitempty"`
+	SpeechModel string `json:"speechModel,omitempty"`
 }
 
 func readCanvasTurnContext(client map[string]any, threadID string) *canvasTurnContext {
@@ -188,10 +157,6 @@ func readCanvasTurnContext(client map[string]any, threadID string) *canvasTurnCo
 
 func sanitizeCanvasWorkflow(flow *canvasWorkflow) *canvasWorkflow {
 	switch flow.Kind {
-	case "poster":
-		if flow.Ratio != "3:4" && flow.Ratio != "1:1" {
-			return nil
-		}
 	case "workshop", "sales":
 		flow.Ratio = trimRunes(flow.Ratio, 16)
 	default:
@@ -203,44 +168,6 @@ func sanitizeCanvasWorkflow(flow *canvasWorkflow) *canvasWorkflow {
 	flow.ImageModel = trimRunes(flow.ImageModel, 200)
 	flow.VideoModel = trimRunes(flow.VideoModel, 200)
 	flow.SpeechModel = trimRunes(flow.SpeechModel, 200)
-	if sb := flow.StagedBatch; sb != nil {
-		sb.ID = strings.TrimSpace(sb.ID)
-		if sb.ID == "" || len(sb.ID) > 255 || (sb.SourceKind != "folder" && sb.SourceKind != "spreadsheet") ||
-			sb.Count < 1 || sb.Count > 500 || (sb.RatioMode != "follow_sheet" && sb.RatioMode != "3:4" && sb.RatioMode != "4:3") {
-			flow.StagedBatch = nil
-		} else {
-			sb.Name = trimRunes(sb.Name, 200)
-		}
-	}
-	if b := flow.Batch; b != nil {
-		if b.Total < 1 || b.Total > 500 {
-			flow.Batch = nil
-		} else {
-			b.Name = trimRunes(b.Name, 200)
-			b.Completed = min(b.Total, max(0, b.Completed))
-			b.Failed = min(b.Total, max(0, b.Failed))
-			b.Preflighted = min(b.Total, max(0, b.Preflighted))
-		}
-	}
-	if len(flow.BatchRows) > 0 {
-		rows := make([]canvasWorkflowBatchRow, 0, min(len(flow.BatchRows), 500))
-		for _, row := range flow.BatchRows[:min(len(flow.BatchRows), 500)] {
-			if row.Row < 1 || row.Row > 500 || (row.Ratio != "3:4" && row.Ratio != "4:3") {
-				continue
-			}
-			switch row.Status {
-			case "pending", "preflighted", "generating", "completed", "failed":
-			default:
-				continue
-			}
-			row.Title = trimRunes(row.Title, 200)
-			row.Layout = trimRunes(row.Layout, 32)
-			row.Error = trimRunes(row.Error, 300)
-			rows = append(rows, row)
-		}
-		flow.batchRows = rows
-		flow.BatchRows = nil
-	}
 	return flow
 }
 
@@ -250,8 +177,6 @@ func (canvas *canvasTurnContext) modelNote() string {
 	note += "【首尾帧】用户要求用两张图作首尾帧时，提供一个 video 草稿，用 frameReferences.firstNodeId 和 frameReferences.lastNodeId 分别绑定本轮两张 mediaType 为 image 的引用。用户指定角色时按指定角色填写，否则按这两条 @ 在消息中的出现顺序。只有一张或指代不清时先问。提示词用‘首帧’与‘尾帧’描述中间运镜、动作和连续性，比例与时长写在正文里。清单需用户确认。\n"
 	if flow := canvas.Workflow; flow != nil {
 		switch flow.Kind {
-		case "poster":
-			note += "【封面工作流】workflow.kind=poster 表示商品封面工作流。用户要做封面、换标题、批量生成或重试失败项时调用 run_canvas_workflow，不用 prepare_canvas_drafts。原则上你只负责调度意图，绝不自己撰写封面提示词，提示词一律由工作流里的技能节点撰写后自动出图。单张(stage=single)：title 照用户原文（无字封面传空字符串），补充要求写进 note；若无商品图且 hasProduct=false 先请用户附商品图；仅在用户明确指定竖版或方图时填 ratio(3:4/1:1)。批量：当 workflow.stagedBatch 存在时，传 stage=batch_import_and_run（用户只要求先写词预检则传 batch_preflight）并填 stagedBatchId；若 sourceKind=spreadsheet，画幅严格跟随表格各行，严禁传 folderRatio；若 sourceKind=folder 且用户指定整批竖版或横版可传 folderRatio(3:4/4:3)。已有 workflow.batch 时可用 batch_generate 或 batch_retry_failed，排查失败明细调用 inspect_canvas_workflow。ready=false 或 running=true 时说明原因不调用。返回只表示已交给工作流，不要声称已生成成功。\n"
 		case "workshop":
 			note += "【商品图文工作流】workflow.kind=workshop 表示商品图文工作流。用户要求生成场景图、发布文案或整套图文时调用 run_canvas_workflow（stage 选 all / scene / copy），不用 prepare_canvas_drafts。你只整理用户提供的真实商品信息与要求写进 brief（本次补充要求可写 note），不要代写最终生图提示词；工作流会驱动「商品场景绘图提示词」「商品场景图生成」与「商品发布文案」节点依次执行。生成场景图需商品图（productImage 或 hasProduct=true）与商品信息（brief 或 hasBrief=true）。模型由用户在画布节点选择。返回只表示已交给工作流执行，不要声称已生成成功。\n"
 		case "sales":

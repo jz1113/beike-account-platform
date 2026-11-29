@@ -120,50 +120,28 @@ func TestCanvasAssistantValidatesExplicitVideoFrames(t *testing.T) {
 	}
 }
 
-func coverWorkflowClient(workflow map[string]any) map[string]any {
-	return map[string]any{"currentView": "canvas", "workspaceSnapshot": map[string]any{"projectId": "cover", "workflow": workflow}}
+func commerceWorkflowClient(workflow map[string]any) map[string]any {
+	return map[string]any{"currentView": "canvas", "workspaceSnapshot": map[string]any{"projectId": "commerce", "workflow": workflow}}
 }
 
-func TestCanvasWorkflowDispatchOnlyForwardsUserIntent(t *testing.T) {
-	ready := map[string]any{"kind": "poster", "ready": true, "running": false, "ratio": "3:4", "hasProduct": false, "hasStyle": false}
-	canvas := readCanvasTurnContext(coverWorkflowClient(ready), "asst-canvas:cover:session")
-	if canvas == nil || canvas.Workflow == nil || !strings.Contains(canvas.modelNote(), "run_canvas_workflow") {
-		t.Fatal("cover workflow status was not exposed to the model")
-	}
-	if result := canvas.runWorkflow(map[string]any{"title": "全新升级"}); !toolFailed(result) {
-		t.Fatalf("dispatched without any product image: %s", result)
-	}
-	if result := canvas.runWorkflow(map[string]any{"title": "全新升级", "productImage": 1.5}); !toolFailed(result) {
-		t.Fatalf("accepted a fractional image index: %s", result)
-	}
-	if result := canvas.runWorkflow(map[string]any{"title": "全新升级", "productImage": float64(1), "ratio": "16:9"}); !toolFailed(result) {
-		t.Fatalf("accepted an unsupported ratio: %s", result)
-	}
-	result := canvas.runWorkflow(map[string]any{"title": " 实力强悍 ", "note": "科技黑金", "productImage": float64(2), "ratio": "1:1"})
-	action := clientAction(result)
-	if action == nil || action["action"] != "run_canvas_workflow" || action["projectId"] != "cover" || action["title"] != "实力强悍" ||
-		action["note"] != "科技黑金" || action["ratio"] != "1:1" || action["productImage"] != float64(2) {
-		t.Fatalf("unexpected dispatch: %s", result)
-	}
-	if _, exists := action["prompt"]; exists {
-		t.Fatal("assistant must not supply its own cover prompt")
-	}
-	if again := canvas.runWorkflow(map[string]any{"title": "再来一张", "productImage": float64(1)}); clientAction(again) != nil {
-		t.Fatalf("dispatched twice in one turn: %s", again)
+func TestRetiredCoverWorkflowCannotDispatch(t *testing.T) {
+	canvas := readCanvasTurnContext(commerceWorkflowClient(map[string]any{"kind": "poster", "ready": true}), "asst-canvas:commerce:session")
+	if canvas.Workflow != nil || !toolFailed(canvas.runWorkflow(map[string]any{"stage": "single"})) {
+		t.Fatal("已退役的封面工作流不应进入本轮调度")
 	}
 }
 
 func TestCanvasWorkflowRejectsBusyUnreadyOrUnknownWorkflow(t *testing.T) {
 	for _, workflow := range []map[string]any{
-		{"kind": "poster", "ready": false, "running": false, "ratio": "3:4", "hasProduct": true, "hasStyle": false},
-		{"kind": "poster", "ready": true, "running": true, "ratio": "3:4", "hasProduct": true, "hasStyle": false},
+		{"kind": "workshop", "ready": false, "running": false, "ratio": "3:4", "hasProduct": true, "hasStyle": false},
+		{"kind": "workshop", "ready": true, "running": true, "ratio": "3:4", "hasProduct": true, "hasStyle": false},
 	} {
-		canvas := readCanvasTurnContext(coverWorkflowClient(workflow), "asst-canvas:cover:session")
+		canvas := readCanvasTurnContext(commerceWorkflowClient(workflow), "asst-canvas:commerce:session")
 		if result := canvas.runWorkflow(map[string]any{"title": "标题"}); !toolFailed(result) {
 			t.Fatalf("dispatched while workflow unavailable %v: %s", workflow, result)
 		}
 	}
-	unknown := readCanvasTurnContext(coverWorkflowClient(map[string]any{"kind": "video", "ready": true, "ratio": "3:4"}), "asst-canvas:cover:session")
+	unknown := readCanvasTurnContext(commerceWorkflowClient(map[string]any{"kind": "video", "ready": true, "ratio": "3:4"}), "asst-canvas:commerce:session")
 	if unknown.Workflow != nil || !toolFailed(unknown.runWorkflow(map[string]any{"title": "标题"})) {
 		t.Fatal("accepted an unknown workflow kind")
 	}
@@ -181,35 +159,10 @@ func TestCanvasWorkflowRejectsBusyUnreadyOrUnknownWorkflow(t *testing.T) {
 	}
 }
 
-func TestCanvasWorkflowBatchAndCommerceKinds(t *testing.T) {
-	sheetFlow := map[string]any{
-		"kind": "poster", "ready": true, "running": false, "ratio": "3:4", "hasProduct": false,
-		"stagedBatch": map[string]any{"id": "batch-sheet-1", "name": "秋季上新.xlsx", "sourceKind": "spreadsheet", "count": 12, "ratioMode": "follow_sheet"},
-		"batch":       map[string]any{"name": "上批.xlsx", "total": 4, "completed": 3, "failed": 1, "preflighted": 4, "running": false},
-		"batchRows": []map[string]any{
-			{"row": 1, "title": "第一款", "ratio": "3:4", "status": "completed", "layout": "PHONE-04"},
-			{"row": 2, "title": "第二款", "ratio": "4:3", "status": "failed", "error": "上游超时"},
-		},
-	}
-	canvas := readCanvasTurnContext(coverWorkflowClient(sheetFlow), "asst-canvas:cover:session")
-	if strings.Contains(canvas.modelNote(), "上游超时") {
-		t.Fatal("batchRows must not bloat modelNote system prompt")
-	}
-	inspected := canvas.inspectWorkflow(map[string]any{"status": "failed"})
-	if !strings.Contains(inspected, `"totalRows":1`) || !strings.Contains(inspected, "上游超时") {
-		t.Fatalf("expected failed row inspection, got: %s", inspected)
-	}
-	if result := canvas.runWorkflow(map[string]any{"stage": "batch_import_and_run", "folderRatio": "3:4"}); !toolFailed(result) {
-		t.Fatalf("spreadsheet batch must reject folderRatio override: %s", result)
-	}
-	dispatched := clientAction(canvas.runWorkflow(map[string]any{"note": "统一科技黑金风"}))
-	if dispatched == nil || dispatched["stage"] != "batch_import_and_run" || dispatched["stagedBatchId"] != "batch-sheet-1" || dispatched["note"] != "统一科技黑金风" {
-		t.Fatalf("unexpected spreadsheet batch dispatch: %v", dispatched)
-	}
-
-	workshop := readCanvasTurnContext(coverWorkflowClient(map[string]any{
+func TestCanvasWorkflowCommerceKinds(t *testing.T) {
+	workshop := readCanvasTurnContext(commerceWorkflowClient(map[string]any{
 		"kind": "workshop", "ready": true, "copyReady": true, "running": false, "hasProduct": false, "hasBrief": false,
-	}), "asst-canvas:cover:session")
+	}), "asst-canvas:commerce:session")
 	if !toolFailed(workshop.runWorkflow(map[string]any{"stage": "all", "brief": "新款机械键盘，三模热插拔"})) {
 		t.Fatal("workshop scene branch must require product image")
 	}
@@ -218,9 +171,9 @@ func TestCanvasWorkflowBatchAndCommerceKinds(t *testing.T) {
 		t.Fatalf("unexpected workshop copy dispatch: %v", copyAction)
 	}
 
-	sales := readCanvasTurnContext(coverWorkflowClient(map[string]any{
+	sales := readCanvasTurnContext(commerceWorkflowClient(map[string]any{
 		"kind": "sales", "ready": true, "spokenReady": true, "running": false, "hasProduct": true, "hasBrief": false,
-	}), "asst-canvas:cover:session")
+	}), "asst-canvas:commerce:session")
 	videoAction := clientAction(sales.runWorkflow(map[string]any{"brief": "便携咖啡机，5秒竖屏特写萃取油脂"}))
 	if videoAction == nil || videoAction["kind"] != "sales" || videoAction["stage"] != "video" || videoAction["brief"] != "便携咖啡机，5秒竖屏特写萃取油脂" {
 		t.Fatalf("unexpected sales video dispatch: %v", videoAction)

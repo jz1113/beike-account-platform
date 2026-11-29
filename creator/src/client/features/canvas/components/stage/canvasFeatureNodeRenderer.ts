@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react';
-import type { Translator } from '@client/shared/i18n';
 import type { CanvasStageNodeProps } from './CanvasStageNodeToolbar';
 
 type FeatureNodeProps = Pick<CanvasStageNodeProps,
@@ -7,7 +6,6 @@ type FeatureNodeProps = Pick<CanvasStageNodeProps,
   isCurrentDragging: boolean;
   audioPanelDismissed: boolean;
   drawingPanelDismissed: boolean;
-  t: Translator;
 };
 
 export type CanvasFeatureNodeRenderer = (phase: 'primary' | 'secondary', props: FeatureNodeProps) => ReactNode;

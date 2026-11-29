@@ -1,171 +1,19 @@
-import { studioChannels } from '@client/features/canvas/application/studioGeneration';
-import type { VideoPromptOptimization } from '@client/shared/agent/videoPromptOptimizer';
-import { selectedStoryboardPrompt } from '@client/shared/agent/videoPromptOutput';
 import { apiFetch } from '@client/shared/api/apiClient';
 import { invalidateGlobalAssetCache } from '@client/shared/api/assetLibraryCache';
 import { uploadStudioFile } from '@client/shared/api/uploadStudioFile';
 import { useModalDialog } from '@client/shared/hooks/useModalDialog';
 import { useI18n } from '@client/shared/i18n';
 import { describeServiceError,LocalizedServiceError,type ServiceMessage } from '@client/shared/i18n/serviceError';
-import { AssistantSkillCardIcon } from '@client/shared/icons/assistant/AssistantIcons';
 import { dataUrlToBlob,fetchMediaBlob } from '@client/shared/media/downloadMedia';
 import { saveToDownloadDir } from '@client/shared/media/saveDownload';
-import MarkdownBody from '@client/shared/ui/markdown/MarkdownBody';
-import { skillDisplayDescription } from '@shared/domain/assistant/skills/skillDisplay';
-import { resolveVideoPromptSkill } from '@shared/domain/assistant/skills/videoPromptSkills';
-import { X } from 'lucide-react';
-import { useCallback,useEffect,useId,useRef,useState,type PointerEvent } from 'react';
+import { useCallback,useEffect,useRef,useState,type PointerEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { compilerSettings } from "../../model/studioConnections";
-import { restoreStudioCompilerDraft, saveStudioCompilerApproval, saveStudioCompilerDraft, studioCompilerSkills, type StudioCompilerPreview } from "../../application/studioCompilerState";
-import { studioEdgeSources, studioNodeMedia } from "../../model/studioConnections";
-import { approveVideoPrompt, runStudioCompiler, type VideoPromptReview } from "../../application/studioPromptOperation";
+import { compilerSettings, studioEdgeSources, studioNodeMedia } from "../../model/studioConnections";
 import { extractStudioStoryboard, isStudioPersonCardSlot, maskStudioPersonCard, paintStudioPersonCardMasks, pendingStudioStoryboards, storyboardSourceChanged, storyboardSourceKey, studioStoryboardNode, studioStoryboardSheet, type StudioStoryboardFrame } from "../../application/studioStoryboard";
 import { wireStudioStoryboards } from "../../model/studioStoryboardWiring";
 import { studioNodeTaskId,type StudioTaskCommands } from "../../application/studioTaskState";
 import type { StudioScene } from '../../model/types';
 import { useCanvasStore } from '../../store/useCanvasStore';
-
-export function VideoPromptOptimizationDetails({ value, dark=false, historical=false, result=false }: { value?: VideoPromptOptimization; dark?: boolean; historical?: boolean; result?: boolean }) {
-  const {t}=useI18n();
-  if (!value) return null;
-  const skill=resolveVideoPromptSkill(value.skillId,value.videoModel,value.videoMode);
-  return <details className={`min-w-0 text-xs leading-6 ${dark?'text-stone-300':'text-slate-600 dark:text-stone-300'}`}>
-    <summary className="min-h-11 cursor-pointer rounded py-2 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:focus-visible:outline-neutral-400">{t(result?'videoSettings.review.usedForResult':historical?'videoSettings.review.historical':'videoSettings.review.viewDraft')} · {skill?.displayName || t('videoSettings.review.skill')}</summary>
-    <div className="mt-2 grid min-w-0 gap-2">
-      <a className="w-fit underline" href={value.sourceUrl} target="_blank" rel="noreferrer">{t(skill?.source?.kind==='community'?'videoSettings.review.community':'videoSettings.review.official')} · {value.revision}</a>
-      <p>{t('videoSettings.review.optimizationModel',{model:value.textModel})}</p>
-      <p>{t('videoSettings.review.original')}</p><p className="max-h-40 overflow-auto whitespace-pre-wrap break-words">{value.original}</p>
-      <p>{t(value.submitted?'videoSettings.review.submitted':'videoSettings.review.draft')}</p><p className="max-h-60 overflow-auto whitespace-pre-wrap break-words">{value.submitted ?? value.draft ?? value.optimized}</p>
-    </div>
-  </details>;
-}
-
-export function VideoPromptSkillDetails({skillId,model,onClose}:{skillId:string;model?:string;onClose:()=>void}) {
-  const {t}=useI18n();
-  const skill=resolveVideoPromptSkill(skillId,model),titleId=useId();
-  const dialog=useModalDialog(true,onClose);
-  if(!skill)return null;
-  return createPortal(<div className="pointer-events-auto fixed inset-0 z-[220] grid place-items-center bg-black/60 p-3 backdrop-blur-sm" onPointerDown={event=>event.stopPropagation()} onMouseDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()}>
-    <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="flex max-h-[90dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white text-slate-800 shadow-xl dark:border-white/15 dark:bg-[#202023] dark:text-stone-100">
-      <header className="flex items-center gap-3 border-b border-slate-200 p-5 dark:border-white/10">
-        <AssistantSkillCardIcon skill={skill}/><div className="min-w-0 flex-1"><h2 id={titleId} className="font-semibold">{skill.displayName || skill.name}</h2><p className="mt-1 text-xs text-slate-500 dark:text-stone-400">{t('videoSettings.review.skill')} · {skill.author}</p></div>
-        <button type="button" aria-label={t('common.close')} onClick={onClose} className="grid h-11 w-11 shrink-0 place-items-center rounded-lg hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:focus-visible:outline-neutral-400 dark:hover:bg-white/10"><X aria-hidden="true" className="h-5 w-5"/></button>
-      </header>
-      <div className="min-h-0 space-y-5 overflow-auto p-5 text-sm leading-7">
-        <p>{skillDisplayDescription(skill)}</p>
-        {skill.usageGuide && <MarkdownBody content={skill.usageGuide}/>}
-        <div className="border-t border-slate-200 pt-3 text-xs text-slate-500 dark:border-white/10 dark:text-stone-400">
-          <p>{t('videoSettings.review.skillIdentity',{id:skill.id,version:skill.version || skill.source?.revision || '—'})}</p>
-          {skill.source && <a href={skill.source.url} target="_blank" rel="noreferrer" className="inline-block py-2 underline focus-visible:outline-2 focus-visible:outline-neutral-500 dark:focus-visible:outline-neutral-400">{t(skill.source.kind==='official'?'videoSettings.review.official':'videoSettings.review.community')}</a>}
-        </div>
-      </div>
-    </div>
-  </div>,document.body);
-}
-
-export function VideoPromptSkillBadge({skillId,label,model}:{skillId?:string;label:string;model?:string}) {
-  const {t}=useI18n();
-  const [open,setOpen]=useState(false),skill=skillId?resolveVideoPromptSkill(skillId,model):undefined;
-  if(!label)return null;
-  if(!skill)return <span className="text-xs text-slate-600 dark:text-stone-300">{label}</span>;
-  return <>
-    <button type="button" aria-label={t('videoSettings.review.skillAbout',{name:skill.displayName || skill.name})} aria-haspopup="dialog" onPointerDown={event=>event.stopPropagation()} onMouseDown={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()} onClick={event=>{event.stopPropagation();setOpen(true);}} className="pointer-events-auto inline-flex min-h-9 max-w-full items-center gap-2 rounded-lg border border-slate-200 bg-white px-2 py-1 text-left text-xs text-slate-700 hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-neutral-500 dark:focus-visible:outline-neutral-400 dark:border-white/15 dark:bg-[#202023] dark:text-stone-200 dark:hover:bg-white/10">
-      <AssistantSkillCardIcon skill={skill} className="!h-6 !w-6 !rounded-md !p-0.5"/><span className="min-w-0 break-words">{label}</span>
-    </button>
-    {open && <VideoPromptSkillDetails skillId={skill.id} model={model} onClose={()=>setOpen(false)}/>}
-  </>;
-}
-
-export function VideoPromptReviewDialog({ review }: { review: VideoPromptReview }) {
-  const {t}=useI18n();
-  const [prompt,setPrompt]=useState(review.optimization.draft ?? review.optimization.optimized);
-  const titleId=useId();
-  const submitted=useRef(false);
-  const [saving,setSaving]=useState(false),[error,setError]=useState<ServiceMessage>();
-  const confirm=async()=>{
-    if(submitted.current)return;submitted.current=true;setSaving(true);setError(undefined);
-    try {
-      const approved=review.optimization.compiler?prompt:approveVideoPrompt(review.optimization,prompt)!.submitted;
-      await review.confirm(approved);
-    }
-    catch(cause){submitted.current=false;setError(describeServiceError(cause,'videoSettings.review.confirmFailed'));}
-    finally{setSaving(false);}
-  };
-  const dialog=useModalDialog(true,()=>{if(!submitted.current)review.cancel();},{initialFocusSelector:'textarea'});
-  const skill=resolveVideoPromptSkill(review.optimization.skillId,review.optimization.videoModel,review.optimization.videoMode);
-  const storyboard=review.optimization.operationInput&&selectedStoryboardPrompt(review.optimization.operationInput);
-  return createPortal(<div onPointerDown={event=>event.stopPropagation()} onMouseDown={event=>event.stopPropagation()} onClick={event=>event.stopPropagation()} onKeyDown={event=>event.stopPropagation()} className="pointer-events-auto fixed inset-0 z-[200] grid place-items-center bg-black/60 p-3 backdrop-blur-sm">
-    <section ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby={titleId} className="flex max-h-[92dvh] w-full max-w-3xl flex-col gap-4 overflow-auto rounded-2xl border border-slate-200 bg-white p-5 text-slate-800 shadow-xl dark:border-white/15 dark:bg-[#202023] dark:text-stone-100">
-      <header className="flex items-start gap-3"><AssistantSkillCardIcon skill={skill}/><div className="min-w-0">
-        <h2 id={titleId} className="font-semibold">{t('videoSettings.review.review')}</h2>
-        <p className="mt-1 break-words text-xs text-slate-500 dark:text-stone-300">{t('videoSettings.review.reviewSkill',{name:skill?.displayName || review.optimization.skillId,id:review.optimization.skillId})}</p>
-        <p className="mt-1 break-all text-xs text-slate-500 dark:text-stone-400">{t('videoSettings.review.reviewVersion',{version:review.optimization.revision,model:review.optimization.textModel})}</p>
-      </div></header>
-      <p className="text-sm text-slate-600 dark:text-stone-300">{t(review.saveOnly?'videoSettings.review.reviewSave':review.optimization.compiler?'videoSettings.review.reviewCompiler':'videoSettings.review.reviewGenerate')}</p>
-      <details className="text-xs leading-6 text-slate-500 dark:text-stone-400"><summary className="w-fit cursor-pointer">{t('videoSettings.review.viewOriginal')}</summary><p className="mt-2 max-h-40 overflow-auto whitespace-pre-wrap break-words">{review.optimization.original}</p></details>
-      {storyboard&&<p className="text-sm text-slate-600 dark:text-stone-300">{t('videoSettings.review.editStoryboard')}</p>}
-      <label className="grid min-h-0 gap-2 text-sm">{t('videoSettings.review.editOptimized')}
-        <textarea aria-label={t('videoSettings.review.optimized')} value={prompt} disabled={saving} maxLength={20000} onChange={event=>{
-          const draft=event.target.value;
-          setPrompt(draft);
-          void (async()=>{try{await review.onDraft?.(draft);setError(undefined);}catch(cause){setError(describeServiceError(cause,'videoSettings.review.draftFailed'));}})();
-        }} className="min-h-64 w-full resize-y rounded-xl border border-slate-300 bg-slate-50 p-3 text-sm leading-7 outline-none focus:border-neutral-500 focus:ring-2 focus:ring-neutral-500/25 dark:focus:border-neutral-400 dark:focus:ring-white/20 dark:border-white/20 dark:bg-black/20"/>
-      </label>
-      {review.photography&&<details open className="text-xs leading-6 text-slate-600 dark:text-stone-300">
-        <summary className="cursor-pointer font-semibold">{t('canvasFields.photography.title')}</summary>
-        <p>{t('canvasFields.photography.reviewHint')}</p>
-        <p className="whitespace-pre-wrap break-words">{review.photography.split('\n').slice(1).join('\n')}</p>
-      </details>}
-      {review.optimization.warning&&<p role="status" className="text-sm">{t('videoSettings.review.restored')}</p>}
-      {error&&<p role="alert" className="text-sm text-red-500">{t(error.key,error.params)}</p>}
-      <footer className="flex flex-wrap justify-end gap-3">
-        <button type="button" className="min-h-11 rounded-xl border border-slate-300 px-4 text-sm dark:border-white/20" disabled={saving} onClick={review.cancel}>{t(review.saveOnly?'common.cancel':'videoSettings.review.cancelGeneration')}</button>
-        <button type="button" disabled={saving||!prompt.trim()} className="min-h-11 rounded-xl bg-slate-900 px-5 text-sm text-white disabled:opacity-40 dark:bg-white dark:text-slate-900" onClick={()=>void confirm()}>{t(saving?'videoSettings.review.confirming':review.saveOnly?'videoSettings.review.saveDraft':review.optimization.compiler?'videoSettings.review.saveCompiler':'videoSettings.review.confirmGenerate')}</button>
-      </footer>
-    </section>
-  </div>,document.body);
-}
-
-export function StudioPromptCompilerDialog({projectId,nodeId,commands,onSave,onClose,textModel,onReview}:{projectId:string;nodeId:string;textModel?:string;commands:StudioTaskCommands;onSave:(scene:StudioScene)=>Promise<void>;onClose:(approved?:boolean)=>void;onReview?:(review:VideoPromptReview)=>void}) {
- const initial=commands.read().nodes.find(n=>n.id===nodeId)!;
- const initialSettings=compilerSettings(initial);
- const optimizer=String(textModel||initialSettings.textNodeChatModel||'');
- const selectedOptimizer=studioChannels().find(c=>c.kind==='chat'&&c.id===optimizer);
- const model=String(initialSettings.model||'');
- const channel=studioCompilerSkills().find(c=>c.id===model);
- const [preview,setPreview]=useState<StudioCompilerPreview|null>(()=>{
-  const cached=restoreStudioCompilerDraft(commands.read(),nodeId);
-  return cached&&(!optimizer||selectedOptimizer?.route===cached.value.textModel)&&channel?.modelId===cached.input.model?cached:null;
- });
- const run=useRef(async(controller:AbortController)=>{
-  try {
-   const result=await runStudioCompiler({projectId,nodeId,commands,onSave,textModel,signal:controller.signal});
-   if(!controller.signal.aborted)setPreview(result);
-  }catch(e){
-   if(!controller.signal.aborted){
-    const node=commands.read().nodes.find(n=>n.id===nodeId);
-    if(node)commands.update(nodeId,studioNodeTaskId(node),{errorMsg:e instanceof Error?e.message:'提示词优化失败'});
-    onClose();
-   }
-  }
- });
- useEffect(()=>{
-  if(preview)return;
-  const controller=new AbortController();
-  queueMicrotask(()=>{if(!controller.signal.aborted)void run.current(controller);});
-  return ()=>controller.abort();
- },[preview]);
- if(preview){
-  const review:VideoPromptReview={id:nodeId,optimization:preview.value,onDraft:draft=>saveStudioCompilerDraft(commands,nodeId,preview,draft,onSave),cancel:()=>onClose(),confirm:async edited=>{
-   await saveStudioCompilerApproval({commands,nodeId,key:preview.key,input:preview.input,optimization:preview.value,edited,save:onSave});
-   onClose(true);
-  }};
-  onReview?.(review);
-  return <VideoPromptReviewDialog review={review}/>;
- }
- return null;
-}
 
 export function StudioStoryboardTools({commands:directCommands,onSave}:{commands:StudioTaskCommands;onSave:(scene:StudioScene)=>Promise<void>}) {
  const {t}=useI18n();
@@ -186,8 +34,7 @@ export function StudioStoryboardTools({commands:directCommands,onSave}:{commands
     const sourceKey=storyboardSourceKey(source);seen.set(id,sourceKey);
     const pagesBefore=c.read().nodes.filter(n=>compilerSettings(n).beikeStoryboardSourceId===id);
     if(storyboardSourceChanged(pagesBefore,sourceKey,previousKey)){const analysis=c.read().nodes.find(n=>n.id===id.replace(/-source$/,'-analysis'));if(analysis)c.update(analysis.id,typeof analysis.beikeTaskId==='string'?analysis.beikeTaskId:undefined,{settings:{beikeSourceVideoChangedAt:Date.now()}});}
-    const owner=c.read().nodes.find(n=>n.id===id.replace(/-source$/,'-video')),compilerId=owner&&compilerSettings(owner).beikeCompilerSource;
-    for(const node of c.read().nodes){const s=compilerSettings(node);if(s.beikeStoryboardSourceId===id)c.update(node.id,typeof node.beikeTaskId==='string'?node.beikeTaskId:undefined,{settings:{beikeStoryboardActive:false}});if(s.beikePromptCompiler&&node.id===compilerId)c.update(node.id,typeof node.beikeTaskId==='string'?node.beikeTaskId:undefined,{settings:{beikeCompilerApproved:undefined,beikeCompilerInputKey:undefined}});}
+    for (const page of pagesBefore) c.update(page.id, studioNodeTaskId(page), { settings: { beikeStoryboardActive: false } });
     await saveRef.current(c.read());
     const items=await extractStudioStoryboard(studioNodeMedia(source).url,(n,total)=>setStatus({key:'videoSettings.storyboard.extracting',params:{done:n,total}}),controller.signal);
     const pages=await Promise.all(Array.from({length:Math.ceil(items.length/16)},(_,page)=>studioStoryboardSheet(items.slice(page*16,page*16+16))));
@@ -246,7 +93,7 @@ export function StudioStoryboardTools({commands:directCommands,onSave}:{commands
   const checked = new Map<string,string>();
   const controller = new AbortController();
   const hasActiveWork = (scene: StudioScene) => scene.nodes.some(node =>
-   node.isGenerating || node.beikeCompilerRunning || compilerSettings(node).textNodeIsAnalyzing);
+   node.isGenerating || compilerSettings(node).textNodeIsAnalyzing);
   let busy = false;
   const scan = async () => {
    if (busy || controller.signal.aborted) return;
@@ -360,7 +207,7 @@ function ReferenceMaskDialog({nodeId,person,commands,onSave,onClose}:{
     const scene=c.read(),node=scene.nodes.find(item=>item.id===nodeId);
     if(!node||studioNodeMedia(node).url!==expected||compilerSettings(node).beikeStoryboardActive===false||compilerSettings(node).beikeLayerLocked)
      throw new LocalizedServiceError({key:'videoSettings.storyboard.maskChanged'});
-    if(scene.nodes.some(item=>item.isGenerating||compilerSettings(item).textNodeIsAnalyzing||item.beikeCompilerRunning))
+    if(scene.nodes.some(item=>item.isGenerating||compilerSettings(item).textNodeIsAnalyzing))
      throw new LocalizedServiceError({key:'videoSettings.storyboard.maskWait'});
     return {scene,node};
    };
@@ -435,7 +282,6 @@ function StudioStoryboardDialog({sourceId,commands,onSave,onClose}:{sourceId:str
    const url=await uploadStudioFile(new File([dataUrlToBlob(item.dataUrl)],'source-scene-frame.jpg',{type:'image/jpeg'}),'canvas-scenes',controller.current.signal);
    const prompt=`以本次提供的原片${item.time}秒抽帧为场景与摄影依据，制作一个相似风格的真实无人空场景。移除原片人物、人体、猫等可移动主体及原服装，不复制字幕水印；根据可见墙面、门窗、家具和地面连续性合理补全遮挡区域，不声称还原了不可见区域。保持原片可辨的空间布局、机位、透视、日光方向、阴影边界、明暗反差和色彩质感，不改成均匀棚拍。保留目标人物可站立、坐下或蹲下的空间，后续整合以此图为场景依据，不混入旧白墙或商品红背景。单张完整写实场景，不拼图。`;
    c.update(target.id,undefined,{settings:{beikeSceneFrameUrl:url,beikeSceneFrameTime:item.time,beikeSceneSourceMode:'original-frame',beikeSavedSceneAssetId:undefined,beikeSceneFramePrompt:prompt}});
-   for(const node of scene.nodes)if(compilerSettings(node).beikePromptCompiler)c.update(node.id,undefined,{settings:{beikeCompilerApproved:undefined,beikeCompilerInputKey:undefined}});
    const analysis=scene.nodes.find(n=>n.id.endsWith('-analysis'));
    if(analysis){const s=compilerSettings(analysis),base=String(s.textNodeDraftPrompt||analysis.prompt||'').replace(/\n【场景来源选择】[\s\S]*?【场景来源选择结束】/g,'');c.update(analysis.id,undefined,{prompt:base,settings:{textNodeDraftPrompt:base+`\n【场景来源选择】目标场景改为原片${item.time}秒抽帧重建的真实场景，保留原片对应空间与光影；旧上传背景仅作备用，不作为目标依据。先按此场景重做分析，不沿用旧白墙描述。【场景来源选择结束】`}});}
    await onSave(c.read());setSaved(false);setStatus({key:'videoSettings.storyboard.selected',params:{time:item.time}});

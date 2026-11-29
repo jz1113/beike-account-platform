@@ -1,14 +1,7 @@
 import { useI18n } from '@client/shared/i18n';
 import { useRef, useState } from 'react';
 import { Bot, Cloud, Cpu, Globe, RotateCcw, Server, Sparkles, Upload, Zap } from 'lucide-react';
-import comflyLogo from '@client/assets/provider-logos/comfly.png';
-import falLogo from '@client/assets/provider-logos/fal.png';
-import metasoLogo from '@client/assets/provider-logos/metaso.png';
-import moarkLogo from '@client/assets/provider-logos/moark.png';
-import openAILogo from '@client/assets/provider-logos/openai.svg';
-import qwenLogo from '@client/assets/provider-logos/qwen.svg';
-import sandAILogo from '@client/assets/provider-logos/sandai.svg';
-import soonStudioLogo from '@client/assets/provider-logos/soonstudio.png';
+import { providerLogos } from '@client/shared/models/providerBrands';
 import { type ApiProvider, type ConnectionTestRecord } from '../../model/apiProviders';
 import { DeepSeekLogo, OneBoundLogo } from '@client/shared/icons/brands/BrandIcons';
 import { ModelIcon } from '@client/shared/ui/ModelIcons';
@@ -24,24 +17,6 @@ const BUILTIN_AVATAR_CHOICES = [
 
 type AvatarProvider = Pick<ApiProvider, 'id' | 'name' | 'iconType' | 'avatarUrl' | 'builtinAvatar'> & { baseUrl?: string };
 const AVATAR_FRAME = 'inline-flex shrink-0 items-center justify-center overflow-hidden border border-slate-200 bg-white dark:border-white/10';
-
-const providerLogos: ReadonlyArray<{
-  id: string;
-  iconType: string;
-  alt: string;
-  src: string;
-  hint: RegExp;
-  padded?: boolean;
-}> = [
-  { id: 'fal_official', iconType: 'fal', alt: 'Fal', src: falLogo, hint: /\bfal\b|fal\.run|fal\.ai/ },
-  { id: 'comfly_gateway', iconType: 'comfly', alt: 'Comfly', src: comflyLogo, hint: /\bcomfly\b/, padded: true },
-  { id: 'soonstudio', iconType: 'soonstudio', alt: 'SoonStudio', src: soonStudioLogo, hint: /soon\s*studio/ },
-  { id: 'openai_official', iconType: 'openai', alt: 'OpenAI', src: openAILogo, hint: /\bopenai\b/ },
-  { id: 'qianwen_platform', iconType: 'qwen', alt: 'Qwen', src: qwenLogo, hint: /qianwenai\.com/ },
-  { id: 'moark', iconType: 'moark', alt: 'Moark', src: moarkLogo, hint: /\bmoark\b|模力方舟/ },
-  { id: 'mita', iconType: 'mita', alt: 'MetaSo', src: metasoLogo, hint: /\bmetaso\b|秘塔/ },
-  { id: 'sandai', iconType: 'sandai', alt: 'Sand AI', src: sandAILogo, hint: /\bsand\s*ai\b|\bsand\.ai\b/, padded: true },
-];
 
 async function readProviderAvatar(file: File): Promise<string> {
   const bitmap = await createImageBitmap(file);

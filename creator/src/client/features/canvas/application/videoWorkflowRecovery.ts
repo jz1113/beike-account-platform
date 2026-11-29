@@ -2,10 +2,9 @@ import { canvasChatRequest, studioChannels } from '@client/features/canvas/appli
 import { getGatewayClientBaseUrl } from '@client/shared/api/gatewayClient';
 import { videoDurationOptions, videoModes } from '@shared/domain/media/videoCapabilities';
 import { compilerSettings } from '../model/studioConnections';
-import { studioCompilerParameters } from './studioCompilerState';
+import { studioVideoSettings } from './studioVideoSettings';
 import { omniCopyReferenceInputs, omniCopyVideoInputs } from './studioConnections';
 import { readCanvasTextOperation,requestCanvasText,type CanvasTextContext } from './canvasTextRequest';
-import { coverLayoutId,formatCoverSkillReply,isCurrentCoverTextOperation,validateCoverPromptFormat,type CoverDraftInputs } from "../model/coverBatch";
 import { studioNodeTaskId,type StudioTaskCommands } from './studioTaskState';
 import type { StudioScene } from "../model/types";
 
@@ -40,7 +39,7 @@ export function storyboardAnalysisInstruction(scene: StudioScene, nodeId: string
   if (!channel) throw new Error('请先在07选择支持全能参考的视频模型，再运行05');
   const base = getGatewayClientBaseUrl(channel.route);
   if (!videoModes(channel.modelId, base).some(mode => mode.id === 'omni')) throw new Error('07当前模型不支持全能参考，请更换后再运行05');
-  const { resolution } = studioCompilerParameters(target);
+  const resolution = studioVideoSettings({ ...target, type: 'gen-video' })?.selectedResolution || String(settings.resolution || '480P');
   const duration = Number(String(settings.duration || '15s').trim().replace(/(?:s|秒)$/, ''));
   if (!videoDurationOptions(channel.modelId, resolution, 'omni', base).includes(duration)) {
     throw new Error(`07所选视频模型在${resolution}全能参考下不支持${duration}秒，请调整07时长或模型后再运行05`);
@@ -79,7 +78,7 @@ export function recoverStudioTextNode(projectId:string,node:StudioScene['nodes']
     const unknown=saved?.status==='pending' || node.beikeTextRecoveryRequired || nodeSettings.textNodeIsAnalyzing;
     if(!unknown)return node;
     return {...node,beikeTextOperationId:saved?.id || node.beikeTextOperationId,beikeTextRecoveryRequired:true,
-      settings:{...nodeSettings,textNodeIsAnalyzing:false,beikeTextRunError:nodeSettings.beikeCoverPromptWriter === true ? '封面提示词结果待核对，可查询原请求回执' : '上次文本或05分析结果待核对，再次运行将查询原回执，不会重新调用模型'}};
+      settings:{...nodeSettings,textNodeIsAnalyzing:false,beikeTextRunError:'上次文本或05分析结果待核对，再次运行将查询原回执，不会重新调用模型'}};
   } catch {
     return {...node,beikeTextRecoveryRequired:true,settings:{...nodeSettings,textNodeIsAnalyzing:false,beikeTextRunError:'原文本记录暂不可读，请恢复存储后查询，不会重新提交'}};
   }
@@ -127,8 +126,7 @@ export async function recoverStudioTextRun(
   const operationId=saved?.id || (typeof node.beikeTextOperationId==='string'?node.beikeTextOperationId:undefined);
   const data=await requestCanvasText(()=>{throw new Error('恢复不提交新请求')},{projectId,nodeId,runId:crypto.randomUUID(),
     previousOperationId:operationId,recoveryOnly:true, exactReceipt:isStoryboard,
-    acceptSettledIncomplete: Boolean((node.settings as Record<string, unknown> | undefined)?.beikeBatchCoverWriter ||
-      (node.settings as Record<string, unknown> | undefined)?.beikeTextResultRequired)},signal).catch(async error=>{
+    acceptSettledIncomplete: isStoryboard},signal).catch(async error=>{
     if(error instanceof Error && ('submissionRejected' in error || 'submissionSettled' in error || 'unconfirmedFinal' in error)) {
       const current=commands.read().nodes.find(row=>row.id===nodeId);
       if(current && current.beikeTextOperationId===node.beikeTextOperationId &&
@@ -149,55 +147,20 @@ export async function recoverStudioTextRun(
   if(!current || current.beikeTextOperationId!==node.beikeTextOperationId || (current.settings as Record<string,unknown>|undefined)?.text!==originalText)throw new Error('文本已修改，原回执未覆盖新内容');
   const writer = current.settings as Record<string, unknown> | undefined;
   if (writer?.beikeLayerLocked === true) throw new Error('节点已锁定，原回执仍可查询');
-  const coverWriter = writer?.beikeBatchCoverWriter === true;
-  const draft = writer?.beikeCoverDraftRequest as Partial<CoverDraftInputs> | undefined;
-  if (coverWriter && !isCurrentCoverTextOperation(operationId)) {
+  try { validateStoryboardAnalysis(commands.read(), nodeId, text); }
+  catch (error) {
+    const message = error instanceof Error ? error.message : '05 分镜输出不完整';
     commands.update(nodeId, studioNodeTaskId(current), {
-      beikeTextOperationId: operationId,
-      beikeTextRecoveryRequired: false,
-      settings: { textNodeIsAnalyzing: false },
+      beikeTextRecoveryRequired: false, errorMsg: message,
+      settings: { textNodeIsAnalyzing: false, beikeTextRunError: message },
     });
     await save(commands.read());
-    throw new Error('旧版提示词回执已核对，请重新执行以使用新版素材');
-  }
-  let recovered = text;
-  if (!coverWriter) {
-    try { validateStoryboardAnalysis(commands.read(), nodeId, text); }
-    catch (error) {
-      const message = error instanceof Error ? error.message : '05 分镜输出不完整';
-      commands.update(nodeId, studioNodeTaskId(current), {
-        beikeTextRecoveryRequired: false, errorMsg: message,
-        settings: { textNodeIsAnalyzing: false, beikeTextRunError: message },
-      });
-      await save(commands.read());
-      throw error;
-    }
-  }
-  if (coverWriter) {
-    try {
-      if (!draft?.sourceUrl || typeof draft.offset !== 'number') throw new Error('原回执缺少商品图或轮换信息，请重新撰写');
-      recovered = formatCoverSkillReply(text, draft.exactTitle, {
-        offset: draft.offset, used: draft.used, title: draft.exactTitle ?? draft.title, ratio: draft.ratio,
-      });
-      validateCoverPromptFormat(recovered, draft.exactTitle, true);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : '原提示词回执不符合版式要求';
-      commands.update(nodeId, studioNodeTaskId(current), {
-        beikeTextRecoveryRequired: false,
-        errorMsg: message,
-        settings: { textNodeIsAnalyzing: false, beikeTextRunError: message },
-      });
-      await save(commands.read());
-      throw error;
-    }
+    throw error;
   }
   commands.update(nodeId,studioNodeTaskId(current),{
     errorMsg: undefined, isGenerating: false,
-    content: recovered, beikeTextOperationId: operationId, beikeTextRecoveryRequired: false,
-    settings:{text: recovered, textNodeDisplayText: recovered, beikeTextHtml: undefined, error: undefined, isGenerating: false, ...(coverWriter ? {
-      beikeCoverSourceUrl: draft?.sourceUrl,
-      beikeBatchCoverLayout: coverLayoutId(recovered),
-    } : {}),
+    content: text, beikeTextOperationId: operationId, beikeTextRecoveryRequired: false,
+    settings:{text, textNodeDisplayText: text, beikeTextHtml: undefined, error: undefined, isGenerating: false,
       aiGenerated:true,_chatCompletedAt:typeof writer?.beikeWardrobeAnalysisStartedAt==='number'?writer.beikeWardrobeAnalysisStartedAt:Date.now(),
       textNodeIsAnalyzing:false,beikeTextRunError:undefined}});
   await save(commands.read());return true;

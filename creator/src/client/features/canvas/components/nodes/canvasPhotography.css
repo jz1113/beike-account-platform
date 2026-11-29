@@ -302,15 +302,6 @@
 }
 
 .canvas-photography-card-label svg { flex: none; color: var(--photo-accent); }
-.canvas-photography-card-actions { display: flex; gap: 4px; position: absolute; right: 6px; top: 6px; }
-.canvas-photography-card-actions .canvas-photography-icon {
-  width: 30px;
-  min-height: 30px;
-  background: rgb(12 17 26 / 82%);
-  color: #fff;
-  box-shadow: 0 0 0 1px rgb(255 255 255 / 25%);
-}
-.canvas-photography-card-actions .canvas-photography-icon[aria-pressed="true"] { color: #ffd37f; }
 
 .canvas-photography-preview {
   position: relative;

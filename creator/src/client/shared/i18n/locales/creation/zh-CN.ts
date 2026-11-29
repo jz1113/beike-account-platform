@@ -79,8 +79,6 @@ export const skillStudio = {
   },
   runtime: {
     emptyRuntime: "暂无匹配的 Agent 运行技能",
-    officialVideo: "官方视频提示词",
-    communityVideo: "社区视频提示词",
     dialog: "{name} 技能",
     guide: "使用指南",
     files: "技能文件 {count}",

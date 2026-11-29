@@ -26,7 +26,7 @@ export function CanvasEditorBoard(props: CanvasEditorBoardProps) {
     p, canvasViewportRef, canvasFileDrop, t, openNodeMenuAt, setContextMenu, handleMouseDownCanvas,
     isPanning, isHandMode, pan, zoom, isDark, nodeMenu, handleCreateQuickNode,
     contextNode, contextRun, contextMenuRef, handleAddNodeToComposer, handleStartEditNodeTitle, updateNode, currentProject, alignmentGuides,
-    nodes, coverWorkflow, visibleBounds, effectiveNodes, handlePreviewFrame, handleSelectCreatedNode, visibleNodes,
+    nodes, visibleBounds, effectiveNodes, handlePreviewFrame, handleSelectCreatedNode, visibleNodes,
     selectedIds, highlightedRefNodeId, stableNodeHandlers, draggingNodeId, draggingNodePos, editingDrawingId, editingNodeTitleId,
     tempNodeTitle, drawingPress, fileInputRef, replacementNodeRef, setSelectedNodeId, setEditingDrawingId, setTempNodeTitle,
     setEditingNodeTitleId, setPreviewMedia, deleteNode, viewportSize,
@@ -278,7 +278,6 @@ export function CanvasEditorBoard(props: CanvasEditorBoardProps) {
           )}
           <CanvasConnections
             projectId={currentProject.id}
-            coverWorkflow={coverWorkflow}
             zoom={zoom}
             selectedNodeIds={p.selectedNodeIds}
             groupFrames={groupFrames}

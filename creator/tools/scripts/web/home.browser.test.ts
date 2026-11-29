@@ -1,4 +1,4 @@
-import { configureAgentModel, configureModalityModels, expect, fixtureAuthSession, fixtureProvider, fixtureRelayAccount, test } from './browser-fixtures';
+import { fixtureVideoPath, configureCustomReviewSkill, configureAgentModel, configureModalityModels, expect, fixtureAuthSession, fixtureProvider, fixtureRelayAccount, test } from './browser-fixtures';
 
 const posterTitle = '山野都会 · 春季艾草面包';
 
@@ -24,7 +24,38 @@ test('home composer accepts input without a focus outline', async ({ page }) => 
   await expect(frame).toHaveCSS('outline-style', 'none');
 });
 
-test('the skill library keeps creation and personal skills together and reserves builtin optimization for canvas nodes', async ({ page }) => {
+test('创作标签在窄屏可滚动切换，切换后显示当前页', async ({ page }) => {
+  await page.addInitScript(userId => {
+    const tabs = [
+      { id: 'creator:skills', surface: 'creator', title: 'Skill 技能', href: '/skills' },
+      { id: 'manage:/', surface: 'manage', title: '工作台', href: '/', managePath: '/' },
+      { id: 'creator:assets', surface: 'creator', title: '资产库', href: '/library' },
+      { id: 'creator:canvas', surface: 'creator', title: '无限画布', href: '/canvas' },
+      { id: 'creator:create', surface: 'creator', title: 'AI创作', href: '/home?tab=1' },
+    ];
+    sessionStorage.setItem('beike_unified_tabs_v1_' + userId, JSON.stringify(tabs));
+  }, fixtureAuthSession.user.id);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto('/home?tab=1');
+  const strip = page.getByRole('navigation', { name: '已打开页面标签' });
+  await expect(strip.getByRole('combobox')).toHaveCount(0);
+  await expect(strip.locator('[data-workspace-tab-id]')).toHaveCount(4);
+  await expect(strip.getByRole('button', { name: '工作台', exact: true })).toHaveCount(0);
+  const active = strip.locator('[aria-current="page"]');
+  await expect(active).toHaveText('AI创作');
+
+  await page.setViewportSize({ width: 390, height: 800 });
+  const rail = strip.locator('.beike-chrome-scroll');
+  await expect.poll(() => rail.evaluate(el => el.scrollWidth > el.clientWidth && el.scrollLeft > 0)).toBe(true);
+  await expect(active).toBeInViewport({ ratio: 1 });
+  const skills = strip.getByRole('button', { name: 'Skill 技能', exact: true });
+  await skills.focus();
+  await expect(skills).toBeInViewport({ ratio: 1 });
+  await skills.press('Enter');
+  await expect(active).toHaveText('Skill 技能');
+});
+
+test('the skill library keeps creation and personal skills together and excludes retired system skills', async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 900 });
   const customTitle = '自定义审校';
   await page.route('**/api/catalog/skills', route => route.fulfill({
@@ -50,7 +81,7 @@ test('the skill library keeps creation and personal skills together and reserves
   await page.getByRole('navigation').getByRole('button', { name: '技能', exact: true }).click();
   const library = page.getByRole('region', { name: '技能', exact: true });
   const scopes = page.getByRole('group', { name: '技能归属' });
-  const title = '提示词提取';
+  const title = '人物三视图';
   const creation = library.getByRole('button', { name: title, exact: true });
   const personal = library.getByRole('button', { name: customTitle, exact: true });
   await expect(creation).toBeVisible();
@@ -71,11 +102,11 @@ test('the skill library keeps creation and personal skills together and reserves
     }
     return [...rows.values()];
   });
-  await expect.poll(cardsPerRow).toEqual([4, 1]);
+  await expect.poll(cardsPerRow).toEqual([2]);
   await page.setViewportSize({ width: 1024, height: 900 });
-  await expect.poll(cardsPerRow).toEqual([3, 2]);
+  await expect.poll(cardsPerRow).toEqual([2]);
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(cardsPerRow).toEqual([1, 1, 1, 1, 1]);
+  await expect.poll(cardsPerRow).toEqual([1, 1]);
   await expect.poll(() => library.evaluate(panel => panel.scrollWidth)).toBeLessThanOrEqual(390);
 
   const search = page.getByRole('textbox', { name: '搜索技能', exact: true });
@@ -109,7 +140,7 @@ test('the skill library keeps creation and personal skills together and reserves
   await expect(editor.locator(`[data-skill-name="${customTitle}"]`)).toHaveCount(1);
 });
 
-test('a new home skill draft cannot satisfy its media requirement using another conversation', async ({ page }) => {
+test('a new home skill draft cannot satisfy its input requirement using another conversation', async ({ page }) => {
   await configureAgentModel(page);
   await page.addInitScript(() => {
     const createdAt = Date.now();
@@ -125,14 +156,13 @@ test('a new home skill draft cannot satisfy its media requirement using another 
   await page.getByRole('button', { name: '创作', exact: true }).click();
   const composer = page.locator('[data-prompt-composer]:visible');
   await composer.getByRole('button', { name: '技能', exact: true }).click();
-  await page.getByRole('button', { name: '使用技能 提示词提取', exact: true }).click();
-  await page.keyboard.insertText('只提取构图和光线');
+  await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).click();
   const send = composer.getByRole('button', { name: '发送给 Agent 助手' });
   const tooltip = composer.getByRole('tooltip');
   await expect(send).toBeDisabled();
-  await expect(send).toHaveAccessibleDescription('请先上传要分析的图片或视频。');
+  await expect(send).toHaveAccessibleDescription('上传人物参考图，或直接描述角色外貌、穿搭与画风；支持纯文生图与多图参考。');
   await send.hover();
-  await expect(tooltip).toHaveText('请先上传要分析的图片或视频。');
+  await expect(tooltip).toHaveText('上传人物参考图，或直接描述角色外貌、穿搭与画风；支持纯文生图与多图参考。');
   await send.focus();
   await page.mouse.move(0, 0);
   await expect(tooltip).toBeVisible();
@@ -144,12 +174,12 @@ test('a new home skill draft cannot satisfy its media requirement using another 
 test('switching to a creation skill validates media already in the draft', async ({ page }) => {
   await page.goto('/');
   const composer = page.locator('[data-prompt-composer]:visible');
-  await composer.locator('input[type="file"]').first().setInputFiles('src/client/assets/skill-examples/cinematic-storyboard.mp4');
+  await composer.locator('input[type="file"]').first().setInputFiles(fixtureVideoPath());
   const video = composer.locator('video').first();
   await expect(video).toHaveAttribute('src', /\S+/);
   const uploadedSource = await video.evaluate(element => element.getAttribute('src') ?? '');
   await composer.getByRole('button', { name: '技能', exact: true }).click();
-  await page.getByRole('button', { name: '使用技能 电影分镜', exact: true }).click();
+  await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).click();
   await page.keyboard.insertText('设计一个站台的三镜头分镜');
   await expect(composer.getByRole('button', { name: '发送给 Agent 助手' })).toBeDisabled();
   await expect(video).toHaveAttribute('src', uploadedSource);
@@ -157,32 +187,52 @@ test('switching to a creation skill validates media already in the draft', async
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('把想法，交给 Agent');
 });
 
-test('the home model picker lays out four API providers per row', async ({ page }) => {
-  const names = ['Comfly', 'Soon studio', '极力方舟', '极塔海螺 H3', '第五渠道'];
-  await page.addInitScript(({ provider, names }) => {
-    localStorage.setItem('beike_api_providers_v2', JSON.stringify(names.map((name, index) => ({
-      ...provider, id: `provider-${index}`, name, baseUrl: `https://provider-${index}.example.com/v1`,
-    }))));
-    localStorage.setItem('beike_modality_models_v1_chat', JSON.stringify([
-      { id: 'fixture-chat', name: 'GPT-6.1 Sol', modelId: 'gpt-6.1-sol', channelId: 'provider-0', modality: 'chat' },
-    ]));
-  }, { provider: fixtureProvider, names });
-  await page.goto('/');
-  const composer = page.locator('[data-prompt-composer]:visible');
-  await composer.getByTitle(/^当前模型：/).click();
-  const picker = page.getByRole('dialog', { name: '选择模型', exact: true });
-  await picker.getByRole('button', { name: 'API', exact: true }).click();
-  const providers = picker.getByRole('group', { name: '服务商筛选' }).getByRole('button');
-  await expect(providers).toHaveText(names);
-
-  const rows = await providers.evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().top)));
-  expect(rows.slice(0, 4)).toEqual(Array(4).fill(rows[0]));
-  expect(rows[4]).toBeGreaterThan(rows[0]);
-  const fourthProvider = providers.getByText('极塔海螺 H3', { exact: true });
-  await fourthProvider.click();
-  await expect(fourthProvider).toHaveAttribute('aria-pressed', 'true');
-  await expect.poll(() => fourthProvider.evaluate(button => button.scrollWidth <= button.clientWidth)).toBe(true);
-});
+for (const width of [1280, 320]) {
+  test(`创作首页服务商品牌和筛选在 ${width}px 宽度下保持可读可选`, async ({ page }) => {
+    const names = ['Comfly', 'Soon studio', 'Openai', '千问创作', '模力方舟', '秘塔海螺 H3', '工作室的自定义 Openai 备用线路'];
+    await page.addInitScript(({ provider, names }) => {
+      localStorage.setItem('beike_api_providers_v2', JSON.stringify(names.map((name, index) => ({
+        ...provider, id: `provider-${index}`, name, baseUrl: `https://provider-${index}.example.com/v1`,
+      }))));
+      localStorage.setItem('beike_modality_models_v1_chat', JSON.stringify([
+        { id: 'fixture-chat', name: 'GPT-6.1 Sol', modelId: 'gpt-6.1-sol', channelId: 'provider-0', modality: 'chat' },
+        { id: 'openai-chat', name: 'GPT-6.2 Sol', modelId: 'gpt-6.2-sol', channelId: 'provider-2', modality: 'chat' },
+      ]));
+    }, { provider: fixtureProvider, names });
+    await page.setViewportSize({ width, height: 740 });
+    await page.goto('/');
+    const composer = page.locator('[data-prompt-composer]:visible');
+    const trigger = composer.getByTitle(/^当前模型：/);
+    await trigger.click();
+    const picker = page.getByRole('dialog', { name: '选择模型', exact: true });
+    await picker.getByRole('button', { name: '自配', exact: true }).click();
+    const group = picker.getByRole('group', { name: '服务商筛选' });
+    const providers = group.getByRole('button');
+    await expect(providers).toHaveText(['全部', 'Comfly', 'SoonStudio', 'OpenAI', ...names.slice(3)]);
+    await expect.poll(() => group.locator('img').evaluateAll(icons =>
+      icons.filter(icon => icon instanceof HTMLImageElement && icon.complete && icon.naturalWidth > 0).length,
+    )).toBe(6);
+    const labelsFit = await providers.evaluateAll(buttons => buttons.every(button => {
+      const label = button.querySelector('span')!;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return range.getClientRects().length === 1 && label.scrollWidth <= label.clientWidth + 1;
+    }));
+    expect(labelsFit).toBe(true);
+    await expect.poll(() => group.evaluate(filter => filter.scrollHeight <= filter.clientHeight + 1)).toBe(true);
+    await expect.poll(() => picker.evaluate(panel => {
+      const bounds = panel.getBoundingClientRect();
+      return bounds.left >= 0 && bounds.right <= innerWidth && panel.scrollWidth <= panel.clientWidth + 1;
+    })).toBe(true);
+    const official = group.getByRole('button', { name: 'OpenAI', exact: true });
+    await official.click();
+    await expect(official).toHaveAttribute('aria-pressed', 'true');
+    await expect(picker.getByText('GPT-6.1 Sol', { exact: true })).toHaveCount(0);
+    await picker.getByText('GPT-6.2 Sol', { exact: true }).first().click();
+    await expect(picker).toBeHidden();
+    await expect(trigger).toContainText('GPT-6.2 Sol');
+  });
+}
 
 test('home blocks Agent sending without an available model and keeps the draft', async ({ page }) => {
   await page.addInitScript(dismissed => {
@@ -267,7 +317,7 @@ test('home image generation stays in conversation history and resumes by the ori
     const composer = page.locator('[data-prompt-composer]:visible');
     await composer.getByRole('textbox', { name: '提示词' }).fill(prompt);
     await composer.getByTitle('立即生成图片', { exact: true }).click();
-    const chat = page.getByRole('button', { name: prompt, exact: true });
+    const chat = page.locator('aside').getByRole('button', { name: prompt, exact: true });
     await expect(chat).toBeVisible();
     await expect(createNav).not.toHaveAttribute('aria-current');
     await expect.poll(() => operationKey).toMatch(/^hub-gen-/);
@@ -301,11 +351,11 @@ test('home updates the model picker after a modality model changes in another ta
   await page.goto('/');
   await page.getByRole('button', { name: 'Agent模式', exact: true }).click();
   await page.getByRole('button', { name: '图片生成', exact: true }).click();
-  await expect(page.getByTitle(/^当前模型：GPT Image 2 · gpt-image-2 · Deprecated/)).toHaveText('GPT Image 2');
+  await expect(page.getByTitle(/^当前模型：GPT-Image-2 · gpt-image-2/)).toHaveText('GPT-Image-2');
   const other = await context.newPage();
   await other.goto('/');
   await other.evaluate(value => localStorage.setItem('beike_modality_models_v1_image', JSON.stringify([{ ...value, modelId: 'gpt-image-2.6-sunburst', name: '更新后的线路名称' }])), model);
-  await expect(page.getByTitle(/^当前模型：GPT Image 2.6 Sunburst · gpt-image-2.6-sunburst/)).toHaveText('GPT Image 2.6 Sunburst', { timeout: 3000 });
+  await expect(page.getByTitle(/^当前模型：GPT-Image-2.6 Sunburst · gpt-image-2.6-sunburst/)).toHaveText('GPT-Image-2.6 Sunburst', { timeout: 3000 });
   await other.close();
 });
 
@@ -349,7 +399,7 @@ test('home image recreation restores the configured model route, ratio and resol
   await page.getByRole('button', { name: '山野都会 · 春季艾草面包', exact: true }).click();
   await page.getByRole('button', { name: '做同款', exact: true }).click();
   await expect(page.getByRole('button', { name: /2:3 · 4K/ })).toBeVisible();
-  await expect(page.getByTitle(/^当前模型：GPT Image 2 · gpt-image-2 · Deprecated/)).toHaveText('GPT Image 2');
+  await expect(page.getByTitle(/^当前模型：GPT-Image-2 · gpt-image-2/)).toHaveText('GPT-Image-2');
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('把灵感，变成画面');
   await page.getByRole('button', { name: '画布', exact: true }).click();
   await page.getByRole('button', { name: '创作', exact: true }).click();
@@ -400,7 +450,7 @@ test('mobile conversations can reopen history, create a chat and close with focu
     ]));
   });
   await page.goto('/');
-  const trigger = page.getByRole('button', { name: '对话', exact: true });
+  const trigger = page.locator('aside').getByRole('button', { name: '创作对话', exact: true });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: '创作对话', exact: true });
   await expect(dialog.getByRole('button', { name: '手机已有对话', exact: true })).toBeVisible();
@@ -500,8 +550,8 @@ for (const destination of ['canvas home', 'canvas editor', 'profile', 'canvas ho
       await expect(composer.getByRole('status')).toContainText('正在读取参考素材');
       if (destination === 'profile') {
         await page.getByRole('button', { name: '创作者', exact: true }).click();
-        await page.getByRole('dialog', { name: '账号菜单', exact: true }).getByRole('button', { name: '详情设置', exact: true }).click();
-        await page.getByRole('dialog', { name: '设置', exact: true }).getByRole('button', { name: '关闭', exact: true }).click();
+        await page.getByRole('menu', { name: '账号快捷菜单', exact: true }).getByRole('button', { name: '个人中心', exact: true }).click();
+        await page.getByRole('dialog', { name: '个人中心', exact: true }).getByRole('button', { name: '关闭个人中心', exact: true }).click();
       } else {
         await page.getByRole('button', { name: '画布', exact: true }).click();
         await expect(page.getByRole('heading', { level: 1 })).toHaveText('让灵感，在画布上展开');
@@ -610,12 +660,12 @@ test('home creation skill offers its starter on Tab and sends a typed brief with
   const suggestion = composer.locator('[data-prompt-suggestion]');
   const suggestionText = suggestion.locator('span');
   const send = composer.getByRole('button', { name: '发送给 Agent 助手' });
-  const starter = '请把我的故事想法整理成电影分镜，先给镜头表，再给各镜头可独立使用的视频提示词。';
+  const starter = '描述人物外貌、穿搭与画风（可传参考图），生成 16:9 四格三视图设定板';
   const selectSkill = async () => {
     await composer.getByRole('button', { name: '技能', exact: true }).click();
-    await page.getByRole('button', { name: '使用技能 电影分镜', exact: true }).click();
+    await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).click();
     await expect(editor).toBeFocused();
-    await expect(editor).toHaveText('电影分镜');
+    await expect(editor).toHaveText('人物三视图');
     await expect(suggestionText).toHaveText(starter);
     await expect(suggestion.locator('kbd')).toHaveText('Tab');
     await expect(send).toBeDisabled();
@@ -647,9 +697,9 @@ test('home creation skill offers its starter on Tab and sends a typed brief with
   expect(previewLines.visible).toBeLessThanOrEqual(2.05);
   await page.keyboard.press('Tab');
   await expect(editor).toBeFocused();
-  await expect(editor).toHaveText(`电影分镜 ${starter}`);
+  await expect(editor).toHaveText(`人物三视图 ${starter}`);
   await page.keyboard.insertText(' 画幅为 16:9。');
-  await expect(editor).toHaveText(`电影分镜 ${starter} 画幅为 16:9。`);
+  await expect(editor).toHaveText(`人物三视图 ${starter} 画幅为 16:9。`);
   await editor.evaluate(element => {
     const afterTag = element.querySelector('[data-skill-name]')!.nextSibling!;
     window.getSelection()!.collapse(afterTag, 1);
@@ -663,7 +713,7 @@ test('home creation skill offers its starter on Tab and sends a typed brief with
   await selectSkill();
   const brief = '把雨夜车站的故事拆成三个镜头。';
   await page.keyboard.insertText(brief);
-  await expect(editor).toHaveText(`电影分镜 ${brief}`);
+  await expect(editor).toHaveText(`人物三视图 ${brief}`);
   await expect(suggestion).toHaveCount(0);
   await page.keyboard.press('Tab');
   await expect(editor).not.toBeFocused();
@@ -676,6 +726,7 @@ test('home creation skill offers its starter on Tab and sends a typed brief with
 });
 
 test('the home slash shortcut selects a skill without sending or discarding the draft', async ({ page }) => {
+  await configureCustomReviewSkill(page);
   await configureAgentModel(page);
   let submissions = 0;
   await page.route('**/api/assistant/turn/start', route => {
@@ -756,18 +807,18 @@ test('character three-view settings only expose visual style and submit the sele
 test.describe('touch composer', () => {
   test.use({ hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
 
-  test('shows the required media next to the prompt and lets users tap to fill the complete suggestion', async ({ page }) => {
+  test('shows the character brief next to the prompt and lets users tap to fill the complete suggestion', async ({ page }) => {
     await page.goto('/');
     const composer = page.locator('[data-prompt-composer]:visible');
     await composer.getByRole('button', { name: '技能', exact: true }).tap();
-    await page.getByRole('button', { name: '使用技能 提示词提取', exact: true }).tap();
-    await expect(composer.getByText('请先上传要分析的图片或视频。', { exact: true }).filter({ visible: true })).toBeVisible();
+    await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).tap();
+    await expect(composer.getByText('上传人物参考图，或直接描述角色外貌、穿搭与画风；支持纯文生图与多图参考。', { exact: true }).filter({ visible: true })).toBeVisible();
     const suggestion = composer.locator('[data-prompt-suggestion]');
     await expect(suggestion.locator('kbd')).toBeHidden();
     const starter = await suggestion.locator('span').innerText();
     await suggestion.getByRole('button', { name: '填入建议提示词' }).tap();
     const editor = composer.getByRole('textbox', { name: '提示词' });
-    await expect(editor).toHaveText(`提示词提取 ${starter}`);
+    await expect(editor).toHaveText(`人物三视图 ${starter}`);
     await expect(editor).toBeFocused();
     await expect(suggestion).toHaveCount(0);
   });
@@ -780,7 +831,7 @@ test('home Agent opens the picker from its empty card and expands references bes
   const editor = composer.getByRole('textbox', { name: '提示词' });
   const emptyCard = composer.getByRole('button', { name: '上传参考素材', exact: true });
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), emptyCard.click()]);
-  await chooser.setFiles(['src/client/public/app_logo.png', 'src/client/assets/skill-examples/cinematic-storyboard.mp4']);
+  await chooser.setFiles(['src/client/public/app_logo.png', fixtureVideoPath()]);
   const first = composer.getByRole('button', { name: '预览参考素材 1', exact: true });
   const second = composer.getByRole('button', { name: '预览参考素材 2', exact: true });
   const add = composer.getByRole('button', { name: '添加参考素材', exact: true });
@@ -934,10 +985,10 @@ test('home creation skill uses the ordinary attachment stack beside the prompt',
   const editor = composer.getByRole('textbox', { name: '提示词' });
   const skillsButton = composer.getByRole('button', { name: '技能', exact: true });
   await skillsButton.click();
-  await page.getByRole('button', { name: '使用技能 提示词提取', exact: true }).click();
+  await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).click();
   await expect(skillsButton.locator('span[aria-hidden="true"]')).toHaveCount(0);
 
-  const upload = composer.getByRole('button', { name: '上传图片或视频', exact: true });
+  const upload = composer.getByRole('button', { name: '上传人物/穿搭参考图', exact: true });
   await expect(upload).toBeVisible();
   await expect(upload).toHaveText('');
   const emptyEditorBox = await editor.boundingBox();
@@ -945,7 +996,7 @@ test('home creation skill uses the ordinary attachment stack beside the prompt',
   await fileInput.setInputFiles({
     name: '不支持.txt', mimeType: 'text/plain', buffer: Buffer.from('unsupported'),
   });
-  await expect(composer.getByRole('alert')).toContainText('此技能支持图片、视频');
+  await expect(composer.getByRole('alert')).toContainText('此技能支持图片');
   const [chooser] = await Promise.all([page.waitForEvent('filechooser'), upload.click()]);
   await chooser.setFiles('src/client/public/app_logo.png');
   const preview = composer.getByRole('button', { name: '预览参考素材 1', exact: true });
@@ -967,16 +1018,14 @@ test('home creation skill uses the ordinary attachment stack beside the prompt',
   const [nextChooser] = await Promise.all([page.waitForEvent('filechooser'), add.click()]);
   await nextChooser.setFiles([]);
 
-  const tag = editor.locator('[data-skill-name="提示词提取"]');
-  await tag.click();
-  await expect(page.getByRole('group', { name: '提示词提取选项', exact: true })).toHaveCount(0);
+  const tag = editor.locator('[data-skill-name="人物三视图"]');
   await editor.press('End');
   await page.keyboard.insertText(' 保留我的构图要求。');
   await skillsButton.click();
   const skillDialog = page.getByRole('dialog', { name: '技能', exact: true });
   await skillDialog.getByRole('button', { name: '本次选择', exact: true }).click();
-  await skillDialog.getByRole('button', { name: '查看技能 提示词提取', exact: true }).click();
-  await expect(page.getByRole('heading', { name: '提示词提取', exact: true, level: 2 })).toBeVisible();
+  await skillDialog.getByRole('button', { name: '查看技能 人物三视图', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '人物三视图', exact: true, level: 2 })).toBeVisible();
   await page.getByRole('button', { name: '关闭详情', exact: true }).click();
   await skillDialog.getByRole('button', { name: '取消使用', exact: true }).click();
   await expect(tag).toHaveCount(0);
@@ -985,7 +1034,7 @@ test('home creation skill uses the ordinary attachment stack beside the prompt',
 
   await skillsButton.click();
   await page.getByRole('button', { name: '全部', exact: true }).click();
-  await page.getByRole('button', { name: '使用技能 提示词提取', exact: true }).click();
+  await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).click();
   await editor.evaluate(element => {
     const afterTag = element.querySelector('[data-skill-name]')!.nextSibling!;
     window.getSelection()!.collapse(afterTag, 1);
@@ -1323,7 +1372,7 @@ test('home restores a published model entry ID even when the picker uses the ups
   await page.getByRole('button', { name: 'Agent模式', exact: true }).click();
   await page.getByRole('button', { name: '图片生成', exact: true }).click();
   await page.getByTitle(/^当前模型：.*原作品线路/).click();
-  await page.getByRole('dialog', { name: '选择模型' }).getByRole('button', { name: /Seedream 4\.5/ }).click();
+  await page.getByRole('dialog', { name: '选择模型' }).getByRole('button', { name: /备选线路/ }).click();
   await expect(page.getByTitle(/^当前模型：.*备选线路/)).toBeVisible();
   await page.getByRole('button', { name: '带原始线路的作品', exact: true }).click();
   await page.getByRole('button', { name: '做同款', exact: true }).click();
@@ -1361,14 +1410,12 @@ test('home profile dialog traps focus and returns it to the profile button', asy
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/');
   const profile = page.getByRole('button', { name: '创作者', exact: true });
-  await profile.focus({ timeout: 10_000 });
-  await page.keyboard.press('Control+,');
-  const dialog = page.getByRole('dialog', { name: '设置', exact: true });
-  const close = dialog.getByRole('button', { name: '关闭', exact: true });
+  await profile.click();
+  await page.getByRole('menu', { name: '账号快捷菜单' }).getByRole('button', { name: '个人中心' }).click();
+  const dialog = page.getByRole('dialog', { name: '个人中心', exact: true });
+  const close = dialog.getByRole('button', { name: '关闭个人中心', exact: true });
   await expect(close).toBeFocused();
-  const section = dialog.getByRole('combobox', { name: '设置分类' });
-  await section.selectOption('profile');
-  await expect(section).toHaveValue('profile');
+  await expect(dialog.getByRole('tab', { name: '账号与安全' })).toHaveAttribute('aria-selected', 'true');
   await close.focus();
   await page.keyboard.press('Shift+Tab');
   await expect(dialog.locator(':focus')).toHaveCount(1);
@@ -1394,21 +1441,9 @@ test('creator profile shows usage totals without a recent calls list or its acti
   });
   await page.goto('/');
   await page.getByRole('button', { name: '创作者', exact: true }).click();
-  const profile = page.getByRole('dialog', { name: '设置', exact: true });
-  await page.getByRole('button', { name: '详情设置', exact: true }).click();
-
-  const sidebar = profile.locator('[data-settings-sidebar]');
-  await expect(sidebar.getByRole('button', { name: '创作档案', exact: true })).toBeVisible();
-  await expect(sidebar.getByRole('button', { name: 'API 接入', exact: true })).toBeVisible();
-  await expect(sidebar).not.toContainText(/偏好与账户|模型与服务/);
-  const menuPositions = await sidebar.getByRole('button').evaluateAll(buttons =>
-    buttons.map(button => button.getBoundingClientRect().top),
-  );
-  const rowSpacing = menuPositions[1] - menuPositions[0];
-  for (let index = 2; index < menuPositions.length; index++) {
-    expect(menuPositions[index] - menuPositions[index - 1]).toBeCloseTo(rowSpacing, 0);
-  }
-
+  await page.getByRole('menu', { name: '账号快捷菜单' }).getByRole('button', { name: '个人中心' }).click();
+  const profile = page.getByRole('dialog', { name: '个人中心', exact: true });
+  await profile.getByRole('tab', { name: '创作算力' }).click();
   const milestones = profile.getByRole('region', { name: '我的创作里程', exact: true });
   await expect(milestones).toBeVisible();
   await expect(milestones.getByText('42', { exact: true })).toBeVisible();
@@ -1441,96 +1476,46 @@ test('the account menu puts the profile before the theme and owns the sign-out a
   } }));
   await page.route('**/api/auth/logout', route => route.fulfill({ json: { success: true } }));
   await page.goto('/');
-  const dock = page.getByRole('button', { name: '创作者', exact: true, expanded: false });
-  await expect(dock).toBeVisible();
-  await expect(dock).toHaveAttribute('title', /196\.7/);
-  await expect(dock.getByText('196.7', { exact: true })).toHaveCount(0);
-  const dockBounds = (await dock.boundingBox())!;
-  await expect(dock.getByText('创作者', { exact: true })).toBeVisible();
-  expect(dockBounds.height).toBeLessThan(48);
-  const sidebarBounds = (await dock.locator('xpath=ancestor::aside').boundingBox())!;
-  const createNavBounds = (await page.getByRole('button', { name: '创作', exact: true }).boundingBox())!;
-  expect(dockBounds.x).toBeCloseTo(createNavBounds.x, 0);
-  expect(dockBounds.width).toBeCloseTo(createNavBounds.width, 0);
+  const dock = page.getByRole('button', { name: '创作者', exact: true });
+  await expect(dock).toHaveAttribute('aria-haspopup', 'menu');
   await dock.click();
-  const menu = page.getByRole('dialog', { name: '账号菜单', exact: true });
-  const menuBounds = (await menu.boundingBox())!;
-  expect(menuBounds.x).toBeGreaterThan(sidebarBounds.x + sidebarBounds.width);
-  expect(menuBounds.y + menuBounds.height).toBeCloseTo(dockBounds.y + dockBounds.height, 0);
-  const buttons = menu.getByRole('button');
-  await expect(buttons).toHaveCount(5);
-  await expect(buttons.nth(0)).toHaveAccessibleName(/积分余额/);
-  const balanceRow = buttons.nth(0);
-  const balanceLabel = (await balanceRow.getByText('积分余额', { exact: true }).boundingBox())!;
-  const balanceValue = (await balanceRow.getByText('196.7', { exact: true }).boundingBox())!;
-  expect(balanceValue.x).toBeGreaterThan(balanceLabel.x + balanceLabel.width);
-  expect(Math.abs(balanceValue.y - balanceLabel.y)).toBeLessThan(4);
-  await expect(buttons.nth(1)).toHaveAccessibleName('详情设置');
-  await expect(buttons.nth(2)).toHaveAccessibleName('浅色模式');
-  await expect(buttons.nth(3)).toHaveAccessibleName('深色模式');
-  await expect(buttons.nth(4)).toHaveAccessibleName('退出登录');
-
-  const profileEntry = menu.getByRole('button', { name: '详情设置', exact: true });
+  const menu = page.getByRole('menu', { name: '账号快捷菜单' });
+  const profileEntry = menu.getByRole('button', { name: '个人中心' });
+  await expect(menu.getByText('196.7 积分')).toBeVisible();
   await expect(menu.getByText(fixtureAuthSession.user.email, { exact: true })).toHaveCount(0);
-  const accountName = menu.getByText('创作者', { exact: true });
-  await expect(accountName).toBeVisible();
-  expect((await accountName.boundingBox())!.y).toBeLessThan(balanceLabel.y);
-  const themeSwitch = menu.getByRole('group', { name: '模式切换', exact: true });
-  const themeLabel = menu.getByText('模式切换', { exact: true });
-  const dark = themeSwitch.getByRole('button', { name: '深色模式', exact: true });
-  const light = themeSwitch.getByRole('button', { name: '浅色模式', exact: true });
-  const themeLabelBounds = (await themeLabel.boundingBox())!;
-  const profileLabelBounds = (await profileEntry.getByText('详情设置', { exact: true }).boundingBox())!;
-  const themeSwitchBounds = (await themeSwitch.boundingBox())!;
-  const lightBounds = (await light.boundingBox())!;
-  const signOutBounds = (await menu.getByRole('button', { name: '退出登录', exact: true }).boundingBox())!;
-  const darkBounds = (await dark.boundingBox())!;
-  expect(themeLabelBounds.x).toBeCloseTo(profileLabelBounds.x, 0);
-  expect(themeSwitchBounds.x).toBeGreaterThan(themeLabelBounds.x + themeLabelBounds.width);
-  expect(themeSwitchBounds.y + themeSwitchBounds.height / 2).toBeCloseTo(themeLabelBounds.y + themeLabelBounds.height / 2, 0);
-  expect(themeSwitchBounds.width).toBeLessThan(menuBounds.width / 3);
-  expect(lightBounds.width).toBeCloseTo(lightBounds.height, 0);
-  expect(lightBounds.width).toBeCloseTo(darkBounds.width, 0);
-  expect(lightBounds.y).toBeCloseTo(darkBounds.y, 0);
-  expect(signOutBounds.y).toBeGreaterThan(themeSwitchBounds.y + themeSwitchBounds.height);
-  await expect(themeSwitch).toHaveText('');
-  await light.focus();
-  await page.keyboard.press('Tab');
-  await expect(dark).toBeFocused();
+  const dark = menu.getByRole('menuitem', { name: '切换为深色模式' });
+  const light = menu.getByRole('menuitem', { name: '切换为浅色模式' });
+  const signOut = menu.getByRole('menuitem', { name: '退出登录' });
+  expect((await profileEntry.boundingBox())!.y).toBeLessThan((await dark.boundingBox())!.y);
+  expect((await dark.boundingBox())!.y).toBeLessThan((await signOut.boundingBox())!.y);
+  await dark.focus();
   await page.keyboard.press('Enter');
-  await expect(dark).toHaveAttribute('aria-pressed', 'true');
-  await expect(light).toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   await page.reload();
   await expect(page.locator('html')).toHaveClass(/\bdark\b/);
   await dock.click();
-  await expect(dark).toHaveAttribute('aria-pressed', 'true');
   await light.click();
-  await expect(light).toHaveAttribute('aria-pressed', 'true');
-  await expect(dark).toHaveAttribute('aria-pressed', 'false');
   await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
   await profileEntry.click();
-
-  const profile = page.getByRole('dialog', { name: '设置', exact: true });
-  await expect(profile.getByRole('button', { name: '编辑资料', exact: true })).toBeVisible();
-  const footprint = profile.getByRole('region', { name: '灵感足迹', exact: true });
-  await expect(footprint).toBeVisible();
-  await expect(profile.getByRole('button', { name: '退出登录', exact: true })).toHaveCount(0);
-  await profile.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(profile).toBeHidden();
+  const profile = page.getByRole('dialog', { name: '个人中心' });
+  await expect(profile.getByRole('button', { name: '编辑资料' })).toBeVisible();
+  await profile.getByRole('button', { name: '关闭个人中心' }).click();
   await dock.click();
-  await menu.getByRole('button', { name: '退出登录', exact: true }).click();
-  await expect(page.getByRole('dialog', { name: '贝壳AGI账号登录与注册' })).toBeVisible();
+  await signOut.click();
+  await expect(page.getByRole('dialog', { name: '贝壳AGI账号登录' })).toBeVisible();
 });
 
 test('creator profile saves edits without loading retired OpenAI balance data', async ({ page, baseURL }) => {
   const localOrigin = 'http://127.0.0.1:3000';
+  const user = { ...fixtureAuthSession.user, nickname: '测试创作者', signature: '原有签名' };
   await page.route(`${localOrigin}/**`, async route => {
-    if (route.request().method() !== 'GET') return route.abort();
     const { pathname, search } = new URL(route.request().url());
-    if (pathname === '/api/auth/me') {
-      return route.fulfill({ json: { ...fixtureAuthSession, user: { ...fixtureAuthSession.user, nickname: '测试创作者' } } });
+    if (pathname === '/api/auth/me') return route.fulfill({ json: { ...fixtureAuthSession, user } });
+    if (pathname === '/api/auth/user/profile' && route.request().method() === 'PUT') {
+      Object.assign(user, route.request().postDataJSON());
+      return route.fulfill({ json: { success: true, user } });
     }
+    if (route.request().method() !== 'GET') return route.abort();
     if (pathname === '/api/relay/account') return route.fulfill({ json: fixtureRelayAccount });
     const response = await route.fetch({ url: `${baseURL}${pathname}${search}` });
     await route.fulfill({ response });
@@ -1551,27 +1536,22 @@ test('creator profile saves edits without loading retired OpenAI balance data', 
     else Object.defineProperty(chrome, 'runtime', { value: runtime });
   });
   await page.goto(localOrigin);
-  const profile = page.getByRole('dialog', { name: '设置', exact: true });
+  const profile = page.getByRole('dialog', { name: '个人中心', exact: true });
   const openProfile = async () => {
     await page.getByRole('button', { name: '测试创作者', exact: true }).click();
-    await page.getByRole('button', { name: '详情设置', exact: true }).click();
-    await expect(profile.getByRole('heading', { name: '创作档案', exact: true })).toBeVisible();
+    await page.getByRole('menu', { name: '账号快捷菜单' }).getByRole('button', { name: '个人中心' }).click();
     await expect(profile.getByRole('link', { name: /^OpenAI 余额/ })).toHaveCount(0);
     await expect(profile).not.toContainText('US$123.45');
   };
-
   await openProfile();
   await expect(profile.getByText('原有签名', { exact: true })).toBeVisible();
   await profile.getByRole('button', { name: '编辑资料' }).click();
-  const editor = page.getByRole('dialog', { name: '编辑资料', exact: true });
-  await expect(editor.getByRole('textbox', { name: '昵称' })).toHaveValue('测试创作者');
-  await expect(editor.getByRole('textbox', { name: /OpenAI/ })).toHaveCount(0);
-  await editor.getByRole('textbox', { name: '签名' }).fill('更新后的签名');
-  await editor.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(profile.getByRole('textbox', { name: /昵称/ })).toHaveValue('测试创作者');
+  await expect(profile.getByRole('textbox', { name: /OpenAI/ })).toHaveCount(0);
+  await profile.locator('textarea').fill('更新后的签名');
+  await profile.getByRole('button', { name: '保存基本资料' }).click();
   await expect(profile.getByText('更新后的签名', { exact: true })).toBeVisible();
-
-  await profile.getByRole('button', { name: '关闭', exact: true }).click();
-  await expect(profile).toBeHidden();
+  await profile.getByRole('button', { name: '关闭个人中心' }).click();
   await openProfile();
   await expect(profile.getByText('更新后的签名', { exact: true })).toBeVisible();
   const messages = await page.evaluate(() => {
@@ -1713,7 +1693,7 @@ test('publishing a reference video uses the foreground media and stores a durabl
   });
   await page.goto('/');
   const composer = page.locator('[data-prompt-composer]:visible');
-  await composer.locator('input[type=file]').first().setInputFiles('src/client/assets/skill-examples/ugc-product-sales.mp4');
+  await composer.locator('input[type=file]').first().setInputFiles(fixtureVideoPath());
   await composer.getByRole('button', { name: '预览参考素材 1' }).click();
   await page.locator('[role=dialog] video:visible').click({ button: 'right', position: { x: 40, y: 40 } });
   const menu = page.getByRole('menu');
@@ -1772,7 +1752,7 @@ for (const { layout, mediaType, image } of [
     const video = '/test-landscape-preview.mp4';
     if (mediaType === 'video') {
       await page.route('**/test-landscape-preview.mp4', route => route.fulfill({
-        path: 'src/client/assets/skill-examples/cinematic-storyboard.mp4',
+        path: fixtureVideoPath(),
         contentType: 'video/mp4',
       }));
     }

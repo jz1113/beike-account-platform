@@ -1,4 +1,3 @@
-import { coverComparisonInputs, coverWorkflowRole } from '@client/features/canvas/model/coverBatch';
 import { proxyMediaUrl } from '@client/shared/api/apiClient';
 import { useI18n } from '@client/shared/i18n';
 import { ArrowLeftRight, Eye, GitCompare, LayoutGrid, Maximize2, X } from 'lucide-react';
@@ -37,18 +36,15 @@ export const CanvasCompareNode: React.FC<SimpleNodeProps> = ({ node, nodes, proj
     : linkedNodes;
   const linkedImages = orderedNodes.map((n) => n.imageUrl || n.referenceImageUrl).filter(Boolean) as string[];
 
-  const cover = coverWorkflowRole(node) === 'compare' ? coverComparisonInputs(node, nodes) : undefined;
-  const rawFirst = cover ? cover.productUrl || cover.resultUrl : linkedImages[0] || node.compareBeforeUrl || node.referenceImageUrl || node.imageUrl;
-  const rawSecond = cover ? cover.productUrl && cover.resultUrl : linkedImages[1] || node.compareAfterUrl;
+  const rawFirst = linkedImages[0] || node.compareBeforeUrl || node.referenceImageUrl || node.imageUrl;
+  const rawSecond = linkedImages[1] || node.compareAfterUrl;
   const hasSecond = Boolean(rawSecond);
   const firstImage = swapped && hasSecond ? rawSecond : rawFirst;
   const secondImage = swapped && hasSecond ? rawFirst : rawSecond || rawFirst;
 
-  const generatedFirst = (cover && !cover.productUrl) || (swapped && hasSecond);
+  const generatedFirst = swapped && hasSecond;
   const firstLabel = generatedFirst ? '生成' : '原始';
   const secondLabel = generatedFirst ? '原始' : '生成';
-  const onlyCoverResult = Boolean(cover?.resultUrl && !cover.productUrl);
-  const waitingLabel = onlyCoverResult ? '本次成品无关联原图' : '等待第 2 张图片';
 
   const mode: CompareMode = node.compareMode === 'tap' ? 'tap' : 'side-by-side';
 
@@ -109,8 +105,8 @@ export const CanvasCompareNode: React.FC<SimpleNodeProps> = ({ node, nodes, proj
       return (
         <div className="w-full h-full flex flex-col items-center justify-center text-zinc-500 bg-[#1f1f1f]/50 rounded-2xl border border-zinc-800 border-dashed">
           <GitCompare size={24} className="mb-2 opacity-50" />
-          <span className="text-xs font-medium">{cover ? t('canvasNodes.tools.waitingCover') : t('canvasNodes.tools.connectImages')}</span>
-          {!cover && linkedNodes.length > 0 && (
+          <span className="text-xs font-medium">{t('canvasNodes.tools.connectImages')}</span>
+          {linkedNodes.length > 0 && (
             <span className="mt-1 text-[10px] text-zinc-500">{t('canvasNodes.tools.connectedWaiting', { count: linkedNodes.length })}</span>
           )}
         </div>
@@ -124,7 +120,7 @@ export const CanvasCompareNode: React.FC<SimpleNodeProps> = ({ node, nodes, proj
           mode === 'tap' ? 'cursor-pointer' : 'cursor-default'
         }`}
         onClick={
-          mode === 'tap' && !onlyCoverResult
+          mode === 'tap'
             ? (e) => {
                 e.stopPropagation();
                 setTapShowFirst((v) => !v);
@@ -143,7 +139,7 @@ export const CanvasCompareNode: React.FC<SimpleNodeProps> = ({ node, nodes, proj
         />
         {!hasSecond && (
           <div className="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded bg-black/70 px-2 py-0.5 text-[10px] font-medium text-zinc-300 backdrop-blur-sm border border-white/10">
-            {cover ? waitingLabel : t('canvasNodes.tools.connectSecond')}
+            {t('canvasNodes.tools.connectSecond')}
           </div>
         )}
         {hasSecond && (
@@ -162,7 +158,7 @@ export const CanvasCompareNode: React.FC<SimpleNodeProps> = ({ node, nodes, proj
           </button>
         )}
 
-        {mode === 'side-by-side' && !onlyCoverResult ? (
+        {mode === 'side-by-side' ? (
           <div className="relative z-10 grid h-full w-full grid-cols-2 gap-1 bg-black/70 p-1">
             <div className="relative flex h-full w-full items-center justify-center overflow-hidden rounded-xl bg-black/50">
               <img
@@ -184,7 +180,7 @@ export const CanvasCompareNode: React.FC<SimpleNodeProps> = ({ node, nodes, proj
                   draggable={false}
                 />
               ) : (
-                <span className="text-[11px] text-zinc-500">{waitingLabel}</span>
+                <span className="text-[11px] text-zinc-500">{t('canvasNodes.tools.connectSecond')}</span>
               )}
               <span className="pointer-events-none absolute bottom-2 right-2 rounded border border-white/10 bg-neutral-800/85 px-2 py-0.5 text-[10px] font-medium text-white">
                 {secondLabel}

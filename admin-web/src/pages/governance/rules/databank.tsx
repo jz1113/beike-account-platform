@@ -30,11 +30,12 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BrandLogo, PlatformLogo } from '@/components';
-import { downloadWithAuth, novelApi } from '@/services/novel/api';
+import { downloadWithAuth } from '@/services/manage/transport';
+import { governanceApi } from '@/services/manage/governance';
 import type {
   ImportTemplateInfo,
   UnifiedDatabankItem,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   BIZ_SCOPE_ORDER,
@@ -275,13 +276,13 @@ const GovernanceRulesDatabankPage: React.FC = () => {
 
   const { data: summary } = useQuery({
     queryKey: ['governance-databank-summary'],
-    queryFn: () => novelApi.getGovernanceDatabankSummary(),
+    queryFn: () => governanceApi.getGovernanceDatabankSummary(),
     enabled: allowedProjects.length > 0,
   });
 
   const { data: rulesOverview } = useQuery({
     queryKey: ['governance-rules-overview'],
-    queryFn: () => novelApi.getGovernanceRulesOverview(),
+    queryFn: () => governanceApi.getGovernanceRulesOverview(),
     enabled: allowedProjects.length > 0,
   });
 
@@ -301,7 +302,7 @@ const GovernanceRulesDatabankPage: React.FC = () => {
       page,
     ],
     queryFn: () =>
-      novelApi.listGovernanceDatabankItems({
+      governanceApi.listGovernanceDatabankItems({
         bizLine: activeBiz,
         databankKind,
         channel: channelFilter === 'ALL' ? '' : channelFilter,
@@ -398,12 +399,12 @@ const GovernanceRulesDatabankPage: React.FC = () => {
         <Popconfirm
           title="确认删除该条底库记录？删除后将释放对应的查重主键。"
           onConfirm={async () => {
-            await novelApi.deleteGovernanceDatabankItem(r.bizLine, r.id);
+            await governanceApi.deleteGovernanceDatabankItem(r.bizLine, r.id);
             message.success('底库记录已删除并释放排重键');
             await refreshAll();
           }}
         >
-          <a style={{ color: '#ff4d4f' }}>删除</a>
+          <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
         </Popconfirm>
       ),
     }),
@@ -895,15 +896,15 @@ const GovernanceRulesDatabankPage: React.FC = () => {
                     border:
                       databankKind === 'HISTORY'
                         ? `1px solid ${activeBizMeta.color}`
-                        : '1px solid #e2e8f0',
+                        : '1px solid var(--ant-color-border-secondary)',
                     background:
                       databankKind === 'HISTORY'
-                        ? `${activeBizMeta.color}12`
-                        : '#ffffff',
+                        ? `color-mix(in srgb, ${activeBizMeta.color} 12%, var(--ant-color-bg-container))`
+                        : 'var(--ant-color-bg-container)',
                     color:
                       databankKind === 'HISTORY'
                         ? activeBizMeta.color
-                        : '#475569',
+                        : 'var(--ant-color-text-secondary)',
                     fontSize: 12.5,
                     cursor: 'pointer',
                   }}
@@ -930,15 +931,15 @@ const GovernanceRulesDatabankPage: React.FC = () => {
                     border:
                       databankKind === 'WHITELIST'
                         ? `1px solid ${activeBizMeta.color}`
-                        : '1px solid #e2e8f0',
+                        : '1px solid var(--ant-color-border-secondary)',
                     background:
                       databankKind === 'WHITELIST'
-                        ? `${activeBizMeta.color}12`
-                        : '#ffffff',
+                        ? `color-mix(in srgb, ${activeBizMeta.color} 12%, var(--ant-color-bg-container))`
+                        : 'var(--ant-color-bg-container)',
                     color:
                       databankKind === 'WHITELIST'
                         ? activeBizMeta.color
-                        : '#475569',
+                        : 'var(--ant-color-text-secondary)',
                     fontSize: 12.5,
                     cursor: 'pointer',
                   }}
@@ -1096,7 +1097,7 @@ const GovernanceRulesDatabankPage: React.FC = () => {
                 <Input
                   style={{ width: 255 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: '#94a3b8' }} />}
+                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
                   placeholder={getSearchPlaceholder(activeBiz, databankKind)}
                   value={keywordInput}
                   onChange={(e) => {

@@ -1,6 +1,4 @@
 import { describeServiceError, type ServiceMessage } from '@client/shared/i18n/serviceError';
-import { type VideoPromptContext } from '@client/shared/agent/videoPromptOperation';
-import { isVideoMediaUrl } from '@client/shared/media/mediaHelper';
 import { mediaReferenceSlots } from '@client/shared/media/videoReferences';
 import { appendPhotographyPrompt, photographyPrompt } from '../model/canvasPhotography';
 import { canvasGenerationRollback } from './canvasTaskState';
@@ -16,9 +14,6 @@ import { ALL_IMAGE_RATIO_ITEMS } from '@client/shared/prompt-bar/promptBarConsta
 import type { CanvasNode } from '../model/types';
 import { appendNodeRun, referenceReady, linkedPrompt } from "../model/canvasGraph";
 import { DEFAULT_PORTRAIT_TEXTURE, portraitTextureEnabled } from "../model/canvasPortraitTexture";
-import { recoverVideoPromptOptimization, optimizeVideoPrompt, type VideoPromptOptimization } from '@client/shared/agent/videoPromptOptimizer';
-import { videoPromptSkill } from '@shared/domain/assistant/skills/videoPromptSkills';
-import { approveVideoPrompt, reusableVideoPromptDraft, reviewVideoPrompt, videoPromptReviewKey } from "../application/studioPromptOperation";
 
 import type { StudioTaskCommands } from './studioTaskState';
 import type { CanvasGenerationModel } from './canvasNodeFactory';
@@ -29,14 +24,9 @@ interface CanvasDrawingSubmission {
   projectId: string;
   lock: { current: boolean };
   busy: boolean;
-  isCoverDrawing: boolean;
   studioCommands: StudioTaskCommands | null;
-  recovering: boolean;
   setError: (error?: ServiceMessage | Array<{ name: string; message: ServiceMessage }>) => void;
-  optimizationRequest: { current: AbortController | null };
-  setOptimizing: (active: boolean) => void;
   updateNode: (projectId: string, nodeId: string, patch: Partial<CanvasNode>) => void;
-  promptContext: () => VideoPromptContext;
   linkedNodes: CanvasNode[];
   models: CanvasGenerationModel[];
   selectedModel: string;
@@ -53,64 +43,38 @@ interface CanvasDrawingSubmission {
   duration: number;
   motion: boolean;
   setSubmitting: (active: boolean) => void;
-  optimizerNodes: CanvasNode[];
-  videoModel: string;
-  setReviewing: (active: boolean) => void;
-  requestReview: Parameters<typeof reviewVideoPrompt>[2];
-  optimizeOnly?: boolean;
 }
 
 export async function submitCanvasDrawingNode({
-  node, nodes, projectId, lock, busy, isCoverDrawing,
-  studioCommands, recovering, setError, optimizationRequest, setOptimizing, updateNode,
-  promptContext, linkedNodes, models, selectedModel, isVideo, videoSubmitIssue,
+  node, nodes, projectId, lock, busy,
+  studioCommands, setError, updateNode,
+  linkedNodes, models, selectedModel, isVideo, videoSubmitIssue,
   config, refs, submitVideoMode, frameNodes, firstFrame, lastFrame,
-  audioRefs, videoAspect, duration, motion, setSubmitting, optimizerNodes,
-  videoModel, setReviewing, requestReview, optimizeOnly,
+  audioRefs, videoAspect, duration, motion, setSubmitting,
 }: CanvasDrawingSubmission) {
   if (node.layerLocked || lock.current || busy) return;
-  if (node.resultModelRunId && !selectedModel && !recovering) {
+  if (node.resultModelRunId && !selectedModel) {
     setError({ key: 'serviceErrors.missingModel' });
     return;
   }
   const project = useCanvasStore.getState().projects.find(item => item.id === projectId);
   const studioNode = project?.studioScene?.nodes.find(item => item.id === node.id);
   const workflow = studioNode?.settings as Record<string, unknown> | undefined;
-  if (isCoverDrawing || usesStudioDrawingRunner(workflow)) {
+  if (usesStudioDrawingRunner(workflow)) {
     if (!studioCommands) { setError({ key: 'canvasMedia.runnerUnavailable' }); return; }
     lock.current = true;
     setError(undefined);
     try {
-      if (!await studioCommands.run(node.id, undefined, optimizeOnly ? { optimizeOnly:true } : undefined)) {
+      if (!await studioCommands.run(node.id)) {
         const result = studioCommands.read().nodes.find(item => item.id === node.id);
         if (result?.errorMsg) setError(describeServiceError(result.errorMsg,
-          result.beikePromptOptimizationError ? 'canvasNodes.optimizer.skillFailed' : 'serviceErrors.canvasGenerationFailed'));
+          'serviceErrors.canvasGenerationFailed'));
       }
     } catch (cause) {
-      setError(describeServiceError(cause, optimizeOnly ? 'canvasNodes.optimizer.skillFailed' : 'serviceErrors.canvasGenerationFailed'));
+      setError(describeServiceError(cause, 'serviceErrors.canvasGenerationFailed'));
     } finally { lock.current = false; }
     return;
   }
-  if (recovering) {
-    if (lock.current || busy) return;
-    lock.current = true; setOptimizing(true); setError(undefined);
-    const controller = new AbortController();
-    optimizationRequest.current = controller;
-    try {
-      const value = await recoverVideoPromptOptimization(promptContext(), controller.signal);
-      if (value) {
-        updateNode(projectId, node.id, { promptOptimization: value, promptRecoveryRequired: false });
-        try { await saveCanvasProjects(); } catch (err) { updateNode(projectId, node.id, { promptRecoveryRequired: true }); throw err; }
-        setError({ key: 'canvasMedia.optimizationRecovered' });
-      }
-    } catch (err) {
-      if (!controller.signal.aborted) setError(describeServiceError(err, 'serviceErrors.receiptPending'));
-    } finally {
-      lock.current = false; optimizationRequest.current = null; setOptimizing(false);
-    }
-    return;
-  }
-
   if (linkedNodes.some((item) => !referenceReady(item))) { setError({ key: 'canvasMedia.referencesNotReady' }); return; }
   if (lock.current || busy || useCanvasStore.getState().projects.find((project) => project.id === projectId)?.nodes.find((item) => item.id === node.id)?.status === 'generating') return;
   if (!isVideo && resolveConfiguredModalitySelection('image', selectedModel) === null) {
@@ -166,69 +130,6 @@ export async function submitCanvasDrawingNode({
   let undoPending: (() => void) | undefined;
   const store = useCanvasStore.getState();
   try {
-    let optimization: VideoPromptOptimization | undefined;
-    const videoTask = result.tasks[0];
-    if (isVideo && (optimizeOnly || config.optimizePrompt !== false || node.promptOptimization?.approvedDraft) &&
-        optimizerNodes.length === 0 && videoPromptSkill(videoModel, videoTask.videoRefMode)) {
-      const before = useCanvasStore.getState().projects.find((project) => project.id === projectId);
-      const originalNode = before?.nodes.find((item) => item.id === node.id);
-      const inputSignature = (item: CanvasNode | undefined) => JSON.stringify({ drawing: item?.drawing, content: item?.content, refs: item?.referenceNodeIds, frames: item?.videoFrameNodes });
-      const linked = before?.nodes.filter((item) => node.referenceNodeIds?.includes(item.id));
-      const controller = new AbortController();
-      optimizationRequest.current = controller;
-      setOptimizing(true);
-      const visualRefs = videoTask.referenceImages || [];
-      const audioReferences = videoTask.referenceAudioUrls || [];
-      const submittedReferences = [...visualRefs, ...audioReferences];
-      const input = {
-        model: videoModel, prompt: videoTask.prompt, mode: videoTask.videoRefMode, duration: videoTask.videoDuration,
-        aspect: videoTask.size, resolution: videoTask.videoResolution, audio: videoTask.generateAudio,
-        images: visualRefs.filter((url) => !isVideoMediaUrl(url)).length, videos: visualRefs.filter(isVideoMediaUrl).length, audios: audioReferences.length,
-      };
-      const inputKey = videoPromptReviewKey(input, submittedReferences, selectedModel);
-      const cached = originalNode?.promptOptimization;
-      const reusable = reusableVideoPromptDraft(cached, input, submittedReferences, selectedModel);
-      optimization = optimizeOnly || config.optimizePrompt !== false
-        ? reusable ?? await optimizeVideoPrompt(input, controller.signal, { ...promptContext(), inputKey })
-        : reusable?.approvedDraft ? reusable : undefined;
-      if (optimization?.operationId && optimization.inputKey !== inputKey) {
-        await promptContext().onResolved?.();
-        throw new Error('原优化已完成，但输入已修改；原稿已保留，请核对后按当前输入重新优化');
-      }
-      if (optimization) optimization = { ...optimization, inputKey };
-      controller.signal.throwIfAborted();
-      const after = useCanvasStore.getState().projects.find((project) => project.id === projectId);
-      if (inputSignature(after?.nodes.find((item) => item.id === node.id)) !== inputSignature(originalNode) || linked?.some((item) => after?.nodes.find((next) => next.id === item.id) !== item)) {
-        throw new Error('节点或上游内容已修改，视频尚未提交，请重新生成');
-      }
-      if (optimization) {
-        const expected = inputSignature(originalNode);
-        setOptimizing(false); setReviewing(true);
-        updateNode(projectId, node.id, { promptOptimization: optimization, promptRecoveryRequired: false });
-        try { await saveCanvasProjects(); } catch (err) { updateNode(projectId, node.id, { promptRecoveryRequired: true }); throw err; }
-        const approved = !optimizeOnly && optimization.approvedDraft ? approveVideoPrompt(optimization, optimization.approvedDraft, guidance) :
-          await reviewVideoPrompt(optimization, controller.signal, requestReview, (draft) => {
-          if (controller.signal.aborted) return;
-          optimization = { ...optimization!, draft };
-          updateNode(projectId, node.id, { promptOptimization: optimization });
-        }, optimizeOnly, guidance);
-        controller.signal.throwIfAborted();
-        if (!approved) return;
-        const latest = useCanvasStore.getState().projects.find((project) => project.id === projectId);
-        const current = latest?.nodes.find((item) => item.id === node.id);
-        if (upstreamModalityModelId('video', selectedModel) !== videoModel || !current || current.status === 'generating' || inputSignature(current) !== expected || linked?.some((item) => latest?.nodes.find((next) => next.id === item.id) !== item)) {
-          throw new Error('节点或上游内容已修改，请重新检查提示词后生成');
-        }
-        if (optimizeOnly) {
-          updateNode(projectId, node.id, { promptOptimization: {...approved, approvedDraft:guidance ? approved.draft : approved.submitted, submitted:undefined} });
-          await saveCanvasProjects();
-          return;
-        }
-        optimization = approved;
-        result.tasks.forEach((task) => { task.prompt = approved.submitted!; task.videoPreservePrompt = true; });
-      }
-    }
-    if (optimizeOnly) return;
     const previous = useCanvasStore.getState().projects.find(project => project.id === projectId)?.nodes.find(item => item.id === node.id);
     if (!previous || previous.layerLocked || previous.status === 'generating') return;
     let priorRunPatch: Partial<CanvasNode> = {};
@@ -246,20 +147,18 @@ export async function submitCanvasDrawingNode({
           status: 'success',
         });
       }
-      if (!isCoverDrawing) {
-        const priorId = crypto.randomUUID();
-        addedNodes.push(priorId);
-        store.addNode(projectId, {
-          id: priorId, type: isVideo ? 'video' : 'image', title: `${node.title || (isVideo ? '视频' : '图片')} · 上一版`,
-          imageUrl: node.imageUrl, videoUrl: node.videoUrl, content: node.content, referenceNodeIds: node.referenceNodeIds,
-          x: node.x - 360, y: node.y, width: 280, height: drawingGeometry(node).height, status: 'success',
-        });
-      }
+      const priorId = crypto.randomUUID();
+      addedNodes.push(priorId);
+      store.addNode(projectId, {
+        id: priorId, type: isVideo ? 'video' : 'image', title: `${node.title || (isVideo ? '视频' : '图片')} · 上一版`,
+        imageUrl: node.imageUrl, videoUrl: node.videoUrl, content: node.content, referenceNodeIds: node.referenceNodeIds,
+        x: node.x - 360, y: node.y, width: 280, height: drawingGeometry(node).height, status: 'success',
+      });
     }
     const pending: Partial<CanvasNode> = {
       ...priorRunPatch,
       originalFileName: undefined, resultModelRunId: undefined,
-      promptOptimization: optimization, taskId: result.tasks[0].id, generationIntent: result.tasks[0], status: 'generating',
+      promptOptimization: undefined, taskId: result.tasks[0].id, generationIntent: result.tasks[0], status: 'generating',
       errorMessage: undefined,
       imageUrl: undefined, videoUrl: undefined, resultWidth: undefined, resultHeight: undefined,
       generationSize: isVideo ? videoAspect : imageSize,
@@ -275,7 +174,7 @@ export async function submitCanvasDrawingNode({
       const id = crypto.randomUUID();
       addedNodes.push(id);
       store.addNode(projectId, {
-        id, type: 'drawing', promptOptimization: optimization, generationKind: node.generationKind,
+        id, type: 'drawing', generationKind: node.generationKind,
         drawing: { ...config, model: selectedModel }, taskId: task.id, generationIntent: task, title: `${isVideo ? '视频' : '图片'} ${index + 2}`,
         content: node.content, referenceNodeIds: node.referenceNodeIds, videoFrameNodes: frameNodes, status: 'generating',
         x: node.x + (index + 1) * (node.width + 32), y: node.y, width: node.width, height: node.height,
@@ -294,10 +193,9 @@ export async function submitCanvasDrawingNode({
   } catch (cause) {
     undoPending?.();
     addedNodes.forEach(id => store.deleteNode(projectId, id));
-    if (optimizationRequest.current?.signal.aborted) return;
-    const issue = describeServiceError(cause, optimizationRequest.current ? 'canvasNodes.optimizer.skillFailed' : 'serviceErrors.canvasGenerationFailed');
-    setError(optimizationRequest.current ? { ...issue, titleKey: 'canvasNodes.optimizer.failed' } : issue);
+    setError(describeServiceError(cause, 'serviceErrors.canvasGenerationFailed'));
   } finally {
-    lock.current = false; optimizationRequest.current = null; setOptimizing(false); setReviewing(false); setSubmitting(false);
+    lock.current = false;
+    setSubmitting(false);
   }
 }

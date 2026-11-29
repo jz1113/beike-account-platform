@@ -164,7 +164,10 @@ func verifyChannelBinding(ctx context.Context, store relayStore, cfg config.Conf
 	start := time.Now()
 	probeErr := runModalProbe(ctx, client, baseURL, apiKey, effectiveProto, b)
 	latencyMs := int(time.Since(start).Milliseconds())
-	b, _ = store.recordBindingProbeOutcome(ctx, b, latencyMs, probeErr)
+	b, err = store.recordBindingProbeOutcome(ctx, b, latencyMs, probeErr)
+	if err != nil {
+		return b, err
+	}
 	return b, probeErr
 }
 
@@ -191,7 +194,7 @@ func verifyChannelBindingsBatch(ctx context.Context, store relayStore, cfg confi
 	}
 	enabled := make([]ChannelModelBinding, 0, len(all))
 	for _, b := range all {
-		if b.Enabled {
+		if b.Enabled && b.VerifiedStatus != "bypassed" {
 			enabled = append(enabled, b)
 		}
 	}
@@ -199,18 +202,9 @@ func verifyChannelBindingsBatch(ctx context.Context, store relayStore, cfg confi
 		return 0, 0, []ChannelModelBinding{}, nil
 	}
 
-	root := strings.TrimRight(gateway.NormalizeGatewayBaseURL(baseURL), "/")
-	if root == "" {
-		root = strings.TrimRight(baseURL, "/")
-	}
-
 	results = make([]ChannelModelBinding, len(enabled))
-	type cachedProbe struct {
-		latency int
-		err     error
-	}
-	// 同协议且同检测端点的生图/视频/语音绑定在同一次批量探活中只打一次 /v1/models（避免重复触发限流与超时）。
-	nonChatCache := map[string]cachedProbe{}
+	// 每个协议和端点只读取一次目录，再分别核对各绑定的上游模型。
+	catalogs := map[string]bindingCatalog{}
 	type chatJob struct {
 		idx   int
 		b     ChannelModelBinding
@@ -231,25 +225,20 @@ func verifyChannelBindingsBatch(ctx context.Context, store relayStore, cfg confi
 			chatJobs = append(chatJobs, chatJob{idx: i, b: b, proto: proto})
 			continue
 		}
-		defaultPath := "/v1/models"
-		if proto == "gemini" {
-			defaultPath = "/v1beta/models"
-		}
-		cacheKey := proto + "|" + probeTargetURL(root, b.EndpointOverride, defaultPath)
+		start := time.Now()
+		var probeErr error
 		if proto == "sandai" || gateway.IsSandAIBase(baseURL) {
-			cacheKey += "|" + b.Modality + "|" + b.UpstreamModelID
+			probeErr = runModalProbe(ctx, client, baseURL, apiKey, proto, b)
+		} else {
+			probeErr = verifyCatalogBinding(ctx, client, baseURL, apiKey, proto, b, catalogs)
 		}
-		cached, hit := nonChatCache[cacheKey]
-		if !hit {
-			start := time.Now()
-			pErr := runModalProbe(ctx, client, baseURL, apiKey, proto, b)
-			cached = cachedProbe{latency: int(time.Since(start).Milliseconds()), err: pErr}
-			nonChatCache[cacheKey] = cached
+		updated, recordErr := store.recordBindingProbeOutcome(ctx, b, int(time.Since(start).Milliseconds()), probeErr)
+		if recordErr != nil {
+			return checked, passed, results, recordErr
 		}
-		updated, _ := store.recordBindingProbeOutcome(ctx, b, cached.latency, cached.err)
 		results[i] = updated
 		checked++
-		if cached.err == nil {
+		if probeErr == nil {
 			passed++
 		}
 	}
@@ -400,30 +389,5 @@ func runModalProbe(ctx context.Context, client *http.Client, baseURL, apiKey, pr
 		return nil
 	}
 
-	// 生图、视频、语音及专用原生协议执行目录或端点连通性/鉴权检测（避免消耗昂贵生图/视频余额）。
-	defaultPath := "/v1/models"
-	if proto == "gemini" {
-		defaultPath = "/v1beta/models"
-	}
-	target := probeTargetURL(root, b.EndpointOverride, defaultPath)
-	req, err := http.NewRequestWithContext(probeCtx, http.MethodGet, target, nil)
-	if err != nil {
-		return errors.New("渠道探活地址无效")
-	}
-	applyProbeAuthHeaders(req, proto, root, apiKey)
-	resp, err := client.Do(req)
-	if err != nil {
-		return channelProbeTransportError(err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-		return fmt.Errorf("渠道密钥鉴权失败（HTTP %d）", resp.StatusCode)
-	}
-	if resp.StatusCode == http.StatusNotFound && strings.TrimSpace(b.EndpointOverride) != "" {
-		return fmt.Errorf("自定义端点不存在（HTTP 404）")
-	}
-	if resp.StatusCode >= 500 {
-		return fmt.Errorf("上游服务不可用（HTTP %d）", resp.StatusCode)
-	}
-	return nil
+	return verifyCatalogBinding(probeCtx, client, baseURL, apiKey, proto, b, nil)
 }

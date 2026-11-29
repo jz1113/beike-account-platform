@@ -271,10 +271,6 @@ const (
 	sandboxMaxToolCalls = 64
 )
 
-func RunSandbox(code string, input any, timeout time.Duration) ([]string, error) {
-	return runSandbox(context.Background(), code, input, timeout, nil)
-}
-
 func runSandbox(ctx context.Context, code string, input any, timeout time.Duration, tools map[string]func(map[string]any) string) ([]string, error) {
 	if ctx == nil {
 		ctx = context.Background()

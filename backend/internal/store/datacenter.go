@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -204,15 +205,6 @@ func (s *Store) ListCenterSkills() ([]model.CenterSkill, error) {
 
 func (s *Store) GetCenterSkill(id int64) (*model.CenterSkill, error) {
 	row := s.db.QueryRow(`SELECT `+skillCols+` FROM center_skills WHERE id = ?`, id)
-	sk, err := scanCenterSkill(row)
-	if err != nil {
-		return nil, err
-	}
-	return &sk, nil
-}
-
-func (s *Store) GetCenterSkillByCode(code string) (*model.CenterSkill, error) {
-	row := s.db.QueryRow(`SELECT `+skillCols+` FROM center_skills WHERE skill_code = ?`, strings.TrimSpace(code))
 	sk, err := scanCenterSkill(row)
 	if err != nil {
 		return nil, err
@@ -464,11 +456,14 @@ func (s *Store) SaveCenterMaterial(m model.CenterMaterial) (int64, error) {
 		m.AssetCode = fmt.Sprintf("mat-%d", now)
 	}
 	if m.ID > 0 {
-		existing, _ := s.GetCenterMaterial(m.ID)
-		if m.FilePath != "" && existing != nil && existing.FilePath != "" && existing.FilePath != m.FilePath && strings.HasPrefix(existing.FilePath, s.dataDir) {
-			_ = os.Remove(existing.FilePath)
+		existing, err := s.GetCenterMaterial(m.ID)
+		if err != nil {
+			return 0, err
 		}
-		_, err := s.db.Exec(`
+		if existing == nil {
+			return 0, errors.New("找不到指定素材")
+		}
+		_, err = s.db.Exec(`
 			UPDATE center_materials
 			SET asset_code = ?, title = ?, scope_type = ?, project_keys = ?, biz_scope = ?,
 			    category = ?, tags = ?, summary = ?, content = ?,
@@ -490,9 +485,16 @@ func (s *Store) SaveCenterMaterial(m model.CenterMaterial) (int64, error) {
 			m.FileSha256, m.FileSha256,
 			m.UpdatedBy, now, m.ID,
 		)
+		if err == nil && m.FilePath != "" && m.FilePath != existing.FilePath {
+			s.removeMaterialFile(existing.FilePath)
+		}
 		return m.ID, err
 	}
-	return s.db.InsertReturningID(`
+	return insertCenterMaterial(s.db, m, projCSV, now)
+}
+
+func insertCenterMaterial(db deliveryDB, m model.CenterMaterial, projCSV string, now int64) (int64, error) {
+	return db.InsertReturningID(`
 		INSERT INTO center_materials (
 			asset_code, title, scope_type, project_keys, biz_scope, category,
 			tags, summary, content, full_text, file_name, file_path, mime_type,
@@ -509,10 +511,20 @@ func (s *Store) DeleteCenterMaterial(id int64) error {
 	if _, err := s.db.Exec(`DELETE FROM center_materials WHERE id = ?`, id); err != nil {
 		return err
 	}
-	if existing != nil && existing.FilePath != "" && strings.HasPrefix(existing.FilePath, s.dataDir) {
-		_ = os.Remove(existing.FilePath)
+	if existing != nil {
+		s.removeMaterialFile(existing.FilePath)
 	}
 	return nil
+}
+
+func (s *Store) removeMaterialFile(name string) {
+	if name == "" {
+		return
+	}
+	rel, err := filepath.Rel(s.dataDir, name)
+	if err == nil && rel != "." && filepath.IsLocal(rel) {
+		_ = os.Remove(name)
+	}
 }
 
 // SearchScopedMaterials 按业务权限范围检索 AI 数据库资产正文与绑定片段
@@ -1134,9 +1146,14 @@ func (s *Store) loadScopedDashboardStats(viewerRole, viewerBizLine string, allow
 		qkList, _, _ := s.ListQuarkAuthsPaged(QuarkAuthFilter{
 			OrgID:        orgScope,
 			SupplierOnly: orgScope != 0,
-			SourceFilter: func() string { if orgScope == 0 { return "SUPPLIER" }; return "" }(),
-			Page:         1,
-			Limit:        6,
+			SourceFilter: func() string {
+				if orgScope == 0 {
+					return "SUPPLIER"
+				}
+				return ""
+			}(),
+			Page:  1,
+			Limit: 6,
 		})
 		stats.RecentQuark = qkList
 	}

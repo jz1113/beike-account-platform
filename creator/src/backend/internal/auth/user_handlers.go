@@ -82,46 +82,12 @@ type UserIdentity struct {
 	ActiveKeyID string
 }
 
-func SendEmailCode(cfg config.Config) http.Handler {
-	svc := NewService(cfg)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Enterprise != nil && !svc.effectiveAuthPolicy(r.Context()).AllowPublicRegister {
-			svc.handleEnterpriseDisabled(w, r)
-			return
-		}
-		svc.HandleSendEmailCode(w, r)
-	})
-}
-func Register(cfg config.Config) http.Handler {
-	svc := NewService(cfg)
-	return http.HandlerFunc(svc.HandleRegister)
-}
 func LoginPassword(cfg config.Config) http.Handler {
 	svc := NewService(cfg)
 	if cfg.Enterprise != nil {
 		return http.HandlerFunc(svc.handleEnterpriseLoginPassword)
 	}
 	return http.HandlerFunc(svc.HandleLoginPassword)
-}
-func LoginCode(cfg config.Config) http.Handler {
-	svc := NewService(cfg)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Enterprise != nil && !svc.effectiveAuthPolicy(r.Context()).AllowPublicRegister {
-			svc.handleEnterpriseDisabled(w, r)
-			return
-		}
-		svc.HandleLoginCode(w, r)
-	})
-}
-func ResetPassword(cfg config.Config) http.Handler {
-	svc := NewService(cfg)
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if cfg.Enterprise != nil && !svc.effectiveAuthPolicy(r.Context()).AllowPublicRegister {
-			svc.handleEnterpriseDisabled(w, r)
-			return
-		}
-		svc.HandleResetPassword(w, r)
-	})
 }
 func Logout(cfg config.Config) http.Handler {
 	svc := NewService(cfg)
@@ -192,81 +158,34 @@ func readCookie(r *http.Request, name string) string {
 	return strings.TrimSpace(c.Value)
 }
 
-// HandleRegister translates the request and preserves the existing response contract.
-func (s *Service) HandleRegister(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Email    string `json:"email"`
-		Code     string `json:"code"`
-		Password string `json:"password"`
-		Nickname string `json:"nickname"`
+type passwordLoginBody struct {
+	Account  string `json:"account"`
+	Username string `json:"username"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func (b passwordLoginBody) account() string {
+	for _, value := range []string{b.Account, b.Username, b.Email} {
+		if account := strings.TrimSpace(value); account != "" {
+			return account
+		}
 	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeAccountError(w, err)
-		return
-	}
-	cmd := application.RegisterCommand{Email: body.Email, Code: body.Code, Password: body.Password, Nickname: body.Nickname, Client: accountClient(r)}
-	if s.cfg.Enterprise != nil {
-		s.registerEnterpriseCUser(w, r, cmd)
-		return
-	}
-	result, err := s.accounts.Register(r.Context(), cmd)
-	if err != nil {
-		writeAccountError(w, err)
-		return
-	}
-	s.writeStandaloneLogin(w, r, http.StatusCreated, result)
+	return ""
 }
 
 func (s *Service) HandleLoginPassword(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
-	}
+	var body passwordLoginBody
 	if err := decodeJSONBody(r, &body); err != nil {
 		writeAccountError(w, err)
 		return
 	}
-	result, err := s.accounts.LoginPassword(r.Context(), application.LoginCommand{Email: body.Email, Password: body.Password, Client: accountClient(r)})
+	result, err := s.accounts.LoginPassword(r.Context(), application.LoginCommand{Email: body.account(), Password: body.Password, Client: accountClient(r)})
 	if err != nil {
 		writeAccountError(w, err)
 		return
 	}
-	s.writeStandaloneLogin(w, r, http.StatusOK, result)
-}
-
-func (s *Service) HandleLoginCode(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Email string `json:"email"`
-		Code  string `json:"code"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeAccountError(w, err)
-		return
-	}
-	result, err := s.accounts.LoginCode(r.Context(), application.CodeLoginCommand{Email: body.Email, Code: body.Code, Client: accountClient(r)})
-	if err != nil {
-		writeAccountError(w, err)
-		return
-	}
-	s.writeStandaloneLogin(w, r, http.StatusOK, result)
-}
-
-func (s *Service) HandleResetPassword(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Email    string `json:"email"`
-		Code     string `json:"code"`
-		Password string `json:"password"`
-	}
-	if err := decodeJSONBody(r, &body); err != nil {
-		writeAccountError(w, err)
-		return
-	}
-	result, err := s.accounts.LoginCode(r.Context(), application.CodeLoginCommand{Email: body.Email, Code: body.Code, Password: body.Password, ResetPassword: true, Client: accountClient(r)})
-	if err != nil {
-		writeAccountError(w, err)
-		return
-	}
-	s.writeStandaloneLogin(w, r, http.StatusOK, result)
+	s.writeStandaloneLogin(w, r, result)
 }
 
 func (s *Service) HandleLogout(w http.ResponseWriter, r *http.Request) {
@@ -281,16 +200,14 @@ func (s *Service) HandleMe(w http.ResponseWriter, r *http.Request) {
 		writeAccountError(w, err)
 		return
 	}
-	policy := s.mergeRuntimePolicy(r.Context(), accountPolicyResponse(result.Policy))
 	body := map[string]any{
 		"success":        true,
 		"authenticated":  result.Authenticated,
 		"enterpriseMode": s.cfg.Enterprise != nil,
 		"user":           nil,
-		"authPolicy":     policy,
 	}
 	if result.Authenticated {
-		body["user"] = s.standaloneUserSummary(r.Context(), result.User, policy)
+		body["user"] = s.standaloneUserSummary(r.Context(), result.User)
 		body["quota"] = accountQuotaResponse(result.Quota)
 	}
 	httpx.WriteJSON(w, http.StatusOK, body)
@@ -309,15 +226,8 @@ func writeAccountError(w http.ResponseWriter, err error) {
 	status := http.StatusBadRequest
 	body := map[string]any{"success": false, "error": err.Error()}
 	var app *apperrors.Error
-	var codeRequired *application.EmailCodeRequiredError
-	var alreadyRegistered *application.EmailAlreadyRegisteredError
 	var invalidPass *application.InvalidPasswordError
-	if errors.As(err, &codeRequired) {
-		body["code"], body["authPolicy"] = "EMAIL_CODE_REQUIRED", accountPolicyResponse(codeRequired.Policy)
-	} else if errors.As(err, &alreadyRegistered) {
-		status = http.StatusConflict
-		body["code"] = "EMAIL_ALREADY_REGISTERED"
-	} else if errors.As(err, &app) {
+	if errors.As(err, &app) {
 		status = http.StatusInternalServerError
 		statuses := map[apperrors.Code]int{apperrors.InvalidInput: 400, apperrors.Unauthorized: 401, apperrors.Forbidden: 403, apperrors.NotFound: 404, apperrors.Conflict: 409, apperrors.RateLimited: 429}
 		if app.RetryAfterSec > 0 {
@@ -334,43 +244,33 @@ func writeAccountError(w http.ResponseWriter, err error) {
 	httpx.WriteJSON(w, status, body)
 }
 
-func (s *Service) writeStandaloneLogin(w http.ResponseWriter, r *http.Request, status int, result application.AccountResult) {
+func (s *Service) writeStandaloneLogin(w http.ResponseWriter, r *http.Request, result application.AccountResult) {
 	setSessionCookie(w, r, UserSessionCookieName, result.Token, int(UserSessionTTL.Seconds()))
-	policy := s.effectiveAuthPolicy(r.Context())
-	if result.Policy != nil {
-		policy = s.mergeRuntimePolicy(r.Context(), accountPolicyResponse(*result.Policy))
-	}
 	body := map[string]any{
 		"success":        true,
 		"authenticated":  true,
 		"enterpriseMode": s.cfg.Enterprise != nil,
-		"user":           s.standaloneUserSummary(r.Context(), result.User, policy),
+		"user":           s.standaloneUserSummary(r.Context(), result.User),
 		"quota":          accountQuotaResponse(result.Quota),
-		"authPolicy":     policy,
 	}
-	httpx.WriteJSON(w, status, body)
+	httpx.WriteJSON(w, http.StatusOK, body)
 }
 
 func accountUserResponse(user domain.Profile) UserSummary {
 	return UserSummary{
-		ID:                 user.ID,
-		Email:              user.Email,
-		Nickname:           user.Nickname,
-		Status:             user.Status,
-		WorkspaceID:        user.WorkspaceID,
-		ActiveKeyID:        user.ActiveKeyID,
-		LastActiveAt:       user.LastActiveAt,
-		CreatedAt:          user.CreatedAt,
-		AccountType:        "c_user",
-		Role:               "c_user",
-		YuntuEnabled:       true,
-		CanAccessManage:    false,
-		CanUseCustomApiKey: true,
+		ID:              user.ID,
+		Email:           user.Email,
+		Nickname:        user.Nickname,
+		Status:          user.Status,
+		WorkspaceID:     user.WorkspaceID,
+		ActiveKeyID:     user.ActiveKeyID,
+		LastActiveAt:    user.LastActiveAt,
+		CreatedAt:       user.CreatedAt,
+		AccountType:     "c_user",
+		Role:            "c_user",
+		YuntuEnabled:    true,
+		CanAccessManage: false,
 	}
-}
-
-func accountPolicyResponse(policy domain.RegistrationPolicy) AuthPolicy {
-	return AuthPolicy{RequireEmailCodeOnRegister: policy.RequireEmailCodeOnRegister, SMTPConfigured: policy.SMTPConfigured}
 }
 
 func accountQuotaResponse(quota domain.KeyQuota) KeyQuotaSummary {

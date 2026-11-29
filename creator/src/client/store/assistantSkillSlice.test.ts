@@ -37,11 +37,13 @@ describe('server skill library state', () => {
   });
   it('imports the legacy source deterministically without changing its original or activating a skill', async () => {
     const state = store();
+    storage.set(vaultKey, JSON.stringify([{ ...oldSkill, isBuiltin: true, prompt: '旧内置规则' }, oldSkill]));
     const original = storage.get(vaultKey);
     await state.getState().refreshAssistantSkills();
     await state.getState().refreshAssistantSkills();
     const calls = vi.mocked(loadSkillLibrary).mock.calls;
     expect(calls[0][0]).toHaveLength(1);
+    expect(calls[0][0]?.[0]).toMatchObject({ id: oldSkill.id, prompt: oldSkill.prompt, isBuiltin: false });
     expect(calls[0][0]).toEqual(calls[1][0]);
     expect(storage.get(vaultKey)).toBe(original);
     expect(state.getState().assistantCustomSkills).toEqual([storedSkill]);
@@ -111,7 +113,8 @@ describe('server skill library state', () => {
     state.getState().setActiveAssistantSkillId('beike-character-three-view');
     expect(state.getState().creationSkillOverrides).toEqual({ visualStyle: '日系动漫二次元' });
 
-    state.getState().setActiveAssistantSkillId('beike-cinematic-storyboard');
+    state.setState({ assistantCustomSkills: [{ id: 'custom-review', name: '我的审校', prompt: '核对素材', description: '审校' }] });
+    state.getState().setActiveAssistantSkillId('custom-review');
     expect(state.getState().creationSkillOverrides).toEqual({});
 
     state.getState().setCreationSkillOverrides({ visualStyle: '3D 盲盒潮玩手办' });

@@ -10,13 +10,13 @@ import { Alert, App, Col, Form, Row, Space, Tag, Upload } from 'antd';
 import React, { useMemo, useState } from 'react';
 import type { ConcreteGovernanceBiz } from '@/pages/governance/components/GovernanceScopeBar';
 import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
-import { novelApi } from '@/services/novel/api';
+import { aiCenterApi } from '@/services/manage/aiCenter';
 import type {
   AiCapabilityKey,
   AiProjectConfigSummary,
   CenterMaterial,
   CenterSkill,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import { AI_CAPABILITY_OPTIONS } from '../components/useAiCenterScope';
 
 export const BUILTIN_TOOL_OPTIONS = [
@@ -215,7 +215,7 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
           message.error('请选择至少一个已开启 AI 的归属业务项目');
           return false;
         }
-        const saved = await novelApi.saveSkill(
+        const saved = await aiCenterApi.saveSkill(
           {
             ...editing,
             ...values,

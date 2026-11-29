@@ -1,5 +1,5 @@
 import { type RefObject, useId } from 'react';
-import { FileSpreadsheet, FileText, Film, FolderOpen, Image as ImageIcon, PanelsTopLeft, Play, X } from 'lucide-react';
+import { FileText, Film, Image as ImageIcon, PanelsTopLeft, Play, X } from 'lucide-react';
 import { useI18n } from '@client/shared/i18n';
 import { AssistantSkillCardIcon } from '@client/shared/icons/assistant/AssistantIcons';
 import type { MediaAttachment } from '@client/store';
@@ -7,11 +7,6 @@ import { proxyMediaUrl } from '@client/shared/api/apiClient';
 import { isVideoMediaUrl } from '@client/shared/media/mediaHelper';
 import type { AssistantSkill } from '@shared/domain/assistant/skills/types';
 import { skillDisplayDescription } from '@shared/domain/assistant/skills/skillDisplay';
-import {
-  clearActiveStagedCanvasBatch,
-  setStagedCanvasFolderRatio,
-  type StagedCanvasBatch,
-} from '@client/shared/workspace/canvasBatchStaging';
 import type { CanvasReferenceCandidate } from '@client/shared/workspace/canvasWorkspace';
 
 export type AssistantMentionOption = {
@@ -364,58 +359,5 @@ export function AssistantPendingFollowChips({
         );
       })}
     </>
-  );
-}
-
-export function AssistantStagedBatchBar({
-  sessionId,
-  stagedBatch,
-}: {
-  sessionId: string;
-  stagedBatch: StagedCanvasBatch;
-}) {
-  const { t } = useI18n();
-  const count = stagedBatch.sourceKind === 'folder' ? stagedBatch.files.length : stagedBatch.rows.length;
-  const isFolder = stagedBatch.sourceKind === 'folder';
-
-  return (
-    <div className="agent-workflow-bar" data-staged="true" role="region" aria-label={t('assistant.workflowBar.stagedLabel')}>
-      <span className="agent-workflow-bar-main">
-        {isFolder ? <FolderOpen size={13} aria-hidden="true" /> : <FileSpreadsheet size={13} aria-hidden="true" />}
-        <strong title={stagedBatch.name}>{stagedBatch.name}</strong>
-        <small>· {t('assistant.workflowBar.batchCount', { count })}</small>
-      </span>
-      <span className="agent-workflow-bar-actions">
-        {isFolder ? (
-          <button
-            type="button"
-            className="agent-workflow-chip"
-            title={t('assistant.workflowBar.toggleFolderRatioHint')}
-            onClick={() =>
-              setStagedCanvasFolderRatio(sessionId, stagedBatch.ratioMode === '4:3' ? '3:4' : '4:3')
-            }
-          >
-            {t(
-              stagedBatch.ratioMode === '4:3'
-                ? 'assistant.workflowBar.ratioLandscape'
-                : 'assistant.workflowBar.ratioPortrait',
-            )}
-          </button>
-        ) : (
-          <span className="agent-workflow-chip" data-readonly="true" title={t('assistant.workflowBar.followSheetHint')}>
-            {t('assistant.workflowBar.followSheet')}
-          </span>
-        )}
-        <button
-          type="button"
-          className="agent-workflow-icon-btn"
-          aria-label={t('assistant.workflowBar.clearBatch')}
-          title={t('assistant.workflowBar.clearBatch')}
-          onClick={() => clearActiveStagedCanvasBatch(sessionId, true)}
-        >
-          <X size={13} />
-        </button>
-      </span>
-    </div>
   );
 }

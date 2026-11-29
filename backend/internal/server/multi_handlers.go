@@ -143,7 +143,6 @@ func (s *Server) handleCreateQuarkAuth(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	item.ScreenshotURL = ""
 
 	if !global {
 		if actorOrgID <= 1 {

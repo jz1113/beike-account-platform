@@ -25,18 +25,13 @@
     pathname.indexOf('/generate') === 0;
   try {
     var sessionRaw = sessionStorage.getItem('beike_agi_session_cache_v1');
-    hasSession = Boolean(sessionRaw);
-    if (!hasTabs && sessionRaw) {
-      for (var i = 0; i < sessionStorage.length; i += 1) {
-        var k = sessionStorage.key(i);
-        if (k && k.indexOf('beike_unified_tabs_v1_') === 0) {
-          var tabsRaw = sessionStorage.getItem(k);
-          if (tabsRaw && tabsRaw !== '[]') {
-            hasTabs = true;
-            break;
-          }
-        }
-      }
+    var cached = sessionRaw ? JSON.parse(sessionRaw) : null;
+    var age = cached && Date.now() - cached.ts;
+    hasSession = Boolean(cached && typeof cached.ts === 'number' && age >= 0 && age < 5 * 60 * 1000);
+    var userKey = cached && typeof cached.userKey === 'string' ? cached.userKey : '';
+    if (!hasTabs && hasSession && userKey) {
+      var tabsRaw = sessionStorage.getItem('beike_unified_tabs_v1_' + userKey);
+      hasTabs = Boolean(tabsRaw && tabsRaw !== '[]');
     }
   } catch {
     /* ignore */

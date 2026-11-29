@@ -19,12 +19,7 @@ import { useAssistantMediaUpload } from '@client/features/assistant/hooks/useAss
 import { useAssistantChatStream } from '@client/features/assistant/hooks/useAssistantChatStream';
 import { useAssistantCanvasReferences } from '../hooks/useAssistantCanvasReferences';
 import {
-  clearActiveStagedCanvasBatch,
-  useActiveStagedCanvasBatch,
-} from '@client/shared/workspace/canvasBatchStaging';
-import {
   canvasAssistantProjectId,
-  useCanvasWorkflowStatus,
 } from '@client/shared/workspace/canvasWorkspace';
 import { visibleMarkdownText } from '@client/shared/ui/markdown/visibleMarkdownText';
 import { Sparkles, UploadCloud } from 'lucide-react';
@@ -116,8 +111,6 @@ export default function AIAssistantDrawer() {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const { message: toastMsg, show: showToast } = useToast(2600);
   const canvas = useAssistantCanvasReferences(currentSession.id, isAssistantOpen, showToast);
-  const workflowStatus = useCanvasWorkflowStatus(canvas.composer?.projectId);
-  const stagedBatch = useActiveStagedCanvasBatch(currentSession.id, canvas.composer?.projectId);
 
   // 组件卸载时清理定时器
   useEffect(() => {
@@ -163,8 +156,6 @@ export default function AIAssistantDrawer() {
   const {
     fileInputRef,
     handleFiles,
-    handleFolderFiles,
-    handleSheetFiles,
     handlePaste,
     dropZoneProps,
     isDragging,
@@ -172,8 +163,6 @@ export default function AIAssistantDrawer() {
   } = useAssistantMediaUpload({
     isAssistantOpen,
     sessionId: currentSession.id,
-    canvasProjectId: canvas.composer?.projectId,
-    workflowKind: workflowStatus?.kind,
     addAssistantAttachment,
     showToast,
   });
@@ -217,18 +206,11 @@ export default function AIAssistantDrawer() {
   const submitDraft = () => {
     const activeSkill = getActiveAssistantSkill();
     const cleanedDraft = inputContent.replace(SKILL_MENTION_REGEX, '').trim();
-    const stagedCount = stagedBatch
-      ? stagedBatch.sourceKind === 'folder'
-        ? stagedBatch.files.length
-        : stagedBatch.rows.length
-      : 0;
     const finalText =
       cleanedDraft ||
       (activeSkill
         ? t('assistant.executeSkillPrompt', { name: activeSkill.displayName || activeSkill.name })
-        : stagedBatch
-          ? t('assistant.workflowBar.defaultBatchPrompt', { name: stagedBatch.name, count: stagedCount })
-          : '');
+        : '');
     if (isSending || isUploading || (!finalText && assistantAttachments.length === 0)) return;
     const submittedDraft = inputContent;
     const submittedSessionId = currentSession.id;
@@ -306,7 +288,6 @@ export default function AIAssistantDrawer() {
           }).length}
           onCreateSession={() => {
             if (isSending) handleStopGeneration();
-            clearActiveStagedCanvasBatch(currentSession.id, true);
             createAssistantSession(canvas.projectId);
             handleInputChange('');
             setIsHistoryMenuOpen(false);
@@ -352,7 +333,6 @@ export default function AIAssistantDrawer() {
         {/* 3. 输入交互区 */}
         {isAssistantOpen && <AssistantInputArea
           key={currentSession.id}
-          sessionId={currentSession.id}
           assistantAttachments={assistantAttachments}
           removeAssistantAttachment={removeAssistantAttachment}
           showToast={showToast}
@@ -367,8 +347,6 @@ export default function AIAssistantDrawer() {
           isSendingCurrent={isSendingCurrent}
           fileInputRef={fileInputRef}
           handleFiles={handleFiles}
-          handleFolderFiles={handleFolderFiles}
-          handleSheetFiles={handleSheetFiles}
           showModelMenu={showModelMenu}
           setShowModelMenu={setShowModelMenu}
           modelMenuRef={modelMenuRef}
@@ -382,8 +360,6 @@ export default function AIAssistantDrawer() {
           setChatPreview={setChatPreview}
           addAssistantAttachment={addAssistantAttachment}
           canvasContext={canvas.composer}
-          workflowStatus={workflowStatus}
-          stagedBatch={stagedBatch}
         />}
       </div>
 

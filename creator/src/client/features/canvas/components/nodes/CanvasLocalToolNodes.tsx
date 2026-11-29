@@ -18,15 +18,14 @@ export { CanvasCompareNode } from "./CanvasCompareNode";
 
 export { CanvasMonitorNode } from "./CanvasMonitorNode";
 
-export const CanvasSaveNode: React.FC<SimpleNodeProps> = ({ node, nodes, projectId }) => {
+export const CanvasSaveNode: React.FC<SimpleNodeProps> = ({ node, nodes }) => {
   const { t } = useI18n();
   const { authenticated, user } = useAuthSession();
   const canDeliverToProject = Boolean(authenticated && user?.canAccessManage);
   const [downloading, setDownloading] = useState(false);
   const [success, setSuccess] = useState(false);
 
-  const poster = useCanvasStore(state => state.projects.find(project => project.id === projectId)?.nativeCommerce?.kind === 'poster');
-  const { items: mediaItems, waitingForReview } = canvasSaveNodeItems(node, nodes, poster ? projectId + '-image' : undefined);
+  const mediaItems = canvasSaveNodeItems(node, nodes);
   const deliverableUrls = mediaItems
     .filter((item): item is Extract<typeof item, { url: string }> =>
       (item.type === 'image' || item.type === 'video') && 'url' in item && Boolean(item.url),
@@ -70,7 +69,7 @@ export const CanvasSaveNode: React.FC<SimpleNodeProps> = ({ node, nodes, project
         {mediaItems.length === 0 ? (
           <div className="flex flex-col items-center justify-center h-full text-slate-400 text-xs py-6 text-center">
             <FileText className="w-6 h-6 mb-1 opacity-40" />
-            <p className="text-[11px]">{waitingForReview ? t('canvasNodes.tools.reviewCover') : t('canvasNodes.tools.noMedia')}</p>
+            <p className="text-[11px]">{t('canvasNodes.tools.noMedia')}</p>
             <p className="text-[10px] text-slate-500 mt-0.5 dark:text-slate-400">{t('canvasNodes.tools.exportAuto')}</p>
           </div>
         ) : (

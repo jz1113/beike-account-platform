@@ -118,46 +118,23 @@ func (s *AccountService) LoginPassword(ctx context.Context, cmd LoginCommand) (A
 	if err != nil {
 		return AccountResult{}, failure(apperrors.Internal, "登录校验失败", err)
 	}
-	return s.verifyPasswordAndIssueSession(ctx, repo, email, cmd.Password, cmd.Client, found, user, nil, nil)
-}
-
-// recoverExistingRegistration 在免邮箱验证码注册场景下，若客户端因网络断流未收到首次注册响应，
-// 允许凭相同邮箱与匹配密码幂等恢复会话，同时复用防爆破计数避免绕过登录锁定。
-func (s *AccountService) recoverExistingRegistration(
-	ctx context.Context,
-	repo AccountRepository,
-	existing domain.Account,
-	password string,
-	policy domain.RegistrationPolicy,
-	client ClientInfo,
-) (AccountResult, error) {
-	attempt, err := repo.PasswordAttempt(ctx, existing.Email, client.IP)
-	if err != nil {
-		return AccountResult{}, failure(apperrors.Internal, "检查登录状态失败", err)
-	}
-	if err := passwordLock(attempt, s.deps.Now()); err != nil {
-		return AccountResult{}, err
-	}
-	return s.verifyPasswordAndIssueSession(ctx, repo, existing.Email, password, client, true, existing, &EmailAlreadyRegisteredError{}, &policy)
+	return s.verifyPasswordAndIssueSession(ctx, repo, email, cmd, found, user)
 }
 
 func (s *AccountService) verifyPasswordAndIssueSession(
 	ctx context.Context,
 	repo AccountRepository,
 	email string,
-	password string,
-	client ClientInfo,
+	cmd LoginCommand,
 	found bool,
 	user domain.Account,
-	invalidErr error,
-	policy *domain.RegistrationPolicy,
 ) (AccountResult, error) {
 	// 密码哈希校验放在事务外，避免耗时计算占用 SQLite 写锁；账号不存在时对常量哈希执行等耗时校验防枚举。
 	valid := false
-	if found {
-		valid = s.deps.VerifyPassword(user.PasswordHash, password)
+	if found && (!cmd.LegacyEnterpriseLogin || user.LegacyEnterpriseLogin) {
+		valid = s.deps.VerifyPassword(user.PasswordHash, cmd.Password)
 	} else if s.deps.VerifyPassword != nil {
-		_ = s.deps.VerifyPassword(dummyVerificationHash, password)
+		_ = s.deps.VerifyPassword(dummyVerificationHash, cmd.Password)
 	}
 	tx, err := repo.Begin(ctx)
 	if err != nil {
@@ -165,7 +142,7 @@ func (s *AccountService) verifyPasswordAndIssueSession(
 	}
 	defer tx.Rollback()
 	now := s.deps.Now()
-	attempt, err := tx.PasswordAttempt(ctx, email, client.IP)
+	attempt, err := tx.PasswordAttempt(ctx, email, cmd.Client.IP)
 	if err != nil {
 		return AccountResult{}, failure(apperrors.Internal, "检查登录状态失败", err)
 	}
@@ -175,7 +152,7 @@ func (s *AccountService) verifyPasswordAndIssueSession(
 	if !valid {
 		var remaining int
 		attempt, remaining = attempt.nextStepFailure(now)
-		if err := tx.SavePasswordAttempt(ctx, email, client.IP, attempt); err != nil {
+		if err := tx.SavePasswordAttempt(ctx, email, cmd.Client.IP, attempt); err != nil {
 			return AccountResult{}, failure(apperrors.Internal, "记录登录尝试失败", err)
 		}
 		if err := tx.Commit(); err != nil {
@@ -183,9 +160,6 @@ func (s *AccountService) verifyPasswordAndIssueSession(
 		}
 		if err := passwordLock(attempt, now); err != nil {
 			return AccountResult{}, err
-		}
-		if invalidErr != nil {
-			return AccountResult{}, invalidErr
 		}
 		message := "邮箱或密码错误"
 		if remaining > 0 && remaining <= 2 {
@@ -200,21 +174,18 @@ func (s *AccountService) verifyPasswordAndIssueSession(
 	if err != nil {
 		return AccountResult{}, failure(apperrors.Internal, "登录校验失败", err)
 	}
-	if !currentFound || current.ID != user.ID || current.PasswordHash != user.PasswordHash {
-		if invalidErr != nil {
-			return AccountResult{}, invalidErr
-		}
+	if !currentFound || current.ID != user.ID || current.PasswordHash != user.PasswordHash || (cmd.LegacyEnterpriseLogin && !current.LegacyEnterpriseLogin) {
 		return AccountResult{}, failure(apperrors.Unauthorized, "邮箱或密码错误", nil)
 	}
 	if current.Status != "active" {
 		return AccountResult{}, failure(apperrors.Forbidden, "该账号已被禁用，请联系管理员", nil)
 	}
 	if attempt.Failures != 0 {
-		if err := tx.SavePasswordAttempt(ctx, email, client.IP, LoginAttempt{}); err != nil {
+		if err := tx.SavePasswordAttempt(ctx, email, cmd.Client.IP, LoginAttempt{}); err != nil {
 			return AccountResult{}, failure(apperrors.Internal, "清理登录尝试失败", err)
 		}
 	}
-	token, err := s.createSession(ctx, tx, current.ID, client, now)
+	token, err := s.createSession(ctx, tx, current.ID, cmd.Client, now)
 	if err != nil {
 		return AccountResult{}, failure(apperrors.Internal, "创建会话失败", err)
 	}
@@ -223,5 +194,5 @@ func (s *AccountService) verifyPasswordAndIssueSession(
 		return AccountResult{}, failure(apperrors.Internal, "创建会话失败", err)
 	}
 	current.LastActiveAt = accountTimestamp(now)
-	return AccountResult{User: current.Profile, Token: token, Quota: s.quota(ctx, repo, current.ActiveKeyID), Policy: policy}, nil
+	return AccountResult{User: current.Profile, Token: token, Quota: s.quota(ctx, repo, current.ActiveKeyID)}, nil
 }

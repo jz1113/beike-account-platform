@@ -16,8 +16,8 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
-import type { PlatformPullConfig } from '@/services/novel/types';
+import { novelApi } from '@/services/manage/novels';
+import type { PlatformPullConfig } from '@/services/manage/types';
 import { generateMeituanSign } from '@/utils/meituanSign';
 import { MEITUAN_STANDARD_ENDPOINTS } from './platformMeta';
 
@@ -206,10 +206,10 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
       {/* 第 1 段（全宽单栏）：顶部请求参数构造与触发条 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         title={
           <Space size={8}>
-            <BugOutlined style={{ color: '#1677ff' }} />
+            <BugOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <Text strong style={{ fontSize: 15 }}>
               在线签名请求构造
             </Text>
@@ -328,8 +328,8 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
             align="center"
             gap={10}
             style={{
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
+              background: 'var(--ant-color-fill-tertiary)',
+              border: '1px solid var(--ant-color-border-secondary)',
               borderRadius: 8,
               padding: '8px 12px',
             }}
@@ -363,8 +363,8 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
       <Collapse
         style={{
           borderRadius: 12,
-          border: '1px solid #e2e8f0',
-          background: '#ffffff',
+          border: '1px solid var(--ant-color-border-secondary)',
+          background: 'var(--ant-color-bg-container)',
         }}
         items={[
           {
@@ -372,7 +372,7 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
             label: (
               <Flex justify="space-between" align="center" wrap gap={8}>
                 <Space size={8}>
-                  <KeyOutlined style={{ color: '#1677ff' }} />
+                  <KeyOutlined style={{ color: 'var(--ant-blue-7)' }} />
                   <Text strong>Java / Go 同源 5 步签名拆解</Text>
                 </Space>
                 <Space size={6} onClick={(e) => e.stopPropagation()}>
@@ -400,7 +400,7 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
             children: (
               <div
                 style={{
-                  border: '1px solid #f0f0f0',
+                  border: '1px solid var(--ant-color-border-secondary)',
                   borderRadius: 8,
                   overflow: 'hidden',
                 }}
@@ -411,18 +411,18 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
                     align="stretch"
                     style={{
                       borderBottom:
-                        idx < arr.length - 1 ? '1px solid #f0f0f0' : 'none',
+                        idx < arr.length - 1 ? '1px solid var(--ant-color-border-secondary)' : 'none',
                     }}
                   >
                     <div
                       style={{
                         width: 150,
                         flexShrink: 0,
-                        background: '#fafafa',
+                        background: 'var(--ant-color-fill-quaternary)',
                         padding: '8px 12px',
                         fontSize: 12.5,
-                        color: 'rgba(0, 0, 0, 0.65)',
-                        borderRight: '1px solid #f0f0f0',
+                        color: 'var(--ant-color-text-secondary)',
+                        borderRight: '1px solid var(--ant-color-border-secondary)',
                       }}
                     >
                       {row.label}
@@ -450,7 +450,7 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
       {/* 第 3 段（全宽单栏）：Go 服务端真实返回报文 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
         title={
           liveResult ? (
             <Space>
@@ -494,8 +494,8 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
             overflow: 'auto',
             whiteSpace: 'pre-wrap',
             wordBreak: 'break-word',
-            background: '#0f172a',
-            color: '#e2e8f0',
+            background: 'var(--ant-color-fill-tertiary)',
+            color: 'var(--ant-color-text)',
             padding: 16,
             borderRadius: 8,
             fontSize: 12.5,

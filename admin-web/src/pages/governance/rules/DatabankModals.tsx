@@ -13,12 +13,9 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  downloadPostWithAuth,
-  downloadWithAuth,
-  novelApi,
-} from '@/services/novel/api';
-import type { GovernanceDatabankSummary } from '@/services/novel/types';
+import { downloadPostWithAuth, downloadWithAuth } from '@/services/manage/transport';
+import { governanceApi } from '@/services/manage/governance';
+import type { GovernanceDatabankSummary } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   type ConcreteGovernanceBiz,
@@ -111,7 +108,7 @@ export const DatabankImportModal: React.FC<DatabankImportModalProps> = ({
     if (!file) return;
     setUploading(true);
     try {
-      const res = await novelApi.importGovernanceDatabank({
+      const res = await governanceApi.importGovernanceDatabank({
         bizLine,
         databankKind: kind,
         file,

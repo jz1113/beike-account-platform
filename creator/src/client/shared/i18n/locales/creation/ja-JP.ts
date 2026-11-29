@@ -79,8 +79,6 @@ export const skillStudio = {
   },
   runtime: {
     emptyRuntime: "一致するエージェント用スキルがありません",
-    officialVideo: "公式の動画プロンプト",
-    communityVideo: "コミュニティの動画プロンプト",
     dialog: "{name} スキル",
     guide: "使い方",
     files: "スキルファイル {count} 件",

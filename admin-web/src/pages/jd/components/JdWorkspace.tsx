@@ -42,18 +42,16 @@ import type { ColumnsType } from 'antd/es/table';
 import type { UploadFile } from 'antd/es/upload/interface';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
-import { QuarkPillTrack } from '@/pages/quark/components/QuarkPillTrack';
+import { FilterTabs } from '@/components/FilterTabs';
 import JdWorkOrderModal from './JdWorkOrderModal';
-import {
-  buildAuthedDownloadUrl,
-  downloadWithAuth,
-  novelApi,
-} from '@/services/novel/api';
+import { buildAuthedDownloadUrl, downloadWithAuth } from '@/services/manage/transport';
+import { governanceApi } from '@/services/manage/governance';
+import { jdApi } from '@/services/manage/jd';
 import type {
   JdBizType,
   JdContentItem,
   JdMediaFile,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 
 const { Paragraph, Text } = Typography;
 
@@ -151,7 +149,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['biz-suppliers', bizLine],
-    queryFn: () => novelApi.listBizSuppliers(bizLine),
+    queryFn: () => governanceApi.listBizSuppliers(bizLine),
     enabled: !access.isSupplier,
   });
 
@@ -185,13 +183,13 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
 
   const { data: summary } = useQuery({
     queryKey: ['jd-summary', bizType, scopedOrgId ?? 0],
-    queryFn: () => novelApi.getJdSummary(bizType, scopedOrgId),
+    queryFn: () => jdApi.getJdSummary(bizType, scopedOrgId),
     placeholderData: keepPreviousData,
   });
 
   const { data: items = [], isLoading } = useQuery({
     queryKey: ['jd-items', bizType, queryParams],
-    queryFn: () => novelApi.listJdItems(bizType, queryParams),
+    queryFn: () => jdApi.listJdItems(bizType, queryParams),
     placeholderData: keepPreviousData,
   });
 
@@ -257,7 +255,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
 
     setSaving(true);
     try {
-      const saved = await novelApi.saveJdItem(
+      const saved = await jdApi.saveJdItem(
         bizType,
         {
           id: editing?.id,
@@ -287,7 +285,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
     checked: boolean,
     customOnlineId?: string,
   ) => {
-    const updated = await novelApi.setJdItemOnline(
+    const updated = await jdApi.setJdItemOnline(
       bizType,
       record.id,
       checked,
@@ -318,37 +316,31 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
     key: StatusTrackKey;
     label: string;
     count: number;
-    color: string;
   }> = [
     {
       key: 'ALL',
       label: '全部内容',
       count: summary?.total ?? 0,
-      color: '#1677ff',
     },
     {
       key: 'pending',
       label: '待质检',
       count: summary?.pending ?? 0,
-      color: '#faad14',
     },
     {
       key: 'approved',
       label: '质检通过',
       count: summary?.approved ?? 0,
-      color: '#52c41a',
     },
     {
       key: 'rejected',
       label: '已驳回',
       count: summary?.rejected ?? 0,
-      color: '#ff4d4f',
     },
     {
       key: 'online',
       label: '已外投上线',
       count: summary?.online ?? 0,
-      color: '#e1251b',
     },
   ];
 
@@ -380,7 +372,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                 height: 64,
                 borderRadius: 8,
                 overflow: 'hidden',
-                background: '#f5f5f5',
+                background: 'var(--ant-color-fill-tertiary)',
                 flexShrink: 0,
                 cursor: 'pointer',
                 display: 'flex',
@@ -404,10 +396,10 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                 />
               ) : isVideo ? (
                 <VideoCameraOutlined
-                  style={{ fontSize: 22, color: '#bfbfbf' }}
+                  style={{ fontSize: 22, color: 'var(--ant-color-text-tertiary)' }}
                 />
               ) : (
-                <FileImageOutlined style={{ fontSize: 22, color: '#bfbfbf' }} />
+                <FileImageOutlined style={{ fontSize: 22, color: 'var(--ant-color-text-tertiary)' }} />
               )}
               {isVideo && vidFile && (
                 <PlayCircleFilled
@@ -503,7 +495,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
           <div>
             <Tag color={m.color}>{m.label}</Tag>
             {r.auditNote && (
-              <div style={{ fontSize: 12, color: '#8c8c8c', marginTop: 2 }}>
+              <div style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)', marginTop: 2 }}>
                 {r.auditNote}
               </div>
             )}
@@ -565,12 +557,12 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
             <Popconfirm
               title={`确认删除「${r.title}」及其已上传媒体文件？`}
               onConfirm={async () => {
-                await novelApi.deleteJdItem(bizType, r.id);
+                await jdApi.deleteJdItem(bizType, r.id);
                 message.success('已删除内容及磁盘素材');
                 await refreshAll();
               }}
             >
-              <a style={{ color: '#ff4d4f' }}>删除</a>
+              <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
             </Popconfirm>
           )}
         </Space>
@@ -600,7 +592,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
           gap={12}
           style={{ marginBottom: 12 }}
         >
-          <QuarkPillTrack<StatusTrackKey>
+          <FilterTabs<StatusTrackKey>
             value={track}
             showCounts
             items={statusPills.map((p) => ({
@@ -634,13 +626,9 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
             )}
             {access.canAuditData && (
               <Button
-                type="primary"
-                style={{
-                  height: 36,
-                  borderRadius: 9,
-                  background: '#16a34a',
-                  borderColor: '#16a34a',
-                }}
+                color="green"
+                variant="solid"
+                style={{ height: 36, borderRadius: 9 }}
                 onClick={() => history.push(auditRoute)}
               >
                 质检
@@ -650,8 +638,8 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                     overflowCount={9999}
                     style={{
                       marginLeft: 6,
-                      backgroundColor: '#ffffff',
-                      color: '#15803d',
+                      backgroundColor: 'var(--ant-green-1)',
+                      color: 'var(--ant-green-8)',
                       fontWeight: 700,
                     }}
                   />
@@ -680,7 +668,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
           align="center"
           wrap="wrap"
           gap={10}
-          style={{ paddingTop: 12, borderTop: '1px solid #f1f5f9' }}
+          style={{ paddingTop: 12, borderTop: '1px solid var(--ant-color-border-secondary)' }}
         >
           <Space wrap size={8}>
             <Input.Search
@@ -791,7 +779,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                         onClick={() => openDetailDrawer(item)}
                         style={{
                           height: 186,
-                          background: isVideo ? '#141414' : '#f5f7fa',
+                          background: isVideo ? '#141414' : 'var(--ant-color-fill-tertiary)',
                           position: 'relative',
                           overflow: 'hidden',
                           display: 'flex',
@@ -829,7 +817,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                             style={{
                               color: isVideo
                                 ? 'rgba(255,255,255,0.55)'
-                                : '#8c8c8c',
+                                : 'var(--ant-color-text-secondary)',
                             }}
                           >
                             {isVideo ? (
@@ -866,7 +854,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                             {auditMeta.label}
                           </Tag>
                           {item.publishedOnline && (
-                            <Tag color="#e1251b" style={{ margin: 0 }}>
+                            <Tag color="red" style={{ margin: 0 }}>
                               已外投
                             </Tag>
                           )}
@@ -934,7 +922,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                       justify="space-between"
                       align="center"
                       style={{
-                        borderTop: '1px solid #f0f0f0',
+                        borderTop: '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 8,
                         fontSize: 12,
                       }}
@@ -1236,7 +1224,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                           <div
                             style={{
                               fontSize: 11,
-                              color: '#8c8c8c',
+                              color: 'var(--ant-color-text-secondary)',
                               maxWidth: 132,
                               overflow: 'hidden',
                               textOverflow: 'ellipsis',
@@ -1351,7 +1339,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                           : 'default'
                       }
                       onClick={async () => {
-                        const updated = await novelApi.auditJdItem(
+                        const updated = await jdApi.auditJdItem(
                           bizType,
                           detailItem.id,
                           'approved',
@@ -1366,7 +1354,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                     <Button
                       danger
                       onClick={async () => {
-                        const updated = await novelApi.auditJdItem(
+                        const updated = await jdApi.auditJdItem(
                           bizType,
                           detailItem.id,
                           'rejected',
@@ -1427,7 +1415,7 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
           }
           setImporting(true);
           try {
-            const res = await novelApi.importJdWorkbook(bizType, importFile);
+            const res = await jdApi.importJdWorkbook(bizType, importFile);
             message.success(
               `批量导入完成：成功入库 ${res.imported} 条，跳过空行 ${res.skipped} 条`,
             );

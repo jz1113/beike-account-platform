@@ -9,7 +9,6 @@ import { CanvasAnalysisNode } from './components/nodes/CanvasAnalysisNodes';
 import { isCanvasPriorityTool, isCanvasLocalTool } from "./model/canvasNodeDefaults";
 import { CanvasStoryboardChartNode } from './components/nodes/CanvasStudioProductionNodes';
 import { CanvasPromptNode } from './components/prompt/CanvasPromptNode';
-import { lazy, Suspense } from 'react';
 import { CanvasDrawingNode } from './components/nodes/CanvasDrawingNode';
 import { CanvasAudioNode } from './components/nodes/CanvasAudioNode';
 import {
@@ -21,11 +20,10 @@ import type { CanvasNode } from './model/types';
 
 import type { CanvasFeatureNodeRenderer } from './components/stage/canvasFeatureNodeRenderer';
 
-const CanvasPromptSkillNode = lazy(() => import('./components/nodes/CanvasPromptSkillNode'));
 
 export const renderCanvasFeatureNode: CanvasFeatureNodeRenderer = (phase, {
   node, nodes, projectId, isSelected, isPrimarySelected, isCurrentDragging, multiSelected, editingDrawingId,
-  audioPanelDismissed, drawingPanelDismissed, updateNode, setPreviewMedia, t,
+  audioPanelDismissed, drawingPanelDismissed, updateNode, setPreviewMedia,
 }) => {
   if (phase === 'primary') {
     if (node.studioSubType && node.studioSubType !== 'motion-control' && isCanvasPriorityTool(node.studioSubType)) {
@@ -57,20 +55,6 @@ export const renderCanvasFeatureNode: CanvasFeatureNodeRenderer = (phase, {
     }
     if (node.studioSubType === 'doodle-canvas') {
       return <CanvasDoodlePadNode node={node} projectId={projectId} updateNode={updateNode} />;
-    }
-
-    if (node.studioSubType === 'video-prompt-optimizer') {
-      return (
-        <Suspense fallback={<div role="status" style={{ height: node.height }} className="rounded-2xl bg-zinc-100 p-4 text-xs text-zinc-500 dark:bg-zinc-900 dark:text-zinc-400">{t('canvasMedia.loadingOptimizer')}</div>}>
-          <CanvasPromptSkillNode
-            projectId={projectId}
-            node={node}
-            selected={isSelected && !isCurrentDragging}
-            nodes={nodes}
-            onChange={(patch) => updateNode(projectId, node.id, patch)}
-          />
-        </Suspense>
-      );
     }
 
     if (node.type === 'prompt') {

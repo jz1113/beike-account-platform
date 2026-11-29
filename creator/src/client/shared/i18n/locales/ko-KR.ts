@@ -191,10 +191,7 @@ export const koKR: TranslationSchema = {
   },
   skills: {
     builtin: {
-      promptExtraction: { title: "프롬프트 추출", description: "이미지나 영상에서 보이는 사실과 추정을 구분해 재사용할 수 있는 시각 프롬프트를 추출합니다." },
-      cinematicStoryboard: { title: "시네마틱 스토리보드", description: "이야기 아이디어를 연속된 촬영 장면과 개별 생성이 가능한 키프레임 프롬프트로 구성합니다." },
       characterThreeView: { title: "캐릭터 삼면도", description: "이미지나 설명에서 고정 16:9 비율의 전신 삼면도(정면·측면·후면)와 얼굴 클로즈업 1×4 설정 시트를 만듭니다." },
-      ugcProductSales: { title: "UGC 제품 영상", description: "실제 제품 정보를 바탕으로 자연스러운 대사, 시연 장면, UGC 영상 프롬프트를 만듭니다." },
     },
     studio: skillStudio,
     detail: {
@@ -317,6 +314,7 @@ export const koKR: TranslationSchema = {
     usageSaveFailed: '사용량을 저장하지 못했습니다. 기존 기록은 유지됩니다. 이 페이지를 열어 둔 채 저장 공간을 확보하고 다시 시도하세요.',
   },
   common: {
+    officialSource: "공식 출처",
     hide: '숨기기',
     show: '표시',
     home: '홈으로 돌아가기',
@@ -421,7 +419,7 @@ export const koKR: TranslationSchema = {
     previewReferenceAt: '참조 소재 {index} 미리 보기',
     removeReferenceAt: '참조 소재 {index} 제거',
     viewAllReferences: '모든 참조 소재 보기',
-    skillMediaRequired: '분석할 이미지나 동영상을 먼저 올려 주세요.',
+
     reasoning: {
       label: '추론 강도',
       effort: '추론 강도: {level}',
@@ -498,7 +496,6 @@ export const koKR: TranslationSchema = {
     videoFirstLastFrame: '표현하고 싶은 화면 내용과 모션 과정을 텍스트로 입력하세요...',
     imageDefault: '참조 이미지를 업로드하거나 텍스트를 입력하고 @ 피사체를 지정하여 원하는 이미지를 설명하세요.',
     imageDock: '참조 이미지 업로드, 텍스트 입력 또는 @ 지정...',
-    optimize: '프롬프트 최적화',
     preferences: '설정 옵션',
     canvasLink: '캔버스',
     canvasLinkTitle: '캔버스 협업 연동 켜기/끄기',
@@ -519,7 +516,6 @@ export const koKR: TranslationSchema = {
   canvas: {
     loading: '캔버스 불러오는 중',
     nodeMenu: {
-      promptSkills: '프롬프트 스킬',
       upload: {
         label: '업로드',
         description: '이미지, 동영상, 오디오 파일을 추가합니다',
@@ -547,13 +543,6 @@ export const koKR: TranslationSchema = {
       },
       audio: {
         description: '음성, 음악, 효과음을 생성합니다',
-      },
-      optimize: {
-        label: '동영상 프롬프트 최적화',
-      },
-      cover: {
-        label: '커버 프롬프트 작성',
-        description: '휴대폰 상품 이미지로 커버 제목과 이미지 프롬프트를 작성합니다',
       },
       compare: {
         label: '비교',

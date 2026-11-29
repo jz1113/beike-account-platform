@@ -1,30 +1,8 @@
-/**
- * 万邦电商 (OneBound) 官方品牌矢量标志
- */
+import oneboundLogo from '@client/assets/provider-logos/onebound.png';
+
+/** 万邦开放平台品牌图标，来自官网组合标中的 ONE 图形。 */
 export function OneBoundLogo({ className = "w-5 h-5" }: { className?: string }) {
-  return (
-    <svg className={`${className} flex-shrink-0 select-none`} viewBox="0 0 48 48" fill="none" xmlns="http://www.w3.org/2000/svg">
-      <defs>
-        <linearGradient id="ob-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-          <stop offset="0%" stopColor="#FF7A00" />
-          <stop offset="100%" stopColor="#E65100" />
-        </linearGradient>
-      </defs>
-      <rect width="48" height="48" rx="12" fill="url(#ob-grad)" />
-      {/* 像素方块科技感装饰 */}
-      <rect x="18" y="10" width="5" height="5" fill="#FFFFFF" opacity="0.9" rx="1.5" />
-      <rect x="24" y="13" width="4" height="4" fill="#FFFFFF" opacity="0.75" rx="1.5" />
-      {/* 字母 O 与万邦橙色核心 */}
-      <circle cx="17" cy="27" r="7.5" stroke="#FFFFFF" strokeWidth="4" />
-      {/* 字母 B 与电商链路连接 */}
-      <path 
-        d="M26 19H34C36.2 19 38 20.8 38 23C38 24.8 36.8 26.2 35.2 26.8C37.2 27.4 38.5 29.2 38.5 31.2C38.5 33.5 36.5 35 34 35H26V19Z" 
-        fill="#FFFFFF" 
-      />
-      <rect x="29.5" y="22.5" width="4.5" height="2.5" rx="0.8" fill="#E65100" />
-      <rect x="29.5" y="28.5" width="5" height="3" rx="0.8" fill="#E65100" />
-    </svg>
-  );
+  return <img src={oneboundLogo} alt="OneBound" className={className + ' shrink-0 object-contain'} />;
 }
 
 /**

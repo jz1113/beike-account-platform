@@ -1,7 +1,7 @@
 import { FileTextOutlined } from '@ant-design/icons';
 import { Descriptions, Drawer, Flex, Tabs, Tag, Typography } from 'antd';
 import React from 'react';
-import type { BuiltinPlatformSkill } from '@/services/novel/types';
+import type { BuiltinPlatformSkill } from '@/services/manage/types';
 
 const { Paragraph } = Typography;
 
@@ -29,8 +29,8 @@ export const BuiltinSkillDrawer: React.FC<BuiltinSkillDrawerProps> = ({
             margin: 0,
             padding: 14,
             borderRadius: 8,
-            background: '#0f172a',
-            color: '#e2e8f0',
+            background: 'var(--ant-color-fill-tertiary)',
+            color: 'var(--ant-color-text)',
             fontSize: 12.5,
             lineHeight: 1.65,
             whiteSpace: 'pre-wrap',
@@ -52,9 +52,9 @@ export const BuiltinSkillDrawer: React.FC<BuiltinSkillDrawerProps> = ({
             margin: 0,
             padding: 14,
             borderRadius: 8,
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            color: '#1e293b',
+            background: 'var(--ant-color-fill-tertiary)',
+            border: '1px solid var(--ant-color-border-secondary)',
+            color: 'var(--ant-color-text)',
             fontSize: 12,
             lineHeight: 1.6,
             whiteSpace: 'pre-wrap',

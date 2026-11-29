@@ -319,16 +319,17 @@ type BuiltinSkillPackageSummary struct {
 // ListBuiltinSkillPackages 返回嵌入式编译期全部系统内置技能摘要。
 func ListBuiltinSkillPackages() []BuiltinSkillPackageSummary {
 	var rows []struct {
-		ID          string                    `json:"id"`
-		Name        string                    `json:"name"`
-		DisplayName string                    `json:"displayName"`
-		Description string                    `json:"description"`
-		Category    string                    `json:"category"`
-		Author      string                    `json:"author"`
-		Version     string                    `json:"version"`
-		Prompt      string                    `json:"prompt"`
-		Files       []BuiltinSkillFileSummary `json:"files"`
-		Meta        struct {
+		ID                 string                    `json:"id"`
+		Name               string                    `json:"name"`
+		DisplayName        string                    `json:"displayName"`
+		Description        string                    `json:"description"`
+		DisplayDescription string                    `json:"displayDescription"`
+		Category           string                    `json:"category"`
+		Author             string                    `json:"author"`
+		Version            string                    `json:"version"`
+		Prompt             string                    `json:"prompt"`
+		Files              []BuiltinSkillFileSummary `json:"files"`
+		Meta               struct {
 			Kind   string   `json:"kind"`
 			Genres []string `json:"genres"`
 			Tags   []string `json:"tags"`
@@ -350,11 +351,15 @@ func ListBuiltinSkillPackages() []BuiltinSkillPackageSummary {
 			}
 			files = append(files, f)
 		}
+		description := strings.TrimSpace(r.DisplayDescription)
+		if description == "" {
+			description = r.Description
+		}
 		out = append(out, BuiltinSkillPackageSummary{
 			ID:          r.ID,
 			Name:        r.Name,
 			DisplayName: r.DisplayName,
-			Description: r.Description,
+			Description: description,
 			Category:    r.Category,
 			Author:      r.Author,
 			Version:     r.Version,

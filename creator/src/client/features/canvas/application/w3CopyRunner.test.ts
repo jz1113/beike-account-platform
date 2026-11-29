@@ -51,7 +51,7 @@ it('waits for each new result, saves each stage and submits only the new first f
   expect(f.events).toEqual(['copy-analysis','copy-keyframe','copy-video']);
   expect(f.host.save).toHaveBeenCalledTimes(5);
   expect(f.node('video')).toMatchObject({content:'/storage/silent.mp4',videoUrl:'/storage/silent.mp4',settings:{beikeRawVideoUrl:'/storage/new-copy-video',beikeSilentDelivery:true}});
-  expect(f.node('video').settings).toMatchObject({model:'MiniMax-H3',resolution:'768P',duration:'15s',beikeVideoMode:'first_frame',beikeVideoAudio:false,beikeOptimizePrompt:false});
+  expect(f.node('video').settings).toMatchObject({model:'MiniMax-H3',resolution:'768P',duration:'15s',beikeVideoMode:'first_frame',beikeVideoAudio:false});
   expect(f.node('source').content).toBe('/storage/source.mp4');
 });
 it('does not advance or accept old outputs while analysis is pending, and blocks duplicate clicks',async()=>{

@@ -13,6 +13,7 @@ import {
   Statistic,
   Table,
   Tag,
+  theme,
   Tooltip,
   Typography,
 } from 'antd';
@@ -199,6 +200,7 @@ function computeStats(logs: LocalUsageLog[], range: UsageRange) {
 }
 
 export const AccountUsagePanel: React.FC = () => {
+  const { token } = theme.useToken();
   const { initialState } = useModel('@@initialState');
   const cu = initialState?.currentUser as
     | (API.CurrentUser & {
@@ -285,13 +287,13 @@ export const AccountUsagePanel: React.FC = () => {
   );
 
   const cellColor = (value: number, future: boolean) => {
-    if (future) return 'rgba(148, 163, 184, 0.08)';
-    if (value <= 0 || maxCellValue <= 0) return 'rgba(148, 163, 184, 0.16)';
+    if (future) return token.colorFillQuaternary;
+    if (value <= 0 || maxCellValue <= 0) return token.colorFillSecondary;
     const ratio = value / maxCellValue;
-    if (ratio > 0.75) return '#047857';
-    if (ratio > 0.4) return '#10b981';
-    if (ratio > 0.15) return '#34d399';
-    return '#a7f3d0';
+    if (ratio > 0.75) return token.green7;
+    if (ratio > 0.4) return token.green5;
+    if (ratio > 0.15) return token.green4;
+    return token.green3;
   };
 
   return (
@@ -314,7 +316,7 @@ export const AccountUsagePanel: React.FC = () => {
                   title="可用积分"
                   value={pointsAvailable}
                   precision={2}
-                  styles={{ content: { fontSize: 18, color: '#1677ff' } }}
+                  styles={{ content: { fontSize: 18, color: token.blue8 } }}
                 />
               </Col>
               <Col span={8}>

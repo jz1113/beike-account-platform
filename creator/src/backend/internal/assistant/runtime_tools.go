@@ -97,7 +97,7 @@ func (box *toolBox) run(name string, args map[string]any) string {
 	case "run_canvas_workflow":
 		return box.canvas.runWorkflow(args)
 	case "inspect_canvas_workflow":
-		return box.canvas.inspectWorkflow(args)
+		return box.canvas.inspectWorkflow()
 	case "read_skill":
 		return box.readSkill(args)
 	case "read_skill_file":

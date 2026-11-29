@@ -118,6 +118,30 @@ func AdminRedeemBatchStatus(cfg config.Config) http.Handler {
 	})
 }
 
+// AdminRedeemBatchDelete 删除批次并保留已核销记录。
+func AdminRedeemBatchDelete(cfg config.Config) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		store, err := openRelayStore(cfg)
+		if err != nil {
+			writeRedeemInternalError(w, err)
+			return
+		}
+		defer store.close()
+		id := r.PathValue("id")
+		err = store.deleteRedeemBatch(r.Context(), id)
+		if errors.Is(err, errRelayNoRows) {
+			writeRedeemError(w, http.StatusNotFound, "卡密批次不存在")
+			return
+		}
+		if err != nil {
+			writeRedeemInternalError(w, err)
+			return
+		}
+		slog.InfoContext(r.Context(), "已删除卡密批次", "batchId", id, "actor", auth.AdminActor(r.Context()))
+		httpx.WriteJSON(w, http.StatusOK, map[string]any{"success": true})
+	})
+}
+
 // UserRedeemCode 允许独立账号和企业 C 端账号兑换一次性卡密。
 func UserRedeemCode(cfg config.Config) http.Handler {
 	limiter := redeemFailureLimiter{attempts: make(map[string]*redeemAttemptWindow)}

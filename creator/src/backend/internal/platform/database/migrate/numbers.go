@@ -3,7 +3,6 @@ package migrate
 import (
 	"context"
 	"database/sql"
-	"fmt"
 )
 
 const fullPromptGroupVisibilitySQL = `(
@@ -53,22 +52,6 @@ func applyFullPromptDisplayNumbers(ctx context.Context, db execer) error {
 		return err
 	}
 	return exec(ctx, db, `CREATE UNIQUE INDEX IF NOT EXISTS "FullPromptAsset_displayNumber_key" ON "FullPromptAsset"("displayNumber")`)
-}
-
-func nextFullPromptDisplayNumber(ctx context.Context, db execer) (int, error) {
-	if err := exec(ctx, db, `INSERT INTO "FullPromptDisplaySequence" ("id", "lastNumber")
-		VALUES ('full_prompt', 1)
-		ON CONFLICT("id") DO UPDATE SET "lastNumber" = MAX("lastNumber", COALESCE((SELECT MAX("displayNumber") FROM "FullPromptAsset"), 0)) + 1`); err != nil {
-		return 0, err
-	}
-	var number int
-	if err := db.QueryRowContext(ctx, `SELECT "lastNumber" FROM "FullPromptDisplaySequence" WHERE "id" = ?`, "full_prompt").Scan(&number); err != nil {
-		return 0, err
-	}
-	if number < 1 {
-		return 0, fmt.Errorf("图组展示编号分配失败")
-	}
-	return number, nil
 }
 
 func ensureWorkspaceFullPromptNumbers(ctx context.Context, db execer, workspaceID string, backfill bool) error {

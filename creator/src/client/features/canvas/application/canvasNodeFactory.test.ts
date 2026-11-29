@@ -2,10 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { buildQuickCanvasNode } from "./canvasQuickNode";
 import { copyCanvasSpecialized } from "../model/canvasNodeDefaults";
 import { persistCanvasMedia } from "./canvasNodeFactory";
-import { canConnect, canReference, connectionError, getNodeInputPorts, getNodeOutputPorts, linkedPrompt, rollbackNodeRun } from "../model/canvasGraph";
+import { canConnect, canReference, connectionError, getNodeInputPorts, getNodeOutputPorts, rollbackNodeRun } from "../model/canvasGraph";
 import { studioSceneToCanvasGraph, syncCanvasGraphToStudioScene } from "../model/studioSceneAdapter";
-import { canvasNodeToStudioNode } from "../model/studioNodeExport";
-import { computePromptDiff, PROMPT_SKILL_CATALOG } from "../model/promptSkillCatalog";
+import { retireCanvasPromptNode } from "../model/retiredVideoPrompt";
 import { formatMentionDisplayLabel } from '@client/shared/prompt-bar/promptMentionDom';
 import { resolveSubjectByMention } from '@client/shared/prompt-bar/promptMentions';
 import type { CanvasNode, CanvasProject } from "../model/types";
@@ -33,18 +32,7 @@ it('rejects a video too large for the upload endpoint before reading media metad
   });
 });
 
-it('persists edited script compiler parameters in the settings read by 05 and 07', () => {
-  const node = legacyOptimizerNode('compiler');
-  const model = 'beike:video:configured-route';
-  const drawing = { ...node.drawing!, model, aspect: '9:16', quality: '720P', duration: 15, audio: false };
-  const previous = { id: node.id, type: 'text-node', settings: {
-    beikePromptCompiler: true, beikeScriptOnly: true, ratio: '16:9', resolution: '480P', duration: '5s',
-    beikeVideoAudio: true, beikeCompilerDrawing: { ...drawing, model: 'beike:video:old-route', aspect: '16:9', quality: '480P', duration: 5, audio: true },
-  }};
-  expect(canvasNodeToStudioNode({ ...node, drawing }, previous).settings).toMatchObject({
-    model, ratio: '9:16', resolution: '720P', duration: '15s', beikeCompilerDurationEdited: true, beikeVideoAudio: false,
-  });
-});
+
 
 describe('buildQuickCanvasNode & 桥豆麻衣酱 1:1 节点与连接规则', () => {
   it('创建图片与视频生成节点时使用桥豆麻衣酱 1:1 精确几何尺寸 (250x250 / 444x250)', () => {
@@ -69,10 +57,6 @@ describe('buildQuickCanvasNode & 桥豆麻衣酱 1:1 节点与连接规则', () 
   });
 
   it('支持画布节点类型的创建与 studioSubType 映射', () => {
-    const coverWriter = buildQuickCanvasNode('cover-prompt-writer', { x: 100, y: 100 });
-    expect(coverWriter.type).toBe('prompt');
-    expect(coverWriter.studioSubType).toBe('cover-prompt-writer');
-
     const storyboard = buildQuickCanvasNode('storyboard-node', { x: 100, y: 100 });
     expect(storyboard.type).toBe('prompt');
     expect(storyboard.studioSubType).toBe('storyboard-node');
@@ -263,63 +247,38 @@ describe('buildQuickCanvasNode & 桥豆麻衣酱 1:1 节点与连接规则', () 
     expect(restored.nodes.find(n=>n.id==='chart')).toMatchObject({studioSubType:'storyboard-chart-node',storyboardChart:chart.storyboardChart});
   });
 
-  it('已有视频提示词优化节点保留文本及素材连线、提示词差异和视频节点引用', () => {
-    const rawText = buildQuickCanvasNode('prompt', { x: 100, y: 150 }, { id: 'raw-text-1' });
-    rawText.content = '女孩在雨夜街道奔跑，回头看向镜头';
-
-    const refImage = buildQuickCanvasNode('image-generation', { x: 100, y: 420 }, { id: 'ref-img-1' });
-    refImage.imageUrl = '/uploads/rain-girl.png';
-
-    const skillNode = legacyOptimizerNode('skill-node-1');
-    expect(PROMPT_SKILL_CATALOG.length).toBeGreaterThanOrEqual(10);
-
-    const videoNode = buildQuickCanvasNode('video-generation', { x: 1040, y: 260 }, {
-      id: 'video-gen-1',
-    });
-    expect(videoNode.drawing?.optimizePrompt).toBe(true);
-
-    const unlinkedNodes = [rawText, refImage, skillNode, videoNode];
-    expect(connectionError(unlinkedNodes, 'raw-text-1', 'skill-node-1')).toBe('');
-    expect(connectionError(unlinkedNodes, 'ref-img-1', 'skill-node-1')).toBe('');
-    expect(connectionError(unlinkedNodes, 'skill-node-1', 'video-gen-1')).toBe('');
-
-    skillNode.referenceNodeIds = ['raw-text-1', 'ref-img-1'];
-    skillNode.content = '近景跟拍，女孩在霓虹闪烁的雨夜街道奔跑，雨水溅起，她猛然回头看向镜头，眼神紧张，电影感冷暖对比光效';
-    skillNode.promptOptimization = {
-      compiler: true,
-      skillId: 'wan-3.0-official',
-      revision: '2026-04-01',
-      sourceUrl: 'https://example.com/wan3-skill',
-      textModel: 'gemini-3.1-pro',
-      original: rawText.content,
-      optimized: skillNode.content,
-      draft: skillNode.content,
-    };
-    videoNode.referenceNodeIds = ['skill-node-1'];
-
-    const allNodes = [rawText, refImage, skillNode, videoNode];
-    expect(linkedPrompt(videoNode, allNodes)).toBe(skillNode.content);
-
-    const diffSegments = computePromptDiff(rawText.content, skillNode.content);
-    expect(diffSegments.some((s) => s.type === 'same' && s.text.includes('回头看向镜头'))).toBe(true);
-    expect(diffSegments.some((s) => s.type === 'added' && s.text.includes('近景跟拍'))).toBe(true);
-
-    const project: CanvasProject = {
-      id: 'proj-skill',
-      title: '提示词 Skill 链路',
-      createdAt: 1,
-      updatedAt: 1,
-      nodes: allNodes,
-    };
+  it('旧优化节点转为普通文本，保留已编辑的稿件、图片连线和下游视频引用', () => {
+    const old = legacyOptimizerNode('old-node');
+    old.promptOptimization = { original: '原提示词', optimized: '模型稿', draft: '用户编辑稿' };
+    old.referenceNodeIds = ['source-image'];
+    const text = retireCanvasPromptNode(old);
+    const image = buildQuickCanvasNode('image-generation', { x: 0, y: 0 }, { id: 'source-image' });
+    const video = buildQuickCanvasNode('video-generation', { x: 700, y: 0 }, { id: 'video' });
+    video.referenceNodeIds = [text.id];
+    const project: CanvasProject = { id: 'old-project', title: '历史画布', nodes: [image, text, video], createdAt: 1, updatedAt: 1 };
     const restored = studioSceneToCanvasGraph(syncCanvasGraphToStudioScene(project));
-    const restoredSkill = restored.nodes.find((n) => n.id === 'skill-node-1');
-    expect(restoredSkill?.studioSubType).toBe('video-prompt-optimizer');
-    expect(restoredSkill?.promptOptimization).toMatchObject({
-      skillId: 'wan-3.0-official',
-      original: rawText.content,
-      optimized: skillNode.content,
+    expect(restored.nodes.find(node => node.id === text.id)).toMatchObject({ type: 'prompt', content: '用户编辑稿', referenceNodeIds: ['source-image'] });
+    expect(restored.nodes.find(node => node.id === text.id)?.studioSubType).toBeUndefined();
+    expect(restored.nodes.find(node => node.id === video.id)?.referenceNodeIds).toContain(text.id);
+  });
+
+  it('打开旧画布后视频直接继承参数和媒体连线，文本只保留用户稿件', () => {
+    const project = {
+      nodes: [
+        { id: 'ref', type: 'input-image', content: '/reference.png' },
+        { id: 'old', type: 'text-node', nodeName: '镜头要求', beikePromptOptimization: { draft: '缓慢推进' },
+          settings: { beikePromptCompiler: true, model: 'beike:video:model-A', duration: '8s' } },
+        { id: 'out', type: 'gen-video', settings: { beikeCompilerSource: 'old', beikeVideoModelOverride: 'beike:video:my-model' } },
+      ],
+      connections: [{ id: 'media', from: 'ref', to: 'old' }, { id: 'draft', from: 'old', to: 'out' }],
+      groups: [], textBoxes: [], strokes: [], view: { x: 0, y: 0, zoom: 1 },
+    };
+    const graph = studioSceneToCanvasGraph(project);
+    expect(graph.nodes.find(node => node.id === 'old')).toMatchObject({ type: 'prompt', title: '镜头要求', content: '缓慢推进' });
+    expect(graph.nodes.find(node => node.id === 'out')).toMatchObject({
+      drawing: { model: 'my-model', duration: 8 }, referenceNodeIds: ['old', 'ref'],
     });
-    expect(restoredSkill?.drawing?.model).toBe('wan3.0-video');
+    expect(graph.edges.filter(edge => edge.sourceNodeId === 'ref' && edge.targetNodeId === 'out')).toHaveLength(1);
   });
 
   it('画布 @主体 引用胶囊将原始文件名与 @图片1 统一解析并格式化为「图片 1」', () => {

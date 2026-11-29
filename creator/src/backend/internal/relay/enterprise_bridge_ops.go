@@ -2,8 +2,7 @@ package relay
 
 import (
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,9 +32,7 @@ func EnterpriseKeyID(aigcID int64) string {
 
 func enterpriseKeyCredential(cfg config.Config, aigcID int64) (keyID, keyHash, keyPrefix string) {
 	keyID = EnterpriseKeyID(aigcID)
-	raw := fmt.Sprintf("sk-bk-ent-%d-%s", aigcID, auth.SecretMaterial(cfg))
-	sum := sha256.Sum256([]byte(raw))
-	keyHash = hex.EncodeToString(sum[:])
+	keyHash = auth.EnterpriseKeyHash(cfg, aigcID)
 	keyPrefix = fmt.Sprintf("ent_%d", aigcID)
 	return keyID, keyHash, keyPrefix
 }
@@ -166,6 +163,23 @@ func normalizeEnterpriseProtocol(raw, baseURL string) string {
 	}
 }
 
+func sharedChannelKeyRef(ctx context.Context, db *sql.DB, cfg config.Config, channelID, baseURL, keys string) (string, error) {
+	base, ref, err := dbrelay.EnterpriseChannelCredential(ctx, db, channelID)
+	if err != nil {
+		return "", err
+	}
+	if ref != "" && strings.TrimRight(strings.TrimSpace(base), "/") == baseURL {
+		saved, err := auth.LoadChannelCredential(cfg, channelID, base, auth.ChannelKeyPool, ref)
+		if err != nil {
+			return "", err
+		}
+		if saved == keys {
+			return ref, nil
+		}
+	}
+	return auth.StoreChannelCredential(cfg, channelID, baseURL, auth.ChannelKeyPool, keys)
+}
+
 // SyncEnterpriseChannels 从 AIGC 管理平台共享站点池全量同步通道与模型绑定至云图算力调度器。
 func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 	if cfg.Enterprise == nil || strings.TrimSpace(cfg.SQLiteFile()) == "" {
@@ -219,7 +233,7 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 		}
 		chID := fmt.Sprintf("ent_site_%d", site.ID)
 		encodedKeys, _ := json.Marshal([]string{apiKey})
-		keysRef, err := auth.StoreChannelCredential(cfg, chID, baseURL, auth.ChannelKeyPool, string(encodedKeys))
+		keysRef, err := sharedChannelKeyRef(ctx, db, cfg, chID, baseURL, string(encodedKeys))
 		if err != nil {
 			return err
 		}

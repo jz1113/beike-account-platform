@@ -312,10 +312,6 @@ func SafeWithin(root, rel string) string {
 	return realAbs
 }
 
-func StoredFile(rel string) string {
-	return StoredFileAt(ResolveRoot(), rel)
-}
-
 func StoredFileAt(storageRoot, rel string) string {
 	roots := []string{storageRoot}
 	cwd, err := os.Getwd()

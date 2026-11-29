@@ -58,8 +58,8 @@ func TestPhase0SchemaCleanup(t *testing.T) {
 				}
 			}
 			var fontCount int
-			if err := db.QueryRow(`SELECT COUNT(*) FROM "AvatarFont"`).Scan(&fontCount); err != nil || fontCount != 5 {
-				t.Fatalf("built-in avatar font count = %d, want 5, err = %v", fontCount, err)
+			if err := db.QueryRow(`SELECT COUNT(*) FROM "AvatarFont"`).Scan(&fontCount); err != nil || fontCount != 0 {
+				t.Fatalf("built-in avatar font count = %d, want 0, err = %v", fontCount, err)
 			}
 			if name == "upgrade" {
 				var rule string

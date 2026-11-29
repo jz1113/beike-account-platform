@@ -8,7 +8,7 @@ import {
 } from '@ant-design/pro-components';
 import { App, Flex, Switch, Tag, Typography } from 'antd';
 import React from 'react';
-import type { QuarkGroup } from '@/services/novel/types';
+import type { QuarkGroup } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
   type ConcreteGovernanceBiz,
@@ -90,8 +90,8 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                 width: 38,
                 height: 38,
                 borderRadius: 10,
-                background: '#eff6ff',
-                color: '#1677ff',
+                background: 'var(--ant-color-primary-bg)',
+                color: 'var(--ant-blue-7)',
                 fontSize: 18,
                 flexShrink: 0,
               }}
@@ -104,7 +104,7 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                   fontSize: 16.5,
                   fontWeight: 600,
                   lineHeight: 1.35,
-                  color: '#0f172a',
+                  color: 'var(--ant-color-text-heading)',
                 }}
               >
                 {editingOrg
@@ -115,7 +115,7 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                 style={{
                   fontSize: 12.5,
                   fontWeight: 400,
-                  color: '#64748b',
+                  color: 'var(--ant-color-text-secondary)',
                   marginTop: 2,
                 }}
               >
@@ -135,13 +135,13 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
             header: {
               paddingBottom: 14,
               marginBottom: 18,
-              borderBottom: '1px solid #f1f5f9',
+              borderBottom: '1px solid var(--ant-color-border-secondary)',
             },
             body: { paddingBlock: 2 },
             footer: {
               marginTop: 22,
               paddingTop: 14,
-              borderTop: '1px solid #f1f5f9',
+              borderTop: '1px solid var(--ant-color-border-secondary)',
             },
           },
         }}
@@ -234,8 +234,8 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
               marginBottom: 18,
               padding: '10px 14px',
               borderRadius: 10,
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
+              background: 'var(--ant-color-fill-tertiary)',
+              border: '1px solid var(--ant-color-border-secondary)',
             }}
           >
             <Text type="secondary" style={{ fontSize: 12 }}>
@@ -260,8 +260,8 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                 style={{
                   padding: '14px 18px',
                   borderRadius: 10,
-                  background: isActive ? '#f8fafc' : '#fafafa',
-                  border: `1px solid ${isActive ? '#e2e8f0' : '#e5e7eb'}`,
+                  background: isActive ? 'var(--ant-color-fill-tertiary)' : 'var(--ant-color-fill-quaternary)',
+                  border: `1px solid ${isActive ? 'var(--ant-color-border-secondary)' : 'var(--ant-color-border-secondary)'}`,
                 }}
               >
                 <div style={{ minWidth: 0 }}>
@@ -279,7 +279,7 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                   <div
                     style={{
                       fontSize: 12.5,
-                      color: '#64748b',
+                      color: 'var(--ant-color-text-secondary)',
                       marginTop: 4,
                     }}
                   >
@@ -313,8 +313,8 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                 width: 36,
                 height: 36,
                 borderRadius: 10,
-                background: '#eff6ff',
-                color: '#1677ff',
+                background: 'var(--ant-color-primary-bg)',
+                color: 'var(--ant-blue-7)',
                 fontSize: 17,
                 flexShrink: 0,
               }}
@@ -327,7 +327,7 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                   fontSize: 16,
                   fontWeight: 600,
                   lineHeight: 1.35,
-                  color: '#0f172a',
+                  color: 'var(--ant-color-text-heading)',
                 }}
               >
                 {editingGroup ? '编辑二级作业小组' : '新增二级作业小组'}
@@ -336,7 +336,7 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                 style={{
                   fontSize: 12.5,
                   fontWeight: 400,
-                  color: '#64748b',
+                  color: 'var(--ant-color-text-secondary)',
                   marginTop: 2,
                 }}
               >
@@ -356,13 +356,13 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
             header: {
               paddingBottom: 14,
               marginBottom: 18,
-              borderBottom: '1px solid #f1f5f9',
+              borderBottom: '1px solid var(--ant-color-border-secondary)',
             },
             body: { paddingBlock: 2 },
             footer: {
               marginTop: 20,
               paddingTop: 14,
-              borderTop: '1px solid #f1f5f9',
+              borderTop: '1px solid var(--ant-color-border-secondary)',
             },
           },
         }}

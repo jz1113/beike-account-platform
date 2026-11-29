@@ -47,13 +47,13 @@ import {
   BIZ_SCOPE_META,
   SUPPLIER_DEPT_META,
 } from '@/pages/governance/components/GovernanceScopeBar';
-import { novelApi } from '@/services/novel/api';
+import { platformApi } from '@/services/manage/platform';
 import type {
   ApiKeyDirection,
   DailyReportConfig,
   PlatformPullConfig,
   TechApiKey,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import { DailyReportConfigPanel } from './DailyReportConfigPanel';
 import { PlatformDocDrawer } from './PlatformDocDrawer';
 import { PullGatewayConfigPanel } from './PullGatewayConfigPanel';
@@ -166,17 +166,17 @@ const TechPlatformPage: React.FC = () => {
 
   const { data: pullConfigs = [], isLoading: configsLoading } = useQuery({
     queryKey: ['platform-pull-configs'],
-    queryFn: () => novelApi.listPlatformPullConfigs(),
+    queryFn: () => platformApi.listPlatformPullConfigs(),
   });
 
   const { data: dailyOverview, isLoading: dailyLoading } = useQuery({
     queryKey: ['tech-daily-reports'],
-    queryFn: () => novelApi.listDailyReports(),
+    queryFn: () => platformApi.listDailyReports(),
   });
 
   const { data: keys = [], isLoading: keysLoading } = useQuery({
     queryKey: ['tech-api-keys'],
-    queryFn: () => novelApi.listTechKeys(),
+    queryFn: () => platformApi.listTechKeys(),
   });
 
   const meituanConfig: PlatformPullConfig = useMemo(() => {
@@ -265,7 +265,7 @@ const TechPlatformPage: React.FC = () => {
     setDocDownloading(true);
     try {
       const filename = `贝壳AGI_美团小说_三方供稿拉取接口对接文档${masked ? '_脱敏版' : ''}.md`;
-      await novelApi.downloadPlatformPullDoc('meituan_novel', filename, masked);
+      await platformApi.downloadPlatformPullDoc('meituan_novel', filename, masked);
       message.success(`已下载 ${filename}`);
     } finally {
       setDocDownloading(false);
@@ -320,7 +320,6 @@ const TechPlatformPage: React.FC = () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['platform-pull-configs'] }),
       queryClient.invalidateQueries({ queryKey: ['tech-daily-reports'] }),
-      queryClient.invalidateQueries({ queryKey: ['novel-config'] }),
       queryClient.invalidateQueries({ queryKey: ['platform-pull-doc'] }),
       queryClient.invalidateQueries({ queryKey: ['tech-api-keys'] }),
     ]);
@@ -354,7 +353,7 @@ const TechPlatformPage: React.FC = () => {
       width: 185,
       render: (val: string) => (
         <Space size={6}>
-          <LinkOutlined style={{ color: '#1677ff' }} />
+          <LinkOutlined style={{ color: 'var(--ant-blue-7)' }} />
           <Text strong>{val}</Text>
         </Space>
       ),
@@ -413,7 +412,7 @@ const TechPlatformPage: React.FC = () => {
           checkedChildren="启用"
           unCheckedChildren="停用"
           onChange={async (checked) => {
-            await novelApi.saveTechKey({ ...r, enabled: checked });
+            await platformApi.saveTechKey({ ...r, enabled: checked });
             message.success(checked ? '接口已启用' : '接口已停用');
             await refreshAllConfigs();
           }}
@@ -450,12 +449,12 @@ const TechPlatformPage: React.FC = () => {
           <Popconfirm
             title={`确认删除接口凭证「${record.name}」？`}
             onConfirm={async () => {
-              await novelApi.deleteTechKey(record.id);
+              await platformApi.deleteTechKey(record.id);
               message.success('接口记录已删除');
               await refreshAllConfigs();
             }}
           >
-            <a style={{ color: '#ff4d4f' }}>删除</a>
+            <a style={{ color: 'var(--ant-red-7)' }}>删除</a>
           </Popconfirm>
         </Space>
       ),
@@ -465,11 +464,11 @@ const TechPlatformPage: React.FC = () => {
   const registryCard = (
     <Card
       variant="outlined"
-      style={{ borderRadius: 12, borderColor: '#e2e8f0' }}
+      style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
       styles={{ body: { padding: 0 } }}
       title={
         <Space size={8}>
-          <SendOutlined style={{ color: '#1677ff' }} />
+          <SendOutlined style={{ color: 'var(--ant-blue-7)' }} />
           <Text strong style={{ fontSize: 15 }}>
             扩展接口与推送凭证登记台账
           </Text>
@@ -729,7 +728,7 @@ const TechPlatformPage: React.FC = () => {
             }
           }
           onFinish={async (values) => {
-            await novelApi.saveTechKey({
+            await platformApi.saveTechKey({
               ...editing,
               ...values,
               scopeType: 'project',

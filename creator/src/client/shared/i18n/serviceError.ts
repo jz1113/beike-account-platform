@@ -85,19 +85,15 @@ const byMessage: readonly [RegExp, TranslationKey][] = [
   [/请先运行 05 分镜分析|请连接一份已完成的05分镜结果|请先运行分镜分析并检查结果/, 'serviceErrors.w3StoryboardRequired'],
   [/^05分镜尚无可执行视频片段$/, 'serviceErrors.storyboardExecutableSegmentRequired'],
   [/分镜片段 \d+ 缺失|所选分镜片段缺失|所选分镜缺少|秘塔 H3 每个分镜片段需要|分镜时长必须为正整数秒|分镜时间轴|05所选片段必须只有一套|请在(?:全片一致性|05全片一致性)中明确|请重新运行05，确保|05的.+标记顺序错误|05缺少|请在08明确且只填写一个/, 'serviceErrors.w3SegmentInvalid'],
-  [/07提示词尚未确认|07确认稿已修改|07提示词优化节点已断开|08只能连接一个07|08参考素材须与07一致/, 'serviceErrors.w3CompilerPending'],
   [/请连接02商品图|请连接01原片视频|请连接05分镜分析结果|请等待01原片的遮脸分镜图|原视频已更换|目标人物参考图已更新|分镜图已更新|新视频分镜图尚未完成|打码分镜图未就绪|全能参考复刻需要|全能参考复刻只连接一张|请先生成并连接本片段的目标关键帧/, 'serviceErrors.w3UpstreamMissing'],
-  [/05逐镜分析只接受01原片|提示词优化支持文本和图片参考|分镜复刻生成不接收视频或音频|图片生成只支持图片和文字参考|分析素材与画布连线不一致|含第二套分镜脚本或素材职责|请连接场景参考后再使用所选抽帧|此参考节点尚未接入生成/, 'serviceErrors.w3ReferenceConflict'],
+  [/05逐镜分析只接受01原片|分镜复刻生成不接收视频或音频|图片生成只支持图片和文字参考|分析素材与画布连线不一致|含第二套分镜脚本或素材职责|请连接场景参考后再使用所选抽帧|此参考节点尚未接入生成/, 'serviceErrors.w3ReferenceConflict'],
   [/07时长必须与所选分镜片段一致|05尚未确认生成声音的台词/, 'serviceErrors.w3SoundOrDurationMismatch'],
   [/请先完成上游节点：|上游节点生成失败|请先填写上游文字节点：|上游素材未就绪|连线中的上游节点已不存在|请输入视频提示词，或连接一个文本节点|视频时长必须为正整数秒|生成节点已不存在/, 'serviceErrors.canvasUpstreamPending'],
-  [/请先完成并连接本张封面的|缺少已生成的封面设计正文|请连接撰写提示词时使用的同一张商品图|缺少批量封面版式|版式素材库已更新|封面提示词缺少有效的版式编号|提示词引用的.+已失效/, 'serviceErrors.coverWorkflowMissing'],
   [/authentication service is temporarily unavailable|\bauthentication_unavailable\b/i, 'serviceErrors.authUnavailable'],
   [/^素材流程已改为单张试穿三视图/, 'serviceErrors.wardrobeAnalysisStale'],
   [/^06 试穿三视图尚未生成或已失效/, 'serviceErrors.wardrobeImageRequired'],
   [/^02商品或03人物参考已变更/, 'serviceErrors.wardrobeImageStale'],
   [/^07需要05文字分镜和一张/, 'serviceErrors.wardrobeVideoReferences'],
-  [/^提示词优化需要文本模型|^所选优化模型已不可用/, 'serviceErrors.optimizerTextModel'],
-  [/^当前模型没有对应的提示词优化技能|^所选视频模型和生成模式没有对应的提示词优化规则/, 'canvasNodes.optimizer.skillUnavailable'],
 ];
 
 /** Resolve transport or upstream details to an interface message. Old receipts may only contain text. */

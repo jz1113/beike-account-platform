@@ -1,5 +1,22 @@
+import { join } from 'node:path';
 import { expect, test as base } from '@playwright/test';
 import type { Page } from '@playwright/test';
+
+export function fixtureVideoPath(): string {
+  const root = process.env.BEIKE_BROWSER_DATA_DIR;
+  if (!root) throw new Error('请通过 pnpm test:browser 启动浏览器测试');
+  return join(root, 'storage', 'local', 'browser-test', 'timeline.mp4');
+}
+
+export async function configureCustomReviewSkill(page: Page) {
+  await page.route('**/api/catalog/skills', route => route.fulfill({ json: {
+    success: true, hiddenOfficialRecipes: [], skills: [{ kind: 'assistant', content: {
+      id: 'custom-media-review', name: 'custom-media-review', displayName: '我的素材审校', description: '核对图片、视频和文档',
+      prompt: '根据作者的清单核对素材。', meta: { kind: 'creation', genres: ['文本'], tags: [] },
+      isBuiltin: false, libraryVersion: 'fixture-v1',
+    } }],
+  } }));
+}
 
 const localReads = new Set([
   '/api/health', '/api/system/models/pricing',
@@ -9,6 +26,7 @@ const localReads = new Set([
 ]);
 
 export const fixtureAuthSession = {
+  success: true,
   authenticated: true,
   user: {
     id: 'usr-browser-fixture',
@@ -34,6 +52,7 @@ export const fixtureAuthSession = {
 };
 
 export const fixtureRelayAccount = {
+  success: true,
   hasActiveKey: false,
   activeKey: null,
   canReplaceKey: true,

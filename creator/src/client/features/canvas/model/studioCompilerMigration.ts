@@ -29,15 +29,15 @@ export function upgradeStudioCompiler(project:CanvasProject):CanvasProject {
  const baseId=video.id.slice(0,-6)+'-prompt',s=compilerSettings(video);
  let id=baseId,index=1;
  while(scene.nodes.some(n=>n.id===id))id=`${baseId}-${index++}`;
- const compiler={id,type:'text-node',nodeName:'07 视频提示词优化',x:Number(video.x)-380,y:Number(video.y)-300,width:360,height:340,prompt:video.prompt,
-   settings:{model:s.model,beikeVideoAudio:s.beikeVideoAudio,ratio:s.ratio||'9:16',resolution:s.resolution||'480P',duration:s.duration||'15s',beikeVideoMode:'omni',beikeScriptOnly:true,beikePromptCompiler:true,aiGenerated:true,text:'选中文本节点，选择优化模型并提交。优化后确认提示词，再运行 08。'}};
- const nodes=scene.nodes.map(n=>n===video?{...n,nodeName:'08 视频生成',prompt:'',settings:{...s,beikeCompilerSource:id,beikeScriptOnly:false,beikeOptimizePrompt:false}}:n.id.endsWith('-depth')?{...n,nodeName:'辅助 · 本地深度检查'}:n.id.endsWith('-guide')?{...n,settings:{...compilerSettings(n),text:'05分析分镜 → 06生成外观参考图 → 07选中节点，选择优化模型并提交，确认视频参数后优化提示词 → 确认保存07文本 → 08继承07配置与稿件生成。上游或07配置变化后须重新优化确认，08不重复优化。保留原声时生成片段静音，再由09回贴原音轨。'}}:n);
+ const compiler={id,type:'text-node',nodeName:'分镜文字',x:Number(video.x)-380,y:Number(video.y)-300,width:360,height:340,prompt:video.prompt,
+   settings:{model:s.model,beikeVideoAudio:s.beikeVideoAudio,ratio:s.ratio||'9:16',resolution:s.resolution||'480P',duration:s.duration||'15s',beikeVideoMode:'omni',beikeScriptOnly:true,beikePromptCompiler:true,aiGenerated:true,text:'检查分镜和参考素材后运行视频节点。'}};
+ const nodes=scene.nodes.map(n=>n===video?{...n,nodeName:'08 视频生成',prompt:'',settings:{...s,beikeCompilerSource:id,beikeScriptOnly:false}}:n.id.endsWith('-depth')?{...n,nodeName:'辅助 · 本地深度检查'}:n.id.endsWith('-guide')?{...n,settings:{...compilerSettings(n),text:'05分析分镜 → 06生成外观参考图 → 选择视频模型并核对生成参数 → 提交视频。保留原声时生成片段静音，再由09回贴原音轨。'}}:n);
  const connections=scene.connections.map(e=>e.to===video.id?{...e,to:id}:e);
  connections.push({id:id+'-video',from:id,to:video.id});
  return {...project,studioScene:upgradeStudioCompilerMedia({...scene,nodes:[...nodes,compiler],connections})};
 }
 
-export const inlineVideoWorkflowGuide = '上传01原片、02商品图和03人物图，按需填写创作要求。检查自动抽出的分镜人脸遮挡与顺序。\n运行05分析分镜，再用06生成一张开场整合图，检查人物、商品和光线。\n在07选择视频模型并开始生成。节点会按当前模型整理分镜提示词，确认稿件后提交视频。需要保留原声时，单独运行回贴原声节点。';
+export const inlineVideoWorkflowGuide = '上传01原片、02商品图和03人物图，按需填写创作要求。检查自动抽出的分镜人脸遮挡与顺序。\n运行05分析分镜，再用06生成一张开场整合图，检查人物、商品和光线。\n在07选择视频模型并开始生成。节点直接使用所选分镜和参考图生成视频。需要保留原声时，单独运行回贴原声节点。';
 
 /** Fold the template compiler into its video node once all of its paid work is settled. */
 export function inlineStudioVideoPrompt(project:CanvasProject,{archiveCompiler=true}={}):CanvasProject {
@@ -65,10 +65,10 @@ export function inlineStudioVideoPrompt(project:CanvasProject,{archiveCompiler=t
   const prompt=String(compiler.prompt||video.prompt||'').trim();
   const extra=typeof legacy.textNodeDraftPrompt==='string'&&legacy.textNodeDraftPrompt.trim()!==prompt?legacy.textNodeDraftPrompt.trim():'';
   const nodes=scene.nodes.filter(node=>node!==compiler).map(node=>node===video?{
-    ...node,nodeName:!node.nodeName||/^08 视频生成(?: · 继承07)?$/.test(String(node.nodeName))?'07 生成视频 · 模型提示词优化':node.nodeName,
+    ...node,nodeName:!node.nodeName||/^08 视频生成(?: · 继承07)?$/.test(String(node.nodeName))?'07 生成视频':node.nodeName,
     prompt:[prompt.includes('【使用片段')?prompt:`【使用片段：01】\n${prompt}`,extra].filter(Boolean).join('\n'),
-    settings:{...settings,...inherited,beikeVideoMode:'omni',beikeScriptOnly:true,beikeScriptModeVersion:2,beikeOptimizePrompt:true,beikeInlineVideoPrompt:true,
-      beikePromptTextModel:legacy.textNodeChatModel,...(archiveCompiler?{beikeArchivedPromptCompiler:compiler}:{})},
+    settings:{...settings,...inherited,beikeVideoMode:'omni',beikeScriptOnly:true,beikeScriptModeVersion:2,beikeInlineVideoPrompt:true,
+      ...(archiveCompiler?{beikeArchivedPromptCompiler:compiler}:{})},
   }:node.id===video.id.replace(/-video$/,'-guide')?{
     ...node,settings:{...compilerSettings(node),text:inlineVideoWorkflowGuide},
   }:node);

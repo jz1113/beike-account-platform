@@ -1,7 +1,7 @@
 import { getModelDisplayName } from '@client/shared/models/modelDisplayNames';
 import { useI18n } from '@client/shared/i18n';
 import { isDeepSeekRoute } from '@shared/domain/models/deepseek';
-import { useEffect, useId, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown } from 'lucide-react';
 import { textModelDisplayName } from '@shared/domain/models/modelParsing';
 import { getModelIcon } from '@client/shared/ui/ModelIcons';
@@ -16,6 +16,7 @@ import {
 import { hasPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
 import { normalizeReasoningEffort, reasoningCapability } from '@client/shared/models/reasoning';
 import { type ReasoningEffort } from '@shared/domain/assistant/reasoning';
+import { pickerProviderBrands } from '@client/shared/models/providerBrands';
 import { useChannelProviderState } from '@client/shared/models/channelPickerFilter';
 import {
   ChannelEmptyConnectState,
@@ -124,6 +125,7 @@ export default function ModelPicker({
     isOpen: open && tab === 'model',
     lazyWhenClosed: true,
   });
+  const brands = useMemo(() => pickerProviderBrands(models.map(item => item.provider)), [models]);
   const groups = groupAssistantModels(filteredModels);
   const visible = groups.flatMap(group => group.models);
   const activeIndex = visible.findIndex(item => item.id === active);
@@ -188,9 +190,9 @@ export default function ModelPicker({
         if ((e.key === 'Enter' || e.key === ' ') && activeIndex >= 0) { e.preventDefault(); select(visible[activeIndex].id); }
       }}>
         {groups.map(group => <div role="group" aria-label={group.label} key={group.vendor}>
-          {group.models.map(item => <button type="button" role="option" tabIndex={-1} id={`${id}-option-${item.id}`} key={item.id} className="agent-model-option" title={`${displayLabel(item)} · ${[item.modelId || item.id, item.provider, modelRouteLabel(item.modelId || item.id)].filter(Boolean).join(' · ')}`} aria-selected={item.id === model} data-active={item.id === active} onPointerMove={() => setActive(item.id)} onFocus={() => setActive(item.id)} onClick={() => select(item.id)}>
+          {group.models.map(item => <button type="button" role="option" tabIndex={-1} id={`${id}-option-${item.id}`} key={item.id} className="agent-model-option" title={`${displayLabel(item)} · ${[item.modelId || item.id, brands.get(item.provider || '')?.label, modelRouteLabel(item.modelId || item.id)].filter(Boolean).join(' · ')}`} aria-selected={item.id === model} data-active={item.id === active} onPointerMove={() => setActive(item.id)} onFocus={() => setActive(item.id)} onClick={() => select(item.id)}>
             {getModelIcon(item.modelId || item.id, 'w-4 h-4 shrink-0', true)}
-            <span className="agent-model-option-label"><strong>{displayLabel(item)}</strong>{(isDeepSeekRoute(item.id) || models.some(other => other.id !== item.id && displayLabel(other) === displayLabel(item))) && <small>{isDeepSeekRoute(item.id) ? [t('videoSettings.review.official'), item.badge].filter(Boolean).join(' · ') : item.provider || item.badge || item.id}</small>}</span>
+            <span className="agent-model-option-label"><strong>{displayLabel(item)}</strong>{(isDeepSeekRoute(item.id) || models.some(other => other.id !== item.id && displayLabel(other) === displayLabel(item))) && <small>{isDeepSeekRoute(item.id) ? [t('common.officialSource'), item.badge].filter(Boolean).join(' · ') : brands.get(item.provider || '')?.label || item.badge || item.id}</small>}</span>
             {item.id === model && <Check size={15} />}
           </button>)}
         </div>)}

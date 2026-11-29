@@ -1,3 +1,6 @@
+import { canonicalManageHref } from '@shell/manageNavigation';
+import { restoreWorkspaceTabs, ROUTE_TAB_META, type UnifiedTabIconKey, type UnifiedWorkspaceTab } from '@shell/workspaceTabs';
+import { isExternalSupplier } from '@/utils/supplier';
 import { CloseOutlined, MessageOutlined } from '@ant-design/icons';
 import { history, useLocation, useModel } from '@umijs/max';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -15,6 +18,7 @@ import {
   WorkplaceGridIcon,
 } from '@/components/UnifiedNavIcons';
 import { resolveUnifiedRootUrl } from '@/requestErrorConfig';
+import { CLEAR_TABS_EVENT, UNIFIED_TABS_PREFIX, resolveTabUserKey, writeWorkspaceTabs } from '@/utils/workspaceTabStorage';
 import { useDraggableWorkspaceTabs } from './useDraggableWorkspaceTabs';
 
 export {
@@ -23,109 +27,26 @@ export {
   reorderWorkspaceTabs,
 } from './useDraggableWorkspaceTabs';
 
-type UnifiedTabIconKey =
-  | 'create'
-  | 'canvas'
-  | 'skills'
-  | 'assets'
-  | 'chat'
-  | 'workplace'
-  | 'quark'
-  | 'meituan'
-  | 'jd'
-  | 'suppliers'
-  | 'rules'
-  | 'agi'
-  | 'api'
-  | 'admin';
+const WORKPLACE_PATH = '/';
+export const resolveInternalManageRoute = canonicalManageHref;
 
-interface UnifiedWorkspaceTab {
-  id: string;
-  surface: 'creator' | 'manage';
-  title: string;
-  href: string;
-  managePath?: string;
-  iconKey?: UnifiedTabIconKey;
+function revealActiveTab(tab: HTMLDivElement | null) {
+  const track = tab?.parentElement;
+  if (!tab || !track) return;
+  const reveal = (target: Element) => {
+    const bounds = target.getBoundingClientRect();
+    const viewport = track.getBoundingClientRect();
+    if (bounds.left < viewport.left) track.scrollLeft += bounds.left - viewport.left;
+    else if (bounds.right > viewport.right) track.scrollLeft += bounds.right - viewport.right;
+  };
+  reveal(tab);
+  const observer = new ResizeObserver(() => {
+    const focused = document.activeElement?.closest('[data-workspace-tab-id]');
+    reveal(focused && track.contains(focused) ? focused : tab);
+  });
+  observer.observe(track);
+  return () => observer.disconnect();
 }
-
-interface RouteMeta {
-  title: string;
-  iconKey?: UnifiedTabIconKey;
-}
-
-const WORKPLACE_PATH = '/dashboard/workplace';
-
-/** 将存储的管理端标签路径归一化为 Umi 内部相对路径（剥离冗余 `/manage` 前缀，防双拼 `/manage/manage`）。 */
-export function resolveInternalManageRoute(href: string): string {
-  const trimmed = href.trim();
-  if (!trimmed) return WORKPLACE_PATH;
-  const normalized = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-  if (normalized === '/manage' || normalized === '/manage/') {
-    return WORKPLACE_PATH;
-  }
-  return normalized.startsWith('/manage/')
-    ? normalized.slice('/manage'.length)
-    : normalized;
-}
-const UNIFIED_TABS_PREFIX = 'beike_unified_tabs_v1_';
-const LEGACY_TABS_PREFIX = 'beike_chrome_tabs_';
-const CLEAR_TABS_EVENT = 'beike:workspace-tabs-clear';
-
-export function clearWorkspaceTabsStorage(): void {
-  if (typeof window === 'undefined') return;
-  for (const store of [window.sessionStorage, window.localStorage]) {
-    try {
-      const keys: string[] = [];
-      for (let i = 0; i < store.length; i += 1) {
-        const key = store.key(i);
-        if (
-          key?.startsWith(UNIFIED_TABS_PREFIX) ||
-          key?.startsWith(LEGACY_TABS_PREFIX)
-        ) {
-          keys.push(key);
-        }
-      }
-      for (const key of keys) {
-        store.removeItem(key);
-      }
-    } catch {
-      // 忽略隐私模式异常
-    }
-  }
-  window.dispatchEvent(new Event(CLEAR_TABS_EVENT));
-}
-
-const ROUTE_TAB_META: Record<string, RouteMeta> = {
-  '/dashboard/workplace': { title: '工作台', iconKey: 'workplace' },
-  '/ali/quark/accounts': { title: '账号提报', iconKey: 'quark' },
-  '/ali/quark/review': { title: '终审工作台', iconKey: 'quark' },
-  '/ali/quark/distribution': { title: '客户评级校准', iconKey: 'quark' },
-  '/ali/quark/auth': { title: '夸克授权', iconKey: 'quark' },
-  '/ali/quark/highvalue': { title: '高价值账号', iconKey: 'quark' },
-  '/meituan/novel/books': { title: '书籍管理', iconKey: 'meituan' },
-  '/meituan/novel/chapters': { title: '卷与章节', iconKey: 'meituan' },
-  '/meituan/novel/reader': { title: '在线阅读', iconKey: 'meituan' },
-  '/jd/graphic': { title: '京东图文', iconKey: 'jd' },
-  '/jd/graphic/audit': { title: '图文质检', iconKey: 'jd' },
-  '/jd/video': { title: '京东视频', iconKey: 'jd' },
-  '/jd/video/audit': { title: '视频质检', iconKey: 'jd' },
-  '/suppliers/orgs': { title: '合作机构', iconKey: 'suppliers' },
-  '/suppliers/members': { title: '人员账号', iconKey: 'suppliers' },
-  '/rules/config': { title: '规则与模板', iconKey: 'rules' },
-  '/rules/databank': { title: '数据底库', iconKey: 'rules' },
-  '/datacenter/skills': { title: 'Skill总控', iconKey: 'agi' },
-  '/datacenter/materials': { title: 'AI知识库', iconKey: 'agi' },
-  '/datacenter/projects': { title: '项目AI配置', iconKey: 'agi' },
-  '/tech/ai': { title: '渠道与密钥', iconKey: 'api' },
-  '/tech/ai/channels': { title: '渠道与密钥', iconKey: 'api' },
-  '/tech/ai/models': { title: '模型与定价', iconKey: 'api' },
-  '/tech/ai/projects': { title: '项目AI配置', iconKey: 'api' },
-  '/tech/ai/keys': { title: '算力卡密', iconKey: 'api' },
-  '/tech/platform': { title: '平台接口', iconKey: 'api' },
-  '/admin/users': { title: '部门与账号', iconKey: 'admin' },
-  '/admin/logs': { title: '操作日志', iconKey: 'admin' },
-  '/admin/settings': { title: '注册与邮件设置', iconKey: 'admin' },
-};
 
 function renderUnifiedTabIcon(iconKey?: UnifiedTabIconKey): React.ReactNode {
   if (iconKey === 'quark') return <BrandLogo brand="quark" size={16} />;
@@ -145,40 +66,12 @@ function renderUnifiedTabIcon(iconKey?: UnifiedTabIconKey): React.ReactNode {
   return null;
 }
 
-/**
- * 统一标签页缓存的用户 key 提取（与创作端 CreatorWorkspaceTabs.resolveTabUserKey 保持同一优先级）：
- * aigcUserId(>0) → userid → id，并剥离企业前缀 ent_ / ent_u_，保证同一账号跨端共享标签页缓存。
- */
-export function resolveTabUserKey(
-  user:
-    | {
-        aigcUserId?: number | string | null;
-        userid?: number | string | null;
-        id?: number | string | null;
-      }
-    | null
-    | undefined,
-): string {
-  if (!user) return '';
-  const aigcUserId = Number(user.aigcUserId);
-  if (Number.isFinite(aigcUserId) && aigcUserId > 0) return String(aigcUserId);
-  const raw = String(user.userid ?? user.id ?? '').trim();
-  return raw.replace(/^ent_(?:u_)?/, '');
-}
-
 function readStoredTabs(storageKey: string): UnifiedWorkspaceTab[] {
   if (!storageKey || typeof window === 'undefined') return [];
   try {
     const raw = window.sessionStorage.getItem(storageKey);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (it): it is UnifiedWorkspaceTab =>
-        Boolean(it?.id && it?.title && it?.href) &&
-        (it.surface === 'creator' ||
-          (Boolean(it.managePath) && Boolean(ROUTE_TAB_META[it.managePath]))),
-    );
+    return restoreWorkspaceTabs(JSON.parse(raw), window.location.origin);
   } catch {
     return [];
   }
@@ -197,7 +90,6 @@ function resolveTabTitle(
 }
 
 export const WorkspaceTabs: React.FC = () => {
-  const location = useLocation();
   const { initialState } = useModel('@@initialState');
   const cu = initialState?.currentUser as
     | (API.CurrentUser & {
@@ -208,18 +100,16 @@ export const WorkspaceTabs: React.FC = () => {
         id?: number | string;
       })
     | undefined;
-  const isSupplier = Boolean(
-    cu &&
-      cu.role !== 'admin' &&
-      (cu.bizLine === 'quark_supplier' || Number(cu.orgId || 0) > 1),
-  );
+  const isSupplier = isExternalSupplier(cu);
   const userId = resolveTabUserKey(cu);
-  const storageKey = userId ? `${UNIFIED_TABS_PREFIX}${userId}` : '';
+  if (!userId) return null;
+  return <UserWorkspaceTabs key={userId} storageKey={`${UNIFIED_TABS_PREFIX}${userId}`} isSupplier={isSupplier} />;
+};
 
-  const [tabs, setTabs] = useState<UnifiedWorkspaceTab[]>([]);
-  const loadedKeyRef = useRef<string>('');
-  const didInitialScrollRef = useRef(false);
-  const activeTabRef = useRef<HTMLDivElement | null>(null);
+function UserWorkspaceTabs({ storageKey, isSupplier }: { storageKey: string; isSupplier: boolean }) {
+  const location = useLocation();
+  const [tabs, setTabs] = useState(() => readStoredTabs(storageKey));
+  const cleared = useRef(false);
   const {
     scrollRef,
     draggingId,
@@ -235,12 +125,11 @@ export const WorkspaceTabs: React.FC = () => {
 
   useEffect(() => {
     const handleClear = () => {
-      loadedKeyRef.current = '';
+      cleared.current = true;
       setTabs([]);
     };
     const handlePageShow = (event: PageTransitionEvent) => {
       if (!event.persisted || !storageKey) return;
-      loadedKeyRef.current = storageKey;
       setTabs(readStoredTabs(storageKey));
     };
     window.addEventListener(CLEAR_TABS_EVENT, handleClear);
@@ -252,30 +141,7 @@ export const WorkspaceTabs: React.FC = () => {
   }, [storageKey]);
 
   useEffect(() => {
-    if (!storageKey) {
-      loadedKeyRef.current = '';
-      setTabs([]);
-      return;
-    }
-    const stored = readStoredTabs(storageKey);
-    loadedKeyRef.current = storageKey;
-    const meta = ROUTE_TAB_META[normalizedPath];
-    const tabId = `manage:${normalizedPath}`;
-    if (meta && !stored.some((t) => t.id === tabId)) {
-      stored.push({
-        id: tabId,
-        surface: 'manage',
-        title: resolveTabTitle(normalizedPath, meta.title, isSupplier),
-        href: `${normalizedPath}${location.search || ''}`,
-        managePath: normalizedPath,
-        iconKey: meta.iconKey,
-      });
-    }
-    setTabs(stored);
-  }, [storageKey, isSupplier]);
-
-  useEffect(() => {
-    if (!storageKey || loadedKeyRef.current !== storageKey) return;
+    if (cleared.current) return;
     const meta = ROUTE_TAB_META[normalizedPath];
     if (!meta) return;
 
@@ -285,7 +151,7 @@ export const WorkspaceTabs: React.FC = () => {
       meta.title,
       isSupplier,
     );
-    const nextHref = `${normalizedPath}${location.search || ''}`;
+    const nextHref = `${normalizedPath}${location.search || ''}${location.hash || ''}`;
 
     setTabs((prev) => {
       const idx = prev.findIndex((t) => t.id === tabId);
@@ -314,34 +180,20 @@ export const WorkspaceTabs: React.FC = () => {
         },
       ];
     });
-  }, [normalizedPath, location.search, storageKey, isSupplier]);
+  }, [normalizedPath, location.search, location.hash, storageKey, isSupplier]);
 
   useEffect(() => {
-    if (!storageKey || loadedKeyRef.current !== storageKey) return;
-    try {
-      sessionStorage.setItem(storageKey, JSON.stringify(tabs));
-    } catch {
-      // 忽略隐私模式配额异常
-    }
+    if (!cleared.current) writeWorkspaceTabs(storageKey, tabs);
   }, [tabs, storageKey]);
 
-  useEffect(() => {
-    const el = activeTabRef.current;
-    if (!el) return;
-    const isInitial = !didInitialScrollRef.current;
-    didInitialScrollRef.current = true;
-    el.scrollIntoView({
-      behavior: isInitial ? 'instant' : 'smooth',
-      block: 'nearest',
-      inline: 'nearest',
-    });
-  }, [normalizedPath, tabs.length]);
-
-  if (!userId || normalizedPath.startsWith('/user/')) {
+  if (normalizedPath.startsWith('/user/')) {
     return null;
   }
 
+  const activeTabId = `manage:${normalizedPath}`;
+  const manageTabs = tabs.filter((tab) => tab.surface === 'manage');
   const navigateToTab = (tab: UnifiedWorkspaceTab) => {
+    if (tab.id === activeTabId) return;
     if (tab.surface === 'creator') {
       window.location.assign(resolveUnifiedRootUrl(tab.href));
       return;
@@ -354,6 +206,7 @@ export const WorkspaceTabs: React.FC = () => {
     if (idx < 0) return;
     const nextTabs = tabs.filter((t) => t.id !== target.id);
     setTabs(nextTabs);
+    writeWorkspaceTabs(storageKey, nextTabs);
 
     if (target.surface === 'manage' && normalizedPath === target.managePath) {
       const fallback = nextTabs[idx] || nextTabs[idx - 1] || null;
@@ -373,15 +226,9 @@ export const WorkspaceTabs: React.FC = () => {
           .filter(Boolean)
           .join(' ')}
       >
-        {tabs.map((item, idx) => {
-          const active =
-            item.surface === 'manage' && normalizedPath === item.managePath;
-          const nextTab = idx + 1 < tabs.length ? tabs[idx + 1] : undefined;
-          const nextActive = Boolean(
-            nextTab &&
-              nextTab.surface === 'manage' &&
-              normalizedPath === nextTab.managePath,
-          );
+        {manageTabs.map((item, idx) => {
+          const active = item.id === activeTabId;
+          const nextActive = manageTabs[idx + 1]?.id === activeTabId;
           const isDragging = draggingId === item.id;
           const isSettling = settlingId === item.id;
           const icon = renderUnifiedTabIcon(item.iconKey);
@@ -389,7 +236,7 @@ export const WorkspaceTabs: React.FC = () => {
           return (
             <div
               key={item.id}
-              ref={active ? activeTabRef : null}
+              ref={active ? revealActiveTab : undefined}
               data-workspace-tab-id={item.id}
               onDragStart={(e) => e.preventDefault()}
               onPointerDown={(e) => handleTabPointerDown(item.id, e)}
@@ -417,9 +264,9 @@ export const WorkspaceTabs: React.FC = () => {
                     {icon}
                   </span>
                 )}
-                <span className="beike-chrome-tab-title">{item.title}</span>
+                <span className="beike-chrome-tab-title" title={item.title}>{item.title}</span>
               </button>
-              <button
+              {(tabs.length > 1 || item.managePath !== WORKPLACE_PATH) && <button
                 type="button"
                 data-tab-close="true"
                 className="beike-chrome-tab-close"
@@ -427,7 +274,7 @@ export const WorkspaceTabs: React.FC = () => {
                 onClick={() => handleCloseTab(item)}
               >
                 <CloseOutlined />
-              </button>
+              </button>}
             </div>
           );
         })}

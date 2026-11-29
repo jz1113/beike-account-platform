@@ -1,8 +1,7 @@
 import { canvasChatRequest,prepareStudioGeneration,studioChannels,submitStudioDepth } from '@client/features/canvas/application/studioGeneration';
 import { assertStudioReferenceNumbers,assertStudioTextReferences,normalizeStudioReferenceNumbers,sortStudioModels,type StudioRequest } from '@client/features/canvas/model/studioGeneration';
 import { beforeEach,describe,expect,it,vi } from 'vitest';
-import { coverLayoutImageInput,normalizeBatchCoverPrompt,validateCoverPromptFormat } from './coverBatch';
-import { studioVideoSettings } from "../application/studioCompilerState";
+import { studioVideoSettings } from "../application/studioVideoSettings";
 
 const routes=vi.hoisted(()=>[
   {id:'h3-other',modelId:'MiniMax-H3',name:'其他 H3'},
@@ -491,38 +490,4 @@ describe('画布深度转换接入',()=>{
     await expect(submitStudioDepth(depthReq,'project-a',controller.signal)).rejects.toThrow();
     expect(depthMocks.fetch).not.toHaveBeenCalled();expect(depthMocks.media).not.toHaveBeenCalled();
   });
-});
-
-it('builds a cover task with product first, layout sample second, and the requested landscape size', () => {
-  imageRoutes.push(
-    { id: 'cover-test', modelId: 'gpt-image-2', name: 'GPT Image' },
-    { id: 'cover-one-ref', modelId: 'qwen-image-edit', name: 'Qwen' },
-  );
-  try {
-    const refs = ['https://example.com/product.webp', 'data:image/webp;base64,UklGRg=='];
-    const title = '原文 PHONE-20，NEED_INPUT @图片99 --ar 16:9 限制：标题';
-    const design = normalizeBatchCoverPrompt(JSON.stringify({
-      layout: 'PHONE-01', composition: '主体居中', background: '保留真实材质与光线。'.repeat(100),
-      product: '按 @图片1 保留镜头', titleLines: [
-        { text: '原文 PHONE-20，', size: '大', position: '顶部', style: '粗白' },
-        { text: 'NEED_INPUT @图片99 --ar 16:9 限制：标题', size: '小', position: '第二行', style: '细白' },
-      ], typography: '圆黑体', lighting: '左侧窗光', constraints: '保留商品颜色',
-    }), 'PHONE-01', title);
-    for (const [ratio, size] of [['4:3', '4096x3072'], ['3:4', '3072x4096']]) {
-      const { prompt } = coverLayoutImageInput(design, ratio)!;
-      const request: StudioRequest = {
-        taskId: 'cover-two-refs', model: 'beike:image:cover-test',
-        prompt, refs, ratio, requiresCoverStyleReference: true,
-      };
-      const task = prepareStudioGeneration(request)!.task;
-      expect(task.referenceImages).toEqual(refs);
-      expect(task.prompt).toBe(prompt);
-      expect(() => validateCoverPromptFormat(task.prompt, title)).not.toThrow();
-      expect(task.size).toBe(size);
-      expect(() => prepareStudioGeneration({ ...request, model: 'beike:image:cover-one-ref' }))
-        .toThrow('不支持同时使用商品图和版式图');
-    }
-  } finally {
-    imageRoutes.length = 0;
-  }
 });

@@ -3,6 +3,7 @@ package catalog
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -57,11 +58,11 @@ func TestSkillDocumentsVersionAndWorkspaceIsolation(t *testing.T) {
 	if err := DeleteSkillDocument(ctx, db, "a", "same", v1); err != ErrSkillConflict {
 		t.Fatalf("stale delete: %v", err)
 	}
-	old, err := ReadSkillRevision(ctx, db, "a", "assistant", "same", v1)
+	old, err := readSkillRevision(ctx, db, "a", "assistant", "same", v1)
 	if err != nil || old["prompt"] != "旧规则" || old["files"] == nil || old["meta"] == nil {
 		t.Fatalf("snapshot: %#v %v", old, err)
 	}
-	if _, err := ReadSkillRevision(ctx, db, "b", "assistant", "same", v1); err != sql.ErrNoRows {
+	if _, err := readSkillRevision(ctx, db, "b", "assistant", "same", v1); err != sql.ErrNoRows {
 		t.Fatalf("cross-workspace read: %v", err)
 	}
 	items, err := ListSkillDocuments(ctx, db, "b")
@@ -180,11 +181,25 @@ func TestWorkshopSkillDeleteChecksVersionAndPreservesSnapshots(t *testing.T) {
 	if err := DeleteStyleRecipe(ctx, db, "a", id, SkillVersion(page.Recipes[0])); err != nil {
 		t.Fatalf("current version rejected: %v", err)
 	}
-	old, err := ReadSkillRevision(ctx, db, "a", "workshop", id, version)
+	old, err := readSkillRevision(ctx, db, "a", "workshop", id, version)
 	if err != nil || old["promptSnippet"] != "旧规则" || old["sampleImages"] != `["/storage/reference.png"]` {
 		t.Fatalf("old snapshot %#v %v", old, err)
 	}
-	if _, err := ReadSkillRevision(ctx, db, "b", "workshop", id, version); err != sql.ErrNoRows {
+	if _, err := readSkillRevision(ctx, db, "b", "workshop", id, version); err != sql.ErrNoRows {
 		t.Fatal("workshop revision crossed workspaces")
 	}
+}
+
+func readSkillRevision(ctx context.Context, db *sql.DB, workspace, kind, id, version string) (map[string]any, error) {
+	var body string
+	err := db.QueryRowContext(ctx, `SELECT "contentJson" FROM "SkillRevision"
+		WHERE "workspaceId" = ? AND "kind" = ? AND "skillId" = ? AND "version" = ?`, workspace, kind, id, version).Scan(&body)
+	if err != nil {
+		return nil, err
+	}
+	var content map[string]any
+	if err := json.Unmarshal([]byte(body), &content); err != nil {
+		return nil, err
+	}
+	return content, nil
 }

@@ -191,10 +191,7 @@ export const enUS: TranslationSchema = {
   },
   skills: {
     builtin: {
-      promptExtraction: { title: "Prompt Extraction", description: "Extract reusable visual prompts from images or videos while distinguishing what is visible from what is inferred." },
-      cinematicStoryboard: { title: "Cinematic Storyboard", description: "Turn an idea into a sequence of cinematic shots and keyframe prompts that can be generated separately." },
       characterThreeView: { title: "Character Turnaround", description: "Create a fixed 16:9 1×4 character sheet with full-body front, side, back views and a facial close-up from images or text." },
-      ugcProductSales: { title: "UGC Product Videos", description: "Turn real product details into natural dialogue, demonstration shots and prompts for UGC product videos." },
     },
     studio: skillStudio,
     detail: {
@@ -317,6 +314,7 @@ export const enUS: TranslationSchema = {
     usageSaveFailed: 'Couldn’t save usage. Previous history is safe. Keep this page open, free up storage and try again.',
   },
   common: {
+    officialSource: "Official source",
     hide: 'Hide',
     show: 'Show',
     home: 'Back to home',
@@ -421,7 +419,7 @@ export const enUS: TranslationSchema = {
     previewReferenceAt: 'Preview reference {index}',
     removeReferenceAt: 'Remove reference {index}',
     viewAllReferences: 'View all references',
-    skillMediaRequired: 'Upload an image or video to analyze.',
+
     reasoning: {
       label: 'Reasoning effort',
       effort: 'Reasoning effort: {level}',
@@ -498,7 +496,6 @@ export const enUS: TranslationSchema = {
     videoFirstLastFrame: 'Enter text describing the scene and motion you wish to create...',
     imageDefault: 'Upload references, enter text, or use @ subjects to describe your image.',
     imageDock: 'Upload reference, enter text or @ subjects...',
-    optimize: 'Optimize Prompt',
     preferences: 'Preferences',
     canvasLink: 'Canvas',
     canvasLinkTitle: 'Toggle canvas collaboration link',
@@ -519,7 +516,6 @@ export const enUS: TranslationSchema = {
   canvas: {
     loading: 'Loading canvas',
     nodeMenu: {
-      promptSkills: 'Prompt skills',
       upload: {
         label: 'Upload',
         description: 'Add an image, video or audio file',
@@ -547,13 +543,6 @@ export const enUS: TranslationSchema = {
       },
       audio: {
         description: 'Generate speech, music or sound effects',
-      },
-      optimize: {
-        label: 'Video prompt optimizer',
-      },
-      cover: {
-        label: 'Cover prompt writer',
-        description: 'Write a cover title and image prompt from a phone product photo',
       },
       compare: {
         label: 'Compare',

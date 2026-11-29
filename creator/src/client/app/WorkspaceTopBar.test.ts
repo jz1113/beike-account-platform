@@ -36,10 +36,6 @@ const authState = vi.hoisted(() => ({
     expiresAt: '2026-12-31T23:59:59Z',
     billingPreference: 'relay_first' as const,
   },
-  authPolicy: {
-    requireEmailCodeOnRegister: false,
-    smtpConfigured: false,
-  },
   refresh: vi.fn(async () => {}),
   signOut: vi.fn(async () => {}),
   openAuthModal: vi.fn(),
@@ -187,13 +183,14 @@ describe('buildManageShortcuts', () => {
     const labels = items.map((item) => item.label);
     expect(labels).toEqual([
       '工作台',
-      '阿里业务',
-      '美团业务',
+      '夸克引入',
+      '美团小说',
       '京东业务',
       '供应商管理',
       '业务规则',
       'AGI中心',
-      'API',
+      'AI接口',
+      '平台接口',
       '系统管理',
     ]);
   });
@@ -211,14 +208,14 @@ describe('buildManageShortcuts', () => {
     });
     expect(items.map((item) => item.label)).toEqual([
       '工作台',
-      '阿里业务',
+      '夸克引入',
       '团队管理',
     ]);
   });
 });
 
 describe('unified sidebar presentation', () => {
-  it('removes section header labels and divider lines while using responsive shell nav typography and upgraded SVG icons', () => {
+  it('separates creative tools from permitted management sections and keeps responsive navigation icons', () => {
     authState.user.role = 'admin';
     authState.user.accountType = 'admin';
     authState.user.canAccessManage = true;
@@ -231,9 +228,13 @@ describe('unified sidebar presentation', () => {
         showLabel: true,
       }),
     );
-    expect(manageHtml).not.toContain('项目管理');
-    expect(manageHtml).not.toContain('border-t');
+    expect(manageHtml).toContain('管理中心');
+    expect(manageHtml).toContain('border-t');
     expect(manageHtml).toContain('工作台');
+    const collapsed = renderToStaticMarkup(createElement(ManageSidebarSection, { items, collapsed: true, showLabel: false }));
+    expect(collapsed).toContain('<select aria-label="平台业务"');
+    expect(collapsed).toContain('美团小说</option>');
+    expect(collapsed).toContain('平台接口</option>');
     expect(manageHtml).toContain('平台业务');
     expect(manageHtml).toContain('业务治理');
     expect(manageHtml).toContain('中台与系统');
@@ -252,9 +253,9 @@ describe('unified sidebar presentation', () => {
         onCreateConversation: vi.fn(),
       }),
     );
-    expect(sidebarHtml).not.toContain('创作工具');
-    expect(sidebarHtml).not.toContain('项目管理');
-    expect(sidebarHtml).not.toContain('border-t');
+    expect(sidebarHtml).toContain('创作空间');
+    expect(sidebarHtml).toContain('管理中心');
+    expect(sidebarHtml).toContain('border-t');
     expect(sidebarHtml).toContain('var(--shell-nav-font');
     expect(sidebarHtml).toContain('M7.1 5.3h9.8');
     expect(sidebarHtml).toContain('cx="7" cy="7" r="3"');
@@ -316,14 +317,14 @@ describe('CreatorWorkspaceTabs & drag reorder', () => {
   });
 
   it('normalizes manage tab hrefs with single /manage prefix when jumping from creator surface', () => {
-    expect(resolveManageTabUrl('/ali/quark/accounts', '')).toBe('/manage/ali/quark/accounts');
-    expect(resolveManageTabUrl('/ali/quark/accounts?page=2', '')).toBe('/manage/ali/quark/accounts?page=2');
-    expect(resolveManageTabUrl('/manage/tech/ai/channels', '')).toBe('/manage/tech/ai/channels');
+    expect(resolveManageTabUrl('/ali/quark/accounts', '')).toBe('/manage/quark/accounts');
+    expect(resolveManageTabUrl('/ali/quark/accounts?page=2', '')).toBe('/manage/quark/accounts?page=2');
+    expect(resolveManageTabUrl('/manage/tech/ai/channels', '')).toBe('/manage/ai/channels');
     expect(resolveManageTabUrl('', 'https://aigc.example.com')).toBe(
-      'https://aigc.example.com/manage/dashboard/workplace',
+      'https://aigc.example.com/manage/',
     );
     expect(resolveManageTabUrl('meituan/novel/books', 'https://aigc.example.com')).toBe(
-      'https://aigc.example.com/manage/meituan/novel/books',
+      'https://aigc.example.com/manage/novel/books',
     );
   });
 });

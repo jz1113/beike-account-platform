@@ -37,11 +37,7 @@ func nativeRoutes(cfg config.Config) []route {
 		{"POST /api/canvas/mcp", false, canvas.MCP(cfg)},
 		{"GET /api/canvas/drafts/{id}", true, canvas.DraftGet(cfg)},
 		{"GET /api/health", false, health(cfg)},
-		{"POST /api/auth/email/send-code", false, auth.SendEmailCode(cfg)},
-		{"POST /api/auth/register", false, auth.Register(cfg)},
 		{"POST /api/auth/login/password", false, auth.LoginPassword(cfg)},
-		{"POST /api/auth/login/code", false, auth.LoginCode(cfg)},
-		{"POST /api/auth/password/reset", false, auth.ResetPassword(cfg)},
 		{"POST /api/auth/logout", false, auth.Logout(cfg)},
 		{"GET /api/auth/me", false, auth.Me(cfg)},
 		{"PUT /api/auth/user/profile", false, auth.UpdateProfile(cfg)},
@@ -50,11 +46,6 @@ func nativeRoutes(cfg config.Config) []route {
 		{"POST /api/admin/auth/logout", false, auth.AdminLogout(cfg)},
 		{"GET /api/admin/auth/me", false, auth.AdminMe(cfg)},
 		{"PUT /api/admin/auth/password", false, auth.RequireAdmin(cfg, auth.AdminPasswordUpdate(cfg))},
-		{"GET /api/admin/system/auth-policy", false, auth.RequireAdmin(cfg, auth.AdminAuthPolicyGet(cfg))},
-		{"PUT /api/admin/system/auth-policy", false, auth.RequireAdmin(cfg, auth.AdminAuthPolicyPut(cfg))},
-		{"GET /api/admin/system/smtp", false, auth.RequireAdmin(cfg, auth.AdminSMTPGet(cfg))},
-		{"PUT /api/admin/system/smtp", false, auth.RequireAdmin(cfg, auth.AdminSMTPPut(cfg))},
-		{"POST /api/admin/system/smtp/test", false, auth.RequireAdmin(cfg, auth.AdminSMTPTest(cfg))},
 		{"GET /api/relay/catalog", false, relay.UserCatalog(cfg)},
 		{"GET /api/relay/account", true, relay.UserAccount(cfg)},
 		{"POST /api/relay/redeem", true, relay.UserRedeemCode(cfg)},
@@ -80,6 +71,7 @@ func nativeRoutes(cfg config.Config) []route {
 		{"POST /api/admin/pricing/auto-raise", false, auth.RequireAdmin(cfg, relay.AdminPricingAutoRaise(cfg))},
 		{"GET /api/admin/redeem-batches", false, auth.RequireAdmin(cfg, relay.AdminRedeemBatchesList(cfg))},
 		{"POST /api/admin/redeem-batches", false, auth.RequireAdmin(cfg, relay.AdminRedeemBatchCreate(cfg))},
+		{"DELETE /api/admin/redeem-batches/{id}", false, auth.RequireAdmin(cfg, relay.AdminRedeemBatchDelete(cfg))},
 		{"POST /api/admin/redeem-batches/{id}/status", false, auth.RequireAdmin(cfg, relay.AdminRedeemBatchStatus(cfg))},
 		{"GET /api/admin/keys", false, auth.RequireAdmin(cfg, relay.AdminKeysList(cfg))},
 		{"POST /api/admin/keys", false, auth.RequireAdmin(cfg, relay.AdminKeyCreate(cfg))},
@@ -165,15 +157,6 @@ func nativeRoutes(cfg config.Config) []route {
 		{"GET /api/workspace/work-orders", true, delivery.WorkOrders(cfg)},
 		{"POST /api/workspace/deliver-batch", true, delivery.DeliverBatch(cfg)},
 	}
-}
-
-// NativePatterns lists Go-owned API routes for the OpenAPI contract test.
-func NativePatterns() []string {
-	patterns := make([]string, 0, len(nativeRoutes(config.Config{})))
-	for _, route := range nativeRoutes(config.Config{}) {
-		patterns = append(patterns, route.pattern)
-	}
-	return patterns
 }
 
 func New(cfg config.Config) http.Handler {

@@ -3,6 +3,8 @@ package aigateway
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strings"
@@ -11,6 +13,30 @@ import (
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
+
+// AcceptedTaskSaveError 表示上游已经受理，重新发起生成可能重复扣费。
+type AcceptedTaskSaveError struct {
+	taskID, upstreamID string
+	cause              error
+}
+
+func (e *AcceptedTaskSaveError) Error() string {
+	reference := "本地任务号 " + e.taskID
+	if e.upstreamID != "" {
+		reference += "，上游回执号 " + e.upstreamID
+	}
+	return "上游已受理，平台未能保存任务记录。请勿重复提交，请联系管理员核对并提供" + reference + "。"
+}
+
+func (e *AcceptedTaskSaveError) Unwrap() error { return e.cause }
+
+func saveAcceptedTask(st *store.Store, task model.AiTask) error {
+	if err := st.SaveAiTask(task); err != nil {
+		log.Printf("受理回执保存失败：本地任务 %s，上游回执 %q：%v", task.TaskID, task.UpstreamTaskID, err)
+		return &AcceptedTaskSaveError{taskID: task.TaskID, upstreamID: task.UpstreamTaskID, cause: err}
+	}
+	return nil
+}
 
 // StartBackgroundPoller 启动后台异步任务轮询协程，自动追踪所有 RUNNING/PENDING 的绘图与视频任务
 func StartBackgroundPoller(ctx context.Context, st *store.Store) {
@@ -32,7 +58,9 @@ func StartBackgroundPoller(ctx context.Context, st *store.Store) {
 					if t.LastPolledAt > 0 && now-t.LastPolledAt < 3500 {
 						continue
 					}
-					_, _ = RefreshAiTask(ctx, st, &t)
+					if _, err := RefreshAiTask(ctx, st, &t); err != nil && ctx.Err() == nil {
+						log.Printf("轮询任务 %s 失败：%v", t.TaskID, err)
+					}
 				}
 			}
 		}
@@ -58,8 +86,9 @@ func RefreshAiTask(ctx context.Context, st *store.Store, task *model.AiTask) (*m
 	}
 
 	pollURLs := buildCandidatePollURLs(task, site)
-	task.PollCount++
-	task.LastPolledAt = time.Now().UnixMilli()
+	next := *task
+	next.PollCount++
+	next.LastPolledAt = time.Now().UnixMilli()
 
 	for _, ep := range pollURLs {
 		status, raw, callErr := doHTTPJSON(ctx, http.MethodGet, ep, map[string]string{
@@ -75,22 +104,24 @@ func RefreshAiTask(ctx context.Context, st *store.Store, task *model.AiTask) (*m
 		if json.Unmarshal(raw, &parsed) != nil {
 			continue
 		}
-		task.PollURL = ep
-		task.RawResponse = truncateString(string(raw), 8000)
+		next.PollURL = ep
+		next.RawResponse = truncateString(string(raw), 8000)
 
-		if task.Modality == "image" {
-			applyImagePollResult(st, task, parsed)
+		if next.Modality == "image" {
+			applyImagePollResult(st, &next, parsed)
 		} else {
-			applyVideoPollResult(ctx, site, task, parsed)
+			applyVideoPollResult(ctx, site, &next, parsed)
 		}
-		if task.Status == "SUCCEEDED" || task.Status == "FAILED" {
-			task.DurationMs = time.Now().UnixMilli() - task.CreatedAt
+		if next.Status == "SUCCEEDED" || next.Status == "FAILED" {
+			next.DurationMs = time.Now().UnixMilli() - next.CreatedAt
 		}
-		_ = st.SaveAiTask(*task)
-		return task, nil
+		break
 	}
 
-	_ = st.SaveAiTask(*task)
+	if err := st.SaveAiTask(next); err != nil {
+		return task, fmt.Errorf("任务 %s 的轮询进度未能保存：%w", task.TaskID, err)
+	}
+	*task = next
 	return task, nil
 }
 

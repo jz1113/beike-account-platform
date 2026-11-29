@@ -79,8 +79,6 @@ export const skillStudio = {
   },
   runtime: {
     emptyRuntime: "No matching agent skills",
-    officialVideo: "Official video prompts",
-    communityVideo: "Community video prompts",
     dialog: "{name} skill",
     guide: "Guide",
     files: "Skill files ({count})",

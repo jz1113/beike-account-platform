@@ -1,5 +1,4 @@
-# 管理后台独立子域名，由 enable-admin-domain.sh 在证书签发后安装。
-# 主域名已对 /admin 与 /api/admin/ 返回 404，后台只能经由此入口访问。
+# 独立创作引擎的旧后台书签由完整平台接管。已集成的本地管理 API 保留原有口令验证。
 server {
     listen 80;
     listen [::]:80;
@@ -37,10 +36,23 @@ server {
     # allow 203.0.113.10;
     # deny all;
 
-    # 后台入口只暴露管理界面、前端资源与管理接口。
+    # 通过访问控制后再跳转。/dev/null 是设备文件，其下不会有可提供的静态文件。
+    # try_files 在 auth_basic 之后执行；直接在公开 location 中 return 会提前绕过此处口令。
+    root /dev/null;
     location = / {
-        return 302 /admin;
+        try_files /bookmark @platform_home;
     }
+    location ~ ^/(?:(?:admin|manage)(?:/|$)|(?:(?:tech/)?ai/(?:relay-channels|billing-logs|keys)|tech/commercial)/?$) {
+        try_files /bookmark @platform_bookmark;
+    }
+    location @platform_home {
+        return 302 https://__PLATFORM_DOMAIN__/manage/;
+    }
+    location @platform_bookmark {
+        return 302 https://__PLATFORM_DOMAIN__$request_uri;
+    }
+
+    # 单独运行创作引擎时，保留此前经口令和引擎管理员会话验证的管理 API。
     location ^~ /api/admin/ {
         proxy_pass http://127.0.0.1:3000;
         proxy_http_version 1.1;
@@ -62,13 +74,6 @@ server {
         return 404;
     }
     location / {
-        proxy_pass http://127.0.0.1:3000;
-        proxy_http_version 1.1;
-        proxy_set_header Host $host;
-        proxy_set_header X-Real-IP $remote_addr;
-        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-        proxy_set_header X-Forwarded-Proto $scheme;
-        proxy_set_header X-Beike-Web-User "";
-        proxy_set_header Connection "";
+        return 404;
     }
 }

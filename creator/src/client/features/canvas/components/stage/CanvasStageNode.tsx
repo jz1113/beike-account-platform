@@ -8,8 +8,6 @@ import { lazy, memo, Suspense, useEffect, useRef, useState } from 'react';
 import { CanvasStageNodeMedia } from './CanvasStageNodeMedia';
 import { releaseCanvasPlayers } from './releaseCanvasMedia';
 import { CanvasStageNodeToolbar } from './CanvasStageNodeToolbar';
-import { CoverWorkflowNode } from '../cover/CoverWorkflowNodes';
-import { coverWorkflowRole } from '../../model/coverBatch';
 import { drawingGeometry } from '../../model/canvasNodeGeometry';
 import { useAppTheme } from '@client/shared/hooks/useAppTheme';
 import { CanvasImageInlineCropOverlay } from "./CanvasImageInlineCropOverlay";
@@ -145,8 +143,6 @@ function CanvasStageNodeInner(props: Props) {
     if (!isSelected) setDrawingPanelDismissed(false);
   }, [isSelected]);
   if (node.layerHidden) return null;
-  const coverRole = coverWorkflowRole(node);
-  const hasCoverPanel = coverRole === 'layout' || coverRole === 'review';
   const imageTool = node.type === 'image' || (node.type === 'drawing' && node.generationKind !== 'video')
     ? node.activeUploadTool : null;
   const retiredLayerTask = node.type === 'image' && (node.layerTask || node.id.startsWith('layer-task-'))
@@ -155,14 +151,13 @@ function CanvasStageNodeInner(props: Props) {
   const canResize = isSelected && !node.layerLocked && imageTool !== 'cropSelect'
     && node.studioSubType !== 'jimeng-super-resolution' && !isGenerating && !node.missingMedia;
   const drawingSize = canResize && node.type === 'drawing' && (!node.studioSubType || node.studioSubType === 'motion-control')
-    && !hasCoverPanel && (node.generationKind === 'video' ? node.videoUrl : node.imageUrl) && node.status !== 'generating'
+    && (node.generationKind === 'video' ? node.videoUrl : node.imageUrl) && node.status !== 'generating'
     ? drawingGeometry(node) : undefined;
   const textAnalyzing = node.status === 'generating' && node.type === 'prompt' &&
     (node.studioRaw?.settings as Record<string, unknown> | undefined)?.textNodeIsAnalyzing === true;
-  const promptFailure = node.studioRaw?.beikePromptOptimizationError === true;
   const nodeIssue = !retiredLayerTask && !textAnalyzing && (transientIssue || (node.status === 'error'
     ? describeServiceError(node.errorMessage || node.content,
-      promptFailure ? 'canvasNodes.optimizer.skillFailed' : 'serviceErrors.canvasGenerationFailed')
+      'serviceErrors.canvasGenerationFailed')
     : undefined));
   const hasExistingOutput = Boolean(node.imageUrl || node.videoUrl || node.audioUrl || node.modelUrl ||
     (node.type === 'prompt' || node.type === 'note') && node.content?.trim());
@@ -172,9 +167,9 @@ function CanvasStageNodeInner(props: Props) {
   const outputOverlay = generationIssue && hasExistingOutput;
   const insetIssue = outputOverlay || !generationIssue;
   const titleKey = generationIssue && nodeIssue && typeof nodeIssue === 'object'
-    ? nodeIssue.titleKey || (promptFailure ? 'canvasNodes.optimizer.failed' : undefined)
+    ? nodeIssue.titleKey
     : undefined;
-  const issueHeight = node.type === 'drawing' && !hasCoverPanel && !node.missingMedia
+  const issueHeight = node.type === 'drawing' && !node.missingMedia
     && (!node.studioSubType || node.studioSubType === 'motion-control') ? drawingGeometry(node).height : node.height;
   const displayX = isCurrentDragging && draggingNodePos ? draggingNodePos.x : node.x;
   const displayY = isCurrentDragging && draggingNodePos ? draggingNodePos.y : node.y;
@@ -293,12 +288,9 @@ function CanvasStageNodeInner(props: Props) {
         />
       </Suspense>}
       <CanvasNodeIssueContext.Provider value={setTransientIssue}>
-        {hasCoverPanel
-          ? <CoverWorkflowNode node={node} nodes={props.nodes}
-              onPreview={url => props.setPreviewMedia({ url, type: 'image' })} />
-          : <CanvasStageNodeMedia {...props} isSelected={isSelected} isGenerating={isGenerating} retiredLayerTask={retiredLayerTask}
+        <CanvasStageNodeMedia {...props} isSelected={isSelected} isGenerating={isGenerating} retiredLayerTask={retiredLayerTask}
               isCurrentDragging={isCurrentDragging} audioPanelDismissed={audioPanelDismissed}
-              drawingPanelDismissed={drawingPanelDismissed} editingDrawingId={editingDrawingId} />}
+              drawingPanelDismissed={drawingPanelDismissed} editingDrawingId={editingDrawingId} />
       </CanvasNodeIssueContext.Provider>
       {textAnalyzing && (
         <div className="pointer-events-none absolute inset-x-0 top-0 z-10 overflow-hidden rounded-2xl" style={{ height: node.height }}>

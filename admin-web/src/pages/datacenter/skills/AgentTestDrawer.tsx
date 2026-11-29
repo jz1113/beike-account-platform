@@ -18,13 +18,13 @@ import {
   Typography,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { novelApi } from '@/services/novel/api';
+import { aiCenterApi } from '@/services/manage/aiCenter';
 import type {
   AgentRunResponse,
   AiProjectConfigSummary,
   AiRuntimeInfo,
   CenterSkill,
-} from '@/services/novel/types';
+} from '@/services/manage/types';
 import { AiCapabilityTags } from '../components/useAiCenterScope';
 
 const { Paragraph, Text } = Typography;
@@ -69,7 +69,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
     if (!prompt.trim()) return;
     setRunning(true);
     try {
-      const res = await novelApi.runInternalAgent({
+      const res = await aiCenterApi.runInternalAgent({
         prompt: prompt.trim(),
         projectKey,
         skillId: skillId || undefined,
@@ -84,7 +84,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
     <Drawer
       title={
         <Space>
-          <RobotOutlined style={{ color: '#1677ff' }} />
+          <RobotOutlined style={{ color: 'var(--ant-blue-7)' }} />
           <span>内部小 Agent 自动调用与资产联动测试台</span>
           {runtimeInfo?.llmConfigured ? (
             <Tag color="success">大模型网关已就绪 · {runtimeInfo.llmModel}</Tag>
@@ -177,7 +177,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
                 <Flex vertical gap={6}>
                   {result.activatedSkills.map((sk) => (
                     <Space key={sk.skillCode} wrap>
-                      <ThunderboltOutlined style={{ color: '#722ed1' }} />
+                      <ThunderboltOutlined style={{ color: 'var(--ant-purple-7)' }} />
                       <Text strong>{sk.name}</Text>
                       <Text code>{sk.skillCode}</Text>
                       <Tag color="purple">{sk.bizScope}</Tag>
@@ -203,8 +203,8 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
                       style={{
                         padding: '8px 10px',
                         borderRadius: 6,
-                        background: '#f8fafc',
-                        border: '1px solid #e2e8f0',
+                        background: 'var(--ant-color-fill-tertiary)',
+                        border: '1px solid var(--ant-color-border-secondary)',
                       }}
                     >
                       <Space wrap>
@@ -256,7 +256,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
                       <Text type="secondary">输入: {tc.input || '-'}</Text>
                       <Tag>{tc.elapsedMs} ms</Tag>
                     </Space>
-                    <div style={{ paddingLeft: 18, color: '#475569' }}>
+                    <div style={{ paddingLeft: 18, color: 'var(--ant-color-text-secondary)' }}>
                       {tc.output}
                     </div>
                   </div>

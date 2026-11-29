@@ -19,7 +19,7 @@ func TestReceiptClaimStorageFailurePreservesUnknownOperation(t *testing.T) {
 	unblock := func() { once.Do(func() { close(release) }) }
 	defer unblock()
 	var calls atomic.Int32
-	handler := Guard(path, "audio", func(_ context.Context, _ GuardInput) (int, map[string]any) {
+	handler := GuardWithOptions(path, "audio", GuardOptions{}, func(_ context.Context, _ GuardInput) (int, map[string]any) {
 		if calls.Add(1) == 1 {
 			close(started)
 			<-release
@@ -63,7 +63,7 @@ func TestReceiptClaimStorageFailurePreservesUnknownOperation(t *testing.T) {
 		t.Fatalf("original failed: %d %s", response.Code, response.Body.String())
 	}
 	for _, method := range []string{"GET", "POST"} {
-		response := receiptRequest(Guard(path, "audio", func(context.Context, GuardInput) (int, map[string]any) { calls.Add(1); return 0, nil }), method, "same", "owner", `{"prompt":"one"}`)
+		response := receiptRequest(GuardWithOptions(path, "audio", GuardOptions{}, func(context.Context, GuardInput) (int, map[string]any) { calls.Add(1); return 0, nil }), method, "same", "owner", `{"prompt":"one"}`)
 		if response.Code != 200 || !strings.Contains(response.Body.String(), "original.mp3") || calls.Load() != 1 {
 			t.Fatalf("did not recover original: %d %s calls=%d", response.Code, response.Body.String(), calls.Load())
 		}
@@ -71,7 +71,7 @@ func TestReceiptClaimStorageFailurePreservesUnknownOperation(t *testing.T) {
 }
 
 func TestReceiptReadAndRejectedSettlementStorageFailuresRemainUnknown(t *testing.T) {
-	missing := Guard(t.TempDir()+"/missing.db", "audio", func(context.Context, GuardInput) (int, map[string]any) { t.Fatal("must not execute"); return 0, nil })
+	missing := GuardWithOptions(t.TempDir()+"/missing.db", "audio", GuardOptions{}, func(context.Context, GuardInput) (int, map[string]any) { t.Fatal("must not execute"); return 0, nil })
 	unreadable := receiptRequest(missing, "GET", "same", "owner", "")
 	if unreadable.Code != 503 || !strings.Contains(unreadable.Body.String(), `"submissionUnknown":true`) {
 		t.Fatalf("read error lost unknown state: %d %s", unreadable.Code, unreadable.Body.String())
@@ -85,7 +85,7 @@ func TestReceiptReadAndRejectedSettlementStorageFailuresRemainUnknown(t *testing
 	if _, err = db.Exec(`CREATE TRIGGER unavailable BEFORE UPDATE ON GenerationSubmission BEGIN SELECT RAISE(ABORT,'storage failure'); END`); err != nil {
 		t.Fatal(err)
 	}
-	handler := Guard(path, "audio", func(_ context.Context, _ GuardInput) (int, map[string]any) {
+	handler := GuardWithOptions(path, "audio", GuardOptions{}, func(_ context.Context, _ GuardInput) (int, map[string]any) {
 		return 400, map[string]any{"success": false, "submissionRejected": true, "error": "validation failed"}
 	})
 	response := receiptRequest(handler, "POST", "same", "owner", `{"prompt":"one"}`)

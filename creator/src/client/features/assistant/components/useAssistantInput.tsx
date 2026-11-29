@@ -19,8 +19,7 @@ import { skillShortcutOptions } from '@client/shared/skills/model/skillShortcutO
 import { stripSkillPromptDirectives } from '@client/shared/skills/model/creationSkillFlows';
 import { resolveCreationSkillModifiableSummary } from '@client/shared/skills/model/creationSkillModifiers';
 import type { useAssistantCanvasReferences } from '../hooks/useAssistantCanvasReferences';
-import type { StagedCanvasBatch } from '@client/shared/workspace/canvasBatchStaging';
-import type { CanvasReferenceCandidate, CanvasWorkflowStatus } from '@client/shared/workspace/canvasWorkspace';
+import type { CanvasReferenceCandidate } from '@client/shared/workspace/canvasWorkspace';
 import { type AssistantMentionOption } from './AssistantComposerOverlays';
 import { type RichPromptInputRef, type SubjectItem } from '@client/shared/prompt-bar/RichPromptInput';
 import { formatMentionDisplayLabel } from '@client/shared/prompt-bar/promptMentionDom';
@@ -64,7 +63,6 @@ export interface AssistantInputFocusHandle {
 }
 
 export interface AssistantInputAreaProps {
-  sessionId?: string;
   assistantAttachments: MediaAttachment[];
   removeAssistantAttachment: (idx: number) => void;
   showToast: (msg: string) => void;
@@ -79,8 +77,6 @@ export interface AssistantInputAreaProps {
   isSendingCurrent: boolean;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
   handleFiles: (files: FileList | File[]) => void;
-  handleFolderFiles?: (files: FileList | File[]) => void;
-  handleSheetFiles?: (files: FileList | File[]) => void;
   showModelMenu: boolean;
   setShowModelMenu: (v: boolean) => void;
   modelMenuRef: React.RefObject<HTMLDivElement | null>;
@@ -94,12 +90,9 @@ export interface AssistantInputAreaProps {
   setChatPreview: (v: { url: string; type: 'image' | 'video'; poster?: string } | null) => void;
   addAssistantAttachment?: (att: MediaAttachment) => void;
   canvasContext?: CanvasComposerContext;
-  workflowStatus?: CanvasWorkflowStatus;
-  stagedBatch?: StagedCanvasBatch;
 }
 
 export function useAssistantInput({
-  sessionId = 'default',
   assistantAttachments,
   removeAssistantAttachment,
   showToast,
@@ -113,8 +106,6 @@ export function useAssistantInput({
   isSendingCurrent,
   fileInputRef,
   handleFiles,
-  handleFolderFiles,
-  handleSheetFiles,
   showModelMenu,
   setShowModelMenu,
   modelMenuRef,
@@ -127,8 +118,6 @@ export function useAssistantInput({
   resolveAssistantMediaSrc,
   setChatPreview,
   canvasContext,
-  workflowStatus,
-  stagedBatch,
 }: AssistantInputAreaProps) {
   const { t, locale } = useI18n();
   const composerRef = useRef<HTMLDivElement>(null);
@@ -386,10 +375,10 @@ export function useAssistantInput({
   return {
     inputContent, activeSkill, setActiveAssistantSkillId, setInputContent, canvasContext, atQuery, setAtQuery,
     mentionOptions, setAtActiveIdx, safeAtActiveIdx, selectMentionOption, slashQuery, setSlashQuery, slashOptions,
-    setSlashActiveIdx, safeSlashActiveIdx, activateSkillInline, isSending, handleKeyDown, stagedBatch, assistantAttachments,
-    pendingFollowRefs, unavailableLabel, richInputRef, sessionId, composerRef, resolveAssistantMediaSrc, setChatPreview,
+    setSlashActiveIdx, safeSlashActiveIdx, activateSkillInline, isSending, handleKeyDown, assistantAttachments,
+    pendingFollowRefs, unavailableLabel, richInputRef, composerRef, resolveAssistantMediaSrc, setChatPreview,
     removeAssistantAttachment, t, handleFiles, allSubjects, quickRefImages, allSkills, locale,
-    mentionMenuRef, fileInputRef, slashMenuRef, showToast, workflowStatus, handleFolderFiles, handleSheetFiles,
+    mentionMenuRef, fileInputRef, slashMenuRef, showToast,
     creationSkill, creationModifiable, availableAssistantModels, assistantModel, currentModelObj, setAssistantModel,
     reasoningEffort, onReasoningEffortChange, showModelMenu, setShowModelMenu, modelMenuRef, isSendingCurrent, handleStopGeneration,
     handleSendMessage,

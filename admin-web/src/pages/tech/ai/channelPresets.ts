@@ -1,7 +1,3 @@
-import type { AiProviderSite } from '@/services/novel/types';
-
-export type ChannelCapability = 'text' | 'image' | 'video' | 'audio';
-
 export interface AiChannelPreset {
   key: string;
   name: string;
@@ -12,13 +8,14 @@ export interface AiChannelPreset {
   allowAnyModel: boolean;
   supportedModels: string[];
   priority: number;
-  capabilities: ChannelCapability[];
   remark: string;
+  alternateHosts?: string[];
 }
 
 export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
   {
     key: 'comfly',
+    alternateHosts: ['comfly.org', 'ai.comfly.chat', 'shop.comfly.chat'],
     name: 'Comfly',
     subtitle: '企业级大模型聚合网关',
     baseUrl: 'https://ai.comfly.org',
@@ -27,11 +24,11 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
     allowAnyModel: true,
     supportedModels: [],
     priority: 120,
-    capabilities: ['text', 'image', 'video', 'audio'],
     remark: '企业级大模型聚合网关，支持全模态模型自动调度与容灾切换',
   },
   {
     key: 'sandai',
+    alternateHosts: ['api.sand.ai'],
     name: 'Sand AI',
     subtitle: 'MAGI-2 · 1080P 原生音画视频',
     baseUrl: 'https://api.sandai.cn',
@@ -40,11 +37,11 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
     allowAnyModel: false,
     supportedModels: ['magi-2'],
     priority: 130,
-    capabilities: ['video'],
     remark: 'Sand AI 中国站原生音画同步视频生成专线（MAGI-2）',
   },
   {
     key: 'soonstudio',
+    alternateHosts: ['soonstudio.ai'],
     name: 'Soon Studio',
     subtitle: 'OpenAI 兼容全模态聚合平台',
     baseUrl: 'https://api.soonstudio.ai',
@@ -53,21 +50,7 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
     allowAnyModel: true,
     supportedModels: [],
     priority: 110,
-    capabilities: ['text', 'image', 'video', 'audio'],
     remark: '多模态聚合备选站，支持 GPT / Gemini / 图像与视频网关调用',
-  },
-  {
-    key: 'fal',
-    name: 'Fal',
-    subtitle: 'Fal 视觉与视频队列网关',
-    baseUrl: 'https://queue.fal.run',
-    protocolMode: 'openai_relay',
-    region: 'global',
-    allowAnyModel: true,
-    supportedModels: [],
-    priority: 100,
-    capabilities: ['image', 'video'],
-    remark: 'Fal 异步队列视觉与视频生成通道',
   },
   {
     key: 'openai',
@@ -86,14 +69,13 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
       'gpt-image-2',
     ],
     priority: 95,
-    capabilities: ['text', 'image', 'audio'],
     remark: 'OpenAI 官方直连网关（对话与 GPT-Image 系列）',
   },
   {
-    key: 'qianwen',
-    name: '千问创作',
+    key: 'dashscope',
+    name: '阿里云百炼',
     subtitle: '通义千问 / Qwen Image / Wan 视频',
-    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode',
+    baseUrl: 'https://dashscope.aliyuncs.com',
     protocolMode: 'dashscope',
     region: 'cn',
     allowAnyModel: false,
@@ -104,34 +86,7 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
       'wan3.0-video-prime',
     ],
     priority: 95,
-    capabilities: ['text', 'image', 'video'],
     remark: '阿里云百炼通义千问与万相视频官方直连通道',
-  },
-  {
-    key: 'moark',
-    name: '模力方舟',
-    subtitle: 'Gitee AI 对话、生图与视频',
-    baseUrl: 'https://ai.gitee.com',
-    protocolMode: 'openai_relay',
-    region: 'cn',
-    allowAnyModel: true,
-    supportedModels: [],
-    priority: 90,
-    capabilities: ['text', 'image', 'video'],
-    remark: '模力方舟 Serverless 多模态推理网关',
-  },
-  {
-    key: 'metaso',
-    name: '秘塔海螺 H3',
-    subtitle: 'MiniMax-H3 视频与参考图编辑',
-    baseUrl: 'https://metaso.cn/api',
-    protocolMode: 'minimax_cn',
-    region: 'cn',
-    allowAnyModel: false,
-    supportedModels: ['minimax-h3-max', 'minimax-h3-image'],
-    priority: 90,
-    capabilities: ['image', 'video'],
-    remark: 'MiniMax-H3 中国站直连通道（视频生成与图像参考编辑）',
   },
   {
     key: 'volc_ark',
@@ -148,42 +103,58 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
       'doubao-seedance-2.5-flash',
     ],
     priority: 95,
-    capabilities: ['text', 'image', 'video'],
     remark: '字节跳动火山方舟豆包视觉与视频生成官方通道',
+  },
+  {
+    key: 'deepseek',
+    name: 'DeepSeek',
+    subtitle: 'DeepSeek 对话',
+    baseUrl: 'https://api.deepseek.com',
+    protocolMode: 'auto',
+    region: 'cn',
+    allowAnyModel: false,
+    supportedModels: ['deepseek-flash', 'deepseek-v4-pro'],
+    priority: 95,
+    remark: 'DeepSeek 对话接口',
+  },
+  {
+    key: 'minimax',
+    name: 'MiniMax',
+    subtitle: 'MiniMax 官方视频接口',
+    baseUrl: 'https://api.minimaxi.com',
+    alternateHosts: ['api.minimax.cn', 'api.minimax.io'],
+    protocolMode: 'minimax_cn',
+    region: 'cn',
+    allowAnyModel: false,
+    supportedModels: ['minimax-h3-max'],
+    priority: 90,
+    remark: 'MiniMax 视频生成',
   },
 ];
 
-export function matchPresetForSite(
-  site: Pick<AiProviderSite, 'name' | 'baseUrl'>,
-): AiChannelPreset | undefined {
-  const lowName = site.name.trim().toLowerCase();
-  const lowUrl = site.baseUrl.trim().toLowerCase();
-  return AI_CHANNEL_PRESETS.find((preset) => {
-    try {
-      const host = new URL(preset.baseUrl).hostname.toLowerCase();
-      if (lowUrl.includes(host)) return true;
-    } catch {
-      // 忽略异常 URL
-    }
-    return (
-      lowName === preset.name.toLowerCase() || lowName.includes(preset.key)
-    );
-  });
+export function providerHostname(baseUrl: string): string {
+  try {
+    const url = new URL(baseUrl);
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password
+    )
+      return '';
+    return url.hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return '';
+  }
 }
 
-export function inferSiteCapabilities(
-  site: AiProviderSite,
-): ChannelCapability[] {
-  const matched = matchPresetForSite(site);
-  if (matched) return matched.capabilities;
-  if (site.protocolMode === 'sandai_cn' || site.protocolMode === 'minimax_cn') {
-    return site.protocolMode === 'sandai_cn' ? ['video'] : ['image', 'video'];
-  }
-  if (site.protocolMode === 'openai_relay' || site.allowAnyModel) {
-    return ['text', 'image', 'video', 'audio'];
-  }
-  if (site.protocolMode === 'anthropic' || site.protocolMode === 'gemini') {
-    return ['text'];
-  }
-  return ['text', 'image', 'video'];
+export function matchesProviderHost(
+  baseUrl: string,
+  preset: { baseUrl: string; alternateHosts?: string[] },
+): boolean {
+  const host = providerHostname(baseUrl);
+  return Boolean(
+    host &&
+      (host === providerHostname(preset.baseUrl) ||
+        preset.alternateHosts?.includes(host)),
+  );
 }
