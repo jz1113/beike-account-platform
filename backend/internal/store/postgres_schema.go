@@ -569,6 +569,54 @@ CREATE TABLE IF NOT EXISTS jd_contents (
 );
 CREATE INDEX IF NOT EXISTS idx_jd_biz_status ON jd_contents(biz_type, audit_status, id DESC);
 
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS slot_index BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS direction_tag TEXT NOT NULL DEFAULT '';
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS quality_grade TEXT NOT NULL DEFAULT '';
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS cat_l1 TEXT NOT NULL DEFAULT '';
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS cat_l2 TEXT NOT NULL DEFAULT '';
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS cat_l3 TEXT NOT NULL DEFAULT '';
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS sku_pool_id BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS assign_date TEXT NOT NULL DEFAULT '';
+
+CREATE TABLE IF NOT EXISTS jd_sku_pool (
+	id BIGSERIAL PRIMARY KEY,
+	sku_id TEXT NOT NULL,
+	sku_name TEXT NOT NULL DEFAULT '',
+	cat_l1 TEXT NOT NULL DEFAULT '',
+	cat_l2 TEXT NOT NULL DEFAULT '',
+	cat_l3 TEXT NOT NULL DEFAULT '',
+	max_count BIGINT NOT NULL DEFAULT 5,
+	assign_date TEXT NOT NULL DEFAULT '',
+	source_sheet TEXT NOT NULL DEFAULT '',
+	collected_title TEXT NOT NULL DEFAULT '',
+	product_url TEXT NOT NULL DEFAULT '',
+	cover_url TEXT NOT NULL DEFAULT '',
+	price DOUBLE PRECISION NOT NULL DEFAULT 0,
+	brand TEXT NOT NULL DEFAULT '',
+	shop_name TEXT NOT NULL DEFAULT '',
+	main_images_json TEXT NOT NULL DEFAULT '[]',
+	sku_images_json TEXT NOT NULL DEFAULT '[]',
+	detail_images_json TEXT NOT NULL DEFAULT '[]',
+	props_json TEXT NOT NULL DEFAULT '{}',
+	sku_specs_json TEXT NOT NULL DEFAULT '{}',
+	directions_json TEXT NOT NULL DEFAULT '[]',
+	collect_status TEXT NOT NULL DEFAULT 'pending',
+	collect_source TEXT NOT NULL DEFAULT '',
+	collect_error TEXT NOT NULL DEFAULT '',
+	collected_at BIGINT NOT NULL DEFAULT 0,
+	org_id BIGINT NOT NULL DEFAULT 0,
+	org_name TEXT NOT NULL DEFAULT '',
+	creator_id BIGINT NOT NULL DEFAULT 0,
+	creator_name TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL DEFAULT 0,
+	UNIQUE(org_id, assign_date, sku_id)
+);
+ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS assign_date TEXT NOT NULL DEFAULT '';
+ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS source_sheet TEXT NOT NULL DEFAULT '';
+CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(org_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC);
+
 CREATE TABLE IF NOT EXISTS biz_operation_logs (
 	id BIGSERIAL PRIMARY KEY,
 	biz_line TEXT NOT NULL,

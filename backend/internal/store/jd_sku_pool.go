@@ -1,0 +1,1407 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math/rand"
+	"net/url"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+)
+
+const jdSkuPoolCols = `
+	id, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+	collected_title, product_url, cover_url, price, brand, shop_name,
+	main_images_json, sku_images_json, detail_images_json,
+	props_json, sku_specs_json, directions_json,
+	collect_status, collect_source, collect_error, collected_at,
+	org_id, org_name, creator_id, creator_name, created_at, updated_at
+`
+
+var (
+	jdFormulaSkuPattern  = regexp.MustCompile(`^=\s*["']?(\d{6,24})["']?$`)
+	jdUrlSkuPattern      = regexp.MustCompile(`item\.(?:m\.)?jd\.com/(?:product/)?(\d{6,24})`)
+	jdQuerySkuPattern    = regexp.MustCompile(`(?:skuId|sku|itemId)=(\d{6,24})`)
+	jdFullDatePattern    = regexp.MustCompile(`(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})`)
+	jdCompactDatePattern = regexp.MustCompile(`(20\d{2})(0[1-9]|1[0-2])([0-2]\d|3[01])`)
+	jdShortDatePattern   = regexp.MustCompile(`(?:^|[^0-9])(0?[1-9]|1[0-2])[-/.月](0?[1-9]|[12]\d|3[01])(?:日|$|[^0-9])`)
+	jdBangSuffixPattern  = regexp.MustCompile(`(?i)![a-z0-9_.-]+$`)
+	jdDpgPattern         = regexp.MustCompile(`(?i)(\.(?:jpe?g|png|webp))\.dpg(?:\.webp)?$`)
+	jdJpgWebpPattern     = regexp.MustCompile(`(?i)\.(jpe?g|png)\.webp$`)
+)
+
+func cleanJdJfsResource(resource string) string {
+	res := strings.TrimSpace(resource)
+	res = jdBangSuffixPattern.ReplaceAllString(res, "")
+	res = jdJpgWebpPattern.ReplaceAllString(res, ".$1")
+	res = jdDpgPattern.ReplaceAllString(res, "$1")
+	return res
+}
+
+func isJdCdnHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "360buyimg.com" || strings.HasSuffix(h, ".360buyimg.com")
+}
+
+// NormalizeJdImage800 将京东 360buyimg 主图与 SKU 图统一转换为无水印高清 800×800 CDN 通道，保留本地参考图或带签名参数地址。
+func NormalizeJdImage800(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "/api/") || strings.HasPrefix(s, "data:") || strings.HasPrefix(s, "blob:") {
+		return s
+	}
+	if strings.HasPrefix(s, "//") {
+		s = "https:" + s
+	}
+	if strings.HasPrefix(s, "jfs/") {
+		if res := cleanJdJfsResource(s); res != "" {
+			return "https://img10.360buyimg.com/pcpubliccms/s800x800_" + res
+		}
+		return s
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" {
+		return s
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return s
+	}
+	if isJdCdnHost(u.Hostname()) {
+		p := u.EscapedPath()
+		lower := strings.ToLower(p)
+		if idx := strings.Index(lower, "jfs/"); idx >= 0 && (idx == 0 || p[idx-1] == '/' || p[idx-1] == '_') {
+			if res := cleanJdJfsResource(p[idx:]); res != "" {
+				return "https://img10.360buyimg.com/pcpubliccms/s800x800_" + res
+			}
+		}
+	}
+	return s
+}
+
+// NormalizeJdDetailImage 补全商详长图协议并清理 .dpg/.webp 封装后缀，保留详情长图原始比例。
+func NormalizeJdDetailImage(rawURL string) string {
+	s := strings.TrimSpace(rawURL)
+	if s == "" {
+		return ""
+	}
+	if strings.HasPrefix(s, "/api/") || strings.HasPrefix(s, "data:") || strings.HasPrefix(s, "blob:") {
+		return s
+	}
+	if strings.HasPrefix(s, "//") {
+		s = "https:" + s
+	}
+	if strings.HasPrefix(s, "jfs/") {
+		return "https://img10.360buyimg.com/pcpubliccms/s1440x1440_" + cleanJdJfsResource(s)
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Scheme == "" {
+		return s
+	}
+	if u.RawQuery != "" || u.Fragment != "" {
+		return s
+	}
+	if isJdCdnHost(u.Hostname()) {
+		p := u.EscapedPath()
+		lower := strings.ToLower(p)
+		if idx := strings.Index(lower, "jfs/"); idx >= 0 && (idx == 0 || p[idx-1] == '/' || p[idx-1] == '_') {
+			prefix := p[:idx]
+			return "https://" + u.Host + prefix + cleanJdJfsResource(p[idx:])
+		}
+	}
+	return s
+}
+
+// NormalizeJdImageList 对图片 URL 列表执行标准化清洗与顺序去重。
+func NormalizeJdImageList(urls []string, fn func(string) string) []string {
+	if len(urls) == 0 {
+		return make([]string, 0)
+	}
+	seen := make(map[string]bool, len(urls))
+	out := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		v := fn(raw)
+		if v == "" || seen[v] {
+			continue
+		}
+		seen[v] = true
+		out = append(out, v)
+	}
+	return out
+}
+
+// NormalizeJdAssignDate 将日期文本标准化为 YYYY-MM-DD（支持 YYYY-MM-DD / YYYY/MM/DD / YYYYMMDD / YYYY.MM.DD）；为空或无效时返回当天。
+func NormalizeJdAssignDate(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s != "" {
+		if m := jdFullDatePattern.FindStringSubmatch(s); len(m) == 4 {
+			if y, err1 := strconv.Atoi(m[1]); err1 == nil {
+				mo, _ := strconv.Atoi(m[2])
+				da, _ := strconv.Atoi(m[3])
+				if t := time.Date(y, time.Month(mo), da, 0, 0, 0, 0, time.UTC); int(t.Month()) == mo && t.Day() == da {
+					return t.Format("2006-01-02")
+				}
+			}
+		}
+		if m := jdCompactDatePattern.FindStringSubmatch(s); len(m) == 4 {
+			if y, err1 := strconv.Atoi(m[1]); err1 == nil {
+				mo, _ := strconv.Atoi(m[2])
+				da, _ := strconv.Atoi(m[3])
+				if t := time.Date(y, time.Month(mo), da, 0, 0, 0, 0, time.UTC); int(t.Month()) == mo && t.Day() == da {
+					return t.Format("2006-01-02")
+				}
+			}
+		}
+	}
+	return time.Now().Format("2006-01-02")
+}
+
+// ExtractDateFromFilename 从导入表格文件名中智能提取归属日期（YYYY-MM-DD），未识别返回空串。
+func ExtractDateFromFilename(filename string, refYear int) string {
+	name := strings.TrimSpace(filename)
+	if name == "" {
+		return ""
+	}
+	if refYear <= 2000 {
+		refYear = time.Now().Year()
+	}
+	if m := jdFullDatePattern.FindStringSubmatch(name); len(m) == 4 {
+		y, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[2])
+		da, _ := strconv.Atoi(m[3])
+		if t := time.Date(y, time.Month(mo), da, 0, 0, 0, 0, time.UTC); int(t.Month()) == mo && t.Day() == da {
+			return t.Format("2006-01-02")
+		}
+	}
+	if m := jdCompactDatePattern.FindStringSubmatch(name); len(m) == 4 {
+		y, _ := strconv.Atoi(m[1])
+		mo, _ := strconv.Atoi(m[2])
+		da, _ := strconv.Atoi(m[3])
+		if t := time.Date(y, time.Month(mo), da, 0, 0, 0, 0, time.UTC); int(t.Month()) == mo && t.Day() == da {
+			return t.Format("2006-01-02")
+		}
+	}
+	if m := jdShortDatePattern.FindStringSubmatch(name); len(m) == 3 {
+		mo, _ := strconv.Atoi(m[1])
+		da, _ := strconv.Atoi(m[2])
+		if t := time.Date(refYear, time.Month(mo), da, 0, 0, 0, 0, time.UTC); int(t.Month()) == mo && t.Day() == da {
+			return t.Format("2006-01-02")
+		}
+	}
+	return ""
+}
+
+// NormalizeJdSkuID 清洗 Excel 公式包裹（如 `="100007751145"`）、空白引号或京东商品 URL，提取纯 SKU 编号。
+func NormalizeJdSkuID(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	if m := jdFormulaSkuPattern.FindStringSubmatch(s); len(m) == 2 {
+		return m[1]
+	}
+	s = strings.TrimPrefix(s, "=")
+	s = strings.Trim(s, `"' `)
+	if m := jdUrlSkuPattern.FindStringSubmatch(s); len(m) == 2 {
+		return m[1]
+	}
+	if m := jdQuerySkuPattern.FindStringSubmatch(s); len(m) == 2 {
+		return m[1]
+	}
+	return strings.TrimSpace(s)
+}
+
+// ClampJdMaxCount 严格遵循京东种草图文 SOP：单 SKU 最多 5 篇，最小 1 篇。
+func ClampJdMaxCount(n int) int {
+	if n < 1 {
+		return 1
+	}
+	if n > 5 {
+		return 5
+	}
+	return n
+}
+
+// DefaultJdProductURL 根据 SKU 构造标准京东商详链接（符合 SOP 1.1 URL 替换防风控口径）。
+func DefaultJdProductURL(skuID string) string {
+	sku := NormalizeJdSkuID(skuID)
+	if sku == "" {
+		return ""
+	}
+	return fmt.Sprintf("https://item.jd.com/%s.html", sku)
+}
+
+// DetectJdForbiddenRisk 识别 SOP 全面禁做类目（内衣、蓝帽保健品、国药准字药品、一二三类医疗器械），并排除家电设备词误报。
+func DetectJdForbiddenRisk(catL1, catL2, catL3, skuName string) string {
+	c1 := strings.ToLower(strings.TrimSpace(catL1))
+	c2 := strings.ToLower(strings.TrimSpace(catL2))
+	c3 := strings.ToLower(strings.TrimSpace(catL3))
+	title := strings.ToLower(strings.TrimSpace(skuName))
+	catJoined := strings.Join([]string{c1, c2, c3}, " ")
+	joined := catJoined + " " + title
+
+	isApplianceDevice := c1 == "家用电器"
+	if !isApplianceDevice {
+		for _, dw := range []string{"洗衣机", "烘干机", "干衣机", "消毒机", "清洗机", "洗鞋机", "洗烘", "加湿器"} {
+			if strings.Contains(c3, dw) || strings.Contains(title, dw) {
+				isApplianceDevice = true
+				break
+			}
+		}
+	}
+
+	isOrganizer := false
+	for _, ow := range []string{"收纳袋", "收纳包", "整理袋", "分装包"} {
+		if strings.Contains(title, ow) {
+			isOrganizer = true
+			break
+		}
+	}
+
+	for _, kw := range []string{"内衣", "文胸", "胸罩", "内裤", "情趣", "睡衣"} {
+		if !isApplianceDevice && strings.Contains(catJoined, kw) {
+			return "SOP 全面禁做类目提醒：内衣类（含不露肤摆拍）一律禁做"
+		}
+		if catJoined == "" && !isApplianceDevice && !isOrganizer && strings.Contains(title, kw) {
+			return "SOP 全面禁做类目提醒：内衣类（含不露肤摆拍）一律禁做"
+		}
+	}
+	if !isApplianceDevice && !isOrganizer {
+		for _, uw := range []string{"一次性内裤", "男士内裤", "女士内裤", "男内裤", "女内裤", "三角内裤", "三角裤", "平角内裤", "纸内裤", "运动内衣", "瑜伽内衣", "抹胸", "文胸", "胸罩"} {
+			if strings.Contains(title, uw) {
+				return "SOP 全面禁做类目提醒：内衣类（含一次性内裤）一律禁做"
+			}
+		}
+	}
+
+	isHumidifier := c3 == "加湿器" || (isApplianceDevice && strings.Contains(title, "加湿器"))
+	for _, kw := range []string{"蓝帽", "保健品", "保健食品", "国药准字", "处方药", "非处方药", "otc", "医疗器械", "血压计", "血糖仪", "体温计", "制氧机", "雾化器"} {
+		if kw == "雾化器" && isHumidifier {
+			continue
+		}
+		if strings.Contains(joined, kw) {
+			return "SOP 全面禁做类目提醒：蓝帽保健品 / 国药准字药品 / 医疗器械缺《广告审查表》必驳"
+		}
+	}
+	return ""
+}
+
+func scanJdSkuPoolItem(sc jdScanner) (model.JdSkuPoolItem, error) {
+	var item model.JdSkuPoolItem
+	var mainJSON, skuImgJSON, detailJSON, propsJSON, skuSpecsJSON, dirJSON string
+	err := sc.Scan(
+		&item.ID,
+		&item.SkuID,
+		&item.SkuName,
+		&item.CatL1,
+		&item.CatL2,
+		&item.CatL3,
+		&item.MaxCount,
+		&item.AssignDate,
+		&item.SourceSheet,
+		&item.CollectedTitle,
+		&item.ProductURL,
+		&item.CoverURL,
+		&item.Price,
+		&item.Brand,
+		&item.ShopName,
+		&mainJSON,
+		&skuImgJSON,
+		&detailJSON,
+		&propsJSON,
+		&skuSpecsJSON,
+		&dirJSON,
+		&item.CollectStatus,
+		&item.CollectSource,
+		&item.CollectError,
+		&item.CollectedAt,
+		&item.OrgID,
+		&item.OrgName,
+		&item.CreatorID,
+		&item.CreatorName,
+		&item.CreatedAt,
+		&item.UpdatedAt,
+	)
+	if err != nil {
+		return item, err
+	}
+	item.MaxCount = ClampJdMaxCount(item.MaxCount)
+	if item.ProductURL == "" {
+		item.ProductURL = DefaultJdProductURL(item.SkuID)
+	}
+	item.MainImages = make([]string, 0)
+	item.SkuImages = make([]string, 0)
+	item.DetailImages = make([]string, 0)
+	item.Props = make(map[string]string)
+	item.SkuSpecs = make(map[string]map[string]string)
+	item.Directions = make([]model.JdDirectionSlot, 0)
+	item.Items = make([]model.JdContentItem, 0)
+
+	if t := strings.TrimSpace(mainJSON); t != "" && t != "[]" {
+		_ = json.Unmarshal([]byte(t), &item.MainImages)
+	}
+	if t := strings.TrimSpace(skuImgJSON); t != "" && t != "[]" {
+		_ = json.Unmarshal([]byte(t), &item.SkuImages)
+	}
+	if t := strings.TrimSpace(detailJSON); t != "" && t != "[]" {
+		_ = json.Unmarshal([]byte(t), &item.DetailImages)
+	}
+	if t := strings.TrimSpace(propsJSON); t != "" && t != "{}" {
+		_ = json.Unmarshal([]byte(t), &item.Props)
+	}
+	if t := strings.TrimSpace(skuSpecsJSON); t != "" && t != "{}" {
+		_ = json.Unmarshal([]byte(t), &item.SkuSpecs)
+	}
+	if t := strings.TrimSpace(dirJSON); t != "" && t != "[]" {
+		_ = json.Unmarshal([]byte(t), &item.Directions)
+	}
+	item.MainImages = NormalizeJdImageList(item.MainImages, NormalizeJdImage800)
+	item.SkuImages = NormalizeJdImageList(item.SkuImages, NormalizeJdImage800)
+	item.DetailImages = NormalizeJdImageList(item.DetailImages, NormalizeJdDetailImage)
+	item.CoverURL = NormalizeJdImage800(item.CoverURL)
+	if item.CoverURL == "" && len(item.MainImages) > 0 {
+		item.CoverURL = item.MainImages[0]
+	}
+	item.ForbiddenRisk = DetectJdForbiddenRisk(item.CatL1, item.CatL2, item.CatL3, item.SkuName)
+	item.SkillCluster, item.SkillClusterLabel = ResolveJdSkillCluster(item.CatL1, item.CatL2, item.CatL3)
+	return item, nil
+}
+
+// ResolveJdSkillCluster 将细碎的三级类目收敛归并到高内聚技能训练簇（含全量鞋靴合并与兜底兼容）。
+func ResolveJdSkillCluster(catL1, catL2, catL3 string) (key string, label string) {
+	c1 := strings.TrimSpace(catL1)
+	c2 := strings.TrimSpace(catL2)
+	c3 := strings.TrimSpace(catL3)
+
+	if c2 == "运动鞋" || c2 == "户外鞋靴" || c3 == "羽毛球鞋" || (c3 != "瑜伽鞋服" && (strings.HasSuffix(c3, "鞋") || strings.HasSuffix(c3, "靴"))) {
+		return "footwear", "运动户外鞋靴"
+	}
+	if c2 == "运动包" || c2 == "户外背包" || c2 == "运动护具/护理" ||
+		c3 == "户外配饰" || c3 == "运动配饰" || c3 == "穿戴装备" ||
+		c3 == "运动帽" || c3 == "户外防晒配饰" || c3 == "户外背包" {
+		return "wearable_bags_guards", "穿戴配饰·包袋·护具"
+	}
+	if c2 == "运动服饰" || c2 == "户外服饰" || c2 == "瑜伽鞋服" {
+		return "apparel", "运动户外服饰穿搭"
+	}
+	if c2 == "户外装备/旅行用品" {
+		return "camping_outdoor", "露营照明与户外装备"
+	}
+	if c2 == "骑行运动" {
+		return "cycling_hardware", "骑行整车与车品配件"
+	}
+	if c2 == "体育用品" || c2 == "健身训练" || c2 == "瑜伽装备" || c2 == "滑雪运动" {
+		return "sports_fitness_gear", "球类与健身瑜伽器材"
+	}
+	if c1 != "" && c1 != "运动户外" {
+		return "l1:" + c1, c1
+	}
+	if c2 != "" {
+		return "l2:" + c2, c2
+	}
+	return "other", "其他待归类"
+}
+
+func marshalOrDefault(v any, fallback string) string {
+	b, err := json.Marshal(v)
+	if err != nil || string(b) == "null" {
+		return fallback
+	}
+	return string(b)
+}
+
+func (s *Store) GetJdSkuPoolItem(id int64) (*model.JdSkuPoolItem, error) {
+	row := s.db.QueryRow(`SELECT `+jdSkuPoolCols+` FROM jd_sku_pool WHERE id = ?`, id)
+	item, err := scanJdSkuPoolItem(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (s *Store) GetJdSkuPoolBySkuID(orgID int64, skuID string) (*model.JdSkuPoolItem, error) {
+	sku := NormalizeJdSkuID(skuID)
+	if sku == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(
+		`SELECT `+jdSkuPoolCols+` FROM jd_sku_pool WHERE sku_id = ? AND (org_id = ? OR ? = 0 OR org_id = 0) ORDER BY CASE WHEN org_id = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`,
+		sku, orgID, orgID, orgID,
+	)
+	item, err := scanJdSkuPoolItem(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &item, nil
+}
+
+func (s *Store) SaveJdSkuPoolItem(item model.JdSkuPoolItem) (int64, error) {
+	item.SkuID = NormalizeJdSkuID(item.SkuID)
+	if item.SkuID == "" {
+		return 0, errors.New("商品 SKU 编号不能为空")
+	}
+	item.SkuName = strings.TrimSpace(item.SkuName)
+	item.CatL1 = strings.TrimSpace(item.CatL1)
+	item.CatL2 = strings.TrimSpace(item.CatL2)
+	item.CatL3 = strings.TrimSpace(item.CatL3)
+	if item.MaxCount <= 0 {
+		item.MaxCount = 5
+	}
+	item.MaxCount = ClampJdMaxCount(item.MaxCount)
+	item.AssignDate = NormalizeJdAssignDate(item.AssignDate)
+	item.SourceSheet = strings.TrimSpace(item.SourceSheet)
+	if strings.TrimSpace(item.ProductURL) == "" {
+		item.ProductURL = DefaultJdProductURL(item.SkuID)
+	}
+	if strings.TrimSpace(item.CollectStatus) == "" {
+		item.CollectStatus = "pending"
+	}
+	now := time.Now().UnixMilli()
+
+	if item.ID > 0 {
+		existing, err := s.GetJdSkuPoolItem(item.ID)
+		if err != nil || existing == nil {
+			return 0, errors.New("待编辑的 SKU 记录不存在")
+		}
+		if item.CollectStatus == "" {
+			item.CollectStatus = existing.CollectStatus
+		}
+		if item.SourceSheet == "" {
+			item.SourceSheet = existing.SourceSheet
+		}
+		_, err = s.db.Exec(`
+			UPDATE jd_sku_pool
+			SET sku_id = ?, sku_name = ?, cat_l1 = ?, cat_l2 = ?, cat_l3 = ?, max_count = ?,
+			    assign_date = ?, source_sheet = ?,
+			    collected_title = ?, product_url = ?, cover_url = ?, price = ?, brand = ?, shop_name = ?,
+			    main_images_json = ?, sku_images_json = ?, detail_images_json = ?,
+			    props_json = ?, sku_specs_json = ?, directions_json = ?,
+			    collect_status = ?, collect_source = ?, collect_error = ?, collected_at = ?, updated_at = ?
+			WHERE id = ?`,
+			item.SkuID, item.SkuName, item.CatL1, item.CatL2, item.CatL3, item.MaxCount,
+			item.AssignDate, item.SourceSheet,
+			strings.TrimSpace(item.CollectedTitle), strings.TrimSpace(item.ProductURL), strings.TrimSpace(item.CoverURL),
+			item.Price, strings.TrimSpace(item.Brand), strings.TrimSpace(item.ShopName),
+			marshalOrDefault(item.MainImages, "[]"),
+			marshalOrDefault(item.SkuImages, "[]"),
+			marshalOrDefault(item.DetailImages, "[]"),
+			marshalOrDefault(item.Props, "{}"),
+			marshalOrDefault(item.SkuSpecs, "{}"),
+			marshalOrDefault(item.Directions, "[]"),
+			item.CollectStatus, strings.TrimSpace(item.CollectSource), strings.TrimSpace(item.CollectError),
+			item.CollectedAt, now, item.ID,
+		)
+		return item.ID, err
+	}
+
+	var existingID int64
+	_ = s.db.QueryRow(`SELECT id FROM jd_sku_pool WHERE org_id = ? AND assign_date = ? AND sku_id = ? LIMIT 1`, item.OrgID, item.AssignDate, item.SkuID).Scan(&existingID)
+	if existingID > 0 {
+		_, err := s.db.Exec(`
+			UPDATE jd_sku_pool
+			SET sku_name = ?, cat_l1 = ?, cat_l2 = ?, cat_l3 = ?, max_count = ?, product_url = ?,
+			    source_sheet = COALESCE(NULLIF(?, ''), source_sheet), updated_at = ?
+			WHERE id = ?`,
+			item.SkuName, item.CatL1, item.CatL2, item.CatL3, item.MaxCount, strings.TrimSpace(item.ProductURL),
+			item.SourceSheet, now, existingID,
+		)
+		return existingID, err
+	}
+
+	return s.db.InsertReturningID(`
+		INSERT INTO jd_sku_pool (
+			sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+			collected_title, product_url, cover_url, price, brand, shop_name,
+			main_images_json, sku_images_json, detail_images_json,
+			props_json, sku_specs_json, directions_json,
+			collect_status, collect_source, collect_error, collected_at,
+			org_id, org_name, creator_id, creator_name, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.SkuID, item.SkuName, item.CatL1, item.CatL2, item.CatL3, item.MaxCount, item.AssignDate, item.SourceSheet,
+		strings.TrimSpace(item.CollectedTitle), strings.TrimSpace(item.ProductURL), strings.TrimSpace(item.CoverURL),
+		item.Price, strings.TrimSpace(item.Brand), strings.TrimSpace(item.ShopName),
+		marshalOrDefault(item.MainImages, "[]"),
+		marshalOrDefault(item.SkuImages, "[]"),
+		marshalOrDefault(item.DetailImages, "[]"),
+		marshalOrDefault(item.Props, "{}"),
+		marshalOrDefault(item.SkuSpecs, "{}"),
+		marshalOrDefault(item.Directions, "[]"),
+		item.CollectStatus, strings.TrimSpace(item.CollectSource), strings.TrimSpace(item.CollectError), item.CollectedAt,
+		item.OrgID, strings.TrimSpace(item.OrgName), item.CreatorID, strings.TrimSpace(item.CreatorName), now, now,
+	)
+}
+
+// UpsertJdSkuPoolBatch 批量导入/更新每日 SKU 分配表（按 org_id + assign_date + sku_id 唯一定位），保留既有采集锚点与选题规划。
+func (s *Store) UpsertJdSkuPoolBatch(orgID int64, orgName string, creatorID int64, creatorName string, rows []model.JdSkuPoolItem) (created int, updated int, err error) {
+	if len(rows) == 0 {
+		return 0, 0, nil
+	}
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, 0, err
+	}
+	defer tx.Rollback()
+
+	existingByKey := make(map[string]int64)
+	exRows, qErr := tx.Query(`SELECT assign_date, sku_id, id FROM jd_sku_pool WHERE org_id = ?`, orgID)
+	if qErr != nil {
+		return 0, 0, qErr
+	}
+	for exRows.Next() {
+		var exDate, exSku string
+		var exID int64
+		if sErr := exRows.Scan(&exDate, &exSku, &exID); sErr == nil && exID > 0 {
+			key := NormalizeJdAssignDate(exDate) + ":" + NormalizeJdSkuID(exSku)
+			if _, ok := existingByKey[key]; !ok {
+				existingByKey[key] = exID
+			}
+		}
+	}
+	if rErr := exRows.Err(); rErr != nil {
+		_ = exRows.Close()
+		return 0, 0, rErr
+	}
+	_ = exRows.Close()
+
+	updStmt, err := tx.Prepare(`
+		UPDATE jd_sku_pool
+		SET sku_name = COALESCE(NULLIF(?, ''), sku_name),
+		    cat_l1 = COALESCE(NULLIF(?, ''), cat_l1),
+		    cat_l2 = COALESCE(NULLIF(?, ''), cat_l2),
+		    cat_l3 = COALESCE(NULLIF(?, ''), cat_l3),
+		    max_count = ?,
+		    source_sheet = COALESCE(NULLIF(?, ''), source_sheet),
+		    product_url = COALESCE(NULLIF(product_url, ''), ?),
+		    updated_at = ?
+		WHERE id = ?`)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer updStmt.Close()
+
+	insStmt, err := tx.Prepare(`
+		INSERT INTO jd_sku_pool (
+			sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+			collected_title, product_url, cover_url, price, brand, shop_name,
+			main_images_json, sku_images_json, detail_images_json,
+			props_json, sku_specs_json, directions_json,
+			collect_status, collect_source, collect_error, collected_at,
+			org_id, org_name, creator_id, creator_name, created_at, updated_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', 0, '', '', '[]', '[]', '[]', '{}', '{}', '[]', 'pending', '', '', 0, ?, ?, ?, ?, ?, ?)`)
+	if err != nil {
+		return 0, 0, err
+	}
+	defer insStmt.Close()
+
+	now := time.Now().UnixMilli()
+	seen := make(map[string]bool, len(rows))
+	for _, r := range rows {
+		sku := NormalizeJdSkuID(r.SkuID)
+		assignDate := NormalizeJdAssignDate(r.AssignDate)
+		dedupKey := assignDate + ":" + sku
+		if sku == "" || seen[dedupKey] {
+			continue
+		}
+		seen[dedupKey] = true
+		maxCnt := r.MaxCount
+		if maxCnt <= 0 {
+			maxCnt = 1
+		}
+		maxCnt = ClampJdMaxCount(maxCnt)
+		pURL := strings.TrimSpace(r.ProductURL)
+		if pURL == "" {
+			pURL = DefaultJdProductURL(sku)
+		}
+		sourceSheet := strings.TrimSpace(r.SourceSheet)
+
+		if existingID := existingByKey[dedupKey]; existingID > 0 {
+			if _, uErr := updStmt.Exec(
+				strings.TrimSpace(r.SkuName), strings.TrimSpace(r.CatL1), strings.TrimSpace(r.CatL2), strings.TrimSpace(r.CatL3),
+				maxCnt, sourceSheet, pURL, now, existingID,
+			); uErr != nil {
+				return 0, 0, uErr
+			}
+			updated++
+			continue
+		}
+
+		if _, iErr := insStmt.Exec(
+			sku, strings.TrimSpace(r.SkuName), strings.TrimSpace(r.CatL1), strings.TrimSpace(r.CatL2), strings.TrimSpace(r.CatL3),
+			maxCnt, assignDate, sourceSheet, pURL, orgID, strings.TrimSpace(orgName), creatorID, strings.TrimSpace(creatorName), now, now,
+		); iErr != nil {
+			return 0, 0, iErr
+		}
+		created++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, 0, err
+	}
+	return created, updated, nil
+}
+
+func (s *Store) UpdateJdSkuCollectResult(id int64, patch model.JdSkuPoolItem) error {
+	now := time.Now().UnixMilli()
+	normMain := NormalizeJdImageList(patch.MainImages, NormalizeJdImage800)
+	normSku := NormalizeJdImageList(patch.SkuImages, NormalizeJdImage800)
+	normDetail := NormalizeJdImageList(patch.DetailImages, NormalizeJdDetailImage)
+	normCover := NormalizeJdImage800(patch.CoverURL)
+	if normCover == "" && len(normMain) > 0 {
+		normCover = normMain[0]
+	}
+	_, err := s.db.Exec(`
+		UPDATE jd_sku_pool
+		SET collected_title = ?, product_url = ?, cover_url = ?, price = ?, brand = ?, shop_name = ?,
+		    main_images_json = ?, sku_images_json = ?, detail_images_json = ?,
+		    props_json = ?, sku_specs_json = ?,
+		    collect_status = ?, collect_source = ?, collect_error = ?, collected_at = ?, updated_at = ?
+		WHERE id = ?`,
+		strings.TrimSpace(patch.CollectedTitle),
+		strings.TrimSpace(patch.ProductURL),
+		normCover,
+		patch.Price,
+		strings.TrimSpace(patch.Brand),
+		strings.TrimSpace(patch.ShopName),
+		marshalOrDefault(normMain, "[]"),
+		marshalOrDefault(normSku, "[]"),
+		marshalOrDefault(normDetail, "[]"),
+		marshalOrDefault(patch.Props, "{}"),
+		marshalOrDefault(patch.SkuSpecs, "{}"),
+		strings.TrimSpace(patch.CollectStatus),
+		strings.TrimSpace(patch.CollectSource),
+		strings.TrimSpace(patch.CollectError),
+		patch.CollectedAt,
+		now,
+		id,
+	)
+	return err
+}
+
+func (s *Store) UpdateJdSkuDirections(id int64, dirs []model.JdDirectionSlot) error {
+	_, err := s.db.Exec(
+		`UPDATE jd_sku_pool SET directions_json = ?, updated_at = ? WHERE id = ?`,
+		marshalOrDefault(dirs, "[]"), time.Now().UnixMilli(), id,
+	)
+	return err
+}
+
+func (s *Store) DeleteJdSkuPoolItem(id int64) error {
+	_, err := s.db.Exec(`DELETE FROM jd_sku_pool WHERE id = ?`, id)
+	return err
+}
+
+// JdNodeCoord 表示某个归属日期在“每三天一个节点”体系中的坐标。
+type JdNodeCoord struct {
+	NodeKey   string
+	NodeIndex int
+	NodeLabel string
+	NodeRange string
+	StartDate string
+	EndDate   string
+	DayInNode int
+}
+
+// ComputeJdThreeDayNode 根据起始锚点日期计算某一天所属的三天节点及节点内天序号（D1/D2/D3）。
+func ComputeJdThreeDayNode(assignDate, anchorDate string) JdNodeCoord {
+	dStr := NormalizeJdAssignDate(assignDate)
+	aStr := NormalizeJdAssignDate(anchorDate)
+	d, _ := time.Parse("2006-01-02", dStr)
+	anchor, _ := time.Parse("2006-01-02", aStr)
+
+	offsetDays := int(d.Sub(anchor).Hours() / 24)
+	bucketIdx := offsetDays / 3
+	if offsetDays < 0 && offsetDays%3 != 0 {
+		bucketIdx--
+	}
+	start := anchor.AddDate(0, 0, bucketIdx*3)
+	end := start.AddDate(0, 0, 2)
+	nodeIndex := bucketIdx + 1
+	label := fmt.Sprintf("第 %d 节点", nodeIndex)
+	if nodeIndex <= 0 {
+		label = fmt.Sprintf("前置第 %d 节点", 1-nodeIndex)
+	}
+	dayInNode := (offsetDays - bucketIdx*3) + 1
+	return JdNodeCoord{
+		NodeKey:   start.Format("2006-01-02") + "_" + end.Format("2006-01-02"),
+		NodeIndex: nodeIndex,
+		NodeLabel: label,
+		NodeRange: start.Format("01.02") + " - " + end.Format("01.02"),
+		StartDate: start.Format("2006-01-02"),
+		EndDate:   end.Format("2006-01-02"),
+		DayInNode: dayInNode,
+	}
+}
+
+func (s *Store) resolveEffectiveAnchorDate(orgID int64) string {
+	if cfg, err := s.GetJdScheduleConfig(); err == nil && strings.TrimSpace(cfg.AnchorDate) != "" {
+		return NormalizeJdAssignDate(cfg.AnchorDate)
+	}
+	var minDate sql.NullString
+	_ = s.db.QueryRow(
+		`SELECT MIN(assign_date) FROM jd_sku_pool WHERE TRIM(assign_date) <> '' AND (? = 0 OR org_id = ?)`,
+		orgID, orgID,
+	).Scan(&minDate)
+	if minDate.Valid && strings.TrimSpace(minDate.String) != "" {
+		return NormalizeJdAssignDate(minDate.String)
+	}
+	return time.Now().Format("2006-01-02")
+}
+
+// BuildJdCycleNodes 将同机构全部日表记录聚合为按起始日递增的三天节点数组，并补全每个节点内的 D1/D2/D3 三日槽位。
+func BuildJdCycleNodes(allItems []model.JdSkuPoolItem, configuredAnchor string) (string, []model.JdCycleNodeSummary) {
+	effectiveAnchor := ""
+	if strings.TrimSpace(configuredAnchor) != "" {
+		effectiveAnchor = NormalizeJdAssignDate(configuredAnchor)
+	} else {
+		for _, it := range allItems {
+			d := strings.TrimSpace(it.AssignDate)
+			if d == "" {
+				continue
+			}
+			if effectiveAnchor == "" || d < effectiveAnchor {
+				effectiveAnchor = d
+			}
+		}
+		if effectiveAnchor == "" {
+			effectiveAnchor = time.Now().Format("2006-01-02")
+		}
+	}
+
+	dayMap := make(map[string]*model.JdDailySheetStat)
+	nodeDates := make(map[string]JdNodeCoord)
+	for _, it := range allItems {
+		d := NormalizeJdAssignDate(it.AssignDate)
+		coord := ComputeJdThreeDayNode(d, effectiveAnchor)
+		nodeDates[coord.NodeKey] = coord
+
+		st, ok := dayMap[d]
+		if !ok {
+			st = &model.JdDailySheetStat{
+				Date:        d,
+				DayInNode:   coord.DayInNode,
+				HasSheet:    true,
+				SourceSheet: it.SourceSheet,
+			}
+			dayMap[d] = st
+		}
+		if st.SourceSheet == "" && it.SourceSheet != "" {
+			st.SourceSheet = it.SourceSheet
+		}
+		st.TotalSkus++
+		if it.CollectStatus == "success" || it.CollectStatus == "manual" {
+			st.CollectedSkus++
+		}
+		st.TotalSlots += it.MaxCount
+		st.ProducedPosts += it.ProducedCount
+		st.ApprovedPosts += it.ApprovedCount
+		st.ExcellentPosts += it.ExcellentCount
+	}
+
+	coords := make([]JdNodeCoord, 0, len(nodeDates))
+	for _, c := range nodeDates {
+		coords = append(coords, c)
+	}
+	sort.Slice(coords, func(i, j int) bool {
+		return coords[i].StartDate < coords[j].StartDate
+	})
+
+	nodes := make([]model.JdCycleNodeSummary, 0, len(coords))
+	for _, c := range coords {
+		startTime, _ := time.Parse("2006-01-02", c.StartDate)
+		summary := model.JdCycleNodeSummary{
+			NodeKey:   c.NodeKey,
+			NodeIndex: c.NodeIndex,
+			Label:     c.LabelString(),
+			StartDate: c.StartDate,
+			EndDate:   c.EndDate,
+			Days:      make([]model.JdDailySheetStat, 0, 3),
+		}
+		for offset := 0; offset < 3; offset++ {
+			dStr := startTime.AddDate(0, 0, offset).Format("2006-01-02")
+			if ds, exists := dayMap[dStr]; exists {
+				dsCopy := *ds
+				dsCopy.DayInNode = offset + 1
+				summary.Days = append(summary.Days, dsCopy)
+				summary.ImportedDays++
+				summary.TotalSkus += dsCopy.TotalSkus
+				summary.CollectedSkus += dsCopy.CollectedSkus
+				summary.TotalSlots += dsCopy.TotalSlots
+				summary.ProducedPosts += dsCopy.ProducedPosts
+				summary.ApprovedPosts += dsCopy.ApprovedPosts
+				summary.ExcellentPosts += dsCopy.ExcellentPosts
+			} else {
+				summary.Days = append(summary.Days, model.JdDailySheetStat{
+					Date:      dStr,
+					DayInNode: offset + 1,
+					HasSheet:  false,
+				})
+			}
+		}
+		nodes = append(nodes, summary)
+	}
+	return effectiveAnchor, nodes
+}
+
+func (c JdNodeCoord) LabelString() string {
+	return c.NodeLabel
+}
+
+// ListJdSkuPoolWithItems 查询京东图文 SKU 采集池并聚合每条 SKU 下的成片稿件与产能进度（兼容无日期参数调用）。
+func (s *Store) ListJdSkuPoolWithItems(orgID int64, catL1, catL2, catL3, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
+	return s.ListJdSkuPoolScoped(orgID, "", "", catL1, catL2, catL3, collectStatus, progressFilter, keyword, limit)
+}
+
+// ListJdSkuPoolScoped 支持按单日表 (assignDate) 或三天节点 (nodeKey) 过滤京东图文 SKU 采集池，并按 sku_pool_id 精确隔离跨日同 SKU 成片。
+func (s *Store) ListJdSkuPoolScoped(orgID int64, assignDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
+	return s.ListJdSkuPoolRange(orgID, assignDate, "", "", nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, limit)
+}
+
+// ListJdSkuPoolRange 在 ListJdSkuPoolScoped 基础上增加 startDate / endDate 日期闭区间筛选（YYYY-MM-DD），兼容无三级类目的两级分类表。
+func (s *Store) ListJdSkuPoolRange(orgID int64, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
+	conds := []string{"1=1"}
+	args := make([]any, 0)
+	if orgID > 0 {
+		conds = append(conds, "org_id = ?")
+		args = append(args, orgID)
+	}
+	if v := strings.TrimSpace(assignDate); v != "" && v != "ALL" {
+		conds = append(conds, "assign_date = ?")
+		args = append(args, NormalizeJdAssignDate(v))
+	}
+	if v := strings.TrimSpace(startDate); v != "" && v != "ALL" {
+		conds = append(conds, "assign_date >= ?")
+		args = append(args, NormalizeJdAssignDate(v))
+	}
+	if v := strings.TrimSpace(endDate); v != "" && v != "ALL" {
+		conds = append(conds, "assign_date <= ?")
+		args = append(args, NormalizeJdAssignDate(v))
+	}
+	if v := strings.TrimSpace(catL1); v != "" && v != "ALL" {
+		conds = append(conds, "cat_l1 = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(catL2); v != "" && v != "ALL" {
+		conds = append(conds, "cat_l2 = ?")
+		args = append(args, v)
+	}
+	if v := strings.TrimSpace(catL3); v != "" && v != "ALL" {
+		conds = append(conds, "(cat_l3 = ? OR (TRIM(cat_l3) = '' AND cat_l2 = ?))")
+		args = append(args, v, v)
+	}
+	if v := strings.TrimSpace(collectStatus); v != "" && v != "ALL" {
+		conds = append(conds, "collect_status = ?")
+		args = append(args, v)
+	} else {
+		// 采集失败商品从作业列表默认隐藏（仍保留在数据库供工作台统计每日导入/成功/失败）
+		conds = append(conds, "collect_status <> 'failed'")
+	}
+	if kw := strings.ToLower(strings.TrimSpace(keyword)); kw != "" {
+		like := "%" + kw + "%"
+		conds = append(conds, `(LOWER(sku_id) LIKE ? OR LOWER(sku_name) LIKE ? OR LOWER(collected_title) LIKE ? OR LOWER(brand) LIKE ? OR LOWER(cat_l2) LIKE ? OR LOWER(cat_l3) LIKE ?)`)
+		args = append(args, like, like, like, like, like, like)
+	}
+
+	// 注意：limit 在三天节点及进度过滤后裁剪，避免提前截断对应节点记录
+	query := `SELECT ` + jdSkuPoolCols + ` FROM jd_sku_pool WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY assign_date DESC, id ASC`
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	effectiveAnchor := s.resolveEffectiveAnchorDate(orgID)
+	skus := make([]model.JdSkuPoolItem, 0)
+	// 建立索引以把无 sku_pool_id 的存量成片唯一映射给最新匹配记录
+	latestPoolByOrgSku := make(map[string]int64)
+	poolByOrgDateSku := make(map[string]int64)
+	for rows.Next() {
+		it, sErr := scanJdSkuPoolItem(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if strings.TrimSpace(it.AssignDate) == "" {
+			it.AssignDate = effectiveAnchor
+		}
+		coord := ComputeJdThreeDayNode(it.AssignDate, effectiveAnchor)
+		it.NodeKey = coord.NodeKey
+		it.NodeIndex = coord.NodeIndex
+		it.NodeLabel = coord.NodeLabel
+		it.NodeRange = coord.NodeRange
+		it.DayInNode = coord.DayInNode
+
+		kOrgSku := fmt.Sprintf("%d:%s", it.OrgID, it.SkuID)
+		if _, exists := latestPoolByOrgSku[kOrgSku]; !exists {
+			latestPoolByOrgSku[kOrgSku] = it.ID
+		}
+		kDateSku := fmt.Sprintf("%d:%s:%s", it.OrgID, it.AssignDate, it.SkuID)
+		if _, exists := poolByOrgDateSku[kDateSku]; !exists {
+			poolByOrgDateSku[kDateSku] = it.ID
+		}
+		skus = append(skus, it)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+
+	allContents, err := s.ListJdContentsScoped("graphic", "", "", "", "", orgID, 0)
+	if err != nil {
+		return nil, err
+	}
+	byPoolID := make(map[int64][]model.JdContentItem)
+	for _, ct := range allContents {
+		if ct.SkuPoolID > 0 {
+			byPoolID[ct.SkuPoolID] = append(byPoolID[ct.SkuPoolID], ct)
+			continue
+		}
+		ns := NormalizeJdSkuID(ct.SkuID)
+		if ns == "" {
+			continue
+		}
+		var mappedID int64
+		if strings.TrimSpace(ct.AssignDate) != "" {
+			mappedID = poolByOrgDateSku[fmt.Sprintf("%d:%s:%s", ct.OrgID, NormalizeJdAssignDate(ct.AssignDate), ns)]
+		}
+		if mappedID == 0 {
+			mappedID = latestPoolByOrgSku[fmt.Sprintf("%d:%s", ct.OrgID, ns)]
+		}
+		if mappedID > 0 {
+			byPoolID[mappedID] = append(byPoolID[mappedID], ct)
+		}
+	}
+
+	out := make([]model.JdSkuPoolItem, 0, len(skus))
+	pf := strings.TrimSpace(progressFilter)
+	nk := strings.TrimSpace(nodeKey)
+	for i := range skus {
+		it := skus[i]
+		if nk != "" && nk != "ALL" && it.NodeKey != nk {
+			continue
+		}
+		matched := byPoolID[it.ID]
+		sort.SliceStable(matched, func(a, b int) bool {
+			sa, sb := matched[a].SlotIndex, matched[b].SlotIndex
+			if sa <= 0 {
+				sa = 999
+			}
+			if sb <= 0 {
+				sb = 999
+			}
+			if sa != sb {
+				return sa < sb
+			}
+			return matched[a].ID < matched[b].ID
+		})
+		it.Items = matched
+		it.ProducedCount = len(matched)
+		for _, c := range matched {
+			switch c.AuditStatus {
+			case "approved":
+				it.ApprovedCount++
+				if c.QualityGrade == "excellent" {
+					it.ExcellentCount++
+				}
+			case "rejected":
+				it.RejectedCount++
+			default:
+				it.PendingCount++
+			}
+		}
+
+		switch pf {
+		case "empty":
+			if it.ProducedCount > 0 {
+				continue
+			}
+		case "partial":
+			if it.ProducedCount == 0 || it.ProducedCount >= it.MaxCount {
+				continue
+			}
+		case "full":
+			if it.ProducedCount < it.MaxCount {
+				continue
+			}
+		case "has_rejected":
+			if it.RejectedCount == 0 {
+				continue
+			}
+		case "pending_collect":
+			if it.CollectStatus == "success" || it.CollectStatus == "manual" {
+				continue
+			}
+		case "collected":
+			if it.CollectStatus != "success" && it.CollectStatus != "manual" {
+				continue
+			}
+		case "risk_or_rejected":
+			if it.RejectedCount == 0 && strings.TrimSpace(it.ForbiddenRisk) == "" {
+				continue
+			}
+		}
+		out = append(out, it)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// ListJdSkuPoolFiltered 在 ListJdSkuPoolRange 基础上支持按技能训练簇 (skillCluster) 过滤。
+func (s *Store) ListJdSkuPoolFiltered(orgID int64, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, skillCluster, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
+	sc := strings.TrimSpace(skillCluster)
+	if sc == "" || sc == "ALL" {
+		return s.ListJdSkuPoolRange(orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, limit)
+	}
+	items, err := s.ListJdSkuPoolRange(orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, 0)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]model.JdSkuPoolItem, 0, len(items))
+	for _, it := range items {
+		if it.SkillCluster != sc {
+			continue
+		}
+		out = append(out, it)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// ShuffleJdSkuMaxCounts 按三级类目分层构造均衡的 1~5 条配额牌组并做 Fisher-Yates 真乱序洗牌，供多篇灰度测试使用。
+func (s *Store) ShuffleJdSkuMaxCounts(
+	orgID int64,
+	ids []int64,
+	assignDate string,
+	startDate string,
+	endDate string,
+	nodeKey string,
+	catL1 string,
+	skillCluster string,
+	catL3 string,
+	keyword string,
+	minQuota int,
+	maxQuota int,
+) (int, map[int]int, int, error) {
+	if minQuota <= 0 {
+		minQuota = 1
+	}
+	if maxQuota <= 0 {
+		maxQuota = 5
+	}
+	minQuota = ClampJdMaxCount(minQuota)
+	maxQuota = ClampJdMaxCount(maxQuota)
+	if minQuota > maxQuota {
+		minQuota, maxQuota = maxQuota, minQuota
+	}
+
+	var targets []model.JdSkuPoolItem
+	if len(ids) > 0 {
+		all, err := s.ListJdSkuPoolRange(orgID, "", "", "", "", "", "", "", "", "", "", 0)
+		if err != nil {
+			return 0, nil, 0, err
+		}
+		want := make(map[int64]bool, len(ids))
+		for _, id := range ids {
+			if id > 0 {
+				want[id] = true
+			}
+		}
+		for _, it := range all {
+			if want[it.ID] {
+				targets = append(targets, it)
+			}
+		}
+	} else {
+		list, err := s.ListJdSkuPoolFiltered(orgID, assignDate, startDate, endDate, nodeKey, catL1, "", catL3, skillCluster, "", "", keyword, 0)
+		if err != nil {
+			return 0, nil, 0, err
+		}
+		targets = list
+	}
+	if len(targets) == 0 {
+		return 0, map[int]int{}, 0, nil
+	}
+
+	byL3 := make(map[string][]model.JdSkuPoolItem)
+	l3Order := make([]string, 0)
+	for _, it := range targets {
+		eff := strings.TrimSpace(it.CatL3)
+		if eff == "" {
+			eff = strings.TrimSpace(it.CatL2)
+		}
+		if _, ok := byL3[eff]; !ok {
+			l3Order = append(l3Order, eff)
+		}
+		byL3[eff] = append(byL3[eff], it)
+	}
+	sort.Strings(l3Order)
+
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	span := maxQuota - minQuota + 1
+	assigned := make(map[int64]int, len(targets))
+	dist := make(map[int]int, span)
+	totalSlots := 0
+
+	for _, eff := range l3Order {
+		grp := byL3[eff]
+		n := len(grp)
+		offset := rng.Intn(span)
+		deck := make([]int, n)
+		for i := 0; i < n; i++ {
+			deck[i] = minQuota + (offset+i)%span
+		}
+		rng.Shuffle(n, func(i, j int) {
+			deck[i], deck[j] = deck[j], deck[i]
+		})
+		for i, it := range grp {
+			val := deck[i]
+			// 保护已有成片数不被缩减
+			if it.ProducedCount > val {
+				val = ClampJdMaxCount(it.ProducedCount)
+			}
+			assigned[it.ID] = val
+			dist[val]++
+			totalSlots += val
+		}
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, nil, 0, err
+	}
+	defer tx.Rollback()
+
+	stmt, err := tx.Prepare(`UPDATE jd_sku_pool SET max_count = ?, updated_at = ? WHERE id = ?`)
+	if err != nil {
+		return 0, nil, 0, err
+	}
+	defer stmt.Close()
+
+	now := time.Now().UnixMilli()
+	updated := 0
+	for id, val := range assigned {
+		if _, eErr := stmt.Exec(val, now, id); eErr != nil {
+			return 0, nil, 0, eErr
+		}
+		updated++
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, nil, 0, err
+	}
+	return updated, dist, totalSlots, nil
+}
+
+// JdSkuPoolDetailResult 封装单个 SKU 详情及其在采集池中的上下相邻定位信息。
+type JdSkuPoolDetailResult struct {
+	Item     *model.JdSkuPoolItem `json:"item"`
+	PrevID   int64                `json:"prevId"`
+	NextID   int64                `json:"nextId"`
+	Position int                  `json:"position"`
+	Total    int                  `json:"total"`
+}
+
+// GetJdSkuPoolWithItems 查询单个 SKU 及其成片槽位与上下条导航 ID；可选 opts[0]=assignDate, opts[1]=nodeKey 锁定上下页导航范围。
+func (s *Store) GetJdSkuPoolWithItems(orgID, id int64, skuID string, opts ...string) (*JdSkuPoolDetailResult, error) {
+	var assignDate, nodeKey string
+	if len(opts) > 0 {
+		assignDate = opts[0]
+	}
+	if len(opts) > 1 {
+		nodeKey = opts[1]
+	}
+	all, err := s.ListJdSkuPoolScoped(orgID, assignDate, nodeKey, "", "", "", "", "", "", 0)
+	if err != nil {
+		return nil, err
+	}
+	normSKU := NormalizeJdSkuID(skuID)
+	targetIdx := -1
+	for i := range all {
+		if id > 0 && all[i].ID == id {
+			targetIdx = i
+			break
+		}
+		if id <= 0 && normSKU != "" && all[i].SkuID == normSKU {
+			targetIdx = i
+			break
+		}
+	}
+	// 若带日期/节点过滤未命中，回退全局查找一次保证直达链接不 404
+	if targetIdx < 0 && (assignDate != "" || nodeKey != "") {
+		all, err = s.ListJdSkuPoolScoped(orgID, "", "", "", "", "", "", "", "", 0)
+		if err != nil {
+			return nil, err
+		}
+		for i := range all {
+			if id > 0 && all[i].ID == id {
+				targetIdx = i
+				break
+			}
+			if id <= 0 && normSKU != "" && all[i].SkuID == normSKU {
+				targetIdx = i
+				break
+			}
+		}
+	}
+	if targetIdx < 0 {
+		return nil, nil
+	}
+	itemCopy := all[targetIdx]
+	res := &JdSkuPoolDetailResult{
+		Item:     &itemCopy,
+		Position: targetIdx + 1,
+		Total:    len(all),
+	}
+	if targetIdx > 0 {
+		res.PrevID = all[targetIdx-1].ID
+	}
+	if targetIdx+1 < len(all) {
+		res.NextID = all[targetIdx+1].ID
+	}
+	return res, nil
+}
+
+// ParseJdSpecText 从京东商详“规格与包装”复制粘贴文本中解析结构化键值对（支持制表符、全角/半角冒号与分号）。
+func ParseJdSpecText(raw string) map[string]string {
+	out := make(map[string]string)
+	normalized := strings.ReplaceAll(raw, "\r\n", "\n")
+	normalized = strings.ReplaceAll(normalized, "\r", "\n")
+	for _, line := range strings.Split(normalized, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		segments := []string{line}
+		if !strings.Contains(line, "\t") && strings.Contains(line, "；") {
+			segments = strings.Split(line, "；")
+		}
+		for _, seg := range segments {
+			seg = strings.TrimSpace(seg)
+			if seg == "" {
+				continue
+			}
+			var k, v string
+			switch {
+			case strings.Contains(seg, "\t"):
+				parts := strings.SplitN(seg, "\t", 2)
+				k, v = parts[0], parts[1]
+			case strings.Contains(seg, "："):
+				parts := strings.SplitN(seg, "：", 2)
+				k, v = parts[0], parts[1]
+			case strings.Contains(seg, ":"):
+				parts := strings.SplitN(seg, ":", 2)
+				k, v = parts[0], parts[1]
+			default:
+				continue
+			}
+			k = strings.TrimSpace(strings.Trim(k, "•·- "))
+			v = strings.TrimSpace(strings.Trim(v, "\t "))
+			if k == "" || v == "" || len([]rune(k)) > 32 || len([]rune(v)) > 200 {
+				continue
+			}
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// JdWanbangConfig 保存于 biz_rule_configs(biz_line="jd_graphic_wanbang") 中的服务端采集凭据
+type JdWanbangConfig struct {
+	APIKey    string `json:"apiKey"`
+	APISecret string `json:"apiSecret"`
+	UpdatedBy string `json:"updatedBy"`
+	UpdatedAt int64  `json:"updatedAt"`
+}
+
+const jdWanbangConfigKey = "jd_graphic_wanbang"
+
+func (s *Store) GetJdWanbangConfig() (JdWanbangConfig, error) {
+	var cfg JdWanbangConfig
+	var rawJSON, updatedBy string
+	var updatedAt int64
+	err := s.db.QueryRow(`SELECT config_json, updated_by, updated_at FROM biz_rule_configs WHERE biz_line = ?`, jdWanbangConfigKey).Scan(&rawJSON, &updatedBy, &updatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	_ = json.Unmarshal([]byte(rawJSON), &cfg)
+	cfg.UpdatedBy = updatedBy
+	cfg.UpdatedAt = updatedAt
+	return cfg, nil
+}
+
+func (s *Store) SaveJdWanbangConfig(cfg JdWanbangConfig) error {
+	now := time.Now().UnixMilli()
+	cfg.UpdatedAt = now
+	rawBytes, _ := json.Marshal(cfg)
+	_, err := s.db.Exec(`
+		INSERT INTO biz_rule_configs (biz_line, config_json, updated_by, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(biz_line) DO UPDATE SET
+			config_json = excluded.config_json,
+			updated_by = excluded.updated_by,
+			updated_at = excluded.updated_at`,
+		jdWanbangConfigKey, string(rawBytes), strings.TrimSpace(cfg.UpdatedBy), now,
+	)
+	return err
+}
+
+// JdScheduleConfig 保存京东图文排期三天节点起始基准日（biz_line="jd_graphic_schedule"）
+type JdScheduleConfig struct {
+	AnchorDate string `json:"anchorDate"`
+	UpdatedBy  string `json:"updatedBy"`
+	UpdatedAt  int64  `json:"updatedAt"`
+}
+
+const jdScheduleConfigKey = "jd_graphic_schedule"
+
+func (s *Store) GetJdScheduleConfig() (JdScheduleConfig, error) {
+	var cfg JdScheduleConfig
+	var rawJSON, updatedBy string
+	var updatedAt int64
+	err := s.db.QueryRow(`SELECT config_json, updated_by, updated_at FROM biz_rule_configs WHERE biz_line = ?`, jdScheduleConfigKey).Scan(&rawJSON, &updatedBy, &updatedAt)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return cfg, nil
+		}
+		return cfg, err
+	}
+	_ = json.Unmarshal([]byte(rawJSON), &cfg)
+	cfg.UpdatedBy = updatedBy
+	cfg.UpdatedAt = updatedAt
+	return cfg, nil
+}
+
+func (s *Store) SaveJdScheduleConfig(cfg JdScheduleConfig) error {
+	now := time.Now().UnixMilli()
+	cfg.UpdatedAt = now
+	if strings.TrimSpace(cfg.AnchorDate) != "" {
+		cfg.AnchorDate = NormalizeJdAssignDate(cfg.AnchorDate)
+	}
+	rawBytes, _ := json.Marshal(cfg)
+	_, err := s.db.Exec(`
+		INSERT INTO biz_rule_configs (biz_line, config_json, updated_by, updated_at)
+		VALUES (?, ?, ?, ?)
+		ON CONFLICT(biz_line) DO UPDATE SET
+			config_json = excluded.config_json,
+			updated_by = excluded.updated_by,
+			updated_at = excluded.updated_at`,
+		jdScheduleConfigKey, string(rawBytes), strings.TrimSpace(cfg.UpdatedBy), now,
+	)
+	return err
+}

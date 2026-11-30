@@ -4,6 +4,7 @@
   --shell-page-bg: #f8fafc;
   --shell-surface-bg: #ffffff;
   --shell-header-bg: #eef2f6;
+  --shell-sider-border: rgba(226, 232, 240, 0.85);
   --shell-nav-text: #334155;
   --shell-nav-hover-text: #0f172a;
   --shell-nav-hover-bg: #f1f5f9;
@@ -67,6 +68,7 @@ html.dark {
   --shell-page-bg: #121214;
   --shell-surface-bg: #16161a;
   --shell-header-bg: #141519;
+  --shell-sider-border: rgba(255, 255, 255, 0.1);
   --shell-nav-text: #d4d4d8;
   --shell-nav-hover-text: #fafafa;
   --shell-nav-hover-bg: #27272d;
@@ -180,6 +182,7 @@ html.dark .beike-nav-section-break { border-color: #34343a; }
 
 html[data-switching-shell-theme] :is(
   .ant-pro-sider, .ant-layout-header.ant-pro-layout-header,
+  .ant-pro-global-header-logo, .beike-header-brand,
   .beike-sider-popup, .beike-account-popover
 ) {
   &, *, *::before, *::after {
@@ -195,7 +198,7 @@ html[data-switching-shell-theme] :is(
     color 0.15s ease;
 }
 
-.ant-pro-sider .ant-menu-item-selected::before {
+.ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-item-selected::before {
   content: '';
   position: absolute;
   inset-inline-start: 0;
@@ -206,9 +209,53 @@ html[data-switching-shell-theme] :is(
 }
 
 /* 侧栏容器留白与 extra 区对齐修正：消除上下分组水平偏移与断层 */
+.ant-pro-sider .ant-layout-sider-children {
+  margin-inline-end: 0 !important;
+  border-inline-end: 1px solid var(--shell-sider-border) !important;
+}
+
+.ant-pro-sider.ant-pro-sider-fixed-mix {
+  inset-block-start: var(--shell-topbar-h, 52px) !important;
+  height: calc(100% - var(--shell-topbar-h, 52px)) !important;
+}
+
 .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-layout-sider-children {
   padding-inline: 12px !important;
   padding-block: 6px 12px !important;
+}
+
+.ant-pro-sider.ant-pro-sider-collapsed .ant-layout-sider-children {
+  padding-inline: 8px !important;
+  padding-block: 6px 12px !important;
+}
+
+.ant-pro-sider.ant-pro-sider-collapsed .ant-menu-root > .ant-menu-item,
+.ant-pro-sider.ant-pro-sider-collapsed .ant-menu-root > .ant-menu-submenu > .ant-menu-submenu-title {
+  width: 40px !important;
+  min-width: 40px !important;
+  height: 40px !important;
+  line-height: 40px !important;
+  margin-inline: auto !important;
+  margin-block: 2px !important;
+  padding-inline: 0 !important;
+  border-radius: 12px !important;
+}
+
+.ant-pro-sider.ant-pro-sider-collapsed .ant-pro-base-menu-vertical-item-title-collapsed {
+  width: 40px !important;
+  min-width: 40px !important;
+  height: 40px !important;
+  align-items: center !important;
+  justify-content: center !important;
+}
+
+.ant-pro-sider.ant-pro-sider-collapsed .ant-pro-base-menu-vertical-item-title-collapsed .ant-pro-base-menu-vertical-item-icon {
+  width: 20px !important;
+  height: 20px !important;
+  line-height: 20px !important;
+  display: inline-flex !important;
+  align-items: center;
+  justify-content: center;
 }
 
 .ant-pro-sider .ant-pro-sider-extra {
@@ -281,13 +328,14 @@ html[data-switching-shell-theme] :is(
 }
 
 @media (forced-colors: active) {
-  .ant-pro-sider .ant-menu-item-selected::before {
+  .ant-pro-sider:not(.ant-pro-sider-collapsed) .ant-menu-item-selected::before {
     background-color: Highlight;
   }
 }
 
 /* 顶栏 Google Chrome 风格标签页轨道（底部贴合主内容区 + 顶部大圆角 + 外扩反圆角裙边）与品牌标题同步 */
 .ant-layout-header.ant-pro-layout-header,
+.ant-pro-layout-container > .ant-layout-header,
 .ant-pro-global-header {
   border-block-end: none !important;
   border-bottom: none !important;
@@ -297,20 +345,189 @@ html[data-switching-shell-theme] :is(
 }
 
 @media (min-width: 768px) {
-  .ant-pro-global-header-logo {
-    min-width: 204px;
+  .ant-pro-global-header {
+    margin-inline-start: 0 !important;
     margin-inline-end: 16px !important;
+  }
+
+  .ant-pro-global-header-logo:not(.ant-pro-global-header-logo-mobile) {
+    width: var(--shell-sidebar-w, 240px);
+    min-width: var(--shell-sidebar-w, 240px);
+    max-width: var(--shell-sidebar-w, 240px);
+    height: 100%;
+    margin-inline-end: 0 !important;
+    padding-inline: 20px 12px;
+    background-color: var(--shell-surface-bg);
+    border-inline-end: 1px solid var(--shell-sider-border);
+    box-sizing: border-box;
+    transition:
+      width 0.2s cubic-bezier(0.645, 0.045, 0.355, 1),
+      min-width 0.2s cubic-bezier(0.645, 0.045, 0.355, 1),
+      max-width 0.2s cubic-bezier(0.645, 0.045, 0.355, 1),
+      padding 0.2s ease;
+  }
+
+  .ant-pro-layout-header:not(.ant-pro-layout-header-fixed-header-action) .ant-pro-global-header-logo:not(.ant-pro-global-header-logo-mobile),
+  .ant-pro-global-header-logo:not(.ant-pro-global-header-logo-mobile):has(.beike-header-brand.is-collapsed) {
+    width: var(--shell-sidebar-collapsed-w, 64px);
+    min-width: var(--shell-sidebar-collapsed-w, 64px);
+    max-width: var(--shell-sidebar-collapsed-w, 64px);
+    padding-inline: 0;
+    justify-content: center;
   }
 }
 
-.ant-pro-global-header-logo img,
-.ant-pro-global-header-logo svg {
+.ant-pro-global-header-logo a {
+  display: inline-flex;
+  align-items: center;
+}
+
+.beike-header-brand-mark svg,
+.ant-pro-global-header-logo-mobile img,
+.ant-pro-global-header-logo-mobile svg {
   width: 28px !important;
   height: 28px !important;
+  flex-shrink: 0;
   object-fit: contain;
+  filter: drop-shadow(0 2px 8px rgba(239, 68, 68, 0.18));
+}
+
+.beike-header-brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  height: 100%;
+}
+
+.beike-header-brand.is-collapsed {
+  justify-content: center;
+  gap: 0;
+}
+
+.beike-header-brand-home {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  flex: 1;
+  height: 42px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--shell-nav-hover-text);
+  cursor: pointer;
+  border-radius: 10px;
+}
+
+.beike-header-brand-home:focus-visible,
+.beike-header-brand-collapse-btn:focus-visible,
+.beike-header-brand-collapsed-btn:focus-visible {
+  outline: 2px solid var(--shell-nav-indicator);
+  outline-offset: 1px;
+}
+
+.beike-header-brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.beike-header-brand-title {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--shell-brand-font, 17px);
+  font-weight: 700;
+  line-height: 24px;
+  letter-spacing: -0.015em;
+  color: inherit;
+}
+
+.beike-header-brand-collapse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #94a3b8;
+  cursor: pointer;
+  transition:
+    background-color 0.15s ease,
+    color 0.15s ease;
+}
+
+.beike-header-brand-collapse-btn:hover {
+  background: rgba(15, 23, 42, 0.05);
+  color: #0f172a;
+}
+
+.beike-header-brand-collapsed-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: none;
+  border-radius: 12px;
+  background: transparent;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.beike-header-brand-collapsed-btn > span {
+  pointer-events: none;
+}
+
+.beike-header-brand-collapsed-btn:hover {
+  background: rgba(15, 23, 42, 0.05);
+}
+
+.beike-header-brand-toggle-glyph {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: #64748b;
+}
+
+.beike-header-brand-collapsed-btn:hover .beike-header-brand-mark,
+.beike-header-brand-collapsed-btn:focus-visible .beike-header-brand-mark {
+  display: none;
+}
+
+.beike-header-brand-collapsed-btn:hover .beike-header-brand-toggle-glyph,
+.beike-header-brand-collapsed-btn:focus-visible .beike-header-brand-toggle-glyph {
+  display: inline-flex;
+}
+
+html.dark .beike-header-brand-collapse-btn {
+  color: rgba(255, 255, 255, 0.6);
+}
+
+html.dark .beike-header-brand-collapse-btn:hover,
+html.dark .beike-header-brand-collapsed-btn:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+html.dark .beike-header-brand-toggle-glyph {
+  color: rgba(255, 255, 255, 0.72);
 }
 
 .ant-pro-global-header-logo h1 {
+  margin-block: 0 !important;
   margin-inline-start: 9px !important;
   font-size: var(--shell-brand-font, 17px) !important;
   font-weight: 700 !important;

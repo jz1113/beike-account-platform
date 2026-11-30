@@ -29,7 +29,7 @@ type Claims struct {
 }
 
 func (c *Claims) HasProject(projectKey string) bool {
-	if c == nil {
+	if c == nil || c.Role == "c_user" {
 		return false
 	}
 	if c.Role == "admin" {

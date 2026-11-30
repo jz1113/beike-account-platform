@@ -121,6 +121,13 @@ export default [
         component: './jd/graphic',
       },
       {
+        name: '图文商品采集与画廊详情',
+        path: '/jd/graphic/detail',
+        hideInMenu: true,
+        access: 'canViewJdGraphic',
+        component: './jd/graphic/detail',
+      },
+      {
         name: '图文质检工作台',
         path: '/jd/graphic/audit',
         hideInMenu: true,

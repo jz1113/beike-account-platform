@@ -58,12 +58,22 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
 
   useEffect(() => {
     if (open) {
-      setSkillId(initialSkillId || 0);
-      if (!projectKey && projectSelectOptions.length > 0) {
+      const targetId = initialSkillId || 0;
+      setSkillId(targetId);
+      const targetSkill = skills.find((s) => s.id === targetId);
+      if (
+        targetSkill?.scopeType === 'project' &&
+        targetSkill.projectKeys?.[0] &&
+        projectSelectOptions.some(
+          (opt) => opt.value === targetSkill.projectKeys[0],
+        )
+      ) {
+        setProjectKey(targetSkill.projectKeys[0]);
+      } else if (!projectKey && projectSelectOptions.length > 0) {
         setProjectKey(projectSelectOptions[0].value);
       }
     }
-  }, [open, initialSkillId, projectKey, projectSelectOptions]);
+  }, [open, initialSkillId, skills, projectKey, projectSelectOptions]);
 
   const handleRun = async () => {
     if (!prompt.trim()) return;
@@ -111,7 +121,19 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
           <Select
             style={{ width: 220 }}
             value={projectKey || undefined}
-            onChange={(v) => setProjectKey(v)}
+            onChange={(v) => {
+              setProjectKey(v);
+              if (skillId > 0) {
+                const cur = skills.find((s) => s.id === skillId);
+                if (
+                  cur &&
+                  cur.scopeType === 'project' &&
+                  !(cur.projectKeys || []).includes(v)
+                ) {
+                  setSkillId(0);
+                }
+              }
+            }}
             options={projectSelectOptions}
             placeholder="选择已开启 AI 的业务上下文"
           />
@@ -124,10 +146,17 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
                 value: 0,
                 label: '✨ 全自动意图路由（由 Agent 自动判断调用哪个 Skill）',
               },
-              ...skills.map((s) => ({
-                value: s.id,
-                label: `指定调试：${s.name} (${s.skillCode})`,
-              })),
+              ...skills
+                .filter(
+                  (s) =>
+                    s.scopeType === 'global' ||
+                    !projectKey ||
+                    (s.projectKeys || []).includes(projectKey),
+                )
+                .map((s) => ({
+                  value: s.id,
+                  label: `指定调试：${s.name} (${s.skillCode})`,
+                })),
             ]}
           />
         </Flex>

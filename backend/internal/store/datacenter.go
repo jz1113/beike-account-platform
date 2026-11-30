@@ -1174,6 +1174,7 @@ func (s *Store) loadScopedDashboardStats(viewerRole, viewerBizLine string, allow
 		stats.JdGraphicPendingAudit = gSum.Pending
 		stats.JdGraphicApproved = gSum.Approved
 		stats.JdGraphicOnline = gSum.Online
+		stats.JdGraphicSkuImported, stats.JdGraphicSkuSucceeded, stats.JdGraphicSkuFailed = s.getJdGraphicSkuPoolCounts(scopedOrg)
 		gList, _ := s.ListJdContentsScoped("graphic", "", "", "", "", scopedOrg, 6)
 		stats.RecentJdGraphic = gList
 	}

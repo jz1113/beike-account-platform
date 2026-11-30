@@ -82,8 +82,12 @@ func buildQuarkAuthWhere(f QuarkAuthFilter) (string, []any) {
 		conds = append(conds, "(nature = '' OR (source = 'CUSTOMER' AND quark_id = ''))")
 	}
 	if f.OrgID != 0 {
-		conds = append(conds, "org_id = ?")
-		args = append(args, f.OrgID)
+		if !f.SupplierOnly && f.OrgID == 1 {
+			conds = append(conds, "org_id IN (0, 1)")
+		} else {
+			conds = append(conds, "org_id = ?")
+			args = append(args, f.OrgID)
+		}
 	}
 	if f.Platform != "" {
 		conds = append(conds, "platform = ?")
@@ -94,7 +98,7 @@ func buildQuarkAuthWhere(f QuarkAuthFilter) (string, []any) {
 		args = append(args, f.Nature)
 	}
 	if f.Tag == "year_2025" {
-		conds = append(conds, "customer_level = '2'")
+		conds = append(conds, "(customer_level = '2' OR account_level LIKE '%25年%')")
 	}
 	switch f.Linked {
 	case "pending":
@@ -187,14 +191,23 @@ func (s *Store) ListQuarkAuthsPaged(f QuarkAuthFilter) ([]model.QuarkAuthItem, i
 }
 
 func (s *Store) GetQuarkSummaryScoped(orgID int64) (model.QuarkSummary, error) {
-	return cacheLoadData(s, fmt.Sprintf("quark:auth_summary:%d", orgID), 2*time.Minute, func() (model.QuarkSummary, error) {
+	return s.GetQuarkSummaryFiltered(QuarkAuthFilter{
+		OrgID:        orgID,
+		SupplierOnly: orgID != 0,
+	})
+}
+
+func (s *Store) GetQuarkSummaryFiltered(f QuarkAuthFilter) (model.QuarkSummary, error) {
+	f.ChannelResult = ""
+	f.Page = 0
+	f.Limit = 0
+	f.Keyword = strings.TrimSpace(f.Keyword)
+	cacheKey := fmt.Sprintf("quark:auth_summary:%d:%t:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s:%s",
+		f.OrgID, f.SupplierOnly, f.SourceFilter, f.Platform, f.Nature, f.Linked,
+		f.AccountLevel, f.Tag, f.AuditStatus, f.SubmitStart, f.SubmitEnd, f.LinkedStart, f.LinkedEnd, f.Keyword)
+	return cacheLoadData(s, cacheKey, 2*time.Minute, func() (model.QuarkSummary, error) {
 		var sum model.QuarkSummary
-		cond := "1=1"
-		args := []any{}
-		if orgID != 0 {
-			cond = "org_id = ? AND nature <> '' AND NOT (source = 'CUSTOMER' AND quark_id = '')"
-			args = append(args, orgID)
-		}
+		where, args := buildQuarkAuthWhere(f)
 		pAuthExpr := "(CASE WHEN platform='抖音' THEN auth_douyin WHEN platform='小红书' THEN auth_xiaohongshu ELSE '' END)"
 		err := s.db.QueryRow(`
 			SELECT COUNT(*),
@@ -206,24 +219,27 @@ func (s *Store) GetQuarkSummaryScoped(orgID int64) (model.QuarkSummary, error) {
 			       COALESCE(SUM(CASE WHEN `+pAuthExpr+` = '解除授权' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN customer_level = '2' OR account_level LIKE '%25年%' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN nature = '高价值账号' OR account_level LIKE '%高价值%' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN platform = '抖音' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN platform = '抖音' AND auth_douyin = '授权成功' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN platform = '抖音' AND auth_douyin = '授权失败' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN platform = '小红书' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN platform = '小红书' AND auth_xiaohongshu = '授权成功' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN platform = '小红书' AND auth_xiaohongshu = '授权失败' THEN 1 ELSE 0 END), 0),
 			       COALESCE(SUM(CASE WHEN audit_status = 'pending' THEN 1 ELSE 0 END), 0)
 			FROM quark_authorizations
-			WHERE `+cond, args...,
+			WHERE `+where, args...,
 		).Scan(
 			&sum.Total, &sum.PendingLink, &sum.LinkedCount,
 			&sum.AuthSuccess, &sum.AuthPending, &sum.AuthFailed, &sum.AuthRevoked,
 			&sum.Year2025Count, &sum.HighValueCount,
-			&sum.DouyinSuccess, &sum.DouyinFailed, &sum.XhsSuccess, &sum.XhsFailed,
+			&sum.DouyinTotal, &sum.DouyinSuccess, &sum.DouyinFailed,
+			&sum.XhsTotal, &sum.XhsSuccess, &sum.XhsFailed,
 			&sum.PendingAuditCount,
 		)
 		if err != nil {
 			return sum, err
 		}
-		if orgID == 0 {
+		if f.OrgID == 0 && !f.SupplierOnly {
 			libSum, lErr := s.GetQuarkLibrarySummary(QuarkLibraryFilter{})
 			if lErr == nil {
 				sum.LibraryTotal = libSum.Total
@@ -394,7 +410,7 @@ func (s *Store) SaveQuarkAuth(item model.QuarkAuthItem, actorName string) (creat
 		SELECT id, org_id, account_level_manual, account_level
 		FROM quark_authorizations
 		WHERE platform = ? AND url_key = ?
-		ORDER BY CASE WHEN org_id = 0 THEN 1 ELSE 0 END ASC, id ASC LIMIT 1`, item.Platform, item.URLKey).Scan(&existingID, &existingOrgID, &manualLock, &curLevel)
+		ORDER BY CASE WHEN org_id <= 1 AND nature = '' THEN 1 ELSE 0 END ASC, id ASC LIMIT 1`, item.Platform, item.URLKey).Scan(&existingID, &existingOrgID, &manualLock, &curLevel)
 
 	if existingID > 0 && existingOrgID > 1 && item.OrgID > 1 && existingOrgID != item.OrgID {
 		return false, errors.New("该达人主页已由其他合作机构登记建档，不可跨机构覆盖")
@@ -490,6 +506,12 @@ func (s *Store) SyncCustomerRowsChunk(chunk []model.QuarkAuthItem, batchID int64
 	}
 	defer tx.Rollback()
 
+	defaultOrgName := "官方未认领"
+	_ = tx.QueryRow(`SELECT name FROM quark_orgs WHERE id = 1`).Scan(&defaultOrgName)
+	if strings.TrimSpace(defaultOrgName) == "" {
+		defaultOrgName = "官方未认领"
+	}
+
 	now := time.Now().UnixMilli()
 	for _, row := range chunk {
 		plat, canonical, extID, normErr := quarknorm.NormalizeHomepage(row.Homepage, false)
@@ -565,8 +587,8 @@ func (s *Store) SyncCustomerRowsChunk(chunk []model.QuarkAuthItem, batchID int64
 					submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
 					customer_level, account_level, account_level_manual,
 					audit_status, audit_note, source, created_at, updated_at
-				) VALUES (0, '官方未认领', '', '', ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 'approved', '', 'CUSTOMER', ?, ?)`,
-				row.QuarkNickname, row.Domain, plat, row.ExternalNickname, extID, canonical, canonical,
+				) VALUES (1, ?, '', '', ?, '', ?, ?, ?, ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?, ?, 0, 'approved', '', 'CUSTOMER', ?, ?)`,
+				defaultOrgName, row.QuarkNickname, row.Domain, plat, row.ExternalNickname, extID, canonical, canonical,
 				row.SubmitAuthAt, row.LinkedAt, row.AuthDouyin, row.AuthXiaohongshu, row.AuthDianping, row.AuthCtrip,
 				row.CustomerLevel, nextLevel, now, now,
 			); execErr != nil {

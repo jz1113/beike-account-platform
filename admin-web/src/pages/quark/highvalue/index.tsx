@@ -122,25 +122,11 @@ const QuarkHighValuePage: React.FC = () => {
     enabled: Boolean(detailItem?.id),
   });
 
-  const counts = useMemo(() => {
-    let assigned = 0;
-    let unassigned = 0;
-    for (const r of rawItems) {
-      if (r.assignedOrgId > 0) assigned++;
-      else unassigned++;
-    }
-    return { total: rawItems.length, assigned, unassigned };
-  }, [rawItems]);
-
-  const filteredItems = useMemo(() => {
+  const scopedItems = useMemo(() => {
     const q = keyword.trim().toLowerCase();
     return rawItems.filter((item) => {
-      if (!access.isSupplier) {
-        if (statusFilter === 'unassigned' && item.assignedOrgId > 0)
-          return false;
-        if (statusFilter === 'assigned' && item.assignedOrgId <= 0)
-          return false;
-        if (orgFilter > 0 && item.assignedOrgId !== orgFilter) return false;
+      if (!access.isSupplier && orgFilter > 0 && item.assignedOrgId !== orgFilter) {
+        return false;
       }
       if (platform && item.platform !== platform) return false;
       if (
@@ -153,7 +139,26 @@ const QuarkHighValuePage: React.FC = () => {
       }
       return true;
     });
-  }, [rawItems, access.isSupplier, statusFilter, orgFilter, platform, keyword]);
+  }, [rawItems, access.isSupplier, orgFilter, platform, keyword]);
+
+  const counts = useMemo(() => {
+    let assigned = 0;
+    let unassigned = 0;
+    for (const r of scopedItems) {
+      if (r.assignedOrgId > 0) assigned++;
+      else unassigned++;
+    }
+    return { total: scopedItems.length, assigned, unassigned };
+  }, [scopedItems]);
+
+  const filteredItems = useMemo(() => {
+    if (access.isSupplier || statusFilter === 'all') return scopedItems;
+    return scopedItems.filter((item) =>
+      statusFilter === 'unassigned'
+        ? item.assignedOrgId <= 0
+        : item.assignedOrgId > 0,
+    );
+  }, [scopedItems, access.isSupplier, statusFilter]);
 
   const refreshAll = async () => {
     await Promise.all([

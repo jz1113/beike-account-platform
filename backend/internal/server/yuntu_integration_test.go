@@ -773,7 +773,7 @@ func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
 		t.Fatalf("expected 200 favoriting platform skill, got %d: %s", favPlatformRes.Code, favPlatformRes.Body.String())
 	}
 
-	// 管理员请求 /api/catalog/skills 可以同时看到 global 和 project 技能，且 canManagePlatformSkills=true
+	// 管理员请求 /api/catalog/skills 时 canManagePlatformSkills=true，可看到 global 技能但不会混入项目专属技能（项目专属技能保留在管理中心总控与业务工作台）
 	adminSkillsRes := doJSONReq(t, handler, http.MethodGet, "/api/catalog/skills", "127.0.0.1:8080", adminTok, map[string]string{
 		"X-Beike-Surface": "yuntu",
 	}, nil)
@@ -790,13 +790,24 @@ func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
 	if !adminSkillsPayload.CanManagePlatformSkills {
 		t.Fatalf("expected admin canManagePlatformSkills=true")
 	}
-	var adminSawProj bool
+	var adminSawGlobal, adminSawProj bool
 	for _, item := range adminSkillsPayload.Skills {
+		if item.Content["id"] == "platform-global-poster-helper" {
+			adminSawGlobal = true
+		}
 		if item.Content["id"] == "platform-jd-internal-sop" {
 			adminSawProj = true
 		}
 	}
-	if !adminSawProj {
-		t.Fatalf("expected admin to see project-scoped platform-jd-internal-sop in catalog")
+	if !adminSawGlobal {
+		t.Fatalf("expected admin to see global platform-global-poster-helper in creator catalog")
+	}
+	if adminSawProj {
+		t.Fatalf("expected project-scoped platform-jd-internal-sop to be hidden from creator /api/catalog/skills")
+	}
+
+	adminCenterRes := doJSONReq(t, handler, http.MethodGet, "/api/datacenter/skills", "127.0.0.1:8080", adminTok, nil, nil)
+	if adminCenterRes.Code != http.StatusOK || !bytes.Contains(adminCenterRes.Body.Bytes(), []byte("jd-internal-sop")) {
+		t.Fatalf("expected admin to still manage jd-internal-sop in /api/datacenter/skills, got %d: %s", adminCenterRes.Code, adminCenterRes.Body.String())
 	}
 }

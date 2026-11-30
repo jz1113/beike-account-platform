@@ -768,6 +768,42 @@ CREATE TABLE IF NOT EXISTS jd_contents (
 	updated_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_jd_biz_status ON jd_contents(biz_type, audit_status, id DESC);
+
+CREATE TABLE IF NOT EXISTS jd_sku_pool (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	sku_id TEXT NOT NULL,
+	sku_name TEXT NOT NULL DEFAULT '',
+	cat_l1 TEXT NOT NULL DEFAULT '',
+	cat_l2 TEXT NOT NULL DEFAULT '',
+	cat_l3 TEXT NOT NULL DEFAULT '',
+	max_count INTEGER NOT NULL DEFAULT 5,
+	assign_date TEXT NOT NULL DEFAULT '',
+	source_sheet TEXT NOT NULL DEFAULT '',
+	collected_title TEXT NOT NULL DEFAULT '',
+	product_url TEXT NOT NULL DEFAULT '',
+	cover_url TEXT NOT NULL DEFAULT '',
+	price REAL NOT NULL DEFAULT 0,
+	brand TEXT NOT NULL DEFAULT '',
+	shop_name TEXT NOT NULL DEFAULT '',
+	main_images_json TEXT NOT NULL DEFAULT '[]',
+	sku_images_json TEXT NOT NULL DEFAULT '[]',
+	detail_images_json TEXT NOT NULL DEFAULT '[]',
+	props_json TEXT NOT NULL DEFAULT '{}',
+	sku_specs_json TEXT NOT NULL DEFAULT '{}',
+	directions_json TEXT NOT NULL DEFAULT '[]',
+	collect_status TEXT NOT NULL DEFAULT 'pending',
+	collect_source TEXT NOT NULL DEFAULT '',
+	collect_error TEXT NOT NULL DEFAULT '',
+	collected_at INTEGER NOT NULL DEFAULT 0,
+	org_id INTEGER NOT NULL DEFAULT 0,
+	org_name TEXT NOT NULL DEFAULT '',
+	creator_id INTEGER NOT NULL DEFAULT 0,
+	creator_name TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0,
+	UNIQUE(org_id, assign_date, sku_id)
+);
+CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(org_id, updated_at DESC);
 CREATE TABLE IF NOT EXISTS biz_operation_logs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	biz_line TEXT NOT NULL,
@@ -1052,6 +1088,16 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	s.addColumnIfMissing("books", "txt_file_path TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("jd_contents", "org_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("jd_contents", "org_name TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_contents", "slot_index INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("jd_contents", "direction_tag TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_contents", "quality_grade TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_contents", "cat_l1 TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_contents", "cat_l2 TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_contents", "cat_l3 TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_contents", "sku_pool_id INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("jd_contents", "assign_date TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_sku_pool", "assign_date TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_sku_pool", "source_sheet TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("biz_databank_items", "online_id TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("quark_settings", "min_followers_bilibili INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_imports", "min_followers_bilibili INTEGER NOT NULL DEFAULT 0")
@@ -1152,8 +1198,120 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	s.addColumnIfMissing("quota_approval_requests", "yuntu_enabled INTEGER NOT NULL DEFAULT 0")
 	s.migrateLegacyDedupAndDatesIfNeeded()
 	s.migrateAiCenterScopesIfNeeded()
+	if err := s.migrateJdSkuPoolDateUnique(); err != nil {
+		return err
+	}
 
 	return s.migrateQuarkDedupCount()
+}
+
+// migrateJdSkuPoolDateUnique 为存量 jd_sku_pool 回填所属日期，并将 SQLite 唯一键从 (org_id, sku_id) 平滑升级为 (org_id, assign_date, sku_id)
+func (s *Store) migrateJdSkuPoolDateUnique() error {
+	todayStr := time.Now().Format("2006-01-02")
+	if s.isPostgres() {
+		_, _ = s.db.Exec(
+			`UPDATE jd_sku_pool SET assign_date = ? WHERE TRIM(assign_date) = ''`,
+			todayStr,
+		)
+		_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC)`)
+		return nil
+	}
+
+	_, _ = s.db.Exec(`
+		UPDATE jd_sku_pool
+		SET assign_date = CASE
+			WHEN created_at > 0 THEN strftime('%Y-%m-%d', created_at / 1000, 'unixepoch', 'localtime')
+			ELSE ?
+		END
+		WHERE TRIM(assign_date) = ''`, todayStr)
+
+	var createSQL string
+	err := s.db.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'jd_sku_pool'`).Scan(&createSQL)
+	if err != nil || createSQL == "" {
+		return nil
+	}
+	if strings.Contains(createSQL, "UNIQUE(org_id, assign_date, sku_id)") || strings.Contains(createSQL, "UNIQUE (org_id, assign_date, sku_id)") {
+		_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC)`)
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE jd_sku_pool_v2 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			sku_id TEXT NOT NULL,
+			sku_name TEXT NOT NULL DEFAULT '',
+			cat_l1 TEXT NOT NULL DEFAULT '',
+			cat_l2 TEXT NOT NULL DEFAULT '',
+			cat_l3 TEXT NOT NULL DEFAULT '',
+			max_count INTEGER NOT NULL DEFAULT 5,
+			assign_date TEXT NOT NULL DEFAULT '',
+			source_sheet TEXT NOT NULL DEFAULT '',
+			collected_title TEXT NOT NULL DEFAULT '',
+			product_url TEXT NOT NULL DEFAULT '',
+			cover_url TEXT NOT NULL DEFAULT '',
+			price REAL NOT NULL DEFAULT 0,
+			brand TEXT NOT NULL DEFAULT '',
+			shop_name TEXT NOT NULL DEFAULT '',
+			main_images_json TEXT NOT NULL DEFAULT '[]',
+			sku_images_json TEXT NOT NULL DEFAULT '[]',
+			detail_images_json TEXT NOT NULL DEFAULT '[]',
+			props_json TEXT NOT NULL DEFAULT '{}',
+			sku_specs_json TEXT NOT NULL DEFAULT '{}',
+			directions_json TEXT NOT NULL DEFAULT '[]',
+			collect_status TEXT NOT NULL DEFAULT 'pending',
+			collect_source TEXT NOT NULL DEFAULT '',
+			collect_error TEXT NOT NULL DEFAULT '',
+			collected_at INTEGER NOT NULL DEFAULT 0,
+			org_id INTEGER NOT NULL DEFAULT 0,
+			org_name TEXT NOT NULL DEFAULT '',
+			creator_id INTEGER NOT NULL DEFAULT 0,
+			creator_name TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(org_id, assign_date, sku_id)
+		)`); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(`
+		INSERT INTO jd_sku_pool_v2 (
+			id, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+			collected_title, product_url, cover_url, price, brand, shop_name,
+			main_images_json, sku_images_json, detail_images_json,
+			props_json, sku_specs_json, directions_json,
+			collect_status, collect_source, collect_error, collected_at,
+			org_id, org_name, creator_id, creator_name, created_at, updated_at
+		)
+		SELECT
+			id, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count,
+			COALESCE(NULLIF(TRIM(assign_date), ''), ?), COALESCE(source_sheet, ''),
+			collected_title, product_url, cover_url, price, brand, shop_name,
+			main_images_json, sku_images_json, detail_images_json,
+			props_json, sku_specs_json, directions_json,
+			collect_status, collect_source, collect_error, collected_at,
+			org_id, org_name, creator_id, creator_name, created_at, updated_at
+		FROM jd_sku_pool`, todayStr); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DROP TABLE jd_sku_pool`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE jd_sku_pool_v2 RENAME TO jd_sku_pool`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(org_id, updated_at DESC)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC)`); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // migrateLegacyDedupAndDatesIfNeeded 幂等统一存量 ID 查重键为小写，并标准化存量夸克授权时间字符串

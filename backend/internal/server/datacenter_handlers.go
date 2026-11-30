@@ -58,7 +58,7 @@ func userAllowedProjects(claims *auth.Claims) []string {
 }
 
 func canViewScopedItem(claims *auth.Claims, scopeType string, projectKeys []string) bool {
-	if claims == nil {
+	if claims == nil || claims.Role == "c_user" {
 		return false
 	}
 	if claims.Role == "admin" {
@@ -73,6 +73,32 @@ func canViewScopedItem(claims *auth.Claims, scopeType string, projectKeys []stri
 		}
 	}
 	return false
+}
+
+// resolveSkillStorageDir 兼容历史相对路径与绝对路径，确保技能文件在不同工作目录下均可稳定读取
+func (s *Server) resolveSkillStorageDir(sk model.CenterSkill) string {
+	dir := strings.TrimSpace(sk.StorageDir)
+	if dir == "" {
+		return ""
+	}
+	if filepath.IsAbs(dir) {
+		return filepath.Clean(dir)
+	}
+	cleaned := filepath.Clean(dir)
+	if info, err := os.Stat(cleaned); err == nil && info.IsDir() {
+		return cleaned
+	}
+	candidates := []string{
+		filepath.Join(s.store.DataDir(), "skills", filepath.Base(cleaned)),
+		filepath.Join(s.store.DataDir(), "skills", sk.SkillCode),
+		filepath.Join("backend", cleaned),
+	}
+	for _, cand := range candidates {
+		if info, err := os.Stat(cand); err == nil && info.IsDir() {
+			return filepath.Clean(cand)
+		}
+	}
+	return cleaned
 }
 
 func canManageScopedItem(claims *auth.Claims, scopeType string, projectKeys []string) (bool, string) {
@@ -600,7 +626,7 @@ func (s *Server) handleReadSkillFile(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	sk, err := s.store.GetCenterSkill(id)
-	if err != nil || sk == nil || sk.StorageDir == "" {
+	if err != nil || sk == nil {
 		writeErr(w, http.StatusNotFound, "技能文件不存在")
 		return
 	}
@@ -608,13 +634,18 @@ func (s *Server) handleReadSkillFile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "无权读取其他业务项目的技能文件")
 		return
 	}
+	storageDir := s.resolveSkillStorageDir(*sk)
+	if storageDir == "" {
+		writeErr(w, http.StatusNotFound, "技能文件不存在")
+		return
+	}
 	rel := filepath.ToSlash(filepath.Clean(r.URL.Query().Get("path")))
 	if rel == "" || strings.HasPrefix(rel, "..") || strings.Contains(rel, "../") {
 		writeErr(w, http.StatusBadRequest, "无效的文件路径")
 		return
 	}
-	target := filepath.Join(sk.StorageDir, filepath.FromSlash(rel))
-	if !strings.HasPrefix(target, sk.StorageDir) {
+	target := filepath.Join(storageDir, filepath.FromSlash(rel))
+	if !strings.HasPrefix(target, storageDir) {
 		writeErr(w, http.StatusForbidden, "禁止越界读取")
 		return
 	}
@@ -645,12 +676,13 @@ func (s *Server) handleDownloadSkillZip(w http.ResponseWriter, r *http.Request) 
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
-	if sk.StorageDir != "" {
-		_ = filepath.Walk(sk.StorageDir, func(path string, info os.FileInfo, walkErr error) error {
+	storageDir := s.resolveSkillStorageDir(*sk)
+	if storageDir != "" {
+		_ = filepath.Walk(storageDir, func(path string, info os.FileInfo, walkErr error) error {
 			if walkErr != nil || info.IsDir() {
 				return nil
 			}
-			rel, rErr := filepath.Rel(sk.StorageDir, path)
+			rel, rErr := filepath.Rel(storageDir, path)
 			if rErr != nil {
 				return nil
 			}

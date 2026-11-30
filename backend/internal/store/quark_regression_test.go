@@ -296,3 +296,106 @@ func TestSQLiteConcurrentWritesNoBusy(t *testing.T) {
 		t.Fatalf("高并发 SQLite 写入不应报错（含 SQLITE_BUSY）: %v", err)
 	}
 }
+
+func TestQuarkAuthSummaryIncludesBeikeUnclaimedAndSyncOrgID(t *testing.T) {
+	st := openTempTestStore(t)
+
+	// 1. 通过 SyncCustomerRowsChunk 同步未命中供应商的客户授权记录，应归属 id=1（贝壳）
+	matched, created, exList, err := st.SyncCustomerRowsChunk([]model.QuarkAuthItem{
+		{
+			Platform:         "抖音",
+			Homepage:         "https://www.douyin.com/user/MS4wLjABAAAAcust_dy_1",
+			ExternalNickname: "客户抖音达人1",
+			QuarkNickname:    "夸克客1",
+			AuthDouyin:       "授权成功",
+			CustomerLevel:    "2",
+			LinkedAt:         "2026-11-26 10:00:00",
+		},
+		{
+			Platform:         "小红书",
+			Homepage:         "https://www.xiaohongshu.com/user/profile/5f0000000000000001000001",
+			ExternalNickname: "客户小红书达人2",
+			QuarkNickname:    "夸克客2",
+			AuthXiaohongshu:  "授权中",
+		},
+		{
+			Platform:         "小红书",
+			Homepage:         "https://www.xiaohongshu.com/user/profile/5f0000000000000001000002",
+			ExternalNickname: "客户小红书达人3",
+			QuarkNickname:    "夸克客3",
+			AuthXiaohongshu:  "解除授权",
+		},
+	}, 1, "customer.xlsx", "admin")
+	if err != nil || matched != 0 || created != 3 || len(exList) != 0 {
+		t.Fatalf("同步客户授权记录异常: matched=%d created=%d ex=%+v err=%v", matched, created, exList, err)
+	}
+
+	// 2. 插入一条历史遗留 org_id = 0 的未认领客户记录，验证 org_id=1（贝壳）筛选兼容
+	if _, err := st.db.Exec(`
+		INSERT INTO quark_authorizations (
+			org_id, supplier_name, nature, reporter, quark_nickname, quark_id, domain, platform,
+			external_nickname, external_id, homepage, url_key, supplier_level,
+			submit_auth_at, linked_at, auth_douyin, auth_xiaohongshu, auth_dianping, auth_ctrip,
+			customer_level, account_level, account_level_manual, audit_status, audit_note, source, created_at, updated_at
+		) VALUES (0, '官方未认领', '', '', '历史客4', '', '', '抖音', '历史抖音达人4', 'ext4', 'https://www.douyin.com/user/MS4wLjABAAAAlegacy_dy_4', 'https://www.douyin.com/user/MS4wLjABAAAAlegacy_dy_4', '', '', '', '授权失败', '', '', '', '', '25年账号', 0, 'approved', '', 'CUSTOMER', 1, 1)`); err != nil {
+		t.Fatalf("插入历史 org_id=0 测试数据失败: %v", err)
+	}
+
+	// 3. 创建外部供应商并录入一条已认领记录
+	supOrgID, err := st.SaveQuarkOrg(model.QuarkOrg{Name: "供应商Z", Kind: "SUPPLIER", Active: true})
+	if err != nil {
+		t.Fatalf("创建供应商失败: %v", err)
+	}
+	if _, err := st.SaveQuarkAuth(model.QuarkAuthItem{
+		OrgID:            supOrgID,
+		SupplierName:     "供应商Z",
+		Platform:         "抖音",
+		Nature:           "普通账号",
+		Reporter:         "专员Z",
+		ExternalNickname: "供应商达人Z",
+		ExternalID:       "SUP_Z_1",
+		Homepage:         "https://www.douyin.com/user/MS4wLjABAAAAsup_z_1",
+		QuarkNickname:    "夸克Z",
+		QuarkID:          "QKZ001",
+		Source:           "SUPPLIER",
+	}, "专员Z"); err != nil {
+		t.Fatalf("创建供应商授权记录失败: %v", err)
+	}
+
+	// 4. 内部视角按 贝壳(orgId=1) 筛选统计，应包含全部 4 条未认领记录且平台/标签分桶准确
+	beikeFilter := QuarkAuthFilter{OrgID: 1, SupplierOnly: false}
+	beikeSum, err := st.GetQuarkSummaryFiltered(beikeFilter)
+	if err != nil {
+		t.Fatalf("查询贝壳授权统计失败: %v", err)
+	}
+	_, beikeTotal, err := st.ListQuarkAuthsPaged(beikeFilter)
+	if err != nil {
+		t.Fatalf("查询贝壳授权列表失败: %v", err)
+	}
+	if beikeSum.Total != 4 || beikeTotal != 4 {
+		t.Fatalf("贝壳授权统计与列表总数应均为 4，实际 sum=%d list=%d", beikeSum.Total, beikeTotal)
+	}
+	if beikeSum.AuthSuccess != 1 || beikeSum.AuthPending != 1 || beikeSum.AuthFailed != 1 || beikeSum.AuthRevoked != 1 {
+		t.Fatalf("贝壳各授权状态统计不符: %+v", beikeSum)
+	}
+	if beikeSum.DouyinTotal != 2 || beikeSum.XhsTotal != 2 {
+		t.Fatalf("贝壳分平台总数应为抖音2/小红书2，实际=%+v", beikeSum)
+	}
+	if beikeSum.Year2025Count != 2 {
+		t.Fatalf("25年账号应包含 customer_level=2 与 account_level 含25年，实际=%d", beikeSum.Year2025Count)
+	}
+	_, tagTotal, err := st.ListQuarkAuthsPaged(QuarkAuthFilter{OrgID: 1, Tag: "year_2025"})
+	if err != nil || tagTotal != beikeSum.Year2025Count {
+		t.Fatalf("year_2025 列表筛选数量应与 Year2025Count 一致(%d)，实际=%d err=%v", beikeSum.Year2025Count, tagTotal, err)
+	}
+
+	// 5. 供应商隔离统计仍隐藏未认领记录，并仅统计该供应商数据
+	supScopedSum, err := st.GetQuarkSummaryScoped(supOrgID)
+	if err != nil || supScopedSum.Total != 1 {
+		t.Fatalf("外部供应商统计应仅含 1 条，实际=%+v err=%v", supScopedSum, err)
+	}
+	supFakeBeikeSum, err := st.GetQuarkSummaryFiltered(QuarkAuthFilter{OrgID: 1, SupplierOnly: true})
+	if err != nil || supFakeBeikeSum.Total != 0 {
+		t.Fatalf("SupplierOnly=true 时不应看到未认领客户表记录，实际=%+v err=%v", supFakeBeikeSum, err)
+	}
+}

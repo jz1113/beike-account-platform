@@ -355,13 +355,23 @@ export const quarkApi = {
     ),
 
   // 2.4 夸克授权、官方授权库与高价值账号池
-  getQuarkSummary: (orgId?: number, signal?: AbortSignal) =>
-    unwrap(
+  getQuarkSummary: (
+    paramsOrOrgId?: number | Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => {
+    const params =
+      typeof paramsOrOrgId === 'number'
+        ? paramsOrOrgId > 0
+          ? { orgId: paramsOrOrgId }
+          : undefined
+        : paramsOrOrgId;
+    return unwrap(
       request<ApiRes<QuarkSummary>>('/api/quark/summary', {
         signal,
-        params: orgId ? { orgId } : undefined,
+        params,
       }),
-    ),
+    );
+  },
   listQuarkAuthsPaged: (params: Record<string, unknown>) =>
     unwrap(
       request<ApiRes<{ items: QuarkAuthItem[]; total: number }>>(

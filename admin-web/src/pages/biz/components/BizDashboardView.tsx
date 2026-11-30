@@ -30,6 +30,7 @@ import type {
   BizCreatorStat,
   BizSupplierStat,
   GovernanceBizLine,
+  JdSkuDailyStat,
 } from '@/services/manage/types';
 
 const { Text } = Typography;
@@ -180,7 +181,8 @@ export const BizDashboardView: React.FC<{
 
   const { data: board, isLoading } = useQuery({
     queryKey: ['bizDashboard', bizLine, scopedOrgId ?? 0],
-    queryFn: ({ signal }) => governanceApi.getBizDashboard(bizLine, scopedOrgId, signal),
+    queryFn: ({ signal }) =>
+      governanceApi.getBizDashboard(bizLine, scopedOrgId, signal),
   });
 
   const total = board?.total || 0;
@@ -339,7 +341,11 @@ export const BizDashboardView: React.FC<{
           key: 'share',
           width: 120,
           render: (_: unknown, r) => (
-            <CellDataBar value={r.total} total={total} color="var(--ant-blue-7)" />
+            <CellDataBar
+              value={r.total}
+              total={total}
+              color="var(--ant-blue-7)"
+            />
           ),
         },
         {
@@ -450,7 +456,11 @@ export const BizDashboardView: React.FC<{
           key: 'share',
           width: 125,
           render: (_: unknown, r) => (
-            <CellDataBar value={r.total} total={total} color="var(--ant-blue-7)" />
+            <CellDataBar
+              value={r.total}
+              total={total}
+              color="var(--ant-blue-7)"
+            />
           ),
         },
         {
@@ -500,16 +510,24 @@ export const BizDashboardView: React.FC<{
       {/* 顶部控制条 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         styles={{ body: { padding: '12px 16px' } }}
       >
         <Flex justify="space-between" align="center" wrap="wrap" gap={12}>
           <Flex align="center" gap={10} wrap="wrap">
             <BrandLogo brand={meta.brand} size={20} />
-            <Text strong style={{ fontSize: 15, color: 'var(--ant-color-text-heading)' }}>
+            <Text
+              strong
+              style={{ fontSize: 15, color: 'var(--ant-color-text-heading)' }}
+            >
               {meta.title}
             </Text>
-            <Text style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)' }}>
+            <Text
+              style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)' }}
+            >
               {access.isSupplier
                 ? `当前机构：${currentUser?.orgName || '本机构'} · 综合通过率 ${passRate.toFixed(1)}%`
                 : `合作机构 ${board?.supplierCount || 0} 家 · 综合通过率 ${passRate.toFixed(1)}%`}
@@ -541,6 +559,283 @@ export const BizDashboardView: React.FC<{
           </Flex>
         </Flex>
       </Card>
+
+      {bizLine === 'jd_graphic' && (
+        <Card
+          variant="outlined"
+          style={{
+            borderRadius: 12,
+            borderColor: 'var(--ant-color-border-secondary)',
+          }}
+          styles={{ body: { padding: '14px 16px' } }}
+          title={
+            <Flex align="center" gap={8} wrap="wrap">
+              <Text strong style={{ fontSize: 14.5 }}>
+                每日商品导入与商详采集记录
+              </Text>
+              <Tag color="blue" style={{ margin: 0 }}>
+                仅制作采集成功商品 · 失败项已从任务池自动隐藏
+              </Tag>
+            </Flex>
+          }
+          extra={
+            <Flex align="center" gap={8}>
+              <Button
+                size="small"
+                onClick={() =>
+                  downloadCsv(
+                    '京东图文_每日商品导入与采集统计.csv',
+                    [
+                      '导入日期',
+                      '来源表',
+                      '当日导入数',
+                      '采集成功(可做)',
+                      '采集失败(已隐藏)',
+                      '待采集',
+                      '采集成功率(%)',
+                    ],
+                    (board?.skuDailyStats || []).map((d) => [
+                      d.assignDate,
+                      d.sourceSheet || '-',
+                      d.imported,
+                      d.succeeded,
+                      d.failed,
+                      d.pending,
+                      d.successRate,
+                    ]),
+                  )
+                }
+              >
+                导出每日记录 CSV
+              </Button>
+              <Button
+                size="small"
+                type="primary"
+                onClick={() => history.push('/jd/graphic')}
+              >
+                进入可做商品池
+              </Button>
+            </Flex>
+          }
+        >
+          <Row gutter={[12, 12]} style={{ marginBottom: 14 }}>
+            {[
+              {
+                label: '累计导入商品',
+                val: board?.skuPoolTotal ?? 0,
+                color: 'var(--ant-color-text-heading)',
+              },
+              {
+                label: '采集成功（可做商品）',
+                val: board?.skuPoolSucceeded ?? 0,
+                color: 'var(--ant-green-8)',
+              },
+              {
+                label: '采集失败（已隐藏）',
+                val: board?.skuPoolFailed ?? 0,
+                color: 'var(--ant-red-7)',
+              },
+              {
+                label: '待采集商品',
+                val: board?.skuPoolPending ?? 0,
+                color: 'var(--ant-orange-8)',
+              },
+            ].map((stat) => (
+              <Col xs={12} sm={6} key={stat.label}>
+                <div
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 8,
+                    background: 'var(--ant-color-fill-quaternary)',
+                    border: '1px solid var(--ant-color-border-secondary)',
+                  }}
+                >
+                  <div
+                    style={{
+                      fontSize: 12,
+                      color: 'var(--ant-color-text-secondary)',
+                    }}
+                  >
+                    {stat.label}
+                  </div>
+                  <div
+                    style={{
+                      fontSize: 20,
+                      fontWeight: 700,
+                      marginTop: 2,
+                      color: stat.color,
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {stat.val.toLocaleString()}
+                  </div>
+                </div>
+              </Col>
+            ))}
+          </Row>
+
+          <Table<JdSkuDailyStat>
+            rowKey="assignDate"
+            size="small"
+            bordered
+            loading={isLoading}
+            pagination={false}
+            dataSource={board?.skuDailyStats || []}
+            locale={{ emptyText: '暂无商品导表与采集统计数据' }}
+            columns={[
+              {
+                title: '导入日期',
+                dataIndex: 'assignDate',
+                width: 180,
+                render: (d: string, r) => (
+                  <Flex vertical gap={1}>
+                    <Text strong>{d}</Text>
+                    {r.sourceSheet && (
+                      <Text type="secondary" style={{ fontSize: 11.5 }}>
+                        {r.sourceSheet}
+                      </Text>
+                    )}
+                  </Flex>
+                ),
+              },
+              {
+                title: '当日导入数',
+                dataIndex: 'imported',
+                align: 'right',
+                render: (v: number) => (
+                  <Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {v.toLocaleString()}
+                  </Text>
+                ),
+              },
+              {
+                title: '采集成功（可做）',
+                dataIndex: 'succeeded',
+                align: 'right',
+                render: (v: number) => (
+                  <Text
+                    strong
+                    style={{
+                      color: 'var(--ant-green-8)',
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {v.toLocaleString()}
+                  </Text>
+                ),
+              },
+              {
+                title: '采集失败（已隐藏）',
+                dataIndex: 'failed',
+                align: 'right',
+                render: (v: number) =>
+                  v > 0 ? (
+                    <Text
+                      type="danger"
+                      strong
+                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                    >
+                      {v.toLocaleString()}
+                    </Text>
+                  ) : (
+                    <Text type="secondary">0</Text>
+                  ),
+              },
+              {
+                title: '待采集',
+                dataIndex: 'pending',
+                align: 'right',
+                render: (v: number) => (
+                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {v.toLocaleString()}
+                  </span>
+                ),
+              },
+              {
+                title: '已采成功率',
+                key: 'successRate',
+                width: 135,
+                render: (_: unknown, r) => {
+                  const finished = r.succeeded + r.failed;
+                  if (finished <= 0) {
+                    return <Text type="secondary">待采集</Text>;
+                  }
+                  return (
+                    <CellDataBar
+                      value={r.succeeded}
+                      total={finished}
+                      color="var(--ant-green-8)"
+                    />
+                  );
+                },
+              },
+              {
+                title: '操作',
+                width: 120,
+                align: 'center',
+                render: (_, r) => (
+                  <Button
+                    type="link"
+                    size="small"
+                    disabled={r.assignDate === '未指定日期'}
+                    onClick={() =>
+                      history.push(
+                        `/jd/graphic?startDate=${encodeURIComponent(r.assignDate)}&endDate=${encodeURIComponent(r.assignDate)}`,
+                      )
+                    }
+                  >
+                    查看当日商品
+                  </Button>
+                ),
+              },
+            ]}
+            summary={(pageData) => {
+              if (pageData.length === 0) return null;
+              const sumImp = pageData.reduce((a, b) => a + b.imported, 0);
+              const sumSucc = pageData.reduce((a, b) => a + b.succeeded, 0);
+              const sumFail = pageData.reduce((a, b) => a + b.failed, 0);
+              const sumPend = pageData.reduce((a, b) => a + b.pending, 0);
+              const finished = sumSucc + sumFail;
+              return (
+                <Table.Summary fixed>
+                  <Table.Summary.Row
+                    style={{
+                      backgroundColor: 'var(--ant-color-fill-tertiary)',
+                      fontWeight: 700,
+                    }}
+                  >
+                    <Table.Summary.Cell index={0}>
+                      合计（{pageData.length} 天）
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={1} align="right">
+                      {sumImp.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={2} align="right">
+                      <span style={{ color: 'var(--ant-green-8)' }}>
+                        {sumSucc.toLocaleString()}
+                      </span>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={3} align="right">
+                      <span style={{ color: 'var(--ant-red-7)' }}>
+                        {sumFail.toLocaleString()}
+                      </span>
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={4} align="right">
+                      {sumPend.toLocaleString()}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={5}>
+                      {finished > 0
+                        ? `${pct(sumSucc, finished).toFixed(1)}%`
+                        : '-'}
+                    </Table.Summary.Cell>
+                    <Table.Summary.Cell index={6} />
+                  </Table.Summary.Row>
+                </Table.Summary>
+              );
+            }}
+          />
+        </Card>
+      )}
 
       {/* 第 1 层：6 张极简高密度 BI 指标卡 */}
       <Row gutter={[14, 14]} align="stretch">
@@ -625,7 +920,12 @@ export const BizDashboardView: React.FC<{
             variant="outlined"
             title="业务线全链路转化漏斗"
             extra={
-              <Text style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)' }}>
+              <Text
+                style={{
+                  fontSize: 12,
+                  color: 'var(--ant-color-text-secondary)',
+                }}
+              >
                 入库 → 质检 → 上线
               </Text>
             }
@@ -666,7 +966,10 @@ export const BizDashboardView: React.FC<{
         <Card
           variant="outlined"
           title="合作机构产质量对比（累计提报 vs 内审通过）"
-          style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+          style={{
+            borderRadius: 12,
+            borderColor: 'var(--ant-color-border-secondary)',
+          }}
         >
           <BiOrgCompareChart
             items={orgCompareItems}
@@ -680,7 +983,10 @@ export const BizDashboardView: React.FC<{
       {/* 第 4 层：多维数据透视表 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         styles={{ body: { padding: '14px 16px' } }}
       >
         <Flex
@@ -691,7 +997,10 @@ export const BizDashboardView: React.FC<{
           style={{ marginBottom: 14 }}
         >
           <Flex align="center" gap={12} wrap="wrap">
-            <Text strong style={{ fontSize: 14.5, color: 'var(--ant-color-text-heading)' }}>
+            <Text
+              strong
+              style={{ fontSize: 14.5, color: 'var(--ant-color-text-heading)' }}
+            >
               多维数据透视表
             </Text>
             {!access.isSupplier && (
@@ -709,7 +1018,11 @@ export const BizDashboardView: React.FC<{
           <Flex align="center" gap={8} wrap="wrap">
             <Input
               allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+              prefix={
+                <SearchOutlined
+                  style={{ color: 'var(--ant-color-text-secondary)' }}
+                />
+              }
               placeholder="搜索机构或作者姓名"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -739,7 +1052,10 @@ export const BizDashboardView: React.FC<{
               return (
                 <Table.Summary fixed>
                   <Table.Summary.Row
-                    style={{ backgroundColor: 'var(--ant-color-fill-tertiary)', fontWeight: 700 }}
+                    style={{
+                      backgroundColor: 'var(--ant-color-fill-tertiary)',
+                      fontWeight: 700,
+                    }}
                   >
                     <Table.Summary.Cell index={0}>
                       合计（{pageData.length} 家机构）
@@ -790,7 +1106,10 @@ export const BizDashboardView: React.FC<{
               return (
                 <Table.Summary fixed>
                   <Table.Summary.Row
-                    style={{ backgroundColor: 'var(--ant-color-fill-tertiary)', fontWeight: 700 }}
+                    style={{
+                      backgroundColor: 'var(--ant-color-fill-tertiary)',
+                      fontWeight: 700,
+                    }}
                   >
                     <Table.Summary.Cell index={0}>
                       当页小计（{pageData.length} 人）

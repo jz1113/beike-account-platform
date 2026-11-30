@@ -936,6 +936,9 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
     [authSuccess, authPending, authFailed, authRevoked, token],
   );
 
+  const douyinTotal = authSummary?.douyinTotal;
+  const xhsTotal = authSummary?.xhsTotal;
+
   const authPlatformRows = useMemo(
     () => [
       {
@@ -944,7 +947,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
         name: '抖音',
         success: douyinSuccess,
         failed: douyinFailed,
-        total: douyinSuccess + douyinFailed,
+        total: douyinTotal ?? douyinSuccess + douyinFailed,
       },
       {
         key: 'xhs',
@@ -952,10 +955,10 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
         name: '小红书',
         success: xhsSuccess,
         failed: xhsFailed,
-        total: xhsSuccess + xhsFailed,
+        total: xhsTotal ?? xhsSuccess + xhsFailed,
       },
     ],
-    [douyinSuccess, douyinFailed, xhsSuccess, xhsFailed],
+    [douyinTotal, douyinSuccess, douyinFailed, xhsTotal, xhsSuccess, xhsFailed],
   );
 
   const pivotOptions = useMemo(() => {
@@ -1588,7 +1591,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 loading={authLoading}
                 footerText="夸克授权全量名单池"
                 actionLabel="看明细"
-                onClick={() => history.push('/quark/auth')}
+                onClick={() => goToAuthWithFilter({})}
               />
             </Col>
             <Col xs={24} sm={12} md={8} xxl={4}>

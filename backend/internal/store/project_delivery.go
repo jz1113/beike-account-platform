@@ -15,6 +15,7 @@ import (
 var ErrDeliveryCommitUnknown = errors.New("无法确认投递事务提交状态")
 
 type deliveryDB interface {
+	Query(string, ...any) (*sql.Rows, error)
 	QueryRow(string, ...any) *sql.Row
 	Exec(string, ...any) (sql.Result, error)
 	InsertReturningID(string, ...any) (int64, error)

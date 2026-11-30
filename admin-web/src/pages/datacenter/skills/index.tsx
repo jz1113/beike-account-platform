@@ -101,6 +101,8 @@ const AiCenterSkillsPage: React.FC = () => {
   const { data: skills = [], isLoading: loadingCustom } = useQuery({
     queryKey: ['datacenter-skills'],
     queryFn: () => aiCenterApi.listSkills(),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
     refetchInterval: (query) => {
       const list = query.state.data || [];
       return list.some((s) => s.envStatus === 'installing') ? 3000 : false;
@@ -110,11 +112,15 @@ const AiCenterSkillsPage: React.FC = () => {
   const { data: builtinSkills = [], isLoading: loadingBuiltin } = useQuery({
     queryKey: ['datacenter-builtin-skills'],
     queryFn: () => aiCenterApi.listBuiltinSkills(),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
 
   const { data: materials = [] } = useQuery({
     queryKey: ['datacenter-materials'],
     queryFn: () => aiCenterApi.listMaterials(),
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
 
   const { data: runtimeInfo } = useQuery({
@@ -316,9 +322,13 @@ const AiCenterSkillsPage: React.FC = () => {
               scopeType={row.raw.scopeType}
               projectKeys={row.raw.projectKeys}
             />
-            {row.raw.scopeType === 'global' && (
+            {row.raw.scopeType === 'global' ? (
               <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
                 C端可调用
+              </Tag>
+            ) : (
+              <Tag color="volcano" style={{ margin: 0, fontSize: 11 }}>
+                仅限该项目 · 禁C端
               </Tag>
             )}
           </Space>
@@ -548,7 +558,7 @@ const AiCenterSkillsPage: React.FC = () => {
           type="info"
           showIcon
           style={{ marginBottom: 14 }}
-          title="内置技能和全局技能启用后，可在创作工具和用户工作台使用。"
+          title="内置技能和全局技能启用后，可在创作空间技能库与 C 端使用；项目专属技能不在创作空间展示，仅在本页总控及对应业务工作台（如京东图文）内部调用。"
         />
 
         <Flex

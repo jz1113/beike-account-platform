@@ -94,6 +94,7 @@ export default function WorkplaceBusinessSummary({
             path: '/jd/graphic',
             mainLabel: '已外投 / 图文总稿件',
             mainVal: `${dashStats?.jdGraphicOnline ?? 0} / ${dashStats?.jdGraphicTotal ?? 0} 篇`,
+            subHint: `商品导入 ${(dashStats?.jdGraphicSkuImported ?? 0).toLocaleString()} · 采成 ${(dashStats?.jdGraphicSkuSucceeded ?? 0).toLocaleString()} · 失败 ${(dashStats?.jdGraphicSkuFailed ?? 0).toLocaleString()}`,
             pending: dashStats?.jdGraphicPendingAudit ?? 0,
             rateLabel: '图文外投率',
             rate:
@@ -180,9 +181,13 @@ export default function WorkplaceBusinessSummary({
                   railColor="var(--ant-color-fill-secondary)"
                 />
                 <Flex
-                  justify="flex-end"
+                  justify="space-between"
+                  align="center"
                   style={{ marginTop: 10, fontSize: 12 }}
                 >
+                  <Text type="secondary">
+                    {(item as { subHint?: string }).subHint || ''}
+                  </Text>
                   <Text type="secondary">进入作业台</Text>
                 </Flex>
               </div>

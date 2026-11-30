@@ -575,8 +575,10 @@ export interface QuarkSummary {
   authRevoked: number;
   year2025Count: number;
   highValueCount: number;
+  douyinTotal?: number;
   douyinSuccess: number;
   douyinFailed?: number;
+  xhsTotal?: number;
   xhsSuccess: number;
   xhsFailed?: number;
   pendingAuditCount: number;
@@ -620,6 +622,13 @@ export interface JdMediaFile {
   size: number;
 }
 
+export type JdQualityGrade =
+  | ''
+  | 'excellent'
+  | 'normal'
+  | 'low_quality'
+  | 'rejected';
+
 export interface JdContentItem {
   id: number;
   bizType: JdBizType;
@@ -637,6 +646,14 @@ export interface JdContentItem {
   totalSize: number;
   durationSec: number;
   aspectRatio: string;
+  slotIndex?: number;
+  directionTag?: string;
+  qualityGrade?: JdQualityGrade;
+  catL1?: string;
+  catL2?: string;
+  catL3?: string;
+  skuPoolId?: number;
+  assignDate?: string;
   uploaderId: number;
   uploaderName: string;
   orgId?: number;
@@ -649,6 +666,283 @@ export interface JdContentItem {
   onlineContentId: string;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface JdDirectionSlot {
+  slotIndex: number;
+  directionTag: string;
+  titleSuggestion: string;
+  scenePlan: string;
+  sellingPoints: string;
+  complianceTip: string;
+}
+
+export interface JdSkuPoolItem {
+  id: number;
+  skuId: string;
+  skuName: string;
+  catL1: string;
+  catL2: string;
+  catL3: string;
+  skillCluster?: string;
+  skillClusterLabel?: string;
+  maxCount: number;
+  assignDate: string;
+  sourceSheet: string;
+  nodeKey: string;
+  nodeIndex: number;
+  nodeLabel: string;
+  nodeRange: string;
+  dayInNode: number;
+  collectedTitle: string;
+  productUrl: string;
+  coverUrl: string;
+  price: number;
+  brand: string;
+  shopName: string;
+  mainImages: string[];
+  skuImages: string[];
+  detailImages: string[];
+  props: Record<string, string>;
+  skuSpecs?: Record<string, Record<string, string>>;
+  directions: JdDirectionSlot[];
+  collectStatus: 'pending' | 'success' | 'failed' | 'manual';
+  collectSource: string;
+  collectError: string;
+  collectedAt: number;
+  orgId: number;
+  orgName: string;
+  creatorId: number;
+  creatorName: string;
+  createdAt: number;
+  updatedAt: number;
+  producedCount: number;
+  approvedCount: number;
+  excellentCount: number;
+  pendingCount: number;
+  rejectedCount: number;
+  forbiddenRisk?: string;
+  items: JdContentItem[];
+}
+
+export interface JdDailySheetStat {
+  date: string;
+  dayInNode: number;
+  hasSheet: boolean;
+  sourceSheet?: string;
+  totalSkus: number;
+  collectedSkus: number;
+  totalSlots: number;
+  producedPosts: number;
+  approvedPosts: number;
+  excellentPosts: number;
+}
+
+export interface JdCycleNodeSummary {
+  nodeKey: string;
+  nodeIndex: number;
+  label: string;
+  startDate: string;
+  endDate: string;
+  importedDays: number;
+  totalSkus: number;
+  collectedSkus: number;
+  totalSlots: number;
+  producedPosts: number;
+  approvedPosts: number;
+  excellentPosts: number;
+  days: JdDailySheetStat[];
+}
+
+export interface JdScheduleInfo {
+  anchorDate: string;
+  effectiveAnchorDate: string;
+  nodes: JdCycleNodeSummary[];
+}
+
+export interface JdSkillClusterOption {
+  key: string;
+  label: string;
+  total: number;
+  pending: number;
+}
+
+export interface JdSkuPoolListResponse {
+  items: JdSkuPoolItem[];
+  summary: {
+    totalSkus: number;
+    collectedSkus: number;
+    pendingCollectSkus?: number;
+    failedCollectSkus?: number;
+    producedSkus: number;
+    partialSkus?: number;
+    fullSkus?: number;
+    riskOrRejectedSkus?: number;
+    totalSlots: number;
+    producedPosts: number;
+    approvedPosts: number;
+    excellentPosts: number;
+    pendingAuditPosts?: number;
+  };
+  categories: {
+    catL1: string[];
+    catL2: string[];
+    catL3: string[];
+  };
+  categoryCounts?: {
+    catL1?: Record<string, number>;
+    catL2?: Record<string, number>;
+    catL3?: Record<string, number>;
+    maxCount?: Record<string, number>;
+  };
+  skillClusters?: JdSkillClusterOption[];
+  schedule?: JdScheduleInfo;
+}
+
+export interface JdCollectJobStatus {
+  jobId: string;
+  running: boolean;
+  scopeLabel: string;
+  concurrency?: number;
+  maxAttempts?: number;
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  firstPass?: number;
+  retriedPass?: number;
+  totalRetries?: number;
+  rateLimitedCount?: number;
+  elapsedMs?: number;
+  throughputPerMin?: number;
+  currentSkus: string[];
+  startedAt: number;
+  finishedAt: number;
+  stopReason?: string;
+  failures?: Array<{ id: number; skuId: string; error: string }>;
+}
+
+export interface JdSkuPoolDetailResponse {
+  item: JdSkuPoolItem;
+  prevId: number;
+  nextId: number;
+  position: number;
+  total: number;
+}
+
+export interface JdSkuImportPreviewRow {
+  rowNo: number;
+  skuId: string;
+  skuName: string;
+  catL1: string;
+  catL2: string;
+  catL3: string;
+  rawMaxCount: number;
+  maxCount: number;
+  action: 'create' | 'update';
+  clamped: boolean;
+  forbiddenRisk?: string;
+}
+
+export interface JdSkuImportPreviewResponse {
+  dryRun: true;
+  assignDate?: string;
+  sourceSheet?: string;
+  nodeKey?: string;
+  nodeIndex?: number;
+  nodeLabel?: string;
+  nodeRange?: string;
+  dayInNode?: number;
+  totalRows: number;
+  willCreate: number;
+  willUpdate: number;
+  skipped: number;
+  clampedCount: number;
+  riskCount: number;
+  totalSlots: number;
+  preview: JdSkuImportPreviewRow[];
+}
+
+export interface JdSkuImportCommitResponse {
+  created: number;
+  updated: number;
+  skipped: number;
+  total: number;
+  clampedCount?: number;
+  riskCount?: number;
+  totalSlots?: number;
+  assignDate?: string;
+  sourceSheet?: string;
+  nodeKey?: string;
+  nodeIndex?: number;
+  nodeLabel?: string;
+  nodeRange?: string;
+  dayInNode?: number;
+}
+
+export interface JdWanbangProbeResult {
+  ok: boolean;
+  source: string;
+  testedSku: string;
+  collectedTitle: string;
+  brand: string;
+  price: number;
+  mainImageCount: number;
+  propsCount: number;
+  collectSource: string;
+}
+
+export interface JdWanbangStatus {
+  configured: boolean;
+  source: string;
+  maskedKey: string;
+  maskedSecret: string;
+  updatedBy?: string;
+  updatedAt?: number;
+}
+
+export interface JdAiSkillSummary {
+  id: number;
+  skillCode: string;
+  name: string;
+  description: string;
+  scopeType: string;
+  bizScope: string;
+}
+
+export interface JdAiStatusInfo {
+  aiEnabled: boolean;
+  chatModel: string;
+  chatReady: boolean;
+  imageModel: string;
+  imageReady: boolean;
+  imageRatio: string;
+  imageResolution: string;
+  imageQuality: string;
+  engineMode: 'builtin_sop_planner' | 'skill_ready';
+  engineLabel: string;
+  skills: JdAiSkillSummary[];
+}
+
+export interface JdAiDraftResult {
+  title?: string;
+  bodyText?: string;
+  overlayTags?: string[];
+  imagePrompts?: string[];
+  complianceNote?: string;
+  rawContent?: string;
+  model?: string;
+  durationMs?: number;
+}
+
+export interface JdAiTaskResult {
+  taskId: string;
+  status: string;
+  progress?: string;
+  resultUrls?: string[];
+  resultText?: string;
+  errorMsg?: string;
+  modelId?: string;
 }
 
 export interface JdSummary {
@@ -976,6 +1270,9 @@ export interface WorkplaceBusinessStats {
   jdGraphicTotal: number;
   jdGraphicPendingAudit: number;
   jdGraphicOnline: number;
+  jdGraphicSkuImported?: number;
+  jdGraphicSkuSucceeded?: number;
+  jdGraphicSkuFailed?: number;
   jdVideoTotal: number;
   jdVideoPendingAudit: number;
   jdVideoOnline: number;
@@ -991,7 +1288,15 @@ export interface BizRuleConfig {
   minPublishChapters: number;
   requireCoverOnPublish: boolean;
   minImageCount: number;
+  maxImageCount?: number;
+  minTitleWords?: number;
+  maxTitleWords?: number;
   minBodyWords: number;
+  maxBodyWords?: number;
+  maxPostsPerSku?: number;
+  forbidTitleSpaceBreak?: boolean;
+  requireBodyPunctuation?: boolean;
+  enableCrossWordScan?: boolean;
   minDurationSec: number;
   maxDurationSec: number;
   requireSkuId: boolean;
@@ -1110,6 +1415,16 @@ export interface BizBucketStat {
   count: number;
 }
 
+export interface JdSkuDailyStat {
+  assignDate: string;
+  sourceSheet: string;
+  imported: number;
+  succeeded: number;
+  failed: number;
+  pending: number;
+  successRate: number;
+}
+
 export interface BizDashboardAnalytics {
   bizLine: string;
   total: number;
@@ -1120,6 +1435,11 @@ export interface BizDashboardAnalytics {
   extraCount: number;
   passRate: number;
   supplierCount: number;
+  skuPoolTotal?: number;
+  skuPoolSucceeded?: number;
+  skuPoolFailed?: number;
+  skuPoolPending?: number;
+  skuDailyStats?: JdSkuDailyStat[];
   buckets: BizBucketStat[];
   suppliers: BizSupplierStat[];
   creators: BizCreatorStat[];

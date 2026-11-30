@@ -325,7 +325,7 @@ func (u *User) HydrateDeptAndScopes() {
 }
 
 func (u *User) HasProject(projectKey string) bool {
-	if u == nil {
+	if u == nil || u.Role == "c_user" {
 		return false
 	}
 	if u.Role == "admin" {
@@ -892,8 +892,10 @@ type QuarkSummary struct {
 	AuthRevoked       int `json:"authRevoked"`
 	Year2025Count     int `json:"year2025Count"`
 	HighValueCount    int `json:"highValueCount"`
+	DouyinTotal       int `json:"douyinTotal"`
 	DouyinSuccess     int `json:"douyinSuccess"`
 	DouyinFailed      int `json:"douyinFailed"`
+	XhsTotal          int `json:"xhsTotal"`
 	XhsSuccess        int `json:"xhsSuccess"`
 	XhsFailed         int `json:"xhsFailed"`
 	PendingAuditCount int `json:"pendingAuditCount"`
@@ -952,6 +954,14 @@ type JdContentItem struct {
 	TotalSize       int64         `json:"totalSize"`
 	DurationSec     int           `json:"durationSec"`
 	AspectRatio     string        `json:"aspectRatio"`
+	SlotIndex       int           `json:"slotIndex"`    // 1..5，同 SKU 成片画廊槽位序号
+	DirectionTag    string        `json:"directionTag"` // 差异化创作方向短标签
+	QualityGrade    string        `json:"qualityGrade"` // excellent | normal | low_quality | rejected
+	CatL1           string        `json:"catL1"`
+	CatL2           string        `json:"catL2"`
+	CatL3           string        `json:"catL3"`
+	SkuPoolID       int64         `json:"skuPoolId"`  // 精确关联 jd_sku_pool 主键，隔离不同日期同 SKU 成片
+	AssignDate      string        `json:"assignDate"` // YYYY-MM-DD 归属日期表
 	UploaderID      int64         `json:"uploaderId"`
 	UploaderName    string        `json:"uploaderName"`
 	OrgID           int64         `json:"orgId"`
@@ -964,6 +974,105 @@ type JdContentItem struct {
 	OnlineContentID string        `json:"onlineContentId"`
 	CreatedAt       int64         `json:"createdAt"`
 	UpdatedAt       int64         `json:"updatedAt"`
+}
+
+// JdDirectionSlot 单条 SKU 最多 5 条差异化选题方向规划（遵循 SOP 防雷同原则）
+type JdDirectionSlot struct {
+	SlotIndex       int    `json:"slotIndex"`       // 1..5
+	DirectionTag    string `json:"directionTag"`    // 短标签（4~8字）
+	TitleSuggestion string `json:"titleSuggestion"` // 推荐合规标题（12~20字）
+	ScenePlan       string `json:"scenePlan"`       // 场景光影与出镜构图方案
+	SellingPoints   string `json:"sellingPoints"`   // 核心实测卖点与锚点参数提示
+	ComplianceTip   string `json:"complianceTip"`   // 类目/品牌避坑提示
+}
+
+// JdSkuPoolItem 京东图文 SKU 商品采集池与画廊聚合视图
+type JdSkuPoolItem struct {
+	ID             int64                        `json:"id"`
+	SkuID          string                       `json:"skuId"`
+	SkuName        string                       `json:"skuName"`
+	CatL1             string `json:"catL1"`
+	CatL2             string `json:"catL2"`
+	CatL3             string `json:"catL3"`
+	SkillCluster      string `json:"skillCluster,omitempty"`
+	SkillClusterLabel string `json:"skillClusterLabel,omitempty"`
+	MaxCount          int    `json:"maxCount"` // 1..5
+	AssignDate     string                       `json:"assignDate"` // YYYY-MM-DD（每个表属于一天）
+	SourceSheet    string                       `json:"sourceSheet"`
+	NodeKey        string                       `json:"nodeKey"`   // 如 2026-11-30_2026-12-02
+	NodeIndex      int                          `json:"nodeIndex"` // 第 N 个三天节点（从 1 开始）
+	NodeLabel      string                       `json:"nodeLabel"` // 如 第 1 节点
+	NodeRange      string                       `json:"nodeRange"` // 如 11.30 - 12.02
+	DayInNode      int                          `json:"dayInNode"` // 1 | 2 | 3（节点内第几天 D1/D2/D3）
+	CollectedTitle string                       `json:"collectedTitle"`
+	ProductURL     string                       `json:"productUrl"`
+	CoverURL       string                       `json:"coverUrl"`
+	Price          float64                      `json:"price"`
+	Brand          string                       `json:"brand"`
+	ShopName       string                       `json:"shopName"`
+	MainImages     []string                     `json:"mainImages"`
+	SkuImages      []string                     `json:"skuImages"`
+	DetailImages   []string                     `json:"detailImages"`
+	Props          map[string]string            `json:"props"`
+	SkuSpecs       map[string]map[string]string `json:"skuSpecs,omitempty"`
+	Directions     []JdDirectionSlot            `json:"directions"`
+	CollectStatus  string                       `json:"collectStatus"` // pending | success | failed | manual
+	CollectSource  string                       `json:"collectSource"`
+	CollectError   string                       `json:"collectError"`
+	CollectedAt    int64                        `json:"collectedAt"`
+	OrgID          int64                        `json:"orgId"`
+	OrgName        string                       `json:"orgName"`
+	CreatorID      int64                        `json:"creatorId"`
+	CreatorName    string                       `json:"creatorName"`
+	CreatedAt      int64                        `json:"createdAt"`
+	UpdatedAt      int64                        `json:"updatedAt"`
+	// 聚合统计字段（查询列表时填充）
+	ProducedCount  int             `json:"producedCount"`
+	ApprovedCount  int             `json:"approvedCount"`
+	ExcellentCount int             `json:"excellentCount"`
+	PendingCount   int             `json:"pendingCount"`
+	RejectedCount  int             `json:"rejectedCount"`
+	ForbiddenRisk  string          `json:"forbiddenRisk,omitempty"`
+	Items          []JdContentItem `json:"items"`
+}
+
+// JdSkillClusterOption 京东图文技能训练簇筛选与统计项
+type JdSkillClusterOption struct {
+	Key     string `json:"key"`
+	Label   string `json:"label"`
+	Total   int    `json:"total"`
+	Pending int    `json:"pending"`
+}
+
+// JdDailySheetStat 三天节点内单天分配表进度汇总（每个表属于一天）
+type JdDailySheetStat struct {
+	Date           string `json:"date"`
+	DayInNode      int    `json:"dayInNode"` // 1 | 2 | 3
+	HasSheet       bool   `json:"hasSheet"`
+	SourceSheet    string `json:"sourceSheet,omitempty"`
+	TotalSkus      int    `json:"totalSkus"`
+	CollectedSkus  int    `json:"collectedSkus"`
+	TotalSlots     int    `json:"totalSlots"`
+	ProducedPosts  int    `json:"producedPosts"`
+	ApprovedPosts  int    `json:"approvedPosts"`
+	ExcellentPosts int    `json:"excellentPosts"`
+}
+
+// JdCycleNodeSummary 每三天一个交付节点汇总
+type JdCycleNodeSummary struct {
+	NodeKey        string             `json:"nodeKey"`
+	NodeIndex      int                `json:"nodeIndex"`
+	Label          string             `json:"label"`
+	StartDate      string             `json:"startDate"`
+	EndDate        string             `json:"endDate"`
+	ImportedDays   int                `json:"importedDays"`
+	TotalSkus      int                `json:"totalSkus"`
+	CollectedSkus  int                `json:"collectedSkus"`
+	TotalSlots     int                `json:"totalSlots"`
+	ProducedPosts  int                `json:"producedPosts"`
+	ApprovedPosts  int                `json:"approvedPosts"`
+	ExcellentPosts int                `json:"excellentPosts"`
+	Days           []JdDailySheetStat `json:"days"`
 }
 
 type JdSummary struct {
@@ -1262,6 +1371,9 @@ type WorkplaceBusinessStats struct {
 	JdGraphicTotal        int `json:"jdGraphicTotal"`
 	JdGraphicPendingAudit int `json:"jdGraphicPendingAudit"`
 	JdGraphicOnline       int `json:"jdGraphicOnline"`
+	JdGraphicSkuImported  int `json:"jdGraphicSkuImported"`
+	JdGraphicSkuSucceeded int `json:"jdGraphicSkuSucceeded"`
+	JdGraphicSkuFailed    int `json:"jdGraphicSkuFailed"`
 	JdVideoTotal          int `json:"jdVideoTotal"`
 	JdVideoPendingAudit   int `json:"jdVideoPendingAudit"`
 	JdVideoOnline         int `json:"jdVideoOnline"`
@@ -1318,19 +1430,27 @@ type BizOperationLog struct {
 }
 
 type BizRuleConfig struct {
-	BizLine               string `json:"bizLine"`
-	MinChapterWords       int    `json:"minChapterWords"`
-	MinPublishChapters    int    `json:"minPublishChapters"`
-	RequireCoverOnPublish bool   `json:"requireCoverOnPublish"`
-	MinImageCount         int    `json:"minImageCount"`
-	MinBodyWords          int    `json:"minBodyWords"`
-	MinDurationSec        int    `json:"minDurationSec"`
-	MaxDurationSec        int    `json:"maxDurationSec"`
-	RequireSkuId          bool   `json:"requireSkuId"`
-	EnableDatabankDedup   bool   `json:"enableDatabankDedup"`
-	ForbiddenWords        string `json:"forbiddenWords"`
-	UpdatedBy             string `json:"updatedBy"`
-	UpdatedAt             int64  `json:"updatedAt"`
+	BizLine                string `json:"bizLine"`
+	MinChapterWords        int    `json:"minChapterWords"`
+	MinPublishChapters     int    `json:"minPublishChapters"`
+	RequireCoverOnPublish  bool   `json:"requireCoverOnPublish"`
+	MinImageCount          int    `json:"minImageCount"`
+	MaxImageCount          int    `json:"maxImageCount"`
+	MinTitleWords          int    `json:"minTitleWords"`
+	MaxTitleWords          int    `json:"maxTitleWords"`
+	MinBodyWords           int    `json:"minBodyWords"`
+	MaxBodyWords           int    `json:"maxBodyWords"`
+	MaxPostsPerSku         int    `json:"maxPostsPerSku"`
+	ForbidTitleSpaceBreak  bool   `json:"forbidTitleSpaceBreak"`
+	RequireBodyPunctuation bool   `json:"requireBodyPunctuation"`
+	EnableCrossWordScan    bool   `json:"enableCrossWordScan"`
+	MinDurationSec         int    `json:"minDurationSec"`
+	MaxDurationSec         int    `json:"maxDurationSec"`
+	RequireSkuId           bool   `json:"requireSkuId"`
+	EnableDatabankDedup    bool   `json:"enableDatabankDedup"`
+	ForbiddenWords         string `json:"forbiddenWords"`
+	UpdatedBy              string `json:"updatedBy"`
+	UpdatedAt              int64  `json:"updatedAt"`
 }
 
 // ProjectAiMediaConfig 单个业务子项目默认绑定的 AI 模型与图像/视频输出规格
@@ -1487,19 +1607,34 @@ type BizBucketStat struct {
 	Count int    `json:"count"`
 }
 
+type JdSkuDailyStat struct {
+	AssignDate  string  `json:"assignDate"`
+	SourceSheet string  `json:"sourceSheet"`
+	Imported    int     `json:"imported"`
+	Succeeded   int     `json:"succeeded"`
+	Failed      int     `json:"failed"`
+	Pending     int     `json:"pending"`
+	SuccessRate float64 `json:"successRate"`
+}
+
 type BizDashboardAnalytics struct {
-	BizLine       string            `json:"bizLine"`
-	Total         int               `json:"total"`
-	Pending       int               `json:"pending"`
-	Approved      int               `json:"approved"`
-	Rejected      int               `json:"rejected"`
-	Online        int               `json:"online"`
-	ExtraCount    int               `json:"extraCount"` // 小说章节总数 / 京东含素材内容数
-	PassRate      float64           `json:"passRate"`
-	SupplierCount int               `json:"supplierCount"`
-	Buckets       []BizBucketStat   `json:"buckets"`
-	Suppliers     []BizSupplierStat `json:"suppliers"`
-	Creators      []BizCreatorStat  `json:"creators"`
+	BizLine          string            `json:"bizLine"`
+	Total            int               `json:"total"`
+	Pending          int               `json:"pending"`
+	Approved         int               `json:"approved"`
+	Rejected         int               `json:"rejected"`
+	Online           int               `json:"online"`
+	ExtraCount       int               `json:"extraCount"` // 小说章节总数 / 京东含素材内容数
+	PassRate         float64           `json:"passRate"`
+	SupplierCount    int               `json:"supplierCount"`
+	SkuPoolTotal     int               `json:"skuPoolTotal"`
+	SkuPoolSucceeded int               `json:"skuPoolSucceeded"`
+	SkuPoolFailed    int               `json:"skuPoolFailed"`
+	SkuPoolPending   int               `json:"skuPoolPending"`
+	SkuDailyStats    []JdSkuDailyStat  `json:"skuDailyStats"`
+	Buckets          []BizBucketStat   `json:"buckets"`
+	Suppliers        []BizSupplierStat `json:"suppliers"`
+	Creators         []BizCreatorStat  `json:"creators"`
 }
 
 // ==================== 7. 超级管理员：全平台供应商统计总览 ====================

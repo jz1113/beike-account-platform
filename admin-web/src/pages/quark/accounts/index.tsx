@@ -821,6 +821,7 @@ const QuarkAccountsPage: React.FC = () => {
   };
 
   const showTrackCounts =
+    !groupFilter &&
     !customerLevel &&
     !appliedKeyword &&
     !platform &&

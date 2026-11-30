@@ -38,7 +38,7 @@ func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, media
 	if rules.RequireSkuId && strings.TrimSpace(item.SkuID) == "" {
 		return "业务规则要求必须绑定京东商品 SKU 编号"
 	}
-	if hit := store.CheckForbiddenWords(rules.ForbiddenWords, item.Title, item.BodyText, item.ProductName); hit != "" {
+	if hit := store.CheckForbiddenWordsWithCrossScan(rules.ForbiddenWords, rules.EnableCrossWordScan, item.Title, item.BodyText); hit != "" {
 		return fmt.Sprintf("内容标题或正文命中违禁词规则：「%s」", hit)
 	}
 	if checkDatabank && rules.EnableDatabankDedup {
@@ -51,11 +51,37 @@ func (s *Server) validateJdRules(bizLine string, item model.JdContentItem, media
 		}
 	}
 	if bizLine == "jd_graphic" {
-		if rules.MinBodyWords > 0 && len([]rune(strings.TrimSpace(item.BodyText))) < rules.MinBodyWords {
-			return fmt.Sprintf("业务规则要求种草正文不少于 %d 字", rules.MinBodyWords)
+		titleLen := store.CountJdCopyWords(item.Title)
+		if rules.MinTitleWords > 0 && titleLen < rules.MinTitleWords {
+			return fmt.Sprintf("业务规则要求标题不少于 %d 字（当前 %d 字）", rules.MinTitleWords, titleLen)
+		}
+		if rules.MaxTitleWords > 0 && titleLen > rules.MaxTitleWords {
+			return fmt.Sprintf("业务规则要求标题不超过 %d 字（当前 %d 字）", rules.MaxTitleWords, titleLen)
+		}
+		if rules.ForbidTitleSpaceBreak && store.HasChineseSpaceBreak(item.Title) {
+			return "标题禁止使用空格充当断句（请使用中文标点或“｜”，或合成通顺单句）"
+		}
+		bodyTrimmed := strings.TrimSpace(item.BodyText)
+		bodyLen := store.CountJdCopyWords(bodyTrimmed)
+		if rules.MinBodyWords > 0 && bodyLen < rules.MinBodyWords {
+			return fmt.Sprintf("业务规则要求种草正文不少于 %d 字（当前 %d 字）", rules.MinBodyWords, bodyLen)
+		}
+		if rules.MaxBodyWords > 0 && bodyLen > rules.MaxBodyWords {
+			return fmt.Sprintf("业务规则要求种草正文不超过 %d 字（当前 %d 字）", rules.MaxBodyWords, bodyLen)
+		}
+		if rules.RequireBodyPunctuation && bodyTrimmed != "" && !store.HasChinesePunctuation(bodyTrimmed) {
+			return "种草正文必须包含规范标点符号（无标点直接判低质）"
 		}
 		if checkMedia && rules.MinImageCount > 0 && mediaCount < rules.MinImageCount {
 			return fmt.Sprintf("业务规则要求至少上传 %d 张实拍图素材", rules.MinImageCount)
+		}
+		if checkMedia && rules.MaxImageCount > 0 && mediaCount > rules.MaxImageCount {
+			return fmt.Sprintf("业务规则要求实拍图素材不超过 %d 张（当前 %d 张）", rules.MaxImageCount, mediaCount)
+		}
+		if rules.MaxPostsPerSku > 0 && strings.TrimSpace(item.SkuID) != "" {
+			if cnt, cErr := s.store.CountJdActivePostsBySku("graphic", item.OrgID, item.SkuID, item.ID); cErr == nil && cnt >= rules.MaxPostsPerSku {
+				return fmt.Sprintf("同一京东 SKU 最多生成 %d 篇种草内容（当前已存在 %d 篇）", rules.MaxPostsPerSku, cnt)
+			}
 		}
 	}
 	if bizLine == "jd_video" {
@@ -227,6 +253,8 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		durationSec, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("durationSec")))
+		slotIndex, _ := strconv.Atoi(strings.TrimSpace(r.FormValue("slotIndex")))
+		skuPoolID, _ := strconv.ParseInt(strings.TrimSpace(r.FormValue("skuPoolId")), 10, 64)
 		item := model.JdContentItem{
 			ID:              id,
 			BizType:         bizType,
@@ -239,6 +267,13 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 			BodyText:        r.FormValue("bodyText"),
 			DurationSec:     durationSec,
 			AspectRatio:     strings.TrimSpace(r.FormValue("aspectRatio")),
+			SlotIndex:       slotIndex,
+			DirectionTag:    strings.TrimSpace(r.FormValue("directionTag")),
+			CatL1:           strings.TrimSpace(r.FormValue("catL1")),
+			CatL2:           strings.TrimSpace(r.FormValue("catL2")),
+			CatL3:           strings.TrimSpace(r.FormValue("catL3")),
+			SkuPoolID:       skuPoolID,
+			AssignDate:      strings.TrimSpace(r.FormValue("assignDate")),
 			OnlineContentID: strings.TrimSpace(r.FormValue("onlineContentId")),
 			UploaderID:      uid,
 			UploaderName:    uploaderName,
@@ -390,8 +425,9 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Status string `json:"status"`
-		Note   string `json:"note"`
+		Status       string `json:"status"`
+		QualityGrade string `json:"qualityGrade"`
+		Note         string `json:"note"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
@@ -402,13 +438,20 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "外部供应商无权执行质检审核")
 		return
 	}
-	if req.Status == "pending" {
+	effectiveStatus := req.Status
+	switch strings.ToLower(strings.TrimSpace(req.QualityGrade)) {
+	case "excellent", "normal":
+		effectiveStatus = "approved"
+	case "low_quality", "rejected":
+		effectiveStatus = "rejected"
+	}
+	if effectiveStatus == "pending" {
 		if cur, _ := s.store.GetJdContent(id); cur != nil && cur.PublishedOnline {
 			writeErr(w, http.StatusBadRequest, "已外投上线的内容请先取消外投后再撤回质检")
 			return
 		}
 	}
-	if _, err := s.store.AuditJdContents(bizType, []int64{id}, req.Status, req.Note, auditorName); err != nil {
+	if _, err := s.store.AuditJdContentsWithGrade(bizType, []int64{id}, effectiveStatus, req.QualityGrade, req.Note, auditorName); err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -420,8 +463,8 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 		targetOrgName = updated.OrgName
 		targetTitle = updated.Title
 	}
-	s.store.RecordBizLog(bizLine, targetOrgID, targetOrgName, uid, auditorName, "质检审核", targetTitle, fmt.Sprintf("结论=%s %s", req.Status, req.Note))
-	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, []string{strconv.FormatInt(id, 10)}, req.Status == "approved")
+	s.store.RecordBizLog(bizLine, targetOrgID, targetOrgName, uid, auditorName, "质检审核", targetTitle, fmt.Sprintf("结论=%s(%s) %s", effectiveStatus, req.QualityGrade, req.Note))
+	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, []string{strconv.FormatInt(id, 10)}, effectiveStatus == "approved")
 	writeOK(w, updated)
 }
 
@@ -432,9 +475,10 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 	bizType := r.PathValue("bizType")
 	bizLine, _ := jdBizLineForType(bizType)
 	var req struct {
-		IDs    []int64 `json:"ids"`
-		Status string  `json:"status"`
-		Note   string  `json:"note"`
+		IDs          []int64 `json:"ids"`
+		Status       string  `json:"status"`
+		QualityGrade string  `json:"qualityGrade"`
+		Note         string  `json:"note"`
 	}
 	if err := decodeJSON(r, &req); err != nil || len(req.IDs) == 0 {
 		writeErr(w, http.StatusBadRequest, "请先勾选需要批量质检的内容")
@@ -450,6 +494,14 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	effectiveStatus := req.Status
+	switch strings.ToLower(strings.TrimSpace(req.QualityGrade)) {
+	case "excellent", "normal":
+		effectiveStatus = "approved"
+	case "low_quality", "rejected":
+		effectiveStatus = "rejected"
+	}
+
 	// 逐条加载稿件：去重、剔除不属于当前京东业务类型的 ID，并为后续审计日志保留质检前快照
 	seen := make(map[int64]bool, len(req.IDs))
 	validIDs := make([]int64, 0, len(req.IDs))
@@ -463,7 +515,7 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 		if cur == nil || cur.BizType != bizType {
 			continue
 		}
-		if req.Status == "pending" && cur.PublishedOnline {
+		if effectiveStatus == "pending" && cur.PublishedOnline {
 			writeErr(w, http.StatusBadRequest, "已外投上线的内容请先取消外投后再撤回质检")
 			return
 		}
@@ -475,7 +527,7 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	count, err := s.store.AuditJdContents(bizType, validIDs, req.Status, req.Note, auditorName)
+	count, err := s.store.AuditJdContentsWithGrade(bizType, validIDs, effectiveStatus, req.QualityGrade, req.Note, auditorName)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
@@ -485,15 +537,15 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 	changedRecordIDs := make([]string, 0, len(validIDs))
 	for _, id := range validIDs {
 		prev := before[id]
-		if prev.AuditStatus == req.Status {
+		if prev.AuditStatus == effectiveStatus {
 			continue
 		}
 		changedRecordIDs = append(changedRecordIDs, strconv.FormatInt(id, 10))
 		s.store.RecordBizLog(bizLine, prev.OrgID, prev.OrgName, uid, auditorName, "批量质检", prev.Title,
-			fmt.Sprintf("稿件ID=%d, %s -> %s %s", id, prev.AuditStatus, req.Status, req.Note))
+			fmt.Sprintf("稿件ID=%d, %s -> %s %s", id, prev.AuditStatus, effectiveStatus, req.Note))
 	}
-	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, changedRecordIDs, req.Status == "approved")
-	s.store.RecordBizLog(bizLine, 0, "", uid, auditorName, "批量质检", fmt.Sprintf("%d 条内容", count), fmt.Sprintf("结论=%s %s", req.Status, req.Note))
+	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, changedRecordIDs, effectiveStatus == "approved")
+	s.store.RecordBizLog(bizLine, 0, "", uid, auditorName, "批量质检", fmt.Sprintf("%d 条内容", count), fmt.Sprintf("结论=%s %s", effectiveStatus, req.Note))
 	writeOK(w, map[string]int{"updated": count})
 }
 

@@ -1,5 +1,8 @@
 import {
   CloudUploadOutlined,
+  CopyOutlined,
+  DownloadOutlined,
+  FileMarkdownOutlined,
   FolderOpenOutlined,
   PlusOutlined,
   SearchOutlined,
@@ -39,9 +42,13 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
+import {
+  type DocViewMode,
+  MarkdownDocViewer,
+} from '@/components/MarkdownDocViewer';
 import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
-import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import { aiCenterApi } from '@/services/manage/aiCenter';
+import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import type { CenterMaterial } from '@/services/manage/types';
 import {
   AiScopeSelect,
@@ -49,7 +56,7 @@ import {
   useAiCenterScope,
 } from '../components/useAiCenterScope';
 
-const { Paragraph, Text } = Typography;
+const { Text } = Typography;
 
 const CATEGORY_OPTIONS = [
   'SOP作业规范',
@@ -82,6 +89,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
   const [editing, setEditing] = useState<CenterMaterial | null>(null);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<CenterMaterial | null>(null);
+  const [previewMode, setPreviewMode] = useState<DocViewMode>('preview');
 
   const watchedScopeType = Form.useWatch('scopeType', form);
 
@@ -142,7 +150,9 @@ const AiDatabaseMaterialsPage: React.FC = () => {
       render: (_, r) => (
         <div>
           <a style={{ fontWeight: 600 }} onClick={() => setPreview(r)}>
-            <FolderOpenOutlined style={{ marginRight: 6, color: 'var(--ant-blue-7)' }} />
+            <FolderOpenOutlined
+              style={{ marginRight: 6, color: 'var(--ant-blue-7)' }}
+            />
             {r.title}
           </a>
           <div style={{ marginTop: 2 }}>
@@ -310,7 +320,11 @@ const AiDatabaseMaterialsPage: React.FC = () => {
             <Input
               style={{ width: 210 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+              prefix={
+                <SearchOutlined
+                  style={{ color: 'var(--ant-color-text-secondary)' }}
+                />
+              }
               placeholder="搜索资产名称 / 编码 / 标签"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -511,26 +525,62 @@ const AiDatabaseMaterialsPage: React.FC = () => {
       </DrawerForm>
 
       <Drawer
-        title={preview?.title || 'AI 数据库资产详情'}
+        title={
+          preview ? (
+            <Space size={8}>
+              <FileMarkdownOutlined style={{ color: 'var(--ant-blue-7)' }} />
+              <span>{preview.title}</span>
+            </Space>
+          ) : (
+            'AI 数据库资产详情'
+          )
+        }
         open={Boolean(preview)}
         onClose={() => setPreview(null)}
-        size={760}
+        size={860}
         destroyOnHidden
         extra={
           preview && (
-            <Button
-              type="primary"
-              onClick={() =>
-                window.open(
-                  buildAuthedDownloadUrl(
-                    `/api/datacenter/materials/${preview.id}/download`,
-                  ),
-                  '_blank',
-                )
-              }
-            >
-              下载原始文件
-            </Button>
+            <Space size={8}>
+              {preview.content && (
+                <>
+                  <Select<DocViewMode>
+                    value={previewMode}
+                    onChange={setPreviewMode}
+                    style={{ width: 108 }}
+                    options={[
+                      { label: '排版预览', value: 'preview' },
+                      { label: '原始文本', value: 'raw' },
+                    ]}
+                  />
+                  <Button
+                    icon={<CopyOutlined />}
+                    onClick={async () => {
+                      await navigator.clipboard.writeText(
+                        preview.content || '',
+                      );
+                      message.success('已复制资产正文全文');
+                    }}
+                  >
+                    复制全文
+                  </Button>
+                </>
+              )}
+              <Button
+                type="primary"
+                icon={<DownloadOutlined />}
+                onClick={() =>
+                  window.open(
+                    buildAuthedDownloadUrl(
+                      `/api/datacenter/materials/${preview.id}/download`,
+                    ),
+                    '_blank',
+                  )
+                }
+              >
+                下载原始文件
+              </Button>
+            </Space>
           )
         }
       >
@@ -602,13 +652,15 @@ const AiDatabaseMaterialsPage: React.FC = () => {
 
             {preview.content && (
               <ProCard
-                title={`提取正文预览（已索引 ${preview.indexedChars.toLocaleString()} 字）`}
+                title={`正文排版预览（已索引 ${preview.indexedChars.toLocaleString()} 字）`}
                 variant="outlined"
                 size="small"
               >
-                <Paragraph style={{ whiteSpace: 'pre-wrap', marginBottom: 0 }}>
-                  {preview.content}
-                </Paragraph>
+                <MarkdownDocViewer
+                  content={preview.content}
+                  filePath={preview.fileName || 'document.md'}
+                  viewMode={previewMode}
+                />
               </ProCard>
             )}
           </Flex>

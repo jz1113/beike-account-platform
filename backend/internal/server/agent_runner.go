@@ -57,7 +57,7 @@ func skillMatchesProjectContext(sk model.CenterSkill, projectKey string) bool {
 		return true
 	}
 	if projectKey == "" || projectKey == "global" {
-		return true
+		return false
 	}
 	for _, pk := range sk.ProjectKeys {
 		if pk == projectKey {
@@ -131,6 +131,10 @@ func tokenizeSearchQueryForAgent(q string) []string {
 
 func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
+	if claims == nil || claims.Role == "c_user" {
+		writeErr(w, http.StatusForbidden, "仅平台内部成员可调用该 Agent 能力")
+		return
+	}
 	var req agentRunRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "请求参数格式错误")
@@ -146,6 +150,12 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	allSkills, err := s.store.ListCenterSkills()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "加载可用 Skill 失败")
+		return
+	}
+
 	allowedProjs := userAllowedProjects(claims)
 	projectKey := strings.TrimSpace(req.ProjectKey)
 	if projectKey != "" && projectKey != "global" {
@@ -153,7 +163,44 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			writeErr(w, http.StatusForbidden, "无权切换至未授权业务项目上下文")
 			return
 		}
-	} else if claims.Role != "admin" && len(allowedProjs) > 0 && projectKey == "" {
+	}
+
+	var explicitSkill *model.CenterSkill
+	if req.SkillID > 0 {
+		for i := range allSkills {
+			if allSkills[i].ID == req.SkillID {
+				if !canViewScopedItem(claims, allSkills[i].ScopeType, allSkills[i].ProjectKeys) {
+					writeErr(w, http.StatusForbidden, "无权访问该专属 Skill")
+					return
+				}
+				if !allSkills[i].Enabled {
+					writeErr(w, http.StatusBadRequest, "指定的 Skill 当前已停用")
+					return
+				}
+				cp := allSkills[i]
+				explicitSkill = &cp
+				break
+			}
+		}
+		if explicitSkill == nil {
+			writeErr(w, http.StatusNotFound, "指定的 Skill 不存在或无访问权限")
+			return
+		}
+		if explicitSkill.ScopeType == "project" && len(explicitSkill.ProjectKeys) > 0 {
+			if projectKey == "" {
+				projectKey = explicitSkill.ProjectKeys[0]
+			} else if !skillMatchesProjectContext(*explicitSkill, projectKey) {
+				scopeLabel := explicitSkill.BizScope
+				if scopeLabel == "" {
+					scopeLabel = strings.Join(explicitSkill.ProjectKeys, "、")
+				}
+				writeErr(w, http.StatusForbidden, fmt.Sprintf("该技能仅限「%s」项目使用，其他项目或全局上下文禁止调用", scopeLabel))
+				return
+			}
+		}
+	}
+
+	if projectKey == "" && claims.Role != "admin" && len(allowedProjs) > 0 {
 		projectKey = allowedProjs[0]
 	}
 
@@ -172,22 +219,13 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 
-	allSkills, err := s.store.ListCenterSkills()
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "加载可用 Skill 失败")
-		return
-	}
-
 	candidateSkills := make([]model.CenterSkill, 0)
 	skillMap := make(map[string]model.CenterSkill)
-	var explicitSkill *model.CenterSkill
 	for _, sk := range allSkills {
 		if !canViewScopedItem(claims, sk.ScopeType, sk.ProjectKeys) {
 			continue
 		}
-		if req.SkillID > 0 && sk.ID == req.SkillID {
-			cp := sk
-			explicitSkill = &cp
+		if explicitSkill != nil && sk.ID == explicitSkill.ID {
 			candidateSkills = append(candidateSkills, sk)
 			skillMap[sk.SkillCode] = sk
 			continue
@@ -203,11 +241,6 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		}
 		candidateSkills = append(candidateSkills, sk)
 		skillMap[sk.SkillCode] = sk
-	}
-
-	if req.SkillID > 0 && explicitSkill == nil {
-		writeErr(w, http.StatusNotFound, "指定的 Skill 不存在或无访问权限")
-		return
 	}
 
 	resp := agentRunResponse{
@@ -305,7 +338,11 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 	execRunSkillScript := func(skillCode, scriptPath string, args []string) string {
 		start := time.Now()
 		sk, ok := skillMap[skillCode]
-		if !ok || sk.StorageDir == "" {
+		storageDir := ""
+		if ok {
+			storageDir = s.resolveSkillStorageDir(sk)
+		}
+		if !ok || storageDir == "" {
 			msg := "技能不存在或未落盘脚本目录"
 			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 			return msg
@@ -328,8 +365,8 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: "run_skill_script", Input: scriptPath, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 			return msg
 		}
-		target := filepath.Join(sk.StorageDir, filepath.FromSlash(cleanRel))
-		if !strings.HasPrefix(target, sk.StorageDir) {
+		target := filepath.Join(storageDir, filepath.FromSlash(cleanRel))
+		if !strings.HasPrefix(target, storageDir) {
 			return "禁止越界执行"
 		}
 		if _, stErr := os.Stat(target); stErr != nil {
@@ -364,7 +401,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			extraEnv = append(extraEnv, "NODE_PATH="+filepath.Join(sk.EnvDir, "node", "node_modules"))
 		}
 		cmdArgs := append([]string{target}, args...)
-		out, rErr := runToolCmd(ctx, sk.StorageDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
+		out, rErr := runToolCmd(ctx, storageDir, s.buildIsolatedCmdEnv(extraEnv...), binPath, cmdArgs...)
 		okRun := rErr == nil
 		if rErr != nil && out == "" {
 			out = rErr.Error()

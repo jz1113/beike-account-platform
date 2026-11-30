@@ -85,14 +85,11 @@ func (s *Server) parseQuarkAuthFilter(r *http.Request) store.QuarkAuthFilter {
 }
 
 func (s *Server) handleQuarkSummary(w http.ResponseWriter, r *http.Request) {
-	_, actorOrgID, _, _, global := s.currentActor(r)
-	orgScope := int64(0)
-	if !global {
-		orgScope = actorOrgID
-	} else if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
-		orgScope = qOrg
-	}
-	sum, err := s.store.GetQuarkSummaryScoped(orgScope)
+	f := s.parseQuarkAuthFilter(r)
+	f.ChannelResult = ""
+	f.Page = 0
+	f.Limit = 0
+	sum, err := s.store.GetQuarkSummaryFiltered(f)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "统计夸克授权数据失败")
 		return

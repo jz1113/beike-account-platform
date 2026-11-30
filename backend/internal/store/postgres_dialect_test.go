@@ -49,7 +49,7 @@ func TestPostgresSchemaStaticCheck(t *testing.T) {
 	}
 	for _, tbl := range []string{
 		"users", "books", "chapters", "quark_orgs", "quark_accounts",
-		"quark_dedup_keys", "quark_authorizations", "jd_contents", "biz_operation_logs",
+		"quark_dedup_keys", "quark_authorizations", "jd_contents", "jd_sku_pool", "biz_operation_logs",
 		"biz_project_registry", "biz_import_templates", "biz_databank_batches", "biz_databank_items", "biz_databank_keys", "platform_pull_configs",
 	} {
 		if !strings.Contains(postgresSchemaSQL, "CREATE TABLE IF NOT EXISTS "+tbl+" ") {
@@ -189,6 +189,9 @@ func TestProductionSeedAndDashboardAnalyticsCompatibility(t *testing.T) {
 	}
 	if _, mErr := st.GetBizDashboardAnalytics("meituan_novel", 0); mErr != nil {
 		t.Fatalf("GetBizDashboardAnalytics(meituan_novel) 执行失败: %v", mErr)
+	}
+	if _, jErr := st.GetBizDashboardAnalytics("jd_graphic", 0); jErr != nil {
+		t.Fatalf("GetBizDashboardAnalytics(jd_graphic) 执行失败: %v", jErr)
 	}
 }
 

@@ -19,6 +19,7 @@ import {
   AvatarDropdown,
   BrandLogo,
   ErrorBoundary,
+  ManageHeaderBrand,
   OfflineBanner,
   WorkspaceTabs,
 } from '@/components';
@@ -361,6 +362,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
   return {
     menu: {
       locale: false,
+      collapsedWidth: 64,
     },
     token: shellLayoutToken,
     breadcrumbRender: () => [],
@@ -421,7 +423,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
           style={{
             display: 'flex',
             flexDirection: 'column',
-            gap: 2,
+            gap: collapsed ? 4 : 3,
           }}
         >
           {!collapsed && <div className="beike-nav-heading">创作空间</div>}
@@ -447,10 +449,11 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
                   alignItems: 'center',
                   justifyContent: collapsed ? 'center' : 'flex-start',
                   gap: 11,
-                  width: '100%',
-                  height: 'var(--shell-nav-h, 39px)',
+                  width: collapsed ? 40 : '100%',
+                  height: collapsed ? 40 : 'var(--shell-nav-h, 39px)',
+                  marginInline: collapsed ? 'auto' : undefined,
                   padding: collapsed ? '0' : '0 12px',
-                  borderRadius: 10,
+                  borderRadius: collapsed ? 12 : 10,
                   border: 'none',
                   fontSize: 'var(--shell-nav-font, 14.5px)',
                   fontWeight: 500,
@@ -515,6 +518,14 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     bgLayoutImgList: [],
     ErrorBoundary,
     menuHeaderRender: undefined,
+    headerTitleRender: (_logo, _title, headerProps) => (
+      <ManageHeaderBrand
+        title="贝壳AGI"
+        onCollapse={headerProps?.onCollapse}
+        onNavigateHome={() => history.push('/')}
+      />
+    ),
+    collapsedButtonRender: false,
     ...initialState?.settings,
     // 覆盖 Umi 插件的固定 navTheme，ProLayout 与页面在同一次渲染继承统一主题。
     navTheme: undefined,

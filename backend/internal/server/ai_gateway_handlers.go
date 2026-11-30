@@ -29,6 +29,7 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	_ = s.store.EnsureDailyReportConfigs()
 	aigateway.StartBackgroundPoller(ctx, s.store)
 	go s.runDailyReportWorker(ctx)
+	s.MaybeAutoStartJdCollectJob(ctx)
 }
 
 func (s *Server) actorNameForLog(r *http.Request) string {

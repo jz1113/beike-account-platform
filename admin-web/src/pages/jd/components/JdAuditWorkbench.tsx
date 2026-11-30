@@ -34,6 +34,7 @@ import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import { governanceApi } from '@/services/manage/governance';
 import { jdApi } from '@/services/manage/jd';
 import type { JdBizType, JdContentItem } from '@/services/manage/types';
+import { countJdCopyWords } from '../graphic/jdGraphicSopRules';
 
 const { Text } = Typography;
 
@@ -176,24 +177,66 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
       issues.push('缺少绑定京东 SKU');
     }
     const words = (rules.forbiddenWords || '')
-      .split(/[,，\n\r]+/)
+      .split(/[,，\n\r；;]+/)
       .map((w) => w.trim())
       .filter(Boolean);
-    const joined =
-      `${current.title} ${current.bodyText} ${current.productName}`.toLowerCase();
-    const hitWord = words.find((w) => joined.includes(w.toLowerCase()));
+    const titleRaw = (current.title || '').trim();
+    const bodyRaw = (current.bodyText || '').trim();
+    const joined = `${titleRaw}\n${bodyRaw}`.toLowerCase();
+    const compactJoined = rules.enableCrossWordScan
+      ? [titleRaw, bodyRaw]
+          .map((seg) => seg.toLowerCase().replace(/[^\p{Script=Han}a-z0-9]/gu, ''))
+          .join('\n')
+      : '';
+    const hitWord = words.find((w) => {
+      const lw = w.toLowerCase();
+      if (joined.includes(lw)) return true;
+      return (
+        Boolean(rules.enableCrossWordScan) &&
+        Array.from(lw).length >= 2 &&
+        compactJoined.includes(lw)
+      );
+    });
     if (hitWord) {
       issues.push(`命中违禁词「${hitWord}」`);
     }
     if (!isVideo) {
+      const titleLen = countJdCopyWords(titleRaw);
+      if (rules.minTitleWords && rules.minTitleWords > 0 && titleLen < rules.minTitleWords) {
+        issues.push(`标题不足 ${rules.minTitleWords} 字（当前 ${titleLen} 字）`);
+      }
+      if (rules.maxTitleWords && rules.maxTitleWords > 0 && titleLen > rules.maxTitleWords) {
+        issues.push(`标题超出 ${rules.maxTitleWords} 字（当前 ${titleLen} 字）`);
+      }
       if (
-        rules.minBodyWords > 0 &&
-        (current.bodyText || '').trim().length < rules.minBodyWords
+        rules.forbidTitleSpaceBreak &&
+        /\p{Script=Han}\s+\p{Script=Han}/u.test(titleRaw)
       ) {
-        issues.push(`正文不足 ${rules.minBodyWords} 字`);
+        issues.push('标题禁止用空格充当断句');
+      }
+      const bodyLen = countJdCopyWords(bodyRaw);
+      if (rules.minBodyWords > 0 && bodyLen < rules.minBodyWords) {
+        issues.push(`正文不足 ${rules.minBodyWords} 字（当前 ${bodyLen} 字）`);
+      }
+      if (rules.maxBodyWords && rules.maxBodyWords > 0 && bodyLen > rules.maxBodyWords) {
+        issues.push(`正文超出 ${rules.maxBodyWords} 字（当前 ${bodyLen} 字）`);
+      }
+      if (
+        rules.requireBodyPunctuation &&
+        bodyRaw.length > 0 &&
+        !/[，。！？、；：,.!?;:]/.test(bodyRaw)
+      ) {
+        issues.push('正文未加标点符号');
       }
       if (rules.minImageCount > 0 && current.mediaCount < rules.minImageCount) {
         issues.push(`实拍图不足 ${rules.minImageCount} 张`);
+      }
+      if (
+        rules.maxImageCount &&
+        rules.maxImageCount > 0 &&
+        current.mediaCount > rules.maxImageCount
+      ) {
+        issues.push(`实拍图超出 ${rules.maxImageCount} 张`);
       }
     } else {
       if (

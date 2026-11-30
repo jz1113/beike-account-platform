@@ -1,26 +1,36 @@
-import { skipToken, useQuery } from '@tanstack/react-query';
-import { ReloadOutlined, ThunderboltOutlined } from '@ant-design/icons';
+import {
+  CopyOutlined,
+  DownloadOutlined,
+  FileMarkdownOutlined,
+  FileTextOutlined,
+  ReloadOutlined,
+} from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
+import { skipToken, useQuery } from '@tanstack/react-query';
 import {
   App,
   Badge,
   Button,
-  Col,
   Descriptions,
   Drawer,
   Empty,
   Flex,
-  Menu,
-  Row,
+  Select,
   Space,
+  Spin,
   Tabs,
   Tag,
   Typography,
 } from 'antd';
 import dayjs from 'dayjs';
-import React, { useState } from 'react';
-import { buildAuthedDownloadUrl } from '@/services/manage/transport';
+import React, { useMemo, useState } from 'react';
+import {
+  type DocViewMode,
+  downloadTextAsFile,
+  MarkdownDocViewer,
+} from '@/components/MarkdownDocViewer';
 import { aiCenterApi } from '@/services/manage/aiCenter';
+import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import type { CenterMaterial, CenterSkill } from '@/services/manage/types';
 import {
   AiCapabilityTags,
@@ -66,18 +76,45 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
   onProvisioned,
 }) => {
   const { message } = App.useApp();
-  const [selection, setSelection] = useState<{ skillId: number; path: string }>();
+  const [selection, setSelection] = useState<{
+    skillId: number;
+    path: string;
+  }>();
+  const [viewMode, setViewMode] = useState<DocViewMode>('preview');
   const [provisioning, setProvisioning] = useState(false);
+
+  const sortedFiles = useMemo(() => {
+    const files = [...(skill?.files || [])];
+    files.sort((a, b) => {
+      const aIsMain = a.path.toLowerCase().endsWith('skill.md') ? 0 : 1;
+      const bIsMain = b.path.toLowerCase().endsWith('skill.md') ? 0 : 1;
+      if (aIsMain !== bIsMain) return aIsMain - bIsMain;
+      return a.path.localeCompare(b.path);
+    });
+    return files;
+  }, [skill?.files]);
+
   const activeFilePath =
-    (skill && selection?.skillId === skill.id && skill.files?.some((file) => file.path === selection.path) && selection.path) ||
-    skill?.files?.find((file) => file.path.toLowerCase().endsWith('skill.md'))?.path ||
-    skill?.files?.[0]?.path || '';
+    (skill &&
+      selection?.skillId === skill.id &&
+      sortedFiles.some((f) => f.path === selection.path) &&
+      selection.path) ||
+    sortedFiles[0]?.path ||
+    '';
+
   const file = useQuery({
     queryKey: ['skill-file', skill?.id, skill?.version, activeFilePath],
-    queryFn: skill && activeFilePath ? () => aiCenterApi.readSkillFile(skill.id, activeFilePath) : skipToken,
+    queryFn:
+      skill && activeFilePath
+        ? () => aiCenterApi.readSkillFile(skill.id, activeFilePath)
+        : skipToken,
   });
-  const activeFileContent = activeFilePath ? (file.data?.binary ?
-    `（二进制文件，大小 ${formatBytes(file.data.size)}）` : file.data?.content) : skill?.promptContent;
+
+  const isBinaryFile = Boolean(activeFilePath && file.data?.binary);
+  const activeFileContent = activeFilePath
+    ? file.data?.content
+    : skill?.promptContent;
+
   const handleProvision = async () => {
     if (!skill) return;
     setProvisioning(true);
@@ -88,6 +125,20 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
     } finally {
       setProvisioning(false);
     }
+  };
+
+  const handleCopy = async () => {
+    if (!activeFileContent) return;
+    await navigator.clipboard.writeText(activeFileContent);
+    message.success(`已复制 ${activeFilePath || 'SKILL.md'} 全文到剪贴板`);
+  };
+
+  const handleDownloadCurrent = () => {
+    if (!activeFileContent) return;
+    const baseName =
+      (activeFilePath || 'SKILL.md').split('/').pop() || 'SKILL.md';
+    downloadTextAsFile(activeFileContent, baseName);
+    message.success(`已下载 ${baseName}`);
   };
 
   const linkedMaterials = skill
@@ -101,9 +152,16 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
     <Drawer
       title={
         skill ? (
-          <Space>
-            <ThunderboltOutlined style={{ color: 'var(--ant-purple-7)' }} />
+          <Space size={8} wrap>
+            <FileMarkdownOutlined style={{ color: 'var(--ant-blue-7)' }} />
             <span>{skill.name}</span>
+            <AiScopeTagGroup
+              scopeType={skill.scopeType}
+              projectKeys={skill.projectKeys}
+            />
+            {skill.scopeType === 'project' && (
+              <Tag color="volcano">项目专属 · 禁其他项目及C端</Tag>
+            )}
             <Tag color="geekblue">{skill.version}</Tag>
           </Space>
         ) : (
@@ -116,27 +174,42 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
       destroyOnHidden
       extra={
         skill && (
-          <Space>
+          <Space size={8} wrap>
+            <Select<DocViewMode>
+              value={viewMode}
+              onChange={setViewMode}
+              style={{ width: 108 }}
+              options={[
+                { label: '排版预览', value: 'preview' },
+                { label: '原始源码', value: 'raw' },
+              ]}
+            />
             {canEdit && (
               <Button
                 icon={<ReloadOutlined />}
                 loading={provisioning}
                 onClick={() => void handleProvision()}
               >
-                重新装配工具环境
+                装配环境
               </Button>
             )}
             <Button
-              disabled={activeFileContent === undefined || file.isError || file.data?.binary}
-              onClick={async () => {
-                await navigator.clipboard.writeText(activeFileContent ?? '');
-                message.success('已复制当前文件内容');
-              }}
+              icon={<CopyOutlined />}
+              disabled={!activeFileContent || file.isError || isBinaryFile}
+              onClick={() => void handleCopy()}
             >
-              复制内容
+              复制全文
+            </Button>
+            <Button
+              icon={<DownloadOutlined />}
+              disabled={!activeFileContent || file.isError || isBinaryFile}
+              onClick={handleDownloadCurrent}
+            >
+              下载当前文件
             </Button>
             <Button
               type="primary"
+              icon={<DownloadOutlined />}
               onClick={() =>
                 window.open(
                   buildAuthedDownloadUrl(
@@ -146,7 +219,7 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                 )
               }
             >
-              下载完整 .zip 包
+              下载 .zip 包
             </Button>
           </Space>
         )
@@ -188,46 +261,56 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                 key: 'files',
                 label: `包内文件 (${skill.fileCount || 1})`,
                 children: (
-                  <Row gutter={12}>
-                    {skill.files?.length > 0 && (
-                      <Col span={7}>
-                        <ProCard
-                          title="文件目录"
-                          variant="outlined"
-                          size="small"
-                        >
-                          <Menu
-                            mode="inline"
-                            selectedKeys={[activeFilePath]}
-                            onClick={({ key }) => setSelection({ skillId: skill.id, path: key })}
-                            items={skill.files.map((f) => ({
-                              key: f.path,
-                              label: `${f.path} (${formatBytes(f.size)})`,
-                            }))}
-                          />
-                        </ProCard>
-                      </Col>
-                    )}
-                    <Col span={skill.files?.length > 0 ? 17 : 24}>
-                      <ProCard
-                        title={activeFilePath || 'SKILL.md'}
-                        variant="outlined"
+                  <Flex vertical gap={14}>
+                    {sortedFiles.length > 0 && (
+                      <Tabs
                         size="small"
-                        loading={file.isLoading}
-                      >
-                        <Paragraph
-                          style={{
-                            whiteSpace: 'pre-wrap',
-                            fontFamily: 'monospace',
-                            fontSize: 12.5,
-                            marginBottom: 0,
-                          }}
-                        >
-                          {file.isError ? '读取当前文件失败，请重新选择或刷新。' : activeFileContent}
-                        </Paragraph>
-                      </ProCard>
-                    </Col>
-                  </Row>
+                        activeKey={activeFilePath}
+                        onChange={(key) =>
+                          setSelection({ skillId: skill.id, path: key })
+                        }
+                        items={sortedFiles.map((f) => {
+                          const isMain = f.path
+                            .toLowerCase()
+                            .endsWith('skill.md');
+                          return {
+                            key: f.path,
+                            label: isMain ? (
+                              <span>
+                                <FileTextOutlined style={{ marginRight: 6 }} />
+                                SKILL.md（主指令）
+                              </span>
+                            ) : (
+                              <span>
+                                {f.path}{' '}
+                                <Text type="secondary" style={{ fontSize: 11 }}>
+                                  ({formatBytes(f.size)})
+                                </Text>
+                              </span>
+                            ),
+                          };
+                        })}
+                      />
+                    )}
+
+                    {file.isLoading ? (
+                      <Flex justify="center" style={{ padding: 56 }}>
+                        <Spin />
+                      </Flex>
+                    ) : file.isError ? (
+                      <Empty description="读取当前文件失败，请重新选择或刷新。" />
+                    ) : isBinaryFile ? (
+                      <Empty
+                        description={`二进制文件（大小 ${formatBytes(file.data?.size || 0)}），暂不支持在线排版预览，请下载查看。`}
+                      />
+                    ) : (
+                      <MarkdownDocViewer
+                        content={activeFileContent}
+                        filePath={activeFilePath || 'SKILL.md'}
+                        viewMode={viewMode}
+                      />
+                    )}
+                  </Flex>
                 ),
               },
               {

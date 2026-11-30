@@ -187,12 +187,42 @@ const QuarkAuthPage: React.FC = () => {
     [orgs],
   );
 
+  const summaryFilterParams = useMemo(
+    () => ({
+      sourceFilter: !access.isSupplier
+        ? sourceFilter || undefined
+        : undefined,
+      tag: tagFilter || undefined,
+      keyword: appliedKeyword || undefined,
+      orgId: !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
+      nature: nature || undefined,
+      platform: platform || undefined,
+      linked: linked || undefined,
+      accountLevel: accountLevel || undefined,
+      submitStart: submitRange[0] || undefined,
+      submitEnd: submitRange[1] || undefined,
+      linkedStart: linkedRange[0] || undefined,
+      linkedEnd: linkedRange[1] || undefined,
+    }),
+    [
+      access.isSupplier,
+      sourceFilter,
+      tagFilter,
+      appliedKeyword,
+      orgFilter,
+      nature,
+      platform,
+      linked,
+      accountLevel,
+      submitRange,
+      linkedRange,
+    ],
+  );
+
   const { data: summary } = useQuery({
-    queryKey: ['quark-auth-summary', orgFilter],
-    queryFn: () =>
-      quarkApi.getQuarkSummary(
-        !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
-      ),
+    queryKey: ['quark-auth-summary', summaryFilterParams],
+    queryFn: ({ signal }) =>
+      quarkApi.getQuarkSummary(summaryFilterParams, signal),
     placeholderData: keepPreviousData,
   });
 
@@ -211,38 +241,14 @@ const QuarkAuthPage: React.FC = () => {
     queryKey: [
       'quark-auth-list',
       channelResultParam,
-      sourceFilter,
-      tagFilter,
-      appliedKeyword,
-      orgFilter,
-      nature,
-      platform,
-      linked,
-      accountLevel,
-      submitRange[0],
-      submitRange[1],
-      linkedRange[0],
-      linkedRange[1],
+      summaryFilterParams,
       currentPage,
       pageSize,
     ],
     queryFn: () =>
       quarkApi.listQuarkAuthsPaged({
         channelResult: channelResultParam || undefined,
-        sourceFilter: !access.isSupplier
-          ? sourceFilter || undefined
-          : undefined,
-        tag: tagFilter || undefined,
-        keyword: appliedKeyword || undefined,
-        orgId: !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,
-        nature: nature || undefined,
-        platform: platform || undefined,
-        linked: linked || undefined,
-        accountLevel: accountLevel || undefined,
-        submitStart: submitRange[0] || undefined,
-        submitEnd: submitRange[1] || undefined,
-        linkedStart: linkedRange[0] || undefined,
-        linkedEnd: linkedRange[1] || undefined,
+        ...summaryFilterParams,
         page: currentPage,
         pageSize,
       }),
@@ -423,9 +429,7 @@ const QuarkAuthPage: React.FC = () => {
           <FilterTabs<AuthTaskKey>
             nowrap
             value={taskKey}
-            showCounts={
-              sourceFilter === '' && advancedCount === 0 && !appliedKeyword
-            }
+            showCounts
             items={TASK_VIEWS.map((t) => ({
               key: t.key,
               label: t.label,

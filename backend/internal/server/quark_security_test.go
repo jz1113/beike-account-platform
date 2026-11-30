@@ -485,3 +485,166 @@ func TestQuarkOrgUserPrivilegeBoundaryAndHealthz(t *testing.T) {
 		t.Fatalf("/healthz 探针响应异常: code=%d body=%s", recHz.Code, recHz.Body.String())
 	}
 }
+
+func TestQuarkAuthSummaryMatchesFilteredListForBeikeAndSupplier(t *testing.T) {
+	srv, st, secret := setupTestServer(t)
+	h := srv.Handler()
+
+	// 创建内部审核员（贝壳 orgId=1）与外部供应商（orgId>1）
+	internalUser, err := st.CreateUser(model.User{
+		Username:      "beike_internal_auth",
+		Nickname:      "贝壳内部专员",
+		Role:          "biz_lead",
+		BizLine:       "quark_account",
+		DeptCode:      "ali",
+		ProjectScopes: "quark_account",
+		OrgID:         1,
+		Status:        1,
+	}, "pass1234")
+	if err != nil {
+		t.Fatalf("创建内部专员失败: %v", err)
+	}
+	internalTok := makeAuthToken(t, secret, internalUser)
+
+	supOrgID, err := st.SaveQuarkOrg(model.QuarkOrg{Name: "供应商隔离测试", Kind: "SUPPLIER", Active: true})
+	if err != nil {
+		t.Fatalf("创建供应商机构失败: %v", err)
+	}
+	supUser, err := st.CreateUser(model.User{
+		Username:      "sup_isolated_auth",
+		Nickname:      "供应商专员",
+		Role:          "biz_uploader",
+		BizLine:       "quark_supplier",
+		DeptCode:      "supplier",
+		ProjectScopes: "quark_account",
+		OrgID:         supOrgID,
+		Status:        1,
+	}, "pass1234")
+	if err != nil {
+		t.Fatalf("创建供应商专员失败: %v", err)
+	}
+	supTok := makeAuthToken(t, secret, supUser)
+
+	// 写入贝壳未认领客户表数据（抖音授权成功 + 小红书授权中 + 小红书授权失败 + 抖音解除授权）
+	if _, _, _, err := st.SyncCustomerRowsChunk([]model.QuarkAuthItem{
+		{
+			Platform:         "抖音",
+			Homepage:         "https://www.douyin.com/user/MS4wLjABAAAAhttp_dy_1",
+			ExternalNickname: "HTTP抖音1",
+			QuarkNickname:    "HTTP夸克1",
+			AuthDouyin:       "授权成功",
+			LinkedAt:         "2026-11-28 09:00:00",
+		},
+		{
+			Platform:         "小红书",
+			Homepage:         "https://www.xiaohongshu.com/user/profile/5f1111111111111111111111",
+			ExternalNickname: "HTTP小红书2",
+			QuarkNickname:    "HTTP夸克2",
+			AuthXiaohongshu:  "授权中",
+		},
+		{
+			Platform:         "小红书",
+			Homepage:         "https://www.xiaohongshu.com/user/profile/5f2222222222222222222222",
+			ExternalNickname: "HTTP小红书3",
+			QuarkNickname:    "HTTP夸克3",
+			AuthXiaohongshu:  "授权失败",
+		},
+		{
+			Platform:         "抖音",
+			Homepage:         "https://www.douyin.com/user/MS4wLjABAAAAhttp_dy_4",
+			ExternalNickname: "HTTP抖音4",
+			QuarkNickname:    "HTTP夸克4",
+			AuthDouyin:       "解除授权",
+		},
+	}, 1, "cust_http.xlsx", "admin"); err != nil {
+		t.Fatalf("同步客户表数据失败: %v", err)
+	}
+
+	// 供应商登记 1 条档案
+	if _, err := st.SaveQuarkAuth(model.QuarkAuthItem{
+		OrgID:            supOrgID,
+		SupplierName:     "供应商隔离测试",
+		Platform:         "小红书",
+		Nature:           "普通账号",
+		Reporter:         "供应商专员",
+		ExternalNickname: "供应商小红书达人",
+		ExternalID:       "SUP_XHS_1",
+		Homepage:         "https://www.xiaohongshu.com/user/profile/5f3333333333333333333333",
+		QuarkNickname:    "供应商夸克",
+		QuarkID:          "QK_SUP_HTTP_1",
+		Source:           "SUPPLIER",
+	}, "供应商专员"); err != nil {
+		t.Fatalf("创建供应商档案失败: %v", err)
+	}
+
+	getSummary := func(tok, query string) model.QuarkSummary {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/quark/summary"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/quark/summary%s 状态异常=%d body=%s", query, rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data model.QuarkSummary `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("解析 summary 失败: %v", err)
+		}
+		return env.Data
+	}
+
+	getListTotal := func(tok, query string) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/api/quark/authorizations"+query, nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET /api/quark/authorizations%s 状态异常=%d body=%s", query, rec.Code, rec.Body.String())
+		}
+		var env struct {
+			Data struct {
+				Total int `json:"total"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &env); err != nil {
+			t.Fatalf("解析列表响应失败: %v", err)
+		}
+		return env.Data.Total
+	}
+
+	// 1. 内部员工选择贝壳 (orgId=1) 时：summary 必须非 0 且与列表 total 完全一致
+	beikeSum := getSummary(internalTok, "?orgId=1")
+	beikeListTotal := getListTotal(internalTok, "?orgId=1&page=1")
+	if beikeSum.Total != 4 || beikeListTotal != 4 {
+		t.Fatalf("选择贝壳(orgId=1)时统计与列表总数应均为 4，实际 summary=%d list=%d", beikeSum.Total, beikeListTotal)
+	}
+	if beikeSum.AuthSuccess != 1 || beikeSum.AuthPending != 1 || beikeSum.AuthFailed != 1 || beikeSum.AuthRevoked != 1 {
+		t.Fatalf("贝壳状态分桶统计错误: %+v", beikeSum)
+	}
+	if beikeSum.DouyinTotal != 2 || beikeSum.XhsTotal != 2 {
+		t.Fatalf("贝壳分平台总数错误: %+v", beikeSum)
+	}
+
+	// 2. 内部员工叠加 sourceFilter / platform 筛选时，summary 与列表 total 保持一致
+	for _, q := range []string{
+		"?sourceFilter=SUPPLIER",
+		"?sourceFilter=CUSTOMER",
+		"?orgId=1&platform=%E5%B0%8F%E7%BA%A2%E4%B9%A6",
+	} {
+		sumQ := getSummary(internalTok, q)
+		listQ := getListTotal(internalTok, q+"&page=1")
+		if sumQ.Total != listQ || sumQ.Total == 0 {
+			t.Fatalf("筛选 %s 统计(%d)与列表(%d)不一致或为 0", q, sumQ.Total, listQ)
+		}
+	}
+
+	// 3. 外部供应商即使传入 orgId=1，仍强制隔离在本机构(1条)且看不到未认领客户表数据
+	supSum := getSummary(supTok, "?orgId=1")
+	supListTotal := getListTotal(supTok, "?orgId=1&page=1")
+	if supSum.Total != 1 || supListTotal != 1 {
+		t.Fatalf("供应商传入 orgId=1 应隔离为本机构 1 条，实际 summary=%d list=%d", supSum.Total, supListTotal)
+	}
+}

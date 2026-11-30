@@ -5,40 +5,51 @@ interface IconProps {
   className?: string;
 }
 
-/** 贝壳AGI 品牌高清矢量标志（珊瑚红云贝外廓 + 琥珀金双弧能量核，无位图白边与缩放发虚）。 */
+/** 贝壳AGI 品牌高清矢量标志（五瓣珊瑚红云贝外廓 + 斜置胶囊点 + 琥珀金对称中空双弧核，无位图白边与缩放发虚）。 */
 export function BrandShellMark({ className = 'h-[28px] w-[28px]' }: { className?: string }) {
   const uid = useId().replace(/:/g, '');
   const shellGradId = `beike-shell-grad-${uid}`;
-  const coreGradId = `beike-core-grad-${uid}`;
+  const coreTopGradId = `beike-core-top-grad-${uid}`;
+  const coreBotGradId = `beike-core-bot-grad-${uid}`;
   return (
-    <svg viewBox="0 0 40 40" fill="none" aria-hidden="true" className={className}>
+    <svg viewBox="24 24 464 464" fill="none" aria-hidden="true" className={className}>
       <defs>
-        <linearGradient id={shellGradId} x1="4" y1="8" x2="35" y2="33" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FF5247" />
-          <stop offset="55%" stopColor="#EF3329" />
-          <stop offset="100%" stopColor="#D91E18" />
+        <linearGradient id={shellGradId} x1="56" y1="108" x2="452" y2="404" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FF4D42" />
+          <stop offset="55%" stopColor="#EC3030" />
+          <stop offset="100%" stopColor="#D61F1F" />
         </linearGradient>
-        <linearGradient id={coreGradId} x1="15" y1="12" x2="25" y2="27" gradientUnits="userSpaceOnUse">
-          <stop offset="0%" stopColor="#FACC15" />
-          <stop offset="52%" stopColor="#F97316" />
-          <stop offset="100%" stopColor="#EA580C" />
+        <linearGradient id={coreTopGradId} x1="216" y1="240" x2="306" y2="160" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#DE5B24" />
+          <stop offset="52%" stopColor="#EC8B26" />
+          <stop offset="100%" stopColor="#F6D027" />
+        </linearGradient>
+        <linearGradient id={coreBotGradId} x1="216" y1="328" x2="306" y2="248" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F6D027" />
+          <stop offset="48%" stopColor="#EC8B26" />
+          <stop offset="100%" stopColor="#DE5B24" />
         </linearGradient>
       </defs>
       <path
-        d="M27.6 27.6L19.1 32.1C17.4 33 15.3 32.3 14.5 30.6L13.7 28.9C8.2 28.1 4.4 23.6 5.2 18.4C5.7 15.2 7.9 12.7 10.6 11.7C11.9 8.7 15.1 6.8 18.6 7.5C20.2 6.4 22.4 6 24.4 6.7C26.7 7.5 28.2 9.4 28.8 11.4C32.5 11.8 35.4 14.9 35.1 18.8C34.9 21.8 32.8 24.1 30.2 25.1"
+        d="M 380 363.8 L 254 410.5 Q 232 418 225 396 L 221 378 Q 219 369.5 208 368.5 L 102 358 C 43.3 350.8 44 274.9 89 251 C 87.1 214.9 99.4 156.8 158 160 C 178 113.4 224.6 98.1 269 119 C 311.6 77.3 354.6 112.5 386 145 C 431.5 131.4 479.6 190.6 440 233 L 410 265"
         stroke={`url(#${shellGradId})`}
-        strokeWidth="3.6"
+        strokeWidth="34"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <circle cx="28.3" cy="27.2" r="2.1" fill={`url(#${shellGradId})`} />
       <path
-        d="M20.2 12.3C16.8 12.3 14.4 14.6 14.4 17.5C14.4 18.8 15.4 19.7 16.8 19.7H20.2V12.3Z"
-        fill={`url(#${coreGradId})`}
+        d="M 363 315 L 373 304.5"
+        stroke={`url(#${shellGradId})`}
+        strokeWidth="32.5"
+        strokeLinecap="round"
       />
       <path
-        d="M19.8 26.8C23.2 26.8 25.6 24.5 25.6 21.6C25.6 20.3 24.6 19.4 23.2 19.4H19.8V26.8Z"
-        fill={`url(#${coreGradId})`}
+        d="M 306 154 A 90 90 0 0 0 216 244 H 261 A 45 45 0 0 1 306 199 Z"
+        fill={`url(#${coreTopGradId})`}
+      />
+      <path
+        d="M 216 334 A 90 90 0 0 0 306 244 H 261 A 45 45 0 0 1 216 289 Z"
+        fill={`url(#${coreBotGradId})`}
       />
     </svg>
   );

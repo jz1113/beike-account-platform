@@ -9,6 +9,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"meituan-novel-backend/internal/model"
 )
@@ -357,8 +359,19 @@ func (s *Store) SaveBizRuleConfig(cfg model.BizRuleConfig) error {
 	if !IsNonQuarkGovernanceBiz(cfg.BizLine) {
 		return errors.New("不支持的业务规则类型")
 	}
-	if cfg.MinChapterWords < 0 || cfg.MinPublishChapters < 0 || cfg.MinImageCount < 0 || cfg.MinBodyWords < 0 || cfg.MinDurationSec < 0 || cfg.MaxDurationSec < 0 {
+	if cfg.MinChapterWords < 0 || cfg.MinPublishChapters < 0 || cfg.MinImageCount < 0 || cfg.MaxImageCount < 0 ||
+		cfg.MinTitleWords < 0 || cfg.MaxTitleWords < 0 || cfg.MinBodyWords < 0 || cfg.MaxBodyWords < 0 ||
+		cfg.MaxPostsPerSku < 0 || cfg.MinDurationSec < 0 || cfg.MaxDurationSec < 0 {
 		return errors.New("规则数值门槛不能为负数")
+	}
+	if cfg.MaxImageCount > 0 && cfg.MinImageCount > cfg.MaxImageCount {
+		return errors.New("最少实拍图张数不能大于最多实拍图张数")
+	}
+	if cfg.MaxTitleWords > 0 && cfg.MinTitleWords > cfg.MaxTitleWords {
+		return errors.New("标题最少字数不能大于标题最多字数")
+	}
+	if cfg.MaxBodyWords > 0 && cfg.MinBodyWords > cfg.MaxBodyWords {
+		return errors.New("正文最低字数不能大于正文最高字数")
 	}
 	if cfg.MaxDurationSec > 0 && cfg.MinDurationSec > cfg.MaxDurationSec {
 		return errors.New("最短视频时长不能大于最长视频时长")
@@ -380,31 +393,121 @@ func (s *Store) SaveBizRuleConfig(cfg model.BizRuleConfig) error {
 
 // CheckForbiddenWords 检查文本是否命中配置中的违禁词列表（支持中文/英文逗号与换行分隔）
 func CheckForbiddenWords(forbiddenRaw string, texts ...string) string {
+	return CheckForbiddenWordsWithCrossScan(forbiddenRaw, false, texts...)
+}
+
+// CheckForbiddenWordsWithCrossScan 检查违禁词，并在开启 crossScan 时额外执行去标点/空白跨词连读滑窗扫描
+func CheckForbiddenWordsWithCrossScan(forbiddenRaw string, crossScan bool, texts ...string) string {
 	raw := strings.NewReplacer("，", ",", "\n", ",", "\r", ",", "；", ",", ";", ",").Replace(forbiddenRaw)
 	if strings.TrimSpace(raw) == "" {
 		return ""
 	}
 	joined := strings.ToLower(strings.Join(texts, "\n"))
+	var compactJoined string
+	if crossScan {
+		compactParts := make([]string, 0, len(texts))
+		for _, t := range texts {
+			var b strings.Builder
+			for _, r := range strings.ToLower(t) {
+				if unicode.Is(unicode.Han, r) || unicode.IsLetter(r) || unicode.IsDigit(r) {
+					b.WriteRune(r)
+				}
+			}
+			compactParts = append(compactParts, b.String())
+		}
+		// 各文本段之间保留换行符分隔，防止标题尾与正文首拼接产生假跨词命中
+		compactJoined = strings.Join(compactParts, "\n")
+	}
 	for _, token := range strings.Split(raw, ",") {
 		word := strings.TrimSpace(token)
 		if word == "" {
 			continue
 		}
-		if strings.Contains(joined, strings.ToLower(word)) {
+		lowerWord := strings.ToLower(word)
+		if strings.Contains(joined, lowerWord) {
+			return word
+		}
+		if crossScan && utf8.RuneCountInString(lowerWord) >= 2 && strings.Contains(compactJoined, lowerWord) {
 			return word
 		}
 	}
 	return ""
 }
 
+// HasChineseSpaceBreak 检测标题中是否使用空格隔断中文分句（SOP 规定空格不算断句）
+func HasChineseSpaceBreak(title string) bool {
+	runes := []rune(strings.TrimSpace(title))
+	for i := 0; i < len(runes); i++ {
+		if !unicode.Is(unicode.Han, runes[i]) {
+			continue
+		}
+		j := i + 1
+		hasSpace := false
+		for j < len(runes) && unicode.IsSpace(runes[j]) {
+			hasSpace = true
+			j++
+		}
+		if hasSpace && j < len(runes) && unicode.Is(unicode.Han, runes[j]) {
+			return true
+		}
+	}
+	return false
+}
+
+// CountJdCopyWords 计算京东种草标题/正文有效字数：
+// 空白符不计；汉字与全角字符计 1 字；ASCII 可见字符（英文/数字/半角符号）每 2 个折算 1 字（向上取整）。
+func CountJdCopyWords(text string) int {
+	fullCount := 0
+	asciiCount := 0
+	for _, r := range strings.TrimSpace(text) {
+		if unicode.IsSpace(r) {
+			continue
+		}
+		if r >= 0x21 && r <= 0x7E {
+			asciiCount++
+		} else {
+			fullCount++
+		}
+	}
+	return fullCount + (asciiCount+1)/2
+}
+
+// HasChinesePunctuation 检测正文是否包含至少一个标准中文或英文标点符号
+func HasChinesePunctuation(body string) bool {
+	for _, r := range body {
+		switch r {
+		case '，', '。', '！', '？', '、', '；', '：', ',', '.', '!', '?', ';', ':':
+			return true
+		}
+	}
+	return false
+}
+
+// CountJdActivePostsBySku 统计同一机构下某个京东 SKU 当前有效篇数（排除已驳回及当前编辑记录）
+func (s *Store) CountJdActivePostsBySku(bizType string, orgID int64, skuID string, excludeID int64) (int, error) {
+	sku := strings.TrimSpace(skuID)
+	if sku == "" {
+		return 0, nil
+	}
+	var cnt int
+	err := s.db.QueryRow(
+		`SELECT COUNT(*) FROM jd_contents
+		 WHERE biz_type = ? AND org_id = ? AND LOWER(TRIM(sku_id)) = LOWER(?)
+		   AND id <> ? AND audit_status <> 'rejected'`,
+		strings.TrimSpace(bizType), orgID, sku, excludeID,
+	).Scan(&cnt)
+	return cnt, err
+}
+
 // ==================== 业务看板实时聚合 ====================
 
 func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (model.BizDashboardAnalytics, error) {
 	out := model.BizDashboardAnalytics{
-		BizLine:   bizLine,
-		Buckets:   make([]model.BizBucketStat, 0),
-		Suppliers: make([]model.BizSupplierStat, 0),
-		Creators:  make([]model.BizCreatorStat, 0),
+		BizLine:       bizLine,
+		SkuDailyStats: make([]model.JdSkuDailyStat, 0),
+		Buckets:       make([]model.BizBucketStat, 0),
+		Suppliers:     make([]model.BizSupplierStat, 0),
+		Creators:      make([]model.BizCreatorStat, 0),
 	}
 
 	suppliers, _ := s.ListBizSuppliers(bizLine, scopedOrgID)
@@ -568,6 +671,42 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 			var cs model.BizCreatorStat
 			if err := cRows.Scan(&cs.CreatorName, &cs.OrgName, &cs.Total, &cs.Approved, &cs.Online); err == nil {
 				out.Creators = append(out.Creators, cs)
+			}
+		}
+	}
+
+	if bizLine == "jd_graphic" {
+		skuCond := "1=1"
+		skuArgs := []any{}
+		if scopedOrgID > 0 {
+			skuCond = "org_id = ?"
+			skuArgs = append(skuArgs, scopedOrgID)
+		}
+		dRows, _ := s.db.Query(`
+			SELECT COALESCE(NULLIF(TRIM(assign_date), ''), '未指定日期') AS d,
+			       COALESCE(MAX(NULLIF(TRIM(source_sheet), '')), ''),
+			       COUNT(*),
+			       COALESCE(SUM(CASE WHEN collect_status IN ('success', 'manual') THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN collect_status = 'failed' THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN collect_status NOT IN ('success', 'manual', 'failed') THEN 1 ELSE 0 END), 0)
+			FROM jd_sku_pool
+			WHERE `+skuCond+`
+			GROUP BY COALESCE(NULLIF(TRIM(assign_date), ''), '未指定日期')
+			ORDER BY d DESC`, skuArgs...)
+		if dRows != nil {
+			defer dRows.Close()
+			for dRows.Next() {
+				var ds model.JdSkuDailyStat
+				if err := dRows.Scan(&ds.AssignDate, &ds.SourceSheet, &ds.Imported, &ds.Succeeded, &ds.Failed, &ds.Pending); err == nil {
+					if finished := ds.Succeeded + ds.Failed; finished > 0 {
+						ds.SuccessRate = float64(int(float64(ds.Succeeded)*1000/float64(finished))) / 10
+					}
+					out.SkuDailyStats = append(out.SkuDailyStats, ds)
+					out.SkuPoolTotal += ds.Imported
+					out.SkuPoolSucceeded += ds.Succeeded
+					out.SkuPoolFailed += ds.Failed
+					out.SkuPoolPending += ds.Pending
+				}
 			}
 		}
 	}

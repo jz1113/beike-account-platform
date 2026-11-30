@@ -137,3 +137,45 @@ for (const mode of ['创作账号', '旧版账号', '仅管理账号', '强制�
     }
   });
 }
+
+test('侧边栏收起与展开时顶部品牌槽位、标签栏与侧栏宽度同步对齐', async ({ page }) => {
+  await page.route('**/api/quark/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const data = path.endsWith('/orgs') || path.endsWith('/groups') ? [] : { items: [], total: 0 };
+    return route.fulfill({ json: { success: true, data } });
+  });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/manage/quark/accounts');
+
+  const headerLogo = page.locator('.ant-pro-global-header-logo:not(.ant-pro-global-header-logo-mobile)');
+  const sider = page.getByTestId('pro-layout-sider');
+  const tabStrip = page.getByRole('navigation', { name: '已打开页面标签' });
+
+  await expect(headerLogo.getByText('贝壳AGI', { exact: true })).toBeVisible();
+  await expect.poll(async () => Math.round((await headerLogo.boundingBox())?.width ?? 0)).toBe(240);
+  await expect.poll(async () => Math.round((await sider.boundingBox())?.width ?? 0)).toBe(240);
+  await expect.poll(async () => Math.round((await tabStrip.boundingBox())?.x ?? 0)).toBeGreaterThanOrEqual(240);
+
+  await page.getByRole('button', { name: '收起侧边栏' }).click();
+  await expect(page).toHaveURL(/\/manage\/quark\/accounts$/);
+  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('beike.sidebar.collapsed'))).toBe('true');
+  await expect(headerLogo.getByText('贝壳AGI', { exact: true })).toHaveCount(0);
+  await expect.poll(async () => Math.round((await headerLogo.boundingBox())?.width ?? 0)).toBe(64);
+  await expect.poll(async () => Math.round((await sider.boundingBox())?.width ?? 0)).toBe(64);
+  await expect.poll(async () => {
+    const x = Math.round((await tabStrip.boundingBox())?.x ?? 0);
+    return x >= 64 && x <= 76;
+  }).toBe(true);
+
+  await page.reload();
+  await expect(headerLogo.getByText('贝壳AGI', { exact: true })).toHaveCount(0);
+  await expect.poll(async () => Math.round((await headerLogo.boundingBox())?.width ?? 0)).toBe(64);
+  await expect.poll(async () => Math.round((await sider.boundingBox())?.width ?? 0)).toBe(64);
+
+  await page.getByRole('button', { name: '展开侧边栏' }).click();
+  await expect(page).toHaveURL(/\/manage\/quark\/accounts$/);
+  await expect.poll(() => page.evaluate(() => window.localStorage.getItem('beike.sidebar.collapsed'))).toBe('false');
+  await expect(headerLogo.getByText('贝壳AGI', { exact: true })).toBeVisible();
+  await expect.poll(async () => Math.round((await headerLogo.boundingBox())?.width ?? 0)).toBe(240);
+  await expect.poll(async () => Math.round((await sider.boundingBox())?.width ?? 0)).toBe(240);
+});

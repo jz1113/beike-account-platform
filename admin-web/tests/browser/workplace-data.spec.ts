@@ -90,3 +90,89 @@ test('离开正在加载的看板会中止旧请求', async ({ page }) => {
   expect((await cancelled).failure()?.errorText).toContain('ABORTED');
   await expect(page.getByText('服务连接异常，请稍后重试')).toHaveCount(0);
 });
+
+test('工作台京东图文项目展示每日导入与采集成功失败记录', async ({ page }) => {
+  await page.route('**/api/admin/system-status', (route) =>
+    route.fulfill({ json: { success: true, data: { hostname: '测试主机' } } }),
+  );
+  await page.route('**/api/dashboard/stats?**', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        data: {
+          jdGraphicTotal: 12,
+          jdGraphicOnline: 8,
+          jdGraphicPendingAudit: 2,
+          jdGraphicSkuImported: 554,
+          jdGraphicSkuSucceeded: 217,
+          jdGraphicSkuFailed: 3,
+        },
+      },
+    }),
+  );
+  await page.route('**/api/admin/suppliers-overview?**', (route) =>
+    route.fulfill({ json: { success: true, data: { byBiz: [] } } }),
+  );
+  await page.route('**/api/admin/operation-logs?**', (route) =>
+    route.fulfill({ json: { success: true, data: { items: [] } } }),
+  );
+  await page.route('**/api/biz/jd_graphic/suppliers', (route) =>
+    route.fulfill({ json: { success: true, data: [] } }),
+  );
+  await page.route('**/api/biz/jd_graphic/dashboard*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        data: {
+          bizLine: 'jd_graphic',
+          total: 12,
+          pending: 2,
+          approved: 10,
+          rejected: 0,
+          online: 8,
+          extraCount: 12,
+          passRate: 83.3,
+          supplierCount: 1,
+          skuPoolTotal: 554,
+          skuPoolSucceeded: 217,
+          skuPoolFailed: 3,
+          skuPoolPending: 334,
+          skuDailyStats: [
+            {
+              assignDate: '2026-11-30',
+              sourceSheet: '运动户外.xlsx',
+              imported: 554,
+              succeeded: 217,
+              failed: 3,
+              pending: 334,
+              successRate: 98.6,
+            },
+          ],
+          buckets: [],
+          suppliers: [],
+          creators: [],
+        },
+      },
+    }),
+  );
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/manage/');
+  await page.getByText('全平台业务汇总', { exact: true }).click();
+  await expect(
+    page.getByText(/商品导入 554 · 采成 217 · 失败 3/),
+  ).toBeVisible();
+
+  await page.getByText('京东 · 京东图文', { exact: true }).click();
+  await expect(page.getByText('每日商品导入与商详采集记录')).toBeVisible();
+  await expect(page.getByText('运动户外.xlsx')).toBeVisible();
+  await expect(page.getByText('98.6%').first()).toBeVisible();
+
+  const shotDir = process.env.JD_SCREENSHOT_DIR;
+  if (shotDir) {
+    await page.screenshot({
+      path: `${shotDir}/jd_workplace_daily_stats.png`,
+      fullPage: false,
+    });
+  }
+});

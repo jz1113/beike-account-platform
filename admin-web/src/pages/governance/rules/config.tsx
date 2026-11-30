@@ -113,6 +113,8 @@ const GovernanceRulesConfigPage: React.FC = () => {
     queryKey: ['governance-rules-overview'],
     queryFn: () => governanceApi.getGovernanceRulesOverview(),
     enabled: allowedProjects.length > 0,
+    refetchOnMount: 'always',
+    refetchOnWindowFocus: true,
   });
 
   const refreshAll = async () => {
@@ -274,17 +276,58 @@ const GovernanceRulesConfigPage: React.FC = () => {
           );
         }
         if (row.bizLine === 'jd_graphic') {
+          const imgLabel =
+            br?.minImageCount && br?.maxImageCount
+              ? `${br.minImageCount}~${br.maxImageCount}张`
+              : br?.minImageCount
+                ? `≥ ${br.minImageCount}张`
+                : br?.maxImageCount
+                  ? `≤ ${br.maxImageCount}张`
+                  : '不限';
+          const titleLabel =
+            br?.minTitleWords && br?.maxTitleWords
+              ? `${br.minTitleWords}~${br.maxTitleWords}字`
+              : br?.minTitleWords
+                ? `≥ ${br.minTitleWords}字`
+                : br?.maxTitleWords
+                  ? `≤ ${br.maxTitleWords}字`
+                  : '不限';
+          const bodyLabel =
+            br?.minBodyWords && br?.maxBodyWords
+              ? `${br.minBodyWords}~${br.maxBodyWords}字`
+              : br?.minBodyWords
+                ? `≥ ${br.minBodyWords.toLocaleString()}字`
+                : br?.maxBodyWords
+                  ? `≤ ${br.maxBodyWords.toLocaleString()}字`
+                  : '不限';
           return (
             <Space size={[6, 6]} wrap>
-              <Tag color={br?.minImageCount ? 'blue' : 'default'}>
-                实拍图 {br?.minImageCount ? `≥ ${br.minImageCount}张` : '不限'}
+              <Tag
+                color={
+                  br?.minImageCount || br?.maxImageCount ? 'blue' : 'default'
+                }
+              >
+                实拍图 {imgLabel}
               </Tag>
-              <Tag color={br?.minBodyWords ? 'blue' : 'default'}>
-                正文{' '}
-                {br?.minBodyWords
-                  ? `≥ ${br.minBodyWords.toLocaleString()}字`
-                  : '不限'}
+              <Tag
+                color={
+                  br?.minTitleWords || br?.maxTitleWords ? 'blue' : 'default'
+                }
+              >
+                标题 {titleLabel}
+                {br?.forbidTitleSpaceBreak ? ' · 禁空格断句' : ''}
               </Tag>
+              <Tag
+                color={
+                  br?.minBodyWords || br?.maxBodyWords ? 'blue' : 'default'
+                }
+              >
+                正文 {bodyLabel}
+                {br?.requireBodyPunctuation ? ' · 必加标点' : ''}
+              </Tag>
+              {br?.maxPostsPerSku ? (
+                <Tag color="blue">单SKU ≤ {br.maxPostsPerSku}篇</Tag>
+              ) : null}
               <Tag color={br?.requireSkuId ? 'blue' : 'default'}>
                 {br?.requireSkuId ? 'SKU必填' : 'SKU选填'}
               </Tag>
@@ -324,11 +367,17 @@ const GovernanceRulesConfigPage: React.FC = () => {
         }
         const wordCnt = countForbiddenWords(row.bizRule?.forbiddenWords);
         const dedupOn = row.bizRule?.enableDatabankDedup !== false;
+        const crossScanOn = Boolean(row.bizRule?.enableCrossWordScan);
         return (
           <Space size={[6, 6]} wrap>
             <Tag color={dedupOn ? 'green' : 'default'} style={{ margin: 0 }}>
               {dedupOn ? '底库强排重: 开启' : '底库强排重: 关闭'}
             </Tag>
+            {crossScanOn && (
+              <Tag color="cyan" style={{ margin: 0 }}>
+                跨词连读拦截
+              </Tag>
+            )}
             <Tag
               color={wordCnt > 0 ? 'orange' : 'default'}
               style={{ margin: 0 }}

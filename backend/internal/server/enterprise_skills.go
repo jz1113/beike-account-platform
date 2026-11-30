@@ -46,19 +46,19 @@ func mapPlatformSkillGenres(caps []string) []string {
 	return out
 }
 
-func readPlatformSkillAttachments(sk model.CenterSkill) []map[string]any {
-	if strings.TrimSpace(sk.StorageDir) == "" || len(sk.Files) == 0 {
+func readPlatformSkillAttachments(storageDir string, files []model.SkillFileEntry) []map[string]any {
+	if strings.TrimSpace(storageDir) == "" || len(files) == 0 {
 		return nil
 	}
 	out := []map[string]any{}
 	total := 0
-	for _, entry := range sk.Files {
+	for _, entry := range files {
 		rel := filepath.ToSlash(filepath.Clean(entry.Path))
 		if rel == "" || strings.EqualFold(rel, "SKILL.md") || strings.HasPrefix(rel, "/") || strings.Contains(rel, "..") {
 			continue
 		}
-		target := filepath.Join(sk.StorageDir, filepath.FromSlash(rel))
-		if !strings.HasPrefix(target, sk.StorageDir) {
+		target := filepath.Join(storageDir, filepath.FromSlash(rel))
+		if !strings.HasPrefix(target, storageDir) {
 			continue
 		}
 		raw, err := os.ReadFile(target)
@@ -123,23 +123,10 @@ func (b *YuntuBridge) ListEnterpriseSkills(_ context.Context, r *http.Request) (
 		if !sk.Enabled {
 			continue
 		}
-		// 作用域权限过滤：global 对全部创作者（含未登或 c_user）开放；project 仅限管理员及已授权该项目的成员
+		// 创作空间技能库（/skill）仅下发平台全局通用技能（scopeType == "global"）；
+		// 各业务项目专属技能仅在管理中心「Skill总控」及对应业务工作台内部调用，不在创作空间展示以免界面杂乱。
 		if sk.ScopeType != "global" {
-			if currentUser == nil {
-				continue
-			}
-			if currentUser.Role != "admin" {
-				matched := false
-				for _, pk := range sk.ProjectKeys {
-					if currentUser.HasProject(pk) {
-						matched = true
-						break
-					}
-				}
-				if !matched {
-					continue
-				}
-			}
+			continue
 		}
 
 		title := firstNonEmptySkillText(sk.Name, sk.SkillCode)
@@ -149,14 +136,11 @@ func (b *YuntuBridge) ListEnterpriseSkills(_ context.Context, r *http.Request) (
 			prompt = firstNonEmptySkillText(sk.Description, sk.TriggerDesc, title)
 		}
 
-		// 若绑定了作用域内可见的 AI 知识库资料，则附带参考摘要供 Agent 推理调用
+		// 若绑定了全局可见的 AI 知识库资料，则附带参考摘要供 Agent 推理调用
 		var refLines []string
 		for _, mid := range sk.LinkedMaterialIDs {
 			mat, exists := materialMap[mid]
-			if !exists {
-				continue
-			}
-			if mat.ScopeType != "global" && (currentUser == nil || (currentUser.Role != "admin" && !canUserAccessProjectKeys(currentUser, mat.ProjectKeys))) {
+			if !exists || mat.ScopeType != "global" {
 				continue
 			}
 			body := firstNonEmptySkillText(mat.Summary, mat.FullText, mat.Content)
@@ -177,15 +161,7 @@ func (b *YuntuBridge) ListEnterpriseSkills(_ context.Context, r *http.Request) (
 
 		ver := firstNonEmptySkillText(sk.Version, "v1.0.0")
 		cat := "平台全局精选"
-		if sk.ScopeType != "global" {
-			cat = firstNonEmptySkillText(sk.BizScope, "项目专属技能")
-		}
-		tags := []string{}
-		if sk.ScopeType == "global" {
-			tags = append(tags, "平台统配")
-		} else {
-			tags = append(tags, "项目专属")
-		}
+		tags := []string{"平台统配"}
 		for _, g := range mapPlatformSkillGenres(sk.Capabilities) {
 			if len(tags) >= 3 {
 				break
@@ -221,25 +197,10 @@ func (b *YuntuBridge) ListEnterpriseSkills(_ context.Context, r *http.Request) (
 				"isPublic": sk.ScopeType == "global",
 			},
 		}
-		if files := readPlatformSkillAttachments(sk); len(files) > 0 {
+		if files := readPlatformSkillAttachments(b.server.resolveSkillStorageDir(sk), sk.Files); len(files) > 0 {
 			item["files"] = files
 		}
 		out = append(out, item)
 	}
 	return out, disabledIDs, canManage, nil
-}
-
-func canUserAccessProjectKeys(u *model.User, projectKeys []string) bool {
-	if u == nil {
-		return false
-	}
-	if u.Role == "admin" {
-		return true
-	}
-	for _, pk := range projectKeys {
-		if u.HasProject(pk) {
-			return true
-		}
-	}
-	return false
 }
