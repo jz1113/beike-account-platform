@@ -83,18 +83,17 @@ export function AccountOverviewTab({
         }${user.orgName ? ` · ${user.orgName}` : ''}`
       : user.department || '平台管理团队';
 
-  const canUpload = isAdmin || ['biz_lead', 'biz_auditor', 'biz_uploader'].includes(role);
-  const canAudit = isAdmin || (!isSupplier && ['biz_lead', 'biz_auditor'].includes(role));
-  const canDelete = isAdmin || (!isSupplier && role === 'biz_lead');
-  const canViewDataCenter = isAdmin || (!isSupplier && role === 'biz_lead');
-  const canViewTechCenter = isAdmin;
+  const canUpload = ['biz_lead', 'biz_auditor', 'biz_uploader'].includes(role);
+  const canAudit = !isSupplier && ['biz_lead', 'biz_auditor'].includes(role);
+  const canDelete = !isSupplier && role === 'biz_lead';
+  const canViewDataCenter = !isSupplier && role === 'biz_lead';
 
   const projectTags: Array<{ label: string; colorClass: string }> = [];
-  if (user.yuntuEnabled !== false) {
+  if (!isAdmin && user.yuntuEnabled !== false) {
     projectTags.push({ label: 'AI 创作空间', colorClass: 'bg-indigo-50 text-indigo-700 border-indigo-200/80 dark:bg-indigo-500/15 dark:text-indigo-300 dark:border-indigo-400/25' });
   }
-  if (!isCUser) {
-    if (user.deptAllProjects && !isAdmin) {
+  if (!isAdmin && !isCUser) {
+    if (user.deptAllProjects) {
       projectTags.push({ label: '本部门全部子项目', colorClass: 'bg-blue-50 text-blue-700 border-blue-200/80 dark:bg-blue-500/15 dark:text-blue-300 dark:border-blue-400/25' });
     }
     if (hasProjectAccess(user, 'quark_account')) {
@@ -113,10 +112,7 @@ export function AccountOverviewTab({
       projectTags.push({ label: '京东业务部 · 京东视频', colorClass: 'bg-orange-50 text-orange-700 border-orange-200/80 dark:bg-orange-500/15 dark:text-orange-300 dark:border-orange-400/25' });
     }
     if (canViewDataCenter) {
-      projectTags.push({ label: isAdmin ? 'AGI中心（全局管理）' : 'AGI中心（本业务）', colorClass: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-400/25' });
-    }
-    if (canViewTechCenter) {
-      projectTags.push({ label: 'API 接口中心', colorClass: 'bg-yellow-50 text-yellow-700 border-yellow-200/80 dark:bg-yellow-500/15 dark:text-yellow-300 dark:border-yellow-400/25' });
+      projectTags.push({ label: 'AGI中心（本业务）', colorClass: 'bg-sky-50 text-sky-700 border-sky-200/80 dark:bg-sky-500/15 dark:text-sky-300 dark:border-sky-400/25' });
     }
   }
 
@@ -199,16 +195,16 @@ export function AccountOverviewTab({
             <div className="min-w-0 flex-1 px-3 py-2.5 text-slate-900 dark:text-zinc-100">{user.phone || '未登记'}</div>
           </div>
           <div className="col-span-full flex border-b border-slate-200 dark:border-white/10">
-            <div className="w-28 shrink-0 bg-slate-50 px-3 py-2.5 font-medium text-slate-600 dark:bg-white/[0.04] dark:text-zinc-400">授权子项目</div>
+            <div className="w-28 shrink-0 bg-slate-50 px-3 py-2.5 font-medium text-slate-600 dark:bg-white/[0.04] dark:text-zinc-400">{isAdmin ? '权限范围' : '授权子项目'}</div>
             <div className="flex min-w-0 flex-1 flex-wrap gap-1.5 px-3 py-2">
-              {projectTags.length > 0 ? projectTags.map((tag) => (
+              {isAdmin ? '全平台权限' : projectTags.length > 0 ? projectTags.map((tag) => (
                 <span key={tag.label} className={`inline-flex items-center rounded border px-2 py-0.5 text-[11px] font-medium ${tag.colorClass}`}>
                   {tag.label}
                 </span>
               )) : <span className="text-slate-400">暂无</span>}
             </div>
           </div>
-          {!isCUser && (
+          {!isAdmin && !isCUser && (
             <div className="col-span-full flex border-b border-slate-200 dark:border-white/10">
               <div className="w-28 shrink-0 bg-slate-50 px-3 py-2.5 font-medium text-slate-600 dark:bg-white/[0.04] dark:text-zinc-400">操作权限</div>
               <div className="flex min-w-0 flex-1 flex-wrap gap-1.5 px-3 py-2">

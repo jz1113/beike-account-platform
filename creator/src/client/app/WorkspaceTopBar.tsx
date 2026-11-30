@@ -25,7 +25,7 @@ const PlatformQuotaModal = lazyWithRetry(async () => ({
 
 export const OPEN_ACCOUNT_CENTER_EVENT = 'beike:open-account-center';
 
-export function openAccountCenterModal(tab: AccountCenterTabKey = 'overview') {
+export function openAccountCenterModal(tab: AccountCenterTabKey = 'usage') {
   if (typeof window === 'undefined') return;
   window.dispatchEvent(new CustomEvent<{ tab: AccountCenterTabKey }>(OPEN_ACCOUNT_CENTER_EVENT, { detail: { tab } }));
 }
@@ -206,7 +206,7 @@ export function WorkspaceTopBar({
       <Suspense fallback={null}>
         {accountOpen && <AccountCenterModal
           open
-          initialTab={accountTab}
+          initialTab={accountTab === 'usage' && user?.yuntuEnabled === false ? 'account' : accountTab}
           onClose={() => setAccountOpen(false)}
           onOpenApiSettings={() => onOpenSettings('api')}
         />}

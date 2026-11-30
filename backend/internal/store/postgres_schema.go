@@ -316,6 +316,14 @@ CREATE TABLE IF NOT EXISTS quark_distribution_batches (
 	created_at BIGINT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS quark_distribution_requests (
+	actor_id BIGINT NOT NULL,
+	request_key TEXT NOT NULL,
+	file_hash TEXT NOT NULL,
+	result_json TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (actor_id, request_key)
+);
+
 CREATE TABLE IF NOT EXISTS quark_customer_edits (
 	id BIGSERIAL PRIMARY KEY,
 	account_id BIGINT NOT NULL,

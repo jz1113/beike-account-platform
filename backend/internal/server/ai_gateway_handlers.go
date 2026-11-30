@@ -263,6 +263,10 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 	actor := s.actorNameForLog(r)
 	ip := extractClientIP(r)
 	modality := strings.ToLower(strings.TrimSpace(req.Modality))
+	if strings.TrimSpace(req.ProjectKey) == model.QuarkProjectKey && (modality == "image" || modality == "video") {
+		writeErr(w, http.StatusForbidden, model.ErrQuarkCreativeStudioLocked.Error())
+		return
+	}
 	var projectCfg *model.BizProjectRegistryItem
 	if pk := strings.TrimSpace(req.ProjectKey); pk != "" && pk != "global" {
 		if cfg, cfgErr := s.store.GetProjectAiConfig(pk); cfgErr == nil && cfg != nil {

@@ -367,6 +367,7 @@ export interface CustomerRatingState {
 }
 
 export interface DistributionRow {
+  sheetName: string;
   rowNo: number;
   platform: string;
   invalidStatus: string;
@@ -406,6 +407,7 @@ export interface OrgDistributeStat {
 }
 
 export interface DistributionSummary {
+  historyMatchedRows: number;
   totalRows: number;
   matchedRows: number;
   unmatchedRows: number;
@@ -431,6 +433,19 @@ export interface DistributionBatch {
   approved: number;
   rejected: number;
   createdAt: number;
+}
+
+export interface DistributionImportResult {
+  filename: string;
+  summary: DistributionSummary;
+  /** 只返回需要人工处理的冲突行。 */
+  rows: DistributionRow[];
+  sheets: {
+    name: string;
+    rows: number;
+    status: 'imported' | 'unrecognized' | 'empty';
+  }[];
+  batch?: DistributionBatch | null;
 }
 
 export interface CustomerRatingEdit {
@@ -695,6 +710,7 @@ export interface BizProjectRegistryItem {
   aiEnabled: boolean;
   aiCapabilities: AiCapabilityKey[];
   aiConfig?: ProjectAiMediaConfig;
+  creativeStudioLocked?: boolean;
   aiRemark: string;
   aiUpdatedBy: string;
   aiUpdatedAt: number;

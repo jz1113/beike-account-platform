@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -643,6 +644,7 @@ func (s *Server) attachUserAiContext(u *model.User, res map[string]interface{}) 
 		return
 	}
 	regs, err := s.store.ListProjectRegistry()
+	res["yuntuEnabled"] = userHasCreativeStudio(u, regs)
 	if err != nil {
 		return
 	}
@@ -659,7 +661,6 @@ func (s *Server) attachUserAiContext(u *model.User, res map[string]interface{}) 
 	}
 	res["aiEnabledProjects"] = enabledProjects
 	res["projectAiCapabilities"] = capsMap
-	res["yuntuEnabled"] = s.isUserYuntuEffective(u)
 }
 
 func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
@@ -674,6 +675,7 @@ func (s *Server) handleGetMe(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.enrichUserQuota(r.Context(), user)
+	user.YuntuEnabled = s.isUserYuntuEffective(user)
 	writeOK(w, user)
 }
 
@@ -693,6 +695,7 @@ func (s *Server) handleUpdateProfile(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	updated.YuntuEnabled = s.isUserYuntuEffective(updated)
 	writeOK(w, updated)
 }
 
@@ -815,7 +818,8 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Quota.hasAny() {
 		req.User.HasExplicitYuntu = true
 		req.User.HydrateDeptAndScopes()
-		enabled, micros, qErr := req.Quota.resolveRequestedQuota(!req.User.IsExternalSupplier(), req.User.DefaultInitialQuotaMicros())
+		defaultEnabled := !req.User.IsExternalSupplier() && !model.OnlyQuarkProject(req.User.AllowedProjects)
+		enabled, micros, qErr := req.Quota.resolveRequestedQuota(defaultEnabled, req.User.DefaultInitialQuotaMicros())
 		if qErr != nil {
 			writeErr(w, http.StatusBadRequest, qErr.Error())
 			return
@@ -825,6 +829,10 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 	}
 	created, err := s.store.CreateUser(req.User, req.Password)
 	if err != nil {
+		if errors.Is(err, model.ErrQuarkCreativeStudioLocked) {
+			writeErr(w, http.StatusBadRequest, err.Error())
+			return
+		}
 		if store.IsUniqueViolation(err) {
 			writeErr(w, http.StatusBadRequest, "该登录账号已存在")
 			return

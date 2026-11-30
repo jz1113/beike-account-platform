@@ -15,6 +15,7 @@ import {
   BIZ_SCOPE_META,
   BIZ_SCOPE_ORDER,
   type ConcreteGovernanceBiz,
+  isQuarkOnlyScope,
 } from '@/pages/governance/components/GovernanceScopeBar';
 import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
 import { adminApi } from '@/services/manage/admin';
@@ -219,7 +220,7 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
                 : values.enabled
                   ? 1
                   : 0,
-              yuntuEnabled: Boolean(values.yuntuEnabled),
+              yuntuEnabled: !isQuarkOnlyScope(orderedProjects) && Boolean(values.yuntuEnabled),
               aiQuotaPoints: Number(values.aiQuotaPoints ?? 0),
             };
           }
@@ -408,11 +409,19 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
 
         <Row gutter={12} align="middle">
           <Col span={10}>
-            <ProFormSwitch
-              name="yuntuEnabled"
-              label="创作工具权限"
-              tooltip="开启后且所属项目同时在「项目AI配置」中开放创作工具时，允许使用贝壳AGI视觉创作工具"
-            />
+            <ProFormDependency name={['accountScope', 'allowedProjects']}>
+              {({ accountScope, allowedProjects }) =>
+                accountScope === 'biz' && isQuarkOnlyScope(allowedProjects) ? (
+                  <span>夸克引入不开放创作工具</span>
+                ) : (
+                  <ProFormSwitch
+                    name="yuntuEnabled"
+                    label="创作工具权限"
+                    tooltip="账号和所属项目均开放时可使用创作工具"
+                  />
+                )
+              }
+            </ProFormDependency>
           </Col>
           <Col span={14}>
             <ProFormDigit

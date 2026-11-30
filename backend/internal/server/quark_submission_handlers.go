@@ -8,7 +8,6 @@ import (
 	"io"
 	"net/http"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -1050,94 +1049,6 @@ func (s *Server) handleConfirmQuarkDeliveryExport(w http.ResponseWriter, r *http
 
 // ==================== 5. 16 列客户评级表对准、冲突确认、标黄分发表导出与人工评级修正 ====================
 
-func (s *Server) handleMatchDistribution(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
-		writeErr(w, http.StatusBadRequest, "解析文件失败")
-		return
-	}
-	file, hdr, err := r.FormFile("file")
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "请上传 16 列客户评级 .xlsx 文件")
-		return
-	}
-	defer file.Close()
-	xl, err := excelize.OpenReader(file, excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "无法解析工作簿")
-		return
-	}
-	defer xl.Close()
-	sheets := xl.GetSheetList()
-	if len(sheets) == 0 {
-		writeErr(w, http.StatusBadRequest, "工作簿为空")
-		return
-	}
-	var matchedRows [][]string
-	var pos []int
-	for _, sh := range sheets {
-		vis, _ := xl.GetSheetVisible(sh)
-		if !vis {
-			continue
-		}
-		rows, rErr := xl.GetRows(sh)
-		if rErr != nil || len(rows) < 2 {
-			continue
-		}
-		if p, ok := s.store.MapRowByTemplate("DISTRIBUTION", rows[0]); ok {
-			matchedRows = rows
-			pos = p
-			break
-		}
-	}
-	if matchedRows == nil {
-		writeErr(w, http.StatusBadRequest, "表头与 16 列客户评级模板不匹配，请下载标准模板核对")
-		return
-	}
-	today := time.Now().Format("2006-01-02")
-	distRows := make([]model.DistributionRow, 0, len(matchedRows)-1)
-	for rIdx := 1; rIdx < len(matchedRows); rIdx++ {
-		if isEmptyStrings(matchedRows[rIdx]) {
-			continue
-		}
-		m := make([]string, len(pos))
-		for fi, ci := range pos {
-			if ci >= 0 && ci < len(matchedRows[rIdx]) {
-				m[fi] = strings.TrimSpace(matchedRows[rIdx][ci])
-			}
-		}
-		lvlClean, auditClean := normalizeDistributionRating(m[7], m[10], m[14])
-		distRows = append(distRows, model.DistributionRow{
-			RowNo:             rIdx + 1,
-			Platform:          quarknorm.NormalizePlatform(m[1]),
-			InvalidStatus:     m[2],
-			Nickname:          m[3],
-			Homepage:          m[4],
-			DupAcrossPlatform: m[5],
-			AccountID:         m[6],
-			Level:             lvlClean,
-			Followers:         m[8],
-			Works:             m[9],
-			AuditStatus:       auditClean,
-			DupStatus:         m[11],
-			SubmitTime:        m[12],
-			UploadStatus:      m[13],
-			RejectReason:      m[14],
-			Note:              m[15],
-			DistributeTime:    today,
-		})
-	}
-	sum, matched, err := s.store.MatchDistributionRows(distRows)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeOK(w, map[string]any{
-		"filename": hdr.Filename,
-		"summary":  sum,
-		"rows":     matched,
-	})
-}
-
 func normalizeDistributionRating(rawLevel, rawAudit, rawRejectReason string) (string, string) {
 	lvl := strings.ToUpper(strings.TrimSpace(rawLevel))
 	lvl = strings.TrimSuffix(lvl, "级")
@@ -1177,25 +1088,6 @@ func isEmptyStrings(row []string) bool {
 	return true
 }
 
-func (s *Server) handleConfirmDistribution(w http.ResponseWriter, r *http.Request) {
-	actorID, _, _, actorName, _ := s.currentActor(r)
-	var req struct {
-		Filename    string                  `json:"filename"`
-		Rows        []model.DistributionRow `json:"rows"`
-		OverrideIDs []int64                 `json:"overrideIds"`
-	}
-	if err := decodeJSON(r, &req); err != nil || len(req.Rows) == 0 {
-		writeErr(w, http.StatusBadRequest, "没有可同步的分发数据")
-		return
-	}
-	batch, err := s.store.ConfirmDistributionBatch(actorID, actorName, req.Filename, req.Rows, req.OverrideIDs)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	writeOK(w, batch)
-}
-
 func (s *Server) handleListDistributionBatches(w http.ResponseWriter, _ *http.Request) {
 	list, err := s.store.ListDistributionBatches()
 	if err != nil {
@@ -1203,79 +1095,6 @@ func (s *Server) handleListDistributionBatches(w http.ResponseWriter, _ *http.Re
 		return
 	}
 	writeOK(w, list)
-}
-
-// 导出带黄色重点列表头标记（#FFF2CC）的 17 列供应商分发表（未覆盖的人工冲突行自动回填库内人工评级）
-func (s *Server) handleExportDistributionXlsx(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		OrgID       int64                   `json:"orgId"`
-		Rows        []model.DistributionRow `json:"rows"`
-		OverrideIDs []int64                 `json:"overrideIds"`
-	}
-	if err := decodeJSON(r, &req); err != nil {
-		writeErr(w, http.StatusBadRequest, "参数解析失败")
-		return
-	}
-	overrideSet := map[int64]bool{}
-	for _, id := range req.OverrideIDs {
-		overrideSet[id] = true
-	}
-	wb := excelize.NewFile()
-	defer wb.Close()
-	sh := "客户评级分发表"
-	_ = wb.SetSheetName("Sheet1", sh)
-	headers := []string{
-		"序号", "平台", "是否失效数据", "账号昵称", "主页链接", "跨平台昵称重复", "小红书号/抖音号", "账号等级",
-		"粉丝总数", "作品总数", "审核状态", "重复状态", "提交时间", "上传状态", "机审不通过原因", "备注", "分发时间",
-	}
-	highlightIdx := []int{3, 4, 6, 7, 10, 11, 14, 15, 16}
-	baseStyle, _ := wb.NewStyle(&excelize.Style{
-		Font: &excelize.Font{Bold: true},
-		Fill: excelize.Fill{Type: "pattern", Color: []string{"E8EEF5"}, Pattern: 1},
-	})
-	yellowStyle, _ := wb.NewStyle(&excelize.Style{
-		Font: &excelize.Font{Bold: true, Color: "7C2D12"},
-		Fill: excelize.Fill{Type: "pattern", Color: []string{"FFF2CC"}, Pattern: 1},
-	})
-	for i, h := range headers {
-		col, _ := excelize.ColumnNumberToName(i + 1)
-		_ = wb.SetCellStr(sh, col+"1", h)
-		if slices.Contains(highlightIdx, i) {
-			_ = wb.SetCellStyle(sh, col+"1", col+"1", yellowStyle)
-		} else {
-			_ = wb.SetCellStyle(sh, col+"1", col+"1", baseStyle)
-		}
-	}
-	outRow := 2
-	for _, row := range req.Rows {
-		if req.OrgID > 0 && (!row.Matched || row.MatchedOrgID != req.OrgID) {
-			continue
-		}
-		lvl := row.Level
-		audit := row.AuditStatus
-		rej := row.RejectReason
-		note := row.Note
-		if row.Conflict && row.CurrentRating != nil && !overrideSet[row.MatchedInternalID] {
-			lvl = row.CurrentRating.Level
-			audit = row.CurrentRating.AuditStatus
-			rej = row.CurrentRating.RejectReason
-			note = row.CurrentRating.Note
-		}
-		rn := strconv.Itoa(outRow)
-		vals := []string{
-			strconv.Itoa(outRow - 1), row.Platform, row.InvalidStatus, row.Nickname, row.Homepage,
-			row.DupAcrossPlatform, row.AccountID, lvl, row.Followers, row.Works,
-			audit, row.DupStatus, row.SubmitTime, row.UploadStatus, rej, note, row.DistributeTime,
-		}
-		for i, v := range vals {
-			col, _ := excelize.ColumnNumberToName(i + 1)
-			_ = wb.SetCellStr(sh, col+rn, v)
-		}
-		outRow++
-	}
-	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
-	w.Header().Set("Content-Disposition", `attachment; filename="quark-distribution-export.xlsx"`)
-	_ = wb.Write(w)
 }
 
 func (s *Server) handleSaveCustomerRatingManual(w http.ResponseWriter, r *http.Request) {

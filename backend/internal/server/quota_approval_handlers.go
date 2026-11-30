@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
 
@@ -62,7 +63,9 @@ func (s *Server) handleReviewQuotaApproval(w http.ResponseWriter, r *http.Reques
 	}
 	target, err := s.store.ReviewQuotaApproval(id, getCurrentUser(r), req.Action == "approve", strings.TrimSpace(req.ReviewNote))
 	if err != nil {
-		if errors.Is(err, store.ErrQuotaConflict) || errors.Is(err, sql.ErrNoRows) {
+		if errors.Is(err, model.ErrQuarkCreativeStudioLocked) {
+			writeErr(w, http.StatusForbidden, err.Error())
+		} else if errors.Is(err, store.ErrQuotaConflict) || errors.Is(err, sql.ErrNoRows) {
 			writeErr(w, http.StatusConflict, store.ErrQuotaConflict.Error())
 		} else {
 			writeErr(w, http.StatusInternalServerError, "审批配额失败")

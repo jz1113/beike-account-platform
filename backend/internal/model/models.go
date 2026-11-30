@@ -1,6 +1,9 @@
 package model
 
-import "strings"
+import (
+	"errors"
+	"strings"
+)
 
 // ==================== 组织、部门与账号权限模型 ====================
 // 一级内部部门 (DeptCode):
@@ -17,6 +20,15 @@ import "strings"
 // - biz_uploader: 数据上传运营（所授权子项目下录入导入提审）
 
 const MicrosPerAiPoint int64 = 1_000_000
+
+const QuarkProjectKey = "quark_account"
+
+var ErrQuarkCreativeStudioLocked = errors.New("夸克引入项目不开放创作工具")
+
+// OnlyQuarkProject 判断已规范化的项目列表是否仅包含夸克引入。
+func OnlyQuarkProject(projects []string) bool {
+	return len(projects) == 1 && projects[0] == QuarkProjectKey
+}
 
 type User struct {
 	ID                int64    `json:"id"`
@@ -85,7 +97,9 @@ func (u *User) HydrateQuotaFromRaw(rawEnabled int, rawMicros int64) {
 	if u == nil {
 		return
 	}
-	if rawEnabled < 0 {
+	if OnlyQuarkProject(u.AllowedProjects) {
+		u.YuntuEnabled = false
+	} else if rawEnabled < 0 {
 		u.YuntuEnabled = !u.IsExternalSupplier()
 	} else {
 		u.YuntuEnabled = rawEnabled == 1
@@ -694,23 +708,31 @@ type CustomerRatingState struct {
 }
 
 type DistributionRow struct {
-	RowNo               int                  `json:"rowNo"`
-	Platform            string               `json:"platform"`
-	InvalidStatus       string               `json:"invalidStatus"`
-	Nickname            string               `json:"nickname"`
-	Homepage            string               `json:"homepage"`
-	DupAcrossPlatform   string               `json:"dupAcrossPlatform"`
-	AccountID           string               `json:"accountId"`
-	Level               string               `json:"level"`
-	Followers           string               `json:"followers"`
-	Works               string               `json:"works"`
-	AuditStatus         string               `json:"auditStatus"`
-	DupStatus           string               `json:"dupStatus"`
-	SubmitTime          string               `json:"submitTime"`
-	UploadStatus        string               `json:"uploadStatus"`
-	RejectReason        string               `json:"rejectReason"`
-	Note                string               `json:"note"`
-	DistributeTime      string               `json:"distributeTime"`
+	DistributionMatch
+	SheetName         string `json:"sheetName,omitempty"`
+	RowNo             int    `json:"rowNo"`
+	Platform          string `json:"platform"`
+	InvalidStatus     string `json:"invalidStatus"`
+	Nickname          string `json:"nickname"`
+	Homepage          string `json:"homepage"`
+	DupAcrossPlatform string `json:"dupAcrossPlatform"`
+	AccountID         string `json:"accountId"`
+	Level             string `json:"level"`
+	Followers         string `json:"followers"`
+	Works             string `json:"works"`
+	AuditStatus       string `json:"auditStatus"`
+	DupStatus         string `json:"dupStatus"`
+	SubmitTime        string `json:"submitTime"`
+	UploadStatus      string `json:"uploadStatus"`
+	RejectReason      string `json:"rejectReason"`
+	Note              string `json:"note"`
+	DistributeTime    string `json:"distributeTime"`
+}
+
+// DistributionMatch 由服务端按当前账号库生成，每次匹配重新计算。
+type DistributionMatch struct {
+	URLKey              string               `json:"-"`
+	PreviousDay         string               `json:"-"`
 	Matched             bool                 `json:"matched"`
 	MatchedOrgID        int64                `json:"matchedOrgId"`
 	MatchedOrgName      string               `json:"matchedOrgName"`
@@ -733,18 +755,19 @@ type OrgDistributeStat struct {
 }
 
 type DistributionSummary struct {
-	TotalRows         int                 `json:"totalRows"`
-	MatchedRows       int                 `json:"matchedRows"`
-	UnmatchedRows     int                 `json:"unmatchedRows"`
-	ApprovedRows      int                 `json:"approvedRows"`
-	RejectedRows      int                 `json:"rejectedRows"`
-	PendingRows       int                 `json:"pendingRows"`
-	ConflictRows      int                 `json:"conflictRows"`
-	SkippedUnexported int                 `json:"skippedUnexported"`
-	LevelStats        map[string]int      `json:"levelStats"`
-	OrgStats          []OrgDistributeStat `json:"orgStats"`
-	HighlightColumns  []string            `json:"highlightColumns"`
-	CurrentBeijingDay string              `json:"currentBeijingDay"`
+	HistoryMatchedRows int                 `json:"historyMatchedRows"`
+	TotalRows          int                 `json:"totalRows"`
+	MatchedRows        int                 `json:"matchedRows"`
+	UnmatchedRows      int                 `json:"unmatchedRows"`
+	ApprovedRows       int                 `json:"approvedRows"`
+	RejectedRows       int                 `json:"rejectedRows"`
+	PendingRows        int                 `json:"pendingRows"`
+	ConflictRows       int                 `json:"conflictRows"`
+	SkippedUnexported  int                 `json:"skippedUnexported"`
+	LevelStats         map[string]int      `json:"levelStats"`
+	OrgStats           []OrgDistributeStat `json:"orgStats"`
+	HighlightColumns   []string            `json:"highlightColumns"`
+	CurrentBeijingDay  string              `json:"currentBeijingDay"`
 }
 
 type DistributionBatch struct {
@@ -1331,20 +1354,21 @@ func (c ProjectAiMediaConfig) IsCreativeStudioOpen() bool {
 }
 
 type BizProjectRegistryItem struct {
-	ProjectKey      string               `json:"projectKey"`
-	DeptCode        string               `json:"deptCode"`
-	DeptLabel       string               `json:"deptLabel"`
-	ProjectLabel    string               `json:"projectLabel"`
-	UnitLabel       string               `json:"unitLabel"`
-	DatabankEnabled bool                 `json:"databankEnabled"`
-	SortOrder       int                  `json:"sortOrder"`
-	Enabled         bool                 `json:"enabled"`
-	AiEnabled       bool                 `json:"aiEnabled"`
-	AiCapabilities  []string             `json:"aiCapabilities"`
-	AiConfig        ProjectAiMediaConfig `json:"aiConfig"`
-	AiRemark        string               `json:"aiRemark"`
-	AiUpdatedBy     string               `json:"aiUpdatedBy"`
-	AiUpdatedAt     int64                `json:"aiUpdatedAt"`
+	ProjectKey           string               `json:"projectKey"`
+	DeptCode             string               `json:"deptCode"`
+	DeptLabel            string               `json:"deptLabel"`
+	ProjectLabel         string               `json:"projectLabel"`
+	UnitLabel            string               `json:"unitLabel"`
+	DatabankEnabled      bool                 `json:"databankEnabled"`
+	SortOrder            int                  `json:"sortOrder"`
+	Enabled              bool                 `json:"enabled"`
+	AiEnabled            bool                 `json:"aiEnabled"`
+	AiCapabilities       []string             `json:"aiCapabilities"`
+	AiConfig             ProjectAiMediaConfig `json:"aiConfig"`
+	CreativeStudioLocked bool                 `json:"creativeStudioLocked,omitempty"`
+	AiRemark             string               `json:"aiRemark"`
+	AiUpdatedBy          string               `json:"aiUpdatedBy"`
+	AiUpdatedAt          int64                `json:"aiUpdatedAt"`
 }
 
 type AiProjectConfigSummary struct {

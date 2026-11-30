@@ -423,6 +423,12 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 	execGenerateMedia := func(modality, skillCode, prompt, aspectRatio, modelID string, duration int) string {
 		start := time.Now()
 		toolName := "generate_" + modality
+		cu := getCurrentUser(r)
+		if projectKey == model.QuarkProjectKey || (cu != nil && model.OnlyQuarkProject(cu.AllowedProjects)) {
+			msg := model.ErrQuarkCreativeStudioLocked.Error()
+			resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: projectKey, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
+			return msg
+		}
 		reqTool := toolName
 		prompt = strings.TrimSpace(prompt)
 		if prompt == "" {
@@ -450,7 +456,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		if projectKey != "" && projectKey != "global" {
 			scopeType = "project"
 		}
-		if cu := getCurrentUser(r); cu != nil {
+		if cu != nil {
 			opID := fmt.Sprintf("agent_media:%d:%d", cu.ID, time.Now().UnixNano())
 			if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), cu, opID, modality, "内部Agent媒体生成"); code != 0 {
 				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})

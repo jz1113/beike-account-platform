@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -121,6 +122,12 @@ func (s *Store) SaveUserQuotaRequest(target, actor *model.User, enabled bool, mi
 	if current.OrgID != target.OrgID || current.AiQuotaMicros != target.AiQuotaMicros || current.YuntuEnabled != target.YuntuEnabled || current.Role != target.Role || current.ProjectScopes != target.ProjectScopes {
 		return 0, ErrQuotaConflict
 	}
+	if enabled && (model.OnlyQuarkProject(current.AllowedProjects) || (!current.YuntuEnabled && model.OnlyQuarkProject(projects))) {
+		return 0, model.ErrQuarkCreativeStudioLocked
+	}
+	if enabled && !current.YuntuEnabled && slices.Contains(projects, model.QuarkProjectKey) {
+		projects = slices.DeleteFunc(slices.Clone(projects), func(p string) bool { return p == model.QuarkProjectKey })
+	}
 	delta := micros - current.AiQuotaMicros
 	overBudget := delta > budget-allocated
 	if target.IsExternalSupplier() && actor.Role == "biz_lead" && (overBudget || delta > 50*model.MicrosPerAiPoint) {
@@ -227,6 +234,9 @@ func (s *Store) ReviewQuotaApproval(id int64, actor *model.User, approve bool, n
 		if target.OrgID != a.OrgID || !target.IsExternalSupplier() || !target.HasProject(a.BizLine) ||
 			target.AiQuotaMicros != a.OldMicros || a.DeltaMicros > budget-allocated {
 			return nil, ErrQuotaConflict
+		}
+		if a.YuntuEnabled && (model.OnlyQuarkProject(target.AllowedProjects) || (!target.YuntuEnabled && a.BizLine == model.QuarkProjectKey)) {
+			return nil, model.ErrQuarkCreativeStudioLocked
 		}
 		if err := updateQuotaInTx(tx, target, a.YuntuEnabled, a.NewMicros); err != nil {
 			return nil, err

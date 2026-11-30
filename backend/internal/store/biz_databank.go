@@ -424,20 +424,28 @@ func (s *Store) ListProjectRegistry() ([]model.BizProjectRegistryItem, error) {
 			&it.ProjectKey, &it.DeptCode, &it.DeptLabel, &it.ProjectLabel, &it.UnitLabel,
 			&dbEnabled, &it.SortOrder, &enabled,
 			&aiEnabled, &capJSON, &cfgJSON, &it.AiRemark, &it.AiUpdatedBy, &it.AiUpdatedAt,
-		); err == nil {
-			it.DatabankEnabled = dbEnabled == 1
-			it.Enabled = enabled == 1
-			it.AiEnabled = aiEnabled == 1
-			var rawCaps []string
-			_ = json.Unmarshal([]byte(capJSON), &rawCaps)
-			it.AiCapabilities = NormalizeAiCapabilities(rawCaps)
-			if strings.TrimSpace(cfgJSON) != "" && strings.TrimSpace(cfgJSON) != "{}" {
-				_ = json.Unmarshal([]byte(cfgJSON), &it.AiConfig)
-			}
-			out = append(out, it)
+		); err != nil {
+			return nil, err
 		}
+		it.DatabankEnabled = dbEnabled == 1
+		it.Enabled = enabled == 1
+		it.AiEnabled = aiEnabled == 1
+		var rawCaps []string
+		_ = json.Unmarshal([]byte(capJSON), &rawCaps)
+		it.AiCapabilities = NormalizeAiCapabilities(rawCaps)
+		if strings.TrimSpace(cfgJSON) != "" {
+			if err := json.Unmarshal([]byte(cfgJSON), &it.AiConfig); err != nil {
+				return nil, err
+			}
+		}
+		// 兼容旧库中未配置、或曾显式开放创作的夸克项目。
+		it.CreativeStudioLocked = it.ProjectKey == model.QuarkProjectKey
+		if it.CreativeStudioLocked {
+			it.AiConfig.CreativeStudioEnabled = boolPtr(false)
+		}
+		out = append(out, it)
 	}
-	return out, nil
+	return out, rows.Err()
 }
 
 // GetGovernanceRulesOverview 聚合当前用户授权范围内的所有子项目准入规则、模板统计与底库体量

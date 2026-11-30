@@ -1415,7 +1415,7 @@ test('home profile dialog traps focus and returns it to the profile button', asy
   const dialog = page.getByRole('dialog', { name: '个人中心', exact: true });
   const close = dialog.getByRole('button', { name: '关闭个人中心', exact: true });
   await expect(close).toBeFocused();
-  await expect(dialog.getByRole('tab', { name: '账号与安全' })).toHaveAttribute('aria-selected', 'true');
+  await expect(dialog.getByRole('tab', { name: '创作算力' })).toHaveAttribute('aria-selected', 'true');
   await close.focus();
   await page.keyboard.press('Shift+Tab');
   await expect(dialog.locator(':focus')).toHaveCount(1);
@@ -1443,7 +1443,7 @@ test('creator profile shows usage totals without a recent calls list or its acti
   await page.getByRole('button', { name: '创作者', exact: true }).click();
   await page.getByRole('menu', { name: '账号快捷菜单' }).getByRole('button', { name: '个人中心' }).click();
   const profile = page.getByRole('dialog', { name: '个人中心', exact: true });
-  await profile.getByRole('tab', { name: '创作算力' }).click();
+  await expect(profile.getByRole('tab', { name: '创作算力' })).toHaveAttribute('aria-selected', 'true');
   const milestones = profile.getByRole('region', { name: '我的创作里程', exact: true });
   await expect(milestones).toBeVisible();
   await expect(milestones.getByText('42', { exact: true })).toBeVisible();
@@ -1498,6 +1498,7 @@ test('the account menu puts the profile before the theme and owns the sign-out a
   await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
   await profileEntry.click();
   const profile = page.getByRole('dialog', { name: '个人中心' });
+  await profile.getByRole('tab', { name: '账号与安全' }).click();
   await expect(profile.getByRole('button', { name: '编辑资料' })).toBeVisible();
   await profile.getByRole('button', { name: '关闭个人中心' }).click();
   await dock.click();
@@ -1540,6 +1541,7 @@ test('creator profile saves edits without loading retired OpenAI balance data', 
   const openProfile = async () => {
     await page.getByRole('button', { name: '测试创作者', exact: true }).click();
     await page.getByRole('menu', { name: '账号快捷菜单' }).getByRole('button', { name: '个人中心' }).click();
+    await profile.getByRole('tab', { name: '账号与安全' }).click();
     await expect(profile.getByRole('link', { name: /^OpenAI 余额/ })).toHaveCount(0);
     await expect(profile).not.toContainText('US$123.45');
   };

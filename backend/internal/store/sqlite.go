@@ -518,6 +518,14 @@ CREATE TABLE IF NOT EXISTS quark_distribution_batches (
 	created_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS quark_distribution_requests (
+	actor_id INTEGER NOT NULL,
+	request_key TEXT NOT NULL,
+	file_hash TEXT NOT NULL,
+	result_json TEXT NOT NULL DEFAULT '',
+	PRIMARY KEY (actor_id, request_key)
+);
+
 CREATE TABLE IF NOT EXISTS quark_customer_edits (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	account_id INTEGER NOT NULL,
@@ -1318,10 +1326,12 @@ func generateRandomPassword(length int) string {
 func (s *Store) seedIfEmpty() error {
 	now := time.Now().UnixMilli()
 
-	// 1. 仅在空白新库首次初始化超级管理员「金卓」（绝不覆盖已有库密码）
-	var adminCount int
-	_ = s.db.QueryRow(`SELECT COUNT(*) FROM users WHERE username = '金卓'`).Scan(&adminCount)
-	if adminCount == 0 {
+	// 已有超管或同名业务账号时，保留现有身份，不按用户名改变角色。
+	var adminOrNameExists bool
+	if err := s.db.QueryRow(`SELECT EXISTS (SELECT 1 FROM users WHERE role = 'admin' OR username = '金卓')`).Scan(&adminOrNameExists); err != nil {
+		return fmt.Errorf("检查初始管理员失败: %w", err)
+	}
+	if !adminOrNameExists {
 		initPwd := strings.TrimSpace(os.Getenv("ADMIN_INIT_PASSWORD"))
 		mustChange := 0
 		if initPwd == "" {
@@ -1352,8 +1362,6 @@ func (s *Store) seedIfEmpty() error {
 		if err != nil {
 			return err
 		}
-	} else {
-		_, _ = s.db.Exec(`UPDATE users SET biz_line = 'ALL', role = 'admin', department = '平台管理部' WHERE username = '金卓'`)
 	}
 
 	// 2. 初始化默认本方机构与准入规则行（仅当机构表为空时插入，避免覆盖线上已迁移机构）
@@ -1625,6 +1633,10 @@ func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, err
 	}
 	u.HydrateDeptAndScopes()
 	yuntuEnabledVal := 0
+	locked := model.OnlyQuarkProject(u.AllowedProjects)
+	if locked && u.YuntuEnabled {
+		return nil, model.ErrQuarkCreativeStudioLocked
+	}
 	quotaMicrosVal := int64(0)
 	if u.HasExplicitYuntu {
 		if u.YuntuEnabled {
@@ -1634,7 +1646,7 @@ func (s *Store) CreateUser(u model.User, plainPassword string) (*model.User, err
 			quotaMicrosVal = u.AiQuotaMicros
 		}
 	} else if !u.IsExternalSupplier() {
-		yuntuEnabledVal = 1
+		yuntuEnabledVal = boolToInt(!locked)
 		quotaMicrosVal = u.DefaultInitialQuotaMicros()
 	}
 	id, err := s.db.InsertReturningID(`
@@ -1656,12 +1668,22 @@ func (s *Store) UpdateUserYuntuQuota(id int64, yuntuEnabled bool, quotaMicros in
 	if quotaMicros < 0 {
 		quotaMicros = 0
 	}
-	enabledInt := 0
-	if yuntuEnabled {
-		enabledInt = 1
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
 	}
-	_, err := s.db.Exec(`UPDATE users SET yuntu_enabled = ?, ai_quota_micros = ? WHERE id = ?`, enabledInt, quotaMicros, id)
-	return err
+	defer tx.Rollback()
+	current, err := lockQuotaUser(tx, id)
+	if err != nil {
+		return err
+	}
+	if yuntuEnabled && model.OnlyQuarkProject(current.AllowedProjects) {
+		return model.ErrQuarkCreativeStudioLocked
+	}
+	if err := updateQuotaInTx(tx, current, yuntuEnabled, quotaMicros); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *Store) UpdateUserProfile(id int64, u model.User, allowDeptTitle bool) (*model.User, error) {
@@ -1706,10 +1728,15 @@ func (s *Store) AdminUpdateUser(id int64, u model.User) (*model.User, error) {
 		}
 	}
 	u.HydrateDeptAndScopes()
+	locked := model.OnlyQuarkProject(u.AllowedProjects)
+	if locked && u.YuntuEnabled {
+		return nil, model.ErrQuarkCreativeStudioLocked
+	}
 	_, err := s.db.Exec(`
-		UPDATE users SET nickname = ?, email = ?, phone = ?, department = ?, title = ?, avatar_color = ?, role = ?, biz_line = ?, dept_code = ?, project_scopes = ?, org_id = ?, group_id = ?, status = ?
+		UPDATE users SET nickname = ?, email = ?, phone = ?, department = ?, title = ?, avatar_color = ?, role = ?, biz_line = ?, dept_code = ?, project_scopes = ?, org_id = ?, group_id = ?, status = ?,
+		    yuntu_enabled = CASE WHEN ? = 1 THEN 0 ELSE yuntu_enabled END
 		WHERE id = ?`,
-		u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Role, u.BizLine, u.DeptCode, u.ProjectScopes, u.OrgID, u.GroupID, u.Status, id,
+		u.Nickname, u.Email, u.Phone, u.Department, u.Title, u.AvatarColor, u.Role, u.BizLine, u.DeptCode, u.ProjectScopes, u.OrgID, u.GroupID, u.Status, boolToInt(locked), id,
 	)
 	if err != nil {
 		return nil, mapUserWriteErr(err)

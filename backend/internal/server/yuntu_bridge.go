@@ -118,7 +118,7 @@ func (b *YuntuBridge) toEnterpriseIdentity(ctx context.Context, u *model.User) *
 		YuntuEnabled:       effectiveYuntu,
 		CanAccessManage:    u.Role != "c_user",
 		ManageEntryPath:    resolveManageEntryPath(u),
-		CanUseCustomApiKey: u.Role != "c_user" || (b != nil && b.runtime != nil && !b.runtime.RequiresMembershipForBYOK(ctx)),
+		CanUseCustomApiKey: effectiveYuntu && (u.Role != "c_user" || (b != nil && b.runtime != nil && !b.runtime.RequiresMembershipForBYOK(ctx))),
 		AiQuotaMicros:      u.AiQuotaMicros,
 		YuntuUserID:        fmt.Sprintf("ent_u_%d", u.ID),
 		WorkspaceID:        fmt.Sprintf("ent_ws_%d", u.ID),

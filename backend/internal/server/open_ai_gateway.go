@@ -15,9 +15,11 @@ import (
 
 // 展示名称可修改，任务归属使用由服务端认证得到的稳定主体。
 type openAPICaller struct {
-	subject string
-	label   string
-	admin   bool
+	subject     string
+	label       string
+	admin       bool
+	user        *model.User
+	projectKeys []string
 }
 
 func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.Request, caller openAPICaller)) http.HandlerFunc {
@@ -36,7 +38,7 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 		}
 		// 1. 优先校验本平台签发的入站 OpenAPI Key
 		if k, err := s.store.FindActiveInboundKey(token); err == nil && k != nil {
-			next(w, r, openAPICaller{subject: fmt.Sprintf("key:%d", k.ID), label: "APIKey:" + k.Name})
+			next(w, r, openAPICaller{subject: fmt.Sprintf("key:%d", k.ID), label: "APIKey:" + k.Name, projectKeys: k.ProjectKeys})
 			return
 		}
 		// 2. 兼容已登录管理后台的用户 JWT Token（外部供应商及未开启 AI 服务的业务线禁止直连开放网关）
@@ -56,16 +58,9 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 					writeErr(w, http.StatusForbidden, "当前账号所属业务项目暂未开启 AI 效能服务")
 					return
 				}
-				caller := openAPICaller{subject: fmt.Sprintf("user:%d", user.ID), label: "User:" + user.Nickname, admin: user.Role == "admin"}
+				caller := openAPICaller{subject: fmt.Sprintf("user:%d", user.ID), label: "User:" + user.Nickname, admin: user.Role == "admin", user: user, projectKeys: user.AllowedProjects}
 				if caller.admin {
 					caller.label = "Admin:" + user.Nickname
-				}
-				if r.Method == http.MethodPost {
-					opID := fmt.Sprintf("open:%d:%d", user.ID, time.Now().UnixNano())
-					if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), user, opID, r.URL.Path, "开放接口调用"); code != 0 {
-						writeErr(w, code, msg)
-						return
-					}
 				}
 				next(w, r, caller)
 				return
@@ -83,6 +78,27 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 		})
 		writeErr(w, http.StatusUnauthorized, "API Key 无效或已停用")
 	}
+}
+
+func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request, caller openAPICaller, projectKey string, media bool) bool {
+	if media {
+		if strings.TrimSpace(projectKey) == model.QuarkProjectKey || model.OnlyQuarkProject(caller.projectKeys) {
+			writeErr(w, http.StatusForbidden, model.ErrQuarkCreativeStudioLocked.Error())
+			return false
+		}
+		if caller.user != nil && !s.isUserYuntuEffective(caller.user) {
+			writeErr(w, http.StatusForbidden, "当前账号未开放创作权限")
+			return false
+		}
+	}
+	if caller.user != nil {
+		opID := fmt.Sprintf("open:%d:%d", caller.user.ID, time.Now().UnixNano())
+		if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), caller.user, opID, r.URL.Path, "开放接口调用"); code != 0 {
+			writeErr(w, code, msg)
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleOpenListModels(w http.ResponseWriter, _ *http.Request, _ openAPICaller) {
@@ -122,6 +138,9 @@ func (s *Server) handleOpenChatCompletions(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
+	if !s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, false) {
+		return
+	}
 	req.CreatedBy = caller.label
 	req.OwnerSubject = caller.subject
 	req.ClientIP = extractClientIP(r)
@@ -151,6 +170,9 @@ func (s *Server) handleOpenImageGenerations(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
+	if !s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, true) {
+		return
+	}
 	req.CreatedBy = caller.label
 	req.OwnerSubject = caller.subject
 	req.ClientIP = extractClientIP(r)
@@ -178,6 +200,9 @@ func (s *Server) handleOpenVideoGenerations(w http.ResponseWriter, r *http.Reque
 	var req aigateway.VideoInvokeRequest
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
+		return
+	}
+	if !s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, true) {
 		return
 	}
 	req.CreatedBy = caller.label

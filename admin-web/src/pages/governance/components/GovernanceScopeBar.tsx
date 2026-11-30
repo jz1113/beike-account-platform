@@ -114,6 +114,10 @@ export const BIZ_SCOPE_ORDER: ConcreteGovernanceBiz[] = [
   'jd_video',
 ];
 
+export function isQuarkOnlyScope(projects?: readonly string[]) {
+  return projects?.length === 1 && projects[0] === 'quark_account';
+}
+
 export function getBizScopeMeta(bizLine?: string): BizScopeMeta {
   if (bizLine && bizLine in BIZ_SCOPE_META) {
     return BIZ_SCOPE_META[bizLine as ConcreteGovernanceBiz];

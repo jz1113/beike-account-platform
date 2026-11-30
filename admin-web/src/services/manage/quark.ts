@@ -1,9 +1,9 @@
 import { request } from '@umijs/max';
-import { type ApiRes, unwrap, postFormData } from './transport';
+import { type ApiRes, downloadPostWithAuth, unwrap, postFormData } from './transport';
 import type {
   CustomerRatingEdit,
   DistributionBatch,
-  DistributionRow,
+  DistributionImportResult,
   DistributionSummary,
   ImportTemplateColumn,
   ImportTemplateInfo,
@@ -41,6 +41,14 @@ type QuarkAccountTracks = Pick<
   | 'customerApproved'
   | 'customerRejected'
 >;
+
+function distributionForm(file: File, requestKey: string, overrideIds: number[] = []) {
+  const form = new FormData();
+  form.append('file', file);
+  form.append('requestKey', requestKey);
+  form.append('overrideIds', JSON.stringify(overrideIds));
+  return form;
+}
 
 export const quarkApi = {
   // 2. 夸克-账号引入业务（全套完整接口）
@@ -302,26 +310,23 @@ export const quarkApi = {
     ),
 
   // 2.3 客户评级分发与人工修正
-  matchDistributionWorkbook: (file: File) => {
-    const fd = new FormData();
-    fd.append('file', file);
-    return postFormData<{
-      filename: string;
-      summary: DistributionSummary;
-      rows: DistributionRow[];
-    }>('/api/quark/distribution/match', fd);
+  importDistributionWorkbook: (file: File, requestKey: string) => {
+    const form = distributionForm(file, requestKey);
+    form.append('autoConfirm', 'true');
+    return postFormData<DistributionImportResult>('/api/quark/distribution/match', form);
   },
-  confirmDistributionBatch: (payload: {
-    filename: string;
-    rows: DistributionRow[];
-    overrideIds: number[];
-  }) =>
-    unwrap(
-      request<ApiRes<DistributionBatch>>('/api/quark/distribution/confirm', {
-        method: 'POST',
-        data: payload,
-      }),
+  confirmDistributionWorkbook: (file: File, requestKey: string, overrideIds: number[]) =>
+    postFormData<DistributionBatch & { summary: DistributionSummary }>(
+      '/api/quark/distribution/confirm',
+      distributionForm(file, requestKey, overrideIds),
     ),
+  exportDistributionWorkbook: (
+    file: File, requestKey: string, overrideIds: number[], orgId: number, filename: string,
+  ) => {
+    const form = distributionForm(file, requestKey, overrideIds);
+    form.append('orgId', String(orgId));
+    return downloadPostWithAuth('/api/quark/distribution/export', form, filename);
+  },
   listDistributionBatches: () =>
     unwrap(
       request<ApiRes<DistributionBatch[]>>('/api/quark/distribution/batches'),

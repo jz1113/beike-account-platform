@@ -143,7 +143,7 @@ export function UserAccountPopover({
         </div>
         <button
           type="button"
-          onClick={() => onOpenAccount('overview')}
+          onClick={() => onOpenAccount('usage')}
           className="inline-flex shrink-0 self-center items-center gap-0.5 whitespace-nowrap rounded-lg px-2 py-1.5 text-[13px] font-medium text-slate-500 transition-colors hover:bg-slate-100 hover:text-slate-900 dark:text-zinc-400 dark:hover:bg-white/[0.08] dark:hover:text-white cursor-pointer"
         >
           <span>个人中心</span>

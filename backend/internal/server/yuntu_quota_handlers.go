@@ -176,27 +176,29 @@ func ClearSSOCookie(w http.ResponseWriter, r *http.Request) {
 
 // isUserYuntuEffective 综合账号自身权限与其所属项目的「开放创作工具」开关，判定是否可进入创作工作台。
 func (s *Server) isUserYuntuEffective(u *model.User) bool {
-	if u == nil || u.Status != 1 || !u.YuntuEnabled {
-		return false
-	}
-	if u.Role == "admin" || u.Role == "c_user" || s == nil || s.store == nil {
-		return true
+	if u == nil || u.Role == "admin" || u.Role == "c_user" || s == nil || s.store == nil {
+		return userHasCreativeStudio(u, nil)
 	}
 	regs, err := s.store.ListProjectRegistry()
 	if err != nil {
-		return u.YuntuEnabled
+		return false
 	}
-	hasAssigned := false
+	return userHasCreativeStudio(u, regs)
+}
+
+func userHasCreativeStudio(u *model.User, regs []model.BizProjectRegistryItem) bool {
+	if u == nil || u.Status != 1 || !u.YuntuEnabled {
+		return false
+	}
+	if u.Role == "admin" || u.Role == "c_user" {
+		return true
+	}
 	for _, reg := range regs {
-		if !u.HasProject(reg.ProjectKey) {
-			continue
-		}
-		hasAssigned = true
-		if reg.AiEnabled && reg.AiConfig.IsCreativeStudioOpen() {
+		if u.HasProject(reg.ProjectKey) && reg.AiEnabled && reg.AiConfig.IsCreativeStudioOpen() {
 			return true
 		}
 	}
-	return !hasAssigned
+	return false
 }
 
 // handleCreateSSOTicket 签发 60 秒一次性跨端免登跳转码（仅限已开通创作空间权限且所属项目允许使用的活跃账号）
@@ -458,7 +460,9 @@ func (s *Server) applyQuotaOnUserSave(w http.ResponseWriter, r *http.Request, ac
 	}
 	approvalID, err := s.store.SaveUserQuotaRequest(target, actor, nextEnabled, nextMicros, projects, strings.TrimSpace(qi.Reason))
 	if err != nil {
-		if errors.Is(err, store.ErrQuotaConflict) {
+		if errors.Is(err, model.ErrQuarkCreativeStudioLocked) {
+			writeErr(w, http.StatusForbidden, err.Error())
+		} else if errors.Is(err, store.ErrQuotaConflict) {
 			writeErr(w, http.StatusConflict, err.Error())
 		} else {
 			writeErr(w, http.StatusInternalServerError, "更新 AI 额度失败")

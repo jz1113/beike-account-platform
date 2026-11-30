@@ -486,7 +486,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
         return isPlatformAdmin ? (
           <Switch
             checked={studioOpen}
-            disabled={!r.aiEnabled}
+            disabled={!r.aiEnabled || r.creativeStudioLocked}
             loading={savingProjectKey === r.projectKey}
             checkedChildren="开放"
             unCheckedChildren="关闭"
@@ -826,13 +826,15 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                 </Text>
                 <div>
                   <Text type="secondary" style={{ fontSize: 12 }}>
-                    关闭后，仅归属该项目的内部员工与供应商将隐藏创作/画布等创作工具入口，仅使用业务管理后台
+                    {editingRow.creativeStudioLocked
+                      ? '夸克引入不向成员授予创作权限。'
+                      : '关闭后，仅归属该项目的员工与供应商只能使用业务管理后台。'}
                   </Text>
                 </div>
               </div>
               <Switch
                 checked={draftConfig.creativeStudioEnabled ?? true}
-                disabled={!draftEnabled}
+                disabled={!draftEnabled || editingRow.creativeStudioLocked}
                 checkedChildren="开放"
                 unCheckedChildren="关闭"
                 onChange={(checked) =>

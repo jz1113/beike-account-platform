@@ -13,6 +13,7 @@ import React, { useRef } from 'react';
 import type { QuarkGroup, UserProfile } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
+  isQuarkOnlyScope,
   type ConcreteGovernanceBiz,
   type SupplierDeptKey,
 } from '../components/GovernanceScopeBar';
@@ -72,6 +73,7 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
   const formRef = useRef<ProFormInstance>(undefined);
 
   const supplierOrgs = orgs.filter((o) => o.kind === 'SUPPLIER');
+  const quotaStudioLocked = isQuarkOnlyScope(quotaMember?.resolvedProjects) || isQuarkOnlyScope(allowedProjects);
   const allowedSet = new Set(allowedProjects);
 
   const editingOrg = editingMember
@@ -568,7 +570,9 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
             if (!quotaMember) return false;
             try {
               const result = await updateMemberAiQuota(quotaMember.id, {
-                yuntuEnabled: Boolean(vals.yuntuEnabled),
+                yuntuEnabled: quotaStudioLocked
+                  ? Boolean(quotaMember.yuntuEnabled)
+                  : Boolean(vals.yuntuEnabled),
                 aiQuotaPoints: Number(vals.aiQuotaPoints ?? 0),
                 reason: vals.reason?.trim() || '',
               });
@@ -594,12 +598,14 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
             type="warning"
             showIcon
             style={{ marginBottom: 16, borderRadius: 8 }}
-            title="外部合作供应商账号默认关闭创作工具权限；需同时满足本人白名单已开启、积分充足且所属项目开放创作工具方可使用。"
+            title={quotaStudioLocked ? '夸克引入不开放创作工具。' : '供应商需开通个人白名单、所属项目开放创作工具且积分充足。'}
           />
-          <ProFormSwitch
-            name="yuntuEnabled"
-            label="允许访问贝壳AGI创作工具（特批白名单）"
-          />
+          {!quotaStudioLocked && (
+            <ProFormSwitch
+              name="yuntuEnabled"
+              label="允许访问贝壳AGI创作工具（特批白名单）"
+            />
+          )}
           <ProFormDigit
             name="aiQuotaPoints"
             label="划拨 AI 算力总额上限（积分）"

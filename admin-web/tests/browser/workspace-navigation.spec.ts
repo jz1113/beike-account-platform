@@ -96,3 +96,44 @@ test('顶栏直接切换管理页签，窄屏可滚动访问旧标签', async ({
   await expect(logs).toHaveAttribute('aria-current', 'page');
   await expect(logs).toBeInViewport({ ratio: 1 });
 });
+
+for (const mode of ['创作账号', '旧版账号', '仅管理账号', '强制改密'] as const) {
+  test(`个人中心按权限和改密要求选择首屏：${mode}`, async ({ page }) => {
+    const canCreate = mode !== '仅管理账号';
+    const currentUser = {
+      userid: '31', name: '账号测试员', role: canCreate ? 'admin' : 'biz_lead',
+      bizLine: canCreate ? 'platform' : 'quark_supplier',
+      orgId: canCreate ? 1 : 2, allowedProjects: ['quark_account'],
+      ...(mode === '旧版账号' ? {} : { yuntuEnabled: canCreate }), mustChangePwd: mode === '强制改密',
+    };
+    let usageRequests = 0;
+    await page.route('**/api/currentUser', route => route.fulfill({ json: { success: true, data: currentUser } }));
+    await page.route('**/api/auth/profile', route => route.fulfill({ json: {
+      success: true, data: { username: 'profile-test', nickname: currentUser.name },
+    } }));
+    await page.route('**/api/relay/account', route => {
+      usageRequests++;
+      return route.fulfill({ json: { hasActiveKey: false, recentLogs: [] } });
+    });
+    await page.goto('/manage/quark/accounts');
+    if (!currentUser.mustChangePwd) {
+      await page.locator('.beike-nav-account-name').click();
+      await page.getByRole('button', { name: '个人中心' }).click();
+    }
+    const dialog = page.getByRole('dialog', { name: '个人中心' });
+    if (canCreate && !currentUser.mustChangePwd) {
+      await expect(dialog.getByRole('radio', { name: '创作算力' })).toBeChecked();
+      await expect.poll(() => usageRequests).toBe(1);
+      await dialog.getByText('账号与安全', { exact: true }).click();
+    } else {
+      await expect(dialog.getByRole('radio', { name: '账号与安全' })).toBeChecked();
+      expect(usageRequests).toBe(0);
+    }
+    if (currentUser.mustChangePwd) {
+      await expect(dialog.getByLabel('当前登录密码')).toBeVisible();
+    } else {
+      await dialog.getByRole('button', { name: '编辑资料' }).click();
+      await expect(dialog.getByRole('textbox', { name: '姓名 / 昵称' })).toHaveValue(currentUser.name);
+    }
+  });
+}

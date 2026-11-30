@@ -352,81 +352,82 @@ export const AccountProfileModal: React.FC<AccountProfileModalProps> = ({
                 <Descriptions.Item label="联系电话">
                   {me?.phone || '未登记'}
                 </Descriptions.Item>
-                <Descriptions.Item label="授权子项目" span={2}>
-                  <Flex gap={6} wrap>
-                    {(currentUser as { yuntuEnabled?: boolean })
-                      ?.yuntuEnabled && (
-                      <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
-                        AI 创作空间
-                      </Tag>
-                    )}
-                    {access.deptAllProjects && !access.isPlatformAdmin && (
-                      <Tag color="processing" style={{ marginInlineEnd: 0 }}>
-                        本部门全部子项目
-                      </Tag>
-                    )}
-                    {access.canViewAli && (
-                      <Tag
-                        color={access.isSupplier ? 'orange' : 'cyan'}
-                        style={{ marginInlineEnd: 0 }}
-                      >
-                        {access.isSupplier
-                          ? `阿里业务部 · 夸克引入（${me?.orgName || '供应商空间'}）`
-                          : '阿里业务部 · 夸克引入'}
-                      </Tag>
-                    )}
-                    {access.canViewMeituan && (
-                      <Tag color="purple" style={{ marginInlineEnd: 0 }}>
-                        美团业务部 · 美团小说
-                      </Tag>
-                    )}
-                    {access.canViewJdGraphic && (
-                      <Tag color="red" style={{ marginInlineEnd: 0 }}>
-                        京东业务部 · 京东图文
-                      </Tag>
-                    )}
-                    {access.canViewJdVideo && (
-                      <Tag color="volcano" style={{ marginInlineEnd: 0 }}>
-                        京东业务部 · 京东视频
-                      </Tag>
-                    )}
-                    {access.canViewDataCenter && (
-                      <Tag color="blue" style={{ marginInlineEnd: 0 }}>
-                        {access.isPlatformAdmin
-                          ? 'AGI中心（全局管理）'
-                          : 'AGI中心（本业务）'}
-                      </Tag>
-                    )}
-                    {access.canViewTechCenter && (
-                      <Tag color="gold" style={{ marginInlineEnd: 0 }}>
-                        API 接口中心
-                      </Tag>
-                    )}
-                  </Flex>
-                </Descriptions.Item>
-                <Descriptions.Item label="操作权限" span={2}>
-                  <Flex gap={6} wrap>
-                    {access.canUploadData && (
-                      <Tag
-                        icon={<SafetyCertificateOutlined />}
-                        color="success"
-                        style={{ marginInlineEnd: 0 }}
-                      >
-                        数据提报与编辑
-                      </Tag>
-                    )}
-                    {access.canAuditData && (
-                      <Tag color="processing" style={{ marginInlineEnd: 0 }}>
-                        运营终审与导出
-                      </Tag>
-                    )}
-                    {access.canDeleteData && (
-                      <Tag color="error" style={{ marginInlineEnd: 0 }}>
-                        异常档案清理
-                      </Tag>
-                    )}
-                  </Flex>
-                </Descriptions.Item>
+                {access.isPlatformAdmin ? (
+                  <Descriptions.Item label="权限范围" span={2}>
+                    全平台权限
+                  </Descriptions.Item>
+                ) : (
+                  <Descriptions.Item label="授权子项目" span={2}>
+                    <Flex gap={6} wrap>
+                      {(currentUser as { yuntuEnabled?: boolean })
+                        ?.yuntuEnabled && (
+                        <Tag color="geekblue" style={{ marginInlineEnd: 0 }}>
+                          AI 创作空间
+                        </Tag>
+                      )}
+                      {access.deptAllProjects && (
+                        <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+                          本部门全部子项目
+                        </Tag>
+                      )}
+                      {access.canViewAli && (
+                        <Tag
+                          color={access.isSupplier ? 'orange' : 'cyan'}
+                          style={{ marginInlineEnd: 0 }}
+                        >
+                          {access.isSupplier
+                            ? `阿里业务部 · 夸克引入（${me?.orgName || '供应商空间'}）`
+                            : '阿里业务部 · 夸克引入'}
+                        </Tag>
+                      )}
+                      {access.canViewMeituan && (
+                        <Tag color="purple" style={{ marginInlineEnd: 0 }}>
+                          美团业务部 · 美团小说
+                        </Tag>
+                      )}
+                      {access.canViewJdGraphic && (
+                        <Tag color="red" style={{ marginInlineEnd: 0 }}>
+                          京东业务部 · 京东图文
+                        </Tag>
+                      )}
+                      {access.canViewJdVideo && (
+                        <Tag color="volcano" style={{ marginInlineEnd: 0 }}>
+                          京东业务部 · 京东视频
+                        </Tag>
+                      )}
+                      {access.canViewDataCenter && (
+                        <Tag color="blue" style={{ marginInlineEnd: 0 }}>
+                          AGI中心（本业务）
+                        </Tag>
+                      )}
+                    </Flex>
+                  </Descriptions.Item>
+                )}
+                {!access.isPlatformAdmin && (
+                  <Descriptions.Item label="操作权限" span={2}>
+                    <Flex gap={6} wrap>
+                      {access.canUploadData && (
+                        <Tag
+                          icon={<SafetyCertificateOutlined />}
+                          color="success"
+                          style={{ marginInlineEnd: 0 }}
+                        >
+                          数据提报与编辑
+                        </Tag>
+                      )}
+                      {access.canAuditData && (
+                        <Tag color="processing" style={{ marginInlineEnd: 0 }}>
+                          运营终审与导出
+                        </Tag>
+                      )}
+                      {access.canDeleteData && (
+                        <Tag color="error" style={{ marginInlineEnd: 0 }}>
+                          异常档案清理
+                        </Tag>
+                      )}
+                    </Flex>
+                  </Descriptions.Item>
+                )}
                 {me?.bio ? (
                   <Descriptions.Item label="职责备注" span={2}>
                     {me.bio}

@@ -34,14 +34,11 @@ import {
   theme,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import { downloadPostWithAuth, downloadWithAuth } from '@/services/manage/transport';
 import { quarkApi } from '@/services/manage/quark';
 import type {
-  DistributionBatch,
-  DistributionRow,
-  DistributionSummary,
   ImportTemplateColumn,
   ImportTemplateInfo,
   QuarkAdmissionSettings,
@@ -49,6 +46,7 @@ import type {
   QuarkHistoryRecord,
 } from '@/services/manage/types';
 import { FilterTabs } from '@/components/FilterTabs';
+import DistributionSection from './DistributionSection';
 
 const { Text } = Typography;
 
@@ -104,18 +102,6 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
     if (initialDedupOpen) setDedupModalOpen(true);
   }, [initialDedupOpen]);
 
-  // ---------- 1. 客户评级分发状态 ----------
-  const [distLoading, setDistLoading] = useState(false);
-  const [distFilename, setDistFilename] = useState('');
-  const [distSummary, setDistSummary] = useState<DistributionSummary | null>(
-    null,
-  );
-  const [distRows, setDistRows] = useState<DistributionRow[]>([]);
-  const [overrideIds, setOverrideIds] = useState<number[]>([]);
-  const [distSynced, setDistSynced] = useState(false);
-  const [distExportOrgId, setDistExportOrgId] = useState<number>(0);
-  const [distBatchKeyword, setDistBatchKeyword] = useState('');
-
   // ---------- 2. 历史查重库状态 ----------
   const [histPlatform, setHistPlatform] = useState('ALL');
   const [histKeyword, setHistKeyword] = useState('');
@@ -170,12 +156,6 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
       activeTab === 'history' ||
       activeTab === 'dedup_check' ||
       activeTab === 'databank',
-  });
-
-  const { data: distBatches = [] } = useQuery({
-    queryKey: ['quark-dist-batches'],
-    queryFn: () => quarkApi.listDistributionBatches(),
-    enabled: activeTab === 'distribution',
   });
 
   const { data: historyData, isLoading: histLoading } = useQuery({
@@ -261,355 +241,6 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
     queryFn: () => quarkApi.listImportTemplates(),
     enabled: activeTab === 'templates' || activeTab === 'config',
   });
-
-  const filteredDistBatches = useMemo(() => {
-    const q = distBatchKeyword.trim().toLowerCase();
-    if (!q) return distBatches;
-    return distBatches.filter((b) =>
-      `${b.filename} ${b.actorName} #${b.id}`.toLowerCase().includes(q),
-    );
-  }, [distBatches, distBatchKeyword]);
-
-  const conflictRows = distRows.filter((r) => r.conflict);
-
-  const distributionSection = (
-    <Flex vertical gap={16}>
-      <Card
-        size="small"
-        variant="outlined"
-        style={{ borderRadius: 12 }}
-        title="上传 16 列客户评级回执表（自动对准机构、检测人工编辑冲突并按机构导出标黄分发表）"
-        extra={
-          <Space size={8}>
-            <Button
-              size="small"
-              type="link"
-              onClick={() =>
-                void downloadWithAuth(
-                  '/api/quark/import-templates/DISTRIBUTION/download',
-                  '客户评级校准模板.xlsx',
-                )
-              }
-            >
-              下载 16 列客户评级模板
-            </Button>
-            <Button
-              size="small"
-              onClick={() => history.push('/quark/accounts')}
-            >
-              前往账号提报 / 交付导出
-            </Button>
-          </Space>
-        }
-      >
-        <Upload.Dragger
-          accept=".xlsx"
-          showUploadList={false}
-          disabled={distLoading}
-          beforeUpload={(file) => {
-            void (async () => {
-              setDistLoading(true);
-              try {
-                const res = await quarkApi.matchDistributionWorkbook(file);
-                setDistFilename(res.filename);
-                setDistSummary(res.summary);
-                setDistRows(res.rows);
-                setOverrideIds([]);
-                setDistSynced(false);
-                message.success(
-                  `已解析 ${res.summary.totalRows} 行：成功匹配库内账号 ${res.summary.matchedRows} 条`,
-                );
-              } finally {
-                setDistLoading(false);
-              }
-            })();
-            return false;
-          }}
-        >
-          <p className="ant-upload-drag-icon">
-            <InboxOutlined />
-          </p>
-          <p className="ant-upload-text">
-            点击或拖拽客户评级 .xlsx 回执表到此处解析对准
-          </p>
-          <p className="ant-upload-hint">
-            按「规范化主页链接」精确对准来源合作机构与历史底库，导出时自动将重点列标黄（#FFF2CC）
-          </p>
-        </Upload.Dragger>
-
-        {distSummary && (
-          <div style={{ marginTop: 16 }}>
-            <Row gutter={[12, 12]} style={{ marginBottom: 14 }}>
-              <Col xs={12} sm={4}>
-                <Statistic title="回执总行" value={distSummary.totalRows} />
-              </Col>
-              <Col xs={12} sm={4}>
-                <Statistic
-                  title="匹配成功"
-                  value={distSummary.matchedRows}
-                  styles={{ content: { color: token.green8 } }}
-                />
-              </Col>
-              <Col xs={12} sm={4}>
-                <Statistic title="未匹配" value={distSummary.unmatchedRows} />
-              </Col>
-              <Col xs={12} sm={4}>
-                <Statistic
-                  title="审核通过"
-                  value={distSummary.approvedRows}
-                  styles={{ content: { color: token.blue8 } }}
-                />
-              </Col>
-              <Col xs={12} sm={4}>
-                <Statistic
-                  title="审核不通过"
-                  value={distSummary.rejectedRows}
-                  styles={{ content: { color: token.red8 } }}
-                />
-              </Col>
-              <Col xs={12} sm={4}>
-                <Statistic
-                  title="人工修正冲突"
-                  value={distSummary.conflictRows}
-                  styles={{
-                    content: {
-                      color:
-                        distSummary.conflictRows > 0
-                          ? token.gold9
-                          : token.colorTextSecondary,
-                    },
-                  }}
-                />
-              </Col>
-            </Row>
-
-            {conflictRows.length > 0 && (
-              <Alert
-                type="warning"
-                showIcon
-                style={{ marginBottom: 14 }}
-                title={`检测到 ${conflictRows.length} 条账号此前已被人工修正过客户评级。勾选下方条目表示用本次表格覆盖人工结果；未勾选条目将保留原人工结果：`}
-                description={
-                  <Table<DistributionRow>
-                    size="small"
-                    rowKey="matchedInternalId"
-                    style={{ marginTop: 8 }}
-                    pagination={false}
-                    dataSource={conflictRows}
-                    rowSelection={{
-                      selectedRowKeys: overrideIds,
-                      onChange: (keys) => setOverrideIds(keys.map(Number)),
-                    }}
-                    columns={[
-                      {
-                        title: '账号',
-                        render: (_, r) =>
-                          `${r.platform} · ${r.nickname} (${r.matchedOrgName})`,
-                      },
-                      {
-                        title: '原人工结果',
-                        render: (_, r) =>
-                          `${r.currentRating?.auditStatus || '-'} / ${r.currentRating?.level || '-'}`,
-                      },
-                      {
-                        title: '本次表格值',
-                        render: (_, r) =>
-                          `${r.auditStatus || '-'} / ${r.level || '-'}`,
-                      },
-                    ]}
-                  />
-                }
-              />
-            )}
-
-            <Flex
-              justify="space-between"
-              align="center"
-              wrap
-              gap={12}
-              style={{
-                padding: '12px 16px',
-                background: token.colorFillQuaternary,
-                borderRadius: 10,
-              }}
-            >
-              <Space wrap>
-                <Button
-                  type="primary"
-                  loading={distLoading}
-                  disabled={distSynced}
-                  onClick={async () => {
-                    setDistLoading(true);
-                    try {
-                      const b = await quarkApi.confirmDistributionBatch({
-                        filename: distFilename,
-                        rows: distRows,
-                        overrideIds,
-                      });
-                      setDistSynced(true);
-                      message.success(
-                        b.skippedUnexported
-                          ? `已同步落库 ${b.synced} 条已交付账号（跳过 ${b.skippedUnexported} 条未导出账号）`
-                          : `已同步落库 ${b.synced} 条账号客户评级结果`,
-                      );
-                      await Promise.all([
-                        queryClient.invalidateQueries({
-                          queryKey: ['quark-dist-batches'],
-                        }),
-                        queryClient.invalidateQueries({
-                          queryKey: ['quark-accounts-list'],
-                        }),
-                        queryClient.invalidateQueries({
-                          queryKey: ['quarkDashboardAnalytics'],
-                        }),
-                      ]);
-                    } finally {
-                      setDistLoading(false);
-                    }
-                  }}
-                >
-                  {distSynced ? '已同步落库' : '第一步：确认同步评级至账号库'}
-                </Button>
-              </Space>
-
-              <Space wrap>
-                <Select
-                  style={{ width: 200 }}
-                  value={distExportOrgId}
-                  onChange={setDistExportOrgId}
-                  options={[
-                    {
-                      label: `全部已匹配机构 (${distSummary.matchedRows})`,
-                      value: 0,
-                    },
-                    ...distSummary.orgStats.map((o) => ({
-                      label: `${o.orgName} (${o.total}条)`,
-                      value: o.orgId,
-                    })),
-                  ]}
-                />
-                <Button
-                  type="primary"
-                  onClick={() => {
-                    const orgLabel =
-                      distExportOrgId > 0
-                        ? distSummary.orgStats.find(
-                            (o) => o.orgId === distExportOrgId,
-                          )?.orgName || '机构'
-                        : '全机构';
-                    void downloadPostWithAuth(
-                      '/api/quark/distribution/export',
-                      {
-                        orgId: distExportOrgId,
-                        rows: distRows,
-                        overrideIds,
-                      },
-                      `${orgLabel}_客户评级分发表_${distSummary.currentBeijingDay}.xlsx`,
-                    );
-                  }}
-                >
-                  第二步：导出标黄分发表 (.xlsx)
-                </Button>
-              </Space>
-            </Flex>
-          </div>
-        )}
-      </Card>
-
-      <Card
-        size="small"
-        variant="outlined"
-        style={{ borderRadius: 12 }}
-        title={`历史客户评级校准同步批次（${filteredDistBatches.length}）`}
-        extra={
-          <Input
-            size="small"
-            style={{ width: 220 }}
-            allowClear
-            prefix={<SearchOutlined />}
-            placeholder="搜索回执文件名或操作人"
-            value={distBatchKeyword}
-            onChange={(e) => setDistBatchKeyword(e.target.value)}
-          />
-        }
-      >
-        <Table<DistributionBatch>
-          size="middle"
-          rowKey="id"
-          dataSource={filteredDistBatches}
-          pagination={{ pageSize: 8 }}
-          scroll={{ x: 860 }}
-          columns={[
-            {
-              title: '批次 ID',
-              dataIndex: 'id',
-              width: 85,
-              render: (v: number) => <Text strong>#{v}</Text>,
-            },
-            {
-              title: '回执文件名',
-              dataIndex: 'filename',
-              ellipsis: true,
-            },
-            {
-              title: '总行数',
-              dataIndex: 'total',
-              width: 95,
-              align: 'right',
-              render: (v: number) => (
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {v.toLocaleString()}
-                </span>
-              ),
-            },
-            {
-              title: '匹配 / 落库',
-              width: 145,
-              align: 'right',
-              render: (_, r) => (
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                  {r.matched.toLocaleString()} /{' '}
-                  <b>{r.synced.toLocaleString()}</b>
-                </span>
-              ),
-            },
-            {
-              title: '通过',
-              dataIndex: 'approved',
-              width: 95,
-              align: 'right',
-              render: (v: number) => (
-                <Tag color="success" style={{ margin: 0 }}>
-                  {v.toLocaleString()}
-                </Tag>
-              ),
-            },
-            {
-              title: '驳回',
-              dataIndex: 'rejected',
-              width: 95,
-              align: 'right',
-              render: (v: number) => (
-                <Tag color={v > 0 ? 'error' : 'default'} style={{ margin: 0 }}>
-                  {v.toLocaleString()}
-                </Tag>
-              ),
-            },
-            {
-              title: '操作人',
-              dataIndex: 'actorName',
-              width: 95,
-            },
-            {
-              title: '同步时间',
-              width: 145,
-              render: (_, r) => dayjs(r.createdAt).format('YYYY-MM-DD HH:mm'),
-            },
-          ]}
-        />
-      </Card>
-    </Flex>
-  );
 
   const historySection = (
     <Flex vertical gap={16}>
@@ -2025,7 +1656,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
       ) : section === 'databank' ? (
         databankSection
       ) : section === 'distribution' ? (
-        distributionSection
+        <DistributionSection />
       ) : section === 'history' ? (
         historySection
       ) : section === 'dedup_check' ? (
@@ -2066,7 +1697,7 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               {
                 key: 'distribution',
                 label: '客户评级分发',
-                children: distributionSection,
+                children: <DistributionSection />,
               },
               {
                 key: 'history',

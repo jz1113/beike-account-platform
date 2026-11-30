@@ -38,7 +38,12 @@ npx --yes pnpm@10.13.1 run build:ui
 echo "==> [2/4] 检验并准备 Go 后端 (${TARGET_OS}/${TARGET_ARCH})"
 mkdir -p "${STAGE_DIR}/backend"
 cd "${ROOT_DIR}/backend"
-go vet ./...
+if [[ "${TARGET_OS}/${TARGET_ARCH}" != "${HOST_OS}/${HOST_ARCH}" ]]; then
+  # vet 在打包机执行，交叉编译器仅用于下方目标平台的构建。
+  (unset CC CXX; go vet ./...)
+else
+  go vet ./...
+fi
 
 BUILT_BINARY=0
 if [[ "${TARGET_OS}" == "${HOST_OS}" && "${TARGET_ARCH}" == "${HOST_ARCH}" ]]; then

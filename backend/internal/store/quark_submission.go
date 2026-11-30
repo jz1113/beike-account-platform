@@ -341,10 +341,14 @@ func validateTemplateColumns(sp templateSpec, cols []model.ImportTemplateColumn)
 	return nil
 }
 
+func normalizeTemplateHeader(h string) string {
+	return strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(h), "*")))
+}
+
 func templateHeaderSignature(cols []model.ImportTemplateColumn) string {
 	parts := make([]string, len(cols))
 	for i, c := range cols {
-		parts[i] = strings.ToLower(strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(c.Header), "*")))
+		parts[i] = normalizeTemplateHeader(c.Header)
 	}
 	return strings.Join(parts, "\x00")
 }
@@ -431,65 +435,97 @@ func (s *Store) ResetImportTemplate(kind string) (int, error) {
 }
 
 // MapRowByTemplate 将任意已发布版本（或默认表头）的数据行映射到规范字段顺序
-func (s *Store) MapRowByTemplate(kind string, rawHeaders []string) (positions []int, ok bool) {
-	sp, err := lookupTemplateSpec(kind)
+func (s *Store) MapRowByTemplate(kind string, rawHeaders []string) ([]int, bool) {
+	match, err := s.LoadTemplateMatcher(kind)
 	if err != nil {
 		return nil, false
 	}
-	trimmed := make([]string, len(rawHeaders))
-	for i, h := range rawHeaders {
-		clean := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(h), "*"))
-		trimmed[i] = clean
-	}
-	for len(trimmed) > 0 && trimmed[len(trimmed)-1] == "" {
-		trimmed = trimmed[:len(trimmed)-1]
-	}
-	if kind == "DISTRIBUTION" && len(trimmed) == len(sp.Fields)+1 && trimmed[len(sp.Fields)] == "分发时间" {
-		trimmed = trimmed[:len(sp.Fields)]
-	}
+	return match(rawHeaders)
+}
 
+// LoadTemplateMatcher 为同一工作簿的所有工作表固定模板版本，仅查询一次。
+func (s *Store) LoadTemplateMatcher(kind string) (func([]string) ([]int, bool), error) {
+	sp, err := lookupTemplateSpec(kind)
+	if err != nil {
+		return nil, err
+	}
 	versions := [][]model.ImportTemplateColumn{defaultTemplateColumns(sp)}
-	rows, qErr := s.db.Query(`SELECT columns_json FROM quark_import_templates WHERE kind = ? ORDER BY version DESC`, sp.Kind)
-	if qErr == nil {
-		for rows.Next() {
-			var cj string
-			if rows.Scan(&cj) == nil {
-				var cols []model.ImportTemplateColumn
-				if json.Unmarshal([]byte(cj), &cols) == nil && len(cols) > 0 {
-					versions = append(versions, cols)
+	rows, err := s.db.Query(`SELECT columns_json FROM quark_import_templates WHERE kind = ? ORDER BY version DESC`, kind)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var raw string
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		var cols []model.ImportTemplateColumn
+		if err := json.Unmarshal([]byte(raw), &cols); err != nil {
+			return nil, err
+		}
+		if len(cols) > 0 {
+			versions = append(versions, cols)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return func(headers []string) ([]int, bool) {
+		names := make([]string, len(headers))
+		for i, h := range headers {
+			names[i] = normalizeTemplateHeader(h)
+		}
+		for len(names) > 0 && names[len(names)-1] == "" {
+			names = names[:len(names)-1]
+		}
+		if kind == "DISTRIBUTION" && len(names) == len(sp.Fields)+1 && names[len(sp.Fields)] == "分发时间" {
+			names = names[:len(sp.Fields)]
+		}
+		byName := make(map[string]int, len(names))
+		for i, name := range names {
+			byName[name] = i
+		}
+		var reordered []int
+		ambiguous := false
+		for _, cols := range versions {
+			if len(cols) != len(names) {
+				continue
+			}
+			pos := make([]int, len(sp.Fields))
+			for i := range pos {
+				pos[i] = -1
+			}
+			complete, exact := true, true
+			for i, c := range cols {
+				idx, ok := byName[normalizeTemplateHeader(c.Header)]
+				if !ok {
+					complete = false
+					break
+				}
+				exact = exact && idx == i
+				if f := slices.Index(sp.Fields, c.Field); f >= 0 {
+					pos[f] = idx
 				}
 			}
-		}
-		rows.Close()
-	}
-
-	for _, cols := range versions {
-		if len(cols) != len(trimmed) {
-			continue
-		}
-		match := true
-		for i, c := range cols {
-			ch := strings.TrimSuffix(strings.TrimSpace(c.Header), "*")
-			if !strings.EqualFold(ch, trimmed[i]) {
-				match = false
-				break
+			if !complete {
+				continue
+			}
+			if exact {
+				return pos, true
+			}
+			// 评级回执可按机构调整列序，只有所有匹配版本的字段映射一致才接受。
+			if reordered == nil {
+				reordered = pos
+			} else if !slices.Equal(reordered, pos) {
+				ambiguous = true
 			}
 		}
-		if !match {
-			continue
+		if kind == "DISTRIBUTION" && reordered != nil && !ambiguous {
+			return reordered, true
 		}
-		pos := make([]int, len(sp.Fields))
-		for i := range pos {
-			pos[i] = -1
-		}
-		for colIdx, c := range cols {
-			if fIdx := slices.Index(sp.Fields, c.Field); fIdx >= 0 {
-				pos[fIdx] = colIdx
-			}
-		}
-		return pos, true
-	}
-	return nil, false
+		return nil, false
+	}, nil
 }
 
 func mapRowCells(raw []string, pos []int) []string {
@@ -1720,231 +1756,6 @@ func (s *Store) ConfirmQuarkExport(id int64) error {
 }
 
 // ==================== 5. 16 列客户评级分发对准、冲突确认与人工修正 ====================
-
-func (s *Store) MatchDistributionRows(rows []model.DistributionRow) (model.DistributionSummary, []model.DistributionRow, error) {
-	today := time.Now().Format("2006-01-02")
-	sum := model.DistributionSummary{
-		TotalRows:         len(rows),
-		LevelStats:        map[string]int{},
-		OrgStats:          []model.OrgDistributeStat{},
-		HighlightColumns:  []string{"账号昵称", "主页链接", "小红书号/抖音号", "账号等级", "审核状态", "重复状态", "机审不通过原因", "备注"},
-		CurrentBeijingDay: today,
-	}
-	orgAgg := map[int64]*model.OrgDistributeStat{}
-
-	for i := range rows {
-		r := &rows[i]
-		if r.DistributeTime == "" {
-			r.DistributeTime = today
-		}
-		plat, canonical, _, nErr := quarknorm.NormalizeHomepage(r.Homepage, true)
-		if nErr != nil || canonical == "" {
-			sum.UnmatchedRows++
-			continue
-		}
-		if r.Platform == "" {
-			r.Platform = plat
-		}
-
-		// 1. 优先匹配 quark_accounts
-		var accID, orgID int64
-		var orgName, reporter, category, curLvl, curStatus, curReason, curNote string
-		var accStatus string
-		var manual int
-		qErr := s.db.QueryRow(`
-			SELECT a.id, a.org_id, COALESCE(o.name, ''), a.reporter, a.category, a.status,
-			       a.customer_manual, a.customer_level, a.customer_audit_status, a.customer_reject_reason, a.customer_note
-			FROM quark_accounts a
-			LEFT JOIN quark_orgs o ON o.id = a.org_id
-			WHERE a.url_key = ?
-			ORDER BY CASE WHEN a.status = 'REJECTED' THEN 1 ELSE 0 END ASC, a.id DESC LIMIT 1`, canonical).Scan(
-			&accID, &orgID, &orgName, &reporter, &category, &accStatus,
-			&manual, &curLvl, &curStatus, &curReason, &curNote,
-		)
-		if qErr == nil && accID > 0 {
-			r.Matched = true
-			r.MatchedFromAccounts = true
-			r.MatchedInternalID = accID
-			r.MatchedOrgID = orgID
-			r.MatchedOrgName = orgName
-			r.MatchedReporter = reporter
-			r.MatchedCategory = category
-			r.MatchedExported = accStatus == "EXPORTED"
-			if !r.MatchedExported {
-				sum.SkippedUnexported++
-			}
-			cur := model.CustomerRatingState{Level: curLvl, AuditStatus: curStatus, RejectReason: curReason, Note: curNote}
-			r.CurrentRating = &cur
-			if r.MatchedExported && manual == 1 && (r.Level != cur.Level || r.AuditStatus != cur.AuditStatus || r.RejectReason != cur.RejectReason || r.Note != cur.Note) {
-				r.Conflict = true
-				sum.ConflictRows++
-			}
-		} else {
-			// 2. 回落匹配历史库 quark_source_rows
-			var srcID int64
-			hErr := s.db.QueryRow(`
-				SELECT s.id, s.org_id, COALESCE(o.name, ''), s.reporter, s.category
-				FROM quark_source_rows s
-				LEFT JOIN quark_orgs o ON o.id = s.org_id
-				WHERE s.url_key = ? ORDER BY s.id ASC LIMIT 1`, canonical).Scan(
-				&srcID, &orgID, &orgName, &reporter, &category,
-			)
-			if hErr == nil && srcID > 0 {
-				r.Matched = true
-				r.MatchedFromAccounts = false
-				r.MatchedInternalID = srcID
-				r.MatchedOrgID = orgID
-				r.MatchedOrgName = orgName
-				r.MatchedReporter = reporter
-				r.MatchedCategory = category
-			}
-		}
-
-		if r.Matched {
-			sum.MatchedRows++
-			st := orgAgg[r.MatchedOrgID]
-			if st == nil {
-				st = &model.OrgDistributeStat{OrgID: r.MatchedOrgID, OrgName: r.MatchedOrgName}
-				orgAgg[r.MatchedOrgID] = st
-			}
-			st.Total++
-			switch r.AuditStatus {
-			case "审核通过":
-				st.Approved++
-			case "审核不通过":
-				st.Rejected++
-			default:
-				st.Pending++
-			}
-		} else {
-			sum.UnmatchedRows++
-		}
-
-		switch r.AuditStatus {
-		case "审核通过":
-			sum.ApprovedRows++
-		case "审核不通过":
-			sum.RejectedRows++
-		default:
-			sum.PendingRows++
-		}
-		if r.Level != "" {
-			sum.LevelStats[strings.ToUpper(r.Level)]++
-		}
-	}
-
-	for _, st := range orgAgg {
-		sum.OrgStats = append(sum.OrgStats, *st)
-	}
-	slices.SortFunc(sum.OrgStats, func(a, b model.OrgDistributeStat) int {
-		return b.Total - a.Total
-	})
-	return sum, rows, nil
-}
-
-func (s *Store) ConfirmDistributionBatch(actorID int64, actorName, filename string, rows []model.DistributionRow, overrideIDs []int64) (*model.DistributionBatch, error) {
-	_, matchedRows, err := s.MatchDistributionRows(rows)
-	if err != nil {
-		return nil, err
-	}
-	overrideSet := map[int64]bool{}
-	for _, id := range overrideIDs {
-		overrideSet[id] = true
-	}
-
-	tx, err := s.db.Begin()
-	if err != nil {
-		return nil, err
-	}
-	defer tx.Rollback()
-
-	now := time.Now().UnixMilli()
-	today := time.Now().Format("2006-01-02")
-	var matched, synced, skippedUnexported, approved, rejected int
-
-	for _, r := range matchedRows {
-		if r.AuditStatus == "审核通过" {
-			approved++
-		} else if r.AuditStatus == "审核不通过" {
-			rejected++
-		}
-		if !r.Matched {
-			continue
-		}
-		matched++
-		if !r.MatchedFromAccounts || r.MatchedInternalID <= 0 {
-			continue
-		}
-		if !r.MatchedExported {
-			skippedUnexported++
-			continue
-		}
-		if r.Conflict && !overrideSet[r.MatchedInternalID] {
-			continue
-		}
-
-		var existingDistTime, curLvl, curAudit, curRej, curNote string
-		_ = tx.QueryRow(`SELECT distribute_time, customer_level, customer_audit_status, customer_reject_reason, customer_note FROM quark_accounts WHERE id = ?`, r.MatchedInternalID).Scan(
-			&existingDistTime, &curLvl, &curAudit, &curRej, &curNote,
-		)
-		lvl := strings.ToUpper(strings.TrimSpace(r.Level))
-		distDay := existingDistTime
-		if distDay == "" || lvl != curLvl || r.AuditStatus != curAudit || r.RejectReason != curRej || r.Note != curNote {
-			if r.DistributeTime != "" {
-				distDay = r.DistributeTime
-			} else if distDay == "" {
-				distDay = today
-			}
-		}
-
-		if r.Conflict && r.CurrentRating != nil {
-			bf, _ := json.Marshal(r.CurrentRating)
-			af, _ := json.Marshal(model.CustomerRatingState{Level: lvl, AuditStatus: r.AuditStatus, RejectReason: r.RejectReason, Note: r.Note})
-			_, _ = tx.Exec(`INSERT INTO quark_customer_edits (account_id, org_id, actor_id, actor_name, source, before_json, after_json, reason, created_at) VALUES (?, ?, ?, ?, 'SHEET_OVERRIDE', ?, ?, ?, ?)`,
-				r.MatchedInternalID, r.MatchedOrgID, actorID, actorName, string(bf), string(af), "上传评级表确认覆盖人工修正："+filename, now,
-			)
-		}
-
-		if _, err := tx.Exec(`
-			UPDATE quark_accounts SET
-				customer_level = ?, customer_audit_status = ?, distribute_time = ?,
-				customer_reject_reason = ?, customer_note = ?,
-				customer_manual = CASE WHEN ? = 1 THEN 0 ELSE customer_manual END,
-				distributed_at = ?
-			WHERE id = ?`,
-			lvl, r.AuditStatus, distDay, r.RejectReason, r.Note, boolToInt(r.Conflict), now, r.MatchedInternalID,
-		); err != nil {
-			return nil, err
-		}
-		synced++
-
-		if _, can, _, nErr := quarknorm.NormalizeHomepage(r.Homepage, true); nErr == nil && can != "" {
-			_, _ = tx.Exec(`
-				INSERT INTO quark_rating_calibration (url_key, platform, homepage, nickname, level, audit_status, updated_at)
-				VALUES (?, ?, ?, ?, ?, ?, ?)
-				ON CONFLICT(url_key) DO UPDATE SET level = excluded.level, audit_status = excluded.audit_status, updated_at = excluded.updated_at`,
-				can, r.Platform, can, r.Nickname, lvl, r.AuditStatus, now,
-			)
-		}
-	}
-
-	bID, err := tx.InsertReturningID(`
-		INSERT INTO quark_distribution_batches (actor_id, actor_name, filename, total, matched, synced, skipped_unexported, approved, rejected, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		actorID, actorName, filename, len(matchedRows), matched, synced, skippedUnexported, approved, rejected, now,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	return &model.DistributionBatch{
-		ID: bID, ActorName: actorName, Filename: filename,
-		Total: len(matchedRows), Matched: matched, Synced: synced, SkippedUnexported: skippedUnexported,
-		Approved: approved, Rejected: rejected, CreatedAt: now,
-	}, nil
-}
 
 func (s *Store) ListDistributionBatches() ([]model.DistributionBatch, error) {
 	rows, err := s.db.Query(`SELECT id, actor_name, filename, total, matched, synced, skipped_unexported, approved, rejected, created_at FROM quark_distribution_batches ORDER BY id DESC LIMIT 50`)

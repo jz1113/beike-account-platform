@@ -795,7 +795,7 @@ func (s *Store) ensureDefaultProjectAiCapabilities() {
 		"quark_account": {
 			caps:   []string{"multimodal", "skill_agent", "ai_databank"},
 			remark: "账号评级辅助与引入规范检索",
-			cfg:    model.ProjectAiMediaConfig{ChatModel: "gpt-6.2-sol"},
+			cfg:    model.ProjectAiMediaConfig{ChatModel: "gpt-6.2-sol", CreativeStudioEnabled: boolPtr(false)},
 		},
 		"meituan_novel": {
 			caps:   []string{"multimodal", "image", "skill_agent", "ai_databank"},
@@ -949,6 +949,12 @@ func (s *Store) UpdateProjectAiConfigWithMedia(projectKey string, aiEnabled bool
 	nextCfg := existing.AiConfig
 	if aiConfig != nil {
 		nextCfg = normalizeProjectAiMediaConfig(*aiConfig)
+	}
+	if existing.CreativeStudioLocked {
+		if nextCfg.CreativeStudioEnabled != nil && *nextCfg.CreativeStudioEnabled {
+			return nil, model.ErrQuarkCreativeStudioLocked
+		}
+		nextCfg.CreativeStudioEnabled = boolPtr(false)
 	}
 	capsB, _ := json.Marshal(normCaps)
 	cfgB, _ := json.Marshal(nextCfg)

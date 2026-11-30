@@ -89,6 +89,7 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
     };
   }, []);
 
+  const canUseCreator = yuntuEnabled !== false;
   const roleText =
     isSupplier && !ROLE_LABEL[role || '']
       ? '合作供应商'
@@ -236,7 +237,7 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
         <Button
           type="text"
           size="small"
-          onClick={() => onOpenModal('overview')}
+          onClick={() => onOpenModal(canUseCreator ? 'usage' : 'account')}
           style={{
             color: token.colorTextSecondary,
             fontSize: 13,
@@ -252,7 +253,7 @@ export const ManageAccountCard: React.FC<ManageAccountCardProps> = ({
       </Flex>
 
       {/* 内嵌创作算力卡片 */}
-      {yuntuEnabled !== false && (
+      {canUseCreator && (
         <div
           style={{
             marginBottom: 10,
