@@ -68,6 +68,12 @@ elif command -v zig >/dev/null 2>&1; then
     ZIG_TARGET="aarch64-linux-gnu"
   fi
   if [[ -n "${ZIG_TARGET}" ]]; then
+    GLIBC_VERSION="${ZIG_GLIBC_VERSION:-2.35}"
+    if ! [[ "$GLIBC_VERSION" =~ ^[0-9]+\.[0-9]+$ ]]; then
+      echo "ZIG_GLIBC_VERSION 必须为主版本.次版本格式，例如 2.35" >&2
+      exit 1
+    fi
+    ZIG_TARGET="${ZIG_TARGET}.${GLIBC_VERSION}"
     echo "--> 检测到 zig，使用 zig cc -target ${ZIG_TARGET} 交叉编译..."
     CC="zig cc -target ${ZIG_TARGET}" CXX="zig c++ -target ${ZIG_TARGET}" \
       CGO_ENABLED=1 GOOS="${TARGET_OS}" GOARCH="${TARGET_ARCH}" \

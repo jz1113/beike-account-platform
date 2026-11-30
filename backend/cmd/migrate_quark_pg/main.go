@@ -14,6 +14,7 @@ import (
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 
+	"meituan-novel-backend/internal/quarknorm"
 	"meituan-novel-backend/internal/store"
 )
 
@@ -566,26 +567,28 @@ func migrateSourceRows(ctx context.Context, src *sql.Tx, dst *migrationTarget) e
 	var lastID int64
 	for {
 		rows, err := src.QueryContext(ctx, `
-			SELECT id, batch_id, org_id, row_no, raw::text, platform, nickname, account_id,
-			       homepage, url_key, followers, category, reporter, outcome, reason
-			FROM source_rows WHERE id > $1 ORDER BY id ASC LIMIT 2000`, lastID)
+			SELECT sr.id, sr.batch_id, sr.org_id, sr.row_no, sr.raw::text, sr.platform, sr.nickname, sr.account_id,
+			       sr.homepage, sr.url_key, sr.followers, sr.category, sr.reporter, sr.outcome, sr.reason,
+			       COALESCE(to_jsonb(sr)->>'works', ''), COALESCE(i.kind = 'SUPPLIER' AND i.min_works > 0, false)
+			FROM source_rows sr LEFT JOIN imports i ON i.id = sr.batch_id
+			WHERE sr.id > $1 ORDER BY sr.id ASC LIMIT 2000`, lastID)
 		if err != nil {
 			return err
 		}
 		batch := make([][]any, 0, 2000)
 		for rows.Next() {
 			var id, batchID, orgID, rowNo int64
-			var followers sql.NullInt64
-			var rawJSON, platform, nick, accID, hp, urlKey, cat, rep, outcome, reason string
-			if err := rows.Scan(&id, &batchID, &orgID, &rowNo, &rawJSON, &platform, &nick, &accID, &hp, &urlKey, &followers, &cat, &rep, &outcome, &reason); err != nil {
+			var followers *int64
+			var requiredWorks bool
+			var rawJSON, platform, nick, accID, hp, urlKey, cat, rep, outcome, reason, works string
+			if err := rows.Scan(&id, &batchID, &orgID, &rowNo, &rawJSON, &platform, &nick, &accID, &hp, &urlKey, &followers, &cat, &rep, &outcome, &reason, &works, &requiredWorks); err != nil {
 				rows.Close()
 				return err
 			}
-			var fol any
-			if followers.Valid {
-				fol = followers.Int64
+			if strings.TrimSpace(works) == "" && requiredWorks {
+				works = quarknorm.LegacySupplierWorks(rawJSON, nick, accID, hp, followers, cat, rep)
 			}
-			batch = append(batch, []any{id, batchID, orgID, rowNo, rawJSON, platform, nick, accID, hp, urlKey, fol, "", cat, rep, outcome, reason})
+			batch = append(batch, []any{id, batchID, orgID, rowNo, rawJSON, platform, nick, accID, hp, urlKey, followers, works, cat, rep, outcome, reason})
 			lastID = id
 		}
 		if err := rows.Err(); err != nil {
@@ -610,7 +613,9 @@ func migrateAccounts(ctx context.Context, src *sql.Tx, dst *migrationTarget) err
 		rows, err := src.QueryContext(ctx, `
 			SELECT a.id, a.org_id, COALESCE(a.group_id,0), a.actor_id, COALESCE(sr.batch_id,0), a.source_row_id,
 			       a.platform, a.nickname, a.account_id, a.homepage, a.url_key, a.followers,
-			       a.category, a.reporter, a.status, a.review_state, a.reason,
+			       a.category, a.reporter, COALESCE(NULLIF(trim(to_jsonb(a)->>'works'), ''), to_jsonb(sr)->>'works', ''),
+			       CASE WHEN imp.kind = 'SUPPLIER' AND imp.min_works > 0 THEN COALESCE(sr.raw::text, '') ELSE '' END,
+			       a.status, a.review_state, a.reason,
 			       a.customer_level, a.customer_audit_status,
 			       COALESCE(to_char(a.distribute_time AT TIME ZONE 'Asia/Shanghai', 'YYYY-MM-DD HH24:MI:SS'), ''),
 			       a.customer_reject_reason, a.customer_note,
@@ -629,25 +634,24 @@ func migrateAccounts(ctx context.Context, src *sql.Tx, dst *migrationTarget) err
 		batch := make([][]any, 0, 1500)
 		for rows.Next() {
 			var id, orgID, groupID, actorID, batchID, srcRowID, custManual, custManualAt, distAt, importedAt, createdAt int64
-			var followers sql.NullInt64
-			var platform, nick, accID, hp, urlKey, cat, rep, status, revState, reason, cLevel, cAudit, distTime, cRej, cNote string
+			var followers *int64
+			var platform, nick, accID, hp, urlKey, cat, rep, works, rawJSON, status, revState, reason, cLevel, cAudit, distTime, cRej, cNote string
 			if err := rows.Scan(
 				&id, &orgID, &groupID, &actorID, &batchID, &srcRowID,
 				&platform, &nick, &accID, &hp, &urlKey, &followers,
-				&cat, &rep, &status, &revState, &reason,
+				&cat, &rep, &works, &rawJSON, &status, &revState, &reason,
 				&cLevel, &cAudit, &distTime, &cRej, &cNote,
 				&custManual, &custManualAt, &distAt, &importedAt, &createdAt,
 			); err != nil {
 				rows.Close()
 				return err
 			}
-			var fol any
-			if followers.Valid {
-				fol = followers.Int64
+			if strings.TrimSpace(works) == "" {
+				works = quarknorm.LegacySupplierWorks(rawJSON, nick, accID, hp, followers, cat, rep)
 			}
 			batch = append(batch, []any{
 				id, orgID, groupID, actorID, batchID, srcRowID,
-				platform, nick, accID, hp, urlKey, fol, "", cat, rep,
+				platform, nick, accID, hp, urlKey, followers, works, cat, rep,
 				status, revState, reason, cLevel, cAudit, distTime, cRej, cNote,
 				custManual, custManualAt, distAt, importedAt, createdAt,
 			})

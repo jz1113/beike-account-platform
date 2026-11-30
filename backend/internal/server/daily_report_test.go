@@ -92,7 +92,7 @@ func TestDailyReportDispatchAndIdempotency(t *testing.T) {
 	}
 
 	beforeDeadline := time.Date(2026, 11, 28, 17, 30, 0, 0, store.ShanghaiTZ)
-	afterDeadline := time.Date(2026, 11, 28, 18, 5, 0, 0, store.ShanghaiTZ)
+	atDeadline := time.Date(2026, 11, 28, 18, 0, 0, 0, store.ShanghaiTZ)
 
 	// 1. 手动测试发送不应锁住当日正式自动推送
 	if _, err := srv.dispatchDailyReport(context.Background(), *cfg, "test", "金卓", beforeDeadline); err != nil {
@@ -110,6 +110,10 @@ func TestDailyReportDispatchAndIdempotency(t *testing.T) {
 	if locked {
 		t.Fatalf("test trigger must not acquire auto report lock")
 	}
+	cfg, err = st.GetDailyReportConfig("quark_account")
+	if err != nil || cfg.LastSentDate != "2026-11-28" || cfg.LastOfficialSentDate != "" {
+		t.Fatalf("测试历史不应作为正式日报成功日期：cfg=%+v err=%v", cfg, err)
+	}
 
 	// 2. 17:30 未到 18:00 截止点，不应自动推送
 	srv.runDailyReportTick(context.Background(), beforeDeadline)
@@ -117,15 +121,32 @@ func TestDailyReportDispatchAndIdempotency(t *testing.T) {
 		t.Fatalf("should not send before deadline, got count=%d", len(sentBodies))
 	}
 
-	// 3. 18:05 到点自动推送恰好 1 次，再次轮询应幂等跳过
-	srv.runDailyReportTick(context.Background(), afterDeadline)
-	srv.runDailyReportTick(context.Background(), afterDeadline.Add(2*time.Minute))
+	// 3. 18:00 到点自动推送夸克正式日报，再次轮询应幂等跳过
+	srv.runDailyReportTick(context.Background(), atDeadline)
+	srv.runDailyReportTick(context.Background(), atDeadline.Add(2*time.Minute))
 	if len(sentBodies) != 2 {
 		t.Fatalf("expected exactly 1 auto push after deadline (total=2), got %d", len(sentBodies))
+	}
+	if !strings.Contains(sentBodies[1], "【夸克提报日报】2026-11-28 截至 18:00") ||
+		strings.Contains(sentBodies[1], "实时预览") {
+		t.Fatalf("18:00 应发送夸克正式日报，实际报文：%s", sentBodies[1])
 	}
 
 	logs, err := st.ListDailyReportSends("quark_account", 10)
 	if err != nil || len(logs) != 2 {
 		t.Fatalf("expected 2 send logs (test + auto), got len=%d err=%v", len(logs), err)
+	}
+	configs, err := st.ListDailyReportConfigs()
+	if err != nil {
+		t.Fatalf("读取日报列表失败：%v", err)
+	}
+	for _, config := range configs {
+		var want string
+		if config.BizLine == "quark_account" {
+			want = "2026-11-28"
+		}
+		if config.LastOfficialSentDate != want {
+			t.Errorf("%s 正式日报成功日期 = %q，期望 %q", config.BizLine, config.LastOfficialSentDate, want)
+		}
 	}
 }

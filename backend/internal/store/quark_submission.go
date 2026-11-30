@@ -1243,12 +1243,17 @@ func (s *Store) ListQuarkAccounts(f QuarkAccountFilter) ([]model.QuarkAccount, i
 	qArgs := append(slices.Clone(args), limit, offset)
 	rows, err := s.db.Query(`
 		SELECT a.id, a.org_id, COALESCE(o.name, ''), a.group_id, COALESCE(g.name, ''), a.actor_id, COALESCE(u.nickname, ''),
-		       a.source_row_id, a.platform, a.nickname, a.account_id, a.homepage, a.url_key, a.followers, a.works, a.category, a.reporter,
+		       a.source_row_id, a.platform, a.nickname, a.account_id, a.homepage, a.url_key, a.followers,
+		       COALESCE(NULLIF(TRIM(a.works), ''), TRIM(sr.works), ''), a.category, a.reporter,
+		       CASE WHEN imp.kind = 'SUPPLIER' AND imp.min_works > 0 THEN sr.raw_json ELSE '' END,
 		       a.status, a.review_state, a.reason, a.customer_level, a.customer_audit_status, a.distribute_time,
 		       a.customer_reject_reason, a.customer_note, a.customer_manual, a.customer_manual_at, a.distributed_at,
 		       CASE WHEN a.imported_at > 0 THEN a.imported_at ELSE a.created_at END, a.created_at
 		FROM (SELECT a.id FROM quark_accounts a WHERE `+where+` ORDER BY a.id DESC LIMIT ? OFFSET ?) page
 		JOIN quark_accounts a ON a.id = page.id
+		LEFT JOIN quark_source_rows sr ON TRIM(a.works) = '' AND sr.id = a.source_row_id
+			AND sr.org_id = a.org_id AND sr.batch_id = a.batch_id AND sr.account_id = a.account_id AND sr.url_key = a.url_key
+		LEFT JOIN quark_imports imp ON TRIM(sr.works) = '' AND imp.id = sr.batch_id AND imp.org_id = sr.org_id
 		LEFT JOIN quark_orgs o ON o.id = a.org_id
 		LEFT JOIN quark_groups g ON g.id = a.group_id
 		LEFT JOIN users u ON u.id = a.actor_id
@@ -1260,25 +1265,24 @@ func (s *Store) ListQuarkAccounts(f QuarkAccountFilter) ([]model.QuarkAccount, i
 	out := make([]model.QuarkAccount, 0)
 	for rows.Next() {
 		var a model.QuarkAccount
-		var fol sql.NullInt64
+		var rawJSON string
 		var manual int
 		if err := rows.Scan(
 			&a.ID, &a.OrgID, &a.OrgName, &a.GroupID, &a.GroupName, &a.ActorID, &a.CreatorName,
-			&a.SourceRowID, &a.Platform, &a.Nickname, &a.AccountID, &a.Homepage, &a.URLKey, &fol, &a.Works, &a.Category, &a.Reporter,
+			&a.SourceRowID, &a.Platform, &a.Nickname, &a.AccountID, &a.Homepage, &a.URLKey, &a.Followers, &a.Works, &a.Category, &a.Reporter, &rawJSON,
 			&a.Status, &a.ReviewState, &a.Reason, &a.CustomerLevel, &a.CustomerAuditStatus, &a.DistributeTime,
 			&a.CustomerRejectReason, &a.CustomerNote, &manual, &a.CustomerManualAt, &a.DistributedAt,
 			&a.ImportedAt, &a.CreatedAt,
 		); err != nil {
 			return nil, 0, err
 		}
-		if fol.Valid {
-			v := fol.Int64
-			a.Followers = &v
+		if a.Works == "" {
+			a.Works = quarknorm.LegacySupplierWorks(rawJSON, a.Nickname, a.AccountID, a.Homepage, a.Followers, a.Category, a.Reporter)
 		}
 		a.CustomerManual = manual == 1
 		out = append(out, a)
 	}
-	return out, total, nil
+	return out, total, rows.Err()
 }
 
 // ReviewSingleQuarkAccount 单条终审（若驳回则释放该账号未导出的 dedup_keys 查重键）
@@ -1665,7 +1669,7 @@ func (s *Store) CreateDeliveryExport(actorID int64, actorName, requestKey, note 
 	}
 	for idx, r := range okRows {
 		rn := strconv.Itoa(idx + 2)
-		_ = f.SetCellStr(sheet, "A"+rn, r.pl)
+		_ = f.SetCellStr(sheet, "A"+rn, quarkDeliveryPlatform(r.pl))
 		_ = f.SetCellStr(sheet, "B"+rn, r.nick)
 		_ = f.SetCellStr(sheet, "C"+rn, r.aid)
 		_ = f.SetCellStr(sheet, "D"+rn, r.url)
@@ -1736,8 +1740,10 @@ func (s *Store) ListQuarkExports() ([]model.QuarkExportBatch, error) {
 
 func (s *Store) GetQuarkExportBytes(id int64) ([]byte, error) {
 	var data []byte
-	err := s.db.QueryRow(`SELECT content FROM quark_exports WHERE id = ?`, id).Scan(&data)
-	return data, err
+	if err := s.db.QueryRow(`SELECT content FROM quark_exports WHERE id = ?`, id).Scan(&data); err != nil || len(data) == 0 {
+		return data, err
+	}
+	return formatArchivedQuarkDelivery(data)
 }
 
 func (s *Store) ConfirmQuarkExport(id int64) error {

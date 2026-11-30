@@ -274,7 +274,7 @@ export interface QuarkSourceRow {
   accountId: string;
   homepage: string;
   urlKey: string;
-  followers?: number;
+  followers?: number | null;
   works: string;
   category: string;
   reporter: string;
@@ -296,7 +296,7 @@ export interface QuarkAccount {
   accountId: string;
   homepage: string;
   urlKey: string;
-  followers?: number;
+  followers?: number | null;
   works: string;
   category: string;
   reporter: string;
@@ -1286,6 +1286,7 @@ export interface DailyReportConfig {
   deadline: string;
   skipWeekend: boolean;
   lastSentDate: string;
+  lastOfficialSentDate: string;
   lastSentAt: number;
   lastStatus: string;
   lastError: string;

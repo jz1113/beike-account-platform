@@ -67,6 +67,7 @@ const CHANNEL_OPTIONS: Array<{
 ];
 
 const QUICK_DEADLINES = ['17:30', '18:00', '18:30', '19:00', '20:00'];
+const BEIJING_OFFSET_MS = 8 * 60 * 60 * 1000;
 
 function detectChannelFromUrl(url: string): DailyReportChannelType | null {
   const lower = url.trim().toLowerCase();
@@ -130,9 +131,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
   });
 
   const bizSends = sends.filter((item) => item.bizLine === bizLine);
-  const todayStr = dayjs().format('YYYY-MM-DD');
-  const sentToday =
-    config.lastSentDate === todayStr && config.lastStatus === 'ok';
+  const todayStr = new Date(Date.now() + BEIJING_OFFSET_MS)
+    .toISOString()
+    .slice(0, 10);
+  const sentToday = config.lastOfficialSentDate === todayStr;
 
   const currentChannelMeta =
     CHANNEL_OPTIONS.find((opt) => opt.value === channelWatch) ||
@@ -160,7 +162,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
 
   const handleSend = async (triggerType: 'test' | 'manual') => {
     const vals = form.getFieldsValue();
-    const webhook = (vals.webhookUrl || config.webhookUrl || '').trim();
+    const webhook = (vals.webhookUrl ?? config.webhookUrl ?? '').trim();
     if (!webhook) {
       message.warning('请先填写群机器人 Webhook 地址再发送');
       return;
@@ -289,7 +291,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
             </Tag>
             {sentToday && (
               <Tag icon={<CheckCircleOutlined />} color="processing">
-                今日 ({todayStr}) 已推送
+                今日 ({todayStr}) 正式日报已推送
               </Tag>
             )}
           </Space>
@@ -461,7 +463,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                 disabled={sendingMode === 'manual'}
                 onClick={() => void handleSend('test')}
               >
-                发送测试推送
+                测试「{meta.title}」日报
               </Button>
               <Popconfirm
                 title={`确认立即发送「${meta.title}」今日正式日报？`}
@@ -481,7 +483,7 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                 loading={saving}
                 onClick={() => form.submit()}
               >
-                保存日报配置
+                保存「{meta.title}」日报配置
               </Button>
             </Space>
           </Flex>

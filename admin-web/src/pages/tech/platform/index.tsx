@@ -41,7 +41,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { BrandLogo } from '@/components';
 import {
   BIZ_SCOPE_META,
@@ -122,16 +122,13 @@ const TechPlatformPage: React.FC = () => {
   const queryClient = useQueryClient();
   const [searchParams, setSearchParams] = useSearchParams();
 
-  const initialBiz: PlatformPullBizKey = isValidPlatformBiz(
-    searchParams.get('biz'),
-  )
-    ? (searchParams.get('biz') as PlatformPullBizKey)
-    : 'meituan_novel';
-
-  const [currentBiz, setCurrentBiz] = useState<PlatformPullBizKey>(initialBiz);
-  const [activeTab, setActiveTab] = useState<WorkspaceTab>(() =>
-    resolveTabFromParams(initialBiz, searchParams),
-  );
+  const bizParam = searchParams.get('biz');
+  const requestedBiz = isValidPlatformBiz(bizParam) ? bizParam : undefined;
+  const dailyReportBiz = requestedBiz ?? 'quark_account';
+  const currentBiz =
+    requestedBiz ??
+    (searchParams.get('tab') === 'daily' ? dailyReportBiz : 'meituan_novel');
+  const activeTab = resolveTabFromParams(currentBiz, searchParams);
   const [debugEndpointKey, setDebugEndpointKey] = useState<string | undefined>(
     undefined,
   );
@@ -148,19 +145,6 @@ const TechPlatformPage: React.FC = () => {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<TechApiKey | null>(null);
   const [revealedIds, setRevealedIds] = useState<Record<number, boolean>>({});
-
-  useEffect(() => {
-    const qBiz = searchParams.get('biz');
-    const resolvedBiz = isValidPlatformBiz(qBiz) ? qBiz : currentBiz;
-    if (isValidPlatformBiz(qBiz)) {
-      setCurrentBiz(qBiz);
-    }
-    const qTab = searchParams.get('tab');
-    const qSub = searchParams.get('sub');
-    if (qTab || qSub) {
-      setActiveTab(resolveTabFromParams(resolvedBiz, searchParams));
-    }
-  }, [searchParams, currentBiz]);
 
   const currentMeta = PLATFORM_BIZ_META[currentBiz];
 
@@ -212,6 +196,8 @@ const TechPlatformPage: React.FC = () => {
     return map;
   }, [dailyOverview]);
 
+  const dailyReportEnabled = dailyConfigsByBiz.get(dailyReportBiz)?.enabled;
+
   const currentDailyConfig: DailyReportConfig = useMemo(() => {
     return (
       dailyConfigsByBiz.get(currentBiz) || {
@@ -224,6 +210,7 @@ const TechPlatformPage: React.FC = () => {
         deadline: '18:00',
         skipWeekend: false,
         lastSentDate: '',
+        lastOfficialSentDate: '',
         lastSentAt: 0,
         lastStatus: '',
         lastError: '',
@@ -234,7 +221,6 @@ const TechPlatformPage: React.FC = () => {
   }, [dailyConfigsByBiz, currentBiz]);
 
   const handleChangeBiz = (nextBiz: PlatformPullBizKey) => {
-    setCurrentBiz(nextBiz);
     setDebugEndpointKey(undefined);
     const hasGateway = PLATFORM_BIZ_META[nextBiz].hasPullGateway;
     const nextTab: WorkspaceTab = hasGateway
@@ -244,7 +230,6 @@ const TechPlatformPage: React.FC = () => {
       : activeTab === 'outbound'
         ? 'outbound'
         : 'daily';
-    setActiveTab(nextTab);
     const nextParams = new URLSearchParams(searchParams);
     nextParams.set('biz', nextBiz);
     nextParams.set('tab', nextTab);
@@ -253,9 +238,10 @@ const TechPlatformPage: React.FC = () => {
   };
 
   const handleChangeTab = (nextTab: WorkspaceTab) => {
-    setActiveTab(nextTab);
     const nextParams = new URLSearchParams(searchParams);
-    nextParams.set('biz', currentBiz);
+    if (activeTab === 'daily' && !requestedBiz) {
+      nextParams.set('biz', currentBiz);
+    }
     nextParams.set('tab', nextTab);
     nextParams.delete('sub');
     setSearchParams(nextParams, { replace: true });
@@ -543,7 +529,7 @@ const TechPlatformPage: React.FC = () => {
         <Space size={6}>
           <BellOutlined />
           <span>每日日报推送</span>
-          {currentDailyConfig.enabled && (
+          {dailyReportEnabled && (
             <Tag color="success" style={{ margin: 0, fontSize: 11 }}>
               已启用
             </Tag>
@@ -552,6 +538,7 @@ const TechPlatformPage: React.FC = () => {
       ),
       children: (
         <DailyReportConfigPanel
+          key={currentBiz}
           bizLine={currentBiz}
           config={currentDailyConfig}
           sends={dailyOverview?.sends || []}
@@ -627,6 +614,7 @@ const TechPlatformPage: React.FC = () => {
     currentMeta.hasPullGateway,
     currentBiz,
     currentDailyConfig,
+    dailyReportEnabled,
     dailyOverview?.sends,
     dailyLoading,
     configsLoading,

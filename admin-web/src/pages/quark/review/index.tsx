@@ -175,7 +175,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
   }, [current, followerThreshold]);
 
   const followerPercent = useMemo(() => {
-    if (!followerThreshold) return current?.followers !== undefined ? 100 : 0;
+    if (!followerThreshold)
+      return typeof current?.followers === 'number' ? 100 : 0;
     return Math.min(
       100,
       Math.max(
@@ -1061,9 +1062,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                         letterSpacing: '-0.02em',
                       }}
                     >
-                      {current.followers !== undefined
-                        ? current.followers.toLocaleString()
-                        : '未提供'}
+                      {current.followers?.toLocaleString() ?? '未提供'}
                     </div>
                   </div>
 

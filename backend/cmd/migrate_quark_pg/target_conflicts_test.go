@@ -35,8 +35,8 @@ func TestPostgresMigrationReplayOptional(t *testing.T) {
 	member := func(id int, name string) error {
 		return dst.row(ctx, "users", "id, username, role, org_id, group_id, password", id, name, "biz_lead", 8, 10, "fixture-old")
 	}
-	account := func(id, followers int) error {
-		return dst.row(ctx, "quark_accounts", "id, nickname, followers, works", id, "fixture", followers, "")
+	account := func(id, followers int, works string) error {
+		return dst.row(ctx, "quark_accounts", "id, nickname, followers, works", id, "fixture", followers, works)
 	}
 	template := func(blob []byte) error {
 		return dst.row(ctx, "quark_import_templates", "kind, version, workbook", "sheet", 5, blob)
@@ -54,7 +54,8 @@ func TestPostgresMigrationReplayOptional(t *testing.T) {
 		}
 	}
 	requireOK(member(41, "member"))
-	requireOK(account(71, 10))
+	requireOK(account(71, 10, ""))
+	requireOK(account(73, 10, ""))
 	data := []byte{0, 0xfc, 0xff, 0x25}
 	requireOK(template(data))
 	_, err = tx.Exec("UPDATE users SET password='fixture-new' WHERE id=41; UPDATE quark_accounts SET works='manual' WHERE id=71")
@@ -62,13 +63,19 @@ func TestPostgresMigrationReplayOptional(t *testing.T) {
 	for _, checkOnly := range []bool{true, false} {
 		dst.checkOnly = checkOnly
 		requireOK(member(41, "member"))
-		requireOK(account(71, 10))
+		requireOK(account(71, 10, "75"))
+		requireOK(account(73, 10, "0"))
+		var works string
+		requireOK(tx.QueryRow("SELECT works FROM quark_accounts WHERE id=73").Scan(&works))
+		if (checkOnly && works != "") || (!checkOnly && works != "0") {
+			t.Fatalf("补录作品数错误：只读=%t，结果=%q", checkOnly, works)
+		}
 		requireOK(template(data))
-		conflict(account(71, 20), "quark_accounts 主键 71")
+		conflict(account(71, 20, "75"), "quark_accounts 主键 71")
 		conflict(member(42, " MEMBER "), "41")
 		conflict(template([]byte{1}), "sheet/5")
 		if checkOnly {
-			requireOK(account(72, 0))
+			requireOK(account(72, 0, ""))
 		}
 	}
 	var intact bool

@@ -1092,20 +1092,21 @@ type PlatformPullConfig struct {
 
 // DailyReportConfig 分业务每日群机器人日报推送配置
 type DailyReportConfig struct {
-	BizLine       string `json:"bizLine"`       // quark_account | meituan_novel | jd_graphic | jd_video
-	Enabled       bool   `json:"enabled"`       // 是否启用每日定时自动推送
-	ChannelType   string `json:"channelType"`   // wecom | feishu | dingtalk
-	WebhookURL    string `json:"webhookUrl"`    // 完整 Webhook 地址（仅平台管理部可见）
-	WebhookMasked string `json:"webhookMasked"` // 脱敏展示地址
-	HasWebhook    bool   `json:"hasWebhook"`    // 是否已配置 Webhook
-	Deadline      string `json:"deadline"`      // 每日统计截止与推送时间（北京时间 HH:MM）
-	SkipWeekend   bool   `json:"skipWeekend"`   // 周末免打扰（周六日跳过自动推送）
-	LastSentDate  string `json:"lastSentDate"`  // 最近推送日期 YYYY-MM-DD
-	LastSentAt    int64  `json:"lastSentAt"`    // 最近推送毫秒时间戳
-	LastStatus    string `json:"lastStatus"`    // ok | error | ""
-	LastError     string `json:"lastError"`     // 最近一次失败原因
-	UpdatedBy     string `json:"updatedBy"`
-	UpdatedAt     int64  `json:"updatedAt"`
+	BizLine              string `json:"bizLine"`              // quark_account | meituan_novel | jd_graphic | jd_video
+	Enabled              bool   `json:"enabled"`              // 是否启用每日定时自动推送
+	ChannelType          string `json:"channelType"`          // wecom | feishu | dingtalk
+	WebhookURL           string `json:"webhookUrl"`           // 完整 Webhook 地址（仅平台管理部可见）
+	WebhookMasked        string `json:"webhookMasked"`        // 脱敏展示地址
+	HasWebhook           bool   `json:"hasWebhook"`           // 是否已配置 Webhook
+	Deadline             string `json:"deadline"`             // 每日统计截止与推送时间（北京时间 HH:MM）
+	SkipWeekend          bool   `json:"skipWeekend"`          // 周末免打扰（周六日跳过自动推送）
+	LastSentDate         string `json:"lastSentDate"`         // 最近推送日期 YYYY-MM-DD
+	LastOfficialSentDate string `json:"lastOfficialSentDate"` // 最近一次正式日报成功的北京时间日期
+	LastSentAt           int64  `json:"lastSentAt"`           // 最近推送毫秒时间戳
+	LastStatus           string `json:"lastStatus"`           // ok | error | ""
+	LastError            string `json:"lastError"`            // 最近一次失败原因
+	UpdatedBy            string `json:"updatedBy"`
+	UpdatedAt            int64  `json:"updatedAt"`
 }
 
 // DailyReportSendLog 每日日报推送历史记录

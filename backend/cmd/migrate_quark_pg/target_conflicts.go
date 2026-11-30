@@ -22,7 +22,7 @@ var compositeKeys = map[string]string{
 	"quark_rating_calibration": "url_key",
 }
 
-// 保留仅属于统一平台的资料、凭据、默认值与落库时间。其余历史字段均来自旧库映射。
+// 重跑时保留目标已有的资料、凭据、默认值与落库时间，作品数仅允许补空。
 var targetOwned = map[string]map[string]bool{
 	"quark_groups":               {"created_at": true},
 	"quark_source_rows":          {"works": true},
@@ -122,6 +122,11 @@ func (dst *migrationTarget) batch(ctx context.Context, table, columns string, ba
 	var id string
 	err = dst.tx.QueryRowContext(ctx, query, string(raw)).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
+		if !dst.checkOnly && (table == "quark_source_rows" || table == "quark_accounts") {
+			_, err := dst.tx.ExecContext(ctx, "UPDATE "+table+" AS existing SET works = incoming.works FROM "+source+
+				" incoming WHERE existing.id = incoming.id AND trim(existing.works) = '' AND trim(incoming.works) <> ''", string(raw))
+			return err
+		}
 		return nil
 	}
 	if err != nil {

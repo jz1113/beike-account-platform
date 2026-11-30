@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -1029,8 +1031,12 @@ func (s *Server) handleListQuarkDeliveryExports(w http.ResponseWriter, _ *http.R
 func (s *Server) handleDownloadQuarkDeliveryExport(w http.ResponseWriter, r *http.Request) {
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	data, err := s.store.GetQuarkExportBytes(id)
-	if err != nil || len(data) == 0 {
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && len(data) == 0) {
 		writeErr(w, http.StatusNotFound, "导出文件不存在")
+		return
+	}
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取客户交付表失败")
 		return
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")

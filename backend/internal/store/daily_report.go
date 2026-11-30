@@ -169,7 +169,9 @@ func (s *Store) EnsureDailyReportConfigs() error {
 
 const dailyReportConfigCols = `
 	biz_line, enabled, channel_type, webhook_url, deadline, skip_weekend,
-	last_sent_date, last_sent_at, last_status, last_error, updated_by, updated_at
+	last_sent_date, last_sent_at, last_status, last_error, updated_by, updated_at,
+	COALESCE((SELECT MAX(sent.report_date) FROM daily_report_auto_locks sent
+	          WHERE sent.biz_line = daily_report_configs.biz_line), '')
 `
 
 func scanDailyReportConfig(sc interface{ Scan(dest ...any) error }) (model.DailyReportConfig, error) {
@@ -188,6 +190,7 @@ func scanDailyReportConfig(sc interface{ Scan(dest ...any) error }) (model.Daily
 		&cfg.LastError,
 		&cfg.UpdatedBy,
 		&cfg.UpdatedAt,
+		&cfg.LastOfficialSentDate,
 	)
 	if err != nil {
 		return cfg, err

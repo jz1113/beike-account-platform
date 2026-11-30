@@ -2,7 +2,7 @@
 # 将服务器最新一份已完成备份流式拉取到本机目录，校验完整性后清理旧备份（默认保留最新 1 份）。
 set -euo pipefail
 
-HOST="${1:-root@103.108.66.146}"
+HOST="${1:-root@103.108.66.184}"
 KEY="${BEIKE_BACKUP_KEY:-$HOME/.ssh/beike_backup_pull}"
 DEST="${BEIKE_BACKUP_DIR:-$HOME/Backups/beike-platform}"
 KEEP="${BEIKE_BACKUP_KEEP:-1}"

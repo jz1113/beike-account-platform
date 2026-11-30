@@ -666,9 +666,7 @@ const QuarkAccountsPage: React.FC = () => {
                   color: token.colorText,
                 }}
               >
-                {acc.followers !== undefined
-                  ? acc.followers.toLocaleString()
-                  : '—'}
+                {acc.followers?.toLocaleString() ?? '—'}
               </div>
             </Col>
             <Col span={12}>
@@ -1296,7 +1294,7 @@ const QuarkAccountsPage: React.FC = () => {
                 title: '粉丝 / 作品',
                 width: 140,
                 render: (_, r) =>
-                  `${r.followers !== undefined ? r.followers.toLocaleString() : '-'} / ${r.works || '-'}`,
+                  `${r.followers?.toLocaleString() ?? '-'} / ${r.works || '-'}`,
               },
               {
                 title: '类目 / 提报人',
