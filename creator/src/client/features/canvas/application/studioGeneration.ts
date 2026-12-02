@@ -76,12 +76,18 @@ export function prepareStudioGeneration(request: StudioRequest) {
   let appliedVideoSettings;
   let backgroundMode = request.imageBackgroundMode;
   let imageSize: string | undefined;
+  let imageLora: string | undefined;
+  let imageLoraScale: number | undefined;
   if (channel.kind === 'image') {
     settings.imageModel = channel.route;
     if (request.ratio === 'smart' || request.ratio === 'auto') aspect = request.ratio;
     const quality = request.imageQuality;
     const credentials = getModelCredentials(channel.route);
     const caps = imageCapabilities(channel.modelId, credentials.protocol, getGatewayClientBaseUrl(channel.route));
+    if (caps.supportsLora && request.lora?.trim()) {
+      imageLora = request.lora.trim();
+      imageLoraScale = request.loraScale ?? 1.0;
+    }
     if (backgroundMode === 'transparent' && !caps.supportsTransparentBackground) backgroundMode = undefined;
     if (request.ratio === 'custom' && caps.supportsCustomSize) imageSize = request.imageSize;
     if (request.ratio === 'custom' && !imageSize) aspect = resolveImageAspect('3:4', caps);
@@ -144,6 +150,10 @@ export function prepareStudioGeneration(request: StudioRequest) {
   const [task] = buildGenerationPromptBatch([entry], visual, settings, false); // 渠道已与当前的宿主目录校验。
   task.prompt = appendPhotographyPrompt(task.prompt, request.photographyPrompt);
   if (channel.kind === 'image') applyCanvasImageBackground(task, backgroundMode, visual.length > 0);
+  if (channel.kind === 'image' && imageLora) {
+    task.lora = imageLora;
+    task.loraScale = imageLoraScale;
+  }
   if (request.scriptOnly) task.videoPreservePrompt = true;
   if(request.scriptOnly&&task.videoDuration!==request.duration)throw new Error('最终提交时长与分镜不一致，视频尚未提交');
   if(request.scriptOnly&&task.generateAudio!==request.audio)throw new Error('当前模型无法落实分镜声音参数，请切换模型或声音模式，视频尚未提交');

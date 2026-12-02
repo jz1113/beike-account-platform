@@ -6,23 +6,25 @@ import (
 	"meituan-novel-backend/internal/model"
 )
 
-func (s *Store) getJdGraphicSkuPoolCounts(scopedOrg int64) (imported, succeeded, failed int) {
+func (s *Store) getJdGraphicSkuPoolCounts(scopedOrg int64) (imported, succeeded, failed, pending int) {
 	if scopedOrg > 0 {
 		_ = s.db.QueryRow(`SELECT
 			COUNT(*),
 			COALESCE(SUM(CASE WHEN collect_status IN ('success', 'manual') THEN 1 ELSE 0 END), 0),
-			COALESCE(SUM(CASE WHEN collect_status = 'failed' THEN 1 ELSE 0 END), 0)
+			COALESCE(SUM(CASE WHEN collect_status = 'failed' OR (collect_status NOT IN ('success', 'manual') AND collect_attempts >= 10) THEN 1 ELSE 0 END), 0),
+			COALESCE(SUM(CASE WHEN collect_status NOT IN ('success', 'manual', 'failed') AND collect_attempts < 10 THEN 1 ELSE 0 END), 0)
 			FROM jd_sku_pool WHERE org_id = ?`, scopedOrg).
-			Scan(&imported, &succeeded, &failed)
-		return imported, succeeded, failed
+			Scan(&imported, &succeeded, &failed, &pending)
+		return imported, succeeded, failed, pending
 	}
 	_ = s.db.QueryRow(`SELECT
 		COUNT(*),
 		COALESCE(SUM(CASE WHEN collect_status IN ('success', 'manual') THEN 1 ELSE 0 END), 0),
-		COALESCE(SUM(CASE WHEN collect_status = 'failed' THEN 1 ELSE 0 END), 0)
+		COALESCE(SUM(CASE WHEN collect_status = 'failed' OR (collect_status NOT IN ('success', 'manual') AND collect_attempts >= 10) THEN 1 ELSE 0 END), 0),
+		COALESCE(SUM(CASE WHEN collect_status NOT IN ('success', 'manual', 'failed') AND collect_attempts < 10 THEN 1 ELSE 0 END), 0)
 		FROM jd_sku_pool`).
-		Scan(&imported, &succeeded, &failed)
-	return imported, succeeded, failed
+		Scan(&imported, &succeeded, &failed, &pending)
+	return imported, succeeded, failed, pending
 }
 
 // GetWorkplaceBusinessStats 仅统计工作台上的四组指标，避免加载全量书籍、最近提报与审计明细。
@@ -56,7 +58,7 @@ func (s *Store) GetWorkplaceBusinessStats() (model.WorkplaceBusinessStats, error
 		}
 		out.JdGraphicTotal, out.JdGraphicOnline, out.JdGraphicPendingAudit = graphic.Total, graphic.Online, graphic.Pending
 		out.JdVideoTotal, out.JdVideoOnline, out.JdVideoPendingAudit = video.Total, video.Online, video.Pending
-		out.JdGraphicSkuImported, out.JdGraphicSkuSucceeded, out.JdGraphicSkuFailed = s.getJdGraphicSkuPoolCounts(0)
+		out.JdGraphicSkuImported, out.JdGraphicSkuSucceeded, out.JdGraphicSkuFailed, out.JdGraphicSkuPending = s.getJdGraphicSkuPoolCounts(0)
 		return out, nil
 	})
 }

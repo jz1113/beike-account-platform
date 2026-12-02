@@ -146,6 +146,8 @@ export function ModelRow({
       </div>
       {expanded && !single && (
         <PromptBarModelVariantStrip
+          row={row}
+          seriesTitle={labels?.title || modelGenerationLabel(row)}
           variants={row.variants}
           wrap={modalityKind !== 'audio'}
           names={names}
@@ -159,12 +161,51 @@ export function ModelRow({
   );
 }
 
+function compactVariantLabel(
+  row: GenerationRowItem,
+  seriesTitle: string,
+  variant: VariantItem,
+  fallbackLabel: string,
+  isDateChip: boolean,
+): string {
+  if (isDateChip) return fallbackLabel;
+  const catalogName = getModelDisplayName(variant.primaryModelId);
+  const source = (catalogName || fallbackLabel).trim();
+  const prefixes = Array.from(new Set(
+    [seriesTitle, modelGenerationLabel(row), row.generationLabel]
+      .map(item => item.trim())
+      .filter(Boolean),
+  )).sort((a, b) => b.length - a.length);
+
+  const lowerSource = source.toLowerCase();
+  for (const prefix of prefixes) {
+    const lowerPrefix = prefix.toLowerCase();
+    if (lowerSource.startsWith(`${lowerPrefix} `) || lowerSource.startsWith(`${lowerPrefix}-`)) {
+      const stripped = source.slice(prefix.length + 1).trim();
+      if (stripped) return stripped;
+    }
+    if (lowerSource === lowerPrefix) {
+      const familyPrefix = row.familyName?.trim();
+      if (familyPrefix && lowerSource.startsWith(familyPrefix.toLowerCase())) {
+        const versionOnly = source.slice(familyPrefix.length).replace(/^[\s-]+/, '').trim();
+        if (versionOnly) return versionOnly;
+      }
+      const genericStripped = source.replace(/^[A-Za-z\u4e00-\u9fa5]+[\s-]+/, '').trim();
+      if (genericStripped) return genericStripped;
+      return fallbackLabel || source;
+    }
+  }
+  return fallbackLabel || source;
+}
+
 export function looksBroken(label: string) {
   return /\d{6,}/.test(label) || /\d\s+0\s+\d/.test(label);
 }
 
 /** Horizontal variant chips with arrows only while that side can still scroll. */
 function PromptBarModelVariantStrip({
+  row,
+  seriesTitle,
   variants,
   wrap,
   names,
@@ -173,6 +214,8 @@ function PromptBarModelVariantStrip({
   matchesSelection,
   onSelect,
 }: {
+  row: GenerationRowItem;
+  seriesTitle: string;
   variants: VariantItem[];
   wrap: boolean;
   names: Map<string, string>;
@@ -241,10 +284,17 @@ function PromptBarModelVariantStrip({
         {variants.map((variant, index) => {
           const fullLabel = variantLabels[index];
           const dated = datedLabels[index];
-          const showDateOnly = dated && variantLabels.includes(dated[1])
+          const showDateOnly = Boolean(dated && variantLabels.includes(dated[1])
             && datedLabels.filter(item => item?.[2] === dated[2]).length === 1
-            && !variantLabels.includes(dated[2]);
-          return <VariantButton key={variant.variantKey} variant={variant} label={showDateOnly ? dated[2] : fullLabel} wrap={wrap} matchesSelection={matchesSelection} onSelect={onSelect} />;
+            && !variantLabels.includes(dated[2]));
+          const chipLabel = compactVariantLabel(
+            row,
+            seriesTitle,
+            variant,
+            showDateOnly && dated ? dated[2] : fullLabel,
+            showDateOnly,
+          );
+          return <VariantButton key={variant.variantKey} variant={variant} label={chipLabel} wrap={wrap} matchesSelection={matchesSelection} onSelect={onSelect} />;
         })}
       </div>
       {edges.right && (
@@ -294,7 +344,7 @@ function VariantButton({
       }`}
       title={[actualId, routeLabel].filter(Boolean).join(' · ')}
     >
-      <span>{getModelDisplayName(actualId) ?? label}</span>
+      <span>{label}</span>
     </button>
   );
 }

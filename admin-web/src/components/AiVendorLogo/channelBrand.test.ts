@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import nvidiaLogo from '../../../../creator/src/client/assets/provider-logos/nvidia.svg';
 import { channelBrandImage } from './channelBrand';
 
 describe('渠道服务商标志', () => {
@@ -21,9 +22,35 @@ describe('渠道服务商标志', () => {
     expect(
       channelBrandImage('电商采集', 'https://api-gw.onebound.cn'),
     ).toContain('onebound.png');
+    expect(
+      channelBrandImage(
+        'MiniMax-H3 自建推理',
+        'http://127.0.0.1:6006',
+        'minimax_h3',
+      ),
+    ).toBe(nvidiaLogo);
+    expect(
+      channelBrandImage(
+        '自定义显卡节点',
+        'http://127.0.0.1:8000',
+        'minimax_h3',
+      ),
+    ).toBe(nvidiaLogo);
+    expect(
+      channelBrandImage(
+        'AutoDL 推理',
+        'https://u12345.westx.seetacloud.com:8443',
+      ),
+    ).toBe(nvidiaLogo);
+    expect(
+      channelBrandImage('MiniMax', 'https://api.minimaxi.com', 'minimax_cn'),
+    ).toContain('minimax.svg');
   });
 
   it('自定义网关的兼容协议、路径不会改变服务商品牌', () => {
+    expect(
+      channelBrandImage('自建网关', 'http://localhost:8000/v1', 'openai_relay'),
+    ).toBeUndefined();
     expect(
       channelBrandImage(
         'OpenAI 兼容渠道',

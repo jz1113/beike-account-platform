@@ -4,6 +4,7 @@ import (
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/gateway"
 	catalogclient "beike.local/cloud/src/backend/internal/gateway/client"
+	"beike.local/cloud/src/backend/internal/platform/network"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,9 @@ func discoverChannelModels(ctx context.Context, store relayStore, cfg config.Con
 		return ChannelDiscoveryResult{}, errChannelKeyPoolUnavailable
 	}
 	apiKey := keys[0]
+	if (proto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL)) && !cfg.Production() {
+		client = network.LoopbackOrSafeClient(true)
+	}
 
 	rawModels, fetchErr := fetchUpstreamChannelModels(ctx, client, proto, baseURL, apiKey)
 	if fetchErr != nil {
@@ -202,6 +206,12 @@ func fetchUpstreamChannelModels(ctx context.Context, client *http.Client, protoc
 			return nil, err
 		}
 		return []upstreamRawModel{{ID: gateway.SandVideoModel, OwnedBy: "sandai", Endpoints: []string{"video"}}}, nil
+	}
+	if normProto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL) {
+		if _, err := gateway.ProbeH3SelfHostHealth(gateway.WithModelHTTP(ctx, client), baseURL, apiKey); err != nil {
+			return nil, err
+		}
+		return []upstreamRawModel{{ID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", OwnedBy: "minimax", Endpoints: []string{"image"}}}, nil
 	}
 	candidates := discoveryEndpointCandidates(normProto, root)
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)

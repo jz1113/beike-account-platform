@@ -80,6 +80,8 @@ export interface StudioRequest {
   imageQuality?: string;
   imageBackgroundMode?: NonNullable<CanvasNode['drawing']>['backgroundMode'];
   imageSize?: string;
+  lora?: string;
+  loraScale?: number;
   ratio?: string;
   duration?: number;
   resolution?: string;

@@ -35,18 +35,32 @@ func SyncEnterpriseAccount(
 		totalMicros = 0
 	}
 	ts := time.Now().UTC().Format("2006-01-02T15:04:05.000Z")
-	userStatus := "disabled"
-	keyStatus := "disabled"
-	if active {
-		userStatus = "active"
-		keyStatus = "active"
-	}
-
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return EnterpriseAccountSnapshot{}, err
 	}
 	defer func() { _ = tx.Rollback() }()
+
+	var existingKeyStatus string
+	keyExists := true
+	if err := tx.QueryRowContext(ctx, `SELECT "status" FROM "PlatformKey" WHERE "id" = ?`, keyID).Scan(&existingKeyStatus); errors.Is(err, sql.ErrNoRows) {
+		keyExists = false
+	} else if err != nil {
+		return EnterpriseAccountSnapshot{}, err
+	}
+
+	userStatus := "disabled"
+	keyStatus := "disabled"
+	userActiveKeyID := keyID
+	if active {
+		userStatus = "active"
+		keyStatus = "active"
+	} else if !keyExists || existingKeyStatus == "revoked" {
+		userActiveKeyID = ""
+		if existingKeyStatus == "revoked" {
+			keyStatus = "revoked"
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO "User" ("id", "email", "passwordHash", "nickname", "status", "workspaceId", "activeKeyId", "lastActiveAt", "createdAt", "updatedAt")
@@ -59,8 +73,21 @@ func SyncEnterpriseAccount(
 			"activeKeyId" = excluded."activeKeyId",
 			"lastActiveAt" = excluded."lastActiveAt",
 			"updatedAt" = excluded."updatedAt"
-	`, userID, email, nickname, userStatus, workspaceID, keyID, ts, ts, ts); err != nil {
+	`, userID, email, nickname, userStatus, workspaceID, userActiveKeyID, ts, ts, ts); err != nil {
 		return EnterpriseAccountSnapshot{}, err
+	}
+
+	// 未开通云图权限且尚无卡密记录（或已吊销卡密被管理员删除）时，不自动补建 PlatformKey 防止吊销卡密反复再生
+	if !active && !keyExists {
+		if err := tx.Commit(); err != nil {
+			return EnterpriseAccountSnapshot{}, err
+		}
+		return EnterpriseAccountSnapshot{
+			UserID:      userID,
+			KeyID:       "",
+			Status:      "disabled",
+			MicrosTotal: totalMicros,
+		}, nil
 	}
 
 	if _, err := tx.ExecContext(ctx, `
@@ -196,6 +223,7 @@ type SharedBindingRow struct {
 	CanonicalModelID string
 	UpstreamModelID  string
 	Modality         string
+	PriorityOverride int
 }
 
 // EnterpriseChannelCredential 返回共享渠道的现有来源和凭据引用。
@@ -285,14 +313,15 @@ func upsertEnterpriseBindings(ctx context.Context, tx *sql.Tx, ch SharedChannelR
 		if _, err := tx.ExecContext(ctx, `
 				INSERT INTO "ChannelModelBinding" (
 					"id", "channelId", "canonicalModelId", "upstreamModelId", "modality",
-					"verifiedStatus", "enabled", "createdAt", "updatedAt"
-				) VALUES (?, ?, ?, ?, ?, 'bypassed', 1, ?, ?)
+					"priorityOverride", "verifiedStatus", "enabled", "createdAt", "updatedAt"
+				) VALUES (?, ?, ?, ?, ?, ?, 'bypassed', 1, ?, ?)
 				ON CONFLICT("channelId", "canonicalModelId", "modality") DO UPDATE SET
 					"upstreamModelId" = excluded."upstreamModelId",
+					"priorityOverride" = excluded."priorityOverride",
 					"verifiedStatus" = 'bypassed',
 					"enabled" = 1,
 					"updatedAt" = excluded."updatedAt"
-			`, b.ID, ch.ID, b.CanonicalModelID, b.UpstreamModelID, b.Modality, ts, ts); err != nil {
+			`, b.ID, ch.ID, b.CanonicalModelID, b.UpstreamModelID, b.Modality, b.PriorityOverride, ts, ts); err != nil {
 			return err
 		}
 	}

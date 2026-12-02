@@ -131,6 +131,7 @@ func mustMigrations() []migration {
 		{version: "20261129_01_unified_ledger_and_redeem", checksum: file("unified_ledger_and_redeem.sql"), apply: script("unified_ledger_and_redeem.sql", true)},
 		{version: "20261129_02_retire_sample_materials", checksum: file("retired_material_fingerprints.json"), apply: retireSampleMaterials},
 		{version: "20261130_01_retire_public_registration", checksum: file("retire_public_registration.sql"), apply: script("retire_public_registration.sql", false)},
+		{version: "20261201_01_binding_priority_override", checksum: file("binding_priority_override.sql"), apply: script("binding_priority_override.sql", true)},
 	}
 }
 

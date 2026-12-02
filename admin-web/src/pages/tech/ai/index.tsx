@@ -43,7 +43,7 @@ import {
   theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AI_VENDOR_OPTIONS,
   AiVendorLogo,
@@ -76,6 +76,7 @@ import { AI_CHANNEL_PRESETS, type AiChannelPreset } from './channelPresets';
 const PROTOCOL_OPTIONS = [
   { label: '标准适配协议 (自动匹配)', value: 'auto' },
   { label: '全模态聚合协议 (OpenAI Relay)', value: 'openai_relay' },
+  { label: 'MiniMax-H3 自建推理协议 (支持 LoRA)', value: 'minimax_h3' },
   { label: 'Sand AI 视频协议 (中国站)', value: 'sandai_cn' },
   { label: '火山方舟协议 (Ark)', value: 'volc_ark' },
   { label: '阿里百炼协议 (DashScope)', value: 'dashscope' },
@@ -117,6 +118,7 @@ type ModelFormValues = {
   regionNote?: string;
   peEnabled: boolean;
   aliasesText?: string;
+  preferredSiteIds?: number[];
   enabled: boolean;
   sortOrder: number;
 };
@@ -198,7 +200,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
     'catalog',
   );
 
-  // 模型目录筛选与厂商折叠状态（默认全部折叠，按需点击展开）
+  // 模型目录筛选与厂商折叠状态（首次加载默认展开，便于直观设置优先调度渠道）
   const [modalityFilter, setModalityFilter] = useState<'all' | AiModality>(
     () => {
       const m = searchParams.get('modality');
@@ -208,6 +210,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [modelKeyword, setModelKeyword] = useState<string>('');
   const [expandedVendors, setExpandedVendors] = useState<string[]>([]);
+  const didInitExpandRef = useRef(false);
 
   useEffect(() => {
     const m = searchParams.get('modality');
@@ -232,8 +235,10 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   const [presetDraft, setPresetDraft] = useState<AiChannelPreset | null>(null);
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const siteAddress = Form.useWatch('baseUrl', siteForm);
+  const siteProtocolMode = Form.useWatch('protocolMode', siteForm);
   const currentSiteOrigin = channelOrigin(siteAddress ?? editingSite?.baseUrl ?? presetDraft?.baseUrl ?? '');
-  const requiresNewKey = Boolean(editingSite?.hasApiKey && currentSiteOrigin !== channelOrigin(editingSite.baseUrl));
+  const isSelfHostH3 = siteProtocolMode === 'minimax_h3';
+  const requiresNewKey = !isSelfHostH3 && Boolean(editingSite?.hasApiKey && currentSiteOrigin !== channelOrigin(editingSite.baseUrl));
   const [editingModel, setEditingModel] = useState<AiModelCatalogItem | null>(
     null,
   );
@@ -249,7 +254,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   } = useQuery({
     queryKey: ['tech-ai-sites'],
     queryFn: () => platformApi.listAiSites(),
-    enabled: access.canViewTechCenter && section === 'channels',
+    enabled: access.canViewTechCenter && (section === 'channels' || section === 'models'),
   });
 
   const {
@@ -345,6 +350,11 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   }, [modalityModels, vendorFilter, modelKeyword]);
 
   useEffect(() => {
+    if (!didInitExpandRef.current && vendorGroups.length > 0) {
+      didInitExpandRef.current = true;
+      setExpandedVendors(vendorGroups.map((g) => g.key));
+      return;
+    }
     if (vendorFilter !== 'all' || modelKeyword.trim() !== '') {
       setExpandedVendors(vendorGroups.map((g) => g.key));
     }
@@ -583,29 +593,82 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
       render: (_, record) => renderModelSpecTags(record),
     },
     {
-      title: '当前路由渠道',
+      title: '优先调度渠道',
       dataIndex: 'matchedSiteName',
-      width: 170,
-      render: (_, record) =>
-        record.routeReady ? (
-          <Badge
-            status="success"
-            text={
-              <Typography.Text style={{ fontSize: 13 }}>
-                {record.matchedSiteName}
-              </Typography.Text>
-            }
-          />
-        ) : (
-          <Badge
-            status="warning"
-            text={
-              <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
-                待配置可用渠道
-              </Typography.Text>
-            }
-          />
-        ),
+      width: 230,
+      render: (_, record) => {
+        const available =
+          record.availableSites && record.availableSites.length > 0
+            ? record.availableSites
+            : sites
+                .filter((s) => s.enabled && (s.hasApiKey || s.protocolMode === 'minimax_h3'))
+                .map((s) => ({
+                  id: s.id,
+                  name: s.name,
+                  priority: s.priority,
+                  healthy: s.lastCheckStatus !== 'error',
+                }));
+        if (!record.routeReady && available.length === 0) {
+          return (
+            <Badge
+              status="warning"
+              text={
+                <Typography.Text type="secondary" style={{ fontSize: 12.5 }}>
+                  待配置可用渠道
+                </Typography.Text>
+              }
+            />
+          );
+        }
+        const siteMap = new Map(available.map((s) => [s.id, s]));
+        const prefIds = (record.preferredSiteIds || []).filter((id) => siteMap.has(id));
+        const activePrefId =
+          prefIds[0] ?? (record.preferredSiteId && siteMap.has(record.preferredSiteId) ? record.preferredSiteId : 0);
+        const chainNames = prefIds.map((id, idx) => `${idx + 1}. ${siteMap.get(id)?.name || id}`);
+        const tooltipTitle =
+          chainNames.length > 1
+            ? `调度顺位：${chainNames.join(' → ')} → 其余按权重兜底`
+            : activePrefId
+              ? `优先调用：${siteMap.get(activePrefId)?.name}（故障自动顺延其余可用渠道）`
+              : `自动按渠道权重调度，当前首推：${record.matchedSiteName || '—'}`;
+        return (
+          <Tooltip title={tooltipTitle}>
+            <Select<number>
+              size="small"
+              aria-label={`选择 ${record.displayName} 优先渠道`}
+              style={{ width: '100%' }}
+              value={activePrefId}
+              options={[
+                {
+                  value: 0,
+                  label: `自动调度（当前：${record.matchedSiteName || '按权重'}）`,
+                },
+                ...available.map((s) => ({
+                  value: s.id,
+                  label: `${s.healthy ? '● ' : '⚠ '}${s.name}（权重 ${s.priority}）`,
+                })),
+              ]}
+              onChange={async (val) => {
+                const nextPrefs =
+                  val > 0
+                    ? [val, ...(record.preferredSiteIds || []).filter((id) => id !== val)]
+                    : [];
+                await platformApi.saveAiModel({
+                  ...record,
+                  preferredSiteId: val || 0,
+                  preferredSiteIds: nextPrefs,
+                });
+                message.success(
+                  val > 0
+                    ? `已将「${record.displayName}」设为优先调用 ${siteMap.get(val)?.name || '指定渠道'}`
+                    : `已恢复「${record.displayName}」按权重自动调度`,
+                );
+                await refreshAll();
+              }}
+            />
+          </Tooltip>
+        );
+      },
     },
     {
       title: '启用',
@@ -1092,14 +1155,18 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
           fieldProps={{ autoComplete: 'new-password' }}
           rules={[{ required: requiresNewKey, whitespace: true, message: '更换接口地址后请填写新来源的密钥' }]}
           label={
-            editingSite?.hasApiKey && !requiresNewKey
-              ? `API 密钥（留空保留现有密钥 ${editingSite.apiKeyMasked}）`
-              : 'API 密钥'
+            isSelfHostH3
+              ? 'API 密钥（可选，自建 SSH 隧道或免鉴权服务可留空）'
+              : editingSite?.hasApiKey && !requiresNewKey
+                ? `API 密钥（留空保留现有密钥 ${editingSite.apiKeyMasked}）`
+                : 'API 密钥'
           }
           placeholder={
-            editingSite?.hasApiKey && !requiresNewKey
-              ? '留空则保留现有密钥，如需更换站点密钥请直接粘贴'
-              : 'sk-... 或站点鉴权密钥'
+            isSelfHostH3
+              ? '可选（本地 SSH 隧道 http://127.0.0.1:6006 或免鉴权服务可留空）'
+              : editingSite?.hasApiKey && !requiresNewKey
+                ? '留空则保留现有密钥，如需更换站点密钥请直接粘贴'
+                : 'sk-... 或站点鉴权密钥'
           }
         />
         <Space size={16} style={{ display: 'flex' }}>
@@ -1182,6 +1249,12 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                 regionNote: editingModel.regionNote,
                 peEnabled: editingModel.peEnabled,
                 aliasesText: (editingModel.aliases || []).join(', '),
+                preferredSiteIds:
+                  editingModel.preferredSiteIds && editingModel.preferredSiteIds.length > 0
+                    ? editingModel.preferredSiteIds
+                    : editingModel.preferredSiteId
+                      ? [editingModel.preferredSiteId]
+                      : [],
                 enabled: editingModel.enabled,
                 sortOrder: editingModel.sortOrder,
               }
@@ -1193,6 +1266,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                 aspectRatios: ['9:16', '16:9', '1:1', '3:4', '4:3', '21:9'],
                 minDuration: 4,
                 maxDuration: 15,
+                preferredSiteIds: [],
                 peEnabled: true,
                 enabled: true,
                 sortOrder: 200,
@@ -1229,6 +1303,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
             );
           }
 
+          const preferredSiteIds = (values.preferredSiteIds || []).filter((id) => Number(id) > 0);
           await platformApi.saveAiModel({
             id: editingModel?.id,
             modelId: values.modelId.trim(),
@@ -1244,6 +1319,8 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
             peEnabled: values.peEnabled ?? true,
             aliases,
             spec: nextSpec,
+            preferredSiteId: preferredSiteIds[0] || 0,
+            preferredSiteIds,
             enabled: values.enabled,
             sortOrder: Number(values.sortOrder || 200),
           });
@@ -1385,6 +1462,31 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
           name="aliasesText"
           label="模型别名（英文逗号分隔，调用时自动归一化匹配）"
         />
+        <Form.Item
+          name="preferredSiteIds"
+          label="优先调用渠道顺位（按选择先后依次优先，留空则按渠道权重自动调度）"
+        >
+          <Select
+            mode="multiple"
+            allowClear
+            placeholder="默认按渠道权重自动调度"
+            options={(
+              (editingModel?.availableSites && editingModel.availableSites.length > 0)
+                ? editingModel.availableSites
+                : sites
+                    .filter((s) => s.enabled)
+                    .map((s) => ({
+                      id: s.id,
+                      name: s.name,
+                      priority: s.priority,
+                      healthy: s.lastCheckStatus !== 'error',
+                    }))
+            ).map((s) => ({
+              value: s.id,
+              label: `${s.healthy ? '' : '[探测异常] '}${s.name}（权重 ${s.priority}）`,
+            }))}
+          />
+        </Form.Item>
         <Space size={24}>
           <ProFormSwitch name="enabled" label="启用此模型" />
           <ProFormSwitch name="peEnabled" label="提示词增强 (PE)" />
@@ -1405,8 +1507,20 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
         {probeResult && (
           <Descriptions column={1} bordered size="small">
             <Descriptions.Item label="探测状态">
-              <Tag color={probeResult.status === 'ok' ? 'success' : 'error'}>
-                {probeResult.status === 'ok' ? '连通正常' : '探测失败'}
+              <Tag
+                color={
+                  probeResult.status === 'ok'
+                    ? 'success'
+                    : probeResult.status === 'warn'
+                      ? 'warning'
+                      : 'error'
+                }
+              >
+                {probeResult.status === 'ok'
+                  ? '连通正常'
+                  : probeResult.status === 'warn'
+                    ? '连通告警'
+                    : '探测失败'}
               </Tag>
             </Descriptions.Item>
             <Descriptions.Item label="诊断信息">

@@ -1,5 +1,5 @@
 import { resolveSkillKind, type AssistantSkill } from '@shared/domain/assistant/skills/types';
-import { creationSkillFlow, isCharacterThreeViewSkill, stripSkillPromptDirectives } from './creationSkillFlows';
+import { creationSkillFlow, isCharacterThreeViewSkill, isItemMultiviewSkill, stripSkillPromptDirectives } from './creationSkillFlows';
 import type { SkillItem } from './skillTypes';
 
 export interface CreationSkillSlot {
@@ -47,6 +47,54 @@ const THREE_VIEW_SLOTS: CreationSkillSlot[] = [
   },
 ];
 
+const ITEM_MULTIVIEW_SLOTS: CreationSkillSlot[] = [
+  {
+    id: 'itemDisplayMode',
+    label: '主体呈现',
+    defaultValue: '净身立体单品（剥离模特/宠物/背景）',
+    placeholder: '选择商品主体呈现方式',
+    hint: '默认剥离参考图模特、宠物、人手与衣架，还原饱满独立立体单品',
+    kind: 'select',
+    options: [
+      '净身立体单品（剥离模特/宠物/背景）',
+      '保留穿戴载体（统一模特/宠物三视图）',
+    ],
+    buildInstruction: (value: string) =>
+      `【强指令·主体呈现】严格采用「${value}」模式呈现三视图与特写主体。`,
+  },
+  {
+    id: 'detailLayout',
+    label: '特写布局',
+    defaultValue: '自动适配（3细节 + 1~2纹理）',
+    placeholder: '选择下区细节纹理排版',
+    hint: '基础极简款自动优先 3+1 四框，多配件款用 3+2 五框，严禁凑数编造部件',
+    kind: 'select',
+    options: [
+      '自动适配（3细节 + 1~2纹理）',
+      '3+2 五框（3结构细节 + 2工艺纹理）',
+      '3+1 四框（3结构细节 + 1宽幅纹理）',
+    ],
+    buildInstruction: (value: string) =>
+      `【强指令·特写布局】下区严格按「${value}」排列圆角微距特写框。`,
+  },
+  {
+    id: 'labelStyle',
+    label: '文字标注',
+    defaultValue: '同款中文标注版（不加粗细宋体 + 纯白底无框）',
+    placeholder: '选择展板文字渲染方式',
+    hint: '默认在纯白背景（#FFFFFF）直印不加粗常规细宋体标题与 2～6 字短标签（无胶囊灰底框）；无字版专供下游垫图',
+    kind: 'select',
+    options: [
+      '同款中文标注版（不加粗细宋体 + 纯白底无框）',
+      '纯净无字展板（仅保留三视图与特写框）',
+    ],
+    buildInstruction: (value: string) =>
+      value.includes('纯净无字')
+        ? `【强指令·文字标注】严格执行「${value}」，全图采用纯白底（#FFFFFF），无字模式下禁止生成任何汉字或字母。`
+        : `【强指令·文字标注】严格执行「${value}」，全图所有标题与短标签统一采用不加粗常规细宋体直接排印在纯白背景（#FFFFFF）上，严禁加粗黑体或添加灰色胶囊文字底框。`,
+  },
+];
+
 function extractDefaultFromText(text: string): string | null {
   const match = text.match(/[（(]默认[：:]\s*([^）)\s,，。]+)[）)]/);
   return match?.[1]?.trim() || null;
@@ -79,6 +127,13 @@ export function resolveCreationSkillModifiableSummary(
       uploadSlotLabel: flow?.inputLabel || assetGuide || '上传人物/穿搭参考图',
       composerPlaceholder: flow?.placeholder || promptGuide || '描述人物外貌、服装配饰，或说明 @图片1 锁脸、@图片2 换装等要求…',
       slots: THREE_VIEW_SLOTS,
+    };
+  }
+  if (isItemMultiviewSkill(source)) {
+    return {
+      uploadSlotLabel: flow?.inputLabel || assetGuide || '上传 1–10 张商品角度/细节图',
+      composerPlaceholder: flow?.placeholder || promptGuide || '补充商品名称、材质卖点，或说明需重点放大的细节部位（默认自动剥离模特背景）…',
+      slots: ITEM_MULTIVIEW_SLOTS,
     };
   }
   if (flow) {

@@ -17,6 +17,7 @@ import {
   ProFormTextArea,
 } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from '@umijs/max';
 import {
   Alert,
   App,
@@ -41,7 +42,7 @@ import {
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   type DocViewMode,
   MarkdownDocViewer,
@@ -90,6 +91,8 @@ const AiDatabaseMaterialsPage: React.FC = () => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [preview, setPreview] = useState<CenterMaterial | null>(null);
   const [previewMode, setPreviewMode] = useState<DocViewMode>('preview');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const autoOpenedPreviewRef = useRef<string | null>(null);
 
   const watchedScopeType = Form.useWatch('scopeType', form);
 
@@ -97,6 +100,27 @@ const AiDatabaseMaterialsPage: React.FC = () => {
     queryKey: ['datacenter-materials'],
     queryFn: () => aiCenterApi.listMaterials(),
   });
+
+  const previewParam = searchParams.get('preview');
+  useEffect(() => {
+    if (!previewParam) {
+      autoOpenedPreviewRef.current = null;
+      return;
+    }
+    if (
+      autoOpenedPreviewRef.current === previewParam ||
+      materials.length === 0
+    ) {
+      return;
+    }
+    const target = materials.find(
+      (m) => m.id === Number(previewParam) || m.assetCode === previewParam,
+    );
+    if (target) {
+      autoOpenedPreviewRef.current = previewParam;
+      setPreview(target);
+    }
+  }, [previewParam, materials]);
 
   const {
     isPlatformAdmin,
@@ -361,7 +385,7 @@ const AiDatabaseMaterialsPage: React.FC = () => {
           scroll={filteredMaterials.length > 0 ? { x: 980 } : undefined}
           locale={{
             emptyText: (
-              <Empty description="当前筛选范围下暂无 AI 数据库资产，支持上传 .docx / .xlsx / .md 自动建索引" />
+              <Empty description="当前筛选范围下暂无 AI 知识库文档，支持上传 .docx / .xlsx / .md 自动建索引" />
             ),
           }}
           columns={columns}
@@ -372,7 +396,9 @@ const AiDatabaseMaterialsPage: React.FC = () => {
         key={editing ? `edit-${editing.id}` : `new-${drawerOpen}`}
         form={form}
         title={
-          editing ? `更新资产：${editing.title}` : '上传入库 AI 数据库资产'
+          editing
+            ? `更新知识库文档：${editing.title}`
+            : '上传入库 AI 知识库文档'
         }
         open={drawerOpen}
         onOpenChange={setDrawerOpen}
@@ -532,11 +558,19 @@ const AiDatabaseMaterialsPage: React.FC = () => {
               <span>{preview.title}</span>
             </Space>
           ) : (
-            'AI 数据库资产详情'
+            'AI 知识库详情'
           )
         }
         open={Boolean(preview)}
-        onClose={() => setPreview(null)}
+        onClose={() => {
+          setPreview(null);
+          if (searchParams.has('preview')) {
+            const nextParams = new URLSearchParams(searchParams);
+            nextParams.delete('preview');
+            autoOpenedPreviewRef.current = null;
+            setSearchParams(nextParams, { replace: true });
+          }
+        }}
         size={860}
         destroyOnHidden
         extra={

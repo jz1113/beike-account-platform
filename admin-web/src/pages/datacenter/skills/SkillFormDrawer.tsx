@@ -8,7 +8,10 @@ import {
 } from '@ant-design/pro-components';
 import { Alert, App, Col, Form, Row, Space, Tag, Upload } from 'antd';
 import React, { useMemo, useState } from 'react';
-import type { ConcreteGovernanceBiz } from '@/pages/governance/components/GovernanceScopeBar';
+import {
+  BIZ_SCOPE_ORDER,
+  type ConcreteGovernanceBiz,
+} from '@/pages/governance/components/GovernanceScopeBar';
 import { BizProjectTreeSelect } from '@/pages/governance/suppliers/BizProjectTreeSelect';
 import { aiCenterApi } from '@/services/manage/aiCenter';
 import type {
@@ -22,7 +25,7 @@ import { AI_CAPABILITY_OPTIONS } from '../components/useAiCenterScope';
 export const BUILTIN_TOOL_OPTIONS = [
   {
     value: 'search_ai_database',
-    label: '检索 AI 数据库（自动引用关联与匹配资产）',
+    label: '检索 AI 知识库（自动引用关联与匹配文档）',
   },
   {
     value: 'run_skill_script',
@@ -52,6 +55,7 @@ interface SkillFormDrawerProps {
   open: boolean;
   editing: CenterSkill | null;
   canManageGlobal: boolean;
+  authorizedProjectKeys: ConcreteGovernanceBiz[];
   enabledProjectKeys: ConcreteGovernanceBiz[];
   projectConfigMap: Record<string, AiProjectConfigSummary>;
   materials: CenterMaterial[];
@@ -71,6 +75,7 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
   open,
   editing,
   canManageGlobal,
+  authorizedProjectKeys,
   enabledProjectKeys,
   projectConfigMap,
   materials,
@@ -83,6 +88,17 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
 
   const watchedScopeType = Form.useWatch('scopeType', form);
   const watchedProjectKeys = Form.useWatch('projectKeys', form);
+
+  const availableProjects = useMemo<ConcreteGovernanceBiz[]>(() => {
+    const allowedSet = new Set<string>(authorizedProjectKeys);
+    const merged = new Set<string>(enabledProjectKeys);
+    for (const pk of editing?.projectKeys || []) {
+      if (allowedSet.has(pk)) {
+        merged.add(pk);
+      }
+    }
+    return BIZ_SCOPE_ORDER.filter((pk) => merged.has(pk));
+  }, [authorizedProjectKeys, enabledProjectKeys, editing]);
 
   const scopedMaterialOptions = useMemo(() => {
     const st =
@@ -303,7 +319,7 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
               rules={[{ required: true, message: '请选择至少一个业务项目' }]}
             >
               <BizProjectTreeSelect
-                availableProjects={enabledProjectKeys}
+                availableProjects={availableProjects}
                 placeholder="下拉展开业务线并勾选子项目（可多选）"
               />
             </Form.Item>
@@ -362,10 +378,10 @@ export const SkillFormDrawer: React.FC<SkillFormDrawerProps> = ({
 
       <ProFormSelect
         name="linkedMaterialIds"
-        label="联动 AI 数据库参考资产（激活本 Skill 时自动注入相关规则与参考样本）"
+        label="联动 AI 知识库（激活本 Skill 时自动注入相关 SOP 规范与参考样本）"
         mode="multiple"
         options={scopedMaterialOptions}
-        placeholder="可下拉勾选需要与本技能强联动的 AI 数据库资产"
+        placeholder="可下拉勾选需要与本技能强联动的 AI 知识库文档"
         fieldProps={{ showSearch: true, optionFilterProp: 'label' }}
       />
 

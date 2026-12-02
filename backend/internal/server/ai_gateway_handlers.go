@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
@@ -22,7 +24,26 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	if sites, err := s.store.ListAiProviderSites(false); err == nil && len(sites) == 0 {
 		_, _ = aigateway.SyncFromBeikeYuntu(s.store, false)
 	}
+	_ = aigateway.EnsureMiniMaxH3DefaultSite(s.store)
 	_ = aigateway.CalibrateProviderSites(s.store)
+	if sites, err := s.store.ListAiProviderSites(true); err == nil {
+		catalog, _ := s.store.ListAiModels()
+		explicitH3Base := strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL"))
+		for _, site := range sites {
+			if !site.Enabled || aigateway.ResolveProtocol(site) != "minimax_h3" || site.LastCheckStatus == "ok" {
+				continue
+			}
+			probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			status, msg, discovered := aigateway.ProbeSite(probeCtx, site)
+			cancel()
+			filtered, _ := aigateway.FilterDiscoveredModelsForCatalog(discovered, catalog)
+			_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, filtered)
+			if status == "error" && explicitH3Base == "" && site.Source == "beike_yuntu" && aigateway.IsMiniMaxH3SelfHostBase(site.BaseURL) {
+				site.Enabled = false
+				_, _ = s.store.SaveAiProviderSite(site)
+			}
+		}
+	}
 	if err := s.syncYuntuChannels(ctx); err != nil {
 		log.Printf("启动时同步创作渠道失败: %v", err)
 	}
@@ -118,10 +139,11 @@ func (s *Server) handleProbeAiSite(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "站点 Base URL 安全校验未通过: "+sErr.Error())
 		return
 	}
+	proto := aigateway.ResolveProtocol(*site)
 	status, msg, discovered := aigateway.ProbeSite(r.Context(), *site)
 	catalog, _ := s.store.ListAiModels()
 	filtered, matchedMsg := aigateway.FilterDiscoveredModelsForCatalog(discovered, catalog)
-	if status == "ok" && matchedMsg != "" && len(discovered) > 0 {
+	if status == "ok" && matchedMsg != "" && len(discovered) > 0 && proto != "minimax_h3" && proto != "sandai_cn" {
 		msg = fmt.Sprintf("连通正常，上游返回 %d 个模型（已收敛匹配平台 %d/37 个标准模型）", len(discovered), len(filtered))
 	}
 	_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, filtered)
@@ -169,11 +191,21 @@ func (s *Server) handleListAiModels(w http.ResponseWriter, _ *http.Request) {
 	}
 	sites, _ := s.store.ListAiProviderSites(true)
 	for i := range models {
-		matched := aigateway.MatchSitesForModel(sites, models[i].ModelID, models[i].Aliases, 0)
+		matched := aigateway.MatchSitesForModelWithPrefs(sites, models[i].ModelID, models[i].Aliases, 0, models[i].PreferredSiteIDs)
 		if len(matched) > 0 {
 			models[i].RouteReady = true
 			models[i].MatchedSiteID = matched[0].ID
 			models[i].MatchedSiteName = matched[0].Name
+			opts := make([]model.AiModelSiteOption, 0, len(matched))
+			for _, site := range matched {
+				opts = append(opts, model.AiModelSiteOption{
+					ID:       site.ID,
+					Name:     site.Name,
+					Priority: site.Priority,
+					Healthy:  !strings.EqualFold(strings.TrimSpace(site.LastCheckStatus), "error"),
+				})
+			}
+			models[i].AvailableSites = opts
 		}
 	}
 	writeOK(w, models)
@@ -219,27 +251,31 @@ func (s *Server) handleDeleteAiModel(w http.ResponseWriter, r *http.Request) {
 }
 
 type techAiInvokeReq struct {
-	Modality      string           `json:"modality"`
-	Model         string           `json:"model"`
-	Prompt        string           `json:"prompt"`
-	SystemPrompt  string           `json:"systemPrompt"`
-	Images        []string         `json:"images"`
-	Messages      []map[string]any `json:"messages"`
-	AspectRatio   string           `json:"aspectRatio"`
-	Size          string           `json:"size"`
-	Quality       string           `json:"quality"`
-	Refs          []string         `json:"refs"`
-	Resolution    string           `json:"resolution"`
-	Duration      int              `json:"duration"`
-	GenerateAudio *bool            `json:"generateAudio"`
-	FirstFrame    string           `json:"firstFrame"`
-	LastFrame     string           `json:"lastFrame"`
-	Videos        []string         `json:"videos"`
-	Audios        []string         `json:"audios"`
-	Seed          *int64           `json:"seed"`
-	SiteID        int64            `json:"siteId"`
-	ScopeType     string           `json:"scopeType"`
-	ProjectKey    string           `json:"projectKey"`
+	Modality          string           `json:"modality"`
+	Model             string           `json:"model"`
+	Prompt            string           `json:"prompt"`
+	SystemPrompt      string           `json:"systemPrompt"`
+	Images            []string         `json:"images"`
+	Messages          []map[string]any `json:"messages"`
+	AspectRatio       string           `json:"aspectRatio"`
+	Size              string           `json:"size"`
+	Quality           string           `json:"quality"`
+	Refs              []string         `json:"refs"`
+	Lora              string           `json:"lora"`
+	LoraScale         *float64         `json:"loraScale"`
+	MinGenerationArea *int             `json:"minGenerationArea"`
+	TaskType          string           `json:"taskType"`
+	Resolution        string           `json:"resolution"`
+	Duration          int              `json:"duration"`
+	GenerateAudio     *bool            `json:"generateAudio"`
+	FirstFrame        string           `json:"firstFrame"`
+	LastFrame         string           `json:"lastFrame"`
+	Videos            []string         `json:"videos"`
+	Audios            []string         `json:"audios"`
+	Seed              *int64           `json:"seed"`
+	SiteID            int64            `json:"siteId"`
+	ScopeType         string           `json:"scopeType"`
+	ProjectKey        string           `json:"projectKey"`
 }
 
 func aiInvokeErrorStatus(err error) int {
@@ -335,18 +371,23 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		task, err := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
-			Model:       modelID,
-			Prompt:      req.Prompt,
-			AspectRatio: aspectRatio,
-			Resolution:  resolution,
-			Size:        size,
-			Quality:     quality,
-			Refs:        req.Refs,
-			SiteID:      req.SiteID,
-			ScopeType:   req.ScopeType,
-			ProjectKey:  req.ProjectKey,
-			CreatedBy:   actor,
-			ClientIP:    ip,
+			Model:             modelID,
+			Prompt:            req.Prompt,
+			AspectRatio:       aspectRatio,
+			Resolution:        resolution,
+			Size:              size,
+			Quality:           quality,
+			Refs:              req.Refs,
+			Lora:              req.Lora,
+			LoraScale:         req.LoraScale,
+			Seed:              req.Seed,
+			MinGenerationArea: req.MinGenerationArea,
+			TaskType:          req.TaskType,
+			SiteID:            req.SiteID,
+			ScopeType:         req.ScopeType,
+			ProjectKey:        req.ProjectKey,
+			CreatedBy:         actor,
+			ClientIP:          ip,
 		})
 		if err != nil {
 			writeErr(w, aiInvokeErrorStatus(err), err.Error())
@@ -470,4 +511,62 @@ func (s *Server) handleGenerateOpenApiToken(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	writeOK(w, map[string]any{"appKey": appKey, "appSecret": secret, "name": name})
+}
+
+func (s *Server) listMiniMaxH3LorasData(r *http.Request) (map[string]any, int, string) {
+	sites, err := s.store.ListAiProviderSites(true)
+	if err != nil {
+		return nil, http.StatusInternalServerError, "读取渠道站点失败"
+	}
+	siteID, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("siteId")), 10, 64)
+	var target *model.AiProviderSite
+	for i := range sites {
+		if aigateway.ResolveProtocol(sites[i]) != "minimax_h3" {
+			continue
+		}
+		if siteID > 0 && sites[i].ID != siteID {
+			continue
+		}
+		if sites[i].Enabled || siteID > 0 {
+			target = &sites[i]
+			break
+		}
+	}
+	if target == nil {
+		return map[string]any{
+			"supported":  false,
+			"activeLora": "",
+			"loras":      []aigateway.MiniMaxH3LoraItem{},
+		}, http.StatusOK, ""
+	}
+	resp, err := aigateway.FetchMiniMaxH3Loras(r.Context(), target.BaseURL, target.APIKey)
+	if err != nil {
+		return map[string]any{
+			"supported":  true,
+			"siteId":     target.ID,
+			"siteName":   target.Name,
+			"baseUrl":    target.BaseURL,
+			"activeLora": "",
+			"loras":      []aigateway.MiniMaxH3LoraItem{},
+			"error":      err.Error(),
+		}, http.StatusOK, ""
+	}
+	return map[string]any{
+		"supported":  true,
+		"siteId":     target.ID,
+		"siteName":   target.Name,
+		"baseUrl":    target.BaseURL,
+		"loraRoot":   resp.LoraRoot,
+		"activeLora": resp.ActiveLora,
+		"loras":      resp.Loras,
+	}, http.StatusOK, ""
+}
+
+func (s *Server) handleListMiniMaxH3Loras(w http.ResponseWriter, r *http.Request) {
+	data, code, errMsg := s.listMiniMaxH3LorasData(r)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
+		return
+	}
+	writeOK(w, data)
 }

@@ -47,6 +47,55 @@ func SafeClient() *http.Client {
 	return &http.Client{Transport: safeTransport, CheckRedirect: safeRedirect}
 }
 
+var devLoopbackTransport = &http.Transport{
+	DialContext:           dialLoopbackOrPublicContext,
+	MaxIdleConns:          32,
+	MaxIdleConnsPerHost:   4,
+	IdleConnTimeout:       90 * time.Second,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+}
+
+// LoopbackOrSafeClient 非生产环境下允许访问本机回环隧道（如 127.0.0.1:6006 / localhost），仍拦截局域网私网与云元数据地址。
+func LoopbackOrSafeClient(allowLoopback bool) *http.Client {
+	if !allowLoopback {
+		return SafeClient()
+	}
+	return &http.Client{Transport: devLoopbackTransport, CheckRedirect: devLoopbackRedirect}
+}
+
+func isLoopbackHost(host string) bool {
+	h := strings.ToLower(strings.TrimSuffix(strings.Trim(host, "[]"), "."))
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(strings.SplitN(h, "%", 2)[0])
+	return ip != nil && ip.IsLoopback()
+}
+
+func devLoopbackRedirect(request *http.Request, via []*http.Request) error {
+	if len(via) >= 3 {
+		return errors.New("stopped after 3 redirects")
+	}
+	host := request.URL.Hostname()
+	if !isLoopbackHost(host) && blockedHost(host) {
+		return errors.New("Host not allowed")
+	}
+	return nil
+}
+
+func dialLoopbackOrPublicContext(ctx context.Context, networkName, address string) (net.Conn, error) {
+	dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return nil, err
+	}
+	if isLoopbackHost(host) {
+		return dialer.DialContext(ctx, networkName, address)
+	}
+	return dialPublic(ctx, dialer, networkName, address)
+}
+
 type mediaClientKey struct{}
 
 // WithMediaClient binds an unauthenticated media transport to an operation.

@@ -1,7 +1,7 @@
 import { describe, expect, it, afterEach, vi } from 'vitest';
 import { configureBrowserRuntime } from '@client/shared/config/runtime';
 import { API_PROVIDERS_STORAGE_KEY, getModalityStorageKey, modalityPickerSelections } from '@client/shared/models/modalityPreferences';
-import { setPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
+import { setPlatformEnterpriseMode, setPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
 import { pickerProviderBrands } from './providerBrands';
 import {
   ALL_PROVIDERS_CHIP,
@@ -12,6 +12,7 @@ import {
 } from './channelPickerFilter';
 
 afterEach(() => {
+  setPlatformEnterpriseMode(false);
   setPlatformRelayCatalog([]);
   configureBrowserRuntime({ storage: null });
   vi.unstubAllGlobals();
@@ -151,5 +152,68 @@ describe('channelPickerFilter', () => {
     expect(resolveDefaultProviderForChannel(summary, '平台算力')).toBe('');
     expect(filterModelsByChannelAndProvider(summary, '平台算力', '', 'chat').map((m) => m.id)).toEqual(['cloud:gpt-6-luna']);
     expect(resolveConnectSettingsSection(summary, '平台算力', 'chat')).toBe('api');
+  });
+
+  it('deduplicates Comfly · Fal label and hides unconfigured builtin empty slots', () => {
+    const stored = new Map([
+      [API_PROVIDERS_STORAGE_KEY, JSON.stringify([
+        { id: 'comfly_gateway', name: 'Comfly 网关', baseUrl: 'https://ai.comfly.org', apiKey: '', enabled: true },
+        { id: 'fal_official', name: 'Fal', baseUrl: 'https://queue.fal.run', apiKey: '', enabled: true },
+        { id: 'custom_fal_relay', name: 'Fal', baseUrl: 'https://ai.comfly.org/fal', apiKey: 'sk-1', providerType: 'fal', enabled: true },
+        { id: 'custom_openai', name: 'OpenAI', baseUrl: 'https://api.openai.com', apiKey: 'sk-2', providerType: 'openai', enabled: true },
+      ])],
+      [getModalityStorageKey('image'), JSON.stringify([
+        { id: 'img-fal', modelId: 'gpt-image-2', modality: 'image', isCustom: true, channelId: 'custom_fal_relay' },
+        { id: 'img-oa', modelId: 'gpt-image-2.6-sunburst', modality: 'image', isCustom: true, channelId: 'custom_openai' },
+      ])],
+    ]);
+    configureBrowserRuntime({ storage: {
+      getItem: key => stored.get(key) ?? null,
+      setItem: (key, value) => { stored.set(key, value); },
+      removeItem: key => { stored.delete(key); },
+    } });
+
+    const selections = modalityPickerSelections('image') ?? [];
+    expect(selections.find(item => item.entryId === 'img-fal')?.provider).toBe('Comfly · Fal');
+
+    const summary = buildChannelPickerSummary(selections, 'image');
+    const customProviders = summary.providersByChannel.get('自配') || [];
+    expect(customProviders).toEqual(['全部', 'Comfly · Fal', 'OpenAI']);
+  });
+
+  it('collapses picker to 平台算力 only in enterprise mode and ignores local custom models', () => {
+    const stored = new Map([
+      [API_PROVIDERS_STORAGE_KEY, JSON.stringify([
+        { id: 'custom_openai', name: 'OpenAI', baseUrl: 'https://api.openai.com', apiKey: 'sk-2', providerType: 'openai', enabled: true },
+      ])],
+      [getModalityStorageKey('image'), JSON.stringify([
+        { id: 'img-oa', modelId: 'gpt-image-2', modality: 'image', isCustom: true, channelId: 'custom_openai' },
+      ])],
+    ]);
+    configureBrowserRuntime({ storage: {
+      getItem: key => stored.get(key) ?? null,
+      setItem: () => {},
+      removeItem: () => {},
+    } });
+    setPlatformEnterpriseMode(true);
+    setPlatformRelayCatalog([
+      {
+        modelId: 'gpt-image-2',
+        name: 'GPT-Image-2',
+        vendor: 'openai',
+        modality: 'image',
+        billing: 'unit',
+        unit: 'image',
+        points: 4,
+        priceInPoints: 0,
+        priceOutPoints: 0,
+        protocols: ['openai'],
+      },
+    ]);
+
+    const selections = modalityPickerSelections('image') ?? [];
+    expect(selections.map(item => item.id)).toEqual(['cloud:gpt-image-2']);
+    const summary = buildChannelPickerSummary(selections, 'image');
+    expect(summary.fixedChannels).toEqual(['平台算力']);
   });
 });

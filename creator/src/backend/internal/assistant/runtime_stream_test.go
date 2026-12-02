@@ -306,3 +306,35 @@ func TestStreamReadsInputOutputTokensAndContextBudgetUsage(t *testing.T) {
 		t.Fatalf("unexpected compressed history budget tokens: in=%d out=%d", inTok, outTok)
 	}
 }
+
+func TestGLM53FlashCompletionBodyControlsThinking(t *testing.T) {
+	cases := []struct {
+		model, effort string
+		wantThink     string
+		wantEffort    string
+	}{
+		{"glm-5.3-flash", "low", "disabled", "low"},
+		{"glm-5.3-flash", "auto", "disabled", "low"},
+		{"glm-5.3-flash", "high", "enabled", "high"},
+	}
+	for _, tc := range cases {
+		body, err := completionBody(tc.model, []map[string]any{{"role": "user", "content": "你好"}}, nil, tc.effort, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var payload map[string]any
+		if err := json.Unmarshal(body, &payload); err != nil {
+			t.Fatal(err)
+		}
+		thinking, _ := payload["thinking"].(map[string]any)
+		if thinking["type"] != tc.wantThink {
+			t.Fatalf("%s effort=%s thinking=%v, want %s", tc.model, tc.effort, thinking, tc.wantThink)
+		}
+		if payload["reasoning_effort"] != tc.wantEffort {
+			t.Fatalf("%s effort=%s reasoning_effort=%v, want %s", tc.model, tc.effort, payload["reasoning_effort"], tc.wantEffort)
+		}
+	}
+	if !preserveReasoning("glm-5.3-flash") || !preserveReasoning("glm-5.3") || !preserveReasoning("kimi-k3.1-pro") || !preserveReasoning("deepseek-v4.1-flash-1017") {
+		t.Fatal("expected GLM-5.3 / Kimi-K3.1 / DeepSeek-V4.1 to preserve reasoning across tool turns")
+	}
+}

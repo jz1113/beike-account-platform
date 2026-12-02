@@ -226,6 +226,7 @@ export function useSkillsWorkspace({ initialRuntime = 'all', onApplyWorkshopSkil
   const toggleAgentSkill = (skill: AssistantSkill) => {
     const store = useAppStore.getState();
     const nextId = store.activeAssistantSkillId === skill.id ? null : skill.id;
+    if (nextId) store.setQuickGenMode('agent');
     store.setActiveAssistantSkillId(nextId);
     const title = assistantSkillTitle(skill, t);
     showToast(t(nextId ? 'skills.select' : 'skills.unselectAuto', { title }));

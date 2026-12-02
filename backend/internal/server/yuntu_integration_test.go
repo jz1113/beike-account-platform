@@ -664,8 +664,15 @@ func TestMasterControlledSkillSyncToCreatorAndCUser(t *testing.T) {
 	if err := json.Unmarshal(builtinRes.Body.Bytes(), &builtinListResp); err != nil {
 		t.Fatal(err)
 	}
-	if !builtinListResp.Success || len(builtinListResp.Data) != 1 || builtinListResp.Data[0].ID != "beike-character-three-view" || !builtinListResp.Data[0].Enabled {
-		t.Fatalf("预期只列出已启用的人物三视图，实际为 %+v", builtinListResp)
+	if !builtinListResp.Success || len(builtinListResp.Data) != 2 {
+		t.Fatalf("预期列出 2 个系统内置技能，实际为 %+v", builtinListResp)
+	}
+	builtinMap := map[string]bool{}
+	for _, item := range builtinListResp.Data {
+		builtinMap[item.ID] = item.Enabled
+	}
+	if !builtinMap["beike-character-three-view"] || !builtinMap["beike-item-multiview"] {
+		t.Fatalf("预期人物三视图与物品多视图均默认启用，实际为 %+v", builtinListResp)
 	}
 
 	// 2. 管理员创建 1 个全局开放（含 C 端可用）Skill 与 1 个项目专属 Skill

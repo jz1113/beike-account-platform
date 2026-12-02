@@ -224,6 +224,92 @@ func isBlockedIPForSSRF(ip net.IP) bool {
 	return false
 }
 
+const (
+	ssrfDNSCacheTTL        = 5 * time.Minute
+	ssrfDNSCacheMaxEntries = 4096
+)
+
+type ssrfDNSLookupFlight struct {
+	wg  sync.WaitGroup
+	err error
+}
+
+var (
+	ssrfDNSCacheMu    sync.RWMutex
+	ssrfDNSCache      = make(map[string]time.Time, 256)
+	ssrfDNSInflightMu sync.Mutex
+	ssrfDNSInflight   = make(map[string]*ssrfDNSLookupFlight)
+	ssrfLookupIPFunc  = net.LookupIP
+)
+
+func storeSSRFPositiveDNSCache(key string, expiresAt time.Time) {
+	ssrfDNSCacheMu.Lock()
+	defer ssrfDNSCacheMu.Unlock()
+	if len(ssrfDNSCache) >= ssrfDNSCacheMaxEntries {
+		now := time.Now()
+		for k, exp := range ssrfDNSCache {
+			if !now.Before(exp) {
+				delete(ssrfDNSCache, k)
+			}
+		}
+		if len(ssrfDNSCache) >= ssrfDNSCacheMaxEntries {
+			for k := range ssrfDNSCache {
+				delete(ssrfDNSCache, k)
+				if len(ssrfDNSCache) < ssrfDNSCacheMaxEntries {
+					break
+				}
+			}
+		}
+	}
+	ssrfDNSCache[key] = expiresAt
+}
+
+func validateExternalHostDNS(host, lowHost string, allowLoopbackForDev bool) error {
+	cacheKey := fmt.Sprintf("%s|%t", lowHost, allowLoopbackForDev)
+	now := time.Now()
+	ssrfDNSCacheMu.RLock()
+	exp, cached := ssrfDNSCache[cacheKey]
+	ssrfDNSCacheMu.RUnlock()
+	if cached && now.Before(exp) {
+		return nil
+	}
+
+	ssrfDNSInflightMu.Lock()
+	if flight, ok := ssrfDNSInflight[cacheKey]; ok {
+		ssrfDNSInflightMu.Unlock()
+		flight.wg.Wait()
+		return flight.err
+	}
+	flight := &ssrfDNSLookupFlight{}
+	flight.wg.Add(1)
+	ssrfDNSInflight[cacheKey] = flight
+	ssrfDNSInflightMu.Unlock()
+
+	defer func() {
+		flight.wg.Done()
+		ssrfDNSInflightMu.Lock()
+		delete(ssrfDNSInflight, cacheKey)
+		ssrfDNSInflightMu.Unlock()
+	}()
+
+	ips, lookupErr := ssrfLookupIPFunc(host)
+	if lookupErr == nil {
+		for _, ip := range ips {
+			if allowLoopbackForDev && ip.IsLoopback() {
+				continue
+			}
+			if isBlockedIPForSSRF(ip) {
+				flight.err = fmt.Errorf("域名 %s 解析命中内网或受限 IP 地址，已阻止出站连接", host)
+				return flight.err
+			}
+		}
+		if len(ips) > 0 {
+			storeSSRFPositiveDNSCache(cacheKey, time.Now().Add(ssrfDNSCacheTTL))
+		}
+	}
+	return nil
+}
+
 // ValidateSafeExternalEndpoint 出站请求 SSRF 校验：拦截 file://、内网 IP、本机回环及云元数据地址
 func ValidateSafeExternalEndpoint(rawURL string, allowLoopbackForDev bool) error {
 	trimmed := strings.TrimSpace(rawURL)
@@ -271,24 +357,24 @@ func ValidateSafeExternalEndpoint(rawURL string, allowLoopbackForDev bool) error
 		return fmt.Errorf("禁止访问本地或内网保留域名: %s", host)
 	}
 
-	ips, lookupErr := net.LookupIP(host)
-	if lookupErr == nil {
-		for _, ip := range ips {
-			if allowLoopbackForDev && ip.IsLoopback() {
-				continue
-			}
-			if isBlockedIPForSSRF(ip) {
-				return fmt.Errorf("域名 %s 解析命中内网或受限 IP 地址，已阻止出站连接", host)
-			}
-		}
-	}
-	return nil
+	return validateExternalHostDNS(host, lowHost, allowLoopbackForDev)
 }
 
 type hostGuardKey struct{}
 
+func isJdStaticMediaReadRequest(r *http.Request) bool {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		return false
+	}
+	p := r.URL.Path
+	return p == "/api/jd/proxy-image" ||
+		strings.HasPrefix(p, "/api/jd/files/") ||
+		strings.HasPrefix(p, "/api/jd/graphic/sku-files/")
+}
+
 func hostGateway(next http.Handler) http.Handler {
 	limiter := newBoundedRateLimiter(time.Minute, 480, 16384)
+	mediaLimiter := newBoundedRateLimiter(time.Minute, 3600, 16384)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Context().Value(hostGuardKey{}) != nil {
 			next.ServeHTTP(w, r)
@@ -299,20 +385,27 @@ func hostGateway(next http.Handler) http.Handler {
 		w.Header().Set("X-Permitted-Cross-Domain-Policies", "none")
 		p := r.URL.Path
 		if strings.HasPrefix(p, "/api/") {
-			if ok, wait := limiter.Allow(extractClientIP(r), 480); !ok {
+			clientIP := extractClientIP(r)
+			if isJdStaticMediaReadRequest(r) {
+				if ok, wait := mediaLimiter.Allow("media:"+clientIP, 3600); !ok {
+					w.Header().Set("Retry-After", strconv.Itoa(wait))
+					writeErr(w, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
+					return
+				}
+			} else if ok, wait := limiter.Allow(clientIP, 480); !ok {
 				w.Header().Set("Retry-After", strconv.Itoa(wait))
 				writeErr(w, http.StatusTooManyRequests, "请求过于频繁，请稍后再试")
 				return
 			}
 			var limit int64 = 16 << 20
-			for _, root := range []string{"/api/assets", "/api/workspace/deliver", "/api/datacenter", "/api/covers"} {
+			for _, root := range []string{"/api/assets", "/api/workspace/deliver", "/api/datacenter", "/api/covers", "/api/governance", "/api/quark", "/api/jd", "/api/books", "/api/biz"} {
 				if p == root || strings.HasPrefix(p, root+"/") {
-					limit = 128 << 20
+					limit = MaxGatewayUploadBodyBytes
 					break
 				}
 			}
 			if r.ContentLength > limit {
-				writeErr(w, http.StatusRequestEntityTooLarge, "请求体超过大小限制")
+				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("上传文件体积超出限制（最大 %dMB）", MaxTabularUploadBytes>>20))
 				return
 			}
 			if r.Body != nil {

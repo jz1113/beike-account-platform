@@ -1,0 +1,50 @@
+{
+  "id": "beike-item-multiview",
+  "name": "beike-item-multiview",
+  "displayName": "物品多视图",
+  "description": "根据 1–10 张商品不同角度与细节参考图（或商品描述），按实证视角动态整理多视图与细节卖点并生成固定 16:9 画幅的商品多视图与细节纹理展板（无背面绝不乱造背面）。",
+  "displayDescription": "上传 1–10 张商品不同视角与细节图，剥离模特杂物并按实证视角生成 16:9 商品多视图与细节纹理展板（无背面绝不乱造背面）。",
+  "category": "商品设定",
+  "author": "贝壳",
+  "version": "1.2.0",
+  "icon": "layers",
+  "colorTheme": "amber",
+  "isBuiltin": true,
+  "createdAt": 0,
+  "updatedAt": 0,
+  "tools": [
+    "update_plan",
+    "read_skill_file",
+    "read_tool_result",
+    "read_attached_document",
+    "parse_product_url",
+    "list_user_products",
+    "prepare_canvas_drafts"
+  ],
+  "outputFormat": "code_blocks",
+  "usageGuide": "### 使用方式\n1. 选择技能后画幅将自动切换并锁定为 16:9 横版纯白底（#FFFFFF），上区 58% 按实证视角动态渲染 1/2/3 视图（无背面绝不乱造背面），下区 42% 支持 2～3 细节 + 1～2 材质纹理圆角微距框，全图文字统一采用不加粗常规细宋体直印纯白底（无灰色胶囊底框）。\n2. 上传 1–10 张商品不同角度与局部细节图（或直接描述商品特征），默认自动剥离模特、宠物、手部与杂乱背景，还原饱满净身立体单品。\n3. 可按需切换「保留穿戴载体」「3+1 四框」「纯净无字展板」，输出可执行提示词后在生成面板核对参考图绑定即可一键出图。",
+  "meta": {
+    "kind": "creation",
+    "genres": [
+      "图片"
+    ],
+    "tags": [
+      "商品设定",
+      "三视图",
+      "细节特写",
+      "电商批产"
+    ],
+    "promptGuide": "上传 1–10 张商品角度/细节图，按实证视角剥离模特生成 16:9 多视图展板。",
+    "assetGuide": "上传商品多角度图"
+  },
+  "source": {
+    "kind": "local",
+    "url": "/skills",
+    "revision": "1.2.0",
+    "license": "随贝壳项目维护",
+    "files": {
+      "SKILL.md": "e40b960fb334a94571c7660f5bcbf2581a697b0c52aecd549ba52a4762b64202",
+      "references/category-profiles.md": "0d62d38133211a842df9785b551b46f902b06394871516b0f66301558003861a"
+    }
+  }
+}

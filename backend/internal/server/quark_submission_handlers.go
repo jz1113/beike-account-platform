@@ -332,7 +332,7 @@ func decodeJSONBytes(raw []byte, dst any) error {
 
 func (s *Server) handleUploadQuarkAccounts(w http.ResponseWriter, r *http.Request) {
 	actorID, actorOrgID, actorGroupID, actorName, global := s.currentActor(r)
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析上传文件失败")
 		return
 	}
@@ -373,15 +373,15 @@ func (s *Server) handleUploadQuarkAccounts(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "仅支持 .xlsx 工作簿")
 		return
 	}
-	rawBytes, err := io.ReadAll(io.LimitReader(file, 50<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取工作簿失败")
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
 		return
 	}
 	sum := sha256.Sum256(rawBytes)
 	fileHash := hex.EncodeToString(sum[:])
 
-	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
+	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: MaxXlsxUnzipBytes})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "无法读取 Excel 工作簿")
 		return
@@ -525,74 +525,328 @@ func (s *Server) handleListQuarkImportRows(w http.ResponseWriter, r *http.Reques
 	writeOK(w, rows)
 }
 
-// 只读批量查重工具：上传任意包含「账号ID」或「主页链接」的 .xlsx，原工作簿右侧写回查重结果与命中机构并立即下载
+func normalizeDedupHeader(h string) string {
+	s := strings.TrimPrefix(h, "\ufeff")
+	s = strings.TrimSpace(s)
+	s = strings.ReplaceAll(s, "（必填）", "")
+	s = strings.ReplaceAll(s, "(必填)", "")
+	s = strings.TrimRight(s, "*＊")
+	return strings.ToLower(strings.TrimSpace(s))
+}
+
+func resolveQuarkDedupColumns(headerRow []string) (platIdx, idIdx, urlIdx int) {
+	platIdx, idIdx, urlIdx = -1, -1, -1
+	for i, h := range headerRow {
+		switch normalizeDedupHeader(h) {
+		case "平台", "账号平台", "所属平台", "渠道", "媒体平台", "入驻平台", "分发平台":
+			if platIdx < 0 {
+				platIdx = i
+			}
+		case "id", "账号id", "账号 id", "平台id", "平台 id", "uid", "达人id", "达人 id", "抖音号", "小红书号", "小红书号/抖音号", "红书号", "b站uid", "外站id", "作者id":
+			if idIdx < 0 {
+				idIdx = i
+			}
+		case "主页链接", "主页url", "主页 url", "url", "账号主页", "账号主页链接", "外站主页链接", "外站主页", "达人主页", "达人主页链接", "主页地址", "账号链接", "链接", "主页", "个人主页", "个人主页链接", "博主页", "主页网址", "账号url":
+			if urlIdx < 0 {
+				urlIdx = i
+			}
+		}
+	}
+	return platIdx, idIdx, urlIdx
+}
+
+func normalizeDedupHomepage(raw string) (platform, canonical, externalID string, err error) {
+	cleaned := strings.TrimSpace(strings.NewReplacer(
+		"\ufeff", "",
+		"\u200b", "",
+		"\u200c", "",
+		"\u200d", "",
+		"\u00a0", " ",
+	).Replace(raw))
+	if cleaned == "" {
+		return "", "", "", errors.New("主页链接不能为空")
+	}
+
+	extractToken := func(s string) string {
+		if idx := strings.IndexAny(s, " \t\r\n\u3000\"'<>）)]】】，,;；、"); idx >= 0 {
+			return strings.TrimSpace(s[:idx])
+		}
+		return strings.TrimSpace(s)
+	}
+
+	lower := strings.ToLower(cleaned)
+	httpsIdx := strings.Index(lower, "https://")
+	httpIdx := strings.Index(lower, "http://")
+	schemeIdx := -1
+	if httpsIdx >= 0 && (httpIdx < 0 || httpsIdx < httpIdx) {
+		schemeIdx = httpsIdx
+	} else if httpIdx >= 0 {
+		schemeIdx = httpIdx
+	}
+
+	if schemeIdx >= 0 {
+		token := extractToken(cleaned[schemeIdx:])
+		if strings.HasPrefix(strings.ToLower(token), "http://") {
+			token = "https://" + token[len("http://"):]
+		}
+		cleaned = token
+	} else {
+		for _, hostPrefix := range []string{
+			"www.xiaohongshu.com/",
+			"xiaohongshu.com/",
+			"www.douyin.com/",
+			"douyin.com/",
+			"space.bilibili.com/",
+		} {
+			if idx := strings.Index(lower, hostPrefix); idx >= 0 {
+				cleaned = "https://" + extractToken(cleaned[idx:])
+				break
+			}
+		}
+	}
+
+	return quarknorm.NormalizeHomepage(cleaned, true)
+}
+
+func locateQuarkDedupHeader(rows [][]string) (headerRowIdx, platIdx, idIdx, urlIdx int) {
+	maxScan := len(rows)
+	if maxScan > 10 {
+		maxScan = 10
+	}
+	for rIdx := 0; rIdx < maxScan; rIdx++ {
+		if len(rows[rIdx]) == 0 {
+			continue
+		}
+		p, id, u := resolveQuarkDedupColumns(rows[rIdx])
+		if id < 0 && u < 0 {
+			continue
+		}
+		// 若表头只匹配到了账号ID列（可能整列为空）而未识别主页列名，自动探测数据行中包含有效主页 URL 的列
+		if u < 0 {
+			endRow := rIdx + 21
+			if endRow > len(rows) {
+				endRow = len(rows)
+			}
+			colHits := map[int]int{}
+			for dr := rIdx + 1; dr < endRow; dr++ {
+				for cIdx, cell := range rows[dr] {
+					if cIdx == p || cIdx == id || strings.TrimSpace(cell) == "" {
+						continue
+					}
+					if _, can, _, nErr := normalizeDedupHomepage(cell); nErr == nil && can != "" {
+						colHits[cIdx]++
+					}
+				}
+			}
+			bestCol, bestCnt := -1, 0
+			for cIdx, cnt := range colHits {
+				if cnt > bestCnt || (cnt == bestCnt && (bestCol < 0 || cIdx < bestCol)) {
+					bestCol = cIdx
+					bestCnt = cnt
+				}
+			}
+			if bestCol >= 0 {
+				u = bestCol
+			}
+		}
+		return rIdx, p, id, u
+	}
+	return -1, -1, -1, -1
+}
+
+type quarkDedupCellWrite struct {
+	rowIdx   int // 0-based row index in sheet rows
+	status   string
+	detail   string
+	org      string
+	reporter string
+}
+
+type quarkDedupSheetOutput struct {
+	name         string
+	rows         [][]string
+	headerRowIdx int
+	lastCol      int
+	writes       []quarkDedupCellWrite
+}
+
+func buildCleanDedupWorkbook(sheets []quarkDedupSheetOutput) ([]byte, error) {
+	out := excelize.NewFile()
+	defer out.Close()
+	if len(sheets) == 0 {
+		return nil, errors.New("没有可导出的查重工作表")
+	}
+	for idx, sh := range sheets {
+		sheetName := strings.TrimSpace(sh.name)
+		if sheetName == "" {
+			sheetName = fmt.Sprintf("Sheet%d", idx+1)
+		}
+		if idx == 0 {
+			defaultName := out.GetSheetName(0)
+			if defaultName != sheetName {
+				_ = out.SetSheetName(defaultName, sheetName)
+			}
+		} else {
+			if _, err := out.NewSheet(sheetName); err != nil {
+				return nil, err
+			}
+		}
+		for rIdx, row := range sh.rows {
+			for cIdx, val := range row {
+				if val == "" {
+					continue
+				}
+				cell, err := excelize.CoordinatesToCellName(cIdx+1, rIdx+1)
+				if err != nil {
+					continue
+				}
+				if err := out.SetCellStr(sheetName, cell, val); err != nil {
+					return nil, err
+				}
+			}
+		}
+		c1, _ := excelize.ColumnNumberToName(sh.lastCol + 1)
+		c2, _ := excelize.ColumnNumberToName(sh.lastCol + 2)
+		c3, _ := excelize.ColumnNumberToName(sh.lastCol + 3)
+		c4, _ := excelize.ColumnNumberToName(sh.lastCol + 4)
+		hdrRowNo := strconv.Itoa(sh.headerRowIdx + 1)
+		for _, hdrCell := range []struct {
+			ref string
+			val string
+		}{
+			{c1 + hdrRowNo, "查重结果"},
+			{c2 + hdrRowNo, "查重说明"},
+			{c3 + hdrRowNo, "命中机构"},
+			{c4 + hdrRowNo, "命中提报人"},
+		} {
+			if err := out.SetCellStr(sheetName, hdrCell.ref, hdrCell.val); err != nil {
+				return nil, err
+			}
+		}
+		for _, wItem := range sh.writes {
+			rn := strconv.Itoa(wItem.rowIdx + 1)
+			if err := out.SetCellStr(sheetName, c1+rn, wItem.status); err != nil {
+				return nil, err
+			}
+			if err := out.SetCellStr(sheetName, c2+rn, wItem.detail); err != nil {
+				return nil, err
+			}
+			if err := out.SetCellStr(sheetName, c3+rn, wItem.org); err != nil {
+				return nil, err
+			}
+			if err := out.SetCellStr(sheetName, c4+rn, wItem.reporter); err != nil {
+				return nil, err
+			}
+		}
+	}
+	buf, err := out.WriteToBuffer()
+	if err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+// 只读批量查重工具：上传任意包含「账号ID」或「主页链接」的 .xlsx / .csv，工作簿右侧写回查重结果、命中机构与命中提报人并立即下载
 func (s *Server) handleDedupCheckXlsx(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析文件失败")
 		return
 	}
 	file, hdr, err := r.FormFile("file")
-	if err != nil || !strings.EqualFold(filepath.Ext(hdr.Filename), ".xlsx") {
-		writeErr(w, http.StatusBadRequest, "请上传 .xlsx 工作簿")
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "请上传 .xlsx 或 .csv 表格文件")
 		return
 	}
 	defer file.Close()
-	book, err := excelize.OpenReader(file, excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "无法读取工作簿")
+	ext := strings.ToLower(filepath.Ext(hdr.Filename))
+	if ext != ".xlsx" && ext != ".csv" {
+		writeErr(w, http.StatusBadRequest, "请上传 .xlsx 或 .csv 表格文件")
 		return
 	}
-	defer book.Close()
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
+		return
+	}
+
+	type rawSheet struct {
+		name string
+		rows [][]string
+	}
+	var sourceBook *excelize.File
+	var candidateSheets []rawSheet
+
+	if ext == ".csv" {
+		decodedSheets, decErr := decodeCSVOrXlsxRows(hdr.Filename, rawBytes)
+		if decErr != nil {
+			writeErr(w, http.StatusBadRequest, decErr.Error())
+			return
+		}
+		for _, ds := range decodedSheets {
+			candidateSheets = append(candidateSheets, rawSheet{name: ds.sheet, rows: ds.rows})
+		}
+	} else {
+		book, openErr := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: MaxXlsxUnzipBytes})
+		if openErr != nil {
+			writeErr(w, http.StatusBadRequest, "无法读取工作簿")
+			return
+		}
+		defer book.Close()
+		sourceBook = book
+		for _, sh := range book.GetSheetList() {
+			vis, _ := book.GetSheetVisible(sh)
+			if !vis {
+				continue
+			}
+			rows, rowsErr := book.GetRows(sh)
+			if rowsErr != nil || len(rows) < 1 {
+				continue
+			}
+			candidateSheets = append(candidateSheets, rawSheet{name: sh, rows: rows})
+		}
+	}
 
 	recognized := false
-	for _, sh := range book.GetSheetList() {
-		vis, _ := book.GetSheetVisible(sh)
-		if !vis {
+	outputs := make([]quarkDedupSheetOutput, 0, len(candidateSheets))
+	for _, cs := range candidateSheets {
+		if len(cs.rows) < 1 {
 			continue
 		}
-		rows, rErr := book.GetRows(sh)
-		if rErr != nil || len(rows) < 1 {
-			continue
-		}
-		platIdx, idIdx, urlIdx := -1, -1, -1
-		for i, h := range rows[0] {
-			switch strings.ToLower(strings.TrimSpace(h)) {
-			case "平台", "账号平台":
-				platIdx = i
-			case "id", "账号id", "账号 id", "uid", "抖音号", "小红书号", "小红书号/抖音号":
-				idIdx = i
-			case "主页链接", "账号主页", "外站主页链接", "链接", "主页":
-				urlIdx = i
-			}
-		}
-		if idIdx < 0 && urlIdx < 0 {
+		headerRowIdx, platIdx, idIdx, urlIdx := locateQuarkDedupHeader(cs.rows)
+		if headerRowIdx < 0 || (idIdx < 0 && urlIdx < 0) {
 			continue
 		}
 		if idIdx >= 0 && urlIdx < 0 && platIdx < 0 {
-			writeErr(w, http.StatusBadRequest, "仅提供「账号ID」列时，第一行还须包含「平台」表头")
+			writeErr(w, http.StatusBadRequest, "仅提供「账号ID」列时，表头行还须包含「平台」列")
 			return
 		}
 		recognized = true
-		lastCol := len(rows[0])
-		for _, r := range rows {
-			if len(r) > lastCol {
-				lastCol = len(r)
+
+		lastCol := len(cs.rows[headerRowIdx])
+		for _, rItem := range cs.rows {
+			if len(rItem) > lastCol {
+				lastCol = len(rItem)
 			}
 		}
-		c1, _ := excelize.ColumnNumberToName(lastCol + 1)
-		c2, _ := excelize.ColumnNumberToName(lastCol + 2)
-		c3, _ := excelize.ColumnNumberToName(lastCol + 3)
-		_ = book.SetCellStr(sh, c1+"1", "查重结果")
-		_ = book.SetCellStr(sh, c2+"1", "查重说明")
-		_ = book.SetCellStr(sh, c3+"1", "命中机构")
 
-		seenInFile := map[string]int{}
-		for rIdx := 1; rIdx < len(rows); rIdx++ {
-			row := rows[rIdx]
+		type parsedDedupRow struct {
+			rowIdx      int
+			plat        string
+			aid         string
+			urlPlat     string
+			urlKey      string
+			presetLabel string
+			presetMsg   string
+			queryIdx    int
+		}
+		parsedRows := make([]parsedDedupRow, 0, len(cs.rows))
+		queries := make([]store.QuarkDedupQuery, 0, len(cs.rows))
+
+		for rIdx := headerRowIdx + 1; rIdx < len(cs.rows); rIdx++ {
+			row := cs.rows[rIdx]
 			if len(row) == 0 {
 				continue
 			}
-			rn := strconv.Itoa(rIdx + 1)
 			plat := ""
 			if platIdx >= 0 && platIdx < len(row) {
 				plat = quarknorm.NormalizePlatform(row[platIdx])
@@ -601,47 +855,100 @@ func (s *Server) handleDedupCheckXlsx(w http.ResponseWriter, r *http.Request) {
 			if idIdx >= 0 && idIdx < len(row) {
 				aid = strings.TrimSpace(row[idIdx])
 			}
-			rawURL, urlKey := "", ""
+			rawURL, urlPlat, urlKey, urlErrMsg := "", "", "", ""
 			if urlIdx >= 0 && urlIdx < len(row) {
 				rawURL = strings.TrimSpace(row[urlIdx])
 			}
 			if rawURL != "" {
-				if p, can, _, uErr := quarknorm.NormalizeHomepage(rawURL, true); uErr == nil {
+				if p, can, _, uErr := normalizeDedupHomepage(rawURL); uErr == nil {
+					urlPlat = p
 					if plat == "" {
 						plat = p
 					}
 					urlKey = can
+				} else {
+					urlErrMsg = uErr.Error()
 				}
 			}
-			if plat == "" && aid == "" && urlKey == "" {
+			if plat == "" && aid == "" && rawURL == "" {
+				continue
+			}
+			if urlKey == "" && aid == "" && urlErrMsg != "" {
+				parsedRows = append(parsedRows, parsedDedupRow{
+					rowIdx:      rIdx,
+					presetLabel: "格式异常",
+					presetMsg:   urlErrMsg,
+					queryIdx:    -1,
+				})
 				continue
 			}
 			if urlKey == "" && aid != "" && plat == "" {
-				_ = book.SetCellStr(sh, c1+rn, "格式缺失")
-				_ = book.SetCellStr(sh, c2+rn, "缺少有效平台名称，无法仅凭账号ID查重")
-				_ = book.SetCellStr(sh, c3+rn, "")
+				parsedRows = append(parsedRows, parsedDedupRow{
+					rowIdx:      rIdx,
+					presetLabel: "格式缺失",
+					presetMsg:   "缺少有效平台名称，无法仅凭账号ID查重",
+					queryIdx:    -1,
+				})
 				continue
 			}
-			hit, detail, hitOrg := s.store.LookupDedupHit(plat, aid, urlKey)
+			if urlKey == "" && aid == "" {
+				continue
+			}
+			qIdx := len(queries)
+			queries = append(queries, store.QuarkDedupQuery{
+				Platform:    plat,
+				AccountID:   aid,
+				URLPlatform: urlPlat,
+				URLKey:      urlKey,
+			})
+			parsedRows = append(parsedRows, parsedDedupRow{
+				rowIdx:   rIdx,
+				plat:     plat,
+				aid:      aid,
+				urlPlat:  urlPlat,
+				urlKey:   urlKey,
+				queryIdx: qIdx,
+			})
+		}
+
+		dbResults := s.store.LookupDedupHitsBatch(queries)
+		seenInFile := map[string]int{}
+		writes := make([]quarkDedupCellWrite, 0, len(parsedRows))
+
+		for _, pr := range parsedRows {
+			if pr.queryIdx < 0 {
+				writes = append(writes, quarkDedupCellWrite{
+					rowIdx: pr.rowIdx,
+					status: pr.presetLabel,
+					detail: pr.presetMsg,
+				})
+				continue
+			}
+			res := dbResults[pr.queryIdx]
+			hit, detail, hitOrg, hitReporter := res.Hit, res.Detail, res.OrgName, res.Reporter
 			if !hit {
-				if aid != "" && plat != "" {
-					k := plat + "|ID|" + strings.ToLower(aid)
+				if pr.aid != "" && pr.plat != "" {
+					k := pr.plat + "|ID|" + strings.ToLower(pr.aid)
 					if prev, ok := seenInFile[k]; ok {
 						hit = true
 						detail = fmt.Sprintf("表内第 %d 行已出现相同账号 ID", prev)
 						hitOrg = "本表自重复"
 					} else {
-						seenInFile[k] = rIdx + 1
+						seenInFile[k] = pr.rowIdx + 1
 					}
 				}
-				if !hit && urlKey != "" {
-					k := plat + "|URL|" + urlKey
+				if !hit && pr.urlKey != "" {
+					uPlat := pr.urlPlat
+					if uPlat == "" {
+						uPlat = pr.plat
+					}
+					k := uPlat + "|URL|" + pr.urlKey
 					if prev, ok := seenInFile[k]; ok {
 						hit = true
 						detail = fmt.Sprintf("表内第 %d 行已出现相同主页链接", prev)
 						hitOrg = "本表自重复"
 					} else {
-						seenInFile[k] = rIdx + 1
+						seenInFile[k] = pr.rowIdx + 1
 					}
 				}
 			}
@@ -649,18 +956,99 @@ func (s *Server) handleDedupCheckXlsx(w http.ResponseWriter, r *http.Request) {
 			if hit {
 				resLabel = "重复"
 			}
-			_ = book.SetCellStr(sh, c1+rn, resLabel)
-			_ = book.SetCellStr(sh, c2+rn, detail)
-			_ = book.SetCellStr(sh, c3+rn, hitOrg)
+			writes = append(writes, quarkDedupCellWrite{
+				rowIdx:   pr.rowIdx,
+				status:   resLabel,
+				detail:   detail,
+				org:      hitOrg,
+				reporter: hitReporter,
+			})
 		}
+
+		outputs = append(outputs, quarkDedupSheetOutput{
+			name:         cs.name,
+			rows:         cs.rows,
+			headerRowIdx: headerRowIdx,
+			lastCol:      lastCol,
+			writes:       writes,
+		})
 	}
+
 	if !recognized {
-		writeErr(w, http.StatusBadRequest, "第一行须包含「账号ID」或「主页链接」表头")
+		writeErr(w, http.StatusBadRequest, "前10行表头须包含「账号ID」或「主页链接/主页url」列")
 		return
 	}
+
+	var outBytes []byte
+	var serializeErr error
+	if sourceBook != nil {
+		writeFailed := false
+		for _, shOut := range outputs {
+			c1, _ := excelize.ColumnNumberToName(shOut.lastCol + 1)
+			c2, _ := excelize.ColumnNumberToName(shOut.lastCol + 2)
+			c3, _ := excelize.ColumnNumberToName(shOut.lastCol + 3)
+			c4, _ := excelize.ColumnNumberToName(shOut.lastCol + 4)
+			hdrRowNo := strconv.Itoa(shOut.headerRowIdx + 1)
+			if err := sourceBook.SetCellStr(shOut.name, c1+hdrRowNo, "查重结果"); err != nil {
+				writeFailed = true
+				break
+			}
+			if err := sourceBook.SetCellStr(shOut.name, c2+hdrRowNo, "查重说明"); err != nil {
+				writeFailed = true
+				break
+			}
+			if err := sourceBook.SetCellStr(shOut.name, c3+hdrRowNo, "命中机构"); err != nil {
+				writeFailed = true
+				break
+			}
+			if err := sourceBook.SetCellStr(shOut.name, c4+hdrRowNo, "命中提报人"); err != nil {
+				writeFailed = true
+				break
+			}
+			for _, wItem := range shOut.writes {
+				rn := strconv.Itoa(wItem.rowIdx + 1)
+				if err := sourceBook.SetCellStr(shOut.name, c1+rn, wItem.status); err != nil {
+					writeFailed = true
+					break
+				}
+				if err := sourceBook.SetCellStr(shOut.name, c2+rn, wItem.detail); err != nil {
+					writeFailed = true
+					break
+				}
+				if err := sourceBook.SetCellStr(shOut.name, c3+rn, wItem.org); err != nil {
+					writeFailed = true
+					break
+				}
+				if err := sourceBook.SetCellStr(shOut.name, c4+rn, wItem.reporter); err != nil {
+					writeFailed = true
+					break
+				}
+			}
+			if writeFailed {
+				break
+			}
+		}
+		if !writeFailed {
+			if buf, bErr := sourceBook.WriteToBuffer(); bErr == nil && buf.Len() > 0 {
+				outBytes = buf.Bytes()
+			} else {
+				serializeErr = bErr
+			}
+		}
+	}
+
+	if len(outBytes) == 0 {
+		outBytes, serializeErr = buildCleanDedupWorkbook(outputs)
+		if serializeErr != nil || len(outBytes) == 0 {
+			writeErr(w, http.StatusInternalServerError, "生成查重结果工作簿失败")
+			return
+		}
+	}
+
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", `attachment; filename="dedup-check-result.xlsx"`)
-	_ = book.Write(w)
+	w.Header().Set("Content-Length", strconv.Itoa(len(outBytes)))
+	_, _ = w.Write(outBytes)
 }
 
 // ==================== 4. 提报账号列表、异常驳回导出、终审与 4 列交付导出 ====================

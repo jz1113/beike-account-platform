@@ -42,11 +42,18 @@ describe('unified skill library', () => {
     expect(librarySkillItem({ kind: 'workshop', content: { ...content, sampleImages: 'invalid' } }).showcaseUrls).toEqual([]);
   });
 
-  it('只将人物三视图作为系统自带技能展示', () => {
-    expect(BUILTIN_ASSISTANT_SKILLS.map(skill => skill.id)).toEqual(['beike-character-three-view']);
-    const [skill] = BUILTIN_ASSISTANT_SKILLS;
-    expect(librarySkillItem({ kind: 'assistant', content: skill })).toMatchObject({ title: '人物三视图', isBuiltin: true });
-    expect(groupAssistantSkillsByCategory([skill])).toEqual([{ category: '人物设定', skills: [skill] }]);
+  it('将人物三视图与物品多视图作为系统自带技能展示', () => {
+    expect(BUILTIN_ASSISTANT_SKILLS.map(skill => skill.id)).toEqual([
+      'beike-character-three-view',
+      'beike-item-multiview',
+    ]);
+    const [charSkill, itemSkill] = BUILTIN_ASSISTANT_SKILLS;
+    expect(librarySkillItem({ kind: 'assistant', content: charSkill })).toMatchObject({ title: '人物三视图', isBuiltin: true });
+    expect(librarySkillItem({ kind: 'assistant', content: itemSkill })).toMatchObject({ title: '物品多视图', isBuiltin: true });
+    expect(groupAssistantSkillsByCategory([charSkill, itemSkill])).toEqual([
+      { category: '人物设定', skills: [charSkill] },
+      { category: '商品设定', skills: [itemSkill] },
+    ]);
   });
 });
 

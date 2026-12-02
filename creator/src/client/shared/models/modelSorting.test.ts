@@ -209,6 +209,10 @@ describe('text protocol and thinking capabilities', () => {
     expect(reasoningCapability('claude-haiku-5-5', 'openai').levels).toEqual([]);
     expect(reasoningCapability('deepseek-official:deepseek-flash').levels).toEqual(['low', 'high', 'xhigh', 'max']);
     expect(reasoningCapability('gpt-6-astra').levels).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
+    expect(reasoningCapability('glm-5.3-flash').levels).toEqual(['low', 'medium', 'high']);
+    expect(normalizeReasoningEffort('glm-5.3-flash', undefined)).toBe('low');
+    expect(normalizeReasoningEffort('glm-5.3-flash', 'high')).toBe('high');
+    expect(normalizeReasoningEffort('glm-5.3', undefined)).toBe('medium');
     expect(reasoningCapability('claude-unknown').levels).toEqual([]);
   });
 

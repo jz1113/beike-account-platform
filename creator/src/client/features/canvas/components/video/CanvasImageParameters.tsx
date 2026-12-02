@@ -1,4 +1,5 @@
 import { useI18n } from '@client/shared/i18n';
+import { H3LoraSelector } from '@client/shared/prompt-bar/controls/preferences/H3LoraSelector';
 import type { CanvasNode } from '../../model/types';
 import { CanvasGenerationChoice, CanvasGenerationCount, CanvasGenerationField, CanvasRatioIcon } from './CanvasGenerationChoices';
 import { CanvasGenerationMenu } from './CanvasGenerationPopover';
@@ -35,6 +36,7 @@ export function CanvasImageParameters({ config, model, selection, disabled, hasR
     custom ? `${dimension}×${height}` : ratioLabel(config.aspect),
     activeQuality && qualityLabel(activeQuality.id),
     activeResolution?.id !== 'custom' && activeResolution?.short,
+    caps.supportsLora && config.lora ? `LoRA:${config.lora}` : '',
     countLabel(count),
   ].filter(Boolean).join(' · ');
   const background = config.backgroundMode || 'auto';
@@ -106,6 +108,19 @@ export function CanvasImageParameters({ config, model, selection, disabled, hasR
         </CanvasGenerationField>
         <CanvasGenerationCount label={t('canvasNodes.generationParameters.count')} count={count} itemLabel={countLabel} fixed={singleOutput}
           onChange={value => onChange({ count: value })} />
+        {caps.supportsLora && (
+          <div className="pt-1">
+            <H3LoraSelector
+              compact
+              disabled={disabled}
+              lora={config.lora}
+              loraScale={config.loraScale ?? 1.0}
+              baseUrl={caps.loraBaseUrl}
+              onLoraChange={lora => onChange({ lora })}
+              onLoraScaleChange={loraScale => onChange({ loraScale })}
+            />
+          </div>
+        )}
       </>}
     </CanvasGenerationMenu>
   );

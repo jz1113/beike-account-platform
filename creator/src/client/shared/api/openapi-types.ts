@@ -228,6 +228,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin/keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** @description 物理删除已吊销且无在途预扣任务的专属算力卡密，历史调用计费日志保留供审计。 */
+        delete: operations["delete_api_admin_keys_id"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/admin/keys/{id}/replace": {
         parameters: {
             query?: never;
@@ -1125,6 +1142,22 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["post_api_generate_export_zip"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/generate/h3-loras": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_api_generate_h3_loras"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3821,6 +3854,64 @@ export interface operations {
             };
             /** @description 会话无效或需要登录 */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 服务或存储处理失败 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+        };
+    };
+    delete_api_admin_keys_id: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已吊销的算力卡密已删除 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationSuccess"];
+                };
+            };
+            /** @description 卡密未吊销或仍有在途预扣任务，禁止删除 */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 会话无效或需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            /** @description 算力卡密不存在 */
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9195,6 +9286,57 @@ export interface operations {
             };
         };
     };
+    get_api_generate_h3_loras: {
+        parameters: {
+            query?: {
+                baseUrl?: string;
+            };
+            header?: {
+                "x-custom-base-url"?: string;
+                "x-custom-api-key"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前自建 MiniMax-H3-Image 渠道可用的 LoRA 列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        success: boolean;
+                        supported: boolean;
+                        baseUrl?: string;
+                        loraRoot?: string;
+                        activeLora: string;
+                        warning?: string;
+                        loras: {
+                            alias: string;
+                            filename: string;
+                            path: string;
+                            sizeMb: number;
+                            isActive: boolean;
+                        }[];
+                    } & {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description 会话无效或需要登录 */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationError"];
+                };
+            };
+            default: components["responses"]["OperationError"];
+        };
+    };
     get_api_generate_image: {
         parameters: {
             query?: {
@@ -9345,6 +9487,11 @@ export interface operations {
                     workshopMode?: string;
                     inferenceStrength?: string;
                     negativePrompt?: string;
+                    lora?: string;
+                    loraScale?: number;
+                    seed?: number;
+                    minGenerationArea?: number;
+                    taskType?: string;
                     customProtocol?: string;
                     protocol?: string;
                     /** @description 发起生成的画布项目标识。 */

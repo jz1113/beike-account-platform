@@ -13,8 +13,12 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
-import { downloadPostWithAuth, downloadWithAuth } from '@/services/manage/transport';
 import { governanceApi } from '@/services/manage/governance';
+import {
+  downloadPostWithAuth,
+  downloadWithAuth,
+  materializeUploadFile,
+} from '@/services/manage/transport';
 import type { GovernanceDatabankSummary } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
@@ -278,9 +282,14 @@ export const DatabankImportModal: React.FC<DatabankImportModalProps> = ({
           onChange={(info) => {
             if (info.fileList.length === 0) setFile(null);
           }}
-          beforeUpload={(f) => {
-            setFile(f);
-            return false;
+          beforeUpload={async (f) => {
+            try {
+              const memFile = await materializeUploadFile(f);
+              setFile(memFile);
+              return false;
+            } catch {
+              return Upload.LIST_IGNORE;
+            }
           }}
         >
           <p className="ant-upload-drag-icon">
@@ -347,7 +356,7 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
       fd.append('file', file);
       const outName = `${file.name.replace(/\.(xlsx|csv)$/i, '')}（查重结果）.xlsx`;
       await downloadPostWithAuth(
-        `/api/governance/databank/${encodeURIComponent(bizLine)}/dedup-check.xlsx`,
+        `/api/governance/databank/${encodeURIComponent(bizLine)}/dedup-check`,
         fd,
         outName,
       );
@@ -440,7 +449,7 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
           showIcon
           title={
             bizLine === 'quark_account'
-              ? '待查重 Excel 第一行需包含「主页链接」或「账号ID」（仅填 ID 时需同时包含「平台」列），结果追加在原表右侧立即下载。'
+              ? '支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），将自动比对在途/已交付提报库、历史查重底库、夸克授权库与官方客户授权库，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。'
               : bizLine === 'meituan_novel'
                 ? '自动比对表格中的「书号 / 书名 / 作者名 / 源站链接」，同步校验历史底库与当前在库书目，完全只读不入库。'
                 : '自动比对表格中的「京东SKU编号 / 标题 / 线上内容ID」，同步校验历史底库与在库稿件表，完全只读不入库。'
@@ -448,15 +457,20 @@ export const DatabankDedupModal: React.FC<DatabankDedupModalProps> = ({
         />
 
         <Upload.Dragger
-          accept={bizLine === 'quark_account' ? '.xlsx' : '.xlsx,.csv'}
+          accept=".xlsx,.csv"
           maxCount={1}
           fileList={file ? [{ uid: '1', name: file.name, status: 'done' }] : []}
           onChange={(info) => {
             if (info.fileList.length === 0) setFile(null);
           }}
-          beforeUpload={(f) => {
-            setFile(f);
-            return false;
+          beforeUpload={async (f) => {
+            try {
+              const memFile = await materializeUploadFile(f);
+              setFile(memFile);
+              return false;
+            } catch {
+              return Upload.LIST_IGNORE;
+            }
           }}
         >
           <p className="ant-upload-drag-icon">

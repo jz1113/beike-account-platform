@@ -104,6 +104,16 @@ describe('server skill library state', () => {
     expect(savedPrefs.image?.aspect).toBe('16:9');
   });
 
+  it('automatically switches quickAspectId and persisted image aspect to 16:9 when activating beike-item-multiview', () => {
+    const state = store();
+    state.setState({ quickAspectId: '3:4' });
+    state.getState().setActiveAssistantSkillId('beike-item-multiview');
+    expect(state.getState().activeAssistantSkillId).toBe('beike-item-multiview');
+    expect(state.getState().quickAspectId).toBe('16:9');
+    const savedPrefs = JSON.parse(storage.get('beike_prompt_bar_preferences_v1') || '{}');
+    expect(savedPrefs.image?.aspect).toBe('16:9');
+  });
+
   it('clears creationSkillOverrides when switching or clearing the active skill', () => {
     const state = store();
     state.getState().setActiveAssistantSkillId('beike-character-three-view');

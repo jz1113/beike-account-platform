@@ -1,6 +1,18 @@
 import { isPlatformCloudRoute, stripPlatformCloudPrefix, type PlatformRelayCatalogItem, type PlatformCatalogModality } from '@shared/domain/models/platformRelayCatalog';
 import { isRetiredModel } from '@shared/domain/model-registry/modelRegistry';
 let catalogItems: PlatformRelayCatalogItem[] = [];
+let enterpriseMode = false;
+
+export function setPlatformEnterpriseMode(enabled: boolean): boolean {
+  const next = Boolean(enabled);
+  const changed = enterpriseMode !== next;
+  enterpriseMode = next;
+  return changed;
+}
+
+export function isPlatformEnterpriseMode(): boolean {
+  return enterpriseMode;
+}
 
 
 function normalizeCatalogModality(raw: string): PlatformCatalogModality {

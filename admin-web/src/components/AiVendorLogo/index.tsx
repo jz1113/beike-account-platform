@@ -296,9 +296,9 @@ export const AiChannelLogo: React.FC<{
   baseUrl?: string;
   protocolMode?: string;
   size?: number;
-}> = ({ name = '', baseUrl = '', size = 24 }) => {
+}> = ({ name = '', baseUrl = '', protocolMode = '', size = 24 }) => {
   const { token } = theme.useToken();
-  const src = channelBrandImage(name, baseUrl);
+  const src = channelBrandImage(name, baseUrl, protocolMode);
   if (src) {
     const padding = Math.max(2, Math.round(size * 0.14));
     const innerSize = Math.max(10, size - padding * 2);

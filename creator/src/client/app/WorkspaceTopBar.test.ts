@@ -183,9 +183,9 @@ describe('buildManageShortcuts', () => {
     const labels = items.map((item) => item.label);
     expect(labels).toEqual([
       '工作台',
-      '夸克引入',
-      '美团小说',
+      '阿里业务',
       '京东业务',
+      '美团业务',
       '供应商管理',
       '业务规则',
       'AGI中心',
@@ -193,6 +193,9 @@ describe('buildManageShortcuts', () => {
       '平台接口',
       '系统管理',
     ]);
+    expect(items.find((item) => item.key === 'ali')?.children?.map((child) => child.label)).toEqual(['夸克引入']);
+    expect(items.find((item) => item.key === 'jd')?.children?.map((child) => child.label)).toEqual(['京东图文', '京东视频']);
+    expect(items.find((item) => item.key === 'meituan')?.children?.map((child) => child.label)).toEqual(['美团小说']);
   });
 
   it('scopes supplier shortcuts to authorized project and team management', () => {
@@ -208,9 +211,10 @@ describe('buildManageShortcuts', () => {
     });
     expect(items.map((item) => item.label)).toEqual([
       '工作台',
-      '夸克引入',
+      '阿里业务',
       '团队管理',
     ]);
+    expect(items.find((item) => item.key === 'ali')?.children?.map((child) => child.label)).toEqual(['夸克引入']);
   });
 });
 
@@ -233,6 +237,10 @@ describe('unified sidebar presentation', () => {
     expect(manageHtml).toContain('工作台');
     const collapsed = renderToStaticMarkup(createElement(ManageSidebarSection, { items, collapsed: true, showLabel: false }));
     expect(collapsed).toContain('<select aria-label="平台业务"');
+    expect(collapsed).toContain('<optgroup label="阿里业务">');
+    expect(collapsed).toContain('夸克引入</option>');
+    expect(collapsed).toContain('京东图文</option>');
+    expect(collapsed).toContain('京东视频</option>');
     expect(collapsed).toContain('美团小说</option>');
     expect(collapsed).toContain('平台接口</option>');
     expect(manageHtml).toContain('平台业务');

@@ -161,8 +161,8 @@ export function canvasNodeToStudioNode(node: CanvasNode, previous?: StudioNode):
     if (node.content !== undefined) raw.prompt = node.content;
     if (node.drawing?.model || (node.resultModelRunId && node.model)) settings.model = node.drawing?.model || node.model;
     if (node.drawing) {
-      const { generationQuality, backgroundMode, customWidth, customHeight, base64Output, contextIrEnabled, seedancePrecheck, portraitTexture, cinemaConfig, photography, referenceOrder } = node.drawing;
-      settings.beikeDrawingExtras = { generationQuality, backgroundMode, customWidth, customHeight, base64Output, contextIrEnabled, seedancePrecheck, portraitTexture, cinemaConfig, photography, referenceOrder };
+      const { generationQuality, backgroundMode, customWidth, customHeight, lora, loraScale, base64Output, contextIrEnabled, seedancePrecheck, portraitTexture, cinemaConfig, photography, referenceOrder } = node.drawing;
+      settings.beikeDrawingExtras = { generationQuality, backgroundMode, customWidth, customHeight, lora, loraScale, base64Output, contextIrEnabled, seedancePrecheck, portraitTexture, cinemaConfig, photography, referenceOrder };
       settings.beikeDrawingReferences = node.drawing.references;
       if (node.drawing.aspect) settings.ratio = node.drawing.aspect;
       if (node.drawing.count) settings.batchCount = node.drawing.count;

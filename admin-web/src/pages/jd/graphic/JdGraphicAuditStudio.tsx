@@ -4,6 +4,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
+import { history } from '@umijs/max';
 import {
   App,
   Button,
@@ -170,9 +171,19 @@ export const JdGraphicAuditStudio: React.FC = () => {
       )}
     </Space>
   ) : (
-    <Text type="secondary" style={{ fontSize: 12.5 }}>
-      暂无待审成品
-    </Text>
+    <Space size={8} align="center">
+      <Text type="secondary" style={{ fontSize: 12.5 }}>
+        暂无待审成品
+      </Text>
+      <Button
+        size="small"
+        type="link"
+        style={{ paddingInline: 4, fontSize: 12.5 }}
+        onClick={() => history.push('/jd/graphic?tab=production')}
+      >
+        返回制作池
+      </Button>
+    </Space>
   );
 
   const footerExtra = (
@@ -247,6 +258,7 @@ export const JdGraphicAuditStudio: React.FC = () => {
       fallbackItem={current}
       headerExtra={headerExtra}
       footerExtra={footerExtra}
+      onBack={() => history.push('/jd/graphic?tab=production')}
     />
   );
 };

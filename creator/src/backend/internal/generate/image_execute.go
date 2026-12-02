@@ -14,6 +14,7 @@ import (
 	"beike.local/cloud/src/backend/internal/gateway"
 	gatewaydomain "beike.local/cloud/src/backend/internal/gateway/domain"
 	"beike.local/cloud/src/backend/internal/httpx"
+	"beike.local/cloud/src/backend/internal/platform/network"
 	"beike.local/cloud/src/backend/internal/relay"
 	relaydomain "beike.local/cloud/src/backend/internal/relay/domain"
 	"beike.local/cloud/src/backend/internal/system"
@@ -150,10 +151,22 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 		}
 	}
 	started := time.Now()
+	submitCtx := ctx
+	if protocol.ID() == "minimax_h3" && !cfg.Production() {
+		submitCtx = gateway.WithModelHTTP(ctx, network.LoopbackOrSafeClient(true))
+	}
+	optNumOrStr := func(key string) string {
+		v := jsString(payload[key])
+		if v == "null" {
+			return ""
+		}
+		return v
+	}
 	result, err := protocol.Submit(gateway.ImageRequest{
-		Ctx: ctx, Base: base, APIKey: apiKey, Model: execModel, EndpointOverride: route.EndpointOverride, Prompt: prompt, Size: size, AspectRatio: aspectRatio, Quality: quality, ImageQuality: imageQuality, ImageBackground: imageBackground,
+		Ctx: submitCtx, Base: base, APIKey: apiKey, Model: execModel, EndpointOverride: route.EndpointOverride, Prompt: prompt, Size: size, AspectRatio: aspectRatio, Quality: quality, ImageQuality: imageQuality, ImageBackground: imageBackground,
 		OperationID: claim.recordID,
 		Strength:    gateway.RawString(payload, "inferenceStrength"), Negative: gateway.RawString(payload, "negativePrompt"),
+		Lora: gateway.RawString(payload, "lora"), LoraScale: optNumOrStr("loraScale"), Seed: optNumOrStr("seed"), MinGenerationArea: optNumOrStr("minGenerationArea"), TaskType: gateway.RawString(payload, "taskType"),
 		Refs: refs, Workspace: httpx.WorkspaceIn(ctx), Production: cfg.Production(), Template: template,
 	})
 	latencyMs := int(time.Since(started).Milliseconds())
@@ -309,7 +322,7 @@ func imageGatewayError(ctx context.Context, cfg config.Config, headers http.Head
 	if clientBase != "" && !system.AllowCustomBase(cfg) && !system.SafeHTTPSGateway(clientBase) && !(format == "openai-responses" && allowHTTP && system.PublicHTTPGateway(clientBase)) {
 		return http.StatusBadRequest, map[string]any{"success": false, "error": ImageGatewayMismatch, "code": "gateway_base_url"}
 	}
-	if imageKeyForHeaders(headers, payload) == "" && httpx.UserIDFrom(ctx) == "" {
+	if imageKeyForHeaders(headers, payload) == "" && httpx.UserIDFrom(ctx) == "" && !(!cfg.Production() && gateway.IsMiniMaxH3SelfHostBase(clientBase)) {
 		return http.StatusBadRequest, map[string]any{"success": false, "error": "未配置算力接入凭证。请前往「设置 → API 接入」绑定平台专属 Key 或填入自有 API 凭证后使用。", "missingConfig": "apiKey"}
 	}
 	return 0, nil

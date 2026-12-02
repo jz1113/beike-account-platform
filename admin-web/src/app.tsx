@@ -1,47 +1,42 @@
-import { warmWorkspaceAssets } from '@shell/warmWorkspaceAssets';
-import { isExternalSupplier } from '@/utils/supplier';
 import ManageLayout from '@@/plugin-layout/Layout';
 import {
   type Settings as LayoutSettings,
-  type MenuDataItem,
   ProConfigProvider,
   type ProLayoutProps,
 } from '@ant-design/pro-components';
+import { warmWorkspaceAssets } from '@shell/warmWorkspaceAssets';
 import type { RequestConfig, RunTimeLayoutConfig } from '@umijs/max';
 import { history } from '@umijs/max';
-import { ManagePageLink } from '@/components/ManagePageLink';
 import { Button, ConfigProvider, Result, Tooltip } from 'antd';
 import dayjs from 'dayjs';
+import { ManagePageLink } from '@/components/ManagePageLink';
+import { isExternalSupplier } from '@/utils/supplier';
 import 'dayjs/locale/zh-cn';
 import relativeTime from 'dayjs/plugin/relativeTime';
 import React from 'react';
 import {
   AvatarDropdown,
-  BrandLogo,
   ErrorBoundary,
   ManageHeaderBrand,
   OfflineBanner,
   WorkspaceTabs,
 } from '@/components';
 import {
-  AdminShieldIcon,
-  AgiCpuIcon,
-  ApiPlugIcon,
   AssetsFolderIcon,
-  BizGovernanceIcon,
   BrandShellMark,
   CanvasNodesIcon,
   CreateStarIcon,
-  PlatformBizIcon,
-  RulesSlidersIcon,
   SkillWandIcon,
-  SupplierBuildingIcon,
-  SystemHubIcon,
-  WorkplaceGridIcon,
 } from '@/components/UnifiedNavIcons';
 import { useUnifiedTheme } from '@/hooks/useUnifiedTheme';
 import { fetchManageUser } from '@/services/manageSession';
 import { manageThemes } from '@/theme/manageThemes';
+import {
+  attachSiderBrandIcons,
+  type ScopedMenuDataItem,
+  SIDER_NESTED_ICON_MAP,
+  VIRTUAL_GROUP_PATHS,
+} from '@/utils/siderMenu';
 import defaultSettings from '../config/defaultSettings';
 import {
   ensureUnifiedDevOrigin,
@@ -56,7 +51,9 @@ dayjs.locale('zh-cn');
 const loginPath = '/user/login';
 
 /** 公共外壳随入口同步可用，各业务页面仍按路由独立加载。 */
-export function patchRoutes({ routeComponents }: {
+export function patchRoutes({
+  routeComponents,
+}: {
   routeComponents: Record<string, React.ComponentType>;
 }) {
   routeComponents['ant-design-pro-layout'] = ManageLayout;
@@ -164,163 +161,6 @@ export async function getInitialState(): Promise<{
   }
 }
 
-const SIDER_TOP_ICON_MAP: Record<string, React.ReactNode> = {
-  '/': <WorkplaceGridIcon size={20} />,
-  '/quark': <BrandLogo brand="quark" size={20} />,
-  '/novel': <BrandLogo brand="meituan" size={20} />,
-  '/jd': <BrandLogo brand="jd" size={20} />,
-  '/suppliers': <SupplierBuildingIcon size={19} />,
-  '/rules': <RulesSlidersIcon size={19} />,
-  '/datacenter': <AgiCpuIcon size={19} />,
-  '/ai': <ApiPlugIcon size={19} />,
-  '/tech/platform': <ApiPlugIcon size={19} />,
-  '/admin': <AdminShieldIcon size={19} />,
-};
-
-const SIDER_NESTED_ICON_MAP: Record<string, React.ReactNode> = {
-  '/quark': <BrandLogo brand="quark" size={16} />,
-  '/novel': <BrandLogo brand="meituan" size={16} />,
-  '/jd': <BrandLogo brand="jd" size={16} />,
-  '/jd/graphic': <BrandLogo brand="jd_graphic" size={16} />,
-  '/jd/video': <BrandLogo brand="jd_video" size={16} />,
-  '/suppliers': <SupplierBuildingIcon size={16} />,
-  '/rules': <RulesSlidersIcon size={16} />,
-  '/datacenter': <AgiCpuIcon size={16} />,
-  '/ai': <ApiPlugIcon size={16} />,
-  '/tech/platform': <ApiPlugIcon size={16} />,
-  '/admin': <AdminShieldIcon size={16} />,
-};
-
-type ScopedMenuDataItem = MenuDataItem & { isRootLevel?: boolean };
-
-const PLATFORM_BIZ_ROOT_PATHS = new Set(['/quark', '/novel', '/jd']);
-const GOVERNANCE_ROOT_PATHS = new Set(['/suppliers', '/rules']);
-const SYSTEM_HUB_ROOT_PATHS = new Set(['/datacenter', '/ai', '/tech/platform', '/admin']);
-const VIRTUAL_GROUP_PATHS = new Set([
-  '/platform-biz',
-  '/biz-governance',
-  '/system-hub',
-]);
-
-function stripNestedMenuIcons(
-  items?: MenuDataItem[],
-): ScopedMenuDataItem[] | undefined {
-  if (!Array.isArray(items) || items.length === 0) return items;
-  return items.map((item) => ({
-    ...item,
-    icon: undefined,
-    isRootLevel: false,
-    ...(Array.isArray(item.children) && item.children.length > 0
-      ? { children: stripNestedMenuIcons(item.children) }
-      : {}),
-  }));
-}
-
-function attachSiderBrandIcons(
-  menus?: MenuDataItem[],
-  isSupplier?: boolean,
-  isRoot = true,
-): ScopedMenuDataItem[] {
-  if (!Array.isArray(menus)) return [];
-  const mapped: ScopedMenuDataItem[] = menus.map((item) => {
-    const topIcon =
-      isRoot && item.path ? SIDER_TOP_ICON_MAP[item.path] : undefined;
-    let nextName = item.name;
-    if (isSupplier && item.name) {
-      if (item.path === '/suppliers') nextName = '团队管理';
-      else if (item.path === '/suppliers/orgs') nextName = '本机构与小组';
-      else if (item.path === '/suppliers/members') nextName = '成员账号';
-    }
-    const nextItem: ScopedMenuDataItem = {
-      ...item,
-      ...(nextName ? { name: nextName } : {}),
-      icon: isRoot ? (topIcon ?? item.icon) : undefined,
-      isRootLevel: isRoot,
-    };
-    if (Array.isArray(item.children) && item.children.length > 0) {
-      nextItem.children = attachSiderBrandIcons(
-        item.children,
-        isSupplier,
-        false,
-      );
-    }
-    return nextItem;
-  });
-
-  if (!isRoot) return mapped;
-
-  const isVisibleRoot = (item: ScopedMenuDataItem, set: Set<string>) =>
-    Boolean(item.name && item.path && set.has(item.path) && !item.hideInMenu);
-
-  const bizItems = stripNestedMenuIcons(
-    mapped.filter((item) => isVisibleRoot(item, PLATFORM_BIZ_ROOT_PATHS)),
-  );
-  const govItems = stripNestedMenuIcons(
-    mapped.filter((item) => isVisibleRoot(item, GOVERNANCE_ROOT_PATHS)),
-  );
-  const hubItems = stripNestedMenuIcons(
-    mapped.filter((item) => isVisibleRoot(item, SYSTEM_HUB_ROOT_PATHS)),
-  );
-
-  let insertedBiz = false;
-  let insertedGov = false;
-  let insertedHub = false;
-  const result: ScopedMenuDataItem[] = [];
-
-  for (const item of mapped) {
-    if (isVisibleRoot(item, PLATFORM_BIZ_ROOT_PATHS)) {
-      if (!insertedBiz) {
-        insertedBiz = true;
-        result.push({
-          key: '/platform-biz',
-          path: '/platform-biz',
-          name: '平台业务',
-          icon: <PlatformBizIcon size={20} />,
-          isRootLevel: true,
-          children: bizItems,
-        });
-      }
-      continue;
-    }
-    if (
-      isVisibleRoot(item, GOVERNANCE_ROOT_PATHS) &&
-      (govItems?.length ?? 0) >= 2
-    ) {
-      if (!insertedGov) {
-        insertedGov = true;
-        result.push({
-          key: '/biz-governance',
-          path: '/biz-governance',
-          name: '业务治理',
-          icon: <BizGovernanceIcon size={20} />,
-          isRootLevel: true,
-          children: govItems,
-        });
-      }
-      continue;
-    }
-    if (
-      isVisibleRoot(item, SYSTEM_HUB_ROOT_PATHS) &&
-      (hubItems?.length ?? 0) >= 2
-    ) {
-      if (!insertedHub) {
-        insertedHub = true;
-        result.push({
-          key: '/system-hub',
-          path: '/system-hub',
-          name: '中台与系统',
-          icon: <SystemHubIcon size={20} />,
-          isRootLevel: true,
-          children: hubItems,
-        });
-      }
-      continue;
-    }
-    result.push({ ...item, isRootLevel: true });
-  }
-  return result;
-}
-
 const CREATIVE_TOOL_SHORTCUTS = [
   {
     key: 'create',
@@ -372,6 +212,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
       <ConfigProvider theme={shellMenuTheme}>{menu}</ConfigProvider>
     ),
     menuProps: {
+      inlineIndent: 18,
       classNames: { popup: { root: 'beike-sider-popup' } },
       styles: { popup: { root: { background: 'transparent' } } },
     },
@@ -407,11 +248,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     },
     menuItemRender: (item, dom) => {
       if (item.path && !VIRTUAL_GROUP_PATHS.has(item.path)) {
-        return (
-          <ManagePageLink to={item.path}>
-            {dom}
-          </ManagePageLink>
-        );
+        return <ManagePageLink to={item.path}>{dom}</ManagePageLink>;
       }
       return dom;
     },
@@ -494,7 +331,11 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     headerContentRender: () => <WorkspaceTabs />,
     avatarProps: {
       src: initialState?.currentUser?.avatar || '/manage/logo.svg',
-      title: <span className="beike-nav-account-name">{initialState?.currentUser?.name || '运营用户'}</span>,
+      title: (
+        <span className="beike-nav-account-name">
+          {initialState?.currentUser?.name || '运营用户'}
+        </span>
+      ),
       render: (_, avatarChildren) => (
         <AvatarDropdown>{avatarChildren}</AvatarDropdown>
       ),
@@ -506,12 +347,23 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
           status="warning"
           title="暂时无法连接管理服务"
           subTitle="请检查网络连接后重试。"
-          extra={<Button type="primary" onClick={() => window.location.reload()}>重新连接</Button>}
+          extra={
+            <Button type="primary" onClick={() => window.location.reload()}>
+              重新连接
+            </Button>
+          }
         />
-      ) : children,
+      ) : (
+        children
+      ),
     onPageChange: () => {
       const { location } = history;
-      if (!initialState?.currentUser && !initialState?.redirectPending && !initialState?.sessionUnavailable && location.pathname !== loginPath) {
+      if (
+        !initialState?.currentUser &&
+        !initialState?.redirectPending &&
+        !initialState?.sessionUnavailable &&
+        location.pathname !== loginPath
+      ) {
         redirectToUnifiedLogin();
       }
     },

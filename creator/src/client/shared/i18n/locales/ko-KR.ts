@@ -192,6 +192,7 @@ export const koKR: TranslationSchema = {
   skills: {
     builtin: {
       characterThreeView: { title: "캐릭터 삼면도", description: "이미지나 설명에서 고정 16:9 비율의 전신 삼면도(정면·측면·후면)와 얼굴 클로즈업 1×4 설정 시트를 만듭니다." },
+      itemMultiview: { title: "상품 다각도 뷰", description: "1~10장의 상품 각도·디테일 사진에서 모델과 배경을 제거하고 고정 16:9 삼면도 및 질감 디테일 보드를 생성합니다." },
     },
     studio: skillStudio,
     detail: {
@@ -248,6 +249,7 @@ export const koKR: TranslationSchema = {
       marketing: "마케팅 및 광고",
       analysis: "소재 분석",
       character: "캐릭터 설정",
+      product: "상품 설정",
     },
     fileManager: {
       close: "스킬 파일 관리 닫기",
@@ -276,6 +278,7 @@ export const koKR: TranslationSchema = {
     personal: '개인',
     favorites: '즐겨찾기',
     active: '이 대화에서 선택됨',
+    lora: 'LoRA',
     scene: '용도별 필터',
     allScenes: '모든 용도',
     assistantScene: '도우미로 창작',

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"testing"
@@ -170,6 +171,79 @@ func TestEnterpriseChannelSyncPreservesCosts(t *testing.T) {
 	}
 	if upstream != "new" || currency != "USD" || in != 10 || out != 20 || count != 1 {
 		t.Fatalf("异常绑定 upstream=%s currency=%s in=%d out=%d count=%d", upstream, currency, in, out, count)
+	}
+}
+
+type fakeEnterpriseBridge struct {
+	config.EnterpriseBridge
+	sites  []config.SharedChannelSpec
+	models []config.SharedModelCatalogSpec
+}
+
+func (f fakeEnterpriseBridge) ListSharedChannels(context.Context) ([]config.SharedChannelSpec, []config.SharedModelCatalogSpec, error) {
+	return f.sites, f.models, nil
+}
+
+func TestEnterpriseModelPreferredChannelOverridesCostFirstAndSkipsErroredH3(t *testing.T) {
+	cfg := setupRelayTestDB(t)
+	ctx := t.Context()
+	db, err := database.OpenRequired(cfg.SQLiteFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// 先写入企业用户配额账号
+	if _, err := dbrelay.SyncEnterpriseAccount(ctx, db, "ent_u_10", "u10@internal.beike", "Tester", "ent_ws_10", "ent_key_10", "hash10", "ent_10", true, 50_000_000); err != nil {
+		t.Fatal(err)
+	}
+	// 设置全局策略为 cost_first（默认也是 cost_first）
+	if _, err := db.ExecContext(ctx, `UPDATE "PricingSetting" SET "strategy"='cost_first' WHERE "id"=1`); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.Enterprise = fakeEnterpriseBridge{
+		sites: []config.SharedChannelSpec{
+			{ID: 1, Name: "Comfly", BaseURL: "https://ai.comfly.org", APIKey: "sk-comfly", ProtocolMode: "openai_relay", AllowAnyModel: true, Priority: 100, Enabled: true, LastCheckStatus: "ok"},
+			{ID: 2, Name: "Soon Studio", BaseURL: "https://api.soonstudio.ai", APIKey: "sk-soon", ProtocolMode: "openai_relay", AllowAnyModel: true, Priority: 90, Enabled: true, LastCheckStatus: "ok"},
+			{ID: 8, Name: "MiniMax-H3 自建推理", BaseURL: "http://127.0.0.1:6006", ProtocolMode: "minimax_h3", SupportedModels: []string{"minimax-h3-image"}, Priority: 135, Enabled: true, LastCheckStatus: "error"},
+		},
+		models: []config.SharedModelCatalogSpec{
+			{ModelID: "gpt-image-2", DisplayName: "GPT-Image-2", Modality: "image", Vendor: "openai", Enabled: true, PreferredSiteIDs: []int64{2, 1}},
+			{ModelID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", Modality: "image", Vendor: "minimax", Enabled: true},
+		},
+	}
+
+	if err := SyncEnterpriseChannels(ctx, cfg); err != nil {
+		t.Fatalf("SyncEnterpriseChannels failed: %v", err)
+	}
+
+	// 验证即使 Comfly 权重更高，gpt-image-2 仍优先路由至模型指定的 Soon Studio (ent_site_2)
+	route, err := ResolveRoute(ctx, cfg, relaydomain.RouteRequest{
+		UserID:       "ent_u_10",
+		Modality:     "image",
+		RawModel:     "cloud:gpt-image-2",
+		SubmissionID: "sub-pref-1",
+	})
+	if err != nil {
+		t.Fatalf("ResolveRoute gpt-image-2 failed: %v", err)
+	}
+	if route.ChannelID != "ent_site_2" {
+		t.Fatalf("期望优先路由至 ent_site_2 (Soon Studio)，实际=%s", route.ChannelID)
+	}
+
+	// 验证探测异常的 MiniMax-H3 自建推理 (ent_site_8) 已被跳过，minimax-h3-image 自动走聚合通道
+	h3Route, err := ResolveRoute(ctx, cfg, relaydomain.RouteRequest{
+		UserID:       "ent_u_10",
+		Modality:     "image",
+		RawModel:     "cloud:minimax-h3-image",
+		SubmissionID: "sub-pref-h3",
+	})
+	if err != nil {
+		t.Fatalf("ResolveRoute minimax-h3-image failed: %v", err)
+	}
+	if h3Route.ChannelID == "ent_site_8" {
+		t.Fatalf("探活异常的 ent_site_8 不应参与调度，实际=%s", h3Route.ChannelID)
 	}
 }
 

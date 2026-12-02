@@ -2,7 +2,7 @@ import { assistantSkillDescription, assistantSkillTitle } from '@client/shared/s
 import { useI18n } from '@client/shared/i18n';
 import { useState, useRef, useEffect, useMemo, type ChangeEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
-import { Film, Layers, Search, X } from 'lucide-react';
+import { Film, Layers, RefreshCw, Search, X } from 'lucide-react';
 import { usePromptBarBindings } from '@client/shared/prompt-bar/PromptBarProvider';
 import { CreationSkillDetailModal } from '@client/shared/skills/components/CreationSkillDetailModal';
 import { SkillCard } from '@client/shared/skills/components/SkillCard';
@@ -11,23 +11,35 @@ import { CodexAgentSkillSection } from '@client/shared/skills/components/CodexAg
 import { CodexSkillDetailModal } from '@client/shared/skills/components/CodexSkillDetailModal';
 import { loadSkillFavorites, saveSkillFavorites } from '@client/shared/skills/model/skillTypes';
 import { BUILTIN_ASSISTANT_SKILLS, mergeAssistantSkills, type AssistantSkill } from '@shared/domain/assistant/skills';
+import { loraCardToSkillItem } from './preferences/h3LoraCatalog';
+import {
+  LORA_SCALE_PRESETS,
+  LoraDetailModal,
+  LoraFavoriteKey,
+  PromptBarLoraTabPanel,
+  buildLoraCards,
+  usePromptBarLoraState,
+} from './PromptBarLoraTabPanel';
 
 const SKILL_TABS = [
-  { key: 'all', label: 'assets.all' },
-  { key: 'active', label: 'skills.active' },
+  { key: 'all', label: 'sidebar.skills' },
+  { key: 'lora', label: 'skills.lora' },
   { key: 'my', label: 'skills.personal' },
   { key: 'favorite', label: 'skills.favorites' },
 ] as const;
 
-type SkillTabKey = (typeof SKILL_TABS)[number]['key'];
+export type SkillTabKey = (typeof SKILL_TABS)[number]['key'];
 
 interface PromptBarSkillsModalProps {
   isOpen: boolean;
+  initialTab?: SkillTabKey;
+  loraBaseUrl?: string;
   onClose: () => void;
   triggerRef: RefObject<HTMLElement | null>;
   isUp?: boolean;
   onUseSkill: (skill: { id: string; title: string }, initialPromptOverride?: string, referenceImages?: readonly string[]) => void;
   onClearCreationSkill?: () => void;
+  onApplyLora?: (loraAlias: string, scale: number, examplePrompt?: string) => void;
   onAgentCreate: () => void;
   onManualCreate: () => void;
   onUploadFiles: (files: File[]) => void;
@@ -35,9 +47,12 @@ interface PromptBarSkillsModalProps {
 
 export default function PromptBarSkillsModal({
   isOpen,
+  initialTab,
+  loraBaseUrl,
   onClose,
   onUseSkill,
   onClearCreationSkill,
+  onApplyLora,
   onAgentCreate,
   onManualCreate,
   onUploadFiles,
@@ -48,7 +63,7 @@ export default function PromptBarSkillsModal({
   const uploadFileInputRef = useRef<HTMLInputElement>(null);
 
   const [preferredPresentation, setPresentation] = useState<'agent' | 'creation'>('creation');
-  const [selectedTab, setSelectedTab] = useState<SkillTabKey>('all');
+  const [selectedTab, setSelectedTab] = useState<SkillTabKey>(initialTab ?? 'all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSkillId, setSelectedSkillId] = useState<string | null>(null);
   const [showCreateMenu, setShowCreateMenu] = useState(false);
@@ -74,14 +89,26 @@ export default function PromptBarSkillsModal({
     window.setTimeout(() => setToastMsg(null), 2400);
   };
 
+  const loraState = usePromptBarLoraState({
+    isOpen,
+    loraBaseUrl,
+    favorites,
+    setFavorites,
+    saveFavorites: saveSkillFavorites,
+    onApplyLora,
+    onClose,
+    showToast,
+  });
+
   useEffect(() => {
     if (!isOpen) {
       setShowCreateMenu(false);
       setSelectedSkillId(null);
       return;
     }
+    if (initialTab) setSelectedTab(initialTab);
     void promptBar.readState().refreshAssistantSkills().catch(() => {});
-  }, [isOpen, promptBar]);
+  }, [isOpen, initialTab, promptBar]);
 
   useEffect(() => {
     if (!showCreateMenu) return;
@@ -96,7 +123,10 @@ export default function PromptBarSkillsModal({
     if (!isOpen) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        if (selectedSkillId) {
+        if (loraState.detailAlias) {
+          event.stopPropagation();
+          loraState.setDetailAlias(null);
+        } else if (selectedSkillId) {
           event.stopPropagation();
           setSelectedSkillId(null);
         } else onClose();
@@ -104,14 +134,14 @@ export default function PromptBarSkillsModal({
     };
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose, selectedSkillId]);
+  }, [isOpen, onClose, selectedSkillId, loraState.detailAlias, loraState.setDetailAlias]);
 
   if (!isOpen) return null;
 
   const q = searchQuery.trim().toLowerCase();
   const filteredSkills = skills.filter((skill) => {
+    if (selectedTab === 'lora') return false;
     if (skillPresentation(skill) !== presentation) return false;
-    if (selectedTab === 'active' && activeAssistantSkillId !== skill.id) return false;
     if (selectedTab === 'my' && skill.isBuiltin) return false;
     if (selectedTab === 'favorite' && !favorites.has(skill.id) && !favorites.has(`assistant:${skill.id}`) && !skill.isFavorite) {
       return false;
@@ -125,6 +155,12 @@ export default function PromptBarSkillsModal({
       assistantSkillDescription(skill, t).toLowerCase().includes(q) || skill.description.toLowerCase().includes(q)
     );
   });
+
+  const favoriteLoraCards = selectedTab === 'favorite' ? loraState.favoriteCards(searchQuery) : [];
+  const hasFavoriteLoras = favoriteLoraCards.length > 0;
+  const selectedLoraCard = loraState.detailAlias
+    ? buildLoraCards(loraState.options, loraState.activeLora).find((c) => c.alias === loraState.detailAlias) || null
+    : null;
 
   const selectedSkill = selectedSkillId ? skills.find((s) => s.id === selectedSkillId) || null : null;
 
@@ -141,6 +177,7 @@ export default function PromptBarSkillsModal({
 
   const handleToggleActive = (skill: AssistantSkill) => {
     const nextId = activeAssistantSkillId === skill.id ? null : skill.id;
+    if (nextId) promptBar.readState().setQuickGenMode('agent');
     setActiveAssistantSkillId(nextId);
     const title = assistantSkillTitle(skill, t);
     showToast(t(nextId ? 'skills.select' : 'skills.unselect', { title }));
@@ -223,35 +260,20 @@ export default function PromptBarSkillsModal({
 
               {showCreateMenu && (
                 <div className="absolute right-0 top-[calc(100%+10px)] z-50 w-44 rounded-[22px] border border-slate-200/80 bg-white/95 p-2 shadow-[0_16px_40px_rgba(15,23,42,0.12)] backdrop-blur-xl dark:border-white/10 dark:bg-[#22242A]/95 dark:shadow-[0_18px_44px_rgba(0,0,0,0.55)]">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCreateMenu(false);
-                      onClose();
-                      onAgentCreate();
-                    }}
-                    className="flex w-full cursor-pointer items-center rounded-xl px-4 py-2.5 text-left text-[13px] font-medium text-slate-600 transition-colors hover:bg-slate-100/90 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
-                  >
-                    <span>{t('skills.createWithAgent')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => uploadFileInputRef.current?.click()}
-                    className="flex w-full cursor-pointer items-center rounded-xl px-4 py-2.5 text-left text-[13px] font-medium text-slate-600 transition-colors hover:bg-slate-100/90 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
-                  >
-                    <span>{t('skills.upload')}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setShowCreateMenu(false);
-                      onClose();
-                      onManualCreate();
-                    }}
-                    className="flex w-full cursor-pointer items-center rounded-xl px-4 py-2.5 text-left text-[13px] font-medium text-slate-600 transition-colors hover:bg-slate-100/90 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
-                  >
-                    <span>{t('skills.createManually')}</span>
-                  </button>
+                  {([
+                    [t('skills.createWithAgent'), () => { setShowCreateMenu(false); onClose(); onAgentCreate(); }],
+                    [t('skills.upload'), () => uploadFileInputRef.current?.click()],
+                    [t('skills.createManually'), () => { setShowCreateMenu(false); onClose(); onManualCreate(); }],
+                  ] as const).map(([label, handler]) => (
+                    <button
+                      key={label}
+                      type="button"
+                      onClick={handler}
+                      className="flex w-full cursor-pointer items-center rounded-xl px-4 py-2.5 text-left text-[13px] font-medium text-slate-600 transition-colors hover:bg-slate-100/90 hover:text-slate-950 dark:text-slate-300 dark:hover:bg-white/[0.08] dark:hover:text-white"
+                    >
+                      <span>{label}</span>
+                    </button>
+                  ))}
                 </div>
               )}
             </div>
@@ -275,16 +297,58 @@ export default function PromptBarSkillsModal({
                 type="button"
                 aria-pressed={selectedTab === tab.key}
                 onClick={() => setSelectedTab(tab.key)}
-                className={`cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                className={`inline-flex cursor-pointer items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-medium transition-colors ${
                   selectedTab === tab.key
                     ? 'bg-slate-200/90 font-semibold text-slate-900 dark:bg-white/15 dark:text-white'
                     : 'text-slate-500 hover:bg-slate-200/50 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-white/5 dark:hover:text-slate-200'
                 }`}
               >
-                {t(tab.label)}
+                <span>{t(tab.label)}</span>
+                {tab.key === 'lora' && loraState.activeLora && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-blue-500" aria-hidden="true" />
+                )}
               </button>
             ))}
-            {selectedTab === 'active' && presentation === 'creation' && onClearCreationSkill && (
+            {selectedTab === 'lora' ? (
+              <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                <div className="hidden items-center gap-1 rounded-full bg-slate-200/70 p-0.5 sm:flex dark:bg-white/[0.06]">
+                  <span className="pl-2 pr-1 text-[11px] text-slate-500 dark:text-slate-400">强度</span>
+                  {LORA_SCALE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => loraState.setScale(preset)}
+                      className={`cursor-pointer rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors ${
+                        Math.abs(loraState.loraScale - preset) < 0.01
+                          ? 'bg-white text-slate-950 shadow-2xs dark:bg-[#252830] dark:text-white'
+                          : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                      }`}
+                    >
+                      {preset.toFixed(1)}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={loraState.refresh}
+                  disabled={loraState.loading}
+                  aria-label="刷新 LoRA 列表"
+                  title="刷新云端 LoRA 列表"
+                  className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-slate-500 transition hover:bg-slate-200/70 hover:text-slate-800 disabled:opacity-50 dark:text-slate-400 dark:hover:bg-white/10 dark:hover:text-white"
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loraState.loading ? 'animate-spin' : ''}`} />
+                </button>
+                {loraState.activeLora && (
+                  <button
+                    type="button"
+                    onClick={loraState.clear}
+                    className="cursor-pointer rounded-full px-3 py-1.5 text-xs text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-white/10"
+                  >
+                    {t('skills.stopUsing')}
+                  </button>
+                )}
+              </div>
+            ) : presentation === 'creation' && onClearCreationSkill && (
               <button
                 type="button"
                 onClick={() => {
@@ -300,7 +364,21 @@ export default function PromptBarSkillsModal({
         </div>
 
         <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-2 pb-6">
-          {presentation === 'creation' ? (
+          {selectedTab === 'lora' ? (
+            <PromptBarLoraTabPanel
+              options={loraState.options}
+              loading={loraState.loading}
+              warning={loraState.warning}
+              searchQuery={searchQuery}
+              activeLora={loraState.activeLora}
+              favorites={favorites}
+              onRefresh={loraState.refresh}
+              onToggleFavorite={loraState.toggleFavorite}
+              onSelectLora={loraState.select}
+              onClearLora={loraState.clear}
+              onOpenDetail={(alias) => loraState.setDetailAlias(alias)}
+            />
+          ) : presentation === 'creation' ? (
             <div className="grid grid-cols-1 gap-x-5 gap-y-6 sm:grid-cols-2 lg:grid-cols-3">
               {filteredSkills.map((skill) => {
                 const item = librarySkillItem({ kind: 'assistant', content: skill }, t);
@@ -321,7 +399,29 @@ export default function PromptBarSkillsModal({
                   />
                 );
               })}
-              {!filteredSkills.length && <p className="col-span-full py-10 text-center text-xs text-slate-500">{t('skills.noMatchingCreative')}</p>}
+              {favoriteLoraCards.map((card) => (
+                <SkillCard
+                  key={`lora:${card.alias}`}
+                  skill={loraCardToSkillItem(card)}
+                  isActive={loraState.activeLora === card.alias}
+                  isFavorite={favorites.has(LoraFavoriteKey(card.alias))}
+                  onToggleFavorite={() => loraState.toggleFavorite(card.alias)}
+                  onUseSkill={(_, example) => {
+                    if (!example && loraState.activeLora === card.alias) {
+                      loraState.clear();
+                      return;
+                    }
+                    loraState.select(card.alias, example ? card.examplePrompt : undefined);
+                  }}
+                  onDetail={() => loraState.setDetailAlias(card.alias)}
+                  onEdit={() => loraState.setDetailAlias(card.alias)}
+                  onDelete={() => {}}
+                  onFeed={() => {}}
+                />
+              ))}
+              {!filteredSkills.length && !hasFavoriteLoras && (
+                <p className="col-span-full py-10 text-center text-xs text-slate-500">{t('skills.noMatchingCreative')}</p>
+              )}
             </div>
           ) : (
             <CodexAgentSkillSection
@@ -359,6 +459,21 @@ export default function PromptBarSkillsModal({
               await deleteAssistantSkill(skill.id);
               showToast(t('skills.uninstalled'));
             }}
+            showToast={showToast}
+          />
+        )}
+
+        {selectedLoraCard && (
+          <LoraDetailModal
+            card={selectedLoraCard}
+            selected={loraState.activeLora === selectedLoraCard.alias}
+            loraScale={loraState.loraScale}
+            isFavorite={favorites.has(LoraFavoriteKey(selectedLoraCard.alias))}
+            onClose={() => loraState.setDetailAlias(null)}
+            onToggleFavorite={() => loraState.toggleFavorite(selectedLoraCard.alias)}
+            onLoraScaleChange={loraState.setScale}
+            onUse={(examplePrompt) => loraState.select(selectedLoraCard.alias, examplePrompt)}
+            onClear={loraState.clear}
             showToast={showToast}
           />
         )}

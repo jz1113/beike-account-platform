@@ -1,14 +1,11 @@
 package server
 
 import (
-	"bytes"
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"strings"
 	"sync"
 	"time"
@@ -26,6 +23,15 @@ type YuntuBridge struct {
 	runtime        *yuntuembed.Runtime
 	quotaMu        sync.Mutex
 	quotaSnapshots map[int64]quotaSnapshot
+	wbPoolOnce     sync.Once
+	wbPool         *jdWanbangGatewayPool
+}
+
+func (b *YuntuBridge) getWanbangPool() *jdWanbangGatewayPool {
+	b.wbPoolOnce.Do(func() {
+		b.wbPool = newJdWanbangGatewayPool(nil, wanbangDefaultScheme, nil)
+	})
+	return b.wbPool
 }
 
 // NewYuntuBridge 创建挂接在 AIGC Server 上的桥接适配器。
@@ -443,17 +449,19 @@ func (b *YuntuBridge) ListSharedChannels(_ context.Context) ([]yuntuembed.Shared
 			AllowAnyModel:   s.AllowAnyModel,
 			Priority:        s.Priority,
 			Enabled:         s.Enabled,
+			LastCheckStatus: s.LastCheckStatus,
 		})
 	}
 	outModels := make([]yuntuembed.SharedModelCatalogSpec, 0, len(models))
 	for _, m := range models {
 		outModels = append(outModels, yuntuembed.SharedModelCatalogSpec{
-			ModelID:     m.ModelID,
-			DisplayName: m.DisplayName,
-			Modality:    m.Modality,
-			Vendor:      m.Vendor,
-			Enabled:     m.Enabled,
-			PEEnabled:   m.PEEnabled,
+			ModelID:          m.ModelID,
+			DisplayName:      m.DisplayName,
+			Modality:         m.Modality,
+			Vendor:           m.Vendor,
+			Enabled:          m.Enabled,
+			PEEnabled:        m.PEEnabled,
+			PreferredSiteIDs: append([]int64(nil), m.PreferredSiteIDs...),
 		})
 	}
 	return outSites, outModels, nil
@@ -479,150 +487,17 @@ func (b *YuntuBridge) RecordPlatformUsage(_ context.Context, entry yuntuembed.Us
 	)
 }
 
-// CollectEcommerceProduct 通过嵌入式贝壳云图引擎的 `/api/catalog/collect` 执行万邦电商商品采集（优先复用缓存）。
+// CollectEcommerceProduct 通过万邦 5 网关轮询节点池（api-gw / api-1~api-4.onebound.cn）执行京东商品采集与容灾切换。
 func (b *YuntuBridge) CollectEcommerceProduct(
 	ctx context.Context,
-	srcReq *http.Request,
+	_ *http.Request,
 	skuOrURL string,
 	wanbangKey string,
 	wanbangSecret string,
 	forceRefresh bool,
 ) (*model.JdSkuPoolItem, int, error) {
-	if b == nil || b.runtime == nil || b.runtime.Handler == nil {
-		return nil, http.StatusServiceUnavailable, errors.New("云图商品采集运行时未就绪")
+	if b == nil {
+		return nil, http.StatusServiceUnavailable, errors.New("商品采集服务未就绪")
 	}
-	payloadBytes, err := json.Marshal(map[string]any{
-		"url":          strings.TrimSpace(skuOrURL),
-		"platform":     "jd",
-		"forceRefresh": forceRefresh,
-	})
-	if err != nil {
-		return nil, http.StatusBadRequest, err
-	}
-	bridgeCtx := context.WithValue(ctx, internalJdCollectKey{}, true)
-	req := httptest.NewRequest(http.MethodPost, "/api/catalog/collect", bytes.NewReader(payloadBytes)).WithContext(bridgeCtx)
-	req.Header.Set("Content-Type", "application/json")
-	if srcReq != nil {
-		if authHdr := strings.TrimSpace(srcReq.Header.Get("Authorization")); authHdr != "" {
-			req.Header.Set("Authorization", authHdr)
-		}
-		if cookieHdr := strings.TrimSpace(srcReq.Header.Get("Cookie")); cookieHdr != "" {
-			req.Header.Set("Cookie", cookieHdr)
-		}
-	}
-	if strings.TrimSpace(wanbangKey) != "" {
-		req.Header.Set("x-wanbang-key", strings.TrimSpace(wanbangKey))
-	}
-	if strings.TrimSpace(wanbangSecret) != "" {
-		req.Header.Set("x-wanbang-secret", strings.TrimSpace(wanbangSecret))
-	}
-
-	rec := httptest.NewRecorder()
-	b.runtime.Handler.ServeHTTP(rec, req)
-
-	var resp struct {
-		Success bool   `json:"success"`
-		Error   string `json:"error"`
-		APIUsed string `json:"apiUsed"`
-		Product struct {
-			Title        string            `json:"title"`
-			Price        float64           `json:"price"`
-			Category     string            `json:"category"`
-			Brand        string            `json:"brand"`
-			PicURL       string            `json:"picUrl"`
-			CoverImage   string            `json:"coverImage"`
-			MainImages   []string          `json:"mainImages"`
-			DetailImages []string          `json:"detailImages"`
-			SKUImages    []string          `json:"skuImages"`
-			Props        map[string]string `json:"props"`
-			ShopName     string            `json:"shopName"`
-			CurrentSpecs map[string]string `json:"currentSpecs"`
-		} `json:"product"`
-		Images struct {
-			Main     []string                     `json:"main"`
-			Details  []string                     `json:"details"`
-			Skus     []string                     `json:"skus"`
-			Props    map[string]string            `json:"props"`
-			Price    float64                      `json:"price"`
-			Brand    string                       `json:"brand"`
-			ShopName string                       `json:"shopName"`
-			SKUSpecs map[string]map[string]string `json:"skuSpecs"`
-		} `json:"images"`
-	}
-	if decErr := json.Unmarshal(rec.Body.Bytes(), &resp); decErr != nil {
-		return nil, http.StatusBadGateway, fmt.Errorf("解析采集接口响应失败: %w", decErr)
-	}
-	if rec.Code >= 400 || !resp.Success {
-		msg := strings.TrimSpace(resp.Error)
-		if msg == "" {
-			msg = fmt.Sprintf("商品采集失败 (HTTP %d)", rec.Code)
-		}
-		status := rec.Code
-		if status < 400 {
-			status = http.StatusBadGateway
-		}
-		return nil, status, errors.New(msg)
-	}
-
-	mainImgs := resp.Product.MainImages
-	if len(mainImgs) == 0 {
-		mainImgs = resp.Images.Main
-	}
-	skuImgs := resp.Product.SKUImages
-	if len(skuImgs) == 0 {
-		skuImgs = resp.Images.Skus
-	}
-	detailImgs := resp.Product.DetailImages
-	if len(detailImgs) == 0 {
-		detailImgs = resp.Images.Details
-	}
-	props := resp.Product.Props
-	if len(props) == 0 {
-		props = resp.Images.Props
-	}
-	if props == nil {
-		props = map[string]string{}
-	}
-	for k, v := range resp.Product.CurrentSpecs {
-		if strings.TrimSpace(k) != "" && strings.TrimSpace(v) != "" {
-			if _, exists := props[k]; !exists {
-				props[k] = v
-			}
-		}
-	}
-	cover := strings.TrimSpace(resp.Product.CoverImage)
-	if cover == "" {
-		cover = strings.TrimSpace(resp.Product.PicURL)
-	}
-	if cover == "" && len(mainImgs) > 0 {
-		cover = mainImgs[0]
-	}
-	price := resp.Product.Price
-	if price <= 0 {
-		price = resp.Images.Price
-	}
-	brand := strings.TrimSpace(resp.Product.Brand)
-	if brand == "" {
-		brand = strings.TrimSpace(resp.Images.Brand)
-	}
-	shopName := strings.TrimSpace(resp.Product.ShopName)
-	if shopName == "" {
-		shopName = strings.TrimSpace(resp.Images.ShopName)
-	}
-
-	return &model.JdSkuPoolItem{
-		CollectedTitle: strings.TrimSpace(resp.Product.Title),
-		CoverURL:       cover,
-		Price:          price,
-		Brand:          brand,
-		ShopName:       shopName,
-		MainImages:     mainImgs,
-		SkuImages:      skuImgs,
-		DetailImages:   detailImgs,
-		Props:          props,
-		SkuSpecs:       resp.Images.SKUSpecs,
-		CollectStatus:  "success",
-		CollectSource:  strings.TrimSpace(resp.APIUsed),
-		CollectedAt:    time.Now().UnixMilli(),
-	}, http.StatusOK, nil
+	return b.getWanbangPool().CollectJdProduct(ctx, skuOrURL, wanbangKey, wanbangSecret, forceRefresh)
 }

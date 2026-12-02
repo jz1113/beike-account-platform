@@ -204,7 +204,7 @@ func InspectXlsxSheet1Flags(rawBytes []byte, idColName string) (map[int]RowFlags
 	hasSheet1 := false
 	for _, f := range z.File {
 		expanded += f.UncompressedSize64
-		if expanded > 256<<20 || strings.Contains(strings.ToLower(f.Name), "vbaproject") {
+		if expanded > 512<<20 || strings.Contains(strings.ToLower(f.Name), "vbaproject") {
 			return nil, errors.New("文件解压后过大或包含宏")
 		}
 		if strings.HasPrefix(f.Name, "xl/worksheets/") && strings.HasSuffix(f.Name, ".xml") {
@@ -230,7 +230,7 @@ func InspectXlsxSheet1Flags(rawBytes []byte, idColName string) (map[int]RowFlags
 		if openErr != nil {
 			return nil, openErr
 		}
-		dec := xml.NewDecoder(io.LimitReader(rc, 64<<20))
+		dec := xml.NewDecoder(io.LimitReader(rc, 256<<20))
 		for {
 			tok, tokErr := dec.Token()
 			if tokErr == io.EOF {

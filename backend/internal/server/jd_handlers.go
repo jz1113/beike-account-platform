@@ -672,7 +672,7 @@ func (s *Server) handleJdTemplateXlsx(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
 	bizType := r.PathValue("bizType")
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析上传文件失败")
 		return
 	}
@@ -683,7 +683,12 @@ func (s *Server) handleJdImportXlsx(w http.ResponseWriter, r *http.Request) {
 	}
 	defer file.Close()
 
-	xl, err := excelize.OpenReader(file)
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
+		return
+	}
+	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{UnzipSizeLimit: MaxXlsxUnzipBytes})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "读取 Excel 文件失败，请使用标准 .xlsx 模板")
 		return

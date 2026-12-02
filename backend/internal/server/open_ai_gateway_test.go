@@ -176,3 +176,69 @@ func TestOpenTaskOwnership(t *testing.T) {
 	}
 	check(makeAuthToken(t, secret, admin), legacy.TaskID, 200)
 }
+
+func TestHandleProbeAiSitePreservesMiniMaxH3Diagnostic(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "probe_h3.db")
+	st, err := store.New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	const secret = "test-secret-probe-h3-123456"
+	srv := New(st, secret, "")
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			io.WriteString(w, `{"status":"ok","model":"MiniMax-H3-Image","gpu":"NVIDIA RTX PRO 6000"}`)
+		case "/loras":
+			io.WriteString(w, `{"lora_root":"/root/autodl-tmp/loras","active_lora":"","loras":[{"alias":"character_swap","filename":"character_swap.safetensors","size_mb":120,"is_active":false}]}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer upstream.Close()
+
+	siteID, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "MiniMax-H3 自建推理",
+		BaseURL:         upstream.URL,
+		ProtocolMode:    "minimax_h3",
+		SupportedModels: []string{"minimax-h3-image"},
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	admin, err := st.CreateUser(model.User{Username: "probe_h3_admin", Nickname: "管理员", Role: "admin", Status: 1}, "test-password-probe")
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := makeAuthToken(t, secret, admin)
+
+	req := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/tech/ai/sites/%d/probe", siteID), nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("探测接口返回异常状态码 %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var parsed struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Status           string   `json:"status"`
+			Message          string   `json:"message"`
+			DiscoveredModels []string `json:"discoveredModels"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &parsed); err != nil {
+		t.Fatalf("解析探测响应失败: %v", err)
+	}
+	if parsed.Data.Status != "ok" {
+		t.Fatalf("期望 status=ok，实际=%s msg=%s", parsed.Data.Status, parsed.Data.Message)
+	}
+	if !strings.Contains(parsed.Data.Message, "NVIDIA RTX PRO 6000") || !strings.Contains(parsed.Data.Message, "character_swap") {
+		t.Fatalf("期望保留 GPU 与 LoRA 诊断信息，实际 msg=%q", parsed.Data.Message)
+	}
+}

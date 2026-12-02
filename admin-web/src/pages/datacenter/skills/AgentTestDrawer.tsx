@@ -95,7 +95,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
       title={
         <Space>
           <RobotOutlined style={{ color: 'var(--ant-blue-7)' }} />
-          <span>内部小 Agent 自动调用与资产联动测试台</span>
+          <span>内部小 Agent 自动调用与知识库联动测试台</span>
           {runtimeInfo?.llmConfigured ? (
             <Tag color="success">大模型网关已就绪 · {runtimeInfo.llmModel}</Tag>
           ) : (
@@ -113,7 +113,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
           <Alert
             type="info"
             showIcon
-            title="当前「API → 外部模型接入」尚未启用可用的多模态站点，测试台将自动验证 Skill 意图路由匹配、AI 数据库全文检索联动与工具环境状态；配置站点后将自动开启大模型多轮推理。"
+            title="当前「API → 外部模型接入」尚未启用可用的多模态站点，测试台将自动验证 Skill 意图路由匹配、AI 知识库全文检索联动与工具环境状态；配置站点后将自动开启大模型多轮推理。"
           />
         )}
 
@@ -178,7 +178,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
             rows={3}
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
-            placeholder="输入业务任务描述，例如：帮我按京东图文违禁词规范预审这条推广文案，并参考 AI 数据库里的 SOP"
+            placeholder="输入业务任务描述，例如：帮我按京东图文违禁词规范预审这条推广文案，并参考 AI 知识库里的 SOP"
           />
           <Button
             type="primary"
@@ -193,7 +193,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
 
         {!result ? (
           <ProCard variant="outlined" size="small">
-            <Empty description="输入一条业务任务并点击「执行验证」，即可观测 Skill 自动路由、AI 数据库联动与 Tools 调用链" />
+            <Empty description="输入一条业务任务并点击「执行验证」，即可观测 Skill 自动路由、AI 知识库联动与 Tools 调用链" />
           </ProCard>
         ) : (
           <Flex vertical gap={12}>
@@ -206,7 +206,9 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
                 <Flex vertical gap={6}>
                   {result.activatedSkills.map((sk) => (
                     <Space key={sk.skillCode} wrap>
-                      <ThunderboltOutlined style={{ color: 'var(--ant-purple-7)' }} />
+                      <ThunderboltOutlined
+                        style={{ color: 'var(--ant-purple-7)' }}
+                      />
                       <Text strong>{sk.name}</Text>
                       <Text code>{sk.skillCode}</Text>
                       <Tag color="purple">{sk.bizScope}</Tag>
@@ -222,7 +224,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
             <ProCard
               size="small"
               variant="outlined"
-              title={`2. 联动检索的 AI 数据库资产 (${result.referencedMaterials.length})`}
+              title={`2. 联动检索的 AI 知识库 (${result.referencedMaterials.length})`}
             >
               {result.referencedMaterials.length ? (
                 <Flex vertical gap={8}>
@@ -264,7 +266,7 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
                   ))}
                 </Flex>
               ) : (
-                <Text type="secondary">未检索到匹配的 AI 数据库资产</Text>
+                <Text type="secondary">未检索到匹配的 AI 知识库文档</Text>
               )}
             </ProCard>
 
@@ -285,7 +287,12 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
                       <Text type="secondary">输入: {tc.input || '-'}</Text>
                       <Tag>{tc.elapsedMs} ms</Tag>
                     </Space>
-                    <div style={{ paddingLeft: 18, color: 'var(--ant-color-text-secondary)' }}>
+                    <div
+                      style={{
+                        paddingLeft: 18,
+                        color: 'var(--ant-color-text-secondary)',
+                      }}
+                    >
                       {tc.output}
                     </div>
                   </div>

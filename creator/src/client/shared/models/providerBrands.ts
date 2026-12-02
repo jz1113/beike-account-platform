@@ -2,6 +2,7 @@ import comflyLogo from '@client/assets/provider-logos/comfly.png';
 import falLogo from '@client/assets/provider-logos/fal.png';
 import metasoLogo from '@client/assets/provider-logos/metaso.png';
 import moarkLogo from '@client/assets/provider-logos/moark.png';
+import nvidiaLogo from '@client/assets/provider-logos/nvidia.svg';
 import openAILogo from '@client/assets/provider-logos/openai.svg';
 import qwenLogo from '@client/assets/provider-logos/qwen.svg';
 import sandAILogo from '@client/assets/provider-logos/sandai.svg';
@@ -23,6 +24,7 @@ export const providerLogos: ReadonlyArray<{
   { id: 'openai_official', iconType: 'openai', alt: 'OpenAI', aliases: ['OpenAI 官方'], src: openAILogo, hint: /\bopenai\b/ },
   { id: 'qianwen_platform', iconType: 'qwen', alt: 'Qwen', aliases: [QIANWEN_CREATION_NAME], src: qwenLogo, hint: /qianwenai\.com/ },
   { id: 'moark', iconType: 'moark', alt: 'Moark', aliases: ['模力方舟'], src: moarkLogo, hint: /\bmoark\b|模力方舟/ },
+  { id: 'nvidia', iconType: 'nvidia', alt: 'NVIDIA', aliases: ['MiniMax-H3 自建推理', '英伟达'], src: nvidiaLogo, hint: /\bnvidia\b|seetacloud\.com|autodl\.(?:pro|com)|minimax-h3\s*自建/i },
   { id: 'mita', iconType: 'mita', alt: 'MetaSo', aliases: ['秘塔海螺 H3'], src: metasoLogo, hint: /\bmetaso\b|秘塔/ },
   { id: 'sandai', iconType: 'sandai', alt: 'Sand AI', src: sandAILogo, hint: /\bsand\s*ai\b|\bsand\.ai\b/, padded: true },
 ];

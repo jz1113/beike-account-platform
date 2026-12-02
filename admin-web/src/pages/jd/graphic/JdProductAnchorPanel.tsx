@@ -23,7 +23,9 @@ import {
 import React from 'react';
 import { buildJdImageUrl } from '@/services/manage/jd';
 import type { JdContentItem, JdSkuPoolItem } from '@/services/manage/types';
+import { mergeCollectedImages } from './JdGraphicSplitView';
 import { detectSopSpecialHints, getJdQualityMeta } from './jdGraphicSopRules';
+import { JD_IMAGE_FALLBACK_DATA_URI, JdThumb } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -80,10 +82,7 @@ export const JdProductAnchorPanel: React.FC<JdProductAnchorPanelProps> = ({
     specialHints.unshift(sku.forbiddenRisk);
   }
 
-  const refImages = [
-    ...(sku?.mainImages || []),
-    ...(sku?.skuImages || []),
-  ].slice(0, 8);
+  const refImages = mergeCollectedImages(sku).slice(0, 8);
   const propEntries = Object.entries(sku?.props || {}).slice(0, 14);
 
   return (
@@ -256,28 +255,14 @@ export const JdProductAnchorPanel: React.FC<JdProductAnchorPanelProps> = ({
                       gap={8}
                       style={{ minWidth: 0, flex: 1 }}
                     >
-                      <div
-                        style={{
-                          width: 32,
-                          height: 42,
-                          borderRadius: 4,
-                          overflow: 'hidden',
-                          background: '#e2e8f0',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {thumb && (
-                          <img
-                            src={thumb}
-                            alt={sib.title}
-                            style={{
-                              width: '100%',
-                              height: '100%',
-                              objectFit: 'cover',
-                            }}
-                          />
-                        )}
-                      </div>
+                      <JdThumb
+                        src={thumb}
+                        width={32}
+                        height={42}
+                        borderRadius={4}
+                        bordered={false}
+                        style={{ background: '#e2e8f0' }}
+                      />
                       <div style={{ minWidth: 0, flex: 1 }}>
                         <div
                           style={{
@@ -331,11 +316,12 @@ export const JdProductAnchorPanel: React.FC<JdProductAnchorPanelProps> = ({
                 gap: 6,
               }}
             >
-              {refImages.map((rawUrl, idx) => (
+              {refImages.map((rawUrl) => (
                 <Image
                   key={rawUrl}
                   src={buildJdImageUrl(rawUrl)}
-                  alt={`商详参考图${idx + 1}`}
+                  alt=""
+                  fallback={JD_IMAGE_FALLBACK_DATA_URI}
                   style={{
                     width: '100%',
                     aspectRatio: '1 / 1',

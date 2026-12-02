@@ -269,7 +269,7 @@ func cellAt(row []string, idx int) string {
 // 供应商 10 列（或已发布自定义列）Excel 批量授权登记上传（不接收/留存私信截图）
 func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Request) {
 	_, actorOrgID, _, actorName, global := s.currentActor(r)
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析上传表单失败")
 		return
 	}
@@ -302,12 +302,12 @@ func (s *Server) handleQuarkImportSupplier(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer file.Close()
-	rawBytes, rErr := io.ReadAll(io.LimitReader(file, 32<<20))
-	if rErr != nil {
-		writeErr(w, http.StatusBadRequest, "读取上传文件失败")
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
 		return
 	}
-	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
+	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: MaxXlsxUnzipBytes})
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "无法读取 Excel 工作簿")
 		return
@@ -491,7 +491,7 @@ func decodeCSVOrXlsxRows(filename string, rawBytes []byte) ([]struct {
 		}{sheet: "CSV", rows: rows})
 		return allSheetRows, nil
 	}
-	xl, xlErr := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
+	xl, xlErr := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: MaxXlsxUnzipBytes})
 	if xlErr != nil {
 		return nil, fmt.Errorf("无法打开 Excel 工作簿")
 	}
@@ -511,7 +511,7 @@ func decodeCSVOrXlsxRows(filename string, rawBytes []byte) ([]struct {
 // 官方客户授权表 12 列上传（支持 .xlsx 及 UTF-8 / GB18030 .csv；同文件按最新 SubmitAt 择优 + 250 行分段事务同步；支持 ?async=1 后台进度查询）
 func (s *Server) handleQuarkImportCustomer(w http.ResponseWriter, r *http.Request) {
 	_, _, _, actorName, _ := s.currentActor(r)
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析上传文件失败")
 		return
 	}
@@ -521,9 +521,9 @@ func (s *Server) handleQuarkImportCustomer(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	defer file.Close()
-	rawBytes, err := io.ReadAll(io.LimitReader(file, 64<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取文件失败")
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
 		return
 	}
 

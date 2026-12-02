@@ -13,6 +13,7 @@ import (
 	"beike.local/cloud/src/backend/internal/auth"
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/gateway"
+	"beike.local/cloud/src/backend/internal/platform/network"
 )
 
 type channelHTTPClient = http.Client
@@ -162,6 +163,9 @@ func verifyChannelBinding(ctx context.Context, store relayStore, cfg config.Conf
 	}
 
 	start := time.Now()
+	if (effectiveProto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL)) && !cfg.Production() {
+		client = network.LoopbackOrSafeClient(true)
+	}
 	probeErr := runModalProbe(ctx, client, baseURL, apiKey, effectiveProto, b)
 	latencyMs := int(time.Since(start).Milliseconds())
 	b, err = store.recordBindingProbeOutcome(ctx, b, latencyMs, probeErr)
@@ -229,6 +233,12 @@ func verifyChannelBindingsBatch(ctx context.Context, store relayStore, cfg confi
 		var probeErr error
 		if proto == "sandai" || gateway.IsSandAIBase(baseURL) {
 			probeErr = runModalProbe(ctx, client, baseURL, apiKey, proto, b)
+		} else if proto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL) {
+			probeClient := client
+			if !cfg.Production() {
+				probeClient = network.LoopbackOrSafeClient(true)
+			}
+			probeErr = runModalProbe(ctx, probeClient, baseURL, apiKey, proto, b)
 		} else {
 			probeErr = verifyCatalogBinding(ctx, client, baseURL, apiKey, proto, b, catalogs)
 		}
@@ -320,6 +330,13 @@ func runModalProbe(ctx context.Context, client *http.Client, baseURL, apiKey, pr
 			return errors.New("Sand AI 视频渠道仅支持 MAGI-2")
 		}
 		_, err := gateway.ProbeSandAICredential(probeCtx, client, baseURL, apiKey)
+		return err
+	}
+	if proto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL) {
+		if b.Modality != "image" || gateway.MiniMaxH3ImageWireModel(b.UpstreamModelID) == "" {
+			return errors.New("MiniMax-H3 自建推理渠道仅支持 minimax-h3-image")
+		}
+		_, err := gateway.ProbeH3SelfHostHealth(gateway.WithModelHTTP(probeCtx, client), baseURL, apiKey)
 		return err
 	}
 

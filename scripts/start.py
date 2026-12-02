@@ -24,6 +24,12 @@ CREATOR_PORT = 5173
 
 def build_env() -> dict:
     env = os.environ.copy()
+    # 剔除沙箱注入的临时代理变量，避免本地拉起的前后端子进程走坏掉的 57777 代理访问国内 CDN
+    for k in list(env.keys()):
+        if k.upper() in {"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"}:
+            val = env[k].lower()
+            if "127.0.0.1:57777" in val or "localhost:57777" in val:
+                env.pop(k, None)
     home = str(pathlib.Path.home())
     extra_paths = [
         os.path.join(home, ".local", "bin"),

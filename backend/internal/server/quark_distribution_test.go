@@ -242,3 +242,39 @@ func TestDistributionWorkbook5000RowsCompactResponse(t *testing.T) {
 	}
 	t.Logf("本机两张工作表合计 5000 行，上传处理含解析、匹配与批次提交耗时 %s，HTTP 回包 %d 字节", elapsed, res.Body.Len())
 }
+
+func TestDistributionWorkbookPlatformIdHeaderCompat(t *testing.T) {
+	srv, st, secret := setupTestServer(t)
+	admin, err := st.GetUserByID(1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := makeAuthToken(t, secret, admin)
+
+	headers := slices.Clone(distributionTestHeaders)
+	headers[6] = "平台Id"
+
+	xl := excelize.NewFile()
+	defer xl.Close()
+	sh := xl.GetSheetName(0)
+	if err := xl.SetSheetRow(sh, "A1", &headers); err != nil {
+		t.Fatal(err)
+	}
+	row := []string{"1", "抖音", "正常", "锋途", "https://www.douyin.com/user/MS4wLjABAAAAcompat", "正常", "51ZD7", "B", "10000", "20", "审核通过", "未重复", "2026-12-01 10:00:00", "已上传", "", ""}
+	if err := xl.SetSheetRow(sh, "A2", &row); err != nil {
+		t.Fatal(err)
+	}
+	buf, err := xl.WriteToBuffer()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res := distributionUploadTest(t, srv.Handler(), token, "match", buf.Bytes(), map[string]string{"autoConfirm": "true", "requestKey": "compat-plat-id"})
+	var out distributionPreviewTest
+	if err := json.Unmarshal(res.Body.Bytes(), &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.Data.Batch == nil || out.Data.Batch.Total != 1 || out.Data.Summary.ApprovedRows != 1 {
+		t.Fatalf("第 7 列为 平台Id 的工作簿应正常匹配并导入，实际=%+v", out.Data)
+	}
+}

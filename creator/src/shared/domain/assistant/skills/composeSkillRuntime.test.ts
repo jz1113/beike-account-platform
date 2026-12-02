@@ -130,22 +130,28 @@ describe('composeSkillCatalog', () => {
 });
 
 describe('内置创作技能', () => {
-  it('仅发布人物三视图，按原始指令和参考文件运行', () => {
-    expect(BUILTIN_ASSISTANT_SKILLS.map(item => item.id)).toEqual(['beike-character-three-view']);
-    const [item] = BUILTIN_ASSISTANT_SKILLS;
-    const parsed = parseSkillFileContent(item.markdownDoc!, 'SKILL.md').skill;
-    expect(parsed.meta?.kind).toBe('creation');
-    expect(parsed.prompt).toBe(item.prompt);
-    expect(item.source?.kind).toBe('local');
-    expect(item.source?.files['SKILL.md']).toMatch(/^[a-f0-9]{64}$/);
+  it('发布人物三视图与物品多视图，按原始指令和参考文件运行', () => {
+    expect(BUILTIN_ASSISTANT_SKILLS.map(item => item.id)).toEqual([
+      'beike-character-three-view',
+      'beike-item-multiview',
+    ]);
+    for (const item of BUILTIN_ASSISTANT_SKILLS) {
+      const parsed = parseSkillFileContent(item.markdownDoc!, 'SKILL.md').skill;
+      expect(parsed.meta?.kind).toBe('creation');
+      expect(parsed.prompt).toBe(item.prompt);
+      expect(item.source?.kind).toBe('local');
+      expect(item.source?.files['SKILL.md']).toMatch(/^[a-f0-9]{64}$/);
+      const runtime = composeSkillRuntime(item)!;
+      expect(runtime.systemPrompt).toContain(item.prompt);
+      expect(runtime.systemPrompt.length).toBeLessThanOrEqual(12000);
+      expect(runtime.allowedTools).toContain('read_skill_file');
+      expect(runtime.allowedTools).not.toContain('trigger_generate_batch');
+      expect(runtime.allowedTools?.every(name => OPENAI_TOOLS.some(tool => tool.function.name === name))).toBe(true);
+    }
     expect(composeSkillCatalog(BUILTIN_ASSISTANT_SKILLS)).toEqual([]);
-    const runtime = composeSkillRuntime(item)!;
-    expect(runtime.systemPrompt).toContain(item.prompt);
-    expect(runtime.systemPrompt.length).toBeLessThanOrEqual(12000);
-    expect(runtime.allowedTools).toContain('read_skill_file');
-    expect(runtime.allowedTools).not.toContain('trigger_generate_batch');
-    expect(runtime.allowedTools?.every(name => OPENAI_TOOLS.some(tool => tool.function.name === name))).toBe(true);
-    expect(collectSkillResources(item).map(file => file.path)).toContain('references/style-profiles.md');
+    const [charSkill, itemSkill] = BUILTIN_ASSISTANT_SKILLS;
+    expect(collectSkillResources(charSkill).map(file => file.path)).toContain('references/style-profiles.md');
+    expect(collectSkillResources(itemSkill).map(file => file.path)).toContain('references/category-profiles.md');
   });
 });
 

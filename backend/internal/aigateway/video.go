@@ -49,15 +49,17 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 		return nil, errors.New("请指定视频模型名称")
 	}
 	var aliases []string
+	var modelPreferredSiteIDs []int64
 	if modelMeta != nil {
 		aliases = modelMeta.Aliases
+		modelPreferredSiteIDs = modelMeta.PreferredSiteIDs
 	}
 
 	sites, err := st.ListAiProviderSites(true)
 	if err != nil {
 		return nil, err
 	}
-	candidates := MatchSitesForModel(sites, canonical, aliases, req.SiteID)
+	candidates := MatchSitesForModelWithPrefs(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs)
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("未找到支持视频模型「%s」的已启用站点，请先配置对应中国站或聚合站 Key", canonical)
 	}

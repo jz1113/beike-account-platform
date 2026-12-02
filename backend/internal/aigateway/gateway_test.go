@@ -291,3 +291,66 @@ func TestSanitizeAPIKeyAndDefaultFourSites(t *testing.T) {
 		t.Fatalf("默认同步应严格只有 4 个默认地址，实际=%d (%+v)", len(sites), sites)
 	}
 }
+
+func TestModelPreferredSitesAndMiniMaxH3DefaultDisabled(t *testing.T) {
+	st := openTestStore(t)
+	t.Setenv("MINIMAX_H3_BASE_URL", "")
+	t.Setenv("HOME", t.TempDir())
+
+	if err := EnsureMiniMaxH3DefaultSite(st); err != nil {
+		t.Fatalf("EnsureMiniMaxH3DefaultSite failed: %v", err)
+	}
+	allSites, err := st.ListAiProviderSites(false)
+	if err != nil {
+		t.Fatalf("ListAiProviderSites failed: %v", err)
+	}
+	if len(allSites) != 1 || allSites[0].Enabled {
+		t.Fatalf("未显式配置 MINIMAX_H3_BASE_URL 时默认隧道站点应为停用状态，实际=%+v", allSites)
+	}
+
+	// 验证模型级 PreferredSiteIDs 与健康状态排序、单次 reqPreferredSiteID 保留回退站点
+	sites := []model.AiProviderSite{
+		{ID: 1, Name: "Comfly", BaseURL: "https://ai.comfly.org", APIKey: "k1", ProtocolMode: "openai_relay", AllowAnyModel: true, Priority: 100, Enabled: true, LastCheckStatus: "ok"},
+		{ID: 2, Name: "Soon Studio", BaseURL: "https://api.soonstudio.ai", APIKey: "k2", ProtocolMode: "openai_relay", AllowAnyModel: true, Priority: 90, Enabled: true, LastCheckStatus: "ok"},
+		{ID: 3, Name: "OpenAI", BaseURL: "https://api.openai.com", APIKey: "k3", ProtocolMode: "auto", AllowAnyModel: true, Priority: 85, Enabled: true, LastCheckStatus: "ok"},
+		{ID: 4, Name: "Broken Relay", BaseURL: "https://broken.example.com", APIKey: "k4", ProtocolMode: "openai_relay", AllowAnyModel: true, Priority: 200, Enabled: true, LastCheckStatus: "error"},
+	}
+
+	// 1. 模型指定 OpenAI(3) -> Soon Studio(2)，Broken Relay(4) 权重虽高但探活异常应排最后
+	matched := MatchSitesForModelWithPrefs(sites, "gpt-image-2", nil, 0, []int64{3, 2})
+	if len(matched) != 4 || matched[0].ID != 3 || matched[1].ID != 2 || matched[2].ID != 1 || matched[3].ID != 4 {
+		t.Fatalf("模型级优先顺位或健康降权不符合预期: %+v", []int64{matched[0].ID, matched[1].ID, matched[2].ID, matched[3].ID})
+	}
+
+	// 2. 单次指定 Soon Studio(2) 时应排首位，且保留后续回退候选
+	reqMatched := MatchSitesForModelWithPrefs(sites, "gpt-image-2", nil, 2, []int64{3})
+	if len(reqMatched) != 4 || reqMatched[0].ID != 2 || reqMatched[1].ID != 3 {
+		t.Fatalf("单次指定站点应排首位并保留故障回退候选: %+v", reqMatched)
+	}
+
+	// 3. 验证 SaveAiModel 持久化 PreferredSiteIDs 并在清空时移除
+	if err := EnsureBuiltinCatalog(st); err != nil {
+		t.Fatalf("EnsureBuiltinCatalog failed: %v", err)
+	}
+	models, err := st.ListAiModels()
+	if err != nil || len(models) == 0 {
+		t.Fatalf("ListAiModels failed: %v", err)
+	}
+	target := models[0]
+	target.PreferredSiteIDs = []int64{3, 1}
+	target.PreferredSiteID = 3
+	if _, err := st.SaveAiModel(target); err != nil {
+		t.Fatalf("SaveAiModel with preferredSiteIds failed: %v", err)
+	}
+	reloaded, err := st.GetAiModelByID(target.ID)
+	if err != nil || reloaded == nil || len(reloaded.PreferredSiteIDs) != 2 || reloaded.PreferredSiteIDs[0] != 3 || reloaded.PreferredSiteIDs[1] != 1 {
+		t.Fatalf("PreferredSiteIDs 未正确持久化: %+v err=%v", reloaded, err)
+	}
+	if err := EnsureBuiltinCatalog(st); err != nil {
+		t.Fatalf("EnsureBuiltinCatalog second pass failed: %v", err)
+	}
+	afterSync, _ := st.GetAiModelByID(target.ID)
+	if afterSync == nil || len(afterSync.PreferredSiteIDs) != 2 || afterSync.PreferredSiteIDs[0] != 3 {
+		t.Fatalf("EnsureBuiltinCatalog 不应覆盖已配置的 PreferredSiteIDs: %+v", afterSync)
+	}
+}

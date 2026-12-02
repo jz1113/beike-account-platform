@@ -25,6 +25,7 @@ import {
 import React, { useEffect, useMemo, useState } from 'react';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type { JdSkuPoolItem } from '@/services/manage/types';
+import { JD_IMAGE_FALLBACK_DATA_URI } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -297,7 +298,8 @@ export const JdManualCollectModal: React.FC<JdManualCollectModalProps> = ({
                     <Image
                       key={u}
                       src={buildJdImageUrl(u)}
-                      alt={sku.skuName || sku.skuId}
+                      alt=""
+                      fallback={JD_IMAGE_FALLBACK_DATA_URI}
                       width={40}
                       height={40}
                       style={{ borderRadius: 6, objectFit: 'cover' }}

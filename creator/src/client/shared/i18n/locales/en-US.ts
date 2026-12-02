@@ -192,6 +192,7 @@ export const enUS: TranslationSchema = {
   skills: {
     builtin: {
       characterThreeView: { title: "Character Turnaround", description: "Create a fixed 16:9 1×4 character sheet with full-body front, side, back views and a facial close-up from images or text." },
+      itemMultiview: { title: "Item Multiview Sheet", description: "Organize 1–10 product angle and detail photos into a fixed 16:9 clean three-view and macro texture board." },
     },
     studio: skillStudio,
     detail: {
@@ -248,6 +249,7 @@ export const enUS: TranslationSchema = {
       marketing: "Marketing and advertising",
       analysis: "Media analysis",
       character: "Character design",
+      product: "Product sheet",
     },
     fileManager: {
       close: "Close skill file manager",
@@ -276,6 +278,7 @@ export const enUS: TranslationSchema = {
     personal: 'Personal',
     favorites: 'Favorites',
     active: 'Selected for this chat',
+    lora: 'LoRA',
     scene: 'Filter by use case',
     allScenes: 'All use cases',
     assistantScene: 'Assistant creation',

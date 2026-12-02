@@ -1,6 +1,7 @@
 import { t as currentTranslation } from '@client/shared/i18n';
 import { skillDisplayDescription } from '@shared/domain/assistant/skills/skillDisplay';
 import threeView from '@client/assets/skill-examples/character-three-view.jpg';
+import itemMultiview from '@client/assets/skill-examples/item-multiview.jpg';
 import type { AssistantSkill } from '@shared/domain/assistant/skills/types';
 import type { TranslationKey, Translator } from '@client/shared/i18n/types';
 
@@ -16,6 +17,10 @@ export const BUILTIN_SKILL_PREVIEWS: Record<string, {
   'beike-character-three-view': {
     cover: threeView, fit: 'contain',
     example: { referenceImages: [threeView], prompt: '保留参考图中的同一成年男性：黑发高束、灰黑色层叠布衣、黑色靴子，背负圆形编织斗笠。按写实影视角色定妆摄影质感生成固定 16:9 横版、1×4 等宽四格纯白无缝底设定板，从左到右依次为正面全身、左侧90°全身、背面180°全身与正面头肩脸部特写，头顶与鞋底留安全边距。给一条含负面提示词的可执行完整图片提示词。' },
+  },
+  'beike-item-multiview': {
+    cover: itemMultiview, fit: 'contain',
+    example: { referenceImages: [itemMultiview], prompt: '基于参考图中的黄黑条纹珊瑚绒小蜜蜂宠物马甲，剥离杂乱背景与模特，还原饱满自然的 3D 隐形支撑净身立体单品；生成固定 16:9 横版纯白底（#FFFFFF）商业多视图展板（全图所有标题与短标签统一使用不加粗常规细宋体并直接排印在纯白背景上，严禁灰色胶囊底框）：上区 58% 为「服装三视图」（正面、侧面、背面），下区 42% 左组「饰品细节」（触角细节、翅膀细节、领口包边）配右组「面料纹理」（翅膀连接、面料纹理）圆角微距框。给一条含负面提示词的可执行完整图片提示词。' },
   },
 };
 
@@ -56,6 +61,7 @@ const skillCategoryKeys = new Map<string, TranslationKey>([
   ['营销广告', 'skills.cards.marketing'],
   ['素材分析', 'skills.cards.analysis'],
   ['人物设定', 'skills.cards.character'],
+  ['商品设定', 'skills.cards.product'],
   ['通用', 'skills.studio.library.general'],
   ['📱 手机数码 / 电脑办公', 'skills.studio.workshop.categories.digital_3c'],
   ['💎 珠宝首饰', 'skills.studio.workshop.categories.jewelry_luxury'],
@@ -65,13 +71,23 @@ const skillCategoryKeys = new Map<string, TranslationKey>([
 ]);
 
 export function assistantSkillTitle(skill: AssistantSkill, t: Translator = currentTranslation): string {
-  return skill.isBuiltin && skill.id === 'beike-character-three-view'
-    ? t('skills.builtin.characterThreeView.title') : skill.displayName || skill.name;
+  if (skill.isBuiltin && skill.id === 'beike-character-three-view') {
+    return t('skills.builtin.characterThreeView.title');
+  }
+  if (skill.isBuiltin && skill.id === 'beike-item-multiview') {
+    return t('skills.builtin.itemMultiview.title');
+  }
+  return skill.displayName || skill.name;
 }
 
 export function assistantSkillDescription(skill: AssistantSkill, t: Translator = currentTranslation): string {
-  return skill.isBuiltin && skill.id === 'beike-character-three-view'
-    ? t('skills.builtin.characterThreeView.description') : skillDisplayDescription(skill);
+  if (skill.isBuiltin && skill.id === 'beike-character-three-view') {
+    return t('skills.builtin.characterThreeView.description');
+  }
+  if (skill.isBuiltin && skill.id === 'beike-item-multiview') {
+    return t('skills.builtin.itemMultiview.description');
+  }
+  return skillDisplayDescription(skill);
 }
 
 export function skillCategoryLabel(category: string, t: Translator): string {

@@ -86,14 +86,18 @@ func ResolveRoute(ctx context.Context, cfg config.Config, req relaydomain.RouteR
 
 	if !usePlatform {
 		if !hasBYOK {
-			msg := "未配置算力接入凭证。请前往「设置 → API 接入」输入专属平台 Key 或配置您的自有 API Key。"
-			if req.RelayMode == "byok_only" {
-				msg = "当前选择了自有接入渠道，但尚未配置对应的自有 API Key，请前往「设置」补充或切换至「云图」渠道。"
-			}
-			return relaydomain.ResolvedRoute{}, &RouteError{
-				Status:        http.StatusBadRequest,
-				Message:       msg,
-				MissingConfig: "apiKey",
+			if !cfg.Production() && gateway.IsMiniMaxH3SelfHostBase(req.CustomBaseURL) {
+				rawKey = "none"
+			} else {
+				msg := "未配置算力接入凭证。请前往「设置 → API 接入」输入专属平台 Key 或配置您的自有 API Key。"
+				if req.RelayMode == "byok_only" {
+					msg = "当前选择了自有接入渠道，但尚未配置对应的自有 API Key，请前往「设置」补充或切换至「云图」渠道。"
+				}
+				return relaydomain.ResolvedRoute{}, &RouteError{
+					Status:        http.StatusBadRequest,
+					Message:       msg,
+					MissingConfig: "apiKey",
+				}
 			}
 		}
 		base, err := validateBYOKBaseURL(cfg, canonical, req.CustomBaseURL, req.AllowInsecure)

@@ -278,6 +278,8 @@ export async function submitSingleGenerationTask(
         ...(t.imageQuality && imageQuality ? { imageQuality } : {}),
         ...(t.imageBackground && imageCaps.supportsTransparentBackground ? { imageBackground: t.imageBackground } : {}),
         ...(inferenceStrength ? { inferenceStrength } : {}),
+        ...(t.lora && imageCaps.supportsLora ? { lora: t.lora, loraScale: t.loraScale ?? 1.0 } : {}),
+        ...(typeof t.seed === 'number' ? { seed: t.seed } : {}),
         referenceImageUrl: primaryRefUrl,
         useReferenceImage: t.useReferenceImage ?? Boolean(primaryRefUrl || combinedImages.length),
         source: 'home',

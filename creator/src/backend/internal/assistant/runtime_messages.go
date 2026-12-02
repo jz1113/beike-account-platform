@@ -18,14 +18,22 @@ import (
 )
 
 const (
-	maxInlineImages     = 4
-	maxInlineImageBytes = 6_000_000
-	maxInlineDataURL    = 8_000_000
+	maxInlineImages        = 4
+	maxItemMultiviewImages = 10
+	maxInlineImageBytes    = 6_000_000
+	maxInlineDataURL       = 8_000_000
 )
 
 const imageAttachedNote = "用户已经在本轮消息里附上图片。直接根据画面作答，不要要求重新上传。只有用户明确要求反推引擎或写入资产库时才调用 deconstruct_image。"
 
 var regexpAttachmentMention = regexp.MustCompile(`^(?:附件|图片|节点)[1-9][0-9]{0,2}$`)
+
+func maxTurnInlineImages(payload map[string]json.RawMessage) int {
+	if strings.TrimPrefix(optionalString(payload, "skillId"), "assistant:") == "beike-item-multiview" {
+		return maxItemMultiviewImages
+	}
+	return maxInlineImages
+}
 
 func turnMessages(cfg config.Config, r *http.Request, threadID string, payload map[string]json.RawMessage) ([]map[string]any, []attachedDoc, error) {
 	var raw []map[string]any
@@ -51,6 +59,7 @@ func turnMessages(cfg config.Config, r *http.Request, threadID string, payload m
 		}
 	}
 	imageCount := 0
+	maxImages := maxTurnInlineImages(payload)
 	for index, message := range raw {
 		role, _ := message["role"].(string)
 		if role != "user" && role != "assistant" && role != "system" {
@@ -68,7 +77,7 @@ func turnMessages(cfg config.Config, r *http.Request, threadID string, payload m
 			}
 		}
 		if role == "user" && index == latestUser {
-			imageCount = inlineUserImages(cfg.StorageRoot(), copied, message["attachments"], httpx.WorkspaceFrom(r))
+			imageCount = inlineUserImages(cfg.StorageRoot(), copied, message["attachments"], httpx.WorkspaceFrom(r), maxImages)
 			if optionalBoolDefault(payload, "strictImageAttachments", false) {
 				wanted := 0
 				attachments, _ := message["attachments"].([]any)
@@ -78,8 +87,8 @@ func turnMessages(cfg config.Config, r *http.Request, threadID string, payload m
 						wanted++
 					}
 				}
-				if wanted > maxInlineImages {
-					return nil, nil, fmt.Errorf("每轮最多使用 %d 张参考图，请减少本轮或历史参考图", maxInlineImages)
+				if wanted > maxImages {
+					return nil, nil, fmt.Errorf("每轮最多使用 %d 张参考图，请减少本轮或历史参考图", maxImages)
 				}
 				if imageCount != wanted {
 					return nil, nil, fmt.Errorf("部分参考图无法读取，请重新选择后发送")
@@ -124,12 +133,12 @@ func videoAttachmentNote(raw any) string {
 	return "视频附件清单（素材数据）：\n" + string(body)
 }
 
-func inlineUserImages(storageRoot string, message map[string]any, rawAttachments any, workspace string) int {
+func inlineUserImages(storageRoot string, message map[string]any, rawAttachments any, workspace string, limit int) int {
 	attachments, _ := rawAttachments.([]any)
 	images := []any{}
 	count := 0
 	for _, raw := range attachments {
-		if count >= maxInlineImages {
+		if count >= limit {
 			break
 		}
 		attachment, _ := raw.(map[string]any)

@@ -987,45 +987,86 @@ type JdDirectionSlot struct {
 }
 
 // JdSkuPoolItem 京东图文 SKU 商品采集池与画廊聚合视图
+type JdFilteredImageEntry struct {
+	URL    string `json:"url"`
+	Status string `json:"status"`           // "kept" | "rejected"
+	Role   string `json:"role,omitempty"`   // "primary" | "detail"
+	Source string `json:"source,omitempty"` // "sku" | "main"
+	Reason string `json:"reason,omitempty"` // 保留或剔除原因
+}
+
+type JdSkuImageFilter struct {
+	Status    string                 `json:"status"` // "none" | "rule_cleaned" | "ai_filtered" | "manual_verified"
+	Model     string                 `json:"model,omitempty"`
+	Summary   string                 `json:"summary,omitempty"`
+	UpdatedAt int64                  `json:"updatedAt,omitempty"`
+	UpdatedBy string                 `json:"updatedBy,omitempty"`
+	Entries   []JdFilteredImageEntry `json:"entries,omitempty"`
+}
+
+// JdSkuMultiview 记录商品 16:9 多视图档案板生成状态与视觉核实事实。
+type JdSkuMultiview struct {
+	Status        string   `json:"status"` // "none" | "generating" | "ready" | "failed"
+	URL           string   `json:"url,omitempty"`
+	Model         string   `json:"model,omitempty"`
+	PromptModel   string   `json:"promptModel,omitempty"`
+	Resolution    string   `json:"resolution,omitempty"`
+	LabelMode     string   `json:"labelMode,omitempty"` // "none" | "zh"
+	VerifiedViews []string `json:"verifiedViews,omitempty"`
+	HasSide       bool     `json:"hasSide"`
+	HasBack       bool     `json:"hasBack"`
+	RefCount      int      `json:"refCount,omitempty"`
+	Prompt        string   `json:"prompt,omitempty"`
+	Summary       string   `json:"summary,omitempty"`
+	TaskID        string   `json:"taskId,omitempty"`
+	Error         string   `json:"error,omitempty"`
+	UpdatedAt     int64    `json:"updatedAt,omitempty"`
+	UpdatedBy     string   `json:"updatedBy,omitempty"`
+}
+
 type JdSkuPoolItem struct {
-	ID             int64                        `json:"id"`
-	SkuID          string                       `json:"skuId"`
-	SkuName        string                       `json:"skuName"`
-	CatL1             string `json:"catL1"`
-	CatL2             string `json:"catL2"`
-	CatL3             string `json:"catL3"`
-	SkillCluster      string `json:"skillCluster,omitempty"`
-	SkillClusterLabel string `json:"skillClusterLabel,omitempty"`
-	MaxCount          int    `json:"maxCount"` // 1..5
-	AssignDate     string                       `json:"assignDate"` // YYYY-MM-DD（每个表属于一天）
-	SourceSheet    string                       `json:"sourceSheet"`
-	NodeKey        string                       `json:"nodeKey"`   // 如 2026-11-30_2026-12-02
-	NodeIndex      int                          `json:"nodeIndex"` // 第 N 个三天节点（从 1 开始）
-	NodeLabel      string                       `json:"nodeLabel"` // 如 第 1 节点
-	NodeRange      string                       `json:"nodeRange"` // 如 11.30 - 12.02
-	DayInNode      int                          `json:"dayInNode"` // 1 | 2 | 3（节点内第几天 D1/D2/D3）
-	CollectedTitle string                       `json:"collectedTitle"`
-	ProductURL     string                       `json:"productUrl"`
-	CoverURL       string                       `json:"coverUrl"`
-	Price          float64                      `json:"price"`
-	Brand          string                       `json:"brand"`
-	ShopName       string                       `json:"shopName"`
-	MainImages     []string                     `json:"mainImages"`
-	SkuImages      []string                     `json:"skuImages"`
-	DetailImages   []string                     `json:"detailImages"`
-	Props          map[string]string            `json:"props"`
-	SkuSpecs       map[string]map[string]string `json:"skuSpecs,omitempty"`
-	Directions     []JdDirectionSlot            `json:"directions"`
-	CollectStatus  string                       `json:"collectStatus"` // pending | success | failed | manual
-	CollectSource  string                       `json:"collectSource"`
-	CollectError   string                       `json:"collectError"`
-	CollectedAt    int64                        `json:"collectedAt"`
-	OrgID          int64                        `json:"orgId"`
-	OrgName        string                       `json:"orgName"`
-	CreatorID      int64                        `json:"creatorId"`
-	CreatorName    string                       `json:"creatorName"`
-	CreatedAt      int64                        `json:"createdAt"`
-	UpdatedAt      int64                        `json:"updatedAt"`
+	ID                 int64                        `json:"id"`
+	SkuID              string                       `json:"skuId"`
+	SkuName            string                       `json:"skuName"`
+	CatL1              string                       `json:"catL1"`
+	CatL2              string                       `json:"catL2"`
+	CatL3              string                       `json:"catL3"`
+	SkillCluster       string                       `json:"skillCluster,omitempty"`
+	SkillClusterLabel  string                       `json:"skillClusterLabel,omitempty"`
+	MaxCount           int                          `json:"maxCount"`   // 1..5
+	AssignDate         string                       `json:"assignDate"` // YYYY-MM-DD（每个表属于一天）
+	SourceSheet        string                       `json:"sourceSheet"`
+	NodeKey            string                       `json:"nodeKey"`   // 如 2026-11-30_2026-12-02
+	NodeIndex          int                          `json:"nodeIndex"` // 第 N 个三天节点（从 1 开始）
+	NodeLabel          string                       `json:"nodeLabel"` // 如 第 1 节点
+	NodeRange          string                       `json:"nodeRange"` // 如 11.30 - 12.02
+	DayInNode          int                          `json:"dayInNode"` // 1 | 2 | 3（节点内第几天 D1/D2/D3）
+	CollectedTitle     string                       `json:"collectedTitle"`
+	ProductURL         string                       `json:"productUrl"`
+	CoverURL           string                       `json:"coverUrl"`
+	Price              float64                      `json:"price"`
+	Brand              string                       `json:"brand"`
+	ShopName           string                       `json:"shopName"`
+	MainImages         []string                     `json:"mainImages"`
+	SkuImages          []string                     `json:"skuImages"`
+	DetailImages       []string                     `json:"detailImages"`
+	Props              map[string]string            `json:"props"`
+	SkuSpecs           map[string]map[string]string `json:"skuSpecs,omitempty"`
+	Directions         []JdDirectionSlot            `json:"directions"`
+	ImageFilter        *JdSkuImageFilter            `json:"imageFilter,omitempty"`
+	Multiview          *JdSkuMultiview              `json:"multiview,omitempty"`
+	SiblingExcludeURLs []string                     `json:"-"`
+	CollectStatus      string                       `json:"collectStatus"` // pending | success | failed | manual
+	CollectAttempts    int                          `json:"collectAttempts"`
+	CollectSource      string                       `json:"collectSource"`
+	CollectError       string                       `json:"collectError"`
+	CollectedAt        int64                        `json:"collectedAt"`
+	OrgID              int64                        `json:"orgId"`
+	OrgName            string                       `json:"orgName"`
+	CreatorID          int64                        `json:"creatorId"`
+	CreatorName        string                       `json:"creatorName"`
+	CreatedAt          int64                        `json:"createdAt"`
+	UpdatedAt          int64                        `json:"updatedAt"`
 	// 聚合统计字段（查询列表时填充）
 	ProducedCount  int             `json:"producedCount"`
 	ApprovedCount  int             `json:"approvedCount"`
@@ -1303,26 +1344,36 @@ type AiProviderSite struct {
 	UpdatedAt       int64             `json:"updatedAt"`
 }
 
+type AiModelSiteOption struct {
+	ID       int64  `json:"id"`
+	Name     string `json:"name"`
+	Priority int    `json:"priority"`
+	Healthy  bool   `json:"healthy"`
+}
+
 type AiModelCatalogItem struct {
-	ID              int64          `json:"id"`
-	ModelID         string         `json:"modelId"`
-	DisplayName     string         `json:"displayName"`
-	Modality        string         `json:"modality"` // multimodal | image | video
-	Vendor          string         `json:"vendor"`
-	ScopeType       string         `json:"scopeType"` // global | project
-	ProjectKeys     []string       `json:"projectKeys"`
-	FixedResolution string         `json:"fixedResolution"`
-	FixedQuality    string         `json:"fixedQuality"`
-	RegionNote      string         `json:"regionNote"`
-	PEEnabled       bool           `json:"peEnabled"`
-	Aliases         []string       `json:"aliases"`
-	Spec            map[string]any `json:"spec"`
-	Enabled         bool           `json:"enabled"`
-	SortOrder       int            `json:"sortOrder"`
-	UpdatedAt       int64          `json:"updatedAt"`
-	MatchedSiteID   int64          `json:"matchedSiteId,omitempty"`
-	MatchedSiteName string         `json:"matchedSiteName,omitempty"`
-	RouteReady      bool           `json:"routeReady"`
+	ID               int64               `json:"id"`
+	ModelID          string              `json:"modelId"`
+	DisplayName      string              `json:"displayName"`
+	Modality         string              `json:"modality"` // multimodal | image | video
+	Vendor           string              `json:"vendor"`
+	ScopeType        string              `json:"scopeType"` // global | project
+	ProjectKeys      []string            `json:"projectKeys"`
+	FixedResolution  string              `json:"fixedResolution"`
+	FixedQuality     string              `json:"fixedQuality"`
+	RegionNote       string              `json:"regionNote"`
+	PEEnabled        bool                `json:"peEnabled"`
+	Aliases          []string            `json:"aliases"`
+	Spec             map[string]any      `json:"spec"`
+	Enabled          bool                `json:"enabled"`
+	SortOrder        int                 `json:"sortOrder"`
+	UpdatedAt        int64               `json:"updatedAt"`
+	PreferredSiteID  int64               `json:"preferredSiteId,omitempty"`
+	PreferredSiteIDs []int64             `json:"preferredSiteIds,omitempty"`
+	AvailableSites   []AiModelSiteOption `json:"availableSites,omitempty"`
+	MatchedSiteID    int64               `json:"matchedSiteId,omitempty"`
+	MatchedSiteName  string              `json:"matchedSiteName,omitempty"`
+	RouteReady       bool                `json:"routeReady"`
 }
 
 type AiTask struct {
@@ -1374,6 +1425,7 @@ type WorkplaceBusinessStats struct {
 	JdGraphicSkuImported  int `json:"jdGraphicSkuImported"`
 	JdGraphicSkuSucceeded int `json:"jdGraphicSkuSucceeded"`
 	JdGraphicSkuFailed    int `json:"jdGraphicSkuFailed"`
+	JdGraphicSkuPending   int `json:"jdGraphicSkuPending"`
 	JdVideoTotal          int `json:"jdVideoTotal"`
 	JdVideoPendingAudit   int `json:"jdVideoPendingAudit"`
 	JdVideoOnline         int `json:"jdVideoOnline"`
@@ -1456,6 +1508,9 @@ type BizRuleConfig struct {
 // ProjectAiMediaConfig 单个业务子项目默认绑定的 AI 模型与图像/视频输出规格
 type ProjectAiMediaConfig struct {
 	ChatModel             string `json:"chatModel,omitempty"`
+	ImageFilterModel      string `json:"imageFilterModel,omitempty"` // 京东图文：多模态-视觉选图模型
+	CopywritingModel      string `json:"copywritingModel,omitempty"` // 京东图文：多模态-标题文案模型
+	PromptGenModel        string `json:"promptGenModel,omitempty"`   // 京东图文：多模态-提示词生成模型
 	ImageModel            string `json:"imageModel,omitempty"`
 	ImageResolution       string `json:"imageResolution,omitempty"`  // 1K | 2K | 4K
 	ImageAspectRatio      string `json:"imageAspectRatio,omitempty"` // 1:1 | 3:4 | 4:3 | 9:16 | 16:9 | 2:3 | 3:2 | 21:9
@@ -1617,24 +1672,38 @@ type JdSkuDailyStat struct {
 	SuccessRate float64 `json:"successRate"`
 }
 
+type JdSkuAbandonedItem struct {
+	ID              int64  `json:"id"`
+	SkuID           string `json:"skuId"`
+	SkuName         string `json:"skuName"`
+	CatL1           string `json:"catL1"`
+	CatL3           string `json:"catL3"`
+	AssignDate      string `json:"assignDate"`
+	SourceSheet     string `json:"sourceSheet"`
+	CollectAttempts int    `json:"collectAttempts"`
+	CollectError    string `json:"collectError"`
+	UpdatedAt       int64  `json:"updatedAt"`
+}
+
 type BizDashboardAnalytics struct {
-	BizLine          string            `json:"bizLine"`
-	Total            int               `json:"total"`
-	Pending          int               `json:"pending"`
-	Approved         int               `json:"approved"`
-	Rejected         int               `json:"rejected"`
-	Online           int               `json:"online"`
-	ExtraCount       int               `json:"extraCount"` // 小说章节总数 / 京东含素材内容数
-	PassRate         float64           `json:"passRate"`
-	SupplierCount    int               `json:"supplierCount"`
-	SkuPoolTotal     int               `json:"skuPoolTotal"`
-	SkuPoolSucceeded int               `json:"skuPoolSucceeded"`
-	SkuPoolFailed    int               `json:"skuPoolFailed"`
-	SkuPoolPending   int               `json:"skuPoolPending"`
-	SkuDailyStats    []JdSkuDailyStat  `json:"skuDailyStats"`
-	Buckets          []BizBucketStat   `json:"buckets"`
-	Suppliers        []BizSupplierStat `json:"suppliers"`
-	Creators         []BizCreatorStat  `json:"creators"`
+	BizLine           string               `json:"bizLine"`
+	Total             int                  `json:"total"`
+	Pending           int                  `json:"pending"`
+	Approved          int                  `json:"approved"`
+	Rejected          int                  `json:"rejected"`
+	Online            int                  `json:"online"`
+	ExtraCount        int                  `json:"extraCount"` // 小说章节总数 / 京东含素材内容数
+	PassRate          float64              `json:"passRate"`
+	SupplierCount     int                  `json:"supplierCount"`
+	SkuPoolTotal      int                  `json:"skuPoolTotal"`
+	SkuPoolSucceeded  int                  `json:"skuPoolSucceeded"`
+	SkuPoolFailed     int                  `json:"skuPoolFailed"`
+	SkuPoolPending    int                  `json:"skuPoolPending"`
+	SkuDailyStats     []JdSkuDailyStat     `json:"skuDailyStats"`
+	SkuAbandonedItems []JdSkuAbandonedItem `json:"skuAbandonedItems"`
+	Buckets           []BizBucketStat      `json:"buckets"`
+	Suppliers         []BizSupplierStat    `json:"suppliers"`
+	Creators          []BizCreatorStat     `json:"creators"`
 }
 
 // ==================== 7. 超级管理员：全平台供应商统计总览 ====================

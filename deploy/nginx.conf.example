@@ -42,7 +42,7 @@ server {
     ssl_session_timeout 1d;
 
     # 允许上传创作素材、Excel、CSV 及媒体压缩包
-    client_max_body_size 128m;
+    client_max_body_size 136m;
 
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options SAMEORIGIN always;

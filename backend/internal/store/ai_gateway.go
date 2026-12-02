@@ -83,6 +83,38 @@ func MaskAPIKey(raw string) string {
 	return string(runes[:4]) + "••••••••" + string(runes[len(runes)-4:])
 }
 
+// isKeyOptionalSite 判断站点是否属于免 API Key 直连的自建 MiniMax-H3-Image 服务
+func isKeyOptionalSite(protocolMode, baseURL string) bool {
+	mode := strings.ToLower(strings.TrimSpace(protocolMode))
+	if mode == "minimax_h3" || mode == "minimax-h3-selfhost" {
+		return true
+	}
+	if mode != "" && mode != "auto" {
+		return false
+	}
+	u, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if u.Port() == "6006" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+		return true
+	}
+	return strings.HasSuffix(host, ".seetacloud.com") || host == "seetacloud.com"
+}
+
+// sanitizeSiteKey 清洗站点密钥，并剔除免密自建服务误粘贴的 http(s):// 接口地址
+func sanitizeSiteKey(protocolMode, baseURL, raw string) string {
+	clean := SanitizeAPIKey(raw)
+	if clean != "" && isKeyOptionalSite(protocolMode, baseURL) {
+		low := strings.ToLower(clean)
+		if strings.HasPrefix(low, "http://") || strings.HasPrefix(low, "https://") {
+			return ""
+		}
+	}
+	return clean
+}
+
 const aiSiteCols = `id, name, base_url, api_key, protocol_mode, region, supported_models_json, model_mapping_json, allow_any_model, priority, enabled, source, last_check_status, last_check_msg, last_check_at, remark, updated_at`
 
 func scanAiSite(scanner interface{ Scan(dest ...any) error }) (model.AiProviderSite, error) {
@@ -99,7 +131,7 @@ func scanAiSite(scanner interface{ Scan(dest ...any) error }) (model.AiProviderS
 	}
 	s.AllowAnyModel = allowAny == 1
 	s.Enabled = enabled == 1
-	s.APIKey = SanitizeAPIKey(s.APIKey)
+	s.APIKey = sanitizeSiteKey(s.ProtocolMode, s.BaseURL, s.APIKey)
 	s.HasAPIKey = s.APIKey != ""
 	s.APIKeyMasked = MaskAPIKey(s.APIKey)
 	_ = json.Unmarshal([]byte(modelsJSON), &s.SupportedModels)
@@ -201,12 +233,16 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 		if err := tx.QueryRow(query, site.ID).Scan(&previousURL, &previousKey); err != nil {
 			return 0, err
 		}
-		apiKey := SanitizeAPIKey(site.APIKey)
-		if apiKey == "" && SanitizeAPIKey(previousKey) != "" {
+		apiKey := sanitizeSiteKey(site.ProtocolMode, site.BaseURL, site.APIKey)
+		prevClean := sanitizeSiteKey(site.ProtocolMode, previousURL, previousKey)
+		if apiKey == "" && prevClean != "" {
 			if previousURL != site.BaseURL && (providerOrigin(previousURL) == "" || providerOrigin(previousURL) != providerOrigin(site.BaseURL)) {
-				return 0, errors.New("变更渠道来源时请重新填写该站点的 API Key")
+				if !isKeyOptionalSite(site.ProtocolMode, site.BaseURL) {
+					return 0, errors.New("变更渠道来源时请重新填写该站点的 API Key")
+				}
+			} else {
+				apiKey = prevClean
 			}
-			apiKey = SanitizeAPIKey(previousKey)
 		}
 		_, err = tx.Exec(`
 			UPDATE ai_provider_sites
@@ -223,7 +259,7 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 		}
 		return site.ID, tx.Commit()
 	}
-	cleanKey := SanitizeAPIKey(site.APIKey)
+	cleanKey := sanitizeSiteKey(site.ProtocolMode, site.BaseURL, site.APIKey)
 	return s.db.InsertReturningID(`
 		INSERT INTO ai_provider_sites (
 			name, base_url, api_key, protocol_mode, region,
@@ -238,7 +274,7 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 
 // CleanupLegacyAiSites 原地自愈历史同步遗留的渠道名称尾巴与 JSON 数组方括号密钥
 func (s *Store) CleanupLegacyAiSites() error {
-	rows, err := s.db.Query(`SELECT id, name, base_url, api_key FROM ai_provider_sites`)
+	rows, err := s.db.Query(`SELECT id, name, base_url, api_key, protocol_mode FROM ai_provider_sites`)
 	if err != nil {
 		return err
 	}
@@ -251,12 +287,12 @@ func (s *Store) CleanupLegacyAiSites() error {
 	var fixes []legacyFix
 	for rows.Next() {
 		var id int64
-		var name, baseURL, rawKey string
-		if rows.Scan(&id, &name, &baseURL, &rawKey) != nil {
+		var name, baseURL, rawKey, protocolMode string
+		if rows.Scan(&id, &name, &baseURL, &rawKey, &protocolMode) != nil {
 			continue
 		}
 		cleanName := NormalizeDefaultSiteName(name, baseURL)
-		cleanKey := SanitizeAPIKey(rawKey)
+		cleanKey := sanitizeSiteKey(protocolMode, baseURL, rawKey)
 		if cleanName != name || cleanKey != rawKey {
 			fixes = append(fixes, legacyFix{id: id, name: cleanName, apiKey: cleanKey, originalURL: baseURL, originalName: name, originalKey: rawKey})
 		}
@@ -335,7 +371,70 @@ func scanAiModel(scanner interface{ Scan(dest ...any) error }) (model.AiModelCat
 	if m.Spec == nil {
 		m.Spec = map[string]any{}
 	}
+	m.PreferredSiteIDs = extractPreferredSiteIDs(m.Spec)
+	if len(m.PreferredSiteIDs) > 0 {
+		m.PreferredSiteID = m.PreferredSiteIDs[0]
+	}
 	return m, nil
+}
+
+func normalizePreferredSiteIDs(ids []int64, single int64) []int64 {
+	seen := map[int64]bool{}
+	out := make([]int64, 0, len(ids)+1)
+	for _, id := range ids {
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 && single > 0 {
+		out = append(out, single)
+	}
+	return out
+}
+
+func extractPreferredSiteIDs(spec map[string]any) []int64 {
+	if len(spec) == 0 {
+		return nil
+	}
+	seen := map[int64]bool{}
+	out := []int64{}
+	appendID := func(v any) {
+		var id int64
+		switch n := v.(type) {
+		case int64:
+			id = n
+		case int:
+			id = int64(n)
+		case float64:
+			id = int64(n)
+		}
+		if id > 0 && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if rawList, ok := spec["preferredSiteIds"]; ok {
+		switch arr := rawList.(type) {
+		case []int64:
+			for _, v := range arr {
+				appendID(v)
+			}
+		case []any:
+			for _, v := range arr {
+				appendID(v)
+			}
+		}
+	}
+	if len(out) == 0 {
+		if rawSingle, ok := spec["preferredSiteId"]; ok {
+			appendID(rawSingle)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func (s *Store) ListAiModels() ([]model.AiModelCatalogItem, error) {
@@ -380,6 +479,16 @@ func (s *Store) SaveAiModel(m model.AiModelCatalogItem) (int64, error) {
 	}
 	if m.Spec == nil {
 		m.Spec = map[string]any{}
+	}
+	if m.PreferredSiteIDs != nil || m.PreferredSiteID > 0 {
+		prefs := normalizePreferredSiteIDs(m.PreferredSiteIDs, m.PreferredSiteID)
+		if len(prefs) > 0 {
+			m.Spec["preferredSiteIds"] = prefs
+			m.Spec["preferredSiteId"] = prefs[0]
+		} else {
+			delete(m.Spec, "preferredSiteIds")
+			delete(m.Spec, "preferredSiteId")
+		}
 	}
 	aliasesB, _ := json.Marshal(m.Aliases)
 	specB, _ := json.Marshal(m.Spec)

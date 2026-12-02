@@ -85,7 +85,18 @@ func completionBody(model string, messages []map[string]any, tools []map[string]
 	} else {
 		payload["max_tokens"] = tokens
 	}
-	if effort != "" && effort != "auto" && effort != "none" && modelSupportsReasoning(model) {
+	lowerModel := strings.ToLower(strings.TrimSpace(model))
+	if strings.HasPrefix(lowerModel, "glm-5") {
+		if effort == "low" || effort == "none" || (lowerModel == "glm-5.3-flash" && (effort == "" || effort == "auto")) {
+			payload["thinking"] = map[string]any{"type": "disabled"}
+			if effort != "none" {
+				payload["reasoning_effort"] = "low"
+			}
+		} else if effort == "medium" || effort == "high" || effort == "xhigh" || effort == "max" {
+			payload["reasoning_effort"] = wireReasoningEffort(model, effort)
+			payload["thinking"] = map[string]any{"type": "enabled"}
+		}
+	} else if effort != "" && effort != "auto" && effort != "none" && modelSupportsReasoning(model) {
 		payload["reasoning_effort"] = wireReasoningEffort(model, effort)
 		if model == "deepseek-v4-flash" || model == "deepseek-v4.1-flash" {
 			payload["thinking"] = map[string]any{"type": "enabled"}
@@ -141,6 +152,11 @@ func wireReasoningEffort(model, effort string) string {
 		return "high"
 	case (id == "gpt-5.4-mini" || strings.HasPrefix(id, "grok-4")) && effort == "max":
 		return "xhigh"
+	case strings.HasPrefix(id, "glm-5"):
+		if effort == "low" || effort == "medium" {
+			return effort
+		}
+		return "high"
 	default:
 		return effort
 	}
@@ -157,15 +173,15 @@ func modelSupportsReasoning(model string) bool {
 	if strings.Contains(id, "reason") || strings.Contains(id, "thinking") {
 		return true
 	}
-	if strings.HasPrefix(id, "gpt-5") || strings.HasPrefix(id, "gpt-6") || strings.Contains(id, "grok-4") || strings.Contains(id, "gemini-4") || strings.Contains(id, "gemini-3") || strings.Contains(id, "gemini-2.5") || strings.Contains(id, "qwen3.8") || strings.Contains(id, "kimi-k3") || strings.Contains(id, "deepseek") {
+	if strings.HasPrefix(id, "gpt-5") || strings.HasPrefix(id, "gpt-6") || strings.HasPrefix(id, "glm-5") || strings.Contains(id, "grok-4") || strings.Contains(id, "gemini-4") || strings.Contains(id, "gemini-3") || strings.Contains(id, "gemini-2.5") || strings.Contains(id, "qwen3.8") || strings.Contains(id, "kimi-k3") || strings.Contains(id, "deepseek") {
 		return true
 	}
 	return false
 }
 
 func preserveReasoning(model string) bool {
-	switch model {
-	case "qwen3.8-max", "kimi-k3", "deepseek-v4-flash", "deepseek-v4.1-flash":
+	switch strings.ToLower(strings.TrimSpace(model)) {
+	case "qwen3.8-max", "kimi-k3", "kimi-k3.1-pro", "deepseek-v4-flash", "deepseek-v4.1-flash", "deepseek-v4.1-flash-1017", "glm-5.3-flash", "glm-5.3":
 		return true
 	default:
 		return gateway.IsDeepSeekOfficialModel(model)

@@ -1,17 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp, Sparkles, X } from 'lucide-react';
 import { AssistantSkillIcon } from '@client/shared/icons/assistant/AssistantIcons';
+import { getModelCredentials } from '@client/shared/api/gatewayClient';
 import { PromptBarAtMenu } from './PromptBarAtMenu';
 import { agentTriggerModelName, menuLabelForModel, PromptBarModelPickerModal } from './PromptBarModelPickerModal';
 import { PromptBarReasoningPill } from './PromptBarReasoningPill';
 import { PromptBarParamsPill } from './PromptBarParamsPill';
 import { PromptBarSkillSlots } from './PromptBarSkillSlots';
-import PromptBarSkillsModal from './PromptBarSkillsModal';
+import PromptBarSkillsModal, { type SkillTabKey } from './PromptBarSkillsModal';
+import { formatH3LoraChipLabel, isMiniMaxH3SelfHostUrl } from './preferences/h3LoraCatalog';
+import {
+  loadPromptPreferences,
+  promptPreferencesChanged,
+  savePromptPreferences,
+  type PromptComposerPreferences,
+} from '../promptBarPreferencesTypes';
 import { PromptBarSkillCreatorHost, usePromptBarSkillCreator } from './PromptBarSkillCreator';
 import { usePromptBarBindings } from '@client/shared/prompt-bar/PromptBarProvider';
 import { useI18n } from '@client/shared/i18n';
 import { ModelIcon } from '@client/shared/ui/ModelIcons';
 import { CUSTOM_PICKER_CHANNEL, isPlatformCloudRoute, isPlatformPickerProvider } from '@shared/domain/models/platformRelayCatalog';
+import { isPlatformEnterpriseMode } from '@client/shared/models/platformCatalog';
 import { hasPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
 import { matchesStoredModel, usePreferenceModels } from '../hooks/usePromptBarWorkflowModels';
 import { DEFAULT_MULTIMODAL_MODEL_ID, modelRouteLabel } from '@shared/domain/models/modelCatalog';
@@ -86,6 +95,8 @@ export const PromptBarControlsRow = React.memo(function PromptBarControlsRow(pro
 
   const [isAtHovered, setIsAtHovered] = useState(false);
   const [showSkillsModal, setShowSkillsModal] = useState(false);
+  const [skillsInitialTab, setSkillsInitialTab] = useState<SkillTabKey>('all');
+  const [prefs, setPrefs] = useState<PromptComposerPreferences>(() => loadPromptPreferences());
   const [showModelPicker, setShowModelPicker] = useState(false);
   const [pillMenuOpen, setPillMenuOpen] = useState(false);
   const [skillSettingsOpen, setSkillSettingsOpen] = useState(false);
@@ -145,7 +156,38 @@ export const PromptBarControlsRow = React.memo(function PromptBarControlsRow(pro
 
   const localMenuOpen = showSkillsModal || skillCreator.overlayOpen || showModelPicker || pillMenuOpen || skillSettingsOpen;
   useEffect(() => { onDropdownOpenChange?.(localMenuOpen); return () => onDropdownOpenChange?.(false); }, [localMenuOpen, onDropdownOpenChange]);
+  useEffect(() => {
+    const sync = () => setPrefs(loadPromptPreferences());
+    window.addEventListener(promptPreferencesChanged, sync);
+    return () => window.removeEventListener(promptPreferencesChanged, sync);
+  }, []);
   const menuOpen = anyDropdownOpen || localMenuOpen || media.showAtMenu;
+  const activeLora = prefs.image.lora?.trim() || '';
+  const activeLoraScale = prefs.image.loraScale ?? 1.0;
+  const showActiveLoraChip = !isAgent && !isVideo && !isAudio && /h3-image/i.test(modelSourceId || selectedModelId) && Boolean(activeLora);
+  const h3Routes = imageModels.filter((m) => /h3-image/i.test(m.upstreamId || m.id));
+  const h3Route = h3Routes.find((m) => isPlatformCloudRoute(m.id))
+    || h3Routes.find((m) => isMiniMaxH3SelfHostUrl(getModelCredentials(m.id).baseUrl))
+    || h3Routes[0];
+  const candidateLoraBase = getModelCredentials(h3Route?.id || selectedModelId).baseUrl;
+  const loraBaseUrl = isMiniMaxH3SelfHostUrl(candidateLoraBase) ? candidateLoraBase : undefined;
+
+  const handleApplyLora = (alias: string, scale: number, examplePrompt?: string) => {
+    const nextPrefs: PromptComposerPreferences = {
+      ...loadPromptPreferences(),
+      image: { ...loadPromptPreferences().image, lora: alias, loraScale: scale },
+    };
+    savePromptPreferences(nextPrefs);
+    if (quickGenMode !== 'image') handleModeSwitch('image');
+    if (h3Route && quickModel !== h3Route.id) setQuickModel(h3Route.id);
+    if (examplePrompt) promptBar.readState().setQuickPrompt(examplePrompt);
+    richInputRef.current?.focus();
+  };
+
+  const handleClearLora = () => {
+    const current = loadPromptPreferences();
+    savePromptPreferences({ ...current, image: { ...current.image, lora: undefined } });
+  };
 
   return (
     <div className={`relative mt-auto flex select-none flex-wrap items-center gap-1.5 pt-1 sm:gap-2 sm:pt-1.5 ${menuOpen ? 'z-40' : 'z-10'}`}>
@@ -161,11 +203,14 @@ export const PromptBarControlsRow = React.memo(function PromptBarControlsRow(pro
         />
 
         {quickGenMode !== 'collect' && (
-          <div className="relative">
+          <div className="relative flex items-center gap-1.5">
             <button
               ref={skillsButtonRef}
               type="button"
-              onClick={() => setShowSkillsModal(!showSkillsModal)}
+              onClick={() => {
+                setSkillsInitialTab('all');
+                setShowSkillsModal(!showSkillsModal);
+              }}
               className={`${flatTriggerClass(showSkillsModal)} h-8.5 sm:h-9 shrink-0`}
               title={t('promptBar.selectSkills')}
             >
@@ -173,13 +218,41 @@ export const PromptBarControlsRow = React.memo(function PromptBarControlsRow(pro
               <span>{t('sidebar.skills')}</span>
               <ChevronDown className="h-3.5 w-3.5 shrink-0" />
             </button>
+            {showActiveLoraChip && (
+              <div className="inline-flex h-7 items-center gap-1 rounded-full bg-blue-500/10 pl-2 pr-1 text-[12px] font-medium text-blue-600 dark:bg-blue-500/20 dark:text-blue-300">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSkillsInitialTab('lora');
+                    setShowSkillsModal(true);
+                  }}
+                  className="inline-flex cursor-pointer items-center gap-1 hover:opacity-80"
+                  title="点击切换 LoRA"
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span className="max-w-[128px] truncate">LoRA · {formatH3LoraChipLabel(activeLora, activeLoraScale)}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleClearLora}
+                  aria-label="取消使用 LoRA"
+                  title="切回原版底模"
+                  className="flex h-4 w-4 cursor-pointer items-center justify-center rounded-full hover:bg-blue-500/20"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            )}
             <PromptBarSkillsModal
               isOpen={showSkillsModal}
+              initialTab={skillsInitialTab}
+              loraBaseUrl={loraBaseUrl}
               onClose={() => setShowSkillsModal(false)}
               triggerRef={skillsButtonRef}
               isUp={isUp}
               onUseSkill={skillCreator.useSkill}
               onClearCreationSkill={onClearCreationSkill}
+              onApplyLora={handleApplyLora}
               onAgentCreate={skillCreator.openAgentCreate}
               onManualCreate={skillCreator.openManualCreate}
               onUploadFiles={skillCreator.uploadFiles}
@@ -262,6 +335,7 @@ export const PromptBarControlsRow = React.memo(function PromptBarControlsRow(pro
             )}
             <span className="min-w-0 text-left leading-tight [overflow-wrap:anywhere]">{isAgent && modelSourceId ? agentModelName : modelDisplayName}</span>
             {hasPlatformRelayCatalog()
+              && !isPlatformEnterpriseMode()
               && Boolean(selectedModelId)
               && !isPlatformCloudRoute(selectedModelId)
               && !isPlatformPickerProvider(selected?.provider) && (

@@ -30,6 +30,7 @@ import {
 import { formatAgentAttachmentNote, snapshotAgentDocuments } from './agentAttachments';
 import { loadPromptPreferences } from './promptBarPreferencesTypes';
 import { modalityPickerSelections, upstreamModalityModelId, type ModalityStorageKind } from '@client/shared/models/modalityPreferences';
+import { stripSkillPromptDirectives } from '@client/shared/skills/model/creationSkillFlows';
 
 function resolvedModel(kind: ModalityStorageKind, selection: string) {
   const trimmed = selection.trim();
@@ -127,7 +128,7 @@ export function buildPromptBarGenerationTasks(
   if (quickGenMode === 'audio') {
     const batchTimestamp = Date.now();
     const batchId = createGenerationAttemptId('audio-batch');
-    const cleaned = quickPrompt.trim();
+    const cleaned = stripSkillPromptDirectives(quickPrompt).trim();
     const title = cleaned.slice(0, 25) || '智能语音合成';
     const audio = resolvedModel('voice', input.quickAudioModel || '');
     const audioPreferences = loadPromptPreferences().audio;
@@ -192,7 +193,7 @@ export function buildPromptBarGenerationTasks(
     };
   }
 
-  let finalPrompt = quickPrompt.trim();
+  let finalPrompt = stripSkillPromptDirectives(quickPrompt).trim();
   if (effectiveImages.length > 0) {
     const orderedMentionNames = buildOrderedMentionNames(effectiveImages, input.allSubjects);
     finalPrompt = quickGenMode === 'video'
@@ -214,6 +215,7 @@ export function buildPromptBarGenerationTasks(
   const refImg = effectiveImages[0] || undefined;
   const imageCredentials = quickGenMode === 'image' ? getModelCredentials(quickModel) : undefined;
   const imageCaps = imageCapabilities(upstreamModalityModelId('image', quickModel), imageCredentials?.protocol, imageCredentials?.baseUrl);
+  const imagePrefs = quickGenMode === 'image' ? loadPromptPreferences().image : undefined;
   const tasksToCreate: GenerationTask[] = [];
 
   const visual = resolvedModel(quickGenMode === 'video' ? 'video' : 'image', quickGenMode === 'video' ? quickVideoModel : quickModel);
@@ -234,8 +236,9 @@ export function buildPromptBarGenerationTasks(
       ...(visual.modelRouteKey ? { modelRouteKey: visual.modelRouteKey } : {}),
       size: quickGenMode === 'video' ? quickVideoAspectId : sizeStr,
       quality: quickGenMode === 'video' ? quickVideoResolution : quickQuality,
-      imageQuality: quickGenMode === 'image' ? resolveImageGenerationQuality(input.imageQuality ?? loadPromptPreferences().image.quality, imageCaps) : undefined,
-      inferenceStrength: quickGenMode === 'image' ? resolveImageInferenceStrength(loadPromptPreferences().image.inferenceStrength, imageCaps) : undefined,
+      imageQuality: quickGenMode === 'image' ? resolveImageGenerationQuality(input.imageQuality ?? imagePrefs?.quality, imageCaps) : undefined,
+      inferenceStrength: quickGenMode === 'image' ? resolveImageInferenceStrength(imagePrefs?.inferenceStrength, imageCaps) : undefined,
+      ...(quickGenMode === 'image' && imageCaps.supportsLora && imagePrefs?.lora ? { lora: imagePrefs.lora, loraScale: imagePrefs.loraScale ?? 1.0 } : {}),
       videoDuration: quickGenMode === 'video' ? quickVideoDuration : undefined,
       videoResolution: quickGenMode === 'video' ? quickVideoResolution : undefined,
       videoRefMode,

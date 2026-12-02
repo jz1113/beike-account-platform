@@ -65,16 +65,18 @@ type SharedChannelSpec struct {
 	AllowAnyModel   bool
 	Priority        int
 	Enabled         bool
+	LastCheckStatus string
 }
 
 // SharedModelCatalogSpec 描述共享模型目录项
 type SharedModelCatalogSpec struct {
-	ModelID     string
-	DisplayName string
-	Modality    string
-	Vendor      string
-	Enabled     bool
-	PEEnabled   bool
+	ModelID          string
+	DisplayName      string
+	Modality         string
+	Vendor           string
+	Enabled          bool
+	PEEnabled        bool
+	PreferredSiteIDs []int64
 }
 
 // UsageAuditEntry 描述云图侧消费结算后回写 AIGC 审计日志的记录

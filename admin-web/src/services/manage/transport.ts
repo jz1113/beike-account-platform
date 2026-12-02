@@ -35,11 +35,6 @@ async function parseFetchError(
     expireManageSession();
     throw new Error('登录状态已失效，请重新登录');
   }
-  if (res.status === 413) {
-    const msg = '上传文件体积超出限制（最大 64MB）';
-    showFetchErrorOnce(msg);
-    throw new Error(msg);
-  }
   if (res.status === 502 || res.status === 504) {
     const msg = '服务处理超时或网关繁忙，请缩小单批数据量后重试';
     showFetchErrorOnce(msg);
@@ -58,6 +53,11 @@ async function parseFetchError(
       // 非 JSON 响应（如网关 HTML 错误页）忽略原始标签
     }
   }
+  if (res.status === 413) {
+    const final413Msg = msg || '上传文件体积超出限制（最大 128MB）';
+    showFetchErrorOnce(final413Msg);
+    throw new Error(final413Msg);
+  }
   const finalMsg = msg || `${fallbackMsg} (${res.status})`;
   showFetchErrorOnce(finalMsg);
   throw new Error(finalMsg);
@@ -68,17 +68,57 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+export const MAX_UPLOAD_FILE_BYTES = 128 * 1024 * 1024;
+
+/** 将磁盘 File 立即固化为内存 File，避免 Windows 下 Excel/WPS 独占锁或选后编辑导致 fetch 报网络异常 */
+export async function materializeUploadFile(
+  file: File,
+  maxBytes = MAX_UPLOAD_FILE_BYTES,
+): Promise<File> {
+  if (file.size > maxBytes) {
+    const msg = `上传文件体积超出限制（最大 ${Math.round(maxBytes / (1024 * 1024))}MB）`;
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+  try {
+    const buf = await file.arrayBuffer();
+    return new File([buf], file.name, {
+      type: file.type || 'application/octet-stream',
+      lastModified: file.lastModified,
+    });
+  } catch {
+    const msg =
+      '无法读取本地表格文件（可能正被 Excel / WPS 占用或在选择后被修改），请保存并关闭表格软件后重新选择文件';
+    showFetchErrorOnce(msg);
+    throw new Error(msg);
+  }
+}
+
+async function prepareUploadBody(fd: FormData): Promise<FormData> {
+  const next = new FormData();
+  for (const [key, val] of fd.entries()) {
+    if (val instanceof File) {
+      next.append(key, await materializeUploadFile(val));
+    } else {
+      next.append(key, val);
+    }
+  }
+  return next;
+}
+
 export async function postFormData<T>(
   path: string,
   fd: FormData,
   method = 'POST',
 ): Promise<T> {
+  const safeBody = await prepareUploadBody(fd);
   let res: Response;
   try {
     res = await fetch(path, {
       method,
+      credentials: 'same-origin',
       headers: authHeaders(),
-      body: fd,
+      body: safeBody,
     });
   } catch {
     const msg = '网络请求异常，请检查连接后重试';
@@ -111,16 +151,24 @@ export async function downloadPostBlob(
   filename: string,
 ) {
   const isFd = body instanceof FormData;
-  let res: Response;
-  try {
-    res = await fetch(path, {
+  const preparedBody = isFd ? await prepareUploadBody(body) : JSON.stringify(body);
+  const doFetch = (targetPath: string) =>
+    fetch(targetPath, {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         ...authHeaders(),
         ...(isFd ? {} : { 'Content-Type': 'application/json' }),
       },
-      body: isFd ? body : JSON.stringify(body),
+      body: preparedBody,
     });
+
+  let res: Response;
+  try {
+    res = await doFetch(path);
+    if ((res.status === 404 || res.status === 405) && path.endsWith('/dedup-check')) {
+      res = await doFetch(`${path}.xlsx`);
+    }
   } catch {
     const msg = '网络请求异常，导出文件失败';
     showFetchErrorOnce(msg);
@@ -147,6 +195,7 @@ export async function downloadWithAuth(path: string, filename: string) {
   try {
     res = await fetch(path, {
       method: 'GET',
+      credentials: 'same-origin',
       headers: authHeaders(),
     });
   } catch {

@@ -51,15 +51,17 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 		return nil, errors.New("请指定多模态模型名称")
 	}
 	var aliases []string
+	var modelPreferredSiteIDs []int64
 	if modelMeta != nil {
 		aliases = modelMeta.Aliases
+		modelPreferredSiteIDs = modelMeta.PreferredSiteIDs
 	}
 
 	sites, err := st.ListAiProviderSites(true)
 	if err != nil {
 		return nil, err
 	}
-	candidates := MatchSitesForModel(sites, canonical, aliases, req.SiteID)
+	candidates := MatchSitesForModelWithPrefs(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs)
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("未找到支持模型「%s」的已启用站点，请先在「外部模型接入」配置站点 URL 与 API Key", canonical)
 	}

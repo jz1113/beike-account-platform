@@ -24,6 +24,23 @@ func NewTaskID(prefix string) string {
 	return fmt.Sprintf("%s_%d_%s", prefix, time.Now().UnixMilli(), hex.EncodeToString(b[:4]))
 }
 
+var sharedGatewayTransport = newSharedGatewayTransport()
+
+func newSharedGatewayTransport() *http.Transport {
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr := base.Clone()
+		tr.MaxIdleConns = 256
+		tr.MaxIdleConnsPerHost = 100
+		tr.IdleConnTimeout = 90 * time.Second
+		return tr
+	}
+	return &http.Transport{
+		MaxIdleConns:        256,
+		MaxIdleConnsPerHost: 100,
+		IdleConnTimeout:     90 * time.Second,
+	}
+}
+
 func doHTTPJSON(ctx context.Context, method, endpoint string, headers map[string]string, payload any, timeout time.Duration) (int, []byte, error) {
 	var body io.Reader
 	if payload != nil {
@@ -46,7 +63,7 @@ func doHTTPJSON(ctx context.Context, method, endpoint string, headers map[string
 			req.Header.Set(k, v)
 		}
 	}
-	client := &http.Client{Timeout: timeout}
+	client := &http.Client{Timeout: timeout, Transport: sharedGatewayTransport}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -135,6 +152,25 @@ func SaveBase64ImageToOutputs(dataDir, dataOrB64 string) (string, error) {
 	raw, err := base64.StdEncoding.DecodeString(b64)
 	if err != nil || len(raw) == 0 {
 		return "", fmt.Errorf("解码图片 Base64 失败")
+	}
+	return SaveBinaryImageToOutputs(dataDir, raw, "image/"+strings.TrimPrefix(ext, "."))
+}
+
+// SaveBinaryImageToOutputs 将二进制图片数据保存至 ai-outputs 目录并返回站内相对 URL
+func SaveBinaryImageToOutputs(dataDir string, raw []byte, contentType string) (string, error) {
+	if dataDir == "" {
+		return "", fmt.Errorf("未配置存储目录")
+	}
+	if len(raw) == 0 {
+		return "", fmt.Errorf("图片内容为空")
+	}
+	ext := ".png"
+	ctLower := strings.ToLower(strings.TrimSpace(contentType))
+	switch {
+	case strings.Contains(ctLower, "jpeg"), strings.Contains(ctLower, "jpg"):
+		ext = ".jpg"
+	case strings.Contains(ctLower, "webp"):
+		ext = ".webp"
 	}
 	var rb [4]byte
 	_, _ = rand.Read(rb[:])

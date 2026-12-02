@@ -223,6 +223,27 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 		Remark:          "Sand AI 中国官方站，专用于 MAGI-2 视频生成与素材上传",
 	})
 
+	// 3.5 MiniMax-H3-Image 自建推理通道（显式配置了 MINIMAX_H3_BASE_URL 时同步写入）
+	h3Base := strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	if h3Base == "" {
+		h3Base = strings.TrimRight(strings.TrimSpace(mediaEnv["MINIMAX_H3_BASE_URL"]), "/")
+	}
+	if h3Base != "" {
+		candidates = append(candidates, model.AiProviderSite{
+			Name:            "MiniMax-H3 自建推理",
+			BaseURL:         h3Base,
+			APIKey:          store.SanitizeAPIKey(mediaEnv["MINIMAX_H3_API_KEY"]),
+			ProtocolMode:    "minimax_h3",
+			Region:          "cn",
+			SupportedModels: []string{"minimax-h3-image"},
+			AllowAnyModel:   false,
+			Priority:        135,
+			Enabled:         true,
+			Source:          "beike_yuntu",
+			Remark:          "AutoDL 云端自建 MiniMax-H3-Image v2.0 推理服务，支持 LoRA 热切换与多图编辑",
+		})
+	}
+
 	// 4. 兜底默认 4 大核心地址（若本地未同步到对应主机，确保仅存在这 4 个默认地址且不多建其它模板）
 	defaultFour := []model.AiProviderSite{
 		{
@@ -312,6 +333,58 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 	return rep, nil
 }
 
+// EnsureMiniMaxH3DefaultSite 确保平台存在至少一条 MiniMax-H3 自建推理站点（若尚未配置则按环境或默认隧道地址创建；若配置了显式公网地址则自动升级占位本地端口）
+func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
+	if st == nil {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	mediaEnv := parseSimpleEnvFile(filepath.Join(home, ".gemini", "config", "ai-media.env"))
+	explicitBase := strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	if explicitBase == "" {
+		explicitBase = strings.TrimRight(strings.TrimSpace(mediaEnv["MINIMAX_H3_BASE_URL"]), "/")
+	}
+
+	sites, err := st.ListAiProviderSites(false)
+	if err != nil {
+		return err
+	}
+	for _, s := range sites {
+		if ResolveProtocol(s) == "minimax_h3" {
+			curBase := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+			if explicitBase != "" && curBase == "http://127.0.0.1:6006" {
+				s.BaseURL = explicitBase
+				s.Enabled = true
+				_, saveErr := st.SaveAiProviderSite(s)
+				if saveErr == nil {
+					_ = st.UpdateAiSiteCheck(s.ID, "", "", s.SupportedModels)
+				}
+				return saveErr
+			}
+			return nil
+		}
+	}
+	h3Base := explicitBase
+	enabled := explicitBase != ""
+	if h3Base == "" {
+		h3Base = "http://127.0.0.1:6006"
+	}
+	_, err = st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "MiniMax-H3 自建推理",
+		BaseURL:         h3Base,
+		APIKey:          store.SanitizeAPIKey(mediaEnv["MINIMAX_H3_API_KEY"]),
+		ProtocolMode:    "minimax_h3",
+		Region:          "cn",
+		SupportedModels: []string{"minimax-h3-image"},
+		AllowAnyModel:   false,
+		Priority:        135,
+		Enabled:         enabled,
+		Source:          "beike_yuntu",
+		Remark:          "AutoDL 云端自建 MiniMax-H3-Image v2.0 推理服务，支持 LoRA 热切换与多图编辑",
+	})
+	return err
+}
+
 // FilterDiscoveredModelsForCatalog 将上游返回的原始模型列表收敛并映射为平台 37 标准模型 ID 清单
 func FilterDiscoveredModelsForCatalog(discovered []string, catalog []model.AiModelCatalogItem) ([]string, string) {
 	if len(discovered) == 0 {
@@ -392,6 +465,13 @@ func CalibrateProviderSites(st *store.Store) error {
 		baseLower := strings.ToLower(strings.TrimSpace(site.BaseURL))
 		changed := false
 		switch {
+		case ResolveProtocol(site) == "minimax_h3":
+			site.SupportedModels = []string{"minimax-h3-image"}
+			site.AllowAnyModel = false
+			if site.Priority <= 0 {
+				site.Priority = 135
+			}
+			changed = true
 		case strings.Contains(baseLower, "sandai.cn") || strings.Contains(baseLower, "sand.ai"):
 			site.SupportedModels = []string{"magi-2"}
 			site.AllowAnyModel = false

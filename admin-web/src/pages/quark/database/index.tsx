@@ -30,14 +30,19 @@ import {
   Tabs,
   Tag,
   Typography,
-  Upload,
   theme,
+  Upload,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
 import React, { useEffect, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { downloadPostWithAuth, downloadWithAuth } from '@/services/manage/transport';
+import { FilterTabs } from '@/components/FilterTabs';
 import { quarkApi } from '@/services/manage/quark';
+import {
+  downloadPostWithAuth,
+  downloadWithAuth,
+  materializeUploadFile,
+} from '@/services/manage/transport';
 import type {
   ImportTemplateColumn,
   ImportTemplateInfo,
@@ -45,7 +50,6 @@ import type {
   QuarkAuthLibraryItem,
   QuarkHistoryRecord,
 } from '@/services/manage/types';
-import { FilterTabs } from '@/components/FilterTabs';
 import DistributionSection from './DistributionSection';
 
 const { Text } = Typography;
@@ -468,10 +472,10 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             <Alert
               type="info"
               showIcon
-              title="待查重 Excel 第一行需包含「主页链接」（或主页url）或「账号ID」（仅填 ID 时需同时包含「平台」列）。查重结果与命中机构将追加在原表右侧并立即下载。"
+              title="支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），将自动比对在途/已交付提报库、历史查重底库、夸克授权库与官方客户授权库，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。"
             />
             <Upload.Dragger
-              accept=".xlsx"
+              accept=".xlsx,.csv"
               maxCount={1}
               fileList={
                 dedupFile
@@ -481,16 +485,21 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
               onChange={(info) => {
                 if (info.fileList.length === 0) setDedupFile(null);
               }}
-              beforeUpload={(f) => {
-                setDedupFile(f);
-                return false;
+              beforeUpload={async (f) => {
+                try {
+                  const memFile = await materializeUploadFile(f);
+                  setDedupFile(memFile);
+                  return false;
+                } catch {
+                  return Upload.LIST_IGNORE;
+                }
               }}
             >
               <p className="ant-upload-drag-icon">
                 <InboxOutlined />
               </p>
               <p className="ant-upload-text">
-                将待查重 .xlsx 工作簿拖至此处，或点击选择
+                将待查重 .xlsx / .csv 表格拖至此处，或点击选择
               </p>
               <p className="ant-upload-hint">
                 支持同时校验平台全量在库账号与历史查重底库，完全只读不入库
@@ -509,9 +518,9 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                   try {
                     const fd = new FormData();
                     fd.append('file', dedupFile);
-                    const outName = `${dedupFile.name.replace(/\.xlsx$/i, '')}（查重结果）.xlsx`;
+                    const outName = `${dedupFile.name.replace(/\.(xlsx|csv)$/i, '')}（查重结果）.xlsx`;
                     await downloadPostWithAuth(
-                      '/api/quark/dedup-check.xlsx',
+                      '/api/quark/dedup-check',
                       fd,
                       outName,
                     );
@@ -1755,11 +1764,11 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
           <Alert
             type="info"
             showIcon
-            title="待查重 Excel 第一行需包含「主页链接」（或主页url）或「账号ID」（仅填 ID 时需同时包含「平台」列）。查重结果与命中机构将追加在原表右侧并立即下载。"
+            title="支持 .xlsx / .csv（含「主页链接 / 主页url」或「账号ID」列），将自动比对在途/已交付提报库、历史查重底库、夸克授权库与官方客户授权库，并在原表右侧追加「查重结果、查重说明、命中机构（供应商）、命中提报人」立即下载，全程只读不入库。"
           />
 
           <Upload.Dragger
-            accept=".xlsx"
+            accept=".xlsx,.csv"
             maxCount={1}
             fileList={
               dedupFile
@@ -1769,16 +1778,21 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
             onChange={(info) => {
               if (info.fileList.length === 0) setDedupFile(null);
             }}
-            beforeUpload={(f) => {
-              setDedupFile(f);
-              return false;
+            beforeUpload={async (f) => {
+              try {
+                const memFile = await materializeUploadFile(f);
+                setDedupFile(memFile);
+                return false;
+              } catch {
+                return Upload.LIST_IGNORE;
+              }
             }}
           >
             <p className="ant-upload-drag-icon">
               <InboxOutlined />
             </p>
             <p className="ant-upload-text">
-              将待查重 .xlsx 工作簿拖至此处，或点击选择
+              将待查重 .xlsx / .csv 表格拖至此处，或点击选择
             </p>
             <p className="ant-upload-hint">
               按「规范主页 URL → 平台 + 账号
@@ -1798,9 +1812,9 @@ const QuarkDatabaseHubPage: React.FC<QuarkDatabaseHubPageProps> = ({
                 try {
                   const fd = new FormData();
                   fd.append('file', dedupFile);
-                  const outName = `${dedupFile.name.replace(/\.xlsx$/i, '')}（查重结果）.xlsx`;
+                  const outName = `${dedupFile.name.replace(/\.(xlsx|csv)$/i, '')}（查重结果）.xlsx`;
                   await downloadPostWithAuth(
-                    '/api/quark/dedup-check.xlsx',
+                    '/api/quark/dedup-check',
                     fd,
                     outName,
                   );

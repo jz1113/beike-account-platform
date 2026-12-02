@@ -69,6 +69,11 @@ describe('generation prompt deliverables', () => {
     expect(isGenerationPrompt('一段普通回答')).toBeUndefined();
     expect(isGenerationPrompt('光影构图', 'python')).toBeUndefined();
   });
+  it('strips inline image-prompt marker placed on the first line after an unlabeled fence', () => {
+    const entries = extractGenerationPrompts('```\nimage-prompt\n固定横版 16:9 商业展板\n```');
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ mediaType: 'image', aspect: '16:9', prompt: '固定横版 16:9 商业展板' });
+  });
 });
 
 const video = { role: 'user', content: '分析视频并生成分镜提示词', attachments: [{ type: 'video', url: '/storage/local/video.mp4' }] };
@@ -153,6 +158,10 @@ describe('direct multimodal video analysis', () => {
     ]);
     const four = Array.from({ length: 4 }, (_, i) => ({ ...fresh, url: fresh.url + i, mentionName: '附件' + (i + 1) }));
     expect(prepareAgentMediaRequest([...history, { ...compare, attachments: four }]).issue).toContain('最多使用 4 张');
+    const six = Array.from({ length: 6 }, (_, i) => ({ ...fresh, url: fresh.url + '-mv-' + i, mentionName: '图片' + (i + 1) }));
+    expect(prepareAgentMediaRequest([{ role: 'user', content: '整理物品多视图', attachments: six }], 'beike-item-multiview').issue).toBeUndefined();
+    const eleven = Array.from({ length: 11 }, (_, i) => ({ ...fresh, url: fresh.url + '-mv-' + i, mentionName: '图片' + (i + 1) }));
+    expect(prepareAgentMediaRequest([{ role: 'user', content: '整理物品多视图', attachments: eleven }], 'beike-item-multiview').issue).toContain('最多使用 10 张');
   });
 
   it('includes only the explicitly named document when it predates the text window', () => {

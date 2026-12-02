@@ -16,7 +16,7 @@ import {
   stripPlatformCloudPrefix,
   toPlatformCloudRouteId,
 } from '@shared/domain/models/platformRelayCatalog';
-import { findPlatformCatalogItem, getPlatformCatalogItemsForModality, hasPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
+import { findPlatformCatalogItem, getPlatformCatalogItemsForModality, hasPlatformRelayCatalog, isPlatformEnterpriseMode } from '@client/shared/models/platformCatalog';
 import { readStorageItem, readStoredModalityGlobalConfig, readStoredApiProviders, readEffectiveModalityModels, readStoredModalityModels, providerTextProtocol, protocolForBaseUrl } from "./modalityStorage";
 import type { StoredApiProviderCredentials } from "./modalityStorage";
 import { classifyMediaPickerChannel, classifyStoredProviderChannel, isOfficialOpenAIHost } from "./modalityProviderClassification";
@@ -127,10 +127,12 @@ export function resolveConfiguredModalitySelection(
   motionControlBaseUrl?: (id: string) => string | undefined,
 ): string | null | undefined {
   const value = selection.trim();
-  if (isPlatformCloudRoute(value)) {
+  if (isPlatformCloudRoute(value) || isPlatformEnterpriseMode()) {
     const platformItem = findPlatformCatalogItem(value, kind);
     if (!platformItem) {
-      return hasPlatformRelayCatalog() ? null : value;
+      return isPlatformEnterpriseMode()
+        ? (hasPlatformRelayCatalog() ? null : toPlatformCloudRouteId(value))
+        : (hasPlatformRelayCatalog() ? null : value);
     }
     if (expectedModel && platformItem.modelId !== expectedModel) return null;
     const routeId = toPlatformCloudRouteId(platformItem.modelId);
@@ -182,9 +184,10 @@ function globalMediaPickerProvider(
 
 /** 已配置模态的前台选项。存储键和平台目录均不存在时返回 null，调用方保留 custom_models。 */
 export function modalityPickerSelections(kind: ModalityStorageKind): ModalityPickerSelection[] | null {
+  const enterprise = isPlatformEnterpriseMode();
   const read = readEffectiveModalityModels(kind);
   const platformItems = getPlatformCatalogItemsForModality(kind);
-  if (!read.configured && platformItems.length === 0) return null;
+  if (!enterprise && !read.configured && platformItems.length === 0) return null;
   const cloudSelections: ModalityPickerSelection[] = platformItems
     .filter(item => isModelAvailableForModality(kind, item.modelId))
     .map((item) => ({
@@ -197,7 +200,7 @@ export function modalityPickerSelections(kind: ModalityStorageKind): ModalityPic
       ...(item.badge ? { badge: item.badge } : {}),
     }))
     .sort((a, b) => (kind !== 'voice' ? compareModelDisplayOrder(a.modelId, b.modelId) : 0));
-  if (!read.configured) return cloudSelections;
+  if (enterprise || !read.configured) return cloudSelections;
   const providers = readStoredApiProviders();
   const media = kind === 'image' || kind === 'video';
   const mediaChannelLabels = media ? buildMediaChannelLabelMap(providers) : new Map<string, string>();
@@ -238,11 +241,16 @@ export function modalityPickerSelections(kind: ModalityStorageKind): ModalityPic
   return [...cloudSelections, ...byokSelections];
 }
 
-function mediaChannelLabel(name: string, base?: string, protocol?: string) {
+export function mediaChannelLabel(name: string, base?: string, protocol?: string) {
   const falLabel = isFalDirectBase(base) ? 'Fal 直连'
     : falRelayBase(base, protocol === 'fal') ? 'Comfly · Fal' : '';
-  if (!falLabel) return name || 'API';
-  return !name || ['fal', 'Fal 直连', 'Comfly · Fal'].includes(name) ? falLabel : `${falLabel} · ${name}`;
+  const trimmed = name.trim();
+  if (!falLabel) return trimmed || 'API';
+  const lower = trimmed.toLowerCase();
+  if (!trimmed || lower === 'fal' || lower === 'fal 直连' || lower === 'comfly · fal' || trimmed.startsWith(`${falLabel} · `)) {
+    return falLabel;
+  }
+  return `${falLabel} · ${trimmed}`;
 }
 
 /** 把前台选中的条目 id 或 modelId 还原成上游模型 ID。未同步时原样返回。 */

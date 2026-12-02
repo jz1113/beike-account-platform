@@ -13,20 +13,21 @@ import (
 	"strings"
 
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/server"
 	"meituan-novel-backend/internal/store"
 )
 
 type lexiconDoc struct {
-	SopHighFreqTraps          map[string]string `json:"sop_high_freq_traps"`
-	CrossWordSubstrings       []struct {
+	SopHighFreqTraps    map[string]string `json:"sop_high_freq_traps"`
+	CrossWordSubstrings []struct {
 		Sub string `json:"sub"`
 	} `json:"cross_word_substrings"`
 	AdLawAbsolutes struct {
 		Words []string `json:"words"`
 	} `json:"ad_law_absolutes"`
 	MedicalAndEfficacyBanned struct {
-		HardBanned         []string `json:"hard_banned"`
-		CosmeticsOverreach []string `json:"cosmetics_overreach"`
+		HardBanned          []string `json:"hard_banned"`
+		CosmeticsOverreach  []string `json:"cosmetics_overreach"`
 		FoodHealthOverreach []string `json:"food_health_overreach"`
 	} `json:"medical_and_efficacy_banned"`
 	PlatformAndNegativeBanned struct {
@@ -241,7 +242,7 @@ func main() {
 		Title:       "京东商品种草图文项目需求与执行SOP（全量精炼版）",
 		ScopeType:   "project",
 		ProjectKeys: []string{"jd_graphic"},
-		Category:    "SOP规范",
+		Category:    "SOP作业规范",
 		Tags:        "京东图文,SOP,标题标准,正文三段式,违禁词,跨词连读,3:4竖图",
 		Summary:     "包含全局禁做红线、12~20字标题与断句铁律、80~250字去AI味三段式正文、功效白名单、违禁词与跨词连读避坑及12条QC清单。",
 		Content:     sopFullMaterialContent,
@@ -275,7 +276,7 @@ func main() {
 	skillID, err := st.SaveCenterSkill(model.CenterSkill{
 		ID:                existingSkillID,
 		SkillCode:         "jd-seed-copywriting",
-		Name:              "京东种草标题与文案生成及合规质检",
+		Name:              "标题文案生成",
 		ScopeType:         "project",
 		ProjectKeys:       []string{"jd_graphic"},
 		Version:           "1.0.0",
@@ -304,4 +305,10 @@ func main() {
 		log.Fatalf("更新技能运行环境状态失败: %v", err)
 	}
 	fmt.Printf("✅ 已幂等挂载京东图文标题文案 Skill（ID=%d, SkillCode=jd-seed-copywriting, 文件数=%d, 目录=%s, 状态=ready）\n", skillID, len(entries), absSkillDir)
+
+	filterSkillID, fErr := server.EnsureBuiltinCenterSkills(st, *actor)
+	if fErr != nil {
+		log.Fatalf("挂载 jd-smart-image-filter 技能失败: %v", fErr)
+	}
+	fmt.Printf("✅ 已幂等挂载智能筛图 Skill（ID=%d, SkillCode=jd-smart-image-filter, 范围=jd_graphic/jd_video, 状态=ready）\n", filterSkillID)
 }

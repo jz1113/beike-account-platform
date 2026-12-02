@@ -282,7 +282,7 @@ func (s *Server) handleImportGovernanceDatabank(w http.ResponseWriter, r *http.R
 		writeErr(w, http.StatusForbidden, "无权向该业务线导入数据底库")
 		return
 	}
-	if err := r.ParseMultipartForm(64 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析上传文件失败")
 		return
 	}
@@ -307,14 +307,14 @@ func (s *Server) handleImportGovernanceDatabank(w http.ResponseWriter, r *http.R
 			writeErr(w, http.StatusBadRequest, "夸克历史查重表仅支持 .xlsx 工作簿")
 			return
 		}
-		rawBytes, rErr := io.ReadAll(io.LimitReader(file, 50<<20))
-		if rErr != nil {
-			writeErr(w, http.StatusBadRequest, "读取文件失败")
+		rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+		if errMsg != "" {
+			writeErr(w, code, errMsg)
 			return
 		}
 		sum := sha256.Sum256(rawBytes)
 		fileHash := hex.EncodeToString(sum[:])
-		xl, xErr := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
+		xl, xErr := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: MaxXlsxUnzipBytes})
 		if xErr != nil {
 			writeErr(w, http.StatusBadRequest, "无法读取 Excel 工作簿")
 			return
@@ -355,9 +355,9 @@ func (s *Server) handleImportGovernanceDatabank(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer file.Close()
-	rawBytes, rErr := io.ReadAll(io.LimitReader(file, 64<<20))
-	if rErr != nil {
-		writeErr(w, http.StatusBadRequest, "读取文件失败")
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
 		return
 	}
 	allSheetRows, pErr := decodeCSVOrXlsxRows(hdr.Filename, rawBytes)
@@ -389,7 +389,7 @@ func (s *Server) handleGovernanceDedupCheckXlsx(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析文件失败")
 		return
 	}
@@ -399,9 +399,9 @@ func (s *Server) handleGovernanceDedupCheckXlsx(w http.ResponseWriter, r *http.R
 		return
 	}
 	defer file.Close()
-	rawBytes, err := io.ReadAll(io.LimitReader(file, 32<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取文件失败")
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
 		return
 	}
 	allSheets, err := decodeCSVOrXlsxRows(hdr.Filename, rawBytes)
@@ -416,6 +416,7 @@ func (s *Server) handleGovernanceDedupCheckXlsx(w http.ResponseWriter, r *http.R
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", `attachment; filename="dedup-check-result.xlsx"`)
+	w.Header().Set("Content-Length", strconv.Itoa(len(outBytes)))
 	_, _ = w.Write(outBytes)
 }
 

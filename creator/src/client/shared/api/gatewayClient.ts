@@ -3,7 +3,7 @@ import type { TextProtocol } from '@shared/domain/models/deepseek';
 import { DEEPSEEK_BASE_URL, isDeepSeekRoute, deepSeekModel } from '@shared/domain/models/deepseek';
 import { API_PROVIDERS_STORAGE_KEY, credentialsForModalityItem, findConfiguredModalityModel, getProviderApiTemplate, isOfficialOpenAIHost, readEffectiveModalityModels, resolveModalityModelRoute, type StoredModalityModelItem } from '@client/shared/models/modalityPreferences';
 import { isOpenAIModelRouteId } from '@shared/domain/models/workflowModels';
-import { hasPlatformRelayCatalog, platformCatalogCapabilityBaseUrl } from '@client/shared/models/platformCatalog';
+import { hasPlatformRelayCatalog, isPlatformEnterpriseMode, platformCatalogCapabilityBaseUrl } from '@client/shared/models/platformCatalog';
 import { isPlatformCloudRoute, stripPlatformCloudPrefix } from '@shared/domain/models/platformRelayCatalog';
 import { resolveTextProtocol } from '@shared/domain/models/deepseek';
 import { isDashScopeBase, isNativeDashscopeImageModel } from '@shared/domain/media/imageCapabilities';
@@ -154,9 +154,13 @@ function sameGatewayOrInherited(selected?: string, fallback?: string): boolean {
   return !selected?.trim() || normalizeGatewayBaseUrl(selected) === normalizeGatewayBaseUrl(fallback);
 }
 
+function isCloudRouteSelection(modelId?: string): boolean {
+  return Boolean(modelId) && (isPlatformCloudRoute(modelId) || isPlatformEnterpriseMode());
+}
+
 /** 根据模型 ID 获取其绑定的专属服务商凭证 */
 export function getModelCredentials(modelId?: string): ModelCredentials {
-  if (!modelId || isPlatformCloudRoute(modelId)) return {};
+  if (!modelId || isCloudRouteSelection(modelId)) return {};
   const modality = findConfiguredModalityModel(modelId);
   // A synced selection (including the global channel) is authoritative.
   if ((modality?.modelId || modelId) === 'magi-2') {
@@ -253,7 +257,7 @@ export function getMultimodalClientOverrides(modelId: string): {
   apiFormat?: 'openai-responses' | 'chat-completions';
   allowInsecureHttp?: boolean;
 } {
-  if (isPlatformCloudRoute(modelId)) {
+  if (isCloudRouteSelection(modelId)) {
     return { textProtocol: resolveTextProtocol(stripPlatformCloudPrefix(modelId)) };
   }
   // 1. 优先检查模型是否配置了专属服务商凭证
@@ -334,13 +338,13 @@ export function getMultimodalClientOverrides(modelId: string): {
 
 /** Read the selected route address without exposing credentials to capability consumers. */
 export function getGatewayClientBaseUrl(modelId?: string): string | undefined {
-  if (isPlatformCloudRoute(modelId)) return platformCatalogCapabilityBaseUrl(modelId || '');
+  if (isCloudRouteSelection(modelId)) return platformCatalogCapabilityBaseUrl(modelId || '');
   return getModelCredentials(modelId).baseUrl || getGatewayClientOverrides().customBaseUrl;
 }
 
 export function getGatewayClientHeaders(modelId?: string, modality?: 'image'): Record<string, string> {
   const { customBaseUrl, customApiKey, customWanbangKey, customWanbangSecret } = getGatewayClientOverrides();
-  if (isPlatformCloudRoute(modelId)) {
+  if (isCloudRouteSelection(modelId)) {
     const headers: Record<string, string> = { 'x-relay-mode': 'platform_only' };
     if (customWanbangKey) headers['x-wanbang-key'] = customWanbangKey;
     if (customWanbangSecret) headers['x-wanbang-secret'] = customWanbangSecret;

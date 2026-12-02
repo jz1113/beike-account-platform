@@ -10,7 +10,7 @@ import {
   type AuthUserSummary,
 } from '@client/shared/api/authClient';
 import { syncPlatformRelaySession } from '@client/shared/api/gatewayClient';
-import { setPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
+import { setPlatformEnterpriseMode, setPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
 
 
 interface AuthSessionState {
@@ -70,6 +70,10 @@ function publish(next: AuthSessionState) {
   currentState = next;
   syncSignedInWorkspace(next.authenticated ? next.user?.workspaceId : undefined);
   syncPlatformRelaySession(Boolean(next.authenticated && next.quota?.hasActiveKey));
+  const modeChanged = setPlatformEnterpriseMode(Boolean(next.enterpriseMode));
+  if (modeChanged && typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+    window.dispatchEvent(new Event('modality_models_updated'));
+  }
   for (const listener of listeners) {
     listener(next);
   }

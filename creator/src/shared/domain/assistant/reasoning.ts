@@ -24,6 +24,7 @@ const gptMaxModels = new Set([
 ]);
 const fourTierModels = new Set(['gpt-5.4-mini', 'grok-4.6', 'grok-4.7']);
 const deepseekModels = new Set(['deepseek-v4-flash', 'deepseek-v4.1-flash']);
+const glmModels = new Set(['glm-5.3-flash', 'glm-5.3']);
 const fullMax: ReasoningCapability = { levels: REASONING_EFFORTS, description: '支持低、中、高、极高、最高五档思考强度。' };
 const fullFour: ReasoningCapability = { levels: ['low', 'medium', 'high', 'xhigh'], description: '支持低、中、高、极高四档思考强度。' };
 const max: ReasoningCapability = { levels: ['low', 'high', 'xhigh', 'max'], description: '支持低、高、极高、最高；极高与最高使用模型的最大推理强度。', maxEffort: true, preserveReasoning: true };
@@ -41,15 +42,19 @@ export function reasoningCapability(model: string, protocol?: TextProtocol): Rea
   }
   if (gptMaxModels.has(id)) return fullMax;
   if (fourTierModels.has(id)) return fullFour;
+  if (glmModels.has(id)) {
+    return { levels: ['low', 'medium', 'high'], description: '支持低、中、高三档思考强度；低档关闭冗余思考链以提速省费。', preserveReasoning: true };
+  }
   if (id === 'qwen3.8-max') return { levels: ['low', 'medium', 'xhigh'], description: '支持低、中、极高三档；官方将高映射为极高。', preserveReasoning: true };
   if (id === 'kimi-k3' || deepseekModels.has(id) || (isDeepSeekRoute(model) && deepSeekModel(model))) return max;
   if (id.startsWith('claude-')) return { levels: [], unavailableLabel: '待确认', description: '此模型在当前协议下尚未确认支持强度调节，使用模型默认设置。' };
   return { levels: [], unavailableLabel: '默认', description: '暂未确认此模型的强度参数，使用模型默认设置。' };
 }
 export function normalizeReasoningEffort(model: string, value: unknown, protocol?: TextProtocol): ReasoningEffort {
+  const id = model.replace(/^(?:cloud:|openai-responses:|deepseek-official:)/i, '').toLowerCase();
   const { levels } = reasoningCapability(model, protocol);
   if (!levels.length) return 'auto';
-  if (!(REASONING_EFFORTS as readonly unknown[]).includes(value)) value = 'medium';
+  if (!(REASONING_EFFORTS as readonly unknown[]).includes(value)) value = id === 'glm-5.3-flash' ? 'low' : 'medium';
   if (levels.includes(value as ReasoningEffort)) return value as ReasoningEffort;
   const nonMax = levels.filter((level): level is ReasoningEffort => level !== 'max');
   const pool = nonMax.length ? nonMax : levels;

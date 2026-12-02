@@ -21,8 +21,10 @@ const BRAND_IMAGE_MAP: Partial<Record<BrandKey, { src: string; alt: string }>> =
 function renderSubBrandSvg(
   brand: 'meituan_novel' | 'jd_graphic' | 'jd_video',
   size: number,
+  uid: string,
 ): React.ReactNode {
   if (brand === 'meituan_novel') {
+    const gradId = `beike-sub-meituan-novel-${uid}`;
     return (
       <svg
         width={size}
@@ -34,7 +36,7 @@ function renderSubBrandSvg(
         <title>模块图标</title>
         <defs>
           <linearGradient
-            id="beike-sub-meituan-novel"
+            id={gradId}
             x1="0"
             y1="0"
             x2="24"
@@ -45,12 +47,7 @@ function renderSubBrandSvg(
             <stop offset="100%" stopColor="#6D28D9" />
           </linearGradient>
         </defs>
-        <rect
-          width="24"
-          height="24"
-          rx="5.6"
-          fill="url(#beike-sub-meituan-novel)"
-        />
+        <rect width="24" height="24" rx="5.6" fill={`url(#${gradId})`} />
         <path
           d="M5.5 7.2C5.5 6.4 6.15 5.8 6.95 5.8H10.5C11.33 5.8 12 6.47 12 7.3V17.4C11.35 16.92 10.55 16.65 9.7 16.65H6.5C5.95 16.65 5.5 16.2 5.5 15.65V7.2Z"
           fill="#FFFFFF"
@@ -65,6 +62,7 @@ function renderSubBrandSvg(
     );
   }
   if (brand === 'jd_graphic') {
+    const gradId = `beike-sub-jd-graphic-${uid}`;
     return (
       <svg
         width={size}
@@ -76,7 +74,7 @@ function renderSubBrandSvg(
         <title>模块图标</title>
         <defs>
           <linearGradient
-            id="beike-sub-jd-graphic"
+            id={gradId}
             x1="0"
             y1="0"
             x2="24"
@@ -87,12 +85,7 @@ function renderSubBrandSvg(
             <stop offset="100%" stopColor="#E11D48" />
           </linearGradient>
         </defs>
-        <rect
-          width="24"
-          height="24"
-          rx="5.6"
-          fill="url(#beike-sub-jd-graphic)"
-        />
+        <rect width="24" height="24" rx="5.6" fill={`url(#${gradId})`} />
         <rect
           x="5.2"
           y="6"
@@ -112,6 +105,7 @@ function renderSubBrandSvg(
       </svg>
     );
   }
+  const gradId = `beike-sub-jd-video-${uid}`;
   return (
     <svg
       width={size}
@@ -123,7 +117,7 @@ function renderSubBrandSvg(
       <title>模块图标</title>
       <defs>
         <linearGradient
-          id="beike-sub-jd-video"
+          id={gradId}
           x1="0"
           y1="0"
           x2="24"
@@ -134,7 +128,7 @@ function renderSubBrandSvg(
           <stop offset="100%" stopColor="#EA580C" />
         </linearGradient>
       </defs>
-      <rect width="24" height="24" rx="5.6" fill="url(#beike-sub-jd-video)" />
+      <rect width="24" height="24" rx="5.6" fill={`url(#${gradId})`} />
       <rect
         x="5"
         y="6.2"
@@ -165,6 +159,8 @@ export const BrandLogo: React.FC<{
   size?: number;
   style?: React.CSSProperties;
 }> = ({ brand, size = 18, style }) => {
+  const rawId = React.useId();
+  const safeId = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const imgMeta = BRAND_IMAGE_MAP[brand];
   if (imgMeta) {
     const innerSize = Math.max(12, size - 4);
@@ -218,7 +214,7 @@ export const BrandLogo: React.FC<{
         ...style,
       }}
     >
-      {renderSubBrandSvg(subKey, size)}
+      {renderSubBrandSvg(subKey, size, safeId)}
     </span>
   );
 };

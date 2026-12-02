@@ -130,6 +130,19 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
     priority: 90,
     remark: 'MiniMax 视频生成',
   },
+  {
+    key: 'minimax_h3',
+    name: 'MiniMax-H3 自建推理',
+    subtitle: 'AutoDL / SSH 隧道 · 支持自训 LoRA 热切换',
+    baseUrl: 'http://127.0.0.1:6006',
+    alternateHosts: ['127.0.0.1', 'localhost'],
+    protocolMode: 'minimax_h3',
+    region: 'cn',
+    allowAnyModel: false,
+    supportedModels: ['minimax-h3-image'],
+    priority: 135,
+    remark: 'AutoDL 云端自建 MiniMax-H3-Image v2.0 推理服务，支持 LoRA 热切换与多图编辑（免 API Key）',
+  },
 ];
 
 export function providerHostname(baseUrl: string): string {

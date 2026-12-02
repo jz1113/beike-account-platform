@@ -9,38 +9,80 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 
 	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
 
+type resolvedJdGraphicAiConfig struct {
+	HasRecord        bool
+	AiEnabled        bool
+	ImageFilterModel string
+	CopywritingModel string
+	PromptGenModel   string
+	ImageModel       string
+	ImageRatio       string
+	ImageResolution  string
+	ImageQuality     string
+	ImageCustomSize  string
+}
+
+func (s *Server) resolveJdGraphicAiConfig() resolvedJdGraphicAiConfig {
+	cfg, _ := s.store.GetProjectAiConfig("jd_graphic")
+	out := resolvedJdGraphicAiConfig{
+		ImageFilterModel: defaultJdImageFilterModel,
+		CopywritingModel: "gpt-6.2-sol",
+		PromptGenModel:   "gemini-4-argon",
+		ImageModel:       "seedream-v5.5",
+		ImageRatio:       "3:4",
+		ImageResolution:  "2K",
+		ImageQuality:     "high",
+	}
+	if cfg == nil {
+		return out
+	}
+	out.HasRecord = true
+	out.AiEnabled = cfg.AiEnabled
+
+	baseChat := strings.TrimSpace(cfg.AiConfig.ChatModel)
+	if baseChat == "" {
+		baseChat = "gpt-6.2-sol"
+	}
+	if v := strings.TrimSpace(cfg.AiConfig.ImageFilterModel); v != "" {
+		out.ImageFilterModel = v
+	}
+	if v := strings.TrimSpace(cfg.AiConfig.CopywritingModel); v != "" {
+		out.CopywritingModel = v
+	} else {
+		out.CopywritingModel = baseChat
+	}
+	if v := strings.TrimSpace(cfg.AiConfig.PromptGenModel); v != "" {
+		out.PromptGenModel = v
+	}
+	if v := strings.TrimSpace(cfg.AiConfig.ImageModel); v != "" {
+		out.ImageModel = v
+	}
+	if v := strings.TrimSpace(cfg.AiConfig.ImageAspectRatio); v != "" {
+		out.ImageRatio = v
+	}
+	if v := strings.TrimSpace(cfg.AiConfig.ImageResolution); v != "" {
+		out.ImageResolution = v
+	}
+	if v := strings.TrimSpace(cfg.AiConfig.ImageQuality); v != "" {
+		out.ImageQuality = v
+	}
+	out.ImageCustomSize = strings.TrimSpace(cfg.AiConfig.ImageCustomSize)
+	return out
+}
+
 func (s *Server) handleGetJdGraphicAiStatus(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
-	cfg, _ := s.store.GetProjectAiConfig("jd_graphic")
+	resolved := s.resolveJdGraphicAiConfig()
 	sites, _ := s.store.ListAiProviderSites(true)
 	catalog, _ := s.store.ListAiModels()
-
-	chatModel := ""
-	imageModel := ""
-	imageRatio := "3:4"
-	imageRes := "2K"
-	imageQual := "high"
-	aiEnabled := false
-	if cfg != nil {
-		aiEnabled = cfg.AiEnabled
-		chatModel = strings.TrimSpace(cfg.AiConfig.ChatModel)
-		imageModel = strings.TrimSpace(cfg.AiConfig.ImageModel)
-		if strings.TrimSpace(cfg.AiConfig.ImageAspectRatio) != "" {
-			imageRatio = strings.TrimSpace(cfg.AiConfig.ImageAspectRatio)
-		}
-		if strings.TrimSpace(cfg.AiConfig.ImageResolution) != "" {
-			imageRes = strings.TrimSpace(cfg.AiConfig.ImageResolution)
-		}
-		if strings.TrimSpace(cfg.AiConfig.ImageQuality) != "" {
-			imageQual = strings.TrimSpace(cfg.AiConfig.ImageQuality)
-		}
-	}
 
 	isModelReady := func(modelID string) bool {
 		if modelID == "" {
@@ -48,10 +90,12 @@ func (s *Server) handleGetJdGraphicAiStatus(w http.ResponseWriter, r *http.Reque
 		}
 		canonical, meta := aigateway.CanonicalizeModelInput(modelID, catalog)
 		var aliases []string
+		var prefs []int64
 		if meta != nil {
 			aliases = meta.Aliases
+			prefs = meta.PreferredSiteIDs
 		}
-		return len(aigateway.MatchSitesForModel(sites, canonical, aliases, 0)) > 0
+		return len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0
 	}
 
 	allSkills, _ := s.store.ListCenterSkills()
@@ -80,18 +124,26 @@ func (s *Server) handleGetJdGraphicAiStatus(w http.ResponseWriter, r *http.Reque
 		engineLabel = fmt.Sprintf("已挂载 %d 个京东图文 Skill，可切换指定 Skill 驱动生成", len(jdSkills))
 	}
 
+	copyReady := isModelReady(resolved.CopywritingModel)
 	writeOK(w, map[string]any{
-		"aiEnabled":       aiEnabled,
-		"chatModel":       chatModel,
-		"chatReady":       isModelReady(chatModel),
-		"imageModel":      imageModel,
-		"imageReady":      isModelReady(imageModel),
-		"imageRatio":      imageRatio,
-		"imageResolution": imageRes,
-		"imageQuality":    imageQual,
-		"engineMode":      engineMode,
-		"engineLabel":     engineLabel,
-		"skills":          jdSkills,
+		"aiEnabled":        resolved.AiEnabled,
+		"chatModel":        resolved.CopywritingModel,
+		"chatReady":        copyReady,
+		"imageFilterModel": resolved.ImageFilterModel,
+		"imageFilterReady": isModelReady(resolved.ImageFilterModel),
+		"copywritingModel": resolved.CopywritingModel,
+		"copywritingReady": copyReady,
+		"promptGenModel":   resolved.PromptGenModel,
+		"promptGenReady":   isModelReady(resolved.PromptGenModel),
+		"imageModel":       resolved.ImageModel,
+		"imageReady":       isModelReady(resolved.ImageModel),
+		"imageRatio":       resolved.ImageRatio,
+		"imageResolution":  resolved.ImageResolution,
+		"imageQuality":     resolved.ImageQuality,
+		"imageCustomSize":  resolved.ImageCustomSize,
+		"engineMode":       engineMode,
+		"engineLabel":      engineLabel,
+		"skills":           jdSkills,
 	})
 }
 
@@ -109,11 +161,22 @@ func (s *Server) resolveJdGraphicSkillPrompt(skillID int64) string {
 			}
 		}
 	} else {
-		// 未显式指定 Skill 时，自动选用已启用的首个京东图文专属 Skill
+		// 未显式指定 Skill 时，优先选用京东图文标题文案专属 Skill，避免混入跨流程筛图技能
 		for i := range all {
-			if all[i].Enabled && skillMatchesProjectContext(all[i], "jd_graphic") {
+			if all[i].Enabled && all[i].SkillCode == SkillCodeJdSeedCopywriting && skillMatchesProjectContext(all[i], "jd_graphic") {
 				chosen = &all[i]
 				break
+			}
+		}
+		if chosen == nil {
+			for i := range all {
+				if all[i].Enabled &&
+					all[i].SkillCode != SkillCodeJdSmartImageFilter &&
+					all[i].SkillCode != SkillCodeJdProductMultiview &&
+					skillMatchesProjectContext(all[i], "jd_graphic") {
+					chosen = &all[i]
+					break
+				}
 			}
 		}
 	}
@@ -146,6 +209,23 @@ func (s *Server) resolveJdDraftImages(rawImages []string) []string {
 		}
 		if strings.HasPrefix(img, "data:image/") || strings.HasPrefix(img, "http://") || strings.HasPrefix(img, "https://") {
 			out = append(out, img)
+			continue
+		}
+		if strings.HasPrefix(img, "/api/jd/graphic/sku-files/") {
+			rel := strings.TrimPrefix(img, "/api/jd/graphic/sku-files/")
+			if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
+				rel = rel[:qIdx]
+			}
+			skuPoolRoot := filepath.Clean(filepath.Join(s.store.DataDir(), "jd_sku_pool"))
+			full := filepath.Clean(filepath.Join(skuPoolRoot, filepath.FromSlash(rel)))
+			if strings.HasPrefix(full, skuPoolRoot+string(filepath.Separator)) {
+				if data, err := os.ReadFile(full); err == nil && len(data) > 0 && len(data) <= 8<<20 {
+					mimeType := http.DetectContentType(data)
+					if strings.HasPrefix(mimeType, "image/") {
+						out = append(out, "data:"+mimeType+";base64,"+base64.StdEncoding.EncodeToString(data))
+					}
+				}
+			}
 			continue
 		}
 		if strings.HasPrefix(img, "/api/jd/files/") {
@@ -245,18 +325,16 @@ func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	cfg, _ := s.store.GetProjectAiConfig("jd_graphic")
-	if cfg != nil && !cfg.AiEnabled {
+	if sku != nil && store.IsJdSkuManualSalvage(*sku) {
+		writeErr(w, http.StatusBadRequest, "该商品尚未匹配到当前 SKU 图片，请先在「人工回捞池」挑图确认后再策划")
+		return
+	}
+	resolved := s.resolveJdGraphicAiConfig()
+	if resolved.HasRecord && !resolved.AiEnabled {
 		writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
 		return
 	}
-	modelID := strings.TrimSpace(req.Model)
-	if modelID == "" && cfg != nil {
-		modelID = strings.TrimSpace(cfg.AiConfig.ChatModel)
-	}
-	if modelID == "" {
-		modelID = "gpt-6.2-sol"
-	}
+	modelID := resolved.CopywritingModel
 
 	targetCount := store.ClampJdMaxCount(sku.MaxCount)
 	skillPrompt := s.resolveJdGraphicSkillPrompt(req.SkillID)
@@ -349,8 +427,8 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 	}
 
 	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
-	cfg, _ := s.store.GetProjectAiConfig("jd_graphic")
-	if cfg != nil && !cfg.AiEnabled {
+	resolved := s.resolveJdGraphicAiConfig()
+	if resolved.HasRecord && !resolved.AiEnabled {
 		writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
 		return
 	}
@@ -364,6 +442,10 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 
 	anchorText := "（未入池商品，请结合传入标题与规格人工复核）"
 	if sku != nil {
+		if store.IsJdSkuManualSalvage(*sku) {
+			writeErr(w, http.StatusBadRequest, "该商品尚未匹配到当前 SKU 图片，请先在「人工回捞池」挑图确认后再生成")
+			return
+		}
 		anchorText = buildJdSkuFactAnchorText(sku)
 		if strings.TrimSpace(req.SpecText) != "" {
 			anchorText += "\n补充参数说明：\n" + strings.TrimSpace(req.SpecText)
@@ -382,18 +464,17 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		anchorText = sb.String()
 	}
 	skillPrompt := s.resolveJdGraphicSkillPrompt(req.SkillID)
-	resolvedImages := s.resolveJdDraftImages(req.Images)
+	rawDraftImages := req.Images
+	if len(rawDraftImages) == 0 && sku != nil {
+		rawDraftImages = store.EffectiveJdSkuImages(sku)
+	}
+	resolvedImages := s.resolveJdDraftImages(rawDraftImages)
 
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
 	case "draft_copy":
-		chatModel := strings.TrimSpace(req.Model)
-		if chatModel == "" && cfg != nil {
-			chatModel = strings.TrimSpace(cfg.AiConfig.ChatModel)
-		}
-		if chatModel == "" {
-			chatModel = "gpt-6.2-sol"
-		}
+		copyModel := resolved.CopywritingModel
+		promptModel := resolved.PromptGenModel
 		rules, _ := s.store.GetBizRuleConfig("jd_graphic")
 		minTitle, maxTitle := rules.MinTitleWords, rules.MaxTitleWords
 		if minTitle <= 0 {
@@ -409,15 +490,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		if maxBody <= 0 {
 			maxBody = 250
 		}
-		sysPrompt := fmt.Sprintf(`你是京东种草图文高优质率文案主笔，严格遵守《京东商品种草图文项目需求与执行 SOP》：
-1. 标题（title）：严格 %d～%d 字（黄金甜区 13～18 字），直击痛点或实测场景；空格不算断句，严禁用空格代标点；双分句用中文逗号或“｜”；禁用“救星、根源、消肿、样样行、弯道超车、妈生底色”等违禁夸大词。
-2. 正文（bodyText）：严格 %d～%d 字标准三段式（①真实生活痛点切入 → ②2～4点可摸得着/测得出的细节体验与参数，可用简短符号分点增强“活人感” → ③尺码/接口/选型实用贴士收尾），必带标准中文标点。
-3. 去 AI 味与防驳回：严禁出现“姐妹们、按头安利、不管干皮还是油皮、用过都说真香、质量杠杠的、总而言之”等万能套话；严禁照抄商详文案；所有规格数值必须 100%% 与事实锚点一致；避开“冬日治愈/宝藏独立/私服/御用/万能/清仓/小熊/蟹肉棒/悄咪咪”等高危敏感词与跨词连读；严禁提淘宝/小红书/抖音等外站。
-4. 仅输出纯 JSON 对象，字段：
-   {"title": "...", "bodyText": "...", "overlayTags": ["封面短花字1", "卖点短标签2"], "imagePrompts": ["第1张封面图中文提示词(3:4竖图，预留10%%安全负空间，无文字花字)", "第2张细节实拍提示词", "第3张使用场景提示词"], "complianceNote": "核对提示"}`, minTitle, maxTitle, minBody, maxBody)
-		if skillPrompt != "" {
-			sysPrompt += "\n\n" + skillPrompt
-		}
+
 		userPrompt := fmt.Sprintf("槽位：#%d｜创作方向：%s\n场景提示：%s\n\n商品事实锚点：\n%s",
 			req.SlotIndex, req.DirectionTag, req.ScenePlan, anchorText)
 		if len(resolvedImages) > 0 {
@@ -427,9 +500,186 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			userPrompt += "\n额外要求：" + strings.TrimSpace(req.CustomRequest)
 		}
 
+		buildPromptSys := func() string {
+			promptSys := `你是京东种草图文 3:4 视觉分镜提示词专家，严格遵守《京东商品种草图文项目需求与执行 SOP》：
+1. 锁定 1440×1920 竖构图（3:4），主体完整居中，四周预留 8%～10% 安全负空间，绝对禁止人物头顶或商品被边缘裁切；画面内严禁生成任何中文长句花字或扭曲文字。
+2. 电子屏幕若出现，仅允许静态自然风景、艺术画廊或极简办公界面，严禁影视剧画面；严禁直接盗用或抠改官方商详图。
+3. 商品颜色、款式、套装件数、材质细节必须与事实锚点及参考图 100% 一致，真实生活光影与白平衡，无浓重滤镜偏色。
+4. 仅输出纯 JSON 对象，字段：
+   {"imagePrompts": ["第1张封面图中文提示词(3:4竖图，预留10%安全负空间，无文字花字)", "第2张细节实拍提示词", "第3张使用场景提示词"]}`
+			if skillPrompt != "" {
+				promptSys += "\n\n" + skillPrompt
+			}
+			return promptSys
+		}
+
+		// 若「标题文案模型」与「提示词生成模型」一致，合并为单次请求以节省额度
+		if strings.EqualFold(copyModel, promptModel) {
+			sysPrompt := fmt.Sprintf(`你是京东种草图文高优质率文案主笔，严格遵守《京东商品种草图文项目需求与执行 SOP》：
+1. 标题（title）：严格 %d～%d 字（黄金甜区 13～18 字），直击痛点或实测场景；空格不算断句，严禁用空格代标点；双分句用中文逗号或“｜”；禁用“救星、根源、消肿、样样行、弯道超车、妈生底色”等违禁夸大词。
+2. 正文（bodyText）：严格 %d～%d 字标准三段式（①真实生活痛点切入 → ②2～4点可摸得着/测得出的细节体验与参数，可用简短符号分点增强“活人感” → ③尺码/接口/选型实用贴士收尾），必带标准中文标点。
+3. 去 AI 味与防驳回：严禁出现“姐妹们、按头安利、不管干皮还是油皮、用过都说真香、质量杠杠的、总而言之”等万能套话；严禁照抄商详文案；所有规格数值必须 100%% 与事实锚点一致；避开“冬日治愈/宝藏独立/私服/御用/万能/清仓/小熊/蟹肉棒/悄咪咪”等高危敏感词与跨词连读；严禁提淘宝/小红书/抖音等外站。
+4. 仅输出纯 JSON 对象，字段：
+   {"title": "...", "bodyText": "...", "overlayTags": ["封面短花字1", "卖点短标签2"], "imagePrompts": ["第1张封面图中文提示词(3:4竖图，预留10%%安全负空间，无文字花字)", "第2张细节实拍提示词", "第3张使用场景提示词"], "complianceNote": "核对提示"}`, minTitle, maxTitle, minBody, maxBody)
+			if skillPrompt != "" {
+				sysPrompt += "\n\n" + skillPrompt
+			}
+
+			res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+				Model:        copyModel,
+				SystemPrompt: sysPrompt,
+				Prompt:       userPrompt,
+				Images:       resolvedImages,
+				ScopeType:    "project",
+				ProjectKey:   "jd_graphic",
+				CreatedBy:    actorName,
+				ClientIP:     extractClientIP(r),
+			})
+			if err != nil {
+				writeErr(w, aiInvokeErrorStatus(err), err.Error())
+				return
+			}
+			jsonStr := extractJSONBlock(res.Content)
+			if start := strings.Index(jsonStr, "{"); start >= 0 {
+				if end := strings.LastIndex(jsonStr, "}"); end > start {
+					jsonStr = jsonStr[start : end+1]
+				}
+			}
+			var parsed map[string]any
+			if uErr := json.Unmarshal([]byte(jsonStr), &parsed); uErr != nil {
+				writeOK(w, map[string]any{
+					"rawContent":       res.Content,
+					"model":            res.Model,
+					"copywritingModel": res.Model,
+					"promptGenModel":   res.Model,
+					"durationMs":       res.DurationMs,
+				})
+				return
+			}
+			parsed["model"] = res.Model
+			parsed["copywritingModel"] = res.Model
+			parsed["promptGenModel"] = res.Model
+			parsed["durationMs"] = res.DurationMs
+			s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "AI起稿文案", req.DirectionTag, fmt.Sprintf("模型=%s", res.Model))
+			writeOK(w, parsed)
+			return
+		}
+
+		// 「标题文案模型」与「提示词生成模型」不同时，并发拆分调用并合并响应
+		copySysPrompt := fmt.Sprintf(`你是京东种草图文高优质率文案主笔，严格遵守《京东商品种草图文项目需求与执行 SOP》：
+1. 标题（title）：严格 %d～%d 字（黄金甜区 13～18 字），直击痛点或实测场景；空格不算断句，严禁用空格代标点；双分句用中文逗号或“｜”；禁用“救星、根源、消肿、样样行、弯道超车、妈生底色”等违禁夸大词。
+2. 正文（bodyText）：严格 %d～%d 字标准三段式（①真实生活痛点切入 → ②2～4点可摸得着/测得出的细节体验与参数，可用简短符号分点增强“活人感” → ③尺码/接口/选型实用贴士收尾），必带标准中文标点。
+3. 去 AI 味与防驳回：严禁出现“姐妹们、按头安利、不管干皮还是油皮、用过都说真香、质量杠杠的、总而言之”等万能套话；严禁照抄商详文案；所有规格数值必须 100%% 与事实锚点一致；避开“冬日治愈/宝藏独立/私服/御用/万能/清仓/小熊/蟹肉棒/悄咪咪”等高危敏感词与跨词连读；严禁提淘宝/小红书/抖音等外站。
+4. 仅输出纯 JSON 对象（不要生成 imagePrompts），字段：
+   {"title": "...", "bodyText": "...", "overlayTags": ["封面短花字1", "卖点短标签2"], "complianceNote": "核对提示"}`, minTitle, maxTitle, minBody, maxBody)
+		if skillPrompt != "" {
+			copySysPrompt += "\n\n" + skillPrompt
+		}
+		promptSysPrompt := buildPromptSys()
+
+		startedAt := time.Now()
+		var (
+			copyRes   *aigateway.ChatInvokeResponse
+			copyErr   error
+			promptRes *aigateway.ChatInvokeResponse
+			promptErr error
+			wg        sync.WaitGroup
+		)
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			copyRes, copyErr = aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+				Model:        copyModel,
+				SystemPrompt: copySysPrompt,
+				Prompt:       userPrompt,
+				Images:       resolvedImages,
+				ScopeType:    "project",
+				ProjectKey:   "jd_graphic",
+				CreatedBy:    actorName,
+				ClientIP:     extractClientIP(r),
+			})
+		}()
+		go func() {
+			defer wg.Done()
+			promptRes, promptErr = aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
+				Model:        promptModel,
+				SystemPrompt: promptSysPrompt,
+				Prompt:       userPrompt,
+				Images:       resolvedImages,
+				ScopeType:    "project",
+				ProjectKey:   "jd_graphic",
+				CreatedBy:    actorName,
+				ClientIP:     extractClientIP(r),
+			})
+		}()
+		wg.Wait()
+		elapsedMs := time.Since(startedAt).Milliseconds()
+
+		if copyErr != nil {
+			writeErr(w, aiInvokeErrorStatus(copyErr), fmt.Sprintf("标题文案模型（%s）调用失败：%v", copyModel, copyErr))
+			return
+		}
+		if promptErr != nil {
+			writeErr(w, aiInvokeErrorStatus(promptErr), fmt.Sprintf("提示词生成模型（%s）调用失败：%v", promptModel, promptErr))
+			return
+		}
+
+		copyJSONStr := extractJSONBlock(copyRes.Content)
+		if start := strings.Index(copyJSONStr, "{"); start >= 0 {
+			if end := strings.LastIndex(copyJSONStr, "}"); end > start {
+				copyJSONStr = copyJSONStr[start : end+1]
+			}
+		}
+		var parsed map[string]any
+		if uErr := json.Unmarshal([]byte(copyJSONStr), &parsed); uErr != nil {
+			parsed = map[string]any{
+				"rawContent": copyRes.Content,
+			}
+		}
+
+		promptJSONStr := extractJSONBlock(promptRes.Content)
+		if start := strings.Index(promptJSONStr, "{"); start >= 0 {
+			if end := strings.LastIndex(promptJSONStr, "}"); end > start {
+				promptJSONStr = promptJSONStr[start : end+1]
+			}
+		}
+		var promptParsed struct {
+			ImagePrompts []string `json:"imagePrompts"`
+		}
+		if uErr := json.Unmarshal([]byte(promptJSONStr), &promptParsed); uErr == nil && len(promptParsed.ImagePrompts) > 0 {
+			parsed["imagePrompts"] = promptParsed.ImagePrompts
+		}
+
+		combinedModel := fmt.Sprintf("%s + %s", copyRes.Model, promptRes.Model)
+		parsed["model"] = combinedModel
+		parsed["copywritingModel"] = copyRes.Model
+		parsed["promptGenModel"] = promptRes.Model
+		parsed["durationMs"] = elapsedMs
+		s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "AI起稿文案", req.DirectionTag, fmt.Sprintf("文案=%s 提示词=%s", copyRes.Model, promptRes.Model))
+		writeOK(w, parsed)
+
+	case "draft_prompts":
+		promptModel := resolved.PromptGenModel
+		promptSysPrompt := `你是京东种草图文 3:4 视觉分镜提示词专家，严格遵守《京东商品种草图文项目需求与执行 SOP》：
+1. 锁定 1440×1920 竖构图（3:4），主体完整居中，四周预留 8%～10% 安全负空间，绝对禁止人物头顶或商品被边缘裁切；画面内严禁生成任何中文长句花字或扭曲文字。
+2. 电子屏幕若出现，仅允许静态自然风景、艺术画廊或极简办公界面，严禁影视剧画面；严禁直接盗用或抠改官方商详图。
+3. 商品颜色、款式、套装件数、材质细节必须与事实锚点及参考图 100% 一致，真实生活光影与白平衡，无浓重滤镜偏色。
+4. 仅输出纯 JSON 对象，字段：
+   {"imagePrompts": ["第1张封面图中文提示词(3:4竖图，预留10%安全负空间，无文字花字)", "第2张细节实拍提示词", "第3张使用场景提示词"]}`
+		if skillPrompt != "" {
+			promptSysPrompt += "\n\n" + skillPrompt
+		}
+		userPrompt := fmt.Sprintf("槽位：#%d｜创作方向：%s\n场景提示：%s\n\n商品事实锚点：\n%s",
+			req.SlotIndex, req.DirectionTag, req.ScenePlan, anchorText)
+		if len(resolvedImages) > 0 {
+			userPrompt += fmt.Sprintf("\n\n已附带商品实拍/参考图（共 %d 张），请确保提示词严格忠于参考图外观。", len(resolvedImages))
+		}
+		if strings.TrimSpace(req.CustomRequest) != "" {
+			userPrompt += "\n额外要求：" + strings.TrimSpace(req.CustomRequest)
+		}
 		res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
-			Model:        chatModel,
-			SystemPrompt: sysPrompt,
+			Model:        promptModel,
+			SystemPrompt: promptSysPrompt,
 			Prompt:       userPrompt,
 			Images:       resolvedImages,
 			ScopeType:    "project",
@@ -447,38 +697,32 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 				jsonStr = jsonStr[start : end+1]
 			}
 		}
-		var parsed map[string]any
-		if uErr := json.Unmarshal([]byte(jsonStr), &parsed); uErr != nil {
+		var promptParsed struct {
+			ImagePrompts []string `json:"imagePrompts"`
+		}
+		if uErr := json.Unmarshal([]byte(jsonStr), &promptParsed); uErr != nil {
 			writeOK(w, map[string]any{
-				"rawContent": res.Content,
-				"model":      res.Model,
-				"durationMs": res.DurationMs,
+				"rawContent":     res.Content,
+				"model":          res.Model,
+				"promptGenModel": res.Model,
+				"durationMs":     res.DurationMs,
 			})
 			return
 		}
-		parsed["model"] = res.Model
-		parsed["durationMs"] = res.DurationMs
-		s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "AI起稿文案", req.DirectionTag, fmt.Sprintf("模型=%s", res.Model))
-		writeOK(w, parsed)
+		s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "AI生成生图提示词", req.DirectionTag, fmt.Sprintf("模型=%s", res.Model))
+		writeOK(w, map[string]any{
+			"imagePrompts":   promptParsed.ImagePrompts,
+			"model":          res.Model,
+			"promptGenModel": res.Model,
+			"durationMs":     res.DurationMs,
+		})
 
 	case "sample_image":
-		imgModel := strings.TrimSpace(req.Model)
-		imgRes := "2K"
-		imgQual := "high"
-		if cfg != nil {
-			if imgModel == "" {
-				imgModel = strings.TrimSpace(cfg.AiConfig.ImageModel)
-			}
-			if strings.TrimSpace(cfg.AiConfig.ImageResolution) != "" {
-				imgRes = strings.TrimSpace(cfg.AiConfig.ImageResolution)
-			}
-			if strings.TrimSpace(cfg.AiConfig.ImageQuality) != "" {
-				imgQual = strings.TrimSpace(cfg.AiConfig.ImageQuality)
-			}
-		}
-		if imgModel == "" {
-			imgModel = "seedream-v5.5"
-		}
+		imgModel := resolved.ImageModel
+		imgRatio := resolved.ImageRatio
+		imgRes := resolved.ImageResolution
+		imgQual := resolved.ImageQuality
+		imgCustomSize := resolved.ImageCustomSize
 		basePrompt := strings.TrimSpace(req.ImagePrompt)
 		if basePrompt == "" {
 			name := req.DirectionTag
@@ -494,8 +738,9 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		task, err := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
 			Model:       imgModel,
 			Prompt:      finalPrompt,
-			AspectRatio: "3:4",
+			AspectRatio: imgRatio,
 			Resolution:  imgRes,
+			Size:        imgCustomSize,
 			Quality:     imgQual,
 			ScopeType:   "project",
 			ProjectKey:  "jd_graphic",
@@ -510,13 +755,7 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		writeOK(w, task)
 
 	case "audit_review":
-		chatModel := strings.TrimSpace(req.Model)
-		if chatModel == "" && cfg != nil {
-			chatModel = strings.TrimSpace(cfg.AiConfig.ChatModel)
-		}
-		if chatModel == "" {
-			chatModel = "gpt-6.2-sol"
-		}
+		chatModel := resolved.CopywritingModel
 		sysPrompt := `你是京东种草图文质检专家，请对照《SKU 事实锚点》与京东图文 SOP 进行严格审核，输出简明结构化中文报告：
 1. 【建议定档】：优质 / 普通通过 / 低质打回 / 违规驳回（四选一及核心理由）
 2. 【参数与事实核对】：逐项比对正文中的型号、尺寸、容量、接口、品牌等数值是否与事实锚点 100% 一致，是否存在虚构参数或照抄商详；

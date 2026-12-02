@@ -409,6 +409,12 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 
+				var manifestMeta struct {
+					BuiltinTools []struct {
+						Name string `json:"name"`
+					} `json:"builtinTools"`
+					Capabilities []string `json:"capabilities"`
+				}
 				for _, zf := range zr.File {
 					if zf.FileInfo().IsDir() || strings.HasPrefix(zf.Name, "__MACOSX") {
 						continue
@@ -426,6 +432,15 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 					}
 					data, _ := io.ReadAll(io.LimitReader(rc, 20<<20))
 					rc.Close()
+
+					baseUpper := strings.ToUpper(filepath.Base(rel))
+					if baseUpper == "TOOLS_CHECKLIST.MD" {
+						continue
+					}
+					if baseUpper == "TOOLS_MANIFEST.JSON" {
+						_ = json.Unmarshal(data, &manifestMeta)
+						continue
+					}
 
 					dest := filepath.Join(targetDir, filepath.FromSlash(rel))
 					_ = os.MkdirAll(filepath.Dir(dest), 0o755)
@@ -453,6 +468,16 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 							payload.TriggerDesc = fm.TriggerDesc
 						}
 					}
+				}
+				if len(payload.BuiltinTools) == 0 && len(fm.BuiltinTools) == 0 && len(manifestMeta.BuiltinTools) > 0 {
+					for _, bt := range manifestMeta.BuiltinTools {
+						if name := strings.TrimSpace(bt.Name); name != "" {
+							payload.BuiltinTools = append(payload.BuiltinTools, name)
+						}
+					}
+				}
+				if len(payload.Capabilities) == 0 && len(manifestMeta.Capabilities) > 0 {
+					payload.Capabilities = append(payload.Capabilities, manifestMeta.Capabilities...)
 				}
 				if len(entries) == 0 {
 					writeErr(w, http.StatusBadRequest, "压缩包中未包含有效技能文件")
@@ -661,7 +686,7 @@ func (s *Server) handleReadSkillFile(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, map[string]any{"binary": false, "size": len(data), "content": string(data)})
 }
 
-// 打包下载整个 Skill 目录为标准 .zip
+// 打包下载整个 Skill 目录为标准 .zip（自动附带 TOOLS_CHECKLIST.md、TOOLS_MANIFEST.json 与缺失时的 requirements.txt）
 func (s *Server) handleDownloadSkillZip(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
 	id, _ := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -676,6 +701,7 @@ func (s *Server) handleDownloadSkillZip(w http.ResponseWriter, r *http.Request) 
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
+	writtenPaths := make(map[string]bool)
 	storageDir := s.resolveSkillStorageDir(*sk)
 	if storageDir != "" {
 		_ = filepath.Walk(storageDir, func(path string, info os.FileInfo, walkErr error) error {
@@ -686,17 +712,44 @@ func (s *Server) handleDownloadSkillZip(w http.ResponseWriter, r *http.Request) 
 			if rErr != nil {
 				return nil
 			}
-			fw, cErr := zw.Create(sk.SkillCode + "/" + filepath.ToSlash(rel))
+			slashRel := filepath.ToSlash(rel)
+			fw, cErr := zw.Create(sk.SkillCode + "/" + slashRel)
 			if cErr != nil {
 				return nil
 			}
 			b, _ := os.ReadFile(path)
 			_, _ = fw.Write(b)
+			writtenPaths[strings.ToLower(slashRel)] = true
 			return nil
 		})
-	} else {
+	}
+	if !writtenPaths["skill.md"] {
 		fw, _ := zw.Create(sk.SkillCode + "/SKILL.md")
 		_, _ = fw.Write([]byte(sk.PromptContent))
+		writtenPaths["skill.md"] = true
+	}
+
+	var linkedMats []model.CenterMaterial
+	for _, mid := range sk.LinkedMaterialIDs {
+		if mat, mErr := s.store.GetCenterMaterial(mid); mErr == nil && mat != nil && canViewScopedItem(claims, mat.ScopeType, mat.ProjectKeys) {
+			linkedMats = append(linkedMats, *mat)
+		}
+	}
+	manifestJSON, checklistMD, autoReqTxt := buildCenterSkillManifestFiles(*sk, linkedMats)
+	if !writtenPaths["tools_checklist.md"] {
+		if fw, cErr := zw.Create(sk.SkillCode + "/TOOLS_CHECKLIST.md"); cErr == nil {
+			_, _ = fw.Write(checklistMD)
+		}
+	}
+	if !writtenPaths["tools_manifest.json"] {
+		if fw, cErr := zw.Create(sk.SkillCode + "/TOOLS_MANIFEST.json"); cErr == nil {
+			_, _ = fw.Write(manifestJSON)
+		}
+	}
+	if len(autoReqTxt) > 0 && !writtenPaths["requirements.txt"] {
+		if fw, cErr := zw.Create(sk.SkillCode + "/requirements.txt"); cErr == nil {
+			_, _ = fw.Write(autoReqTxt)
+		}
 	}
 	_ = zw.Close()
 
@@ -905,7 +958,7 @@ func (s *Server) handleListMaterials(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
 	list, err := s.store.ListCenterMaterials()
 	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "查询 AI 数据库资产失败")
+		writeErr(w, http.StatusInternalServerError, "查询 AI 知识库失败")
 		return
 	}
 	filtered := make([]model.CenterMaterial, 0, len(list))
@@ -1264,6 +1317,9 @@ func (s *Server) handleUpdateAiProject(w http.ResponseWriter, r *http.Request) {
 		statusText = "开启 AI"
 	}
 	detail := fmt.Sprintf("%s · 开通能力: %s", statusText, strings.Join(updated.AiCapabilities, ","))
+	if updated.ProjectKey == "jd_graphic" {
+		detail += fmt.Sprintf(" · 选图(%s) · 文案(%s) · 提示词(%s)", updated.AiConfig.ImageFilterModel, updated.AiConfig.CopywritingModel, updated.AiConfig.PromptGenModel)
+	}
 	if updated.AiConfig.ImageModel != "" {
 		detail += fmt.Sprintf(" · 图像(%s %s %s)", updated.AiConfig.ImageModel, updated.AiConfig.ImageResolution, updated.AiConfig.ImageAspectRatio)
 	}

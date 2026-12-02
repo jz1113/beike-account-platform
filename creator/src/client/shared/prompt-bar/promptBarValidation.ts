@@ -36,11 +36,13 @@ import {
 import { resolveSubjectByMention } from './promptMentions';
 import { formatSubjectName, type SubjectItem } from './promptBarConstants';
 import { getRefMediaIdentity, resolveRefMediaFile, resolveRefMediaIdentity, resolveRefMediaName } from '@client/shared/media/refMediaRegistry';
+import { stripSkillPromptDirectives } from '@client/shared/skills/model/creationSkillFlows';
 
 export const IMAGE_VIDEO_REFERENCE_ERROR_KEY = 'promptBar.referenceMedia.validation.imageOnly';
 export const AUDIO_UPLOAD_ERROR = '音频生成仅使用文字，无法添加参考素材。';
 export const AUDIO_REFERENCE_ERROR = '音频生成仅使用文字。请移除参考素材或切换模式。';
 export const AGENT_MODEL_REQUIRED = '请先配置并选择可用的对话模型';
+export const SKILL_REQUIRES_AGENT_MODE_ERROR = '创作技能需在 Agent 模式下运行，请切换至 Agent 模式或输入画面描述';
 
 export interface PromptBarSubmitInput {
   imageQuality?: GenerationTask['imageQuality'];
@@ -308,6 +310,11 @@ export function validateSubmitInput(
       return '请输入与 Agent 助手交流的内容';
     }
     return null;
+  }
+
+  if (!isDepthGenMode(quickGenMode)
+    && /#\[skill:[^\]]+\]/i.test(quickPrompt) && !stripSkillPromptDirectives(quickPrompt).trim()) {
+    return SKILL_REQUIRES_AGENT_MODE_ERROR;
   }
 
   if (isDepthGenMode(quickGenMode)) {

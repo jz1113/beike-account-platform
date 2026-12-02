@@ -11,8 +11,11 @@ const (
 // infers from the configured base. An OpenAI-compatible label allows inference.
 func ResolveImageProtocol(base, explicit string) string {
 	switch protocol := normalizeImageProtocol(explicit); protocol {
-	case "template", "dashscope", "gemini", "fal":
+	case "template", "minimax_h3", "dashscope", "gemini", "fal":
 		return protocol
+	}
+	if IsMiniMaxH3SelfHostBase(base) {
+		return "minimax_h3"
 	}
 	if queue, _ := FalQueueBase(base, false); queue != "" {
 		return "fal"
@@ -28,6 +31,8 @@ func ResolveImageProtocol(base, explicit string) string {
 
 func normalizeImageProtocol(explicit string) string {
 	switch strings.ToLower(strings.TrimSpace(explicit)) {
+	case "minimax_h3", "minimax-h3-selfhost":
+		return "minimax_h3"
 	case "dashscope", "qwen", "qianwen":
 		return "dashscope"
 	case "gemini", "google":
@@ -49,10 +54,13 @@ func ImageChannelError(base, protocol, model string) string {
 	queue, _ := FalQueueBase(base, protocol == "fal")
 	fal := protocol == "fal" && queue != ""
 	if MiniMaxH3ImageWireModel(model) != "" || route.Format == "h3" {
+		if protocol == "minimax_h3" && MiniMaxH3ImageWireModel(model) != "" {
+			return ""
+		}
 		if (protocol == "openai" && (H3ImageProvider(base, model) != "" || IsSoonStudioVideoBase(base))) || (fal && route.Format == "h3") {
 			return ""
 		}
-		return "H3 Image 请绑定 Soon Studio、秘塔海螺、模力方舟、MiniMax 直连或适用的 Fal 线路"
+		return "H3 Image 请绑定 MiniMax-H3 自建推理、Soon Studio、秘塔海螺、模力方舟、MiniMax 直连或适用的 Fal 线路"
 	}
 	if IsFalQwenImage3(model) {
 		if (protocol == "openai" && IsSoonStudioVideoBase(base)) || fal {

@@ -2,11 +2,16 @@ package server
 
 import (
 	"bytes"
+	"container/list"
 	"context"
+	"crypto/sha1"
+	"crypto/tls"
 	"encoding/csv"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -14,10 +19,12 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/xuri/excelize/v2"
+	"golang.org/x/net/http/httpproxy"
 
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
@@ -196,6 +203,7 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		collectedCnt       int
+		manualSalvageCnt   int
 		pendingCollectCnt  int
 		failedCollectCnt   int
 		producedSkus       int
@@ -218,13 +226,17 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 	matchCluster := skillClusterFilter != "" && skillClusterFilter != "ALL"
 	for _, it := range scopedForStats {
 		isCollected := it.CollectStatus == "success" || it.CollectStatus == "manual"
+		isSalvage := isCollected && store.IsJdSkuManualSalvage(it)
 		if isCollected {
-			collectedCnt++
+			if isSalvage {
+				manualSalvageCnt++
+			} else {
+				collectedCnt++
+			}
+		} else if it.CollectStatus == "failed" || it.CollectAttempts >= store.MaxJdSkuCollectAttempts {
+			failedCollectCnt++
 		} else {
 			pendingCollectCnt++
-			if it.CollectStatus == "failed" {
-				failedCollectCnt++
-			}
 		}
 		if it.SkillCluster != "" {
 			opt, ok := clusterMap[it.SkillCluster]
@@ -236,7 +248,7 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 				clusterMap[it.SkillCluster] = opt
 			}
 			opt.Total++
-			if !isCollected && it.CollectStatus != "failed" {
+			if !isCollected && it.CollectStatus != "failed" && it.CollectAttempts < store.MaxJdSkuCollectAttempts {
 				opt.Pending++
 			}
 		}
@@ -297,12 +309,18 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 
 	schedCfg, _ := s.store.GetJdScheduleConfig()
 	effectiveAnchor, cycleNodes := store.BuildJdCycleNodes(allPool, schedCfg.AnchorDate)
+	if nodeKey == "" || nodeKey == "ALL" {
+		if abCnt := s.store.CountAbandonedJdSkusScoped(orgID, assignDate, startDate, endDate); abCnt > failedCollectCnt {
+			failedCollectCnt = abCnt
+		}
+	}
 
 	writeOK(w, map[string]any{
 		"items": items,
 		"summary": map[string]int{
 			"totalSkus":          len(scopedForStats),
 			"collectedSkus":      collectedCnt,
+			"manualSalvageSkus":  manualSalvageCnt,
 			"pendingCollectSkus": pendingCollectCnt,
 			"failedCollectSkus":  failedCollectCnt,
 			"producedSkus":       producedSkus,
@@ -461,6 +479,9 @@ func (s *Server) handleSaveJdSku(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.Directions == nil {
 			req.Directions = existing.Directions
+		}
+		if req.ImageFilter == nil {
+			req.ImageFilter = existing.ImageFilter
 		}
 		if req.CollectStatus == "" {
 			req.CollectStatus = existing.CollectStatus
@@ -670,7 +691,7 @@ func parseJdSkuRows(rows [][]string) ([]jdParsedSkuRow, int) {
 }
 
 func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
-	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	dryRun := r.URL.Query().Get("dryRun") == "1" || r.URL.Query().Get("dryRun") == "true"
 	rawAssignDate := strings.TrimSpace(r.URL.Query().Get("assignDate"))
 	explicitAssignDate := rawAssignDate != ""
@@ -680,7 +701,7 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 
 	ct := r.Header.Get("Content-Type")
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		if err := r.ParseMultipartForm(32 << 20); err != nil {
+		if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 			writeErr(w, http.StatusBadRequest, "解析上传文件失败")
 			return
 		}
@@ -700,6 +721,11 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer file.Close()
+		rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+		if errMsg != "" {
+			writeErr(w, code, errMsg)
+			return
+		}
 		if sourceSheet == "" {
 			sourceSheet = strings.TrimSpace(hdr.Filename)
 		}
@@ -708,7 +734,7 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 		}
 		ext := strings.ToLower(filepath.Ext(hdr.Filename))
 		if ext == ".csv" {
-			cr := csv.NewReader(file)
+			cr := csv.NewReader(bytes.NewReader(rawBytes))
 			cr.FieldsPerRecord = -1
 			parsed, cErr := cr.ReadAll()
 			if cErr != nil {
@@ -717,7 +743,7 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 			}
 			rows = parsed
 		} else {
-			xl, xErr := excelize.OpenReader(file)
+			xl, xErr := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{UnzipSizeLimit: MaxXlsxUnzipBytes})
 			if xErr != nil {
 				writeErr(w, http.StatusBadRequest, "读取 Excel 文件失败，请使用标准 .xlsx 或 .csv 表格")
 				return
@@ -946,21 +972,40 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "批量导入每日SKU表", fmt.Sprintf("日期=%s (%s·D%d) 新增 %d · 更新 %d", assignDate, coord.NodeLabel, coord.DayInNode, created, updated), sourceSheet)
+
+	// 导入表格后自动触发后台采集（已配置万邦凭据时生效；若正在采集中则登记待补采）
+	autoCollectStarted := false
+	if created+updated > 0 {
+		if wbKey, wbSecret, _ := s.resolveJdWanbangCredentials(r); wbKey != "" && wbSecret != "" {
+			_, colCode, _ := s.StartJdCollectJobInternal(jdCollectJobStartReq{
+				Concurrency: defaultJdCollectConcurrency,
+				MaxAttempts: defaultJdCollectMaxAttempts,
+			}, r, uid, orgID, orgName, actorName, isSupplier)
+			if colCode == http.StatusOK {
+				autoCollectStarted = true
+			} else if colCode == http.StatusConflict {
+				s.getJdCollectJobState().recheckPending.Store(true)
+				autoCollectStarted = true
+			}
+		}
+	}
+
 	writeOK(w, map[string]any{
-		"created":      created,
-		"updated":      updated,
-		"skipped":      skipped,
-		"total":        created + updated,
-		"clampedCount": clampedCount,
-		"riskCount":    riskCount,
-		"totalSlots":   totalSlots,
-		"assignDate":   assignDate,
-		"sourceSheet":  sourceSheet,
-		"nodeKey":      coord.NodeKey,
-		"nodeIndex":    coord.NodeIndex,
-		"nodeLabel":    coord.NodeLabel,
-		"nodeRange":    coord.NodeRange,
-		"dayInNode":    coord.DayInNode,
+		"created":            created,
+		"updated":            updated,
+		"skipped":            skipped,
+		"total":              created + updated,
+		"clampedCount":       clampedCount,
+		"riskCount":          riskCount,
+		"totalSlots":         totalSlots,
+		"assignDate":         assignDate,
+		"sourceSheet":        sourceSheet,
+		"nodeKey":            coord.NodeKey,
+		"nodeIndex":          coord.NodeIndex,
+		"nodeLabel":          coord.NodeLabel,
+		"nodeRange":          coord.NodeRange,
+		"dayInNode":          coord.DayInNode,
+		"autoCollectStarted": autoCollectStarted,
 	})
 }
 
@@ -1006,6 +1051,7 @@ func (s *Server) markJdSkuCollectFailed(skuItem *model.JdSkuPoolItem, errMsg str
 		DetailImages:   skuItem.DetailImages,
 		Props:          skuItem.Props,
 		SkuSpecs:       skuItem.SkuSpecs,
+		ImageFilter:    skuItem.ImageFilter,
 		CollectStatus:  "failed",
 		CollectSource:  skuItem.CollectSource,
 		CollectError:   errMsg,
@@ -1072,6 +1118,35 @@ func (s *Server) handleShuffleJdSkuMaxCount(w http.ResponseWriter, r *http.Reque
 	})
 }
 
+func (s *Server) handlePruneJdDemoSkus(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MaxPerCategory int  `json:"maxPerCategory"`
+		DeletePending  bool `json:"deletePending"`
+	}
+	_ = decodeJSON(r, &req)
+	if req.MaxPerCategory <= 0 {
+		req.MaxPerCategory = 100
+	}
+	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	res, err := s.store.PruneJdSkuDemoPool(orgID, req.MaxPerCategory, req.DeletePending, nil)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "清理测试 Demo 数据失败: "+err.Error())
+		return
+	}
+	s.store.RecordBizLog(
+		"jd_graphic",
+		orgID,
+		orgName,
+		uid,
+		actorName,
+		"清理Demo SKU池",
+		fmt.Sprintf("每类上限 %d · 清待采=%v", req.MaxPerCategory, req.DeletePending),
+		fmt.Sprintf("留存成功 %d（%d类目）· 删超额 %d · 删待采 %d · 删失败 %d",
+			res.RemainingSuccess, res.CategoriesCount, res.DeletedExcessSuccess, res.DeletedPending, res.DeletedFailed),
+	)
+	writeOK(w, res)
+}
+
 func hasValidJdSkuImages(it model.JdSkuPoolItem) bool {
 	return len(it.MainImages) > 0 || len(it.SkuImages) > 0 || strings.TrimSpace(it.CoverURL) != ""
 }
@@ -1092,8 +1167,23 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 	}
 	collected, status, err := collector.CollectEcommerceProduct(ctx, r, target, key, secret, forceRefresh)
 	if err != nil {
-		if markFailedOnError && !errors.Is(err, context.Canceled) && ctx.Err() == nil {
-			s.markJdSkuCollectFailed(skuItem, err.Error())
+		if markFailedOnError && !errors.Is(err, context.Canceled) && ctx.Err() == nil && !isWanbangHardAuthError(status, err.Error()) && !isWanbangQuotaStopError(err.Error()) {
+			totalAttempts, abandoned, fmtErr, recErr := s.store.RecordJdSkuCollectFailure(skuItem.ID, 1, err.Error())
+			if recErr == nil {
+				if abandoned {
+					s.store.RecordBizLog(
+						"jd_graphic",
+						skuItem.OrgID,
+						skuItem.OrgName,
+						0,
+						"系统",
+						"商详采集超限放弃",
+						skuItem.SkuName,
+						fmt.Sprintf("SKU=%s · 归属=%s · 累计采集 %d 次均失败，已自动放弃并移出待采池 · %s", skuItem.SkuID, skuItem.AssignDate, totalAttempts, err.Error()),
+					)
+				}
+				return nil, status, errors.New(fmtErr)
+			}
 		}
 		return nil, status, err
 	}
@@ -1101,27 +1191,62 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 		collected.ProductURL = skuItem.ProductURL
 	}
 	skipVerify := strings.EqualFold(strings.TrimSpace(collected.CollectSource), "mock-wanbang")
-	collected.MainImages = s.ensureStrict800JdImages(ctx, skuItem.ID, collected.MainImages, skipVerify)
-	collected.SkuImages = s.ensureStrict800JdImages(ctx, skuItem.ID, collected.SkuImages, skipVerify)
-	if len(collected.MainImages) > 0 {
-		collected.CoverURL = collected.MainImages[0]
-	} else if strings.TrimSpace(collected.CoverURL) != "" {
-		if checked := s.ensureStrict800JdImages(ctx, skuItem.ID, []string{collected.CoverURL}, skipVerify); len(checked) > 0 {
-			collected.CoverURL = checked[0]
-		}
+	if len(collected.MainImages) == 0 && len(collected.SkuImages) == 0 && len(collected.SiblingExcludeURLs) > 0 {
+		collected.MainImages = append([]string(nil), collected.SiblingExcludeURLs...)
 	}
+	s.normalizeCollectedJdSkuImages(ctx, skuItem.ID, collected, skipVerify)
 	if !hasValidJdSkuImages(*collected) {
 		noImgErr := errors.New("该商品未获取到有效高清商品图")
 		if markFailedOnError && !errors.Is(ctx.Err(), context.Canceled) && ctx.Err() == nil {
-			s.markJdSkuCollectFailed(skuItem, noImgErr.Error())
+			totalAttempts, abandoned, fmtErr, recErr := s.store.RecordJdSkuCollectFailure(skuItem.ID, 1, noImgErr.Error())
+			if recErr == nil {
+				if abandoned {
+					s.store.RecordBizLog(
+						"jd_graphic",
+						skuItem.OrgID,
+						skuItem.OrgName,
+						0,
+						"系统",
+						"商详采集超限放弃",
+						skuItem.SkuName,
+						fmt.Sprintf("SKU=%s · 归属=%s · 累计采集 %d 次均失败，已自动放弃并移出待采池 · %s", skuItem.SkuID, skuItem.AssignDate, totalAttempts, noImgErr.Error()),
+					)
+				}
+				return nil, http.StatusUnprocessableEntity, errors.New(fmtErr)
+			}
 		}
 		return nil, http.StatusUnprocessableEntity, noImgErr
 	}
+	collected.CollectAttempts = skuItem.CollectAttempts + 1
 	collected.CollectError = ""
 	if err := s.store.UpdateJdSkuCollectResult(skuItem.ID, *collected); err != nil {
 		return nil, http.StatusInternalServerError, err
 	}
 	updated, _ := s.store.GetJdSkuPoolItem(skuItem.ID)
+	if !skipVerify && updated != nil && len(collectMergedSkuCandidates(updated)) >= 1 {
+		updated.SiblingExcludeURLs = collected.SiblingExcludeURLs
+		aiCfg := s.resolveJdGraphicAiConfig()
+		filteredOK := false
+		if !aiCfg.HasRecord || aiCfg.AiEnabled {
+			select {
+			case jdAutoFilterSem <- struct{}{}:
+				_, _, _, _, _, fErr := s.FilterOneJdSkuWithAI(ctx, updated, aiCfg.ImageFilterModel, "系统自动筛图", extractClientIP(r))
+				<-jdAutoFilterSem
+				if fErr == nil {
+					filteredOK = true
+				}
+			case <-ctx.Done():
+			}
+		}
+		if !filteredOK {
+			rawFilter, _ := s.applyRuleAndDHashFilter(ctx, updated, collected.SiblingExcludeURLs)
+			rawFilter.UpdatedBy = "系统自动去重"
+			_, _, _, _, _ = s.commitPhysicalFilteredImages(updated, rawFilter, "")
+		}
+		if reloaded, gErr := s.store.GetJdSkuPoolItem(skuItem.ID); gErr == nil && reloaded != nil {
+			updated = reloaded
+		}
+	}
 	return updated, http.StatusOK, nil
 }
 
@@ -1144,6 +1269,10 @@ func (s *Server) handleCollectJdSku(w http.ResponseWriter, r *http.Request) {
 	}
 	if isSupplier && item.OrgID != orgID {
 		writeErr(w, http.StatusForbidden, "无权采集其他机构的 SKU")
+		return
+	}
+	if item.CollectStatus == "failed" || item.CollectAttempts >= store.MaxJdSkuCollectAttempts {
+		writeErr(w, http.StatusBadRequest, "该 SKU 累计采集失败已达 10 次上限并自动放弃，不再重复采集；如需使用请点击人工建档")
 		return
 	}
 	updated, status, cErr := s.collectOneJdSku(r.Context(), r, item, req.ForceRefresh)
@@ -1184,6 +1313,9 @@ func (s *Server) handleCollectJdSkusBatch(w http.ResponseWriter, r *http.Request
 		if isSupplier && item.OrgID != orgID {
 			continue
 		}
+		if item.CollectStatus == "failed" || item.CollectAttempts >= store.MaxJdSkuCollectAttempts {
+			continue
+		}
 		if idx > 0 {
 			select {
 			case <-r.Context().Done():
@@ -1207,11 +1339,280 @@ func (s *Server) handleCollectJdSkusBatch(w http.ResponseWriter, r *http.Request
 	})
 }
 
-var jdImageHTTPClient = &http.Client{
-	Timeout: 20 * time.Second,
+var jdDirectBypassDomains = []string{
+	"360buyimg.com",
+	"jd.com",
+	"alicdn.com",
+	"tbcdn.cn",
+	"xhscdn.com",
+	"byteimg.com",
 }
 
-// handleJdProxyImage 安全代理京东商品 CDN 图片与 AI 生成样图，解决浏览器端 Referer 防盗链裂图问题。
+func jdProxyFunc(req *http.Request) (*url.URL, error) {
+	if req == nil || req.URL == nil {
+		return nil, nil
+	}
+	host := strings.ToLower(strings.TrimSpace(req.URL.Hostname()))
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") || host == "127.0.0.1" || host == "::1" {
+		return nil, nil
+	}
+	for _, d := range jdDirectBypassDomains {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return nil, nil
+		}
+	}
+	return httpproxy.FromEnvironment().ProxyFunc()(req.URL)
+}
+
+func newJdHTTPTransport() *http.Transport {
+	var tr *http.Transport
+	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
+		tr = base.Clone()
+	} else {
+		tr = &http.Transport{}
+	}
+	dialer := &net.Dialer{
+		Timeout:   6 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	tr.Proxy = jdProxyFunc
+	tr.DialContext = dialer.DialContext
+	// 强制纯 HTTP/1.1 多连接并发，避免单域名 30 张图挤在单条 HTTP/2 连接上队头阻塞超时
+	tr.ForceAttemptHTTP2 = false
+	tr.TLSNextProto = make(map[string]func(authority string, c *tls.Conn) http.RoundTripper)
+	if tr.TLSClientConfig != nil {
+		cfg := tr.TLSClientConfig.Clone()
+		cfg.NextProtos = []string{"http/1.1"}
+		tr.TLSClientConfig = cfg
+	} else {
+		tr.TLSClientConfig = &tls.Config{
+			NextProtos: []string{"http/1.1"},
+		}
+	}
+	tr.MaxIdleConns = 256
+	tr.MaxIdleConnsPerHost = 64
+	tr.IdleConnTimeout = 90 * time.Second
+	tr.TLSHandshakeTimeout = 10 * time.Second
+	tr.ResponseHeaderTimeout = 18 * time.Second
+	return tr
+}
+
+var jdImageHTTPClient = &http.Client{
+	Timeout:   30 * time.Second,
+	Transport: newJdHTTPTransport(),
+}
+
+type jdProxyMemEntry struct {
+	key       string
+	body      []byte
+	ct        string
+	expiresAt time.Time
+}
+
+const (
+	jdProxyMemCacheMaxBytes    = 64 << 20 // 64MB 有界纯内存缓存，绝不落盘
+	jdProxyMemCacheMaxItems    = 512
+	jdProxyMemCacheMaxItemSize = 4 << 20 // 单图超过 4MB 不入内存缓存
+	jdProxyMemCacheTTL         = 20 * time.Minute
+)
+
+var (
+	jdProxyMemCacheMu    sync.Mutex
+	jdProxyMemCacheMap   = make(map[string]*list.Element)
+	jdProxyMemCacheLRU   = list.New()
+	jdProxyMemCacheBytes int
+)
+
+func getJdProxyMemCache(key string) (body []byte, ct string, ok bool) {
+	now := time.Now()
+	jdProxyMemCacheMu.Lock()
+	defer jdProxyMemCacheMu.Unlock()
+	elem, found := jdProxyMemCacheMap[key]
+	if !found {
+		return nil, "", false
+	}
+	entry := elem.Value.(*jdProxyMemEntry)
+	if !now.Before(entry.expiresAt) {
+		jdProxyMemCacheLRU.Remove(elem)
+		delete(jdProxyMemCacheMap, key)
+		jdProxyMemCacheBytes -= len(entry.body)
+		return nil, "", false
+	}
+	jdProxyMemCacheLRU.MoveToFront(elem)
+	return entry.body, entry.ct, true
+}
+
+func putJdProxyMemCache(key string, body []byte, ct string) {
+	if len(body) == 0 || len(body) > jdProxyMemCacheMaxItemSize {
+		return
+	}
+	expiresAt := time.Now().Add(jdProxyMemCacheTTL)
+	jdProxyMemCacheMu.Lock()
+	defer jdProxyMemCacheMu.Unlock()
+	if elem, found := jdProxyMemCacheMap[key]; found {
+		old := elem.Value.(*jdProxyMemEntry)
+		jdProxyMemCacheBytes -= len(old.body)
+		old.body = body
+		old.ct = ct
+		old.expiresAt = expiresAt
+		jdProxyMemCacheBytes += len(body)
+		jdProxyMemCacheLRU.MoveToFront(elem)
+	} else {
+		entry := &jdProxyMemEntry{
+			key:       key,
+			body:      body,
+			ct:        ct,
+			expiresAt: expiresAt,
+		}
+		elem := jdProxyMemCacheLRU.PushFront(entry)
+		jdProxyMemCacheMap[key] = elem
+		jdProxyMemCacheBytes += len(body)
+	}
+	for jdProxyMemCacheBytes > jdProxyMemCacheMaxBytes || jdProxyMemCacheLRU.Len() > jdProxyMemCacheMaxItems {
+		tail := jdProxyMemCacheLRU.Back()
+		if tail == nil {
+			break
+		}
+		evicted := tail.Value.(*jdProxyMemEntry)
+		jdProxyMemCacheLRU.Remove(tail)
+		delete(jdProxyMemCacheMap, evicted.key)
+		jdProxyMemCacheBytes -= len(evicted.body)
+	}
+}
+
+func clearJdProxyMemCache() {
+	jdProxyMemCacheMu.Lock()
+	jdProxyMemCacheMap = make(map[string]*list.Element)
+	jdProxyMemCacheLRU = list.New()
+	jdProxyMemCacheBytes = 0
+	jdProxyMemCacheMu.Unlock()
+}
+
+type jdProxyInflightCall struct {
+	wg   sync.WaitGroup
+	body []byte
+	ct   string
+	code int
+	err  string
+}
+
+var (
+	jdProxyInflightMu sync.Mutex
+	jdProxyInflight   = make(map[string]*jdProxyInflightCall)
+)
+
+func doFetchRemoteJdImageOnce(ctx context.Context, host, targetURL string) (body []byte, ct string, statusCode int, errMsg string, retryable bool) {
+	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, targetURL, nil)
+	if rErr != nil {
+		return nil, "", http.StatusBadRequest, "构造图片请求失败", false
+	}
+	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+	req.Header.Set("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
+	if host == "360buyimg.com" || strings.HasSuffix(host, ".360buyimg.com") || host == "jd.com" || strings.HasSuffix(host, ".jd.com") {
+		req.Header.Set("Referer", "https://item.jd.com/")
+	}
+
+	resp, doErr := jdImageHTTPClient.Do(req)
+	if doErr != nil || resp == nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) || errors.Is(ctx.Err(), context.Canceled) {
+			return nil, "", http.StatusGatewayTimeout, "拉取商品图片超时", false
+		}
+		return nil, "", http.StatusBadGateway, "拉取商品图片失败", true
+	}
+	b, readErr := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
+	sc := resp.StatusCode
+	respCT := strings.TrimSpace(resp.Header.Get("Content-Type"))
+	_ = resp.Body.Close()
+
+	if sc < 200 || sc >= 300 {
+		msg := fmt.Sprintf("上游图片返回异常状态 (%d)", sc)
+		return nil, "", sc, msg, sc >= 500 || sc == http.StatusTooManyRequests
+	}
+	if readErr != nil || len(b) == 0 {
+		return nil, "", http.StatusBadGateway, "读取图片内容失败", true
+	}
+	mime := respCT
+	if !strings.HasPrefix(strings.ToLower(mime), "image/") {
+		detected := http.DetectContentType(b)
+		if !strings.HasPrefix(strings.ToLower(detected), "image/") {
+			return nil, "", http.StatusBadGateway, "目标地址返回的不是有效图片文件", false
+		}
+		mime = detected
+	}
+	return b, mime, http.StatusOK, "", false
+}
+
+func buildJdThumbURL(parsed *url.URL) (string, bool) {
+	if parsed == nil {
+		return "", false
+	}
+	host := strings.ToLower(parsed.Hostname())
+	if host != "360buyimg.com" && !strings.HasSuffix(host, ".360buyimg.com") {
+		return "", false
+	}
+	if !strings.Contains(parsed.Path, "/s800x800_jfs/") {
+		return "", false
+	}
+	thumbParsed := *parsed
+	thumbParsed.Path = strings.Replace(parsed.Path, "/s800x800_jfs/", "/s360x360_jfs/", 1)
+	if thumbParsed.RawPath != "" {
+		thumbParsed.RawPath = strings.Replace(parsed.RawPath, "/s800x800_jfs/", "/s360x360_jfs/", 1)
+	}
+	return thumbParsed.String(), true
+}
+
+func fetchRemoteJdImageWithRetry(ctx context.Context, parsed *url.URL, rawURL string, preferThumb bool) (body []byte, ct string, code int, errMsg string) {
+	host := strings.ToLower(parsed.Hostname())
+	// 当启用 thumb=1 且命中 360buyimg /s800x800_jfs/ 路径时，首轮优先请求 s360x360 缩略图；非 200 则立即无缝回退原始 rawURL
+	if preferThumb {
+		if thumbURL, ok := buildJdThumbURL(parsed); ok {
+			b, mime, sc, _, _ := doFetchRemoteJdImageOnce(ctx, host, thumbURL)
+			if sc == http.StatusOK && len(b) > 0 {
+				return b, mime, http.StatusOK, ""
+			}
+			if ctx.Err() != nil {
+				return nil, "", http.StatusGatewayTimeout, "拉取商品图片超时"
+			}
+		}
+	}
+
+	jdMirrors := []string{"img11.360buyimg.com", "img12.360buyimg.com", "img13.360buyimg.com", "img14.360buyimg.com"}
+	const maxTries = 3
+	for attempt := 1; attempt <= maxTries; attempt++ {
+		if attempt > 1 {
+			select {
+			case <-ctx.Done():
+				return nil, "", http.StatusGatewayTimeout, "拉取商品图片超时"
+			case <-time.After(300 * time.Millisecond):
+			}
+		}
+		targetURL := rawURL
+		if attempt > 1 && (host == "360buyimg.com" || strings.HasSuffix(host, ".360buyimg.com")) {
+			alt := *parsed
+			alt.Host = jdMirrors[(attempt-2)%len(jdMirrors)]
+			targetURL = alt.String()
+		}
+		b, mime, sc, msg, retryable := doFetchRemoteJdImageOnce(ctx, host, targetURL)
+		if sc == http.StatusOK && len(b) > 0 {
+			return b, mime, http.StatusOK, ""
+		}
+		errMsg = msg
+		if sc == http.StatusBadRequest || sc == http.StatusGatewayTimeout {
+			return nil, "", sc, errMsg
+		}
+		if !retryable {
+			return nil, "", http.StatusBadGateway, errMsg
+		}
+	}
+	if errMsg == "" {
+		errMsg = "拉取商品图片失败"
+	}
+	return nil, "", http.StatusBadGateway, errMsg
+}
+
+// handleJdProxyImage 纯内存流式安全代理京东商品 CDN 图片（有界内存 LRU + 单飞去重 + 浏览器强缓存 + 零本地落盘）。
 func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
 	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
 	if rawURL == "" {
@@ -1226,52 +1627,97 @@ func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, "仅支持 http/https 图片地址")
 		return
 	}
+
+	preferThumb := strings.TrimSpace(r.URL.Query().Get("thumb")) == "1"
+	thumbFlag := "0"
+	if preferThumb {
+		thumbFlag = "1"
+	}
+	sum := sha1.Sum([]byte(rawURL + "|thumb=" + thumbFlag))
+	keyHex := hex.EncodeToString(sum[:])
+	etag := `"` + keyHex + `"`
+
 	if sErr := ValidateSafeExternalEndpoint(rawURL, false); sErr != nil {
 		writeErr(w, http.StatusBadRequest, "图片地址未通过安全校验: "+sErr.Error())
 		return
 	}
 
-	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, rawURL, nil)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "构造图片请求失败")
-		return
-	}
-	req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
-	req.Header.Set("Accept", "image/webp,image/png,image/jpeg,image/*,*/*;q=0.8")
-	host := strings.ToLower(parsed.Hostname())
-	if host == "360buyimg.com" || strings.HasSuffix(host, ".360buyimg.com") || host == "jd.com" || strings.HasSuffix(host, ".jd.com") {
-		req.Header.Set("Referer", "https://www.jd.com/")
-	}
-
-	resp, err := jdImageHTTPClient.Do(req)
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "拉取商品图片失败")
-		return
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		writeErr(w, http.StatusBadGateway, fmt.Sprintf("上游图片返回异常状态 (%d)", resp.StatusCode))
-		return
-	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 12<<20))
-	if err != nil || len(body) == 0 {
-		writeErr(w, http.StatusBadGateway, "读取图片内容失败")
-		return
-	}
-	ct := strings.TrimSpace(resp.Header.Get("Content-Type"))
-	if !strings.HasPrefix(strings.ToLower(ct), "image/") {
-		detected := http.DetectContentType(body)
-		if !strings.HasPrefix(strings.ToLower(detected), "image/") {
-			writeErr(w, http.StatusBadGateway, "目标地址返回的不是有效图片文件")
+	writeImageResp := func(body []byte, ct, cacheState string) {
+		w.Header().Set("Content-Type", ct)
+		w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+		w.Header().Set("ETag", etag)
+		w.Header().Set("X-Proxy-Cache", cacheState)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+			w.WriteHeader(http.StatusNotModified)
 			return
 		}
-		ct = detected
+		_, _ = w.Write(body)
 	}
-	w.Header().Set("Content-Type", ct)
-	w.Header().Set("Cache-Control", "private, max-age=3600")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(body)
+
+	// 优先命中纯内存有界 LRU 缓存（<1ms 返回，彻底消除反复查看/切图回源延迟）
+	if cachedBody, cachedCT, hit := getJdProxyMemCache(keyHex); hit {
+		writeImageResp(cachedBody, cachedCT, "HIT")
+		return
+	}
+
+	jdProxyInflightMu.Lock()
+	if existing, ok := jdProxyInflight[keyHex]; ok {
+		jdProxyInflightMu.Unlock()
+		existing.wg.Wait()
+		if existing.err != "" || len(existing.body) == 0 {
+			code := existing.code
+			if code == 0 {
+				code = http.StatusBadGateway
+			}
+			msg := existing.err
+			if msg == "" {
+				msg = "拉取商品图片失败"
+			}
+			writeErr(w, code, msg)
+			return
+		}
+		writeImageResp(existing.body, existing.ct, "SHARED")
+		return
+	}
+	call := &jdProxyInflightCall{}
+	call.wg.Add(1)
+	jdProxyInflight[keyHex] = call
+	jdProxyInflightMu.Unlock()
+
+	func() {
+		defer func() {
+			call.wg.Done()
+			jdProxyInflightMu.Lock()
+			delete(jdProxyInflight, keyHex)
+			jdProxyInflightMu.Unlock()
+		}()
+		// 单飞拉取使用独立可控超时上下文，避免首个请求断连影响同批其余等待者
+		fetchCtx, fetchCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer fetchCancel()
+		body, ct, code, errMsg := fetchRemoteJdImageWithRetry(fetchCtx, parsed, rawURL, preferThumb)
+		call.body = body
+		call.ct = ct
+		call.code = code
+		call.err = errMsg
+		if errMsg == "" && code == http.StatusOK && len(body) > 0 {
+			putJdProxyMemCache(keyHex, body, ct)
+		}
+	}()
+
+	if call.err != "" || len(call.body) == 0 {
+		code := call.code
+		if code == 0 {
+			code = http.StatusBadGateway
+		}
+		msg := call.err
+		if msg == "" {
+			msg = "拉取商品图片失败"
+		}
+		writeErr(w, code, msg)
+		return
+	}
+	writeImageResp(call.body, call.ct, "MISS")
 }
 
 func (s *Server) handleExportJdSkusXlsx(w http.ResponseWriter, r *http.Request) {
@@ -1559,6 +2005,7 @@ func (s *Server) handleManualCollectJdSku(w http.ResponseWriter, r *http.Request
 		DetailImages:   existing.DetailImages,
 		Props:          mergedProps,
 		SkuSpecs:       existing.SkuSpecs,
+		ImageFilter:    existing.ImageFilter,
 		CollectStatus:  "manual",
 		CollectSource:  "人工采编建档",
 		CollectError:   "",
@@ -1655,6 +2102,7 @@ func (s *Server) handleUploadJdSkuRefImages(w http.ResponseWriter, r *http.Reque
 		DetailImages:   existing.DetailImages,
 		Props:          existing.Props,
 		SkuSpecs:       existing.SkuSpecs,
+		ImageFilter:    existing.ImageFilter,
 		CollectStatus:  collectStatus,
 		CollectSource:  collectSource,
 		CollectError:   "",
@@ -1704,5 +2152,6 @@ func (s *Server) handleServeJdSkuRefImage(w http.ResponseWriter, r *http.Request
 		writeErr(w, http.StatusNotFound, "参考图文件不存在")
 		return
 	}
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, fullPath)
 }

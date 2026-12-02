@@ -161,7 +161,7 @@ func (s *Server) persistScrapedBook(
 
 // POST /api/books/import-excel 上传并解析 Excel/CSV 书单（可选并发抓取 UC 链接）
 func (s *Server) handleImportBooksExcel(w http.ResponseWriter, r *http.Request) {
-	if err := r.ParseMultipartForm(32 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		writeErr(w, http.StatusBadRequest, "解析上传表单失败: "+err.Error())
 		return
 	}
@@ -172,9 +172,9 @@ func (s *Server) handleImportBooksExcel(w http.ResponseWriter, r *http.Request) 
 	}
 	defer file.Close()
 
-	raw, err := io.ReadAll(io.LimitReader(file, 32<<20))
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, "读取上传文件失败")
+	raw, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
 		return
 	}
 

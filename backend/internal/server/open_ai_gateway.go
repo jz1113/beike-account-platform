@@ -260,3 +260,12 @@ func (s *Server) handleServeOpenAiFile(w http.ResponseWriter, r *http.Request) {
 	}
 	http.ServeFile(w, r, full)
 }
+
+func (s *Server) handleOpenListImageLoras(w http.ResponseWriter, r *http.Request, _ openAPICaller) {
+	data, code, errMsg := s.listMiniMaxH3LorasData(r)
+	if errMsg != "" {
+		writeErr(w, code, errMsg)
+		return
+	}
+	writeOK(w, data)
+}

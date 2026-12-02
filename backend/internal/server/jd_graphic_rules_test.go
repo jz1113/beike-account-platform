@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
 
 func TestValidateJdGraphicSopRules(t *testing.T) {
@@ -119,7 +120,7 @@ func TestResolveDefaultJdGraphicSkill(t *testing.T) {
 	srv, st := newWorkOrderTestServer(t)
 	_, err := st.SaveCenterSkill(model.CenterSkill{
 		SkillCode:     "jd-seed-copywriting",
-		Name:          "京东种草标题与文案生成",
+		Name:          "标题文案生成",
 		ScopeType:     "project",
 		ProjectKeys:   []string{"jd_graphic"},
 		PromptContent: "TEST_JD_GRAPHIC_SKILL_PROMPT",
@@ -189,19 +190,19 @@ func TestJdSeedCopywritingSkillVisibilityAndIsolation(t *testing.T) {
 	if err := os.MkdirAll(skillDir, 0o755); err != nil {
 		t.Fatalf("mkdir skillDir failed: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# 京东种草标题与文案生成及合规质检\n仅限 jd_graphic 使用"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(skillDir, "SKILL.md"), []byte("# 标题文案生成\n仅限 jd_graphic 使用"), 0o644); err != nil {
 		t.Fatalf("write SKILL.md failed: %v", err)
 	}
 
 	skillID, err := st.SaveCenterSkill(model.CenterSkill{
 		SkillCode:     "jd-seed-copywriting",
-		Name:          "京东种草标题与文案生成及合规质检",
+		Name:          "标题文案生成",
 		ScopeType:     "project",
 		ProjectKeys:   []string{"jd_graphic"},
 		Description:   "根据商品名称、规格参数与生成后图片生成京东种草标题与正文",
 		TriggerDesc:   "当需要撰写京东图文标题、种草正文或排查违禁词时触发",
 		AutoInvoke:    true,
-		PromptContent: "# 京东种草标题与文案生成及合规质检\n仅限 jd_graphic 使用",
+		PromptContent: "# 标题文案生成\n仅限 jd_graphic 使用",
 		Capabilities:  []string{"multimodal", "skill_agent"},
 		StorageDir:    skillDir,
 		Files:         []model.SkillFileEntry{{Path: "SKILL.md", Size: 64, Sha256: "abc"}},
@@ -232,6 +233,9 @@ func TestJdSeedCopywritingSkillVisibilityAndIsolation(t *testing.T) {
 		for _, item := range resp.Data {
 			if item.SkillCode == "jd-seed-copywriting" {
 				found = true
+				if item.Name != "标题文案生成" {
+					t.Fatalf("%s 看到的 jd-seed-copywriting 名称应为「标题文案生成」，实际=%q", tc.name, item.Name)
+				}
 				break
 			}
 		}
@@ -353,5 +357,63 @@ func TestJdSeedCopywritingSkillVisibilityAndIsolation(t *testing.T) {
 	})
 	if crossUserRec.Code != http.StatusForbidden {
 		t.Fatalf("novelLead 显式调用 jd_graphic Skill 应返回 403，实际=%d %s", crossUserRec.Code, crossUserRec.Body.String())
+	}
+}
+
+func TestMigrateLegacyJdSeedCopywritingSkillName(t *testing.T) {
+	cfg := store.Config{DBPath: filepath.Join(t.TempDir(), "legacy-skill.db")}
+	st, err := store.NewWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("open initial store failed: %v", err)
+	}
+	legacyID, err := st.SaveCenterSkill(model.CenterSkill{
+		SkillCode:   "jd-seed-copywriting",
+		Name:        "京东种草标题与文案生成及合规质检",
+		ScopeType:   "project",
+		ProjectKeys: []string{"jd_graphic"},
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("save legacy skill failed: %v", err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("close initial store failed: %v", err)
+	}
+
+	reopened, err := store.NewWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("reopen store failed: %v", err)
+	}
+	sk, err := reopened.GetCenterSkill(legacyID)
+	if err != nil || sk == nil {
+		_ = reopened.Close()
+		t.Fatalf("get migrated skill failed: %v", err)
+	}
+	if sk.Name != "标题文案生成" {
+		_ = reopened.Close()
+		t.Fatalf("重启后旧技能名称应自动升级为「标题文案生成」，实际=%q", sk.Name)
+	}
+
+	// 验证管理员后续自定义名称不会被启动迁移覆盖
+	sk.Name = "自定义文案技能"
+	if _, err := reopened.SaveCenterSkill(*sk); err != nil {
+		_ = reopened.Close()
+		t.Fatalf("save custom skill name failed: %v", err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("close reopened store failed: %v", err)
+	}
+
+	reopened2, err := store.NewWithConfig(cfg)
+	if err != nil {
+		t.Fatalf("reopen2 store failed: %v", err)
+	}
+	defer reopened2.Close()
+	customSk, err := reopened2.GetCenterSkill(legacyID)
+	if err != nil || customSk == nil {
+		t.Fatalf("get custom skill failed: %v", err)
+	}
+	if customSk.Name != "自定义文案技能" {
+		t.Fatalf("自定义名称不应被迁移覆盖，实际=%q", customSk.Name)
 	}
 }

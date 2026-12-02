@@ -406,3 +406,58 @@ export function BrandSquareBadge({ children }: { children: ReactNode }) {
     </span>
   );
 }
+
+/** 美团小说 · 紫罗兰双页书本徽标（与管理端 BrandLogo 保持同源视觉）。 */
+export function MeituanNovelBadgeIcon({ className = 'h-[18px] w-[18px]' }: { className?: string }) {
+  const gradId = `beike-creator-meituan-novel-${useId().replace(/:/g, '')}`;
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#A855F7" />
+          <stop offset="100%" stopColor="#6D28D9" />
+        </linearGradient>
+      </defs>
+      <rect width="24" height="24" rx="5.6" fill={`url(#${gradId})`} />
+      <path d="M5.5 7.2C5.5 6.4 6.15 5.8 6.95 5.8H10.5C11.33 5.8 12 6.47 12 7.3V17.4C11.35 16.92 10.55 16.65 9.7 16.65H6.5C5.95 16.65 5.5 16.2 5.5 15.65V7.2Z" fill="#FFFFFF" fillOpacity="0.95" />
+      <path d="M18.5 7.2C18.5 6.4 17.85 5.8 17.05 5.8H13.5C12.67 5.8 12 6.47 12 7.3V17.4C12.65 16.92 13.45 16.65 14.3 16.65H17.5C18.05 16.65 18.5 16.2 18.5 15.65V7.2Z" fill="#FFFFFF" fillOpacity="0.78" />
+    </svg>
+  );
+}
+
+/** 京东图文 · 玫瑰红山景画框徽标（与管理端 BrandLogo 保持同源视觉）。 */
+export function JdGraphicBadgeIcon({ className = 'h-[18px] w-[18px]' }: { className?: string }) {
+  const gradId = `beike-creator-jd-graphic-${useId().replace(/:/g, '')}`;
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#F43F5E" />
+          <stop offset="100%" stopColor="#E11D48" />
+        </linearGradient>
+      </defs>
+      <rect width="24" height="24" rx="5.6" fill={`url(#${gradId})`} />
+      <rect x="5.2" y="6" width="13.6" height="12" rx="2.6" fill="#FFFFFF" fillOpacity="0.22" stroke="#FFFFFF" strokeWidth="1.6" />
+      <circle cx="9.2" cy="10" r="1.4" fill="#FFFFFF" />
+      <path d="M6.8 16L10.4 12.4L13.1 14.9L15.1 12.9L17.4 16H6.8Z" fill="#FFFFFF" />
+    </svg>
+  );
+}
+
+/** 京东视频 · 活力橙播放视窗徽标（与管理端 BrandLogo 保持同源视觉）。 */
+export function JdVideoBadgeIcon({ className = 'h-[18px] w-[18px]' }: { className?: string }) {
+  const gradId = `beike-creator-jd-video-${useId().replace(/:/g, '')}`;
+  return (
+    <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" className={className}>
+      <defs>
+        <linearGradient id={gradId} x1="0" y1="0" x2="24" y2="24" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#FB923C" />
+          <stop offset="100%" stopColor="#EA580C" />
+        </linearGradient>
+      </defs>
+      <rect width="24" height="24" rx="5.6" fill={`url(#${gradId})`} />
+      <rect x="5" y="6.2" width="14" height="11.6" rx="2.8" fill="#FFFFFF" fillOpacity="0.2" stroke="#FFFFFF" strokeWidth="1.6" />
+      <path d="M10.2 9.4L15.2 12L10.2 14.6V9.4Z" fill="#FFFFFF" />
+    </svg>
+  );
+}

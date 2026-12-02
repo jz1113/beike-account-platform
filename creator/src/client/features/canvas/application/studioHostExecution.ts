@@ -223,6 +223,8 @@ export async function executeStudioNodeGeneration(
       refs,
       imageQuality: drawingOptions?.generationQuality,
       imageBackgroundMode: drawingOptions?.backgroundMode,
+      lora: drawingOptions?.lora,
+      loraScale: drawingOptions?.loraScale,
       imageSize: node.type === 'gen-image' && settings.ratio === 'custom'
         ? `${drawingOptions?.customWidth || 1024}x${drawingOptions?.customHeight || 1024}` : undefined,
       ratio: typeof settings.ratio === 'string' ? settings.ratio : undefined,

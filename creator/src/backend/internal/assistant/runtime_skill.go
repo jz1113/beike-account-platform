@@ -312,7 +312,9 @@ type BuiltinSkillPackageSummary struct {
 	Kind        string                    `json:"kind"` // creation | agent
 	Genres      []string                  `json:"genres"`
 	Tags        []string                  `json:"tags"`
+	Tools       []string                  `json:"tools"`
 	Prompt      string                    `json:"prompt"`
+	MarkdownDoc string                    `json:"markdownDoc,omitempty"`
 	Files       []BuiltinSkillFileSummary `json:"files"`
 }
 
@@ -327,7 +329,9 @@ func ListBuiltinSkillPackages() []BuiltinSkillPackageSummary {
 		Category           string                    `json:"category"`
 		Author             string                    `json:"author"`
 		Version            string                    `json:"version"`
+		Tools              []string                  `json:"tools"`
 		Prompt             string                    `json:"prompt"`
+		MarkdownDoc        string                    `json:"markdownDoc"`
 		Files              []BuiltinSkillFileSummary `json:"files"`
 		Meta               struct {
 			Kind   string   `json:"kind"`
@@ -355,6 +359,12 @@ func ListBuiltinSkillPackages() []BuiltinSkillPackageSummary {
 		if description == "" {
 			description = r.Description
 		}
+		tools := make([]string, 0, len(r.Tools))
+		for _, t := range r.Tools {
+			if trimmed := strings.TrimSpace(t); trimmed != "" {
+				tools = append(tools, trimmed)
+			}
+		}
 		out = append(out, BuiltinSkillPackageSummary{
 			ID:          r.ID,
 			Name:        r.Name,
@@ -366,7 +376,9 @@ func ListBuiltinSkillPackages() []BuiltinSkillPackageSummary {
 			Kind:        kind,
 			Genres:      r.Meta.Genres,
 			Tags:        r.Meta.Tags,
+			Tools:       tools,
 			Prompt:      r.Prompt,
+			MarkdownDoc: r.MarkdownDoc,
 			Files:       files,
 		})
 	}

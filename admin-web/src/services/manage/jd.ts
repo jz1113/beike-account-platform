@@ -9,13 +9,19 @@ import type {
   JdAiDraftResult,
   JdAiStatusInfo,
   JdAiTaskResult,
+  JdAutoPostResponse,
   JdBizType,
   JdCollectJobStatus,
   JdContentItem,
   JdDirectionSlot,
+  JdFilteredImageEntry,
+  JdFilterJobStatus,
+  JdMultiviewJobStatus,
+  JdMultiviewPlan,
   JdQualityGrade,
   JdSkuImportCommitResponse,
   JdSkuImportPreviewResponse,
+  JdSkuMultiview,
   JdSkuPoolDetailResponse,
   JdSkuPoolItem,
   JdSkuPoolListResponse,
@@ -40,15 +46,27 @@ function readBrowserWanbangHeaders(): Record<string, string> {
   return {};
 }
 
-export function buildJdImageUrl(rawUrl?: string): string {
+export interface BuildJdImageUrlOptions {
+  thumb?: boolean;
+}
+
+export function buildJdImageUrl(
+  rawUrl?: string,
+  options?: BuildJdImageUrlOptions,
+): string {
   const url = (rawUrl || '').trim();
   if (!url) return '';
   if (url.startsWith('blob:') || url.startsWith('data:')) return url;
   if (url.startsWith('/api/')) return buildAuthedDownloadUrl(url);
-  if (url.startsWith('//') || url.startsWith('http://') || url.startsWith('https://')) {
+  if (
+    url.startsWith('//') ||
+    url.startsWith('http://') ||
+    url.startsWith('https://')
+  ) {
     const normalized = url.startsWith('//') ? `https:${url}` : url;
+    const thumbSuffix = options?.thumb ? '&thumb=1' : '';
     return buildAuthedDownloadUrl(
-      `/api/jd/proxy-image?url=${encodeURIComponent(normalized)}`,
+      `/api/jd/proxy-image?url=${encodeURIComponent(normalized)}${thumbSuffix}`,
     );
   }
   return url;
@@ -361,6 +379,7 @@ export const jdApi = {
     endDate?: string;
     nodeKey?: string;
     catL1?: string;
+    catL2?: string;
     catL3?: string;
     skillCluster?: string;
     presetScope?: string;
@@ -387,6 +406,74 @@ export const jdApi = {
         { method: 'POST' },
       ),
     ),
+  filterJdSkuImages: (
+    id: number,
+    payload?: { mode?: 'ai' | 'rule'; model?: string },
+  ) =>
+    unwrap(
+      request<
+        ApiRes<{
+          item?: JdSkuPoolItem;
+          detail?: JdSkuPoolDetailResponse;
+          keptCount: number;
+          rejectedCount: number;
+          status?: string;
+          salvaged?: boolean;
+          model?: string;
+          durationMs?: number;
+        }>
+      >(`/api/jd/graphic/skus/${id}/filter-images`, {
+        method: 'POST',
+        data: payload || { mode: 'ai' },
+      }),
+    ),
+  updateJdSkuImageFilter: (
+    id: number,
+    payload: { entries?: JdFilteredImageEntry[]; reset?: boolean },
+  ) =>
+    unwrap(
+      request<ApiRes<JdSkuPoolDetailResponse>>(
+        `/api/jd/graphic/skus/${id}/image-filter`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
+  getJdFilterJob: () =>
+    unwrap(
+      request<ApiRes<JdFilterJobStatus>>('/api/jd/graphic/skus/filter-job'),
+    ),
+  startJdFilterJob: (payload: {
+    ids?: number[];
+    assignDate?: string;
+    startDate?: string;
+    endDate?: string;
+    nodeKey?: string;
+    catL1?: string;
+    catL2?: string;
+    catL3?: string;
+    skillCluster?: string;
+    keyword?: string;
+    onlyUnfiltered?: boolean;
+    mode?: 'ai' | 'rule';
+    model?: string;
+    concurrency?: number;
+    limit?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdFilterJobStatus>>('/api/jd/graphic/skus/filter-job', {
+        method: 'POST',
+        data: payload,
+      }),
+    ),
+  stopJdFilterJob: () =>
+    unwrap(
+      request<ApiRes<JdFilterJobStatus>>(
+        '/api/jd/graphic/skus/filter-job/stop',
+        { method: 'POST' },
+      ),
+    ),
   shuffleJdSkuMaxCount: (payload?: {
     ids?: number[];
     assignDate?: string;
@@ -394,6 +481,7 @@ export const jdApi = {
     endDate?: string;
     nodeKey?: string;
     catL1?: string;
+    catL2?: string;
     skillCluster?: string;
     catL3?: string;
     keyword?: string;
@@ -491,6 +579,102 @@ export const jdApi = {
     unwrap(
       request<ApiRes<JdAiTaskResult>>(
         `/api/jd/graphic/ai-tasks/${encodeURIComponent(taskId)}`,
+      ),
+    ),
+  generateJdSkuMultiview: (
+    id: number,
+    payload?: {
+      labelMode?: 'none' | 'zh';
+      keepWearer?: boolean;
+      reuseIfReady?: boolean;
+    },
+  ) =>
+    unwrap(
+      request<
+        ApiRes<{
+          multiview: JdSkuMultiview;
+          detail?: JdSkuPoolDetailResponse;
+        }>
+      >(`/api/jd/graphic/skus/${id}/multiview`, {
+        method: 'POST',
+        data: payload || { labelMode: 'none', keepWearer: false },
+      }),
+    ),
+  getJdMultiviewPlan: (params?: {
+    categoryLevel?: 'cat_l2' | 'cat_l3' | 'all' | string;
+    perCategoryLimit?: number;
+    onlyFiltered?: boolean;
+    assignDate?: string;
+    startDate?: string;
+    endDate?: string;
+    nodeKey?: string;
+    catL1?: string;
+    catL2?: string;
+    catL3?: string;
+    skillCluster?: string;
+    keyword?: string;
+  }) =>
+    unwrap(
+      request<ApiRes<JdMultiviewPlan>>('/api/jd/graphic/skus/multiview-plan', {
+        params,
+      }),
+    ),
+  getJdMultiviewJob: () =>
+    unwrap(
+      request<ApiRes<JdMultiviewJobStatus>>(
+        '/api/jd/graphic/skus/multiview-job',
+      ),
+    ),
+  startJdMultiviewJob: (payload: {
+    ids?: number[];
+    assignDate?: string;
+    startDate?: string;
+    endDate?: string;
+    nodeKey?: string;
+    catL1?: string;
+    catL2?: string;
+    catL3?: string;
+    skillCluster?: string;
+    keyword?: string;
+    categoryLevel?: 'cat_l2' | 'cat_l3' | 'all' | string;
+    perCategoryLimit?: number;
+    onlyFiltered?: boolean;
+    labelMode?: 'none' | 'zh';
+    keepWearer?: boolean;
+    concurrency?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdMultiviewJobStatus>>(
+        '/api/jd/graphic/skus/multiview-job',
+        {
+          method: 'POST',
+          data: payload,
+        },
+      ),
+    ),
+  stopJdMultiviewJob: () =>
+    unwrap(
+      request<ApiRes<JdMultiviewJobStatus>>(
+        '/api/jd/graphic/skus/multiview-job/stop',
+        { method: 'POST' },
+      ),
+    ),
+  generateJdAutoPost: (
+    id: number,
+    payload?: {
+      slotIndex?: number;
+      autoBuildMultiview?: boolean;
+      copySkillId?: number;
+      aspectRatio?: string;
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<JdAutoPostResponse>>(
+        `/api/jd/graphic/skus/${id}/generate-post`,
+        {
+          method: 'POST',
+          data: payload || { autoBuildMultiview: true, aspectRatio: '3:4' },
+        },
       ),
     ),
 };

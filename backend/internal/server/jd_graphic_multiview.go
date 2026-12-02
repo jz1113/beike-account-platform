@@ -1,0 +1,1667 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/gif"
+	_ "image/jpeg"
+	"image/png"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	_ "golang.org/x/image/webp"
+
+	"meituan-novel-backend/internal/aigateway"
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
+)
+
+const (
+	defaultJdMultiviewPerCategoryLimit = 50
+	defaultJdMultiviewConcurrency      = 50
+	maxJdMultiviewConcurrency          = 80
+	maxJdMultiviewRefs                 = 10
+	defaultJdMultiviewModel            = "gpt-image-2.6-sunburst"
+)
+
+type jdMultiviewSpecDetail struct {
+	Label string `json:"label"`
+	Desc  string `json:"desc"`
+}
+
+type jdMultiviewViews struct {
+	Front   string `json:"front"`
+	Side    string `json:"side"`
+	Angle45 string `json:"angle45"`
+	Back    string `json:"back"`
+}
+
+type jdMultiviewSpec struct {
+	ItemName       string                  `json:"itemName"`
+	Category       string                  `json:"category"`
+	Colors         string                  `json:"colors"`
+	Structure      string                  `json:"structure"`
+	Materials      string                  `json:"materials"`
+	VerifiedAbsent []string                `json:"verifiedAbsent"`
+	RefMapping     string                  `json:"refMapping"`
+	HasSide        bool                    `json:"hasSide"`
+	HasBack        bool                    `json:"hasBack"`
+	VerifiedViews  []string                `json:"verifiedViews"`
+	Views          jdMultiviewViews        `json:"views"`
+	Details        []jdMultiviewSpecDetail `json:"details"`
+	Textures       []jdMultiviewSpecDetail `json:"textures"`
+	CleanAnchor    string                  `json:"cleanAnchor"`
+}
+
+type jdMultiviewGenerateReq struct {
+	LabelMode    string `json:"labelMode"` // "none" (默认无字净板) | "zh"
+	KeepWearer   bool   `json:"keepWearer"`
+	ReuseIfReady bool   `json:"reuseIfReady"`
+}
+
+type jdMultiviewPlanCategory struct {
+	Category         string  `json:"category"`
+	TotalReady       int     `json:"totalReady"`
+	AlreadyMultiview int     `json:"alreadyMultiview"`
+	PendingCount     int     `json:"pendingCount"`
+	RemainingQuota   int     `json:"remainingQuota"`
+	PlannedCount     int     `json:"plannedCount"`
+	PlannedSkuIDs    []int64 `json:"plannedSkuIds"`
+}
+
+type jdMultiviewPlanResult struct {
+	CategoryLevel    string                    `json:"categoryLevel"`
+	PerCategoryLimit int                       `json:"perCategoryLimit"`
+	OnlyFiltered     bool                      `json:"onlyFiltered"`
+	TotalReady       int                       `json:"totalReady"`
+	AlreadyMultiview int                       `json:"alreadyMultiview"`
+	TotalPending     int                       `json:"totalPending"`
+	TotalPlanned     int                       `json:"totalPlanned"`
+	CategoriesCount  int                       `json:"categoriesCount"`
+	Categories       []jdMultiviewPlanCategory `json:"categories"`
+	PlannedIDs       []int64                   `json:"-"`
+}
+
+type jdMultiviewJobFailure struct {
+	ID    int64  `json:"id"`
+	SkuID string `json:"skuId"`
+	Error string `json:"error"`
+}
+
+type jdMultiviewJobStatus struct {
+	JobID                string                  `json:"jobId"`
+	Running              bool                    `json:"running"`
+	ScopeLabel           string                  `json:"scopeLabel"`
+	CategoryLevel        string                  `json:"categoryLevel"`
+	PerCategoryLimit     int                     `json:"perCategoryLimit"`
+	LabelMode            string                  `json:"labelMode"`
+	Model                string                  `json:"model"`
+	PromptModel          string                  `json:"promptModel"`
+	Concurrency          int                     `json:"concurrency"`
+	EffectiveConcurrency int                     `json:"effectiveConcurrency"`
+	ThrottleCount        int                     `json:"throttleCount,omitempty"`
+	ThrottleNote         string                  `json:"throttleNote,omitempty"`
+	Total                int                     `json:"total"`
+	Done                 int                     `json:"done"`
+	Succeeded            int                     `json:"succeeded"`
+	Failed               int                     `json:"failed"`
+	CurrentSkus          []string                `json:"currentSkus"`
+	CategoriesCount      int                     `json:"categoriesCount"`
+	StartedAt            int64                   `json:"startedAt"`
+	FinishedAt           int64                   `json:"finishedAt"`
+	StopReason           string                  `json:"stopReason"`
+	Failures             []jdMultiviewJobFailure `json:"failures"`
+}
+
+type jdMultiviewJobStartReq struct {
+	IDs              []int64 `json:"ids"`
+	AssignDate       string  `json:"assignDate"`
+	StartDate        string  `json:"startDate"`
+	EndDate          string  `json:"endDate"`
+	NodeKey          string  `json:"nodeKey"`
+	CatL1            string  `json:"catL1"`
+	CatL2            string  `json:"catL2"`
+	CatL3            string  `json:"catL3"`
+	SkillCluster     string  `json:"skillCluster"`
+	Keyword          string  `json:"keyword"`
+	CategoryLevel    string  `json:"categoryLevel"`    // "cat_l2" (默认) | "cat_l3" | "all"
+	PerCategoryLimit int     `json:"perCategoryLimit"` // 默认 50
+	OnlyFiltered     *bool   `json:"onlyFiltered"`     // 默认 true
+	LabelMode        string  `json:"labelMode"`        // "none" (默认) | "zh"
+	KeepWearer       bool    `json:"keepWearer"`
+	Concurrency      int     `json:"concurrency"` // 默认 50
+}
+
+// jdAdaptiveConcurrencyGate 通用自适应并发门控：默认全速执行，遇 429/超时/5xx 阶梯降速，连续稳定后平滑回升至上限。
+type jdAdaptiveConcurrencyGate struct {
+	mu            sync.Mutex
+	cond          *sync.Cond
+	maxLimit      int
+	minLimit      int
+	curLimit      int
+	inFlight      int
+	consecutiveOK int
+	lastStepDown  time.Time
+	cooldown      time.Duration
+	recoverAfter  time.Duration
+	throttleCount int
+	note          string
+}
+
+func newJdAdaptiveConcurrencyGate(initial int) *jdAdaptiveConcurrencyGate {
+	if initial < 1 {
+		initial = 1
+	}
+	minLimit := 1
+	if initial >= 2 {
+		minLimit = initial / 10
+		if minLimit < 2 {
+			minLimit = 2
+		}
+	}
+	g := &jdAdaptiveConcurrencyGate{
+		maxLimit:     initial,
+		minLimit:     minLimit,
+		curLimit:     initial,
+		cooldown:     3 * time.Second,
+		recoverAfter: 15 * time.Second,
+	}
+	g.cond = sync.NewCond(&g.mu)
+	return g
+}
+
+func (g *jdAdaptiveConcurrencyGate) Acquire(ctx context.Context) bool {
+	if g == nil {
+		return ctx.Err() == nil
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	stop := context.AfterFunc(ctx, func() {
+		g.mu.Lock()
+		g.cond.Broadcast()
+		g.mu.Unlock()
+	})
+	defer stop()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	for g.inFlight >= g.curLimit && ctx.Err() == nil {
+		g.cond.Wait()
+	}
+	if ctx.Err() != nil {
+		return false
+	}
+	g.inFlight++
+	return true
+}
+
+func (g *jdAdaptiveConcurrencyGate) Release() {
+	if g == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.inFlight > 0 {
+		g.inFlight--
+	}
+	g.cond.Broadcast()
+	g.mu.Unlock()
+}
+
+func isJdAdaptiveBackoffErr(err error) (rateLimit bool, backoff bool) {
+	if err == nil {
+		return false, false
+	}
+	if isAiHardQuotaError(err.Error()) || isSkillDisabledOrForbiddenErr(err) {
+		return false, false
+	}
+	lower := strings.ToLower(err.Error())
+	for _, kw := range []string{"429", "rate", "too many", "频繁", "限流", "throttle"} {
+		if strings.Contains(lower, kw) {
+			return true, true
+		}
+	}
+	for _, kw := range []string{"繁忙", "timeout", "timed out", "deadline exceeded", "500", "502", "503", "504", "eof", "connection reset", "暂时不可用", "broken pipe", "connection refused"} {
+		if strings.Contains(lower, kw) {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+func (g *jdAdaptiveConcurrencyGate) OnProblem(err error) (newLimit int, steppedDown bool, note string) {
+	if g == nil {
+		return 0, false, ""
+	}
+	isRateLimit, match := isJdAdaptiveBackoffErr(err)
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !match {
+		return g.curLimit, false, g.note
+	}
+	g.consecutiveOK = 0
+	now := time.Now()
+	if !g.lastStepDown.IsZero() && now.Sub(g.lastStepDown) < g.cooldown {
+		return g.curLimit, false, g.note
+	}
+	factor := 0.75
+	reason := "接口超时/异常"
+	if isRateLimit {
+		factor = 0.65
+		reason = "接口频控"
+	}
+	next := int(float64(g.curLimit) * factor)
+	if next >= g.curLimit && g.curLimit > g.minLimit {
+		next = g.curLimit - 1
+	}
+	if next < g.minLimit {
+		next = g.minLimit
+	}
+	g.lastStepDown = now
+	g.throttleCount++
+	if next < g.curLimit {
+		old := g.curLimit
+		g.curLimit = next
+		g.note = fmt.Sprintf("检测到%s，并发已从 %d 自动下调至 %d", reason, old, next)
+		return g.curLimit, true, g.note
+	}
+	g.note = fmt.Sprintf("检测到%s，并发已维持保底值 %d", reason, g.curLimit)
+	return g.curLimit, false, g.note
+}
+
+func (g *jdAdaptiveConcurrencyGate) OnSuccess() (newLimit int, steppedUp bool, note string) {
+	if g == nil {
+		return 0, false, ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.curLimit >= g.maxLimit {
+		return g.curLimit, false, g.note
+	}
+	g.consecutiveOK++
+	if g.consecutiveOK < g.curLimit {
+		return g.curLimit, false, g.note
+	}
+	if !g.lastStepDown.IsZero() && time.Since(g.lastStepDown) < g.recoverAfter {
+		return g.curLimit, false, g.note
+	}
+	step := g.curLimit / 5
+	if step < 2 {
+		step = 2
+	}
+	next := g.curLimit + step
+	if next > g.maxLimit {
+		next = g.maxLimit
+	}
+	g.curLimit = next
+	g.consecutiveOK = 0
+	g.lastStepDown = time.Now()
+	if next >= g.maxLimit {
+		g.note = fmt.Sprintf("接口已恢复稳定，并发已回升至满额 %d", g.maxLimit)
+	} else {
+		g.note = fmt.Sprintf("接口运行稳定，并发已平滑回升至 %d / %d", next, g.maxLimit)
+	}
+	g.cond.Broadcast()
+	return g.curLimit, true, g.note
+}
+
+func (g *jdAdaptiveConcurrencyGate) Snapshot() (curLimit, throttleCount int, note string) {
+	if g == nil {
+		return 0, 0, ""
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.curLimit, g.throttleCount, g.note
+}
+
+type jdMultiviewJobState struct {
+	mu         sync.Mutex
+	status     jdMultiviewJobStatus
+	cancel     context.CancelFunc
+	activeSkus map[string]bool
+}
+
+var (
+	jdMultiviewStatesMu sync.Mutex
+	jdMultiviewStates   = make(map[*Server]*jdMultiviewJobState)
+)
+
+func (s *Server) getJdMultiviewJobState() *jdMultiviewJobState {
+	jdMultiviewStatesMu.Lock()
+	defer jdMultiviewStatesMu.Unlock()
+	st, ok := jdMultiviewStates[s]
+	if !ok {
+		st = &jdMultiviewJobState{
+			activeSkus: make(map[string]bool),
+			status: jdMultiviewJobStatus{
+				CurrentSkus: make([]string, 0),
+				Failures:    make([]jdMultiviewJobFailure, 0),
+			},
+		}
+		jdMultiviewStates[s] = st
+	}
+	return st
+}
+
+func (st *jdMultiviewJobState) snapshot() jdMultiviewJobStatus {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	cp := st.status
+	cp.CurrentSkus = append([]string(nil), st.status.CurrentSkus...)
+	cp.Failures = append([]jdMultiviewJobFailure(nil), st.status.Failures...)
+	return cp
+}
+
+func normalizeJdMultiviewLabelMode(raw string) string {
+	if strings.EqualFold(strings.TrimSpace(raw), "zh") {
+		return "zh"
+	}
+	return "none"
+}
+
+func normalizeJdMultiviewCategoryLevel(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "cat_l3", "l3":
+		return "cat_l3"
+	case "all":
+		return "all"
+	default:
+		return "cat_l2"
+	}
+}
+
+func isJdSkuMultiviewReady(sku model.JdSkuPoolItem) bool {
+	return sku.Multiview != nil && sku.Multiview.Status == "ready" && strings.TrimSpace(sku.Multiview.URL) != ""
+}
+
+func isJdSkuEligibleForMultiview(sku model.JdSkuPoolItem, onlyFiltered bool) bool {
+	if store.IsJdSkuManualSalvage(sku) {
+		return false
+	}
+	if len(store.EffectiveJdSkuImages(&sku)) == 0 {
+		return false
+	}
+	if sku.CollectStatus != "success" && sku.CollectStatus != "manual" {
+		return false
+	}
+	if !onlyFiltered {
+		return true
+	}
+	if sku.ImageFilter == nil {
+		return false
+	}
+	switch sku.ImageFilter.Status {
+	case "ai_filtered", "manual_verified", "rule_cleaned":
+		return true
+	default:
+		return false
+	}
+}
+
+func resolveJdMultiviewCategoryBucket(sku model.JdSkuPoolItem, level string) string {
+	switch level {
+	case "all":
+		return "全部分类"
+	case "cat_l3":
+		if v := strings.TrimSpace(sku.CatL3); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(sku.CatL2); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(sku.CatL1); v != "" {
+			return v
+		}
+		return "未分类"
+	default:
+		if v := strings.TrimSpace(sku.CatL2); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(sku.CatL3); v != "" {
+			return v
+		}
+		if v := strings.TrimSpace(sku.CatL1); v != "" {
+			return v
+		}
+		return "未分类"
+	}
+}
+
+// buildJdMultiviewPlan 按类目维度统计已筛就绪数、已生多视图数与每类目限额待生成清单（零 AI 调用）。
+func buildJdMultiviewPlan(items []model.JdSkuPoolItem, categoryLevel string, perCategoryLimit int, onlyFiltered bool) jdMultiviewPlanResult {
+	level := normalizeJdMultiviewCategoryLevel(categoryLevel)
+	limit := perCategoryLimit
+	if limit <= 0 {
+		limit = defaultJdMultiviewPerCategoryLimit
+	}
+	if limit > 5000 {
+		limit = 5000
+	}
+
+	type bucket struct {
+		category string
+		ready    []model.JdSkuPoolItem
+		already  int
+		pending  []model.JdSkuPoolItem
+	}
+	bucketMap := make(map[string]*bucket)
+	bucketOrder := make([]string, 0)
+
+	for _, it := range items {
+		if !isJdSkuEligibleForMultiview(it, onlyFiltered) {
+			continue
+		}
+		key := resolveJdMultiviewCategoryBucket(it, level)
+		b, ok := bucketMap[key]
+		if !ok {
+			b = &bucket{category: key}
+			bucketMap[key] = b
+			bucketOrder = append(bucketOrder, key)
+		}
+		b.ready = append(b.ready, it)
+		if isJdSkuMultiviewReady(it) {
+			b.already++
+		} else {
+			b.pending = append(b.pending, it)
+		}
+	}
+
+	sort.Strings(bucketOrder)
+
+	res := jdMultiviewPlanResult{
+		CategoryLevel:    level,
+		PerCategoryLimit: limit,
+		OnlyFiltered:     onlyFiltered,
+		Categories:       make([]jdMultiviewPlanCategory, 0, len(bucketOrder)),
+		PlannedIDs:       make([]int64, 0),
+	}
+
+	for _, key := range bucketOrder {
+		b := bucketMap[key]
+		sort.SliceStable(b.pending, func(i, j int) bool {
+			// 优先人工核验与 AI 筛图过的同色净图，其次按记录时间/ID 稳定排序
+			pScore := func(it model.JdSkuPoolItem) int {
+				if it.ImageFilter == nil {
+					return 0
+				}
+				switch it.ImageFilter.Status {
+				case "manual_verified":
+					return 3
+				case "ai_filtered":
+					return 2
+				case "rule_cleaned":
+					return 1
+				default:
+					return 0
+				}
+			}
+			si, sj := pScore(b.pending[i]), pScore(b.pending[j])
+			if si != sj {
+				return si > sj
+			}
+			if b.pending[i].AssignDate != b.pending[j].AssignDate {
+				return b.pending[i].AssignDate > b.pending[j].AssignDate
+			}
+			return b.pending[i].ID < b.pending[j].ID
+		})
+
+		remainingQuota := limit - b.already
+		if remainingQuota < 0 {
+			remainingQuota = 0
+		}
+		planN := len(b.pending)
+		if planN > remainingQuota {
+			planN = remainingQuota
+		}
+		plannedIDs := make([]int64, 0, planN)
+		for i := 0; i < planN; i++ {
+			plannedIDs = append(plannedIDs, b.pending[i].ID)
+			res.PlannedIDs = append(res.PlannedIDs, b.pending[i].ID)
+		}
+
+		res.Categories = append(res.Categories, jdMultiviewPlanCategory{
+			Category:         b.category,
+			TotalReady:       len(b.ready),
+			AlreadyMultiview: b.already,
+			PendingCount:     len(b.pending),
+			RemainingQuota:   remainingQuota,
+			PlannedCount:     planN,
+			PlannedSkuIDs:    plannedIDs,
+		})
+		res.TotalReady += len(b.ready)
+		res.AlreadyMultiview += b.already
+		res.TotalPending += len(b.pending)
+		res.TotalPlanned += planN
+	}
+	res.CategoriesCount = len(res.Categories)
+	return res
+}
+
+func (s *Server) pickJdMultiviewImageModel(fallbackModel string) string {
+	catalog, _ := s.store.ListAiModels()
+	sites, _ := s.store.ListAiProviderSites(true)
+	if len(sites) > 0 {
+		canonical, meta := aigateway.CanonicalizeModelInput(defaultJdMultiviewModel, catalog)
+		var aliases []string
+		var prefs []int64
+		if meta != nil {
+			aliases = meta.Aliases
+			prefs = meta.PreferredSiteIDs
+		}
+		if len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0 {
+			return canonical
+		}
+	}
+	if strings.TrimSpace(fallbackModel) != "" {
+		return strings.TrimSpace(fallbackModel)
+	}
+	return defaultJdMultiviewModel
+}
+
+func (s *Server) resolveJdMultiviewRefs(ctx context.Context, sku model.JdSkuPoolItem, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = maxJdMultiviewRefs
+	}
+	urls := store.EffectiveJdSkuImages(&sku)
+	if len(urls) == 0 {
+		return nil, errors.New("该 SKU 暂无可用的已筛参考图，请先采集或上传参考图")
+	}
+	if len(urls) > limit {
+		urls = urls[:limit]
+	}
+
+	refs := make([]string, 0, len(urls))
+	for _, raw := range urls {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			continue
+		}
+		if strings.HasPrefix(u, "data:image/") {
+			refs = append(refs, u)
+			continue
+		}
+		if strings.HasPrefix(u, "/api/jd/") {
+			rawBytes, _, err := s.loadJdCandidateImage(ctx, sku.ID, u)
+			if err != nil || len(rawBytes) == 0 {
+				continue
+			}
+			mimeType := http.DetectContentType(rawBytes)
+			if !strings.HasPrefix(mimeType, "image/") {
+				mimeType = "image/jpeg"
+			}
+			refs = append(refs, "data:"+mimeType+";base64,"+base64.StdEncoding.EncodeToString(rawBytes))
+			continue
+		}
+		if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+			refs = append(refs, u)
+		}
+	}
+	if len(refs) == 0 {
+		return nil, errors.New("未能加载有效的商品参考图（本地图片文件缺失或地址无效）")
+	}
+	return refs, nil
+}
+
+func containsAbsentConflict(text string, absent []string) bool {
+	if strings.TrimSpace(text) == "" || len(absent) == 0 {
+		return false
+	}
+	for _, item := range absent {
+		tok := strings.TrimSpace(item)
+		if len([]rune(tok)) < 2 {
+			continue
+		}
+		if strings.Contains(text, tok) &&
+			!strings.Contains(text, "无"+tok) &&
+			!strings.Contains(text, "不含"+tok) &&
+			!strings.Contains(text, "未见"+tok) {
+			return true
+		}
+	}
+	return false
+}
+
+// compileJdMultiviewPrompt 根据 wupin-duoshitu 规范编译 16:9 多视图生图提示词，并硬性执行 hasBack=false 防背面编造门禁。
+func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, labelMode string, keepWearer bool, resolution string) (string, []string) {
+	if spec == nil {
+		spec = &jdMultiviewSpec{}
+	}
+	labelMode = normalizeJdMultiviewLabelMode(labelMode)
+	resText := strings.TrimSpace(resolution)
+	if resText == "" {
+		resText = "4K 3840x2160"
+	}
+
+	itemName := strings.TrimSpace(spec.ItemName)
+	if itemName == "" {
+		itemName = strings.TrimSpace(sku.SkuName)
+	}
+	if itemName == "" {
+		itemName = "核心电商商品"
+	}
+
+	// 硬性门禁：只要未实证背面图，一律清空背面描述、剥离背面视角并注入禁造背面指令
+	if !spec.HasBack {
+		spec.Views.Back = ""
+	} else if strings.TrimSpace(spec.Views.Back) == "" {
+		spec.HasBack = false
+	}
+	if !spec.HasSide && strings.TrimSpace(spec.Views.Side) != "" {
+		spec.HasSide = true
+	}
+
+	verifiedViews := make([]string, 0, 3)
+	verifiedViews = append(verifiedViews, "front")
+	if spec.HasSide && strings.TrimSpace(spec.Views.Side) != "" {
+		verifiedViews = append(verifiedViews, "side")
+	}
+	if spec.HasBack && strings.TrimSpace(spec.Views.Back) != "" {
+		verifiedViews = append(verifiedViews, "back")
+	}
+	spec.VerifiedViews = verifiedViews
+
+	colorsFact := strings.TrimSpace(spec.Colors)
+	if colorsFact == "" {
+		colorsFact = "严格锁定参考图中的唯一主色调与配色，禁止色差与串色"
+	}
+	structureFact := strings.TrimSpace(spec.Structure)
+	if structureFact == "" {
+		structureFact = "严格保持参考图可见款型、比例、轮廓与配件位置"
+	}
+	materialsFact := strings.TrimSpace(spec.Materials)
+	if materialsFact == "" {
+		materialsFact = "保留参考图真实可见面料或外壳材质肌理"
+	}
+
+	absentList := make([]string, 0, len(spec.VerifiedAbsent))
+	for _, a := range spec.VerifiedAbsent {
+		a = strings.TrimSpace(a)
+		if a != "" {
+			absentList = append(absentList, a)
+		}
+	}
+	absentSentence := ""
+	absentConstraint := "严禁凭品类刻板印象编造参考图未出现的配件、口袋、拉链、抽绳、纽扣、分割线或 Logo。"
+	if len(absentList) > 0 {
+		joined := strings.Join(absentList, "、")
+		absentSentence = fmt.Sprintf(" 已核实参考图不含以下部件：%s（所有视图必须正向呈现无上述部件）。", joined)
+		absentConstraint = fmt.Sprintf("严禁凭空添画已核实不存在的部件（%s），一经缺失必须严格保持无该部件状态。", joined)
+	}
+
+	var missingBackSubjectRule, missingBackConstraint string
+	if !spec.HasBack {
+		missingBackSubjectRule = " 【无背面实证·禁造背面铁律】参考图无商品背面，严禁凭空编造背面视图（禁止生成背面视图、后贴袋、背标或背部图案）。"
+		missingBackConstraint = "参考图无商品背面，严禁凭空编造背面视图；上区仅展示正面主视图（或正面+侧面双视图），严禁出现背面角度。"
+	} else {
+		missingBackConstraint = "背面视图必须严格还原参考图真实可见背面结构，禁止擅自添加未见后袋或印花。"
+	}
+
+	wearerInst := "彻底剥离参考图中的模特人物、人手、衣架、支架与杂乱背景水印，还原为饱满自然的 3D 隐形支撑立体净身单品。"
+	wearerConstraint := "全图不得出现任何人物、人手、宠物、衣架或杂乱背景水印，仅呈现纯净立体商品本体。"
+	if keepWearer {
+		wearerInst = "按要求保留原始穿戴展示姿态，同时清理无关杂乱背景与水印。"
+		wearerConstraint = "保持干净纯白展板底，不得保留电商水印、促销标语或边框。"
+	}
+
+	frontDesc := strings.TrimSpace(spec.Views.Front)
+	if frontDesc == "" {
+		frontDesc = itemName + " 正面 0° 完整立体主视图"
+	}
+	sideDesc := strings.TrimSpace(spec.Views.Side)
+	angle45Desc := strings.TrimSpace(spec.Views.Angle45)
+	backDesc := strings.TrimSpace(spec.Views.Back)
+
+	var upperViews []string
+	if spec.HasBack {
+		if spec.HasSide && sideDesc != "" {
+			upperViews = []string{
+				"1. 正面 0° 主视图：" + frontDesc,
+				"2. 侧面 90° 视图：" + sideDesc,
+				"3. 背面 180° 视图：" + backDesc,
+			}
+		} else {
+			upperViews = []string{
+				"1. 正面 0° 主视图：" + frontDesc,
+				"2. 背面 180° 视图：" + backDesc,
+			}
+		}
+	} else {
+		if spec.HasSide && sideDesc != "" {
+			upperViews = []string{
+				"1. 正面 0° 主视图：" + frontDesc,
+				"2. 侧面 90° 视图：" + sideDesc,
+			}
+		} else if angle45Desc != "" {
+			upperViews = []string{
+				"1. 正面 0° 主视图：" + frontDesc,
+				"2. 前侧 45° 立体辅助视图（仅延展正面可见轮廓，严禁转入背面）：" + angle45Desc,
+			}
+		} else {
+			upperViews = []string{
+				"1. 唯一正面 0° 立体净身主视图（居中完整展示，严禁自行补充侧面或背面）：" + frontDesc,
+			}
+		}
+	}
+
+	// 过滤掉与 verifiedAbsent 矛盾的特写条目
+	validDetails := make([]jdMultiviewSpecDetail, 0, 3)
+	for _, d := range spec.Details {
+		if strings.TrimSpace(d.Desc) == "" || containsAbsentConflict(d.Label+" "+d.Desc, absentList) {
+			continue
+		}
+		validDetails = append(validDetails, d)
+		if len(validDetails) >= 3 {
+			break
+		}
+	}
+	if len(validDetails) == 0 {
+		validDetails = append(validDetails, jdMultiviewSpecDetail{
+			Label: "主体工艺细节",
+			Desc:  "聚焦参考图真实可见核心部位近景微距，清晰呈现走线、边缘处理与结构质感",
+		})
+	}
+
+	validTextures := make([]jdMultiviewSpecDetail, 0, 2)
+	for _, t := range spec.Textures {
+		if strings.TrimSpace(t.Desc) == "" || containsAbsentConflict(t.Label+" "+t.Desc, absentList) {
+			continue
+		}
+		validTextures = append(validTextures, t)
+		if len(validTextures) >= 2 {
+			break
+		}
+	}
+	if len(validTextures) == 0 {
+		validTextures = append(validTextures, jdMultiviewSpecDetail{
+			Label: "材质纹理微距",
+			Desc:  "1:1 真实面料或表面肌理高倍微距特写，忠实还原颜色与织纹触感",
+		})
+	}
+
+	var topTitleInst, detailTitleInst, textureTitleInst, typographyConst, textConst string
+	var detailLines, textureLines []string
+	if labelMode == "zh" {
+		topTitleInst = "分区居中上方标注不加粗常规细宋体（#333333，无底框）：商品多视图"
+		detailTitleInst = "不加粗常规细宋体短标题：结构细节"
+		textureTitleInst = "不加粗常规细宋体短标题：材质纹理"
+		for i, d := range validDetails {
+			lbl := strings.TrimSpace(d.Label)
+			if lbl == "" {
+				lbl = fmt.Sprintf("细节微距%d", i+1)
+			}
+			detailLines = append(detailLines, fmt.Sprintf("- 微距格%d（下方细宋体短标签「%s」）：%s", i+1, lbl, strings.TrimSpace(d.Desc)))
+		}
+		for i, t := range validTextures {
+			lbl := strings.TrimSpace(t.Label)
+			if lbl == "" {
+				lbl = "材质纹理"
+			}
+			textureLines = append(textureLines, fmt.Sprintf("- 纹理格%d（下方细宋体短标签「%s」）：%s", i+1, lbl, strings.TrimSpace(t.Desc)))
+		}
+		typographyConst = "全图仅允许使用不加粗常规细体宋体（#333333）透明直印在 #FFFFFF 纯白底上，严禁灰色胶囊底框与边框。"
+		textConst = "所有微距框短标签限定 2～6 个纯汉字，禁用英文、数字、引导箭头与标尺。"
+	} else {
+		topTitleInst = "无字净板模式：上区严禁输出任何标题文字或英文角标"
+		detailTitleInst = "无字净板模式：左组结构细节微距方框之间留纯白间距，严禁绘制边框与文字标签"
+		textureTitleInst = "无字净板模式：右组材质纹理微距方框之间留纯白间距，严禁绘制边框与文字标签"
+		for i, d := range validDetails {
+			detailLines = append(detailLines, fmt.Sprintf("- 无字微距格%d：%s", i+1, strings.TrimSpace(d.Desc)))
+		}
+		for i, t := range validTextures {
+			textureLines = append(textureLines, fmt.Sprintf("- 无字纹理格%d：%s", i+1, strings.TrimSpace(t.Desc)))
+		}
+		typographyConst = "全图严格无字纯白净板（#FFFFFF）：不得出现任何中文、英文、数字、水印、字体、胶囊标签或黑色边框线。"
+		textConst = "零文字铁律：画布中绝对不可生成任何文字、说明标签、标题、参数表或标尺。"
+	}
+
+	leftPct := "72%"
+	rightPct := "28%"
+	if len(validTextures) > 1 {
+		leftPct = "62%"
+		rightPct = "38%"
+	}
+	refMapping := strings.TrimSpace(spec.RefMapping)
+	if refMapping == "" {
+		refMapping = "参考上传商品实拍图"
+	}
+
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("Scene: 一张 16:9 横版高清商业商品多视图与工艺细节档案展板（%s），#FFFFFF 纯白色无缝商业展板底，上下两区以极淡 #EAEAEA 水平细线或干净纯白留白区分（上区占 58%% 高度，下区占 42%% 高度），柔和均匀漫射棚拍照明，物品底部仅保留极轻柔自然接触阴影。\n\n", resText))
+	sb.WriteString(fmt.Sprintf("Subject: 基于上传的商品参考图呈现同一件核心商品【%s】（参考图来源：%s）。%s 核心外观与色彩事实严格锁定：%s；%s；%s。%s%s 所有视图与微距中的商品款型、比例、配色与面料肌理保持 100%% 统一。\n\n",
+		itemName, refMapping, wearerInst, colorsFact, structureFact, materialsFact, absentSentence, missingBackSubjectRule))
+	sb.WriteString("Important Details:\n上区（占画布高度约 58%）：\n")
+	sb.WriteString(topTitleInst + "\n")
+	sb.WriteString(strings.Join(upperViews, "\n") + "\n\n")
+	sb.WriteString("下区（占画布高度约 42%，微距特写区）：\n")
+	sb.WriteString(fmt.Sprintf("左组（约占宽度 %s）：%s\n%s\n\n", leftPct, detailTitleInst, strings.Join(detailLines, "\n")))
+	sb.WriteString(fmt.Sprintf("右组（约占宽度 %s）：%s\n%s\n\n", rightPct, textureTitleInst, strings.Join(textureLines, "\n")))
+	sb.WriteString("Use Case: 电商商详与后续 AI 种草内容生成的唯一商品视觉事实档案板。\n\n")
+	sb.WriteString("Constraints:\n")
+	sb.WriteString("- 严格保持 16:9 横版构图，所有主体完整入画不裁切边缘。\n")
+	sb.WriteString("- 全图背景严格保持 #FFFFFF 纯白色；" + typographyConst + "\n")
+	sb.WriteString("- " + absentConstraint + "\n")
+	sb.WriteString("- " + wearerConstraint + "\n")
+	sb.WriteString("- " + textConst + "\n")
+	sb.WriteString("- " + missingBackConstraint + "\n")
+	sb.WriteString("- 严禁出现任何暖黄米灰底色、灰暗底角、引导箭头、虚线连线、标尺刻度、测量数字、价格标签、平台水印或截断残字。\n")
+	sb.WriteString("- 各视图与特写框禁止颜色偏移、禁止微距框退化为整件缩小图。")
+
+	return sb.String(), verifiedViews
+}
+
+func (s *Server) analyzeSkuForMultiviewSpec(
+	ctx context.Context,
+	sku model.JdSkuPoolItem,
+	refImages []string,
+	promptGenModel string,
+	actorName string,
+) (*jdMultiviewSpec, error) {
+	skillPrompt, _, err := s.resolveProjectSkillPrompt(
+		"jd_graphic",
+		SkillCodeJdProductMultiview,
+		jdSmartImageFilterAllowedProjects,
+		jdProductMultiviewSkillMarkdown,
+	)
+	if err != nil {
+		return nil, err
+	}
+
+	factAnchor := buildJdSkuFactAnchorText(&sku)
+	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在担任电商商品视觉事实盘点工程师。请逐张核对参考图（按输入顺序从图1开始），只记录 100% 肉眼实证可见的外观特征。严禁脑补未出现的抽绳、拉链、纽扣、口袋或背面细节。"
+
+	userPrompt := fmt.Sprintf(
+		"请基于以下《商品事实锚点》与提供的 %d 张参考图，输出唯一商品的 16:9 多视图结构化盘点 JSON。\n\n"+
+			"%s\n\n"+
+			"【关键门禁指令】\n"+
+			"1. 核实参考图中是否真的包含清晰的「侧面图」与「背面图」：\n"+
+			"   - 只有真正看清背面全貌时，`hasBack` 才设为 `true` 并填写 `views.back`；\n"+
+			"   - 若参考图没有清晰的商品背面，`hasBack` 必须设为 `false` 且 `views.back` 必须为空字符串 `\"\"`，严禁凭空编造背面结构！\n"+
+			"2. `verifiedAbsent` 必须显式列出原图确认不含的常见易脑补部件（如 \"外露抽绳\"、\"后贴袋\"、\"连帽\" 等）。\n"+
+			"3. `details`（1～3项）与 `textures`（1～2项）必须是参考图中真实可微距观察到的细节与材质，标签限 2～6 个纯汉字，不得与 `verifiedAbsent` 矛盾。\n\n"+
+			"请严格只输出纯 JSON（不要额外文字）：\n"+
+			`{"itemName":"","category":"apparel|3c|beauty|home|general","colors":"","structure":"","materials":"","verifiedAbsent":[],"refMapping":"","hasSide":false,"hasBack":false,"verifiedViews":["front"],"views":{"front":"","side":"","angle45":"","back":""},"details":[{"label":"","desc":""}],"textures":[{"label":"","desc":""}],"cleanAnchor":""}`,
+		len(refImages),
+		factAnchor,
+	)
+
+	resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
+		Model:        promptGenModel,
+		SystemPrompt: sysPrompt,
+		Prompt:       userPrompt,
+		Images:       refImages,
+		MaxTokens:    1800,
+		ScopeType:    "project",
+		ProjectKey:   "jd_graphic",
+		DisablePE:    true,
+		CreatedBy:    actorName,
+	})
+	if err != nil {
+		return nil, err
+	}
+	jsonText := extractJSONBlock(resp.Content)
+	var spec jdMultiviewSpec
+	if jsonText != "" && json.Unmarshal([]byte(jsonText), &spec) == nil {
+		return &spec, nil
+	}
+	// 若文本模型未输出严格 JSON，回退为安全锚点结构（且保守锁定 hasBack=false 防幻觉）
+	return &jdMultiviewSpec{
+		ItemName:    strings.TrimSpace(sku.SkuName),
+		Colors:      "严格与参考图首图颜色一致",
+		Structure:   factAnchor,
+		Materials:   "以参考图实际质感为准",
+		HasSide:     false,
+		HasBack:     false,
+		CleanAnchor: strings.TrimSpace(sku.SkuName),
+	}, nil
+}
+
+func (s *Server) pollAiTaskUntilTerminal(ctx context.Context, task *model.AiTask, timeout time.Duration) (*model.AiTask, error) {
+	if task == nil {
+		return nil, errors.New("AI 绘图任务为空")
+	}
+	if timeout <= 0 {
+		timeout = 4 * time.Minute
+	}
+	deadline := time.Now().Add(timeout)
+	cur := *task
+	for {
+		switch cur.Status {
+		case "SUCCEEDED":
+			if len(cur.ResultURLs) == 0 {
+				return &cur, errors.New("绘图任务完成但未返回结果图片地址")
+			}
+			return &cur, nil
+		case "FAILED":
+			msg := strings.TrimSpace(cur.ErrorMsg)
+			if msg == "" {
+				msg = "绘图任务执行失败"
+			}
+			return &cur, errors.New(msg)
+		}
+		if time.Now().After(deadline) {
+			return &cur, fmt.Errorf("绘图任务 %s 轮询超时，请稍后刷新重试", cur.TaskID)
+		}
+		select {
+		case <-ctx.Done():
+			return &cur, ctx.Err()
+		case <-time.After(2500 * time.Millisecond):
+		}
+		refreshed, err := aigateway.RefreshAiTask(ctx, s.store, &cur)
+		if err != nil && errors.Is(err, context.Canceled) {
+			return &cur, err
+		}
+		if refreshed != nil {
+			cur = *refreshed
+		}
+	}
+}
+
+func (s *Server) downloadImageAsPNGBytes(ctx context.Context, skuPoolID int64, rawURL string) ([]byte, error) {
+	rawURL = strings.TrimSpace(rawURL)
+	if rawURL == "" {
+		return nil, errors.New("结果图片地址为空")
+	}
+	var rawBytes []byte
+	var img image.Image
+	if strings.HasPrefix(rawURL, "/api/open/v1/files/") {
+		rel := strings.TrimPrefix(rawURL, "/api/open/v1/files/")
+		if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
+			rel = rel[:qIdx]
+		}
+		safeName := filepath.Base(strings.TrimSpace(rel))
+		if safeName == "" || safeName == "." || safeName == ".." || safeName != rel {
+			return nil, errors.New("非法站内 AI 输出文件名")
+		}
+		b, rErr := os.ReadFile(filepath.Join(s.store.DataDir(), "ai-outputs", safeName))
+		if rErr != nil {
+			return nil, fmt.Errorf("读取站内生成结果图失败：%w", rErr)
+		}
+		decImg, _, decErr := image.Decode(bytes.NewReader(b))
+		if decErr != nil {
+			return nil, fmt.Errorf("解析站内生成结果图失败：%w", decErr)
+		}
+		rawBytes, img = b, decImg
+	} else if strings.HasPrefix(rawURL, "data:image/") || strings.HasPrefix(rawURL, "/api/jd/") {
+		b, decImg, err := s.loadJdCandidateImage(ctx, skuPoolID, rawURL)
+		if err != nil {
+			return nil, err
+		}
+		rawBytes, img = b, decImg
+	} else {
+		if err := ValidateSafeExternalEndpoint(rawURL, false); err != nil {
+			return nil, fmt.Errorf("结果图 URL 安全校验失败：%w", err)
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		resp, err := jdImageHTTPClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode >= 400 {
+			return nil, fmt.Errorf("下载结果图失败：HTTP %d", resp.StatusCode)
+		}
+		b, err := io.ReadAll(io.LimitReader(resp.Body, 40<<20))
+		if err != nil {
+			return nil, err
+		}
+		decImg, _, decErr := image.Decode(bytes.NewReader(b))
+		if decErr != nil {
+			return nil, fmt.Errorf("解析结果图格式失败：%w", decErr)
+		}
+		rawBytes, img = b, decImg
+	}
+
+	if http.DetectContentType(rawBytes) == "image/png" {
+		return rawBytes, nil
+	}
+	var out bytes.Buffer
+	if err := png.Encode(&out, img); err != nil {
+		return nil, err
+	}
+	return out.Bytes(), nil
+}
+
+type jdMultiviewExecState struct {
+	Submitted bool
+	Task      *model.AiTask
+	Multiview *model.JdSkuMultiview
+	DoneTask  *model.AiTask
+}
+
+// GenerateOneJdSkuMultiview 为单个 SKU 执行「参考图盘点 -> 16:9 提示词门禁编译 -> 4K 绘图 -> 本地 PNG 落盘」。
+func (s *Server) GenerateOneJdSkuMultiview(
+	ctx context.Context,
+	sku model.JdSkuPoolItem,
+	req jdMultiviewGenerateReq,
+	actorName string,
+	clientIP string,
+) (*model.JdSkuMultiview, error) {
+	mv, err, _ := s.generateOneJdSkuMultiviewTracked(ctx, sku, req, actorName, clientIP, nil)
+	return mv, err
+}
+
+func (s *Server) generateOneJdSkuMultiviewTracked(
+	ctx context.Context,
+	sku model.JdSkuPoolItem,
+	req jdMultiviewGenerateReq,
+	actorName string,
+	clientIP string,
+	execState *jdMultiviewExecState,
+) (mvOut *model.JdSkuMultiview, errOut error, postSubmitTransient bool) {
+	if execState == nil {
+		execState = &jdMultiviewExecState{}
+	}
+	resolved := s.resolveJdGraphicAiConfig()
+	if resolved.HasRecord && !resolved.AiEnabled {
+		return nil, errors.New("京东图文项目尚未开启 AI 效能服务"), false
+	}
+
+	labelMode := normalizeJdMultiviewLabelMode(req.LabelMode)
+	if req.ReuseIfReady && isJdSkuMultiviewReady(sku) {
+		if labelMode == "" || sku.Multiview.LabelMode == labelMode {
+			cp := *sku.Multiview
+			return &cp, nil, false
+		}
+	}
+
+	var mv model.JdSkuMultiview
+	if execState.Multiview != nil {
+		mv = *execState.Multiview
+	}
+
+	failAndSave := func(cause error, postTransient bool) (*model.JdSkuMultiview, error, bool) {
+		mv.Status = "failed"
+		mv.Error = cause.Error()
+		mv.UpdatedAt = time.Now().UnixMilli()
+		execState.Multiview = &mv
+		_ = s.store.UpdateJdSkuMultiview(sku.ID, &mv)
+		return nil, cause, postTransient
+	}
+
+	// 阶段 1（提交前）：仅当尚未提交生成任务（无非空 TaskID）时执行，防重复提交扣费
+	if !execState.Submitted {
+		if execState.Task == nil || strings.TrimSpace(execState.Task.TaskID) == "" {
+			refImages, err := s.resolveJdMultiviewRefs(ctx, sku, maxJdMultiviewRefs)
+			if err != nil {
+				return nil, err, false
+			}
+
+			promptGenModel := strings.TrimSpace(resolved.PromptGenModel)
+			if promptGenModel == "" {
+				promptGenModel = "gemini-4-argon"
+			}
+			spec, err := s.analyzeSkuForMultiviewSpec(ctx, sku, refImages, promptGenModel, actorName)
+			if err != nil {
+				return nil, err, false
+			}
+
+			finalPrompt, verifiedViews := compileJdMultiviewPrompt(spec, sku, labelMode, req.KeepWearer, "4K 3840x2160")
+			imageModel := s.pickJdMultiviewImageModel(resolved.ImageModel)
+			sizeParam := ""
+			qualityParam := "high"
+			if aigateway.IsGptImageModel(imageModel) {
+				sizeParam = "3840x2160"
+				qualityParam = "max"
+			} else if strings.TrimSpace(resolved.ImageQuality) != "" {
+				qualityParam = resolved.ImageQuality
+			}
+
+			summaryText := strings.TrimSpace(spec.CleanAnchor)
+			if summaryText == "" {
+				summaryText = fmt.Sprintf("基于 %d 张参考图编译 16:9 多视图（已核实视角：%s）", len(refImages), strings.Join(verifiedViews, "/"))
+			}
+			if !spec.HasBack {
+				summaryText += "；无背面实证，已锁定禁造背面"
+			}
+
+			now := time.Now().UnixMilli()
+			mv = model.JdSkuMultiview{
+				Status:        "generating",
+				Model:         imageModel,
+				PromptModel:   promptGenModel,
+				Resolution:    "4K",
+				LabelMode:     labelMode,
+				VerifiedViews: verifiedViews,
+				HasSide:       spec.HasSide,
+				HasBack:       spec.HasBack,
+				RefCount:      len(refImages),
+				Prompt:        finalPrompt,
+				Summary:       summaryText,
+				UpdatedAt:     now,
+				UpdatedBy:     actorName,
+			}
+			execState.Multiview = &mv
+			_ = s.store.UpdateJdSkuMultiview(sku.ID, &mv)
+
+			task, err := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+				Model:       imageModel,
+				Prompt:      finalPrompt,
+				AspectRatio: "16:9",
+				Resolution:  "4K",
+				Size:        sizeParam,
+				Quality:     qualityParam,
+				Refs:        refImages,
+				ScopeType:   "project",
+				ProjectKey:  "jd_graphic",
+				DisablePE:   true,
+				CreatedBy:   actorName,
+				ClientIP:    clientIP,
+			})
+			if err != nil {
+				var acceptedErr *aigateway.AcceptedTaskSaveError
+				if errors.As(err, &acceptedErr) {
+					execState.Submitted = true
+					return failAndSave(err, false)
+				}
+				return failAndSave(err, false)
+			}
+			execState.Task = task
+			execState.Submitted = strings.TrimSpace(task.TaskID) != ""
+			mv.TaskID = task.TaskID
+			execState.Multiview = &mv
+			_ = s.store.UpdateJdSkuMultiview(sku.ID, &mv)
+		} else {
+			execState.Submitted = true
+		}
+	}
+
+	// 阶段 2（已提交任务后）：仅对轮询或下载阶段的网络瞬断安全重试，绝不重发 SubmitImageGeneration
+	doneTask := execState.DoneTask
+	if doneTask == nil || doneTask.Status != "SUCCEEDED" {
+		polled, err := s.pollAiTaskUntilTerminal(ctx, execState.Task, 4*time.Minute)
+		if polled != nil {
+			execState.Task = polled
+		}
+		if err != nil {
+			canRetryPost := polled == nil || polled.Status != "FAILED"
+			return failAndSave(err, canRetryPost)
+		}
+		doneTask = polled
+		execState.DoneTask = doneTask
+	}
+
+	pngBytes, err := s.downloadImageAsPNGBytes(ctx, sku.ID, doneTask.ResultURLs[0])
+	if err != nil {
+		return failAndSave(err, true)
+	}
+
+	sum := sha256.Sum256(pngBytes)
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	fileName := fmt.Sprintf("multiview_%s.png", hash8)
+	skuDir := filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10))
+	if err := os.MkdirAll(skuDir, 0o755); err != nil {
+		return failAndSave(fmt.Errorf("创建多视图存储目录失败：%w", err), false)
+	}
+	fullPath := filepath.Join(skuDir, fileName)
+	if err := os.WriteFile(fullPath, pngBytes, 0o644); err != nil {
+		return failAndSave(fmt.Errorf("写入本地多视图文件失败：%w", err), false)
+	}
+
+	mv.Status = "ready"
+	mv.URL = fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", sku.ID, fileName)
+	mv.Error = ""
+	mv.UpdatedAt = time.Now().UnixMilli()
+	execState.Multiview = &mv
+	if err := s.store.UpdateJdSkuMultiview(sku.ID, &mv); err != nil {
+		return nil, err, false
+	}
+	return &mv, nil, false
+}
+
+// POST /api/jd/graphic/skus/{id}/multiview
+func (s *Server) handleGenerateJdSkuMultiview(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
+		return
+	}
+	var req jdMultiviewGenerateReq
+	_ = decodeJSON(r, &req)
+
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	sku, err := s.store.GetJdSkuPoolItem(id)
+	if err != nil || sku == nil {
+		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
+		return
+	}
+	if isSupplier && sku.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权操作其他机构的 SKU")
+		return
+	}
+
+	mv, err := s.GenerateOneJdSkuMultiview(r.Context(), *sku, req, actorName, extractClientIP(r))
+	if err != nil {
+		writeErr(w, aiInvokeErrorStatus(err), err.Error())
+		return
+	}
+
+	queryOrg := int64(0)
+	if isSupplier {
+		queryOrg = orgID
+	}
+	detail, _ := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
+	s.store.RecordBizLog(
+		"jd_graphic",
+		orgID,
+		orgName,
+		uid,
+		actorName,
+		"生成16:9多视图",
+		sku.SkuName,
+		fmt.Sprintf("SKU=%s · 模型=%s · 视角=%s", sku.SkuID, mv.Model, strings.Join(mv.VerifiedViews, "/")),
+	)
+	writeOK(w, map[string]any{
+		"multiview": mv,
+		"detail":    detail,
+	})
+}
+
+// GET /api/jd/graphic/skus/multiview-plan
+func (s *Server) handlePlanJdSkuMultiview(w http.ResponseWriter, r *http.Request) {
+	_, orgID, _, _, _ := s.actorOrgScope(r)
+	q := r.URL.Query()
+	catLevel := normalizeJdMultiviewCategoryLevel(q.Get("categoryLevel"))
+	perLimit := defaultJdMultiviewPerCategoryLimit
+	if v, err := strconv.Atoi(strings.TrimSpace(q.Get("perCategoryLimit"))); err == nil && v > 0 {
+		perLimit = v
+	}
+	onlyFiltered := true
+	if raw := strings.TrimSpace(q.Get("onlyFiltered")); raw != "" {
+		onlyFiltered = raw != "0" && strings.ToLower(raw) != "false"
+	}
+
+	list, err := s.store.ListJdSkuPoolFiltered(
+		orgID,
+		strings.TrimSpace(q.Get("assignDate")),
+		strings.TrimSpace(q.Get("startDate")),
+		strings.TrimSpace(q.Get("endDate")),
+		strings.TrimSpace(q.Get("nodeKey")),
+		strings.TrimSpace(q.Get("catL1")),
+		strings.TrimSpace(q.Get("catL2")),
+		strings.TrimSpace(q.Get("catL3")),
+		strings.TrimSpace(q.Get("skillCluster")),
+		"",
+		"collected",
+		strings.TrimSpace(q.Get("keyword")),
+		0,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询商品池失败")
+		return
+	}
+
+	plan := buildJdMultiviewPlan(list, catLevel, perLimit, onlyFiltered)
+	writeOK(w, plan)
+}
+
+// GET /api/jd/graphic/skus/multiview-job
+func (s *Server) handleGetJdMultiviewJob(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.getJdMultiviewJobState().snapshot())
+}
+
+// POST /api/jd/graphic/skus/multiview-job/stop
+func (s *Server) handleStopJdMultiviewJob(w http.ResponseWriter, r *http.Request) {
+	st := s.getJdMultiviewJobState()
+	st.mu.Lock()
+	if st.status.Running && st.cancel != nil {
+		if st.status.StopReason == "" {
+			st.status.StopReason = "操作员手动停止批量生成多视图"
+		}
+		st.cancel()
+	}
+	st.mu.Unlock()
+	writeOK(w, st.snapshot())
+}
+
+// POST /api/jd/graphic/skus/multiview-job
+func (s *Server) handleStartJdMultiviewJob(w http.ResponseWriter, r *http.Request) {
+	var req jdMultiviewJobStartReq
+	_ = decodeJSON(r, &req)
+	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+
+	resolved := s.resolveJdGraphicAiConfig()
+	if resolved.HasRecord && !resolved.AiEnabled {
+		writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+		return
+	}
+
+	catLevel := normalizeJdMultiviewCategoryLevel(req.CategoryLevel)
+	perLimit := req.PerCategoryLimit
+	if perLimit <= 0 {
+		perLimit = defaultJdMultiviewPerCategoryLimit
+	}
+	onlyFiltered := true
+	if req.OnlyFiltered != nil {
+		onlyFiltered = *req.OnlyFiltered
+	}
+	labelMode := normalizeJdMultiviewLabelMode(req.LabelMode)
+	concurrency := req.Concurrency
+	if concurrency <= 0 {
+		concurrency = defaultJdMultiviewConcurrency
+	}
+	if concurrency > maxJdMultiviewConcurrency {
+		concurrency = maxJdMultiviewConcurrency
+	}
+
+	var targets []model.JdSkuPoolItem
+	var categoriesCount int
+	if len(req.IDs) > 0 {
+		idSet := make(map[int64]bool, len(req.IDs))
+		for _, id := range req.IDs {
+			if id > 0 {
+				idSet[id] = true
+			}
+		}
+		list, err := s.store.ListJdSkuPoolFiltered(orgID, "", "", "", "", "", "", "", "", "", "", "", 0)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询目标 SKU 失败")
+			return
+		}
+		for _, it := range list {
+			if idSet[it.ID] && len(store.EffectiveJdSkuImages(&it)) > 0 && !store.IsJdSkuManualSalvage(it) {
+				targets = append(targets, it)
+			}
+		}
+		categoriesCount = 1
+	} else {
+		list, err := s.store.ListJdSkuPoolFiltered(
+			orgID,
+			strings.TrimSpace(req.AssignDate),
+			strings.TrimSpace(req.StartDate),
+			strings.TrimSpace(req.EndDate),
+			strings.TrimSpace(req.NodeKey),
+			strings.TrimSpace(req.CatL1),
+			strings.TrimSpace(req.CatL2),
+			strings.TrimSpace(req.CatL3),
+			strings.TrimSpace(req.SkillCluster),
+			"",
+			"collected",
+			strings.TrimSpace(req.Keyword),
+			0,
+		)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "查询已采集 SKU 列表失败")
+			return
+		}
+		plan := buildJdMultiviewPlan(list, catLevel, perLimit, onlyFiltered)
+		categoriesCount = plan.CategoriesCount
+		byID := make(map[int64]model.JdSkuPoolItem, len(list))
+		for _, it := range list {
+			byID[it.ID] = it
+		}
+		for _, id := range plan.PlannedIDs {
+			if it, ok := byID[id]; ok {
+				targets = append(targets, it)
+			}
+		}
+	}
+
+	if len(targets) == 0 {
+		writeErr(w, http.StatusBadRequest, "当前筛选范围内没有需要生成 16:9 多视图的 SKU（已生满每类目限额或尚无已筛就绪图）")
+		return
+	}
+
+	imageModel := s.pickJdMultiviewImageModel(resolved.ImageModel)
+	promptGenModel := strings.TrimSpace(resolved.PromptGenModel)
+	if promptGenModel == "" {
+		promptGenModel = "gemini-4-argon"
+	}
+
+	st := s.getJdMultiviewJobState()
+	st.mu.Lock()
+	if st.status.Running {
+		snap := st.status
+		snap.CurrentSkus = append([]string(nil), st.status.CurrentSkus...)
+		snap.Failures = append([]jdMultiviewJobFailure(nil), st.status.Failures...)
+		st.mu.Unlock()
+		writeOK(w, snap)
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	scopeParts := []string{fmt.Sprintf("按 %s 每类目最多 %d 条", catLevel, perLimit)}
+	if strings.TrimSpace(req.AssignDate) != "" {
+		scopeParts = append(scopeParts, req.AssignDate)
+	}
+	if strings.TrimSpace(req.CatL2) != "" {
+		scopeParts = append(scopeParts, req.CatL2)
+	}
+	if strings.TrimSpace(req.CatL3) != "" {
+		scopeParts = append(scopeParts, req.CatL3)
+	}
+	now := time.Now().UnixMilli()
+	st.cancel = cancel
+	st.activeSkus = make(map[string]bool)
+	st.status = jdMultiviewJobStatus{
+		JobID:                fmt.Sprintf("mv_%d", now),
+		Running:              true,
+		ScopeLabel:           strings.Join(scopeParts, " / "),
+		CategoryLevel:        catLevel,
+		PerCategoryLimit:     perLimit,
+		LabelMode:            labelMode,
+		Model:                imageModel,
+		PromptModel:          promptGenModel,
+		Concurrency:          concurrency,
+		EffectiveConcurrency: concurrency,
+		Total:                len(targets),
+		CurrentSkus:          make([]string, 0),
+		CategoriesCount:      categoriesCount,
+		StartedAt:            now,
+		Failures:             make([]jdMultiviewJobFailure, 0),
+	}
+	initialSnap := st.status
+	st.mu.Unlock()
+
+	clientIP := extractClientIP(r)
+	go s.runJdMultiviewJob(ctx, st, targets, req, uid, orgID, orgName, actorName, clientIP)
+	writeOK(w, initialSnap)
+}
+
+func (s *Server) runJdMultiviewJob(
+	ctx context.Context,
+	st *jdMultiviewJobState,
+	targets []model.JdSkuPoolItem,
+	req jdMultiviewJobStartReq,
+	uid int64,
+	orgID int64,
+	orgName string,
+	actorName string,
+	clientIP string,
+) {
+	defer func() {
+		st.mu.Lock()
+		st.status.Running = false
+		st.status.FinishedAt = time.Now().UnixMilli()
+		st.status.CurrentSkus = make([]string, 0)
+		st.activeSkus = make(map[string]bool)
+		st.cancel = nil
+		finalSnap := st.status
+		st.mu.Unlock()
+
+		s.store.RecordBizLog(
+			"jd_graphic",
+			orgID,
+			orgName,
+			uid,
+			actorName,
+			"批量生成16:9多视图",
+			finalSnap.ScopeLabel,
+			fmt.Sprintf("计划%d / 成功%d / 失败%d", finalSnap.Total, finalSnap.Succeeded, finalSnap.Failed),
+		)
+	}()
+
+	var cursor atomic.Int64
+	var wg sync.WaitGroup
+	targetConcurrency := st.snapshot().Concurrency
+	if targetConcurrency <= 0 {
+		targetConcurrency = defaultJdMultiviewConcurrency
+	}
+	gate := newJdAdaptiveConcurrencyGate(targetConcurrency)
+
+	workers := targetConcurrency
+	if workers > len(targets) {
+		workers = len(targets)
+	}
+	if workers <= 0 {
+		workers = 1
+	}
+
+	genReq := jdMultiviewGenerateReq{
+		LabelMode:  req.LabelMode,
+		KeepWearer: req.KeepWearer,
+	}
+
+	syncGateStatus := func() {
+		curLim, tCnt, tNote := gate.Snapshot()
+		st.status.EffectiveConcurrency = curLim
+		st.status.ThrottleCount = tCnt
+		st.status.ThrottleNote = tNote
+	}
+
+	setActiveSku := func(label string, active bool) {
+		if active {
+			st.activeSkus[label] = true
+		} else {
+			delete(st.activeSkus, label)
+		}
+		curList := make([]string, 0, len(st.activeSkus))
+		for k := range st.activeSkus {
+			curList = append(curList, k)
+		}
+		sort.Strings(curList)
+		st.status.CurrentSkus = curList
+	}
+
+	const maxRetryAttempts = 2
+
+	for wIdx := 0; wIdx < workers; wIdx++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				idx := int(cursor.Add(1) - 1)
+				if idx >= len(targets) {
+					return
+				}
+				sku := targets[idx]
+				label := sku.SkuID
+				if strings.TrimSpace(sku.SkuName) != "" {
+					runes := []rune(strings.TrimSpace(sku.SkuName))
+					if len(runes) > 12 {
+						label += " " + string(runes[:12]) + "…"
+					} else {
+						label += " " + string(runes)
+					}
+				}
+
+				execState := &jdMultiviewExecState{}
+				var finalErr error
+
+				for attempt := 0; attempt <= maxRetryAttempts; attempt++ {
+					if !gate.Acquire(ctx) {
+						return
+					}
+
+					st.mu.Lock()
+					setActiveSku(label, true)
+					syncGateStatus()
+					st.mu.Unlock()
+
+					_, err, postSubmitTransient := s.generateOneJdSkuMultiviewTracked(ctx, sku, genReq, actorName, clientIP, execState)
+
+					if err == nil {
+						gate.OnSuccess()
+						st.mu.Lock()
+						syncGateStatus()
+						setActiveSku(label, false)
+						st.mu.Unlock()
+						gate.Release()
+						finalErr = nil
+						break
+					}
+
+					finalErr = err
+					if isAiHardQuotaError(err.Error()) || isSkillDisabledOrForbiddenErr(err) {
+						st.mu.Lock()
+						syncGateStatus()
+						setActiveSku(label, false)
+						st.mu.Unlock()
+						gate.Release()
+						break
+					}
+
+					_, isTransient := isJdAdaptiveBackoffErr(err)
+					if isTransient {
+						gate.OnProblem(err)
+					}
+					st.mu.Lock()
+					syncGateStatus()
+					setActiveSku(label, false)
+					st.mu.Unlock()
+					gate.Release()
+
+					canRetry := isTransient && attempt < maxRetryAttempts && (!execState.Submitted || postSubmitTransient)
+					if !canRetry {
+						break
+					}
+					backoff := time.Duration(2+attempt) * time.Second
+					if backoff > 4*time.Second {
+						backoff = 4 * time.Second
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(backoff):
+					}
+				}
+
+				st.mu.Lock()
+				syncGateStatus()
+				setActiveSku(label, false)
+				st.status.Done++
+				if finalErr != nil {
+					st.status.Failed++
+					if len(st.status.Failures) < 100 {
+						st.status.Failures = append(st.status.Failures, jdMultiviewJobFailure{
+							ID:    sku.ID,
+							SkuID: sku.SkuID,
+							Error: finalErr.Error(),
+						})
+					}
+					if isAiHardQuotaError(finalErr.Error()) || isSkillDisabledOrForbiddenErr(finalErr) {
+						if st.status.StopReason == "" {
+							st.status.StopReason = finalErr.Error()
+						}
+						if st.cancel != nil {
+							st.cancel()
+						}
+					}
+				} else {
+					st.status.Succeeded++
+				}
+				st.mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+}

@@ -677,6 +677,165 @@ export interface JdDirectionSlot {
   complianceTip: string;
 }
 
+export interface JdFilteredImageEntry {
+  url: string;
+  status: 'kept' | 'rejected';
+  role?: 'primary' | 'detail' | string;
+  source?: 'sku' | 'main' | string;
+  reason?: string;
+}
+
+export interface JdSkuImageFilter {
+  status:
+    | 'none'
+    | 'rule_cleaned'
+    | 'ai_filtered'
+    | 'manual_verified'
+    | 'manual_salvage'
+    | string;
+  model?: string;
+  summary?: string;
+  updatedAt?: number;
+  updatedBy?: string;
+  entries?: JdFilteredImageEntry[];
+}
+
+export interface JdFilterJobStatus {
+  jobId: string;
+  running: boolean;
+  scopeLabel: string;
+  mode: string;
+  model: string;
+  concurrency?: number;
+  effectiveConcurrency?: number;
+  throttleCount?: number;
+  throttleNote?: string;
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  keptImages: number;
+  rejectedImages: number;
+  salvageCount?: number;
+  currentSkus: string[];
+  startedAt: number;
+  finishedAt: number;
+  stopReason?: string;
+  failures?: Array<{ id: number; skuId: string; error: string }>;
+}
+
+export interface JdSkuMultiview {
+  status: 'none' | 'generating' | 'ready' | 'failed' | string;
+  url?: string;
+  model?: string;
+  promptModel?: string;
+  resolution?: string;
+  labelMode?: 'none' | 'zh' | string;
+  verifiedViews?: string[];
+  hasSide: boolean;
+  hasBack: boolean;
+  refCount?: number;
+  prompt?: string;
+  summary?: string;
+  taskId?: string;
+  error?: string;
+  updatedAt?: number;
+  updatedBy?: string;
+}
+
+export interface JdMultiviewPlanCategory {
+  category: string;
+  totalReady: number;
+  alreadyMultiview: number;
+  pendingCount: number;
+  remainingQuota: number;
+  plannedCount: number;
+  plannedSkuIds: number[];
+}
+
+export interface JdMultiviewPlan {
+  categoryLevel: 'cat_l2' | 'cat_l3' | 'all' | string;
+  perCategoryLimit: number;
+  onlyFiltered: boolean;
+  totalReady: number;
+  alreadyMultiview: number;
+  totalPending: number;
+  totalPlanned: number;
+  categoriesCount: number;
+  categories: JdMultiviewPlanCategory[];
+}
+
+export interface JdMultiviewJobFailure {
+  id: number;
+  skuId: string;
+  error: string;
+}
+
+export interface JdMultiviewJobStatus {
+  jobId: string;
+  running: boolean;
+  scopeLabel: string;
+  categoryLevel: string;
+  perCategoryLimit: number;
+  labelMode: string;
+  model: string;
+  promptModel: string;
+  concurrency?: number;
+  effectiveConcurrency?: number;
+  throttleCount?: number;
+  throttleNote?: string;
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  currentSkus: string[];
+  categoriesCount: number;
+  startedAt: number;
+  finishedAt: number;
+  stopReason?: string;
+  failures?: JdMultiviewJobFailure[];
+}
+
+export interface JdAutoPostDraft {
+  title: string;
+  alt_titles?: string[];
+  body_text: string;
+  overlay_headline?: string;
+  overlay_tags?: string[];
+}
+
+export interface JdAutoPostLintFix {
+  location: string;
+  hit: string;
+  category: string;
+  suggestion: string;
+}
+
+export interface JdAutoPostLintReport {
+  status: 'PASS' | 'WARN' | 'FAIL' | 'SKIPPED' | string;
+  passed: boolean;
+  has_errors?: boolean;
+  has_warnings?: boolean;
+  title_length?: number;
+  body_effective_length?: number;
+  errors: string[];
+  warnings: string[];
+  fixes?: JdAutoPostLintFix[];
+  auto_fix_prompt?: string;
+  retryCount: number;
+}
+
+export interface JdAutoPostResponse {
+  detail?: JdSkuPoolDetailResponse;
+  content?: JdContentItem;
+  multiview?: JdSkuMultiview;
+  draft?: JdAutoPostDraft;
+  lintReport?: JdAutoPostLintReport;
+  imageModel?: string;
+  copywritingModel?: string;
+  taskId?: string;
+}
+
 export interface JdSkuPoolItem {
   id: number;
   skuId: string;
@@ -706,7 +865,10 @@ export interface JdSkuPoolItem {
   props: Record<string, string>;
   skuSpecs?: Record<string, Record<string, string>>;
   directions: JdDirectionSlot[];
+  imageFilter?: JdSkuImageFilter;
+  multiview?: JdSkuMultiview;
   collectStatus: 'pending' | 'success' | 'failed' | 'manual';
+  collectAttempts?: number;
   collectSource: string;
   collectError: string;
   collectedAt: number;
@@ -772,6 +934,7 @@ export interface JdSkuPoolListResponse {
   summary: {
     totalSkus: number;
     collectedSkus: number;
+    manualSalvageSkus?: number;
     pendingCollectSkus?: number;
     failedCollectSkus?: number;
     producedSkus: number;
@@ -914,11 +1077,18 @@ export interface JdAiStatusInfo {
   aiEnabled: boolean;
   chatModel: string;
   chatReady: boolean;
+  imageFilterModel?: string;
+  imageFilterReady?: boolean;
+  copywritingModel?: string;
+  copywritingReady?: boolean;
+  promptGenModel?: string;
+  promptGenReady?: boolean;
   imageModel: string;
   imageReady: boolean;
   imageRatio: string;
   imageResolution: string;
   imageQuality: string;
+  imageCustomSize?: string;
   engineMode: 'builtin_sop_planner' | 'skill_ready';
   engineLabel: string;
   skills: JdAiSkillSummary[];
@@ -932,6 +1102,8 @@ export interface JdAiDraftResult {
   complianceNote?: string;
   rawContent?: string;
   model?: string;
+  copywritingModel?: string;
+  promptGenModel?: string;
   durationMs?: number;
 }
 
@@ -979,6 +1151,9 @@ export type AiCapabilityKey =
 
 export interface ProjectAiMediaConfig {
   chatModel?: string;
+  imageFilterModel?: string;
+  copywritingModel?: string;
+  promptGenModel?: string;
   imageModel?: string;
   imageResolution?: string;
   imageAspectRatio?: string;
@@ -1058,7 +1233,9 @@ export interface BuiltinPlatformSkill {
   kind: 'creation' | 'agent';
   genres: string[];
   tags: string[];
+  tools?: string[];
   prompt: string;
+  markdownDoc?: string;
   files: BuiltinSkillFileSummary[];
   enabled: boolean;
 }
@@ -1230,6 +1407,13 @@ export interface AiProviderSite {
   updatedAt: number;
 }
 
+export interface AiModelSiteOption {
+  id: number;
+  name: string;
+  priority: number;
+  healthy: boolean;
+}
+
 export interface AiModelCatalogItem {
   id: number;
   modelId: string;
@@ -1247,6 +1431,9 @@ export interface AiModelCatalogItem {
   enabled: boolean;
   sortOrder: number;
   updatedAt: number;
+  preferredSiteId?: number;
+  preferredSiteIds?: number[];
+  availableSites?: AiModelSiteOption[];
   matchedSiteId?: number;
   matchedSiteName?: string;
   routeReady: boolean;
@@ -1273,6 +1460,7 @@ export interface WorkplaceBusinessStats {
   jdGraphicSkuImported?: number;
   jdGraphicSkuSucceeded?: number;
   jdGraphicSkuFailed?: number;
+  jdGraphicSkuPending?: number;
   jdVideoTotal: number;
   jdVideoPendingAudit: number;
   jdVideoOnline: number;
@@ -1425,6 +1613,19 @@ export interface JdSkuDailyStat {
   successRate: number;
 }
 
+export interface JdSkuAbandonedItem {
+  id: number;
+  skuId: string;
+  skuName: string;
+  catL1: string;
+  catL3: string;
+  assignDate: string;
+  sourceSheet: string;
+  collectAttempts: number;
+  collectError: string;
+  updatedAt: number;
+}
+
 export interface BizDashboardAnalytics {
   bizLine: string;
   total: number;
@@ -1440,6 +1641,7 @@ export interface BizDashboardAnalytics {
   skuPoolFailed?: number;
   skuPoolPending?: number;
   skuDailyStats?: JdSkuDailyStat[];
+  skuAbandonedItems?: JdSkuAbandonedItem[];
   buckets: BizBucketStat[];
   suppliers: BizSupplierStat[];
   creators: BizCreatorStat[];

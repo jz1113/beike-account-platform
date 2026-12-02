@@ -136,6 +136,8 @@ func ConsumeEnterpriseUserQuota(
 
 func normalizeEnterpriseProtocol(raw, baseURL string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "minimax_h3", "minimax-h3-selfhost":
+		return "minimax_h3"
 	case "gemini", "google":
 		return "gemini"
 	case "anthropic", "claude":
@@ -149,6 +151,9 @@ func normalizeEnterpriseProtocol(raw, baseURL string) string {
 	case "sandai_cn", "openai", "openai_relay", "openai_official", "sora":
 		return "openai"
 	default:
+		if gateway.IsMiniMaxH3SelfHostBase(baseURL) {
+			return "minimax_h3"
+		}
 		lowURL := strings.ToLower(strings.TrimSpace(baseURL))
 		if strings.Contains(lowURL, "volces.com") || strings.Contains(lowURL, "volcengine") || strings.Contains(lowURL, "ark.") {
 			return "ark"
@@ -202,6 +207,7 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 	modelModality := make(map[string]string, len(catalogModels))
 	enabledModels := make(map[string]bool, len(catalogModels))
 	peStates := make(map[string]bool, len(catalogModels))
+	modelPreferredSites := make(map[string][]int64, len(catalogModels))
 	for _, m := range catalogModels {
 		key := strings.ToLower(strings.TrimSpace(m.ModelID))
 		if key == "" {
@@ -212,6 +218,16 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 		}
 		enabledModels[key] = m.Enabled
 		peStates[key] = m.PEEnabled
+		if len(m.PreferredSiteIDs) > 0 {
+			prefs := append([]int64(nil), m.PreferredSiteIDs...)
+			modelPreferredSites[key] = prefs
+			if canon, _ := CanonicalizeModelID(cfg.Root, m.ModelID, modelModality[key]); canon != "" {
+				canonKey := strings.ToLower(strings.TrimSpace(canon))
+				if _, exists := modelPreferredSites[canonKey]; !exists {
+					modelPreferredSites[canonKey] = prefs
+				}
+			}
+		}
 	}
 	if len(peStates) > 0 {
 		gateway.SetModelPEStates(peStates)
@@ -227,9 +243,20 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 	rows := make([]dbrelay.SharedChannelRow, 0, len(sites))
 	for _, site := range sites {
 		baseURL := strings.TrimRight(strings.TrimSpace(site.BaseURL), "/")
-		apiKey := strings.TrimSpace(site.APIKey)
-		if !site.Enabled || baseURL == "" || apiKey == "" {
+		proto := normalizeEnterpriseProtocol(site.ProtocolMode, baseURL)
+		if proto == "minimax_h3" && strings.EqualFold(strings.TrimSpace(site.LastCheckStatus), "error") {
 			continue
+		}
+		apiKey := strings.TrimSpace(site.APIKey)
+		lowKey := strings.ToLower(apiKey)
+		if proto == "minimax_h3" && (strings.HasPrefix(lowKey, "http://") || strings.HasPrefix(lowKey, "https://")) {
+			apiKey = ""
+		}
+		if !site.Enabled || baseURL == "" || (apiKey == "" && proto != "minimax_h3") {
+			continue
+		}
+		if apiKey == "" && proto == "minimax_h3" {
+			apiKey = "none"
 		}
 		chID := fmt.Sprintf("ent_site_%d", site.ID)
 		encodedKeys, _ := json.Marshal([]string{apiKey})
@@ -293,11 +320,24 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 				continue
 			}
 			seenBinding[dedupeKey] = true
+			priorityOverride := 0
+			if prefs := modelPreferredSites[canonKey]; len(prefs) > 0 {
+				for idx, prefID := range prefs {
+					if prefID == site.ID {
+						priorityOverride = max(1, 10000-idx*100)
+						break
+					}
+				}
+			}
+			if priorityOverride == 0 && strings.EqualFold(strings.TrimSpace(site.LastCheckStatus), "error") {
+				priorityOverride = -100
+			}
 			bindings = append(bindings, dbrelay.SharedBindingRow{
 				ID:               fmt.Sprintf("ent_b_%d_%s_%s", site.ID, mod, canonical),
 				CanonicalModelID: canonical,
 				UpstreamModelID:  upstream,
 				Modality:         mod,
+				PriorityOverride: priorityOverride,
 			})
 		}
 

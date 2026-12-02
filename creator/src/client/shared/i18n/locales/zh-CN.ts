@@ -191,6 +191,7 @@ export const zhCN = {
   skills: {
     builtin: {
       characterThreeView: { title: "人物三视图", description: "根据文字设定或参考图，生成固定 16:9 画幅的人物全身三视图与脸部特写 1×4 设定板。" },
+      itemMultiview: { title: "物品多视图", description: "上传 1–10 张商品不同角度与细节图，剥离模特背景生成固定 16:9 画幅的商品三视图与细节纹理展板。" },
     },
     studio: skillStudio,
     detail: {
@@ -247,6 +248,7 @@ export const zhCN = {
       marketing: "营销广告",
       analysis: "素材分析",
       character: "人物设定",
+      product: "商品设定",
     },
     fileManager: {
       close: "关闭文件管理",
@@ -275,6 +277,7 @@ export const zhCN = {
     personal: '个人',
     favorites: '收藏',
     active: '本次选择',
+    lora: 'LoRA',
     scene: '筛选适用场景',
     allScenes: '全部场景',
     assistantScene: '助手创作',

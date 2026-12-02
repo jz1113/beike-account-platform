@@ -35,7 +35,7 @@ func TestWorkplaceSummaryPermissionsAndFields(t *testing.T) {
 			if err := json.Unmarshal(doJSONRequest(t, h, http.MethodGet, path, token, nil).Body.Bytes(), &full); err != nil {
 				t.Fatal(err)
 			}
-			fields := 16
+			fields := 17
 			if path == "/api/admin/suppliers-overview" {
 				fields = 1
 			}

@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from 'react';
 import { compareModelDisplayOrder } from '@shared/domain/models/modelCatalog';
 import { usePromptBarBindings } from '@client/shared/prompt-bar/PromptBarProvider';
 import { API_PROVIDERS_STORAGE_KEY, API_REMOVED_PROVIDERS_KEY, DISMISSED_DEFAULTS_KEY_PREFIX, MODALITY_STORAGE_KEY_PREFIX, modalityPickerSelections, type ModalityStorageKind } from '@client/shared/models/modalityPreferences';
+import { isPlatformEnterpriseMode } from '@client/shared/models/platformCatalog';
 import { isPlatformCloudRoute } from '@shared/domain/models/platformRelayCatalog';
 import { getEnabledAudioModelsFromSettings, getEnabledImageModelsFromSettings, getEnabledVideoModelsFromSettings, availableLegacyAssistantModels, readWorkflowModelsFromStorage, repairWorkflowModelsInStorage } from '@client/shared/models/modelPreferences';
 
@@ -41,7 +42,7 @@ function modalityPreferenceModels(kind: ModalityStorageKind, fallbackDesc: strin
 }
 
 export function matchesStoredModel(model: { id: string; upstreamId?: string; modelId?: string }, selected: string) {
-  if (isPlatformCloudRoute(model.id) !== isPlatformCloudRoute(selected)) return false;
+  if (!isPlatformEnterpriseMode() && isPlatformCloudRoute(model.id) !== isPlatformCloudRoute(selected)) return false;
   return model.id === selected || model.upstreamId === selected || model.modelId === selected;
 }
 
@@ -158,12 +159,16 @@ export function usePromptBarWorkflowModels(
         if (!customImage.length) setQuickModel('');
         if (customImage.length > 0) {
           const activeModel = promptBar.readState().quickModel;
-          if (activeModel && customImage.some((m) => matchesStoredModel(m, activeModel))) {
-            /* keep */
+          const activeMatched = activeModel ? customImage.find((m) => matchesStoredModel(m, activeModel)) : undefined;
+          if (activeMatched) {
+            if (isPlatformEnterpriseMode() && activeMatched.id !== activeModel) {
+              setQuickModel(activeMatched.id as string);
+            }
           } else {
             const savedImg = localStorage.getItem('ai_image_gen_model');
-            if (savedImg && customImage.some((m) => matchesStoredModel(m, savedImg))) {
-              setQuickModel(savedImg);
+            const savedMatched = savedImg ? customImage.find((m) => matchesStoredModel(m, savedImg)) : undefined;
+            if (savedMatched) {
+              setQuickModel(savedMatched.id as string);
             } else {
               setQuickModel(customImage[0].id as string);
             }
@@ -176,12 +181,16 @@ export function usePromptBarWorkflowModels(
         if (!customVideo.length) setQuickVideoModel('');
         if (customVideo.length > 0) {
           const activeVid = promptBar.readState().quickVideoModel;
-          if (activeVid && customVideo.some((m) => matchesStoredModel(m, activeVid))) {
-            /* keep */
+          const activeMatched = activeVid ? customVideo.find((m) => matchesStoredModel(m, activeVid)) : undefined;
+          if (activeMatched) {
+            if (isPlatformEnterpriseMode() && activeMatched.id !== activeVid) {
+              setQuickVideoModel(activeMatched.id as string);
+            }
           } else {
             const savedVid = localStorage.getItem('ai_video_gen_model');
-            if (savedVid && customVideo.some((m) => matchesStoredModel(m, savedVid))) {
-              setQuickVideoModel(savedVid);
+            const savedMatched = savedVid ? customVideo.find((m) => matchesStoredModel(m, savedVid)) : undefined;
+            if (savedMatched) {
+              setQuickVideoModel(savedMatched.id as string);
             } else {
               setQuickVideoModel(customVideo[0].id as string);
             }
@@ -192,9 +201,16 @@ export function usePromptBarWorkflowModels(
       setAvailableAudioModels(customAudio);
       if (setQuickAudioModel) {
         if (!customAudio.length) setQuickAudioModel('');
-        else if (!customAudio.some((model) => matchesStoredModel(model, promptBar.readState().quickAudioModel))) {
-          const savedAudio = localStorage.getItem('ai_audio_gen_model');
-          setQuickAudioModel(savedAudio && customAudio.some((model) => matchesStoredModel(model, savedAudio)) ? savedAudio : customAudio[0].id);
+        else {
+          const activeAudio = promptBar.readState().quickAudioModel;
+          const activeMatched = customAudio.find((model) => matchesStoredModel(model, activeAudio));
+          if (!activeMatched) {
+            const savedAudio = localStorage.getItem('ai_audio_gen_model');
+            const savedMatched = savedAudio ? customAudio.find((model) => matchesStoredModel(model, savedAudio)) : undefined;
+            setQuickAudioModel(savedMatched ? savedMatched.id : customAudio[0].id);
+          } else if (isPlatformEnterpriseMode() && activeMatched.id !== activeAudio) {
+            setQuickAudioModel(activeMatched.id);
+          }
         }
       }
 

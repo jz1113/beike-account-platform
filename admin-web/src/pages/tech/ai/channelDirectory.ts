@@ -102,12 +102,18 @@ export function channelDirectory(
     (channel) => !channel.id.startsWith('ent_site_'),
   );
   for (const site of sites) {
+    const keyOptional = site.protocolMode === 'minimax_h3';
     rows.push({
       key: `site:${site.id}`,
       name: site.name,
       baseUrl: site.baseUrl,
       category: modelGatewayCategory(site.baseUrl),
-      state: !site.hasApiKey ? '待配密钥' : site.enabled ? '已启用' : '已停用',
+      state:
+        !site.hasApiKey && !keyOptional
+          ? '待配密钥'
+          : site.enabled
+            ? '已启用'
+            : '已停用',
       item: { kind: 'site', site },
     });
   }

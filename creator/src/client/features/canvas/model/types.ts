@@ -226,6 +226,8 @@ export interface CanvasNode {
     backgroundMode?: 'auto' | 'preserve' | 'transparent';
     customWidth?: number;
     customHeight?: number;
+    lora?: string;
+    loraScale?: number;
     base64Output?: boolean;
     aspect: string;
     count: number;

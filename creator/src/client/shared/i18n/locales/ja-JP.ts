@@ -192,6 +192,7 @@ export const jaJP: TranslationSchema = {
   skills: {
     builtin: {
       characterThreeView: { title: "キャラクター三面図", description: "画像や文章の設定から、16:9 固定の 1×4 全身三面図（正面・側面・背面）と顔アップ設定シートを作成します。" },
+      itemMultiview: { title: "アイテム多面図", description: "1〜10枚の商品角度・細部写真からモデルや背景を除去し、16:9固定の三面図＋細部テクスチャボードを作成します。" },
     },
     studio: skillStudio,
     detail: {
@@ -248,6 +249,7 @@ export const jaJP: TranslationSchema = {
       marketing: "マーケティングと広告",
       analysis: "素材分析",
       character: "キャラクター設定",
+      product: "商品設定",
     },
     fileManager: {
       close: "スキルファイル管理を閉じる",
@@ -276,6 +278,7 @@ export const jaJP: TranslationSchema = {
     personal: '個人',
     favorites: 'お気に入り',
     active: 'このチャットで選択中',
+    lora: 'LoRA',
     scene: '用途で絞り込む',
     allScenes: 'すべての用途',
     assistantScene: 'アシスタントで創作',

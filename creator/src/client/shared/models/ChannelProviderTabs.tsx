@@ -1,5 +1,6 @@
 import type React from 'react';
 import { pickerProviderBrands } from './providerBrands';
+import { isPlatformEnterpriseMode } from './platformCatalog';
 import { useI18n, type Translator } from '@client/shared/i18n';
 import { CUSTOM_PICKER_CHANNEL, PLATFORM_PICKER_CHANNEL } from '@shared/domain/models/platformRelayCatalog';
 
@@ -72,20 +73,22 @@ export function ChannelProviderFilterHeader({
 
   return (
     <>
-      <div role="group" aria-label={t('promptBar.modelChannels')} className={trackClass}>
-        {fixedChannels.map((name) => (
-          <button
-            key={name}
-            type="button"
-            aria-pressed={name === activeChannel}
-            onMouseDown={handleMouseDown}
-            onClick={() => onSelectChannel(name)}
-            className={tabClass(name === activeChannel)}
-          >
-            {formatPickerChannelLabel(name, t)}
-          </button>
-        ))}
-      </div>
+      {fixedChannels.length > 1 && (
+        <div role="group" aria-label={t('promptBar.modelChannels')} className={trackClass}>
+          {fixedChannels.map((name) => (
+            <button
+              key={name}
+              type="button"
+              aria-pressed={name === activeChannel}
+              onMouseDown={handleMouseDown}
+              onClick={() => onSelectChannel(name)}
+              className={tabClass(name === activeChannel)}
+            >
+              {formatPickerChannelLabel(name, t)}
+            </button>
+          ))}
+        </div>
+      )}
 
       {providers.length > 0 && (
         <div role="group" aria-label={t('promptBar.providerFilter')} className={`mb-1 flex max-h-36 shrink-0 flex-wrap gap-1 overflow-y-auto overscroll-contain border-b py-1 [scrollbar-width:thin] ${dark ? 'border-white/10' : 'border-slate-200/75 dark:border-white/10'}`}>
@@ -129,18 +132,21 @@ export function ChannelEmptyConnectState({
 }: ChannelEmptyConnectStateProps) {
   const { t } = useI18n();
   const dark = tone === 'canvasDark';
+  const enterprise = isPlatformEnterpriseMode();
   const isPlatformEmpty = activeChannel === PLATFORM_PICKER_CHANNEL;
-  const canSwitchToCustom = isPlatformEmpty && Boolean(onSwitchChannel);
+  const canSwitchToCustom = !enterprise && isPlatformEmpty && Boolean(onSwitchChannel);
   const emptyMessage = isPlatformEmpty
     ? '当前模态暂无平台算力模型'
     : activeChannel === CUSTOM_PICKER_CHANNEL
       ? '暂未配置自配模型'
       : t('promptBar.noModelsInChannel');
-  const actionLabel = canSwitchToCustom
-    ? '切换至自配'
-    : activeChannel === CUSTOM_PICKER_CHANNEL
-      ? '去配置自配接口'
-      : t('promptBar.goConnectChannel');
+  const actionLabel = enterprise
+    ? '前往渠道配置'
+    : canSwitchToCustom
+      ? '切换至自配'
+      : activeChannel === CUSTOM_PICKER_CHANNEL
+        ? '去配置自配接口'
+        : t('promptBar.goConnectChannel');
 
   return (
     <div className={dark ? 'px-3 py-6 text-center' : 'px-3 py-6 text-center'}>

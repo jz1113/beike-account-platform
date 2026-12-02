@@ -4,7 +4,7 @@ import { isTaskVideoReference } from '@client/shared/media/mediaHelper';
 import { registerRefMediaKind, unregisterRefMedia } from '@client/shared/media/refMediaRegistry';
 import { resolvePromptPlaceholder } from './promptBarDisplay';
 import { buildPromptBarGenerationTasks, buildPromptBarSubjects, canSubmitPromptBar, type PromptBarSubmitInput } from './promptBarSubmit';
-import { AUDIO_REFERENCE_ERROR } from './promptBarValidation';
+import { AUDIO_REFERENCE_ERROR, SKILL_REQUIRES_AGENT_MODE_ERROR } from './promptBarValidation';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -315,5 +315,46 @@ describe('video composer reference modes', () => {
 
   it('requires an image for a reference-only model', () => {
     expect(canSubmitPromptBar({ ...draft, quickVideoModel: 'viduq3' })).toBe(false);
+  });
+});
+
+describe('creation skill directive guards outside agent mode', () => {
+  it.each(['image', 'video'] as const)('blocks bare #[skill:...] submission in %s mode even with references', (mode) => {
+    const request: PromptBarSubmitInput = {
+      ...input('home'),
+      quickGenMode: mode,
+      quickVideoModel: 'doubao-seedance-2.0-mini',
+      quickPrompt: '#[skill:物品多视图] ',
+      quickRefImages: ['/storage/pants.jpg'],
+    };
+    expect(canSubmitPromptBar(request)).toBe(false);
+    expect(buildPromptBarGenerationTasks(request)).toEqual({ ok: false, error: SKILL_REQUIRES_AGENT_MODE_ERROR });
+  });
+
+  it('strips leftover #[skill:...] directive in image mode when user prompt body exists', () => {
+    const request: PromptBarSubmitInput = {
+      ...input('home'),
+      quickGenMode: 'image',
+      quickPrompt: '#[skill:物品多视图] 深灰色直筒卫裤棚拍图',
+      quickRefImages: ['/storage/pants.jpg'],
+    };
+    expect(canSubmitPromptBar(request)).toBe(true);
+    const result = buildPromptBarGenerationTasks(request);
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.tasks[0].prompt).toBe('深灰色直筒卫裤棚拍图');
+    expect(result.tasks[0].prompt).not.toContain('#[skill:');
+  });
+
+  it('still allows bare #[skill:...] submission in agent mode', () => {
+    const request: PromptBarSubmitInput = {
+      ...input('home'),
+      quickGenMode: 'agent',
+      quickPrompt: '#[skill:物品多视图] ',
+      quickRefImages: ['/storage/pants.jpg'],
+    };
+    expect(canSubmitPromptBar(request)).toBe(true);
+    const result = buildPromptBarGenerationTasks(request);
+    expect(result.ok && result.tasks[0].mediaType).toBe('agent');
   });
 });

@@ -29,6 +29,20 @@ export function isSoonStudioBase(baseUrl?: string): boolean {
   }
 }
 
+export function isMiniMaxH3SelfHostBase(baseUrl?: string): boolean {
+  if (!baseUrl) return false;
+  try {
+    const parsed = new URL(baseUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (parsed.port === '6006' && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) {
+      return true;
+    }
+    return host === 'seetacloud.com' || host.endsWith('.seetacloud.com');
+  } catch {
+    return false;
+  }
+}
+
 export const METASO_BASE_URL = 'https://metaso.cn';
 export const METASO_CATALOG_PATH = '/api/openai/v1/models';
 

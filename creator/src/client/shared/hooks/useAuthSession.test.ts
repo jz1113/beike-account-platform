@@ -10,7 +10,10 @@ vi.mock('@client/shared/api/authClient', async original => ({
   logoutUser: vi.fn().mockResolvedValue(undefined),
 }));
 vi.mock('@client/shared/api/gatewayClient', () => ({ syncPlatformRelaySession: vi.fn() }));
-vi.mock('@client/shared/models/platformCatalog', () => ({ setPlatformRelayCatalog: vi.fn() }));
+vi.mock('@client/shared/models/platformCatalog', () => ({
+  setPlatformRelayCatalog: vi.fn(),
+  setPlatformEnterpriseMode: vi.fn(() => false),
+}));
 
 const loggedOut = { authenticated: false, user: null, quota: null };
 const session = (id: string): AuthSessionPayload => ({

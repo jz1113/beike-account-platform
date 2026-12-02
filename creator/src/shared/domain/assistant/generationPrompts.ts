@@ -139,8 +139,14 @@ export function extractGenerationPrompts(content: string): GenerationPromptEntry
         fence = marker[1]; lang = marker[2].trim(); lines = [];
         blockHeading = heading; blockContext = context; blockExcluded = excluded;
       } else if (marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2].trim()) {
-        const prompt = lines.join('\n').trim();
-        const mediaType = isGenerationPrompt(prompt, lang, `${blockHeading}\n${blockContext}`);
+        let effectiveLang = lang;
+        let promptLines = lines;
+        if (!effectiveLang && promptLines.length > 1 && /^(?:image[-_]prompt|video[-_]prompt)$/i.test(promptLines[0].trim())) {
+          effectiveLang = promptLines[0].trim();
+          promptLines = promptLines.slice(1);
+        }
+        const prompt = promptLines.join('\n').trim();
+        const mediaType = isGenerationPrompt(prompt, effectiveLang, `${blockHeading}\n${blockContext}`);
         if (prompt && mediaType && !blockExcluded) {
           const ordinal = entries.length + 1;
           entries.push({

@@ -13,7 +13,7 @@ import {
   isPlatformCloudRoute,
   isPlatformPickerProvider,
 } from '@shared/domain/models/platformRelayCatalog';
-import { hasPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
+import { hasPlatformRelayCatalog, isPlatformEnterpriseMode } from '@client/shared/models/platformCatalog';
 import { normalizeReasoningEffort, reasoningCapability } from '@client/shared/models/reasoning';
 import { type ReasoningEffort } from '@shared/domain/assistant/reasoning';
 import { pickerProviderBrands } from '@client/shared/models/providerBrands';
@@ -157,6 +157,7 @@ export default function ModelPicker({
         {getModelIcon(models.find((item) => item.id === model)?.modelId || current.modelId || model, 'w-3.5 h-3.5 shrink-0', true)}
         <span className="min-w-0 whitespace-normal leading-tight [overflow-wrap:anywhere]">{label || t('common.selectModel')}</span>
         {hasPlatformRelayCatalog()
+          && !isPlatformEnterpriseMode()
           && Boolean(model)
           && !isPlatformCloudRoute(model)
           && !isPlatformPickerProvider(current.provider || models.find((item) => item.id === model)?.provider) && (

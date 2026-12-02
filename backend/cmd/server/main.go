@@ -59,6 +59,7 @@ func main() {
 		resolvedStaticDir = firstExistingDir("../admin-web/dist", "./admin-web/dist", "../dist", "./dist")
 	}
 	srv := server.New(st, jwtSecret, resolvedStaticDir)
+	srv.EnsureBuiltinCenterSkills()
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -104,8 +105,8 @@ func main() {
 		Addr:              *addr,
 		Handler:           rootHandler,
 		ReadHeaderTimeout: 10 * time.Second,
-		ReadTimeout:       120 * time.Second,
-		WriteTimeout:      180 * time.Second,
+		ReadTimeout:       300 * time.Second,
+		WriteTimeout:      300 * time.Second,
 		IdleTimeout:       120 * time.Second,
 		MaxHeaderBytes:    1 << 20,
 	}

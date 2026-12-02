@@ -58,7 +58,7 @@ func ParseBookSheetBytesWithMapper(filename string, raw []byte, customMapper fun
 			rows = append(rows, rec)
 		}
 	} else {
-		f, err := excelize.OpenReader(bytes.NewReader(raw), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
+		f, err := excelize.OpenReader(bytes.NewReader(raw), excelize.Options{RawCellValue: true, UnzipSizeLimit: 512 << 20})
 		if err != nil {
 			return nil, fmt.Errorf("解析 Excel 失败: %w", err)
 		}

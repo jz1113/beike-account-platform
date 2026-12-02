@@ -8,7 +8,7 @@ import {
   isSuffix2kModelId,
 } from '@shared/domain/model-registry/imageModelSpecs';
 import { falRelayBase, isFalDirectBase } from '@shared/domain/model-registry/modelRegistry';
-import { isMetasoBase, isMiniMaxOfficialBase, isMoarkBase, isSoonStudioBase } from './videoChannels';
+import { isMetasoBase, isMiniMaxH3SelfHostBase, isMiniMaxOfficialBase, isMoarkBase, isSoonStudioBase } from './videoChannels';
 
 export type ImageCapabilityResolution = '512px' | '1K' | '2K' | '4K';
 /** Legacy storage uses quality names for pixel tiers; output quality is a separate field. */
@@ -21,6 +21,7 @@ export interface ImageCapability {
   sendsQuality: boolean;
   supportsTransparentBackground?: boolean;
   supportsCustomSize?: boolean;
+  supportsLora?: boolean;
   qualities?: ImageCapabilityQuality[];
   rewrite?: 'toggle' | 'thinking' | 'rewrite-and-thinking';
   aspectRatios?: string[];
@@ -86,6 +87,9 @@ export function imageModelSupportsChannel(model: string, baseUrl?: string, proto
     && (isFalDirectBase(baseUrl) || Boolean(falRelayBase(baseUrl, kind === 'fal')) || soon);
   if (isFalQwenImage3(model) || /^(?:(?:meta|fal-ai)\/)?muse-image(?:\/(?:text-to-image|edit)|-(?:1k|2k|4k|hd|preview))?$/i.test(model.trim())) return fal;
   if (isH3Image(model)) {
+    if (kind === 'minimax_h3' || kind === 'minimax-h3-selfhost' || isMiniMaxH3SelfHostBase(baseUrl)) {
+      return !/-highspeed$/i.test(model.trim());
+    }
     const official = !kind || ['openai', 'openai-compatible', 'custom'].includes(kind);
     const moark = isMoarkBase(baseUrl) && model.trim().toLowerCase() === 'minimax-h3-image';
     const standard = !/-highspeed$/i.test(model.trim());
@@ -205,6 +209,10 @@ export function imageCapabilities(model = '', protocol?: string, baseUrl?: strin
     && !/^https?:\/\/(?:[a-z0-9-]+\.)+googleapis\.com(?:[/:?#]|$)/i.test(baseUrl ?? '')) capability.supportsTransparentBackground = true;
   if (id === 'minimax-h3-image' && isMoarkBase(baseUrl)) capability.maxReferenceImages = 1;
   if (isH3Image(id) && isMetasoBase(baseUrl)) capability.maxReferenceImages = 3;
+  if (isH3Image(id) && (!baseUrl || protocol === 'minimax_h3' || protocol === 'minimax-h3-selfhost' || isMiniMaxH3SelfHostBase(baseUrl))) {
+    capability.supportsLora = true;
+    capability.supportsCustomSize = true;
+  }
   if (id.includes('qwen-image') && capability.maxReferenceImages === undefined) capability.maxReferenceImages = id === 'qwen-image-edit' ? 1 : /qwen-image-2[.-]1/.test(id) ? 10 : 3;
   return capability;
 }

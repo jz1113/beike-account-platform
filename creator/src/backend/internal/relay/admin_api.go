@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -207,6 +208,19 @@ func AdminKeyReplaceAndMigrate(cfg config.Config) http.Handler {
 		var body adminReplaceInput
 		_ = decodeJSON(r, &body)
 		writeAdminReply(w, http.StatusOK, service.replaceKey(r.Context(), keyID, body))
+	})
+}
+
+// AdminKeyDelete 物理删除已吊销且无在途预扣的专属算力卡密。
+func AdminKeyDelete(cfg config.Config) http.Handler {
+	service := adminService{cfg: cfg}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		keyID := strings.TrimSpace(r.PathValue("id"))
+		res := service.deleteKey(r.Context(), keyID)
+		if res.code == "" {
+			slog.InfoContext(r.Context(), "已删除已吊销算力卡密", "keyId", keyID, "actor", auth.AdminActor(r.Context()))
+		}
+		writeAdminReply(w, http.StatusOK, res)
 	})
 }
 

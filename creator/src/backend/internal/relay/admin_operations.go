@@ -8,6 +8,7 @@ import (
 	relaydomain "beike.local/cloud/src/backend/internal/relay/domain"
 	"context"
 	"database/sql"
+	"errors"
 	"math"
 )
 
@@ -388,6 +389,26 @@ func (s adminService) replaceKey(ctx context.Context, keyID string, body adminRe
 		"newRawKey":      newRaw,
 		"migratedPoints": float64(migratedMicros) / float64(relaydomain.MicrosPerPoint),
 	}}
+}
+
+func (s adminService) deleteKey(ctx context.Context, keyID string) adminResult {
+	db, err := s.open()
+	if err != nil {
+		return adminResult{code: apperrors.Internal, body: map[string]any{"success": false, "error": "读取数据库失败"}}
+	}
+	defer db.Close()
+
+	if err := DeleteRevokedPlatformKey(ctx, db, keyID); err != nil {
+		switch {
+		case errors.Is(err, ErrPlatformKeyNotFound):
+			return adminResult{code: apperrors.NotFound, body: map[string]any{"success": false, "error": err.Error()}}
+		case errors.Is(err, ErrPlatformKeyNotRevoked), errors.Is(err, ErrPlatformKeyHasPendingReservation):
+			return adminResult{code: apperrors.InvalidInput, body: map[string]any{"success": false, "error": err.Error()}}
+		default:
+			return adminResult{code: apperrors.Internal, body: map[string]any{"success": false, "error": "删除算力卡密失败"}}
+		}
+	}
+	return adminResult{body: map[string]any{"success": true}}
 }
 
 type adminService struct{ cfg config.Config }

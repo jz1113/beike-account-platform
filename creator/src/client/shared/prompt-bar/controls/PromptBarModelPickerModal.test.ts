@@ -123,26 +123,39 @@ describe('model picker labels', () => {
     expect(html).toContain('>切换至自配</button>');
   });
 
-  it('keeps the approved DeepSeek display name while retaining legacy version labels', () => {
+  it('keeps the approved DeepSeek display name on the row while showing compact version labels in chips', () => {
     const ids = ['deepseek-v4.1-flash', 'deepseek-v4.1-flash-0910', 'deepseek-v4.1-flash-1017'];
     const html = renderToStaticMarkup(createElement(PromptBarModelPickerModal, {
-      models: ids.map(id => ({ id, name: id, desc: '' })), selectedModelId: ids[0],
+      models: ids.map(id => ({ id, name: id, desc: '' })), selectedModelId: ids[2],
       isOpen: true, onClose() {}, onSelectModel() {}, triggerRef: { current: null }, modalityKind: 'chat',
     }));
-    for (const label of ['Flash', '0910', 'DeepSeek V4.1 Flash']) expect(html).toContain(`>${label}</span>`);
+    for (const label of ['1017', 'Flash', '0910', 'DeepSeek V4.1 Flash']) expect(html).toContain(`>${label}</span>`);
     expect(html).not.toContain('>Flash 0910</span>');
     expect(html).toContain('title="deepseek-v4.1-flash-0910 · Gateway"');
   });
 
-  it('shows full names in an expanded chat model group', () => {
-    const ids = ['gpt-6.1-sol', 'gpt-6.1-terra'];
+  it('shows compact version labels in an expanded chat model group without repeating vendor prefix', () => {
+    const geminiIds = ['gemini-4-neon', 'gemini-4-hydrogen', 'gemini-4-argon'];
+    const geminiHtml = renderToStaticMarkup(createElement(PromptBarModelPickerModal, {
+      models: geminiIds.map(id => ({ id, name: id, desc: '' })), selectedModelId: geminiIds[0],
+      isOpen: true, onClose() {}, onSelectModel() {}, triggerRef: { current: null }, modalityKind: 'chat',
+    }));
+    expect(geminiHtml).toContain('>Gemini 4 Neon</span>');
+    expect(geminiHtml).toContain('>Neon</span>');
+    expect(geminiHtml).toContain('>Hydrogen</span>');
+    expect(geminiHtml).toContain('>Argon</span>');
+    expect(geminiHtml).not.toContain('>Gemini 4 Hydrogen</span>');
+    expect(geminiHtml).not.toContain('>Gemini 4 Argon</span>');
+
+    const gptIds = ['gpt-6.1-sol', 'gpt-6.1-terra'];
     const html = renderToStaticMarkup(createElement(PromptBarModelPickerModal, {
-      models: ids.map(id => ({ id, name: id, desc: '' })), selectedModelId: ids[0],
+      models: gptIds.map(id => ({ id, name: id, desc: '' })), selectedModelId: gptIds[0],
       isOpen: true, onClose() {}, onSelectModel() {}, triggerRef: { current: null }, modalityKind: 'chat',
     }));
     expect(html).toContain('>GPT-6.1 Sol</span>');
-    expect(html).toContain('>GPT-6.1 Terra</span>');
-    expect(html).not.toMatch(/>(?:Sol|Terra)</);
+    expect(html).toContain('>Sol</span>');
+    expect(html).toContain('>Terra</span>');
+    expect(html).not.toContain('>GPT-6.1 Terra</span>');
     expect(html).toContain('title="gpt-6.1-terra"');
   });
 
@@ -155,9 +168,10 @@ describe('model picker labels', () => {
     const chat = render('chat', 'glm-5.3-flash');
     expect(chat).toContain('deepseek-v4.1-flash · Gateway');
     expect(chat).toContain('title="glm-5.3-flash · Channel ID"');
-    expect(chat.match(/>GLM-5\.3</g)).toHaveLength(1);
     expect(chat).toContain('>GLM-5.3-Flash</span>');
-    expect(chat).toContain('>GLM-5.3</span>');
+    expect(chat).toContain('>Flash</span>');
+    expect(chat).toContain('>5.3</span>');
+    expect(chat).not.toContain('>GLM-5.3</span>');
     expect(chat).toContain('title="glm-5.3"');
     expect(chat).not.toMatch(/>\s*(?:Gateway|Channel ID)</);
     const image = render('image', 'gpt-image-2');
@@ -192,8 +206,9 @@ describe('model picker labels', () => {
     expect(positions).toEqual(positions.toSorted((a, b) => a - b));
     expect(html.match(/>Nano Banana 2\.1</g)).toHaveLength(1);
     expect(html).toContain('>GPT-Image-2.6 Sunburst<');
-    expect(html).toContain('>GPT-Image-2.6 Flare<');
-    expect(html).not.toMatch(/>(?:Sunburst|Flare)</);
+    expect(html).toContain('>Flare</span>');
+    expect(html).toContain('>Sunburst</span>');
+    expect(html).not.toContain('>GPT-Image-2.6 Flare<');
     expect(html).not.toMatch(/全能版|标准版|Flare 2k|Sunburst 4k|>Nano Banana 2<|>Nano Banana Pro</i);
   });
 
@@ -228,8 +243,10 @@ describe('model picker labels', () => {
     }));
     const wan = render('wan3.0-video');
     expect(wan).toContain('>Wan 3.0</span>');
-    expect(wan).toContain('>Wan 3.0 Prime</span>');
-    expect(wan).not.toMatch(/>(?:Standard|Default|Prime)</);
+    expect(wan).toContain('>3.0</span>');
+    expect(wan).toContain('>Prime</span>');
+    expect(wan).not.toContain('>Wan 3.0 Prime</span>');
+    expect(wan).not.toMatch(/>(?:Standard|Default)</);
     expect(render('kling-4.0-flash')).toContain('>Flash<');
     const veo = render('veo3.1-pro');
     expect(veo).toContain('>Pro</span>');
@@ -241,9 +258,9 @@ describe('model picker labels', () => {
   });
 
   it.each([
-    { ids: ['doubao-seedance-2-0-260128', 'doubao-seedance-2-0-fast-260128', 'doubao-seedance-2.0-mini'], labels: ['Seedance 2.0', 'Seedance 2.0 Fast', 'Seedance 2.0 Mini'] },
-    { ids: ['wan3.0-video', 'wan3.0-video-prime'], labels: ['Wan 3.0', 'Wan 3.0 Prime'] },
-    { ids: ['doubao-seedance-2.5', 'doubao-seedance-2.5-flash'], labels: ['Seedance 2.5', 'Seedance 2.5 Flash'] },
+    { ids: ['doubao-seedance-2-0-260128', 'doubao-seedance-2-0-fast-260128', 'doubao-seedance-2.0-mini'], labels: ['2.0', 'Fast', 'Mini'] },
+    { ids: ['wan3.0-video', 'wan3.0-video-prime'], labels: ['3.0', 'Prime'] },
+    { ids: ['doubao-seedance-2.5', 'doubao-seedance-2.5-flash'], labels: ['2.5', 'Flash'] },
   ])('puts $labels.0 first in the video menu', ({ ids, labels }) => {
     const html = renderToStaticMarkup(createElement(PromptBarModelPickerModal, {
       models: ids.toReversed().map(id => ({ id, name: id, desc: '' })), selectedModelId: ids[0],

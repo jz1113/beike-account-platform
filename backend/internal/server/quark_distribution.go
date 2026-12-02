@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -35,7 +36,7 @@ type distributionWorkbook struct {
 
 func (s *Server) readDistributionUpload(r *http.Request, export bool) (distributionWorkbook, error) {
 	var data distributionWorkbook
-	if err := r.ParseMultipartForm(16 << 20); err != nil {
+	if err := r.ParseMultipartForm(MaxMultipartMemoryBytes); err != nil {
 		return data, errors.New("上传文件读取失败")
 	}
 	file, hdr, err := r.FormFile("file")
@@ -46,14 +47,18 @@ func (s *Server) readDistributionUpload(r *http.Request, export bool) (distribut
 	if !strings.EqualFold(filepath.Ext(hdr.Filename), ".xlsx") {
 		return data, errors.New("请选择 .xlsx 工作簿")
 	}
-	digest := sha256.New()
-	xl, err := excelize.OpenReader(io.TeeReader(file, digest), excelize.Options{RawCellValue: true, UnzipSizeLimit: 64 << 20})
+	rawBytes, code, errMsg := readUploadedFileBytes(file, MaxTabularUploadBytes)
+	if errMsg != "" {
+		return data, uploadStatusError{code: code, msg: errMsg}
+	}
+	sum := sha256.Sum256(rawBytes)
+	xl, err := excelize.OpenReader(bytes.NewReader(rawBytes), excelize.Options{RawCellValue: true, UnzipSizeLimit: MaxXlsxUnzipBytes})
 	if err != nil {
 		return data, fmt.Errorf("无法读取工作簿：%w", err)
 	}
 	defer xl.Close()
 	data.filename = hdr.Filename
-	data.hash = hex.EncodeToString(digest.Sum(nil))
+	data.hash = hex.EncodeToString(sum[:])
 	var snapshot *store.DistributionExport
 	var headerMatch func([]string) ([]int, bool)
 	data.columns = map[string][]int{}
@@ -148,7 +153,12 @@ func readDistributionSheet(xl *excelize.File, sheet string, match func([]string)
 func (s *Server) handleMatchDistribution(w http.ResponseWriter, r *http.Request) {
 	data, err := s.readDistributionUpload(r, false)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		var uErr uploadStatusError
+		if errors.As(err, &uErr) {
+			writeErr(w, uErr.code, uErr.msg)
+		} else {
+			writeErr(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	if r.FormValue("autoConfirm") == "true" {
@@ -221,7 +231,12 @@ func (s *Server) readDistributionRequest(r *http.Request, export bool) (distribu
 func (s *Server) handleConfirmDistribution(w http.ResponseWriter, r *http.Request) {
 	req, err := s.readDistributionRequest(r, false)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		var uErr uploadStatusError
+		if errors.As(err, &uErr) {
+			writeErr(w, uErr.code, uErr.msg)
+		} else {
+			writeErr(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	actorID, _, _, actorName, _ := s.currentActor(r)
@@ -239,7 +254,12 @@ func (s *Server) handleConfirmDistribution(w http.ResponseWriter, r *http.Reques
 func (s *Server) handleExportDistributionXlsx(w http.ResponseWriter, r *http.Request) {
 	req, err := s.readDistributionRequest(r, true)
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+		var uErr uploadStatusError
+		if errors.As(err, &uErr) {
+			writeErr(w, uErr.code, uErr.msg)
+		} else {
+			writeErr(w, http.StatusBadRequest, err.Error())
+		}
 		return
 	}
 	workbookInput := req.fileHash != ""

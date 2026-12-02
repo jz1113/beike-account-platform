@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { getModelCredentials } from '@client/shared/api/gatewayClient';
 import {
   classifyStoredProviderChannel,
+  mediaChannelLabel,
   pickerChannelsForModality,
   readStoredApiProviders,
   type PickerChannelModality,
@@ -12,6 +13,7 @@ import {
   isPlatformCloudRoute,
   isPlatformPickerProvider,
 } from '@shared/domain/models/platformRelayCatalog';
+import { isPlatformEnterpriseMode } from './platformCatalog';
 
 export interface ChannelFilterableModel {
   id: string;
@@ -47,7 +49,7 @@ export function listModelChannels<T extends ChannelFilterableModel>(
 export function pickerChannelForModel(
   model: ChannelFilterableModel,
 ): string {
-  if (isPlatformCloudRoute(model.id) || isPlatformPickerProvider(model.provider)) {
+  if (isPlatformEnterpriseMode() || isPlatformCloudRoute(model.id) || isPlatformPickerProvider(model.provider)) {
     return PLATFORM_PICKER_CHANNEL;
   }
   return CUSTOM_PICKER_CHANNEL;
@@ -73,12 +75,28 @@ export interface ChannelPickerSummary<T extends ChannelFilterableModel> {
   configuredChannels: Set<string>;
 }
 
+const BUILTIN_SLOT_IDS = new Set([
+  'comfly_gateway',
+  'fal_official',
+  'soonstudio',
+  'openai_official',
+  'qianwen_platform',
+  'moark',
+  'mita',
+  'sandai',
+]);
+
 function storedProviderLabels(modalityKind: PickerChannelModality): Set<string> {
   const labels = new Set<string>();
+  const isMedia = modalityKind === 'image' || modalityKind === 'video';
   for (const provider of readStoredApiProviders()) {
     if (!classifyStoredProviderChannel(provider, modalityKind)) continue;
-    const name = provider.name?.trim();
-    if (name) labels.add(name);
+    if (BUILTIN_SLOT_IDS.has(provider.id) && provider.apiKey === '') continue;
+    const rawName = provider.name?.trim() || '';
+    const label = isMedia
+      ? mediaChannelLabel(rawName, provider.baseUrl, provider.providerType || provider.provider)
+      : rawName;
+    if (label) labels.add(label);
   }
   return labels;
 }

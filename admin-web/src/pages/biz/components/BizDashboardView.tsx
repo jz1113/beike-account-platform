@@ -32,6 +32,7 @@ import type {
   GovernanceBizLine,
   JdSkuDailyStat,
 } from '@/services/manage/types';
+import { JdAbandonedSkuTable } from './JdAbandonedSkuTable';
 
 const { Text } = Typography;
 
@@ -167,6 +168,9 @@ export const BizDashboardView: React.FC<{
   const [orgFilter, setOrgFilter] = useState<number>(0);
   const [tableTab, setTableTab] = useState<'suppliers' | 'creators'>(
     access.isSupplier ? 'creators' : 'suppliers',
+  );
+  const [skuRecordTab, setSkuRecordTab] = useState<'daily' | 'abandoned'>(
+    'daily',
   );
   const [keyword, setKeyword] = useState<string>('');
 
@@ -574,12 +578,12 @@ export const BizDashboardView: React.FC<{
                 每日商品导入与商详采集记录
               </Text>
               <Tag color="blue" style={{ margin: 0 }}>
-                仅制作采集成功商品 · 失败项已从任务池自动隐藏
+                仅制作采集成功商品 · 满10次采集失败自动放弃并移出待采池
               </Tag>
             </Flex>
           }
           extra={
-            <Flex align="center" gap={8}>
+            <Flex align="center" gap={8} wrap="wrap">
               <Button
                 size="small"
                 onClick={() =>
@@ -590,7 +594,7 @@ export const BizDashboardView: React.FC<{
                       '来源表',
                       '当日导入数',
                       '采集成功(可做)',
-                      '采集失败(已隐藏)',
+                      '超10次放弃(已移出待采)',
                       '待采集',
                       '采集成功率(%)',
                     ],
@@ -607,6 +611,37 @@ export const BizDashboardView: React.FC<{
                 }
               >
                 导出每日记录 CSV
+              </Button>
+              <Button
+                size="small"
+                disabled={!board?.skuAbandonedItems?.length}
+                onClick={() =>
+                  downloadCsv(
+                    '京东图文_超10次采集放弃商品记录.csv',
+                    [
+                      'SKU编号',
+                      '商品名称',
+                      '一级类目',
+                      '三级类目',
+                      '归属日期',
+                      '来源表',
+                      '累计采集次数',
+                      '最后失败原因',
+                    ],
+                    (board?.skuAbandonedItems || []).map((it) => [
+                      it.skuId,
+                      it.skuName,
+                      it.catL1 || '-',
+                      it.catL3 || '-',
+                      it.assignDate || '未指定日期',
+                      it.sourceSheet || '-',
+                      it.collectAttempts,
+                      it.collectError || '',
+                    ]),
+                  )
+                }
+              >
+                导出放弃记录 CSV
               </Button>
               <Button
                 size="small"
@@ -631,7 +666,7 @@ export const BizDashboardView: React.FC<{
                 color: 'var(--ant-green-8)',
               },
               {
-                label: '采集失败（已隐藏）',
+                label: '超10次放弃（已移出待采）',
                 val: board?.skuPoolFailed ?? 0,
                 color: 'var(--ant-red-7)',
               },
@@ -674,7 +709,28 @@ export const BizDashboardView: React.FC<{
             ))}
           </Row>
 
-          <Table<JdSkuDailyStat>
+          <Flex justify="space-between" align="center" style={{ marginBottom: 10 }}>
+            <Segmented<'daily' | 'abandoned'>
+              size="small"
+              value={skuRecordTab}
+              onChange={setSkuRecordTab}
+              options={[
+                { label: '按日导入与采集统计', value: 'daily' },
+                {
+                  label: `超10次放弃商品记录 (${board?.skuAbandonedItems?.length ?? board?.skuPoolFailed ?? 0})`,
+                  value: 'abandoned',
+                },
+              ]}
+            />
+          </Flex>
+
+          {skuRecordTab === 'abandoned' ? (
+            <JdAbandonedSkuTable
+              items={board?.skuAbandonedItems || []}
+              loading={isLoading}
+            />
+          ) : (
+            <Table<JdSkuDailyStat>
             rowKey="assignDate"
             size="small"
             bordered
@@ -725,7 +781,7 @@ export const BizDashboardView: React.FC<{
                 ),
               },
               {
-                title: '采集失败（已隐藏）',
+                title: '超10次放弃（已移出待采）',
                 dataIndex: 'failed',
                 align: 'right',
                 render: (v: number) =>
@@ -834,6 +890,7 @@ export const BizDashboardView: React.FC<{
               );
             }}
           />
+          )}
         </Card>
       )}
 

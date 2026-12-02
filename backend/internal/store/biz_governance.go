@@ -503,11 +503,12 @@ func (s *Store) CountJdActivePostsBySku(bizType string, orgID int64, skuID strin
 
 func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (model.BizDashboardAnalytics, error) {
 	out := model.BizDashboardAnalytics{
-		BizLine:       bizLine,
-		SkuDailyStats: make([]model.JdSkuDailyStat, 0),
-		Buckets:       make([]model.BizBucketStat, 0),
-		Suppliers:     make([]model.BizSupplierStat, 0),
-		Creators:      make([]model.BizCreatorStat, 0),
+		BizLine:           bizLine,
+		SkuDailyStats:     make([]model.JdSkuDailyStat, 0),
+		SkuAbandonedItems: make([]model.JdSkuAbandonedItem, 0),
+		Buckets:           make([]model.BizBucketStat, 0),
+		Suppliers:         make([]model.BizSupplierStat, 0),
+		Creators:          make([]model.BizCreatorStat, 0),
 	}
 
 	suppliers, _ := s.ListBizSuppliers(bizLine, scopedOrgID)
@@ -687,8 +688,8 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 			       COALESCE(MAX(NULLIF(TRIM(source_sheet), '')), ''),
 			       COUNT(*),
 			       COALESCE(SUM(CASE WHEN collect_status IN ('success', 'manual') THEN 1 ELSE 0 END), 0),
-			       COALESCE(SUM(CASE WHEN collect_status = 'failed' THEN 1 ELSE 0 END), 0),
-			       COALESCE(SUM(CASE WHEN collect_status NOT IN ('success', 'manual', 'failed') THEN 1 ELSE 0 END), 0)
+			       COALESCE(SUM(CASE WHEN collect_status = 'failed' OR (collect_status NOT IN ('success', 'manual') AND collect_attempts >= 10) THEN 1 ELSE 0 END), 0),
+			       COALESCE(SUM(CASE WHEN collect_status NOT IN ('success', 'manual', 'failed') AND collect_attempts < 10 THEN 1 ELSE 0 END), 0)
 			FROM jd_sku_pool
 			WHERE `+skuCond+`
 			GROUP BY COALESCE(NULLIF(TRIM(assign_date), ''), '未指定日期')
@@ -706,6 +707,32 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 					out.SkuPoolSucceeded += ds.Succeeded
 					out.SkuPoolFailed += ds.Failed
 					out.SkuPoolPending += ds.Pending
+				}
+			}
+		}
+
+		abRows, _ := s.db.Query(`
+			SELECT id, sku_id, sku_name, cat_l1,
+			       COALESCE(NULLIF(TRIM(cat_l3), ''), cat_l2),
+			       COALESCE(NULLIF(TRIM(assign_date), ''), '未指定日期'),
+			       source_sheet,
+			       CASE WHEN collect_attempts < 10 THEN 10 ELSE collect_attempts END,
+			       collect_error,
+			       updated_at
+			FROM jd_sku_pool
+			WHERE `+skuCond+`
+			  AND (collect_status = 'failed' OR (collect_status NOT IN ('success', 'manual') AND collect_attempts >= 10))
+			ORDER BY updated_at DESC, id DESC
+			LIMIT 200`, skuArgs...)
+		if abRows != nil {
+			defer abRows.Close()
+			for abRows.Next() {
+				var ab model.JdSkuAbandonedItem
+				if err := abRows.Scan(
+					&ab.ID, &ab.SkuID, &ab.SkuName, &ab.CatL1, &ab.CatL3,
+					&ab.AssignDate, &ab.SourceSheet, &ab.CollectAttempts, &ab.CollectError, &ab.UpdatedAt,
+				); err == nil {
+					out.SkuAbandonedItems = append(out.SkuAbandonedItems, ab)
 				}
 			}
 		}

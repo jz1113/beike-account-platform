@@ -5,7 +5,7 @@ import { resolveAigcManageBaseUrl } from '@client/shared/api/authClient';
 import type { ManageShortcutItem } from './AppSidebar';
 import { BizGovernanceIcon, PlatformBizIcon, SystemHubIcon } from './UnifiedSidebarIcons';
 
-const PLATFORM_BIZ_KEYS = new Set(['ali', 'meituan', 'jd']);
+const PLATFORM_BIZ_KEYS = new Set(['ali', 'jd', 'meituan']);
 const GOVERNANCE_KEYS = new Set(['suppliers', 'rules']);
 const SYSTEM_HUB_KEYS = new Set(['datacenter', 'tech', 'platform', 'admin']);
 
@@ -22,7 +22,7 @@ interface SidebarNavButtonProps {
   label: string;
   icon: React.ReactNode;
   showLabel: boolean;
-  indented?: boolean;
+  indentLevel?: 0 | 1 | 2;
   trailing?: React.ReactNode;
   expanded?: boolean;
   onHover?: () => void;
@@ -33,12 +33,19 @@ function SidebarNavButton({
   label,
   icon,
   showLabel,
-  indented = false,
+  indentLevel = 0,
   trailing,
   onHover,
   expanded,
   onClick,
 }: SidebarNavButtonProps) {
+  const indented = indentLevel > 0;
+  const paddingClass =
+    indentLevel === 2
+      ? 'md:h-[var(--shell-nav-sub-h,36px)] md:w-full md:justify-start md:gap-[9px] md:rounded-[9px] md:pl-[48px] md:pr-[12px]'
+      : indentLevel === 1
+        ? 'md:h-[var(--shell-nav-sub-h,36px)] md:w-full md:justify-start md:gap-[9px] md:rounded-[9px] md:pl-[30px] md:pr-[12px]'
+        : 'md:h-[var(--shell-nav-h,39px)] md:w-full md:justify-start md:gap-[11px] md:rounded-[10px] md:px-[12px]';
   return (
     <button
       type="button"
@@ -49,11 +56,7 @@ function SidebarNavButton({
       aria-expanded={expanded}
       aria-label={label}
       className={`group relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-700 transition-colors duration-100 hover:bg-black/[0.04] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-950/25 dark:text-zinc-200 dark:hover:bg-white/[0.06] ${
-        showLabel
-          ? indented
-            ? 'md:h-[var(--shell-nav-sub-h,36px)] md:w-full md:justify-start md:gap-[9px] md:rounded-[9px] md:pl-[30px] md:pr-[12px]'
-            : 'md:h-[var(--shell-nav-h,39px)] md:w-full md:justify-start md:gap-[11px] md:rounded-[10px] md:px-[12px]'
-          : ''
+        showLabel ? paddingClass : ''
       }`}
     >
       <span
@@ -79,12 +82,25 @@ function SidebarNavButton({
   );
 }
 
+function findShortcutByKey(items: ManageShortcutItem[], key: string): ManageShortcutItem | undefined {
+  for (const item of items) {
+    if (item.key === key) return item;
+    if (item.children) {
+      const matched = findShortcutByKey(item.children, key);
+      if (matched) return matched;
+    }
+  }
+  return undefined;
+}
+
 function CollapsibleManageGroup({
   label,
   icon,
   items,
   open,
   onToggle,
+  openGroups,
+  onToggleGroup,
   showLabel,
 }: {
   label: string;
@@ -92,6 +108,8 @@ function CollapsibleManageGroup({
   items: ManageShortcutItem[];
   open: boolean;
   onToggle: () => void;
+  openGroups: Record<string, boolean>;
+  onToggleGroup: (key: string) => void;
   showLabel: boolean;
 }) {
   if (!showLabel) {
@@ -103,12 +121,20 @@ function CollapsibleManageGroup({
           value=""
           className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
           onChange={(event) => {
-            const target = items.find((item) => item.key === event.target.value);
+            const target = findShortcutByKey(items, event.target.value);
             if (target) window.location.assign(`${resolveAigcManageBaseUrl()}${target.path}`);
           }}
         >
           <option value="" hidden>{label}</option>
-          {items.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+          {items.map((item) => (
+            item.children && item.children.length > 0 ? (
+              <optgroup key={item.key} label={item.label}>
+                {item.children.map((leaf) => <option key={leaf.key} value={leaf.key}>{leaf.label}</option>)}
+              </optgroup>
+            ) : (
+              <option key={item.key} value={item.key}>{item.label}</option>
+            )
+          ))}
         </select>
       </label>
     );
@@ -123,17 +149,48 @@ function CollapsibleManageGroup({
         onClick={onToggle}
         trailing={open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
       />
-      {showLabel && open && items.map((sub) => (
-        <SidebarNavButton
-          key={sub.key}
-          label={sub.label}
-          icon={sub.icon}
-          indented
-          showLabel={showLabel}
-          onHover={() => warmWorkspaceAssets(`${resolveAigcManageBaseUrl()}${sub.path}`)}
-          onClick={(event) => openManageTarget(sub.path, event)}
-        />
-      ))}
+      {showLabel && open && items.map((sub) => {
+        const hasChildren = Boolean(sub.children && sub.children.length > 0);
+        const subGroupKey = `sub:${sub.key}`;
+        const subOpen = Boolean(openGroups[subGroupKey]);
+        if (hasChildren) {
+          return (
+            <div key={sub.key} className="flex w-full flex-col items-center gap-0.5 md:items-stretch">
+              <SidebarNavButton
+                label={sub.label}
+                icon={sub.icon}
+                indentLevel={1}
+                showLabel={showLabel}
+                expanded={subOpen}
+                onClick={() => onToggleGroup(subGroupKey)}
+                trailing={subOpen ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+              />
+              {subOpen && sub.children?.map((leaf) => (
+                <SidebarNavButton
+                  key={leaf.key}
+                  label={leaf.label}
+                  icon={leaf.icon}
+                  indentLevel={2}
+                  showLabel={showLabel}
+                  onHover={() => warmWorkspaceAssets(`${resolveAigcManageBaseUrl()}${leaf.path}`)}
+                  onClick={(event) => openManageTarget(leaf.path, event)}
+                />
+              ))}
+            </div>
+          );
+        }
+        return (
+          <SidebarNavButton
+            key={sub.key}
+            label={sub.label}
+            icon={sub.icon}
+            indentLevel={1}
+            showLabel={showLabel}
+            onHover={() => warmWorkspaceAssets(`${resolveAigcManageBaseUrl()}${sub.path}`)}
+            onClick={(event) => openManageTarget(sub.path, event)}
+          />
+        );
+      })}
     </div>
   );
 }
@@ -174,6 +231,8 @@ export function ManageSidebarSection({
               items={platformBizItems}
               open={Boolean(openGroups['platform-biz'])}
               onToggle={() => toggleGroup('platform-biz')}
+              openGroups={openGroups}
+              onToggleGroup={toggleGroup}
               showLabel={showLabel}
             />
           );
@@ -189,6 +248,8 @@ export function ManageSidebarSection({
               items={governanceItems}
               open={Boolean(openGroups['biz-governance'])}
               onToggle={() => toggleGroup('biz-governance')}
+              openGroups={openGroups}
+              onToggleGroup={toggleGroup}
               showLabel={showLabel}
             />
           );
@@ -204,6 +265,8 @@ export function ManageSidebarSection({
               items={systemHubItems}
               open={Boolean(openGroups['system-hub'])}
               onToggle={() => toggleGroup('system-hub')}
+              openGroups={openGroups}
+              onToggleGroup={toggleGroup}
               showLabel={showLabel}
             />
           );

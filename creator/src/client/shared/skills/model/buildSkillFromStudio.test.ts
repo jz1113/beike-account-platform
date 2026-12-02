@@ -102,7 +102,12 @@ describe('creation skill activation flows', () => {
     expect(prompt.trim()).toBe(`#[skill:${skill.displayName}]`);
     const summary = resolveCreationSkillModifiableSummary(skill);
     expect(flow.fixedImageAspect).toBe('16:9');
-    expect(summary.slots.map((slot) => slot.id)).toEqual(['visualStyle']);
+    expect(summary.slots.length).toBeGreaterThan(0);
+    if (skill.id === 'beike-character-three-view') {
+      expect(summary.slots.map((slot) => slot.id)).toEqual(['visualStyle']);
+    } else if (skill.id === 'beike-item-multiview') {
+      expect(summary.slots.map((slot) => slot.id)).toEqual(['itemDisplayMode', 'detailLayout', 'labelStyle']);
+    }
     expect(composeSkillRuntime(skill)?.systemPrompt).toContain(skill.prompt);
     expect(creationSkillInputIssue(skill.id, prompt, false)).toBeTruthy();
     expect(creationSkillInputIssue(skill.id, prompt, true)).toBeUndefined();
@@ -261,6 +266,36 @@ describe('creationSkillModifiers', () => {
   it('uses the normal prompt for new skills without dedicated controls', () => {
     const skill = { id: 'custom-story', name: '原创故事', description: '主角姓名（默认：小明）', prompt: '写一段故事' };
     expect(resolveCreationSkillModifiableSummary(skill).slots).toEqual([]);
+  });
+
+  it('switches item-multiview slots cleanly and locks 16:9 on duplicated copies', () => {
+    const itemSkill = BUILTIN_ASSISTANT_SKILLS.find((skill) => skill.id === 'beike-item-multiview')!;
+    const summary = resolveCreationSkillModifiableSummary(itemSkill);
+    const updated = applyCreationSkillOverridesToPrompt(
+      '#[skill:物品多视图] 小蜜蜂宠物马甲多角度图',
+      '物品多视图',
+      {
+        itemDisplayMode: '保留穿戴载体（统一模特/宠物三视图）',
+        labelStyle: '纯净无字展板（仅保留三视图与特写框）',
+      },
+      summary.slots,
+    );
+    expect(updated).toContain('【强指令·主体呈现】');
+    expect(updated).toContain('【强指令·文字标注】');
+    expect(updated).toContain('小蜜蜂宠物马甲多角度图');
+
+    const studioState = studioStateFromSkill(itemSkill);
+    const duplicated = buildSkillFromStudio({
+      ...studioState.draft,
+      title: '物品多视图（副本）',
+      files: studioState.files,
+    });
+    expect(skillFixedImageAspect(duplicated)).toBe('16:9');
+    expect(resolveCreationSkillModifiableSummary(duplicated).slots.map((slot) => slot.id)).toEqual([
+      'itemDisplayMode',
+      'detailLayout',
+      'labelStyle',
+    ]);
   });
 });
 

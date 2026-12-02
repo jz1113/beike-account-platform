@@ -9,7 +9,6 @@ import {
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  Alert,
   App,
   Badge,
   Button,
@@ -327,8 +326,8 @@ const AiCenterSkillsPage: React.FC = () => {
                 C端可调用
               </Tag>
             ) : (
-              <Tag color="volcano" style={{ margin: 0, fontSize: 11 }}>
-                仅限该项目 · 禁C端
+              <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
+                项目专属
               </Tag>
             )}
           </Space>
@@ -404,7 +403,7 @@ const AiCenterSkillsPage: React.FC = () => {
               <Badge status={meta.status} text={meta.text} />
             </a>
             {ids.length > 0 ? (
-              <Tooltip title={`联动资产：${linkedNames}`}>
+              <Tooltip title={`联动知识库：${linkedNames}`}>
                 <Tag
                   icon={<DatabaseOutlined />}
                   color="cyan"
@@ -554,13 +553,6 @@ const AiCenterSkillsPage: React.FC = () => {
         style={{ borderRadius: 12 }}
         styles={{ body: { padding: '14px 18px' } }}
       >
-        <Alert
-          type="info"
-          showIcon
-          style={{ marginBottom: 14 }}
-          title="内置技能和全局技能启用后，可在创作空间技能库与 C 端使用；项目专属技能不在创作空间展示，仅在本页总控及对应业务工作台（如京东图文）内部调用。"
-        />
-
         <Flex
           justify="space-between"
           align="center"
@@ -616,7 +608,11 @@ const AiCenterSkillsPage: React.FC = () => {
             <Input
               style={{ width: 210 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+              prefix={
+                <SearchOutlined
+                  style={{ color: 'var(--ant-color-text-secondary)' }}
+                />
+              }
               placeholder="搜索技能名称或编码"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -656,9 +652,7 @@ const AiCenterSkillsPage: React.FC = () => {
           pagination={unifiedRows.length > 15 ? { pageSize: 15 } : false}
           scroll={unifiedRows.length > 0 ? { x: 1080 } : undefined}
           locale={{
-            emptyText: (
-              <Empty description="暂无符合条件的技能" />
-            ),
+            emptyText: <Empty description="暂无符合条件的技能" />,
           }}
           columns={columns}
         />
@@ -668,6 +662,7 @@ const AiCenterSkillsPage: React.FC = () => {
         open={drawerOpen}
         editing={editing}
         canManageGlobal={canManageGlobal}
+        authorizedProjectKeys={authorizedProjectKeys}
         enabledProjectKeys={enabledProjectKeys}
         projectConfigMap={projectConfigMap}
         materials={materials}

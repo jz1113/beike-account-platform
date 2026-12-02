@@ -16,6 +16,7 @@ import type {
   JdSkuPoolItem,
 } from '@/services/manage/types';
 import { getChannelGalleryTitle, getJdQualityMeta } from './jdGraphicSopRules';
+import { JdThumb } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -66,6 +67,7 @@ const GallerySlotCard: React.FC<GalleryCardProps> = ({
   onAiDraftSlot,
 }) => {
   const [imgIdx, setImgIdx] = useState(0);
+  const [failedUrl, setFailedUrl] = useState('');
 
   if (!post) {
     return (
@@ -168,6 +170,7 @@ const GallerySlotCard: React.FC<GalleryCardProps> = ({
   const images = getPostImages(post);
   const safeIdx = images.length > 0 ? Math.min(imgIdx, images.length - 1) : 0;
   const currentUrl = images[safeIdx] ? buildJdImageUrl(images[safeIdx]) : '';
+  const showImage = Boolean(currentUrl) && failedUrl !== currentUrl;
   const qualityMeta = getJdQualityMeta(post);
 
   return (
@@ -186,10 +189,13 @@ const GallerySlotCard: React.FC<GalleryCardProps> = ({
       }}
       onClick={() => onSelectPost(post)}
     >
-      {currentUrl ? (
+      {showImage ? (
         <img
           src={currentUrl}
-          alt={post.title}
+          alt=""
+          loading="lazy"
+          decoding="async"
+          onError={() => setFailedUrl(currentUrl)}
           style={{
             width: '100%',
             height: '100%',
@@ -641,31 +647,19 @@ export const JdBentoGallery: React.FC<JdBentoGalleryProps> = ({
         }}
       >
         <Flex align="center" gap={10} style={{ minWidth: 0, flex: 1 }}>
-          <div
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: 8,
-              overflow: 'hidden',
-              background: '#27272a',
-              flexShrink: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            {coverUrl ? (
-              <img
-                src={coverUrl}
-                alt={sku.skuName}
-                style={{ width: '100%', height: '100%', objectFit: 'cover' }}
-              />
-            ) : (
+          <JdThumb
+            src={coverUrl}
+            width={44}
+            height={44}
+            borderRadius={8}
+            bordered={false}
+            dark
+            emptyNode={
               <ShoppingCartOutlined
                 style={{ color: '#a1a1aa', fontSize: 18 }}
               />
-            )}
-          </div>
+            }
+          />
           <div style={{ minWidth: 0, flex: 1 }}>
             <Flex align="baseline" gap={8} wrap="wrap">
               <span style={{ fontSize: 18, fontWeight: 700, color: '#ffffff' }}>

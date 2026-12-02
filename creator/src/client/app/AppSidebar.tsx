@@ -21,6 +21,9 @@ import {
   CanvasNodesIcon,
   ChatSessionIcon,
   CreateStarIcon,
+  JdGraphicBadgeIcon,
+  JdVideoBadgeIcon,
+  MeituanNovelBadgeIcon,
   RulesSlidersIcon,
   SidebarToggleIcon,
   SkillWandIcon,
@@ -35,6 +38,7 @@ export interface ManageShortcutItem {
   label: string;
   path: string;
   icon: ReactNode;
+  children?: ManageShortcutItem[];
 }
 
 export function buildManageShortcuts(user: AuthUserSummary | null): ManageShortcutItem[] {
@@ -65,9 +69,50 @@ export function buildManageShortcuts(user: AuthUserSummary | null): ManageShortc
   const items: ManageShortcutItem[] = [
     { key: 'workplace', label: '工作台', path: '/manage/', icon: <WorkplaceGridIcon className={iconClass} /> },
   ];
-  if (canViewAli) items.push({ key: 'ali', label: '夸克引入', path: '/manage/quark/accounts', icon: <BrandSquareBadge><img src="/brands/quark.png" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
-  if (canViewMeituan) items.push({ key: 'meituan', label: '美团小说', path: '/manage/novel/books', icon: <BrandSquareBadge><img src="/brands/meituan.svg" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
-  if (canViewJd) items.push({ key: 'jd', label: '京东业务', path: canViewJdGraphic ? '/manage/jd/graphic' : '/manage/jd/video', icon: <BrandSquareBadge><img src="/brands/jd.png" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge> });
+  if (canViewAli) {
+    items.push({
+      key: 'ali',
+      label: '阿里业务',
+      path: '/manage/quark/accounts',
+      icon: <BrandSquareBadge><img src="/brands/alibaba.svg" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge>,
+      children: [
+        {
+          key: 'quark_account',
+          label: '夸克引入',
+          path: '/manage/quark/accounts',
+          icon: <BrandSquareBadge><img src="/brands/quark.png" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge>,
+        },
+      ],
+    });
+  }
+  if (canViewJd) {
+    const jdChildren: ManageShortcutItem[] = [];
+    if (canViewJdGraphic) jdChildren.push({ key: 'jd_graphic', label: '京东图文', path: '/manage/jd/graphic', icon: <JdGraphicBadgeIcon className={subIconClass} /> });
+    if (canViewJdVideo) jdChildren.push({ key: 'jd_video', label: '京东视频', path: '/manage/jd/video', icon: <JdVideoBadgeIcon className={subIconClass} /> });
+    items.push({
+      key: 'jd',
+      label: '京东业务',
+      path: canViewJdGraphic ? '/manage/jd/graphic' : '/manage/jd/video',
+      icon: <BrandSquareBadge><img src="/brands/jd.png" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge>,
+      children: jdChildren,
+    });
+  }
+  if (canViewMeituan) {
+    items.push({
+      key: 'meituan',
+      label: '美团业务',
+      path: '/manage/novel/books',
+      icon: <BrandSquareBadge><img src="/brands/meituan.svg" alt="" className="h-full w-full rounded-[4px] object-contain" /></BrandSquareBadge>,
+      children: [
+        {
+          key: 'meituan_novel',
+          label: '美团小说',
+          path: '/manage/novel/books',
+          icon: <MeituanNovelBadgeIcon className={subIconClass} />,
+        },
+      ],
+    });
+  }
   if (canViewSuppliers) items.push({ key: 'suppliers', label: isSupplier ? '团队管理' : '供应商管理', path: '/manage/suppliers/orgs', icon: <SupplierBuildingIcon className={subIconClass} /> });
   if (canViewRules) items.push({ key: 'rules', label: '业务规则', path: '/manage/rules/config', icon: <RulesSlidersIcon className={subIconClass} /> });
   if (canViewDataCenter) items.push({ key: 'datacenter', label: 'AGI中心', path: '/manage/datacenter/skills', icon: <AgiCpuIcon className={subIconClass} /> });

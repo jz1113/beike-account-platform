@@ -1,4 +1,5 @@
 import {
+  ApartmentOutlined,
   ApiOutlined,
   DeleteOutlined,
   FileTextOutlined,
@@ -63,6 +64,7 @@ const protocols: Record<string, string> = {
   dashscope: 'DashScope',
   fal: 'Fal 队列',
   minimax_cn: 'MiniMax',
+  minimax_h3: 'MiniMax-H3 自建',
   volc_ark: '火山方舟',
   sandai_cn: 'Sand AI',
 };
@@ -76,6 +78,17 @@ const states = [
   '本机已配置',
   '本机未配置',
 ];
+
+const itemProtocol = (item: DirectoryRow['item']): string | undefined => {
+  if (item.kind === 'site' || item.kind === 'sitePreset') {
+    return item.kind === 'site'
+      ? item.site.protocolMode
+      : item.preset.protocolMode;
+  }
+  if (item.kind === 'relay') return item.channel.protocol;
+  if (item.kind === 'relayPreset') return item.preset.protocol;
+  return undefined;
+};
 
 export function AiChannelTable(props: Props) {
   const { message } = App.useApp();
@@ -200,10 +213,21 @@ export function AiChannelTable(props: Props) {
           <Button
             icon={<ApiOutlined />}
             loading={props.probingAll}
-            disabled={!props.sites.some((s) => s.enabled && s.hasApiKey)}
+            disabled={
+              !props.sites.some(
+                (s) =>
+                  s.enabled && (s.hasApiKey || s.protocolMode === 'minimax_h3'),
+              )
+            }
             onClick={props.onProbeAll}
           >
             探测已启用网关
+          </Button>
+          <Button
+            icon={<ApartmentOutlined />}
+            onClick={() => history.push('/ai/models')}
+          >
+            按模型设优先渠道
           </Button>
           <Button
             icon={<FileTextOutlined />}
@@ -240,6 +264,7 @@ export function AiChannelTable(props: Props) {
                 <AiChannelLogo
                   name={row.name}
                   baseUrl={row.baseUrl}
+                  protocolMode={itemProtocol(row.item)}
                   size={30}
                 />
                 <Space orientation="vertical" size={0}>
@@ -311,7 +336,8 @@ export function AiChannelTable(props: Props) {
               const { item } = row;
               const keyInfo =
                 item.kind === 'site'
-                  ? item.site.apiKeyMasked
+                  ? item.site.apiKeyMasked ||
+                    (item.site.protocolMode === 'minimax_h3' ? '免密直连' : '')
                   : item.kind === 'relay' && item.channel.keyCount
                     ? `${item.channel.keyCount} 把密钥`
                     : '';
@@ -334,7 +360,9 @@ export function AiChannelTable(props: Props) {
                     </Typography.Text>
                   )}
                   {item.kind === 'relay' && item.channel.hasSystemToken && (
-                    <Typography.Text type="secondary">含系统令牌</Typography.Text>
+                    <Typography.Text type="secondary">
+                      含系统令牌
+                    </Typography.Text>
                   )}
                 </Space>
               );
@@ -359,9 +387,19 @@ export function AiChannelTable(props: Props) {
                     .join(' · ')}
                 >
                   <Tag
-                    color={site.lastCheckStatus === 'ok' ? 'success' : 'error'}
+                    color={
+                      site.lastCheckStatus === 'ok'
+                        ? 'success'
+                        : site.lastCheckStatus === 'warn'
+                          ? 'warning'
+                          : 'error'
+                    }
                   >
-                    {site.lastCheckStatus === 'ok' ? '正常' : '异常'}
+                    {site.lastCheckStatus === 'ok'
+                      ? '正常'
+                      : site.lastCheckStatus === 'warn'
+                        ? '告警'
+                        : '异常'}
                   </Tag>
                 </Tooltip>
               );
@@ -453,7 +491,9 @@ export function AiChannelTable(props: Props) {
                   />
                   <Button
                     size="small"
-                    disabled={!site.hasApiKey}
+                    disabled={
+                      !site.hasApiKey && site.protocolMode !== 'minimax_h3'
+                    }
                     loading={props.probingSiteId === site.id}
                     onClick={() => props.onProbeSite(site)}
                   >

@@ -6,11 +6,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1132,5 +1140,995 @@ func TestJdHead100WithImagesQuotaAndReplenish(t *testing.T) {
 	ropePending, err := st.ListJdSkuPoolFiltered(lead.OrgID, "", "", "", "", "", "", "跳绳", "", "pending", "", "", 0)
 	if err != nil || len(ropePending) != 3 {
 		t.Fatalf("小类目跳绳不应被本次定量采集触发，实际 pending=%d err=%v", len(ropePending), err)
+	}
+}
+
+type mockRoundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f mockRoundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) {
+	return f(req)
+}
+
+func makeSolid800JPEG(t *testing.T) []byte {
+	t.Helper()
+	img := image.NewRGBA(image.Rect(0, 0, 800, 800))
+	c := color.RGBA{R: 220, G: 60, B: 40, A: 255}
+	for y := 0; y < 800; y += 8 {
+		for x := 0; x < 800; x += 8 {
+			img.Set(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 85}); err != nil {
+		t.Fatalf("生成 800x800 JPEG 失败: %v", err)
+	}
+	return buf.Bytes()
+}
+
+func TestJdImageLocalSaveAndProxyDiskCache(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	imgBytes := makeSolid800JPEG(t)
+	if len(imgBytes) < 1024 {
+		t.Fatalf("测试 JPEG 过小: %d", len(imgBytes))
+	}
+
+	origVerifyTransport := jdVerifyImageClient.Transport
+	origProxyTransport := jdImageHTTPClient.Transport
+	defer func() {
+		jdVerifyImageClient.Transport = origVerifyTransport
+		jdImageHTTPClient.Transport = origProxyTransport
+	}()
+
+	var failUpstream bool
+	jdVerifyImageClient.Transport = mockRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:       io.NopCloser(bytes.NewReader(imgBytes)),
+		}, nil
+	})
+	jdImageHTTPClient.Transport = mockRoundTripFunc(func(_ *http.Request) (*http.Response, error) {
+		if failUpstream {
+			return nil, errors.New("upstream unavailable")
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:       io.NopCloser(bytes.NewReader(imgBytes)),
+		}, nil
+	})
+
+	id, _, err := st.UpsertJdSkuPoolBatch(lead.OrgID, "", lead.ID, lead.Username, []model.JdSkuPoolItem{{
+		SkuID:      "100064964372",
+		SkuName:    "早行客马扎折叠",
+		CatL1:      "运动户外",
+		CatL3:      "军迷用品",
+		MaxCount:   2,
+		AssignDate: "2026-11-30",
+	}})
+	if err != nil || id == 0 {
+		t.Fatalf("创建测试 SKU 失败: %v", err)
+	}
+	items, _ := st.ListJdSkuPoolRange(lead.OrgID, "", "", "", "", "", "", "", "", "", "", 0)
+	if len(items) == 0 {
+		t.Fatalf("未查到测试 SKU")
+	}
+	poolID := items[0].ID
+
+	remoteImg := "https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/472055/26/512/121846/test_local_cache.jpg"
+	savedRemote := srv.ensureStrict800JdImages(context.Background(), poolID, []string{remoteImg}, false)
+	if len(savedRemote) != 1 || savedRemote[0] != remoteImg {
+		t.Fatalf("应仅做内存校验并保留京东原链接而不落盘，实际: %v", savedRemote)
+	}
+	if _, statErr := os.Stat(filepath.Join(st.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", poolID))); !os.IsNotExist(statErr) {
+		t.Fatalf("不应再将京东 CDN 图片下载写入本地 jd_sku_pool 目录")
+	}
+
+	// 验证手动上传参考图仍可通过 /api/jd/graphic/sku-files/{id}/{name} 读取
+	manualDir := filepath.Join(st.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", poolID))
+	if mkErr := os.MkdirAll(manualDir, 0o755); mkErr != nil {
+		t.Fatalf("创建测试目录失败: %v", mkErr)
+	}
+	if wErr := os.WriteFile(filepath.Join(manualDir, "ref_manual.jpg"), imgBytes, 0o644); wErr != nil {
+		t.Fatalf("写入测试参考图失败: %v", wErr)
+	}
+	reqFile := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/jd/graphic/sku-files/%d/ref_manual.jpg", poolID), nil)
+	reqFile.SetPathValue("id", fmt.Sprintf("%d", poolID))
+	reqFile.SetPathValue("name", "ref_manual.jpg")
+	reqFile = reqFile.WithContext(contextWithUserForTest(lead))
+	recFile := httptest.NewRecorder()
+	srv.handleServeJdSkuRefImage(recFile, reqFile)
+	if recFile.Code != http.StatusOK || !bytes.Equal(recFile.Body.Bytes(), imgBytes) {
+		t.Fatalf("读取手工上传本地参考图失败: code=%d len=%d", recFile.Code, recFile.Body.Len())
+	}
+
+	// 验证 /api/jd/proxy-image 纯内存流式透传 + 内存 LRU 命中（不写本地 jd_proxy_cache 磁盘缓存）
+	clearJdProxyMemCache()
+	proxyTarget := "https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/405807/40/337/102437/test_proxy_disk_cache.jpg"
+	reqProxy1 := httptest.NewRequest(http.MethodGet, "/api/jd/proxy-image?url="+proxyTarget, nil).WithContext(contextWithUserForTest(lead))
+	recProxy1 := httptest.NewRecorder()
+	srv.handleJdProxyImage(recProxy1, reqProxy1)
+	if recProxy1.Code != http.StatusOK || !bytes.Equal(recProxy1.Body.Bytes(), imgBytes) {
+		t.Fatalf("代理拉取失败: code=%d body=%s", recProxy1.Code, recProxy1.Body.String())
+	}
+	if _, statErr := os.Stat(filepath.Join(st.DataDir(), "jd_proxy_cache")); !os.IsNotExist(statErr) {
+		t.Fatalf("代理透传不应再生成本地 jd_proxy_cache 目录")
+	}
+
+	// 上游断开时命中纯内存 LRU 缓存直接秒回
+	failUpstream = true
+	reqProxyHit := httptest.NewRequest(http.MethodGet, "/api/jd/proxy-image?url="+proxyTarget, nil).WithContext(contextWithUserForTest(lead))
+	recProxyHit := httptest.NewRecorder()
+	srv.handleJdProxyImage(recProxyHit, reqProxyHit)
+	if recProxyHit.Code != http.StatusOK || recProxyHit.Header().Get("X-Proxy-Cache") != "HIT" || !bytes.Equal(recProxyHit.Body.Bytes(), imgBytes) {
+		t.Fatalf("内存 LRU 缓存应命中: code=%d cache=%s len=%d", recProxyHit.Code, recProxyHit.Header().Get("X-Proxy-Cache"), recProxyHit.Body.Len())
+	}
+
+	// 清空纯内存缓存后，上游断开且无磁盘缓存时不应返回成功
+	clearJdProxyMemCache()
+	reqProxy2 := httptest.NewRequest(http.MethodGet, "/api/jd/proxy-image?url="+proxyTarget, nil).WithContext(contextWithUserForTest(lead))
+	recProxy2 := httptest.NewRecorder()
+	srv.handleJdProxyImage(recProxy2, reqProxy2)
+	if recProxy2.Code == http.StatusOK {
+		t.Fatalf("上游断开且无内存/磁盘缓存时不应返回成功，实际 code=%d", recProxy2.Code)
+	}
+}
+
+func contextWithUserForTest(u *model.User) context.Context {
+	ctx := context.WithValue(context.Background(), claimsKey, &auth.Claims{
+		UserID:          u.ID,
+		Username:        u.Username,
+		Role:            u.Role,
+		BizLine:         u.BizLine,
+		AllowedProjects: u.AllowedProjects,
+		OrgID:           u.OrgID,
+	})
+	return context.WithValue(ctx, userKey, u)
+}
+
+func TestJdDemoClean100And5TwoWaveAndPrune(t *testing.T) {
+	origBase, origExtra, origMax := jdCollectRetryBaseDelay, jdCollectRateLimitExtraDelay, jdCollectRetryMaxDelay
+	jdCollectRetryBaseDelay = 5 * time.Millisecond
+	jdCollectRateLimitExtraDelay = 5 * time.Millisecond
+	jdCollectRetryMaxDelay = 15 * time.Millisecond
+	defer func() {
+		jdCollectRetryBaseDelay = origBase
+		jdCollectRateLimitExtraDelay = origExtra
+		jdCollectRetryMaxDelay = origMax
+	}()
+
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	col := &replenishMockCollector{}
+	srv.SetYuntuHook(col)
+	if err := st.SaveJdWanbangConfig(store.JdWanbangConfig{
+		APIKey:    "test-key",
+		APISecret: "test-secret",
+		UpdatedBy: "tester",
+	}); err != nil {
+		t.Fatalf("保存测试万邦配置失败: %v", err)
+	}
+
+	rows := make([]model.JdSkuPoolItem, 0, 125)
+	// 1. 头部超额类目「户外照明」：105 条已采成功 + 3 条待采 + 1 条 failed
+	for i := 1; i <= 109; i++ {
+		it := model.JdSkuPoolItem{
+			SkuID:      fmt.Sprintf("10009201%04d", i),
+			SkuName:    fmt.Sprintf("户外照明-%d", i),
+			CatL1:      "运动户外",
+			CatL2:      "户外装备",
+			CatL3:      "户外照明",
+			MaxCount:   1,
+			AssignDate: "2026-11-30",
+		}
+		if i <= 105 {
+			it.CollectStatus = "success"
+			it.CoverURL = fmt.Sprintf("/api/jd/graphic/sku-files/mock_light_%d.jpg", i)
+			it.MainImages = []string{it.CoverURL}
+		} else if i == 109 {
+			it.CollectStatus = "failed"
+			it.CollectError = "历史失败项"
+		}
+		rows = append(rows, it)
+	}
+	// 2. 0 成功长尾小类目「跳绳」：7 条待采（目标 5 条）
+	for i := 1; i <= 7; i++ {
+		rows = append(rows, model.JdSkuPoolItem{
+			SkuID:      fmt.Sprintf("10009202%04d", i),
+			SkuName:    fmt.Sprintf("跳绳-%d", i),
+			CatL1:      "运动户外",
+			CatL2:      "健身训练",
+			CatL3:      "跳绳",
+			MaxCount:   1,
+			AssignDate: "2026-11-30",
+		})
+	}
+	// 3. 头部大类目「跑步鞋」：6 条已采成功 + 4 条待采（属于 Wave 2，应在「跳绳」之后采集）
+	for i := 1; i <= 10; i++ {
+		it := model.JdSkuPoolItem{
+			SkuID:      fmt.Sprintf("10009203%04d", i),
+			SkuName:    fmt.Sprintf("跑步鞋-%d", i),
+			CatL1:      "运动户外",
+			CatL2:      "运动鞋包",
+			CatL3:      "跑步鞋",
+			MaxCount:   1,
+			AssignDate: "2026-11-30",
+		}
+		if i <= 6 {
+			it.CollectStatus = "success"
+			it.CoverURL = fmt.Sprintf("/api/jd/graphic/sku-files/mock_shoe_%d.jpg", i)
+			it.MainImages = []string{it.CoverURL}
+		}
+		rows = append(rows, it)
+	}
+	if _, _, err := st.UpsertJdSkuPoolBatch(lead.OrgID, "", lead.ID, lead.Username, rows); err != nil {
+		t.Fatalf("写入 Demo 清理测试数据失败: %v", err)
+	}
+	inserted, err := st.ListJdSkuPoolRange(lead.OrgID, "", "", "", "", "", "", "", "", "", "", 0)
+	if err != nil {
+		t.Fatalf("读取 Demo 清理测试数据失败: %v", err)
+	}
+	for _, it := range inserted {
+		switch {
+		case strings.HasPrefix(it.SkuID, "10009201"):
+			var seq int
+			_, _ = fmt.Sscanf(it.SkuID, "10009201%04d", &seq)
+			if seq >= 1 && seq <= 105 {
+				u := fmt.Sprintf("/api/jd/graphic/sku-files/mock_light_%d.jpg", seq)
+				_ = st.UpdateJdSkuCollectResult(it.ID, model.JdSkuPoolItem{
+					CollectedTitle: it.SkuName,
+					CoverURL:       u,
+					MainImages:     []string{u},
+					CollectStatus:  "success",
+					CollectSource:  "mock-wanbang",
+					CollectedAt:    1700000000000,
+				})
+			} else if seq == 109 {
+				_ = st.UpdateJdSkuCollectResult(it.ID, model.JdSkuPoolItem{
+					CollectStatus: "failed",
+					CollectSource: "mock-wanbang",
+					CollectError:  "历史失败项",
+				})
+			}
+		case strings.HasPrefix(it.SkuID, "10009203"):
+			var seq int
+			_, _ = fmt.Sscanf(it.SkuID, "10009203%04d", &seq)
+			if seq >= 1 && seq <= 6 {
+				u := fmt.Sprintf("/api/jd/graphic/sku-files/mock_shoe_%d.jpg", seq)
+				_ = st.UpdateJdSkuCollectResult(it.ID, model.JdSkuPoolItem{
+					CollectedTitle: it.SkuName,
+					CoverURL:       u,
+					MainImages:     []string{u},
+					CollectStatus:  "success",
+					CollectSource:  "mock-wanbang",
+					CollectedAt:    1700000000000,
+				})
+			}
+		}
+	}
+
+	// 单并发严格校验 Wave1 (跳绳) 先于 Wave2 (跑步鞋) 执行
+	startRec, startReply := callAs(t, srv.handleStartJdCollectJob, lead, http.MethodPost, "/api/jd/graphic/skus/collect-job", map[string]any{
+		"presetScope": "demo_clean_100_and_5",
+		"concurrency": 1,
+		"maxAttempts": 2,
+	}, nil)
+	if startRec.Code != http.StatusOK {
+		t.Fatalf("启动 Demo 精简补采失败: %d %s", startRec.Code, startReply.ErrorMessage)
+	}
+
+	// 启动即应把户外照明从 105 裁至 100，并删净 failed 记录
+	lightAfterStart, _ := st.ListJdSkuPoolFiltered(lead.OrgID, "", "", "", "", "", "", "户外照明", "", "", "", "", 0)
+	if len(lightAfterStart) != 100 {
+		t.Fatalf("启动预清理后户外照明应恰好为 100 条，实际=%d", len(lightAfterStart))
+	}
+
+	deadline := time.Now().Add(15 * time.Second)
+	var finalJob jdCollectJobStatus
+	for time.Now().Before(deadline) {
+		getRec, getReply := callAs(t, srv.handleGetJdCollectJob, lead, http.MethodGet, "/api/jd/graphic/skus/collect-job", nil, nil)
+		if getRec.Code != http.StatusOK {
+			t.Fatalf("查询采集状态失败: %d", getRec.Code)
+		}
+		b, _ := json.Marshal(getReply.Data)
+		_ = json.Unmarshal(b, &finalJob)
+		if !finalJob.Running {
+			break
+		}
+		time.Sleep(40 * time.Millisecond)
+	}
+	if finalJob.Running || finalJob.Total != 9 || finalJob.Succeeded != 9 {
+		t.Fatalf("Demo 精简补采结束状态异常: %+v", finalJob)
+	}
+
+	// 校验 Wave1 (10009202*) 5 次调用均先于 Wave2 (10009203*) 发生
+	col.mu.Lock()
+	calledCopy := append([]string(nil), col.called...)
+	col.mu.Unlock()
+	if len(calledCopy) != 9 {
+		t.Fatalf("期望调用 9 次，实际=%d (%v)", len(calledCopy), calledCopy)
+	}
+	for i := 0; i < 5; i++ {
+		if !strings.HasPrefix(calledCopy[i], "10009202") {
+			t.Fatalf("第 %d 次应优先采集 Wave1 跳绳，实际顺序=%v", i, calledCopy)
+		}
+	}
+	for i := 5; i < 9; i++ {
+		if !strings.HasPrefix(calledCopy[i], "10009203") {
+			t.Fatalf("第 %d 次应采集 Wave2 跑步鞋，实际顺序=%v", i, calledCopy)
+		}
+	}
+
+	// 最终核验：全池仅留成功有图商品（户外照明 100、跑步鞋 10、跳绳 5 -> 共 115 条），pending=0、failed=0、配额分布含多档 1~5
+	allFinal, err := st.ListJdSkuPoolRange(lead.OrgID, "", "", "", "", "", "", "", "", "", "", 0)
+	if err != nil || len(allFinal) != 115 {
+		t.Fatalf("终态总条数应为 115（pending/failed/超额已清零），实际=%d err=%v", len(allFinal), err)
+	}
+	seenMax := map[int]bool{}
+	for _, it := range allFinal {
+		if it.CollectStatus != "success" || !hasValidJdSkuImages(it) {
+			t.Fatalf("终态残留未成功或无图记录: %+v", it)
+		}
+		seenMax[it.MaxCount] = true
+	}
+	if len(seenMax) < 4 {
+		t.Fatalf("收尾自动洗牌后 maxCount 应分散在 1~5 档，实际=%v", seenMax)
+	}
+}
+
+func TestJdGraphicFourModelSlotsAndBackendLock(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	admin := &model.User{ID: 99, Username: "sysadmin", Role: "admin"}
+
+	// 1. 准备带真实本地图片的 SKU，便于验证 filter-images 与 draft_copy
+	skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:          "100088991122",
+		SkuName:        "测试无线降噪耳机 黑色",
+		CollectedTitle: "测试无线降噪耳机 黑色",
+		CatL1:          "数码",
+		CatL2:          "影音娱乐",
+		CatL3:          "蓝牙耳机",
+		MaxCount:       2,
+		AssignDate:     "2026-12-01",
+		Props:          map[string]string{"品牌": "TEST", "颜色": "黑色"},
+		CollectStatus:  "success",
+	})
+	if err != nil || skuID <= 0 {
+		t.Fatalf("写入测试 SKU 失败: %v", err)
+	}
+	skuDir := filepath.Join(st.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", skuID))
+	if err := os.MkdirAll(skuDir, 0o755); err != nil {
+		t.Fatalf("创建 SKU 图片目录失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skuDir, "img1.jpg"), makePatternJPEG(t, "black_stripes"), 0o644); err != nil {
+		t.Fatalf("写入测试图 1 失败: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(skuDir, "img2.jpg"), makePatternJPEG(t, "white_grid"), 0o644); err != nil {
+		t.Fatalf("写入测试图 2 失败: %v", err)
+	}
+	u1 := fmt.Sprintf("/api/jd/graphic/sku-files/%d/img1.jpg", skuID)
+	u2 := fmt.Sprintf("/api/jd/graphic/sku-files/%d/img2.jpg", skuID)
+	if err := st.UpdateJdSkuCollectResult(skuID, model.JdSkuPoolItem{
+		CollectedTitle: "测试无线降噪耳机 黑色",
+		CoverURL:       u1,
+		MainImages:     []string{u1, u2},
+		Props:          map[string]string{"品牌": "TEST", "颜色": "黑色"},
+		CollectStatus:  "success",
+		CollectSource:  "test",
+		CollectedAt:    time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("更新测试 SKU 图片失败: %v", err)
+	}
+
+	// 2. 启动 Mock 多模态站点，记录每次请求的 model 与系统提示词特征
+	var mu sync.Mutex
+	var recordedModels []string
+	mockAiSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model    string `json:"model"`
+			Messages []struct {
+				Role    string `json:"role"`
+				Content any    `json:"content"`
+			} `json:"messages"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		sysText := ""
+		for _, m := range body.Messages {
+			if m.Role == "system" {
+				if s, ok := m.Content.(string); ok {
+					sysText = s
+				}
+			}
+		}
+
+		mu.Lock()
+		recordedModels = append(recordedModels, body.Model)
+		mu.Unlock()
+
+		var content string
+		switch {
+		case strings.Contains(sysText, "商品图精准质检专家"):
+			content = `{"summary":"保留黑色款图1，剔除图2","items":[{"index":1,"keep":true,"role":"primary","reason":"黑色款正视图"},{"index":2,"keep":false,"reason":"杂图"}]}`
+		case strings.Contains(sysText, "视觉分镜提示词专家"):
+			content = `{"imagePrompts":["3:4竖图，黑色降噪耳机极简桌面实拍，四周留白10%","3:4竖图，黑色耳机耳罩细节特写"]}`
+		case strings.Contains(sysText, "不要生成 imagePrompts"):
+			content = `{"title":"通勤戴它静下来，黑色降噪耳机真好用","bodyText":"第一段痛点切入。第二段细节参数实测体验扎实。第三段选型小贴士实用。","overlayTags":["通勤降噪"],"complianceNote":"参数已核对"}`
+		default:
+			content = `{"title":"合并调用合规标题，黑色降噪耳机实测","bodyText":"第一段痛点切入。第二段细节参数实测体验扎实。第三段选型小贴士实用。","overlayTags":["单次合并"],"imagePrompts":["合并生成的3:4封面提示词"],"complianceNote":"单次合并完成"}`
+		}
+
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id": "mock-chat-id",
+			"choices": []any{
+				map[string]any{
+					"message": map[string]any{"content": content},
+				},
+			},
+		})
+	}))
+	defer mockAiSrv.Close()
+
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "MockMultiSlotSite",
+		BaseURL:         mockAiSrv.URL,
+		APIKey:          "sk-test-multi",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"glm-5.3-flash", "claude-fable-5-2", "gemini-4-neon"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	}); err != nil {
+		t.Fatalf("注册 Mock 站点失败: %v", err)
+	}
+
+	// 3. 通过项目 AI 配置接口设定 4 个不同槽位模型
+	putRec, putReply := callAs(t, srv.handleUpdateAiProject, admin, http.MethodPut, "/api/datacenter/projects/jd_graphic", map[string]any{
+		"aiEnabled":      true,
+		"aiCapabilities": []string{"multimodal", "image", "skill_agent", "ai_databank"},
+		"aiRemark":       "四槽位分环节测试",
+		"aiConfig": map[string]any{
+			"chatModel":        "claude-fable-5-2",
+			"imageFilterModel": "glm-5.3-flash",
+			"copywritingModel": "claude-fable-5-2",
+			"promptGenModel":   "gemini-4-neon",
+			"imageModel":       "gpt-image-2.6-sunburst",
+			"imageResolution":  "4K",
+			"imageAspectRatio": "3:4",
+			"imageQuality":     "high",
+		},
+	}, map[string]string{"projectKey": "jd_graphic"})
+	if putRec.Code != http.StatusOK || !putReply.Success {
+		t.Fatalf("更新 jd_graphic 配置失败: code=%d msg=%s", putRec.Code, putReply.ErrorMessage)
+	}
+
+	// 4. 校验 ai-status 准确返回 4 槽位
+	stRec, stReply := callAs(t, srv.handleGetJdGraphicAiStatus, lead, http.MethodGet, "/api/jd/graphic/ai-status", nil, nil)
+	if stRec.Code != http.StatusOK || !stReply.Success {
+		t.Fatalf("查询 ai-status 失败: %d %s", stRec.Code, stReply.ErrorMessage)
+	}
+	stBytes, _ := json.Marshal(stReply.Data)
+	var statusOut struct {
+		ImageFilterModel string `json:"imageFilterModel"`
+		CopywritingModel string `json:"copywritingModel"`
+		PromptGenModel   string `json:"promptGenModel"`
+		ImageModel       string `json:"imageModel"`
+	}
+	_ = json.Unmarshal(stBytes, &statusOut)
+	if statusOut.ImageFilterModel != "glm-5.3-flash" ||
+		statusOut.CopywritingModel != "claude-fable-5-2" ||
+		statusOut.PromptGenModel != "gemini-4-neon" ||
+		statusOut.ImageModel != "gpt-image-2.6-sunburst" {
+		t.Fatalf("ai-status 返回槽位不符合预期: %+v", statusOut)
+	}
+
+	// 5. 验证异款拆分并发调用（前端故意传入被忽略的 model 字段）
+	mu.Lock()
+	recordedModels = nil
+	mu.Unlock()
+	draftRec, draftReply := callAs(t, srv.handleJdGraphicAiAssist, lead, http.MethodPost, "/api/jd/graphic/ai-assist", map[string]any{
+		"mode":         "draft_copy",
+		"skuPoolId":    skuID,
+		"slotIndex":    1,
+		"directionTag": "通勤降噪",
+		"model":        "ignored-client-model",
+	}, nil)
+	if draftRec.Code != http.StatusOK || !draftReply.Success {
+		t.Fatalf("异款拆分 draft_copy 失败: code=%d msg=%s", draftRec.Code, draftReply.ErrorMessage)
+	}
+	mu.Lock()
+	gotModels := append([]string(nil), recordedModels...)
+	mu.Unlock()
+	if len(gotModels) != 2 {
+		t.Fatalf("文案与提示词模型不同时应发起 2 次并发请求，实际=%v", gotModels)
+	}
+	seenCopy, seenPrompt := false, false
+	for _, m := range gotModels {
+		if m == "claude-fable-5-2" {
+			seenCopy = true
+		}
+		if m == "gemini-4-neon" {
+			seenPrompt = true
+		}
+	}
+	if !seenCopy || !seenPrompt {
+		t.Fatalf("期望分别调用 claude-fable-5-2 与 gemini-4-neon，实际=%v", gotModels)
+	}
+	draftBytes, _ := json.Marshal(draftReply.Data)
+	var draftOut struct {
+		Title            string   `json:"title"`
+		ImagePrompts     []string `json:"imagePrompts"`
+		CopywritingModel string   `json:"copywritingModel"`
+		PromptGenModel   string   `json:"promptGenModel"`
+	}
+	_ = json.Unmarshal(draftBytes, &draftOut)
+	if draftOut.Title == "" || len(draftOut.ImagePrompts) != 2 ||
+		draftOut.CopywritingModel != "claude-fable-5-2" || draftOut.PromptGenModel != "gemini-4-neon" {
+		t.Fatalf("异款拆分合并响应异常: %+v", draftOut)
+	}
+
+	// 6. 验证设成同款模型时自动合并为单次请求
+	_, _ = callAs(t, srv.handleUpdateAiProject, admin, http.MethodPut, "/api/datacenter/projects/jd_graphic", map[string]any{
+		"aiEnabled":      true,
+		"aiCapabilities": []string{"multimodal", "image", "skill_agent", "ai_databank"},
+		"aiConfig": map[string]any{
+			"chatModel":        "claude-fable-5-2",
+			"imageFilterModel": "glm-5.3-flash",
+			"copywritingModel": "claude-fable-5-2",
+			"promptGenModel":   "claude-fable-5-2",
+			"imageModel":       "gpt-image-2.6-sunburst",
+		},
+	}, map[string]string{"projectKey": "jd_graphic"})
+
+	mu.Lock()
+	recordedModels = nil
+	mu.Unlock()
+	mergedRec, mergedReply := callAs(t, srv.handleJdGraphicAiAssist, lead, http.MethodPost, "/api/jd/graphic/ai-assist", map[string]any{
+		"mode":         "draft_copy",
+		"skuPoolId":    skuID,
+		"slotIndex":    1,
+		"directionTag": "通勤降噪",
+	}, nil)
+	if mergedRec.Code != http.StatusOK || !mergedReply.Success {
+		t.Fatalf("同款合并 draft_copy 失败: code=%d msg=%s", mergedRec.Code, mergedReply.ErrorMessage)
+	}
+	mu.Lock()
+	mergedCalls := append([]string(nil), recordedModels...)
+	mu.Unlock()
+	if len(mergedCalls) != 1 || mergedCalls[0] != "claude-fable-5-2" {
+		t.Fatalf("同款模型应自动合并为 1 次请求(claude-fable-5-2)，实际=%v", mergedCalls)
+	}
+
+	// 7. 验证视觉选图强制忽略客户端传入 model，严格使用后台锁定的 imageFilterModel
+	mu.Lock()
+	recordedModels = nil
+	mu.Unlock()
+	fltRec, fltReply := callAs(t, srv.handleFilterJdSkuImages, lead, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/filter-images", skuID), map[string]any{
+		"mode":  "ai",
+		"model": "ignored-client-model",
+	}, map[string]string{"id": fmt.Sprintf("%d", skuID)})
+	if fltRec.Code != http.StatusOK || !fltReply.Success {
+		t.Fatalf("视觉选图锁定校验失败: code=%d msg=%s", fltRec.Code, fltReply.ErrorMessage)
+	}
+	mu.Lock()
+	fltCalls := append([]string(nil), recordedModels...)
+	mu.Unlock()
+	if len(fltCalls) != 1 || fltCalls[0] != "glm-5.3-flash" {
+		t.Fatalf("视觉选图应强制锁定后台配置的 glm-5.3-flash，实际=%v", fltCalls)
+	}
+}
+
+func TestJdSkuCumulative10AttemptsAbandonAndWorkplaceSync(t *testing.T) {
+	origBase, origExtra, origMax := jdCollectRetryBaseDelay, jdCollectRateLimitExtraDelay, jdCollectRetryMaxDelay
+	jdCollectRetryBaseDelay = 10 * time.Millisecond
+	jdCollectRateLimitExtraDelay = 15 * time.Millisecond
+	jdCollectRetryMaxDelay = 30 * time.Millisecond
+	defer func() {
+		jdCollectRetryBaseDelay = origBase
+		jdCollectRateLimitExtraDelay = origExtra
+		jdCollectRetryMaxDelay = origMax
+	}()
+
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	collector := &flakyRetryCollector{}
+	srv.SetYuntuHook(collector)
+	if err := st.SaveJdWanbangConfig(store.JdWanbangConfig{
+		APIKey:    "test-key",
+		APISecret: "test-secret",
+		UpdatedBy: "tester",
+	}); err != nil {
+		t.Fatalf("保存测试万邦配置失败: %v", err)
+	}
+
+	_, _, err := st.UpsertJdSkuPoolBatch(lead.OrgID, "测试机构", lead.ID, lead.Username, []model.JdSkuPoolItem{
+		{SkuID: "100009990002", SkuName: "累计10次放弃测试商品", CatL1: "运动户外", CatL2: "户外装备", CatL3: "户外照明", MaxCount: 2, AssignDate: "2026-12-01"},
+	})
+	if err != nil {
+		t.Fatalf("写入测试 SKU 失败: %v", err)
+	}
+	items, err := st.ListJdSkuPoolScoped(lead.OrgID, "", "", "", "", "", "", "", "", 0)
+	if err != nil || len(items) != 1 {
+		t.Fatalf("查询初始 SKU 失败: len=%d err=%v", len(items), err)
+	}
+	targetID := items[0].ID
+
+	waitJob := func() jdCollectJobStatus {
+		deadline := time.Now().Add(25 * time.Second)
+		for time.Now().Before(deadline) {
+			rec, rep := callAs(t, srv.handleGetJdCollectJob, lead, http.MethodGet, "/api/jd/graphic/skus/collect-job", nil, nil)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("查询采集任务状态失败: %d", rec.Code)
+			}
+			var stResp jdCollectJobStatus
+			b, _ := json.Marshal(rep.Data)
+			_ = json.Unmarshal(b, &stResp)
+			if !stResp.Running {
+				return stResp
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+		t.Fatal("等待批量采集任务结束超时")
+		return jdCollectJobStatus{}
+	}
+
+	// 1. 第 1 批设置 maxAttempts=4：失败 4 次后应保持 pending，不提前放弃
+	r1, rep1 := callAs(t, srv.handleStartJdCollectJob, lead, http.MethodPost, "/api/jd/graphic/skus/collect-job", map[string]any{
+		"ids":         []int64{targetID},
+		"concurrency": 1,
+		"maxAttempts": 4,
+	}, nil)
+	if r1.Code != http.StatusOK {
+		t.Fatalf("第 1 批采集启动失败: %d %s", r1.Code, rep1.ErrorMessage)
+	}
+	_ = waitJob()
+
+	collector.mu.Lock()
+	aAfterFirst := collector.attempts["100009990002"]
+	collector.mu.Unlock()
+	if aAfterFirst != 4 {
+		t.Fatalf("第 1 批尝试次数应为 4，实际=%d", aAfterFirst)
+	}
+	midItem, _ := st.GetJdSkuPoolItem(targetID)
+	if midItem == nil || midItem.CollectStatus != "pending" || midItem.CollectAttempts != 4 {
+		t.Fatalf("未满 10 次不应提前放弃，实际状态=%+v", midItem)
+	}
+
+	// 2. 第 2 批设置 maxAttempts=10：仅再尝试 6 次（累计 10 次）即触发永久放弃并移出待采池
+	r2, rep2 := callAs(t, srv.handleStartJdCollectJob, lead, http.MethodPost, "/api/jd/graphic/skus/collect-job", map[string]any{
+		"ids":         []int64{targetID},
+		"concurrency": 1,
+		"maxAttempts": 10,
+	}, nil)
+	if r2.Code != http.StatusOK {
+		t.Fatalf("第 2 批采集启动失败: %d %s", r2.Code, rep2.ErrorMessage)
+	}
+	_ = waitJob()
+
+	collector.mu.Lock()
+	aTotal := collector.attempts["100009990002"]
+	collector.mu.Unlock()
+	if aTotal != 10 {
+		t.Fatalf("两批累计尝试次数应严格等于 10（第 2 批仅再试 6 次），实际=%d", aTotal)
+	}
+	finalItem, _ := st.GetJdSkuPoolItem(targetID)
+	if finalItem == nil || finalItem.CollectStatus != "failed" || finalItem.CollectAttempts != 10 {
+		t.Fatalf("累计 10 次后应标为 failed 且记录次数=10，实际=%+v", finalItem)
+	}
+
+	// 3. 放弃后从任务池列表中消失，且 summary 同步为 pendingCollectSkus=0、failedCollectSkus=1
+	listRec, listRep := callAs(t, srv.handleListJdSkus, lead, http.MethodGet, "/api/jd/graphic/skus", nil, nil)
+	if listRec.Code != http.StatusOK {
+		t.Fatalf("查询列表失败: %d", listRec.Code)
+	}
+	var listOut struct {
+		Items   []model.JdSkuPoolItem `json:"items"`
+		Summary struct {
+			PendingCollectSkus int `json:"pendingCollectSkus"`
+			FailedCollectSkus  int `json:"failedCollectSkus"`
+		} `json:"summary"`
+	}
+	lb, _ := json.Marshal(listRep.Data)
+	_ = json.Unmarshal(lb, &listOut)
+	if len(listOut.Items) != 0 || listOut.Summary.PendingCollectSkus != 0 || listOut.Summary.FailedCollectSkus != 1 {
+		t.Fatalf("放弃后列表应隐藏且统计应同步，实际=%+v", listOut)
+	}
+
+	// 4. 再次显式传入其 ID 发起批量采集或单条采集均被拒绝/跳过
+	r3, _ := callAs(t, srv.handleStartJdCollectJob, lead, http.MethodPost, "/api/jd/graphic/skus/collect-job", map[string]any{
+		"ids": []int64{targetID},
+	}, nil)
+	if r3.Code != http.StatusBadRequest {
+		t.Fatalf("已放弃 SKU 再次批量采集应被拒绝(400)，实际=%d", r3.Code)
+	}
+	rSingle, _ := callAs(t, srv.handleCollectJdSku, lead, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/collect", targetID), map[string]any{}, map[string]string{"id": fmt.Sprintf("%d", targetID)})
+	if rSingle.Code != http.StatusBadRequest {
+		t.Fatalf("已放弃 SKU 单条采集应被拒绝(400)，实际=%d", rSingle.Code)
+	}
+
+	// 5. 工作台汇总、每日看板、放弃明细列表及操作日志全链路同步
+	wpStats, wErr := st.GetWorkplaceBusinessStats()
+	if wErr != nil || wpStats.JdGraphicSkuFailed != 1 || wpStats.JdGraphicSkuPending != 0 {
+		t.Fatalf("工作台总览同步异常: err=%v stats=%+v", wErr, wpStats)
+	}
+	board, bErr := st.GetBizDashboardAnalytics("jd_graphic", lead.OrgID)
+	if bErr != nil || board.SkuPoolFailed != 1 || board.SkuPoolPending != 0 || len(board.SkuAbandonedItems) != 1 || board.SkuAbandonedItems[0].CollectAttempts != 10 {
+		t.Fatalf("业务看板同步放弃记录异常: err=%v board=%+v", bErr, board)
+	}
+	logs, _, lErr := st.ListBizLogs("jd_graphic", 0, "", "", 1, 20)
+	if lErr != nil {
+		t.Fatalf("查询操作日志失败: %v", lErr)
+	}
+	foundAbandonLog := false
+	for _, lg := range logs {
+		if lg.ActionType == "商详采集超限放弃" && strings.Contains(lg.Detail, "100009990002") {
+			foundAbandonLog = true
+			break
+		}
+	}
+	if !foundAbandonLog {
+		t.Fatalf("未记录「商详采集超限放弃」操作日志，logs=%+v", logs)
+	}
+}
+
+func TestJdProxyTransportBypassAndTimeouts(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://127.0.0.1:57777")
+	t.Setenv("HTTPS_PROXY", "http://127.0.0.1:57777")
+
+	tr := newJdHTTPTransport()
+	if tr.MaxIdleConns != 256 || tr.MaxIdleConnsPerHost != 64 {
+		t.Fatalf("连接池配置不符合预期: MaxIdleConns=%d MaxIdleConnsPerHost=%d", tr.MaxIdleConns, tr.MaxIdleConnsPerHost)
+	}
+	if tr.TLSHandshakeTimeout != 10*time.Second || tr.ResponseHeaderTimeout != 18*time.Second {
+		t.Fatalf("超时配置不符合预期: TLS=%v RespHeader=%v", tr.TLSHandshakeTimeout, tr.ResponseHeaderTimeout)
+	}
+	if tr.ForceAttemptHTTP2 || tr.TLSNextProto == nil || len(tr.TLSNextProto) != 0 ||
+		tr.TLSClientConfig == nil || len(tr.TLSClientConfig.NextProtos) != 1 || tr.TLSClientConfig.NextProtos[0] != "http/1.1" {
+		t.Fatalf("应强制纯 HTTP/1.1 多连接并发以防单条 HTTP/2 队头阻塞: ForceH2=%v TLSNextProto=%v TLSConfig=%+v",
+			tr.ForceAttemptHTTP2, tr.TLSNextProto, tr.TLSClientConfig)
+	}
+
+	bypassURLs := []string{
+		"https://360buyimg.com/a.jpg",
+		"https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/1/2/3/a.jpg",
+		"https://jd.com/index.html",
+		"https://item.jd.com/100007751145.html",
+		"https://img.alicdn.com/a.png",
+		"https://g.tbcdn.cn/a.png",
+		"https://sns-img-qc.xhscdn.com/a.jpg",
+		"https://p3.byteimg.com/a.jpg",
+		"http://localhost:8080/api/health",
+		"http://127.0.0.1:8080/api/health",
+		"http://[::1]:8080/api/health",
+	}
+	for _, raw := range bypassURLs {
+		req, err := http.NewRequest(http.MethodGet, raw, nil)
+		if err != nil {
+			t.Fatalf("构造请求失败 %s: %v", raw, err)
+		}
+		proxyURL, pErr := tr.Proxy(req)
+		if pErr != nil || proxyURL != nil {
+			t.Fatalf("国内 CDN 或本机回环地址应强制直连绕过系统代理 (%s)，实际 proxy=%v err=%v", raw, proxyURL, pErr)
+		}
+	}
+
+	extReq, _ := http.NewRequest(http.MethodGet, "https://api.openai.com/v1/models", nil)
+	extProxy, extErr := tr.Proxy(extReq)
+	if extErr != nil || extProxy == nil || extProxy.String() != "http://127.0.0.1:57777" {
+		t.Fatalf("非直连列表外部域名应回退系统代理，实际 proxy=%v err=%v", extProxy, extErr)
+	}
+}
+
+func TestJdProxyImageThumbAndFallback(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+	img800 := makeSolid800JPEG(t)
+	img360 := makePatternJPEG(t, "thumb_360")
+
+	origLookup := ssrfLookupIPFunc
+	ssrfLookupIPFunc = func(host string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("111.13.100.1")}, nil
+	}
+	ssrfDNSCacheMu.Lock()
+	delete(ssrfDNSCache, "img10.360buyimg.com|false")
+	ssrfDNSCacheMu.Unlock()
+	defer func() {
+		ssrfLookupIPFunc = origLookup
+		ssrfDNSCacheMu.Lock()
+		delete(ssrfDNSCache, "img10.360buyimg.com|false")
+		ssrfDNSCacheMu.Unlock()
+	}()
+
+	origProxyTransport := jdImageHTTPClient.Transport
+	defer func() {
+		jdImageHTTPClient.Transport = origProxyTransport
+	}()
+
+	var mu sync.Mutex
+	var requestedURLs []string
+	var mode string
+	jdImageHTTPClient.Transport = mockRoundTripFunc(func(req *http.Request) (*http.Response, error) {
+		u := req.URL.String()
+		mu.Lock()
+		requestedURLs = append(requestedURLs, u)
+		curMode := mode
+		mu.Unlock()
+
+		if curMode == "thumb_ok" && strings.Contains(u, "/s360x360_jfs/") {
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+				Body:       io.NopCloser(bytes.NewReader(img360)),
+			}, nil
+		}
+		if curMode == "thumb_404_fallback" && strings.Contains(u, "/s360x360_jfs/") {
+			return &http.Response{
+				StatusCode: http.StatusNotFound,
+				Header:     http.Header{"Content-Type": []string{"text/plain"}},
+				Body:       io.NopCloser(strings.NewReader("not found")),
+			}, nil
+		}
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"image/jpeg"}},
+			Body:       io.NopCloser(bytes.NewReader(img800)),
+		}, nil
+	})
+
+	// 1. thumb=1 时优先请求 s360x360 缩略图并直接返回
+	target1 := "https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/100/200/thumb_ok.jpg"
+	mu.Lock()
+	mode = "thumb_ok"
+	requestedURLs = nil
+	mu.Unlock()
+
+	req1 := httptest.NewRequest(http.MethodGet, "/api/jd/proxy-image?url="+target1+"&thumb=1", nil).WithContext(contextWithUserForTest(lead))
+	rec1 := httptest.NewRecorder()
+	srv.handleJdProxyImage(rec1, req1)
+	if rec1.Code != http.StatusOK || !bytes.Equal(rec1.Body.Bytes(), img360) {
+		t.Fatalf("thumb=1 应优先返回 360 缩略图: code=%d len=%d", rec1.Code, rec1.Body.Len())
+	}
+	if len(requestedURLs) != 1 || !strings.Contains(requestedURLs[0], "/s360x360_jfs/") {
+		t.Fatalf("thumb=1 成功时应仅请求 1 次 s360x360_jfs，实际=%v", requestedURLs)
+	}
+
+	// 2. thumb=1 若 360 缩略图返回 404，立即无缝回退原始 s800x800 URL
+	target2 := "https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/100/201/thumb_fallback.jpg"
+	mu.Lock()
+	mode = "thumb_404_fallback"
+	requestedURLs = nil
+	mu.Unlock()
+
+	req2 := httptest.NewRequest(http.MethodGet, "/api/jd/proxy-image?url="+target2+"&thumb=1", nil).WithContext(contextWithUserForTest(lead))
+	rec2 := httptest.NewRecorder()
+	srv.handleJdProxyImage(rec2, req2)
+	if rec2.Code != http.StatusOK || !bytes.Equal(rec2.Body.Bytes(), img800) {
+		t.Fatalf("缩略图 404 后应无缝回退返回 800 原图: code=%d len=%d", rec2.Code, rec2.Body.Len())
+	}
+	if len(requestedURLs) != 2 || !strings.Contains(requestedURLs[0], "/s360x360_jfs/") || !strings.Contains(requestedURLs[1], "/s800x800_jfs/") {
+		t.Fatalf("期望先请求 s360x360_jfs 再回退 s800x800_jfs，实际=%v", requestedURLs)
+	}
+
+	// 3. 未传 thumb=1 时直接请求原始 s800x800 URL
+	mu.Lock()
+	mode = "thumb_ok"
+	requestedURLs = nil
+	mu.Unlock()
+	req3 := httptest.NewRequest(http.MethodGet, "/api/jd/proxy-image?url="+target1, nil).WithContext(contextWithUserForTest(lead))
+	rec3 := httptest.NewRecorder()
+	srv.handleJdProxyImage(rec3, req3)
+	if rec3.Code != http.StatusOK || !bytes.Equal(rec3.Body.Bytes(), img800) {
+		t.Fatalf("未传 thumb=1 时应返回原图: code=%d", rec3.Code)
+	}
+	if len(requestedURLs) != 1 || !strings.Contains(requestedURLs[0], "/s800x800_jfs/") {
+		t.Fatalf("未传 thumb=1 时应直接请求 s800x800_jfs，实际=%v", requestedURLs)
+	}
+}
+
+func TestJdValidateSafeExternalEndpointDNSCache(t *testing.T) {
+	origLookup := ssrfLookupIPFunc
+	defer func() {
+		ssrfLookupIPFunc = origLookup
+	}()
+
+	const testHost = "cdn-cache-test.360buyimg.com"
+	const blockedHost = "evil-private-dns.example.com"
+	ssrfDNSCacheMu.Lock()
+	delete(ssrfDNSCache, testHost+"|false")
+	delete(ssrfDNSCache, blockedHost+"|false")
+	ssrfDNSCacheMu.Unlock()
+	defer func() {
+		ssrfDNSCacheMu.Lock()
+		delete(ssrfDNSCache, testHost+"|false")
+		delete(ssrfDNSCache, blockedHost+"|false")
+		ssrfDNSCacheMu.Unlock()
+	}()
+
+	var lookups atomic.Int32
+	ssrfLookupIPFunc = func(host string) ([]net.IP, error) {
+		lookups.Add(1)
+		if host == blockedHost {
+			return []net.IP{net.ParseIP("10.0.0.5")}, nil
+		}
+		time.Sleep(15 * time.Millisecond)
+		return []net.IP{net.ParseIP("111.13.100.1")}, nil
+	}
+
+	var wg sync.WaitGroup
+	errs := make(chan error, 30)
+	for i := 0; i < 30; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			if err := ValidateSafeExternalEndpoint(fmt.Sprintf("https://%s/img_%d.jpg", testHost, idx), false); err != nil {
+				errs <- err
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("并发 SSRF 校验不应报错: %v", err)
+	}
+	if got := lookups.Load(); got != 1 {
+		t.Fatalf("30 次并发同域名校验应只触发 1 次 DNS Lookup，实际=%d", got)
+	}
+
+	// 命中缓存后的后续调用不应再次触发 DNS 查询
+	if err := ValidateSafeExternalEndpoint("https://"+testHost+"/another.jpg", false); err != nil {
+		t.Fatalf("缓存命中调用失败: %v", err)
+	}
+	if got := lookups.Load(); got != 1 {
+		t.Fatalf("缓存期内不应再次触发 DNS Lookup，实际=%d", got)
+	}
+
+	// 内网解析域名仍应被拦截且绝不写入正缓存
+	if err := ValidateSafeExternalEndpoint("https://"+blockedHost+"/x.jpg", false); err == nil {
+		t.Fatalf("解析到内网 IP 的域名应被 SSRF 拦截")
+	}
+	if err := ValidateSafeExternalEndpoint("https://"+blockedHost+"/x.jpg", false); err == nil {
+		t.Fatalf("被拦截域名不应被正缓存，第二次也必须拦截")
+	}
+}
+
+func TestHostGatewayMediaReadRateLimit(t *testing.T) {
+	srv, _ := newWorkOrderTestServer(t)
+	h := srv.Handler()
+
+	// 1. 连续 600 次静态媒体读取（proxy-image / files / sku-files）不应触发 480/min 的 429 限流
+	for i := 0; i < 600; i++ {
+		path := "/api/jd/proxy-image?url=https%3A%2F%2Fimg10.360buyimg.com%2Fa.jpg"
+		if i%3 == 1 {
+			path = "/api/jd/files/1/demo.jpg"
+		} else if i%3 == 2 {
+			path = "/api/jd/graphic/sku-files/1/ref.jpg"
+		}
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.RemoteAddr = "198.51.100.77:12345"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("第 %d 次只读静态媒体请求不应触发 429 限流 (%s)", i+1, path)
+		}
+	}
+
+	// 2. 上述 600 次媒体读取不应消耗普通 API 480/min 限流额度
+	for i := 0; i < 480; i++ {
+		req := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+		req.RemoteAddr = "198.51.100.77:12345"
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code == http.StatusTooManyRequests {
+			t.Fatalf("普通 API 第 %d 次请求不应提前触发 429", i+1)
+		}
+	}
+	req481 := httptest.NewRequest(http.MethodGet, "/api/health", nil)
+	req481.RemoteAddr = "198.51.100.77:12345"
+	rec481 := httptest.NewRecorder()
+	h.ServeHTTP(rec481, req481)
+	if rec481.Code != http.StatusTooManyRequests {
+		t.Fatalf("普通 API 第 481 次请求应触发 429，实际=%d", rec481.Code)
 	}
 }

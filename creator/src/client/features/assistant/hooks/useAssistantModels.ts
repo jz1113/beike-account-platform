@@ -6,6 +6,7 @@ import { upstreamModelId } from '@shared/domain/models/workflowModels';
 import { canonicalModelId, DEFAULT_MULTIMODAL_MODEL_ID } from '@shared/domain/models/modelCatalog';
 import { API_PROVIDERS_STORAGE_KEY, API_REMOVED_PROVIDERS_KEY, MODALITY_STORAGE_KEY_PREFIX, modalityPickerSelections, upstreamModalityModelId } from '@client/shared/models/modalityPreferences';
 import { isMultimodalModelAvailable } from '@shared/domain/models/modelAvailability';
+import { isPlatformEnterpriseMode } from '@client/shared/models/platformCatalog';
 import { isPlatformCloudRoute } from '@shared/domain/models/platformRelayCatalog';
 
 interface UseAssistantModelsOptions {
@@ -57,7 +58,7 @@ export function useAssistantModels({
         const cleanSaved = upstreamModelId(savedAssistantModel).toLowerCase().trim();
         const canonicalSaved = canonicalModelId(cleanSaved).toLowerCase();
         const matched = modelsList.find(m => m.id === savedAssistantModel) || modelsList.find((m) => {
-          if (isPlatformCloudRoute(m.id) !== isPlatformCloudRoute(savedAssistantModel)) {
+          if (!isPlatformEnterpriseMode() && isPlatformCloudRoute(m.id) !== isPlatformCloudRoute(savedAssistantModel)) {
             return false;
           }
           const identity = m.modelId || m.id;

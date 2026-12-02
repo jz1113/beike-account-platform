@@ -600,7 +600,10 @@ CREATE TABLE IF NOT EXISTS jd_sku_pool (
 	props_json TEXT NOT NULL DEFAULT '{}',
 	sku_specs_json TEXT NOT NULL DEFAULT '{}',
 	directions_json TEXT NOT NULL DEFAULT '[]',
+	image_filter_json TEXT NOT NULL DEFAULT '{}',
+	multiview_json TEXT NOT NULL DEFAULT '{}',
 	collect_status TEXT NOT NULL DEFAULT 'pending',
+	collect_attempts BIGINT NOT NULL DEFAULT 0,
 	collect_source TEXT NOT NULL DEFAULT '',
 	collect_error TEXT NOT NULL DEFAULT '',
 	collected_at BIGINT NOT NULL DEFAULT 0,
@@ -614,6 +617,10 @@ CREATE TABLE IF NOT EXISTS jd_sku_pool (
 );
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS assign_date TEXT NOT NULL DEFAULT '';
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS source_sheet TEXT NOT NULL DEFAULT '';
+ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS image_filter_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS multiview_json TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS collect_attempts BIGINT NOT NULL DEFAULT 0;
+UPDATE jd_sku_pool SET collect_attempts = 10 WHERE collect_status = 'failed' AND collect_attempts < 10;
 CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(org_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC);
 

@@ -17,8 +17,14 @@ import (
 // ResolveProtocol 根据站点配置和 BaseURL 自动推断底层通信协议
 func ResolveProtocol(site model.AiProviderSite) string {
 	mode := strings.ToLower(strings.TrimSpace(site.ProtocolMode))
+	if mode == "minimax-h3-selfhost" {
+		return "minimax_h3"
+	}
 	if mode != "" && mode != "auto" {
 		return mode
+	}
+	if IsMiniMaxH3SelfHostBase(site.BaseURL) {
+		return "minimax_h3"
 	}
 	u, err := url.Parse(strings.TrimSpace(site.BaseURL))
 	if err != nil {
@@ -120,23 +126,35 @@ func siteSupportsExplicitModel(site model.AiProviderSite, canonical string, alia
 
 // MatchSitesForModel 按优先级返回可用于调用目标模型的所有启用站点（已含 Key）
 func MatchSitesForModel(sites []model.AiProviderSite, canonical string, aliases []string, preferredSiteID int64) []model.AiProviderSite {
-	if preferredSiteID > 0 {
-		for _, s := range sites {
-			if s.ID == preferredSiteID && s.Enabled && strings.TrimSpace(s.APIKey) != "" {
-				return []model.AiProviderSite{s}
-			}
-		}
-	}
+	return MatchSitesForModelWithPrefs(sites, canonical, aliases, preferredSiteID, nil)
+}
 
+// MatchSitesForModelWithPrefs 按请求指定站点、健康状态与模型级优先渠道顺位返回候选站点列表（保留后续站点作故障回退）
+func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string, aliases []string, reqPreferredSiteID int64, modelPreferredSiteIDs []int64) []model.AiProviderSite {
 	family := VideoFamily(canonical)
 	var exactMatched []model.AiProviderSite
 	var wildcardMatched []model.AiProviderSite
+	var explicitSite *model.AiProviderSite
 
 	for _, s := range sites {
-		if !s.Enabled || strings.TrimSpace(s.APIKey) == "" {
+		if !s.Enabled {
 			continue
 		}
 		proto := ResolveProtocol(s)
+		hasCred := strings.TrimSpace(s.APIKey) != "" || proto == "minimax_h3"
+		if reqPreferredSiteID > 0 && s.ID == reqPreferredSiteID && hasCred {
+			copied := s
+			explicitSite = &copied
+		}
+		if proto == "minimax_h3" {
+			if strings.EqualFold(strings.TrimSpace(canonical), "minimax-h3-image") && (siteSupportsExplicitModel(s, canonical, aliases) || len(s.SupportedModels) == 0) {
+				exactMatched = append(exactMatched, s)
+			}
+			continue
+		}
+		if strings.TrimSpace(s.APIKey) == "" {
+			continue
+		}
 		// Sand AI 专属站点仅服务 magi-2
 		if proto == "sandai_cn" {
 			if family == "sandai" {
@@ -164,7 +182,93 @@ func MatchSitesForModel(sites []model.AiProviderSite, canonical string, aliases 
 			wildcardMatched = append(wildcardMatched, s)
 		}
 	}
-	return append(exactMatched, wildcardMatched...)
+
+	type rankedSite struct {
+		site      model.AiProviderSite
+		exact     bool
+		healthy   bool
+		prefIndex int
+	}
+	prefRank := make(map[int64]int, len(modelPreferredSiteIDs))
+	for idx, id := range modelPreferredSiteIDs {
+		if id > 0 {
+			if _, exists := prefRank[id]; !exists {
+				prefRank[id] = idx
+			}
+		}
+	}
+
+	combined := make([]rankedSite, 0, len(exactMatched)+len(wildcardMatched)+1)
+	seenID := make(map[int64]bool, len(exactMatched)+len(wildcardMatched)+1)
+	addCandidate := func(s model.AiProviderSite, exact bool) {
+		if seenID[s.ID] {
+			return
+		}
+		seenID[s.ID] = true
+		idx, hasPref := prefRank[s.ID]
+		if !hasPref {
+			idx = len(modelPreferredSiteIDs) + 1000
+		}
+		combined = append(combined, rankedSite{
+			site:      s,
+			exact:     exact,
+			healthy:   !strings.EqualFold(strings.TrimSpace(s.LastCheckStatus), "error"),
+			prefIndex: idx,
+		})
+	}
+	if explicitSite != nil {
+		addCandidate(*explicitSite, true)
+	}
+	for _, s := range exactMatched {
+		addCandidate(s, true)
+	}
+	for _, s := range wildcardMatched {
+		addCandidate(s, false)
+	}
+
+	slices.SortStableFunc(combined, func(a, b rankedSite) int {
+		if reqPreferredSiteID > 0 {
+			aReq := a.site.ID == reqPreferredSiteID
+			bReq := b.site.ID == reqPreferredSiteID
+			if aReq != bReq {
+				if aReq {
+					return -1
+				}
+				return 1
+			}
+		}
+		if a.healthy != b.healthy {
+			if a.healthy {
+				return -1
+			}
+			return 1
+		}
+		if a.prefIndex != b.prefIndex {
+			if a.prefIndex < b.prefIndex {
+				return -1
+			}
+			return 1
+		}
+		if a.exact != b.exact {
+			if a.exact {
+				return -1
+			}
+			return 1
+		}
+		if a.site.Priority != b.site.Priority {
+			if a.site.Priority > b.site.Priority {
+				return -1
+			}
+			return 1
+		}
+		return 0
+	})
+
+	out := make([]model.AiProviderSite, len(combined))
+	for i, item := range combined {
+		out[i] = item.site
+	}
+	return out
 }
 
 // ProbeSite 探测站点连通性并尝试拉取上游可用模型列表（不产生任何计费）
@@ -172,10 +276,13 @@ func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, m
 	if strings.TrimSpace(site.BaseURL) == "" {
 		return "error", "站点 Base URL 为空", nil
 	}
+	proto := ResolveProtocol(site)
+	if proto == "minimax_h3" {
+		return ProbeMiniMaxH3Site(ctx, site.BaseURL, site.APIKey)
+	}
 	if strings.TrimSpace(site.APIKey) == "" {
 		return "error", "尚未填写 API Key", nil
 	}
-	proto := ResolveProtocol(site)
 	client := &http.Client{Timeout: 12 * time.Second}
 	root := normalizeRootURL(site.BaseURL)
 

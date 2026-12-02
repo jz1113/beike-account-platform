@@ -6,6 +6,7 @@ import {
   type CustomPickerChannel,
   type PlatformPickerChannel,
 } from '@shared/domain/models/platformRelayCatalog';
+import { isPlatformEnterpriseMode } from './platformCatalog';
 import { readStoredApiProviders } from "./modalityStorage";
 import type { StoredApiProviderCredentials } from "./modalityStorage";
 
@@ -22,7 +23,7 @@ export type PickerChannelName = PlatformPickerChannel | CustomPickerChannel;
 export type PickerChannelModality = 'chat' | 'image' | 'video' | 'audio';
 
 export function pickerChannelsForModality(): readonly PickerChannelName[] {
-  return PICKER_SOURCE_CHANNELS;
+  return isPlatformEnterpriseMode() ? [PLATFORM_PICKER_CHANNEL] : PICKER_SOURCE_CHANNELS;
 }
 
 export function extractNormalizedHost(urlOrHost?: string): string {

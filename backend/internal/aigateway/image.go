@@ -19,21 +19,26 @@ import (
 )
 
 type ImageInvokeRequest struct {
-	Model        string   `json:"model"`
-	Prompt       string   `json:"prompt"`
-	AspectRatio  string   `json:"aspectRatio"`
-	Resolution   string   `json:"resolution"`
-	Size         string   `json:"size"`
-	Quality      string   `json:"quality"`
-	Refs         []string `json:"refs"`
-	Async        *bool    `json:"async"`
-	SiteID       int64    `json:"siteId"`
-	ScopeType    string   `json:"scopeType"`
-	ProjectKey   string   `json:"projectKey"`
-	DisablePE    bool     `json:"disablePe"`
-	CreatedBy    string   `json:"createdBy"`
-	OwnerSubject string   `json:"-"`
-	ClientIP     string   `json:"clientIp"`
+	Model             string   `json:"model"`
+	Prompt            string   `json:"prompt"`
+	AspectRatio       string   `json:"aspectRatio"`
+	Resolution        string   `json:"resolution"`
+	Size              string   `json:"size"`
+	Quality           string   `json:"quality"`
+	Refs              []string `json:"refs"`
+	Lora              string   `json:"lora"`
+	LoraScale         *float64 `json:"loraScale"`
+	Seed              *int64   `json:"seed"`
+	MinGenerationArea *int     `json:"minGenerationArea"`
+	TaskType          string   `json:"taskType"`
+	Async             *bool    `json:"async"`
+	SiteID            int64    `json:"siteId"`
+	ScopeType         string   `json:"scopeType"`
+	ProjectKey        string   `json:"projectKey"`
+	DisablePE         bool     `json:"disablePe"`
+	CreatedBy         string   `json:"createdBy"`
+	OwnerSubject      string   `json:"-"`
+	ClientIP          string   `json:"clientIp"`
 }
 
 // SubmitImageGeneration 提交绘图任务（支持按项目/请求自定义 1K/2K/4K、尺寸与画质，并开启全局 PE）
@@ -45,15 +50,17 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		return nil, errors.New("请指定绘图模型名称")
 	}
 	var aliases []string
+	var modelPreferredSiteIDs []int64
 	if modelMeta != nil {
 		aliases = modelMeta.Aliases
+		modelPreferredSiteIDs = modelMeta.PreferredSiteIDs
 	}
 
 	sites, err := st.ListAiProviderSites(true)
 	if err != nil {
 		return nil, err
 	}
-	candidates := MatchSitesForModel(sites, canonical, aliases, req.SiteID)
+	candidates := MatchSitesForModelWithPrefs(sites, canonical, aliases, req.SiteID, modelPreferredSiteIDs)
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("未找到支持绘图模型「%s」的已启用站点", canonical)
 	}
@@ -65,6 +72,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 
 	peEnabled := !req.DisablePE
 	if modelMeta != nil && !modelMeta.PEEnabled {
+		peEnabled = false
+	}
+	if strings.TrimSpace(req.Lora) != "" || strings.Contains(req.Prompt, "<Picture") {
 		peEnabled = false
 	}
 	finalPrompt, peMode := EnhanceMediaPrompt(ctx, sites, "image", canonical, req.Prompt, aspect, 0, peEnabled)
@@ -83,6 +93,68 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		proto := ResolveProtocol(site)
 		wireModel := ResolveWireModel(site, canonical)
 		root := normalizeRootURL(site.BaseURL)
+
+		if proto == "minimax_h3" {
+			h3Prompt := strings.TrimSpace(req.Prompt)
+			if len(refs) == 0 && peEnabled && strings.TrimSpace(req.Lora) == "" {
+				h3Prompt = finalPrompt
+			}
+			directURLs, acceptedURL, reqSummary, respSummary, acceptedStatus, h3Err := SubmitMiniMaxH3Image(ctx, st, site, req, h3Prompt, aspect)
+			dur := time.Since(started).Milliseconds()
+			if h3Err != nil {
+				lastErr = fmt.Errorf("[%s] %s", site.Name, h3Err.Error())
+				if respRaw, ok := respSummary["raw"].(string); ok {
+					lastRaw = respRaw
+				}
+				if acceptedStatus >= 400 && acceptedStatus < 500 && !ShouldFallbackRoute(acceptedStatus, nil) {
+					break
+				}
+				continue
+			}
+			reqJSON, _ := json.Marshal(reqSummary)
+			respJSON, _ := json.Marshal(respSummary)
+			task := model.AiTask{
+				TaskID:       taskID,
+				Modality:     "image",
+				ScopeType:    scopeType,
+				ProjectKey:   req.ProjectKey,
+				ModelID:      canonical,
+				WireModel:    wireModel,
+				SiteID:       site.ID,
+				SiteName:     site.Name,
+				SiteBaseURL:  site.BaseURL,
+				SubmitURL:    acceptedURL,
+				Status:       "SUCCEEDED",
+				Progress:     "100%",
+				ResultURLs:   directURLs,
+				PEEnabled:    peEnabled,
+				PEMode:       peMode,
+				RawPrompt:    strings.TrimSpace(req.Prompt),
+				FinalPrompt:  h3Prompt,
+				RequestJSON:  truncateString(string(reqJSON), 4000),
+				RawResponse:  truncateString(string(respJSON), 8000),
+				DurationMs:   dur,
+				CreatedBy:    req.CreatedBy,
+				OwnerSubject: req.OwnerSubject,
+			}
+			if err := saveAcceptedTask(st, task); err != nil {
+				return nil, err
+			}
+			_ = st.InsertPullLog(model.PullLog{
+				Direction:  "outbound",
+				ScopeType:  scopeType,
+				Channel:    "外部模型-" + site.Name,
+				Endpoint:   acceptedURL,
+				ModelName:  canonical,
+				TaskID:     taskID,
+				ClientIP:   req.ClientIP,
+				SignValid:  true,
+				StatusCode: acceptedStatus,
+				Message:    "MiniMax-H3-Image 生图成功",
+				DurationMs: dur,
+			})
+			return &task, nil
+		}
 
 		payload, submitURLs, pollTemplate, useMultipart := buildImageRequestPlan(site, proto, wireModel, canonical, finalPrompt, aspect, req.Resolution, req.Size, req.Quality, refs, peEnabled)
 
@@ -445,7 +517,7 @@ func postMultipartImageEdit(ctx context.Context, endpoint, apiKey string, payloa
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := (&http.Client{Timeout: 120 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 120 * time.Second, Transport: sharedGatewayTransport}).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}

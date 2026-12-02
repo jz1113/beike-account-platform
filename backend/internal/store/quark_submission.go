@@ -450,6 +450,16 @@ func (s *Store) LoadTemplateMatcher(kind string) (func([]string) ([]int, bool), 
 		return nil, err
 	}
 	versions := [][]model.ImportTemplateColumn{defaultTemplateColumns(sp)}
+	if kind == "DISTRIBUTION" {
+		// 兼容夸克客户后台导出的 16 列回执表（第 7 列名为「平台Id」而非「小红书号/抖音号」）。
+		compat := defaultTemplateColumns(sp)
+		for i := range compat {
+			if compat[i].Field == "小红书号/抖音号" {
+				compat[i].Header = "平台Id"
+			}
+		}
+		versions = append(versions, compat)
+	}
 	rows, err := s.db.Query(`SELECT columns_json FROM quark_import_templates WHERE kind = ? ORDER BY version DESC`, kind)
 	if err != nil {
 		return nil, err
@@ -1046,43 +1056,745 @@ func (s *Store) ListGlobalRejectedRows(kind string) ([]model.QuarkSourceRow, err
 	return out, nil
 }
 
-// LookupDedupHit 只读查询单条平台+ID或主页链接是否命中查重库及来源机构
+// QuarkDedupQuery 表示单行只读批量查重的归一化查询键
+type QuarkDedupQuery struct {
+	Platform    string
+	AccountID   string
+	URLPlatform string
+	URLKey      string
+}
+
+// QuarkDedupResult 表示单行只读批量查重的命中结论
+type QuarkDedupResult struct {
+	Hit      bool
+	Detail   string
+	OrgName  string
+	Reporter string
+}
+
+func dedupKindHitLabel(kind, target string) string {
+	if kind == "HISTORY" {
+		return target + "命中历史查重库"
+	}
+	return target + "命中在途/已交付提报库"
+}
+
+func isConcreteQuarkSupplier(orgName, orgKind string, orgID int64) bool {
+	name := strings.TrimSpace(orgName)
+	if name == "" || name == "贝壳" || name == "官方客户授权库" || name == "官方未认领" {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(orgKind), "SUPPLIER") || orgID > 1 || name != ""
+}
+
+func resolveQuarkAuthOrg(orgID int64, orgName, orgKind, supplierName, authSource string) (string, bool) {
+	oName := strings.TrimSpace(orgName)
+	sName := strings.TrimSpace(supplierName)
+	if isConcreteQuarkSupplier(oName, orgKind, orgID) {
+		return oName, true
+	}
+	if isConcreteQuarkSupplier(sName, "", orgID) {
+		return sName, true
+	}
+	if sName == "官方未认领" || strings.EqualFold(strings.TrimSpace(authSource), "CUSTOMER") {
+		return "官方客户授权库", false
+	}
+	if oName != "" {
+		return oName, false
+	}
+	return "", false
+}
+
+func extractBilibiliDedupID(urlPlat, urlKey string) string {
+	if urlPlat != "B站" {
+		return ""
+	}
+	const prefix = "https://space.bilibili.com/"
+	if !strings.HasPrefix(urlKey, prefix) {
+		return ""
+	}
+	uid := strings.TrimSpace(strings.TrimPrefix(urlKey, prefix))
+	if quarknorm.IsNonNegativeInt(uid) {
+		return uid
+	}
+	return ""
+}
+
+// LookupDedupHit 只读查询单条平台+ID或主页链接是否命中查重库/夸克授权库/官方客户授权库及来源机构
 func (s *Store) LookupDedupHit(platform, accountID, urlKey string) (hit bool, detail, orgName string) {
-	if accountID != "" && platform != "" {
-		var srcID int64
-		var kind string
-		err := s.db.QueryRow(`
-			SELECT d.source_row_id, i.kind, COALESCE(o.name, '')
+	res := s.LookupDedupHitsBatch([]QuarkDedupQuery{{
+		Platform:    platform,
+		AccountID:   accountID,
+		URLPlatform: platform,
+		URLKey:      urlKey,
+	}})
+	if len(res) == 0 {
+		return false, "未重复", ""
+	}
+	return res[0].Hit, res[0].Detail, res[0].OrgName
+}
+
+// LookupDedupHitsBatch 批量只读查询多条账号在全库（quark_dedup_keys + quark_accounts + quark_authorizations + quark_auth_library）中的查重命中状态与供应商归属
+func (s *Store) LookupDedupHitsBatch(queries []QuarkDedupQuery) []QuarkDedupResult {
+	results := make([]QuarkDedupResult, len(queries))
+	for i := range results {
+		results[i] = QuarkDedupResult{Detail: "未重复"}
+	}
+	if len(queries) == 0 {
+		return results
+	}
+
+	type dedupHitInfo struct {
+		hit              bool
+		detail           string
+		orgName          string
+		reporter         string
+		concreteSupplier bool
+	}
+
+	mergeHit := func(dst *dedupHitInfo, cand dedupHitInfo, upgradeDetail bool) {
+		if !cand.hit {
+			return
+		}
+		if !dst.hit {
+			*dst = cand
+			return
+		}
+		if !dst.concreteSupplier && cand.concreteSupplier {
+			dst.orgName = cand.orgName
+			dst.concreteSupplier = true
+			if cand.reporter != "" {
+				dst.reporter = cand.reporter
+			}
+			if upgradeDetail && cand.detail != "" {
+				dst.detail = cand.detail
+			}
+			return
+		}
+		if dst.orgName == "" && cand.orgName != "" {
+			dst.orgName = cand.orgName
+		}
+		if dst.reporter == "" && cand.reporter != "" {
+			dst.reporter = cand.reporter
+		}
+	}
+	buildAuthDedupHit := func(target string, orgID int64, orgName, orgKind, supName, authSource, reporter string) dedupHitInfo {
+		resolvedOrg, concrete := resolveQuarkAuthOrg(orgID, orgName, orgKind, supName, authSource)
+		detail := target + "命中夸克授权库"
+		if !concrete && resolvedOrg == "官方客户授权库" {
+			detail = target + "命中官方客户授权库"
+		}
+		return dedupHitInfo{
+			hit:              true,
+			detail:           detail,
+			orgName:          resolvedOrg,
+			reporter:         strings.TrimSpace(reporter),
+			concreteSupplier: concrete,
+		}
+	}
+
+	const batchSize = 400
+	makePlaceholders := func(n int) string {
+		if n <= 0 {
+			return ""
+		}
+		return "?" + strings.Repeat(",?", n-1)
+	}
+
+	// 1. 收集去重后的待查键（B站无账号ID时自动补充提取数字 UID）
+	effectiveIDs := make([]string, len(queries))
+	idKeysByPlat := map[string][]string{}
+	idKeySeen := map[string]struct{}{}
+	urlKeysByPlat := map[string][]string{}
+	urlKeySeen := map[string]struct{}{}
+	allURLKeys := make([]string, 0, len(queries))
+	allURLKeySeen := map[string]struct{}{}
+	untypedURLKeys := make([]string, 0)
+	untypedURLSeen := map[string]struct{}{}
+
+	for i, q := range queries {
+		idKey := strings.ToLower(strings.TrimSpace(q.AccountID))
+		urlPlat := q.URLPlatform
+		if urlPlat == "" {
+			urlPlat = q.Platform
+		}
+		if idKey == "" && q.URLKey != "" {
+			idKey = extractBilibiliDedupID(urlPlat, q.URLKey)
+		}
+		effectiveIDs[i] = idKey
+		idPlat := q.Platform
+		if idPlat == "" {
+			idPlat = urlPlat
+		}
+		if idKey != "" && idPlat != "" {
+			ck := idPlat + "\x00" + idKey
+			if _, ok := idKeySeen[ck]; !ok {
+				idKeySeen[ck] = struct{}{}
+				idKeysByPlat[idPlat] = append(idKeysByPlat[idPlat], idKey)
+			}
+		}
+		if q.URLKey != "" {
+			if _, ok := allURLKeySeen[q.URLKey]; !ok {
+				allURLKeySeen[q.URLKey] = struct{}{}
+				allURLKeys = append(allURLKeys, q.URLKey)
+			}
+			if urlPlat != "" {
+				ck := urlPlat + "\x00" + q.URLKey
+				if _, ok := urlKeySeen[ck]; !ok {
+					urlKeySeen[ck] = struct{}{}
+					urlKeysByPlat[urlPlat] = append(urlKeysByPlat[urlPlat], q.URLKey)
+				}
+			} else if _, ok := untypedURLSeen[q.URLKey]; !ok {
+				untypedURLSeen[q.URLKey] = struct{}{}
+				untypedURLKeys = append(untypedURLKeys, q.URLKey)
+			}
+		}
+	}
+
+	// 2. 第 1 层：批量查 quark_dedup_keys（关联 quark_source_rows + 非驳回 quark_accounts + quark_orgs）
+	dedupIDHits := map[string]dedupHitInfo{}
+	for plat, keys := range idKeysByPlat {
+		for start := 0; start < len(keys); start += batchSize {
+			end := start + batchSize
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, plat)
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+			rows, err := s.db.Query(`
+				SELECT d.key_val, i.kind,
+				       COALESCE(ao.id, sr.org_id, 0),
+				       COALESCE(NULLIF(ao.name, ''), o.name, ''),
+				       COALESCE(NULLIF(ao.kind, ''), o.kind, ''),
+				       COALESCE(NULLIF(a.reporter, ''), sr.reporter, '')
+				FROM quark_dedup_keys d
+				JOIN quark_source_rows sr ON sr.id = d.source_row_id
+				JOIN quark_imports i ON i.id = sr.batch_id
+				LEFT JOIN quark_orgs o ON o.id = sr.org_id
+				LEFT JOIN quark_accounts a ON a.source_row_id = sr.id AND a.status <> 'REJECTED'
+				LEFT JOIN quark_orgs ao ON ao.id = a.org_id
+				WHERE d.platform = ? AND d.kind = 'ID' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var kVal, kind, orgName, orgKind, reporter string
+				var orgID int64
+				if rows.Scan(&kVal, &kind, &orgID, &orgName, &orgKind, &reporter) == nil {
+					ck := plat + "\x00" + kVal
+					cur := dedupIDHits[ck]
+					mergeHit(&cur, dedupHitInfo{
+						hit:              true,
+						detail:           dedupKindHitLabel(kind, "账号ID"),
+						orgName:          strings.TrimSpace(orgName),
+						reporter:         strings.TrimSpace(reporter),
+						concreteSupplier: isConcreteQuarkSupplier(orgName, orgKind, orgID),
+					}, true)
+					dedupIDHits[ck] = cur
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	dedupURLHits := map[string]dedupHitInfo{}
+	for plat, keys := range urlKeysByPlat {
+		for start := 0; start < len(keys); start += batchSize {
+			end := start + batchSize
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, plat)
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+			rows, err := s.db.Query(`
+				SELECT d.key_val, i.kind,
+				       COALESCE(ao.id, sr.org_id, 0),
+				       COALESCE(NULLIF(ao.name, ''), o.name, ''),
+				       COALESCE(NULLIF(ao.kind, ''), o.kind, ''),
+				       COALESCE(NULLIF(a.reporter, ''), sr.reporter, '')
+				FROM quark_dedup_keys d
+				JOIN quark_source_rows sr ON sr.id = d.source_row_id
+				JOIN quark_imports i ON i.id = sr.batch_id
+				LEFT JOIN quark_orgs o ON o.id = sr.org_id
+				LEFT JOIN quark_accounts a ON a.source_row_id = sr.id AND a.status <> 'REJECTED'
+				LEFT JOIN quark_orgs ao ON ao.id = a.org_id
+				WHERE d.platform = ? AND d.kind = 'URL' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var kVal, kind, orgName, orgKind, reporter string
+				var orgID int64
+				if rows.Scan(&kVal, &kind, &orgID, &orgName, &orgKind, &reporter) == nil {
+					ck := plat + "\x00" + kVal
+					cur := dedupURLHits[ck]
+					mergeHit(&cur, dedupHitInfo{
+						hit:              true,
+						detail:           dedupKindHitLabel(kind, "主页链接"),
+						orgName:          strings.TrimSpace(orgName),
+						reporter:         strings.TrimSpace(reporter),
+						concreteSupplier: isConcreteQuarkSupplier(orgName, orgKind, orgID),
+					}, true)
+					dedupURLHits[ck] = cur
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	untypedDedupURLHits := map[string]dedupHitInfo{}
+	for start := 0; start < len(untypedURLKeys); start += batchSize {
+		end := start + batchSize
+		if end > len(untypedURLKeys) {
+			end = len(untypedURLKeys)
+		}
+		chunk := untypedURLKeys[start:end]
+		args := make([]any, 0, len(chunk))
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		rows, err := s.db.Query(`
+			SELECT d.key_val, i.kind,
+			       COALESCE(ao.id, sr.org_id, 0),
+			       COALESCE(NULLIF(ao.name, ''), o.name, ''),
+			       COALESCE(NULLIF(ao.kind, ''), o.kind, ''),
+			       COALESCE(NULLIF(a.reporter, ''), sr.reporter, '')
 			FROM quark_dedup_keys d
 			JOIN quark_source_rows sr ON sr.id = d.source_row_id
 			JOIN quark_imports i ON i.id = sr.batch_id
 			LEFT JOIN quark_orgs o ON o.id = sr.org_id
-			WHERE d.platform = ? AND d.kind = 'ID' AND d.key_val = ? LIMIT 1`, platform, strings.ToLower(accountID)).Scan(&srcID, &kind, &orgName)
-		if err == nil && srcID > 0 {
-			if kind == "HISTORY" {
-				return true, "账号ID命中历史查重库", orgName
+			LEFT JOIN quark_accounts a ON a.source_row_id = sr.id AND a.status <> 'REJECTED'
+			LEFT JOIN quark_orgs ao ON ao.id = a.org_id
+			WHERE d.kind = 'URL' AND d.key_val IN (`+makePlaceholders(len(chunk))+`)`,
+			args...,
+		)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var kVal, kind, orgName, orgKind, reporter string
+			var orgID int64
+			if rows.Scan(&kVal, &kind, &orgID, &orgName, &orgKind, &reporter) == nil {
+				cur := untypedDedupURLHits[kVal]
+				mergeHit(&cur, dedupHitInfo{
+					hit:              true,
+					detail:           dedupKindHitLabel(kind, "主页链接"),
+					orgName:          strings.TrimSpace(orgName),
+					reporter:         strings.TrimSpace(reporter),
+					concreteSupplier: isConcreteQuarkSupplier(orgName, orgKind, orgID),
+				}, true)
+				untypedDedupURLHits[kVal] = cur
 			}
-			return true, "账号ID命中在途/已交付提报库", orgName
+		}
+		rows.Close()
+	}
+
+	// 3. 第 2 层：批量查 quark_accounts（走 idx_qacc_url 索引，补全缺失键或历史库占键后的真实供应商提报记录）
+	accURLHits := map[string]dedupHitInfo{}
+	untypedAccURLHits := map[string]dedupHitInfo{}
+	for start := 0; start < len(allURLKeys); start += batchSize {
+		end := start + batchSize
+		if end > len(allURLKeys) {
+			end = len(allURLKeys)
+		}
+		chunk := allURLKeys[start:end]
+		args := make([]any, 0, len(chunk))
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		rows, err := s.db.Query(`
+			SELECT a.platform, a.url_key, a.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), a.reporter
+			FROM quark_accounts a
+			LEFT JOIN quark_orgs o ON o.id = a.org_id
+			WHERE a.status <> 'REJECTED' AND a.url_key IN (`+makePlaceholders(len(chunk))+`)
+			ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR a.org_id > 1 THEN 0 ELSE 1 END,
+			         CASE WHEN a.status = 'EXPORTED' THEN 0 ELSE 1 END,
+			         a.id DESC`,
+			args...,
+		)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var plat, uKey, orgName, orgKind, reporter string
+			var orgID int64
+			if rows.Scan(&plat, &uKey, &orgID, &orgName, &orgKind, &reporter) == nil && uKey != "" {
+				cand := dedupHitInfo{
+					hit:              true,
+					detail:           "主页链接命中在途/已交付提报库",
+					orgName:          strings.TrimSpace(orgName),
+					reporter:         strings.TrimSpace(reporter),
+					concreteSupplier: isConcreteQuarkSupplier(orgName, orgKind, orgID),
+				}
+				if plat != "" {
+					ck := plat + "\x00" + uKey
+					cur := accURLHits[ck]
+					mergeHit(&cur, cand, true)
+					accURLHits[ck] = cur
+				}
+				curUntyped := untypedAccURLHits[uKey]
+				mergeHit(&curUntyped, cand, true)
+				untypedAccURLHits[uKey] = curUntyped
+			}
+		}
+		rows.Close()
+	}
+
+	// 4. 第 3 层：批量查 quark_authorizations（走 idx_quark_auth_url 索引，补充授权认领供应商归属）
+	authIDHits := map[string]dedupHitInfo{}
+	for plat, keys := range idKeysByPlat {
+		for start := 0; start < len(keys); start += batchSize {
+			end := start + batchSize
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, plat)
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+			rows, err := s.db.Query(`
+				SELECT LOWER(qa.external_id), qa.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), qa.supplier_name, COALESCE(qa.source, ''), qa.reporter
+				FROM quark_authorizations qa
+				LEFT JOIN quark_orgs o ON o.id = qa.org_id
+				WHERE qa.platform = ? AND LOWER(qa.external_id) IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR qa.org_id > 1 THEN 0 ELSE 1 END, qa.id DESC`,
+				args...,
+			)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var extID, orgName, orgKind, supName, authSource, reporter string
+				var orgID int64
+				if rows.Scan(&extID, &orgID, &orgName, &orgKind, &supName, &authSource, &reporter) == nil && extID != "" {
+					ck := plat + "\x00" + extID
+					cur := authIDHits[ck]
+					mergeHit(&cur, buildAuthDedupHit("账号ID", orgID, orgName, orgKind, supName, authSource, reporter), true)
+					authIDHits[ck] = cur
+				}
+			}
+			rows.Close()
 		}
 	}
-	if urlKey != "" {
-		var srcID int64
-		var kind string
-		err := s.db.QueryRow(`
-			SELECT d.source_row_id, i.kind, COALESCE(o.name, '')
-			FROM quark_dedup_keys d
-			JOIN quark_source_rows sr ON sr.id = d.source_row_id
-			JOIN quark_imports i ON i.id = sr.batch_id
-			LEFT JOIN quark_orgs o ON o.id = sr.org_id
-			WHERE d.platform = ? AND d.kind = 'URL' AND d.key_val = ? LIMIT 1`, platform, urlKey).Scan(&srcID, &kind, &orgName)
-		if err == nil && srcID > 0 {
-			if kind == "HISTORY" {
-				return true, "主页链接命中历史查重库", orgName
+
+	authURLHits := map[string]dedupHitInfo{}
+	for plat, keys := range urlKeysByPlat {
+		for start := 0; start < len(keys); start += batchSize {
+			end := start + batchSize
+			if end > len(keys) {
+				end = len(keys)
 			}
-			return true, "主页链接命中在途/已交付提报库", orgName
+			chunk := keys[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, plat)
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+			rows, err := s.db.Query(`
+				SELECT qa.url_key, qa.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), qa.supplier_name, COALESCE(qa.source, ''), qa.reporter
+				FROM quark_authorizations qa
+				LEFT JOIN quark_orgs o ON o.id = qa.org_id
+				WHERE qa.platform = ? AND qa.url_key IN (`+makePlaceholders(len(chunk))+`)
+				ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR qa.org_id > 1 THEN 0 ELSE 1 END, qa.id DESC`,
+				args...,
+			)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var uKey, orgName, orgKind, supName, authSource, reporter string
+				var orgID int64
+				if rows.Scan(&uKey, &orgID, &orgName, &orgKind, &supName, &authSource, &reporter) == nil && uKey != "" {
+					ck := plat + "\x00" + uKey
+					cur := authURLHits[ck]
+					mergeHit(&cur, buildAuthDedupHit("主页链接", orgID, orgName, orgKind, supName, authSource, reporter), true)
+					authURLHits[ck] = cur
+				}
+			}
+			rows.Close()
 		}
 	}
-	return false, "未重复", ""
+
+	untypedAuthURLHits := map[string]dedupHitInfo{}
+	for start := 0; start < len(untypedURLKeys); start += batchSize {
+		end := start + batchSize
+		if end > len(untypedURLKeys) {
+			end = len(untypedURLKeys)
+		}
+		chunk := untypedURLKeys[start:end]
+		args := make([]any, 0, len(chunk))
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		rows, err := s.db.Query(`
+			SELECT qa.url_key, qa.org_id, COALESCE(o.name, ''), COALESCE(o.kind, ''), qa.supplier_name, COALESCE(qa.source, ''), qa.reporter
+			FROM quark_authorizations qa
+			LEFT JOIN quark_orgs o ON o.id = qa.org_id
+			WHERE qa.url_key IN (`+makePlaceholders(len(chunk))+`)
+			ORDER BY CASE WHEN COALESCE(o.kind, '') = 'SUPPLIER' OR qa.org_id > 1 THEN 0 ELSE 1 END, qa.id DESC`,
+			args...,
+		)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var uKey, orgName, orgKind, supName, authSource, reporter string
+			var orgID int64
+			if rows.Scan(&uKey, &orgID, &orgName, &orgKind, &supName, &authSource, &reporter) == nil && uKey != "" {
+				cur := untypedAuthURLHits[uKey]
+				mergeHit(&cur, buildAuthDedupHit("主页链接", orgID, orgName, orgKind, supName, authSource, reporter), true)
+				untypedAuthURLHits[uKey] = cur
+			}
+		}
+		rows.Close()
+	}
+
+	// 5. 合并前 3 层结果，并收集尚未命中的行继续查第 4 层 quark_auth_library
+	mergedHits := make([]dedupHitInfo, len(queries))
+	libIDKeysByPlat := map[string][]string{}
+	libIDKeySeen := map[string]struct{}{}
+	libURLKeysByPlat := map[string][]string{}
+	libURLKeySeen := map[string]struct{}{}
+	libUntypedURLKeys := make([]string, 0)
+	libUntypedURLSeen := map[string]struct{}{}
+
+	for i, q := range queries {
+		var cur dedupHitInfo
+		idKey := effectiveIDs[i]
+		urlPlat := q.URLPlatform
+		if urlPlat == "" {
+			urlPlat = q.Platform
+		}
+		idPlat := q.Platform
+		if idPlat == "" {
+			idPlat = urlPlat
+		}
+
+		// 第 1 层：quark_dedup_keys
+		if idKey != "" && idPlat != "" {
+			if info, ok := dedupIDHits[idPlat+"\x00"+idKey]; ok {
+				mergeHit(&cur, info, true)
+			}
+		}
+		if q.URLKey != "" {
+			if urlPlat != "" {
+				if info, ok := dedupURLHits[urlPlat+"\x00"+q.URLKey]; ok {
+					mergeHit(&cur, info, true)
+				}
+			} else if info, ok := untypedDedupURLHits[q.URLKey]; ok {
+				mergeHit(&cur, info, true)
+			}
+		}
+
+		// 第 2 层：quark_accounts（若前层未命中或未匹配到具体外部供应商，升级为提报库真实供应商）
+		if q.URLKey != "" {
+			if urlPlat != "" {
+				if info, ok := accURLHits[urlPlat+"\x00"+q.URLKey]; ok {
+					mergeHit(&cur, info, true)
+				}
+			} else if info, ok := untypedAccURLHits[q.URLKey]; ok {
+				mergeHit(&cur, info, true)
+			}
+		}
+
+		// 第 3 层：quark_authorizations（补充或升级具体外部供应商与提报人）
+		if idKey != "" && idPlat != "" {
+			if info, ok := authIDHits[idPlat+"\x00"+idKey]; ok {
+				mergeHit(&cur, info, !cur.hit)
+			}
+		}
+		if q.URLKey != "" {
+			if urlPlat != "" {
+				if info, ok := authURLHits[urlPlat+"\x00"+q.URLKey]; ok {
+					mergeHit(&cur, info, !cur.hit)
+				}
+			} else if info, ok := untypedAuthURLHits[q.URLKey]; ok {
+				mergeHit(&cur, info, !cur.hit)
+			}
+		}
+
+		mergedHits[i] = cur
+		if cur.hit {
+			results[i] = QuarkDedupResult{
+				Hit:      true,
+				Detail:   cur.detail,
+				OrgName:  cur.orgName,
+				Reporter: cur.reporter,
+			}
+			continue
+		}
+
+		if idKey != "" && idPlat != "" {
+			ck := idPlat + "\x00" + idKey
+			if _, ok := libIDKeySeen[ck]; !ok {
+				libIDKeySeen[ck] = struct{}{}
+				libIDKeysByPlat[idPlat] = append(libIDKeysByPlat[idPlat], idKey)
+			}
+		}
+		if q.URLKey != "" {
+			if urlPlat != "" {
+				ck := urlPlat + "\x00" + q.URLKey
+				if _, ok := libURLKeySeen[ck]; !ok {
+					libURLKeySeen[ck] = struct{}{}
+					libURLKeysByPlat[urlPlat] = append(libURLKeysByPlat[urlPlat], q.URLKey)
+				}
+			} else if _, ok := libUntypedURLSeen[q.URLKey]; !ok {
+				libUntypedURLSeen[q.URLKey] = struct{}{}
+				libUntypedURLKeys = append(libUntypedURLKeys, q.URLKey)
+			}
+		}
+	}
+
+	// 6. 第 4 层：官方客户授权库（quark_auth_library）兜底
+	libIDHits := map[string]struct{}{}
+	for plat, keys := range libIDKeysByPlat {
+		for start := 0; start < len(keys); start += batchSize {
+			end := start + batchSize
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, plat)
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+			rows, err := s.db.Query(`
+				SELECT LOWER(external_id)
+				FROM quark_auth_library
+				WHERE platform = ? AND LOWER(external_id) IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var extID string
+				if rows.Scan(&extID) == nil && extID != "" {
+					libIDHits[plat+"\x00"+extID] = struct{}{}
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	libURLHits := map[string]struct{}{}
+	for plat, keys := range libURLKeysByPlat {
+		for start := 0; start < len(keys); start += batchSize {
+			end := start + batchSize
+			if end > len(keys) {
+				end = len(keys)
+			}
+			chunk := keys[start:end]
+			args := make([]any, 0, len(chunk)+1)
+			args = append(args, plat)
+			for _, k := range chunk {
+				args = append(args, k)
+			}
+			rows, err := s.db.Query(`
+				SELECT url_key
+				FROM quark_auth_library
+				WHERE platform = ? AND url_key IN (`+makePlaceholders(len(chunk))+`)`,
+				args...,
+			)
+			if err != nil {
+				continue
+			}
+			for rows.Next() {
+				var uKey string
+				if rows.Scan(&uKey) == nil && uKey != "" {
+					libURLHits[plat+"\x00"+uKey] = struct{}{}
+				}
+			}
+			rows.Close()
+		}
+	}
+
+	libUntypedURLHits := map[string]struct{}{}
+	for start := 0; start < len(libUntypedURLKeys); start += batchSize {
+		end := start + batchSize
+		if end > len(libUntypedURLKeys) {
+			end = len(libUntypedURLKeys)
+		}
+		chunk := libUntypedURLKeys[start:end]
+		args := make([]any, 0, len(chunk))
+		for _, k := range chunk {
+			args = append(args, k)
+		}
+		rows, err := s.db.Query(`
+			SELECT url_key
+			FROM quark_auth_library
+			WHERE url_key IN (`+makePlaceholders(len(chunk))+`)`,
+			args...,
+		)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var uKey string
+			if rows.Scan(&uKey) == nil && uKey != "" {
+				libUntypedURLHits[uKey] = struct{}{}
+			}
+		}
+		rows.Close()
+	}
+
+	// 7. 填充官方客户授权库命中结论
+	for i, q := range queries {
+		if results[i].Hit {
+			continue
+		}
+		idKey := effectiveIDs[i]
+		urlPlat := q.URLPlatform
+		if urlPlat == "" {
+			urlPlat = q.Platform
+		}
+		idPlat := q.Platform
+		if idPlat == "" {
+			idPlat = urlPlat
+		}
+		if idKey != "" && idPlat != "" {
+			if _, ok := libIDHits[idPlat+"\x00"+idKey]; ok {
+				results[i] = QuarkDedupResult{
+					Hit:     true,
+					Detail:  "账号ID命中官方客户授权库",
+					OrgName: "官方客户授权库",
+				}
+				continue
+			}
+		}
+		if q.URLKey != "" {
+			matched := false
+			if urlPlat != "" {
+				_, matched = libURLHits[urlPlat+"\x00"+q.URLKey]
+			} else {
+				_, matched = libUntypedURLHits[q.URLKey]
+			}
+			if matched {
+				results[i] = QuarkDedupResult{
+					Hit:     true,
+					Detail:  "主页链接命中官方客户授权库",
+					OrgName: "官方客户授权库",
+				}
+			}
+		}
+	}
+
+	return results
 }
 
 // ==================== 4. 提报账号查询、终审与 4 列交付导出 ====================

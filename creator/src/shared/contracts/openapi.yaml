@@ -867,6 +867,47 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperationError'
+  '/api/admin/keys/{id}':
+    delete:
+      operationId: delete_api_admin_keys_id
+      description: 物理删除已吊销且无在途预扣任务的专属算力卡密，历史调用计费日志保留供审计。
+      parameters:
+        - in: path
+          name: id
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 已吊销的算力卡密已删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationSuccess'
+        '400':
+          description: 卡密未吊销或仍有在途预扣任务，禁止删除
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '401':
+          description: 会话无效或需要登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '404':
+          description: 算力卡密不存在
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        '500':
+          description: 服务或存储处理失败
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
   '/api/admin/keys/{id}/replace':
     post:
       operationId: post_api_admin_keys_id_replace
@@ -6209,6 +6250,80 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperationError'
+  /api/generate/h3-loras:
+    get:
+      operationId: get_api_generate_h3_loras
+      parameters:
+        - in: query
+          name: baseUrl
+          required: false
+          schema:
+            type: string
+        - in: header
+          name: x-custom-base-url
+          required: false
+          schema:
+            type: string
+        - in: header
+          name: x-custom-api-key
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: 当前自建 MiniMax-H3-Image 渠道可用的 LoRA 列表
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success:
+                    type: boolean
+                  supported:
+                    type: boolean
+                  baseUrl:
+                    type: string
+                  loraRoot:
+                    type: string
+                  activeLora:
+                    type: string
+                  warning:
+                    type: string
+                  loras:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        alias:
+                          type: string
+                        filename:
+                          type: string
+                        path:
+                          type: string
+                        sizeMb:
+                          type: number
+                        isActive:
+                          type: boolean
+                      required:
+                        - alias
+                        - filename
+                        - path
+                        - sizeMb
+                        - isActive
+                required:
+                  - success
+                  - supported
+                  - activeLora
+                  - loras
+                additionalProperties: true
+        '401':
+          description: 会话无效或需要登录
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperationError'
+        default:
+          $ref: '#/components/responses/OperationError'
   /api/generate/image:
     get:
       operationId: get_api_generate_image
@@ -6377,6 +6492,16 @@ paths:
                 inferenceStrength:
                   type: string
                 negativePrompt:
+                  type: string
+                lora:
+                  type: string
+                loraScale:
+                  type: number
+                seed:
+                  type: integer
+                minGenerationArea:
+                  type: integer
+                taskType:
                   type: string
                 customProtocol:
                   type: string

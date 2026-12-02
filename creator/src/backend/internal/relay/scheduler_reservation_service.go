@@ -32,6 +32,7 @@ type candidateBinding struct {
 	keysRef                   string
 	costFactor                float64
 	priority                  int
+	priorityOverride          int
 	weight                    int
 	successRate               float64
 	avgLatencyMs              int
@@ -300,6 +301,9 @@ func selectHealthyCandidates(
 
 	sort.SliceStable(candidates, func(i, j int) bool {
 		a, b := candidates[i], candidates[j]
+		if a.priorityOverride != b.priorityOverride {
+			return a.priorityOverride > b.priorityOverride
+		}
 		if setting.Strategy == "priority_first" {
 			if a.priority != b.priority {
 				return a.priority > b.priority

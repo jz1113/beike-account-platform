@@ -1,0 +1,835 @@
+package server
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
+)
+
+func TestJdSkuMultiviewDBMigrationAndPurgeNotice(t *testing.T) {
+	_, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	// 验证 jd_sku_pool 存在 multiview_json 列且可正常读写
+	id, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:         "10008899001",
+		SkuName:       "黑色立领防风夹克",
+		CatL1:         "运动户外",
+		CatL2:         "运动服饰",
+		CatL3:         "夹克/风衣",
+		AssignDate:    "2026-12-01",
+		MainImages:    []string{"https://img10.360buyimg.com/n1/jfs/t1/1/1/front.jpg"},
+		SkuImages:     []string{"https://img10.360buyimg.com/n1/jfs/t1/1/2/sku.jpg"},
+		CollectStatus: "success",
+		ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered", Summary: "保留同色图"},
+	})
+	if err != nil || id <= 0 {
+		t.Fatalf("SaveJdSkuPoolItem failed: id=%d err=%v", id, err)
+	}
+
+	mv := &model.JdSkuMultiview{
+		Status:        "ready",
+		URL:           fmt.Sprintf("/api/jd/graphic/sku-files/%d/multiview_abcd1234.png", id),
+		Model:         "gpt-image-2.6-sunburst",
+		PromptModel:   "gemini-4-argon",
+		Resolution:    "4K",
+		LabelMode:     "none",
+		VerifiedViews: []string{"front", "side"},
+		HasSide:       true,
+		HasBack:       false,
+		RefCount:      2,
+		Summary:       "黑色立体防风夹克",
+	}
+	if err := st.UpdateJdSkuMultiview(id, mv); err != nil {
+		t.Fatalf("UpdateJdSkuMultiview failed: %v", err)
+	}
+	reloaded, err := st.GetJdSkuPoolItem(id)
+	if err != nil || reloaded == nil || reloaded.Multiview == nil {
+		t.Fatalf("GetJdSkuPoolItem failed or multiview nil: err=%v item=%+v", err, reloaded)
+	}
+	if reloaded.Multiview.Status != "ready" || reloaded.Multiview.HasBack || !reloaded.Multiview.HasSide || len(reloaded.Multiview.VerifiedViews) != 2 {
+		t.Fatalf("multiview roundtrip mismatch: %+v", reloaded.Multiview)
+	}
+
+	// 验证 PurgeAndSaveJdSkuImages 保持集合不变时不追加提醒
+	if err := st.PurgeAndSaveJdSkuImages(
+		id,
+		reloaded.SkuImages,
+		reloaded.MainImages,
+		reloaded.CoverURL,
+		reloaded.ImageFilter,
+	); err != nil {
+		t.Fatalf("PurgeAndSaveJdSkuImages(same) failed: %v", err)
+	}
+	afterSame, _ := st.GetJdSkuPoolItem(id)
+	if strings.Contains(afterSame.Multiview.Summary, "建议重新生成") {
+		t.Fatalf("参考图未变化不应提示重生成: %s", afterSame.Multiview.Summary)
+	}
+
+	// 验证 PurgeAndSaveJdSkuImages 参考图变更后保留原多视图并在 Summary 提示建议重生成
+	if err := st.PurgeAndSaveJdSkuImages(
+		id,
+		[]string{"https://img10.360buyimg.com/n1/jfs/t1/1/9/new_sku.jpg"},
+		nil,
+		"https://img10.360buyimg.com/n1/jfs/t1/1/9/new_sku.jpg",
+		reloaded.ImageFilter,
+	); err != nil {
+		t.Fatalf("PurgeAndSaveJdSkuImages(changed) failed: %v", err)
+	}
+	afterChanged, _ := st.GetJdSkuPoolItem(id)
+	if afterChanged.Multiview == nil || afterChanged.Multiview.URL != mv.URL {
+		t.Fatalf("重筛图不应误删旧多视图 URL: %+v", afterChanged.Multiview)
+	}
+	if !strings.Contains(afterChanged.Multiview.Summary, "建议重新生成") {
+		t.Fatalf("参考图变更后应在 Multiview.Summary 标注建议重生成，实际=%q", afterChanged.Multiview.Summary)
+	}
+}
+
+func TestJdMultiviewHasBackFalseHardGateAndLabelMode(t *testing.T) {
+	sku := model.JdSkuPoolItem{
+		ID:      101,
+		SkuID:   "SKU-NOBACK-01",
+		SkuName: "深海蓝轻薄速干短袖",
+	}
+	spec := &jdMultiviewSpec{
+		ItemName:       "深海蓝轻薄速干短袖",
+		Colors:         "通体深海蓝",
+		Structure:      "圆领常规直筒袖型，无连帽与后贴袋",
+		Materials:      "细腻透气网眼速干面料",
+		VerifiedAbsent: []string{"连帽", "外露抽绳", "后贴袋"},
+		HasSide:        true,
+		HasBack:        false,
+		Views: jdMultiviewViews{
+			Front: "正面 0° 立体净身主视图",
+			Side:  "右侧 90° 视图",
+			Back:  "模型误猜的背面大印花视图", // 必须被硬门禁强制清空
+		},
+		Details: []jdMultiviewSpecDetail{
+			{Label: "圆领包边", Desc: "双车线加固圆领领口特写"},
+			{Label: "后贴袋", Desc: "与 verifiedAbsent 冲突的假细节"},
+		},
+		Textures: []jdMultiviewSpecDetail{
+			{Label: "网眼肌理", Desc: "微距速干网眼透气纹理"},
+		},
+	}
+
+	prompt, views := compileJdMultiviewPrompt(spec, sku, "", false, "4K 3840x2160")
+	if spec.Views.Back != "" {
+		t.Fatalf("hasBack=false 时必须强制清空 Views.Back，实际=%q", spec.Views.Back)
+	}
+	for _, v := range views {
+		if v == "back" {
+			t.Fatalf("hasBack=false 时 verifiedViews 不得含 back: %v", views)
+		}
+	}
+	if !strings.Contains(prompt, "参考图无商品背面，严禁凭空编造背面视图") {
+		t.Fatalf("缺少缺背强制防编造指令: %s", prompt)
+	}
+	if strings.Contains(prompt, "背面 180° 视图") || strings.Contains(prompt, "模型误猜的背面大印花视图") {
+		t.Fatalf("hasBack=false 时提示词绝对不可包含背面视图描述: %s", prompt)
+	}
+	if strings.Contains(prompt, "假细节") {
+		t.Fatalf("与 verifiedAbsent 冲突的细节应被拦截剔除: %s", prompt)
+	}
+	if !strings.Contains(prompt, "无字净板模式") {
+		t.Fatalf("默认 labelMode 应为无字净板模式: %s", prompt)
+	}
+
+	// 验证显式开启中文标签 labelMode="zh"
+	spec2 := *spec
+	spec2.HasSide = false
+	spec2.Views.Side = ""
+	spec2.Views.Angle45 = ""
+	promptZh, viewsZh := compileJdMultiviewPrompt(&spec2, sku, "zh", false, "4K 3840x2160")
+	if len(viewsZh) != 1 || viewsZh[0] != "front" {
+		t.Fatalf("缺侧缺背时应退化为单正面视图，实际=%v", viewsZh)
+	}
+	if !strings.Contains(promptZh, "唯一正面 0° 立体净身主视图") || !strings.Contains(promptZh, "常规细体宋体") {
+		t.Fatalf("单视图中文标签模式提示词异常: %s", promptZh)
+	}
+}
+
+func TestJdMultiviewPerCategory50PlannerAndEndpoints(t *testing.T) {
+	_, handler, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+	const jwtSecret = "test-dual-surface-jwt-secret-key-0123456789"
+
+	jdLead, _ := st.CreateUser(model.User{
+		Username:        "mv_lead",
+		Nickname:        "主管",
+		Role:            "biz_lead",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	tokLead := mustSignToken(t, jwtSecret, jdLead)
+
+	// 类目 A「运动服饰」：65 条已筛就绪（其中 10 条已有 ready 多视图，55 条待生 -> 按默认 50 限额应计划 40 条）
+	for i := 1; i <= 65; i++ {
+		id, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:         fmt.Sprintf("90001%03d", i),
+			SkuName:       fmt.Sprintf("运动卫衣_%d", i),
+			CatL1:         "运动户外",
+			CatL2:         "运动服饰",
+			CatL3:         "卫衣/套头衫",
+			AssignDate:    "2026-12-01",
+			MainImages:    []string{fmt.Sprintf("https://img10.360buyimg.com/n1/jfs/t1/1/%d/a.jpg", i)},
+			CollectStatus: "success",
+			ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered"},
+		})
+		if err != nil {
+			t.Fatalf("seed sku A-%d failed: %v", i, err)
+		}
+		if i <= 10 {
+			_ = st.UpdateJdSkuMultiview(id, &model.JdSkuMultiview{
+				Status: "ready",
+				URL:    fmt.Sprintf("/api/jd/graphic/sku-files/%d/multiview_done.png", id),
+			})
+		}
+	}
+
+	// 类目 B「运动鞋」：12 条已筛就绪（0 条多视图 -> 计划 12 条）
+	for i := 1; i <= 12; i++ {
+		_, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:         fmt.Sprintf("90002%03d", i),
+			SkuName:       fmt.Sprintf("跑鞋_%d", i),
+			CatL1:         "运动户外",
+			CatL2:         "运动鞋",
+			CatL3:         "跑步鞋",
+			AssignDate:    "2026-12-01",
+			SkuImages:     []string{fmt.Sprintf("https://img10.360buyimg.com/n1/jfs/t1/2/%d/b.jpg", i)},
+			CollectStatus: "success",
+			ImageFilter:   &model.JdSkuImageFilter{Status: "manual_verified"},
+		})
+		if err != nil {
+			t.Fatalf("seed sku B-%d failed: %v", i, err)
+		}
+	}
+
+	// 干扰项：3 条未筛图 & 2 条人工回捞空图（不应计入已筛就绪）
+	for i := 1; i <= 3; i++ {
+		_, _ = st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:         fmt.Sprintf("90003%03d", i),
+			SkuName:       "未筛图",
+			CatL1:         "运动户外",
+			CatL2:         "运动鞋",
+			AssignDate:    "2026-12-01",
+			MainImages:    []string{"https://img10.360buyimg.com/n1/jfs/t1/3/1/c.jpg"},
+			CollectStatus: "success",
+		})
+	}
+	for i := 1; i <= 2; i++ {
+		_, _ = st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+			SkuID:         fmt.Sprintf("90004%03d", i),
+			SkuName:       "人工回捞空图",
+			CatL1:         "运动户外",
+			CatL2:         "运动鞋",
+			AssignDate:    "2026-12-01",
+			CollectStatus: "manual",
+			ImageFilter:   &model.JdSkuImageFilter{Status: "ai_filtered", Summary: "全部剔除"},
+		})
+	}
+
+	rec := doJSONRequest(t, handler, http.MethodGet, "/api/jd/graphic/skus/multiview-plan", tokLead, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /multiview-plan failed: %d %s", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Code int                   `json:"code"`
+		Data jdMultiviewPlanResult `json:"data"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("unmarshal plan failed: %v", err)
+	}
+	plan := resp.Data
+	if plan.CategoryLevel != "cat_l2" || plan.PerCategoryLimit != 50 {
+		t.Fatalf("默认规划参数异常: %+v", plan)
+	}
+	if plan.CategoriesCount != 2 || plan.TotalReady != 77 || plan.AlreadyMultiview != 10 || plan.TotalPlanned != 52 {
+		t.Fatalf("按 cat_l2 限额 50 规划汇总异常: %+v", plan)
+	}
+	byCat := map[string]jdMultiviewPlanCategory{}
+	for _, c := range plan.Categories {
+		byCat[c.Category] = c
+	}
+	if byCat["运动服饰"].PlannedCount != 40 || byCat["运动服饰"].RemainingQuota != 40 {
+		t.Fatalf("运动服饰配额计算错误: %+v", byCat["运动服饰"])
+	}
+	if byCat["运动鞋"].PlannedCount != 12 || byCat["运动鞋"].TotalReady != 12 {
+		t.Fatalf("运动鞋规划错误: %+v", byCat["运动鞋"])
+	}
+
+	// 验证 all 汇总维度上限 50
+	recAll := doJSONRequest(t, handler, http.MethodGet, "/api/jd/graphic/skus/multiview-plan?categoryLevel=all&perCategoryLimit=50", tokLead, nil)
+	var respAll struct {
+		Data jdMultiviewPlanResult `json:"data"`
+	}
+	_ = json.Unmarshal(recAll.Body.Bytes(), &respAll)
+	if respAll.Data.CategoriesCount != 1 || respAll.Data.TotalPlanned != 40 {
+		t.Fatalf("all 维度应受总上限 50-10=40 限制，实际=%+v", respAll.Data)
+	}
+}
+
+func TestSplitJdFourGridTo3x4Panels(t *testing.T) {
+	// 构造 1200×1600 带 10px 白色外框 + 8px 白色十字分割线的四宫格 JPEG 原图
+	const w, h = 1200, 1600
+	canvas := image.NewRGBA(image.Rect(0, 0, w, h))
+	white := color.RGBA{255, 255, 255, 255}
+	quadColors := [4]color.RGBA{
+		{35, 95, 210, 255},  // TL 蓝
+		{210, 55, 55, 255},  // TR 红
+		{45, 165, 85, 255},  // BL 绿
+		{225, 145, 35, 255}, // BR 橙
+	}
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if x < 10 || x >= w-10 || y < 10 || y >= h-10 || (x >= w/2-4 && x < w/2+4) || (y >= h/2-4 && y < h/2+4) {
+				canvas.SetRGBA(x, y, white)
+				continue
+			}
+			qIdx := 0
+			if x >= w/2 {
+				qIdx += 1
+			}
+			if y >= h/2 {
+				qIdx += 2
+			}
+			base := quadColors[qIdx]
+			// 加入纹理梯度确保真实内容边缘清晰
+			canvas.SetRGBA(x, y, color.RGBA{
+				R: uint8((int(base.R) + (x % 15)) % 255),
+				G: uint8((int(base.G) + (y % 15)) % 255),
+				B: base.B,
+				A: 255,
+			})
+		}
+	}
+
+	// 经 JPEG 编解码模拟真实 AIGC 压缩抗锯齿边线
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, canvas, &jpeg.Options{Quality: 90}); err != nil {
+		t.Fatalf("encode synthetic grid failed: %v", err)
+	}
+	decodedGrid, _, err := image.Decode(bytes.NewReader(jpgBuf.Bytes()))
+	if err != nil {
+		t.Fatalf("decode synthetic grid failed: %v", err)
+	}
+
+	panels, err := splitJdFourGridTo3x4Panels(decodedGrid)
+	if err != nil {
+		t.Fatalf("splitJdFourGridTo3x4Panels failed: %v", err)
+	}
+
+	for idx, raw := range panels {
+		if len(raw) == 0 {
+			t.Fatalf("panel %d empty", idx)
+		}
+		img, format, dErr := image.Decode(bytes.NewReader(raw))
+		if dErr != nil {
+			t.Fatalf("decode panel %d failed: %v", idx, dErr)
+		}
+		if format != "jpeg" {
+			t.Fatalf("panel %d format expected jpeg, got %s", idx, format)
+		}
+		b := img.Bounds()
+		if b.Dx() != 1440 || b.Dy() != 1920 {
+			t.Fatalf("panel %d size expected 1440x1920, got %dx%d", idx, b.Dx(), b.Dy())
+		}
+
+		// 检查四角边缘及中心像素不得残余白色分割线（R/G/B 全 > 235 的亮白边）
+		for _, pt := range [][2]int{{2, 2}, {1437, 2}, {2, 1917}, {1437, 1917}, {720, 960}} {
+			r, g, bVal, _ := img.At(pt[0], pt[1]).RGBA()
+			r8, g8, b8 := r>>8, g>>8, bVal>>8
+			if r8 > 238 && g8 > 238 && b8 > 238 {
+				t.Fatalf("panel %d 在 (%d,%d) 残余白色分割线像素 rgb=(%d,%d,%d)", idx, pt[0], pt[1], r8, g8, b8)
+			}
+		}
+
+		// 验证各象限主色调正确归位
+		cr, cg, cb, _ := img.At(720, 960).RGBA()
+		r8, g8, b8 := int(cr>>8), int(cg>>8), int(cb>>8)
+		exp := quadColors[idx]
+		if absInt(r8-int(exp.R)) > 35 || absInt(g8-int(exp.G)) > 35 || absInt(b8-int(exp.B)) > 35 {
+			t.Fatalf("panel %d 中心主色偏差过大: got=(%d,%d,%d) want=(%d,%d,%d)", idx, r8, g8, b8, exp.R, exp.G, exp.B)
+		}
+	}
+}
+
+func absInt(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+func TestEnsureBuiltinCenterSkillsV2UpgradeAndDoubleUploadsFix(t *testing.T) {
+	_, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	// 模拟历史 1.0.0 记录且含双层 /uploads/uploads/ 路径污染
+	legacyID, err := st.SaveCenterSkill(model.CenterSkill{
+		SkillCode:     SkillCodeJdSmartImageFilter,
+		Name:          "智能筛图",
+		ScopeType:     "project",
+		ProjectKeys:   []string{"jd_graphic", "jd_video"},
+		Version:       "1.0.0",
+		PromptContent: "OLD_V1_KEEP_SCENE_POSTERS",
+		StorageDir:    filepath.Join(st.DataDir(), "uploads", "skills", SkillCodeJdSmartImageFilter),
+		Enabled:       true,
+	})
+	if err != nil {
+		t.Fatalf("seed legacy v1 skill failed: %v", err)
+	}
+
+	gotID, err := EnsureBuiltinCenterSkills(st, "升级测试")
+	if err != nil || gotID != legacyID {
+		t.Fatalf("EnsureBuiltinCenterSkills upgrade failed: id=%d legacy=%d err=%v", gotID, legacyID, err)
+	}
+
+	upgraded, _ := st.GetCenterSkill(legacyID)
+	if upgraded.Version != "2.0.0" {
+		t.Fatalf("期望升级到 2.0.0，实际=%s", upgraded.Version)
+	}
+	if hasDoubleUploadsPath(upgraded.StorageDir) {
+		t.Fatalf("StorageDir 仍含双层 uploads 污染: %s", upgraded.StorageDir)
+	}
+	if !strings.Contains(upgraded.PromptContent, "唯一同色锁") {
+		t.Fatalf("升级后 PromptContent 未写入唯一同色锁规范")
+	}
+
+	// 验证 v2.0.0 状态下二次调用保留人工编辑正文
+	upgraded.PromptContent = "MANUAL_V2_KEEP"
+	_, _ = st.SaveCenterSkill(*upgraded)
+	_, _ = EnsureBuiltinCenterSkills(st, "二次校验")
+	reloaded, _ := st.GetCenterSkill(legacyID)
+	if reloaded.PromptContent != "MANUAL_V2_KEEP" {
+		t.Fatalf("v2.0.0 二次初始化不得覆盖人工修改正文，实际=%s", reloaded.PromptContent)
+	}
+
+	// 验证 wupin-duoshitu 已同步挂载且项目隔离到 [jd_graphic jd_video]
+	all, _ := st.ListCenterSkills()
+	var mvSkill *model.CenterSkill
+	for i := range all {
+		if all[i].SkillCode == SkillCodeJdProductMultiview {
+			cp := all[i]
+			mvSkill = &cp
+			break
+		}
+	}
+	if mvSkill == nil || mvSkill.Name != "商品多视图生成" || !mvSkill.Enabled {
+		t.Fatalf("wupin-duoshitu 挂载异常: %+v", mvSkill)
+	}
+	if len(mvSkill.ProjectKeys) != 2 || mvSkill.ProjectKeys[0] != "jd_graphic" || mvSkill.ProjectKeys[1] != "jd_video" {
+		t.Fatalf("wupin-duoshitu 项目范围异常: %v", mvSkill.ProjectKeys)
+	}
+}
+
+func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
+	srv, handler, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+	const jwtSecret = "test-dual-surface-jwt-secret-key-0123456789"
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "image", "skill_agent"}, "开启", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+	srv.EnsureBuiltinCenterSkills()
+
+	// 构造 mock 网关（同时响应多模态对话与同步/异步绘图）
+	var mvBuf bytes.Buffer
+	mvCanvas := image.NewRGBA(image.Rect(0, 0, 160, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 160; x++ {
+			mvCanvas.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+		}
+	}
+	_ = png.Encode(&mvBuf, mvCanvas)
+	mvDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(mvBuf.Bytes())
+
+	var gridBuf bytes.Buffer
+	gridCanvas := image.NewRGBA(image.Rect(0, 0, 120, 160))
+	for y := 0; y < 160; y++ {
+		for x := 0; x < 120; x++ {
+			if (x >= 58 && x < 62) || (y >= 78 && y < 82) {
+				gridCanvas.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+			} else {
+				gridCanvas.SetRGBA(x, y, color.RGBA{50, 110, 180, 255})
+			}
+		}
+	}
+	_ = jpeg.Encode(&gridBuf, gridCanvas, &jpeg.Options{Quality: 90})
+	gridDataURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(gridBuf.Bytes())
+
+	var seenPostRefs []any
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			modelStr, _ := body["model"].(string)
+			contentJSON := `{"itemName":"极简黑户外防风夹克","colors":"纯黑色","structure":"立领拉链门襟，无连帽，无后贴袋","materials":"防泼水锦纶面料","hasSide":true,"hasBack":false,"views":{"front":"正面立体净身主图","side":"右侧拉链与袖口视图","back":""},"details":[{"label":"立领拉链","desc":"顺滑门襟拉链微距"}],"textures":[{"label":"防风面料","desc":"高密防泼水织纹"}],"cleanAnchor":"极简纯黑立领防风夹克"}`
+			if strings.Contains(modelStr, "sol") || strings.Contains(fmt.Sprint(body), "slot_index") || strings.Contains(fmt.Sprint(body), "槽位") {
+				contentJSON = `{"title":"早八通勤穿这件黑夹克防风又利落","alt_titles":["初秋山野徒步穿黑色立领风衣挺抗风"],"body_text":"早上出门遇到大风降温，随手披上这件纯黑立领夹克就能安心出发。衣身采用高密防泼水锦纶面料，小雨落在表面一抖就干，日常打理也很省心。立体裁剪搭配顺滑门襟拉链与松紧收口袖型，上身干净不拖沓，175厘米68公斤选L码里面再叠穿一件卫衣刚刚好。","overlay_headline":"通勤防风黑夹克","overlay_tags":["防风耐穿","立领利落"]}`
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"content": contentJSON}}},
+			})
+		case strings.Contains(r.URL.Path, "/v1/images/"):
+			var body map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			promptStr, _ := body["prompt"].(string)
+			if strings.Contains(promptStr, "2x2") {
+				seenPostRefs = append(seenPostRefs, body["image"], body["images"])
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"data": []any{map[string]any{"b64_json": strings.TrimPrefix(gridDataURI, "data:image/jpeg;base64,")}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []any{map[string]any{"b64_json": strings.TrimPrefix(mvDataURI, "data:image/png;base64,")}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockGW.Close()
+
+	_, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "mock-site",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test-key",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"gemini-4-argon", "gpt-image-2.6-sunburst", "gpt-6.2-sol"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("save mock site failed: %v", err)
+	}
+
+	user, _ := st.CreateUser(model.User{
+		Username:        "pipe_lead",
+		Nickname:        "流水线负责人",
+		Role:            "biz_lead",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	tok := mustSignToken(t, jwtSecret, user)
+
+	skuPoolID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:         "1000999888",
+		SkuName:       "极简黑户外防风夹克",
+		CatL1:         "运动户外",
+		CatL2:         "户外服饰",
+		CatL3:         "冲锋衣/风衣",
+		MaxCount:      5,
+		AssignDate:    "2026-12-01",
+		CollectStatus: "manual",
+		ImageFilter:   &model.JdSkuImageFilter{Status: "manual_verified"},
+	})
+	if err != nil {
+		t.Fatalf("save sku failed: %v", err)
+	}
+
+	// 写入 1 张本地 SKU 参考图
+	refDir := filepath.Join(st.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", skuPoolID))
+	_ = os.MkdirAll(refDir, 0o755)
+	_ = os.WriteFile(filepath.Join(refDir, "ref_1.png"), mvBuf.Bytes(), 0o644)
+	refURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/ref_1.png", skuPoolID)
+	_ = st.PurgeAndSaveJdSkuImages(skuPoolID, []string{refURL}, nil, refURL, &model.JdSkuImageFilter{Status: "manual_verified"})
+
+	// 1. 生成 16:9 多视图
+	mvRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/multiview", skuPoolID), tok, map[string]any{"labelMode": "none"})
+	if mvRec.Code != http.StatusOK {
+		t.Fatalf("POST /multiview failed: %d %s", mvRec.Code, mvRec.Body.String())
+	}
+	var mvResp struct {
+		Data struct {
+			Multiview model.JdSkuMultiview `json:"multiview"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(mvRec.Body.Bytes(), &mvResp)
+	if mvResp.Data.Multiview.Status != "ready" || !strings.HasPrefix(mvResp.Data.Multiview.URL, fmt.Sprintf("/api/jd/graphic/sku-files/%d/multiview_", skuPoolID)) {
+		t.Fatalf("multiview 响应异常: %+v", mvResp.Data.Multiview)
+	}
+
+	// 2. 下游一键生图裁切 + 文案质检入库
+	postRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 1})
+	if postRec.Code != http.StatusOK {
+		t.Fatalf("POST /generate-post failed: %d %s", postRec.Code, postRec.Body.String())
+	}
+	var postResp struct {
+		Data struct {
+			Content model.JdContentItem      `json:"content"`
+			Detail  store.JdSkuPoolDetailResult `json:"detail"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(postRec.Body.Bytes(), &postResp); err != nil {
+		t.Fatalf("unmarshal post response failed: %v", err)
+	}
+	if postResp.Data.Content.ID <= 0 || postResp.Data.Content.AuditStatus != "pending" || len(postResp.Data.Content.MediaFiles) != 4 {
+		t.Fatalf("生成待审图文记录异常: %+v", postResp.Data.Content)
+	}
+	if len(seenPostRefs) == 0 || seenPostRefs[0] == nil || seenPostRefs[1] != nil {
+		t.Fatalf("下游生图应严格只传入唯一 1 张多视图作为 Refs: %#v", seenPostRefs)
+	}
+	firstPanelPath := filepath.Join(st.DataDir(), "jd", fmt.Sprintf("%d", postResp.Data.Content.ID), "01.jpg")
+	panelData, rErr := os.ReadFile(firstPanelPath)
+	if rErr != nil {
+		t.Fatalf("未在预期目录找到 01.jpg: %v", rErr)
+	}
+	pImg, _, _ := image.Decode(bytes.NewReader(panelData))
+	if pImg.Bounds().Dx() != 1440 || pImg.Bounds().Dy() != 1920 {
+		t.Fatalf("01.jpg 分辨率应为 1440x1920，实际=%dx%d", pImg.Bounds().Dx(), pImg.Bounds().Dy())
+	}
+}
+
+func TestJdAdaptiveConcurrencyGateStepDownRecoverAndCancel(t *testing.T) {
+	gate := newJdAdaptiveConcurrencyGate(50)
+	if gate.maxLimit != 50 || gate.minLimit != 5 || gate.curLimit != 50 {
+		t.Fatalf("初始门控参数异常: max=%d min=%d cur=%d", gate.maxLimit, gate.minLimit, gate.curLimit)
+	}
+
+	// 1. 429 频控按 0.65 阶梯降速：50 -> 32
+	newLim, down, note := gate.OnProblem(errors.New("upstream HTTP 429 too many requests"))
+	if !down || newLim != 32 || !strings.Contains(note, "32") {
+		t.Fatalf("429 阶梯降速异常: newLim=%d down=%v note=%q", newLim, down, note)
+	}
+
+	// 冷却窗内不重复降速
+	_, downInCooldown, _ := gate.OnProblem(errors.New("503 service unavailable"))
+	if downInCooldown {
+		t.Fatalf("冷却窗内不应重复触发降速")
+	}
+
+	// 2. 越过冷却窗持续降速（含 503 0.75 倍数），不得低于 minLimit=5
+	for i := 0; i < 12; i++ {
+		gate.mu.Lock()
+		gate.lastStepDown = time.Now().Add(-5 * time.Second)
+		gate.mu.Unlock()
+		gate.OnProblem(errors.New("HTTP 503 deadline exceeded"))
+	}
+	curLim, tCnt, _ := gate.Snapshot()
+	if curLim != 5 {
+		t.Fatalf("持续降速应触底至 minLimit=5 且不低于下限，实际=%d", curLim)
+	}
+	if tCnt < 3 {
+		t.Fatalf("节流计数应累计增加，实际=%d", tCnt)
+	}
+
+	// 非瞬态业务校验错误不触发降速
+	_, nonTransientDown, _ := gate.OnProblem(errors.New("该 SKU 暂无可用参考图"))
+	if nonTransientDown {
+		t.Fatalf("业务校验错误不应触发并发降速")
+	}
+
+	// 3. 连续成功后平滑回升至满额 50
+	gate.mu.Lock()
+	gate.recoverAfter = 0
+	gate.lastStepDown = time.Now().Add(-time.Minute)
+	gate.mu.Unlock()
+
+	for round := 0; round < 30; round++ {
+		cur, _, _ := gate.Snapshot()
+		if cur >= 50 {
+			break
+		}
+		for s := 0; s < cur; s++ {
+			gate.OnSuccess()
+		}
+	}
+	finalLim, _, finalNote := gate.Snapshot()
+	if finalLim != 50 || !strings.Contains(finalNote, "50") {
+		t.Fatalf("连续稳定后应平滑回升至满额 50: lim=%d note=%q", finalLim, finalNote)
+	}
+
+	// 4. ctx 取消必须立即唤醒阻塞的 Acquire 协程，严禁死锁
+	g2 := newJdAdaptiveConcurrencyGate(1)
+	if !g2.Acquire(context.Background()) {
+		t.Fatalf("初始 Acquire 应成功")
+	}
+	waitCtx, cancel := context.WithCancel(context.Background())
+	doneCh := make(chan bool, 1)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		doneCh <- g2.Acquire(waitCtx)
+	}()
+	time.Sleep(25 * time.Millisecond)
+	cancel()
+
+	select {
+	case acquired := <-doneCh:
+		if acquired {
+			t.Fatalf("ctx 取消后 Acquire 不应返回 true")
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatalf("ctx 取消后 Acquire 未及时唤醒（潜在死锁）")
+	}
+	wg.Wait()
+	g2.Release()
+}
+
+func TestJdMultiviewDefault50ConcurrencyAndNoDuplicateSubmitOnPostRetry(t *testing.T) {
+	if defaultJdMultiviewConcurrency != 50 || maxJdMultiviewConcurrency < 50 {
+		t.Fatalf("默认并发应为 50 且上限 >=50: default=%d max=%d", defaultJdMultiviewConcurrency, maxJdMultiviewConcurrency)
+	}
+
+	srv, handler, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+	const jwtSecret = "test-dual-surface-jwt-secret-key-0123456789"
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "image", "skill_agent"}, "开启", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+	srv.EnsureBuiltinCenterSkills()
+
+	var mvBuf bytes.Buffer
+	mvCanvas := image.NewRGBA(image.Rect(0, 0, 160, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 160; x++ {
+			mvCanvas.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+		}
+	}
+	_ = png.Encode(&mvBuf, mvCanvas)
+	mvB64 := base64.StdEncoding.EncodeToString(mvBuf.Bytes())
+
+	var submitCount atomic.Int32
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{
+					"content": `{"itemName":"50并发防重单品","colors":"黑色","structure":"立领","materials":"锦纶","hasSide":false,"hasBack":false,"views":{"front":"正面主视图"},"cleanAnchor":"黑色立领单品"}`,
+				}}},
+			})
+		case strings.Contains(r.URL.Path, "/v1/images/"):
+			submitCount.Add(1)
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []any{map[string]any{"b64_json": mvB64}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockGW.Close()
+
+	_, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "mv-50-mock",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test-50",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"gemini-4-argon", "gpt-image-2.6-sunburst"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("save mock site failed: %v", err)
+	}
+
+	user, _ := st.CreateUser(model.User{
+		Username:        "mv50_lead",
+		Nickname:        "并发测试员",
+		Role:            "biz_lead",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	tok := mustSignToken(t, jwtSecret, user)
+
+	skuPoolID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:         "1000505001",
+		SkuName:       "50并发测试单品",
+		CatL1:         "运动户外",
+		CatL2:         "运动服饰",
+		AssignDate:    "2026-12-02",
+		CollectStatus: "manual",
+		ImageFilter:   &model.JdSkuImageFilter{Status: "manual_verified"},
+	})
+	if err != nil {
+		t.Fatalf("save sku failed: %v", err)
+	}
+	refDir := filepath.Join(st.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", skuPoolID))
+	_ = os.MkdirAll(refDir, 0o755)
+	_ = os.WriteFile(filepath.Join(refDir, "ref_1.png"), mvBuf.Bytes(), 0o644)
+	refURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/ref_1.png", skuPoolID)
+	_ = st.PurgeAndSaveJdSkuImages(skuPoolID, []string{refURL}, nil, refURL, &model.JdSkuImageFilter{Status: "manual_verified"})
+
+	// 验证传 concurrency: 0 时后端默认并发为 50 且响应含 effectiveConcurrency=50
+	jobRec := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/multiview-job", tok, map[string]any{})
+	if jobRec.Code != http.StatusOK {
+		t.Fatalf("POST /multiview-job failed: %d %s", jobRec.Code, jobRec.Body.String())
+	}
+	var jobResp struct {
+		Data jdMultiviewJobStatus `json:"data"`
+	}
+	if err := json.Unmarshal(jobRec.Body.Bytes(), &jobResp); err != nil {
+		t.Fatalf("unmarshal job status failed: %v", err)
+	}
+	if jobResp.Data.Concurrency != 50 || jobResp.Data.EffectiveConcurrency != 50 {
+		t.Fatalf("默认批量调度并发应为 50: %+v", jobResp.Data)
+	}
+
+	// 等待后台单任务完成
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		getRec := doJSONRequest(t, handler, http.MethodGet, "/api/jd/graphic/skus/multiview-job", tok, nil)
+		var gResp struct {
+			Data jdMultiviewJobStatus `json:"data"`
+		}
+		_ = json.Unmarshal(getRec.Body.Bytes(), &gResp)
+		if !gResp.Data.Running && gResp.Data.Done >= 1 {
+			break
+		}
+		time.Sleep(30 * time.Millisecond)
+	}
+
+	beforeCount := submitCount.Load()
+	if beforeCount != 1 {
+		t.Fatalf("期望仅提交 1 次生图，实际=%d", beforeCount)
+	}
+
+	// 验证已提交 TaskID 后复用同一 execState 走阶段 2 恢复，严禁再调用 SubmitImageGeneration 重复扣费
+	skuPtr, _ := st.GetJdSkuPoolItem(skuPoolID)
+	execState := &jdMultiviewExecState{}
+	mv1, err1, _ := srv.generateOneJdSkuMultiviewTracked(context.Background(), *skuPtr, jdMultiviewGenerateReq{LabelMode: "none"}, "tester", "127.0.0.1", execState)
+	if err1 != nil || mv1 == nil || !execState.Submitted || execState.Task == nil || execState.Task.TaskID == "" {
+		t.Fatalf("首次 tracked 执行异常: err=%v mv=%+v execState=%+v", err1, mv1, execState)
+	}
+	afterFirst := submitCount.Load()
+
+	// 同一 execState 再次进入（模拟轮询/落盘阶段瞬断后的安全重试）：绝不得触发新的 SubmitImageGeneration
+	mv2, err2, _ := srv.generateOneJdSkuMultiviewTracked(context.Background(), *skuPtr, jdMultiviewGenerateReq{LabelMode: "none"}, "tester", "127.0.0.1", execState)
+	if err2 != nil || mv2 == nil {
+		t.Fatalf("已提交后复跑阶段 2 异常: err=%v", err2)
+	}
+	if submitCount.Load() != afterFirst {
+		t.Fatalf("已存在 TaskID 时绝禁止重复提交 SubmitImageGeneration: before=%d after=%d", afterFirst, submitCount.Load())
+	}
+}

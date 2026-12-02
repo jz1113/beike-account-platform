@@ -222,12 +222,12 @@ type ucPreviewResp struct {
 				BookName     string `json:"book_name"`
 				Introduction string `json:"introduction"`
 				Extra        struct {
-					AuthorName   string  `json:"author_name"`
-					ClassName    string  `json:"class_name"`
-					BookCover    string  `json:"book_cover"`
-					TotalPrice   float64 `json:"total_price"`
-					Desc         string  `json:"desc"`
-					RemainCount  int64   `json:"inline_last_chapter_remain_count"`
+					AuthorName  string  `json:"author_name"`
+					ClassName   string  `json:"class_name"`
+					BookCover   string  `json:"book_cover"`
+					TotalPrice  float64 `json:"total_price"`
+					Desc        string  `json:"desc"`
+					RemainCount int64   `json:"inline_last_chapter_remain_count"`
 				} `json:"extra"`
 			} `json:"related_book"`
 		} `json:"_extra"`

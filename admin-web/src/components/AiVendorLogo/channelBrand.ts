@@ -3,6 +3,7 @@ import comfly from '../../../../creator/src/client/assets/provider-logos/comfly.
 import fal from '../../../../creator/src/client/assets/provider-logos/fal.png';
 import metaso from '../../../../creator/src/client/assets/provider-logos/metaso.png';
 import moark from '../../../../creator/src/client/assets/provider-logos/moark.png';
+import nvidia from '../../../../creator/src/client/assets/provider-logos/nvidia.svg';
 import onebound from '../../../../creator/src/client/assets/provider-logos/onebound.png';
 import openai from '../../../../creator/src/client/assets/provider-logos/openai.svg';
 import qwen from '../../../../creator/src/client/assets/provider-logos/qwen.svg';
@@ -10,8 +11,25 @@ import sandai from '../../../../creator/src/client/assets/provider-logos/sandai.
 import soonstudio from '../../../../creator/src/client/assets/provider-logos/soonstudio.png';
 import volcengine from '../../../../creator/src/client/assets/provider-logos/volcengine.png';
 
-type ChannelBrand = { names: string[]; domains: string[]; image: string };
+type ChannelBrand = {
+  names: string[];
+  domains: string[];
+  protocols?: string[];
+  matchUrl?: (url: URL) => boolean;
+  image: string;
+};
 const brands: ChannelBrand[] = [
+  {
+    names: ['MiniMax-H3 自建推理', 'MiniMax-H3 自建', 'NVIDIA', '英伟达'],
+    domains: ['nvidia.com', 'seetacloud.com', 'autodl.pro', 'autodl.com'],
+    protocols: ['minimax_h3', 'minimax-h3-selfhost'],
+    matchUrl: (url) =>
+      url.port === '6006' &&
+      ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(
+        url.hostname.toLowerCase(),
+      ),
+    image: nvidia,
+  },
   {
     names: ['模力方舟', 'Moark', 'Gitee AI'],
     domains: ['moark.com', 'ai.gitee.com'],
@@ -89,19 +107,31 @@ const normalize = (value: string) =>
 export function channelBrandImage(
   name: string,
   baseUrl: string,
+  protocolMode = '',
 ): string | undefined {
+  let parsedUrl: URL | undefined;
   let host = '';
   try {
-    host = new URL(baseUrl).hostname.toLowerCase();
+    parsedUrl = new URL(baseUrl);
+    host = parsedUrl.hostname.toLowerCase();
   } catch {
-    /* 没有地址时使用服务商全名。 */
+    /* 没有地址时使用协议或服务商全名。 */
   }
+  const normalizedProtocol = normalize(protocolMode);
   const match =
-    brands.find((brand) =>
-      brand.domains.some(
-        (domain) => host === domain || host.endsWith(`.${domain}`),
-      ),
+    brands.find(
+      (brand) =>
+        brand.domains.some(
+          (domain) => host === domain || host.endsWith(`.${domain}`),
+        ) || (parsedUrl ? Boolean(brand.matchUrl?.(parsedUrl)) : false),
     ) ??
+    (normalizedProtocol
+      ? brands.find((brand) =>
+          brand.protocols?.some(
+            (protocol) => normalize(protocol) === normalizedProtocol,
+          ),
+        )
+      : undefined) ??
     brands.find((brand) =>
       brand.names.some((alias) => normalize(name) === normalize(alias)),
     );

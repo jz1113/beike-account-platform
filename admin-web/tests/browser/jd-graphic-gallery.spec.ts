@@ -303,11 +303,24 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
     const p = reqUrl.pathname;
     if (p === '/api/currentUser') return route.fallback();
     if (p === '/api/jd/graphic/skus') {
+      const prog = reqUrl.searchParams.get('progress');
+      const items =
+        prog === 'collected'
+          ? MOCK_SKUS.filter(
+              (s) =>
+                s.collectStatus === 'success' || s.collectStatus === 'manual',
+            )
+          : prog === 'pending_collect'
+            ? MOCK_SKUS.filter(
+                (s) =>
+                  s.collectStatus !== 'success' && s.collectStatus !== 'manual',
+              )
+            : MOCK_SKUS;
       return route.fulfill({
         json: {
           success: true,
           data: {
-            items: MOCK_SKUS,
+            items,
             summary: {
               totalSkus: 3,
               collectedSkus: 2,
@@ -538,6 +551,12 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
             aiEnabled: true,
             chatModel: 'gpt-6.2-sol',
             chatReady: true,
+            imageFilterModel: 'glm-5.3-flash',
+            imageFilterReady: true,
+            copywritingModel: 'gpt-6.2-sol',
+            copywritingReady: true,
+            promptGenModel: 'gpt-6.2-sol',
+            promptGenReady: true,
             imageModel: 'seedream-v5.5',
             imageReady: true,
             imageRatio: '3:4',
@@ -605,14 +624,26 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   const shotDir = process.env.JD_SCREENSHOT_DIR;
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // 1. 主列表页验证（对齐图2日期RangePicker筛选 + 操作列单行防折行校验）
+  // 1. 主列表页验证（顶层双池：任务池 + 制作池；任务池仅保留全部SKU/待采商详/已采就绪）
   await page.goto('/manage/jd/graphic');
-  await expect(page.getByText('SKU 采集与任务池')).toBeVisible();
+  await expect(page.getByText('任务池', { exact: true })).toBeVisible();
+  await expect(page.getByText('制作池', { exact: true })).toBeVisible();
+  await expect(page.getByText('全量稿件台账')).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: /全部 SKU/ })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /待采商详/ })).toBeVisible();
+  await expect(page.getByRole('tab', { name: /已采就绪/ })).toBeVisible();
+  await expect(page.getByText('制作中', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('已满额', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('风险与打回', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('乱序 1~5 条')).toHaveCount(0);
   await expect(page.getByPlaceholder('开始日期')).toBeVisible();
   await expect(page.getByPlaceholder('结束日期')).toBeVisible();
   await expect(page.getByText('排期节点')).toHaveCount(0);
   await expect(page.getByText('2026-11-30').first()).toBeVisible();
-  await expect(page.getByText('商详 已采集')).toBeVisible();
+  await expect(
+    page.getByRole('columnheader', { name: '商详状态' }),
+  ).toBeVisible();
+  await expect(page.getByText('已采集', { exact: true })).toBeVisible();
   await expect(page.getByText('商详 待采集')).toBeVisible();
   await expect(page.getByText('人工 已建档')).toBeVisible();
   await expect(page.getByText('采集画廊').first()).toBeVisible();
@@ -620,7 +651,7 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   await expect(
     page.getByRole('button', { name: /批量采集商详/ }),
   ).toBeVisible();
-  await expect(page.getByRole('button', { name: /审核/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /审\s*核/ })).toHaveCount(0);
   await expect(
     page.getByRole('button', { name: /分栏质检工作台/ }),
   ).toHaveCount(0);
@@ -629,6 +660,7 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   await expect(page.getByRole('button', { name: /导出/ })).toHaveCount(0);
   await expect(page.getByRole('button', { name: /更多/ })).toHaveCount(0);
   await expect(page.getByText('一级类目', { exact: true })).toBeVisible();
+  await expect(page.getByText('二级类目', { exact: true })).toBeVisible();
   await expect(page.getByText('三级类目', { exact: true })).toBeVisible();
   await expect(page.getByText('可制数', { exact: true })).toBeVisible();
   await expect(page.getByText('全部一级类目')).toHaveCount(0);
@@ -698,7 +730,15 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   // 3. 点击列表中第一条「采集画廊」跳转到独立详情界面（去框化左商品信息 + 右京东种草原生视觉流）
   await page.getByText('采集画廊').first().click();
   await expect(page).toHaveURL(/\/manage\/jd\/graphic\/detail\?id=17/);
-  await expect(page.getByRole('button', { name: /返回列表/ })).toBeVisible();
+  await expect(page.getByRole('button', { name: /返回列表/ })).toHaveCount(0);
+
+  // 验证浏览器原生后退/前进可精准回到列表并再返回详情页
+  await page.goBack();
+  await expect(page).toHaveURL(/\/manage\/jd\/graphic(\?|$)/);
+  await expect(page.getByText('采集画廊').first()).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL(/\/manage\/jd\/graphic\/detail\?id=17/);
+  await expect(page.getByRole('button', { name: /返回列表/ })).toHaveCount(0);
 
   // 确认顶栏翻页器、日表标签及旧版多余按钮已全部移除，且无 Card 外框
   for (const removedLabel of [
@@ -770,9 +810,29 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
     });
   }
 
-  // 5. 返回列表点击「审核」按钮直接进入极简左右分栏审核界面
+  // 5. 切换至「制作池」，验证采集就绪商品承接、批量自动制作按钮与收口后的「审核」入口
   await page.goto('/manage/jd/graphic');
-  await page.getByRole('button', { name: /审核/ }).click();
+  await page.getByText('制作池', { exact: true }).click();
+  await expect(page).toHaveURL(/tab=production/);
+  await expect(page.getByText('全部就绪')).toBeVisible();
+  await expect(page.getByText('待制作', { exact: true })).toBeVisible();
+  await expect(
+    page.getByRole('button', { name: /批量自动制作/ }),
+  ).toBeVisible();
+  await expect(page.getByRole('button', { name: /审\s*核/ })).toBeVisible();
+  // 待采未完成商品不应进入制作池
+  await expect(page.getByText('100007751145')).toHaveCount(0);
+  // 校验已采商品「制作详情」可跳转详情页且浏览器原生后退仍精准回到制作池
+  await page.getByText('制作详情').first().click();
+  await expect(page).toHaveURL(
+    /\/manage\/jd\/graphic\/detail\?id=17.*from=production/,
+  );
+  await expect(page.getByRole('button', { name: /返回列表/ })).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL(/\/manage\/jd\/graphic\?tab=production/);
+  await expect(page.getByRole('button', { name: /审\s*核/ })).toBeVisible();
+
+  await page.getByRole('button', { name: /审\s*核/ }).click();
   await expect(page).toHaveURL(/\/manage\/jd\/graphic\/audit/);
   await expect(
     page.getByText('KanDao看到 Meeting Pro2 360°全景AI视频会议一体机').first(),
@@ -799,11 +859,13 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
     });
   }
 
-  // 点击「通过」提交审核并进入暂无待审成品兜底态
+  // 点击「通过」提交审核并进入暂无待审成品兜底态，随后点击「返回制作池」应准确回到制作池
   await page.getByRole('button', { name: /通\s*过/ }).click();
   await expect(page.getByText('暂无待审成品')).toBeVisible();
   await expect(page.getByRole('button', { name: /通\s*过/ })).toBeDisabled();
   await expect(page.getByRole('button', { name: /驳\s*回/ })).toBeDisabled();
+  await page.getByRole('button', { name: /返回制作池/ }).click();
+  await expect(page).toHaveURL(/\/manage\/jd\/graphic\?tab=production/);
 
   expect(errors).toEqual([]);
 });

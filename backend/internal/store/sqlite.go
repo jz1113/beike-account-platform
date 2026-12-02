@@ -791,7 +791,10 @@ CREATE TABLE IF NOT EXISTS jd_sku_pool (
 	props_json TEXT NOT NULL DEFAULT '{}',
 	sku_specs_json TEXT NOT NULL DEFAULT '{}',
 	directions_json TEXT NOT NULL DEFAULT '[]',
+	image_filter_json TEXT NOT NULL DEFAULT '{}',
+	multiview_json TEXT NOT NULL DEFAULT '{}',
 	collect_status TEXT NOT NULL DEFAULT 'pending',
+	collect_attempts INTEGER NOT NULL DEFAULT 0,
 	collect_source TEXT NOT NULL DEFAULT '',
 	collect_error TEXT NOT NULL DEFAULT '',
 	collected_at INTEGER NOT NULL DEFAULT 0,
@@ -1201,6 +1204,10 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	if err := s.migrateJdSkuPoolDateUnique(); err != nil {
 		return err
 	}
+	s.addColumnIfMissing("jd_sku_pool", "image_filter_json TEXT NOT NULL DEFAULT '{}'")
+	s.addColumnIfMissing("jd_sku_pool", "multiview_json TEXT NOT NULL DEFAULT '{}'")
+	s.addColumnIfMissing("jd_sku_pool", "collect_attempts INTEGER NOT NULL DEFAULT 0")
+	_, _ = s.db.Exec(`UPDATE jd_sku_pool SET collect_attempts = 10 WHERE collect_status = 'failed' AND collect_attempts < 10`)
 
 	return s.migrateQuarkDedupCount()
 }

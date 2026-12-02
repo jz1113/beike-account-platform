@@ -1023,7 +1023,7 @@ test('home creation skill uses the ordinary attachment stack beside the prompt',
   await page.keyboard.insertText(' 保留我的构图要求。');
   await skillsButton.click();
   const skillDialog = page.getByRole('dialog', { name: '技能', exact: true });
-  await skillDialog.getByRole('button', { name: '本次选择', exact: true }).click();
+  await skillDialog.getByRole('button', { name: '技能', exact: true }).click();
   await skillDialog.getByRole('button', { name: '查看技能 人物三视图', exact: true }).click();
   await expect(page.getByRole('heading', { name: '人物三视图', exact: true, level: 2 })).toBeVisible();
   await page.getByRole('button', { name: '关闭详情', exact: true }).click();
@@ -1033,7 +1033,7 @@ test('home creation skill uses the ordinary attachment stack beside the prompt',
   await expect(preview).toBeVisible();
 
   await skillsButton.click();
-  await page.getByRole('button', { name: '全部', exact: true }).click();
+  await skillDialog.getByRole('button', { name: '技能', exact: true }).click();
   await page.getByRole('button', { name: '使用技能 人物三视图', exact: true }).click();
   await editor.evaluate(element => {
     const afterTag = element.querySelector('[data-skill-name]')!.nextSibling!;

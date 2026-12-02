@@ -37,27 +37,27 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 		// ── 2. 图像生成模型（10 款）
 		{
 			ModelID: "gpt-image-2.6-flare", DisplayName: "GPT-Image-2.6 Flare", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
-			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Spec:    map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
 			Enabled: true, SortOrder: 160,
 		},
 		{
 			ModelID: "gpt-image-2.6-sunburst", DisplayName: "GPT-Image-2.6 Sunburst", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
-			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Spec:    map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
 			Enabled: true, SortOrder: 165,
 		},
 		{
 			ModelID: "gpt-image-2.5-flare", DisplayName: "GPT-Image-2.5 Flare", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
-			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Spec:    map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
 			Enabled: true, SortOrder: 170,
 		},
 		{
 			ModelID: "gpt-image-2.5-sunburst", DisplayName: "GPT-Image-2.5 Sunburst", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
-			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Spec:    map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
 			Enabled: true, SortOrder: 175,
 		},
 		{
 			ModelID: "gpt-image-2", DisplayName: "GPT-Image-2", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
-			Spec: map[string]any{"resolutions": gptImgRes, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
+			Spec:    map[string]any{"resolutions": gptImgRes, "defaultResolution": "2K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
 			Enabled: true, SortOrder: 180,
 		},
 		{
@@ -198,6 +198,10 @@ func EnsureBuiltinCatalog(st *store.Store) error {
 			b.PEEnabled = cur.PEEnabled
 			if strings.TrimSpace(cur.RegionNote) != "" && b.RegionNote == "" {
 				b.RegionNote = cur.RegionNote
+			}
+			if len(cur.PreferredSiteIDs) > 0 {
+				b.PreferredSiteIDs = append([]int64(nil), cur.PreferredSiteIDs...)
+				b.PreferredSiteID = cur.PreferredSiteIDs[0]
 			}
 		}
 		if _, err := st.SaveAiModel(b); err != nil {

@@ -1,4 +1,5 @@
 import { usePromptBarBindings } from '@client/shared/prompt-bar/PromptBarProvider';
+import { stripSkillPromptDirectives } from '@client/shared/skills/model/creationSkillFlows';
 import { resolveSkillKind } from '@shared/domain/assistant/skills/types';
 import { useState, useRef, useEffect, useCallback, useLayoutEffect, type FocusEvent, type RefObject } from 'react';
 import { usePromptBarStoreState } from './usePromptBarStoreState';
@@ -306,12 +307,19 @@ export function usePromptActionBar({
 
   const handleModeSwitch = useCallback((next: QuickGenMode) => {
     if (next !== quickGenMode && next !== 'agent') {
-      const activeSkill = promptBar.readState().getActiveAssistantSkill();
-      if (activeSkill && resolveSkillKind(activeSkill) === 'creation') promptBar.readState().setActiveAssistantSkillId(null);
+      const state = promptBar.readState();
+      const activeSkill = state.getActiveAssistantSkill();
+      if (activeSkill && resolveSkillKind(activeSkill) === 'creation') {
+        state.setActiveAssistantSkillId(null);
+        media.clearSkillUploadIssue();
+      }
+      if (/#\[skill:[^\]]+\]|【强指令·/i.test(state.quickPrompt)) {
+        setQuickPrompt(stripSkillPromptDirectives(state.quickPrompt));
+      }
     }
     setQuickGenMode(next);
     modeMenu.close();
-  }, [quickGenMode, setQuickGenMode, modeMenu, promptBar]);
+  }, [quickGenMode, setQuickGenMode, modeMenu, promptBar, media, setQuickPrompt]);
 
   const isGenerateDock = currentView === 'generate';
   const isCollapsible = collapsible ?? isGenerateDock;

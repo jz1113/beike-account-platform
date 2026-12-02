@@ -176,7 +176,7 @@ func (s relayStore) activePlatformKey(ctx context.Context, userID string) (strin
 func (s relayStore) scanCandidateBindings(ctx context.Context, canonical, modality string, visit func(candidateBinding)) error {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT c."id", c."name", c."protocol", c."billingCurrency", c."quotaPerUsd", c."customFxRate",
-		       c."baseUrl", c."apiKeysEncrypted", c."costFactor", c."priority", c."weight", c."successRate", c."avgLatencyMs",
+		       c."baseUrl", c."apiKeysEncrypted", c."costFactor", c."priority", COALESCE(b."priorityOverride", 0), c."weight", c."successRate", c."avgLatencyMs",
 		       b."upstreamModelId", b."protocolOverride", b."endpointOverride", b."unitCostCurrency", b."unitCostOverrideMicros", b."unitCostOutOverrideMicros"
 		FROM "ChannelModelBinding" b
 		JOIN "RelayChannel" c ON c."id" = b."channelId"
@@ -195,7 +195,7 @@ func (s relayStore) scanCandidateBindings(ctx context.Context, canonical, modali
 		var c candidateBinding
 		if err := rows.Scan(
 			&c.channelID, &c.channelName, &c.channelProtocol, &c.billingCurrency, &c.quotaPerUSD, &c.customFXRate,
-			&c.baseURL, &c.keysRef, &c.costFactor, &c.priority, &c.weight, &c.successRate, &c.avgLatencyMs,
+			&c.baseURL, &c.keysRef, &c.costFactor, &c.priority, &c.priorityOverride, &c.weight, &c.successRate, &c.avgLatencyMs,
 			&c.upstreamModelID, &c.protocolOverride, &c.endpointOverride, &c.unitCostCurrency, &c.unitCostOverrideMicros, &c.unitCostOutOverrideMicros,
 		); err != nil {
 			return err

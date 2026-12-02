@@ -1,20 +1,15 @@
 import {
   AppstoreOutlined,
   BookOutlined,
-  CheckCircleOutlined,
-  CloudDownloadOutlined,
   CopyOutlined,
   DeleteOutlined,
   DownOutlined,
   EditOutlined,
   LinkOutlined,
-  PictureOutlined,
   PlusOutlined,
   ReloadOutlined,
-  RetweetOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
-  StopOutlined,
   UnorderedListOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
@@ -23,11 +18,10 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { history, useAccess } from '@umijs/max';
+import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App,
-  Badge,
   Button,
   Card,
   Col,
@@ -38,11 +32,9 @@ import {
   Empty,
   Flex,
   Form,
-  Image,
   Input,
   InputNumber,
   Modal,
-  Progress,
   Row,
   Segmented,
   Select,
@@ -61,22 +53,19 @@ import { FilterTabs } from '@/components/FilterTabs';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type {
   JdCollectJobStatus,
+  JdFilterJobStatus,
   JdSkuPoolItem,
 } from '@/services/manage/types';
-import JdWorkspace from '../components/JdWorkspace';
+import { partitionCollectedImages } from './JdGraphicSplitView';
+import { JdManualSalvagePoolView } from './JdManualSalvagePoolView';
+import { JdProductionPoolView } from './JdProductionPoolView';
+import { JdThumb } from './JdSafeImage';
 import { JdSkuImportModal, type JdSkuImportReceipt } from './JdSkuImportModal';
-import { JdWanbangModal } from './JdWanbangModal';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
 
-type SkuTrackKey =
-  | 'all'
-  | 'pending_collect'
-  | 'collected'
-  | 'partial'
-  | 'full'
-  | 'risk_or_rejected';
+type SkuTrackKey = 'all' | 'pending_collect' | 'collected' | 'manual_salvage';
 
 type SoftTone = 'neutral' | 'red' | 'green' | 'gold' | 'blue' | 'orange';
 
@@ -100,18 +89,31 @@ function softToneStyle(
   };
 }
 
-function getCollectFlow(sku: JdSkuPoolItem): {
+export function getCollectFlow(sku: JdSkuPoolItem): {
   label: string;
   tone: SoftTone;
 } {
+  if (
+    (sku.collectStatus === 'success' || sku.collectStatus === 'manual') &&
+    sku.imageFilter?.status === 'manual_salvage'
+  ) {
+    return { label: '无匹配 待回捞', tone: 'orange' };
+  }
   if (sku.collectStatus === 'success') {
-    return { label: '商详 已采集', tone: 'green' };
+    const filterStatus = (sku.imageFilter?.status || '').trim().toLowerCase();
+    if (filterStatus === 'ai_filtered' || filterStatus === 'manual_verified') {
+      return { label: '已筛选', tone: 'green' };
+    }
+    return { label: '已采集', tone: 'orange' };
   }
   if (sku.collectStatus === 'manual') {
     return { label: '人工 已建档', tone: 'blue' };
   }
   if (sku.collectStatus === 'failed') {
-    return { label: '采集 异常', tone: 'red' };
+    return { label: '超10次 已放弃', tone: 'red' };
+  }
+  if ((sku.collectAttempts ?? 0) > 0) {
+    return { label: `待采 (${sku.collectAttempts}/10)`, tone: 'gold' };
   }
   return { label: '商详 待采集', tone: 'gold' };
 }
@@ -122,27 +124,100 @@ export const JdSkuPoolWorkspace: React.FC = () => {
   const access = useAccess();
   const queryClient = useQueryClient();
 
-  const [workspaceMode, setWorkspaceMode] = useState<'sku_list' | 'ledger'>(
-    'sku_list',
+  const [searchParams, setSearchParams] = useSearchParams();
+  const searchParamsRef = useRef(searchParams);
+  searchParamsRef.current = searchParams;
+
+  const tabParam = searchParams.get('tab');
+  const workspaceMode: 'task_pool' | 'production_pool' | 'salvage_pool' =
+    tabParam === 'production'
+      ? 'production_pool'
+      : tabParam === 'salvage'
+        ? 'salvage_pool'
+        : 'task_pool';
+  const initialIsTaskPool = workspaceMode === 'task_pool';
+
+  const [viewMode, setViewMode] = useState<'table' | 'card'>(() =>
+    initialIsTaskPool && searchParams.get('view') === 'card' ? 'card' : 'table',
   );
-  const [viewMode, setViewMode] = useState<'table' | 'card'>('table');
-  const [track, setTrack] = useState<SkuTrackKey>('all');
+  const [track, setTrack] = useState<SkuTrackKey>(() => {
+    if (!initialIsTaskPool) return 'all';
+    const raw = searchParams.get('track');
+    return raw === 'pending_collect' ||
+      raw === 'collected' ||
+      raw === 'manual_salvage'
+      ? raw
+      : 'all';
+  });
   const [dateRange, setDateRange] = useState<[string, string]>(() => {
-    if (typeof window === 'undefined') return ['', ''];
-    const sp = new URLSearchParams(window.location.search);
-    const sd = sp.get('startDate') || '';
-    const ed = sp.get('endDate') || '';
+    if (!initialIsTaskPool) return ['', ''];
+    const sd = searchParams.get('startDate') || '';
+    const ed = searchParams.get('endDate') || '';
     return sd && ed ? [sd, ed] : sd ? [sd, sd] : ['', ''];
   });
-  const [catL1Filter, setCatL1Filter] = useState<string>('ALL');
-  const [skillClusterFilter, setSkillClusterFilter] = useState<string>('ALL');
-  const [catL3Filter, setCatL3Filter] = useState<string>('ALL');
-  const [maxCountFilter, setMaxCountFilter] = useState<number>(0);
-  const [keywordInput, setKeywordInput] = useState<string>('');
-  const [appliedKeyword, setAppliedKeyword] = useState<string>('');
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(24);
+  const [catL1Filter, setCatL1Filter] = useState<string>(() =>
+    initialIsTaskPool ? searchParams.get('catL1') || 'ALL' : 'ALL',
+  );
+  const [catL2Filter, setCatL2Filter] = useState<string>(() =>
+    initialIsTaskPool ? searchParams.get('catL2') || 'ALL' : 'ALL',
+  );
+  const [catL3Filter, setCatL3Filter] = useState<string>(() =>
+    initialIsTaskPool ? searchParams.get('catL3') || 'ALL' : 'ALL',
+  );
+  const [maxCountFilter, setMaxCountFilter] = useState<number>(() => {
+    if (!initialIsTaskPool) return 0;
+    const n = Number(searchParams.get('maxCount') || '0');
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  });
+  const [keywordInput, setKeywordInput] = useState<string>(() =>
+    initialIsTaskPool ? searchParams.get('keyword') || '' : '',
+  );
+  const [appliedKeyword, setAppliedKeyword] = useState<string>(() =>
+    initialIsTaskPool ? searchParams.get('keyword') || '' : '',
+  );
+  const [currentPage, setCurrentPage] = useState<number>(() => {
+    if (!initialIsTaskPool) return 1;
+    const p = Number(searchParams.get('page') || '1');
+    return Number.isFinite(p) && p > 1 ? Math.floor(p) : 1;
+  });
+  const [pageSize, setPageSize] = useState<number>(() => {
+    if (!initialIsTaskPool) return 24;
+    const ps = Number(searchParams.get('pageSize') || '24');
+    return ps === 48 || ps === 96 ? ps : 24;
+  });
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
+
+  useEffect(() => {
+    if (workspaceMode !== 'task_pool') return;
+    const next = new URLSearchParams();
+    if (track !== 'all') next.set('track', track);
+    if (viewMode !== 'table') next.set('view', viewMode);
+    if (dateRange[0]) next.set('startDate', dateRange[0]);
+    if (dateRange[1]) next.set('endDate', dateRange[1]);
+    if (catL1Filter !== 'ALL') next.set('catL1', catL1Filter);
+    if (catL2Filter !== 'ALL') next.set('catL2', catL2Filter);
+    if (catL3Filter !== 'ALL') next.set('catL3', catL3Filter);
+    if (maxCountFilter > 0) next.set('maxCount', String(maxCountFilter));
+    if (appliedKeyword) next.set('keyword', appliedKeyword);
+    if (currentPage > 1) next.set('page', String(currentPage));
+    if (pageSize !== 24) next.set('pageSize', String(pageSize));
+    if (next.toString() !== searchParamsRef.current.toString()) {
+      setSearchParams(next, { replace: true });
+    }
+  }, [
+    workspaceMode,
+    track,
+    viewMode,
+    dateRange,
+    catL1Filter,
+    catL2Filter,
+    catL3Filter,
+    maxCountFilter,
+    appliedKeyword,
+    currentPage,
+    pageSize,
+    setSearchParams,
+  ]);
 
   // 导入、万邦、编辑 SKU 与 SOP 弹窗状态
   const [importOpen, setImportOpen] = useState(false);
@@ -150,7 +225,6 @@ export const JdSkuPoolWorkspace: React.FC = () => {
   const [importReceipt, setImportReceipt] = useState<JdSkuImportReceipt | null>(
     null,
   );
-  const [wanbangOpen, setWanbangOpen] = useState(false);
   const [sopDrawerOpen, setSopDrawerOpen] = useState(false);
   const [skuModalOpen, setSkuModalOpen] = useState(false);
   const [editingSku, setEditingSku] = useState<JdSkuPoolItem | null>(null);
@@ -159,10 +233,10 @@ export const JdSkuPoolWorkspace: React.FC = () => {
 
   // 单条采集 & 服务端后台批量采集状态
   const [collectingId, setCollectingId] = useState<number>(0);
-  const [shufflingQuota, setShufflingQuota] = useState(false);
-  const [jobAlertDismissed, setJobAlertDismissed] = useState(false);
   const prevJobDoneRef = useRef<number>(0);
   const prevJobRunningRef = useRef<boolean>(false);
+  const prevFilterDoneRef = useRef<number>(0);
+  const prevFilterRunningRef = useRef<boolean>(false);
 
   const trackParams = useMemo(() => {
     switch (track) {
@@ -170,12 +244,8 @@ export const JdSkuPoolWorkspace: React.FC = () => {
         return { progress: 'pending_collect' };
       case 'collected':
         return { progress: 'collected' };
-      case 'partial':
-        return { progress: 'partial' };
-      case 'full':
-        return { progress: 'full' };
-      case 'risk_or_rejected':
-        return { progress: 'risk_or_rejected' };
+      case 'manual_salvage':
+        return { progress: 'manual_salvage' };
       default:
         return {};
     }
@@ -187,8 +257,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
       startDate: dateRange[0] || undefined,
       endDate: dateRange[1] || undefined,
       catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-      skillCluster:
-        skillClusterFilter !== 'ALL' ? skillClusterFilter : undefined,
+      catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
       catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
       maxCount: maxCountFilter > 0 ? maxCountFilter : undefined,
       keyword: appliedKeyword || undefined,
@@ -197,7 +266,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
       trackParams,
       dateRange,
       catL1Filter,
-      skillClusterFilter,
+      catL2Filter,
       catL3Filter,
       maxCountFilter,
       appliedKeyword,
@@ -214,11 +283,6 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     placeholderData: keepPreviousData,
   });
 
-  const { data: wanbangStatus } = useQuery({
-    queryKey: ['jd-graphic-wanbang'],
-    queryFn: () => jdApi.getWanbangConfig(),
-  });
-
   const { data: collectJob, refetch: refetchCollectJob } =
     useQuery<JdCollectJobStatus>({
       queryKey: ['jd-graphic-collect-job'],
@@ -226,11 +290,26 @@ export const JdSkuPoolWorkspace: React.FC = () => {
       refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
     });
 
+  const { data: filterJob, refetch: refetchFilterJob } =
+    useQuery<JdFilterJobStatus>({
+      queryKey: ['jd-graphic-filter-job'],
+      queryFn: () => jdApi.getJdFilterJob(),
+      refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+    });
+
+  useEffect(() => {
+    if (!filterJob) return;
+    const doneChanged = filterJob.done !== prevFilterDoneRef.current;
+    const justFinished = prevFilterRunningRef.current && !filterJob.running;
+    if ((filterJob.running && doneChanged) || justFinished) {
+      void refetch();
+    }
+    prevFilterDoneRef.current = filterJob.done;
+    prevFilterRunningRef.current = filterJob.running;
+  }, [filterJob, refetch]);
+
   useEffect(() => {
     if (!collectJob) return;
-    if (collectJob.running && jobAlertDismissed) {
-      setJobAlertDismissed(false);
-    }
     const doneChanged = collectJob.done !== prevJobDoneRef.current;
     const justFinished = prevJobRunningRef.current && !collectJob.running;
     if ((collectJob.running && doneChanged) || justFinished) {
@@ -238,7 +317,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     }
     prevJobDoneRef.current = collectJob.done;
     prevJobRunningRef.current = collectJob.running;
-  }, [collectJob, jobAlertDismissed, refetch]);
+  }, [collectJob, refetch]);
 
   const skus = poolData?.items || [];
   const summary = poolData?.summary;
@@ -263,14 +342,12 @@ export const JdSkuPoolWorkspace: React.FC = () => {
   }, [schedule?.nodes]);
 
   const catL1Options = poolData?.categories?.catL1 || [];
+  const catL2Options = poolData?.categories?.catL2 || [];
   const catL3Options = poolData?.categories?.catL3 || [];
   const catL1Counts = poolData?.categoryCounts?.catL1 || {};
+  const catL2Counts = poolData?.categoryCounts?.catL2 || {};
   const catL3Counts = poolData?.categoryCounts?.catL3 || {};
   const maxCountCounts = poolData?.categoryCounts?.maxCount || {};
-  const skillClusterOptions = poolData?.skillClusters || [];
-  const activeSkillClusterLabel =
-    skillClusterOptions.find((c) => c.key === skillClusterFilter)?.label ||
-    skillClusterFilter;
 
   const buildCountedCategoryOptions = (
     allLabel: string,
@@ -318,7 +395,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     track !== 'all' ||
     Boolean(dateRange[0] || dateRange[1]) ||
     catL1Filter !== 'ALL' ||
-    skillClusterFilter !== 'ALL' ||
+    catL2Filter !== 'ALL' ||
     catL3Filter !== 'ALL' ||
     maxCountFilter > 0 ||
     Boolean(appliedKeyword);
@@ -327,7 +404,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     setTrack('all');
     setDateRange(['', '']);
     setCatL1Filter('ALL');
-    setSkillClusterFilter('ALL');
+    setCatL2Filter('ALL');
     setCatL3Filter('ALL');
     setMaxCountFilter(0);
     setKeywordInput('');
@@ -340,7 +417,6 @@ export const JdSkuPoolWorkspace: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-items', 'graphic'] }),
-      queryClient.invalidateQueries({ queryKey: ['jd-graphic-wanbang'] }),
       queryClient.invalidateQueries({
         queryKey: ['bizDashboard', 'jd_graphic'],
       }),
@@ -374,197 +450,15 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     }
   };
 
-  const startBackgroundCollectJob = async (payload: {
-    ids?: number[];
-    assignDate?: string;
-    startDate?: string;
-    endDate?: string;
-    catL1?: string;
-    skillCluster?: string;
-    presetScope?: string;
-    catL3?: string;
-    keyword?: string;
-    limit?: number;
-    perCategoryTarget?: number;
-    minCategoryPoolSize?: number;
-  }) => {
-    try {
-      setJobAlertDismissed(false);
-      await jdApi.startJdCollectJob({
-        ...payload,
-        onlyPending: true,
-        concurrency: 5,
-        maxAttempts: 10,
-      });
-      await refetchCollectJob();
-      message.success(
-        '已启动服务端后台批量采集（最优并发 5 · 失败自动重试最多 10 次，主图按 800×800 高清校验）',
-      );
-    } catch (err) {
-      message.error(
-        err instanceof Error ? err.message : '启动后台批量采集失败',
-      );
-    }
-  };
-
-  const handleBatchCollectClick = async () => {
-    if (collectJob?.running) {
-      message.info('当前已有批量采集任务在后台运行');
-      return;
-    }
-    const selectedSet = new Set(selectedRowKeys.map(Number));
-    if (selectedSet.size > 0) {
-      const ids = Array.from(selectedSet);
-      setSelectedRowKeys([]);
-      await startBackgroundCollectJob({ ids });
-      return;
-    }
-
-    const pendingTargets = skus.filter(
-      (s) => s.collectStatus !== 'success' && s.collectStatus !== 'manual',
-    );
-    if (pendingTargets.length === 0) {
-      message.info('当前筛选范围内没有需要采集的待采 SKU');
-      return;
-    }
-
-    const filterPayload = {
-      startDate: dateRange[0] || undefined,
-      endDate: dateRange[1] || undefined,
-      catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-      skillCluster:
-        skillClusterFilter !== 'ALL' ? skillClusterFilter : undefined,
-      catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
-      keyword: appliedKeyword || undefined,
-    };
-
-    if (pendingTargets.length <= 20) {
-      await startBackgroundCollectJob(filterPayload);
-      return;
-    }
-
-    const isWholePoolScope =
-      catL3Filter === 'ALL' &&
-      skillClusterFilter === 'ALL' &&
-      catL1Filter === 'ALL' &&
-      !dateRange[0] &&
-      !dateRange[1] &&
-      !appliedKeyword;
-
-    if (isWholePoolScope) {
-      modal.confirm({
-        title: '头部大类目定量采集（每类满 100 条有图）',
-        content:
-          '测试阶段无需全量抓取：系统将仅针对池内 ≥250 条的头部主力三级类目，自动补齐至每类 100 个有效高清有图商品（已达标类目自动跳过，失败或无图商品自动顺延替补）。',
-        okText: '头部大类目各采满 100 条有图',
-        cancelText: '取消',
-        onOk: () =>
-          startBackgroundCollectJob({
-            presetScope: 'head_100_with_images',
-          }),
-      });
-      return;
-    }
-
-    const scopeDesc =
-      catL3Filter !== 'ALL'
-        ? `三级类目「${catL3Filter}」`
-        : skillClusterFilter !== 'ALL'
-          ? `技能簇「${activeSkillClusterLabel}」`
-          : catL1Filter !== 'ALL'
-            ? `一级类目「${catL1Filter}」`
-            : dateRange[0] && dateRange[1]
-              ? `日期「${dateRange[0]} ~ ${dateRange[1]}」`
-              : '当前筛选范围';
-
-    const capAt100 = pendingTargets.length > 100;
-    modal.confirm({
-      title: capAt100 ? '定量采满每类 100 条有图商品' : '启动后台批量商详采集',
-      content: capAt100
-        ? `${scopeDesc}下当前有 ${pendingTargets.length} 条待采 SKU，测试阶段默认将各三级类目补齐至 100 个有效有图商品后自动停止（单条失败最多重试 10 次，无图自动替补）。`
-        : `确定为${scopeDesc}下共 ${pendingTargets.length} 条待采 SKU 启动后台并发采集？（单条失败最多重试 10 次，自动将主图规范为清晰 800×800）`,
-      okText: capAt100
-        ? '立即每类采满 100 条有图'
-        : `立即采集 ${pendingTargets.length} 条`,
-      cancelText: '取消',
-      onOk: () =>
-        startBackgroundCollectJob(
-          capAt100
-            ? { ...filterPayload, perCategoryTarget: 100 }
-            : filterPayload,
-        ),
-    });
-  };
-
-  const handleShuffleQuotaClick = () => {
-    const selectedSet = new Set(selectedRowKeys.map(Number));
-    const hasSelected = selectedSet.size > 0;
-    const countLabel = hasSelected
-      ? `已勾选 ${selectedSet.size} 个 SKU`
-      : `当前筛选范围 ${skus.length.toLocaleString()} 个 SKU`;
-    modal.confirm({
-      title: '灰度乱序分配可制作条数（1~5 条）',
-      content: `将为${countLabel}按三级类目分层均衡、Fisher-Yates 真乱序分配 1~5 条可制作配额，方便后续灰度对比不同篇数投放效果（已产出成片数量大于随机值的 SKU 将自动保底不缩减）。`,
-      okText: '立即乱序分配',
-      cancelText: '取消',
-      onOk: async () => {
-        setShufflingQuota(true);
-        try {
-          const res = await jdApi.shuffleJdSkuMaxCount(
-            hasSelected
-              ? {
-                  ids: Array.from(selectedSet),
-                  minCount: 1,
-                  maxCount: 5,
-                }
-              : {
-                  startDate: dateRange[0] || undefined,
-                  endDate: dateRange[1] || undefined,
-                  catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-                  skillCluster:
-                    skillClusterFilter !== 'ALL'
-                      ? skillClusterFilter
-                      : undefined,
-                  catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
-                  keyword: appliedKeyword || undefined,
-                  minCount: 1,
-                  maxCount: 5,
-                },
-          );
-          if (hasSelected) {
-            setSelectedRowKeys([]);
-          }
-          const d = res.distribution || {};
-          message.success(
-            `已乱序更新 ${res.updated} 条（总槽位 ${res.totalSlots}：1条=${d['1'] || 0}、2条=${d['2'] || 0}、3条=${d['3'] || 0}、4条=${d['4'] || 0}、5条=${d['5'] || 0}）`,
-          );
-          await refreshAll();
-        } catch (err) {
-          message.error(
-            err instanceof Error ? err.message : '乱序分配可制作条数失败',
-          );
-        } finally {
-          setShufflingQuota(false);
-        }
-      },
-    });
-  };
-
   const handleImported = async (receipt: JdSkuImportReceipt) => {
     setImportReceipt(receipt);
-    const freshData = await jdApi.listJdSkus({});
-    await queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] });
-    if (receipt.autoCollectPending) {
-      const pendingTargets = (freshData.items || [])
-        .filter(
-          (s) => s.collectStatus !== 'success' && s.collectStatus !== 'manual',
-        )
-        .slice(0, 10);
-      if (pendingTargets.length > 0) {
-        await startBackgroundCollectJob({
-          ids: pendingTargets.map((s) => s.id),
-        });
-      }
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
+      refetchCollectJob(),
+      refetchFilterJob(),
+    ]);
+    if (receipt.created + receipt.updated > 0) {
+      message.success('导入成功，系统已在后台自动排队采集商详并智能筛图');
     }
   };
 
@@ -620,10 +514,32 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     }
   };
 
-  const goToDetail = (skuId: number) => {
+  const goToDetail = (skuId: number, item?: JdSkuPoolItem) => {
     const qs = new URLSearchParams({ id: String(skuId) });
-    if (dateRange[0]) qs.set('assignDate', dateRange[0]);
+    if (item?.imageFilter?.status === 'manual_salvage') {
+      qs.set('from', 'salvage');
+      if (dateRange[0]) qs.set('startDate', dateRange[0]);
+      if (dateRange[1]) qs.set('endDate', dateRange[1]);
+      if (catL1Filter !== 'ALL') qs.set('catL1', catL1Filter);
+      if (catL2Filter !== 'ALL') qs.set('catL2', catL2Filter);
+      if (catL3Filter !== 'ALL') qs.set('catL3', catL3Filter);
+      if (appliedKeyword) qs.set('keyword', appliedKeyword);
+    } else if (dateRange[0]) {
+      qs.set('assignDate', dateRange[0]);
+    }
     history.push(`/jd/graphic/detail?${qs.toString()}`);
+  };
+
+  const switchWorkspaceMode = (
+    nextMode: 'task_pool' | 'production_pool' | 'salvage_pool',
+  ) => {
+    const next = new URLSearchParams();
+    if (nextMode === 'production_pool') {
+      next.set('tab', 'production');
+    } else if (nextMode === 'salvage_pool') {
+      next.set('tab', 'salvage');
+    }
+    setSearchParams(next, { replace: true });
   };
 
   const trackItems: Array<{
@@ -638,12 +554,10 @@ export const JdSkuPoolWorkspace: React.FC = () => {
       count: summary?.pendingCollectSkus,
     },
     { key: 'collected', label: '已采就绪', count: summary?.collectedSkus },
-    { key: 'partial', label: '制作中', count: summary?.partialSkus },
-    { key: 'full', label: '已满额', count: summary?.fullSkus },
     {
-      key: 'risk_or_rejected',
-      label: '风险与打回',
-      count: summary?.riskOrRejectedSkus,
+      key: 'manual_salvage',
+      label: '待人工回捞',
+      count: summary?.manualSalvageSkus,
     },
   ];
 
@@ -652,26 +566,38 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     return skus.slice(start, start + pageSize);
   }, [skus, currentPage, pageSize]);
 
-  const totalPendingCollect = summary?.pendingCollectSkus ?? 0;
-
   return (
     <div style={{ padding: '4px 0 24px' }}>
       <Flex vertical gap={12}>
-        {/* 顶层轻量模式切换条 */}
+        {/* 顶层三池切换条：任务池 ↔ 制作池 ↔ 人工回捞池 */}
         <Flex justify="space-between" align="center" wrap="wrap" gap={10}>
           <Space wrap size={12}>
             <Segmented
               value={workspaceMode}
-              onChange={(v) => setWorkspaceMode(v as 'sku_list' | 'ledger')}
+              onChange={(v) =>
+                switchWorkspaceMode(
+                  v as 'task_pool' | 'production_pool' | 'salvage_pool',
+                )
+              }
               options={[
-                { label: 'SKU 采集与任务池', value: 'sku_list' },
-                { label: '全量稿件台账', value: 'ledger' },
+                { label: '任务池', value: 'task_pool' },
+                { label: '制作池', value: 'production_pool' },
+                {
+                  label:
+                    (summary?.manualSalvageSkus ?? 0) > 0
+                      ? `人工回捞池 (${summary?.manualSalvageSkus})`
+                      : '人工回捞池',
+                  value: 'salvage_pool',
+                },
               ]}
             />
             {summary && (
               <Text type="secondary" style={{ fontSize: 12.5 }}>
-                槽位产出 {summary.producedPosts} / {summary.totalSlots} 条 ·
-                已过审 {summary.approvedPosts}（优质 {summary.excellentPosts}）
+                {workspaceMode === 'task_pool'
+                  ? `已采就绪 ${summary.collectedSkus} / 总计 ${summary.totalSkus} 个 SKU（筛图匹配自动入制作池${(summary.manualSalvageSkus ?? 0) > 0 ? ` · 待人工回捞 ${summary.manualSalvageSkus} 个` : ''}）${(summary.failedCollectSkus ?? 0) > 0 ? ` · 超10次自动放弃 ${summary.failedCollectSkus} 个` : ''}`
+                  : workspaceMode === 'salvage_pool'
+                    ? `待人工回捞 ${summary.manualSalvageSkus ?? 0} 个 SKU（已完整保留全部采集原图，手动勾选可用图或放弃删除）`
+                    : `就绪商品 ${summary.collectedSkus} 个 · 槽位产出 ${summary.producedPosts} / ${summary.totalSlots} 条 · 已过审 ${summary.approvedPosts}（优质 ${summary.excellentPosts}）`}
               </Text>
             )}
           </Space>
@@ -689,8 +615,18 @@ export const JdSkuPoolWorkspace: React.FC = () => {
           </Space>
         </Flex>
 
-        {workspaceMode === 'ledger' ? (
-          <JdWorkspace bizType="graphic" />
+        {workspaceMode === 'production_pool' ? (
+          <JdProductionPoolView
+            externalSummary={{
+              pendingAuditPosts: summary?.pendingAuditPosts,
+              scheduleNodes: schedule?.nodes,
+            }}
+          />
+        ) : workspaceMode === 'salvage_pool' ? (
+          <JdManualSalvagePoolView
+            scheduleNodes={schedule?.nodes}
+            onChanged={refreshAll}
+          />
         ) : (
           <>
             {/* 导入实时回执横幅 */}
@@ -720,98 +656,8 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                       {importReceipt.riskCount
                         ? ` · 检测到 ${importReceipt.riskCount} 条 SOP 禁做类目`
                         : ''}
-                      。
+                      。导入后系统将自动后台采集商详并筛选专属商品图。
                     </span>
-                    {totalPendingCollect > 0 && !collectJob?.running && (
-                      <Button
-                        size="small"
-                        type="primary"
-                        ghost
-                        icon={<CloudDownloadOutlined />}
-                        onClick={() =>
-                          void startBackgroundCollectJob({
-                            assignDate: importReceipt.assignDate || undefined,
-                            limit: 20,
-                          })
-                        }
-                      >
-                        立即采集待采 SKU（前 20 条）
-                      </Button>
-                    )}
-                  </Flex>
-                }
-              />
-            )}
-
-            {/* 服务端后台批量采集实时进度反馈条 */}
-            {collectJob && collectJob.total > 0 && !jobAlertDismissed && (
-              <Alert
-                type={
-                  collectJob.running
-                    ? 'info'
-                    : collectJob.failed > 0 || collectJob.stopReason
-                      ? 'warning'
-                      : 'success'
-                }
-                showIcon
-                closable={
-                  collectJob.running
-                    ? false
-                    : { onClose: () => setJobAlertDismissed(true) }
-                }
-                title={
-                  <Flex justify="space-between" align="center" wrap gap={10}>
-                    <span>
-                      {collectJob.running
-                        ? `后台采集「${collectJob.scopeLabel}」中（${collectJob.done} / ${collectJob.total} · 成功 ${collectJob.succeeded} · 失败 ${collectJob.failed}${collectJob.concurrency ? ` · 并发 ${collectJob.concurrency}` : ''}${collectJob.totalRetries ? ` · 重试 ${collectJob.totalRetries} 次` : ''}）${collectJob.currentSkus?.length ? ` · 当前：${collectJob.currentSkus.slice(0, 2).join(', ')}` : ''}`
-                        : `批量采集「${collectJob.scopeLabel}」已结束：成功 ${collectJob.succeeded} 条（重试救活 ${collectJob.retriedPass ?? 0} 条），失败 ${collectJob.failed} 条（失败项已自动隐藏并记入工作台每日统计）${collectJob.stopReason ? `（${collectJob.stopReason}）` : ''}`}
-                    </span>
-                    <Space size={8}>
-                      {collectJob.running && (
-                        <Button
-                          size="small"
-                          danger
-                          icon={<StopOutlined />}
-                          onClick={() => {
-                            void jdApi
-                              .stopJdCollectJob()
-                              .then(() => refetchCollectJob());
-                          }}
-                        >
-                          停止采集
-                        </Button>
-                      )}
-                      {!collectJob.running &&
-                        (collectJob.failures?.length ?? 0) > 0 &&
-                        !wanbangStatus?.configured && (
-                          <Button
-                            size="small"
-                            type="primary"
-                            onClick={() => setWanbangOpen(true)}
-                          >
-                            配置万邦凭据
-                          </Button>
-                        )}
-                    </Space>
-                  </Flex>
-                }
-                description={
-                  <Flex vertical gap={6}>
-                    <Progress
-                      percent={Math.round(
-                        ((collectJob.done || 0) /
-                          Math.max(1, collectJob.total)) *
-                          100,
-                      )}
-                      size="small"
-                      status={collectJob.running ? 'active' : 'normal'}
-                    />
-                    {(collectJob.failures?.length ?? 0) > 0 && (
-                      <Text type="secondary" style={{ fontSize: 12 }}>
-                        失败样例：{collectJob.failures?.[0]?.skuId} —{' '}
-                        {collectJob.failures?.[0]?.error}
-                      </Text>
-                    )}
                   </Flex>
                 }
               />
@@ -847,45 +693,6 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                   >
                     导入分配表
                   </Button>
-                  <Button
-                    icon={<CloudDownloadOutlined />}
-                    loading={Boolean(collectJob?.running)}
-                    style={{ height: 36, borderRadius: 9 }}
-                    onClick={() => void handleBatchCollectClick()}
-                  >
-                    {collectJob?.running
-                      ? `后台采集中 (${collectJob.done}/${collectJob.total})`
-                      : selectedRowKeys.length > 0
-                        ? `采集已选 (${selectedRowKeys.length})`
-                        : '批量采集商详'}
-                  </Button>
-                  <Button
-                    icon={<RetweetOutlined />}
-                    loading={shufflingQuota}
-                    style={{ height: 36, borderRadius: 9 }}
-                    onClick={handleShuffleQuotaClick}
-                  >
-                    {selectedRowKeys.length > 0
-                      ? `乱序已选 (${selectedRowKeys.length})`
-                      : '乱序 1~5 条'}
-                  </Button>
-                  <Button
-                    icon={<CheckCircleOutlined />}
-                    style={{ height: 36, borderRadius: 9 }}
-                    onClick={() => history.push('/jd/graphic/audit')}
-                  >
-                    审核
-                    {(summary?.pendingAuditPosts ?? 0) > 0 && (
-                      <Badge
-                        count={summary?.pendingAuditPosts}
-                        overflowCount={999}
-                        style={{
-                          marginLeft: 6,
-                          backgroundColor: token.colorWarning,
-                        }}
-                      />
-                    )}
-                  </Button>
                 </Space>
               </Flex>
 
@@ -908,7 +715,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                     value={catL1Filter}
                     onChange={(v) => {
                       setCatL1Filter(v);
-                      setSkillClusterFilter('ALL');
+                      setCatL2Filter('ALL');
                       setCatL3Filter('ALL');
                       setCurrentPage(1);
                     }}
@@ -920,20 +727,21 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                     optionRender={renderCountedCategoryOption}
                   />
                   <Select
-                    style={{ width: 206, height: 36 }}
-                    value={skillClusterFilter}
+                    showSearch={{ optionFilterProp: 'label' }}
+                    style={{ width: 172, height: 36 }}
+                    popupMatchSelectWidth={216}
+                    value={catL2Filter}
                     onChange={(v) => {
-                      setSkillClusterFilter(v);
+                      setCatL2Filter(v);
                       setCatL3Filter('ALL');
                       setCurrentPage(1);
                     }}
-                    options={[
-                      { label: '全部训练技能簇', value: 'ALL' },
-                      ...skillClusterOptions.map((c) => ({
-                        label: `${c.label} (${c.total})`,
-                        value: c.key,
-                      })),
-                    ]}
+                    options={buildCountedCategoryOptions(
+                      '二级类目',
+                      catL2Options,
+                      catL2Counts,
+                    )}
+                    optionRender={renderCountedCategoryOption}
                   />
                   <Select
                     showSearch={{ optionFilterProp: 'label' }}
@@ -1160,38 +968,16 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                         const displayTitle = r.collectedTitle || r.skuName;
                         return (
                           <Flex gap={10} align="center">
-                            {r.coverUrl ? (
-                              <Image
-                                src={buildJdImageUrl(r.coverUrl)}
-                                alt={displayTitle}
-                                width={36}
-                                height={36}
-                                preview={false}
-                                style={{
-                                  borderRadius: 6,
-                                  objectFit: 'cover',
-                                  border: `1px solid ${token.colorBorderSecondary}`,
-                                  flexShrink: 0,
-                                }}
-                              />
-                            ) : (
-                              <div
-                                style={{
-                                  width: 36,
-                                  height: 36,
-                                  borderRadius: 6,
-                                  background: '#f8fafc',
-                                  border: '1px solid #e2e8f0',
-                                  color: '#94a3b8',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                <PictureOutlined style={{ fontSize: 16 }} />
-                              </div>
-                            )}
+                            <JdThumb
+                              src={buildJdImageUrl(r.coverUrl)}
+                              width={36}
+                              height={36}
+                              borderRadius={6}
+                              iconSize={16}
+                              style={{
+                                border: `1px solid ${token.colorBorderSecondary}`,
+                              }}
+                            />
                             <div style={{ minWidth: 0, flex: 1 }}>
                               <Tooltip title={displayTitle}>
                                 <a
@@ -1338,45 +1124,21 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                       ),
                     },
                     {
-                      title: '可制作 / 产出',
-                      width: 98,
+                      title: '可制作数',
+                      width: 88,
                       render: (_, r) => (
-                        <div style={{ whiteSpace: 'nowrap' }}>
-                          <Text strong style={{ whiteSpace: 'nowrap' }}>
-                            {r.producedCount} / {r.maxCount} 条
-                          </Text>
-                          <div
-                            style={{
-                              width: 64,
-                              height: 4,
-                              borderRadius: 99,
-                              background: '#f1f5f9',
-                              overflow: 'hidden',
-                              marginTop: 4,
-                            }}
-                          >
-                            <div
-                              style={{
-                                width: `${Math.min(100, Math.round((r.producedCount / Math.max(1, r.maxCount)) * 100))}%`,
-                                height: '100%',
-                                background:
-                                  r.producedCount >= r.maxCount
-                                    ? '#16a34a'
-                                    : '#2563eb',
-                              }}
-                            />
-                          </div>
-                        </div>
+                        <Text strong style={{ whiteSpace: 'nowrap' }}>
+                          {r.maxCount} 条
+                        </Text>
                       ),
                     },
                     {
-                      title: '商详采集',
+                      title: '商详状态',
                       width: 128,
                       render: (_, r) => {
                         const c = getCollectFlow(r);
-                        const imgCount =
-                          (r.mainImages?.length || 0) +
-                          (r.skuImages?.length || 0);
+                        const part = partitionCollectedImages(r);
+                        const imgCount = part.kept.length;
                         const propCount = Object.keys(r.props || {}).length;
                         const hasAnchors = imgCount > 0 || propCount > 0;
                         const tagNode = (
@@ -1410,43 +1172,6 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                       },
                     },
                     {
-                      title: '成片与定级',
-                      width: 112,
-                      render: (_, r) => {
-                        if (r.producedCount === 0) {
-                          return (
-                            <Tag style={softToneStyle('neutral', token)}>
-                              成片 待制作
-                            </Tag>
-                          );
-                        }
-                        return (
-                          <Space size={4} style={{ whiteSpace: 'nowrap' }}>
-                            {r.approvedCount > 0 && (
-                              <Tag style={softToneStyle('green', token)}>
-                                过审 {r.approvedCount}
-                              </Tag>
-                            )}
-                            {r.excellentCount > 0 && (
-                              <Tag style={softToneStyle('gold', token)}>
-                                优质 {r.excellentCount}
-                              </Tag>
-                            )}
-                            {r.pendingCount > 0 && (
-                              <Tag style={softToneStyle('gold', token)}>
-                                待审 {r.pendingCount}
-                              </Tag>
-                            )}
-                            {r.rejectedCount > 0 && (
-                              <Tag style={softToneStyle('red', token)}>
-                                驳回 {r.rejectedCount}
-                              </Tag>
-                            )}
-                          </Space>
-                        );
-                      },
-                    },
-                    {
                       title: '操作',
                       width: 152,
                       fixed: 'right',
@@ -1466,9 +1191,11 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                           <Space size={10} style={{ whiteSpace: 'nowrap' }}>
                             <a
                               style={{ fontWeight: 500, whiteSpace: 'nowrap' }}
-                              onClick={() => goToDetail(r.id)}
+                              onClick={() => goToDetail(r.id, r)}
                             >
-                              采集画廊
+                              {r.imageFilter?.status === 'manual_salvage'
+                                ? '挑图回捞'
+                                : '采集画廊'}
                             </a>
                             <a
                               style={{ whiteSpace: 'nowrap' }}
@@ -1555,40 +1282,33 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                         variant="outlined"
                         style={{ borderRadius: 12, height: '100%' }}
                         styles={{ body: { padding: 14 } }}
-                        onClick={() => goToDetail(r.id)}
+                        onClick={() => goToDetail(r.id, r)}
                       >
                         <Flex gap={10} align="flex-start">
-                          {r.coverUrl ? (
-                            <img
-                              src={buildJdImageUrl(r.coverUrl)}
-                              alt={r.skuName}
-                              style={{
-                                width: 56,
-                                height: 56,
-                                borderRadius: 8,
-                                objectFit: 'cover',
-                                flexShrink: 0,
-                              }}
-                            />
-                          ) : (
-                            <div
-                              style={{
-                                width: 56,
-                                height: 56,
-                                borderRadius: 8,
-                                background: '#f8fafc',
-                                border: '1px dashed #cbd5e1',
-                                display: 'flex',
-                                alignItems: 'center',
-                                justifyContent: 'center',
-                                fontSize: 11,
-                                color: '#64748b',
-                                flexShrink: 0,
-                              }}
-                            >
-                              待采集
-                            </div>
-                          )}
+                          <JdThumb
+                            src={buildJdImageUrl(r.coverUrl)}
+                            width={56}
+                            height={56}
+                            borderRadius={8}
+                            bordered={false}
+                            emptyNode={
+                              <div
+                                style={{
+                                  width: '100%',
+                                  height: '100%',
+                                  borderRadius: 8,
+                                  border: '1px dashed #cbd5e1',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  fontSize: 11,
+                                  color: '#64748b',
+                                }}
+                              >
+                                待采集
+                              </div>
+                            }
+                          />
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <div
                               style={{
@@ -1615,7 +1335,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                                 {c.label}
                               </Tag>
                               <Text strong style={{ fontSize: 12 }}>
-                                {r.producedCount}/{r.maxCount} 条
+                                可制 {r.maxCount} 条
                               </Text>
                             </Flex>
                           </div>
@@ -1640,15 +1360,6 @@ export const JdSkuPoolWorkspace: React.FC = () => {
           setImportDefaultDate('');
         }}
         onImported={(receipt) => void handleImported(receipt)}
-      />
-
-      {/* 万邦采集凭据配置与连通测试弹窗 */}
-      <JdWanbangModal
-        open={wanbangOpen}
-        status={wanbangStatus}
-        defaultTestSku={skus[0]?.skuId || '100007751145'}
-        onClose={() => setWanbangOpen(false)}
-        onSaved={() => void refreshAll()}
       />
 
       {/* 新增 / 编辑 SKU 基本信息弹窗 */}

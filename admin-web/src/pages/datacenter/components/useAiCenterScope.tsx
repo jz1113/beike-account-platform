@@ -89,8 +89,8 @@ export const AI_CAPABILITY_META: Record<AiCapabilityKey, AiCapabilityMeta> = {
   },
   ai_databank: {
     key: 'ai_databank',
-    label: 'AI 知识数据库',
-    shortLabel: 'AI 数据库',
+    label: 'AI 知识库',
+    shortLabel: 'AI 知识库',
     description: 'SOP 规范、违禁词表与正反例样本全文检索',
     color: 'cyan',
     icon: <DatabaseOutlined />,
@@ -118,7 +118,9 @@ export const AiCapabilityTags: React.FC<{
   );
   if (list.length === 0) {
     return (
-      <span style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}>未配置能力标签</span>
+      <span style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}>
+        未配置能力标签
+      </span>
     );
   }
   return (
@@ -313,7 +315,12 @@ export const AiScopeSelect: React.FC<{
                   {pm.icon}
                   <span>{pm.shortLabel}</span>
                   {closed && (
-                    <span style={{ fontSize: 11, color: 'var(--ant-color-text-secondary)' }}>
+                    <span
+                      style={{
+                        fontSize: 11,
+                        color: 'var(--ant-color-text-secondary)',
+                      }}
+                    >
                       (未开AI)
                     </span>
                   )}

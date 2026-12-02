@@ -257,12 +257,25 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
     const vidRatioOpts = getModelSupportedRatios(vidModel);
     const vidDurMeta = getModelDurationMeta(vidModel);
 
+    const baseChat = cur.chatModel || chatModels[0]?.modelId || 'gpt-6.2-sol';
+    const defaultFilterModel =
+      findModelById(chatModels, 'glm-5.3-flash')?.modelId || baseChat;
+    const defaultCopyModel = cur.copywritingModel || baseChat;
+    const defaultPromptModel =
+      row.projectKey === 'jd_graphic'
+        ? findModelById(chatModels, 'gemini-4-argon')?.modelId ||
+          'gemini-4-argon'
+        : defaultCopyModel;
+
     setEditingRow(row);
     setDraftEnabled(row.aiEnabled);
     setDraftCaps(row.aiCapabilities || []);
     setDraftRemark(row.aiRemark || '');
     setDraftConfig({
-      chatModel: cur.chatModel || chatModels[0]?.modelId || 'gpt-6.2-sol',
+      chatModel: baseChat,
+      imageFilterModel: cur.imageFilterModel || defaultFilterModel,
+      copywritingModel: defaultCopyModel,
+      promptGenModel: cur.promptGenModel || defaultPromptModel,
       imageModel: cur.imageModel || imgModel?.modelId || 'seedream-v5.5',
       imageResolution:
         cur.imageResolution && imgResOpts.includes(cur.imageResolution)
@@ -345,12 +358,51 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
     const items: React.ReactNode[] = [];
 
     if (caps.has('multimodal')) {
-      items.push(
-        <div key="chat" style={{ fontSize: 12.5, lineHeight: '20px' }}>
-          <Text type="secondary">对话：</Text>
-          <Text strong>{cfg.chatModel || 'gpt-6.2-sol'}</Text>
-        </div>,
-      );
+      if (r.projectKey === 'jd_graphic') {
+        const filterId = cfg.imageFilterModel || 'glm-5.3-flash';
+        const copyId = cfg.copywritingModel || cfg.chatModel || 'gpt-6.2-sol';
+        const promptId = cfg.promptGenModel || 'gemini-4-argon';
+        const labelOf = (mId: string) =>
+          findModelById(allModels, mId)?.displayName || mId;
+        items.push(
+          <div
+            key="jd-multimodal"
+            style={{ fontSize: 12.5, lineHeight: '20px' }}
+          >
+            <div>
+              <Text type="secondary">选图：</Text>
+              <Text strong>{labelOf(filterId)}</Text>
+            </div>
+            <div>
+              <Text type="secondary">文案：</Text>
+              <Text strong>{labelOf(copyId)}</Text>
+            </div>
+            <div>
+              <Text type="secondary">提示词：</Text>
+              <Text strong>{labelOf(promptId)}</Text>
+            </div>
+          </div>,
+        );
+      } else {
+        const labelOf = (mId: string) =>
+          findModelById(allModels, mId)?.displayName || mId;
+        items.push(
+          <div key="chat" style={{ fontSize: 12.5, lineHeight: '20px' }}>
+            <div>
+              <Text type="secondary">对话：</Text>
+              <Text strong>{labelOf(cfg.chatModel || 'gpt-6.2-sol')}</Text>
+            </div>
+            {r.projectKey === 'jd_video' && (
+              <div>
+                <Text type="secondary">选图：</Text>
+                <Text strong>
+                  {labelOf(cfg.imageFilterModel || 'glm-5.3-flash')}
+                </Text>
+              </div>
+            )}
+          </div>,
+        );
+      }
     }
     if (caps.has('image')) {
       const mId = cfg.imageModel || 'seedream-v5.5';
@@ -361,7 +413,9 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       const mLabel = findModelById(allModels, mId)?.displayName || mId;
       items.push(
         <div key="image" style={{ fontSize: 12.5, lineHeight: '20px' }}>
-          <Text type="secondary">图像：</Text>
+          <Text type="secondary">
+            {r.projectKey === 'jd_graphic' ? '绘图：' : '图像：'}
+          </Text>
           <Tag color="purple" style={{ marginInlineEnd: 4 }}>
             {mLabel}
           </Tag>
@@ -733,7 +787,11 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
             <Input
               style={{ width: 230 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+              prefix={
+                <SearchOutlined
+                  style={{ color: 'var(--ant-color-text-secondary)' }}
+                />
+              }
               placeholder="搜索项目名称 / 编码 / 场景说明"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
@@ -858,9 +916,20 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                     onClick={() => {
                       setDraftEnabled(true);
                       setDraftCaps(preset.capabilities);
+                      const isJdGraphic =
+                        editingRow.projectKey === 'jd_graphic';
+                      const presetChat =
+                        preset.aiConfig.chatModel || 'gpt-6.2-sol';
                       setDraftConfig((prev) => ({
                         ...prev,
                         ...preset.aiConfig,
+                        ...(isJdGraphic
+                          ? {
+                              imageFilterModel: 'glm-5.3-flash',
+                              copywritingModel: presetChat,
+                              promptGenModel: presetChat,
+                            }
+                          : {}),
                       }));
                       if (!draftRemark.trim()) {
                         setDraftRemark(preset.remarkHint);
@@ -894,39 +963,226 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
             {draftEnabled && draftCaps.includes('multimodal') && (
               <Card
                 size="small"
-                title={<Text style={{ fontSize: 13.5 }}>多模态对话配置</Text>}
-                style={{ background: 'var(--ant-color-fill-tertiary)', borderRadius: 10 }}
+                title={
+                  <Text style={{ fontSize: 13.5 }}>
+                    {editingRow.projectKey === 'jd_graphic'
+                      ? '多模态分环节模型配置（工作台统一锁定）'
+                      : '多模态对话配置'}
+                  </Text>
+                }
+                style={{
+                  background: 'var(--ant-color-fill-tertiary)',
+                  borderRadius: 10,
+                }}
               >
-                <Text
-                  type="secondary"
-                  style={{ display: 'block', marginBottom: 6, fontSize: 12 }}
-                >
-                  默认对话推理模型（项目内小 Agent 与文本审核默认调用）
-                </Text>
-                <Select
-                  style={{ width: '100%' }}
-                  value={draftConfig.chatModel}
-                  onChange={(val) =>
-                    setDraftConfig((prev) => ({ ...prev, chatModel: val }))
-                  }
-                  options={chatModels.map((m) => ({
-                    value: m.modelId,
-                    label: (
-                      <Space size={8}>
-                        <AiVendorLogo
-                          vendor={m.vendor}
-                          modelId={m.modelId}
-                          size={18}
-                          useModelLogo
-                        />
-                        <span>{m.displayName}</span>
-                        <Text type="secondary" style={{ fontSize: 12 }}>
-                          ({m.modelId})
+                {editingRow.projectKey === 'jd_graphic' ? (
+                  <Flex vertical gap={12}>
+                    <div>
+                      <Text
+                        type="secondary"
+                        style={{
+                          display: 'block',
+                          marginBottom: 4,
+                          fontSize: 12,
+                        }}
+                      >
+                        1. 视觉选图模型（用于采集图去重后的 AI
+                        视觉筛图与设主图）
+                      </Text>
+                      <Select
+                        style={{ width: '100%' }}
+                        value={draftConfig.imageFilterModel}
+                        onChange={(val) =>
+                          setDraftConfig((prev) => ({
+                            ...prev,
+                            imageFilterModel: val,
+                          }))
+                        }
+                        options={chatModels.map((m) => ({
+                          value: m.modelId,
+                          label: (
+                            <Space size={8}>
+                              <AiVendorLogo
+                                vendor={m.vendor}
+                                modelId={m.modelId}
+                                size={18}
+                                useModelLogo
+                              />
+                              <span>{m.displayName}</span>
+                              <Text type="secondary" style={{ fontSize: 12 }}>
+                                ({m.modelId})
+                              </Text>
+                            </Space>
+                          ),
+                        }))}
+                      />
+                    </div>
+                    <div>
+                      <Text
+                        type="secondary"
+                        style={{
+                          display: 'block',
+                          marginBottom: 4,
+                          fontSize: 12,
+                        }}
+                      >
+                        2.
+                        标题文案模型（用于选题策划、合规标题与三段式正文生成、质检预审）
+                      </Text>
+                      <Select
+                        style={{ width: '100%' }}
+                        value={draftConfig.copywritingModel}
+                        onChange={(val) =>
+                          setDraftConfig((prev) => ({
+                            ...prev,
+                            copywritingModel: val,
+                            chatModel: val,
+                          }))
+                        }
+                        options={chatModels.map((m) => ({
+                          value: m.modelId,
+                          label: (
+                            <Space size={8}>
+                              <AiVendorLogo
+                                vendor={m.vendor}
+                                modelId={m.modelId}
+                                size={18}
+                                useModelLogo
+                              />
+                              <span>{m.displayName}</span>
+                              <Text type="secondary" style={{ fontSize: 12 }}>
+                                ({m.modelId})
+                              </Text>
+                            </Space>
+                          ),
+                        }))}
+                      />
+                    </div>
+                    <div>
+                      <Text
+                        type="secondary"
+                        style={{
+                          display: 'block',
+                          marginBottom: 4,
+                          fontSize: 12,
+                        }}
+                      >
+                        3. 提示词生成模型（用于编写 3:4
+                        竖版生图提示词；与标题文案模型相同时自动合并单次请求省额度）
+                      </Text>
+                      <Select
+                        style={{ width: '100%' }}
+                        value={draftConfig.promptGenModel}
+                        onChange={(val) =>
+                          setDraftConfig((prev) => ({
+                            ...prev,
+                            promptGenModel: val,
+                          }))
+                        }
+                        options={chatModels.map((m) => ({
+                          value: m.modelId,
+                          label: (
+                            <Space size={8}>
+                              <AiVendorLogo
+                                vendor={m.vendor}
+                                modelId={m.modelId}
+                                size={18}
+                                useModelLogo
+                              />
+                              <span>{m.displayName}</span>
+                              <Text type="secondary" style={{ fontSize: 12 }}>
+                                ({m.modelId})
+                              </Text>
+                            </Space>
+                          ),
+                        }))}
+                      />
+                    </div>
+                  </Flex>
+                ) : (
+                  <Flex vertical gap={12}>
+                    <div>
+                      <Text
+                        type="secondary"
+                        style={{
+                          display: 'block',
+                          marginBottom: 6,
+                          fontSize: 12,
+                        }}
+                      >
+                        默认对话推理模型（项目内小 Agent 与文本审核默认调用）
+                      </Text>
+                      <Select
+                        style={{ width: '100%' }}
+                        value={draftConfig.chatModel}
+                        onChange={(val) =>
+                          setDraftConfig((prev) => ({
+                            ...prev,
+                            chatModel: val,
+                          }))
+                        }
+                        options={chatModels.map((m) => ({
+                          value: m.modelId,
+                          label: (
+                            <Space size={8}>
+                              <AiVendorLogo
+                                vendor={m.vendor}
+                                modelId={m.modelId}
+                                size={18}
+                                useModelLogo
+                              />
+                              <span>{m.displayName}</span>
+                              <Text type="secondary" style={{ fontSize: 12 }}>
+                                ({m.modelId})
+                              </Text>
+                            </Space>
+                          ),
+                        }))}
+                      />
+                    </div>
+                    {editingRow.projectKey === 'jd_video' && (
+                      <div>
+                        <Text
+                          type="secondary"
+                          style={{
+                            display: 'block',
+                            marginBottom: 4,
+                            fontSize: 12,
+                          }}
+                        >
+                          视觉选图模型（用于「智能筛图」Skill 甄别同款与设主图）
                         </Text>
-                      </Space>
-                    ),
-                  }))}
-                />
+                        <Select
+                          style={{ width: '100%' }}
+                          value={draftConfig.imageFilterModel}
+                          onChange={(val) =>
+                            setDraftConfig((prev) => ({
+                              ...prev,
+                              imageFilterModel: val,
+                            }))
+                          }
+                          options={chatModels.map((m) => ({
+                            value: m.modelId,
+                            label: (
+                              <Space size={8}>
+                                <AiVendorLogo
+                                  vendor={m.vendor}
+                                  modelId={m.modelId}
+                                  size={18}
+                                  useModelLogo
+                                />
+                                <span>{m.displayName}</span>
+                                <Text type="secondary" style={{ fontSize: 12 }}>
+                                  ({m.modelId})
+                                </Text>
+                              </Space>
+                            ),
+                          }))}
+                        />
+                      </div>
+                    )}
+                  </Flex>
+                )}
               </Card>
             )}
 
@@ -935,10 +1191,15 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                 size="small"
                 title={
                   <Text style={{ fontSize: 13.5 }}>
-                    图像生成默认规格（分辨率 / 尺寸自主配置）
+                    {editingRow.projectKey === 'jd_graphic'
+                      ? '最终绘图模型与输出规格（分辨率 / 尺寸自主配置）'
+                      : '图像生成默认规格（分辨率 / 尺寸自主配置）'}
                   </Text>
                 }
-                style={{ background: 'var(--ant-color-fill-tertiary)', borderRadius: 10 }}
+                style={{
+                  background: 'var(--ant-color-fill-tertiary)',
+                  borderRadius: 10,
+                }}
               >
                 <Row gutter={[12, 12]}>
                   <Col span={14}>
@@ -1094,7 +1355,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                     视频生成默认规格（分辨率 / 比例 / 时长自主配置）
                   </Text>
                 }
-                style={{ background: 'var(--ant-color-fill-tertiary)', borderRadius: 10 }}
+                style={{
+                  background: 'var(--ant-color-fill-tertiary)',
+                  borderRadius: 10,
+                }}
               >
                 <Row gutter={[12, 12]}>
                   <Col span={14}>

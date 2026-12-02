@@ -707,10 +707,14 @@ func (s *Store) migrateAiCenterScopesIfNeeded() {
 	if err == nil {
 		for _, sk := range skills {
 			st, keys, label := NormalizeAiCenterScope(sk.ScopeType, sk.ProjectKeys, sk.BizScope)
-			if st != sk.ScopeType || label != sk.BizScope {
+			name := strings.TrimSpace(sk.Name)
+			if sk.SkillCode == "jd-seed-copywriting" && (name == "" || name == "京东种草标题与文案生成及合规质检" || name == "京东种草标题与文案生成") {
+				name = "标题文案生成"
+			}
+			if st != sk.ScopeType || label != sk.BizScope || name != sk.Name {
 				_, _ = s.db.Exec(
-					`UPDATE center_skills SET scope_type = ?, project_keys = ?, biz_scope = ? WHERE id = ?`,
-					st, strings.Join(keys, ","), label, sk.ID,
+					`UPDATE center_skills SET name = ?, scope_type = ?, project_keys = ?, biz_scope = ? WHERE id = ?`,
+					name, st, strings.Join(keys, ","), label, sk.ID,
 				)
 			}
 		}
@@ -723,15 +727,19 @@ func (s *Store) migrateAiCenterScopesIfNeeded() {
 			if code == "" {
 				code = fmt.Sprintf("mat-%d", m.ID)
 			}
+			cat := strings.TrimSpace(m.Category)
+			if cat == "SOP规范" {
+				cat = "SOP作业规范"
+			}
 			needFullText := strings.TrimSpace(m.FullText) == "" && strings.TrimSpace(m.Content) != ""
-			if st != m.ScopeType || label != m.BizScope || code != m.AssetCode || needFullText {
+			if st != m.ScopeType || label != m.BizScope || code != m.AssetCode || cat != m.Category || needFullText {
 				ft := m.FullText
 				if needFullText {
 					ft = m.Content
 				}
 				_, _ = s.db.Exec(
-					`UPDATE center_materials SET asset_code = ?, scope_type = ?, project_keys = ?, biz_scope = ?, full_text = ? WHERE id = ?`,
-					code, st, strings.Join(keys, ","), label, ft, m.ID,
+					`UPDATE center_materials SET asset_code = ?, scope_type = ?, project_keys = ?, biz_scope = ?, category = ?, full_text = ? WHERE id = ?`,
+					code, st, strings.Join(keys, ","), label, cat, ft, m.ID,
 				)
 			}
 		}
@@ -747,6 +755,9 @@ func boolPtr(v bool) *bool {
 // isEmptyProjectAiMediaConfig 判断项目是否尚未配置模型与规格
 func isEmptyProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) bool {
 	return strings.TrimSpace(cfg.ChatModel) == "" &&
+		strings.TrimSpace(cfg.ImageFilterModel) == "" &&
+		strings.TrimSpace(cfg.CopywritingModel) == "" &&
+		strings.TrimSpace(cfg.PromptGenModel) == "" &&
 		strings.TrimSpace(cfg.ImageModel) == "" &&
 		strings.TrimSpace(cfg.ImageResolution) == "" &&
 		strings.TrimSpace(cfg.ImageAspectRatio) == "" &&
@@ -761,6 +772,9 @@ func isEmptyProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) bool {
 func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.ProjectAiMediaConfig {
 	out := model.ProjectAiMediaConfig{
 		ChatModel:             strings.TrimSpace(cfg.ChatModel),
+		ImageFilterModel:      strings.TrimSpace(cfg.ImageFilterModel),
+		CopywritingModel:      strings.TrimSpace(cfg.CopywritingModel),
+		PromptGenModel:        strings.TrimSpace(cfg.PromptGenModel),
 		ImageModel:            strings.TrimSpace(cfg.ImageModel),
 		ImageResolution:       strings.ToUpper(strings.TrimSpace(cfg.ImageResolution)),
 		ImageAspectRatio:      strings.TrimSpace(cfg.ImageAspectRatio),
@@ -772,6 +786,9 @@ func normalizeProjectAiMediaConfig(cfg model.ProjectAiMediaConfig) model.Project
 		VideoDuration:         cfg.VideoDuration,
 		VideoAudio:            cfg.VideoAudio,
 		CreativeStudioEnabled: cfg.CreativeStudioEnabled,
+	}
+	if out.ChatModel == "" && out.CopywritingModel != "" {
+		out.ChatModel = out.CopywritingModel
 	}
 	vLow := strings.ToLower(out.VideoModel)
 	if vLow == "magi-2" || vLow == "magi2" {
@@ -813,6 +830,9 @@ func (s *Store) ensureDefaultProjectAiCapabilities() {
 			remark: "图文违禁词预审改写与商品配图生成",
 			cfg: model.ProjectAiMediaConfig{
 				ChatModel:        "gpt-6.2-sol",
+				ImageFilterModel: "glm-5.3-flash",
+				CopywritingModel: "gpt-6.2-sol",
+				PromptGenModel:   "gemini-4-argon",
 				ImageModel:       "seedream-v5.5",
 				ImageResolution:  "2K",
 				ImageAspectRatio: "3:4",
@@ -824,6 +844,7 @@ func (s *Store) ensureDefaultProjectAiCapabilities() {
 			remark: "短视频脚本、AI视频生成与画面合规质检",
 			cfg: model.ProjectAiMediaConfig{
 				ChatModel:        "gpt-6.2-sol",
+				ImageFilterModel: "glm-5.3-flash",
 				ImageModel:       "seedream-v5.5",
 				ImageResolution:  "2K",
 				ImageAspectRatio: "9:16",
@@ -1174,7 +1195,7 @@ func (s *Store) loadScopedDashboardStats(viewerRole, viewerBizLine string, allow
 		stats.JdGraphicPendingAudit = gSum.Pending
 		stats.JdGraphicApproved = gSum.Approved
 		stats.JdGraphicOnline = gSum.Online
-		stats.JdGraphicSkuImported, stats.JdGraphicSkuSucceeded, stats.JdGraphicSkuFailed = s.getJdGraphicSkuPoolCounts(scopedOrg)
+		stats.JdGraphicSkuImported, stats.JdGraphicSkuSucceeded, stats.JdGraphicSkuFailed, stats.JdGraphicSkuPending = s.getJdGraphicSkuPoolCounts(scopedOrg)
 		gList, _ := s.ListJdContentsScoped("graphic", "", "", "", "", scopedOrg, 6)
 		stats.RecentJdGraphic = gList
 	}

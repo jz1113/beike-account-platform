@@ -7,6 +7,7 @@ import { selectedTextModel } from '@client/shared/models/modelSelection';
 import { ModelIcon } from '@client/shared/ui/ModelIcons';
 import type { ReasoningEffort } from '@shared/domain/assistant/reasoning';
 import { CUSTOM_PICKER_CHANNEL, isPlatformCloudRoute, isPlatformPickerProvider } from '@shared/domain/models/platformRelayCatalog';
+import { isPlatformEnterpriseMode } from '@client/shared/models/platformCatalog';
 import { hasPlatformRelayCatalog } from '@client/shared/models/platformCatalog';
 import { upstreamModelId } from '@shared/domain/models/workflowModels';
 import type { PreferenceModelItem } from '../hooks/usePromptBarWorkflowModels';
@@ -145,6 +146,7 @@ export function ConfiguredModelPicker({
             )}
             <span className="min-w-0 whitespace-normal leading-tight [overflow-wrap:anywhere]">{label}</span>
             {hasPlatformRelayCatalog()
+              && !isPlatformEnterpriseMode()
               && Boolean(selected?.id || value)
               && !isPlatformCloudRoute(selected?.id || value)
               && !isPlatformPickerProvider(selected?.provider) && (
@@ -160,6 +162,7 @@ export function ConfiguredModelPicker({
               {selected && <ModelIcon modelId={upstream} monochrome className="h-4 w-4 shrink-0" />}
               <span className="min-w-0 whitespace-normal leading-tight [overflow-wrap:anywhere]">{label}</span>
               {hasPlatformRelayCatalog()
+                && !isPlatformEnterpriseMode()
                 && Boolean(selected?.id || value)
                 && !isPlatformCloudRoute(selected?.id || value)
                 && !isPlatformPickerProvider(selected?.provider) ? (

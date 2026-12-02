@@ -12,24 +12,29 @@ import (
 )
 
 type ImageRequest struct {
-	Ctx              context.Context
-	Base             string
-	APIKey           string
-	OperationID      string
-	Model            string
-	EndpointOverride string
-	Prompt           string
-	Size             string
-	AspectRatio      string
-	Quality          string
-	ImageQuality     string
-	ImageBackground  string
-	Strength         string
-	Negative         string
-	Refs             []string
-	Workspace        string
-	Production       bool
-	Template         json.RawMessage
+	Ctx               context.Context
+	Base              string
+	APIKey            string
+	OperationID       string
+	Model             string
+	EndpointOverride  string
+	Prompt            string
+	Size              string
+	AspectRatio       string
+	Quality           string
+	ImageQuality      string
+	ImageBackground   string
+	Strength          string
+	Negative          string
+	Lora              string
+	LoraScale         string
+	Seed              string
+	MinGenerationArea string
+	TaskType          string
+	Refs              []string
+	Workspace         string
+	Production        bool
+	Template          json.RawMessage
 }
 
 func (req ImageRequest) context() context.Context {
@@ -74,6 +79,8 @@ func ImageAdapterFor(base, explicit string) imageProtocol {
 	switch ResolveImageProtocol(base, explicit) {
 	case "template":
 		return templateImageProtocol{}
+	case "minimax_h3":
+		return h3SelfHostImageProtocol{}
 	case "dashscope":
 		return dashscopeImageProtocol{}
 	case "gemini":

@@ -110,6 +110,10 @@ interface AgentMediaHistory {
   uncertainHistory?: boolean;
 }
 
+function maxTurnReferenceImages(skillId?: string): number {
+  return skillId?.replace(/^assistant:/, '') === 'beike-item-multiview' ? 10 : 4;
+}
+
 /** Resolve references before applying the text window. A retry can supply the original resolution. */
 export function prepareAgentMediaRequest<T extends MediaMessage>(
   messages: T[], skillId?: string, requiresVisual = false, historyTurns?: number, original?: PreparedAgentInput,
@@ -253,10 +257,11 @@ export function prepareAgentMediaRequest<T extends MediaMessage>(
     && messages.slice(windowStart(documentHistory.filter(message => message.historyWindow !== 'unknown')), documentStart)
       .some(message => message.role === 'user' && !message.deletedSource && message.attachments?.some(item =>
         attachmentKind(item) && item.type === 'document' && !restrictions.excludes(item, true)));
+  const maxImages = maxTurnReferenceImages(skillId);
   const issue = missingSelectedDocument || cannotRestoreExclusions || uncertainDocumentWindow || unverifiedLegacyDocumentWindow || unverifiedExplicitDocuments
     ? '原参考文档已删除或无法恢复，请重新选择文档后发送'
     : missingSelectedVisual ? '原参考图片或视频已删除或无法恢复，请重新选择素材后发送' : selection?.issue ?? (
-    attachments.filter(item => visualType(item) === 'image').length > 4 ? '每轮最多使用 4 张参考图，请减少本轮或历史参考图'
+    attachments.filter(item => visualType(item) === 'image').length > maxImages ? `每轮最多使用 ${maxImages} 张参考图，请减少本轮或历史参考图`
       : attachments.filter(item => visualType(item) === 'video').length > 4 ? '每轮最多使用 4 个参考视频，请分批发送' : undefined
   );
   // Older resolved requests lack stable historical document references. Keep only their saved selected attachments.

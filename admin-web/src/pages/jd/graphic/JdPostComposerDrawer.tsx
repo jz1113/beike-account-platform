@@ -422,6 +422,13 @@ export const JdPostComposerDrawer: React.FC<JdPostComposerDrawerProps> = ({
               </Button>
             </Space>
           </Flex>
+          {aiStatus && (
+            <div style={{ marginTop: 6, fontSize: 11.5, color: '#64748b' }}>
+              后台锁定模型：文案 {aiStatus.copywritingModel || aiStatus.chatModel || '-'} · 提示词{' '}
+              {aiStatus.promptGenModel || aiStatus.copywritingModel || aiStatus.chatModel || '-'} · 绘图{' '}
+              {aiStatus.imageModel || '-'}（{aiStatus.imageRatio || '3:4'}）
+            </div>
+          )}
 
           {(aiPrompts.length > 0 || overlayTags.length > 0) && (
             <div

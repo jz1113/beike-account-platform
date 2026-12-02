@@ -9,6 +9,8 @@ interface ImageModelCapabilities {
   qualities: ImageQualityTierOption[];
   supportsBackground: boolean;
   supportsCustomSize: boolean;
+  supportsLora: boolean;
+  loraBaseUrl?: string;
   ratios: string[];
 }
 
@@ -18,12 +20,13 @@ export function resolveImageModelCapabilities(model = 'gpt-image-2', selection =
   const caps = imageCapabilities(model, credentials.protocol, base);
   const supportsCustomSize = Boolean(caps.supportsCustomSize);
   const supportsBackground = Boolean(caps.supportsTransparentBackground);
+  const supportsLora = Boolean(caps.supportsLora);
   const ratios = imageAspectChoices(caps);
   const resolutions: ImageResolutionOption[] = caps.resolutions.map(size => ({ id: imageOutputTier(size), short: size, label: size }));
   if (supportsCustomSize) resolutions.push({ id: 'custom', short: '自定义', label: '自定义尺寸' });
   const labels = { max: '最高', xhigh: '极高', high: '高', medium: '中', low: '低' };
   const qualities = [...(caps.qualities ?? [])].reverse().map(id => ({ id, label: labels[id] }));
-  return { resolutions, qualities, supportsBackground, supportsCustomSize, ratios: supportsCustomSize ? [...ratios, 'custom'] : ratios };
+  return { resolutions, qualities, supportsBackground, supportsCustomSize, supportsLora, loraBaseUrl: base, ratios: supportsCustomSize ? [...ratios, 'custom'] : ratios };
 }
 
 export function resolveCanvasImageConfig<T extends Pick<VideoConfig, 'aspect' | 'quality' | 'generationQuality' | 'backgroundMode'>>(

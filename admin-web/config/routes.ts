@@ -71,38 +71,6 @@ export default [
     ],
   },
   {
-    path: '/novel',
-    name: '美团小说',
-    icon: 'read',
-    routes: [
-      {
-        path: '/novel',
-        component: './routeFallback',
-        hideInMenu: true,
-      },
-      {
-        name: '书籍管理',
-        icon: 'book',
-        path: '/novel/books',
-        component: './novel/books',
-      },
-      {
-        name: '卷与章节',
-        icon: 'unorderedList',
-        path: '/novel/chapters',
-        component: './novel/chapters',
-      },
-      {
-        name: '在线阅读',
-        icon: 'fileText',
-        path: '/novel/reader',
-        hideInMenu: true,
-        component: './novel/reader',
-      },
-    ],
-    access: 'canViewMeituan',
-  },
-  {
     path: '/jd',
     name: '京东业务',
     icon: 'shopping',
@@ -149,6 +117,38 @@ export default [
         component: './jd/video/audit',
       },
     ],
+  },
+  {
+    path: '/novel',
+    name: '美团小说',
+    icon: 'read',
+    routes: [
+      {
+        path: '/novel',
+        component: './routeFallback',
+        hideInMenu: true,
+      },
+      {
+        name: '书籍管理',
+        icon: 'book',
+        path: '/novel/books',
+        component: './novel/books',
+      },
+      {
+        name: '卷与章节',
+        icon: 'unorderedList',
+        path: '/novel/chapters',
+        component: './novel/chapters',
+      },
+      {
+        name: '在线阅读',
+        icon: 'fileText',
+        path: '/novel/reader',
+        hideInMenu: true,
+        component: './novel/reader',
+      },
+    ],
+    access: 'canViewMeituan',
   },
   {
     path: '/suppliers',

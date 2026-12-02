@@ -31,6 +31,7 @@ import {
   type SopWordHit,
   scanSopSensitiveWords,
 } from './jdGraphicSopRules';
+import { JD_IMAGE_FALLBACK_DATA_URI, JdThumb } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -293,7 +294,11 @@ export const JdMobilePostPreview: React.FC<JdMobilePostPreviewProps> = ({
           {activeUrl ? (
             <img
               src={activeUrl}
-              alt={item.title}
+              alt=""
+              onError={(e) => {
+                e.currentTarget.onerror = null;
+                e.currentTarget.src = JD_IMAGE_FALLBACK_DATA_URI;
+              }}
               onLoad={(e) => {
                 const target = e.currentTarget;
                 if (target.naturalWidth && target.naturalHeight) {
@@ -496,7 +501,13 @@ export const JdMobilePostPreview: React.FC<JdMobilePostPreviewProps> = ({
               >
                 <img
                   src={u}
-                  alt={`第${idx + 1}张`}
+                  alt=""
+                  loading="lazy"
+                  decoding="async"
+                  onError={(e) => {
+                    e.currentTarget.onerror = null;
+                    e.currentTarget.src = JD_IMAGE_FALLBACK_DATA_URI;
+                  }}
                   style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                 />
               </button>
@@ -518,28 +529,14 @@ export const JdMobilePostPreview: React.FC<JdMobilePostPreviewProps> = ({
             }}
           >
             <Flex align="center" gap={10} style={{ minWidth: 0, flex: 1 }}>
-              <div
-                style={{
-                  width: 42,
-                  height: 42,
-                  borderRadius: 6,
-                  overflow: 'hidden',
-                  background: '#f1f5f9',
-                  flexShrink: 0,
-                }}
-              >
-                {productThumb ? (
-                  <img
-                    src={productThumb}
-                    alt={productTitle}
-                    style={{
-                      width: '100%',
-                      height: '100%',
-                      objectFit: 'cover',
-                    }}
-                  />
-                ) : null}
-              </div>
+              <JdThumb
+                src={productThumb}
+                width={42}
+                height={42}
+                borderRadius={6}
+                bordered={false}
+                style={{ background: '#f1f5f9' }}
+              />
               <div style={{ minWidth: 0, flex: 1 }}>
                 <Flex align="center" gap={6}>
                   <span

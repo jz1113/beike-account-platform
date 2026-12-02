@@ -3,14 +3,11 @@ package server
 import (
 	"bytes"
 	"context"
-	"crypto/sha1"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"image"
-	imagedraw "image/draw"
 	_ "image/gif"
-	"image/jpeg"
+	_ "image/jpeg"
 	_ "image/png"
 	"io"
 	"log"
@@ -19,14 +16,12 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
-	xdraw "golang.org/x/image/draw"
 	_ "golang.org/x/image/webp"
 
 	"meituan-novel-backend/internal/auth"
@@ -35,12 +30,11 @@ import (
 )
 
 const (
-	jdStrictImageTargetSize     = 800
 	jdStrictImageMinSide        = 200
 	defaultJdCollectMaxAttempts = 10
-	// 经实测阶梯压测（3/5/8/10/20/40并发）：万邦测试号最高稳定并发区间为 3~5（5并发首轮成功率 91.7%，7.0条/分；8~10并发首轮跌至 50%~58%；20+/50并发直接断链雪崩）
+	// 采用 5 网关池（api-gw, api-1~api-4.onebound.cn）轮询调度 + 并发 5 + 频控 2^n 指数退避；上限保留 50 供升级商业凭证扩流
 	defaultJdCollectConcurrency = 5
-	maxJdCollectConcurrency     = 6
+	maxJdCollectConcurrency     = 50
 )
 
 // 可在单元测试中缩短以加速 10 次重试路径验证，生产默认 900ms 递增退避。
@@ -51,13 +45,12 @@ var (
 )
 
 var jdVerifyImageClient = &http.Client{
-	Timeout: 12 * time.Second,
-	Transport: &http.Transport{
-		MaxIdleConns:        256,
-		MaxIdleConnsPerHost: 64,
-		IdleConnTimeout:     90 * time.Second,
-	},
+	Timeout:   8 * time.Second,
+	Transport: newJdHTTPTransport(),
 }
+
+// jdGlobalImageVerifySem 控制高并发采集时对京东图片 CDN 的全局并发连接数，避免瞬时拥塞。
+var jdGlobalImageVerifySem = make(chan struct{}, 64)
 
 func isJdVerifyDomain(rawURL string) bool {
 	u, err := url.Parse(rawURL)
@@ -76,7 +69,7 @@ func (s *Server) ensureStrict800JdImages(ctx context.Context, skuPoolID int64, r
 	}
 
 	results := make([]string, len(normalized))
-	sem := make(chan struct{}, 4)
+	sem := make(chan struct{}, 8)
 	var wg sync.WaitGroup
 	for idx, imgURL := range normalized {
 		idx := idx
@@ -91,6 +84,13 @@ func (s *Server) ensureStrict800JdImages(ctx context.Context, skuPoolID int64, r
 			select {
 			case sem <- struct{}{}:
 				defer func() { <-sem }()
+			case <-ctx.Done():
+				results[idx] = imgURL
+				return
+			}
+			select {
+			case jdGlobalImageVerifySem <- struct{}{}:
+				defer func() { <-jdGlobalImageVerifySem }()
 			case <-ctx.Done():
 				results[idx] = imgURL
 				return
@@ -112,11 +112,115 @@ func (s *Server) ensureStrict800JdImages(ctx context.Context, skuPoolID int64, r
 	return out
 }
 
-func (s *Server) verifyOrNormalizeSingle800(ctx context.Context, skuPoolID int64, imgURL string) string {
+// normalizeCollectedJdSkuImages 单波并发去重校验并落盘商品主图、SKU 图及封面图，消除主图与 SKU 图串行等待瓶颈。
+func (s *Server) normalizeCollectedJdSkuImages(ctx context.Context, skuPoolID int64, collected *model.JdSkuPoolItem, skipRemoteVerify bool) {
+	if collected == nil {
+		return
+	}
+	mainNorm := store.NormalizeJdImageList(collected.MainImages, store.NormalizeJdImage800)
+	skuNorm := store.NormalizeJdImageList(collected.SkuImages, store.NormalizeJdImage800)
+	var coverNorm []string
+	if len(mainNorm) == 0 && strings.TrimSpace(collected.CoverURL) != "" {
+		coverNorm = store.NormalizeJdImageList([]string{collected.CoverURL}, store.NormalizeJdImage800)
+	}
+	if skipRemoteVerify {
+		collected.MainImages = mainNorm
+		collected.SkuImages = skuNorm
+		if len(mainNorm) > 0 {
+			collected.CoverURL = mainNorm[0]
+		} else if len(coverNorm) > 0 {
+			collected.CoverURL = coverNorm[0]
+		}
+		return
+	}
+
+	uniqueRemote := make([]string, 0, len(mainNorm)+len(skuNorm)+len(coverNorm))
+	verifiedMap := make(map[string]string, len(mainNorm)+len(skuNorm)+len(coverNorm))
+	collectCandidates := func(urls []string) {
+		for _, u := range urls {
+			if _, ok := verifiedMap[u]; ok {
+				continue
+			}
+			if strings.HasPrefix(u, "/api/") || strings.HasPrefix(u, "data:") || strings.HasPrefix(u, "blob:") {
+				verifiedMap[u] = u
+				continue
+			}
+			verifiedMap[u] = u
+			uniqueRemote = append(uniqueRemote, u)
+		}
+	}
+	collectCandidates(mainNorm)
+	collectCandidates(skuNorm)
+	collectCandidates(coverNorm)
+
+	if len(uniqueRemote) > 0 {
+		var mu sync.Mutex
+		sem := make(chan struct{}, 10)
+		var wg sync.WaitGroup
+		for _, rawURL := range uniqueRemote {
+			rawURL := rawURL
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					return
+				}
+				select {
+				case jdGlobalImageVerifySem <- struct{}{}:
+					defer func() { <-jdGlobalImageVerifySem }()
+				case <-ctx.Done():
+					return
+				}
+				resolved := s.verifyOrNormalizeSingle800(ctx, skuPoolID, rawURL)
+				mu.Lock()
+				verifiedMap[rawURL] = resolved
+				mu.Unlock()
+			}()
+		}
+		wg.Wait()
+	}
+
+	buildOut := func(src []string) []string {
+		if len(src) == 0 {
+			return nil
+		}
+		out := make([]string, 0, len(src))
+		seen := make(map[string]bool, len(src))
+		for _, u := range src {
+			r := verifiedMap[u]
+			if r == "" || seen[r] {
+				continue
+			}
+			seen[r] = true
+			out = append(out, r)
+		}
+		return out
+	}
+
+	collected.MainImages = buildOut(mainNorm)
+	collected.SkuImages = buildOut(skuNorm)
+	if len(collected.MainImages) > 0 {
+		collected.CoverURL = collected.MainImages[0]
+	} else if checked := buildOut(coverNorm); len(checked) > 0 {
+		collected.CoverURL = checked[0]
+	} else {
+		collected.CoverURL = ""
+	}
+}
+
+// verifyOrNormalizeSingle800 仅在内存中探测远端图片像素与格式，过滤极小角标脏图，不落盘写入本地磁盘，直接保留京东 CDN 链接。
+func (s *Server) verifyOrNormalizeSingle800(ctx context.Context, _ int64, imgURL string) string {
+	if strings.HasPrefix(imgURL, "/api/") || strings.HasPrefix(imgURL, "data:") || strings.HasPrefix(imgURL, "blob:") {
+		return imgURL
+	}
 	if sErr := ValidateSafeExternalEndpoint(imgURL, false); sErr != nil {
 		return imgURL
 	}
-	reqCtx, cancel := context.WithTimeout(ctx, 12*time.Second)
+
+	reqCtx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, imgURL, nil)
 	if err != nil {
@@ -149,56 +253,7 @@ func (s *Server) verifyOrNormalizeSingle800(ctx context.Context, skuPoolID int64
 	if cfg.Width < jdStrictImageMinSide || cfg.Height < jdStrictImageMinSide {
 		return ""
 	}
-	// 原生已是 800×800 高清图时直接复用 CDN URL，不重复落盘
-	if cfg.Width == jdStrictImageTargetSize && cfg.Height == jdStrictImageTargetSize {
-		return imgURL
-	}
-
-	// 非 800×800（如非 1:1 比例图或尺寸偏差图）：使用 CatmullRom 高质量重采样居中铺于 800×800 纯白画布落盘
-	if skuPoolID <= 0 || s == nil || s.store == nil {
-		return imgURL
-	}
-	srcImg, _, decErr := image.Decode(bytes.NewReader(body))
-	if decErr != nil || srcImg == nil {
-		return imgURL
-	}
-	bounds := srcImg.Bounds()
-	sw, sh := bounds.Dx(), bounds.Dy()
-	if sw <= 0 || sh <= 0 {
-		return imgURL
-	}
-
-	canvas := image.NewRGBA(image.Rect(0, 0, jdStrictImageTargetSize, jdStrictImageTargetSize))
-	imagedraw.Draw(canvas, canvas.Bounds(), image.White, image.Point{}, imagedraw.Src)
-
-	scale := math.Min(float64(jdStrictImageTargetSize)/float64(sw), float64(jdStrictImageTargetSize)/float64(sh))
-	dw := int(math.Round(float64(sw) * scale))
-	dh := int(math.Round(float64(sh) * scale))
-	if dw < 1 {
-		dw = 1
-	}
-	if dh < 1 {
-		dh = 1
-	}
-	dx := (jdStrictImageTargetSize - dw) / 2
-	dy := (jdStrictImageTargetSize - dh) / 2
-	dstRect := image.Rect(dx, dy, dx+dw, dy+dh)
-	xdraw.CatmullRom.Scale(canvas, dstRect, srcImg, bounds, xdraw.Over, nil)
-
-	sum := sha1.Sum([]byte(imgURL))
-	filename := "hd800_" + hex.EncodeToString(sum[:])[:10] + ".jpg"
-	skuDir := filepath.Join(s.store.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", skuPoolID))
-	if mkErr := os.MkdirAll(skuDir, 0o755); mkErr != nil {
-		return imgURL
-	}
-	var outBuf bytes.Buffer
-	if encErr := jpeg.Encode(&outBuf, canvas, &jpeg.Options{Quality: 95}); encErr != nil {
-		return imgURL
-	}
-	if wErr := os.WriteFile(filepath.Join(skuDir, filename), outBuf.Bytes(), 0o644); wErr != nil {
-		return imgURL
-	}
-	return fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", skuPoolID, filename)
+	return imgURL
 }
 
 type jdCollectJobFailure struct {
@@ -231,32 +286,37 @@ type jdCollectJobStatus struct {
 }
 
 type jdCollectJobStartReq struct {
-	IDs                 []int64 `json:"ids"`
-	AssignDate          string  `json:"assignDate"`
-	StartDate           string  `json:"startDate"`
-	EndDate             string  `json:"endDate"`
-	NodeKey             string  `json:"nodeKey"`
-	CatL1               string  `json:"catL1"`
-	CatL3               string  `json:"catL3"`
-	SkillCluster        string  `json:"skillCluster"`
-	PresetScope         string  `json:"presetScope"`
-	Keyword             string  `json:"keyword"`
-	OnlyPending         *bool   `json:"onlyPending"`
-	ForceRefresh        bool    `json:"forceRefresh"`
-	Concurrency         int     `json:"concurrency"`
-	MaxAttempts         int     `json:"maxAttempts"`
-	Limit               int     `json:"limit"`
-	PerCategoryTarget   int     `json:"perCategoryTarget"`
-	MinCategoryPoolSize int     `json:"minCategoryPoolSize"`
+	IDs                      []int64 `json:"ids"`
+	AssignDate               string  `json:"assignDate"`
+	StartDate                string  `json:"startDate"`
+	EndDate                  string  `json:"endDate"`
+	NodeKey                  string  `json:"nodeKey"`
+	CatL1                    string  `json:"catL1"`
+	CatL2                    string  `json:"catL2"`
+	CatL3                    string  `json:"catL3"`
+	SkillCluster             string  `json:"skillCluster"`
+	PresetScope              string  `json:"presetScope"`
+	Keyword                  string  `json:"keyword"`
+	OnlyPending              *bool   `json:"onlyPending"`
+	ForceRefresh             bool    `json:"forceRefresh"`
+	Concurrency              int     `json:"concurrency"`
+	MaxAttempts              int     `json:"maxAttempts"`
+	Limit                    int     `json:"limit"`
+	PerCategoryTarget        int     `json:"perCategoryTarget"`
+	MinCategoryPoolSize      int     `json:"minCategoryPoolSize"`
+	PruneUncollectedOnFinish bool    `json:"pruneUncollectedOnFinish"`
 }
 
 type jdCollectJobState struct {
-	mu               sync.Mutex
-	status           jdCollectJobStatus
-	cancel           context.CancelFunc
-	activeSkus       map[string]bool
-	totalRetries     atomic.Int64
-	rateLimitedCount atomic.Int64
+	mu                   sync.Mutex
+	status               jdCollectJobStatus
+	cancel               context.CancelFunc
+	activeSkus           map[string]bool
+	totalRetries         atomic.Int64
+	rateLimitedCount     atomic.Int64
+	consecutiveConnDrops atomic.Int32
+	cooldownUntilMs      atomic.Int64
+	recheckPending       atomic.Bool
 }
 
 var (
@@ -368,7 +428,7 @@ func buildPreset100PlusAndShoesTargets(allPool []model.JdSkuPoolItem) []model.Jd
 	isFootwearL3 := make(map[string]bool)
 
 	for _, it := range allPool {
-		if it.CollectStatus == "failed" {
+		if it.CollectStatus == "failed" || it.CollectAttempts >= store.MaxJdSkuCollectAttempts {
 			continue
 		}
 		effL3 := jdEffectiveCatL3(it)
@@ -448,6 +508,9 @@ func buildPreset100PlusAndShoesTargets(allPool []model.JdSkuPoolItem) []model.Jd
 
 func buildJdCollectScopeLabel(req jdCollectJobStartReq) string {
 	preset := strings.TrimSpace(req.PresetScope)
+	if preset == "demo_clean_100_and_5" {
+		return "Demo精简补采（头部100条·其余5条）"
+	}
 	if preset == "head_100_with_images" {
 		return "头部大类目各满100条有图"
 	}
@@ -462,6 +525,8 @@ func buildJdCollectScopeLabel(req jdCollectJobStartReq) string {
 		parts = append(parts, "技能簇:"+resolveJdSkillClusterLabelForKey(v))
 	}
 	if v := strings.TrimSpace(req.CatL3); v != "" && v != "ALL" {
+		parts = append(parts, "类目:"+v)
+	} else if v := strings.TrimSpace(req.CatL2); v != "" && v != "ALL" {
 		parts = append(parts, "类目:"+v)
 	} else if v := strings.TrimSpace(req.CatL1); v != "" && v != "ALL" {
 		parts = append(parts, "类目:"+v)
@@ -493,13 +558,15 @@ func buildJdCollectScopeLabel(req jdCollectJobStartReq) string {
 }
 
 type jdCollectBucket struct {
-	catL3      string
-	needed     int
-	candidates []model.JdSkuPoolItem
-	nextIdx    int
-	inFlight   int
-	succeeded  int
-	unfillable int
+	catL3       string
+	wave        int
+	needed      int
+	candidates  []model.JdSkuPoolItem
+	nextIdx     int
+	inFlight    int
+	succeeded   int
+	unfillable  int
+	doneCleaned bool
 }
 
 type jdCollectCoordinator struct {
@@ -532,6 +599,25 @@ func (c *jdCollectCoordinator) acquire(ctx context.Context, st *jdCollectJobStat
 		}
 		allDone := true
 		shortageSettled := 0
+
+		// 波次调度：优先派发 wave == 1 桶（消灭 0 成功与不足 5 条类目），其次再派发其余波次桶
+		minAvailWave := 0
+		for _, b := range c.buckets {
+			remNeeded := b.needed - (b.succeeded + b.unfillable + b.inFlight)
+			if remNeeded <= 0 {
+				continue
+			}
+			if b.nextIdx < len(b.candidates) {
+				w := b.wave
+				if w <= 0 {
+					w = 2
+				}
+				if minAvailWave == 0 || w < minAvailWave {
+					minAvailWave = w
+				}
+			}
+		}
+
 		for step := 0; step < nBuckets; step++ {
 			idx := (c.cursor + step) % nBuckets
 			b := c.buckets[idx]
@@ -543,6 +629,14 @@ func (c *jdCollectCoordinator) acquire(ctx context.Context, st *jdCollectJobStat
 				continue
 			}
 			if b.nextIdx < len(b.candidates) {
+				w := b.wave
+				if w <= 0 {
+					w = 2
+				}
+				if minAvailWave > 0 && w != minAvailWave {
+					allDone = false
+					continue
+				}
 				item := b.candidates[b.nextIdx]
 				b.nextIdx++
 				b.inFlight++
@@ -595,6 +689,25 @@ func (c *jdCollectCoordinator) complete(bucketIdx int, succeeded bool) int {
 	return advanceDone
 }
 
+// drainCompletedCategories 返回已彻底收口、且尚未触发实时清理的真实三级类目名列表。
+func (c *jdCollectCoordinator) drainCompletedCategories() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []string
+	for _, b := range c.buckets {
+		if b.doneCleaned {
+			continue
+		}
+		if b.inFlight == 0 && (b.succeeded+b.unfillable >= b.needed || b.nextIdx >= len(b.candidates)) {
+			b.doneCleaned = true
+			if !strings.HasPrefix(b.catL3, "_") && strings.TrimSpace(b.catL3) != "" {
+				out = append(out, b.catL3)
+			}
+		}
+	}
+	return out
+}
+
 // buildPerCategoryQuotaBuckets 为每个满足门槛的三级类目计算还需采满多少条有图商品，
 // 并保留全部待采候选池，用于采集失败或无图时自动顺延替补。
 func buildPerCategoryQuotaBuckets(pool []model.JdSkuPoolItem, perCategoryTarget, minCategoryPoolSize int) ([]*jdCollectBucket, int) {
@@ -603,7 +716,7 @@ func buildPerCategoryQuotaBuckets(pool []model.JdSkuPoolItem, perCategoryTarget,
 	l3Pending := make(map[string][]model.JdSkuPoolItem)
 
 	for _, it := range pool {
-		if it.CollectStatus == "failed" {
+		if it.CollectStatus == "failed" || it.CollectAttempts >= store.MaxJdSkuCollectAttempts {
 			continue
 		}
 		effL3 := jdEffectiveCatL3(it)
@@ -653,12 +766,132 @@ func buildPerCategoryQuotaBuckets(pool []model.JdSkuPoolItem, perCategoryTarget,
 		}
 		buckets = append(buckets, &jdCollectBucket{
 			catL3:      effL3,
+			wave:       1,
 			needed:     need,
 			candidates: cands,
 		})
 		totalSlots += need
 	}
 	return buckets, totalSlots
+}
+
+// jdDemoHead100Categories 固定识别 11 个头部大类目（>=250 条级池），确保预清理裁减及服务重启后幂等保持 100 条上限。
+var jdDemoHead100Categories = map[string]bool{
+	"跑步鞋":     true,
+	"冲锋衣裤":    true,
+	"运动羽绒服":   true,
+	"运动夹克/风衣": true,
+	"羽绒服/棉服":  true,
+	"户外配饰":    true,
+	"运动板鞋":    true,
+	"运动长裤":    true,
+	"户外照明":    true,
+	"其它运动休闲鞋": true,
+	"卫衣/套头衫":  true,
+}
+
+// buildDemoClean100And5Plan 生成「头部 100 条 · 其余中小类目 5 条」两波采集与缓冲清理方案：
+// Wave 1 优先消灭所有当前已采成功 < 5 的三级类目；Wave 2 补齐其余头部大类目至 100 条。
+func buildDemoClean100And5Plan(pool []model.JdSkuPoolItem) ([]*jdCollectBucket, int, map[string]int) {
+	l3Total := make(map[string]int)
+	l3HasImg := make(map[string]int)
+	l3Pending := make(map[string][]model.JdSkuPoolItem)
+
+	for _, it := range pool {
+		if it.CollectStatus == "failed" || it.CollectAttempts >= store.MaxJdSkuCollectAttempts {
+			continue
+		}
+		effL3 := jdEffectiveCatL3(it)
+		if effL3 == "" {
+			continue
+		}
+		l3Total[effL3]++
+		if it.CollectStatus == "success" || it.CollectStatus == "manual" {
+			if hasValidJdSkuImages(it) {
+				l3HasImg[effL3]++
+			}
+		} else {
+			l3Pending[effL3] = append(l3Pending[effL3], it)
+		}
+	}
+
+	keys := make([]string, 0, len(l3Total))
+	for effL3 := range l3Total {
+		keys = append(keys, effL3)
+	}
+	// Wave1（l3HasImg == 0 最前 -> 0 < l3HasImg < 5 次之）-> Wave2（头部补100），同类目按体量从高到低
+	sort.Slice(keys, func(i, j int) bool {
+		ki, kj := keys[i], keys[j]
+		rank := func(k string) int {
+			h := l3HasImg[k]
+			if h == 0 {
+				return 0
+			}
+			if h < 5 {
+				return 1
+			}
+			return 2
+		}
+		ri, rj := rank(ki), rank(kj)
+		if ri != rj {
+			return ri < rj
+		}
+		if l3Total[ki] != l3Total[kj] {
+			return l3Total[ki] > l3Total[kj]
+		}
+		return ki < kj
+	})
+
+	pendingBufferByL3 := make(map[string]int, len(keys))
+	buckets := make([]*jdCollectBucket, 0)
+	totalSlots := 0
+
+	for _, effL3 := range keys {
+		target := 5
+		if jdDemoHead100Categories[effL3] || l3Total[effL3] >= 250 {
+			target = 100
+		}
+		hasImg := l3HasImg[effL3]
+		cands := l3Pending[effL3]
+		if hasImg >= target || len(cands) == 0 {
+			pendingBufferByL3[effL3] = 0
+			continue
+		}
+		sort.Slice(cands, func(i, j int) bool {
+			return cands[i].ID < cands[j].ID
+		})
+		need := target - hasImg
+		if need > len(cands) {
+			need = len(cands)
+		}
+		spare := 15
+		if target >= 100 {
+			half := need / 2
+			if half > 30 {
+				spare = half
+			} else {
+				spare = 30
+			}
+		}
+		bufCap := need + spare
+		if bufCap > len(cands) {
+			bufCap = len(cands)
+		}
+		pendingBufferByL3[effL3] = bufCap
+
+		wave := 2
+		if hasImg < 5 {
+			wave = 1
+		}
+		buckets = append(buckets, &jdCollectBucket{
+			catL3:      effL3,
+			wave:       wave,
+			needed:     need,
+			candidates: append([]model.JdSkuPoolItem(nil), cands[:bufCap]...),
+		})
+		totalSlots += need
+	}
+	return buckets, totalSlots, pendingBufferByL3
 }
 
 func (s *Server) handleGetJdCollectJob(w http.ResponseWriter, r *http.Request) {
@@ -744,6 +977,38 @@ func (s *Server) StartJdCollectJobInternal(
 		replenishOnFail bool
 	)
 	switch {
+	case preset == "demo_clean_100_and_5":
+		allPool, lErr := s.store.ListJdSkuPoolRange(orgID, "", "", "", "", "", "", "", "", "", "", 0)
+		if lErr != nil {
+			return jdCollectJobStatus{}, http.StatusInternalServerError, "查询 Demo 精简采集 SKU 列表失败"
+		}
+		var pendingBufferByL3 map[string]int
+		buckets, totalSlots, pendingBufferByL3 = buildDemoClean100And5Plan(allPool)
+		replenishOnFail = true
+		req.PruneUncollectedOnFinish = true
+		pruneRes, pErr := s.store.PruneJdSkuDemoPool(orgID, 100, totalSlots == 0, pendingBufferByL3)
+		if pErr != nil {
+			return jdCollectJobStatus{}, http.StatusInternalServerError, "预清理超额 Demo SKU 数据失败: " + pErr.Error()
+		}
+		s.store.RecordBizLog(
+			"jd_graphic",
+			orgID,
+			orgName,
+			uid,
+			actorName,
+			"Demo预清理超额数据",
+			"头部100条·其余5条",
+			fmt.Sprintf("删超额成功 %d · 删待采 %d · 删失败 %d · 留存成功 %d · 待补采缓冲 %d",
+				pruneRes.DeletedExcessSuccess, pruneRes.DeletedPending, pruneRes.DeletedFailed, pruneRes.RemainingSuccess, pruneRes.RemainingPending),
+		)
+		if totalSlots == 0 {
+			_, _, _, _ = s.store.ShuffleJdSkuMaxCounts(orgID, nil, "", "", "", "", "", "", "", "", 1, 5)
+			return jdCollectJobStatus{
+				Running:    false,
+				ScopeLabel: buildJdCollectScopeLabel(req),
+				StopReason: "已完成 Demo 数据精简与 1~5 条随机重排，无需额外补采",
+			}, http.StatusOK, ""
+		}
 	case preset == "head_100_with_images":
 		allPool, lErr := s.store.ListJdSkuPoolRange(orgID, "", "", "", "", "", "", "", "", "", "", 0)
 		if lErr != nil {
@@ -779,7 +1044,10 @@ func (s *Server) StartJdCollectJobInternal(
 			if isSupplier && item.OrgID != orgID {
 				continue
 			}
-			if onlyPending && !req.ForceRefresh && (item.CollectStatus == "success" || item.CollectStatus == "manual" || item.CollectStatus == "failed") {
+			if item.CollectStatus == "failed" || item.CollectAttempts >= store.MaxJdSkuCollectAttempts {
+				continue
+			}
+			if onlyPending && !req.ForceRefresh && (item.CollectStatus == "success" || item.CollectStatus == "manual") {
 				continue
 			}
 			targets = append(targets, *item)
@@ -796,7 +1064,7 @@ func (s *Server) StartJdCollectJobInternal(
 			strings.TrimSpace(req.EndDate),
 			strings.TrimSpace(req.NodeKey),
 			strings.TrimSpace(req.CatL1),
-			"",
+			strings.TrimSpace(req.CatL2),
 			strings.TrimSpace(req.CatL3),
 			strings.TrimSpace(req.SkillCluster),
 			"",
@@ -821,7 +1089,7 @@ func (s *Server) StartJdCollectJobInternal(
 			strings.TrimSpace(req.EndDate),
 			strings.TrimSpace(req.NodeKey),
 			strings.TrimSpace(req.CatL1),
-			"",
+			strings.TrimSpace(req.CatL2),
 			strings.TrimSpace(req.CatL3),
 			strings.TrimSpace(req.SkillCluster),
 			"",
@@ -858,6 +1126,8 @@ func (s *Server) StartJdCollectJobInternal(
 	st.activeSkus = make(map[string]bool)
 	st.totalRetries.Store(0)
 	st.rateLimitedCount.Store(0)
+	st.consecutiveConnDrops.Store(0)
+	st.cooldownUntilMs.Store(0)
 	st.status = jdCollectJobStatus{
 		JobID:       jobID,
 		Running:     true,
@@ -899,7 +1169,7 @@ func (s *Server) StartJdCollectJobInternal(
 	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "启动后台批量采集", st.status.ScopeLabel, fmt.Sprintf("共 %d 条 · 并发=%d · 失败最多采集=%d次", totalSlots, concurrency, maxAttempts))
 
 	coord := newJdCollectCoordinator(buckets, replenishOnFail)
-	go s.runJdCollectJob(ctx, cancel, st, coord, req.ForceRefresh, concurrency, maxAttempts, wbKey, wbSecret, authHeader, cookieHeader, uid, orgID, orgName, actorName)
+	go s.runJdCollectJob(ctx, cancel, st, coord, req.ForceRefresh, req.PruneUncollectedOnFinish, concurrency, maxAttempts, wbKey, wbSecret, authHeader, cookieHeader, uid, orgID, orgName, actorName)
 
 	return st.snapshot(), http.StatusOK, ""
 }
@@ -907,7 +1177,7 @@ func (s *Server) StartJdCollectJobInternal(
 // MaybeAutoStartJdCollectJob 在服务启动时根据环境变量 JD_AUTO_COLLECT_PRESET 自动触发合规预设范围的后台采集。
 func (s *Server) MaybeAutoStartJdCollectJob(ctx context.Context) {
 	preset := strings.TrimSpace(os.Getenv("JD_AUTO_COLLECT_PRESET"))
-	if preset == "" {
+	if preset == "" || strings.EqualFold(preset, "off") || preset == "0" || strings.EqualFold(preset, "false") {
 		return
 	}
 	go func() {
@@ -934,12 +1204,66 @@ func (s *Server) MaybeAutoStartJdCollectJob(ctx context.Context) {
 	}()
 }
 
+// computeJdCollectExponentialBackoff 计算按错误类型分级的标准 2^n 指数退避时长（含随机抖动）。
+func computeJdCollectExponentialBackoff(attempt, workerIdx, status int, rateLimited bool) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	shift := attempt - 1
+	if jdCollectRetryMaxDelay < 500*time.Millisecond {
+		if shift > 6 {
+			shift = 6
+		}
+		base := jdCollectRetryBaseDelay
+		if rateLimited {
+			base += jdCollectRateLimitExtraDelay
+		}
+		backoff := base * time.Duration(1<<shift)
+		if backoff > jdCollectRetryMaxDelay {
+			backoff = jdCollectRetryMaxDelay
+		}
+		return backoff
+	}
+	if rateLimited {
+		if shift > 5 {
+			shift = 5
+		}
+		backoff := 1000 * time.Millisecond * time.Duration(1<<shift)
+		if backoff > 30*time.Second {
+			backoff = 30 * time.Second
+		}
+		jitter := time.Duration((workerIdx*73+attempt*137)%500) * time.Millisecond
+		return backoff + jitter
+	}
+	if status == http.StatusNotFound {
+		if shift > 3 {
+			shift = 3
+		}
+		backoff := 250 * time.Millisecond * time.Duration(1<<shift)
+		if backoff > 1500*time.Millisecond {
+			backoff = 1500 * time.Millisecond
+		}
+		jitter := time.Duration((workerIdx*53+attempt*97)%150) * time.Millisecond
+		return backoff + jitter
+	}
+	if shift > 5 {
+		shift = 5
+	}
+	backoff := 600 * time.Millisecond * time.Duration(1<<shift)
+	if backoff > 16*time.Second {
+		backoff = 16 * time.Second
+	}
+	jitter := time.Duration((workerIdx*61+attempt*113)%350) * time.Millisecond
+	return backoff + jitter
+}
+
 func (s *Server) runJdCollectJob(
 	ctx context.Context,
 	cancel context.CancelFunc,
 	st *jdCollectJobState,
 	coord *jdCollectCoordinator,
 	forceRefresh bool,
+	pruneOnFinish bool,
 	concurrency int,
 	maxAttempts int,
 	wbKey string,
@@ -976,11 +1300,17 @@ func (s *Server) runJdCollectJob(
 		wg.Add(1)
 		go func(workerIdx int) {
 			defer wg.Done()
-			// 小步错峰启动，控制在 2s 内铺满并发
+			// 错峰启动，生产环境以 250ms 梯次散开（上限 1s），使 5 个 worker 顺滑铺满 5 台网关
 			if workerIdx > 0 {
-				stagger := time.Duration(workerIdx) * 40 * time.Millisecond
-				if stagger > 2*time.Second {
-					stagger = 2 * time.Second
+				stepDelay := 40 * time.Millisecond
+				maxStagger := 2 * time.Second
+				if jdCollectRetryMaxDelay >= 500*time.Millisecond {
+					stepDelay = 250 * time.Millisecond
+					maxStagger = 1 * time.Second
+				}
+				stagger := time.Duration(workerIdx) * stepDelay
+				if stagger > maxStagger {
+					stagger = maxStagger
 				}
 				select {
 				case <-ctx.Done():
@@ -999,25 +1329,63 @@ func (s *Server) runJdCollectJob(
 				st.mu.Unlock()
 
 				var (
-					cErr         error
-					status       int
-					usedAttempts int
+					cErr             error
+					status           int
+					usedAttempts     int
+					lastFormattedErr string
+					abandonedNow     bool
 				)
-				for attempt := 1; attempt <= maxAttempts; attempt++ {
+				isAlreadyReady := target.CollectStatus == "success" || target.CollectStatus == "manual"
+				attemptCap := maxAttempts
+				if !isAlreadyReady {
+					rem := store.MaxJdSkuCollectAttempts - target.CollectAttempts
+					if rem <= 0 {
+						rem = 0
+					}
+					if attemptCap <= 0 || rem < attemptCap {
+						attemptCap = rem
+					}
+				}
+				attemptCtx := withJdSingleWanbangAttempt(ctx)
+				for attempt := 1; attempt <= attemptCap; attempt++ {
 					if ctx.Err() != nil {
 						if cErr == nil {
 							cErr = ctx.Err()
 						}
 						break
 					}
+					if jdCollectRetryMaxDelay >= 500*time.Millisecond {
+						if until := st.cooldownUntilMs.Load(); until > 0 {
+							if waitMs := until - time.Now().UnixMilli(); waitMs > 0 {
+								select {
+								case <-ctx.Done():
+									cErr = ctx.Err()
+								case <-time.After(time.Duration(waitMs) * time.Millisecond):
+								}
+								if ctx.Err() != nil {
+									break
+								}
+							}
+						}
+					}
 					usedAttempts = attempt
 					itemCopy := target
 					useForce := forceRefresh || attempt > 1
-					_, status, cErr = s.collectOneJdSkuWithPolicy(ctx, synthReq, &itemCopy, useForce, false)
+					_, status, cErr = s.collectOneJdSkuWithPolicy(attemptCtx, synthReq, &itemCopy, useForce, false)
 					if cErr == nil {
+						st.consecutiveConnDrops.Store(0)
 						break
 					}
 					errMsg := cErr.Error()
+					if status == http.StatusNotFound {
+						st.consecutiveConnDrops.Store(0)
+					} else if jdCollectRetryMaxDelay >= 500*time.Millisecond && status == http.StatusBadGateway && strings.Contains(errMsg, "连接万邦采集接口失败") {
+						if drops := st.consecutiveConnDrops.Add(1); drops >= 15 {
+							st.consecutiveConnDrops.Store(0)
+							st.cooldownUntilMs.Store(time.Now().UnixMilli() + 20000)
+							log.Printf("万邦网关集群连续断链 %d 次，触发全局静默冷却 20s 以释放上游滑动窗口护盾", drops)
+						}
+					}
 					rateLimited := isWanbangRateLimitError(status, errMsg)
 					if rateLimited {
 						st.rateLimitedCount.Add(1)
@@ -1036,32 +1404,49 @@ func (s *Server) runJdCollectJob(
 						}
 						break
 					}
-					if attempt >= maxAttempts {
+					if !isAlreadyReady && s.store != nil {
+						totalAttempts, abandoned, fmtErr, recErr := s.store.RecordJdSkuCollectFailure(target.ID, 1, errMsg)
+						if recErr == nil {
+							target.CollectAttempts = totalAttempts
+							lastFormattedErr = fmtErr
+							abandonedNow = abandoned
+							if abandoned {
+								s.store.RecordBizLog(
+									"jd_graphic",
+									target.OrgID,
+									target.OrgName,
+									uid,
+									actorName,
+									"商详采集超限放弃",
+									target.SkuName,
+									fmt.Sprintf("SKU=%s · 归属=%s · 累计采集 %d 次均失败，已自动放弃并移出待采池 · %s", target.SkuID, target.AssignDate, totalAttempts, errMsg),
+								)
+								break
+							}
+						}
+					}
+					if attempt >= attemptCap {
 						break
 					}
 					st.totalRetries.Add(1)
-					backoff := time.Duration(attempt) * jdCollectRetryBaseDelay
-					if rateLimited {
-						backoff += jdCollectRateLimitExtraDelay
-					}
-					if backoff > jdCollectRetryMaxDelay {
-						backoff = jdCollectRetryMaxDelay
-					}
-					jitter := time.Duration((workerIdx*73+attempt*137)%450) * time.Millisecond
-					if jdCollectRetryMaxDelay < 500*time.Millisecond {
-						jitter = 0
-					}
+					delay := computeJdCollectExponentialBackoff(attempt, workerIdx, status, rateLimited)
 					select {
 					case <-ctx.Done():
 						cErr = ctx.Err()
-					case <-time.After(backoff + jitter):
+					case <-time.After(delay):
 					}
 					if ctx.Err() != nil {
 						break
 					}
 				}
 
-				abortedByJobStop := cErr != nil && ctx.Err() != nil && (errors.Is(cErr, context.Canceled) || strings.Contains(cErr.Error(), "采集已取消") || isWanbangHardAuthError(status, cErr.Error()))
+				if attemptCap == 0 && !isAlreadyReady && cErr == nil {
+					abandonedNow = true
+					cErr = fmt.Errorf("累计采集已达 %d 次上限，已自动放弃", store.MaxJdSkuCollectAttempts)
+					lastFormattedErr = cErr.Error()
+				}
+
+				abortedByJobStop := cErr != nil && (ctx.Err() != nil || errors.Is(cErr, context.Canceled) || strings.Contains(cErr.Error(), "采集已取消") || isWanbangHardAuthError(status, cErr.Error()) || isWanbangQuotaStopError(cErr.Error()))
 				if abortedByJobStop {
 					// 任务被人工停止或因全局凭证/配额熔断中止时保持原 pending 状态，不将无辜商品误标为 failed
 					_ = coord.complete(bucketIdx, false)
@@ -1083,11 +1468,16 @@ func (s *Server) runJdCollectJob(
 					}
 				} else {
 					st.status.Failed++
-					errMsg := cErr.Error()
-					if usedAttempts > 1 {
-						errMsg = fmt.Sprintf("%s（已采集 %d 次仍失败）", errMsg, usedAttempts)
+					errMsg := lastFormattedErr
+					if errMsg == "" {
+						errMsg = cErr.Error()
+						if usedAttempts > 1 {
+							errMsg = fmt.Sprintf("%s（累计尝试 %d 次）", errMsg, usedAttempts)
+						}
 					}
-					s.markJdSkuCollectFailed(&target, errMsg)
+					if abandonedNow {
+						target.CollectStatus = "failed"
+					}
 					if len(st.status.Failures) < 30 {
 						st.status.Failures = append(st.status.Failures, jdCollectJobFailure{
 							ID:    target.ID,
@@ -1098,10 +1488,16 @@ func (s *Server) runJdCollectJob(
 				}
 				st.mu.Unlock()
 
+				if pruneOnFinish && ctx.Err() == nil && s.store != nil {
+					for _, doneCat := range coord.drainCompletedCategories() {
+						_, _ = s.store.DeletePendingAndFailedByCatL3(orgID, doneCat)
+					}
+				}
+
 				select {
 				case <-ctx.Done():
 					return
-				case <-time.After(120 * time.Millisecond):
+				case <-time.After(40 * time.Millisecond):
 				}
 			}
 		}(w)
@@ -1110,12 +1506,36 @@ func (s *Server) runJdCollectJob(
 	wg.Wait()
 
 	st.mu.Lock()
+	stopReasonSnapshot := st.status.StopReason
+	if stopReasonSnapshot == "" && st.status.Done < st.status.Total && ctx.Err() != nil {
+		stopReasonSnapshot = "采集任务已停止"
+		st.status.StopReason = stopReasonSnapshot
+	}
+	scopeLabel := st.status.ScopeLabel
+	st.mu.Unlock()
+
+	if pruneOnFinish && ctx.Err() == nil && stopReasonSnapshot == "" && s.store != nil {
+		pruneRes, pErr := s.store.PruneJdSkuDemoPool(orgID, 100, true, nil)
+		_, _, _, _ = s.store.ShuffleJdSkuMaxCounts(orgID, nil, "", "", "", "", "", "", "", "", 1, 5)
+		if pErr == nil {
+			s.store.RecordBizLog(
+				"jd_graphic",
+				orgID,
+				orgName,
+				uid,
+				actorName,
+				"完成Demo数据精简与补采",
+				scopeLabel,
+				fmt.Sprintf("最终留存成功 %d（覆盖 %d 个类目）· 清理待采 %d · 清理失败 %d · 清理超额 %d",
+					pruneRes.RemainingSuccess, pruneRes.CategoriesCount, pruneRes.DeletedPending, pruneRes.DeletedFailed, pruneRes.DeletedExcessSuccess),
+			)
+		}
+	}
+
+	st.mu.Lock()
 	st.activeSkus = make(map[string]bool)
 	st.status.Running = false
 	st.status.FinishedAt = time.Now().UnixMilli()
-	if st.status.StopReason == "" && st.status.Done < st.status.Total && ctx.Err() != nil {
-		st.status.StopReason = "采集任务已停止"
-	}
 	computeJdCollectMetrics(&st.status, int(st.totalRetries.Load()), int(st.rateLimitedCount.Load()))
 	finalSnap := st.status
 	st.mu.Unlock()
@@ -1128,7 +1548,16 @@ func (s *Server) runJdCollectJob(
 		actorName,
 		"后台批量采集完成",
 		finalSnap.ScopeLabel,
-		fmt.Sprintf("完成 %d/%d · 成功 %d（一次 %d/重试救活 %d）· 失败 %d · 并发=%d · 吞吐 %.1f/分",
+		fmt.Sprintf("完成 %d/%d · 成功 %d（一次 %d/重试救活 %d）· 失败/超10次放弃 %d · 并发=%d · 吞吐 %.1f/分",
 			finalSnap.Done, finalSnap.Total, finalSnap.Succeeded, finalSnap.FirstPass, finalSnap.RetriedPass, finalSnap.Failed, finalSnap.Concurrency, finalSnap.ThroughputPerMin),
 	)
+
+	if st.recheckPending.Swap(false) && ctx.Err() == nil && stopReasonSnapshot == "" && !pruneOnFinish {
+		go func() {
+			_, _, _ = s.StartJdCollectJobInternal(jdCollectJobStartReq{
+				Concurrency: concurrency,
+				MaxAttempts: maxAttempts,
+			}, nil, uid, orgID, orgName, actorName, false)
+		}()
+	}
 }

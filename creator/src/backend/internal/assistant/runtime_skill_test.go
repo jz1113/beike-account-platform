@@ -85,13 +85,25 @@ func TestBuiltinRuntimeToolsPreserveUpstreamDeclarations(t *testing.T) {
 	}
 }
 
-func TestBuiltinSkillCatalogListsOnlyCharacterSheet(t *testing.T) {
+func TestBuiltinSkillCatalogListsAllVerifiedCreationSheets(t *testing.T) {
 	catalog := ListBuiltinSkillPackages()
-	if len(catalog) != 1 || catalog[0].ID != "beike-character-three-view" || catalog[0].Kind != "creation" {
-		t.Fatalf("内置技能目录与发布清单不一致: %+v", catalog)
+	if len(catalog) != 2 {
+		t.Fatalf("内置技能目录与发布清单数量不一致，预期 2 个，实际为 %+v", catalog)
 	}
-	if !strings.Contains(catalog[0].Description, "正面头肩特写") || strings.Contains(catalog[0].Description, "母版") {
-		t.Fatalf("展示文案异常: %q", catalog[0].Description)
+	byID := map[string]BuiltinSkillPackageSummary{}
+	for _, item := range catalog {
+		byID[item.ID] = item
+		if item.Kind != "creation" {
+			t.Fatalf("内置技能 %s 的 Kind 预期为 creation，实际为 %q", item.ID, item.Kind)
+		}
+	}
+	charSheet, ok := byID["beike-character-three-view"]
+	if !ok || !strings.Contains(charSheet.Description, "正面头肩特写") || strings.Contains(charSheet.Description, "母版") {
+		t.Fatalf("人物三视图展示文案异常: %+v", charSheet)
+	}
+	itemSheet, ok := byID["beike-item-multiview"]
+	if !ok || itemSheet.DisplayName != "物品多视图" || !strings.Contains(itemSheet.Description, "16:9") {
+		t.Fatalf("物品多视图展示文案异常: %+v", itemSheet)
 	}
 }
 

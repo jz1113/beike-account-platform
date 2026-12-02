@@ -28,6 +28,8 @@ export interface PromptImagePreferences {
   resolution: ImageResolutionOption;
   inferenceStrength: ImageInferenceStrength;
   quality: ImageQualityTier;
+  lora?: string;
+  loraScale?: number;
 }
 
 export interface PromptReasoningPreferences {

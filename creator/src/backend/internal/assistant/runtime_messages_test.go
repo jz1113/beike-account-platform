@@ -76,6 +76,26 @@ func TestStrictTurnImagesKeepTheirLabelsAndRejectMissingOrExcessReferences(t *te
 			}
 		})
 	}
+	six := make([]map[string]any, 6)
+	for i := range six {
+		six[i] = first
+	}
+	rawSix, _ := json.Marshal([]map[string]any{{"role": "user", "content": "生成物品多视图", "attachments": six}})
+	if _, _, err := turnMessages(config.Config{}, httptest.NewRequest("POST", "/", nil), "item-multiview-6", map[string]json.RawMessage{
+		"messages": rawSix, "strictImageAttachments": json.RawMessage("true"), "skillId": json.RawMessage(`"beike-item-multiview"`),
+	}); err != nil {
+		t.Fatalf("expected 6 images allowed for beike-item-multiview, got %v", err)
+	}
+	eleven := make([]map[string]any, 11)
+	for i := range eleven {
+		eleven[i] = first
+	}
+	rawEleven, _ := json.Marshal([]map[string]any{{"role": "user", "content": "生成物品多视图", "attachments": eleven}})
+	if _, _, err := turnMessages(config.Config{}, httptest.NewRequest("POST", "/", nil), "item-multiview-11", map[string]json.RawMessage{
+		"messages": rawEleven, "strictImageAttachments": json.RawMessage("true"), "skillId": json.RawMessage(`"beike-item-multiview"`),
+	}); err == nil || !strings.Contains(err.Error(), "最多使用 10 张") {
+		t.Fatalf("expected 10-image ceiling for beike-item-multiview, got %v", err)
+	}
 }
 
 func TestTurnMessagesInlineLatestImagesOnly(t *testing.T) {

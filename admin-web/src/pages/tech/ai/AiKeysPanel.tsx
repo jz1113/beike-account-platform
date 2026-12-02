@@ -2,6 +2,7 @@ import { IssuedKeyDialog } from './IssuedKeyDialog';
 import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
 import {
   CopyOutlined,
+  DeleteOutlined,
   PlusOutlined,
   ThunderboltOutlined,
 } from '@ant-design/icons';
@@ -64,6 +65,7 @@ export const AiKeysPanel: React.FC = () => {
   const [issuedRawKey, setIssuedRawKey] = useState<string>('');
   const [topupTarget, setTopupTarget] = useState<PlatformKeyDTO | null>(null);
   const [busyKeyId, setBusyKeyId] = useState<string>('');
+  const [cleaningRevoked, setCleaningRevoked] = useState(false);
 
   const { data: keys = [], isLoading } = useQuery({
     queryKey: ['tech-ai-keys'],
@@ -74,6 +76,8 @@ export const AiKeysPanel: React.FC = () => {
       return res.keys || [];
     },
   });
+
+  const revokedKeys = keys.filter((k) => k.status === 'revoked');
 
   const handleSetStatus = async (
     row: PlatformKeyDTO,
@@ -94,6 +98,50 @@ export const AiKeysPanel: React.FC = () => {
       message.error(err instanceof Error ? err.message : '更新状态失败');
     } finally {
       setBusyKeyId('');
+    }
+  };
+
+  const handleDeleteKey = async (row: PlatformKeyDTO) => {
+    setBusyKeyId(row.id);
+    try {
+      await requestCreatorAdminJson(
+        `/api/admin/keys/${encodeURIComponent(row.id)}`,
+        { method: 'DELETE' },
+      );
+      message.success('已吊销算力卡密已删除');
+      await queryClient.invalidateQueries({ queryKey: ['tech-ai-keys'] });
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '删除算力卡密失败');
+    } finally {
+      setBusyKeyId('');
+    }
+  };
+
+  const handleCleanRevokedKeys = async () => {
+    if (revokedKeys.length === 0) return;
+    setCleaningRevoked(true);
+    let removed = 0;
+    let failed = 0;
+    try {
+      for (const item of revokedKeys) {
+        try {
+          await requestCreatorAdminJson(
+            `/api/admin/keys/${encodeURIComponent(item.id)}`,
+            { method: 'DELETE' },
+          );
+          removed += 1;
+        } catch {
+          failed += 1;
+        }
+      }
+      await queryClient.invalidateQueries({ queryKey: ['tech-ai-keys'] });
+      if (failed === 0) {
+        message.success(`已清理 ${removed} 张已吊销卡密`);
+      } else {
+        message.warning(`已清理 ${removed} 张，另有 ${failed} 张因存在未完结预扣暂未删除`);
+      }
+    } finally {
+      setCleaningRevoked(false);
     }
   };
 
@@ -239,6 +287,27 @@ export const AiKeysPanel: React.FC = () => {
               </Button>
             </Popconfirm>
           )}
+          {r.status === 'revoked' && (
+            <Popconfirm
+              title={`确认彻底删除已吊销卡密「${r.keyPrefix}」？`}
+              description="删除后该失效卡密将从列表移除，历史调用计费日志仍会保留。"
+              okText="确认删除"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={() => handleDeleteKey(r)}
+            >
+              <Button
+                type="link"
+                size="small"
+                danger
+                icon={<DeleteOutlined />}
+                disabled={cleaningRevoked}
+                loading={busyKeyId === r.id}
+              >
+                删除
+              </Button>
+            </Popconfirm>
+          )}
         </Space>
       ),
     },
@@ -250,13 +319,33 @@ export const AiKeysPanel: React.FC = () => {
         <Text type="secondary" style={{ fontSize: 12.5 }}>
           签发、充值与管理外部合作方/项目专用算力 Key（共 {keys.length} 张）
         </Text>
-        <Button
-          type="primary"
-          icon={<PlusOutlined />}
-          onClick={() => setCreateOpen(true)}
-        >
-          签发专属 Key
-        </Button>
+        <Space size={8} wrap>
+          {revokedKeys.length > 0 && (
+            <Popconfirm
+              title={`确认一键清理全部 ${revokedKeys.length} 张已吊销卡密？`}
+              description="清理后列表将只保留有效与停用卡密，历史调用计费日志仍会保留。"
+              okText="确认清理"
+              cancelText="取消"
+              okButtonProps={{ danger: true }}
+              onConfirm={handleCleanRevokedKeys}
+            >
+              <Button
+                danger
+                icon={<DeleteOutlined />}
+                loading={cleaningRevoked}
+              >
+                清理已吊销 ({revokedKeys.length})
+              </Button>
+            </Popconfirm>
+          )}
+          <Button
+            type="primary"
+            icon={<PlusOutlined />}
+            onClick={() => setCreateOpen(true)}
+          >
+            签发专属 Key
+          </Button>
+        </Space>
       </Flex>
 
       <Table

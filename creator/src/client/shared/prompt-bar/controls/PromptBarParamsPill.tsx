@@ -141,7 +141,11 @@ export function PromptBarParamsPill(props: PromptBarParamsPillProps) {
           ? videoResolutionLabel(resolvedVideoModelId, props.quickVideoResolution, videoBaseUrl) : '',
         followsSource ? t('canvasNodes.video.follow') : videoDurations.length ? t('videoSettings.compactSeconds', { duration: props.quickVideoDuration }) : '',
       ].filter(Boolean).join(' · ')
-      : [imageAspectLabel, allowedResolutions.length ? imageResolutionLabel(props.quickQuality) : '', imageCaps.strength === 'prompt-extend' ? promptRewriteStrengthLabel(prefs.image.inferenceStrength, imageCaps.rewrite, t) : imageCaps.strength === 'quality' ? imageQualityLabel(resolveImageGenerationQuality(prefs.image.quality, imageCaps) ?? 'high') : ''].filter(Boolean).join(' · ');
+      : [
+          imageAspectLabel,
+          allowedResolutions.length ? imageResolutionLabel(props.quickQuality) : '',
+          imageCaps.strength === 'prompt-extend' ? promptRewriteStrengthLabel(prefs.image.inferenceStrength, imageCaps.rewrite, t) : imageCaps.strength === 'quality' ? imageQualityLabel(resolveImageGenerationQuality(prefs.image.quality, imageCaps) ?? 'high') : '',
+        ].filter(Boolean).join(' · ');
 
   return (
     <div className="relative min-w-0">
