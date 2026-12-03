@@ -3,14 +3,20 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { ApiServicesStoragePanel } from './ApiServicesStoragePanel';
 
-const baseProps = (provider: 'oss' | 'qiniu') => ({
+const baseProps = (provider: 'tos' | 'oss' | 'qiniu') => ({
   storageEnabled: true,
   setStorageEnabled: vi.fn(),
   storageProvider: provider,
   setStorageProvider: vi.fn(),
   storageAccountId: '',
   setStorageAccountId: vi.fn(),
-  storageEndpoint: provider === 'oss' ? 'oss-cn-beijing.aliyuncs.com' : '',
+  storageRegion: 'cn-beijing',
+  setStorageRegion: vi.fn(),
+  storageEndpoint: provider === 'tos'
+    ? 'https://tos-s3-cn-beijing.volces.com'
+    : provider === 'oss'
+      ? 'oss-cn-beijing.aliyuncs.com'
+      : '',
   setStorageEndpoint: vi.fn(),
   storageAccessKeyId: '',
   setStorageAccessKeyId: vi.fn(),
@@ -37,8 +43,16 @@ const baseProps = (provider: 'oss' | 'qiniu') => ({
 });
 
 describe('ApiServicesStoragePanel', () => {
-  it('renders only Alibaba Cloud OSS and Qiniu Cloud without Cloudinary', () => {
+  it('renders Volcengine TOS, Alibaba Cloud OSS and Qiniu Cloud without Cloudinary', () => {
+    const tosHtml = renderToStaticMarkup(createElement(ApiServicesStoragePanel, baseProps('tos')));
+    expect(tosHtml).toContain('>火山引擎 TOS<');
+    expect(tosHtml).toContain('所属地域（Region）');
+    expect(tosHtml).toContain('华北2-北京 (cn-beijing)');
+    expect(tosHtml).toContain('AccessKey ID');
+    expect(tosHtml).toContain('SecretAccessKey');
+
     const ossHtml = renderToStaticMarkup(createElement(ApiServicesStoragePanel, baseProps('oss')));
+    expect(ossHtml).toContain('>火山引擎 TOS<');
     expect(ossHtml).toContain('>阿里云 OSS<');
     expect(ossHtml).toContain('>七牛云<');
     expect(ossHtml).not.toContain('Cloudinary');

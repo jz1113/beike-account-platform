@@ -91,16 +91,27 @@ func SaveChannel(ctx context.Context, db *sql.DB, cfg config.Config, existingID 
 	}
 
 	keysRef, systemTokenRef := savedKeys, savedSystemToken
+	var createdKeysRef, createdSystemTokenRef string
+	cleanupCreated := func() {
+		if createdKeysRef != "" {
+			_ = auth.DeleteChannelCredential(cfg, createdKeysRef)
+		}
+		if createdSystemTokenRef != "" {
+			_ = auth.DeleteChannelCredential(cfg, createdSystemTokenRef)
+		}
+	}
 	if len(cleanedKeys) > 0 {
 		encoded, _ := json.Marshal(cleanedKeys)
 		newKeysRef, err := auth.StoreChannelCredential(cfg, id, baseURL, auth.ChannelKeyPool, string(encoded))
 		if err != nil {
 			return RelayChannelRecord{}, err
 		}
+		createdKeysRef = newKeysRef
 		keysRef = newKeysRef
 	} else if keysRef == "" {
 		return RelayChannelRecord{}, errors.New("请至少配置一把上游 API Key")
 	} else if _, err := loadChannelKeys(cfg, id, baseURL, keysRef); err != nil {
+		cleanupCreated()
 		return RelayChannelRecord{}, errChannelKeyPoolUnavailable
 	}
 
@@ -109,10 +120,13 @@ func SaveChannel(ctx context.Context, db *sql.DB, cfg config.Config, existingID 
 	} else if trimmedSys := strings.TrimSpace(in.SystemToken); trimmedSys != "" {
 		newSystemTokenRef, err := auth.StoreChannelCredential(cfg, id, baseURL, auth.ChannelSystemToken, trimmedSys)
 		if err != nil {
+			cleanupCreated()
 			return RelayChannelRecord{}, err
 		}
+		createdSystemTokenRef = newSystemTokenRef
 		systemTokenRef = newSystemTokenRef
 	} else if _, err := auth.LoadChannelCredential(cfg, id, baseURL, auth.ChannelSystemToken, systemTokenRef); err != nil {
+		cleanupCreated()
 		return RelayChannelRecord{}, errors.New("无法从独立凭据库读取原有系统令牌，请重新填写或清除")
 	}
 
@@ -127,6 +141,7 @@ func SaveChannel(ctx context.Context, db *sql.DB, cfg config.Config, existingID 
 		`, id, name, protocol, currency, quotaPerUSD, strings.TrimSpace(in.CustomFXRate),
 			baseURL, keysRef, costFactor, in.BalanceRaw, in.BalanceCNYCents,
 			balanceQueryMode, upstreamUserID, systemTokenRef, priority, weight, status, ts, ts); err != nil {
+			cleanupCreated()
 			return RelayChannelRecord{}, err
 		}
 	} else {
@@ -144,14 +159,55 @@ func SaveChannel(ctx context.Context, db *sql.DB, cfg config.Config, existingID 
 			baseURL, keysRef, costFactor, in.BalanceRaw, in.BalanceCNYCents, in.BalanceRaw, in.BalanceCNYCents,
 			balanceQueryMode, upstreamUserID, systemTokenRef, balanceQueryMode, priority, weight, status, ts, id, savedBase, savedKeys, savedSystemToken)
 		if err != nil {
+			cleanupCreated()
 			return RelayChannelRecord{}, err
 		}
 		if n, err := result.RowsAffected(); err != nil || n != 1 {
+			cleanupCreated()
 			return RelayChannelRecord{}, errors.New("渠道地址或密钥已更新，请刷新渠道后重新编辑")
 		}
+		if savedKeys != "" && savedKeys != keysRef {
+			_ = auth.DeleteChannelCredential(cfg, savedKeys)
+		}
+		if savedSystemToken != "" && savedSystemToken != systemTokenRef {
+			_ = auth.DeleteChannelCredential(cfg, savedSystemToken)
+		}
 	}
+	_ = PruneUnreferencedChannelVault(ctx, db, cfg)
 
 	return GetChannelByID(ctx, db, cfg, id)
+}
+
+// PruneUnreferencedChannelVault 清理 channel-secrets 中已不再被任何 RelayChannel 引用的历史密钥文件，并截断 WAL。
+func PruneUnreferencedChannelVault(ctx context.Context, db *sql.DB, cfg config.Config) error {
+	if db == nil {
+		return nil
+	}
+	rows, err := db.QueryContext(ctx, `SELECT "apiKeysEncrypted", "systemTokenEncrypted" FROM "RelayChannel"`)
+	if err != nil {
+		return err
+	}
+	activeRefs := make(map[string]struct{})
+	for rows.Next() {
+		var keysRef, sysRef string
+		if rows.Scan(&keysRef, &sysRef) == nil {
+			if strings.TrimSpace(keysRef) != "" {
+				activeRefs[strings.TrimSpace(keysRef)] = struct{}{}
+			}
+			if strings.TrimSpace(sysRef) != "" {
+				activeRefs[strings.TrimSpace(sysRef)] = struct{}{}
+			}
+		}
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if _, err := auth.PruneChannelCredentials(cfg, activeRefs); err != nil {
+		return err
+	}
+	_, _ = db.ExecContext(ctx, `PRAGMA wal_checkpoint(TRUNCATE)`)
+	return nil
 }
 
 // GetChannelByID 返回脱敏后的渠道详情及名下模型绑定列表。

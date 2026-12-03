@@ -82,17 +82,24 @@ func TestChannelCredentialReferencesSurviveRotationAndDatabaseRestore(t *testing
 	if keys, err := loadChannelKeys(cfg, channel.ID, base, p); err != nil || len(keys) != 1 || keys[0] != input.APIKeys[0] {
 		t.Fatal("unable to load newly published credential")
 	}
+	// 换密钥或清除系统令牌后，旧加密引用文件必须从磁盘物理删除，防止旧密钥残留被盗用
+	for _, retiredRef := range []string{pool, system} {
+		if _, err := os.Stat(filepath.Join(cfg.DataDir(), "channel-secrets", strings.TrimPrefix(retiredRef, "vault:v1:"))); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("retired credential file still exists on disk: %s", retiredRef)
+		}
+	}
+	if _, err := loadChannelKeys(cfg, channel.ID, base, pool); err == nil {
+		t.Fatal("rotated old key pool reference should no longer be readable")
+	}
+	if _, err := auth.LoadChannelCredential(cfg, channel.ID, base, auth.ChannelSystemToken, system); err == nil {
+		t.Fatal("cleared system token reference should no longer be readable")
+	}
 	removed := (adminService{cfg: cfg}).deleteChannel(ctx, channel.ID)
 	if removed.body["success"] != true {
 		t.Fatal("deleting test channel failed")
 	}
-	// A restored database can still resolve its historical, immutable references.
-	keys, err := loadChannelKeys(cfg, channel.ID, base, pool)
-	if err != nil || len(keys) != len(oldKeys) || keys[0] != oldKeys[0] || keys[1] != oldKeys[1] {
-		t.Fatal("original key pool unavailable after rotation and channel deletion")
-	}
-	if token, err := auth.LoadChannelCredential(cfg, channel.ID, base, auth.ChannelSystemToken, system); err != nil || token != oldToken {
-		t.Fatal("original system token unavailable to a restored database")
+	if _, err := os.Stat(filepath.Join(cfg.DataDir(), "channel-secrets", strings.TrimPrefix(p, "vault:v1:"))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("deleted channel credential file still exists on disk: %s", p)
 	}
 }
 

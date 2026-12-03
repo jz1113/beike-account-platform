@@ -45,14 +45,15 @@ import {
   Tag,
   Tooltip,
   Typography,
-  Upload,
   theme,
+  Upload,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { downloadWithAuth } from '@/services/manage/transport';
+import { FilterTabs } from '@/components/FilterTabs';
 import { quarkApi } from '@/services/manage/quark';
+import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   CustomerRatingEdit,
   QuarkAccount,
@@ -61,7 +62,6 @@ import type {
   QuarkReviewLog,
   QuarkSourceRow,
 } from '@/services/manage/types';
-import { FilterTabs } from '@/components/FilterTabs';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;

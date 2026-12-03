@@ -462,7 +462,9 @@ func (s *Store) UpdateJdMediaFiles(id int64, coverURL string, files []model.JdMe
 func updateJdMediaFiles(db deliveryDB, id int64, coverURL string, files []model.JdMediaFile) error {
 	var totalSize int64
 	for i := range files {
-		files[i].URL = fmt.Sprintf("/api/jd/files/%d/%s", id, files[i].StoredName)
+		if strings.TrimSpace(files[i].URL) == "" {
+			files[i].URL = fmt.Sprintf("/api/jd/files/%d/%s", id, files[i].StoredName)
+		}
 		totalSize += files[i].Size
 	}
 	if coverURL == "" && len(files) > 0 {
@@ -574,4 +576,57 @@ func (s *Store) DeleteJdContent(id int64, bizType string) error {
 		_ = os.RemoveAll(itemDir)
 	}
 	return nil
+}
+
+// BackupAndPurgeJdGraphicContents 在线备份当前数据库（SQLite 使用 VACUUM INTO 原子快照，Postgres 导出 JSON 备份）后清空全部京东图文成片记录及本地目录。
+func (s *Store) BackupAndPurgeJdGraphicContents() (backupPath string, deleted int64, err error) {
+	ts := time.Now().Format("20060102-150405")
+	if !s.isPostgres() && strings.TrimSpace(s.dbPath) != "" {
+		backupPath = filepath.Join(filepath.Dir(s.dbPath), fmt.Sprintf("%s.bak.%s.db", filepath.Base(s.dbPath), ts))
+		if _, bErr := s.db.Exec(`VACUUM INTO ?`, backupPath); bErr != nil {
+			return "", 0, fmt.Errorf("在线备份 SQLite 数据库失败: %w", bErr)
+		}
+	} else {
+		items, lErr := s.ListJdContents("graphic", "", "", "", "", 0)
+		if lErr != nil {
+			return "", 0, fmt.Errorf("导出 jd_contents 备份失败: %w", lErr)
+		}
+		backupDir := filepath.Join(s.dataDir, "backups")
+		if mErr := os.MkdirAll(backupDir, 0o755); mErr != nil {
+			return "", 0, mErr
+		}
+		backupPath = filepath.Join(backupDir, fmt.Sprintf("jd_graphic_contents.bak.%s.json", ts))
+		payload, _ := json.MarshalIndent(items, "", "  ")
+		if wErr := os.WriteFile(backupPath, payload, 0o644); wErr != nil {
+			return "", 0, wErr
+		}
+	}
+
+	var ids []int64
+	rows, qErr := s.db.Query(`SELECT id FROM jd_contents WHERE biz_type = 'graphic'`)
+	if qErr == nil {
+		for rows.Next() {
+			var rid int64
+			if rows.Scan(&rid) == nil && rid > 0 {
+				ids = append(ids, rid)
+			}
+		}
+		_ = rows.Close()
+	}
+
+	res, dErr := s.db.Exec(`DELETE FROM jd_contents WHERE biz_type = 'graphic'`)
+	if dErr != nil {
+		return backupPath, 0, dErr
+	}
+	deleted, _ = res.RowsAffected()
+
+	cleanDataDir := filepath.Clean(s.dataDir)
+	for _, id := range ids {
+		itemDir := filepath.Clean(filepath.Join(cleanDataDir, "jd", strconv.FormatInt(id, 10)))
+		if strings.HasPrefix(itemDir, cleanDataDir+string(filepath.Separator)) {
+			_ = os.RemoveAll(itemDir)
+		}
+	}
+	s.InvalidateStatsCache()
+	return backupPath, deleted, nil
 }

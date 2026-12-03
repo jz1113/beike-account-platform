@@ -84,6 +84,7 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 	}
 
 	var lastErr error
+	var firstTransientErr error
 	var lastRaw string
 	for _, site := range candidates {
 		proto := ResolveProtocol(site)
@@ -92,7 +93,11 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 
 		status, raw, callErr := doHTTPJSON(ctx, http.MethodPost, endpoint, headers, body, 90*time.Second)
 		if callErr != nil {
-			lastErr = callErr
+			errObj := fmt.Errorf("[%s] %w", site.Name, callErr)
+			lastErr = errObj
+			if firstTransientErr == nil {
+				firstTransientErr = errObj
+			}
 			continue
 		}
 		lastRaw = string(raw)
@@ -160,6 +165,9 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 
 		errMsg := ExtractUpstreamError(parsed, raw, status)
 		lastErr = fmt.Errorf("[%s] %s", site.Name, errMsg)
+		if (status == http.StatusTooManyRequests || status >= 500) && firstTransientErr == nil {
+			firstTransientErr = lastErr
+		}
 		if !ShouldFallbackRoute(status, raw) {
 			break
 		}
@@ -168,7 +176,11 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 	dur := time.Since(started).Milliseconds()
 	errText := "多模态模型调用失败"
 	if lastErr != nil {
-		errText = lastErr.Error()
+		if firstTransientErr != nil && firstTransientErr != lastErr {
+			errText = fmt.Sprintf("%v（备选站点 %v）", firstTransientErr, lastErr)
+		} else {
+			errText = lastErr.Error()
+		}
 	}
 	saveErr := st.SaveAiTask(model.AiTask{
 		TaskID:       taskID,
@@ -319,6 +331,10 @@ func buildChatWireRequest(site model.AiProviderSite, proto, wireModel string, ms
 		}
 	case "dashscope":
 		return root + "/compatible-mode/v1/chat/completions", headers, map[string]any{
+			"model": wireModel, "messages": msgs, "temperature": temp, "max_tokens": maxTokens,
+		}
+	case "zhipu":
+		return root + "/api/paas/v4/chat/completions", headers, map[string]any{
 			"model": wireModel, "messages": msgs, "temperature": temp, "max_tokens": maxTokens,
 		}
 	default:

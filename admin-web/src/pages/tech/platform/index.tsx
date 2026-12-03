@@ -251,7 +251,11 @@ const TechPlatformPage: React.FC = () => {
     setDocDownloading(true);
     try {
       const filename = `贝壳AGI_美团小说_三方供稿拉取接口对接文档${masked ? '_脱敏版' : ''}.md`;
-      await platformApi.downloadPlatformPullDoc('meituan_novel', filename, masked);
+      await platformApi.downloadPlatformPullDoc(
+        'meituan_novel',
+        filename,
+        masked,
+      );
       message.success(`已下载 ${filename}`);
     } finally {
       setDocDownloading(false);
@@ -450,7 +454,10 @@ const TechPlatformPage: React.FC = () => {
   const registryCard = (
     <Card
       variant="outlined"
-      style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+      style={{
+        borderRadius: 12,
+        borderColor: 'var(--ant-color-border-secondary)',
+      }}
       styles={{ body: { padding: 0 } }}
       title={
         <Space size={8}>

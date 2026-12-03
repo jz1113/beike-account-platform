@@ -220,7 +220,9 @@ export const InternalUserModals: React.FC<InternalUserModalsProps> = ({
                 : values.enabled
                   ? 1
                   : 0,
-              yuntuEnabled: !isQuarkOnlyScope(orderedProjects) && Boolean(values.yuntuEnabled),
+              yuntuEnabled:
+                !isQuarkOnlyScope(orderedProjects) &&
+                Boolean(values.yuntuEnabled),
               aiQuotaPoints: Number(values.aiQuotaPoints ?? 0),
             };
           }

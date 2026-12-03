@@ -4,8 +4,9 @@
 export interface ClientStorageConfig {
   enabled: boolean;
   persistResults: boolean;
-  provider: 'oss' | 'qiniu';
+  provider: 'tos' | 'oss' | 'qiniu';
   accountId: string;
+  region?: string;
   endpoint: string;
   accessKeyId: string;
   secretAccessKey: string;
@@ -22,13 +23,16 @@ export function readClientStorageConfig(): ClientStorageConfig {
   const read = (key: string, fallback = '') => {
     try { return localStorage.getItem(key) || fallback; } catch { return fallback; }
   };
-  const provider = read('storage_provider');
+  const rawProvider = read('storage_provider');
+  const provider: ClientStorageConfig['provider'] =
+    rawProvider === 'qiniu' ? 'qiniu' : rawProvider === 'tos' ? 'tos' : 'oss';
   const enabled = read('storage_enabled') === 'true';
   return {
     enabled,
     persistResults: enabled,
-    provider: provider === 'qiniu' ? 'qiniu' : 'oss',
+    provider,
     accountId: read('storage_account_id'),
+    region: read('storage_region', 'cn-beijing'),
     endpoint: read('storage_endpoint'),
     accessKeyId: read('storage_access_key_id'),
     secretAccessKey: read('storage_secret_access_key'),

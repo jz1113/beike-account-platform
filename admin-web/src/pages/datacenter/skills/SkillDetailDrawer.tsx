@@ -230,9 +230,9 @@ export const SkillDetailDrawer: React.FC<SkillDetailDrawerProps> = ({
                 scopeType={skill.scopeType}
                 projectKeys={skill.projectKeys}
               />
-              {skill.scopeType === 'project' && (
-                <Tag color="orange" style={{ margin: 0 }}>
-                  项目专属
+              {skill.autoInvoke && (
+                <Tag color="purple" style={{ margin: 0 }}>
+                  自动路由
                 </Tag>
               )}
               <Text

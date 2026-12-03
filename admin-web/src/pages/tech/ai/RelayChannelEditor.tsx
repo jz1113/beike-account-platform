@@ -139,7 +139,7 @@ export function RelayChannelEditor({
         <Form.Item
           label="上游 API Key 池"
           htmlFor="relay-keys"
-          extra="每行填写一把新密钥。保留原地址时可留空。"
+          extra="每行填写一把新密钥；保存新密钥后将全量替换并从凭据库彻底销毁原密钥池，留空则保留原地址现有密钥。"
         >
           <Input.TextArea
             id="relay-keys"

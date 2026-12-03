@@ -1,18 +1,18 @@
-import { isExternalSupplier } from '@/utils/supplier';
 import { useQueryClient } from '@tanstack/react-query';
 import { useModel } from '@umijs/max';
 import { Dropdown, Modal, Spin } from 'antd';
 import React, { startTransition, useEffect, useRef, useState } from 'react';
-import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 import { useUnifiedTheme } from '@/hooks/useUnifiedTheme';
 import {
   registerAuthExpiredCleaner,
   resolveUnifiedRootUrl,
   setAuthToken,
 } from '@/requestErrorConfig';
-import { fetchManageUser } from '@/services/manageSession';
 import { outLogin } from '@/services/ant-design-pro/api';
+import { fetchManageUser } from '@/services/manageSession';
 import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
+import { isExternalSupplier } from '@/utils/supplier';
+import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 import type { AccountModalTab } from './AccountProfileModal';
 import { ManageAccountCard } from './ManageAccountCard';
 
@@ -165,7 +165,11 @@ export const AvatarDropdown: React.FC<GlobalHeaderRightProps> = ({
       </Dropdown>
       {modalOpen && (
         <React.Suspense fallback={null}>
-          <AccountProfileModal open initialTab={modalTab} onClose={() => setModalOpen(false)} />
+          <AccountProfileModal
+            open
+            initialTab={modalTab}
+            onClose={() => setModalOpen(false)}
+          />
         </React.Suspense>
       )}
     </>

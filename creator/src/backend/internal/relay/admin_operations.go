@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"beike.local/cloud/src/backend/internal/auth"
 	apperrors "beike.local/cloud/src/backend/internal/common/errors"
 	"beike.local/cloud/src/backend/internal/config"
 	"beike.local/cloud/src/backend/internal/gateway"
@@ -76,6 +77,9 @@ func (s adminService) deleteChannel(ctx context.Context, id string) adminResult 
 	}
 	defer db.Close()
 
+	var keysRef, sysRef string
+	_ = db.QueryRowContext(ctx, `SELECT "apiKeysEncrypted", "systemTokenEncrypted" FROM "RelayChannel" WHERE "id" = ?`, id).Scan(&keysRef, &sysRef)
+
 	res, err := db.ExecContext(ctx, `DELETE FROM "RelayChannel" WHERE "id" = ?`, id)
 	if err != nil {
 		return adminResult{code: apperrors.Internal, body: map[string]any{"success": false, "error": "删除渠道失败"}}
@@ -84,6 +88,13 @@ func (s adminService) deleteChannel(ctx context.Context, id string) adminResult 
 	if n == 0 {
 		return adminResult{code: apperrors.NotFound, body: map[string]any{"success": false, "error": "未找到该渠道"}}
 	}
+	if keysRef != "" {
+		_ = auth.DeleteChannelCredential(s.cfg, keysRef)
+	}
+	if sysRef != "" {
+		_ = auth.DeleteChannelCredential(s.cfg, sysRef)
+	}
+	_ = PruneUnreferencedChannelVault(ctx, db, s.cfg)
 	return adminResult{body: map[string]any{"success": true}}
 }
 

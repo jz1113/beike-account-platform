@@ -546,7 +546,10 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
             <Text
               style={{
                 fontSize: 12,
-                color: r.status === 1 ? 'var(--ant-green-8)' : 'var(--ant-color-text-secondary)',
+                color:
+                  r.status === 1
+                    ? 'var(--ant-green-8)'
+                    : 'var(--ant-color-text-secondary)',
               }}
             >
               {r.status === 1 ? '启用' : '停用'}
@@ -748,7 +751,11 @@ const GovernanceSuppliersMembersPage: React.FC = () => {
                 <Input
                   style={{ width: 175 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+                  prefix={
+                    <SearchOutlined
+                      style={{ color: 'var(--ant-color-text-secondary)' }}
+                    />
+                  }
                   placeholder="搜索姓名 / 登录号 / 机构"
                   value={userKeyword}
                   onChange={(e) => setUserKeyword(e.target.value)}

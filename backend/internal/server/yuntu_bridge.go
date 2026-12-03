@@ -176,6 +176,21 @@ func (b *YuntuBridge) ConsumeQuota(ctx context.Context, u *model.User, amountMic
 	return b.runtime.ConsumeQuota(ctx, b.toEnterpriseIdentity(ctx, u), amountMicros, opID, modelID, note)
 }
 
+// RecordHostAiTask 实现 server.YuntuSyncHook（兼容单条与批量切片）。
+func (b *YuntuBridge) RecordHostAiTask(ctx context.Context, input any) error {
+	if b == nil || b.runtime == nil {
+		return nil
+	}
+	switch v := input.(type) {
+	case yuntuembed.HostAiTaskInput:
+		return b.runtime.RecordHostAiTask(ctx, v)
+	case []yuntuembed.HostAiTaskInput:
+		return b.runtime.RecordHostAiTasks(ctx, v)
+	default:
+		return nil
+	}
+}
+
 type quotaSnapshot struct {
 	version, status    int
 	enabled, effective bool

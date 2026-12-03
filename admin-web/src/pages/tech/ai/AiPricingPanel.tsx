@@ -1,5 +1,5 @@
-import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
 import {
+  CalculatorOutlined,
   EditOutlined,
   RiseOutlined,
   SearchOutlined,
@@ -30,35 +30,16 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import React, { useMemo, useState } from 'react';
 import { AiVendorLogo } from '@/components';
+import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
+import type {
+  PricingModelItemDTO,
+  PricingSettingDTO,
+} from './aiPriceCalculator';
 
 const { Text } = Typography;
 
-interface PricingSettingDTO {
-  pointsPerYuan: number;
-  usdToCnyRate: number;
-  minMarginBp: number;
-  strategy: string;
-  costAveragingMode: string;
-  lowBalanceCents: number;
-}
-
-interface PricingModelItemDTO {
-  modelId: string;
-  name: string;
-  vendor: string;
-  modality: string;
-  billing: string;
-  unit: string;
-  pricePoints: number;
-  priceInPoints: number;
-  priceOutPoints: number;
-  priceCnyYuan: number;
-  avgCostCnyYuan: number;
-  avgMarginPercent: number;
-  boundChannelCount: number;
-  status: string;
-  enabled: boolean;
-  archived?: boolean;
+interface AiPricingPanelProps {
+  onOpenCalculator?: (modelId: string) => void;
 }
 
 const MODALITY_LABELS: Record<string, { label: string; color: string }> = {
@@ -76,8 +57,9 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
   unconfigured: { label: '未绑渠道', color: 'default' },
 };
 
-
-export const AiPricingPanel: React.FC = () => {
+export const AiPricingPanel: React.FC<AiPricingPanelProps> = ({
+  onOpenCalculator,
+}) => {
   const { message } = App.useApp();
   const queryClient = useQueryClient();
   const [modality, setModality] = useState<string>('all');
@@ -173,7 +155,14 @@ export const AiPricingPanel: React.FC = () => {
               {r.modelId}
             </Text>
             {r.name && r.name !== r.modelId && (
-              <div style={{ fontSize: 11.5, color: 'var(--ant-color-text-secondary)' }}>{r.name}</div>
+              <div
+                style={{
+                  fontSize: 11.5,
+                  color: 'var(--ant-color-text-secondary)',
+                }}
+              >
+                {r.name}
+              </div>
             )}
           </div>
         </Space>
@@ -246,16 +235,28 @@ export const AiPricingPanel: React.FC = () => {
     {
       title: '操作',
       key: 'actions',
-      width: 90,
+      width: 145,
       render: (_, r) => (
-        <Button
-          type="link"
-          size="small"
-          icon={<EditOutlined />}
-          onClick={() => setEditingModel(r)}
-        >
-          调价
-        </Button>
+        <Space size={4}>
+          <Button
+            type="link"
+            size="small"
+            icon={<EditOutlined />}
+            onClick={() => setEditingModel(r)}
+          >
+            调价
+          </Button>
+          {onOpenCalculator && (
+            <Button
+              type="link"
+              size="small"
+              icon={<CalculatorOutlined />}
+              onClick={() => onOpenCalculator(r.modelId)}
+            >
+              测算
+            </Button>
+          )}
+        </Space>
       ),
     },
   ];
@@ -327,7 +328,11 @@ export const AiPricingPanel: React.FC = () => {
           <Input
             allowClear
             style={{ width: 240 }}
-            prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+            prefix={
+              <SearchOutlined
+                style={{ color: 'var(--ant-color-text-secondary)' }}
+              />
+            }
             placeholder="搜索模型 ID / 名称 / 厂商"
             value={keyword}
             onChange={(e) => setKeyword(e.target.value)}

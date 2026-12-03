@@ -12,8 +12,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/auth"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/sign"
@@ -149,7 +151,12 @@ type Server struct {
 	skillProvisionLocks   sync.Map
 	dailyReportMu         sync.Mutex
 	dailyReportHTTPClient *http.Client
+	storageProbeClient    *http.Client
 	yuntuHook             YuntuSyncHook
+	jdPrewarmActive       atomic.Bool
+	jdPrewarmHighCh       chan jdProxyPrewarmReq
+	jdPrewarmLowCh        chan jdProxyPrewarmReq
+	jdPrewarmOnce         sync.Once
 }
 
 func New(st *store.Store, jwtSecret, staticDir string) *Server {
@@ -159,7 +166,7 @@ func New(st *store.Store, jwtSecret, staticDir string) *Server {
 			origins[v] = true
 		}
 	}
-	return &Server{
+	srv := &Server{
 		store:          st,
 		jwtSecret:      jwtSecret,
 		staticDir:      staticDir,
@@ -169,6 +176,8 @@ func New(st *store.Store, jwtSecret, staticDir string) *Server {
 		allowedOrigins: origins,
 		custJobs:       make(map[int64]*quarkCustomerJob),
 	}
+	aigateway.SetObjectOutputUploader(srv.uploadAiGatewayOutputToObjectStore)
+	return srv
 }
 
 type apiReply struct {

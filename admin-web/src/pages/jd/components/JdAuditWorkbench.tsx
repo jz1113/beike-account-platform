@@ -30,9 +30,9 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
-import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import { governanceApi } from '@/services/manage/governance';
 import { jdApi } from '@/services/manage/jd';
+import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import type { JdBizType, JdContentItem } from '@/services/manage/types';
 import { countJdCopyWords } from '../graphic/jdGraphicSopRules';
 
@@ -185,7 +185,9 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
     const joined = `${titleRaw}\n${bodyRaw}`.toLowerCase();
     const compactJoined = rules.enableCrossWordScan
       ? [titleRaw, bodyRaw]
-          .map((seg) => seg.toLowerCase().replace(/[^\p{Script=Han}a-z0-9]/gu, ''))
+          .map((seg) =>
+            seg.toLowerCase().replace(/[^\p{Script=Han}a-z0-9]/gu, ''),
+          )
           .join('\n')
       : '';
     const hitWord = words.find((w) => {
@@ -202,11 +204,23 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
     }
     if (!isVideo) {
       const titleLen = countJdCopyWords(titleRaw);
-      if (rules.minTitleWords && rules.minTitleWords > 0 && titleLen < rules.minTitleWords) {
-        issues.push(`标题不足 ${rules.minTitleWords} 字（当前 ${titleLen} 字）`);
+      if (
+        rules.minTitleWords &&
+        rules.minTitleWords > 0 &&
+        titleLen < rules.minTitleWords
+      ) {
+        issues.push(
+          `标题不足 ${rules.minTitleWords} 字（当前 ${titleLen} 字）`,
+        );
       }
-      if (rules.maxTitleWords && rules.maxTitleWords > 0 && titleLen > rules.maxTitleWords) {
-        issues.push(`标题超出 ${rules.maxTitleWords} 字（当前 ${titleLen} 字）`);
+      if (
+        rules.maxTitleWords &&
+        rules.maxTitleWords > 0 &&
+        titleLen > rules.maxTitleWords
+      ) {
+        issues.push(
+          `标题超出 ${rules.maxTitleWords} 字（当前 ${titleLen} 字）`,
+        );
       }
       if (
         rules.forbidTitleSpaceBreak &&
@@ -218,7 +232,11 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
       if (rules.minBodyWords > 0 && bodyLen < rules.minBodyWords) {
         issues.push(`正文不足 ${rules.minBodyWords} 字（当前 ${bodyLen} 字）`);
       }
-      if (rules.maxBodyWords && rules.maxBodyWords > 0 && bodyLen > rules.maxBodyWords) {
+      if (
+        rules.maxBodyWords &&
+        rules.maxBodyWords > 0 &&
+        bodyLen > rules.maxBodyWords
+      ) {
         issues.push(`正文超出 ${rules.maxBodyWords} 字（当前 ${bodyLen} 字）`);
       }
       if (
@@ -443,7 +461,11 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
               <Input
                 allowClear
                 style={{ width: 190 }}
-                prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+                prefix={
+                  <SearchOutlined
+                    style={{ color: 'var(--ant-color-text-secondary)' }}
+                  />
+                }
                 placeholder="搜编号 / SKU / 标题"
                 value={keywordInput}
                 onChange={(e) => {
@@ -510,7 +532,9 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                 style={{
                   padding: '4px 10px',
                   borderRadius: 999,
-                  background: samplingEnabled ? 'var(--ant-color-primary-bg)' : 'var(--ant-color-fill-tertiary)',
+                  background: samplingEnabled
+                    ? 'var(--ant-color-primary-bg)'
+                    : 'var(--ant-color-fill-tertiary)',
                   border: `1px solid ${samplingEnabled ? 'var(--ant-color-primary-border-hover)' : 'var(--ant-color-border-secondary)'}`,
                 }}
               >
@@ -518,7 +542,9 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                   style={{
                     fontSize: 12.5,
                     fontWeight: samplingEnabled ? 600 : 500,
-                    color: samplingEnabled ? 'var(--ant-blue-8)' : 'var(--ant-color-text-secondary)',
+                    color: samplingEnabled
+                      ? 'var(--ant-blue-8)'
+                      : 'var(--ant-color-text-secondary)',
                   }}
                 >
                   抽查模式
@@ -669,7 +695,13 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     ) : (
                       <FileImageOutlined style={{ fontSize: 18 }} />
                     )}
-                    <Text strong style={{ fontSize: 18, color: 'var(--ant-color-text-heading)' }}>
+                    <Text
+                      strong
+                      style={{
+                        fontSize: 18,
+                        color: 'var(--ant-color-text-heading)',
+                      }}
+                    >
                       {current.title}
                     </Text>
                     <Tag style={{ margin: 0 }}>{current.itemCode}</Tag>
@@ -901,7 +933,9 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     style={{
                       padding: '14px 16px',
                       borderRadius: 12,
-                      background: rejectHint ? 'var(--ant-color-error-bg)' : 'var(--ant-color-fill-tertiary)',
+                      background: rejectHint
+                        ? 'var(--ant-color-error-bg)'
+                        : 'var(--ant-color-fill-tertiary)',
                       border: `1px solid ${rejectHint ? 'var(--ant-color-error-border-hover)' : 'var(--ant-color-border-secondary)'}`,
                     }}
                   >
@@ -912,7 +946,10 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                       gap={6}
                       style={{ marginBottom: 10 }}
                     >
-                      <Text strong style={{ fontSize: 13, color: 'var(--ant-color-text)' }}>
+                      <Text
+                        strong
+                        style={{ fontSize: 13, color: 'var(--ant-color-text)' }}
+                      >
                         快捷驳回原因（可多选）
                       </Text>
                       <Text type="secondary" style={{ fontSize: 11.5 }}>
@@ -982,7 +1019,10 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                 <Flex
                   vertical
                   gap={10}
-                  style={{ paddingTop: 14, borderTop: '1px solid var(--ant-color-border-secondary)' }}
+                  style={{
+                    paddingTop: 14,
+                    borderTop: '1px solid var(--ant-color-border-secondary)',
+                  }}
                 >
                   <Row gutter={12}>
                     <Col span={11}>
@@ -1036,7 +1076,10 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
         {/* 3. 下半屏：近期质检记录与外投前一键撤回重检 */}
         <Card
           variant="outlined"
-          style={{ borderRadius: 14, borderColor: 'var(--ant-color-border-secondary)' }}
+          style={{
+            borderRadius: 14,
+            borderColor: 'var(--ant-color-border-secondary)',
+          }}
           styles={{ body: { padding: '14px 18px' } }}
         >
           <Flex
@@ -1047,7 +1090,13 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
             style={{ marginBottom: 12 }}
           >
             <Flex align="center" gap={10} wrap>
-              <Text strong style={{ fontSize: 14.5, color: 'var(--ant-color-text-heading)' }}>
+              <Text
+                strong
+                style={{
+                  fontSize: 14.5,
+                  color: 'var(--ant-color-text-heading)',
+                }}
+              >
                 近期质检记录
               </Text>
               <Text type="secondary" style={{ fontSize: 12 }}>
@@ -1105,7 +1154,12 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     <Text strong ellipsis style={{ maxWidth: 240 }}>
                       {r.title}
                     </Text>
-                    <div style={{ fontSize: 11.5, color: 'var(--ant-color-text-secondary)' }}>
+                    <div
+                      style={{
+                        fontSize: 11.5,
+                        color: 'var(--ant-color-text-secondary)',
+                      }}
+                    >
                       {r.itemCode}
                       {r.channel ? ` · ${r.channel}` : ''}
                     </div>

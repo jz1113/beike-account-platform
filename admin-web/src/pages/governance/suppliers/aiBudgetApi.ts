@@ -43,10 +43,10 @@ export async function setOrgAiBudget(
   orgId: number,
   payload: { aiBudgetPoints: number; note?: string },
 ): Promise<void> {
-  await request<ApiRes<unknown>>(
-    `/api/governance/orgs/${orgId}/ai-budget`,
-    { method: 'PUT', data: payload },
-  );
+  await request<ApiRes<unknown>>(`/api/governance/orgs/${orgId}/ai-budget`, {
+    method: 'PUT',
+    data: payload,
+  });
 }
 
 export interface QuotaUpdateResult {

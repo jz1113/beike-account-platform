@@ -18,8 +18,8 @@ import {
 import type { ColumnsType } from 'antd/es/table';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
-import { downloadWithAuth } from '@/services/manage/transport';
 import { governanceApi } from '@/services/manage/governance';
+import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   GovernanceRuleProjectSummary,
   ImportTemplateInfo,
@@ -567,7 +567,10 @@ const GovernanceRulesConfigPage: React.FC = () => {
               <Popconfirm
                 title={`确认将「${row.title}」恢复为默认结构？`}
                 onConfirm={async () => {
-                  await governanceApi.resetGovernanceTemplate(targetBiz, row.kind);
+                  await governanceApi.resetGovernanceTemplate(
+                    targetBiz,
+                    row.kind,
+                  );
                   message.success('已恢复默认模板');
                   await refreshAll();
                 }}
@@ -651,7 +654,11 @@ const GovernanceRulesConfigPage: React.FC = () => {
                 <Input
                   style={{ width: 230 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+                  prefix={
+                    <SearchOutlined
+                      style={{ color: 'var(--ant-color-text-secondary)' }}
+                    />
+                  }
                   placeholder={
                     viewDim === 'rules'
                       ? '搜索子项目 / 违禁词'

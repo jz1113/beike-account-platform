@@ -3,6 +3,7 @@ import type React from 'react';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Check, ChevronDown, Eye, EyeOff } from 'lucide-react';
 import { type StorageProvider, QINIU_ZONES } from '../../model/storageValidation';
+import { TosStorageFields } from './TosStorageFields';
 
 export interface StorageUnderlineInputProps {
   id: string;
@@ -19,7 +20,7 @@ export interface StorageUnderlineInputProps {
 
 const MASK_TEXT_STYLE = { WebkitTextSecurity: 'disc' } as CSSProperties;
 
-function StorageUnderlineInput({
+export function StorageUnderlineInput({
   id,
   label,
   value,
@@ -86,6 +87,8 @@ function StorageUnderlineInput({
 
 export interface StorageProviderFieldsetsProps {
   storageProvider: StorageProvider;
+  storageRegion?: string;
+  setStorageRegion?: (v: string) => void;
   storageBucketName: string;
   setStorageBucketName: (v: string) => void;
   storageEndpoint: string;
@@ -111,6 +114,30 @@ export function StorageProviderFieldsets(p: StorageProviderFieldsetsProps) {
 
   return (
     <div className="space-y-5">
+      {/* 火山引擎 TOS 专属表单 */}
+      {p.storageProvider === 'tos' && (
+        <TosStorageFields
+          storageBucketName={p.storageBucketName}
+          setStorageBucketName={p.setStorageBucketName}
+          storageRegion={p.storageRegion || 'cn-beijing'}
+          setStorageRegion={p.setStorageRegion}
+          storageEndpoint={p.storageEndpoint}
+          setStorageEndpoint={p.setStorageEndpoint}
+          storageApiPrefix={p.storageApiPrefix}
+          setStorageApiPrefix={p.setStorageApiPrefix}
+          storageMaterialsPrefix={p.storageMaterialsPrefix}
+          setStorageMaterialsPrefix={p.setStorageMaterialsPrefix}
+          storageAccessKeyId={p.storageAccessKeyId}
+          setStorageAccessKeyId={p.setStorageAccessKeyId}
+          storageSecretAccessKey={p.storageSecretAccessKey}
+          setStorageSecretAccessKey={p.setStorageSecretAccessKey}
+          showStorageSecret={p.showStorageSecret}
+          setShowStorageSecret={p.setShowStorageSecret}
+          storagePublicDomain={p.storagePublicDomain}
+          setStoragePublicDomain={p.setStoragePublicDomain}
+        />
+      )}
+
       {/* 阿里云 OSS 专属表单（字段与顺序对照标准设置视图） */}
       {p.storageProvider === 'oss' && (
         <div className="space-y-5">

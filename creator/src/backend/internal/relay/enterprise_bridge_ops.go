@@ -13,6 +13,7 @@ import (
 	"beike.local/cloud/src/backend/internal/gateway"
 	"beike.local/cloud/src/backend/internal/platform/database"
 	dbrelay "beike.local/cloud/src/backend/internal/platform/database/relay"
+	relaydomain "beike.local/cloud/src/backend/internal/relay/domain"
 )
 
 // EnterpriseUserID 返回企业用户在云图库中的确定性 User ID。
@@ -132,6 +133,23 @@ func ConsumeEnterpriseUserQuota(
 	}
 	keyID := EnterpriseKeyID(identity.AIGCUserID)
 	return dbrelay.ConsumeEnterpriseQuota(ctx, db, uid, keyID, amountMicros, opID, modelID, note)
+}
+
+func inferEnterpriseBillingCurrency(region, baseURL string) string {
+	low := strings.ToLower(strings.TrimSpace(baseURL))
+	if strings.Contains(low, "api.openai.com") ||
+		strings.Contains(low, "api.anthropic.com") ||
+		strings.Contains(low, "generativelanguage.googleapis.com") ||
+		strings.Contains(low, "api.x.ai") {
+		return "USD"
+	}
+	if strings.Contains(low, "comfly") || strings.Contains(low, "soonstudio") || strings.Contains(low, "sandai") || relaydomain.IsSelfHostedProtocolOrBase("", baseURL) {
+		return "CNY"
+	}
+	if strings.EqualFold(strings.TrimSpace(region), "global") {
+		return "USD"
+	}
+	return "CNY"
 }
 
 func normalizeEnterpriseProtocol(raw, baseURL string) string {
@@ -342,15 +360,22 @@ func SyncEnterpriseChannels(ctx context.Context, cfg config.Config) error {
 		}
 
 		rows = append(rows, dbrelay.SharedChannelRow{
-			ID:       chID,
-			Name:     fmt.Sprintf("[平台共享] %s", strings.TrimSpace(site.Name)),
-			Protocol: normalizeEnterpriseProtocol(site.ProtocolMode, baseURL),
-			BaseURL:  baseURL,
-			KeysRef:  keysRef,
-			Priority: priority,
-			Enabled:  true,
-			Bindings: bindings,
+			ID:              chID,
+			Name:            fmt.Sprintf("[平台共享] %s", strings.TrimSpace(site.Name)),
+			Protocol:        normalizeEnterpriseProtocol(site.ProtocolMode, baseURL),
+			BillingCurrency: inferEnterpriseBillingCurrency(site.Region, baseURL),
+			BaseURL:         baseURL,
+			KeysRef:         keysRef,
+			Priority:        priority,
+			Enabled:         true,
+			Bindings:        bindings,
 		})
 	}
-	return dbrelay.UpsertEnterpriseChannels(ctx, db, rows)
+	if err := dbrelay.UpsertEnterpriseChannels(ctx, db, rows); err != nil {
+		return err
+	}
+	if err := CalibrateEnterpriseHistoricalLogs(ctx, db, cfg.Root); err != nil {
+		return err
+	}
+	return PruneUnreferencedChannelVault(ctx, db, cfg)
 }

@@ -5,14 +5,14 @@ export const STORAGE_CONFIG_CHANGED_EVENT = 'beike:storage-config-changed';
 
 export interface StorageConfig {
   enabled?: boolean;
-  provider?: 'oss' | 'qiniu';
+  provider?: 'tos' | 'oss' | 'qiniu';
   accountId?: string;
+  region?: string;
   endpoint?: string;
   accessKeyId?: string;
   secretAccessKey?: string;
   bucketName?: string;
   publicDomain?: string;
-  region?: string;
   apiPrefix?: string;
   materialsPrefix?: string;
   zone?: string;
@@ -84,6 +84,7 @@ export function persistStorageConfig(config: {
   enabled: boolean;
   provider: StorageConfig['provider'];
   accountId: string;
+  region?: string;
   endpoint: string;
   accessKeyId: string;
   secretAccessKey: string;
@@ -93,10 +94,12 @@ export function persistStorageConfig(config: {
   materialsPrefix?: string;
   zone?: string;
 }): Promise<void> {
+  const provider = config.provider === 'qiniu' ? 'qiniu' : config.provider === 'tos' ? 'tos' : 'oss';
   return persistLocalConfig([['storage_secret_access_key', config.secretAccessKey.trim()]], {
     storage_enabled: String(config.enabled),
-    storage_provider: config.provider === 'qiniu' ? 'qiniu' : 'oss',
+    storage_provider: provider,
     storage_account_id: config.accountId.trim(),
+    storage_region: (config.region || 'cn-beijing').trim(),
     storage_endpoint: config.endpoint.trim(),
     storage_access_key_id: config.accessKeyId.trim(),
     storage_bucket_name: config.bucketName.trim(),

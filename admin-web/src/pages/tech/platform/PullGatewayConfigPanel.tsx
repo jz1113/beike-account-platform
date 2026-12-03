@@ -236,7 +236,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
       {/* 卡片 1：单行精简状态概览与对接文档入口（避免多处重复按钮） */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         styles={{ body: { padding: '12px 18px' } }}
       >
         <Flex justify="space-between" align="center" wrap gap={12}>
@@ -326,7 +329,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
       {/* 卡片 2：全宽单栏网关域名与验签密钥配置表单 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         title={
           <Space size={8}>
             <SafetyCertificateOutlined style={{ color: 'var(--ant-blue-7)' }} />
@@ -422,7 +428,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                         <Space size={8}>
                           <Tooltip title={showSecret ? '隐藏明文' : '显示明文'}>
                             <span
-                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
+                              style={{
+                                cursor: 'pointer',
+                                color: 'var(--ant-color-text-secondary)',
+                              }}
                               onClick={() => setShowSecret((v) => !v)}
                             >
                               {showSecret ? (
@@ -434,7 +443,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                           </Tooltip>
                           <Tooltip title="复制 APP_SECRET">
                             <CopyOutlined
-                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
+                              style={{
+                                cursor: 'pointer',
+                                color: 'var(--ant-color-text-secondary)',
+                              }}
                               onClick={() =>
                                 copyText(
                                   form.getFieldValue('appSecret') || '',
@@ -489,7 +501,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                             title={showStaticKey ? '隐藏明文' : '显示明文'}
                           >
                             <span
-                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
+                              style={{
+                                cursor: 'pointer',
+                                color: 'var(--ant-color-text-secondary)',
+                              }}
                               onClick={() => setShowStaticKey((v) => !v)}
                             >
                               {showStaticKey ? (
@@ -501,7 +516,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                           </Tooltip>
                           <Tooltip title="复制静态盐 Key">
                             <CopyOutlined
-                              style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
+                              style={{
+                                cursor: 'pointer',
+                                color: 'var(--ant-color-text-secondary)',
+                              }}
                               onClick={() =>
                                 copyText(
                                   form.getFieldValue('appSeverAuthStaticKey') ||
@@ -540,7 +558,11 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
           <Collapse
             ghost
             size="small"
-            style={{ marginBottom: 12, background: 'var(--ant-color-fill-tertiary)', borderRadius: 8 }}
+            style={{
+              marginBottom: 12,
+              background: 'var(--ant-color-fill-tertiary)',
+              borderRadius: 8,
+            }}
             items={[
               {
                 key: 'advanced',
@@ -560,7 +582,9 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
                             <span>强制签名日期参数</span>
                             <Tooltip title="仅当双方约定在 sign 中额外拼接日期字段（如 date 或 timestamp）时填写；留空则仅按业务参数排序验签">
                               <QuestionCircleOutlined
-                                style={{ color: 'var(--ant-color-text-secondary)' }}
+                                style={{
+                                  color: 'var(--ant-color-text-secondary)',
+                                }}
                               />
                             </Tooltip>
                           </Space>
@@ -655,7 +679,10 @@ export const PullGatewayConfigPanel: React.FC<PullGatewayConfigPanelProps> = ({
       {/* 卡片 3：全宽美团标准对外拉取接口清单 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         styles={{ body: { padding: 0 } }}
         title={
           <Space size={8}>

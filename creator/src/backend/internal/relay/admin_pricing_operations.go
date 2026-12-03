@@ -134,6 +134,10 @@ func (s adminService) updateModelPrice(ctx context.Context, modelID string, body
 	}
 	if body.Source != nil && strings.TrimSpace(*body.Source) != "" {
 		cur.Source = strings.TrimSpace(*body.Source)
+	} else if body.PricePoints > 0 || body.PriceInPoints > 0 || body.PriceOutPoints > 0 || body.OfficialCostAmount > 0 || body.OfficialCostOutAmount != nil {
+		if cur.Source == "" || cur.Source == "system" || cur.Source == "comfly" {
+			cur.Source = "manual"
+		}
 	}
 	if strings.TrimSpace(cur.Name) == "" {
 		cur.Name = cur.ModelID
@@ -275,7 +279,9 @@ func (s adminService) raisePrices(ctx context.Context, targetSet map[string]bool
 			if nextInMic > curInMic || nextOutMic > curOutMic {
 				if _, err := db.ExecContext(ctx, `
 					UPDATE "ModelPrice"
-					SET "priceInMicros" = ?, "priceOutMicros" = ?, "updatedAt" = ?
+					SET "priceInMicros" = ?, "priceOutMicros" = ?,
+					    "source" = CASE WHEN COALESCE("source", 'system') IN ('system', 'comfly') THEN 'manual' ELSE "source" END,
+					    "updatedAt" = ?
 					WHERE "modelId" = ?
 				`, nextInMic, nextOutMic, ts, item.ModelID); err == nil {
 					updatedCount++
@@ -286,7 +292,11 @@ func (s adminService) raisePrices(ctx context.Context, targetSet map[string]bool
 			suggestMic := int64(math.Round(item.SuggestedPoints * float64(relaydomain.MicrosPerPoint)))
 			if suggestMic > curMic {
 				if _, err := db.ExecContext(ctx, `
-					UPDATE "ModelPrice" SET "priceMicros" = ?, "updatedAt" = ? WHERE "modelId" = ?
+					UPDATE "ModelPrice"
+					SET "priceMicros" = ?,
+					    "source" = CASE WHEN COALESCE("source", 'system') IN ('system', 'comfly') THEN 'manual' ELSE "source" END,
+					    "updatedAt" = ?
+					WHERE "modelId" = ?
 				`, suggestMic, ts, item.ModelID); err == nil {
 					updatedCount++
 				}

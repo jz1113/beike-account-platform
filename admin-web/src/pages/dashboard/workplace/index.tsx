@@ -28,10 +28,13 @@ import type {
 import { BaotaMonitorChart, formatKBps } from './BaotaMonitorChart';
 import useStyles from './style.style';
 
-const WorkplaceBusinessSummary = lazy(() => import('./WorkplaceBusinessSummary'));
+const WorkplaceBusinessSummary = lazy(
+  () => import('./WorkplaceBusinessSummary'),
+);
 const QuarkDashboardPage = lazy(() => import('@/pages/quark/dashboard'));
 const BizDashboardView = lazy(async () => ({
-  default: (await import('@/pages/biz/components/BizDashboardView')).BizDashboardView,
+  default: (await import('@/pages/biz/components/BizDashboardView'))
+    .BizDashboardView,
 }));
 
 const { Text } = Typography;
@@ -209,12 +212,34 @@ const Workplace: FC = () => {
                     style={{ height: 36, borderRadius: 9 }}
                     onClick={() => {
                       if (adminMode === 'system') {
-                        void queryClient.invalidateQueries({ queryKey: ['admin-system-status', currentUser?.userid] });
+                        void queryClient.invalidateQueries({
+                          queryKey: [
+                            'admin-system-status',
+                            currentUser?.userid,
+                          ],
+                        });
                       } else {
                         void Promise.all([
-                          queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats', 'summary', currentUser?.userid] }),
-                          queryClient.invalidateQueries({ queryKey: ['admin-suppliers-overview', 'summary', currentUser?.userid] }),
-                          queryClient.invalidateQueries({ queryKey: ['admin-workplace-recent-logs', currentUser?.userid] }),
+                          queryClient.invalidateQueries({
+                            queryKey: [
+                              'novel-dashboard-stats',
+                              'summary',
+                              currentUser?.userid,
+                            ],
+                          }),
+                          queryClient.invalidateQueries({
+                            queryKey: [
+                              'admin-suppliers-overview',
+                              'summary',
+                              currentUser?.userid,
+                            ],
+                          }),
+                          queryClient.invalidateQueries({
+                            queryKey: [
+                              'admin-workplace-recent-logs',
+                              currentUser?.userid,
+                            ],
+                          }),
                         ]);
                       }
                     }}
@@ -276,7 +301,8 @@ const Workplace: FC = () => {
                       style={{
                         fontSize: 12,
                         color: 'var(--ant-color-text-secondary)',
-                        borderTop: '1px solid var(--ant-color-border-secondary)',
+                        borderTop:
+                          '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -332,7 +358,8 @@ const Workplace: FC = () => {
                       style={{
                         fontSize: 12,
                         color: 'var(--ant-color-text-secondary)',
-                        borderTop: '1px solid var(--ant-color-border-secondary)',
+                        borderTop:
+                          '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -389,7 +416,8 @@ const Workplace: FC = () => {
                       style={{
                         fontSize: 12,
                         color: 'var(--ant-color-text-secondary)',
-                        borderTop: '1px solid var(--ant-color-border-secondary)',
+                        borderTop:
+                          '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -449,7 +477,8 @@ const Workplace: FC = () => {
                       style={{
                         fontSize: 12,
                         color: 'var(--ant-color-text-secondary)',
-                        borderTop: '1px solid var(--ant-color-border-secondary)',
+                        borderTop:
+                          '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 10,
                       }}
                     >
@@ -622,7 +651,9 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: 'var(--ant-blue-7)' }}>●</span>{' '}
+                              <span style={{ color: 'var(--ant-blue-7)' }}>
+                                ●
+                              </span>{' '}
                               上行速率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
@@ -633,7 +664,9 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: 'var(--ant-green-8)' }}>●</span>{' '}
+                              <span style={{ color: 'var(--ant-green-8)' }}>
+                                ●
+                              </span>{' '}
                               下行速率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
@@ -667,8 +700,10 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: 'var(--ant-blue-7)' }}>●</span> CPU
-                              使用率
+                              <span style={{ color: 'var(--ant-blue-7)' }}>
+                                ●
+                              </span>{' '}
+                              CPU 使用率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
                               {sysStatus?.cpuUsedPct ?? 0}%
@@ -678,7 +713,9 @@ const Workplace: FC = () => {
                         <Col xs={12} sm={6}>
                           <div className={styles.chartMetricBox}>
                             <Text type="secondary" style={{ fontSize: 12 }}>
-                              <span style={{ color: 'var(--ant-green-8)' }}>●</span>{' '}
+                              <span style={{ color: 'var(--ant-green-8)' }}>
+                                ●
+                              </span>{' '}
                               内存使用率
                             </Text>
                             <div style={{ fontSize: 16, fontWeight: 700 }}>
@@ -733,7 +770,10 @@ const Workplace: FC = () => {
                               <div>
                                 <Space size={6}>
                                   <CheckCircleFilled
-                                    style={{ color: 'var(--ant-green-8)', fontSize: 14 }}
+                                    style={{
+                                      color: 'var(--ant-green-8)',
+                                      fontSize: 14,
+                                    }}
                                   />
                                   <Text strong style={{ fontSize: 13 }}>
                                     {svc.name}

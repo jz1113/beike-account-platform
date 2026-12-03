@@ -156,6 +156,103 @@ func (s *Store) SaveQuarkSettings(st model.QuarkAdmissionSettings) error {
 	return err
 }
 
+// DefaultQuarkRejectReasons 夸克引入终审工作台默认快捷驳回原因列表。
+var DefaultQuarkRejectReasons = []string{
+	"粉丝数不符合要求",
+	"作品数不符合要求",
+	"主页链接无法访问",
+	"主页信息与提报不符",
+	"账号内容不符合要求",
+	"账号已注销或异常",
+	"账号内容重复",
+	"账号资料不完整",
+}
+
+// NormalizeQuarkRejectReasons 校验并规范化快捷驳回原因列表，禁止空串、重复项与分号。
+func NormalizeQuarkRejectReasons(reasons []string) ([]string, error) {
+	if len(reasons) == 0 {
+		return nil, errors.New("请至少保留一项快捷驳回原因")
+	}
+	seen := make(map[string]struct{}, len(reasons))
+	cleaned := make([]string, 0, len(reasons))
+	for _, raw := range reasons {
+		r := strings.TrimSpace(raw)
+		if r == "" {
+			return nil, errors.New("快捷驳回原因不能为空")
+		}
+		if strings.ContainsAny(r, ";；") {
+			return nil, errors.New("单条快捷驳回原因不能包含分号")
+		}
+		if utf8.RuneCountInString(r) > 40 {
+			return nil, errors.New("单条快捷驳回原因最多支持 40 个字符")
+		}
+		if _, dup := seen[r]; dup {
+			return nil, errors.New("存在重复的快捷驳回原因：" + r)
+		}
+		seen[r] = struct{}{}
+		cleaned = append(cleaned, r)
+	}
+	if len(cleaned) > 30 {
+		return nil, errors.New("快捷驳回原因最多支持 30 项")
+	}
+	return cleaned, nil
+}
+
+// GetQuarkRejectReasons 读取夸克终审快捷驳回原因列表，未配置时返回默认列表。
+func (s *Store) GetQuarkRejectReasons() ([]string, error) {
+	var raw string
+	err := s.db.QueryRow(`SELECT reject_reasons_json FROM quark_settings WHERE id = 1`).Scan(&raw)
+	if err == sql.ErrNoRows {
+		return slices.Clone(DefaultQuarkRejectReasons), nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(raw) == "" {
+		return slices.Clone(DefaultQuarkRejectReasons), nil
+	}
+	var reasons []string
+	if err := json.Unmarshal([]byte(raw), &reasons); err != nil || len(reasons) == 0 {
+		return slices.Clone(DefaultQuarkRejectReasons), nil
+	}
+	return reasons, nil
+}
+
+// SaveQuarkRejectReasons 保存或重置夸克终审快捷驳回原因列表。
+func (s *Store) SaveQuarkRejectReasons(reasons []string, reset bool) ([]string, error) {
+	if reset {
+		_, err := s.db.Exec(`
+			INSERT INTO quark_settings (id, reject_reasons_json)
+			VALUES (1, '')
+			ON CONFLICT(id) DO UPDATE SET
+				reject_reasons_json = excluded.reject_reasons_json`,
+		)
+		if err != nil {
+			return nil, err
+		}
+		return slices.Clone(DefaultQuarkRejectReasons), nil
+	}
+	cleaned, err := NormalizeQuarkRejectReasons(reasons)
+	if err != nil {
+		return nil, err
+	}
+	payload, err := json.Marshal(cleaned)
+	if err != nil {
+		return nil, err
+	}
+	_, err = s.db.Exec(`
+		INSERT INTO quark_settings (id, reject_reasons_json)
+		VALUES (1, ?)
+		ON CONFLICT(id) DO UPDATE SET
+			reject_reasons_json = excluded.reject_reasons_json`,
+		string(payload),
+	)
+	if err != nil {
+		return nil, err
+	}
+	return cleaned, nil
+}
+
 // ==================== 2. 6 套可配置 Excel 导入模板引擎 ====================
 
 type templateSpec struct {
@@ -205,7 +302,7 @@ var templateCatalog = []templateSpec{
 	},
 	{
 		Kind: "HIGH_VALUE", Title: "高价值账号", Filename: "high-value-template.xlsx",
-		Fields: []string{"昵称", "链接"}, Required: []string{"链接"}, Widths: []float64{24, 55},
+		Fields: []string{"昵称", "链接", "等级"}, Required: []string{"链接"}, Widths: []float64{24, 55, 16},
 	},
 }
 
@@ -459,6 +556,12 @@ func (s *Store) LoadTemplateMatcher(kind string) (func([]string) ([]int, bool), 
 			}
 		}
 		versions = append(versions, compat)
+	} else if kind == "HIGH_VALUE" {
+		// 兼容历史 2 列「昵称 / 链接」高价值导入模板
+		versions = append(versions, []model.ImportTemplateColumn{
+			{Field: "昵称", Header: "昵称"},
+			{Field: "链接", Header: "链接"},
+		})
 	}
 	rows, err := s.db.Query(`SELECT columns_json FROM quark_import_templates WHERE kind = ? ORDER BY version DESC`, kind)
 	if err != nil {
@@ -531,7 +634,7 @@ func (s *Store) LoadTemplateMatcher(kind string) (func([]string) ([]int, bool), 
 				ambiguous = true
 			}
 		}
-		if kind == "DISTRIBUTION" && reordered != nil && !ambiguous {
+		if (kind == "DISTRIBUTION" || kind == "HIGH_VALUE") && reordered != nil && !ambiguous {
 			return reordered, true
 		}
 		return nil, false
@@ -2938,4 +3041,198 @@ func (s *Store) GetQuarkReviewFilterOptions(orgID, groupID int64) (model.QuarkRe
 		return opts, err
 	}
 	return cloneQuarkReviewFilterOptions(opts), nil
+}
+
+func roundPercent1Decimal(num, den int) float64 {
+	if num <= 0 || den <= 0 {
+		return 0
+	}
+	return float64(int(float64(num)*1000/float64(den)+0.5)) / 10
+}
+
+// GetQuarkReviewDailyStats 查询指定日期（默认北京时间今日）的终审通过/驳回总数与分机构排行（与日报同口径：按账号当日最后一条终审决策计）
+func (s *Store) GetQuarkReviewDailyStats(date string) (model.QuarkReviewDailyStats, error) {
+	cst := quarknorm.BeijingLocation()
+	trimmed := strings.TrimSpace(date)
+	dayStart, err := time.ParseInLocation("2006-01-02", trimmed, cst)
+	if trimmed == "" || err != nil {
+		now := time.Now().In(cst)
+		dayStart = time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, cst)
+	}
+	resolvedDate := dayStart.Format("2006-01-02")
+	cacheKey := "quark:review_daily:" + resolvedDate
+
+	stats, err := cacheLoadData(s, cacheKey, 1*time.Minute, func() (model.QuarkReviewDailyStats, error) {
+		out := model.QuarkReviewDailyStats{
+			Date: resolvedDate,
+			Orgs: []model.QuarkReviewDailyOrgStat{},
+		}
+		startMs := dayStart.UnixMilli()
+		endMs := dayStart.Add(24 * time.Hour).UnixMilli()
+
+		orgNames := map[int64]string{}
+		if oRows, oErr := s.db.Query(`SELECT id, name FROM quark_orgs`); oErr == nil {
+			for oRows.Next() {
+				var id int64
+				var name string
+				if oRows.Scan(&id, &name) == nil {
+					orgNames[id] = strings.TrimSpace(name)
+				}
+			}
+			oRows.Close()
+		}
+
+		rows, qErr := s.db.Query(`
+			SELECT r.account_id, COALESCE(NULLIF(r.org_id, 0), COALESCE(a.org_id, 0)), r.decision, r.note
+			FROM quark_account_reviews r
+			LEFT JOIN quark_accounts a ON a.id = r.account_id
+			WHERE r.created_at >= ? AND r.created_at < ?
+			ORDER BY r.account_id ASC, r.id ASC`,
+			startMs, endMs,
+		)
+		if qErr != nil {
+			return out, qErr
+		}
+		defer rows.Close()
+
+		type dailyReviewEvent struct {
+			orgID    int64
+			decision string
+			note     string
+		}
+		lastByAccount := make(map[int64]dailyReviewEvent)
+		for rows.Next() {
+			var accID, orgID int64
+			var decision, note string
+			if scanErr := rows.Scan(&accID, &orgID, &decision, &note); scanErr != nil {
+				return out, scanErr
+			}
+			lastByAccount[accID] = dailyReviewEvent{
+				orgID:    orgID,
+				decision: strings.ToUpper(strings.TrimSpace(decision)),
+				note:     strings.TrimSpace(note),
+			}
+		}
+		if rowErr := rows.Err(); rowErr != nil {
+			return out, rowErr
+		}
+
+		type orgAgg struct {
+			stat    model.QuarkReviewDailyOrgStat
+			reasons map[string]int
+		}
+		aggByOrg := make(map[int64]*orgAgg)
+		getAgg := func(orgID int64) *orgAgg {
+			if orgID <= 1 {
+				orgID = 0
+			}
+			if existing, ok := aggByOrg[orgID]; ok {
+				return existing
+			}
+			name := orgNames[orgID]
+			if orgID == 0 || name == "" {
+				if orgID == 0 {
+					name = "自营 / 未归属"
+				} else {
+					name = fmt.Sprintf("机构#%d", orgID)
+				}
+			}
+			item := &orgAgg{
+				stat: model.QuarkReviewDailyOrgStat{
+					OrgID:      orgID,
+					OrgName:    name,
+					TopReasons: []model.QuarkReviewReasonCount{},
+				},
+				reasons: make(map[string]int),
+			}
+			aggByOrg[orgID] = item
+			return item
+		}
+
+		for _, ev := range lastByAccount {
+			switch ev.decision {
+			case "APPROVED":
+				out.ApprovedCount++
+				getAgg(ev.orgID).stat.Approved++
+			case "REJECTED":
+				out.RejectedCount++
+				agg := getAgg(ev.orgID)
+				agg.stat.Rejected++
+				if ev.note != "" {
+					parts := strings.FieldsFunc(ev.note, func(r rune) bool { return r == '；' || r == ';' })
+					for _, p := range parts {
+						reason := strings.TrimSpace(p)
+						if reason != "" {
+							agg.reasons[reason]++
+						}
+					}
+				}
+			}
+		}
+		out.ReviewedCount = out.ApprovedCount + out.RejectedCount
+
+		orgs := make([]model.QuarkReviewDailyOrgStat, 0, len(aggByOrg))
+		for _, agg := range aggByOrg {
+			st := agg.stat
+			st.Total = st.Approved + st.Rejected
+			if st.Total == 0 {
+				continue
+			}
+			st.RejectRate = roundPercent1Decimal(st.Rejected, st.Total)
+			st.RejectShare = roundPercent1Decimal(st.Rejected, out.RejectedCount)
+			st.ApproveShare = roundPercent1Decimal(st.Approved, out.ApprovedCount)
+			if len(agg.reasons) > 0 {
+				reasons := make([]model.QuarkReviewReasonCount, 0, len(agg.reasons))
+				for r, c := range agg.reasons {
+					reasons = append(reasons, model.QuarkReviewReasonCount{Reason: r, Count: c})
+				}
+				sort.Slice(reasons, func(i, j int) bool {
+					if reasons[i].Count != reasons[j].Count {
+						return reasons[i].Count > reasons[j].Count
+					}
+					return reasons[i].Reason < reasons[j].Reason
+				})
+				if len(reasons) > 3 {
+					reasons = reasons[:3]
+				}
+				st.TopReasons = reasons
+			}
+			orgs = append(orgs, st)
+		}
+
+		sort.Slice(orgs, func(i, j int) bool {
+			if orgs[i].Rejected != orgs[j].Rejected {
+				return orgs[i].Rejected > orgs[j].Rejected
+			}
+			if orgs[i].Approved != orgs[j].Approved {
+				return orgs[i].Approved > orgs[j].Approved
+			}
+			return orgs[i].OrgID < orgs[j].OrgID
+		})
+		out.Orgs = orgs
+		if len(orgs) > 0 && orgs[0].Rejected > 0 {
+			topRej := cloneQuarkReviewDailyOrgStat(orgs[0])
+			out.TopRejectedOrg = &topRej
+		}
+
+		var bestApp *model.QuarkReviewDailyOrgStat
+		for i := range orgs {
+			if orgs[i].Approved <= 0 {
+				continue
+			}
+			if bestApp == nil ||
+				orgs[i].Approved > bestApp.Approved ||
+				(orgs[i].Approved == bestApp.Approved && orgs[i].Total > bestApp.Total) ||
+				(orgs[i].Approved == bestApp.Approved && orgs[i].Total == bestApp.Total && orgs[i].OrgID < bestApp.OrgID) {
+				cp := cloneQuarkReviewDailyOrgStat(orgs[i])
+				bestApp = &cp
+			}
+		}
+		out.TopApprovedOrg = bestApp
+		return out, nil
+	})
+	if err != nil {
+		return stats, err
+	}
+	return cloneQuarkReviewDailyStats(stats), nil
 }

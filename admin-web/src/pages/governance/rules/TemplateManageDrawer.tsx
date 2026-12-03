@@ -23,8 +23,8 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { downloadWithAuth } from '@/services/manage/transport';
 import { governanceApi } from '@/services/manage/governance';
+import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   ImportTemplateColumn,
   ImportTemplateInfo,

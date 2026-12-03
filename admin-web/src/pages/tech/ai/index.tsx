@@ -13,6 +13,7 @@ import {
   ModalForm,
   PageContainer,
   ProCard,
+  ProFormCheckbox,
   ProFormDigit,
   ProFormSelect,
   ProFormSwitch,
@@ -20,7 +21,13 @@ import {
 } from '@ant-design/pro-components';
 import { canonicalManageHref } from '@shell/manageNavigation';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { history, Navigate, useAccess, useLocation, useSearchParams } from '@umijs/max';
+import {
+  history,
+  Navigate,
+  useAccess,
+  useLocation,
+  useSearchParams,
+} from '@umijs/max';
 import {
   App,
   Badge,
@@ -43,12 +50,8 @@ import {
   theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import {
-  AI_VENDOR_OPTIONS,
-  AiVendorLogo,
-  resolveAiVendor,
-} from '@/components';
+import React, { useEffect, useMemo, useState } from 'react';
+import { AI_VENDOR_OPTIONS, AiVendorLogo, resolveAiVendor } from '@/components';
 import { ProjectAiConfigPanel } from '@/pages/datacenter/projects';
 import { platformApi } from '@/services/manage/platform';
 import type {
@@ -67,10 +70,11 @@ import {
 } from '@/utils/aiModelSpecs';
 import { AiChannelTable } from './AiChannelTable';
 import { AiCloudStoragePanel } from './AiCloudStoragePanel';
-import { channelOrigin } from './channelOrigin';
 import { AiKeysPanel } from './AiKeysPanel';
+import { AiPriceCalculatorPanel } from './AiPriceCalculatorPanel';
 import { AiPricingPanel } from './AiPricingPanel';
 import { BillingLogsPanel } from './BillingLogsPanel';
+import { channelOrigin } from './channelOrigin';
 import { AI_CHANNEL_PRESETS, type AiChannelPreset } from './channelPresets';
 
 const PROTOCOL_OPTIONS = [
@@ -83,6 +87,9 @@ const PROTOCOL_OPTIONS = [
   { label: 'MiniMax 视频协议 (中国站)', value: 'minimax_cn' },
   { label: 'Anthropic Messages 兼容协议', value: 'anthropic' },
   { label: 'Gemini generateContent 兼容协议', value: 'gemini' },
+  { label: '智谱清言协议 (BigModel v4)', value: 'zhipu' },
+  { label: '快手可灵视频协议 (Kling)', value: 'kling' },
+  { label: '生数 Vidu 视频协议 (ent/v2)', value: 'vidu' },
 ];
 
 const MODALITY_META: Record<AiModality, { label: string; color: string }> = {
@@ -95,6 +102,7 @@ type SiteFormValues = {
   name: string;
   baseUrl: string;
   apiKey?: string;
+  clearApiKey?: boolean;
   protocolMode: string;
   region: string;
   allowAnyModel: boolean;
@@ -132,12 +140,50 @@ type VendorGroup = {
   modalityCounts: Partial<Record<AiModality, number>>;
 };
 
+const MODEL_EXPANDED_VENDORS_STORAGE_KEY = 'beike_ai_models_expanded_vendors';
+
+function readSavedExpandedVendors(): string[] {
+  try {
+    const raw = sessionStorage.getItem(MODEL_EXPANDED_VENDORS_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? parsed.filter((item): item is string => typeof item === 'string')
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedExpandedVendors(keys: string[]): void {
+  try {
+    sessionStorage.setItem(
+      MODEL_EXPANDED_VENDORS_STORAGE_KEY,
+      JSON.stringify(keys),
+    );
+  } catch {
+    // 忽略隐私模式存储限制
+  }
+}
+
 type ChannelView = 'table' | 'storage' | 'billing' | 'keys';
 
-const channelViews: { label: string; value: ChannelView; icon: React.ReactNode }[] = [
+const channelViews: {
+  label: string;
+  value: ChannelView;
+  icon: React.ReactNode;
+}[] = [
   { label: '渠道列表', value: 'table', icon: <TableOutlined aria-hidden /> },
-  { label: '云端存储', value: 'storage', icon: <CloudServerOutlined aria-hidden /> },
-  { label: '算力账单', value: 'billing', icon: <FileTextOutlined aria-hidden /> },
+  {
+    label: '云端存储',
+    value: 'storage',
+    icon: <CloudServerOutlined aria-hidden />,
+  },
+  {
+    label: '算力账单',
+    value: 'billing',
+    icon: <FileTextOutlined aria-hidden />,
+  },
   { label: '算力卡密', value: 'keys', icon: <KeyOutlined aria-hidden /> },
 ];
 
@@ -148,7 +194,8 @@ export default function TechAiPage() {
   if (href !== canonical) return <Navigate replace to={canonical} />;
 
   const requestedView = new URLSearchParams(search).get('view');
-  const channelView = channelViews.find(({ value }) => value === requestedView)?.value ?? 'table';
+  const channelView =
+    channelViews.find(({ value }) => value === requestedView)?.value ?? 'table';
   const selectView = (view: ChannelView) => {
     const next = new URLSearchParams(search);
     if (view === 'table') next.delete('view');
@@ -174,7 +221,9 @@ export default function TechAiPage() {
                 options={channelViews}
               />
             </div>
-            {channelView === 'table' && <AiCatalogSettings section="channels" />}
+            {channelView === 'table' && (
+              <AiCatalogSettings section="channels" />
+            )}
             {channelView === 'storage' && <AiCloudStoragePanel />}
             {channelView === 'billing' && <BillingLogsPanel />}
             {channelView === 'keys' && <AiKeysPanel />}
@@ -196,11 +245,17 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   const watchedModality = Form.useWatch('modality', modelForm) || 'multimodal';
   const watchedResolutions = Form.useWatch('resolutions', modelForm) || [];
 
-  const [modelSubTab, setModelSubTab] = useState<'catalog' | 'pricing'>(
-    'catalog',
-  );
+  const [modelSubTab, setModelSubTab] = useState<
+    'catalog' | 'pricing' | 'calculator'
+  >(() => {
+    const sub = searchParams.get('sub');
+    return sub === 'pricing' || sub === 'calculator' ? sub : 'catalog';
+  });
+  const [calculatorModelId, setCalculatorModelId] = useState<
+    string | undefined
+  >(undefined);
 
-  // 模型目录筛选与厂商折叠状态（首次加载默认展开，便于直观设置优先调度渠道）
+  // 模型目录筛选与厂商折叠状态（默认收起全部厂商，并记忆当前会话的手动展开状态）
   const [modalityFilter, setModalityFilter] = useState<'all' | AiModality>(
     () => {
       const m = searchParams.get('modality');
@@ -209,8 +264,14 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   );
   const [vendorFilter, setVendorFilter] = useState<string>('all');
   const [modelKeyword, setModelKeyword] = useState<string>('');
-  const [expandedVendors, setExpandedVendors] = useState<string[]>([]);
-  const didInitExpandRef = useRef(false);
+  const [manualExpandedVendors, setManualExpandedVendors] = useState<string[]>(
+    readSavedExpandedVendors,
+  );
+  const [filterCollapsedVendors, setFilterCollapsedVendors] = useState<
+    string[]
+  >([]);
+  const isFilteringModels =
+    vendorFilter !== 'all' || modelKeyword.trim() !== '';
 
   useEffect(() => {
     const m = searchParams.get('modality');
@@ -236,9 +297,18 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   const [modelModalOpen, setModelModalOpen] = useState(false);
   const siteAddress = Form.useWatch('baseUrl', siteForm);
   const siteProtocolMode = Form.useWatch('protocolMode', siteForm);
-  const currentSiteOrigin = channelOrigin(siteAddress ?? editingSite?.baseUrl ?? presetDraft?.baseUrl ?? '');
+  const clearApiKey = Boolean(Form.useWatch('clearApiKey', siteForm));
+  const currentSiteOrigin = channelOrigin(
+    siteAddress ?? editingSite?.baseUrl ?? presetDraft?.baseUrl ?? '',
+  );
   const isSelfHostH3 = siteProtocolMode === 'minimax_h3';
-  const requiresNewKey = !isSelfHostH3 && Boolean(editingSite?.hasApiKey && currentSiteOrigin !== channelOrigin(editingSite.baseUrl));
+  const requiresNewKey =
+    !isSelfHostH3 &&
+    !clearApiKey &&
+    Boolean(
+      editingSite?.hasApiKey &&
+        currentSiteOrigin !== channelOrigin(editingSite.baseUrl),
+    );
   const [editingModel, setEditingModel] = useState<AiModelCatalogItem | null>(
     null,
   );
@@ -254,13 +324,12 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   } = useQuery({
     queryKey: ['tech-ai-sites'],
     queryFn: () => platformApi.listAiSites(),
-    enabled: access.canViewTechCenter && (section === 'channels' || section === 'models'),
+    enabled:
+      access.canViewTechCenter &&
+      (section === 'channels' || section === 'models'),
   });
 
-  const {
-    data: models = [],
-    isLoading: modelsLoading,
-  } = useQuery({
+  const { data: models = [], isLoading: modelsLoading } = useQuery({
     queryKey: ['tech-ai-models'],
     queryFn: () => platformApi.listAiModels(),
     enabled: access.canViewTechCenter && section === 'models',
@@ -349,16 +418,19 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
     return list;
   }, [modalityModels, vendorFilter, modelKeyword]);
 
-  useEffect(() => {
-    if (!didInitExpandRef.current && vendorGroups.length > 0) {
-      didInitExpandRef.current = true;
-      setExpandedVendors(vendorGroups.map((g) => g.key));
-      return;
+  const effectiveExpandedVendors = useMemo(() => {
+    if (isFilteringModels) {
+      return vendorGroups
+        .map((g) => g.key)
+        .filter((key) => !filterCollapsedVendors.includes(key));
     }
-    if (vendorFilter !== 'all' || modelKeyword.trim() !== '') {
-      setExpandedVendors(vendorGroups.map((g) => g.key));
-    }
-  }, [vendorFilter, modelKeyword, vendorGroups]);
+    return manualExpandedVendors;
+  }, [
+    isFilteringModels,
+    vendorGroups,
+    filterCollapsedVendors,
+    manualExpandedVendors,
+  ]);
 
   const readyModelCount = useMemo(
     () => models.filter((m) => m.routeReady).length,
@@ -371,7 +443,8 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
   };
 
   const applyPresetToSiteForm = (preset: AiChannelPreset) => {
-    if (channelOrigin(preset.baseUrl) !== currentSiteOrigin) siteForm.setFieldValue('apiKey', '');
+    if (channelOrigin(preset.baseUrl) !== currentSiteOrigin)
+      siteForm.setFieldValue('apiKey', '');
     siteForm.setFieldsValue({
       name: preset.name,
       baseUrl: preset.baseUrl,
@@ -385,16 +458,54 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
     });
   };
 
+  const expandedVisibleCount = vendorGroups.filter((g) =>
+    effectiveExpandedVendors.includes(g.key),
+  ).length;
   const allExpanded =
-    vendorGroups.length > 0 &&
-    vendorGroups.every((g) => expandedVendors.includes(g.key));
+    vendorGroups.length > 0 && expandedVisibleCount === vendorGroups.length;
 
   const toggleVendorExpanded = (vendorKey: string) => {
-    setExpandedVendors((prev) =>
-      prev.includes(vendorKey)
+    if (isFilteringModels) {
+      setFilterCollapsedVendors((prev) =>
+        prev.includes(vendorKey)
+          ? prev.filter((k) => k !== vendorKey)
+          : [...prev, vendorKey],
+      );
+      return;
+    }
+    setManualExpandedVendors((prev) => {
+      const next = prev.includes(vendorKey)
         ? prev.filter((k) => k !== vendorKey)
-        : [...prev, vendorKey],
-    );
+        : [...prev, vendorKey];
+      writeSavedExpandedVendors(next);
+      return next;
+    });
+  };
+
+  const handleExpandAllVendors = () => {
+    if (isFilteringModels) {
+      setFilterCollapsedVendors([]);
+      return;
+    }
+    const visibleKeys = vendorGroups.map((g) => g.key);
+    setManualExpandedVendors((prev) => {
+      const next = Array.from(new Set([...prev, ...visibleKeys]));
+      writeSavedExpandedVendors(next);
+      return next;
+    });
+  };
+
+  const handleCollapseVisibleVendors = () => {
+    if (isFilteringModels) {
+      setFilterCollapsedVendors(vendorGroups.map((g) => g.key));
+      return;
+    }
+    const visibleSet = new Set(vendorGroups.map((g) => g.key));
+    setManualExpandedVendors((prev) => {
+      const next = prev.filter((key) => !visibleSet.has(key));
+      writeSavedExpandedVendors(next);
+      return next;
+    });
   };
 
   const refreshAll = async () => {
@@ -601,7 +712,11 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
           record.availableSites && record.availableSites.length > 0
             ? record.availableSites
             : sites
-                .filter((s) => s.enabled && (s.hasApiKey || s.protocolMode === 'minimax_h3'))
+                .filter(
+                  (s) =>
+                    s.enabled &&
+                    (s.hasApiKey || s.protocolMode === 'minimax_h3'),
+                )
                 .map((s) => ({
                   id: s.id,
                   name: s.name,
@@ -621,10 +736,17 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
           );
         }
         const siteMap = new Map(available.map((s) => [s.id, s]));
-        const prefIds = (record.preferredSiteIds || []).filter((id) => siteMap.has(id));
+        const prefIds = (record.preferredSiteIds || []).filter((id) =>
+          siteMap.has(id),
+        );
         const activePrefId =
-          prefIds[0] ?? (record.preferredSiteId && siteMap.has(record.preferredSiteId) ? record.preferredSiteId : 0);
-        const chainNames = prefIds.map((id, idx) => `${idx + 1}. ${siteMap.get(id)?.name || id}`);
+          prefIds[0] ??
+          (record.preferredSiteId && siteMap.has(record.preferredSiteId)
+            ? record.preferredSiteId
+            : 0);
+        const chainNames = prefIds.map(
+          (id, idx) => `${idx + 1}. ${siteMap.get(id)?.name || id}`,
+        );
         const tooltipTitle =
           chainNames.length > 1
             ? `调度顺位：${chainNames.join(' → ')} → 其余按权重兜底`
@@ -651,7 +773,12 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
               onChange={async (val) => {
                 const nextPrefs =
                   val > 0
-                    ? [val, ...(record.preferredSiteIds || []).filter((id) => id !== val)]
+                    ? [
+                        val,
+                        ...(record.preferredSiteIds || []).filter(
+                          (id) => id !== val,
+                        ),
+                      ]
                     : [];
                 await platformApi.saveAiModel({
                   ...record,
@@ -728,21 +855,42 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
     <>
       {section === 'channels' && (
         <AiChannelTable
-          sites={sites} sitesKnown={sitesKnown} sitesLoading={sitesLoading} sitesError={sitesError}
+          sites={sites}
+          sitesKnown={sitesKnown}
+          sitesLoading={sitesLoading}
+          sitesError={sitesError}
           refetchSites={() => void refetchSites()}
-          probingSiteId={probingSiteId} probingAll={probingAll}
-          onProbeSite={handleProbeSite} onProbeAll={handleProbeAll}
-          onEdit={site => { setPresetDraft(null); setEditingSite(site); setSiteModalOpen(true); }}
+          probingSiteId={probingSiteId}
+          probingAll={probingAll}
+          onProbeSite={handleProbeSite}
+          onProbeAll={handleProbeAll}
+          onEdit={(site) => {
+            setPresetDraft(null);
+            setEditingSite(site);
+            setSiteModalOpen(true);
+          }}
           onCreate={openCreateSiteModal}
           onToggle={async (record, enabled) => {
             await platformApi.saveAiSite({
-              id: record.id, name: record.name, baseUrl: record.baseUrl, protocolMode: record.protocolMode,
-              region: record.region, allowAnyModel: record.allowAnyModel, priority: record.priority, enabled,
-              supportedModels: record.supportedModels, modelMapping: record.modelMapping, source: record.source, remark: record.remark,
+              id: record.id,
+              name: record.name,
+              baseUrl: record.baseUrl,
+              protocolMode: record.protocolMode,
+              region: record.region,
+              allowAnyModel: record.allowAnyModel,
+              priority: record.priority,
+              enabled,
+              supportedModels: record.supportedModels,
+              modelMapping: record.modelMapping,
+              source: record.source,
+              remark: record.remark,
             });
             await refreshAll();
           }}
-          onRemove={async record => { await platformApi.deleteAiSite(record.id); await refreshAll(); }}
+          onRemove={async (record) => {
+            await platformApi.deleteAiSite(record.id);
+            await refreshAll();
+          }}
         />
       )}
 
@@ -750,7 +898,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
         <Flex vertical gap={14}>
           <Flex justify="space-between" align="center" wrap gap={10}>
             <Space size={10} wrap>
-              <Segmented<'catalog' | 'pricing'>
+              <Segmented<'catalog' | 'pricing' | 'calculator'>
                 value={modelSubTab}
                 onChange={(val) => setModelSubTab(val)}
                 options={[
@@ -759,6 +907,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                     value: 'catalog',
                   },
                   { label: '算力积分定价', value: 'pricing' },
+                  { label: '模型价格测算', value: 'calculator' },
                 ]}
               />
               <Tag color="processing" style={{ margin: 0 }}>
@@ -786,7 +935,14 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
           </Flex>
 
           {modelSubTab === 'pricing' ? (
-            <AiPricingPanel />
+            <AiPricingPanel
+              onOpenCalculator={(id) => {
+                setCalculatorModelId(id);
+                setModelSubTab('calculator');
+              }}
+            />
+          ) : modelSubTab === 'calculator' ? (
+            <AiPriceCalculatorPanel initialModelId={calculatorModelId} />
           ) : (
             <Space orientation="vertical" size={12} style={{ width: '100%' }}>
               {/* 全下拉化筛选栏 + 搜索 + 批量展开/收起 */}
@@ -796,7 +952,10 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                     value={vendorFilter}
                     style={{ width: 215 }}
                     popupMatchSelectWidth={240}
-                    onChange={(val) => setVendorFilter(val)}
+                    onChange={(val) => {
+                      setVendorFilter(val);
+                      setFilterCollapsedVendors([]);
+                    }}
                     options={[
                       {
                         value: 'all',
@@ -835,6 +994,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                         )
                       ) {
                         setVendorFilter('all');
+                        setFilterCollapsedVendors([]);
                       }
                     }}
                     options={[
@@ -848,24 +1008,32 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                     allowClear
                     placeholder="搜索模型 ID / 名称 / 别名"
                     value={modelKeyword}
-                    onChange={(e) => setModelKeyword(e.target.value)}
+                    onChange={(e) => {
+                      setModelKeyword(e.target.value);
+                      setFilterCollapsedVendors([]);
+                    }}
                     style={{ width: 230 }}
                   />
                 </Space>
                 <Space size={8}>
-                  {vendorGroups.length > 0 && (
+                  {vendorGroups.length > 0 && expandedVisibleCount > 0 && (
                     <Button
                       size="small"
-                      icon={
-                        allExpanded ? <DownOutlined /> : <RightOutlined />
-                      }
-                      onClick={() =>
-                        setExpandedVendors(
-                          allExpanded ? [] : vendorGroups.map((g) => g.key),
-                        )
-                      }
+                      icon={<DownOutlined />}
+                      onClick={handleCollapseVisibleVendors}
                     >
-                      {allExpanded ? '收起全部厂商' : '展开全部厂商'}
+                      {allExpanded
+                        ? '收起全部厂商'
+                        : `收起已展开 (${expandedVisibleCount})`}
+                    </Button>
+                  )}
+                  {vendorGroups.length > 0 && !allExpanded && (
+                    <Button
+                      size="small"
+                      icon={<RightOutlined />}
+                      onClick={handleExpandAllVendors}
+                    >
+                      展开全部厂商
                     </Button>
                   )}
                 </Space>
@@ -889,7 +1057,9 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                   style={{ width: '100%' }}
                 >
                   {vendorGroups.map((group) => {
-                    const isExpanded = expandedVendors.includes(group.key);
+                    const isExpanded = effectiveExpandedVendors.includes(
+                      group.key,
+                    );
                     const modalityKeys = (
                       ['multimodal', 'image', 'video'] as AiModality[]
                     ).filter((m) => (group.modalityCounts[m] || 0) > 0);
@@ -970,13 +1140,16 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                             </Space>
                           </button>
                           <Space size={8} style={{ flexShrink: 0 }}>
-                            <Typography.Text
-                              type="secondary"
-                              style={{ fontSize: 12.5 }}
+                            <Tag
+                              color={
+                                group.readyCount === group.models.length
+                                  ? 'success'
+                                  : 'warning'
+                              }
+                              style={{ margin: 0 }}
                             >
-                              路由就绪 {group.readyCount}/
-                              {group.models.length}
-                            </Typography.Text>
+                              路由就绪 {group.readyCount}/{group.models.length}
+                            </Tag>
                             <Button
                               type="link"
                               size="small"
@@ -1010,7 +1183,6 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
         </Flex>
       )}
 
-
       {/* 新增 / 编辑 AI 渠道站点弹窗 */}
       <ModalForm<SiteFormValues>
         form={siteForm}
@@ -1030,7 +1202,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
         onOpenChange={(open) => {
           setSiteModalOpen(open);
           if (!open) {
-            siteForm.setFieldValue('apiKey', '');
+            siteForm.setFieldsValue({ apiKey: '', clearApiKey: false });
             setPresetDraft(null);
           }
         }}
@@ -1042,6 +1214,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                 name: editingSite.name,
                 baseUrl: editingSite.baseUrl,
                 apiKey: '',
+                clearApiKey: false,
                 protocolMode: editingSite.protocolMode || 'auto',
                 region: editingSite.region || 'cn',
                 allowAnyModel: editingSite.allowAnyModel,
@@ -1097,12 +1270,16 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
             id: editingSite?.id,
             name: values.name.trim(),
             baseUrl: values.baseUrl.trim(),
-            apiKey: values.apiKey?.trim() || undefined,
+            apiKey: values.clearApiKey
+              ? undefined
+              : values.apiKey?.trim() || undefined,
+            clearApiKey: Boolean(values.clearApiKey),
             protocolMode: values.protocolMode,
             region: values.region,
             allowAnyModel: values.allowAnyModel,
             priority: Number(values.priority || 100),
-            enabled: values.enabled,
+            enabled:
+              values.clearApiKey && !isSelfHostH3 ? false : values.enabled,
             supportedModels,
             modelMapping: parsedMapping,
             source: editingSite?.source || 'manual',
@@ -1142,9 +1319,12 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
           rules={[{ required: true, message: '请输入渠道名称' }]}
         />
         <ProFormText
-          fieldProps={{ onChange: (event) => {
-            if (channelOrigin(event.target.value) !== currentSiteOrigin) siteForm.setFieldValue('apiKey', '');
-          } }}
+          fieldProps={{
+            onChange: (event) => {
+              if (channelOrigin(event.target.value) !== currentSiteOrigin)
+                siteForm.setFieldValue('apiKey', '');
+            },
+          }}
           name="baseUrl"
           label="接口地址 (Base URL)"
           placeholder="如：https://ai.comfly.org 或 https://api.sandai.cn"
@@ -1152,8 +1332,15 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
         />
         <ProFormText.Password
           name="apiKey"
-          fieldProps={{ autoComplete: 'new-password' }}
-          rules={[{ required: requiresNewKey, whitespace: true, message: '更换接口地址后请填写新来源的密钥' }]}
+          fieldProps={{ autoComplete: 'new-password', disabled: clearApiKey }}
+          rules={[
+            {
+              required: requiresNewKey,
+              whitespace: true,
+              message: '更换接口地址后请填写新来源的密钥',
+            },
+          ]}
+          extra="填入新密钥保存后，原密钥将从数据库与加密凭据库彻底销毁，防止旧密钥残留被盗刷。"
           label={
             isSelfHostH3
               ? 'API 密钥（可选，自建 SSH 隧道或免鉴权服务可留空）'
@@ -1162,13 +1349,32 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                 : 'API 密钥'
           }
           placeholder={
-            isSelfHostH3
-              ? '可选（本地 SSH 隧道 http://127.0.0.1:6006 或免鉴权服务可留空）'
-              : editingSite?.hasApiKey && !requiresNewKey
-                ? '留空则保留现有密钥，如需更换站点密钥请直接粘贴'
-                : 'sk-... 或站点鉴权密钥'
+            clearApiKey
+              ? '已勾选清除现有密钥，保存后将彻底销毁旧密钥'
+              : isSelfHostH3
+                ? '可选（本地 SSH 隧道 http://127.0.0.1:6006 或免鉴权服务可留空）'
+                : editingSite?.hasApiKey && !requiresNewKey
+                  ? '留空则保留现有密钥，如需更换站点密钥请直接粘贴'
+                  : 'sk-... 或站点鉴权密钥'
           }
         />
+        {editingSite?.hasApiKey && !requiresNewKey && (
+          <ProFormCheckbox
+            name="clearApiKey"
+            fieldProps={{
+              onChange: (event) => {
+                if (event.target.checked) {
+                  siteForm.setFieldValue('apiKey', '');
+                  if (!isSelfHostH3) {
+                    siteForm.setFieldValue('enabled', false);
+                  }
+                }
+              },
+            }}
+          >
+            保存时清除现有密钥（防盗刷吊销）
+          </ProFormCheckbox>
+        )}
         <Space size={16} style={{ display: 'flex' }}>
           <ProFormSelect
             name="protocolMode"
@@ -1250,7 +1456,8 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
                 peEnabled: editingModel.peEnabled,
                 aliasesText: (editingModel.aliases || []).join(', '),
                 preferredSiteIds:
-                  editingModel.preferredSiteIds && editingModel.preferredSiteIds.length > 0
+                  editingModel.preferredSiteIds &&
+                  editingModel.preferredSiteIds.length > 0
                     ? editingModel.preferredSiteIds
                     : editingModel.preferredSiteId
                       ? [editingModel.preferredSiteId]
@@ -1303,7 +1510,9 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
             );
           }
 
-          const preferredSiteIds = (values.preferredSiteIds || []).filter((id) => Number(id) > 0);
+          const preferredSiteIds = (values.preferredSiteIds || []).filter(
+            (id) => Number(id) > 0,
+          );
           await platformApi.saveAiModel({
             id: editingModel?.id,
             modelId: values.modelId.trim(),
@@ -1470,17 +1679,17 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
             mode="multiple"
             allowClear
             placeholder="默认按渠道权重自动调度"
-            options={(
-              (editingModel?.availableSites && editingModel.availableSites.length > 0)
-                ? editingModel.availableSites
-                : sites
-                    .filter((s) => s.enabled)
-                    .map((s) => ({
-                      id: s.id,
-                      name: s.name,
-                      priority: s.priority,
-                      healthy: s.lastCheckStatus !== 'error',
-                    }))
+            options={(editingModel?.availableSites &&
+            editingModel.availableSites.length > 0
+              ? editingModel.availableSites
+              : sites
+                  .filter((s) => s.enabled)
+                  .map((s) => ({
+                    id: s.id,
+                    name: s.name,
+                    priority: s.priority,
+                    healthy: s.lastCheckStatus !== 'error',
+                  }))
             ).map((s) => ({
               value: s.id,
               label: `${s.healthy ? '' : '[探测异常] '}${s.name}（权重 ${s.priority}）`,

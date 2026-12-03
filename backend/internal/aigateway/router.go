@@ -44,6 +44,12 @@ func ResolveProtocol(site model.AiProviderSite) string {
 		return "anthropic"
 	case host == "generativelanguage.googleapis.com" || strings.HasSuffix(host, ".googleapis.com"):
 		return "gemini"
+	case host == "open.bigmodel.cn":
+		return "zhipu"
+	case host == "api.klingai.com" || host == "api-beijing.klingai.com" || host == "api-singapore.klingai.com":
+		return "kling"
+	case host == "api.vidu.cn" || host == "api.vidu.com":
+		return "vidu"
 	default:
 		return "openai_relay"
 	}
@@ -51,7 +57,7 @@ func ResolveProtocol(site model.AiProviderSite) string {
 
 func normalizeRootURL(raw string) string {
 	trimmed := strings.TrimRight(strings.TrimSpace(raw), "/")
-	for _, suf := range []string{"/v1", "/api/v3", "/compatible-mode/v1"} {
+	for _, suf := range []string{"/api/paas/v4", "/ent/v2", "/compatible-mode/v1", "/api/v3", "/v1"} {
 		if strings.HasSuffix(strings.ToLower(trimmed), suf) {
 			trimmed = strings.TrimRight(trimmed[:len(trimmed)-len(suf)], "/")
 			break
@@ -164,6 +170,16 @@ func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string,
 		}
 		// MiniMax 官方站点仅服务 MiniMax 系列
 		if proto == "minimax_cn" && family != "minimax" {
+			continue
+		}
+		// 快手可灵、生数 Vidu、智谱专属协议仅服务对应模型族
+		if proto == "kling" && family != "kling" {
+			continue
+		}
+		if proto == "vidu" && family != "vidu" {
+			continue
+		}
+		if proto == "zhipu" && !strings.Contains(strings.ToLower(canonical), "glm") {
 			continue
 		}
 		// 火山方舟官方仅服务 seedance / seedream / deepseek
@@ -305,12 +321,53 @@ func ProbeSite(ctx context.Context, site model.AiProviderSite) (status string, m
 		return "error", fmt.Sprintf("Sand AI 探测返回 HTTP %d", resp.StatusCode), nil
 	}
 
+	if proto == "vidu" {
+		probeURL := root + "/ent/v2/tasks/0/creations"
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		req.Header.Set("Authorization", "Token "+strings.TrimSpace(site.APIKey))
+		req.Header.Set("Accept", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return "error", "连接生数 Vidu 官方失败: " + err.Error(), nil
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "error", fmt.Sprintf("生数 Vidu 鉴权失败 (HTTP %d)", resp.StatusCode), nil
+		}
+		if resp.StatusCode == http.StatusOK || ((resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusNotFound) && json.Valid(raw)) {
+			return "ok", "生数 Vidu 官方鉴权通过（Vidu Q4 就绪）", []string{"viduq4-preview"}
+		}
+		return "warn", fmt.Sprintf("生数 Vidu 探测返回 HTTP %d（不影响直接发起生成请求）", resp.StatusCode), nil
+	}
+
+	if proto == "kling" {
+		probeURL := root + "/v1/videos/text2video?pageNum=1&pageSize=1"
+		req, _ := http.NewRequestWithContext(ctx, http.MethodGet, probeURL, nil)
+		req.Header.Set("Authorization", "Bearer "+strings.TrimSpace(site.APIKey))
+		req.Header.Set("Accept", "application/json")
+		resp, err := client.Do(req)
+		if err != nil {
+			return "error", "连接快手可灵官方失败: " + err.Error(), nil
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
+			return "error", fmt.Sprintf("快手可灵鉴权失败 (HTTP %d)", resp.StatusCode), nil
+		}
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return "ok", "快手可灵官方鉴权通过（Kling 4.0 就绪）", []string{"kling-4.0"}
+		}
+		return "warn", fmt.Sprintf("快手可灵探测返回 HTTP %d（不影响直接发起生成请求）", resp.StatusCode), nil
+	}
+
 	var probeURL string
 	switch proto {
 	case "volc_ark":
 		probeURL = root + "/api/v3/models"
 	case "dashscope":
 		probeURL = root + "/compatible-mode/v1/models"
+	case "zhipu":
+		probeURL = root + "/api/paas/v4/models"
 	case "gemini":
 		probeURL = root + "/v1beta/models"
 	case "anthropic":

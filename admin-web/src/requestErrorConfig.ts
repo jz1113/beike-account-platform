@@ -1,8 +1,9 @@
 ﻿import type { RequestOptions } from '@@/plugin-request/request';
 import type { RequestConfig } from '@umijs/max';
-import { Modal, message, notification } from 'antd';
-import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
+import { Modal } from 'antd';
+import { feedbackMessage, feedbackNotification } from '@/utils/antdFeedback';
 import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
+import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 
 export const TOKEN_STORAGE_KEY = 'meituan_novel_auth_token';
 
@@ -22,7 +23,8 @@ export function setAuthToken(token: string, persist = true): void {
   const target = persist ? 'localStorage' : 'sessionStorage';
   for (const name of ['localStorage', 'sessionStorage'] as const) {
     try {
-      if (token && name === target) window[name].setItem(TOKEN_STORAGE_KEY, token);
+      if (token && name === target)
+        window[name].setItem(TOKEN_STORAGE_KEY, token);
       else window[name].removeItem(TOKEN_STORAGE_KEY);
     } catch {
       /* 浏览器禁止访问某个存储时仍处理另一份旧令牌。 */
@@ -165,13 +167,13 @@ export const errorConfig: RequestConfig = {
             case ErrorShowType.SILENT:
               break;
             case ErrorShowType.WARN_MESSAGE:
-              message.warning(errorMessage);
+              feedbackMessage.warning(errorMessage);
               break;
             case ErrorShowType.ERROR_MESSAGE:
-              message.error(errorMessage);
+              feedbackMessage.error(errorMessage);
               break;
             case ErrorShowType.NOTIFICATION:
-              notification.open({
+              feedbackNotification.open({
                 title: errorCode,
                 description: errorMessage,
               });
@@ -180,7 +182,7 @@ export const errorConfig: RequestConfig = {
               redirectToUnifiedLogin();
               break;
             default:
-              message.error(errorMessage);
+              feedbackMessage.error(errorMessage);
           }
         }
       } else if (error.response) {
@@ -190,11 +192,13 @@ export const errorConfig: RequestConfig = {
         }
         const serverMsg =
           error.response.data?.errorMessage || error.response.data?.msg;
-        message.error(serverMsg || `请求错误 (${error.response.status})`);
+        feedbackMessage.error(
+          serverMsg || `请求错误 (${error.response.status})`,
+        );
       } else if (error.request) {
-        message.error('服务连接异常，请稍后重试');
+        feedbackMessage.error('服务连接异常，请稍后重试');
       } else {
-        message.error('请求发送异常，请稍后重试');
+        feedbackMessage.error('请求发送异常，请稍后重试');
       }
     },
   },

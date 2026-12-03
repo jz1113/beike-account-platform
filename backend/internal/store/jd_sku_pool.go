@@ -296,6 +296,107 @@ func DetectJdForbiddenRisk(catL1, catL2, catL3, skuName string) string {
 	return ""
 }
 
+func unmarshalJdSkuProps(raw string) map[string]string {
+	out := make(map[string]string)
+	t := strings.TrimSpace(raw)
+	if t == "" || t == "{}" || t == "null" {
+		return out
+	}
+	if json.Unmarshal([]byte(t), &out) == nil && out != nil {
+		return out
+	}
+	out = make(map[string]string)
+	var generic map[string]any
+	if json.Unmarshal([]byte(t), &generic) != nil || generic == nil {
+		return out
+	}
+	stringifyScalar := func(v any) string {
+		switch x := v.(type) {
+		case string:
+			return strings.TrimSpace(x)
+		case bool:
+			return strconv.FormatBool(x)
+		case float64:
+			return strconv.FormatFloat(x, 'f', -1, 64)
+		default:
+			return ""
+		}
+	}
+	for k, v := range generic {
+		k = strings.TrimSpace(k)
+		if k == "" || v == nil {
+			continue
+		}
+		if s := stringifyScalar(v); s != "" {
+			out[k] = s
+		}
+	}
+	// 兼容部分历史数据把变体规格嵌套写入 props_json（如 {"100378335648":{"尺码":"39","颜色":"黑色"}}），在不覆盖顶层键的前提下提取标量字段
+	nestedKeys := make([]string, 0)
+	for k, v := range generic {
+		if _, ok := v.(map[string]any); ok {
+			nestedKeys = append(nestedKeys, k)
+		}
+	}
+	sort.Strings(nestedKeys)
+	for _, nk := range nestedKeys {
+		sub, _ := generic[nk].(map[string]any)
+		for sk, sv := range sub {
+			sk = strings.TrimSpace(sk)
+			if sk == "" {
+				continue
+			}
+			if _, exists := out[sk]; exists {
+				continue
+			}
+			if s := stringifyScalar(sv); s != "" {
+				out[sk] = s
+			}
+		}
+	}
+	return out
+}
+
+func unmarshalJdSkuSpecs(raw string) map[string]map[string]string {
+	out := make(map[string]map[string]string)
+	t := strings.TrimSpace(raw)
+	if t == "" || t == "{}" || t == "null" {
+		return out
+	}
+	if json.Unmarshal([]byte(t), &out) == nil && out != nil {
+		return out
+	}
+	out = make(map[string]map[string]string)
+	var generic map[string]any
+	if json.Unmarshal([]byte(t), &generic) != nil || generic == nil {
+		return out
+	}
+	for skuKey, rawSub := range generic {
+		subMap, ok := rawSub.(map[string]any)
+		if !ok || len(subMap) == 0 {
+			continue
+		}
+		cleanSub := make(map[string]string, len(subMap))
+		for k, v := range subMap {
+			if k = strings.TrimSpace(k); k == "" || v == nil {
+				continue
+			}
+			switch x := v.(type) {
+			case string:
+				cleanSub[k] = strings.TrimSpace(x)
+			case bool:
+				cleanSub[k] = strconv.FormatBool(x)
+			case float64:
+				cleanSub[k] = strconv.FormatFloat(x, 'f', -1, 64)
+			}
+		}
+		if len(cleanSub) > 0 {
+			out[skuKey] = cleanSub
+		}
+	}
+	return out
+}
+
 func scanJdSkuPoolItem(sc jdScanner) (model.JdSkuPoolItem, error) {
 	var item model.JdSkuPoolItem
 	var mainJSON, skuImgJSON, detailJSON, propsJSON, skuSpecsJSON, dirJSON, imageFilterJSON, multiviewJSON string
@@ -350,23 +451,31 @@ func scanJdSkuPoolItem(sc jdScanner) (model.JdSkuPoolItem, error) {
 	item.Directions = make([]model.JdDirectionSlot, 0)
 	item.Items = make([]model.JdContentItem, 0)
 
-	if t := strings.TrimSpace(mainJSON); t != "" && t != "[]" {
+	if t := strings.TrimSpace(mainJSON); t != "" && t != "[]" && t != "null" {
 		_ = json.Unmarshal([]byte(t), &item.MainImages)
 	}
-	if t := strings.TrimSpace(skuImgJSON); t != "" && t != "[]" {
+	if item.MainImages == nil {
+		item.MainImages = make([]string, 0)
+	}
+	if t := strings.TrimSpace(skuImgJSON); t != "" && t != "[]" && t != "null" {
 		_ = json.Unmarshal([]byte(t), &item.SkuImages)
 	}
-	if t := strings.TrimSpace(detailJSON); t != "" && t != "[]" {
+	if item.SkuImages == nil {
+		item.SkuImages = make([]string, 0)
+	}
+	if t := strings.TrimSpace(detailJSON); t != "" && t != "[]" && t != "null" {
 		_ = json.Unmarshal([]byte(t), &item.DetailImages)
 	}
-	if t := strings.TrimSpace(propsJSON); t != "" && t != "{}" {
-		_ = json.Unmarshal([]byte(t), &item.Props)
+	if item.DetailImages == nil {
+		item.DetailImages = make([]string, 0)
 	}
-	if t := strings.TrimSpace(skuSpecsJSON); t != "" && t != "{}" {
-		_ = json.Unmarshal([]byte(t), &item.SkuSpecs)
-	}
-	if t := strings.TrimSpace(dirJSON); t != "" && t != "[]" {
+	item.Props = unmarshalJdSkuProps(propsJSON)
+	item.SkuSpecs = unmarshalJdSkuSpecs(skuSpecsJSON)
+	if t := strings.TrimSpace(dirJSON); t != "" && t != "[]" && t != "null" {
 		_ = json.Unmarshal([]byte(t), &item.Directions)
+	}
+	if item.Directions == nil {
+		item.Directions = make([]model.JdDirectionSlot, 0)
 	}
 	if t := strings.TrimSpace(imageFilterJSON); t != "" && t != "{}" {
 		var f model.JdSkuImageFilter

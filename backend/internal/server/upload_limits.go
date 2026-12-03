@@ -15,6 +15,10 @@ const (
 	MaxMultipartMemoryBytes int64 = 32 << 20
 	// MaxXlsxUnzipBytes Excel 解压后 XML 最大允许总字节数（512MB）。
 	MaxXlsxUnzipBytes int64 = 512 << 20
+	// MaxVisualAssetBundleUploadBytes 视觉资产包（.zip）最大允许上传体积（200MB）。
+	MaxVisualAssetBundleUploadBytes int64 = 200 << 20
+	// MaxVisualAssetBundleBodyBytes 视觉资产包 multipart 请求体上限（208MB，含边界头余量）。
+	MaxVisualAssetBundleBodyBytes int64 = 208 << 20
 )
 
 type uploadStatusError struct {

@@ -38,7 +38,11 @@ import React, {
   useState,
 } from 'react';
 import { novelApi } from '@/services/manage/novels';
-import type { BookItem, ChapterItem, VolumeItem } from '@/services/manage/types';
+import type {
+  BookItem,
+  ChapterItem,
+  VolumeItem,
+} from '@/services/manage/types';
 import {
   countChapterWords,
   normalizeChapterContent,

@@ -1,16 +1,24 @@
 import { describe, expect, it } from 'vitest';
 import {
+  composeJdRejectReason,
+  JD_GRAPHIC_QUICK_REJECT_REASONS,
+} from './JdGraphicRejectModal';
+import {
   countJdCopyWords,
   detectSopSpecialHints,
   evaluateJdGraphicPost,
+  formatJdSeedBodyText,
   hasSpaceUsedAsBreakInTitle,
+  parseJdSeedBodyBlocks,
   scanSopSensitiveWords,
 } from './jdGraphicSopRules';
 
 describe('jdGraphicSopRules', () => {
   it('按 SOP 口径准确折算纯中文与中英混合标题字数', () => {
     expect(countJdCopyWords('初冬穿这鞋脚腕暖乎乎遛弯不累脚')).toBe(15);
-    expect(countJdCopyWords('iPhone 拍照必开 3 个设置，夜景清晰度拉满')).toBe(19);
+    expect(countJdCopyWords('iPhone 拍照必开 3 个设置，夜景清晰度拉满')).toBe(
+      19,
+    );
     expect(countJdCopyWords('华为 MateDock 3 扩展坞实测')).toBe(12);
   });
 
@@ -77,7 +85,8 @@ describe('jdGraphicSopRules', () => {
     const customEval = evaluateJdGraphicPost(
       {
         title: '出差桌面一根线扩展坞太稳了',
-        bodyText: '这是一段包含标点符号的测试正文内容，模拟实际种草体验与参数细节介绍，用来测试动态阈值。',
+        bodyText:
+          '这是一段包含标点符号的测试正文内容，模拟实际种草体验与参数细节介绍，用来测试动态阈值。',
         mediaCount: 4,
         skuId: '100007751145',
         productName: '华为扩展坞',
@@ -86,10 +95,110 @@ describe('jdGraphicSopRules', () => {
         catL3: '扩展坞',
       },
       null,
-      { minTitleWords: 15, maxTitleWords: 18, minBodyWords: 20, maxBodyWords: 100 },
+      {
+        minTitleWords: 15,
+        maxTitleWords: 18,
+        minBodyWords: 20,
+        maxBodyWords: 100,
+      },
     );
     expect(
       customEval.issues.some((i) => i.message.includes('少于配置下限 15 字')),
     ).toBe(true);
+  });
+
+  it('能将单行挤在一起的分点文案拆分为「首段+分点清单+收尾」且字数零损耗并幂等', () => {
+    const raw =
+      '夜里河边垂钓，换饵收线腾不出手按灯，摸黑折腾半天实在费劲。实测探路蜂这款头灯，挥手感应一挥就亮，双手忙钓鱼不用分心。· 双灯组设计｜中间主灯照远，两侧泛光照近，挂饵看漂都清楚。· 五档光模式｜按图上红色开关逐档切换，强弱随场景调。· Type-C充电｜内置1200mAh聚合物电池，充满能撑整晚垂钓，5到10小时续航够用。机身防水，河边起雾沾水也不慌，常夜钓、露营走夜路的朋友，头围可调，戴一晚也不勒头。';
+    const formatted = formatJdSeedBodyText(raw);
+    expect(countJdCopyWords(formatted)).toBe(countJdCopyWords(raw));
+    expect(formatJdSeedBodyText(formatted)).toBe(formatted);
+
+    const blocks = parseJdSeedBodyBlocks(raw);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[0]).toEqual({
+      type: 'paragraph',
+      text: '夜里河边垂钓，换饵收线腾不出手按灯，摸黑折腾半天实在费劲。实测探路蜂这款头灯，挥手感应一挥就亮，双手忙钓鱼不用分心。',
+    });
+    expect(blocks[1].type).toBe('bullets');
+    if (blocks[1].type === 'bullets') {
+      expect(blocks[1].items.map((it) => it.label)).toEqual([
+        '双灯组设计',
+        '五档光模式',
+        'Type-C充电',
+      ]);
+    }
+    expect(blocks[2]).toEqual({
+      type: 'paragraph',
+      text: '机身防水，河边起雾沾水也不慌，常夜钓、露营走夜路的朋友，头围可调，戴一晚也不勒头。',
+    });
+  });
+
+  it('能为三句纯散文自动分三段，同时绝不误拆阿迪达斯·三叶草等词中圆点', () => {
+    const prose =
+      '以前多人开远程会，总有人挤不出镜头还得来回传麦克风。这台阿迪达斯·三叶草联名款Meeting Pro2拾音很稳。直接插HDMI和电源就能投屏，会议室桌面瞬间清爽不少。';
+    const formatted = formatJdSeedBodyText(prose);
+    expect(formatted.split('\n\n')).toHaveLength(3);
+    expect(formatted).toContain('阿迪达斯·三叶草');
+    expect(formatJdSeedBodyText(formatted)).toBe(formatted);
+  });
+
+  it('能拆分无句号粘连的分点（如不扎脸· 轻到没存在感｜...）并清理全角标点旁多余空格', () => {
+    const stuck =
+      '秋冬进山最怕风吹脑门，耳朵冻得生疼还没地方躲。上周徒步全程戴的就是这顶伯希和芥末黄冷帽。\n\n· Polartec抓绒 ｜ 绒面细腻贴肤，山口风刮过来头顶不进风，摸着软乎乎不扎脸· 轻到没存在感｜整顶轻盈服帖，戴一下午摘下来额头也没有勒印· 一帽三戴｜翻檐当冷帽、拉低护耳、平铺当围脖套都行，行头瞬间减一件。\n\n芥末黄在林子里拍照也很显眼出片。徒步、骑行、通勤怕冻头的姐妹都能用，弹性帽口不挑头围，素颜出门套上就走。';
+    const formatted = formatJdSeedBodyText(stuck);
+    expect(formatJdSeedBodyText(formatted)).toBe(formatted);
+    expect(formatted).toContain('· Polartec抓绒｜绒面细腻贴肤');
+    expect(formatted).toContain('摸着软乎乎不扎脸。\n· 轻到没存在感｜');
+    expect(formatted).toContain('额头也没有勒印。\n· 一帽三戴｜');
+
+    const blocks = parseJdSeedBodyBlocks(stuck);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[1].type).toBe('bullets');
+    if (blocks[1].type === 'bullets') {
+      expect(blocks[1].items.map((it) => it.label)).toEqual([
+        'Polartec抓绒',
+        '轻到没存在感',
+        '一帽三戴',
+      ]);
+      expect(blocks[1].items[0].content.endsWith('。')).toBe(true);
+      expect(blocks[1].items[1].content.endsWith('。')).toBe(true);
+    }
+  });
+
+  it('兼容全角中点 \\u30fb（・）与项目符号 \\u2219（∙）分点换行并解析', () => {
+    const raw =
+      '清晨进山风大冷得快，戴普通毛线帽容易透风。・加厚防风层｜双层针织锁温不漏风。∙ 弹性帽口｜头围 54-60cm 都能戴得稳不勒额头。通勤户外都顺手。';
+    const formatted = formatJdSeedBodyText(raw);
+    expect(formatJdSeedBodyText(formatted)).toBe(formatted);
+    expect(formatted).toContain('\n· 加厚防风层｜');
+    expect(formatted).toContain('\n· 弹性帽口｜');
+
+    const blocks = parseJdSeedBodyBlocks(raw);
+    expect(blocks).toHaveLength(3);
+    expect(blocks[1].type).toBe('bullets');
+    if (blocks[1].type === 'bullets') {
+      expect(blocks[1].items.map((it) => it.label)).toEqual([
+        '加厚防风层',
+        '弹性帽口',
+      ]);
+    }
+  });
+
+  it('JD_GRAPHIC_QUICK_REJECT_REASONS 与 composeJdRejectReason 支持去重组合与自定义理由', () => {
+    expect(JD_GRAPHIC_QUICK_REJECT_REASONS.length).toBe(10);
+    expect(composeJdRejectReason([], '   ')).toBe('');
+    expect(
+      composeJdRejectReason(
+        [
+          '无背面实证却脑补生成了背面/背影',
+          '主体或头部/鞋履被边缘裁切截断',
+          '无背面实证却脑补生成了背面/背影',
+        ],
+        '  第2张帽檐颜色偏浅  ',
+      ),
+    ).toBe(
+      '无背面实证却脑补生成了背面/背影；主体或头部/鞋履被边缘裁切截断；第2张帽檐颜色偏浅',
+    );
   });
 });

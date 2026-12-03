@@ -1,5 +1,5 @@
 import { apiFetch } from '@client/shared/api/apiClient';
-import { storageConfigError, type StorageProvider, normalizeStorageProvider, normalizeStorageUrl, QINIU_ZONES } from '../model/storageValidation';
+import { storageConfigError, type StorageProvider, normalizeStorageProvider, normalizeStorageUrl, QINIU_ZONES, VOLC_TOS_REGIONS } from '../model/storageValidation';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { persistAiGatewayConfig, persistDeepSeekConfig, persistStorageConfig, persistWanbangConfig, waitForCredentialSaves } from '@client/shared/api/persistCredentials';
 import { setClientGatewayApiKey, setClientGatewayBaseUrl } from '@client/shared/api/gatewayClient';
@@ -21,6 +21,7 @@ async function readSettingsConfig() {
     storageEnabled: read('storage_enabled') === 'true',
     storageProvider: normalizeStorageProvider(rawProvider),
     storageAccountId: read('storage_account_id'),
+    storageRegion: read('storage_region', 'cn-beijing'),
     storageEndpoint: read('storage_endpoint'),
     storageAccessKeyId: read('storage_access_key_id'),
     storageBucketName: read('storage_bucket_name'),
@@ -77,6 +78,7 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
   const [storageEnabled, setStorageEnabled] = useState(false);
   const [storageProvider, setStorageProvider] = useState<StorageProvider>('oss');
   const [storageAccountId, setStorageAccountId] = useState('');
+  const [storageRegion, setStorageRegion] = useState('cn-beijing');
   const [storageEndpoint, setStorageEndpoint] = useState('');
   const [storageAccessKeyId, setStorageAccessKeyId] = useState('');
   const [storageSecretAccessKey, setStorageSecretAccessKey] = useState('');
@@ -89,7 +91,7 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
   const [isMigratingStorage, setIsMigratingStorage] = useState(false);
 
   const storageDrafts = useRef<Record<string, {
-    endpoint: string; accountId: string; key: string; secret: string;
+    endpoint: string; region: string; accountId: string; key: string; secret: string;
     bucket: string; domain: string; apiPrefix: string; materialsPrefix: string;
     zone: string;
   }>>({});
@@ -97,14 +99,19 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
   const changeStorageProvider = (next: StorageProvider) => {
     if (next === storageProvider) return;
     storageDrafts.current[storageProvider] = {
-      endpoint: storageEndpoint, accountId: storageAccountId, key: storageAccessKeyId,
+      endpoint: storageEndpoint, region: storageRegion, accountId: storageAccountId, key: storageAccessKeyId,
       secret: storageSecretAccessKey, bucket: storageBucketName, domain: storagePublicDomain,
       apiPrefix: storageApiPrefix, materialsPrefix: storageMaterialsPrefix,
       zone: storageZone,
     };
     const draft = storageDrafts.current[next];
+    const defaultRegion = draft?.region || 'cn-beijing';
+    const defaultEndpoint = next === 'tos'
+      ? (draft?.endpoint || VOLC_TOS_REGIONS.find(r => r.id === defaultRegion)?.endpoint || VOLC_TOS_REGIONS[0].endpoint)
+      : (draft?.endpoint || '');
     setStorageProvider(next);
-    setStorageEndpoint(draft?.endpoint || '');
+    setStorageRegion(defaultRegion);
+    setStorageEndpoint(defaultEndpoint);
     setStorageAccountId(draft?.accountId || '');
     setStorageAccessKeyId(draft?.key || '');
     setStorageSecretAccessKey(draft?.secret || '');
@@ -134,7 +141,8 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
       setWanbangKey(config.wanbangKey); setWanbangSecret(config.wanbangSecret); setIsWanbangEnabled(config.isWanbangEnabled);
       setAppAccessToken(config.appAccessToken);
       setStorageEnabled(config.storageEnabled); setStorageProvider(config.storageProvider);
-      setStorageAccountId(config.storageAccountId); setStorageEndpoint(config.storageEndpoint);
+      setStorageAccountId(config.storageAccountId); setStorageRegion(config.storageRegion || 'cn-beijing');
+      setStorageEndpoint(config.storageEndpoint);
       setStorageAccessKeyId(config.storageAccessKeyId); setStorageSecretAccessKey(config.storageSecretAccessKey);
       setStorageBucketName(config.storageBucketName); setStoragePublicDomain(config.storagePublicDomain);
       setStorageApiPrefix(config.storageApiPrefix || 'seedance/');
@@ -149,6 +157,7 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
   const currentStorageDraft = {
     provider: storageProvider,
     accountId: storageAccountId.trim(),
+    region: storageRegion.trim() || 'cn-beijing',
     endpoint: normalizeStorageUrl(storageEndpoint),
     accessKeyId: storageAccessKeyId.trim(),
     secretAccessKey: storageSecretAccessKey.trim(),
@@ -161,7 +170,7 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
 
   const connectionChecks = useConnectionChecks({
     cloud_storage: [
-      storageEnabled, storageProvider, storageAccountId, storageEndpoint,
+      storageEnabled, storageProvider, storageAccountId, storageRegion, storageEndpoint,
       storageAccessKeyId, storageSecretAccessKey, storageBucketName, storagePublicDomain,
       storageApiPrefix, storageMaterialsPrefix, storageZone,
     ],
@@ -249,6 +258,7 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
       storageEnabled: config.enabled,
       storageProvider: config.provider,
       storageAccountId: config.accountId,
+      storageRegion: config.region,
       storageEndpoint: config.endpoint,
       storageAccessKeyId: config.accessKeyId,
       storageSecretAccessKey: config.secretAccessKey,
@@ -264,7 +274,7 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
   const currentConfig: SettingsConfigSnapshot = {
     apiKey, baseUrl, deepSeekApiKey, wanbangKey, wanbangSecret, isWanbangEnabled,
     appAccessToken, storageEnabled,
-    storageProvider, storageAccountId, storageEndpoint, storageAccessKeyId, storageSecretAccessKey, storageBucketName, storagePublicDomain,
+    storageProvider, storageAccountId, storageRegion, storageEndpoint, storageAccessKeyId, storageSecretAccessKey, storageBucketName, storagePublicDomain,
     storageApiPrefix, storageMaterialsPrefix, storageZone,
   };
   const configLoaded = mainConfigLoaded && independentProviders.independentConfigLoaded;
@@ -321,6 +331,8 @@ export function useSettingsConfig({ isOpen, showToast }: UseSettingsConfigOption
     setStorageProvider:changeStorageProvider,
     storageAccountId,
     setStorageAccountId,
+    storageRegion,
+    setStorageRegion,
     storageEndpoint,
     setStorageEndpoint,
     storageAccessKeyId,

@@ -11,8 +11,8 @@ const mocks = vi.hoisted(() => ({
   getAuthToken: vi.fn(),
 }));
 
-vi.mock('antd', () => ({
-  message: {
+vi.mock('@/utils/antdFeedback', () => ({
+  feedbackMessage: {
     error: mocks.messageError,
   },
 }));

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { AiProviderSite } from '@/services/manage/types';
+import { CHANNEL_CATEGORIES, channelDirectory } from './channelDirectory';
 import type { RelayChannel } from './RelayChannelEditor';
-import { channelDirectory } from './channelDirectory';
 
 function site(
   id: number,
@@ -9,8 +9,16 @@ function site(
   baseUrl: string,
   hasApiKey = false,
   enabled = true,
+  protocolMode = 'auto',
 ): AiProviderSite {
-  return { id, name, baseUrl, hasApiKey, enabled } as AiProviderSite;
+  return {
+    id,
+    name,
+    baseUrl,
+    hasApiKey,
+    enabled,
+    protocolMode,
+  } as AiProviderSite;
 }
 function relay(
   id: string,
@@ -39,7 +47,13 @@ function relay(
 }
 
 describe('渠道目录', () => {
-  it('按实际域名判定渠道类型，兼容自定义名称、地区端点和不同接入方式', () => {
+  it('按实际域名与协议判定渠道类型，兼容自定义名称、地区端点、自部署和不同接入方式', () => {
+    expect(CHANNEL_CATEGORIES).toEqual([
+      '模型网关',
+      '官方网关',
+      '自部署',
+      '商品采集',
+    ]);
     const rows = channelDirectory(
       [
         site(1, '自定义名称', 'https://API.OPENAI.COM./v1'),
@@ -50,11 +64,22 @@ describe('渠道目录', () => {
           '百炼海外',
           'https://dashscope-intl.aliyuncs.com/compatible-mode/v1',
         ),
+        site(5, 'AutoDL 推理', 'https://u1315441.westd.seetacloud.com:8443'),
+        site(
+          6,
+          'H3 隧道',
+          'https://h3-gpu.example.test',
+          false,
+          true,
+          'minimax_h3',
+        ),
       ],
       [
         relay('千问直连', 'https://maas.qianwenaiapi.com'),
         relay('MiniMax 中转', 'https://metaso.cn'),
         relay('自建网关', 'http://localhost:8000/v1'),
+        relay('内网推理', 'http://192.168.1.20:8000/v1'),
+        relay('本地 IPv6', 'http://[::1]:11434/v1'),
       ],
       false,
       true,
@@ -67,9 +92,13 @@ describe('渠道目录', () => {
       'site:2': '模型网关',
       'site:3': '模型网关',
       'site:4': '官方网关',
+      'site:5': '自部署',
+      'site:6': '自部署',
       'relay:千问直连': '官方网关',
       'relay:MiniMax 中转': '模型网关',
-      'relay:自建网关': '模型网关',
+      'relay:自建网关': '自部署',
+      'relay:内网推理': '自部署',
+      'relay:本地 IPv6': '自部署',
       wanbang: '商品采集',
     });
   });
@@ -98,6 +127,45 @@ describe('渠道目录', () => {
     expect(rows.find((row) => row.key === 'preset:openai')?.state).toBe(
       '可接入',
     );
+    expect(rows.find((row) => row.key === 'preset:minimax_h3')?.category).toBe(
+      '自部署',
+    );
+  });
+
+  it('已配置 AutoDL 或 minimax_h3 协议时不再重复显示预设，普通本地端口保留可接入', () => {
+    const autodl = site(
+      8,
+      'MiniMax-H3 自建推理',
+      'https://u1315441.westd.seetacloud.com:8443',
+      false,
+      true,
+      'minimax_h3',
+    );
+    const customDomainH3 = site(
+      9,
+      '自建 H3 隧道',
+      'https://gpu-tunnel.example.test',
+      false,
+      true,
+      'minimax_h3',
+    );
+    const plainLocal = relay('普通本地网关', 'http://localhost:8000/v1');
+
+    expect(
+      channelDirectory([autodl], [], false, true, true).some(
+        (row) => row.key === 'preset:minimax_h3',
+      ),
+    ).toBe(false);
+    expect(
+      channelDirectory([customDomainH3], [], false, true, true).some(
+        (row) => row.key === 'preset:minimax_h3',
+      ),
+    ).toBe(false);
+    expect(
+      channelDirectory([], [plainLocal], false, true, true).some(
+        (row) => row.key === 'preset:minimax_h3',
+      ),
+    ).toBe(true);
   });
   it('分开处理千问、阿里云百炼、未验证绑定和本机凭据', () => {
     const channels = [

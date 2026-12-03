@@ -25,6 +25,7 @@ import type {
   QuarkImportBatch,
   QuarkLibrarySummary,
   QuarkOrg,
+  QuarkReviewDailyStats,
   QuarkReviewFilterOptions,
   QuarkReviewLog,
   QuarkSourceRow,
@@ -84,6 +85,17 @@ export const quarkApi = {
   saveQuarkSettings: (payload: QuarkAdmissionSettings) =>
     unwrap(
       request<ApiRes<QuarkAdmissionSettings>>('/api/quark/settings', {
+        method: 'PUT',
+        data: payload,
+      }),
+    ),
+  getQuarkRejectReasons: () =>
+    unwrap(
+      request<ApiRes<{ reasons: string[] }>>('/api/quark/reject-reasons'),
+    ),
+  saveQuarkRejectReasons: (payload: { reasons?: string[]; reset?: boolean }) =>
+    unwrap(
+      request<ApiRes<{ reasons: string[] }>>('/api/quark/reject-reasons', {
         method: 'PUT',
         data: payload,
       }),
@@ -240,6 +252,15 @@ export const quarkApi = {
       request<ApiRes<QuarkReviewFilterOptions>>('/api/quark/reviews/filters', {
         params: { orgId: orgId || 0, groupId: groupId || 0 },
       }),
+    ),
+  getQuarkReviewDailyStats: (date?: string) =>
+    unwrap(
+      request<ApiRes<QuarkReviewDailyStats>>(
+        '/api/quark/reviews/daily-stats',
+        {
+          params: date ? { date } : undefined,
+        },
+      ),
     ),
 
   previewBatchReview: (filter: Record<string, unknown>) =>

@@ -13,12 +13,18 @@ vi.mock('@/requestErrorConfig', () => ({
 
 import { buildJdImageUrl } from '@/services/manage/jd';
 import {
+  buildJdThumbImageUrl,
   createInitialJdGridImageState,
   deriveJdGridImageUrls,
+  isJdImageLoaded,
   JD_IMAGE_FALLBACK_DATA_URI,
   JdGridPreviewImage,
+  JdImagePreviewGroup,
+  JdPreviewStageImage,
   JdThumb,
   jdGridImageReducer,
+  markJdImageLoaded,
+  preloadJdSkuImages,
   supportsJdThumbProxy,
 } from './JdSafeImage';
 
@@ -89,6 +95,11 @@ describe('buildJdImageUrl 缩略图与鉴权扩展', () => {
     expect(buildJdImageUrl('blob:https://example.com/1', { thumb: true })).toBe(
       'blob:https://example.com/1',
     );
+
+    // 已经过 buildAuthedDownloadUrl 处理的同源 /api/... 地址再次调用保持幂等
+    const localApiAuthed = buildJdImageUrl('/api/jd/files/1/finished.png');
+    expect(buildJdImageUrl(localApiAuthed)).toBe(localApiAuthed);
+    expect(buildJdImageUrl(authed)).toBe(authed);
   });
 });
 
@@ -186,5 +197,55 @@ describe('JdSafeImage (JdThumb & JdGridPreviewImage)', () => {
       rawUrl: raw,
     });
     expect(switched).toEqual(createInitialJdGridImageState(raw));
+  });
+
+  it('JdGridPreviewImage 使用原生 img 与受控 JdImagePreviewGroup（不嵌套 ant-image 双重请求）', () => {
+    const raw =
+      'https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/100/200/demo.jpg';
+    const html = renderToStaticMarkup(
+      <JdImagePreviewGroup rawUrls={[raw]}>
+        <JdGridPreviewImage rawUrl={raw} alt="商品图" />
+      </JdImagePreviewGroup>,
+    );
+    expect(html).not.toContain('ant-image-img');
+    expect(html).toContain('fetchPriority="high"');
+    expect(html).toContain('&amp;thumb=1');
+  });
+
+  it('buildJdThumbImageUrl 与客户端已加载缓存标记函数按预期工作', () => {
+    const raw =
+      'https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/100/200/list.jpg';
+    const thumb = buildJdThumbImageUrl(raw);
+    expect(thumb).toBe(
+      `/api/jd/proxy-image?url=${encodeURIComponent(raw)}&thumb=1`,
+    );
+    expect(isJdImageLoaded(thumb)).toBe(false);
+    markJdImageLoaded(thumb);
+    expect(isJdImageLoaded(thumb)).toBe(true);
+
+    // SSR/无 window 环境调用 preloadJdSkuImages 安全无异常
+    expect(() =>
+      preloadJdSkuImages(
+        {
+          coverUrl: raw,
+          mainImages: [raw],
+        },
+        { includeFull: true, priority: 'high' },
+      ),
+    ).not.toThrow();
+  });
+
+  it('JdPreviewStageImage 强制约束视口最大宽高且支持背景遮罩穿透点击', () => {
+    const html = renderToStaticMarkup(
+      <JdPreviewStageImage
+        originalNode={<img src="/full.jpg" alt="大图" />}
+        fullSrc="/full.jpg"
+        thumbSrc="/thumb.jpg"
+      />,
+    );
+    expect(html).toContain('calc(100vh - 208px)');
+    expect(html).toContain('min(86vw, 1240px)');
+    expect(html).toContain('pointer-events:none');
+    expect(html).toContain('pointer-events:auto');
   });
 });

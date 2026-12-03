@@ -262,7 +262,7 @@ func (s adminService) logs(ctx context.Context, filter adminLogsFilter) adminRes
 
 		queryArgs := append(append([]any{}, args...), fetchWindow)
 		query := `
-			SELECT l."id", l."userId", COALESCE(u."email", ''), l."keyId", COALESCE(k."keyPrefix", ''), COALESCE(k."note", ''),
+			SELECT l."id", l."userId", COALESCE(NULLIF(u."email", ''), l."userId"), l."keyId", COALESCE(k."keyPrefix", ''), COALESCE(k."note", ''),
 			       l."model", l."modality", l."channelId", COALESCE(c."name", ''),
 			       COALESCE(l."endpoint", ''), COALESCE(l."clientIp", ''), l."promptTokens", l."completionTokens", l."units",
 			       l."rawUpstreamCost", l."rawCurrency", l."costSource",

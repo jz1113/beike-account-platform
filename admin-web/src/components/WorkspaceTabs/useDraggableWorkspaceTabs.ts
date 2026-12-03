@@ -200,7 +200,12 @@ export function useDraggableWorkspaceTabs<T extends { id: string }>(
   ) => {
     if (event.button !== 0 || tabsRef.current.length <= 1) return;
     const track = scrollRef.current;
-    if (event.pointerType === 'touch' && track && track.scrollWidth > track.clientWidth) return;
+    if (
+      event.pointerType === 'touch' &&
+      track &&
+      track.scrollWidth > track.clientWidth
+    )
+      return;
     const target = event.target as HTMLElement | null;
     if (target?.closest('[data-tab-close="true"]')) return;
 

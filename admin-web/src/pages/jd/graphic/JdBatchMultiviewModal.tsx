@@ -36,7 +36,11 @@ const CONCURRENCY_TOOLTIP =
 function renderConcurrencyTag(job: JdMultiviewJobStatus): React.ReactNode {
   const configured = job.concurrency;
   const effective = job.effectiveConcurrency;
-  if (effective !== undefined && configured !== undefined && effective < configured) {
+  if (
+    effective !== undefined &&
+    configured !== undefined &&
+    effective < configured
+  ) {
     return (
       <Tag color="orange" style={{ margin: 0 }}>
         动态并发 {effective} / {configured}
@@ -95,9 +99,9 @@ export const JdBatchMultiviewModal: React.FC<JdBatchMultiviewModalProps> = ({
   onStop,
 }) => {
   const { message } = App.useApp();
-  const [categoryLevel, setCategoryLevel] = useState<'cat_l2' | 'cat_l3' | 'all'>(
-    'cat_l2',
-  );
+  const [categoryLevel, setCategoryLevel] = useState<
+    'cat_l2' | 'cat_l3' | 'all'
+  >('cat_l2');
   const [perCategoryLimit, setPerCategoryLimit] = useState<number>(50);
   const [onlyFiltered, setOnlyFiltered] = useState<boolean>(true);
   const [labelMode, setLabelMode] = useState<'none' | 'zh'>('none');
@@ -165,9 +169,7 @@ export const JdBatchMultiviewModal: React.FC<JdBatchMultiviewModalProps> = ({
       );
       onStarted();
     } catch (e: unknown) {
-      message.error(
-        e instanceof Error ? e.message : '启动批量生成多视图失败',
-      );
+      message.error(e instanceof Error ? e.message : '启动批量生成多视图失败');
     } finally {
       setSubmitting(false);
     }
@@ -228,7 +230,7 @@ export const JdBatchMultiviewModal: React.FC<JdBatchMultiviewModalProps> = ({
           type="info"
           showIcon
           title="16:9 唯一视觉锚点规范：只用同色净图、缺背不造背、无字防串字"
-          description="系统仅读取已筛保留的同色 SKU 图片编译 4K 16:9 多视图 PNG 并本地持久化，供下游四宫格组图唯一锚定。"
+          description="系统仅读取已筛保留的同色 SKU 图片编译 4K 16:9 多视图 PNG 并本地持久化，供下游单图四镜头并发直出唯一锚定。"
         />
 
         {job && job.total > 0 && (
@@ -305,7 +307,8 @@ export const JdBatchMultiviewModal: React.FC<JdBatchMultiviewModalProps> = ({
                 >
                   <Flex vertical gap={8}>
                     <Radio value="cat_l2">
-                      按二级类目每类 {perCategoryLimit} 条（推荐 · 兼顾全品类覆盖与成本）
+                      按二级类目每类 {perCategoryLimit} 条（推荐 ·
+                      兼顾全品类覆盖与成本）
                     </Radio>
                     <Radio value="cat_l3">
                       按三级类目每类 {perCategoryLimit} 条（精细补齐小类目）
@@ -317,7 +320,12 @@ export const JdBatchMultiviewModal: React.FC<JdBatchMultiviewModalProps> = ({
                 </Radio.Group>
               </Form.Item>
 
-              <Flex gap={16} align="center" wrap="wrap" style={{ marginBottom: 14 }}>
+              <Flex
+                gap={16}
+                align="center"
+                wrap="wrap"
+                style={{ marginBottom: 14 }}
+              >
                 {categoryLevel !== 'all' && (
                   <Form.Item
                     label="每类目上限（含已生成）"
@@ -475,7 +483,9 @@ export const JdBatchMultiviewModal: React.FC<JdBatchMultiviewModalProps> = ({
                   size="small"
                   optionType="button"
                   value={labelMode}
-                  onChange={(e) => setLabelMode(e.target.value as 'none' | 'zh')}
+                  onChange={(e) =>
+                    setLabelMode(e.target.value as 'none' | 'zh')
+                  }
                   options={[
                     { label: '无字净板（推荐）', value: 'none' },
                     { label: '纯汉字短标', value: 'zh' },

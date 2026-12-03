@@ -20,23 +20,31 @@ import {
   Tag,
   Timeline,
   Typography,
-  Upload,
   theme,
+  Upload,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { downloadWithAuth } from '@/services/manage/transport';
+import { FilterTabs } from '@/components/FilterTabs';
 import { quarkApi } from '@/services/manage/quark';
+import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   QuarkBatchException,
   QuarkBatchItem,
   QuarkHighValueItem,
 } from '@/services/manage/types';
-import { FilterTabs } from '@/components/FilterTabs';
 
 const { Text } = Typography;
 const { TextArea } = Input;
+
+const LEVEL_TAG_COLORS: Record<string, string> = {
+  S: 'gold',
+  A: 'blue',
+  B: 'green',
+  C: 'default',
+  D: 'red',
+};
 
 const QuarkHighValuePage: React.FC = () => {
   const { token } = theme.useToken();
@@ -52,6 +60,7 @@ const QuarkHighValuePage: React.FC = () => {
     'all' | 'unassigned' | 'assigned'
   >('all');
   const [platform, setPlatform] = useState('');
+  const [levelFilter, setLevelFilter] = useState('');
   const [orgFilter, setOrgFilter] = useState<number>(0);
   const [keyword, setKeyword] = useState('');
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
@@ -122,16 +131,32 @@ const QuarkHighValuePage: React.FC = () => {
     enabled: Boolean(detailItem?.id),
   });
 
+  const levelOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of rawItems) {
+      const lvl = item.accountLevel?.trim();
+      if (lvl) set.add(lvl);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  }, [rawItems]);
+
   const scopedItems = useMemo(() => {
     const q = keyword.trim().toLowerCase();
     return rawItems.filter((item) => {
-      if (!access.isSupplier && orgFilter > 0 && item.assignedOrgId !== orgFilter) {
+      if (
+        !access.isSupplier &&
+        orgFilter > 0 &&
+        item.assignedOrgId !== orgFilter
+      ) {
         return false;
       }
       if (platform && item.platform !== platform) return false;
+      if (levelFilter && (item.accountLevel || '').trim() !== levelFilter) {
+        return false;
+      }
       if (
         q &&
-        !`${item.nickname} ${item.externalId} ${item.homepage} ${item.assignedSupplier}`
+        !`${item.nickname} ${item.externalId} ${item.homepage} ${item.assignedSupplier} ${item.accountLevel || ''}`
           .toLowerCase()
           .includes(q)
       ) {
@@ -139,7 +164,7 @@ const QuarkHighValuePage: React.FC = () => {
       }
       return true;
     });
-  }, [rawItems, access.isSupplier, orgFilter, platform, keyword]);
+  }, [rawItems, access.isSupplier, orgFilter, platform, levelFilter, keyword]);
 
   const counts = useMemo(() => {
     let assigned = 0;
@@ -286,6 +311,7 @@ const QuarkHighValuePage: React.FC = () => {
                 if (!access.isSupplier && orgFilter > 0)
                   qs.set('orgId', String(orgFilter));
                 if (platform) qs.set('platform', platform);
+                if (levelFilter) qs.set('level', levelFilter);
                 if (keyword.trim()) qs.set('keyword', keyword.trim());
                 void downloadWithAuth(
                   `/api/quark/high-value.xlsx?${qs.toString()}`,
@@ -365,6 +391,15 @@ const QuarkHighValuePage: React.FC = () => {
                 { label: '哔哩哔哩', value: 'B站' },
               ]}
             />
+            <Select
+              style={{ width: 125, height: 36 }}
+              value={levelFilter}
+              onChange={setLevelFilter}
+              options={[
+                { label: '全部等级', value: '' },
+                ...levelOptions.map((lvl) => ({ label: lvl, value: lvl })),
+              ]}
+            />
             {!access.isSupplier && (
               <Select
                 style={{ width: 165, height: 36 }}
@@ -378,6 +413,7 @@ const QuarkHighValuePage: React.FC = () => {
             )}
             {(keyword ||
               platform ||
+              levelFilter ||
               orgFilter > 0 ||
               statusFilter !== 'all') && (
               <Button
@@ -385,6 +421,7 @@ const QuarkHighValuePage: React.FC = () => {
                 onClick={() => {
                   setKeyword('');
                   setPlatform('');
+                  setLevelFilter('');
                   setOrgFilter(0);
                   setStatusFilter('all');
                 }}
@@ -560,6 +597,21 @@ const QuarkHighValuePage: React.FC = () => {
                 ),
               },
               {
+                title: '等级',
+                dataIndex: 'accountLevel',
+                width: 96,
+                render: (v: string) => {
+                  const lvl = v?.trim();
+                  if (!lvl) return '—';
+                  const color = LEVEL_TAG_COLORS[lvl.toUpperCase()] || 'gold';
+                  return (
+                    <Tag color={color} style={{ margin: 0, fontWeight: 600 }}>
+                      {lvl}
+                    </Tag>
+                  );
+                },
+              },
+              {
                 title: '规范主页链接',
                 dataIndex: 'homepage',
                 ellipsis: true,
@@ -733,7 +785,8 @@ const QuarkHighValuePage: React.FC = () => {
                   color: token.colorTextSecondary,
                 }}
               >
-                每行一条，格式：账号昵称 + 空格/制表符/逗号 + 完整主页链接
+                每行一条，格式：账号昵称 + 空格/制表符/逗号 +
+                完整主页链接（可选第 3 列：等级）
               </div>
               <TextArea
                 rows={6}

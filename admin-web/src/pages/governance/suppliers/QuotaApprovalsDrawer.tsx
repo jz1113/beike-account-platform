@@ -32,7 +32,9 @@ const STATUS_META: Record<string, { label: string; color: string }> = {
 export const QUOTA_APPROVALS_QUERY_KEY = ['gov-quota-approvals'];
 
 const fmtPoints = (v?: number) =>
-  typeof v === 'number' ? v.toLocaleString('zh-CN', { maximumFractionDigits: 2 }) : '-';
+  typeof v === 'number'
+    ? v.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+    : '-';
 
 interface Props {
   open: boolean;
@@ -57,7 +59,11 @@ export const QuotaApprovalsDrawer: React.FC<Props> = ({
   const [note, setNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
-  const { data = [], isLoading, error } = useQuery({
+  const {
+    data = [],
+    isLoading,
+    error,
+  } = useQuery({
     queryKey: [...QUOTA_APPROVALS_QUERY_KEY, statusFilter],
     queryFn: () => listQuotaApprovals(statusFilter),
     enabled: open,
@@ -80,9 +86,13 @@ export const QuotaApprovalsDrawer: React.FC<Props> = ({
         action: target.action,
         reviewNote: note.trim(),
       });
-      message.success(target.action === 'approve' ? '已通过该额度申请' : '已驳回该额度申请');
+      message.success(
+        target.action === 'approve' ? '已通过该额度申请' : '已驳回该额度申请',
+      );
       closeReview();
-      await queryClient.invalidateQueries({ queryKey: QUOTA_APPROVALS_QUERY_KEY });
+      await queryClient.invalidateQueries({
+        queryKey: QUOTA_APPROVALS_QUERY_KEY,
+      });
       await onReviewed();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '审批操作失败');
@@ -97,7 +107,11 @@ export const QuotaApprovalsDrawer: React.FC<Props> = ({
       width: 170,
       render: (_, r) => (
         <Flex vertical gap={2}>
-          <Text strong>{r.targetNickname || r.targetUsername || `成员#${r.targetUserId ?? '-'}`}</Text>
+          <Text strong>
+            {r.targetNickname ||
+              r.targetUsername ||
+              `成员#${r.targetUserId ?? '-'}`}
+          </Text>
           <Text type="secondary" style={{ fontSize: 12 }}>
             {r.orgName || (r.orgId ? `机构#${r.orgId}` : '-')}
           </Text>
@@ -110,7 +124,11 @@ export const QuotaApprovalsDrawer: React.FC<Props> = ({
       render: (_, r) => (
         <Text style={{ fontVariantNumeric: 'tabular-nums' }}>
           {fmtPoints(r.fromPoints ?? r.oldQuotaPoints)} →{' '}
-          <b>{fmtPoints(r.toPoints ?? r.newQuotaPoints ?? r.requestedQuotaPoints)}</b>
+          <b>
+            {fmtPoints(
+              r.toPoints ?? r.newQuotaPoints ?? r.requestedQuotaPoints,
+            )}
+          </b>
         </Text>
       ),
     },
@@ -134,8 +152,15 @@ export const QuotaApprovalsDrawer: React.FC<Props> = ({
       title: '状态',
       width: 90,
       render: (_, r) => {
-        const meta = STATUS_META[r.status] || { label: r.status, color: 'default' };
-        return <Tag color={meta.color} style={{ margin: 0 }}>{meta.label}</Tag>;
+        const meta = STATUS_META[r.status] || {
+          label: r.status,
+          color: 'default',
+        };
+        return (
+          <Tag color={meta.color} style={{ margin: 0 }}>
+            {meta.label}
+          </Tag>
+        );
       },
     },
     {
@@ -224,7 +249,9 @@ export const QuotaApprovalsDrawer: React.FC<Props> = ({
           value={note}
           onChange={(e) => setNote(e.target.value)}
           placeholder={
-            target?.action === 'reject' ? '请填写驳回原因（必填）' : '审批意见（选填）'
+            target?.action === 'reject'
+              ? '请填写驳回原因（必填）'
+              : '审批意见（选填）'
           }
         />
       </Modal>

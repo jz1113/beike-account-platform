@@ -30,8 +30,8 @@ import type { ColumnsType } from 'antd/es/table';
 import dayjs, { type Dayjs } from 'dayjs';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { BrandLogo, PlatformLogo } from '@/components';
-import { downloadWithAuth } from '@/services/manage/transport';
 import { governanceApi } from '@/services/manage/governance';
+import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   ImportTemplateInfo,
   UnifiedDatabankItem,
@@ -1097,7 +1097,11 @@ const GovernanceRulesDatabankPage: React.FC = () => {
                 <Input
                   style={{ width: 255 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+                  prefix={
+                    <SearchOutlined
+                      style={{ color: 'var(--ant-color-text-secondary)' }}
+                    />
+                  }
                   placeholder={getSearchPlaceholder(activeBiz, databankKind)}
                   value={keywordInput}
                   onChange={(e) => {

@@ -9,7 +9,10 @@ const PUBLIC_PATH: string = '/manage/';
 
 export default defineConfig({
   alias: {
-    '@shell/warmWorkspaceAssets': join(__dirname, '../../creator/src/client/shared/browser/warmWorkspaceAssets.ts'),
+    '@shell/warmWorkspaceAssets': join(
+      __dirname,
+      '../../creator/src/client/shared/browser/warmWorkspaceAssets.ts',
+    ),
     '@shell': join(__dirname, '../../creator/src/shared/domain/shell'),
   },
   base: '/manage',

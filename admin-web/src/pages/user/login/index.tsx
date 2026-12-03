@@ -31,9 +31,7 @@ const UnifiedLoginRedirect: React.FC = () => {
         extra={
           <Button
             type="primary"
-            onClick={() =>
-              redirectToUnifiedLogin('/manage/')
-            }
+            onClick={() => redirectToUnifiedLogin('/manage/')}
           >
             立即前往登录
           </Button>

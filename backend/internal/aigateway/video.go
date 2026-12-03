@@ -569,6 +569,20 @@ func buildVideoSubmitPlan(
 		if req.Seed != nil && *req.Seed >= 0 {
 			body["seed"] = *req.Seed
 		}
+		if proto == "vidu" {
+			entSubmit := root + "/ent/v2/reference2video"
+			if isFirstFrameOnly {
+				entSubmit = root + "/ent/v2/img2video"
+			} else if len(imgs) == 0 {
+				entSubmit = root + "/ent/v2/text2video"
+			}
+			return videoSubmitPlan{
+				SubmitURLs: []string{entSubmit},
+				PollURLs:   []string{root + "/ent/v2/tasks/{taskId}/creations"},
+				Headers:    map[string]string{"Authorization": "Token " + strings.TrimSpace(site.APIKey)},
+				Payload:    body,
+			}, nil
+		}
 		primarySubmit := root + "/vidu/v2/reference2video"
 		if isFirstFrameOnly {
 			primarySubmit = root + "/vidu/v2/img2video"
@@ -584,6 +598,7 @@ func buildVideoSubmitPlan(
 	case "kling":
 		body := map[string]any{
 			"model":        wireModel,
+			"model_name":   wireModel,
 			"prompt":       prompt,
 			"duration":     clampInt(duration, 3, 30),
 			"aspect_ratio": ratio,
@@ -600,6 +615,21 @@ func buildVideoSubmitPlan(
 		imgs = append(imgs, cleanStringList(req.Images)...)
 		if len(imgs) > 0 {
 			body["images"] = imgs
+			body["image"] = imgs[0]
+		}
+		if proto == "kling" {
+			if len(imgs) > 0 {
+				return videoSubmitPlan{
+					SubmitURLs: []string{root + "/v1/videos/image2video"},
+					PollURLs:   []string{root + "/v1/videos/image2video/{taskId}"},
+					Payload:    body,
+				}, nil
+			}
+			return videoSubmitPlan{
+				SubmitURLs: []string{root + "/v1/videos/text2video"},
+				PollURLs:   []string{root + "/v1/videos/text2video/{taskId}"},
+				Payload:    body,
+			}, nil
 		}
 		return videoSubmitPlan{
 			SubmitURLs: []string{root + "/v2/videos/generations", root + "/v1/videos"},

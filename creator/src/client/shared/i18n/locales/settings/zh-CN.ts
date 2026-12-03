@@ -59,6 +59,10 @@ export const settings = {
     },
   },
   storage: {
+    tos: "火山引擎 TOS",
+    tosRegion: "所属地域（Region）",
+    tosEndpointPlaceholder: "如 https://tos-s3-cn-beijing.volces.com",
+    tosDomainHint: "留空时默认生成 <Bucket>.tos-<Region>.volces.com 虚拟托管外链；请确保存储桶已开启「公共读」。",
     oss: "阿里云 OSS",
     qiniu: "七牛云",
     bucketPlaceholder: "填写 Bucket 名称",

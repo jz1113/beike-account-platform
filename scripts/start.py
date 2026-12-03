@@ -13,7 +13,7 @@ import time
 import urllib.error
 import urllib.request
 
-from launcher_state import ROOT, RUNTIME, launcher_lock, record_process
+from launcher_state import ROOT, RUNTIME, launcher_lock, process_matches, record_process, repo_port_targets
 BACKEND_DIR = ROOT / "backend"
 BACKEND_BIN = BACKEND_DIR / "bin" / "novel-server"
 ADMIN_WEB_DIR = ROOT / "admin-web"
@@ -97,6 +97,27 @@ def launch_process(name: str, cmd: list, cwd: pathlib.Path, env: dict) -> int:
     return proc.pid
 
 
+def sync_existing_pid(name: str) -> None:
+    path = RUNTIME / f"{name}.pid"
+    if path.exists():
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            pid = record if type(record) is int else record["pid"]
+            started = None if type(record) is int else record.get("started")
+            if type(pid) is int and pid > 1 and process_matches(name, pid, started):
+                return
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+    for target_id, is_pgid in repo_port_targets(name):
+        if is_pgid:
+            try:
+                if os.getpgid(target_id) == target_id:
+                    record_process(name, target_id)
+                    return
+            except OSError:
+                continue
+
+
 def main() -> int:
     RUNTIME.mkdir(parents=True, exist_ok=True)
     env = build_env()
@@ -110,6 +131,7 @@ def main() -> int:
 
     # 1. 启动双域融合 Go 后端（:8080）
     if api_alive():
+        sync_existing_pid("backend")
         print("✔ 后端服务 (:8080) 已在运行，跳过重复启动")
     else:
         go_bin = shutil.which("go", path=env["PATH"])
@@ -141,6 +163,7 @@ def main() -> int:
     # 2. 启动管理中心与业务工作台前端开发服（:5174）
     npx_bin = shutil.which("npx", path=env["PATH"])
     if web_alive():
+        sync_existing_pid("frontend")
         print(f"✔ 管理中心前端 (:{FRONTEND_PORT}) 已在运行，跳过重复启动")
     else:
         if not npx_bin:
@@ -161,6 +184,7 @@ def main() -> int:
     # 3. 启动 AI 创作工作台前端开发服（:5173，经由 Vite 同源代理直连 :8080）
     creator_log = RUNTIME / "creator.log"
     if creator_alive():
+        sync_existing_pid("creator")
         print(f"✔ AI 创作工作台前端 (:{CREATOR_PORT}) 已在运行，跳过重复启动")
     else:
         if not npx_bin:

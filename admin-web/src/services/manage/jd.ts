@@ -6,18 +6,18 @@ import {
   unwrap,
 } from './transport';
 import type {
-  JdAiDraftResult,
   JdAiStatusInfo,
-  JdAiTaskResult,
   JdAutoPostResponse,
   JdBizType,
   JdCollectJobStatus,
   JdContentItem,
-  JdDirectionSlot,
+  JdContentRecipeResponse,
   JdFilteredImageEntry,
   JdFilterJobStatus,
+  JdMediaFile,
   JdMultiviewJobStatus,
   JdMultiviewPlan,
+  JdPreviewPromptResponse,
   JdQualityGrade,
   JdSkuImportCommitResponse,
   JdSkuImportPreviewResponse,
@@ -26,8 +26,11 @@ import type {
   JdSkuPoolItem,
   JdSkuPoolListResponse,
   JdSummary,
-  JdWanbangProbeResult,
-  JdWanbangStatus,
+  JdVisualAssetDeleteResponse,
+  JdVisualAssetImportResponse,
+  JdVisualAssetListResponse,
+  JdVisualAssetPurgeResponse,
+  JdVisualAssetToggleResponse,
 } from './types';
 
 function readBrowserWanbangHeaders(): Record<string, string> {
@@ -64,6 +67,19 @@ export function buildJdImageUrl(
     url.startsWith('https://')
   ) {
     const normalized = url.startsWith('//') ? `https:${url}` : url;
+    if (typeof window !== 'undefined') {
+      try {
+        const parsed = new URL(normalized, window.location.href);
+        if (
+          parsed.origin === window.location.origin &&
+          parsed.pathname.startsWith('/api/')
+        ) {
+          return normalized;
+        }
+      } catch {
+        // 忽略 URL 解析异常，继续走代理拼装
+      }
+    }
     const thumbSuffix = options?.thumb ? '&thumb=1' : '';
     return buildAuthedDownloadUrl(
       `/api/jd/proxy-image?url=${encodeURIComponent(normalized)}${thumbSuffix}`,
@@ -195,6 +211,18 @@ export const jdApi = {
         data: { publishedOnline, onlineContentId: onlineContentId || '' },
       }),
     ),
+  updateJdItemMedia: (
+    bizType: JdBizType,
+    id: number,
+    mediaFiles: JdMediaFile[],
+    coverUrl?: string,
+  ) =>
+    unwrap(
+      request<ApiRes<JdContentItem>>(`/api/jd/${bizType}/items/${id}/media`, {
+        method: 'PATCH',
+        data: { mediaFiles, coverUrl: coverUrl || '' },
+      }),
+    ),
   deleteJdItem: (bizType: JdBizType, id: number) =>
     unwrap(
       request<ApiRes<null>>(`/api/jd/${bizType}/items/${id}`, {
@@ -301,21 +329,6 @@ export const jdApi = {
         },
       ),
     ),
-  getScheduleConfig: () =>
-    unwrap(
-      request<
-        ApiRes<{ anchorDate: string; updatedBy?: string; updatedAt?: number }>
-      >('/api/jd/graphic/schedule-config'),
-    ),
-  saveScheduleConfig: (anchorDate: string) =>
-    unwrap(
-      request<
-        ApiRes<{ anchorDate: string; updatedBy?: string; updatedAt?: number }>
-      >('/api/jd/graphic/schedule-config', {
-        method: 'PUT',
-        data: { anchorDate },
-      }),
-    ),
   collectJdSku: (id: number, forceRefresh = false) =>
     unwrap(
       request<ApiRes<JdSkuPoolItem>>(`/api/jd/graphic/skus/${id}/collect`, {
@@ -323,28 +336,6 @@ export const jdApi = {
         headers: readBrowserWanbangHeaders(),
         data: { forceRefresh },
       }),
-    ),
-  manualCollectJdSku: (
-    id: number,
-    payload: {
-      collectedTitle?: string;
-      brand?: string;
-      shopName?: string;
-      price?: number;
-      productUrl?: string;
-      mainImages?: string[];
-      rawSpecText?: string;
-      props?: Record<string, string>;
-    },
-  ) =>
-    unwrap(
-      request<ApiRes<JdSkuPoolDetailResponse>>(
-        `/api/jd/graphic/skus/${id}/manual-collect`,
-        {
-          method: 'POST',
-          data: payload,
-        },
-      ),
     ),
   uploadJdSkuRefImages: (id: number, files: File[]) => {
     const fd = new FormData();
@@ -356,56 +347,8 @@ export const jdApi = {
       detail: JdSkuPoolDetailResponse;
     }>(`/api/jd/graphic/skus/${id}/reference-images`, fd);
   },
-  collectJdSkusBatch: (ids: number[], forceRefresh = false) =>
-    unwrap(
-      request<
-        ApiRes<{
-          succeeded: number;
-          failed: number;
-          failures: Array<{ id: number; skuId: string; error: string }>;
-        }>
-      >('/api/jd/graphic/skus/collect-batch', {
-        method: 'POST',
-        headers: readBrowserWanbangHeaders(),
-        data: { ids, forceRefresh },
-      }),
-    ),
   getJdCollectJob: () =>
     unwrap(request<ApiRes<JdCollectJobStatus>>('/api/jd/graphic/skus/collect-job')),
-  startJdCollectJob: (payload: {
-    ids?: number[];
-    assignDate?: string;
-    startDate?: string;
-    endDate?: string;
-    nodeKey?: string;
-    catL1?: string;
-    catL2?: string;
-    catL3?: string;
-    skillCluster?: string;
-    presetScope?: string;
-    keyword?: string;
-    onlyPending?: boolean;
-    forceRefresh?: boolean;
-    concurrency?: number;
-    maxAttempts?: number;
-    limit?: number;
-    perCategoryTarget?: number;
-    minCategoryPoolSize?: number;
-  }) =>
-    unwrap(
-      request<ApiRes<JdCollectJobStatus>>('/api/jd/graphic/skus/collect-job', {
-        method: 'POST',
-        headers: readBrowserWanbangHeaders(),
-        data: payload,
-      }),
-    ),
-  stopJdCollectJob: () =>
-    unwrap(
-      request<ApiRes<JdCollectJobStatus>>(
-        '/api/jd/graphic/skus/collect-job/stop',
-        { method: 'POST' },
-      ),
-    ),
   filterJdSkuImages: (
     id: number,
     payload?: { mode?: 'ai' | 'rule'; model?: string },
@@ -444,149 +387,15 @@ export const jdApi = {
     unwrap(
       request<ApiRes<JdFilterJobStatus>>('/api/jd/graphic/skus/filter-job'),
     ),
-  startJdFilterJob: (payload: {
-    ids?: number[];
-    assignDate?: string;
-    startDate?: string;
-    endDate?: string;
-    nodeKey?: string;
-    catL1?: string;
-    catL2?: string;
-    catL3?: string;
-    skillCluster?: string;
-    keyword?: string;
-    onlyUnfiltered?: boolean;
-    mode?: 'ai' | 'rule';
-    model?: string;
-    concurrency?: number;
-    limit?: number;
-  }) =>
-    unwrap(
-      request<ApiRes<JdFilterJobStatus>>('/api/jd/graphic/skus/filter-job', {
-        method: 'POST',
-        data: payload,
-      }),
-    ),
-  stopJdFilterJob: () =>
-    unwrap(
-      request<ApiRes<JdFilterJobStatus>>(
-        '/api/jd/graphic/skus/filter-job/stop',
-        { method: 'POST' },
-      ),
-    ),
-  shuffleJdSkuMaxCount: (payload?: {
-    ids?: number[];
-    assignDate?: string;
-    startDate?: string;
-    endDate?: string;
-    nodeKey?: string;
-    catL1?: string;
-    catL2?: string;
-    skillCluster?: string;
-    catL3?: string;
-    keyword?: string;
-    minCount?: number;
-    maxCount?: number;
-  }) =>
-    unwrap(
-      request<
-        ApiRes<{
-          updated: number;
-          distribution: Record<string, number>;
-          totalSlots: number;
-        }>
-      >('/api/jd/graphic/skus/shuffle-max-count', {
-        method: 'POST',
-        data: payload || { minCount: 1, maxCount: 5 },
-      }),
-    ),
-  getWanbangConfig: () =>
-    unwrap(request<ApiRes<JdWanbangStatus>>('/api/jd/graphic/wanbang-config')),
-  saveWanbangConfig: (apiKey: string, apiSecret: string) =>
-    unwrap(
-      request<ApiRes<JdWanbangStatus>>('/api/jd/graphic/wanbang-config', {
-        method: 'PUT',
-        data: { apiKey, apiSecret },
-      }),
-    ),
-  testWanbangConfig: (payload?: {
-    apiKey?: string;
-    apiSecret?: string;
-    skuId?: string;
-  }) =>
-    unwrap(
-      request<ApiRes<JdWanbangProbeResult>>(
-        '/api/jd/graphic/wanbang-config/test',
-        {
-          method: 'POST',
-          headers: readBrowserWanbangHeaders(),
-          data: payload || {},
-        },
-      ),
-    ),
   getJdAiStatus: () =>
     unwrap(request<ApiRes<JdAiStatusInfo>>('/api/jd/graphic/ai-status')),
-  planJdSkuDirections: (
-    id: number,
-    payload?: { skillId?: number; model?: string; customGuidance?: string },
-  ) =>
-    unwrap(
-      request<
-        ApiRes<{
-          sku: JdSkuPoolItem;
-          directions: JdDirectionSlot[];
-          model: string;
-          durationMs: number;
-        }>
-      >(`/api/jd/graphic/skus/${id}/ai-plan`, {
-        method: 'POST',
-        data: payload || {},
-      }),
-    ),
-  runJdAiAssist: (payload: {
-    mode: 'draft_copy' | 'sample_image' | 'audit_review';
-    skuPoolId?: number;
-    skuId?: string;
-    productName?: string;
-    specText?: string;
-    category?: string;
-    images?: string[];
-    slotIndex?: number;
-    directionTag?: string;
-    scenePlan?: string;
-    title?: string;
-    bodyText?: string;
-    mediaCount?: number;
-    skillId?: number;
-    model?: string;
-    imagePrompt?: string;
-    customRequest?: string;
-  }) =>
-    unwrap(
-      request<
-        ApiRes<
-          JdAiDraftResult &
-            Partial<JdAiTaskResult> & {
-              review?: string;
-            }
-        >
-      >('/api/jd/graphic/ai-assist', {
-        method: 'POST',
-        data: payload,
-      }),
-    ),
-  getJdAiTask: (taskId: string) =>
-    unwrap(
-      request<ApiRes<JdAiTaskResult>>(
-        `/api/jd/graphic/ai-tasks/${encodeURIComponent(taskId)}`,
-      ),
-    ),
   generateJdSkuMultiview: (
     id: number,
     payload?: {
       labelMode?: 'none' | 'zh';
       keepWearer?: boolean;
       reuseIfReady?: boolean;
+      forceRegeneratePrompt?: boolean;
     },
   ) =>
     unwrap(
@@ -666,6 +475,10 @@ export const jdApi = {
       autoBuildMultiview?: boolean;
       copySkillId?: number;
       aspectRatio?: string;
+      useVisualAssets?: boolean;
+      promptSkillId?: number;
+      mode?: 'single' | 'grid' | string;
+      envMode?: 'multi_angle' | 'single' | string;
     },
   ) =>
     unwrap(
@@ -673,7 +486,118 @@ export const jdApi = {
         `/api/jd/graphic/skus/${id}/generate-post`,
         {
           method: 'POST',
-          data: payload || { autoBuildMultiview: true, aspectRatio: '3:4' },
+          data: {
+            autoBuildMultiview: true,
+            aspectRatio: '3:4',
+            mode: 'single',
+            envMode: 'multi_angle',
+            ...payload,
+          },
+        },
+      ),
+    ),
+  previewJdSkuPrompt: (
+    id: number,
+    payload?: {
+      slotIndex?: number;
+      useVisualAssets?: boolean;
+      promptSkillId?: number;
+      mode?: 'single' | 'grid' | string;
+      envMode?: 'multi_angle' | 'single' | string;
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<JdPreviewPromptResponse>>(
+        `/api/jd/graphic/skus/${id}/preview-prompt`,
+        {
+          method: 'POST',
+          data: {
+            slotIndex: 1,
+            useVisualAssets: true,
+            mode: 'single',
+            envMode: 'multi_angle',
+            ...payload,
+          },
+        },
+      ),
+    ),
+  getJdContentRecipe: (contentId: number) =>
+    unwrap(
+      request<ApiRes<JdContentRecipeResponse>>(
+        `/api/jd/graphic/contents/${contentId}/recipe`,
+      ),
+    ),
+  listJdVisualAssets: (params?: {
+    kind?: string;
+    catL3?: string;
+    slot?: string;
+    shotScale?: string;
+    bodyZone?: string;
+    gender?: string;
+    ageGroup?: string;
+    envVariant?: string;
+    sceneType?: string;
+    colorBucket?: string;
+    lightingTag?: string;
+    focalLength?: string;
+    hasBackPose?: string | boolean;
+    productMode?: string;
+    enabled?: string | boolean;
+    keyword?: string;
+  }) =>
+    unwrap(
+      request<ApiRes<JdVisualAssetListResponse>>(
+        '/api/jd/graphic/visual-assets',
+        { params },
+      ),
+    ),
+  importJdVisualAssetsZip: (file: File, options?: { replaceAll?: boolean }) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (options?.replaceAll) fd.append('replaceAll', '1');
+    return postFormData<JdVisualAssetImportResponse>(
+      '/api/jd/graphic/visual-assets/import-bundle',
+      fd,
+    );
+  },
+  importJdVisualAssetsLocalDir: (
+    localDir: string,
+    options?: { replaceAll?: boolean },
+  ) =>
+    unwrap(
+      request<ApiRes<JdVisualAssetImportResponse>>(
+        '/api/jd/graphic/visual-assets/import-bundle',
+        {
+          method: 'POST',
+          data: { localDir, ...(options?.replaceAll ? { replaceAll: true } : {}) },
+        },
+      ),
+    ),
+  setJdVisualAssetEnabled: (id: number, enabled: boolean) =>
+    unwrap(
+      request<ApiRes<JdVisualAssetToggleResponse>>(
+        `/api/jd/graphic/visual-assets/${id}/enabled`,
+        {
+          method: 'PATCH',
+          data: { enabled },
+        },
+      ),
+    ),
+  deleteJdVisualAsset: (id: number) =>
+    unwrap(
+      request<ApiRes<JdVisualAssetDeleteResponse>>(
+        `/api/jd/graphic/visual-assets/${id}`,
+        {
+          method: 'DELETE',
+        },
+      ),
+    ),
+  purgeAllJdVisualAssets: () =>
+    unwrap(
+      request<ApiRes<JdVisualAssetPurgeResponse>>(
+        '/api/jd/graphic/visual-assets',
+        {
+          method: 'DELETE',
         },
       ),
     ),

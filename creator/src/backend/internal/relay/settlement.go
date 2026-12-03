@@ -169,12 +169,12 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 		}
 	}
 
-	var billingCurrency, customFX string
+	var chanProto, chanBaseURL, billingCurrency, customFX string
 	var quotaPerUSD int64
 	var costFactor float64
 	_ = db.QueryRowContext(ctx, `
-		SELECT "billingCurrency", "quotaPerUsd", "customFxRate", "costFactor" FROM "RelayChannel" WHERE "id" = ?
-	`, route.ChannelID).Scan(&billingCurrency, &quotaPerUSD, &customFX, &costFactor)
+		SELECT "protocol", "baseUrl", "billingCurrency", "quotaPerUsd", "customFxRate", "costFactor" FROM "RelayChannel" WHERE "id" = ?
+	`, route.ChannelID).Scan(&chanProto, &chanBaseURL, &billingCurrency, &quotaPerUSD, &customFX, &costFactor)
 
 	var overrideCur string
 	var overrideMicros, overrideOutMicros int64
@@ -200,26 +200,48 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 			actualUnits = 1
 		}
 	}
-	actualMicros := relaydomain.CalculateUsagePointsMicros(price, actualUnits, promptTok, compTok)
-	// 上游缺少 Token 用量时，按已知的计费用量或全额预扣结算。
-	if price.Billing == "token" && promptTok == 0 && compTok == 0 {
-		if actualUnits > 0 && price.PriceMicros > 0 {
-			actualMicros = int64(math.Round(actualUnits * float64(price.PriceMicros)))
-		} else {
-			actualMicros = reservedMicros
-		}
-	}
-
 	fx := relaydomain.ChannelFX{
 		BillingCurrency: billingCurrency,
 		QuotaPerUSD:     quotaPerUSD,
 		CustomFXRate:    relaydomain.ParseCustomFXRate(customFX),
 		CostFactor:      costFactor,
 	}
-	costCNYMicros, costSource, usedRawCost, usedRawCur := relaydomain.ComputeActualCostCNYMicrosWithOut(
-		rawCost, rawCur, fx, setting.USDToCNYRate,
-		overrideCur, overrideMicros, overrideOutMicros, price, actualUnits, promptTok, compTok,
-	)
+
+	var actualMicros, costCNYMicros int64
+	var costSource, usedRawCur string
+	var usedRawCost float64
+	if relaydomain.IsSelfHostedProtocolOrBase(chanProto, chanBaseURL) {
+		actualMicros = 0
+		costCNYMicros = 0
+		costSource = "self_hosted_free"
+		usedRawCost = 0
+		usedRawCur = "CNY"
+	} else {
+		actualMicros = relaydomain.CalculateUsagePointsMicros(price, actualUnits, promptTok, compTok)
+		// 上游缺少 Token 用量时，按已知的计费用量或全额预扣结算。
+		if price.Billing == "token" && promptTok == 0 && compTok == 0 {
+			if actualUnits > 0 && price.PriceMicros > 0 {
+				actualMicros = int64(math.Round(actualUnits * float64(price.PriceMicros)))
+			} else {
+				actualMicros = reservedMicros
+			}
+		}
+		costCNYMicros, costSource, usedRawCost, usedRawCur = relaydomain.ComputeActualCostCNYMicrosWithOut(
+			rawCost, rawCur, fx, setting.USDToCNYRate,
+			overrideCur, overrideMicros, overrideOutMicros, price, actualUnits, promptTok, compTok,
+		)
+		// 企业内部账本（ent_key_*）优先按上游实扣金额折算积分（¥1 = PointsPerYuan 积分）。
+		if strings.HasPrefix(route.KeyID, "ent_key_") && costSource == "upstream_receipt" && costCNYMicros > 0 {
+			ptsPerYuan := setting.PointsPerYuan
+			if ptsPerYuan <= 0 {
+				ptsPerYuan = relaydomain.DefaultPointsPerYuan
+			}
+			actualMicros = costCNYMicros * int64(ptsPerYuan)
+			if actualMicros <= 0 {
+				actualMicros = 1
+			}
+		}
+	}
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
@@ -277,12 +299,14 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 		return err
 	}
 
-	ledgerID, _ := auth.NewID("kdg")
-	if _, err := tx.ExecContext(ctx, `
-		INSERT INTO "KeyLedger" ("id", "keyId", "userId", "kind", "micros", "paidCents", "refId", "note", "createdAt")
-		VALUES (?, ?, ?, 'consume', ?, 0, ?, ?, ?)
-	`, ledgerID, route.KeyID, route.UserID, -chargeMicros, route.ReservationID, route.CanonicalModel, ts); err != nil {
-		return err
+	if chargeMicros > 0 {
+		ledgerID, _ := auth.NewID("kdg")
+		if _, err := tx.ExecContext(ctx, `
+			INSERT INTO "KeyLedger" ("id", "keyId", "userId", "kind", "micros", "paidCents", "refId", "note", "createdAt")
+			VALUES (?, ?, ?, 'consume', ?, 0, ?, ?, ?)
+		`, ledgerID, route.KeyID, route.UserID, -chargeMicros, route.ReservationID, route.CanonicalModel, ts); err != nil {
+			return err
+		}
 	}
 
 	// 仅记录纯数值统计（Token 与用量数），绝不写入任何 prompt、对话正文或媒体内容。

@@ -197,7 +197,9 @@ const JdWorkOrderModal: React.FC<JdWorkOrderModalProps> = ({
           },
         },
       );
-      message.success(`已派发 ${res.data?.created ?? parsed.rows.length} 条工单`);
+      message.success(
+        `已派发 ${res.data?.created ?? parsed.rows.length} 条工单`,
+      );
       resetIdemKey();
       setRawText('');
       setActiveTab('list');
@@ -228,7 +230,11 @@ const JdWorkOrderModal: React.FC<JdWorkOrderModalProps> = ({
       width: 200,
       render: (_, r) => (
         <div>
-          {r.skuId ? <Text code>{r.skuId}</Text> : <Text type="secondary">-</Text>}
+          {r.skuId ? (
+            <Text code>{r.skuId}</Text>
+          ) : (
+            <Text type="secondary">-</Text>
+          )}
           <div style={{ fontSize: 12 }}>
             {r.productUrl ? (
               <a href={r.productUrl} target="_blank" rel="noreferrer">
@@ -245,7 +251,8 @@ const JdWorkOrderModal: React.FC<JdWorkOrderModalProps> = ({
       title: '派发对象',
       key: 'org',
       width: 130,
-      render: (_, r) => (r.orgName ? r.orgName : <Text type="secondary">内部创作</Text>),
+      render: (_, r) =>
+        r.orgName ? r.orgName : <Text type="secondary">内部创作</Text>,
     },
     {
       title: '状态',
@@ -380,8 +387,11 @@ const JdWorkOrderModal: React.FC<JdWorkOrderModalProps> = ({
             已识别 <b>{parsed.rows.length}</b> 条有效工单
           </Text>
           {parsed.errors.length > 0 && (
-            <Text type="danger">{parsed.errors[0]}
-              {parsed.errors.length > 1 ? `（另有 ${parsed.errors.length - 1} 处问题）` : ''}
+            <Text type="danger">
+              {parsed.errors[0]}
+              {parsed.errors.length > 1
+                ? `（另有 ${parsed.errors.length - 1} 处问题）`
+                : ''}
             </Text>
           )}
         </Space>

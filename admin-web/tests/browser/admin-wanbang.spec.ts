@@ -1,15 +1,18 @@
 import { expect, test } from './management-fixture';
 
-test('列表中的万邦使用商品采集凭据，并可验证已保存的一组凭据', async ({ page }) => {
+test('列表中的万邦使用商品采集凭据，并可验证已保存的一组凭据', async ({
+  page,
+}) => {
   const tested: unknown[] = [];
-  await page.route('**/api/**', async route => {
+  await page.route('**/api/**', async (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/currentUser') return route.fallback();
     if (path === '/api/system/config') {
       tested.push(route.request().postDataJSON());
       return route.fulfill({ json: { success: true } });
     }
-    if (path === '/api/admin/channels') return route.fulfill({ json: { channels: [] } });
+    if (path === '/api/admin/channels')
+      return route.fulfill({ json: { channels: [] } });
     return route.fulfill({ json: { success: true, data: [] } });
   });
 
@@ -34,5 +37,11 @@ test('列表中的万邦使用商品采集凭据，并可验证已保存的一�
   await expect(secret).toHaveValue('');
   await probe.click();
   await expect(page.getByText('万邦商品采集接口连通正常')).toBeVisible();
-  expect(tested).toEqual([{ type: 'wanbang', wanbangKey: 'fixture-key', wanbangSecret: 'fixture-secret' }]);
+  expect(tested).toEqual([
+    {
+      type: 'wanbang',
+      wanbangKey: 'fixture-key',
+      wanbangSecret: 'fixture-secret',
+    },
+  ]);
 });

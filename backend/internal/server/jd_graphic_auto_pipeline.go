@@ -14,9 +14,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+	"unicode/utf8"
 
 	xdraw "golang.org/x/image/draw"
 
@@ -32,12 +36,21 @@ const (
 	jdCopyMaxHealRetry  = 2
 )
 
-type jdAutoGeneratePostReq struct {
-	SlotIndex          int    `json:"slotIndex"`
-	AutoBuildMultiview bool   `json:"autoBuildMultiview"`
-	CopySkillID        int64  `json:"copySkillId"`
-	AspectRatio        string `json:"aspectRatio"`
+type JdAutoGeneratePostReq struct {
+	SlotIndex          int           `json:"slotIndex"`
+	AutoBuildMultiview bool          `json:"autoBuildMultiview"`
+	CopySkillID        int64         `json:"copySkillId"`
+	PromptSkillID      int64         `json:"promptSkillId"`
+	UseVisualAssets    *bool         `json:"useVisualAssets"`
+	Mode               string        `json:"mode"`
+	EnvMode            string        `json:"envMode"`
+	AspectRatio        string        `json:"aspectRatio"`
+	ImageModel         string        `json:"imageModel"`
+	StrictSelfHost     bool          `json:"strictSelfHost"`
+	ImageSem           chan struct{} `json:"-"`
 }
+
+type jdAutoGeneratePostReq = JdAutoGeneratePostReq
 
 type jdLifestyleArchetype struct {
 	SlotIndex   int    `json:"slotIndex"`
@@ -79,45 +92,61 @@ type jdCopyLintReport struct {
 
 var jdOrthogonalArchetypes = [5]jdLifestyleArchetype{
 	{
-		SlotIndex:  1,
-		Code:       "Dir-1",
-		Name:       "痛点实测解救向",
-		TitleAngle: "[人群/季节痛点] + [单品核心] + [实测解决效果]",
-		CopyFocus:  "具体日常痛点切入 → 2~3个看图可见的实测支撑/防护表现 → 适用人群客观建议",
+		SlotIndex:   1,
+		Code:        "Dir-1",
+		Name:        "痛点实测解救向",
+		TitleAngle:  "[人群/季节痛点] + [单品核心] + [实测解决效果]",
+		CopyFocus:   "直接从画面场景与当日真实体感切入（禁止“XX最怕…”苦情八股） → 紧扣图中实际可见的穿戴与实测表现 → 具体尺码/头围或场景搭配收尾",
 		VisualScene: "Four candid real-world test shots solving an everyday pain point (commute rush, chilly breeze, humid weather, travel fatigue, or home clutter). Natural daylight or warm indoor practical light, realistic human-scale environment.",
 	},
 	{
-		SlotIndex:  2,
-		Code:       "Dir-2",
-		Name:       "场景氛围穿搭/陈列向",
-		TitleAngle: "[生活场景] + [单品核心] + [松弛氛围质感]",
-		CopyFocus:  "时间与生活场景代入（咖啡店/街拍/居家桌面/周末出行） → 色彩与搭配质感 → 实用贴士",
+		SlotIndex:   2,
+		Code:        "Dir-2",
+		Name:        "场景氛围穿搭/陈列向",
+		TitleAngle:  "[生活场景] + [单品核心] + [松弛氛围质感]",
+		CopyFocus:   "时间与生活场景代入（林间徒步/街拍/咖啡店/居家桌面） → 结合成图全身配色呼应与上身氛围 → 实用穿搭贴士",
 		VisualScene: "Four atmospheric lifestyle scenes in one cohesive real setting (cafe terrace, clean city streetwalk, sunlit living room, or weekend park), capturing relaxed authentic editorial photography with warm candid framing.",
 	},
 	{
-		SlotIndex:  3,
-		Code:       "Dir-3",
-		Name:       "硬核细节与材质拆解向",
-		TitleAngle: "[核心材质/工艺参数] + [单品核心] + [耐用质感体验]",
-		CopyFocus:  "挑剔细节视角 → 结合特写画面客观拆解面料克重/车线/五金/接口/纹理 → 日常打理建议",
+		SlotIndex:   3,
+		Code:        "Dir-3",
+		Name:        "硬核细节与材质拆解向",
+		TitleAngle:  "[核心材质/工艺参数] + [单品核心] + [耐用质感体验]",
+		CopyFocus:   "实物上手触感切入 → 结合特写画面客观拆解面料克重/刺绣走线/五金/接口/纹理 → 日常打理建议",
 		VisualScene: "Four authentic close-up & medium lifestyle detail shots held or worn naturally in realistic ambient light: crisp macro texture, hardware/stitching craftsmanship, ergonomic grip/drape, and real-world material sheen without studio whiteboards.",
 	},
 	{
-		SlotIndex:  4,
-		Code:       "Dir-4",
-		Name:       "一物多用与实操技巧向",
-		TitleAngle: "[多搭/实用技巧] + [单品核心] + [省心效率收益]",
-		CopyFocus:  "实用玩法引出 → 分点说明 2~3 种真实搭配或使用方式 → 新手直接抄作业的实用贴士",
+		SlotIndex:   4,
+		Code:        "Dir-4",
+		Name:        "一物多用与实操技巧向",
+		TitleAngle:  "[多搭/实用技巧] + [单品核心] + [省心效率收益]",
+		CopyFocus:   "真实搭配或使用切换引出 → 仅描述 4 张成图中实际拍出来的戴法/搭法（禁编未出镜穿法） → 实用收尾",
 		VisualScene: "Four cohesive multi-way usage lifestyle frames featuring the SAME person and coherent indoor/outdoor setting demonstrating versatile pairing, styling transitions, or practical step-by-step daily routines.",
 	},
 	{
-		SlotIndex:  5,
-		Code:       "Dir-5",
-		Name:       "选购对比与规格参考向",
-		TitleAngle: "[尺码/版本选购] + [单品核心] + [不踩坑决策建议]",
-		CopyFocus:  "购买纠结切入 → 上身比例/实物容量/核心规格客观说明 → 身高体型或场景下单参考",
+		SlotIndex:   5,
+		Code:        "Dir-5",
+		Name:        "选购对比与规格参考向",
+		TitleAngle:  "[尺码/版本选购] + [单品核心] + [不踩坑决策建议]",
+		CopyFocus:   "选购纠结切入 → 上身比例/实物容量/核心规格客观说明 → 身高体型或场景下单参考",
 		VisualScene: "Four clear, honest everyday buyer-reference shots showing true-to-life scale, full-body or tabletop proportions, real pocket/capacity usage, and front/three-quarter fit angles in consistent daylight.",
 	},
+}
+
+func isJdBulletStyleCategory(sku model.JdSkuPoolItem, slotIndex int) bool {
+	if slotIndex == 5 {
+		return true
+	}
+	joined := strings.Join([]string{sku.CatL1, sku.CatL2, sku.CatL3, sku.SkuName, sku.CollectedTitle}, " ")
+	for _, kw := range []string{
+		"数码", "手机", "电脑", "办公", "外设", "摄影", "家电", "电器",
+		"户外照明", "头灯", "手电", "露营灯", "工具", "五金", "菜谱", "生鲜", "粮油", "积木", "汽车",
+	} {
+		if strings.Contains(joined, kw) {
+			return true
+		}
+	}
+	return false
 }
 
 func resolveJdArchetypeBySlot(slotIndex int) jdLifestyleArchetype {
@@ -144,20 +173,20 @@ func compileJdFourGridPostPrompt(sku model.JdSkuPoolItem, mv model.JdSkuMultivie
 	}
 
 	return fmt.Sprintf(
-		"Use ONLY the attached 16:9 white-background product multiview reference sheet as the sole source of physical truth for product [%s] (color, silhouette, trim, hardware, fabric/surface texture, and verified structure: %s).\n\n"+
-			"TASK: Generate ONE single 3:4 vertical portrait-aspect 2x2 four-panel photo collage containing 4 seamless, edge-to-edge real-life lifestyle photographs arranged in 2 rows x 2 columns.\n\n"+
-			"DIRECTION ARCHETYPE (Slot %d - %s): %s\n\n"+
-			"STRICT VISUAL & ANTI-CONTAMINATION LOCKS:\n"+
-			"1. ANTI-EXHIBITION-BOARD CONTAMINATION: STRICTLY FORBIDDEN to copy, echo, or leave ANY white studio board layout, white grid card borders, text titles, macro inset frames, or pure #FFFFFF product-sheet aesthetic from the reference image! Every single panel must be a full-bleed, real-world lifestyle photograph.\n"+
-			"2. SEAMLESS 2x2 GRID & SAME-PERSON / SAME-SCENE LOCK: Arrange the 4 photos tightly as a clean 2x2 grid with ZERO white gaps, ZERO black frames, ZERO outer borders, ZERO dividing lines, ZERO text, ZERO watermarks, and ZERO UI badges. Maintain strict visual continuity across all 4 panels: same subject identity (same face, hair, body build, and coordinating outfit when a person appears), consistent natural daylight/ambient lighting, coherent realistic environment, and 100%% identical product design & color.\n"+
-			"3. %s\n"+
-			"4. PHOTOGRAPHIC REALISM: Shot on 35mm/50mm prime lens, natural skin and material texture, candid authentic JD seeding lifestyle tone.",
+		"【参考图定序】\n"+
+			"- @图1：16:9 白底商品多视图锚点（【%s】唯一实物外观、配色、材质与结构真值，摘要：%s）\n\n"+
+			"【商品解包与防展板污染】\n"+
+			"- 严禁把 @图1 的白底展板边框、网格线、微距框或说明文字带入成片！四格均为全画幅真实生活实拍。\n"+
+			"- %s\n\n"+
+			"【2×2 无缝四宫格实拍任务】\n"+
+			"- 方向（Slot %d · %s）：%s\n"+
+			"- 生成一张 3:4 竖构图 2×2 四宫格实拍种草组图，四格零白边、零黑框、零分割线、零文字与水印；同主体同景同光影自然连拍，35mm/50mm 自然胶片质感。",
 		itemName,
 		strings.TrimSpace(mv.Summary),
+		backRule,
 		arch.SlotIndex,
 		arch.Name,
 		arch.VisualScene,
-		backRule,
 	)
 }
 
@@ -459,6 +488,25 @@ func splitJdFourGridTo3x4Panels(src image.Image) ([4][]byte, error) {
 	return out, nil
 }
 
+// resizeAndCropSingleImageTo3x4JPEG 将单镜头 3:4 成图居中无畸变裁切并等比缩放为 1440×1920 JPEG 字节流。
+func resizeAndCropSingleImageTo3x4JPEG(src image.Image) ([]byte, error) {
+	if src == nil {
+		return nil, errors.New("单镜头生图结果为空")
+	}
+	sb := src.Bounds()
+	if sb.Dx() < 16 || sb.Dy() < 16 {
+		return nil, fmt.Errorf("单镜头生图尺寸过小（%dx%d）", sb.Dx(), sb.Dy())
+	}
+	cropRect := cropToExact3x4Aspect(sb)
+	dst := image.NewRGBA(image.Rect(0, 0, jdPanelTargetWidth, jdPanelTargetHeight))
+	xdraw.CatmullRom.Scale(dst, dst.Bounds(), src, cropRect, xdraw.Over, nil)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, dst, &jpeg.Options{Quality: jdPanelJPEGQuality}); err != nil {
+		return nil, fmt.Errorf("编码 3:4 JPEG 失败：%w", err)
+	}
+	return buf.Bytes(), nil
+}
+
 func (s *Server) pickJdPostImageModel(configured string) string {
 	catalog, _ := s.store.ListAiModels()
 	sites, _ := s.store.ListAiProviderSites(true)
@@ -489,6 +537,71 @@ func (s *Server) pickJdPostImageModel(configured string) string {
 		return c
 	}
 	return defaultJdMultiviewModel
+}
+
+func (s *Server) findLiveSelfHostMiniMaxSite(ctx context.Context) (*model.AiProviderSite, string) {
+	sites, err := s.store.ListAiProviderSites(true)
+	if err != nil {
+		return nil, "查询站点列表失败"
+	}
+	var lastMsg string
+	for _, site := range sites {
+		if !aigateway.IsMiniMaxH3SelfHostSite(site) {
+			continue
+		}
+		probeCtx, cancel := context.WithTimeout(ctx, 2500*time.Millisecond)
+		st, msg, _ := aigateway.ProbeMiniMaxH3Site(probeCtx, site.BaseURL, site.APIKey)
+		cancel()
+		if st == "ok" {
+			picked := site
+			return &picked, msg
+		}
+		lastMsg = fmt.Sprintf("[%s] %s", site.Name, msg)
+	}
+	if lastMsg == "" {
+		lastMsg = "未启用任何自建 MiniMax-H3-Image 站点"
+	}
+	return nil, lastMsg
+}
+
+// PlanJdPostSKUs 按类目配额规划待产出首篇/下一篇种草图文的 SKU 列表（供 Batch CLI 与自动化运维复用）。
+func (s *Server) PlanJdPostSKUs(categoryLevel string, perCategoryLimit int, onlyMultiviewReady bool) ([]model.JdSkuPoolItem, error) {
+	list, err := s.store.ListJdSkuPoolFiltered(0, "", "", "", "", "", "", "", "", "", "collected", "", 0)
+	if err != nil {
+		return nil, err
+	}
+	level := normalizeJdMultiviewCategoryLevel(categoryLevel)
+	limit := perCategoryLimit
+	if limit <= 0 {
+		limit = 2
+	}
+	buckets := make(map[string][]model.JdSkuPoolItem)
+	keys := make([]string, 0)
+	for _, it := range list {
+		if onlyMultiviewReady && !isJdSkuMultiviewReady(it) {
+			continue
+		}
+		if it.ProducedCount > 0 || len(it.Items) > 0 {
+			continue
+		}
+		key := resolveJdMultiviewCategoryBucket(it, level)
+		if _, ok := buckets[key]; !ok {
+			keys = append(keys, key)
+		}
+		buckets[key] = append(buckets[key], it)
+	}
+	sort.Strings(keys)
+	targets := make([]model.JdSkuPoolItem, 0, len(keys)*limit)
+	for _, key := range keys {
+		items := buckets[key]
+		sort.SliceStable(items, func(i, j int) bool {
+			return items[i].ID < items[j].ID
+		})
+		for i := 0; i < len(items) && i < limit; i++ {
+			targets = append(targets, items[i])
+		}
+	}
+	return targets, nil
 }
 
 func (s *Server) decodeImageFromGatewayURL(ctx context.Context, skuPoolID int64, rawURL string) (image.Image, error) {
@@ -602,6 +715,223 @@ func buildJdSkuStructuredAnchor(sku model.JdSkuPoolItem, factText string) map[st
 	}
 }
 
+var (
+	reJdBulletPrefix  = regexp.MustCompile(`^[·•▪▸・∙]\s*(.+)$`)
+	reJdMultiNewline  = regexp.MustCompile(`\n{3,}`)
+	reJdHorizSpaces   = regexp.MustCompile(`[ \t]+`)
+	reJdFullWidthPads = regexp.MustCompile(`[ \t]*([，。！？；：、｜（）])[ \t]*`)
+)
+
+func isJdBulletSymbol(r rune) bool {
+	return r == '·' || r == '•' || r == '▪' || r == '▸' || r == '\u30fb' || r == '\u2219'
+}
+
+func isJdWordRune(r rune) bool {
+	return (r >= 0x4e00 && r <= 0x9fff) || (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') || (r >= '0' && r <= '9')
+}
+
+func isJdSentenceEnd(r rune) bool {
+	return r == '。' || r == '！' || r == '？'
+}
+
+func finalizeJdSegmentEnding(segment string, allowAddPeriod bool) string {
+	s := strings.TrimRight(segment, " \t")
+	if s == "" {
+		return ""
+	}
+	last, size := utf8.DecodeLastRuneInString(s)
+	if isJdSentenceEnd(last) {
+		return s
+	}
+	if last == '，' || last == '、' || last == '；' {
+		return s[:len(s)-size] + "。"
+	}
+	if allowAddPeriod && (isJdWordRune(last) || last == '）' || last == ')') {
+		return s + "。"
+	}
+	return s
+}
+
+func splitJdSentences(text string) []string {
+	var out []string
+	var buf strings.Builder
+	runes := []rune(text)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		buf.WriteRune(r)
+		if isJdSentenceEnd(r) {
+			for i+1 < len(runes) && isJdSentenceEnd(runes[i+1]) {
+				i++
+				buf.WriteRune(runes[i])
+			}
+			s := strings.TrimSpace(buf.String())
+			if s != "" {
+				out = append(out, s)
+			}
+			buf.Reset()
+		}
+	}
+	if rest := strings.TrimSpace(buf.String()); rest != "" {
+		out = append(out, rest)
+	}
+	return out
+}
+
+// normalizeJdSeedBodyParagraphs 将单行、粘连分点或含多余空格的种草正文归一化为「痛点导入 + 独立分点 + 场景/尺码收尾」多段换行文本。
+func normalizeJdSeedBodyParagraphs(raw string) string {
+	normalized := strings.ReplaceAll(strings.ReplaceAll(raw, "\r\n", "\n"), "\r", "\n")
+	normalized = reJdHorizSpaces.ReplaceAllString(normalized, " ")
+	normalized = reJdFullWidthPads.ReplaceAllString(normalized, "$1")
+	normalized = strings.TrimSpace(normalized)
+	if normalized == "" {
+		return ""
+	}
+
+	allowAddPeriod := utf8.RuneCountInString(normalized) <= 245
+
+	// 1. 识别分点符号：
+	//    (a) 任意位置「· 2~20字标签｜/|(」直接断行，且前句缺少句末标点时自动补句号；
+	//    (b) 句末标点后紧跟「· 2~20字标签：」；
+	//    (c) 空白分隔型「 · 3字以上内容」；不误拆词中圆点（如「阿迪达斯·三叶草」）。
+	runes := []rune(normalized)
+	var b strings.Builder
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if isJdBulletSymbol(r) {
+			prevIsBoundary := i == 0 || runes[i-1] == '\n' || runes[i-1] == ' ' || runes[i-1] == '\t' ||
+				runes[i-1] == '。' || runes[i-1] == '！' || runes[i-1] == '？' || runes[i-1] == '；'
+			j := i + 1
+			for j < len(runes) && (runes[j] == ' ' || runes[j] == '\t') {
+				j++
+			}
+			hasPipeLabel := false
+			hasColonLabel := false
+			labelLen := 0
+			for k := j; k < len(runes) && labelLen <= 20; k++ {
+				rk := runes[k]
+				if rk == '\n' || isJdBulletSymbol(rk) || rk == '，' || isJdSentenceEnd(rk) || rk == '；' {
+					break
+				}
+				if rk == '｜' || rk == '|' {
+					if labelLen >= 2 {
+						hasPipeLabel = true
+					}
+					break
+				}
+				if rk == '：' || rk == ':' {
+					if labelLen >= 2 {
+						hasColonLabel = true
+					}
+					break
+				}
+				labelLen++
+			}
+
+			spacedBullet := i > 0 && (runes[i-1] == ' ' || runes[i-1] == '\t') &&
+				i+1 < len(runes) && (runes[i+1] == ' ' || runes[i+1] == '\t') &&
+				j+2 < len(runes) && isJdWordRune(runes[j]) && isJdWordRune(runes[j+1]) && isJdWordRune(runes[j+2])
+
+			if hasPipeLabel || (prevIsBoundary && hasColonLabel) || spacedBullet {
+				cur := strings.TrimRight(b.String(), " \t")
+				b.Reset()
+				if cur != "" {
+					if !strings.HasSuffix(cur, "\n") {
+						cur = finalizeJdSegmentEnding(cur, allowAddPeriod)
+						b.WriteString(cur)
+						b.WriteByte('\n')
+					} else {
+						b.WriteString(cur)
+					}
+				}
+				b.WriteString("· ")
+				i = j - 1
+				continue
+			}
+		}
+		b.WriteRune(r)
+	}
+
+	rawLines := strings.Split(b.String(), "\n")
+	cleanedRaw := make([]string, 0, len(rawLines))
+	for _, ln := range rawLines {
+		t := strings.TrimSpace(ln)
+		if t != "" {
+			cleanedRaw = append(cleanedRaw, t)
+		}
+	}
+
+	lines := make([]string, 0, len(cleanedRaw)+2)
+	for i, ln := range cleanedRaw {
+		m := reJdBulletPrefix.FindStringSubmatch(ln)
+		if len(m) == 0 {
+			lines = append(lines, ln)
+			continue
+		}
+		cleanBullet := "· " + strings.TrimSpace(m[1])
+		isLastOrFollowedByPara := i == len(cleanedRaw)-1 || !reJdBulletPrefix.MatchString(cleanedRaw[i+1])
+		if isLastOrFollowedByPara && strings.ContainsAny(cleanBullet, "｜|：:") {
+			splitIdx := -1
+			for idx, cr := range cleanBullet {
+				if isJdSentenceEnd(cr) {
+					splitIdx = idx + utf8.RuneLen(cr)
+					break
+				}
+			}
+			if splitIdx > 0 && splitIdx < len(cleanBullet) {
+				headPart := strings.TrimSpace(cleanBullet[:splitIdx])
+				tailPart := strings.TrimSpace(cleanBullet[splitIdx:])
+				if utf8.RuneCountInString(tailPart) >= 8 && !strings.ContainsAny(tailPart, "｜|") {
+					lines = append(lines, headPart, tailPart)
+					continue
+				}
+			}
+		}
+		lines = append(lines, cleanBullet)
+	}
+
+	hasBullets := false
+	for _, ln := range lines {
+		if reJdBulletPrefix.MatchString(ln) {
+			hasBullets = true
+			break
+		}
+	}
+	if len(lines) == 1 && !hasBullets {
+		sentences := splitJdSentences(lines[0])
+		if len(sentences) >= 3 {
+			switch len(sentences) {
+			case 3:
+				return strings.Join(sentences, "\n\n")
+			case 4:
+				return strings.Join([]string{sentences[0], sentences[1] + sentences[2], sentences[3]}, "\n\n")
+			default:
+				return strings.Join([]string{
+					sentences[0] + sentences[1],
+					strings.Join(sentences[2:len(sentences)-1], ""),
+					sentences[len(sentences)-1],
+				}, "\n\n")
+			}
+		}
+	}
+
+	var out strings.Builder
+	for i, cur := range lines {
+		if i > 0 {
+			prevIsBullet := reJdBulletPrefix.MatchString(lines[i-1])
+			curIsBullet := reJdBulletPrefix.MatchString(cur)
+			if prevIsBullet && curIsBullet {
+				out.WriteByte('\n')
+			} else {
+				out.WriteString("\n\n")
+			}
+		}
+		out.WriteString(cur)
+	}
+
+	res := reJdMultiNewline.ReplaceAllString(out.String(), "\n\n")
+	return strings.TrimSpace(res)
+}
+
 func (s *Server) generateAndHealJdSeedCopy(
 	ctx context.Context,
 	sku model.JdSkuPoolItem,
@@ -611,7 +941,7 @@ func (s *Server) generateAndHealJdSeedCopy(
 	copywritingModel string,
 	copySkillID int64,
 	actorName string,
-) (*jdCopyDraftOutput, *jdCopyLintReport, error) {
+) (*jdCopyDraftOutput, *jdCopyLintReport, string, error) {
 	var skillPrompt string
 	var copySkill *model.CenterSkill
 	if copySkillID > 0 {
@@ -627,7 +957,7 @@ func (s *Server) generateAndHealJdSeedCopy(
 			jdSeedCopywritingFallbackMarkdown,
 		)
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, "", err
 		}
 		skillPrompt = p
 		copySkill = sk
@@ -648,18 +978,25 @@ func (s *Server) generateAndHealJdSeedCopy(
 		backConstraint = "【铁律：has_back=false】当前商品无背面实证，且 4 张成图不含背面视图；全篇标题、正文与花字严禁出现任何后背印花、背面图案、后贴袋或背部剪裁描写！"
 	}
 
-	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在是京东官方高转化种草图文主笔。请严格看清传入的 4 张 3:4 实拍成图与《商品事实锚点》，输出纯 JSON，不要任何 Markdown 代码块以外的解释文字。"
+	bodyStructureRule := "3. `body_text`：80～250 字（推荐 110～175 字），全角中文标点，**必须写成 2～3 个自然口语短段落**（段落之间以 `\\n\\n` 空行分隔），把材质、穿搭配色与实穿体感自然揉进句子；**严禁使用「· 小标题｜」说明书式分点**，严禁连续 9 字照抄商详原文。\n"
+	if isJdBulletStyleCategory(sku, arch.SlotIndex) {
+		bodyStructureRule = "3. `body_text`：80～250 字（推荐 110～190 字），全角中文标点，首段场景/需求切入后空一行（`\\n\\n`），中间可使用 2～3 条精炼的「· 关键点｜具体实测与核实参数」分点（单条一行，`\\n` 分隔），末段选型或使用贴士空一行（`\\n\\n`）收尾，严禁连续 9 字照抄商详原文。\n"
+	}
+
+	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在是京东真实素人穿搭/实测笔记作者（非电商客服）。请严格看清传入的 4 张 3:4 实拍成图与《商品事实锚点》，只写 4 张成图中真实拍出的穿着形态与细节，若图未拍出“当围脖/一帽三戴变形”，严禁写入文案。输出纯 JSON，不要任何 Markdown 代码块以外的解释文字。"
 	baseUserPrompt := fmt.Sprintf(
 		"请对照上传的 4 张 3:4 成图（顺序为 01～04）与以下《商品事实锚点》，按分配好的第 %d 槽位创作方向撰写 1 篇京东种草图文。\n\n"+
 			"【创作方向（Slot %d）】%s（%s）\n"+
 			"- 标题公式：%s\n"+
 			"- 正文重点：%s\n"+
-			"- %s\n\n"+
+			"- %s\n"+
+			"- 【看图说话防脑补锁（一票否决）】：只写 4 张成图中真实拍出的穿着形态与细节，若图未拍出“当围脖/一帽三戴变形”（或两穿、拆胆等变形穿法），严禁写入文案！局部未露主品的图（如仅拍鞋脚）仅作氛围呼应。\n"+
+			"- 【反套路去营销腔】：严禁“XX最怕/最烦…”苦情八股开头，严禁“XX都能用/随便搭都好看/套上就走”空话结尾，严禁使用“姐妹/宝子/轻到没存在感/行头瞬间/氛围感拉满/XX神器”等软文词。\n\n"+
 			"%s\n\n"+
 			"【输出格式铁律】\n"+
 			"1. `title`：12～20 字（黄金 13～18 字），严禁空格断句、严禁半角标点及句尾句号。\n"+
 			"2. `alt_titles`：提供 2 个备选标题，风格正交不重复。\n"+
-			"3. `body_text`：80～250 字（推荐 110～210 字），全角中文标点，去 AI 味活人感三段式，严禁连续 9 字照抄商详原文。\n"+
+			"%s"+
 			"4. `overlay_headline`：6～12 字封面主花字；`overlay_tags`：2～3 个 2～5 字短标签。\n\n"+
 			"请严格只输出如下 JSON 对象：\n"+
 			`{"title":"","alt_titles":["",""],"body_text":"","overlay_headline":"","overlay_tags":["",""]}`,
@@ -671,6 +1008,7 @@ func (s *Server) generateAndHealJdSeedCopy(
 		arch.CopyFocus,
 		backConstraint,
 		factText,
+		bodyStructureRule,
 	)
 
 	lintScript := s.findJdCopyLintScriptPath(copySkill)
@@ -691,22 +1029,22 @@ func (s *Server) generateAndHealJdSeedCopy(
 			CreatedBy:    actorName,
 		})
 		if err != nil {
-			return nil, nil, err
+			return nil, nil, baseUserPrompt, err
 		}
 		jsonStr := extractJSONBlock(resp.Content)
 		if jsonStr == "" || json.Unmarshal([]byte(jsonStr), &draft) != nil {
 			if attempt == jdCopyMaxHealRetry {
-				return nil, nil, errors.New("文案模型未返回合法 JSON 稿件")
+				return nil, nil, baseUserPrompt, errors.New("文案模型未返回合法 JSON 稿件")
 			}
 			currentPrompt = baseUserPrompt + "\n\n【格式纠偏】上一次输出未能解析为合法 JSON，请严格仅输出合法 JSON 对象。"
 			continue
 		}
 
 		draft.Title = strings.TrimSpace(draft.Title)
-		draft.BodyText = strings.TrimSpace(draft.BodyText)
+		draft.BodyText = normalizeJdSeedBodyParagraphs(draft.BodyText)
 		if draft.Title == "" || draft.BodyText == "" {
 			if attempt == jdCopyMaxHealRetry {
-				return nil, nil, errors.New("生成的种草标题或正文为空")
+				return nil, nil, baseUserPrompt, errors.New("生成的种草标题或正文为空")
 			}
 			currentPrompt = baseUserPrompt + "\n\n【完整性纠偏】title 与 body_text 均不能为空，请重新输出完整 JSON。"
 			continue
@@ -756,7 +1094,7 @@ func (s *Server) generateAndHealJdSeedCopy(
 		}
 	}
 
-	return &draft, lastReport, nil
+	return &draft, lastReport, baseUserPrompt, nil
 }
 
 // POST /api/jd/graphic/skus/{id}/generate-post
@@ -766,7 +1104,7 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
 		return
 	}
-	var req jdAutoGeneratePostReq
+	var req JdAutoGeneratePostReq
 	_ = decodeJSON(r, &req)
 
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
@@ -775,15 +1113,31 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
-	if isSupplier && sku.OrgID != orgID {
-		writeErr(w, http.StatusForbidden, "无权操作其他机构的 SKU")
+	res, status, gErr := s.GenerateOneJdSkuPost(r.Context(), *sku, req, uid, orgID, orgName, actorName, extractClientIP(r), isSupplier)
+	if gErr != nil {
+		writeErr(w, status, gErr.Error())
 		return
+	}
+	writeOK(w, res)
+}
+
+// GenerateOneJdSkuPost 执行单条 SKU 种草图文的完整闭环（多视图锚点 + 三图/器物资产融合 + 4K去缝切图 + 文案机检自愈落库）。
+func (s *Server) GenerateOneJdSkuPost(
+	ctx context.Context,
+	sku model.JdSkuPoolItem,
+	req JdAutoGeneratePostReq,
+	uid, orgID int64,
+	orgName, actorName, clientIP string,
+	isSupplier bool,
+) (map[string]any, int, error) {
+	id := sku.ID
+	if isSupplier && sku.OrgID != orgID {
+		return nil, http.StatusForbidden, errors.New("无权操作其他机构的 SKU")
 	}
 
 	resolved := s.resolveJdGraphicAiConfig()
 	if resolved.HasRecord && !resolved.AiEnabled {
-		writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
-		return
+		return nil, http.StatusForbidden, errors.New("京东图文项目尚未开启 AI 效能服务")
 	}
 
 	queryOrg := int64(0)
@@ -792,14 +1146,12 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 	}
 	preDetail, err := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
 	if err != nil || preDetail == nil || preDetail.Item == nil {
-		writeErr(w, http.StatusInternalServerError, "读取 SKU 现有稿件明细失败")
-		return
+		return nil, http.StatusInternalServerError, errors.New("读取 SKU 现有稿件明细失败")
 	}
 
 	maxCount := store.ClampJdMaxCount(sku.MaxCount)
 	if len(preDetail.Item.Items) >= maxCount {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("该 SKU 已达最大可制作篇数上限（%d 篇），请勿重复生成", maxCount))
-		return
+		return nil, http.StatusBadRequest, fmt.Errorf("该 SKU 已达最大可制作篇数上限（%d 篇），请勿重复生成", maxCount)
 	}
 
 	slotIndex := req.SlotIndex
@@ -821,36 +1173,31 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	if slotIndex > maxCount {
-		writeErr(w, http.StatusBadRequest, fmt.Sprintf("指定槽位（%d）超出该 SKU 最大制作上限（%d 篇）", slotIndex, maxCount))
-		return
+		return nil, http.StatusBadRequest, fmt.Errorf("指定槽位（%d）超出该 SKU 最大制作上限（%d 篇）", slotIndex, maxCount)
 	}
 
-	clientIP := extractClientIP(r)
 	var mv model.JdSkuMultiview
-	if isJdSkuMultiviewReady(*sku) {
+	if isJdSkuMultiviewReady(sku) {
 		mv = *sku.Multiview
 	} else {
 		if !req.AutoBuildMultiview {
-			writeErr(w, http.StatusBadRequest, "当前 SKU 尚未生成 16:9 多视图档案板，请先生成多视图或启用 autoBuildMultiview")
-			return
+			return nil, http.StatusBadRequest, errors.New("当前 SKU 尚未生成 16:9 多视图档案板，请先生成多视图或启用 autoBuildMultiview")
 		}
-		built, mvErr := s.GenerateOneJdSkuMultiview(r.Context(), *sku, jdMultiviewGenerateReq{
+		built, mvErr := s.GenerateOneJdSkuMultiview(ctx, sku, jdMultiviewGenerateReq{
 			LabelMode:    "none",
 			ReuseIfReady: true,
 		}, actorName, clientIP)
 		if mvErr != nil {
-			writeErr(w, aiInvokeErrorStatus(mvErr), "自动补全 16:9 多视图失败："+mvErr.Error())
-			return
+			return nil, aiInvokeErrorStatus(mvErr), errors.New("自动补全 16:9 多视图失败：" + mvErr.Error())
 		}
 		mv = *built
 		sku.Multiview = built
 	}
 
-	// 1. 严格仅取 sku.Multiview.URL 作为唯一参考输入
-	mvRaw, _, err := s.loadJdCandidateImage(r.Context(), sku.ID, mv.URL)
+	// 1. 严格仅取 sku.Multiview.URL 作为物理事实锚点
+	mvRaw, _, err := s.loadJdCandidateImage(ctx, sku.ID, mv.URL)
 	if err != nil || len(mvRaw) == 0 {
-		writeErr(w, http.StatusBadRequest, "无法读取 16:9 多视图档案板文件，请重新生成多视图后再试")
-		return
+		return nil, http.StatusBadRequest, errors.New("无法读取 16:9 多视图档案板文件，请重新生成多视图后再试")
 	}
 	mvMime := http.DetectContentType(mvRaw)
 	if !strings.HasPrefix(mvMime, "image/") {
@@ -858,55 +1205,338 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 	}
 	mvRef := "data:" + mvMime + ";base64," + base64.StdEncoding.EncodeToString(mvRaw)
 
-	// 2. 提交 3:4 4K 2×2 四宫格同人同景绘图
+	// 2. 通过「图文Prompt编排」Skill + 系统视觉资产库快照构建单镜头/四宫格输入（默认 single 模式）
+	useVisualAssets := true
+	if req.UseVisualAssets != nil {
+		useVisualAssets = *req.UseVisualAssets
+	}
+	runMode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if runMode != "grid" {
+		runMode = "single"
+	}
+	orchResult := s.orchestrateJdPostWithSkill(ctx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, req.PromptSkillID, runMode, req.EnvMode, false)
+	if orchResult.Skipped {
+		reason := firstNonEmptySkillText(orchResult.SkipReason, "当前视觉资产库暂无匹配场景或资产，已跳过生图")
+		s.store.RecordBizLog(
+			"jd_graphic",
+			orgID,
+			orgName,
+			uid,
+			actorName,
+			"智能跳过种草成篇",
+			sku.SkuName,
+			fmt.Sprintf("SKU=%s · 槽位=%d · SKIPPED: %s", sku.SkuID, slotIndex, reason),
+		)
+		return map[string]any{
+			"status":               "SKIPPED",
+			"skipped":              true,
+			"skipReason":           reason,
+			"skip_reason":          reason,
+			"skuId":                sku.ID,
+			"sku_id":               sku.ID,
+			"skuCode":              sku.SkuID,
+			"slotIndex":            slotIndex,
+			"mode":                 runMode,
+			"envMode":              orchResult.EnvMode,
+			"env_mode":             orchResult.EnvMode,
+			"bodyZone":             orchResult.BodyZone,
+			"body_zone":            orchResult.BodyZone,
+			"multimodalUsed":       orchResult.MultimodalUsed,
+			"multimodal_used":      orchResult.MultimodalUsed,
+			"promptGenModel":       orchResult.PromptGenModel,
+			"prompt_gen_model":     orchResult.PromptGenModel,
+			"productVisualFacts":   orchResult.ProductVisualFacts,
+			"product_visual_facts": orchResult.ProductVisualFacts,
+			"envVisualFacts":       orchResult.EnvVisualFacts,
+			"env_visual_facts":     orchResult.EnvVisualFacts,
+			"garmentProfile":       orchResult.GarmentProfile,
+			"garment_profile":      orchResult.GarmentProfile,
+		}, http.StatusOK, nil
+	}
+	fusion := orchResult.Input
 	aspect := strings.TrimSpace(req.AspectRatio)
 	if aspect == "" {
 		aspect = "3:4"
 	}
-	gridPrompt := compileJdFourGridPostPrompt(*sku, mv, slotIndex)
-	imageModel := s.pickJdPostImageModel(resolved.ImageModel)
+
+	// 3. 解析绘图模型与自建 MiniMax 防穿透防误扣费门禁
+	wantModel := strings.TrimSpace(req.ImageModel)
+	if wantModel == "" {
+		wantModel = strings.TrimSpace(resolved.ImageModel)
+	}
+	var targetSiteID int64
+	var minGenArea *int
+	imageModel := ""
+
+	if req.StrictSelfHost || strings.EqualFold(wantModel, "minimax-h3-image") {
+		selfSite, probeMsg := s.findLiveSelfHostMiniMaxSite(ctx)
+		if selfSite != nil {
+			imageModel = "minimax-h3-image"
+			targetSiteID = selfSite.ID
+			area := 1024
+			minGenArea = &area
+		} else if req.StrictSelfHost {
+			return nil, http.StatusServiceUnavailable, fmt.Errorf("已锁定仅自建 MiniMax-H3-Image（strictSelfHost=true），当前隧道未连通：%s", probeMsg)
+		} else {
+			imageModel = s.pickJdPostImageModel("gpt-image-2.6-sunburst")
+		}
+	} else if wantModel == "" || wantModel == "auto" {
+		if selfSite, _ := s.findLiveSelfHostMiniMaxSite(ctx); selfSite != nil {
+			imageModel = "minimax-h3-image"
+			targetSiteID = selfSite.ID
+			area := 1024
+			minGenArea = &area
+		} else {
+			imageModel = s.pickJdPostImageModel(resolved.ImageModel)
+		}
+	} else {
+		imageModel = s.pickJdPostImageModel(wantModel)
+	}
+
 	qualityParam := "high"
 	if aigateway.IsGptImageModel(imageModel) {
-		qualityParam = "max"
+		lowImgModel := strings.ToLower(imageModel)
+		if strings.Contains(lowImgModel, "2.5") || strings.Contains(lowImgModel, "2.6") {
+			qualityParam = "max"
+		}
 	} else if strings.TrimSpace(resolved.ImageQuality) != "" {
 		qualityParam = resolved.ImageQuality
 	}
 
-	task, err := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
-		Model:       imageModel,
-		Prompt:      gridPrompt,
-		AspectRatio: aspect,
-		Resolution:  "4K",
-		Quality:     qualityParam,
-		Refs:        []string{mvRef},
-		ScopeType:   "project",
-		ProjectKey:  "jd_graphic",
-		DisablePE:   true,
-		CreatedBy:   actorName,
-		ClientIP:    clientIP,
-	})
-	if err != nil {
-		writeErr(w, aiInvokeErrorStatus(err), "提交四宫格生图失败："+err.Error())
-		return
+	var panels [4][]byte
+	var taskIDs [4]string
+	var primaryTaskID string
+
+	acquireSem := func() bool {
+		if req.ImageSem == nil {
+			return true
+		}
+		select {
+		case req.ImageSem <- struct{}{}:
+			return true
+		case <-ctx.Done():
+			return false
+		}
+	}
+	releaseSem := func() {
+		if req.ImageSem != nil {
+			<-req.ImageSem
+		}
 	}
 
-	doneTask, err := s.pollAiTaskUntilTerminal(r.Context(), task, 4*time.Minute)
-	if err != nil {
-		writeErr(w, aiInvokeErrorStatus(err), "四宫格生图轮询失败："+err.Error())
-		return
-	}
+	if runMode == "single" {
+		shots := orchResult.ShotsPlan
+		if len(shots) < 4 {
+			fbPlans, _ := compileJdSingleShotFallbackPrompts(sku, mv, slotIndex, orchResult.BodyZone)
+			for len(shots) < 4 {
+				shots = append(shots, fbPlans[len(shots)])
+			}
+		}
+		shots = shots[:4]
 
-	gridImg, err := s.decodeImageFromGatewayURL(r.Context(), sku.ID, doneTask.ResultURLs[0])
-	if err != nil {
-		writeErr(w, http.StatusBadGateway, "下载或解析四宫格生图结果失败："+err.Error())
-		return
-	}
+		var personaDataURI string
+		if useVisualAssets && orchResult.ProductMode != "object" && strings.TrimSpace(orchResult.PersonaImagePath) != "" {
+			if uri, uErr := fileToImageDataURI(orchResult.PersonaImagePath); uErr == nil {
+				personaDataURI = uri
+			}
+		}
+		var globalEnvDataURI string
+		envCache := make(map[string]string, 4)
+		if useVisualAssets {
+			if gp := strings.TrimSpace(orchResult.EnvSheetPath); gp != "" {
+				if uri, uErr := fileToImageDataURI(gp); uErr == nil && uri != "" {
+					globalEnvDataURI = uri
+					envCache[gp] = uri
+				}
+			}
+			for _, sp := range shots {
+				ep := strings.TrimSpace(sp.EnvPath)
+				if ep == "" {
+					continue
+				}
+				if _, ok := envCache[ep]; !ok {
+					if uri, uErr := fileToImageDataURI(ep); uErr == nil && uri != "" {
+						envCache[ep] = uri
+					}
+				}
+			}
+		}
 
-	// 3. 纯 Go 智能去线并裁切缩放为 4 张 1440×1920 JPG
-	panels, err := splitJdFourGridTo3x4Panels(gridImg)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "四宫格智能裁切失败："+err.Error())
-		return
+		var shotErrs [4]error
+		var wg sync.WaitGroup
+		for idx := 0; idx < 4; idx++ {
+			wg.Add(1)
+			go func(shotIdx int) {
+				defer wg.Done()
+				sp := shots[shotIdx]
+				shotRefs := make([]string, 0, 4)
+				shotRefs = append(shotRefs, mvRef)
+				if useVisualAssets {
+					if orchResult.ProductMode != "object" && sp.IncludePersonaRef && personaDataURI != "" {
+						shotRefs = append(shotRefs, personaDataURI)
+					}
+					posePath := strings.TrimSpace(sp.PosePath)
+					if posePath == "" && shotIdx < len(orchResult.PosePaths) {
+						posePath = strings.TrimSpace(orchResult.PosePaths[shotIdx])
+					}
+					if posePath != "" {
+						if poseURI, pErr := fileToImageDataURI(posePath); pErr == nil && poseURI != "" {
+							shotRefs = append(shotRefs, poseURI)
+						}
+					}
+				}
+				if useVisualAssets {
+					shotEnvURI := ""
+					if ep := strings.TrimSpace(sp.EnvPath); ep != "" {
+						shotEnvURI = envCache[ep]
+					}
+					if shotEnvURI == "" {
+						shotEnvURI = globalEnvDataURI
+					}
+					if shotEnvURI != "" {
+						shotRefs = append(shotRefs, shotEnvURI)
+					}
+				}
+
+				shotPrompt := strings.TrimSpace(sp.Prompt)
+				if shotPrompt == "" {
+					shotPrompt = orchResult.SinglePrompts[fmt.Sprintf("shot_%d", shotIdx+1)]
+				}
+				extraGateway := map[string]any{
+					"asset_route_mode":  fusion.RouteMode,
+					"used_orchestrator": orchResult.UsedOrchestrator,
+					"mode":              "single",
+					"shot_index":        shotIdx + 1,
+					"shot_scale":        sp.ShotScale,
+					"body_zone":         orchResult.BodyZone,
+				}
+				if orchResult.RecommendedLora != nil {
+					extraGateway["recommended_lora"] = orchResult.RecommendedLora
+				}
+
+				var lastErr error
+				for attempt := 0; attempt <= 2; attempt++ {
+					if ctx.Err() != nil {
+						lastErr = ctx.Err()
+						break
+					}
+					if !acquireSem() {
+						lastErr = ctx.Err()
+						break
+					}
+					task, sErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+						Model:             imageModel,
+						Prompt:            shotPrompt,
+						AspectRatio:       aspect,
+						Resolution:        "4K",
+						Quality:           qualityParam,
+						Refs:              shotRefs,
+						MinGenerationArea: minGenArea,
+						SiteID:            targetSiteID,
+						ScopeType:         "project",
+						ProjectKey:        "jd_graphic",
+						DisablePE:         true,
+						Extra:             extraGateway,
+						CreatedBy:         actorName,
+						ClientIP:          clientIP,
+					})
+					var doneTask *model.AiTask
+					if sErr == nil {
+						doneTask, sErr = s.pollAiTaskUntilTerminal(ctx, task, 10*time.Minute)
+					}
+					releaseSem()
+
+					if sErr == nil && doneTask != nil && len(doneTask.ResultURLs) > 0 {
+						img, dErr := s.decodeImageFromGatewayURL(ctx, sku.ID, doneTask.ResultURLs[0])
+						if dErr == nil {
+							jpgBytes, rErr := resizeAndCropSingleImageTo3x4JPEG(img)
+							if rErr == nil {
+								panels[shotIdx] = jpgBytes
+								taskIDs[shotIdx] = doneTask.TaskID
+								lastErr = nil
+								break
+							}
+							lastErr = fmt.Errorf("镜头 %d 缩放裁切失败：%w", shotIdx+1, rErr)
+						} else {
+							lastErr = fmt.Errorf("镜头 %d 下载解码失败：%w", shotIdx+1, dErr)
+						}
+					} else {
+						lastErr = fmt.Errorf("镜头 %d 生图失败：%v", shotIdx+1, sErr)
+					}
+
+					if isAiHardQuotaError(lastErr.Error()) || attempt == 2 {
+						break
+					}
+					select {
+					case <-ctx.Done():
+						lastErr = ctx.Err()
+						shotErrs[shotIdx] = lastErr
+						return
+					case <-time.After(2 * time.Second):
+					}
+				}
+				shotErrs[shotIdx] = lastErr
+			}(idx)
+		}
+		wg.Wait()
+
+		for idx, sErr := range shotErrs {
+			if sErr != nil {
+				return nil, aiInvokeErrorStatus(sErr), fmt.Errorf("单图直出第 %d 镜头失败：%w", idx+1, sErr)
+			}
+		}
+		primaryTaskID = taskIDs[0]
+	} else {
+		extraGateway := map[string]any{
+			"asset_route_mode":  fusion.RouteMode,
+			"used_orchestrator": orchResult.UsedOrchestrator,
+			"mode":              "grid",
+		}
+		if orchResult.RecommendedLora != nil {
+			extraGateway["recommended_lora"] = orchResult.RecommendedLora
+		}
+
+		if !acquireSem() {
+			return nil, http.StatusRequestTimeout, ctx.Err()
+		}
+		task, tErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
+			Model:             imageModel,
+			Prompt:            fusion.Prompt,
+			AspectRatio:       aspect,
+			Resolution:        "4K",
+			Quality:           qualityParam,
+			Refs:              fusion.Refs,
+			MinGenerationArea: minGenArea,
+			SiteID:            targetSiteID,
+			ScopeType:         "project",
+			ProjectKey:        "jd_graphic",
+			DisablePE:         true,
+			Extra:             extraGateway,
+			CreatedBy:         actorName,
+			ClientIP:          clientIP,
+		})
+		var doneTask *model.AiTask
+		if tErr == nil {
+			doneTask, tErr = s.pollAiTaskUntilTerminal(ctx, task, 10*time.Minute)
+		}
+		releaseSem()
+		if tErr != nil {
+			return nil, aiInvokeErrorStatus(tErr), errors.New("四宫格生图失败：" + tErr.Error())
+		}
+
+		gridImg, dErr := s.decodeImageFromGatewayURL(ctx, sku.ID, doneTask.ResultURLs[0])
+		if dErr != nil {
+			return nil, http.StatusBadGateway, errors.New("下载或解析四宫格生图结果失败：" + dErr.Error())
+		}
+
+		// 4. 纯 Go 智能去线并裁切缩放为 4 张 1440×1920 JPG
+		splitPanels, sErr := splitJdFourGridTo3x4Panels(gridImg)
+		if sErr != nil {
+			return nil, http.StatusInternalServerError, errors.New("四宫格智能裁切失败：" + sErr.Error())
+		}
+		panels = splitPanels
+		primaryTaskID = doneTask.TaskID
+		taskIDs[0] = doneTask.TaskID
 	}
 
 	panelDataURIs := make([]string, 4)
@@ -914,14 +1544,14 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		panelDataURIs[i] = "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(panels[i])
 	}
 
-	// 4. 看图生成种草标题文案 + jd_copy_lint.py 质检自愈（最多重试 2 次）
+	// 5. 看图生成种草标题文案 + jd_copy_lint.py 质检自愈（最多重试 2 次）
 	copyModel := strings.TrimSpace(resolved.CopywritingModel)
 	if copyModel == "" {
-		copyModel = "gpt-6.2-sol"
+		copyModel = "glm-5.3-flash"
 	}
-	draft, lintReport, err := s.generateAndHealJdSeedCopy(
-		r.Context(),
-		*sku,
+	draft, lintReport, copywritingPrompt, err := s.generateAndHealJdSeedCopy(
+		ctx,
+		sku,
 		mv,
 		panelDataURIs,
 		slotIndex,
@@ -930,11 +1560,10 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		actorName,
 	)
 	if err != nil {
-		writeErr(w, aiInvokeErrorStatus(err), "生成或校验种草文案失败："+err.Error())
-		return
+		return nil, aiInvokeErrorStatus(err), errors.New("生成或校验种草文案失败：" + err.Error())
 	}
 
-	// 5. 落盘至 <DataDir>/jd/<contentID>/01..04.jpg 并写入 jd_contents 待审记录
+	// 6. 落盘至 <DataDir>/jd/<contentID>/01..04.jpg 并写入 jd_contents 待审记录
 	arch := resolveJdArchetypeBySlot(slotIndex)
 	category := strings.TrimSpace(sku.CatL3)
 	if category == "" {
@@ -943,9 +1572,9 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 	if category == "" {
 		category = strings.TrimSpace(sku.CatL1)
 	}
-	lintSummary := ""
+	lintSummary := fmt.Sprintf("模式=%s · 资产=%s(%s) · 模型=%s", runMode, fusion.RouteMode, fusion.PrimaryHex, imageModel)
 	if lintReport != nil {
-		lintSummary = fmt.Sprintf("AI流水线机检=%s（重试%d次）", lintReport.Status, lintReport.RetryCount)
+		lintSummary += fmt.Sprintf(" · 机检=%s（重试%d次）", lintReport.Status, lintReport.RetryCount)
 		if len(lintReport.Errors) > 0 {
 			lintSummary += " · 遗留问题：" + strings.Join(lintReport.Errors, "；")
 		}
@@ -975,14 +1604,12 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		AuditNote:    lintSummary,
 	})
 	if err != nil {
-		writeErr(w, http.StatusBadRequest, "保存待审图文内容失败："+err.Error())
-		return
+		return nil, http.StatusBadRequest, errors.New("保存待审图文内容失败：" + err.Error())
 	}
 
 	itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(savedID, 10))
 	if err := os.MkdirAll(itemDir, 0o755); err != nil {
-		writeErr(w, http.StatusInternalServerError, "创建图文成片存储目录失败")
-		return
+		return nil, http.StatusInternalServerError, errors.New("创建图文成片存储目录失败")
 	}
 
 	mediaFiles := make([]model.JdMediaFile, 0, 4)
@@ -990,20 +1617,84 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		fname := fmt.Sprintf("%02d.jpg", i+1)
 		fullPath := filepath.Join(itemDir, fname)
 		if wErr := os.WriteFile(fullPath, panels[i], 0o644); wErr != nil {
-			writeErr(w, http.StatusInternalServerError, fmt.Sprintf("保存成片 %s 失败", fname))
-			return
+			return nil, http.StatusInternalServerError, fmt.Errorf("保存成片 %s 失败", fname)
+		}
+		localURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, fname)
+		finalURL, upErr := s.uploadJdAssetToObjectStore(ctx, fmt.Sprintf("posts/%d", savedID), fname, "image/jpeg", panels[i], localURL)
+		if upErr != nil {
+			return nil, http.StatusBadGateway, upErr
 		}
 		mediaFiles = append(mediaFiles, model.JdMediaFile{
 			Name:       fname,
 			StoredName: fname,
-			URL:        fmt.Sprintf("/api/jd/files/%d/%s", savedID, fname),
+			URL:        finalURL,
 			MimeType:   "image/jpeg",
 			Size:       int64(len(panels[i])),
 		})
 	}
 	if err := s.store.UpdateJdMediaFiles(savedID, mediaFiles[0].URL, mediaFiles); err != nil {
-		writeErr(w, http.StatusInternalServerError, "更新图文成片索引失败")
-		return
+		return nil, http.StatusInternalServerError, errors.New("更新图文成片索引失败")
+	}
+
+	recipeMeta := map[string]any{
+		"version":              firstNonEmptySkillText(orchResult.Version, "3.1.0"),
+		"mode":                 runMode,
+		"env_mode":             orchResult.EnvMode,
+		"envMode":              orchResult.EnvMode,
+		"env_variant":          orchResult.EnvVariant,
+		"envVariant":           orchResult.EnvVariant,
+		"content_id":           savedID,
+		"contentId":            savedID,
+		"sku_id":               sku.ID,
+		"skuId":                sku.ID,
+		"sku_code":             sku.SkuID,
+		"slot_index":           slotIndex,
+		"slotIndex":            slotIndex,
+		"body_zone":            orchResult.BodyZone,
+		"bodyZone":             orchResult.BodyZone,
+		"target_age_group":     orchResult.TargetAgeGroup,
+		"product_mode":         orchResult.ProductMode,
+		"productMode":          orchResult.ProductMode,
+		"route_mode":           fusion.RouteMode,
+		"routeMode":            fusion.RouteMode,
+		"fusion_mode":          fusion.RouteMode,
+		"fusionMode":           fusion.RouteMode,
+		"image_model":          imageModel,
+		"copywriting_model":    copyModel,
+		"single_prompts":       orchResult.SinglePrompts,
+		"shots_plan":           orchResult.ShotsPlan,
+		"grid_prompt":          fusion.Prompt,
+		"selected_assets":      orchResult.SelectedAssets,
+		"color_rule":           orchResult.ColorRule,
+		"sampled_color":        orchResult.SampledColor,
+		"recommended_lora":     orchResult.RecommendedLora,
+		"multiview_meta":       orchResult.MultiviewMeta,
+		"copywriting_prompt":   copywritingPrompt,
+		"copywriting_input":    orchResult.CopywritingInput,
+		"used_orchestrator":    orchResult.UsedOrchestrator,
+		"usedOrchestrator":     orchResult.UsedOrchestrator,
+		"multimodal_used":      orchResult.MultimodalUsed,
+		"multimodalUsed":       orchResult.MultimodalUsed,
+		"prompt_gen_model":     orchResult.PromptGenModel,
+		"promptGenModel":       orchResult.PromptGenModel,
+		"product_visual_facts": orchResult.ProductVisualFacts,
+		"productVisualFacts":   orchResult.ProductVisualFacts,
+		"env_visual_facts":     orchResult.EnvVisualFacts,
+		"envVisualFacts":       orchResult.EnvVisualFacts,
+		"garment_profile":      orchResult.GarmentProfile,
+		"archetype_id":         orchResult.ArchetypeID,
+		"archetype_name":       orchResult.ArchetypeName,
+		"orthogonal_direction": orchResult.OrthogonalDir,
+		"task_id":              primaryTaskID,
+		"task_ids":             taskIDs,
+		"created_at":           time.Now().UnixMilli(),
+	}
+	if recipeBytes, rErr := json.MarshalIndent(recipeMeta, "", "  "); rErr == nil {
+		recipePath := filepath.Join(itemDir, "recipe_meta.json")
+		recipeTmp := recipePath + ".tmp"
+		if os.WriteFile(recipeTmp, recipeBytes, 0o644) == nil {
+			_ = os.Rename(recipeTmp, recipePath)
+		}
 	}
 
 	contentItem, _ := s.store.GetJdContent(savedID)
@@ -1019,14 +1710,28 @@ func (s *Server) handleGenerateJdSkuPost(w http.ResponseWriter, r *http.Request)
 		fmt.Sprintf("SKU=%s · 槽位=%d(%s) · 4张1440x1920 · %s", sku.SkuID, slotIndex, arch.Name, lintSummary),
 	)
 
-	writeOK(w, map[string]any{
-		"detail":           detail,
-		"content":          contentItem,
-		"multiview":        mv,
-		"draft":            draft,
-		"lintReport":       lintReport,
-		"imageModel":       imageModel,
-		"copywritingModel": copyModel,
-		"taskId":           doneTask.TaskID,
-	})
+	return map[string]any{
+		"detail":             detail,
+		"content":            contentItem,
+		"multiview":          mv,
+		"draft":              draft,
+		"lintReport":         lintReport,
+		"mode":               runMode,
+		"bodyZone":           orchResult.BodyZone,
+		"body_zone":          orchResult.BodyZone,
+		"imageModel":         imageModel,
+		"copywritingModel":   copyModel,
+		"assetRouteMode":     fusion.RouteMode,
+		"primaryHex":         fusion.PrimaryHex,
+		"usedOrchestrator":   orchResult.UsedOrchestrator,
+		"multimodalUsed":     orchResult.MultimodalUsed,
+		"promptGenModel":     orchResult.PromptGenModel,
+		"productVisualFacts": orchResult.ProductVisualFacts,
+		"envVisualFacts":     orchResult.EnvVisualFacts,
+		"recommendedLora":    orchResult.RecommendedLora,
+		"recommended_lora":   orchResult.RecommendedLora,
+		"taskId":             primaryTaskID,
+		"taskIds":            taskIDs,
+		"recipe":             recipeMeta,
+	}, http.StatusOK, nil
 }

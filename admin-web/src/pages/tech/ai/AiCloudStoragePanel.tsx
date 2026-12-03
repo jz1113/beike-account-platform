@@ -1,9 +1,7 @@
-import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
 import {
   CloudServerOutlined,
   CloudUploadOutlined,
   DatabaseOutlined,
-  DesktopOutlined,
   FolderOpenOutlined,
   KeyOutlined,
   SaveOutlined,
@@ -15,13 +13,46 @@ import {
   Input,
   Radio,
   Select,
+  Space,
   Switch,
+  Tag,
   theme,
 } from 'antd';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import {
+  platformApi,
+  type TechStorageConfigView,
+  type TechStorageProviderKind,
+} from '@/services/manage/platform';
 import styles from './AiCloudStoragePanel.module.css';
 
-type StorageProviderKind = 'oss' | 'qiniu';
+const VOLC_TOS_REGION_OPTIONS = [
+  {
+    label: '华北2-北京 (cn-beijing)',
+    value: 'cn-beijing',
+    endpoint: 'https://tos-s3-cn-beijing.volces.com',
+  },
+  {
+    label: '华东2-上海 (cn-shanghai)',
+    value: 'cn-shanghai',
+    endpoint: 'https://tos-s3-cn-shanghai.volces.com',
+  },
+  {
+    label: '华南1-广州 (cn-guangzhou)',
+    value: 'cn-guangzhou',
+    endpoint: 'https://tos-s3-cn-guangzhou.volces.com',
+  },
+  {
+    label: '中国香港 (cn-hongkong)',
+    value: 'cn-hongkong',
+    endpoint: 'https://tos-s3-cn-hongkong.volces.com',
+  },
+  {
+    label: '亚太东南-柔佛 (ap-southeast-1)',
+    value: 'ap-southeast-1',
+    endpoint: 'https://tos-s3-ap-southeast-1.volces.com',
+  },
+];
 
 const QINIU_ZONE_OPTIONS = [
   {
@@ -58,7 +89,8 @@ const QINIU_ZONE_OPTIONS = [
 
 interface StorageFormValues {
   enabled: boolean;
-  provider: StorageProviderKind;
+  provider: TechStorageProviderKind;
+  region: string;
   endpoint: string;
   bucketName: string;
   publicDomain: string;
@@ -66,38 +98,59 @@ interface StorageFormValues {
   secretAccessKey: string;
   apiPrefix: string;
   materialsPrefix: string;
+  jdPrefix: string;
   zone: string;
 }
 
+function normalizeProvider(raw: string): TechStorageProviderKind {
+  if (raw === 'oss' || raw === 'qiniu' || raw === 'tos') return raw;
+  return 'tos';
+}
+
 function readInitialStorageValues(): StorageFormValues {
+  const defaultEndpoint = VOLC_TOS_REGION_OPTIONS[0].endpoint;
   if (typeof window === 'undefined') {
     return {
       enabled: false,
-      provider: 'oss',
-      endpoint: '',
+      provider: 'tos',
+      region: 'cn-beijing',
+      endpoint: defaultEndpoint,
       bucketName: '',
       publicDomain: '',
       accessKeyId: '',
       secretAccessKey: '',
       apiPrefix: 'seedance/',
       materialsPrefix: 'canvas-materials/',
+      jdPrefix: 'jd-graphic/',
       zone: 'z2',
     };
   }
   const read = (k: string, fb = '') => {
-    try { return localStorage.getItem(k) || fb; }
-    catch { return fb; }
+    try {
+      return localStorage.getItem(k) || fb;
+    } catch {
+      return fb;
+    }
   };
+  const provider = normalizeProvider(read('storage_provider', 'tos'));
+  const region = read('storage_region', 'cn-beijing');
   return {
     enabled: read('storage_enabled') === 'true',
-    provider: read('storage_provider') === 'qiniu' ? 'qiniu' : 'oss',
-    endpoint: read('storage_endpoint'),
+    provider,
+    region,
+    endpoint:
+      read('storage_endpoint') ||
+      (provider === 'tos'
+        ? VOLC_TOS_REGION_OPTIONS.find((r) => r.value === region)?.endpoint ||
+          defaultEndpoint
+        : ''),
     bucketName: read('storage_bucket_name'),
     publicDomain: read('storage_public_domain'),
     accessKeyId: read('storage_access_key_id'),
     secretAccessKey: read('storage_secret_access_key'),
     apiPrefix: read('storage_api_prefix', 'seedance/'),
     materialsPrefix: read('storage_materials_prefix', 'canvas-materials/'),
+    jdPrefix: read('storage_jd_prefix', 'jd-graphic/'),
     zone: read('storage_zone', 'z2'),
   };
 }
@@ -108,78 +161,146 @@ export const AiCloudStoragePanel: React.FC = () => {
   const [form] = Form.useForm<StorageFormValues>();
   const [initialValues] = useState(readInitialStorageValues);
   const provider = Form.useWatch('provider', form) ?? initialValues.provider;
+  const [loadingServer, setLoadingServer] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [serverView, setServerView] = useState<TechStorageConfigView | null>(
+    null,
+  );
 
-  const persistValues = (values: StorageFormValues) => {
-    const entries = Object.entries({
-      storage_provider: values.provider,
-      storage_endpoint: values.endpoint || '',
-      storage_bucket_name: values.bucketName || '',
-      storage_public_domain: values.publicDomain || '',
-      storage_access_key_id: values.accessKeyId || '',
-      storage_secret_access_key: values.secretAccessKey || '',
-      storage_api_prefix: values.apiPrefix || 'seedance/',
-      storage_materials_prefix: values.materialsPrefix || 'canvas-materials/',
-      storage_zone: values.zone || 'z2',
-      storage_enabled: String(Boolean(values.enabled)),
-    });
-    const saved: [string, string | null][] = [];
+  const syncLocalStorage = (
+    values: StorageFormValues,
+    view?: TechStorageConfigView,
+  ) => {
+    const entries: [string, string][] = [
+      ['storage_provider', values.provider],
+      ['storage_region', (values.region || 'cn-beijing').trim()],
+      ['storage_endpoint', (view?.endpoint || values.endpoint || '').trim()],
+      ['storage_bucket_name', (values.bucketName || '').trim()],
+      ['storage_public_domain', (values.publicDomain || '').trim()],
+      ['storage_access_key_id', (values.accessKeyId || '').trim()],
+      ['storage_api_prefix', (values.apiPrefix || 'seedance/').trim()],
+      [
+        'storage_materials_prefix',
+        (values.materialsPrefix || 'canvas-materials/').trim(),
+      ],
+      ['storage_jd_prefix', (values.jdPrefix || 'jd-graphic/').trim()],
+      ['storage_zone', (values.zone || 'z2').trim()],
+      ['storage_enabled', String(Boolean(values.enabled))],
+    ];
+    const secret = (values.secretAccessKey || '').trim();
+    if (secret) {
+      entries.push(['storage_secret_access_key', secret]);
+    }
     try {
       for (const [key, value] of entries) {
-        const before = localStorage.getItem(key);
-        localStorage.setItem(key, value.trim());
-        saved.push([key, before]);
+        localStorage.setItem(key, value);
       }
-    } catch (error) {
-      for (const [key, before] of saved.reverse()) {
-        if (before === null) localStorage.removeItem(key);
-        else localStorage.setItem(key, before);
-      }
-      throw error;
+      window.dispatchEvent(new Event('beike:storage-config-changed'));
+    } catch {
+      // 忽略浏览器隐私模式或配额限制
     }
-    window.dispatchEvent(new Event('beike:storage-config-changed'));
   };
 
-  const handleSave = (values: StorageFormValues) => {
+  useEffect(() => {
+    let active = true;
+    setLoadingServer(true);
+    void platformApi
+      .getStorageConfig()
+      .then((view) => {
+        if (!active) return;
+        setServerView(view);
+        if (view.source === 'server_config' || view.configured) {
+          form.setFieldsValue({
+            enabled: view.enabled,
+            provider: normalizeProvider(view.provider),
+            region: view.region || 'cn-beijing',
+            endpoint:
+              view.endpoint ||
+              VOLC_TOS_REGION_OPTIONS.find((r) => r.value === view.region)
+                ?.endpoint ||
+              VOLC_TOS_REGION_OPTIONS[0].endpoint,
+            bucketName: view.bucketName || '',
+            publicDomain: view.publicDomain || '',
+            accessKeyId: view.accessKeyId || '',
+            secretAccessKey: '',
+            apiPrefix: view.apiPrefix || 'seedance/',
+            materialsPrefix: view.materialsPrefix || 'canvas-materials/',
+            jdPrefix: view.jdPrefix || 'jd-graphic/',
+            zone: view.zone || 'z2',
+          });
+        }
+      })
+      .catch(() => {
+        // 离线或无权限时保留本地草稿
+      })
+      .finally(() => {
+        if (active) setLoadingServer(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [form]);
+
+  const buildPayload = (values: StorageFormValues) => {
+    const zoneOpt = QINIU_ZONE_OPTIONS.find((z) => z.value === values.zone);
+    const regionOpt = VOLC_TOS_REGION_OPTIONS.find(
+      (r) => r.value === values.region,
+    );
+    const endpoint =
+      values.provider === 'qiniu'
+        ? zoneOpt?.endpoint || QINIU_ZONE_OPTIONS[3].endpoint
+        : (values.endpoint || '').trim() ||
+          (values.provider === 'tos' ? regionOpt?.endpoint || '' : '');
+    return {
+      enabled: Boolean(values.enabled),
+      persistResults: Boolean(values.enabled),
+      provider: values.provider,
+      region: (values.region || 'cn-beijing').trim(),
+      endpoint,
+      bucketName: (values.bucketName || '').trim(),
+      publicDomain: (values.publicDomain || '').trim(),
+      accessKeyId: (values.accessKeyId || '').trim(),
+      secretAccessKey: (values.secretAccessKey || '').trim() || undefined,
+      apiPrefix: (values.apiPrefix || 'seedance/').trim(),
+      materialsPrefix: (values.materialsPrefix || 'canvas-materials/').trim(),
+      jdPrefix: (values.jdPrefix || 'jd-graphic/').trim(),
+      zone: (values.zone || 'z2').trim(),
+    };
+  };
+
+  const handleSave = async (values: StorageFormValues) => {
+    setSaving(true);
     try {
-      persistValues(values);
-      message.success('云端存储配置已保存');
-    } catch {
-      message.error('浏览器未能保存存储配置，请检查可用空间和存储权限');
+      const payload = buildPayload(values);
+      const view = await platformApi.saveStorageConfig(payload);
+      setServerView(view);
+      form.setFieldsValue({
+        region: view.region,
+        endpoint: view.endpoint,
+        secretAccessKey: '',
+      });
+      syncLocalStorage(values, view);
+      message.success('云端存储配置已保存至服务端并同步生效');
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '保存云端存储配置失败',
+      );
+    } finally {
+      setSaving(false);
     }
   };
 
   const handleTest = async () => {
     const values = form.getFieldsValue();
-    const zoneOpt = QINIU_ZONE_OPTIONS.find((z) => z.value === values.zone);
-    const endpoint =
-      values.provider === 'qiniu'
-        ? zoneOpt?.endpoint || QINIU_ZONE_OPTIONS[3].endpoint
-        : (values.endpoint || '').trim();
     setTesting(true);
     try {
-      const res = await requestCreatorAdminJson<{success?: boolean}>('/api/assets/storage/test', {
-        method: 'POST',
-        body: JSON.stringify({
-          config: {
-            provider: values.provider,
-            endpoint,
-            bucketName: (values.bucketName || '').trim(),
-            publicDomain: (values.publicDomain || '').trim(),
-            accessKeyId: (values.accessKeyId || '').trim(),
-            secretAccessKey: (values.secretAccessKey || '').trim(),
-            apiPrefix: (values.apiPrefix || 'seedance/').trim(),
-            materialsPrefix: (
-              values.materialsPrefix || 'canvas-materials/'
-            ).trim(),
-            zone: (values.zone || 'z2').trim(),
-            enabled: true,
-            persistResults: false,
-          },
-        }),
-      });
-      if (!res.success) throw new Error('未收到存储测试结果');
-      message.success('对象存储连通性与上传权限测试通过');
+      const res = await platformApi.testStorageConfig(buildPayload(values));
+      message.success(
+        res.testUrl
+          ? `存储连通测试通过（外链示例：${res.testUrl}）`
+          : '对象存储连通性与上传权限测试通过',
+      );
     } catch (err) {
       message.error(err instanceof Error ? err.message : '存储连通探测失败');
     } finally {
@@ -187,17 +308,49 @@ export const AiCloudStoragePanel: React.FC = () => {
     }
   };
 
+  const handleTosRegionChange = (nextRegion: string) => {
+    const matched = VOLC_TOS_REGION_OPTIONS.find((r) => r.value === nextRegion);
+    const currentEndpoint = (form.getFieldValue('endpoint') || '').trim();
+    const isStandardTemplate =
+      !currentEndpoint ||
+      /^https?:\/\/tos(?:-s3)?-[a-z0-9-]+\.volces\.com\/?$/i.test(
+        currentEndpoint,
+      );
+    if (matched && isStandardTemplate) {
+      form.setFieldValue('endpoint', matched.endpoint);
+    }
+  };
+
+  const sourceTag = (() => {
+    if (!serverView) return null;
+    if (serverView.enabled && serverView.configured) {
+      return (
+        <Tag color="green" style={{ marginInlineEnd: 0 }}>
+          {serverView.source === 'env'
+            ? '已启用 · 环境变量 (.env)'
+            : '已启用 · 服务端配置'}
+        </Tag>
+      );
+    }
+    if (serverView.source === 'server_config' && !serverView.enabled) {
+      return <Tag style={{ marginInlineEnd: 0 }}>已停用（本地存储）</Tag>;
+    }
+    return <Tag style={{ marginInlineEnd: 0 }}>未配置（默认本地存储）</Tag>;
+  })();
+
   return (
     <section
       className={styles.workspace}
       aria-labelledby="cloud-storage-heading"
-      style={{
-        '--storage-border': token.colorBorderSecondary,
-        '--storage-secondary': token.colorTextSecondary,
-        '--storage-accent': token.colorPrimary,
-        '--storage-accent-bg': token.colorPrimaryBg,
-        '--storage-subtle': token.colorFillQuaternary,
-      } as React.CSSProperties}
+      style={
+        {
+          '--storage-border': token.colorBorderSecondary,
+          '--storage-secondary': token.colorTextSecondary,
+          '--storage-accent': token.colorPrimary,
+          '--storage-accent-bg': token.colorPrimaryBg,
+          '--storage-subtle': token.colorFillQuaternary,
+        } as React.CSSProperties
+      }
     >
       <Form
         form={form}
@@ -209,15 +362,27 @@ export const AiCloudStoragePanel: React.FC = () => {
         className={styles.form}
       >
         <header className={styles.header}>
-          <span className={styles.cloudMark} aria-hidden><CloudServerOutlined /></span>
+          <span className={styles.cloudMark} aria-hidden>
+            <CloudServerOutlined />
+          </span>
           <div className={styles.intro}>
-            <h2 id="cloud-storage-heading">云端存储</h2>
-            <p>将画布素材和生成结果上传到对象存储。</p>
+            <Space size={8} wrap>
+              <h2 id="cloud-storage-heading">云端对象存储</h2>
+              {sourceTag}
+            </Space>
+            <p>
+              统一托管 AI
+              创作素材、生成成片及京东图文创作媒体文件，推荐使用火山引擎 TOS。
+            </p>
           </div>
           <div className={styles.toggle}>
-            <label htmlFor="cloud-storage-enabled">自动上传</label>
+            <label htmlFor="cloud-storage-enabled">启用云存储</label>
             <Form.Item name="enabled" valuePropName="checked" noStyle>
-              <Switch id="cloud-storage-enabled" aria-label="自动上传" />
+              <Switch
+                id="cloud-storage-enabled"
+                aria-label="启用云存储"
+                loading={loadingServer}
+              />
             </Form.Item>
           </div>
         </header>
@@ -225,55 +390,187 @@ export const AiCloudStoragePanel: React.FC = () => {
         <div className={styles.sections}>
           <section className={styles.location} aria-labelledby="cloud-location">
             <div className={styles.sectionHeader}>
-              <h3 id="cloud-location"><DatabaseOutlined aria-hidden />存储位置</h3>
+              <h3 id="cloud-location">
+                <DatabaseOutlined aria-hidden />
+                存储位置
+              </h3>
               <Form.Item name="provider" noStyle>
                 <Radio.Group
                   className={styles.providers}
                   aria-label="存储服务商"
                   optionType="button"
+                  onChange={(e) => {
+                    const next = e.target.value as TechStorageProviderKind;
+                    if (
+                      next === 'tos' &&
+                      !(form.getFieldValue('endpoint') || '').includes(
+                        'volces.com',
+                      )
+                    ) {
+                      const reg =
+                        (form.getFieldValue('region') as string) ||
+                        'cn-beijing';
+                      const matched = VOLC_TOS_REGION_OPTIONS.find(
+                        (r) => r.value === reg,
+                      );
+                      form.setFieldValue(
+                        'endpoint',
+                        matched?.endpoint ||
+                          VOLC_TOS_REGION_OPTIONS[0].endpoint,
+                      );
+                    }
+                  }}
                   options={[
-                    { value: 'oss', label: '阿里云 OSS / S3 兼容' },
+                    { value: 'tos', label: '火山引擎 TOS' },
+                    { value: 'oss', label: '阿里云 OSS' },
                     { value: 'qiniu', label: '七牛云 Kodo' },
                   ]}
                 />
               </Form.Item>
             </div>
             <div className={styles.locationFields}>
-              <Form.Item className={styles.field} label="存储空间（Bucket）" name="bucketName">
+              <Form.Item
+                className={styles.field}
+                label="存储桶名称（Bucket）"
+                name="bucketName"
+              >
                 <Input placeholder="例如 beike-aigc-media" autoComplete="off" />
               </Form.Item>
-              <Form.Item className={styles.field} label="接入点（Endpoint）" name="endpoint" hidden={provider !== 'oss'}>
-                <Input placeholder="https://oss-cn-beijing.aliyuncs.com" autoComplete="off" />
+              <Form.Item
+                className={styles.field}
+                label="存储地域（Region）"
+                name="region"
+                hidden={provider !== 'tos'}
+              >
+                <Select
+                  options={VOLC_TOS_REGION_OPTIONS.map(({ label, value }) => ({
+                    label,
+                    value,
+                  }))}
+                  onChange={handleTosRegionChange}
+                />
               </Form.Item>
-              <Form.Item className={styles.field} label="存储区域（Zone）" name="zone" hidden={provider !== 'qiniu'}>
-                <Select options={QINIU_ZONE_OPTIONS.map(({ label, value }) => ({ label, value }))} />
+              <Form.Item
+                className={styles.field}
+                label="接入点（Endpoint）"
+                name="endpoint"
+                hidden={provider === 'qiniu'}
+                extra={
+                  provider === 'tos'
+                    ? 'S3 兼容接入点如 https://tos-s3-cn-beijing.volces.com（支持自动归一化虚拟托管域名）'
+                    : undefined
+                }
+              >
+                <Input
+                  placeholder={
+                    provider === 'tos'
+                      ? 'https://tos-s3-cn-beijing.volces.com'
+                      : 'https://oss-cn-beijing.aliyuncs.com'
+                  }
+                  autoComplete="off"
+                />
               </Form.Item>
-              <Form.Item className={styles.field} label="公网访问域名" name="publicDomain">
-                <Input placeholder="https://cdn.example.com" autoComplete="off" />
+              <Form.Item
+                className={styles.field}
+                label="存储区域（Zone）"
+                name="zone"
+                hidden={provider !== 'qiniu'}
+              >
+                <Select
+                  options={QINIU_ZONE_OPTIONS.map(({ label, value }) => ({
+                    label,
+                    value,
+                  }))}
+                />
+              </Form.Item>
+              <Form.Item
+                className={styles.field}
+                label="公网 / CDN 域名（选填）"
+                name="publicDomain"
+              >
+                <Input
+                  placeholder={
+                    provider === 'tos'
+                      ? '留空默认使用 <Bucket>.tos-<Region>.volces.com'
+                      : 'https://cdn.example.com'
+                  }
+                  autoComplete="off"
+                />
               </Form.Item>
             </div>
           </section>
 
           <section className={styles.group} aria-labelledby="cloud-credentials">
-            <h3 id="cloud-credentials"><KeyOutlined aria-hidden />访问凭证</h3>
+            <h3 id="cloud-credentials">
+              <KeyOutlined aria-hidden />
+              访问凭证
+            </h3>
             <div className={styles.pairedFields}>
-              <Form.Item className={styles.field} label={provider === 'qiniu' ? 'Access Key (AK)' : 'AccessKey ID'} name="accessKeyId">
-                <Input autoComplete="off" spellCheck={false} />
+              <Form.Item
+                className={styles.field}
+                label={
+                  provider === 'qiniu' ? 'Access Key (AK)' : 'AccessKey ID'
+                }
+                name="accessKeyId"
+              >
+                <Input
+                  placeholder={
+                    provider === 'tos'
+                      ? '火山引擎 IAM 访问控制 AccessKey ID'
+                      : undefined
+                  }
+                  autoComplete="off"
+                  spellCheck={false}
+                />
               </Form.Item>
-              <Form.Item className={styles.field} label={provider === 'qiniu' ? 'Secret Key (SK)' : 'AccessKey Secret'} name="secretAccessKey">
-                <Input.Password autoComplete="new-password" spellCheck={false} />
+              <Form.Item
+                className={styles.field}
+                label={
+                  provider === 'qiniu'
+                    ? 'Secret Key (SK)'
+                    : 'SecretAccessKey (SK)'
+                }
+                name="secretAccessKey"
+              >
+                <Input.Password
+                  placeholder={
+                    serverView?.hasSecret
+                      ? `已配置密钥（${serverView.maskedSecret || '****'}，留空保持不变）`
+                      : '输入 Secret Key'
+                  }
+                  autoComplete="new-password"
+                  spellCheck={false}
+                />
               </Form.Item>
             </div>
           </section>
 
           <section className={styles.group} aria-labelledby="cloud-folders">
-            <h3 id="cloud-folders"><FolderOpenOutlined aria-hidden />上传目录</h3>
+            <h3 id="cloud-folders">
+              <FolderOpenOutlined aria-hidden />
+              目录前缀
+            </h3>
             <div className={styles.pairedFields}>
-              <Form.Item className={styles.field} label="生成参考素材前缀" name="apiPrefix">
+              <Form.Item
+                className={styles.field}
+                label="AI 生成参考前缀"
+                name="apiPrefix"
+              >
                 <Input placeholder="seedance/" autoComplete="off" />
               </Form.Item>
-              <Form.Item className={styles.field} label="画布素材前缀" name="materialsPrefix">
+              <Form.Item
+                className={styles.field}
+                label="画布素材前缀"
+                name="materialsPrefix"
+              >
                 <Input placeholder="canvas-materials/" autoComplete="off" />
+              </Form.Item>
+              <Form.Item
+                className={styles.field}
+                label="京东图文创作前缀"
+                name="jdPrefix"
+              >
+                <Input placeholder="jd-graphic/" autoComplete="off" />
               </Form.Item>
             </div>
           </section>
@@ -281,7 +578,8 @@ export const AiCloudStoragePanel: React.FC = () => {
 
         <footer className={styles.footer}>
           <span className={styles.scope}>
-            <DesktopOutlined aria-hidden />配置仅保存在当前浏览器，供本站 AI 创作使用。
+            配置保存至服务端，优先级高于 .env
+            默认环境变量；请确保对应存储桶已开启公共读或配置可访问域名。
           </span>
           <div className={styles.actions}>
             <Button
@@ -292,7 +590,12 @@ export const AiCloudStoragePanel: React.FC = () => {
             >
               测试上传连通性
             </Button>
-            <Button type="primary" htmlType="submit" icon={<SaveOutlined />}>
+            <Button
+              type="primary"
+              htmlType="submit"
+              icon={<SaveOutlined />}
+              loading={saving}
+            >
               保存存储配置
             </Button>
           </div>

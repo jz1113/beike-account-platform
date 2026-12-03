@@ -974,8 +974,8 @@ func (s *Server) handleSaveQuarkHV(w http.ResponseWriter, r *http.Request) {
 	ct := r.Header.Get("Content-Type")
 
 	type rawEntry struct {
-		rowNo    int
-		nick, hp string
+		rowNo         int
+		nick, hp, lvl string
 	}
 	entries := []rawEntry{}
 	filename := "在线批量粘贴导入"
@@ -1011,17 +1011,26 @@ func (s *Server) handleSaveQuarkHV(w http.ResponseWriter, r *http.Request) {
 			if len(sr.rows) < 2 {
 				continue
 			}
-			nickIdx, urlIdx := 0, 1
-			if pos, ok := s.store.MapRowByTemplate("HIGH_VALUE", sr.rows[0]); ok && len(pos) == 2 {
+			nickIdx, urlIdx, levelIdx := -1, -1, -1
+			if pos, ok := s.store.MapRowByTemplate("HIGH_VALUE", sr.rows[0]); ok && len(pos) >= 2 {
 				nickIdx, urlIdx = pos[0], pos[1]
+				if len(pos) >= 3 {
+					levelIdx = pos[2]
+				}
 			} else {
 				for idx, cell := range sr.rows[0] {
 					h := cleanHeaderName(cell)
-					if strings.Contains(h, "昵称") {
-						nickIdx = idx
-					} else if strings.Contains(h, "链接") || strings.Contains(h, "主页") {
+					switch {
+					case urlIdx < 0 && (strings.Contains(h, "链接") || strings.Contains(h, "主页") || strings.EqualFold(h, "url") || strings.EqualFold(h, "homepage")):
 						urlIdx = idx
+					case levelIdx < 0 && (strings.Contains(h, "等级") || strings.Contains(h, "评级") || strings.Contains(h, "级别") || strings.EqualFold(h, "level")):
+						levelIdx = idx
+					case nickIdx < 0 && (strings.Contains(h, "昵称") || h == "账号名称" || h == "达人名称" || h == "作者名称" || h == "达人" || h == "名称"):
+						nickIdx = idx
 					}
+				}
+				if nickIdx < 0 && urlIdx < 0 {
+					nickIdx, urlIdx = 0, 1
 				}
 			}
 			for i := 1; i < len(sr.rows); i++ {
@@ -1029,6 +1038,7 @@ func (s *Server) handleSaveQuarkHV(w http.ResponseWriter, r *http.Request) {
 					rowNo: i + 1,
 					nick:  cellAt(sr.rows[i], nickIdx),
 					hp:    cellAt(sr.rows[i], urlIdx),
+					lvl:   cellAt(sr.rows[i], levelIdx),
 				})
 			}
 		}
@@ -1052,27 +1062,50 @@ func (s *Server) handleSaveQuarkHV(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			parts := strings.FieldsFunc(line, func(c rune) bool { return c == '\t' || c == ',' || c == '，' })
-			nick, hp := "", ""
+			nick, hp, lvl := "", "", ""
 			for _, p := range parts {
 				p = strings.TrimSpace(p)
+				if p == "" {
+					continue
+				}
 				if strings.HasPrefix(p, "http://") || strings.HasPrefix(p, "https://") {
-					hp = p
+					fields := strings.Fields(p)
+					hp = fields[0]
+					if len(fields) > 1 && lvl == "" {
+						lvl = strings.Join(fields[1:], " ")
+					}
+				} else if hp != "" && lvl == "" {
+					lvl = p
 				} else if nick == "" {
 					nick = p
+				} else if lvl == "" {
+					lvl = p
 				}
 			}
 			if hp == "" {
 				if idxHttp := strings.Index(line, "http://"); idxHttp >= 0 {
 					nick = strings.TrimSpace(line[:idxHttp])
-					hp = strings.TrimSpace(line[idxHttp:])
+					fields := strings.Fields(strings.TrimSpace(line[idxHttp:]))
+					if len(fields) > 0 {
+						hp = fields[0]
+					}
+					if len(fields) > 1 {
+						lvl = strings.Join(fields[1:], " ")
+					}
 				} else if idxHttps := strings.Index(line, "https://"); idxHttps >= 0 {
 					nick = strings.TrimSpace(line[:idxHttps])
-					hp = strings.TrimSpace(line[idxHttps:])
+					fields := strings.Fields(strings.TrimSpace(line[idxHttps:]))
+					if len(fields) > 0 {
+						hp = fields[0]
+					}
+					if len(fields) > 1 {
+						lvl = strings.Join(fields[1:], " ")
+					}
 				} else {
 					hp = line
 				}
 			}
-			entries = append(entries, rawEntry{rowNo: idx + 1, nick: nick, hp: hp})
+			entries = append(entries, rawEntry{rowNo: idx + 1, nick: nick, hp: hp, lvl: lvl})
 		}
 	}
 
@@ -1086,37 +1119,36 @@ func (s *Server) handleSaveQuarkHV(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	var createdCnt, matchedCnt, rejected int
-	exList := []model.QuarkBatchException{}
 	now := time.Now().UnixMilli()
 	var assignAt int64
 	if assignedOrgID > 0 || assignedSupplier != "" {
 		assignAt = now
 	}
 
+	batchInputs := make([]store.HighValueBatchInput, 0, len(entries))
 	for _, e := range entries {
 		if e.hp == "" && e.nick == "" {
 			continue
 		}
-		created, uErr := s.store.UpsertQuarkHighValue(model.QuarkHighValueItem{
-			Nickname:         e.nick,
-			Homepage:         e.hp,
-			AssignedOrgID:    assignedOrgID,
-			AssignedSupplier: assignedSupplier,
-			AssignedAt:       assignAt,
-			Note:             note,
+		batchInputs = append(batchInputs, store.HighValueBatchInput{
+			RowNo: e.rowNo,
+			Item: model.QuarkHighValueItem{
+				Nickname:         e.nick,
+				Homepage:         e.hp,
+				AccountLevel:     strings.TrimSpace(e.lvl),
+				AssignedOrgID:    assignedOrgID,
+				AssignedSupplier: assignedSupplier,
+				AssignedAt:       assignAt,
+				Note:             note,
+			},
 		})
-		if uErr != nil {
-			rejected++
-			exList = append(exList, model.QuarkBatchException{Sheet: "高价值导入", RowNo: e.rowNo, Homepage: e.hp, Reason: uErr.Error()})
-			continue
-		}
-		if created {
-			createdCnt++
-		} else {
-			matchedCnt++
-		}
 	}
+	createdCnt, matchedCnt, exList, bErr := s.store.UpsertQuarkHighValueBatch(batchInputs)
+	if bErr != nil {
+		writeErr(w, http.StatusInternalServerError, "导入高价值账号失败")
+		return
+	}
+	rejected := len(exList)
 
 	hvBatchID, _ := s.store.InsertQuarkBatch(model.QuarkBatchItem{
 		OrgID: 1, Kind: "HIGH_VALUE", Filename: filename, SupplierName: assignedSupplier,
@@ -1167,7 +1199,13 @@ func (s *Server) handleExportQuarkHVXlsx(w http.ResponseWriter, r *http.Request)
 	} else if qOrg, _ := strconv.ParseInt(q.Get("orgId"), 10, 64); qOrg > 0 {
 		orgScope = qOrg
 	}
-	list, err := s.store.ListQuarkHighValueFiltered(orgScope, q.Get("platform"), strings.TrimSpace(q.Get("status")), strings.TrimSpace(q.Get("keyword")))
+	list, err := s.store.ListQuarkHighValueFilteredWithLevel(
+		orgScope,
+		q.Get("platform"),
+		strings.TrimSpace(q.Get("status")),
+		strings.TrimSpace(q.Get("level")),
+		strings.TrimSpace(q.Get("keyword")),
+	)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "导出失败")
 		return
@@ -1176,17 +1214,28 @@ func (s *Server) handleExportQuarkHVXlsx(w http.ResponseWriter, r *http.Request)
 	defer wb.Close()
 	sh := "高价值账号池"
 	_ = wb.SetSheetName("Sheet1", sh)
-	headers := []string{"ID", "平台", "达人昵称", "规范主页链接", "外站ID", "定向分配供应商"}
+	headers := []string{"ID", "平台", "达人昵称", "等级", "规范主页链接", "外站ID", "定向分配供应商"}
+	widths := []float64{10, 12, 24, 12, 46, 28, 18}
 	if global {
 		headers = append(headers, "备注")
+		widths = append(widths, 24)
 	}
+	headerStyle, _ := wb.NewStyle(&excelize.Style{
+		Font: &excelize.Font{Bold: true, Color: "1F2937"},
+		Fill: excelize.Fill{Type: "pattern", Color: []string{"E5EEF8"}, Pattern: 1},
+	})
 	for i, h := range headers {
 		col, _ := excelize.ColumnNumberToName(i + 1)
 		_ = wb.SetCellStr(sh, col+"1", h)
+		_ = wb.SetCellStyle(sh, col+"1", col+"1", headerStyle)
+		if i < len(widths) {
+			_ = wb.SetColWidth(sh, col, col, widths[i])
+		}
 	}
+	_ = wb.SetPanes(sh, &excelize.Panes{Freeze: true, Split: false, XSplit: 0, YSplit: 1, TopLeftCell: "A2", ActivePane: "bottomLeft"})
 	for idx, it := range list {
 		rn := strconv.Itoa(idx + 2)
-		vals := []string{strconv.FormatInt(it.ID, 10), it.Platform, it.Nickname, it.Homepage, it.ExternalID, it.AssignedSupplier}
+		vals := []string{strconv.FormatInt(it.ID, 10), it.Platform, it.Nickname, it.AccountLevel, it.Homepage, it.ExternalID, it.AssignedSupplier}
 		if global {
 			vals = append(vals, it.Note)
 		}

@@ -902,35 +902,29 @@ func (s *Store) DeleteQuarkAuth(id int64) error {
 }
 
 func (s *Store) CalibrateQuarkHighValue() (poolTotal, newlyMarked, alreadyMarked int, err error) {
-	rows, err := s.db.Query(`SELECT platform, url_key FROM quark_high_value`)
-	if err != nil {
+	if err = s.db.QueryRow(`SELECT COUNT(*) FROM quark_high_value`).Scan(&poolTotal); err != nil {
 		return 0, 0, 0, err
 	}
-	type pair struct{ p, u string }
-	var keys []pair
-	for rows.Next() {
-		var k pair
-		if err := rows.Scan(&k.p, &k.u); err == nil {
-			keys = append(keys, k)
-		}
+	if poolTotal == 0 {
+		return 0, 0, 0, nil
 	}
-	rows.Close()
-	poolTotal = len(keys)
+	_ = s.db.QueryRow(`
+		SELECT COUNT(*) FROM quark_authorizations a
+		WHERE a.nature = '高价值账号'
+		  AND EXISTS (SELECT 1 FROM quark_high_value hv WHERE hv.platform = a.platform AND hv.url_key = a.url_key)`).Scan(&alreadyMarked)
 	now := time.Now().UnixMilli()
-	for _, k := range keys {
-		var id int64
-		var nature string
-		e := s.db.QueryRow(`SELECT id, nature FROM quark_authorizations WHERE platform = ? AND url_key = ? LIMIT 1`, k.p, k.u).Scan(&id, &nature)
-		if e == nil {
-			if nature == "高价值账号" {
-				alreadyMarked++
-			} else {
-				_, _ = s.db.Exec(`UPDATE quark_authorizations SET nature = '高价值账号', updated_at = ? WHERE id = ?`, now, id)
-				newlyMarked++
-			}
-		}
+	res, err := s.db.Exec(`
+		UPDATE quark_authorizations
+		SET nature = '高价值账号', updated_at = ?
+		WHERE nature <> '高价值账号'
+		  AND EXISTS (SELECT 1 FROM quark_high_value hv WHERE hv.platform = quark_authorizations.platform AND hv.url_key = quark_authorizations.url_key)`,
+		now,
+	)
+	if err != nil {
+		return poolTotal, 0, alreadyMarked, err
 	}
-	return poolTotal, newlyMarked, alreadyMarked, nil
+	n, _ := res.RowsAffected()
+	return poolTotal, int(n), alreadyMarked, nil
 }
 
 // CalibrateQuarkAccountLevels 联合客户评级校准表与已分发账号评级，自动回填/清空未人工锁定的夸克授权账号等级
@@ -961,10 +955,14 @@ func (s *Store) CalibrateQuarkAccountLevels() (updated int, err error) {
 // ==================== 高价值账号池 ====================
 
 func (s *Store) ListQuarkHighValueScoped(orgID int64) ([]model.QuarkHighValueItem, error) {
-	return s.ListQuarkHighValueFiltered(orgID, "", "", "")
+	return s.ListQuarkHighValueFilteredWithLevel(orgID, "", "", "", "")
 }
 
 func (s *Store) ListQuarkHighValueFiltered(orgID int64, platform, status, keyword string) ([]model.QuarkHighValueItem, error) {
+	return s.ListQuarkHighValueFilteredWithLevel(orgID, platform, status, "", keyword)
+}
+
+func (s *Store) ListQuarkHighValueFilteredWithLevel(orgID int64, platform, status, level, keyword string) ([]model.QuarkHighValueItem, error) {
 	conds := []string{"1=1"}
 	args := []any{}
 	if orgID != 0 {
@@ -981,12 +979,16 @@ func (s *Store) ListQuarkHighValueFiltered(orgID int64, platform, status, keywor
 	case "unassigned":
 		conds = append(conds, "assigned_org_id = 0")
 	}
+	if lvl := strings.TrimSpace(level); lvl != "" {
+		conds = append(conds, "account_level = ?")
+		args = append(args, lvl)
+	}
 	if q := strings.TrimSpace(keyword); q != "" {
 		like := "%" + q + "%"
-		conds = append(conds, "(nickname LIKE ? OR homepage LIKE ? OR external_id LIKE ? OR assigned_supplier LIKE ?)")
-		args = append(args, like, like, like, like)
+		conds = append(conds, "(nickname LIKE ? OR homepage LIKE ? OR external_id LIKE ? OR assigned_supplier LIKE ? OR account_level LIKE ?)")
+		args = append(args, like, like, like, like, like)
 	}
-	sqlText := `SELECT id, platform, nickname, homepage, url_key, external_id, assigned_org_id, assigned_supplier, assigned_at, note, updated_at FROM quark_high_value WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY id DESC`
+	sqlText := `SELECT id, platform, nickname, homepage, url_key, external_id, account_level, assigned_org_id, assigned_supplier, assigned_at, note, updated_at FROM quark_high_value WHERE ` + strings.Join(conds, " AND ") + ` ORDER BY id DESC`
 	rows, err := s.db.Query(sqlText, args...)
 	if err != nil {
 		return nil, err
@@ -995,7 +997,7 @@ func (s *Store) ListQuarkHighValueFiltered(orgID int64, platform, status, keywor
 	list := make([]model.QuarkHighValueItem, 0)
 	for rows.Next() {
 		var hv model.QuarkHighValueItem
-		if err := rows.Scan(&hv.ID, &hv.Platform, &hv.Nickname, &hv.Homepage, &hv.URLKey, &hv.ExternalID, &hv.AssignedOrgID, &hv.AssignedSupplier, &hv.AssignedAt, &hv.Note, &hv.UpdatedAt); err != nil {
+		if err := rows.Scan(&hv.ID, &hv.Platform, &hv.Nickname, &hv.Homepage, &hv.URLKey, &hv.ExternalID, &hv.AccountLevel, &hv.AssignedOrgID, &hv.AssignedSupplier, &hv.AssignedAt, &hv.Note, &hv.UpdatedAt); err != nil {
 			return nil, err
 		}
 		list = append(list, hv)
@@ -1003,22 +1005,29 @@ func (s *Store) ListQuarkHighValueFiltered(orgID int64, platform, status, keywor
 	return list, nil
 }
 
-func (s *Store) UpsertQuarkHighValue(item model.QuarkHighValueItem) (created bool, err error) {
+type highValueRunner interface {
+	QueryRow(query string, args ...any) *sql.Row
+	Exec(query string, args ...any) (sql.Result, error)
+}
+
+func upsertQuarkHighValueWithRunner(runner highValueRunner, item model.QuarkHighValueItem, now int64) (created bool, err error) {
 	plat, canonical, extID, normErr := quarknorm.NormalizeHomepage(item.Homepage, true)
 	if normErr != nil {
 		return false, normErr
 	}
-	if quarknorm.ContainsEmoji(item.Nickname) {
+	nick := strings.TrimSpace(item.Nickname)
+	if quarknorm.ContainsEmoji(nick) {
 		return false, errors.New("昵称禁止包含表情符号")
 	}
-	now := time.Now().UnixMilli()
+	lvl := strings.TrimSpace(item.AccountLevel)
+	note := strings.TrimSpace(item.Note)
 	var existingID int64
-	_ = s.db.QueryRow(`SELECT id FROM quark_high_value WHERE platform = ? AND url_key = ?`, plat, canonical).Scan(&existingID)
+	_ = runner.QueryRow(`SELECT id FROM quark_high_value WHERE platform = ? AND url_key = ?`, plat, canonical).Scan(&existingID)
 	if existingID == 0 {
-		_, err = s.db.Exec(`
-			INSERT INTO quark_high_value (platform, nickname, homepage, url_key, external_id, assigned_org_id, assigned_supplier, assigned_at, note, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			plat, item.Nickname, canonical, canonical, extID, item.AssignedOrgID, item.AssignedSupplier, item.AssignedAt, item.Note, now,
+		_, err = runner.Exec(`
+			INSERT INTO quark_high_value (platform, nickname, homepage, url_key, external_id, account_level, assigned_org_id, assigned_supplier, assigned_at, note, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			plat, nick, canonical, canonical, extID, lvl, item.AssignedOrgID, item.AssignedSupplier, item.AssignedAt, note, now,
 		)
 		return err == nil, err
 	}
@@ -1029,23 +1038,74 @@ func (s *Store) UpsertQuarkHighValue(item model.QuarkHighValueItem) (created boo
 			assignedAt = now
 		}
 	}
-	_, err = s.db.Exec(`
+	_, err = runner.Exec(`
 		UPDATE quark_high_value SET
 			nickname = CASE WHEN ? <> '' THEN ? ELSE nickname END,
+			account_level = CASE WHEN ? <> '' THEN ? ELSE account_level END,
 			assigned_org_id = CASE WHEN ? > 0 THEN ? ELSE assigned_org_id END,
 			assigned_supplier = CASE WHEN ? <> '' THEN ? ELSE assigned_supplier END,
 			assigned_at = CASE WHEN ? > 0 AND assigned_org_id <> ? THEN ? ELSE assigned_at END,
 			note = CASE WHEN ? <> '' THEN ? ELSE note END,
 			updated_at = ?
 		WHERE id = ?`,
-		item.Nickname, item.Nickname,
+		nick, nick,
+		lvl, lvl,
 		item.AssignedOrgID, item.AssignedOrgID,
 		item.AssignedSupplier, item.AssignedSupplier,
 		item.AssignedOrgID, item.AssignedOrgID, assignedAt,
-		item.Note, item.Note,
+		note, note,
 		now, existingID,
 	)
 	return false, err
+}
+
+func (s *Store) UpsertQuarkHighValue(item model.QuarkHighValueItem) (created bool, err error) {
+	return upsertQuarkHighValueWithRunner(s.db, item, time.Now().UnixMilli())
+}
+
+// HighValueBatchInput 单条高价值批量导入输入（保留原始行号与链接用于异常明细回执）
+type HighValueBatchInput struct {
+	RowNo int
+	Item  model.QuarkHighValueItem
+}
+
+// UpsertQuarkHighValueBatch 分段事务批量写入高价值账号，兼顾约 3 万级重导补齐等级的性能与单行异常隔离
+func (s *Store) UpsertQuarkHighValueBatch(entries []HighValueBatchInput) (createdCnt, matchedCnt int, exceptions []model.QuarkBatchException, err error) {
+	const chunkSize = 500
+	exceptions = make([]model.QuarkBatchException, 0)
+	now := time.Now().UnixMilli()
+	for start := 0; start < len(entries); start += chunkSize {
+		end := start + chunkSize
+		if end > len(entries) {
+			end = len(entries)
+		}
+		tx, txErr := s.db.Begin()
+		if txErr != nil {
+			return createdCnt, matchedCnt, exceptions, txErr
+		}
+		for _, entry := range entries[start:end] {
+			created, uErr := upsertQuarkHighValueWithRunner(tx, entry.Item, now)
+			if uErr != nil {
+				exceptions = append(exceptions, model.QuarkBatchException{
+					Sheet:    "高价值导入",
+					RowNo:    entry.RowNo,
+					Homepage: entry.Item.Homepage,
+					Reason:   uErr.Error(),
+				})
+				continue
+			}
+			if created {
+				createdCnt++
+			} else {
+				matchedCnt++
+			}
+		}
+		if cErr := tx.Commit(); cErr != nil {
+			_ = tx.Rollback()
+			return createdCnt, matchedCnt, exceptions, cErr
+		}
+	}
+	return createdCnt, matchedCnt, exceptions, nil
 }
 
 func (s *Store) AssignQuarkHighValueToOrg(ids []int64, orgID int64, supplierName, note, actorName string) error {

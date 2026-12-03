@@ -315,6 +315,8 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	s.enqueueJdSkuListPrewarm(items)
+
 	writeOK(w, map[string]any{
 		"items": items,
 		"summary": map[string]int{
@@ -394,6 +396,7 @@ func (s *Server) handleGetJdSkuDetail(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusForbidden, "无权查看其他机构的 SKU 详情")
 		return
 	}
+	s.enqueueJdSkuDetailPrewarm(res)
 	writeOK(w, res)
 }
 
@@ -1410,10 +1413,10 @@ type jdProxyMemEntry struct {
 }
 
 const (
-	jdProxyMemCacheMaxBytes    = 64 << 20 // 64MB 有界纯内存缓存，绝不落盘
-	jdProxyMemCacheMaxItems    = 512
+	jdProxyMemCacheMaxBytes    = 192 << 20 // 192MB 有界纯内存缓存，绝不落盘
+	jdProxyMemCacheMaxItems    = 6000
 	jdProxyMemCacheMaxItemSize = 4 << 20 // 单图超过 4MB 不入内存缓存
-	jdProxyMemCacheTTL         = 20 * time.Minute
+	jdProxyMemCacheTTL         = 12 * time.Hour
 )
 
 var (
@@ -1544,6 +1547,17 @@ func doFetchRemoteJdImageOnce(ctx context.Context, host, targetURL string) (body
 	return b, mime, http.StatusOK, "", false
 }
 
+func appendJdWebpSuffix(p string) string {
+	lower := strings.ToLower(p)
+	if strings.HasSuffix(lower, ".webp") {
+		return p
+	}
+	if strings.HasSuffix(lower, ".jpg") || strings.HasSuffix(lower, ".jpeg") || strings.HasSuffix(lower, ".png") {
+		return p + ".webp"
+	}
+	return p
+}
+
 func buildJdThumbURL(parsed *url.URL) (string, bool) {
 	if parsed == nil {
 		return "", false
@@ -1556,16 +1570,25 @@ func buildJdThumbURL(parsed *url.URL) (string, bool) {
 		return "", false
 	}
 	thumbParsed := *parsed
-	thumbParsed.Path = strings.Replace(parsed.Path, "/s800x800_jfs/", "/s360x360_jfs/", 1)
+	thumbParsed.Path = appendJdWebpSuffix(strings.Replace(parsed.Path, "/s800x800_jfs/", "/s360x360_jfs/", 1))
 	if thumbParsed.RawPath != "" {
-		thumbParsed.RawPath = strings.Replace(parsed.RawPath, "/s800x800_jfs/", "/s360x360_jfs/", 1)
+		thumbParsed.RawPath = appendJdWebpSuffix(strings.Replace(parsed.RawPath, "/s800x800_jfs/", "/s360x360_jfs/", 1))
 	}
 	return thumbParsed.String(), true
 }
 
+func jdProxyCacheKey(rawURL string, preferThumb bool) string {
+	thumbFlag := "0"
+	if preferThumb {
+		thumbFlag = "1"
+	}
+	sum := sha1.Sum([]byte(rawURL + "|thumb=" + thumbFlag))
+	return hex.EncodeToString(sum[:])
+}
+
 func fetchRemoteJdImageWithRetry(ctx context.Context, parsed *url.URL, rawURL string, preferThumb bool) (body []byte, ct string, code int, errMsg string) {
 	host := strings.ToLower(parsed.Hostname())
-	// 当启用 thumb=1 且命中 360buyimg /s800x800_jfs/ 路径时，首轮优先请求 s360x360 缩略图；非 200 则立即无缝回退原始 rawURL
+	// 当启用 thumb=1 且命中 360buyimg /s800x800_jfs/ 路径时，首轮优先请求 s360x360 WebP 缩略图；非 200 则立即无缝回退原始 rawURL
 	if preferThumb {
 		if thumbURL, ok := buildJdThumbURL(parsed); ok {
 			b, mime, sc, _, _ := doFetchRemoteJdImageOnce(ctx, host, thumbURL)
@@ -1612,53 +1635,23 @@ func fetchRemoteJdImageWithRetry(ctx context.Context, parsed *url.URL, rawURL st
 	return nil, "", http.StatusBadGateway, errMsg
 }
 
-// handleJdProxyImage 纯内存流式安全代理京东商品 CDN 图片（有界内存 LRU + 单飞去重 + 浏览器强缓存 + 零本地落盘）。
-func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
-	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
-	if rawURL == "" {
-		writeErr(w, http.StatusBadRequest, "缺少图片 URL")
-		return
-	}
+func loadJdProxyImageCachedOrFetch(ctx context.Context, rawURL string, preferThumb bool) (body []byte, ct string, cacheState string, code int, errMsg string) {
 	if strings.HasPrefix(rawURL, "//") {
 		rawURL = "https:" + rawURL
 	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil || (parsed.Scheme != "http" && parsed.Scheme != "https") {
-		writeErr(w, http.StatusBadRequest, "仅支持 http/https 图片地址")
-		return
+		return nil, "", "", http.StatusBadRequest, "仅支持 http/https 图片地址"
 	}
 
-	preferThumb := strings.TrimSpace(r.URL.Query().Get("thumb")) == "1"
-	thumbFlag := "0"
-	if preferThumb {
-		thumbFlag = "1"
+	keyHex := jdProxyCacheKey(rawURL, preferThumb)
+	// 优先命中纯内存有界 LRU 缓存（<1ms 返回，省去重复 DNS/SSRF 校验与回源延迟）
+	if cachedBody, cachedCT, hit := getJdProxyMemCache(keyHex); hit {
+		return cachedBody, cachedCT, "HIT", http.StatusOK, ""
 	}
-	sum := sha1.Sum([]byte(rawURL + "|thumb=" + thumbFlag))
-	keyHex := hex.EncodeToString(sum[:])
-	etag := `"` + keyHex + `"`
 
 	if sErr := ValidateSafeExternalEndpoint(rawURL, false); sErr != nil {
-		writeErr(w, http.StatusBadRequest, "图片地址未通过安全校验: "+sErr.Error())
-		return
-	}
-
-	writeImageResp := func(body []byte, ct, cacheState string) {
-		w.Header().Set("Content-Type", ct)
-		w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
-		w.Header().Set("ETag", etag)
-		w.Header().Set("X-Proxy-Cache", cacheState)
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
-			w.WriteHeader(http.StatusNotModified)
-			return
-		}
-		_, _ = w.Write(body)
-	}
-
-	// 优先命中纯内存有界 LRU 缓存（<1ms 返回，彻底消除反复查看/切图回源延迟）
-	if cachedBody, cachedCT, hit := getJdProxyMemCache(keyHex); hit {
-		writeImageResp(cachedBody, cachedCT, "HIT")
-		return
+		return nil, "", "", http.StatusBadRequest, "图片地址未通过安全校验: " + sErr.Error()
 	}
 
 	jdProxyInflightMu.Lock()
@@ -1666,19 +1659,17 @@ func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
 		jdProxyInflightMu.Unlock()
 		existing.wg.Wait()
 		if existing.err != "" || len(existing.body) == 0 {
-			code := existing.code
-			if code == 0 {
-				code = http.StatusBadGateway
+			c := existing.code
+			if c == 0 {
+				c = http.StatusBadGateway
 			}
 			msg := existing.err
 			if msg == "" {
 				msg = "拉取商品图片失败"
 			}
-			writeErr(w, code, msg)
-			return
+			return nil, "", "", c, msg
 		}
-		writeImageResp(existing.body, existing.ct, "SHARED")
-		return
+		return existing.body, existing.ct, "SHARED", http.StatusOK, ""
 	}
 	call := &jdProxyInflightCall{}
 	call.wg.Add(1)
@@ -1692,32 +1683,312 @@ func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
 			delete(jdProxyInflight, keyHex)
 			jdProxyInflightMu.Unlock()
 		}()
+		baseCtx := ctx
+		if baseCtx == nil {
+			baseCtx = context.Background()
+		}
 		// 单飞拉取使用独立可控超时上下文，避免首个请求断连影响同批其余等待者
-		fetchCtx, fetchCancel := context.WithTimeout(context.Background(), 30*time.Second)
+		fetchCtx, fetchCancel := context.WithTimeout(baseCtx, 30*time.Second)
 		defer fetchCancel()
-		body, ct, code, errMsg := fetchRemoteJdImageWithRetry(fetchCtx, parsed, rawURL, preferThumb)
-		call.body = body
-		call.ct = ct
-		call.code = code
-		call.err = errMsg
-		if errMsg == "" && code == http.StatusOK && len(body) > 0 {
-			putJdProxyMemCache(keyHex, body, ct)
+		b, mime, sc, msg := fetchRemoteJdImageWithRetry(fetchCtx, parsed, rawURL, preferThumb)
+		call.body = b
+		call.ct = mime
+		call.code = sc
+		call.err = msg
+		if msg == "" && sc == http.StatusOK && len(b) > 0 {
+			putJdProxyMemCache(keyHex, b, mime)
 		}
 	}()
 
 	if call.err != "" || len(call.body) == 0 {
-		code := call.code
-		if code == 0 {
-			code = http.StatusBadGateway
+		c := call.code
+		if c == 0 {
+			c = http.StatusBadGateway
 		}
 		msg := call.err
 		if msg == "" {
 			msg = "拉取商品图片失败"
 		}
-		writeErr(w, code, msg)
+		return nil, "", "", c, msg
+	}
+	return call.body, call.ct, "MISS", http.StatusOK, ""
+}
+
+type jdProxyPrewarmReq struct {
+	rawURL      string
+	preferThumb bool
+}
+
+// StartJdImagePrewarmer 启动双优先级纯内存图片预热池：
+// 1. 优先响应当前列表页/详情页触发的高优先级预热；
+// 2. 启动后静默将已采集 SKU 缩略图预热至纯内存 LRU（零磁盘写入）。
+func (s *Server) StartJdImagePrewarmer(ctx context.Context) {
+	if s == nil {
 		return
 	}
-	writeImageResp(call.body, call.ct, "MISS")
+	s.jdPrewarmOnce.Do(func() {
+		s.jdPrewarmHighCh = make(chan jdProxyPrewarmReq, 512)
+		s.jdPrewarmLowCh = make(chan jdProxyPrewarmReq, 4096)
+		s.jdPrewarmActive.Store(true)
+
+		runTask := func(req jdProxyPrewarmReq) {
+			raw := strings.TrimSpace(req.rawURL)
+			if raw == "" {
+				return
+			}
+			if strings.HasPrefix(raw, "//") {
+				raw = "https:" + raw
+			}
+			if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+				return
+			}
+			keyHex := jdProxyCacheKey(raw, req.preferThumb)
+			if _, _, hit := getJdProxyMemCache(keyHex); hit {
+				return
+			}
+			_, _, _, _, _ = loadJdProxyImageCachedOrFetch(ctx, raw, req.preferThumb)
+		}
+
+		for i := 0; i < 8; i++ {
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case req := <-s.jdPrewarmHighCh:
+						runTask(req)
+					default:
+						select {
+						case <-ctx.Done():
+							return
+						case req := <-s.jdPrewarmHighCh:
+							runTask(req)
+						case req := <-s.jdPrewarmLowCh:
+							runTask(req)
+						}
+					}
+				}
+			}()
+		}
+
+		go func() {
+			items, err := s.store.ListJdSkuPoolScoped(0, "", "", "", "", "", "", "", "", 0)
+			if err != nil {
+				return
+			}
+			for i := range items {
+				if ctx.Err() != nil {
+					return
+				}
+				it := &items[i]
+				if it.CollectStatus != "success" && it.CollectStatus != "manual" {
+					continue
+				}
+				s.enqueueJdSkuPrewarm(it, false, false)
+			}
+		}()
+	})
+}
+
+func extractJdSkuPrewarmURLs(item *model.JdSkuPoolItem) []string {
+	if item == nil {
+		return nil
+	}
+	seen := make(map[string]bool, 12)
+	out := make([]string, 0, 12)
+	push := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			return
+		}
+		if strings.HasPrefix(u, "//") {
+			u = "https:" + u
+		}
+		if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+			return
+		}
+		if seen[u] {
+			return
+		}
+		seen[u] = true
+		out = append(out, u)
+	}
+
+	if item.ImageFilter != nil && len(item.ImageFilter.Entries) > 0 {
+		rejected := make(map[string]bool, len(item.ImageFilter.Entries))
+		for _, e := range item.ImageFilter.Entries {
+			if strings.EqualFold(strings.TrimSpace(e.Status), "rejected") {
+				rejected[strings.TrimSpace(e.URL)] = true
+			}
+		}
+		if item.CoverURL != "" && !rejected[strings.TrimSpace(item.CoverURL)] {
+			push(item.CoverURL)
+		}
+		for _, e := range item.ImageFilter.Entries {
+			if !strings.EqualFold(strings.TrimSpace(e.Status), "rejected") {
+				push(e.URL)
+			}
+		}
+		for _, u := range item.SkuImages {
+			if !rejected[strings.TrimSpace(u)] {
+				push(u)
+			}
+		}
+		for _, u := range item.MainImages {
+			if !rejected[strings.TrimSpace(u)] {
+				push(u)
+			}
+		}
+		return out
+	}
+
+	push(item.CoverURL)
+	for _, u := range item.SkuImages {
+		push(u)
+	}
+	for _, u := range item.MainImages {
+		push(u)
+	}
+	return out
+}
+
+func (s *Server) enqueueJdProxyPrewarm(rawURL string, preferThumb, highPriority bool) {
+	if s == nil || !s.jdPrewarmActive.Load() {
+		return
+	}
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return
+	}
+	if strings.HasPrefix(u, "//") {
+		u = "https:" + u
+	}
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return
+	}
+	if _, _, hit := getJdProxyMemCache(jdProxyCacheKey(u, preferThumb)); hit {
+		return
+	}
+	req := jdProxyPrewarmReq{rawURL: u, preferThumb: preferThumb}
+	if highPriority && s.jdPrewarmHighCh != nil {
+		select {
+		case s.jdPrewarmHighCh <- req:
+		default:
+		}
+		return
+	}
+	if s.jdPrewarmLowCh != nil {
+		select {
+		case s.jdPrewarmLowCh <- req:
+		default:
+		}
+	}
+}
+
+func (s *Server) enqueueJdSkuPrewarm(item *model.JdSkuPoolItem, includeFull, highPriority bool) {
+	if s == nil || !s.jdPrewarmActive.Load() || item == nil {
+		return
+	}
+	urls := extractJdSkuPrewarmURLs(item)
+	for _, u := range urls {
+		s.enqueueJdProxyPrewarm(u, true, highPriority)
+	}
+	if includeFull {
+		limit := len(urls)
+		if limit > 6 {
+			limit = 6
+		}
+		for i := 0; i < limit; i++ {
+			s.enqueueJdProxyPrewarm(urls[i], false, highPriority)
+		}
+	}
+}
+
+func (s *Server) enqueueJdSkuListPrewarm(items []model.JdSkuPoolItem) {
+	if s == nil || !s.jdPrewarmActive.Load() || len(items) == 0 {
+		return
+	}
+	limit := len(items)
+	if limit > 48 {
+		limit = 48
+	}
+	// 先入队各商品封面缩略图，再入队其余保留图，确保首屏表格封面最先命中
+	for i := 0; i < limit; i++ {
+		it := &items[i]
+		if it.CollectStatus != "success" && it.CollectStatus != "manual" {
+			continue
+		}
+		if it.CoverURL != "" {
+			s.enqueueJdProxyPrewarm(it.CoverURL, true, true)
+		}
+	}
+	for i := 0; i < limit; i++ {
+		it := &items[i]
+		if it.CollectStatus != "success" && it.CollectStatus != "manual" {
+			continue
+		}
+		s.enqueueJdSkuPrewarm(it, false, true)
+	}
+}
+
+func (s *Server) enqueueJdSkuDetailPrewarm(res *store.JdSkuPoolDetailResult) {
+	if s == nil || !s.jdPrewarmActive.Load() || res == nil {
+		return
+	}
+	if res.Item != nil {
+		s.enqueueJdSkuPrewarm(res.Item, true, true)
+	}
+	prevID, nextID := res.PrevID, res.NextID
+	if prevID > 0 || nextID > 0 {
+		go func() {
+			if prevID > 0 {
+				if prevItem, err := s.store.GetJdSkuPoolItem(prevID); err == nil && prevItem != nil {
+					s.enqueueJdSkuPrewarm(prevItem, false, true)
+				}
+			}
+			if nextID > 0 {
+				if nextItem, err := s.store.GetJdSkuPoolItem(nextID); err == nil && nextItem != nil {
+					s.enqueueJdSkuPrewarm(nextItem, false, true)
+				}
+			}
+		}()
+	}
+}
+
+// handleJdProxyImage 纯内存流式安全代理京东商品 CDN 图片（有界内存 LRU + 单飞去重 + 浏览器强缓存 + 零本地落盘）。
+func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
+	rawURL := strings.TrimSpace(r.URL.Query().Get("url"))
+	if rawURL == "" {
+		writeErr(w, http.StatusBadRequest, "缺少图片 URL")
+		return
+	}
+	if strings.HasPrefix(rawURL, "//") {
+		rawURL = "https:" + rawURL
+	}
+	preferThumb := strings.TrimSpace(r.URL.Query().Get("thumb")) == "1"
+	etag := `"` + jdProxyCacheKey(rawURL, preferThumb) + `"`
+
+	body, ct, cacheState, code, errMsg := loadJdProxyImageCachedOrFetch(context.Background(), rawURL, preferThumb)
+	if errMsg != "" || code != http.StatusOK || len(body) == 0 {
+		if code == 0 {
+			code = http.StatusBadGateway
+		}
+		if errMsg == "" {
+			errMsg = "拉取商品图片失败"
+		}
+		writeErr(w, code, errMsg)
+		return
+	}
+	w.Header().Set("Content-Type", ct)
+	w.Header().Set("Cache-Control", "private, max-age=86400, immutable")
+	w.Header().Set("ETag", etag)
+	w.Header().Set("X-Proxy-Cache", cacheState)
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	if strings.TrimSpace(r.Header.Get("If-None-Match")) == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	_, _ = w.Write(body)
 }
 
 func (s *Server) handleExportJdSkusXlsx(w http.ResponseWriter, r *http.Request) {
@@ -2072,6 +2343,14 @@ func (s *Server) handleUploadJdSkuRefImages(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		imgURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", id, mf.StoredName)
+		if rawBytes, rErr := os.ReadFile(filepath.Join(skuDir, mf.StoredName)); rErr == nil {
+			uploadedURL, upErr := s.uploadJdAssetToObjectStore(r.Context(), fmt.Sprintf("sku-refs/%d", id), mf.StoredName, mf.MimeType, rawBytes, imgURL)
+			if upErr != nil {
+				writeErr(w, http.StatusBadGateway, upErr.Error())
+				return
+			}
+			imgURL = uploadedURL
+		}
 		mainImgs = append(mainImgs, imgURL)
 		uploadedURLs = append(uploadedURLs, imgURL)
 	}

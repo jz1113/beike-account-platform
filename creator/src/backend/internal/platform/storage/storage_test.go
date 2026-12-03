@@ -375,4 +375,100 @@ func TestVerifyPublicObjectURLDiagnostics(t *testing.T) {
 	if err != nil || len(strings.Split(tok, ":")) != 3 {
 		t.Fatalf("invalid upload token %q err=%v", tok, err)
 	}
+
+	// 验证 TOS 403 专属中文提示
+	errTOS := verifyPublicObjectURL(context.Background(), server.Client(), "tos", server.URL)
+	if !errors.As(errTOS, &probeErr) || probeErr.Code != "storage_public_read_denied" || !strings.Contains(probeErr.Message, "火山引擎 TOS") {
+		t.Fatalf("expected TOS 403 hint, got %v", errTOS)
+	}
+}
+
+func TestVolcengineTOSEndpointNormalizationAndURL(t *testing.T) {
+	cases := []struct {
+		rawEndpoint string
+		bucket      string
+		rawRegion   string
+		wantS3      string
+		wantPublic  string
+		wantRegion  string
+	}{
+		{"tos-cn-beijing.volces.com", "my-bkt", "auto", "https://tos-s3-cn-beijing.volces.com", "tos-cn-beijing.volces.com", "cn-beijing"},
+		{"https://my-bkt.tos-cn-shanghai.volces.com/", "my-bkt", "", "https://tos-s3-cn-shanghai.volces.com", "tos-cn-shanghai.volces.com", "cn-shanghai"},
+		{"https://tos-s3-cn-guangzhou.ivolces.com", "my-bkt", "", "https://tos-s3-cn-guangzhou.ivolces.com", "tos-cn-guangzhou.volces.com", "cn-guangzhou"},
+		{"", "my-bkt", "cn-beijing", "https://tos-s3-cn-beijing.volces.com", "tos-cn-beijing.volces.com", "cn-beijing"},
+	}
+	for _, tc := range cases {
+		s3Ep, pubHost, reg, err := ResolveTOSEndpoints(tc.rawEndpoint, tc.bucket, tc.rawRegion)
+		if err != nil {
+			t.Fatalf("ResolveTOSEndpoints(%q) unexpected err: %v", tc.rawEndpoint, err)
+		}
+		if s3Ep != tc.wantS3 || pubHost != tc.wantPublic || reg != tc.wantRegion {
+			t.Fatalf("got (%q, %q, %q), want (%q, %q, %q)", s3Ep, pubHost, reg, tc.wantS3, tc.wantPublic, tc.wantRegion)
+		}
+	}
+
+	cfg := ObjectConfig{
+		Provider: "tos", BucketName: "beike-media", Endpoint: "https://tos-cn-beijing.volces.com", Region: "auto",
+	}
+	gotURL := PermanentObjectURL(cfg, "jd-graphic/posts/1/01.jpg")
+	if gotURL != "https://beike-media.tos-cn-beijing.volces.com/jd-graphic/posts/1/01.jpg" {
+		t.Fatalf("unexpected TOS permanent URL: %s", gotURL)
+	}
+	if !AlreadyPermanent(gotURL, "") {
+		t.Fatalf("expected TOS URL to be recognized as permanent: %s", gotURL)
+	}
+}
+
+func TestVolcengineTOSPutDeleteAndPresign(t *testing.T) {
+	methods := make(chan string, 2)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		methods <- r.Method
+		auth := r.Header.Get("Authorization")
+		if !strings.HasPrefix(auth, "AWS4-HMAC-SHA256 Credential=tos-ak/") || !strings.Contains(auth, "/cn-beijing/s3/aws4_request") {
+			t.Errorf("unexpected TOS SigV4 header: %s", auth)
+		}
+		if !strings.HasPrefix(r.URL.Path, "/beike-bkt/") {
+			t.Errorf("expected loopback path or virtual host, got path %q", r.URL.Path)
+		}
+		w.Header().Set("ETag", `"etag-tos"`)
+		if r.Method == http.MethodDelete {
+			w.WriteHeader(http.StatusNoContent)
+		} else {
+			w.WriteHeader(http.StatusOK)
+		}
+	}))
+	defer server.Close()
+
+	cfg := ObjectConfig{
+		Provider:        "tos",
+		Endpoint:        server.URL,
+		Region:          "cn-beijing",
+		BucketName:      "beike-bkt",
+		AccessKeyID:     "tos-ak",
+		SecretAccessKey: "tos-sk",
+	}
+	store := defaultObjectStore{client: server.Client()}
+	if err := store.Put(context.Background(), cfg, "/seedance/demo.png", "image/png", []byte("png-bytes")); err != nil {
+		t.Fatalf("TOS Put failed: %v", err)
+	}
+	if err := store.Delete(context.Background(), cfg, "/seedance/demo.png"); err != nil {
+		t.Fatalf("TOS Delete failed: %v", err)
+	}
+	if m1, m2 := <-methods, <-methods; m1 != http.MethodPut || m2 != http.MethodDelete {
+		t.Fatalf("unexpected methods: %s %s", m1, m2)
+	}
+
+	presigned, err := ReferenceObjectURL(context.Background(), ObjectConfig{
+		Provider:        "tos",
+		Endpoint:        "https://tos-cn-beijing.volces.com",
+		BucketName:      "beike-bkt",
+		AccessKeyID:     "tos-ak",
+		SecretAccessKey: "tos-sk",
+	}, "refs/test.mp4")
+	if err != nil {
+		t.Fatalf("ReferenceObjectURL failed: %v", err)
+	}
+	if !strings.HasPrefix(presigned, "https://beike-bkt.tos-s3-cn-beijing.volces.com/refs/test.mp4") || !strings.Contains(presigned, "X-Amz-Signature=") {
+		t.Fatalf("unexpected virtual-hosted presigned URL: %s", presigned)
+	}
 }

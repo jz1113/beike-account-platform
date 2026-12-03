@@ -3,7 +3,7 @@
   "name": "beike-item-multiview",
   "displayName": "物品多视图",
   "description": "根据 1–10 张商品不同角度与细节参考图（或商品描述），按实证视角动态整理多视图与细节卖点并生成固定 16:9 画幅的商品多视图与细节纹理展板（无背面绝不乱造背面）。",
-  "displayDescription": "上传 1–10 张商品不同视角与细节图，剥离模特杂物并按实证视角生成 16:9 商品多视图与细节纹理展板（无背面绝不乱造背面）。",
+  "displayDescription": "基于 1～10 张商品不同视角与细节图剥离模特杂物，按实证视角生成 16:9 商品多视图与细节纹理展板。",
   "category": "商品设定",
   "author": "贝壳",
   "version": "1.2.0",
@@ -43,8 +43,8 @@
     "revision": "1.2.0",
     "license": "随贝壳项目维护",
     "files": {
-      "SKILL.md": "e40b960fb334a94571c7660f5bcbf2581a697b0c52aecd549ba52a4762b64202",
-      "references/category-profiles.md": "0d62d38133211a842df9785b551b46f902b06394871516b0f66301558003861a"
+      "SKILL.md": "874c775a6fea0a9c9c17c04addba85e09b48331a9a3bcb7e91f550e619d31eb4",
+      "references/category-profiles.md": "16de95a136c522671c65676aa8b00ab7925bd60127b922bd1b5abb04848c79bb"
     }
   }
 }

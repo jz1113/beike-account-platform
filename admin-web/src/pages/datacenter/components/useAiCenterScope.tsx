@@ -8,7 +8,7 @@ import {
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useAccess, useSearchParams } from '@umijs/max';
-import { Select, Space, Tag } from 'antd';
+import { Select, Space, Tag, Tooltip } from 'antd';
 import React, { useMemo, useState } from 'react';
 import {
   BIZ_SCOPE_META,
@@ -57,9 +57,9 @@ export const AI_CAPABILITY_ORDER: AiCapabilityKey[] = [
 export const AI_CAPABILITY_META: Record<AiCapabilityKey, AiCapabilityMeta> = {
   multimodal: {
     key: 'multimodal',
-    label: '文本审核与改写',
-    shortLabel: '文本推理',
-    description: '多模态理解、违禁词检测、文案改写与评级辅助',
+    label: '多模态理解与文案',
+    shortLabel: '多模态理解',
+    description: '视觉审图、多模态理解、文案创作改写与合规质检',
     color: 'blue',
     icon: <FileTextOutlined />,
   },
@@ -109,23 +109,49 @@ export const AI_CAPABILITY_OPTIONS = AI_CAPABILITY_ORDER.map((key) => {
   };
 });
 
+const DISPLAY_CAPABILITY_PRIORITY: AiCapabilityKey[] = [
+  'image',
+  'video',
+  'multimodal',
+  'ai_databank',
+  'skill_agent',
+];
+
 export const AiCapabilityTags: React.FC<{
   capabilities?: string[];
   compact?: boolean;
-}> = ({ capabilities, compact = false }) => {
-  const list = (capabilities || []).filter(
-    (c): c is AiCapabilityKey => c in AI_CAPABILITY_META,
+  maxCount?: number;
+  prioritizeCore?: boolean;
+}> = ({ capabilities, compact = false, maxCount, prioritizeCore = false }) => {
+  const validSet = new Set(
+    (capabilities || []).filter(
+      (c): c is AiCapabilityKey => c in AI_CAPABILITY_META,
+    ),
   );
-  if (list.length === 0) {
+  if (validSet.size === 0) {
     return (
       <span style={{ color: 'var(--ant-color-text-secondary)', fontSize: 12 }}>
         未配置能力标签
       </span>
     );
   }
+  const order = prioritizeCore
+    ? DISPLAY_CAPABILITY_PRIORITY
+    : AI_CAPABILITY_ORDER;
+  const list = order.filter((k) => validSet.has(k));
+  const visible =
+    typeof maxCount === 'number' && maxCount > 0
+      ? list.slice(0, maxCount)
+      : list;
+  const hidden =
+    typeof maxCount === 'number' && maxCount > 0 ? list.slice(maxCount) : [];
+  const hiddenTooltip = hidden
+    .map((cap) => AI_CAPABILITY_META[cap].shortLabel)
+    .join('、');
+
   return (
     <Space size={[4, 4]} wrap>
-      {list.map((cap) => {
+      {visible.map((cap) => {
         const meta = AI_CAPABILITY_META[cap];
         return (
           <Tag
@@ -138,6 +164,19 @@ export const AiCapabilityTags: React.FC<{
           </Tag>
         );
       })}
+      {hidden.length > 0 && (
+        <Tooltip title={`其余能力：${hiddenTooltip}`}>
+          <Tag
+            style={{
+              margin: 0,
+              fontSize: compact ? 11 : 12,
+              cursor: 'default',
+            }}
+          >
+            +{hidden.length}
+          </Tag>
+        </Tooltip>
+      )}
     </Space>
   );
 };
@@ -365,13 +404,23 @@ export const AiScopeSelect: React.FC<{
 export const AiScopeTagGroup: React.FC<{
   scopeType?: string;
   projectKeys?: string[];
-}> = ({ scopeType, projectKeys }) => {
+  globalLabel?: string;
+  globalColor?: string;
+  globalTooltip?: string;
+}> = ({
+  scopeType,
+  projectKeys,
+  globalLabel = '全局通用',
+  globalColor = 'geekblue',
+  globalTooltip,
+}) => {
   if (scopeType === 'global' || !projectKeys?.length) {
-    return (
-      <Tag color="geekblue" icon={<GlobalOutlined />} style={{ margin: 0 }}>
-        全局通用
+    const tag = (
+      <Tag color={globalColor} icon={<GlobalOutlined />} style={{ margin: 0 }}>
+        {globalLabel}
       </Tag>
     );
+    return globalTooltip ? <Tooltip title={globalTooltip}>{tag}</Tooltip> : tag;
   }
   return (
     <Space size={[4, 4]} wrap>

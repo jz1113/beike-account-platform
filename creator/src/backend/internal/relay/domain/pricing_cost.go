@@ -230,9 +230,13 @@ func ParseCustomFXRate(raw string) float64 {
 	return v
 }
 
-// ExtractUpstreamCost 从上游响应体或 usage 对象提取实扣金额及币种。
+// ExtractUpstreamCost 从上游响应体或嵌套对象（最多 2 层 data/task/output/response）中提取实扣金额及币种。
 func ExtractUpstreamCost(data map[string]any) (float64, string) {
-	if len(data) == 0 {
+	return extractUpstreamCostDepth(data, 0)
+}
+
+func extractUpstreamCostDepth(data map[string]any, depth int) (float64, string) {
+	if len(data) == 0 || depth > 2 {
 		return 0, ""
 	}
 	if usage, ok := data["usage"].(map[string]any); ok {
@@ -245,7 +249,19 @@ func ExtractUpstreamCost(data map[string]any) (float64, string) {
 			return cost, cur
 		}
 	}
-	return readCostFromMap(data)
+	if cost, cur := readCostFromMap(data); cost > 0 {
+		return cost, cur
+	}
+	if depth < 2 {
+		for _, key := range []string{"data", "task", "output", "response"} {
+			if nested, ok := data[key].(map[string]any); ok {
+				if cost, cur := extractUpstreamCostDepth(nested, depth+1); cost > 0 {
+					return cost, cur
+				}
+			}
+		}
+	}
+	return 0, ""
 }
 
 func readCostFromMap(m map[string]any) (float64, string) {
@@ -316,7 +332,11 @@ func ExtractSettlementTokens(data map[string]any) (promptTokens, completionToken
 }
 
 func settlementUsageObject(data map[string]any) map[string]any {
-	if len(data) == 0 {
+	return settlementUsageObjectDepth(data, 0)
+}
+
+func settlementUsageObjectDepth(data map[string]any, depth int) map[string]any {
+	if len(data) == 0 || depth > 2 {
 		return nil
 	}
 	for _, key := range []string{"usage", "usageMetadata"} {
@@ -324,11 +344,11 @@ func settlementUsageObject(data map[string]any) map[string]any {
 			return m
 		}
 	}
-	for _, parent := range []string{"data", "response"} {
-		if nested, ok := data[parent].(map[string]any); ok {
-			for _, key := range []string{"usage", "usageMetadata"} {
-				if m, ok := nested[key].(map[string]any); ok {
-					return m
+	if depth < 2 {
+		for _, parent := range []string{"data", "response", "task", "output"} {
+			if nested, ok := data[parent].(map[string]any); ok {
+				if found := settlementUsageObjectDepth(nested, depth+1); found != nil {
+					return found
 				}
 			}
 		}

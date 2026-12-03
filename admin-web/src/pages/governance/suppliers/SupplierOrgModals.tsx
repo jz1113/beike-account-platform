@@ -260,7 +260,9 @@ export const SupplierOrgModals: React.FC<SupplierOrgModalsProps> = ({
                 style={{
                   padding: '14px 18px',
                   borderRadius: 10,
-                  background: isActive ? 'var(--ant-color-fill-tertiary)' : 'var(--ant-color-fill-quaternary)',
+                  background: isActive
+                    ? 'var(--ant-color-fill-tertiary)'
+                    : 'var(--ant-color-fill-quaternary)',
                   border: `1px solid ${isActive ? 'var(--ant-color-border-secondary)' : 'var(--ant-color-border-secondary)'}`,
                 }}
               >

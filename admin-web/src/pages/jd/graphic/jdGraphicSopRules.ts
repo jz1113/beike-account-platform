@@ -1,7 +1,6 @@
 import type {
   BizRuleConfig,
   JdContentItem,
-  JdQualityGrade,
   JdSkuPoolItem,
 } from '@/services/manage/types';
 
@@ -289,27 +288,42 @@ export const SOP_SENSITIVE_RULES: Array<{
     suggestion: '改为自然尺码或选型贴士收尾',
     severity: 'warning',
   },
-];
-
-export const SOP_GRAPHIC_REJECT_REASONS = [
-  { group: '图片与边距', reason: '四周主体/人脸/花字被边缘裁切截断' },
-  { group: '图片与边距', reason: '非 1440×1920（3:4竖图）或清晰度不足 1080P' },
-  { group: '图片与边距', reason: '花字扭曲/换行异常或缺失核心卖点花字' },
-  { group: '图片与边距', reason: '画面偏色/滤镜过重/昏暗随手拍低质' },
   {
-    group: 'AI与盗图红线',
-    reason: '疑似直接盗用/抠改商详原图或借用商详模特场景',
+    pattern: '姐妹',
+    category: 'AI套话',
+    suggestion: '改为「女生」或直接面向日常穿搭/通勤人群表述',
+    severity: 'warning',
   },
   {
-    group: 'AI与盗图红线',
-    reason: 'AI 人脸塑料假脸、多指穿模或 Logo 字母拼写错误',
+    pattern: '轻到没存在感',
+    category: 'AI套话',
+    suggestion: '改为具体克重与真实佩戴感受（如「65克拿在手里很轻」）',
+    severity: 'warning',
   },
-  { group: 'AI与盗图红线', reason: '人物出镜时尚度未达「中高」以上标准' },
-  { group: '文案与参数', reason: '正文参数/颜色/版本与京东商详事实锚点不符' },
-  { group: '文案与参数', reason: '文案照抄商详或含 AI 万能套话/缺标点' },
-  { group: '文案与参数', reason: '标题空格代断句或含广告法/敏感词/跨词连读' },
-  { group: '专条与防重', reason: '带屏数码出现影视画面或 Apple 违禁对比/切边' },
-  { group: '专条与防重', reason: '同 SKU 多篇创作方向/角度雷同（易降优质率）' },
+  {
+    pattern: '套上就走',
+    category: 'AI套话',
+    suggestion: '改为具体穿搭场景或头围/尺码贴士收尾',
+    severity: 'warning',
+  },
+  {
+    pattern: '一整个爱住',
+    category: 'AI套话',
+    suggestion: '删去空洞网络套话，补充实际穿着或使用感受',
+    severity: 'warning',
+  },
+  {
+    pattern: '氛围感拉满',
+    category: 'AI套话',
+    suggestion: '具体描述颜色提亮或场景搭配效果',
+    severity: 'warning',
+  },
+  {
+    pattern: '盲选不出错',
+    category: 'AI套话',
+    suggestion: '改为客观测评与适用场景参考',
+    severity: 'warning',
+  },
 ];
 
 export function detectSopSpecialHints(
@@ -573,66 +587,203 @@ export function evaluateJdGraphicPost(
   };
 }
 
-export function getJdQualityMeta(
-  item: Pick<JdContentItem, 'auditStatus' | 'qualityGrade'>,
-): {
-  gradeKey: JdQualityGrade | 'pending';
+export interface JdSeedBulletItem {
   label: string;
-  shortLabel: string;
-  color: string;
-  badgeBg: string;
-} {
-  if (item.auditStatus === 'pending') {
-    return {
-      gradeKey: 'pending',
-      label: '待质检',
-      shortLabel: '待审',
-      color: 'warning',
-      badgeBg: 'rgba(217, 119, 6, 0.88)',
-    };
-  }
-  if (item.qualityGrade === 'excellent') {
-    return {
-      gradeKey: 'excellent',
-      label: '优质通过',
-      shortLabel: '优质',
-      color: 'gold',
-      badgeBg: 'rgba(16, 185, 129, 0.92)',
-    };
-  }
-  if (item.auditStatus === 'approved') {
-    return {
-      gradeKey: 'normal',
-      label: '普通通过',
-      shortLabel: '通过',
-      color: 'success',
-      badgeBg: 'rgba(22, 163, 74, 0.88)',
-    };
-  }
-  if (item.qualityGrade === 'low_quality') {
-    return {
-      gradeKey: 'low_quality',
-      label: '低质打回',
-      shortLabel: '低质',
-      color: 'orange',
-      badgeBg: 'rgba(234, 88, 12, 0.9)',
-    };
-  }
-  return {
-    gradeKey: 'rejected',
-    label: '违规驳回',
-    shortLabel: '驳回',
-    color: 'error',
-    badgeBg: 'rgba(220, 38, 38, 0.9)',
-  };
+  content: string;
+  raw: string;
 }
 
-export function getChannelGalleryTitle(catL1 = '', catL2 = ''): string {
-  const joined = `${catL1} ${catL2}`;
-  if (/电脑|办公|数码|手机|外设|游戏|网络/.test(joined)) return '数码好物精选';
-  if (/服饰|男装|女装|鞋靴|箱包/.test(joined)) return '穿搭精选';
-  if (/美妆|护肤|个护/.test(joined)) return '美妆种草精选';
-  if (/食品|生鲜|酒|冲调/.test(joined)) return '好味试吃精选';
-  if (/家居|家电|厨具|母婴/.test(joined)) return '生活好物精选';
-  return '京东种草精选';
+export type JdSeedBodyBlock =
+  | { type: 'paragraph'; text: string }
+  | { type: 'bullets'; items: JdSeedBulletItem[] };
+
+const BULLET_LINE_RE = /^[·•▪▸\u30fb\u2219]\s*(.+)$/;
+const BULLET_SEP_RE = /^([^｜|:：\n]{2,20})[｜|:：]\s*(.*)$/;
+
+function finalizeSegmentEnding(
+  segment: string,
+  allowAddPeriod: boolean,
+): string {
+  const s = segment.trimEnd();
+  if (!s) return '';
+  const last = s.slice(-1);
+  if (/[。！？]$/.test(last)) return s;
+  if (/[，、；]$/.test(last)) return `${s.slice(0, -1)}。`;
+  if (allowAddPeriod && /[\u4e00-\u9fa5A-Za-z0-9）)]$/.test(last)) {
+    return `${s}。`;
+  }
+  return s;
+}
+
+/**
+ * 将历史单行、粘连分点或含多余空格的种草正文智能归一化为「痛点导入 + 独立分点 + 场景/尺码收尾」标准多段换行文本。
+ * 保证对已分段文本完全幂等，且不误拆词中圆点（如「阿迪达斯·三叶草」「T12·S」）。
+ */
+export function formatJdSeedBodyText(raw = ''): string {
+  const normalized = (raw || '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return '';
+
+  // 0. 规范空格：压缩连续水平空白，并清除全角中文标点两侧紧邻的多余半角空格
+  let text = normalized
+    .replace(/[ \t]+/g, ' ')
+    .replace(/[ \t]*([，。！？；：、｜（）])[ \t]*/g, '$1');
+
+  const allowAddPeriod = countJdCopyWords(text) <= 245;
+
+  // 1a. 任意位置出现「· 卖点标签｜」（即使紧跟在汉字/逗号/句号后）均断行，并在前句缺句号时自动收口
+  text = text.replace(
+    /([^\n]*?)[ \t]*[·•▪▸\u30fb\u2219][ \t]*([^\n·•▪▸\u30fb\u2219｜|:：，。！？；]{2,20})[｜|]/g,
+    (_m, before: string, label: string) => {
+      const cleanBefore = before.trimEnd();
+      if (!cleanBefore) {
+        return `· ${label.trim()}｜`;
+      }
+      const ended = finalizeSegmentEnding(cleanBefore, allowAddPeriod);
+      return `${ended}\n· ${label.trim()}｜`;
+    },
+  );
+
+  // 1b. 兼容无「｜」但带空格分隔的「 · 分点描述」或句末标点紧跟「· 分点：」
+  text = text
+    .replace(
+      /([^\n]*?)(^|[。！？；\n])[ \t]*[·•▪▸\u30fb\u2219][ \t]*([^\n｜|:：]{2,20}：)/g,
+      (_m, before: string, sep: string, head: string) => {
+        const prefix = `${before}${sep}`.trimEnd();
+        return prefix ? `${prefix}\n· ${head.trim()}` : `· ${head.trim()}`;
+      },
+    )
+    .replace(
+      /([^\n]*?)[ \t]+[·•▪▸\u30fb\u2219][ \t]+(?=[\u4e00-\u9fa5A-Za-z0-9]{3,})/g,
+      (_m, before: string) => {
+        const ended = finalizeSegmentEnding(before, allowAddPeriod);
+        return ended ? `${ended}\n· ` : '· ';
+      },
+    );
+
+  // 2. 逐行规整，并分离最后一条分点之后紧贴的收尾总结句
+  const rawLines = text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+
+  const lines: string[] = [];
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const bulletMatch = line.match(BULLET_LINE_RE);
+    if (!bulletMatch) {
+      lines.push(line);
+      continue;
+    }
+    const cleanBullet = `· ${bulletMatch[1].trim()}`;
+    const isLastOrFollowedByParagraph =
+      i === rawLines.length - 1 || !BULLET_LINE_RE.test(rawLines[i + 1]);
+
+    if (isLastOrFollowedByParagraph && /[｜|:：]/.test(cleanBullet)) {
+      const punctMatch = cleanBullet.match(/[。！？]/);
+      if (punctMatch && punctMatch.index !== undefined) {
+        const splitPos = punctMatch.index + 1;
+        const headPart = cleanBullet.slice(0, splitPos).trim();
+        const tailPart = cleanBullet.slice(splitPos).trim();
+        if (tailPart.length >= 8 && !/[｜|]/.test(tailPart)) {
+          lines.push(headPart);
+          lines.push(tailPart);
+          continue;
+        }
+      }
+    }
+    lines.push(cleanBullet);
+  }
+
+  // 3. 若全文仍为单行纯散文且无分点，按句末标点做三段式自然换行
+  const hasBullets = lines.some((l) => BULLET_LINE_RE.test(l));
+  if (lines.length === 1 && !hasBullets) {
+    const sentences = (lines[0].match(/[^。！？]+[。！？]+|[^。！？]+$/g) || [])
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (sentences.length >= 3) {
+      if (sentences.length === 3) {
+        return sentences.join('\n\n');
+      }
+      if (sentences.length === 4) {
+        return [
+          sentences[0],
+          `${sentences[1]}${sentences[2]}`,
+          sentences[3],
+        ].join('\n\n');
+      }
+      return [
+        `${sentences[0]}${sentences[1]}`,
+        sentences.slice(2, -1).join(''),
+        sentences[sentences.length - 1],
+      ].join('\n\n');
+    }
+  }
+
+  // 4. 段落间空一行（\n\n），连续分点之间单换行（\n）
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const cur = lines[i];
+    const curIsBullet = BULLET_LINE_RE.test(cur);
+    if (i > 0) {
+      const prevIsBullet = BULLET_LINE_RE.test(lines[i - 1]);
+      out.push(prevIsBullet && curIsBullet ? '\n' : '\n\n');
+    }
+    out.push(cur);
+  }
+
+  return out
+    .join('')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+/**
+ * 将种草正文解析为「普通段落」与「分点清单」块，便于右栏做层次化阅读渲染。
+ */
+export function parseJdSeedBodyBlocks(raw = ''): JdSeedBodyBlock[] {
+  const formatted = formatJdSeedBodyText(raw);
+  if (!formatted) return [];
+
+  const blocks: JdSeedBodyBlock[] = [];
+  const lines = formatted.split('\n');
+  let currentBullets: JdSeedBulletItem[] = [];
+
+  const flushBullets = () => {
+    if (currentBullets.length > 0) {
+      blocks.push({ type: 'bullets', items: currentBullets });
+      currentBullets = [];
+    }
+  };
+
+  for (const rawLine of lines) {
+    const line = rawLine.trim();
+    if (!line) {
+      flushBullets();
+      continue;
+    }
+    const bulletMatch = line.match(BULLET_LINE_RE);
+    if (bulletMatch) {
+      const body = bulletMatch[1].trim();
+      const sepMatch = body.match(BULLET_SEP_RE);
+      if (sepMatch) {
+        currentBullets.push({
+          label: sepMatch[1].trim(),
+          content: sepMatch[2].trim(),
+          raw: body,
+        });
+      } else {
+        currentBullets.push({
+          label: '',
+          content: body,
+          raw: body,
+        });
+      }
+    } else {
+      flushBullets();
+      blocks.push({ type: 'paragraph', text: line });
+    }
+  }
+  flushBullets();
+
+  return blocks;
 }

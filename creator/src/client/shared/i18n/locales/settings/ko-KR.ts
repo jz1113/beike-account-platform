@@ -61,6 +61,10 @@ export const settings: TranslationSchema['settings'] = {
     },
   },
   storage: {
+    tos: "Volcengine TOS",
+    tosRegion: "리전 (Region)",
+    tosEndpointPlaceholder: "예: https://tos-s3-cn-beijing.volces.com",
+    tosDomainHint: "비워 두면 <Bucket>.tos-<Region>.volces.com 가상 호스트 URL을 사용합니다. 버킷 공개 읽기 권한을 확인하세요.",
     oss: "Alibaba Cloud OSS",
     qiniu: "Qiniu Cloud",
     bucketPlaceholder: "버킷 이름 입력",

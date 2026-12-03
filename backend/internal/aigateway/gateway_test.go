@@ -1,8 +1,16 @@
 package aigateway
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
+	"image"
+	"image/color"
+	"image/png"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -352,5 +360,202 @@ func TestModelPreferredSitesAndMiniMaxH3DefaultDisabled(t *testing.T) {
 	afterSync, _ := st.GetAiModelByID(target.ID)
 	if afterSync == nil || len(afterSync.PreferredSiteIDs) != 2 || afterSync.PreferredSiteIDs[0] != 3 {
 		t.Fatalf("EnsureBuiltinCatalog 不应覆盖已配置的 PreferredSiteIDs: %+v", afterSync)
+	}
+}
+
+func TestComflyMultipartEditPlanAndMultipleImageFields(t *testing.T) {
+	comflySite := model.AiProviderSite{
+		ID:            1,
+		Name:          "Comfly",
+		BaseURL:       "https://ai.comfly.org",
+		APIKey:        "sk-comfly-test",
+		ProtocolMode:  "openai_relay",
+		AllowAnyModel: true,
+		Enabled:       true,
+	}
+
+	for _, gm := range []string{"gpt-image-2", "gpt-image-2.6-sunburst"} {
+		_, urls, _, useMultipart := buildImageRequestPlan(comflySite, "openai_relay", gm, gm, "多视图", "16:9", "4K", "3840x2160", "high", []string{"data:image/png;base64,iVBOR"}, true)
+		if !useMultipart {
+			t.Fatalf("%s 带参考图走 Comfly edits 时必须启用 multipart/form-data", gm)
+		}
+		if len(urls) == 0 || !strings.Contains(urls[0], "/v1/images/edits?async=true") {
+			t.Fatalf("%s 提交 URL 异常: %v", gm, urls)
+		}
+	}
+
+	var imgBuf bytes.Buffer
+	cv := image.NewRGBA(image.Rect(0, 0, 16, 16))
+	for y := 0; y < 16; y++ {
+		for x := 0; x < 16; x++ {
+			cv.SetRGBA(x, y, color.RGBA{200, 120, 60, 255})
+		}
+	}
+	_ = png.Encode(&imgBuf, cv)
+	refDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(imgBuf.Bytes())
+
+	var gotFiles int
+	var gotFieldName string
+	var gotMimeTypes []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ct := r.Header.Get("Content-Type")
+		_, params, err := mime.ParseMediaType(ct)
+		if err != nil {
+			t.Fatalf("parse Content-Type failed: %v", err)
+		}
+		rawBody, _ := io.ReadAll(r.Body)
+		mr := multipart.NewReader(bytes.NewReader(rawBody), params["boundary"])
+		form, err := mr.ReadForm(16 << 20)
+		if err != nil {
+			t.Fatalf("ReadForm failed: %v", err)
+		}
+		if files := form.File["image[]"]; len(files) > 0 {
+			gotFieldName = "image[]"
+			gotFiles = len(files)
+			for _, fh := range files {
+				gotMimeTypes = append(gotMimeTypes, fh.Header.Get("Content-Type"))
+			}
+		} else if files := form.File["image"]; len(files) > 0 {
+			gotFieldName = "image"
+			gotFiles = len(files)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"task_id": "up_img_mp_1"})
+	}))
+	defer srv.Close()
+
+	status, _, err := postMultipartImageEdit(context.Background(), srv.URL+"/v1/images/edits?async=true", "sk-test", map[string]any{
+		"model":   "gpt-image-2",
+		"prompt":  "多视图测试",
+		"size":    "3840x2160",
+		"quality": "high",
+	}, []string{refDataURI, refDataURI})
+	if err != nil || status != http.StatusOK {
+		t.Fatalf("postMultipartImageEdit failed: status=%d err=%v", status, err)
+	}
+	if gotFieldName != "image[]" || gotFiles != 2 {
+		t.Fatalf("多图 gpt-image-2 应使用 image[] 传递 2 张图，实际 field=%q files=%d", gotFieldName, gotFiles)
+	}
+	for _, mt := range gotMimeTypes {
+		if mt != "image/png" {
+			t.Fatalf("Multipart Part Content-Type 应为 image/png，实际=%q", mt)
+		}
+	}
+}
+
+func TestComflyTripleNestedImagePollOutcome(t *testing.T) {
+	st := openTestStore(t)
+	task := &model.AiTask{
+		TaskID:   "ai_img_nested_test",
+		Modality: "image",
+		Status:   "RUNNING",
+	}
+	parsed := map[string]any{
+		"code":    "success",
+		"message": "",
+		"data": map[string]any{
+			"task_id": "up_nested_1",
+			"status":  "SUCCESS",
+			"data": map[string]any{
+				"created": 1796182962,
+				"data": []any{
+					map[string]any{
+						"url": "https://files.anyroutes.cn/output/nested-ok.jpg",
+					},
+				},
+			},
+		},
+	}
+	applyImagePollResult(st, task, parsed)
+	if task.Status != "SUCCEEDED" || len(task.ResultURLs) != 1 || task.ResultURLs[0] != "https://files.anyroutes.cn/output/nested-ok.jpg" {
+		t.Fatalf("Comfly 三层嵌套 data.data.data[].url 提取失败: status=%s urls=%v err=%q", task.Status, task.ResultURLs, task.ErrorMsg)
+	}
+
+	emptyDone := &model.AiTask{TaskID: "ai_img_empty_done", Modality: "image", Status: "RUNNING"}
+	applyImagePollResult(st, emptyDone, map[string]any{
+		"data": map[string]any{"status": "SUCCESS", "data": map[string]any{}},
+	})
+	if emptyDone.Status != "FAILED" || emptyDone.ErrorMsg == "" {
+		t.Fatalf("无图片 URL 的完成态应标记为 FAILED，实际 status=%s err=%q", emptyDone.Status, emptyDone.ErrorMsg)
+	}
+}
+
+func TestEnsureOfficialVendorSitesCoversAllCatalogModels(t *testing.T) {
+	st := openTestStore(t)
+	t.Setenv("HOME", t.TempDir())
+	for _, envKey := range []string{
+		"OPENAI_API_KEY", "SAND_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
+		"DASHSCOPE_API_KEY", "ARK_API_KEY", "VOLC_ARK_API_KEY", "DEEPSEEK_API_KEY", "MINIMAX_API_KEY",
+		"XAI_API_KEY", "KLING_API_KEY", "VIDU_API_KEY", "ZHIPU_API_KEY", "BIGMODEL_API_KEY",
+		"MOONSHOT_API_KEY", "KIMI_API_KEY", "LLAMA_API_KEY", "META_API_KEY",
+	} {
+		t.Setenv(envKey, "")
+	}
+
+	if err := EnsureBuiltinCatalog(st); err != nil {
+		t.Fatalf("EnsureBuiltinCatalog failed: %v", err)
+	}
+	if err := EnsureOfficialVendorSites(st); err != nil {
+		t.Fatalf("EnsureOfficialVendorSites failed: %v", err)
+	}
+	// 幂等二次调用不应重复建站
+	if err := EnsureOfficialVendorSites(st); err != nil {
+		t.Fatalf("EnsureOfficialVendorSites second call failed: %v", err)
+	}
+
+	sites, err := st.ListAiProviderSites(false)
+	if err != nil {
+		t.Fatalf("ListAiProviderSites failed: %v", err)
+	}
+	if len(sites) != 14 {
+		t.Fatalf("期望自动配置全部 14 家官方厂商站点，实际=%d", len(sites))
+	}
+
+	covered := map[string]bool{}
+	for _, s := range sites {
+		if s.Enabled {
+			t.Fatalf("无环境密钥时官方站点 %s 应默认停用等待配钥", s.Name)
+		}
+		for _, m := range s.SupportedModels {
+			covered[strings.ToLower(strings.TrimSpace(m))] = true
+		}
+	}
+
+	catalog, err := st.ListAiModels()
+	if err != nil {
+		t.Fatalf("ListAiModels failed: %v", err)
+	}
+	for _, item := range catalog {
+		if !covered[strings.ToLower(strings.TrimSpace(item.ModelID))] {
+			t.Fatalf("内置模型 %s (%s) 未被任何官方站点覆盖", item.ModelID, item.Vendor)
+		}
+	}
+
+	// 验证 zhipu / kling / vidu / anthropic / gemini 官方协议与请求地址
+	zhipuSite := model.AiProviderSite{BaseURL: "https://open.bigmodel.cn/api/paas/v4", APIKey: "k-zp", ProtocolMode: "auto"}
+	if ResolveProtocol(zhipuSite) != "zhipu" {
+		t.Fatalf("zhipu 协议识别失败: %s", ResolveProtocol(zhipuSite))
+	}
+	zpURL, _, _ := buildChatWireRequest(zhipuSite, "zhipu", "glm-5.3", []map[string]any{{"role": "user", "content": "hi"}}, 0.2, 100)
+	if zpURL != "https://open.bigmodel.cn/api/paas/v4/chat/completions" {
+		t.Fatalf("zhipu 对话端点异常: %s", zpURL)
+	}
+
+	klingSite := model.AiProviderSite{BaseURL: "https://api-beijing.klingai.com", APIKey: "k-kl", ProtocolMode: "auto"}
+	if ResolveProtocol(klingSite) != "kling" {
+		t.Fatalf("kling 协议识别失败: %s", ResolveProtocol(klingSite))
+	}
+	klingPlan, err := buildVideoSubmitPlan(context.Background(), klingSite, "kling", "kling", "kling-4.0", "kling-4.0", "test", "16:9", "1080P", 5, true, true, VideoInvokeRequest{})
+	if err != nil || len(klingPlan.SubmitURLs) == 0 || klingPlan.SubmitURLs[0] != "https://api-beijing.klingai.com/v1/videos/text2video" {
+		t.Fatalf("kling 文生视频端点异常: err=%v urls=%v", err, klingPlan.SubmitURLs)
+	}
+
+	viduSite := model.AiProviderSite{BaseURL: "https://api.vidu.cn", APIKey: "k-vd", ProtocolMode: "auto"}
+	if ResolveProtocol(viduSite) != "vidu" {
+		t.Fatalf("vidu 协议识别失败: %s", ResolveProtocol(viduSite))
+	}
+	viduPlan, err := buildVideoSubmitPlan(context.Background(), viduSite, "vidu", "vidu", "viduq4-preview", "viduq4-preview", "test", "16:9", "720P", 5, true, true, VideoInvokeRequest{})
+	if err != nil || len(viduPlan.SubmitURLs) == 0 || viduPlan.SubmitURLs[0] != "https://api.vidu.cn/ent/v2/text2video" || viduPlan.Headers["Authorization"] != "Token k-vd" {
+		t.Fatalf("vidu 端点或鉴权头异常: err=%v plan=%+v", err, viduPlan)
 	}
 }

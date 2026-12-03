@@ -263,7 +263,11 @@ const AdminOperationLogsPage: React.FC = () => {
             <Input
               style={{ width: 220 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+              prefix={
+                <SearchOutlined
+                  style={{ color: 'var(--ant-color-text-secondary)' }}
+                />
+              }
               value={keywordInput}
               onChange={(e) => setKeywordInput(e.target.value)}
               onPressEnter={() => {

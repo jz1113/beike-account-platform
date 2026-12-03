@@ -172,3 +172,103 @@ func LoadChannelCredential(cfg config.Config, channelID, baseURL, purpose, ref s
 	}
 	return envelope.Value, nil
 }
+
+func isHexDigest64(name string) bool {
+	if len(name) != 64 || strings.ToLower(name) != name {
+		return false
+	}
+	_, err := hex.DecodeString(name)
+	return err == nil
+}
+
+func wipeAndRemoveVaultFile(root *os.Root, name string) error {
+	info, err := root.Lstat(name)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	if info.Mode().IsRegular() && info.Size() > 0 {
+		if f, err := root.OpenFile(name, os.O_WRONLY, 0o600); err == nil {
+			zeros := make([]byte, min(int(info.Size()), 64*1024))
+			for remaining := info.Size(); remaining > 0; {
+				chunk := zeros
+				if int64(len(chunk)) > remaining {
+					chunk = zeros[:remaining]
+				}
+				n, wErr := f.Write(chunk)
+				remaining -= int64(n)
+				if wErr != nil || n == 0 {
+					break
+				}
+			}
+			_ = f.Sync()
+			_ = f.Close()
+		}
+	}
+	if err := root.Remove(name); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// DeleteChannelCredential 覆写并物理删除指定 vault:v1:<hash> 凭据文件，确保换钥或删渠道后旧密钥不再残留。
+func DeleteChannelCredential(cfg config.Config, ref string) error {
+	if strings.TrimSpace(ref) == "" || !validChannelRef(ref) {
+		return nil
+	}
+	root, err := openChannelVault(cfg, false)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) || strings.Contains(err.Error(), "缺失") {
+			return nil
+		}
+		return err
+	}
+	defer root.Close()
+	name := strings.TrimPrefix(ref, channelRefPrefix)
+	if err := wipeAndRemoveVaultFile(root, name); err != nil {
+		return err
+	}
+	return syncVaultDirectory(root.Name())
+}
+
+// PruneChannelCredentials 扫描 channel-secrets 目录并物理擦除所有未被 activeRefs 引用的历史凭据文件。
+func PruneChannelCredentials(cfg config.Config, activeRefs map[string]struct{}) (int, error) {
+	dataDir := cfg.DataDir()
+	if dataDir == "" {
+		return 0, nil
+	}
+	dir := filepath.Join(dataDir, "channel-secrets")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0, nil
+		}
+		return 0, err
+	}
+	root, err := openChannelVault(cfg, false)
+	if err != nil {
+		return 0, err
+	}
+	defer root.Close()
+
+	removed := 0
+	for _, entry := range entries {
+		name := entry.Name()
+		if strings.HasSuffix(name, ".tmp") || !isHexDigest64(name) {
+			continue
+		}
+		ref := channelRefPrefix + name
+		if _, ok := activeRefs[ref]; ok {
+			continue
+		}
+		if err := wipeAndRemoveVaultFile(root, name); err == nil {
+			removed++
+		}
+	}
+	if removed > 0 {
+		_ = syncVaultDirectory(root.Name())
+	}
+	return removed, nil
+}

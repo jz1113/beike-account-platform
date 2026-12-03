@@ -13,10 +13,23 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 
 	"meituan-novel-backend/internal/model"
 )
+
+var (
+	objectOutputUploaderMu sync.RWMutex
+	objectOutputUploader   func(ctx context.Context, filename, contentType string, raw []byte) (string, error)
+)
+
+// SetObjectOutputUploader 注册 AI 网关生成图片的云端对象存储上传钩子（为空时不启用）。
+func SetObjectOutputUploader(fn func(ctx context.Context, filename, contentType string, raw []byte) (string, error)) {
+	objectOutputUploaderMu.Lock()
+	objectOutputUploader = fn
+	objectOutputUploaderMu.Unlock()
+}
 
 func NewTaskID(prefix string) string {
 	var b [8]byte
@@ -76,7 +89,8 @@ func doHTTPJSON(ctx context.Context, method, endpoint string, headers map[string
 func ShouldFallbackRoute(status int, rawBody []byte) bool {
 	if status == http.StatusUnauthorized || status == http.StatusForbidden ||
 		status == http.StatusNotFound || status == http.StatusMethodNotAllowed ||
-		status == http.StatusUnsupportedMediaType {
+		status == http.StatusUnsupportedMediaType ||
+		status == http.StatusTooManyRequests || status >= 500 {
 		return true
 	}
 	lower := strings.ToLower(string(rawBody))
@@ -181,6 +195,19 @@ func SaveBinaryImageToOutputs(dataDir string, raw []byte, contentType string) (s
 	}
 	if err := os.WriteFile(filepath.Join(outDir, filename), raw, 0o644); err != nil {
 		return "", err
+	}
+	objectOutputUploaderMu.RLock()
+	uploader := objectOutputUploader
+	objectOutputUploaderMu.RUnlock()
+	if uploader != nil {
+		remoteURL, upErr := uploader(context.Background(), filename, ctLower, raw)
+		if upErr != nil {
+			if strings.TrimSpace(os.Getenv("STORAGE_FALLBACK_LOCAL")) != "1" {
+				return "", upErr
+			}
+		} else if strings.TrimSpace(remoteURL) != "" {
+			return strings.TrimSpace(remoteURL), nil
+		}
 	}
 	return "/api/open/v1/files/" + filename, nil
 }

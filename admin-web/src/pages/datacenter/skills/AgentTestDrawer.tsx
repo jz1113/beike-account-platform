@@ -57,23 +57,26 @@ export const AgentTestDrawer: React.FC<AgentTestDrawerProps> = ({
   const [result, setResult] = useState<AgentRunResponse | null>(null);
 
   useEffect(() => {
-    if (open) {
-      const targetId = initialSkillId || 0;
-      setSkillId(targetId);
-      const targetSkill = skills.find((s) => s.id === targetId);
-      if (
-        targetSkill?.scopeType === 'project' &&
-        targetSkill.projectKeys?.[0] &&
-        projectSelectOptions.some(
-          (opt) => opt.value === targetSkill.projectKeys[0],
-        )
-      ) {
-        setProjectKey(targetSkill.projectKeys[0]);
-      } else if (!projectKey && projectSelectOptions.length > 0) {
-        setProjectKey(projectSelectOptions[0].value);
-      }
+    if (!open) return;
+    const targetId = initialSkillId || 0;
+    setSkillId(targetId);
+    const targetSkill = skills.find((s) => s.id === targetId);
+    if (
+      targetSkill?.scopeType === 'project' &&
+      targetSkill.projectKeys?.[0] &&
+      projectSelectOptions.some(
+        (opt) => opt.value === targetSkill.projectKeys[0],
+      )
+    ) {
+      setProjectKey(targetSkill.projectKeys[0]);
+      return;
     }
-  }, [open, initialSkillId, skills, projectKey, projectSelectOptions]);
+    setProjectKey((prev) =>
+      !prev && projectSelectOptions.length > 0
+        ? projectSelectOptions[0].value
+        : prev,
+    );
+  }, [open, initialSkillId, skills, projectSelectOptions]);
 
   const handleRun = async () => {
     if (!prompt.trim()) return;

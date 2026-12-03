@@ -5,8 +5,10 @@ set -uo pipefail
 ACTION="${1:-toggle}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export PATH="$HOME/.local/bin:$HOME/.local/go/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PYTHONUNBUFFERED=1
 mkdir -p "$ROOT/.runtime"
 LOG="$ROOT/.runtime/launcher.log"
+STOP_LOG="$ROOT/.runtime/stop.log"
 
 notify() {
   osascript -e "display notification \"$1\" with title \"贝壳AGI平台\"" >/dev/null 2>&1 || true
@@ -25,7 +27,7 @@ fi
 
 if [ "$ACTION" = "toggle" ]; then
   if is_running; then
-    choice="$(osascript -e 'button returned of (display dialog "贝壳AGI一体化平台正在运行中（http://127.0.0.1:5173）。" with title "贝壳AGI平台" buttons {"取消", "停止平台", "打开网页"} default button "打开网页")' 2>/dev/null || echo "取消")"
+    choice="$(osascript -e 'button returned of (display dialog "贝壳AGI一体化平台已在后台运行中（http://127.0.0.1:5173）。" & return & return & "提示：关闭浏览器或终端窗口不会自动停服。" & return & "• 点击「打开网页」直接进入平台" & return & "• 点击「停止平台」彻底关闭前后端服务" with title "贝壳AGI平台" buttons {"取消", "停止平台", "打开网页"} default button "打开网页")' 2>/dev/null || echo "取消")"
     case "$choice" in
       "打开网页") open "$URL"; exit 0 ;;
       "停止平台") ACTION="stop" ;;
@@ -38,9 +40,20 @@ fi
 
 if [ "$ACTION" = "stop" ]; then
   echo "正在停止贝壳AGI一体化平台..."
-  /usr/bin/python3 "$ROOT/scripts/stop.py" || exit 1
+  if ! /usr/bin/python3 "$ROOT/scripts/stop.py" 2>&1 | tee "$STOP_LOG"; then
+    detail="$(tail -n 12 "$STOP_LOG" | tr '\n' ' ' | cut -c1-400)"
+    osascript - "$detail" <<'EOF' || true
+on run argv
+  display alert "贝壳AGI平台停止失败" message (item 1 of argv) as critical buttons {"好"} default button 1
+end run
+EOF
+    echo ""
+    read -r -p "停止出现异常，按回车关闭此窗口..." _
+    exit 1
+  fi
   notify "前后端服务已安全停止"
   echo ""
+  echo "✅ 贝壳AGI一体化平台已彻底停止。"
   read -r -p "操作完成，按回车关闭此窗口..." _
   exit 0
 fi

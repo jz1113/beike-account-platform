@@ -318,7 +318,13 @@ func EnsureCatalogPricesSeeded(ctx context.Context, db *sql.DB, root string) err
 				"vendor" = excluded."vendor",
 				"modality" = excluded."modality",
 				"description" = CASE WHEN COALESCE("ModelPrice"."description", '') = '' THEN excluded."description" ELSE "ModelPrice"."description" END,
-				"badge" = CASE WHEN excluded."badge" != '' OR "ModelPrice"."badge" = 'Deprecated' THEN excluded."badge" ELSE "ModelPrice"."badge" END
+				"badge" = CASE WHEN excluded."badge" != '' OR "ModelPrice"."badge" = 'Deprecated' THEN excluded."badge" ELSE "ModelPrice"."badge" END,
+				"officialCostCurrency" = CASE WHEN `+legacyPlaceholderMatchSQL()+` THEN excluded."officialCostCurrency" ELSE "ModelPrice"."officialCostCurrency" END,
+				"officialCostMicros" = CASE WHEN `+legacyPlaceholderMatchSQL()+` THEN excluded."officialCostMicros" ELSE "ModelPrice"."officialCostMicros" END,
+				"officialCostOutMicros" = CASE WHEN `+legacyPlaceholderMatchSQL()+` THEN excluded."officialCostOutMicros" ELSE "ModelPrice"."officialCostOutMicros" END,
+				"priceMicros" = CASE WHEN `+legacyPlaceholderMatchSQL()+` THEN excluded."priceMicros" ELSE "ModelPrice"."priceMicros" END,
+				"priceInMicros" = CASE WHEN `+legacyPlaceholderMatchSQL()+` THEN excluded."priceInMicros" ELSE "ModelPrice"."priceInMicros" END,
+				"priceOutMicros" = CASE WHEN `+legacyPlaceholderMatchSQL()+` THEN excluded."priceOutMicros" ELSE "ModelPrice"."priceOutMicros" END
 		`, def.ModelID, name, vendor, def.Modality, def.Billing, def.Unit, costCurrency,
 			costIn, costOut, priceMicros, priceIn, priceOut, desc, badge, def.UpdatedAt); err != nil {
 			return err

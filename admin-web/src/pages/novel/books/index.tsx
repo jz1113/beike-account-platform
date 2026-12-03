@@ -1099,7 +1099,8 @@ const BooksPage: React.FC = () => {
                             style={{
                               marginTop: 10,
                               paddingTop: 8,
-                              borderTop: '1px solid var(--ant-color-border-secondary)',
+                              borderTop:
+                                '1px solid var(--ant-color-border-secondary)',
                             }}
                           >
                             <Space size={6}>

@@ -67,6 +67,9 @@ const protocols: Record<string, string> = {
   minimax_h3: 'MiniMax-H3 自建',
   volc_ark: '火山方舟',
   sandai_cn: 'Sand AI',
+  zhipu: '智谱 BigModel',
+  kling: '可灵官方',
+  vidu: 'Vidu 官方',
 };
 const states = [
   '已启用',
@@ -154,7 +157,7 @@ export function AiChannelTable(props: Props) {
   });
   const refreshRelay = () => void relay.refetch();
   return (
-    <>
+    <Flex vertical gap={14} style={{ minWidth: 0 }}>
       {(props.sitesError || relay.isError) && (
         <Alert
           showIcon
@@ -250,26 +253,34 @@ export function AiChannelTable(props: Props) {
         loading={props.sitesLoading || relay.isLoading}
         dataSource={visible}
         pagination={
-          visible.length > 20
-            ? { defaultPageSize: 20, showSizeChanger: true }
+          visible.length > 30
+            ? { defaultPageSize: 30, showSizeChanger: true }
             : false
         }
-        scroll={{ x: 990 }}
+        scroll={{ x: 1080 }}
         columns={[
           {
             title: '渠道',
-            width: 185,
+            width: 210,
             render: (_, row) => (
-              <Space size={8}>
+              <Space size={10} align="center">
                 <AiChannelLogo
                   name={row.name}
                   baseUrl={row.baseUrl}
                   protocolMode={itemProtocol(row.item)}
-                  size={30}
+                  size={32}
                 />
-                <Space orientation="vertical" size={0}>
-                  <Typography.Text strong>{row.name}</Typography.Text>
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                <Space orientation="vertical" size={1}>
+                  <Typography.Text
+                    strong
+                    style={{ fontSize: 13.5, lineHeight: 1.35 }}
+                  >
+                    {row.name}
+                  </Typography.Text>
+                  <Typography.Text
+                    type="secondary"
+                    style={{ fontSize: 12, lineHeight: 1.3 }}
+                  >
                     {row.category}
                   </Typography.Text>
                 </Space>
@@ -279,36 +290,86 @@ export function AiChannelTable(props: Props) {
           {
             title: '接口地址',
             dataIndex: 'baseUrl',
-            width: 200,
+            width: 290,
             render: (url: string) => (
-              <Typography.Text
-                copyable={{ text: url }}
-                style={{ overflowWrap: 'anywhere' }}
+              <Flex
+                align="center"
+                gap={6}
+                style={{ maxWidth: 266, minWidth: 0 }}
               >
-                {url}
-              </Typography.Text>
+                <Tooltip title={url} placement="topLeft">
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      maxWidth: '100%',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      fontFamily:
+                        'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                      fontSize: 12.5,
+                      lineHeight: '20px',
+                      padding: '2px 8px',
+                      borderRadius: 6,
+                      background: 'var(--ant-color-fill-quaternary)',
+                      border: '1px solid var(--ant-color-border-secondary)',
+                      color: 'var(--ant-color-text-secondary)',
+                    }}
+                  >
+                    {url}
+                  </span>
+                </Tooltip>
+                <Typography.Text
+                  copyable={{ text: url, tooltips: ['复制接口地址', '已复制'] }}
+                  style={{ flexShrink: 0, fontSize: 13 }}
+                />
+              </Flex>
             ),
           },
           {
             title: '协议与模型',
-            width: 145,
+            width: 215,
             render: (_, { item }) => {
-              if (item.kind === 'wanbang') return '淘宝、京东商品接口';
-              if (item.kind === 'sitePreset' || item.kind === 'relayPreset')
-                return item.preset.subtitle;
+              if (item.kind === 'wanbang') {
+                return (
+                  <Typography.Text
+                    type="secondary"
+                    ellipsis={{ tooltip: true }}
+                    style={{ maxWidth: 195, fontSize: 13 }}
+                  >
+                    淘宝、京东商品接口
+                  </Typography.Text>
+                );
+              }
+              if (item.kind === 'sitePreset' || item.kind === 'relayPreset') {
+                return (
+                  <Typography.Text
+                    type="secondary"
+                    ellipsis={{ tooltip: true }}
+                    style={{ maxWidth: 195, fontSize: 13 }}
+                  >
+                    {item.preset.subtitle}
+                  </Typography.Text>
+                );
+              }
               if (item.kind === 'relay')
                 return (
-                  <Space orientation="vertical" size={0}>
-                    {protocols[item.channel.protocol] || item.channel.protocol}
-                    <Typography.Text type="secondary">
+                  <Space orientation="vertical" size={1}>
+                    <Typography.Text style={{ fontSize: 13, fontWeight: 500 }}>
+                      {protocols[item.channel.protocol] ||
+                        item.channel.protocol}
+                    </Typography.Text>
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       {item.channel.bindings?.length || 0} 个模型绑定
                     </Typography.Text>
                   </Space>
                 );
               const site = item.site;
               return (
-                <Space orientation="vertical" size={0}>
-                  {protocols[site.protocolMode] || site.protocolMode}
+                <Space orientation="vertical" size={1}>
+                  <Typography.Text style={{ fontSize: 13, fontWeight: 500 }}>
+                    {protocols[site.protocolMode] || site.protocolMode}
+                  </Typography.Text>
                   <Tooltip
                     title={[
                       ...(site.supportedModels || []),
@@ -317,7 +378,7 @@ export function AiChannelTable(props: Props) {
                       ),
                     ].join('、')}
                   >
-                    <Typography.Text type="secondary">
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       {site.allowAnyModel
                         ? '模型通配'
                         : (site.supportedModels?.length || 0) +
@@ -331,7 +392,7 @@ export function AiChannelTable(props: Props) {
           },
           {
             title: '接入状态',
-            width: 108,
+            width: 155,
             render: (_, row) => {
               const { item } = row;
               const keyInfo =
@@ -341,6 +402,8 @@ export function AiChannelTable(props: Props) {
                   : item.kind === 'relay' && item.channel.keyCount
                     ? `${item.channel.keyCount} 把密钥`
                     : '';
+              const isMaskedKey =
+                item.kind === 'site' && Boolean(item.site.apiKeyMasked);
               return (
                 <Space orientation="vertical" size={3}>
                   <Tag
@@ -351,16 +414,26 @@ export function AiChannelTable(props: Props) {
                           ? 'warning'
                           : undefined
                     }
+                    style={{ margin: 0, width: 'fit-content' }}
                   >
                     {row.state}
                   </Tag>
                   {keyInfo && (
-                    <Typography.Text type="secondary">
+                    <Typography.Text
+                      type="secondary"
+                      style={{
+                        fontSize: 12,
+                        fontFamily: isMaskedKey
+                          ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+                          : undefined,
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
                       {keyInfo}
                     </Typography.Text>
                   )}
                   {item.kind === 'relay' && item.channel.hasSystemToken && (
-                    <Typography.Text type="secondary">
+                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>
                       含系统令牌
                     </Typography.Text>
                   )}
@@ -370,11 +443,17 @@ export function AiChannelTable(props: Props) {
           },
           {
             title: '上次探测',
-            width: 112,
+            width: 100,
             render: (_, { item }) => {
-              if (item.kind !== 'site') return '—';
+              if (item.kind !== 'site') {
+                return <Typography.Text type="secondary">—</Typography.Text>;
+              }
               const site = item.site;
-              if (!site.lastCheckStatus) return '待探测';
+              if (!site.lastCheckStatus) {
+                return (
+                  <Typography.Text type="secondary">待探测</Typography.Text>
+                );
+              }
               return (
                 <Tooltip
                   title={[
@@ -387,6 +466,7 @@ export function AiChannelTable(props: Props) {
                     .join(' · ')}
                 >
                   <Tag
+                    style={{ margin: 0 }}
                     color={
                       site.lastCheckStatus === 'ok'
                         ? 'success'
@@ -408,7 +488,7 @@ export function AiChannelTable(props: Props) {
           {
             title: '操作',
             key: 'actions',
-            width: 208,
+            width: 216,
             fixed: 'right',
             render: (_, row) => {
               const { item } = row;
@@ -441,7 +521,7 @@ export function AiChannelTable(props: Props) {
                   matchesProviderHost(item.channel.baseUrl, p),
                 );
                 return (
-                  <Space size={4}>
+                  <Space size={6} align="center">
                     <Button
                       size="small"
                       onClick={() => setEditing(item.channel)}
@@ -474,7 +554,7 @@ export function AiChannelTable(props: Props) {
                     matchesProviderHost(ch.baseUrl, nativePreset),
                 );
               return (
-                <Space size={5} wrap>
+                <Space size={6} align="center" wrap>
                   <Switch
                     size="small"
                     aria-label={`启用${site.name}`}
@@ -546,6 +626,6 @@ export function AiChannelTable(props: Props) {
         />
       )}
       {wanbang.editor}
-    </>
+    </Flex>
   );
 }

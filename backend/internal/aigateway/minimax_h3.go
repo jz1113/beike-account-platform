@@ -17,6 +17,7 @@ import (
 	"image/png"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/textproto"
 	"net/url"
@@ -62,10 +63,34 @@ func IsMiniMaxH3SelfHostBase(rawURL string) bool {
 	}
 	host := strings.ToLower(u.Hostname())
 	port := u.Port()
-	if port == "6006" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+	if (port == "6006" || port == "16006") && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
 		return true
 	}
 	return strings.HasSuffix(host, ".seetacloud.com") || host == "seetacloud.com"
+}
+
+// resolveEffectiveH3Root 动态解析可用的自建 MiniMax-H3-Image 服务根地址（优先环境变量，其次探测活跃本机 SSH 隧道）
+func resolveEffectiveH3Root(baseURL string) string {
+	if envURL := strings.TrimSpace(os.Getenv("MINIMAX_H3_SELFHOST_URL")); envURL != "" {
+		if root := normalizeRootURL(envURL); root != "" {
+			return root
+		}
+	}
+	root := normalizeRootURL(baseURL)
+	if u, err := url.Parse(root); err == nil {
+		host := strings.ToLower(u.Hostname())
+		if strings.HasSuffix(host, ".seetacloud.com") || host == "seetacloud.com" {
+			for _, port := range []string{"16006", "6006"} {
+				addr := "127.0.0.1:" + port
+				conn, dialErr := net.DialTimeout("tcp", addr, 150*time.Millisecond)
+				if dialErr == nil {
+					_ = conn.Close()
+					return "http://" + addr
+				}
+			}
+		}
+	}
+	return root
 }
 
 // IsMiniMaxH3SelfHostSite 判断站点是否走自建 MiniMax-H3-Image v2.0 协议
@@ -87,7 +112,7 @@ func applyOptionalH3Auth(req *http.Request, apiKey string) {
 
 // ProbeMiniMaxH3Site 无计费探测自建 MiniMax-H3-Image 服务的 /health 与 /loras 状态
 func ProbeMiniMaxH3Site(ctx context.Context, baseURL, apiKey string) (string, string, []string) {
-	root := normalizeRootURL(baseURL)
+	root := resolveEffectiveH3Root(baseURL)
 	if root == "" {
 		return "error", "站点 Base URL 为空", nil
 	}
@@ -144,7 +169,7 @@ func ProbeMiniMaxH3Site(ctx context.Context, baseURL, apiKey string) (string, st
 
 // FetchMiniMaxH3Loras 查询云端 /root/autodl-tmp/loras/ 目录下已安装的全部 LoRA
 func FetchMiniMaxH3Loras(ctx context.Context, baseURL, apiKey string) (*MiniMaxH3LoraListResponse, error) {
-	root := normalizeRootURL(baseURL)
+	root := resolveEffectiveH3Root(baseURL)
 	if root == "" {
 		return nil, errors.New("MiniMax-H3 服务地址为空")
 	}
@@ -274,9 +299,9 @@ func ResolveMiniMaxH3Dimensions(aspect, resolution, customSize string, explicitM
 			"21:9": {2304, 960},
 		},
 		"4K": {
-			"1:1":  {2048, 2048},
-			"3:4":  {1792, 2432},
-			"4:3":  {2432, 1792},
+			"1:1":  {2880, 2880},
+			"3:4":  {2400, 3200},
+			"4:3":  {3200, 2400},
 			"16:9": {2688, 1536},
 			"9:16": {1536, 2688},
 			"3:2":  {2432, 1600},
@@ -307,6 +332,14 @@ func ResolveMiniMaxH3Dimensions(aspect, resolution, customSize string, explicitM
 }
 
 var h3PictureMentionRe = regexp.MustCompile(`(?i)(?:@?(?:图片|图|image)\s*(\d+))`)
+
+// HasImageIndexMention 判断提示词中是否包含多图序号引用（@图1 / @图片1 / @image1 / <Picture 1>）。
+func HasImageIndexMention(prompt string) bool {
+	if strings.TrimSpace(prompt) == "" {
+		return false
+	}
+	return strings.Contains(prompt, "<Picture") || h3PictureMentionRe.MatchString(prompt)
+}
 
 // NormalizeMiniMaxH3EditPrompt 将 @图片N / @图N / 图片N 归一化为 <Picture N>，并确保参考图有效指代
 func NormalizeMiniMaxH3EditPrompt(prompt string, refCount int) string {
@@ -432,6 +465,35 @@ func loadH3RefImageBytes(ctx context.Context, dataDir, ref string) ([]byte, stri
 			return raw, http.DetectContentType(raw), nil
 		}
 	}
+	if strings.HasPrefix(s, "/api/jd/graphic/sku-files/") && dataDir != "" {
+		rel := strings.TrimPrefix(s, "/api/jd/graphic/sku-files/")
+		if idx := strings.IndexByte(rel, '?'); idx >= 0 {
+			rel = rel[:idx]
+		}
+		skuRoot := filepath.Clean(filepath.Join(dataDir, "jd_sku_pool"))
+		full := filepath.Clean(filepath.Join(skuRoot, filepath.FromSlash(rel)))
+		if strings.HasPrefix(full, skuRoot+string(filepath.Separator)) {
+			raw, err := os.ReadFile(full)
+			if err != nil {
+				return nil, "", fmt.Errorf("读取京东商品池图片失败: %w", err)
+			}
+			return raw, http.DetectContentType(raw), nil
+		}
+	}
+	assetLibDir := strings.TrimSpace(os.Getenv("JD_SEED_ASSET_LIB_DIR"))
+	if assetLibDir == "" {
+		assetLibDir = "/Volumes/H/运动户外_实拍资产库"
+	}
+	if assetBase := filepath.Clean(assetLibDir); strings.HasPrefix(filepath.Clean(s), assetBase+string(filepath.Separator)) {
+		ext := strings.ToLower(filepath.Ext(s))
+		if ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" {
+			raw, err := os.ReadFile(filepath.Clean(s))
+			if err != nil {
+				return nil, "", fmt.Errorf("读取实拍资产库图片失败: %w", err)
+			}
+			return raw, http.DetectContentType(raw), nil
+		}
+	}
 	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, s, nil)
 		if err != nil {
@@ -490,7 +552,7 @@ func SubmitMiniMaxH3Image(
 	finalPrompt string,
 	aspect string,
 ) (urls []string, endpoint string, reqSummary map[string]any, respSummary map[string]any, statusCode int, err error) {
-	root := normalizeRootURL(site.BaseURL)
+	root := resolveEffectiveH3Root(site.BaseURL)
 	if root == "" {
 		return nil, "", nil, nil, 0, errors.New("MiniMax-H3-Image 站点地址无效")
 	}

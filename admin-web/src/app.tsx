@@ -7,13 +7,14 @@ import {
 import { warmWorkspaceAssets } from '@shell/warmWorkspaceAssets';
 import type { RequestConfig, RunTimeLayoutConfig } from '@umijs/max';
 import { history } from '@umijs/max';
-import { Button, ConfigProvider, Result, Tooltip } from 'antd';
+import { App, Button, ConfigProvider, Result, Tooltip } from 'antd';
 import dayjs from 'dayjs';
 import { ManagePageLink } from '@/components/ManagePageLink';
+import { bindAntdFeedback } from '@/utils/antdFeedback';
 import { isExternalSupplier } from '@/utils/supplier';
 import 'dayjs/locale/zh-cn';
 import relativeTime from 'dayjs/plugin/relativeTime';
-import React from 'react';
+import React, { useLayoutEffect } from 'react';
 import {
   AvatarDropdown,
   ErrorBoundary,
@@ -429,6 +430,21 @@ ConfigProvider.config({
     <UnifiedThemeProvider>{children}</UnifiedThemeProvider>
   ),
 });
+
+const AntdFeedbackBridge: React.FC<{ children: React.ReactNode }> = ({
+  children,
+}) => {
+  const { message, notification } = App.useApp();
+  useLayoutEffect(
+    () => bindAntdFeedback({ message, notification }),
+    [message, notification],
+  );
+  return <>{children}</>;
+};
+
+export function innerProvider(container: React.ReactNode) {
+  return <AntdFeedbackBridge>{container}</AntdFeedbackBridge>;
+}
 
 export function rootContainer(container: React.ReactNode) {
   ensureUnifiedDevOrigin();

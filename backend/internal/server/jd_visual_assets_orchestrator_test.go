@@ -1,0 +1,988 @@
+package server
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image/color"
+	"image/png"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"meituan-novel-backend/internal/auth"
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
+)
+
+func createTestPNGFile(t *testing.T, path string, w, h int, c color.RGBA) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	if err := os.WriteFile(path, encodeSolidTestPNG(t, w, h, c), 0o644); err != nil {
+		t.Fatalf("write png failed: %v", err)
+	}
+}
+
+func buildTestVisualAssetsPackDir(t *testing.T, withSubPack bool) string {
+	t.Helper()
+	root := t.TempDir()
+	packDir := root
+	if withSubPack {
+		packDir = filepath.Join(root, "system_assets_pack")
+	}
+
+	poses := []map[string]any{
+		{
+			"pose_id":             "pose_full_front_01",
+			"title":               "正面站姿行走 · 男 · 冲锋衣",
+			"slot":                "FULL_BODY",
+			"body_zone":           "upper_body",
+			"shot_scale":          "FULL_BODY",
+			"cate3":               "冲锋衣裤",
+			"suitable_categories": []string{"冲锋衣裤"},
+			"suitable_tags":       []string{"户外", "站姿"},
+			"product_mode":        "wearable",
+			"wireframe_path":      "/Volumes/H/运动户外_实拍资产库/pose_singles/FULL_BODY/pose_full_front_01.png",
+			"gender":              "男",
+			"age_group":           "young_adult",
+			"camera_angle":        "平视正面",
+			"head_direction":      "正前方",
+			"hand_gesture":        "自然垂落",
+			"has_prop":            false,
+			"prop_generic_desc":   "",
+			"expression_cue":      "自然平视微微笑意",
+			"micro_action_cue":    "迈步摆臂自然",
+			"has_back_pose":       false,
+			"action_prompt_cn":    "全身正面站姿行走",
+		},
+		{
+			"pose_id":          "pose_half_front_02",
+			"slot":             "HALF_BODY",
+			"cate3":            "冲锋衣裤",
+			"product_mode":     "wearable",
+			"wireframe_path":   "/Volumes/H/运动户外_实拍资产库/pose_singles/HALF_BODY/pose_half_front_02.png",
+			"gender":           "男",
+			"camera_angle":     "45度前侧",
+			"head_direction":   "微侧左",
+			"hand_gesture":     "轻整理拉链",
+			"has_prop":         false,
+			"has_back_pose":    false,
+			"action_prompt_cn": "半身前侧整理防风拉链",
+		},
+		{
+			"pose_id":           "pose_seated_03",
+			"slot":              "DYNAMIC_SEATED",
+			"cate3":             "冲锋衣裤",
+			"product_mode":      "wearable",
+			"wireframe_path":    "/Volumes/H/运动户外_实拍资产库/pose_singles/DYNAMIC_SEATED/pose_seated_03.png",
+			"gender":            "女",
+			"camera_angle":      "平视",
+			"head_direction":    "微侧右",
+			"hand_gesture":      "轻扶木椅",
+			"has_prop":          true,
+			"prop_generic_desc": "木质长椅",
+			"has_back_pose":     false,
+			"action_prompt_cn":  "七分身户外长椅动态坐姿",
+		},
+		{
+			"pose_id":          "pose_pov_04",
+			"slot":             "DETAIL_POV",
+			"cate3":            "冲锋衣裤",
+			"product_mode":     "wearable",
+			"wireframe_path":   "/Volumes/H/运动户外_实拍资产库/pose_singles/DETAIL_POV/pose_pov_04.png",
+			"gender":           "女",
+			"camera_angle":     "近景俯拍",
+			"head_direction":   "低头微侧",
+			"hand_gesture":     "手部轻拉袖口魔术贴",
+			"has_prop":         false,
+			"has_back_pose":    false,
+			"action_prompt_cn": "近景局部袖口调节特写",
+		},
+		{
+			"pose_id":          "pose_back_05",
+			"slot":             "FULL_BODY",
+			"cate3":            "冲锋衣裤",
+			"product_mode":     "wearable",
+			"wireframe_path":   "/Volumes/H/运动户外_实拍资产库/pose_singles/FULL_BODY/pose_back_05.png",
+			"gender":           "女",
+			"camera_angle":     "背影后拍",
+			"head_direction":   "背对镜头",
+			"hand_gesture":     "自然垂落",
+			"has_prop":         false,
+			"has_back_pose":    true,
+			"action_prompt_cn": "背面站姿展示背影版型",
+		},
+	}
+
+	for _, p := range poses {
+		slot := p["slot"].(string)
+		pid := p["pose_id"].(string)
+		createTestPNGFile(t, filepath.Join(packDir, "pose_singles", slot, pid+".png"), 300, 400, color.RGBA{R: 40, G: 60, B: 80, A: 255})
+	}
+	poseIdxBytes, _ := json.MarshalIndent(poses, "", "  ")
+	_ = os.WriteFile(filepath.Join(packDir, "pose_singles", "pose_index.json"), poseIdxBytes, 0o644)
+
+	envs := []map[string]any{
+		{
+			"post_id":       "env_jacket_01",
+			"cate3":         "冲锋衣裤",
+			"product_mode":  "wearable",
+			"path":          "/Volumes/H/运动户外_实拍资产库/env_sheets/env_env_jacket_01.png",
+			"palettes":      []map[string]any{{"view": 1, "bg_upper": "#9AA4AE", "bg_lower": "#6F7478"}},
+			"env_prompt_cn": "城市户外石板步道与灰墙自然光空镜",
+		},
+		{
+			"post_id":       "env_lamp_02",
+			"cate3":         "户外照明",
+			"product_mode":  "object",
+			"path":          "/Volumes/H/运动户外_实拍资产库/env_sheets/env_env_lamp_02.png",
+			"palettes":      []map[string]any{{"view": 1, "bg_upper": "#4D555E", "bg_lower": "#33373D"}},
+			"env_prompt_cn": "营地原木桌面与花岗岩地面户外空镜",
+		},
+	}
+	createTestPNGFile(t, filepath.Join(packDir, "env_sheets", "env_env_jacket_01.png"), 400, 300, color.RGBA{R: 120, G: 130, B: 140, A: 255})
+	createTestPNGFile(t, filepath.Join(packDir, "env_sheets", "env_env_lamp_02.png"), 400, 300, color.RGBA{R: 70, G: 80, B: 90, A: 255})
+	envIdxBytes, _ := json.MarshalIndent(envs, "", "  ")
+	_ = os.WriteFile(filepath.Join(packDir, "env_sheets", "env_index.json"), envIdxBytes, 0o644)
+
+	_ = os.MkdirAll(filepath.Join(packDir, "color_harmony"), 0o755)
+	_ = os.WriteFile(filepath.Join(packDir, "color_harmony", "color_harmony_matrix.json"), []byte(`{
+		"COLOR-DARK-TONE": {
+			"id": "COLOR-DARK-TONE",
+			"bucket": "dark_tone",
+			"title": "深暗色主品协调配色卡",
+			"label": "深暗色主品",
+			"image_path": "color_harmony/COLOR-DARK-TONE.png",
+			"inner_layer_hex": "#F5F5F3",
+			"inner_layer_desc": "纯白打底",
+			"secondary_garment_hex": "#E3DDD3",
+			"secondary_garment_desc": "燕麦色长裤",
+			"footwear_hex": "#D8D6D1",
+			"footwear_desc": "灰白休闲鞋",
+			"background_hex": "#D4D3CE",
+			"background_desc": "浅灰水刷石墙面",
+			"zone_overrides": {
+				"headwear": {
+					"outerwear_hex": "#E6E1D8",
+					"outerwear_desc": "燕麦米外套",
+					"inner_layer_hex": "#F7F7F5",
+					"inner_layer_desc": "纯白打底",
+					"secondary_garment_hex": "#5E646C",
+					"secondary_garment_desc": "深灰休闲裤"
+				}
+			}
+		}
+	}`), 0o644)
+	createTestPNGFile(t, filepath.Join(packDir, "color_harmony", "COLOR-DARK-TONE.png"), 240, 180, color.RGBA{R: 210, G: 205, B: 195, A: 255})
+
+	_ = os.MkdirAll(filepath.Join(packDir, "cards", "personas"), 0o755)
+	_ = os.MkdirAll(filepath.Join(packDir, "cards", "cameras"), 0o755)
+	createTestPNGFile(t, filepath.Join(packDir, "cards", "personas", "PERSONA-p1.png"), 300, 400, color.RGBA{R: 180, G: 150, B: 130, A: 255})
+	createTestPNGFile(t, filepath.Join(packDir, "cards", "cameras", "CAM-c1.png"), 400, 300, color.RGBA{R: 100, G: 110, B: 120, A: 255})
+	_ = os.WriteFile(filepath.Join(packDir, "cards", "persona_cards.json"), []byte(`[{"id":"p1","title":"24岁清爽阳光男","gender":"男","age":"24岁","age_group":"young_adult","image_path":"cards/personas/PERSONA-p1.png","face_bone":"东亚青年骨相","hair":"短发","expression":"松弛自然","expression_management":"嘴角轻扬不僵笑","micro_action_rules":"自然抬手扶肩带","accessories":"无标腕表"}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(packDir, "cards", "camera_lighting_cards.json"), []byte(`[{"id":"c1","title":"24mm户外漫射自然光","prompt_only":true,"image_path":"cards/cameras/CAM-c1.png","device":"24mm 广角直拍","dof":"深景深","light":"自然漫射光","color_rule":"准确还原"}]`), 0o644)
+
+	return root
+}
+
+func zipDirToBytes(t *testing.T, rootDir string, extraEvilEntry bool) []byte {
+	t.Helper()
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	if extraEvilEntry {
+		fw, _ := zw.Create("../../evil.txt")
+		_, _ = fw.Write([]byte("hack"))
+	}
+	err := filepath.Walk(rootDir, func(path string, info os.FileInfo, wErr error) error {
+		if wErr != nil || info.IsDir() {
+			return wErr
+		}
+		rel, _ := filepath.Rel(rootDir, path)
+		fw, cErr := zw.Create(filepath.ToSlash(rel))
+		if cErr != nil {
+			return cErr
+		}
+		raw, rErr := os.ReadFile(path)
+		if rErr != nil {
+			return rErr
+		}
+		_, wErr2 := fw.Write(raw)
+		return wErr2
+	})
+	if err != nil {
+		t.Fatalf("zip failed: %v", err)
+	}
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func copyFileForTest(t *testing.T, src, dst string) {
+	t.Helper()
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		t.Fatalf("read %s failed: %v", src, err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
+		t.Fatalf("mkdir %s failed: %v", dst, err)
+	}
+	if err := os.WriteFile(dst, raw, 0o644); err != nil {
+		t.Fatalf("write %s failed: %v", dst, err)
+	}
+}
+
+func TestGoCompose2x2Wireframes2400x3200(t *testing.T) {
+	dir := t.TempDir()
+	paths := make([]string, 4)
+	for i := 0; i < 4; i++ {
+		p := filepath.Join(dir, "pose_"+string(rune('1'+i))+".png")
+		createTestPNGFile(t, p, 300, 400, color.RGBA{R: uint8(30 + i*30), G: 60, B: 90, A: 255})
+		paths[i] = p
+	}
+	dataURI, err := composePosePathsTo2x2DataURI(paths, 2400, 3200)
+	if err != nil {
+		t.Fatalf("compose failed: %v", err)
+	}
+	const prefix = "data:image/png;base64,"
+	if !strings.HasPrefix(dataURI, prefix) {
+		t.Fatalf("expected png data URI, got prefix: %s", dataURI[:32])
+	}
+	raw, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(dataURI, prefix))
+	if err != nil {
+		t.Fatalf("base64 decode failed: %v", err)
+	}
+	img, err := png.Decode(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("png decode failed: %v", err)
+	}
+	if img.Bounds().Dx() != 2400 || img.Bounds().Dy() != 3200 {
+		t.Fatalf("expected 2400x3200, got %dx%d", img.Bounds().Dx(), img.Bounds().Dy())
+	}
+}
+
+func TestVisualAssetsAPIImportAndOrchestratorPipeline(t *testing.T) {
+	base := t.TempDir()
+	dbPath := filepath.Join(base, "app.db")
+	st, err := store.NewWithConfig(store.Config{DBPath: dbPath, DataDir: base})
+	if err != nil {
+		t.Fatalf("store init failed: %v", err)
+	}
+	defer st.Close()
+
+	// 部署真实 prompt_orchestrator.py 到测试 DataDir 以验证端到端挂载与执行
+	realSkillRoot := filepath.Clean(filepath.Join("builtin_skills", SkillCodeJdGraphicPromptOrchestrator))
+	realPy := filepath.Join(realSkillRoot, "scripts", "prompt_orchestrator.py")
+	realRes := filepath.Join(realSkillRoot, "resources", "default_assets.json")
+	realMd := filepath.Join(realSkillRoot, "SKILL.md")
+	if _, statErr := os.Stat(realPy); statErr != nil {
+		t.Fatalf("missing prompt_orchestrator.py at %s: %v", realPy, statErr)
+	}
+	testSkillRoot := filepath.Join(st.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator)
+	copyFileForTest(t, realPy, filepath.Join(testSkillRoot, "scripts", "prompt_orchestrator.py"))
+	copyFileForTest(t, realRes, filepath.Join(testSkillRoot, "resources", "default_assets.json"))
+	copyFileForTest(t, realMd, filepath.Join(testSkillRoot, "SKILL.md"))
+
+	const jwtSecret = "test-jwt-secret-123456"
+	srv := New(st, jwtSecret, "")
+	srv.EnsureBuiltinCenterSkills()
+
+	// 验证内置挂载了 jd-graphic-prompt-orchestrator
+	skills, _ := st.ListCenterSkills()
+	var mountedOrch *model.CenterSkill
+	for i := range skills {
+		if skills[i].SkillCode == SkillCodeJdGraphicPromptOrchestrator {
+			mountedOrch = &skills[i]
+			break
+		}
+	}
+	if mountedOrch == nil || !mountedOrch.Enabled || mountedOrch.Name != "图文Prompt编排" {
+		t.Fatalf("expected jd-graphic-prompt-orchestrator mounted & enabled, got: %+v", mountedOrch)
+	}
+
+	users, err := st.ListUsers()
+	if err != nil {
+		t.Fatalf("list users failed: %v", err)
+	}
+	var adminUser *model.User
+	for i := range users {
+		if users[i].Role == "admin" {
+			adminUser = &users[i]
+			break
+		}
+	}
+	if adminUser == nil {
+		t.Fatalf("expected seeded admin user in %+v", users)
+	}
+	token, err := auth.SignTokenWithVer(jwtSecret, adminUser.ID, adminUser.Username, adminUser.Role, adminUser.BizLine, adminUser.TokenVersion)
+	if err != nil {
+		t.Fatalf("sign token failed: %v", err)
+	}
+
+	handler := srv.Handler()
+	authReq := func(method, target string, body io.Reader, contentType string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, body)
+		req.Header.Set("Authorization", "Bearer "+token)
+		if contentType != "" {
+			req.Header.Set("Content-Type", contentType)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 测试 Zip Slip 拦截
+	packRoot := buildTestVisualAssetsPackDir(t, true)
+	evilZip := zipDirToBytes(t, packRoot, true)
+	var mBody bytes.Buffer
+	mw := multipart.NewWriter(&mBody)
+	fw, _ := mw.CreateFormFile("file", "evil.zip")
+	_, _ = fw.Write(evilZip)
+	_ = mw.Close()
+	recEvil := authReq(http.MethodPost, "/api/jd/graphic/visual-assets/import-bundle", &mBody, mw.FormDataContentType())
+	if recEvil.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 on zip slip, got %d: %s", recEvil.Code, recEvil.Body.String())
+	}
+
+	// 2. 测试合法 .zip（含 system_assets_pack/）导入
+	cleanZip := zipDirToBytes(t, packRoot, false)
+	var zipBody bytes.Buffer
+	zw := multipart.NewWriter(&zipBody)
+	zfw, _ := zw.CreateFormFile("file", "system_pack.zip")
+	_, _ = zfw.Write(cleanZip)
+	_ = zw.Close()
+	recZip := authReq(http.MethodPost, "/api/jd/graphic/visual-assets/import-bundle", &zipBody, zw.FormDataContentType())
+	if recZip.Code != http.StatusOK {
+		t.Fatalf("zip import failed (%d): %s", recZip.Code, recZip.Body.String())
+	}
+	var zipResp struct {
+		Code int `json:"code"`
+		Data struct {
+			Imported int `json:"imported"`
+			Total    int `json:"total"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recZip.Body.Bytes(), &zipResp)
+	if zipResp.Data.Imported != 10 || zipResp.Data.Total != 10 {
+		t.Fatalf("unexpected zip import counts: %+v", zipResp.Data)
+	}
+
+	// 3. 测试 localDir 幂等直导与 replaceAll=true 清空旧资产重建
+	localPayload, _ := json.Marshal(map[string]any{"localDir": packRoot})
+	recLocal := authReq(http.MethodPost, "/api/jd/graphic/visual-assets/import-bundle", bytes.NewReader(localPayload), "application/json")
+	if recLocal.Code != http.StatusOK {
+		t.Fatalf("localDir import failed (%d): %s", recLocal.Code, recLocal.Body.String())
+	}
+	var localResp struct {
+		Data struct {
+			Imported int `json:"imported"`
+			Updated  int `json:"updated"`
+			Total    int `json:"total"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recLocal.Body.Bytes(), &localResp)
+	if localResp.Data.Imported != 0 || localResp.Data.Updated != 10 {
+		t.Fatalf("expected idempotent update=10, got %+v", localResp.Data)
+	}
+
+	replacePayload, _ := json.Marshal(map[string]any{"localDir": packRoot, "replaceAll": true})
+	recReplace := authReq(http.MethodPost, "/api/jd/graphic/visual-assets/import-bundle", bytes.NewReader(replacePayload), "application/json")
+	if recReplace.Code != http.StatusOK {
+		t.Fatalf("replaceAll import failed (%d): %s", recReplace.Code, recReplace.Body.String())
+	}
+	var repResp struct {
+		Data struct {
+			Purged   int64 `json:"purged"`
+			Imported int   `json:"imported"`
+			Total    int   `json:"total"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recReplace.Body.Bytes(), &repResp)
+	if repResp.Data.Purged != 10 || repResp.Data.Imported != 10 || repResp.Data.Total != 10 {
+		t.Fatalf("expected purge=10 import=10 total=10, got %+v", repResp.Data)
+	}
+
+	// 验证 color_harmony / persona_card / camera_card 均已托管实图且支持 bodyZone 过滤
+	for _, kind := range []string{"color_harmony", "persona_card", "camera_card"} {
+		recK := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind="+kind, nil, "")
+		if recK.Code != http.StatusOK {
+			t.Fatalf("list %s failed: %d", kind, recK.Code)
+		}
+		var kResp struct {
+			Data struct {
+				Items []model.JdVisualAssetItem `json:"items"`
+			} `json:"data"`
+		}
+		_ = json.Unmarshal(recK.Body.Bytes(), &kResp)
+		if len(kResp.Data.Items) != 1 || kResp.Data.Items[0].FileURL == "" {
+			t.Fatalf("expected staged fileUrl for %s, got %+v", kind, kResp.Data.Items)
+		}
+		rf := authReq(http.MethodGet, kResp.Data.Items[0].FileURL, nil, "")
+		if rf.Code != http.StatusOK {
+			t.Fatalf("serve %s image failed: %d", kind, rf.Code)
+		}
+	}
+	recZone := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=pose_single&bodyZone=upper_body", nil, "")
+	if recZone.Code != http.StatusOK || !strings.Contains(recZone.Body.String(), "pose:pose_full_front_01") {
+		t.Fatalf("bodyZone filter failed: %d %s", recZone.Code, recZone.Body.String())
+	}
+
+	// 4. 测试静态图片读取及路径穿越防御
+	recList := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=pose_single", nil, "")
+	if recList.Code != http.StatusOK {
+		t.Fatalf("list failed (%d): %s", recList.Code, recList.Body.String())
+	}
+	var listResp struct {
+		Data struct {
+			Items []model.JdVisualAssetItem `json:"items"`
+			Stats model.JdVisualAssetStats  `json:"stats"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recList.Body.Bytes(), &listResp)
+	if len(listResp.Data.Items) != 5 {
+		t.Fatalf("expected 5 poses, got %d", len(listResp.Data.Items))
+	}
+	recFile := authReq(http.MethodGet, listResp.Data.Items[0].FileURL, nil, "")
+	if recFile.Code != http.StatusOK || !strings.HasPrefix(recFile.Header().Get("Content-Type"), "image/") {
+		t.Fatalf("serve file failed: code=%d ct=%s", recFile.Code, recFile.Header().Get("Content-Type"))
+	}
+	if gotCC := recFile.Header().Get("Cache-Control"); gotCC != "private, no-cache" {
+		t.Fatalf("expected Cache-Control private, no-cache, got %q", gotCC)
+	}
+	recTrav := authReq(http.MethodGet, "/api/jd/graphic/visual-assets/files/pose_single/..%2Findex_snapshot.json", nil, "")
+	if recTrav.Code != http.StatusBadRequest && recTrav.Code != http.StatusNotFound {
+		t.Fatalf("expected traversal rejection, got %d", recTrav.Code)
+	}
+
+	// 5. 测试 preview-prompt 联动（含穿戴 has_back=false、器物路由、useVisualAssets=false 降级）
+	jacketID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-JACKET-01",
+		SkuName: "户外防风防水硬壳冲锋衣男",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+		Multiview: &model.JdSkuMultiview{
+			Status:        "ready",
+			LabelMode:     "none",
+			HasSide:       true,
+			HasBack:       false,
+			VerifiedViews: []string{"front", "side"},
+			Summary:       "藏青色硬壳冲锋衣，正面防水拉链",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save jacket sku failed: %v", err)
+	}
+
+	// 5.1 测试默认 single 模式 preview-prompt 联动（含穿戴 has_back=false、shots_plan、single_prompts、实图卡牌）
+	prevBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	recPrev := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(jacketID)+"/preview-prompt", bytes.NewReader(prevBody), "application/json")
+	if recPrev.Code != http.StatusOK {
+		t.Fatalf("preview-prompt failed (%d): %s", recPrev.Code, recPrev.Body.String())
+	}
+	var prevResp struct {
+		Data struct {
+			Version          string                   `json:"version"`
+			Mode             string                   `json:"mode"`
+			BodyZone         string                   `json:"body_zone"`
+			RouteMode        string                   `json:"routeMode"`
+			UsedOrchestrator bool                     `json:"usedOrchestrator"`
+			GridPrompt       string                   `json:"grid_prompt"`
+			ShotsPlan        []JdOrchestratorShotPlan `json:"shots_plan"`
+			SinglePrompts    map[string]string        `json:"single_prompts"`
+			SelectedAssets   struct {
+				PoseUIDs     []string       `json:"pose_uids"`
+				UsedPoseGrid bool           `json:"used_pose_grid"`
+				UsedEnvSheet bool           `json:"used_env_sheet"`
+				PersonaCard  map[string]any `json:"persona_card"`
+				CameraCard   map[string]any `json:"camera_card"`
+				ColorCard    map[string]any `json:"color_card"`
+				Poses        []struct {
+					AssetUID    string `json:"assetUid"`
+					HasBackPose bool   `json:"hasBackPose"`
+					FileURL     string `json:"fileUrl"`
+				} `json:"poses"`
+			} `json:"selected_assets"`
+			RecommendedLora struct {
+				Role string `json:"role"`
+			} `json:"recommended_lora"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recPrev.Body.Bytes(), &prevResp)
+	if !prevResp.Data.UsedOrchestrator || prevResp.Data.Mode != "single" || prevResp.Data.RouteMode != "wearable-single-4ref" {
+		t.Fatalf("expected orchestrator single mode wearable-single-4ref, got used=%v mode=%s route=%s body=%s", prevResp.Data.UsedOrchestrator, prevResp.Data.Mode, prevResp.Data.RouteMode, recPrev.Body.String())
+	}
+	if strings.Contains(recPrev.Body.String(), "<Picture") || !strings.Contains(prevResp.Data.SinglePrompts["shot_1"], "@图1") {
+		t.Fatalf("expected single mode prompts to use @图1..@图N without <Picture, got: %s", prevResp.Data.SinglePrompts["shot_1"])
+	}
+	if prevResp.Data.Version == "" || prevResp.Data.BodyZone != "upper_body" || len(prevResp.Data.ShotsPlan) != 4 || len(prevResp.Data.SinglePrompts) < 4 {
+		t.Fatalf("unexpected single orchestrator payload: version=%s zone=%s shots=%d singles=%d", prevResp.Data.Version, prevResp.Data.BodyZone, len(prevResp.Data.ShotsPlan), len(prevResp.Data.SinglePrompts))
+	}
+	if prevResp.Data.SelectedAssets.PersonaCard["fileUrl"] == nil || prevResp.Data.SelectedAssets.CameraCard["fileUrl"] == nil || prevResp.Data.SelectedAssets.ColorCard["fileUrl"] == nil {
+		t.Fatalf("expected persona/camera/color fileUrl in selected_assets: %+v", prevResp.Data.SelectedAssets)
+	}
+	if prevResp.Data.RecommendedLora.Role != "ootd" || !prevResp.Data.SelectedAssets.UsedPoseGrid || !prevResp.Data.SelectedAssets.UsedEnvSheet {
+		t.Fatalf("unexpected orchestrator selection: %+v", prevResp.Data)
+	}
+	for _, p := range prevResp.Data.SelectedAssets.Poses {
+		if p.HasBackPose || p.AssetUID == "pose:pose_back_05" {
+			t.Fatalf("has_back=false must exclude back pose, got: %+v", p)
+		}
+		if p.FileURL == "" {
+			t.Fatalf("expected enriched fileUrl on pose %+v", p)
+		}
+	}
+
+	// 5.2 显式 mode=grid 兼容测试
+	gridBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true, "mode": "grid"})
+	recGrid := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(jacketID)+"/preview-prompt", bytes.NewReader(gridBody), "application/json")
+	if recGrid.Code != http.StatusOK || !strings.Contains(recGrid.Body.String(), `"routeMode":"wearable-3ref"`) {
+		t.Fatalf("grid preview-prompt compat failed (%d): %s", recGrid.Code, recGrid.Body.String())
+	}
+	if !strings.Contains(recGrid.Body.String(), "@图1") || !strings.Contains(recGrid.Body.String(), "@图2") || !strings.Contains(recGrid.Body.String(), "@图3") || strings.Contains(recGrid.Body.String(), "<Picture") {
+		t.Fatalf("grid preview-prompt must use @图1/@图2/@图3 without <Picture: %s", recGrid.Body.String())
+	}
+
+	// 器物路由（户外照明）不得挂载人体线稿，推荐 stilllife
+	lampID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-LAMP-01",
+		SkuName: "户外强光感应头灯夜钓露营灯",
+		CatL1:   "运动户外",
+		CatL2:   "户外装备/旅行用品",
+		CatL3:   "户外照明",
+	})
+	if err != nil {
+		t.Fatalf("save lamp sku failed: %v", err)
+	}
+	recLamp := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(lampID)+"/preview-prompt", bytes.NewReader(prevBody), "application/json")
+	if recLamp.Code != http.StatusOK {
+		t.Fatalf("lamp preview failed: %d %s", recLamp.Code, recLamp.Body.String())
+	}
+	var lampResp struct {
+		Data struct {
+			ProductMode     string `json:"productMode"`
+			RouteMode       string `json:"routeMode"`
+			RecommendedLora struct {
+				Role string `json:"role"`
+			} `json:"recommended_lora"`
+			SelectedAssets struct {
+				UsedPoseGrid bool `json:"used_pose_grid"`
+				UsedEnvSheet bool `json:"used_env_sheet"`
+			} `json:"selected_assets"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recLamp.Body.Bytes(), &lampResp)
+	if lampResp.Data.ProductMode != "object" || lampResp.Data.SelectedAssets.UsedPoseGrid || lampResp.Data.RecommendedLora.Role != "stilllife" {
+		t.Fatalf("unexpected lamp routing: %+v", lampResp.Data)
+	}
+
+	// 测试 useVisualAssets=false 关闭资产库降级
+	noAssetBody, _ := json.Marshal(map[string]any{"slotIndex": 2, "useVisualAssets": false})
+	recNoAsset := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(jacketID)+"/preview-prompt", bytes.NewReader(noAssetBody), "application/json")
+	if recNoAsset.Code != http.StatusOK {
+		t.Fatalf("no-asset preview failed: %d", recNoAsset.Code)
+	}
+	if strings.Contains(recNoAsset.Body.String(), "<Picture") || strings.Contains(recNoAsset.Body.String(), "@图2") || strings.Contains(recNoAsset.Body.String(), "@图3") {
+		t.Fatalf("clean-1ref mode must use @图1 only and not reference @图2/@图3 or <Picture")
+	}
+
+	// 6. 测试脚本缺失时 orchestrateJdPostWithSkill 平稳回退至 compileJdFourGridPostPrompt + [mvRef]
+	_ = os.Remove(filepath.Join(testSkillRoot, "scripts", "prompt_orchestrator.py"))
+	skuItem, _ := st.GetJdSkuPoolItem(jacketID)
+	fallbackRes := srv.orchestrateJdPostWithSkill(
+		context.Background(),
+		*skuItem,
+		*skuItem.Multiview,
+		nil,
+		"data:image/png;base64,MVREF",
+		1,
+		true,
+		0,
+		"grid",
+		"multi_angle",
+		false,
+	)
+	if fallbackRes.UsedOrchestrator || fallbackRes.Input.RouteMode != "fallback-1ref" || len(fallbackRes.Input.Refs) != 1 || fallbackRes.Input.Refs[0] != "data:image/png;base64,MVREF" {
+		t.Fatalf("unexpected fallback result: %+v", fallbackRes)
+	}
+
+	// 7. 测试 DELETE /api/jd/graphic/visual-assets 一键彻底清空视觉资产库
+	recPurge := authReq(http.MethodDelete, "/api/jd/graphic/visual-assets", nil, "")
+	if recPurge.Code != http.StatusOK {
+		t.Fatalf("purge all visual assets failed (%d): %s", recPurge.Code, recPurge.Body.String())
+	}
+	var purgeResp struct {
+		Data struct {
+			Purged int64                    `json:"purged"`
+			Stats  model.JdVisualAssetStats `json:"stats"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recPurge.Body.Bytes(), &purgeResp)
+	if purgeResp.Data.Purged <= 0 || purgeResp.Data.Stats.Total != 0 {
+		t.Fatalf("expected purged > 0 and stats.Total == 0, got %+v", purgeResp.Data)
+	}
+}
+
+func strconvInt64(v int64) string {
+	b, _ := json.Marshal(v)
+	return string(b)
+}
+
+func TestVisualAssetsV31SplitRulesAndFilters(t *testing.T) {
+	base := t.TempDir()
+	st, err := store.NewWithConfig(store.Config{DBPath: filepath.Join(base, "app.db"), DataDir: base})
+	if err != nil {
+		t.Fatalf("store init failed: %v", err)
+	}
+	defer st.Close()
+
+	packRoot := buildTestVisualAssetsPackDir(t, true)
+	packDir := filepath.Join(packRoot, "system_assets_pack")
+	// 切换为 v3.1 拆分纯文本 camera_rules.json + lighting_rules.json，并追加多视角 env_index.json
+	_ = os.Remove(filepath.Join(packDir, "cards", "camera_lighting_cards.json"))
+	_ = os.WriteFile(filepath.Join(packDir, "cards", "camera_rules.json"), []byte(`[
+		{"id":"CAM-RULE-FULL","title":"35mm全身户外直拍","body_zones":["upper_body","lower_body"],"shot_scales":["FULL_BODY"],"focal_length":"35mm","dof":"f/4自然景深","shooting_rule":"全身构图留白10%","prompt_only":true}
+	]`), 0o644)
+	_ = os.WriteFile(filepath.Join(packDir, "cards", "lighting_rules.json"), []byte(`[
+		{"id":"LIGHT-OVERCAST","title":"阴天漫射自然光","lighting_tag":"overcast_soft","color_temperature":"5600K","light":"均匀阴天漫射光","exposure_rule":"不过曝暗部有细节","prompt_only":true}
+	]`), 0o644)
+	createTestPNGFile(t, filepath.Join(packDir, "env_sheets", "ENV-TRAIL-001_V1.png"), 400, 300, color.RGBA{R: 110, G: 120, B: 130, A: 255})
+	createTestPNGFile(t, filepath.Join(packDir, "env_sheets", "ENV-TRAIL-001_V2.png"), 400, 300, color.RGBA{R: 115, G: 125, B: 135, A: 255})
+	createTestPNGFile(t, filepath.Join(packDir, "env_sheets", "ENV-SINGLE-001.png"), 400, 300, color.RGBA{R: 95, G: 105, B: 115, A: 255})
+	_ = os.WriteFile(filepath.Join(packDir, "env_sheets", "env_index.json"), []byte(`[
+		{"asset_uid":"env:ENV-TRAIL-001_V1","title":"林间步道正面","scene_group_id":"ENV-TRAIL-001","view_index":1,"lighting_tag":"overcast_soft","env_variant":"multi_angle","suitable_categories":["冲锋衣裤"],"product_mode":"wearable","file_path":"env_sheets/ENV-TRAIL-001_V1.png","env_prompt_cn":"林间石板步道正视角"},
+		{"asset_uid":"env:ENV-TRAIL-001_V2","title":"林间步道侧景","scene_group_id":"ENV-TRAIL-001","view_index":2,"lighting_tag":"overcast_soft","env_variant":"multi_angle","suitable_categories":["冲锋衣裤"],"product_mode":"wearable","file_path":"env_sheets/ENV-TRAIL-001_V2.png","env_prompt_cn":"林间石板步道侧视角"},
+		{"asset_uid":"env:ENV-SINGLE-001","title":"固定户外木桌","scene_group_id":"ENV-SINGLE-001","view_index":1,"lighting_tag":"overcast_soft","env_variant":"single","suitable_categories":["户外照明"],"product_mode":"object","file_path":"env_sheets/ENV-SINGLE-001.png","env_prompt_cn":"单张固定桌面空镜"}
+	]`), 0o644)
+
+	// 补充静物 POSE-OBJ-* 构图稿与人设九视图提示词 TXT 文件校验
+	createTestPNGFile(t, filepath.Join(packDir, "pose_singles", "OBJ_HERO", "POSE-OBJ-HERO-001.png"), 300, 400, color.RGBA{R: 250, G: 250, B: 250, A: 255})
+	_ = os.WriteFile(filepath.Join(packDir, "pose_singles", "pose_index.json"), []byte(`[
+		{"pose_id":"pose_full_front_01","title":"正面站姿行走 · 男","slot":"FULL_BODY","body_zone":"upper_body","shot_scale":"FULL_BODY","product_mode":"wearable","gender":"男","age_group":"young_adult","wireframe_path":"pose_singles/FULL_BODY/pose_full_front_01.png","action_prompt_cn":"正面站姿行走"},
+		{"pose_id":"pose_seated_03","title":"坐姿长椅 · 女","slot":"DYNAMIC_SEATED","body_zone":"upper_body","shot_scale":"SEATED_FULL","product_mode":"wearable","gender":"女","age_group":"young_adult","wireframe_path":"pose_singles/DYNAMIC_SEATED/pose_seated_03.png","action_prompt_cn":"坐姿长椅"},
+		{"pose_id":"POSE-OBJ-HERO-001","title":"静物台面35°几何占位","slot":"OBJ_HERO","body_zone":"object","shot_scale":"OBJ_HERO","product_mode":"object","gender":"none","age_group":"all","wireframe_path":"pose_singles/OBJ_HERO/POSE-OBJ-HERO-001.png","action_prompt_cn":"台面35度通用几何占位体块"}
+	]`), 0o644)
+	_ = os.WriteFile(filepath.Join(packDir, "cards", "personas", "PERSONA-p1-MULTIVIEW-PROMPT.txt"), []byte("九视图写实模特档案板提示词测试正文"), 0o644)
+	_ = os.WriteFile(filepath.Join(packDir, "cards", "persona_cards.json"), []byte(`[{"id":"p1","title":"24岁清爽阳光男","gender":"男","age":"24岁","age_group":"young_adult","image_path":"cards/personas/PERSONA-p1.png","multiview_prompt_file":"cards/personas/PERSONA-p1-MULTIVIEW-PROMPT.txt","distilled_appearance_cn":"自然东亚青年骨相","expression_management":"嘴角轻扬","micro_action_rules":"双手自然垂落"}]`), 0o644)
+
+	const jwtSecret = "test-jwt-secret-v31"
+	srv := New(st, jwtSecret, "")
+	srv.EnsureBuiltinCenterSkills()
+	users, _ := st.ListUsers()
+	var adminUser *model.User
+	for i := range users {
+		if users[i].Role == "admin" {
+			adminUser = &users[i]
+			break
+		}
+	}
+	token, _ := auth.SignTokenWithVer(jwtSecret, adminUser.ID, adminUser.Username, adminUser.Role, adminUser.BizLine, adminUser.TokenVersion)
+	handler := srv.Handler()
+	authReq := func(method, target string, body io.Reader, ct string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, target, body)
+		req.Header.Set("Authorization", "Bearer "+token)
+		if ct != "" {
+			req.Header.Set("Content-Type", ct)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		return rec
+	}
+
+	impBody, _ := json.Marshal(map[string]any{"localDir": packRoot, "replaceAll": true})
+	recImp := authReq(http.MethodPost, "/api/jd/graphic/visual-assets/import-bundle", bytes.NewReader(impBody), "application/json")
+	if recImp.Code != http.StatusOK {
+		t.Fatalf("v3.1 import-bundle failed (%d): %s", recImp.Code, recImp.Body.String())
+	}
+	var impResp struct {
+		Data struct {
+			Stats model.JdVisualAssetStats `json:"stats"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(recImp.Body.Bytes(), &impResp)
+	stData := impResp.Data.Stats
+	if stData.CameraCount != 1 || stData.LightingCount != 1 || stData.EnvCount != 3 || stData.SceneGroupCount != 2 {
+		t.Fatalf("v3.1 stats mismatch: %+v", stData)
+	}
+
+	// 验证 camera_card & lighting_rule 为纯文本无配图，且 env_sheet 带 sceneGroupId/viewIndex/lightingTag/envVariant
+	recCam := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=camera_card&shotScale=FULL_BODY", nil, "")
+	if recCam.Code != http.StatusOK || !strings.Contains(recCam.Body.String(), "CAM-RULE-FULL") || strings.Contains(recCam.Body.String(), "CAM-c1.png") {
+		t.Fatalf("pure-text camera_card filter failed: %d %s", recCam.Code, recCam.Body.String())
+	}
+	recLight := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=lighting_rule", nil, "")
+	if recLight.Code != http.StatusOK || !strings.Contains(recLight.Body.String(), "LIGHT-OVERCAST") {
+		t.Fatalf("lighting_rule query failed: %d %s", recLight.Code, recLight.Body.String())
+	}
+	recPose := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=pose_single&gender=male&ageGroup=young_adult&shotScale=FULL_BODY", nil, "")
+	if recPose.Code != http.StatusOK || !strings.Contains(recPose.Body.String(), "pose:pose_full_front_01") || strings.Contains(recPose.Body.String(), "pose:pose_seated_03") {
+		t.Fatalf("pose gender/ageGroup/shotScale filter failed: %d %s", recPose.Code, recPose.Body.String())
+	}
+	recObjPose := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=pose_single&gender=none&shotScale=OBJ_HERO", nil, "")
+	if recObjPose.Code != http.StatusOK || !strings.Contains(recObjPose.Body.String(), "pose:POSE-OBJ-HERO-001") || strings.Contains(recObjPose.Body.String(), "pose:pose_full_front_01") {
+		t.Fatalf("stilllife pose gender=none & shotScale=OBJ_HERO filter failed: %d %s", recObjPose.Code, recObjPose.Body.String())
+	}
+	recEnv := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=env_sheet&envVariant=multi_angle", nil, "")
+	if recEnv.Code != http.StatusOK || !strings.Contains(recEnv.Body.String(), `"sceneGroupId":"ENV-TRAIL-001"`) || !strings.Contains(recEnv.Body.String(), `"viewIndex":2`) || !strings.Contains(recEnv.Body.String(), `"envVariant":"multi_angle"`) || strings.Contains(recEnv.Body.String(), "ENV-SINGLE-001") {
+		t.Fatalf("env envVariant=multi_angle metadata missing or unfiltered: %d %s", recEnv.Code, recEnv.Body.String())
+	}
+	recEnvSingle := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=env_sheet&envVariant=single", nil, "")
+	if recEnvSingle.Code != http.StatusOK || !strings.Contains(recEnvSingle.Body.String(), "ENV-SINGLE-001") || strings.Contains(recEnvSingle.Body.String(), "ENV-TRAIL-001") {
+		t.Fatalf("env envVariant=single filter failed: %d %s", recEnvSingle.Code, recEnvSingle.Body.String())
+	}
+	recPersona := authReq(http.MethodGet, "/api/jd/graphic/visual-assets?kind=persona_card", nil, "")
+	if recPersona.Code != http.StatusOK || !strings.Contains(recPersona.Body.String(), "九视图写实模特档案板提示词测试正文") {
+		t.Fatalf("persona multiview_prompt_cn fallback read failed: %d %s", recPersona.Code, recPersona.Body.String())
+	}
+
+	// 验证静物 SKU 在含 POSE-OBJ-* 与多视角空镜时预演返回 object-single-3ref 与 envMode/fusionMode
+	realSkillRoot := filepath.Clean(filepath.Join("builtin_skills", SkillCodeJdGraphicPromptOrchestrator))
+	testSkillRoot := filepath.Join(st.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator)
+	copyFileForTest(t, filepath.Join(realSkillRoot, "scripts", "prompt_orchestrator.py"), filepath.Join(testSkillRoot, "scripts", "prompt_orchestrator.py"))
+	copyFileForTest(t, filepath.Join(realSkillRoot, "resources", "default_assets.json"), filepath.Join(testSkillRoot, "resources", "default_assets.json"))
+	copyFileForTest(t, filepath.Join(realSkillRoot, "SKILL.md"), filepath.Join(testSkillRoot, "SKILL.md"))
+
+	lampID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-OBJ-3REF-01",
+		SkuName: "户外强光感应头灯夜钓露营灯",
+		CatL1:   "运动户外",
+		CatL2:   "户外装备/旅行用品",
+		CatL3:   "户外照明",
+	})
+	if err != nil {
+		t.Fatalf("save lamp sku failed: %v", err)
+	}
+	prevLampBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true, "envMode": "single"})
+	recLampPrev := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(lampID)+"/preview-prompt", bytes.NewReader(prevLampBody), "application/json")
+	if recLampPrev.Code != http.StatusOK {
+		t.Fatalf("lamp preview failed (%d): %s", recLampPrev.Code, recLampPrev.Body.String())
+	}
+	if !strings.Contains(recLampPrev.Body.String(), `"routeMode":"object-single-3ref"`) || !strings.Contains(recLampPrev.Body.String(), `"fusionMode":"object-single-3ref"`) || !strings.Contains(recLampPrev.Body.String(), `"pose:POSE-OBJ-HERO-001"`) {
+		t.Fatalf("expected object-single-3ref with POSE-OBJ-HERO-001, got: %s", recLampPrev.Body.String())
+	}
+}
+
+func TestOrchestratorV32MultimodalReintegrationAndSkipped(t *testing.T) {
+	base := t.TempDir()
+	st, err := store.NewWithConfig(store.Config{DBPath: filepath.Join(base, "app.db"), DataDir: base})
+	if err != nil {
+		t.Fatalf("store init failed: %v", err)
+	}
+	defer st.Close()
+
+	// 部署真实 prompt_orchestrator.py 与 v3.1/v3.2 资产包
+	realSkillRoot := filepath.Clean(filepath.Join("builtin_skills", SkillCodeJdGraphicPromptOrchestrator))
+	testSkillRoot := filepath.Join(st.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator)
+	copyFileForTest(t, filepath.Join(realSkillRoot, "scripts", "prompt_orchestrator.py"), filepath.Join(testSkillRoot, "scripts", "prompt_orchestrator.py"))
+	copyFileForTest(t, filepath.Join(realSkillRoot, "resources", "default_assets.json"), filepath.Join(testSkillRoot, "resources", "default_assets.json"))
+	copyFileForTest(t, filepath.Join(realSkillRoot, "SKILL.md"), filepath.Join(testSkillRoot, "SKILL.md"))
+
+	packRoot := buildTestVisualAssetsPackDir(t, true)
+	packDir := filepath.Join(packRoot, "system_assets_pack")
+	createTestPNGFile(t, filepath.Join(packDir, "pose_singles", "FULL_BODY", "pose_stand_replace.png"), 300, 400, color.RGBA{R: 50, G: 70, B: 90, A: 255})
+	_ = os.WriteFile(filepath.Join(packDir, "pose_singles", "pose_index.json"), []byte(`[
+		{"pose_id":"pose_full_front_01","title":"正面站姿行走 · 男","slot":"FULL_BODY","body_zone":"upper_body","shot_scale":"FULL_BODY","product_mode":"wearable","gender":"男","age_group":"young_adult","wireframe_path":"pose_singles/FULL_BODY/pose_full_front_01.png","action_prompt_cn":"正面站姿行走"},
+		{"pose_id":"pose_half_front_02","title":"胸上整理 · 男","slot":"HALF_BODY","body_zone":"upper_body","shot_scale":"CHEST_HALF","product_mode":"wearable","gender":"男","age_group":"young_adult","wireframe_path":"pose_singles/HALF_BODY/pose_half_front_02.png","action_prompt_cn":"半身整理领口"},
+		{"pose_id":"pose_seated_bench_03","title":"公园长椅坐姿 · 男","slot":"DYNAMIC_SEATED","body_zone":"upper_body","shot_scale":"SEATED_FULL","requires_seating":true,"has_baked_bench":true,"product_mode":"wearable","gender":"男","age_group":"young_adult","wireframe_path":"pose_singles/DYNAMIC_SEATED/pose_seated_03.png","action_prompt_cn":"公园木条长椅坐姿"},
+		{"pose_id":"pose_stand_replace","title":"林间侧身站姿 · 男","slot":"FULL_BODY","body_zone":"upper_body","shot_scale":"THREE_QUARTER","product_mode":"wearable","gender":"男","age_group":"young_adult","wireframe_path":"pose_singles/FULL_BODY/pose_stand_replace.png","action_prompt_cn":"林间侧身七分站姿"},
+		{"pose_id":"pose_pov_04","title":"袖口局部微距","slot":"DETAIL_POV","body_zone":"upper_body","shot_scale":"MACRO_DETAIL","product_mode":"wearable","gender":"男","age_group":"young_adult","wireframe_path":"pose_singles/DETAIL_POV/pose_pov_04.png","action_prompt_cn":"近景局部袖口微距"}
+	]`), 0o644)
+
+	var vlmCallCount atomic.Int64
+	var imageCallCount atomic.Int64
+	var mockMode atomic.Value
+	mockMode.Store("OK")
+
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/v1/chat/completions") || strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			vlmCallCount.Add(1)
+			modeStr, _ := mockMode.Load().(string)
+			if modeStr == "SKIP" {
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"choices": []map[string]any{{
+						"message": map[string]any{
+							"content": `{"decision":"SKIP","skip_reason":"图中为365nm紫光翡翠鉴定手电筒，当前户外空镜均不匹配室内暗光鉴定场景","product_visual_facts":"紫光手电筒","env_visual_facts":"户外步道","selected_env_uid":"","replace_seated_poses":false,"shots":[]}`,
+						},
+					}},
+				})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []map[string]any{{
+					"message": map[string]any{
+						"content": `{"decision":"OK","skip_reason":"","product_visual_facts":"纯黑圆领套头卫衣，无拉链无风帽","env_visual_facts":"城市灰墙步道，无木条长椅","selected_env_uid":"","replace_seated_poses":true,"shots":[{"shot_index":1,"integrated_prompt":"<Picture 1> 穿纯黑圆领套头卫衣，<Picture 5> 越界应剔除","head_and_gaze":"头颈微偏12°平视镜头","action_and_hands":"单手自然插裤袋"},{"shot_index":2,"integrated_prompt":"@图1 圆领罗纹领口整理，不看镜头","head_and_gaze":"转头40°低眸看袖口，不看镜头","action_and_hands":"轻挽罗纹袖口"},{"shot_index":3,"integrated_prompt":"@图1 侧身漫步实拍","head_and_gaze":"侧头50°望向侧前方远景，不看镜头","action_and_hands":"步态自然摆臂"},{"shot_index":4,"integrated_prompt":"@图1 面料毛圈与罗纹微距，无头禁人脸","head_and_gaze":"无头微距禁人脸","action_and_hands":"局部面料特写"}]}`,
+					},
+				}},
+			})
+			return
+		}
+		imageCallCount.Add(1)
+		http.Error(w, "image api must not be called in skipped test", http.StatusInternalServerError)
+	}))
+	defer mockGW.Close()
+
+	_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "MockVlmGateway",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test-key",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"gemini-4-argon", "glm-5.3-flash"},
+		AllowAnyModel:   true,
+		Enabled:         true,
+		Priority:        1,
+	})
+	// 配置 jd_graphic 默认 PromptGenModel 为 gemini-4-argon
+	_, _ = st.UpdateProjectAiConfigWithMedia("jd_graphic", true, []string{"multimodal", "image", "skill_agent"}, "开启", &model.ProjectAiMediaConfig{
+		ChatModel:        "glm-5.3-flash",
+		ImageFilterModel: "glm-5.3-flash",
+		CopywritingModel: "glm-5.3-flash",
+		PromptGenModel:   "gemini-4-argon",
+		ImageModel:       "gpt-image-2",
+		ImageResolution:  "4K",
+		ImageAspectRatio: "3:4",
+		ImageQuality:     "high",
+	}, "admin")
+
+	const jwtSecret = "test-jwt-secret-v32"
+	srv := New(st, jwtSecret, "")
+	srv.EnsureBuiltinCenterSkills()
+	if _, _, _, _, iErr := srv.ImportJdVisualAssetsFromLocalDir(packRoot, "v32-test"); iErr != nil {
+		t.Fatalf("import failed: %v", iErr)
+	}
+
+	users, _ := st.ListUsers()
+	var adminUser *model.User
+	for i := range users {
+		if users[i].Role == "admin" {
+			adminUser = &users[i]
+			break
+		}
+	}
+	token, _ := auth.SignTokenWithVer(jwtSecret, adminUser.ID, adminUser.Username, adminUser.Role, adminUser.BizLine, adminUser.TokenVersion)
+	handler := srv.Handler()
+
+	// 1. 测试决策 OK：重写 Prompt + 替换长椅坐姿 + 裁剪越界引用 + 缓存复用
+	sweatshirtID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-CREW-01",
+		SkuName: "官方黑色圆领套头卫衣男",
+		CatL1:   "运动户外",
+		CatL2:   "运动服饰",
+		CatL3:   "卫衣/套头衫",
+		Multiview: &model.JdSkuMultiview{
+			Status:    "ready",
+			LabelMode: "none",
+			HasSide:   true,
+			HasBack:   false,
+			Summary:   "纯黑圆领套头卫衣",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save sweatshirt failed: %v", err)
+	}
+	rec1 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(sweatshirtID)+"/preview-prompt", token, map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("v3.2 preview failed: %d %s", rec1.Code, rec1.Body.String())
+	}
+	body1 := rec1.Body.String()
+	if !strings.Contains(body1, `"multimodalUsed":true`) || !strings.Contains(body1, `"纯黑圆领套头卫衣，无拉链无风帽"`) || !strings.Contains(body1, `"head_and_gaze":"转头40°低眸看袖口，不看镜头"`) {
+		t.Fatalf("expected multimodal v3.2 fields in preview response, got: %s", body1)
+	}
+	if strings.Contains(body1, "@图5") || strings.Contains(body1, "<Picture 5>") || strings.Contains(body1, "pose:pose_seated_bench_03") {
+		t.Fatalf("expected out-of-range @图5 stripped and seated pose replaced, got: %s", body1)
+	}
+	if vlmCallCount.Load() != 1 {
+		t.Fatalf("expected 1 VLM call on first preview, got %d", vlmCallCount.Load())
+	}
+
+	// 第二次调用相同 SKU 必须命中磁盘缓存，不再重复请求 VLM
+	rec2 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(sweatshirtID)+"/preview-prompt", token, map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	if rec2.Code != http.StatusOK || vlmCallCount.Load() != 1 {
+		t.Fatalf("expected cache hit on second preview (vlm calls=%d), got code=%d", vlmCallCount.Load(), rec2.Code)
+	}
+
+	// 2. 测试决策 SKIP：preview 与 generate-post 均返回 skipped=true 且零 4K 生图 API 调用
+	// 2a. 第一层 Python 直接拦截室内特种器材 365nm 紫光鉴玉灯 -> SKIPPED
+	mvDir := filepath.Join(st.DataDir(), "jd_sku_pool")
+	uvID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-UV-365NM",
+		SkuName: "365nm强光紫光灯照玉石翡翠鉴定专用手电筒",
+		CatL1:   "运动户外",
+		CatL2:   "户外照明",
+		CatL3:   "户外照明",
+		Multiview: &model.JdSkuMultiview{
+			Status:    "ready",
+			LabelMode: "none",
+			Summary:   "365nm紫光手电筒",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save uv sku failed: %v", err)
+	}
+	uvMvPNG := filepath.Join(mvDir, strconvInt64(uvID), "mv_uv.png")
+	createTestPNGFile(t, uvMvPNG, 400, 225, color.RGBA{R: 30, G: 30, B: 40, A: 255})
+	uvItem, _ := st.GetJdSkuPoolItem(uvID)
+	uvItem.Multiview.URL = "/api/jd/graphic/sku-files/" + strconvInt64(uvID) + "/mv_uv.png"
+	_, _ = st.SaveJdSkuPoolItem(*uvItem)
+
+	recPySkip := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(uvID)+"/preview-prompt", token, map[string]any{"slotIndex": 1})
+	if recPySkip.Code != http.StatusOK || !strings.Contains(recPySkip.Body.String(), `"skipped":true`) {
+		t.Fatalf("expected Stage-1 Python preview skipped=true, got %d %s", recPySkip.Code, recPySkip.Body.String())
+	}
+
+	// 2b. 第二层 VLM 看图核验拦截（mockMode=SKIP）-> preview 与 generate-post 均返回 SKIPPED 且不调用生图
+	mockMode.Store("SKIP")
+	vlmSkipID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-VLM-SKIP-02",
+		SkuName: "户外防风保暖冲锋衣女款",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+		Multiview: &model.JdSkuMultiview{
+			Status:    "ready",
+			LabelMode: "none",
+			Summary:   "冲锋衣测试",
+		},
+	})
+	if err != nil {
+		t.Fatalf("save vlmSkip sku failed: %v", err)
+	}
+	mvPNG := filepath.Join(mvDir, strconvInt64(vlmSkipID), "mv_skip.png")
+	createTestPNGFile(t, mvPNG, 400, 225, color.RGBA{R: 30, G: 30, B: 40, A: 255})
+	skipItem, _ := st.GetJdSkuPoolItem(vlmSkipID)
+	skipItem.Multiview.URL = "/api/jd/graphic/sku-files/" + strconvInt64(vlmSkipID) + "/mv_skip.png"
+	_, _ = st.SaveJdSkuPoolItem(*skipItem)
+
+	recSkipPrev := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(vlmSkipID)+"/preview-prompt", token, map[string]any{"slotIndex": 1})
+	if recSkipPrev.Code != http.StatusOK || !strings.Contains(recSkipPrev.Body.String(), `"skipped":true`) || !strings.Contains(recSkipPrev.Body.String(), `"multimodalUsed":true`) {
+		t.Fatalf("expected VLM preview skipped=true & multimodalUsed=true, got %d %s", recSkipPrev.Code, recSkipPrev.Body.String())
+	}
+
+	recSkipGen := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(vlmSkipID)+"/generate-post", token, map[string]any{"slotIndex": 1})
+	if recSkipGen.Code != http.StatusOK || !strings.Contains(recSkipGen.Body.String(), `"skipped":true`) || !strings.Contains(recSkipGen.Body.String(), `"status":"SKIPPED"`) {
+		t.Fatalf("expected generate-post SKIPPED gracefully, got %d %s", recSkipGen.Code, recSkipGen.Body.String())
+	}
+	if imageCallCount.Load() != 0 {
+		t.Fatalf("SKIPPED sku must NEVER invoke 4K image generation, got calls=%d", imageCallCount.Load())
+	}
+}
+
+func TestParseVlmOrchestrateRespRawNewlines(t *testing.T) {
+	raw := "```json\n{\n  \"decision\": \"OK\",\n  \"product_visual_facts\": \"圆领套头毛衣\n无拉链无风帽\",\n  \"env_visual_facts\": \"户外草地\",\n  \"shots\": [\n    {\"shot_index\": 1, \"integrated_prompt\": \"@图1 实拍第一行\n第二行动作\", \"head_and_gaze\": \"平视\", \"action_and_hands\": \"自然垂手\"}\n  ]\n}\n```"
+	parsed, err := parseVlmOrchestrateResp(raw)
+	if err != nil {
+		t.Fatalf("expected raw-newline JSON to parse cleanly, got %v", err)
+	}
+	if parsed.Decision != "OK" || len(parsed.Shots) != 1 || !strings.Contains(parsed.Shots[0].IntegratedPrompt, "第二行动作") {
+		t.Fatalf("unexpected parsed result: %+v", parsed)
+	}
+}

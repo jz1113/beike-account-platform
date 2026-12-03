@@ -42,6 +42,7 @@ func (m *mockJdCollector) SyncChannels(context.Context) error { return nil }
 func (m *mockJdCollector) ConsumeQuota(context.Context, *model.User, int64, string, string, string) error {
 	return nil
 }
+func (m *mockJdCollector) RecordHostAiTask(context.Context, any) error { return nil }
 func (m *mockJdCollector) CollectEcommerceProduct(_ context.Context, _ *http.Request, skuOrURL, _, _ string, _ bool) (*model.JdSkuPoolItem, int, error) {
 	m.called++
 	if m.fail != nil {
@@ -597,6 +598,7 @@ func (f *flakyRetryCollector) SyncChannels(context.Context) error { return nil }
 func (f *flakyRetryCollector) ConsumeQuota(context.Context, *model.User, int64, string, string, string) error {
 	return nil
 }
+func (f *flakyRetryCollector) RecordHostAiTask(context.Context, any) error { return nil }
 func (f *flakyRetryCollector) CollectEcommerceProduct(_ context.Context, _ *http.Request, skuOrURL, _, _ string, _ bool) (*model.JdSkuPoolItem, int, error) {
 	f.mu.Lock()
 	if f.attempts == nil {
@@ -793,6 +795,7 @@ func (p *presetMockCollector) SyncChannels(context.Context) error { return nil }
 func (p *presetMockCollector) ConsumeQuota(context.Context, *model.User, int64, string, string, string) error {
 	return nil
 }
+func (p *presetMockCollector) RecordHostAiTask(context.Context, any) error { return nil }
 func (p *presetMockCollector) CollectEcommerceProduct(_ context.Context, srcReq *http.Request, skuOrURL, _, _ string, _ bool) (*model.JdSkuPoolItem, int, error) {
 	if srcReq != nil {
 		p.mu.Lock()
@@ -1020,6 +1023,7 @@ func (r *replenishMockCollector) SyncChannels(context.Context) error { return ni
 func (r *replenishMockCollector) ConsumeQuota(context.Context, *model.User, int64, string, string, string) error {
 	return nil
 }
+func (r *replenishMockCollector) RecordHostAiTask(context.Context, any) error { return nil }
 func (r *replenishMockCollector) CollectEcommerceProduct(_ context.Context, _ *http.Request, skuOrURL, _, _ string, _ bool) (*model.JdSkuPoolItem, int, error) {
 	r.mu.Lock()
 	r.called = append(r.called, skuOrURL)
@@ -1990,8 +1994,8 @@ func TestJdProxyImageThumbAndFallback(t *testing.T) {
 	if rec1.Code != http.StatusOK || !bytes.Equal(rec1.Body.Bytes(), img360) {
 		t.Fatalf("thumb=1 应优先返回 360 缩略图: code=%d len=%d", rec1.Code, rec1.Body.Len())
 	}
-	if len(requestedURLs) != 1 || !strings.Contains(requestedURLs[0], "/s360x360_jfs/") {
-		t.Fatalf("thumb=1 成功时应仅请求 1 次 s360x360_jfs，实际=%v", requestedURLs)
+	if len(requestedURLs) != 1 || !strings.Contains(requestedURLs[0], "/s360x360_jfs/") || !strings.HasSuffix(requestedURLs[0], ".jpg.webp") {
+		t.Fatalf("thumb=1 成功时应仅请求 1 次 s360x360_jfs .webp 缩略图，实际=%v", requestedURLs)
 	}
 
 	// 2. thumb=1 若 360 缩略图返回 404，立即无缝回退原始 s800x800 URL
@@ -2007,8 +2011,8 @@ func TestJdProxyImageThumbAndFallback(t *testing.T) {
 	if rec2.Code != http.StatusOK || !bytes.Equal(rec2.Body.Bytes(), img800) {
 		t.Fatalf("缩略图 404 后应无缝回退返回 800 原图: code=%d len=%d", rec2.Code, rec2.Body.Len())
 	}
-	if len(requestedURLs) != 2 || !strings.Contains(requestedURLs[0], "/s360x360_jfs/") || !strings.Contains(requestedURLs[1], "/s800x800_jfs/") {
-		t.Fatalf("期望先请求 s360x360_jfs 再回退 s800x800_jfs，实际=%v", requestedURLs)
+	if len(requestedURLs) != 2 || !strings.Contains(requestedURLs[0], "/s360x360_jfs/") || !strings.HasSuffix(requestedURLs[0], ".jpg.webp") || !strings.Contains(requestedURLs[1], "/s800x800_jfs/") {
+		t.Fatalf("期望先请求 s360x360_jfs .webp 再回退 s800x800_jfs，实际=%v", requestedURLs)
 	}
 
 	// 3. 未传 thumb=1 时直接请求原始 s800x800 URL
@@ -2024,6 +2028,33 @@ func TestJdProxyImageThumbAndFallback(t *testing.T) {
 	}
 	if len(requestedURLs) != 1 || !strings.Contains(requestedURLs[0], "/s800x800_jfs/") {
 		t.Fatalf("未传 thumb=1 时应直接请求 s800x800_jfs，实际=%v", requestedURLs)
+	}
+
+	// 4. 验证 loadJdProxyImageCachedOrFetch 预热写入纯内存 LRU 后，handleJdProxyImage 直接返回 HIT 且零磁盘缓存目录
+	clearJdProxyMemCache()
+	targetPrewarm := "https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/100/202/prewarm_ok.jpg"
+	mu.Lock()
+	mode = "thumb_ok"
+	requestedURLs = nil
+	mu.Unlock()
+	preBody, _, preState, preCode, preErr := loadJdProxyImageCachedOrFetch(context.Background(), targetPrewarm, true)
+	if preErr != "" || preCode != http.StatusOK || preState != "MISS" || !bytes.Equal(preBody, img360) {
+		t.Fatalf("预热拉取失败: code=%d state=%s err=%s len=%d", preCode, preState, preErr, len(preBody))
+	}
+	mu.Lock()
+	requestedURLs = nil
+	mu.Unlock()
+	req4 := httptest.NewRequest(http.MethodGet, "/api/jd/proxy-image?url="+targetPrewarm+"&thumb=1", nil).WithContext(contextWithUserForTest(lead))
+	rec4 := httptest.NewRecorder()
+	srv.handleJdProxyImage(rec4, req4)
+	if rec4.Code != http.StatusOK || rec4.Header().Get("X-Proxy-Cache") != "HIT" || !bytes.Equal(rec4.Body.Bytes(), img360) {
+		t.Fatalf("预热后应直接命中内存 LRU 返回 HIT: code=%d cache=%s len=%d", rec4.Code, rec4.Header().Get("X-Proxy-Cache"), rec4.Body.Len())
+	}
+	if len(requestedURLs) != 0 {
+		t.Fatalf("命中内存缓存不应再发起上游请求，实际=%v", requestedURLs)
+	}
+	if _, statErr := os.Stat(filepath.Join(st.DataDir(), "jd_proxy_cache")); !os.IsNotExist(statErr) {
+		t.Fatalf("预热与代理过程不应生成本地 jd_proxy_cache 磁盘目录")
 	}
 }
 
@@ -2130,5 +2161,78 @@ func TestHostGatewayMediaReadRateLimit(t *testing.T) {
 	h.ServeHTTP(rec481, req481)
 	if rec481.Code != http.StatusTooManyRequests {
 		t.Fatalf("普通 API 第 481 次请求应触发 429，实际=%d", rec481.Code)
+	}
+}
+
+func TestJdGraphicDetailPreviewAndRecipeBoundaries(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+
+	// 1. 插入无多视图 SKU 并通过 /skus/{id} 与 /preview-prompt 验证空指针与边界安全性
+	skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "100378335648",
+		SkuName: "回力女鞋黑色软底乐福鞋 39",
+		CatL1:   "运动户外",
+		CatL2:   "运动鞋",
+		CatL3:   "其它运动休闲鞋",
+		Props:   map[string]string{"品牌": "回力（Warrior）", "尺码": "39", "颜色": "黑色【简约款】"},
+		SkuSpecs: map[string]map[string]string{
+			"100378335648": {"尺码": "39", "颜色": "黑色【简约款】"},
+		},
+		OrgID:       lead.OrgID,
+		OrgName:     lead.OrgName,
+		CreatorID:   lead.ID,
+		CreatorName: lead.Username,
+	})
+	if err != nil || skuID <= 0 {
+		t.Fatalf("保存测试 SKU 失败: id=%d err=%v", skuID, err)
+	}
+
+	detRec, _ := callAs(t, srv.handleGetJdSkuDetail, lead, http.MethodGet, fmt.Sprintf("/api/jd/graphic/skus/%d", skuID), nil, map[string]string{"id": fmt.Sprintf("%d", skuID)})
+	if detRec.Code != http.StatusOK {
+		t.Fatalf("GET /skus/{id} 应成功，实际=%d body=%s", detRec.Code, detRec.Body.String())
+	}
+
+	missRec, _ := callAs(t, srv.handleGetJdSkuDetail, lead, http.MethodGet, "/api/jd/graphic/skus/999999", nil, map[string]string{"id": "999999"})
+	if missRec.Code != http.StatusNotFound {
+		t.Fatalf("不存在的 SKU 应返回 404，实际=%d", missRec.Code)
+	}
+
+	prevRec, prevReply := callAs(t, srv.handlePreviewJdSkuPostPrompt, lead, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/preview-prompt", skuID), map[string]any{}, map[string]string{"id": fmt.Sprintf("%d", skuID)})
+	if prevRec.Code != http.StatusOK || prevReply.Data == nil {
+		t.Fatalf("无多视图 SKU 调用 /preview-prompt 不应崩溃或失败: code=%d body=%s", prevRec.Code, prevRec.Body.String())
+	}
+
+	// 2. 验证 /contents/{id}/recipe 在空文件、null JSON 与有效 JSON 下的边界行为
+	cid, err := st.SaveJdContent(model.JdContentItem{
+		BizType:      "graphic",
+		SkuID:        "100378335648",
+		SkuPoolID:    skuID,
+		Title:        "回力黑色乐福鞋日常通勤穿搭实测",
+		BodyText:     "软底鞋面挺括，日常百搭好穿。",
+		OrgID:        lead.OrgID,
+		OrgName:      lead.OrgName,
+		UploaderID:   lead.ID,
+		UploaderName: lead.Username,
+	})
+	if err != nil || cid <= 0 {
+		t.Fatalf("保存测试图文失败: id=%d err=%v", cid, err)
+	}
+
+	recMissing, _ := callAs(t, srv.handleGetJdGraphicContentRecipe, lead, http.MethodGet, fmt.Sprintf("/api/jd/graphic/contents/%d/recipe", cid), nil, map[string]string{"id": fmt.Sprintf("%d", cid)})
+	if recMissing.Code != http.StatusNotFound {
+		t.Fatalf("未落盘 recipe_meta.json 时应返回 404，实际=%d", recMissing.Code)
+	}
+
+	recipeDir := filepath.Join(st.DataDir(), "jd", fmt.Sprintf("%d", cid))
+	if mkErr := os.MkdirAll(recipeDir, 0o755); mkErr != nil {
+		t.Fatal(mkErr)
+	}
+	if wErr := os.WriteFile(filepath.Join(recipeDir, "recipe_meta.json"), []byte("null"), 0o644); wErr != nil {
+		t.Fatal(wErr)
+	}
+	recNull, recNullReply := callAs(t, srv.handleGetJdGraphicContentRecipe, lead, http.MethodGet, fmt.Sprintf("/api/jd/graphic/contents/%d/recipe", cid), nil, map[string]string{"id": fmt.Sprintf("%d", cid)})
+	if recNull.Code != http.StatusOK || recNullReply.Data == nil {
+		t.Fatalf("null recipe_meta.json 应安全返回非 nil 对象: code=%d body=%s", recNull.Code, recNull.Body.String())
 	}
 }

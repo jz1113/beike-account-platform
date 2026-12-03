@@ -50,7 +50,7 @@ import {
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
-import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { jdApi } from '@/services/manage/jd';
 import type {
   JdCollectJobStatus,
   JdFilterJobStatus,
@@ -59,8 +59,13 @@ import type {
 import { partitionCollectedImages } from './JdGraphicSplitView';
 import { JdManualSalvagePoolView } from './JdManualSalvagePoolView';
 import { JdProductionPoolView } from './JdProductionPoolView';
-import { JdThumb } from './JdSafeImage';
+import {
+  buildJdThumbImageUrl,
+  JdThumb,
+  preloadJdSkuImages,
+} from './JdSafeImage';
 import { JdSkuImportModal, type JdSkuImportReceipt } from './JdSkuImportModal';
+import { JdVisualAssetLibraryView } from './JdVisualAssetLibraryDrawer';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -129,12 +134,18 @@ export const JdSkuPoolWorkspace: React.FC = () => {
   searchParamsRef.current = searchParams;
 
   const tabParam = searchParams.get('tab');
-  const workspaceMode: 'task_pool' | 'production_pool' | 'salvage_pool' =
+  const workspaceMode:
+    | 'task_pool'
+    | 'production_pool'
+    | 'salvage_pool'
+    | 'visual_assets' =
     tabParam === 'production'
       ? 'production_pool'
       : tabParam === 'salvage'
         ? 'salvage_pool'
-        : 'task_pool';
+        : tabParam === 'assets'
+          ? 'visual_assets'
+          : 'task_pool';
   const initialIsTaskPool = workspaceMode === 'task_pool';
 
   const [viewMode, setViewMode] = useState<'table' | 'card'>(() =>
@@ -515,8 +526,12 @@ export const JdSkuPoolWorkspace: React.FC = () => {
   };
 
   const goToDetail = (skuId: number, item?: JdSkuPoolItem) => {
+    const targetItem = item || skus.find((it) => it.id === skuId);
+    if (targetItem) {
+      preloadJdSkuImages(targetItem, { includeFull: true, priority: 'high' });
+    }
     const qs = new URLSearchParams({ id: String(skuId) });
-    if (item?.imageFilter?.status === 'manual_salvage') {
+    if (targetItem?.imageFilter?.status === 'manual_salvage') {
       qs.set('from', 'salvage');
       if (dateRange[0]) qs.set('startDate', dateRange[0]);
       if (dateRange[1]) qs.set('endDate', dateRange[1]);
@@ -531,13 +546,19 @@ export const JdSkuPoolWorkspace: React.FC = () => {
   };
 
   const switchWorkspaceMode = (
-    nextMode: 'task_pool' | 'production_pool' | 'salvage_pool',
+    nextMode:
+      | 'task_pool'
+      | 'production_pool'
+      | 'salvage_pool'
+      | 'visual_assets',
   ) => {
     const next = new URLSearchParams();
     if (nextMode === 'production_pool') {
       next.set('tab', 'production');
     } else if (nextMode === 'salvage_pool') {
       next.set('tab', 'salvage');
+    } else if (nextMode === 'visual_assets') {
+      next.set('tab', 'assets');
     }
     setSearchParams(next, { replace: true });
   };
@@ -566,6 +587,31 @@ export const JdSkuPoolWorkspace: React.FC = () => {
     return skus.slice(start, start + pageSize);
   }, [skus, currentPage, pageSize]);
 
+  useEffect(() => {
+    if (workspaceMode !== 'task_pool' || pagedCardSkus.length === 0) return;
+    const scheduleIdle =
+      typeof window !== 'undefined' &&
+      typeof window.requestIdleCallback === 'function'
+        ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 600 })
+        : (cb: () => void) => window.setTimeout(cb, 150);
+    const cancelIdle =
+      typeof window !== 'undefined' &&
+      typeof window.cancelIdleCallback === 'function'
+        ? (id: number) => window.cancelIdleCallback(id)
+        : (id: number) => window.clearTimeout(id);
+    const id = scheduleIdle(() => {
+      for (const item of pagedCardSkus.slice(0, 12)) {
+        if (
+          item.collectStatus === 'success' ||
+          item.collectStatus === 'manual'
+        ) {
+          preloadJdSkuImages(item, { priority: 'low' });
+        }
+      }
+    });
+    return () => cancelIdle(id);
+  }, [workspaceMode, pagedCardSkus]);
+
   return (
     <div style={{ padding: '4px 0 24px' }}>
       <Flex vertical gap={12}>
@@ -576,7 +622,11 @@ export const JdSkuPoolWorkspace: React.FC = () => {
               value={workspaceMode}
               onChange={(v) =>
                 switchWorkspaceMode(
-                  v as 'task_pool' | 'production_pool' | 'salvage_pool',
+                  v as
+                    | 'task_pool'
+                    | 'production_pool'
+                    | 'salvage_pool'
+                    | 'visual_assets',
                 )
               }
               options={[
@@ -589,16 +639,23 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                       : '人工回捞池',
                   value: 'salvage_pool',
                 },
+                { label: '视觉资产库', value: 'visual_assets' },
               ]}
             />
-            {summary && (
+            {workspaceMode === 'visual_assets' ? (
               <Text type="secondary" style={{ fontSize: 12.5 }}>
-                {workspaceMode === 'task_pool'
-                  ? `已采就绪 ${summary.collectedSkus} / 总计 ${summary.totalSkus} 个 SKU（筛图匹配自动入制作池${(summary.manualSalvageSkus ?? 0) > 0 ? ` · 待人工回捞 ${summary.manualSalvageSkus} 个` : ''}）${(summary.failedCollectSkus ?? 0) > 0 ? ` · 超10次自动放弃 ${summary.failedCollectSkus} 个` : ''}`
-                  : workspaceMode === 'salvage_pool'
-                    ? `待人工回捞 ${summary.manualSalvageSkus ?? 0} 个 SKU（已完整保留全部采集原图，手动勾选可用图或放弃删除）`
-                    : `就绪商品 ${summary.collectedSkus} 个 · 槽位产出 ${summary.producedPosts} / ${summary.totalSlots} 条 · 已过审 ${summary.approvedPosts}（优质 ${summary.excellentPosts}）`}
+                统一存放与管理实拍提炼的动作线稿、实景空镜组、部位自适应色卡、真实人设卡及机位光影规则，供单图四镜头生图编排实时调用
               </Text>
+            ) : (
+              summary && (
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  {workspaceMode === 'task_pool'
+                    ? `已采就绪 ${summary.collectedSkus} / 总计 ${summary.totalSkus} 个 SKU（筛图匹配自动入制作池${(summary.manualSalvageSkus ?? 0) > 0 ? ` · 待人工回捞 ${summary.manualSalvageSkus} 个` : ''}）${(summary.failedCollectSkus ?? 0) > 0 ? ` · 超10次自动放弃 ${summary.failedCollectSkus} 个` : ''}`
+                    : workspaceMode === 'salvage_pool'
+                      ? `待人工回捞 ${summary.manualSalvageSkus ?? 0} 个 SKU（已完整保留全部采集原图，手动勾选可用图或放弃删除）`
+                      : `就绪商品 ${summary.collectedSkus} 个 · 槽位产出 ${summary.producedPosts} / ${summary.totalSlots} 条 · 已过审 ${summary.approvedPosts}（优质 ${summary.excellentPosts}）`}
+                </Text>
+              )
             )}
           </Space>
 
@@ -627,6 +684,8 @@ export const JdSkuPoolWorkspace: React.FC = () => {
             scheduleNodes={schedule?.nodes}
             onChanged={refreshAll}
           />
+        ) : workspaceMode === 'visual_assets' ? (
+          <JdVisualAssetLibraryView active />
         ) : (
           <>
             {/* 导入实时回执横幅 */}
@@ -943,6 +1002,16 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                   loading={isLoading}
                   dataSource={skus}
                   scroll={{ x: 1020 }}
+                  onRow={(record) => ({
+                    onMouseEnter: () => {
+                      if (
+                        record.collectStatus === 'success' ||
+                        record.collectStatus === 'manual'
+                      ) {
+                        preloadJdSkuImages(record, { priority: 'high' });
+                      }
+                    },
+                  })}
                   rowSelection={{
                     selectedRowKeys,
                     onChange: setSelectedRowKeys,
@@ -969,7 +1038,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                         return (
                           <Flex gap={10} align="center">
                             <JdThumb
-                              src={buildJdImageUrl(r.coverUrl)}
+                              src={buildJdThumbImageUrl(r.coverUrl)}
                               width={36}
                               height={36}
                               borderRadius={6}
@@ -1282,11 +1351,19 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                         variant="outlined"
                         style={{ borderRadius: 12, height: '100%' }}
                         styles={{ body: { padding: 14 } }}
+                        onMouseEnter={() => {
+                          if (
+                            r.collectStatus === 'success' ||
+                            r.collectStatus === 'manual'
+                          ) {
+                            preloadJdSkuImages(r, { priority: 'high' });
+                          }
+                        }}
                         onClick={() => goToDetail(r.id, r)}
                       >
                         <Flex gap={10} align="flex-start">
                           <JdThumb
-                            src={buildJdImageUrl(r.coverUrl)}
+                            src={buildJdThumbImageUrl(r.coverUrl)}
                             width={56}
                             height={56}
                             borderRadius={8}

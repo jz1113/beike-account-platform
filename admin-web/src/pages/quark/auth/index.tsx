@@ -42,20 +42,20 @@ import {
   Tag,
   Timeline,
   Typography,
-  Upload,
   theme,
+  Upload,
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { PlatformLogo } from '@/components';
-import { downloadWithAuth } from '@/services/manage/transport';
+import { FilterTabs } from '@/components/FilterTabs';
 import { quarkApi } from '@/services/manage/quark';
+import { downloadWithAuth } from '@/services/manage/transport';
 import type {
   QuarkAuthItem,
   QuarkBatchItem,
   QuarkCustomerJob,
 } from '@/services/manage/types';
-import { FilterTabs } from '@/components/FilterTabs';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -189,9 +189,7 @@ const QuarkAuthPage: React.FC = () => {
 
   const summaryFilterParams = useMemo(
     () => ({
-      sourceFilter: !access.isSupplier
-        ? sourceFilter || undefined
-        : undefined,
+      sourceFilter: !access.isSupplier ? sourceFilter || undefined : undefined,
       tag: tagFilter || undefined,
       keyword: appliedKeyword || undefined,
       orgId: !access.isSupplier && orgFilter > 0 ? orgFilter : undefined,

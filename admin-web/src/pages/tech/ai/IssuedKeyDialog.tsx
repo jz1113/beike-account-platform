@@ -1,5 +1,5 @@
-import { Alert, Button, Input, Modal, Space } from 'antd';
 import type { InputRef } from 'antd';
+import { Alert, Button, Input, Modal, Space } from 'antd';
 import React, { useRef, useState } from 'react';
 
 /** 完整密钥仅在当前签发结果弹窗存活，关闭即卸载。 */

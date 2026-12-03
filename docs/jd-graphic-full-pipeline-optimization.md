@@ -119,3 +119,16 @@ flowchart LR
 | **推荐投产阶段与定位** | — | — | **推荐作为首轮全链路灰度验证批**（覆盖全部 4 个大类且成本可控，便于快速抽检 v2 净筛→无字多视图→四宫格裁剪质量） | **推荐作为二轮全品类扩量批**（将 11 个三级细分类目均匀拉齐至 50 条/类，覆盖冲锋衣、头灯照明、板鞋等长尾结构特征） |
 
 > **注①（501 条 vs 550 条口径说明）**：当前库内 11 个去重三级类目在旧版状态下均有 `98～114` 条可用 SKU（若合并跨二级 `户外配饰` 98+1=99，按纯 `cat_l3` 11 类均取上限 50 条理论为 `550` 条；若按 `(cat_l2, cat_l3)` 复合分组且剔除未复筛或含 `1` 条长尾子集时对应计划基准 **`501` 条**，例如 10 个满 50 类目 + 1 个 1 条子类）。实际调度前请先执行 `GET /api/jd/graphic/skus/multiview-plan` 获取实时净筛后可投产精确配额。
+
+---
+
+## 四、双轨实拍视觉资产库入库与「图文Prompt编排」v2.2 系统联动
+
+1. **双轨分离与系统视觉资产库（`jd_visual_assets` + `index_snapshot.json`）**：
+   - 平台新增持久化表 `jd_visual_assets`（双端兼容 SQLite 与 PostgreSQL），托管 `pose_single`（单人动作线稿）、`env_sheet`（2×2 空镜组图）、`color_harmony`（色彩搭配矩阵）、`persona_card`（人设卡）与 `camera_card`（机位光影卡），独立隔离于二期 `lora_alchemy_pack/` 训练集；
+   - 每次通过 `POST /api/jd/graphic/visual-assets/import-bundle`（支持 `.zip` 安全防穿越上传与 `{"localDir": "..."}` 本机同步，兼容 `system_assets_pack/` 与旧根级目录）、启停（`PATCH /enabled`）或删除后，原子刷新 `<DataDir>/jd_visual_assets/index_snapshot.json`。
+2. **内置挂载「图文Prompt编排」（`jd-graphic-prompt-orchestrator` v2.2.0）**：
+   - 服务启动时自动幂等挂载至 `center_skills`（适用项目 `jd_graphic`），支持纯标准库 Python 3 调用 `scripts/prompt_orchestrator.py orchestrate --json-stdin`；
+   - **Go 原生 `2×2` 线稿合成与零阻断降级**：后端收到 `pose_paths` 后使用 `image` + `xdraw.CatmullRom` 原生合成 `2400×3200` 纯白底 `2×2` 线稿图作 `Refs[1]`、读取 `env_sheet_path` 作 `Refs[2]`（器物路由禁用人体线稿仅传空镜），同时将二期 `recommended_lora` 透传至返回结果与网关 `Extra`；当系统尚未入库资产、关闭 `useVisualAssets` 或脚本不可用时平滑退化为单图锚点（`Refs=[mvRef]`），零阻断稳定出图。
+3. **零费用编排预演与可视化资产库管理**：
+   - 新增 `POST /api/jd/graphic/skus/{id}/preview-prompt`，不触发付费生图即可实时预演编排 Prompt、匹配的动作线稿/空镜组图、色卡规则与推荐 LoRA 参数；管理端新增「实拍线稿与空镜库」抽屉与「预览 Prompt 编排」弹窗。

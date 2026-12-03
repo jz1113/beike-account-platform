@@ -89,6 +89,9 @@ func newS3Client(config ObjectConfig) *s3.Client {
 }
 
 func (store defaultObjectStore) Put(ctx context.Context, config ObjectConfig, key, contentType string, body []byte) error {
+	if config.Provider == "tos" {
+		return store.putTOS(ctx, config, key, contentType, body)
+	}
 	if config.Provider == "oss" {
 		return store.putOSS(ctx, config, key, contentType, body)
 	}
@@ -109,6 +112,9 @@ func (store defaultObjectStore) Put(ctx context.Context, config ObjectConfig, ke
 }
 
 func (store defaultObjectStore) Delete(ctx context.Context, config ObjectConfig, key string) error {
+	if config.Provider == "tos" {
+		return store.deleteTOS(ctx, config, key)
+	}
 	if config.Provider == "oss" {
 		return store.deleteOSS(ctx, config, key)
 	}
@@ -176,9 +182,13 @@ func verifyPublicObjectURL(ctx context.Context, client *http.Client, provider, t
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1024))
 	if resp.StatusCode == http.StatusForbidden {
+		msg := "文件已写入存储桶，但公开外链返回 403 拒绝访问，请确认存储桶已设为「公共读 / 公开空间」"
+		if provider == "tos" {
+			msg = "文件已写入火山引擎 TOS 存储桶，但公开外链返回 403 拒绝访问，请确认存储桶已开启「公共读」权限或配置已授权的 CDN 外链域名"
+		}
 		return &ProbeError{
 			Code:    "storage_public_read_denied",
-			Message: "文件已写入存储桶，但公开外链返回 403 拒绝访问，请确认存储桶已设为「公共读 / 公开空间」",
+			Message: msg,
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -198,6 +208,19 @@ func PermanentObjectURL(config ObjectConfig, key string) string {
 			domain = "https://" + domain
 		}
 		return domain + "/" + cleanKey
+	}
+
+	if config.Provider == "tos" {
+		if s3Ep, pubHost, _, err := ResolveTOSEndpoints(config.Endpoint, config.BucketName, config.Region); err == nil && pubHost != "" {
+			scheme := "https"
+			if strings.HasPrefix(s3Ep, "http://") {
+				scheme = "http"
+			}
+			if isHostPortIPLiteral(pubHost) {
+				return fmt.Sprintf("%s://%s/%s/%s", scheme, pubHost, config.BucketName, cleanKey)
+			}
+			return fmt.Sprintf("%s://%s.%s/%s", scheme, config.BucketName, pubHost, cleanKey)
+		}
 	}
 
 	if config.Provider == "oss" && config.Endpoint != "" {
@@ -222,8 +245,9 @@ func PermanentObjectURL(config ObjectConfig, key string) string {
 
 var hex64Regex = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
-var permanentSuffixes = []string{"r2.dev", "aliyuncs.com", "myqcloud.com", "amazonaws.com", "amazonaws.com.cn", "clouddn.com", "qiniucs.com"}
+var permanentSuffixes = []string{"r2.dev", "aliyuncs.com", "myqcloud.com", "amazonaws.com", "amazonaws.com.cn", "clouddn.com", "qiniucs.com", "volces.com", "ivolces.com", "bytepluses.com"}
 var tempQueryKeys = map[string]bool{
 	"signature": true, "sig": true, "sign": true, "expires": true, "token": true,
 	"x-amz-signature": true, "x-oss-signature": true, "q-signature": true,
+	"x-tos-signature": true, "x-tos-credential": true, "x-tos-security-token": true,
 }

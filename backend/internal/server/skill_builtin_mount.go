@@ -2,6 +2,7 @@ package server
 
 import (
 	"crypto/sha256"
+	_ "embed"
 	"encoding/hex"
 	"fmt"
 	"io/fs"
@@ -14,6 +15,15 @@ import (
 	"meituan-novel-backend/internal/store"
 )
 
+//go:embed builtin_skills/jd-graphic-prompt-orchestrator/SKILL.md
+var jdGraphicPromptOrchestratorEmbeddedSkillMD string
+
+//go:embed builtin_skills/jd-graphic-prompt-orchestrator/resources/default_assets.json
+var jdGraphicPromptOrchestratorEmbeddedAssetsJSON string
+
+//go:embed builtin_skills/jd-graphic-prompt-orchestrator/scripts/prompt_orchestrator.py
+var jdGraphicPromptOrchestratorEmbeddedScriptPy string
+
 const (
 	// SkillCodeJdSeedCopywriting 京东种草标题与文案生成 Skill 编码（仅限 jd_graphic）
 	SkillCodeJdSeedCopywriting = "jd-seed-copywriting"
@@ -21,13 +31,15 @@ const (
 	SkillCodeJdSmartImageFilter = "jd-smart-image-filter"
 	// SkillCodeJdProductMultiview 京东商品 16:9 多视图生成 Skill 编码（仅限 jd_graphic、jd_video）
 	SkillCodeJdProductMultiview = "wupin-duoshitu"
+	// SkillCodeJdGraphicPromptOrchestrator 京东图文 Prompt 编排与视觉资产联动 Skill 编码（仅限 jd_graphic）
+	SkillCodeJdGraphicPromptOrchestrator = "jd-graphic-prompt-orchestrator"
 )
 
 var jdSmartImageFilterAllowedProjects = []string{"jd_graphic", "jd_video"}
 
 const jdSmartImageFilterSkillMarkdown = "---\n" +
 	"name: 智能筛图\n" +
-	"description: 对照京东 SKU 事实锚点与编号候选网格图，执行唯一同色锁并严剔场景海报、夜景光束、人物背影氛围图与碎布拼贴杂图，仅保留可直接用于下游 16:9 多视图生图的同款纯净商品图。\n" +
+	"description: 对照 SKU 事实锚点核验候选商品图，严格执行唯一同色锁并剔除场景海报与杂图，优选纯净同款主图供下游生图。\n" +
 	"when_to_use: 当需要对京东图文或京东视频项目的商品候选图执行唯一同色核验、非商品杂图清零、主图优选或校验筛图 JSON 结果时自动激活\n" +
 	"builtin_tools: [run_skill_script]\n" +
 	"system_bins: [python3]\n" +
@@ -37,8 +49,9 @@ const jdSmartImageFilterSkillMarkdown = "---\n" +
 	"你是京东电商 SKU 商品图精准质检专家（服务于「京东图文」与「京东视频」项目）。你的裁决结果直接决定下游『16:9 物品多视图档案板』生图质量。\n" +
 	"你将收到一张按 `#1` 到 `#N` 编号拼合的候选网格图（绿色角标为当前 SKU 规格槽位采集图，红色角标为主图轮播图）以及《事实锚点》。你必须确保最终 `keep=true` 的每一张图都严格忠于当前 SKU 唯一颜色、唯一款型且主主体轮廓完整清晰。\n\n" +
 	"## 五条核心裁决铁律（不可违背）\n\n" +
-	"1. **【唯一同色锁 · 严禁异色与同衣架多色串图】**：\n" +
+	"1. **【唯一同色锁 · 严禁异色与同衣架/小件配饰多色串图】**：\n" +
 	"   - 以绿色角标（SKU 规格图）与《事实锚点》锁定的颜色/花色为唯一真值。凡同构图/同衣架/同模特但颜色或图案不同的图片（如目标为黑色，图中为军绿/米白/卡其；或一张图同时摆出多色合集），一律判 `keep=false`，`reason` 写明 `\"异色/多色合集串图\"`。\n" +
+	"   - **小件配饰上身实拍专项严查**：当商品为冷帽/针织帽/渔夫帽、手套、鞋靴等小件配饰时，必须聚焦核查模特**头上所戴帽子、手上所戴手套或脚上所穿鞋履**自身的主色与纹理是否与主图及《事实锚点》一致，严禁被模特上身陪衬外套干扰而放行异色 SKU 图（如主图米白帽却放行黑帽上身图）。\n" +
 	"2. **【废除场景海报保留规则 · 严剔非商品主体氛围图】**：\n" +
 	"   - 废除旧版“保留实拍使用场景”规则。凡夜景街景、强光束/霓虹氛围海报、人物背影/半身氛围抓拍且商品占比不足 40% 或主体边缘被遮挡的图，一律判 `keep=false`（`\"非纯净主体氛围海报\"`）。\n" +
 	"3. **【严剔局部碎布角/图标拼贴与促销尺码杂图】**：\n" +
@@ -135,8 +148,8 @@ if __name__ == "__main__":
 
 const jdProductMultiviewSkillMarkdown = "---\n" +
 	"name: 商品多视图生成\n" +
-	"description: 将 1～10 张已筛同款商品参考图整理为统一视觉事实锚点，生成纯白底 16:9 高清商业多视图与工艺细节档案板，供下游种草图与视频锁定外观事实。\n" +
-	"when_to_use: 当需要为京东商品生成 16:9 多视图（正/侧/背或正/侧双视图 + 工艺微距 + 材质纹理档案板）时自动激活\n" +
+	"description: 基于 1～10 张同款商品图剥离模特与杂物，按实证视角生成纯白底 16:9 高清商业多视图与工艺材质档案板。\n" +
+	"when_to_use: 当需要为京东商品生成 16:9 多视图（正/侧/背视图 + 工艺微距 + 材质纹理档案板）时自动激活\n" +
 	"builtin_tools: [run_skill_script]\n" +
 	"system_bins: [python3]\n" +
 	"---\n\n" +
@@ -144,11 +157,12 @@ const jdProductMultiviewSkillMarkdown = "---\n" +
 	"## 核心铁律\n" +
 	"1. **纯白底与 16:9 画幅锁死**：固定 16:9 横版（4K `3840x2160`），背景严格保持 `#FFFFFF` 纯白色商业展板底，上区（约 58% 高度）展示商品视角，下区（约 42% 高度）展示左组结构细节微距与右组材质纹理微距。\n" +
 	"2. **零脑补实证锁与缺背禁造背面**：只还原参考图中真实存在的结构、颜色、版型、拉链、纽扣、口袋与图案；若参考图无背面图（`hasBack=false`），严禁凭空编造背面视图或虚构后贴袋/背标，必须采用正面+侧面双视图或单一正面主视图。\n" +
-	"3. **默认净身立体单品**：自动剥离模特人物、人手、衣架、杂乱背景与水印，还原为饱满自然的 3D 隐形支撑立体单品。\n" +
-	"4. **默认无字净板防串字**：默认 `labelMode=none`（无字纯白展板），避免中文标题文字干扰下游 3:4 种草生图；仅在显式请求 `labelMode=zh` 时输出不加粗细体宋体纯汉字短标签。\n"
+	"3. **商品本体固有 Logo/标识 1:1 原位保真（严禁误擦）**：即使类目台账标注为「无品牌」或处于无字净板模式，只要商品实物表面（如左胸、袖臂、鞋舌、包面、机身、瓶身）带有刺绣、印花、丝印、织唛或金属铭牌 Logo，必须在主视图按原位置、原颜色与原比例忠实保留，绝不可当成展板文字或平台水印抹除成纯色素面；微小低清标识仅在主视图原比例保留、不强行放大猜笔画。\n" +
+	"4. **默认净身立体单品**：自动剥离模特人物、人手、衣架、杂乱背景与外部平台促销贴纸水印，还原为饱满自然的 3D 隐形支撑立体单品。\n" +
+	"5. **默认展板排版层无字净板防串字**：默认 `labelMode=none`（展板空白处零排版文字与框线，仅保留商品本体固有 Logo），避免展板标题/标尺文字干扰下游 3:4 种草生图；仅在显式请求 `labelMode=zh` 时输出不加粗细体宋体纯汉字短标签。\n"
 
 const jdProductMultiviewPromptTemplate = "Scene: 一张 16:9 横版高清商业商品多视图与工艺细节展示板（{resolution_text}），{canvas_divider_rule}，柔和均匀漫射棚拍照明，物品底部仅保留极轻柔自然接触阴影，四周留白呼吸感充足。\n\n" +
-	"Subject: 基于上传的 {ref_count} 张商品参考图呈现同一件核心商品【{item_name}】。参考图映射：{ref_mapping_text}。{wearer_instruction} 核心外观与色彩事实严格锁定：{colors_fact}；{structure_fact}；{materials_fact}。{absent_fact_sentence}{missing_back_subject_rule} 所有视图与特写框中的商品款型、比例、配色、配件位置与面料肌理保持 100% 统一，严禁凭空增减未见抽绳、拉链、口袋、纽扣、分割线、图案或品牌标志。\n\n" +
+	"Subject: 基于上传的 {ref_count} 张商品参考图呈现同一件核心商品【{item_name}】。参考图映射：{ref_mapping_text}。{wearer_instruction} 核心外观与色彩事实严格锁定：{colors_fact}；{structure_fact}；{materials_fact}。{logo_fact_sentence}{absent_fact_sentence}{missing_back_subject_rule} 所有视图与特写框中的商品款型、比例、配色、配件位置与面料肌理保持 100% 统一，商品本体表面原有的刺绣/印花/丝印/织唛/金属铭牌等品牌标志与装饰图案必须在对应视角按原图位置、配色与原始比例 1:1 忠实保留（严禁擦除或遗漏），同时严禁在纯素面无标处凭空编造未见品牌标志或未见抽绳、拉链、口袋、纽扣、分割线。\n\n" +
 	"Important Details:\n上区（占画布高度约 58%）：\n{top_title_instruction}\n{upper_views_block}\n\n" +
 	"{lower_section_header}\n左组（约占宽度 {left_width_pct}）：{detail_title_instruction}\n{detail_layout_block}\n\n" +
 	"右组（约占宽度 {right_width_pct}）：{texture_title_instruction}\n{texture_layout_block}\n\n" +
@@ -156,6 +170,7 @@ const jdProductMultiviewPromptTemplate = "Scene: 一张 16:9 横版高清商业�
 	"Constraints:\n" +
 	"- 严格保持 16:9 横版构图，所有主体完整入画不裁切边缘。\n" +
 	"- 全图背景严格保持 #FFFFFF 纯白色；{typography_constraint}\n" +
+	"- {logo_constraint}\n" +
 	"- {absent_constraint}\n" +
 	"- {wearer_constraint}\n" +
 	"- {text_constraint}\n" +
@@ -167,20 +182,33 @@ const jdProductMultiviewRefMarkdown = `# 16:9 商品多视图视觉版式与防�
 
 - 上区（约 58%）：按实证视角选择「正/侧/45°或背」三视图、「正/侧」双视图或「单正面立体净身主视图」；严禁缺失背面时臆造背面。
 - 下区（约 42%）：左组 2～3 个真实结构微距 + 右组 1～2 个主体材质肌理微距；严禁无实物微距强行凑数。
-- 默认无字纯白展板（labelMode=none），杜绝任何测量标尺、箭头、边框色块、价格标及水印。
+- 商品本体固有 Logo 保真：清晰标 1:1 原位保留，远景微标按原比例保留不放大猜字；严格区分外部促销贴纸（剥离）与实物刺绣/丝印标（保留）。
+- 默认展板排版层无字纯白净板（labelMode=none），杜绝任何展板排版文字、测量标尺、箭头、边框色块、价格标及外部平台水印。
 `
 
 const jdSeedCopywritingFallbackMarkdown = "---\n" +
-	"name: jd-seed-copywriting\n" +
-	"description: 根据京东商品名称、规格参数、3:4 四宫格成图与多视图实证边界，生成符合京东种草 SOP 字数与合规规则的标题、正文与贴纸标签，并配合 jd_copy_lint.py 完成双层违禁词校验。\n" +
-	"when_to_use: 当需要生成、改写或质检京东种草图文标题、正文与贴纸文案时自动激活\n" +
+	"name: 标题文案生成\n" +
+	"description: 结合商品参数与 3:4 种草成图，按品类自适应生成真人实穿短段或精炼分点种草正文，并执行去 AI 营销腔与违禁词合规质检。\n" +
+	"when_to_use: 当需要为京东图文 SKU 根据商品名称、参数和生成后图片撰写标题与种草正文、优化去 AI 味表达或检查违禁词时自动激活\n" +
 	"builtin_tools: [run_skill_script]\n" +
 	"system_bins: [python3]\n" +
 	"---\n\n" +
 	"# 京东种草标题与正文合规规范（jd-seed-copywriting）\n\n" +
-	"1. **硬性字数门禁**：主标题 `14～19` 个字；正文 `85～135` 个字且仅用全角中文标点（严禁英文逗号/感叹号/问号）；换行 2～4 个短段落。\n" +
-	"2. **实证防虚构锁**：所有描述严格忠于商品事实锚点、`multiview_meta` 已核实视角（`has_back=false` 时禁写后背设计细节）与实际四宫格成图，严禁虚构不存在的材质、功能、对比与赠品。\n" +
-	"3. **严禁词与 AI 套话清零**：禁用极限词、医疗功效词、跨店比价、绝对化用语及空洞 AI 套话，生成后通过 `scripts/jd_copy_lint.py` 执行自动化规则扫描。\n"
+	"1. **硬性字数与按品类结构**：主标题 `12～20` 字（禁空格断句与句尾句号）；正文 `80～250` 字且仅用全角中文标点。穿戴/配饰/美妆/日常类目强制使用 `2～3` 个自然口语短段落（禁用 `· 小标题｜` 说明书分点）；3C 数码/户外照明/4 步菜谱/槽位 5 对比按需使用简洁分点。\n" +
+	"2. **画面可见性最高否决权**：所有描述严格忠于 4 张成图实际拍出的穿戴形态、配色搭配与 `multiview_meta` 已核实视角（`has_back=false` 时禁写背面细节），严禁照抄规格编造未出镜多穿法或配件。\n" +
+	"3. **反八股去营销腔**：严禁“XX最怕…”苦情开头与“XX都能用/套上就走”口号结尾，清零“姐妹/轻到没存在感/行头瞬间/氛围感拉满”等软文词，通过 `scripts/jd_copy_lint.py` 自动质检放行。\n"
+
+const jdGraphicPromptOrchestratorFallbackMarkdown = "---\n" +
+	"name: 图文Prompt编排\n" +
+	"description: 对接贝壳系统视觉资产库（index_snapshot.json）、16:9 商品多视图锚点与多模态看图重整合（gemini-4-argon/glm-5.3-flash），按 6 大部位域、商品真实结构、双场景模式及缺资产自动 SKIPPED 门禁编排 3:4 单图直出 Prompt。\n" +
+	"when_to_use: 当需要为京东图文 SKU 编排 3:4 单图/四宫格生图 Prompt、匹配人物三视图设定板/静物构图稿/多视角空镜与纯文本机位光影规则，或执行多模态看图重整合预览与生产时自动激活\n" +
+	"builtin_tools: [run_skill_script]\n" +
+	"system_bins: [python3]\n" +
+	"---\n\n" +
+	"# 京东图文 Prompt 编排规范（jd-graphic-prompt-orchestrator v3.2.0）\n\n" +
+	"1. **两段式闭环（硬规则初选 + 多模态看图重整合）**：Python `prompt_orchestrator.py` 执行 6 大部位域、`gender/age_group` 锁、无椅禁坐与语义准入筛查；随后 Go 端携带实际参考图调用 `promptGenModel`（`gemini-4-argon`，回退 `glm-5.3-flash`）看图核验商品款式（如圆领套头禁拉链/立领）、空镜实景与座位真实性，重写互不冲突的 4 镜 Prompt。\n" +
+	"2. **缺匹配场景自动跳过（`SKIPPED`）**：遇室内专用/特殊场景且当前空镜库无匹配实景时直接输出 `SKIPPED` 与中文原因，绝不盲目错配户外图或烧 4K 绘图接口。\n" +
+	"3. **静物三图（`object-single-3ref`）与双场景模式（`env_mode`）**：静物优先匹配 `POSE-OBJ-*` 通用三维几何占位构图稿；`multi_angle` 支持同景多视角 `V1→V2→V3` 轮换，`single` 固定单张空镜；单篇 3 个人像镜头强制执行转头角度与视线落点差分矩阵。\n"
 
 func defaultJdSmartImageFilterSkillBody() string {
 	fm := parseSkillMarkdown(jdSmartImageFilterSkillMarkdown)
@@ -406,14 +434,14 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			SkillCode:    SkillCodeJdProductMultiview,
 			DefaultName:  "商品多视图生成",
 			ProjectKeys:  []string{"jd_graphic", "jd_video"},
-			Version:      "2.0.0",
-			Capabilities: []string{"multimodal", "image", "skill_agent"},
+			Version:      "2.1.0",
+			Capabilities: []string{"image", "multimodal"},
 			FallbackFiles: map[string]string{
-				"SKILL.md":                            jdProductMultiviewSkillMarkdown,
+				"SKILL.md": jdProductMultiviewSkillMarkdown,
 				"references/visual-spec-and-prompting.md": jdProductMultiviewRefMarkdown,
-				"resources/prompt_template_16x9.txt":  jdProductMultiviewPromptTemplate,
+				"resources/prompt_template_16x9.txt":      jdProductMultiviewPromptTemplate,
 			},
-			EnvLog: "商品 16:9 多视图生成规范与模板已就绪；供京东图文与京东视频项目生成标准档案板。",
+			EnvLog: "商品 16:9 多视图生成规范与模板已就绪（v2.1.0 含商品固有 Logo 保真锁）；供京东图文与京东视频项目生成标准档案板。",
 		},
 	)
 
@@ -423,16 +451,37 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 		skillByCode[strings.ToLower(SkillCodeJdSeedCopywriting)],
 		actor,
 		builtinSkillMountSpec{
-			SkillCode:           SkillCodeJdSeedCopywriting,
-			DefaultName:         "京东种草标题文案生成",
-			ProjectKeys:         []string{"jd_graphic"},
-			Version:             "2.0.0",
-			Capabilities:        []string{"text", "multimodal", "skill_agent"},
+			SkillCode:             SkillCodeJdSeedCopywriting,
+			DefaultName:           "标题文案生成",
+			ProjectKeys:           []string{"jd_graphic"},
+			Version:               "2.0.0",
+			Capabilities:          []string{"multimodal", "ai_databank"},
 			MountOnlyIfDiskExists: true,
 			FallbackFiles: map[string]string{
 				"SKILL.md": jdSeedCopywritingFallbackMarkdown,
 			},
 			EnvLog: "京东种草标题文案生成规范与 Python 合规校验脚本（scripts/jd_copy_lint.py）已就绪。",
+		},
+	)
+
+	// 同步幂等挂载京东图文 Prompt 编排 Skill（jd-graphic-prompt-orchestrator，适用 jd_graphic）
+	ensureJdProjectSkillMounted(
+		st,
+		skillByCode[strings.ToLower(SkillCodeJdGraphicPromptOrchestrator)],
+		actor,
+		builtinSkillMountSpec{
+			SkillCode:             SkillCodeJdGraphicPromptOrchestrator,
+			DefaultName:           "图文Prompt编排",
+			ProjectKeys:           []string{"jd_graphic"},
+			Version:               "3.2.0",
+			Capabilities:          []string{"multimodal", "text", "skill_agent"},
+			MountOnlyIfDiskExists: false,
+			FallbackFiles: map[string]string{
+				"SKILL.md":                       jdGraphicPromptOrchestratorEmbeddedSkillMD,
+				"resources/default_assets.json":  jdGraphicPromptOrchestratorEmbeddedAssetsJSON,
+				"scripts/prompt_orchestrator.py": jdGraphicPromptOrchestratorEmbeddedScriptPy,
+			},
+			EnvLog: "京东图文 Prompt 编排脚本（v3.2.0 两段式多模态看图重整合 + SKIPPED 缺场景门禁）与系统视觉资产库快照联动已就绪。",
 		},
 	)
 
@@ -465,8 +514,40 @@ func ensureJdProjectSkillMounted(st *store.Store, existing *model.CenterSkill, a
 		if (scanErr != nil || len(entries) == 0) && !spec.MountOnlyIfDiskExists {
 			entries, _ = writeBuiltinSkillFilesIfMissing(targetDir, spec.FallbackFiles, false)
 		}
-		needSave := existing.StorageDir == "" || doubleUploads || (len(entries) > 0 && len(existing.Files) == 0)
-		if strings.TrimSpace(existing.PromptContent) == "" {
+		needSave := existing.StorageDir == "" || doubleUploads || (len(entries) > 0 && len(existing.Files) != len(entries))
+		isBuiltinMultiviewUpgrade := (spec.SkillCode == SkillCodeJdProductMultiview &&
+			existing.Version != spec.Version &&
+			(strings.TrimSpace(existing.PromptContent) == "" ||
+				strings.Contains(existing.PromptContent, "# 物品多视图"))) ||
+			(spec.SkillCode == SkillCodeJdGraphicPromptOrchestrator &&
+				existing.Version != spec.Version)
+		if isBuiltinMultiviewUpgrade {
+			var skillRaw []byte
+			if raw, rErr := os.ReadFile(filepath.Join(targetDir, "SKILL.md")); rErr == nil && len(raw) > 0 {
+				skillRaw = raw
+			} else {
+				skillRaw = []byte(spec.FallbackFiles["SKILL.md"])
+			}
+			fm := parseSkillMarkdown(string(skillRaw))
+			existing.Version = spec.Version
+			if spec.SkillCode == SkillCodeJdGraphicPromptOrchestrator && strings.TrimSpace(fm.Description) == "" {
+				fbFM := parseSkillMarkdown(spec.FallbackFiles["SKILL.md"])
+				fm.Description = fbFM.Description
+				fm.TriggerDesc = fbFM.TriggerDesc
+			}
+			existing.PromptContent = strings.TrimSpace(fm.Body)
+			if strings.TrimSpace(fm.Description) != "" {
+				existing.Description = fm.Description
+			}
+			if strings.TrimSpace(fm.TriggerDesc) != "" {
+				existing.TriggerDesc = fm.TriggerDesc
+			}
+			if len(entries) > 0 {
+				existing.Files = entries
+			}
+			existing.UpdatedBy = actor
+			needSave = true
+		} else if strings.TrimSpace(existing.PromptContent) == "" {
 			if raw, rErr := os.ReadFile(filepath.Join(targetDir, "SKILL.md")); rErr == nil && len(raw) > 0 {
 				fm := parseSkillMarkdown(string(raw))
 				existing.PromptContent = strings.TrimSpace(fm.Body)
@@ -485,6 +566,34 @@ func ensureJdProjectSkillMounted(st *store.Store, existing *model.CenterSkill, a
 				existing.Files = entries
 			}
 			_, _ = st.SaveCenterSkill(*existing)
+		}
+		// 若存量描述仍残留英文 "Use when ..."，自动回写规范中文说明与触发条件
+		if strings.HasPrefix(strings.ToLower(strings.TrimSpace(existing.Description)), "use when ") {
+			var zhDesc, zhTrigger string
+			if raw, rErr := os.ReadFile(filepath.Join(targetDir, "SKILL.md")); rErr == nil && len(raw) > 0 {
+				fm := parseSkillMarkdown(string(raw))
+				if !strings.HasPrefix(strings.ToLower(strings.TrimSpace(fm.Description)), "use when ") {
+					zhDesc = strings.TrimSpace(fm.Description)
+				}
+				zhTrigger = strings.TrimSpace(fm.TriggerDesc)
+			}
+			if zhDesc == "" {
+				if fbMD := spec.FallbackFiles["SKILL.md"]; fbMD != "" {
+					fm := parseSkillMarkdown(fbMD)
+					zhDesc = strings.TrimSpace(fm.Description)
+					if zhTrigger == "" {
+						zhTrigger = strings.TrimSpace(fm.TriggerDesc)
+					}
+				}
+			}
+			if zhDesc != "" {
+				existing.Description = zhDesc
+				if strings.TrimSpace(existing.TriggerDesc) == "" && zhTrigger != "" {
+					existing.TriggerDesc = zhTrigger
+				}
+				existing.UpdatedBy = actor
+				_, _ = st.SaveCenterSkill(*existing)
+			}
 		}
 		if existing.EnvStatus == "" || existing.EnvStatus == "none" {
 			_ = st.UpdateCenterSkillEnv(

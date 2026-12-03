@@ -180,6 +180,32 @@ func (s *Server) handleSaveQuarkSettings(w http.ResponseWriter, r *http.Request)
 	writeOK(w, st)
 }
 
+func (s *Server) handleGetQuarkRejectReasons(w http.ResponseWriter, _ *http.Request) {
+	reasons, err := s.store.GetQuarkRejectReasons()
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取快捷驳回原因失败")
+		return
+	}
+	writeOK(w, map[string]any{"reasons": reasons})
+}
+
+func (s *Server) handleSaveQuarkRejectReasons(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Reasons []string `json:"reasons"`
+		Reset   bool     `json:"reset"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+	saved, err := s.store.SaveQuarkRejectReasons(req.Reasons, req.Reset)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	writeOK(w, map[string]any{"reasons": saved})
+}
+
 // ==================== 2. 6 套在线导入模板配置与下载 ====================
 
 func (s *Server) handleListImportTemplates(w http.ResponseWriter, r *http.Request) {
@@ -1565,6 +1591,16 @@ func (s *Server) handleQuarkReviewFilterOptions(w http.ResponseWriter, r *http.R
 		return
 	}
 	writeOK(w, opts)
+}
+
+func (s *Server) handleQuarkReviewDailyStats(w http.ResponseWriter, r *http.Request) {
+	date := strings.TrimSpace(r.URL.Query().Get("date"))
+	stats, err := s.store.GetQuarkReviewDailyStats(date)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "读取每日终审统计失败")
+		return
+	}
+	writeOK(w, stats)
 }
 
 func (s *Server) handleListQuarkHistoryRecords(w http.ResponseWriter, r *http.Request) {

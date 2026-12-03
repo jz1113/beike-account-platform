@@ -1,4 +1,8 @@
-import { ModalForm, ProFormDigit, ProFormText } from '@ant-design/pro-components';
+import {
+  ModalForm,
+  ProFormDigit,
+  ProFormText,
+} from '@ant-design/pro-components';
 import { Alert, App } from 'antd';
 import React from 'react';
 import { setOrgAiBudget } from './aiBudgetApi';
@@ -11,7 +15,11 @@ interface Props {
 }
 
 /** 超管设置供应商机构「算力预算池」弹窗（成员划拨总和不得超过预算池）。 */
-export const OrgAiBudgetModal: React.FC<Props> = ({ org, onClose, onSaved }) => {
+export const OrgAiBudgetModal: React.FC<Props> = ({
+  org,
+  onClose,
+  onSaved,
+}) => {
   const { message } = App.useApp();
   return (
     <ModalForm<{ aiBudgetPoints: number; note?: string }>

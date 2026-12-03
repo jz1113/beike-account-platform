@@ -78,7 +78,7 @@ func UploadRef(cfg config.Config) http.Handler {
 			}
 		}
 		if isVideo {
-			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "当前未配置对象存储（阿里云 OSS / 七牛云）。参考视频必须为公网可访问链接，请在系统【设置 -> 存储】中完成配置，或直接输入公网视频链接。"})
+			httpx.WriteJSON(w, http.StatusBadRequest, map[string]any{"success": false, "error": "当前未配置对象存储（火山引擎 TOS / 阿里云 OSS / 七牛云）。参考视频必须为公网可访问链接，请在系统【设置 -> 存储】中完成配置，或直接输入公网视频链接。"})
 			return
 		}
 		httpx.WriteJSON(w, http.StatusOK, map[string]any{

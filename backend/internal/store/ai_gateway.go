@@ -146,7 +146,7 @@ func scanAiSite(scanner interface{ Scan(dest ...any) error }) (model.AiProviderS
 }
 
 func (s *Store) ListAiProviderSites(includeSecrets bool) ([]model.AiProviderSite, error) {
-	rows, err := s.db.Query(`SELECT ` + aiSiteCols + ` FROM ai_provider_sites ORDER BY priority DESC, id ASC`)
+	rows, err := s.db.Query(`SELECT ` + aiSiteCols + ` FROM ai_provider_sites ORDER BY enabled DESC, priority DESC, id ASC`)
 	if err != nil {
 		return nil, err
 	}
@@ -235,7 +235,12 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 		}
 		apiKey := sanitizeSiteKey(site.ProtocolMode, site.BaseURL, site.APIKey)
 		prevClean := sanitizeSiteKey(site.ProtocolMode, previousURL, previousKey)
-		if apiKey == "" && prevClean != "" {
+		if site.ClearAPIKey {
+			apiKey = ""
+			if !isKeyOptionalSite(site.ProtocolMode, site.BaseURL) {
+				site.Enabled = false
+			}
+		} else if apiKey == "" && prevClean != "" {
 			if previousURL != site.BaseURL && (providerOrigin(previousURL) == "" || providerOrigin(previousURL) != providerOrigin(site.BaseURL)) {
 				if !isKeyOptionalSite(site.ProtocolMode, site.BaseURL) {
 					return 0, errors.New("变更渠道来源时请重新填写该站点的 API Key")
@@ -257,7 +262,13 @@ func (s *Store) SaveAiProviderSite(site model.AiProviderSite) (int64, error) {
 		if err != nil {
 			return 0, err
 		}
-		return site.ID, tx.Commit()
+		if err := tx.Commit(); err != nil {
+			return 0, err
+		}
+		if previousKey != "" && previousKey != apiKey {
+			s.ScrubSQLiteWAL()
+		}
+		return site.ID, nil
 	}
 	cleanKey := sanitizeSiteKey(site.ProtocolMode, site.BaseURL, site.APIKey)
 	return s.db.InsertReturningID(`
@@ -303,7 +314,18 @@ func (s *Store) CleanupLegacyAiSites() error {
 			return err
 		}
 	}
+	if len(fixes) > 0 {
+		s.ScrubSQLiteWAL()
+	}
 	return nil
+}
+
+// ScrubSQLiteWAL 截断 SQLite WAL 日志并触发空闲页回收，防止旧渠道密钥明文残留在磁盘日志中。
+func (s *Store) ScrubSQLiteWAL() {
+	if s == nil || s.db == nil || s.dialect != DialectSQLite {
+		return
+	}
+	_, _ = s.db.Exec(`PRAGMA wal_checkpoint(TRUNCATE)`)
 }
 
 // CalibrateAiSiteModels 只更新模型校准字段；并发编辑过的站点在下轮校准读取。
@@ -343,6 +365,9 @@ func (s *Store) UpdateAiSiteCheck(id int64, status, msg string, discoveredModels
 
 func (s *Store) DeleteAiProviderSite(id int64) error {
 	_, err := s.db.Exec(`DELETE FROM ai_provider_sites WHERE id = ?`, id)
+	if err == nil {
+		s.ScrubSQLiteWAL()
+	}
 	return err
 }
 
@@ -568,6 +593,16 @@ func scanAiTask(scanner interface{ Scan(dest ...any) error }) (model.AiTask, err
 	return t, nil
 }
 
+// SetAiTaskObserver 注册 AI 任务保存回调，用于在任务成功落库后实时写入统一算力账单。
+func (s *Store) SetAiTaskObserver(fn func(model.AiTask)) {
+	if s == nil {
+		return
+	}
+	s.aiTaskMu.Lock()
+	s.onAiTaskSaved = fn
+	s.aiTaskMu.Unlock()
+}
+
 func (s *Store) SaveAiTask(t model.AiTask) error {
 	now := time.Now().UnixMilli()
 	if t.CreatedAt == 0 {
@@ -621,6 +656,14 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 		t.RequestJSON, string(urlsB), t.ResultText, t.RawResponse, t.ErrorMsg,
 		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.OwnerSubject, t.CreatedAt, t.UpdatedAt,
 	)
+	if err == nil && strings.EqualFold(strings.TrimSpace(t.Status), "SUCCEEDED") {
+		s.aiTaskMu.RLock()
+		observer := s.onAiTaskSaved
+		s.aiTaskMu.RUnlock()
+		if observer != nil {
+			observer(t)
+		}
+	}
 	return err
 }
 
@@ -684,6 +727,28 @@ func (s *Store) ListPendingAiTasks(limit int) ([]model.AiTask, error) {
 		SELECT `+aiTaskCols+` FROM ai_tasks
 		WHERE status IN ('PENDING', 'RUNNING') AND upstream_task_id <> ''
 		ORDER BY last_polled_at ASC, created_at ASC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.AiTask, 0)
+	for rows.Next() {
+		t, scanErr := scanAiTask(rows)
+		if scanErr != nil {
+			return nil, scanErr
+		}
+		out = append(out, t)
+	}
+	return out, nil
+}
+
+// ListAllSucceededAiTasksForBilling 按时间升序分页/全量读取所有已成功的 AI 任务，用于历史算力账单幂等回填。
+func (s *Store) ListAllSucceededAiTasksForBilling() ([]model.AiTask, error) {
+	rows, err := s.db.Query(`
+		SELECT ` + aiTaskCols + ` FROM ai_tasks
+		WHERE status = 'SUCCEEDED'
+		ORDER BY created_at ASC
+	`)
 	if err != nil {
 		return nil, err
 	}

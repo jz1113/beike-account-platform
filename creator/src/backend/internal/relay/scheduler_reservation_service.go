@@ -107,7 +107,13 @@ func reservePlatformRoute(ctx context.Context, store relayStore, cfg config.Conf
 	keyIndex := int(roundRobinCounter.Add(1)-1) % len(keys)
 	selectedKey := keys[keyIndex]
 
-	// 5. 计算最大预扣微积分。
+	effProto := chosen.protocolOverride
+	if effProto == "" {
+		effProto = chosen.channelProtocol
+	}
+	selfHostedFree := relaydomain.IsSelfHostedProtocolOrBase(effProto, chosen.baseURL)
+
+	// 5. 计算最大预扣微积分（自建推理渠道免扣积分）。
 	maxUnits := req.EstimatedUnits
 	if maxUnits <= 0 {
 		maxUnits = 1
@@ -120,9 +126,12 @@ func reservePlatformRoute(ctx context.Context, store relayStore, cfg config.Conf
 	if outTok <= 0 {
 		outTok = 2048
 	}
-	estimatedMicros := relaydomain.CalculateUsagePointsMicros(price, maxUnits, inTok, outTok)
-	if estimatedMicros <= 0 {
-		estimatedMicros = 1
+	var estimatedMicros int64
+	if !selfHostedFree {
+		estimatedMicros = relaydomain.CalculateUsagePointsMicros(price, maxUnits, inTok, outTok)
+		if estimatedMicros <= 0 {
+			estimatedMicros = 1
+		}
 	}
 
 	priceSnapshot, err := json.Marshal(price)
@@ -172,10 +181,6 @@ func reservePlatformRoute(ctx context.Context, store relayStore, cfg config.Conf
 
 	if err := tx.reserveBalance(ctx, keyID, ts, estimatedMicros); err != nil {
 		return relaydomain.ResolvedRoute{}, err
-	}
-	effProto := chosen.protocolOverride
-	if effProto == "" {
-		effProto = chosen.channelProtocol
 	}
 	if err := tx.insertReservation(ctx, reservationWrite{
 		id: resID, submissionID: submissionID, userID: userID, keyID: keyID,

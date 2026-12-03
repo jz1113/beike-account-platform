@@ -8,11 +8,15 @@ import { history, useSearchParams } from '@umijs/max';
 import { App, Button, Flex, Result, Space, Spin, Typography } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { jdApi } from '@/services/manage/jd';
-import type { JdSkuPoolItem } from '@/services/manage/types';
+import type {
+  JdSkuPoolDetailResponse,
+  JdSkuPoolItem,
+} from '@/services/manage/types';
 import {
   JdGraphicSplitView,
   type JdSalvageResolvedPayload,
 } from './JdGraphicSplitView';
+import { preloadJdSkuImages } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -38,6 +42,60 @@ export function pickNextSalvageSku(
     }
   }
   return remaining[0];
+}
+
+const SKU_CACHE_PREFIXES = [
+  ['jd-graphic-skus'],
+  ['jd-graphic-production-skus'],
+  ['jd-graphic-salvage-skus'],
+  ['jd-graphic-salvage-queue'],
+] as const;
+
+function findCachedSkuPoolItem(
+  queryClient: ReturnType<typeof useQueryClient>,
+  targetIdOrCode: string | number,
+): {
+  item: JdSkuPoolItem;
+  prevId: number;
+  nextId: number;
+  position: number;
+  total: number;
+} | null {
+  const strKey = String(targetIdOrCode || '').trim();
+  if (!strKey) return null;
+  const numId = Number(strKey);
+  for (const prefix of SKU_CACHE_PREFIXES) {
+    const entries = queryClient.getQueriesData<{ items?: JdSkuPoolItem[] }>({
+      queryKey: [...prefix],
+    });
+    for (const [, cached] of entries) {
+      const list = cached?.items;
+      if (!Array.isArray(list) || list.length === 0) continue;
+      const idx = list.findIndex(
+        (it) =>
+          (Number.isFinite(numId) && numId > 0 && it.id === numId) ||
+          it.skuId === strKey,
+      );
+      if (idx >= 0) {
+        return {
+          item: list[idx],
+          prevId: idx > 0 ? list[idx - 1].id : 0,
+          nextId: idx + 1 < list.length ? list[idx + 1].id : 0,
+          position: idx + 1,
+          total: list.length,
+        };
+      }
+    }
+  }
+  return null;
+}
+
+function findCachedSkuDetailPlaceholder(
+  queryClient: ReturnType<typeof useQueryClient>,
+  rawId: string,
+): JdSkuPoolDetailResponse | undefined {
+  const hit = findCachedSkuPoolItem(queryClient, rawId);
+  return hit || undefined;
 }
 
 /**
@@ -80,7 +138,8 @@ export const JdSkuDetailStudio: React.FC = () => {
         nodeKey: scopeNodeKey || undefined,
       }),
     enabled: Boolean(rawId),
-    placeholderData: keepPreviousData,
+    placeholderData: (previousData) =>
+      previousData ?? findCachedSkuDetailPlaceholder(queryClient, rawId),
   });
 
   const sku: JdSkuPoolItem | null = detailData?.item || null;
@@ -139,6 +198,61 @@ export const JdSkuDetailStudio: React.FC = () => {
       setAdvancingSalvage(false);
     }
   }, [sku, parsedRawId, detailError]);
+
+  const salvageCurrentIdx = salvageItems.findIndex((it) => it.id === sku?.id);
+
+  useEffect(() => {
+    if (!sku) return;
+    preloadJdSkuImages(sku, { includeFull: true, priority: 'low' });
+
+    const scheduleIdle =
+      typeof window !== 'undefined' &&
+      typeof window.requestIdleCallback === 'function'
+        ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 600 })
+        : (cb: () => void) => window.setTimeout(cb, 150);
+    const cancelIdle =
+      typeof window !== 'undefined' &&
+      typeof window.cancelIdleCallback === 'function'
+        ? (id: number) => window.cancelIdleCallback(id)
+        : (id: number) => window.clearTimeout(id);
+
+    const idleHandle = scheduleIdle(() => {
+      if (detailData?.prevId) {
+        const prevHit = findCachedSkuPoolItem(queryClient, detailData.prevId);
+        if (prevHit?.item) {
+          preloadJdSkuImages(prevHit.item, { priority: 'low' });
+        }
+      }
+      if (detailData?.nextId) {
+        const nextHit = findCachedSkuPoolItem(queryClient, detailData.nextId);
+        if (nextHit?.item) {
+          preloadJdSkuImages(nextHit.item, { priority: 'low' });
+        }
+      }
+      if (isSalvageContext && salvageCurrentIdx >= 0) {
+        if (salvageItems[salvageCurrentIdx - 1]) {
+          preloadJdSkuImages(salvageItems[salvageCurrentIdx - 1], {
+            priority: 'low',
+          });
+        }
+        if (salvageItems[salvageCurrentIdx + 1]) {
+          preloadJdSkuImages(salvageItems[salvageCurrentIdx + 1], {
+            priority: 'low',
+          });
+        }
+      }
+    });
+
+    return () => cancelIdle(idleHandle);
+  }, [
+    sku,
+    detailData?.prevId,
+    detailData?.nextId,
+    isSalvageContext,
+    salvageCurrentIdx,
+    salvageItems,
+    queryClient,
+  ]);
 
   const navigateToSalvageSku = (targetId: number) => {
     const qs = new URLSearchParams(searchParams);
@@ -253,7 +367,6 @@ export const JdSkuDetailStudio: React.FC = () => {
     );
   }
 
-  const salvageCurrentIdx = salvageItems.findIndex((it) => it.id === sku.id);
   const headerExtra =
     isSalvageContext && salvageItems.length > 0 ? (
       <Space size={4} align="center">

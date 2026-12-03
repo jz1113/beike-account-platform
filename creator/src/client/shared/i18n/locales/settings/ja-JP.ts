@@ -61,6 +61,10 @@ export const settings: TranslationSchema['settings'] = {
     },
   },
   storage: {
+    tos: "Volcengine TOS",
+    tosRegion: "リージョン (Region)",
+    tosEndpointPlaceholder: "例：https://tos-s3-cn-beijing.volces.com",
+    tosDomainHint: "空欄の場合は <Bucket>.tos-<Region>.volces.com を使用します。バケットの公開読み取り設定を確認してください。",
     oss: "Alibaba Cloud OSS",
     qiniu: "Qiniu Cloud",
     bucketPlaceholder: "バケット名を入力",

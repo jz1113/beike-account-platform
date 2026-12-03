@@ -18,11 +18,13 @@
 
 # misc
 .DS_Store
+._*
 npm-debug.log*
 yarn-error.log
 .idea
 yarn.lock
 *bak
+*.bak.*
 .vscode
 .history
 *.log
@@ -41,6 +43,8 @@ requestRecord.mock.js
 /backend/bin/
 /bin/
 /backend/setup_jd_graphic_sop
+/backend/run_jd_multiview
+/backend/run_jd_posts
 /backend/data/
 /release/
 *.db
@@ -71,3 +75,5 @@ admin-init-password.txt
 
 # Python 启停和备份工具生成的字节码
 __pycache__/
+*.py[cod]
+.pytest_cache/

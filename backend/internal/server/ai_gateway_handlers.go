@@ -21,10 +21,12 @@ import (
 func (s *Server) StartBackgroundServices(ctx context.Context) {
 	_ = aigateway.EnsureBuiltinCatalog(s.store)
 	_ = s.store.CleanupLegacyAiSites()
+	s.store.ScrubSQLiteWAL()
 	if sites, err := s.store.ListAiProviderSites(false); err == nil && len(sites) == 0 {
 		_, _ = aigateway.SyncFromBeikeYuntu(s.store, false)
 	}
 	_ = aigateway.EnsureMiniMaxH3DefaultSite(s.store)
+	_ = aigateway.EnsureOfficialVendorSites(s.store)
 	_ = aigateway.CalibrateProviderSites(s.store)
 	if sites, err := s.store.ListAiProviderSites(true); err == nil {
 		catalog, _ := s.store.ListAiModels()
@@ -47,10 +49,13 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	if err := s.syncYuntuChannels(ctx); err != nil {
 		log.Printf("启动时同步创作渠道失败: %v", err)
 	}
+	s.BackfillHistoricalAiTaskLogs(ctx)
+	s.InstallAiTaskBillingObserver()
 	_ = s.store.EnsureDailyReportConfigs()
 	aigateway.StartBackgroundPoller(ctx, s.store)
 	go s.runDailyReportWorker(ctx)
 	s.MaybeAutoStartJdCollectJob(ctx)
+	s.StartJdImagePrewarmer(ctx)
 }
 
 func (s *Server) actorNameForLog(r *http.Request) string {
@@ -298,6 +303,10 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	actor := s.actorNameForLog(r)
+	var ownerSubject string
+	if cu := getCurrentUser(r); cu != nil && cu.ID > 0 {
+		ownerSubject = fmt.Sprintf("user:%d", cu.ID)
+	}
 	ip := extractClientIP(r)
 	modality := strings.ToLower(strings.TrimSpace(req.Modality))
 	if strings.TrimSpace(req.ProjectKey) == model.QuarkProjectKey && (modality == "image" || modality == "video") {
@@ -340,6 +349,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			ScopeType:    req.ScopeType,
 			ProjectKey:   req.ProjectKey,
 			CreatedBy:    actor,
+			OwnerSubject: ownerSubject,
 			ClientIP:     ip,
 		})
 		if err != nil {
@@ -387,6 +397,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			ScopeType:         req.ScopeType,
 			ProjectKey:        req.ProjectKey,
 			CreatedBy:         actor,
+			OwnerSubject:      ownerSubject,
 			ClientIP:          ip,
 		})
 		if err != nil {
@@ -434,6 +445,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			ScopeType:     req.ScopeType,
 			ProjectKey:    req.ProjectKey,
 			CreatedBy:     actor,
+			OwnerSubject:  ownerSubject,
 			ClientIP:      ip,
 		})
 		if err != nil {

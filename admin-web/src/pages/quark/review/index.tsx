@@ -1,6 +1,15 @@
-import { CheckCircleOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  CheckCircleOutlined,
+  CloseCircleOutlined,
+  SearchOutlined,
+  SettingOutlined,
+} from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  keepPreviousData,
+  useQuery,
+  useQueryClient,
+} from '@tanstack/react-query';
 import { history, useSearchParams } from '@umijs/max';
 import {
   Alert,
@@ -8,16 +17,21 @@ import {
   Button,
   Card,
   Col,
+  DatePicker,
   Empty,
   Flex,
   Input,
   Modal,
+  Progress,
   Row,
+  Segmented,
   Select,
   Space,
   Spin,
   Switch,
+  Table,
   Tag,
+  Tooltip,
   Typography,
   theme,
 } from 'antd';
@@ -25,20 +39,19 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { PlatformLogo } from '@/components';
 import { quarkApi } from '@/services/manage/quark';
-import type { QuarkAccount } from '@/services/manage/types';
+import type {
+  QuarkAccount,
+  QuarkReviewDailyOrgStat,
+  QuarkReviewLog,
+} from '@/services/manage/types';
+import { ManageRejectReasonsModal } from './ManageRejectReasonsModal';
+import {
+  DEFAULT_REJECTION_OPTIONS,
+  type DraftRejectReasonItem,
+  reconcileSelectedReasons,
+} from './rejectReasonsHelper';
 
 const { Text } = Typography;
-
-const REJECTION_OPTIONS = [
-  '粉丝数不符合要求',
-  '作品数不符合要求',
-  '主页链接无法访问',
-  '主页信息与提报不符',
-  '账号内容不符合要求',
-  '账号已注销或异常',
-  '账号内容重复',
-  '账号资料不完整',
-];
 
 const QuarkReviewWorkbenchPage: React.FC = () => {
   const { token } = theme.useToken();
@@ -89,6 +102,8 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [rejectReasons, setRejectReasons] = useState<string[]>([]);
   const [rejectCustom, setRejectCustom] = useState('');
+  const [manageReasonsOpen, setManageReasonsOpen] = useState(false);
+  const [savingReasons, setSavingReasons] = useState(false);
 
   // 两步式批量通过 / 批量驳回弹窗（仅抽查模式可用）
   const [batchModal, setBatchModal] = useState<{
@@ -100,6 +115,18 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
   const [batchReasons, setBatchReasons] = useState<string[]>([]);
   const [batchCustom, setBatchCustom] = useState('');
   const [batchBusy, setBatchBusy] = useState(false);
+
+  // 每日终审通过 / 驳回统计与机构排行弹窗
+  const todayStr = dayjs().format('YYYY-MM-DD');
+  const [dailyStatsOpen, setDailyStatsOpen] = useState(false);
+  const [statsDate, setStatsDate] = useState<string>(todayStr);
+  const [statsTab, setStatsTab] = useState<'rejected' | 'approved' | 'logs'>(
+    'rejected',
+  );
+  const [statsLogDecision, setStatsLogDecision] = useState<string>('');
+  const [statsOrgFilter, setStatsOrgFilter] = useState<number>(0);
+  const [statsLogsPage, setStatsLogsPage] = useState<number>(1);
+  const statsLogsPageSize = 12;
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['quark-orgs'],
@@ -116,10 +143,63 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     queryFn: () => quarkApi.getQuarkSettings(),
   });
 
+  const { data: rejectReasonsRes } = useQuery({
+    queryKey: ['quark-reject-reasons'],
+    queryFn: () => quarkApi.getQuarkRejectReasons(),
+  });
+
+  const rejectionOptions = useMemo(
+    () =>
+      Array.isArray(rejectReasonsRes?.reasons) &&
+      rejectReasonsRes.reasons.length > 0
+        ? rejectReasonsRes.reasons
+        : DEFAULT_REJECTION_OPTIONS,
+    [rejectReasonsRes],
+  );
+
   const { data: filterStats } = useQuery({
     queryKey: ['quark-review-filters', orgId, groupId],
     queryFn: () => quarkApi.getQuarkReviewFilters(orgId, groupId),
   });
+
+  const { data: todayDailyStats } = useQuery({
+    queryKey: ['quark-review-daily-stats', todayStr],
+    queryFn: () => quarkApi.getQuarkReviewDailyStats(todayStr),
+  });
+
+  const { data: selectedDailyStats, isFetching: selectedDailyLoading } =
+    useQuery({
+      queryKey: ['quark-review-daily-stats', statsDate],
+      queryFn: () => quarkApi.getQuarkReviewDailyStats(statsDate),
+      enabled: dailyStatsOpen,
+      placeholderData: keepPreviousData,
+    });
+
+  const { data: dailyReviewLogsPage, isFetching: dailyLogsLoading } = useQuery({
+    queryKey: [
+      'quark-review-daily-logs',
+      statsDate,
+      statsOrgFilter,
+      statsLogDecision,
+      statsLogsPage,
+    ],
+    queryFn: () =>
+      quarkApi.listQuarkReviewLogsPaged({
+        startDate: statsDate,
+        endDate: statsDate,
+        orgId: statsOrgFilter > 0 ? statsOrgFilter : undefined,
+        decision: statsLogDecision || undefined,
+        page: statsLogsPage,
+        pageSize: statsLogsPageSize,
+      }),
+    enabled: dailyStatsOpen && statsTab === 'logs',
+    placeholderData: keepPreviousData,
+  });
+
+  const activeDailyStats =
+    statsDate === todayStr
+      ? selectedDailyStats || todayDailyStats
+      : selectedDailyStats;
 
   const {
     data: pendingData,
@@ -218,6 +298,10 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: ['quark-review-queue'] }),
       queryClient.invalidateQueries({ queryKey: ['quark-review-filters'] }),
+      queryClient.invalidateQueries({
+        queryKey: ['quark-review-daily-stats'],
+      }),
+      queryClient.invalidateQueries({ queryKey: ['quark-review-daily-logs'] }),
       queryClient.invalidateQueries({ queryKey: ['quark-accounts-list'] }),
       queryClient.invalidateQueries({ queryKey: ['quark-accounts-summary'] }),
       queryClient.invalidateQueries({
@@ -333,10 +417,45 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
     }
   };
 
+  const handleSaveManageReasons = async (
+    nextReasons: string[],
+    draftItems: DraftRejectReasonItem[],
+  ) => {
+    setSavingReasons(true);
+    try {
+      const res = await quarkApi.saveQuarkRejectReasons({
+        reasons: nextReasons,
+      });
+      const saved =
+        Array.isArray(res?.reasons) && res.reasons.length > 0
+          ? res.reasons
+          : nextReasons;
+      queryClient.setQueryData(['quark-reject-reasons'], { reasons: saved });
+      setRejectReasons((prev) =>
+        reconcileSelectedReasons(prev, draftItems, saved),
+      );
+      setBatchReasons((prev) =>
+        reconcileSelectedReasons(prev, draftItems, saved),
+      );
+      setManageReasonsOpen(false);
+      message.success('快捷驳回原因已保存');
+    } finally {
+      setSavingReasons(false);
+    }
+  };
+
   // 安全键盘快捷键：Ctrl/Cmd+Enter 快速通过，R 弹出居中驳回窗
   const keyHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
   keyHandlerRef.current = (e: KeyboardEvent) => {
-    if (rejectModalOpen || batchModal || saving || !current) return;
+    if (
+      rejectModalOpen ||
+      manageReasonsOpen ||
+      batchModal ||
+      dailyStatsOpen ||
+      saving ||
+      !current
+    )
+      return;
     const tag = (document.activeElement?.tagName || '').toUpperCase();
     if (tag === 'INPUT' || tag === 'TEXTAREA') return;
     if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
@@ -404,6 +523,33 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
       });
     }
   };
+
+  const openDailyStatsModal = (tab: 'rejected' | 'approved') => {
+    setStatsDate(todayStr);
+    setStatsTab(tab);
+    setStatsLogDecision(tab === 'rejected' ? 'REJECTED' : 'APPROVED');
+    setStatsOrgFilter(0);
+    setStatsLogsPage(1);
+    setDailyStatsOpen(true);
+  };
+
+  const approvedRankOrgs = useMemo(() => {
+    const list = [...(activeDailyStats?.orgs || [])];
+    return list.sort((a, b) => {
+      if (b.approved !== a.approved) return b.approved - a.approved;
+      if (b.total !== a.total) return b.total - a.total;
+      return a.orgId - b.orgId;
+    });
+  }, [activeDailyStats?.orgs]);
+
+  const rejectedRankOrgs = useMemo(() => {
+    const list = [...(activeDailyStats?.orgs || [])];
+    return list.sort((a, b) => {
+      if (b.rejected !== a.rejected) return b.rejected - a.rejected;
+      if (b.approved !== a.approved) return b.approved - a.approved;
+      return a.orgId - b.orgId;
+    });
+  }, [activeDailyStats?.orgs]);
 
   const hasFilters = Boolean(
     orgId || groupId || actorId || platform || selectedDate || keyword,
@@ -535,6 +681,58 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
             </Space>
 
             <Space wrap size={10}>
+              <Tooltip title="点击查看今日及历史每日通过账号数量与机构排行">
+                <Button
+                  size="small"
+                  icon={<CheckCircleOutlined />}
+                  onClick={() => openDailyStatsModal('approved')}
+                  style={{
+                    height: 30,
+                    borderRadius: 999,
+                    paddingInline: 12,
+                    fontSize: 12.5,
+                    fontWeight: 500,
+                    background: token.green1,
+                    borderColor: token.green4,
+                    color: token.green8,
+                  }}
+                >
+                  今日通过账号数量{' '}
+                  <b style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {todayDailyStats?.approvedCount ?? 0}
+                  </b>
+                </Button>
+              </Tooltip>
+
+              <Tooltip
+                title={
+                  todayDailyStats?.topRejectedOrg
+                    ? `今日驳回最多机构：${todayDailyStats.topRejectedOrg.orgName}（${todayDailyStats.topRejectedOrg.rejected} 条）· 点击查看各机构排行`
+                    : '点击查看今日及历史每日驳回账号数量与机构排行'
+                }
+              >
+                <Button
+                  size="small"
+                  icon={<CloseCircleOutlined />}
+                  onClick={() => openDailyStatsModal('rejected')}
+                  style={{
+                    height: 30,
+                    borderRadius: 999,
+                    paddingInline: 12,
+                    fontSize: 12.5,
+                    fontWeight: 500,
+                    background: token.red1,
+                    borderColor: token.red4,
+                    color: token.red8,
+                  }}
+                >
+                  今日驳回账号数量{' '}
+                  <b style={{ fontVariantNumeric: 'tabular-nums' }}>
+                    {todayDailyStats?.rejectedCount ?? 0}
+                  </b>
+                </Button>
+              </Tooltip>
+
               <Tag
                 color="blue"
                 style={{
@@ -693,9 +891,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 )}
                 <Button
                   type="primary"
-                  onClick={() =>
-                    history.push('/quark/accounts?track=ready')
-                  }
+                  onClick={() => history.push('/quark/accounts?track=ready')}
                 >
                   前往账号提报（交付导出）
                 </Button>
@@ -1419,12 +1615,27 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
             <Flex
               justify="space-between"
               align="center"
+              wrap="wrap"
+              gap={6}
               style={{ marginBottom: 10 }}
             >
-              <Space size={8} align="center">
+              <Space size={8} align="center" wrap>
                 <Text strong style={{ fontSize: 13.5, color: token.colorText }}>
                   快捷驳回原因（可多选）
                 </Text>
+                <Button
+                  size="small"
+                  icon={<SettingOutlined style={{ fontSize: 11.5 }} />}
+                  onClick={() => setManageReasonsOpen(true)}
+                  style={{
+                    height: 24,
+                    paddingInline: 8,
+                    borderRadius: 6,
+                    fontSize: 12,
+                  }}
+                >
+                  管理快捷驳回原因
+                </Button>
                 {rejectReasons.length > 0 && (
                   <Tag
                     color="error"
@@ -1451,7 +1662,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 gap: 8,
               }}
             >
-              {REJECTION_OPTIONS.map((reason) => {
+              {rejectionOptions.map((reason) => {
                 const active = rejectReasons.includes(reason);
                 return (
                   <button
@@ -1672,10 +1883,25 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           </p>
         ) : (
           <Flex vertical gap={14}>
-            <Text type="secondary">
-              将对当前锁定的 <b>{batchModal?.batchCount ?? 0}</b>{' '}
-              条账号统一执行驳回，并自动释放其占用的未导出查重键：
-            </Text>
+            <Flex justify="space-between" align="center" wrap="wrap" gap={6}>
+              <Text type="secondary">
+                将对当前锁定的 <b>{batchModal?.batchCount ?? 0}</b>{' '}
+                条账号统一执行驳回，并自动释放其占用的未导出查重键：
+              </Text>
+              <Button
+                size="small"
+                icon={<SettingOutlined style={{ fontSize: 11.5 }} />}
+                onClick={() => setManageReasonsOpen(true)}
+                style={{
+                  height: 24,
+                  paddingInline: 8,
+                  borderRadius: 6,
+                  fontSize: 12,
+                }}
+              >
+                管理快捷驳回原因
+              </Button>
+            </Flex>
             <div
               style={{
                 display: 'grid',
@@ -1683,7 +1909,7 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                 gap: 8,
               }}
             >
-              {REJECTION_OPTIONS.map((r) => {
+              {rejectionOptions.map((r) => {
                 const active = batchReasons.includes(r);
                 return (
                   <button
@@ -1749,6 +1975,583 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
           </Flex>
         )}
       </Modal>
+
+      {/* 每日终审通过 / 驳回统计与机构排行弹窗 */}
+      <Modal
+        centered
+        destroyOnHidden
+        width={820}
+        footer={null}
+        open={dailyStatsOpen}
+        onCancel={() => setDailyStatsOpen(false)}
+        title={
+          <Flex
+            justify="space-between"
+            align="center"
+            wrap
+            gap={10}
+            style={{ paddingRight: 28 }}
+          >
+            <Space size={8}>
+              <span>每日终审通过 / 驳回统计</span>
+              <Tag color="blue" style={{ margin: 0, borderRadius: 999 }}>
+                {statsDate}
+              </Tag>
+            </Space>
+            <Space size={8}>
+              <DatePicker
+                size="small"
+                allowClear={false}
+                value={dayjs(statsDate, 'YYYY-MM-DD')}
+                onChange={(d) => {
+                  if (d) {
+                    setStatsDate(d.format('YYYY-MM-DD'));
+                    setStatsLogsPage(1);
+                  }
+                }}
+              />
+              {statsDate !== todayStr && (
+                <Button
+                  size="small"
+                  onClick={() => {
+                    setStatsDate(todayStr);
+                    setStatsLogsPage(1);
+                  }}
+                >
+                  回到今日
+                </Button>
+              )}
+            </Space>
+          </Flex>
+        }
+      >
+        <Flex vertical gap={16} style={{ marginTop: 8 }}>
+          <Row gutter={[12, 12]}>
+            <Col xs={24} sm={8}>
+              <Card
+                size="small"
+                variant="outlined"
+                style={{
+                  height: '100%',
+                  borderRadius: 12,
+                  borderColor: token.green3,
+                  background: token.green1,
+                }}
+                styles={{ body: { padding: '14px 16px' } }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    color: token.green8,
+                    fontWeight: 600,
+                  }}
+                >
+                  当日通过账号数量
+                </Text>
+                <div
+                  style={{
+                    marginTop: 4,
+                    fontSize: 28,
+                    fontWeight: 700,
+                    color: token.green8,
+                    lineHeight: 1.2,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {activeDailyStats?.approvedCount ?? 0}
+                  <span
+                    style={{ fontSize: 13, fontWeight: 500, marginLeft: 4 }}
+                  >
+                    条
+                  </span>
+                </div>
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontSize: 12,
+                    color: token.colorTextSecondary,
+                  }}
+                >
+                  {activeDailyStats?.topApprovedOrg
+                    ? `通过最多：${activeDailyStats.topApprovedOrg.orgName}（${activeDailyStats.topApprovedOrg.approved} 条）`
+                    : '当日暂无通过记录'}
+                </div>
+              </Card>
+            </Col>
+
+            <Col xs={24} sm={8}>
+              <Card
+                size="small"
+                variant="outlined"
+                style={{
+                  height: '100%',
+                  borderRadius: 12,
+                  borderColor: token.red3,
+                  background: token.red1,
+                }}
+                styles={{ body: { padding: '14px 16px' } }}
+              >
+                <Text
+                  style={{ fontSize: 12.5, color: token.red8, fontWeight: 600 }}
+                >
+                  当日驳回账号数量
+                </Text>
+                <div
+                  style={{
+                    marginTop: 4,
+                    fontSize: 28,
+                    fontWeight: 700,
+                    color: token.red8,
+                    lineHeight: 1.2,
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {activeDailyStats?.rejectedCount ?? 0}
+                  <span
+                    style={{ fontSize: 13, fontWeight: 500, marginLeft: 4 }}
+                  >
+                    条
+                  </span>
+                </div>
+                <div
+                  style={{
+                    marginTop: 6,
+                    fontSize: 12,
+                    color: token.colorTextSecondary,
+                  }}
+                >
+                  当日共终审 {activeDailyStats?.reviewedCount ?? 0} 条 · 驳回率{' '}
+                  {activeDailyStats && activeDailyStats.reviewedCount > 0
+                    ? `${Math.round((activeDailyStats.rejectedCount / activeDailyStats.reviewedCount) * 1000) / 10}%`
+                    : '0%'}
+                </div>
+              </Card>
+            </Col>
+
+            <Col xs={24} sm={8}>
+              <Card
+                size="small"
+                variant="outlined"
+                style={{
+                  height: '100%',
+                  borderRadius: 12,
+                  borderColor: activeDailyStats?.topRejectedOrg
+                    ? token.orange4
+                    : token.colorBorderSecondary,
+                  background: activeDailyStats?.topRejectedOrg
+                    ? token.orange1
+                    : token.colorFillQuaternary,
+                }}
+                styles={{ body: { padding: '14px 16px' } }}
+              >
+                <Text
+                  style={{
+                    fontSize: 12.5,
+                    color: activeDailyStats?.topRejectedOrg
+                      ? token.orange8
+                      : token.colorTextSecondary,
+                    fontWeight: 600,
+                  }}
+                >
+                  当日驳回最多机构
+                </Text>
+                {activeDailyStats?.topRejectedOrg ? (
+                  <>
+                    <div
+                      style={{
+                        marginTop: 6,
+                        fontSize: 18,
+                        fontWeight: 700,
+                        color: token.colorText,
+                        lineHeight: 1.3,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title={activeDailyStats.topRejectedOrg.orgName}
+                    >
+                      {activeDailyStats.topRejectedOrg.orgName}
+                    </div>
+                    <div
+                      style={{
+                        marginTop: 8,
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        color: token.red8,
+                      }}
+                    >
+                      驳回 {activeDailyStats.topRejectedOrg.rejected} 条（占全天{' '}
+                      {activeDailyStats.topRejectedOrg.rejectShare}%）
+                    </div>
+                  </>
+                ) : (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      fontSize: 13.5,
+                      color: token.colorTextSecondary,
+                    }}
+                  >
+                    当日暂无驳回账号
+                  </div>
+                )}
+              </Card>
+            </Col>
+          </Row>
+
+          <Flex justify="space-between" align="center" wrap gap={10}>
+            <Segmented
+              value={statsTab}
+              onChange={(val) => {
+                const next = val as 'rejected' | 'approved' | 'logs';
+                setStatsTab(next);
+                if (next === 'logs') {
+                  setStatsLogsPage(1);
+                }
+              }}
+              options={[
+                { label: '驳回机构排行', value: 'rejected' },
+                { label: '通过机构排行', value: 'approved' },
+                { label: '当日审核明细', value: 'logs' },
+              ]}
+            />
+            {statsTab === 'logs' && (
+              <Space wrap size={8}>
+                <Select
+                  size="small"
+                  style={{ width: 140 }}
+                  value={statsOrgFilter}
+                  onChange={(v) => {
+                    setStatsOrgFilter(v);
+                    setStatsLogsPage(1);
+                  }}
+                  options={[
+                    { label: '全部合作机构', value: 0 },
+                    ...orgs.map((o) => ({ label: o.name, value: o.id })),
+                  ]}
+                />
+                <Select
+                  size="small"
+                  style={{ width: 112 }}
+                  value={statsLogDecision}
+                  onChange={(v) => {
+                    setStatsLogDecision(v);
+                    setStatsLogsPage(1);
+                  }}
+                  options={[
+                    { label: '全部结论', value: '' },
+                    { label: '通过', value: 'APPROVED' },
+                    { label: '驳回', value: 'REJECTED' },
+                  ]}
+                />
+              </Space>
+            )}
+          </Flex>
+
+          {statsTab === 'rejected' && (
+            <Table<QuarkReviewDailyOrgStat>
+              rowKey="orgId"
+              size="small"
+              loading={selectedDailyLoading}
+              pagination={false}
+              scroll={{ y: 320 }}
+              dataSource={rejectedRankOrgs}
+              locale={{
+                emptyText: (
+                  <Empty description={`${statsDate} 暂无终审机构统计`} />
+                ),
+              }}
+              columns={[
+                {
+                  title: '排名',
+                  width: 58,
+                  align: 'center',
+                  render: (_, __, index) => index + 1,
+                },
+                {
+                  title: '合作机构',
+                  width: 170,
+                  render: (_, r, index) => (
+                    <Space size={6}>
+                      <Text strong>{r.orgName}</Text>
+                      {index === 0 && r.rejected > 0 && (
+                        <Tag color="error" style={{ margin: 0 }}>
+                          驳回最多
+                        </Tag>
+                      )}
+                    </Space>
+                  ),
+                },
+                {
+                  title: '当日驳回',
+                  dataIndex: 'rejected',
+                  width: 86,
+                  align: 'right',
+                  render: (v: number) => (
+                    <Text
+                      strong
+                      style={{ color: v > 0 ? token.red8 : undefined }}
+                    >
+                      {v}
+                    </Text>
+                  ),
+                },
+                {
+                  title: '占当日驳回比',
+                  width: 140,
+                  render: (_, r) => (
+                    <Progress
+                      percent={r.rejectShare}
+                      size="small"
+                      strokeColor={token.red7}
+                      format={(p) => `${p ?? 0}%`}
+                    />
+                  ),
+                },
+                {
+                  title: '当日通过',
+                  dataIndex: 'approved',
+                  width: 80,
+                  align: 'right',
+                  render: (v: number) => (
+                    <Text style={{ color: v > 0 ? token.green8 : undefined }}>
+                      {v}
+                    </Text>
+                  ),
+                },
+                {
+                  title: '驳回率',
+                  dataIndex: 'rejectRate',
+                  width: 78,
+                  align: 'right',
+                  render: (v: number) => `${v}%`,
+                },
+                {
+                  title: '高频驳回原因',
+                  ellipsis: true,
+                  render: (_, r) =>
+                    r.topReasons && r.topReasons.length > 0
+                      ? r.topReasons
+                          .map((rc) => `${rc.reason}(${rc.count})`)
+                          .join('、')
+                      : '—',
+                },
+                {
+                  title: '操作',
+                  width: 78,
+                  render: (_, r) =>
+                    r.orgId > 0 ? (
+                      <a
+                        onClick={() => {
+                          setStatsOrgFilter(r.orgId);
+                          setStatsLogDecision('REJECTED');
+                          setStatsLogsPage(1);
+                          setStatsTab('logs');
+                        }}
+                      >
+                        看明细
+                      </a>
+                    ) : (
+                      '—'
+                    ),
+                },
+              ]}
+            />
+          )}
+
+          {statsTab === 'approved' && (
+            <Table<QuarkReviewDailyOrgStat>
+              rowKey="orgId"
+              size="small"
+              loading={selectedDailyLoading}
+              pagination={false}
+              scroll={{ y: 320 }}
+              dataSource={approvedRankOrgs}
+              locale={{
+                emptyText: (
+                  <Empty description={`${statsDate} 暂无终审机构统计`} />
+                ),
+              }}
+              columns={[
+                {
+                  title: '排名',
+                  width: 58,
+                  align: 'center',
+                  render: (_, __, index) => index + 1,
+                },
+                {
+                  title: '合作机构',
+                  width: 190,
+                  render: (_, r, index) => (
+                    <Space size={6}>
+                      <Text strong>{r.orgName}</Text>
+                      {index === 0 && r.approved > 0 && (
+                        <Tag color="success" style={{ margin: 0 }}>
+                          通过最多
+                        </Tag>
+                      )}
+                    </Space>
+                  ),
+                },
+                {
+                  title: '当日通过',
+                  dataIndex: 'approved',
+                  width: 90,
+                  align: 'right',
+                  render: (v: number) => (
+                    <Text
+                      strong
+                      style={{ color: v > 0 ? token.green8 : undefined }}
+                    >
+                      {v}
+                    </Text>
+                  ),
+                },
+                {
+                  title: '占当日通过比',
+                  width: 155,
+                  render: (_, r) => (
+                    <Progress
+                      percent={r.approveShare}
+                      size="small"
+                      strokeColor={token.green7}
+                      format={(p) => `${p ?? 0}%`}
+                    />
+                  ),
+                },
+                {
+                  title: '当日驳回',
+                  dataIndex: 'rejected',
+                  width: 86,
+                  align: 'right',
+                  render: (v: number) => (
+                    <Text style={{ color: v > 0 ? token.red8 : undefined }}>
+                      {v}
+                    </Text>
+                  ),
+                },
+                {
+                  title: '当日终审合计',
+                  dataIndex: 'total',
+                  width: 105,
+                  align: 'right',
+                },
+                {
+                  title: '操作',
+                  width: 78,
+                  render: (_, r) =>
+                    r.orgId > 0 ? (
+                      <a
+                        onClick={() => {
+                          setStatsOrgFilter(r.orgId);
+                          setStatsLogDecision('APPROVED');
+                          setStatsLogsPage(1);
+                          setStatsTab('logs');
+                        }}
+                      >
+                        看明细
+                      </a>
+                    ) : (
+                      '—'
+                    ),
+                },
+              ]}
+            />
+          )}
+
+          {statsTab === 'logs' && (
+            <Table<QuarkReviewLog>
+              rowKey="id"
+              size="small"
+              loading={dailyLogsLoading}
+              dataSource={dailyReviewLogsPage?.items || []}
+              locale={{
+                emptyText: <Empty description={`${statsDate} 暂无审核明细`} />,
+              }}
+              pagination={{
+                current: statsLogsPage,
+                pageSize: statsLogsPageSize,
+                total: dailyReviewLogsPage?.total || 0,
+                showSizeChanger: false,
+                onChange: (p) => setStatsLogsPage(p),
+              }}
+              columns={[
+                {
+                  title: '账号昵称 / 平台',
+                  width: 190,
+                  ellipsis: true,
+                  render: (_, r) => (
+                    <div>
+                      <Text strong>{r.nickname || '—'}</Text>
+                      <div
+                        style={{
+                          fontSize: 12,
+                          color: token.colorTextSecondary,
+                        }}
+                      >
+                        {r.platform} {r.extId ? `· ${r.extId}` : ''}
+                      </div>
+                    </div>
+                  ),
+                },
+                {
+                  title: '合作机构',
+                  dataIndex: 'orgName',
+                  width: 110,
+                  ellipsis: true,
+                  render: (v: string) => v || '—',
+                },
+                {
+                  title: '终审结论',
+                  dataIndex: 'decision',
+                  width: 88,
+                  render: (v: string) => {
+                    if (v === 'APPROVED')
+                      return (
+                        <Tag color="success" style={{ margin: 0 }}>
+                          通过
+                        </Tag>
+                      );
+                    if (v === 'REJECTED')
+                      return (
+                        <Tag color="error" style={{ margin: 0 }}>
+                          驳回
+                        </Tag>
+                      );
+                    return <Tag style={{ margin: 0 }}>{v}</Tag>;
+                  },
+                },
+                {
+                  title: '审核备注 / 驳回原因',
+                  dataIndex: 'note',
+                  ellipsis: true,
+                  render: (v: string) => v || '—',
+                },
+                {
+                  title: '审核人 / 时间',
+                  width: 145,
+                  render: (_, r) => (
+                    <div style={{ fontSize: 12 }}>
+                      <div>{r.reviewer || '-'}</div>
+                      <Text type="secondary" style={{ fontSize: 11.5 }}>
+                        {dayjs(r.createdAt).format('HH:mm:ss')}
+                      </Text>
+                    </div>
+                  ),
+                },
+              ]}
+            />
+          )}
+        </Flex>
+      </Modal>
+
+      <ManageRejectReasonsModal
+        open={manageReasonsOpen}
+        reasons={rejectionOptions}
+        saving={savingReasons}
+        onCancel={() => setManageReasonsOpen(false)}
+        onSave={handleSaveManageReasons}
+      />
     </PageContainer>
   );
 };

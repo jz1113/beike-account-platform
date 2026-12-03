@@ -198,6 +198,29 @@ func cloneQuarkReviewFilterOptions(v model.QuarkReviewFilterOptions) model.Quark
 	return cp
 }
 
+func cloneQuarkReviewDailyOrgStat(v model.QuarkReviewDailyOrgStat) model.QuarkReviewDailyOrgStat {
+	cp := v
+	cp.TopReasons = slices.Clone(v.TopReasons)
+	return cp
+}
+
+func cloneQuarkReviewDailyStats(v model.QuarkReviewDailyStats) model.QuarkReviewDailyStats {
+	cp := v
+	cp.Orgs = make([]model.QuarkReviewDailyOrgStat, len(v.Orgs))
+	for i := range v.Orgs {
+		cp.Orgs[i] = cloneQuarkReviewDailyOrgStat(v.Orgs[i])
+	}
+	if v.TopRejectedOrg != nil {
+		topRej := cloneQuarkReviewDailyOrgStat(*v.TopRejectedOrg)
+		cp.TopRejectedOrg = &topRej
+	}
+	if v.TopApprovedOrg != nil {
+		topApp := cloneQuarkReviewDailyOrgStat(*v.TopApprovedOrg)
+		cp.TopApprovedOrg = &topApp
+	}
+	return cp
+}
+
 func cloneGovernanceDatabankSummary(v model.GovernanceDatabankSummary) model.GovernanceDatabankSummary {
 	cp := v
 	cp.ByBiz = slices.Clone(v.ByBiz)

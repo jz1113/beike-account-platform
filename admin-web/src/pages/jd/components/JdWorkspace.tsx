@@ -43,15 +43,18 @@ import type { UploadFile } from 'antd/es/upload/interface';
 import dayjs from 'dayjs';
 import React, { useMemo, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
-import JdWorkOrderModal from './JdWorkOrderModal';
-import { buildAuthedDownloadUrl, downloadWithAuth } from '@/services/manage/transport';
 import { governanceApi } from '@/services/manage/governance';
 import { jdApi } from '@/services/manage/jd';
+import {
+  buildAuthedDownloadUrl,
+  downloadWithAuth,
+} from '@/services/manage/transport';
 import type {
   JdBizType,
   JdContentItem,
   JdMediaFile,
 } from '@/services/manage/types';
+import JdWorkOrderModal from './JdWorkOrderModal';
 
 const { Paragraph, Text } = Typography;
 
@@ -396,10 +399,18 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                 />
               ) : isVideo ? (
                 <VideoCameraOutlined
-                  style={{ fontSize: 22, color: 'var(--ant-color-text-tertiary)' }}
+                  style={{
+                    fontSize: 22,
+                    color: 'var(--ant-color-text-tertiary)',
+                  }}
                 />
               ) : (
-                <FileImageOutlined style={{ fontSize: 22, color: 'var(--ant-color-text-tertiary)' }} />
+                <FileImageOutlined
+                  style={{
+                    fontSize: 22,
+                    color: 'var(--ant-color-text-tertiary)',
+                  }}
+                />
               )}
               {isVideo && vidFile && (
                 <PlayCircleFilled
@@ -495,7 +506,13 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
           <div>
             <Tag color={m.color}>{m.label}</Tag>
             {r.auditNote && (
-              <div style={{ fontSize: 12, color: 'var(--ant-color-text-secondary)', marginTop: 2 }}>
+              <div
+                style={{
+                  fontSize: 12,
+                  color: 'var(--ant-color-text-secondary)',
+                  marginTop: 2,
+                }}
+              >
                 {r.auditNote}
               </div>
             )}
@@ -668,7 +685,10 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
           align="center"
           wrap="wrap"
           gap={10}
-          style={{ paddingTop: 12, borderTop: '1px solid var(--ant-color-border-secondary)' }}
+          style={{
+            paddingTop: 12,
+            borderTop: '1px solid var(--ant-color-border-secondary)',
+          }}
         >
           <Space wrap size={8}>
             <Input.Search
@@ -779,7 +799,9 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                         onClick={() => openDetailDrawer(item)}
                         style={{
                           height: 186,
-                          background: isVideo ? '#141414' : 'var(--ant-color-fill-tertiary)',
+                          background: isVideo
+                            ? '#141414'
+                            : 'var(--ant-color-fill-tertiary)',
                           position: 'relative',
                           overflow: 'hidden',
                           display: 'flex',
@@ -922,7 +944,8 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                       justify="space-between"
                       align="center"
                       style={{
-                        borderTop: '1px solid var(--ant-color-border-secondary)',
+                        borderTop:
+                          '1px solid var(--ant-color-border-secondary)',
                         paddingTop: 8,
                         fontSize: 12,
                       }}

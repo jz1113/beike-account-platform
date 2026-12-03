@@ -1,0 +1,435 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"log"
+	"os"
+	"os/signal"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/server"
+	"meituan-novel-backend/internal/store"
+)
+
+func sanitizeSandboxProxyEnv() {
+	for _, k := range []string{"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"} {
+		v := strings.ToLower(strings.TrimSpace(os.Getenv(k)))
+		if strings.Contains(v, "127.0.0.1:57777") || strings.Contains(v, "localhost:57777") {
+			_ = os.Unsetenv(k)
+		}
+	}
+}
+
+func isTransientPipelineErr(err error) bool {
+	if err == nil {
+		return false
+	}
+	low := strings.ToLower(err.Error())
+	return strings.Contains(low, "429") ||
+		strings.Contains(low, "rate limit") ||
+		strings.Contains(low, "timeout") ||
+		strings.Contains(low, "deadline") ||
+		strings.Contains(low, "502") ||
+		strings.Contains(low, "503") ||
+		strings.Contains(low, "504") ||
+		strings.Contains(low, "eof") ||
+		strings.Contains(low, "connection reset")
+}
+
+func isAccessoryOrFootwearSku(it model.JdSkuPoolItem) bool {
+	joined := strings.ToLower(strings.TrimSpace(it.CatL3 + " " + it.CatL2 + " " + it.SkuName + " " + it.CollectedTitle))
+	for _, kw := range []string{
+		"户外配饰", "配饰", "帽", "冷帽", "针织帽", "渔夫帽", "棒球帽", "雷锋帽", "头巾", "面罩", "护耳",
+		"手套", "护腕", "冰袖", "袖套", "袜", "鞋", "跑鞋", "跑步鞋", "板鞋", "休闲鞋", "运动鞋", "徒步鞋",
+	} {
+		if strings.Contains(joined, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func main() {
+	sanitizeSandboxProxyEnv()
+
+	skuPoolID := flag.Int64("id", 0, "单条验证模式：指定 jd_sku_pool.id")
+	previewID := flag.Int64("preview-id", 0, "仅打印指定 SKU ID 的 preview-prompt 编排结果 JSON，不消耗生图")
+	categoryLevel := flag.String("category-level", "cat_l3", "批量类目维度：cat_l2 | cat_l3 | all")
+	perLimit := flag.Int("per-category-limit", 12, "批量模式下每个类目挑选的 SKU 数量")
+	onlyMultiviewReady := flag.Bool("only-multiview-ready", true, "成片阶段仅挑选 16:9 多视图已就绪的 SKU")
+	autoBuildMultiview := flag.Bool("auto-build-multiview", false, "当多视图未就绪时是否自动补全 16:9 多视图")
+	mode := flag.String("mode", "single", "成片生成模式：single（默认，4 镜头并发单图直出） | grid（2×2 四宫格净切）")
+	envMode := flag.String("env-mode", "multi_angle", "空镜模式：multi_angle（默认，同景多视角 V1/V2/V3 轮换） | single（单张固定空镜）")
+	imageModel := flag.String("image-model", "gpt-image-2", "绘图模型：gpt-image-2 | gpt-image-2.6-sunburst | auto | minimax-h3-image")
+	vlmModel := flag.String("vlm-model", "glm-5.3-flash", "多模态分析/筛图模型")
+	strictSelfHost := flag.Bool("strict-selfhost", false, "若自建 MiniMax-H3 离线则直接报错，绝不穿透到商业网关计费")
+	slotIndex := flag.Int("slot", 0, "方向槽位：0(自动顺选1..5) | 1..5")
+	concurrency := flag.Int("concurrency", 20, "并发工作协程数")
+	imageConcurrency := flag.Int("image-concurrency", 24, "全局单镜头生图并发门控上限")
+	dryRun := flag.Bool("dry-run", false, "仅打印规划清单，不执行任何生图与文案调用")
+	actor := flag.String("actor", "批产调度", "操作人名称")
+
+	serveDistillBridge := flag.String("serve-distill-bridge", "", "若非空（如 127.0.0.1:16008），启动本地资产提炼网关桥接")
+	importAssetsDir := flag.String("import-assets-dir", "", "若非空，从该目录读取系统视觉资产包并入库 jd_visual_assets")
+	purgeAssets := flag.Bool("purge-assets", false, "导入前清空旧版 jd_visual_assets 记录与磁盘托管文件")
+	purgeContents := flag.Bool("purge-contents", false, "先在线备份数据库，再清空旧版 jd_contents 图文记录与本地成片目录")
+	runAiFilter := flag.Bool("run-ai-filter", false, "全池/配额 SKU 并发执行 AI 智能筛图分析")
+	forceReFilter := flag.Bool("force-refilter", false, "与 -run-ai-filter 联用，强制重跑 AI 筛图（含已有 rule/ai 记录）")
+	refilterAccessories := flag.Bool("refilter-accessories", false, "批量重筛小件配饰/鞋帽手套 SKU 的异色图")
+	ensureMultiview := flag.Bool("ensure-multiview", false, "并发补全/刷新 16:9 无字多视图")
+	skipPosts := flag.Bool("skip-posts", false, "仅执行前面准备阶段，跳过 3:4 成片与文案步骤")
+	flag.Parse()
+
+	runMode := strings.ToLower(strings.TrimSpace(*mode))
+	if runMode != "grid" {
+		runMode = "single"
+	}
+
+	cfg := store.RuntimeConfig("", "")
+	st, err := store.NewWithConfig(cfg)
+	if err != nil {
+		log.Fatalf("打开数据库失败: %v", err)
+	}
+	defer st.Close()
+
+	srv := server.New(st, "cli-post-runner", "")
+	srv.EnsureBuiltinCenterSkills()
+
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	// 模式 1：启动本地资产提炼网关桥（给 distiller_tool.py 复用贝壳已配置的 gpt-image-2 4K 与 glm-5.3-flash）
+	if strings.TrimSpace(*serveDistillBridge) != "" {
+		if bErr := srv.ServeLocalDistillGatewayBridge(ctx, strings.TrimSpace(*serveDistillBridge), *imageModel, *vlmModel); bErr != nil {
+			log.Fatalf("启动提炼网关桥失败: %v", bErr)
+		}
+		return
+	}
+
+	// 可选清理：清空旧版 jd_contents（自动先在线备份 DB）
+	if *purgeContents {
+		if *dryRun {
+			fmt.Println("▶ [DRY-RUN] 将在线备份数据库并清空旧版 jd_contents (graphic) 记录")
+		} else {
+			bakPath, delCnt, pErr := st.BackupAndPurgeJdGraphicContents()
+			if pErr != nil {
+				log.Fatalf("❌ 在线备份并清空旧 jd_contents 失败: %v", pErr)
+			}
+			fmt.Printf("🧹 已完成 DB 在线备份与旧稿清理: backup=%s | 删除 jd_contents=%d\n", bakPath, delCnt)
+		}
+	}
+
+	// 可选清理：导入前清空旧版视觉资产
+	if *purgeAssets {
+		if *dryRun {
+			fmt.Println("▶ [DRY-RUN] 将清空旧版 jd_visual_assets 记录与磁盘文件")
+		} else {
+			purgedCnt, pErr := st.PurgeAllJdVisualAssets()
+			if pErr != nil {
+				log.Fatalf("❌ 清空旧版视觉资产失败: %v", pErr)
+			}
+			fmt.Printf("🧹 已清空旧版视觉资产: 删除记录=%d\n", purgedCnt)
+		}
+	}
+
+	// 模式 2：导入实拍视觉资产库入库 jd_visual_assets + 刷新 index_snapshot.json
+	if strings.TrimSpace(*importAssetsDir) != "" {
+		started := time.Now()
+		imp, upd, skip, stats, iErr := srv.ImportJdVisualAssetsFromLocalDir(strings.TrimSpace(*importAssetsDir), "v3.0-assets-pack")
+		if iErr != nil {
+			log.Fatalf("❌ 导入系统视觉资产失败: %v", iErr)
+		}
+		fmt.Printf("✅ 视觉资产入库完成: 新增=%d 更新=%d 跳过=%d | 库总计=%d (线稿=%d 空镜=%d 卡牌=%d) | 快照=%s | 耗时=%s\n",
+			imp, upd, skip, stats.Total, stats.PoseCount, stats.EnvCount, stats.CardCount,
+			st.JdVisualAssetsSnapshotPath(), time.Since(started).Round(time.Millisecond))
+	}
+
+	if *previewID > 0 {
+		sku, sErr := st.GetJdSkuPoolItem(*previewID)
+		if sErr != nil || sku == nil {
+			log.Fatalf("未找到 SKU ID=%d: %v", *previewID, sErr)
+		}
+		payload := srv.BuildJdSkuPostPreviewPayload(ctx, *sku, server.JdAutoGeneratePostReq{
+			SlotIndex: *slotIndex,
+			Mode:      runMode,
+		})
+		outBytes, _ := json.MarshalIndent(payload, "", "  ")
+		fmt.Println(string(outBytes))
+		return
+	}
+
+	if *skipPosts && !*runAiFilter && !*refilterAccessories && !*ensureMultiview {
+		return
+	}
+	if (strings.TrimSpace(*importAssetsDir) != "" || *purgeAssets || *purgeContents) &&
+		!*runAiFilter && !*refilterAccessories && !*ensureMultiview && !*skipPosts && *skuPoolID == 0 {
+		// 若仅传了导入/清理参数（未显式传 -per-category-limit / -id），直接结束以免误触发全量成片
+		explicitPostIntent := false
+		flag.Visit(func(f *flag.Flag) {
+			if f.Name == "per-category-limit" || f.Name == "category-level" || f.Name == "slot" {
+				explicitPostIntent = true
+			}
+		})
+		if !explicitPostIntent {
+			return
+		}
+	}
+
+	// 准备阶段 A & B：AI 筛图 / 小件配饰重筛 & 16:9 多视图补齐
+	if *runAiFilter || *refilterAccessories || *ensureMultiview {
+		allCollected, err := st.ListJdSkuPoolFiltered(0, "", "", "", "", "", "", "", "", "", "collected", "", 0)
+		if err != nil {
+			log.Fatalf("读取已采集 SKU 列表失败: %v", err)
+		}
+		sort.SliceStable(allCollected, func(i, j int) bool {
+			return allCollected[i].ID < allCollected[j].ID
+		})
+
+		if *runAiFilter || *refilterAccessories {
+			filterTargets := make([]model.JdSkuPoolItem, 0, len(allCollected))
+			for _, it := range allCollected {
+				if *refilterAccessories && !*runAiFilter {
+					if isAccessoryOrFootwearSku(it) {
+						filterTargets = append(filterTargets, it)
+					}
+					continue
+				}
+				stStr := ""
+				if it.ImageFilter != nil {
+					stStr = strings.ToLower(strings.TrimSpace(it.ImageFilter.Status))
+				}
+				forceThis := *forceReFilter || (*refilterAccessories && isAccessoryOrFootwearSku(it))
+				if !forceThis && (stStr == "ai_filtered" || stStr == "manual_verified" || stStr == "manual_salvage") {
+					continue
+				}
+				filterTargets = append(filterTargets, it)
+			}
+			stageName := "AI筛图"
+			if *refilterAccessories && !*runAiFilter {
+				stageName = "小件配饰重筛"
+			}
+			fmt.Printf("▶ [阶段 A] 启动 %s：待处理=%d / 总计=%d（并发=%d, 模型=%s）\n",
+				stageName, len(filterTargets), len(allCollected), *concurrency, *vlmModel)
+			if len(filterTargets) > 0 && !*dryRun {
+				runConcurrentSkuStage(ctx, filterTargets, *concurrency, stageName, func(it model.JdSkuPoolItem) (string, error) {
+					itemCopy := it
+					f, _, kept, rej, _, fErr := srv.FilterOneJdSkuWithAI(ctx, &itemCopy, *vlmModel, *actor, "127.0.0.1")
+					if fErr != nil {
+						return "", fErr
+					}
+					return fmt.Sprintf("kept=%d rej=%d model=%s", kept, rej, f.Model), nil
+				})
+			}
+			// 重新拉取更新后的参考图与 multiview 变更标记
+			allCollected, err = st.ListJdSkuPoolFiltered(0, "", "", "", "", "", "", "", "", "", "collected", "", 0)
+			if err != nil {
+				log.Fatalf("刷新 SKU 列表失败: %v", err)
+			}
+			sort.SliceStable(allCollected, func(i, j int) bool {
+				return allCollected[i].ID < allCollected[j].ID
+			})
+		}
+
+		if *ensureMultiview {
+			mvTargets := make([]model.JdSkuPoolItem, 0, len(allCollected))
+			for _, it := range allCollected {
+				needRefresh := !server.IsJdSkuMultiviewReady(it) ||
+					(it.Multiview != nil && strings.Contains(it.Multiview.Summary, "建议重新生成"))
+				if needRefresh {
+					mvTargets = append(mvTargets, it)
+				}
+			}
+			fmt.Printf("▶ [阶段 B] 启动 16:9 无字多视图生成/重刷：待处理=%d / 总计=%d（并发=%d, 模型=%s）\n",
+				len(mvTargets), len(allCollected), *concurrency, *imageModel)
+			if len(mvTargets) > 0 && !*dryRun {
+				runConcurrentSkuStage(ctx, mvTargets, *concurrency, "16:9多视图", func(it model.JdSkuPoolItem) (string, error) {
+					reqMV := server.JdMultiviewCLIReq("none")
+					if it.Multiview != nil && strings.Contains(it.Multiview.Summary, "建议重新生成") {
+						reqMV = server.ForceRefreshJdMultiviewReq("none")
+					}
+					mv, mvErr := srv.GenerateOneJdSkuMultiview(ctx, it, reqMV, *actor, "127.0.0.1")
+					if mvErr != nil {
+						return "", mvErr
+					}
+					return fmt.Sprintf("hasBack=%v model=%s", mv.HasBack, mv.Model), nil
+				})
+			}
+		}
+
+		if *skipPosts {
+			return
+		}
+	}
+
+	var imageSem chan struct{}
+	if *imageConcurrency > 0 {
+		imageSem = make(chan struct{}, *imageConcurrency)
+	}
+
+	req := server.JdAutoGeneratePostReq{
+		SlotIndex:          *slotIndex,
+		AutoBuildMultiview: *autoBuildMultiview,
+		Mode:               runMode,
+		EnvMode:            strings.TrimSpace(*envMode),
+		ImageModel:         *imageModel,
+		StrictSelfHost:     *strictSelfHost,
+		ImageSem:           imageSem,
+	}
+
+	if *skuPoolID > 0 {
+		sku, sErr := st.GetJdSkuPoolItem(*skuPoolID)
+		if sErr != nil || sku == nil {
+			log.Fatalf("未找到 SKU ID=%d: %v", *skuPoolID, sErr)
+		}
+		if *dryRun {
+			fmt.Printf("DRY-RUN 单条命中: id=%d sku=%s catL3=%s title=%s\n", sku.ID, sku.SkuID, sku.CatL3, sku.SkuName)
+			return
+		}
+		started := time.Now()
+		res, status, gErr := srv.GenerateOneJdSkuPost(ctx, *sku, req, 2, 0, "", *actor, "127.0.0.1", false)
+		if gErr != nil {
+			log.Fatalf("❌ 单条生图成篇失败 (id=%d, status=%d, 耗时=%s): %v", sku.ID, status, time.Since(started).Round(time.Millisecond), gErr)
+		}
+		if skipped, _ := res["skipped"].(bool); skipped {
+			fmt.Printf("⏭️ 单条智能跳过 (未计费生图): id=%d sku=%s reason=%v multimodal=%v model=%v 耗时=%s\n",
+				sku.ID, sku.SkuID, res["skipReason"], res["multimodalUsed"], res["promptGenModel"], time.Since(started).Round(time.Millisecond))
+			return
+		}
+		fmt.Printf("✅ 单条成篇成功: id=%d sku=%s mode=%v bodyZone=%v route=%v orch=%v multimodal=%v model=%v primaryHex=%v 耗时=%s\n",
+			sku.ID, sku.SkuID, res["mode"], res["bodyZone"], res["assetRouteMode"], res["usedOrchestrator"], res["multimodalUsed"], res["imageModel"], res["primaryHex"], time.Since(started).Round(time.Millisecond))
+		return
+	}
+
+	targets, err := srv.PlanJdPostSKUs(*categoryLevel, *perLimit, *onlyMultiviewReady)
+	if err != nil {
+		log.Fatalf("规划批量种草图文清单失败: %v", err)
+	}
+	if len(targets) == 0 {
+		fmt.Println("✔ 当前筛选范围内没有符合条件的待制作 SKU")
+		return
+	}
+
+	catCount := make(map[string]int)
+	for _, t := range targets {
+		catCount[t.CatL3]++
+	}
+	fmt.Printf("▶ 规划命中 %d 条 SKU（覆盖 %d 个三级类目，mode=%s，imageConcurrency=%d，onlyMultiviewReady=%v，imageModel=%s，strictSelfHost=%v）\n",
+		len(targets), len(catCount), runMode, *imageConcurrency, *onlyMultiviewReady, *imageModel, *strictSelfHost)
+	for _, t := range targets {
+		fmt.Printf("   - [%s] id=%d sku=%s mv=%s %s\n", t.CatL3, t.ID, t.SkuID, func() string {
+			if t.Multiview != nil {
+				return t.Multiview.Status
+			}
+			return "none"
+		}(), t.SkuName)
+	}
+	if *dryRun {
+		fmt.Printf("✔ DRY-RUN 校验通过：共命中 %d 个三级类目，合计 %d 条待产 SKU（零生图计费）。\n", len(catCount), len(targets))
+		return
+	}
+
+	okCnt, failCnt := runConcurrentSkuStage(ctx, targets, *concurrency, "3:4种草成篇", func(sku model.JdSkuPoolItem) (string, error) {
+		res, _, gErr := srv.GenerateOneJdSkuPost(ctx, sku, req, 2, 0, "", *actor, "127.0.0.1", false)
+		if gErr != nil {
+			return "", gErr
+		}
+		if skipped, _ := res["skipped"].(bool); skipped {
+			return fmt.Sprintf("SKIPPED: %v", res["skipReason"]), nil
+		}
+		return fmt.Sprintf("route=%v orch=%v vlm=%v model=%v hex=%v",
+			res["assetRouteMode"], res["usedOrchestrator"], res["multimodalUsed"], res["imageModel"], res["primaryHex"]), nil
+	})
+	if failCnt > 0 && okCnt == 0 {
+		os.Exit(1)
+	}
+}
+
+func runConcurrentSkuStage(
+	ctx context.Context,
+	targets []model.JdSkuPoolItem,
+	concurrency int,
+	stageLabel string,
+	fn func(model.JdSkuPoolItem) (string, error),
+) (int64, int64) {
+	workers := concurrency
+	if workers < 1 {
+		workers = 1
+	}
+	if workers > len(targets) {
+		workers = len(targets)
+	}
+
+	started := time.Now()
+	var cursor atomic.Int64
+	var doneCount atomic.Int64
+	var okCount atomic.Int64
+	var skipCount atomic.Int64
+	var failCount atomic.Int64
+	var wg sync.WaitGroup
+	var failMu sync.Mutex
+	var failures []string
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for {
+				if ctx.Err() != nil {
+					return
+				}
+				idx := int(cursor.Add(1) - 1)
+				if idx >= len(targets) {
+					return
+				}
+				sku := targets[idx]
+				var detail string
+				var gErr error
+				for attempt := 0; attempt <= 1; attempt++ {
+					detail, gErr = fn(sku)
+					if gErr == nil || !isTransientPipelineErr(gErr) || attempt == 1 {
+						break
+					}
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(3 * time.Second):
+					}
+				}
+				if gErr != nil {
+					failCount.Add(1)
+					failMu.Lock()
+					failures = append(failures, fmt.Sprintf("id=%d sku=%s cat=%s err=%s", sku.ID, sku.SkuID, sku.CatL3, gErr.Error()))
+					failMu.Unlock()
+				} else if strings.HasPrefix(detail, "SKIPPED:") {
+					skipCount.Add(1)
+					fmt.Printf("   ⏭️ [%s id=%d %s] %s\n", stageLabel, sku.ID, sku.CatL3, detail)
+				} else {
+					okCount.Add(1)
+					fmt.Printf("   ✔ [%s id=%d %s] %s\n", stageLabel, sku.ID, sku.CatL3, detail)
+				}
+				cur := doneCount.Add(1)
+				if cur%5 == 0 || int(cur) == len(targets) {
+					fmt.Printf("⏳ [%s] 进度：%d / %d（成功 %d · 跳过 %d · 失败 %d · 已耗时 %s）\n",
+						stageLabel, cur, len(targets), okCount.Load(), skipCount.Load(), failCount.Load(), time.Since(started).Round(time.Second))
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	fmt.Printf("✅ [%s] 完成：计划=%d 成功=%d 跳过=%d 失败=%d 总耗时=%s\n",
+		stageLabel, len(targets), okCount.Load(), skipCount.Load(), failCount.Load(), time.Since(started).Round(time.Second))
+	for _, f := range failures {
+		fmt.Println("   失败明细:", f)
+	}
+	return okCount.Load(), failCount.Load()
+}

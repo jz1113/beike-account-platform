@@ -369,7 +369,8 @@ func isJdStaticMediaReadRequest(r *http.Request) bool {
 	p := r.URL.Path
 	return p == "/api/jd/proxy-image" ||
 		strings.HasPrefix(p, "/api/jd/files/") ||
-		strings.HasPrefix(p, "/api/jd/graphic/sku-files/")
+		strings.HasPrefix(p, "/api/jd/graphic/sku-files/") ||
+		strings.HasPrefix(p, "/api/jd/graphic/visual-assets/files/")
 }
 
 func hostGateway(next http.Handler) http.Handler {
@@ -398,14 +399,21 @@ func hostGateway(next http.Handler) http.Handler {
 				return
 			}
 			var limit int64 = 16 << 20
-			for _, root := range []string{"/api/assets", "/api/workspace/deliver", "/api/datacenter", "/api/covers", "/api/governance", "/api/quark", "/api/jd", "/api/books", "/api/biz"} {
-				if p == root || strings.HasPrefix(p, root+"/") {
-					limit = MaxGatewayUploadBodyBytes
-					break
+			limitMB := limit >> 20
+			if p == "/api/jd/graphic/visual-assets/import-bundle" {
+				limit = MaxVisualAssetBundleBodyBytes
+				limitMB = MaxVisualAssetBundleUploadBytes >> 20
+			} else {
+				for _, root := range []string{"/api/assets", "/api/workspace/deliver", "/api/datacenter", "/api/covers", "/api/governance", "/api/quark", "/api/jd", "/api/books", "/api/biz"} {
+					if p == root || strings.HasPrefix(p, root+"/") {
+						limit = MaxGatewayUploadBodyBytes
+						limitMB = MaxTabularUploadBytes >> 20
+						break
+					}
 				}
 			}
 			if r.ContentLength > limit {
-				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("上传文件体积超出限制（最大 %dMB）", MaxTabularUploadBytes>>20))
+				writeErr(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("上传文件体积超出限制（最大 %dMB）", limitMB))
 				return
 			}
 			if r.Body != nil {

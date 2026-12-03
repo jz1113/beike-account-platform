@@ -30,11 +30,15 @@ type YuntuSyncHook interface {
 	GetUserQuotaSummary(ctx context.Context, userID int64) (usedMicros, reservedMicros int64, ok bool)
 	SyncChannels(ctx context.Context) error
 	ConsumeQuota(ctx context.Context, u *model.User, amountMicros int64, opID, modelID, note string) error
+	RecordHostAiTask(ctx context.Context, input any) error
 }
 
-// SetYuntuHook 挂载贝壳云图联动钩子
+// SetYuntuHook 挂载贝壳云图联动钩子并自动启用宿主 AI 任务实时入账观察者
 func (s *Server) SetYuntuHook(hook YuntuSyncHook) {
 	s.yuntuHook = hook
+	if hook != nil {
+		s.InstallAiTaskBillingObserver()
+	}
 }
 
 func (s *Server) extractAuthTokens(r *http.Request) []string {

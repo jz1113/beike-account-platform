@@ -27,10 +27,15 @@ import {
 } from 'antd';
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { jdApi } from '@/services/manage/jd';
 import type { JdSkuPoolItem } from '@/services/manage/types';
 import { partitionCollectedImages } from './JdGraphicSplitView';
-import { JdThumb } from './JdSafeImage';
+import {
+  buildJdThumbImageUrl,
+  JdThumb,
+  preloadJdSkuImages,
+} from './JdSafeImage';
+import { buildCleanJdSpecRows } from './jdSkuSpecCleaner';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
@@ -123,6 +128,26 @@ export const JdManualSalvagePoolView: React.FC<
   });
 
   const items = poolData?.items || [];
+
+  useEffect(() => {
+    if (items.length === 0) return;
+    const scheduleIdle =
+      typeof window !== 'undefined' &&
+      typeof window.requestIdleCallback === 'function'
+        ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 600 })
+        : (cb: () => void) => window.setTimeout(cb, 150);
+    const cancelIdle =
+      typeof window !== 'undefined' &&
+      typeof window.cancelIdleCallback === 'function'
+        ? (id: number) => window.cancelIdleCallback(id)
+        : (id: number) => window.clearTimeout(id);
+    const id = scheduleIdle(() => {
+      for (const item of items.slice(0, 12)) {
+        preloadJdSkuImages(item, { priority: 'low' });
+      }
+    });
+    return () => cancelIdle(id);
+  }, [items]);
   const catL1Options = poolData?.categories?.catL1 || [];
   const catL2Options = poolData?.categories?.catL2 || [];
   const catL3Options = poolData?.categories?.catL3 || [];
@@ -197,7 +222,13 @@ export const JdManualSalvagePoolView: React.FC<
   };
 
   const extractHighlightSpecs = (r: JdSkuPoolItem): string[] => {
-    const props = r.props || {};
+    const cleaned = buildCleanJdSpecRows(r.props, {
+      brand: r.brand,
+      skuId: r.skuId,
+      catL1: r.catL1,
+      catL2: r.catL2,
+      catL3: r.catL3,
+    });
     const keys = [
       '颜色',
       '款式',
@@ -208,10 +239,11 @@ export const JdManualSalvagePoolView: React.FC<
       '重量',
       '国补备案型号',
     ];
+    const rowMap = new Map(cleaned.rows.map((row) => [row.key, row.value]));
     const tags: string[] = [];
     for (const k of keys) {
-      const v = String(props[k] || '').trim();
-      if (v && v !== '0' && v !== '-') {
+      const v = rowMap.get(k);
+      if (v) {
         tags.push(`${k}: ${v}`);
       }
       if (tags.length >= 3) break;
@@ -220,6 +252,10 @@ export const JdManualSalvagePoolView: React.FC<
   };
 
   const openSalvageDetail = (skuPoolId: number) => {
+    const targetItem = items.find((it) => it.id === skuPoolId);
+    if (targetItem) {
+      preloadJdSkuImages(targetItem, { includeFull: true, priority: 'high' });
+    }
     const qs = new URLSearchParams({
       id: String(skuPoolId),
       from: 'salvage',
@@ -238,7 +274,7 @@ export const JdManualSalvagePoolView: React.FC<
       <Alert
         type="warning"
         showIcon
-        message={
+        title={
           <span>
             以下商品经 AI 视觉核验后
             <strong>未找到匹配当前标题与规格的图片</strong>
@@ -365,6 +401,10 @@ export const JdManualSalvagePoolView: React.FC<
           loading={isLoading}
           dataSource={items}
           scroll={{ x: 1080 }}
+          onRow={(record) => ({
+            onMouseEnter: () =>
+              preloadJdSkuImages(record, { priority: 'high' }),
+          })}
           rowSelection={
             access.canDeleteData
               ? {
@@ -445,7 +485,7 @@ export const JdManualSalvagePoolView: React.FC<
                     {visible.map((u) => (
                       <JdThumb
                         key={`${r.id}-${u}`}
-                        src={buildJdImageUrl(u)}
+                        src={buildJdThumbImageUrl(u)}
                         width={46}
                         height={46}
                         borderRadius={6}

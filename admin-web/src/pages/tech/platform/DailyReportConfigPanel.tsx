@@ -277,7 +277,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
       <Card
         variant="outlined"
         loading={loading}
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         title={
           <Space size={8} wrap>
             <BellOutlined style={{ color: 'var(--ant-blue-7)' }} />
@@ -330,7 +333,9 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                 label={
                   <Space size={8}>
                     <span>每日统计截止与推送时间（北京时间 HH:MM）</span>
-                    <ClockCircleOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />
+                    <ClockCircleOutlined
+                      style={{ color: 'var(--ant-color-text-secondary)' }}
+                    />
                   </Space>
                 }
                 required
@@ -400,7 +405,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                   <Space size={8}>
                     <Tooltip title={showWebhook ? '隐藏密钥' : '显示完整地址'}>
                       <span
-                        style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
+                        style={{
+                          cursor: 'pointer',
+                          color: 'var(--ant-color-text-secondary)',
+                        }}
                         onClick={() => setShowWebhook((v) => !v)}
                       >
                         {showWebhook ? (
@@ -412,7 +420,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
                     </Tooltip>
                     <Tooltip title="复制 Webhook 地址">
                       <CopyOutlined
-                        style={{ cursor: 'pointer', color: 'var(--ant-color-text-secondary)' }}
+                        style={{
+                          cursor: 'pointer',
+                          color: 'var(--ant-color-text-secondary)',
+                        }}
                         onClick={async () => {
                           const val = form.getFieldValue('webhookUrl') || '';
                           if (!val) {
@@ -493,7 +504,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
       {/* 区块 2：全宽实时日报内容预览 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         title={
           <Space size={8} wrap>
             <FileTextOutlined style={{ color: 'var(--ant-blue-7)' }} />
@@ -565,7 +579,10 @@ export const DailyReportConfigPanel: React.FC<DailyReportConfigPanelProps> = ({
       {/* 区块 3：全宽最近推送记录 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         styles={{ body: { padding: 0 } }}
         title={
           <Space size={8}>

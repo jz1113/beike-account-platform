@@ -7,38 +7,47 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/gif"
+	"image/jpeg"
+	_ "image/png"
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
+
+	_ "golang.org/x/image/webp"
 
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
 
 type ImageInvokeRequest struct {
-	Model             string   `json:"model"`
-	Prompt            string   `json:"prompt"`
-	AspectRatio       string   `json:"aspectRatio"`
-	Resolution        string   `json:"resolution"`
-	Size              string   `json:"size"`
-	Quality           string   `json:"quality"`
-	Refs              []string `json:"refs"`
-	Lora              string   `json:"lora"`
-	LoraScale         *float64 `json:"loraScale"`
-	Seed              *int64   `json:"seed"`
-	MinGenerationArea *int     `json:"minGenerationArea"`
-	TaskType          string   `json:"taskType"`
-	Async             *bool    `json:"async"`
-	SiteID            int64    `json:"siteId"`
-	ScopeType         string   `json:"scopeType"`
-	ProjectKey        string   `json:"projectKey"`
-	DisablePE         bool     `json:"disablePe"`
-	CreatedBy         string   `json:"createdBy"`
-	OwnerSubject      string   `json:"-"`
-	ClientIP          string   `json:"clientIp"`
+	Model             string         `json:"model"`
+	Prompt            string         `json:"prompt"`
+	AspectRatio       string         `json:"aspectRatio"`
+	Resolution        string         `json:"resolution"`
+	Size              string         `json:"size"`
+	Quality           string         `json:"quality"`
+	Refs              []string       `json:"refs"`
+	Lora              string         `json:"lora"`
+	LoraScale         *float64       `json:"loraScale"`
+	Seed              *int64         `json:"seed"`
+	MinGenerationArea *int           `json:"minGenerationArea"`
+	TaskType          string         `json:"taskType"`
+	Async             *bool          `json:"async"`
+	SiteID            int64          `json:"siteId"`
+	ScopeType         string         `json:"scopeType"`
+	ProjectKey        string         `json:"projectKey"`
+	DisablePE         bool           `json:"disablePe"`
+	Extra             map[string]any `json:"extra,omitempty"`
+	CreatedBy         string         `json:"createdBy"`
+	OwnerSubject      string         `json:"-"`
+	ClientIP          string         `json:"clientIp"`
 }
 
 // SubmitImageGeneration 提交绘图任务（支持按项目/请求自定义 1K/2K/4K、尺寸与画质，并开启全局 PE）
@@ -74,7 +83,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	if modelMeta != nil && !modelMeta.PEEnabled {
 		peEnabled = false
 	}
-	if strings.TrimSpace(req.Lora) != "" || strings.Contains(req.Prompt, "<Picture") {
+	if strings.TrimSpace(req.Lora) != "" || HasImageIndexMention(req.Prompt) {
 		peEnabled = false
 	}
 	finalPrompt, peMode := EnhanceMediaPrompt(ctx, sites, "image", canonical, req.Prompt, aspect, 0, peEnabled)
@@ -87,6 +96,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	refs := cleanStringList(req.Refs)
 
 	var lastErr error
+	var firstTransientErr error
 	var lastRaw string
 
 	for _, site := range candidates {
@@ -176,14 +186,22 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 				}, payload, 120*time.Second)
 			}
 			if callErr != nil {
-				lastErr = callErr
+				errObj := fmt.Errorf("[%s] %w", site.Name, callErr)
+				lastErr = errObj
+				if firstTransientErr == nil {
+					firstTransientErr = errObj
+				}
 				break
 			}
 			// 若 Comfly/OpenAI edits 拒绝 JSON 并提示 multipart form，尝试一次 multipart
 			if !useMultipart && strings.Contains(ep, "/images/edits") && status >= 400 && strings.Contains(strings.ToLower(string(raw)), "multipart") {
 				status, raw, callErr = postMultipartImageEdit(ctx, ep, site.APIKey, payload, refs)
 				if callErr != nil {
-					lastErr = callErr
+					errObj := fmt.Errorf("[%s] %w", site.Name, callErr)
+					lastErr = errObj
+					if firstTransientErr == nil {
+						firstTransientErr = errObj
+					}
 					break
 				}
 			}
@@ -207,6 +225,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		if acceptedStatus < 200 || acceptedStatus >= 300 {
 			errMsg := ExtractUpstreamError(acceptedData, acceptedRaw, acceptedStatus)
 			lastErr = fmt.Errorf("[%s] %s", site.Name, errMsg)
+			if (acceptedStatus == http.StatusTooManyRequests || acceptedStatus >= 500) && firstTransientErr == nil {
+				firstTransientErr = lastErr
+			}
 			if routeRejected && !ShouldFallbackRoute(acceptedStatus, acceptedRaw) {
 				break
 			}
@@ -281,7 +302,11 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	dur := time.Since(started).Milliseconds()
 	errText := "绘图请求失败"
 	if lastErr != nil {
-		errText = lastErr.Error()
+		if firstTransientErr != nil && firstTransientErr != lastErr {
+			errText = fmt.Sprintf("%v（备选站点 %v）", firstTransientErr, lastErr)
+		} else {
+			errText = lastErr.Error()
+		}
 	}
 	saveErr := st.SaveAiTask(model.AiTask{
 		TaskID:       taskID,
@@ -459,6 +484,14 @@ func buildImageRequestPlan(
 		return payload, []string{root + "/v1/images/generations?async=true", root + "/v1/images/generations"}, "{base}/v1/images/tasks/{taskId}", false
 	}
 
+	// 官方直连生图协议（百炼 DashScope / MiniMax 官方）
+	if proto == "dashscope" {
+		return payload, []string{root + "/compatible-mode/v1/images/generations", root + "/v1/images/generations"}, "{base}/v1/images/tasks/{taskId}", false
+	}
+	if proto == "minimax_cn" {
+		return payload, []string{root + "/v1/image_generation", root + "/v1/images/generations"}, "", false
+	}
+
 	// GPT-Image 系列 / 通用绘图模型
 	if len(refs) > 0 {
 		delete(payload, "n")
@@ -467,7 +500,7 @@ func buildImageRequestPlan(
 		} else {
 			payload["images"] = refs
 		}
-		if strings.EqualFold(canonical, "gpt-image-2") {
+		if IsGptImageModel(canonical) || isComflyHost(site.BaseURL) {
 			useMultipart = true
 		}
 		if isComflyHost(site.BaseURL) {
@@ -482,6 +515,97 @@ func buildImageRequestPlan(
 	return payload, []string{root + "/v1/images/generations?async=true", root + "/v1/images/generations"}, "{base}/v1/images/tasks/{taskId}", false
 }
 
+type multipartImageFile struct {
+	filename string
+	mimeType string
+	data     []byte
+}
+
+func normalizeMultipartImageBytes(idx int, raw []byte) (multipartImageFile, error) {
+	if len(raw) == 0 {
+		return multipartImageFile{}, fmt.Errorf("第 %d 张参考图内容为空", idx+1)
+	}
+	const maxMultipartImageBytes = 8 << 20
+	mimeType := strings.ToLower(strings.TrimSpace(http.DetectContentType(raw)))
+	if len(raw) <= maxMultipartImageBytes {
+		switch mimeType {
+		case "image/jpeg":
+			return multipartImageFile{filename: fmt.Sprintf("ref_%d.jpg", idx), mimeType: "image/jpeg", data: raw}, nil
+		case "image/png":
+			return multipartImageFile{filename: fmt.Sprintf("ref_%d.png", idx), mimeType: "image/png", data: raw}, nil
+		case "image/webp":
+			return multipartImageFile{filename: fmt.Sprintf("ref_%d.webp", idx), mimeType: "image/webp", data: raw}, nil
+		}
+	}
+	img, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		return multipartImageFile{}, fmt.Errorf("第 %d 张参考图无法解码为图片：%w", idx+1, err)
+	}
+	var jpgBuf bytes.Buffer
+	if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 88}); err != nil {
+		return multipartImageFile{}, fmt.Errorf("第 %d 张参考图重编码 JPEG 失败：%w", idx+1, err)
+	}
+	out := jpgBuf.Bytes()
+	if len(out) > maxMultipartImageBytes {
+		jpgBuf.Reset()
+		if err := jpeg.Encode(&jpgBuf, img, &jpeg.Options{Quality: 76}); err != nil {
+			return multipartImageFile{}, fmt.Errorf("第 %d 张参考图压缩 JPEG 失败：%w", idx+1, err)
+		}
+		out = jpgBuf.Bytes()
+	}
+	return multipartImageFile{filename: fmt.Sprintf("ref_%d.jpg", idx), mimeType: "image/jpeg", data: out}, nil
+}
+
+func loadMultipartImageRef(ctx context.Context, idx int, ref string) (multipartImageFile, error) {
+	trimmed := strings.TrimSpace(ref)
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "data:image/") {
+		_, b64, ok := strings.Cut(trimmed, ",")
+		if !ok {
+			return multipartImageFile{}, fmt.Errorf("第 %d 张参考图 DataURL 无效", idx+1)
+		}
+		b64 = strings.TrimSpace(b64)
+		raw, err := base64.StdEncoding.DecodeString(b64)
+		if err != nil {
+			raw, err = base64.RawStdEncoding.DecodeString(strings.TrimRight(b64, "="))
+		}
+		if err != nil {
+			return multipartImageFile{}, fmt.Errorf("第 %d 张参考图 Base64 解码失败：%w", idx+1, err)
+		}
+		return normalizeMultipartImageBytes(idx, raw)
+	}
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		fetchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		defer cancel()
+		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, trimmed, nil)
+		if err != nil {
+			return multipartImageFile{}, err
+		}
+		req.Header.Set("User-Agent", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36")
+		req.Header.Set("Accept", "image/jpeg,image/png,image/webp,image/*,*/*;q=0.8")
+		if parsed, pErr := url.Parse(trimmed); pErr == nil {
+			host := strings.ToLower(parsed.Hostname())
+			if strings.Contains(host, "360buyimg.com") || strings.Contains(host, "jd.com") {
+				req.Header.Set("Referer", "https://item.jd.com/")
+			}
+		}
+		resp, err := (&http.Client{Timeout: 20 * time.Second, Transport: sharedGatewayTransport}).Do(req)
+		if err != nil {
+			return multipartImageFile{}, fmt.Errorf("下载第 %d 张参考图失败：%w", idx+1, err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return multipartImageFile{}, fmt.Errorf("下载第 %d 张参考图失败：HTTP %d", idx+1, resp.StatusCode)
+		}
+		raw, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+		if err != nil {
+			return multipartImageFile{}, fmt.Errorf("读取第 %d 张参考图失败：%w", idx+1, err)
+		}
+		return normalizeMultipartImageBytes(idx, raw)
+	}
+	return multipartImageFile{}, fmt.Errorf("第 %d 张参考图地址不受支持", idx+1)
+}
+
 func postMultipartImageEdit(ctx context.Context, endpoint, apiKey string, payload map[string]any, refs []string) (int, []byte, error) {
 	var buf bytes.Buffer
 	writer := multipart.NewWriter(&buf)
@@ -490,24 +614,42 @@ func postMultipartImageEdit(ctx context.Context, endpoint, apiKey string, payloa
 			_ = writer.WriteField(k, v)
 		}
 	}
+
+	files := make([]multipartImageFile, 0, len(refs))
+	var skippedRefs []string
 	for idx, ref := range refs {
-		if strings.HasPrefix(ref, "data:") {
-			head, b64, ok := strings.Cut(ref, ",")
-			if ok {
-				if raw, err := base64.StdEncoding.DecodeString(b64); err == nil {
-					ext := ".png"
-					if strings.Contains(head, "jpeg") || strings.Contains(head, "jpg") {
-						ext = ".jpg"
-					}
-					part, pErr := writer.CreateFormFile("image", fmt.Sprintf("ref_%d%s", idx, ext))
-					if pErr == nil {
-						_, _ = part.Write(raw)
-					}
-					continue
-				}
+		f, err := loadMultipartImageRef(ctx, idx, ref)
+		if err != nil {
+			if strings.HasPrefix(strings.ToLower(strings.TrimSpace(ref)), "http") {
+				skippedRefs = append(skippedRefs, ref)
+				continue
 			}
+			return 0, nil, err
 		}
-		_ = writer.WriteField("image", ref)
+		files = append(files, f)
+	}
+
+	modelStr, _ := payload["model"].(string)
+	fieldName := "image"
+	if len(files) > 1 && IsGptImageModel(modelStr) {
+		fieldName = "image[]"
+	}
+	for _, f := range files {
+		header := make(textproto.MIMEHeader)
+		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fieldName, f.filename))
+		header.Set("Content-Type", f.mimeType)
+		part, pErr := writer.CreatePart(header)
+		if pErr != nil {
+			return 0, nil, pErr
+		}
+		if _, err := part.Write(f.data); err != nil {
+			return 0, nil, err
+		}
+	}
+	if len(files) == 0 {
+		for _, ref := range skippedRefs {
+			_ = writer.WriteField("image", ref)
+		}
 	}
 	_ = writer.Close()
 
@@ -517,7 +659,7 @@ func postMultipartImageEdit(ctx context.Context, endpoint, apiKey string, payloa
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := (&http.Client{Timeout: 120 * time.Second, Transport: sharedGatewayTransport}).Do(req)
+	resp, err := (&http.Client{Timeout: 180 * time.Second, Transport: sharedGatewayTransport}).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -548,6 +690,12 @@ func extractImageOutcome(data map[string]any, dataDir string) (taskID string, ur
 	}
 	if len(urls) > 0 {
 		return "", urls
+	}
+	// 兼容 Comfly /v1/images/tasks/{taskId} 三层嵌套结构：data.data.data[].url
+	if nested, ok := data["data"].(map[string]any); ok {
+		if _, nestedURLs := extractImageOutcome(nested, dataDir); len(nestedURLs) > 0 {
+			return "", nestedURLs
+		}
 	}
 	for _, k := range []string{"url", "image_url", "output"} {
 		if u, ok := data[k].(string); ok && strings.HasPrefix(strings.TrimSpace(u), "http") {

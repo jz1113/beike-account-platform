@@ -5,20 +5,13 @@ import {
   useQueryClient,
 } from '@tanstack/react-query';
 import { history } from '@umijs/max';
-import {
-  App,
-  Button,
-  Flex,
-  Input,
-  Popover,
-  Space,
-  Spin,
-  Typography,
-} from 'antd';
+import { App, Button, Flex, Space, Spin, Typography } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { jdApi } from '@/services/manage/jd';
+import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type { JdContentItem } from '@/services/manage/types';
+import { JdGraphicRejectModal } from './JdGraphicRejectModal';
 import { JdGraphicSplitView } from './JdGraphicSplitView';
+import { preloadJdImageUrl, preloadJdSkuImages } from './JdSafeImage';
 
 const { Text } = Typography;
 
@@ -32,7 +25,6 @@ export const JdGraphicAuditStudio: React.FC = () => {
   const [cursor, setCursor] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
-  const [rejectNote, setRejectNote] = useState('');
 
   const { data: pendingList = [], isLoading: pendingLoading } = useQuery({
     queryKey: ['jd-items', 'graphic', { auditStatus: 'pending' }],
@@ -51,7 +43,6 @@ export const JdGraphicAuditStudio: React.FC = () => {
 
   useEffect(() => {
     setRejectOpen(false);
-    setRejectNote('');
   }, [current?.id]);
 
   // 无待审成品时，回退拉取第 1 条 SKU，确保点击审核可直接展示左右分栏视图
@@ -71,6 +62,19 @@ export const JdGraphicAuditStudio: React.FC = () => {
   });
 
   const resolvedSku = skuDetail?.item || null;
+
+  useEffect(() => {
+    if (resolvedSku) {
+      preloadJdSkuImages(resolvedSku, { includeFull: true, priority: 'low' });
+    }
+    const nextItem = pendingList[cursor + 1];
+    if (nextItem) {
+      const nextUrl = nextItem.coverUrl || nextItem.mediaFiles?.[0]?.url;
+      if (nextUrl) {
+        preloadJdImageUrl(buildJdImageUrl(nextUrl), { priority: 'low' });
+      }
+    }
+  }, [resolvedSku, pendingList, cursor]);
 
   const refreshAll = async () => {
     await Promise.all([
@@ -102,7 +106,7 @@ export const JdGraphicAuditStudio: React.FC = () => {
     }
   };
 
-  const handleConfirmReject = async () => {
+  const handleConfirmReject = async (reason: string) => {
     if (!current || submitting) return;
     setSubmitting(true);
     try {
@@ -110,12 +114,11 @@ export const JdGraphicAuditStudio: React.FC = () => {
         'graphic',
         current.id,
         'rejected',
-        rejectNote.trim() || '审核驳回',
+        reason,
         'rejected',
       );
       message.warning('已驳回该条成品');
       setRejectOpen(false);
-      setRejectNote('');
       await refreshAll();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '驳回失败');
@@ -188,55 +191,15 @@ export const JdGraphicAuditStudio: React.FC = () => {
 
   const footerExtra = (
     <Space size={10}>
-      <Popover
-        trigger="click"
-        placement="topRight"
-        open={rejectOpen}
-        onOpenChange={(next) => {
-          if (!current || submitting) return;
-          setRejectOpen(next);
-        }}
-        content={
-          <div style={{ width: 280 }}>
-            <Input.TextArea
-              rows={3}
-              maxLength={300}
-              placeholder="输入驳回原因（可选）"
-              value={rejectNote}
-              onChange={(e) => setRejectNote(e.target.value)}
-            />
-            <Flex justify="flex-end" gap={8} style={{ marginTop: 10 }}>
-              <Button
-                size="small"
-                onClick={() => {
-                  setRejectOpen(false);
-                  setRejectNote('');
-                }}
-              >
-                取消
-              </Button>
-              <Button
-                size="small"
-                type="primary"
-                danger
-                loading={submitting}
-                onClick={() => void handleConfirmReject()}
-              >
-                确认驳回
-              </Button>
-            </Flex>
-          </div>
-        }
+      <Button
+        color="red"
+        variant="solid"
+        disabled={!current || submitting}
+        style={{ minWidth: 88, height: 36, borderRadius: 8, fontWeight: 500 }}
+        onClick={() => setRejectOpen(true)}
       >
-        <Button
-          color="red"
-          variant="solid"
-          disabled={!current || submitting}
-          style={{ minWidth: 88, height: 36, borderRadius: 8, fontWeight: 500 }}
-        >
-          驳回
-        </Button>
-      </Popover>
+        驳回
+      </Button>
 
       <Button
         color="green"
@@ -252,13 +215,25 @@ export const JdGraphicAuditStudio: React.FC = () => {
   );
 
   return (
-    <JdGraphicSplitView
-      sku={resolvedSku}
-      forcedPost={current}
-      fallbackItem={current}
-      headerExtra={headerExtra}
-      footerExtra={footerExtra}
-      onBack={() => history.push('/jd/graphic?tab=production')}
-    />
+    <>
+      <JdGraphicSplitView
+        sku={resolvedSku}
+        forcedPost={current}
+        fallbackItem={current}
+        headerExtra={headerExtra}
+        footerExtra={footerExtra}
+        onSkuChange={() => {
+          void refreshAll();
+        }}
+        onBack={() => history.push('/jd/graphic?tab=production')}
+      />
+      <JdGraphicRejectModal
+        open={rejectOpen}
+        item={current}
+        loading={submitting}
+        onCancel={() => setRejectOpen(false)}
+        onConfirm={handleConfirmReject}
+      />
+    </>
   );
 };

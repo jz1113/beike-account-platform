@@ -13,7 +13,9 @@ let sessionPreference: UnifiedThemePreference | undefined;
 export function readUnifiedThemePreference(): UnifiedThemePreference {
   if (sessionPreference) return sessionPreference;
   try {
-    const saved = (window.localStorage.getItem(UNIFIED_THEME_STORAGE_KEY) ?? window.localStorage.getItem('beike_theme'));
+    const saved =
+      window.localStorage.getItem(UNIFIED_THEME_STORAGE_KEY) ??
+      window.localStorage.getItem('beike_theme');
     if (saved === 'dark' || saved === 'system') return saved;
   } catch {
     /* 服务端或无存储权限时使用默认主题 */

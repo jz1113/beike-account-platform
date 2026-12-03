@@ -1,6 +1,7 @@
 import {
   AppstoreOutlined,
   DatabaseOutlined,
+  GlobalOutlined,
   PlusOutlined,
   RobotOutlined,
   SearchOutlined,
@@ -46,7 +47,7 @@ import { BuiltinSkillDrawer } from './BuiltinSkillDrawer';
 import { SkillDetailDrawer } from './SkillDetailDrawer';
 import { SkillFormDrawer } from './SkillFormDrawer';
 
-const { Text } = Typography;
+const { Paragraph, Text } = Typography;
 
 type SkillSourceFilter = 'all' | 'custom' | 'builtin';
 
@@ -64,15 +65,29 @@ const ENV_STATUS_MAP: Record<
   none: { status: 'default', text: '免外部依赖' },
 };
 
+function resolveBuiltinCapabilities(
+  builtin: BuiltinPlatformSkill,
+): AiCapabilityKey[] {
+  const genres = builtin.genres || [];
+  const caps: AiCapabilityKey[] = [];
+  if (genres.includes('视频')) caps.push('video');
+  if (genres.includes('图片')) caps.push('image');
+  if (caps.length === 0) {
+    caps.push(builtin.kind === 'creation' ? 'multimodal' : 'skill_agent');
+  }
+  return caps;
+}
+
 function matchesBuiltinCapability(
   builtin: BuiltinPlatformSkill,
   filter: AiCapabilityKey | 'all',
 ): boolean {
   if (filter === 'all') return true;
-  if (filter === 'image') return (builtin.genres || []).includes('图片');
-  if (filter === 'video') return (builtin.genres || []).includes('视频');
-  if (filter === 'skill_agent') return true;
-  if (filter === 'multimodal') return builtin.kind === 'creation';
+  const caps = resolveBuiltinCapabilities(builtin);
+  if (caps.includes(filter)) return true;
+  if (filter === 'skill_agent' && (builtin.tools?.length || 0) > 0) {
+    return true;
+  }
   return false;
 }
 
@@ -226,159 +241,119 @@ const AiCenterSkillsPage: React.FC = () => {
     {
       title: '技能名称',
       key: 'name',
-      width: 240,
+      width: 220,
       render: (_, row) => {
         if (row.rowKind === 'builtin') {
           const b = row.raw;
           return (
-            <div>
-              <Space size={6} wrap>
-                <a
-                  style={{ fontWeight: 600 }}
-                  onClick={() => setBuiltinDetail(b)}
-                >
-                  <AppstoreOutlined
-                    style={{ marginRight: 4, color: 'var(--ant-cyan-8)' }}
-                  />
-                  {b.displayName || b.name}
-                </a>
-                <Tag
-                  color={b.kind === 'creation' ? 'purple' : 'blue'}
-                  style={{ margin: 0, fontSize: 11 }}
-                >
-                  {b.kind === 'creation'
-                    ? '系统 · 创作模板'
-                    : '系统 · 模型引擎'}
-                </Tag>
-              </Space>
-              <div style={{ marginTop: 2 }}>
-                <Text code style={{ fontSize: 11 }}>
-                  {b.id}
-                </Text>
-                {b.version && (
-                  <Text
-                    type="secondary"
-                    style={{ fontSize: 11, marginLeft: 6 }}
-                  >
-                    v{b.version.replace(/^v/i, '')}
-                  </Text>
-                )}
-              </div>
-            </div>
+            <Space size={6} wrap={false}>
+              <a
+                style={{ fontWeight: 600 }}
+                onClick={() => setBuiltinDetail(b)}
+              >
+                <AppstoreOutlined
+                  style={{ marginRight: 5, color: 'var(--ant-cyan-8)' }}
+                />
+                {b.displayName || b.name}
+              </a>
+              <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+                系统内置
+              </Tag>
+            </Space>
           );
         }
         const r = row.raw;
         return (
-          <div>
-            <Space size={6} wrap>
-              <a style={{ fontWeight: 600 }} onClick={() => setDetailSkill(r)}>
-                <ThunderboltOutlined
-                  style={{ marginRight: 4, color: 'var(--ant-purple-7)' }}
-                />
-                {r.name}
-              </a>
-              <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
-                平台主控
-              </Tag>
-              {r.autoInvoke && (
-                <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
-                  自动
-                </Tag>
-              )}
-            </Space>
-            <div style={{ marginTop: 2 }}>
-              <Text code style={{ fontSize: 11 }}>
-                {r.skillCode}
-              </Text>
-              <Text type="secondary" style={{ fontSize: 11, marginLeft: 6 }}>
-                {r.version}
-              </Text>
-            </div>
-          </div>
+          <Space size={6} wrap={false}>
+            <a style={{ fontWeight: 600 }} onClick={() => setDetailSkill(r)}>
+              <ThunderboltOutlined
+                style={{ marginRight: 5, color: 'var(--ant-purple-7)' }}
+              />
+              {r.name}
+            </a>
+            <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+              平台主控
+            </Tag>
+          </Space>
         );
       },
     },
     {
       title: '适用范围',
       key: 'scopeType',
-      width: 170,
+      width: 165,
       render: (_, row) => {
-        if (row.rowKind === 'builtin') {
+        if (
+          row.rowKind === 'builtin' ||
+          row.raw.scopeType === 'global' ||
+          !row.raw.projectKeys?.length
+        ) {
           return (
-            <Space size={4} wrap>
-              <Tag color="green" style={{ margin: 0 }}>
-                全局（含 C 端）
+            <Tooltip title="面向管理台、创作空间及 C 端用户全局开放">
+              <Tag
+                color="green"
+                icon={<GlobalOutlined />}
+                style={{ margin: 0 }}
+              >
+                全平台通用
               </Tag>
-              {row.raw.category && (
-                <Tag style={{ margin: 0 }}>{row.raw.category}</Tag>
-              )}
-            </Space>
+            </Tooltip>
           );
         }
         return (
-          <Space size={4} wrap>
-            <AiScopeTagGroup
-              scopeType={row.raw.scopeType}
-              projectKeys={row.raw.projectKeys}
-            />
-            {row.raw.scopeType === 'global' ? (
-              <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-                C端可调用
-              </Tag>
-            ) : (
-              <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
-                项目专属
-              </Tag>
-            )}
-          </Space>
+          <AiScopeTagGroup
+            scopeType={row.raw.scopeType}
+            projectKeys={row.raw.projectKeys}
+          />
         );
       },
     },
     {
       title: '能力类型',
       key: 'capabilities',
-      width: 175,
+      width: 195,
       render: (_, row) => {
-        if (row.rowKind === 'builtin') {
-          const genres = row.raw.genres?.length ? row.raw.genres : ['多模态'];
-          return (
-            <Space size={4} wrap>
-              {genres.map((g) => (
-                <Tag key={g} color="geekblue" style={{ margin: 0 }}>
-                  {g}
-                </Tag>
-              ))}
-            </Space>
-          );
-        }
-        return <AiCapabilityTags capabilities={row.raw.capabilities} compact />;
+        const caps =
+          row.rowKind === 'builtin'
+            ? resolveBuiltinCapabilities(row.raw)
+            : row.raw.capabilities;
+        return (
+          <AiCapabilityTags
+            capabilities={caps}
+            compact
+            maxCount={2}
+            prioritizeCore
+          />
+        );
       },
     },
     {
       title: '技能说明',
-      key: 'triggerDesc',
-      ellipsis: true,
+      key: 'description',
       render: (_, row) => {
         const text =
           row.rowKind === 'builtin'
-            ? row.raw.description
-            : row.raw.triggerDesc || row.raw.description || '-';
+            ? row.raw.description || '-'
+            : row.raw.description || row.raw.triggerDesc || '-';
         return (
-          <Tooltip title={text}>
-            <Text
-              ellipsis
-              style={{ maxWidth: '100%', display: 'inline-block' }}
-            >
-              {text}
-            </Text>
-          </Tooltip>
+          <Paragraph
+            ellipsis={{ rows: 2, tooltip: text }}
+            style={{
+              marginBottom: 0,
+              fontSize: 13,
+              lineHeight: '20px',
+              color: 'var(--ant-color-text)',
+            }}
+          >
+            {text}
+          </Paragraph>
         );
       },
     },
     {
       title: '运行环境与资料',
       key: 'envStatus',
-      width: 155,
+      width: 150,
       render: (_, row) => {
         if (row.rowKind === 'builtin') {
           const count = row.raw.files?.length || 0;
@@ -409,7 +384,7 @@ const AiCenterSkillsPage: React.FC = () => {
                   color="cyan"
                   style={{ margin: 0, width: 'fit-content', fontSize: 11 }}
                 >
-                  绑 {ids.length} 份
+                  {ids.length} 份知识库
                 </Tag>
               </Tooltip>
             ) : (
@@ -613,7 +588,7 @@ const AiCenterSkillsPage: React.FC = () => {
                   style={{ color: 'var(--ant-color-text-secondary)' }}
                 />
               }
-              placeholder="搜索技能名称或编码"
+              placeholder="搜索技能名称或说明"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}
             />

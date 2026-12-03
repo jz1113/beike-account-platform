@@ -12,6 +12,54 @@ import type {
   TechApiKey,
 } from './types';
 
+export type TechStorageProviderKind = 'tos' | 'oss' | 'qiniu';
+
+export interface TechStorageConfigPayload {
+  enabled: boolean;
+  persistResults?: boolean;
+  provider: TechStorageProviderKind;
+  region?: string;
+  endpoint?: string;
+  bucketName: string;
+  publicDomain?: string;
+  accessKeyId: string;
+  secretAccessKey?: string;
+  apiPrefix?: string;
+  materialsPrefix?: string;
+  jdPrefix?: string;
+  zone?: string;
+}
+
+export interface TechStorageConfigView {
+  enabled: boolean;
+  persistResults: boolean;
+  provider: TechStorageProviderKind;
+  region: string;
+  endpoint: string;
+  bucketName: string;
+  publicDomain: string;
+  accessKeyId: string;
+  hasSecret: boolean;
+  maskedSecret: string;
+  apiPrefix: string;
+  materialsPrefix: string;
+  jdPrefix: string;
+  zone: string;
+  configured: boolean;
+  source: 'server_config' | 'env' | 'none';
+  updatedBy: string;
+  updatedAt: number;
+}
+
+export interface TechStorageProbeResult {
+  ok: boolean;
+  provider: string;
+  region: string;
+  endpoint: string;
+  testUrl: string;
+  message: string;
+}
+
 export const platformApi = {
   // 4. API 管理与多模态模型网关
   listTechKeys: () => unwrap(request<ApiRes<TechApiKey[]>>('/api/tech/keys')),
@@ -138,5 +186,22 @@ export const platformApi = {
           data: payload,
         },
       ),
+    ),
+
+  getStorageConfig: () =>
+    unwrap(request<ApiRes<TechStorageConfigView>>('/api/tech/storage/config')),
+  saveStorageConfig: (payload: TechStorageConfigPayload) =>
+    unwrap(
+      request<ApiRes<TechStorageConfigView>>('/api/tech/storage/config', {
+        method: 'PUT',
+        data: payload,
+      }),
+    ),
+  testStorageConfig: (payload: TechStorageConfigPayload) =>
+    unwrap(
+      request<ApiRes<TechStorageProbeResult>>('/api/tech/storage/test', {
+        method: 'POST',
+        data: payload,
+      }),
     ),
 };

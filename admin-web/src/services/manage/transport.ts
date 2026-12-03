@@ -1,5 +1,5 @@
-import { message } from 'antd';
 import { expireManageSession, getAuthToken } from '@/requestErrorConfig';
+import { feedbackMessage } from '@/utils/antdFeedback';
 
 export interface ApiRes<T> {
   success: boolean;
@@ -24,7 +24,7 @@ function showFetchErrorOnce(msg: string) {
   }
   lastFetchErrorText = msg;
   lastFetchErrorTime = now;
-  message.error(msg);
+  feedbackMessage.error(msg);
 }
 
 async function parseFetchError(

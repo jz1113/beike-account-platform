@@ -91,8 +91,12 @@ func RefreshAiTask(ctx context.Context, st *store.Store, task *model.AiTask) (*m
 	next.LastPolledAt = time.Now().UnixMilli()
 
 	for _, ep := range pollURLs {
+		authHeader := "Bearer " + site.APIKey
+		if ResolveProtocol(site) == "vidu" {
+			authHeader = "Token " + strings.TrimSpace(site.APIKey)
+		}
 		status, raw, callErr := doHTTPJSON(ctx, http.MethodGet, ep, map[string]string{
-			"Authorization": "Bearer " + site.APIKey,
+			"Authorization": authHeader,
 		}, nil, 15*time.Second)
 		if callErr != nil || status >= 500 {
 			continue
@@ -195,13 +199,17 @@ func applyImagePollResult(st *store.Store, task *model.AiTask, parsed map[string
 	if len(urls) == 0 {
 		_, urls = extractImageOutcome(parsed, st.DataDir())
 	}
-	if len(urls) > 0 || isDoneStatus(rawStatus) {
-		if len(urls) > 0 {
-			task.Status = "SUCCEEDED"
-			task.Progress = "100%"
-			task.ResultURLs = urls
-			return
-		}
+	if len(urls) > 0 {
+		task.Status = "SUCCEEDED"
+		task.Progress = "100%"
+		task.ResultURLs = urls
+		return
+	}
+	if isDoneStatus(rawStatus) {
+		task.Status = "FAILED"
+		task.Progress = "0%"
+		task.ErrorMsg = "上游任务标记完成但未返回图片地址"
+		return
 	}
 	if isFailedStatus(rawStatus) {
 		task.Status = "FAILED"

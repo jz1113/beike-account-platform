@@ -31,13 +31,15 @@ type Config struct {
 
 // Store 全业务数据访问层（支持 PostgreSQL 云数据库并发引擎与 SQLite 本地回退）
 type Store struct {
-	db          *dbAdapter
-	dialect     string
-	dbPath      string
-	dataDir     string
-	sysMon      *systemMonitor
-	cache       *perfCache
-	quarkAuthMu sync.Mutex
+	db            *dbAdapter
+	dialect       string
+	dbPath        string
+	dataDir       string
+	sysMon        *systemMonitor
+	cache         *perfCache
+	quarkAuthMu   sync.Mutex
+	aiTaskMu      sync.RWMutex
+	onAiTaskSaved func(model.AiTask)
 }
 
 // InvalidateStatsCache 手动递增数据库写代际，使全部统计/列表缓存立即失效
@@ -196,7 +198,7 @@ func NewWithConfig(cfg Config) (*Store, error) {
 	if !sqliteDriverAvailable {
 		return nil, errors.New("当前二进制以无 CGO 纯静态模式编译，请配置 DATABASE_URL 使用 PostgreSQL，或使用 CGO_ENABLED=1 编译以启用 SQLite")
 	}
-	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_busy_timeout=15000&_synchronous=NORMAL&_txlock=immediate&_foreign_keys=on", dbPath)
+	dsn := fmt.Sprintf("file:%s?_journal_mode=WAL&_busy_timeout=15000&_synchronous=NORMAL&_txlock=immediate&_foreign_keys=on&_secure_delete=true", dbPath)
 	rawDB, err := sql.Open("sqlite3", dsn)
 	if err != nil {
 		return nil, err
@@ -373,7 +375,8 @@ CREATE TABLE IF NOT EXISTS quark_settings (
 	min_followers_douyin INTEGER NOT NULL DEFAULT 0,
 	min_followers_xiaohongshu INTEGER NOT NULL DEFAULT 0,
 	min_followers_bilibili INTEGER NOT NULL DEFAULT 0,
-	min_works INTEGER NOT NULL DEFAULT 50
+	min_works INTEGER NOT NULL DEFAULT 50,
+	reject_reasons_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS quark_import_templates (
@@ -619,6 +622,7 @@ CREATE TABLE IF NOT EXISTS quark_high_value (
 	homepage TEXT NOT NULL,
 	url_key TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
+	account_level TEXT NOT NULL DEFAULT '',
 	assigned_org_id INTEGER NOT NULL DEFAULT 0,
 	assigned_supplier TEXT NOT NULL DEFAULT '',
 	assigned_at INTEGER NOT NULL DEFAULT 0,
@@ -1057,6 +1061,28 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	created_at INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (user_id, idempotency_key)
 );
+
+-- 京东图文实拍线稿与空镜视觉资产库
+CREATE TABLE IF NOT EXISTS jd_visual_assets (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	asset_uid TEXT NOT NULL UNIQUE,
+	asset_kind TEXT NOT NULL,
+	slot TEXT NOT NULL DEFAULT '',
+	cat_l3 TEXT NOT NULL DEFAULT '',
+	product_mode TEXT NOT NULL DEFAULT 'wearable',
+	gender TEXT NOT NULL DEFAULT '',
+	has_back_pose INTEGER NOT NULL DEFAULT 0,
+	prompt_text TEXT NOT NULL DEFAULT '',
+	meta_json TEXT NOT NULL DEFAULT '{}',
+	file_path TEXT NOT NULL DEFAULT '',
+	file_url TEXT NOT NULL DEFAULT '',
+	source_batch TEXT NOT NULL DEFAULT '',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_kind_cat ON jd_visual_assets(asset_kind, cat_l3, enabled);
+CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_slot_mode ON jd_visual_assets(slot, product_mode, enabled);
 `
 	if _, err := s.db.Exec(schema + handoffTicketSchema); err != nil {
 		return err
@@ -1103,6 +1129,7 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	s.addColumnIfMissing("jd_sku_pool", "source_sheet TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("biz_databank_items", "online_id TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("quark_settings", "min_followers_bilibili INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("quark_settings", "reject_reasons_json TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("quark_imports", "min_followers_bilibili INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_accounts", "batch_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_accounts", "imported_at INTEGER NOT NULL DEFAULT 0")
@@ -1150,6 +1177,7 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	s.addColumnIfMissing("quark_batches", "org_id INTEGER NOT NULL DEFAULT 1")
 	s.addColumnIfMissing("quark_high_value", "assigned_org_id INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_high_value", "assigned_at INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("quark_high_value", "account_level TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("center_skills", "storage_dir TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("center_skills", "files_json TEXT NOT NULL DEFAULT '[]'")
 	s.addColumnIfMissing("center_skills", "file_count INTEGER NOT NULL DEFAULT 0")

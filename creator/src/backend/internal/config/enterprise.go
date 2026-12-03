@@ -170,6 +170,11 @@ type EnterpriseWorkOrderBridge interface {
 	ListWorkspaceWorkOrders(ctx context.Context, aigcUserID int64, targetProject string) ([]WorkspaceWorkOrderItem, error)
 }
 
+// EnterpriseStorageBridge 由支持服务端统一对象存储配置的宿主实现。
+type EnterpriseStorageBridge interface {
+	ResolveEnterpriseObjectStorage(ctx context.Context) map[string]any
+}
+
 // EnterpriseBridge 定义贝壳云图向宿主 AIGC 内容管理平台请求认证、渠道与投递的依赖倒置端口
 type EnterpriseBridge interface {
 	AuthenticateRequest(ctx context.Context, r *http.Request) (*EnterpriseIdentity, error)

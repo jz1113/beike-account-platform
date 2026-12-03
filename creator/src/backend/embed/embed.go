@@ -22,11 +22,13 @@ import (
 type (
 	EnterpriseBridge           = config.EnterpriseBridge
 	EnterpriseWorkOrderBridge  = config.EnterpriseWorkOrderBridge
+	EnterpriseStorageBridge    = config.EnterpriseStorageBridge
 	EnterpriseIdentity         = config.EnterpriseIdentity
 	EnterpriseProfileUpdate    = config.EnterpriseProfileUpdate
 	SharedChannelSpec          = config.SharedChannelSpec
 	SharedModelCatalogSpec     = config.SharedModelCatalogSpec
 	UsageAuditEntry            = config.UsageAuditEntry
+	HostAiTaskInput            = relay.HostAiTaskInput
 	DeliveryTargetOption       = config.DeliveryTargetOption
 	DeliveryNovelBookOption    = config.DeliveryNovelBookOption
 	DeliveryTargetsView        = config.DeliveryTargetsView
@@ -206,6 +208,22 @@ func (r *Runtime) ConsumeQuota(ctx context.Context, identity *config.EnterpriseI
 		return nil
 	}
 	return relay.ConsumeEnterpriseUserQuota(ctx, r.cfg, identity, amountMicros, opID, modelID, note)
+}
+
+// RecordHostAiTask 将宿主 AIGC 平台产生的 AI 调用记入统一算力账单（DeductBalance=true 时实时扣减积分）。
+func (r *Runtime) RecordHostAiTask(ctx context.Context, input HostAiTaskInput) error {
+	if r == nil {
+		return nil
+	}
+	return relay.RecordEnterpriseHostAiTask(ctx, r.cfg, input)
+}
+
+// RecordHostAiTasks 批量将宿主 AIGC 平台产生的 AI 调用幂等记入统一算力账单。
+func (r *Runtime) RecordHostAiTasks(ctx context.Context, items []HostAiTaskInput) error {
+	if r == nil {
+		return nil
+	}
+	return relay.RecordEnterpriseHostAiTasks(ctx, r.cfg, items)
 }
 
 // SyncChannels 将管理平台的共享 AI 站点池同步至云图调度器。

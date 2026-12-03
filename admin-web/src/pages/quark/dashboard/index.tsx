@@ -1,9 +1,6 @@
 import { SearchOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
-import {
-  keepPreviousData,
-  useQuery,
-} from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { history, useAccess } from '@umijs/max';
 import {
   Alert,
@@ -192,12 +189,15 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
     enabled: boardMode === 'submit',
     subscribed: boardMode === 'submit',
     queryFn: ({ signal }) =>
-      quarkApi.getQuarkDashboardAnalytics({
-        orgId: scopedOrgId,
-        startDate: dateRange[0] || undefined,
-        endDate: dateRange[1] || undefined,
-        dateField: dateRange[0] || dateRange[1] ? dateField : undefined,
-      }, signal),
+      quarkApi.getQuarkDashboardAnalytics(
+        {
+          orgId: scopedOrgId,
+          startDate: dateRange[0] || undefined,
+          endDate: dateRange[1] || undefined,
+          dateField: dateRange[0] || dateRange[1] ? dateField : undefined,
+        },
+        signal,
+      ),
     placeholderData: keepPreviousData,
   });
 
@@ -1066,10 +1066,12 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                 />
               </Space>
             )}
-            {boardMode === 'submit' && (<Text style={{ fontSize: 12, color: token.colorTextSecondary }}>
-              查重底库：{dedupKeyCount.toLocaleString()} 键 / 历史{' '}
-              {historyRowCount.toLocaleString()} 条
-            </Text>)}
+            {boardMode === 'submit' && (
+              <Text style={{ fontSize: 12, color: token.colorTextSecondary }}>
+                查重底库：{dedupKeyCount.toLocaleString()} 键 / 历史{' '}
+                {historyRowCount.toLocaleString()} 条
+              </Text>
+            )}
             {!access.isSupplier && (
               <Select
                 value={orgFilter}
@@ -1234,9 +1236,7 @@ const QuarkDashboardPage: React.FC<{ embedded?: boolean }> = ({ embedded }) => {
                         '/quark/accounts?track=customer_approved&level=SA',
                       );
                     } else if (stage.key === 'customer_approved') {
-                      history.push(
-                        '/quark/accounts?track=customer_approved',
-                      );
+                      history.push('/quark/accounts?track=customer_approved');
                     } else {
                       history.push('/quark/accounts?track=all');
                     }

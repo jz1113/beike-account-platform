@@ -42,27 +42,6 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 	if err != nil {
 		return http.StatusBadRequest, map[string]any{"success": false, "submissionRejected": true, "retryable": false, "error": err.Error()}
 	}
-	subID := "img:" + idempotencyKey
-	routing := rawRouteForHeaders(ctx, headers, "image", model, payload)
-	routing.ReceiptFingerprint = mediaReceiptFingerprint(routing, payload, requestTemplateHeader(headers.Get("x-request-template")))
-	route, routeStatus, routeErrBody := resolvePreparedGenerateRoute(ctx, cfg, routing, subID, 1)
-	if routeStatus != 0 {
-		if routeErrBody["code"] == "ORIGINAL_MEDIA_RECEIPT" {
-			row, err := lookupImageTaskByKey(ctx, cfg, strings.TrimSpace(idempotencyKey))
-			if err == nil && row.found && row.recordID != "" && row.recordID == routeErrBody["recordId"] {
-				return reusedImageSubmission(imageClaim{recordID: row.recordID, key: strings.TrimSpace(idempotencyKey), row: row, reused: true})
-			}
-			return pendingMediaReceipt(idempotencyKey)
-		}
-		return routeStatus, routeErrBody
-	}
-	refundRoute := func(reason string) {
-		settleRelayRoute(ctx, cfg, route, false, nil, 1, 0, reason)
-	}
-	base, apiKey := route.BaseURL, route.APIKey
-	execModel := effectiveUpstreamModel(model, route)
-	prompt := strings.TrimSpace(gateway.RawString(payload, "prompt"))
-	refs := imageReferences(payload)
 	aspectRatio := gateway.RawString(payload, "aspectRatio")
 	if aspectRatio == "" {
 		aspectRatio = gateway.RawString(payload, "aspect_ratio")
@@ -74,6 +53,38 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 	if size == "" {
 		size = aspectRatio
 	}
+	quality := gateway.RawString(payload, "quality")
+	if quality == "" {
+		if gateway.RawString(payload, "source") == "hub" {
+			quality = "medium"
+		} else {
+			quality = "high"
+		}
+	}
+	imageQuality := gateway.NormalizeImageQuality(gateway.RawString(payload, "imageQuality"))
+	estUnits := relaydomain.ImageSpecUnits(size, imageQuality, quality, 1)
+
+	subID := "img:" + idempotencyKey
+	routing := rawRouteForHeaders(ctx, headers, "image", model, payload)
+	routing.ReceiptFingerprint = mediaReceiptFingerprint(routing, payload, requestTemplateHeader(headers.Get("x-request-template")))
+	route, routeStatus, routeErrBody := resolvePreparedGenerateRoute(ctx, cfg, routing, subID, estUnits)
+	if routeStatus != 0 {
+		if routeErrBody["code"] == "ORIGINAL_MEDIA_RECEIPT" {
+			row, err := lookupImageTaskByKey(ctx, cfg, strings.TrimSpace(idempotencyKey))
+			if err == nil && row.found && row.recordID != "" && row.recordID == routeErrBody["recordId"] {
+				return reusedImageSubmission(imageClaim{recordID: row.recordID, key: strings.TrimSpace(idempotencyKey), row: row, reused: true})
+			}
+			return pendingMediaReceipt(idempotencyKey)
+		}
+		return routeStatus, routeErrBody
+	}
+	refundRoute := func(reason string) {
+		settleRelayRoute(ctx, cfg, route, false, nil, estUnits, 0, reason)
+	}
+	base, apiKey := route.BaseURL, route.APIKey
+	execModel := effectiveUpstreamModel(model, route)
+	prompt := strings.TrimSpace(gateway.RawString(payload, "prompt"))
+	refs := imageReferences(payload)
 	if size == "" {
 		size = "2448x3264"
 		if gateway.MiniMaxH3ImageWireModel(execModel) != "" && gateway.IsMiniMaxH3ImageBase(base) {
@@ -85,16 +96,8 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 		if gateway.IsFalQwenImage3(model) || (gateway.ImageModelFamily(model) == "seedream" && gateway.NativeVideoProvider(base) == "seedance") {
 			size = "2048x2048"
 		}
+		estUnits = relaydomain.ImageSpecUnits(size, imageQuality, quality, 1)
 	}
-	quality := gateway.RawString(payload, "quality")
-	if quality == "" {
-		if gateway.RawString(payload, "source") == "hub" {
-			quality = "medium"
-		} else {
-			quality = "high"
-		}
-	}
-	imageQuality := gateway.NormalizeImageQuality(gateway.RawString(payload, "imageQuality"))
 	protoOverride := imageProtocolName(payload, headers.Get("x-custom-protocol"))
 	if route.Mode == "platform" && strings.TrimSpace(route.Protocol) != "" {
 		protoOverride = route.Protocol
@@ -140,7 +143,7 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 		failImageSubmission(ctx, cfg, claim.recordID, message)
 		return http.StatusServiceUnavailable, map[string]any{"success": false, "error": message, "submissionRejected": true, "recordId": claim.recordID}
 	}
-	if holdErr := relay.HoldForProvider(ctx, cfg, route, 1); holdErr != nil {
+	if holdErr := relay.HoldForProvider(ctx, cfg, route, estUnits); holdErr != nil {
 		message := "预扣状态未确认，请核对原操作"
 		unknownImageSubmission(ctx, cfg, claim.recordID, "", message)
 		return http.StatusServiceUnavailable, map[string]any{"success": false, "submissionUnknown": true, "submissionOutcome": "unknown", "taskKey": claim.key, "recordId": claim.recordID, "error": message}
@@ -173,7 +176,7 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 	adapted := result.Adapted
 	status, data := result.Status, result.Data
 	recordRejection := func(reason string) {
-		accounting := mediaSettlement(false, data, 1, latencyMs, reason)
+		accounting := mediaSettlement(false, data, estUnits, latencyMs, reason)
 		if _, err := saveMediaReceipt(ctx, cfg, httpx.WorkspaceIn(ctx), claim.recordID, imageTaskDraft{Status: "FAILURE", FailReason: reason}, route, accounting); err != nil {
 			logging.From(ctx).ErrorContext(ctx, "generate.image_rejection_write_failed", "record_id", claim.recordID)
 		}
@@ -258,11 +261,12 @@ func executeImageSubmission(ctx context.Context, cfg config.Config, headers http
 	if adapted.Size != "" {
 		size = adapted.Size
 	}
+	actualUnits := relaydomain.ImageSpecUnits(size, imageQuality, quality, 1)
 	var accounting *relaydomain.Settlement
 	state := "IN_PROGRESS"
 	if direct != "" {
 		state = "SUCCESS"
-		accounting = mediaSettlement(true, data, 1, latencyMs, "")
+		accounting = mediaSettlement(true, data, actualUnits, latencyMs, "")
 	}
 	if _, err := saveMediaReceipt(ctx, cfg, httpx.WorkspaceIn(ctx), claim.recordID, imageTaskDraft{
 		TaskID: taskID, Status: state, ResultURL: direct, Model: adapted.ModelID, Prompt: adapted.Prompt, Size: size,

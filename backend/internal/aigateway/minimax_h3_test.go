@@ -46,10 +46,28 @@ func TestMiniMaxH3DimensionsAndPromptNormalization(t *testing.T) {
 	if w3%64 != 0 || h3%64 != 0 || w3 != 1536 || h3 != 1024 {
 		t.Fatalf("expected 64-aligned custom size 1536x1024, got %dx%d", w3, h3)
 	}
+	w4, h4, _ := ResolveMiniMaxH3Dimensions("3:4", "4K", "", nil)
+	if w4 != 2400 || h4 != 3200 {
+		t.Fatalf("unexpected 4K 3:4 dims: %dx%d, want 2400x3200", w4, h4)
+	}
+	w4sq, h4sq, _ := ResolveMiniMaxH3Dimensions("1:1", "4K", "", nil)
+	if w4sq != 2880 || h4sq != 2880 {
+		t.Fatalf("unexpected 4K 1:1 dims: %dx%d, want 2880x2880", w4sq, h4sq)
+	}
+	if !IsMiniMaxH3SelfHostBase("http://127.0.0.1:16006") {
+		t.Fatalf("expected 127.0.0.1:16006 to be recognized as self-hosted minimax base")
+	}
 
 	norm := NormalizeMiniMaxH3EditPrompt("把 @图片1 的人物替换成 @图片2 的角色", 2)
 	if norm != "把 <Picture 1> 的人物替换成 <Picture 2> 的角色" {
 		t.Fatalf("unexpected normalized prompt: %s", norm)
+	}
+	normAt := NormalizeMiniMaxH3EditPrompt("以 @图1 为商品锚点，@图2 为人设，@图3 为线稿，@图4 为场景（@图5 越界保留）", 4)
+	if normAt != "以 <Picture 1> 为商品锚点，<Picture 2> 为人设，<Picture 3> 为线稿，<Picture 4> 为场景（@图5 越界保留）" {
+		t.Fatalf("unexpected @图N normalized prompt: %s", normAt)
+	}
+	if !HasImageIndexMention("@图1 为商品锚点") || !HasImageIndexMention("<Picture 1> anchor") || HasImageIndexMention("普通文生图提示词") {
+		t.Fatalf("HasImageIndexMention check failed")
 	}
 	prefixed := NormalizeMiniMaxH3EditPrompt("Extend seamlessly to the right", 1)
 	if prefixed != "<Picture 1> Extend seamlessly to the right" {

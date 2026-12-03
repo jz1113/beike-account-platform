@@ -11,6 +11,7 @@ import (
 	"image/color"
 	"image/jpeg"
 	"image/png"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -494,11 +495,40 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 				"choices": []any{map[string]any{"message": map[string]any{"content": contentJSON}}},
 			})
 		case strings.Contains(r.URL.Path, "/v1/images/"):
-			var body map[string]any
-			_ = json.NewDecoder(r.Body).Decode(&body)
-			promptStr, _ := body["prompt"].(string)
-			if strings.Contains(promptStr, "2x2") {
-				seenPostRefs = append(seenPostRefs, body["image"], body["images"])
+			var promptStr string
+			var imgRefs []any
+			ct := r.Header.Get("Content-Type")
+			if strings.HasPrefix(ct, "multipart/form-data") {
+				if err := r.ParseMultipartForm(32 << 20); err != nil {
+					t.Fatalf("ParseMultipartForm failed: %v", err)
+				}
+				promptStr = r.FormValue("prompt")
+				for _, fhs := range [][]*multipart.FileHeader{r.MultipartForm.File["image"], r.MultipartForm.File["image[]"]} {
+					for _, fh := range fhs {
+						imgRefs = append(imgRefs, fh.Filename)
+					}
+				}
+			} else {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				promptStr, _ = body["prompt"].(string)
+				if body["image"] != nil {
+					imgRefs = append(imgRefs, body["image"])
+				}
+				if imgs, ok := body["images"].([]any); ok {
+					imgRefs = append(imgRefs, imgs...)
+				}
+			}
+			if strings.Contains(promptStr, "2x2") || strings.Contains(promptStr, "2×2") || strings.Contains(promptStr, "四宫格") {
+				var refSingle any
+				if len(imgRefs) == 1 {
+					refSingle = imgRefs[0]
+				}
+				var refMulti any
+				if len(imgRefs) > 1 {
+					refMulti = imgRefs
+				}
+				seenPostRefs = append(seenPostRefs, refSingle, refMulti)
 				_ = json.NewEncoder(w).Encode(map[string]any{
 					"data": []any{map[string]any{"b64_json": strings.TrimPrefix(gridDataURI, "data:image/jpeg;base64,")}},
 				})
@@ -519,7 +549,7 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 		APIKey:          "sk-test-key",
 		ProtocolMode:    "openai_relay",
 		Region:          "relay",
-		SupportedModels: []string{"gemini-4-argon", "gpt-image-2.6-sunburst", "gpt-6.2-sol"},
+		SupportedModels: []string{"gemini-4-argon", "gpt-image-2", "gpt-image-2.6-sunburst", "glm-5.3-flash", "gpt-6.2-sol"},
 		AllowAnyModel:   true,
 		Priority:        1,
 		Enabled:         true,
@@ -575,14 +605,14 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 		t.Fatalf("multiview 响应异常: %+v", mvResp.Data.Multiview)
 	}
 
-	// 2. 下游一键生图裁切 + 文案质检入库
-	postRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 1})
+	// 2. 下游一键生图裁切（显式 mode=grid 验证四宫格净切分支）+ 文案质检入库 + 配方接口验证
+	postRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 1, "mode": "grid"})
 	if postRec.Code != http.StatusOK {
 		t.Fatalf("POST /generate-post failed: %d %s", postRec.Code, postRec.Body.String())
 	}
 	var postResp struct {
 		Data struct {
-			Content model.JdContentItem      `json:"content"`
+			Content model.JdContentItem         `json:"content"`
 			Detail  store.JdSkuPoolDetailResult `json:"detail"`
 		} `json:"data"`
 	}
@@ -603,6 +633,39 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 	pImg, _, _ := image.Decode(bytes.NewReader(panelData))
 	if pImg.Bounds().Dx() != 1440 || pImg.Bounds().Dy() != 1920 {
 		t.Fatalf("01.jpg 分辨率应为 1440x1920，实际=%dx%d", pImg.Bounds().Dx(), pImg.Bounds().Dy())
+	}
+
+	// 验证 recipe_meta.json 落盘及只读鉴权接口 GET /api/jd/graphic/contents/{id}/recipe
+	recipeRec := doJSONRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/jd/graphic/contents/%d/recipe", postResp.Data.Content.ID), tok, nil)
+	if recipeRec.Code != http.StatusOK {
+		t.Fatalf("GET /recipe failed: %d %s", recipeRec.Code, recipeRec.Body.String())
+	}
+	if (!strings.Contains(recipeRec.Body.String(), `"version":"3.1.0"`) && !strings.Contains(recipeRec.Body.String(), `"version":"3.0.0"`)) || !strings.Contains(recipeRec.Body.String(), `"mode":"grid"`) {
+		t.Fatalf("unexpected recipe payload: %s", recipeRec.Body.String())
+	}
+
+	// 3. 验证默认 single 模式（4 镜头并发直出 + 偶发失败重试 + 全局并发信号量）
+	// 复用上面同一个 mockGW 的话我们检查新增第 2 槽位（默认 mode=single）
+	singleRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 2})
+	if singleRec.Code != http.StatusOK {
+		t.Fatalf("POST /generate-post (default single) failed: %d %s", singleRec.Code, singleRec.Body.String())
+	}
+	var singleResp struct {
+		Data struct {
+			Mode    string              `json:"mode"`
+			Content model.JdContentItem `json:"content"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(singleRec.Body.Bytes(), &singleResp)
+	if singleResp.Data.Mode != "single" || singleResp.Data.Content.ID <= 0 || len(singleResp.Data.Content.MediaFiles) != 4 {
+		t.Fatalf("single 模式成篇结果异常: %+v", singleResp.Data)
+	}
+	recipeRec2 := doJSONRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/jd/graphic/contents/%d/recipe", singleResp.Data.Content.ID), tok, nil)
+	if recipeRec2.Code != http.StatusOK {
+		t.Fatalf("GET single /recipe failed: %d %s", recipeRec2.Code, recipeRec2.Body.String())
+	}
+	if !strings.Contains(recipeRec2.Body.String(), `"mode":"single"`) || !strings.Contains(recipeRec2.Body.String(), `"shots_plan"`) || !strings.Contains(recipeRec2.Body.String(), `"copywriting_prompt"`) {
+		t.Fatalf("unexpected single recipe payload: %s", recipeRec2.Body.String())
 	}
 }
 
@@ -744,7 +807,7 @@ func TestJdMultiviewDefault50ConcurrencyAndNoDuplicateSubmitOnPostRetry(t *testi
 		APIKey:          "sk-test-50",
 		ProtocolMode:    "openai_relay",
 		Region:          "relay",
-		SupportedModels: []string{"gemini-4-argon", "gpt-image-2.6-sunburst"},
+		SupportedModels: []string{"gemini-4-argon", "gpt-image-2", "gpt-image-2.6-sunburst", "glm-5.3-flash"},
 		AllowAnyModel:   true,
 		Priority:        1,
 		Enabled:         true,
@@ -831,5 +894,310 @@ func TestJdMultiviewDefault50ConcurrencyAndNoDuplicateSubmitOnPostRetry(t *testi
 	}
 	if submitCount.Load() != afterFirst {
 		t.Fatalf("已存在 TaskID 时绝禁止重复提交 SubmitImageGeneration: before=%d after=%d", afterFirst, submitCount.Load())
+	}
+}
+
+func TestJdMultiviewReuseFailedPromptWithoutExtraArgonCall(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", true, []string{"multimodal", "image", "skill_agent"}, "开启", "admin"); err != nil {
+		t.Fatalf("enable jd_graphic ai failed: %v", err)
+	}
+	_, _ = st.UpdateProjectAiConfigWithMedia("jd_graphic", true, []string{"multimodal", "image", "skill_agent"}, "开启", &model.ProjectAiMediaConfig{
+		ChatModel:        "glm-5.3-flash",
+		ImageFilterModel: "glm-5.3-flash",
+		CopywritingModel: "glm-5.3-flash",
+		PromptGenModel:   "gemini-4-argon",
+		ImageModel:       "gpt-image-2",
+		ImageResolution:  "4K",
+		ImageAspectRatio: "3:4",
+		ImageQuality:     "high",
+	}, "admin")
+	srv.EnsureBuiltinCenterSkills()
+
+	var mvBuf bytes.Buffer
+	mvCanvas := image.NewRGBA(image.Rect(0, 0, 160, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 160; x++ {
+			mvCanvas.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+		}
+	}
+	_ = png.Encode(&mvBuf, mvCanvas)
+	mvB64 := base64.StdEncoding.EncodeToString(mvBuf.Bytes())
+
+	var chatHits atomic.Int32
+	var gotModel, gotPrompt string
+	var gotFiles int
+	var gotMimeTypes []string
+
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
+			chatHits.Add(1)
+			http.Error(w, "should not call chat when reusing failed prompt", http.StatusInternalServerError)
+		case strings.Contains(r.URL.Path, "/v1/images/edits"):
+			if err := r.ParseMultipartForm(32 << 20); err != nil {
+				t.Fatalf("ParseMultipartForm failed: %v", err)
+			}
+			gotModel = r.FormValue("model")
+			gotPrompt = r.FormValue("prompt")
+			files := r.MultipartForm.File["image[]"]
+			gotFiles = len(files)
+			for _, fh := range files {
+				gotMimeTypes = append(gotMimeTypes, fh.Header.Get("Content-Type"))
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []any{map[string]any{"b64_json": mvB64}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockGW.Close()
+
+	_, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "reuse-mock",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-reuse-test",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"gemini-4-argon", "gpt-image-2", "glm-5.3-flash"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("save mock site failed: %v", err)
+	}
+
+	skuPoolID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:         "1000777888",
+		SkuName:       "复用提示词测试冲锋衣",
+		CatL1:         "运动户外",
+		CatL2:         "户外服饰",
+		CatL3:         "冲锋衣",
+		AssignDate:    "2026-12-02",
+		CollectStatus: "manual",
+		ImageFilter:   &model.JdSkuImageFilter{Status: "manual_verified"},
+	})
+	if err != nil {
+		t.Fatalf("save sku failed: %v", err)
+	}
+	refDir := filepath.Join(st.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", skuPoolID))
+	_ = os.MkdirAll(refDir, 0o755)
+	_ = os.WriteFile(filepath.Join(refDir, "ref_1.png"), mvBuf.Bytes(), 0o644)
+	_ = os.WriteFile(filepath.Join(refDir, "ref_2.png"), mvBuf.Bytes(), 0o644)
+	ref1 := fmt.Sprintf("/api/jd/graphic/sku-files/%d/ref_1.png", skuPoolID)
+	ref2 := fmt.Sprintf("/api/jd/graphic/sku-files/%d/ref_2.png", skuPoolID)
+	_ = st.PurgeAndSaveJdSkuImages(skuPoolID, []string{ref1, ref2}, nil, ref1, &model.JdSkuImageFilter{Status: "manual_verified"})
+
+	const cachedPrompt = "CACHED_ARGON_PROMPT_16_9_MULTIVIEW"
+	_ = st.UpdateJdSkuMultiview(skuPoolID, &model.JdSkuMultiview{
+		Status:        "failed",
+		Model:         "gpt-image-2.6-sunburst",
+		PromptModel:   "gemini-4-argon",
+		Resolution:    "4K",
+		LabelMode:     "none",
+		VerifiedViews: []string{"front"},
+		HasSide:       false,
+		HasBack:       false,
+		RefCount:      2,
+		Prompt:        cachedPrompt,
+		Summary:       "测试缓存摘要；无背面实证，已锁定禁造背面",
+		Error:         "failed to parse multipart form",
+	})
+
+	skuPtr, _ := st.GetJdSkuPoolItem(skuPoolID)
+	mv, err := srv.GenerateOneJdSkuMultiview(context.Background(), *skuPtr, jdMultiviewGenerateReq{LabelMode: "none"}, "tester", "127.0.0.1")
+	if err != nil {
+		t.Fatalf("GenerateOneJdSkuMultiview failed: %v", err)
+	}
+	if chatHits.Load() != 0 {
+		t.Fatalf("复用失败缓存提示词时不应重复调用 chat/completions，实际次数=%d", chatHits.Load())
+	}
+	if gotModel != "gpt-image-2" || gotPrompt != cachedPrompt {
+		t.Fatalf("生图请求模型或复用提示词异常: model=%q prompt=%q", gotModel, gotPrompt)
+	}
+	if gotFiles != 2 || len(gotMimeTypes) != 2 || gotMimeTypes[0] != "image/png" || gotMimeTypes[1] != "image/png" {
+		t.Fatalf("多图 gpt-image-2 应通过 image[] 传递 2 张 image/png，实际 files=%d mimes=%v", gotFiles, gotMimeTypes)
+	}
+	if mv.Status != "ready" || mv.Model != "gpt-image-2" || mv.Prompt != cachedPrompt {
+		t.Fatalf("落盘后 multiview 状态异常: %+v", mv)
+	}
+}
+
+func TestJdMultiviewBrokenLineWrapJSONAndLogoPreservation(t *testing.T) {
+	// 1. 直接复现线上 SKU 10235706822992 的 gemini-4-argon 断行输出（字符串与键名含未转义裸换行）
+	brokenRaw := "{\n\n  \"itemName\": \"粉色J-C一体绒软壳冲锋衣\",\n  \n\"category\": \"apparel\",\n  \"colors\": \"纯粉色主体，左胸白色J-C品牌刺\n绣\",\n  \"structure\": \"连帽开衫款式，带黑色调节抽绳；正中立领拉\n链闭合，两侧斜向拉链插袋，袖口采用平车缝合设计，衣身内里\n加绒\",\n  \"materials\": \"外层为防风软壳面料，内里为浅粉色一体绒面\n料\",\n  \"logoFact\": \"左胸上方白色山峰图标与字母刺\n绣标识\",\n  \"verifiedAbsent\": [\n    \"后贴袋\",\n    \"育克缝线\",\n    \n\"袖口魔术贴\"\n  ],\n  \"refMapping\": \"图1为正面平铺立体参考，图2为模特穿戴展示\",\n  \"has\nSide\": false,\n  \"hasBack\": false,\n  \"verifiedViews\": [\"front\"],\n  \"views\": {\n    \"front\": \"正面立体展示，包含连帽设计、中心拉链及两侧拉链袋口\",\n    \"side\": \"\",\n    \"angle45\": \"\",\n    \"back\": \"\"\n  },\n  \"details\": [\n    {\n      \"label\": \"连帽\n抽绳\",\n      \"desc\": \"帽子边缘黑色调节抽绳及金属绳头特写\"\n    }\n  ],\n  \"textures\": [\n    {\n      \"label\": \"内里绒毛\",\n      \"desc\": \"衣身内层一体绒细腻质感微距\"\n    }\n  ],\n  \"cleanAnchor\": \"\"\n}"
+
+	cleaned := extractJSONBlock(brokenRaw)
+	var spec jdMultiviewSpec
+	if err := json.Unmarshal([]byte(cleaned), &spec); err != nil {
+		t.Fatalf("断行 JSON 应被 extractJSONBlock 自动修复并成功解析，实际失败: %v\ncleaned=%s", err, cleaned)
+	}
+	if spec.Colors != "纯粉色主体，左胸白色J-C品牌刺绣" {
+		t.Fatalf("Colors 断行拼接异常: %q", spec.Colors)
+	}
+	if spec.LogoFact != "左胸上方白色山峰图标与字母刺绣标识" {
+		t.Fatalf("LogoFact 解析异常: %q", spec.LogoFact)
+	}
+	if len(spec.Details) != 1 || spec.Details[0].Label != "连帽抽绳" {
+		t.Fatalf("Details 标签断行清洗异常: %+v", spec.Details)
+	}
+
+	// 2. 验证「品牌：无品牌」台账不再作为硬无品牌喂给视觉盘点
+	sku := model.JdSkuPoolItem{
+		ID:      2373,
+		SkuID:   "10235706822992",
+		SkuName: "新款薄绒软壳冲锋衣粉色",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+		Brand:   "无品牌",
+		Price:   48.90,
+		Props: map[string]string{
+			"品牌":   "无品牌",
+			"颜色":   "粉色J-C一体绒外套",
+			"商品毛重": "0",
+		},
+	}
+	visualAnchor := buildJdSkuVisualFactAnchorText(&sku)
+	if strings.Contains(visualAnchor, "品牌：无品牌") || strings.Contains(visualAnchor, "48.90") {
+		t.Fatalf("视觉事实锚点不应包含误导性的「品牌：无品牌」或价格噪音: %s", visualAnchor)
+	}
+	if !strings.Contains(visualAnchor, "白牌") || !strings.Contains(visualAnchor, "保留商品本体固有标识") {
+		t.Fatalf("白牌商品应提示视觉模型以实物刺绣/徽标为准: %s", visualAnchor)
+	}
+
+	// 3. 验证默认无字净板模式下：front 自动补齐 logoFact，且明确禁止抹除商品本体固有 Logo
+	prompt, _ := compileJdMultiviewPrompt(&spec, sku, "none", false, "4K 3840x2160")
+	if !strings.Contains(prompt, "【商品本体固有标识锁】左胸上方白色山峰图标与字母刺绣标识") {
+		t.Fatalf("Subject 缺少商品本体固有标识锁: %s", prompt)
+	}
+	if !strings.Contains(prompt, "正面立体展示，包含连帽设计、中心拉链及两侧拉链袋口（原位原比例清晰保留：左胸上方白色山峰图标与字母刺绣标识）") {
+		t.Fatalf("正面主视图漏写 Logo 时必须自动补齐原位保留描述: %s", prompt)
+	}
+	if !strings.Contains(prompt, "严禁误擦") || !strings.Contains(prompt, "绝不可抹除") {
+		t.Fatalf("无字净板模式缺少防误擦商品本体 Logo 硬约束: %s", prompt)
+	}
+	if strings.Contains(prompt, "全图严格无字纯白净板") || strings.Contains(prompt, "SKU编号：") {
+		t.Fatalf("不应残留易抹除 Logo 的旧版全局禁字或兜底台账文本: %s", prompt)
+	}
+}
+
+func TestJdSingleModeConcurrentShotsRetryAndSem(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	var mvBuf bytes.Buffer
+	mvImg := image.NewRGBA(image.Rect(0, 0, 160, 90))
+	for y := 0; y < 90; y++ {
+		for x := 0; x < 160; x++ {
+			mvImg.SetRGBA(x, y, color.RGBA{210, 195, 175, 255})
+		}
+	}
+	_ = png.Encode(&mvBuf, mvImg)
+	mvDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(mvBuf.Bytes())
+
+	var shotImgBuf bytes.Buffer
+	shotImg := image.NewRGBA(image.Rect(0, 0, 90, 120))
+	for y := 0; y < 120; y++ {
+		for x := 0; x < 90; x++ {
+			shotImg.SetRGBA(x, y, color.RGBA{180, 150, 110, 255})
+		}
+	}
+	_ = jpeg.Encode(&shotImgBuf, shotImg, &jpeg.Options{Quality: 90})
+	shotB64 := base64.StdEncoding.EncodeToString(shotImgBuf.Bytes())
+
+	var imgReqCount atomic.Int32
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
+			w.Header().Set("Content-Type", "application/json")
+			contentJSON := `{"title":"秋冬山野实戴芥末黄冷帽很贴头","alt_titles":["保暖针织帽实测"],"body_text":"上山风大耳朵容易凉，这顶芥末黄冷帽戴上正好护住耳廓。绒面贴肤细腻，帽檐自然包住额头，通勤和周末短途徒步都好搭。","overlay_headline":"山野保暖冷帽","overlay_tags":["贴头护耳","秋冬百搭"]}`
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"content": contentJSON}}},
+			})
+		case strings.Contains(r.URL.Path, "/v1/images/"):
+			n := imgReqCount.Add(1)
+			// 模拟第 1 次镜头生图偶发 HTTP 503，验证单镜头原地重试最多 2 次自愈
+			if n == 1 {
+				http.Error(w, "upstream 503 temporary unavailable", http.StatusServiceUnavailable)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []any{map[string]any{"b64_json": shotB64}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockGW.Close()
+
+	_, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "mock-single-site",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test",
+		ProtocolMode:    "openai_relay",
+		Region:          "relay",
+		SupportedModels: []string{"gpt-image-2", "glm-5.3-flash"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+	if err != nil {
+		t.Fatalf("save mock site failed: %v", err)
+	}
+
+	skuPoolID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:         "1002899784299",
+		SkuName:       "户外保暖针织帽冷帽男女",
+		CatL1:         "运动户外",
+		CatL2:         "户外配饰",
+		CatL3:         "户外配饰",
+		MaxCount:      5,
+		AssignDate:    "2026-12-02",
+		CollectStatus: "manual",
+		Multiview: &model.JdSkuMultiview{
+			Status:        "ready",
+			LabelMode:     "none",
+			HasSide:       true,
+			HasBack:       false,
+			VerifiedViews: []string{"front", "side"},
+			Summary:       "芥末黄针织冷帽",
+			URL:           mvDataURI,
+		},
+	})
+	if err != nil {
+		t.Fatalf("save sku failed: %v", err)
+	}
+	sku, _ := st.GetJdSkuPoolItem(skuPoolID)
+
+	sem := make(chan struct{}, 2)
+	res, status, gErr := srv.GenerateOneJdSkuPost(
+		context.Background(),
+		*sku,
+		JdAutoGeneratePostReq{
+			SlotIndex:  1,
+			ImageModel: "gpt-image-2",
+			ImageSem:   sem,
+		},
+		1, 1, "默认", "tester", "127.0.0.1", false,
+	)
+	if gErr != nil || status != http.StatusOK {
+		t.Fatalf("GenerateOneJdSkuPost single retry failed (status=%d): %v", status, gErr)
+	}
+	// 4 个镜头 + 1 次 503 重试 = 至少 5 次生图请求
+	if got := imgReqCount.Load(); got != 5 {
+		t.Fatalf("expected 5 image requests (4 shots + 1 retry), got %d", got)
+	}
+	if res["body_zone"] != "headwear" || res["mode"] != "single" {
+		t.Fatalf("expected body_zone=headwear & mode=single, got zone=%v mode=%v", res["body_zone"], res["mode"])
+	}
+	if len(sem) != 0 {
+		t.Fatalf("expected ImageSem completely released, len=%d", len(sem))
 	}
 }

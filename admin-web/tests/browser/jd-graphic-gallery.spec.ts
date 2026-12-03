@@ -315,7 +315,9 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
                 (s) =>
                   s.collectStatus !== 'success' && s.collectStatus !== 'manual',
               )
-            : MOCK_SKUS;
+            : prog === 'manual_salvage'
+              ? []
+              : MOCK_SKUS;
       return route.fulfill({
         json: {
           success: true,
@@ -324,6 +326,7 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
             summary: {
               totalSkus: 3,
               collectedSkus: 2,
+              manualSalvageSkus: 0,
               pendingCollectSkus: 1,
               failedCollectSkus: 0,
               producedSkus: 2,
@@ -507,7 +510,10 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
     if (
       /^\/api\/jd\/graphic\/skus\/[^/]+$/.test(p) &&
       !p.endsWith('/import') &&
-      !p.endsWith('/collect-job')
+      !p.endsWith('/collect-job') &&
+      !p.endsWith('/filter-job') &&
+      !p.endsWith('/multiview-job') &&
+      !p.endsWith('/multiview-plan')
     ) {
       const rawSeg = decodeURIComponent(p.split('/').pop() || '1');
       const idx = MOCK_SKUS.findIndex(
@@ -594,7 +600,11 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
         json: { success: true, data: target || MOCK_ITEMS[0] },
       });
     }
-    if (p === '/api/jd/graphic/skus/collect-job') {
+    if (
+      p === '/api/jd/graphic/skus/collect-job' ||
+      p === '/api/jd/graphic/skus/filter-job' ||
+      p === '/api/jd/graphic/skus/multiview-job'
+    ) {
       return route.fulfill({
         json: {
           success: true,
@@ -615,6 +625,56 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
         },
       });
     }
+    if (/^\/api\/jd\/graphic\/contents\/\d+\/recipe$/.test(p)) {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            status: 'OK',
+            skipped: false,
+            version: 'v3.2',
+            mode: 'single',
+            env_mode: 'multi_angle',
+            product_mode: 'object',
+            body_zone: 'object',
+            route_mode: 'object_2ref',
+            shots_plan: [
+              {
+                shot_index: 1,
+                shot_scale: 'OBJ_HERO',
+                shot_label: '台面主视觉',
+                prompt: '基于 @图1 实景桌面展示会议一体机。',
+              },
+            ],
+          },
+        },
+      });
+    }
+    if (/^\/api\/jd\/graphic\/skus\/\d+\/preview-prompt$/.test(p)) {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            status: 'OK',
+            skipped: false,
+            version: 'v3.2',
+            mode: 'single',
+            env_mode: 'multi_angle',
+            product_mode: 'object',
+            body_zone: 'object',
+            route_mode: 'object_2ref',
+            shots_plan: [
+              {
+                shot_index: 1,
+                shot_scale: 'OBJ_HERO',
+                shot_label: '台面主视觉',
+                prompt: '基于 @图1 实景桌面展示会议一体机。',
+              },
+            ],
+          },
+        },
+      });
+    }
     if (p.startsWith('/api/biz/')) {
       return route.fulfill({ json: { success: true, data: [] } });
     }
@@ -624,10 +684,11 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   const shotDir = process.env.JD_SCREENSHOT_DIR;
   await page.setViewportSize({ width: 1440, height: 900 });
 
-  // 1. 主列表页验证（顶层双池：任务池 + 制作池；任务池仅保留全部SKU/待采商详/已采就绪）
+  // 1. 主列表页验证（顶层池切换：任务池 / 制作池 / 人工回捞池 / 视觉资产库；任务池保留全部SKU/待采商详/已采就绪/待人工回捞）
   await page.goto('/manage/jd/graphic');
   await expect(page.getByText('任务池', { exact: true })).toBeVisible();
   await expect(page.getByText('制作池', { exact: true })).toBeVisible();
+  await expect(page.getByText('视觉资产库', { exact: true })).toBeVisible();
   await expect(page.getByText('全量稿件台账')).toHaveCount(0);
   await expect(page.getByRole('tab', { name: /全部 SKU/ })).toBeVisible();
   await expect(page.getByRole('tab', { name: /待采商详/ })).toBeVisible();
@@ -648,9 +709,9 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   await expect(page.getByText('人工 已建档')).toBeVisible();
   await expect(page.getByText('采集画廊').first()).toBeVisible();
   await expect(page.getByRole('button', { name: /导入分配表/ })).toBeVisible();
-  await expect(
-    page.getByRole('button', { name: /批量采集商详/ }),
-  ).toBeVisible();
+  await expect(page.getByRole('button', { name: /批量采集商详/ })).toHaveCount(
+    0,
+  );
   await expect(page.getByRole('button', { name: /审\s*核/ })).toHaveCount(0);
   await expect(
     page.getByRole('button', { name: /分栏质检工作台/ }),
@@ -769,11 +830,11 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   await expect(page.getByText('商品参数')).toBeVisible();
   await expect(page.getByText('360°双鱼眼')).toBeVisible();
 
-  // 右栏：4 张 3:4 竖图横排（1/4..4/4）+ 无框粗体标题与正文（无挂载商品小横卡）
-  await expect(page.getByText('1/4')).toBeVisible();
-  await expect(page.getByText('2/4')).toBeVisible();
-  await expect(page.getByText('3/4')).toBeVisible();
-  await expect(page.getByText('4/4')).toBeVisible();
+  // 右栏：4 张 3:4 竖图横排（无序号与底条遮挡）+ 原生粗体标题与正文（无挂载商品小横卡）
+  await expect(page.getByText('1/4')).toHaveCount(0);
+  await expect(page.getByText('2/4')).toHaveCount(0);
+  await expect(page.getByText('3/4')).toHaveCount(0);
+  await expect(page.getByText('4/4')).toHaveCount(0);
   await expect(page.getByText('自营', { exact: true })).toHaveCount(0);
   await expect(
     page.getByText('小会议室一台顶全套，360全景会议实测'),
@@ -796,10 +857,7 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
 
   // 4. 访问待采集/无成品 SKU（id=2），验证 4 个柔和无框 3:4 占位与空态展示
   await page.goto('/manage/jd/graphic/detail?id=2');
-  await expect(page.getByText('1/4')).toBeVisible();
-  await expect(page.getByText('2/4')).toBeVisible();
-  await expect(page.getByText('3/4')).toBeVisible();
-  await expect(page.getByText('4/4')).toBeVisible();
+  await expect(page.getByText('1/4')).toHaveCount(0);
   await expect(page.getByText('待生成成品图')).toHaveCount(4);
   await expect(page.getByText('待生成种草标题')).toBeVisible();
   if (shotDir) {
@@ -837,8 +895,7 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   await expect(
     page.getByText('KanDao看到 Meeting Pro2 360°全景AI视频会议一体机').first(),
   ).toBeVisible();
-  await expect(page.getByText('1/4')).toBeVisible();
-  await expect(page.getByText('4/4')).toBeVisible();
+  await expect(page.getByText('1/4')).toHaveCount(0);
   await expect(
     page.getByText('小会议室一台顶全套，360全景会议实测', { exact: true }),
   ).toBeVisible();
@@ -866,6 +923,117 @@ test('京东图文采集画廊与左右分栏质检工作台正常渲染无报�
   await expect(page.getByRole('button', { name: /驳\s*回/ })).toBeDisabled();
   await page.getByRole('button', { name: /返回制作池/ }).click();
   await expect(page).toHaveURL(/\/manage\/jd\/graphic\?tab=production/);
+
+  expect(errors).toEqual([]);
+});
+
+test('SKU 3992 嵌套变体规格清洗与 SKIPPED 配方状态不触发死循环崩溃', async ({
+  page,
+}) => {
+  const errors: string[] = [];
+  page.on('pageerror', (err) => errors.push(err.message));
+
+  await page.route('**/api/**', async (route) => {
+    const reqUrl = new URL(route.request().url());
+    const p = reqUrl.pathname;
+    if (p === '/api/currentUser') return route.fallback();
+    if (p === '/api/jd/graphic/skus/3992') {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            item: {
+              id: 3992,
+              skuId: '100378335648',
+              skuName: '回力女鞋2026春季新款透气网面休闲运动鞋',
+              collectedTitle: '回力女鞋休闲运动鞋 黑色【简约款】',
+              catL1: '鞋靴',
+              catL2: '女鞋',
+              catL3: '休闲鞋',
+              maxCount: 3,
+              assignDate: '2026-12-01',
+              sourceSheet: '12月01日分配表.xlsx',
+              nodeKey: '2026-11-30_2026-12-02',
+              nodeIndex: 1,
+              nodeLabel: '第 1 节点',
+              nodeRange: '11.30 - 12.02',
+              dayInNode: 2,
+              productUrl: 'https://item.jd.com/100378335648.html',
+              coverUrl: SAMPLE_SVG,
+              price: 89,
+              brand: '回力',
+              shopName: '回力官方旗舰店',
+              mainImages: [SAMPLE_SVG],
+              skuImages: [SAMPLE_SVG],
+              detailImages: [],
+              props: {
+                品牌: '回力',
+                '100378335648': {
+                  尺码: '39',
+                  颜色: '黑色【简约款】',
+                },
+                '100378335649': {
+                  尺码: '40',
+                  颜色: '米白色',
+                },
+                鞋面材质: ['织物', '合成革'],
+                脏字段: '[object Object]',
+              },
+              directions: [],
+              collectStatus: 'success',
+              collectSource: 'mock-wanbang',
+              collectError: '',
+              collectedAt: 1732944000000,
+              orgId: 0,
+              orgName: '',
+              creatorId: 1,
+              creatorName: '管理员',
+              createdAt: 1732943000000,
+              updatedAt: 1732944000000,
+              producedCount: 0,
+              approvedCount: 0,
+              excellentCount: 0,
+              pendingCount: 0,
+              rejectedCount: 0,
+              items: [],
+            },
+            prevId: 0,
+            nextId: 0,
+            position: 1,
+            total: 1,
+          },
+        },
+      });
+    }
+    if (p === '/api/jd/graphic/skus/3992/preview-prompt') {
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            status: 'SKIPPED',
+            skipped: true,
+            skipReason: '当前商品缺少匹配实景空镜（已拦截盲目生图）',
+            productMode: 'wearable',
+            body_zone: 'footwear',
+          },
+        },
+      });
+    }
+    return route.fulfill({ json: { success: true, data: {} } });
+  });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/manage/jd/graphic/detail?id=3992');
+
+  await expect(page.getByTestId('left-split-column')).toBeVisible();
+  await expect(page.getByText('页面出现错误')).toHaveCount(0);
+  await expect(page.getByText('黑色【简约款】').first()).toBeVisible();
+  await expect(page.getByText('39', { exact: true })).toBeVisible();
+  await expect(page.getByText('织物 / 合成革')).toBeVisible();
+  await expect(page.getByText('[object Object]')).toHaveCount(0);
+  await expect(
+    page.getByText('已智能跳过：缺匹配场景/资产（已拦截盲目生图）').first(),
+  ).toBeVisible();
 
   expect(errors).toEqual([]);
 });

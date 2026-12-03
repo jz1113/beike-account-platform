@@ -17,11 +17,12 @@ import {
 import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useState } from 'react';
 import { novelApi } from '@/services/manage/novels';
-import type { PlatformPullConfig } from '@/services/manage/types';
+import type { ChapterItem, PlatformPullConfig } from '@/services/manage/types';
 import { generateMeituanSign } from '@/utils/meituanSign';
 import { MEITUAN_STANDARD_ENDPOINTS } from './platformMeta';
 
 const { Text } = Typography;
+const EMPTY_CHAPTERS: ChapterItem[] = [];
 
 export interface PullLiveDebugPanelProps {
   config: PlatformPullConfig;
@@ -76,7 +77,7 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
   const currentBook =
     books.find((b) => b.bookId === selectedBookId) || books[0];
 
-  const { data: bookChapters = [] } = useQuery({
+  const { data: bookChapters = EMPTY_CHAPTERS } = useQuery({
     queryKey: ['novel-chapters-for-pull-debug', currentBook?.bookId],
     queryFn: () => novelApi.listChapters(currentBook?.bookId || ''),
     enabled: Boolean(currentBook?.bookId),
@@ -206,7 +207,10 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
       {/* 第 1 段（全宽单栏）：顶部请求参数构造与触发条 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         title={
           <Space size={8}>
             <BugOutlined style={{ color: 'var(--ant-blue-7)' }} />
@@ -411,7 +415,9 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
                     align="stretch"
                     style={{
                       borderBottom:
-                        idx < arr.length - 1 ? '1px solid var(--ant-color-border-secondary)' : 'none',
+                        idx < arr.length - 1
+                          ? '1px solid var(--ant-color-border-secondary)'
+                          : 'none',
                     }}
                   >
                     <div
@@ -422,7 +428,8 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
                         padding: '8px 12px',
                         fontSize: 12.5,
                         color: 'var(--ant-color-text-secondary)',
-                        borderRight: '1px solid var(--ant-color-border-secondary)',
+                        borderRight:
+                          '1px solid var(--ant-color-border-secondary)',
                       }}
                     >
                       {row.label}
@@ -450,7 +457,10 @@ export const PullLiveDebugPanel: React.FC<PullLiveDebugPanelProps> = ({
       {/* 第 3 段（全宽单栏）：Go 服务端真实返回报文 */}
       <Card
         variant="outlined"
-        style={{ borderRadius: 12, borderColor: 'var(--ant-color-border-secondary)' }}
+        style={{
+          borderRadius: 12,
+          borderColor: 'var(--ant-color-border-secondary)',
+        }}
         title={
           liveResult ? (
             <Space>

@@ -709,7 +709,11 @@ export const BizDashboardView: React.FC<{
             ))}
           </Row>
 
-          <Flex justify="space-between" align="center" style={{ marginBottom: 10 }}>
+          <Flex
+            justify="space-between"
+            align="center"
+            style={{ marginBottom: 10 }}
+          >
             <Segmented<'daily' | 'abandoned'>
               size="small"
               value={skuRecordTab}
@@ -731,165 +735,165 @@ export const BizDashboardView: React.FC<{
             />
           ) : (
             <Table<JdSkuDailyStat>
-            rowKey="assignDate"
-            size="small"
-            bordered
-            loading={isLoading}
-            pagination={false}
-            dataSource={board?.skuDailyStats || []}
-            locale={{ emptyText: '暂无商品导表与采集统计数据' }}
-            columns={[
-              {
-                title: '导入日期',
-                dataIndex: 'assignDate',
-                width: 180,
-                render: (d: string, r) => (
-                  <Flex vertical gap={1}>
-                    <Text strong>{d}</Text>
-                    {r.sourceSheet && (
-                      <Text type="secondary" style={{ fontSize: 11.5 }}>
-                        {r.sourceSheet}
-                      </Text>
-                    )}
-                  </Flex>
-                ),
-              },
-              {
-                title: '当日导入数',
-                dataIndex: 'imported',
-                align: 'right',
-                render: (v: number) => (
-                  <Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>
-                    {v.toLocaleString()}
-                  </Text>
-                ),
-              },
-              {
-                title: '采集成功（可做）',
-                dataIndex: 'succeeded',
-                align: 'right',
-                render: (v: number) => (
-                  <Text
-                    strong
-                    style={{
-                      color: 'var(--ant-green-8)',
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    {v.toLocaleString()}
-                  </Text>
-                ),
-              },
-              {
-                title: '超10次放弃（已移出待采）',
-                dataIndex: 'failed',
-                align: 'right',
-                render: (v: number) =>
-                  v > 0 ? (
+              rowKey="assignDate"
+              size="small"
+              bordered
+              loading={isLoading}
+              pagination={false}
+              dataSource={board?.skuDailyStats || []}
+              locale={{ emptyText: '暂无商品导表与采集统计数据' }}
+              columns={[
+                {
+                  title: '导入日期',
+                  dataIndex: 'assignDate',
+                  width: 180,
+                  render: (d: string, r) => (
+                    <Flex vertical gap={1}>
+                      <Text strong>{d}</Text>
+                      {r.sourceSheet && (
+                        <Text type="secondary" style={{ fontSize: 11.5 }}>
+                          {r.sourceSheet}
+                        </Text>
+                      )}
+                    </Flex>
+                  ),
+                },
+                {
+                  title: '当日导入数',
+                  dataIndex: 'imported',
+                  align: 'right',
+                  render: (v: number) => (
+                    <Text strong style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {v.toLocaleString()}
+                    </Text>
+                  ),
+                },
+                {
+                  title: '采集成功（可做）',
+                  dataIndex: 'succeeded',
+                  align: 'right',
+                  render: (v: number) => (
                     <Text
-                      type="danger"
                       strong
-                      style={{ fontVariantNumeric: 'tabular-nums' }}
+                      style={{
+                        color: 'var(--ant-green-8)',
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
                     >
                       {v.toLocaleString()}
                     </Text>
-                  ) : (
-                    <Text type="secondary">0</Text>
                   ),
-              },
-              {
-                title: '待采集',
-                dataIndex: 'pending',
-                align: 'right',
-                render: (v: number) => (
-                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>
-                    {v.toLocaleString()}
-                  </span>
-                ),
-              },
-              {
-                title: '已采成功率',
-                key: 'successRate',
-                width: 135,
-                render: (_: unknown, r) => {
-                  const finished = r.succeeded + r.failed;
-                  if (finished <= 0) {
-                    return <Text type="secondary">待采集</Text>;
-                  }
-                  return (
-                    <CellDataBar
-                      value={r.succeeded}
-                      total={finished}
-                      color="var(--ant-green-8)"
-                    />
-                  );
                 },
-              },
-              {
-                title: '操作',
-                width: 120,
-                align: 'center',
-                render: (_, r) => (
-                  <Button
-                    type="link"
-                    size="small"
-                    disabled={r.assignDate === '未指定日期'}
-                    onClick={() =>
-                      history.push(
-                        `/jd/graphic?startDate=${encodeURIComponent(r.assignDate)}&endDate=${encodeURIComponent(r.assignDate)}`,
-                      )
+                {
+                  title: '超10次放弃（已移出待采）',
+                  dataIndex: 'failed',
+                  align: 'right',
+                  render: (v: number) =>
+                    v > 0 ? (
+                      <Text
+                        type="danger"
+                        strong
+                        style={{ fontVariantNumeric: 'tabular-nums' }}
+                      >
+                        {v.toLocaleString()}
+                      </Text>
+                    ) : (
+                      <Text type="secondary">0</Text>
+                    ),
+                },
+                {
+                  title: '待采集',
+                  dataIndex: 'pending',
+                  align: 'right',
+                  render: (v: number) => (
+                    <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+                      {v.toLocaleString()}
+                    </span>
+                  ),
+                },
+                {
+                  title: '已采成功率',
+                  key: 'successRate',
+                  width: 135,
+                  render: (_: unknown, r) => {
+                    const finished = r.succeeded + r.failed;
+                    if (finished <= 0) {
+                      return <Text type="secondary">待采集</Text>;
                     }
-                  >
-                    查看当日商品
-                  </Button>
-                ),
-              },
-            ]}
-            summary={(pageData) => {
-              if (pageData.length === 0) return null;
-              const sumImp = pageData.reduce((a, b) => a + b.imported, 0);
-              const sumSucc = pageData.reduce((a, b) => a + b.succeeded, 0);
-              const sumFail = pageData.reduce((a, b) => a + b.failed, 0);
-              const sumPend = pageData.reduce((a, b) => a + b.pending, 0);
-              const finished = sumSucc + sumFail;
-              return (
-                <Table.Summary fixed>
-                  <Table.Summary.Row
-                    style={{
-                      backgroundColor: 'var(--ant-color-fill-tertiary)',
-                      fontWeight: 700,
-                    }}
-                  >
-                    <Table.Summary.Cell index={0}>
-                      合计（{pageData.length} 天）
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={1} align="right">
-                      {sumImp.toLocaleString()}
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={2} align="right">
-                      <span style={{ color: 'var(--ant-green-8)' }}>
-                        {sumSucc.toLocaleString()}
-                      </span>
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={3} align="right">
-                      <span style={{ color: 'var(--ant-red-7)' }}>
-                        {sumFail.toLocaleString()}
-                      </span>
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={4} align="right">
-                      {sumPend.toLocaleString()}
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={5}>
-                      {finished > 0
-                        ? `${pct(sumSucc, finished).toFixed(1)}%`
-                        : '-'}
-                    </Table.Summary.Cell>
-                    <Table.Summary.Cell index={6} />
-                  </Table.Summary.Row>
-                </Table.Summary>
-              );
-            }}
-          />
+                    return (
+                      <CellDataBar
+                        value={r.succeeded}
+                        total={finished}
+                        color="var(--ant-green-8)"
+                      />
+                    );
+                  },
+                },
+                {
+                  title: '操作',
+                  width: 120,
+                  align: 'center',
+                  render: (_, r) => (
+                    <Button
+                      type="link"
+                      size="small"
+                      disabled={r.assignDate === '未指定日期'}
+                      onClick={() =>
+                        history.push(
+                          `/jd/graphic?startDate=${encodeURIComponent(r.assignDate)}&endDate=${encodeURIComponent(r.assignDate)}`,
+                        )
+                      }
+                    >
+                      查看当日商品
+                    </Button>
+                  ),
+                },
+              ]}
+              summary={(pageData) => {
+                if (pageData.length === 0) return null;
+                const sumImp = pageData.reduce((a, b) => a + b.imported, 0);
+                const sumSucc = pageData.reduce((a, b) => a + b.succeeded, 0);
+                const sumFail = pageData.reduce((a, b) => a + b.failed, 0);
+                const sumPend = pageData.reduce((a, b) => a + b.pending, 0);
+                const finished = sumSucc + sumFail;
+                return (
+                  <Table.Summary fixed>
+                    <Table.Summary.Row
+                      style={{
+                        backgroundColor: 'var(--ant-color-fill-tertiary)',
+                        fontWeight: 700,
+                      }}
+                    >
+                      <Table.Summary.Cell index={0}>
+                        合计（{pageData.length} 天）
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={1} align="right">
+                        {sumImp.toLocaleString()}
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={2} align="right">
+                        <span style={{ color: 'var(--ant-green-8)' }}>
+                          {sumSucc.toLocaleString()}
+                        </span>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={3} align="right">
+                        <span style={{ color: 'var(--ant-red-7)' }}>
+                          {sumFail.toLocaleString()}
+                        </span>
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={4} align="right">
+                        {sumPend.toLocaleString()}
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={5}>
+                        {finished > 0
+                          ? `${pct(sumSucc, finished).toFixed(1)}%`
+                          : '-'}
+                      </Table.Summary.Cell>
+                      <Table.Summary.Cell index={6} />
+                    </Table.Summary.Row>
+                  </Table.Summary>
+                );
+              }}
+            />
           )}
         </Card>
       )}

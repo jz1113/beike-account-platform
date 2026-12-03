@@ -160,7 +160,8 @@ CREATE TABLE IF NOT EXISTS quark_settings (
 	min_followers_douyin BIGINT NOT NULL DEFAULT 0,
 	min_followers_xiaohongshu BIGINT NOT NULL DEFAULT 0,
 	min_followers_bilibili BIGINT NOT NULL DEFAULT 0,
-	min_works BIGINT NOT NULL DEFAULT 50
+	min_works BIGINT NOT NULL DEFAULT 50,
+	reject_reasons_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS quark_import_templates (
@@ -420,6 +421,7 @@ CREATE TABLE IF NOT EXISTS quark_high_value (
 	homepage TEXT NOT NULL,
 	url_key TEXT NOT NULL,
 	external_id TEXT NOT NULL DEFAULT '',
+	account_level TEXT NOT NULL DEFAULT '',
 	assigned_org_id BIGINT NOT NULL DEFAULT 0,
 	assigned_supplier TEXT NOT NULL DEFAULT '',
 	assigned_at BIGINT NOT NULL DEFAULT 0,
@@ -875,6 +877,27 @@ CREATE TABLE IF NOT EXISTS delivery_idempotency (
 	created_at BIGINT NOT NULL DEFAULT 0,
 	PRIMARY KEY (user_id, idempotency_key)
 );
+
+CREATE TABLE IF NOT EXISTS jd_visual_assets (
+	id BIGSERIAL PRIMARY KEY,
+	asset_uid TEXT NOT NULL UNIQUE,
+	asset_kind TEXT NOT NULL,
+	slot TEXT NOT NULL DEFAULT '',
+	cat_l3 TEXT NOT NULL DEFAULT '',
+	product_mode TEXT NOT NULL DEFAULT 'wearable',
+	gender TEXT NOT NULL DEFAULT '',
+	has_back_pose BIGINT NOT NULL DEFAULT 0,
+	prompt_text TEXT NOT NULL DEFAULT '',
+	meta_json TEXT NOT NULL DEFAULT '{}',
+	file_path TEXT NOT NULL DEFAULT '',
+	file_url TEXT NOT NULL DEFAULT '',
+	source_batch TEXT NOT NULL DEFAULT '',
+	enabled BIGINT NOT NULL DEFAULT 1,
+	created_at BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_kind_cat ON jd_visual_assets(asset_kind, cat_l3, enabled);
+CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_slot_mode ON jd_visual_assets(slot, product_mode, enabled);
 CREATE INDEX IF NOT EXISTS idx_qacc_created ON quark_accounts(created_at);
 CREATE INDEX IF NOT EXISTS idx_qrev_created ON quark_account_reviews(created_at);
 CREATE INDEX IF NOT EXISTS idx_qexp_created ON quark_exports(created_at);
@@ -933,6 +956,8 @@ func (s *Store) migratePostgres() error {
 	s.addColumnIfMissing("biz_project_registry", "ai_updated_at BIGINT NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("users", "yuntu_enabled BIGINT NOT NULL DEFAULT -1")
 	s.addColumnIfMissing("users", "ai_quota_micros BIGINT NOT NULL DEFAULT -1")
+	s.addColumnIfMissing("quark_high_value", "account_level TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("quark_settings", "reject_reasons_json TEXT NOT NULL DEFAULT ''")
 	s.migrateUserDeptsIfNeeded()
 	s.migrateLegacyDedupAndDatesIfNeeded()
 	s.migrateAiCenterScopesIfNeeded()
@@ -948,7 +973,7 @@ func (s *Store) syncPostgresSerials() {
 		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
 		"quark_batches", "center_skills", "center_materials", "tech_api_keys",
 		"jd_contents", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
-		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders",
+		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets",
 	}
 	for _, tbl := range tables {
 		_, _ = s.db.Exec(`SELECT setval(pg_get_serial_sequence('` + tbl + `', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM ` + tbl + `), 1), true)`)

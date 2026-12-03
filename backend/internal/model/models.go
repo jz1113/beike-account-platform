@@ -601,6 +601,33 @@ type QuarkReviewFilterOptions struct {
 	} `json:"dates"`
 }
 
+type QuarkReviewReasonCount struct {
+	Reason string `json:"reason"`
+	Count  int    `json:"count"`
+}
+
+type QuarkReviewDailyOrgStat struct {
+	OrgID        int64                    `json:"orgId"`
+	OrgName      string                   `json:"orgName"`
+	Approved     int                      `json:"approved"`
+	Rejected     int                      `json:"rejected"`
+	Total        int                      `json:"total"`
+	RejectRate   float64                  `json:"rejectRate"`
+	RejectShare  float64                  `json:"rejectShare"`
+	ApproveShare float64                  `json:"approveShare"`
+	TopReasons   []QuarkReviewReasonCount `json:"topReasons"`
+}
+
+type QuarkReviewDailyStats struct {
+	Date           string                    `json:"date"`
+	ApprovedCount  int                       `json:"approvedCount"`
+	RejectedCount  int                       `json:"rejectedCount"`
+	ReviewedCount  int                       `json:"reviewedCount"`
+	TopRejectedOrg *QuarkReviewDailyOrgStat  `json:"topRejectedOrg"`
+	TopApprovedOrg *QuarkReviewDailyOrgStat  `json:"topApprovedOrg"`
+	Orgs           []QuarkReviewDailyOrgStat `json:"orgs"`
+}
+
 type QuarkSourceRow struct {
 	ID        int64    `json:"id"`
 	BatchID   int64    `json:"batchId"`
@@ -909,6 +936,7 @@ type QuarkHighValueItem struct {
 	Homepage         string `json:"homepage"`
 	URLKey           string `json:"urlKey"`
 	ExternalID       string `json:"externalId"`
+	AccountLevel     string `json:"accountLevel"`
 	AssignedOrgID    int64  `json:"assignedOrgId"`
 	AssignedSupplier string `json:"assignedSupplier"`
 	AssignedAt       int64  `json:"assignedAt"`
@@ -1327,6 +1355,7 @@ type AiProviderSite struct {
 	Name            string            `json:"name"`
 	BaseURL         string            `json:"baseUrl"`
 	APIKey          string            `json:"apiKey,omitempty"`
+	ClearAPIKey     bool              `json:"clearApiKey,omitempty"`
 	APIKeyMasked    string            `json:"apiKeyMasked"`
 	HasAPIKey       bool              `json:"hasApiKey"`
 	ProtocolMode    string            `json:"protocolMode"` // auto | openai_relay | volc_ark | dashscope | sandai_cn | minimax_cn | anthropic | gemini
@@ -1931,4 +1960,152 @@ type DeliveryIdempotencyRecord struct {
 	TargetProject  string `json:"targetProject"`
 	ResultJSON     string `json:"resultJson"`
 	CreatedAt      int64  `json:"createdAt"`
+}
+
+// ==================== 10. 京东图文实拍线稿与空镜视觉资产库 ====================
+
+const (
+	JdVisualAssetKindPoseSingle   = "pose_single"
+	JdVisualAssetKindEnvSheet     = "env_sheet"
+	JdVisualAssetKindColorHarmony = "color_harmony"
+	JdVisualAssetKindPersonaCard  = "persona_card"
+	JdVisualAssetKindCameraCard   = "camera_card"
+	JdVisualAssetKindLightingRule = "lighting_rule"
+)
+
+// JdVisualAssetItem 描述系统托管的京东图文实拍视觉资产（单人动作线稿、纯净空镜、配色矩阵、人设卡、机位与光影规则）。
+type JdVisualAssetItem struct {
+	ID           int64  `json:"id"`
+	AssetUID     string `json:"assetUid"`
+	AssetKind    string `json:"assetKind"`              // pose_single | env_sheet | color_harmony | persona_card | camera_card | lighting_rule
+	Title        string `json:"title,omitempty"`        // 中文规范标题（自 MetaJSON 同步提取）
+	Slot         string `json:"slot"`                   // FULL_BODY | HALF_BODY | DYNAMIC_SEATED | DETAIL_POV | ENV_CLEAN 等
+	BodyZone     string `json:"bodyZone,omitempty"`     // headwear | handwear | upper_body | lower_body | footwear | object
+	ShotScale    string `json:"shotScale,omitempty"`    // HEAD_CLOSEUP | CHEST_HALF | THREE_QUARTER | FULL_BODY 等
+	AgeGroup     string `json:"ageGroup,omitempty"`     // young_adult | middle_aged | youth | all
+	SceneGroupID string `json:"sceneGroupId,omitempty"` // 所属实景空镜场景组 ID（env_sheet）
+	ViewIndex    int    `json:"viewIndex,omitempty"`    // 多视角空镜序号 1/2/3（env_sheet）
+	LightingTag  string `json:"lightingTag,omitempty"`  // 光影标签（env_sheet / lighting_rule）
+	EnvVariant   string `json:"envVariant,omitempty"`   // single | multi_angle（env_sheet）
+	PromptOnly   bool   `json:"promptOnly,omitempty"`   // true 表示仅作前端展示/纯文本注入，不传生图参考图
+	CatL3        string `json:"catL3"`                  // 三级类目名称
+	ProductMode  string `json:"productMode"`            // wearable | object
+	Gender       string `json:"gender"`                 // 男 | 女 | 通用
+	HasBackPose  bool   `json:"hasBackPose"`            // 是否含背面/背影视角
+	PromptText   string `json:"promptText"`             // action_prompt_cn 或 env_prompt_cn 等
+	MetaJSON     string `json:"metaJson"`               // 完整结构化元数据 JSON
+	FilePath     string `json:"filePath,omitempty"`     // 系统托管磁盘路径（内部使用）
+	FileURL      string `json:"fileUrl"`                // 受鉴权保护的静态资源 URL
+	SourceBatch  string `json:"sourceBatch"`            // 导入批次/来源目录标识
+	Enabled      bool   `json:"enabled"`                // 启用状态
+	CreatedAt    int64  `json:"createdAt"`
+	UpdatedAt    int64  `json:"updatedAt"`
+}
+
+// JdVisualAssetFilter 定义视觉资产列表筛选参数。
+type JdVisualAssetFilter struct {
+	Kind        string
+	CatL3       string
+	Slot        string
+	ShotScale   string
+	BodyZone    string
+	Gender      string
+	AgeGroup    string
+	EnvVariant  string
+	SceneType   string
+	ColorBucket string
+	LightingTag string
+	FocalLength string
+	HasBackPose *bool
+	ProductMode string
+	Enabled     *bool
+	Keyword     string
+}
+
+// JdVisualAssetStats 定义视觉资产库聚合统计摘要。
+type JdVisualAssetStats struct {
+	Total               int      `json:"total"`
+	EnabledCount        int      `json:"enabledCount"`
+	PoseCount           int      `json:"poseCount"`
+	EnvCount            int      `json:"envCount"`
+	SceneGroupCount     int      `json:"sceneGroupCount"`
+	CardCount           int      `json:"cardCount"`
+	ColorCount          int      `json:"colorCount"`
+	PersonaCount        int      `json:"personaCount"`
+	CameraCount         int      `json:"cameraCount"`
+	LightingCount       int      `json:"lightingCount"`
+	Categories          []string `json:"categories"`
+	PoseCategories      []string `json:"poseCategories"`
+	EnvCategories       []string `json:"envCategories"`
+	SceneTypes          []string `json:"sceneTypes"`
+	EnvLightingTags     []string `json:"envLightingTags"`
+	RuleLightingTags    []string `json:"ruleLightingTags"`
+	ColorBuckets        []string `json:"colorBuckets"`
+	CameraFocalLengths  []string `json:"cameraFocalLengths"`
+	CameraHasBodyZones  bool     `json:"cameraHasBodyZones"`
+	CameraHasShotScales bool     `json:"cameraHasShotScales"`
+}
+
+// JdVisualAssetSnapshotPose 是 index_snapshot.json 中单条启用态动作线稿结构。
+type JdVisualAssetSnapshotPose struct {
+	AssetUID           string `json:"asset_uid"`
+	Title              string `json:"title,omitempty"`
+	Slot               string `json:"slot"`
+	BodyZone           string `json:"body_zone,omitempty"`
+	ShotScale          string `json:"shot_scale,omitempty"`
+	CatL3              string `json:"cat_l3"`
+	SuitableCategories any    `json:"suitable_categories,omitempty"`
+	SuitableTags       any    `json:"suitable_tags,omitempty"`
+	ProductMode        string `json:"product_mode"`
+	Gender             string `json:"gender"`
+	AgeGroup           string `json:"age_group,omitempty"`
+	HasBackPose        bool   `json:"has_back_pose"`
+	HeadDirection      string `json:"head_direction"`
+	HandGesture        string `json:"hand_gesture"`
+	PropGenericDesc    string `json:"prop_generic_desc"`
+	ExpressionCue      string `json:"expression_cue,omitempty"`
+	MicroActionCue     string `json:"micro_action_cue,omitempty"`
+	RequiresSeating    bool   `json:"requires_seating,omitempty"`
+	HasBakedBench      bool   `json:"has_baked_bench,omitempty"`
+	SceneTags          any    `json:"scene_tags,omitempty"`
+	ActionPromptCN     string `json:"action_prompt_cn"`
+	FilePath           string `json:"file_path"`
+	FileURL            string `json:"file_url"`
+}
+
+// JdVisualAssetSnapshotEnv 是 index_snapshot.json 中单条启用态空镜组图/纯净空镜结构。
+type JdVisualAssetSnapshotEnv struct {
+	AssetUID           string `json:"asset_uid"`
+	Title              string `json:"title,omitempty"`
+	Slot               string `json:"slot,omitempty"`
+	SceneGroupID       string `json:"scene_group_id,omitempty"`
+	ViewIndex          int    `json:"view_index,omitempty"`
+	LightingTag        string `json:"lighting_tag,omitempty"`
+	EnvVariant         string `json:"env_variant,omitempty"`
+	IsIndoor           *bool  `json:"is_indoor,omitempty"`
+	HasSeating         *bool  `json:"has_seating,omitempty"`
+	SceneTags          any    `json:"scene_tags,omitempty"`
+	BodyZone           string `json:"body_zone,omitempty"`
+	SuitableZones      any    `json:"suitable_zones,omitempty"`
+	SuitableCategories any    `json:"suitable_categories,omitempty"`
+	SuitableTags       any    `json:"suitable_tags,omitempty"`
+	SceneType          string `json:"scene_type,omitempty"`
+	CatL3              string `json:"cat_l3"`
+	ProductMode        string `json:"product_mode"`
+	Palettes           any    `json:"palettes"`
+	EnvPromptCN        string `json:"env_prompt_cn"`
+	FilePath           string `json:"file_path"`
+	FileURL            string `json:"file_url"`
+}
+
+// JdVisualAssetSnapshot 为供 prompt_orchestrator.py 与后端共同读取的系统实时快照文件结构。
+type JdVisualAssetSnapshot struct {
+	UpdatedAt           int64                       `json:"updated_at"`
+	Poses               []JdVisualAssetSnapshotPose `json:"poses"`
+	EnvSheets           []JdVisualAssetSnapshotEnv  `json:"env_sheets"`
+	ColorHarmonyMatrix  map[string]any              `json:"color_harmony_matrix"`
+	PersonaCards        []map[string]any            `json:"persona_cards"`
+	CameraRules         []map[string]any            `json:"camera_rules"`
+	LightingRules       []map[string]any            `json:"lighting_rules"`
+	CameraLightingCards []map[string]any            `json:"camera_lighting_cards"`
 }

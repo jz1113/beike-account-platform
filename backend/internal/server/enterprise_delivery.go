@@ -352,6 +352,7 @@ func (b *YuntuBridge) deliverToJD(u *model.User, target string, input yuntuembed
 		mimeType   string
 		size       int64
 		isVideo    bool
+		remoteURL  string
 	}
 	staged := make([]stagedJdFile, 0, len(input.MediaItems))
 	nowMs := time.Now().UnixMilli()
@@ -373,12 +374,17 @@ func (b *YuntuBridge) deliverToJD(u *model.User, target string, input yuntuembed
 		if mimeType == "" {
 			mimeType = mime.TypeByExtension(ext)
 		}
+		remoteURL, upErr := b.server.uploadJdAssetToObjectStore(context.Background(), fmt.Sprintf("delivery/%d", nowMs), storedName, mimeType, it.Data, "")
+		if upErr != nil {
+			return yuntuembed.ProjectDeliveryResult{}, upErr
+		}
 		staged = append(staged, stagedJdFile{
 			storedName: storedName,
 			origName:   origName,
 			mimeType:   mimeType,
 			size:       int64(len(it.Data)),
 			isVideo:    !isAllowedJdExt("graphic", ext),
+			remoteURL:  remoteURL,
 		})
 	}
 
@@ -436,7 +442,10 @@ func (b *YuntuBridge) deliverToJD(u *model.User, target string, input yuntuembed
 		savedURLs := make([]string, 0, len(staged))
 		coverURL := ""
 		for _, sf := range staged {
-			fileURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, sf.storedName)
+			fileURL := sf.remoteURL
+			if fileURL == "" {
+				fileURL = fmt.Sprintf("/api/jd/files/%d/%s", savedID, sf.storedName)
+			}
 			if coverURL == "" && !sf.isVideo {
 				coverURL = fileURL
 			}

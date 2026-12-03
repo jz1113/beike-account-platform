@@ -1,7 +1,7 @@
 import type { Page } from '@playwright/test';
 import { expect, test } from './management-fixture';
 
-const channelTypes = ['模型网关', '官方网关', '商品采集'] as const;
+const channelTypes = ['模型网关', '官方网关', '自部署', '商品采集'] as const;
 type ChannelType = (typeof channelTypes)[number];
 
 async function emptyChannelWorkspace(page: Page) {
@@ -34,7 +34,7 @@ test('四个渠道分栏共用一个工作区标签，刷新及前进后退恢�
     {
       label: '云端存储',
       view: 'storage',
-      content: page.getByRole('region', { name: '云端存储', exact: true }),
+      content: page.getByRole('region', { name: /^云端(?:对象)?存储$/ }),
     },
     {
       label: '算力账单',
@@ -114,7 +114,9 @@ async function filterByType(page: Page, name: ChannelType) {
   await options.filter({ hasText: name }).click();
 }
 
-test('三类渠道筛选与行标签一致，商品采集只显示万邦', async ({ page }) => {
+test('四类渠道筛选与行标签一致，自部署与商品采集各自独立归类', async ({
+  page,
+}) => {
   await page.route('**/api/tech/ai/sites', (route) =>
     route.fulfill({ json: { success: true, data: [] } }),
   );
@@ -146,7 +148,16 @@ test('三类渠道筛选与行标签一致，商品采集只显示万邦', async
       '火山方舟 Ark',
       'DeepSeek',
       'MiniMax',
+      'Anthropic',
+      'Google Gemini',
+      'xAI',
+      '快手可灵',
+      '生数 Vidu',
+      '智谱 AI',
+      '月之暗面 Kimi',
+      'Meta AI',
     ],
+    自部署: ['MiniMax-H3 自建推理'],
     商品采集: ['万邦电商（OneBound）'],
   };
 
@@ -162,7 +173,7 @@ test('三类渠道筛选与行标签一致，商品采集只显示万邦', async
   }
 });
 
-test('新增渠道移除两个官方预设，模型网关仍能按 Claude 和 Gemini 模型检索', async ({
+test('新增渠道包含全部在用模型官方预设，模型网关仍能按 Claude 和 Gemini 模型检索', async ({
   page,
 }) => {
   const models = ['claude-fable-5-2', 'gemini-4-hydrogen'];
@@ -198,15 +209,16 @@ test('新增渠道移除两个官方预设，模型网关仍能按 Claude 和 Ge
   await expect(
     dialog.getByText('选择供应商可填入接口地址和协议。'),
   ).toBeVisible();
-  for (const name of ['Anthropic', 'Google Gemini']) {
-    await expect(dialog.getByRole('button', { name, exact: true })).toHaveCount(
-      0,
+  for (const [name, expectedUrl] of [
+    ['Anthropic', 'https://api.anthropic.com'],
+    ['Google Gemini', 'https://generativelanguage.googleapis.com'],
+    ['OpenAI', 'https://api.openai.com'],
+  ] as const) {
+    await dialog.getByRole('button', { name, exact: true }).click();
+    await expect(dialog.getByLabel('接口地址 (Base URL)')).toHaveValue(
+      expectedUrl,
     );
   }
-  await dialog.getByRole('button', { name: 'OpenAI', exact: true }).click();
-  await expect(dialog.getByLabel('接口地址 (Base URL)')).toHaveValue(
-    'https://api.openai.com',
-  );
 });
 
 test('渠道列表去重并区分已配置和可接入，千问通过原生接口接入并绑定模型', async ({
@@ -400,4 +412,142 @@ test('Fal 直连保存后保留待验状态，只有明确确认的绑定才启�
     .click();
   await expect(row).toContainText('已启用');
   expect(writes).toBe(1);
+});
+
+test('已配置 AutoDL 自建推理渠道时，列表中不再重复展示本地 127.0.0.1:6006 预设', async ({
+  page,
+}) => {
+  const autodlSite = {
+    id: 8,
+    name: 'MiniMax-H3 自建推理',
+    baseUrl: 'https://u1315441.westd.seetacloud.com:8443',
+    protocolMode: 'minimax_h3',
+    enabled: true,
+    hasApiKey: false,
+    allowAnyModel: false,
+    supportedModels: ['minimax-h3-image'],
+    priority: 135,
+  };
+  await emptyChannelWorkspace(page);
+  await page.route('**/api/tech/ai/sites', (route) =>
+    route.fulfill({ json: { success: true, data: [autodlSite] } }),
+  );
+  await page.goto('/manage/ai/channels');
+  await filterByType(page, '自部署');
+  const h3Rows = page
+    .getByRole('row')
+    .filter({ has: page.getByText('MiniMax-H3 自建推理', { exact: true }) });
+  await expect(h3Rows).toHaveCount(1);
+  await expect(h3Rows).toContainText('seetacloud.com:8443');
+  await expect(page.getByText('http://127.0.0.1:6006')).toHaveCount(0);
+});
+
+test('模型与定价页默认收起全部厂商，支持按需展开并在切换页面后保持状态', async ({
+  page,
+}) => {
+  const models = [
+    {
+      id: 1,
+      modelId: 'gpt-6.2-sol',
+      displayName: 'GPT-6.2 Sol',
+      modality: 'multimodal',
+      vendor: 'openai',
+      scopeType: 'global',
+      projectKeys: [],
+      fixedResolution: '',
+      fixedQuality: '',
+      regionNote: '',
+      peEnabled: true,
+      aliases: [],
+      spec: {},
+      preferredSiteId: 0,
+      preferredSiteIds: [],
+      routeReady: true,
+      matchedSiteName: 'Comfly',
+      availableSites: [],
+      enabled: true,
+      sortOrder: 10,
+      updatedAt: 0,
+    },
+    {
+      id: 2,
+      modelId: 'deepseek-v4-pro',
+      displayName: 'DeepSeek V4 Pro',
+      modality: 'multimodal',
+      vendor: 'deepseek',
+      scopeType: 'global',
+      projectKeys: [],
+      fixedResolution: '',
+      fixedQuality: '',
+      regionNote: '',
+      peEnabled: true,
+      aliases: [],
+      spec: {},
+      preferredSiteId: 0,
+      preferredSiteIds: [],
+      routeReady: true,
+      matchedSiteName: 'Comfly',
+      availableSites: [],
+      enabled: true,
+      sortOrder: 20,
+      updatedAt: 0,
+    },
+  ];
+  await page.route('**/api/**', (route) => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/api/currentUser') return route.fallback();
+    if (path === '/api/tech/ai/sites')
+      return route.fulfill({ json: { success: true, data: [] } });
+    if (path === '/api/tech/ai/models')
+      return route.fulfill({ json: { success: true, data: models } });
+    if (path === '/api/admin/channels')
+      return route.fulfill({ json: { channels: [] } });
+    return route.fulfill({ json: { success: true, data: {} } });
+  });
+
+  await page.goto('/manage/ai/models');
+  const openaiToggle = page.getByRole('button', { name: /OpenAI/ });
+  const deepseekToggle = page.getByRole('button', { name: /DeepSeek/ });
+
+  // 默认全部收起，不自动展开所有厂商列表
+  await expect(openaiToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(deepseekToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('gpt-6.2-sol')).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: '展开全部厂商' }),
+  ).toBeVisible();
+
+  // 手动展开 OpenAI，DeepSeek 仍保持收起
+  await openaiToggle.click();
+  await expect(openaiToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(deepseekToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('gpt-6.2-sol')).toBeVisible();
+  await expect(page.getByText('deepseek-v4-pro')).toHaveCount(0);
+  await expect(
+    page.getByRole('button', { name: '收起已展开 (1)' }),
+  ).toBeVisible();
+
+  // 切换到渠道与密钥再切回模型与定价，保持之前展开的 OpenAI 状态
+  await page.goto('/manage/ai/channels');
+  await expect(page.getByRole('textbox', { name: '搜索渠道' })).toBeVisible();
+  await page.goto('/manage/ai/models');
+  await expect(openaiToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(deepseekToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByText('gpt-6.2-sol')).toBeVisible();
+
+  // 搜索时自动临时展开匹配厂商，清空搜索后恢复之前的手工折叠状态
+  const searchInput = page.getByPlaceholder('搜索模型 ID / 名称 / 别名');
+  await searchInput.fill('deepseek');
+  await expect(deepseekToggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(page.getByText('deepseek-v4-pro')).toBeVisible();
+  await searchInput.fill('');
+  await expect(deepseekToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(openaiToggle).toHaveAttribute('aria-expanded', 'true');
+
+  // 点击一键收起已展开厂商，刷新后仍保持全部收起
+  await page.getByRole('button', { name: '收起已展开 (1)' }).click();
+  await expect(openaiToggle).toHaveAttribute('aria-expanded', 'false');
+  await page.reload();
+  await expect(openaiToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(deepseekToggle).toHaveAttribute('aria-expanded', 'false');
 });

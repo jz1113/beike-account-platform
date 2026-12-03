@@ -498,13 +498,16 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			scopeType = "project"
 		}
 		if cu != nil {
-			opID := fmt.Sprintf("agent_media:%d:%d", cu.ID, time.Now().UnixNano())
-			if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), cu, opID, modality, "内部Agent媒体生成"); code != 0 {
+			if code, msg := s.checkActorAiQuotaAvailable(r.Context(), cu, modelID); code != 0 {
 				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: msg, Success: false, ElapsedMs: time.Since(start).Milliseconds()})
 				return msg
 			}
 		}
 		actor := s.actorNameForLog(r)
+		var ownerSubject string
+		if cu != nil && cu.ID > 0 {
+			ownerSubject = fmt.Sprintf("user:%d", cu.ID)
+		}
 		ip := extractClientIP(r)
 		if modality == "image" {
 			var imageResolution, imageSize, imageQuality string
@@ -520,19 +523,20 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 				imageQuality = strings.TrimSpace(activeProjectCfg.AiConfig.ImageQuality)
 			}
 			if strings.TrimSpace(modelID) == "" {
-				modelID = "gpt-image-2.6-sunburst"
+				modelID = "gpt-image-2"
 			}
 			task, tErr := aigateway.SubmitImageGeneration(r.Context(), s.store, aigateway.ImageInvokeRequest{
-				Model:       modelID,
-				Prompt:      prompt,
-				AspectRatio: aspectRatio,
-				Resolution:  imageResolution,
-				Size:        imageSize,
-				Quality:     imageQuality,
-				ScopeType:   scopeType,
-				ProjectKey:  projectKey,
-				CreatedBy:   actor,
-				ClientIP:    ip,
+				Model:        modelID,
+				Prompt:       prompt,
+				AspectRatio:  aspectRatio,
+				Resolution:   imageResolution,
+				Size:         imageSize,
+				Quality:      imageQuality,
+				ScopeType:    scopeType,
+				ProjectKey:   projectKey,
+				CreatedBy:    actor,
+				OwnerSubject: ownerSubject,
+				ClientIP:     ip,
 			})
 			if tErr != nil {
 				resp.ToolCalls = append(resp.ToolCalls, agentToolCallTrace{Tool: toolName, Input: prompt, Output: tErr.Error(), Success: false, ElapsedMs: time.Since(start).Milliseconds()})
@@ -578,6 +582,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			ScopeType:     scopeType,
 			ProjectKey:    projectKey,
 			CreatedBy:     actor,
+			OwnerSubject:  ownerSubject,
 			ClientIP:      ip,
 		})
 		if tErr != nil {
@@ -605,8 +610,7 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		if cu := getCurrentUser(r); cu != nil {
-			opID := fmt.Sprintf("agent_llm:%d:%d", cu.ID, time.Now().UnixNano())
-			if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), cu, opID, modelName, "内部Agent多轮推理"); code != 0 {
+			if code, msg := s.checkActorAiQuotaAvailable(r.Context(), cu, modelName); code != 0 {
 				writeErr(w, code, msg)
 				return
 			}
@@ -804,7 +808,17 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 		maxAgentMediaToolCalls  = 2
 		maxAgentScriptToolCalls = 3
 	)
+	agentActor := s.actorNameForLog(r)
+	var agentOwnerSubj string
+	if cu := getCurrentUser(r); cu != nil && cu.ID > 0 {
+		agentOwnerSubj = fmt.Sprintf("user:%d", cu.ID)
+	}
+	agentScopeType := "global"
+	if projectKey != "" && projectKey != "global" {
+		agentScopeType = "project"
+	}
 	for round := 0; round < 6; round++ {
+		roundStart := time.Now()
 		reqBody, _ := json.Marshal(map[string]any{
 			"model":       modelName,
 			"messages":    messages,
@@ -848,6 +862,25 @@ func (s *Server) handleRunInternalAgent(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		msg := parsed.Choices[0].Message
+		_ = s.store.SaveAiTask(model.AiTask{
+			TaskID:       aigateway.NewTaskID("ai_agent"),
+			Modality:     "multimodal",
+			ScopeType:    agentScopeType,
+			ProjectKey:   projectKey,
+			ModelID:      modelName,
+			WireModel:    modelName,
+			SiteBaseURL:  endpoint,
+			SubmitURL:    "/api/agent/run",
+			Status:       "SUCCEEDED",
+			Progress:     "100%",
+			RawPrompt:    req.Prompt,
+			RequestJSON:  fmt.Sprintf(`{"model":%q,"round":%d}`, modelName, round+1),
+			ResultText:   msg.Content,
+			RawResponse:  string(rawResp),
+			DurationMs:   time.Since(roundStart).Milliseconds(),
+			CreatedBy:    agentActor,
+			OwnerSubject: agentOwnerSubj,
+		})
 		if len(msg.ToolCalls) == 0 {
 			finalAnswer = msg.Content
 			break

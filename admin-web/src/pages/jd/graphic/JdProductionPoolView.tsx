@@ -3,6 +3,7 @@ import {
   CheckCircleOutlined,
   CopyOutlined,
   DownloadOutlined,
+  LayoutOutlined,
   LinkOutlined,
   LoadingOutlined,
   PictureOutlined,
@@ -58,18 +59,23 @@ import {
   JdMultiviewJobBanner,
 } from './JdBatchMultiviewModal';
 import { partitionCollectedImages } from './JdGraphicSplitView';
-import { JD_IMAGE_FALLBACK_DATA_URI, JdThumb } from './JdSafeImage';
+import {
+  buildJdThumbImageUrl,
+  JD_IMAGE_FALLBACK_DATA_URI,
+  JdThumb,
+  preloadJdSkuImages,
+} from './JdSafeImage';
+import { JdVisualAssetLibraryDrawer } from './JdVisualAssetLibraryDrawer';
+import {
+  computeJdProductionTrackCounts,
+  filterJdProductionItemsByTrack,
+  type ProductionTrackKey,
+  resolveJdProductionBarColor,
+  resolveJdProductionCardStatusMeta,
+} from './jdProductionPoolTrack';
 
 const { Text } = Typography;
 const { RangePicker } = DatePicker;
-
-type ProductionTrackKey =
-  | 'all'
-  | 'unproduced'
-  | 'producing'
-  | 'pending_audit'
-  | 'fulfilled'
-  | 'rejected';
 
 type SoftTone = 'neutral' | 'red' | 'green' | 'gold' | 'blue';
 
@@ -221,6 +227,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [autoModalOpen, setAutoModalOpen] = useState(false);
   const [multiviewModalOpen, setMultiviewModalOpen] = useState(false);
+  const [assetLibOpen, setAssetLibOpen] = useState(false);
   const prevFilterDoneRef = useRef<number>(0);
   const prevFilterRunningRef = useRef<boolean>(false);
   const prevMultiviewDoneRef = useRef<number>(0);
@@ -343,54 +350,40 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
   const allReadyItems = poolData?.items || [];
   const summary = poolData?.summary;
 
-  const trackCounts = useMemo(() => {
-    const counts = {
-      all: allReadyItems.length,
-      unproduced: 0,
-      producing: 0,
-      pending_audit: 0,
-      fulfilled: 0,
-      rejected: 0,
-    };
-    for (const r of allReadyItems) {
-      if (r.producedCount === 0) counts.unproduced += 1;
-      if (r.producedCount > 0 && r.producedCount < r.maxCount) {
-        counts.producing += 1;
-      }
-      if (r.pendingCount > 0) counts.pending_audit += 1;
-      if (r.producedCount >= r.maxCount && r.rejectedCount === 0) {
-        counts.fulfilled += 1;
-      }
-      if (r.rejectedCount > 0) counts.rejected += 1;
-    }
-    return counts;
-  }, [allReadyItems]);
+  const trackCounts = useMemo(
+    () => computeJdProductionTrackCounts(allReadyItems),
+    [allReadyItems],
+  );
 
-  const filteredItems = useMemo(() => {
-    switch (track) {
-      case 'unproduced':
-        return allReadyItems.filter((r) => r.producedCount === 0);
-      case 'producing':
-        return allReadyItems.filter(
-          (r) => r.producedCount > 0 && r.producedCount < r.maxCount,
-        );
-      case 'pending_audit':
-        return allReadyItems.filter((r) => r.pendingCount > 0);
-      case 'fulfilled':
-        return allReadyItems.filter(
-          (r) => r.producedCount >= r.maxCount && r.rejectedCount === 0,
-        );
-      case 'rejected':
-        return allReadyItems.filter((r) => r.rejectedCount > 0);
-      default:
-        return allReadyItems;
-    }
-  }, [allReadyItems, track]);
+  const filteredItems = useMemo(
+    () => filterJdProductionItemsByTrack(allReadyItems, track),
+    [allReadyItems, track],
+  );
 
   const pagedCardSkus = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
     return filteredItems.slice(start, start + pageSize);
   }, [filteredItems, currentPage, pageSize]);
+
+  useEffect(() => {
+    if (pagedCardSkus.length === 0) return;
+    const scheduleIdle =
+      typeof window !== 'undefined' &&
+      typeof window.requestIdleCallback === 'function'
+        ? (cb: () => void) => window.requestIdleCallback(cb, { timeout: 600 })
+        : (cb: () => void) => window.setTimeout(cb, 150);
+    const cancelIdle =
+      typeof window !== 'undefined' &&
+      typeof window.cancelIdleCallback === 'function'
+        ? (id: number) => window.cancelIdleCallback(id)
+        : (id: number) => window.clearTimeout(id);
+    const id = scheduleIdle(() => {
+      for (const item of pagedCardSkus.slice(0, 12)) {
+        preloadJdSkuImages(item, { priority: 'low' });
+      }
+    });
+    return () => cancelIdle(id);
+  }, [pagedCardSkus]);
 
   // 基于当前制作池中已采商品动态聚合筛选选项与数量，排序从高到低
   const filterMeta = useMemo(() => {
@@ -494,7 +487,11 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     }
   };
 
-  const goToDetail = (skuPoolId: number) => {
+  const goToDetail = (skuPoolId: number, item?: JdSkuPoolItem) => {
+    const targetItem = item || filteredItems.find((it) => it.id === skuPoolId);
+    if (targetItem) {
+      preloadJdSkuImages(targetItem, { includeFull: true, priority: 'high' });
+    }
     const qs = new URLSearchParams({
       id: String(skuPoolId),
       from: 'production',
@@ -618,6 +615,13 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
           />
 
           <Space wrap size={8}>
+            <Button
+              icon={<LayoutOutlined />}
+              style={{ height: 36, borderRadius: 9 }}
+              onClick={() => setAssetLibOpen(true)}
+            >
+              多模态资产库
+            </Button>
             <Button
               icon={<PictureOutlined />}
               style={{ height: 36, borderRadius: 9 }}
@@ -882,6 +886,10 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
             loading={isLoading}
             dataSource={filteredItems}
             scroll={{ x: 1180 }}
+            onRow={(record) => ({
+              onMouseEnter: () =>
+                preloadJdSkuImages(record, { priority: 'high' }),
+            })}
             rowSelection={{
               selectedRowKeys,
               onChange: setSelectedRowKeys,
@@ -911,7 +919,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                   return (
                     <Flex gap={10} align="center">
                       <JdThumb
-                        src={buildJdImageUrl(r.coverUrl)}
+                        src={buildJdThumbImageUrl(r.coverUrl)}
                         width={36}
                         height={36}
                         borderRadius={6}
@@ -1143,10 +1151,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                         style={{
                           width: `${Math.min(100, Math.round((r.producedCount / Math.max(1, r.maxCount)) * 100))}%`,
                           height: '100%',
-                          background:
-                            r.producedCount >= r.maxCount
-                              ? '#16a34a'
-                              : '#2563eb',
+                          background: resolveJdProductionBarColor(r),
                         }}
                       />
                     </div>
@@ -1245,11 +1250,12 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                 variant="outlined"
                 style={{ borderRadius: 12, height: '100%' }}
                 styles={{ body: { padding: 14 } }}
-                onClick={() => goToDetail(r.id)}
+                onMouseEnter={() => preloadJdSkuImages(r, { priority: 'high' })}
+                onClick={() => goToDetail(r.id, r)}
               >
                 <Flex gap={10} align="flex-start">
                   <JdThumb
-                    src={buildJdImageUrl(r.coverUrl)}
+                    src={buildJdThumbImageUrl(r.coverUrl)}
                     width={56}
                     height={56}
                     borderRadius={8}
@@ -1277,26 +1283,14 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                       align="center"
                       style={{ marginTop: 8 }}
                     >
-                      <Tag
-                        style={softToneStyle(
-                          r.rejectedCount > 0
-                            ? 'red'
-                            : r.pendingCount > 0
-                              ? 'gold'
-                              : r.producedCount >= r.maxCount
-                                ? 'green'
-                                : 'neutral',
-                          token,
-                        )}
-                      >
-                        {r.producedCount === 0
-                          ? '待自动化制作'
-                          : r.pendingCount > 0
-                            ? `待审 ${r.pendingCount}`
-                            : r.producedCount >= r.maxCount
-                              ? '已达标'
-                              : '制作中'}
-                      </Tag>
+                      {(() => {
+                        const statusMeta = resolveJdProductionCardStatusMeta(r);
+                        return (
+                          <Tag style={softToneStyle(statusMeta.tone, token)}>
+                            {statusMeta.label}
+                          </Tag>
+                        );
+                      })()}
                       <Text strong style={{ fontSize: 12 }}>
                         {r.producedCount}/{r.maxCount} 条
                       </Text>
@@ -1507,6 +1501,11 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
         job={multiviewJob}
         onStarted={() => void refetchMultiviewJob()}
         onStop={() => void handleStopMultiviewJob()}
+      />
+
+      <JdVisualAssetLibraryDrawer
+        open={assetLibOpen}
+        onClose={() => setAssetLibOpen(false)}
       />
     </Flex>
   );

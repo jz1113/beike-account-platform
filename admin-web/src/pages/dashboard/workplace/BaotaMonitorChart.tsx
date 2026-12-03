@@ -176,7 +176,11 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
                 y1={y}
                 x2={width - padR}
                 y2={y}
-                stroke={r === 0 ? 'var(--ant-color-border)' : 'var(--ant-color-border-secondary)'}
+                stroke={
+                  r === 0
+                    ? 'var(--ant-color-border)'
+                    : 'var(--ant-color-border-secondary)'
+                }
                 strokeDasharray={r === 0 ? undefined : '4 3'}
                 strokeWidth={1}
               />
@@ -280,7 +284,12 @@ export const BaotaMonitorChart: React.FC<BaotaMonitorChartProps> = ({
             boxShadow: 'var(--ant-box-shadow-secondary)',
           }}
         >
-          <div style={{ color: 'var(--ant-color-text-secondary)', marginBottom: 2 }}>
+          <div
+            style={{
+              color: 'var(--ant-color-text-secondary)',
+              marginBottom: 2,
+            }}
+          >
             采样 {activePoint.time}
           </div>
           <div>

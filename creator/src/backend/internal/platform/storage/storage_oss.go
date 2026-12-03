@@ -83,8 +83,14 @@ func (store defaultObjectStore) deleteOSS(ctx context.Context, config ObjectConf
 	return err
 }
 
-// ReferenceObjectURL grants the model temporary read access to private OSS objects.
+// ReferenceObjectURL grants the model temporary read access to private OSS/TOS objects.
 func ReferenceObjectURL(ctx context.Context, config ObjectConfig, key string) (string, error) {
+	if config.Provider == "tos" {
+		if strings.TrimSpace(config.PublicDomain) != "" {
+			return PermanentObjectURL(config, key), nil
+		}
+		return presignTOSGetURL(ctx, config, key)
+	}
 	if config.Provider != "oss" {
 		return PermanentObjectURL(config, key), nil
 	}

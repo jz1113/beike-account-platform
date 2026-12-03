@@ -202,19 +202,32 @@ func ConsumeEnterpriseQuota(ctx context.Context, db *sql.DB, userID, keyID strin
 		}
 		return fmt.Errorf("当前 AI 可用额度不足（剩余 %.2f 积分），请联系业务主管或平台超管补充额度", float64(max(0, available))/1_000_000.0)
 	}
+	cleanModel := strings.TrimSpace(modelID)
+	if cleanModel == "" {
+		cleanModel = "enterprise-api"
+	}
+	_, _ = tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO "RelayLog" (
+			"id", "userId", "keyId", "model", "modality", "channelId", "endpoint", "clientIp",
+			"promptTokens", "completionTokens", "units", "usageJson",
+			"rawUpstreamCost", "rawCurrency", "costSource",
+			"pointsMicros", "revenueCnyMicros", "costCnyMicros", "status", "errorMessage", "latencyMs", "createdAt"
+		) VALUES (?, ?, ?, ?, 'multimodal', '', ?, '', 0, 0, 1, '{}', 0, 'CNY', 'calculated_by_usage', ?, 0, 0, 'success', '', 0, ?)
+	`, "log_ent_"+opID, userID, keyID, cleanModel, cleanModel, amountMicros, ts)
 	return tx.Commit()
 }
 
 // SharedChannelRow 描述从企业网关同步进云图 RelayChannel 的渠道记录
 type SharedChannelRow struct {
-	ID       string
-	Name     string
-	Protocol string
-	BaseURL  string
-	KeysRef  string
-	Priority int
-	Enabled  bool
-	Bindings []SharedBindingRow
+	ID              string
+	Name            string
+	Protocol        string
+	BillingCurrency string
+	BaseURL         string
+	KeysRef         string
+	Priority        int
+	Enabled         bool
+	Bindings        []SharedBindingRow
 }
 
 // SharedBindingRow 描述从企业网关同步进云图 ChannelModelBinding 的模型绑定
@@ -248,9 +261,6 @@ func UpsertEnterpriseChannels(ctx context.Context, db *sql.DB, channels []Shared
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	if _, err := tx.ExecContext(ctx, `UPDATE "RelayChannel" SET "status" = 'disabled', "updatedAt" = ? WHERE "id" GLOB 'ent_site_*'`, ts); err != nil {
-		return err
-	}
 	channelIDs := make([]string, 0, len(channels))
 	for _, ch := range channels {
 		channelIDs = append(channelIDs, ch.ID)
@@ -265,26 +275,37 @@ func UpsertEnterpriseChannels(ctx context.Context, db *sql.DB, channels []Shared
 	`, string(idsJSON)); err != nil {
 		return err
 	}
+	if _, err := tx.ExecContext(ctx, `
+		DELETE FROM "RelayChannel"
+		WHERE "id" GLOB 'ent_site_*' AND "id" NOT IN (SELECT value FROM json_each(?))
+	`, string(idsJSON)); err != nil {
+		return err
+	}
 
 	for _, ch := range channels {
 		status := "disabled"
 		if ch.Enabled {
 			status = "enabled"
 		}
+		billingCurrency := strings.ToUpper(strings.TrimSpace(ch.BillingCurrency))
+		if billingCurrency != "USD" && billingCurrency != "QUOTA" {
+			billingCurrency = "CNY"
+		}
 		if _, err := tx.ExecContext(ctx, `
 			INSERT INTO "RelayChannel" (
 				"id", "name", "protocol", "billingCurrency", "quotaPerUsd", "customFxRate", "baseUrl",
 				"apiKeysEncrypted", "costFactor", "priority", "weight", "status", "createdAt", "updatedAt"
-			) VALUES (?, ?, ?, 'USD', 500000, '', ?, ?, 1.0, ?, 1, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, 500000, '', ?, ?, 1.0, ?, 1, ?, ?, ?)
 			ON CONFLICT("id") DO UPDATE SET
 				"name" = excluded."name",
 				"protocol" = excluded."protocol",
+				"billingCurrency" = excluded."billingCurrency",
 				"baseUrl" = excluded."baseUrl",
 				"apiKeysEncrypted" = excluded."apiKeysEncrypted",
 				"priority" = excluded."priority",
 				"status" = excluded."status",
 				"updatedAt" = excluded."updatedAt"
-		`, ch.ID, ch.Name, ch.Protocol, ch.BaseURL, ch.KeysRef, ch.Priority, status, ts, ts); err != nil {
+		`, ch.ID, ch.Name, ch.Protocol, billingCurrency, ch.BaseURL, ch.KeysRef, ch.Priority, status, ts, ts); err != nil {
 			return err
 		}
 		if err := upsertEnterpriseBindings(ctx, tx, ch, ts); err != nil {

@@ -36,7 +36,7 @@ const (
 	defaultJdMultiviewConcurrency      = 50
 	maxJdMultiviewConcurrency          = 80
 	maxJdMultiviewRefs                 = 10
-	defaultJdMultiviewModel            = "gpt-image-2.6-sunburst"
+	defaultJdMultiviewModel            = "gpt-image-2"
 )
 
 type jdMultiviewSpecDetail struct {
@@ -57,6 +57,7 @@ type jdMultiviewSpec struct {
 	Colors         string                  `json:"colors"`
 	Structure      string                  `json:"structure"`
 	Materials      string                  `json:"materials"`
+	LogoFact       string                  `json:"logoFact"`
 	VerifiedAbsent []string                `json:"verifiedAbsent"`
 	RefMapping     string                  `json:"refMapping"`
 	HasSide        bool                    `json:"hasSide"`
@@ -69,9 +70,32 @@ type jdMultiviewSpec struct {
 }
 
 type jdMultiviewGenerateReq struct {
-	LabelMode    string `json:"labelMode"` // "none" (默认无字净板) | "zh"
-	KeepWearer   bool   `json:"keepWearer"`
-	ReuseIfReady bool   `json:"reuseIfReady"`
+	LabelMode             string `json:"labelMode"` // "none" (默认无字净板) | "zh"
+	KeepWearer            bool   `json:"keepWearer"`
+	ReuseIfReady          bool   `json:"reuseIfReady"`
+	ForceRegeneratePrompt bool   `json:"forceRegeneratePrompt"`
+}
+
+// JdMultiviewCLIReq 构造 CLI 运维调用的单条生成请求（默认无字净板并支持复用已有失败提示词）。
+func JdMultiviewCLIReq(labelMode string) jdMultiviewGenerateReq {
+	return jdMultiviewGenerateReq{
+		LabelMode:    labelMode,
+		ReuseIfReady: true,
+	}
+}
+
+// ForceRefreshJdMultiviewReq 构造强制重刷多视图请求（当 AI 筛图更新了保留参考图时使用）。
+func ForceRefreshJdMultiviewReq(labelMode string) jdMultiviewGenerateReq {
+	return jdMultiviewGenerateReq{
+		LabelMode:             labelMode,
+		ReuseIfReady:          false,
+		ForceRegeneratePrompt: true,
+	}
+}
+
+// IsJdSkuMultiviewReady 判断 SKU 是否已有可用的 16:9 多视图（供 CLI 与流水线复用）。
+func IsJdSkuMultiviewReady(sku model.JdSkuPoolItem) bool {
+	return isJdSkuMultiviewReady(sku)
 }
 
 type jdMultiviewPlanCategory struct {
@@ -129,22 +153,23 @@ type jdMultiviewJobStatus struct {
 }
 
 type jdMultiviewJobStartReq struct {
-	IDs              []int64 `json:"ids"`
-	AssignDate       string  `json:"assignDate"`
-	StartDate        string  `json:"startDate"`
-	EndDate          string  `json:"endDate"`
-	NodeKey          string  `json:"nodeKey"`
-	CatL1            string  `json:"catL1"`
-	CatL2            string  `json:"catL2"`
-	CatL3            string  `json:"catL3"`
-	SkillCluster     string  `json:"skillCluster"`
-	Keyword          string  `json:"keyword"`
-	CategoryLevel    string  `json:"categoryLevel"`    // "cat_l2" (默认) | "cat_l3" | "all"
-	PerCategoryLimit int     `json:"perCategoryLimit"` // 默认 50
-	OnlyFiltered     *bool   `json:"onlyFiltered"`     // 默认 true
-	LabelMode        string  `json:"labelMode"`        // "none" (默认) | "zh"
-	KeepWearer       bool    `json:"keepWearer"`
-	Concurrency      int     `json:"concurrency"` // 默认 50
+	IDs                   []int64 `json:"ids"`
+	AssignDate            string  `json:"assignDate"`
+	StartDate             string  `json:"startDate"`
+	EndDate               string  `json:"endDate"`
+	NodeKey               string  `json:"nodeKey"`
+	CatL1                 string  `json:"catL1"`
+	CatL2                 string  `json:"catL2"`
+	CatL3                 string  `json:"catL3"`
+	SkillCluster          string  `json:"skillCluster"`
+	Keyword               string  `json:"keyword"`
+	CategoryLevel         string  `json:"categoryLevel"`    // "cat_l2" (默认) | "cat_l3" | "all"
+	PerCategoryLimit      int     `json:"perCategoryLimit"` // 默认 50
+	OnlyFiltered          *bool   `json:"onlyFiltered"`     // 默认 true
+	LabelMode             string  `json:"labelMode"`        // "none" (默认) | "zh"
+	KeepWearer            bool    `json:"keepWearer"`
+	ForceRegeneratePrompt bool    `json:"forceRegeneratePrompt"`
+	Concurrency           int     `json:"concurrency"` // 默认 50
 }
 
 // jdAdaptiveConcurrencyGate 通用自适应并发门控：默认全速执行，遇 429/超时/5xx 阶梯降速，连续稳定后平滑回升至上限。
@@ -442,6 +467,26 @@ func resolveJdMultiviewCategoryBucket(sku model.JdSkuPoolItem, level string) str
 	}
 }
 
+// PlanJdMultiviewSKUs 按类目配额筛选待生成 16:9 多视图的 SKU 列表（供 HTTP 接口与 CLI 运维工具复用）。
+func (s *Server) PlanJdMultiviewSKUs(categoryLevel string, perCategoryLimit int, onlyFiltered bool) ([]model.JdSkuPoolItem, jdMultiviewPlanResult, error) {
+	list, err := s.store.ListJdSkuPoolFiltered(0, "", "", "", "", "", "", "", "", "", "collected", "", 0)
+	if err != nil {
+		return nil, jdMultiviewPlanResult{}, err
+	}
+	plan := buildJdMultiviewPlan(list, categoryLevel, perCategoryLimit, onlyFiltered)
+	byID := make(map[int64]model.JdSkuPoolItem, len(list))
+	for _, it := range list {
+		byID[it.ID] = it
+	}
+	targets := make([]model.JdSkuPoolItem, 0, len(plan.PlannedIDs))
+	for _, id := range plan.PlannedIDs {
+		if it, ok := byID[id]; ok {
+			targets = append(targets, it)
+		}
+	}
+	return targets, plan, nil
+}
+
 // buildJdMultiviewPlan 按类目维度统计已筛就绪数、已生多视图数与每类目限额待生成清单（零 AI 调用）。
 func buildJdMultiviewPlan(items []model.JdSkuPoolItem, categoryLevel string, perCategoryLimit int, onlyFiltered bool) jdMultiviewPlanResult {
 	level := normalizeJdMultiviewCategoryLevel(categoryLevel)
@@ -514,6 +559,12 @@ func buildJdMultiviewPlan(items []model.JdSkuPoolItem, categoryLevel string, per
 			if si != sj {
 				return si > sj
 			}
+			// 优先调度已生成过失败缓存提示词的 SKU，避免重跑时漏掉既有提示词资产
+			hi := b.pending[i].Multiview != nil && strings.TrimSpace(b.pending[i].Multiview.Prompt) != ""
+			hj := b.pending[j].Multiview != nil && strings.TrimSpace(b.pending[j].Multiview.Prompt) != ""
+			if hi != hj {
+				return hi
+			}
 			if b.pending[i].AssignDate != b.pending[j].AssignDate {
 				return b.pending[i].AssignDate > b.pending[j].AssignDate
 			}
@@ -552,23 +603,33 @@ func buildJdMultiviewPlan(items []model.JdSkuPoolItem, categoryLevel string, per
 	return res
 }
 
-func (s *Server) pickJdMultiviewImageModel(fallbackModel string) string {
+func (s *Server) pickJdMultiviewImageModel(configuredModel string) string {
 	catalog, _ := s.store.ListAiModels()
 	sites, _ := s.store.ListAiProviderSites(true)
-	if len(sites) > 0 {
-		canonical, meta := aigateway.CanonicalizeModelInput(defaultJdMultiviewModel, catalog)
+	isReady := func(modelID string) (string, bool) {
+		if strings.TrimSpace(modelID) == "" || len(sites) == 0 {
+			return "", false
+		}
+		canonical, meta := aigateway.CanonicalizeModelInput(modelID, catalog)
 		var aliases []string
 		var prefs []int64
 		if meta != nil {
 			aliases = meta.Aliases
 			prefs = meta.PreferredSiteIDs
 		}
-		if len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0 {
-			return canonical
+		return canonical, len(aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)) > 0
+	}
+
+	if c := strings.TrimSpace(configuredModel); c != "" && c != "seedream-v5.5" {
+		if canon, ok := isReady(c); ok {
+			return canon
 		}
 	}
-	if strings.TrimSpace(fallbackModel) != "" {
-		return strings.TrimSpace(fallbackModel)
+	if canon, ok := isReady(defaultJdMultiviewModel); ok {
+		return canon
+	}
+	if strings.TrimSpace(configuredModel) != "" {
+		return strings.TrimSpace(configuredModel)
 	}
 	return defaultJdMultiviewModel
 }
@@ -608,6 +669,15 @@ func (s *Server) resolveJdMultiviewRefs(ctx context.Context, sku model.JdSkuPool
 			continue
 		}
 		if strings.HasPrefix(u, "http://") || strings.HasPrefix(u, "https://") {
+			rawBytes, _, err := s.loadJdCandidateImage(ctx, sku.ID, u)
+			if err == nil && len(rawBytes) > 0 {
+				mimeType := http.DetectContentType(rawBytes)
+				if !strings.HasPrefix(mimeType, "image/") {
+					mimeType = "image/jpeg"
+				}
+				refs = append(refs, "data:"+mimeType+";base64,"+base64.StdEncoding.EncodeToString(rawBytes))
+				continue
+			}
 			refs = append(refs, u)
 		}
 	}
@@ -688,6 +758,17 @@ func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, la
 		materialsFact = "保留参考图真实可见面料或外壳材质肌理"
 	}
 
+	logoFact := strings.TrimSpace(spec.LogoFact)
+	isPlainNoLogo := logoFact != "" && (strings.Contains(logoFact, "纯素面") || strings.Contains(logoFact, "无外露Logo") || strings.Contains(logoFact, "无外露标识") || strings.Contains(logoFact, "无Logo") || strings.Contains(logoFact, "无标志"))
+	var logoSentence string
+	if logoFact != "" && !isPlainNoLogo {
+		logoSentence = fmt.Sprintf(" 【商品本体固有标识锁】%s（必须在对应视角原位、原色、原比例 1:1 精准保留，严禁擦除成纯色素面；若原图该标识较小且无微距特写图，仅在主视图按原微小比例保留，不强行放大猜笔画）。", logoFact)
+	} else if logoFact != "" {
+		logoSentence = fmt.Sprintf(" 【标识核实】%s。", logoFact)
+	} else {
+		logoSentence = " 【商品本体固有标识保真】参考图中商品表面原有的真实刺绣、印花、丝印、织唛或铭牌 Logo 必须按原位置、原颜色与原比例忠实保留，严禁当成背景水印或展板文字误擦；原图素面无标区域严禁凭空添标。"
+	}
+
 	absentList := make([]string, 0, len(spec.VerifiedAbsent))
 	for _, a := range spec.VerifiedAbsent {
 		a = strings.TrimSpace(a)
@@ -696,11 +777,11 @@ func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, la
 		}
 	}
 	absentSentence := ""
-	absentConstraint := "严禁凭品类刻板印象编造参考图未出现的配件、口袋、拉链、抽绳、纽扣、分割线或 Logo。"
+	absentConstraint := "严格区分『外部促销贴纸水印（必须剥离）』与『商品本体固有刺绣/印花/丝印/铭牌 Logo（必须原位原比例 1:1 保留，严禁抹除）』；同时严禁凭品类刻板印象编造参考图未出现的配件、口袋、拉链、抽绳、纽扣、分割线或虚假 Logo。"
 	if len(absentList) > 0 {
 		joined := strings.Join(absentList, "、")
 		absentSentence = fmt.Sprintf(" 已核实参考图不含以下部件：%s（所有视图必须正向呈现无上述部件）。", joined)
-		absentConstraint = fmt.Sprintf("严禁凭空添画已核实不存在的部件（%s），一经缺失必须严格保持无该部件状态。", joined)
+		absentConstraint = fmt.Sprintf("严禁凭空添画已核实不存在的部件（%s），一经缺失必须严格保持无该部件状态；同时严禁抹除参考图中商品本体表面原有的刺绣、印花、丝印或铭牌 Logo。", joined)
 	}
 
 	var missingBackSubjectRule, missingBackConstraint string
@@ -721,6 +802,18 @@ func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, la
 	frontDesc := strings.TrimSpace(spec.Views.Front)
 	if frontDesc == "" {
 		frontDesc = itemName + " 正面 0° 完整立体主视图"
+	}
+	if logoFact != "" && !isPlainNoLogo {
+		hasLogoMention := false
+		for _, kw := range []string{"Logo", "logo", "LOGO", "标", "刺绣", "印花", "丝印", "字母", "徽章", "铭牌"} {
+			if strings.Contains(frontDesc, kw) {
+				hasLogoMention = true
+				break
+			}
+		}
+		if !hasLogoMention {
+			frontDesc += "（原位原比例清晰保留：" + logoFact + "）"
+		}
 	}
 	sideDesc := strings.TrimSpace(spec.Views.Side)
 	angle45Desc := strings.TrimSpace(spec.Views.Angle45)
@@ -813,20 +906,20 @@ func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, la
 			}
 			textureLines = append(textureLines, fmt.Sprintf("- 纹理格%d（下方细宋体短标签「%s」）：%s", i+1, lbl, strings.TrimSpace(t.Desc)))
 		}
-		typographyConst = "全图仅允许使用不加粗常规细体宋体（#333333）透明直印在 #FFFFFF 纯白底上，严禁灰色胶囊底框与边框。"
-		textConst = "所有微距框短标签限定 2～6 个纯汉字，禁用英文、数字、引导箭头与标尺。"
+		typographyConst = "全图展板排版文字仅允许使用不加粗常规细体宋体（#333333）透明直印在 #FFFFFF 纯白底上，严禁灰色胶囊底框与边框（商品本体表面原有的刺绣/印花/丝印 Logo 按原图比例保留，不受展板文字限制）。"
+		textConst = "所有微距框短标签限定 2～6 个纯汉字，禁用英文排版装饰字、数字标尺、引导箭头与外部促销水印；商品本体固有品牌 Logo 须按原位置与原比例忠实保留。"
 	} else {
-		topTitleInst = "无字净板模式：上区严禁输出任何标题文字或英文角标"
-		detailTitleInst = "无字净板模式：左组结构细节微距方框之间留纯白间距，严禁绘制边框与文字标签"
-		textureTitleInst = "无字净板模式：右组材质纹理微距方框之间留纯白间距，严禁绘制边框与文字标签"
+		topTitleInst = "无字净板模式：上区画布空白处严禁输出任何展板标题或排版说明字（商品本体表面原有的胸标/刺绣/印花/丝印/铭牌 Logo 属于实物结构，必须原位原比例保留）"
+		detailTitleInst = "无字净板模式：左组结构细节微距方框之间留纯白间距，严禁绘制外框线与展板文字标签"
+		textureTitleInst = "无字净板模式：右组材质纹理微距方框之间留纯白间距，严禁绘制外框线与展板文字标签"
 		for i, d := range validDetails {
 			detailLines = append(detailLines, fmt.Sprintf("- 无字微距格%d：%s", i+1, strings.TrimSpace(d.Desc)))
 		}
 		for i, t := range validTextures {
 			textureLines = append(textureLines, fmt.Sprintf("- 无字纹理格%d：%s", i+1, strings.TrimSpace(t.Desc)))
 		}
-		typographyConst = "全图严格无字纯白净板（#FFFFFF）：不得出现任何中文、英文、数字、水印、字体、胶囊标签或黑色边框线。"
-		textConst = "零文字铁律：画布中绝对不可生成任何文字、说明标签、标题、参数表或标尺。"
+		typographyConst = "展板排版层严格无字纯白净板（#FFFFFF）：画布纯白背景与分格间隙不得添加任何展板标题、说明标签、尺寸数字、胶囊底框、黑色边框线或外部平台促销水印；但商品本体表面固有的品牌 Logo、字母刺绣、印花图案或机身丝印必须忠实保留，严禁误擦！"
+		textConst = "展板零排版字与实物Logo保真铁律：严禁在画布空白处生成任何排版说明文字、标题、参数表或标尺；参考图中商品自身携带的刺绣标、胶印标、织唛或铭牌标识必须按原位置、原颜色与原比例精准还原，绝不可抹除成纯色空白。"
 	}
 
 	leftPct := "72%"
@@ -842,8 +935,8 @@ func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, la
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("Scene: 一张 16:9 横版高清商业商品多视图与工艺细节档案展板（%s），#FFFFFF 纯白色无缝商业展板底，上下两区以极淡 #EAEAEA 水平细线或干净纯白留白区分（上区占 58%% 高度，下区占 42%% 高度），柔和均匀漫射棚拍照明，物品底部仅保留极轻柔自然接触阴影。\n\n", resText))
-	sb.WriteString(fmt.Sprintf("Subject: 基于上传的商品参考图呈现同一件核心商品【%s】（参考图来源：%s）。%s 核心外观与色彩事实严格锁定：%s；%s；%s。%s%s 所有视图与微距中的商品款型、比例、配色与面料肌理保持 100%% 统一。\n\n",
-		itemName, refMapping, wearerInst, colorsFact, structureFact, materialsFact, absentSentence, missingBackSubjectRule))
+	sb.WriteString(fmt.Sprintf("Subject: 基于上传的商品参考图呈现同一件核心商品【%s】（参考图来源：%s）。%s 核心外观与色彩事实严格锁定：%s；%s；%s。%s%s%s 所有视图与微距中的商品款型、比例、配色、固有标识与面料肌理保持 100%% 统一。\n\n",
+		itemName, refMapping, wearerInst, colorsFact, structureFact, materialsFact, logoSentence, absentSentence, missingBackSubjectRule))
 	sb.WriteString("Important Details:\n上区（占画布高度约 58%）：\n")
 	sb.WriteString(topTitleInst + "\n")
 	sb.WriteString(strings.Join(upperViews, "\n") + "\n\n")
@@ -881,20 +974,25 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 		return nil, err
 	}
 
-	factAnchor := buildJdSkuFactAnchorText(&sku)
-	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在担任电商商品视觉事实盘点工程师。请逐张核对参考图（按输入顺序从图1开始），只记录 100% 肉眼实证可见的外观特征。严禁脑补未出现的抽绳、拉链、纽扣、口袋或背面细节。"
+	factAnchor := buildJdSkuVisualFactAnchorText(&sku)
+	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在担任电商商品视觉事实盘点工程师。请逐张核对参考图（按输入顺序从图1开始），只记录 100% 肉眼实证可见的外观特征（包括胸标/袖标/铭牌/刺绣/印花等固有 Logo）。严禁脑补未出现的抽绳、拉链、纽扣、口袋或背面细节，也严禁忽略实物表面已有的刺绣或丝印 Logo。"
 
 	userPrompt := fmt.Sprintf(
-		"请基于以下《商品事实锚点》与提供的 %d 张参考图，输出唯一商品的 16:9 多视图结构化盘点 JSON。\n\n"+
+		"请基于以下《商品视觉事实锚点》与提供的 %d 张参考图，输出唯一商品的 16:9 多视图结构化盘点 JSON。\n\n"+
 			"%s\n\n"+
 			"【关键门禁指令】\n"+
-			"1. 核实参考图中是否真的包含清晰的「侧面图」与「背面图」：\n"+
+			"1. **主品唯一同色锚定（防小件配饰异色串图）**：主品颜色必须严格以图1（首图/SKU规格主图）与《商品视觉事实锚点》为准；若后续配图中出现模特头上/手上/脚上佩戴或穿着不同颜色的同款配饰（如主图为浅米色冷帽而附图出现黑帽），必须忽略异色图的主色干扰，严禁拼色或染色成其他色系！\n"+
+			"2. 核实参考图中是否真的包含清晰的「侧面图」与「背面图」：\n"+
 			"   - 只有真正看清背面全貌时，`hasBack` 才设为 `true` 并填写 `views.back`；\n"+
 			"   - 若参考图没有清晰的商品背面，`hasBack` 必须设为 `false` 且 `views.back` 必须为空字符串 `\"\"`，严禁凭空编造背面结构！\n"+
-			"2. `verifiedAbsent` 必须显式列出原图确认不含的常见易脑补部件（如 \"外露抽绳\"、\"后贴袋\"、\"连帽\" 等）。\n"+
-			"3. `details`（1～3项）与 `textures`（1～2项）必须是参考图中真实可微距观察到的细节与材质，标签限 2～6 个纯汉字，不得与 `verifiedAbsent` 矛盾。\n\n"+
-			"请严格只输出纯 JSON（不要额外文字）：\n"+
-			`{"itemName":"","category":"apparel|3c|beauty|home|general","colors":"","structure":"","materials":"","verifiedAbsent":[],"refMapping":"","hasSide":false,"hasBack":false,"verifiedViews":["front"],"views":{"front":"","side":"","angle45":"","back":""},"details":[{"label":"","desc":""}],"textures":[{"label":"","desc":""}],"cleanAnchor":""}`,
+			"2. **商品本体固有 Logo / 刺绣 / 印花 / 丝印实证锁定（防误擦、禁忽略）**：\n"+
+			"   - 必须逐图检查商品本体表面（左胸/右胸、袖臂、后背、鞋舌/鞋侧、包身、机身、瓶身）是否有真实可见的品牌 Logo、图形徽章、字母刺绣或印花（忽略图片四周悬浮的「京喜自营/包邮」等平台贴纸水印）；\n"+
+			"   - 即使台账标注为「无品牌」，只要实物本身有胸标/袖标/图案，必须在 `logoFact` 与对应 `views.front`/`side`/`back` 中同时写明精确位置、颜色、工艺与图形特征（如 `\"左胸上方带有白色山峰图标与字母刺绣标识\"`）；\n"+
+			"   - 若该标识较小且无独立高清微距图，仅在主视图按原比例保留，严禁强行选入 `details` 放大特写（`details` 优先选择帽绳、拉链袋口、领口袖口走线等清晰可见大结构）；若实物确实纯素面无任何标识，`logoFact` 填 `\"商品本体纯素面无外露Logo标识\"`。\n"+
+			"3. `verifiedAbsent` 必须显式列出原图确认不含的常见易脑补部件（如 \"外露抽绳\"、\"后贴袋\"、\"连帽\" 等）。\n"+
+			"4. `details`（2～3项）与 `textures`（1～2项）必须是参考图中真实可微距观察到的细节与材质，标签限 2～6 个纯汉字，不得与 `verifiedAbsent` 矛盾。\n\n"+
+			"请严格只输出纯 JSON（不要额外文字，字符串值内不要出现未转义换行符）：\n"+
+			`{"itemName":"","category":"apparel|3c|beauty|home|general","colors":"","structure":"","materials":"","logoFact":"","verifiedAbsent":[],"refMapping":"","hasSide":false,"hasBack":false,"verifiedViews":["front"],"views":{"front":"","side":"","angle45":"","back":""},"details":[{"label":"","desc":""}],"textures":[{"label":"","desc":""}],"cleanAnchor":""}`,
 		len(refImages),
 		factAnchor,
 	)
@@ -904,7 +1002,7 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 		SystemPrompt: sysPrompt,
 		Prompt:       userPrompt,
 		Images:       refImages,
-		MaxTokens:    1800,
+		MaxTokens:    4096,
 		ScopeType:    "project",
 		ProjectKey:   "jd_graphic",
 		DisablePE:    true,
@@ -918,15 +1016,20 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 	if jsonText != "" && json.Unmarshal([]byte(jsonText), &spec) == nil {
 		return &spec, nil
 	}
-	// 若文本模型未输出严格 JSON，回退为安全锚点结构（且保守锁定 hasBack=false 防幻觉）
+	// 若文本模型未输出严格 JSON，回退为安全视觉锚点结构（严禁注入含「品牌：无品牌/价格/SKU编号」的原始台账，同时锁定固有 Logo 原位保留与 hasBack=false）
+	safeName := strings.TrimSpace(sku.SkuName)
+	if safeName == "" {
+		safeName = "核心电商商品"
+	}
 	return &jdMultiviewSpec{
-		ItemName:    strings.TrimSpace(sku.SkuName),
-		Colors:      "严格与参考图首图颜色一致",
-		Structure:   factAnchor,
-		Materials:   "以参考图实际质感为准",
+		ItemName:    safeName,
+		Colors:      "严格锁定参考图首图商品主色调、拼色及表面原有标识配色",
+		Structure:   "严格忠实还原参考图可见商品版型轮廓、领帽门襟口袋及走线结构",
+		Materials:   "以参考图真实可见面料或外壳材质肌理为准",
+		LogoFact:    "若参考图中商品本体表面（如胸口、袖口、鞋面、包面、机身）带有刺绣、印花、丝印或铭牌 Logo 标识，必须在主视图按原位置、原颜色与原比例 1:1 忠实保留，严禁擦除；仅剥离外部电商促销贴纸水印",
 		HasSide:     false,
 		HasBack:     false,
-		CleanAnchor: strings.TrimSpace(sku.SkuName),
+		CleanAnchor: safeName,
 	}, nil
 }
 
@@ -935,7 +1038,7 @@ func (s *Server) pollAiTaskUntilTerminal(ctx context.Context, task *model.AiTask
 		return nil, errors.New("AI 绘图任务为空")
 	}
 	if timeout <= 0 {
-		timeout = 4 * time.Minute
+		timeout = 10 * time.Minute
 	}
 	deadline := time.Now().Add(timeout)
 	cur := *task
@@ -1098,6 +1201,20 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 
 	// 阶段 1（提交前）：仅当尚未提交生成任务（无非空 TaskID）时执行，防重复提交扣费
 	if !execState.Submitted {
+		if !req.ForceRegeneratePrompt && sku.Multiview != nil && strings.TrimSpace(sku.Multiview.TaskID) != "" {
+			if existingTask, tErr := s.store.GetAiTask(strings.TrimSpace(sku.Multiview.TaskID)); tErr == nil && existingTask != nil {
+				if existingTask.Status == "RUNNING" || existingTask.Status == "PENDING" || (existingTask.Status == "SUCCEEDED" && len(existingTask.ResultURLs) > 0) {
+					mv = *sku.Multiview
+					mv.Status = "generating"
+					mv.Error = ""
+					execState.Multiview = &mv
+					execState.Task = existingTask
+					execState.Submitted = true
+				}
+			}
+		}
+	}
+	if !execState.Submitted {
 		if execState.Task == nil || strings.TrimSpace(execState.Task.TaskID) == "" {
 			refImages, err := s.resolveJdMultiviewRefs(ctx, sku, maxJdMultiviewRefs)
 			if err != nil {
@@ -1108,28 +1225,63 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 			if promptGenModel == "" {
 				promptGenModel = "gemini-4-argon"
 			}
-			spec, err := s.analyzeSkuForMultiviewSpec(ctx, sku, refImages, promptGenModel, actorName)
-			if err != nil {
-				return nil, err, false
+
+			var finalPrompt string
+			var verifiedViews []string
+			var hasSide, hasBack bool
+			var summaryText string
+
+			canReuseFailedPrompt := !req.ForceRegeneratePrompt &&
+				sku.Multiview != nil &&
+				sku.Multiview.Status != "ready" &&
+				strings.TrimSpace(sku.Multiview.Prompt) != "" &&
+				normalizeJdMultiviewLabelMode(sku.Multiview.LabelMode) == labelMode &&
+				!strings.Contains(sku.Multiview.Summary, "建议重新生成") &&
+				!strings.Contains(sku.Multiview.Prompt, "SKU编号：") &&
+				!strings.Contains(sku.Multiview.Prompt, "全图严格无字纯白净板")
+
+			if canReuseFailedPrompt {
+				finalPrompt = strings.TrimSpace(sku.Multiview.Prompt)
+				verifiedViews = append([]string(nil), sku.Multiview.VerifiedViews...)
+				if len(verifiedViews) == 0 {
+					verifiedViews = []string{"front"}
+				}
+				hasSide = sku.Multiview.HasSide
+				hasBack = sku.Multiview.HasBack
+				summaryText = strings.TrimSpace(sku.Multiview.Summary)
+				if pm := strings.TrimSpace(sku.Multiview.PromptModel); pm != "" {
+					promptGenModel = pm
+				}
+			} else {
+				spec, err := s.analyzeSkuForMultiviewSpec(ctx, sku, refImages, promptGenModel, actorName)
+				if err != nil {
+					return nil, err, false
+				}
+				finalPrompt, verifiedViews = compileJdMultiviewPrompt(spec, sku, labelMode, req.KeepWearer, "4K 3840x2160")
+				hasSide = spec.HasSide
+				hasBack = spec.HasBack
+				summaryText = strings.TrimSpace(spec.CleanAnchor)
+				if summaryText == "" {
+					summaryText = fmt.Sprintf("基于 %d 张参考图编译 16:9 多视图（已核实视角：%s）", len(refImages), strings.Join(verifiedViews, "/"))
+				}
+				if !spec.HasBack {
+					summaryText += "；无背面实证，已锁定禁造背面"
+				}
 			}
 
-			finalPrompt, verifiedViews := compileJdMultiviewPrompt(spec, sku, labelMode, req.KeepWearer, "4K 3840x2160")
 			imageModel := s.pickJdMultiviewImageModel(resolved.ImageModel)
 			sizeParam := ""
 			qualityParam := "high"
 			if aigateway.IsGptImageModel(imageModel) {
 				sizeParam = "3840x2160"
-				qualityParam = "max"
+				lowImgModel := strings.ToLower(imageModel)
+				if strings.Contains(lowImgModel, "2.5") || strings.Contains(lowImgModel, "2.6") {
+					qualityParam = "max"
+				} else {
+					qualityParam = "high"
+				}
 			} else if strings.TrimSpace(resolved.ImageQuality) != "" {
 				qualityParam = resolved.ImageQuality
-			}
-
-			summaryText := strings.TrimSpace(spec.CleanAnchor)
-			if summaryText == "" {
-				summaryText = fmt.Sprintf("基于 %d 张参考图编译 16:9 多视图（已核实视角：%s）", len(refImages), strings.Join(verifiedViews, "/"))
-			}
-			if !spec.HasBack {
-				summaryText += "；无背面实证，已锁定禁造背面"
 			}
 
 			now := time.Now().UnixMilli()
@@ -1140,8 +1292,8 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 				Resolution:    "4K",
 				LabelMode:     labelMode,
 				VerifiedViews: verifiedViews,
-				HasSide:       spec.HasSide,
-				HasBack:       spec.HasBack,
+				HasSide:       hasSide,
+				HasBack:       hasBack,
 				RefCount:      len(refImages),
 				Prompt:        finalPrompt,
 				Summary:       summaryText,
@@ -1186,7 +1338,7 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 	// 阶段 2（已提交任务后）：仅对轮询或下载阶段的网络瞬断安全重试，绝不重发 SubmitImageGeneration
 	doneTask := execState.DoneTask
 	if doneTask == nil || doneTask.Status != "SUCCEEDED" {
-		polled, err := s.pollAiTaskUntilTerminal(ctx, execState.Task, 4*time.Minute)
+		polled, err := s.pollAiTaskUntilTerminal(ctx, execState.Task, 10*time.Minute)
 		if polled != nil {
 			execState.Task = polled
 		}
@@ -1215,8 +1367,13 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 		return failAndSave(fmt.Errorf("写入本地多视图文件失败：%w", err), false)
 	}
 
+	localURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", sku.ID, fileName)
+	finalURL, upErr := s.uploadJdAssetToObjectStore(ctx, fmt.Sprintf("multiview/%d", sku.ID), fileName, "image/png", pngBytes, localURL)
+	if upErr != nil {
+		return failAndSave(upErr, true)
+	}
 	mv.Status = "ready"
-	mv.URL = fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", sku.ID, fileName)
+	mv.URL = finalURL
 	mv.Error = ""
 	mv.UpdatedAt = time.Now().UnixMilli()
 	execState.Multiview = &mv
@@ -1245,6 +1402,9 @@ func (s *Server) handleGenerateJdSkuMultiview(w http.ResponseWriter, r *http.Req
 	if isSupplier && sku.OrgID != orgID {
 		writeErr(w, http.StatusForbidden, "无权操作其他机构的 SKU")
 		return
+	}
+	if !req.ReuseIfReady && sku.Multiview != nil && sku.Multiview.Status == "ready" {
+		req.ForceRegeneratePrompt = true
 	}
 
 	mv, err := s.GenerateOneJdSkuMultiview(r.Context(), *sku, req, actorName, extractClientIP(r))
@@ -1524,8 +1684,9 @@ func (s *Server) runJdMultiviewJob(
 	}
 
 	genReq := jdMultiviewGenerateReq{
-		LabelMode:  req.LabelMode,
-		KeepWearer: req.KeepWearer,
+		LabelMode:             req.LabelMode,
+		KeepWearer:            req.KeepWearer,
+		ForceRegeneratePrompt: req.ForceRegeneratePrompt,
 	}
 
 	syncGateStatus := func() {

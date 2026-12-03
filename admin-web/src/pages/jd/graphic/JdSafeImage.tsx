@@ -4,7 +4,17 @@ import {
   ReloadOutlined,
 } from '@ant-design/icons';
 import { Image } from 'antd';
-import React, { useEffect, useMemo, useReducer, useState } from 'react';
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from 'react';
 import { buildJdImageUrl } from '@/services/manage/jd';
 
 // 800x800 浅灰矢量占位图 Data URI，供 Antd Image 的 fallback 属性使用（无文字，避免小框截断溢出）
@@ -18,6 +28,27 @@ export const JD_IMAGE_FALLBACK_DATA_URI =
       '<path d="M256 508 L368 396 L444 472 L500 416 L548 508 Z" fill="#cbd5e1"/>' +
       '</svg>',
   );
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
+
+const JD_LOADED_URL_MAX_SIZE = 1024;
+const jdLoadedUrls = new Set<string>();
+
+export function markJdImageLoaded(url?: string) {
+  const trimmed = (url || '').trim();
+  if (!trimmed) return;
+  if (jdLoadedUrls.size >= JD_LOADED_URL_MAX_SIZE) {
+    const oldest = jdLoadedUrls.values().next().value;
+    if (oldest) jdLoadedUrls.delete(oldest);
+  }
+  jdLoadedUrls.add(trimmed);
+}
+
+export function isJdImageLoaded(url?: string): boolean {
+  const trimmed = (url || '').trim();
+  return Boolean(trimmed && jdLoadedUrls.has(trimmed));
+}
 
 export interface JdThumbProps {
   src?: string;
@@ -34,7 +65,8 @@ export interface JdThumbProps {
 /**
  * 京东图文安全缩略图组件：
  * 1. 强制 alt="" + 固定尺寸 overflow:hidden，杜绝慢网或裂图时中文 alt 溢出小框；
- * 2. 图片加载失败时 onError 自动切换为纯净圆角占位图标框。
+ * 2. 图片加载失败时 onError 自动切换为纯净圆角占位图标框；
+ * 3. 加载完成后登记至内存缓存集合，供详情页同步秒出复用。
  */
 export const JdThumb: React.FC<JdThumbProps> = ({
   src,
@@ -88,6 +120,7 @@ export const JdThumb: React.FC<JdThumbProps> = ({
           alt=""
           loading="lazy"
           decoding="async"
+          onLoad={() => markJdImageLoaded(normalizedSrc)}
           onError={() => setFailedSrc(normalizedSrc)}
           style={{
             width: '100%',
@@ -113,12 +146,17 @@ function ensureShimmerKeyframes() {
   document.head?.appendChild(styleEl);
 }
 
-const JD_PRELOADED_MAX_SIZE = 256;
+const JD_PRELOADED_MAX_SIZE = 512;
+const JD_PRELOAD_MAX_CONCURRENCY = 6;
 const jdPreloadedFullUrls = new Set<string>();
 const jdPreloadingFullUrls = new Set<string>();
+const jdPreloadQueue: string[] = [];
+const jdPreloadQueuedSet = new Set<string>();
+let jdPreloadInFlightCount = 0;
 
 function markJdImagePreloaded(url: string) {
   if (!url) return;
+  markJdImageLoaded(url);
   if (jdPreloadedFullUrls.size >= JD_PRELOADED_MAX_SIZE) {
     const oldest = jdPreloadedFullUrls.values().next().value;
     if (oldest) jdPreloadedFullUrls.delete(oldest);
@@ -126,8 +164,51 @@ function markJdImagePreloaded(url: string) {
   jdPreloadedFullUrls.add(url);
 }
 
-/** 后台预加载单张大图至浏览器缓存，避免点击查看或切图时才开始下载 */
-export function preloadJdImageUrl(url?: string) {
+function drainJdPreloadQueue() {
+  if (typeof window === 'undefined' || typeof window.Image === 'undefined') {
+    return;
+  }
+  while (
+    jdPreloadInFlightCount < JD_PRELOAD_MAX_CONCURRENCY &&
+    jdPreloadQueue.length > 0
+  ) {
+    const nextUrl = jdPreloadQueue.shift();
+    if (!nextUrl) continue;
+    jdPreloadQueuedSet.delete(nextUrl);
+    if (
+      jdPreloadedFullUrls.has(nextUrl) ||
+      jdLoadedUrls.has(nextUrl) ||
+      jdPreloadingFullUrls.has(nextUrl)
+    ) {
+      continue;
+    }
+    jdPreloadingFullUrls.add(nextUrl);
+    jdPreloadInFlightCount += 1;
+    const img = new window.Image();
+    img.decoding = 'async';
+    const settle = (ok: boolean) => {
+      jdPreloadingFullUrls.delete(nextUrl);
+      jdPreloadInFlightCount = Math.max(0, jdPreloadInFlightCount - 1);
+      if (ok) {
+        markJdImagePreloaded(nextUrl);
+      }
+      drainJdPreloadQueue();
+    };
+    img.onload = () => settle(true);
+    img.onerror = () => settle(false);
+    img.src = nextUrl;
+  }
+}
+
+export interface JdPreloadImageOptions {
+  priority?: 'high' | 'low';
+}
+
+/** 并发受控的后台预加载队列：高优先级插队（悬停/即将查看），低优先级尾部排队，避免挤占首屏关键图片 */
+export function preloadJdImageUrl(
+  url?: string,
+  options?: JdPreloadImageOptions,
+) {
   const trimmed = (url || '').trim();
   if (
     !trimmed ||
@@ -136,20 +217,31 @@ export function preloadJdImageUrl(url?: string) {
   ) {
     return;
   }
-  if (jdPreloadedFullUrls.has(trimmed) || jdPreloadingFullUrls.has(trimmed)) {
+  if (
+    jdPreloadedFullUrls.has(trimmed) ||
+    jdLoadedUrls.has(trimmed) ||
+    jdPreloadingFullUrls.has(trimmed)
+  ) {
     return;
   }
-  jdPreloadingFullUrls.add(trimmed);
-  const img = new window.Image();
-  img.decoding = 'async';
-  img.onload = () => {
-    jdPreloadingFullUrls.delete(trimmed);
-    markJdImagePreloaded(trimmed);
-  };
-  img.onerror = () => {
-    jdPreloadingFullUrls.delete(trimmed);
-  };
-  img.src = trimmed;
+  const priority = options?.priority ?? 'low';
+  if (jdPreloadQueuedSet.has(trimmed)) {
+    if (priority === 'high') {
+      const idx = jdPreloadQueue.indexOf(trimmed);
+      if (idx > 0) {
+        jdPreloadQueue.splice(idx, 1);
+        jdPreloadQueue.unshift(trimmed);
+      }
+    }
+    return;
+  }
+  jdPreloadQueuedSet.add(trimmed);
+  if (priority === 'high') {
+    jdPreloadQueue.unshift(trimmed);
+  } else {
+    jdPreloadQueue.push(trimmed);
+  }
+  drainJdPreloadQueue();
 }
 
 /** 按距离当前预览索引由近及远预加载相邻原图（优先 +1/-1/+2/-2） */
@@ -171,7 +263,82 @@ export function preloadJdImageNeighbors(
     pushIdx(centerIndex - offset);
   }
   for (const idx of order) {
-    preloadJdImageUrl(fullUrls[idx]);
+    preloadJdImageUrl(fullUrls[idx], { priority: 'high' });
+  }
+}
+
+export interface JdSkuPreloadTarget {
+  coverUrl?: string;
+  skuImages?: string[];
+  mainImages?: string[];
+  imageFilter?: {
+    status?: string;
+    entries?: Array<{ url: string; status?: string }>;
+  } | null;
+}
+
+export interface JdPreloadSkuOptions {
+  includeFull?: boolean;
+  priority?: 'high' | 'low';
+}
+
+/** 提取单个 SKU 保留图并按需预热缩略图及前几张原图 */
+export function preloadJdSkuImages(
+  sku?: JdSkuPreloadTarget | null,
+  options?: JdPreloadSkuOptions,
+) {
+  if (!sku) return;
+  const priority = options?.priority ?? 'low';
+  const rawUrls: string[] = [];
+  const seen = new Set<string>();
+  const pushRaw = (u?: string) => {
+    const trimmed = (u || '').trim();
+    if (!trimmed || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    rawUrls.push(trimmed);
+  };
+
+  const entries = sku.imageFilter?.entries;
+  if (entries && entries.length > 0) {
+    const rejected = new Set<string>();
+    for (const e of entries) {
+      if (e.status === 'rejected' && e.url) {
+        rejected.add(e.url.trim());
+      }
+    }
+    if (sku.coverUrl && !rejected.has(sku.coverUrl.trim())) {
+      pushRaw(sku.coverUrl);
+    }
+    for (const e of entries) {
+      if (e.status !== 'rejected') {
+        pushRaw(e.url);
+      }
+    }
+    for (const u of sku.skuImages || []) {
+      if (!rejected.has(u.trim())) pushRaw(u);
+    }
+    for (const u of sku.mainImages || []) {
+      if (!rejected.has(u.trim())) pushRaw(u);
+    }
+  } else {
+    pushRaw(sku.coverUrl);
+    for (const u of sku.skuImages || []) pushRaw(u);
+    for (const u of sku.mainImages || []) pushRaw(u);
+  }
+
+  for (const raw of rawUrls) {
+    const { thumbSrc } = deriveJdGridImageUrls(raw);
+    if (thumbSrc) {
+      preloadJdImageUrl(thumbSrc, { priority });
+    }
+  }
+  if (options?.includeFull) {
+    for (const raw of rawUrls.slice(0, 4)) {
+      const { thumbSrc, fullSrc } = deriveJdGridImageUrls(raw);
+      if (fullSrc && fullSrc !== thumbSrc) {
+        preloadJdImageUrl(fullSrc, { priority: 'low' });
+      }
+    }
   }
 }
 
@@ -209,6 +376,11 @@ export function deriveJdGridImageUrls(rawUrl?: string): {
     ? buildJdImageUrl(trimmed, { thumb: true })
     : fullSrc;
   return { thumbSrc, fullSrc };
+}
+
+/** 全站列表与卡片缩略图统一入口：命中 360buyimg s800x800 自动使用 thumb=1 轻量 WebP 通道并与详情页网格共享缓存 */
+export function buildJdThumbImageUrl(rawUrl?: string): string {
+  return deriveJdGridImageUrls(rawUrl).thumbSrc;
 }
 
 export type JdGridImagePhase = 'loading' | 'loaded' | 'failed';
@@ -283,6 +455,14 @@ export function jdGridImageReducer(
   }
 }
 
+interface JdPreviewGroupContextValue {
+  openPreview: (targetFullSrc: string) => void;
+}
+
+const JdPreviewGroupContext = createContext<JdPreviewGroupContextValue | null>(
+  null,
+);
+
 export interface JdGridPreviewImageProps {
   rawUrl: string;
   alt?: string;
@@ -294,9 +474,10 @@ export interface JdGridPreviewImageProps {
 
 /**
  * 京东图文网格安全预览图组件：
- * 1. 列表网格默认加载 thumb=1 轻量缩略图，Antd Image 弹窗预览保持 800x800 原图；
- * 2. 加载期间展示柔和呼吸骨架与加载图标，避免空白灰框；
- * 3. 缩略图首次 onError 自动降级回退原图 URL 重试 1 次，仍失败则展示可点击重试占位块。
+ * 1. 使用原生 <img> 渲染 thumb=1 轻量缩略图，彻底消除 Antd <Image> 内部 isImageValid 引起的双份请求与 onLoad 遗漏；
+ * 2. 浏览器端 useLayoutEffect 同步检测缓存就绪状态，已缓存缩略图 0ms 无骨架闪烁直出；
+ * 3. 点击或键盘触发时才按需唤醒受控高清原图预览，平时不抢占首屏缩略图连接池；
+ * 4. 缩略图首次 onError 自动降级回退原图 URL 重试 1 次，仍失败则展示可点击重试占位块。
  */
 export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
   rawUrl,
@@ -311,6 +492,9 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
     rawUrl,
     createInitialJdGridImageState,
   );
+  const groupCtx = useContext(JdPreviewGroupContext);
+  const [singlePreviewOpen, setSinglePreviewOpen] = useState(false);
+  const imgRef = useRef<HTMLImageElement | null>(null);
 
   useEffect(() => {
     ensureShimmerKeyframes();
@@ -328,7 +512,53 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
   const canFallbackToFull = Boolean(
     fullSrc && thumbSrc && thumbSrc !== fullSrc,
   );
-  const previewConfig = useMemo(() => ({ src: fullSrc }), [fullSrc]);
+
+  useIsomorphicLayoutEffect(() => {
+    if (!activeSrc || state.phase === 'loaded' || state.phase === 'failed') {
+      return;
+    }
+    const imgEl = imgRef.current;
+    if (
+      isJdImageLoaded(activeSrc) ||
+      (imgEl?.complete && imgEl.naturalWidth > 0)
+    ) {
+      markJdImageLoaded(activeSrc);
+      if (activeSrc === fullSrc) {
+        markJdImagePreloaded(fullSrc);
+      }
+      dispatch({ type: 'LOAD_SUCCESS' });
+    }
+  }, [activeSrc, fullSrc, state.phase, state.retryCount]);
+
+  const handleOpenPreview = useCallback(() => {
+    if (!fullSrc) return;
+    if (groupCtx) {
+      groupCtx.openPreview(fullSrc);
+    } else {
+      setSinglePreviewOpen(true);
+    }
+  }, [fullSrc, groupCtx]);
+
+  const singlePreviewConfig = useMemo(
+    () => ({
+      open: singlePreviewOpen,
+      onOpenChange: (next: boolean) => setSinglePreviewOpen(next),
+      mask: { blur: true },
+      imageRender: (originalNode: React.ReactElement) => (
+        <JdPreviewStageImage
+          key={fullSrc}
+          originalNode={
+            originalNode as React.ReactElement<
+              React.ImgHTMLAttributes<HTMLImageElement>
+            >
+          }
+          fullSrc={fullSrc}
+          thumbSrc={thumbSrc}
+        />
+      ),
+    }),
+    [singlePreviewOpen, fullSrc, thumbSrc],
+  );
 
   return (
     <div
@@ -336,7 +566,7 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
       data-jd-image-phase={state.phase}
       onMouseEnter={() => {
         if (fullSrc && fullSrc !== activeSrc) {
-          preloadJdImageUrl(fullSrc);
+          preloadJdImageUrl(fullSrc, { priority: 'high' });
         }
       }}
       style={{
@@ -379,63 +609,79 @@ export const JdGridPreviewImage: React.FC<JdGridPreviewImageProps> = ({
         </button>
       ) : (
         <>
-          {state.phase === 'loading' && (
-            <div
-              aria-hidden="true"
-              data-jd-image-skeleton="true"
-              style={{
-                position: 'absolute',
-                inset: 0,
-                zIndex: 1,
-                pointerEvents: 'none',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                background:
-                  'linear-gradient(110deg, #f1f5f9 25%, #e2e8f0 45%, #f1f5f9 65%)',
-                backgroundSize: '200% 100%',
-                animation: 'jdImageBreathe 1.4s ease-in-out infinite',
-                color: '#94a3b8',
-              }}
-            >
-              <LoadingOutlined spin style={{ fontSize: 16 }} />
-            </div>
-          )}
-          <Image
-            key={`${activeSrc}-${state.retryCount}`}
-            src={activeSrc}
-            alt={alt}
-            width="100%"
-            height="100%"
-            preview={previewConfig}
-            onLoad={() => {
-              if (activeSrc === fullSrc) {
-                markJdImagePreloaded(fullSrc);
-              }
-              dispatch({ type: 'LOAD_SUCCESS' });
+          <button
+            type="button"
+            aria-label={alt || '查看大图'}
+            onClick={handleOpenPreview}
+            style={{
+              position: 'relative',
+              width: '100%',
+              height: '100%',
+              padding: 0,
+              border: 'none',
+              background: 'transparent',
+              display: 'block',
+              cursor: 'pointer',
             }}
-            onError={() =>
-              dispatch({
-                type: 'LOAD_ERROR',
-                canFallbackToFull,
-              })
-            }
-            styles={{
-              root: {
-                width: '100%',
-                height: '100%',
-                display: 'block',
-              },
-              image: {
+          >
+            {state.phase === 'loading' && (
+              <div
+                aria-hidden="true"
+                data-jd-image-skeleton="true"
+                style={{
+                  position: 'absolute',
+                  inset: 0,
+                  zIndex: 1,
+                  pointerEvents: 'none',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background:
+                    'linear-gradient(110deg, #f1f5f9 25%, #e2e8f0 45%, #f1f5f9 65%)',
+                  backgroundSize: '200% 100%',
+                  animation: 'jdImageBreathe 1.4s ease-in-out infinite',
+                  color: '#94a3b8',
+                }}
+              >
+                <LoadingOutlined spin style={{ fontSize: 16 }} />
+              </div>
+            )}
+            <img
+              ref={imgRef}
+              key={`${activeSrc}-${state.retryCount}`}
+              src={activeSrc}
+              alt={alt}
+              decoding="async"
+              fetchPriority="high"
+              onLoad={() => {
+                markJdImageLoaded(activeSrc);
+                if (activeSrc === fullSrc) {
+                  markJdImagePreloaded(fullSrc);
+                }
+                dispatch({ type: 'LOAD_SUCCESS' });
+              }}
+              onError={() =>
+                dispatch({
+                  type: 'LOAD_ERROR',
+                  canFallbackToFull,
+                })
+              }
+              style={{
                 width: '100%',
                 height: '100%',
                 objectFit: style?.objectFit ?? 'cover',
                 display: 'block',
                 opacity: state.phase === 'loaded' ? 1 : 0,
-                transition: 'opacity 0.2s ease',
-              },
-            }}
-          />
+                transition: 'opacity 0.16s ease',
+              }}
+            />
+          </button>
+          {!groupCtx && singlePreviewOpen && (
+            <Image.PreviewGroup
+              items={[fullSrc]}
+              preview={singlePreviewConfig}
+            />
+          )}
         </>
       )}
     </div>
@@ -450,48 +696,79 @@ interface JdPreviewStageImageProps {
 
 /**
  * 预览弹窗内的单图过渡舞台：
- * - 以 fullSrc 作为 key 重新挂载，彻底避免切换页码时旧图残留假死；
+ * - 通过容器 DOM 原生监听 img 的 load/error 事件，绕开 @rc-component/image PreviewImage 对 props.onLoad 的覆盖；
  * - 原图未下载完时先用已缓存的缩略图秒出占位 + 居中加载提示，原图就绪后无闪烁切入。
  */
-const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
+export const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
   originalNode,
   fullSrc,
   thumbSrc,
 }) => {
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const [loaded, setLoaded] = useState<boolean>(() =>
-    Boolean(fullSrc && jdPreloadedFullUrls.has(fullSrc)),
+    Boolean(
+      fullSrc &&
+        (jdPreloadedFullUrls.has(fullSrc) || jdLoadedUrls.has(fullSrc)),
+    ),
   );
   const showThumbPlaceholder = Boolean(
     !loaded && thumbSrc && thumbSrc !== fullSrc,
   );
 
-  const origProps = originalNode.props || {};
-  const clonedNode = React.cloneElement(originalNode, {
-    onLoad: (ev: React.SyntheticEvent<HTMLImageElement>) => {
+  useIsomorphicLayoutEffect(() => {
+    const imgEl = stageRef.current?.querySelector('img');
+    if (!imgEl) return;
+    if (imgEl.complete && imgEl.naturalWidth > 0) {
       if (fullSrc) markJdImagePreloaded(fullSrc);
       setLoaded(true);
-      origProps.onLoad?.(ev);
-    },
-    onError: (ev: React.SyntheticEvent<HTMLImageElement>) => {
+      return;
+    }
+    const handleLoad = () => {
+      if (fullSrc) markJdImagePreloaded(fullSrc);
       setLoaded(true);
-      origProps.onError?.(ev);
-    },
+    };
+    const handleError = () => {
+      setLoaded(true);
+    };
+    imgEl.addEventListener('load', handleLoad);
+    imgEl.addEventListener('error', handleError);
+    return () => {
+      imgEl.removeEventListener('load', handleLoad);
+      imgEl.removeEventListener('error', handleError);
+    };
+  }, [fullSrc]);
+
+  const origProps = originalNode.props || {};
+  const clonedNode = React.cloneElement(originalNode, {
     style: {
       ...(origProps.style || {}),
+      maxWidth: 'min(86vw, 1240px)',
+      maxHeight: 'calc(100vh - 208px)',
+      width: 'auto',
+      height: 'auto',
+      objectFit: 'contain',
+      pointerEvents: 'auto',
       opacity: loaded ? 1 : 0,
-      transition: 'opacity 0.16s ease',
+      transition: origProps.style?.transition
+        ? `${origProps.style.transition}, opacity 0.16s ease`
+        : 'opacity 0.16s ease',
     },
   });
 
   return (
     <div
+      ref={stageRef}
       style={{
         position: 'relative',
+        width: '100%',
+        height: '100%',
+        paddingTop: 20,
+        paddingBottom: 112,
+        boxSizing: 'border-box',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
-        minWidth: 260,
-        minHeight: 260,
+        pointerEvents: 'none',
       }}
     >
       {showThumbPlaceholder && (
@@ -501,8 +778,8 @@ const JdPreviewStageImage: React.FC<JdPreviewStageImageProps> = ({
           aria-hidden="true"
           style={{
             position: 'absolute',
-            maxWidth: '100%',
-            maxHeight: '100%',
+            maxWidth: 'min(86vw, 1240px)',
+            maxHeight: 'calc(100vh - 208px)',
             objectFit: 'contain',
             filter: 'blur(2px)',
             opacity: 0.9,
@@ -544,30 +821,56 @@ export interface JdImagePreviewGroupProps {
 
 /**
  * 京东图文增强型图片预览组：
- * 1. 打开预览与切换页码时自动预加载相邻原图（+/-3 张），大幅降低换图等待；
- * 2. 换图加载期间即时清除旧图画面，优先展示缩略图占位与加载提示，避免“页码变了但画面不动”。
+ * 1. 通过独立上下文按需唤起受控 PreviewGroup，未点击预览时不提前请求原图；
+ * 2. 打开预览与切换页码时自动预加载相邻原图（+/-3 张），大幅降低换图等待；
+ * 3. 换图加载期间即时清除旧图画面，优先展示缩略图占位与加载提示，避免“页码变了但画面不动”。
  */
 export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
   rawUrls,
   children,
 }) => {
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const [currentIdx, setCurrentIdx] = useState(0);
+
   const derivedList = useMemo(
     () => rawUrls.map((raw) => deriveJdGridImageUrls(raw)),
     [rawUrls],
   );
   const fullUrls = useMemo(
-    () => derivedList.map((item) => item.fullSrc),
+    () => derivedList.map((item) => item.fullSrc).filter(Boolean),
     [derivedList],
+  );
+
+  const openPreview = useCallback(
+    (targetFullSrc: string) => {
+      const idx = fullUrls.indexOf(targetFullSrc);
+      const safeIdx = Math.max(idx, 0);
+      setCurrentIdx(safeIdx);
+      setPreviewOpen(true);
+      preloadJdImageNeighbors(fullUrls, safeIdx, 3);
+    },
+    [fullUrls],
+  );
+
+  const contextValue = useMemo<JdPreviewGroupContextValue>(
+    () => ({ openPreview }),
+    [openPreview],
   );
 
   const previewConfig = useMemo(
     () => ({
-      onOpenChange: (open: boolean, info: { current: number }) => {
+      open: previewOpen,
+      current: currentIdx,
+      mask: { blur: true },
+      onOpenChange: (open: boolean, info?: { current: number }) => {
+        setPreviewOpen(open);
         if (open) {
-          preloadJdImageNeighbors(fullUrls, info.current, 3);
+          const idx = info?.current ?? currentIdx;
+          preloadJdImageNeighbors(fullUrls, idx, 3);
         }
       },
       onChange: (current: number) => {
+        setCurrentIdx(current);
         preloadJdImageNeighbors(fullUrls, current, 3);
       },
       imageRender: (
@@ -591,10 +894,15 @@ export const JdImagePreviewGroup: React.FC<JdImagePreviewGroupProps> = ({
         );
       },
     }),
-    [derivedList, fullUrls],
+    [previewOpen, currentIdx, derivedList, fullUrls],
   );
 
   return (
-    <Image.PreviewGroup preview={previewConfig}>{children}</Image.PreviewGroup>
+    <JdPreviewGroupContext.Provider value={contextValue}>
+      {children}
+      {previewOpen && fullUrls.length > 0 && (
+        <Image.PreviewGroup items={fullUrls} preview={previewConfig} />
+      )}
+    </JdPreviewGroupContext.Provider>
   );
 };

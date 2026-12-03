@@ -563,9 +563,9 @@ func (s *Server) findActiveLLMGateway() (endpoint string, apiKey string, modelNa
 			} else if !strings.HasSuffix(lowerBase, "/v1") {
 				ep = base + "/v1"
 			}
-			mName := "gpt-6.2-sol"
+			mName := "glm-5.3-flash"
 			if len(site.SupportedModels) > 0 {
-				for _, pref := range []string{"gpt-6.2-sol", "claude-haiku-5-5", "gemini-4-hydrogen", "deepseek-v4.1-flash-1017"} {
+				for _, pref := range []string{"glm-5.3-flash", "gpt-6.2-sol", "claude-haiku-5-5", "gemini-4-hydrogen", "deepseek-v4.1-flash-1017"} {
 					for _, sm := range site.SupportedModels {
 						if strings.EqualFold(sm, pref) {
 							mName = sm

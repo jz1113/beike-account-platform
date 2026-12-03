@@ -14,6 +14,8 @@ export interface ApiServicesStoragePanelProps {
   setStorageProvider: (v: StorageProvider) => void;
   storageAccountId: string;
   setStorageAccountId: (v: string) => void;
+  storageRegion?: string;
+  setStorageRegion?: (v: string) => void;
   storageEndpoint: string;
   setStorageEndpoint: (v: string) => void;
   storageAccessKeyId: string;
@@ -41,6 +43,7 @@ export interface ApiServicesStoragePanelProps {
 }
 
 const STORAGE_PROVIDERS: ReadonlyArray<{ id: StorageProvider }> = [
+  { id: 'tos' },
   { id: 'oss' },
   { id: 'qiniu' },
 ];
@@ -52,6 +55,7 @@ export function ApiServicesStoragePanel(p: ApiServicesStoragePanelProps) {
   const config = {
     provider: p.storageProvider,
     accountId: p.storageAccountId,
+    region: p.storageRegion || 'cn-beijing',
     endpoint: p.storageEndpoint,
     accessKeyId: p.storageAccessKeyId,
     secretAccessKey: p.storageSecretAccessKey,
@@ -74,7 +78,7 @@ export function ApiServicesStoragePanel(p: ApiServicesStoragePanelProps) {
     || p.storageSecretAccessKey.trim()
     || p.storageBucketName.trim()
     || p.storagePublicDomain.trim()
-    || (p.storageProvider === 'oss' && p.storageEndpoint.trim()),
+    || ((p.storageProvider === 'oss' || p.storageProvider === 'tos') && p.storageEndpoint.trim()),
   );
 
   return (
@@ -113,7 +117,7 @@ export function ApiServicesStoragePanel(p: ApiServicesStoragePanelProps) {
         </button>
       </div>
 
-      {/* 提供商切换组（仅保留阿里云 OSS 与七牛云） */}
+      {/* 提供商切换组 */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-1 pb-2">
         <div className="space-y-1">
           <div className="text-sm font-bold text-slate-900 dark:text-slate-100">{t('settings.storage.provider')}</div>
@@ -148,6 +152,8 @@ export function ApiServicesStoragePanel(p: ApiServicesStoragePanelProps) {
       <fieldset disabled={p.isMigratingStorage} className="min-w-0 border-0 p-0">
         <StorageProviderFieldsets
           storageProvider={p.storageProvider}
+          storageRegion={p.storageRegion}
+          setStorageRegion={p.setStorageRegion}
           storageBucketName={p.storageBucketName}
           setStorageBucketName={p.setStorageBucketName}
           storageEndpoint={p.storageEndpoint}

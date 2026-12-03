@@ -347,7 +347,9 @@ const ChaptersPage: React.FC = () => {
                   }}
                 />
               ) : (
-                <BookOutlined style={{ fontSize: 18, color: 'var(--ant-blue-7)' }} />
+                <BookOutlined
+                  style={{ fontSize: 18, color: 'var(--ant-blue-7)' }}
+                />
               ))}
 
             <Select
@@ -730,7 +732,8 @@ const ChaptersPage: React.FC = () => {
                     align="center"
                     style={{
                       padding: '4px 2px',
-                      borderBottom: '1px solid var(--ant-color-border-secondary)',
+                      borderBottom:
+                        '1px solid var(--ant-color-border-secondary)',
                     }}
                   >
                     <Text ellipsis style={{ maxWidth: 390 }}>

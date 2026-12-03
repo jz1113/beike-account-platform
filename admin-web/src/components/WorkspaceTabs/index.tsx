@@ -1,7 +1,11 @@
-import { canonicalManageHref } from '@shell/manageNavigation';
-import { restoreWorkspaceTabs, ROUTE_TAB_META, type UnifiedTabIconKey, type UnifiedWorkspaceTab } from '@shell/workspaceTabs';
-import { isExternalSupplier } from '@/utils/supplier';
 import { CloseOutlined, MessageOutlined } from '@ant-design/icons';
+import { canonicalManageHref } from '@shell/manageNavigation';
+import {
+  ROUTE_TAB_META,
+  restoreWorkspaceTabs,
+  type UnifiedTabIconKey,
+  type UnifiedWorkspaceTab,
+} from '@shell/workspaceTabs';
 import { history, useLocation, useModel } from '@umijs/max';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BrandLogo } from '@/components/BrandLogo';
@@ -18,7 +22,13 @@ import {
   WorkplaceGridIcon,
 } from '@/components/UnifiedNavIcons';
 import { resolveUnifiedRootUrl } from '@/requestErrorConfig';
-import { CLEAR_TABS_EVENT, UNIFIED_TABS_PREFIX, resolveTabUserKey, writeWorkspaceTabs } from '@/utils/workspaceTabStorage';
+import { isExternalSupplier } from '@/utils/supplier';
+import {
+  CLEAR_TABS_EVENT,
+  resolveTabUserKey,
+  UNIFIED_TABS_PREFIX,
+  writeWorkspaceTabs,
+} from '@/utils/workspaceTabStorage';
 import { useDraggableWorkspaceTabs } from './useDraggableWorkspaceTabs';
 
 export {
@@ -36,8 +46,10 @@ function revealActiveTab(tab: HTMLDivElement | null) {
   const reveal = (target: Element) => {
     const bounds = target.getBoundingClientRect();
     const viewport = track.getBoundingClientRect();
-    if (bounds.left < viewport.left) track.scrollLeft += bounds.left - viewport.left;
-    else if (bounds.right > viewport.right) track.scrollLeft += bounds.right - viewport.right;
+    if (bounds.left < viewport.left)
+      track.scrollLeft += bounds.left - viewport.left;
+    else if (bounds.right > viewport.right)
+      track.scrollLeft += bounds.right - viewport.right;
   };
   reveal(tab);
   const observer = new ResizeObserver(() => {
@@ -103,10 +115,22 @@ export const WorkspaceTabs: React.FC = () => {
   const isSupplier = isExternalSupplier(cu);
   const userId = resolveTabUserKey(cu);
   if (!userId) return null;
-  return <UserWorkspaceTabs key={userId} storageKey={`${UNIFIED_TABS_PREFIX}${userId}`} isSupplier={isSupplier} />;
+  return (
+    <UserWorkspaceTabs
+      key={userId}
+      storageKey={`${UNIFIED_TABS_PREFIX}${userId}`}
+      isSupplier={isSupplier}
+    />
+  );
 };
 
-function UserWorkspaceTabs({ storageKey, isSupplier }: { storageKey: string; isSupplier: boolean }) {
+function UserWorkspaceTabs({
+  storageKey,
+  isSupplier,
+}: {
+  storageKey: string;
+  isSupplier: boolean;
+}) {
   const location = useLocation();
   const [tabs, setTabs] = useState(() => readStoredTabs(storageKey));
   const cleared = useRef(false);
@@ -264,23 +288,27 @@ function UserWorkspaceTabs({ storageKey, isSupplier }: { storageKey: string; isS
                     {icon}
                   </span>
                 )}
-                <span className="beike-chrome-tab-title" title={item.title}>{item.title}</span>
+                <span className="beike-chrome-tab-title" title={item.title}>
+                  {item.title}
+                </span>
               </button>
-              {(tabs.length > 1 || item.managePath !== WORKPLACE_PATH) && <button
-                type="button"
-                data-tab-close="true"
-                className="beike-chrome-tab-close"
-                aria-label={`关闭 ${item.title}`}
-                onClick={() => handleCloseTab(item)}
-              >
-                <CloseOutlined />
-              </button>}
+              {(tabs.length > 1 || item.managePath !== WORKPLACE_PATH) && (
+                <button
+                  type="button"
+                  data-tab-close="true"
+                  className="beike-chrome-tab-close"
+                  aria-label={`关闭 ${item.title}`}
+                  onClick={() => handleCloseTab(item)}
+                >
+                  <CloseOutlined />
+                </button>
+              )}
             </div>
           );
         })}
       </div>
     </nav>
   );
-};
+}
 
 export default WorkspaceTabs;

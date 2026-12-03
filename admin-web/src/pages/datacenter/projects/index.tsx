@@ -70,7 +70,7 @@ const CAPABILITY_PRESETS: CapabilityPreset[] = [
     capabilities: ['multimodal', 'skill_agent', 'ai_databank'],
     remarkHint: '适用于标题违禁词预审、账号评级辅助与规则检索',
     aiConfig: {
-      chatModel: 'gpt-6.2-sol',
+      chatModel: 'glm-5.3-flash',
     },
   },
   {
@@ -78,9 +78,9 @@ const CAPABILITY_PRESETS: CapabilityPreset[] = [
     capabilities: ['multimodal', 'image', 'skill_agent', 'ai_databank'],
     remarkHint: '适用于图文内容改写、商品配图/封面生成与图文质检',
     aiConfig: {
-      chatModel: 'gpt-6.2-sol',
-      imageModel: 'seedream-v5.5',
-      imageResolution: '2K',
+      chatModel: 'glm-5.3-flash',
+      imageModel: 'gpt-image-2',
+      imageResolution: '4K',
       imageAspectRatio: '3:4',
       imageQuality: 'high',
     },
@@ -96,8 +96,8 @@ const CAPABILITY_PRESETS: CapabilityPreset[] = [
     ],
     remarkHint: '适用于分镜脚本、AI 视频生成、首尾帧素材与成片质检',
     aiConfig: {
-      chatModel: 'gpt-6.2-sol',
-      imageModel: 'seedream-v5.5',
+      chatModel: 'glm-5.3-flash',
+      imageModel: 'gpt-image-2',
       imageResolution: '2K',
       imageAspectRatio: '9:16',
       imageQuality: 'high',
@@ -257,7 +257,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
     const vidRatioOpts = getModelSupportedRatios(vidModel);
     const vidDurMeta = getModelDurationMeta(vidModel);
 
-    const baseChat = cur.chatModel || chatModels[0]?.modelId || 'gpt-6.2-sol';
+    const baseChat =
+      cur.chatModel ||
+      findModelById(chatModels, 'glm-5.3-flash')?.modelId ||
+      'glm-5.3-flash';
     const defaultFilterModel =
       findModelById(chatModels, 'glm-5.3-flash')?.modelId || baseChat;
     const defaultCopyModel = cur.copywritingModel || baseChat;
@@ -276,7 +279,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       imageFilterModel: cur.imageFilterModel || defaultFilterModel,
       copywritingModel: defaultCopyModel,
       promptGenModel: cur.promptGenModel || defaultPromptModel,
-      imageModel: cur.imageModel || imgModel?.modelId || 'seedream-v5.5',
+      imageModel: cur.imageModel || imgModel?.modelId || 'gpt-image-2',
       imageResolution:
         cur.imageResolution && imgResOpts.includes(cur.imageResolution)
           ? cur.imageResolution
@@ -360,7 +363,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
     if (caps.has('multimodal')) {
       if (r.projectKey === 'jd_graphic') {
         const filterId = cfg.imageFilterModel || 'glm-5.3-flash';
-        const copyId = cfg.copywritingModel || cfg.chatModel || 'gpt-6.2-sol';
+        const copyId = cfg.copywritingModel || cfg.chatModel || 'glm-5.3-flash';
         const promptId = cfg.promptGenModel || 'gemini-4-argon';
         const labelOf = (mId: string) =>
           findModelById(allModels, mId)?.displayName || mId;
@@ -390,7 +393,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
           <div key="chat" style={{ fontSize: 12.5, lineHeight: '20px' }}>
             <div>
               <Text type="secondary">对话：</Text>
-              <Text strong>{labelOf(cfg.chatModel || 'gpt-6.2-sol')}</Text>
+              <Text strong>{labelOf(cfg.chatModel || 'glm-5.3-flash')}</Text>
             </div>
             {r.projectKey === 'jd_video' && (
               <div>
@@ -405,7 +408,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       }
     }
     if (caps.has('image')) {
-      const mId = cfg.imageModel || 'seedream-v5.5';
+      const mId = cfg.imageModel || 'gpt-image-2';
       const res = cfg.imageResolution || '2K';
       const ratio = cfg.imageAspectRatio || '3:4';
       const px =
@@ -919,7 +922,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                       const isJdGraphic =
                         editingRow.projectKey === 'jd_graphic';
                       const presetChat =
-                        preset.aiConfig.chatModel || 'gpt-6.2-sol';
+                        preset.aiConfig.chatModel || 'glm-5.3-flash';
                       setDraftConfig((prev) => ({
                         ...prev,
                         ...preset.aiConfig,
@@ -927,7 +930,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
                           ? {
                               imageFilterModel: 'glm-5.3-flash',
                               copywritingModel: presetChat,
-                              promptGenModel: presetChat,
+                              promptGenModel: 'gemini-4-argon',
                             }
                           : {}),
                       }));

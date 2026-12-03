@@ -40,9 +40,9 @@ import {
   SUPPLIER_DEPT_ORDER,
   type SupplierDeptKey,
 } from '../components/GovernanceScopeBar';
+import { pickOrgAiBudget } from './aiBudgetApi';
 import { OrgAiBudgetModal } from './OrgAiBudgetModal';
 import { SupplierOrgModals } from './SupplierOrgModals';
-import { pickOrgAiBudget } from './aiBudgetApi';
 import {
   deleteGovernanceOrgUnified,
   deleteGroupByBiz,
@@ -92,17 +92,26 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
   const bizParam = params.get('biz');
   const projFilter = allowedProjects.find((p) => p === bizParam) ?? 'all';
   const deptParam = params.get('dept');
-  const projectDept = projFilter === 'all' ? undefined : BIZ_SCOPE_META[projFilter].deptKey;
+  const projectDept =
+    projFilter === 'all' ? undefined : BIZ_SCOPE_META[projFilter].deptKey;
   const permittedDept = allowedDepts.find((dept) => dept === deptParam);
-  const deptFilter = deptParam === 'all' ? 'all' : projectDept ?? permittedDept ?? 'all';
-  const changeScope = (dept: SupplierDeptKey | 'all', project: ConcreteGovernanceBiz | 'all') => {
+  const deptFilter =
+    deptParam === 'all' ? 'all' : (projectDept ?? permittedDept ?? 'all');
+  const changeScope = (
+    dept: SupplierDeptKey | 'all',
+    project: ConcreteGovernanceBiz | 'all',
+  ) => {
     if (dept === deptFilter && project === projFilter) return;
     const next = new URLSearchParams(location.search);
     if (project === 'all') next.delete('biz');
     else next.set('biz', project);
     if (dept === 'all' && project === 'all') next.delete('dept');
     else next.set('dept', dept);
-    history.push({ pathname: location.pathname, search: next.toString(), hash: location.hash });
+    history.push({
+      pathname: location.pathname,
+      search: next.toString(),
+      hash: location.hash,
+    });
   };
   const [orgKeyword, setOrgKeyword] = useState<string>('');
   const [orgStatusFilter, setOrgStatusFilter] = useState<
@@ -127,7 +136,11 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
 
   // 超管走全平台聚合接口；非超管按自身授权项目聚合（支持一机构多业务）
   const { data: overview, isLoading: overviewLoading } = useQuery({
-    queryKey: ['admin-suppliers-overview', 'organizations', currentUser?.userid],
+    queryKey: [
+      'admin-suppliers-overview',
+      'organizations',
+      currentUser?.userid,
+    ],
     queryFn: ({ signal }) => adminApi.getAdminSupplierDirectory(signal),
     enabled: isAdmin,
   });
@@ -496,7 +509,9 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
             <Text
               style={{
                 fontSize: 12,
-                color: org.active ? 'var(--ant-green-8)' : 'var(--ant-color-text-secondary)',
+                color: org.active
+                  ? 'var(--ant-green-8)'
+                  : 'var(--ant-color-text-secondary)',
               }}
             >
               {org.active ? '合作中' : '停用'}
@@ -533,7 +548,10 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                 >
                   <span>{g.name}</span>
                   <EditOutlined
-                    style={{ color: 'var(--ant-color-text-secondary)', cursor: 'pointer' }}
+                    style={{
+                      color: 'var(--ant-color-text-secondary)',
+                      cursor: 'pointer',
+                    }}
                     onClick={() => {
                       setEditingGroup(g);
                       setPresetOrgId(g.orgId);
@@ -692,7 +710,8 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
         }
         const budget = org.aiBudgetPoints;
         const allocated = org.aiAllocatedPoints ?? 0;
-        const remaining = org.aiRemainingPoints ?? Math.max(0, budget - allocated);
+        const remaining =
+          org.aiRemainingPoints ?? Math.max(0, budget - allocated);
         return (
           <Flex
             vertical
@@ -703,7 +722,12 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
             <Text strong>{budget.toFixed(1)}</Text>
             <Text type="secondary" style={{ fontSize: 11.5 }}>
               已划拨 {allocated.toFixed(1)} · 剩余{' '}
-              <span style={{ color: remaining <= 0 ? 'var(--ant-red-7)' : 'var(--ant-green-8)' }}>
+              <span
+                style={{
+                  color:
+                    remaining <= 0 ? 'var(--ant-red-7)' : 'var(--ant-green-8)',
+                }}
+              >
                 {remaining.toFixed(1)}
               </span>
             </Text>
@@ -825,7 +849,11 @@ const GovernanceSuppliersOrgsPage: React.FC = () => {
                 <Input
                   style={{ width: 215 }}
                   allowClear
-                  prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+                  prefix={
+                    <SearchOutlined
+                      style={{ color: 'var(--ant-color-text-secondary)' }}
+                    />
+                  }
                   placeholder="搜索机构名称 / 二级小组"
                   value={orgKeyword}
                   onChange={(e) => setOrgKeyword(e.target.value)}

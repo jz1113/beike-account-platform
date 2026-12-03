@@ -95,9 +95,44 @@ const brands: ChannelBrand[] = [
     image: '/manage/model-logos/siliconflow.svg',
   },
   {
-    names: ['可灵', 'Kling'],
+    names: ['可灵', 'Kling', '快手可灵'],
     domains: ['klingai.com', 'klingai.cn'],
     image: '/manage/model-logos/kling.svg',
+  },
+  {
+    names: ['Anthropic', 'Claude'],
+    domains: ['anthropic.com', 'claude.ai'],
+    image: '/manage/model-logos/claude.svg',
+  },
+  {
+    names: ['Google', 'Google Gemini', 'Gemini'],
+    domains: ['generativelanguage.googleapis.com', 'aiplatform.googleapis.com'],
+    image: '/manage/model-logos/gemini.svg',
+  },
+  {
+    names: ['xAI', 'xAI Grok', 'Grok'],
+    domains: ['x.ai'],
+    image: '/manage/model-logos/grok.svg',
+  },
+  {
+    names: ['生数 Vidu', 'Vidu'],
+    domains: ['vidu.cn', 'vidu.com'],
+    image: '/manage/model-logos/vidu.svg',
+  },
+  {
+    names: ['智谱 AI', '智谱清言', 'GLM'],
+    domains: ['bigmodel.cn', 'zhipuai.cn'],
+    image: '/manage/model-logos/zhipu.svg',
+  },
+  {
+    names: ['月之暗面', '月之暗面 Kimi', 'Kimi', 'Moonshot'],
+    domains: ['moonshot.cn', 'moonshot.ai'],
+    image: '/manage/model-logos/kimi.svg',
+  },
+  {
+    names: ['Meta', 'Meta AI', 'Llama'],
+    domains: ['llama.com', 'meta.ai'],
+    image: '/manage/model-logos/meta.svg',
   },
 ];
 

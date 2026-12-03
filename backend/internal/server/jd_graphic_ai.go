@@ -34,11 +34,11 @@ func (s *Server) resolveJdGraphicAiConfig() resolvedJdGraphicAiConfig {
 	cfg, _ := s.store.GetProjectAiConfig("jd_graphic")
 	out := resolvedJdGraphicAiConfig{
 		ImageFilterModel: defaultJdImageFilterModel,
-		CopywritingModel: "gpt-6.2-sol",
+		CopywritingModel: "glm-5.3-flash",
 		PromptGenModel:   "gemini-4-argon",
-		ImageModel:       "seedream-v5.5",
+		ImageModel:       "gpt-image-2",
 		ImageRatio:       "3:4",
-		ImageResolution:  "2K",
+		ImageResolution:  "4K",
 		ImageQuality:     "high",
 	}
 	if cfg == nil {
@@ -49,7 +49,7 @@ func (s *Server) resolveJdGraphicAiConfig() resolvedJdGraphicAiConfig {
 
 	baseChat := strings.TrimSpace(cfg.AiConfig.ChatModel)
 	if baseChat == "" {
-		baseChat = "gpt-6.2-sol"
+		baseChat = "glm-5.3-flash"
 	}
 	if v := strings.TrimSpace(cfg.AiConfig.ImageFilterModel); v != "" {
 		out.ImageFilterModel = v
@@ -173,6 +173,7 @@ func (s *Server) resolveJdGraphicSkillPrompt(skillID int64) string {
 				if all[i].Enabled &&
 					all[i].SkillCode != SkillCodeJdSmartImageFilter &&
 					all[i].SkillCode != SkillCodeJdProductMultiview &&
+					all[i].SkillCode != SkillCodeJdGraphicPromptOrchestrator &&
 					skillMatchesProjectContext(all[i], "jd_graphic") {
 					chosen = &all[i]
 					break
@@ -284,21 +285,122 @@ func buildJdSkuFactAnchorText(sku *model.JdSkuPoolItem) string {
 	return sb.String()
 }
 
+func isGenericWhiteLabelBrand(brand string) bool {
+	b := strings.ToLower(strings.TrimSpace(brand))
+	switch b {
+	case "", "无品牌", "无", "白牌", "其他", "其他品牌", "其它", "其它品牌", "other", "none", "null", "n/a", "暂无":
+		return true
+	default:
+		return false
+	}
+}
+
+// buildJdSkuVisualFactAnchorText 构造专供 16:9 视觉盘点使用的商品外观事实锚点（过滤价格/毛重/店铺噪音，并防止「品牌：无品牌」台账误导视觉模型抹除实物固有刺绣/印花标）。
+func buildJdSkuVisualFactAnchorText(sku *model.JdSkuPoolItem) string {
+	var sb strings.Builder
+	sb.WriteString(fmt.Sprintf("三级分类：%s / %s / %s\n", sku.CatL1, sku.CatL2, sku.CatL3))
+	sb.WriteString(fmt.Sprintf("商品名称：%s\n", sku.SkuName))
+	if sku.CollectedTitle != "" && sku.CollectedTitle != sku.SkuName {
+		sb.WriteString(fmt.Sprintf("商详采集标题：%s\n", sku.CollectedTitle))
+	}
+
+	brandVal := strings.TrimSpace(sku.Brand)
+	if brandVal == "" && len(sku.Props) > 0 {
+		brandVal = strings.TrimSpace(sku.Props["品牌"])
+	}
+	if isGenericWhiteLabelBrand(brandVal) {
+		sb.WriteString("品牌台账说明：电商类目登记为「无品牌/白牌」，但商品实物表面（如左胸、袖臂、领标、鞋舌、包面、机身）常带有工厂装饰刺绣、图形徽标或字母印花，请严格以参考图肉眼实拍为准，如实保留商品本体固有标识，切勿因“无品牌”台账而忽略或抹除实物胸标/图案！\n")
+	} else {
+		sb.WriteString(fmt.Sprintf("品牌：%s（请核对并保留商品表面的品牌 Logo / 字母标识）\n", brandVal))
+	}
+
+	if len(sku.Props) > 0 {
+		ignoredKeys := map[string]bool{
+			"品牌": true, "商品分类": true, "商品毛重": true, "毛重": true, "货号": true,
+			"产地": true, "上市时间": true, "商品编号": true, "店铺": true, "价格": true,
+		}
+		keys := make([]string, 0, len(sku.Props))
+		for k := range sku.Props {
+			if ignoredKeys[strings.TrimSpace(k)] {
+				continue
+			}
+			keys = append(keys, k)
+		}
+		if len(keys) > 0 {
+			sort.Strings(keys)
+			sb.WriteString("外观参考规格：\n")
+			for i, k := range keys {
+				if i >= 16 {
+					break
+				}
+				sb.WriteString(fmt.Sprintf("- %s：%s\n", k, sku.Props[k]))
+			}
+		}
+	}
+	return sb.String()
+}
+
+// sanitizeJSONStringControlChars 清洗流式模型在 JSON 字符串内部意外插入的裸换行符（保留合法转义 \n 与字符串外排版换行）。
+func sanitizeJSONStringControlChars(raw string) string {
+	var sb strings.Builder
+	sb.Grow(len(raw))
+	inString := false
+	escaped := false
+	for i := 0; i < len(raw); i++ {
+		ch := raw[i]
+		if !inString {
+			if ch == '"' {
+				inString = true
+			}
+			sb.WriteByte(ch)
+			continue
+		}
+		if escaped {
+			escaped = false
+			sb.WriteByte(ch)
+			continue
+		}
+		if ch == '\\' {
+			escaped = true
+			sb.WriteByte(ch)
+			continue
+		}
+		if ch == '"' {
+			inString = false
+			sb.WriteByte(ch)
+			continue
+		}
+		if ch == '\r' || ch == '\n' {
+			continue
+		}
+		if ch < 0x20 {
+			sb.WriteByte(' ')
+			continue
+		}
+		sb.WriteByte(ch)
+	}
+	return sb.String()
+}
+
 func extractJSONBlock(raw string) string {
 	s := strings.TrimSpace(raw)
 	if idx := strings.Index(s, "```json"); idx >= 0 {
 		rest := s[idx+7:]
 		if end := strings.Index(rest, "```"); end >= 0 {
-			return strings.TrimSpace(rest[:end])
+			s = strings.TrimSpace(rest[:end])
 		}
-	}
-	if idx := strings.Index(s, "```"); idx >= 0 {
+	} else if idx := strings.Index(s, "```"); idx >= 0 {
 		rest := s[idx+3:]
 		if end := strings.Index(rest, "```"); end >= 0 {
-			return strings.TrimSpace(rest[:end])
+			s = strings.TrimSpace(rest[:end])
 		}
 	}
-	return s
+	if start := strings.IndexByte(s, '{'); start >= 0 {
+		if end := strings.LastIndexByte(s, '}'); end > start {
+			s = s[start : end+1]
+		}
+	}
+	return sanitizeJSONStringControlChars(s)
 }
 
 func (s *Server) handlePlanJdSkuDirections(w http.ResponseWriter, r *http.Request) {

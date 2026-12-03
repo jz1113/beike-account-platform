@@ -262,6 +262,33 @@ export interface QuarkReviewFilterOptions {
   dates: Array<{ date: string; count: number }>;
 }
 
+export interface QuarkReviewReasonCount {
+  reason: string;
+  count: number;
+}
+
+export interface QuarkReviewDailyOrgStat {
+  orgId: number;
+  orgName: string;
+  approved: number;
+  rejected: number;
+  total: number;
+  rejectRate: number;
+  rejectShare: number;
+  approveShare: number;
+  topReasons: QuarkReviewReasonCount[];
+}
+
+export interface QuarkReviewDailyStats {
+  date: string;
+  approvedCount: number;
+  rejectedCount: number;
+  reviewedCount: number;
+  topRejectedOrg: QuarkReviewDailyOrgStat | null;
+  topApprovedOrg: QuarkReviewDailyOrgStat | null;
+  orgs: QuarkReviewDailyOrgStat[];
+}
+
 export interface QuarkSourceRow {
   id: number;
   batchId: number;
@@ -592,6 +619,7 @@ export interface QuarkHighValueItem {
   homepage: string;
   urlKey: string;
   externalId: string;
+  accountLevel: string;
   assignedOrgId: number;
   assignedSupplier: string;
   assignedAt: number;
@@ -834,7 +862,419 @@ export interface JdAutoPostResponse {
   imageModel?: string;
   copywritingModel?: string;
   taskId?: string;
+  skipped?: boolean;
+  skipReason?: string;
+  skip_reason?: string;
 }
+
+export type JdVisualAssetKind =
+  | 'pose_single'
+  | 'env_sheet'
+  | 'color_harmony'
+  | 'persona_card'
+  | 'camera_card'
+  | 'lighting_rule';
+
+export interface JdVisualAssetItem {
+  id: number;
+  assetUid: string;
+  assetKind: JdVisualAssetKind | string;
+  title?: string;
+  slot: string;
+  catL3: string;
+  bodyZone?: string;
+  body_zone?: string;
+  shotScale?: string;
+  shot_scale?: string;
+  productMode: 'wearable' | 'object' | string;
+  gender: string;
+  ageGroup?: string;
+  age_group?: string;
+  sceneGroupId?: string;
+  scene_group_id?: string;
+  viewIndex?: string | number;
+  view_index?: string | number;
+  lightingTag?: string;
+  lighting_tag?: string;
+  envVariant?: 'single' | 'multi_angle' | string;
+  env_variant?: string;
+  suitableCategories?: string[];
+  suitableTags?: string[];
+  promptOnly?: boolean;
+  prompt_only?: boolean;
+  hasBackPose: boolean;
+  promptText: string;
+  metaJson?: string;
+  filePath?: string;
+  fileUrl: string;
+  sourceBatch?: string;
+  enabled: boolean;
+  createdAt?: number;
+  updatedAt?: number;
+}
+
+export interface JdVisualAssetStats {
+  total: number;
+  enabledCount?: number;
+  poseCount: number;
+  envCount: number;
+  sceneGroupCount?: number;
+  cardCount: number;
+  colorCount?: number;
+  personaCount?: number;
+  cameraCount?: number;
+  lightingCount?: number;
+  categories: string[];
+  poseCategories?: string[];
+  envCategories?: string[];
+  sceneTypes?: string[];
+  envLightingTags?: string[];
+  ruleLightingTags?: string[];
+  colorBuckets?: string[];
+  cameraFocalLengths?: string[];
+  cameraHasBodyZones?: boolean;
+  cameraHasShotScales?: boolean;
+}
+
+export interface JdVisualAssetListResponse {
+  items: JdVisualAssetItem[];
+  stats: JdVisualAssetStats;
+}
+
+export interface JdVisualAssetImportResponse {
+  imported: number;
+  updated: number;
+  skipped?: number;
+  total: number;
+  poseCount?: number;
+  envCount?: number;
+  cardCount?: number;
+  sourceBatch?: string;
+  stats?: JdVisualAssetStats;
+}
+
+export interface JdVisualAssetToggleResponse {
+  item: JdVisualAssetItem;
+  stats: JdVisualAssetStats;
+}
+
+export interface JdVisualAssetDeleteResponse {
+  deleted: boolean;
+  id: number;
+  stats: JdVisualAssetStats;
+}
+
+export interface JdVisualAssetPurgeResponse {
+  purged: number;
+  stats: JdVisualAssetStats;
+}
+
+export interface JdPromptSelectedPose {
+  assetUid?: string;
+  pose_id?: string;
+  pose_uid?: string;
+  title?: string;
+  slot?: string;
+  body_zone?: string;
+  bodyZone?: string;
+  shot_scale?: string;
+  shotScale?: string;
+  catL3?: string;
+  cate3?: string;
+  gender?: string;
+  age_group?: string;
+  ageGroup?: string;
+  fileUrl?: string;
+  file_url?: string;
+  promptText?: string;
+  action_prompt_cn?: string;
+  expression_cue?: string;
+  micro_action_cue?: string;
+  hasBackPose?: boolean;
+  has_back_pose?: boolean;
+}
+
+export interface JdPromptSelectedEnv {
+  assetUid?: string;
+  post_id?: string;
+  title?: string;
+  scene_type?: string;
+  scene_group_id?: string;
+  sceneGroupId?: string;
+  view_index?: string | number;
+  viewIndex?: string | number;
+  lighting_tag?: string;
+  lightingTag?: string;
+  env_variant?: string;
+  envVariant?: string;
+  suitable_zones?: string[];
+  catL3?: string;
+  cate3?: string;
+  fileUrl?: string;
+  file_url?: string;
+  promptText?: string;
+  env_prompt_cn?: string;
+}
+
+export interface JdPromptSelectedPersonaCard {
+  id?: string;
+  assetUid?: string;
+  title?: string;
+  gender?: string;
+  age?: string;
+  age_group?: string;
+  ageGroup?: string;
+  face_bone?: string;
+  hair?: string;
+  expression?: string;
+  accessories?: string;
+  expression_management?: string;
+  micro_action_rules?: string;
+  distilled_appearance_cn?: string;
+  distilledAppearanceCn?: string;
+  multiview_prompt_cn?: string;
+  multiviewPromptCn?: string;
+  multiview_prompt_file?: string;
+  multiviewPromptFile?: string;
+  fileUrl?: string;
+  file_url?: string;
+  filePath?: string;
+  file_path?: string;
+  image_path?: string;
+  [key: string]: unknown;
+}
+
+export interface JdPromptSelectedColorCard {
+  id?: string;
+  assetUid?: string;
+  title?: string;
+  label?: string;
+  bucket?: string;
+  fileUrl?: string;
+  file_url?: string;
+  filePath?: string;
+  file_path?: string;
+  image_path?: string;
+  zone_overrides?: Record<string, Record<string, string>>;
+  [key: string]: unknown;
+}
+
+export interface JdPromptSelectedCameraCard {
+  id?: string;
+  assetUid?: string;
+  title?: string;
+  body_zone?: string;
+  bodyZone?: string;
+  shot_scale?: string;
+  shotScale?: string;
+  device?: string;
+  focal_length?: string;
+  aperture?: string;
+  dof?: string;
+  light?: string;
+  color_rule?: string;
+  rule_text?: string;
+  prompt_only?: boolean;
+  fileUrl?: string;
+  file_url?: string;
+  filePath?: string;
+  file_path?: string;
+  image_path?: string;
+  [key: string]: unknown;
+}
+
+export interface JdPromptSelectedLightingRule {
+  id?: string;
+  assetUid?: string;
+  title?: string;
+  lighting_tag?: string;
+  lightingTag?: string;
+  light?: string;
+  color_temp?: string;
+  colorTemp?: string;
+  mood?: string;
+  shadow_rule?: string;
+  highlight_rule?: string;
+  rule_text?: string;
+  prompt_only?: boolean;
+  [key: string]: unknown;
+}
+
+export interface JdPromptShotPlanItem {
+  shot_index?: number;
+  shotIndex?: number;
+  shot_scale?: string;
+  shotScale?: string;
+  shot_label?: string;
+  shotLabel?: string;
+  body_zone?: string;
+  bodyZone?: string;
+  pose_uid?: string;
+  poseUid?: string;
+  pose_path?: string;
+  pose_url?: string;
+  poseUrl?: string;
+  env_uid?: string;
+  envUid?: string;
+  env_path?: string;
+  env_url?: string;
+  envUrl?: string;
+  scene_group_id?: string;
+  sceneGroupId?: string;
+  view_index?: string | number;
+  viewIndex?: string | number;
+  lighting_tag?: string;
+  lightingTag?: string;
+  env_variant?: string;
+  envVariant?: string;
+  camera_rule?: JdPromptSelectedCameraCard | null;
+  cameraRule?: JdPromptSelectedCameraCard | null;
+  lighting_rule?: JdPromptSelectedLightingRule | null;
+  lightingRule?: JdPromptSelectedLightingRule | null;
+  head_and_gaze?: string;
+  headAndGaze?: string;
+  action_and_hands?: string;
+  actionAndHands?: string;
+  include_persona_ref?: boolean;
+  includePersonaRef?: boolean;
+  prompt?: string;
+  shot_prompt?: string;
+  refs?: string[];
+}
+
+export interface JdPromptSelectedAssets {
+  poses?: JdPromptSelectedPose[];
+  env_sheet?: JdPromptSelectedEnv | null;
+  env_sheets?: JdPromptSelectedEnv[];
+  persona_card?: JdPromptSelectedPersonaCard | null;
+  color_card?: JdPromptSelectedColorCard | null;
+  camera_card?: JdPromptSelectedCameraCard | null;
+  camera_rule?: JdPromptSelectedCameraCard | null;
+  lighting_rule?: JdPromptSelectedLightingRule | null;
+  pose_uids?: string[];
+  pose_urls?: string[];
+  env_uid?: string;
+  env_url?: string;
+  used_pose_grid?: boolean;
+  used_env_sheet?: boolean;
+}
+
+export interface JdRecommendedLora {
+  role?: 'ootd' | 'stilllife' | string;
+  trigger_word?: string;
+  recommended_scale?: number;
+}
+
+export interface JdPromptColorZonePalette {
+  outerwear_hex?: string;
+  outerwear_desc?: string;
+  inner_layer_hex?: string;
+  inner_layer_desc?: string;
+  secondary_garment_hex?: string;
+  secondary_garment_desc?: string;
+  footwear_hex?: string;
+  footwear_desc?: string;
+  background_hex?: string;
+  background_desc?: string;
+}
+
+export interface JdPromptColorRule extends JdPromptColorZonePalette {
+  title?: string;
+  label?: string;
+  bucket?: string;
+  primary_hex?: string;
+  zone_overrides?: Record<string, JdPromptColorZonePalette>;
+}
+
+export interface JdPreviewPromptResponse {
+  status?: string;
+  version?: string;
+  skuId?: number;
+  multiviewUrl?: string;
+  multiview_url?: string;
+  slotIndex?: number;
+  slot_index?: number;
+  mode?: 'single' | 'grid' | string;
+  env_mode?: 'multi_angle' | 'single' | string;
+  envMode?: 'multi_angle' | 'single' | string;
+  fusion_mode?: string;
+  fusionMode?: string;
+  body_zone?: string;
+  bodyZone?: string;
+  target_age_group?: string;
+  targetAgeGroup?: string;
+  persona_image_path?: string;
+  productMode?: string;
+  product_mode?: string;
+  routeMode?: string;
+  route_mode?: string;
+  usedOrchestrator?: boolean;
+  used_orchestrator?: boolean;
+  fallbackReason?: string;
+  skipped?: boolean;
+  skipReason?: string;
+  skip_reason?: string;
+  multimodalUsed?: boolean;
+  multimodal_used?: boolean;
+  promptGenModel?: string;
+  prompt_gen_model?: string;
+  productVisualFacts?: string;
+  product_visual_facts?: string;
+  envVisualFacts?: string;
+  env_visual_facts?: string;
+  archetype_id?: string;
+  archetype_name?: string;
+  orthogonal_direction?: {
+    slot?: string;
+    code?: string;
+    name?: string;
+    angle?: string;
+  };
+  sampled_color?: {
+    hex?: string;
+    bucket?: string;
+  };
+  sampledColor?: {
+    hex?: string;
+    bucket?: string;
+  };
+  color_rule?: JdPromptColorRule;
+  colorRule?: JdPromptColorRule;
+  grid_prompt?: string;
+  gridPrompt?: string;
+  prompt?: string;
+  single_prompts?: Record<string, string>;
+  singlePrompts?: Record<string, string>;
+  shots_plan?: JdPromptShotPlanItem[];
+  shotsPlan?: JdPromptShotPlanItem[];
+  selected_assets?: JdPromptSelectedAssets;
+  selectedAssets?: JdPromptSelectedAssets;
+  camera_rule?: JdPromptSelectedCameraCard | null;
+  cameraRule?: JdPromptSelectedCameraCard | null;
+  lighting_rule?: JdPromptSelectedLightingRule | null;
+  lightingRule?: JdPromptSelectedLightingRule | null;
+  recommended_lora?: JdRecommendedLora;
+  recommendedLora?: JdRecommendedLora;
+  copywriting_input?: Record<string, unknown>;
+  copywritingInput?: Record<string, unknown>;
+  copywriting_prompt?: string;
+  copywritingPrompt?: string;
+  multiview_meta?: Record<string, unknown>;
+  multiviewMeta?: Record<string, unknown>;
+  image_model?: string;
+  imageModel?: string;
+  copywriting_model?: string;
+  copywritingModel?: string;
+  pose_count?: number;
+  refs_count?: number;
+  skillId?: number;
+  skillName?: string;
+}
+
+export type JdContentRecipeResponse = JdPreviewPromptResponse & {
+  contentId?: number;
+  content_id?: number;
+};
 
 export interface JdSkuPoolItem {
   id: number;
@@ -1043,27 +1483,6 @@ export interface JdSkuImportCommitResponse {
   dayInNode?: number;
 }
 
-export interface JdWanbangProbeResult {
-  ok: boolean;
-  source: string;
-  testedSku: string;
-  collectedTitle: string;
-  brand: string;
-  price: number;
-  mainImageCount: number;
-  propsCount: number;
-  collectSource: string;
-}
-
-export interface JdWanbangStatus {
-  configured: boolean;
-  source: string;
-  maskedKey: string;
-  maskedSecret: string;
-  updatedBy?: string;
-  updatedAt?: number;
-}
-
 export interface JdAiSkillSummary {
   id: number;
   skillCode: string;
@@ -1092,29 +1511,6 @@ export interface JdAiStatusInfo {
   engineMode: 'builtin_sop_planner' | 'skill_ready';
   engineLabel: string;
   skills: JdAiSkillSummary[];
-}
-
-export interface JdAiDraftResult {
-  title?: string;
-  bodyText?: string;
-  overlayTags?: string[];
-  imagePrompts?: string[];
-  complianceNote?: string;
-  rawContent?: string;
-  model?: string;
-  copywritingModel?: string;
-  promptGenModel?: string;
-  durationMs?: number;
-}
-
-export interface JdAiTaskResult {
-  taskId: string;
-  status: string;
-  progress?: string;
-  resultUrls?: string[];
-  resultText?: string;
-  errorMsg?: string;
-  modelId?: string;
 }
 
 export interface JdSummary {
@@ -1390,6 +1786,7 @@ export interface AiProviderSite {
   name: string;
   baseUrl: string;
   apiKey?: string;
+  clearApiKey?: boolean;
   apiKeyMasked: string;
   hasApiKey: boolean;
   protocolMode: AiProtocolMode | string;

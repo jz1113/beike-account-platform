@@ -168,7 +168,9 @@ export const RuleConfigDrawer: React.FC<RuleConfigDrawerProps> = ({
       requireSkuId: true,
       enableDatabankDedup: true,
     }));
-    message.success('已按《京东商品种草图文 SOP》填充标准阈值（保留现有违禁词库），请点击右上角「保存并生效」');
+    message.success(
+      '已按《京东商品种草图文 SOP》填充标准阈值（保留现有违禁词库），请点击右上角「保存并生效」',
+    );
   };
 
   const handleSave = async () => {
@@ -477,406 +479,430 @@ export const RuleConfigDrawer: React.FC<RuleConfigDrawerProps> = ({
                   </>
                 )}
 
-                {project.bizLine === 'jd_graphic' && (() => {
-                  const titleRange = formatRangeLabel(
-                    bizForm.minTitleWords,
-                    bizForm.maxTitleWords,
-                    '字',
-                  );
-                  const bodyRange = formatRangeLabel(
-                    bizForm.minBodyWords,
-                    bizForm.maxBodyWords,
-                    '字',
-                  );
-                  const imgRange = formatRangeLabel(
-                    bizForm.minImageCount,
-                    bizForm.maxImageCount,
-                    '张',
-                  );
-                  const renderNumField = (
-                    fieldKey:
-                      | 'minTitleWords'
-                      | 'maxTitleWords'
-                      | 'minBodyWords'
-                      | 'maxBodyWords'
-                      | 'minImageCount'
-                      | 'maxImageCount'
-                      | 'maxPostsPerSku',
-                    label: string,
-                    unit: string,
-                    prefix: '≥' | '≤',
-                    hint: string,
-                  ) => {
-                    const val = Number(bizForm[fieldKey] || 0);
-                    return (
-                      <Col span={12} key={fieldKey}>
-                        <div style={fieldCardStyle}>
-                          <Flex
-                            justify="space-between"
-                            align="center"
-                            style={{ marginBottom: 4 }}
-                          >
-                            <Text style={{ fontSize: 12.5, fontWeight: 600 }}>
-                              {label}
-                            </Text>
-                            <Tag
-                              color={val > 0 ? 'blue' : 'default'}
-                              style={{ margin: 0, fontSize: 11 }}
-                            >
-                              {val > 0
-                                ? `${prefix} ${val.toLocaleString()} ${unit}`
-                                : '不限制'}
-                            </Tag>
-                          </Flex>
-                          <Text
-                            type="secondary"
-                            style={{
-                              display: 'block',
-                              fontSize: 11.5,
-                              marginBottom: 6,
-                            }}
-                          >
-                            {hint}
-                          </Text>
-                          <InputNumber
-                            style={{ width: '100%' }}
-                            min={0}
-                            precision={0}
-                            value={val}
-                            onChange={(v) =>
-                              setBizForm((p) => ({
-                                ...p,
-                                [fieldKey]: Number(v || 0),
-                              }))
-                            }
-                          />
-                        </div>
-                      </Col>
+                {project.bizLine === 'jd_graphic' &&
+                  (() => {
+                    const titleRange = formatRangeLabel(
+                      bizForm.minTitleWords,
+                      bizForm.maxTitleWords,
+                      '字',
                     );
-                  };
-                  const renderSwitchField = (
-                    swKey:
-                      | 'forbidTitleSpaceBreak'
-                      | 'requireBodyPunctuation'
-                      | 'requireSkuId'
-                      | 'enableCrossWordScan',
-                    label: string,
-                    onText: string,
-                    offText: string,
-                    hint: string,
-                  ) => {
-                    const checked = Boolean(bizForm[swKey]);
-                    return (
-                      <Col span={12} key={swKey}>
-                        <div style={fieldCardStyle}>
-                          <Flex
-                            justify="space-between"
-                            align="center"
-                            style={{ marginBottom: 4 }}
-                          >
-                            <Text style={{ fontSize: 12.5, fontWeight: 600 }}>
-                              {label}
-                            </Text>
-                            <Tag
-                              color={checked ? 'blue' : 'default'}
-                              style={{ margin: 0, fontSize: 11 }}
-                            >
-                              {checked ? onText : offText}
-                            </Tag>
-                          </Flex>
-                          <Text
-                            type="secondary"
-                            style={{
-                              display: 'block',
-                              fontSize: 11.5,
-                              marginBottom: 8,
-                            }}
-                          >
-                            {hint}
-                          </Text>
-                          <Switch
-                            checked={checked}
-                            checkedChildren={onText}
-                            unCheckedChildren={offText}
-                            onChange={(val) =>
-                              setBizForm((p) => ({ ...p, [swKey]: val }))
-                            }
-                          />
-                        </div>
-                      </Col>
+                    const bodyRange = formatRangeLabel(
+                      bizForm.minBodyWords,
+                      bizForm.maxBodyWords,
+                      '字',
                     );
-                  };
-                  return (
-                    <Col span={24}>
-                      <Flex vertical gap={12}>
-                        <Card
-                          size="small"
-                          variant="outlined"
-                          style={{
-                            borderRadius: 10,
-                            background: 'rgba(248, 250, 252, 0.9)',
-                          }}
-                          styles={{ body: { padding: '10px 12px' } }}
-                        >
-                          <Flex
-                            justify="space-between"
-                            align="center"
-                            wrap
-                            gap={8}
-                          >
-                            <div style={{ flex: 1, minWidth: 260 }}>
+                    const imgRange = formatRangeLabel(
+                      bizForm.minImageCount,
+                      bizForm.maxImageCount,
+                      '张',
+                    );
+                    const renderNumField = (
+                      fieldKey:
+                        | 'minTitleWords'
+                        | 'maxTitleWords'
+                        | 'minBodyWords'
+                        | 'maxBodyWords'
+                        | 'minImageCount'
+                        | 'maxImageCount'
+                        | 'maxPostsPerSku',
+                      label: string,
+                      unit: string,
+                      prefix: '≥' | '≤',
+                      hint: string,
+                    ) => {
+                      const val = Number(bizForm[fieldKey] || 0);
+                      return (
+                        <Col span={12} key={fieldKey}>
+                          <div style={fieldCardStyle}>
+                            <Flex
+                              justify="space-between"
+                              align="center"
+                              style={{ marginBottom: 4 }}
+                            >
                               <Text style={{ fontSize: 12.5, fontWeight: 600 }}>
-                                SOP 标准基准对照（中英混排每 2 英文/数字折算 1 字）
+                                {label}
                               </Text>
-                              <div
-                                style={{
-                                  fontSize: 11.5,
-                                  color: 'var(--ant-color-text-secondary)',
-                                  marginTop: 2,
-                                }}
+                              <Tag
+                                color={val > 0 ? 'blue' : 'default'}
+                                style={{ margin: 0, fontSize: 11 }}
                               >
-                                标题 12~20 字（甜区 13~18 字） · 正文 80~250 字 ·
-                                3:4 竖图 3~20 张 · 单 SKU ≤ 5 篇
-                              </div>
-                            </div>
-                            <Button
-                              size="small"
-                              icon={<ReloadOutlined />}
-                              onClick={applyJdGraphicSopPreset}
+                                {val > 0
+                                  ? `${prefix} ${val.toLocaleString()} ${unit}`
+                                  : '不限制'}
+                              </Tag>
+                            </Flex>
+                            <Text
+                              type="secondary"
+                              style={{
+                                display: 'block',
+                                fontSize: 11.5,
+                                marginBottom: 6,
+                              }}
                             >
-                              恢复 SOP 推荐阈值
-                            </Button>
-                          </Flex>
-                        </Card>
-
-                        <Card
-                          size="small"
-                          variant="outlined"
-                          title={
-                            <Flex justify="space-between" align="center" wrap gap={8}>
-                              <span style={{ fontSize: 13 }}>
-                                一、种草标题字数与断句规范
-                              </span>
+                              {hint}
+                            </Text>
+                            <InputNumber
+                              style={{ width: '100%' }}
+                              min={0}
+                              precision={0}
+                              value={val}
+                              onChange={(v) =>
+                                setBizForm((p) => ({
+                                  ...p,
+                                  [fieldKey]: Number(v || 0),
+                                }))
+                              }
+                            />
+                          </div>
+                        </Col>
+                      );
+                    };
+                    const renderSwitchField = (
+                      swKey:
+                        | 'forbidTitleSpaceBreak'
+                        | 'requireBodyPunctuation'
+                        | 'requireSkuId'
+                        | 'enableCrossWordScan',
+                      label: string,
+                      onText: string,
+                      offText: string,
+                      hint: string,
+                    ) => {
+                      const checked = Boolean(bizForm[swKey]);
+                      return (
+                        <Col span={12} key={swKey}>
+                          <div style={fieldCardStyle}>
+                            <Flex
+                              justify="space-between"
+                              align="center"
+                              style={{ marginBottom: 4 }}
+                            >
+                              <Text style={{ fontSize: 12.5, fontWeight: 600 }}>
+                                {label}
+                              </Text>
                               <Tag
-                                color={
-                                  titleRange.invalid
-                                    ? 'error'
-                                    : titleRange.active
-                                      ? 'blue'
-                                      : 'default'
-                                }
+                                color={checked ? 'blue' : 'default'}
                                 style={{ margin: 0, fontSize: 11 }}
                               >
-                                {titleRange.text}
+                                {checked ? onText : offText}
                               </Tag>
                             </Flex>
-                          }
-                          style={{ borderRadius: 10 }}
-                          styles={{ body: { padding: 12 } }}
-                        >
-                          <Row gutter={[12, 12]}>
-                            {renderNumField(
-                              'minTitleWords',
-                              '标题最少字数（字）',
-                              '字',
-                              '≥',
-                              'SOP 下限 12 字，过短缺痛点/卖点易判低质',
-                            )}
-                            {renderNumField(
-                              'maxTitleWords',
-                              '标题最多字数（字）',
-                              '字',
-                              '≤',
-                              'SOP 上限 20 字（黄金甜区 13~18 字，防移动端截断）',
-                            )}
-                            {renderSwitchField(
-                              'forbidTitleSpaceBreak',
-                              '标题禁空格充当断句',
-                              '已禁用空格',
-                              '不校验',
-                              'SOP 铁律：中文间禁空格代标点，双分句用中文逗号或“｜”',
-                            )}
-                          </Row>
-                        </Card>
-
-                        <Card
-                          size="small"
-                          variant="outlined"
-                          title={
-                            <Flex justify="space-between" align="center" wrap gap={8}>
-                              <span style={{ fontSize: 13 }}>
-                                二、种草正文字数与标点规范
-                              </span>
-                              <Tag
-                                color={
-                                  bodyRange.invalid
-                                    ? 'error'
-                                    : bodyRange.active
-                                      ? 'blue'
-                                      : 'default'
-                                }
-                                style={{ margin: 0, fontSize: 11 }}
-                              >
-                                {bodyRange.text}
-                              </Tag>
-                            </Flex>
-                          }
-                          style={{ borderRadius: 10 }}
-                          styles={{ body: { padding: 12 } }}
-                        >
-                          <Row gutter={[12, 12]}>
-                            {renderNumField(
-                              'minBodyWords',
-                              '种草正文最低字数（字）',
-                              '字',
-                              '≥',
-                              'SOP 三段式下限 80 字，防空洞短句水文',
-                            )}
-                            {renderNumField(
-                              'maxBodyWords',
-                              '种草正文最高字数（字）',
-                              '字',
-                              '≤',
-                              'SOP 建议上限 250 字（甜区 110~210 字，防冗长搬运）',
-                            )}
-                            {renderSwitchField(
-                              'requireBodyPunctuation',
-                              '正文强制包含标点符号',
-                              '强制标点',
-                              '不校验',
-                              'SOP 红线：全文无规范标点符号直接判低质',
-                            )}
-                          </Row>
-                        </Card>
-
-                        <Card
-                          size="small"
-                          variant="outlined"
-                          title={
-                            <Flex justify="space-between" align="center" wrap gap={8}>
-                              <span style={{ fontSize: 13 }}>
-                                三、3:4 组图张数与 SKU 产能管控
-                              </span>
-                              <Tag
-                                color={
-                                  imgRange.invalid
-                                    ? 'error'
-                                    : imgRange.active
-                                      ? 'blue'
-                                      : 'default'
-                                }
-                                style={{ margin: 0, fontSize: 11 }}
-                              >
-                                {imgRange.text}
-                              </Tag>
-                            </Flex>
-                          }
-                          style={{ borderRadius: 10 }}
-                          styles={{ body: { padding: 12 } }}
-                        >
-                          <Row gutter={[12, 12]}>
-                            {renderNumField(
-                              'minImageCount',
-                              '最少实拍图张数（张）',
-                              '张',
-                              '≥',
-                              'SOP 要求 1 封面 + ≥2 内页，最少 3 张',
-                            )}
-                            {renderNumField(
-                              'maxImageCount',
-                              '最多实拍图张数（张）',
-                              '张',
-                              '≤',
-                              'SOP 规定单篇最多 20 张（推荐 4~8 张）',
-                            )}
-                            {renderNumField(
-                              'maxPostsPerSku',
-                              '单 SKU 最多生成篇数（篇）',
-                              '篇',
-                              '≤',
-                              'SOP 要求单 SKU 至多 5 篇不同创作方向',
-                            )}
-                            {renderSwitchField(
-                              'requireSkuId',
-                              '强制绑定京东商品 SKU',
-                              '必填 SKU',
-                              '选填',
-                              '1 篇仅挂 1 个京东 SKU，禁止无货挂篇',
-                            )}
-                          </Row>
-                        </Card>
-
-                        <Card
-                          size="small"
-                          variant="outlined"
-                          title={
-                            <span style={{ fontSize: 13 }}>
-                              四、跨词连读与合规拦截开关
-                            </span>
-                          }
-                          style={{ borderRadius: 10 }}
-                          styles={{ body: { padding: 12 } }}
-                        >
-                          <Row gutter={[12, 12]}>
-                            {renderSwitchField(
-                              'enableCrossWordScan',
-                              '跨词连读去标点扫描',
-                              '已开启扫描',
-                              '未开启',
-                              '拦截“冬日，治愈→日治”“宝藏，独立→藏独”等跨标点误伤',
-                            )}
-                            <Col span={12}>
-                              <div style={fieldCardStyle}>
-                                <Flex
-                                  justify="space-between"
-                                  align="center"
-                                  style={{ marginBottom: 4 }}
-                                >
-                                  <Text style={{ fontSize: 12.5, fontWeight: 600 }}>
-                                    数据底库自动排重拦截
-                                  </Text>
-                                  <Tag
-                                    color={
-                                      bizForm.enableDatabankDedup
-                                        ? 'green'
-                                        : 'default'
-                                    }
-                                    style={{ margin: 0, fontSize: 11 }}
-                                  >
-                                    {bizForm.enableDatabankDedup
-                                      ? '已开启拦截'
-                                      : '已关闭'}
-                                  </Tag>
-                                </Flex>
+                            <Text
+                              type="secondary"
+                              style={{
+                                display: 'block',
+                                fontSize: 11.5,
+                                marginBottom: 8,
+                              }}
+                            >
+                              {hint}
+                            </Text>
+                            <Switch
+                              checked={checked}
+                              checkedChildren={onText}
+                              unCheckedChildren={offText}
+                              onChange={(val) =>
+                                setBizForm((p) => ({ ...p, [swKey]: val }))
+                              }
+                            />
+                          </div>
+                        </Col>
+                      );
+                    };
+                    return (
+                      <Col span={24}>
+                        <Flex vertical gap={12}>
+                          <Card
+                            size="small"
+                            variant="outlined"
+                            style={{
+                              borderRadius: 10,
+                              background: 'rgba(248, 250, 252, 0.9)',
+                            }}
+                            styles={{ body: { padding: '10px 12px' } }}
+                          >
+                            <Flex
+                              justify="space-between"
+                              align="center"
+                              wrap
+                              gap={8}
+                            >
+                              <div style={{ flex: 1, minWidth: 260 }}>
                                 <Text
-                                  type="secondary"
+                                  style={{ fontSize: 12.5, fontWeight: 600 }}
+                                >
+                                  SOP 标准基准对照（中英混排每 2 英文/数字折算 1
+                                  字）
+                                </Text>
+                                <div
                                   style={{
-                                    display: 'block',
                                     fontSize: 11.5,
-                                    marginBottom: 8,
+                                    color: 'var(--ant-color-text-secondary)',
+                                    marginTop: 2,
                                   }}
                                 >
-                                  入库前自动比对历史已发布 SKU 与标题底库
-                                </Text>
-                                <Switch
-                                  checked={bizForm.enableDatabankDedup}
-                                  checkedChildren="强排重开启"
-                                  unCheckedChildren="不校验"
-                                  onChange={(checked) =>
-                                    setBizForm((p) => ({
-                                      ...p,
-                                      enableDatabankDedup: checked,
-                                    }))
-                                  }
-                                />
+                                  标题 12~20 字（甜区 13~18 字） · 正文 80~250
+                                  字 · 3:4 竖图 3~20 张 · 单 SKU ≤ 5 篇
+                                </div>
                               </div>
-                            </Col>
-                          </Row>
-                        </Card>
-                      </Flex>
-                    </Col>
-                  );
-                })()}
+                              <Button
+                                size="small"
+                                icon={<ReloadOutlined />}
+                                onClick={applyJdGraphicSopPreset}
+                              >
+                                恢复 SOP 推荐阈值
+                              </Button>
+                            </Flex>
+                          </Card>
+
+                          <Card
+                            size="small"
+                            variant="outlined"
+                            title={
+                              <Flex
+                                justify="space-between"
+                                align="center"
+                                wrap
+                                gap={8}
+                              >
+                                <span style={{ fontSize: 13 }}>
+                                  一、种草标题字数与断句规范
+                                </span>
+                                <Tag
+                                  color={
+                                    titleRange.invalid
+                                      ? 'error'
+                                      : titleRange.active
+                                        ? 'blue'
+                                        : 'default'
+                                  }
+                                  style={{ margin: 0, fontSize: 11 }}
+                                >
+                                  {titleRange.text}
+                                </Tag>
+                              </Flex>
+                            }
+                            style={{ borderRadius: 10 }}
+                            styles={{ body: { padding: 12 } }}
+                          >
+                            <Row gutter={[12, 12]}>
+                              {renderNumField(
+                                'minTitleWords',
+                                '标题最少字数（字）',
+                                '字',
+                                '≥',
+                                'SOP 下限 12 字，过短缺痛点/卖点易判低质',
+                              )}
+                              {renderNumField(
+                                'maxTitleWords',
+                                '标题最多字数（字）',
+                                '字',
+                                '≤',
+                                'SOP 上限 20 字（黄金甜区 13~18 字，防移动端截断）',
+                              )}
+                              {renderSwitchField(
+                                'forbidTitleSpaceBreak',
+                                '标题禁空格充当断句',
+                                '已禁用空格',
+                                '不校验',
+                                'SOP 铁律：中文间禁空格代标点，双分句用中文逗号或“｜”',
+                              )}
+                            </Row>
+                          </Card>
+
+                          <Card
+                            size="small"
+                            variant="outlined"
+                            title={
+                              <Flex
+                                justify="space-between"
+                                align="center"
+                                wrap
+                                gap={8}
+                              >
+                                <span style={{ fontSize: 13 }}>
+                                  二、种草正文字数与标点规范
+                                </span>
+                                <Tag
+                                  color={
+                                    bodyRange.invalid
+                                      ? 'error'
+                                      : bodyRange.active
+                                        ? 'blue'
+                                        : 'default'
+                                  }
+                                  style={{ margin: 0, fontSize: 11 }}
+                                >
+                                  {bodyRange.text}
+                                </Tag>
+                              </Flex>
+                            }
+                            style={{ borderRadius: 10 }}
+                            styles={{ body: { padding: 12 } }}
+                          >
+                            <Row gutter={[12, 12]}>
+                              {renderNumField(
+                                'minBodyWords',
+                                '种草正文最低字数（字）',
+                                '字',
+                                '≥',
+                                'SOP 三段式下限 80 字，防空洞短句水文',
+                              )}
+                              {renderNumField(
+                                'maxBodyWords',
+                                '种草正文最高字数（字）',
+                                '字',
+                                '≤',
+                                'SOP 建议上限 250 字（甜区 110~210 字，防冗长搬运）',
+                              )}
+                              {renderSwitchField(
+                                'requireBodyPunctuation',
+                                '正文强制包含标点符号',
+                                '强制标点',
+                                '不校验',
+                                'SOP 红线：全文无规范标点符号直接判低质',
+                              )}
+                            </Row>
+                          </Card>
+
+                          <Card
+                            size="small"
+                            variant="outlined"
+                            title={
+                              <Flex
+                                justify="space-between"
+                                align="center"
+                                wrap
+                                gap={8}
+                              >
+                                <span style={{ fontSize: 13 }}>
+                                  三、3:4 组图张数与 SKU 产能管控
+                                </span>
+                                <Tag
+                                  color={
+                                    imgRange.invalid
+                                      ? 'error'
+                                      : imgRange.active
+                                        ? 'blue'
+                                        : 'default'
+                                  }
+                                  style={{ margin: 0, fontSize: 11 }}
+                                >
+                                  {imgRange.text}
+                                </Tag>
+                              </Flex>
+                            }
+                            style={{ borderRadius: 10 }}
+                            styles={{ body: { padding: 12 } }}
+                          >
+                            <Row gutter={[12, 12]}>
+                              {renderNumField(
+                                'minImageCount',
+                                '最少实拍图张数（张）',
+                                '张',
+                                '≥',
+                                'SOP 要求 1 封面 + ≥2 内页，最少 3 张',
+                              )}
+                              {renderNumField(
+                                'maxImageCount',
+                                '最多实拍图张数（张）',
+                                '张',
+                                '≤',
+                                'SOP 规定单篇最多 20 张（推荐 4~8 张）',
+                              )}
+                              {renderNumField(
+                                'maxPostsPerSku',
+                                '单 SKU 最多生成篇数（篇）',
+                                '篇',
+                                '≤',
+                                'SOP 要求单 SKU 至多 5 篇不同创作方向',
+                              )}
+                              {renderSwitchField(
+                                'requireSkuId',
+                                '强制绑定京东商品 SKU',
+                                '必填 SKU',
+                                '选填',
+                                '1 篇仅挂 1 个京东 SKU，禁止无货挂篇',
+                              )}
+                            </Row>
+                          </Card>
+
+                          <Card
+                            size="small"
+                            variant="outlined"
+                            title={
+                              <span style={{ fontSize: 13 }}>
+                                四、跨词连读与合规拦截开关
+                              </span>
+                            }
+                            style={{ borderRadius: 10 }}
+                            styles={{ body: { padding: 12 } }}
+                          >
+                            <Row gutter={[12, 12]}>
+                              {renderSwitchField(
+                                'enableCrossWordScan',
+                                '跨词连读去标点扫描',
+                                '已开启扫描',
+                                '未开启',
+                                '拦截“冬日，治愈→日治”“宝藏，独立→藏独”等跨标点误伤',
+                              )}
+                              <Col span={12}>
+                                <div style={fieldCardStyle}>
+                                  <Flex
+                                    justify="space-between"
+                                    align="center"
+                                    style={{ marginBottom: 4 }}
+                                  >
+                                    <Text
+                                      style={{
+                                        fontSize: 12.5,
+                                        fontWeight: 600,
+                                      }}
+                                    >
+                                      数据底库自动排重拦截
+                                    </Text>
+                                    <Tag
+                                      color={
+                                        bizForm.enableDatabankDedup
+                                          ? 'green'
+                                          : 'default'
+                                      }
+                                      style={{ margin: 0, fontSize: 11 }}
+                                    >
+                                      {bizForm.enableDatabankDedup
+                                        ? '已开启拦截'
+                                        : '已关闭'}
+                                    </Tag>
+                                  </Flex>
+                                  <Text
+                                    type="secondary"
+                                    style={{
+                                      display: 'block',
+                                      fontSize: 11.5,
+                                      marginBottom: 8,
+                                    }}
+                                  >
+                                    入库前自动比对历史已发布 SKU 与标题底库
+                                  </Text>
+                                  <Switch
+                                    checked={bizForm.enableDatabankDedup}
+                                    checkedChildren="强排重开启"
+                                    unCheckedChildren="不校验"
+                                    onChange={(checked) =>
+                                      setBizForm((p) => ({
+                                        ...p,
+                                        enableDatabankDedup: checked,
+                                      }))
+                                    }
+                                  />
+                                </div>
+                              </Col>
+                            </Row>
+                          </Card>
+                        </Flex>
+                      </Col>
+                    );
+                  })()}
 
                 {project.bizLine === 'jd_video' && (
                   <>
@@ -997,7 +1023,9 @@ export const RuleConfigDrawer: React.FC<RuleConfigDrawerProps> = ({
                           }
                           style={{ margin: 0, fontSize: 11 }}
                         >
-                          {bizForm.enableDatabankDedup ? '已开启拦截' : '已关闭'}
+                          {bizForm.enableDatabankDedup
+                            ? '已开启拦截'
+                            : '已关闭'}
                         </Tag>
                       </Flex>
                       <Switch

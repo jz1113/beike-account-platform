@@ -357,7 +357,9 @@ export default function WorkplaceBusinessSummary({
                       type="secondary"
                       style={{ fontSize: 11.5, flexShrink: 0 }}
                     >
-                      {dayjs.unix(lg.createdAt).format('MM-DD HH:mm')}
+                      {lg.createdAt
+                        ? dayjs(lg.createdAt).format('MM-DD HH:mm')
+                        : '-'}
                     </Text>
                   </div>
                 ))}

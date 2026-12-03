@@ -12,9 +12,13 @@ import {
   Select,
   Table,
   Tag,
+  Tooltip,
+  Typography,
 } from 'antd';
 import React, { useState } from 'react';
 import { requestCreatorAdminJson } from '@/services/creatorAdminApi';
+
+const { Text } = Typography;
 
 type Log = {
   id: string;
@@ -22,14 +26,123 @@ type Log = {
   canReconcile?: boolean;
   legacyUnverified?: boolean;
   model: string;
+  modality?: string;
   channelName: string;
   userEmail: string;
+  endpoint?: string;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
+  units?: number;
+  rawUpstreamCost?: number;
+  rawCurrency?: string;
+  costSource?: string;
+  costYuan?: number;
+  latencyMs?: number;
   status: string;
   errorMessage?: string;
   points: number;
   reservedPoints?: number;
   createdAt: string;
 };
+
+const shanghaiTimeFormatter = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hour12: false,
+});
+
+function formatShanghaiTime(iso?: string): string {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return iso;
+  return shanghaiTimeFormatter.format(d).replace(/\//g, '-');
+}
+
+function formatPointsValue(val?: number): string {
+  const num = Number(val ?? 0);
+  if (!Number.isFinite(num) || num === 0) return '0';
+  return Number(num.toFixed(6)).toString();
+}
+
+function resolveEndpointSource(endpoint?: string): {
+  label: string;
+  color: string;
+} {
+  const ep = (endpoint || '').trim().toLowerCase();
+  if (ep.startsWith('/jd_graphic'))
+    return { label: '京东图文', color: 'orange' };
+  if (ep.startsWith('/jd_video'))
+    return { label: '京东视频', color: 'volcano' };
+  if (ep.startsWith('/meituan_novel'))
+    return { label: '美团小说', color: 'gold' };
+  if (ep.startsWith('/quark')) return { label: '夸克业务', color: 'cyan' };
+  if (ep.startsWith('/api/open/'))
+    return { label: '开放接口', color: 'geekblue' };
+  if (ep.startsWith('/api/agent/'))
+    return { label: 'Skill智能体', color: 'purple' };
+  if (ep.startsWith('/api/tech/ai/'))
+    return { label: 'API控制台', color: 'blue' };
+  if (ep.startsWith('/api/generate/') || ep.startsWith('/api/assistant/')) {
+    return { label: '创作空间', color: 'green' };
+  }
+  return { label: ep ? ep : '平台调度', color: 'default' };
+}
+
+function formatUsageDetail(row: Log): React.ReactNode {
+  const inTok = Number(row.promptTokens || 0);
+  const outTok = Number(row.completionTokens || 0);
+  const latency = Number(row.latencyMs || 0);
+  const latencyNote =
+    latency > 0 ? `${(latency / 1000).toFixed(latency >= 1000 ? 1 : 2)}s` : '';
+  if (inTok > 0 || outTok > 0) {
+    return (
+      <Flex vertical gap={2}>
+        <Text style={{ fontSize: 12 }}>
+          输入 {inTok.toLocaleString()} / 输出 {outTok.toLocaleString()} tokens
+        </Text>
+        {latencyNote && (
+          <Text type="secondary" style={{ fontSize: 11 }}>
+            耗时 {latencyNote}
+          </Text>
+        )}
+      </Flex>
+    );
+  }
+  const units = Number(row.units || 0);
+  const unitLabel =
+    row.modality === 'video'
+      ? '秒'
+      : row.modality === 'image'
+        ? '标准张/倍率'
+        : '次';
+  if (units > 0) {
+    return (
+      <Flex vertical gap={2}>
+        <Text style={{ fontSize: 12 }}>
+          {Number(units.toFixed(2))} {unitLabel}
+        </Text>
+        {latencyNote && (
+          <Text type="secondary" style={{ fontSize: 11 }}>
+            耗时 {latencyNote}
+          </Text>
+        )}
+      </Flex>
+    );
+  }
+  return latencyNote ? (
+    <Text type="secondary" style={{ fontSize: 12 }}>
+      耗时 {latencyNote}
+    </Text>
+  ) : (
+    '—'
+  );
+}
 
 const billingStatuses = [
   { value: 'reserved', label: '已预扣', color: 'processing' },
@@ -240,20 +353,53 @@ export function BillingLogsPanel() {
             setPageSize(size);
           },
         }}
-        scroll={{ x: 900 }}
+        scroll={{ x: 1120 }}
         columns={[
-          { title: '时间', dataIndex: 'createdAt' },
-          { title: '用户', dataIndex: 'userEmail' },
-          { title: '渠道', dataIndex: 'channelName' },
-          { title: '模型', dataIndex: 'model' },
+          {
+            title: '时间',
+            dataIndex: 'createdAt',
+            width: 170,
+            render: (value: string) => (
+              <Tooltip title={value}>
+                <span>{formatShanghaiTime(value)}</span>
+              </Tooltip>
+            ),
+          },
+          { title: '用户', dataIndex: 'userEmail', width: 150 },
+          {
+            title: '来源',
+            dataIndex: 'endpoint',
+            width: 110,
+            render: (value: string) => {
+              const src = resolveEndpointSource(value);
+              return (
+                <Tooltip title={value || src.label}>
+                  <Tag color={src.color}>{src.label}</Tag>
+                </Tooltip>
+              );
+            },
+          },
+          { title: '渠道', dataIndex: 'channelName', width: 170 },
+          { title: '模型', dataIndex: 'model', width: 160 },
+          {
+            title: '用量明细',
+            key: 'usageDetail',
+            width: 190,
+            render: (_, row) => formatUsageDetail(row),
+          },
           {
             title: '状态',
             dataIndex: 'status',
+            width: 100,
             render: (value: string, row) => {
-              const state = billingStatuses.find((item) => item.value === value);
+              const state = billingStatuses.find(
+                (item) => item.value === value,
+              );
               return (
                 <>
-                  <Tag color={state?.color}>{state?.label || value || '未知'}</Tag>
+                  <Tag color={state?.color}>
+                    {state?.label || value || '未知'}
+                  </Tag>
                   {row.errorMessage && <div>{row.errorMessage}</div>}
                 </>
               );
@@ -261,10 +407,40 @@ export function BillingLogsPanel() {
           },
           {
             title: '积分',
-            render: (_, row) => row.reservedPoints ?? row.points,
+            width: 140,
+            render: (_, row) => {
+              const displayPoints =
+                row.status === 'reserved'
+                  ? (row.reservedPoints ?? row.points)
+                  : row.points;
+              const basis =
+                row.costSource === 'self_hosted_free' ? (
+                  <Tag
+                    color="green"
+                    style={{ marginInlineEnd: 0, fontSize: 11 }}
+                  >
+                    自建免扣
+                  </Tag>
+                ) : row.costSource === 'upstream_receipt' ? (
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    实扣 ¥{Number(row.costYuan || 0).toFixed(4)}
+                  </Text>
+                ) : row.costSource === 'calculated_by_usage' ? (
+                  <Text type="secondary" style={{ fontSize: 11 }}>
+                    定价核算
+                  </Text>
+                ) : null;
+              return (
+                <Flex vertical gap={2}>
+                  <Text strong>{formatPointsValue(displayPoints)}</Text>
+                  {basis}
+                </Flex>
+              );
+            },
           },
           {
             title: '操作',
+            width: 90,
             render: (_, row) =>
               row.canReconcile && row.reservationId ? (
                 <Button size="small" type="link" onClick={() => setTarget(row)}>

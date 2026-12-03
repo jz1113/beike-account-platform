@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -383,6 +384,261 @@ func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 		Remark:          "AutoDL 云端自建 MiniMax-H3-Image v2.0 推理服务，支持 LoRA 热切换与多图编辑",
 	})
 	return err
+}
+
+// EnsureOfficialVendorSites 幂等补齐平台在用全部 14 家模型厂商的官方直连接口配置（已有站点保留不动，未配置密钥的官方接口以待配密钥停用态入库）
+func EnsureOfficialVendorSites(st *store.Store) error {
+	if st == nil {
+		return nil
+	}
+	home, _ := os.UserHomeDir()
+	mediaEnv := parseSimpleEnvFile(filepath.Join(home, ".gemini", "config", "ai-media.env"))
+
+	extractHost := func(rawURL string) string {
+		u, err := url.Parse(strings.TrimSpace(rawURL))
+		if err != nil {
+			return ""
+		}
+		return strings.TrimSuffix(strings.ToLower(u.Hostname()), ".")
+	}
+
+	existingSites, err := st.ListAiProviderSites(false)
+	if err != nil {
+		return err
+	}
+	existingHosts := make(map[string]bool, len(existingSites))
+	for _, s := range existingSites {
+		if h := extractHost(s.BaseURL); h != "" {
+			existingHosts[h] = true
+		}
+	}
+
+	type officialVendorSpec struct {
+		hosts   []string
+		envKeys []string
+		site    model.AiProviderSite
+	}
+	specs := []officialVendorSpec{
+		{
+			hosts:   []string{"api.openai.com"},
+			envKeys: []string{"OPENAI_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "OpenAI",
+				BaseURL:         "https://api.openai.com",
+				ProtocolMode:    "auto",
+				Region:          "global",
+				SupportedModels: []string{"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst", "gpt-image-2"},
+				Priority:        85,
+				Remark:          "OpenAI 官方直连网关（对话与 GPT-Image 系列）",
+			},
+		},
+		{
+			hosts:   []string{"api.sandai.cn", "api.sand.ai"},
+			envKeys: []string{"SAND_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "Sand AI",
+				BaseURL:         "https://api.sandai.cn",
+				ProtocolMode:    "sandai_cn",
+				Region:          "cn",
+				SupportedModels: []string{"magi-2"},
+				Priority:        120,
+				Remark:          "Sand AI 中国官方站，专用于 MAGI-2 视频生成与素材上传",
+			},
+		},
+		{
+			hosts:   []string{"api.anthropic.com"},
+			envKeys: []string{"ANTHROPIC_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "Anthropic",
+				BaseURL:         "https://api.anthropic.com",
+				ProtocolMode:    "anthropic",
+				Region:          "global",
+				SupportedModels: []string{"claude-fable-5-2", "claude-haiku-5-5"},
+				Priority:        80,
+				Remark:          "Anthropic Messages 官方直连通道（Claude 系列）",
+			},
+		},
+		{
+			hosts:   []string{"generativelanguage.googleapis.com", "aiplatform.googleapis.com"},
+			envKeys: []string{"GEMINI_API_KEY", "GOOGLE_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "Google Gemini",
+				BaseURL:         "https://generativelanguage.googleapis.com",
+				ProtocolMode:    "gemini",
+				Region:          "global",
+				SupportedModels: []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-nano-banana-2.1", "gemini-omni-1.2-flash"},
+				Priority:        80,
+				Remark:          "Google Gemini 官方直连通道（对话 / Nano Banana / Omni 视频）",
+			},
+		},
+		{
+			hosts:   []string{"dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com"},
+			envKeys: []string{"DASHSCOPE_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "阿里云百炼",
+				BaseURL:         "https://dashscope.aliyuncs.com",
+				ProtocolMode:    "dashscope",
+				Region:          "cn",
+				SupportedModels: []string{"qwen3.8-max", "qwen-image-3", "wan3.0-video", "wan3.0-video-prime"},
+				Priority:        80,
+				Remark:          "阿里云百炼通义千问 / Qwen Image / Wan 视频官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"ark.cn-beijing.volces.com", "ark.cn-shanghai.volces.com", "ark.ap-southeast.volces.com"},
+			envKeys: []string{"ARK_API_KEY", "VOLC_ARK_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "火山方舟 Ark",
+				BaseURL:         "https://ark.cn-beijing.volces.com/api/v3",
+				ProtocolMode:    "volc_ark",
+				Region:          "cn",
+				SupportedModels: []string{"seedream-v5.5", "doubao-seedream-5-0-flash-260915", "doubao-seedance-2.5-flash", "doubao-seedance-2.5", "doubao-seedance-2-0-260128", "doubao-seedance-2-0-fast-260128", "doubao-seedance-2.0-mini"},
+				Priority:        80,
+				Remark:          "字节跳动火山方舟豆包 Seedream 生图与 Seedance 视频官方通道",
+			},
+		},
+		{
+			hosts:   []string{"api.deepseek.com"},
+			envKeys: []string{"DEEPSEEK_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "DeepSeek",
+				BaseURL:         "https://api.deepseek.com",
+				ProtocolMode:    "auto",
+				Region:          "cn",
+				SupportedModels: []string{"deepseek-v4.1-flash-1017"},
+				Priority:        80,
+				Remark:          "DeepSeek 官方直连对话接口",
+			},
+		},
+		{
+			hosts:   []string{"api.minimaxi.com", "api.minimax.cn", "api.minimax.io"},
+			envKeys: []string{"MINIMAX_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "MiniMax",
+				BaseURL:         "https://api.minimaxi.com",
+				ProtocolMode:    "minimax_cn",
+				Region:          "cn",
+				SupportedModels: []string{"minimax-h3-image", "minimax-h3-max"},
+				Priority:        80,
+				Remark:          "MiniMax 生图与视频生成官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"api.x.ai"},
+			envKeys: []string{"XAI_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "xAI",
+				BaseURL:         "https://api.x.ai",
+				ProtocolMode:    "auto",
+				Region:          "global",
+				SupportedModels: []string{"grok-4.7"},
+				Priority:        80,
+				Remark:          "xAI Grok 官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"api-beijing.klingai.com", "api.klingai.com", "api-singapore.klingai.com"},
+			envKeys: []string{"KLING_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "快手可灵",
+				BaseURL:         "https://api-beijing.klingai.com",
+				ProtocolMode:    "kling",
+				Region:          "cn",
+				SupportedModels: []string{"kling-4.0"},
+				Priority:        80,
+				Remark:          "快手可灵 Kling 视频生成官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"api.vidu.cn", "api.vidu.com"},
+			envKeys: []string{"VIDU_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "生数 Vidu",
+				BaseURL:         "https://api.vidu.cn",
+				ProtocolMode:    "vidu",
+				Region:          "cn",
+				SupportedModels: []string{"viduq4-preview"},
+				Priority:        80,
+				Remark:          "生数科技 Vidu 视频生成官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"open.bigmodel.cn"},
+			envKeys: []string{"ZHIPU_API_KEY", "BIGMODEL_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "智谱 AI",
+				BaseURL:         "https://open.bigmodel.cn/api/paas/v4",
+				ProtocolMode:    "zhipu",
+				Region:          "cn",
+				SupportedModels: []string{"glm-5.3-flash", "glm-5.3"},
+				Priority:        80,
+				Remark:          "智谱 BigModel v4 官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"api.moonshot.cn", "api.moonshot.ai"},
+			envKeys: []string{"MOONSHOT_API_KEY", "KIMI_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "月之暗面 Kimi",
+				BaseURL:         "https://api.moonshot.cn",
+				ProtocolMode:    "auto",
+				Region:          "cn",
+				SupportedModels: []string{"kimi-k3.1-pro"},
+				Priority:        80,
+				Remark:          "月之暗面 Moonshot Kimi 官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"api.llama.com"},
+			envKeys: []string{"LLAMA_API_KEY", "META_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "Meta AI",
+				BaseURL:         "https://api.llama.com/compat/v1",
+				ProtocolMode:    "auto",
+				Region:          "global",
+				SupportedModels: []string{"muse-wonder-1.0"},
+				Priority:        80,
+				Remark:          "Meta Llama / Muse 官方兼容直连通道",
+			},
+		},
+	}
+
+	resolveEnvKey := func(keys []string) string {
+		for _, k := range keys {
+			if v := store.SanitizeAPIKey(os.Getenv(k)); v != "" {
+				return v
+			}
+			if v := store.SanitizeAPIKey(mediaEnv[k]); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+
+	for _, spec := range specs {
+		exists := false
+		for _, h := range spec.hosts {
+			if existingHosts[h] {
+				exists = true
+				break
+			}
+		}
+		if exists {
+			continue
+		}
+		cand := spec.site
+		cand.APIKey = resolveEnvKey(spec.envKeys)
+		cand.Enabled = cand.APIKey != ""
+		cand.AllowAnyModel = false
+		cand.Source = "official_preset"
+		if _, saveErr := st.SaveAiProviderSite(cand); saveErr != nil {
+			return saveErr
+		}
+		if h := extractHost(cand.BaseURL); h != "" {
+			existingHosts[h] = true
+		}
+	}
+	return nil
 }
 
 // FilterDiscoveredModelsForCatalog 将上游返回的原始模型列表收敛并映射为平台 37 标准模型 ID 清单

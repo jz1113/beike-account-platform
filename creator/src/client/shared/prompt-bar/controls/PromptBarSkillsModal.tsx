@@ -119,13 +119,15 @@ export default function PromptBarSkillsModal({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, [showCreateMenu]);
 
+  const { detailAlias: loraDetailAlias, setDetailAlias: setLoraDetailAlias } = loraState;
+
   useEffect(() => {
     if (!isOpen) return;
     const handleEscape = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        if (loraState.detailAlias) {
+        if (loraDetailAlias) {
           event.stopPropagation();
-          loraState.setDetailAlias(null);
+          setLoraDetailAlias(null);
         } else if (selectedSkillId) {
           event.stopPropagation();
           setSelectedSkillId(null);
@@ -134,7 +136,7 @@ export default function PromptBarSkillsModal({
     };
     window.addEventListener('keydown', handleEscape);
     return () => window.removeEventListener('keydown', handleEscape);
-  }, [isOpen, onClose, selectedSkillId, loraState.detailAlias, loraState.setDetailAlias]);
+  }, [isOpen, onClose, selectedSkillId, loraDetailAlias, setLoraDetailAlias]);
 
   if (!isOpen) return null;
 

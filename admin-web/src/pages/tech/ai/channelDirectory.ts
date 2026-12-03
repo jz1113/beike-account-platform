@@ -1,5 +1,5 @@
-import { OFFICIAL_MODEL_HOSTS } from '../../../../../creator/src/shared/domain/models/officialModelHosts';
 import type { AiProviderSite } from '@/services/manage/types';
+import { OFFICIAL_MODEL_HOSTS } from '../../../../../creator/src/shared/domain/models/officialModelHosts';
 import {
   AI_CHANNEL_PRESETS,
   type AiChannelPreset,
@@ -13,6 +13,7 @@ type RelayPreset = {
   key: string;
   name: string;
   baseUrl: string;
+  alternateHosts?: string[];
   subtitle: string;
   protocol: string;
   models: RelayModel[];
@@ -23,6 +24,7 @@ export const RELAY_PRESETS: readonly RelayPreset[] = [
     key: 'fal',
     name: 'fal.ai',
     baseUrl: 'https://queue.fal.run',
+    alternateHosts: ['fal.run', 'fal.ai'],
     protocol: 'fal',
     subtitle: 'Fal 生成队列',
     models: [
@@ -34,6 +36,7 @@ export const RELAY_PRESETS: readonly RelayPreset[] = [
     key: 'qianwen',
     name: '千问创作',
     baseUrl: 'https://maas.qianwenaiapi.com',
+    alternateHosts: ['token-plan.maas.qianwenaiapi.com'],
     protocol: 'dashscope',
     subtitle: '千问原生生图',
     models: [
@@ -72,13 +75,70 @@ export type DirectoryItem =
   | { kind: 'relayPreset'; preset: RelayPreset }
   | { kind: 'wanbang' };
 
-export const CHANNEL_CATEGORIES = ['模型网关', '官方网关', '商品采集'] as const;
+export const CHANNEL_CATEGORIES = [
+  '模型网关',
+  '官方网关',
+  '自部署',
+  '商品采集',
+] as const;
 type ChannelCategory = (typeof CHANNEL_CATEGORIES)[number];
 
-function modelGatewayCategory(baseUrl: string): ChannelCategory {
-  return OFFICIAL_MODEL_HOSTS.has(providerHostname(baseUrl))
-    ? '官方网关'
-    : '模型网关';
+const SELF_HOSTED_PROTOCOLS = new Set([
+  'minimax_h3',
+  'minimax-h3-selfhost',
+  'ollama',
+  'vllm',
+]);
+
+const SELF_HOSTED_DOMAINS = [
+  'seetacloud.com',
+  'autodl.com',
+  'autodl.pro',
+  'gpuhub.com',
+  'featurize.cn',
+];
+
+function isIpv4Literal(host: string): boolean {
+  const parts = host.split('.');
+  if (parts.length !== 4) return false;
+  return parts.every((part) => {
+    if (!/^\d{1,3}$/.test(part)) return false;
+    const num = Number(part);
+    return num >= 0 && num <= 255;
+  });
+}
+
+function isSelfHostedChannel(baseUrl: string, protocolMode = ''): boolean {
+  if (SELF_HOSTED_PROTOCOLS.has(protocolMode.trim().toLowerCase())) {
+    return true;
+  }
+  const host = providerHostname(baseUrl);
+  if (!host) return false;
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.lan') ||
+    host.endsWith('.internal')
+  ) {
+    return true;
+  }
+  if ((host.startsWith('[') && host.endsWith(']')) || isIpv4Literal(host)) {
+    return true;
+  }
+  return SELF_HOSTED_DOMAINS.some(
+    (domain) => host === domain || host.endsWith(`.${domain}`),
+  );
+}
+
+function modelGatewayCategory(
+  baseUrl: string,
+  protocolMode = '',
+): ChannelCategory {
+  const host = providerHostname(baseUrl);
+  if (OFFICIAL_MODEL_HOSTS.has(host)) return '官方网关';
+  if (isSelfHostedChannel(baseUrl, protocolMode)) return '自部署';
+  return '模型网关';
 }
 
 export type DirectoryRow = {
@@ -90,6 +150,41 @@ export type DirectoryRow = {
   item: DirectoryItem;
 };
 
+function matchesConfiguredPreset(
+  channel: AiProviderSite | RelayChannel,
+  preset: {
+    key: string;
+    name: string;
+    baseUrl: string;
+    alternateHosts?: string[];
+  },
+): boolean {
+  if (matchesProviderHost(channel.baseUrl, preset)) return true;
+  if (preset.key !== 'minimax_h3') return false;
+  const proto = (
+    'protocolMode' in channel ? channel.protocolMode : channel.protocol
+  )
+    ?.trim()
+    .toLowerCase();
+  if (proto === 'minimax_h3' || proto === 'minimax-h3-selfhost') return true;
+  try {
+    const parsed = new URL(channel.baseUrl.trim());
+    const host = parsed.hostname.toLowerCase();
+    if (
+      parsed.port === '6006' &&
+      (host === '127.0.0.1' || host === 'localhost' || host === '::1')
+    ) {
+      return true;
+    }
+  } catch {
+    // 忽略非法 URL，继续按名称兜底
+  }
+  return (
+    channel.name.trim().replace(/\s+/g, '').toLowerCase() ===
+    'minimax-h3自建推理'
+  );
+}
+
 export function channelDirectory(
   sites: AiProviderSite[],
   channels: RelayChannel[],
@@ -98,16 +193,22 @@ export function channelDirectory(
   channelsKnown: boolean,
 ): DirectoryRow[] {
   const rows: DirectoryRow[] = [];
+  const seenSiteIds = new Set<number>();
+  const uniqueSites = sites.filter((site) => {
+    if (seenSiteIds.has(site.id)) return false;
+    seenSiteIds.add(site.id);
+    return true;
+  });
   const native = channels.filter(
     (channel) => !channel.id.startsWith('ent_site_'),
   );
-  for (const site of sites) {
+  for (const site of uniqueSites) {
     const keyOptional = site.protocolMode === 'minimax_h3';
     rows.push({
       key: `site:${site.id}`,
       name: site.name,
       baseUrl: site.baseUrl,
-      category: modelGatewayCategory(site.baseUrl),
+      category: modelGatewayCategory(site.baseUrl, site.protocolMode),
       state:
         !site.hasApiKey && !keyOptional
           ? '待配密钥'
@@ -136,7 +237,7 @@ export function channelDirectory(
       key: `relay:${channel.id}`,
       name: channel.name,
       baseUrl: channel.baseUrl,
-      category: modelGatewayCategory(channel.baseUrl),
+      category: modelGatewayCategory(channel.baseUrl, channel.protocol),
       state,
       item: { kind: 'relay', channel },
     });
@@ -150,35 +251,31 @@ export function channelDirectory(
     item: { kind: 'wanbang' },
   });
   if (sitesKnown && channelsKnown) {
-    const configured = [...sites, ...native];
+    const configured = [...uniqueSites, ...native];
     for (const preset of AI_CHANNEL_PRESETS) {
       if (
-        configured.some((channel) =>
-          matchesProviderHost(channel.baseUrl, preset),
-        )
+        configured.some((channel) => matchesConfiguredPreset(channel, preset))
       )
         continue;
       rows.push({
         key: `preset:${preset.key}`,
         name: preset.name,
         baseUrl: preset.baseUrl,
-        category: modelGatewayCategory(preset.baseUrl),
+        category: modelGatewayCategory(preset.baseUrl, preset.protocolMode),
         state: '可接入',
         item: { kind: 'sitePreset', preset },
       });
     }
     for (const preset of RELAY_PRESETS) {
       if (
-        configured.some((channel) =>
-          matchesProviderHost(channel.baseUrl, preset),
-        )
+        configured.some((channel) => matchesConfiguredPreset(channel, preset))
       )
         continue;
       rows.push({
         key: `relay-preset:${preset.key}`,
         name: preset.name,
         baseUrl: preset.baseUrl,
-        category: modelGatewayCategory(preset.baseUrl),
+        category: modelGatewayCategory(preset.baseUrl, preset.protocol),
         state: '可接入',
         item: { kind: 'relayPreset', preset },
       });

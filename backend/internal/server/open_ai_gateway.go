@@ -92,8 +92,7 @@ func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if caller.user != nil {
-		opID := fmt.Sprintf("open:%d:%d", caller.user.ID, time.Now().UnixNano())
-		if code, msg := s.checkAndConsumeActorAiQuota(r.Context(), caller.user, opID, r.URL.Path, "开放接口调用"); code != 0 {
+		if code, msg := s.checkActorAiQuotaAvailable(r.Context(), caller.user, r.URL.Path); code != 0 {
 			writeErr(w, code, msg)
 			return false
 		}

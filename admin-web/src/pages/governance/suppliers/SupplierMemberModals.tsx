@@ -13,12 +13,12 @@ import React, { useRef } from 'react';
 import type { QuarkGroup, UserProfile } from '@/services/manage/types';
 import {
   BIZ_SCOPE_META,
-  isQuarkOnlyScope,
   type ConcreteGovernanceBiz,
+  isQuarkOnlyScope,
   type SupplierDeptKey,
 } from '../components/GovernanceScopeBar';
-import { BizProjectTreeSelect } from './BizProjectTreeSelect';
 import { updateMemberAiQuota } from './aiBudgetApi';
+import { BizProjectTreeSelect } from './BizProjectTreeSelect';
 import {
   resetGovernanceSupplierPasswordUnified,
   saveGovernanceSupplierUserUnified,
@@ -73,7 +73,9 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
   const formRef = useRef<ProFormInstance>(undefined);
 
   const supplierOrgs = orgs.filter((o) => o.kind === 'SUPPLIER');
-  const quotaStudioLocked = isQuarkOnlyScope(quotaMember?.resolvedProjects) || isQuarkOnlyScope(allowedProjects);
+  const quotaStudioLocked =
+    isQuarkOnlyScope(quotaMember?.resolvedProjects) ||
+    isQuarkOnlyScope(allowedProjects);
   const allowedSet = new Set(allowedProjects);
 
   const editingOrg = editingMember
@@ -578,7 +580,8 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
               });
               if (result.pendingApproval) {
                 message.info(
-                  result.message || '额度变更已提交，等待平台超管二级审批后生效',
+                  result.message ||
+                    '额度变更已提交，等待平台超管二级审批后生效',
                 );
               } else {
                 message.success('供应商云图白名单与 AI 配额已更新');
@@ -598,7 +601,11 @@ export const SupplierMemberModals: React.FC<SupplierMemberModalsProps> = ({
             type="warning"
             showIcon
             style={{ marginBottom: 16, borderRadius: 8 }}
-            title={quotaStudioLocked ? '夸克引入不开放创作工具。' : '供应商需开通个人白名单、所属项目开放创作工具且积分充足。'}
+            title={
+              quotaStudioLocked
+                ? '夸克引入不开放创作工具。'
+                : '供应商需开通个人白名单、所属项目开放创作工具且积分充足。'
+            }
           />
           {!quotaStudioLocked && (
             <ProFormSwitch

@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"mime"
@@ -350,7 +351,17 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, http.StatusInternalServerError, "保存封面文件失败")
 					return
 				}
-				coverURL = fmt.Sprintf("/api/jd/files/%d/%s", savedID, cf.StoredName)
+				localCoverURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, cf.StoredName)
+				if rawBytes, rErr := os.ReadFile(filepath.Join(itemDir, cf.StoredName)); rErr == nil {
+					uploadedURL, upErr := s.uploadJdAssetToObjectStore(r.Context(), fmt.Sprintf("items/%d", savedID), cf.StoredName, cf.MimeType, rawBytes, localCoverURL)
+					if upErr != nil {
+						writeErr(w, http.StatusBadGateway, upErr.Error())
+						return
+					}
+					coverURL = uploadedURL
+				} else {
+					coverURL = localCoverURL
+				}
 			}
 			for i, fh := range fileHeaders {
 				mf, err := saveJdUploadedFile(itemDir, fh, "media", i+1)
@@ -358,7 +369,17 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 					writeErr(w, http.StatusInternalServerError, "保存媒体文件失败")
 					return
 				}
-				mf.URL = fmt.Sprintf("/api/jd/files/%d/%s", savedID, mf.StoredName)
+				localFileURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, mf.StoredName)
+				if rawBytes, rErr := os.ReadFile(filepath.Join(itemDir, mf.StoredName)); rErr == nil {
+					uploadedURL, upErr := s.uploadJdAssetToObjectStore(r.Context(), fmt.Sprintf("items/%d", savedID), mf.StoredName, mf.MimeType, rawBytes, localFileURL)
+					if upErr != nil {
+						writeErr(w, http.StatusBadGateway, upErr.Error())
+						return
+					}
+					mf.URL = uploadedURL
+				} else {
+					mf.URL = localFileURL
+				}
 				finalFiles = append(finalFiles, *mf)
 			}
 			if err := s.store.UpdateJdMediaFiles(savedID, coverURL, finalFiles); err != nil {
@@ -414,6 +435,116 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 	}
 	s.store.RecordBizLog(bizLine, orgID, orgName, uid, uploaderName, action, req.Title, "SKU="+req.SkuID)
 	writeOK(w, saved)
+}
+
+func (s *Server) handleUpdateJdItemMedia(w http.ResponseWriter, r *http.Request) {
+	bizType := strings.TrimSpace(r.PathValue("bizType"))
+	bizLine, _ := jdBizLineForType(bizType)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的内容 ID")
+		return
+	}
+	existing, err := s.store.GetJdContent(id)
+	if err != nil || existing == nil || existing.BizType != bizType {
+		writeErr(w, http.StatusNotFound, "内容记录不存在")
+		return
+	}
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier && existing.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权调整其他供应商的成品图片")
+		return
+	}
+
+	var req struct {
+		MediaFiles []model.JdMediaFile `json:"mediaFiles"`
+		CoverURL   string              `json:"coverUrl"`
+	}
+	if err := decodeJSON(r, &req); err != nil {
+		writeErr(w, http.StatusBadRequest, "参数解析失败")
+		return
+	}
+
+	existingByURL := make(map[string]model.JdMediaFile, len(existing.MediaFiles))
+	existingByName := make(map[string]model.JdMediaFile, len(existing.MediaFiles))
+	for _, mf := range existing.MediaFiles {
+		if u := strings.TrimSpace(mf.URL); u != "" {
+			existingByURL[u] = mf
+		}
+		if sn := strings.TrimSpace(mf.StoredName); sn != "" {
+			existingByName[sn] = mf
+		}
+	}
+
+	nextFiles := make([]model.JdMediaFile, 0, len(req.MediaFiles))
+	seen := make(map[string]bool, len(req.MediaFiles))
+	for _, item := range req.MediaFiles {
+		u := strings.TrimSpace(item.URL)
+		sn := strings.TrimSpace(item.StoredName)
+		key := u
+		if key == "" {
+			key = sn
+		}
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		if orig, ok := existingByURL[u]; ok {
+			nextFiles = append(nextFiles, orig)
+		} else if sn != "" {
+			if orig, ok := existingByName[sn]; ok {
+				nextFiles = append(nextFiles, orig)
+				continue
+			}
+		} else {
+			nextFiles = append(nextFiles, item)
+		}
+	}
+
+	if bizType == "graphic" {
+		minImg := 3
+		if rules, rErr := s.store.GetBizRuleConfig(bizLine); rErr == nil && rules.MinImageCount > minImg {
+			minImg = rules.MinImageCount
+		}
+		if len(nextFiles) < minImg {
+			writeErr(w, http.StatusBadRequest, fmt.Sprintf("京东图文最少需保留 %d 张成品图", minImg))
+			return
+		}
+	} else if len(nextFiles) == 0 {
+		writeErr(w, http.StatusBadRequest, "至少保留 1 个媒体文件")
+		return
+	}
+
+	nextCover := strings.TrimSpace(req.CoverURL)
+	coverAlive := false
+	if nextCover != "" {
+		for _, f := range nextFiles {
+			if f.URL == nextCover {
+				coverAlive = true
+				break
+			}
+		}
+	}
+	if !coverAlive {
+		for _, f := range nextFiles {
+			if f.URL == existing.CoverURL {
+				nextCover = existing.CoverURL
+				coverAlive = true
+				break
+			}
+		}
+	}
+	if !coverAlive {
+		nextCover = nextFiles[0].URL
+	}
+
+	if err := s.store.UpdateJdMediaFiles(id, nextCover, nextFiles); err != nil {
+		writeErr(w, http.StatusInternalServerError, "更新成品图片列表失败")
+		return
+	}
+	updated, _ := s.store.GetJdContent(id)
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "调整成品图", existing.Title, fmt.Sprintf("保留=%d张", len(nextFiles)))
+	writeOK(w, updated)
 }
 
 func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
@@ -647,7 +778,50 @@ func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusNotFound, "媒体文件不存在")
 		return
 	}
+	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, fullPath)
+}
+
+// GET /api/jd/graphic/contents/{id}/recipe 读取单篇京东图文落盘的 AI 编排配方元数据（recipe_meta.json）。
+func (s *Server) handleGetJdGraphicContentRecipe(w http.ResponseWriter, r *http.Request) {
+	if s == nil || s.store == nil {
+		writeErr(w, http.StatusInternalServerError, "服务尚未初始化")
+		return
+	}
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil || id <= 0 {
+		writeErr(w, http.StatusBadRequest, "无效的内容 ID")
+		return
+	}
+	item, err := s.store.GetJdContent(id)
+	if err != nil || item == nil || item.BizType != "graphic" {
+		writeErr(w, http.StatusNotFound, "京东图文内容不存在")
+		return
+	}
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if isSupplier && item.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权查看其他机构的编排配方")
+		return
+	}
+	recipePath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(id, 10), "recipe_meta.json")
+	raw, rErr := os.ReadFile(recipePath)
+	if rErr != nil {
+		if os.IsNotExist(rErr) {
+			writeErr(w, http.StatusNotFound, "该图文尚未落盘 AI 编排配方文件")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "读取编排配方失败："+rErr.Error())
+		return
+	}
+	var recipe map[string]any
+	if uErr := json.Unmarshal(raw, &recipe); uErr != nil {
+		writeErr(w, http.StatusInternalServerError, "解析编排配方 JSON 失败")
+		return
+	}
+	if recipe == nil {
+		recipe = map[string]any{}
+	}
+	writeOK(w, recipe)
 }
 
 func jdImportTemplateKind(bizType string) (string, string) {

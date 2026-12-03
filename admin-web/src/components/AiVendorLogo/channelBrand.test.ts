@@ -45,6 +45,28 @@ describe('渠道服务商标志', () => {
     expect(
       channelBrandImage('MiniMax', 'https://api.minimaxi.com', 'minimax_cn'),
     ).toContain('minimax.svg');
+    expect(
+      channelBrandImage('Anthropic', 'https://api.anthropic.com'),
+    ).toContain('claude.svg');
+    expect(
+      channelBrandImage(
+        'Google Gemini',
+        'https://generativelanguage.googleapis.com',
+      ),
+    ).toContain('gemini.svg');
+    expect(channelBrandImage('xAI', 'https://api.x.ai')).toContain('grok.svg');
+    expect(channelBrandImage('生数 Vidu', 'https://api.vidu.cn')).toContain(
+      'vidu.svg',
+    );
+    expect(
+      channelBrandImage('智谱 AI', 'https://open.bigmodel.cn/api/paas/v4'),
+    ).toContain('zhipu.svg');
+    expect(
+      channelBrandImage('月之暗面 Kimi', 'https://api.moonshot.cn'),
+    ).toContain('kimi.svg');
+    expect(
+      channelBrandImage('Meta AI', 'https://api.llama.com/compat/v1'),
+    ).toContain('meta.svg');
   });
 
   it('自定义网关的兼容协议、路径不会改变服务商品牌', () => {

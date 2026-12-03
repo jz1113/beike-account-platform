@@ -1,6 +1,7 @@
 package store
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"testing"
@@ -111,4 +112,89 @@ func TestBadDatabaseURLCannotCreateFallback(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatal("显式选择 PostgreSQL 后不应创建 SQLite 文件")
 	}
+}
+
+func TestReplacedAndClearedSiteKeysArePhysicallyPurged(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "purge.db")
+	st, err := New(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+
+	const oldCanary = "canary-old-secret-token-99887766"
+	const newCanary = "canary-new-secret-token-11223344"
+
+	id, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name:    "轮换测试",
+		BaseURL: "https://rotate.example.test",
+		APIKey:  oldCanary,
+		Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	assertNoBytes := func(canary string, stage string) {
+		t.Helper()
+		for _, p := range []string{dbPath, dbPath + "-wal"} {
+			raw, rErr := os.ReadFile(p)
+			if os.IsNotExist(rErr) {
+				continue
+			}
+			if rErr != nil {
+				t.Fatal(rErr)
+			}
+			if bytes.Contains(raw, []byte(canary)) {
+				t.Fatalf("%s 后 %s 仍残留明文密钥 %q", stage, filepath.Base(p), canary)
+			}
+		}
+	}
+
+	// 1. 更换为新密钥后，旧密钥不能残留在 DB 或 WAL
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		ID:      id,
+		Name:    "轮换测试",
+		BaseURL: "https://rotate.example.test",
+		APIKey:  newCanary,
+		Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	assertNoBytes(oldCanary, "更换新密钥")
+
+	// 2. 显式清除密钥后，站点自动禁用且新密钥也从 DB 与 WAL 彻底清除
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		ID:          id,
+		Name:        "轮换测试",
+		BaseURL:     "https://rotate.example.test",
+		ClearAPIKey: true,
+		Enabled:     true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cleared, err := st.GetAiProviderSite(id, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cleared.APIKey != "" || cleared.HasAPIKey || cleared.Enabled {
+		t.Fatalf("清除密钥后应清空凭据并停用站点: key=%q hasKey=%v enabled=%v", cleared.APIKey, cleared.HasAPIKey, cleared.Enabled)
+	}
+	assertNoBytes(newCanary, "清空密钥")
+
+	// 3. 重新写入密钥后删除站点，DB 与 WAL 均不得残留
+	const thirdCanary = "canary-deleted-secret-token-55667788"
+	if _, err := st.SaveAiProviderSite(model.AiProviderSite{
+		ID:      id,
+		Name:    "轮换测试",
+		BaseURL: "https://rotate.example.test",
+		APIKey:  thirdCanary,
+		Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.DeleteAiProviderSite(id); err != nil {
+		t.Fatal(err)
+	}
+	assertNoBytes(thirdCanary, "删除站点")
 }

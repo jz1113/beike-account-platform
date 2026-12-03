@@ -31,10 +31,10 @@ import {
   Upload,
 } from 'antd';
 import React, { useEffect, useState } from 'react';
-import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 import { redirectToUnifiedLogin, setAuthToken } from '@/requestErrorConfig';
 import { adminApi } from '@/services/manage/admin';
 import { clearUnifiedSessionSnapshot } from '@/utils/sessionSnapshot';
+import { clearWorkspaceTabsStorage } from '@/utils/workspaceTabStorage';
 import { AccountUsagePanel } from './AccountUsagePanel';
 
 const { Text } = Typography;

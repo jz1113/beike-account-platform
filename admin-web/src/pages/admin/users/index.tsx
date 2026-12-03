@@ -1,4 +1,3 @@
-import { isExternalSupplier } from '@/utils/supplier';
 import { KeyOutlined, PlusOutlined, SearchOutlined } from '@ant-design/icons';
 import { PageContainer } from '@ant-design/pro-components';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -34,6 +33,7 @@ import {
 } from '@/pages/governance/components/GovernanceScopeBar';
 import { adminApi } from '@/services/manage/admin';
 import type { UserProfile, UserRole } from '@/services/manage/types';
+import { isExternalSupplier } from '@/utils/supplier';
 import { InternalUserModals, type InternalUserRow } from './InternalUserModals';
 
 const { Text } = Typography;
@@ -50,7 +50,6 @@ const ROLE_TAG_MAP: Record<UserRole, { label: string; color: string }> = {
   biz_auditor: { label: '审核运营', color: 'cyan' },
   biz_uploader: { label: '上传运营', color: 'green' },
 };
-
 
 function resolveInternalRow(u: UserProfile): InternalUserRow {
   const isPlatformAdmin = u.role === 'admin' || u.deptCode === 'platform';
@@ -384,7 +383,10 @@ const UsersPage: React.FC = () => {
           <Text
             style={{
               fontSize: 12,
-              color: r.status === 1 ? 'var(--ant-green-8)' : 'var(--ant-color-text-secondary)',
+              color:
+                r.status === 1
+                  ? 'var(--ant-green-8)'
+                  : 'var(--ant-color-text-secondary)',
             }}
           >
             {r.status === 1 ? '启用' : '停用'}
@@ -518,7 +520,11 @@ const UsersPage: React.FC = () => {
             <Input
               style={{ width: 195 }}
               allowClear
-              prefix={<SearchOutlined style={{ color: 'var(--ant-color-text-secondary)' }} />}
+              prefix={
+                <SearchOutlined
+                  style={{ color: 'var(--ant-color-text-secondary)' }}
+                />
+              }
               placeholder="搜索姓名 / 登录号 / 手机号"
               value={keyword}
               onChange={(e) => setKeyword(e.target.value)}

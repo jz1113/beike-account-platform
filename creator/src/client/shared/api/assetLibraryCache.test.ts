@@ -178,7 +178,7 @@ describe('apiClient storage headers, token lifecycle and media proxy', () => {
   });
 
   it('keeps supported object storage providers and falls back removed providers to oss', () => {
-    for (const provider of ['oss', 'qiniu'] as const) {
+    for (const provider of ['tos', 'oss', 'qiniu'] as const) {
       vi.stubGlobal('localStorage', { getItem: (key: string) => (key === 'storage_provider' ? provider : null) });
       expect(readClientStorageConfig().provider).toBe(provider);
     }

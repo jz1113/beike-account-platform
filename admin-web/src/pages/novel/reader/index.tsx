@@ -336,10 +336,7 @@ const NovelReaderPage: React.FC = () => {
     return (
       <div style={{ padding: 32 }}>
         <Empty description="暂无可阅读书目，请先在「书籍管理」中录入或导入书籍">
-          <Button
-            type="primary"
-            onClick={() => history.push('/novel/books')}
-          >
+          <Button type="primary" onClick={() => history.push('/novel/books')}>
             前往书籍管理
           </Button>
         </Empty>
@@ -748,7 +745,9 @@ const NovelReaderPage: React.FC = () => {
                   border: active
                     ? '1px solid var(--ant-blue-7)'
                     : '1px solid var(--ant-color-border-secondary)',
-                  background: active ? 'var(--ant-color-primary-bg)' : 'transparent',
+                  background: active
+                    ? 'var(--ant-color-primary-bg)'
+                    : 'transparent',
                   cursor: 'pointer',
                   display: 'flex',
                   justifyContent: 'space-between',

@@ -48,7 +48,11 @@ func ExtractUsageTokens(data map[string]any) (promptTokens, completionTokens, to
 }
 
 func usageObject(data map[string]any) map[string]any {
-	if data == nil {
+	return usageObjectDepth(data, 0)
+}
+
+func usageObjectDepth(data map[string]any, depth int) map[string]any {
+	if data == nil || depth > 2 {
 		return nil
 	}
 	for _, key := range []string{"usage", "usageMetadata"} {
@@ -56,11 +60,11 @@ func usageObject(data map[string]any) map[string]any {
 			return usage
 		}
 	}
-	for _, parent := range []string{"data", "response"} {
-		if nested, ok := data[parent].(map[string]any); ok {
-			for _, key := range []string{"usage", "usageMetadata"} {
-				if usage, ok := nested[key].(map[string]any); ok {
-					return usage
+	if depth < 2 {
+		for _, parent := range []string{"data", "response", "task", "output"} {
+			if nested, ok := data[parent].(map[string]any); ok {
+				if found := usageObjectDepth(nested, depth+1); found != nil {
+					return found
 				}
 			}
 		}

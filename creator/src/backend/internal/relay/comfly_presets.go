@@ -218,6 +218,15 @@ func ComflyPresetByID() map[string]comflyPresetEntry {
 	return out
 }
 
+// legacyPlaceholderMatchSQL 返回判定 ModelPrice 行是否仍处于早期 DefaultPriceForModel 占位价格的 SQL 条件。
+func legacyPlaceholderMatchSQL() string {
+	return `(COALESCE("ModelPrice"."source", 'system') IN ('system', 'comfly') AND (
+		("ModelPrice"."modality" = 'image' AND "ModelPrice"."officialCostMicros" = 200000 AND "ModelPrice"."priceMicros" = 4000000)
+		OR ("ModelPrice"."modality" = 'multimodal' AND "ModelPrice"."officialCostMicros" = 5000000 AND "ModelPrice"."priceInMicros" = 80000000 AND "ModelPrice"."priceOutMicros" = 240000000)
+		OR ("ModelPrice"."modality" = 'video' AND "ModelPrice"."officialCostMicros" = 500000 AND "ModelPrice"."priceMicros" = 10000000)
+	))`
+}
+
 // SeedComflyPresetsIfNeeded 仅在首次启用 Comfly 扩展目录时幂等写入（INSERT OR IGNORE），不覆盖已有配置且允许后台删除后不复活。
 func SeedComflyPresetsIfNeeded(ctx context.Context, db *sql.DB) error {
 	if db == nil {

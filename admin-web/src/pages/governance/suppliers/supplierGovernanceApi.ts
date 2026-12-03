@@ -1,6 +1,10 @@
 import { governanceApi } from '@/services/manage/governance';
 import { quarkApi } from '@/services/manage/quark';
-import type { QuarkGroup, QuarkOrg, UserProfile } from '@/services/manage/types';
+import type {
+  QuarkGroup,
+  QuarkOrg,
+  UserProfile,
+} from '@/services/manage/types';
 import type { ConcreteGovernanceBiz } from '../components/GovernanceScopeBar';
 
 export interface UnifiedSupplierOrgRow {

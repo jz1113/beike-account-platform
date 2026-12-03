@@ -1,18 +1,29 @@
 import { expect, test } from './management-fixture';
 
-test('云存储表单适配宽窄屏，连通测试使用草稿并在保存后恢复配置', async ({ page }) => {
+test('云存储表单适配宽窄屏，连通测试使用草稿并在保存后恢复配置', async ({
+  page,
+}) => {
   const probes: Record<string, unknown>[] = [];
-  await page.route('**/api/**', route => {
+  await page.route('**/api/**', (route) => {
     const path = new URL(route.request().url()).pathname;
     if (path === '/api/assets/storage/test') {
       probes.push(route.request().postDataJSON().config);
       return route.fulfill({ json: { success: true } });
     }
     if (path === '/api/currentUser') {
-      return route.fulfill({ json: {
-        success: true,
-        data: { userid: '123', name: '存储验收', role: 'admin', access: 'admin', deptCode: 'platform', orgId: 1 },
-      } });
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            userid: '123',
+            name: '存储验收',
+            role: 'admin',
+            access: 'admin',
+            deptCode: 'platform',
+            orgId: 1,
+          },
+        },
+      });
     }
     return route.fulfill({ json: { success: true, data: [] } });
   });
@@ -31,32 +42,46 @@ test('云存储表单适配宽窄屏，连通测试使用草稿并在保存后�
   const probe = panel.getByRole('button', { name: '测试上传连通性' });
   const footer = panel.getByRole('button', { name: '保存存储配置' });
   await expect(panel).toBeVisible();
-  const [top, left, right] = await Promise.all([location, credentials, folders].map(section => section.boundingBox()));
+  const [top, left, right] = await Promise.all(
+    [location, credentials, folders].map((section) => section.boundingBox()),
+  );
   if (!top || !left || !right) throw new Error('未找到桌面存储表单分区');
   expect(left.y).toBeGreaterThanOrEqual(top.y + top.height);
   expect(right.y).toBeGreaterThanOrEqual(top.y + top.height);
   expect(right.y).toBeLessThan(left.y + left.height);
   expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
-  const [bucketBox, endpointBox, domainBox] = await Promise.all([bucket, endpoint, domain].map(field => field.boundingBox()));
-  if (!bucketBox || !endpointBox || !domainBox) throw new Error('未找到存储位置字段');
+  const [bucketBox, endpointBox, domainBox] = await Promise.all(
+    [bucket, endpoint, domain].map((field) => field.boundingBox()),
+  );
+  if (!bucketBox || !endpointBox || !domainBox)
+    throw new Error('未找到存储位置字段');
   expect(endpointBox.x).toBeGreaterThanOrEqual(bucketBox.x + bucketBox.width);
   expect(domainBox.x).toBeGreaterThanOrEqual(endpointBox.x + endpointBox.width);
   const locationFields = [bucketBox, endpointBox, domainBox];
-  expect(Math.max(...locationFields.map(field => field.y))).toBeLessThan(
-    Math.min(...locationFields.map(field => field.y + field.height)),
+  expect(Math.max(...locationFields.map((field) => field.y))).toBeLessThan(
+    Math.min(...locationFields.map((field) => field.y + field.height)),
   );
   for (const field of [bucket, endpoint, domain, accessKey]) {
-    const width = await field.evaluate(el => el.getBoundingClientRect().width);
+    const width = await field.evaluate(
+      (el) => el.getBoundingClientRect().width,
+    );
     expect(width).toBeLessThanOrEqual(560);
   }
-  const panelHeight = () => panel.evaluate(el => el.getBoundingClientRect().height);
+  const panelHeight = () =>
+    panel.evaluate((el) => el.getBoundingClientRect().height);
   const desktopHeight = await panelHeight();
   await page.setViewportSize({ width: 1600, height: 1100 });
-  await expect.poll(async () => Math.abs((await panelHeight()) - desktopHeight)).toBeLessThan(2);
-  const fieldsBottom = await panel.getByRole('textbox').evaluateAll(fields =>
-    Math.max(...fields.map(field => field.getBoundingClientRect().bottom)),
+  await expect
+    .poll(async () => Math.abs((await panelHeight()) - desktopHeight))
+    .toBeLessThan(2);
+  const fieldsBottom = await panel
+    .getByRole('textbox')
+    .evaluateAll((fields) =>
+      Math.max(...fields.map((field) => field.getBoundingClientRect().bottom)),
+    );
+  const actionsTop = await footer.evaluate(
+    (el) => el.getBoundingClientRect().top,
   );
-  const actionsTop = await footer.evaluate(el => el.getBoundingClientRect().top);
   expect(actionsTop - fieldsBottom).toBeGreaterThanOrEqual(0);
   expect(actionsTop - fieldsBottom).toBeLessThan(80);
   await endpoint.fill('https://oss.example.test');
@@ -80,54 +105,95 @@ test('云存储表单适配宽窄屏，连通测试使用草稿并在保存后�
   await probe.click();
   await expect.poll(() => probes.length).toBe(1);
   expect(probes[0]).toMatchObject({
-    enabled: true, persistResults: false, provider: 'qiniu', zone: 'z1',
-    endpoint: 'https://upload-z1.qiniup.com', bucketName: 'media-fixture',
-    accessKeyId: 'fixture-ak', secretAccessKey: 'fixture-storage-secret',
+    enabled: true,
+    persistResults: false,
+    provider: 'qiniu',
+    zone: 'z1',
+    endpoint: 'https://upload-z1.qiniup.com',
+    bucketName: 'media-fixture',
+    accessKeyId: 'fixture-ak',
+    secretAccessKey: 'fixture-storage-secret',
   });
-  expect(await page.evaluate(() => localStorage.getItem('storage_enabled'))).toBeNull();
+  expect(
+    await page.evaluate(() => localStorage.getItem('storage_enabled')),
+  ).toBeNull();
 
   await panel.getByRole('button', { name: '保存存储配置' }).click();
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('storage_enabled'))).toBe('true');
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('storage_enabled')))
+    .toBe('true');
   await page.reload();
   await expect(panel.getByRole('radio', { name: '七牛云 Kodo' })).toBeChecked();
-  await expect(panel.getByLabel('Secret Key (SK)')).toHaveAttribute('type', 'password');
+  await expect(panel.getByLabel('Secret Key (SK)')).toHaveAttribute(
+    'type',
+    'password',
+  );
   await expect(upload).toBeChecked();
   await panel.getByText('阿里云 OSS / S3 兼容', { exact: true }).click();
   await expect(endpoint).toHaveValue('https://oss.example.test');
   await upload.click();
   await panel.getByRole('button', { name: '保存存储配置' }).click();
-  await expect.poll(() => page.evaluate(() => localStorage.getItem('storage_enabled'))).toBe('false');
+  await expect
+    .poll(() => page.evaluate(() => localStorage.getItem('storage_enabled')))
+    .toBe('false');
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await expect.poll(() => panel.locator('form').evaluate(el =>
-    innerWidth - el.getBoundingClientRect().width,
-  )).toBeLessThanOrEqual(60);
+  await expect
+    .poll(() =>
+      panel
+        .locator('form')
+        .evaluate((el) => innerWidth - el.getBoundingClientRect().width),
+    )
+    .toBeLessThanOrEqual(60);
   const providerButtons = [
     panel.getByText('阿里云 OSS / S3 兼容', { exact: true }),
     panel.getByText('七牛云 Kodo', { exact: true }),
   ];
   for (const pair of [providerButtons, [probe, footer]]) {
-    const [first, second] = await Promise.all(pair.map(item => item.boundingBox()));
+    const [first, second] = await Promise.all(
+      pair.map((item) => item.boundingBox()),
+    );
     if (!first || !second) throw new Error('未找到移动端同行控件');
-    expect(Math.abs(first.y + first.height / 2 - (second.y + second.height / 2))).toBeLessThan(2);
+    expect(
+      Math.abs(first.y + first.height / 2 - (second.y + second.height / 2)),
+    ).toBeLessThan(2);
     expect(second.x).toBeGreaterThanOrEqual(first.x + first.width - 1);
   }
-  const [narrowTop, narrowMiddle, narrowBottom] = await Promise.all([location, credentials, folders].map(section => section.boundingBox()));
-  if (!narrowTop || !narrowMiddle || !narrowBottom) throw new Error('未找到移动端存储表单分区');
+  const [narrowTop, narrowMiddle, narrowBottom] = await Promise.all(
+    [location, credentials, folders].map((section) => section.boundingBox()),
+  );
+  if (!narrowTop || !narrowMiddle || !narrowBottom)
+    throw new Error('未找到移动端存储表单分区');
   expect(narrowMiddle.y).toBeGreaterThanOrEqual(narrowTop.y + narrowTop.height);
-  expect(narrowBottom.y).toBeGreaterThanOrEqual(narrowMiddle.y + narrowMiddle.height);
-  await expect.poll(() => panel.evaluate(el =>
-    el.scrollWidth <= el.clientWidth && el.getBoundingClientRect().right <= innerWidth &&
-    document.documentElement.scrollWidth <= innerWidth,
-  )).toBe(true);
+  expect(narrowBottom.y).toBeGreaterThanOrEqual(
+    narrowMiddle.y + narrowMiddle.height,
+  );
+  await expect
+    .poll(() =>
+      panel.evaluate(
+        (el) =>
+          el.scrollWidth <= el.clientWidth &&
+          el.getBoundingClientRect().right <= innerWidth &&
+          document.documentElement.scrollWidth <= innerWidth,
+      ),
+    )
+    .toBe(true);
   await panel.getByText('七牛云 Kodo', { exact: true }).click();
   const zone = panel.getByRole('combobox', { name: '存储区域（Zone）' });
   await expect(zone).toBeVisible();
   await expect(endpoint).toBeHidden();
   await panel.getByText('阿里云 OSS / S3 兼容', { exact: true }).click();
   await expect(endpoint).toBeVisible();
-  for (const control of [bucket, endpoint, domain, secret, upload, probe, footer]) {
-    const fitsViewport = await control.evaluate(el => {
+  for (const control of [
+    bucket,
+    endpoint,
+    domain,
+    secret,
+    upload,
+    probe,
+    footer,
+  ]) {
+    const fitsViewport = await control.evaluate((el) => {
       const { left, right, width } = el.getBoundingClientRect();
       return left >= 0 && right <= innerWidth && width > 0;
     });
