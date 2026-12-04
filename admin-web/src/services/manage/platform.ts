@@ -3,6 +3,7 @@ import { type ApiRes, unwrap, downloadWithAuth } from './transport';
 import type {
   AiModelCatalogItem,
   AiProviderSite,
+  CloudGpuOverviewResponse,
   DailyReportConfig,
   DailyReportPreview,
   DailyReportsOverview,
@@ -203,5 +204,41 @@ export const platformApi = {
         method: 'POST',
         data: payload,
       }),
+    ),
+
+  getCloudGpuOverview: (params?: {
+    afterLogId?: number;
+    jobId?: string;
+    nodeId?: string;
+    source?: string;
+    level?: string;
+    limit?: number;
+    probe?: boolean;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.afterLogId && params.afterLogId > 0) {
+      qs.set('afterLogId', String(params.afterLogId));
+    }
+    if (params?.jobId) qs.set('jobId', params.jobId);
+    if (params?.nodeId) qs.set('nodeId', params.nodeId);
+    if (params?.source && params.source !== 'ALL') {
+      qs.set('source', params.source);
+    }
+    if (params?.level && params.level !== 'ALL') qs.set('level', params.level);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.probe === false) qs.set('probe', '0');
+    const query = qs.toString();
+    return unwrap(
+      request<ApiRes<CloudGpuOverviewResponse>>(
+        `/api/tech/ai/cloud-gpu/overview${query ? `?${query}` : ''}`,
+      ),
+    );
+  },
+  clearCloudGpuLogs: (clearJobs = false) =>
+    unwrap(
+      request<ApiRes<{ cleared: boolean; clearJobs: boolean }>>(
+        `/api/tech/ai/cloud-gpu/logs${clearJobs ? '?clearJobs=1' : ''}`,
+        { method: 'DELETE' },
+      ),
     ),
 };

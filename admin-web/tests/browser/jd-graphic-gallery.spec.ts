@@ -1031,9 +1031,42 @@ test('SKU 3992 嵌套变体规格清洗与 SKIPPED 配方状态不触发死循�
   await expect(page.getByText('39', { exact: true })).toBeVisible();
   await expect(page.getByText('织物 / 合成革')).toBeVisible();
   await expect(page.getByText('[object Object]')).toHaveCount(0);
+
+  // 按需执行 Prompt 编排门禁：初始未点击前不应自动触发 SKIPPED
+  const orchestrateBtn = page
+    .getByRole('button', { name: '按商品执行 Prompt 编排' })
+    .first();
+  await expect(orchestrateBtn).toBeVisible();
+  await expect(
+    page.getByText('已智能跳过：缺匹配场景/资产（已拦截盲目生图）'),
+  ).toHaveCount(0);
+
+  // 点击触发编排后，左右两栏联动拉取 preview-prompt 并展示 SKIPPED 状态
+  await orchestrateBtn.click();
   await expect(
     page.getByText('已智能跳过：缺匹配场景/资产（已拦截盲目生图）').first(),
   ).toBeVisible();
+
+  // 切换至 1920x1080 全屏视口，校验右栏工作台宽度 100% 撑满（无 1040px 截断）
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  const workspaceCard = page.getByTestId('right-prompt-workspace-card');
+  await expect(workspaceCard).toBeVisible();
+  const workspaceMetrics = await workspaceCard.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const parent = el.parentElement;
+    const parentRect = parent?.getBoundingClientRect();
+    const parentStyle = parent ? window.getComputedStyle(parent) : null;
+    return {
+      width: rect.width,
+      parentWidth: parentRect?.width ?? 0,
+      parentMaxWidth: parentStyle?.maxWidth ?? '',
+    };
+  });
+  expect(workspaceMetrics.parentMaxWidth).toBe('none');
+  expect(workspaceMetrics.width).toBeGreaterThan(1040);
+  expect(
+    Math.abs(workspaceMetrics.width - workspaceMetrics.parentWidth),
+  ).toBeLessThanOrEqual(8);
 
   expect(errors).toEqual([]);
 });

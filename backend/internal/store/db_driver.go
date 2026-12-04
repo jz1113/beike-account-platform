@@ -122,7 +122,7 @@ func classifyWriteSQL(query string) (isWrite bool, isLogOnly bool) {
 
 func isLogOnlyTable(table string) bool {
 	switch table {
-	case "pull_logs", "daily_report_auto_locks", "daily_report_sends":
+	case "pull_logs", "daily_report_auto_locks", "daily_report_sends", "cloud_gpu_nodes", "cloud_gpu_jobs", "cloud_gpu_logs":
 		return true
 	default:
 		return false

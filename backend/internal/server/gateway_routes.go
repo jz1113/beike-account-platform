@@ -31,8 +31,13 @@ func HostSwitchHandler(aigcHandler, yuntuHandler http.Handler) http.Handler {
 		}
 		if r.Method == http.MethodGet && isLegacyManagePagePath(p) {
 			target := "/manage" + p
-			if p == "/dashboard" || p == "/dashboard/workplace" {
+			switch strings.TrimRight(p, "/") {
+			case "/dashboard", "/dashboard/workplace":
 				target = "/manage/"
+			case "/ai":
+				target = "/manage/ai/channels"
+			case "/quark":
+				target = "/manage/quark/accounts"
 			}
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery
@@ -54,6 +59,8 @@ func legacyConsoleRedirect(u *url.URL) string {
 	case "/ai/relay-channels", "/tech/ai/relay-channels":
 		target = "/manage/ai/channels"
 	case "/ai/billing-logs", "/tech/ai/billing-logs":
+		return legacyChannelViewRedirect(u, "billing")
+	case "/ai/gpu-logs", "/tech/ai/gpu-logs", "/ai/cloud-tasks", "/tech/ai/cloud-tasks":
 		return legacyChannelViewRedirect(u, "billing")
 	case "/ai/keys", "/tech/ai/keys", "/tech/commercial":
 		return legacyChannelViewRedirect(u, "keys")
@@ -107,6 +114,8 @@ func isLegacyManagePagePath(p string) bool {
 		"/datacenter",
 		"/tech",
 		"/novel",
+		"/quark",
+		"/ai",
 		"/quark-account",
 		"/meituan-novel",
 		"/jd-graphic",

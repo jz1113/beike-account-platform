@@ -121,9 +121,23 @@ func hydrateJdVisualAssetDerivedFields(it *model.JdVisualAssetItem) {
 			it.Title = lbl
 		}
 	}
+	if strings.TrimSpace(it.CatL3) == "" {
+		if c := jsonMapString(meta, "cat_l3"); c != "" {
+			it.CatL3 = c
+		} else if rule, ok := meta["rule"].(map[string]any); ok {
+			if c := jsonMapString(rule, "cat_l3"); c != "" {
+				it.CatL3 = c
+			}
+		}
+	}
 	if bz := jsonMapString(meta, "body_zone"); bz != "" {
 		it.BodyZone = bz
-	} else if it.ProductMode == "object" {
+	} else if rule, ok := meta["rule"].(map[string]any); ok {
+		if rbz := jsonMapString(rule, "body_zone"); rbz != "" {
+			it.BodyZone = rbz
+		}
+	}
+	if strings.TrimSpace(it.BodyZone) == "" && it.ProductMode == "object" {
 		it.BodyZone = "object"
 	}
 	if ss := jsonMapString(meta, "shot_scale"); ss != "" {
@@ -199,6 +213,12 @@ func jdVisualAssetMatchesBodyZone(it model.JdVisualAssetItem, targetZone string)
 	}
 	if strings.EqualFold(strings.TrimSpace(it.BodyZone), tz) {
 		return true
+	}
+	// 已明确绑定单一部位的穿搭色卡（非通用基础），不再回落 zone_overrides 造成“搜鞋出上衣卡”
+	if strings.EqualFold(strings.TrimSpace(it.AssetKind), model.JdVisualAssetKindColorHarmony) {
+		if bz := strings.TrimSpace(it.BodyZone); bz != "" && !strings.EqualFold(bz, "all") {
+			return false
+		}
 	}
 	if tz == "object" && strings.EqualFold(strings.TrimSpace(it.ProductMode), "object") {
 		return true
@@ -331,6 +351,114 @@ func normalizeVisualColorBucket(raw string) string {
 	return strings.TrimSpace(s)
 }
 
+func isStandardVisualColorBucket(bucket string) bool {
+	switch bucket {
+	case "dark_tone", "light_white", "vivid_accent", "earth_neutral", "cool_outdoor":
+		return true
+	default:
+		return false
+	}
+}
+
+// ClassifyHexToStandardColorBucket 与编排脚本一致的 5 大主品色系归类。
+func ClassifyHexToStandardColorBucket(hexStr string) string {
+	h := strings.TrimPrefix(strings.TrimSpace(hexStr), "#")
+	if len(h) == 3 {
+		h = string([]byte{h[0], h[0], h[1], h[1], h[2], h[2]})
+	}
+	if len(h) != 6 {
+		return ""
+	}
+	rv, errR := strconv.ParseInt(h[0:2], 16, 64)
+	gv, errG := strconv.ParseInt(h[2:4], 16, 64)
+	bv, errB := strconv.ParseInt(h[4:6], 16, 64)
+	if errR != nil || errG != nil || errB != nil {
+		return ""
+	}
+	rn, gn, bn := float64(rv)/255.0, float64(gv)/255.0, float64(bv)/255.0
+	mx := rn
+	if gn > mx {
+		mx = gn
+	}
+	if bn > mx {
+		mx = bn
+	}
+	mn := rn
+	if gn < mn {
+		mn = gn
+	}
+	if bn < mn {
+		mn = bn
+	}
+	lum := 0.299*rn + 0.587*gn + 0.114*bn
+	sat := 0.0
+	if mx > 1e-6 {
+		sat = (mx - mn) / mx
+	}
+	if lum < 0.28 {
+		return "dark_tone"
+	}
+	if lum > 0.72 && sat < 0.22 {
+		return "light_white"
+	}
+	if sat > 0.34 {
+		return "vivid_accent"
+	}
+	if bn > rn+0.06 || gn > rn+0.05 {
+		return "cool_outdoor"
+	}
+	return "earth_neutral"
+}
+
+// ExtractVisualColorBaseBucket 将任意色卡（含 dyn_* 动态簇）归一到 5 大标准主品色系键。
+func ExtractVisualColorBaseBucket(meta map[string]any, fallbackSlot string) string {
+	if meta != nil {
+		if bb := normalizeVisualColorBucket(jsonMapString(meta, "base_bucket")); isStandardVisualColorBucket(bb) {
+			return bb
+		}
+		if rule, ok := meta["rule"].(map[string]any); ok {
+			if bb := normalizeVisualColorBucket(jsonMapString(rule, "base_bucket")); isStandardVisualColorBucket(bb) {
+				return bb
+			}
+			if hx := jsonMapString(rule, "primary_hex"); hx != "" {
+				if c := ClassifyHexToStandardColorBucket(hx); c != "" {
+					return c
+				}
+			}
+		}
+		if hx := jsonMapString(meta, "primary_hex"); hx != "" {
+			if c := ClassifyHexToStandardColorBucket(hx); c != "" {
+				return c
+			}
+		}
+	}
+	raw := normalizeVisualColorBucket(jsonMapString(meta, "bucket"))
+	if raw == "" {
+		raw = normalizeVisualColorBucket(fallbackSlot)
+	}
+	if isStandardVisualColorBucket(raw) {
+		return raw
+	}
+	if raw == "" {
+		return ""
+	}
+	if !strings.HasPrefix(raw, "dyn_") {
+		return raw
+	}
+	switch {
+	case strings.Contains(raw, "dark_neutral"):
+		return "dark_tone"
+	case strings.Contains(raw, "light_neutral"):
+		return "light_white"
+	case strings.Contains(raw, "vivid"):
+		return "vivid_accent"
+	case strings.Contains(raw, "hue_05_") || strings.Contains(raw, "hue_06_") || strings.Contains(raw, "hue_07_") || strings.Contains(raw, "hue_08_") || strings.Contains(raw, "hue_09_"):
+		return "cool_outdoor"
+	default:
+		return "earth_neutral"
+	}
+}
+
 func jdVisualAssetMatchesColorBucket(it model.JdVisualAssetItem, targetBucket string) bool {
 	tb := normalizeVisualColorBucket(targetBucket)
 	if tb == "" || tb == "all" {
@@ -341,6 +469,9 @@ func jdVisualAssetMatchesColorBucket(it model.JdVisualAssetItem, targetBucket st
 	}
 	if meta := unmarshalVisualMeta(it.MetaJSON); meta != nil {
 		if normalizeVisualColorBucket(jsonMapString(meta, "bucket")) == tb {
+			return true
+		}
+		if ExtractVisualColorBaseBucket(meta, it.Slot) == tb {
 			return true
 		}
 	}
@@ -528,21 +659,62 @@ func (s *Store) UpsertJdVisualAssetsBatch(items []model.JdVisualAssetItem) (impo
 	return imported, updated, nil
 }
 
+func isUniversalVisualCategoryName(cat string) bool {
+	c := strings.TrimSpace(cat)
+	return c == "" || c == "通用基础" || c == "通用基础色桶" || strings.EqualFold(c, "universal")
+}
+
 func addVisualAssetCategories(set map[string]struct{}, catL3 string, meta map[string]any) {
-	if c := strings.TrimSpace(catL3); c != "" {
+	if c := strings.TrimSpace(catL3); c != "" && !isUniversalVisualCategoryName(c) {
 		set[c] = struct{}{}
 	}
 	if meta != nil {
 		if sc, ok := meta["suitable_categories"].([]any); ok {
 			for _, item := range sc {
 				if s, ok2 := item.(string); ok2 {
-					if cs := strings.TrimSpace(s); cs != "" {
+					if cs := strings.TrimSpace(s); cs != "" && !isUniversalVisualCategoryName(cs) {
 						set[cs] = struct{}{}
 					}
 				}
 			}
 		}
 	}
+}
+
+func addVisualColorCategory(set map[string]struct{}, catL3 string, meta map[string]any) {
+	c := strings.TrimSpace(catL3)
+	if c == "" && meta != nil {
+		c = jsonMapString(meta, "cat_l3")
+		if c == "" {
+			if rule, ok := meta["rule"].(map[string]any); ok {
+				c = jsonMapString(rule, "cat_l3")
+			}
+		}
+	}
+	if c == "通用基础色桶" || strings.EqualFold(c, "universal") {
+		c = "通用基础"
+	}
+	if c == "" {
+		c = "通用基础"
+	}
+	set[c] = struct{}{}
+}
+
+func sortedVisualColorCategories(set map[string]struct{}) []string {
+	out := make([]string, 0, len(set))
+	hasUniversal := false
+	for k := range set {
+		if k == "通用基础" {
+			hasUniversal = true
+			continue
+		}
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	if hasUniversal {
+		out = append(out, "通用基础")
+	}
+	return out
 }
 
 func metaHasNonEmptyStringOrSlice(meta map[string]any, strKey string, sliceKeys ...string) bool {
@@ -595,6 +767,7 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 		Categories:         make([]string, 0),
 		PoseCategories:     make([]string, 0),
 		EnvCategories:      make([]string, 0),
+		ColorCategories:    make([]string, 0),
 		SceneTypes:         make([]string, 0),
 		EnvLightingTags:    make([]string, 0),
 		RuleLightingTags:   make([]string, 0),
@@ -610,6 +783,7 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 	catSet := make(map[string]struct{})
 	poseCatSet := make(map[string]struct{})
 	envCatSet := make(map[string]struct{})
+	colorCatSet := make(map[string]struct{})
 	sceneTypeSet := make(map[string]struct{})
 	envLightingSet := make(map[string]struct{})
 	ruleLightingSet := make(map[string]struct{})
@@ -654,10 +828,8 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 		case model.JdVisualAssetKindColorHarmony:
 			stats.ColorCount++
 			stats.CardCount++
-			cb := normalizeVisualColorBucket(jsonMapString(meta, "bucket"))
-			if cb == "" {
-				cb = normalizeVisualColorBucket(slot)
-			}
+			addVisualColorCategory(colorCatSet, catL3, meta)
+			cb := ExtractVisualColorBaseBucket(meta, slot)
 			if cb != "" {
 				colorBucketSet[cb] = struct{}{}
 			}
@@ -693,6 +865,7 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 	stats.Categories = sortedSetKeys(catSet)
 	stats.PoseCategories = sortedSetKeys(poseCatSet)
 	stats.EnvCategories = sortedSetKeys(envCatSet)
+	stats.ColorCategories = sortedVisualColorCategories(colorCatSet)
 	stats.SceneTypes = sortedSetKeys(sceneTypeSet)
 	stats.EnvLightingTags = sortedSetKeys(envLightingSet)
 	stats.RuleLightingTags = sortedSetKeys(ruleLightingSet)
@@ -810,6 +983,46 @@ func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.Jd
 		}
 		items = append(items, it)
 	}
+	// 实景空镜按「场景组编号升序 -> 组内视角编号升序」聚合排列；
+	// 穿搭色卡按「具体业务类目优先（通用基础置后）-> 类目名升序 -> asset_uid 升序」稳定排列。
+	sort.SliceStable(items, func(i, j int) bool {
+		a, b := items[i], items[j]
+		aIsEnv := strings.EqualFold(strings.TrimSpace(a.AssetKind), model.JdVisualAssetKindEnvSheet)
+		bIsEnv := strings.EqualFold(strings.TrimSpace(b.AssetKind), model.JdVisualAssetKindEnvSheet)
+		if aIsEnv && bIsEnv {
+			ga := strings.TrimSpace(a.SceneGroupID)
+			gb := strings.TrimSpace(b.SceneGroupID)
+			if ga != gb {
+				if ga == "" {
+					return false
+				}
+				if gb == "" {
+					return true
+				}
+				return ga < gb
+			}
+			if a.ViewIndex != b.ViewIndex {
+				return a.ViewIndex < b.ViewIndex
+			}
+			return a.ID < b.ID
+		}
+		aIsColor := strings.EqualFold(strings.TrimSpace(a.AssetKind), model.JdVisualAssetKindColorHarmony)
+		bIsColor := strings.EqualFold(strings.TrimSpace(b.AssetKind), model.JdVisualAssetKindColorHarmony)
+		if aIsColor && bIsColor {
+			ca := strings.TrimSpace(a.CatL3)
+			cb := strings.TrimSpace(b.CatL3)
+			ua := isUniversalVisualCategoryName(ca)
+			ub := isUniversalVisualCategoryName(cb)
+			if ua != ub {
+				return !ua
+			}
+			if ca != cb {
+				return ca < cb
+			}
+			return a.AssetUID < b.AssetUID
+		}
+		return false
+	})
 	return items, stats, nil
 }
 
@@ -824,6 +1037,69 @@ func (s *Store) GetJdVisualAsset(id int64) (*model.JdVisualAssetItem, error) {
 		return nil, err
 	}
 	return &it, nil
+}
+
+// GetJdVisualAssetByUID 按 asset_uid 读取单条视觉资产记录。
+func (s *Store) GetJdVisualAssetByUID(assetUID string) (*model.JdVisualAssetItem, error) {
+	uid := strings.TrimSpace(assetUID)
+	if uid == "" {
+		return nil, nil
+	}
+	row := s.db.QueryRow(`SELECT `+jdVisualAssetCols+` FROM jd_visual_assets WHERE asset_uid = ?`, uid)
+	it, err := scanJdVisualAsset(row)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &it, nil
+}
+
+// BindJdVisualPersonaCardImage 为人设卡写入首次生成的人物三视图文件路径与 URL，解除 prompt_only 并原子刷新快照。
+func (s *Store) BindJdVisualPersonaCardImage(assetUID, filePath, fileURL string) (*model.JdVisualAssetItem, error) {
+	uid := strings.TrimSpace(assetUID)
+	fp := strings.TrimSpace(filePath)
+	fu := strings.TrimSpace(fileURL)
+	if uid == "" || fp == "" {
+		return nil, fmt.Errorf("无效的人设卡回写参数: uid=%q path=%q", uid, fp)
+	}
+	cur, err := s.GetJdVisualAssetByUID(uid)
+	if err != nil {
+		return nil, err
+	}
+	if cur == nil {
+		return nil, fmt.Errorf("未找到人设卡记录: %s", uid)
+	}
+
+	meta := unmarshalVisualMeta(cur.MetaJSON)
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+	meta["asset_uid"] = uid
+	meta["file_path"] = fp
+	meta["image_path"] = fp
+	if fu != "" {
+		meta["file_url"] = fu
+	}
+	meta["prompt_only"] = false
+	metaBytes, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+
+	now := time.Now().Unix()
+	if _, err := s.db.Exec(
+		`UPDATE jd_visual_assets SET file_path = ?, file_url = ?, meta_json = ?, updated_at = ? WHERE id = ?`,
+		fp, fu, string(metaBytes), now, cur.ID,
+	); err != nil {
+		return nil, err
+	}
+	s.PurgeAllJdOrchestrateCaches()
+	if _, err := s.RefreshJdVisualAssetsSnapshot(); err != nil {
+		return nil, err
+	}
+	return s.GetJdVisualAsset(cur.ID)
 }
 
 // SetJdVisualAssetEnabled 切换视觉资产启停状态并原子刷新系统快照。
@@ -866,7 +1142,199 @@ func (s *Store) DeleteJdVisualAsset(id int64) (*model.JdVisualAssetItem, bool, e
 	return it, refCount == 0, nil
 }
 
-// PurgeAllJdVisualAssets 清空全部旧视觉资产数据库记录、托管图片目录并重置系统快照。
+func resolveEnvItemSceneGroupID(it model.JdVisualAssetItem) string {
+	if sg := strings.TrimSpace(it.SceneGroupID); sg != "" {
+		return sg
+	}
+	if meta := unmarshalVisualMeta(it.MetaJSON); meta != nil {
+		if sg := jsonMapString(meta, "scene_group_id"); sg != "" {
+			return sg
+		}
+	}
+	sg := strings.TrimPrefix(strings.TrimSpace(it.AssetUID), "env:")
+	if idx := strings.LastIndex(strings.ToUpper(sg), "_V"); idx > 0 {
+		sg = sg[:idx]
+	}
+	return strings.TrimSpace(sg)
+}
+
+// SetJdVisualSceneGroupEnabled 整组切换同 scene_group_id 实景空镜的启停状态并刷新系统快照。
+func (s *Store) SetJdVisualSceneGroupEnabled(sceneGroupID string, enabled bool) (int64, error) {
+	gid := strings.TrimSpace(sceneGroupID)
+	if gid == "" {
+		return 0, nil
+	}
+	rows, err := s.db.Query(
+		`SELECT `+jdVisualAssetCols+` FROM jd_visual_assets WHERE asset_kind = ?`,
+		model.JdVisualAssetKindEnvSheet,
+	)
+	if err != nil {
+		return 0, err
+	}
+	targetIDs := make([]int64, 0)
+	for rows.Next() {
+		it, sErr := scanJdVisualAsset(rows)
+		if sErr != nil {
+			_ = rows.Close()
+			return 0, sErr
+		}
+		if resolveEnvItemSceneGroupID(it) == gid {
+			targetIDs = append(targetIDs, it.ID)
+		}
+	}
+	_ = rows.Close()
+	if len(targetIDs) == 0 {
+		return 0, nil
+	}
+
+	val := 0
+	if enabled {
+		val = 1
+	}
+	now := time.Now().Unix()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var updated int64
+	for _, id := range targetIDs {
+		res, uErr := tx.Exec(`UPDATE jd_visual_assets SET enabled = ?, updated_at = ? WHERE id = ?`, val, now, id)
+		if uErr != nil {
+			return 0, uErr
+		}
+		aff, _ := res.RowsAffected()
+		updated += aff
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if _, err := s.RefreshJdVisualAssetsSnapshot(); err != nil {
+		return updated, err
+	}
+	return updated, nil
+}
+
+// DeleteJdVisualSceneGroup 整组删除同 scene_group_id 实景空镜并刷新系统快照，返回已不再被引用的磁盘文件路径列表。
+func (s *Store) DeleteJdVisualSceneGroup(sceneGroupID string) ([]string, int64, error) {
+	gid := strings.TrimSpace(sceneGroupID)
+	if gid == "" {
+		return nil, 0, nil
+	}
+	rows, err := s.db.Query(
+		`SELECT `+jdVisualAssetCols+` FROM jd_visual_assets WHERE asset_kind = ?`,
+		model.JdVisualAssetKindEnvSheet,
+	)
+	if err != nil {
+		return nil, 0, err
+	}
+	targetIDs := make([]int64, 0)
+	candidatePaths := make([]string, 0)
+	seenPaths := make(map[string]struct{})
+	for rows.Next() {
+		it, sErr := scanJdVisualAsset(rows)
+		if sErr != nil {
+			_ = rows.Close()
+			return nil, 0, sErr
+		}
+		if resolveEnvItemSceneGroupID(it) != gid {
+			continue
+		}
+		targetIDs = append(targetIDs, it.ID)
+		fp := strings.TrimSpace(it.FilePath)
+		if fp != "" {
+			if _, ok := seenPaths[fp]; !ok {
+				seenPaths[fp] = struct{}{}
+				candidatePaths = append(candidatePaths, fp)
+			}
+		}
+	}
+	_ = rows.Close()
+	if len(targetIDs) == 0 {
+		return nil, 0, nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var deleted int64
+	for _, id := range targetIDs {
+		res, dErr := tx.Exec(`DELETE FROM jd_visual_assets WHERE id = ?`, id)
+		if dErr != nil {
+			return nil, 0, dErr
+		}
+		aff, _ := res.RowsAffected()
+		deleted += aff
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, 0, err
+	}
+
+	orphanPaths := make([]string, 0, len(candidatePaths))
+	for _, fp := range candidatePaths {
+		var refCount int
+		_ = s.db.QueryRow(`SELECT COUNT(*) FROM jd_visual_assets WHERE file_path = ?`, fp).Scan(&refCount)
+		if refCount == 0 {
+			orphanPaths = append(orphanPaths, fp)
+		}
+	}
+	if _, err := s.RefreshJdVisualAssetsSnapshot(); err != nil {
+		return orphanPaths, deleted, err
+	}
+	return orphanPaths, deleted, nil
+}
+
+// PurgeAllJdOrchestrateCaches 清理 jd_sku_pool/<id>/ 目录下历史遗留的 orchestrate_*_cache_*.json 编排缓存文件，
+// 严禁触碰商品采集图 (hd800_*.jpg) 与 16:9 无字多视图 (multiview_*.png)。
+func (s *Store) PurgeAllJdOrchestrateCaches() int {
+	if s == nil {
+		return 0
+	}
+	base := strings.TrimSpace(s.DataDir())
+	if base == "" {
+		base = "./data/uploads"
+	}
+	skuPoolRoot := filepath.Clean(filepath.Join(base, "jd_sku_pool"))
+	skuDirs, err := os.ReadDir(skuPoolRoot)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, dirEntry := range skuDirs {
+		if !dirEntry.IsDir() {
+			continue
+		}
+		skuDir := filepath.Clean(filepath.Join(skuPoolRoot, dirEntry.Name()))
+		if !strings.HasPrefix(skuDir, skuPoolRoot+string(filepath.Separator)) {
+			continue
+		}
+		entries, rErr := os.ReadDir(skuDir)
+		if rErr != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if strings.HasPrefix(name, "orchestrate_") && strings.Contains(name, "_cache_") && strings.HasSuffix(name, ".json") {
+				cacheFile := filepath.Clean(filepath.Join(skuDir, name))
+				if strings.HasPrefix(cacheFile, skuDir+string(filepath.Separator)) {
+					if os.Remove(cacheFile) == nil {
+						removed++
+					}
+				}
+			}
+		}
+	}
+	return removed
+}
+
+// PurgeAllJdVisualAssets 清空全部旧视觉资产数据库记录、托管图片目录、SKU 编排缓存并重置系统快照。
 func (s *Store) PurgeAllJdVisualAssets() (int64, error) {
 	res, err := s.db.Exec(`DELETE FROM jd_visual_assets`)
 	if err != nil {
@@ -888,6 +1356,8 @@ func (s *Store) PurgeAllJdVisualAssets() (int64, error) {
 			_ = os.RemoveAll(subDir)
 		}
 	}
+
+	s.PurgeAllJdOrchestrateCaches()
 
 	if _, snapErr := s.RefreshJdVisualAssetsSnapshot(); snapErr != nil {
 		return deleted, snapErr
@@ -1005,6 +1475,20 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 						if t := jsonMapString(meta, "title"); t != "" && jsonMapString(rule, "title") == "" {
 							rule["title"] = t
 						}
+						if it.CatL3 != "" && jsonMapString(rule, "cat_l3") == "" {
+							rule["cat_l3"] = it.CatL3
+						}
+						if it.BodyZone != "" && jsonMapString(rule, "body_zone") == "" {
+							rule["body_zone"] = it.BodyZone
+						}
+						for _, ck := range []string{"base_bucket", "primary_hex", "color_family"} {
+							if v := jsonMapString(meta, ck); v != "" && jsonMapString(rule, ck) == "" {
+								rule[ck] = v
+							}
+						}
+						if iu, hasIU := meta["is_universal"]; hasIU && rule["is_universal"] == nil {
+							rule["is_universal"] = iu
+						}
 						if zo, hasZO := meta["zone_overrides"]; hasZO && rule["zone_overrides"] == nil {
 							rule["zone_overrides"] = zo
 						}
@@ -1015,6 +1499,12 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 						}
 						if it.FileURL != "" && jsonMapString(meta, "file_url") == "" {
 							meta["file_url"] = it.FileURL
+						}
+						if it.CatL3 != "" && jsonMapString(meta, "cat_l3") == "" {
+							meta["cat_l3"] = it.CatL3
+						}
+						if it.BodyZone != "" && jsonMapString(meta, "body_zone") == "" {
+							meta["body_zone"] = it.BodyZone
 						}
 						snap.ColorHarmonyMatrix[bKey] = meta
 					}

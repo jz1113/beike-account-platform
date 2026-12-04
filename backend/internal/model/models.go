@@ -612,6 +612,7 @@ type QuarkReviewDailyOrgStat struct {
 	Approved     int                      `json:"approved"`
 	Rejected     int                      `json:"rejected"`
 	Total        int                      `json:"total"`
+	ApproveRate  float64                  `json:"approveRate"`
 	RejectRate   float64                  `json:"rejectRate"`
 	RejectShare  float64                  `json:"rejectShare"`
 	ApproveShare float64                  `json:"approveShare"`
@@ -2037,6 +2038,7 @@ type JdVisualAssetStats struct {
 	Categories          []string `json:"categories"`
 	PoseCategories      []string `json:"poseCategories"`
 	EnvCategories       []string `json:"envCategories"`
+	ColorCategories     []string `json:"colorCategories"`
 	SceneTypes          []string `json:"sceneTypes"`
 	EnvLightingTags     []string `json:"envLightingTags"`
 	RuleLightingTags    []string `json:"ruleLightingTags"`

@@ -11,7 +11,6 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -248,71 +247,117 @@ func (s *Server) ServeLocalDistillGatewayBridge(ctx context.Context, listenAddr,
 		var done *model.AiTask
 		var err error
 
-		if isDirectGen {
-			done, err = submitAndPoll(prompt, refs)
-			if err != nil {
-				done, err = submitAndPoll(prompt, refs)
+		callVlmWithRetry := func(vlmPrompt string, maxTok int) string {
+			if len(refs) == 0 {
+				return ""
 			}
-		} else {
-			// 动作素体线稿走「GLM-5.3 几何骨骼提取 -> 纯线稿风格参考图/纯文本绘制」，彻底绕开真人照片触发 OpenAI 防护准则拦截
-			poseSpec := ""
-			if len(refs) > 0 {
+			for attempt := 0; attempt < 2; attempt++ {
 				if vRes, vErr := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
-					Model: vlmModel,
-					Prompt: "Analyze the pose in this image using STRICTLY neutral geometric/art-school terminology (under 110 concise English words; NEVER describe real skin, undressing, or underwear). Specify: " +
-						"1) framing & crop (exact full-body / three-quarter / seated / OR headless lower-limb shoe close-up), " +
-						"2) camera angle & head facing direction (or 'headless closeup'), " +
-						"3) torso tilt, shoulder/hip balance & weight support, " +
-						"4) exact left & right arm/elbow/wrist/five-finger hand gestures, " +
-						"5) exact knee/ankle/shoe angles, and " +
-						"6) geometric props (bench, rock, backpack straps, trekking pole, shoes). End with 'gender: male' or 'gender: female'.",
+					Model:      vlmModel,
+					Prompt:     vlmPrompt,
 					Images:     []string{refs[0]},
-					MaxTokens:  260,
+					MaxTokens:  maxTok,
 					ScopeType:  "project",
 					ProjectKey: "jd_graphic",
 					DisablePE:  true,
 					CreatedBy:  "distill-bridge",
 				}); vErr == nil {
-					poseSpec = strings.TrimSpace(vRes.Content)
+					txt := strings.TrimSpace(vRes.Content)
+					if txt != "" {
+						return txt
+					}
 				}
 			}
+			return ""
+		}
 
-			isHeadlessCrop := strings.Contains(strings.ToLower(prompt), "headless") ||
-				strings.Contains(prompt, "Do NOT zoom out") ||
-				strings.Contains(strings.ToLower(poseSpec), "headless lower-limb")
+		if isDirectGen {
+			done, err = submitAndPoll(prompt, refs)
+			if err != nil {
+				done, err = submitAndPoll(prompt, refs)
+			}
+		} else if mode == "obj_blueprint" {
+			objSpec := callVlmWithRetry(
+				"Describe ONLY the abstract 3D bounding geometry and camera framing of the main subject in this image (under 65 concise English words). "+
+					"Output ONLY: 1) camera pitch & angle (e.g. eye-level front, 30-degree top-down 3/4 view), "+
+					"2) main subject abstract 3D primitive shape(s) (e.g. upright rectangular prism, horizontal cylindrical tube, flat box) with relative aspect ratio and canvas position/tilt, "+
+					"3) single supporting plane angle if resting on a flat surface (table/ground line). "+
+					"ABSOLUTE PROHIBITION: NEVER mention shoes, laces, soles, jackets, clothes, fabrics, logos, hands, legs, people, grass, trees, or brand details.",
+				180,
+			)
+			if objSpec == "" && len(refs) > 0 {
+				http.Error(w, "vlm obj_blueprint extraction failed", http.StatusBadGateway)
+				return
+			}
+			if objSpec == "" {
+				objSpec = prompt
+			}
+			objPrompt := fmt.Sprintf(
+				"Pure monochrome #000000 thin technical CAD wireframe on 100%% solid #FFFFFF pure white 3:4 canvas (~12%% clean white margins on all sides, ZERO gray shading, ZERO tonal fill, ZERO color). "+
+					"Depict ONLY a minimalist unbranded 3D rectangular prism or cylinder geometric placeholder wireframe box with at most one clean horizontal horizon/surface line matching this camera angle and proportion: %s. "+
+					"STRICTLY NO real shoes, NO shoelaces, NO clothes, NO human limbs/legs/hands, NO props, NO scenery, NO text, NO border.",
+				objSpec,
+			)
+			done, err = submitAndPoll(objPrompt, nil)
+			if err != nil {
+				done, err = submitAndPoll(objPrompt, nil)
+			}
+		} else {
+			// 动作素体线稿走「GLM-5.3 纯骨骼几何运动学提取 -> 固定标准纯黑线白底素体提示词绘制」，严禁泄露头发/眼镜/服饰/背包/树木背景
+			poseSpec := callVlmWithRetry(
+				"Extract ONLY pure geometric mannequin kinematics from the person in this image (under 110 concise English words; ZERO clothing, ZERO accessories, ZERO background). Output strictly these 7 numbered items: "+
+					"1) framing_crop (full-body / three-quarter / chest-up / seated / OR headless_crop ONLY if the head is genuinely outside the frame or tightly cropped to hands/feet), "+
+					"2) camera_angle (eye-level / slight low-angle / slight high-angle, frontal / 3-4 / profile), "+
+					"3) bald_head_pitch_yaw (exact neck/head tilt and gaze direction, OR 'headless_crop' if no head in frame), "+
+					"4) spine_shoulder_pelvis_angles (torso lean, shoulder tilt, hip shift; if seated, write ONLY 'seated on a single plain unshaded wireframe cube'), "+
+					"5) left_right_arm_elbow_wrist_five_finger_angles (exact elbow bend, forearm angle, wrist angle, finger curl), "+
+					"6) left_right_leg_knee_ankle_angles (stance width, knee bend, foot angle; omit if cropped out), "+
+					"7) build ('gender: male' or 'gender: female'). "+
+					"ABSOLUTE PROHIBITION: NEVER mention hair, bun, bangs, glasses, sunglasses, eyes, nose, mouth, ears, T-shirt, jacket, collar, sleeves, zipper, wrinkles, shoes, laces, backpack, bag, strap, cord, trekking pole, keychain, rock, bench, tree, leaves, grass, mountain, foreground blur, shadows, or colors.",
+				260,
+			)
+			if poseSpec == "" && len(refs) > 0 {
+				http.Error(w, "vlm pose kinematics extraction failed", http.StatusBadGateway)
+				return
+			}
+			specText := poseSpec
+			if specText == "" {
+				specText = prompt
+			}
+
+			lowPrompt := strings.ToLower(prompt)
+			lowSpec := strings.ToLower(specText)
+			isHeadlessCrop := strings.Contains(lowPrompt, "headless crop only") ||
+				strings.Contains(lowSpec, "headless_crop") ||
+				strings.Contains(lowSpec, "headless closeup") ||
+				strings.Contains(lowSpec, "headless close-up")
 
 			var useRefs []string
 			var mergedPrompt string
+			const absoluteNegative = "ABSOLUTE NEGATIVE CONSTRAINTS: STRICTLY NO clothes, NO T-shirt, NO jacket, NO collar, NO sleeves, NO zippers, NO fabric folds, NO hair, NO bangs, NO bun, NO eyebrows, NO eyes, NO nose, NO mouth, NO ears, NO glasses/sunglasses, NO hat, NO shoes/laces/soles, NO backpack, NO shoulder/crossbody strap, NO trekking poles, NO bags/keychains, NO rocks/trees/leaves/grass/scenery, NO foreground blur, NO shadows, NO text, NO border."
 			if isHeadlessCrop {
 				mergedPrompt = fmt.Sprintf(
-					"Draw a clean black-and-white art-school anatomical croquis close-up line drawing on a solid pure white background (#FFFFFF). Exact framing and geometry: %s. Strictly keep the close-up cropped composition with NO full body and NO head added; draw sleek minimalist geometric lower-limb and shoe-last contours + any hand/prop contours using crisp black ink lines only on pure #FFFFFF background, NO text, NO borders.",
-					func() string {
-						if poseSpec != "" {
-							return poseSpec
-						}
-						return prompt
-					}(),
+					"Pure monochrome technical art-school anatomical croquis close-up line drawing (#000000 crisp uniform black outlines ONLY on a 100%% solid #FFFFFF pure white 3:4 canvas; ZERO gray shading, ZERO tonal fill, ZERO cross-hatching, ZERO color). "+
+						"Depict ONLY the bare, smooth, featureless white anatomical mannequin limb/hand/foot segments matching this exact cropped framing and joint geometry (do NOT zoom out or invent a head/full body): %s. "+
+						"Use clean ball-joint segment rings and simple geometric contours ONLY. %s",
+					specText, absoluteNegative,
 				)
 			} else if styleRefDataURI != "" {
 				useRefs = []string{styleRefDataURI}
 				mergedPrompt = fmt.Sprintf(
-					"Draw a new 3:4 vertical pure black-and-white fashion croquis mannequin figure drawing strictly matching the clean black ink style, solid pure #FFFFFF white background, sculpted faceless head with crosshairs, and sleek minimalist geometric bodysuit division lines of Image 1 (adapt torso shoulder/hip proportion accurately for male vs female as specified below), but placed in THIS EXACT new pose and prop interaction: %s. Keep ~10%% white margins on all four sides, crisp black ink outlines ONLY on pure white background, NO text, NO border lines.",
-					func() string {
-						if poseSpec != "" {
-							return poseSpec
-						}
-						return prompt
-					}(),
+					"Pure monochrome technical art-school croquis mannequin line drawing (#000000 crisp uniform black outlines ONLY on a 100%% solid #FFFFFF pure white 3:4 canvas with ~10%% clean white margin on all sides; ZERO gray shading, ZERO tonal fill, ZERO color), matching the clean line-art style of Image 1. "+
+						"Subject: A single bare, rigid, smooth white ball-jointed anatomical artist mannequin with clean torso/pelvis centerline axes, spherical ball-joint rings, articulated five-finger hands, and smooth featureless geometric wedge shoe-last feet. "+
+						"Head Rule: Completely bald, smooth, featureless egg-shaped mannequin head with ONLY two thin perpendicular construction crosshair lines showing head tilt and facing direction. "+
+						"Exact Pose Kinematics: %s. %s",
+					specText, absoluteNegative,
 				)
 			} else {
 				mergedPrompt = fmt.Sprintf(
-					"Draw a 3:4 vertical pure black-and-white art-school fashion croquis mannequin line-art study on a solid pure white background (#FFFFFF), depicting an articulated matte mannequin in sleek minimalist geometric bodysuit contour seams with faceless sculpted head and crosshairs. Exact pose and prop interaction: %s. Keep ~10%% white margins on all sides, crisp black ink lines ONLY, NO text.",
-					func() string {
-						if poseSpec != "" {
-							return poseSpec
-						}
-						return prompt
-					}(),
+					"Pure monochrome technical art-school croquis mannequin line drawing (#000000 crisp uniform black outlines ONLY on a 100%% solid #FFFFFF pure white 3:4 canvas with ~10%% clean white margin on all sides; ZERO gray shading, ZERO tonal fill, ZERO cross-hatching, ZERO color). "+
+						"Subject: A single bare, rigid, smooth white ball-jointed anatomical artist mannequin with clean torso/pelvis centerline axes, spherical ball-joint rings at shoulders/elbows/wrists/hips/knees/ankles, articulated five-finger mannequin hands, and smooth featureless geometric wedge shoe-last feet (NO laces, NO sole treads). "+
+						"Head Rule: Completely bald, smooth, featureless egg-shaped mannequin head with ONLY two thin perpendicular construction crosshair lines showing head tilt and facing direction (STRICTLY NO hair, NO bangs, NO bun, NO eyebrows, NO eyes, NO nose, NO mouth, NO ears, NO glasses/sunglasses, NO hat). "+
+						"Exact Pose Kinematics: %s. %s",
+					specText, absoluteNegative,
 				)
 			}
 
@@ -361,15 +406,13 @@ func (s *Server) ServeLocalDistillGatewayBridge(ctx context.Context, listenAddr,
 }
 
 func resolveJdDistillStyleRefPath() string {
-	if envPath := strings.TrimSpace(os.Getenv("JD_DISTILL_STYLE_REF_PATH")); envPath != "" {
-		return envPath
-	}
-	homeDir, err := os.UserHomeDir()
-	if err != nil || strings.TrimSpace(homeDir) == "" {
-		homeDir = strings.TrimSpace(os.Getenv("HOME"))
-	}
-	if homeDir == "" {
+	// 默认不加载姿态参考图，避免 Comfly 模型照抄参考图固定站姿；仅在显式配置有效文件路径时启用。
+	envPath := strings.TrimSpace(os.Getenv("JD_DISTILL_STYLE_REF_PATH"))
+	if envPath == "" || envPath == "/dev/null" {
 		return ""
 	}
-	return filepath.Join(homeDir, ".gemini", "config", "skills", "jd-seed-asset-distiller", "resources", "pose_mannequin_style_ref.jpg")
+	if _, err := os.Stat(envPath); err != nil {
+		return ""
+	}
+	return envPath
 }

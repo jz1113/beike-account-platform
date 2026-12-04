@@ -324,6 +324,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   );
   const [recipeSkipState, setRecipeSkipState] =
     useState<JdRecipeSkipState | null>(null);
+  const [orchestratedKeys, setOrchestratedKeys] = useState<
+    Record<string, boolean>
+  >({});
   const [promptPreviewOpen, setPromptPreviewOpen] = useState(false);
   const [assetDrawerState, setAssetDrawerState] = useState<{
     open: boolean;
@@ -570,6 +573,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     if (!sku?.id) return;
     const targetSkuId = sku.id;
     modal.confirm({
+      centered: true,
       title: '确认彻底放弃并删除该 SKU？',
       content: '确认现有图片均不符合当前 SKU 规格，删除后将从数据库永久移除。',
       okText: '确认放弃删除',
@@ -681,6 +685,27 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     }
   }, [sortedPosts]);
 
+  const safePostIdx =
+    sortedPosts.length > 0
+      ? Math.min(activePostIdx, sortedPosts.length - 1)
+      : 0;
+  const activePost: JdContentItem | null =
+    forcedPost !== undefined ? forcedPost : sortedPosts[safePostIdx] || null;
+  const activeRecipeSlot =
+    activePost?.slotIndex || (forcedPost !== undefined ? 1 : selectedSlot);
+  const activeRecipeKey = sku?.id ? `${sku.id}-${activeRecipeSlot}` : '';
+
+  const isRecipeOrchestrated =
+    Boolean(activePost?.id) ||
+    Boolean(activeRecipeKey && orchestratedKeys[activeRecipeKey]);
+
+  const handleTriggerOrchestrate = useCallback(() => {
+    if (!activeRecipeKey) return;
+    setOrchestratedKeys((prev) =>
+      prev[activeRecipeKey] ? prev : { ...prev, [activeRecipeKey]: true },
+    );
+  }, [activeRecipeKey]);
+
   const handleGenerateMultiview = async () => {
     if (!sku?.id) return;
     setGeneratingMultiview(true);
@@ -705,6 +730,11 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
 
   const handleGenerateAutoPost = async () => {
     if (!sku?.id) return;
+    handleTriggerOrchestrate();
+    const targetKey = `${sku.id}-${selectedSlot}`;
+    setOrchestratedKeys((prev) =>
+      prev[targetKey] ? prev : { ...prev, [targetKey]: true },
+    );
     setGeneratingPost(true);
     try {
       const res = await jdApi.generateJdAutoPost(sku.id, {
@@ -746,6 +776,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
 
   const handleRegenerateOccupiedSlot = async (existingPost: JdContentItem) => {
     if (!sku?.id) return;
+    handleTriggerOrchestrate();
     setGeneratingPost(true);
     try {
       await jdApi.deleteJdItem('graphic', existingPost.id);
@@ -782,16 +813,6 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     generatingMultiview || multiview?.status === 'generating',
   );
   const mvFailed = !mvGenerating && multiview?.status === 'failed';
-
-  const safePostIdx =
-    sortedPosts.length > 0
-      ? Math.min(activePostIdx, sortedPosts.length - 1)
-      : 0;
-  const activePost: JdContentItem | null =
-    forcedPost !== undefined ? forcedPost : sortedPosts[safePostIdx] || null;
-  const activeRecipeSlot =
-    activePost?.slotIndex || (forcedPost !== undefined ? 1 : selectedSlot);
-  const activeRecipeKey = sku?.id ? `${sku.id}-${activeRecipeSlot}` : '';
 
   const handleRecipeSkipStateChange = useCallback(
     (skipped: boolean, reason?: string) => {
@@ -876,6 +897,19 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     } finally {
       setDeletingMediaKey('');
     }
+  };
+
+  const confirmDeleteFinishedImage = (target: FinishedImageItem) => {
+    if (deletingMediaKey) return;
+    modal.confirm({
+      centered: true,
+      title: '删除这张成品图？',
+      content: '删除后保留其余成品图（最少需保留 3 张）',
+      okText: '确认删除',
+      cancelText: '取消',
+      okButtonProps: { danger: true },
+      onOk: () => handleDeleteFinishedImage(target),
+    });
   };
 
   const handleInlineAudit = async (
@@ -992,6 +1026,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   return (
     <div
       style={{
+        width: '100%',
         marginTop: -12,
         padding: effectiveFooterExtra ? '0 4px 88px' : '0 4px 36px',
       }}
@@ -2112,6 +2147,8 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                         envMode={envMode}
                         onEnvModeChange={setEnvMode}
                         onSkipStateChange={handleRecipeSkipStateChange}
+                        orchestrateTriggered={isRecipeOrchestrated}
+                        onTriggerOrchestrate={handleTriggerOrchestrate}
                         embedded
                         readonly={!editableImages}
                         onOpenAssetLibrary={(kind) =>
@@ -2138,12 +2175,13 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
             borderLeft: `1px solid ${token.colorSplit}`,
             display: 'flex',
             flexDirection: 'column',
+            minWidth: 0,
           }}
         >
           <div
             style={{
-              maxWidth: 1040,
               width: '100%',
+              minWidth: 0,
               paddingLeft: 4,
               flex: 1,
               display: 'flex',
@@ -2196,7 +2234,10 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                           size="small"
                           icon={<ExperimentOutlined />}
                           disabled={generatingPost}
-                          onClick={() => setPromptPreviewOpen(true)}
+                          onClick={() => {
+                            handleTriggerOrchestrate();
+                            setPromptPreviewOpen(true);
+                          }}
                         />
                       </Tooltip>
                       {occupiedSelectedPost ? (
@@ -2364,53 +2405,42 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                       >
                         <JdGridPreviewImage rawUrl={img.url} />
                         {canDeleteSingle && (
-                          <Popconfirm
-                            title="删除这张成品图？"
-                            description="删除后保留其余成品图（最少需保留 3 张）"
-                            okText="确认删除"
-                            cancelText="取消"
-                            okButtonProps={{ danger: true }}
-                            onPopupClick={(ev) => ev.stopPropagation()}
-                            onConfirm={(ev) => {
-                              ev?.stopPropagation();
-                              void handleDeleteFinishedImage(img);
-                            }}
-                            onCancel={(ev) => ev?.stopPropagation()}
-                          >
-                            <Tooltip title="删除此图（最少保留 3 张）">
-                              <button
-                                type="button"
-                                aria-label="删除成品图"
-                                disabled={Boolean(deletingMediaKey)}
-                                onClick={(ev) => ev.stopPropagation()}
-                                style={{
-                                  position: 'absolute',
-                                  top: 8,
-                                  right: 8,
-                                  width: 24,
-                                  height: 24,
-                                  borderRadius: 999,
-                                  border: 'none',
-                                  background: 'rgba(15, 23, 42, 0.56)',
-                                  color: '#ffffff',
-                                  cursor: deletingMediaKey
-                                    ? 'not-allowed'
-                                    : 'pointer',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  padding: 0,
-                                  zIndex: 2,
-                                }}
-                              >
-                                {deletingMediaKey === img.key ? (
-                                  <LoadingOutlined style={{ fontSize: 12 }} />
-                                ) : (
-                                  <CloseOutlined style={{ fontSize: 11 }} />
-                                )}
-                              </button>
-                            </Tooltip>
-                          </Popconfirm>
+                          <Tooltip title="删除此图（最少保留 3 张）">
+                            <button
+                              type="button"
+                              aria-label="删除成品图"
+                              disabled={Boolean(deletingMediaKey)}
+                              onClick={(ev) => {
+                                ev.stopPropagation();
+                                confirmDeleteFinishedImage(img);
+                              }}
+                              style={{
+                                position: 'absolute',
+                                top: 8,
+                                right: 8,
+                                width: 24,
+                                height: 24,
+                                borderRadius: 999,
+                                border: 'none',
+                                background: 'rgba(15, 23, 42, 0.56)',
+                                color: '#ffffff',
+                                cursor: deletingMediaKey
+                                  ? 'not-allowed'
+                                  : 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                padding: 0,
+                                zIndex: 2,
+                              }}
+                            >
+                              {deletingMediaKey === img.key ? (
+                                <LoadingOutlined style={{ fontSize: 12 }} />
+                              ) : (
+                                <CloseOutlined style={{ fontSize: 11 }} />
+                              )}
+                            </button>
+                          </Tooltip>
                         )}
                       </div>
                     );
@@ -2478,7 +2508,12 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                   (forcedPost !== undefined ? 1 : selectedSlot)
                 }
                 envMode={envMode}
-                onOpenPromptPreview={() => setPromptPreviewOpen(true)}
+                orchestrateTriggered={isRecipeOrchestrated}
+                onTriggerOrchestrate={handleTriggerOrchestrate}
+                onOpenPromptPreview={() => {
+                  handleTriggerOrchestrate();
+                  setPromptPreviewOpen(true);
+                }}
               />
             )}
           </div>

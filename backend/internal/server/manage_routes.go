@@ -237,8 +237,10 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/jd/graphic/visual-assets/import-bundle", jdGraphicAll(s.handleImportJdVisualAssetsBundle))
 	mux.HandleFunc("PATCH /api/jd/graphic/visual-assets/{id}/enabled", jdGraphicAll(s.handleToggleJdVisualAssetEnabled))
 	mux.HandleFunc("DELETE /api/jd/graphic/visual-assets/{id}", jdGraphicAll(s.handleDeleteJdVisualAsset))
+	mux.HandleFunc("PATCH /api/jd/graphic/visual-assets/scene-groups/{groupId}/enabled", jdGraphicAll(s.handleToggleJdVisualSceneGroupEnabled))
+	mux.HandleFunc("DELETE /api/jd/graphic/visual-assets/scene-groups/{groupId}", jdGraphicAll(s.handleDeleteJdVisualSceneGroup))
 	mux.HandleFunc("DELETE /api/jd/graphic/visual-assets", jdGraphicAll(s.handlePurgeAllJdVisualAssets))
-	mux.HandleFunc("GET /api/jd/graphic/visual-assets/files/{kind}/{name}", s.requireAuth(s.handleServeJdVisualAssetFile))
+	mux.HandleFunc("GET /api/jd/graphic/visual-assets/files/{kind}/{name...}", s.requireAuth(s.handleServeJdVisualAssetFile))
 	mux.HandleFunc("GET /api/jd/graphic/sku-files/{id}/{name}", s.requireAuth(s.handleServeJdSkuRefImage))
 	mux.HandleFunc("GET /api/jd/graphic/wanbang-config", jdGraphicAll(s.handleGetJdWanbangConfig))
 	mux.HandleFunc("PUT /api/jd/graphic/wanbang-config", jdGraphicAudit(s.handleSaveJdWanbangConfig))
@@ -349,6 +351,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/tech/ai/h3-loras", s.requirePlatformAdmin(s.handleListMiniMaxH3Loras))
 	mux.HandleFunc("GET /api/tech/ai/tasks", s.requirePlatformAdmin(s.handleListAiTasks))
 	mux.HandleFunc("GET /api/tech/ai/tasks/{taskId}", s.requirePlatformAdmin(s.handleGetAiTask))
+	mux.HandleFunc("GET /api/tech/ai/cloud-gpu/overview", s.requirePlatformAdmin(s.handleGetCloudGpuOverview))
+	mux.HandleFunc("DELETE /api/tech/ai/cloud-gpu/logs", s.requirePlatformAdmin(s.handleClearCloudGpuLogs))
 
 	mux.HandleFunc("GET /api/tech/storage/config", s.requirePlatformAdmin(s.handleGetTechStorageConfig))
 	mux.HandleFunc("PUT /api/tech/storage/config", s.requirePlatformAdmin(s.handleSaveTechStorageConfig))
@@ -361,6 +365,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/open/v1/images/loras", s.requireOpenAPIAccess(s.handleOpenListImageLoras))
 	mux.HandleFunc("POST /api/open/v1/videos/generations", s.requireOpenAPIAccess(s.handleOpenVideoGenerations))
 	mux.HandleFunc("GET /api/open/v1/tasks/{taskId}", s.requireOpenAPIAccess(s.handleOpenGetTask))
+	mux.HandleFunc("POST /api/open/v1/cloud-gpu/telemetry", s.requireOpenAPIAccess(s.handlePostCloudGpuTelemetry))
 	mux.HandleFunc("GET /api/open/v1/files/{name}", s.handleServeOpenAiFile)
 
 	mux.HandleFunc("GET /api/config", s.requirePlatformAdmin(s.handleGetConfig))

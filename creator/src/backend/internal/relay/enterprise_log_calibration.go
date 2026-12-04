@@ -172,6 +172,11 @@ func CalibrateEnterpriseHistoricalLogs(ctx context.Context, db *sql.DB, root str
 		  AND "costSource" = 'upstream_receipt'
 	`)
 
+	// 2.6 清零历史因 CreatedAt=0 产生的异常耗时（如 1796233603s）
+	_, _ = tx.ExecContext(ctx, `
+		UPDATE "RelayLog" SET "latencyMs" = 0 WHERE "latencyMs" < 0 OR "latencyMs" > 86400000
+	`)
+
 	// 3. 重新对齐所有企业 PlatformKey 的已用积分余额
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE "PlatformKey"

@@ -291,11 +291,11 @@ func TestQuarkReviewDailyStatsEndpoint(t *testing.T) {
 	if stats.Date != today || stats.ApprovedCount != 3 || stats.RejectedCount != 4 || stats.ReviewedCount != 7 {
 		t.Fatalf("今日终审汇总计数不符合预期: %+v", stats)
 	}
-	if stats.TopRejectedOrg == nil || stats.TopRejectedOrg.OrgName != "机构乙" || stats.TopRejectedOrg.Rejected != 3 {
-		t.Fatalf("今日驳回最多机构应为机构乙(3条)，实际: %+v", stats.TopRejectedOrg)
+	if stats.TopRejectedOrg == nil || stats.TopRejectedOrg.OrgName != "机构乙" || stats.TopRejectedOrg.Rejected != 3 || stats.TopRejectedOrg.ApproveRate != 25 {
+		t.Fatalf("今日驳回最多机构应为机构乙(3条, 当日通过率25%%)，实际: %+v", stats.TopRejectedOrg)
 	}
-	if stats.TopApprovedOrg == nil || stats.TopApprovedOrg.OrgName != "机构甲" || stats.TopApprovedOrg.Approved != 2 {
-		t.Fatalf("今日通过最多机构应为机构甲(2条)，实际: %+v", stats.TopApprovedOrg)
+	if stats.TopApprovedOrg == nil || stats.TopApprovedOrg.OrgName != "机构甲" || stats.TopApprovedOrg.Approved != 2 || stats.TopApprovedOrg.ApproveRate != 66.7 {
+		t.Fatalf("今日通过最多机构应为机构甲(2条, 当日通过率66.7%%)，实际: %+v", stats.TopApprovedOrg)
 	}
 	if len(stats.Orgs) != 2 || stats.Orgs[0].OrgName != "机构乙" {
 		t.Fatalf("机构排行顺序异常: %+v", stats.Orgs)

@@ -167,6 +167,184 @@ func ProbeMiniMaxH3Site(ctx context.Context, baseURL, apiKey string) (string, st
 	return "ok", msg, []string{"minimax-h3-image"}
 }
 
+// FetchMiniMaxH3RuntimeStatus 探测自建 MiniMax-H3-Image 服务的 /tasks/status（步进监控接口），
+// 若远端尚未升级则自动降级读取 /health，返回统一的节点实时状态与增量日志事件。
+func FetchMiniMaxH3RuntimeStatus(ctx context.Context, baseURL, apiKey string) (*model.CloudGpuNodeStatus, []model.CloudGpuLogEntry, error) {
+	root := resolveEffectiveH3Root(baseURL)
+	if root == "" {
+		return nil, nil, errors.New("MiniMax-H3 服务地址为空")
+	}
+	client := &http.Client{Timeout: 1800 * time.Millisecond}
+	now := time.Now().UnixMilli()
+
+	// 1. 优先尝试新版步进状态接口 GET /tasks/status
+	statusReq, err := http.NewRequestWithContext(ctx, http.MethodGet, root+"/tasks/status", nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	applyOptionalH3Auth(statusReq, apiKey)
+	if resp, sErr := client.Do(statusReq); sErr == nil {
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			var parsed struct {
+				Status       string  `json:"status"`
+				GPU          string  `json:"gpu"`
+				VramMode     string  `json:"vram_mode"`
+				ActiveLora   string  `json:"active_lora"`
+				QueuedJobs   int     `json:"queued_jobs"`
+				TotalVramMiB float64 `json:"total_vram_mib"`
+				CurVramMiB   float64 `json:"current_vram_mib"`
+				PeakVramMiB  float64 `json:"peak_vram_mib"`
+				LastPeakMiB  float64 `json:"last_peak_vram_mib"`
+				GpuUtilPct   float64 `json:"gpu_util_pct"`
+				TempC        float64 `json:"temp_c"`
+				PowerW       float64 `json:"power_w"`
+				ActiveBatch  *struct {
+					BatchID     string  `json:"batch_id"`
+					Kind        string  `json:"kind"`
+					BatchSize   int     `json:"batch_size"`
+					Canvas      string  `json:"canvas"`
+					Stage       string  `json:"stage"`
+					StepCurrent int     `json:"step_current"`
+					StepTotal   int     `json:"step_total"`
+					ElapsedSec  float64 `json:"elapsed_sec"`
+					EtaSec      float64 `json:"eta_sec"`
+					ActiveLora  string  `json:"active_lora"`
+				} `json:"active_batch"`
+				Stats  map[string]any `json:"stats"`
+				Events []struct {
+					Seq     int64          `json:"seq"`
+					Ts      float64        `json:"ts"`
+					Level   string         `json:"level"`
+					Stage   string         `json:"stage"`
+					Message string         `json:"message"`
+					Meta    map[string]any `json:"meta"`
+				} `json:"events"`
+			}
+			if json.Unmarshal(raw, &parsed) == nil {
+				nodeStatus := "idle"
+				var active *model.CloudGpuActiveBatch
+				if parsed.ActiveBatch != nil && parsed.ActiveBatch.Stage != "" && parsed.ActiveBatch.Stage != "idle" {
+					nodeStatus = "running"
+					active = &model.CloudGpuActiveBatch{
+						BatchID:     parsed.ActiveBatch.BatchID,
+						Kind:        parsed.ActiveBatch.Kind,
+						BatchSize:   parsed.ActiveBatch.BatchSize,
+						Canvas:      parsed.ActiveBatch.Canvas,
+						Stage:       parsed.ActiveBatch.Stage,
+						StepCurrent: parsed.ActiveBatch.StepCurrent,
+						StepTotal:   parsed.ActiveBatch.StepTotal,
+						ElapsedSec:  parsed.ActiveBatch.ElapsedSec,
+						EtaSec:      parsed.ActiveBatch.EtaSec,
+						ActiveLora:  parsed.ActiveBatch.ActiveLora,
+					}
+				} else if parsed.QueuedJobs > 0 {
+					nodeStatus = "running"
+				}
+				peak := parsed.PeakVramMiB
+				if parsed.LastPeakMiB > peak {
+					peak = parsed.LastPeakMiB
+				}
+				node := &model.CloudGpuNodeStatus{
+					NodeID:       "autodl-5090",
+					NodeName:     "AutoDL RTX 5090 自建云卡",
+					GpuName:      parsed.GPU,
+					Endpoint:     root,
+					Status:       nodeStatus,
+					Online:       true,
+					VramUsedMiB:  parsed.CurVramMiB,
+					VramTotalMiB: parsed.TotalVramMiB,
+					PeakVramMiB:  peak,
+					GpuUtilPct:   parsed.GpuUtilPct,
+					TempC:        parsed.TempC,
+					PowerW:       parsed.PowerW,
+					QueuedJobs:   parsed.QueuedJobs,
+					ActiveBatch:  active,
+					Stats:        parsed.Stats,
+					SourceMode:   "direct_pull",
+					HeartbeatAt:  now,
+					UpdatedAt:    now,
+				}
+				logs := make([]model.CloudGpuLogEntry, 0, len(parsed.Events))
+				for _, ev := range parsed.Events {
+					tsMs := now
+					if ev.Ts > 1_000_000_000 {
+						tsMs = int64(ev.Ts * 1000)
+					}
+					logs = append(logs, model.CloudGpuLogEntry{
+						NodeID:    "autodl-5090",
+						Source:    "cloud_gpu",
+						Level:     strings.ToUpper(strings.TrimSpace(ev.Level)),
+						Stage:     ev.Stage,
+						Message:   ev.Message,
+						Meta:      ev.Meta,
+						CreatedAt: tsMs,
+					})
+				}
+				return node, logs, nil
+			}
+		}
+	}
+
+	// 2. 降级兼容旧版仅支持 /health 的服务端
+	hReq, err := http.NewRequestWithContext(ctx, http.MethodGet, root+"/health", nil)
+	if err != nil {
+		return nil, nil, err
+	}
+	applyOptionalH3Auth(hReq, apiKey)
+	hResp, err := client.Do(hReq)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer hResp.Body.Close()
+	hRaw, _ := io.ReadAll(io.LimitReader(hResp.Body, 512<<10))
+	if hResp.StatusCode < 200 || hResp.StatusCode >= 300 {
+		return nil, nil, fmt.Errorf("云卡 /health 返回 HTTP %d", hResp.StatusCode)
+	}
+	var h struct {
+		Status       string  `json:"status"`
+		GPU          string  `json:"gpu"`
+		VramMode     string  `json:"vram_mode"`
+		ActiveLora   string  `json:"active_lora"`
+		TotalVramMiB float64 `json:"total_vram_mib"`
+		CurVramMiB   float64 `json:"current_vram_mib"`
+		PeakVramMiB  float64 `json:"peak_vram_mib"`
+		LastPeakMiB  float64 `json:"last_peak_vram_mib"`
+		QueuedJobs   int     `json:"queued_jobs"`
+	}
+	if err := json.Unmarshal(hRaw, &h); err != nil {
+		return nil, nil, err
+	}
+	peak := h.PeakVramMiB
+	if h.LastPeakMiB > peak {
+		peak = h.LastPeakMiB
+	}
+	nodeStatus := "idle"
+	if h.CurVramMiB > 5000 || h.QueuedJobs > 0 {
+		nodeStatus = "running"
+	}
+	return &model.CloudGpuNodeStatus{
+		NodeID:       "autodl-5090",
+		NodeName:     "AutoDL RTX 5090 自建云卡",
+		GpuName:      h.GPU,
+		Endpoint:     root,
+		Status:       nodeStatus,
+		Online:       true,
+		VramUsedMiB:  h.CurVramMiB,
+		VramTotalMiB: h.TotalVramMiB,
+		PeakVramMiB:  peak,
+		QueuedJobs:   h.QueuedJobs,
+		Stats: map[string]any{
+			"vramMode":   h.VramMode,
+			"activeLora": h.ActiveLora,
+		},
+		SourceMode:  "direct_pull",
+		HeartbeatAt: now,
+		UpdatedAt:   now,
+	}, nil, nil
+}
+
 // FetchMiniMaxH3Loras 查询云端 /root/autodl-tmp/loras/ 目录下已安装的全部 LoRA
 func FetchMiniMaxH3Loras(ctx context.Context, baseURL, apiKey string) (*MiniMaxH3LoraListResponse, error) {
 	root := resolveEffectiveH3Root(baseURL)

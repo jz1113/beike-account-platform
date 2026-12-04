@@ -3,10 +3,12 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { isAppView, normalizeAppView } from '@client/store/appView';
 import type { ChatSession, GenerationTask } from '@client/store/appStoreTypes';
+import { canonicalManageHref } from '@shared/domain/shell/manageNavigation';
 import {
   buildRouteUrl,
   buildViewSearchParams,
   isAuthPathname,
+  isLegacyManagePathname,
   isWorkspacePathname,
   parseAssetLibraryTab,
   parseViewFromLocation,
@@ -78,6 +80,42 @@ describe('path-based workspace routing', () => {
 
   it.each(['/', '/portal', '/home', '/canvas', '/unknown'])('does not trigger login for %s', (pathname) => {
     expect(isAuthPathname(pathname)).toBe(false);
+  });
+
+  it.each([
+    ['/quark', '', '/manage/quark/accounts'],
+    ['/quark/accounts', '', '/manage/quark/accounts'],
+    ['/quark/review', '?page=2', '/manage/quark/review?page=2'],
+    ['/ai', '', '/manage/ai/channels'],
+    ['/ai/channels', '?view=gpu-logs', '/manage/ai/channels?view=billing'],
+    ['/ai/models', '', '/manage/ai/models'],
+    ['/ai/projects', '', '/manage/ai/projects'],
+    ['/ai/relay-channels', '', '/manage/ai/channels'],
+    ['/ai/billing-logs', '', '/manage/ai/channels?view=billing'],
+    ['/ai/keys', '', '/manage/ai/channels?view=keys'],
+  ] as const)('intercepts legacy manage path %s%s and canonicalizes to %s', (pathname, search, expected) => {
+    expect(isLegacyManagePathname(pathname)).toBe(true);
+    expect('/manage' + canonicalManageHref(pathname + search)).toBe(expected);
+  });
+
+  it.each([
+    '/',
+    '/home',
+    '/canvas',
+    '/skill',
+    '/skills',
+    '/library',
+    '/assets',
+    '/history',
+    '/settings',
+    '/generate',
+    '/portal',
+    '/login',
+    '/terms',
+    '/privacy',
+    '/unknown',
+  ])('does not treat creator or public path %s as a legacy manage path', (pathname) => {
+    expect(isLegacyManagePathname(pathname)).toBe(false);
   });
 });
 

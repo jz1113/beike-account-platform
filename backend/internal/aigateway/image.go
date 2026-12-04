@@ -41,6 +41,7 @@ type ImageInvokeRequest struct {
 	TaskType          string         `json:"taskType"`
 	Async             *bool          `json:"async"`
 	SiteID            int64          `json:"siteId"`
+	ExcludeSiteIDs    []int64        `json:"excludeSiteIds,omitempty"`
 	ScopeType         string         `json:"scopeType"`
 	ProjectKey        string         `json:"projectKey"`
 	DisablePE         bool           `json:"disablePe"`
@@ -73,6 +74,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("未找到支持绘图模型「%s」的已启用站点", canonical)
 	}
+	candidates = filterExcludedSites(candidates, req.ExcludeSiteIDs)
 
 	aspect := strings.TrimSpace(req.AspectRatio)
 	if aspect == "" {
@@ -718,6 +720,32 @@ func extractImageOutcome(data map[string]any, dataDir string) (taskID string, ur
 		return strings.TrimSpace(s), nil
 	}
 	return "", nil
+}
+
+// filterExcludedSites 从候选站点中剔除已失败的站点 ID；若过滤后为空（如单站点模型），仍保留原候选列表以允许原站重试。
+func filterExcludedSites(candidates []model.AiProviderSite, excludeSiteIDs []int64) []model.AiProviderSite {
+	if len(candidates) == 0 || len(excludeSiteIDs) == 0 {
+		return candidates
+	}
+	excluded := make(map[int64]bool, len(excludeSiteIDs))
+	for _, id := range excludeSiteIDs {
+		if id > 0 {
+			excluded[id] = true
+		}
+	}
+	if len(excluded) == 0 {
+		return candidates
+	}
+	filtered := make([]model.AiProviderSite, 0, len(candidates))
+	for _, site := range candidates {
+		if !excluded[site.ID] {
+			filtered = append(filtered, site)
+		}
+	}
+	if len(filtered) == 0 {
+		return candidates
+	}
+	return filtered
 }
 
 func cleanStringList(items []string) []string {

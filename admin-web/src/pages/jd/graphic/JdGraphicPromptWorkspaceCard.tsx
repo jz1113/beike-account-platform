@@ -2,7 +2,9 @@ import {
   CodeOutlined,
   CopyOutlined,
   ExperimentOutlined,
+  ReloadOutlined,
   RobotOutlined,
+  ThunderboltOutlined,
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import {
@@ -39,6 +41,8 @@ export interface JdGraphicPromptWorkspaceCardProps {
   contentId?: number;
   slotIndex: number;
   envMode?: 'multi_angle' | 'single';
+  orchestrateTriggered?: boolean;
+  onTriggerOrchestrate?: () => void;
   onOpenPromptPreview?: () => void;
 }
 
@@ -130,6 +134,8 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   contentId,
   slotIndex,
   envMode = 'multi_angle',
+  orchestrateTriggered = true,
+  onTriggerOrchestrate,
   onOpenPromptPreview,
 }) => {
   const { token } = theme.useToken();
@@ -152,7 +158,9 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   });
 
   const shouldLoadPreview =
-    skuId > 0 && (!contentId || (recipeQuery.isFetched && !recipeQuery.data));
+    skuId > 0 &&
+    (!contentId || (recipeQuery.isFetched && !recipeQuery.data)) &&
+    orchestrateTriggered;
 
   const previewQuery = useQuery<JdPreviewPromptResponse>({
     queryKey: [
@@ -181,6 +189,8 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   const isLoading =
     (Boolean(contentId) && recipeQuery.isLoading) ||
     (shouldLoadPreview && previewQuery.isLoading);
+  const isAwaitingOrchestrate =
+    !isLoading && !isSavedRecipe && !previewQuery.data && !orchestrateTriggered;
   const mmMeta = useMemo(() => extractMultimodalMeta(data), [data]);
 
   const selectedAssets = data?.selected_assets || data?.selectedAssets;
@@ -470,14 +480,18 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
               AI 编排提示词
             </Text>
           </Space>
-          {data && (
+          {data ? (
             <Tag
               color={isSavedRecipe ? 'success' : 'processing'}
               style={{ margin: 0, fontSize: 11 }}
             >
               {isSavedRecipe ? '落盘配方' : '实时预演'}
             </Tag>
-          )}
+          ) : isAwaitingOrchestrate ? (
+            <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
+              待执行编排
+            </Tag>
+          ) : null}
           {mmMeta.multimodalUsed && (
             <Tag
               color="purple"
@@ -487,7 +501,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
               多模态看图重整合 · {mmMeta.promptGenModel || 'VLM'}
             </Tag>
           )}
-          {!mmMeta.skipped && (
+          {!isAwaitingOrchestrate && !mmMeta.skipped && (
             <Segmented
               size="small"
               value={effectiveTab}
@@ -498,24 +512,39 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
         </Space>
 
         <Space size={4} wrap>
-          <Button
-            size="small"
-            type="text"
-            icon={<CopyOutlined />}
-            disabled={!activeContent}
-            onClick={() => void handleCopyCurrent()}
-          >
-            复制
-          </Button>
-          {hasSingleShots && effectiveTab !== 'copy' && (
+          {!isSavedRecipe && Boolean(previewQuery.data) && (
             <Button
               size="small"
               type="text"
-              icon={<CopyOutlined />}
-              onClick={() => void handleCopyAllShots()}
+              icon={<ReloadOutlined spin={previewQuery.isFetching} />}
+              disabled={previewQuery.isFetching}
+              onClick={() => void previewQuery.refetch()}
             >
-              全部 4 镜
+              重新编排
             </Button>
+          )}
+          {!isAwaitingOrchestrate && (
+            <>
+              <Button
+                size="small"
+                type="text"
+                icon={<CopyOutlined />}
+                disabled={!activeContent}
+                onClick={() => void handleCopyCurrent()}
+              >
+                复制
+              </Button>
+              {hasSingleShots && effectiveTab !== 'copy' && (
+                <Button
+                  size="small"
+                  type="text"
+                  icon={<CopyOutlined />}
+                  onClick={() => void handleCopyAllShots()}
+                >
+                  全部 4 镜
+                </Button>
+              )}
+            </>
           )}
           {onOpenPromptPreview && skuId > 0 && (
             <Button
@@ -533,11 +562,52 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
 
       {isLoading ? (
         <Skeleton active paragraph={{ rows: 4 }} title={false} />
+      ) : isAwaitingOrchestrate ? (
+        <Flex
+          vertical
+          align="center"
+          justify="center"
+          gap={10}
+          data-testid="prompt-workspace-awaiting-orchestrate"
+          style={{
+            flex: 1,
+            minHeight: 160,
+            padding: '24px 16px',
+            borderRadius: 10,
+            border: `1px dashed ${token.colorBorder}`,
+            background: token.colorFillQuaternary,
+            textAlign: 'center',
+          }}
+        >
+          <Text strong style={{ fontSize: 13.5, color: token.colorText }}>
+            待执行 Prompt 编排
+          </Text>
+          <Text
+            type="secondary"
+            style={{ fontSize: 12.5, maxWidth: 460, lineHeight: 1.6 }}
+          >
+            打开商品页不再自动盲配提示词；确认左侧商品主图与类目后，可点击下方按钮按当前商品形态与视觉资产库执行精准编排。
+          </Text>
+          {onTriggerOrchestrate && (
+            <Button
+              type="primary"
+              size="small"
+              icon={<ThunderboltOutlined />}
+              onClick={onTriggerOrchestrate}
+            >
+              按商品执行 Prompt 编排
+            </Button>
+          )}
+        </Flex>
       ) : mmMeta.skipped ? (
         <Alert
           type="warning"
           showIcon
-          title="已智能跳过：缺匹配场景/资产（已拦截盲目生图）"
+          title={
+            mmMeta.skipReason?.includes('资产库为空')
+              ? '视觉资产库为空（已拦截盲目生图）'
+              : '已智能跳过：缺匹配场景/资产（已拦截盲目生图）'
+          }
           description={
             <Flex vertical gap={4}>
               <span>
@@ -603,6 +673,17 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
                       · {activeShot.includePersonaRef ? '锁脸出镜' : '无脸局部'}
                     </span>
                   )}
+                </Tag>
+              )}
+              {activeShot?.zoomFactor && (
+                <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                  焦段：{activeShot.zoomFactor}
+                  {activeShot.focalEquiv ? ` (${activeShot.focalEquiv})` : ''}
+                </Tag>
+              )}
+              {activeShot?.compositionRule && (
+                <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+                  构图：{activeShot.compositionRule}
                 </Tag>
               )}
               {activeShot?.headAndGaze && (

@@ -554,7 +554,7 @@
       "title": "阴天漫射原生广角直拍",
       "device": "iPhone 24mm f/1.78 原生广角直拍",
       "dof": "真实深景深（背景水泥砖缝与树影清晰可辨，绝无假大光圈奶油虚化）",
-      "light": "日间阴天 5800K 柔和漫射天光，光影均匀包裹主体无死黑硬影",
+      "light": "日间阴天 5800K 柔和漫射天光，保留真实日光/树荫光比反差与下颌衣褶自然过渡阴影",
       "color_rule": "关闭滤镜偏色，精准还原商品固有色",
       "prompt_only": true
     },
@@ -603,14 +603,14 @@
     {
       "id": "CAM-RULE-CHEST-HALF",
       "asset_uid": "camera:CAM-RULE-CHEST-HALF",
-      "title": "胸腰半身互动中景机位",
+      "title": "半身领口光影近景机位",
       "body_zones": ["headwear", "handwear", "upper_body"],
       "shot_scales": ["CHEST_HALF"],
-      "device": "35mm 日常纪实抓拍镜感",
-      "focal_length": "35mm",
-      "angle": "平视略斜侧15°",
-      "dof": "真实日常景深 f/3.5，服装材质肌理与手部交互动作清晰锐利",
-      "framing_rule": "取景自头顶留白8%至腰部/裤腰线，完整展现外套躯干、领口门襟或抬手姿态",
+      "device": "50mm f/2.2 适度光学背景虚化近景",
+      "focal_length": "50mm",
+      "angle": "平视微斜15°",
+      "dof": "50mm f/2.2 适度光学背景虚化，立领、拉链与胸标纹理清晰锐利",
+      "framing_rule": "取景自头顶留白至腰胸附近，聚焦立领质感、门襟拉链与胸前标识",
       "prompt_only": true
     },
     {
@@ -629,14 +629,14 @@
     {
       "id": "CAM-RULE-FULL-BODY",
       "asset_uid": "camera:CAM-RULE-FULL-BODY",
-      "title": "全身显比例广角直拍机位",
+      "title": "全身环境穿搭三分构图机位",
       "body_zones": ["upper_body", "lower_body", "footwear"],
       "shot_scales": ["FULL_BODY"],
-      "device": "iPhone 24mm f/1.78 原生广角直拍",
-      "focal_length": "24mm",
-      "angle": "微仰5°~8°显腿长比例",
-      "dof": "全画幅真实深景深，地面砖缝与远景建筑轮廓可辨",
-      "framing_rule": "头顶留白8%~10%、脚底留白8%~12%，全身从头到鞋完整入画，严禁截断双脚",
+      "device": "26mm f/4.0 原生广角三分构图直拍",
+      "focal_length": "26mm",
+      "angle": "平视至微仰 6°",
+      "dof": "26mm f/4.0 真实自然景深，地面纹理与远景空间轮廓清晰",
+      "framing_rule": "全身从头顶至鞋底完整入画，头顶留白约30%、人物占画幅约22%~28%，三分构图",
       "prompt_only": true
     },
     {

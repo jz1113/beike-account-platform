@@ -194,6 +194,11 @@ export default function TechAiPage() {
   if (href !== canonical) return <Navigate replace to={canonical} />;
 
   const requestedView = new URLSearchParams(search).get('view');
+  if (requestedView === 'gpu-logs') {
+    const next = new URLSearchParams(search);
+    next.set('view', 'billing');
+    return <Navigate replace to={`${pathname}?${next.toString()}${hash}`} />;
+  }
   const channelView =
     channelViews.find(({ value }) => value === requestedView)?.value ?? 'table';
   const selectView = (view: ChannelView) => {
@@ -222,7 +227,10 @@ export default function TechAiPage() {
               />
             </div>
             {channelView === 'table' && (
-              <AiCatalogSettings section="channels" />
+              <AiCatalogSettings
+                section="channels"
+                onOpenGpuLogs={() => selectView('billing')}
+              />
             )}
             {channelView === 'storage' && <AiCloudStoragePanel />}
             {channelView === 'billing' && <BillingLogsPanel />}
@@ -234,7 +242,13 @@ export default function TechAiPage() {
   );
 }
 
-function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
+function AiCatalogSettings({
+  section,
+  onOpenGpuLogs,
+}: {
+  section: 'channels' | 'models';
+  onOpenGpuLogs?: () => void;
+}) {
   const { message } = App.useApp();
   const { token } = theme.useToken();
   const access = useAccess();
@@ -864,6 +878,7 @@ function AiCatalogSettings({ section }: { section: 'channels' | 'models' }) {
           probingAll={probingAll}
           onProbeSite={handleProbeSite}
           onProbeAll={handleProbeAll}
+          onOpenGpuLogs={onOpenGpuLogs}
           onEdit={(site) => {
             setPresetDraft(null);
             setEditingSite(site);

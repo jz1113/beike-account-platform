@@ -3178,6 +3178,7 @@ func (s *Store) GetQuarkReviewDailyStats(date string) (model.QuarkReviewDailySta
 			if st.Total == 0 {
 				continue
 			}
+			st.ApproveRate = roundPercent1Decimal(st.Approved, st.Total)
 			st.RejectRate = roundPercent1Decimal(st.Rejected, st.Total)
 			st.RejectShare = roundPercent1Decimal(st.Rejected, out.RejectedCount)
 			st.ApproveShare = roundPercent1Decimal(st.Approved, out.ApprovedCount)

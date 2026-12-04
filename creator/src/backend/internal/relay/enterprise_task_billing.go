@@ -23,6 +23,8 @@ type HostAiTaskInput struct {
 	Protocol          string
 	Endpoint          string
 	ClientIP          string
+	Status            string
+	ErrorMessage      string
 	RequestJSON       string
 	RawResponseJSON   string
 	ResultCount       int
@@ -69,12 +71,12 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 	}
 	defer db.Close()
 
-	existingLogs := make(map[string]bool)
-	if rows, qErr := db.QueryContext(ctx, `SELECT "id" FROM "RelayLog" WHERE "id" LIKE 'log_aitask_%'`); qErr == nil {
+	existingStatus := make(map[string]string)
+	if rows, qErr := db.QueryContext(ctx, `SELECT "id", "status" FROM "RelayLog" WHERE "id" LIKE 'log_aitask_%'`); qErr == nil {
 		for rows.Next() {
-			var id string
-			if rows.Scan(&id) == nil {
-				existingLogs[id] = true
+			var id, st string
+			if rows.Scan(&id, &st) == nil {
+				existingStatus[id] = st
 			}
 		}
 		rows.Close()
@@ -83,7 +85,16 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 	pending := make([]HostAiTaskInput, 0, len(items))
 	for _, rec := range items {
 		tid := strings.TrimSpace(rec.TaskID)
-		if tid == "" || existingLogs["log_aitask_"+tid] {
+		if tid == "" {
+			continue
+		}
+		logID := "log_aitask_" + tid
+		prev := existingStatus[logID]
+		if prev == "success" || prev == "refunded" {
+			continue
+		}
+		normSt := strings.ToUpper(strings.TrimSpace(rec.Status))
+		if prev == "running" && (normSt == "PENDING" || normSt == "RUNNING") {
 			continue
 		}
 		pending = append(pending, rec)
@@ -143,8 +154,22 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 			"promptTokens", "completionTokens", "units", "usageJson",
 			"rawUpstreamCost", "rawCurrency", "costSource",
 			"pointsMicros", "revenueCnyMicros", "costCnyMicros", "status", "errorMessage", "latencyMs", "createdAt"
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, 'success', '', ?, ?)
-		ON CONFLICT("id") DO NOTHING
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)
+		ON CONFLICT("id") DO UPDATE SET
+			"channelId" = CASE WHEN excluded."channelId" <> '' THEN excluded."channelId" ELSE "RelayLog"."channelId" END,
+			"promptTokens" = excluded."promptTokens",
+			"completionTokens" = excluded."completionTokens",
+			"units" = excluded."units",
+			"usageJson" = excluded."usageJson",
+			"rawUpstreamCost" = excluded."rawUpstreamCost",
+			"rawCurrency" = excluded."rawCurrency",
+			"costSource" = excluded."costSource",
+			"pointsMicros" = excluded."pointsMicros",
+			"costCnyMicros" = excluded."costCnyMicros",
+			"status" = excluded."status",
+			"errorMessage" = excluded."errorMessage",
+			"latencyMs" = excluded."latencyMs"
+		WHERE "RelayLog"."status" = 'running'
 	`)
 	if err != nil {
 		return err
@@ -157,10 +182,23 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 	for _, rec := range pending {
 		taskID := strings.TrimSpace(rec.TaskID)
 		logID := "log_aitask_" + taskID
-		if existingLogs[logID] {
+		normStatus := strings.ToUpper(strings.TrimSpace(rec.Status))
+		logStatus := "success"
+		errMsg := ""
+		switch normStatus {
+		case "PENDING", "RUNNING":
+			logStatus = "running"
+		case "FAILED":
+			logStatus = "refunded"
+			errMsg = sanitizeLogErrorMessage(strings.TrimSpace(rec.ErrorMessage))
+			if errMsg == "" {
+				errMsg = "上游生成失败"
+			}
+		}
+		if prev := existingStatus[logID]; prev == "success" || prev == "refunded" || (prev == "running" && logStatus == "running") {
 			continue
 		}
-		existingLogs[logID] = true
+		existingStatus[logID] = logStatus
 
 		modality := NormalizeModality(rec.Modality)
 		if modality == "" {
@@ -245,26 +283,28 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 		var pointsMicros, costCNYMicros int64
 		var costSource, usedRawCur string
 		var usedRawCost float64
-		if relaydomain.IsSelfHostedProtocolOrBase(chanSnap.protocol, chanSnap.baseURL) {
-			costSource = "self_hosted_free"
-			usedRawCur = "CNY"
-		} else {
-			fx := relaydomain.ChannelFX{
-				BillingCurrency: chanSnap.billingCurrency,
-				QuotaPerUSD:     chanSnap.quotaPerUSD,
-				CustomFXRate:    relaydomain.ParseCustomFXRate(chanSnap.customFXRate),
-				CostFactor:      chanSnap.costFactor,
-			}
-			costCNYMicros, costSource, usedRawCost, usedRawCur = relaydomain.ComputeActualCostCNYMicrosWithOut(
-				rawCost, rawCur, fx, setting.USDToCNYRate,
-				"", 0, 0, price, units, promptTok, compTok,
-			)
-			if costSource == "upstream_receipt" && costCNYMicros > 0 {
-				pointsMicros = costCNYMicros * int64(ptsPerYuan)
+		if logStatus == "success" {
+			if relaydomain.IsSelfHostedProtocolOrBase(chanSnap.protocol, chanSnap.baseURL) {
+				costSource = "self_hosted_free"
+				usedRawCur = "CNY"
 			} else {
-				pointsMicros = relaydomain.CalculateUsagePointsMicros(price, units, promptTok, compTok)
-				if price.Billing == "token" && promptTok == 0 && compTok == 0 {
-					pointsMicros = 100_000
+				fx := relaydomain.ChannelFX{
+					BillingCurrency: chanSnap.billingCurrency,
+					QuotaPerUSD:     chanSnap.quotaPerUSD,
+					CustomFXRate:    relaydomain.ParseCustomFXRate(chanSnap.customFXRate),
+					CostFactor:      chanSnap.costFactor,
+				}
+				costCNYMicros, costSource, usedRawCost, usedRawCur = relaydomain.ComputeActualCostCNYMicrosWithOut(
+					rawCost, rawCur, fx, setting.USDToCNYRate,
+					"", 0, 0, price, units, promptTok, compTok,
+				)
+				if costSource == "upstream_receipt" && costCNYMicros > 0 {
+					pointsMicros = costCNYMicros * int64(ptsPerYuan)
+				} else {
+					pointsMicros = relaydomain.CalculateUsagePointsMicros(price, units, promptTok, compTok)
+					if price.Billing == "token" && promptTok == 0 && compTok == 0 {
+						pointsMicros = 100_000
+					}
 				}
 			}
 		}
@@ -287,12 +327,16 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 		if endpoint == "" {
 			endpoint = "/api/tech/ai/invoke"
 		}
+		durationMs := rec.DurationMs
+		if durationMs < 0 || durationMs > 86_400_000 {
+			durationMs = 0
+		}
 
 		res, err := logStmt.ExecContext(ctx,
 			logID, userID, keyID, canonical, modality, channelID, endpoint, strings.TrimSpace(rec.ClientIP),
 			promptTok, compTok, units, usageJSON,
 			usedRawCost, usedRawCur, costSource,
-			pointsMicros, costCNYMicros, rec.DurationMs, createdAt,
+			pointsMicros, costCNYMicros, logStatus, errMsg, durationMs, createdAt,
 		)
 		if err != nil {
 			return err
@@ -301,7 +345,7 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 			continue
 		}
 
-		if rec.DeductBalance && keyID != "" && pointsMicros > 0 {
+		if logStatus == "success" && rec.DeductBalance && keyID != "" && pointsMicros > 0 {
 			kdgRes, kdgErr := tx.ExecContext(ctx, `
 				INSERT INTO "KeyLedger" ("id", "keyId", "userId", "kind", "micros", "paidCents", "refId", "note", "createdAt")
 				VALUES (?, ?, ?, 'consume', ?, 0, ?, ?, ?)

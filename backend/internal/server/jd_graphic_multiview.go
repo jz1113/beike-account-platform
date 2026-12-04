@@ -706,8 +706,36 @@ func containsAbsentConflict(text string, absent []string) bool {
 	return false
 }
 
-// compileJdMultiviewPrompt 根据 wupin-duoshitu 规范编译 16:9 多视图生图提示词，并硬性执行 hasBack=false 防背面编造门禁。
-func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, labelMode string, keepWearer bool, resolution string) (string, []string) {
+type jdMultiviewPromptData struct {
+	ResText                string
+	RefCountStr            string
+	ItemName               string
+	RefMapping             string
+	WearerInst             string
+	ColorsFact             string
+	StructureFact          string
+	MaterialsFact          string
+	LogoSentence           string
+	AbsentSentence         string
+	MissingBackSubjectRule string
+	TopTitleInst           string
+	UpperViewsBlock        string
+	LeftPct                string
+	DetailTitleInst        string
+	DetailLayoutBlock      string
+	RightPct               string
+	TextureTitleInst       string
+	TextureLayoutBlock     string
+	TypographyConst        string
+	LogoConst              string
+	AbsentConst            string
+	WearerConst            string
+	TextConst              string
+	MissingBackConst       string
+	VerifiedViews          []string
+}
+
+func prepareJdMultiviewPromptData(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, labelMode string, keepWearer bool, resolution string, refCount int) (*jdMultiviewSpec, jdMultiviewPromptData) {
 	if spec == nil {
 		spec = &jdMultiviewSpec{}
 	}
@@ -715,6 +743,9 @@ func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, la
 	resText := strings.TrimSpace(resolution)
 	if resText == "" {
 		resText = "4K 3840x2160"
+	}
+	if refCount <= 0 {
+		refCount = 1
 	}
 
 	itemName := strings.TrimSpace(spec.ItemName)
@@ -933,28 +964,107 @@ func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, la
 		refMapping = "参考上传商品实拍图"
 	}
 
+	logoConstraint := "商品本体标识保真硬约束：严格区分『外部促销贴纸/店铺角落水印（必须剥离）』与『商品实物表面固有的品牌Logo/图形徽章/字母刺绣/织唛铭牌（必须按原图位置、颜色与比例 1:1 保留，严禁误擦）』；微小低清标识保持原微小比例，严禁畸变成其他图案。"
+	return spec, jdMultiviewPromptData{
+		ResText:                resText,
+		RefCountStr:            strconv.Itoa(refCount),
+		ItemName:               itemName,
+		RefMapping:             refMapping,
+		WearerInst:             wearerInst,
+		ColorsFact:             colorsFact,
+		StructureFact:          structureFact,
+		MaterialsFact:          materialsFact,
+		LogoSentence:           logoSentence,
+		AbsentSentence:         absentSentence,
+		MissingBackSubjectRule: missingBackSubjectRule,
+		TopTitleInst:           topTitleInst,
+		UpperViewsBlock:        strings.Join(upperViews, "\n"),
+		LeftPct:                leftPct,
+		DetailTitleInst:        detailTitleInst,
+		DetailLayoutBlock:      strings.Join(detailLines, "\n"),
+		RightPct:               rightPct,
+		TextureTitleInst:       textureTitleInst,
+		TextureLayoutBlock:     strings.Join(textureLines, "\n"),
+		TypographyConst:        typographyConst,
+		LogoConst:              logoConstraint,
+		AbsentConst:            absentConstraint,
+		WearerConst:            wearerConstraint,
+		TextConst:              textConst,
+		MissingBackConst:       missingBackConstraint,
+		VerifiedViews:          verifiedViews,
+	}
+}
+
+// compileJdMultiviewPrompt 根据 wupin-duoshitu 规范编译 16:9 多视图生图提示词，并硬性执行 hasBack=false 防背面编造门禁。
+func compileJdMultiviewPrompt(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, labelMode string, keepWearer bool, resolution string) (string, []string) {
+	_, d := prepareJdMultiviewPromptData(spec, sku, labelMode, keepWearer, resolution, 1)
+
 	var sb strings.Builder
-	sb.WriteString(fmt.Sprintf("Scene: 一张 16:9 横版高清商业商品多视图与工艺细节档案展板（%s），#FFFFFF 纯白色无缝商业展板底，上下两区以极淡 #EAEAEA 水平细线或干净纯白留白区分（上区占 58%% 高度，下区占 42%% 高度），柔和均匀漫射棚拍照明，物品底部仅保留极轻柔自然接触阴影。\n\n", resText))
+	sb.WriteString(fmt.Sprintf("Scene: 一张 16:9 横版高清商业商品多视图与工艺细节档案展板（%s），#FFFFFF 纯白色无缝商业展板底，上下两区以极淡 #EAEAEA 水平细线或干净纯白留白区分（上区占 58%% 高度，下区占 42%% 高度），柔和均匀漫射棚拍照明，物品底部仅保留极轻柔自然接触阴影。\n\n", d.ResText))
 	sb.WriteString(fmt.Sprintf("Subject: 基于上传的商品参考图呈现同一件核心商品【%s】（参考图来源：%s）。%s 核心外观与色彩事实严格锁定：%s；%s；%s。%s%s%s 所有视图与微距中的商品款型、比例、配色、固有标识与面料肌理保持 100%% 统一。\n\n",
-		itemName, refMapping, wearerInst, colorsFact, structureFact, materialsFact, logoSentence, absentSentence, missingBackSubjectRule))
+		d.ItemName, d.RefMapping, d.WearerInst, d.ColorsFact, d.StructureFact, d.MaterialsFact, d.LogoSentence, d.AbsentSentence, d.MissingBackSubjectRule))
 	sb.WriteString("Important Details:\n上区（占画布高度约 58%）：\n")
-	sb.WriteString(topTitleInst + "\n")
-	sb.WriteString(strings.Join(upperViews, "\n") + "\n\n")
+	sb.WriteString(d.TopTitleInst + "\n")
+	sb.WriteString(d.UpperViewsBlock + "\n\n")
 	sb.WriteString("下区（占画布高度约 42%，微距特写区）：\n")
-	sb.WriteString(fmt.Sprintf("左组（约占宽度 %s）：%s\n%s\n\n", leftPct, detailTitleInst, strings.Join(detailLines, "\n")))
-	sb.WriteString(fmt.Sprintf("右组（约占宽度 %s）：%s\n%s\n\n", rightPct, textureTitleInst, strings.Join(textureLines, "\n")))
+	sb.WriteString(fmt.Sprintf("左组（约占宽度 %s）：%s\n%s\n\n", d.LeftPct, d.DetailTitleInst, d.DetailLayoutBlock))
+	sb.WriteString(fmt.Sprintf("右组（约占宽度 %s）：%s\n%s\n\n", d.RightPct, d.TextureTitleInst, d.TextureLayoutBlock))
 	sb.WriteString("Use Case: 电商商详与后续 AI 种草内容生成的唯一商品视觉事实档案板。\n\n")
 	sb.WriteString("Constraints:\n")
 	sb.WriteString("- 严格保持 16:9 横版构图，所有主体完整入画不裁切边缘。\n")
-	sb.WriteString("- 全图背景严格保持 #FFFFFF 纯白色；" + typographyConst + "\n")
-	sb.WriteString("- " + absentConstraint + "\n")
-	sb.WriteString("- " + wearerConstraint + "\n")
-	sb.WriteString("- " + textConst + "\n")
-	sb.WriteString("- " + missingBackConstraint + "\n")
+	sb.WriteString("- 全图背景严格保持 #FFFFFF 纯白色；" + d.TypographyConst + "\n")
+	sb.WriteString("- " + d.AbsentConst + "\n")
+	sb.WriteString("- " + d.WearerConst + "\n")
+	sb.WriteString("- " + d.TextConst + "\n")
+	sb.WriteString("- " + d.MissingBackConst + "\n")
 	sb.WriteString("- 严禁出现任何暖黄米灰底色、灰暗底角、引导箭头、虚线连线、标尺刻度、测量数字、价格标签、平台水印或截断残字。\n")
 	sb.WriteString("- 各视图与特写框禁止颜色偏移、禁止微距框退化为整件缩小图。")
 
-	return sb.String(), verifiedViews
+	return sb.String(), d.VerifiedViews
+}
+
+// compileJdMultiviewPromptFromTemplate 优先使用 wupin-duoshitu/resources/prompt_template_16x9.txt 渲染 16:9 多视图提示词，模板缺失时自动回退 compileJdMultiviewPrompt。
+func compileJdMultiviewPromptFromTemplate(spec *jdMultiviewSpec, sku model.JdSkuPoolItem, labelMode string, keepWearer bool, resolution string, refCount int, templateText string) (string, []string) {
+	tpl := strings.TrimSpace(templateText)
+	if tpl == "" || !strings.Contains(tpl, "{upper_views_block}") {
+		return compileJdMultiviewPrompt(spec, sku, labelMode, keepWearer, resolution)
+	}
+	_, d := prepareJdMultiviewPromptData(spec, sku, labelMode, keepWearer, resolution, refCount)
+	resText := d.ResText
+	if !strings.Contains(resText, "像素") {
+		resText += " 像素"
+	}
+	rendered := strings.NewReplacer(
+		"{resolution_text}", resText,
+		"{canvas_divider_rule}", "#FFFFFF 纯白色无缝商业展板底，上下两区以极淡 #EAEAEA 水平细线或干净纯白留白区分（上区占 58% 高度，下区占 42% 高度）",
+		"{ref_count}", d.RefCountStr,
+		"{item_name}", d.ItemName,
+		"{ref_mapping_text}", d.RefMapping,
+		"{wearer_instruction}", d.WearerInst,
+		"{colors_fact}", d.ColorsFact,
+		"{structure_fact}", d.StructureFact,
+		"{materials_fact}", d.MaterialsFact,
+		"{logo_fact_sentence}", d.LogoSentence,
+		"{absent_fact_sentence}", d.AbsentSentence,
+		"{missing_back_subject_rule}", d.MissingBackSubjectRule,
+		"{top_title_instruction}", d.TopTitleInst,
+		"{upper_views_block}", d.UpperViewsBlock,
+		"{lower_section_header}", "下区（占画布高度约 42%，微距特写区）：",
+		"{left_width_pct}", d.LeftPct,
+		"{detail_title_instruction}", d.DetailTitleInst,
+		"{detail_layout_block}", d.DetailLayoutBlock,
+		"{right_width_pct}", d.RightPct,
+		"{texture_title_instruction}", d.TextureTitleInst,
+		"{texture_layout_block}", d.TextureLayoutBlock,
+		"{use_case_text}", "电商商详与后续 AI 种草内容生成的唯一商品视觉事实档案板。",
+		"{typography_constraint}", d.TypographyConst,
+		"{logo_constraint}", d.LogoConst,
+		"{absent_constraint}", d.AbsentConst,
+		"{wearer_constraint}", d.WearerConst,
+		"{text_constraint}", d.TextConst,
+		"{missing_back_constraint}", d.MissingBackConst,
+	).Replace(tpl)
+	return strings.TrimSpace(rendered), d.VerifiedViews
 }
 
 func (s *Server) analyzeSkuForMultiviewSpec(
@@ -964,7 +1074,7 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 	promptGenModel string,
 	actorName string,
 ) (*jdMultiviewSpec, error) {
-	skillPrompt, _, err := s.resolveProjectSkillPrompt(
+	skillPrompt, multiviewSkill, err := s.resolveProjectSkillPrompt(
 		"jd_graphic",
 		SkillCodeJdProductMultiview,
 		jdSmartImageFilterAllowedProjects,
@@ -977,25 +1087,34 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 	factAnchor := buildJdSkuVisualFactAnchorText(&sku)
 	sysPrompt := strings.TrimSpace(skillPrompt) + "\n\n你现在担任电商商品视觉事实盘点工程师。请逐张核对参考图（按输入顺序从图1开始），只记录 100% 肉眼实证可见的外观特征（包括胸标/袖标/铭牌/刺绣/印花等固有 Logo）。严禁脑补未出现的抽绳、拉链、纽扣、口袋或背面细节，也严禁忽略实物表面已有的刺绣或丝印 Logo。"
 
-	userPrompt := fmt.Sprintf(
-		"请基于以下《商品视觉事实锚点》与提供的 %d 张参考图，输出唯一商品的 16:9 多视图结构化盘点 JSON。\n\n"+
-			"%s\n\n"+
-			"【关键门禁指令】\n"+
-			"1. **主品唯一同色锚定（防小件配饰异色串图）**：主品颜色必须严格以图1（首图/SKU规格主图）与《商品视觉事实锚点》为准；若后续配图中出现模特头上/手上/脚上佩戴或穿着不同颜色的同款配饰（如主图为浅米色冷帽而附图出现黑帽），必须忽略异色图的主色干扰，严禁拼色或染色成其他色系！\n"+
-			"2. 核实参考图中是否真的包含清晰的「侧面图」与「背面图」：\n"+
-			"   - 只有真正看清背面全貌时，`hasBack` 才设为 `true` 并填写 `views.back`；\n"+
-			"   - 若参考图没有清晰的商品背面，`hasBack` 必须设为 `false` 且 `views.back` 必须为空字符串 `\"\"`，严禁凭空编造背面结构！\n"+
-			"2. **商品本体固有 Logo / 刺绣 / 印花 / 丝印实证锁定（防误擦、禁忽略）**：\n"+
-			"   - 必须逐图检查商品本体表面（左胸/右胸、袖臂、后背、鞋舌/鞋侧、包身、机身、瓶身）是否有真实可见的品牌 Logo、图形徽章、字母刺绣或印花（忽略图片四周悬浮的「京喜自营/包邮」等平台贴纸水印）；\n"+
-			"   - 即使台账标注为「无品牌」，只要实物本身有胸标/袖标/图案，必须在 `logoFact` 与对应 `views.front`/`side`/`back` 中同时写明精确位置、颜色、工艺与图形特征（如 `\"左胸上方带有白色山峰图标与字母刺绣标识\"`）；\n"+
-			"   - 若该标识较小且无独立高清微距图，仅在主视图按原比例保留，严禁强行选入 `details` 放大特写（`details` 优先选择帽绳、拉链袋口、领口袖口走线等清晰可见大结构）；若实物确实纯素面无任何标识，`logoFact` 填 `\"商品本体纯素面无外露Logo标识\"`。\n"+
-			"3. `verifiedAbsent` 必须显式列出原图确认不含的常见易脑补部件（如 \"外露抽绳\"、\"后贴袋\"、\"连帽\" 等）。\n"+
-			"4. `details`（2～3项）与 `textures`（1～2项）必须是参考图中真实可微距观察到的细节与材质，标签限 2～6 个纯汉字，不得与 `verifiedAbsent` 矛盾。\n\n"+
-			"请严格只输出纯 JSON（不要额外文字，字符串值内不要出现未转义换行符）：\n"+
-			`{"itemName":"","category":"apparel|3c|beauty|home|general","colors":"","structure":"","materials":"","logoFact":"","verifiedAbsent":[],"refMapping":"","hasSide":false,"hasBack":false,"verifiedViews":["front"],"views":{"front":"","side":"","angle45":"","back":""},"details":[{"label":"","desc":""}],"textures":[{"label":"","desc":""}],"cleanAnchor":""}`,
-		len(refImages),
-		factAnchor,
-	)
+	userPrompt := ""
+	if tpl := s.loadJdSkillResourceText(multiviewSkill, SkillCodeJdProductMultiview, "resources/analyze_user_prompt.md"); tpl != "" {
+		userPrompt = strings.NewReplacer(
+			"{{ref_count}}", strconv.Itoa(len(refImages)),
+			"{{fact_anchor_text}}", factAnchor,
+		).Replace(tpl)
+	}
+	if strings.TrimSpace(userPrompt) == "" {
+		userPrompt = fmt.Sprintf(
+			"请基于以下《商品视觉事实锚点》与提供的 %d 张参考图，输出唯一商品的 16:9 多视图结构化盘点 JSON。\n\n"+
+				"%s\n\n"+
+				"【关键门禁指令】\n"+
+				"1. **主品唯一同色锚定（防小件配饰异色串图）**：主品颜色必须严格以图1（首图/SKU规格主图）与《商品视觉事实锚点》为准；若后续配图中出现模特头上/手上/脚上佩戴或穿着不同颜色的同款配饰（如主图为浅米色冷帽而附图出现黑帽），必须忽略异色图的主色干扰，严禁拼色或染色成其他色系！\n"+
+				"2. 核实参考图中是否真的包含清晰的「侧面图」与「背面图」：\n"+
+				"   - 只有真正看清背面全貌时，`hasBack` 才设为 `true` 并填写 `views.back`；\n"+
+				"   - 若参考图没有清晰的商品背面，`hasBack` 必须设为 `false` 且 `views.back` 必须为空字符串 `\"\"`，严禁凭空编造背面结构！\n"+
+				"3. **商品本体固有 Logo / 刺绣 / 印花 / 丝印实证锁定（防误擦、禁忽略）**：\n"+
+				"   - 必须逐图检查商品本体表面（左胸/右胸、袖臂、后背、鞋舌/鞋侧、包身、机身、瓶身）是否有真实可见的品牌 Logo、图形徽章、字母刺绣或印花（忽略图片四周悬浮的「京喜自营/包邮」等平台贴纸水印）；\n"+
+				"   - 即使台账标注为「无品牌」，只要实物本身有胸标/袖标/图案，必须在 `logoFact` 与对应 `views.front`/`side`/`back` 中同时写明精确位置、颜色、工艺与图形特征（如 `\"左胸上方带有白色山峰图标与字母刺绣标识\"`）；\n"+
+				"   - 若该标识较小且无独立高清微距图，仅在主视图按原比例保留，严禁强行选入 `details` 放大特写（`details` 优先选择帽绳、拉链袋口、领口袖口走线等清晰可见大结构）；若实物确实纯素面无任何标识，`logoFact` 填 `\"商品本体纯素面无外露Logo标识\"`。\n"+
+				"4. `verifiedAbsent` 必须显式列出原图确认不含的常见易脑补部件（如 \"外露抽绳\"、\"后贴袋\"、\"连帽\" 等）。\n"+
+				"5. `details`（2～3项）与 `textures`（1～2项）必须是参考图中真实可微距观察到的细节与材质，标签限 2～6 个纯汉字，不得与 `verifiedAbsent` 矛盾。\n\n"+
+				"请严格只输出纯 JSON（不要额外文字，字符串值内不要出现未转义换行符）：\n"+
+				`{"itemName":"","category":"apparel|3c|beauty|home|general","colors":"","structure":"","materials":"","logoFact":"","verifiedAbsent":[],"refMapping":"","hasSide":false,"hasBack":false,"verifiedViews":["front"],"views":{"front":"","side":"","angle45":"","back":""},"details":[{"label":"","desc":""}],"textures":[{"label":"","desc":""}],"cleanAnchor":""}`,
+			len(refImages),
+			factAnchor,
+		)
+	}
 
 	resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
 		Model:        promptGenModel,
@@ -1257,7 +1376,12 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 				if err != nil {
 					return nil, err, false
 				}
-				finalPrompt, verifiedViews = compileJdMultiviewPrompt(spec, sku, labelMode, req.KeepWearer, "4K 3840x2160")
+				var mvSkill *model.CenterSkill
+				if _, sk, skErr := s.resolveProjectSkillPrompt("jd_graphic", SkillCodeJdProductMultiview, jdSmartImageFilterAllowedProjects, jdProductMultiviewSkillMarkdown); skErr == nil {
+					mvSkill = sk
+				}
+				tplText := s.loadJdSkillResourceText(mvSkill, SkillCodeJdProductMultiview, "resources/prompt_template_16x9.txt")
+				finalPrompt, verifiedViews = compileJdMultiviewPromptFromTemplate(spec, sku, labelMode, req.KeepWearer, "4K 3840x2160", len(refImages), tplText)
 				hasSide = spec.HasSide
 				hasBack = spec.HasBack
 				summaryText = strings.TrimSpace(spec.CleanAnchor)

@@ -656,12 +656,15 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 		t.RequestJSON, string(urlsB), t.ResultText, t.RawResponse, t.ErrorMsg,
 		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.OwnerSubject, t.CreatedAt, t.UpdatedAt,
 	)
-	if err == nil && strings.EqualFold(strings.TrimSpace(t.Status), "SUCCEEDED") {
-		s.aiTaskMu.RLock()
-		observer := s.onAiTaskSaved
-		s.aiTaskMu.RUnlock()
-		if observer != nil {
-			observer(t)
+	if err == nil {
+		switch strings.ToUpper(strings.TrimSpace(t.Status)) {
+		case "PENDING", "RUNNING", "SUCCEEDED", "FAILED":
+			s.aiTaskMu.RLock()
+			observer := s.onAiTaskSaved
+			s.aiTaskMu.RUnlock()
+			if observer != nil {
+				observer(t)
+			}
 		}
 	}
 	return err

@@ -44,6 +44,7 @@ import type {
   QuarkReviewDailyOrgStat,
   QuarkReviewLog,
 } from '@/services/manage/types';
+import { calcOrgDailyApproveRate } from './dailyStatsHelper';
 import { ManageRejectReasonsModal } from './ManageRejectReasonsModal';
 import {
   DEFAULT_REJECTION_OPTIONS,
@@ -2408,11 +2409,11 @@ const QuarkReviewWorkbenchPage: React.FC = () => {
                   ),
                 },
                 {
-                  title: '占当日通过比',
+                  title: '当日通过率',
                   width: 155,
                   render: (_, r) => (
                     <Progress
-                      percent={r.approveShare}
+                      percent={calcOrgDailyApproveRate(r)}
                       size="small"
                       strokeColor={token.green7}
                       format={(p) => `${p ?? 0}%`}

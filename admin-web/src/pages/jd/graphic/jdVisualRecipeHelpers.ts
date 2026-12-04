@@ -2,6 +2,8 @@ import type {
   JdPreviewPromptResponse,
   JdPromptColorRule,
   JdPromptColorZonePalette,
+  JdPromptSelectedAssets,
+  JdPromptSelectedEnv,
   JdPromptSelectedPose,
   JdPromptShotPlanItem,
   JdVisualAssetItem,
@@ -20,12 +22,12 @@ export const BODY_ZONE_META: Record<string, { label: string; color: string }> =
 
 export const BODY_ZONE_OPTIONS = [
   { label: '全部适用部位', value: 'ALL' },
-  { label: '帽饰头戴 (headwear)', value: 'headwear' },
-  { label: '手部穿戴 (handwear)', value: 'handwear' },
-  { label: '上装外套 (upper_body)', value: 'upper_body' },
-  { label: '裤装下装 (lower_body)', value: 'lower_body' },
-  { label: '运动鞋靴 (footwear)', value: 'footwear' },
-  { label: '户外器物 (object)', value: 'object' },
+  { label: '帽饰头戴', value: 'headwear' },
+  { label: '手部穿戴', value: 'handwear' },
+  { label: '上装外套', value: 'upper_body' },
+  { label: '裤装下装', value: 'lower_body' },
+  { label: '运动鞋靴', value: 'footwear' },
+  { label: '户外器物', value: 'object' },
 ];
 
 export const AGE_GROUP_LABEL_MAP: Record<string, string> = {
@@ -54,7 +56,6 @@ export const SHOT_SCALE_LABEL_MAP: Record<string, string> = {
 };
 
 export const GLOBAL_VISUAL_ASSET_KINDS = new Set([
-  'color_harmony',
   'persona_card',
   'camera_card',
   'lighting_rule',
@@ -63,31 +64,31 @@ export const GLOBAL_VISUAL_ASSET_KINDS = new Set([
 
 export const POSE_GENDER_FILTER_OPTIONS = [
   { label: '全部性别', value: 'ALL' },
-  { label: '男 (male)', value: 'male' },
-  { label: '女 (female)', value: 'female' },
-  { label: '男女通用 (unisex)', value: 'unisex' },
-  { label: '无性别 · 静物 (none)', value: 'none' },
+  { label: '男', value: 'male' },
+  { label: '女', value: 'female' },
+  { label: '男女通用', value: 'unisex' },
+  { label: '无性别 · 静物', value: 'none' },
 ];
 
 export const PERSONA_GENDER_FILTER_OPTIONS = [
   { label: '全部性别', value: 'ALL' },
-  { label: '男 (male)', value: 'male' },
-  { label: '女 (female)', value: 'female' },
+  { label: '男', value: 'male' },
+  { label: '女', value: 'female' },
 ];
 
 export const POSE_AGE_GROUP_FILTER_OPTIONS = [
   { label: '全部年龄段', value: 'ALL' },
-  { label: '青年 (young_adult)', value: 'young_adult' },
-  { label: '中老年 (middle_aged)', value: 'middle_aged' },
-  { label: '青少年/大童 (youth)', value: 'youth' },
-  { label: '全年龄段通用 (universal)', value: 'universal' },
+  { label: '青年', value: 'young_adult' },
+  { label: '中老年', value: 'middle_aged' },
+  { label: '青少年/大童', value: 'youth' },
+  { label: '全年龄段通用', value: 'universal' },
 ];
 
 export const PERSONA_AGE_GROUP_FILTER_OPTIONS = [
   { label: '全部年龄段', value: 'ALL' },
-  { label: '青年 (young_adult)', value: 'young_adult' },
-  { label: '中老年 (middle_aged)', value: 'middle_aged' },
-  { label: '青少年/大童 (youth)', value: 'youth' },
+  { label: '青年', value: 'young_adult' },
+  { label: '中老年', value: 'middle_aged' },
+  { label: '青少年/大童', value: 'youth' },
 ];
 
 export const POSE_BACK_FILTER_OPTIONS = [
@@ -104,24 +105,24 @@ export const CAMERA_RULE_SUBKIND_OPTIONS = [
 
 export const SHOT_SCALE_FILTER_OPTIONS = [
   { label: '全部景别', value: 'ALL' },
-  { label: '头肩特写 (HEAD_CLOSEUP)', value: 'HEAD_CLOSEUP' },
-  { label: '胸上半身 (CHEST_HALF)', value: 'CHEST_HALF' },
-  { label: '七分全身 (THREE_QUARTER)', value: 'THREE_QUARTER' },
-  { label: '全身穿搭 (FULL_BODY)', value: 'FULL_BODY' },
-  { label: '坐姿全身 (SEATED_FULL)', value: 'SEATED_FULL' },
-  { label: '低机位拍鞋 (LOW_ANGLE_SHOE)', value: 'LOW_ANGLE_SHOE' },
-  { label: '手部互动 (HAND_DETAIL)', value: 'HAND_DETAIL' },
-  { label: '细节微距 (MACRO_DETAIL)', value: 'MACRO_DETAIL' },
-  { label: '静物台面主视觉 (OBJ_HERO)', value: 'OBJ_HERO' },
-  { label: '静物手持尺度 (OBJ_HAND)', value: 'OBJ_HAND' },
-  { label: '静物45°斜侧立面 (OBJ_SIDE45)', value: 'OBJ_SIDE45' },
-  { label: '静物75%超近微距 (OBJ_MACRO)', value: 'OBJ_MACRO' },
+  { label: '头肩特写', value: 'HEAD_CLOSEUP' },
+  { label: '胸上半身', value: 'CHEST_HALF' },
+  { label: '七分全身', value: 'THREE_QUARTER' },
+  { label: '全身穿搭', value: 'FULL_BODY' },
+  { label: '坐姿全身', value: 'SEATED_FULL' },
+  { label: '低机位拍鞋', value: 'LOW_ANGLE_SHOE' },
+  { label: '手部互动', value: 'HAND_DETAIL' },
+  { label: '细节微距', value: 'MACRO_DETAIL' },
+  { label: '静物台面主视觉', value: 'OBJ_HERO' },
+  { label: '静物手持尺度', value: 'OBJ_HAND' },
+  { label: '静物45°斜侧立面', value: 'OBJ_SIDE45' },
+  { label: '静物75%超近微距', value: 'OBJ_MACRO' },
 ];
 
 export const ENV_VARIANT_FILTER_OPTIONS = [
   { label: '全部场景规格', value: 'ALL' },
-  { label: '同景多视角组 (multi_angle)', value: 'multi_angle' },
-  { label: '单张固定空镜 (single)', value: 'single' },
+  { label: '同景多视角组', value: 'multi_angle' },
+  { label: '单张固定空镜', value: 'single' },
 ];
 
 export function formatEnvVariantLabel(variant?: string): string {
@@ -147,6 +148,9 @@ export const LIGHTING_TAG_LABEL_MAP: Record<string, string> = {
   golden_side: '晴日暖阳侧逆光',
   forest_shade: '林荫斑驳漫射',
   morning_crisp: '清朗晨光',
+  morning_clear: '清朗晨光',
+  blue_hour: '蓝调时刻微光',
+  night_dark: '夜间暗调光',
   night_trail: '夜间冷调步道',
 };
 
@@ -159,10 +163,56 @@ export function formatViewIndexTag(viewIndex?: string | number | null): string {
   return raw;
 }
 
+/**
+ * 将场景组编码与视角序号转换为纯中文标签（如：场景组 01 · 视角 01）。
+ */
+export function formatSceneGroupShortLabel(
+  sceneGroupId?: string,
+  viewIndex?: string | number | null,
+): string {
+  const sg = (sceneGroupId || '').trim();
+  let grpPart = '';
+  if (sg) {
+    const m = sg.match(/(\d+)\s*$/);
+    if (m) {
+      grpPart = `场景组 ${String(Number(m[1])).padStart(2, '0')}`;
+    } else {
+      grpPart = sg;
+    }
+  }
+  const rawV =
+    viewIndex !== undefined && viewIndex !== null
+      ? String(viewIndex).trim().replace(/^[Vv]/, '')
+      : '';
+  const viewPart =
+    rawV && /^\d+$/.test(rawV)
+      ? `视角 ${String(Number(rawV)).padStart(2, '0')}`
+      : '';
+  return [grpPart, viewPart].filter(Boolean).join(' · ');
+}
+
 export function formatLightingTagLabel(tag?: string): string {
   const key = (tag || '').trim().toLowerCase();
   if (!key) return '';
   return LIGHTING_TAG_LABEL_MAP[key] || tag?.trim() || '';
+}
+
+/**
+ * 清洗场景标题，剥离 `· 视角 01/10`、`env:`/`pose:` 前缀及 `ENV-xxx` 工程编码后缀，仅保留纯净中文场景名。
+ */
+export function cleanSceneDisplayTitle(raw?: string): string {
+  let text = (raw || '').trim();
+  if (!text) return '';
+  text = text.replace(/^(?:env|pose)\s*:\s*/i, '');
+  text = text.replace(/\s*[·•\-|]\s*视角\s*V?\d+(?:\s*[/／]\s*\d+)?/gi, '');
+  text = text.replace(/\s+视角\s*V?\d+(?:\s*[/／]\s*\d+)?/gi, '');
+  text = text.replace(/\s*[·•\-|_]?\s*(?:ENV|POSE)-[A-Z0-9_-]+/gi, '');
+  text = text.replace(/\s*[·•\-|_]?\s*\bV\d+\b\s*$/i, '');
+  text = text
+    .replace(/^[\s·•\-|_/／]+|[\s·•\-|_/／]+$/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+  return text;
 }
 
 export const COLOR_BUCKET_LABEL_MAP: Record<string, string> = {
@@ -182,6 +232,9 @@ export const SCENE_TYPE_LABEL_MAP: Record<string, string> = {
   night_trail: '夜跑步道',
   park_steps: '公园台阶',
   running_track: '运动跑道',
+  outdoor: '户外实景',
+  indoor: '室内空间',
+  daily_scene: '日常实景',
 };
 
 export function isGlobalVisualAssetKind(kind?: string): boolean {
@@ -191,7 +244,12 @@ export function isGlobalVisualAssetKind(kind?: string): boolean {
 export function formatColorBucketLabel(bucket?: string): string {
   const key = normalizeColorBucketKey(bucket);
   if (!key) return '';
-  return COLOR_BUCKET_LABEL_MAP[key] || bucket?.trim() || '';
+  if (COLOR_BUCKET_LABEL_MAP[key]) return COLOR_BUCKET_LABEL_MAP[key];
+  if (key.startsWith('dyn_')) {
+    const base = normalizeDynamicColorBucketToBase(key);
+    return COLOR_BUCKET_LABEL_MAP[base] || bucket?.trim() || '';
+  }
+  return bucket?.trim() || '';
 }
 
 export function formatSceneTypeLabel(sceneType?: string): string {
@@ -203,7 +261,7 @@ export function formatSceneTypeLabel(sceneType?: string): string {
 export function sanitizeSlotForAssetKind(kind: string, slot: string): string {
   const k = (kind || '').trim();
   const s = (slot || '').trim() || 'ALL';
-  if (isGlobalVisualAssetKind(k)) return 'ALL';
+  if (isGlobalVisualAssetKind(k) || k === 'color_harmony') return 'ALL';
   if (k === 'env_sheet' && s !== 'ALL' && s !== 'ENV_CLEAN') return 'ALL';
   if (k === 'pose_single' && s === 'ENV_CLEAN') return 'ALL';
   return s;
@@ -457,11 +515,21 @@ export interface NormalizedShotItem {
   shotScale: string;
   shotScaleLabel: string;
   shotLabel: string;
+  cameraPitch: string;
+  cameraPitchLabel: string;
+  zoomFactor: string;
+  focalEquiv: string;
+  compositionRule: string;
+  antiDefectGuards: string[];
   bodyZone: string;
   poseUid: string;
   poseUrl: string;
+  recomposedPoseUrl: string;
   envUid: string;
   envUrl: string;
+  zoomedEnvUrl: string;
+  viewfinderUrl: string;
+  envTitle: string;
   envVariant: string;
   sceneGroupId: string;
   viewIndex: string;
@@ -476,6 +544,68 @@ export interface NormalizedShotItem {
   expressionCue: string;
   refs: string[];
   hasBackPose?: boolean;
+}
+
+function defaultZoomByShotScale(shotScale: string): {
+  zoomFactor: string;
+  focalEquiv: string;
+  compositionRule: string;
+} {
+  const sc = (shotScale || '').trim().toUpperCase();
+  if (sc === 'LOW_ANGLE_SHOE') {
+    return {
+      zoomFactor: '0.7x',
+      focalEquiv: '18mm f/2.8',
+      compositionRule: '贴地微仰三分鞋型',
+    };
+  }
+  if (sc === 'FULL_BODY') {
+    return {
+      zoomFactor: '1x',
+      focalEquiv: '26mm f/4.0',
+      compositionRule: '三分全身 + 30%顶留白',
+    };
+  }
+  if (sc === 'SEATED_FULL') {
+    return {
+      zoomFactor: '1.2x',
+      focalEquiv: '30mm f/2.8',
+      compositionRule: '三分坐姿 + 对角线显腿长',
+    };
+  }
+  if (sc === 'THREE_QUARTER') {
+    return {
+      zoomFactor: '1.5x',
+      focalEquiv: '35mm f/2.2',
+      compositionRule: '三分站位 + 视线侧留白',
+    };
+  }
+  if (sc === 'CHEST_HALF' || sc === 'HEAD_CLOSEUP') {
+    return {
+      zoomFactor: '2x',
+      focalEquiv: '50mm f/2.2',
+      compositionRule: '黄金人像半身 + 柔和虚化',
+    };
+  }
+  if (sc === 'HAND_DETAIL') {
+    return {
+      zoomFactor: '2.5x',
+      focalEquiv: '60mm f/2.0',
+      compositionRule: '手部交互微距斜构图',
+    };
+  }
+  if (sc === 'MACRO_DETAIL' || sc === 'OBJ_MACRO') {
+    return {
+      zoomFactor: '3x',
+      focalEquiv: '75mm f/2.0',
+      compositionRule: '局部质感微距压缩',
+    };
+  }
+  return {
+    zoomFactor: '1.5x',
+    focalEquiv: '35mm f/2.4',
+    compositionRule: '三分法自然呼吸留白',
+  };
 }
 
 function summarizeCameraRule(cam?: Record<string, unknown> | null): string {
@@ -531,6 +661,10 @@ export function extractNormalizedShotsPlan(
     ''
   ).trim();
   const globalEnvUid = (globalEnv?.assetUid || selected?.env_uid || '').trim();
+  const globalEnvTitle =
+    cleanSceneDisplayTitle(globalEnv?.title) ||
+    formatSceneTypeLabel(globalEnv?.scene_type) ||
+    cleanSceneDisplayTitle(globalEnv?.catL3 || globalEnv?.cate3 || '');
   const globalSceneGroupId = (
     globalEnv?.scene_group_id ||
     globalEnv?.sceneGroupId ||
@@ -599,6 +733,13 @@ export function extractNormalizedShotsPlan(
       ).trim();
       const envUrl = (item.env_url || item.envUrl || globalEnvUrl).trim();
       const envUid = (item.env_uid || item.envUid || globalEnvUid).trim();
+      const rawItemEnvTitle = readStringField(
+        item as Record<string, unknown>,
+        'env_title',
+        'envTitle',
+      );
+      const envTitle =
+        cleanSceneDisplayTitle(rawItemEnvTitle) || globalEnvTitle;
       const sceneGroupId = (
         item.scene_group_id ||
         item.sceneGroupId ||
@@ -632,16 +773,54 @@ export function extractNormalizedShotsPlan(
         singlePrompts[String(shotIndex)] ||
         ''
       ).trim();
+      const zoomFallback = defaultZoomByShotScale(shotScale);
+      const zoomFactor = (
+        item.zoom_factor ||
+        item.zoomFactor ||
+        zoomFallback.zoomFactor
+      ).trim();
+      const focalEquiv = (
+        item.focal_equiv ||
+        item.focalEquiv ||
+        zoomFallback.focalEquiv
+      ).trim();
+      const compositionRule = (
+        item.composition_rule ||
+        item.compositionRule ||
+        zoomFallback.compositionRule
+      ).trim();
+      const rawGuards = item.anti_defect_guards ?? item.antiDefectGuards;
+      const antiDefectGuards = Array.isArray(rawGuards)
+        ? rawGuards.map((g) => String(g || '').trim()).filter(Boolean)
+        : [];
       return {
         shotIndex,
         shotScale,
         shotScaleLabel,
         shotLabel,
+        cameraPitch: (item.camera_pitch || item.cameraPitch || '').trim(),
+        cameraPitchLabel: (
+          item.camera_pitch_label ||
+          item.cameraPitchLabel ||
+          ''
+        ).trim(),
+        zoomFactor,
+        focalEquiv,
+        compositionRule,
+        antiDefectGuards,
         bodyZone,
         poseUid: poseUid || matchedPose?.assetUid || matchedPose?.pose_id || '',
         poseUrl,
+        recomposedPoseUrl: (
+          item.recomposed_pose_url ||
+          item.recomposedPoseUrl ||
+          ''
+        ).trim(),
         envUid,
         envUrl,
+        zoomedEnvUrl: (item.zoomed_env_url || item.zoomedEnvUrl || '').trim(),
+        viewfinderUrl: (item.viewfinder_url || item.viewfinderUrl || '').trim(),
+        envTitle,
         envVariant,
         sceneGroupId,
         viewIndex,
@@ -680,6 +859,7 @@ export function extractNormalizedShotsPlan(
     const p = poses[i];
     const shotScale = (p?.shot_scale || p?.shotScale || p?.slot || '').trim();
     const shotScaleLabel = formatShotScaleLabel(shotScale, shotIndex);
+    const zoomFallback = defaultZoomByShotScale(shotScale);
     const bodyZone = (p?.body_zone || p?.bodyZone || fallbackZone).trim();
     const prompt = (
       singlePrompts[`shot_${shotIndex}`] ||
@@ -691,6 +871,12 @@ export function extractNormalizedShotsPlan(
       shotScale,
       shotScaleLabel,
       shotLabel: shotScaleLabel,
+      cameraPitch: '',
+      cameraPitchLabel: '',
+      zoomFactor: zoomFallback.zoomFactor,
+      focalEquiv: zoomFallback.focalEquiv,
+      compositionRule: zoomFallback.compositionRule,
+      antiDefectGuards: [],
       bodyZone,
       poseUid: (p?.assetUid || p?.pose_uid || p?.pose_id || '').trim(),
       poseUrl: (
@@ -699,8 +885,12 @@ export function extractNormalizedShotsPlan(
         selected?.pose_urls?.[i] ||
         ''
       ).trim(),
+      recomposedPoseUrl: '',
       envUid: globalEnvUid,
       envUrl: globalEnvUrl,
+      zoomedEnvUrl: '',
+      viewfinderUrl: '',
+      envTitle: globalEnvTitle,
       envVariant: globalEnvVariant,
       sceneGroupId: globalSceneGroupId,
       viewIndex: globalViewIndex,
@@ -724,6 +914,158 @@ export function extractNormalizedShotsPlan(
     });
   }
   return result;
+}
+
+export interface NormalizedSceneQuadItem {
+  shotIndex: number;
+  label: string;
+  envUid: string;
+  envUrl: string;
+  envTitle: string;
+  viewIndex: string;
+  sceneGroupId: string;
+  zoomFactor?: string;
+  focalEquiv?: string;
+}
+
+/**
+ * 按镜头 1~4 提取一组 4 张纯净场景空镜图：
+ * 优先读取 `shotsPlan[0..3]` 的 `envUrl` 或 `selected_assets.env_group_views` / `env_sheets`，
+ * 不足 4 张时若存在有效 `envUrl` 则按序轮换补齐为 4 项对应 4 个镜头；无场景时返回空数组。
+ */
+export function extractSceneGroupQuad(
+  data?: JdPreviewPromptResponse | null,
+  shotsPlan?: NormalizedShotItem[],
+): NormalizedSceneQuadItem[] {
+  const plan = shotsPlan ?? extractNormalizedShotsPlan(data);
+  const selected = (data?.selected_assets || data?.selectedAssets) as
+    | (JdPromptSelectedAssets & Record<string, unknown>)
+    | undefined;
+  const globalEnv = selected?.env_sheet || null;
+  const globalEnvUrl = (
+    globalEnv?.fileUrl ||
+    globalEnv?.file_url ||
+    selected?.env_url ||
+    ''
+  ).trim();
+  const globalEnvUid = (globalEnv?.assetUid || selected?.env_uid || '').trim();
+  const globalSceneGroupId = (
+    globalEnv?.scene_group_id ||
+    globalEnv?.sceneGroupId ||
+    ''
+  ).trim();
+  const globalViewIndex = formatViewIndexTag(
+    globalEnv?.view_index ?? globalEnv?.viewIndex,
+  );
+  const globalEnvTitle =
+    cleanSceneDisplayTitle(globalEnv?.title) ||
+    formatSceneTypeLabel(globalEnv?.scene_type) ||
+    cleanSceneDisplayTitle(globalEnv?.catL3 || globalEnv?.cate3 || '');
+
+  const rawGroupViews =
+    selected?.env_group_views ??
+    selected?.envGroupViews ??
+    selected?.env_sheets ??
+    selected?.envSheets;
+  const groupViews: JdPromptSelectedEnv[] = Array.isArray(rawGroupViews)
+    ? (rawGroupViews as JdPromptSelectedEnv[])
+    : [];
+
+  type RawSceneEntry = {
+    envUid: string;
+    envUrl: string;
+    envTitle: string;
+    viewIndex: string;
+    sceneGroupId: string;
+  };
+
+  const planEntries: RawSceneEntry[] = plan
+    .slice(0, 4)
+    .filter((s) => Boolean((s.zoomedEnvUrl || s.envUrl)?.trim()))
+    .map((s) => ({
+      envUid: (s.envUid || globalEnvUid).trim(),
+      envUrl: (s.zoomedEnvUrl || s.envUrl).trim(),
+      envTitle: cleanSceneDisplayTitle(s.envTitle) || globalEnvTitle,
+      viewIndex: (s.viewIndex || globalViewIndex).trim(),
+      sceneGroupId: (s.sceneGroupId || globalSceneGroupId).trim(),
+    }));
+
+  const groupEntries: RawSceneEntry[] = groupViews
+    .map((v) => {
+      const url = (v?.fileUrl || v?.file_url || '').trim();
+      if (!url) return null;
+      return {
+        envUid: (v?.assetUid || globalEnvUid).trim(),
+        envUrl: url,
+        envTitle:
+          cleanSceneDisplayTitle(v?.title) ||
+          formatSceneTypeLabel(v?.scene_type) ||
+          cleanSceneDisplayTitle(v?.catL3 || v?.cate3 || '') ||
+          globalEnvTitle,
+        viewIndex:
+          formatViewIndexTag(v?.view_index ?? v?.viewIndex) || globalViewIndex,
+        sceneGroupId: (
+          v?.scene_group_id ||
+          v?.sceneGroupId ||
+          globalSceneGroupId
+        ).trim(),
+      };
+    })
+    .filter((item): item is RawSceneEntry => Boolean(item));
+
+  const envMode = (data?.env_mode || data?.envMode || '').trim().toLowerCase();
+  const distinctPlanUrls = new Set(planEntries.map((e) => e.envUrl)).size;
+  const distinctGroupUrls = new Set(groupEntries.map((e) => e.envUrl)).size;
+
+  let pool: RawSceneEntry[] = [];
+  if (envMode === 'single' && planEntries.length > 0) {
+    pool = planEntries;
+  } else if (
+    distinctPlanUrls > 1 ||
+    (planEntries.length > 0 && groupEntries.length === 0)
+  ) {
+    pool = planEntries;
+  } else if (
+    distinctGroupUrls > 1 ||
+    (planEntries.length === 0 && groupEntries.length > 0)
+  ) {
+    pool = groupEntries;
+  } else if (planEntries.length > 0) {
+    pool = planEntries;
+  } else if (groupEntries.length > 0) {
+    pool = groupEntries;
+  } else if (globalEnvUrl) {
+    pool = [
+      {
+        envUid: globalEnvUid,
+        envUrl: globalEnvUrl,
+        envTitle: globalEnvTitle,
+        viewIndex: globalViewIndex,
+        sceneGroupId: globalSceneGroupId,
+      },
+    ];
+  }
+
+  if (pool.length === 0) {
+    return [];
+  }
+
+  return [0, 1, 2, 3].map((idx) => {
+    const src = pool[idx % pool.length];
+    const shotPlan = plan[idx];
+    const shotIndex = idx + 1;
+    return {
+      shotIndex,
+      label: `${shotIndex}. 视角 ${shotIndex}`,
+      envUid: src.envUid,
+      envUrl: src.envUrl,
+      envTitle: src.envTitle || globalEnvTitle,
+      viewIndex: src.viewIndex || `V${shotIndex}`,
+      sceneGroupId: src.sceneGroupId || globalSceneGroupId,
+      zoomFactor: shotPlan?.zoomFactor || '',
+      focalEquiv: shotPlan?.focalEquiv || '',
+    };
+  });
 }
 
 export function resolveVisualAssetTitleAndCode(item: JdVisualAssetItem): {
@@ -836,6 +1178,83 @@ export function normalizeColorBucketKey(bucket?: string): string {
   const raw = (bucket || '').trim().toLowerCase();
   if (!raw) return '';
   return raw.replace(/^color[-_]?/, '').replace(/-/g, '_');
+}
+
+function normalizeDynamicColorBucketToBase(rawBucketKey: string): string {
+  if (COLOR_BUCKET_LABEL_MAP[rawBucketKey]) return rawBucketKey;
+  if (rawBucketKey.includes('dark_neutral')) return 'dark_tone';
+  if (rawBucketKey.includes('light_neutral')) return 'light_white';
+  if (rawBucketKey.includes('vivid')) return 'vivid_accent';
+  if (
+    ['hue_05_', 'hue_06_', 'hue_07_', 'hue_08_', 'hue_09_'].some((t) =>
+      rawBucketKey.includes(t),
+    )
+  ) {
+    return 'cool_outdoor';
+  }
+  return 'earth_neutral';
+}
+
+/**
+ * 提取穿搭色卡所属的 5 大标准主品色系（优先读取 base_bucket，否则将 dyn_* 簇映射回标准色系）。
+ */
+export function resolveColorBaseBucket(
+  meta: Record<string, unknown> | null,
+  fallbackSlot?: string,
+): string {
+  const ruleObj =
+    meta &&
+    typeof meta.rule === 'object' &&
+    meta.rule !== null &&
+    !Array.isArray(meta.rule)
+      ? (meta.rule as Record<string, unknown>)
+      : null;
+  const direct = normalizeColorBucketKey(
+    readStringField(meta, 'base_bucket', 'baseBucket') ||
+      readStringField(ruleObj, 'base_bucket', 'baseBucket'),
+  );
+  if (direct && COLOR_BUCKET_LABEL_MAP[direct]) {
+    return direct;
+  }
+  const raw = normalizeColorBucketKey(
+    readStringField(meta, 'bucket') ||
+      readStringField(ruleObj, 'bucket') ||
+      fallbackSlot,
+  );
+  if (!raw) return '';
+  if (COLOR_BUCKET_LABEL_MAP[raw]) return raw;
+  if (raw.startsWith('dyn_')) {
+    return normalizeDynamicColorBucketToBase(raw);
+  }
+  return raw;
+}
+
+/**
+ * 提取动态色卡的中文细分色调名称（如“青蓝柔调”、“深炭黑调”）。
+ */
+export function resolveColorFamilyLabel(
+  meta: Record<string, unknown> | null,
+): string {
+  const ruleObj =
+    meta &&
+    typeof meta.rule === 'object' &&
+    meta.rule !== null &&
+    !Array.isArray(meta.rule)
+      ? (meta.rule as Record<string, unknown>)
+      : null;
+  const direct = (
+    readStringField(meta, 'color_family', 'colorFamily') ||
+    readStringField(ruleObj, 'color_family', 'colorFamily')
+  ).trim();
+  if (direct) return direct;
+  const lbl = (
+    readStringField(meta, 'label') || readStringField(ruleObj, 'label')
+  ).trim();
+  if (lbl.includes('·')) {
+    const head = lbl.split('·')[0].trim();
+    if (head && !head.includes('主品')) return head;
+  }
+  return '';
 }
 
 const FOCAL_LENGTH_RE = /\b\d{2,3}mm\b/gi;
@@ -969,7 +1388,8 @@ export function sanitizeVisualAssetFiltersForKind(
   if (
     kindFilter === 'ALL' ||
     kindFilter === 'pose_single' ||
-    kindFilter === 'env_sheet'
+    kindFilter === 'env_sheet' ||
+    kindFilter === 'color_harmony'
   ) {
     const candidateCat = prev.catL3Filter || 'ALL';
     if (candidateCat !== 'ALL') {
@@ -982,7 +1402,11 @@ export function sanitizeVisualAssetFiltersForKind(
             ? stats?.envCategories?.length
               ? stats.envCategories
               : stats?.categories
-            : stats?.categories;
+            : kindFilter === 'color_harmony'
+              ? stats?.colorCategories?.length
+                ? stats.colorCategories
+                : stats?.categories
+              : stats?.categories;
       catL3Filter =
         validCats && validCats.length > 0 && !validCats.includes(candidateCat)
           ? 'ALL'
@@ -994,7 +1418,8 @@ export function sanitizeVisualAssetFiltersForKind(
   if (
     kindFilter === 'ALL' ||
     kindFilter === 'pose_single' ||
-    kindFilter === 'env_sheet'
+    kindFilter === 'env_sheet' ||
+    kindFilter === 'color_harmony'
   ) {
     bodyZoneFilter = prev.bodyZoneFilter || 'ALL';
   } else if (

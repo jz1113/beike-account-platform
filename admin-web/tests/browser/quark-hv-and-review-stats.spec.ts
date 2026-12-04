@@ -134,6 +134,7 @@ test('终审工作台显示今日通过与今日驳回按钮并可查看每日�
               approved: 4,
               rejected: 7,
               total: 11,
+              approveRate: 36.4,
               rejectRate: 63.6,
               rejectShare: 63.6,
               approveShare: 22.2,
@@ -145,6 +146,7 @@ test('终审工作台显示今日通过与今日驳回按钮并可查看每日�
               approved: 14,
               rejected: 4,
               total: 18,
+              approveRate: 77.8,
               rejectRate: 22.2,
               rejectShare: 36.4,
               approveShare: 77.8,
@@ -157,6 +159,7 @@ test('终审工作台显示今日通过与今日驳回按钮并可查看每日�
                 approved: 4,
                 rejected: 7,
                 total: 11,
+                approveRate: 36.4,
                 rejectRate: 63.6,
                 rejectShare: 63.6,
                 approveShare: 22.2,
@@ -168,6 +171,7 @@ test('终审工作台显示今日通过与今日驳回按钮并可查看每日�
                 approved: 14,
                 rejected: 4,
                 total: 18,
+                approveRate: 77.8,
                 rejectRate: 22.2,
                 rejectShare: 36.4,
                 approveShare: 77.8,
@@ -223,6 +227,16 @@ test('终审工作台显示今日通过与今日驳回按钮并可查看每日�
   await expect(modal.getByText('星芒传媒').first()).toBeVisible();
   await expect(modal.getByText('驳回 7 条（占全天 63.6%）')).toBeVisible();
   await expect(modal.getByText('驳回最多', { exact: true })).toBeVisible();
+
+  await modal.getByText('通过机构排行').click();
+  await expect(
+    modal.getByRole('columnheader', { name: '当日通过率' }),
+  ).toBeVisible();
+  await expect(
+    modal.getByRole('columnheader', { name: '占当日通过比' }),
+  ).toHaveCount(0);
+  await expect(modal.getByText('77.8%')).toBeVisible();
+  await expect(modal.getByText('36.4%')).toBeVisible();
 });
 
 test('终审工作台支持管理快捷驳回原因（添加、修改、删除并联动驳回提交）', async ({

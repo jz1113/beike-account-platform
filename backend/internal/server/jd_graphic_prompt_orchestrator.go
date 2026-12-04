@@ -17,6 +17,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -28,32 +29,197 @@ import (
 )
 
 var (
-	legacyPictureTagRe = regexp.MustCompile(`(?i)<Picture\s*(\d+)>`)
-	atPictureRefRe     = regexp.MustCompile(`@图(\d+)`)
+	legacyPictureTagRe    = regexp.MustCompile(`(?i)<Picture\s*(\d+)>`)
+	atPictureRefRe        = regexp.MustCompile(`@图(\d+)`)
+	envTitleSuffixViewRe  = regexp.MustCompile(`(?i)[·•\-—|/]*\s*[（(]?\s*(?:第\s*)?(?:视角|机位)\s*\d+(?:\s*/\s*\d+)?\s*[）)]?\s*$`)
+	envTitleSuffixNthRe   = regexp.MustCompile(`[·•\-—|/]*\s*[（(]?\s*第\s*\d+\s*/\s*\d+\s*视角\s*[）)]?\s*$`)
+	envTitleSuffixVRe     = regexp.MustCompile(`(?i)[·•\-—|/]+\s*V\d+\s*$`)
+	envTitleSuffixRatioRe = regexp.MustCompile(`\s*[（(]\s*(?:第\s*)?\d+\s*/\s*\d+\s*(?:视角)?\s*[）)]\s*$`)
 )
 
+func cleanJdEnvTitle(title string) string {
+	s := strings.TrimSpace(title)
+	if s == "" {
+		return ""
+	}
+	for _, re := range []*regexp.Regexp{envTitleSuffixViewRe, envTitleSuffixNthRe, envTitleSuffixVRe, envTitleSuffixRatioRe} {
+		s = re.ReplaceAllString(s, "")
+	}
+	return strings.Trim(strings.TrimSpace(s), "·•-—|/")
+}
+
+func buildSelectedEnvViewsFromShots(shotsPlan []JdOrchestratorShotPlan, envByUID map[string]model.JdVisualAssetSnapshotEnv) ([]map[string]any, []map[string]any) {
+	if len(shotsPlan) == 0 {
+		return nil, nil
+	}
+	envGroupViews := make([]map[string]any, 0, 4)
+	envList := make([]map[string]any, 0, len(shotsPlan))
+	seenEnv := make(map[string]bool, len(shotsPlan))
+	for _, sp := range shotsPlan {
+		eUID := strings.TrimSpace(sp.EnvUID)
+		if eUID == "" {
+			continue
+		}
+		var item map[string]any
+		if e, ok := envByUID[eUID]; ok {
+			title := firstNonEmptySkillText(cleanJdEnvTitle(sp.EnvTitle), cleanJdEnvTitle(e.Title), strings.TrimSpace(e.Title))
+			item = map[string]any{
+				"assetUid":       e.AssetUID,
+				"asset_uid":      e.AssetUID,
+				"title":          title,
+				"sceneGroupId":   e.SceneGroupID,
+				"scene_group_id": e.SceneGroupID,
+				"viewIndex":      e.ViewIndex,
+				"view_index":     e.ViewIndex,
+				"lightingTag":    e.LightingTag,
+				"lighting_tag":   e.LightingTag,
+				"envVariant":     e.EnvVariant,
+				"env_variant":    e.EnvVariant,
+				"sceneTags":      e.SceneTags,
+				"scene_tags":     e.SceneTags,
+				"fileUrl":        e.FileURL,
+				"file_url":       e.FileURL,
+			}
+		} else {
+			title := cleanJdEnvTitle(sp.EnvTitle)
+			item = map[string]any{
+				"assetUid":       eUID,
+				"asset_uid":      eUID,
+				"title":          title,
+				"sceneGroupId":   sp.SceneGroupID,
+				"scene_group_id": sp.SceneGroupID,
+				"viewIndex":      sp.ViewIndex,
+				"view_index":     sp.ViewIndex,
+				"lightingTag":    sp.LightingTag,
+				"lighting_tag":   sp.LightingTag,
+				"envVariant":     sp.EnvVariant,
+				"env_variant":    sp.EnvVariant,
+				"fileUrl":        sp.EnvURL,
+				"file_url":       sp.EnvURL,
+			}
+		}
+		if len(envGroupViews) < 4 {
+			envGroupViews = append(envGroupViews, item)
+		}
+		if !seenEnv[eUID] {
+			seenEnv[eUID] = true
+			envList = append(envList, item)
+		}
+	}
+	if origLen := len(envGroupViews); origLen > 0 && origLen < 4 {
+		for len(envGroupViews) < 4 {
+			envGroupViews = append(envGroupViews, envGroupViews[len(envGroupViews)%origLen])
+		}
+	}
+	return envGroupViews, envList
+}
+
+func defaultPhotographerZoomByScale(shotScale string) (string, string, string) {
+	switch strings.ToUpper(strings.TrimSpace(shotScale)) {
+	case "LOW_ANGLE_SHOE":
+		return "0.7x", "18mm f/2.8", "贴地微仰三分鞋型"
+	case "FULL_BODY":
+		return "1x", "26mm f/4.0", "左/右三分全身 + 30%顶留白"
+	case "SEATED_FULL":
+		return "1.2x", "30mm f/2.8", "三分坐姿 + 对角线显腿长"
+	case "THREE_QUARTER":
+		return "1.5x", "35mm f/2.2", "三分站位 + 视线侧留白"
+	case "CHEST_HALF", "HEAD_CLOSEUP":
+		return "2x", "50mm f/2.2", "黄金人像半身 + 柔和虚化"
+	case "HAND_DETAIL":
+		return "2.5x", "60mm f/2.0", "手部交互微距斜构图"
+	case "MACRO_DETAIL", "OBJ_MACRO":
+		return "3x", "75mm f/2.0", "局部质感微距压缩"
+	default:
+		return "1.5x", "35mm f/2.4", "三分法自然呼吸留白"
+	}
+}
+
+func resolveComposedPreviewFileURL(localPath, visualAssetsRoot string) string {
+	cleanPath := filepath.Clean(strings.TrimSpace(localPath))
+	if cleanPath == "" || cleanPath == "." {
+		return ""
+	}
+	st, err := os.Stat(cleanPath)
+	if err != nil || st.IsDir() {
+		return ""
+	}
+	previewRoot := filepath.Clean(filepath.Join(visualAssetsRoot, "composed_preview"))
+	rel, err := filepath.Rel(previewRoot, cleanPath)
+	if err != nil || rel == "" || strings.HasPrefix(rel, "..") {
+		return ""
+	}
+	slashRel := filepath.ToSlash(rel)
+	segs := strings.Split(slashRel, "/")
+	if len(segs) == 1 {
+		return buildVisualAssetFileURL("composed_preview", segs[0])
+	}
+	if len(segs) == 2 {
+		return buildVisualAssetGroupFileURL("composed_preview", segs[0], segs[1])
+	}
+	return ""
+}
+
+func populateJdShotComposedPreviewURLs(shotsPlan []JdOrchestratorShotPlan, visualAssetsRoot string) {
+	for i := range shotsPlan {
+		sp := &shotsPlan[i]
+		if strings.TrimSpace(sp.ZoomFactor) == "" {
+			zf, feq, comp := defaultPhotographerZoomByScale(sp.ShotScale)
+			sp.ZoomFactor = zf
+			if strings.TrimSpace(sp.FocalEquiv) == "" {
+				sp.FocalEquiv = feq
+			}
+			if strings.TrimSpace(sp.CompositionRule) == "" {
+				sp.CompositionRule = comp
+			}
+		}
+		if sp.RecomposedPoseURL == "" && sp.RecomposedPosePath != "" {
+			sp.RecomposedPoseURL = resolveComposedPreviewFileURL(sp.RecomposedPosePath, visualAssetsRoot)
+		}
+		if sp.ZoomedEnvURL == "" && sp.ZoomedEnvPath != "" {
+			sp.ZoomedEnvURL = resolveComposedPreviewFileURL(sp.ZoomedEnvPath, visualAssetsRoot)
+		}
+		if sp.ViewfinderURL == "" && sp.ViewfinderPath != "" {
+			sp.ViewfinderURL = resolveComposedPreviewFileURL(sp.ViewfinderPath, visualAssetsRoot)
+		}
+	}
+}
+
 type JdOrchestratorShotPlan struct {
-	ShotIndex         int            `json:"shot_index"`
-	ShotScale         string         `json:"shot_scale"`
-	ShotLabel         string         `json:"shot_label"`
-	BodyZone          string         `json:"body_zone,omitempty"`
-	PoseUID           string         `json:"pose_uid,omitempty"`
-	PosePath          string         `json:"pose_path,omitempty"`
-	PoseURL           string         `json:"pose_url,omitempty"`
-	EnvUID            string         `json:"env_uid,omitempty"`
-	EnvPath           string         `json:"env_path,omitempty"`
-	EnvURL            string         `json:"env_url,omitempty"`
-	SceneGroupID      string         `json:"scene_group_id,omitempty"`
-	ViewIndex         int            `json:"view_index,omitempty"`
-	LightingTag       string         `json:"lighting_tag,omitempty"`
-	EnvVariant        string         `json:"env_variant,omitempty"`
-	CameraRule        map[string]any `json:"camera_rule,omitempty"`
-	LightingRule      map[string]any `json:"lighting_rule,omitempty"`
-	HeadAndGaze       string         `json:"head_and_gaze,omitempty"`
-	ActionAndHands    string         `json:"action_and_hands,omitempty"`
-	IncludePersonaRef bool           `json:"include_persona_ref"`
-	RefRoles          []string       `json:"ref_roles,omitempty"`
-	Prompt            string         `json:"prompt"`
+	ShotIndex          int            `json:"shot_index"`
+	ShotScale          string         `json:"shot_scale"`
+	ShotLabel          string         `json:"shot_label"`
+	CameraPitch        string         `json:"camera_pitch,omitempty"`
+	CameraPitchLabel   string         `json:"camera_pitch_label,omitempty"`
+	ZoomFactor         string         `json:"zoom_factor,omitempty"`
+	FocalEquiv         string         `json:"focal_equiv,omitempty"`
+	CompositionRule    string         `json:"composition_rule,omitempty"`
+	AntiDefectGuards   []string       `json:"anti_defect_guards,omitempty"`
+	BodyZone           string         `json:"body_zone,omitempty"`
+	PoseUID            string         `json:"pose_uid,omitempty"`
+	PosePath           string         `json:"pose_path,omitempty"`
+	PoseURL            string         `json:"pose_url,omitempty"`
+	RecomposedPosePath string         `json:"recomposed_pose_path,omitempty"`
+	RecomposedPoseURL  string         `json:"recomposed_pose_url,omitempty"`
+	EnvUID             string         `json:"env_uid,omitempty"`
+	EnvPath            string         `json:"env_path,omitempty"`
+	EnvURL             string         `json:"env_url,omitempty"`
+	ZoomedEnvPath      string         `json:"zoomed_env_path,omitempty"`
+	ZoomedEnvURL       string         `json:"zoomed_env_url,omitempty"`
+	ViewfinderPath     string         `json:"viewfinder_path,omitempty"`
+	ViewfinderURL      string         `json:"viewfinder_url,omitempty"`
+	EnvTitle           string         `json:"env_title,omitempty"`
+	SceneGroupID       string         `json:"scene_group_id,omitempty"`
+	ViewIndex          int            `json:"view_index,omitempty"`
+	LightingTag        string         `json:"lighting_tag,omitempty"`
+	EnvVariant         string         `json:"env_variant,omitempty"`
+	CameraRule         map[string]any `json:"camera_rule,omitempty"`
+	LightingRule       map[string]any `json:"lighting_rule,omitempty"`
+	HeadAndGaze        string         `json:"head_and_gaze,omitempty"`
+	ActionAndHands     string         `json:"action_and_hands,omitempty"`
+	IncludePersonaRef  bool           `json:"include_persona_ref"`
+	RefRoles           []string       `json:"ref_roles,omitempty"`
+	Prompt             string         `json:"prompt"`
 }
 
 type jdOrchestratorResult struct {
@@ -92,6 +258,7 @@ type jdOrchestratorResult struct {
 	EnvSheetPath       string
 	PoseCount          int
 	RefsCount          int
+	SnapshotUpdatedAt  int64
 }
 
 type rawPromptOrchestratorStdout struct {
@@ -343,6 +510,10 @@ func enrichSelectedAssetsFromSnapshot(
 			item["ageGroup"] = p.AgeGroup
 			item["age_group"] = p.AgeGroup
 			item["hasBackPose"] = p.HasBackPose
+			item["headDirection"] = p.HeadDirection
+			item["head_direction"] = p.HeadDirection
+			item["sceneTags"] = p.SceneTags
+			item["scene_tags"] = p.SceneTags
 			item["expressionCue"] = p.ExpressionCue
 			item["microActionCue"] = p.MicroActionCue
 			item["promptText"] = p.ActionPromptCN
@@ -373,6 +544,8 @@ func enrichSelectedAssetsFromSnapshot(
 				"lighting_tag":   e.LightingTag,
 				"envVariant":     e.EnvVariant,
 				"env_variant":    e.EnvVariant,
+				"sceneTags":      e.SceneTags,
+				"scene_tags":     e.SceneTags,
 				"bodyZone":       e.BodyZone,
 				"suitable_zones": e.SuitableZones,
 				"scene_type":     e.SceneType,
@@ -428,16 +601,28 @@ func enrichSelectedAssetsFromSnapshot(
 		sel["lighting_rule"] = matchedLight
 	}
 	if len(colorRule) > 0 {
-		colorCard := make(map[string]any, len(colorRule)+4)
-		if snap != nil {
-			rawSnapRule, ok := snap.ColorHarmonyMatrix[colorBucket].(map[string]any)
-			if !ok {
-				altKey := "COLOR-" + strings.ToUpper(strings.ReplaceAll(colorBucket, "_", "-"))
-				rawSnapRule, ok = snap.ColorHarmonyMatrix[altKey].(map[string]any)
+		colorCard := make(map[string]any, len(colorRule)+6)
+		if snap != nil && len(snap.ColorHarmonyMatrix) > 0 {
+			lookupKeys := []string{
+				jsonStringField(colorRule, "bucket"),
+				strings.TrimPrefix(jsonStringField(colorRule, "asset_uid"), "color:"),
+				jsonStringField(colorRule, "id"),
+				jsonStringField(colorRule, "base_bucket"),
+				colorBucket,
 			}
-			if ok {
-				for k, v := range rawSnapRule {
-					colorCard[k] = v
+			if colorBucket != "" {
+				lookupKeys = append(lookupKeys, "COLOR-"+strings.ToUpper(strings.ReplaceAll(colorBucket, "_", "-")))
+			}
+			for _, lk := range lookupKeys {
+				lk = strings.TrimSpace(lk)
+				if lk == "" {
+					continue
+				}
+				if rawSnapRule, ok := snap.ColorHarmonyMatrix[lk].(map[string]any); ok {
+					for k, v := range rawSnapRule {
+						colorCard[k] = v
+					}
+					break
 				}
 			}
 		}
@@ -446,15 +631,22 @@ func enrichSelectedAssetsFromSnapshot(
 				colorCard[k] = v
 			}
 		}
-		if colorBucket != "" {
-			if jsonStringField(colorCard, "asset_uid") == "" {
-				if cid := jsonStringField(colorCard, "id"); cid != "" {
-					colorCard["asset_uid"] = "color:" + cid
-				} else {
-					colorCard["asset_uid"] = "color:" + colorBucket
-				}
+		if jsonStringField(colorCard, "asset_uid") == "" {
+			if cid := jsonStringField(colorCard, "id"); cid != "" {
+				colorCard["asset_uid"] = "color:" + cid
+			} else if bk := jsonStringField(colorCard, "bucket"); bk != "" {
+				colorCard["asset_uid"] = "color:" + bk
+			} else if colorBucket != "" {
+				colorCard["asset_uid"] = "color:" + colorBucket
 			}
-			colorCard["bucket"] = colorBucket
+		}
+		if colorBucket != "" {
+			if jsonStringField(colorCard, "base_bucket") == "" {
+				colorCard["base_bucket"] = colorBucket
+			}
+			if jsonStringField(colorCard, "bucket") == "" {
+				colorCard["bucket"] = colorBucket
+			}
 		}
 		sel["color_card"] = normalizeCardFileURLs(colorCard)
 	}
@@ -549,10 +741,14 @@ func compileJdSingleShotFallbackPrompts(sku model.JdSkuPoolItem, mv model.JdSkuM
 		)
 		key := fmt.Sprintf("shot_%d", i+1)
 		prompts[key] = pTxt
+		zf, feq, comp := defaultPhotographerZoomByScale(sp.scale)
 		plans = append(plans, JdOrchestratorShotPlan{
 			ShotIndex:         i + 1,
 			ShotScale:         sp.scale,
 			ShotLabel:         sp.label,
+			ZoomFactor:        zf,
+			FocalEquiv:        feq,
+			CompositionRule:   comp,
 			BodyZone:          bodyZone,
 			IncludePersonaRef: sp.incP && bodyZone != "object",
 			RefRoles:          []string{"multiview"},
@@ -772,7 +968,13 @@ func (s *Server) orchestrateJdPostWithSkill(
 	}
 
 	snap, snapPath := s.loadOrRefreshVisualAssetsSnapshot()
+	var snapUpdatedAt int64
+	if snap != nil {
+		snapUpdatedAt = snap.UpdatedAt
+	}
 	mvLocalPath := s.resolveJdSkuMultiviewLocalPath(sku.ID, mv.URL)
+	composeSubDir := fmt.Sprintf("sku_%d_slot_%d", sku.ID, slotIndex)
+	composeOutDir := filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview", composeSubDir)
 	payload := map[string]any{
 		"sku_id":            sku.SkuID,
 		"sku_name":          sku.SkuName,
@@ -790,7 +992,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 		"env_mode":          effEnvMode,
 		"use_visual_assets": useVisualAssets,
 		"assets_index_path": snapPath,
-		"compose_out_dir":   "",
+		"compose_out_dir":   composeOutDir,
 		"extra_skill_rules": extraRules,
 	}
 
@@ -811,22 +1013,23 @@ func (s *Server) orchestrateJdPostWithSkill(
 				PrimaryHex:  primaryHex,
 				ColorBucket: colorBucket,
 			},
-			Version:          firstNonEmptySkillText(strings.TrimSpace(out.Version), "3.2.0"),
-			Mode:             runMode,
-			EnvMode:          firstNonEmptySkillText(strings.TrimSpace(out.EnvMode), effEnvMode),
-			BodyZone:         firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
-			TargetAgeGroup:   strings.TrimSpace(out.TargetAgeGroup),
-			UsedOrchestrator: true,
-			Skipped:          true,
-			SkipReason:       firstNonEmptySkillText(strings.TrimSpace(out.SkipReason), "当前视觉资产库暂无匹配场景或资产，已跳过生图"),
-			GarmentProfile:   out.GarmentProfile,
-			SkillID:          sid,
-			SkillName:        sname,
-			ProductMode:      out.ProductMode,
-			MultiviewMeta:    mvMeta,
-			SinglePrompts:    map[string]string{},
-			ShotsPlan:        []JdOrchestratorShotPlan{},
-			SelectedAssets:   map[string]any{},
+			Version:           firstNonEmptySkillText(strings.TrimSpace(out.Version), "3.2.0"),
+			Mode:              runMode,
+			EnvMode:           firstNonEmptySkillText(strings.TrimSpace(out.EnvMode), effEnvMode),
+			BodyZone:          firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
+			TargetAgeGroup:    strings.TrimSpace(out.TargetAgeGroup),
+			UsedOrchestrator:  true,
+			Skipped:           true,
+			SkipReason:        firstNonEmptySkillText(strings.TrimSpace(out.SkipReason), "当前视觉资产库暂无匹配场景或资产，已跳过生图"),
+			GarmentProfile:    out.GarmentProfile,
+			SkillID:           sid,
+			SkillName:         sname,
+			ProductMode:       out.ProductMode,
+			MultiviewMeta:     mvMeta,
+			SinglePrompts:     map[string]string{},
+			ShotsPlan:         []JdOrchestratorShotPlan{},
+			SelectedAssets:    map[string]any{},
+			SnapshotUpdatedAt: snapUpdatedAt,
 		}
 	}
 
@@ -921,7 +1124,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 					sp.PoseURL = p.FileURL
 				}
 			}
-			if sp.PosePath == "" && idx < len(out.PosePaths) {
+			if sp.PosePath == "" && strings.TrimSpace(sp.PoseUID) != "" && idx < len(out.PosePaths) {
 				sp.PosePath = out.PosePaths[idx]
 			}
 			if sp.EnvUID == "" {
@@ -933,6 +1136,9 @@ func (s *Server) orchestrateJdPostWithSkill(
 				}
 				if sp.EnvURL == "" {
 					sp.EnvURL = e.FileURL
+				}
+				if strings.TrimSpace(sp.EnvTitle) == "" {
+					sp.EnvTitle = cleanJdEnvTitle(e.Title)
 				}
 				if sp.SceneGroupID == "" {
 					sp.SceneGroupID = e.SceneGroupID
@@ -946,6 +1152,9 @@ func (s *Server) orchestrateJdPostWithSkill(
 				if sp.EnvVariant == "" {
 					sp.EnvVariant = e.EnvVariant
 				}
+			}
+			if strings.TrimSpace(sp.EnvTitle) != "" {
+				sp.EnvTitle = cleanJdEnvTitle(sp.EnvTitle)
 			}
 			if sp.EnvPath == "" {
 				sp.EnvPath = strings.TrimSpace(out.EnvSheetPath)
@@ -1044,44 +1253,9 @@ func (s *Server) orchestrateJdPostWithSkill(
 	hasPersonaRef := useVisualAssets && personaImgPath != "" && out.ProductMode != "object"
 
 	if len(shotsPlan) > 0 {
-		seenEnv := make(map[string]bool)
-		envList := make([]map[string]any, 0, len(shotsPlan))
-		for _, sp := range shotsPlan {
-			eUID := strings.TrimSpace(sp.EnvUID)
-			if eUID == "" || seenEnv[eUID] {
-				continue
-			}
-			seenEnv[eUID] = true
-			if e, ok := envByUID[eUID]; ok {
-				envList = append(envList, map[string]any{
-					"assetUid":       e.AssetUID,
-					"title":          e.Title,
-					"sceneGroupId":   e.SceneGroupID,
-					"scene_group_id": e.SceneGroupID,
-					"viewIndex":      e.ViewIndex,
-					"view_index":     e.ViewIndex,
-					"lightingTag":    e.LightingTag,
-					"lighting_tag":   e.LightingTag,
-					"envVariant":     e.EnvVariant,
-					"env_variant":    e.EnvVariant,
-					"fileUrl":        e.FileURL,
-					"file_url":       e.FileURL,
-				})
-			} else {
-				envList = append(envList, map[string]any{
-					"assetUid":       eUID,
-					"sceneGroupId":   sp.SceneGroupID,
-					"scene_group_id": sp.SceneGroupID,
-					"viewIndex":      sp.ViewIndex,
-					"view_index":     sp.ViewIndex,
-					"lightingTag":    sp.LightingTag,
-					"lighting_tag":   sp.LightingTag,
-					"envVariant":     sp.EnvVariant,
-					"env_variant":    sp.EnvVariant,
-					"fileUrl":        sp.EnvURL,
-					"file_url":       sp.EnvURL,
-				})
-			}
+		envGroupViews, envList := buildSelectedEnvViewsFromShots(shotsPlan, envByUID)
+		if len(envGroupViews) > 0 {
+			enrichedSel["env_group_views"] = envGroupViews
 		}
 		if len(envList) > 0 {
 			enrichedSel["env_sheets"] = envList
@@ -1097,7 +1271,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 					roles = append(roles, "persona")
 				}
 				posePath := strings.TrimSpace(shotsPlan[idx].PosePath)
-				if posePath == "" && idx < len(out.PosePaths) {
+				if posePath == "" && strings.TrimSpace(shotsPlan[idx].PoseUID) != "" && idx < len(out.PosePaths) {
 					posePath = strings.TrimSpace(out.PosePaths[idx])
 				}
 				if posePath != "" {
@@ -1112,9 +1286,14 @@ func (s *Server) orchestrateJdPostWithSkill(
 			// 统一将残留旧占位符归一化为 @图N 并裁剪越界引用
 			shotsPlan[idx].Prompt = sanitizeAndAlignShotPromptRefs(shotsPlan[idx].Prompt, roles)
 			singlePrompts[fmt.Sprintf("shot_%d", shotsPlan[idx].ShotIndex)] = shotsPlan[idx].Prompt
+			anchorKey := fmt.Sprintf("shot_%d_shot1_anchor", shotsPlan[idx].ShotIndex)
+			if anchorPrompt := strings.TrimSpace(singlePrompts[anchorKey]); anchorPrompt != "" {
+				singlePrompts[anchorKey] = sanitizeAndAlignShotPromptRefs(anchorPrompt, roles)
+			}
 		}
 	}
 	recomputeShotRefRoles()
+	populateJdShotComposedPreviewURLs(shotsPlan, s.store.JdVisualAssetsDir())
 
 	var (
 		vlmSkipped     bool
@@ -1139,7 +1318,131 @@ func (s *Server) orchestrateJdPostWithSkill(
 				vlmSkipped = true
 				vlmSkipReason = stage2.SkipReason
 			} else {
+				// 使用 Stage-2 提取的视觉真值与空镜/去坐姿裁定，在本地重新跑一次确定性 v3.5.1 编排，
+				// 确保完整注入实图事实同时 100% 锁定 @图1..@图N 顺序、骨骼优先级与六段式高质量结构，不被 VLM 劣化覆写。
+				if prodFacts != "" || envFacts != "" || stage2.SelectedEnvUID != "" || stage2.ReplaceSeatedPoses {
+					rePayload := make(map[string]any, len(payload)+4)
+					for pk, pv := range payload {
+						rePayload[pk] = pv
+					}
+					if prodFacts != "" {
+						rePayload["product_visual_facts"] = prodFacts
+					}
+					if envFacts != "" {
+						rePayload["env_visual_facts"] = envFacts
+					}
+					if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
+						rePayload["override_env_uid"] = strings.TrimSpace(shotsPlan[0].EnvUID)
+					} else if stage2.SelectedEnvUID != "" {
+						rePayload["override_env_uid"] = stage2.SelectedEnvUID
+					}
+					if stage2.ReplaceSeatedPoses {
+						rePayload["disallow_seated"] = true
+					}
+					if reOut, reErr := runJdPromptOrchestratorScript(ctx, scriptPath, rePayload); reErr == nil && reOut != nil && !reOut.Skipped && len(reOut.ShotsPlan) > 0 {
+						out.PosePaths = reOut.PosePaths
+						out.EnvSheetPath = reOut.EnvSheetPath
+						if len(reOut.SinglePrompts) > 0 {
+							for rk, rv := range reOut.SinglePrompts {
+								singlePrompts[rk] = rv
+							}
+						}
+						for i := range shotsPlan {
+							if i < len(reOut.ShotsPlan) {
+								rsp := reOut.ShotsPlan[i]
+								savedGaze := shotsPlan[i].HeadAndGaze
+								savedAct := shotsPlan[i].ActionAndHands
+								if rsp.ShotIndex <= 0 {
+									rsp.ShotIndex = i + 1
+								}
+								if rsp.BodyZone == "" {
+									rsp.BodyZone = bodyZone
+								}
+								if p, ok := poseByUID[rsp.PoseUID]; ok {
+									if rsp.PosePath == "" {
+										rsp.PosePath = p.FilePath
+									}
+									if rsp.PoseURL == "" {
+										rsp.PoseURL = p.FileURL
+									}
+								}
+								if e, ok := envByUID[strings.TrimSpace(rsp.EnvUID)]; ok {
+									if rsp.EnvPath == "" {
+										rsp.EnvPath = e.FilePath
+									}
+									if rsp.EnvURL == "" {
+										rsp.EnvURL = e.FileURL
+									}
+									if strings.TrimSpace(rsp.EnvTitle) == "" {
+										rsp.EnvTitle = cleanJdEnvTitle(e.Title)
+									}
+								}
+								if len(rsp.CameraRule) == 0 && len(camPayload) > 0 {
+									rsp.CameraRule = camPayload
+								}
+								if len(rsp.LightingRule) == 0 && len(lightingPayload) > 0 {
+									rsp.LightingRule = lightingPayload
+								}
+								// 若测试或下游覆写了特定 HeadAndGaze（如不含默认前缀且有真实变更），保留其细化标签
+								if stage2.HasShotGazeOverrides && savedGaze != "" {
+									rsp.HeadAndGaze = savedGaze
+								}
+								if stage2.HasShotActionOverrides && savedAct != "" {
+									rsp.ActionAndHands = savedAct
+								}
+								shotsPlan[i] = rsp
+							}
+						}
+						envGroupViews, envList := buildSelectedEnvViewsFromShots(shotsPlan, envByUID)
+						if len(envGroupViews) > 0 {
+							enrichedSel["env_group_views"] = envGroupViews
+						}
+						if len(envList) > 0 {
+							enrichedSel["env_sheets"] = envList
+						}
+						if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
+							enrichedSel["env_uid"] = shotsPlan[0].EnvUID
+							enrichedSel["env_url"] = shotsPlan[0].EnvURL
+						}
+						rePoseUIDs := make([]string, 0, len(shotsPlan))
+						rePoseURLs := make([]string, 0, len(shotsPlan))
+						rePosesList := make([]map[string]any, 0, len(shotsPlan))
+						for _, spItem := range shotsPlan {
+							if strings.TrimSpace(spItem.PoseUID) == "" {
+								continue
+							}
+							rePoseUIDs = append(rePoseUIDs, spItem.PoseUID)
+							rePoseURLs = append(rePoseURLs, spItem.PoseURL)
+							if p, ok := poseByUID[spItem.PoseUID]; ok {
+								rePosesList = append(rePosesList, map[string]any{
+									"assetUid":         p.AssetUID,
+									"title":            p.Title,
+									"slot":             p.Slot,
+									"bodyZone":         p.BodyZone,
+									"body_zone":        p.BodyZone,
+									"shotScale":        p.ShotScale,
+									"shot_scale":       p.ShotScale,
+									"gender":           p.Gender,
+									"ageGroup":         p.AgeGroup,
+									"age_group":        p.AgeGroup,
+									"hasBackPose":      p.HasBackPose,
+									"headDirection":    p.HeadDirection,
+									"head_direction":   p.HeadDirection,
+									"sceneTags":        p.SceneTags,
+									"scene_tags":       p.SceneTags,
+									"action_prompt_cn": p.ActionPromptCN,
+									"fileUrl":          p.FileURL,
+									"file_url":         p.FileURL,
+								})
+							}
+						}
+						enrichedSel["pose_uids"] = rePoseUIDs
+						enrichedSel["pose_urls"] = rePoseURLs
+						enrichedSel["poses"] = rePosesList
+					}
+				}
 				recomputeShotRefRoles()
+				populateJdShotComposedPreviewURLs(shotsPlan, s.store.JdVisualAssetsDir())
 			}
 		}
 	}
@@ -1307,6 +1610,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 		EnvSheetPath:       out.EnvSheetPath,
 		PoseCount:          len(out.PosePaths),
 		RefsCount:          refsCount,
+		SnapshotUpdatedAt:  snapUpdatedAt,
 	}
 }
 
@@ -1416,6 +1720,8 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 		"multiview_meta":       res.MultiviewMeta,
 		"pose_count":           res.PoseCount,
 		"refs_count":           res.RefsCount,
+		"snapshotUpdatedAt":    res.SnapshotUpdatedAt,
+		"snapshot_updated_at":  res.SnapshotUpdatedAt,
 	}
 }
 
@@ -1466,12 +1772,16 @@ type vlmOrchestrateCacheFile struct {
 }
 
 type vlmStage2Summary struct {
-	Skipped            bool
-	SkipReason         string
-	MultimodalUsed     bool
-	PromptGenModel     string
-	ProductVisualFacts string
-	EnvVisualFacts     string
+	Skipped                bool
+	SkipReason             string
+	MultimodalUsed         bool
+	PromptGenModel         string
+	ProductVisualFacts     string
+	EnvVisualFacts         string
+	SelectedEnvUID         string
+	ReplaceSeatedPoses     bool
+	HasShotGazeOverrides   bool
+	HasShotActionOverrides bool
 }
 
 func sanitizeAndAlignShotPromptRefs(prompt string, refRoles []string) string {
@@ -1491,14 +1801,36 @@ func sanitizeAndAlignShotPromptRefs(prompt string, refRoles []string) string {
 		}
 		return fmt.Sprintf("@图%d", n)
 	})
-	if out != "" && !strings.Contains(out, "@图1") {
-		out = "@图1 锁定主品唯一外观，" + out
+	if out != "" {
+		missingHints := make([]string, 0, maxRefs)
+		for idx, role := range refRoles {
+			tag := fmt.Sprintf("@图%d", idx+1)
+			if strings.Contains(out, tag) {
+				continue
+			}
+			switch role {
+			case "multiview":
+				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）锁定主品唯一外观", idx+1, tag))
+			case "persona":
+				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）抽取同一东亚素人五官发丝与体态真值", idx+1, tag))
+			case "pose":
+				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）1:1严格复刻动作骨骼姿态", idx+1, tag))
+			case "env":
+				missingHints = append(missingHints, fmt.Sprintf("第%d张参考图（%s）1:1保留真实实景空镜地貌与天光色温", idx+1, tag))
+			}
+		}
+		if len(missingHints) > 0 {
+			out = strings.Join(missingHints, "；") + "。\n" + out
+		}
 	}
 	return strings.TrimSpace(out)
 }
 
 func parseVlmOrchestrateResp(raw string) (*vlmOrchestrateReintegrationResp, error) {
 	txt := strings.TrimSpace(raw)
+	if idx := strings.LastIndex(txt, "</think>"); idx >= 0 {
+		txt = strings.TrimSpace(txt[idx+len("</think>"):])
+	}
 	if txt == "" {
 		return nil, errors.New("empty vlm orchestrator response")
 	}
@@ -1521,9 +1853,6 @@ func parseVlmOrchestrateResp(raw string) (*vlmOrchestrateReintegrationResp, erro
 		return nil, fmt.Errorf("unexpected vlm decision: %q", resp.Decision)
 	}
 	resp.Decision = dec
-	if dec == "OK" && len(resp.Shots) == 0 {
-		return nil, errors.New("vlm decision OK without shots")
-	}
 	return &resp, nil
 }
 
@@ -1579,13 +1908,17 @@ func (s *Server) runStage2VlmPromptReintegration(
 		poseCnt = len(snap.Poses)
 		envCnt = len(snap.EnvSheets)
 	}
-	keySeed := fmt.Sprintf("v32|%s|%d|%s|%s|%s|%d|%d|%d", sku.SkuID, slotIndex, out.Mode, effEnvMode, mvHash, snapUpdated, poseCnt, envCnt)
+	hasPersonaFlag := 0
+	if strings.TrimSpace(personaImgPath) != "" {
+		hasPersonaFlag = 1
+	}
+	keySeed := fmt.Sprintf("v38|%s|%d|%s|%s|%s|%d|%d|%d|%d", sku.SkuID, slotIndex, out.Mode, effEnvMode, mvHash, snapUpdated, poseCnt, envCnt, hasPersonaFlag)
 	keySum := sha1.Sum([]byte(keySeed))
 	cacheKey := hex.EncodeToString(keySum[:8])
 
 	cachePath := ""
 	if sku.ID > 0 && strings.TrimSpace(s.store.DataDir()) != "" {
-		cachePath = filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10), "orchestrate_v32_cache_"+cacheKey+".json")
+		cachePath = filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10), "orchestrate_v38_cache_"+cacheKey+".json")
 		if rawCache, rErr := os.ReadFile(cachePath); rErr == nil && len(rawCache) > 0 {
 			var cached vlmOrchestrateCacheFile
 			if json.Unmarshal(rawCache, &cached) == nil && (cached.Response.Decision == "OK" || cached.Response.Decision == "SKIP") {
@@ -1594,105 +1927,93 @@ func (s *Server) runStage2VlmPromptReintegration(
 		}
 	}
 
-	// 收集实图列表（先等比压缩为紧凑 JPEG 再转 DataURI，避免 20MB+ 4K PNG 导致多模态网关超时）：
-	// [<16:9多视图>, <人设图(若有)>, <主空镜图>, <代表性线稿>]
-	refURIs := make([]string, 0, 7)
-	refLabels := make([]string, 0, 7)
+	// 仅上传 2~3 张核心参考真值做看图事实提取与准入审核（使用字母样本标签 [样本A/B/C]，严禁编号以免混淆 @图1..@图4）
+	refURIs := make([]string, 0, 3)
+	refLabels := make([]string, 0, 3)
+	sampleLetters := []string{"样本A", "样本B", "样本C"}
 	seenPaths := make(map[string]bool)
 	appendLocalImg := func(localPath, label string, maxSide int) {
 		lp := strings.TrimSpace(localPath)
-		if lp == "" || seenPaths[lp] {
+		if lp == "" || seenPaths[lp] || len(refURIs) >= len(sampleLetters) {
 			return
 		}
 		if uri, uErr := fileToCompactVisionDataURI(lp, maxSide); uErr == nil && uri != "" {
 			seenPaths[lp] = true
+			refLabels = append(refLabels, fmt.Sprintf("[%s:%s]", sampleLetters[len(refURIs)], label))
 			refURIs = append(refURIs, uri)
-			refLabels = append(refLabels, fmt.Sprintf("检查图%d(%s)", len(refURIs), label))
 		}
 	}
 	if mvLocalPath != "" {
 		appendLocalImg(mvLocalPath, "16:9商品多视图", 1280)
 	} else if strings.HasPrefix(mvRef, "data:image/") {
 		compactMV := compactDataURIForVision(mvRef, 1280)
+		refLabels = append(refLabels, fmt.Sprintf("[%s:16:9商品多视图]", sampleLetters[len(refURIs)]))
 		refURIs = append(refURIs, compactMV)
-		refLabels = append(refLabels, fmt.Sprintf("检查图%d(16:9商品多视图)", len(refURIs)))
 	}
 	if out.ProductMode != "object" && personaImgPath != "" {
-		appendLocalImg(personaImgPath, "人设模特实图", 768)
+		appendLocalImg(personaImgPath, "16:9人物三视图设定板", 768)
 	}
 	mainEnvPath := strings.TrimSpace((*shotsPlan)[0].EnvPath)
 	if mainEnvPath == "" {
 		mainEnvPath = strings.TrimSpace(out.EnvSheetPath)
 	}
 	if mainEnvPath != "" {
-		appendLocalImg(mainEnvPath, "当前所选主空镜实图", 768)
-	}
-	for _, sp := range *shotsPlan {
-		if len(refURIs) >= 7 {
-			break
-		}
-		if strings.TrimSpace(sp.PosePath) != "" {
-			appendLocalImg(sp.PosePath, fmt.Sprintf("第%d镜动作/构图线稿(%s)", sp.ShotIndex, sp.ShotScale), 768)
-		}
+		appendLocalImg(mainEnvPath, "当前所选主实景空镜", 768)
 	}
 
 	candEnvsBytes, _ := json.Marshal(out.CandidateEnvs)
-	candPosesBytes, _ := json.Marshal(out.CandidatePoses)
 	garmentBytes, _ := json.Marshal(out.GarmentProfile)
-	draftShots := make([]map[string]any, 0, len(*shotsPlan))
+	hasSeatedDraft := false
 	for _, sp := range *shotsPlan {
-		draftShots = append(draftShots, map[string]any{
-			"shot_index": sp.ShotIndex,
-			"shot_scale": sp.ShotScale,
-			"shot_label": sp.ShotLabel,
-			"pose_uid":   sp.PoseUID,
-			"env_uid":    sp.EnvUID,
-			"ref_roles":  sp.RefRoles,
-			"prompt":     sp.Prompt,
-		})
-	}
-	draftShotsBytes, _ := json.Marshal(draftShots)
-
-	skillSpec := ""
-	if promptSkill != nil && strings.TrimSpace(promptSkill.PromptContent) != "" {
-		skillSpec = strings.TrimSpace(promptSkill.PromptContent)
-	} else {
-		skillSpec = strings.TrimSpace(jdGraphicPromptOrchestratorFallbackMarkdown)
-	}
-	if runes := []rune(skillSpec); len(runes) > 2200 {
-		skillSpec = string(runes[:2200]) + "…"
+		if strings.EqualFold(sp.ShotScale, "SEATED_FULL") {
+			hasSeatedDraft = true
+			break
+		}
 	}
 
-	vlmPrompt := fmt.Sprintf(
-		"你是京东种草图文 v3.2 多模态编排终审引擎。请结合上传的真实图片完成看图校验、场景/动作防撞与 4 镜 Prompt 重整合。\n\n"+
-			"【上传检查图顺序】%s\n"+
-			"【商品事实锚点】SKU=%s | 名称=%s | 品牌=%s | 类目=%s | body_zone=%s | env_mode=%s | slot=%d | has_back=%v\n"+
-			"【初选款式画像】%s\n"+
-			"【多视图摘要】%s\n"+
-			"【候选空镜表】%s\n"+
-			"【候选动作表】%s\n"+
-			"【初选 4 镜头草案】%s\n\n"+
-			"【编排规范摘要】\n%s\n\n"+
-			"【硬性核查与输出要求】\n"+
-			"1. 亲眼核对 16:9 商品多视图写出 `product_visual_facts`（如是否圆领无拉链/无风帽/实际颜色图案，或是否室内专用特种器材如365nm翡翠鉴玉紫光灯）。\n"+
-			"2. 亲眼核对所选空镜实图写出 `env_visual_facts`（如是否室内木地板无长椅、或户外溪流岩石无公园木椅）。\n"+
-			"3. 若当前商品核心使用场景在【候选空镜表】中完全无法覆盖（如 365nm 紫光鉴玉灯需要暗光翡翠鉴定桌面，户外空镜均错配），`decision` 必须填 `\"SKIP\"` 并写出清晰中文 `skip_reason`；否则填 `\"OK\"`。\n"+
-			"4. 若【候选空镜表】有更贴合该商品的空镜，在 `selected_env_uid` 填入其 `asset_uid`；若确认所选空镜中根本没有长椅/座椅且初选草案包含坐姿线稿，将 `replace_seated_poses` 设为 `true`。\n"+
-			"5. 严格按各镜头 `ref_roles` 下标显式保留并引用全部 `@图1`..`@图N`（严禁省略任何 `@图N`），重写 4 条互不冲突、干净精炼的 `integrated_prompt`（每条控制在 280~480 字，确保完整输出合法 JSON 不截断）：\n"+
-			"   - 严禁把不存在的结构（如圆领套头卫衣写拉链/立领/魔术贴）或空镜里没有的景物（如无长椅的空镜写木条长椅）写入 Prompt；\n"+
-			"   - 【人物三视图人设防串格锁】：当包含人设实图（对应各镜头中的 @图2 / <Picture 2>）时，明确它是 16:9 纯白底 1×4 人物三视图设定板（左起正面全身、侧面全身、背面全身及右侧正面头肩特写；兼容历史多视图档案板），仅从第 4 格近景头肩特写与前 3 格全身比例抽取同一东亚素人的五官骨相、发丝肤质与体态真值用于自然转头，严禁把 1×4 多格排版、纯白棚底或设定板里模特穿的基础素色T恤/休闲裤鞋画入成图，全身服装鞋配必须 100%% 替换锁定为 @图1 商品实拍；\n"+
-			"   - 穿戴类第 1~3 镜必须写出差异化 `head_and_gaze`（第1镜微偏10~15°平视镜头；第2镜转头35~45°低眸看手部动作且不看镜头；第3镜转头45~60°望向侧前方远景且不看镜头；第4镜无头微距禁人脸）与 `action_and_hands`。\n\n"+
-			"请严格只输出如下 JSON（不要附加 Markdown 围栏外文字）：\n"+
-			`{"decision":"OK","skip_reason":"","product_visual_facts":"","env_visual_facts":"","selected_env_uid":"","replace_seated_poses":false,"shots":[{"shot_index":1,"integrated_prompt":"","head_and_gaze":"","action_and_hands":""}]}`,
-		strings.Join(refLabels, "；"),
-		sku.SkuID, sku.SkuName, sku.Brand, sku.CatL3, bodyZone, effEnvMode, slotIndex, mv.HasBack,
-		string(garmentBytes),
-		mv.Summary,
-		string(candEnvsBytes),
-		string(candPosesBytes),
-		string(draftShotsBytes),
-		skillSpec,
-	)
+	refLabelsJoined := strings.Join(refLabels, "；")
+	garmentStr := string(garmentBytes)
+	candEnvsStr := string(candEnvsBytes)
+	vlmPrompt := ""
+	if tpl := s.loadJdSkillResourceText(promptSkill, SkillCodeJdGraphicPromptOrchestrator, "resources/stage2_vlm_facts_prompt.md"); tpl != "" {
+		vlmPrompt = strings.NewReplacer(
+			"{{ref_labels}}", refLabelsJoined,
+			"{{sku_id}}", sku.SkuID,
+			"{{sku_name}}", sku.SkuName,
+			"{{brand}}", sku.Brand,
+			"{{cat_l3}}", sku.CatL3,
+			"{{body_zone}}", bodyZone,
+			"{{env_mode}}", effEnvMode,
+			"{{slot_index}}", strconv.Itoa(slotIndex),
+			"{{has_back}}", strconv.FormatBool(mv.HasBack),
+			"{{has_seated_draft}}", strconv.FormatBool(hasSeatedDraft),
+			"{{garment_profile}}", garmentStr,
+			"{{mv_summary}}", mv.Summary,
+			"{{candidate_envs}}", candEnvsStr,
+		).Replace(tpl)
+	}
+	if strings.TrimSpace(vlmPrompt) == "" {
+		vlmPrompt = fmt.Sprintf(
+			"你是京东种草图文 v3.8 多模态看图核验与事实提取器（只输出核实后的客观视觉事实与准入决策，不需要重写分镜 Prompt）。\n\n"+
+				"【上传检查图】%s\n"+
+				"【商品信息】SKU=%s | 名称=%s | 品牌=%s | 类目=%s | body_zone=%s | env_mode=%s | slot=%d | has_back=%v | 草案含坐姿=%v\n"+
+				"【初选款式画像】%s\n"+
+				"【多视图摘要】%s\n"+
+				"【候选空镜表】%s\n\n"+
+				"【硬性核查要求】\n"+
+				"1. 亲眼核对商品多视图，在 `product_visual_facts` 用一句精炼中文写出核心结构事实（包含主色调、领型/连帽、是否有拉链门襟、胸前/袖口标志位置、面料材质及是否无背面视图）。\n"+
+				"2. 亲眼核对所选主实景空镜，在 `env_visual_facts` 用一句精炼中文写出真实地形、地面材质、周边植被/建筑与自然光线方向（切勿臆造图片中不存在的长椅/城市）。\n"+
+				"3. 若当前商品核心使用场景在【候选空镜表】中完全无法覆盖（如 365nm 紫光鉴玉灯需要暗光翡翠鉴定桌面，户外空镜均错配），`decision` 填 `\"SKIP\"` 并写出清晰中文 `skip_reason`；否则填 `\"OK\"`。\n"+
+				"4. 若【候选空镜表】有比当前主空镜明显更贴合该商品的空镜，在 `selected_env_uid` 填入其 `asset_uid`；若确认主空镜中没有真实长椅/石阶可供坐姿，且草案含坐姿=true，将 `replace_seated_poses` 设为 `true`。\n\n"+
+				"请严格只输出如下紧凑 JSON（不要输出 shots 字段，也不要附加 Markdown 围栏外文字）：\n"+
+				`{"decision":"OK","skip_reason":"","product_visual_facts":"","env_visual_facts":"","selected_env_uid":"","replace_seated_poses":false}`,
+			refLabelsJoined,
+			sku.SkuID, sku.SkuName, sku.Brand, sku.CatL3, bodyZone, effEnvMode, slotIndex, mv.HasBack, hasSeatedDraft,
+			garmentStr,
+			mv.Summary,
+			candEnvsStr,
+		)
+	}
 
 	resolved := s.resolveJdGraphicAiConfig()
 	modelsToTry := make([]string, 0, 2)
@@ -1703,30 +2024,31 @@ func (s *Server) runStage2VlmPromptReintegration(
 	}
 	if fb := strings.TrimSpace(resolved.CopywritingModel); fb != "" && !strings.EqualFold(fb, modelsToTry[0]) {
 		modelsToTry = append(modelsToTry, fb)
+	} else if !strings.EqualFold("glm-5.3-flash", modelsToTry[0]) {
+		modelsToTry = append(modelsToTry, "glm-5.3-flash")
 	}
 
 	var parsed *vlmOrchestrateReintegrationResp
 	usedModel := ""
 	for idx, m := range modelsToTry {
-		// 主模型（如 gemini-4-argon）单次看图重审超时收紧为 25s，超时即秒切备用 glm-5.3-flash，防止并发批产被长超时拖慢
 		perModelTimeout := 25 * time.Second
 		if idx > 0 || len(modelsToTry) == 1 || strings.EqualFold(m, "glm-5.3-flash") {
-			perModelTimeout = 90 * time.Second
+			perModelTimeout = 60 * time.Second
 		}
 		vlmCtx, cancel := context.WithTimeout(ctx, perModelTimeout)
 		chatRes, cErr := aigateway.InvokeMultimodalChat(vlmCtx, s.store, aigateway.ChatInvokeRequest{
 			Model:      m,
 			Prompt:     vlmPrompt,
 			Images:     refURIs,
-			MaxTokens:  12288,
+			MaxTokens:  2048,
 			ScopeType:  "project",
 			ProjectKey: "jd_graphic",
 			DisablePE:  true,
-			CreatedBy:  "orchestrator-v32",
+			CreatedBy:  "orchestrator-v38",
 		})
 		cancel()
 		if cErr != nil || chatRes == nil {
-			log.Printf("[jd-orchestrator-v32] stage2 VLM call failed sku=%d model=%s imgs=%d err=%v", sku.ID, m, len(refURIs), cErr)
+			log.Printf("[jd-orchestrator-v38] stage2 VLM call failed sku=%d model=%s imgs=%d err=%v", sku.ID, m, len(refURIs), cErr)
 			continue
 		}
 		if p, pErr := parseVlmOrchestrateResp(chatRes.Content); pErr == nil && p != nil {
@@ -1734,7 +2056,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 			usedModel = firstNonEmptySkillText(strings.TrimSpace(chatRes.Model), m)
 			break
 		} else {
-			log.Printf("[jd-orchestrator-v32] stage2 VLM parse failed sku=%d model=%s err=%v", sku.ID, m, pErr)
+			log.Printf("[jd-orchestrator-v38] stage2 VLM parse failed sku=%d model=%s err=%v", sku.ID, m, pErr)
 		}
 	}
 	if parsed == nil {
@@ -1757,6 +2079,72 @@ func (s *Server) runStage2VlmPromptReintegration(
 	}
 
 	return applyVlmReintegrationResult(parsed, usedModel, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel)
+}
+
+func selectHomogeneousGroupFourViews(
+	allEnvs []model.JdVisualAssetSnapshotEnv,
+	anchor model.JdVisualAssetSnapshotEnv,
+	seedKey string,
+) []model.JdVisualAssetSnapshotEnv {
+	gid := strings.TrimSpace(anchor.SceneGroupID)
+	if gid == "" {
+		return nil
+	}
+	anchorIndoor := anchor.IsIndoor != nil && *anchor.IsIndoor
+	anchorMode := strings.TrimSpace(anchor.ProductMode)
+	siblings := make([]model.JdVisualAssetSnapshotEnv, 0)
+	for _, e := range allEnvs {
+		if strings.TrimSpace(e.SceneGroupID) != gid {
+			continue
+		}
+		if anchorMode != "" && !strings.EqualFold(strings.TrimSpace(e.ProductMode), anchorMode) {
+			continue
+		}
+		eIndoor := e.IsIndoor != nil && *e.IsIndoor
+		if eIndoor != anchorIndoor {
+			continue
+		}
+		siblings = append(siblings, e)
+	}
+	sort.Slice(siblings, func(i, j int) bool {
+		if siblings[i].ViewIndex != siblings[j].ViewIndex {
+			return siblings[i].ViewIndex < siblings[j].ViewIndex
+		}
+		return siblings[i].AssetUID < siblings[j].AssetUID
+	})
+	distinct := make([]model.JdVisualAssetSnapshotEnv, 0, len(siblings))
+	seenVI := make(map[int]bool, len(siblings))
+	for _, e := range siblings {
+		vi := e.ViewIndex
+		if vi <= 0 {
+			vi = 1
+		}
+		if !seenVI[vi] {
+			seenVI[vi] = true
+			distinct = append(distinct, e)
+		}
+	}
+	if len(distinct) <= 4 {
+		return distinct
+	}
+	// 大于 4 张时基于 seedKey 确定性无放回抽取 4 张不重复视角并保持 view_index 升序
+	indices := make([]int, len(distinct))
+	for i := range indices {
+		indices[i] = i
+	}
+	for i := len(indices) - 1; i > 0; i-- {
+		sum := sha1.Sum([]byte(fmt.Sprintf("%s:%s:%d", gid, seedKey, i)))
+		v := uint32(sum[0])<<24 | uint32(sum[1])<<16 | uint32(sum[2])<<8 | uint32(sum[3])
+		j := int(v) % (i + 1)
+		indices[i], indices[j] = indices[j], indices[i]
+	}
+	pickedIdx := append([]int(nil), indices[:4]...)
+	sort.Ints(pickedIdx)
+	out := make([]model.JdVisualAssetSnapshotEnv, 4)
+	for i, idx := range pickedIdx {
+		out[i] = distinct[idx]
+	}
+	return out
 }
 
 func applyVlmReintegrationResult(
@@ -1796,70 +2184,79 @@ func applyVlmReintegrationResult(
 		}
 	}
 
-	// 1. 若多模态改选了更匹配的空镜 UID，同步刷新 shotsPlan 与 enrichedSel
+	// 1. 若多模态改选了更匹配的空镜 UID，先校验 ProductMode 与 multi_angle >=4 张一致性，再同步刷新 shotsPlan 与 enrichedSel
+	origEnvUID := strings.TrimSpace((*shotsPlan)[0].EnvUID)
+	origGroupID := strings.TrimSpace((*shotsPlan)[0].SceneGroupID)
+	if origGroupID == "" && origEnvUID != "" {
+		if origEnv, ok := envByUID[origEnvUID]; ok {
+			origGroupID = strings.TrimSpace(origEnv.SceneGroupID)
+		}
+	}
+	envVisualFacts := strings.TrimSpace(parsed.EnvVisualFacts)
 	if selEnv := strings.TrimSpace(parsed.SelectedEnvUID); selEnv != "" {
-		if newEnv, ok := envByUID[selEnv]; ok && selEnv != strings.TrimSpace((*shotsPlan)[0].EnvUID) {
-			out.EnvSheetPath = newEnv.FilePath
-			enrichedSel["env_uid"] = newEnv.AssetUID
-			enrichedSel["env_url"] = newEnv.FileURL
-			enrichedSel["env_sheet"] = map[string]any{
-				"assetUid":       newEnv.AssetUID,
-				"title":          newEnv.Title,
-				"sceneGroupId":   newEnv.SceneGroupID,
-				"scene_group_id": newEnv.SceneGroupID,
-				"viewIndex":      newEnv.ViewIndex,
-				"view_index":     newEnv.ViewIndex,
-				"lightingTag":    newEnv.LightingTag,
-				"lighting_tag":   newEnv.LightingTag,
-				"envVariant":     newEnv.EnvVariant,
-				"env_variant":    newEnv.EnvVariant,
-				"fileUrl":        newEnv.FileURL,
-				"file_url":       newEnv.FileURL,
-			}
+		if newEnv, ok := envByUID[selEnv]; ok && selEnv != origEnvUID {
+			outMode := strings.TrimSpace(out.ProductMode)
+			envModeMatch := outMode == "" || strings.EqualFold(strings.TrimSpace(newEnv.ProductMode), outMode)
 			var groupViews []model.JdVisualAssetSnapshotEnv
-			if effEnvMode == "multi_angle" && newEnv.SceneGroupID != "" && snap != nil {
-				for _, e := range snap.EnvSheets {
-					if e.SceneGroupID == newEnv.SceneGroupID {
-						groupViews = append(groupViews, e)
+			groupEligible := true
+			if effEnvMode == "multi_angle" && strings.TrimSpace(newEnv.SceneGroupID) != "" && snap != nil {
+				seedHex := ""
+				if out.SampledColor != nil {
+					seedHex = fmt.Sprint(out.SampledColor["hex"])
+				}
+				groupViews = selectHomogeneousGroupFourViews(snap.EnvSheets, newEnv, fmt.Sprintf("%s:%s", newEnv.SceneGroupID, seedHex))
+				if len(groupViews) < 4 {
+					groupEligible = false
+				}
+			}
+			if envModeMatch && groupEligible {
+				newGroupID := strings.TrimSpace(newEnv.SceneGroupID)
+				if newGroupID != origGroupID || (newGroupID == "" && origGroupID == "") {
+					// 跨空镜组切换后，原 Stage-2 VLM 对旧空镜提取的 env_visual_facts 已失效，必须清空以防污染新 @图4
+					envVisualFacts = ""
+				}
+				cleanedNewTitle := cleanJdEnvTitle(newEnv.Title)
+				out.EnvSheetPath = newEnv.FilePath
+				enrichedSel["env_uid"] = newEnv.AssetUID
+				enrichedSel["env_url"] = newEnv.FileURL
+				enrichedSel["env_variant"] = newEnv.EnvVariant
+				enrichedSel["env_sheet"] = map[string]any{
+					"assetUid":       newEnv.AssetUID,
+					"title":          cleanedNewTitle,
+					"sceneGroupId":   newEnv.SceneGroupID,
+					"scene_group_id": newEnv.SceneGroupID,
+					"viewIndex":      newEnv.ViewIndex,
+					"view_index":     newEnv.ViewIndex,
+					"lightingTag":    newEnv.LightingTag,
+					"lighting_tag":   newEnv.LightingTag,
+					"envVariant":     newEnv.EnvVariant,
+					"env_variant":    newEnv.EnvVariant,
+					"sceneTags":      newEnv.SceneTags,
+					"scene_tags":     newEnv.SceneTags,
+					"fileUrl":        newEnv.FileURL,
+					"file_url":       newEnv.FileURL,
+				}
+				for i := range *shotsPlan {
+					pick := newEnv
+					if len(groupViews) > 0 {
+						pick = groupViews[i%len(groupViews)]
 					}
+					(*shotsPlan)[i].EnvUID = pick.AssetUID
+					(*shotsPlan)[i].EnvPath = pick.FilePath
+					(*shotsPlan)[i].EnvURL = pick.FileURL
+					(*shotsPlan)[i].EnvTitle = cleanJdEnvTitle(pick.Title)
+					(*shotsPlan)[i].SceneGroupID = pick.SceneGroupID
+					(*shotsPlan)[i].ViewIndex = pick.ViewIndex
+					(*shotsPlan)[i].LightingTag = pick.LightingTag
+					(*shotsPlan)[i].EnvVariant = pick.EnvVariant
 				}
-			}
-			for i := range *shotsPlan {
-				pick := newEnv
-				if len(groupViews) > 0 {
-					pick = groupViews[i%len(groupViews)]
+				envGroupViews, envList := buildSelectedEnvViewsFromShots(*shotsPlan, envByUID)
+				if len(envGroupViews) > 0 {
+					enrichedSel["env_group_views"] = envGroupViews
 				}
-				(*shotsPlan)[i].EnvUID = pick.AssetUID
-				(*shotsPlan)[i].EnvPath = pick.FilePath
-				(*shotsPlan)[i].EnvURL = pick.FileURL
-				(*shotsPlan)[i].SceneGroupID = pick.SceneGroupID
-				(*shotsPlan)[i].ViewIndex = pick.ViewIndex
-				(*shotsPlan)[i].LightingTag = pick.LightingTag
-				(*shotsPlan)[i].EnvVariant = pick.EnvVariant
-			}
-			seenEnv := make(map[string]bool)
-			envList := make([]map[string]any, 0, len(*shotsPlan))
-			for _, sp := range *shotsPlan {
-				if sp.EnvUID == "" || seenEnv[sp.EnvUID] {
-					continue
+				if len(envList) > 0 {
+					enrichedSel["env_sheets"] = envList
 				}
-				seenEnv[sp.EnvUID] = true
-				envList = append(envList, map[string]any{
-					"assetUid":       sp.EnvUID,
-					"sceneGroupId":   sp.SceneGroupID,
-					"scene_group_id": sp.SceneGroupID,
-					"viewIndex":      sp.ViewIndex,
-					"view_index":     sp.ViewIndex,
-					"lightingTag":    sp.LightingTag,
-					"lighting_tag":   sp.LightingTag,
-					"envVariant":     sp.EnvVariant,
-					"env_variant":    sp.EnvVariant,
-					"fileUrl":        sp.EnvURL,
-					"file_url":       sp.EnvURL,
-				})
-			}
-			if len(envList) > 0 {
-				enrichedSel["env_sheets"] = envList
 			}
 		}
 	}
@@ -1924,6 +2321,10 @@ func applyVlmReintegrationResult(
 						"ageGroup":         p.AgeGroup,
 						"age_group":        p.AgeGroup,
 						"hasBackPose":      p.HasBackPose,
+						"headDirection":    p.HeadDirection,
+						"head_direction":   p.HeadDirection,
+						"sceneTags":        p.SceneTags,
+						"scene_tags":       p.SceneTags,
 						"action_prompt_cn": p.ActionPromptCN,
 						"fileUrl":          p.FileURL,
 						"file_url":         p.FileURL,
@@ -1936,7 +2337,9 @@ func applyVlmReintegrationResult(
 		}
 	}
 
-	// 3. 逐镜头覆写集成 Prompt 与转头视线标签
+	// 3. 保留视线与动作元数据细化（不再用 Stage-2 VLM 自由覆写 sp.Prompt，避免丢失 @图N 或串号）
+	hasGazeOverride := false
+	hasActOverride := false
 	shotByIdx := make(map[int]vlmOrchestrateShotResp, len(parsed.Shots))
 	for _, sItem := range parsed.Shots {
 		if sItem.ShotIndex > 0 {
@@ -1955,22 +2358,24 @@ func applyVlmReintegrationResult(
 		}
 		if hg := strings.TrimSpace(sItem.HeadAndGaze); hg != "" {
 			sp.HeadAndGaze = hg
+			hasGazeOverride = true
 		}
 		if ah := strings.TrimSpace(sItem.ActionAndHands); ah != "" {
 			sp.ActionAndHands = ah
-		}
-		if ip := strings.TrimSpace(sItem.IntegratedPrompt); ip != "" {
-			sp.Prompt = sanitizeAndAlignShotPromptRefs(ip, sp.RefRoles)
-			singlePrompts[fmt.Sprintf("shot_%d", sp.ShotIndex)] = sp.Prompt
+			hasActOverride = true
 		}
 	}
 
 	return &vlmStage2Summary{
-		Skipped:            false,
-		MultimodalUsed:     true,
-		PromptGenModel:     usedModel,
-		ProductVisualFacts: strings.TrimSpace(parsed.ProductVisualFacts),
-		EnvVisualFacts:     strings.TrimSpace(parsed.EnvVisualFacts),
+		Skipped:                false,
+		MultimodalUsed:         true,
+		PromptGenModel:         usedModel,
+		ProductVisualFacts:     strings.TrimSpace(parsed.ProductVisualFacts),
+		EnvVisualFacts:         envVisualFacts,
+		SelectedEnvUID:         strings.TrimSpace(parsed.SelectedEnvUID),
+		ReplaceSeatedPoses:     parsed.ReplaceSeatedPoses,
+		HasShotGazeOverrides:   hasGazeOverride,
+		HasShotActionOverrides: hasActOverride,
 	}
 }
 

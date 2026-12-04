@@ -86,6 +86,8 @@ const LEGACY_MANAGE_PATH_PREFIXES = [
   '/datacenter',
   '/tech',
   '/novel',
+  '/quark',
+  '/ai',
   '/quark-account',
   '/meituan-novel',
   '/jd-graphic',
@@ -96,7 +98,7 @@ const LEGACY_MANAGE_PATH_PREFIXES = [
 
 export function isLegacyManagePathname(pathname: string): boolean {
   const normalized = normalizePathname(pathname);
-  return ['/ai/relay-channels', '/ai/billing-logs', '/ai/keys'].includes(normalized) || LEGACY_MANAGE_PATH_PREFIXES.some(
+  return LEGACY_MANAGE_PATH_PREFIXES.some(
     (prefix) => normalized === prefix || normalized.startsWith(`${prefix}/`),
   );
 }

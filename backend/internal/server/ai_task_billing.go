@@ -153,6 +153,8 @@ func (s *Server) toHostAiTaskInput(task model.AiTask, res *hostUserResolver, ded
 		SiteBaseURL:       task.SiteBaseURL,
 		Protocol:          proto,
 		Endpoint:          deriveHostTaskEndpoint(task),
+		Status:            strings.ToUpper(strings.TrimSpace(task.Status)),
+		ErrorMessage:      strings.TrimSpace(task.ErrorMsg),
 		RequestJSON:       task.RequestJSON,
 		RawResponseJSON:   task.RawResponse,
 		ResultCount:       len(task.ResultURLs),
@@ -187,16 +189,23 @@ func (s *Server) BackfillHistoricalAiTaskLogs(ctx context.Context) {
 	}
 }
 
-// InstallAiTaskBillingObserver 注册任务落库观察者，确保后续每次 AI 调用完成后实时精准入账扣费。
+// InstallAiTaskBillingObserver 注册任务落库观察者，确保后续每次 AI 调用在途及完成后实时同步至算力账单并精准扣费。
 func (s *Server) InstallAiTaskBillingObserver() {
 	if s == nil || s.store == nil {
 		return
 	}
 	s.store.SetAiTaskObserver(func(t model.AiTask) {
-		if s.yuntuHook == nil || !strings.EqualFold(strings.TrimSpace(t.Status), "SUCCEEDED") {
+		if s.yuntuHook == nil {
 			return
 		}
-		if err := s.yuntuHook.RecordHostAiTask(context.Background(), s.toHostAiTaskInput(t, nil, true)); err != nil {
+		st := strings.ToUpper(strings.TrimSpace(t.Status))
+		switch st {
+		case "PENDING", "RUNNING", "SUCCEEDED", "FAILED":
+		default:
+			return
+		}
+		deduct := st == "SUCCEEDED"
+		if err := s.yuntuHook.RecordHostAiTask(context.Background(), s.toHostAiTaskInput(t, nil, deduct)); err != nil {
 			log.Printf("实时记录 AI 任务 %s 算力账单失败: %v", t.TaskID, err)
 		}
 	})

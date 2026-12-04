@@ -103,6 +103,10 @@ const destinations: Readonly<Record<string, string>> = {
 const retiredChannelViews: Readonly<Record<string, 'billing' | 'keys'>> = {
   '/ai/billing-logs': 'billing',
   '/tech/ai/billing-logs': 'billing',
+  '/ai/gpu-logs': 'billing',
+  '/tech/ai/gpu-logs': 'billing',
+  '/ai/cloud-tasks': 'billing',
+  '/tech/ai/cloud-tasks': 'billing',
   '/ai/keys': 'keys',
   '/tech/ai/keys': 'keys',
   '/tech/commercial': 'keys',
@@ -114,12 +118,17 @@ function channelHref(search: string, hash: string, fixedView?: 'billing' | 'keys
   const oldTab = params.get('tab');
   const hasOldTab = oldTab === 'keys' || oldTab === 'models' || oldTab === 'projects';
   const view = params.get('view');
-  if (!fixedView && !hasOldTab && view !== 'table') return '/ai/channels' + search + hash;
+  if (!fixedView && !hasOldTab && view !== 'table' && view !== 'gpu-logs') return '/ai/channels' + search + hash;
 
   for (const oldSection of ['keys', 'models', 'projects']) params.delete('tab', oldSection);
   params.delete('view');
   const filters = params.toString();
-  const currentView = view === 'storage' || view === 'billing' || view === 'keys' || view === 'table' ? view : null;
+  const currentView =
+    view === 'gpu-logs'
+      ? 'billing'
+      : view === 'storage' || view === 'billing' || view === 'keys' || view === 'table'
+        ? view
+        : null;
   const selected = fixedView || currentView || (hasOldTab ? oldTab : 'table');
   if (selected === 'models' || selected === 'projects' || selected === 'table') {
     const path = selected === 'table' ? '/ai/channels' : '/ai/' + selected;

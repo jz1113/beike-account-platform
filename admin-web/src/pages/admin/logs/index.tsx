@@ -1,4 +1,8 @@
-import { DeleteOutlined, SearchOutlined } from '@ant-design/icons';
+import {
+  CodeOutlined,
+  DeleteOutlined,
+  SearchOutlined,
+} from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { PageContainer, ProTable } from '@ant-design/pro-components';
 import {
@@ -6,7 +10,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { useSearchParams } from '@umijs/max';
+import { history, useSearchParams } from '@umijs/max';
 import {
   App,
   Button,
@@ -306,6 +310,13 @@ const AdminOperationLogsPage: React.FC = () => {
             <Text type="secondary" style={{ fontSize: 13 }}>
               匹配审计记录 <b>{(data?.total ?? 0).toLocaleString()}</b> 条
             </Text>
+            <Button
+              size="small"
+              icon={<CodeOutlined />}
+              onClick={() => history.push('/ai/channels?view=billing')}
+            >
+              查看算力账单
+            </Button>
             {isApiCategory && (
               <Popconfirm
                 title="确定清空所有 API 接口调用日志？"

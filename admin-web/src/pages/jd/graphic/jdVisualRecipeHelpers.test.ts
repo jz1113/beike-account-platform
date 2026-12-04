@@ -1,21 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { getRouteBadgeMeta } from './JdSkuVisualRecipeCard';
 import {
+  BODY_ZONE_OPTIONS,
+  cleanSceneDisplayTitle,
   DEFAULT_VISUAL_ASSET_FILTERS,
+  ENV_VARIANT_FILTER_OPTIONS,
   extractAssetFocalLengths,
   extractMultimodalMeta,
   extractNormalizedColorSwatches,
   extractNormalizedShotsPlan,
+  extractSceneGroupQuad,
   formatColorBucketLabel,
   formatEnvVariantLabel,
   formatGenderLabel,
   formatLightingTagLabel,
+  formatSceneGroupShortLabel,
   formatSceneTypeLabel,
   formatShotScaleLabel,
   formatViewIndexTag,
   isGlobalVisualAssetKind,
   normalizeInitialVisualKind,
+  PERSONA_AGE_GROUP_FILTER_OPTIONS,
+  PERSONA_GENDER_FILTER_OPTIONS,
+  POSE_AGE_GROUP_FILTER_OPTIONS,
+  POSE_GENDER_FILTER_OPTIONS,
   resolveVisualAssetTitleAndCode,
+  SHOT_SCALE_FILTER_OPTIONS,
   sanitizeSlotForAssetKind,
   sanitizeVisualAssetFiltersForKind,
 } from './jdVisualRecipeHelpers';
@@ -161,15 +171,19 @@ describe('jdVisualRecipeHelpers', () => {
 
   it('正确格式化色卡色系、空镜场景标签并拦截全局卡种互斥槽位', () => {
     expect(formatColorBucketLabel('dark_tone')).toBe('深暗色主品');
+    expect(formatColorBucketLabel('dyn_hue_06_muted_upper_body_005')).toBe(
+      '冷调户外色',
+    );
     expect(formatColorBucketLabel('unknown_bucket')).toBe('unknown_bucket');
     expect(formatSceneTypeLabel('forest_trail')).toBe('林间步道');
     expect(formatSceneTypeLabel('wooden_camp_table')).toBe('露营木桌');
-    expect(isGlobalVisualAssetKind('color_harmony')).toBe(true);
+    expect(isGlobalVisualAssetKind('color_harmony')).toBe(false);
     expect(isGlobalVisualAssetKind('persona_card')).toBe(true);
     expect(isGlobalVisualAssetKind('camera_card')).toBe(true);
     expect(isGlobalVisualAssetKind('lighting_rule')).toBe(true);
     expect(isGlobalVisualAssetKind('pose_single')).toBe(false);
 
+    expect(sanitizeSlotForAssetKind('color_harmony', 'FULL_BODY')).toBe('ALL');
     expect(sanitizeSlotForAssetKind('camera_card', 'FULL_BODY')).toBe('ALL');
     expect(sanitizeSlotForAssetKind('env_sheet', 'FULL_BODY')).toBe('ALL');
     expect(sanitizeSlotForAssetKind('env_sheet', 'ENV_CLEAN')).toBe(
@@ -352,6 +366,24 @@ describe('jdVisualRecipeHelpers', () => {
     expect(toEnv.shotScaleFilter).toBe('ALL');
     expect(toEnv.backPoseFilter).toBe('ALL');
 
+    const toColor = sanitizeVisualAssetFiltersForKind(
+      {
+        ...dirtyPose,
+        catL3Filter: '冲锋衣裤',
+        bodyZoneFilter: 'upper_body',
+        colorBucketFilter: 'cool_outdoor',
+      },
+      'color_harmony',
+      {
+        categories: ['针织帽'],
+        colorCategories: ['冲锋衣裤', '通用基础'],
+        colorBuckets: ['cool_outdoor', 'dark_tone'],
+      },
+    );
+    expect(toColor.catL3Filter).toBe('冲锋衣裤');
+    expect(toColor.bodyZoneFilter).toBe('upper_body');
+    expect(toColor.colorBucketFilter).toBe('cool_outdoor');
+
     const cameraDirty = {
       ...DEFAULT_VISUAL_ASSET_FILTERS,
       kindFilter: 'camera_lighting',
@@ -473,5 +505,158 @@ describe('jdVisualRecipeHelpers', () => {
     expect(plan[0].actionAndHands).toBe('单手轻整理圆领罗纹');
     expect(plan[1].headAndGaze).toContain('不看镜头');
     expect(plan[1].actionAndHands).toContain('插袋');
+  });
+
+  it('cleanSceneDisplayTitle 剥离视角与工程编码后缀，仅保留纯净中文场景名', () => {
+    expect(cleanSceneDisplayTitle('户外日间柔光空镜 · 视角 01/10')).toBe(
+      '户外日间柔光空镜',
+    );
+    expect(cleanSceneDisplayTitle('户外日间柔光空镜 · 视角V1')).toBe(
+      '户外日间柔光空镜',
+    );
+    expect(
+      cleanSceneDisplayTitle('env:山野碎石步道 · ENV-DYN-GRP-0003_V2'),
+    ).toBe('山野碎石步道');
+    expect(cleanSceneDisplayTitle('env:ENV-DYN-GRP-0003_V1')).toBe('');
+    expect(cleanSceneDisplayTitle('pose:POSE-HEAD-001')).toBe('');
+    expect(cleanSceneDisplayTitle('')).toBe('');
+  });
+
+  it('extractNormalizedShotsPlan 补齐清洗后的 envTitle，且 extractSceneGroupQuad 准确输出 4 张或空数组', () => {
+    const plan = extractNormalizedShotsPlan({
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'THREE_QUARTER',
+          shot_label: '七分全身',
+          env_uid: 'env:ENV-001-V1',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/v1.png',
+          env_title: '户外日间柔光空镜 · 视角 01/10',
+        } as never,
+        {
+          shot_index: 2,
+          shot_scale: 'FULL_BODY',
+          shot_label: '全身穿搭',
+          env_uid: 'env:ENV-001-V2',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/v2.png',
+          env_title: '户外日间柔光空镜 · 视角 02/10',
+        } as never,
+      ],
+    });
+    expect(plan[0].envTitle).toBe('户外日间柔光空镜');
+    expect(plan[1].envTitle).toBe('户外日间柔光空镜');
+
+    // 不足 4 张时按序轮换补齐 4 项
+    const rotatedQuad = extractSceneGroupQuad({}, plan);
+    expect(rotatedQuad).toHaveLength(4);
+    expect(rotatedQuad.map((q) => q.label)).toEqual([
+      '1. 视角 1',
+      '2. 视角 2',
+      '3. 视角 3',
+      '4. 视角 4',
+    ]);
+    expect(rotatedQuad.map((q) => q.envUrl)).toEqual([
+      '/api/jd/graphic/visual-assets/files/env_sheet/v1.png',
+      '/api/jd/graphic/visual-assets/files/env_sheet/v2.png',
+      '/api/jd/graphic/visual-assets/files/env_sheet/v1.png',
+      '/api/jd/graphic/visual-assets/files/env_sheet/v2.png',
+    ]);
+
+    // 优先读取 selected_assets.env_group_views 当 shots_plan 仅含通用兜底 URL 时
+    const fromGroupViews = extractSceneGroupQuad({
+      selected_assets: {
+        env_sheet: {
+          title: '城市街头柔光 · 视角 01/04',
+          fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/g1.png',
+        },
+        env_group_views: [
+          {
+            title: '城市街头柔光 · 视角 01/04',
+            fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/g1.png',
+          },
+          {
+            title: '城市街头柔光 · 视角 02/04',
+            fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/g2.png',
+          },
+          {
+            title: '城市街头柔光 · 视角 03/04',
+            fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/g3.png',
+          },
+          {
+            title: '城市街头柔光 · 视角 04/04',
+            fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/g4.png',
+          },
+        ],
+      } as never,
+    });
+    expect(fromGroupViews).toHaveLength(4);
+    expect(fromGroupViews[3].envUrl).toContain('g4.png');
+    expect(fromGroupViews[0].envTitle).toBe('城市街头柔光');
+
+    // 无场景时返回空数组
+    expect(extractSceneGroupQuad({ selected_assets: {} }, [])).toEqual([]);
+  });
+
+  it('所有下拉筛选项均为纯中文不含英文，且场景组编号可格式化为纯中文', () => {
+    const optionGroups = [
+      BODY_ZONE_OPTIONS,
+      POSE_GENDER_FILTER_OPTIONS,
+      PERSONA_GENDER_FILTER_OPTIONS,
+      POSE_AGE_GROUP_FILTER_OPTIONS,
+      PERSONA_AGE_GROUP_FILTER_OPTIONS,
+      SHOT_SCALE_FILTER_OPTIONS,
+      ENV_VARIANT_FILTER_OPTIONS,
+    ];
+    for (const group of optionGroups) {
+      for (const opt of group) {
+        expect(opt.label).not.toMatch(/[A-Za-z]/);
+      }
+    }
+    expect(formatSceneGroupShortLabel('ENV-DYN-GRP-0001', 2)).toBe(
+      '场景组 01 · 视角 02',
+    );
+    expect(formatSceneGroupShortLabel('ENV-DYN-GRP-0012')).toBe('场景组 12');
+    expect(formatLightingTagLabel('morning_clear')).toBe('清朗晨光');
+    expect(formatSceneTypeLabel('outdoor')).toBe('户外实景');
+  });
+
+  it('extractNormalizedShotsPlan 保留摄影师焦段倍数与构图预览地址，并在旧数据缺省时按景别推导', () => {
+    const plan = extractNormalizedShotsPlan({
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'FULL_BODY',
+          shot_label: '林荫全身',
+          zoom_factor: '1x',
+          focal_equiv: '26mm f/2.8',
+          composition_rule: '左三分坐姿 + 右侧弯道留白',
+          anti_defect_guards: ['剥离几何方盒底座'],
+          recomposed_pose_url:
+            '/api/jd/graphic/visual-assets/files/composed_preview/sku_1_slot_1/shot_01_pose.png',
+          zoomed_env_url:
+            '/api/jd/graphic/visual-assets/files/composed_preview/sku_1_slot_1/shot_01_scene.png',
+          viewfinder_url:
+            '/api/jd/graphic/visual-assets/files/composed_preview/sku_1_slot_1/shot_01_viewfinder.png',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/v1.png',
+        } as never,
+        {
+          shot_index: 2,
+          shot_scale: 'CHEST_HALF',
+          shot_label: '半身近景',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/v2.png',
+        } as never,
+      ],
+    });
+    expect(plan[0].zoomFactor).toBe('1x');
+    expect(plan[0].focalEquiv).toBe('26mm f/2.8');
+    expect(plan[0].compositionRule).toBe('左三分坐姿 + 右侧弯道留白');
+    expect(plan[0].antiDefectGuards).toEqual(['剥离几何方盒底座']);
+    expect(plan[0].viewfinderUrl).toContain('shot_01_viewfinder.png');
+    expect(plan[1].zoomFactor).toBe('2x');
+    expect(plan[1].focalEquiv).toBe('50mm f/2.2');
+
+    const quad = extractSceneGroupQuad({}, plan);
+    expect(quad[0].envUrl).toContain('shot_01_scene.png');
+    expect(quad[0].zoomFactor).toBe('1x');
   });
 });

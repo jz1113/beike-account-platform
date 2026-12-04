@@ -64,13 +64,13 @@ export async function runAssistantSessionAction(
     lock ? runAssistantSessionOperation(id, run, signal) : 'busy');
 }
 
-export async function deleteAssistantSessionRemote(id: string): Promise<{ success: boolean; error?: string }> {
+export async function deleteAssistantSessionRemote(id: string): Promise<{ success: boolean; error?: string; unauthorized?: boolean }> {
   try {
     const remove = () => enqueueMutation(async () => {
       const res = await apiRequest('DELETE', '/api/assistant/sessions', { search: `id=${encodeURIComponent(id)}`, signal: AbortSignal.timeout(30_000) });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || data?.success !== true) {
-        return { success: false, error: data?.error || `删除失败 (HTTP ${res.status})` };
+        return { success: false, error: data?.error || `删除失败 (HTTP ${res.status})`, ...(res.status === 401 ? { unauthorized: true } : {}) };
       }
       return { success: true };
     });

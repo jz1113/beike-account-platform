@@ -210,10 +210,30 @@ func TestJdVisualAssetsCRUDAndSnapshot(t *testing.T) {
 		t.Fatalf("删除后统计异常: %+v", statsAfterDel)
 	}
 
-	// 验证 PurgeAllJdVisualAssets 清空全库与快照
+	// 在清空前写入 SKU 编排缓存与多视图原图，验证 PurgeAllJdVisualAssets 仅清理编排缓存而保留多视图
+	skuCacheDir := filepath.Join(st.DataDir(), "jd_sku_pool", "2470")
+	if mkErr := os.MkdirAll(skuCacheDir, 0o755); mkErr != nil {
+		t.Fatalf("创建测试 SKU 目录失败: %v", mkErr)
+	}
+	cacheFile := filepath.Join(skuCacheDir, "orchestrate_v32_cache_deadbeef.json")
+	mvKeepFile := filepath.Join(skuCacheDir, "multiview_keep.png")
+	if wErr := os.WriteFile(cacheFile, []byte(`{"decision":"OK"}`), 0o644); wErr != nil {
+		t.Fatalf("写入测试编排缓存失败: %v", wErr)
+	}
+	if wErr := os.WriteFile(mvKeepFile, []byte("PNG_KEEP"), 0o644); wErr != nil {
+		t.Fatalf("写入测试多视图失败: %v", wErr)
+	}
+
+	// 验证 PurgeAllJdVisualAssets 清空全库、快照与 SKU 编排缓存
 	purged, err := st.PurgeAllJdVisualAssets()
 	if err != nil || purged != 6 {
 		t.Fatalf("PurgeAllJdVisualAssets 失败: purged=%d err=%v", purged, err)
+	}
+	if _, statErr := os.Stat(cacheFile); !os.IsNotExist(statErr) {
+		t.Fatalf("PurgeAllJdVisualAssets 应同步清理编排缓存 %s，实际 statErr=%v", cacheFile, statErr)
+	}
+	if _, statErr := os.Stat(mvKeepFile); statErr != nil {
+		t.Fatalf("PurgeAllJdVisualAssets 不得删除商品多视图 %s: %v", mvKeepFile, statErr)
 	}
 	_, statsAfterPurge, _ := st.ListJdVisualAssets(model.JdVisualAssetFilter{})
 	if statsAfterPurge.Total != 0 {
@@ -597,5 +617,66 @@ func TestUnmarshalJdSkuPropsAndSpecsBoundaries(t *testing.T) {
 	}
 	if got := unmarshalJdSkuSpecs("null"); got == nil || len(got) != 0 {
 		t.Fatalf("null sku_specs_json 应返回非 nil 空 map: %+v", got)
+	}
+}
+
+func TestBindJdVisualPersonaCardImageUpdatesDBAndSnapshot(t *testing.T) {
+	dataDir := t.TempDir()
+	st, err := NewWithConfig(Config{
+		DBPath:  filepath.Join(dataDir, "test.db"),
+		DataDir: filepath.Join(dataDir, "uploads"),
+	})
+	if err != nil {
+		t.Fatalf("初始化 Store 失败: %v", err)
+	}
+	defer st.Close()
+
+	_, _, err = st.UpsertJdVisualAssetsBatch([]model.JdVisualAssetItem{
+		{
+			AssetUID:    "persona:PERSONA-DYN-M-YOUNG-001",
+			AssetKind:   model.JdVisualAssetKindPersonaCard,
+			Slot:        "PERSONA",
+			ProductMode: "wearable",
+			Gender:      "male",
+			PromptText:  "24岁东亚男性素人",
+			MetaJSON:    `{"id":"PERSONA-DYN-M-YOUNG-001","asset_uid":"persona:PERSONA-DYN-M-YOUNG-001","gender":"male","age":"24岁","age_group":"young_adult","prompt_only":true}`,
+			Enabled:     true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("写入测试人设卡失败: %v", err)
+	}
+
+	targetPath := filepath.Join(st.JdVisualAssetsDir(), model.JdVisualAssetKindPersonaCard, "PERSONA-DYN-M-YOUNG-001.png")
+	if err := os.MkdirAll(filepath.Dir(targetPath), 0o755); err != nil {
+		t.Fatalf("创建测试人设目录失败: %v", err)
+	}
+	if err := os.WriteFile(targetPath, []byte("PNG_PERSONA"), 0o644); err != nil {
+		t.Fatalf("写入测试人设图失败: %v", err)
+	}
+	fileURL := "/api/jd/graphic/visual-assets/files/persona_card/PERSONA-DYN-M-YOUNG-001.png"
+
+	updated, err := st.BindJdVisualPersonaCardImage("persona:PERSONA-DYN-M-YOUNG-001", targetPath, fileURL)
+	if err != nil {
+		t.Fatalf("BindJdVisualPersonaCardImage 失败: %v", err)
+	}
+	if updated == nil || updated.FilePath != targetPath || updated.FileURL != fileURL || updated.PromptOnly {
+		t.Fatalf("数据库回写字段异常: %+v", updated)
+	}
+
+	snapRaw, err := os.ReadFile(st.JdVisualAssetsSnapshotPath())
+	if err != nil {
+		t.Fatalf("读取快照失败: %v", err)
+	}
+	var snap model.JdVisualAssetSnapshot
+	if err := json.Unmarshal(snapRaw, &snap); err != nil {
+		t.Fatalf("解析快照失败: %v", err)
+	}
+	if len(snap.PersonaCards) != 1 {
+		t.Fatalf("快照 persona_cards 数量异常: %d", len(snap.PersonaCards))
+	}
+	card := snap.PersonaCards[0]
+	if card["file_path"] != targetPath || card["file_url"] != fileURL || card["prompt_only"] != false {
+		t.Fatalf("快照 persona_card 回写异常: %+v", card)
 	}
 }

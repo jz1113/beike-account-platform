@@ -898,6 +898,63 @@ CREATE TABLE IF NOT EXISTS jd_visual_assets (
 );
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_kind_cat ON jd_visual_assets(asset_kind, cat_l3, enabled);
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_slot_mode ON jd_visual_assets(slot, product_mode, enabled);
+
+CREATE TABLE IF NOT EXISTS cloud_gpu_nodes (
+	node_id TEXT PRIMARY KEY,
+	node_name TEXT NOT NULL DEFAULT '',
+	gpu_name TEXT NOT NULL DEFAULT '',
+	endpoint TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'idle',
+	online BIGINT NOT NULL DEFAULT 1,
+	vram_used_mib DOUBLE PRECISION NOT NULL DEFAULT 0,
+	vram_total_mib DOUBLE PRECISION NOT NULL DEFAULT 0,
+	peak_vram_mib DOUBLE PRECISION NOT NULL DEFAULT 0,
+	gpu_util_pct DOUBLE PRECISION NOT NULL DEFAULT 0,
+	temp_c DOUBLE PRECISION NOT NULL DEFAULT 0,
+	power_w DOUBLE PRECISION NOT NULL DEFAULT 0,
+	queued_jobs BIGINT NOT NULL DEFAULT 0,
+	active_batch_json TEXT NOT NULL DEFAULT '{}',
+	stats_json TEXT NOT NULL DEFAULT '{}',
+	source_mode TEXT NOT NULL DEFAULT 'push_telemetry',
+	heartbeat_at BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS cloud_gpu_jobs (
+	job_id TEXT PRIMARY KEY,
+	node_id TEXT NOT NULL DEFAULT '',
+	job_type TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	stage TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'RUNNING',
+	done_count BIGINT NOT NULL DEFAULT 0,
+	total_count BIGINT NOT NULL DEFAULT 0,
+	cached_count BIGINT NOT NULL DEFAULT 0,
+	gpu_count BIGINT NOT NULL DEFAULT 0,
+	failed_count BIGINT NOT NULL DEFAULT 0,
+	concurrency BIGINT NOT NULL DEFAULT 0,
+	rate_per_min DOUBLE PRECISION NOT NULL DEFAULT 0,
+	eta_sec BIGINT NOT NULL DEFAULT 0,
+	detail_json TEXT NOT NULL DEFAULT '{}',
+	error_msg TEXT NOT NULL DEFAULT '',
+	started_at BIGINT NOT NULL DEFAULT 0,
+	finished_at BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_gpu_jobs_updated ON cloud_gpu_jobs(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS cloud_gpu_logs (
+	id BIGSERIAL PRIMARY KEY,
+	job_id TEXT NOT NULL DEFAULT '',
+	node_id TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'system',
+	level TEXT NOT NULL DEFAULT 'INFO',
+	stage TEXT NOT NULL DEFAULT '',
+	message TEXT NOT NULL DEFAULT '',
+	meta_json TEXT NOT NULL DEFAULT '{}',
+	created_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_gpu_logs_job ON cloud_gpu_logs(job_id, id DESC);
 CREATE INDEX IF NOT EXISTS idx_qacc_created ON quark_accounts(created_at);
 CREATE INDEX IF NOT EXISTS idx_qrev_created ON quark_account_reviews(created_at);
 CREATE INDEX IF NOT EXISTS idx_qexp_created ON quark_exports(created_at);
@@ -973,7 +1030,7 @@ func (s *Store) syncPostgresSerials() {
 		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
 		"quark_batches", "center_skills", "center_materials", "tech_api_keys",
 		"jd_contents", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
-		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets",
+		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets", "cloud_gpu_logs",
 	}
 	for _, tbl := range tables {
 		_, _ = s.db.Exec(`SELECT setval(pg_get_serial_sequence('` + tbl + `', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM ` + tbl + `), 1), true)`)

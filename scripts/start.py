@@ -14,12 +14,28 @@ import urllib.error
 import urllib.request
 
 from launcher_state import ROOT, RUNTIME, launcher_lock, process_matches, record_process, repo_port_targets
+from stop import stop_target
+
 BACKEND_DIR = ROOT / "backend"
 BACKEND_BIN = BACKEND_DIR / "bin" / "novel-server"
 ADMIN_WEB_DIR = ROOT / "admin-web"
 CREATOR_DIR = ROOT / "creator"
 FRONTEND_PORT = 5174
 CREATOR_PORT = 5173
+UMI_JS_PATH = "/manage/umi.js"
+MAX_LOG_BYTES = 20 * 1024 * 1024
+KEEP_LOG_TAIL_BYTES = 1 * 1024 * 1024
+POISONED_MODULE_MARKERS = (
+    b"Cannot find module 'react'",
+    b"Cannot find module 'react/jsx-dev-runtime'",
+    b'Cannot find module "react"',
+    b'Cannot find module "react/jsx-dev-runtime"',
+)
+FRONTEND_CACHE_DIRS = (
+    ADMIN_WEB_DIR / ".runtime" / "umi-dev",
+    ADMIN_WEB_DIR / ".runtime" / "utoo-workspace-cache",
+    ADMIN_WEB_DIR / "node_modules" / ".cache" / "umi",
+)
 
 
 def build_env() -> dict:
@@ -66,8 +82,66 @@ def frontend_alive(port: int, path: str, marker: str) -> bool:
         return False
 
 
+def has_poisoned_umi_dev_bundle() -> bool:
+    umi_dev_dir = ADMIN_WEB_DIR / ".runtime" / "umi-dev"
+    if not umi_dev_dir.is_dir():
+        return False
+    js_entries: list[tuple[float, pathlib.Path]] = []
+    try:
+        for js_path in umi_dev_dir.rglob("*.js"):
+            try:
+                js_entries.append((js_path.stat().st_mtime, js_path))
+            except OSError:
+                continue
+    except OSError:
+        return False
+    if not js_entries:
+        return False
+    js_entries.sort(key=lambda item: item[0], reverse=True)
+    newest_mtime = js_entries[0][0]
+    candidates: list[pathlib.Path] = []
+    for mtime, js_path in js_entries[:20]:
+        if mtime >= newest_mtime - 5.0:
+            candidates.append(js_path)
+    umi_js = umi_dev_dir / "umi.js"
+    if umi_js.is_file() and umi_js not in candidates:
+        candidates.append(umi_js)
+    for js_path in candidates:
+        try:
+            data = js_path.read_bytes()
+        except OSError:
+            continue
+        if any(marker in data for marker in POISONED_MODULE_MARKERS):
+            return True
+    return False
+
+
+def clean_frontend_caches() -> None:
+    for cache_dir in FRONTEND_CACHE_DIRS:
+        try:
+            if cache_dir.is_symlink() or cache_dir.is_file():
+                cache_dir.unlink()
+            elif cache_dir.exists():
+                shutil.rmtree(cache_dir)
+        except OSError as exc:
+            print(f"⚠ 清理前端缓存目录失败 ({cache_dir}): {exc}")
+
+
 def web_alive() -> bool:
-    return frontend_alive(FRONTEND_PORT, "/manage/", "/manage/")
+    if not frontend_alive(FRONTEND_PORT, "/manage/", "/manage/"):
+        return False
+    js_url = f"http://127.0.0.1:{FRONTEND_PORT}{UMI_JS_PATH}"
+    try:
+        with urllib.request.urlopen(js_url, timeout=2) as resp:
+            if getattr(resp, "status", resp.getcode()) != 200:
+                return False
+            if resp.headers.get_content_type() == "text/html":
+                return False
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
+    if has_poisoned_umi_dev_bundle():
+        return False
+    return True
 
 
 def creator_alive() -> bool:
@@ -77,12 +151,45 @@ def creator_alive() -> bool:
 def tail_log(path: pathlib.Path, lines: int = 20) -> str:
     if not path.exists():
         return "（暂无日志输出）"
-    content = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    try:
+        size = path.stat().st_size
+        if size == 0:
+            return "（日志为空）"
+        offset = max(0, size - 65536)
+        with path.open("rb") as f:
+            f.seek(offset)
+            raw = f.read(65536)
+    except OSError:
+        return "（日志读取失败）"
+    content = raw.decode("utf-8", errors="replace").splitlines()
+    if offset > 0 and len(content) > lines:
+        content = content[1:]
     return "\n".join(content[-lines:]) if content else "（日志为空）"
+
+
+def trim_log_if_oversized(log_path: pathlib.Path) -> None:
+    try:
+        if not log_path.exists():
+            return
+        size = log_path.stat().st_size
+        if size <= MAX_LOG_BYTES:
+            return
+        with log_path.open("rb") as f:
+            f.seek(max(0, size - KEEP_LOG_TAIL_BYTES))
+            tail_bytes = f.read(KEEP_LOG_TAIL_BYTES)
+        newline_idx = tail_bytes.find(b"\n")
+        if 0 <= newline_idx < len(tail_bytes) - 1:
+            tail_bytes = tail_bytes[newline_idx + 1 :]
+        tmp_path = log_path.with_name(f"{log_path.name}.trim.tmp")
+        tmp_path.write_bytes(tail_bytes)
+        os.replace(tmp_path, log_path)
+    except OSError:
+        pass
 
 
 def launch_process(name: str, cmd: list, cwd: pathlib.Path, env: dict) -> int:
     log_path = RUNTIME / f"{name}.log"
+    trim_log_if_oversized(log_path)
     with log_path.open("ab") as logf:
         proc = subprocess.Popen(
             cmd,
@@ -169,6 +276,10 @@ def main() -> int:
         if not npx_bin:
             print("❌ 未找到 npx，请确认 Node.js 已正确安装。")
             return 1
+        if not stop_target("frontend", "管理中心"):
+            print(f"❌ 无法安全终止残留的管理中心前端进程 (:{FRONTEND_PORT})")
+            return 1
+        clean_frontend_caches()
         fe_env = env.copy()
         fe_env.update(
             {

@@ -14,6 +14,7 @@ const hookRuntime = vi.hoisted(() => {
   const pendingEffects: Array<{ slotIdx: number; fn: () => EffectCleanup }> =
     [];
   let queryData: JdPreviewPromptResponse | undefined;
+  let lastPreviewQueryEnabled: boolean | undefined;
 
   const depsChanged = (prev?: unknown[], next?: unknown[]) => {
     if (!prev || !next) return true;
@@ -30,12 +31,22 @@ const hookRuntime = vi.hoisted(() => {
       slots.length = 0;
       pendingEffects.length = 0;
       queryData = initialQueryData;
+      lastPreviewQueryEnabled = undefined;
     },
     setQueryData(next?: JdPreviewPromptResponse) {
       queryData = next;
     },
     getQueryData() {
       return queryData;
+    },
+    setPreviewQueryEnabled(enabled?: boolean) {
+      lastPreviewQueryEnabled = enabled;
+    },
+    getLastPreviewQueryEnabled() {
+      return lastPreviewQueryEnabled;
+    },
+    getHookSlotCount() {
+      return cursor;
     },
     beginRender() {
       cursor = 0;
@@ -124,12 +135,21 @@ vi.mock('react', async () => {
 });
 
 vi.mock('@tanstack/react-query', () => ({
-  useQuery: (opts: { queryKey: unknown[] }) => {
+  useQuery: (opts: { queryKey: unknown[]; enabled?: boolean }) => {
     const isRecipe = opts.queryKey[0] === 'jd-graphic-content-recipe';
+    if (!isRecipe) {
+      hookRuntime.setPreviewQueryEnabled(opts.enabled);
+    }
     return {
-      data: isRecipe ? null : hookRuntime.getQueryData(),
+      data: isRecipe
+        ? null
+        : opts.enabled === false
+          ? undefined
+          : hookRuntime.getQueryData(),
       isLoading: false,
+      isFetching: false,
       isFetched: true,
+      refetch: vi.fn(),
     };
   },
   useQueryClient: () => ({
@@ -295,5 +315,203 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
 
     const emptyKey = reduceRecipeSkipState(initial, '', false, '');
     expect(emptyKey).toBe(initial);
+  });
+
+  it('orchestrateTriggered=false 时不触发 preview 请求，渲染待编排引导且切换后 Hooks 顺序完全稳定', () => {
+    hookRuntime.reset(undefined);
+    const triggerSpy = vi.fn();
+
+    const collectElements = (
+      node: unknown,
+      out: Array<{ type: unknown; props: Record<string, unknown> }> = [],
+    ) => {
+      if (!node || typeof node !== 'object') return out;
+      if (Array.isArray(node)) {
+        for (const item of node) collectElements(item, out);
+        return out;
+      }
+      const el = node as { type?: unknown; props?: Record<string, unknown> };
+      if ('props' in el && el.props) {
+        out.push({ type: el.type, props: el.props });
+        if (el.props.children !== undefined) {
+          collectElements(el.props.children, out);
+        }
+      }
+      return out;
+    };
+
+    const collectText = (node: unknown): string => {
+      if (typeof node === 'string' || typeof node === 'number') {
+        return String(node);
+      }
+      if (!node || typeof node !== 'object') return '';
+      if (Array.isArray(node)) return node.map(collectText).join('');
+      const el = node as { props?: { children?: unknown } };
+      return el.props?.children !== undefined
+        ? collectText(el.props.children)
+        : '';
+    };
+
+    // 第 1 轮：orchestrateTriggered=false，不发请求且展示引导与触发按钮
+    hookRuntime.beginRender();
+    const pendingTree = invokeCard({
+      skuId: 555,
+      slotIndex: 1,
+      orchestrateTriggered: false,
+      onTriggerOrchestrate: triggerSpy,
+      onOpenAssetLibrary: () => {},
+    });
+    hookRuntime.flushEffects();
+    const hookCountBefore = hookRuntime.getHookSlotCount();
+
+    expect(hookRuntime.getLastPreviewQueryEnabled()).toBe(false);
+    const pendingText = collectText(pendingTree);
+    expect(pendingText).toContain('待执行 Prompt 编排');
+    expect(pendingText).toContain('按商品执行 Prompt 编排');
+
+    const elements = collectElements(pendingTree);
+    const triggerBtn = elements.find(
+      (el) =>
+        typeof el.props.onClick === 'function' &&
+        collectText(el.props.children).includes('按商品执行 Prompt 编排'),
+    );
+    expect(triggerBtn).toBeDefined();
+    (triggerBtn?.props.onClick as (() => void) | undefined)?.();
+    expect(triggerSpy).toHaveBeenCalledTimes(1);
+
+    // 第 2 轮：切换 orchestrateTriggered=true 并加载完整穿戴数据，Hooks 数量与顺序保持完全一致
+    hookRuntime.setQueryData({
+      status: 'OK',
+      productMode: 'wearable',
+      body_zone: 'upper_body',
+      selected_assets: {
+        persona_card: {
+          title: '24岁东亚男性素人',
+          gender: 'male',
+          age_group: 'young_adult',
+          fileUrl: '/api/jd/graphic/visual-assets/files/persona_card/m1.png',
+        },
+        env_sheet: {
+          title: '户外日间柔光空镜 · 视角 01/10',
+          fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/v1.png',
+        },
+      },
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'CHEST_HALF',
+          shot_label: '胸上半身',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/p1.png',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/v1.png',
+          head_and_gaze: '微偏12°平视镜头',
+        },
+      ],
+    });
+    hookRuntime.beginRender();
+    const activeTree = invokeCard({
+      skuId: 555,
+      slotIndex: 1,
+      orchestrateTriggered: true,
+      onTriggerOrchestrate: triggerSpy,
+      onOpenAssetLibrary: () => {},
+    });
+    hookRuntime.flushEffects();
+
+    expect(hookRuntime.getHookSlotCount()).toBe(hookCountBefore);
+    expect(hookRuntime.getLastPreviewQueryEnabled()).toBe(true);
+    const activeText = collectText(activeTree);
+    expect(activeText).toContain('人物三视图');
+    expect(activeText).toContain('纯净场景空镜（一组 4 张）');
+    expect(activeText).toContain('分镜构图线稿（4 张）');
+    expect(activeText).toContain('户外日间柔光空镜');
+    expect(activeText).not.toContain('槽位 #');
+    expect(activeText).not.toContain('多模态看图重整合');
+    expect(activeText).not.toContain('锁脸出镜');
+
+    // 第 3 轮：切换到器物模式，人物三视图收敛为单行紧凑条且 Hooks 数量保持一致
+    hookRuntime.setQueryData({
+      status: 'OK',
+      productMode: 'object',
+      body_zone: 'object',
+      selected_assets: {
+        env_sheet: {
+          title: '露营木桌自然光 · 视角 01/04',
+          fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/obj1.png',
+        },
+      },
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'OBJ_HERO',
+          shot_label: '台面主视觉',
+          pose_url:
+            '/api/jd/graphic/visual-assets/files/pose_single/obj_p1.png',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/obj1.png',
+        },
+      ],
+    });
+    hookRuntime.beginRender();
+    const objectTree = invokeCard({
+      skuId: 1,
+      slotIndex: 1,
+      orchestrateTriggered: true,
+      onTriggerOrchestrate: triggerSpy,
+      onOpenAssetLibrary: () => {},
+    });
+    hookRuntime.flushEffects();
+
+    expect(hookRuntime.getHookSlotCount()).toBe(hookCountBefore);
+    const objectText = collectText(objectTree);
+    expect(objectText).toContain('人物三视图');
+    expect(objectText).toContain('器物模式 · 免人物出镜');
+    expect(objectText).not.toContain('人物三视图提示词');
+    expect(objectText).toContain('露营木桌自然光');
+
+    // 第 4 轮：包含摄影师取景预览图与焦段倍数的配方，Hooks 数量仍保持一致且渲染切换器与倍数标签
+    hookRuntime.setQueryData({
+      status: 'OK',
+      productMode: 'wearable',
+      body_zone: 'upper_body',
+      selected_assets: {
+        env_sheet: {
+          title: '老小区林荫坡道',
+          fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/e1.png',
+        },
+      },
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'FULL_BODY',
+          shot_label: '林荫石阶全身',
+          zoom_factor: '1x',
+          focal_equiv: '26mm f/2.8',
+          composition_rule: '左三分坐姿 + 右侧留白',
+          pose_url: '/api/jd/graphic/visual-assets/files/pose_single/p1.png',
+          recomposed_pose_url:
+            '/api/jd/graphic/visual-assets/files/composed_preview/sku_1_slot_1/shot_01_pose.png',
+          viewfinder_url:
+            '/api/jd/graphic/visual-assets/files/composed_preview/sku_1_slot_1/shot_01_viewfinder.png',
+          env_url: '/api/jd/graphic/visual-assets/files/env_sheet/e1.png',
+        },
+      ],
+    });
+    hookRuntime.beginRender();
+    const photoTree = invokeCard({
+      skuId: 1,
+      slotIndex: 1,
+      orchestrateTriggered: true,
+      onTriggerOrchestrate: triggerSpy,
+      onOpenAssetLibrary: () => {},
+    });
+    hookRuntime.flushEffects();
+
+    expect(hookRuntime.getHookSlotCount()).toBe(hookCountBefore);
+    const photoText = collectText(photoTree);
+    const photoTreeJson = JSON.stringify(photoTree);
+    expect(photoTreeJson).toContain('取景预览');
+    expect(photoTreeJson).toContain('重排线稿');
+    expect(photoTreeJson).toContain('shot_01_viewfinder.png');
+    expect(photoText).toContain('1x');
+    expect(photoText).toContain('左三分坐姿 + 右侧留白');
   });
 });

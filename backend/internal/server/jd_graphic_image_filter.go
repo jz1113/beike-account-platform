@@ -942,7 +942,7 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 	if projectKey == "" {
 		projectKey = "jd_graphic"
 	}
-	sysPrompt, _, sErr := s.resolveProjectSkillPrompt(
+	sysPrompt, filterSkill, sErr := s.resolveProjectSkillPrompt(
 		projectKey,
 		SkillCodeJdSmartImageFilter,
 		jdSmartImageFilterAllowedProjects,
@@ -1026,14 +1026,27 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		slotDescs = append(slotDescs, fmt.Sprintf("#%d(%s)", i+1, srcLabel))
 	}
 
-	userPrompt := fmt.Sprintf(
-		"请对照下方《当前 SKU 事实锚点》，逐一严格审核网格图中的 %d 张候选图片（%s）。\n"+
-			"【关键下游用途】所有被你判为 keep=true 的图片将全量提交给下游『16:9 物品多视图』生图引擎作为商品外观实证参考，任何异色串图或非商品主体杂图都会直接污染生成结果，请务必严格执行以下规则：\n"+
-			"1. 【唯一同色锁 · 小件配饰部位严查】全组保留图（keep=true）必须属于同一种颜色/花色（与《事实锚点》及绿标首图一致）；若出现同构图/同衣架/同模特姿势的多种颜色（如浅米色 vs 军绿色 vs 深卡其色），必为多色串图，只保留匹配锚点颜色的唯一一种，其余无论绿标或红标一律严厉剔除（keep=false）！**当商品为帽子/冷帽、手套、鞋靴等小件配饰且候选图为模特上身实拍时，严禁被模特身上的外套/裤装颜色迷惑，必须放大聚焦核查模特头上戴的帽子、手上戴的手套或脚上穿的鞋靴本身主色是否与主图一致（例如主图为米白/芥末黄帽，混入模特戴黑色帽子的图片必须直接判 keep=false 剔除）！**\n"+
-			"2. 【非商品主体杂图清零】凡是户外夜景远景光束海报、山水人物背影氛围图（商品本体占比极小 <25%% 或黑暗遮挡看不清结构，如头灯夜钓远景光柱图、情侣湖边拥抱图）、满屏促销大字报、尺码参数对比表、多色平铺合集图、或仅露出无法辨认商品全貌的一角折布+图标拼贴图，一律判 keep=false！若剔除后 0 张合格，请全部判 keep=false，系统将自动进入人工回捞池。\n\n"+
-			"%s\n\n请按编号 1..%d 输出完整 JSON 裁决数组。",
-		len(slots), strings.Join(slotDescs, "、"), buildJdSkuFactAnchorText(sku), len(slots),
-	)
+	factAnchor := buildJdSkuFactAnchorText(sku)
+	slotCountStr := strconv.Itoa(len(slots))
+	slotDescsJoined := strings.Join(slotDescs, "、")
+	userPrompt := ""
+	if tpl := s.loadJdSkillResourceText(filterSkill, SkillCodeJdSmartImageFilter, "resources/user_prompt_template.md"); tpl != "" {
+		userPrompt = strings.NewReplacer(
+			"{{slot_count}}", slotCountStr,
+			"{{slot_descs}}", slotDescsJoined,
+			"{{fact_anchor_text}}", factAnchor,
+		).Replace(tpl)
+	}
+	if strings.TrimSpace(userPrompt) == "" {
+		userPrompt = fmt.Sprintf(
+			"请对照下方《当前 SKU 事实锚点》，逐一严格审核网格图中的 %d 张候选图片（%s）。\n"+
+				"【关键下游用途】所有被你判为 keep=true 的图片将全量提交给下游『16:9 物品多视图』生图引擎作为商品外观实证参考，任何异色串图或非商品主体杂图都会直接污染生成结果，请务必严格执行以下规则：\n"+
+				"1. 【唯一同色锁 · 小件配饰部位严查】全组保留图（keep=true）必须属于同一种颜色/花色（与《事实锚点》及绿标首图一致）；若出现同构图/同衣架/同模特姿势的多种颜色（如浅米色 vs 军绿色 vs 深卡其色），必为多色串图，只保留匹配锚点颜色的唯一一种，其余无论绿标或红标一律严厉剔除（keep=false）！**当商品为帽子/冷帽、手套、鞋靴等小件配饰且候选图为模特上身实拍时，严禁被模特身上的外套/裤装颜色迷惑，必须放大聚焦核查模特头上戴的帽子、手上戴的手套或脚上穿的鞋靴本身主色是否与主图一致（例如主图为米白/芥末黄帽，混入模特戴黑色帽子的图片必须直接判 keep=false 剔除）！**\n"+
+				"2. 【非商品主体杂图清零】凡是户外夜景远景光束海报、山水人物背影氛围图（商品本体占比极小 <25%% 或黑暗遮挡看不清结构，如头灯夜钓远景光柱图、情侣湖边拥抱图）、满屏促销大字报、尺码参数对比表、多色平铺合集图、或仅露出无法辨认商品全貌的一角折布+图标拼贴图，一律判 keep=false！若剔除后 0 张合格，请全部判 keep=false，系统将自动进入人工回捞池。\n\n"+
+				"%s\n\n请按编号 1..%d 输出完整 JSON 裁决数组。",
+			len(slots), slotDescsJoined, factAnchor, len(slots),
+		)
+	}
 
 	targetModel := strings.TrimSpace(requestedModel)
 	if targetModel == "" {

@@ -1,3 +1,4 @@
+import { ReloadOutlined } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
@@ -99,7 +100,9 @@ function formatUsageDetail(row: Log): React.ReactNode {
   const outTok = Number(row.completionTokens || 0);
   const latency = Number(row.latencyMs || 0);
   const latencyNote =
-    latency > 0 ? `${(latency / 1000).toFixed(latency >= 1000 ? 1 : 2)}s` : '';
+    latency > 0 && latency <= 86_400_000
+      ? `${(latency / 1000).toFixed(latency >= 1000 ? 1 : 2)}s`
+      : '';
   if (inTok > 0 || outTok > 0) {
     return (
       <Flex vertical gap={2}>
@@ -149,6 +152,13 @@ const billingStatuses = [
   { value: 'success', label: '已结算', color: 'success' },
   { value: 'refunded', label: '已退还', color: 'default' },
 ];
+
+const billingStatusMeta: Record<string, { label: string; color: string }> = {
+  running: { label: '生成中', color: 'processing' },
+  reserved: { label: '已预扣', color: 'processing' },
+  success: { label: '已结算', color: 'success' },
+  refunded: { label: '已退还', color: 'default' },
+};
 
 function ReconcileDialog({
   row,
@@ -316,10 +326,16 @@ export function BillingLogsPanel() {
       requestCreatorAdminJson<{ total: number; logs: Log[] }>(
         `/api/admin/logs?limit=${pageSize}&offset=${(page - 1) * pageSize}&status=${encodeURIComponent(status)}`,
       ),
+    refetchInterval: (q) =>
+      q.state.data?.logs?.some(
+        (item) => item.status === 'reserved' || item.status === 'running',
+      )
+        ? 3000
+        : false,
   });
   return (
     <Flex vertical gap={12} style={{ minWidth: 0 }}>
-      <Flex>
+      <Flex justify="space-between" align="center" gap={8}>
         <Select
           aria-label="账单状态"
           style={{ width: 135 }}
@@ -330,6 +346,13 @@ export function BillingLogsPanel() {
           }}
           options={[{ value: '', label: '全部状态' }, ...billingStatuses]}
         />
+        <Button
+          icon={<ReloadOutlined />}
+          loading={query.isFetching}
+          onClick={() => void query.refetch()}
+        >
+          刷新
+        </Button>
       </Flex>
       {query.isError && (
         <Alert
@@ -392,9 +415,7 @@ export function BillingLogsPanel() {
             dataIndex: 'status',
             width: 100,
             render: (value: string, row) => {
-              const state = billingStatuses.find(
-                (item) => item.value === value,
-              );
+              const state = billingStatusMeta[value];
               return (
                 <>
                   <Tag color={state?.color}>

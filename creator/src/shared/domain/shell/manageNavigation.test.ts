@@ -23,6 +23,8 @@ describe('管理地址兼容', () => {
     ['/ai/channels?view=billing&tab=keys&tab=list#recent', '/ai/channels?view=billing&tab=list#recent'],
     ['/ai/channels?tab=list&view=storage#bucket', '/ai/channels?tab=list&view=storage#bucket'],
     ['/ai/channels?tab=keys&view=table', '/ai/channels'],
+    ['/ai/channels?view=billing', '/ai/channels?view=billing'],
+    ['/ai/gpu-logs?job=abc#tail', '/ai/channels?view=billing&job=abc#tail'],
     ['/ai/models?tab=list', '/ai/models?tab=list'],
     ['/ai/projects?tab=keys', '/ai/projects?tab=keys'],
     ['/manage', '/'],

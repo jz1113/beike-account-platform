@@ -77,8 +77,8 @@ export default defineConfig({
   mock: false,
   utoopack: {
     root: '..',
-    // 缓存对应包含共享导航源码的仓库根，与旧版仅管理目录的模块图隔离。
-    cacheDirectory: '.runtime/utoo-workspace-cache',
+    // node_modules 变动后持久化缓存易残留旧模块映射，显式关闭以保证热更新与构建稳定性。
+    persistentCaching: false,
     devServer: {
       dynamicHmrChunkLists: true,
       lazyDynamicImports: false,

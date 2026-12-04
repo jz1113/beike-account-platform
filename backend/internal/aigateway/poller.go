@@ -31,6 +31,9 @@ func (e *AcceptedTaskSaveError) Error() string {
 func (e *AcceptedTaskSaveError) Unwrap() error { return e.cause }
 
 func saveAcceptedTask(st *store.Store, task model.AiTask) error {
+	if task.CreatedAt <= 0 {
+		task.CreatedAt = time.Now().UnixMilli()
+	}
 	if err := st.SaveAiTask(task); err != nil {
 		log.Printf("受理回执保存失败：本地任务 %s，上游回执 %q：%v", task.TaskID, task.UpstreamTaskID, err)
 		return &AcceptedTaskSaveError{taskID: task.TaskID, upstreamID: task.UpstreamTaskID, cause: err}
@@ -117,7 +120,10 @@ func RefreshAiTask(ctx context.Context, st *store.Store, task *model.AiTask) (*m
 			applyVideoPollResult(ctx, site, &next, parsed)
 		}
 		if next.Status == "SUCCEEDED" || next.Status == "FAILED" {
-			next.DurationMs = time.Now().UnixMilli() - next.CreatedAt
+			nowMs := time.Now().UnixMilli()
+			if next.CreatedAt > 1_000_000_000_000 && nowMs >= next.CreatedAt {
+				next.DurationMs = nowMs - next.CreatedAt
+			}
 		}
 		break
 	}

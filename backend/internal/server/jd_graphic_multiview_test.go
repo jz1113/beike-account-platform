@@ -407,8 +407,8 @@ func TestEnsureBuiltinCenterSkillsV2UpgradeAndDoubleUploadsFix(t *testing.T) {
 	}
 
 	upgraded, _ := st.GetCenterSkill(legacyID)
-	if upgraded.Version != "2.0.0" {
-		t.Fatalf("期望升级到 2.0.0，实际=%s", upgraded.Version)
+	if upgraded.Version != "2.1.0" {
+		t.Fatalf("期望升级到 2.1.0，实际=%s", upgraded.Version)
 	}
 	if hasDoubleUploadsPath(upgraded.StorageDir) {
 		t.Fatalf("StorageDir 仍含双层 uploads 污染: %s", upgraded.StorageDir)
@@ -417,13 +417,13 @@ func TestEnsureBuiltinCenterSkillsV2UpgradeAndDoubleUploadsFix(t *testing.T) {
 		t.Fatalf("升级后 PromptContent 未写入唯一同色锁规范")
 	}
 
-	// 验证 v2.0.0 状态下二次调用保留人工编辑正文
+	// 验证 v2.1.0 状态下二次调用保留人工编辑正文
 	upgraded.PromptContent = "MANUAL_V2_KEEP"
 	_, _ = st.SaveCenterSkill(*upgraded)
 	_, _ = EnsureBuiltinCenterSkills(st, "二次校验")
 	reloaded, _ := st.GetCenterSkill(legacyID)
 	if reloaded.PromptContent != "MANUAL_V2_KEEP" {
-		t.Fatalf("v2.0.0 二次初始化不得覆盖人工修改正文，实际=%s", reloaded.PromptContent)
+		t.Fatalf("v2.1.0 二次初始化不得覆盖人工修改正文，实际=%s", reloaded.PromptContent)
 	}
 
 	// 验证 wupin-duoshitu 已同步挂载且项目隔离到 [jd_graphic jd_video]
@@ -605,8 +605,17 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 		t.Fatalf("multiview 响应异常: %+v", mvResp.Data.Multiview)
 	}
 
-	// 2. 下游一键生图裁切（显式 mode=grid 验证四宫格净切分支）+ 文案质检入库 + 配方接口验证
-	postRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 1, "mode": "grid"})
+	// 1.5 验证视觉资产库为空且默认 useVisualAssets=true 时自动拦截 SKIPPED，零生图消耗
+	skipRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 1, "mode": "grid"})
+	if skipRec.Code != http.StatusOK || !strings.Contains(skipRec.Body.String(), `"skipped":true`) {
+		t.Fatalf("空视觉资产库默认 generate-post 应触发 SKIPPED 拦截: code=%d body=%s", skipRec.Code, skipRec.Body.String())
+	}
+	if len(seenPostRefs) != 0 {
+		t.Fatalf("空资产库被跳过时不得发起生图请求: %#v", seenPostRefs)
+	}
+
+	// 2. 下游一键生图裁切（显式关闭视觉资产库 + mode=grid 验证四宫格净切分支）+ 文案质检入库 + 配方接口验证
+	postRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 1, "mode": "grid", "useVisualAssets": false})
 	if postRec.Code != http.StatusOK {
 		t.Fatalf("POST /generate-post failed: %d %s", postRec.Code, postRec.Body.String())
 	}
@@ -640,13 +649,14 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 	if recipeRec.Code != http.StatusOK {
 		t.Fatalf("GET /recipe failed: %d %s", recipeRec.Code, recipeRec.Body.String())
 	}
-	if (!strings.Contains(recipeRec.Body.String(), `"version":"3.1.0"`) && !strings.Contains(recipeRec.Body.String(), `"version":"3.0.0"`)) || !strings.Contains(recipeRec.Body.String(), `"mode":"grid"`) {
-		t.Fatalf("unexpected recipe payload: %s", recipeRec.Body.String())
+	recipeBody := recipeRec.Body.String()
+	if (!strings.Contains(recipeBody, `"version":"3.8.0"`) && !strings.Contains(recipeBody, `"version":"3.7.0"`) && !strings.Contains(recipeBody, `"version":"3.6.0"`) && !strings.Contains(recipeBody, `"version":"3.5.0"`) && !strings.Contains(recipeBody, `"version":"3.4.0"`) && !strings.Contains(recipeBody, `"version":"3.3.1"`) && !strings.Contains(recipeBody, `"version":"3.2.1"`) && !strings.Contains(recipeBody, `"version":"3.2.0"`) && !strings.Contains(recipeBody, `"version":"3.1.0"`) && !strings.Contains(recipeBody, `"version":"3.0.0"`)) || !strings.Contains(recipeBody, `"mode":"grid"`) {
+		t.Fatalf("unexpected recipe payload: %s", recipeBody)
 	}
 
 	// 3. 验证默认 single 模式（4 镜头并发直出 + 偶发失败重试 + 全局并发信号量）
-	// 复用上面同一个 mockGW 的话我们检查新增第 2 槽位（默认 mode=single）
-	singleRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 2})
+	// 复用上面同一个 mockGW 的话我们检查新增第 2 槽位（默认 mode=single，显式关闭视觉资产库测单图兜底）
+	singleRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 2, "useVisualAssets": false})
 	if singleRec.Code != http.StatusOK {
 		t.Fatalf("POST /generate-post (default single) failed: %d %s", singleRec.Code, singleRec.Body.String())
 	}
@@ -1199,5 +1209,87 @@ func TestJdSingleModeConcurrentShotsRetryAndSem(t *testing.T) {
 	}
 	if len(sem) != 0 {
 		t.Fatalf("expected ImageSem completely released, len=%d", len(sem))
+	}
+}
+
+func TestCompileJdMultiviewPromptFromTemplateAndDriftRefresh(t *testing.T) {
+	tplBytes, err := os.ReadFile(filepath.Join("..", "..", "data", "uploads", "skills", "wupin-duoshitu", "resources", "prompt_template_16x9.txt"))
+	if err != nil {
+		t.Fatalf("read prompt_template_16x9.txt failed: %v", err)
+	}
+	sku := model.JdSkuPoolItem{
+		ID:      202,
+		SkuID:   "SKU-TPL-01",
+		SkuName: "深空灰户外软壳夹克",
+	}
+	spec := &jdMultiviewSpec{
+		ItemName:  "深空灰户外软壳夹克",
+		Colors:    "通体深空灰",
+		Structure: "立领全拉链门襟，无后贴袋",
+		Materials: "防泼水四面弹软壳面料",
+		LogoFact:  "左胸白色山峰刺绣标",
+		HasSide:   true,
+		HasBack:   false,
+		Views: jdMultiviewViews{
+			Front: "正面立体主视图",
+			Side:  "侧面视图",
+			Back:  "非法背面描述",
+		},
+		Details:  []jdMultiviewSpecDetail{{Label: "立领门襟", Desc: "立领防风拉链微距"}},
+		Textures: []jdMultiviewSpecDetail{{Label: "防风软壳", Desc: "致密防泼水织纹微距"}},
+	}
+
+	rendered, views := compileJdMultiviewPromptFromTemplate(spec, sku, "none", false, "4K 3840x2160", 3, string(tplBytes))
+	if len(views) != 2 || spec.Views.Back != "" {
+		t.Fatalf("模板编译未严格执行 hasBack=false 门禁: views=%v back=%q", views, spec.Views.Back)
+	}
+	if strings.Contains(rendered, "{resolution_text}") || strings.Contains(rendered, "{upper_views_block}") || strings.Contains(rendered, "非法背面描述") {
+		t.Fatalf("模板存在未替换占位符或未剥离背面描述: %s", rendered)
+	}
+	if !strings.Contains(rendered, "基于上传的 3 张商品参考图") || !strings.Contains(rendered, "左胸白色山峰刺绣标") {
+		t.Fatalf("模板渲染缺失 ref_count 或 logoFact: %s", rendered)
+	}
+
+	// 验证模板为空时自动回退内置 compileJdMultiviewPrompt
+	fbPrompt, _ := compileJdMultiviewPromptFromTemplate(spec, sku, "none", false, "4K 3840x2160", 3, "")
+	if !strings.Contains(fbPrompt, "无字净板模式") {
+		t.Fatalf("空模板回退行为异常: %s", fbPrompt)
+	}
+
+	// 验证 ensureJdProjectSkillMounted 的 SHA256 漂移检测与自动刷新（且不覆盖同版本人工 PromptContent）
+	_, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+	if _, eErr := EnsureBuiltinCenterSkills(st, "drift-init"); eErr != nil {
+		t.Fatalf("EnsureBuiltinCenterSkills init failed: %v", eErr)
+	}
+	allSkills, _ := st.ListCenterSkills()
+	var filterSk *model.CenterSkill
+	for i := range allSkills {
+		if allSkills[i].SkillCode == SkillCodeJdSmartImageFilter {
+			cp := allSkills[i]
+			filterSk = &cp
+			break
+		}
+	}
+	if filterSk == nil {
+		t.Fatalf("missing jd-smart-image-filter after EnsureBuiltinCenterSkills")
+	}
+	filterSk.PromptContent = "MANUAL_KEEP_ON_DRIFT_REFRESH"
+	_, _ = st.SaveCenterSkill(*filterSk)
+
+	tplDiskPath := filepath.Join(filterSk.StorageDir, "resources", "user_prompt_template.md")
+	if wErr := os.WriteFile(tplDiskPath, []byte("DRIFTED_CONTENT"), 0o644); wErr != nil {
+		t.Fatalf("simulate disk drift failed: %v", wErr)
+	}
+	if _, eErr := EnsureBuiltinCenterSkills(st, "drift-heal"); eErr != nil {
+		t.Fatalf("EnsureBuiltinCenterSkills heal failed: %v", eErr)
+	}
+	healedDisk, _ := os.ReadFile(tplDiskPath)
+	if string(healedDisk) != jdSmartImageFilterUserPromptTemplate {
+		t.Fatalf("SHA256 漂移后应自动刷新磁盘模板文件，实际=%q", string(healedDisk))
+	}
+	reloaded, _ := st.GetCenterSkill(filterSk.ID)
+	if reloaded.PromptContent != "MANUAL_KEEP_ON_DRIFT_REFRESH" {
+		t.Fatalf("同版本磁盘漂移刷新不应覆盖人工 PromptContent，实际=%q", reloaded.PromptContent)
 	}
 }

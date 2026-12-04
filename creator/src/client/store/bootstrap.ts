@@ -40,6 +40,16 @@ export interface AppStoreBootstrap {
 type BootstrapServices = typeof browserServices;
 const active = new WeakMap<StoreApi<AppState>, AppStoreBootstrap>();
 const initialized = new WeakSet<StoreApi<AppState>>();
+const pausedAssistantExpiryIds = new WeakMap<StoreApi<AppState>, Set<string>>();
+
+function getPausedAssistantExpiryIds(store: StoreApi<AppState>): Set<string> {
+  let paused = pausedAssistantExpiryIds.get(store);
+  if (!paused) {
+    paused = new Set<string>();
+    pausedAssistantExpiryIds.set(store, paused);
+  }
+  return paused;
+}
 
 /** Expire chat history, leaving canvas sessions and generated assets intact. */
 export function expireConversations(store: StoreApi<AppState>, now = Date.now()) {
@@ -49,8 +59,15 @@ export function expireConversations(store: StoreApi<AppState>, now = Date.now())
     if (!session.canvasProjectId && !session.id.startsWith('canvas-session:') && expired(session.createdAt)
       && !session.tasks.some(task => isImageTaskActive(task.status))) state.deleteSession(session.id, { preserveGenerations: true });
   }
+  const pausedIds = getPausedAssistantExpiryIds(store);
   for (const session of state.assistantSessions || []) {
-    if (!canvasAssistantProjectId(session.id) && expired(session.createdAt)) void state.deleteAssistantSession(session.id);
+    if (canvasAssistantProjectId(session.id) || pausedIds.has(session.id) || !expired(session.createdAt)) continue;
+    const pending = state.deleteAssistantSession(session.id);
+    if (pending && typeof pending.then === 'function') {
+      void pending.then(result => {
+        if (result?.unauthorized) pausedIds.add(session.id);
+      }, () => undefined);
+    }
   }
 }
 
@@ -133,6 +150,7 @@ export function bootstrapAppStore(store: StoreApi<AppState>, services: Bootstrap
     detachAssistantDeletions();
     cancelAssistant();
     clearInterval(expiryTimer);
+    pausedAssistantExpiryIds.delete(store);
     active.delete(store);
   } };
   active.set(store, handle);

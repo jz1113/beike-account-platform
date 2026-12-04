@@ -218,7 +218,7 @@ func (s adminService) logs(ctx context.Context, filter adminLogsFilter) adminRes
 	totalCount := 0
 	fetchWindow := filter.Limit + filter.Offset
 
-	if filter.Status != "reserved" {
+	if true {
 		where := []string{"1=1"}
 		args := []any{}
 		if filter.Model != "" {
@@ -229,7 +229,9 @@ func (s adminService) logs(ctx context.Context, filter adminLogsFilter) adminRes
 			where = append(where, `l."channelId" = ?`)
 			args = append(args, filter.ChannelID)
 		}
-		if filter.Status != "" {
+		if filter.Status == "reserved" {
+			where = append(where, `l."status" = 'running'`)
+		} else if filter.Status != "" {
 			where = append(where, `l."status" = ?`)
 			args = append(args, filter.Status)
 		}

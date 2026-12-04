@@ -73,8 +73,8 @@ func TestSmartImageFilterSkillMountIsolationAndManifestDownload(t *testing.T) {
 	if len(sk.ProjectKeys) != 2 || sk.ProjectKeys[0] != "jd_graphic" || sk.ProjectKeys[1] != "jd_video" {
 		t.Fatalf("期望适用项目为 [jd_graphic jd_video]，实际=%v", sk.ProjectKeys)
 	}
-	if sk.FileCount != 3 || sk.EnvStatus != "ready" {
-		t.Fatalf("期望 3 个文件且环境就绪，实际 fileCount=%d envStatus=%s", sk.FileCount, sk.EnvStatus)
+	if sk.FileCount != 4 || sk.EnvStatus != "ready" {
+		t.Fatalf("期望 4 个文件且环境就绪，实际 fileCount=%d envStatus=%s", sk.FileCount, sk.EnvStatus)
 	}
 
 	// 二次执行 EnsureBuiltinCenterSkills 不得覆盖人工修改的正文
@@ -225,8 +225,8 @@ func TestSmartImageFilterSkillMountIsolationAndManifestDownload(t *testing.T) {
 		Data model.CenterSkill `json:"data"`
 	}
 	_ = json.Unmarshal(upRec.Body.Bytes(), &upResp)
-	if upResp.Data.FileCount != 3 {
-		t.Fatalf("复传导出 zip 后文件数应保持 3（跳过清单自动生成文件），实际=%d files=%+v", upResp.Data.FileCount, upResp.Data.Files)
+	if upResp.Data.FileCount != 4 {
+		t.Fatalf("复传导出 zip 后文件数应保持 4（跳过清单自动生成文件），实际=%d files=%+v", upResp.Data.FileCount, upResp.Data.Files)
 	}
 }
 

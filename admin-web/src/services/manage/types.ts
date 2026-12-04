@@ -273,6 +273,7 @@ export interface QuarkReviewDailyOrgStat {
   approved: number;
   rejected: number;
   total: number;
+  approveRate?: number;
   rejectRate: number;
   rejectShare: number;
   approveShare: number;
@@ -927,6 +928,7 @@ export interface JdVisualAssetStats {
   categories: string[];
   poseCategories?: string[];
   envCategories?: string[];
+  colorCategories?: string[];
   sceneTypes?: string[];
   envLightingTags?: string[];
   ruleLightingTags?: string[];
@@ -966,6 +968,20 @@ export interface JdVisualAssetDeleteResponse {
 
 export interface JdVisualAssetPurgeResponse {
   purged: number;
+  stats: JdVisualAssetStats;
+}
+
+export interface JdVisualSceneGroupToggleResponse {
+  sceneGroupId: string;
+  enabled: boolean;
+  updated: number;
+  stats: JdVisualAssetStats;
+}
+
+export interface JdVisualSceneGroupDeleteResponse {
+  deleted: boolean;
+  sceneGroupId: string;
+  deletedCount: number;
   stats: JdVisualAssetStats;
 }
 
@@ -1107,6 +1123,18 @@ export interface JdPromptShotPlanItem {
   shotScale?: string;
   shot_label?: string;
   shotLabel?: string;
+  camera_pitch?: string;
+  cameraPitch?: string;
+  camera_pitch_label?: string;
+  cameraPitchLabel?: string;
+  zoom_factor?: string;
+  zoomFactor?: string;
+  focal_equiv?: string;
+  focalEquiv?: string;
+  composition_rule?: string;
+  compositionRule?: string;
+  anti_defect_guards?: string[];
+  antiDefectGuards?: string[];
   body_zone?: string;
   bodyZone?: string;
   pose_uid?: string;
@@ -1114,11 +1142,20 @@ export interface JdPromptShotPlanItem {
   pose_path?: string;
   pose_url?: string;
   poseUrl?: string;
+  recomposed_pose_path?: string;
+  recomposed_pose_url?: string;
+  recomposedPoseUrl?: string;
   env_uid?: string;
   envUid?: string;
   env_path?: string;
   env_url?: string;
   envUrl?: string;
+  zoomed_env_path?: string;
+  zoomed_env_url?: string;
+  zoomedEnvUrl?: string;
+  viewfinder_path?: string;
+  viewfinder_url?: string;
+  viewfinderUrl?: string;
   scene_group_id?: string;
   sceneGroupId?: string;
   view_index?: string | number;
@@ -1267,6 +1304,10 @@ export interface JdPreviewPromptResponse {
   copywritingModel?: string;
   pose_count?: number;
   refs_count?: number;
+  snapshotUpdatedAt?: number;
+  snapshot_updated_at?: number;
+  createdAt?: number;
+  created_at?: number;
   skillId?: number;
   skillName?: string;
 }
@@ -2238,4 +2279,80 @@ export interface DailyReportPreview {
 export interface DailyReportsOverview {
   configs: DailyReportConfig[];
   sends: DailyReportSendLog[];
+}
+
+export interface CloudGpuActiveBatch {
+  batchId: string;
+  kind: string;
+  batchSize: number;
+  canvas: string;
+  stage: 'idle' | 'queue_wait' | 'text_encode' | 'dit_denoise' | 'vae_decode' | string;
+  stepCurrent: number;
+  stepTotal: number;
+  elapsedSec: number;
+  etaSec: number;
+  activeLora?: string;
+}
+
+export interface CloudGpuNodeStatus {
+  nodeId: string;
+  nodeName: string;
+  gpuName: string;
+  endpoint: string;
+  status: 'idle' | 'running' | 'offline' | 'error' | string;
+  online: boolean;
+  vramUsedMiB: number;
+  vramTotalMiB: number;
+  peakVramMiB: number;
+  gpuUtilPct: number;
+  tempC: number;
+  powerW: number;
+  queuedJobs: number;
+  activeBatch?: CloudGpuActiveBatch | null;
+  stats?: Record<string, unknown>;
+  sourceMode: string;
+  heartbeatAt: number;
+  updatedAt: number;
+}
+
+export interface CloudGpuJob {
+  jobId: string;
+  nodeId: string;
+  jobType: string;
+  title: string;
+  stage: string;
+  status: 'QUEUED' | 'RUNNING' | 'SUCCEEDED' | 'FAILED' | 'STOPPED' | string;
+  doneCount: number;
+  totalCount: number;
+  cachedCount: number;
+  gpuCount: number;
+  failedCount: number;
+  concurrency: number;
+  ratePerMin: number;
+  etaSec: number;
+  detail?: Record<string, unknown>;
+  errorMsg?: string;
+  startedAt: number;
+  finishedAt: number;
+  updatedAt: number;
+}
+
+export interface CloudGpuLogEntry {
+  id: number;
+  jobId: string;
+  nodeId: string;
+  source: 'cloud_gpu' | 'distiller' | 'system' | string;
+  level: 'INFO' | 'STEP' | 'SUCCESS' | 'WARN' | 'ERROR' | string;
+  stage: string;
+  message: string;
+  meta?: Record<string, unknown>;
+  createdAt: number;
+}
+
+export interface CloudGpuOverviewResponse {
+  nodes: CloudGpuNodeStatus[];
+  jobs: CloudGpuJob[];
+  logs: CloudGpuLogEntry[];
+  latestLogId: number;
+  serverTime: number;
 }

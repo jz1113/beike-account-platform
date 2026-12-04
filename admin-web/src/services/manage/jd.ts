@@ -31,6 +31,8 @@ import type {
   JdVisualAssetListResponse,
   JdVisualAssetPurgeResponse,
   JdVisualAssetToggleResponse,
+  JdVisualSceneGroupDeleteResponse,
+  JdVisualSceneGroupToggleResponse,
 } from './types';
 
 function readBrowserWanbangHeaders(): Record<string, string> {
@@ -587,6 +589,25 @@ export const jdApi = {
     unwrap(
       request<ApiRes<JdVisualAssetDeleteResponse>>(
         `/api/jd/graphic/visual-assets/${id}`,
+        {
+          method: 'DELETE',
+        },
+      ),
+    ),
+  setJdVisualSceneGroupEnabled: (groupId: string, enabled: boolean) =>
+    unwrap(
+      request<ApiRes<JdVisualSceneGroupToggleResponse>>(
+        `/api/jd/graphic/visual-assets/scene-groups/${encodeURIComponent(groupId)}/enabled`,
+        {
+          method: 'PATCH',
+          data: { enabled },
+        },
+      ),
+    ),
+  deleteJdVisualSceneGroup: (groupId: string) =>
+    unwrap(
+      request<ApiRes<JdVisualSceneGroupDeleteResponse>>(
+        `/api/jd/graphic/visual-assets/scene-groups/${encodeURIComponent(groupId)}`,
         {
           method: 'DELETE',
         },

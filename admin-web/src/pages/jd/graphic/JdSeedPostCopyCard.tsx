@@ -223,7 +223,7 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
         <div
           style={{
             marginTop: 10,
-            maxWidth: 840,
+            width: '100%',
             fontSize: 15,
             lineHeight: 1.85,
             color: token.colorTextQuaternary,
@@ -513,7 +513,7 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
             gap={14}
             style={{
               marginTop: 14,
-              maxWidth: 840,
+              width: '100%',
             }}
           >
             {bodyBlocks.map((block) => {

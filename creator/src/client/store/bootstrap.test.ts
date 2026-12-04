@@ -240,3 +240,69 @@ it('expires conversations from creation while preserving canvas sessions', () =>
   expect(deleteAssistantSession).toHaveBeenCalledOnce();
   expect(deleteAssistantSession).toHaveBeenCalledWith('assistant-old');
 });
+
+it('pauses repeated remote expiry retries after a 401 unauthorized response', async () => {
+  const now = 200_000_000;
+  const deleteAssistantSession = vi.fn((id: string) => {
+    if (id === 'assistant-unauth') {
+      return Promise.resolve({ success: false, error: '删除失败 (HTTP 401)', unauthorized: true });
+    }
+    return Promise.resolve({ success: false, error: '删除失败 (HTTP 500)' });
+  });
+  const store = createStore<AppState>(() => ({
+    sessions: [],
+    assistantSessions: [
+      { id: 'assistant-unauth', createdAt: now - 86_400_000 },
+      { id: 'assistant-retryable', createdAt: now - 86_400_000 },
+    ],
+    deleteSession: vi.fn(),
+    deleteAssistantSession,
+  } as unknown as AppState));
+
+  expireConversations(store, now);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  expect(deleteAssistantSession).toHaveBeenCalledTimes(2);
+  expect(deleteAssistantSession).toHaveBeenNthCalledWith(1, 'assistant-unauth');
+  expect(deleteAssistantSession).toHaveBeenNthCalledWith(2, 'assistant-retryable');
+
+  expireConversations(store, now + 60_000);
+  await Promise.resolve();
+
+  expect(deleteAssistantSession).toHaveBeenCalledTimes(3);
+  expect(deleteAssistantSession).toHaveBeenLastCalledWith('assistant-retryable');
+});
+
+it('stops 60s interval expiry retries for 401 sessions and clears paused state on dispose', async () => {
+  vi.useFakeTimers();
+  try {
+    const { store, services } = fixture();
+    const deleteAssistantSession = vi.fn(() => Promise.resolve({
+      success: false,
+      error: '删除失败 (HTTP 401)',
+      unauthorized: true,
+    }));
+    store.setState({
+      assistantSessions: [{ id: 'assistant-expired', createdAt: Date.now() - 86_400_000 }],
+      deleteSession: vi.fn(),
+      deleteAssistantSession,
+    } as unknown as Partial<AppState>);
+
+    const handle = bootstrapAppStore(store, services);
+    await handle.ready;
+    await Promise.resolve();
+    expect(deleteAssistantSession).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(deleteAssistantSession).toHaveBeenCalledTimes(1);
+
+    handle.dispose();
+    expireConversations(store, Date.now());
+    await Promise.resolve();
+    expect(deleteAssistantSession).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});

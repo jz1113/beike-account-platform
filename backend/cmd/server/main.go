@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"log"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	yuntuembed "beike.local/cloud/src/backend/embed"
+	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/server"
 	"meituan-novel-backend/internal/store"
 )
@@ -25,6 +27,9 @@ func main() {
 	dbPath := flag.String("db", envDefault("DB_PATH", ""), "SQLite 数据库文件路径（未设置 DATABASE_URL 时生效，默认自动沿用已有库）")
 	databaseURLFlag := flag.String("database-url", "", "PostgreSQL 连接串（也可通过环境变量 DATABASE_URL 配置）")
 	staticDir := flag.String("static", envDefault("STATIC_DIR", ""), "前端打包产物目录（可选）")
+	syncJdAssetsDir := flag.String("sync-jd-assets", "", "一次性导入指定本机目录中的京东多模态视觉资产包并退出")
+	syncJdReplace := flag.Bool("sync-jd-replace", false, "执行 -sync-jd-assets 前是否清空旧视觉资产")
+	generateJdSkusFlag := flag.String("generate-jd-skus", "", "按逗号分隔的 jd_sku_pool ID 列表执行完整种草图文自动生成并退出")
 	flag.Parse()
 
 	cfg := store.RuntimeConfig(*dbPath, *databaseURLFlag)
@@ -60,6 +65,90 @@ func main() {
 	}
 	srv := server.New(st, jwtSecret, resolvedStaticDir)
 	srv.EnsureBuiltinCenterSkills()
+
+	if dir := strings.TrimSpace(*syncJdAssetsDir); dir != "" {
+		cleanDir := filepath.Clean(dir)
+		res, _, syncErr := srv.ImportVisualAssetsFromDir(cleanDir, filepath.Base(cleanDir), *syncJdReplace)
+		if syncErr != nil {
+			log.Fatalf("同步京东多模态视觉资产库失败: %v", syncErr)
+		}
+		log.Printf(
+			"京东多模态视觉资产库同步完成: purged=%v imported=%v updated=%v skipped=%v total=%v poseCount=%v envCount=%v cardCount=%v snapshot=%v",
+			res["purged"], res["imported"], res["updated"], res["skipped"], res["total"], res["poseCount"], res["envCount"], res["cardCount"], res["snapshotPath"],
+		)
+		return
+	}
+
+	if rawIDs := strings.TrimSpace(*generateJdSkusFlag); rawIDs != "" {
+		srv.InstallAiTaskBillingObserver()
+		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+		defer cancel()
+		sem := make(chan struct{}, 4)
+		parts := strings.Split(rawIDs, ",")
+		summaries := make([]map[string]any, 0, len(parts))
+		hasFailure := false
+		for _, p := range parts {
+			p = strings.TrimSpace(p)
+			if p == "" {
+				continue
+			}
+			id, pErr := strconv.ParseInt(p, 10, 64)
+			if pErr != nil || id <= 0 {
+				log.Printf("无效 SKU ID: %q", p)
+				hasFailure = true
+				continue
+			}
+			sku, gErr := st.GetJdSkuPoolItem(id)
+			if gErr != nil || sku == nil {
+				log.Printf("读取 SKU 失败 id=%d err=%v", id, gErr)
+				hasFailure = true
+				continue
+			}
+			res, code, genErr := srv.GenerateOneJdSkuPost(
+				ctx,
+				*sku,
+				server.JdAutoGeneratePostReq{
+					SlotIndex: 1,
+					Mode:      "single",
+					ImageSem:  sem,
+				},
+				1,
+				sku.OrgID,
+				sku.OrgName,
+				"系统实测",
+				"127.0.0.1",
+				false,
+			)
+			itemSummary := map[string]any{
+				"skuId": id,
+				"code":  code,
+			}
+			if genErr != nil {
+				itemSummary["error"] = genErr.Error()
+				hasFailure = true
+			} else if res != nil {
+				if contentObj, ok := res["content"].(*model.JdContentItem); ok && contentObj != nil {
+					itemSummary["contentId"] = contentObj.ID
+					itemSummary["title"] = contentObj.Title
+				} else if recipeMap, ok := res["recipe"].(map[string]any); ok {
+					itemSummary["contentId"] = recipeMap["contentId"]
+				}
+				itemSummary["assetRouteMode"] = res["assetRouteMode"]
+				itemSummary["imageModel"] = res["imageModel"]
+				itemSummary["copywritingModel"] = res["copywritingModel"]
+				itemSummary["skipped"] = res["skipped"]
+			}
+			summaries = append(summaries, itemSummary)
+			log.Printf("SKU %d 生成结果: %+v", id, itemSummary)
+		}
+		if b, mErr := json.MarshalIndent(summaries, "", "  "); mErr == nil {
+			log.Printf("批量实测摘要:\n%s", string(b))
+		}
+		if hasFailure {
+			os.Exit(1)
+		}
+		return
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

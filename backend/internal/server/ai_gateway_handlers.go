@@ -51,6 +51,7 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	}
 	s.BackfillHistoricalAiTaskLogs(ctx)
 	s.InstallAiTaskBillingObserver()
+	syncLocalTelemetryRuntimeConfig(s.store)
 	_ = s.store.EnsureDailyReportConfigs()
 	aigateway.StartBackgroundPoller(ctx, s.store)
 	go s.runDailyReportWorker(ctx)

@@ -593,8 +593,8 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 			maxBody = 250
 		}
 
-		userPrompt := fmt.Sprintf("槽位：#%d｜创作方向：%s\n场景提示：%s\n\n商品事实锚点：\n%s",
-			req.SlotIndex, req.DirectionTag, req.ScenePlan, anchorText)
+		userPrompt := fmt.Sprintf("槽位：#%d｜创作方向：%s\n场景提示：%s\n%s\n\n商品事实锚点：\n%s",
+			req.SlotIndex, req.DirectionTag, req.ScenePlan, buildJdCurrentSeasonContext(time.Now()), anchorText)
 		if len(resolvedImages) > 0 {
 			userPrompt += fmt.Sprintf("\n\n已附带生成后的实拍/种草组图（共 %d 张），请逐张观察画面中的商品颜色、款式、套装件数、人物穿搭场景及步骤顺序，确保生成的标题、三段式正文与图片内容 100%% 一致，严禁编造图中不存在的细节或抄错参数。", len(resolvedImages))
 		}
@@ -618,9 +618,9 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		// 若「标题文案模型」与「提示词生成模型」一致，合并为单次请求以节省额度
 		if strings.EqualFold(copyModel, promptModel) {
 			sysPrompt := fmt.Sprintf(`你是京东种草图文高优质率文案主笔，严格遵守《京东商品种草图文项目需求与执行 SOP》：
-1. 标题（title）：严格 %d～%d 字（黄金甜区 13～18 字），直击痛点或实测场景；空格不算断句，严禁用空格代标点；双分句用中文逗号或“｜”；禁用“救星、根源、消肿、样样行、弯道超车、妈生底色”等违禁夸大词。
-2. 正文（bodyText）：严格 %d～%d 字标准三段式（①真实生活痛点切入 → ②2～4点可摸得着/测得出的细节体验与参数，可用简短符号分点增强“活人感” → ③尺码/接口/选型实用贴士收尾），必带标准中文标点。
-3. 去 AI 味与防驳回：严禁出现“姐妹们、按头安利、不管干皮还是油皮、用过都说真香、质量杠杠的、总而言之”等万能套话；严禁照抄商详文案；所有规格数值必须 100%% 与事实锚点一致；避开“冬日治愈/宝藏独立/私服/御用/万能/清仓/小熊/蟹肉棒/悄咪咪”等高危敏感词与跨词连读；严禁提淘宝/小红书/抖音等外站。
+1. 标题（title）：严格 %d～%d 字（冲优甜区 13～17 字），12～15 字用紧凑单句，16～20 字必须用中文逗号/感叹号或“｜”拆为前后两拍双分句（严禁 ≥16 字零标点硬连，严禁空格断句）；必须带具体颜色/品牌/材质特征，严禁“这件XX防风又轻便”水词；禁用“救星、根源、消肿、样样行、弯道超车、妈生底色”等违禁夸大词。
+2. 正文（bodyText）：严格 %d～%d 字（甜区 125～180 字），穿戴/美妆/日常用 2～3 个自然短段落（禁用“· 小标题｜”）；3C/硬核参数装备/菜谱/槽位 5 用“· 记忆锚点｜参数+实测体感”分点。第 2 段聚焦 2～3 个成图可见细节写透，严禁挨个报零件菜名、严禁脑补图中未戴帽或未见魔术贴，时间词严格对齐当前时令（忽略商详“26春季新品”等批次词）。
+3. 去 AI 味与干货收尾：严禁“XX最怕…”苦情开头、“都能兼顾/都能用/套上就走/利落又耐看”万能尾巴，结尾给具体尺码正偏或洗护建议后直接收笔；严禁“姐妹们、按头安利、手机钥匙放进去不担心掉、用过都说真香”等套话；所有数值 100%% 对齐事实锚点；避开“冬日治愈/宝藏独立/私服/御用/万能/清仓/小熊/蟹肉棒/悄咪咪”等高危词与外站名。
 4. 仅输出纯 JSON 对象，字段：
    {"title": "...", "bodyText": "...", "overlayTags": ["封面短花字1", "卖点短标签2"], "imagePrompts": ["第1张封面图中文提示词(3:4竖图，预留10%%安全负空间，无文字花字)", "第2张细节实拍提示词", "第3张使用场景提示词"], "complianceNote": "核对提示"}`, minTitle, maxTitle, minBody, maxBody)
 			if skillPrompt != "" {
@@ -669,9 +669,9 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 
 		// 「标题文案模型」与「提示词生成模型」不同时，并发拆分调用并合并响应
 		copySysPrompt := fmt.Sprintf(`你是京东种草图文高优质率文案主笔，严格遵守《京东商品种草图文项目需求与执行 SOP》：
-1. 标题（title）：严格 %d～%d 字（黄金甜区 13～18 字），直击痛点或实测场景；空格不算断句，严禁用空格代标点；双分句用中文逗号或“｜”；禁用“救星、根源、消肿、样样行、弯道超车、妈生底色”等违禁夸大词。
-2. 正文（bodyText）：严格 %d～%d 字标准三段式（①真实生活痛点切入 → ②2～4点可摸得着/测得出的细节体验与参数，可用简短符号分点增强“活人感” → ③尺码/接口/选型实用贴士收尾），必带标准中文标点。
-3. 去 AI 味与防驳回：严禁出现“姐妹们、按头安利、不管干皮还是油皮、用过都说真香、质量杠杠的、总而言之”等万能套话；严禁照抄商详文案；所有规格数值必须 100%% 与事实锚点一致；避开“冬日治愈/宝藏独立/私服/御用/万能/清仓/小熊/蟹肉棒/悄咪咪”等高危敏感词与跨词连读；严禁提淘宝/小红书/抖音等外站。
+1. 标题（title）：严格 %d～%d 字（冲优甜区 13～17 字），12～15 字用紧凑单句，16～20 字必须用中文逗号/感叹号或“｜”拆为前后两拍双分句（严禁 ≥16 字零标点硬连，严禁空格断句）；必须带具体颜色/品牌/材质特征，严禁“这件XX防风又轻便”水词；禁用“救星、根源、消肿、样样行、弯道超车、妈生底色”等违禁夸大词。
+2. 正文（bodyText）：严格 %d～%d 字（甜区 125～180 字），穿戴/美妆/日常用 2～3 个自然短段落（禁用“· 小标题｜”）；3C/硬核参数装备/菜谱/槽位 5 用“· 记忆锚点｜参数+实测体感”分点。第 2 段聚焦 2～3 个成图可见细节写透，严禁挨个报零件菜名、严禁脑补图中未戴帽或未见魔术贴，时间词严格对齐当前时令（忽略商详“26春季新品”等批次词）。
+3. 去 AI 味与干货收尾：严禁“XX最怕…”苦情开头、“都能兼顾/都能用/套上就走/利落又耐看”万能尾巴，结尾给具体尺码正偏或洗护建议后直接收笔；严禁“姐妹们、按头安利、手机钥匙放进去不担心掉、用过都说真香”等套话；所有数值 100%% 对齐事实锚点；避开“冬日治愈/宝藏独立/私服/御用/万能/清仓/小熊/蟹肉棒/悄咪咪”等高危词与外站名。
 4. 仅输出纯 JSON 对象（不要生成 imagePrompts），字段：
    {"title": "...", "bodyText": "...", "overlayTags": ["封面短花字1", "卖点短标签2"], "complianceNote": "核对提示"}`, minTitle, maxTitle, minBody, maxBody)
 		if skillPrompt != "" {
@@ -771,8 +771,8 @@ func (s *Server) handleJdGraphicAiAssist(w http.ResponseWriter, r *http.Request)
 		if skillPrompt != "" {
 			promptSysPrompt += "\n\n" + skillPrompt
 		}
-		userPrompt := fmt.Sprintf("槽位：#%d｜创作方向：%s\n场景提示：%s\n\n商品事实锚点：\n%s",
-			req.SlotIndex, req.DirectionTag, req.ScenePlan, anchorText)
+		userPrompt := fmt.Sprintf("槽位：#%d｜创作方向：%s\n场景提示：%s\n%s\n\n商品事实锚点：\n%s",
+			req.SlotIndex, req.DirectionTag, req.ScenePlan, buildJdCurrentSeasonContext(time.Now()), anchorText)
 		if len(resolvedImages) > 0 {
 			userPrompt += fmt.Sprintf("\n\n已附带商品实拍/参考图（共 %d 张），请确保提示词严格忠于参考图外观。", len(resolvedImages))
 		}

@@ -100,7 +100,7 @@ export interface AssistantSlice {
   assistantCanvasReferences: import('@client/shared/workspace/canvasWorkspace').CanvasNodeReference[] | null;
   setAssistantCanvasReferences: (refs: AssistantSlice['assistantCanvasReferences']) => void;
   switchAssistantSession: (id: string) => void;
-  deleteAssistantSession: (id: string) => Promise<{ success: boolean; error?: string }>;
+  deleteAssistantSession: (id: string) => Promise<{ success: boolean; error?: string; unauthorized?: boolean }>;
   reconcileAssistantDeletions: () => void;
   renameAssistantSession: (id: string, title: string) => void;
   addAssistantMessage: (sessionId: string, message: AssistantMessage) => void;

@@ -1083,6 +1083,64 @@ CREATE TABLE IF NOT EXISTS jd_visual_assets (
 );
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_kind_cat ON jd_visual_assets(asset_kind, cat_l3, enabled);
 CREATE INDEX IF NOT EXISTS idx_jd_visual_assets_slot_mode ON jd_visual_assets(slot, product_mode, enabled);
+
+-- 云卡算力实时状态、异步任务进度与异步日志流
+CREATE TABLE IF NOT EXISTS cloud_gpu_nodes (
+	node_id TEXT PRIMARY KEY,
+	node_name TEXT NOT NULL DEFAULT '',
+	gpu_name TEXT NOT NULL DEFAULT '',
+	endpoint TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'idle',
+	online INTEGER NOT NULL DEFAULT 1,
+	vram_used_mib REAL NOT NULL DEFAULT 0,
+	vram_total_mib REAL NOT NULL DEFAULT 0,
+	peak_vram_mib REAL NOT NULL DEFAULT 0,
+	gpu_util_pct REAL NOT NULL DEFAULT 0,
+	temp_c REAL NOT NULL DEFAULT 0,
+	power_w REAL NOT NULL DEFAULT 0,
+	queued_jobs INTEGER NOT NULL DEFAULT 0,
+	active_batch_json TEXT NOT NULL DEFAULT '{}',
+	stats_json TEXT NOT NULL DEFAULT '{}',
+	source_mode TEXT NOT NULL DEFAULT 'push_telemetry',
+	heartbeat_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS cloud_gpu_jobs (
+	job_id TEXT PRIMARY KEY,
+	node_id TEXT NOT NULL DEFAULT '',
+	job_type TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	stage TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL DEFAULT 'RUNNING',
+	done_count INTEGER NOT NULL DEFAULT 0,
+	total_count INTEGER NOT NULL DEFAULT 0,
+	cached_count INTEGER NOT NULL DEFAULT 0,
+	gpu_count INTEGER NOT NULL DEFAULT 0,
+	failed_count INTEGER NOT NULL DEFAULT 0,
+	concurrency INTEGER NOT NULL DEFAULT 0,
+	rate_per_min REAL NOT NULL DEFAULT 0,
+	eta_sec INTEGER NOT NULL DEFAULT 0,
+	detail_json TEXT NOT NULL DEFAULT '{}',
+	error_msg TEXT NOT NULL DEFAULT '',
+	started_at INTEGER NOT NULL DEFAULT 0,
+	finished_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_gpu_jobs_updated ON cloud_gpu_jobs(updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS cloud_gpu_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	job_id TEXT NOT NULL DEFAULT '',
+	node_id TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'system',
+	level TEXT NOT NULL DEFAULT 'INFO',
+	stage TEXT NOT NULL DEFAULT '',
+	message TEXT NOT NULL DEFAULT '',
+	meta_json TEXT NOT NULL DEFAULT '{}',
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_cloud_gpu_logs_job ON cloud_gpu_logs(job_id, id DESC);
 `
 	if _, err := s.db.Exec(schema + handoffTicketSchema); err != nil {
 		return err

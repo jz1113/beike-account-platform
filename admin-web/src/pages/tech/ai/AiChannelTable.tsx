@@ -49,6 +49,7 @@ type Props = {
   probingAll: boolean;
   onProbeSite(site: AiProviderSite): void;
   onProbeAll(): void;
+  onOpenGpuLogs?: () => void;
   onEdit(site: AiProviderSite): void;
   onCreate(preset?: AiChannelPreset): void;
   onToggle(site: AiProviderSite, enabled: boolean): Promise<void>;
@@ -579,6 +580,15 @@ export function AiChannelTable(props: Props) {
                   >
                     探测
                   </Button>
+                  {site.protocolMode === 'minimax_h3' &&
+                    props.onOpenGpuLogs && (
+                      <Button
+                        size="small"
+                        onClick={() => props.onOpenGpuLogs?.()}
+                      >
+                        调用记录
+                      </Button>
+                    )}
                   <Button size="small" onClick={() => props.onEdit(site)}>
                     编辑
                   </Button>

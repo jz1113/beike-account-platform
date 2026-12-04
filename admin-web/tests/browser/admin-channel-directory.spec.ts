@@ -16,6 +16,19 @@ async function emptyChannelWorkspace(page: Page) {
       return route.fulfill({ json: { keys: [], total: 0 } });
     if (path === '/api/tech/ai/sites')
       return route.fulfill({ json: { success: true, data: [] } });
+    if (path === '/api/tech/ai/cloud-gpu/overview')
+      return route.fulfill({
+        json: {
+          success: true,
+          data: {
+            nodes: [],
+            jobs: [],
+            logs: [],
+            latestLogId: 0,
+            serverTime: Date.now(),
+          },
+        },
+      });
     return route.fulfill({ json: { success: true, data: {} } });
   });
 }

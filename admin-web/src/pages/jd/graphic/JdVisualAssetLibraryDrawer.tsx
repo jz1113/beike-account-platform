@@ -3,6 +3,7 @@ import {
   BulbOutlined,
   CameraOutlined,
   DeleteOutlined,
+  EyeOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
   PictureOutlined,
@@ -54,6 +55,8 @@ import { JdPersonaMultiviewModal } from './JdPersonaMultiviewModal';
 import {
   buildJdThumbImageUrl,
   JD_IMAGE_FALLBACK_DATA_URI,
+  JdGridPreviewImage,
+  JdImagePreviewGroup,
 } from './JdSafeImage';
 import {
   BODY_ZONE_OPTIONS,
@@ -65,7 +68,9 @@ import {
   formatAgeGroupLabel,
   formatColorBucketLabel,
   formatEnvVariantLabel,
+  formatGenderLabel,
   formatLightingTagLabel,
+  formatSceneGroupShortLabel,
   formatSceneTypeLabel,
   formatShotScaleLabel,
   getBodyZoneMeta,
@@ -78,6 +83,8 @@ import {
   POSE_BACK_FILTER_OPTIONS,
   POSE_GENDER_FILTER_OPTIONS,
   readStringField,
+  resolveColorBaseBucket,
+  resolveColorFamilyLabel,
   resolveVisualAssetTitleAndCode,
   SCENE_TYPE_LABEL_MAP,
   SHOT_SCALE_FILTER_OPTIONS,
@@ -105,6 +112,45 @@ const SLOT_SHORT_MAP: Record<string, string> = {
   DETAIL_POV: '局部/微距',
   ENV_CLEAN: '纯净空镜',
 };
+
+interface EnvSceneGroupEntry {
+  entryType: 'env_group';
+  key: string;
+  sceneGroupId: string;
+  views: JdVisualAssetItem[];
+}
+
+interface SingleVisualAssetEntry {
+  entryType: 'single';
+  key: string;
+  item: JdVisualAssetItem;
+}
+
+type VisualAssetDisplayEntry = EnvSceneGroupEntry | SingleVisualAssetEntry;
+
+function buildAssetVersionedUrl(item: JdVisualAssetItem): string {
+  const raw = (item.fileUrl || '').trim();
+  if (!raw) return '';
+  return item.updatedAt
+    ? `${raw}${raw.includes('?') ? '&' : '?'}v=${item.updatedAt}`
+    : raw;
+}
+
+function stripEnvViewSuffix(title: string): string {
+  return title
+    .replace(/[·•\-—|/]*\s*[（(]?\s*(?:第\s*)?(?:视角|机位)\s*\d+(?:\s*\/\s*\d+)?\s*[）)]?\s*$/i, '')
+    .replace(/[·•\-—|/]*\s*V\d+\s*$/i, '')
+    .replace(/[·•\-—|/]+$/g, '')
+    .trim();
+}
+
+function parseViewIndexNumber(item: JdVisualAssetItem, rawViewIdx: string): number {
+  if (typeof item.viewIndex === 'number' && item.viewIndex > 0) {
+    return item.viewIndex;
+  }
+  const m = rawViewIdx.match(/(\d+)/);
+  return m ? Number(m[1]) : 1;
+}
 
 interface VisualAssetImportActionsOptions {
   onImportSuccess?: () => void;
@@ -138,6 +184,9 @@ function useVisualAssetImportActions({
     });
     await queryClient.invalidateQueries({
       queryKey: ['jd-graphic-preview-prompt'],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: ['jd-graphic-content-recipe'],
     });
   }, [queryClient]);
 
@@ -338,6 +387,9 @@ export const JdVisualAssetLibraryView: React.FC<
   const [pageSize, setPageSize] = useState<number>(24);
   const [togglingId, setTogglingId] = useState<number | null>(null);
   const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [togglingGroupId, setTogglingGroupId] = useState<string | null>(null);
+  const [deletingGroupId, setDeletingGroupId] = useState<string | null>(null);
+  const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
   const [personaModalData, setPersonaModalData] = useState<{
     title: string;
     genderLabel?: string;
@@ -422,7 +474,8 @@ export const JdVisualAssetLibraryView: React.FC<
       catL3:
         (kindFilter === 'ALL' ||
           kindFilter === 'pose_single' ||
-          kindFilter === 'env_sheet') &&
+          kindFilter === 'env_sheet' ||
+          kindFilter === 'color_harmony') &&
         catL3Filter !== 'ALL'
           ? catL3Filter
           : undefined,
@@ -616,7 +669,8 @@ export const JdVisualAssetLibraryView: React.FC<
         const itemBucket = normalizeColorBucketKey(
           readStringField(resolved.meta, 'bucket') || it.slot || '',
         );
-        if (itemBucket !== targetBucket) {
+        const itemBaseBucket = resolveColorBaseBucket(resolved.meta, it.slot);
+        if (itemBucket !== targetBucket && itemBaseBucket !== targetBucket) {
           return false;
         }
       }
@@ -718,10 +772,85 @@ export const JdVisualAssetLibraryView: React.FC<
   const lightingCount = stats.lightingCount ?? 0;
   const enabledCount = stats.enabledCount ?? stats.total;
 
-  const pagedItems = useMemo(() => {
+  const displayEntries = useMemo<VisualAssetDisplayEntry[]>(() => {
+    const entries: VisualAssetDisplayEntry[] = [];
+    const envGroupMap = new Map<string, EnvSceneGroupEntry>();
+    for (const item of items) {
+      if (item.assetKind === 'env_sheet') {
+        const resolved = resolveVisualAssetTitleAndCode(item);
+        const sgid = resolved.sceneGroupId.trim();
+        if (sgid) {
+          let grp = envGroupMap.get(sgid);
+          if (!grp) {
+            grp = {
+              entryType: 'env_group',
+              key: `env-grp:${sgid}`,
+              sceneGroupId: sgid,
+              views: [],
+            };
+            envGroupMap.set(sgid, grp);
+            entries.push(grp);
+          }
+          grp.views.push(item);
+          continue;
+        }
+      }
+      entries.push({
+        entryType: 'single',
+        key: `asset:${item.id}`,
+        item,
+      });
+    }
+    for (const grp of envGroupMap.values()) {
+      grp.views.sort((a, b) => {
+        const ra = resolveVisualAssetTitleAndCode(a);
+        const rb = resolveVisualAssetTitleAndCode(b);
+        const va = parseViewIndexNumber(a, ra.viewIndex);
+        const vb = parseViewIndexNumber(b, rb.viewIndex);
+        if (va !== vb) return va - vb;
+        return a.id - b.id;
+      });
+    }
+    return entries;
+  }, [items]);
+
+  const envGroupStats = useMemo(() => {
+    let groupCount = 0;
+    let viewCount = 0;
+    for (const entry of displayEntries) {
+      if (entry.entryType === 'env_group') {
+        groupCount += 1;
+        viewCount += entry.views.length;
+      } else if (entry.item.assetKind === 'env_sheet') {
+        viewCount += 1;
+      }
+    }
+    return { groupCount, viewCount };
+  }, [displayEntries]);
+
+  const activeGroup = useMemo(() => {
+    if (!activeGroupId) return null;
+    for (const entry of displayEntries) {
+      if (
+        entry.entryType === 'env_group' &&
+        entry.sceneGroupId === activeGroupId
+      ) {
+        return entry;
+      }
+    }
+    return null;
+  }, [displayEntries, activeGroupId]);
+
+  useEffect(() => {
+    if (activeGroupId && !activeGroup) {
+      setActiveGroupId(null);
+    }
+  }, [activeGroupId, activeGroup]);
+
+  const pagedEntries = useMemo(() => {
     const start = (currentPage - 1) * pageSize;
-    return items.slice(start, start + pageSize);
-  }, [items, currentPage, pageSize]);
+    return displayEntries.slice(start, start + pageSize);
+  }, [displayEntries, currentPage, pageSize]);
 
   const catL3Options = useMemo(() => {
     const sourceCats =
@@ -733,12 +862,22 @@ export const JdVisualAssetLibraryView: React.FC<
           ? stats.envCategories?.length
             ? stats.envCategories
             : stats.categories
-          : stats.categories;
+          : kindFilter === 'color_harmony'
+            ? stats.colorCategories?.length
+              ? stats.colorCategories
+              : stats.categories
+            : stats.categories;
     return [
       { label: '全部三级类目', value: 'ALL' },
       ...(sourceCats || []).map((c) => ({ label: c, value: c })),
     ];
-  }, [kindFilter, stats.poseCategories, stats.envCategories, stats.categories]);
+  }, [
+    kindFilter,
+    stats.poseCategories,
+    stats.envCategories,
+    stats.colorCategories,
+    stats.categories,
+  ]);
 
   const sceneTypeOptions = useMemo(() => {
     const keys = stats.sceneTypes?.length
@@ -773,12 +912,23 @@ export const JdVisualAssetLibraryView: React.FC<
   );
 
   const colorBucketOptions = useMemo(() => {
-    const keys = stats.colorBuckets?.length
+    const rawKeys = stats.colorBuckets?.length
       ? stats.colorBuckets
       : Object.keys(COLOR_BUCKET_LABEL_MAP);
+    const seen = new Set<string>();
+    const normalizedKeys: string[] = [];
+    for (const k of rawKeys) {
+      const norm = normalizeColorBucketKey(k);
+      if (!norm || norm.startsWith('dyn_') || seen.has(norm)) continue;
+      seen.add(norm);
+      normalizedKeys.push(norm);
+    }
     return [
       { label: '全部主品色系', value: 'ALL' },
-      ...keys.map((b) => ({ label: formatColorBucketLabel(b), value: b })),
+      ...normalizedKeys.map((b) => ({
+        label: formatColorBucketLabel(b),
+        value: b,
+      })),
     ];
   }, [stats.colorBuckets]);
 
@@ -874,6 +1024,47 @@ export const JdVisualAssetLibraryView: React.FC<
       message.error(e instanceof Error ? e.message : '删除资产失败');
     } finally {
       setDeletingId(null);
+    }
+  };
+
+  const handleToggleSceneGroupEnabled = async (
+    sceneGroupId: string,
+    checked: boolean,
+  ) => {
+    setTogglingGroupId(sceneGroupId);
+    try {
+      const res = await jdApi.setJdVisualSceneGroupEnabled(
+        sceneGroupId,
+        checked,
+      );
+      message.success(
+        checked
+          ? `已启用空镜组 ${sceneGroupId}（共 ${res.updated} 个视角）`
+          : `已停用空镜组 ${sceneGroupId}（编排将跳过该组）`,
+      );
+      await invalidateAssets();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '切换空镜组状态失败');
+    } finally {
+      setTogglingGroupId(null);
+    }
+  };
+
+  const handleDeleteSceneGroup = async (sceneGroupId: string) => {
+    setDeletingGroupId(sceneGroupId);
+    try {
+      const res = await jdApi.deleteJdVisualSceneGroup(sceneGroupId);
+      message.success(
+        `已整组删除 ${sceneGroupId}（共移除 ${res.deletedCount} 个视角）`,
+      );
+      if (activeGroupId === sceneGroupId) {
+        setActiveGroupId(null);
+      }
+      await invalidateAssets();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '删除空镜组失败');
+    } finally {
+      setDeletingGroupId(null);
     }
   };
 
@@ -1172,8 +1363,11 @@ export const JdVisualAssetLibraryView: React.FC<
           {isPersona ? (
             <>
               <div>
-                人设：{readStringField(meta, 'gender') || item.gender || '-'} ·{' '}
-                {readStringField(meta, 'age') || '-'}
+                人设：
+                {formatGenderLabel(
+                  readStringField(meta, 'gender') || item.gender,
+                ) || '-'}{' '}
+                · {readStringField(meta, 'age') || '-'}
               </div>
               <div
                 style={{
@@ -1488,12 +1682,16 @@ export const JdVisualAssetLibraryView: React.FC<
               )}
 
               {kindFilter === 'color_harmony' && (
-                <Select
-                  style={{ width: 148, height: 34 }}
-                  value={colorBucketFilter}
-                  onChange={(v) => updateFilter('colorBucketFilter', v)}
-                  options={colorBucketOptions}
-                />
+                <>
+                  {catL3Select}
+                  {bodyZoneSelect}
+                  <Select
+                    style={{ width: 148, height: 34 }}
+                    value={colorBucketFilter}
+                    onChange={(v) => updateFilter('colorBucketFilter', v)}
+                    options={colorBucketOptions}
+                  />
+                </>
               )}
 
               {kindFilter === 'persona_card' && (
@@ -1604,7 +1802,19 @@ export const JdVisualAssetLibraryView: React.FC<
               type="secondary"
               style={{ fontSize: 12.5, whiteSpace: 'nowrap' }}
             >
-              命中 <Text strong>{items.length}</Text> 条
+              {kindFilter === 'env_sheet' ? (
+                <>
+                  命中 <Text strong>{envGroupStats.groupCount}</Text> 组（共{' '}
+                  <Text strong>{envGroupStats.viewCount}</Text> 视角）
+                </>
+              ) : (
+                <>
+                  命中 <Text strong>{displayEntries.length}</Text> 项
+                  {displayEntries.length !== items.length && (
+                    <>（共 {items.length} 条记录）</>
+                  )}
+                </>
+              )}
             </Text>
           </Flex>
         </Card>
@@ -1614,7 +1824,7 @@ export const JdVisualAssetLibraryView: React.FC<
           <Flex justify="center" align="center" style={{ padding: 64 }}>
             <Spin size="large" />
           </Flex>
-        ) : items.length === 0 ? (
+        ) : displayEntries.length === 0 ? (
           <Card variant="outlined" style={{ borderRadius: 10 }}>
             <Empty
               description={
@@ -1627,7 +1837,315 @@ export const JdVisualAssetLibraryView: React.FC<
         ) : (
           <>
             <Row gutter={[12, 12]}>
-              {pagedItems.map((item) => {
+              {pagedEntries.map((entry) => {
+                if (entry.entryType === 'env_group') {
+                  const views = entry.views;
+                  const first = views[0];
+                  const firstResolved = resolveVisualAssetTitleAndCode(first);
+                  const cleanGroupTitle =
+                    stripEnvViewSuffix(firstResolved.title) ||
+                    entry.sceneGroupId;
+                  const groupRawUrls = views
+                    .map((v) => buildAssetVersionedUrl(v))
+                    .filter(Boolean);
+                  const enabledCount = views.filter((v) => v.enabled).length;
+                  const allEnabled = enabledCount === views.length;
+                  const anyEnabled = enabledCount > 0;
+                  const lightingLabel = formatLightingTagLabel(
+                    firstResolved.lightingTag,
+                  );
+                  const sceneTypeLabel = formatSceneTypeLabel(
+                    readStringField(firstResolved.meta, 'scene_type'),
+                  );
+                  const envVariantLabel = formatEnvVariantLabel(
+                    firstResolved.envVariant,
+                  );
+                  const isIndoor = Boolean(firstResolved.meta?.is_indoor);
+                  const cleanPrompt =
+                    (first.promptText?.trim() || '同景多视角纯净实景空镜组')
+                      .replace(/（第\s*\d+\/\d+\s*视角）/g, '')
+                      .trim();
+                  const previewViews = views.slice(0, 4);
+
+                  return (
+                    <Col key={entry.key} xs={24} sm={12} md={8} lg={6}>
+                      <Card
+                        size="small"
+                        variant="outlined"
+                        style={{
+                          borderRadius: 10,
+                          height: '100%',
+                          opacity: anyEnabled ? 1 : 0.68,
+                        }}
+                        styles={{
+                          body: {
+                            padding: 10,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 7,
+                            height: '100%',
+                          },
+                        }}
+                      >
+                        <JdImagePreviewGroup rawUrls={groupRawUrls}>
+                          <div
+                            style={{
+                              height: 184,
+                              borderRadius: 8,
+                              padding: 4,
+                              background: token.colorFillQuaternary,
+                              border: `1px solid ${token.colorBorderSecondary}`,
+                              display: 'grid',
+                              gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                              gridTemplateRows: 'repeat(2, minmax(0, 1fr))',
+                              gap: 4,
+                              overflow: 'hidden',
+                            }}
+                          >
+                            {previewViews.map((v, idx) => {
+                              const vr = resolveVisualAssetTitleAndCode(v);
+                              const vNum = parseViewIndexNumber(v, vr.viewIndex);
+                              const vUrl = buildAssetVersionedUrl(v);
+                              const showMoreBadge =
+                                idx === 3 && views.length > 4;
+                              return (
+                                <div
+                                  key={v.id}
+                                  style={{
+                                    position: 'relative',
+                                    borderRadius: 5,
+                                    overflow: 'hidden',
+                                    background: '#ffffff',
+                                    border: `1px solid ${token.colorBorderSecondary}`,
+                                    opacity: v.enabled ? 1 : 0.5,
+                                  }}
+                                >
+                                  <JdGridPreviewImage
+                                    rawUrl={vUrl}
+                                    alt={`${cleanGroupTitle}-视角${vNum}`}
+                                    style={{ objectFit: 'cover' }}
+                                  />
+                                  <span
+                                    style={{
+                                      position: 'absolute',
+                                      top: 3,
+                                      left: 3,
+                                      padding: '0 4px',
+                                      borderRadius: 4,
+                                      fontSize: 10,
+                                      lineHeight: '15px',
+                                      fontWeight: 600,
+                                      color: '#ffffff',
+                                      background: 'rgba(15, 23, 42, 0.72)',
+                                      pointerEvents: 'none',
+                                    }}
+                                  >
+                                    V{vNum}
+                                  </span>
+                                  {showMoreBadge && (
+                                    <span
+                                      style={{
+                                        position: 'absolute',
+                                        right: 3,
+                                        bottom: 3,
+                                        padding: '0 5px',
+                                        borderRadius: 4,
+                                        fontSize: 10,
+                                        lineHeight: '16px',
+                                        fontWeight: 600,
+                                        color: '#ffffff',
+                                        background: 'rgba(15, 23, 42, 0.78)',
+                                        pointerEvents: 'none',
+                                      }}
+                                    >
+                                      +{views.length - 4} 视角
+                                    </span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        </JdImagePreviewGroup>
+
+                        <Flex
+                          justify="space-between"
+                          align="flex-start"
+                          gap={6}
+                          wrap="nowrap"
+                        >
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <Tooltip title={cleanGroupTitle}>
+                              <Text
+                                strong
+                                ellipsis
+                                style={{
+                                  display: 'block',
+                                  fontSize: 13,
+                                  lineHeight: 1.35,
+                                }}
+                              >
+                                {cleanGroupTitle}
+                              </Text>
+                            </Tooltip>
+                            <Text
+                              type="secondary"
+                              ellipsis
+                              style={{
+                                display: 'block',
+                                fontSize: 10.5,
+                                fontFamily: 'monospace',
+                                marginTop: 1,
+                              }}
+                            >
+                              {entry.sceneGroupId} · 共 {views.length} 视角
+                            </Text>
+                          </div>
+                          <Tag
+                            color="green"
+                            style={{ margin: 0, fontSize: 11, flexShrink: 0 }}
+                          >
+                            实景空镜组
+                          </Tag>
+                        </Flex>
+
+                        <Flex gap={4} wrap="wrap">
+                          {first.catL3 && (
+                            <Tag style={{ margin: 0, fontSize: 11 }}>
+                              {first.catL3}
+                            </Tag>
+                          )}
+                          <Tag
+                            color="cyan"
+                            style={{ margin: 0, fontSize: 11, fontWeight: 500 }}
+                          >
+                            生图抽 4 张 / 组
+                          </Tag>
+                          {envVariantLabel && (
+                            <Tag
+                              color={
+                                firstResolved.envVariant === 'multi_angle'
+                                  ? 'blue'
+                                  : 'default'
+                              }
+                              style={{ margin: 0, fontSize: 11 }}
+                            >
+                              {envVariantLabel}
+                            </Tag>
+                          )}
+                          {sceneTypeLabel && (
+                            <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
+                              {sceneTypeLabel}
+                            </Tag>
+                          )}
+                          {lightingLabel && (
+                            <Tag color="orange" style={{ margin: 0, fontSize: 11 }}>
+                              {lightingLabel}
+                            </Tag>
+                          )}
+                          <Tag
+                            color={isIndoor ? 'geekblue' : 'lime'}
+                            style={{ margin: 0, fontSize: 11 }}
+                          >
+                            {isIndoor ? '室内实景' : '户外实景'}
+                          </Tag>
+                          {firstResolved.envVariant === 'multi_angle' &&
+                            anyEnabled &&
+                            enabledCount < 4 && (
+                              <Tag color="warning" style={{ margin: 0, fontSize: 11 }}>
+                                启用仅 {enabledCount}/4 张（暂停入池）
+                              </Tag>
+                            )}
+                        </Flex>
+
+                        <Tooltip title={cleanPrompt}>
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              lineHeight: 1.45,
+                              color: token.colorTextSecondary,
+                              display: '-webkit-box',
+                              WebkitLineClamp: 2,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden',
+                              flex: 1,
+                              minHeight: 34,
+                            }}
+                          >
+                            {cleanPrompt}
+                          </div>
+                        </Tooltip>
+
+                        <Flex
+                          justify="space-between"
+                          align="center"
+                          gap={4}
+                          style={{
+                            paddingTop: 6,
+                            borderTop: `1px solid ${token.colorSplit}`,
+                          }}
+                        >
+                          <Space size={5}>
+                            <Switch
+                              size="small"
+                              checked={anyEnabled}
+                              loading={togglingGroupId === entry.sceneGroupId}
+                              onChange={(checked) =>
+                                void handleToggleSceneGroupEnabled(
+                                  entry.sceneGroupId,
+                                  checked,
+                                )
+                              }
+                            />
+                            <Text type="secondary" style={{ fontSize: 11 }}>
+                              {allEnabled
+                                ? '已启用'
+                                : anyEnabled
+                                  ? `启用 ${enabledCount}/${views.length}`
+                                  : '已停用'}
+                            </Text>
+                          </Space>
+
+                          <Space size={2}>
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<EyeOutlined />}
+                              style={{ paddingInline: 4, fontSize: 11.5 }}
+                              onClick={() =>
+                                setActiveGroupId(entry.sceneGroupId)
+                              }
+                            >
+                              明细({views.length})
+                            </Button>
+                            <Popconfirm
+                              title={`确认删除整组 ${entry.sceneGroupId}？`}
+                              description={`将永久删除该组全部 ${views.length} 张视角图片并刷新索引快照。`}
+                              okText="删整组"
+                              cancelText="取消"
+                              okButtonProps={{ danger: true }}
+                              onConfirm={() =>
+                                void handleDeleteSceneGroup(entry.sceneGroupId)
+                              }
+                            >
+                              <Button
+                                size="small"
+                                type="text"
+                                danger
+                                loading={deletingGroupId === entry.sceneGroupId}
+                                icon={<DeleteOutlined />}
+                                style={{ paddingInline: 4, fontSize: 11.5 }}
+                              >
+                                删除
+                              </Button>
+                            </Popconfirm>
+                          </Space>
+                        </Flex>
+                      </Card>
+                    </Col>
+                  );
+                }
+
+                const item = entry.item;
                 const kindMeta = KIND_LABEL_MAP[item.assetKind] || {
                   label: item.assetKind,
                   color: 'default',
@@ -1646,8 +2164,11 @@ export const JdVisualAssetLibraryView: React.FC<
                 const isLighting = item.assetKind === 'lighting_rule';
                 const colorBucketLabel = isColor
                   ? formatColorBucketLabel(
-                      readStringField(resolved.meta, 'bucket') || item.slot,
+                      resolveColorBaseBucket(resolved.meta, item.slot),
                     )
+                  : '';
+                const colorFamilyLabel = isColor
+                  ? resolveColorFamilyLabel(resolved.meta)
                   : '';
                 const sceneTypeLabel = isEnv
                   ? formatSceneTypeLabel(
@@ -1655,12 +2176,10 @@ export const JdVisualAssetLibraryView: React.FC<
                     )
                   : '';
                 const sceneViewTag = isEnv
-                  ? [
+                  ? formatSceneGroupShortLabel(
                       resolved.sceneGroupId,
-                      resolved.viewIndex ? `视角${resolved.viewIndex}` : '',
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')
+                      resolved.viewIndex,
+                    )
                   : '';
                 const lightingTagLabel = formatLightingTagLabel(
                   resolved.lightingTag,
@@ -1781,7 +2300,13 @@ export const JdVisualAssetLibraryView: React.FC<
                         wrap="nowrap"
                       >
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <Tooltip title={resolved.title}>
+                          <Tooltip
+                            title={
+                              resolved.code
+                                ? `${resolved.title}（${item.assetUid}）`
+                                : resolved.title
+                            }
+                          >
                             <Text
                               strong
                               ellipsis
@@ -1794,22 +2319,6 @@ export const JdVisualAssetLibraryView: React.FC<
                               {resolved.title}
                             </Text>
                           </Tooltip>
-                          {resolved.code && (
-                            <Tooltip title={`资产编号：${item.assetUid}`}>
-                              <Text
-                                type="secondary"
-                                ellipsis
-                                style={{
-                                  display: 'block',
-                                  fontSize: 10.5,
-                                  fontFamily: 'monospace',
-                                  marginTop: 1,
-                                }}
-                              >
-                                {resolved.code}
-                              </Text>
-                            </Tooltip>
-                          )}
                         </div>
                         <Tag
                           color={kindMeta.color}
@@ -1844,8 +2353,20 @@ export const JdVisualAssetLibraryView: React.FC<
                             {formatShotScaleLabel(resolved.shotScale)}
                           </Tag>
                         )}
-                        {item.catL3 && (
+                        {isColor && !zoneMeta && (
                           <Tag style={{ margin: 0, fontSize: 11 }}>
+                            全部位通用
+                          </Tag>
+                        )}
+                        {item.catL3 && (
+                          <Tag
+                            color={
+                              isColor && item.catL3 !== '通用基础'
+                                ? 'geekblue'
+                                : undefined
+                            }
+                            style={{ margin: 0, fontSize: 11 }}
+                          >
                             {item.catL3}
                           </Tag>
                         )}
@@ -1901,6 +2422,16 @@ export const JdVisualAssetLibraryView: React.FC<
                             {colorBucketLabel}
                           </Tag>
                         )}
+                        {isColor &&
+                          colorFamilyLabel &&
+                          colorFamilyLabel !== colorBucketLabel && (
+                            <Tag
+                              color="magenta"
+                              style={{ margin: 0, fontSize: 11 }}
+                            >
+                              {colorFamilyLabel}
+                            </Tag>
+                          )}
                         {(isCamera || isLighting) && promptOnly && (
                           <Tooltip title="生图编排时按文本注入 Prompt，不占用参考图槽位">
                             <Tag
@@ -2008,16 +2539,18 @@ export const JdVisualAssetLibraryView: React.FC<
               })}
             </Row>
 
-            {items.length > pageSize && (
+            {displayEntries.length > pageSize && (
               <Flex justify="flex-end" style={{ marginTop: 4 }}>
                 <Pagination
                   size="small"
                   current={currentPage}
                   pageSize={pageSize}
-                  total={items.length}
+                  total={displayEntries.length}
                   showSizeChanger
                   pageSizeOptions={[12, 24, 48]}
-                  showTotal={(t) => `共 ${t} 项资产`}
+                  showTotal={(t) =>
+                    kindFilter === 'env_sheet' ? `共 ${t} 组空镜` : `共 ${t} 项`
+                  }
                   onChange={(p, ps) => {
                     setCurrentPage(p);
                     setPageSize(ps);
@@ -2030,6 +2563,163 @@ export const JdVisualAssetLibraryView: React.FC<
       </Flex>
 
       {localSyncModal}
+
+      <Modal
+        centered
+        width={920}
+        open={Boolean(activeGroup)}
+        title={
+          activeGroup ? (
+            <Space size={8} wrap>
+              <PictureOutlined style={{ color: token.colorSuccess }} />
+              <span>
+                {stripEnvViewSuffix(
+                  resolveVisualAssetTitleAndCode(activeGroup.views[0]).title,
+                ) || activeGroup.sceneGroupId}
+              </span>
+              <Tag color="cyan" style={{ margin: 0 }}>
+                {formatSceneGroupShortLabel(activeGroup.sceneGroupId) ||
+                  activeGroup.sceneGroupId}
+              </Tag>
+              <Tag color="green" style={{ margin: 0 }}>
+                共 {activeGroup.views.length} 视角（已启用{' '}
+                {activeGroup.views.filter((v) => v.enabled).length} 张）
+              </Tag>
+            </Space>
+          ) : (
+            '实景空镜组视角明细'
+          )
+        }
+        footer={
+          activeGroup ? (
+            <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
+              <Text type="secondary" style={{ fontSize: 12 }}>
+                同组同质空镜每次生图无放回抽取 4 张不重复视角；组内启用不足 4 张时暂停入多视角池。
+              </Text>
+              <Space>
+                <Popconfirm
+                  title={`确认删除整组 ${activeGroup.sceneGroupId}？`}
+                  description={`将同步删除该组全部 ${activeGroup.views.length} 张视角及组目录。`}
+                  okText="删整组"
+                  cancelText="取消"
+                  okButtonProps={{ danger: true }}
+                  onConfirm={() =>
+                    void handleDeleteSceneGroup(activeGroup.sceneGroupId)
+                  }
+                >
+                  <Button
+                    danger
+                    loading={deletingGroupId === activeGroup.sceneGroupId}
+                    icon={<DeleteOutlined />}
+                  >
+                    删除整组
+                  </Button>
+                </Popconfirm>
+                <Button onClick={() => setActiveGroupId(null)}>关闭</Button>
+              </Space>
+            </Flex>
+          ) : null
+        }
+        onCancel={() => setActiveGroupId(null)}
+      >
+        {activeGroup && (
+          <JdImagePreviewGroup
+            rawUrls={activeGroup.views
+              .map((v) => buildAssetVersionedUrl(v))
+              .filter(Boolean)}
+          >
+            <Row gutter={[10, 10]} style={{ maxHeight: '62vh', overflowY: 'auto', paddingBlock: 4 }}>
+              {activeGroup.views.map((v) => {
+                const vr = resolveVisualAssetTitleAndCode(v);
+                const vNum = parseViewIndexNumber(v, vr.viewIndex);
+                const vUrl = buildAssetVersionedUrl(v);
+                return (
+                  <Col key={v.id} xs={12} sm={8} md={6}>
+                    <Card
+                      size="small"
+                      variant="outlined"
+                      style={{
+                        borderRadius: 8,
+                        opacity: v.enabled ? 1 : 0.62,
+                      }}
+                      styles={{ body: { padding: 8, display: 'flex', flexDirection: 'column', gap: 6 } }}
+                    >
+                      <div
+                        style={{
+                          aspectRatio: '3 / 4',
+                          borderRadius: 6,
+                          overflow: 'hidden',
+                          background: '#ffffff',
+                          border: `1px solid ${token.colorBorderSecondary}`,
+                          position: 'relative',
+                        }}
+                      >
+                        <JdGridPreviewImage
+                          rawUrl={vUrl}
+                          alt={`${activeGroup.sceneGroupId}-V${vNum}`}
+                          style={{ objectFit: 'cover' }}
+                        />
+                        <Tag
+                          color="blue"
+                          style={{
+                            position: 'absolute',
+                            top: 4,
+                            left: 4,
+                            margin: 0,
+                            fontSize: 10.5,
+                            pointerEvents: 'none',
+                          }}
+                        >
+                          视角 {vNum}
+                        </Tag>
+                      </div>
+                      <Text
+                        ellipsis={{ tooltip: v.assetUid }}
+                        style={{ fontSize: 11, fontFamily: 'monospace' }}
+                      >
+                        {v.assetUid}
+                      </Text>
+                      <Flex justify="space-between" align="center">
+                        <Space size={4}>
+                          <Switch
+                            size="small"
+                            checked={v.enabled}
+                            loading={togglingId === v.id}
+                            onChange={(checked) =>
+                              void handleToggleEnabled(v, checked)
+                            }
+                          />
+                          <Text type="secondary" style={{ fontSize: 11 }}>
+                            {v.enabled ? '启用' : '停用'}
+                          </Text>
+                        </Space>
+                        <Popconfirm
+                          title="确认剔除该视角？"
+                          description="若组内剩余启用视角少于 4 张将暂停入多视角池。"
+                          okText="剔除"
+                          cancelText="取消"
+                          okButtonProps={{ danger: true }}
+                          onConfirm={() => void handleDeleteAsset(v)}
+                        >
+                          <Button
+                            size="small"
+                            type="text"
+                            danger
+                            loading={deletingId === v.id}
+                            icon={<DeleteOutlined />}
+                          >
+                            剔除
+                          </Button>
+                        </Popconfirm>
+                      </Flex>
+                    </Card>
+                  </Col>
+                );
+              })}
+            </Row>
+          </JdImagePreviewGroup>
+        )}
+      </Modal>
 
       <JdPersonaMultiviewModal
         open={Boolean(personaModalData)}
