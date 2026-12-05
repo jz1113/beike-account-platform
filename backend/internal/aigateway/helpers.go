@@ -203,13 +203,6 @@ func SaveBinaryImageToOutputs(dataDir string, raw []byte, contentType string) (s
 	var rb [4]byte
 	_, _ = rand.Read(rb[:])
 	filename := fmt.Sprintf("img_%d_%s%s", time.Now().UnixMilli(), hex.EncodeToString(rb[:]), ext)
-	outDir := filepath.Join(dataDir, "ai-outputs")
-	if err := os.MkdirAll(outDir, 0o755); err != nil {
-		return "", err
-	}
-	if err := os.WriteFile(filepath.Join(outDir, filename), raw, 0o644); err != nil {
-		return "", err
-	}
 	objectOutputUploaderMu.RLock()
 	uploader := objectOutputUploader
 	objectOutputUploaderMu.RUnlock()
@@ -222,6 +215,13 @@ func SaveBinaryImageToOutputs(dataDir string, raw []byte, contentType string) (s
 		} else if strings.TrimSpace(remoteURL) != "" {
 			return strings.TrimSpace(remoteURL), nil
 		}
+	}
+	outDir := filepath.Join(dataDir, "ai-outputs")
+	if err := os.MkdirAll(outDir, 0o755); err != nil {
+		return "", err
+	}
+	if err := os.WriteFile(filepath.Join(outDir, filename), raw, 0o644); err != nil {
+		return "", err
 	}
 	return "/api/open/v1/files/" + filename, nil
 }

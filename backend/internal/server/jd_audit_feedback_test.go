@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
 
 func doAuthedJSONReq(t *testing.T, handler http.Handler, token, method, path string, body any) (int, map[string]any) {
@@ -230,7 +231,8 @@ func TestJdAuditFeedbackTagsAndAutoFuseLoop(t *testing.T) {
 		t.Fatalf("expected non-nil audit_feedback payload for rejected sku")
 	}
 
-	// 8. GET /audit-stats 校验通过率/优质率与待调整计数
+	// 8. 删除已驳回旧稿后，GET /audit-stats 仍需保留历史驳回计数以便计算真实通过率
+	_ = st.DeleteJdContent(cid2, "graphic")
 	code, stResp := doAuthedJSONReq(t, handler, tok, http.MethodGet, "/api/jd/graphic/audit-stats", nil)
 	if code != http.StatusOK {
 		t.Fatalf("GET audit-stats failed: code=%d resp=%v", code, stResp)
@@ -238,5 +240,98 @@ func TestJdAuditFeedbackTagsAndAutoFuseLoop(t *testing.T) {
 	stData, _ := stResp["data"].(map[string]any)
 	if int(stData["needsAdjustCount"].(float64)) < 1 {
 		t.Fatalf("expected needsAdjustCount >= 1, got %v", stData)
+	}
+	if int(stData["rejectedCount"].(float64)) < 3 {
+		t.Fatalf("expected rejectedCount >= 3 after content deletion, got %v", stData)
+	}
+}
+
+func TestImportVisualAssetsFromDirPreservesPoolsThreeDimsAndAuditState(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	packParent := t.TempDir()
+	packRoot := filepath.Join(packParent, "03_system_assets_pack")
+	poseDir := filepath.Join(packRoot, "pose_singles")
+	envDir := filepath.Join(packRoot, "env_sheets", "env-pack-01")
+	_ = os.MkdirAll(poseDir, 0o755)
+	_ = os.MkdirAll(envDir, 0o755)
+
+	// 写入最小合法 1x1 PNG 图片
+	tinyPNG := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+		0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53,
+		0xDE, 0x00, 0x00, 0x00, 0x0C, 0x49, 0x44, 0x41,
+		0x54, 0x08, 0xD7, 0x63, 0xF8, 0xCF, 0xC0, 0x00,
+		0x00, 0x03, 0x01, 0x01, 0x00, 0x18, 0xDD, 0x8D,
+		0xB0, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4E,
+		0x44, 0xAE, 0x42, 0x60, 0x82,
+	}
+	poseImg := filepath.Join(poseDir, "pose-901.png")
+	envImg := filepath.Join(envDir, "v1.png")
+	_ = os.WriteFile(poseImg, tinyPNG, 0o644)
+	_ = os.WriteFile(envImg, tinyPNG, 0o644)
+
+	poseIdx, _ := json.Marshal([]map[string]any{
+		{
+			"id":               "pose-901",
+			"title":            "山脊自然迈步",
+			"slot":             "FULL_BODY",
+			"shot_scale":       "FULL_BODY",
+			"pose_pool":        "WEAR_FULL",
+			"asset_status":     "active",
+			"gender":           "男",
+			"file_path":        "pose_singles/pose-901.png",
+			"action_prompt_cn": "自然迈步",
+		},
+	})
+	_ = os.WriteFile(filepath.Join(poseDir, "pose_index.json"), poseIdx, 0o644)
+
+	envIdx, _ := json.Marshal([]map[string]any{
+		{
+			"id":             "env-pack-01-01",
+			"group_id":       "env-pack-01",
+			"scene_group_id": "env-pack-01",
+			"title":          "枯叶林道实景",
+			"view_index":     1,
+			"scene_usage":    "human",
+			"space_env":      "outdoor",
+			"season_tag":     "autumn_winter",
+			"asset_status":   "active",
+			"file_path":      "env_sheets/env-pack-01/v1.png",
+			"env_prompt_cn":  "秋冬林道",
+		},
+	})
+	_ = os.WriteFile(filepath.Join(packRoot, "env_sheets", "env_index.json"), envIdx, 0o644)
+
+	_, code, err := srv.ImportVisualAssetsFromDir(packParent, "test_sync", false)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("first ImportVisualAssetsFromDir failed: code=%d err=%v", code, err)
+	}
+	pItem, _ := st.GetJdVisualAssetByUID("pose:pose-901")
+	if pItem == nil || pItem.PosePool != "WEAR_FULL" || !pItem.Enabled {
+		t.Fatalf("expected pose_pool=WEAR_FULL and enabled=true, got %+v", pItem)
+	}
+	eItem, _ := st.GetJdVisualAssetByUID("env:env-pack-01-01")
+	if eItem == nil || eItem.SceneUsage != "human" || eItem.SpaceEnv != "outdoor" || eItem.SeasonTag != "autumn_winter" {
+		t.Fatalf("expected 3-dim env tags preserved, got %+v", eItem)
+	}
+
+	// 在库内将该动作标为 needs_adjust 并累计一次 pass_count，再重新从本地目录增量同步，应保留待调整隔离与统计
+	_, _ = st.RecordJdVisualAssetAuditOutcome([]string{"pose:pose-901"}, "", "approved", "")
+	_, _ = st.UpdateJdVisualAssetMetaTags(pItem.ID, store.JdVisualAssetTagPatch{
+		AssetStatus: "needs_adjust",
+		AdjustNote:  "手部比例偏大",
+		HasNote:     true,
+	})
+	_, code2, err2 := srv.ImportVisualAssetsFromDir(packParent, "test_sync_2", false)
+	if err2 != nil || code2 != http.StatusOK {
+		t.Fatalf("second ImportVisualAssetsFromDir failed: code=%d err=%v", code2, err2)
+	}
+	pAfter, _ := st.GetJdVisualAssetByUID("pose:pose-901")
+	if pAfter == nil || pAfter.AssetStatus != "needs_adjust" || pAfter.Enabled || pAfter.PassCount != 1 || pAfter.AdjustNote != "手部比例偏大" {
+		t.Fatalf("expected second sync to preserve needs_adjust/disabled/pass_count/note, got %+v", pAfter)
 	}
 }

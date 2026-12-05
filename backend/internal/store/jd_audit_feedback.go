@@ -193,10 +193,10 @@ func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAud
 	var query string
 	var args []any
 	if orgID > 0 {
-		query = `SELECT COALESCE(audit_status, 'pending'), COALESCE(quality_grade, '') FROM jd_contents WHERE biz_type = ? AND org_id = ?`
+		query = `SELECT id, COALESCE(audit_status, 'pending'), COALESCE(quality_grade, '') FROM jd_contents WHERE biz_type = ? AND org_id = ?`
 		args = []any{cleanBiz, orgID}
 	} else {
-		query = `SELECT COALESCE(audit_status, 'pending'), COALESCE(quality_grade, '') FROM jd_contents WHERE biz_type = ?`
+		query = `SELECT id, COALESCE(audit_status, 'pending'), COALESCE(quality_grade, '') FROM jd_contents WHERE biz_type = ?`
 		args = []any{cleanBiz}
 	}
 	rows, err := s.db.Query(query, args...)
@@ -205,27 +205,53 @@ func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAud
 	}
 	defer rows.Close()
 
+	fbRejectContentIDs := make(map[int64]bool)
+	fbRejectTotal := 0
+	if cleanBiz == "graphic" {
+		fbRows, fbErr := s.db.Query(`SELECT content_id FROM jd_audit_feedback WHERE action_type = 'reject'`)
+		if fbErr == nil {
+			for fbRows.Next() {
+				var cid int64
+				if fbRows.Scan(&cid) == nil {
+					fbRejectTotal++
+					if cid > 0 {
+						fbRejectContentIDs[cid] = true
+					}
+				}
+			}
+			_ = fbRows.Close()
+		}
+	}
+
+	legacyRejectedCount := 0
 	for rows.Next() {
+		var contentID int64
 		var status, grade string
-		if rows.Scan(&status, &grade) != nil {
+		if rows.Scan(&contentID, &status, &grade) != nil {
 			continue
 		}
 		st := strings.ToLower(strings.TrimSpace(status))
 		gr := strings.ToLower(strings.TrimSpace(grade))
 		switch st {
 		case "approved":
-			stats.TotalAudited++
 			stats.ApprovedCount++
 			if gr == "excellent" {
 				stats.ExcellentCount++
 			}
 		case "rejected":
-			stats.TotalAudited++
-			stats.RejectedCount++
+			if orgID > 0 || !fbRejectContentIDs[contentID] {
+				legacyRejectedCount++
+			}
 		default:
 			stats.PendingCount++
 		}
 	}
+	if orgID > 0 {
+		stats.RejectedCount = legacyRejectedCount
+	} else {
+		stats.RejectedCount = fbRejectTotal + legacyRejectedCount
+	}
+	stats.TotalAudited = stats.ApprovedCount + stats.RejectedCount
 	if stats.TotalAudited > 0 {
 		stats.PassRate = math.Round(float64(stats.ApprovedCount)*1000.0/float64(stats.TotalAudited)) / 10.0
 		stats.ExcellentRate = math.Round(float64(stats.ExcellentCount)*1000.0/float64(stats.TotalAudited)) / 10.0

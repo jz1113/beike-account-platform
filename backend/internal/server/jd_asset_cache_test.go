@@ -396,4 +396,41 @@ func TestSlimAndSyncJdStorageAndLocalLRUCache(t *testing.T) {
 	if syncedPost.MediaFiles[0].Name != "1.jpg" || syncedPost.MediaFiles[0].StoredName != "01.jpg" || !strings.HasPrefix(syncedPost.MediaFiles[0].URL, "https://jdtw.tos-cn-beijing.volces.com/") {
 		t.Fatalf("unexpected synced mediaFile[0]: %+v", syncedPost.MediaFiles[0])
 	}
+
+	// 8. 验证开启云存储且 EnforceQuota=true 时清理已上云图文本地副本（保留 recipe_meta.json）、302 云端跳转及超期 composed/ 清理
+	recipePath := filepath.Join(postDir, "recipe_meta.json")
+	_ = os.WriteFile(recipePath, []byte(`{"version":"4.0.0"}`), 0o644)
+	composedDir := filepath.Join(postDir, "composed")
+	_ = os.MkdirAll(composedDir, 0o755)
+	expiredShot := filepath.Join(composedDir, "shot_01_scene.png")
+	_ = os.WriteFile(expiredShot, makeNoisyTestPNG(t, 32, 32), 0o644)
+	expiredAt := time.Now().Add(-72 * time.Hour)
+	_ = os.Chtimes(expiredShot, expiredAt, expiredAt)
+	_ = os.Chtimes(composedDir, expiredAt, expiredAt)
+
+	if _, err := srv.SlimAndSyncJdStorage(context.Background(), SlimAndSyncJdStorageOptions{
+		SyncCloud:    true,
+		EnforceQuota: true,
+	}); err != nil {
+		t.Fatalf("EnforceQuota post cleanup failed: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(postDir, "01.jpg")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected local 01.jpg to be removed after cloud sync & EnforceQuota")
+	}
+	if _, statErr := os.Stat(recipePath); statErr != nil {
+		t.Fatalf("recipe_meta.json must be preserved after local media cleanup: %v", statErr)
+	}
+	if removed, freedC := srv.CleanupExpiredJdDerivedDirs(); removed < 1 || freedC <= 0 {
+		t.Fatalf("expected expired jd/%d/composed to be cleaned, got removed=%d freed=%d", postID, removed, freedC)
+	}
+	if _, statErr := os.Stat(composedDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected expired composed dir to be removed")
+	}
+	reqPostFile := httptest.NewRequest(http.MethodGet, "/api/jd/files/"+strconvInt64(postID)+"/01.jpg", nil)
+	reqPostFile.Header.Set("Authorization", "Bearer "+adminTok)
+	recPostFile := httptest.NewRecorder()
+	h.ServeHTTP(recPostFile, reqPostFile)
+	if recPostFile.Code != http.StatusFound || !strings.HasPrefix(recPostFile.Header().Get("Location"), "https://jdtw.tos-cn-beijing.volces.com/") {
+		t.Fatalf("expected 302 redirect to TOS for cleaned post image, got %d loc=%q", recPostFile.Code, recPostFile.Header().Get("Location"))
+	}
 }

@@ -1896,11 +1896,8 @@ func (s *Server) GenerateOneJdSkuPost(
 	}
 
 	maxCount := store.ClampJdMaxCount(sku.MaxCount)
-	if len(preDetail.Item.Items) >= maxCount {
-		return nil, http.StatusBadRequest, fmt.Errorf("该 SKU 已达最大可制作篇数上限（%d 篇），请勿重复生成", maxCount)
-	}
-
 	slotIndex := req.SlotIndex
+	var replaceRejectedItem *model.JdContentItem
 	if slotIndex <= 0 {
 		usedSlots := make(map[int]bool, len(preDetail.Item.Items))
 		for _, it := range preDetail.Item.Items {
@@ -1914,12 +1911,42 @@ func (s *Server) GenerateOneJdSkuPost(
 				break
 			}
 		}
+		if slotIndex <= 0 && len(preDetail.Item.Items) >= maxCount {
+			for i := range preDetail.Item.Items {
+				if strings.EqualFold(strings.TrimSpace(preDetail.Item.Items[i].AuditStatus), "rejected") {
+					itCopy := preDetail.Item.Items[i]
+					replaceRejectedItem = &itCopy
+					if itCopy.SlotIndex >= 1 && itCopy.SlotIndex <= maxCount {
+						slotIndex = itCopy.SlotIndex
+					} else {
+						slotIndex = 1
+					}
+					break
+				}
+			}
+		}
 		if slotIndex <= 0 {
 			slotIndex = 1
+		}
+	} else {
+		for i := range preDetail.Item.Items {
+			if preDetail.Item.Items[i].SlotIndex == slotIndex &&
+				strings.EqualFold(strings.TrimSpace(preDetail.Item.Items[i].AuditStatus), "rejected") {
+				itCopy := preDetail.Item.Items[i]
+				replaceRejectedItem = &itCopy
+				break
+			}
 		}
 	}
 	if slotIndex > maxCount {
 		return nil, http.StatusBadRequest, fmt.Errorf("指定槽位（%d）超出该 SKU 最大制作上限（%d 篇）", slotIndex, maxCount)
+	}
+	effectiveCount := len(preDetail.Item.Items)
+	if replaceRejectedItem != nil {
+		effectiveCount--
+	}
+	if effectiveCount >= maxCount {
+		return nil, http.StatusBadRequest, fmt.Errorf("该 SKU 已达最大可制作篇数上限（%d 篇），请勿重复生成", maxCount)
 	}
 
 	var mv model.JdSkuMultiview
@@ -2622,6 +2649,11 @@ func (s *Server) GenerateOneJdSkuPost(
 		AuditStatus:  "pending",
 		AuditNote:    lintSummary,
 	}
+	// 若本次是原地重生成已驳回槽位，在新成图与文案完全准备就绪后再替换旧稿，避免生成中途失败导致原稿丢失
+	if replaceRejectedItem != nil && replaceRejectedItem.ID > 0 {
+		_ = s.store.DeleteJdContent(replaceRejectedItem.ID, "graphic")
+		_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(replaceRejectedItem.ID, 10)))
+	}
 	savedID, err := s.store.SaveJdContent(postItem)
 	if err != nil {
 		return nil, http.StatusBadRequest, errors.New("保存待审图文内容失败：" + err.Error())
@@ -2639,14 +2671,16 @@ func (s *Server) GenerateOneJdSkuPost(
 	mediaFiles := make([]model.JdMediaFile, 0, 4)
 	for i := 0; i < 4; i++ {
 		fname := fmt.Sprintf("%d.jpg", i+1)
-		fullPath := filepath.Join(itemDir, fname)
-		if wErr := os.WriteFile(fullPath, panels[i], 0o644); wErr != nil {
-			return nil, http.StatusInternalServerError, fmt.Errorf("保存成片 %s 失败", fname)
-		}
 		localURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, fname)
 		finalURL, upErr := s.uploadJdPostObject(ctx, postItem, fname, "image/jpeg", panels[i], localURL)
 		if upErr != nil {
 			return nil, http.StatusBadGateway, upErr
+		}
+		if !isHTTPURL(finalURL) {
+			fullPath := filepath.Join(itemDir, fname)
+			if wErr := os.WriteFile(fullPath, panels[i], 0o644); wErr != nil {
+				return nil, http.StatusInternalServerError, fmt.Errorf("保存成片 %s 失败", fname)
+			}
 		}
 		mediaFiles = append(mediaFiles, model.JdMediaFile{
 			Name:       fname,

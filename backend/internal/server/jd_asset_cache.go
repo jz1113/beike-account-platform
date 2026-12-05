@@ -515,6 +515,29 @@ func (s *Server) CleanupExpiredJdDerivedDirs() (removedDirs int, freedBytes int6
 
 	cleanExpiredSubdirs(filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview"), jdComposedPreviewTTL())
 	cleanExpiredSubdirs(filepath.Join(s.store.DataDir(), "jd", "_staging"), jdStagingTTL())
+
+	// 清理超期未处理的 jd/<id>/composed/ 过程图目录，防止 18MB/篇 的构图中间图堆积占盘
+	jdRoot := filepath.Join(s.store.DataDir(), "jd")
+	if jdEntries, err := os.ReadDir(jdRoot); err == nil {
+		composedTTL := jdComposedPreviewTTL()
+		for _, ent := range jdEntries {
+			if !ent.IsDir() || ent.Name() == "_staging" {
+				continue
+			}
+			composedPath := filepath.Join(jdRoot, ent.Name(), "composed")
+			info, sErr := os.Stat(composedPath)
+			if sErr != nil || !info.IsDir() {
+				continue
+			}
+			if now.Sub(latestDirModTime(composedPath, info.ModTime())) > composedTTL {
+				sz := calcPathSizeBytes(composedPath)
+				if os.RemoveAll(composedPath) == nil {
+					removedDirs++
+					freedBytes += sz
+				}
+			}
+		}
+	}
 	return removedDirs, freedBytes
 }
 
@@ -1254,6 +1277,52 @@ func (s *Server) SlimAndSyncJdStorage(ctx context.Context, opts SlimAndSyncJdSto
 	}
 
 	if !opts.DryRun && opts.EnforceQuota {
+		if res.CloudConfigured {
+			for _, bizT := range []string{"graphic", "video"} {
+				if allPosts, pErr := s.store.ListJdContentsScoped(bizT, "", "", "", "", 0, 0); pErr == nil {
+					for _, post := range allPosts {
+						if len(post.MediaFiles) == 0 {
+							continue
+						}
+						allBacked := true
+						for _, mf := range post.MediaFiles {
+							if !isHTTPURL(mf.URL) {
+								allBacked = false
+								break
+							}
+						}
+						if !allBacked {
+							continue
+						}
+						itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(post.ID, 10))
+						for _, mf := range post.MediaFiles {
+							for _, cand := range []string{
+								filepath.Base(strings.TrimSpace(mf.StoredName)),
+								filepath.Base(strings.TrimSpace(mf.Name)),
+							} {
+								if cand == "" || cand == "." || cand == ".." {
+									continue
+								}
+								fp := filepath.Join(itemDir, cand)
+								if info, sErr := os.Stat(fp); sErr == nil && !info.IsDir() {
+									if os.Remove(fp) == nil {
+										res.FreedBytes += info.Size()
+									}
+								}
+							}
+						}
+						for _, extraName := range []string{"01.jpg", "02.jpg", "03.jpg", "04.jpg", "1.jpg", "2.jpg", "3.jpg", "4.jpg", "文案.txt", "video.mp4", "cover.jpg", "subtitles.vtt"} {
+							fp := filepath.Join(itemDir, extraName)
+							if info, sErr := os.Stat(fp); sErr == nil && !info.IsDir() {
+								if os.Remove(fp) == nil {
+									res.FreedBytes += info.Size()
+								}
+							}
+						}
+					}
+				}
+			}
+		}
 		_, freedLRU := s.EnforceJdLocalAssetCacheQuota()
 		res.LRUBytesFreed = freedLRU
 		res.FreedBytes += freedLRU

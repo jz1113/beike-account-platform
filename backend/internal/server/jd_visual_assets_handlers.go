@@ -634,11 +634,13 @@ func hasVisualAssetPackMarkers(dir string) bool {
 	return false
 }
 
-// resolveEffectiveVisualAssetPackRoot 自动识别 system_assets_pack/ 子目录、单层包裹目录或根级资产目录。
+// resolveEffectiveVisualAssetPackRoot 自动识别 03_system_assets_pack/、system_assets_pack/ 子目录、单层包裹目录或根级资产目录。
 func resolveEffectiveVisualAssetPackRoot(root string) string {
-	packDir := filepath.Join(root, "system_assets_pack")
-	if st, err := os.Stat(packDir); err == nil && st.IsDir() && hasVisualAssetPackMarkers(packDir) {
-		return packDir
+	for _, candidate := range []string{"03_system_assets_pack", "system_assets_pack"} {
+		packDir := filepath.Join(root, candidate)
+		if st, err := os.Stat(packDir); err == nil && st.IsDir() && hasVisualAssetPackMarkers(packDir) {
+			return packDir
+		}
 	}
 	if hasVisualAssetPackMarkers(root) {
 		return root
@@ -650,9 +652,11 @@ func resolveEffectiveVisualAssetPackRoot(root string) string {
 				continue
 			}
 			sub := filepath.Join(root, ent.Name())
-			subPack := filepath.Join(sub, "system_assets_pack")
-			if st, sErr := os.Stat(subPack); sErr == nil && st.IsDir() && hasVisualAssetPackMarkers(subPack) {
-				return subPack
+			for _, candidate := range []string{"03_system_assets_pack", "system_assets_pack"} {
+				subPack := filepath.Join(sub, candidate)
+				if st, sErr := os.Stat(subPack); sErr == nil && st.IsDir() && hasVisualAssetPackMarkers(subPack) {
+					return subPack
+				}
 			}
 			if hasVisualAssetPackMarkers(sub) {
 				return sub
@@ -1007,6 +1011,13 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		SceneTags          any    `json:"scene_tags"`
 		HasBackPose        *bool  `json:"has_back_pose"`
 		ActionPromptCN     string `json:"action_prompt_cn"`
+		PosePool           string `json:"pose_pool"`
+		AssetStatus        string `json:"asset_status"`
+		AdjustNote         string `json:"adjust_note"`
+		PassCount          int    `json:"pass_count"`
+		ExcellentCount     int    `json:"excellent_count"`
+		RejectCount        int    `json:"reject_count"`
+		SingleDeleteCount  int    `json:"single_delete_count"`
 	}
 	poseSidecarMap := buildVisualAssetSidecarIDIndex(filepath.Join(packRoot, "pose_singles"))
 	var rawPoses []rawPoseMeta
@@ -1125,12 +1136,43 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			p.HeadDirection, p.HandGesture, p.ExpressionCue, p.HasProp, p.PropGenericDesc,
 			p.PoseFamily, p.GazeMode, p.ExpressionVibe, p.PropTag,
 		)
+		posePool := strings.ToUpper(strings.TrimSpace(p.PosePool))
+		if posePool == "" {
+			if prodMode == "object" {
+				if strings.Contains(joinedPoseText, "鞋") || strings.Contains(joinedPoseText, "靴") {
+					posePool = "STILL_PAIR"
+				} else {
+					posePool = "STILL_ITEM"
+				}
+			} else if strings.EqualFold(bodyZone, "footwear") || strings.EqualFold(shotScale, "LOW_ANGLE_SHOE") {
+				posePool = "WEAR_FOOT"
+			} else if !strings.EqualFold(bodyZone, "lower_body") &&
+				(strings.EqualFold(slot, "HALF_BODY") ||
+					strings.EqualFold(shotScale, "CHEST_HALF") ||
+					strings.EqualFold(shotScale, "UPPER_BODY") ||
+					strings.EqualFold(shotScale, "HALF_BODY") ||
+					strings.EqualFold(shotScale, "WAIST_UP") ||
+					strings.EqualFold(shotScale, "HEAD_CLOSEUP") ||
+					strings.EqualFold(shotScale, "MACRO_DETAIL") ||
+					strings.EqualFold(shotScale, "HAND_DETAIL")) {
+				posePool = "WEAR_UPPER"
+			} else {
+				posePool = "WEAR_FULL"
+			}
+		}
+		assetStatus := strings.ToLower(strings.TrimSpace(p.AssetStatus))
+		if assetStatus != "needs_adjust" {
+			assetStatus = "active"
+		}
+		poseEnabled := assetStatus != "needs_adjust"
 		metaMap := map[string]any{
 			"id":                  strings.TrimSpace(p.ID),
 			"pose_id":             p.PoseID,
 			"asset_uid":           uid,
 			"title":               title,
 			"slot":                slot,
+			"pose_pool":           posePool,
+			"asset_status":        assetStatus,
 			"body_zone":           bodyZone,
 			"shot_scale":          shotScale,
 			"cat_l3":              catL3,
@@ -1162,6 +1204,21 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			"file_path":           dstPath,
 			"file_url":            fileURL,
 		}
+		if note := strings.TrimSpace(p.AdjustNote); note != "" {
+			metaMap["adjust_note"] = note
+		}
+		if p.PassCount > 0 {
+			metaMap["pass_count"] = p.PassCount
+		}
+		if p.ExcellentCount > 0 {
+			metaMap["excellent_count"] = p.ExcellentCount
+		}
+		if p.RejectCount > 0 {
+			metaMap["reject_count"] = p.RejectCount
+		}
+		if p.SingleDeleteCount > 0 {
+			metaMap["single_delete_count"] = p.SingleDeleteCount
+		}
 		if placement != "" {
 			metaMap["placement"] = placement
 		}
@@ -1170,23 +1227,30 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		}
 		metaBytes, _ := json.Marshal(metaMap)
 		items = append(items, model.JdVisualAssetItem{
-			AssetUID:    uid,
-			AssetKind:   model.JdVisualAssetKindPoseSingle,
-			Title:       title,
-			Slot:        slot,
-			BodyZone:    bodyZone,
-			ShotScale:   shotScale,
-			AgeGroup:    ageGroup,
-			CatL3:       catL3,
-			ProductMode: prodMode,
-			Gender:      strings.TrimSpace(p.Gender),
-			HasBackPose: hasBack,
-			PromptText:  strings.TrimSpace(p.ActionPromptCN),
-			MetaJSON:    string(metaBytes),
-			FilePath:    dstPath,
-			FileURL:     fileURL,
-			SourceBatch: sourceBatch,
-			Enabled:     true,
+			AssetUID:          uid,
+			AssetKind:         model.JdVisualAssetKindPoseSingle,
+			Title:             title,
+			Slot:              slot,
+			BodyZone:          bodyZone,
+			ShotScale:         shotScale,
+			AgeGroup:          ageGroup,
+			CatL3:             catL3,
+			ProductMode:       prodMode,
+			Gender:            strings.TrimSpace(p.Gender),
+			HasBackPose:       hasBack,
+			PosePool:          posePool,
+			AssetStatus:       assetStatus,
+			AdjustNote:        strings.TrimSpace(p.AdjustNote),
+			PassCount:         p.PassCount,
+			ExcellentCount:    p.ExcellentCount,
+			RejectCount:       p.RejectCount,
+			SingleDeleteCount: p.SingleDeleteCount,
+			PromptText:        strings.TrimSpace(p.ActionPromptCN),
+			MetaJSON:          string(metaBytes),
+			FilePath:          dstPath,
+			FileURL:           fileURL,
+			SourceBatch:       sourceBatch,
+			Enabled:           poseEnabled,
 		})
 	}
 
@@ -1220,8 +1284,19 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		Cate3              string `json:"cate3"`
 		CatL3              string `json:"cat_l3"`
 		ProductMode        string `json:"product_mode"`
-		Palettes           any    `json:"palettes"`
-		EnvPromptCN        string `json:"env_prompt_cn"`
+		Palettes           any      `json:"palettes"`
+		EnvPromptCN        string   `json:"env_prompt_cn"`
+		SceneUsage         string   `json:"scene_usage"`
+		SpaceEnv           string   `json:"space_env"`
+		SeasonTag          string   `json:"season_tag"`
+		AssetStatus        string   `json:"asset_status"`
+		AdjustNote         string   `json:"adjust_note"`
+		PassCount          int      `json:"pass_count"`
+		ExcellentCount     int      `json:"excellent_count"`
+		RejectCount        int      `json:"reject_count"`
+		SingleDeleteCount  int      `json:"single_delete_count"`
+		DHash              string   `json:"dhash"`
+		GreenFoliageRatio  *float64 `json:"green_foliage_ratio"`
 	}
 	envSidecarMap := buildVisualAssetSidecarIDIndex(filepath.Join(packRoot, "env_sheets"))
 	var rawEnvs []rawEnvMeta
@@ -1359,6 +1434,33 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 				envVariant = "single"
 			}
 		}
+		sceneUsage := strings.ToLower(strings.TrimSpace(e.SceneUsage))
+		if sceneUsage != "human" && sceneUsage != "still" {
+			if prodMode == "object" {
+				sceneUsage = "still"
+			} else {
+				sceneUsage = "human"
+			}
+		}
+		spaceEnv := strings.ToLower(strings.TrimSpace(e.SpaceEnv))
+		if spaceEnv != "indoor" && spaceEnv != "outdoor" {
+			if (e.IsIndoor != nil && *e.IsIndoor) || spaceType == "indoor" {
+				spaceEnv = "indoor"
+			} else {
+				spaceEnv = "outdoor"
+			}
+		}
+		seasonTag := strings.ToLower(strings.TrimSpace(e.SeasonTag))
+		if spaceEnv == "indoor" {
+			seasonTag = "all_season"
+		} else if seasonTag != "all_season" && seasonTag != "autumn_winter" && seasonTag != "spring_summer" {
+			seasonTag = "all_season"
+		}
+		envAssetStatus := strings.ToLower(strings.TrimSpace(e.AssetStatus))
+		if envAssetStatus != "needs_adjust" {
+			envAssetStatus = "active"
+		}
+		envEnabled := envAssetStatus != "needs_adjust"
 		metaMap := map[string]any{
 			"id":                  strings.TrimSpace(e.ID),
 			"group_id":            strings.TrimSpace(e.GroupID),
@@ -1369,6 +1471,10 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			"view_index":          viewIdx,
 			"lighting_tag":        lightingTag,
 			"env_variant":         envVariant,
+			"scene_usage":         sceneUsage,
+			"space_env":           spaceEnv,
+			"season_tag":          seasonTag,
+			"asset_status":        envAssetStatus,
 			"is_indoor":           e.IsIndoor,
 			"has_seating":         e.HasSeating,
 			"scene_tags":          e.SceneTags,
@@ -1385,6 +1491,21 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			"file_path":           dstPath,
 			"file_url":            fileURL,
 		}
+		if note := strings.TrimSpace(e.AdjustNote); note != "" {
+			metaMap["adjust_note"] = note
+		}
+		if e.PassCount > 0 {
+			metaMap["pass_count"] = e.PassCount
+		}
+		if e.ExcellentCount > 0 {
+			metaMap["excellent_count"] = e.ExcellentCount
+		}
+		if e.RejectCount > 0 {
+			metaMap["reject_count"] = e.RejectCount
+		}
+		if e.SingleDeleteCount > 0 {
+			metaMap["single_delete_count"] = e.SingleDeleteCount
+		}
 		if e.TotalViews != nil {
 			metaMap["total_views"] = e.TotalViews
 		}
@@ -1399,30 +1520,44 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		}
 		if envDHash != "" {
 			metaMap["dhash"] = envDHash
+		} else if strings.TrimSpace(e.DHash) != "" {
+			metaMap["dhash"] = strings.TrimSpace(e.DHash)
 		}
 		if hasEnvStats {
 			metaMap["green_foliage_ratio"] = envGreenRatio
 			metaMap["has_green_foliage_stat"] = true
+		} else if e.GreenFoliageRatio != nil {
+			metaMap["green_foliage_ratio"] = *e.GreenFoliageRatio
+			metaMap["has_green_foliage_stat"] = true
 		}
 		metaBytes, _ := json.Marshal(metaMap)
 		items = append(items, model.JdVisualAssetItem{
-			AssetUID:     uid,
-			AssetKind:    model.JdVisualAssetKindEnvSheet,
-			Title:        title,
-			Slot:         envSlot,
-			BodyZone:     bodyZone,
-			SceneGroupID: sceneGroupID,
-			ViewIndex:    viewIdx,
-			LightingTag:  lightingTag,
-			EnvVariant:   envVariant,
-			CatL3:        catL3,
-			ProductMode:  prodMode,
-			PromptText:   strings.TrimSpace(e.EnvPromptCN),
-			MetaJSON:     string(metaBytes),
-			FilePath:     dstPath,
-			FileURL:      fileURL,
-			SourceBatch:  sourceBatch,
-			Enabled:      true,
+			AssetUID:          uid,
+			AssetKind:         model.JdVisualAssetKindEnvSheet,
+			Title:             title,
+			Slot:              envSlot,
+			BodyZone:          bodyZone,
+			SceneGroupID:      sceneGroupID,
+			ViewIndex:         viewIdx,
+			LightingTag:       lightingTag,
+			EnvVariant:        envVariant,
+			SceneUsage:        sceneUsage,
+			SpaceEnv:          spaceEnv,
+			SeasonTag:         seasonTag,
+			AssetStatus:       envAssetStatus,
+			AdjustNote:        strings.TrimSpace(e.AdjustNote),
+			PassCount:         e.PassCount,
+			ExcellentCount:    e.ExcellentCount,
+			RejectCount:       e.RejectCount,
+			SingleDeleteCount: e.SingleDeleteCount,
+			CatL3:             catL3,
+			ProductMode:       prodMode,
+			PromptText:        strings.TrimSpace(e.EnvPromptCN),
+			MetaJSON:          string(metaBytes),
+			FilePath:          dstPath,
+			FileURL:           fileURL,
+			SourceBatch:       sourceBatch,
+			Enabled:           envEnabled,
 		})
 	}
 

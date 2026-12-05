@@ -1066,7 +1066,6 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           const targetSkuPoolId = activePost.skuPoolId || sku?.id;
           if (targetSkuPoolId) {
             try {
-              await jdApi.deleteJdItem('graphic', activePost.id);
               await jdApi.generateJdAutoPost(targetSkuPoolId, {
                 slotIndex: activePost.slotIndex || 1,
                 mode: 'grid',
@@ -3010,10 +3009,16 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
               <Radio value="keep">
                 仅删这张成图（动作线稿保留在库中，默认）
               </Radio>
-              <Radio value="needs_adjust" disabled={!deletePanelModal.poseUid}>
+              <Radio
+                value="needs_adjust"
+                disabled={!deletePanelModal.poseAsset}
+              >
                 删图并将该动作移入「待调整池」（暂停自动调度，后续优化）
               </Radio>
-              <Radio value="delete_asset" disabled={!deletePanelModal.poseUid}>
+              <Radio
+                value="delete_asset"
+                disabled={!deletePanelModal.poseAsset}
+              >
                 删图并永久删除该动作线稿（彻底从库与磁盘淘汰）
               </Radio>
             </Radio.Group>

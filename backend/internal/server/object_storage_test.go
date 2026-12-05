@@ -8,6 +8,8 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -249,6 +251,9 @@ func TestJdGraphicSaveUploadsToTOSAndRespectsFallbackFlag(t *testing.T) {
 	}
 	if !strings.HasPrefix(outURL, "https://jd-tos-bucket.tos-cn-beijing.volces.com/seedance/ai-outputs/") {
 		t.Fatalf("expected TOS URL from SaveBinaryImageToOutputs, got %q", outURL)
+	}
+	if ents, rErr := os.ReadDir(filepath.Join(st.DataDir(), "ai-outputs")); rErr == nil && len(ents) > 0 {
+		t.Fatalf("expected zero local ai-outputs residue when uploaded to TOS, got %d files", len(ents))
 	}
 
 	// 测试 STORAGE_FALLBACK_LOCAL=0 时上传失败应明确拦截

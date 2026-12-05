@@ -371,6 +371,9 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 						writeErr(w, http.StatusBadGateway, upErr.Error())
 						return
 					}
+					if isHTTPURL(uploadedURL) {
+						_ = os.Remove(filepath.Join(itemDir, cf.StoredName))
+					}
 					coverURL = uploadedURL
 				} else {
 					coverURL = localCoverURL
@@ -397,6 +400,9 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 					if upErr != nil {
 						writeErr(w, http.StatusBadGateway, upErr.Error())
 						return
+					}
+					if isHTTPURL(uploadedURL) {
+						_ = os.Remove(filepath.Join(itemDir, mf.StoredName))
 					}
 					mf.URL = uploadedURL
 				} else {
@@ -629,6 +635,9 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 			customTxt = strings.TrimSpace(req.Note)
 		}
 		_ = s.applyAuditOutcomeAndDispositions(updated, effectiveStatus, req.QualityGrade, req.Reasons, customTxt, req.AssetDispositions, auditorName)
+		if effectiveStatus == "approved" {
+			_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(id, 10), "composed"))
+		}
 	}
 	var targetOrgID int64
 	var targetOrgName, targetTitle string
@@ -719,6 +728,11 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 			fmt.Sprintf("稿件ID=%d, %s -> %s %s", id, prev.AuditStatus, effectiveStatus, req.Note))
 	}
 	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, changedRecordIDs, effectiveStatus == "approved")
+	if effectiveStatus == "approved" {
+		for _, id := range validIDs {
+			_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(id, 10), "composed"))
+		}
+	}
 	s.store.RecordBizLog(bizLine, 0, "", uid, auditorName, "批量质检", fmt.Sprintf("%d 条内容", count), fmt.Sprintf("结论=%s %s", effectiveStatus, req.Note))
 	writeOK(w, map[string]int{"updated": count})
 }
@@ -878,6 +892,19 @@ func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) 
 	fullPath := filepath.Join(append([]string{s.store.DataDir(), "jd", strconv.FormatInt(id, 10)}, parts...)...)
 	st, err := os.Stat(fullPath)
 	if err != nil || st.IsDir() {
+		if len(parts) == 1 {
+			targetName := parts[0]
+			for _, mf := range item.MediaFiles {
+				if (mf.StoredName == targetName || mf.Name == targetName) && isHTTPURL(mf.URL) {
+					http.Redirect(w, r, mf.URL, http.StatusFound)
+					return
+				}
+			}
+			if strings.HasPrefix(strings.ToLower(targetName), "cover") && isHTTPURL(item.CoverURL) {
+				http.Redirect(w, r, item.CoverURL, http.StatusFound)
+				return
+			}
+		}
 		writeErr(w, http.StatusNotFound, "媒体文件不存在")
 		return
 	}

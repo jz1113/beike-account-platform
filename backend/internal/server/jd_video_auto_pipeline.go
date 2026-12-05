@@ -605,14 +605,16 @@ func (s *Server) archiveJdVideoArtifactsToContent(
 	if err != nil || len(mp4Bytes) == 0 {
 		return nil, "", fmt.Errorf("读取混流成品 MP4 失败: %v", err)
 	}
-	dstMp4 := filepath.Join(itemDir, "video.mp4")
-	if wErr := os.WriteFile(dstMp4, mp4Bytes, 0o644); wErr != nil {
-		return nil, "", wErr
-	}
 	localVidURL := fmt.Sprintf("/api/jd/files/%d/video.mp4", contentID)
 	finalVidURL, upErr := s.uploadJdPostObject(ctx, postItem, "video.mp4", "video/mp4", mp4Bytes, localVidURL)
 	if upErr != nil {
 		return nil, "", upErr
+	}
+	if !isHTTPURL(finalVidURL) {
+		dstMp4 := filepath.Join(itemDir, "video.mp4")
+		if wErr := os.WriteFile(dstMp4, mp4Bytes, 0o644); wErr != nil {
+			return nil, "", wErr
+		}
 	}
 
 	mediaFiles := []model.JdMediaFile{
@@ -627,11 +629,12 @@ func (s *Server) archiveJdVideoArtifactsToContent(
 
 	var coverURL string
 	if cb, cErr := os.ReadFile(coverPath); cErr == nil && len(cb) > 0 {
-		dstCover := filepath.Join(itemDir, "cover.jpg")
-		_ = os.WriteFile(dstCover, cb, 0o644)
 		localCoverURL := fmt.Sprintf("/api/jd/files/%d/cover.jpg", contentID)
 		finalCoverURL, cUpErr := s.uploadJdPostObject(ctx, postItem, "cover.jpg", "image/jpeg", cb, localCoverURL)
 		if cUpErr == nil && strings.TrimSpace(finalCoverURL) != "" {
+			if !isHTTPURL(finalCoverURL) {
+				_ = os.WriteFile(filepath.Join(itemDir, "cover.jpg"), cb, 0o644)
+			}
 			coverURL = finalCoverURL
 			mediaFiles = append(mediaFiles, model.JdMediaFile{
 				Name:       "cover.jpg",
@@ -645,11 +648,12 @@ func (s *Server) archiveJdVideoArtifactsToContent(
 
 	if strings.TrimSpace(vttPath) != "" {
 		if vb, vErr := os.ReadFile(vttPath); vErr == nil && len(vb) > 0 {
-			dstVtt := filepath.Join(itemDir, "subtitles.vtt")
-			_ = os.WriteFile(dstVtt, vb, 0o644)
 			localVttURL := fmt.Sprintf("/api/jd/files/%d/subtitles.vtt", contentID)
 			finalVttURL, vUpErr := s.uploadJdPostObject(ctx, postItem, "subtitles.vtt", "text/vtt; charset=utf-8", vb, localVttURL)
 			if vUpErr == nil && strings.TrimSpace(finalVttURL) != "" {
+				if !isHTTPURL(finalVttURL) {
+					_ = os.WriteFile(filepath.Join(itemDir, "subtitles.vtt"), vb, 0o644)
+				}
 				mediaFiles = append(mediaFiles, model.JdMediaFile{
 					Name:       "subtitles.vtt",
 					StoredName: "subtitles.vtt",

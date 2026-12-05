@@ -92,7 +92,7 @@ import {
 
 const { Text } = Typography;
 
-const DEFAULT_LOCAL_ASSET_DIR = '/Volumes/H/运动户外_实拍资产库';
+const DEFAULT_LOCAL_ASSET_DIR = '/Volumes/H/运动户外_精品资产库';
 
 const KIND_LABEL_MAP: Record<string, { label: string; color: string }> = {
   pose_single: { label: '动作线稿', color: 'blue' },

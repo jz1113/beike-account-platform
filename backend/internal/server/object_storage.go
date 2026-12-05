@@ -709,6 +709,21 @@ func (s *Server) uploadJdPostObject(ctx context.Context, item model.JdContentIte
 
 func (s *Server) syncJdPostCopyTxt(ctx context.Context, item model.JdContentItem, localItemDir string) error {
 	raw := formatJdPostCopyTxt(item.Title, item.BodyText)
+	if s != nil {
+		obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
+		if configured && obj.Enabled {
+			uploadedURL, err := s.uploadJdPostObject(ctx, item, "文案.txt", "text/plain; charset=utf-8", raw, "")
+			if err != nil {
+				return err
+			}
+			if isHTTPURL(uploadedURL) {
+				if strings.TrimSpace(localItemDir) != "" {
+					_ = os.Remove(filepath.Join(localItemDir, "文案.txt"))
+				}
+				return nil
+			}
+		}
+	}
 	if strings.TrimSpace(localItemDir) != "" {
 		if err := os.MkdirAll(localItemDir, 0o755); err != nil {
 			return err
@@ -717,15 +732,7 @@ func (s *Server) syncJdPostCopyTxt(ctx context.Context, item model.JdContentItem
 			return err
 		}
 	}
-	if s == nil {
-		return nil
-	}
-	obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
-	if !configured || !obj.Enabled {
-		return nil
-	}
-	_, err := s.uploadJdPostObject(ctx, item, "文案.txt", "text/plain; charset=utf-8", raw, "")
-	return err
+	return nil
 }
 
 func (s *Server) uploadAiGatewayOutputToObjectStore(ctx context.Context, filename, contentType string, raw []byte) (string, error) {

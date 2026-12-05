@@ -647,17 +647,23 @@ func (s *Store) UpsertJdVisualAssetsBatch(items []model.JdVisualAssetItem) (impo
 		}
 	}()
 
-	existing := make(map[string]int64)
-	rows, qErr := tx.Query(`SELECT asset_uid, id FROM jd_visual_assets`)
+	type existingVisualRow struct {
+		ID       int64
+		Enabled  bool
+		MetaJSON string
+	}
+	existing := make(map[string]existingVisualRow)
+	rows, qErr := tx.Query(`SELECT asset_uid, id, enabled, meta_json FROM jd_visual_assets`)
 	if qErr != nil {
 		err = qErr
 		return 0, 0, err
 	}
 	for rows.Next() {
-		var uid string
+		var uid, mJSON string
 		var id int64
-		if sErr := rows.Scan(&uid, &id); sErr == nil {
-			existing[uid] = id
+		var en int
+		if sErr := rows.Scan(&uid, &id, &en, &mJSON); sErr == nil {
+			existing[uid] = existingVisualRow{ID: id, Enabled: en == 1, MetaJSON: mJSON}
 		}
 	}
 	_ = rows.Close()
@@ -672,20 +678,52 @@ func (s *Store) UpsertJdVisualAssetsBatch(items []model.JdVisualAssetItem) (impo
 		if it.HasBackPose {
 			hasBackInt = 1
 		}
-		enabledInt := 0
-		if it.Enabled {
-			enabledInt = 1
-		}
-		if id, ok := existing[it.AssetUID]; ok && id > 0 {
+		if prev, ok := existing[it.AssetUID]; ok && prev.ID > 0 {
+			oldMeta := unmarshalVisualMeta(prev.MetaJSON)
+			newMeta := unmarshalVisualMeta(it.MetaJSON)
+			if newMeta == nil {
+				newMeta = make(map[string]any)
+			}
+			mergedEnabled := prev.Enabled
+			if oldMeta != nil {
+				for _, ck := range []string{"pass_count", "excellent_count", "reject_count", "single_delete_count"} {
+					if int(jsonMapFloat(newMeta, ck)) == 0 {
+						if prevVal := int(jsonMapFloat(oldMeta, ck)); prevVal > 0 {
+							newMeta[ck] = prevVal
+						}
+					}
+				}
+				oldStatus := strings.ToLower(jsonMapString(oldMeta, "asset_status"))
+				newStatus := strings.ToLower(jsonMapString(newMeta, "asset_status"))
+				if oldStatus == "needs_adjust" && newStatus != "needs_adjust" {
+					newMeta["asset_status"] = "needs_adjust"
+					if strings.TrimSpace(jsonMapString(newMeta, "adjust_note")) == "" {
+						if oldNote := strings.TrimSpace(jsonMapString(oldMeta, "adjust_note")); oldNote != "" {
+							newMeta["adjust_note"] = oldNote
+						}
+					}
+					mergedEnabled = false
+				}
+			}
+			if strings.EqualFold(jsonMapString(newMeta, "asset_status"), "needs_adjust") {
+				mergedEnabled = false
+			}
+			if mb, mErr := json.Marshal(newMeta); mErr == nil {
+				it.MetaJSON = string(mb)
+			}
+			mergedEnabledInt := 0
+			if mergedEnabled {
+				mergedEnabledInt = 1
+			}
 			_, uErr := tx.Exec(
 				`UPDATE jd_visual_assets
 				 SET asset_kind = ?, slot = ?, cat_l3 = ?, product_mode = ?, gender = ?,
 				     has_back_pose = ?, prompt_text = ?, meta_json = ?, file_path = ?, file_url = ?,
-				     source_batch = ?, updated_at = ?
+				     source_batch = ?, enabled = ?, updated_at = ?
 				 WHERE id = ?`,
 				it.AssetKind, it.Slot, it.CatL3, it.ProductMode, it.Gender,
 				hasBackInt, it.PromptText, it.MetaJSON, it.FilePath, it.FileURL,
-				it.SourceBatch, now, id,
+				it.SourceBatch, mergedEnabledInt, now, prev.ID,
 			)
 			if uErr != nil {
 				err = uErr
@@ -693,6 +731,14 @@ func (s *Store) UpsertJdVisualAssetsBatch(items []model.JdVisualAssetItem) (impo
 			}
 			updated++
 		} else {
+			enabledInt := 0
+			if it.Enabled {
+				enabledInt = 1
+			}
+			if newMeta := unmarshalVisualMeta(it.MetaJSON); newMeta != nil &&
+				strings.EqualFold(jsonMapString(newMeta, "asset_status"), "needs_adjust") {
+				enabledInt = 0
+			}
 			newID, iErr := tx.InsertReturningID(
 				`INSERT INTO jd_visual_assets (
 					asset_uid, asset_kind, slot, cat_l3, product_mode, gender,
@@ -707,7 +753,7 @@ func (s *Store) UpsertJdVisualAssetsBatch(items []model.JdVisualAssetItem) (impo
 				err = iErr
 				return 0, 0, err
 			}
-			existing[it.AssetUID] = newID
+			existing[it.AssetUID] = existingVisualRow{ID: newID, Enabled: enabledInt == 1, MetaJSON: it.MetaJSON}
 			imported++
 		}
 	}

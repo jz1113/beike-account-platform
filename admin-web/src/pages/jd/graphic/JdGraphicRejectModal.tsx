@@ -207,10 +207,14 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
   const buildAssetDispositions = (): JdAuditAssetDisposition[] => {
     const out: JdAuditAssetDisposition[] = [];
     const noteText = customReason.trim() || composedReason;
-    if (recipeAssets?.sceneGroupId && envDisposition !== 'keep') {
+    if (
+      recipeAssets?.sceneGroupId &&
+      recipeAssets.envAsset &&
+      envDisposition !== 'keep'
+    ) {
       out.push({
-        assetId: recipeAssets.envAsset?.id,
-        assetUid: recipeAssets.envAsset?.assetUid,
+        assetId: recipeAssets.envAsset.id,
+        assetUid: recipeAssets.envAsset.assetUid,
         assetKind: 'env_sheet',
         sceneGroupId: recipeAssets.sceneGroupId,
         disposition: envDisposition,
@@ -227,11 +231,11 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
     }
     for (const panel of recipeAssets?.panels || []) {
       const uid = (panel.poseUid || panel.poseAsset?.assetUid || '').trim();
-      if (!uid) continue;
+      if (!uid || !panel.poseAsset) continue;
       const disp = poseDispositions[uid] || 'keep';
       if (disp === 'keep') continue;
       out.push({
-        assetId: panel.poseAsset?.id,
+        assetId: panel.poseAsset.id,
         assetUid: uid,
         assetKind: 'pose_single',
         disposition: disp,
@@ -568,50 +572,54 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
                     </div>
                   </Flex>
 
-                  <Space size={6} wrap>
-                    <Select
-                      size="small"
-                      style={{ width: 126 }}
-                      value={envDisposition}
-                      onChange={(val) => setEnvDisposition(val)}
-                      options={ENV_DISPOSITION_OPTIONS}
-                    />
-                    {envDisposition === 'retag' && (
-                      <>
-                        <Select
-                          size="small"
-                          style={{ width: 92 }}
-                          value={envSceneUsage}
-                          onChange={setEnvSceneUsage}
-                          options={SCENE_USAGE_OPTIONS}
-                        />
-                        <Select
-                          size="small"
-                          style={{ width: 74 }}
-                          value={envSpaceEnv}
-                          onChange={(val) => {
-                            setEnvSpaceEnv(val);
-                            if (val === 'indoor') {
-                              setEnvSeasonTag('all_season');
+                  {recipeAssets.envAsset ? (
+                    <Space size={6} wrap>
+                      <Select
+                        size="small"
+                        style={{ width: 126 }}
+                        value={envDisposition}
+                        onChange={(val) => setEnvDisposition(val)}
+                        options={ENV_DISPOSITION_OPTIONS}
+                      />
+                      {envDisposition === 'retag' && (
+                        <>
+                          <Select
+                            size="small"
+                            style={{ width: 92 }}
+                            value={envSceneUsage}
+                            onChange={setEnvSceneUsage}
+                            options={SCENE_USAGE_OPTIONS}
+                          />
+                          <Select
+                            size="small"
+                            style={{ width: 74 }}
+                            value={envSpaceEnv}
+                            onChange={(val) => {
+                              setEnvSpaceEnv(val);
+                              if (val === 'indoor') {
+                                setEnvSeasonTag('all_season');
+                              }
+                            }}
+                            options={SPACE_ENV_OPTIONS}
+                          />
+                          <Select
+                            size="small"
+                            style={{ width: 92 }}
+                            value={
+                              envSpaceEnv === 'indoor'
+                                ? 'all_season'
+                                : envSeasonTag
                             }
-                          }}
-                          options={SPACE_ENV_OPTIONS}
-                        />
-                        <Select
-                          size="small"
-                          style={{ width: 92 }}
-                          value={
-                            envSpaceEnv === 'indoor'
-                              ? 'all_season'
-                              : envSeasonTag
-                          }
-                          disabled={envSpaceEnv === 'indoor'}
-                          onChange={setEnvSeasonTag}
-                          options={SEASON_TAG_OPTIONS}
-                        />
-                      </>
-                    )}
-                  </Space>
+                            disabled={envSpaceEnv === 'indoor'}
+                            onChange={setEnvSeasonTag}
+                            options={SEASON_TAG_OPTIONS}
+                          />
+                        </>
+                      )}
+                    </Space>
+                  ) : (
+                    <Tag bordered={false}>已从资产库移除</Tag>
+                  )}
                 </Flex>
               )}
 
@@ -692,19 +700,25 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
                             </Text>
                           </div>
                         </Flex>
-                        <Select
-                          size="small"
-                          style={{ width: 112, flexShrink: 0 }}
-                          value={curDisp}
-                          disabled={!uid}
-                          onChange={(val) =>
-                            setPoseDispositions((prev) => ({
-                              ...prev,
-                              [uid]: val,
-                            }))
-                          }
-                          options={POSE_DISPOSITION_OPTIONS}
-                        />
+                        {panel.poseAsset ? (
+                          <Select
+                            size="small"
+                            style={{ width: 112, flexShrink: 0 }}
+                            value={curDisp}
+                            disabled={!uid}
+                            onChange={(val) =>
+                              setPoseDispositions((prev) => ({
+                                ...prev,
+                                [uid]: val,
+                              }))
+                            }
+                            options={POSE_DISPOSITION_OPTIONS}
+                          />
+                        ) : (
+                          <Tag bordered={false} style={{ margin: 0, flexShrink: 0 }}>
+                            已不在库
+                          </Tag>
+                        )}
                       </Flex>
                     );
                   })}

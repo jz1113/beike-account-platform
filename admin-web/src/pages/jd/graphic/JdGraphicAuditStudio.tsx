@@ -141,7 +141,6 @@ export const JdGraphicAuditStudio: React.FC = () => {
         const targetSkuPoolId = current.skuPoolId || resolvedSku?.id;
         if (targetSkuPoolId) {
           try {
-            await jdApi.deleteJdItem('graphic', current.id);
             await jdApi.generateJdAutoPost(targetSkuPoolId, {
               slotIndex: current.slotIndex || 1,
               mode: 'grid',
