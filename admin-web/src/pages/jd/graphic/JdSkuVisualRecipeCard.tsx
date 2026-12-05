@@ -190,7 +190,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
       skuId,
       slotIndex,
       true,
-      'single',
+      'grid',
       effectiveEnvMode,
       undefined,
     ],
@@ -198,7 +198,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
       jdApi.previewJdSkuPrompt(skuId, {
         slotIndex,
         useVisualAssets: true,
-        mode: 'single',
+        mode: 'grid',
         envMode: effectiveEnvMode,
       }),
     enabled: shouldLoadPreview,

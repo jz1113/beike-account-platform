@@ -631,11 +631,21 @@ func normalizeJdVisualAssetItem(it *model.JdVisualAssetItem, now int64) {
 
 // UpsertJdVisualAssetsBatch 批量幂等写入视觉资产，并在提交后原子刷新 index_snapshot.json。
 func (s *Store) UpsertJdVisualAssetsBatch(items []model.JdVisualAssetItem) (imported int, updated int, err error) {
+	return s.UpsertJdVisualAssetsBatchSkippingTombstones(items, false)
+}
+
+// UpsertJdVisualAssetsBatchSkippingTombstones 批量幂等写入视觉资产；skipTombstones=true 时自动拦截已被审核永删的动作或空镜组，防止目录同步复活。
+func (s *Store) UpsertJdVisualAssetsBatchSkippingTombstones(items []model.JdVisualAssetItem, skipTombstones bool) (imported int, updated int, err error) {
 	if len(items) == 0 {
 		_, rErr := s.RefreshJdVisualAssetsSnapshot()
 		return 0, 0, rErr
 	}
 	now := time.Now().Unix()
+
+	var tombUIDs, tombGroups map[string]bool
+	if skipTombstones {
+		tombUIDs, tombGroups, _ = s.GetDeletedVisualAssetTombstones()
+	}
 
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -673,6 +683,19 @@ func (s *Store) UpsertJdVisualAssetsBatch(items []model.JdVisualAssetItem) (impo
 		normalizeJdVisualAssetItem(&it, now)
 		if it.AssetUID == "" || it.AssetKind == "" {
 			continue
+		}
+		if skipTombstones {
+			if _, exists := existing[it.AssetUID]; !exists {
+				bareUID := strings.TrimPrefix(strings.TrimPrefix(it.AssetUID, "pose:"), "env:")
+				if tombUIDs[it.AssetUID] || (bareUID != "" && tombUIDs[bareUID]) {
+					continue
+				}
+				if it.AssetKind == model.JdVisualAssetKindEnvSheet {
+					if gid := resolveEnvItemSceneGroupID(it); gid != "" && tombGroups[gid] {
+						continue
+					}
+				}
+			}
 		}
 		hasBackInt := 0
 		if it.HasBackPose {
@@ -1696,6 +1719,8 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				ProductMode:        it.ProductMode,
 				Palettes:           palettes,
 				EnvPromptCN:        envPrompt,
+				EnvVisualFacts:     jsonMapString(meta, "env_visual_facts"),
+				DisallowSeated:     jsonMapBoolPtr(meta, "disallow_seated"),
 				FilePath:           it.FilePath,
 				FileURL:            it.FileURL,
 			})
@@ -1920,4 +1945,91 @@ func jsonMapFloat(m map[string]any, key string) float64 {
 	default:
 		return 0
 	}
+}
+
+// SaveJdVisualEnvStage2Facts 将 Stage-2 VLM 提取的空镜环境真值与禁忌写入视觉资产 meta_json 并刷新快照，供全库跨商品/跨槽位复用。
+func (s *Store) SaveJdVisualEnvStage2Facts(envUID, envVisualFacts string, disallowSeated bool) (bool, error) {
+	if s == nil || s.db == nil {
+		return false, nil
+	}
+	cleanFacts := strings.TrimSpace(envVisualFacts)
+	cleanUID := strings.TrimSpace(envUID)
+	if cleanFacts == "" || cleanUID == "" {
+		return false, nil
+	}
+	it, err := s.GetJdVisualAssetByUID(cleanUID)
+	if err != nil {
+		return false, err
+	}
+	if it == nil && !strings.HasPrefix(cleanUID, "env:") {
+		it, err = s.GetJdVisualAssetByUID("env:" + cleanUID)
+		if err != nil {
+			return false, err
+		}
+	}
+	if it == nil {
+		return false, nil
+	}
+	meta := unmarshalVisualMeta(it.MetaJSON)
+	if meta == nil {
+		meta = map[string]any{}
+	}
+	existingFacts := jsonMapString(meta, "env_visual_facts")
+	existingDisallow := jsonMapBoolPtr(meta, "disallow_seated")
+	changed := false
+	if existingFacts == "" {
+		meta["env_visual_facts"] = cleanFacts
+		changed = true
+	}
+	if existingDisallow == nil || (*existingDisallow != disallowSeated && disallowSeated) {
+		meta["disallow_seated"] = disallowSeated
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	b, mErr := json.Marshal(meta)
+	if mErr != nil {
+		return false, mErr
+	}
+	now := time.Now().Unix()
+	if _, uErr := s.db.Exec(
+		`UPDATE jd_visual_assets SET meta_json = ?, updated_at = ? WHERE id = ?`,
+		string(b), now, it.ID,
+	); uErr != nil {
+		return false, uErr
+	}
+	snapPath := s.JdVisualAssetsSnapshotPath()
+	if rawSnap, rErr := os.ReadFile(snapPath); rErr == nil && len(rawSnap) > 0 {
+		var snap model.JdVisualAssetSnapshot
+		if json.Unmarshal(rawSnap, &snap) == nil && len(snap.EnvSheets) > 0 {
+			patched := false
+			for idx := range snap.EnvSheets {
+				if snap.EnvSheets[idx].AssetUID == it.AssetUID {
+					if snap.EnvSheets[idx].EnvVisualFacts == "" {
+						snap.EnvSheets[idx].EnvVisualFacts = cleanFacts
+					}
+					if snap.EnvSheets[idx].DisallowSeated == nil || disallowSeated {
+						v := disallowSeated
+						snap.EnvSheets[idx].DisallowSeated = &v
+					}
+					patched = true
+					break
+				}
+			}
+			if patched {
+				if payload, pErr := json.MarshalIndent(&snap, "", "  "); pErr == nil {
+					tmp := fmt.Sprintf("%s.tmp.%d.%d", snapPath, os.Getpid(), time.Now().UnixNano())
+					if os.WriteFile(tmp, payload, 0o644) == nil {
+						if os.Rename(tmp, snapPath) == nil {
+							return true, nil
+						}
+						_ = os.Remove(tmp)
+					}
+				}
+			}
+		}
+	}
+	_, _ = s.RefreshJdVisualAssetsSnapshot()
+	return true, nil
 }

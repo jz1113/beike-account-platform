@@ -141,7 +141,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   skuId = 0,
   contentId,
   slotIndex,
-  postMode = 'single',
+  postMode = 'grid',
   envMode = 'multi_angle',
   orchestrateTriggered = true,
   onTriggerOrchestrate,
@@ -351,7 +351,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     data?.prompt ||
     ''
   ).trim();
-  const runMode = (data?.mode || postMode || 'single').toLowerCase();
+  const runMode = (data?.mode || postMode || 'grid').toLowerCase();
   const hasSingleShots =
     runMode !== 'grid' && shotsPlan.some((s) => Boolean(s.prompt));
   const gridMasterUrl = (

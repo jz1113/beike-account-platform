@@ -348,20 +348,20 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     try {
       if (
         typeof window !== 'undefined' &&
-        window.localStorage?.getItem('jd_graphic_post_gen_mode') === 'grid'
+        window.localStorage?.getItem('jd_graphic_post_gen_mode_v2') === 'single'
       ) {
-        return 'grid';
+        return 'single';
       }
     } catch {
       // 忽略本地存储读取异常
     }
-    return 'single';
+    return 'grid';
   });
   const handlePostGenModeChange = (nextMode: 'single' | 'grid') => {
     setPostGenMode(nextMode);
     try {
       if (typeof window !== 'undefined') {
-        window.localStorage?.setItem('jd_graphic_post_gen_mode', nextMode);
+        window.localStorage?.setItem('jd_graphic_post_gen_mode_v2', nextMode);
       }
     } catch {
       // 忽略本地存储写入异常
@@ -923,6 +923,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
       }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-sku-detail'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-stats'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-feedback'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-visual-assets'] }),
       queryClient.invalidateQueries({ queryKey: ['bizDashboard'] }),
     ]);
@@ -2996,6 +2997,10 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                 </Text>
               )}
             </Flex>
+
+            <Text type="secondary" style={{ fontSize: 12 }}>
+              确认删除后将从数据库、本地磁盘（含四宫格母版拼图）与云端存储彻底物理清除，不可恢复；删除结果将自动回传至审核日志以便后续优化排查。
+            </Text>
 
             <Radio.Group
               value={deletePanelModal.disposition}

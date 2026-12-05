@@ -208,7 +208,7 @@ func (s *Server) EnsureVisualAssetLocal(ctx context.Context, asset model.JdVisua
 		mgr.mu.Unlock()
 	}()
 
-	data, fErr := s.fetchJdObjectBytes(ctx, objKey, asset.FileURL)
+	data, fErr := s.fetchJdReferenceImageBytes(ctx, objKey, asset.FileURL)
 	if fErr != nil {
 		call.err = fErr
 		return "", fErr
@@ -296,7 +296,7 @@ func (s *Server) EnsureJdSkuMultiviewLocal(ctx context.Context, skuID int64, mvU
 	jdAssetsPrefix := s.ResolveEffectiveJdAssetsPrefix()
 	mvFolder, mvRelKey := s.resolveJdSkuMultiviewCloudLocation(skuID, "", baseName)
 	mvObjKey := buildDeterministicJdObjectKey(jdAssetsPrefix, mvFolder, mvRelKey)
-	data, fErr := s.fetchJdObjectBytes(ctx, mvObjKey, u)
+	data, fErr := s.fetchJdReferenceImageBytes(ctx, mvObjKey, u)
 	if fErr != nil || len(data) == 0 {
 		call.err = fErr
 		return ""

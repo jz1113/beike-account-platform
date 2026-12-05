@@ -506,8 +506,8 @@ func TestVisualAssetsAPIImportAndOrchestratorPipeline(t *testing.T) {
 		t.Fatalf("save jacket sku failed: %v", err)
 	}
 
-	// 5.1 测试默认 single 模式 preview-prompt 联动（含穿戴 has_back=false、shots_plan、single_prompts、实图卡牌）
-	prevBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	// 5.1 测试显式 single 模式 preview-prompt 联动（含穿戴 has_back=false、shots_plan、single_prompts、实图卡牌）
+	prevBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true, "mode": "single"})
 	recPrev := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(jacketID)+"/preview-prompt", bytes.NewReader(prevBody), "application/json")
 	if recPrev.Code != http.StatusOK {
 		t.Fatalf("preview-prompt failed (%d): %s", recPrev.Code, recPrev.Body.String())
@@ -573,6 +573,12 @@ func TestVisualAssetsAPIImportAndOrchestratorPipeline(t *testing.T) {
 	}
 	if !strings.Contains(recGrid.Body.String(), "@图1") || !strings.Contains(recGrid.Body.String(), "@图2") || !strings.Contains(recGrid.Body.String(), "@图3") || strings.Contains(recGrid.Body.String(), "<Picture") {
 		t.Fatalf("grid preview-prompt must use @图1/@图2/@图3 without <Picture: %s", recGrid.Body.String())
+	}
+	// 5.2b 未传 mode 时默认走 grid 四宫格模式
+	defaultGridBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	recDefaultGrid := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(jacketID)+"/preview-prompt", bytes.NewReader(defaultGridBody), "application/json")
+	if recDefaultGrid.Code != http.StatusOK || !strings.Contains(recDefaultGrid.Body.String(), `"mode":"grid"`) || !strings.Contains(recDefaultGrid.Body.String(), `"routeMode":"wearable-3ref"`) {
+		t.Fatalf("default mode should be grid wearable-3ref, got (%d): %s", recDefaultGrid.Code, recDefaultGrid.Body.String())
 	}
 
 	// 器物路由（户外照明）不得挂载人体线稿，推荐 stilllife
@@ -797,7 +803,7 @@ func TestVisualAssetsV31SplitRulesAndFilters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save lamp sku failed: %v", err)
 	}
-	prevLampBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true, "envMode": "single"})
+	prevLampBody, _ := json.Marshal(map[string]any{"slotIndex": 1, "useVisualAssets": true, "envMode": "single", "mode": "single"})
 	recLampPrev := authReq(http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(lampID)+"/preview-prompt", bytes.NewReader(prevLampBody), "application/json")
 	if recLampPrev.Code != http.StatusOK {
 		t.Fatalf("lamp preview failed (%d): %s", recLampPrev.Code, recLampPrev.Body.String())
@@ -954,7 +960,7 @@ func TestOrchestratorV32MultimodalReintegrationAndSkipped(t *testing.T) {
 	if err != nil {
 		t.Fatalf("save sweatshirt failed: %v", err)
 	}
-	rec1 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(sweatshirtID)+"/preview-prompt", token, map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	rec1 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(sweatshirtID)+"/preview-prompt", token, map[string]any{"slotIndex": 1, "useVisualAssets": true, "mode": "single"})
 	if rec1.Code != http.StatusOK {
 		t.Fatalf("v3.2 preview failed: %d %s", rec1.Code, rec1.Body.String())
 	}
@@ -970,9 +976,19 @@ func TestOrchestratorV32MultimodalReintegrationAndSkipped(t *testing.T) {
 	}
 
 	// 第二次调用相同 SKU 必须命中磁盘缓存，不再重复请求 VLM
-	rec2 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(sweatshirtID)+"/preview-prompt", token, map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	rec2 := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(sweatshirtID)+"/preview-prompt", token, map[string]any{"slotIndex": 1, "useVisualAssets": true, "mode": "single"})
 	if rec2.Code != http.StatusOK || vlmCallCount.Load() != 1 {
 		t.Fatalf("expected cache hit on second preview (vlm calls=%d), got code=%d", vlmCallCount.Load(), rec2.Code)
+	}
+
+	// 第三次跨槽位（slotIndex=2）即使 skipStage2WhenMultiviewReady=false（模拟正式生图），也应直接复用入库的商品/空镜真值，不再重复调 VLM
+	updatedSweat, _ := st.GetJdSkuPoolItem(sweatshirtID)
+	if updatedSweat == nil || updatedSweat.Multiview == nil || updatedSweat.Multiview.HasVisibleLogo == nil {
+		t.Fatalf("expected Stage-2 VLM to persist logo evidence into jd_sku_pool.multiview: %+v", updatedSweat)
+	}
+	resSlot2 := srv.orchestrateJdPostWithSkill(context.Background(), *updatedSweat, *updatedSweat.Multiview, nil, "", 2, true, 0, "grid", "multi_angle", false)
+	if resSlot2.Skipped || !resSlot2.MultimodalUsed || vlmCallCount.Load() != 1 {
+		t.Fatalf("expected cross-slot DB persistence reuse without VLM call (vlm calls=%d, skipped=%v, mm=%v)", vlmCallCount.Load(), resSlot2.Skipped, resSlot2.MultimodalUsed)
 	}
 
 	// 2. 测试决策 SKIP：preview 与 generate-post 均返回 skipped=true 且零 4K 生图 API 调用
@@ -1783,7 +1799,7 @@ func TestJdAutoGeneratePostFourShotConcurrentPersonaSheet1x4(t *testing.T) {
 	token, _ := auth.SignTokenWithVer(jwtSecret, adminUser.ID, adminUser.Username, adminUser.Role, adminUser.BizLine, adminUser.TokenVersion)
 	handler := srv.Handler()
 
-	genRec := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(skuID)+"/generate-post", token, map[string]any{"slotIndex": 1, "useVisualAssets": true})
+	genRec := doJSONRequest(t, handler, http.MethodPost, "/api/jd/graphic/skus/"+strconvInt64(skuID)+"/generate-post", token, map[string]any{"slotIndex": 1, "useVisualAssets": true, "mode": "single"})
 	if genRec.Code != http.StatusOK {
 		t.Fatalf("generate-post failed: %d %s", genRec.Code, genRec.Body.String())
 	}

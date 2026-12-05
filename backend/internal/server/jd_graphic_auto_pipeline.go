@@ -1979,14 +1979,14 @@ func (s *Server) GenerateOneJdSkuPost(
 	}
 	mvRef := "data:" + mvMime + ";base64," + base64.StdEncoding.EncodeToString(mvRaw)
 
-	// 2. 通过「图文Prompt编排」Skill + 系统视觉资产库快照构建单镜头/四宫格输入（默认 single 模式）
+	// 2. 通过「图文Prompt编排」Skill + 系统视觉资产库快照构建四宫格/单镜头输入（默认 grid 4K 四宫格净切）
 	useVisualAssets := true
 	if req.UseVisualAssets != nil {
 		useVisualAssets = *req.UseVisualAssets
 	}
 	runMode := strings.ToLower(strings.TrimSpace(req.Mode))
-	if runMode != "grid" {
-		runMode = "single"
+	if runMode != "single" {
+		runMode = "grid"
 	}
 	orchResult := s.orchestrateJdPostWithSkill(ctx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, req.PromptSkillID, runMode, req.EnvMode, false)
 	if orchResult.Skipped {
@@ -2649,10 +2649,9 @@ func (s *Server) GenerateOneJdSkuPost(
 		AuditStatus:  "pending",
 		AuditNote:    lintSummary,
 	}
-	// 若本次是原地重生成已驳回槽位，在新成图与文案完全准备就绪后再替换旧稿，避免生成中途失败导致原稿丢失
+	// 若本次是原地重生成已驳回槽位，在新成图与文案完全准备就绪后再替换并物理清理旧稿（含云端 TOS 旧文件），避免生成中途失败导致原稿丢失
 	if replaceRejectedItem != nil && replaceRejectedItem.ID > 0 {
-		_ = s.store.DeleteJdContent(replaceRejectedItem.ID, "graphic")
-		_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(replaceRejectedItem.ID, 10)))
+		_, _ = s.deleteJdContentCompletely(ctx, replaceRejectedItem, "graphic", actorName, "驳回槽位重生成替换旧稿")
 	}
 	savedID, err := s.store.SaveJdContent(postItem)
 	if err != nil {
@@ -2668,30 +2667,79 @@ func (s *Server) GenerateOneJdSkuPost(
 		return nil, http.StatusInternalServerError, errors.New("创建图文成片存储目录失败")
 	}
 
-	mediaFiles := make([]model.JdMediaFile, 0, 4)
+	obj, jdPrefix, configured, _ := s.ResolveEffectiveStorageConfig()
+	cloudActive := configured && obj.Enabled
+	folderPrefix := ""
+	if cloudActive {
+		folderPrefix = s.resolveJdPostFolderKeyPrefix(jdPrefix, postItem)
+	}
+
+	mediaFiles := make([]model.JdMediaFile, 4)
+	uploadErrs := make([]error, 5)
+	uploadStatuses := make([]int, 5)
+	var upWg sync.WaitGroup
+
 	for i := 0; i < 4; i++ {
-		fname := fmt.Sprintf("%d.jpg", i+1)
-		localURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, fname)
-		finalURL, upErr := s.uploadJdPostObject(ctx, postItem, fname, "image/jpeg", panels[i], localURL)
-		if upErr != nil {
-			return nil, http.StatusBadGateway, upErr
-		}
-		if !isHTTPURL(finalURL) {
-			fullPath := filepath.Join(itemDir, fname)
-			if wErr := os.WriteFile(fullPath, panels[i], 0o644); wErr != nil {
-				return nil, http.StatusInternalServerError, fmt.Errorf("保存成片 %s 失败", fname)
+		upWg.Add(1)
+		go func(idx int) {
+			defer upWg.Done()
+			fname := fmt.Sprintf("%d.jpg", idx+1)
+			localURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, fname)
+			finalURL, upErr := s.uploadJdPostObjectWithFolderPrefix(ctx, obj, cloudActive, folderPrefix, fname, "image/jpeg", panels[idx], localURL)
+			if upErr != nil {
+				uploadErrs[idx] = upErr
+				uploadStatuses[idx] = http.StatusBadGateway
+				return
+			}
+			if !isHTTPURL(finalURL) {
+				fullPath := filepath.Join(itemDir, fname)
+				if wErr := os.WriteFile(fullPath, panels[idx], 0o644); wErr != nil {
+					uploadErrs[idx] = fmt.Errorf("保存成片 %s 失败", fname)
+					uploadStatuses[idx] = http.StatusInternalServerError
+					return
+				}
+			}
+			mediaFiles[idx] = model.JdMediaFile{
+				Name:       fname,
+				StoredName: fname,
+				URL:        finalURL,
+				MimeType:   "image/jpeg",
+				Size:       int64(len(panels[idx])),
+			}
+		}(i)
+	}
+
+	upWg.Add(1)
+	go func() {
+		defer upWg.Done()
+		copyRaw := formatJdPostCopyTxt(postItem.Title, postItem.BodyText)
+		if cloudActive {
+			uploadedURL, upErr := s.uploadJdPostObjectWithFolderPrefix(ctx, obj, true, folderPrefix, "文案.txt", "text/plain; charset=utf-8", copyRaw, "")
+			if upErr != nil {
+				uploadErrs[4] = upErr
+				uploadStatuses[4] = http.StatusBadGateway
+				return
+			}
+			if isHTTPURL(uploadedURL) {
+				_ = os.Remove(filepath.Join(itemDir, "文案.txt"))
+				return
 			}
 		}
-		mediaFiles = append(mediaFiles, model.JdMediaFile{
-			Name:       fname,
-			StoredName: fname,
-			URL:        finalURL,
-			MimeType:   "image/jpeg",
-			Size:       int64(len(panels[i])),
-		})
-	}
-	if err := s.syncJdPostCopyTxt(ctx, postItem, itemDir); err != nil {
-		return nil, http.StatusBadGateway, err
+		if wErr := os.WriteFile(filepath.Join(itemDir, "文案.txt"), copyRaw, 0o644); wErr != nil {
+			uploadErrs[4] = wErr
+			uploadStatuses[4] = http.StatusInternalServerError
+		}
+	}()
+	upWg.Wait()
+
+	for idx, uErr := range uploadErrs {
+		if uErr != nil {
+			stCode := uploadStatuses[idx]
+			if stCode == 0 {
+				stCode = http.StatusBadGateway
+			}
+			return nil, stCode, uErr
+		}
 	}
 	if err := s.store.UpdateJdMediaFiles(savedID, mediaFiles[0].URL, mediaFiles); err != nil {
 		return nil, http.StatusInternalServerError, errors.New("更新图文成片索引失败")

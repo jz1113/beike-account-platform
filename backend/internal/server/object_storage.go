@@ -662,7 +662,7 @@ func formatJdPostCopyTxt(title, bodyText string) []byte {
 	}
 }
 
-func (s *Server) buildJdPostObjectKey(jdPrefix string, item model.JdContentItem, filename string) string {
+func (s *Server) resolveJdPostFolderKeyPrefix(jdPrefix string, item model.JdContentItem) string {
 	prefix := strings.Trim(jdPrefix, "/")
 	if prefix == "" {
 		prefix = "产出图文内容"
@@ -673,25 +673,37 @@ func (s *Server) buildJdPostObjectKey(jdPrefix string, item model.JdContentItem,
 	}
 	dateFolder := resolveJdPostDateFolder(item.AssignDate, item.CreatedAt)
 	titleFolder := s.resolveUniqueJdPostFolderName(bizType, dateFolder, item.Title, item.SkuID, item.ID)
+	if bizType == "video" {
+		return path.Clean(fmt.Sprintf("%s/短视频/%s/%s", prefix, dateFolder, titleFolder))
+	}
+	return path.Clean(fmt.Sprintf("%s/%s/%s", prefix, dateFolder, titleFolder))
+}
+
+func (s *Server) buildJdPostObjectKey(jdPrefix string, item model.JdContentItem, filename string) string {
 	cleanName := filepath.Base(strings.TrimSpace(filename))
 	if cleanName == "" || cleanName == "." || cleanName == ".." {
 		cleanName = fmt.Sprintf("file_%d.bin", time.Now().UnixMilli())
 	}
-	if bizType == "video" {
-		return path.Clean(fmt.Sprintf("%s/短视频/%s/%s/%s", prefix, dateFolder, titleFolder, cleanName))
-	}
-	return path.Clean(fmt.Sprintf("%s/%s/%s/%s", prefix, dateFolder, titleFolder, cleanName))
+	folderPrefix := s.resolveJdPostFolderKeyPrefix(jdPrefix, item)
+	return path.Clean(folderPrefix + "/" + cleanName)
 }
 
-func (s *Server) uploadJdPostObject(ctx context.Context, item model.JdContentItem, filename, contentType string, raw []byte, fallbackURL string) (string, error) {
-	if s == nil || len(raw) == 0 {
+func (s *Server) uploadJdPostObjectWithFolderPrefix(
+	ctx context.Context,
+	obj yuntuembed.ObjectStorageConfig,
+	configured bool,
+	folderPrefix, filename, contentType string,
+	raw []byte,
+	fallbackURL string,
+) (string, error) {
+	if len(raw) == 0 || !configured || !obj.Enabled {
 		return fallbackURL, nil
 	}
-	obj, jdPrefix, configured, _ := s.ResolveEffectiveStorageConfig()
-	if !configured || !obj.Enabled {
-		return fallbackURL, nil
+	cleanName := filepath.Base(strings.TrimSpace(filename))
+	if cleanName == "" || cleanName == "." || cleanName == ".." {
+		cleanName = fmt.Sprintf("file_%d.bin", time.Now().UnixMilli())
 	}
-	key := s.buildJdPostObjectKey(jdPrefix, item, filename)
+	key := path.Clean(strings.TrimRight(folderPrefix, "/") + "/" + cleanName)
 	if strings.TrimSpace(contentType) == "" {
 		contentType = http.DetectContentType(raw)
 	}
@@ -705,6 +717,18 @@ func (s *Server) uploadJdPostObject(ctx context.Context, item model.JdContentIte
 		return "", fmt.Errorf("上传产物至对象存储(%s)失败: %w", obj.Provider, err)
 	}
 	return yuntuembed.PermanentObjectURL(obj, key), nil
+}
+
+func (s *Server) uploadJdPostObject(ctx context.Context, item model.JdContentItem, filename, contentType string, raw []byte, fallbackURL string) (string, error) {
+	if s == nil || len(raw) == 0 {
+		return fallbackURL, nil
+	}
+	obj, jdPrefix, configured, _ := s.ResolveEffectiveStorageConfig()
+	if !configured || !obj.Enabled {
+		return fallbackURL, nil
+	}
+	folderPrefix := s.resolveJdPostFolderKeyPrefix(jdPrefix, item)
+	return s.uploadJdPostObjectWithFolderPrefix(ctx, obj, configured, folderPrefix, filename, contentType, raw, fallbackURL)
 }
 
 func (s *Server) syncJdPostCopyTxt(ctx context.Context, item model.JdContentItem, localItemDir string) error {
@@ -798,6 +822,45 @@ func (s *Server) uploadDeterministicJdObject(ctx context.Context, subCategory, r
 	return s.uploadDeterministicJdObjectWithPrefix(ctx, s.ResolveEffectiveJdAssetsPrefix(), subCategory, relKey, contentType, raw, fallbackURL)
 }
 
+// fetchJdReferenceImageBytes 在服务端回源生图参考图（多视图 / 视觉资产）时：
+// 对火山 TOS 栅格图优先按 1920px JPG 拉取以减少 90% 公网流出流量与跨境等待；失败自动无缝回退原图。
+func (s *Server) fetchJdReferenceImageBytes(ctx context.Context, objectKey, remoteURL string) ([]byte, error) {
+	u := strings.TrimSpace(remoteURL)
+	if isHTTPURL(u) {
+		if parsed, pErr := url.Parse(u); pErr == nil && isVolcTosHost(parsed.Hostname()) && isProcessableRasterImagePath(parsed.Path) && !parsed.Query().Has("x-tos-process") {
+			proc := *parsed
+			q := proc.Query()
+			q.Del("v")
+			q.Set("x-tos-process", "image/resize,w_1920/quality,q_88/format,jpg")
+			proc.RawQuery = q.Encode()
+			procURL := proc.String()
+			if ValidateSafeExternalEndpoint(procURL, false) == nil {
+				client := &http.Client{Timeout: 15 * time.Second}
+				if s != nil && s.storageProbeClient != nil {
+					client = s.storageProbeClient
+				}
+				reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+				req, rErr := http.NewRequestWithContext(reqCtx, http.MethodGet, procURL, nil)
+				if rErr == nil {
+					resp, doErr := client.Do(req)
+					if doErr == nil && resp != nil {
+						ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+						const maxRefBytes = 32 << 20
+						data, readErr := io.ReadAll(io.LimitReader(resp.Body, maxRefBytes+1))
+						_ = resp.Body.Close()
+						if resp.StatusCode == http.StatusOK && readErr == nil && len(data) > 0 && len(data) <= maxRefBytes && strings.HasPrefix(ct, "image/") {
+							cancel()
+							return data, nil
+						}
+					}
+				}
+				cancel()
+			}
+		}
+	}
+	return s.fetchJdObjectBytes(ctx, objectKey, remoteURL)
+}
+
 // fetchJdObjectBytes 优先通过已配置的云端对象存储 SDK 读取资产字节，无 objectKey 时校验 SSRF 后从远端 URL 拉取。
 func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL string) ([]byte, error) {
 	u := strings.TrimSpace(remoteURL)
@@ -864,21 +927,120 @@ func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL st
 	return data, nil
 }
 
-// deleteJdObjectBestEffort 在开启对象存储时尽力清理云端对应对象，失败仅记日志。
-func (s *Server) deleteJdObjectBestEffort(ctx context.Context, objectKey string) {
+// resolveManagedObjectKeyFromURL 若 rawURL 指向当前平台对象存储桶内的已托管对象，则反解出规范化 objectKey；外部 URL 一律返回空串。
+func (s *Server) resolveManagedObjectKeyFromURL(rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" || s == nil {
+		return ""
+	}
+	lower := strings.ToLower(u)
+	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
+		return ""
+	}
+	obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
+	if !configured || strings.TrimSpace(obj.BucketName) == "" {
+		return ""
+	}
+
+	parsed, err := url.Parse(u)
+	if err != nil || parsed.Host == "" {
+		return ""
+	}
+	normalizedTarget := strings.ToLower(parsed.Scheme) + "://" + strings.ToLower(parsed.Host) + parsed.EscapedPath()
+
+	var prefixes []string
+	if probe := yuntuembed.PermanentObjectURL(obj, "__PROBE_OBJECT_KEY__"); probe != "" {
+		if pp, pErr := url.Parse(probe); pErr == nil && pp.Host != "" {
+			base := strings.TrimSuffix(pp.EscapedPath(), "/__PROBE_OBJECT_KEY__")
+			prefixes = append(prefixes,
+				"https://"+strings.ToLower(pp.Host)+base+"/",
+				"http://"+strings.ToLower(pp.Host)+base+"/",
+			)
+		}
+	}
+	bucket := strings.TrimSpace(obj.BucketName)
+	if strings.EqualFold(obj.Provider, "tos") && bucket != "" {
+		if s3Ep, pubHost, _, epErr := yuntuembed.ResolveTOSEndpoints(obj.Endpoint, bucket, obj.Region); epErr == nil {
+			for _, hostCand := range []string{pubHost, strings.TrimPrefix(strings.TrimPrefix(s3Ep, "https://"), "http://")} {
+				h := strings.ToLower(strings.TrimRight(strings.TrimSpace(hostCand), "/"))
+				if h == "" {
+					continue
+				}
+				if strings.HasPrefix(h, strings.ToLower(bucket)+".") {
+					prefixes = append(prefixes, "https://"+h+"/", "http://"+h+"/")
+				} else {
+					prefixes = append(prefixes,
+						"https://"+strings.ToLower(bucket)+"."+h+"/",
+						"http://"+strings.ToLower(bucket)+"."+h+"/",
+						"https://"+h+"/"+bucket+"/",
+						"http://"+h+"/"+bucket+"/",
+					)
+				}
+			}
+		}
+	}
+
+	rawRel := ""
+	for _, pref := range prefixes {
+		if strings.HasPrefix(normalizedTarget, pref) {
+			rawRel = normalizedTarget[len(pref):]
+			break
+		}
+	}
+	if rawRel == "" {
+		return ""
+	}
+	parts := strings.Split(strings.TrimPrefix(rawRel, "/"), "/")
+	unescaped := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		dec, uErr := url.PathUnescape(seg)
+		if uErr != nil {
+			dec = seg
+		}
+		if dec == "." || dec == ".." || strings.ContainsRune(dec, '\\') {
+			return ""
+		}
+		unescaped = append(unescaped, dec)
+	}
+	if len(unescaped) == 0 {
+		return ""
+	}
+	cleanKey := path.Clean(strings.Join(unescaped, "/"))
+	if cleanKey == "" || cleanKey == "." || cleanKey == ".." || strings.HasPrefix(cleanKey, "../") {
+		return ""
+	}
+	return strings.TrimPrefix(cleanKey, "/")
+}
+
+// deleteJdObjectTracked 在开启对象存储时同步删除云端对应对象，返回是否尝试云端删除及是否删除成功。
+func (s *Server) deleteJdObjectTracked(ctx context.Context, objectKey string) (cloudAttempted bool, cloudDeleted bool) {
 	cleanKey := strings.TrimPrefix(strings.TrimSpace(objectKey), "/")
 	if s == nil || cleanKey == "" {
-		return
+		return false, false
 	}
 	obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
 	if !configured || !obj.Enabled {
-		return
+		return false, false
 	}
-	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	baseCtx := context.Background()
+	if ctx != nil {
+		baseCtx = context.WithoutCancel(ctx)
+	}
+	delCtx, cancel := context.WithTimeout(baseCtx, 8*time.Second)
 	defer cancel()
 	if err := yuntuembed.DeleteObject(delCtx, obj, cleanKey); err != nil {
 		log.Printf("[object-storage] 清理云端对象 %s 失败（已忽略）: %v", cleanKey, err)
+		return true, false
 	}
+	return true, true
+}
+
+// deleteJdObjectBestEffort 在开启对象存储时尽力清理云端对应对象，失败仅记日志。
+func (s *Server) deleteJdObjectBestEffort(ctx context.Context, objectKey string) {
+	_, _ = s.deleteJdObjectTracked(ctx, objectKey)
 }
 
 // POST /api/tech/storage/slim-and-sync 执行存量视觉资产与多视图瘦身并同步上云。

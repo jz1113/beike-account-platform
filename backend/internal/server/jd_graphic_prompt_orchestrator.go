@@ -1414,8 +1414,8 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		slotIndex = 1
 	}
 	runMode := strings.ToLower(strings.TrimSpace(mode))
-	if runMode != "grid" {
-		runMode = "single"
+	if runMode != "single" {
+		runMode = "grid"
 	}
 	effEnvMode := strings.ToLower(strings.TrimSpace(envMode))
 	if effEnvMode != "single" {
@@ -1524,10 +1524,10 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	readyFactsSummary := sanitizeJdSkuNoiseForPrompt(mv.Summary)
 	mvLogoFact := sanitizeJdSkuNoiseForPrompt(mv.LogoFact)
 	hasLogoEvidence := mv.HasVisibleLogo != nil || mvLogoFact != ""
-	bypassStage2VLM := skipStage2WhenMultiviewReady &&
-		strings.EqualFold(strings.TrimSpace(mv.Status), "ready") &&
+	skuFactsReady := strings.EqualFold(strings.TrimSpace(mv.Status), "ready") &&
 		!isGenericJdMultiviewSummary(mv.Summary, sku.SkuName) &&
 		hasLogoEvidence
+	bypassStage2VLM := skipStage2WhenMultiviewReady && skuFactsReady
 	mvLocalPath := s.findCachedJdSkuMultiviewLocalPath(sku.ID, mv.URL)
 	if mvLocalPath == "" && !(skipStage2WhenMultiviewReady && bypassStage2VLM) {
 		mvLocalPath = s.EnsureJdSkuMultiviewLocal(ctx, sku.ID, mv.URL)
@@ -1907,6 +1907,15 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	recomputeShotRefRoles()
 	populateJdShotComposedPreviewURLs(shotsPlan, s.store.JdVisualAssetsDir())
 
+	var cachedEnvFacts string
+	var cachedDisallowSeated bool
+	if len(shotsPlan) > 0 {
+		if e, ok := envByUID[strings.TrimSpace(shotsPlan[0].EnvUID)]; ok {
+			cachedEnvFacts = strings.TrimSpace(e.EnvVisualFacts)
+			cachedDisallowSeated = e.DisallowSeated != nil && *e.DisallowSeated
+		}
+	}
+
 	var (
 		vlmSkipped     bool
 		vlmSkipReason  string
@@ -1915,8 +1924,160 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		prodFacts      string
 		envFacts       string
 	)
+	runDeterministicReorchestrate := func(
+		pFacts, eFacts, selEnvUID string,
+		hasLogo *bool,
+		logoDesc string,
+		disallowSeated bool,
+		keepGaze bool,
+		keepAction bool,
+	) {
+		if pFacts == "" && eFacts == "" && selEnvUID == "" && !disallowSeated && hasLogo == nil && logoDesc == "" {
+			return
+		}
+		rePayload := make(map[string]any, len(payload)+6)
+		for pk, pv := range payload {
+			rePayload[pk] = pv
+		}
+		if pFacts != "" {
+			rePayload["product_visual_facts"] = pFacts
+		}
+		if eFacts != "" {
+			rePayload["env_visual_facts"] = eFacts
+		}
+		if hasLogo != nil {
+			rePayload["has_visible_logo"] = *hasLogo
+		}
+		if strings.TrimSpace(logoDesc) != "" {
+			rePayload["logo_desc"] = strings.TrimSpace(logoDesc)
+		}
+		if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
+			rePayload["override_env_uid"] = strings.TrimSpace(shotsPlan[0].EnvUID)
+		} else if selEnvUID != "" {
+			rePayload["override_env_uid"] = selEnvUID
+		}
+		if disallowSeated {
+			rePayload["disallow_seated"] = true
+		}
+		if reOut, reErr := runJdPromptOrchestratorScript(ctx, scriptPath, rePayload); reErr == nil && reOut != nil && !reOut.Skipped && len(reOut.ShotsPlan) > 0 {
+			out.PosePaths = reOut.PosePaths
+			out.EnvSheetPath = reOut.EnvSheetPath
+			if strings.TrimSpace(reOut.GridPrompt) != "" {
+				out.GridPrompt = reOut.GridPrompt
+			}
+			if len(reOut.SinglePrompts) > 0 {
+				for rk, rv := range reOut.SinglePrompts {
+					singlePrompts[rk] = rv
+				}
+			}
+			for i := range shotsPlan {
+				if i < len(reOut.ShotsPlan) {
+					rsp := reOut.ShotsPlan[i]
+					savedGaze := shotsPlan[i].HeadAndGaze
+					savedAct := shotsPlan[i].ActionAndHands
+					if rsp.ShotIndex <= 0 {
+						rsp.ShotIndex = i + 1
+					}
+					if rsp.BodyZone == "" {
+						rsp.BodyZone = bodyZone
+					}
+					if p, ok := poseByUID[rsp.PoseUID]; ok {
+						if rsp.PosePath == "" {
+							rsp.PosePath = p.FilePath
+						}
+						if rsp.PoseURL == "" {
+							rsp.PoseURL = p.FileURL
+						}
+					}
+					if e, ok := envByUID[strings.TrimSpace(rsp.EnvUID)]; ok {
+						if rsp.EnvPath == "" {
+							rsp.EnvPath = e.FilePath
+						}
+						if rsp.EnvURL == "" {
+							rsp.EnvURL = e.FileURL
+						}
+						if strings.TrimSpace(rsp.EnvTitle) == "" {
+							rsp.EnvTitle = cleanJdEnvTitle(e.Title)
+						}
+					}
+					if len(rsp.CameraRule) == 0 && len(camPayload) > 0 {
+						rsp.CameraRule = camPayload
+					}
+					if len(rsp.LightingRule) == 0 && len(lightingPayload) > 0 {
+						rsp.LightingRule = lightingPayload
+					}
+					if keepGaze && savedGaze != "" {
+						rsp.HeadAndGaze = savedGaze
+					}
+					if keepAction && savedAct != "" {
+						rsp.ActionAndHands = savedAct
+					}
+					shotsPlan[i] = rsp
+				}
+			}
+			envGroupViews, envList := buildSelectedEnvViewsFromShots(shotsPlan, envByUID)
+			if len(envGroupViews) > 0 {
+				enrichedSel["env_group_views"] = envGroupViews
+			}
+			if len(envList) > 0 {
+				enrichedSel["env_sheets"] = envList
+			}
+			if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
+				enrichedSel["env_uid"] = shotsPlan[0].EnvUID
+				enrichedSel["env_url"] = shotsPlan[0].EnvURL
+			}
+			rePoseUIDs := make([]string, 0, len(shotsPlan))
+			rePoseURLs := make([]string, 0, len(shotsPlan))
+			rePosesList := make([]map[string]any, 0, len(shotsPlan))
+			for _, spItem := range shotsPlan {
+				if strings.TrimSpace(spItem.PoseUID) == "" {
+					continue
+				}
+				rePoseUIDs = append(rePoseUIDs, spItem.PoseUID)
+				rePoseURLs = append(rePoseURLs, spItem.PoseURL)
+				if p, ok := poseByUID[spItem.PoseUID]; ok {
+					rePosesList = append(rePosesList, map[string]any{
+						"assetUid":         p.AssetUID,
+						"title":            p.Title,
+						"slot":             p.Slot,
+						"bodyZone":         p.BodyZone,
+						"body_zone":        p.BodyZone,
+						"shotScale":        p.ShotScale,
+						"shot_scale":       p.ShotScale,
+						"gender":           p.Gender,
+						"ageGroup":         p.AgeGroup,
+						"age_group":        p.AgeGroup,
+						"hasBackPose":      p.HasBackPose,
+						"headDirection":    p.HeadDirection,
+						"head_direction":   p.HeadDirection,
+						"sceneTags":        p.SceneTags,
+						"scene_tags":       p.SceneTags,
+						"action_prompt_cn": p.ActionPromptCN,
+						"fileUrl":          p.FileURL,
+						"file_url":         p.FileURL,
+					})
+				}
+			}
+			enrichedSel["pose_uids"] = rePoseUIDs
+			enrichedSel["pose_urls"] = rePoseURLs
+			enrichedSel["poses"] = rePosesList
+		}
+		recomputeShotRefRoles()
+		populateJdShotComposedPreviewURLs(shotsPlan, s.store.JdVisualAssetsDir())
+	}
+
 	if bypassStage2VLM {
 		prodFacts = readyFactsSummary
+		envFacts = cachedEnvFacts
+	} else if (runMode == "single" || runMode == "grid") && useVisualAssets && len(shotsPlan) > 0 && skuFactsReady && cachedEnvFacts != "" {
+		// 商品外观摘要 + 空镜真值均已入库持久化，直接本地确定性重排免调 Stage-2 VLM（跨槽位/跨商品省 80%+ Token 与 6~10s）
+		multimodalUsed = true
+		promptGenModel = "cached-stage2-facts"
+		prodFacts = readyFactsSummary
+		envFacts = cachedEnvFacts
+		runDeterministicReorchestrate(
+			prodFacts, envFacts, "", mv.HasVisibleLogo, mvLogoFact, cachedDisallowSeated, false, false,
+		)
 	} else if (runMode == "single" || runMode == "grid") && useVisualAssets && len(shotsPlan) > 0 {
 		stage2 := s.runStage2VlmPromptReintegration(
 			ctx, sku, mv, mvRaw, mvRef, mvLocalPath, snap, promptSkill,
@@ -1934,138 +2095,16 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 			} else {
 				// 使用 Stage-2 提取的视觉真值与空镜/去坐姿裁定，在本地重新跑一次确定性 v4.1 编排，
 				// 确保完整注入实图事实与 Logo/素面锁同时 100% 锁定 @图1..@图N 顺序，兼容 single 与 4K grid。
-				if prodFacts != "" || envFacts != "" || stage2.SelectedEnvUID != "" || stage2.ReplaceSeatedPoses || stage2.HasVisibleLogo != nil || stage2.LogoDesc != "" {
-					rePayload := make(map[string]any, len(payload)+6)
-					for pk, pv := range payload {
-						rePayload[pk] = pv
-					}
-					if prodFacts != "" {
-						rePayload["product_visual_facts"] = prodFacts
-					}
-					if envFacts != "" {
-						rePayload["env_visual_facts"] = envFacts
-					}
-					if stage2.HasVisibleLogo != nil {
-						rePayload["has_visible_logo"] = *stage2.HasVisibleLogo
-					}
-					if strings.TrimSpace(stage2.LogoDesc) != "" {
-						rePayload["logo_desc"] = strings.TrimSpace(stage2.LogoDesc)
-					}
-					if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
-						rePayload["override_env_uid"] = strings.TrimSpace(shotsPlan[0].EnvUID)
-					} else if stage2.SelectedEnvUID != "" {
-						rePayload["override_env_uid"] = stage2.SelectedEnvUID
-					}
-					if stage2.ReplaceSeatedPoses {
-						rePayload["disallow_seated"] = true
-					}
-					if reOut, reErr := runJdPromptOrchestratorScript(ctx, scriptPath, rePayload); reErr == nil && reOut != nil && !reOut.Skipped && len(reOut.ShotsPlan) > 0 {
-						out.PosePaths = reOut.PosePaths
-						out.EnvSheetPath = reOut.EnvSheetPath
-						if strings.TrimSpace(reOut.GridPrompt) != "" {
-							out.GridPrompt = reOut.GridPrompt
-						}
-						if len(reOut.SinglePrompts) > 0 {
-							for rk, rv := range reOut.SinglePrompts {
-								singlePrompts[rk] = rv
-							}
-						}
-						for i := range shotsPlan {
-							if i < len(reOut.ShotsPlan) {
-								rsp := reOut.ShotsPlan[i]
-								savedGaze := shotsPlan[i].HeadAndGaze
-								savedAct := shotsPlan[i].ActionAndHands
-								if rsp.ShotIndex <= 0 {
-									rsp.ShotIndex = i + 1
-								}
-								if rsp.BodyZone == "" {
-									rsp.BodyZone = bodyZone
-								}
-								if p, ok := poseByUID[rsp.PoseUID]; ok {
-									if rsp.PosePath == "" {
-										rsp.PosePath = p.FilePath
-									}
-									if rsp.PoseURL == "" {
-										rsp.PoseURL = p.FileURL
-									}
-								}
-								if e, ok := envByUID[strings.TrimSpace(rsp.EnvUID)]; ok {
-									if rsp.EnvPath == "" {
-										rsp.EnvPath = e.FilePath
-									}
-									if rsp.EnvURL == "" {
-										rsp.EnvURL = e.FileURL
-									}
-									if strings.TrimSpace(rsp.EnvTitle) == "" {
-										rsp.EnvTitle = cleanJdEnvTitle(e.Title)
-									}
-								}
-								if len(rsp.CameraRule) == 0 && len(camPayload) > 0 {
-									rsp.CameraRule = camPayload
-								}
-								if len(rsp.LightingRule) == 0 && len(lightingPayload) > 0 {
-									rsp.LightingRule = lightingPayload
-								}
-								// 若测试或下游覆写了特定 HeadAndGaze（如不含默认前缀且有真实变更），保留其细化标签
-								if stage2.HasShotGazeOverrides && savedGaze != "" {
-									rsp.HeadAndGaze = savedGaze
-								}
-								if stage2.HasShotActionOverrides && savedAct != "" {
-									rsp.ActionAndHands = savedAct
-								}
-								shotsPlan[i] = rsp
-							}
-						}
-						envGroupViews, envList := buildSelectedEnvViewsFromShots(shotsPlan, envByUID)
-						if len(envGroupViews) > 0 {
-							enrichedSel["env_group_views"] = envGroupViews
-						}
-						if len(envList) > 0 {
-							enrichedSel["env_sheets"] = envList
-						}
-						if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
-							enrichedSel["env_uid"] = shotsPlan[0].EnvUID
-							enrichedSel["env_url"] = shotsPlan[0].EnvURL
-						}
-						rePoseUIDs := make([]string, 0, len(shotsPlan))
-						rePoseURLs := make([]string, 0, len(shotsPlan))
-						rePosesList := make([]map[string]any, 0, len(shotsPlan))
-						for _, spItem := range shotsPlan {
-							if strings.TrimSpace(spItem.PoseUID) == "" {
-								continue
-							}
-							rePoseUIDs = append(rePoseUIDs, spItem.PoseUID)
-							rePoseURLs = append(rePoseURLs, spItem.PoseURL)
-							if p, ok := poseByUID[spItem.PoseUID]; ok {
-								rePosesList = append(rePosesList, map[string]any{
-									"assetUid":         p.AssetUID,
-									"title":            p.Title,
-									"slot":             p.Slot,
-									"bodyZone":         p.BodyZone,
-									"body_zone":        p.BodyZone,
-									"shotScale":        p.ShotScale,
-									"shot_scale":       p.ShotScale,
-									"gender":           p.Gender,
-									"ageGroup":         p.AgeGroup,
-									"age_group":        p.AgeGroup,
-									"hasBackPose":      p.HasBackPose,
-									"headDirection":    p.HeadDirection,
-									"head_direction":   p.HeadDirection,
-									"sceneTags":        p.SceneTags,
-									"scene_tags":       p.SceneTags,
-									"action_prompt_cn": p.ActionPromptCN,
-									"fileUrl":          p.FileURL,
-									"file_url":         p.FileURL,
-								})
-							}
-						}
-						enrichedSel["pose_uids"] = rePoseUIDs
-						enrichedSel["pose_urls"] = rePoseURLs
-						enrichedSel["poses"] = rePosesList
-					}
-				}
-				recomputeShotRefRoles()
-				populateJdShotComposedPreviewURLs(shotsPlan, s.store.JdVisualAssetsDir())
+				runDeterministicReorchestrate(
+					prodFacts,
+					envFacts,
+					stage2.SelectedEnvUID,
+					stage2.HasVisibleLogo,
+					stage2.LogoDesc,
+					stage2.ReplaceSeatedPoses,
+					stage2.HasShotGazeOverrides,
+					stage2.HasShotActionOverrides,
+				)
 			}
 		}
 	}
@@ -2749,7 +2788,56 @@ func (s *Server) runStage2VlmPromptReintegration(
 	}
 
 	sanitizeStage2VlmSelectedEnv(parsed, out, *shotsPlan)
+	s.persistStage2VlmFactsToDB(sku, mv, strings.TrimSpace((*shotsPlan)[0].EnvUID), parsed)
 	return applyVlmReintegrationResult(parsed, usedModel, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel)
+}
+
+func (s *Server) persistStage2VlmFactsToDB(
+	sku model.JdSkuPoolItem,
+	mv model.JdSkuMultiview,
+	origEnvUID string,
+	parsed *vlmOrchestrateReintegrationResp,
+) {
+	if s == nil || s.store == nil || parsed == nil || parsed.Decision != "OK" {
+		return
+	}
+	targetMV := mv
+	if !strings.EqualFold(strings.TrimSpace(targetMV.Status), "ready") && sku.Multiview != nil && strings.EqualFold(strings.TrimSpace(sku.Multiview.Status), "ready") {
+		targetMV = *sku.Multiview
+	}
+	if sku.ID > 0 && strings.EqualFold(strings.TrimSpace(targetMV.Status), "ready") {
+		mvCopy := targetMV
+		mvChanged := false
+		pFacts := sanitizeJdSkuNoiseForPrompt(parsed.ProductVisualFacts)
+		if pFacts != "" && isGenericJdMultiviewSummary(mvCopy.Summary, sku.SkuName) {
+			mvCopy.Summary = pFacts
+			mvChanged = true
+		}
+		lDesc := sanitizeJdSkuNoiseForPrompt(parsed.LogoDesc)
+		if mvCopy.LogoFact == "" && lDesc != "" {
+			mvCopy.LogoFact = lDesc
+			mvChanged = true
+		}
+		if mvCopy.HasVisibleLogo == nil {
+			if parsed.HasVisibleLogo != nil {
+				v := *parsed.HasVisibleLogo
+				mvCopy.HasVisibleLogo = &v
+				mvChanged = true
+			} else if lDesc == "" {
+				v := false
+				mvCopy.HasVisibleLogo = &v
+				mvChanged = true
+			}
+		}
+		if mvChanged {
+			_ = s.store.UpdateJdSkuMultiview(sku.ID, &mvCopy)
+		}
+	}
+	envFacts := strings.TrimSpace(parsed.EnvVisualFacts)
+	selEnvUID := strings.TrimSpace(parsed.SelectedEnvUID)
+	if envFacts != "" && origEnvUID != "" && (selEnvUID == "" || selEnvUID == origEnvUID) {
+		_, _ = s.store.SaveJdVisualEnvStage2Facts(origEnvUID, envFacts, parsed.ReplaceSeatedPoses)
+	}
 }
 
 // sanitizeStage2VlmSelectedEnv 在穿戴模式下屏蔽 Stage-2 VLM 的跨组换景指令，防止其把跨 SKU 均衡分散后的场景改回热门树林组。

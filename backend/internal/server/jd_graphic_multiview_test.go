@@ -654,9 +654,8 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 		t.Fatalf("unexpected recipe payload: %s", recipeBody)
 	}
 
-	// 3. 验证默认 single 模式（4 镜头并发直出 + 偶发失败重试 + 全局并发信号量）
-	// 复用上面同一个 mockGW 的话我们检查新增第 2 槽位（默认 mode=single，显式关闭视觉资产库测单图兜底）
-	singleRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 2, "useVisualAssets": false})
+	// 3. 验证 single 模式（4 镜头并发直出 + 偶发失败重试 + 全局并发信号量）
+	singleRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuPoolID), tok, map[string]any{"slotIndex": 2, "useVisualAssets": false, "mode": "single"})
 	if singleRec.Code != http.StatusOK {
 		t.Fatalf("POST /generate-post (default single) failed: %d %s", singleRec.Code, singleRec.Body.String())
 	}
@@ -1192,6 +1191,7 @@ func TestJdSingleModeConcurrentShotsRetryAndSem(t *testing.T) {
 		*sku,
 		JdAutoGeneratePostReq{
 			SlotIndex:  1,
+			Mode:       "single",
 			ImageModel: "gpt-image-2",
 			ImageSem:   sem,
 		},

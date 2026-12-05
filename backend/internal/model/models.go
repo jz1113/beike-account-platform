@@ -2132,6 +2132,8 @@ type JdVisualAssetSnapshotEnv struct {
 	ProductMode        string  `json:"product_mode"`
 	Palettes           any     `json:"palettes"`
 	EnvPromptCN        string  `json:"env_prompt_cn"`
+	EnvVisualFacts     string  `json:"env_visual_facts,omitempty"`
+	DisallowSeated     *bool   `json:"disallow_seated,omitempty"`
 	FilePath           string  `json:"file_path"`
 	FileURL            string  `json:"file_url"`
 }
@@ -2187,46 +2189,67 @@ type JdVideoJob struct {
 	UpdatedAt         int64                     `json:"updatedAt"`
 }
 
-// JdAuditAssetDisposition 记录审核驳回或单图删除时对所关联视觉资产的处置指令。
-type JdAuditAssetDisposition struct {
-	AssetID     int64  `json:"assetId,omitempty"`
-	AssetUID    string `json:"assetUid,omitempty"`
-	AssetKind   string `json:"assetKind,omitempty"`   // pose_single | env_sheet
-	SceneGroupID string `json:"sceneGroupId,omitempty"`
-	Disposition string `json:"disposition"`           // keep | delete | needs_adjust | retag
-	AdjustNote  string `json:"adjustNote,omitempty"`
-	SceneUsage  string `json:"sceneUsage,omitempty"`
-	SpaceEnv    string `json:"spaceEnv,omitempty"`
-	SeasonTag   string `json:"seasonTag,omitempty"`
+// JdAuditDeletedMedia 记录审核删图、整篇删稿、资产永删与 SKU 删图时的物理清理凭证。
+type JdAuditDeletedMedia struct {
+	Scope          string `json:"scope"` // post_panel | post_full | visual_asset | scene_group | sku_image
+	PanelIndex     int    `json:"panelIndex,omitempty"`
+	ShotLabel      string `json:"shotLabel,omitempty"`
+	FileName       string `json:"fileName,omitempty"`
+	OriginalURL    string `json:"originalUrl,omitempty"`
+	ObjectKey      string `json:"objectKey,omitempty"`
+	AssetUID       string `json:"assetUid,omitempty"`
+	AssetTitle     string `json:"assetTitle,omitempty"`
+	PosePool       string `json:"posePool,omitempty"`
+	LocalDeleted   bool   `json:"localDeleted"`
+	CloudDeleted   bool   `json:"cloudDeleted"`
+	PurgeConfirmed bool   `json:"purgeConfirmed"`
 }
 
-// JdAuditFeedback 记录图文单图删除与整组审核驳回的结构化意见及资产处置轨迹。
+// JdAuditAssetDisposition 记录审核驳回或单图删除时对所关联视觉资产的处置指令。
+type JdAuditAssetDisposition struct {
+	AssetID        int64  `json:"assetId,omitempty"`
+	AssetUID       string `json:"assetUid,omitempty"`
+	AssetKind      string `json:"assetKind,omitempty"` // pose_single | env_sheet
+	SceneGroupID   string `json:"sceneGroupId,omitempty"`
+	Disposition    string `json:"disposition"` // keep | delete | needs_adjust | retag
+	AdjustNote     string `json:"adjustNote,omitempty"`
+	SceneUsage     string `json:"sceneUsage,omitempty"`
+	SpaceEnv       string `json:"spaceEnv,omitempty"`
+	SeasonTag      string `json:"seasonTag,omitempty"`
+	AssetTitle     string `json:"assetTitle,omitempty"`
+	PosePool       string `json:"posePool,omitempty"`
+	PurgeConfirmed bool   `json:"purgeConfirmed,omitempty"`
+}
+
+// JdAuditFeedback 记录图文单图删除、整组审核驳回、资产永删与 SKU 删图的结构化意见及物理清理轨迹。
 type JdAuditFeedback struct {
 	ID                int64                     `json:"id"`
 	ContentID         int64                     `json:"contentId"`
 	SkuPoolID         int64                     `json:"skuPoolId"`
 	SkuID             string                    `json:"skuId"`
 	SlotIndex         int                       `json:"slotIndex"`
-	ActionType        string                    `json:"actionType"` // reject | single_delete
+	ActionType        string                    `json:"actionType"` // reject | single_delete | content_delete | asset_delete | sku_image_delete
 	Reasons           []string                  `json:"reasons"`
 	CustomNote        string                    `json:"customNote"`
 	SceneGroupID      string                    `json:"sceneGroupId"`
 	AffectedPoseUIDs  []string                  `json:"affectedPoseUids"`
 	AssetDispositions []JdAuditAssetDisposition `json:"assetDispositions,omitempty"`
+	DeletedMedia      []JdAuditDeletedMedia     `json:"deletedMedia,omitempty"`
 	AuditorName       string                    `json:"auditorName"`
 	CreatedAt         int64                     `json:"createdAt"`
 }
 
-// JdAuditQualityStats 汇总京东图文审核通过率、优质率与待调整资产警报信息。
+// JdAuditQualityStats 汇总京东图文审核通过率、优质率、删图回传数与待调整资产警报信息。
 type JdAuditQualityStats struct {
-	TotalAudited     int               `json:"totalAudited"`
-	ApprovedCount    int               `json:"approvedCount"`
-	ExcellentCount   int               `json:"excellentCount"`
-	RejectedCount    int               `json:"rejectedCount"`
-	PendingCount     int               `json:"pendingCount"`
-	PassRate         float64           `json:"passRate"`
-	ExcellentRate    float64           `json:"excellentRate"`
-	NeedsAdjustCount int               `json:"needsAdjustCount"`
-	RecentFeedbacks  []JdAuditFeedback `json:"recentFeedbacks,omitempty"`
+	TotalAudited      int               `json:"totalAudited"`
+	ApprovedCount     int               `json:"approvedCount"`
+	ExcellentCount    int               `json:"excellentCount"`
+	RejectedCount     int               `json:"rejectedCount"`
+	PendingCount      int               `json:"pendingCount"`
+	PassRate          float64           `json:"passRate"`
+	ExcellentRate     float64           `json:"excellentRate"`
+	NeedsAdjustCount  int               `json:"needsAdjustCount"`
+	DeletedEventCount int               `json:"deletedEventCount"`
+	RecentFeedbacks   []JdAuditFeedback `json:"recentFeedbacks,omitempty"`
 }
 

@@ -71,7 +71,7 @@ func main() {
 	perLimit := flag.Int("per-category-limit", 12, "批量模式下每个类目挑选的 SKU 数量")
 	onlyMultiviewReady := flag.Bool("only-multiview-ready", true, "成片阶段仅挑选 16:9 多视图已就绪的 SKU")
 	autoBuildMultiview := flag.Bool("auto-build-multiview", false, "当多视图未就绪时是否自动补全 16:9 多视图")
-	mode := flag.String("mode", "single", "成片生成模式：single（默认，4 镜头并发单图直出） | grid（2×2 四宫格净切）")
+	mode := flag.String("mode", "grid", "成片生成模式：grid（默认，4K 2×2 四宫格净切） | single（4 镜头并发单图直出）")
 	envMode := flag.String("env-mode", "multi_angle", "空镜模式：multi_angle（默认，同景多视角 V1/V2/V3 轮换） | single（单张固定空镜）")
 	imageModel := flag.String("image-model", "gemini-nano-banana-2.1-2k", "绘图模型：gemini-nano-banana-2.1-2k | gpt-image-2 | gpt-image-2.6-sunburst | auto")
 	vlmModel := flag.String("vlm-model", "glm-5.3-flash", "多模态分析/筛图模型")
