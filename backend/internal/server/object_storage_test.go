@@ -237,7 +237,7 @@ func TestJdGraphicSaveUploadsToTOSAndRespectsFallbackFlag(t *testing.T) {
 		Data model.JdContentItem `json:"data"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &itemResp)
-	expectedPrefix := "https://jd-tos-bucket.tos-cn-beijing.volces.com/jd-graphic/" + time.Now().Format("2006-01-02") + "/"
+	expectedPrefix := "https://jd-tos-bucket.tos-cn-beijing.volces.com/jd-graphic/" + time.Now().In(store.ShanghaiTZ).Format("2006-01-02") + "/"
 	if len(itemResp.Data.MediaFiles) != 1 || !strings.HasPrefix(itemResp.Data.MediaFiles[0].URL, expectedPrefix) || !strings.HasSuffix(itemResp.Data.MediaFiles[0].URL, "/1.jpg") {
 		t.Fatalf("expected TOS URL on saved JD item, got %+v", itemResp.Data.MediaFiles)
 	}
@@ -256,5 +256,18 @@ func TestJdGraphicSaveUploadsToTOSAndRespectsFallbackFlag(t *testing.T) {
 	t.Setenv("STORAGE_FALLBACK_LOCAL", "0")
 	if _, err := srv.uploadJdAssetToObjectStore(context.Background(), "posts/9", "01.jpg", "image/jpeg", []byte("x"), "/api/jd/files/9/01.jpg"); err == nil {
 		t.Fatal("expected error when STORAGE_FALLBACK_LOCAL=0 and TOS upload fails")
+	}
+}
+
+func TestResolveJdPostDateFolderAlwaysUsesBeijingTimezone(t *testing.T) {
+	// 2026-12-06 00:05:00 +08:00 对应 UTC 2026-12-05 16:05:00
+	beijingMidnightNext := time.Date(2026, 12, 6, 0, 5, 0, 0, store.ShanghaiTZ)
+	utcTime := beijingMidnightNext.UTC()
+	if utcTime.Format("2006-01-02") != "2026-12-05" {
+		t.Fatalf("unexpected utc fixture date: %s", utcTime.Format("2006-01-02"))
+	}
+	got := resolveJdPostDateFolder("2026-11-27", beijingMidnightNext.UnixMilli())
+	if got != "2026-12-06" {
+		t.Fatalf("expected Beijing date 2026-12-06 even when UTC is previous day, got %q", got)
 	}
 }

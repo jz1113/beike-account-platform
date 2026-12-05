@@ -436,7 +436,7 @@ func (s *Server) uploadObjectWithPrefix(ctx context.Context, rootPrefix, subDir,
 	if cleanName == "" || cleanName == "." || cleanName == ".." {
 		cleanName = fmt.Sprintf("file_%d.bin", time.Now().UnixMilli())
 	}
-	yearMonth := time.Now().Format("200601")
+	yearMonth := time.Now().In(store.ShanghaiTZ).Format("200601")
 	key := fmt.Sprintf("%s/%s/%s", prefix, yearMonth, cleanName)
 	if sub != "" {
 		key = fmt.Sprintf("%s/%s/%s/%s", prefix, sub, yearMonth, cleanName)
@@ -579,11 +579,11 @@ func (s *Server) uploadJdSkuRefToObjectStore(ctx context.Context, skuPoolID int6
 	return urlStr, err
 }
 
-func resolveJdPostDateFolder(assignDate string, createdAtMs int64) string {
+func resolveJdPostDateFolder(_ string, createdAtMs int64) string {
 	if createdAtMs > 0 {
-		return time.UnixMilli(createdAtMs).Local().Format("2006-01-02")
+		return time.UnixMilli(createdAtMs).In(store.ShanghaiTZ).Format("2006-01-02")
 	}
-	return time.Now().Format("2006-01-02")
+	return time.Now().In(store.ShanghaiTZ).Format("2006-01-02")
 }
 
 func sanitizeJdPostTitleFolder(title, skuID string, contentID int64) string {

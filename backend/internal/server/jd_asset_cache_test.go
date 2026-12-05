@@ -368,7 +368,7 @@ func TestSlimAndSyncJdStorageAndLocalLRUCache(t *testing.T) {
 	if resPostSync.CloudSyncedPosts != 1 {
 		t.Fatalf("expected CloudSyncedPosts=1, got %+v", resPostSync)
 	}
-	expectedPrefix := "产出图文内容/" + time.Now().Format("2006-01-02") + "/秋冬徒步百搭_冲锋衣实测/"
+	expectedPrefix := "产出图文内容/" + time.Now().In(store.ShanghaiTZ).Format("2006-01-02") + "/秋冬徒步百搭_冲锋衣实测/"
 	memStore.mu.Lock()
 	for _, fn := range []string{"1.jpg", "2.jpg", "3.jpg", "4.jpg", "文案.txt"} {
 		if len(memStore.objects[expectedPrefix+fn]) == 0 {

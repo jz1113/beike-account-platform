@@ -8,6 +8,7 @@ Type=simple
 User=beike
 Group=beike
 WorkingDirectory=/opt/beike-aigc/backend
+Environment=TZ=Asia/Shanghai
 EnvironmentFile=/etc/beike-aigc/env.production
 ExecStart=/opt/beike-aigc/backend/novel-server -addr ${SERVER_ADDR} -db ${DB_PATH} -static ${STATIC_DIR}
 Restart=on-failure
