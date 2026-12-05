@@ -29,6 +29,10 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+_PIL_RESAMPLE_NS = getattr(Image, "Resampling", Image)
+PIL_LANCZOS = getattr(_PIL_RESAMPLE_NS, "LANCZOS", 1)
+PIL_BILINEAR = getattr(_PIL_RESAMPLE_NS, "BILINEAR", 2)
+
 CANVAS_W = 768
 CANVAS_H = 1024
 SCENE_OUT_W = 1152
@@ -94,7 +98,7 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 
 def compute_dhash(im: Image.Image, hash_size: int = 8) -> int:
     """计算 8x8 64-bit 差值感知哈希。"""
-    small = im.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
+    small = im.convert("L").resize((hash_size + 1, hash_size), PIL_BILINEAR)
     arr = np.asarray(small, dtype=np.int16)
     diff = arr[:, 1:] > arr[:, :-1]
     bits = 0
@@ -423,7 +427,7 @@ def zoom_crop_scene(
     """对空镜进行光学变焦裁切并平滑缩放至 3:4 高清底板。"""
     im = Image.open(scene_path).convert("RGB")
     box = normalize_34_crop_box(norm_box, im.width, im.height)
-    return im.crop(box).resize(out_size, Image.Resampling.LANCZOS)
+    return im.crop(box).resize(out_size, PIL_LANCZOS)
 
 
 def _apply_erase_rects(
@@ -477,7 +481,7 @@ def recompose_pose_canvas(
         scale = target_h / max(1, patch.height)
         new_w = max(1, int(round(patch.width * scale)))
         new_h = max(1, int(round(patch.height * scale)))
-        resized = patch.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        resized = patch.resize((new_w, new_h), PIL_LANCZOS)
 
         px = int(round(cw * float(placement.get("x_center_ratio", 0.5)) - new_w / 2.0))
         py = int(round(ch * float(placement.get("y_bottom_ratio", 0.85)) - new_h))
@@ -491,7 +495,7 @@ def recompose_pose_canvas(
         scale = float(placement.get("scale", 0.81))
         new_w = max(1, int(round(patch.width * scale)))
         new_h = max(1, int(round(patch.height * scale)))
-        resized = patch.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        resized = patch.resize((new_w, new_h), PIL_LANCZOS)
 
         px = 0
         py = max(0, ch - new_h)
@@ -505,7 +509,7 @@ def recompose_pose_canvas(
         scale = float(placement.get("scale", 0.86))
         new_w = max(1, int(round(patch.width * scale)))
         new_h = max(1, int(round(patch.height * scale)))
-        resized = patch.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        resized = patch.resize((new_w, new_h), PIL_LANCZOS)
 
         px = max(0, cw - new_w - right_margin_px)
         py = max(0, ch - new_h)
@@ -684,7 +688,7 @@ def render_viewfinder_guide(
     pose_info: dict[str, Any],
 ) -> Image.Image:
     """合成仿 Apple iOS 原生相机取景器 HUD 构图导引图。"""
-    bg = zoomed_scene.resize((CANVAS_W, CANVAS_H), Image.Resampling.LANCZOS).convert("RGBA")
+    bg = zoomed_scene.resize((CANVAS_W, CANVAS_H), PIL_LANCZOS).convert("RGBA")
     ov = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
     dr = ImageDraw.Draw(ov)
     top_bar_h = 58
@@ -792,7 +796,7 @@ def make_grid_2x2(images: list[Image.Image], gap: int = 16, bg_color=(245, 246, 
         (w + gap * 2, h + gap * 2),
     ]
     for im, (x, y) in zip(images[:4], coords):
-        grid.paste(im.resize((w, h), Image.Resampling.LANCZOS), (x, y))
+        grid.paste(im.resize((w, h), PIL_LANCZOS), (x, y))
     return grid
 
 
@@ -815,8 +819,8 @@ def make_wireframe_compare(pairs: list[tuple[Image.Image, Image.Image, str]]) ->
         oy = pad + row * (cell_h + top_h + pad)
         draw.text((ox + 6, oy + 8), label, font=font, fill=(30, 35, 45))
 
-        orig_r = orig.resize((cell_w, cell_h), Image.Resampling.LANCZOS)
-        comp_r = comp.resize((cell_w, cell_h), Image.Resampling.LANCZOS)
+        orig_r = orig.resize((cell_w, cell_h), PIL_LANCZOS)
+        comp_r = comp.resize((cell_w, cell_h), PIL_LANCZOS)
         board.paste(orig_r, (ox, oy + top_h))
         board.paste(comp_r, (ox + cell_w + pad, oy + top_h))
         draw.rectangle([ox, oy + top_h, ox + cell_w - 1, oy + top_h + cell_h - 1], outline=(200, 205, 215), width=2)

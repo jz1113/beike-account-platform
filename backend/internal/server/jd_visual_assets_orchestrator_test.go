@@ -2103,3 +2103,162 @@ func TestSanitizeStage2VlmSelectedEnv_LocksWearableSceneGroup(t *testing.T) {
 		t.Fatalf("expected wearable mode to preserve balanced scene group ENV-DYN-GRP-0002, got %s (%s)", shots[0].EnvUID, shots[0].SceneGroupID)
 	}
 }
+
+func TestOrchestratorGridColdCloudAssetsNoLocalFiles(t *testing.T) {
+	realSkillRoot := filepath.Clean(filepath.Join("builtin_skills", SkillCodeJdGraphicPromptOrchestrator))
+	scriptPath := filepath.Join(realSkillRoot, "scripts", "prompt_orchestrator.py")
+	if _, err := os.Stat(scriptPath); err != nil {
+		t.Skipf("orchestrator script missing: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	missingAssetDir := filepath.Join(tmpDir, "missing_local_assets")
+	composeDir := filepath.Join(tmpDir, "composed_preview", "sku_1_slot_1")
+	indexPath := filepath.Join(tmpDir, "index_snapshot.json")
+
+	snap := map[string]any{
+		"version": 1,
+		"poses": []map[string]any{
+			{
+				"asset_uid":        "pose:pose-cold-1",
+				"title":            "站姿平视全身",
+				"product_mode":     "wearable",
+				"body_zone":        "upper_body",
+				"shot_scale":       "FULL_BODY",
+				"gender":           "通用",
+				"age_group":        "young_adult",
+				"action_prompt_cn": "自然站立展示外套正面",
+				"file_path":        filepath.Join(missingAssetDir, "pose_1.jpg"),
+				"file_url":         "https://jdtw.tos-cn-beijing.volces.com/assets/pose_1.jpg",
+			},
+			{
+				"asset_uid":        "pose:pose-cold-2",
+				"title":            "半身微侧站姿",
+				"product_mode":     "wearable",
+				"body_zone":        "upper_body",
+				"shot_scale":       "CHEST_HALF",
+				"gender":           "通用",
+				"age_group":        "young_adult",
+				"action_prompt_cn": "抬手微调领口",
+				"file_path":        filepath.Join(missingAssetDir, "pose_2.jpg"),
+				"file_url":         "https://jdtw.tos-cn-beijing.volces.com/assets/pose_2.jpg",
+			},
+			{
+				"asset_uid":        "pose:pose-cold-3",
+				"title":            "大步走动",
+				"product_mode":     "wearable",
+				"body_zone":        "upper_body",
+				"shot_scale":       "THREE_QUARTER",
+				"gender":           "通用",
+				"age_group":        "young_adult",
+				"action_prompt_cn": "迈步往前走",
+				"file_path":        filepath.Join(missingAssetDir, "pose_3.jpg"),
+				"file_url":         "https://jdtw.tos-cn-beijing.volces.com/assets/pose_3.jpg",
+			},
+			{
+				"asset_uid":        "pose:pose-cold-4",
+				"title":            "门襟局部特写",
+				"product_mode":     "wearable",
+				"body_zone":        "upper_body",
+				"shot_scale":       "MACRO_DETAIL",
+				"gender":           "通用",
+				"age_group":        "young_adult",
+				"action_prompt_cn": "手触面料细节",
+				"file_path":        filepath.Join(missingAssetDir, "pose_4.jpg"),
+				"file_url":         "https://jdtw.tos-cn-beijing.volces.com/assets/pose_4.jpg",
+			},
+		},
+		"env_sheets": []map[string]any{
+			{
+				"asset_uid":      "env:env-cold-grp-01_V1",
+				"title":          "山野林间步道1",
+				"scene_group_id": "env-cold-grp-01",
+				"view_index":     1,
+				"product_mode":   "wearable",
+				"env_variant":    "multi_angle",
+				"lighting_tag":   "daylight",
+				"suitable_zones": []string{"upper_body", "lower_body"},
+				"file_path":      filepath.Join(missingAssetDir, "env_1.jpg"),
+				"file_url":       "https://jdtw.tos-cn-beijing.volces.com/assets/env_1.jpg",
+			},
+			{
+				"asset_uid":      "env:env-cold-grp-01_V2",
+				"title":          "山野林间步道2",
+				"scene_group_id": "env-cold-grp-01",
+				"view_index":     2,
+				"product_mode":   "wearable",
+				"env_variant":    "multi_angle",
+				"lighting_tag":   "daylight",
+				"suitable_zones": []string{"upper_body", "lower_body"},
+				"file_path":      filepath.Join(missingAssetDir, "env_2.jpg"),
+				"file_url":       "https://jdtw.tos-cn-beijing.volces.com/assets/env_2.jpg",
+			},
+			{
+				"asset_uid":      "env:env-cold-grp-01_V3",
+				"title":          "山野林间步道3",
+				"scene_group_id": "env-cold-grp-01",
+				"view_index":     3,
+				"product_mode":   "wearable",
+				"env_variant":    "multi_angle",
+				"lighting_tag":   "daylight",
+				"suitable_zones": []string{"upper_body", "lower_body"},
+				"file_path":      filepath.Join(missingAssetDir, "env_3.jpg"),
+				"file_url":       "https://jdtw.tos-cn-beijing.volces.com/assets/env_3.jpg",
+			},
+			{
+				"asset_uid":      "env:env-cold-grp-01_V4",
+				"title":          "山野林间步道4",
+				"scene_group_id": "env-cold-grp-01",
+				"view_index":     4,
+				"product_mode":   "wearable",
+				"env_variant":    "multi_angle",
+				"lighting_tag":   "daylight",
+				"suitable_zones": []string{"upper_body", "lower_body"},
+				"file_path":      filepath.Join(missingAssetDir, "env_4.jpg"),
+				"file_url":       "https://jdtw.tos-cn-beijing.volces.com/assets/env_4.jpg",
+			},
+		},
+		"personas":       []any{},
+		"color_cards":    []any{},
+		"camera_rules":   []any{},
+		"lighting_rules": []any{},
+	}
+	rawSnap, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatalf("marshal snapshot failed: %v", err)
+	}
+	if err := os.WriteFile(indexPath, rawSnap, 0o644); err != nil {
+		t.Fatalf("write snapshot failed: %v", err)
+	}
+
+	payload := map[string]any{
+		"sku_id":            "cold-cloud-1",
+		"sku_name":          "春季轻量防风冲锋衣 男款",
+		"cat_l3":            "冲锋衣",
+		"slot_index":        1,
+		"mode":              "grid",
+		"env_mode":          "multi_angle",
+		"use_visual_assets": true,
+		"assets_index_path": indexPath,
+		"compose_out_dir":   composeDir,
+		"multiview_meta": map[string]any{
+			"has_back_view": false,
+		},
+	}
+	out, err := runJdPromptOrchestratorScript(context.Background(), scriptPath, payload)
+	if err != nil {
+		t.Fatalf("cold cloud grid orchestration should not crash on missing local files, err=%v", err)
+	}
+	if out == nil || out.Skipped {
+		t.Fatalf("expected non-skipped orchestration output, got=%+v", out)
+	}
+	if out.Mode != "grid" {
+		t.Fatalf("expected mode=grid, got %q", out.Mode)
+	}
+	if len(out.ShotsPlan) != 4 {
+		t.Fatalf("expected 4 shots in ShotsPlan, got %d", len(out.ShotsPlan))
+	}
+	if out.ComposedPose2x2Path != "" {
+		t.Fatalf("expected empty ComposedPose2x2Path when local pose files are absent, got %q", out.ComposedPose2x2Path)
+	}
+}

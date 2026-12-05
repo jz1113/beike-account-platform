@@ -43,12 +43,17 @@ from typing import Any, Optional
 try:
     from PIL import Image, ImageDraw, ImageFilter, ImageFont  # type: ignore
     HAS_PIL = True
+    _PIL_RESAMPLE_NS = getattr(Image, "Resampling", Image)
+    PIL_LANCZOS = getattr(_PIL_RESAMPLE_NS, "LANCZOS", 1)
+    PIL_BILINEAR = getattr(_PIL_RESAMPLE_NS, "BILINEAR", 2)
 except ImportError:
     Image = None  # type: ignore
     ImageDraw = None  # type: ignore
     ImageFilter = None  # type: ignore
     ImageFont = None  # type: ignore
     HAS_PIL = False
+    PIL_LANCZOS = 1
+    PIL_BILINEAR = 2
 
 try:
     import numpy as np  # type: ignore
@@ -1683,7 +1688,7 @@ def sample_multiview_primary_color(multiview_path: Optional[Path], fallback_text
                     im = im.convert("RGB")
                     w, h = im.size
                     crop = im.crop((int(w * 0.08), int(h * 0.12), int(w * 0.92), int(h * 0.54)))
-                    crop = crop.resize((160, 90), Image.Resampling.BILINEAR)
+                    crop = crop.resize((160, 90), PIL_BILINEAR)
                     arr = np.asarray(crop, dtype=np.float32).reshape(-1, 3)
                 luma = 0.299 * arr[:, 0] + 0.587 * arr[:, 1] + 0.114 * arr[:, 2]
                 mask = (luma < 236.0) & (luma > 12.0)
@@ -1703,7 +1708,7 @@ def sample_multiview_primary_color(multiview_path: Optional[Path], fallback_text
                     im = im.convert("RGB")
                     w, h = im.size
                     crop = im.crop((int(w * 0.08), int(h * 0.12), int(w * 0.92), int(h * 0.54)))
-                    crop = crop.resize((120, 68), Image.Resampling.BILINEAR)
+                    crop = crop.resize((120, 68), PIL_BILINEAR)
                     pixels = list(crop.getdata())
                 fg_p = [px for px in pixels if 12.0 < (0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2]) < 236.0]
                 if len(fg_p) < 20:
@@ -2895,7 +2900,7 @@ def _env_green_foliage_ratio(file_path: str) -> float:
             p = Path(fp).expanduser()
             if p.is_file() and p.stat().st_size > 2048:
                 with Image.open(p) as im:
-                    small = im.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR)
+                    small = im.convert("RGB").resize((64, 64), PIL_BILINEAR)
                     arr = np.asarray(small, dtype=np.float32)
                     r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
                     green_mask = (g > r * 1.15) & (g > b * 1.20) & (g > 55.0)
@@ -3346,8 +3351,8 @@ def _collect_homogeneous_group_views(
         and e.get("product_mode") == anchor_mode
         and bool(e.get("is_indoor")) == anchor_indoor
         and (
-            (not str(e.get("file_path") or "").strip() and str(e.get("file_url") or "").strip().lower().startswith(("http://", "https://")))
-            or Path(str(e.get("file_path") or "")).is_file()
+            _has_local_or_cloud_file(e)
+            or not str(e.get("file_path") or "").strip()
         )
     ]
     if not siblings:
@@ -4403,19 +4408,31 @@ def _build_garment_wear_state_lock(
 
 
 def compose_2x2_pose_grid_if_available(pose_paths: list[str], out_path: Path) -> Optional[str]:
-    """若系统装有 Pillow 且指定了 compose_out_dir，可直接合成 2400x3200 2x2 线稿板；无 Pillow 时交由 Go 后端原生合成。"""
+    """若系统装有 Pillow 且 4 张源线稿均已在本地落盘，直接合成 2400x3200 2x2 线稿板；冷盘未落盘或异常时安全返回 None。"""
     if not HAS_PIL or Image is None or len(pose_paths) < 4:
         return None
+    resolved_paths: list[Path] = []
+    for raw_p in pose_paths[:4]:
+        s = str(raw_p or "").strip()
+        if not s:
+            return None
+        p = Path(s).expanduser()
+        if not p.is_file():
+            return None
+        resolved_paths.append(p)
     CW, CH = 1200, 1600
     grid = Image.new("RGB", (CW * 2, CH * 2), (255, 255, 255))
-    for i, raw_p in enumerate(pose_paths[:4]):
-        gx, gy = (i % 2) * CW, (i // 2) * CH
-        with Image.open(raw_p) as im:
-            cell = im.convert("RGB").resize((CW, CH), Image.Resampling.LANCZOS)
-            grid.paste(cell, (gx, gy))
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    grid.save(out_path, format="PNG")
-    return str(out_path)
+    try:
+        for i, p in enumerate(resolved_paths):
+            gx, gy = (i % 2) * CW, (i // 2) * CH
+            with Image.open(p) as im:
+                cell = im.convert("RGB").resize((CW, CH), PIL_LANCZOS)
+                grid.paste(cell, (gx, gy))
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        grid.save(out_path, format="PNG")
+        return str(out_path)
+    except Exception:
+        return None
 
 
 def _is_headless_shot(shot_scale: str, matched_pose: Optional[dict[str, Any]]) -> bool:
@@ -5089,7 +5106,7 @@ def _plan_photographer_shot_meta(
 
 
 def _photo_dhash(im: Any, hash_size: int = 8) -> int:
-    small = im.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
+    small = im.convert("L").resize((hash_size + 1, hash_size), PIL_BILINEAR)
     arr = np.asarray(small, dtype=np.int16)
     diff = arr[:, 1:] > arr[:, :-1]
     bits = 0
@@ -5121,7 +5138,7 @@ def _photo_detect_floor_y_norm(im: Any) -> float:
     """测绘空镜中真实墙根/地面交界线归一化坐标 floor_y ∈ [0.52, 0.92]，防止全身人像双脚悬空踩墙。"""
     if not (HAS_NUMPY and np is not None):
         return 0.72
-    small = im.convert("L").resize((192, 256), Image.Resampling.BILINEAR)
+    small = im.convert("L").resize((192, 256), PIL_BILINEAR)
     gray = np.asarray(small, dtype=np.float32)
     h, _ = gray.shape
     gy = np.abs(gray[1:, :] - gray[:-1, :]).mean(axis=1)
@@ -5350,7 +5367,7 @@ def _maybe_render_photographer_shot_assets(
         y0 = max(0, min(eh_px - 16, int(round(crop_norm[1] * eh_px))))
         x1 = max(x0 + 16, min(ew, int(round(crop_norm[2] * ew))))
         y1 = max(y0 + 16, min(eh_px, int(round(crop_norm[3] * eh_px))))
-        zoomed_scene = e_im.crop((x0, y0, x1, y1)).resize((cw, ch), Image.Resampling.LANCZOS)
+        zoomed_scene = e_im.crop((x0, y0, x1, y1)).resize((cw, ch), PIL_LANCZOS)
         floor_y_norm = _photo_detect_floor_y_norm(zoomed_scene)
 
         # 2) 线稿净底 + 贴边防悬空/真实地面物理接地重排
@@ -5399,7 +5416,7 @@ def _maybe_render_photographer_shot_assets(
             rw, rh = max(1, int(round(patch.width * sc))), max(1, int(round(patch.height * sc)))
             px_pos = max(0, (cw - rw) // 2)
             py_pos = max(0, (ch - rh) // 2)
-            canvas.paste(patch.resize((rw, rh), Image.Resampling.LANCZOS), (px_pos, py_pos))
+            canvas.paste(patch.resize((rw, rh), PIL_LANCZOS), (px_pos, py_pos))
             bbox = (px_pos, py_pos, px_pos + rw, py_pos + rh)
         elif bleed_bottom and bleed_left:
             patch = purified_pose.crop((0, ymin, xmax + 1, p_im.height))
@@ -5408,7 +5425,7 @@ def _maybe_render_photographer_shot_assets(
             else:
                 sc = (ch / max(1, p_im.height)) if already_has_headroom else ((ch * 0.81) / max(1, patch.height))
             rw, rh = max(1, int(round(patch.width * sc))), max(1, int(round(patch.height * sc)))
-            canvas.paste(patch.resize((min(cw, rw), min(ch, rh)), Image.Resampling.LANCZOS), (0, max(0, ch - rh)))
+            canvas.paste(patch.resize((min(cw, rw), min(ch, rh)), PIL_LANCZOS), (0, max(0, ch - rh)))
             bbox = (0, max(0, ch - rh), min(cw, rw), ch)
         elif bleed_bottom:
             patch = purified_pose.crop((xmin, ymin, xmax + 1, p_im.height))
@@ -5422,7 +5439,7 @@ def _maybe_render_photographer_shot_assets(
             x_half_ctr = 0.42 if idx % 2 == 0 else 0.58
             px_pos = max(0, min(cw - rw, int(round(cw * (x_half_ctr if is_half_portrait else 0.60) - rw / 2))))
             py_pos = max(0, ch - rh)
-            canvas.paste(patch.resize((rw, rh), Image.Resampling.LANCZOS), (px_pos, py_pos))
+            canvas.paste(patch.resize((rw, rh), PIL_LANCZOS), (px_pos, py_pos))
             bbox = (px_pos, py_pos, px_pos + rw, ch)
         else:
             patch = purified_pose.crop((xmin, ymin, xmax + 1, ymax + 1))
@@ -5445,7 +5462,7 @@ def _maybe_render_photographer_shot_assets(
                 rw, rh = max(1, int(round(patch.width * sc))), max(1, int(round(patch.height * sc)))
             px_pos = max(0, min(cw - rw, int(round(cw * x_ctr - rw / 2))))
             py_pos = max(int(ch * 0.06), min(ch - rh, int(round(ch * y_bot - rh))))
-            canvas.paste(patch.resize((rw, rh), Image.Resampling.LANCZOS), (px_pos, py_pos))
+            canvas.paste(patch.resize((rw, rh), PIL_LANCZOS), (px_pos, py_pos))
             bbox = (px_pos, py_pos, px_pos + rw, py_pos + rh)
 
         # 加粗并压黑重排线稿（提升 @图3 对动作骨骼控制力）
@@ -7024,8 +7041,13 @@ def orchestrate_payload(payload: dict[str, Any]) -> dict[str, Any]:
             str(sp.get("recomposed_pose_path") or sp.get("pose_path") or "").strip()
             for sp in (prompts_res.get("shots_plan") or [])[:4]
         ]
-        if len([p for p in grid_pose_inputs if p]) < 4:
-            grid_pose_inputs = list(pose_paths[:4])
+        grid_pose_inputs = [p for p in grid_pose_inputs if p and Path(p).expanduser().is_file()]
+        if len(grid_pose_inputs) < 4:
+            grid_pose_inputs = [
+                str(p or "").strip()
+                for p in pose_paths[:4]
+                if str(p or "").strip() and Path(str(p).strip()).expanduser().is_file()
+            ]
         if len(grid_pose_inputs) == 4:
             out_p = Path(compose_dir_raw).expanduser() / f"composed_pose_2x2_slot{slot_num}.png"
             maybe_composed = compose_2x2_pose_grid_if_available(grid_pose_inputs, out_p)
@@ -7356,7 +7378,7 @@ def _split_grid_2x2_pillow(input_png: Path, out_dir: Path) -> list[str]:
                 nh = int(cw / target_r)
                 top = (ch - nh) // 2
                 cell = cell.crop((0, top, cw, top + nh))
-            final_im = cell.resize((TARGET_W, TARGET_H), Image.Resampling.LANCZOS)
+            final_im = cell.resize((TARGET_W, TARGET_H), PIL_LANCZOS)
             dst = out_dir / f"{idx:02d}.png"
             final_im.save(dst, format="PNG")
             outputs.append(str(dst))

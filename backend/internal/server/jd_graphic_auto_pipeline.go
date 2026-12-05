@@ -2649,9 +2649,10 @@ func (s *Server) GenerateOneJdSkuPost(
 		AuditStatus:  "pending",
 		AuditNote:    lintSummary,
 	}
-	// 若本次是原地重生成已驳回槽位，在新成图与文案完全准备就绪后再替换并物理清理旧稿（含云端 TOS 旧文件），避免生成中途失败导致原稿丢失
+	// 若本次是原地重生成已驳回槽位，在新成图与文案完全准备就绪后再替换旧稿，避免生成中途失败导致原稿丢失
 	if replaceRejectedItem != nil && replaceRejectedItem.ID > 0 {
-		_, _ = s.deleteJdContentCompletely(ctx, replaceRejectedItem, "graphic", actorName, "驳回槽位重生成替换旧稿")
+		_ = s.store.DeleteJdContent(replaceRejectedItem.ID, "graphic")
+		_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(replaceRejectedItem.ID, 10)))
 	}
 	savedID, err := s.store.SaveJdContent(postItem)
 	if err != nil {

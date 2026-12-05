@@ -185,6 +185,81 @@ func (s *Store) ListRecentJdAuditFeedback(limit int) ([]model.JdAuditFeedback, e
 	return out, nil
 }
 
+// GetDeletedVisualAssetTombstones 汇总已被人工明确永删的动作线稿 UID 与空镜组 ID（防目录增量同步复活）。
+func (s *Store) GetDeletedVisualAssetTombstones() (uidSet map[string]bool, groupSet map[string]bool, err error) {
+	uidSet = make(map[string]bool)
+	groupSet = make(map[string]bool)
+	hasDelCol := true
+	rows, qErr := s.db.Query(`SELECT asset_dispositions_json, COALESCE(deleted_media_json, '[]') FROM jd_audit_feedback`)
+	if qErr != nil {
+		hasDelCol = false
+		rows, qErr = s.db.Query(`SELECT asset_dispositions_json FROM jd_audit_feedback`)
+		if qErr != nil {
+			return uidSet, groupSet, qErr
+		}
+	}
+	defer rows.Close()
+
+	addUID := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			return
+		}
+		uidSet[u] = true
+		bare := strings.TrimPrefix(u, "pose:")
+		bare = strings.TrimPrefix(bare, "env:")
+		if bare != "" {
+			uidSet[bare] = true
+			uidSet["pose:"+bare] = true
+			uidSet["env:"+bare] = true
+		}
+	}
+
+	for rows.Next() {
+		var dispRaw, delRaw string
+		if hasDelCol {
+			if rows.Scan(&dispRaw, &delRaw) != nil {
+				continue
+			}
+		} else {
+			if rows.Scan(&dispRaw) != nil {
+				continue
+			}
+		}
+		var disps []model.JdAuditAssetDisposition
+		if json.Unmarshal([]byte(dispRaw), &disps) == nil {
+			for _, d := range disps {
+				disp := strings.ToLower(strings.TrimSpace(d.Disposition))
+				if disp != "delete" && disp != "delete_asset" {
+					continue
+				}
+				if strings.TrimSpace(d.SceneGroupID) != "" {
+					groupSet[strings.TrimSpace(d.SceneGroupID)] = true
+				}
+				if strings.TrimSpace(d.AssetUID) != "" {
+					addUID(d.AssetUID)
+				}
+			}
+		}
+		if hasDelCol && strings.TrimSpace(delRaw) != "" {
+			var dels []model.JdAuditDeletedMedia
+			if json.Unmarshal([]byte(delRaw), &dels) == nil {
+				for _, dm := range dels {
+					switch strings.TrimSpace(dm.Scope) {
+					case "visual_asset":
+						addUID(dm.AssetUID)
+					case "scene_group":
+						if strings.TrimSpace(dm.AssetUID) != "" {
+							groupSet[strings.TrimSpace(dm.AssetUID)] = true
+						}
+					}
+				}
+			}
+		}
+	}
+	return uidSet, groupSet, nil
+}
+
 // GetJdAuditQualityStats 聚合统计京东图文全库通过率、优质率、待调整资产数量及最近驳回意见。
 func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAuditQualityStats, error) {
 	stats := model.JdAuditQualityStats{}
