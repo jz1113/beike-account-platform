@@ -1104,6 +1104,8 @@ func (s *Server) hydrateAndSanitizeJdRecipeMeta(contentID int64, recipe map[stri
 	s.sanitizeComposedRecipeURLMap(
 		contentID,
 		recipe,
+		"grid_master_url",
+		"gridMasterUrl",
 		"master_grid_url",
 		"masterGridUrl",
 		"four_grid_url",
@@ -1111,6 +1113,20 @@ func (s *Server) hydrateAndSanitizeJdRecipeMeta(contentID int64, recipe map[stri
 		"composed_pose_2x2_url",
 		"composedPose2x2Url",
 	)
+	for _, mmKey := range []string{"multimodal_meta", "multimodalMeta"} {
+		if mm, ok := recipe[mmKey].(map[string]any); ok {
+			s.sanitizeComposedRecipeURLMap(
+				contentID,
+				mm,
+				"grid_master_url",
+				"gridMasterUrl",
+				"master_grid_url",
+				"masterGridUrl",
+				"composed_pose_2x2_url",
+				"composedPose2x2Url",
+			)
+		}
+	}
 	if rawShots, ok := recipe["shots_plan"].([]any); ok {
 		for _, item := range rawShots {
 			sm, ok2 := item.(map[string]any)
