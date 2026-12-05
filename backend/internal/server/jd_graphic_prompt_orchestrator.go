@@ -536,6 +536,30 @@ func (s *Server) resolveJdSkuMultiviewLocalPath(skuID int64, mvURL string) strin
 	return ""
 }
 
+// findCachedJdSkuMultiviewLocalPath 仅检查本地磁盘缓存中是否已存在多视图文件（绝不触发网络回源）。
+func (s *Server) findCachedJdSkuMultiviewLocalPath(skuID int64, mvURL string) string {
+	if p := s.resolveJdSkuMultiviewLocalPath(skuID, mvURL); p != "" {
+		return p
+	}
+	u := strings.TrimSpace(mvURL)
+	if skuID <= 0 || !isHTTPURL(u) || s == nil || s.store == nil {
+		return ""
+	}
+	baseName := filepath.Base(remoteBaseNameFromURL(u, ""))
+	if baseName == "" || baseName == "." || baseName == ".." {
+		return ""
+	}
+	skuRoot := filepath.Clean(filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(skuID, 10)))
+	full := filepath.Clean(filepath.Join(skuRoot, baseName))
+	if !strings.HasPrefix(full, skuRoot+string(filepath.Separator)) {
+		return ""
+	}
+	if st, err := os.Stat(full); err == nil && !st.IsDir() && st.Size() > 0 {
+		return full
+	}
+	return ""
+}
+
 func (s *Server) loadOrRefreshVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, string) {
 	if s == nil || s.store == nil {
 		return nil, ""
@@ -1497,9 +1521,6 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	if snap != nil {
 		snapUpdatedAt = snap.UpdatedAt
 	}
-	mvLocalPath := s.EnsureJdSkuMultiviewLocal(ctx, sku.ID, mv.URL)
-	composeSubDir := fmt.Sprintf("sku_%d_slot_%d", sku.ID, slotIndex)
-	composeOutDir := filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview", composeSubDir)
 	readyFactsSummary := sanitizeJdSkuNoiseForPrompt(mv.Summary)
 	mvLogoFact := sanitizeJdSkuNoiseForPrompt(mv.LogoFact)
 	hasLogoEvidence := mv.HasVisibleLogo != nil || mvLogoFact != ""
@@ -1507,6 +1528,12 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 		strings.EqualFold(strings.TrimSpace(mv.Status), "ready") &&
 		!isGenericJdMultiviewSummary(mv.Summary, sku.SkuName) &&
 		hasLogoEvidence
+	mvLocalPath := s.findCachedJdSkuMultiviewLocalPath(sku.ID, mv.URL)
+	if mvLocalPath == "" && !(skipStage2WhenMultiviewReady && bypassStage2VLM) {
+		mvLocalPath = s.EnsureJdSkuMultiviewLocal(ctx, sku.ID, mv.URL)
+	}
+	composeSubDir := fmt.Sprintf("sku_%d_slot_%d", sku.ID, slotIndex)
+	composeOutDir := filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview", composeSubDir)
 
 	payload := map[string]any{
 		"sku_id":            sku.SkuID,
@@ -1546,7 +1573,7 @@ func (s *Server) orchestrateJdPostWithSkillOpts(
 	if err != nil {
 		return fallbackResult(err.Error(), promptSkill)
 	}
-	if !(out.Skipped || strings.EqualFold(strings.TrimSpace(out.Status), "SKIPPED")) {
+	if !skipStage2WhenMultiviewReady && !(out.Skipped || strings.EqualFold(strings.TrimSpace(out.Status), "SKIPPED")) {
 		out, snap = s.ensureSelectedAssetsLocalAndRecomposeIfNeeded(ctx, scriptPath, payload, out, snap)
 		if snap != nil {
 			snapUpdatedAt = snap.UpdatedAt
@@ -2260,8 +2287,13 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 	var mvRef string
 	if multiviewReady {
 		mv = *sku.Multiview
-		if raw, _, lErr := s.loadJdCandidateImage(ctx, sku.ID, mv.URL); lErr == nil && len(raw) > 0 {
-			mvRaw = raw
+		hasSummaryFacts := strings.TrimSpace(mv.Summary) != "" && !isGenericJdMultiviewSummary(mv.Summary, sku.SkuName)
+		if s.findCachedJdSkuMultiviewLocalPath(sku.ID, mv.URL) != "" || !hasSummaryFacts {
+			if raw, _, lErr := s.loadJdCandidateImage(ctx, sku.ID, mv.URL); lErr == nil && len(raw) > 0 {
+				mvRaw = raw
+				mvRef = "multiview"
+			}
+		} else {
 			mvRef = "multiview"
 		}
 	} else {

@@ -334,6 +334,9 @@ export function preloadJdSkuImages(
   }
   if (options?.includeFull) {
     for (const raw of rawUrls.slice(0, 4)) {
+      if (/volces\.com/i.test(raw)) {
+        continue;
+      }
       const { thumbSrc, fullSrc } = deriveJdGridImageUrls(raw);
       if (fullSrc && fullSrc !== thumbSrc) {
         preloadJdImageUrl(fullSrc, { priority: 'low' });
@@ -342,7 +345,7 @@ export function preloadJdSkuImages(
   }
 }
 
-/** 判断原始图片地址是否支持后端 s800x800_jfs -> s360x360_jfs 缩略图转换 */
+/** 判断原始图片地址是否支持后端缩略图转换（京东 360buyimg s800x800 或火山 TOS 源站图片） */
 export function supportsJdThumbProxy(rawUrl?: string): boolean {
   const trimmed = (rawUrl || '').trim();
   if (!trimmed) return false;
@@ -355,7 +358,13 @@ export function supportsJdThumbProxy(rawUrl?: string): boolean {
     const host = parsed.hostname.toLowerCase();
     const isJdHost =
       host === '360buyimg.com' || host.endsWith('.360buyimg.com');
-    return isJdHost && parsed.pathname.includes('/s800x800_jfs/');
+    if (isJdHost && parsed.pathname.includes('/s800x800_jfs/')) {
+      return true;
+    }
+    const isVolcTosOrigin =
+      host === 'volces.com' || host.endsWith('.volces.com');
+    const isRasterImg = /\.(?:jpe?g|png|webp)$/i.test(parsed.pathname);
+    return isVolcTosOrigin && isRasterImg;
   } catch {
     return false;
   }

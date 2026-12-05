@@ -620,6 +620,7 @@ type SlimAndSyncJdStorageResult struct {
 	BackupsArchivedAndClean int     `json:"backupsArchivedAndClean"`
 	CloudSyncedAssets       int      `json:"cloudSyncedAssets"`
 	CloudSyncedMultiviews   int      `json:"cloudSyncedMultiviews"`
+	SkuRefsSynced           int      `json:"skuRefsSynced"`
 	CloudSyncedPosts        int      `json:"cloudSyncedPosts"`
 	LRUBytesFreed           int64    `json:"lruBytesFreed"`
 	FreedBytes              int64   `json:"freedBytes"`
@@ -938,6 +939,171 @@ func (s *Server) SlimAndSyncJdStorage(ctx context.Context, opts SlimAndSyncJdSto
 					}(sku, localPath)
 				}
 				mvWg.Wait()
+			}
+		}
+
+		// 3b. 并发补传存量本地参考图 (/api/jd/graphic/sku-files/{id}/...) 至云端对象存储（资产库/商品参考图/<SKU>/）
+		if opts.SyncCloud && res.CloudConfigured {
+			var pendingRefSkus []model.JdSkuPoolItem
+			collectSkuLocalRefURLs := func(sk *model.JdSkuPoolItem) []string {
+				seen := make(map[string]struct{})
+				var out []string
+				add := func(u string) {
+					trimmed := strings.TrimSpace(u)
+					if !strings.HasPrefix(trimmed, "/api/jd/graphic/sku-files/") {
+						return
+					}
+					if _, ok := seen[trimmed]; ok {
+						return
+					}
+					seen[trimmed] = struct{}{}
+					out = append(out, trimmed)
+				}
+				add(sk.CoverURL)
+				for _, u := range sk.MainImages {
+					add(u)
+				}
+				for _, u := range sk.SkuImages {
+					add(u)
+				}
+				for _, u := range sk.DetailImages {
+					add(u)
+				}
+				if sk.ImageFilter != nil {
+					for _, e := range sk.ImageFilter.Entries {
+						add(e.URL)
+					}
+				}
+				return out
+			}
+			for id, sku := range skuByID {
+				sku.ID = id
+				if len(collectSkuLocalRefURLs(&sku)) > 0 {
+					pendingRefSkus = append(pendingRefSkus, sku)
+				}
+			}
+			if opts.DryRun {
+				for i := range pendingRefSkus {
+					res.SkuRefsSynced += len(collectSkuLocalRefURLs(&pendingRefSkus[i]))
+				}
+			} else if len(pendingRefSkus) > 0 {
+				var (
+					refMu  sync.Mutex
+					refWg  sync.WaitGroup
+					refSem = make(chan struct{}, 8)
+				)
+				for _, sku := range pendingRefSkus {
+					refWg.Add(1)
+					refSem <- struct{}{}
+					go func(sk model.JdSkuPoolItem) {
+						defer refWg.Done()
+						defer func() { <-refSem }()
+						localURLs := collectSkuLocalRefURLs(&sk)
+						if len(localURLs) == 0 {
+							return
+						}
+						urlMap := make(map[string]string, len(localURLs))
+						localFiles := make([]string, 0, len(localURLs))
+						for _, origURL := range localURLs {
+							rel := strings.TrimPrefix(origURL, "/api/jd/graphic/sku-files/")
+							if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
+								rel = rel[:qIdx]
+							}
+							parts := strings.SplitN(rel, "/", 2)
+							if len(parts) != 2 {
+								continue
+							}
+							idDir := strings.TrimSpace(parts[0])
+							if idDir == "" {
+								idDir = strconv.FormatInt(sk.ID, 10)
+							}
+							safeName := filepath.Base(parts[1])
+							if safeName == "" || safeName == "." || safeName == ".." {
+								continue
+							}
+							lp := filepath.Join(skuPoolRoot, idDir, safeName)
+							raw, rErr := os.ReadFile(lp)
+							if (rErr != nil || len(raw) == 0) && strings.HasSuffix(strings.ToLower(lp), ".png") {
+								jpgLP := lp[:len(lp)-4] + ".jpg"
+								if jb, jErr := os.ReadFile(jpgLP); jErr == nil && len(jb) > 0 {
+									lp = jpgLP
+									safeName = filepath.Base(jpgLP)
+									raw = jb
+									rErr = nil
+								}
+							}
+							if rErr != nil || len(raw) == 0 {
+								continue
+							}
+							ct := http.DetectContentType(raw)
+							uploadedURL, uErr := s.uploadJdSkuRefToObjectStore(ctx, sk.ID, safeName, ct, raw, origURL)
+							if uErr != nil {
+								refMu.Lock()
+								res.Errors = append(res.Errors, fmt.Sprintf("上传 SKU %s(%d) 参考图 %s 失败: %v", sk.SkuID, sk.ID, safeName, uErr))
+								refMu.Unlock()
+								continue
+							}
+							if isHTTPURL(uploadedURL) {
+								urlMap[origURL] = uploadedURL
+								localFiles = append(localFiles, lp)
+							}
+						}
+						if len(urlMap) == 0 {
+							return
+						}
+						replaceOne := func(raw string) string {
+							trimmed := strings.TrimSpace(raw)
+							if next, ok := urlMap[trimmed]; ok {
+								return next
+							}
+							return raw
+						}
+						replaceSlice := func(in []string) []string {
+							out := make([]string, len(in))
+							for i, v := range in {
+								out[i] = replaceOne(v)
+							}
+							return out
+						}
+						newCover := replaceOne(sk.CoverURL)
+						newMain := replaceSlice(sk.MainImages)
+						newSkuImgs := replaceSlice(sk.SkuImages)
+						newDetail := replaceSlice(sk.DetailImages)
+						var newFilter *model.JdSkuImageFilter
+						if sk.ImageFilter != nil {
+							cp := *sk.ImageFilter
+							if len(sk.ImageFilter.Entries) > 0 {
+								cp.Entries = make([]model.JdFilteredImageEntry, len(sk.ImageFilter.Entries))
+								for i, ent := range sk.ImageFilter.Entries {
+									ent.URL = replaceOne(ent.URL)
+									cp.Entries[i] = ent
+								}
+							}
+							newFilter = &cp
+						}
+						if dbErr := s.store.UpdateJdSkuImageURLs(sk.ID, newCover, newMain, newSkuImgs, newDetail, newFilter); dbErr != nil {
+							refMu.Lock()
+							res.Errors = append(res.Errors, fmt.Sprintf("写回 SKU %d 云端参考图 URL 失败: %v", sk.ID, dbErr))
+							refMu.Unlock()
+							return
+						}
+						if opts.EnforceQuota {
+							for _, lp := range localFiles {
+								if info, sErr := os.Stat(lp); sErr == nil && !info.IsDir() {
+									if os.Remove(lp) == nil {
+										refMu.Lock()
+										res.FreedBytes += info.Size()
+										refMu.Unlock()
+									}
+								}
+							}
+						}
+						refMu.Lock()
+						res.SkuRefsSynced += len(urlMap)
+						refMu.Unlock()
+					}(sku)
+				}
+				refWg.Wait()
 			}
 		}
 	}

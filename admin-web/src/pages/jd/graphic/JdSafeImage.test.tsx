@@ -55,14 +55,20 @@ describe('buildJdImageUrl 缩略图与鉴权扩展', () => {
     expect(buildJdImageUrl('')).toBe('');
   });
 
-  it('自有对象存储/CDN 域名（TOS / OSS / 七牛 / 自定义加速域名）直连返回原 URL，不经过 proxy-image', () => {
+  it('火山 TOS 源站经 /api/jd/proxy-image 走 WebP 加速通道，第三方 CDN 与自定义加速域名直连返回原 URL', () => {
     const tosUrl =
       'https://my-bucket.tos-cn-beijing.volces.com/jd-graphic/visual-assets/env_sheet/v1.jpg';
+    const cdnUrl =
+      'https://cdn-tos.volccdn.com/jd-graphic/visual-assets/env_sheet/v1.jpg';
     const ossUrl =
       'https://my-bucket.oss-cn-beijing.aliyuncs.com/jd-graphic/multiview/1/mv.jpg';
     const qiniuUrl =
       'https://cdn-demo.qiniucdn.com/jd-graphic/visual-assets/pose_single/p1.png';
-    expect(buildJdImageUrl(tosUrl, { thumb: true })).toBe(tosUrl);
+    expect(buildJdImageUrl(tosUrl, { thumb: true })).toBe(
+      `/api/jd/proxy-image?url=${encodeURIComponent(tosUrl)}&thumb=1`,
+    );
+    expect(supportsJdThumbProxy(tosUrl)).toBe(true);
+    expect(buildJdImageUrl(cdnUrl, { thumb: true })).toBe(cdnUrl);
     expect(buildJdImageUrl(ossUrl)).toBe(ossUrl);
     expect(buildJdImageUrl(qiniuUrl)).toBe(qiniuUrl);
 

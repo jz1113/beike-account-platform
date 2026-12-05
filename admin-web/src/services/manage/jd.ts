@@ -66,7 +66,6 @@ export interface BuildJdImageUrlOptions {
 }
 
 const DIRECT_CLOUD_STORAGE_SUFFIXES = [
-  '.volces.com',
   '.volccdn.com',
   '.aliyuncs.com',
   '.qiniucdn.com',

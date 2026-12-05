@@ -25,7 +25,6 @@ import {
   Drawer,
   Empty,
   Flex,
-  Image,
   Input,
   Modal,
   Pagination,
@@ -48,18 +47,13 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
+import { jdApi } from '@/services/manage/jd';
 import type {
   JdVisualAssetItem,
   JdVisualAssetStats,
 } from '@/services/manage/types';
 import { JdPersonaMultiviewModal } from './JdPersonaMultiviewModal';
-import {
-  buildJdThumbImageUrl,
-  JD_IMAGE_FALLBACK_DATA_URI,
-  JdGridPreviewImage,
-  JdImagePreviewGroup,
-} from './JdSafeImage';
+import { JdGridPreviewImage, JdImagePreviewGroup } from './JdSafeImage';
 import {
   CAMERA_RULE_SUBKIND_OPTIONS,
   COLOR_BUCKET_LABEL_MAP,
@@ -1389,21 +1383,15 @@ export const JdVisualAssetLibraryView: React.FC<
             overflow: 'hidden',
             background: '#ffffff',
             border: `1px solid ${token.colorBorderSecondary}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
           }}
         >
-          <Image
-            src={buildJdThumbImageUrl(versionedFileUrl)}
-            preview={{ src: buildJdImageUrl(versionedFileUrl) }}
-            fallback={JD_IMAGE_FALLBACK_DATA_URI}
+          <JdGridPreviewImage
+            rawUrl={versionedFileUrl}
             alt={title}
             width="100%"
             height={184}
             style={{
               objectFit: 'contain',
-              display: 'block',
               background: '#ffffff',
             }}
           />

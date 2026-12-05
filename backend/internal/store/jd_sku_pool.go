@@ -997,6 +997,31 @@ func (s *Store) UpdateJdSkuImageFilter(id int64, filter *model.JdSkuImageFilter,
 	return err
 }
 
+// UpdateJdSkuImageURLs 批量更新 SKU 主图/SKU图/详图与筛图状态（用于本地参考图同步上云后写回 CDN/TOS URL）。
+func (s *Store) UpdateJdSkuImageURLs(id int64, coverURL string, mainImages, skuImages, detailImages []string, filter *model.JdSkuImageFilter) error {
+	now := time.Now().UnixMilli()
+	normMain := NormalizeJdImageList(mainImages, NormalizeJdImage800)
+	normSku := NormalizeJdImageList(skuImages, NormalizeJdImage800)
+	normDetail := NormalizeJdImageList(detailImages, NormalizeJdDetailImage)
+	normCover := NormalizeJdImage800(coverURL)
+	if normCover == "" && len(normMain) > 0 {
+		normCover = normMain[0]
+	}
+	_, err := s.db.Exec(
+		`UPDATE jd_sku_pool
+		 SET cover_url = ?, main_images_json = ?, sku_images_json = ?, detail_images_json = ?, image_filter_json = ?, updated_at = ?
+		 WHERE id = ?`,
+		normCover,
+		marshalOrDefault(normMain, "[]"),
+		marshalOrDefault(normSku, "[]"),
+		marshalOrDefault(normDetail, "[]"),
+		marshalImageFilter(filter),
+		now,
+		id,
+	)
+	return err
+}
+
 // UpdateJdSkuMultiview 持久化更新 SKU 16:9 多视图档案板状态与元信息。
 func (s *Store) UpdateJdSkuMultiview(id int64, mv *model.JdSkuMultiview) error {
 	now := time.Now().UnixMilli()

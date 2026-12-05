@@ -1703,6 +1703,46 @@ func buildJdThumbURL(parsed *url.URL) (string, bool) {
 	return thumbParsed.String(), true
 }
 
+func isVolcTosHost(host string) bool {
+	h := strings.ToLower(strings.TrimSpace(host))
+	return h == "volces.com" ||
+		strings.HasSuffix(h, ".volces.com") ||
+		h == "volccdn.com" ||
+		strings.HasSuffix(h, ".volccdn.com")
+}
+
+func isProcessableRasterImagePath(p string) bool {
+	lower := strings.ToLower(strings.TrimSpace(p))
+	return strings.HasSuffix(lower, ".jpg") ||
+		strings.HasSuffix(lower, ".jpeg") ||
+		strings.HasSuffix(lower, ".png") ||
+		strings.HasSuffix(lower, ".webp")
+}
+
+// buildVolcTosProcessURL 为火山 TOS 对象地址构造实时 WebP 缩放处理参数：
+// preferThumb=true 返回 640px 轻量卡片缩略图；preferThumb=false 返回 1920px 高清预览 WebP（严格控制在 4MB 单图缓存上限内）。
+func buildVolcTosProcessURL(parsed *url.URL, preferThumb bool) (string, bool) {
+	if parsed == nil || !isVolcTosHost(parsed.Hostname()) {
+		return "", false
+	}
+	if !isProcessableRasterImagePath(parsed.Path) {
+		return "", false
+	}
+	q := parsed.Query()
+	if q.Has("x-tos-process") {
+		return "", false
+	}
+	proc := *parsed
+	q.Del("v")
+	if preferThumb {
+		q.Set("x-tos-process", "image/resize,w_640/quality,q_80/format,webp")
+	} else {
+		q.Set("x-tos-process", "image/resize,w_1920/quality,q_88/format,webp")
+	}
+	proc.RawQuery = q.Encode()
+	return proc.String(), true
+}
+
 func jdProxyCacheKey(rawURL string, preferThumb bool) string {
 	thumbFlag := "0"
 	if preferThumb {
@@ -1718,6 +1758,18 @@ func fetchRemoteJdImageWithRetry(ctx context.Context, parsed *url.URL, rawURL st
 	if preferThumb {
 		if thumbURL, ok := buildJdThumbURL(parsed); ok {
 			b, mime, sc, _, _ := doFetchRemoteJdImageOnce(ctx, host, thumbURL)
+			if sc == http.StatusOK && len(b) > 0 {
+				return b, mime, http.StatusOK, ""
+			}
+			if ctx.Err() != nil {
+				return nil, "", http.StatusGatewayTimeout, "拉取商品图片超时"
+			}
+		}
+	}
+	// 火山 TOS 源站按场景优先请求原生 WebP 缩放（卡片 640px / 预览 1920px），失败时无缝回退原始 rawURL
+	if isVolcTosHost(host) {
+		if tosURL, ok := buildVolcTosProcessURL(parsed, preferThumb); ok {
+			b, mime, sc, _, _ := doFetchRemoteJdImageOnce(ctx, host, tosURL)
 			if sc == http.StatusOK && len(b) > 0 {
 				return b, mime, http.StatusOK, ""
 			}
@@ -1899,18 +1951,43 @@ func (s *Server) StartJdImagePrewarmer(ctx context.Context) {
 
 		go func() {
 			items, err := s.store.ListJdSkuPoolScoped(0, "", "", "", "", "", "", "", "", 0)
-			if err != nil {
-				return
+			if err == nil {
+				for i := range items {
+					if ctx.Err() != nil {
+						return
+					}
+					it := &items[i]
+					if it.CollectStatus != "success" && it.CollectStatus != "manual" {
+						continue
+					}
+					s.enqueueJdSkuPrewarm(it, false, false)
+				}
 			}
-			for i := range items {
-				if ctx.Err() != nil {
-					return
+			if posts, pErr := s.store.ListJdContentsScoped("graphic", "", "", "", "", 0, 0); pErr == nil {
+				for i := range posts {
+					if ctx.Err() != nil {
+						return
+					}
+					p := &posts[i]
+					if isHTTPURL(p.CoverURL) {
+						s.enqueueJdProxyPrewarm(p.CoverURL, true, false)
+					}
+					for _, mf := range p.MediaFiles {
+						if isHTTPURL(mf.URL) {
+							s.enqueueJdProxyPrewarm(mf.URL, true, false)
+						}
+					}
 				}
-				it := &items[i]
-				if it.CollectStatus != "success" && it.CollectStatus != "manual" {
-					continue
+			}
+			if assets, _, aErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{}); aErr == nil {
+				for i := range assets {
+					if ctx.Err() != nil {
+						return
+					}
+					if isHTTPURL(assets[i].FileURL) {
+						s.enqueueJdProxyPrewarm(assets[i].FileURL, true, false)
+					}
 				}
-				s.enqueueJdSkuPrewarm(it, false, false)
 			}
 		}()
 	})
@@ -1965,6 +2042,9 @@ func extractJdSkuPrewarmURLs(item *model.JdSkuPoolItem) []string {
 				push(u)
 			}
 		}
+		if item.Multiview != nil && isHTTPURL(item.Multiview.URL) {
+			push(item.Multiview.URL)
+		}
 		return out
 	}
 
@@ -1974,6 +2054,9 @@ func extractJdSkuPrewarmURLs(item *model.JdSkuPoolItem) []string {
 	}
 	for _, u := range item.MainImages {
 		push(u)
+	}
+	if item.Multiview != nil && isHTTPURL(item.Multiview.URL) {
+		push(item.Multiview.URL)
 	}
 	return out
 }
@@ -2504,6 +2587,9 @@ func (s *Server) uploadJdSkuRefImagesByBiz(w http.ResponseWriter, r *http.Reques
 				writeErr(w, http.StatusBadGateway, upErr.Error())
 				return
 			}
+			if isHTTPURL(uploadedURL) && strings.TrimSpace(os.Getenv("STORAGE_FALLBACK_LOCAL")) != "1" {
+				_ = os.Remove(filepath.Join(skuDir, mf.StoredName))
+			}
 			imgURL = uploadedURL
 		}
 		mainImgs = append(mainImgs, imgURL)
@@ -2597,9 +2683,13 @@ func (s *Server) handleServeJdSkuRefImage(w http.ResponseWriter, r *http.Request
 				return
 			}
 		}
-		// 若本地多视图已被 LRU 淘汰且库内记录了云端 URL，302 重定向到对象存储/CDN
+		// 若本地多视图或参考图已被 LRU/瘦身清理且库内记录了云端 URL，302 重定向到对象存储/CDN
 		if strings.HasPrefix(safeName, "multiview_") && item.Multiview != nil && isHTTPURL(item.Multiview.URL) {
 			http.Redirect(w, r, item.Multiview.URL, http.StatusFound)
+			return
+		}
+		if redirectURL := findJdSkuCloudRedirectURL(item, safeName); redirectURL != "" {
+			http.Redirect(w, r, redirectURL, http.StatusFound)
 			return
 		}
 		writeErr(w, http.StatusNotFound, "参考图文件不存在")
@@ -2608,4 +2698,40 @@ func (s *Server) handleServeJdSkuRefImage(w http.ResponseWriter, r *http.Request
 	s.touchJdLocalAssetCache(fullPath)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, fullPath)
+}
+
+func findJdSkuCloudRedirectURL(item *model.JdSkuPoolItem, safeName string) string {
+	if item == nil || safeName == "" {
+		return ""
+	}
+	matchURL := func(raw string) string {
+		u := strings.TrimSpace(raw)
+		if !isHTTPURL(u) {
+			return ""
+		}
+		if parsed, err := url.Parse(u); err == nil {
+			if parsed.Path == safeName || strings.HasSuffix(parsed.Path, "/"+safeName) {
+				return u
+			}
+		}
+		return ""
+	}
+	if hit := matchURL(item.CoverURL); hit != "" {
+		return hit
+	}
+	for _, list := range [][]string{item.SkuImages, item.MainImages, item.DetailImages} {
+		for _, raw := range list {
+			if hit := matchURL(raw); hit != "" {
+				return hit
+			}
+		}
+	}
+	if item.ImageFilter != nil {
+		for _, entry := range item.ImageFilter.Entries {
+			if hit := matchURL(entry.URL); hit != "" {
+				return hit
+			}
+		}
+	}
+	return ""
 }

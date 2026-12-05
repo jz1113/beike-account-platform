@@ -35,6 +35,8 @@ import { JdPersonaMultiviewModal } from './JdPersonaMultiviewModal';
 import {
   buildJdThumbImageUrl,
   JD_IMAGE_FALLBACK_DATA_URI,
+  JdGridPreviewImage,
+  JdImagePreviewGroup,
 } from './JdSafeImage';
 import {
   cleanSceneDisplayTitle,
@@ -454,25 +456,28 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
     [shotsPlan],
   );
 
-  const cameraPlanPreviewUrls = useMemo(
+  const effectivePoseViewMode: 'viewfinder' | 'recomposed' | 'zoomed_env' =
+    !hasPhotographerAssets && poseViewMode === 'viewfinder'
+      ? 'recomposed'
+      : poseViewMode;
+
+  const cameraPlanRawUrls = useMemo(
     () =>
       shotsPlan
         .slice(0, 4)
         .map((s) => {
           const targetUrl =
-            poseViewMode === 'viewfinder'
+            effectivePoseViewMode === 'viewfinder'
               ? s.viewfinderUrl || s.recomposedPoseUrl || s.poseUrl
-              : poseViewMode === 'recomposed'
+              : effectivePoseViewMode === 'recomposed'
                 ? s.recomposedPoseUrl || s.poseUrl
                 : s.zoomedEnvUrl || s.envUrl;
           return targetUrl
-            ? buildJdImageUrl(
-                appendVisualAssetVersion(targetUrl, recipeAssetVersion),
-              )
+            ? appendVisualAssetVersion(targetUrl, recipeAssetVersion)
             : '';
         })
         .filter(Boolean),
-    [shotsPlan, recipeAssetVersion, poseViewMode],
+    [shotsPlan, recipeAssetVersion, effectivePoseViewMode],
   );
 
   return (
@@ -841,23 +846,30 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                   rawScenePreviewUrls.length > 0) && (
                   <Segmented
                     size="small"
-                    value={poseViewMode}
+                    value={effectivePoseViewMode}
                     onChange={(v) =>
                       setPoseViewMode(
                         v as 'viewfinder' | 'recomposed' | 'zoomed_env',
                       )
                     }
-                    options={[
-                      { label: '相机取景', value: 'viewfinder' },
-                      { label: '动作线稿', value: 'recomposed' },
-                      { label: '场景空镜', value: 'zoomed_env' },
-                    ]}
+                    options={
+                      hasPhotographerAssets
+                        ? [
+                            { label: '相机取景', value: 'viewfinder' },
+                            { label: '动作线稿', value: 'recomposed' },
+                            { label: '场景空镜', value: 'zoomed_env' },
+                          ]
+                        : [
+                            { label: '动作线稿', value: 'recomposed' },
+                            { label: '场景空镜', value: 'zoomed_env' },
+                          ]
+                    }
                   />
                 )}
               </Flex>
 
               {shotsPlan.length > 0 ? (
-                <Image.PreviewGroup items={cameraPlanPreviewUrls}>
+                <JdImagePreviewGroup rawUrls={cameraPlanRawUrls}>
                   <div
                     style={{
                       display: 'grid',
@@ -867,11 +879,11 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                   >
                     {shotsPlan.slice(0, 4).map((shot) => {
                       const rawCardPlanUrl =
-                        poseViewMode === 'viewfinder'
+                        effectivePoseViewMode === 'viewfinder'
                           ? shot.viewfinderUrl ||
                             shot.recomposedPoseUrl ||
                             shot.poseUrl
-                          : poseViewMode === 'recomposed'
+                          : effectivePoseViewMode === 'recomposed'
                             ? shot.recomposedPoseUrl || shot.poseUrl
                             : shot.zoomedEnvUrl || shot.envUrl;
                       return (
@@ -1006,31 +1018,19 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                               }}
                             >
                               {rawCardPlanUrl ? (
-                                <Image
-                                  src={buildJdThumbImageUrl(
-                                    appendVisualAssetVersion(
-                                      rawCardPlanUrl,
-                                      recipeAssetVersion,
-                                    ),
+                                <JdGridPreviewImage
+                                  rawUrl={appendVisualAssetVersion(
+                                    rawCardPlanUrl,
+                                    recipeAssetVersion,
                                   )}
-                                  preview={{
-                                    src: buildJdImageUrl(
-                                      appendVisualAssetVersion(
-                                        rawCardPlanUrl,
-                                        recipeAssetVersion,
-                                      ),
-                                    ),
-                                  }}
-                                  fallback={JD_IMAGE_FALLBACK_DATA_URI}
                                   alt={`相机构图-${shot.shotIndex}-${shot.shotLabel}`}
                                   width="100%"
                                   height="100%"
                                   style={{
                                     objectFit:
-                                      poseViewMode === 'recomposed'
+                                      effectivePoseViewMode === 'recomposed'
                                         ? 'contain'
                                         : 'cover',
-                                    display: 'block',
                                     background: '#ffffff',
                                   }}
                                 />
@@ -1079,7 +1079,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                       );
                     })}
                   </div>
-                </Image.PreviewGroup>
+                </JdImagePreviewGroup>
               ) : null}
             </div>
 

@@ -8,6 +8,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -951,7 +952,258 @@ func (s *Server) handleGetJdGraphicContentRecipe(w http.ResponseWriter, r *http.
 	if recipe == nil {
 		recipe = map[string]any{}
 	}
+	s.hydrateAndSanitizeJdRecipeMeta(id, recipe)
 	writeOK(w, recipe)
+}
+
+func (s *Server) resolveJdLocalPathFromServeURL(contentID int64, rawURL string) string {
+	u := strings.TrimSpace(rawURL)
+	if u == "" || s == nil || s.store == nil {
+		return ""
+	}
+	if strings.HasPrefix(u, "//") {
+		u = "https:" + u
+	}
+	pathPart := u
+	if strings.HasPrefix(strings.ToLower(u), "http://") || strings.HasPrefix(strings.ToLower(u), "https://") {
+		parsed, err := url.Parse(u)
+		if err != nil {
+			return ""
+		}
+		pathPart = parsed.Path
+	} else if qIdx := strings.IndexByte(pathPart, '?'); qIdx >= 0 {
+		pathPart = pathPart[:qIdx]
+	}
+
+	for _, prefix := range []string{
+		fmt.Sprintf("/api/jd/files/%d/", contentID),
+		fmt.Sprintf("/api/jd/media/%d/", contentID),
+	} {
+		if strings.HasPrefix(pathPart, prefix) {
+			rel := strings.TrimPrefix(pathPart, prefix)
+			if unesc, err := url.PathUnescape(rel); err == nil {
+				rel = unesc
+			}
+			cleanRel := filepath.Clean(filepath.FromSlash(strings.Trim(rel, "/")))
+			if cleanRel == "." || cleanRel == "" || strings.HasPrefix(cleanRel, "..") {
+				return ""
+			}
+			root := filepath.Clean(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(contentID, 10)))
+			full := filepath.Clean(filepath.Join(root, cleanRel))
+			if strings.HasPrefix(full, root+string(filepath.Separator)) {
+				return full
+			}
+			return ""
+		}
+	}
+	const vaPrefix = "/api/jd/graphic/visual-assets/files/"
+	if strings.HasPrefix(pathPart, vaPrefix) {
+		rel := strings.TrimPrefix(pathPart, vaPrefix)
+		if unesc, err := url.PathUnescape(rel); err == nil {
+			rel = unesc
+		}
+		cleanRel := filepath.Clean(filepath.FromSlash(strings.Trim(rel, "/")))
+		if cleanRel == "." || cleanRel == "" || strings.HasPrefix(cleanRel, "..") {
+			return ""
+		}
+		root := filepath.Clean(s.store.JdVisualAssetsDir())
+		full := filepath.Clean(filepath.Join(root, cleanRel))
+		if strings.HasPrefix(full, root+string(filepath.Separator)) {
+			return full
+		}
+	}
+	return ""
+}
+
+func jdLocalFileExists(localPath string) bool {
+	if localPath == "" {
+		return false
+	}
+	st, err := os.Stat(localPath)
+	return err == nil && !st.IsDir() && st.Size() > 0
+}
+
+func isJdComposedPreviewURL(rawURL string) bool {
+	u := strings.TrimSpace(rawURL)
+	return strings.Contains(u, "/composed/") || strings.Contains(u, "/visual-assets/files/composed_preview/")
+}
+
+func (s *Server) sanitizeComposedRecipeURLMap(contentID int64, m map[string]any, keys ...string) {
+	for _, k := range keys {
+		raw, ok := m[k].(string)
+		if !ok {
+			continue
+		}
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" || isHTTPURL(trimmed) || !isJdComposedPreviewURL(trimmed) {
+			continue
+		}
+		localPath := s.resolveJdLocalPathFromServeURL(contentID, trimmed)
+		if !jdLocalFileExists(localPath) {
+			m[k] = ""
+		}
+	}
+}
+
+func (s *Server) resolveVisualAssetCloudURL(kindPrefix, uid, rawURL string) string {
+	trimmed := strings.TrimSpace(rawURL)
+	if isHTTPURL(trimmed) {
+		return trimmed
+	}
+	if strings.TrimSpace(uid) != "" {
+		if asset := s.lookupVisualAssetByAnyUID(kindPrefix, uid); asset != nil && isHTTPURL(asset.FileURL) {
+			return strings.TrimSpace(asset.FileURL)
+		}
+	}
+	if strings.HasPrefix(trimmed, "/api/jd/graphic/visual-assets/files/") {
+		if lp := s.resolveJdLocalPathFromServeURL(0, trimmed); lp != "" {
+			if asset, err := s.store.GetJdVisualAssetByLocalPath(lp); err == nil && asset != nil && isHTTPURL(asset.FileURL) {
+				return strings.TrimSpace(asset.FileURL)
+			}
+		}
+	}
+	return trimmed
+}
+
+func (s *Server) upgradeVisualAssetMapFileURL(m map[string]any, kindPrefix string) {
+	if m == nil {
+		return
+	}
+	uid := firstNonEmptyRecipeStr(m["asset_uid"], m["assetUid"], m["id"])
+	curURL := firstNonEmptyRecipeStr(m["fileUrl"], m["file_url"], m["url"])
+	resolved := s.resolveVisualAssetCloudURL(kindPrefix, uid, curURL)
+	if resolved != "" && resolved != curURL {
+		if _, hasCamel := m["fileUrl"]; hasCamel || curURL == "" {
+			m["fileUrl"] = resolved
+		}
+		if _, hasSnake := m["file_url"]; hasSnake {
+			m["file_url"] = resolved
+		}
+		if _, hasPlain := m["url"]; hasPlain {
+			m["url"] = resolved
+		}
+	}
+}
+
+func firstNonEmptyRecipeStr(vals ...any) string {
+	for _, v := range vals {
+		if sv, ok := v.(string); ok {
+			if t := strings.TrimSpace(sv); t != "" {
+				return t
+			}
+		}
+	}
+	return ""
+}
+
+// hydrateAndSanitizeJdRecipeMeta 在返回已落盘配方前，清理服务端已淘汰的 composed/ 中间图 404 链接，并将参考图路径刷新为云端 URL。
+func (s *Server) hydrateAndSanitizeJdRecipeMeta(contentID int64, recipe map[string]any) {
+	if s == nil || s.store == nil || len(recipe) == 0 {
+		return
+	}
+	s.sanitizeComposedRecipeURLMap(
+		contentID,
+		recipe,
+		"master_grid_url",
+		"masterGridUrl",
+		"four_grid_url",
+		"fourGridUrl",
+		"composed_pose_2x2_url",
+		"composedPose2x2Url",
+	)
+	if rawShots, ok := recipe["shots_plan"].([]any); ok {
+		for _, item := range rawShots {
+			sm, ok2 := item.(map[string]any)
+			if !ok2 {
+				continue
+			}
+			s.sanitizeComposedRecipeURLMap(
+				contentID,
+				sm,
+				"viewfinder_url",
+				"viewfinderUrl",
+				"recomposed_pose_url",
+				"recomposedPoseUrl",
+				"zoomed_env_url",
+				"zoomedEnvUrl",
+			)
+			poseUID := firstNonEmptyRecipeStr(sm["pose_uid"], sm["poseUid"])
+			poseURL := firstNonEmptyRecipeStr(sm["pose_url"], sm["poseUrl"])
+			if resolvedPose := s.resolveVisualAssetCloudURL("pose", poseUID, poseURL); resolvedPose != "" && resolvedPose != poseURL {
+				sm["pose_url"] = resolvedPose
+				if _, hasCamel := sm["poseUrl"]; hasCamel {
+					sm["poseUrl"] = resolvedPose
+				}
+			}
+			envUID := firstNonEmptyRecipeStr(sm["env_uid"], sm["envUid"])
+			envURL := firstNonEmptyRecipeStr(sm["env_url"], sm["envUrl"])
+			if resolvedEnv := s.resolveVisualAssetCloudURL("env", envUID, envURL); resolvedEnv != "" && resolvedEnv != envURL {
+				sm["env_url"] = resolvedEnv
+				if _, hasCamel := sm["envUrl"]; hasCamel {
+					sm["envUrl"] = resolvedEnv
+				}
+			}
+		}
+	}
+	if sel, ok := recipe["selected_assets"].(map[string]any); ok {
+		if es, ok2 := sel["env_sheet"].(map[string]any); ok2 {
+			s.upgradeVisualAssetMapFileURL(es, "env")
+		}
+		for _, listKey := range []string{"env_sheets", "env_group_views"} {
+			if arr, ok2 := sel[listKey].([]any); ok2 {
+				for _, el := range arr {
+					if em, ok3 := el.(map[string]any); ok3 {
+						s.upgradeVisualAssetMapFileURL(em, "env")
+					}
+				}
+			}
+		}
+		if arr, ok2 := sel["poses"].([]any); ok2 {
+			for _, el := range arr {
+				if pm, ok3 := el.(map[string]any); ok3 {
+					s.upgradeVisualAssetMapFileURL(pm, "pose")
+				}
+			}
+		}
+		if pc, ok2 := sel["persona_card"].(map[string]any); ok2 {
+			s.upgradeVisualAssetMapFileURL(pc, "persona")
+		}
+		if cc, ok2 := sel["color_card"].(map[string]any); ok2 {
+			s.upgradeVisualAssetMapFileURL(cc, "color")
+		}
+		envUID := firstNonEmptyRecipeStr(sel["env_uid"])
+		if envUID == "" {
+			if es, ok2 := sel["env_sheet"].(map[string]any); ok2 {
+				envUID = firstNonEmptyRecipeStr(es["asset_uid"], es["assetUid"])
+			}
+		}
+		envURL := firstNonEmptyRecipeStr(sel["env_url"])
+		if resolvedEnv := s.resolveVisualAssetCloudURL("env", envUID, envURL); resolvedEnv != "" && resolvedEnv != envURL {
+			sel["env_url"] = resolvedEnv
+		}
+		var poseUIDs []string
+		if rawUIDs, ok2 := sel["pose_uids"].([]any); ok2 {
+			for _, v := range rawUIDs {
+				if sv, ok3 := v.(string); ok3 {
+					poseUIDs = append(poseUIDs, strings.TrimSpace(sv))
+				} else {
+					poseUIDs = append(poseUIDs, "")
+				}
+			}
+		}
+		if rawURLs, ok2 := sel["pose_urls"].([]any); ok2 {
+			for idx, v := range rawURLs {
+				sv, _ := v.(string)
+				uid := ""
+				if idx < len(poseUIDs) {
+					uid = poseUIDs[idx]
+				}
+				if resolved := s.resolveVisualAssetCloudURL("pose", uid, sv); resolved != "" && resolved != sv {
+					rawURLs[idx] = resolved
+				}
+			}
+		}
+	}
 }
 
 func jdImportTemplateKind(bizType string) (string, string) {
