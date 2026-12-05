@@ -3,6 +3,7 @@ package server
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -16,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
@@ -52,6 +54,14 @@ func inferVisualAssetProductMode(rawMode, catL3, promptText string) string {
 	return "wearable"
 }
 
+func isWearableCategoryName(catL3 string) bool {
+	c := strings.TrimSpace(catL3)
+	if c == "" {
+		return false
+	}
+	return inferVisualAssetProductMode("", c, "") == "wearable"
+}
+
 func inferBackPoseFromFields(explicit *bool, cameraAngle, headDirection, actionPrompt string) bool {
 	if explicit != nil {
 		return *explicit
@@ -84,6 +94,11 @@ func (s *Server) handleListJdVisualAssets(w http.ResponseWriter, r *http.Request
 		HasBackPose: parseOptionalVisualBoolQuery(q, "hasBackPose", "has_back_pose"),
 		ProductMode: strings.TrimSpace(q.Get("productMode")),
 		Enabled:     parseOptionalVisualBoolQuery(q, "enabled"),
+		PosePool:    firstVisualQueryParam(q, "posePool", "pose_pool"),
+		SceneUsage:  firstVisualQueryParam(q, "sceneUsage", "scene_usage"),
+		SpaceEnv:    firstVisualQueryParam(q, "spaceEnv", "space_env"),
+		SeasonTag:   firstVisualQueryParam(q, "seasonTag", "season_tag"),
+		AssetStatus: firstVisualQueryParam(q, "assetStatus", "asset_status"),
 		Keyword:     strings.TrimSpace(q.Get("keyword")),
 	})
 	if err != nil {
@@ -308,6 +323,11 @@ func (s *Server) handleDeleteJdVisualAsset(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "视觉资产不存在")
 		return
 	}
+	if objKey := extractObjectKeyFromMetaJSON(deletedItem.MetaJSON); objKey != "" {
+		if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(objKey, deletedItem.FileURL); cErr == nil && cnt == 0 {
+			go s.deleteJdObjectBestEffort(context.Background(), objKey)
+		}
+	}
 	if shouldRemoveFile && strings.TrimSpace(deletedItem.FilePath) != "" {
 		baseRoot := filepath.Clean(s.store.JdVisualAssetsDir())
 		target := filepath.Clean(deletedItem.FilePath)
@@ -377,6 +397,21 @@ func (s *Server) handleDeleteJdVisualSceneGroup(w http.ResponseWriter, r *http.R
 		writeErr(w, http.StatusBadRequest, "无效的空镜组 ID")
 		return
 	}
+	var preDeleteObjKeys []string
+	if envItems, _, lErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{Kind: model.JdVisualAssetKindEnvSheet}); lErr == nil {
+		seenKeys := make(map[string]struct{})
+		for _, it := range envItems {
+			if strings.TrimSpace(it.SceneGroupID) != groupID {
+				continue
+			}
+			if k := extractObjectKeyFromMetaJSON(it.MetaJSON); k != "" {
+				if _, ok := seenKeys[k]; !ok {
+					seenKeys[k] = struct{}{}
+					preDeleteObjKeys = append(preDeleteObjKeys, k)
+				}
+			}
+		}
+	}
 	orphanPaths, deleted, err := s.store.DeleteJdVisualSceneGroup(groupID)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "删除空镜组失败："+err.Error())
@@ -385,6 +420,11 @@ func (s *Server) handleDeleteJdVisualSceneGroup(w http.ResponseWriter, r *http.R
 	if deleted == 0 {
 		writeErr(w, http.StatusNotFound, "空镜组不存在")
 		return
+	}
+	for _, k := range preDeleteObjKeys {
+		if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(k, ""); cErr == nil && cnt == 0 {
+			go s.deleteJdObjectBestEffort(context.Background(), k)
+		}
 	}
 	baseRoot := filepath.Clean(s.store.JdVisualAssetsDir())
 	for _, fp := range orphanPaths {
@@ -415,10 +455,29 @@ func (s *Server) handleDeleteJdVisualSceneGroup(w http.ResponseWriter, r *http.R
 
 // DELETE /api/jd/graphic/visual-assets
 func (s *Server) handlePurgeAllJdVisualAssets(w http.ResponseWriter, r *http.Request) {
+	var allObjKeys []string
+	if allItems, _, lErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{}); lErr == nil {
+		seenKeys := make(map[string]struct{})
+		for _, it := range allItems {
+			if k := extractObjectKeyFromMetaJSON(it.MetaJSON); k != "" {
+				if _, ok := seenKeys[k]; !ok {
+					seenKeys[k] = struct{}{}
+					allObjKeys = append(allObjKeys, k)
+				}
+			}
+		}
+	}
 	purged, err := s.store.PurgeAllJdVisualAssets()
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "清空实拍视觉资产库失败："+err.Error())
 		return
+	}
+	if len(allObjKeys) > 0 {
+		go func(keys []string) {
+			for _, k := range keys {
+				s.deleteJdObjectBestEffort(context.Background(), k)
+			}
+		}(allObjKeys)
 	}
 	stats, _ := s.store.GetJdVisualAssetStats()
 	_, orgID, orgName, actorName, _ := s.actorOrgScope(r)
@@ -470,9 +529,25 @@ func (s *Server) handleServeJdVisualAssetFile(w http.ResponseWriter, r *http.Req
 	}
 	st, err := os.Stat(fullPath)
 	if err != nil || st.IsDir() {
+		// 兼容存量/历史 .png URL 向瘦身 .jpg 文件平滑过渡
+		if strings.HasSuffix(strings.ToLower(fullPath), ".png") {
+			jpgCandidate := fullPath[:len(fullPath)-4] + ".jpg"
+			if jSt, jErr := os.Stat(jpgCandidate); jErr == nil && !jSt.IsDir() {
+				s.touchJdLocalAssetCache(jpgCandidate)
+				w.Header().Set("Cache-Control", "private, no-cache")
+				http.ServeFile(w, r, jpgCandidate)
+				return
+			}
+		}
+		// 若本地副本已被 LRU 淘汰且存在云端地址，返回 302 重定向到对象存储/CDN
+		if asset, aErr := s.store.GetJdVisualAssetByLocalPath(fullPath); aErr == nil && asset != nil && isHTTPURL(asset.FileURL) {
+			http.Redirect(w, r, asset.FileURL, http.StatusFound)
+			return
+		}
 		writeErr(w, http.StatusNotFound, "视觉资产图片不存在")
 		return
 	}
+	s.touchJdLocalAssetCache(fullPath)
 	w.Header().Set("Cache-Control", "private, no-cache")
 	http.ServeFile(w, r, fullPath)
 }
@@ -646,6 +721,65 @@ func resolveAssetSourceImage(root string, byBase map[string]string, candidates .
 		}
 	}
 	return ""
+}
+
+// buildVisualAssetSidecarIDIndex 扫描 pose_singles 或 env_sheets 子目录，
+// 按同目录同名 sidecar .json 的 id / asset_uid / pose_id / 文件干名 映射到对应图片（支持 .png/.jpg/.jpeg/.webp，兼容 v5.0/v5.3 无 file_path 契约）。
+func buildVisualAssetSidecarIDIndex(subDir string) map[string]string {
+	idx := map[string]string{}
+	_ = filepath.WalkDir(subDir, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		name := d.Name()
+		if strings.HasPrefix(name, "._") || !strings.HasSuffix(strings.ToLower(name), ".json") {
+			return nil
+		}
+		if name == "pose_index.json" || name == "env_index.json" {
+			return nil
+		}
+		stemPath := strings.TrimSuffix(path, filepath.Ext(path))
+		var imgPath string
+		for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".PNG", ".JPG", ".JPEG", ".WEBP"} {
+			cand := stemPath + ext
+			if st, statErr := os.Stat(cand); statErr == nil && !st.IsDir() {
+				imgPath = cand
+				break
+			}
+		}
+		if imgPath == "" {
+			return nil
+		}
+		raw, rErr := os.ReadFile(path)
+		if rErr != nil {
+			return nil
+		}
+		var doc struct {
+			ID       string `json:"id"`
+			AssetUID string `json:"asset_uid"`
+			PoseID   string `json:"pose_id"`
+		}
+		if json.Unmarshal(raw, &doc) != nil {
+			return nil
+		}
+		stem := strings.TrimSuffix(name, filepath.Ext(name))
+		for _, tok := range []string{doc.ID, doc.AssetUID, doc.PoseID, stem} {
+			t := strings.TrimSpace(tok)
+			if t == "" {
+				continue
+			}
+			if _, exists := idx[t]; !exists {
+				idx[t] = imgPath
+			}
+			if parts := strings.SplitN(t, ":", 2); len(parts) == 2 && parts[1] != "" {
+				if _, exists := idx[parts[1]]; !exists {
+					idx[parts[1]] = imgPath
+				}
+			}
+		}
+		return nil
+	})
+	return idx
 }
 
 func sanitizeVisualAssetFileName(uid, srcPath string) string {
@@ -834,10 +968,12 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 
 	// 1. 解析 pose_singles
 	type rawPoseMeta struct {
+		ID                 string `json:"id"`
 		PoseID             string `json:"pose_id"`
 		AssetUID           string `json:"asset_uid"`
 		Title              string `json:"title"`
 		Slot               string `json:"slot"`
+		Placement          string `json:"placement"`
 		BodyZone           string `json:"body_zone"`
 		Cate3              string `json:"cate3"`
 		CatL3              string `json:"cat_l3"`
@@ -853,10 +989,15 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		BodyBuild          string `json:"body_build"`
 		ShotScale          string `json:"shot_scale"`
 		CameraAngle        string `json:"camera_angle"`
+		CameraPitch        string `json:"camera_pitch"`
 		HeadDirection      string `json:"head_direction"`
 		HandGesture        string `json:"hand_gesture"`
 		HasProp            bool   `json:"has_prop"`
 		PropGenericDesc    string `json:"prop_generic_desc"`
+		PropTag            string `json:"prop_tag"`
+		PoseFamily         string `json:"pose_family"`
+		GazeMode           string `json:"gaze_mode"`
+		ExpressionVibe     string `json:"expression_vibe"`
 		ExpressionCue      string `json:"expression_cue"`
 		MicroActionCue     string `json:"micro_action_cue"`
 		SceneEnv           string `json:"scene_env"`
@@ -867,6 +1008,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		HasBackPose        *bool  `json:"has_back_pose"`
 		ActionPromptCN     string `json:"action_prompt_cn"`
 	}
+	poseSidecarMap := buildVisualAssetSidecarIDIndex(filepath.Join(packRoot, "pose_singles"))
 	var rawPoses []rawPoseMeta
 	poseIndexPath := filepath.Join(packRoot, "pose_singles", "pose_index.json")
 	if raw, err := os.ReadFile(poseIndexPath); err == nil {
@@ -882,7 +1024,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			}
 			if b, rErr := os.ReadFile(path); rErr == nil {
 				var p rawPoseMeta
-				if json.Unmarshal(b, &p) == nil && (p.PoseID != "" || p.AssetUID != "") {
+				if json.Unmarshal(b, &p) == nil && (p.ID != "" || p.PoseID != "" || p.AssetUID != "") {
 					rawPoses = append(rawPoses, p)
 				}
 			}
@@ -891,6 +1033,9 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 	}
 	for _, p := range rawPoses {
 		uid := strings.TrimSpace(p.AssetUID)
+		if uid == "" {
+			uid = strings.TrimSpace(p.ID)
+		}
 		if uid == "" {
 			uid = strings.TrimSpace(p.PoseID)
 		}
@@ -918,6 +1063,14 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		}
 		srcImg := resolveAssetSourceImage(packRoot, byBase, p.WireframePath, p.ImagePath, p.FilePath, baseGuess, filepath.Join("pose_singles", bareID+".png"))
 		if srcImg == "" {
+			for _, lk := range []string{p.ID, p.AssetUID, p.PoseID, bareID} {
+				if hit := poseSidecarMap[strings.TrimSpace(lk)]; hit != "" {
+					srcImg = hit
+					break
+				}
+			}
+		}
+		if srcImg == "" {
 			skipped++
 			continue
 		}
@@ -934,10 +1087,46 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		if strings.EqualFold(bodyZone, "object") {
 			prodMode = "object"
 		}
+		// 通用新类目入库防呆门禁：拦截伪 MACRO_DETAIL 全身线稿与明显怪异失重动作
+		joinedPoseText := strings.TrimSpace(p.Title) + " " + strings.TrimSpace(p.ActionPromptCN)
+		if strings.EqualFold(strings.TrimSpace(p.ShotScale), "MACRO_DETAIL") && prodMode != "object" {
+			for _, badTok := range []string{"全身", "单腿", "倚栏", "站立", "蹲", "跪"} {
+				if strings.Contains(joinedPoseText, badTok) {
+					skipped++
+					joinedPoseText = "__SKIPPED__"
+					break
+				}
+			}
+			if joinedPoseText == "__SKIPPED__" {
+				continue
+			}
+		}
+		if prodMode == "wearable" {
+			weirdPoseRejected := false
+			for _, badTok := range []string{"悬空", "单腿抬", "抬脚", "手扶脚踝", "举过头顶", "双臂平展", "单膝跪", "跪坐", "马步", "腾空"} {
+				if strings.Contains(joinedPoseText, badTok) {
+					weirdPoseRejected = true
+					break
+				}
+			}
+			if weirdPoseRejected {
+				skipped++
+				continue
+			}
+		}
 		title := strings.TrimSpace(p.Title)
 		ageGroup := strings.TrimSpace(p.AgeGroup)
 		shotScale := strings.TrimSpace(p.ShotScale)
+		placement := strings.ToLower(strings.TrimSpace(p.Placement))
+		camPitch := strings.ToLower(strings.TrimSpace(p.CameraPitch))
+		requiresSeating := p.RequiresSeating || placement == "wear_seat"
+		poseFamily, gazeMode, exprVibe, propTag := inferPoseSeedingSemanticsGo(
+			title, p.ActionPromptCN, shotScale, slot, hasBack, requiresSeating, camPitch,
+			p.HeadDirection, p.HandGesture, p.ExpressionCue, p.HasProp, p.PropGenericDesc,
+			p.PoseFamily, p.GazeMode, p.ExpressionVibe, p.PropTag,
+		)
 		metaMap := map[string]any{
+			"id":                  strings.TrimSpace(p.ID),
 			"pose_id":             p.PoseID,
 			"asset_uid":           uid,
 			"title":               title,
@@ -955,19 +1144,29 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			"camera_angle":        p.CameraAngle,
 			"head_direction":      p.HeadDirection,
 			"hand_gesture":        p.HandGesture,
-			"has_prop":            p.HasProp,
+			"has_prop":            p.HasProp || propTag != "none",
 			"prop_generic_desc":   p.PropGenericDesc,
+			"pose_family":         poseFamily,
+			"gaze_mode":           gazeMode,
+			"expression_vibe":     exprVibe,
+			"prop_tag":            propTag,
 			"expression_cue":      strings.TrimSpace(p.ExpressionCue),
 			"micro_action_cue":    strings.TrimSpace(p.MicroActionCue),
 			"scene_env":           p.SceneEnv,
 			"is_indoor":           p.IsIndoor,
-			"requires_seating":    p.RequiresSeating,
+			"requires_seating":    requiresSeating,
 			"has_baked_bench":     p.HasBakedBench,
 			"scene_tags":          p.SceneTags,
 			"has_back_pose":       hasBack,
 			"action_prompt_cn":    p.ActionPromptCN,
 			"file_path":           dstPath,
 			"file_url":            fileURL,
+		}
+		if placement != "" {
+			metaMap["placement"] = placement
+		}
+		if camPitch != "" {
+			metaMap["camera_pitch"] = camPitch
 		}
 		metaBytes, _ := json.Marshal(metaMap)
 		items = append(items, model.JdVisualAssetItem{
@@ -993,15 +1192,21 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 
 	// 2. 解析 env_sheets
 	type rawEnvMeta struct {
+		ID                 string `json:"id"`
 		AssetUID           string `json:"asset_uid"`
 		Title              string `json:"title"`
 		Slot               string `json:"slot"`
+		GroupID            string `json:"group_id"`
 		SceneGroupID       string `json:"scene_group_id"`
 		ViewIndex          any    `json:"view_index"`
+		TotalViews         any    `json:"total_views"`
 		LightingTag        string `json:"lighting_tag"`
 		EnvVariant         string `json:"env_variant"`
 		IsIndoor           *bool  `json:"is_indoor"`
+		SpaceType          string `json:"space_type"`
+		Placement          string `json:"placement"`
 		HasSeating         *bool  `json:"has_seating"`
+		CameraPitch        string `json:"camera_pitch"`
 		SceneTags          any    `json:"scene_tags"`
 		BodyZone           string `json:"body_zone"`
 		SuitableZones      any    `json:"suitable_zones"`
@@ -1018,6 +1223,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		Palettes           any    `json:"palettes"`
 		EnvPromptCN        string `json:"env_prompt_cn"`
 	}
+	envSidecarMap := buildVisualAssetSidecarIDIndex(filepath.Join(packRoot, "env_sheets"))
 	var rawEnvs []rawEnvMeta
 	envIndexPath := filepath.Join(packRoot, "env_sheets", "env_index.json")
 	if raw, err := os.ReadFile(envIndexPath); err == nil {
@@ -1032,7 +1238,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			}
 			if b, rErr := os.ReadFile(path); rErr == nil {
 				var e rawEnvMeta
-				if json.Unmarshal(b, &e) == nil && (e.PostID != "" || e.Path != "" || e.AssetUID != "") {
+				if json.Unmarshal(b, &e) == nil && (e.ID != "" || e.PostID != "" || e.Path != "" || e.AssetUID != "") {
 					rawEnvs = append(rawEnvs, e)
 				}
 			}
@@ -1041,6 +1247,9 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 	}
 	for _, e := range rawEnvs {
 		uid := strings.TrimSpace(e.AssetUID)
+		if uid == "" {
+			uid = strings.TrimSpace(e.ID)
+		}
 		if uid == "" {
 			uid = strings.TrimSpace(e.PostID)
 		}
@@ -1070,11 +1279,22 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		}
 		srcImg := resolveAssetSourceImage(packRoot, byBase, e.Path, e.ImagePath, e.FilePath, baseGuess)
 		if srcImg == "" {
+			for _, lk := range []string{e.ID, e.AssetUID, bareID} {
+				if hit := envSidecarMap[strings.TrimSpace(lk)]; hit != "" {
+					srcImg = hit
+					break
+				}
+			}
+		}
+		if srcImg == "" {
 			skipped++
 			continue
 		}
 		safeName := sanitizeVisualAssetFileName(uid, srcImg)
 		sceneGroupID := strings.TrimSpace(e.SceneGroupID)
+		if sceneGroupID == "" {
+			sceneGroupID = strings.TrimSpace(e.GroupID)
+		}
 		viewIdx := parseEnvViewIndex(e.ViewIndex, uid)
 		if viewIdx <= 0 {
 			viewIdx = 1
@@ -1082,6 +1302,10 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		if sceneGroupID == "" && strings.HasPrefix(strings.ToUpper(bareID), "ENV-") {
 			if idx := strings.LastIndex(strings.ToUpper(bareID), "_V"); idx > 0 {
 				sceneGroupID = bareID[:idx]
+			} else if strings.Count(bareID, "-") >= 2 {
+				if idx := strings.LastIndex(bareID, "-"); idx > 0 {
+					sceneGroupID = bareID[:idx]
+				}
 			} else {
 				sceneGroupID = bareID
 			}
@@ -1091,12 +1315,27 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		if safeGroupDir != "" {
 			targetDir = filepath.Join(targetDir, safeGroupDir)
 		}
-		dstPath, cErr := copyVisualAssetToManagedDir(targetDir, safeName, srcImg)
-		if cErr != nil {
-			skipped++
-			continue
+		var (
+			dstPath        string
+			envDHash       string
+			envGreenRatio  float64
+			hasEnvStats    bool
+		)
+		if slimPath, _, dh, gr, sErr := stageCompressedPhotoToManagedDir(targetDir, safeName, srcImg, true); sErr == nil {
+			dstPath = slimPath
+			envDHash = dh
+			envGreenRatio = gr
+			hasEnvStats = true
+		} else {
+			copiedPath, cErr := copyVisualAssetToManagedDir(targetDir, safeName, srcImg)
+			if cErr != nil {
+				skipped++
+				continue
+			}
+			dstPath = copiedPath
 		}
-		fileURL := buildVisualAssetGroupFileURL(model.JdVisualAssetKindEnvSheet, safeGroupDir, safeName)
+		stagedBase := filepath.Base(dstPath)
+		fileURL := buildVisualAssetGroupFileURL(model.JdVisualAssetKindEnvSheet, safeGroupDir, stagedBase)
 		prodMode := inferVisualAssetProductMode(e.ProductMode, catL3, e.EnvPromptCN)
 		envSlot := strings.ToUpper(strings.TrimSpace(e.Slot))
 		if envSlot == "" {
@@ -1109,6 +1348,9 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		title := strings.TrimSpace(e.Title)
 		bodyZone := strings.TrimSpace(e.BodyZone)
 		lightingTag := strings.TrimSpace(e.LightingTag)
+		spaceType := strings.ToLower(strings.TrimSpace(e.SpaceType))
+		placement := strings.ToLower(strings.TrimSpace(e.Placement))
+		camPitch := strings.ToLower(strings.TrimSpace(e.CameraPitch))
 		envVariant := strings.ToLower(strings.TrimSpace(e.EnvVariant))
 		if envVariant != "single" && envVariant != "multi_angle" {
 			if viewIdx > 1 || strings.Contains(strings.ToUpper(bareID), "ENV-PACK-") {
@@ -1118,6 +1360,8 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			}
 		}
 		metaMap := map[string]any{
+			"id":                  strings.TrimSpace(e.ID),
+			"group_id":            strings.TrimSpace(e.GroupID),
 			"asset_uid":           uid,
 			"title":               title,
 			"slot":                envSlot,
@@ -1140,6 +1384,25 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			"env_prompt_cn":       e.EnvPromptCN,
 			"file_path":           dstPath,
 			"file_url":            fileURL,
+		}
+		if e.TotalViews != nil {
+			metaMap["total_views"] = e.TotalViews
+		}
+		if spaceType != "" {
+			metaMap["space_type"] = spaceType
+		}
+		if placement != "" {
+			metaMap["placement"] = placement
+		}
+		if camPitch != "" {
+			metaMap["camera_pitch"] = camPitch
+		}
+		if envDHash != "" {
+			metaMap["dhash"] = envDHash
+		}
+		if hasEnvStats {
+			metaMap["green_foliage_ratio"] = envGreenRatio
+			metaMap["has_green_foliage_stat"] = true
 		}
 		metaBytes, _ := json.Marshal(metaMap)
 		items = append(items, model.JdVisualAssetItem{
@@ -1296,23 +1559,40 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 				for k, v := range c {
 					cardCopy[k] = v
 				}
-				srcPersona := resolveAssetSourceImage(
-					packRoot,
-					byBase,
-					jsonStringField(cardCopy, "image_path"),
-					jsonStringField(cardCopy, "file_path"),
-					jsonStringField(cardCopy, "path"),
-					filepath.Join("cards", "personas", cid+".png"),
-					filepath.Join("cards", "personas", "PERSONA-"+cid+".png"),
-					filepath.Join("cards", cid+".png"),
-				)
+				isPromptOnlyDynamic := strings.Contains(strings.ToUpper(uid), "PERSONA-DYN-")
+				if po, ok := cardCopy["prompt_only"].(bool); ok && po {
+					isPromptOnlyDynamic = true
+				}
 				dstPath := ""
 				fileURL := ""
-				if srcPersona != "" {
-					safeName := sanitizeVisualAssetFileName(uid, srcPersona)
-					if staged, cErr := copyVisualAssetToManagedDir(filepath.Join(managedRoot, model.JdVisualAssetKindPersonaCard), safeName, srcPersona); cErr == nil {
-						dstPath = staged
-						fileURL = buildVisualAssetFileURL(model.JdVisualAssetKindPersonaCard, safeName)
+				if isPromptOnlyDynamic {
+					// 动态人设严格保持纯文本骨相锚点（零真人照片输入），清理任何历史遗留 file_path/file_url
+					delete(cardCopy, "file_path")
+					delete(cardCopy, "file_url")
+					delete(cardCopy, "fileUrl")
+					delete(cardCopy, "image_path")
+					cardCopy["prompt_only"] = true
+				} else {
+					srcPersona := resolveAssetSourceImage(
+						packRoot,
+						byBase,
+						jsonStringField(cardCopy, "image_path"),
+						jsonStringField(cardCopy, "file_path"),
+						jsonStringField(cardCopy, "path"),
+						filepath.Join("cards", "personas", cid+".png"),
+						filepath.Join("cards", "personas", "PERSONA-"+cid+".png"),
+						filepath.Join("cards", cid+".png"),
+					)
+					if srcPersona != "" {
+						safeName := sanitizeVisualAssetFileName(uid, srcPersona)
+						personaDir := filepath.Join(managedRoot, model.JdVisualAssetKindPersonaCard)
+						if slimPath, _, _, _, sErr := stageCompressedPhotoToManagedDir(personaDir, safeName, srcPersona, false); sErr == nil {
+							dstPath = slimPath
+							fileURL = buildVisualAssetFileURL(model.JdVisualAssetKindPersonaCard, filepath.Base(slimPath))
+						} else if staged, cErr := copyVisualAssetToManagedDir(personaDir, safeName, srcPersona); cErr == nil {
+							dstPath = staged
+							fileURL = buildVisualAssetFileURL(model.JdVisualAssetKindPersonaCard, safeName)
+						}
 					}
 				}
 				cardCopy["asset_uid"] = uid
@@ -1527,6 +1807,85 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		}
 	}
 
+	// 7. 若开启了平台对象存储，使用 8 并发池确定性上传至云端并回写永久 URL 与 object_key
+	if s != nil && len(items) > 0 {
+		obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
+		if configured && obj.Enabled {
+			var wg sync.WaitGroup
+			sem := make(chan struct{}, 8)
+			for idx := range items {
+				wg.Add(1)
+				sem <- struct{}{}
+				go func(i int) {
+					defer wg.Done()
+					defer func() { <-sem }()
+					it := &items[i]
+					cloudFolder := resolveJdVisualAssetCloudFolder(it.AssetKind)
+					if strings.TrimSpace(it.FilePath) == "" {
+						raw := buildJdVisualAssetRuleJSON(*it)
+						ruleName := resolveJdVisualAssetRuleFilename(*it)
+						finalURL, objKey, uploaded, uErr := s.uploadDeterministicJdObject(
+							context.Background(),
+							cloudFolder,
+							ruleName,
+							"application/json; charset=utf-8",
+							raw,
+							"",
+						)
+						if uErr != nil || !uploaded || finalURL == "" {
+							return
+						}
+						var meta map[string]any
+						if json.Unmarshal([]byte(it.MetaJSON), &meta) != nil || meta == nil {
+							meta = map[string]any{}
+						}
+						meta["rule_url"] = finalURL
+						meta["object_key"] = objKey
+						if updatedMeta, mErr := json.Marshal(meta); mErr == nil {
+							it.MetaJSON = string(updatedMeta)
+						}
+						return
+					}
+					raw, rErr := os.ReadFile(it.FilePath)
+					if rErr != nil || len(raw) == 0 {
+						return
+					}
+					kindRoot := filepath.Clean(filepath.Join(managedRoot, it.AssetKind))
+					rel, relErr := filepath.Rel(kindRoot, filepath.Clean(it.FilePath))
+					if relErr != nil || strings.HasPrefix(rel, "..") {
+						rel = filepath.Base(it.FilePath)
+					}
+					ct := http.DetectContentType(raw)
+					finalURL, objKey, uploaded, uErr := s.uploadDeterministicJdObject(
+						context.Background(),
+						cloudFolder,
+						filepath.ToSlash(rel),
+						ct,
+						raw,
+						it.FileURL,
+					)
+					if uErr != nil || !uploaded || finalURL == "" {
+						return
+					}
+					it.FileURL = finalURL
+					var meta map[string]any
+					if json.Unmarshal([]byte(it.MetaJSON), &meta) == nil && meta != nil {
+						meta["file_url"] = finalURL
+						meta["object_key"] = objKey
+						if rule, ok := meta["rule"].(map[string]any); ok {
+							rule["file_url"] = finalURL
+						}
+						if updatedMeta, mErr := json.Marshal(meta); mErr == nil {
+							it.MetaJSON = string(updatedMeta)
+						}
+					}
+				}(idx)
+			}
+			wg.Wait()
+			s.maybeEnforceJdLocalAssetCacheQuotaAsync()
+		}
+	}
+
 	return items, skipped, nil
 }
 
@@ -1564,6 +1923,87 @@ func joinNonEmptyVisualFields(parts ...string) string {
 		}
 	}
 	return strings.Join(filtered, " · ")
+}
+
+// inferPoseSeedingSemanticsGo 为入库动作线稿提供四维种草语义（pose_family / gaze_mode / expression_vibe / prop_tag）推断与归一化兜底。
+func inferPoseSeedingSemanticsGo(
+	title, actionCN, shotScale, slot string,
+	hasBackPose, requiresSeating bool,
+	cameraPitch, headDir, handGesture, exprCue string,
+	hasProp bool,
+	propGenericDesc, rawFamily, rawGaze, rawExpr, rawPropTag string,
+) (string, string, string, string) {
+	blob := strings.Join([]string{title, actionCN, handGesture, propGenericDesc}, " ")
+
+	poseFamily := strings.TrimSpace(rawFamily)
+	if poseFamily == "" {
+		switch {
+		case strings.ContainsAny(blob, "攀登扶踩护栏栏杆台阶石阶靠倚"):
+			poseFamily = "env_interact"
+		case requiresSeating || strings.ToUpper(strings.TrimSpace(shotScale)) == "SEATED_FULL" || strings.ToUpper(strings.TrimSpace(slot)) == "DYNAMIC_SEATED":
+			poseFamily = "seated_casual"
+		case strings.ContainsAny(blob, "拉链衣领领口袖口整理插兜叉腰"):
+			poseFamily = "garment_adjust"
+		case strings.ContainsAny(blob, "走步迈逛奔跨踢"):
+			poseFamily = "walking_stride"
+		case strings.ToUpper(strings.TrimSpace(shotScale)) == "CHEST_HALF":
+			poseFamily = "upper_detail_interact"
+		case strings.ContainsAny(blob, "仰俯高挑低机"):
+			poseFamily = "dynamic_angle"
+		default:
+			poseFamily = "standing_casual"
+		}
+	}
+
+	gazeMode := strings.TrimSpace(rawGaze)
+	if gazeMode == "" {
+		gazeBlob := strings.Join([]string{title, actionCN, headDir, exprCue}, " ")
+		switch {
+		case hasBackPose || strings.Contains(gazeBlob, "背影") || strings.Contains(gazeBlob, "背对"):
+			gazeMode = "back_turn"
+		case strings.Contains(gazeBlob, "看镜头") || strings.Contains(gazeBlob, "直视镜头") || strings.Contains(gazeBlob, "平视镜头"):
+			gazeMode = "camera_eye_contact"
+		case strings.ContainsAny(gazeBlob, "低头垂眸向下低垂看鞋看包看手"):
+			gazeMode = "look_down_focus"
+		default:
+			gazeMode = "candid_away"
+		}
+	}
+
+	exprVibe := strings.TrimSpace(rawExpr)
+	if exprVibe == "" {
+		switch {
+		case hasBackPose:
+			exprVibe = "背影氛围留白"
+		case strings.ContainsAny(exprCue, "笑嘴角"):
+			exprVibe = "松弛浅笑"
+		case gazeMode == "look_down_focus":
+			exprVibe = "垂眸专注"
+		case cameraPitch == "low_angle_up":
+			exprVibe = "随性抬头轻瞥"
+		default:
+			exprVibe = "日常松弛平淡"
+		}
+	}
+
+	propTag := strings.TrimSpace(rawPropTag)
+	if propTag == "" {
+		if !hasProp && strings.TrimSpace(propGenericDesc) == "" {
+			propTag = "none"
+		} else if strings.ContainsAny(blob, "背包双肩包斜挎包挎包手提包") {
+			propTag = "bag"
+		} else if strings.ContainsAny(blob, "手机拍摄拍照看手机") {
+			propTag = "phone"
+		} else if strings.ContainsAny(blob, "咖啡杯水杯保温杯水壶奶茶") {
+			propTag = "drink"
+		} else if strings.ContainsAny(blob, "登山杖手杖树枝拐杖") {
+			propTag = "trekking_pole"
+		} else {
+			propTag = "none"
+		}
+	}
+
+	return poseFamily, gazeMode, exprVibe, propTag
 }
 
 func jsonStringField(m map[string]any, key string) string {

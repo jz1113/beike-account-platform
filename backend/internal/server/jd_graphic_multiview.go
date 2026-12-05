@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -362,14 +363,24 @@ type jdMultiviewJobState struct {
 }
 
 var (
-	jdMultiviewStatesMu sync.Mutex
-	jdMultiviewStates   = make(map[*Server]*jdMultiviewJobState)
+	jdMultiviewStatesMu    sync.Mutex
+	jdMultiviewStates      = make(map[*Server]*jdMultiviewJobState)
+	jdVideoMultiviewStates = make(map[*Server]*jdMultiviewJobState)
 )
 
 func (s *Server) getJdMultiviewJobState() *jdMultiviewJobState {
+	return s.getJdMultiviewJobStateByBiz("graphic")
+}
+
+func (s *Server) getJdMultiviewJobStateByBiz(bizType string) *jdMultiviewJobState {
+	bizType = store.NormalizeJdSkuBizType(bizType)
 	jdMultiviewStatesMu.Lock()
 	defer jdMultiviewStatesMu.Unlock()
-	st, ok := jdMultiviewStates[s]
+	targetMap := jdMultiviewStates
+	if bizType == "video" {
+		targetMap = jdVideoMultiviewStates
+	}
+	st, ok := targetMap[s]
 	if !ok {
 		st = &jdMultiviewJobState{
 			activeSkus: make(map[string]bool),
@@ -378,7 +389,7 @@ func (s *Server) getJdMultiviewJobState() *jdMultiviewJobState {
 				Failures:    make([]jdMultiviewJobFailure, 0),
 			},
 		}
-		jdMultiviewStates[s] = st
+		targetMap[s] = st
 	}
 	return st
 }
@@ -748,9 +759,9 @@ func prepareJdMultiviewPromptData(spec *jdMultiviewSpec, sku model.JdSkuPoolItem
 		refCount = 1
 	}
 
-	itemName := strings.TrimSpace(spec.ItemName)
+	itemName := sanitizeJdSkuNoiseForPrompt(spec.ItemName)
 	if itemName == "" {
-		itemName = strings.TrimSpace(sku.SkuName)
+		itemName = sanitizeJdSkuNoiseForPrompt(sku.SkuName)
 	}
 	if itemName == "" {
 		itemName = "核心电商商品"
@@ -789,13 +800,13 @@ func prepareJdMultiviewPromptData(spec *jdMultiviewSpec, sku model.JdSkuPoolItem
 		materialsFact = "保留参考图真实可见面料或外壳材质肌理"
 	}
 
-	logoFact := strings.TrimSpace(spec.LogoFact)
-	isPlainNoLogo := logoFact != "" && (strings.Contains(logoFact, "纯素面") || strings.Contains(logoFact, "无外露Logo") || strings.Contains(logoFact, "无外露标识") || strings.Contains(logoFact, "无Logo") || strings.Contains(logoFact, "无标志"))
+	logoFact := sanitizeJdSkuNoiseForPrompt(spec.LogoFact)
+	isPlainNoLogo := isPlainJdLogoFact(logoFact)
 	var logoSentence string
 	if logoFact != "" && !isPlainNoLogo {
-		logoSentence = fmt.Sprintf(" 【商品本体固有标识锁】%s（必须在对应视角原位、原色、原比例 1:1 精准保留，严禁擦除成纯色素面；若原图该标识较小且无微距特写图，仅在主视图按原微小比例保留，不强行放大猜笔画）。", logoFact)
+		logoSentence = fmt.Sprintf(" 【商品本体固有标识锁】%s（必须在对应视角原位、原色、原比例 1:1 精准锐利保留，中文或英文字母笔画清晰不糊字；若原图该标识较小且无微距特写图，仅在主视图按原微小比例保留，不强行放大猜笔画）。", logoFact)
 	} else if logoFact != "" {
-		logoSentence = fmt.Sprintf(" 【标识核实】%s。", logoFact)
+		logoSentence = fmt.Sprintf(" 【纯素面零字硬锁】%s（全板所有视图与特写框严禁凭空造字或添加任何英文/中文商标印花）。", logoFact)
 	} else {
 		logoSentence = " 【商品本体固有标识保真】参考图中商品表面原有的真实刺绣、印花、丝印、织唛或铭牌 Logo 必须按原位置、原颜色与原比例忠实保留，严禁当成背景水印或展板文字误擦；原图素面无标区域严禁凭空添标。"
 	}
@@ -1067,6 +1078,13 @@ func compileJdMultiviewPromptFromTemplate(spec *jdMultiviewSpec, sku model.JdSku
 	return strings.TrimSpace(rendered), d.VerifiedViews
 }
 
+func jdProjectKeyForSku(sku model.JdSkuPoolItem) string {
+	if store.NormalizeJdSkuBizType(sku.BizType) == "video" {
+		return "jd_video"
+	}
+	return "jd_graphic"
+}
+
 func (s *Server) analyzeSkuForMultiviewSpec(
 	ctx context.Context,
 	sku model.JdSkuPoolItem,
@@ -1074,8 +1092,9 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 	promptGenModel string,
 	actorName string,
 ) (*jdMultiviewSpec, error) {
+	projectKey := jdProjectKeyForSku(sku)
 	skillPrompt, multiviewSkill, err := s.resolveProjectSkillPrompt(
-		"jd_graphic",
+		projectKey,
 		SkillCodeJdProductMultiview,
 		jdSmartImageFilterAllowedProjects,
 		jdProductMultiviewSkillMarkdown,
@@ -1116,27 +1135,49 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 		)
 	}
 
-	resp, err := aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
-		Model:        promptGenModel,
-		SystemPrompt: sysPrompt,
-		Prompt:       userPrompt,
-		Images:       refImages,
-		MaxTokens:    4096,
-		ScopeType:    "project",
-		ProjectKey:   "jd_graphic",
-		DisablePE:    true,
-		CreatedBy:    actorName,
-	})
-	if err != nil {
-		return nil, err
+	var resp *aigateway.ChatInvokeResponse
+	var invokeErr error
+	for attempt := 0; attempt <= 1; attempt++ {
+		callModel := promptGenModel
+		if attempt > 0 && !strings.EqualFold(callModel, "gemini-4-argon") {
+			callModel = "gemini-4-argon"
+		}
+		resp, invokeErr = aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
+			Model:        callModel,
+			SystemPrompt: sysPrompt,
+			Prompt:       userPrompt,
+			Images:       refImages,
+			MaxTokens:    6144,
+			ScopeType:    "project",
+			ProjectKey:   projectKey,
+			DisablePE:    true,
+			CreatedBy:    actorName,
+		})
+		if invokeErr == nil && resp != nil && strings.TrimSpace(resp.Content) != "" {
+			break
+		}
+	}
+	if invokeErr != nil {
+		return nil, invokeErr
+	}
+	if resp == nil {
+		return nil, errors.New("商品多视图盘点未获得模型响应")
 	}
 	jsonText := extractJSONBlock(resp.Content)
 	var spec jdMultiviewSpec
 	if jsonText != "" && json.Unmarshal([]byte(jsonText), &spec) == nil {
 		return &spec, nil
 	}
-	// 若文本模型未输出严格 JSON，回退为安全视觉锚点结构（严禁注入含「品牌：无品牌/价格/SKU编号」的原始台账，同时锁定固有 Logo 原位保留与 hasBack=false）
-	safeName := strings.TrimSpace(sku.SkuName)
+	// 清理文本模型未按要求回填时可能带来的商品标题定制噪音
+	reMvNoise := regexp.MustCompile(`(?i)(?:定制工作服|工作服定制|企业定制|团购定制|团建定制|刺绣定制|定制图案|定制\s*logo|logo\s*定制|印字\s*logo|印\s*logo|可印\s*logo|免费印字|免费印标|免费绣字|可印字|印字|加印|定制|班服|文化衫)`)
+	spec.Colors = sanitizeJdSkuNoiseForPrompt(spec.Colors)
+	spec.Structure = sanitizeJdSkuNoiseForPrompt(spec.Structure)
+	spec.Materials = sanitizeJdSkuNoiseForPrompt(spec.Materials)
+	if reMvNoise.MatchString(spec.CleanAnchor) {
+		spec.CleanAnchor = sanitizeJdSkuNoiseForPrompt(spec.CleanAnchor)
+	}
+	// 若文本模型未输出严格 JSON，回退为安全视觉锚点结构（严禁注入含「品牌：无品牌/价格/SKU编号」或定制印字噪音的原始台账，同时锁定固有 Logo 原位保留与 hasBack=false）
+	safeName := sanitizeJdSkuNoiseForPrompt(sku.SkuName)
 	if safeName == "" {
 		safeName = "核心电商商品"
 	}
@@ -1291,8 +1332,12 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 	if execState == nil {
 		execState = &jdMultiviewExecState{}
 	}
-	resolved := s.resolveJdGraphicAiConfig()
+	projectKey := jdProjectKeyForSku(sku)
+	resolved := s.resolveJdProjectAiConfig(projectKey)
 	if resolved.HasRecord && !resolved.AiEnabled {
+		if projectKey == "jd_video" {
+			return nil, errors.New("京东视频项目尚未开启 AI 效能服务"), false
+		}
 		return nil, errors.New("京东图文项目尚未开启 AI 效能服务"), false
 	}
 
@@ -1349,6 +1394,8 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 			var verifiedViews []string
 			var hasSide, hasBack bool
 			var summaryText string
+			var mvLogoFact string
+			var mvHasVisibleLogo *bool
 
 			canReuseFailedPrompt := !req.ForceRegeneratePrompt &&
 				sku.Multiview != nil &&
@@ -1367,6 +1414,8 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 				}
 				hasSide = sku.Multiview.HasSide
 				hasBack = sku.Multiview.HasBack
+				mvLogoFact = strings.TrimSpace(sku.Multiview.LogoFact)
+				mvHasVisibleLogo = sku.Multiview.HasVisibleLogo
 				summaryText = strings.TrimSpace(sku.Multiview.Summary)
 				if pm := strings.TrimSpace(sku.Multiview.PromptModel); pm != "" {
 					promptGenModel = pm
@@ -1377,14 +1426,22 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 					return nil, err, false
 				}
 				var mvSkill *model.CenterSkill
-				if _, sk, skErr := s.resolveProjectSkillPrompt("jd_graphic", SkillCodeJdProductMultiview, jdSmartImageFilterAllowedProjects, jdProductMultiviewSkillMarkdown); skErr == nil {
+				if _, sk, skErr := s.resolveProjectSkillPrompt(projectKey, SkillCodeJdProductMultiview, jdSmartImageFilterAllowedProjects, jdProductMultiviewSkillMarkdown); skErr == nil {
 					mvSkill = sk
 				}
 				tplText := s.loadJdSkillResourceText(mvSkill, SkillCodeJdProductMultiview, "resources/prompt_template_16x9.txt")
 				finalPrompt, verifiedViews = compileJdMultiviewPromptFromTemplate(spec, sku, labelMode, req.KeepWearer, "4K 3840x2160", len(refImages), tplText)
 				hasSide = spec.HasSide
 				hasBack = spec.HasBack
-				summaryText = strings.TrimSpace(spec.CleanAnchor)
+				mvLogoFact = sanitizeJdSkuNoiseForPrompt(spec.LogoFact)
+				if mvLogoFact != "" {
+					bLogo := !isPlainJdLogoFact(mvLogoFact)
+					mvHasVisibleLogo = &bLogo
+				}
+				summaryText = buildRichJdMultiviewSummary(spec, mvLogoFact)
+				if summaryText == "" {
+					summaryText = sanitizeJdSkuNoiseForPrompt(spec.CleanAnchor)
+				}
 				if summaryText == "" {
 					summaryText = fmt.Sprintf("基于 %d 张参考图编译 16:9 多视图（已核实视角：%s）", len(refImages), strings.Join(verifiedViews, "/"))
 				}
@@ -1410,19 +1467,21 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 
 			now := time.Now().UnixMilli()
 			mv = model.JdSkuMultiview{
-				Status:        "generating",
-				Model:         imageModel,
-				PromptModel:   promptGenModel,
-				Resolution:    "4K",
-				LabelMode:     labelMode,
-				VerifiedViews: verifiedViews,
-				HasSide:       hasSide,
-				HasBack:       hasBack,
-				RefCount:      len(refImages),
-				Prompt:        finalPrompt,
-				Summary:       summaryText,
-				UpdatedAt:     now,
-				UpdatedBy:     actorName,
+				Status:         "generating",
+				Model:          imageModel,
+				PromptModel:    promptGenModel,
+				Resolution:     "4K",
+				LabelMode:      labelMode,
+				VerifiedViews:  verifiedViews,
+				HasSide:        hasSide,
+				HasBack:        hasBack,
+				HasVisibleLogo: mvHasVisibleLogo,
+				LogoFact:       mvLogoFact,
+				RefCount:       len(refImages),
+				Prompt:         finalPrompt,
+				Summary:        summaryText,
+				UpdatedAt:      now,
+				UpdatedBy:      actorName,
 			}
 			execState.Multiview = &mv
 			_ = s.store.UpdateJdSkuMultiview(sku.ID, &mv)
@@ -1436,7 +1495,7 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 				Quality:     qualityParam,
 				Refs:        refImages,
 				ScopeType:   "project",
-				ProjectKey:  "jd_graphic",
+				ProjectKey:  projectKey,
 				DisablePE:   true,
 				CreatedBy:   actorName,
 				ClientIP:    clientIP,
@@ -1474,28 +1533,47 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 		execState.DoneTask = doneTask
 	}
 
-	pngBytes, err := s.downloadImageAsPNGBytes(ctx, sku.ID, doneTask.ResultURLs[0])
+	rawBytes, err := s.downloadImageAsPNGBytes(ctx, sku.ID, doneTask.ResultURLs[0])
 	if err != nil {
 		return failAndSave(err, true)
 	}
 
-	sum := sha256.Sum256(pngBytes)
-	hash8 := hex.EncodeToString(sum[:])[:8]
-	fileName := fmt.Sprintf("multiview_%s.png", hash8)
-	skuDir := filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10))
-	if err := os.MkdirAll(skuDir, 0o755); err != nil {
-		return failAndSave(fmt.Errorf("创建多视图存储目录失败：%w", err), false)
+	outBytes := rawBytes
+	contentType := "image/png"
+	fileExt := ".png"
+	if decodedImg, _, decErr := image.Decode(bytes.NewReader(rawBytes)); decErr == nil && decodedImg != nil {
+		if jpgBytes, encErr := encodePhotoAsHighQualityJPEG(decodedImg, DefaultJdPhotoJPEGQuality); encErr == nil && len(jpgBytes) > 0 {
+			outBytes = jpgBytes
+			contentType = "image/jpeg"
+			fileExt = ".jpg"
+		}
 	}
+
+	sum := sha256.Sum256(outBytes)
+	hash8 := hex.EncodeToString(sum[:])[:8]
+	fileName := fmt.Sprintf("multiview_%s%s", hash8, fileExt)
+	skuDir := filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10))
 	fullPath := filepath.Join(skuDir, fileName)
-	if err := os.WriteFile(fullPath, pngBytes, 0o644); err != nil {
+	if err := writeFileAtomicBytes(fullPath, outBytes); err != nil {
 		return failAndSave(fmt.Errorf("写入本地多视图文件失败：%w", err), false)
+	}
+	// 清理该 SKU 目录下旧版本 multiview_* 残留文件，避免多版本并存占盘
+	if oldEntries, rErr := os.ReadDir(skuDir); rErr == nil {
+		for _, ent := range oldEntries {
+			if !ent.IsDir() && strings.HasPrefix(ent.Name(), "multiview_") && ent.Name() != fileName {
+				_ = os.Remove(filepath.Join(skuDir, ent.Name()))
+			}
+		}
 	}
 
 	localURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", sku.ID, fileName)
-	finalURL, upErr := s.uploadJdAssetToObjectStore(ctx, fmt.Sprintf("multiview/%d", sku.ID), fileName, "image/png", pngBytes, localURL)
+	mvFolder, mvRelKey := s.resolveJdSkuMultiviewCloudLocation(sku.ID, sku.SkuID, fileName)
+	finalURL, _, _, upErr := s.uploadDeterministicJdObject(ctx, mvFolder, mvRelKey, contentType, outBytes, localURL)
 	if upErr != nil {
 		return failAndSave(upErr, true)
 	}
+	s.touchJdLocalAssetCache(fullPath)
+	s.maybeEnforceJdLocalAssetCacheQuotaAsync()
 	mv.Status = "ready"
 	mv.URL = finalURL
 	mv.Error = ""
@@ -1509,6 +1587,15 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 
 // POST /api/jd/graphic/skus/{id}/multiview
 func (s *Server) handleGenerateJdSkuMultiview(w http.ResponseWriter, r *http.Request) {
+	s.generateJdSkuMultiviewByBiz(w, r, "graphic")
+}
+
+func (s *Server) generateJdSkuMultiviewByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
@@ -1519,7 +1606,7 @@ func (s *Server) handleGenerateJdSkuMultiview(w http.ResponseWriter, r *http.Req
 
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	sku, err := s.store.GetJdSkuPoolItem(id)
-	if err != nil || sku == nil {
+	if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -1541,9 +1628,9 @@ func (s *Server) handleGenerateJdSkuMultiview(w http.ResponseWriter, r *http.Req
 	if isSupplier {
 		queryOrg = orgID
 	}
-	detail, _ := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
+	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
 	s.store.RecordBizLog(
-		"jd_graphic",
+		projectKey,
 		orgID,
 		orgName,
 		uid,
@@ -1603,7 +1690,11 @@ func (s *Server) handleGetJdMultiviewJob(w http.ResponseWriter, r *http.Request)
 
 // POST /api/jd/graphic/skus/multiview-job/stop
 func (s *Server) handleStopJdMultiviewJob(w http.ResponseWriter, r *http.Request) {
-	st := s.getJdMultiviewJobState()
+	s.stopJdMultiviewJobByBiz(w, r, "graphic")
+}
+
+func (s *Server) stopJdMultiviewJobByBiz(w http.ResponseWriter, _ *http.Request, bizType string) {
+	st := s.getJdMultiviewJobStateByBiz(bizType)
 	st.mu.Lock()
 	if st.status.Running && st.cancel != nil {
 		if st.status.StopReason == "" {
@@ -1617,13 +1708,26 @@ func (s *Server) handleStopJdMultiviewJob(w http.ResponseWriter, r *http.Request
 
 // POST /api/jd/graphic/skus/multiview-job
 func (s *Server) handleStartJdMultiviewJob(w http.ResponseWriter, r *http.Request) {
+	s.startJdMultiviewJobByBiz(w, r, "graphic")
+}
+
+func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	var req jdMultiviewJobStartReq
 	_ = decodeJSON(r, &req)
 	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
 
-	resolved := s.resolveJdGraphicAiConfig()
+	resolved := s.resolveJdProjectAiConfig(projectKey)
 	if resolved.HasRecord && !resolved.AiEnabled {
-		writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+		if projectKey == "jd_video" {
+			writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+		} else {
+			writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+		}
 		return
 	}
 
@@ -1654,7 +1758,7 @@ func (s *Server) handleStartJdMultiviewJob(w http.ResponseWriter, r *http.Reques
 				idSet[id] = true
 			}
 		}
-		list, err := s.store.ListJdSkuPoolFiltered(orgID, "", "", "", "", "", "", "", "", "", "", "", 0)
+		list, err := s.store.ListJdSkuPoolFilteredByBiz(bizType, orgID, "", "", "", "", "", "", "", "", "", "", "", 0)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "查询目标 SKU 失败")
 			return
@@ -1666,7 +1770,8 @@ func (s *Server) handleStartJdMultiviewJob(w http.ResponseWriter, r *http.Reques
 		}
 		categoriesCount = 1
 	} else {
-		list, err := s.store.ListJdSkuPoolFiltered(
+		list, err := s.store.ListJdSkuPoolFilteredByBiz(
+			bizType,
 			orgID,
 			strings.TrimSpace(req.AssignDate),
 			strings.TrimSpace(req.StartDate),
@@ -1709,7 +1814,7 @@ func (s *Server) handleStartJdMultiviewJob(w http.ResponseWriter, r *http.Reques
 		promptGenModel = "gemini-4-argon"
 	}
 
-	st := s.getJdMultiviewJobState()
+	st := s.getJdMultiviewJobStateByBiz(bizType)
 	st.mu.Lock()
 	if st.status.Running {
 		snap := st.status
@@ -1754,13 +1859,14 @@ func (s *Server) handleStartJdMultiviewJob(w http.ResponseWriter, r *http.Reques
 	st.mu.Unlock()
 
 	clientIP := extractClientIP(r)
-	go s.runJdMultiviewJob(ctx, st, targets, req, uid, orgID, orgName, actorName, clientIP)
+	go s.runJdMultiviewJobForProject(ctx, st, projectKey, targets, req, uid, orgID, orgName, actorName, clientIP)
 	writeOK(w, initialSnap)
 }
 
-func (s *Server) runJdMultiviewJob(
+func (s *Server) runJdMultiviewJobForProject(
 	ctx context.Context,
 	st *jdMultiviewJobState,
+	projectKey string,
 	targets []model.JdSkuPoolItem,
 	req jdMultiviewJobStartReq,
 	uid int64,
@@ -1769,6 +1875,9 @@ func (s *Server) runJdMultiviewJob(
 	actorName string,
 	clientIP string,
 ) {
+	if strings.TrimSpace(projectKey) == "" {
+		projectKey = "jd_graphic"
+	}
 	defer func() {
 		st.mu.Lock()
 		st.status.Running = false
@@ -1780,7 +1889,7 @@ func (s *Server) runJdMultiviewJob(
 		st.mu.Unlock()
 
 		s.store.RecordBizLog(
-			"jd_graphic",
+			projectKey,
 			orgID,
 			orgName,
 			uid,

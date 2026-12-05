@@ -2,6 +2,9 @@ package server
 
 import (
 	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -13,13 +16,11 @@ func TestNormalizeJdSeedBodyParagraphs_SplitBulletsAndTail(t *testing.T) {
 
 	got := normalizeJdSeedBodyParagraphs(raw)
 	want := strings.Join([]string{
-		"夜里河边垂钓，换饵收线腾不出手按灯，摸黑折腾半天实在费劲。实测探路蜂这款头灯，挥手感应一挥就亮，双手忙钓鱼不用分心。",
-		"",
+		"　　夜里河边垂钓，换饵收线腾不出手按灯，摸黑折腾半天实在费劲。实测探路蜂这款头灯，挥手感应一挥就亮，双手忙钓鱼不用分心。",
 		"· 双灯组设计｜中间主灯照远，两侧泛光照近，挂饵看漂都清楚。",
 		"· 五档光模式｜按图上红色开关逐档切换，强弱随场景调。",
 		"· Type-C充电｜内置1200mAh聚合物电池，充满能撑整晚垂钓，5到10小时续航够用。",
-		"",
-		"机身防水，河边起雾沾水也不慌，常夜钓、露营走夜路的朋友，头围可调，戴一晚也不勒头。",
+		"　　机身防水，河边起雾沾水也不慌，常夜钓、露营走夜路的朋友，头围可调，戴一晚也不勒头。",
 	}, "\n")
 
 	if got != want {
@@ -35,9 +36,17 @@ func TestNormalizeJdSeedBodyParagraphs_ProseAndBrandDot(t *testing.T) {
 	prose := "以前多人开远程会，总有人挤不出镜头还得来回传麦克风。这台阿迪达斯·三叶草联名款Meeting Pro2拾音很稳。直接插HDMI和电源就能投屏，会议室桌面瞬间清爽不少。"
 
 	got := normalizeJdSeedBodyParagraphs(prose)
-	parts := strings.Split(got, "\n\n")
+	parts := strings.Split(got, "\n")
 	if len(parts) != 3 {
-		t.Fatalf("expected 3 paragraphs, got %d:\n%s", len(parts), got)
+		t.Fatalf("expected 3 paragraphs separated by single newline, got %d:\n%s", len(parts), got)
+	}
+	for i, p := range parts {
+		if !strings.HasPrefix(p, "　　") {
+			t.Fatalf("expected paragraph %d to indent 2 fullwidth spaces, got %q", i+1, p)
+		}
+	}
+	if strings.Contains(got, "\n\n") {
+		t.Fatalf("expected no blank lines between paragraphs, got:\n%s", got)
 	}
 	if !strings.Contains(got, "阿迪达斯·三叶草") {
 		t.Fatalf("brand middle dot was unexpectedly split: %s", got)
@@ -52,13 +61,11 @@ func TestNormalizeJdSeedBodyParagraphs_StuckBulletsAndSpaceCleanup(t *testing.T)
 
 	got := normalizeJdSeedBodyParagraphs(raw)
 	want := strings.Join([]string{
-		"秋冬进山最怕风吹脑门，耳朵冻得生疼还没地方躲。上周徒步全程戴的就是这顶伯希和芥末黄冷帽。",
-		"",
+		"　　秋冬进山最怕风吹脑门，耳朵冻得生疼还没地方躲。上周徒步全程戴的就是这顶伯希和芥末黄冷帽。",
 		"· Polartec抓绒｜绒面细腻贴肤，山口风刮过来头顶不进风，摸着软乎乎不扎脸。",
 		"· 轻到没存在感｜整顶轻盈服帖，戴一下午摘下来额头也没有勒印。",
 		"· 一帽三戴｜翻檐当冷帽、拉低护耳、平铺当围脖套都行，行头瞬间减一件。",
-		"",
-		"芥末黄在林子里拍照也很显眼出片。徒步、骑行、通勤怕冻头的姐妹都能用，弹性帽口不挑头围，素颜出门套上就走。",
+		"　　芥末黄在林子里拍照也很显眼出片。徒步、骑行、通勤怕冻头的姐妹都能用，弹性帽口不挑头围，素颜出门套上就走。",
 	}, "\n")
 
 	if got != want {
@@ -72,8 +79,11 @@ func TestNormalizeJdSeedBodyParagraphs_StuckBulletsAndSpaceCleanup(t *testing.T)
 func TestNormalizeJdSeedBodyParagraphs_UnicodeDotBullets(t *testing.T) {
 	raw := "冬季进山冷风刮耳。实测这顶针织帽贴合不滑。\u30fb加厚抓绒｜内里细腻贴肤，山顶大风头顶不灌风\u2219弹性帽口｜头围适配不勒额头，通勤徒步都舒适。深冬户外佩戴很稳妥。"
 	got := normalizeJdSeedBodyParagraphs(raw)
-	if !strings.Contains(got, "\n\n· 加厚抓绒｜") || !strings.Contains(got, "\n· 弹性帽口｜") {
-		t.Fatalf("expected \\u30fb and \\u2219 bullets split cleanly, got:\n%s", got)
+	if !strings.Contains(got, "\n· 加厚抓绒｜") || !strings.Contains(got, "\n· 弹性帽口｜") {
+		t.Fatalf("expected \\u30fb and \\u2219 bullets split cleanly without blank lines, got:\n%s", got)
+	}
+	if !strings.HasPrefix(got, "　　冬季进山") || !strings.Contains(got, "\n　　深冬户外佩戴很稳妥。") {
+		t.Fatalf("expected narrative paragraphs indented with 2 fullwidth spaces, got:\n%s", got)
 	}
 }
 
@@ -135,5 +145,181 @@ func TestUpdateJdItemMedia_EnforcesMinThreeImages(t *testing.T) {
 	)
 	if rec2.Code != http.StatusBadRequest {
 		t.Fatalf("expected 400 when <3 images, got %d (%s)", rec2.Code, reply2.ErrorMessage)
+	}
+}
+
+func TestCollectJdSkuSiblingCopyContext_CrossSkuRotationAndCategoryPeers(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+
+	sku1ID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "100001",
+		SkuName: "户外硬壳冲锋衣 米白 L",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+	})
+	if err != nil {
+		t.Fatalf("SaveJdSkuPoolItem sku1 failed: %v", err)
+	}
+	sku2ID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "100002",
+		SkuName: "户外软壳冲锋衣 黑色 XL",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+	})
+	if err != nil {
+		t.Fatalf("SaveJdSkuPoolItem sku2 failed: %v", err)
+	}
+
+	if _, err := st.SaveJdContent(model.JdContentItem{
+		BizType:   "graphic",
+		SkuPoolID: sku1ID,
+		SkuID:     "100001",
+		CatL3:     "冲锋衣裤",
+		SlotIndex: 1,
+		Title:     "初冬林间风大，暖米白硬壳挡得住",
+		BodyText:  "十二月初进山风一阵接一阵，穿这件暖米白硬壳刚好压住寒气。\n\n立领护颈很扎实。",
+	}); err != nil {
+		t.Fatalf("SaveJdContent peer failed: %v", err)
+	}
+
+	sku1 := model.JdSkuPoolItem{ID: sku1ID, SkuID: "100001", CatL3: "冲锋衣裤"}
+	sku2 := model.JdSkuPoolItem{ID: sku2ID, SkuID: "100002", CatL3: "冲锋衣裤"}
+
+	_, ctx1 := srv.collectJdSkuSiblingCopyContext(sku1, 1)
+	sibs2, ctx2 := srv.collectJdSkuSiblingCopyContext(sku2, 1)
+
+	if len(sibs2) != 0 {
+		t.Fatalf("expected cross-SKU peer NOT injected into same-SKU sibling_posts, got %d", len(sibs2))
+	}
+	if !strings.Contains(ctx2, "同三级类目其他 SKU 近期已发参考") || !strings.Contains(ctx2, "初冬林间风大，暖米白硬壳挡得住") {
+		t.Fatalf("expected category peer soft avoidance hint in prompt context, got:\n%s", ctx2)
+	}
+	rot1 := "句式轮转#" + strconv.Itoa((int(sku1ID)%5)+1)
+	rot2 := "句式轮转#" + strconv.Itoa((int(sku2ID)%5)+1)
+	if !strings.Contains(ctx1, rot1) || !strings.Contains(ctx2, rot2) || rot1 == rot2 {
+		t.Fatalf("expected distinct modulo opening directives for different SKUs at slot 1: rot1=%s rot2=%s\nctx1:\n%s\nctx2:\n%s", rot1, rot2, ctx1, ctx2)
+	}
+}
+
+func TestDeleteJdItemAndBatchDelete_CleansUploadDirSafely(t *testing.T) {
+	srv, st := newWorkOrderTestServer(t)
+	lead := newJdLeadUser(t, st)
+
+	var ids []int64
+	for i := 0; i < 3; i++ {
+		id, err := st.SaveJdContent(model.JdContentItem{
+			BizType:  "graphic",
+			SkuID:    "SKU-DEL-" + strconv.Itoa(i),
+			Title:    "测试删除清理目录标题内容" + strconv.Itoa(i),
+			BodyText: "测试正文内容，用于验证删除接口清理对应上传目录。",
+			OrgID:    lead.OrgID,
+		})
+		if err != nil {
+			t.Fatalf("SaveJdContent %d failed: %v", i, err)
+		}
+		dir := filepath.Join(st.DataDir(), "jd", strconv.FormatInt(id, 10))
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatalf("MkdirAll failed: %v", err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "01.jpg"), []byte("img"), 0o644); err != nil {
+			t.Fatalf("WriteFile failed: %v", err)
+		}
+		ids = append(ids, id)
+	}
+
+	keepJdDir := filepath.Join(st.DataDir(), "jd", "99999")
+	keepMatFile := filepath.Join(st.DataDir(), "materials", "keep.txt")
+	_ = os.MkdirAll(keepJdDir, 0o755)
+	_ = os.WriteFile(filepath.Join(keepJdDir, "01.jpg"), []byte("keep"), 0o644)
+	_ = os.MkdirAll(filepath.Dir(keepMatFile), 0o755)
+	_ = os.WriteFile(keepMatFile, []byte("keep"), 0o644)
+
+	// 1. 单删 ids[0]
+	rec1, rep1 := callAs(
+		t,
+		srv.handleDeleteJdItem,
+		lead,
+		http.MethodDelete,
+		"/api/jd/graphic/items/"+strconv.FormatInt(ids[0], 10),
+		nil,
+		map[string]string{"bizType": "graphic", "id": strconv.FormatInt(ids[0], 10)},
+	)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("single delete failed: %d %s", rec1.Code, rep1.ErrorMessage)
+	}
+	if _, err := os.Stat(filepath.Join(st.DataDir(), "jd", strconv.FormatInt(ids[0], 10))); !os.IsNotExist(err) {
+		t.Fatalf("expected dir for id=%d removed after single delete, err=%v", ids[0], err)
+	}
+
+	// 2. 批删 ids[1], ids[2]
+	rec2, rep2 := callAs(
+		t,
+		srv.handleBatchDeleteJdItems,
+		lead,
+		http.MethodPost,
+		"/api/jd/graphic/delete-batch",
+		map[string]any{"ids": []int64{ids[1], ids[2]}},
+		map[string]string{"bizType": "graphic"},
+	)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("batch delete failed: %d %s", rec2.Code, rep2.ErrorMessage)
+	}
+	for _, id := range ids[1:] {
+		if _, err := os.Stat(filepath.Join(st.DataDir(), "jd", strconv.FormatInt(id, 10))); !os.IsNotExist(err) {
+			t.Fatalf("expected dir for id=%d removed after batch delete, err=%v", id, err)
+		}
+		if got, _ := st.GetJdContent(id); got != nil {
+			t.Fatalf("expected db record id=%d deleted", id)
+		}
+	}
+	if _, err := os.Stat(keepJdDir); err != nil {
+		t.Fatalf("unrelated jd dir must remain untouched: %v", err)
+	}
+	if _, err := os.Stat(keepMatFile); err != nil {
+		t.Fatalf("materials file must remain untouched: %v", err)
+	}
+}
+
+func TestNormalizeJdSeedBodyParagraphs_UnescapesLiteralNewlines(t *testing.T) {
+	raw := `峡谷石缝里一阵横风扑到胸口，这层黑色冲锋衣壳子挺括。\n\n整片黑底上，胸前白色小标和左臂方形贴袋点缀得干脆。\n\n平时单穿或者叠件打底都利落。`
+	got := normalizeJdSeedBodyParagraphs(raw)
+	if strings.Contains(got, `\n`) {
+		t.Fatalf("expected literal \\n to be unescaped, got %q", got)
+	}
+	want := "　　峡谷石缝里一阵横风扑到胸口，这层黑色冲锋衣壳子挺括。\n　　整片黑底上，胸前白色小标和左臂方形贴袋点缀得干脆。\n　　平时单穿或者叠件打底都利落。"
+	if got != want {
+		t.Fatalf("mismatch:\ngot:  %q\nwant: %q", got, want)
+	}
+}
+
+func TestSanitizeJdSkuNoiseAndPlainLogoMultiviewLock(t *testing.T) {
+	rawName := "圣拓国标三合一冲锋衣定制工作服印字logo秋冬可拆卸户外防风防水外套 未来灰【国标真冲】 M"
+	cleaned := sanitizeJdSkuNoiseForPrompt(rawName)
+	for _, bad := range []string{"定制工作服", "印字", "logo"} {
+		if strings.Contains(strings.ToLower(cleaned), bad) {
+			t.Fatalf("expected noise %q stripped from %q", bad, cleaned)
+		}
+	}
+	if !strings.Contains(cleaned, "圣拓国标三合一冲锋衣") {
+		t.Fatalf("expected core name kept, got %q", cleaned)
+	}
+	if !isGenericJdMultiviewSummary("基于 3 张参考图编译 16:9 多视图（已核实视角：front/side）；无背面实证，已锁定禁造背面", rawName) {
+		t.Fatalf("expected boilerplate multiview summary flagged as generic")
+	}
+
+	sku := model.JdSkuPoolItem{SkuName: rawName}
+	spec := &jdMultiviewSpec{
+		ItemName: rawName,
+		Colors:   "未来灰主色调",
+		LogoFact: "商品本体纯素面无外露Logo标识",
+	}
+	_, data := prepareJdMultiviewPromptData(spec, sku, "none", false, "4K 3840x2160", 1)
+	if strings.Contains(data.ItemName, "定制工作服") || strings.Contains(data.ItemName, "印字") {
+		t.Fatalf("expected multiview ItemName stripped of custom print noise, got %q", data.ItemName)
+	}
+	if !strings.Contains(data.LogoSentence, "纯素面零字硬锁") {
+		t.Fatalf("expected plain logo sentence lock, got %q", data.LogoSentence)
 	}
 }

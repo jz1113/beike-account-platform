@@ -232,10 +232,116 @@ export const SCENE_TYPE_LABEL_MAP: Record<string, string> = {
   night_trail: '夜跑步道',
   park_steps: '公园台阶',
   running_track: '运动跑道',
+  indoor_home: '居家室内',
+  indoor_venue: '室内场馆',
+  indoor_commercial: '室内商业空间',
+  outdoor_nature: '户外自然',
+  outdoor_waterfront: '水岸步道',
+  outdoor_street: '城市街景',
+  outdoor_camp: '户外露营地',
+  outdoor_track_court: '运动跑道球场',
+  park_trail: '公园步道',
   outdoor: '户外实景',
   indoor: '室内空间',
   daily_scene: '日常实景',
 };
+
+export const POSE_FAMILY_LABEL_MAP: Record<string, string> = {
+  walk_stride: '行进跨步',
+  walking_stride: '行进跨步',
+  lean_rest: '倚靠休息',
+  step_climb: '攀登迈阶',
+  touch_garment: '轻整理衣物',
+  garment_adjust: '整理衣领袖口',
+  pocket_casual: '插兜松弛',
+  seated_chill: '随性坐姿',
+  seated_casual: '随性坐姿',
+  stand_casual: '站立松弛',
+  standing_casual: '站立松弛',
+  env_interact: '场景互动',
+  upper_detail_interact: '上半身细节',
+  dynamic_angle: '动态仰俯角',
+};
+
+export const GAZE_MODE_LABEL_MAP: Record<string, string> = {
+  candid_away: '不看镜头抓拍',
+  focus_detail: '垂眸聚焦细节',
+  look_down_focus: '垂眸聚焦细节',
+  natural_glance: '朋友视角浅看',
+  side_or_back: '侧脸/背影',
+  back_turn: '背影转身',
+  camera_eye_contact: '自然平视镜头',
+};
+
+export const EXPRESSION_VIBE_LABEL_MAP: Record<string, string> = {
+  gentle_smile: '松弛浅笑',
+  breezy_calm: '微风舒展',
+  focused_down: '垂眸专注',
+  cool_candid: '松弛随性',
+};
+
+export const PROP_TAG_LABEL_MAP: Record<string, string> = {
+  none: '',
+  coffee_cup: '手持咖啡杯',
+  drink: '手持饮品',
+  backpack_strap: '单肩扶背包带',
+  bag: '随身背包',
+  canvas_tote: '帆布托特包',
+  rail_or_rock_touch: '轻搭栏杆/石台',
+  phone: '手持手机',
+  trekking_pole: '手持登山杖',
+};
+
+export function formatPoseFamilyLabel(family?: string): string {
+  const key = (family || '').trim().toLowerCase();
+  if (!key) return '';
+  return POSE_FAMILY_LABEL_MAP[key] || family?.trim() || '';
+}
+
+export function formatGazeModeLabel(gazeMode?: string): string {
+  const key = (gazeMode || '').trim().toLowerCase();
+  if (!key) return '';
+  return GAZE_MODE_LABEL_MAP[key] || gazeMode?.trim() || '';
+}
+
+export function formatExpressionVibeLabel(vibe?: string): string {
+  const raw = (vibe || '').trim();
+  if (!raw) return '';
+  const key = raw.toLowerCase();
+  return EXPRESSION_VIBE_LABEL_MAP[key] || raw;
+}
+
+export function formatPropTagLabel(propTag?: string): string {
+  const key = (propTag || '').trim().toLowerCase();
+  if (!key || key === 'none') return '';
+  return PROP_TAG_LABEL_MAP[key] || propTag?.trim() || '';
+}
+
+export function formatGreenFoliageRatioLabel(
+  ratio?: unknown,
+  hasStat?: unknown,
+): string {
+  if (ratio === undefined || ratio === null || ratio === '') return '';
+  const num = typeof ratio === 'number' ? ratio : Number(ratio);
+  if (!Number.isFinite(num) || num < 0) return '';
+  // 未明确存在统计标志且数值为 0 时仍兼容显示，但需确保为有效数字
+  if (hasStat === false && num === 0) return '';
+  const pct = num <= 1 ? Math.round(num * 100) : Math.round(num);
+  return `绿植 ${Math.min(100, Math.max(0, pct))}%`;
+}
+
+export function formatVibeKeywordsText(raw?: unknown): string {
+  if (Array.isArray(raw)) {
+    return raw
+      .map((item) => String(item || '').trim())
+      .filter(Boolean)
+      .join(' · ');
+  }
+  if (typeof raw === 'string') {
+    return raw.trim();
+  }
+  return '';
+}
 
 export function isGlobalVisualAssetKind(kind?: string): boolean {
   return GLOBAL_VISUAL_ASSET_KINDS.has((kind || '').trim());
@@ -538,7 +644,13 @@ export interface NormalizedShotItem {
   lightingRuleText: string;
   headAndGaze: string;
   actionAndHands: string;
+  poseFamily?: string;
+  gazeMode?: string;
+  expressionVibe?: string;
+  propTag?: string;
+  spaceType?: string;
   includePersonaRef: boolean;
+  personaRefSource?: string;
   prompt: string;
   actionCue: string;
   expressionCue: string;
@@ -833,7 +945,59 @@ export function extractNormalizedShotsPlan(
           item.action_and_hands ||
           ''
         ).trim(),
+        poseFamily: (
+          item.poseFamily ||
+          item.pose_family ||
+          readStringField(
+            matchedPose as Record<string, unknown> | undefined,
+            'pose_family',
+            'poseFamily',
+          )
+        ).trim(),
+        gazeMode: (
+          item.gazeMode ||
+          item.gaze_mode ||
+          readStringField(
+            matchedPose as Record<string, unknown> | undefined,
+            'gaze_mode',
+            'gazeMode',
+          )
+        ).trim(),
+        expressionVibe: (
+          item.expressionVibe ||
+          item.expression_vibe ||
+          readStringField(
+            matchedPose as Record<string, unknown> | undefined,
+            'expression_vibe',
+            'expressionVibe',
+          )
+        ).trim(),
+        propTag: (
+          item.propTag ||
+          item.prop_tag ||
+          readStringField(
+            matchedPose as Record<string, unknown> | undefined,
+            'prop_tag',
+            'propTag',
+          )
+        ).trim(),
+        spaceType: (
+          item.spaceType ||
+          item.space_type ||
+          readStringField(
+            globalEnv as Record<string, unknown> | null,
+            'space_type',
+            'spaceType',
+          )
+        ).trim(),
         includePersonaRef,
+        personaRefSource: (
+          (item as Record<string, unknown>).persona_ref_source as string | undefined
+        )?.trim() ||
+          (
+            (item as Record<string, unknown>).personaRefSource as string | undefined
+          )?.trim() ||
+          '',
         prompt,
         actionCue: (
           matchedPose?.micro_action_cue ||
@@ -899,6 +1063,31 @@ export function extractNormalizedShotsPlan(
       lightingRuleText: summarizeLightingRule(globalLight, globalCam),
       headAndGaze: '',
       actionAndHands: '',
+      poseFamily: readStringField(
+        p as Record<string, unknown> | undefined,
+        'pose_family',
+        'poseFamily',
+      ),
+      gazeMode: readStringField(
+        p as Record<string, unknown> | undefined,
+        'gaze_mode',
+        'gazeMode',
+      ),
+      expressionVibe: readStringField(
+        p as Record<string, unknown> | undefined,
+        'expression_vibe',
+        'expressionVibe',
+      ),
+      propTag: readStringField(
+        p as Record<string, unknown> | undefined,
+        'prop_tag',
+        'propTag',
+      ),
+      spaceType: readStringField(
+        globalEnv as Record<string, unknown> | null,
+        'space_type',
+        'spaceType',
+      ),
       includePersonaRef:
         !isObjectMode && shotScale.toUpperCase() !== 'MACRO_DETAIL',
       prompt,
@@ -921,6 +1110,8 @@ export interface NormalizedSceneQuadItem {
   label: string;
   envUid: string;
   envUrl: string;
+  rawEnvUrl?: string;
+  zoomedEnvUrl?: string;
   envTitle: string;
   viewIndex: string;
   sceneGroupId: string;
@@ -974,6 +1165,8 @@ export function extractSceneGroupQuad(
   type RawSceneEntry = {
     envUid: string;
     envUrl: string;
+    rawEnvUrl: string;
+    zoomedEnvUrl: string;
     envTitle: string;
     viewIndex: string;
     sceneGroupId: string;
@@ -985,6 +1178,8 @@ export function extractSceneGroupQuad(
     .map((s) => ({
       envUid: (s.envUid || globalEnvUid).trim(),
       envUrl: (s.zoomedEnvUrl || s.envUrl).trim(),
+      rawEnvUrl: (s.envUrl || s.zoomedEnvUrl).trim(),
+      zoomedEnvUrl: (s.zoomedEnvUrl || '').trim(),
       envTitle: cleanSceneDisplayTitle(s.envTitle) || globalEnvTitle,
       viewIndex: (s.viewIndex || globalViewIndex).trim(),
       sceneGroupId: (s.sceneGroupId || globalSceneGroupId).trim(),
@@ -997,6 +1192,8 @@ export function extractSceneGroupQuad(
       return {
         envUid: (v?.assetUid || globalEnvUid).trim(),
         envUrl: url,
+        rawEnvUrl: url,
+        zoomedEnvUrl: '',
         envTitle:
           cleanSceneDisplayTitle(v?.title) ||
           formatSceneTypeLabel(v?.scene_type) ||
@@ -1039,6 +1236,8 @@ export function extractSceneGroupQuad(
       {
         envUid: globalEnvUid,
         envUrl: globalEnvUrl,
+        rawEnvUrl: globalEnvUrl,
+        zoomedEnvUrl: '',
         envTitle: globalEnvTitle,
         viewIndex: globalViewIndex,
         sceneGroupId: globalSceneGroupId,
@@ -1059,6 +1258,8 @@ export function extractSceneGroupQuad(
       label: `${shotIndex}. 视角 ${shotIndex}`,
       envUid: src.envUid,
       envUrl: src.envUrl,
+      rawEnvUrl: src.rawEnvUrl || src.envUrl,
+      zoomedEnvUrl: src.zoomedEnvUrl || shotPlan?.zoomedEnvUrl || '',
       envTitle: src.envTitle || globalEnvTitle,
       viewIndex: src.viewIndex || `V${shotIndex}`,
       sceneGroupId: src.sceneGroupId || globalSceneGroupId,
@@ -1322,6 +1523,11 @@ export interface VisualAssetFilterState {
   colorBucketFilter: string;
   focalLengthFilter: string;
   productModeFilter: string;
+  posePoolFilter: string;
+  sceneUsageFilter: string;
+  spaceEnvFilter: string;
+  seasonTagFilter: string;
+  assetStatusFilter: 'ALL' | 'active' | 'needs_adjust';
   enabledFilter: 'ALL' | 'true' | 'false';
 }
 
@@ -1340,6 +1546,11 @@ export const DEFAULT_VISUAL_ASSET_FILTERS: VisualAssetFilterState = {
   colorBucketFilter: 'ALL',
   focalLengthFilter: 'ALL',
   productModeFilter: 'ALL',
+  posePoolFilter: 'ALL',
+  sceneUsageFilter: 'ALL',
+  spaceEnvFilter: 'ALL',
+  seasonTagFilter: 'ALL',
+  assetStatusFilter: 'ALL',
   enabledFilter: 'ALL',
 };
 
@@ -1549,6 +1760,15 @@ export function sanitizeVisualAssetFiltersForKind(
       ? prev.productModeFilter || 'ALL'
       : 'ALL';
 
+  const posePoolFilter =
+    kindFilter === 'pose_single' ? prev.posePoolFilter || 'ALL' : 'ALL';
+  const sceneUsageFilter =
+    kindFilter === 'env_sheet' ? prev.sceneUsageFilter || 'ALL' : 'ALL';
+  const spaceEnvFilter =
+    kindFilter === 'env_sheet' ? prev.spaceEnvFilter || 'ALL' : 'ALL';
+  const seasonTagFilter =
+    kindFilter === 'env_sheet' ? prev.seasonTagFilter || 'ALL' : 'ALL';
+
   return {
     kindFilter,
     ruleSubKindFilter,
@@ -1564,6 +1784,11 @@ export function sanitizeVisualAssetFiltersForKind(
     colorBucketFilter,
     focalLengthFilter,
     productModeFilter,
+    posePoolFilter,
+    sceneUsageFilter,
+    spaceEnvFilter,
+    seasonTagFilter,
+    assetStatusFilter: prev.assetStatusFilter || 'ALL',
     enabledFilter: prev.enabledFilter || 'ALL',
   };
 }

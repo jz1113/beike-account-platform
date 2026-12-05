@@ -452,7 +452,7 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
                 icon={<CopyOutlined />}
                 onClick={() =>
                   void handleCopy(
-                    `${post.title || ''}\n\n${formattedBody}`,
+                    `${post.title || ''}\n${formattedBody}`,
                     '标题与正文',
                   )
                 }
@@ -507,12 +507,12 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
             </div>
           )}
 
-          {/* 正文阅读区：全程严格左对齐基准线，无灰底套娃边框 */}
+          {/* 正文阅读区：每段首行缩进 2 字符，段间单换行不空行，无灰底套娃边框 */}
           <Flex
             vertical
-            gap={14}
+            gap={2}
             style={{
-              marginTop: 14,
+              marginTop: 12,
               width: '100%',
             }}
           >
@@ -523,6 +523,7 @@ export const JdSeedPostCopyCard: React.FC<JdSeedPostCopyCardProps> = ({
                     key={`p-${block.text}`}
                     style={{
                       margin: 0,
+                      textIndent: '2em',
                       fontSize: 15.5,
                       lineHeight: 1.9,
                       color: token.colorText,

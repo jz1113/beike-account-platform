@@ -29,6 +29,16 @@ func PutObjectBytes(ctx context.Context, cfg ObjectStorageConfig, key, contentTy
 	return storage.Objects.Put(ctx, cfg, key, contentType, body)
 }
 
+// GetObjectBytes 从对象存储读取指定 Key 的字节内容。
+func GetObjectBytes(ctx context.Context, cfg ObjectStorageConfig, key string) ([]byte, error) {
+	return storage.GetObjectBytes(ctx, cfg, key)
+}
+
+// DeleteObject 从对象存储删除指定 Key 的对象。
+func DeleteObject(ctx context.Context, cfg ObjectStorageConfig, key string) error {
+	return storage.DeleteObject(ctx, cfg, key)
+}
+
 // PermanentObjectURL 生成对象存储的永久公网访问 URL。
 func PermanentObjectURL(cfg ObjectStorageConfig, key string) string {
 	return storage.PermanentObjectURL(cfg, key)

@@ -219,6 +219,18 @@ func (s *Server) loadJdCandidateImage(ctx context.Context, skuPoolID int64, rawU
 			return nil, nil, errors.New("非法文件路径")
 		}
 		data, err = os.ReadFile(full)
+		if err != nil && strings.HasSuffix(strings.ToLower(full), ".png") {
+			if jpgData, jErr := os.ReadFile(full[:len(full)-4] + ".jpg"); jErr == nil {
+				data, err = jpgData, nil
+			}
+		}
+		if err != nil && skuPoolID > 0 {
+			if local := s.EnsureJdSkuMultiviewLocal(ctx, skuPoolID, u); local != "" {
+				if cData, cErr := os.ReadFile(local); cErr == nil {
+					data, err = cData, nil
+				}
+			}
+		}
 	case strings.HasPrefix(u, "/api/jd/files/"):
 		if s == nil || s.store == nil {
 			return nil, nil, errors.New("store 未初始化")
@@ -1068,7 +1080,7 @@ func (s *Server) FilterOneJdSkuWithAIForProject(ctx context.Context, projectKey 
 		Prompt:       userPrompt,
 		Images:       []string{sheetDataURI},
 		Temperature:  &temp,
-		MaxTokens:    4096,
+		MaxTokens:    6144,
 		ScopeType:    "project",
 		ProjectKey:   projectKey,
 		DisablePE:    true,
@@ -1209,6 +1221,15 @@ func jdFilterCounts(f *model.JdSkuImageFilter) (kept, rejected int) {
 }
 
 func (s *Server) handleFilterJdSkuImages(w http.ResponseWriter, r *http.Request) {
+	s.filterJdSkuImagesByBiz(w, r, "graphic")
+}
+
+func (s *Server) filterJdSkuImagesByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
@@ -1222,7 +1243,7 @@ func (s *Server) handleFilterJdSkuImages(w http.ResponseWriter, r *http.Request)
 
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	sku, err := s.store.GetJdSkuPoolItem(id)
-	if err != nil || sku == nil {
+	if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -1259,13 +1280,17 @@ func (s *Server) handleFilterJdSkuImages(w http.ResponseWriter, r *http.Request)
 		}
 		durationMs = time.Since(started).Milliseconds()
 	} else {
-		resolved := s.resolveJdGraphicAiConfig()
+		resolved := s.resolveJdProjectAiConfig(projectKey)
 		if resolved.HasRecord && !resolved.AiEnabled {
-			writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+			if projectKey == "jd_video" {
+				writeErr(w, http.StatusForbidden, "京东视频项目尚未开启 AI 效能服务")
+			} else {
+				writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+			}
 			return
 		}
 		var fErr error
-		filter, nextCover, keptCnt, rejectedCnt, durationMs, fErr = s.FilterOneJdSkuWithAI(r.Context(), sku, resolved.ImageFilterModel, actorName, extractClientIP(r))
+		filter, nextCover, keptCnt, rejectedCnt, durationMs, fErr = s.FilterOneJdSkuWithAIForProject(r.Context(), projectKey, sku, resolved.ImageFilterModel, actorName, extractClientIP(r))
 		if fErr != nil {
 			writeErr(w, aiInvokeErrorStatus(fErr), fErr.Error())
 			return
@@ -1276,13 +1301,13 @@ func (s *Server) handleFilterJdSkuImages(w http.ResponseWriter, r *http.Request)
 	if isSupplier {
 		queryOrg = orgID
 	}
-	detail, _ := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
+	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
 	logMsg := fmt.Sprintf("SKU=%s · 模式=%s · 模型=%s · 保留%d/物理清理%d", sku.SkuID, mode, filter.Model, keptCnt, rejectedCnt)
 	if filter.Status == "manual_salvage" {
 		logMsg = fmt.Sprintf("SKU=%s · 模式=%s · 模型=%s · 无匹配转入人工回捞池（保留全部采集图）", sku.SkuID, mode, filter.Model)
 	}
 	s.store.RecordBizLog(
-		"jd_graphic",
+		projectKey,
 		orgID,
 		orgName,
 		uid,
@@ -1313,6 +1338,15 @@ func (s *Server) handleFilterJdSkuImages(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) handleUpdateJdSkuImageFilter(w http.ResponseWriter, r *http.Request) {
+	s.updateJdSkuImageFilterByBiz(w, r, "graphic")
+}
+
+func (s *Server) updateJdSkuImageFilterByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
@@ -1329,7 +1363,7 @@ func (s *Server) handleUpdateJdSkuImageFilter(w http.ResponseWriter, r *http.Req
 
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	sku, err := s.store.GetJdSkuPoolItem(id)
-	if err != nil || sku == nil {
+	if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -1451,12 +1485,12 @@ func (s *Server) handleUpdateJdSkuImageFilter(w http.ResponseWriter, r *http.Req
 	if isSupplier {
 		queryOrg = orgID
 	}
-	detail, _ := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
+	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
 	if detail != nil && detail.Item != nil {
 		s.enqueueJdSkuPrewarm(detail.Item, false, true)
 	}
 	s.store.RecordBizLog(
-		"jd_graphic",
+		projectKey,
 		orgID,
 		orgName,
 		uid,

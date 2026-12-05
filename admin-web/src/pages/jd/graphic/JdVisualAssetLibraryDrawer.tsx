@@ -2,7 +2,9 @@ import {
   BgColorsOutlined,
   BulbOutlined,
   CameraOutlined,
+  CheckCircleOutlined,
   DeleteOutlined,
+  EditOutlined,
   EyeOutlined,
   FileTextOutlined,
   FolderOpenOutlined,
@@ -59,35 +61,31 @@ import {
   JdImagePreviewGroup,
 } from './JdSafeImage';
 import {
-  BODY_ZONE_OPTIONS,
   CAMERA_RULE_SUBKIND_OPTIONS,
   COLOR_BUCKET_LABEL_MAP,
   DEFAULT_VISUAL_ASSET_FILTERS,
-  ENV_VARIANT_FILTER_OPTIONS,
-  extractAssetFocalLengths,
   formatAgeGroupLabel,
   formatColorBucketLabel,
   formatEnvVariantLabel,
+  formatExpressionVibeLabel,
+  formatGazeModeLabel,
   formatGenderLabel,
+  formatGreenFoliageRatioLabel,
   formatLightingTagLabel,
+  formatPoseFamilyLabel,
+  formatPropTagLabel,
   formatSceneGroupShortLabel,
   formatSceneTypeLabel,
-  formatShotScaleLabel,
-  getBodyZoneMeta,
-  isGlobalVisualAssetKind,
+  formatVibeKeywordsText,
   normalizeColorBucketKey,
   normalizeInitialVisualKind,
   PERSONA_AGE_GROUP_FILTER_OPTIONS,
   PERSONA_GENDER_FILTER_OPTIONS,
-  POSE_AGE_GROUP_FILTER_OPTIONS,
   POSE_BACK_FILTER_OPTIONS,
-  POSE_GENDER_FILTER_OPTIONS,
   readStringField,
   resolveColorBaseBucket,
   resolveColorFamilyLabel,
   resolveVisualAssetTitleAndCode,
-  SCENE_TYPE_LABEL_MAP,
-  SHOT_SCALE_FILTER_OPTIONS,
   sanitizeVisualAssetFiltersForKind,
   type VisualAssetFilterState,
 } from './jdVisualRecipeHelpers';
@@ -100,7 +98,7 @@ const KIND_LABEL_MAP: Record<string, { label: string; color: string }> = {
   pose_single: { label: '动作线稿', color: 'blue' },
   env_sheet: { label: '实景空镜组', color: 'green' },
   color_harmony: { label: '穿搭色卡', color: 'purple' },
-  persona_card: { label: '真实人设卡', color: 'cyan' },
+  persona_card: { label: '素人骨相卡', color: 'cyan' },
   camera_card: { label: '机位规则', color: 'gold' },
   lighting_rule: { label: '光影规则', color: 'orange' },
 };
@@ -112,6 +110,89 @@ const SLOT_SHORT_MAP: Record<string, string> = {
   DETAIL_POV: '局部/微距',
   ENV_CLEAN: '纯净空镜',
 };
+
+const POSE_POOL_LABEL_MAP: Record<string, { label: string; color: string }> = {
+  WEAR_FULL: { label: '全身穿搭池', color: 'blue' },
+  WEAR_UPPER: { label: '上装半身池', color: 'cyan' },
+  WEAR_FOOT: { label: '穿戴看鞋池', color: 'geekblue' },
+  STILL_PAIR: { label: '静物鞋履摆拍', color: 'purple' },
+  STILL_ITEM: { label: '静物器物摆拍', color: 'gold' },
+};
+
+const POSE_POOL_OPTIONS = [
+  { label: '全部动作池', value: 'ALL' },
+  { label: '全身穿搭池', value: 'WEAR_FULL' },
+  { label: '上装半身池', value: 'WEAR_UPPER' },
+  { label: '穿戴看鞋池', value: 'WEAR_FOOT' },
+  { label: '静物鞋履摆拍', value: 'STILL_PAIR' },
+  { label: '静物器物摆拍', value: 'STILL_ITEM' },
+];
+
+const CLEAN_POSE_GENDER_OPTIONS = [
+  { label: '全部性别', value: 'ALL' },
+  { label: '男模特', value: 'male' },
+  { label: '女模特', value: 'female' },
+  { label: '静物无性别', value: 'none' },
+];
+
+const COLOR_MODE_OPTIONS = [
+  { label: '全部形态', value: 'ALL' },
+  { label: '穿戴穿搭', value: 'wearable' },
+  { label: '静物器物', value: 'object' },
+];
+
+const SCENE_USAGE_OPTIONS = [
+  { label: '全部用途', value: 'ALL' },
+  { label: '人物实景', value: 'human' },
+  { label: '静物微景', value: 'still' },
+];
+
+const SPACE_ENV_OPTIONS = [
+  { label: '全部空间', value: 'ALL' },
+  { label: '室外实景', value: 'outdoor' },
+  { label: '室内实景', value: 'indoor' },
+];
+
+const SEASON_TAG_OPTIONS = [
+  { label: '全部季节温感', value: 'ALL' },
+  { label: '四季通用', value: 'all_season' },
+  { label: '秋冬冷感', value: 'autumn_winter' },
+  { label: '春夏绿意', value: 'spring_summer' },
+];
+
+type UnifiedAssetStatusValue = 'ALL' | 'enabled' | 'needs_adjust' | 'disabled';
+
+const UNIFIED_STATUS_OPTIONS: Array<{
+  label: string;
+  value: UnifiedAssetStatusValue;
+}> = [
+  { label: '全部状态', value: 'ALL' },
+  { label: '启用中', value: 'enabled' },
+  { label: '待调整池', value: 'needs_adjust' },
+  { label: '已停用', value: 'disabled' },
+];
+
+function stripCategoryTitlePrefix(title: string, catL3?: string): string {
+  const cleanTitle = title.trim();
+  const cat = (catL3 || '').trim();
+  if (cat && cleanTitle.startsWith(cat)) {
+    const rest = cleanTitle.slice(cat.length).replace(/^[\s·•\-—/｜|]+/, '').trim();
+    if (rest) return rest;
+  }
+  const idx = cleanTitle.indexOf('·');
+  if (idx > 0 && idx <= 8) {
+    const rest = cleanTitle.slice(idx + 1).trim();
+    if (rest) return rest;
+  }
+  return cleanTitle;
+}
+
+function formatSeasonTagLabel(seasonTag?: string): { label: string; color: string } {
+  const s = (seasonTag || '').trim().toLowerCase();
+  if (s === 'autumn_winter') return { label: '秋冬冷感', color: 'orange' };
+  if (s === 'spring_summer') return { label: '春夏绿意', color: 'green' };
+  return { label: '四季通用', color: 'geekblue' };
+}
 
 interface EnvSceneGroupEntry {
   entryType: 'env_group';
@@ -319,7 +400,7 @@ function useVisualAssetImportActions({
           checked={replaceAllOnSync}
           onChange={(e) => setReplaceAllOnSync(e.target.checked)}
         >
-          同步前清空旧版视觉资产（推荐切换至 v3.0 资产包时勾选）
+          同步前清空旧版视觉资产（切换全量新资产包时建议勾选）
         </Checkbox>
       </Flex>
     </Modal>
@@ -361,7 +442,6 @@ export const JdVisualAssetLibraryView: React.FC<
 > = ({
   active = true,
   initialKind,
-  initialCatL3,
   showToolbar = true,
   onStatsChange,
 }) => {
@@ -373,12 +453,9 @@ export const JdVisualAssetLibraryView: React.FC<
       normalizeInitialVisualKind(initialKind);
     return {
       ...DEFAULT_VISUAL_ASSET_FILTERS,
-      kindFilter: initKind,
+      kindFilter: initKind === 'ALL' ? 'pose_single' : initKind,
       ruleSubKindFilter: initSubKind,
-      catL3Filter:
-        initialCatL3 && !isGlobalVisualAssetKind(initKind)
-          ? initialCatL3
-          : 'ALL',
+      catL3Filter: 'ALL',
     };
   });
   const [keywordInput, setKeywordInput] = useState<string>('');
@@ -390,74 +467,90 @@ export const JdVisualAssetLibraryView: React.FC<
   const [togglingGroupId, setTogglingGroupId] = useState<string | null>(null);
   const [deletingGroupId, setDeletingGroupId] = useState<string | null>(null);
   const [activeGroupId, setActiveGroupId] = useState<string | null>(null);
+  const [editTagModal, setEditTagModal] = useState<{
+    mode: 'pose' | 'env_group';
+    id?: number;
+    sceneGroupId?: string;
+    title: string;
+    posePool: string;
+    sceneUsage: string;
+    spaceEnv: string;
+    seasonTag: string;
+    assetStatus: string;
+    adjustNote: string;
+    saving: boolean;
+  } | null>(null);
   const [personaModalData, setPersonaModalData] = useState<{
     title: string;
     genderLabel?: string;
     ageLabel?: string;
+    hair?: string;
+    faceBone?: string;
+    skinTexture?: string;
+    vibeKeywords?: string | string[];
+    promptOnly?: boolean;
     multiviewPromptCn?: string;
     multiviewPromptFile?: string;
     distilledAppearanceCn?: string;
     expressionManagement?: string;
     microActionRules?: string;
   } | null>(null);
-  const autoAppliedCatRef = useRef<string | null>(
-    (() => {
-      const { kindFilter: initKind } = normalizeInitialVisualKind(initialKind);
-      return initialCatL3 && !isGlobalVisualAssetKind(initKind)
-        ? initialCatL3
-        : null;
-    })(),
-  );
-
   const {
     kindFilter,
     ruleSubKindFilter,
-    catL3Filter,
-    bodyZoneFilter,
-    shotScaleFilter,
     genderFilter,
     ageGroupFilter,
     backPoseFilter,
-    sceneTypeFilter,
-    envVariantFilter,
-    lightingTagFilter,
     colorBucketFilter,
-    focalLengthFilter,
     productModeFilter,
+    posePoolFilter,
+    sceneUsageFilter,
+    spaceEnvFilter,
+    seasonTagFilter,
+    assetStatusFilter,
     enabledFilter,
   } = filters;
 
+  const unifiedStatusValue: UnifiedAssetStatusValue =
+    assetStatusFilter === 'needs_adjust'
+      ? 'needs_adjust'
+      : enabledFilter === 'false'
+        ? 'disabled'
+        : enabledFilter === 'true'
+          ? 'enabled'
+          : 'ALL';
+
+  const handleUnifiedStatusChange = (val: UnifiedAssetStatusValue) => {
+    setFilters((prev) => {
+      if (val === 'needs_adjust') {
+        return { ...prev, assetStatusFilter: 'needs_adjust', enabledFilter: 'ALL' };
+      }
+      if (val === 'enabled') {
+        return { ...prev, assetStatusFilter: 'active', enabledFilter: 'true' };
+      }
+      if (val === 'disabled') {
+        return { ...prev, assetStatusFilter: 'ALL', enabledFilter: 'false' };
+      }
+      return { ...prev, assetStatusFilter: 'ALL', enabledFilter: 'ALL' };
+    });
+    setCurrentPage(1);
+  };
+
   useEffect(() => {
-    if (!active) return;
-    const { kindFilter: nextKind, ruleSubKindFilter: nextRuleSubKind } =
+    if (!active || !initialKind) return;
+    const { kindFilter: nextKindRaw, ruleSubKindFilter: nextRuleSubKind } =
       normalizeInitialVisualKind(initialKind);
-    if (initialKind) {
-      setFilters((prev) => {
-        const sanitized = sanitizeVisualAssetFiltersForKind(
-          prev,
-          nextKind,
-          undefined,
-          nextRuleSubKind,
-        );
-        if (initialCatL3 && !isGlobalVisualAssetKind(nextKind)) {
-          return { ...sanitized, catL3Filter: initialCatL3 };
-        }
-        return sanitized;
-      });
-      autoAppliedCatRef.current =
-        initialCatL3 && !isGlobalVisualAssetKind(nextKind)
-          ? initialCatL3
-          : null;
-      setCurrentPage(1);
-    } else if (initialCatL3) {
-      setFilters((prev) => {
-        if (isGlobalVisualAssetKind(prev.kindFilter)) return prev;
-        return { ...prev, catL3Filter: initialCatL3 };
-      });
-      autoAppliedCatRef.current = initialCatL3;
-      setCurrentPage(1);
-    }
-  }, [active, initialKind, initialCatL3]);
+    const nextKind = nextKindRaw === 'ALL' ? 'pose_single' : nextKindRaw;
+    setFilters((prev) =>
+      sanitizeVisualAssetFiltersForKind(
+        prev,
+        nextKind,
+        undefined,
+        nextRuleSubKind,
+      ),
+    );
+    setCurrentPage(1);
+  }, [active, initialKind]);
 
   const queryParams = useMemo(() => {
     const requestKind =
@@ -471,82 +564,62 @@ export const JdVisualAssetLibraryView: React.FC<
 
     return {
       kind: requestKind,
-      catL3:
-        (kindFilter === 'ALL' ||
-          kindFilter === 'pose_single' ||
-          kindFilter === 'env_sheet' ||
-          kindFilter === 'color_harmony') &&
-        catL3Filter !== 'ALL'
-          ? catL3Filter
-          : undefined,
-      bodyZone: bodyZoneFilter !== 'ALL' ? bodyZoneFilter : undefined,
-      shotScale:
-        (kindFilter === 'pose_single' || kindFilter === 'camera_lighting') &&
-        shotScaleFilter !== 'ALL'
-          ? shotScaleFilter
-          : undefined,
       gender:
         (kindFilter === 'pose_single' || kindFilter === 'persona_card') &&
         genderFilter !== 'ALL'
           ? genderFilter
           : undefined,
       ageGroup:
-        (kindFilter === 'pose_single' || kindFilter === 'persona_card') &&
-        ageGroupFilter !== 'ALL'
+        kindFilter === 'persona_card' && ageGroupFilter !== 'ALL'
           ? ageGroupFilter
           : undefined,
       hasBackPose:
         kindFilter === 'pose_single' && backPoseFilter !== 'ALL'
           ? backPoseFilter
           : undefined,
-      sceneType:
-        kindFilter === 'env_sheet' && sceneTypeFilter !== 'ALL'
-          ? sceneTypeFilter
-          : undefined,
-      envVariant:
-        kindFilter === 'env_sheet' && envVariantFilter !== 'ALL'
-          ? envVariantFilter
-          : undefined,
       colorBucket:
         kindFilter === 'color_harmony' && colorBucketFilter !== 'ALL'
           ? colorBucketFilter
           : undefined,
-      lightingTag:
-        (kindFilter === 'env_sheet' ||
-          (kindFilter === 'camera_lighting' &&
-            ruleSubKindFilter !== 'camera_card')) &&
-        lightingTagFilter !== 'ALL'
-          ? lightingTagFilter
-          : undefined,
-      focalLength:
-        kindFilter === 'camera_lighting' &&
-        ruleSubKindFilter !== 'lighting_rule' &&
-        focalLengthFilter !== 'ALL'
-          ? focalLengthFilter
-          : undefined,
       productMode:
-        (kindFilter === 'ALL' || kindFilter === 'env_sheet') &&
+        (kindFilter === 'color_harmony' || kindFilter === 'env_sheet') &&
         productModeFilter !== 'ALL'
           ? productModeFilter
           : undefined,
+      posePool:
+        kindFilter === 'pose_single' && posePoolFilter !== 'ALL'
+          ? posePoolFilter
+          : undefined,
+      sceneUsage:
+        kindFilter === 'env_sheet' && sceneUsageFilter !== 'ALL'
+          ? sceneUsageFilter
+          : undefined,
+      spaceEnv:
+        kindFilter === 'env_sheet' && spaceEnvFilter !== 'ALL'
+          ? spaceEnvFilter
+          : undefined,
+      seasonTag:
+        kindFilter === 'env_sheet' && seasonTagFilter !== 'ALL'
+          ? seasonTagFilter
+          : undefined,
+      assetStatus:
+        assetStatusFilter !== 'ALL' ? assetStatusFilter : undefined,
       enabled: enabledFilter !== 'ALL' ? enabledFilter : undefined,
       keyword: appliedKeyword || undefined,
     };
   }, [
     kindFilter,
     ruleSubKindFilter,
-    catL3Filter,
-    bodyZoneFilter,
-    shotScaleFilter,
     genderFilter,
     ageGroupFilter,
     backPoseFilter,
-    sceneTypeFilter,
-    envVariantFilter,
     colorBucketFilter,
-    lightingTagFilter,
-    focalLengthFilter,
     productModeFilter,
+    posePoolFilter,
+    sceneUsageFilter,
+    spaceEnvFilter,
+    seasonTagFilter,
+    assetStatusFilter,
     enabledFilter,
     appliedKeyword,
   ]);
@@ -584,17 +657,6 @@ export const JdVisualAssetLibraryView: React.FC<
       const resolved = resolveVisualAssetTitleAndCode(it);
 
       if (
-        shotScaleFilter !== 'ALL' &&
-        (kindFilter === 'pose_single' || kindFilter === 'camera_lighting')
-      ) {
-        if (
-          resolved.shotScale.toUpperCase() !== shotScaleFilter.toUpperCase()
-        ) {
-          return false;
-        }
-      }
-
-      if (
         genderFilter !== 'ALL' &&
         (kindFilter === 'pose_single' || kindFilter === 'persona_card')
       ) {
@@ -618,10 +680,7 @@ export const JdVisualAssetLibraryView: React.FC<
         if (!matched) return false;
       }
 
-      if (
-        ageGroupFilter !== 'ALL' &&
-        (kindFilter === 'pose_single' || kindFilter === 'persona_card')
-      ) {
+      if (ageGroupFilter !== 'ALL' && kindFilter === 'persona_card') {
         const ag = resolved.ageGroup.toLowerCase();
         const targetAg = ageGroupFilter.toLowerCase();
         if (targetAg === 'universal') {
@@ -638,32 +697,6 @@ export const JdVisualAssetLibraryView: React.FC<
         }
       }
 
-      if (kindFilter === 'env_sheet' && sceneTypeFilter !== 'ALL') {
-        const st = readStringField(
-          resolved.meta,
-          'scene_type',
-          'sceneType',
-        ).toLowerCase();
-        if (st !== sceneTypeFilter.toLowerCase()) {
-          return false;
-        }
-      }
-
-      if (envVariantFilter !== 'ALL' && kindFilter === 'env_sheet') {
-        if (it.assetKind === 'env_sheet') {
-          const effectiveVariant =
-            resolved.envVariant ||
-            (resolved.viewIndex && resolved.viewIndex !== 'V1'
-              ? 'multi_angle'
-              : 'single');
-          if (
-            effectiveVariant.toLowerCase() !== envVariantFilter.toLowerCase()
-          ) {
-            return false;
-          }
-        }
-      }
-
       if (kindFilter === 'color_harmony' && colorBucketFilter !== 'ALL') {
         const targetBucket = normalizeColorBucketKey(colorBucketFilter);
         const itemBucket = normalizeColorBucketKey(
@@ -675,26 +708,66 @@ export const JdVisualAssetLibraryView: React.FC<
         }
       }
 
-      if (
-        lightingTagFilter !== 'ALL' &&
-        (kindFilter === 'env_sheet' ||
-          (kindFilter === 'camera_lighting' &&
-            ruleSubKindFilter !== 'camera_card'))
-      ) {
-        if (
-          resolved.lightingTag.toLowerCase() !== lightingTagFilter.toLowerCase()
-        ) {
+      if (kindFilter === 'color_harmony' && productModeFilter !== 'ALL') {
+        const itemMode = (
+          it.productMode ||
+          (resolved.bodyZone === 'object' ? 'object' : 'wearable')
+        ).toLowerCase();
+        if (itemMode !== productModeFilter.toLowerCase()) {
           return false;
         }
       }
 
-      if (
-        kindFilter === 'camera_lighting' &&
-        ruleSubKindFilter !== 'lighting_rule' &&
-        focalLengthFilter !== 'ALL'
-      ) {
-        const focals = extractAssetFocalLengths(it);
-        if (!focals.includes(focalLengthFilter.toLowerCase())) {
+      if (kindFilter === 'pose_single' && posePoolFilter !== 'ALL') {
+        const pp = (
+          it.posePool ||
+          readStringField(resolved.meta, 'pose_pool', 'posePool')
+        ).toUpperCase();
+        if (pp !== posePoolFilter.toUpperCase()) {
+          return false;
+        }
+      }
+
+      if (kindFilter === 'env_sheet' && sceneUsageFilter !== 'ALL') {
+        const su = (
+          it.sceneUsage ||
+          readStringField(resolved.meta, 'scene_usage', 'sceneUsage') ||
+          (it.productMode === 'object' ? 'still' : 'human')
+        ).toLowerCase();
+        if (su !== sceneUsageFilter.toLowerCase()) {
+          return false;
+        }
+      }
+
+      if (kindFilter === 'env_sheet' && spaceEnvFilter !== 'ALL') {
+        const se = (
+          it.spaceEnv ||
+          readStringField(resolved.meta, 'space_env', 'spaceEnv') ||
+          (resolved.meta?.is_indoor ? 'indoor' : 'outdoor')
+        ).toLowerCase();
+        if (se !== spaceEnvFilter.toLowerCase()) {
+          return false;
+        }
+      }
+
+      if (kindFilter === 'env_sheet' && seasonTagFilter !== 'ALL') {
+        const st = (
+          it.seasonTag ||
+          readStringField(resolved.meta, 'season_tag', 'seasonTag') ||
+          'all_season'
+        ).toLowerCase();
+        if (st !== seasonTagFilter.toLowerCase()) {
+          return false;
+        }
+      }
+
+      if (assetStatusFilter !== 'ALL') {
+        const ast = (
+          it.assetStatus ||
+          readStringField(resolved.meta, 'asset_status', 'assetStatus') ||
+          'active'
+        ).toLowerCase();
+        if (ast !== assetStatusFilter.toLowerCase()) {
           return false;
         }
       }
@@ -705,15 +778,16 @@ export const JdVisualAssetLibraryView: React.FC<
     rawItems,
     kindFilter,
     ruleSubKindFilter,
-    shotScaleFilter,
     genderFilter,
     ageGroupFilter,
     backPoseFilter,
-    sceneTypeFilter,
-    envVariantFilter,
     colorBucketFilter,
-    lightingTagFilter,
-    focalLengthFilter,
+    productModeFilter,
+    posePoolFilter,
+    sceneUsageFilter,
+    spaceEnvFilter,
+    seasonTagFilter,
+    assetStatusFilter,
   ]);
 
   const stats: JdVisualAssetStats = data?.stats || {
@@ -745,26 +819,6 @@ export const JdVisualAssetLibraryView: React.FC<
   useEffect(() => {
     onStatsChangeRef.current?.(stats.total);
   }, [stats.total]);
-
-  // 若详情页带入的 initialCatL3 不在资产库覆盖类目中，自动回退为全部类目避免 0 条死胡同
-  useEffect(() => {
-    if (!data || !autoAppliedCatRef.current) return;
-    const cats =
-      kindFilter === 'pose_single' && data.stats?.poseCategories?.length
-        ? data.stats.poseCategories
-        : kindFilter === 'env_sheet' && data.stats?.envCategories?.length
-          ? data.stats.envCategories
-          : data.stats?.categories || [];
-    if (
-      catL3Filter === autoAppliedCatRef.current &&
-      cats.length > 0 &&
-      !cats.includes(catL3Filter)
-    ) {
-      setFilters((prev) => ({ ...prev, catL3Filter: 'ALL' }));
-      setCurrentPage(1);
-    }
-    autoAppliedCatRef.current = null;
-  }, [data, catL3Filter, kindFilter]);
 
   const colorCount = stats.colorCount ?? 0;
   const personaCount = stats.personaCount ?? 0;
@@ -852,65 +906,6 @@ export const JdVisualAssetLibraryView: React.FC<
     return displayEntries.slice(start, start + pageSize);
   }, [displayEntries, currentPage, pageSize]);
 
-  const catL3Options = useMemo(() => {
-    const sourceCats =
-      kindFilter === 'pose_single'
-        ? stats.poseCategories?.length
-          ? stats.poseCategories
-          : stats.categories
-        : kindFilter === 'env_sheet'
-          ? stats.envCategories?.length
-            ? stats.envCategories
-            : stats.categories
-          : kindFilter === 'color_harmony'
-            ? stats.colorCategories?.length
-              ? stats.colorCategories
-              : stats.categories
-            : stats.categories;
-    return [
-      { label: '全部三级类目', value: 'ALL' },
-      ...(sourceCats || []).map((c) => ({ label: c, value: c })),
-    ];
-  }, [
-    kindFilter,
-    stats.poseCategories,
-    stats.envCategories,
-    stats.colorCategories,
-    stats.categories,
-  ]);
-
-  const sceneTypeOptions = useMemo(() => {
-    const keys = stats.sceneTypes?.length
-      ? stats.sceneTypes
-      : Object.keys(SCENE_TYPE_LABEL_MAP);
-    return [
-      { label: '全部场景类型', value: 'ALL' },
-      ...keys.map((k) => ({ label: formatSceneTypeLabel(k), value: k })),
-    ];
-  }, [stats.sceneTypes]);
-
-  const envLightingTagOptions = useMemo(
-    () => [
-      { label: '全部光影氛围', value: 'ALL' },
-      ...(stats.envLightingTags || []).map((tag) => ({
-        label: formatLightingTagLabel(tag),
-        value: tag,
-      })),
-    ],
-    [stats.envLightingTags],
-  );
-
-  const ruleLightingTagOptions = useMemo(
-    () => [
-      { label: '全部光影氛围', value: 'ALL' },
-      ...(stats.ruleLightingTags || []).map((tag) => ({
-        label: formatLightingTagLabel(tag),
-        value: tag,
-      })),
-    ],
-    [stats.ruleLightingTags],
-  );
-
   const colorBucketOptions = useMemo(() => {
     const rawKeys = stats.colorBuckets?.length
       ? stats.colorBuckets
@@ -932,29 +927,18 @@ export const JdVisualAssetLibraryView: React.FC<
     ];
   }, [stats.colorBuckets]);
 
-  const focalLengthOptions = useMemo(
-    () => [
-      { label: '全部焦段', value: 'ALL' },
-      ...(stats.cameraFocalLengths || []).map((f) => ({ label: f, value: f })),
-    ],
-    [stats.cameraFocalLengths],
-  );
-
   const hasFilter =
-    kindFilter !== 'ALL' ||
     ruleSubKindFilter !== 'ALL' ||
-    catL3Filter !== 'ALL' ||
-    bodyZoneFilter !== 'ALL' ||
-    shotScaleFilter !== 'ALL' ||
     genderFilter !== 'ALL' ||
     ageGroupFilter !== 'ALL' ||
     backPoseFilter !== 'ALL' ||
-    sceneTypeFilter !== 'ALL' ||
-    envVariantFilter !== 'ALL' ||
-    lightingTagFilter !== 'ALL' ||
     colorBucketFilter !== 'ALL' ||
-    focalLengthFilter !== 'ALL' ||
     productModeFilter !== 'ALL' ||
+    posePoolFilter !== 'ALL' ||
+    sceneUsageFilter !== 'ALL' ||
+    spaceEnvFilter !== 'ALL' ||
+    seasonTagFilter !== 'ALL' ||
+    assetStatusFilter !== 'ALL' ||
     enabledFilter !== 'ALL' ||
     Boolean(appliedKeyword);
 
@@ -963,9 +947,6 @@ export const JdVisualAssetLibraryView: React.FC<
       key: K,
       value: VisualAssetFilterState[K],
     ) => {
-      if (key === 'catL3Filter') {
-        autoAppliedCatRef.current = null;
-      }
       setFilters((prev) => ({ ...prev, [key]: value }));
       setCurrentPage(1);
     },
@@ -973,8 +954,10 @@ export const JdVisualAssetLibraryView: React.FC<
   );
 
   const resetFilters = () => {
-    autoAppliedCatRef.current = null;
-    setFilters(DEFAULT_VISUAL_ASSET_FILTERS);
+    setFilters((prev) => ({
+      ...DEFAULT_VISUAL_ASSET_FILTERS,
+      kindFilter: prev.kindFilter === 'ALL' ? 'pose_single' : prev.kindFilter,
+    }));
     setKeywordInput('');
     setAppliedKeyword('');
     setCurrentPage(1);
@@ -982,12 +965,7 @@ export const JdVisualAssetLibraryView: React.FC<
 
   const handleSelectKind = (targetKind: string) => {
     const nextKind =
-      targetKind === 'ALL'
-        ? 'ALL'
-        : kindFilter === targetKind
-          ? 'ALL'
-          : targetKind;
-    autoAppliedCatRef.current = null;
+      targetKind === 'ALL' ? 'pose_single' : targetKind;
     setFilters((prev) =>
       sanitizeVisualAssetFiltersForKind(prev, nextKind, stats),
     );
@@ -1065,6 +1043,62 @@ export const JdVisualAssetLibraryView: React.FC<
       message.error(e instanceof Error ? e.message : '删除空镜组失败');
     } finally {
       setDeletingGroupId(null);
+    }
+  };
+
+  const handleSaveEditTags = async () => {
+    if (!editTagModal || editTagModal.saving) return;
+    setEditTagModal((prev) => (prev ? { ...prev, saving: true } : prev));
+    try {
+      if (editTagModal.mode === 'env_group' && editTagModal.sceneGroupId) {
+        await jdApi.updateJdVisualSceneGroupTags(editTagModal.sceneGroupId, {
+          sceneUsage: editTagModal.sceneUsage,
+          spaceEnv: editTagModal.spaceEnv,
+          seasonTag:
+            editTagModal.spaceEnv === 'indoor'
+              ? 'all_season'
+              : editTagModal.seasonTag,
+          assetStatus: editTagModal.assetStatus,
+          adjustNote: editTagModal.adjustNote,
+        });
+        message.success(`已更新空镜组 ${editTagModal.sceneGroupId} 标签`);
+      } else if (editTagModal.mode === 'pose' && editTagModal.id) {
+        await jdApi.updateJdVisualAssetTags(editTagModal.id, {
+          posePool: editTagModal.posePool,
+          assetStatus: editTagModal.assetStatus,
+          adjustNote: editTagModal.adjustNote,
+        });
+        message.success(`已更新动作 ${editTagModal.title} 池位与状态`);
+      }
+      setEditTagModal(null);
+      await invalidateAssets();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '更新标签失败');
+      setEditTagModal((prev) => (prev ? { ...prev, saving: false } : prev));
+    }
+  };
+
+  const handleQuickRestoreActive = async (
+    mode: 'pose' | 'env_group',
+    idOrGroup: number | string,
+  ) => {
+    try {
+      if (mode === 'env_group') {
+        await jdApi.updateJdVisualSceneGroupTags(String(idOrGroup), {
+          assetStatus: 'active',
+          adjustNote: '',
+        });
+        message.success(`已将空镜组 ${idOrGroup} 恢复至正常启用池`);
+      } else {
+        await jdApi.updateJdVisualAssetTags(Number(idOrGroup), {
+          assetStatus: 'active',
+          adjustNote: '',
+        });
+        message.success('已将该动作恢复至正常启用池');
+      }
+      await invalidateAssets();
+    } catch (e: unknown) {
+      message.error(e instanceof Error ? e.message : '恢复启用失败');
     }
   };
 
@@ -1202,40 +1236,6 @@ export const JdVisualAssetLibraryView: React.FC<
       );
     }
 
-    if (item.fileUrl) {
-      const versionedFileUrl = item.updatedAt
-        ? `${item.fileUrl}${item.fileUrl.includes('?') ? '&' : '?'}v=${item.updatedAt}`
-        : item.fileUrl;
-      return (
-        <div
-          style={{
-            height: 184,
-            borderRadius: 8,
-            overflow: 'hidden',
-            background: '#ffffff',
-            border: `1px solid ${token.colorBorderSecondary}`,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-        >
-          <Image
-            src={buildJdThumbImageUrl(versionedFileUrl)}
-            preview={{ src: buildJdImageUrl(versionedFileUrl) }}
-            fallback={JD_IMAGE_FALLBACK_DATA_URI}
-            alt={title}
-            width="100%"
-            height={184}
-            style={{
-              objectFit: 'contain',
-              display: 'block',
-              background: '#ffffff',
-            }}
-          />
-        </div>
-      );
-    }
-
     if (item.assetKind === 'color_harmony') {
       const ruleMeta =
         meta &&
@@ -1244,6 +1244,9 @@ export const JdVisualAssetLibraryView: React.FC<
         !Array.isArray(meta.rule)
           ? (meta.rule as Record<string, unknown>)
           : meta;
+      const primaryHex =
+        readStringField(meta, 'primary_hex', 'main_hex', 'dominant_hex') ||
+        readStringField(ruleMeta, 'primary_hex', 'main_hex', 'dominant_hex');
       const swatches = [
         {
           label: '内搭',
@@ -1258,7 +1261,7 @@ export const JdVisualAssetLibraryView: React.FC<
           hex: readStringField(ruleMeta, 'footwear_hex'),
         },
         {
-          label: '场景',
+          label: '背景',
           hex: readStringField(ruleMeta, 'background_hex'),
         },
       ].filter((s) => s.hex);
@@ -1268,22 +1271,57 @@ export const JdVisualAssetLibraryView: React.FC<
           style={{
             height: 184,
             borderRadius: 8,
-            padding: 12,
+            padding: 10,
             background: token.colorFillQuaternary,
             border: `1px solid ${token.colorBorderSecondary}`,
             display: 'flex',
             flexDirection: 'column',
             justifyContent: 'space-between',
+            gap: 8,
           }}
         >
-          <Space size={6}>
-            <BgColorsOutlined style={{ color: token.colorPrimary }} />
-            <Text strong style={{ fontSize: 13 }}>
-              {readStringField(meta, 'title', 'label') ||
-                readStringField(ruleMeta, 'title', 'label') ||
-                title}
-            </Text>
-          </Space>
+          <Flex
+            align="center"
+            justify="space-between"
+            gap={8}
+            style={{
+              padding: '7px 10px',
+              borderRadius: 6,
+              background: token.colorBgContainer,
+              border: `1px solid ${token.colorBorderSecondary}`,
+            }}
+          >
+            <Flex align="center" gap={8}>
+              <span
+                style={{
+                  width: 22,
+                  height: 22,
+                  borderRadius: 5,
+                  background: primaryHex || swatches[0]?.hex || '#cbd5e1',
+                  border: '1px solid rgba(0,0,0,0.12)',
+                  flexShrink: 0,
+                }}
+              />
+              <div>
+                <div style={{ fontSize: 11, color: token.colorTextSecondary }}>
+                  主品基调
+                </div>
+                <div
+                  style={{
+                    fontSize: 12,
+                    fontWeight: 600,
+                    fontFamily: 'monospace',
+                    color: token.colorText,
+                  }}
+                >
+                  {primaryHex || '自适应主色'}
+                </div>
+              </div>
+            </Flex>
+            <BgColorsOutlined
+              style={{ color: token.colorPrimary, fontSize: 15 }}
+            />
+          </Flex>
           <Row gutter={[6, 6]}>
             {swatches.map((sw) => (
               <Col span={12} key={sw.label}>
@@ -1332,6 +1370,91 @@ export const JdVisualAssetLibraryView: React.FC<
     }
 
     const isPersona = item.assetKind === 'persona_card';
+    const isPersonaPromptOnly =
+      isPersona &&
+      (Boolean(
+        item.promptOnly ?? item.prompt_only ?? meta?.prompt_only,
+      ) ||
+        !item.fileUrl);
+
+    if (item.fileUrl && !isPersonaPromptOnly) {
+      const versionedFileUrl = item.updatedAt
+        ? `${item.fileUrl}${item.fileUrl.includes('?') ? '&' : '?'}v=${item.updatedAt}`
+        : item.fileUrl;
+      return (
+        <div
+          style={{
+            height: 184,
+            borderRadius: 8,
+            overflow: 'hidden',
+            background: '#ffffff',
+            border: `1px solid ${token.colorBorderSecondary}`,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <Image
+            src={buildJdThumbImageUrl(versionedFileUrl)}
+            preview={{ src: buildJdImageUrl(versionedFileUrl) }}
+            fallback={JD_IMAGE_FALLBACK_DATA_URI}
+            alt={title}
+            width="100%"
+            height={184}
+            style={{
+              objectFit: 'contain',
+              display: 'block',
+              background: '#ffffff',
+            }}
+          />
+        </div>
+      );
+    }
+
+    if (isPersona) {
+      const genderText =
+        formatGenderLabel(readStringField(meta, 'gender') || item.gender) ||
+        '-';
+      const ageLabelText =
+        formatAgeGroupLabel(
+          readStringField(meta, 'age_group', 'ageGroup') || item.ageGroup,
+          readStringField(meta, 'age'),
+        ) || '-';
+      const hairText =
+        readStringField(meta, 'hair') || '自然日常发式 · 无真人底照';
+
+      return (
+        <div
+          style={{
+            height: 76,
+            borderRadius: 8,
+            padding: '10px 12px',
+            background: `linear-gradient(135deg, ${token.colorInfoBg} 0%, ${token.colorFillQuaternary} 100%)`,
+            border: `1px solid ${token.colorInfoBorder || token.colorBorderSecondary}`,
+            display: 'flex',
+            flexDirection: 'column',
+            justifyContent: 'space-between',
+            overflow: 'hidden',
+          }}
+        >
+          <Flex justify="space-between" align="center" gap={6}>
+            <Space size={6}>
+              <UserOutlined style={{ color: token.colorInfo, flexShrink: 0 }} />
+              <Text strong style={{ fontSize: 12.5 }}>
+                {genderText} · {ageLabelText}
+              </Text>
+            </Space>
+            <Tag color="cyan" style={{ margin: 0, fontSize: 10.5, flexShrink: 0 }}>
+              纯文本 · 零真人照
+            </Tag>
+          </Flex>
+          <Text type="secondary" ellipsis style={{ fontSize: 11.5 }}>
+            发型：{hairText}
+          </Text>
+        </div>
+      );
+    }
+
     return (
       <div
         style={{
@@ -1346,11 +1469,7 @@ export const JdVisualAssetLibraryView: React.FC<
         }}
       >
         <Space size={6}>
-          {isPersona ? (
-            <UserOutlined style={{ color: token.colorInfo }} />
-          ) : (
-            <CameraOutlined style={{ color: token.colorWarning }} />
-          )}
+          <CameraOutlined style={{ color: token.colorWarning }} />
           <Text strong style={{ fontSize: 13 }}>
             {title}
           </Text>
@@ -1360,57 +1479,25 @@ export const JdVisualAssetLibraryView: React.FC<
           gap={4}
           style={{ fontSize: 12, color: token.colorTextSecondary }}
         >
-          {isPersona ? (
-            <>
-              <div>
-                人设：
-                {formatGenderLabel(
-                  readStringField(meta, 'gender') || item.gender,
-                ) || '-'}{' '}
-                · {readStringField(meta, 'age') || '-'}
-              </div>
-              <div
-                style={{
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                发型：{readStringField(meta, 'hair') || '-'}
-              </div>
-              <div
-                style={{
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                配饰：{readStringField(meta, 'accessories') || '-'}
-              </div>
-            </>
-          ) : (
-            <>
-              <div>机型：{readStringField(meta, 'device') || '-'}</div>
-              <div
-                style={{
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                景深：{readStringField(meta, 'dof') || '-'}
-              </div>
-              <div
-                style={{
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                光线：{readStringField(meta, 'light') || '-'}
-              </div>
-            </>
-          )}
+          <div>机型：{readStringField(meta, 'device') || '-'}</div>
+          <div
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            景深：{readStringField(meta, 'dof') || '-'}
+          </div>
+          <div
+            style={{
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
+            光线：{readStringField(meta, 'light') || '-'}
+          </div>
         </Flex>
       </div>
     );
@@ -1446,10 +1533,10 @@ export const JdVisualAssetLibraryView: React.FC<
     },
     {
       key: 'persona_card',
-      label: '真实人设卡',
+      label: '素人骨相卡',
       value: personaCount,
       color: '#0891b2',
-      hint: '点击筛选分年龄段素人基准人设',
+      hint: '点击筛选分年龄段纯文本素人骨相档案',
       activeCard: kindFilter === 'persona_card',
     },
     {
@@ -1471,64 +1558,10 @@ export const JdVisualAssetLibraryView: React.FC<
         : kindFilter === 'color_harmony'
           ? '搜索色卡名称 / 色值 / 场景描述'
           : kindFilter === 'persona_card'
-            ? '搜索人设标题 / 年龄 / 骨相 / 微动作'
+            ? '搜索素人标题 / 年龄 / 骨相 / 肤质 / 微动作'
             : kindFilter === 'camera_lighting'
               ? '搜索规则标题 / 机型焦段 / 景深 / 光影'
               : '搜索中文标题 / 编号 / 提示词';
-
-  const bodyZoneSelect = (
-    <Select
-      style={{ width: 168, height: 34 }}
-      value={bodyZoneFilter}
-      onChange={(v) => updateFilter('bodyZoneFilter', v)}
-      options={BODY_ZONE_OPTIONS}
-    />
-  );
-
-  const shotScaleSelect = (
-    <Select
-      style={{ width: 172, height: 34 }}
-      value={shotScaleFilter}
-      onChange={(v) => updateFilter('shotScaleFilter', v)}
-      options={SHOT_SCALE_FILTER_OPTIONS}
-    />
-  );
-
-  const catL3Select = (
-    <Select
-      showSearch={{ optionFilterProp: 'label' }}
-      style={{ width: 150, height: 34 }}
-      value={catL3Filter}
-      onChange={(v) => updateFilter('catL3Filter', v)}
-      options={catL3Options}
-    />
-  );
-
-  const productModeSelect = (
-    <Select
-      style={{ width: 112, height: 34 }}
-      value={productModeFilter}
-      onChange={(v) => updateFilter('productModeFilter', v)}
-      options={[
-        { label: '全部形态', value: 'ALL' },
-        { label: '穿戴类', value: 'wearable' },
-        { label: '器物类', value: 'object' },
-      ]}
-    />
-  );
-
-  const enabledSelect = (
-    <Select
-      style={{ width: 106, height: 34 }}
-      value={enabledFilter}
-      onChange={(v) => updateFilter('enabledFilter', v)}
-      options={[
-        { label: '全部状态', value: 'ALL' },
-        { label: '仅已启用', value: 'true' },
-        { label: '仅已停用', value: 'false' },
-      ]}
-    />
-  );
 
   return (
     <>
@@ -1543,15 +1576,49 @@ export const JdVisualAssetLibraryView: React.FC<
               <Tag color="blue" style={{ margin: 0 }}>
                 已启用 {enabledCount} / 共 {stats.total} 项
               </Tag>
-              <Tag style={{ margin: 0 }}>
-                覆盖 {stats.categories?.length ?? 0} 个三级类目
-              </Tag>
             </Space>
             {actionButtons}
           </Flex>
         )}
 
-        {/* 顶部 5 类资产概览统计卡（点击直达分类） */}
+        {(stats.needsAdjustCount || 0) > 0 && (
+          <Alert
+            type="warning"
+            showIcon
+            title={`当前有 ${stats.needsAdjustCount} 项视觉资产处于「待调整」池（已自动暂停生图调度，等待优化或恢复）`}
+            action={
+              <Space size={6}>
+                <Button
+                  size="small"
+                  type="primary"
+                  ghost
+                  onClick={() => {
+                    setFilters((prev) => ({
+                      ...DEFAULT_VISUAL_ASSET_FILTERS,
+                      kindFilter:
+                        prev.kindFilter === 'ALL' ? 'pose_single' : prev.kindFilter,
+                      assetStatusFilter: 'needs_adjust',
+                      enabledFilter: 'ALL',
+                    }));
+                    setCurrentPage(1);
+                  }}
+                >
+                  查看待调整池
+                </Button>
+                {assetStatusFilter === 'needs_adjust' && (
+                  <Button
+                    size="small"
+                    onClick={() => handleUnifiedStatusChange('ALL')}
+                  >
+                    返回全部
+                  </Button>
+                )}
+              </Space>
+            }
+          />
+        )}
+
+        {/* 顶部 5 类资产概览统计卡（点击切换板块 Tab） */}
         <div
           style={{
             display: 'grid',
@@ -1562,11 +1629,7 @@ export const JdVisualAssetLibraryView: React.FC<
           {summaryCards.map((card) => (
             <Tooltip
               key={card.key}
-              title={
-                card.activeCard
-                  ? '当前已筛选该分类 · 再次点击返回全部资产'
-                  : card.hint
-              }
+              title={card.activeCard ? '当前正在浏览该板块' : card.hint}
             >
               <Card
                 size="small"
@@ -1619,77 +1682,65 @@ export const JdVisualAssetLibraryView: React.FC<
         >
           <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
             <Space wrap size={8}>
-              {kindFilter === 'ALL' && (
-                <>
-                  {bodyZoneSelect}
-                  {catL3Select}
-                  {productModeSelect}
-                </>
-              )}
-
               {kindFilter === 'pose_single' && (
                 <>
-                  {bodyZoneSelect}
-                  {shotScaleSelect}
                   <Select
-                    style={{ width: 156, height: 34 }}
+                    style={{ width: 146, height: 34 }}
+                    value={posePoolFilter}
+                    onChange={(v) => updateFilter('posePoolFilter', v)}
+                    options={POSE_POOL_OPTIONS}
+                  />
+                  <Select
+                    style={{ width: 120, height: 34 }}
                     value={genderFilter}
                     onChange={(v) => updateFilter('genderFilter', v)}
-                    options={POSE_GENDER_FILTER_OPTIONS}
+                    options={CLEAN_POSE_GENDER_OPTIONS}
                   />
                   <Select
-                    style={{ width: 176, height: 34 }}
-                    value={ageGroupFilter}
-                    onChange={(v) => updateFilter('ageGroupFilter', v)}
-                    options={POSE_AGE_GROUP_FILTER_OPTIONS}
-                  />
-                  <Select
-                    style={{ width: 124, height: 34 }}
+                    style={{ width: 120, height: 34 }}
                     value={backPoseFilter}
                     onChange={(v) => updateFilter('backPoseFilter', v)}
                     options={POSE_BACK_FILTER_OPTIONS}
                   />
-                  {catL3Select}
                 </>
               )}
 
               {kindFilter === 'env_sheet' && (
                 <>
                   <Select
-                    style={{ width: 138, height: 34 }}
-                    value={sceneTypeFilter}
-                    onChange={(v) => updateFilter('sceneTypeFilter', v)}
-                    options={sceneTypeOptions}
+                    style={{ width: 126, height: 34 }}
+                    value={sceneUsageFilter}
+                    onChange={(v) => updateFilter('sceneUsageFilter', v)}
+                    options={SCENE_USAGE_OPTIONS}
                   />
                   <Select
-                    style={{ width: 174, height: 34 }}
-                    value={envVariantFilter}
-                    onChange={(v) => updateFilter('envVariantFilter', v)}
-                    options={ENV_VARIANT_FILTER_OPTIONS}
+                    style={{ width: 126, height: 34 }}
+                    value={spaceEnvFilter}
+                    onChange={(v) => updateFilter('spaceEnvFilter', v)}
+                    options={SPACE_ENV_OPTIONS}
                   />
-                  {(stats.envLightingTags || []).length > 0 && (
-                    <Select
-                      style={{ width: 154, height: 34 }}
-                      value={lightingTagFilter}
-                      onChange={(v) => updateFilter('lightingTagFilter', v)}
-                      options={envLightingTagOptions}
-                    />
-                  )}
-                  {bodyZoneSelect}
-                  {catL3Select}
-                  {productModeSelect}
+                  <Select
+                    style={{ width: 140, height: 34 }}
+                    value={seasonTagFilter}
+                    onChange={(v) => updateFilter('seasonTagFilter', v)}
+                    options={SEASON_TAG_OPTIONS}
+                  />
                 </>
               )}
 
               {kindFilter === 'color_harmony' && (
                 <>
-                  {catL3Select}
-                  {bodyZoneSelect}
                   <Select
-                    style={{ width: 148, height: 34 }}
+                    style={{ width: 152, height: 34 }}
                     value={colorBucketFilter}
                     onChange={(v) => updateFilter('colorBucketFilter', v)}
                     options={colorBucketOptions}
+                  />
+                  <Select
+                    style={{ width: 118, height: 34 }}
+                    value={productModeFilter}
+                    onChange={(v) => updateFilter('productModeFilter', v)}
+                    options={COLOR_MODE_OPTIONS}
                   />
                 </>
               )}
@@ -1703,7 +1754,7 @@ export const JdVisualAssetLibraryView: React.FC<
                     options={PERSONA_GENDER_FILTER_OPTIONS}
                   />
                   <Select
-                    style={{ width: 164, height: 34 }}
+                    style={{ width: 156, height: 34 }}
                     value={ageGroupFilter}
                     onChange={(v) => updateFilter('ageGroupFilter', v)}
                     options={PERSONA_AGE_GROUP_FILTER_OPTIONS}
@@ -1712,51 +1763,30 @@ export const JdVisualAssetLibraryView: React.FC<
               )}
 
               {kindFilter === 'camera_lighting' && (
-                <>
-                  <Select
-                    style={{ width: 146, height: 34 }}
-                    value={ruleSubKindFilter}
-                    onChange={(v) => {
-                      setFilters((prev) =>
-                        sanitizeVisualAssetFiltersForKind(
-                          prev,
-                          'camera_lighting',
-                          stats,
-                          v,
-                        ),
-                      );
-                      setCurrentPage(1);
-                    }}
-                    options={CAMERA_RULE_SUBKIND_OPTIONS}
-                  />
-                  {ruleSubKindFilter !== 'lighting_rule' &&
-                    (stats.cameraFocalLengths || []).length > 0 && (
-                      <Select
-                        style={{ width: 124, height: 34 }}
-                        value={focalLengthFilter}
-                        onChange={(v) => updateFilter('focalLengthFilter', v)}
-                        options={focalLengthOptions}
-                      />
-                    )}
-                  {ruleSubKindFilter !== 'lighting_rule' &&
-                    Boolean(stats.cameraHasBodyZones) &&
-                    bodyZoneSelect}
-                  {ruleSubKindFilter !== 'lighting_rule' &&
-                    Boolean(stats.cameraHasShotScales) &&
-                    shotScaleSelect}
-                  {ruleSubKindFilter !== 'camera_card' &&
-                    (stats.ruleLightingTags || []).length > 0 && (
-                      <Select
-                        style={{ width: 154, height: 34 }}
-                        value={lightingTagFilter}
-                        onChange={(v) => updateFilter('lightingTagFilter', v)}
-                        options={ruleLightingTagOptions}
-                      />
-                    )}
-                </>
+                <Select
+                  style={{ width: 156, height: 34 }}
+                  value={ruleSubKindFilter}
+                  onChange={(v) => {
+                    setFilters((prev) =>
+                      sanitizeVisualAssetFiltersForKind(
+                        prev,
+                        'camera_lighting',
+                        stats,
+                        v,
+                      ),
+                    );
+                    setCurrentPage(1);
+                  }}
+                  options={CAMERA_RULE_SUBKIND_OPTIONS}
+                />
               )}
 
-              {enabledSelect}
+              <Select
+                style={{ width: 116, height: 34 }}
+                value={unifiedStatusValue}
+                onChange={handleUnifiedStatusChange}
+                options={UNIFIED_STATUS_OPTIONS}
+              />
               <Space.Compact>
                 <Input
                   style={{ width: 204, height: 34 }}
@@ -1855,12 +1885,82 @@ export const JdVisualAssetLibraryView: React.FC<
                     firstResolved.lightingTag,
                   );
                   const sceneTypeLabel = formatSceneTypeLabel(
-                    readStringField(firstResolved.meta, 'scene_type'),
+                    readStringField(firstResolved.meta, 'scene_type', 'sceneType'),
+                  );
+                  const spaceTypeLabel = formatSceneTypeLabel(
+                    readStringField(firstResolved.meta, 'space_type', 'spaceType'),
+                  );
+                  const greenRatios = views
+                    .map((v) => {
+                      const vm = resolveVisualAssetTitleAndCode(v).meta;
+                      const raw =
+                        vm?.green_foliage_ratio ?? vm?.greenFoliageRatio;
+                      const hasStat =
+                        vm?.has_green_foliage_stat ?? vm?.hasGreenFoliageStat;
+                      if (
+                        raw === undefined ||
+                        raw === null ||
+                        raw === '' ||
+                        (hasStat === false && Number(raw) === 0)
+                      ) {
+                        return null;
+                      }
+                      const n = Number(raw);
+                      return Number.isFinite(n) ? n : null;
+                    })
+                    .filter((n): n is number => n !== null);
+                  const avgGreenRatio =
+                    greenRatios.length > 0
+                      ? greenRatios.reduce((a, b) => a + b, 0) /
+                        greenRatios.length
+                      : undefined;
+                  const greenFoliageLabel = formatGreenFoliageRatioLabel(
+                    avgGreenRatio,
+                    greenRatios.length > 0,
                   );
                   const envVariantLabel = formatEnvVariantLabel(
                     firstResolved.envVariant,
                   );
                   const isIndoor = Boolean(firstResolved.meta?.is_indoor);
+                  const envUsage = (
+                    first.sceneUsage ||
+                    readStringField(firstResolved.meta, 'scene_usage', 'sceneUsage') ||
+                    (first.productMode === 'object' ? 'still' : 'human')
+                  ).toLowerCase();
+                  const envSpace = (
+                    first.spaceEnv ||
+                    readStringField(firstResolved.meta, 'space_env', 'spaceEnv') ||
+                    (isIndoor ? 'indoor' : 'outdoor')
+                  ).toLowerCase();
+                  const envSeason = (
+                    first.seasonTag ||
+                    readStringField(firstResolved.meta, 'season_tag', 'seasonTag') ||
+                    'all_season'
+                  ).toLowerCase();
+                  const seasonMeta = formatSeasonTagLabel(envSeason);
+                  const groupNeedsAdjust = views.some(
+                    (v) =>
+                      (v.assetStatus ||
+                        readStringField(
+                          resolveVisualAssetTitleAndCode(v).meta,
+                          'asset_status',
+                        )) === 'needs_adjust',
+                  );
+                  const groupAdjustNote =
+                    views
+                      .map(
+                        (v) =>
+                          v.adjustNote ||
+                          readStringField(
+                            resolveVisualAssetTitleAndCode(v).meta,
+                            'adjust_note',
+                          ),
+                      )
+                      .find(Boolean) || '';
+                  const gPass = first.passCount || 0;
+                  const gExc = first.excellentCount || 0;
+                  const gRej = first.rejectCount || 0;
+                  const gHasHealth = gPass + gExc + gRej > 0;
                   const cleanPrompt =
                     (first.promptText?.trim() || '同景多视角纯净实景空镜组')
                       .replace(/（第\s*\d+\/\d+\s*视角）/g, '')
@@ -2009,32 +2109,44 @@ export const JdVisualAssetLibraryView: React.FC<
                         </Flex>
 
                         <Flex gap={4} wrap="wrap">
-                          {first.catL3 && (
-                            <Tag style={{ margin: 0, fontSize: 11 }}>
-                              {first.catL3}
-                            </Tag>
-                          )}
                           <Tag
-                            color="cyan"
+                            color={envUsage === 'still' ? 'purple' : 'cyan'}
                             style={{ margin: 0, fontSize: 11, fontWeight: 500 }}
                           >
-                            生图抽 4 张 / 组
+                            {envUsage === 'still' ? '静物微景' : '人物实景'}
                           </Tag>
-                          {envVariantLabel && (
-                            <Tag
-                              color={
-                                firstResolved.envVariant === 'multi_angle'
-                                  ? 'blue'
-                                  : 'default'
-                              }
-                              style={{ margin: 0, fontSize: 11 }}
+                          <Tag
+                            color={envSpace === 'indoor' ? 'geekblue' : 'lime'}
+                            style={{ margin: 0, fontSize: 11 }}
+                          >
+                            {envSpace === 'indoor' ? '室内' : '室外'}
+                          </Tag>
+                          <Tag
+                            color={seasonMeta.color}
+                            style={{ margin: 0, fontSize: 11 }}
+                          >
+                            {seasonMeta.label}
+                          </Tag>
+                          {groupNeedsAdjust && (
+                            <Tooltip
+                              title={groupAdjustNote || '该空镜组已被标为待调整，已暂停调度'}
                             >
-                              {envVariantLabel}
+                              <Tag
+                                color="warning"
+                                style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
+                              >
+                                待调整
+                              </Tag>
+                            </Tooltip>
+                          )}
+                          {gHasHealth && (
+                            <Tag style={{ margin: 0, fontSize: 11 }}>
+                              过{gPass} · 优{gExc} · 驳{gRej}
                             </Tag>
                           )}
-                          {sceneTypeLabel && (
-                            <Tag color="green" style={{ margin: 0, fontSize: 11 }}>
-                              {sceneTypeLabel}
+                          {greenFoliageLabel && (
+                            <Tag color="lime" style={{ margin: 0, fontSize: 11 }}>
+                              {greenFoliageLabel}
                             </Tag>
                           )}
                           {lightingLabel && (
@@ -2042,12 +2154,11 @@ export const JdVisualAssetLibraryView: React.FC<
                               {lightingLabel}
                             </Tag>
                           )}
-                          <Tag
-                            color={isIndoor ? 'geekblue' : 'lime'}
-                            style={{ margin: 0, fontSize: 11 }}
-                          >
-                            {isIndoor ? '室内实景' : '户外实景'}
-                          </Tag>
+                          {spaceTypeLabel && (
+                            <Tag style={{ margin: 0, fontSize: 11 }}>
+                              {spaceTypeLabel}
+                            </Tag>
+                          )}
                           {firstResolved.envVariant === 'multi_angle' &&
                             anyEnabled &&
                             enabledCount < 4 && (
@@ -2109,6 +2220,50 @@ export const JdVisualAssetLibraryView: React.FC<
                             <Button
                               size="small"
                               type="link"
+                              icon={<EditOutlined />}
+                              style={{ paddingInline: 4, fontSize: 11.5 }}
+                              onClick={() =>
+                                setEditTagModal({
+                                  mode: 'env_group',
+                                  sceneGroupId: entry.sceneGroupId,
+                                  title: cleanGroupTitle,
+                                  posePool: 'WEAR_FULL',
+                                  sceneUsage: envUsage,
+                                  spaceEnv: envSpace,
+                                  seasonTag: envSeason,
+                                  assetStatus: groupNeedsAdjust
+                                    ? 'needs_adjust'
+                                    : 'active',
+                                  adjustNote: groupAdjustNote,
+                                  saving: false,
+                                })
+                              }
+                            >
+                              改标签
+                            </Button>
+                            {groupNeedsAdjust && (
+                              <Button
+                                size="small"
+                                type="link"
+                                icon={<CheckCircleOutlined />}
+                                style={{
+                                  paddingInline: 4,
+                                  fontSize: 11.5,
+                                  color: token.colorSuccess,
+                                }}
+                                onClick={() =>
+                                  void handleQuickRestoreActive(
+                                    'env_group',
+                                    entry.sceneGroupId,
+                                  )
+                                }
+                              >
+                                恢复
+                              </Button>
+                            )}
+                            <Button
+                              size="small"
+                              type="link"
                               icon={<EyeOutlined />}
                               style={{ paddingInline: 4, fontSize: 11.5 }}
                               onClick={() =>
@@ -2151,7 +2306,6 @@ export const JdVisualAssetLibraryView: React.FC<
                   color: 'default',
                 };
                 const resolved = resolveVisualAssetTitleAndCode(item);
-                const zoneMeta = getBodyZoneMeta(resolved.bodyZone);
                 const ageText = formatAgeGroupLabel(
                   resolved.ageGroup,
                   readStringField(resolved.meta, 'age'),
@@ -2162,6 +2316,33 @@ export const JdVisualAssetLibraryView: React.FC<
                 const isPersona = item.assetKind === 'persona_card';
                 const isCamera = item.assetKind === 'camera_card';
                 const isLighting = item.assetKind === 'lighting_rule';
+                const displayCardTitle = isColor
+                  ? stripCategoryTitlePrefix(resolved.title, item.catL3)
+                  : resolved.title;
+                const colorIsObject =
+                  isColor &&
+                  (item.productMode === 'object' ||
+                    resolved.bodyZone === 'object');
+                const itemPosePool = (
+                  item.posePool ||
+                  readStringField(resolved.meta, 'pose_pool', 'posePool')
+                ).toUpperCase();
+                const posePoolMeta = itemPosePool
+                  ? POSE_POOL_LABEL_MAP[itemPosePool]
+                  : undefined;
+                const itemStatus = (
+                  item.assetStatus ||
+                  readStringField(resolved.meta, 'asset_status', 'assetStatus') ||
+                  'active'
+                ).toLowerCase();
+                const itemAdjustNote =
+                  item.adjustNote ||
+                  readStringField(resolved.meta, 'adjust_note', 'adjustNote');
+                const iPass = item.passCount || 0;
+                const iExc = item.excellentCount || 0;
+                const iRej = item.rejectCount || 0;
+                const iDel = item.singleDeleteCount || 0;
+                const iHasHealth = iPass + iExc + iRej + iDel > 0;
                 const colorBucketLabel = isColor
                   ? formatColorBucketLabel(
                       resolveColorBaseBucket(resolved.meta, item.slot),
@@ -2172,7 +2353,44 @@ export const JdVisualAssetLibraryView: React.FC<
                   : '';
                 const sceneTypeLabel = isEnv
                   ? formatSceneTypeLabel(
-                      readStringField(resolved.meta, 'scene_type'),
+                      readStringField(resolved.meta, 'scene_type', 'sceneType'),
+                    )
+                  : '';
+                const spaceTypeLabel = isEnv
+                  ? formatSceneTypeLabel(
+                      readStringField(resolved.meta, 'space_type', 'spaceType'),
+                    )
+                  : '';
+                const greenFoliageLabel = isEnv
+                  ? formatGreenFoliageRatioLabel(
+                      resolved.meta?.green_foliage_ratio ??
+                        resolved.meta?.greenFoliageRatio,
+                      resolved.meta?.has_green_foliage_stat ??
+                        resolved.meta?.hasGreenFoliageStat,
+                    )
+                  : '';
+                const poseFamilyLabel = isPose
+                  ? formatPoseFamilyLabel(
+                      readStringField(resolved.meta, 'pose_family', 'poseFamily'),
+                    )
+                  : '';
+                const gazeModeLabel = isPose
+                  ? formatGazeModeLabel(
+                      readStringField(resolved.meta, 'gaze_mode', 'gazeMode'),
+                    )
+                  : '';
+                const expressionVibeLabel = isPose
+                  ? formatExpressionVibeLabel(
+                      readStringField(
+                        resolved.meta,
+                        'expression_vibe',
+                        'expressionVibe',
+                      ),
+                    )
+                  : '';
+                const propTagLabel = isPose
+                  ? formatPropTagLabel(
+                      readStringField(resolved.meta, 'prop_tag', 'propTag'),
                     )
                   : '';
                 const sceneViewTag = isEnv
@@ -2190,6 +2408,26 @@ export const JdVisualAssetLibraryView: React.FC<
                   Boolean(resolved.meta?.prompt_only);
                 const envVariantLabel = isEnv
                   ? formatEnvVariantLabel(resolved.envVariant)
+                  : '';
+                const personaHair = isPersona
+                  ? readStringField(resolved.meta, 'hair')
+                  : '';
+                const personaFaceBone = isPersona
+                  ? readStringField(resolved.meta, 'face_bone', 'faceBone')
+                  : '';
+                const personaSkinTexture = isPersona
+                  ? readStringField(
+                      resolved.meta,
+                      'skin_texture',
+                      'skinTexture',
+                    )
+                  : '';
+                const personaVibeKeywords = isPersona
+                  ? (resolved.meta?.vibe_keywords ??
+                    resolved.meta?.vibeKeywords)
+                  : undefined;
+                const personaVibeText = isPersona
+                  ? formatVibeKeywordsText(personaVibeKeywords)
                   : '';
                 const multiviewPromptCn = isPersona
                   ? readStringField(
@@ -2223,18 +2461,32 @@ export const JdVisualAssetLibraryView: React.FC<
                   'micro_action_rules',
                   'micro_action_cue',
                 );
+                const hasPersonaArchiveContent = Boolean(
+                  distilledAppearanceCn ||
+                    personaFaceBone ||
+                    personaSkinTexture ||
+                    personaHair ||
+                    personaVibeText ||
+                    exprRule ||
+                    microRule ||
+                    multiviewPromptCn ||
+                    promptOnly,
+                );
                 const promptSummary = isPersona
                   ? [
                       distilledAppearanceCn
                         ? `骨相：${distilledAppearanceCn}`
-                        : '',
+                        : personaFaceBone
+                          ? `骨相：${personaFaceBone}`
+                          : '',
+                      personaSkinTexture ? `肤质：${personaSkinTexture}` : '',
                       exprRule ? `表情：${exprRule}` : '',
                       microRule ? `微动作：${microRule}` : '',
                     ]
                       .filter(Boolean)
                       .join(' ｜ ') ||
                     item.promptText?.trim() ||
-                    '自然素人基准肖像'
+                    '自然素人骨相档案'
                   : isCamera
                     ? [
                         readStringField(
@@ -2316,7 +2568,7 @@ export const JdVisualAssetLibraryView: React.FC<
                                 lineHeight: 1.35,
                               }}
                             >
-                              {resolved.title}
+                              {displayCardTitle}
                             </Text>
                           </Tooltip>
                         </div>
@@ -2328,46 +2580,49 @@ export const JdVisualAssetLibraryView: React.FC<
                         </Tag>
                       </Flex>
 
-                      {/* 适用部位 + 性别/年龄段 + 景别/场景/色系 标签 */}
+                      {/* 适用部位 + 动作池 + 性别 + 健康度标签 */}
                       <Flex gap={4} wrap="wrap">
-                        {zoneMeta && (
+                        {isPose && posePoolMeta && (
                           <Tag
-                            color={zoneMeta.color}
-                            style={{ margin: 0, fontSize: 11, fontWeight: 500 }}
+                            color={posePoolMeta.color}
+                            style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
                           >
-                            {zoneMeta.label}
+                            {posePoolMeta.label}
+                          </Tag>
+                        )}
+                        {itemStatus === 'needs_adjust' && (
+                          <Tooltip
+                            title={itemAdjustNote || '已移入待调整池并暂停自动调度'}
+                          >
+                            <Tag
+                              color="warning"
+                              style={{ margin: 0, fontSize: 11, fontWeight: 600 }}
+                            >
+                              待调整
+                            </Tag>
+                          </Tooltip>
+                        )}
+                        {iHasHealth && (
+                          <Tag style={{ margin: 0, fontSize: 11 }}>
+                            过{iPass} · 优{iExc} · 驳{iRej}
+                            {iDel > 0 ? ` · 删${iDel}` : ''}
                           </Tag>
                         )}
                         {(resolved.genderLabel || ageText) && (
                           <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
-                            {[resolved.genderLabel, ageText]
-                              .filter(Boolean)
-                              .join(' · ')}
+                            {isPose
+                              ? resolved.genderLabel || ageText
+                              : [resolved.genderLabel, ageText]
+                                  .filter(Boolean)
+                                  .join(' · ')}
                           </Tag>
                         )}
-                        {resolved.shotScale && (
+                        {isColor && (
                           <Tag
-                            color="geekblue"
+                            color={colorIsObject ? 'gold' : 'blue'}
                             style={{ margin: 0, fontSize: 11 }}
                           >
-                            {formatShotScaleLabel(resolved.shotScale)}
-                          </Tag>
-                        )}
-                        {isColor && !zoneMeta && (
-                          <Tag style={{ margin: 0, fontSize: 11 }}>
-                            全部位通用
-                          </Tag>
-                        )}
-                        {item.catL3 && (
-                          <Tag
-                            color={
-                              isColor && item.catL3 !== '通用基础'
-                                ? 'geekblue'
-                                : undefined
-                            }
-                            style={{ margin: 0, fontSize: 11 }}
-                          >
-                            {item.catL3}
+                            {colorIsObject ? '静物器物' : '穿戴穿搭'}
                           </Tag>
                         )}
                         {isPose && !resolved.shotScale && item.slot && (
@@ -2398,12 +2653,27 @@ export const JdVisualAssetLibraryView: React.FC<
                             {envVariantLabel}
                           </Tag>
                         )}
-                        {isEnv && sceneTypeLabel && (
+                        {isEnv && spaceTypeLabel && (
                           <Tag
                             color="green"
                             style={{ margin: 0, fontSize: 11 }}
                           >
-                            {sceneTypeLabel}
+                            {spaceTypeLabel}
+                          </Tag>
+                        )}
+                        {isEnv &&
+                          sceneTypeLabel &&
+                          sceneTypeLabel !== spaceTypeLabel && (
+                            <Tag
+                              color="green"
+                              style={{ margin: 0, fontSize: 11 }}
+                            >
+                              {sceneTypeLabel}
+                            </Tag>
+                          )}
+                        {isEnv && greenFoliageLabel && (
+                          <Tag color="lime" style={{ margin: 0, fontSize: 11 }}>
+                            {greenFoliageLabel}
                           </Tag>
                         )}
                         {(isEnv || isLighting) && lightingTagLabel && (
@@ -2412,6 +2682,37 @@ export const JdVisualAssetLibraryView: React.FC<
                             style={{ margin: 0, fontSize: 11 }}
                           >
                             {lightingTagLabel}
+                          </Tag>
+                        )}
+                        {isPose && poseFamilyLabel && (
+                          <Tag color="blue" style={{ margin: 0, fontSize: 11 }}>
+                            {poseFamilyLabel}
+                          </Tag>
+                        )}
+                        {isPose && gazeModeLabel && (
+                          <Tag
+                            color="purple"
+                            style={{ margin: 0, fontSize: 11 }}
+                          >
+                            {gazeModeLabel}
+                          </Tag>
+                        )}
+                        {isPose && expressionVibeLabel && (
+                          <Tag
+                            color="magenta"
+                            style={{ margin: 0, fontSize: 11 }}
+                          >
+                            {expressionVibeLabel}
+                          </Tag>
+                        )}
+                        {isPose && propTagLabel && (
+                          <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                            {propTagLabel}
+                          </Tag>
+                        )}
+                        {isPersona && promptOnly && (
+                          <Tag color="cyan" style={{ margin: 0, fontSize: 11 }}>
+                            纯文本入词
                           </Tag>
                         )}
                         {isColor && colorBucketLabel && (
@@ -2452,25 +2753,27 @@ export const JdVisualAssetLibraryView: React.FC<
                         )}
                       </Flex>
 
-                      <Tooltip title={promptSummary}>
-                        <div
-                          style={{
-                            fontSize: 11.5,
-                            lineHeight: 1.45,
-                            color: token.colorTextSecondary,
-                            display: '-webkit-box',
-                            WebkitLineClamp: isPersona ? 4 : 3,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden',
-                            flex: 1,
-                            minHeight: 48,
-                          }}
-                        >
-                          {promptSummary}
-                        </div>
-                      </Tooltip>
+                      {!(isCamera || isLighting || isColor) && (
+                        <Tooltip title={promptSummary}>
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              lineHeight: 1.45,
+                              color: token.colorTextSecondary,
+                              display: '-webkit-box',
+                              WebkitLineClamp: isPersona ? 4 : 3,
+                              WebkitBoxOrient: 'vertical',
+                              overflow: 'hidden',
+                              flex: 1,
+                              minHeight: 48,
+                            }}
+                          >
+                            {promptSummary}
+                          </div>
+                        </Tooltip>
+                      )}
 
-                      {isPersona && (
+                      {isPersona && hasPersonaArchiveContent && (
                         <Button
                           size="small"
                           block
@@ -2480,6 +2783,14 @@ export const JdVisualAssetLibraryView: React.FC<
                               title: resolved.title,
                               genderLabel: resolved.genderLabel,
                               ageLabel: ageText,
+                              hair: personaHair,
+                              faceBone: personaFaceBone,
+                              skinTexture: personaSkinTexture,
+                              vibeKeywords: personaVibeKeywords as
+                                | string
+                                | string[]
+                                | undefined,
+                              promptOnly: Boolean(promptOnly || !item.fileUrl),
                               multiviewPromptCn,
                               multiviewPromptFile,
                               distilledAppearanceCn,
@@ -2488,7 +2799,7 @@ export const JdVisualAssetLibraryView: React.FC<
                             })
                           }
                         >
-                          人物三视图提示词
+                          素人骨相档案
                         </Button>
                       )}
 
@@ -2514,24 +2825,67 @@ export const JdVisualAssetLibraryView: React.FC<
                           </Text>
                         </Space>
 
-                        <Popconfirm
-                          title="确认删除该资产？"
-                          description="将同步移除托管图片并刷新后端索引快照。"
-                          okText="删除"
-                          cancelText="取消"
-                          okButtonProps={{ danger: true }}
-                          onConfirm={() => void handleDeleteAsset(item)}
-                        >
-                          <Button
-                            size="small"
-                            type="text"
-                            danger
-                            loading={deletingId === item.id}
-                            icon={<DeleteOutlined />}
+                        <Space size={2}>
+                          {isPose && (
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<EditOutlined />}
+                              style={{ paddingInline: 4, fontSize: 11.5 }}
+                              onClick={() =>
+                                setEditTagModal({
+                                  mode: 'pose',
+                                  id: item.id,
+                                  title: resolved.title,
+                                  posePool: itemPosePool || 'WEAR_FULL',
+                                  sceneUsage: 'human',
+                                  spaceEnv: 'outdoor',
+                                  seasonTag: 'all_season',
+                                  assetStatus: itemStatus,
+                                  adjustNote: itemAdjustNote,
+                                  saving: false,
+                                })
+                              }
+                            >
+                              改池
+                            </Button>
+                          )}
+                          {isPose && itemStatus === 'needs_adjust' && (
+                            <Button
+                              size="small"
+                              type="link"
+                              icon={<CheckCircleOutlined />}
+                              style={{
+                                paddingInline: 4,
+                                fontSize: 11.5,
+                                color: token.colorSuccess,
+                              }}
+                              onClick={() =>
+                                void handleQuickRestoreActive('pose', item.id)
+                              }
+                            >
+                              恢复
+                            </Button>
+                          )}
+                          <Popconfirm
+                            title="确认删除该资产？"
+                            description="将同步移除托管图片并刷新后端索引快照。"
+                            okText="删除"
+                            cancelText="取消"
+                            okButtonProps={{ danger: true }}
+                            onConfirm={() => void handleDeleteAsset(item)}
                           >
-                            删除
-                          </Button>
-                        </Popconfirm>
+                            <Button
+                              size="small"
+                              type="text"
+                              danger
+                              loading={deletingId === item.id}
+                              icon={<DeleteOutlined />}
+                            >
+                              删除
+                            </Button>
+                          </Popconfirm>
+                        </Space>
                       </Flex>
                     </Card>
                   </Col>
@@ -2726,6 +3080,11 @@ export const JdVisualAssetLibraryView: React.FC<
         title={personaModalData?.title}
         genderLabel={personaModalData?.genderLabel}
         ageLabel={personaModalData?.ageLabel}
+        hair={personaModalData?.hair}
+        faceBone={personaModalData?.faceBone}
+        skinTexture={personaModalData?.skinTexture}
+        vibeKeywords={personaModalData?.vibeKeywords}
+        promptOnly={personaModalData?.promptOnly}
         multiviewPromptCn={personaModalData?.multiviewPromptCn}
         multiviewPromptFile={personaModalData?.multiviewPromptFile}
         distilledAppearanceCn={personaModalData?.distilledAppearanceCn}
@@ -2733,6 +3092,142 @@ export const JdVisualAssetLibraryView: React.FC<
         microActionRules={personaModalData?.microActionRules}
         onClose={() => setPersonaModalData(null)}
       />
+
+      <Modal
+        centered
+        destroyOnHidden
+        width={480}
+        open={Boolean(editTagModal)}
+        title={
+          editTagModal?.mode === 'env_group'
+            ? `修改空镜组 3 维标签与状态（${editTagModal?.sceneGroupId || ''}）`
+            : `调整动作池与健康状态（${editTagModal?.title || ''}）`
+        }
+        okText="保存并刷新快照"
+        cancelText="取消"
+        confirmLoading={Boolean(editTagModal?.saving)}
+        onCancel={() => {
+          if (!editTagModal?.saving) setEditTagModal(null);
+        }}
+        onOk={() => void handleSaveEditTags()}
+      >
+        {editTagModal && (
+          <Flex vertical gap={12}>
+            {editTagModal.mode === 'env_group' ? (
+              <>
+                <div>
+                  <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                    场景用途（人物 / 静物）
+                  </Text>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={editTagModal.sceneUsage}
+                    onChange={(v) =>
+                      setEditTagModal((prev) =>
+                        prev ? { ...prev, sceneUsage: v } : prev,
+                      )
+                    }
+                    options={SCENE_USAGE_OPTIONS.filter((o) => o.value !== 'ALL')}
+                  />
+                </div>
+                <div>
+                  <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                    室内外空间
+                  </Text>
+                  <Select
+                    style={{ width: '100%' }}
+                    value={editTagModal.spaceEnv}
+                    onChange={(v) =>
+                      setEditTagModal((prev) =>
+                        prev
+                          ? {
+                              ...prev,
+                              spaceEnv: v,
+                              seasonTag:
+                                v === 'indoor' ? 'all_season' : prev.seasonTag,
+                            }
+                          : prev,
+                      )
+                    }
+                    options={SPACE_ENV_OPTIONS.filter((o) => o.value !== 'ALL')}
+                  />
+                </div>
+                <div>
+                  <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                    季节温感（室内自动锁死四季通用）
+                  </Text>
+                  <Select
+                    style={{ width: '100%' }}
+                    disabled={editTagModal.spaceEnv === 'indoor'}
+                    value={
+                      editTagModal.spaceEnv === 'indoor'
+                        ? 'all_season'
+                        : editTagModal.seasonTag
+                    }
+                    onChange={(v) =>
+                      setEditTagModal((prev) =>
+                        prev ? { ...prev, seasonTag: v } : prev,
+                      )
+                    }
+                    options={SEASON_TAG_OPTIONS.filter((o) => o.value !== 'ALL')}
+                  />
+                </div>
+              </>
+            ) : (
+              <div>
+                <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                  所属极简动作池（5 选 1）
+                </Text>
+                <Select
+                  style={{ width: '100%' }}
+                  value={editTagModal.posePool}
+                  onChange={(v) =>
+                    setEditTagModal((prev) =>
+                      prev ? { ...prev, posePool: v } : prev,
+                    )
+                  }
+                  options={POSE_POOL_OPTIONS.filter((o) => o.value !== 'ALL')}
+                />
+              </div>
+            )}
+
+            <div>
+              <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                资产健康状态
+              </Text>
+              <Select
+                style={{ width: '100%' }}
+                value={editTagModal.assetStatus}
+                onChange={(v) =>
+                  setEditTagModal((prev) =>
+                    prev ? { ...prev, assetStatus: v } : prev,
+                  )
+                }
+                options={[
+                  { label: '正常启用（参与自动生图调度）', value: 'active' },
+                  { label: '待调整池（自动停用，待人工处理）', value: 'needs_adjust' },
+                ]}
+              />
+            </div>
+
+            <div>
+              <Text strong style={{ display: 'block', marginBottom: 6 }}>
+                调整/问题备注（可选）
+              </Text>
+              <Input
+                maxLength={120}
+                value={editTagModal.adjustNote}
+                placeholder="例如：绿叶较多已改为春夏池 / 动作偶发悬空"
+                onChange={(e) =>
+                  setEditTagModal((prev) =>
+                    prev ? { ...prev, adjustNote: e.target.value } : prev,
+                  )
+                }
+              />
+            </div>
+          </Flex>
+        )}
+      </Modal>
     </>
   );
 };

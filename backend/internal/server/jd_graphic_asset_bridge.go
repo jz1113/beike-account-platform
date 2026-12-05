@@ -8,7 +8,7 @@ import (
 	"image"
 	"image/color"
 	imagedraw "image/draw"
-	_ "image/jpeg"
+	"image/jpeg"
 	"image/png"
 	"net/http"
 	"os"
@@ -568,6 +568,40 @@ func composePosePathsTo2x2DataURI(posePaths []string, totalW, totalH int) (strin
 		return "", err
 	}
 	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
+}
+
+// composeEnvPathsTo2x2JPEGDataURI 将 4 张实景空镜按 3:4 无缝紧贴拼接为 2400×3200（每象限 1200×1600）2×2 实景参考大图（零白边/零网格线）。
+func composeEnvPathsTo2x2JPEGDataURI(envPaths []string, totalW, totalH int) (string, error) {
+	if len(envPaths) < 4 {
+		return "", fmt.Errorf("实景空镜不足 4 张（实际 %d）", len(envPaths))
+	}
+	if totalW <= 0 || totalH <= 0 {
+		totalW, totalH = 2400, 3200
+	}
+	cellW := totalW / 2
+	cellH := totalH / 2
+	canvas := image.NewRGBA(image.Rect(0, 0, cellW*2, cellH*2))
+	for i := 0; i < 4; i++ {
+		p := strings.TrimSpace(envPaths[i])
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return "", fmt.Errorf("读取实景空镜 %s 失败: %w", p, err)
+		}
+		srcImg, _, decErr := image.Decode(bytes.NewReader(raw))
+		if decErr != nil {
+			return "", fmt.Errorf("解码实景空镜 %s 失败: %w", p, decErr)
+		}
+		cropRect := cropToExact3x4Aspect(srcImg.Bounds())
+		col := i % 2
+		row := i / 2
+		dstRect := image.Rect(col*cellW, row*cellH, (col+1)*cellW, (row+1)*cellH)
+		xdraw.CatmullRom.Scale(canvas, dstRect, srcImg, cropRect, xdraw.Over, nil)
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, canvas, &jpeg.Options{Quality: 92}); err != nil {
+		return "", err
+	}
+	return "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(buf.Bytes()), nil
 }
 
 func fileToImageDataURI(path string) (string, error) {

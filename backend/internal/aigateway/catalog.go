@@ -67,6 +67,21 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 			Enabled: true, SortOrder: 185,
 		},
 		{
+			ModelID: "gemini-nano-banana-2.1-2k", DisplayName: "Nano Banana 2.1 2K", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Spec:    map[string]any{"resolutions": []string{"2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 186,
+		},
+		{
+			ModelID: "gemini-nano-banana-2.1-4k", DisplayName: "Nano Banana 2.1 4K", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Spec:    map[string]any{"resolutions": []string{"4K"}, "defaultResolution": "4K", "aspectRatios": imgRatios, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 187,
+		},
+		{
+			ModelID: "gemini-3.1-flash-image-preview", DisplayName: "Gemini 3.1 Flash Image", Modality: "image", Vendor: "google", ScopeType: "global", PEEnabled: true,
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "1K", "aspectRatios": imgRatios, "peMode": "system_pe"},
+			Enabled: true, SortOrder: 188,
+		},
+		{
 			ModelID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", Modality: "image", Vendor: "minimax", ScopeType: "global", PEEnabled: true,
 			Aliases: []string{"MiniMax-h3-image", "MiniMax-H3-Image"},
 			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "prompt_optimizer"},
@@ -162,6 +177,20 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 			Aliases: []string{"vidu-q4", "viduq4", "vidu-q4-preview"},
 			Spec:    map[string]any{"resolutions": []string{"540P", "720P", "1080P", "2K", "4K"}, "defaultResolution": "720P", "aspectRatios": []string{"16:9", "9:16", "1:1", "4:3", "3:4"}, "durations": []int{3, 4, 5, 6, 8, 10, 12, 16}, "minDuration": 3, "maxDuration": 16, "defaultDuration": 5, "peMode": "is_rec"},
 			Enabled: true, SortOrder: 270,
+		},
+
+		// ── 4. 语音合成模型（2 款）
+		{
+			ModelID: "speech-2.8-hd", DisplayName: "MiniMax Speech 2.8 HD", Modality: "audio", Vendor: "minimax", ScopeType: "global", RegionNote: "Comfly / MiniMax 官方", PEEnabled: false,
+			Aliases: []string{"speech-2.8-turbo", "speech-2.6-hd", "speech-2.6-turbo", "speech-02-hd", "minimax/speech-2.8-hd", "minimax/speech-2.6-hd"},
+			Spec:    map[string]any{"formats": []string{"mp3", "wav", "flac"}, "defaultFormat": "mp3", "supportsSubtitle": true, "sampleRates": []int{16000, 24000, 32000, 44100}},
+			Enabled: true, SortOrder: 310,
+		},
+		{
+			ModelID: "doubao-seed-tts-2.0", DisplayName: "豆包 Seed-TTS 2.0", Modality: "audio", Vendor: "bytedance", ScopeType: "global", RegionNote: "火山引擎官方语音", PEEnabled: false,
+			Aliases: []string{"seed-tts-2.0", "volcano_tts", "doubao-tts", "doubao-seed-tts"},
+			Spec:    map[string]any{"formats": []string{"mp3", "wav", "ogg_opus"}, "defaultFormat": "mp3", "supportsSubtitle": true, "sampleRates": []int{16000, 24000, 32000}},
+			Enabled: true, SortOrder: 320,
 		},
 	}
 }
@@ -261,6 +290,13 @@ func CanonicalizeModelInput(raw string, catalog []model.AiModelCatalogItem) (can
 		"dola-seedream-5.0-flash":          "doubao-seedream-5-0-flash-260915",
 		"deepseek-v4.1-flash":              "deepseek-v4.1-flash-1017",
 		"magi2":                            "magi-2",
+		"speech-2.8-turbo":                 "speech-2.8-hd",
+		"speech-2.6-hd":                    "speech-2.8-hd",
+		"speech-02-hd":                     "speech-2.8-hd",
+		"minimax/speech-2.8-hd":            "speech-2.8-hd",
+		"seed-tts-2.0":                     "doubao-seed-tts-2.0",
+		"volcano_tts":                      "doubao-seed-tts-2.0",
+		"doubao-tts":                       "doubao-seed-tts-2.0",
 	}
 	if mapped, ok := builtinAlias[lower]; ok {
 		for i := range catalog {

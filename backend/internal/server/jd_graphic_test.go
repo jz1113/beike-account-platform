@@ -947,6 +947,64 @@ func TestJdSkillClusterTaxonomyAndPresetCollect(t *testing.T) {
 		}
 	}
 
+	// 验证 categories / categoryCounts 按 progress 范围收敛（有啥筛啥）
+	collectedRec, collectedReply := callAs(t, srv.handleListJdSkus, lead, http.MethodGet, "/api/jd/graphic/skus?progress=collected", nil, nil)
+	if collectedRec.Code != http.StatusOK {
+		t.Fatalf("查询已采集池失败: %d %s", collectedRec.Code, collectedReply.ErrorMessage)
+	}
+	rawCollected, _ := json.Marshal(collectedReply.Data)
+	var collectedOut struct {
+		Categories struct {
+			CatL3 []string `json:"catL3"`
+		} `json:"categories"`
+		CategoryCounts struct {
+			CatL3    map[string]int `json:"catL3"`
+			MaxCount map[string]int `json:"maxCount"`
+		} `json:"categoryCounts"`
+	}
+	_ = json.Unmarshal(rawCollected, &collectedOut)
+	if len(collectedOut.Categories.CatL3) != 2 || collectedOut.CategoryCounts.CatL3["乒乓球"] != 0 || collectedOut.CategoryCounts.CatL3["冲锋衣裤"] != 101 || collectedOut.CategoryCounts.CatL3["运动老爹鞋"] != 2 {
+		t.Fatalf("progress=collected 应只返回已采集类目: categories=%+v counts=%+v", collectedOut.Categories.CatL3, collectedOut.CategoryCounts.CatL3)
+	}
+
+	pendingRec, pendingReply := callAs(t, srv.handleListJdSkus, lead, http.MethodGet, "/api/jd/graphic/skus?progress=pending_collect", nil, nil)
+	if pendingRec.Code != http.StatusOK {
+		t.Fatalf("查询待采集池失败: %d %s", pendingRec.Code, pendingReply.ErrorMessage)
+	}
+	rawPending, _ := json.Marshal(pendingReply.Data)
+	var pendingOut struct {
+		Categories struct {
+			CatL3 []string `json:"catL3"`
+		} `json:"categories"`
+		CategoryCounts struct {
+			CatL3 map[string]int `json:"catL3"`
+		} `json:"categoryCounts"`
+	}
+	_ = json.Unmarshal(rawPending, &pendingOut)
+	if len(pendingOut.Categories.CatL3) != 1 || pendingOut.Categories.CatL3[0] != "乒乓球" || pendingOut.CategoryCounts.CatL3["乒乓球"] != 2 {
+		t.Fatalf("progress=pending_collect 应只返回待采集类目: categories=%+v counts=%+v", pendingOut.Categories.CatL3, pendingOut.CategoryCounts.CatL3)
+	}
+
+	// 验证在 progress=collected 下选中单个 catL3，categories.catL3 仍保留同池同级类目便于切换，且 maxCount 按当前条件统计
+	l3Rec, l3Reply := callAs(t, srv.handleListJdSkus, lead, http.MethodGet, "/api/jd/graphic/skus?progress=collected&catL3=冲锋衣裤", nil, nil)
+	if l3Rec.Code != http.StatusOK {
+		t.Fatalf("按三级类目查询已采集池失败: %d %s", l3Rec.Code, l3Reply.ErrorMessage)
+	}
+	rawL3, _ := json.Marshal(l3Reply.Data)
+	var l3Out struct {
+		Items      []model.JdSkuPoolItem `json:"items"`
+		Categories struct {
+			CatL3 []string `json:"catL3"`
+		} `json:"categories"`
+		CategoryCounts struct {
+			MaxCount map[string]int `json:"maxCount"`
+		} `json:"categoryCounts"`
+	}
+	_ = json.Unmarshal(rawL3, &l3Out)
+	if len(l3Out.Items) != 101 || len(l3Out.Categories.CatL3) != 2 || l3Out.CategoryCounts.MaxCount["1"] != 101 {
+		t.Fatalf("progress=collected&catL3=冲锋衣裤 返回异常: len=%d categories=%+v maxCount=%+v", len(l3Out.Items), l3Out.Categories.CatL3, l3Out.CategoryCounts.MaxCount)
+	}
+
 	// 验证内部自启动通道（r=nil）也能自动签发管理员 Bearer JWT 并通过鉴权
 	if _, _, err := st.UpsertJdSkuPoolBatch(lead.OrgID, "", lead.ID, lead.Username, []model.JdSkuPoolItem{
 		{SkuID: "100090020003", SkuName: "复古老爹鞋C", CatL1: "运动户外", CatL2: "运动鞋", CatL3: "运动老爹鞋", MaxCount: 1, AssignDate: "2026-11-30"},

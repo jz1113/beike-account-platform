@@ -3,11 +3,14 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
@@ -64,12 +67,13 @@ func main() {
 	skuPoolID := flag.Int64("id", 0, "单条验证模式：指定 jd_sku_pool.id")
 	previewID := flag.Int64("preview-id", 0, "仅打印指定 SKU ID 的 preview-prompt 编排结果 JSON，不消耗生图")
 	categoryLevel := flag.String("category-level", "cat_l3", "批量类目维度：cat_l2 | cat_l3 | all")
+	catL3Filter := flag.String("cat-l3", "", "仅处理指定三级类目的 SKU（如 冲锋衣裤）")
 	perLimit := flag.Int("per-category-limit", 12, "批量模式下每个类目挑选的 SKU 数量")
 	onlyMultiviewReady := flag.Bool("only-multiview-ready", true, "成片阶段仅挑选 16:9 多视图已就绪的 SKU")
 	autoBuildMultiview := flag.Bool("auto-build-multiview", false, "当多视图未就绪时是否自动补全 16:9 多视图")
 	mode := flag.String("mode", "single", "成片生成模式：single（默认，4 镜头并发单图直出） | grid（2×2 四宫格净切）")
 	envMode := flag.String("env-mode", "multi_angle", "空镜模式：multi_angle（默认，同景多视角 V1/V2/V3 轮换） | single（单张固定空镜）")
-	imageModel := flag.String("image-model", "gpt-image-2", "绘图模型：gpt-image-2 | gpt-image-2.6-sunburst | auto | minimax-h3-image")
+	imageModel := flag.String("image-model", "gemini-nano-banana-2.1-2k", "绘图模型：gemini-nano-banana-2.1-2k | gpt-image-2 | gpt-image-2.6-sunburst | auto")
 	vlmModel := flag.String("vlm-model", "glm-5.3-flash", "多模态分析/筛图模型")
 	strictSelfHost := flag.Bool("strict-selfhost", false, "若自建 MiniMax-H3 离线则直接报错，绝不穿透到商业网关计费")
 	slotIndex := flag.Int("slot", 0, "方向槽位：0(自动顺选1..5) | 1..5")
@@ -82,6 +86,9 @@ func main() {
 	importAssetsDir := flag.String("import-assets-dir", "", "若非空，从该目录读取系统视觉资产包并入库 jd_visual_assets")
 	purgeAssets := flag.Bool("purge-assets", false, "导入前清空旧版 jd_visual_assets 记录与磁盘托管文件")
 	purgeContents := flag.Bool("purge-contents", false, "先在线备份数据库，再清空旧版 jd_contents 图文记录与本地成片目录")
+	purgeNonGrid := flag.Bool("purge-non-grid", false, "先备份数据库，再清理非四宫格（mode!=grid）旧版图文并清理 _staging")
+	forceRegenerate := flag.Bool("force-regenerate", false, "强制忽略 _staging 缓存重新生图")
+	fillAllSlots := flag.Bool("fill-all-slots", false, "扫描并补齐匹配 SKU 的所有缺失槽位（同 SKU 内严格串行）")
 	runAiFilter := flag.Bool("run-ai-filter", false, "全池/配额 SKU 并发执行 AI 智能筛图分析")
 	forceReFilter := flag.Bool("force-refilter", false, "与 -run-ai-filter 联用，强制重跑 AI 筛图（含已有 rule/ai 记录）")
 	refilterAccessories := flag.Bool("refilter-accessories", false, "批量重筛小件配饰/鞋帽手套 SKU 的异色图")
@@ -128,6 +135,66 @@ func main() {
 		}
 	}
 
+	// 可选清理：仅清理非四宫格（mode != grid）旧图文记录并保留已有 4K 四宫格成片
+	plannedDeleteSet := make(map[int64]bool)
+	if *purgeNonGrid {
+		allGraphic, lErr := st.ListJdContents("graphic", "", "", "", "", 10000)
+		if lErr != nil {
+			log.Fatalf("❌ 读取现有图文列表失败: %v", lErr)
+		}
+		var nonGridIDs []int64
+		var keepGridIDs []int64
+		for _, it := range allGraphic {
+			recipePath := filepath.Join(st.DataDir(), "jd", fmt.Sprintf("%d", it.ID), "recipe_meta.json")
+			isGrid := false
+			if raw, rErr := os.ReadFile(recipePath); rErr == nil {
+				var meta struct {
+					Mode string `json:"mode"`
+				}
+				if json.Unmarshal(raw, &meta) == nil && strings.EqualFold(strings.TrimSpace(meta.Mode), "grid") {
+					isGrid = true
+				}
+			}
+			if isGrid {
+				keepGridIDs = append(keepGridIDs, it.ID)
+			} else {
+				nonGridIDs = append(nonGridIDs, it.ID)
+			}
+		}
+		if *dryRun {
+			for _, id := range nonGridIDs {
+				plannedDeleteSet[id] = true
+			}
+			fmt.Printf("▶ [DRY-RUN] -purge-non-grid 盘点：保留 grid=%v (%d条)，将清理 non-grid=%v (%d条)\n",
+				keepGridIDs, len(keepGridIDs), nonGridIDs, len(nonGridIDs))
+		} else {
+			if cfg.DBPath != "" {
+				bakPath := filepath.Join(st.DataDir(), "novel.db.pre_grid4k_regen.bak")
+				if srcF, sErr := os.Open(cfg.DBPath); sErr == nil {
+					if dstF, dErr := os.Create(bakPath); dErr == nil {
+						_, _ = io.Copy(dstF, srcF)
+						_ = dstF.Close()
+					}
+					_ = srcF.Close()
+					fmt.Printf("💾 已创建数据库备份: %s\n", bakPath)
+				}
+			}
+			if len(nonGridIDs) > 0 {
+				delCnt, dErr := st.DeleteJdContents(nonGridIDs, "graphic")
+				if dErr != nil {
+					log.Fatalf("❌ 删除非四宫格旧稿件失败: %v", dErr)
+				}
+				fmt.Printf("🧹 已清理非四宫格旧稿件: 删除=%d (%v) | 保留 grid=%v (%d条)\n",
+					delCnt, nonGridIDs, keepGridIDs, len(keepGridIDs))
+			} else {
+				fmt.Printf("✔ 无需清理非四宫格稿件 | 保留 grid=%v (%d条)\n", keepGridIDs, len(keepGridIDs))
+			}
+			stagingRoot := filepath.Join(st.DataDir(), "jd", "_staging")
+			_ = os.RemoveAll(stagingRoot)
+			fmt.Printf("🧹 已重置缓存目录: %s\n", stagingRoot)
+		}
+	}
+
 	// 可选清理：导入前清空旧版视觉资产
 	if *purgeAssets {
 		if *dryRun {
@@ -170,12 +237,12 @@ func main() {
 	if *skipPosts && !*runAiFilter && !*refilterAccessories && !*ensureMultiview {
 		return
 	}
-	if (strings.TrimSpace(*importAssetsDir) != "" || *purgeAssets || *purgeContents) &&
-		!*runAiFilter && !*refilterAccessories && !*ensureMultiview && !*skipPosts && *skuPoolID == 0 {
-		// 若仅传了导入/清理参数（未显式传 -per-category-limit / -id），直接结束以免误触发全量成片
+	if (strings.TrimSpace(*importAssetsDir) != "" || *purgeAssets || *purgeContents || *purgeNonGrid) &&
+		!*runAiFilter && !*refilterAccessories && !*ensureMultiview && !*skipPosts && !*fillAllSlots && *skuPoolID == 0 {
+		// 若仅传了导入/清理参数（未显式传 -per-category-limit / -id / -fill-all-slots），直接结束以免误触发全量成片
 		explicitPostIntent := false
 		flag.Visit(func(f *flag.Flag) {
-			if f.Name == "per-category-limit" || f.Name == "category-level" || f.Name == "slot" {
+			if f.Name == "per-category-limit" || f.Name == "category-level" || f.Name == "cat-l3" || f.Name == "slot" || f.Name == "fill-all-slots" {
 				explicitPostIntent = true
 			}
 		})
@@ -282,6 +349,7 @@ func main() {
 		EnvMode:            strings.TrimSpace(*envMode),
 		ImageModel:         *imageModel,
 		StrictSelfHost:     *strictSelfHost,
+		ForceRegenerate:    *forceRegenerate,
 		ImageSem:           imageSem,
 	}
 
@@ -309,9 +377,187 @@ func main() {
 		return
 	}
 
+	if *fillAllSlots {
+		list, err := st.ListJdSkuPoolFiltered(0, "", "", "", "", "", "", "", "", "", "collected", "", 0)
+		if err != nil {
+			log.Fatalf("读取已采集 SKU 列表失败: %v", err)
+		}
+		sort.SliceStable(list, func(i, j int) bool {
+			return list[i].ID < list[j].ID
+		})
+
+		type skuFillTask struct {
+			Sku          model.JdSkuPoolItem
+			MissingSlots []int
+		}
+		catMatched := make(map[string]int)
+		var fillTasks []skuFillTask
+		totalMissingSlots := 0
+		wantCat := strings.TrimSpace(*catL3Filter)
+
+		for _, it := range list {
+			if wantCat != "" && !strings.EqualFold(strings.TrimSpace(it.CatL3), wantCat) {
+				continue
+			}
+			if *onlyMultiviewReady && !server.IsJdSkuMultiviewReady(it) {
+				continue
+			}
+			if *perLimit > 0 && catMatched[it.CatL3] >= *perLimit {
+				continue
+			}
+			detail, dErr := st.GetJdSkuPoolWithItems(0, it.ID, "")
+			if dErr != nil || detail == nil || detail.Item == nil {
+				continue
+			}
+			maxSlot := store.ClampJdMaxCount(it.MaxCount)
+			used := make(map[int]bool, len(detail.Item.Items))
+			for _, post := range detail.Item.Items {
+				if plannedDeleteSet[post.ID] {
+					continue
+				}
+				if post.SlotIndex >= 1 && post.SlotIndex <= 5 {
+					used[post.SlotIndex] = true
+				}
+			}
+			var missing []int
+			for sIdx := 1; sIdx <= maxSlot; sIdx++ {
+				if *slotIndex > 0 && sIdx != *slotIndex {
+					continue
+				}
+				if !used[sIdx] {
+					missing = append(missing, sIdx)
+				}
+			}
+			catMatched[it.CatL3]++
+			if len(missing) > 0 {
+				fillTasks = append(fillTasks, skuFillTask{
+					Sku:          *detail.Item,
+					MissingSlots: missing,
+				})
+				totalMissingSlots += len(missing)
+			}
+		}
+
+		if len(fillTasks) == 0 {
+			fmt.Println("✔ 所有符合条件的 SKU 槽位均已满额，无需补齐")
+			return
+		}
+		fmt.Printf("▶ [-fill-all-slots] 规划命中 %d 个 SKU（累计待产 %d 个槽位，mode=%s，imageModel=%s，concurrency=%d）\n",
+			len(fillTasks), totalMissingSlots, runMode, *imageModel, *concurrency)
+		for _, ft := range fillTasks {
+			fmt.Printf("   - [%s] id=%d sku=%s max=%d missingSlots=%v %s\n",
+				ft.Sku.CatL3, ft.Sku.ID, ft.Sku.SkuID, store.ClampJdMaxCount(ft.Sku.MaxCount), ft.MissingSlots, ft.Sku.SkuName)
+		}
+		if *dryRun {
+			fmt.Printf("✔ DRY-RUN 校验通过：共命中 %d 个 SKU、%d 个待生成槽位（零生图计费）。\n", len(fillTasks), totalMissingSlots)
+			return
+		}
+
+		workers := *concurrency
+		if workers < 1 {
+			workers = 1
+		}
+		if workers > len(fillTasks) {
+			workers = len(fillTasks)
+		}
+		var cursor atomic.Int64
+		var okSlots, skipSlots, failSlots atomic.Int64
+		var failMu sync.Mutex
+		var failList []string
+		var wg sync.WaitGroup
+		startedAll := time.Now()
+
+		for w := 0; w < workers; w++ {
+			workerIdx := w
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				// 错峰启动，确保前序 worker 完成 Stage-1 写入 skuInFlightSlotRecipes 后下一个 worker 再选景，消除并发撞景
+				if workerIdx > 0 {
+					select {
+					case <-ctx.Done():
+						return
+					case <-time.After(time.Duration(workerIdx) * 3500 * time.Millisecond):
+					}
+				}
+				for {
+					if ctx.Err() != nil {
+						return
+					}
+					idx := int(cursor.Add(1) - 1)
+					if idx >= len(fillTasks) {
+						return
+					}
+					ft := fillTasks[idx]
+					for _, sIdx := range ft.MissingSlots {
+						if ctx.Err() != nil {
+							return
+						}
+						slotReq := req
+						slotReq.SlotIndex = sIdx
+						var res map[string]any
+						var gErr error
+						slotStarted := time.Now()
+						for attempt := 0; attempt < 3; attempt++ {
+							if attempt > 0 {
+								select {
+								case <-ctx.Done():
+									return
+								case <-time.After(3 * time.Second):
+								}
+							}
+							res, _, gErr = srv.GenerateOneJdSkuPost(ctx, ft.Sku, slotReq, 2, 0, "", *actor, "127.0.0.1", false)
+							if gErr == nil {
+								break
+							}
+							if errors.Is(gErr, context.Canceled) || errors.Is(gErr, context.DeadlineExceeded) {
+								break
+							}
+						}
+						if gErr != nil {
+							failSlots.Add(1)
+							failMu.Lock()
+							failList = append(failList, fmt.Sprintf("id=%d slot=%d sku=%s err=%v", ft.Sku.ID, sIdx, ft.Sku.SkuID, gErr))
+							failMu.Unlock()
+							fmt.Printf("   ❌ [id=%d slot=%d] 失败 (%s): %v\n", ft.Sku.ID, sIdx, time.Since(slotStarted).Round(time.Millisecond), gErr)
+							continue
+						}
+						if skipped, _ := res["skipped"].(bool); skipped {
+							skipSlots.Add(1)
+							fmt.Printf("   ⏭️ [id=%d slot=%d] SKIPPED: %v\n", ft.Sku.ID, sIdx, res["skipReason"])
+						} else {
+							okSlots.Add(1)
+							fmt.Printf("   ✔ [id=%d slot=%d] mode=%v model=%v route=%v 耗时=%s\n",
+								ft.Sku.ID, sIdx, res["mode"], res["imageModel"], res["assetRouteMode"], time.Since(slotStarted).Round(time.Millisecond))
+						}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		fmt.Printf("✅ [-fill-all-slots] 批产结束：计划槽位=%d 成功=%d 跳过=%d 失败=%d 总耗时=%s\n",
+			totalMissingSlots, okSlots.Load(), skipSlots.Load(), failSlots.Load(), time.Since(startedAll).Round(time.Second))
+		for _, f := range failList {
+			fmt.Println("   失败明细:", f)
+		}
+		if failSlots.Load() > 0 && okSlots.Load() == 0 {
+			os.Exit(1)
+		}
+		return
+	}
+
 	targets, err := srv.PlanJdPostSKUs(*categoryLevel, *perLimit, *onlyMultiviewReady)
 	if err != nil {
 		log.Fatalf("规划批量种草图文清单失败: %v", err)
+	}
+	if wantCat := strings.TrimSpace(*catL3Filter); wantCat != "" {
+		filtered := make([]model.JdSkuPoolItem, 0, len(targets))
+		for _, t := range targets {
+			if strings.EqualFold(strings.TrimSpace(t.CatL3), wantCat) {
+				filtered = append(filtered, t)
+			}
+		}
+		targets = filtered
 	}
 	if len(targets) == 0 {
 		fmt.Println("✔ 当前筛选范围内没有符合条件的待制作 SKU")

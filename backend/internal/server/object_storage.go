@@ -2,16 +2,21 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
 
 	yuntuembed "beike.local/cloud/src/backend/embed"
+	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
 
@@ -56,7 +61,7 @@ func (s *Server) storageProbeHTTPClient() *http.Client {
 
 // ResolveEffectiveStorageConfig 按「服务端数据库配置 -> 环境变量(.env)」优先级解析平台当前生效的对象存储配置。
 func (s *Server) ResolveEffectiveStorageConfig() (obj yuntuembed.ObjectStorageConfig, jdPrefix string, configured bool, source string) {
-	jdPrefix = envStringOrFallback("STORAGE_JD_PREFIX", "jd-graphic/")
+	jdPrefix = envStringOrFallback("STORAGE_JD_PREFIX", "产出图文内容/")
 	obj = yuntuembed.ObjectStorageConfig{
 		Provider:        "tos",
 		Region:          "cn-beijing",
@@ -132,6 +137,18 @@ func (s *Server) ResolveEffectiveStorageConfig() (obj yuntuembed.ObjectStorageCo
 	return obj, jdPrefix, false, "none"
 }
 
+// ResolveEffectiveJdAssetsPrefix 解析京东视觉资产与商品底库目录前缀（默认「资产库/」）。
+func (s *Server) ResolveEffectiveJdAssetsPrefix() string {
+	if s != nil && s.store != nil {
+		if dbCfg, found, err := s.store.GetPlatformStorageConfig(); err == nil && found {
+			if p := strings.TrimSpace(dbCfg.JdAssetsPrefix); p != "" {
+				return p
+			}
+		}
+	}
+	return envStringOrFallback("STORAGE_JD_ASSETS_PREFIX", "资产库/")
+}
+
 // ResolveEnterpriseObjectStorage 向嵌入式云图创作引擎提供管理台统一保存的对象存储配置。
 func (b *YuntuBridge) ResolveEnterpriseObjectStorage(_ context.Context) map[string]any {
 	if b == nil || b.server == nil {
@@ -177,11 +194,13 @@ type techStorageConfigPayload struct {
 	ApiPrefix       string `json:"apiPrefix"`
 	MaterialsPrefix string `json:"materialsPrefix"`
 	JdPrefix        string `json:"jdPrefix"`
+	JdAssetsPrefix  string `json:"jdAssetsPrefix"`
 	Zone            string `json:"zone"`
 }
 
 func (s *Server) buildTechStorageView() map[string]any {
 	obj, jdPrefix, configured, source := s.ResolveEffectiveStorageConfig()
+	jdAssetsPrefix := s.ResolveEffectiveJdAssetsPrefix()
 	var updatedBy string
 	var updatedAt int64
 	if s != nil && s.store != nil {
@@ -204,6 +223,7 @@ func (s *Server) buildTechStorageView() map[string]any {
 		"apiPrefix":       obj.ApiPrefix,
 		"materialsPrefix": obj.MaterialsPrefix,
 		"jdPrefix":        jdPrefix,
+		"jdAssetsPrefix":  jdAssetsPrefix,
 		"zone":            obj.Zone,
 		"configured":      configured,
 		"source":          source,
@@ -244,7 +264,11 @@ func normalizeStoragePayload(req techStorageConfigPayload, existingSecret string
 	}
 	jdPrefix := strings.TrimSpace(req.JdPrefix)
 	if jdPrefix == "" {
-		jdPrefix = "jd-graphic/"
+		jdPrefix = "产出图文内容/"
+	}
+	jdAssetsPrefix := strings.TrimSpace(req.JdAssetsPrefix)
+	if jdAssetsPrefix == "" {
+		jdAssetsPrefix = "资产库/"
 	}
 	zone := strings.TrimSpace(req.Zone)
 	if zone == "" {
@@ -310,6 +334,7 @@ func normalizeStoragePayload(req techStorageConfigPayload, existingSecret string
 		ApiPrefix:       apiPrefix,
 		MaterialsPrefix: materialsPrefix,
 		JdPrefix:        jdPrefix,
+		JdAssetsPrefix:  jdAssetsPrefix,
 		Zone:            zone,
 	}
 	objCfg := yuntuembed.ObjectStorageConfig{
@@ -436,6 +461,273 @@ func (s *Server) uploadJdAssetToObjectStore(ctx context.Context, subDir, filenam
 	return s.uploadObjectWithPrefix(ctx, jdPrefix, subDir, filename, contentType, raw, localURL)
 }
 
+func resolveJdVisualAssetCloudFolder(assetKind string) string {
+	switch strings.TrimSpace(assetKind) {
+	case model.JdVisualAssetKindPoseSingle:
+		return "动作线稿"
+	case model.JdVisualAssetKindEnvSheet:
+		return "实景空镜组"
+	case model.JdVisualAssetKindColorHarmony:
+		return "穿搭色卡"
+	case model.JdVisualAssetKindPersonaCard:
+		return "素人骨相卡"
+	case model.JdVisualAssetKindCameraCard, model.JdVisualAssetKindLightingRule:
+		return "机位与光影规则"
+	default:
+		if k := strings.TrimSpace(assetKind); k != "" {
+			return k
+		}
+		return "其他资产"
+	}
+}
+
+func sanitizeJdAssetToken(raw, fallback string) string {
+	cleaned := strings.TrimSpace(raw)
+	if cleaned != "" {
+		var sb strings.Builder
+		for _, r := range cleaned {
+			if r < 32 {
+				continue
+			}
+			switch r {
+			case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '%', ' ':
+				sb.WriteByte('_')
+			default:
+				sb.WriteRune(r)
+			}
+		}
+		cleaned = strings.Trim(sb.String(), ". _")
+	}
+	if cleaned == "" {
+		return fallback
+	}
+	return cleaned
+}
+
+func resolveJdVisualAssetRuleFilename(item model.JdVisualAssetItem) string {
+	uid := strings.TrimSpace(item.AssetUID)
+	for _, prefix := range []string{"persona:", "camera:", "lighting:", "pose:", "env:", "color:"} {
+		uid = strings.TrimPrefix(uid, prefix)
+	}
+	base := sanitizeJdAssetToken(uid, fmt.Sprintf("asset_%d", item.ID))
+	if !strings.HasSuffix(strings.ToLower(base), ".json") {
+		base += ".json"
+	}
+	return base
+}
+
+func buildJdVisualAssetRuleJSON(item model.JdVisualAssetItem) []byte {
+	payload := map[string]any{
+		"asset_uid":    item.AssetUID,
+		"asset_kind":   item.AssetKind,
+		"slot":         item.Slot,
+		"cat_l3":       item.CatL3,
+		"product_mode": item.ProductMode,
+		"gender":       item.Gender,
+		"prompt_text":  item.PromptText,
+		"enabled":      item.Enabled,
+	}
+	if strings.TrimSpace(item.MetaJSON) != "" {
+		var metaObj any
+		if err := json.Unmarshal([]byte(item.MetaJSON), &metaObj); err == nil {
+			payload["meta"] = metaObj
+		}
+	}
+	b, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return []byte("{}\n")
+	}
+	return append(b, '\n')
+}
+
+func (s *Server) resolveJdSkuMultiviewCloudLocation(skuPoolID int64, skuID, fileName string) (string, string) {
+	resolvedSKU := strings.TrimSpace(skuID)
+	if resolvedSKU == "" && s != nil && s.store != nil && skuPoolID > 0 {
+		if item, err := s.store.GetJdSkuPoolItem(skuPoolID); err == nil && item != nil {
+			resolvedSKU = strings.TrimSpace(item.SkuID)
+		}
+	}
+	ext := strings.ToLower(filepath.Ext(strings.TrimSpace(fileName)))
+	if ext == "" {
+		ext = ".jpg"
+	}
+	base := sanitizeJdAssetToken(resolvedSKU, fmt.Sprintf("pool_%d", skuPoolID))
+	if resolvedSKU != "" && s != nil && s.store != nil && skuPoolID > 0 {
+		if all, err := s.store.ListAllJdSkuMultiviews(); err == nil {
+			for _, other := range all {
+				if other.ID != skuPoolID && strings.EqualFold(strings.TrimSpace(other.SkuID), resolvedSKU) {
+					base = fmt.Sprintf("%s_%d", base, skuPoolID)
+					break
+				}
+			}
+		}
+	}
+	return "商品多视图", base + ext
+}
+
+func (s *Server) uploadJdSkuRefToObjectStore(ctx context.Context, skuPoolID int64, filename, contentType string, raw []byte, fallbackURL string) (string, error) {
+	jdAssetsPrefix := s.ResolveEffectiveJdAssetsPrefix()
+	folder := fmt.Sprintf("商品参考图/%d", skuPoolID)
+	if s != nil && s.store != nil && skuPoolID > 0 {
+		if item, err := s.store.GetJdSkuPoolItem(skuPoolID); err == nil && item != nil {
+			if skuTok := sanitizeJdAssetToken(item.SkuID, ""); skuTok != "" {
+				folder = "商品参考图/" + skuTok
+			}
+		}
+	}
+	urlStr, _, _, err := s.uploadDeterministicJdObjectWithPrefix(ctx, jdAssetsPrefix, folder, filename, contentType, raw, fallbackURL)
+	return urlStr, err
+}
+
+func resolveJdPostDateFolder(assignDate string, createdAtMs int64) string {
+	if createdAtMs > 0 {
+		return time.UnixMilli(createdAtMs).Local().Format("2006-01-02")
+	}
+	return time.Now().Format("2006-01-02")
+}
+
+func sanitizeJdPostTitleFolder(title, skuID string, contentID int64) string {
+	cleaned := strings.TrimSpace(title)
+	if cleaned != "" {
+		var sb strings.Builder
+		lastUnderscore := false
+		for _, r := range cleaned {
+			if r < 32 {
+				continue
+			}
+			switch r {
+			case '/', '\\', ':', '*', '?', '"', '<', '>', '|', '#', '%':
+				if !lastUnderscore {
+					sb.WriteByte('_')
+					lastUnderscore = true
+				}
+			default:
+				sb.WriteRune(r)
+				lastUnderscore = (r == '_')
+			}
+		}
+		cleaned = strings.Trim(sb.String(), ". _")
+		runes := []rune(cleaned)
+		if len(runes) > 80 {
+			cleaned = strings.Trim(string(runes[:80]), ". _")
+		}
+	}
+	if cleaned != "" {
+		return cleaned
+	}
+	if s := strings.TrimSpace(skuID); s != "" {
+		return fmt.Sprintf("SKU_%s_%d", s, contentID)
+	}
+	return fmt.Sprintf("稿件_%d", contentID)
+}
+
+func (s *Server) resolveUniqueJdPostFolderName(bizType, dateFolder, title, skuID string, contentID int64) string {
+	base := sanitizeJdPostTitleFolder(title, skuID, contentID)
+	if s == nil || s.store == nil || contentID <= 0 {
+		return base
+	}
+	if strings.TrimSpace(bizType) == "" {
+		bizType = "graphic"
+	}
+	list, err := s.store.ListJdContentsScoped(bizType, "", "", "", "", 0, 0)
+	if err != nil {
+		return base
+	}
+	for _, other := range list {
+		if other.ID == contentID {
+			continue
+		}
+		if resolveJdPostDateFolder(other.AssignDate, other.CreatedAt) != dateFolder {
+			continue
+		}
+		if sanitizeJdPostTitleFolder(other.Title, other.SkuID, other.ID) == base {
+			return fmt.Sprintf("%s_%d", base, contentID)
+		}
+	}
+	return base
+}
+
+func formatJdPostCopyTxt(title, bodyText string) []byte {
+	t := strings.TrimSpace(title)
+	b := strings.TrimSpace(bodyText)
+	switch {
+	case t != "" && b != "":
+		return []byte(t + "\n\n" + b + "\n")
+	case t != "":
+		return []byte(t + "\n")
+	case b != "":
+		return []byte(b + "\n")
+	default:
+		return []byte("\n")
+	}
+}
+
+func (s *Server) buildJdPostObjectKey(jdPrefix string, item model.JdContentItem, filename string) string {
+	prefix := strings.Trim(jdPrefix, "/")
+	if prefix == "" {
+		prefix = "产出图文内容"
+	}
+	bizType := strings.TrimSpace(item.BizType)
+	if bizType == "" {
+		bizType = "graphic"
+	}
+	dateFolder := resolveJdPostDateFolder(item.AssignDate, item.CreatedAt)
+	titleFolder := s.resolveUniqueJdPostFolderName(bizType, dateFolder, item.Title, item.SkuID, item.ID)
+	cleanName := filepath.Base(strings.TrimSpace(filename))
+	if cleanName == "" || cleanName == "." || cleanName == ".." {
+		cleanName = fmt.Sprintf("file_%d.bin", time.Now().UnixMilli())
+	}
+	if bizType == "video" {
+		return path.Clean(fmt.Sprintf("%s/短视频/%s/%s/%s", prefix, dateFolder, titleFolder, cleanName))
+	}
+	return path.Clean(fmt.Sprintf("%s/%s/%s/%s", prefix, dateFolder, titleFolder, cleanName))
+}
+
+func (s *Server) uploadJdPostObject(ctx context.Context, item model.JdContentItem, filename, contentType string, raw []byte, fallbackURL string) (string, error) {
+	if s == nil || len(raw) == 0 {
+		return fallbackURL, nil
+	}
+	obj, jdPrefix, configured, _ := s.ResolveEffectiveStorageConfig()
+	if !configured || !obj.Enabled {
+		return fallbackURL, nil
+	}
+	key := s.buildJdPostObjectKey(jdPrefix, item, filename)
+	if strings.TrimSpace(contentType) == "" {
+		contentType = http.DetectContentType(raw)
+	}
+	putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if err := yuntuembed.PutObjectBytes(putCtx, obj, key, contentType, raw); err != nil {
+		if strings.TrimSpace(os.Getenv("STORAGE_FALLBACK_LOCAL")) == "1" {
+			log.Printf("[object-storage] 上传产物 %s 至 %s 失败，按 STORAGE_FALLBACK_LOCAL=1 回退本地路径: %v", key, obj.Provider, err)
+			return fallbackURL, nil
+		}
+		return "", fmt.Errorf("上传产物至对象存储(%s)失败: %w", obj.Provider, err)
+	}
+	return yuntuembed.PermanentObjectURL(obj, key), nil
+}
+
+func (s *Server) syncJdPostCopyTxt(ctx context.Context, item model.JdContentItem, localItemDir string) error {
+	raw := formatJdPostCopyTxt(item.Title, item.BodyText)
+	if strings.TrimSpace(localItemDir) != "" {
+		if err := os.MkdirAll(localItemDir, 0o755); err != nil {
+			return err
+		}
+		if err := os.WriteFile(filepath.Join(localItemDir, "文案.txt"), raw, 0o644); err != nil {
+			return err
+		}
+	}
+	if s == nil {
+		return nil
+	}
+	obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
+	if !configured || !obj.Enabled {
+		return nil
+	}
+	_, err := s.uploadJdPostObject(ctx, item, "文案.txt", "text/plain; charset=utf-8", raw, "")
+	return err
+}
+
 func (s *Server) uploadAiGatewayOutputToObjectStore(ctx context.Context, filename, contentType string, raw []byte) (string, error) {
 	if s == nil {
 		return "", nil
@@ -449,4 +741,168 @@ func (s *Server) uploadAiGatewayOutputToObjectStore(ctx context.Context, filenam
 		apiPrefix = "seedance"
 	}
 	return s.uploadObjectWithPrefix(ctx, apiPrefix, "ai-outputs", filename, contentType, raw, "")
+}
+
+// buildDeterministicJdObjectKey 生成不带时间分片的确定性对象存储 Key，保证同一资产重复导入幂等覆盖。
+func buildDeterministicJdObjectKey(rootPrefix, subCategory, relKey string) string {
+	prefix := strings.Trim(rootPrefix, "/")
+	if prefix == "" {
+		prefix = "资产库"
+	}
+	sub := strings.Trim(filepath.ToSlash(subCategory), "/")
+	cleanRel := strings.Trim(filepath.ToSlash(relKey), "/")
+	parts := make([]string, 0, 3)
+	parts = append(parts, prefix)
+	if sub != "" {
+		parts = append(parts, sub)
+	}
+	if cleanRel != "" {
+		parts = append(parts, cleanRel)
+	}
+	return path.Clean(strings.Join(parts, "/"))
+}
+
+func (s *Server) uploadDeterministicJdObjectWithPrefix(ctx context.Context, rootPrefix, subCategory, relKey, contentType string, raw []byte, fallbackURL string) (finalURL string, objectKey string, uploaded bool, err error) {
+	if s == nil || len(raw) == 0 {
+		return fallbackURL, "", false, nil
+	}
+	obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
+	if !configured || !obj.Enabled {
+		return fallbackURL, "", false, nil
+	}
+	key := buildDeterministicJdObjectKey(rootPrefix, subCategory, relKey)
+	if strings.TrimSpace(contentType) == "" {
+		contentType = http.DetectContentType(raw)
+	}
+	putCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	if pErr := yuntuembed.PutObjectBytes(putCtx, obj, key, contentType, raw); pErr != nil {
+		if strings.TrimSpace(os.Getenv("STORAGE_FALLBACK_LOCAL")) == "1" {
+			log.Printf("[object-storage] 确定性上传 %s 至 %s 失败，按 STORAGE_FALLBACK_LOCAL=1 回退本地路径: %v", key, obj.Provider, pErr)
+			return fallbackURL, "", false, nil
+		}
+		return "", "", false, fmt.Errorf("上传资产至对象存储(%s)失败: %w", obj.Provider, pErr)
+	}
+	return yuntuembed.PermanentObjectURL(obj, key), key, true, nil
+}
+
+// uploadDeterministicJdObject 使用「资产库」前缀确定性路径上传京东视觉资产/多视图；未开启对象存储时返回本地 fallbackURL。
+func (s *Server) uploadDeterministicJdObject(ctx context.Context, subCategory, relKey, contentType string, raw []byte, fallbackURL string) (finalURL string, objectKey string, uploaded bool, err error) {
+	return s.uploadDeterministicJdObjectWithPrefix(ctx, s.ResolveEffectiveJdAssetsPrefix(), subCategory, relKey, contentType, raw, fallbackURL)
+}
+
+// fetchJdObjectBytes 优先通过已配置的云端对象存储 SDK 读取资产字节，无 objectKey 时校验 SSRF 后从远端 URL 拉取。
+func (s *Server) fetchJdObjectBytes(ctx context.Context, objectKey, remoteURL string) ([]byte, error) {
+	u := strings.TrimSpace(remoteURL)
+	cleanKey := strings.TrimPrefix(strings.TrimSpace(objectKey), "/")
+	if s != nil {
+		obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
+		if configured && obj.Enabled {
+			var tryKeys []string
+			if cleanKey != "" {
+				tryKeys = append(tryKeys, cleanKey)
+			}
+			if isHTTPURL(u) {
+				if parsed, pErr := url.Parse(u); pErr == nil {
+					if urlPath := strings.TrimPrefix(strings.TrimSpace(parsed.Path), "/"); urlPath != "" && urlPath != cleanKey {
+						tryKeys = append(tryKeys, urlPath)
+					}
+				}
+			}
+			for _, tk := range tryKeys {
+				getCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				data, err := yuntuembed.GetObjectBytes(getCtx, obj, tk)
+				cancel()
+				if err == nil && len(data) > 0 {
+					return data, nil
+				}
+			}
+		}
+	}
+	if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+		return nil, fmt.Errorf("缺少可用的云端回源地址: key=%q url=%q", cleanKey, u)
+	}
+	if sErr := ValidateSafeExternalEndpoint(u, false); sErr != nil {
+		return nil, fmt.Errorf("云端回源地址未通过安全校验: %w", sErr)
+	}
+	client := &http.Client{Timeout: 30 * time.Second}
+	if s != nil && s.storageProbeClient != nil {
+		client = s.storageProbeClient
+	}
+	reqCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, u, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("云端回源 HTTP 拉取失败: status=%d", resp.StatusCode)
+	}
+	const maxFetchBytes = 64 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFetchBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) == 0 {
+		return nil, fmt.Errorf("云端回源返回空文件")
+	}
+	if len(data) > maxFetchBytes {
+		return nil, fmt.Errorf("云端回源对象超过 64MB 限制")
+	}
+	return data, nil
+}
+
+// deleteJdObjectBestEffort 在开启对象存储时尽力清理云端对应对象，失败仅记日志。
+func (s *Server) deleteJdObjectBestEffort(ctx context.Context, objectKey string) {
+	cleanKey := strings.TrimPrefix(strings.TrimSpace(objectKey), "/")
+	if s == nil || cleanKey == "" {
+		return
+	}
+	obj, _, configured, _ := s.ResolveEffectiveStorageConfig()
+	if !configured || !obj.Enabled {
+		return
+	}
+	delCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	if err := yuntuembed.DeleteObject(delCtx, obj, cleanKey); err != nil {
+		log.Printf("[object-storage] 清理云端对象 %s 失败（已忽略）: %v", cleanKey, err)
+	}
+}
+
+// POST /api/tech/storage/slim-and-sync 执行存量视觉资产与多视图瘦身并同步上云。
+func (s *Server) handleSlimAndSyncJdStorage(w http.ResponseWriter, r *http.Request) {
+	var req SlimAndSyncJdStorageOptions
+	if r.ContentLength > 0 {
+		if err := decodeJSON(r, &req); err != nil {
+			writeErr(w, http.StatusBadRequest, "解析瘦身同步参数失败")
+			return
+		}
+	} else {
+		req = SlimAndSyncJdStorageOptions{
+			SyncCloud:    true,
+			EnforceQuota: true,
+		}
+	}
+	result, err := s.SlimAndSyncJdStorage(r.Context(), req)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "执行资产瘦身与上云同步失败: "+err.Error())
+		return
+	}
+	if !req.DryRun {
+		uid, _, _, actorName, _ := s.actorOrgScope(r)
+		s.store.RecordBizLog(
+			"tech", 0, "", uid, actorName,
+			"资产库瘦身与云端同步",
+			result.CloudProvider,
+			fmt.Sprintf("multiview=%d, assets=%d, synced=%d+%d, posts=%d, freed=%.2fMB",
+				result.MultiviewConverted, result.VisualAssetsConverted,
+				result.CloudSyncedAssets, result.CloudSyncedMultiviews, result.CloudSyncedPosts, result.FreedMB),
+		)
+	}
+	writeOK(w, result)
 }

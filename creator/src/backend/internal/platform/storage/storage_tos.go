@@ -140,6 +140,23 @@ func (store defaultObjectStore) deleteTOS(ctx context.Context, config ObjectConf
 	return explainTOSError(err)
 }
 
+func (store defaultObjectStore) getTOS(ctx context.Context, config ObjectConfig, key string) ([]byte, error) {
+	client, err := store.newTOSClient(config)
+	if err != nil {
+		return nil, err
+	}
+	cleanKey := strings.TrimPrefix(key, "/")
+	out, err := client.GetObject(ctx, &s3.GetObjectInput{
+		Bucket: aws.String(config.BucketName),
+		Key:    aws.String(cleanKey),
+	})
+	if err != nil {
+		return nil, explainTOSError(err)
+	}
+	defer out.Body.Close()
+	return readLimitedObjectBody(out.Body)
+}
+
 func presignTOSGetURL(ctx context.Context, config ObjectConfig, key string) (string, error) {
 	client, err := (defaultObjectStore{}).newTOSClient(config)
 	if err != nil {

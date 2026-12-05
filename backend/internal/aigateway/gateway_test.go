@@ -384,6 +384,25 @@ func TestComflyMultipartEditPlanAndMultipleImageFields(t *testing.T) {
 		}
 	}
 
+	// 验证 Comfly 下的 Gemini / Nano Banana 多参考图走 JSON /v1/images/generations?async=true 且携带 image[] 与 image_size
+	nbRefs := []string{"data:image/jpeg;base64,a", "data:image/png;base64,b", "data:image/png;base64,c", "data:image/jpeg;base64,d"}
+	nbPayload, nbURLs, _, nbMultipart := buildImageRequestPlan(comflySite, "openai_relay", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-2k", "实景抓拍", "3:4", "4K", "", "high", nbRefs, false)
+	if nbMultipart {
+		t.Fatalf("Comfly Nano Banana 不得走 multipart 表单")
+	}
+	if len(nbURLs) == 0 || nbURLs[0] != "https://ai.comfly.org/v1/images/generations?async=true" {
+		t.Fatalf("Comfly Nano Banana 提交 URL 异常: %v", nbURLs)
+	}
+	if nbPayload["model"] != "gemini-nano-banana-2.1-2k" || nbPayload["image_size"] != "2K" || nbPayload["aspect_ratio"] != "3:4" {
+		t.Fatalf("Comfly Nano Banana 负载参数异常: %+v", nbPayload)
+	}
+	if _, hasSize := nbPayload["size"]; hasSize {
+		t.Fatalf("Comfly Nano Banana 不应发送 size 字段: %+v", nbPayload)
+	}
+	if gotRefs, ok := nbPayload["image"].([]string); !ok || len(gotRefs) != 4 {
+		t.Fatalf("Comfly Nano Banana 必须完整携带 4 张参考图，实际=%#v", nbPayload["image"])
+	}
+
 	var imgBuf bytes.Buffer
 	cv := image.NewRGBA(image.Rect(0, 0, 16, 16))
 	for y := 0; y < 16; y++ {
@@ -487,7 +506,7 @@ func TestEnsureOfficialVendorSitesCoversAllCatalogModels(t *testing.T) {
 		"OPENAI_API_KEY", "SAND_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY",
 		"DASHSCOPE_API_KEY", "ARK_API_KEY", "VOLC_ARK_API_KEY", "DEEPSEEK_API_KEY", "MINIMAX_API_KEY",
 		"XAI_API_KEY", "KLING_API_KEY", "VIDU_API_KEY", "ZHIPU_API_KEY", "BIGMODEL_API_KEY",
-		"MOONSHOT_API_KEY", "KIMI_API_KEY", "LLAMA_API_KEY", "META_API_KEY",
+		"MOONSHOT_API_KEY", "KIMI_API_KEY", "LLAMA_API_KEY", "META_API_KEY", "VOLC_TTS_TOKEN", "VOLC_TTS_API_KEY", "VOLC_TTS_APPID",
 	} {
 		t.Setenv(envKey, "")
 	}
@@ -507,8 +526,8 @@ func TestEnsureOfficialVendorSitesCoversAllCatalogModels(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ListAiProviderSites failed: %v", err)
 	}
-	if len(sites) != 14 {
-		t.Fatalf("期望自动配置全部 14 家官方厂商站点，实际=%d", len(sites))
+	if len(sites) != 15 {
+		t.Fatalf("期望自动配置全部 15 家官方厂商站点，实际=%d", len(sites))
 	}
 
 	covered := map[string]bool{}

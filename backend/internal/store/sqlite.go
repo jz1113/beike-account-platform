@@ -53,6 +53,10 @@ func (s *Store) DataDir() string {
 	return s.dataDir
 }
 
+func (s *Store) DBPath() string {
+	return s.dbPath
+}
+
 // NovelsDir 返回标准小说 TXT 存储目录（<data>/novels）
 func (s *Store) NovelsDir() string {
 	if s.dataDir == "" {
@@ -775,6 +779,7 @@ CREATE INDEX IF NOT EXISTS idx_jd_biz_status ON jd_contents(biz_type, audit_stat
 
 CREATE TABLE IF NOT EXISTS jd_sku_pool (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	biz_type TEXT NOT NULL DEFAULT 'graphic',
 	sku_id TEXT NOT NULL,
 	sku_name TEXT NOT NULL DEFAULT '',
 	cat_l1 TEXT NOT NULL DEFAULT '',
@@ -808,9 +813,61 @@ CREATE TABLE IF NOT EXISTS jd_sku_pool (
 	creator_name TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL DEFAULT 0,
 	updated_at INTEGER NOT NULL DEFAULT 0,
-	UNIQUE(org_id, assign_date, sku_id)
+	UNIQUE(biz_type, org_id, assign_date, sku_id)
 );
-CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(org_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(biz_type, org_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS jd_video_jobs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	job_code TEXT NOT NULL UNIQUE,
+	sku_pool_id INTEGER NOT NULL DEFAULT 0,
+	sku_id TEXT NOT NULL DEFAULT '',
+	org_id INTEGER NOT NULL DEFAULT 0,
+	slot_index INTEGER NOT NULL DEFAULT 1,
+	status TEXT NOT NULL DEFAULT 'PENDING',
+	audio_mode TEXT NOT NULL DEFAULT 'voiceover',
+	voice_pool_id TEXT NOT NULL DEFAULT '',
+	engine_used TEXT NOT NULL DEFAULT '',
+	keyframe_url TEXT NOT NULL DEFAULT '',
+	magi_ai_task_id TEXT NOT NULL DEFAULT '',
+	magi_upstream_id TEXT NOT NULL DEFAULT '',
+	raw_video_path TEXT NOT NULL DEFAULT '',
+	muxed_video_path TEXT NOT NULL DEFAULT '',
+	vtt_path TEXT NOT NULL DEFAULT '',
+	cover_path TEXT NOT NULL DEFAULT '',
+	duration_sec INTEGER NOT NULL DEFAULT 0,
+	title TEXT NOT NULL DEFAULT '',
+	voiceover_json TEXT NOT NULL DEFAULT '[]',
+	overlay_badges_json TEXT NOT NULL DEFAULT '[]',
+	timeline_prompt TEXT NOT NULL DEFAULT '',
+	recipe_json TEXT NOT NULL DEFAULT '{}',
+	content_id INTEGER NOT NULL DEFAULT 0,
+	error_msg TEXT NOT NULL DEFAULT '',
+	creator_id INTEGER NOT NULL DEFAULT 0,
+	creator_name TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_video_jobs_sku_updated ON jd_video_jobs(sku_pool_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jd_video_jobs_content ON jd_video_jobs(content_id);
+
+CREATE TABLE IF NOT EXISTS jd_audit_feedback (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	content_id INTEGER NOT NULL DEFAULT 0,
+	sku_pool_id INTEGER NOT NULL DEFAULT 0,
+	sku_id TEXT NOT NULL DEFAULT '',
+	slot_index INTEGER NOT NULL DEFAULT 1,
+	action_type TEXT NOT NULL DEFAULT 'reject',
+	reasons_json TEXT NOT NULL DEFAULT '[]',
+	custom_note TEXT NOT NULL DEFAULT '',
+	scene_group_id TEXT NOT NULL DEFAULT '',
+	affected_pose_uids_json TEXT NOT NULL DEFAULT '[]',
+	asset_dispositions_json TEXT NOT NULL DEFAULT '[]',
+	auditor_name TEXT NOT NULL DEFAULT '',
+	created_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_audit_fb_sku ON jd_audit_feedback(sku_pool_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jd_audit_fb_content ON jd_audit_feedback(content_id);
 CREATE TABLE IF NOT EXISTS biz_operation_logs (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,
 	biz_line TEXT NOT NULL,
@@ -1293,7 +1350,11 @@ CREATE INDEX IF NOT EXISTS idx_cloud_gpu_logs_job ON cloud_gpu_logs(job_id, id D
 	s.addColumnIfMissing("jd_sku_pool", "image_filter_json TEXT NOT NULL DEFAULT '{}'")
 	s.addColumnIfMissing("jd_sku_pool", "multiview_json TEXT NOT NULL DEFAULT '{}'")
 	s.addColumnIfMissing("jd_sku_pool", "collect_attempts INTEGER NOT NULL DEFAULT 0")
+	s.addColumnIfMissing("jd_sku_pool", "biz_type TEXT NOT NULL DEFAULT 'graphic'")
 	_, _ = s.db.Exec(`UPDATE jd_sku_pool SET collect_attempts = 10 WHERE collect_status = 'failed' AND collect_attempts < 10`)
+	if err := s.migrateJdSkuPoolBizTypeUnique(); err != nil {
+		return err
+	}
 
 	return s.migrateQuarkDedupCount()
 }
@@ -1323,7 +1384,10 @@ func (s *Store) migrateJdSkuPoolDateUnique() error {
 	if err != nil || createSQL == "" {
 		return nil
 	}
-	if strings.Contains(createSQL, "UNIQUE(org_id, assign_date, sku_id)") || strings.Contains(createSQL, "UNIQUE (org_id, assign_date, sku_id)") {
+	if strings.Contains(createSQL, "UNIQUE(org_id, assign_date, sku_id)") ||
+		strings.Contains(createSQL, "UNIQUE (org_id, assign_date, sku_id)") ||
+		strings.Contains(createSQL, "UNIQUE(biz_type, org_id, assign_date, sku_id)") ||
+		strings.Contains(createSQL, "UNIQUE (biz_type, org_id, assign_date, sku_id)") {
 		_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC)`)
 		return nil
 	}
@@ -1402,6 +1466,112 @@ func (s *Store) migrateJdSkuPoolDateUnique() error {
 		return err
 	}
 	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC)`); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// migrateJdSkuPoolBizTypeUnique 将 jd_sku_pool 唯一键升级为 (biz_type, org_id, assign_date, sku_id)，确保京东图文与京东视频 SKU 彻底物理隔离且同 SKU 可分别入池。
+func (s *Store) migrateJdSkuPoolBizTypeUnique() error {
+	if s.isPostgres() {
+		_, _ = s.db.Exec(`UPDATE jd_sku_pool SET biz_type = 'graphic' WHERE TRIM(COALESCE(biz_type, '')) = ''`)
+		_, _ = s.db.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_jd_sku_pool_biz_org_date_sku ON jd_sku_pool(biz_type, org_id, assign_date, sku_id)`)
+		_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_biz_org_date ON jd_sku_pool(biz_type, org_id, assign_date DESC, id ASC)`)
+		return nil
+	}
+
+	_, _ = s.db.Exec(`UPDATE jd_sku_pool SET biz_type = 'graphic' WHERE TRIM(COALESCE(biz_type, '')) = ''`)
+
+	var createSQL string
+	err := s.db.QueryRow(`SELECT COALESCE(sql, '') FROM sqlite_master WHERE type = 'table' AND name = 'jd_sku_pool'`).Scan(&createSQL)
+	if err != nil || createSQL == "" {
+		return nil
+	}
+	if strings.Contains(createSQL, "UNIQUE(biz_type, org_id, assign_date, sku_id)") || strings.Contains(createSQL, "UNIQUE (biz_type, org_id, assign_date, sku_id)") {
+		_, _ = s.db.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_biz_org_date ON jd_sku_pool(biz_type, org_id, assign_date DESC, id ASC)`)
+		return nil
+	}
+
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`
+		CREATE TABLE jd_sku_pool_v3 (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			biz_type TEXT NOT NULL DEFAULT 'graphic',
+			sku_id TEXT NOT NULL,
+			sku_name TEXT NOT NULL DEFAULT '',
+			cat_l1 TEXT NOT NULL DEFAULT '',
+			cat_l2 TEXT NOT NULL DEFAULT '',
+			cat_l3 TEXT NOT NULL DEFAULT '',
+			max_count INTEGER NOT NULL DEFAULT 5,
+			assign_date TEXT NOT NULL DEFAULT '',
+			source_sheet TEXT NOT NULL DEFAULT '',
+			collected_title TEXT NOT NULL DEFAULT '',
+			product_url TEXT NOT NULL DEFAULT '',
+			cover_url TEXT NOT NULL DEFAULT '',
+			price REAL NOT NULL DEFAULT 0,
+			brand TEXT NOT NULL DEFAULT '',
+			shop_name TEXT NOT NULL DEFAULT '',
+			main_images_json TEXT NOT NULL DEFAULT '[]',
+			sku_images_json TEXT NOT NULL DEFAULT '[]',
+			detail_images_json TEXT NOT NULL DEFAULT '[]',
+			props_json TEXT NOT NULL DEFAULT '{}',
+			sku_specs_json TEXT NOT NULL DEFAULT '{}',
+			directions_json TEXT NOT NULL DEFAULT '[]',
+			image_filter_json TEXT NOT NULL DEFAULT '{}',
+			multiview_json TEXT NOT NULL DEFAULT '{}',
+			collect_status TEXT NOT NULL DEFAULT 'pending',
+			collect_attempts INTEGER NOT NULL DEFAULT 0,
+			collect_source TEXT NOT NULL DEFAULT '',
+			collect_error TEXT NOT NULL DEFAULT '',
+			collected_at INTEGER NOT NULL DEFAULT 0,
+			org_id INTEGER NOT NULL DEFAULT 0,
+			org_name TEXT NOT NULL DEFAULT '',
+			creator_id INTEGER NOT NULL DEFAULT 0,
+			creator_name TEXT NOT NULL DEFAULT '',
+			created_at INTEGER NOT NULL DEFAULT 0,
+			updated_at INTEGER NOT NULL DEFAULT 0,
+			UNIQUE(biz_type, org_id, assign_date, sku_id)
+		)`); err != nil {
+		return err
+	}
+
+	if _, err := tx.Exec(`
+		INSERT INTO jd_sku_pool_v3 (
+			id, biz_type, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+			collected_title, product_url, cover_url, price, brand, shop_name,
+			main_images_json, sku_images_json, detail_images_json,
+			props_json, sku_specs_json, directions_json, image_filter_json, multiview_json,
+			collect_status, collect_attempts, collect_source, collect_error, collected_at,
+			org_id, org_name, creator_id, creator_name, created_at, updated_at
+		)
+		SELECT
+			id, COALESCE(NULLIF(TRIM(biz_type), ''), 'graphic'), sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count,
+			assign_date, source_sheet, collected_title, product_url, cover_url, price, brand, shop_name,
+			main_images_json, sku_images_json, detail_images_json,
+			props_json, sku_specs_json, directions_json, image_filter_json, multiview_json,
+			collect_status, collect_attempts, collect_source, collect_error, collected_at,
+			org_id, org_name, creator_id, creator_name, created_at, updated_at
+		FROM jd_sku_pool`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DROP TABLE jd_sku_pool`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`ALTER TABLE jd_sku_pool_v3 RENAME TO jd_sku_pool`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(biz_type, org_id, updated_at DESC)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC)`); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_biz_org_date ON jd_sku_pool(biz_type, org_id, assign_date DESC, id ASC)`); err != nil {
 		return err
 	}
 	return tx.Commit()

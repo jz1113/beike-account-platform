@@ -37,6 +37,26 @@ func createTestPNGFile(t *testing.T, path string, w, h int, c color.RGBA) {
 	}
 }
 
+func createTestJPEGFile(t *testing.T, path string, w, h int, c color.RGBA) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("mkdir failed: %v", err)
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			img.SetRGBA(x, y, c)
+		}
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: 96}); err != nil {
+		t.Fatalf("encode jpeg failed: %v", err)
+	}
+	if err := os.WriteFile(path, buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write jpeg failed: %v", err)
+	}
+}
+
 func buildTestVisualAssetsPackDir(t *testing.T, withSubPack bool) string {
 	t.Helper()
 	root := t.TempDir()
@@ -720,8 +740,8 @@ func TestVisualAssetsV31SplitRulesAndFilters(t *testing.T) {
 	if stData.CameraCount != 1 || stData.LightingCount != 1 || stData.EnvCount != 5 || stData.SceneGroupCount != 2 {
 		t.Fatalf("v3.1 stats mismatch: %+v", stData)
 	}
-	// 验证实景空镜组按 <sceneGroupID>/ 子目录隔离存放与读取
-	groupedFile := filepath.Join(st.JdVisualAssetsDir(), "env_sheet", "ENV-TRAIL-001", "ENV-TRAIL-001_V1.png")
+	// 验证实景空镜组按 <sceneGroupID>/ 子目录隔离存放与读取（已无损瘦身为 .jpg，同时保持旧 .png 路由兼容）
+	groupedFile := filepath.Join(st.JdVisualAssetsDir(), "env_sheet", "ENV-TRAIL-001", "ENV-TRAIL-001_V1.jpg")
 	if _, statErr := os.Stat(groupedFile); statErr != nil {
 		t.Fatalf("expected env_sheet file under group subdir %s: %v", groupedFile, statErr)
 	}
@@ -1785,7 +1805,285 @@ func TestJdAutoGeneratePostFourShotConcurrentPersonaSheet1x4(t *testing.T) {
 	if strings.Contains(recipeStr, "shot_1_candid_anchor") {
 		t.Fatalf("recipe must NOT use deprecated shot_1_candid_anchor: %s", recipeStr)
 	}
-	if !strings.Contains(recipeStr, `"shot_1":"persona_sheet_1x4"`) || !strings.Contains(recipeStr, `"shot_2":"persona_sheet_1x4"`) || !strings.Contains(recipeStr, `"shot_3":"persona_sheet_1x4"`) {
-		t.Fatalf("expected all persona-included shots to record persona_sheet_1x4, got: %s", recipeStr)
+	var recipeData struct {
+		Data struct {
+			PersonaRefSource map[string]string `json:"persona_ref_source"`
+			PersonaAnchorURL string            `json:"persona_anchor_url"`
+			StageAAnchorShot int               `json:"stage_a_anchor_shot"`
+			ShotsPlan        []struct {
+				ShotIndex         int    `json:"shot_index"`
+				ShotScale         string `json:"shot_scale"`
+				IncludePersonaRef bool   `json:"include_persona_ref"`
+				PersonaRefSource  string `json:"persona_ref_source"`
+			} `json:"shots_plan"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(recipeRec.Body.Bytes(), &recipeData); err != nil {
+		t.Fatalf("unmarshal recipe failed: %v", err)
+	}
+	originCount := 0
+	anchorCount := 0
+	includedCount := 0
+	expectedAnchorRef := fmt.Sprintf("shot_%d_live_anchor", recipeData.Data.StageAAnchorShot)
+	for _, sp := range recipeData.Data.ShotsPlan {
+		src := sp.PersonaRefSource
+		if !sp.IncludePersonaRef {
+			if src != "" {
+				t.Fatalf("headless shot %d should have empty persona_ref_source, got %q", sp.ShotIndex, src)
+			}
+			continue
+		}
+		includedCount++
+		if src == "stage_a_live_origin" {
+			originCount++
+		} else if src == expectedAnchorRef {
+			anchorCount++
+		} else {
+			t.Fatalf("unexpected persona_ref_source for shot %d: %q (expected stage_a_live_origin or %s)", sp.ShotIndex, src, expectedAnchorRef)
+		}
+	}
+	if includedCount < 3 || originCount != 1 || anchorCount != includedCount-1 || recipeData.Data.StageAAnchorShot <= 0 {
+		t.Fatalf("expected 1 Stage A origin + %d Stage B anchors (included=%d), got origin=%d anchor=%d anchorShot=%d map=%+v",
+			includedCount-1, includedCount, originCount, anchorCount, recipeData.Data.StageAAnchorShot, recipeData.Data.PersonaRefSource)
+	}
+	if !strings.Contains(recipeData.Data.PersonaAnchorURL, "/composed/live_face_anchor.jpg") {
+		t.Fatalf("expected archived persona_anchor_url, got %q", recipeData.Data.PersonaAnchorURL)
+	}
+	anchorFilePath := filepath.Join(st.DataDir(), "jd", strconvInt64(genResp.Data.Content.ID), "composed", "live_face_anchor.jpg")
+	if info, sErr := os.Stat(anchorFilePath); sErr != nil || info.Size() == 0 {
+		t.Fatalf("expected composed/live_face_anchor.jpg on disk, err=%v", sErr)
+	}
+}
+
+func TestVisualAssetsV50ZeroTraceSidecarImport(t *testing.T) {
+	base := t.TempDir()
+	dbPath := filepath.Join(base, "app.db")
+	st, err := store.NewWithConfig(store.Config{DBPath: dbPath, DataDir: base})
+	if err != nil {
+		t.Fatalf("store init failed: %v", err)
+	}
+	defer st.Close()
+	srv := New(st, "test-jwt-secret-v50", "")
+
+	packDir := filepath.Join(t.TempDir(), "03_system_assets_pack")
+	writeJSON := func(p string, v any) {
+		t.Helper()
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatalf("mkdir failed: %v", err)
+		}
+		b, _ := json.MarshalIndent(v, "", "  ")
+		if err := os.WriteFile(p, b, 0o644); err != nil {
+			t.Fatalf("write json failed: %v", err)
+		}
+	}
+
+	// v5.0 pose_singles (zero file_path / seq / asset_uid)
+	pose1 := map[string]any{
+		"id":               "pose-001",
+		"title":            "男青年 · 屈膝松弛坐姿 · 上装展示",
+		"cat_l3":           "冲锋衣裤",
+		"product_mode":     "wearable",
+		"placement":        "wear_seat",
+		"body_zone":        "upper_body",
+		"slot":             "DYNAMIC_SEATED",
+		"shot_scale":       "SEATED_FULL",
+		"gender":           "male",
+		"age_group":        "young_adult",
+		"has_back_pose":    false,
+		"camera_pitch":     "eye_level",
+		"scene_tags":       []string{"daily_scene", "seated"},
+		"action_prompt_cn": "男青年上装全身坐姿自然构图姿态。",
+	}
+	pose2 := map[string]any{
+		"id":               "pose-002",
+		"title":            "平铺摆拍构图 · 主视角陈列",
+		"cat_l3":           "冲锋衣裤",
+		"product_mode":     "object",
+		"placement":        "flatlay",
+		"body_zone":        "object",
+		"slot":             "DETAIL_POV",
+		"shot_scale":       "OBJ_HERO",
+		"gender":           "none",
+		"age_group":        "all",
+		"has_back_pose":    false,
+		"camera_pitch":     "high_angle_down",
+		"scene_tags":       []string{"style:flatlay"},
+		"action_prompt_cn": "无人物商品平铺摆拍构图。",
+	}
+	createTestJPEGFile(t, filepath.Join(packDir, "pose_singles", "冲锋衣裤", "冲锋衣裤_0001.jpg"), 120, 160, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	writeJSON(filepath.Join(packDir, "pose_singles", "冲锋衣裤", "冲锋衣裤_0001.json"), pose1)
+	createTestJPEGFile(t, filepath.Join(packDir, "pose_singles", "冲锋衣裤", "冲锋衣裤_0002.jpg"), 120, 160, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	writeJSON(filepath.Join(packDir, "pose_singles", "冲锋衣裤", "冲锋衣裤_0002.json"), pose2)
+	writeJSON(filepath.Join(packDir, "pose_singles", "pose_index.json"), []map[string]any{pose1, pose2})
+
+	// v5.0 env_sheets: 4-view wear_stand + 1-view flatlay_surface
+	var envs []map[string]any
+	for v := 1; v <= 4; v++ {
+		e := map[string]any{
+			"id":             fmt.Sprintf("env-001-%02d", v),
+			"group_id":       "env-001",
+			"view_index":     v,
+			"total_views":    4,
+			"title":          "户外清透顺光空镜",
+			"cat_l3":         "冲锋衣裤",
+			"product_mode":   "wearable",
+			"env_variant":    "multi_angle",
+			"is_indoor":      false,
+			"space_type":     "outdoor_nature",
+			"placement":      "wear_stand",
+			"has_seating":    false,
+			"lighting_tag":   "morning_crisp",
+			"camera_pitch":   "eye_level",
+			"suitable_zones": []string{"upper_body", "lower_body"},
+			"scene_tags":     []string{"outdoor", "daily_scene"},
+			"env_prompt_cn":  "户外清透顺光空镜，无人物无杂物。",
+		}
+		stem := fmt.Sprintf("冲锋衣裤_0001_%02d", v)
+		createTestJPEGFile(t, filepath.Join(packDir, "env_sheets", "冲锋衣裤", "冲锋衣裤_0001", stem+".jpg"), 120, 160, color.RGBA{R: 120, G: 150, B: 170, A: 255})
+		writeJSON(filepath.Join(packDir, "env_sheets", "冲锋衣裤", "冲锋衣裤_0001", stem+".json"), e)
+		envs = append(envs, e)
+	}
+	flatEnv := map[string]any{
+		"id":             "env-002-01",
+		"group_id":       "env-002",
+		"view_index":     1,
+		"total_views":    1,
+		"title":          "户外自然平铺底板",
+		"cat_l3":         "冲锋衣裤",
+		"product_mode":   "object",
+		"env_variant":    "single",
+		"is_indoor":      false,
+		"space_type":     "outdoor_nature",
+		"placement":      "flatlay",
+		"has_seating":    false,
+		"lighting_tag":   "overcast_day",
+		"camera_pitch":   "high_angle_down",
+		"suitable_zones": []string{"object", "upper_body"},
+		"scene_tags":     []string{"outdoor", "style:flatlay_surface"},
+		"env_prompt_cn":  "户外自然平铺底板，适合平铺陈列。",
+	}
+	createTestJPEGFile(t, filepath.Join(packDir, "env_sheets", "冲锋衣裤", "冲锋衣裤_平铺_0001", "冲锋衣裤_平铺_0001_01.jpg"), 120, 160, color.RGBA{R: 140, G: 130, B: 115, A: 255})
+	writeJSON(filepath.Join(packDir, "env_sheets", "冲锋衣裤", "冲锋衣裤_平铺_0001", "冲锋衣裤_平铺_0001_01.json"), flatEnv)
+	envs = append(envs, flatEnv)
+	writeJSON(filepath.Join(packDir, "env_sheets", "env_index.json"), envs)
+
+	items, skipped, cErr := srv.collectAndStageVisualAssets(packDir, "v5_test")
+	if cErr != nil {
+		t.Fatalf("collectAndStageVisualAssets failed: %v", cErr)
+	}
+	if skipped != 0 {
+		t.Fatalf("expected skipped=0 for v5.0 sidecar pack, got %d", skipped)
+	}
+	if len(items) != 7 {
+		t.Fatalf("expected 7 imported items (2 poses + 5 envs), got %d", len(items))
+	}
+
+	byUID := map[string]model.JdVisualAssetItem{}
+	for _, it := range items {
+		byUID[it.AssetUID] = it
+	}
+	if it, ok := byUID["pose:pose-001"]; !ok {
+		t.Fatalf("missing pose:pose-001")
+	} else {
+		var meta map[string]any
+		_ = json.Unmarshal([]byte(it.MetaJSON), &meta)
+		if meta["placement"] != "wear_seat" || meta["requires_seating"] != true || meta["camera_pitch"] != "eye_level" {
+			t.Fatalf("unexpected pose-001 meta: %+v", meta)
+		}
+	}
+	if it, ok := byUID["env:env-002-01"]; !ok {
+		t.Fatalf("missing env:env-002-01")
+	} else {
+		if it.SceneGroupID != "env-002" || it.EnvVariant != "single" {
+			t.Fatalf("unexpected flatlay env group/variant: %+v", it)
+		}
+		var meta map[string]any
+		_ = json.Unmarshal([]byte(it.MetaJSON), &meta)
+		if meta["space_type"] != "outdoor_nature" || meta["placement"] != "flatlay" || meta["camera_pitch"] != "high_angle_down" {
+			t.Fatalf("unexpected env-002-01 meta: %+v", meta)
+		}
+	}
+}
+
+func TestElectStageAAnchorShotIndex_PrefersClearChestHalf(t *testing.T) {
+	shots := []JdOrchestratorShotPlan{
+		{ShotIndex: 1, ShotScale: "FULL_BODY", GazeMode: "focus_detail", IncludePersonaRef: true, ActionAndHands: "抬手护领口拉链"},
+		{ShotIndex: 2, ShotScale: "CHEST_HALF", GazeMode: "natural_glance", IncludePersonaRef: true, ActionAndHands: "肩部侧转轻插兜"},
+		{ShotIndex: 3, ShotScale: "FULL_BODY", GazeMode: "candid_away", IncludePersonaRef: true, ActionAndHands: "户外漫步侧身回望"},
+		{ShotIndex: 4, ShotScale: "CHEST_HALF", GazeMode: "focus_detail", IncludePersonaRef: true, ActionAndHands: "右手轻抚胸前颌前护领"},
+	}
+	if got := electStageAAnchorShotIndex(shots); got != 1 {
+		t.Fatalf("expected CHEST_HALF+natural_glance shot index 1, got %d", got)
+	}
+
+	shotsMasked := []JdOrchestratorShotPlan{
+		{ShotIndex: 1, ShotScale: "FULL_BODY", GazeMode: "candid_away", IncludePersonaRef: true, ActionAndHands: "户外全身步态"},
+		{ShotIndex: 2, ShotScale: "HEAD_CLOSEUP", GazeMode: "candid_away", IncludePersonaRef: true, ShotLabel: "背影特写", ActionAndHands: "纯背影不露脸"},
+		{ShotIndex: 3, ShotScale: "THREE_QUARTER", GazeMode: "natural_glance", IncludePersonaRef: true, ActionAndHands: "三分半身自然远望"},
+	}
+	if got := electStageAAnchorShotIndex(shotsMasked); got != 2 {
+		t.Fatalf("expected THREE_QUARTER unoccluded shot index 2 over back closeup, got %d", got)
+	}
+}
+
+func TestCropStageAIdentityAnchorJPEG_SkinToneCropAndUpscale(t *testing.T) {
+	w, h := 360, 480
+	panel := image.NewRGBA(image.Rect(0, 0, w, h))
+	// 绿叶树林背景
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			panel.SetRGBA(x, y, color.RGBA{R: 52, G: 112, B: 48, A: 255})
+		}
+	}
+	// 在中上部绘制一块清晰人脸肤色区（(150, 72) ~ (210, 148)）
+	for y := 72; y <= 148; y++ {
+		for x := 150; x <= 210; x++ {
+			panel.SetRGBA(x, y, color.RGBA{R: 228, G: 178, B: 146, A: 255})
+		}
+	}
+	var panelBuf bytes.Buffer
+	_ = jpeg.Encode(&panelBuf, panel, &jpeg.Options{Quality: 92})
+
+	anchorBytes, anchorURI := cropStageAIdentityAnchorJPEG(panelBuf.Bytes(), "", "CHEST_HALF")
+	if len(anchorBytes) == 0 || !strings.HasPrefix(anchorURI, "data:image/jpeg;base64,") {
+		t.Fatalf("expected valid jpeg anchor output")
+	}
+	outImg, _, err := image.Decode(bytes.NewReader(anchorBytes))
+	if err != nil {
+		t.Fatalf("decode cropped anchor failed: %v", err)
+	}
+	ob := outImg.Bounds()
+	if ob.Dx() != 768 || ob.Dy() != 1024 {
+		t.Fatalf("expected upscaled 768x1024 3:4 face anchor, got %dx%d", ob.Dx(), ob.Dy())
+	}
+	// 中心像素应为肤色暖调而非绿树背景
+	cr, cg, cb, _ := outImg.At(ob.Dx()/2, ob.Dy()/2).RGBA()
+	if cr <= cg || cr <= cb {
+		t.Fatalf("expected skin tone centered in cropped anchor, got R=%d G=%d B=%d", cr>>8, cg>>8, cb>>8)
+	}
+}
+
+func TestSanitizeStage2VlmSelectedEnv_LocksWearableSceneGroup(t *testing.T) {
+	snap := &model.JdVisualAssetSnapshot{
+		EnvSheets: []model.JdVisualAssetSnapshotEnv{
+			{AssetUID: "env:ENV-DYN-GRP-0001_V1", SceneGroupID: "ENV-DYN-GRP-0001", ProductMode: "wearable", EnvVariant: "multi_angle", Title: "山林1", FilePath: "/tmp/e1.jpg", FileURL: "/e1.jpg"},
+			{AssetUID: "env:ENV-DYN-GRP-0002_V1", SceneGroupID: "ENV-DYN-GRP-0002", ProductMode: "wearable", EnvVariant: "multi_angle", Title: "街景2", FilePath: "/tmp/e2.jpg", FileURL: "/e2.jpg"},
+		},
+	}
+	out := &rawPromptOrchestratorStdout{ProductMode: "wearable"}
+	shots := []JdOrchestratorShotPlan{
+		{ShotIndex: 1, EnvUID: "env:ENV-DYN-GRP-0002_V1", SceneGroupID: "ENV-DYN-GRP-0002", EnvPath: "/tmp/e2.jpg"},
+	}
+	enrichedSel := map[string]any{"env_uid": "env:ENV-DYN-GRP-0002_V1"}
+	parsed := &vlmOrchestrateReintegrationResp{
+		Decision:           "OK",
+		ProductVisualFacts: "黑色连帽硬壳",
+		EnvVisualFacts:     "城市天台空镜",
+		SelectedEnvUID:     "env:ENV-DYN-GRP-0001_V1",
+	}
+	sanitizeStage2VlmSelectedEnv(parsed, out, shots)
+	applyVlmReintegrationResult(parsed, "gemini-4-argon", snap, out, "multi_angle", "upper_body", false, &shots, map[string]string{}, enrichedSel)
+	if shots[0].EnvUID != "env:ENV-DYN-GRP-0002_V1" || shots[0].SceneGroupID != "ENV-DYN-GRP-0002" {
+		t.Fatalf("expected wearable mode to preserve balanced scene group ENV-DYN-GRP-0002, got %s (%s)", shots[0].EnvUID, shots[0].SceneGroupID)
 	}
 }

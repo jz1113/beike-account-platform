@@ -10,6 +10,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"io"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -35,6 +36,27 @@ type ObjectConfig struct {
 type ObjectStore interface {
 	Put(ctx context.Context, config ObjectConfig, key, contentType string, body []byte) error
 	Delete(ctx context.Context, config ObjectConfig, key string) error
+}
+
+// ObjectGetter 为可选的对象读取接口，避免破坏仅实现 Put/Delete 的测试 Mock。
+type ObjectGetter interface {
+	Get(ctx context.Context, config ObjectConfig, key string) ([]byte, error)
+}
+
+const maxObjectReadBytes int64 = 64 << 20
+
+func readLimitedObjectBody(r io.Reader) ([]byte, error) {
+	if r == nil {
+		return nil, fmt.Errorf("对象响应体为空")
+	}
+	data, err := io.ReadAll(io.LimitReader(r, maxObjectReadBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > maxObjectReadBytes {
+		return nil, fmt.Errorf("对象体积超过 %d MB 上限", maxObjectReadBytes>>20)
+	}
+	return data, nil
 }
 
 var Objects ObjectStore = defaultObjectStore{}
@@ -131,6 +153,76 @@ func (store defaultObjectStore) Delete(ctx context.Context, config ObjectConfig,
 	return err
 }
 
+func (store defaultObjectStore) getViaPublicURL(ctx context.Context, config ObjectConfig, key string) ([]byte, error) {
+	targetURL := strings.TrimSpace(PermanentObjectURL(config, key))
+	if targetURL == "" {
+		return nil, fmt.Errorf("未配置可用的对象存储公开访问地址")
+	}
+	client := store.httpClient()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("对象存储 HTTP 读取失败: status=%d", resp.StatusCode)
+	}
+	return readLimitedObjectBody(resp.Body)
+}
+
+func (store defaultObjectStore) Get(ctx context.Context, config ObjectConfig, key string) ([]byte, error) {
+	if config.Provider == "qiniu" {
+		return store.getViaPublicURL(ctx, config, key)
+	}
+	var (
+		data []byte
+		err  error
+	)
+	switch config.Provider {
+	case "tos":
+		data, err = store.getTOS(ctx, config, key)
+	case "oss":
+		data, err = store.getOSS(ctx, config, key)
+	default:
+		client := newS3Client(config)
+		cleanKey := strings.TrimPrefix(key, "/")
+		out, sErr := client.GetObject(ctx, &s3.GetObjectInput{
+			Bucket: aws.String(config.BucketName),
+			Key:    aws.String(cleanKey),
+		})
+		if sErr != nil {
+			err = sErr
+		} else {
+			defer out.Body.Close()
+			data, err = readLimitedObjectBody(out.Body)
+		}
+	}
+	if err == nil {
+		return data, nil
+	}
+	if pubData, pubErr := store.getViaPublicURL(ctx, config, key); pubErr == nil && len(pubData) > 0 {
+		return pubData, nil
+	}
+	return nil, err
+}
+
+// GetObjectBytes 从对象存储读取对象字节（支持 TOS/OSS/S3 原生读取及公开 URL 回源）。
+func GetObjectBytes(ctx context.Context, config ObjectConfig, key string) ([]byte, error) {
+	if getter, ok := Objects.(ObjectGetter); ok {
+		return getter.Get(ctx, config, key)
+	}
+	return (defaultObjectStore{}).getViaPublicURL(ctx, config, key)
+}
+
+// DeleteObject 从对象存储删除指定 Key 的对象。
+func DeleteObject(ctx context.Context, config ObjectConfig, key string) error {
+	return Objects.Delete(ctx, config, key)
+}
+
 // ProbeObjectStoreWithAccessCheck 验证存储写入与清理；传入 client 时同步探测公网外链是否可直接读取。
 func ProbeObjectStoreWithAccessCheck(ctx context.Context, config ObjectConfig, verifyClient *http.Client) (string, error) {
 	prefix := strings.Trim(config.ApiPrefix, "/")
@@ -200,14 +292,32 @@ func verifyPublicObjectURL(ctx context.Context, client *http.Client, provider, t
 	return nil
 }
 
+// escapeObjectKeyForURL 对对象 Key 按路径分段执行 RFC 3986 编码，确保含中文或空格的 Key 可拼出合法公网 URL。
+func escapeObjectKeyForURL(cleanKey string) string {
+	trimmed := strings.TrimPrefix(cleanKey, "/")
+	if trimmed == "" {
+		return ""
+	}
+	parts := strings.Split(trimmed, "/")
+	escaped := make([]string, 0, len(parts))
+	for _, seg := range parts {
+		if seg == "" {
+			continue
+		}
+		escaped = append(escaped, url.PathEscape(seg))
+	}
+	return strings.Join(escaped, "/")
+}
+
 func PermanentObjectURL(config ObjectConfig, key string) string {
 	cleanKey := strings.TrimPrefix(key, "/")
+	escapedKey := escapeObjectKeyForURL(cleanKey)
 
 	if domain := strings.TrimRight(config.PublicDomain, "/"); domain != "" {
 		if !strings.HasPrefix(domain, "http://") && !strings.HasPrefix(domain, "https://") {
 			domain = "https://" + domain
 		}
-		return domain + "/" + cleanKey
+		return domain + "/" + escapedKey
 	}
 
 	if config.Provider == "tos" {
@@ -217,16 +327,16 @@ func PermanentObjectURL(config ObjectConfig, key string) string {
 				scheme = "http"
 			}
 			if isHostPortIPLiteral(pubHost) {
-				return fmt.Sprintf("%s://%s/%s/%s", scheme, pubHost, config.BucketName, cleanKey)
+				return fmt.Sprintf("%s://%s/%s/%s", scheme, pubHost, config.BucketName, escapedKey)
 			}
-			return fmt.Sprintf("%s://%s.%s/%s", scheme, config.BucketName, pubHost, cleanKey)
+			return fmt.Sprintf("%s://%s.%s/%s", scheme, config.BucketName, pubHost, escapedKey)
 		}
 	}
 
 	if config.Provider == "oss" && config.Endpoint != "" {
 		ep := strings.TrimPrefix(strings.TrimPrefix(config.Endpoint, "https://"), "http://")
 		ep = strings.TrimRight(ep, "/")
-		return fmt.Sprintf("https://%s.%s/%s", config.BucketName, ep, cleanKey)
+		return fmt.Sprintf("https://%s.%s/%s", config.BucketName, ep, escapedKey)
 	}
 
 	endpoint := config.Endpoint
@@ -238,9 +348,9 @@ func PermanentObjectURL(config ObjectConfig, key string) string {
 		if !strings.HasPrefix(ep, "http://") && !strings.HasPrefix(ep, "https://") {
 			ep = "https://" + ep
 		}
-		return fmt.Sprintf("%s/%s/%s", ep, config.BucketName, cleanKey)
+		return fmt.Sprintf("%s/%s/%s", ep, config.BucketName, escapedKey)
 	}
-	return fmt.Sprintf("https://%s.s3.amazonaws.com/%s", config.BucketName, cleanKey)
+	return fmt.Sprintf("https://%s.s3.amazonaws.com/%s", config.BucketName, escapedKey)
 }
 
 var hex64Regex = regexp.MustCompile(`^[a-f0-9]{64}$`)

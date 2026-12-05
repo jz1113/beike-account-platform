@@ -1,12 +1,15 @@
 package store
 
 import (
+	"compress/gzip"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -186,9 +189,10 @@ func generateJdItemCode(db deliveryDB, bizType string) (string, error) {
 }
 
 func resolveJdSkuMaxAndSlot(db deliveryDB, item *model.JdContentItem, excludeID int64) error {
-	if item.BizType != "graphic" {
+	if item.BizType != "graphic" && item.BizType != "video" {
 		return nil
 	}
+	skuBizType := NormalizeJdSkuBizType(item.BizType)
 	item.SkuID = NormalizeJdSkuID(item.SkuID)
 	sku := strings.TrimSpace(item.SkuID)
 	item.AssignDate = strings.TrimSpace(item.AssignDate)
@@ -203,8 +207,8 @@ func resolveJdSkuMaxAndSlot(db deliveryDB, item *model.JdContentItem, excludeID 
 	var poolSkuID string
 	if item.SkuPoolID > 0 {
 		if err := db.QueryRow(
-			`SELECT id, sku_id, max_count, assign_date FROM jd_sku_pool WHERE id = ?`,
-			item.SkuPoolID,
+			`SELECT id, sku_id, max_count, assign_date FROM jd_sku_pool WHERE id = ? AND biz_type = ?`,
+			item.SkuPoolID, skuBizType,
 		).Scan(&poolID, &poolSkuID, &poolMax, &poolAssignDate); err == nil && poolID > 0 {
 			if sku == "" {
 				sku = poolSkuID
@@ -216,13 +220,15 @@ func resolveJdSkuMaxAndSlot(db deliveryDB, item *model.JdContentItem, excludeID 
 			if poolMax > 0 {
 				maxCount = ClampJdMaxCount(poolMax)
 			}
+		} else {
+			return fmt.Errorf("商品池记录与当前业务线（%s）不匹配，禁止跨业务引用 SKU", skuBizType)
 		}
 	} else if item.AssignDate != "" {
 		normDate := NormalizeJdAssignDate(item.AssignDate)
 		item.AssignDate = normDate
 		if err := db.QueryRow(
-			`SELECT id, max_count, assign_date FROM jd_sku_pool WHERE sku_id = ? AND assign_date = ? AND (org_id = ? OR ? = 0 OR org_id = 0) ORDER BY CASE WHEN org_id = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`,
-			sku, normDate, item.OrgID, item.OrgID, item.OrgID,
+			`SELECT id, max_count, assign_date FROM jd_sku_pool WHERE biz_type = ? AND sku_id = ? AND assign_date = ? AND (org_id = ? OR ? = 0 OR org_id = 0) ORDER BY CASE WHEN org_id = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`,
+			skuBizType, sku, normDate, item.OrgID, item.OrgID, item.OrgID,
 		).Scan(&poolID, &poolMax, &poolAssignDate); err == nil && poolID > 0 {
 			item.SkuPoolID = poolID
 			if poolMax > 0 {
@@ -231,8 +237,8 @@ func resolveJdSkuMaxAndSlot(db deliveryDB, item *model.JdContentItem, excludeID 
 		}
 	} else {
 		if err := db.QueryRow(
-			`SELECT id, max_count, assign_date FROM jd_sku_pool WHERE sku_id = ? AND (org_id = ? OR ? = 0 OR org_id = 0) ORDER BY CASE WHEN org_id = ? THEN 0 ELSE 1 END, assign_date DESC, id DESC LIMIT 1`,
-			sku, item.OrgID, item.OrgID, item.OrgID,
+			`SELECT id, max_count, assign_date FROM jd_sku_pool WHERE biz_type = ? AND sku_id = ? AND (org_id = ? OR ? = 0 OR org_id = 0) ORDER BY CASE WHEN org_id = ? THEN 0 ELSE 1 END, assign_date DESC, id DESC LIMIT 1`,
+			skuBizType, sku, item.OrgID, item.OrgID, item.OrgID,
 		).Scan(&poolID, &poolMax, &poolAssignDate); err == nil && poolID > 0 {
 			item.SkuPoolID = poolID
 			if item.AssignDate == "" {
@@ -251,19 +257,19 @@ func resolveJdSkuMaxAndSlot(db deliveryDB, item *model.JdContentItem, excludeID 
 	if item.SkuPoolID > 0 {
 		if item.AssignDate != "" {
 			rows, err = db.Query(
-				`SELECT id, slot_index FROM jd_contents WHERE biz_type = 'graphic' AND (sku_pool_id = ? OR (sku_pool_id = 0 AND sku_id = ? AND assign_date = ?)) ORDER BY id ASC`,
-				item.SkuPoolID, sku, item.AssignDate,
+				`SELECT id, slot_index FROM jd_contents WHERE biz_type = ? AND (sku_pool_id = ? OR (sku_pool_id = 0 AND sku_id = ? AND assign_date = ?)) ORDER BY id ASC`,
+				skuBizType, item.SkuPoolID, sku, item.AssignDate,
 			)
 		} else {
 			rows, err = db.Query(
-				`SELECT id, slot_index FROM jd_contents WHERE biz_type = 'graphic' AND sku_pool_id = ? ORDER BY id ASC`,
-				item.SkuPoolID,
+				`SELECT id, slot_index FROM jd_contents WHERE biz_type = ? AND sku_pool_id = ? ORDER BY id ASC`,
+				skuBizType, item.SkuPoolID,
 			)
 		}
 	} else if item.OrgID > 0 {
-		rows, err = db.Query(`SELECT id, slot_index FROM jd_contents WHERE biz_type = 'graphic' AND sku_id = ? AND org_id = ? ORDER BY id ASC`, sku, item.OrgID)
+		rows, err = db.Query(`SELECT id, slot_index FROM jd_contents WHERE biz_type = ? AND sku_id = ? AND org_id = ? ORDER BY id ASC`, skuBizType, sku, item.OrgID)
 	} else {
-		rows, err = db.Query(`SELECT id, slot_index FROM jd_contents WHERE biz_type = 'graphic' AND sku_id = ? ORDER BY id ASC`, sku)
+		rows, err = db.Query(`SELECT id, slot_index FROM jd_contents WHERE biz_type = ? AND sku_id = ? ORDER BY id ASC`, skuBizType, sku)
 	}
 	if err != nil {
 		return err
@@ -325,7 +331,7 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 		if err != nil || existing == nil || existing.BizType != item.BizType {
 			return 0, errors.New("待编辑的京东内容不存在")
 		}
-		if item.BizType == "graphic" && strings.TrimSpace(item.SkuID) != "" {
+		if (item.BizType == "graphic" || item.BizType == "video") && strings.TrimSpace(item.SkuID) != "" {
 			if !strings.EqualFold(existing.SkuID, item.SkuID) || item.SlotIndex == 0 {
 				if item.SlotIndex == 0 {
 					item.SlotIndex = existing.SlotIndex
@@ -563,7 +569,87 @@ func (s *Store) SetJdContentOnline(id int64, bizType string, online bool, online
 	return err
 }
 
+// ListRecentJdCategoryCopyPeers 查询同三级类目下近期其他 SKU 已生成的内容，用于跨 SKU 软性避让标题与首句同质化。
+func (s *Store) ListRecentJdCategoryCopyPeers(bizType, catL3 string, excludeSkuPoolID int64, excludeSkuID string, limit int) ([]model.JdContentItem, error) {
+	catL3 = strings.TrimSpace(catL3)
+	if s == nil || s.db == nil || catL3 == "" || limit <= 0 {
+		return nil, nil
+	}
+	fetchLimit := limit * 4
+	if fetchLimit < 24 {
+		fetchLimit = 24
+	}
+	rows, err := s.db.Query(
+		`SELECT `+jdCols+` FROM jd_contents WHERE biz_type = ? AND cat_l3 = ? ORDER BY id DESC LIMIT ?`,
+		bizType, catL3, fetchLimit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	normExcludeSku := strings.TrimSpace(excludeSkuID)
+	seenSku := make(map[string]struct{}, limit)
+	out := make([]model.JdContentItem, 0, limit)
+	for rows.Next() {
+		item, sErr := scanJdContent(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if excludeSkuPoolID > 0 && item.SkuPoolID > 0 && item.SkuPoolID == excludeSkuPoolID {
+			continue
+		}
+		if normExcludeSku != "" && strings.EqualFold(strings.TrimSpace(item.SkuID), normExcludeSku) {
+			continue
+		}
+		skuKey := ""
+		if item.SkuPoolID > 0 {
+			skuKey = "pool:" + strconv.FormatInt(item.SkuPoolID, 10)
+		} else if strings.TrimSpace(item.SkuID) != "" {
+			skuKey = "sku:" + strings.ToLower(strings.TrimSpace(item.SkuID))
+		} else {
+			skuKey = "id:" + strconv.FormatInt(item.ID, 10)
+		}
+		if _, dup := seenSku[skuKey]; dup {
+			continue
+		}
+		seenSku[skuKey] = struct{}{}
+		out = append(out, item)
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+// removeJdContentUploadDir 安全清理 uploads/jd/<id> 磁盘目录，严格校验正整数 ID 与路径边界。
+func (s *Store) removeJdContentUploadDir(id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	cleanDataDir := filepath.Clean(strings.TrimSpace(s.dataDir))
+	if cleanDataDir == "" || cleanDataDir == "." || cleanDataDir == string(filepath.Separator) {
+		return
+	}
+	if filepath.Base(cleanDataDir) != "uploads" {
+		return
+	}
+	jdRoot := filepath.Clean(filepath.Join(cleanDataDir, "jd"))
+	idStr := strconv.FormatInt(id, 10)
+	itemDir := filepath.Clean(filepath.Join(jdRoot, idStr))
+	if filepath.Base(itemDir) != idStr {
+		return
+	}
+	if !strings.HasPrefix(itemDir, jdRoot+string(filepath.Separator)) {
+		return
+	}
+	_ = os.RemoveAll(itemDir)
+}
+
 func (s *Store) DeleteJdContent(id int64, bizType string) error {
+	if id <= 0 {
+		return errors.New("无效的内容 ID")
+	}
 	existing, err := s.GetJdContent(id)
 	if err != nil || existing == nil || existing.BizType != bizType {
 		return errors.New("待删除的内容不存在")
@@ -571,20 +657,67 @@ func (s *Store) DeleteJdContent(id int64, bizType string) error {
 	if _, err := s.db.Exec(`DELETE FROM jd_contents WHERE id = ? AND biz_type = ?`, id, bizType); err != nil {
 		return err
 	}
-	itemDir := filepath.Join(s.dataDir, "jd", strconv.FormatInt(id, 10))
-	if strings.HasPrefix(itemDir, s.dataDir) {
-		_ = os.RemoveAll(itemDir)
-	}
+	s.removeJdContentUploadDir(id)
 	return nil
+}
+
+// DeleteJdContents 批量删除指定京东内容记录并安全清理对应的 uploads/jd/<id> 磁盘目录。
+func (s *Store) DeleteJdContents(ids []int64, bizType string) (int, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	seen := make(map[int64]struct{}, len(ids))
+	validIDs := make([]int64, 0, len(ids))
+	for _, id := range ids {
+		if id <= 0 {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		existing, err := s.GetJdContent(id)
+		if err != nil || existing == nil || existing.BizType != bizType {
+			continue
+		}
+		validIDs = append(validIDs, id)
+	}
+	if len(validIDs) == 0 {
+		return 0, nil
+	}
+	placeholders := make([]string, 0, len(validIDs))
+	args := make([]any, 0, len(validIDs)+1)
+	args = append(args, bizType)
+	for _, id := range validIDs {
+		placeholders = append(placeholders, "?")
+		args = append(args, id)
+	}
+	res, err := s.db.Exec(
+		fmt.Sprintf(`DELETE FROM jd_contents WHERE biz_type = ? AND id IN (%s)`, strings.Join(placeholders, ",")),
+		args...,
+	)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range validIDs {
+		s.removeJdContentUploadDir(id)
+	}
+	affected, _ := res.RowsAffected()
+	return int(affected), nil
 }
 
 // BackupAndPurgeJdGraphicContents 在线备份当前数据库（SQLite 使用 VACUUM INTO 原子快照，Postgres 导出 JSON 备份）后清空全部京东图文成片记录及本地目录。
 func (s *Store) BackupAndPurgeJdGraphicContents() (backupPath string, deleted int64, err error) {
 	ts := time.Now().Format("20060102-150405")
 	if !s.isPostgres() && strings.TrimSpace(s.dbPath) != "" {
-		backupPath = filepath.Join(filepath.Dir(s.dbPath), fmt.Sprintf("%s.bak.%s.db", filepath.Base(s.dbPath), ts))
-		if _, bErr := s.db.Exec(`VACUUM INTO ?`, backupPath); bErr != nil {
+		rawBackupPath := filepath.Join(filepath.Dir(s.dbPath), fmt.Sprintf("%s.bak.%s.db", filepath.Base(s.dbPath), ts))
+		if _, bErr := s.db.Exec(`VACUUM INTO ?`, rawBackupPath); bErr != nil {
 			return "", 0, fmt.Errorf("在线备份 SQLite 数据库失败: %w", bErr)
+		}
+		if gzPath, cErr := CompressAndRotateSQLiteBackup(rawBackupPath, filepath.Base(s.dbPath), 2); cErr == nil && gzPath != "" {
+			backupPath = gzPath
+		} else {
+			backupPath = rawBackupPath
 		}
 	} else {
 		items, lErr := s.ListJdContents("graphic", "", "", "", "", 0)
@@ -620,13 +753,105 @@ func (s *Store) BackupAndPurgeJdGraphicContents() (backupPath string, deleted in
 	}
 	deleted, _ = res.RowsAffected()
 
-	cleanDataDir := filepath.Clean(s.dataDir)
 	for _, id := range ids {
-		itemDir := filepath.Clean(filepath.Join(cleanDataDir, "jd", strconv.FormatInt(id, 10)))
-		if strings.HasPrefix(itemDir, cleanDataDir+string(filepath.Separator)) {
-			_ = os.RemoveAll(itemDir)
-		}
+		s.removeJdContentUploadDir(id)
 	}
 	s.InvalidateStatsCache()
 	return backupPath, deleted, nil
+}
+
+// CompressAndRotateSQLiteBackup 将刚生成的 SQLite 备份流式压缩为 .db.gz 并校验可读性，随后仅保留最新 keepCount 份归档。
+func CompressAndRotateSQLiteBackup(rawBackupPath, dbBaseName string, keepCount int) (string, error) {
+	in, err := os.Open(rawBackupPath)
+	if err != nil {
+		return "", err
+	}
+	gzPath := rawBackupPath + ".gz"
+	tmpGz := gzPath + ".tmp"
+	out, err := os.OpenFile(tmpGz, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+	if err != nil {
+		_ = in.Close()
+		return "", err
+	}
+	gw := gzip.NewWriter(out)
+	if _, err := io.Copy(gw, in); err != nil {
+		_ = gw.Close()
+		_ = out.Close()
+		_ = in.Close()
+		_ = os.Remove(tmpGz)
+		return "", err
+	}
+	_ = in.Close()
+	if err := gw.Close(); err != nil {
+		_ = out.Close()
+		_ = os.Remove(tmpGz)
+		return "", err
+	}
+	if err := out.Close(); err != nil {
+		_ = os.Remove(tmpGz)
+		return "", err
+	}
+	// 校验 gzip CRC 完整性
+	vr, vErr := os.Open(tmpGz)
+	if vErr != nil {
+		_ = os.Remove(tmpGz)
+		return "", vErr
+	}
+	gr, gErr := gzip.NewReader(vr)
+	if gErr != nil {
+		_ = vr.Close()
+		_ = os.Remove(tmpGz)
+		return "", gErr
+	}
+	_, copyErr := io.Copy(io.Discard, gr)
+	closeErr := gr.Close()
+	_ = vr.Close()
+	if copyErr != nil || closeErr != nil {
+		_ = os.Remove(tmpGz)
+		return "", fmt.Errorf("校验压缩备份失败: %v / %v", copyErr, closeErr)
+	}
+	if err := os.Rename(tmpGz, gzPath); err != nil {
+		_ = os.Remove(tmpGz)
+		return "", err
+	}
+	_ = os.Remove(rawBackupPath)
+	_ = os.Remove(rawBackupPath + "-shm")
+	_ = os.Remove(rawBackupPath + "-wal")
+
+	if keepCount > 0 && strings.TrimSpace(dbBaseName) != "" {
+		dir := filepath.Dir(gzPath)
+		entries, rErr := os.ReadDir(dir)
+		if rErr == nil {
+			type bakFile struct {
+				path    string
+				modTime int64
+			}
+			var list []bakFile
+			prefix := dbBaseName + ".bak."
+			for _, ent := range entries {
+				if ent.IsDir() {
+					continue
+				}
+				name := ent.Name()
+				if strings.HasPrefix(name, prefix) && (strings.HasSuffix(name, ".db") || strings.HasSuffix(name, ".db.gz")) {
+					info, iErr := ent.Info()
+					if iErr == nil {
+						list = append(list, bakFile{path: filepath.Join(dir, name), modTime: info.ModTime().UnixNano()})
+					}
+				}
+			}
+			sort.Slice(list, func(i, j int) bool {
+				if list[i].modTime != list[j].modTime {
+					return list[i].modTime > list[j].modTime
+				}
+				return list[i].path > list[j].path
+			})
+			for i := keepCount; i < len(list); i++ {
+				_ = os.Remove(list[i].path)
+				_ = os.Remove(list[i].path + "-shm")
+				_ = os.Remove(list[i].path + "-wal")
+			}
+		}
+	}
+	return gzPath, nil
 }

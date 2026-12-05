@@ -18,8 +18,18 @@ import (
 
 const MaxJdSkuCollectAttempts = 10
 
+// NormalizeJdSkuBizType 将业务类型规范化为 graphic（京东图文）或 video（京东视频），二者商品池彻底隔离。
+func NormalizeJdSkuBizType(bizType string) string {
+	switch strings.ToLower(strings.TrimSpace(bizType)) {
+	case "video", "jd_video":
+		return "video"
+	default:
+		return "graphic"
+	}
+}
+
 const jdSkuPoolCols = `
-	id, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+	id, biz_type, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
 	collected_title, product_url, cover_url, price, brand, shop_name,
 	main_images_json, sku_images_json, detail_images_json,
 	props_json, sku_specs_json, directions_json, image_filter_json, multiview_json,
@@ -402,6 +412,7 @@ func scanJdSkuPoolItem(sc jdScanner) (model.JdSkuPoolItem, error) {
 	var mainJSON, skuImgJSON, detailJSON, propsJSON, skuSpecsJSON, dirJSON, imageFilterJSON, multiviewJSON string
 	err := sc.Scan(
 		&item.ID,
+		&item.BizType,
 		&item.SkuID,
 		&item.SkuName,
 		&item.CatL1,
@@ -439,6 +450,7 @@ func scanJdSkuPoolItem(sc jdScanner) (model.JdSkuPoolItem, error) {
 	if err != nil {
 		return item, err
 	}
+	item.BizType = NormalizeJdSkuBizType(item.BizType)
 	item.MaxCount = ClampJdMaxCount(item.MaxCount)
 	if item.ProductURL == "" {
 		item.ProductURL = DefaultJdProductURL(item.SkuID)
@@ -647,13 +659,18 @@ func (s *Store) GetJdSkuPoolItem(id int64) (*model.JdSkuPoolItem, error) {
 }
 
 func (s *Store) GetJdSkuPoolBySkuID(orgID int64, skuID string) (*model.JdSkuPoolItem, error) {
+	return s.GetJdSkuPoolBySkuIDByBiz("graphic", orgID, skuID)
+}
+
+func (s *Store) GetJdSkuPoolBySkuIDByBiz(bizType string, orgID int64, skuID string) (*model.JdSkuPoolItem, error) {
+	bizType = NormalizeJdSkuBizType(bizType)
 	sku := NormalizeJdSkuID(skuID)
 	if sku == "" {
 		return nil, nil
 	}
 	row := s.db.QueryRow(
-		`SELECT `+jdSkuPoolCols+` FROM jd_sku_pool WHERE sku_id = ? AND (org_id = ? OR ? = 0 OR org_id = 0) ORDER BY CASE WHEN org_id = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`,
-		sku, orgID, orgID, orgID,
+		`SELECT `+jdSkuPoolCols+` FROM jd_sku_pool WHERE biz_type = ? AND sku_id = ? AND (org_id = ? OR ? = 0 OR org_id = 0) ORDER BY CASE WHEN org_id = ? THEN 0 ELSE 1 END, id DESC LIMIT 1`,
+		bizType, sku, orgID, orgID, orgID,
 	)
 	item, err := scanJdSkuPoolItem(row)
 	if err != nil {
@@ -666,6 +683,8 @@ func (s *Store) GetJdSkuPoolBySkuID(orgID int64, skuID string) (*model.JdSkuPool
 }
 
 func (s *Store) SaveJdSkuPoolItem(item model.JdSkuPoolItem) (int64, error) {
+	explicitBiz := strings.TrimSpace(item.BizType)
+	item.BizType = NormalizeJdSkuBizType(item.BizType)
 	item.SkuID = NormalizeJdSkuID(item.SkuID)
 	if item.SkuID == "" {
 		return 0, errors.New("商品 SKU 编号不能为空")
@@ -692,6 +711,9 @@ func (s *Store) SaveJdSkuPoolItem(item model.JdSkuPoolItem) (int64, error) {
 		existing, err := s.GetJdSkuPoolItem(item.ID)
 		if err != nil || existing == nil {
 			return 0, errors.New("待编辑的 SKU 记录不存在")
+		}
+		if explicitBiz == "" {
+			item.BizType = NormalizeJdSkuBizType(existing.BizType)
 		}
 		if item.CollectStatus == "" {
 			item.CollectStatus = existing.CollectStatus
@@ -733,7 +755,7 @@ func (s *Store) SaveJdSkuPoolItem(item model.JdSkuPoolItem) (int64, error) {
 	}
 
 	var existingID int64
-	_ = s.db.QueryRow(`SELECT id FROM jd_sku_pool WHERE org_id = ? AND assign_date = ? AND sku_id = ? LIMIT 1`, item.OrgID, item.AssignDate, item.SkuID).Scan(&existingID)
+	_ = s.db.QueryRow(`SELECT id FROM jd_sku_pool WHERE biz_type = ? AND org_id = ? AND assign_date = ? AND sku_id = ? LIMIT 1`, item.BizType, item.OrgID, item.AssignDate, item.SkuID).Scan(&existingID)
 	if existingID > 0 {
 		_, err := s.db.Exec(`
 			UPDATE jd_sku_pool
@@ -752,14 +774,14 @@ func (s *Store) SaveJdSkuPoolItem(item model.JdSkuPoolItem) (int64, error) {
 	}
 	return s.db.InsertReturningID(`
 		INSERT INTO jd_sku_pool (
-			sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+			biz_type, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
 			collected_title, product_url, cover_url, price, brand, shop_name,
 			main_images_json, sku_images_json, detail_images_json,
 			props_json, sku_specs_json, directions_json, image_filter_json, multiview_json,
 			collect_status, collect_attempts, collect_source, collect_error, collected_at,
 			org_id, org_name, creator_id, creator_name, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		item.SkuID, item.SkuName, item.CatL1, item.CatL2, item.CatL3, item.MaxCount, item.AssignDate, item.SourceSheet,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		item.BizType, item.SkuID, item.SkuName, item.CatL1, item.CatL2, item.CatL3, item.MaxCount, item.AssignDate, item.SourceSheet,
 		strings.TrimSpace(item.CollectedTitle), strings.TrimSpace(item.ProductURL), strings.TrimSpace(item.CoverURL),
 		item.Price, strings.TrimSpace(item.Brand), strings.TrimSpace(item.ShopName),
 		marshalOrDefault(item.MainImages, "[]"),
@@ -775,8 +797,14 @@ func (s *Store) SaveJdSkuPoolItem(item model.JdSkuPoolItem) (int64, error) {
 	)
 }
 
-// UpsertJdSkuPoolBatch 批量导入/更新每日 SKU 分配表（按 org_id + assign_date + sku_id 唯一定位），保留既有采集锚点与选题规划。
+// UpsertJdSkuPoolBatch 批量导入/更新图文每日 SKU 分配表（按 biz_type='graphic' + org_id + assign_date + sku_id 唯一定位）。
 func (s *Store) UpsertJdSkuPoolBatch(orgID int64, orgName string, creatorID int64, creatorName string, rows []model.JdSkuPoolItem) (created int, updated int, err error) {
+	return s.UpsertJdSkuPoolBatchByBiz("graphic", orgID, orgName, creatorID, creatorName, rows)
+}
+
+// UpsertJdSkuPoolBatchByBiz 按指定业务线（graphic | video）批量导入/更新每日 SKU 分配表，与对侧商品池彻底物理隔离。
+func (s *Store) UpsertJdSkuPoolBatchByBiz(bizType string, orgID int64, orgName string, creatorID int64, creatorName string, rows []model.JdSkuPoolItem) (created int, updated int, err error) {
+	bizType = NormalizeJdSkuBizType(bizType)
 	if len(rows) == 0 {
 		return 0, 0, nil
 	}
@@ -787,7 +815,7 @@ func (s *Store) UpsertJdSkuPoolBatch(orgID int64, orgName string, creatorID int6
 	defer tx.Rollback()
 
 	existingByKey := make(map[string]int64)
-	exRows, qErr := tx.Query(`SELECT assign_date, sku_id, id FROM jd_sku_pool WHERE org_id = ?`, orgID)
+	exRows, qErr := tx.Query(`SELECT assign_date, sku_id, id FROM jd_sku_pool WHERE biz_type = ? AND org_id = ?`, bizType, orgID)
 	if qErr != nil {
 		return 0, 0, qErr
 	}
@@ -825,13 +853,13 @@ func (s *Store) UpsertJdSkuPoolBatch(orgID int64, orgName string, creatorID int6
 
 	insStmt, err := tx.Prepare(`
 		INSERT INTO jd_sku_pool (
-			sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
+			biz_type, sku_id, sku_name, cat_l1, cat_l2, cat_l3, max_count, assign_date, source_sheet,
 			collected_title, product_url, cover_url, price, brand, shop_name,
 			main_images_json, sku_images_json, detail_images_json,
 			props_json, sku_specs_json, directions_json, image_filter_json, multiview_json,
 			collect_status, collect_attempts, collect_source, collect_error, collected_at,
 			org_id, org_name, creator_id, creator_name, created_at, updated_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', 0, '', '', '[]', '[]', '[]', '{}', '{}', '[]', '{}', '{}', 'pending', 0, '', '', 0, ?, ?, ?, ?, ?, ?)`)
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', 0, '', '', '[]', '[]', '[]', '{}', '{}', '[]', '{}', '{}', 'pending', 0, '', '', 0, ?, ?, ?, ?, ?, ?)`)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -870,7 +898,7 @@ func (s *Store) UpsertJdSkuPoolBatch(orgID int64, orgName string, creatorID int6
 		}
 
 		if _, iErr := insStmt.Exec(
-			sku, strings.TrimSpace(r.SkuName), strings.TrimSpace(r.CatL1), strings.TrimSpace(r.CatL2), strings.TrimSpace(r.CatL3),
+			bizType, sku, strings.TrimSpace(r.SkuName), strings.TrimSpace(r.CatL1), strings.TrimSpace(r.CatL2), strings.TrimSpace(r.CatL3),
 			maxCnt, assignDate, sourceSheet, pURL, orgID, strings.TrimSpace(orgName), creatorID, strings.TrimSpace(creatorName), now, now,
 		); iErr != nil {
 			return 0, 0, iErr
@@ -982,6 +1010,28 @@ func (s *Store) UpdateJdSkuMultiview(id int64, mv *model.JdSkuMultiview) error {
 		marshalMultiview(mv), now, id,
 	)
 	return err
+}
+
+// ListAllJdSkuMultiviews 列出所有已配置多视图的 SKU 记录，供瘦身迁移、补传上云与缓存配额校验使用。
+func (s *Store) ListAllJdSkuMultiviews() ([]model.JdSkuPoolItem, error) {
+	rows, err := s.db.Query(
+		`SELECT ` + jdSkuPoolCols + ` FROM jd_sku_pool WHERE TRIM(COALESCE(multiview_json, '')) != '' ORDER BY id ASC`,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.JdSkuPoolItem, 0)
+	for rows.Next() {
+		it, sErr := scanJdSkuPoolItem(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		if it.Multiview != nil {
+			out = append(out, it)
+		}
+	}
+	return out, rows.Err()
 }
 
 func sameJdImageSet(a, b []string) bool {
@@ -1139,13 +1189,20 @@ func ComputeJdThreeDayNode(assignDate, anchorDate string) JdNodeCoord {
 }
 
 func (s *Store) resolveEffectiveAnchorDate(orgID int64) string {
-	if cfg, err := s.GetJdScheduleConfig(); err == nil && strings.TrimSpace(cfg.AnchorDate) != "" {
-		return NormalizeJdAssignDate(cfg.AnchorDate)
+	return s.resolveEffectiveAnchorDateByBiz("graphic", orgID)
+}
+
+func (s *Store) resolveEffectiveAnchorDateByBiz(bizType string, orgID int64) string {
+	bizType = NormalizeJdSkuBizType(bizType)
+	if bizType == "graphic" {
+		if cfg, err := s.GetJdScheduleConfig(); err == nil && strings.TrimSpace(cfg.AnchorDate) != "" {
+			return NormalizeJdAssignDate(cfg.AnchorDate)
+		}
 	}
 	var minDate sql.NullString
 	_ = s.db.QueryRow(
-		`SELECT MIN(assign_date) FROM jd_sku_pool WHERE TRIM(assign_date) <> '' AND (? = 0 OR org_id = ?)`,
-		orgID, orgID,
+		`SELECT MIN(assign_date) FROM jd_sku_pool WHERE biz_type = ? AND TRIM(assign_date) <> '' AND (? = 0 OR org_id = ?)`,
+		bizType, orgID, orgID,
 	).Scan(&minDate)
 	if minDate.Valid && strings.TrimSpace(minDate.String) != "" {
 		return NormalizeJdAssignDate(minDate.String)
@@ -1264,8 +1321,14 @@ func (s *Store) ListJdSkuPoolScoped(orgID int64, assignDate, nodeKey, catL1, cat
 
 // ListJdSkuPoolRange 在 ListJdSkuPoolScoped 基础上增加 startDate / endDate 日期闭区间筛选（YYYY-MM-DD），兼容无三级类目的两级分类表。
 func (s *Store) ListJdSkuPoolRange(orgID int64, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
-	conds := []string{"1=1"}
-	args := make([]any, 0)
+	return s.ListJdSkuPoolRangeByBiz("graphic", orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, limit)
+}
+
+// ListJdSkuPoolRangeByBiz 支持按业务线（graphic | video）聚合 jd_contents 成片槽位与产能进度，严格按 biz_type 物理隔离商品池。
+func (s *Store) ListJdSkuPoolRangeByBiz(bizType string, orgID int64, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
+	bizType = NormalizeJdSkuBizType(bizType)
+	conds := []string{"biz_type = ?"}
+	args := []any{bizType}
 	if orgID > 0 {
 		conds = append(conds, "org_id = ?")
 		args = append(args, orgID)
@@ -1315,7 +1378,7 @@ func (s *Store) ListJdSkuPoolRange(orgID int64, assignDate, startDate, endDate, 
 	}
 	defer rows.Close()
 
-	effectiveAnchor := s.resolveEffectiveAnchorDate(orgID)
+	effectiveAnchor := s.resolveEffectiveAnchorDateByBiz(bizType, orgID)
 	skus := make([]model.JdSkuPoolItem, 0)
 	// 建立索引以把无 sku_pool_id 的存量成片唯一映射给最新匹配记录
 	latestPoolByOrgSku := make(map[string]int64)
@@ -1349,7 +1412,7 @@ func (s *Store) ListJdSkuPoolRange(orgID int64, assignDate, startDate, endDate, 
 		return nil, err
 	}
 
-	allContents, err := s.ListJdContentsScoped("graphic", "", "", "", "", orgID, 0)
+	allContents, err := s.ListJdContentsScoped(bizType, "", "", "", "", orgID, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1455,13 +1518,18 @@ func (s *Store) ListJdSkuPoolRange(orgID int64, assignDate, startDate, endDate, 
 	return out, nil
 }
 
-// ListJdSkuPoolFiltered 在 ListJdSkuPoolRange 基础上支持按技能训练簇 (skillCluster) 过滤。
+// ListJdSkuPoolFiltered 在 ListJdSkuPoolRange 基础上支持按技能训练簇 (skillCluster) 过滤（图文池）。
 func (s *Store) ListJdSkuPoolFiltered(orgID int64, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, skillCluster, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
+	return s.ListJdSkuPoolFilteredByBiz("graphic", orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, skillCluster, collectStatus, progressFilter, keyword, limit)
+}
+
+// ListJdSkuPoolFilteredByBiz 按业务线（graphic | video）查询 SKU 池并支持技能训练簇过滤。
+func (s *Store) ListJdSkuPoolFilteredByBiz(bizType string, orgID int64, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, skillCluster, collectStatus, progressFilter, keyword string, limit int) ([]model.JdSkuPoolItem, error) {
 	sc := strings.TrimSpace(skillCluster)
 	if sc == "" || sc == "ALL" {
-		return s.ListJdSkuPoolRange(orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, limit)
+		return s.ListJdSkuPoolRangeByBiz(bizType, orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, limit)
 	}
-	items, err := s.ListJdSkuPoolRange(orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, 0)
+	items, err := s.ListJdSkuPoolRangeByBiz(bizType, orgID, assignDate, startDate, endDate, nodeKey, catL1, catL2, catL3, collectStatus, progressFilter, keyword, 0)
 	if err != nil {
 		return nil, err
 	}
@@ -1620,8 +1688,16 @@ type jdSkuNavEntry struct {
 }
 
 func (s *Store) listJdSkuPoolNavIndex(orgID int64, assignDate, nodeKey, effectiveAnchor string) ([]jdSkuNavEntry, error) {
-	conds := []string{"(collect_status <> 'failed' AND (collect_status IN ('success', 'manual') OR collect_attempts < 10))"}
-	args := make([]any, 0, 2)
+	return s.listJdSkuPoolNavIndexByBiz("graphic", orgID, assignDate, nodeKey, effectiveAnchor)
+}
+
+func (s *Store) listJdSkuPoolNavIndexByBiz(bizType string, orgID int64, assignDate, nodeKey, effectiveAnchor string) ([]jdSkuNavEntry, error) {
+	bizType = NormalizeJdSkuBizType(bizType)
+	conds := []string{
+		"biz_type = ?",
+		"(collect_status <> 'failed' AND (collect_status IN ('success', 'manual') OR collect_attempts < 10))",
+	}
+	args := []any{bizType}
 	if orgID > 0 {
 		conds = append(conds, "org_id = ?")
 		args = append(args, orgID)
@@ -1661,9 +1737,16 @@ func (s *Store) listJdSkuPoolNavIndex(orgID int64, assignDate, nodeKey, effectiv
 }
 
 func (s *Store) listJdContentsForSkuPool(orgID int64, target *model.JdSkuPoolItem, navList []jdSkuNavEntry) ([]model.JdContentItem, error) {
+	return s.listJdContentsForSkuPoolByBiz("graphic", orgID, target, navList)
+}
+
+func (s *Store) listJdContentsForSkuPoolByBiz(bizType string, orgID int64, target *model.JdSkuPoolItem, navList []jdSkuNavEntry) ([]model.JdContentItem, error) {
+	if strings.TrimSpace(bizType) != "video" {
+		bizType = "graphic"
+	}
 	normSKU := NormalizeJdSkuID(target.SkuID)
-	conds := []string{"biz_type = 'graphic'"}
-	args := make([]any, 0, 4)
+	conds := []string{"biz_type = ?"}
+	args := []any{bizType}
 	if orgID > 0 {
 		conds = append(conds, "org_id = ?")
 		args = append(args, orgID)
@@ -1743,6 +1826,12 @@ func (s *Store) listJdContentsForSkuPool(orgID int64, target *model.JdSkuPoolIte
 // GetJdSkuPoolWithItems 查询单个 SKU 及其成片槽位与上下条导航 ID；可选 opts[0]=assignDate, opts[1]=nodeKey 锁定上下页导航范围。
 // 使用轻量索引列表定位上下条 + 单条主键精确加载，避免每次查看详情时全表扫描与全量 JSON 反序列化。
 func (s *Store) GetJdSkuPoolWithItems(orgID, id int64, skuID string, opts ...string) (*JdSkuPoolDetailResult, error) {
+	return s.GetJdSkuPoolWithItemsByBiz("graphic", orgID, id, skuID, opts...)
+}
+
+// GetJdSkuPoolWithItemsByBiz 支持按业务线（graphic | video）查询单个 SKU 及其成片槽位详情。
+func (s *Store) GetJdSkuPoolWithItemsByBiz(bizType string, orgID, id int64, skuID string, opts ...string) (*JdSkuPoolDetailResult, error) {
+	bizType = NormalizeJdSkuBizType(bizType)
 	var assignDate, nodeKey string
 	if len(opts) > 0 {
 		assignDate = opts[0]
@@ -1750,8 +1839,8 @@ func (s *Store) GetJdSkuPoolWithItems(orgID, id int64, skuID string, opts ...str
 	if len(opts) > 1 {
 		nodeKey = opts[1]
 	}
-	effectiveAnchor := s.resolveEffectiveAnchorDate(orgID)
-	navList, err := s.listJdSkuPoolNavIndex(orgID, assignDate, nodeKey, effectiveAnchor)
+	effectiveAnchor := s.resolveEffectiveAnchorDateByBiz(bizType, orgID)
+	navList, err := s.listJdSkuPoolNavIndexByBiz(bizType, orgID, assignDate, nodeKey, effectiveAnchor)
 	if err != nil {
 		return nil, err
 	}
@@ -1770,7 +1859,7 @@ func (s *Store) GetJdSkuPoolWithItems(orgID, id int64, skuID string, opts ...str
 	targetIdx := findTarget(navList)
 	// 若带日期/节点过滤未命中，回退全局轻量索引查找一次保证直达链接不 404
 	if targetIdx < 0 && (assignDate != "" || nodeKey != "") {
-		navList, err = s.listJdSkuPoolNavIndex(orgID, "", "", effectiveAnchor)
+		navList, err = s.listJdSkuPoolNavIndexByBiz(bizType, orgID, "", "", effectiveAnchor)
 		if err != nil {
 			return nil, err
 		}
@@ -1782,7 +1871,7 @@ func (s *Store) GetJdSkuPoolWithItems(orgID, id int64, skuID string, opts ...str
 
 	targetEntry := navList[targetIdx]
 	item, err := s.GetJdSkuPoolItem(targetEntry.ID)
-	if err != nil || item == nil {
+	if err != nil || item == nil || NormalizeJdSkuBizType(item.BizType) != bizType {
 		return nil, err
 	}
 	if strings.TrimSpace(item.AssignDate) == "" {
@@ -1795,7 +1884,7 @@ func (s *Store) GetJdSkuPoolWithItems(orgID, id int64, skuID string, opts ...str
 	item.NodeRange = coord.NodeRange
 	item.DayInNode = coord.DayInNode
 
-	matched, err := s.listJdContentsForSkuPool(orgID, item, navList)
+	matched, err := s.listJdContentsForSkuPoolByBiz(bizType, orgID, item, navList)
 	if err != nil {
 		return nil, err
 	}
@@ -2035,10 +2124,10 @@ func (s *Store) PruneJdSkuDemoPool(orgID int64, maxPerCategory int, deletePendin
 		cRows.Close()
 	}
 
-	cond := "1=1"
+	cond := "biz_type = 'graphic'"
 	var args []any
 	if orgID > 0 {
-		cond = "org_id = ?"
+		cond += " AND org_id = ?"
 		args = append(args, orgID)
 	}
 	rows, err := s.db.Query(`SELECT `+jdSkuPoolCols+` FROM jd_sku_pool WHERE `+cond+` ORDER BY id ASC`, args...)
@@ -2162,6 +2251,7 @@ func (s *Store) DeletePendingAndFailedByCatL3(orgID int64, catL3 string) (int64,
 		return 0, nil
 	}
 	conds := []string{
+		"biz_type = 'graphic'",
 		"(TRIM(cat_l3) = ? OR (TRIM(cat_l3) = '' AND TRIM(cat_l2) = ?))",
 		"collect_status NOT IN ('success', 'manual')",
 		"id NOT IN (SELECT DISTINCT sku_pool_id FROM jd_contents WHERE sku_pool_id > 0)",
@@ -2237,10 +2327,19 @@ func (s *Store) RecordJdSkuCollectFailure(id int64, deltaAttempts int, rawErr st
 	return totalAttempts, false, formattedErr, err
 }
 
-// CountAbandonedJdSkusScoped 统计当前作用域下因采集失败（含累计满 10 次自动放弃）被移出待采池的商品数。
+// CountAbandonedJdSkusScoped 统计当前作用域下因采集失败（含累计满 10 次自动放弃）被移出图文待采池的商品数。
 func (s *Store) CountAbandonedJdSkusScoped(orgID int64, assignDate, startDate, endDate string) int {
-	conds := []string{"(collect_status = 'failed' OR (collect_status NOT IN ('success', 'manual') AND collect_attempts >= 10))"}
-	args := make([]any, 0, 4)
+	return s.CountAbandonedJdSkusScopedByBiz("graphic", orgID, assignDate, startDate, endDate)
+}
+
+// CountAbandonedJdSkusScopedByBiz 按业务线（graphic | video）统计放弃采集的 SKU 数量。
+func (s *Store) CountAbandonedJdSkusScopedByBiz(bizType string, orgID int64, assignDate, startDate, endDate string) int {
+	bizType = NormalizeJdSkuBizType(bizType)
+	conds := []string{
+		"biz_type = ?",
+		"(collect_status = 'failed' OR (collect_status NOT IN ('success', 'manual') AND collect_attempts >= 10))",
+	}
+	args := []any{bizType}
 	if orgID > 0 {
 		conds = append(conds, "org_id = ?")
 		args = append(args, orgID)

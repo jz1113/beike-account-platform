@@ -1,8 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  buildJdProductionFilterMeta,
   computeJdProductionTrackCounts,
+  filterJdProductionItemsByFacets,
   filterJdProductionItemsByTrack,
   type JdProductionCountFields,
+  type JdProductionFacetFields,
   resolveJdProductionBarColor,
   resolveJdProductionCardStatusMeta,
 } from './jdProductionPoolTrack';
@@ -150,5 +153,171 @@ describe('jdProductionPoolTrack', () => {
       label: '驳回 1',
     });
     expect(resolveJdProductionBarColor(rejectedItem)).toBe('#dc2626');
+  });
+
+  it('按制作池状态与级联类目动态收敛筛选选项（有啥筛啥）', () => {
+    const sampleItems: JdProductionFacetFields[] = [
+      // 待审核：冲锋衣裤 2 条、户外照明 3 条
+      {
+        catL1: '运动户外',
+        catL2: '户外服饰',
+        catL3: '冲锋衣裤',
+        maxCount: 1,
+        producedCount: 1,
+        approvedCount: 0,
+        pendingCount: 1,
+        rejectedCount: 0,
+      },
+      {
+        catL1: '运动户外',
+        catL2: '户外服饰',
+        catL3: '冲锋衣裤',
+        maxCount: 3,
+        producedCount: 3,
+        approvedCount: 0,
+        pendingCount: 3,
+        rejectedCount: 0,
+      },
+      {
+        catL1: '运动户外',
+        catL2: '户外照明',
+        catL3: '',
+        maxCount: 1,
+        producedCount: 1,
+        approvedCount: 0,
+        pendingCount: 1,
+        rejectedCount: 0,
+      },
+      {
+        catL1: '运动户外',
+        catL2: '户外照明',
+        catL3: '',
+        maxCount: 1,
+        producedCount: 1,
+        approvedCount: 0,
+        pendingCount: 1,
+        rejectedCount: 0,
+      },
+      {
+        catL1: '运动户外',
+        catL2: '户外照明',
+        catL3: '',
+        maxCount: 3,
+        producedCount: 3,
+        approvedCount: 0,
+        pendingCount: 3,
+        rejectedCount: 0,
+      },
+      // 待制作：跑步鞋、卫衣/套头衫、数码配件（不应出现在待审核筛选中）
+      {
+        catL1: '运动户外',
+        catL2: '运动鞋',
+        catL3: '跑步鞋',
+        maxCount: 2,
+        producedCount: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        rejectedCount: 0,
+      },
+      {
+        catL1: '运动户外',
+        catL2: '运动服饰',
+        catL3: '卫衣/套头衫',
+        maxCount: 5,
+        producedCount: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        rejectedCount: 0,
+      },
+      {
+        catL1: '数码电子',
+        catL2: '数码配件',
+        catL3: '充电宝',
+        maxCount: 4,
+        producedCount: 0,
+        approvedCount: 0,
+        pendingCount: 0,
+        rejectedCount: 0,
+      },
+    ];
+
+    // 1. 切到 pending_audit 时，只返回待审核里真实存在的类目与数量
+    const pendingMeta = buildJdProductionFilterMeta(
+      sampleItems,
+      'pending_audit',
+      {
+        catL1: 'ALL',
+        catL2: 'ALL',
+        catL3: 'ALL',
+        maxCount: 0,
+      },
+    );
+    expect(pendingMeta.l1List).toEqual(['运动户外']);
+    expect(pendingMeta.l1Counts).toEqual({ 运动户外: 5 });
+    expect(pendingMeta.l2List).toEqual(['户外照明', '户外服饰']);
+    expect(pendingMeta.l2Counts).toEqual({ 户外照明: 3, 户外服饰: 2 });
+    expect(pendingMeta.l3List).toEqual(['户外照明', '冲锋衣裤']);
+    expect(pendingMeta.l3Counts).toEqual({ 户外照明: 3, 冲锋衣裤: 2 });
+    // 不含 2/4/5 条（它们只存在于待制作商品中）
+    expect(pendingMeta.maxList).toEqual([1, 3]);
+    expect(pendingMeta.maxCounts).toEqual({ '1': 3, '3': 2 });
+
+    // 2. 选中 catL1 / catL2 后级联收敛
+    const cascadeMeta = buildJdProductionFilterMeta(
+      sampleItems,
+      'pending_audit',
+      {
+        catL1: '运动户外',
+        catL2: '户外服饰',
+        catL3: 'ALL',
+        maxCount: 0,
+      },
+    );
+    expect(cascadeMeta.l3List).toEqual(['冲锋衣裤']);
+    expect(cascadeMeta.l3Counts).toEqual({ 冲锋衣裤: 2 });
+    expect(cascadeMeta.maxList).toEqual([1, 3]);
+    expect(cascadeMeta.maxCounts).toEqual({ '1': 1, '3': 1 });
+
+    // 3. 选中某三级类目时，l3List 仍保留同级类目便于切换
+    const selectedL3Meta = buildJdProductionFilterMeta(
+      sampleItems,
+      'pending_audit',
+      {
+        catL1: '运动户外',
+        catL2: 'ALL',
+        catL3: '冲锋衣裤',
+        maxCount: 0,
+      },
+    );
+    expect(selectedL3Meta.l3List).toEqual(['户外照明', '冲锋衣裤']);
+
+    // 4. 已选条件在切换 track 后变成 0 条时，以 count=0 保留在末尾避免渲染裸值
+    const emptySelectedMeta = buildJdProductionFilterMeta(
+      sampleItems,
+      'pending_audit',
+      {
+        catL1: '数码电子',
+        catL2: '数码配件',
+        catL3: '充电宝',
+        maxCount: 4,
+      },
+    );
+    expect(emptySelectedMeta.l1List).toEqual(['运动户外', '数码电子']);
+    expect(emptySelectedMeta.l1Counts.数码电子).toBe(0);
+    expect(emptySelectedMeta.l2List).toEqual(['数码配件']);
+    expect(emptySelectedMeta.l2Counts.数码配件).toBe(0);
+    expect(emptySelectedMeta.l3List).toEqual(['充电宝']);
+    expect(emptySelectedMeta.l3Counts.充电宝).toBe(0);
+    expect(emptySelectedMeta.maxList).toEqual([4]);
+    expect(emptySelectedMeta.maxCounts['4']).toBe(0);
+
+    // 5. 分面过滤结果正确
+    const filtered = filterJdProductionItemsByFacets(sampleItems, {
+      catL1: '运动户外',
+      catL2: '户外照明',
+      catL3: '户外照明',
+      maxCount: 1,
+    });
+    expect(filtered).toHaveLength(2);
   });
 });

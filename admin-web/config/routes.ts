@@ -110,6 +110,13 @@ export default [
         component: './jd/video',
       },
       {
+        name: '视频商品采集与工坊详情',
+        path: '/jd/video/detail',
+        hideInMenu: true,
+        access: 'canViewJdVideo',
+        component: './jd/video/detail',
+      },
+      {
         name: '视频质检工作台',
         path: '/jd/video/audit',
         hideInMenu: true,

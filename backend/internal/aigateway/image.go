@@ -364,6 +364,13 @@ func normalizeCustomImageSize(raw string, maxPixels int64) (string, bool) {
 	return fmt.Sprintf("%dx%d", w, h), true
 }
 
+func isGeminiNanoBananaModel(modelID string) bool {
+	lower := strings.ToLower(strings.TrimSpace(modelID))
+	return strings.Contains(lower, "nano-banana") ||
+		strings.Contains(lower, "gemini-3.1-flash") ||
+		strings.Contains(lower, "gemini-2.5-flash-image")
+}
+
 func buildImageRequestPlan(
 	site model.AiProviderSite,
 	proto, wireModel, canonical, prompt, aspect, reqResolution, reqSize, reqQuality string,
@@ -378,6 +385,7 @@ func buildImageRequestPlan(
 	var forcedQuality string
 	resTier := strings.ToUpper(strings.TrimSpace(reqResolution))
 	qLower := strings.ToLower(strings.TrimSpace(reqQuality))
+	isGeminiNano := isGeminiNanoBananaModel(canonical) || isGeminiNanoBananaModel(wireModel)
 
 	switch {
 	case IsGptImageModel(canonical):
@@ -410,17 +418,30 @@ func buildImageRequestPlan(
 			}
 			finalSize = ResolveSeedreamSize(aspect, resTier, isArk)
 		}
-	case strings.Contains(strings.ToLower(canonical), "nano-banana"):
+	case isGeminiNano:
+		lowerModel := strings.ToLower(strings.TrimSpace(wireModel))
+		switch {
+		case strings.HasSuffix(lowerModel, "-4k"):
+			resTier = "4K"
+		case strings.HasSuffix(lowerModel, "-2k"):
+			resTier = "2K"
+		case strings.Contains(lowerModel, "flash-lite"):
+			resTier = "1K"
+		case resTier == "":
+			resTier = "2K"
+		}
+		if isComflyHost(site.BaseURL) && strings.EqualFold(wireModel, "gemini-nano-banana-2.1") {
+			switch resTier {
+			case "4K":
+				wireModel = "gemini-nano-banana-2.1-4k"
+			case "2K":
+				wireModel = "gemini-nano-banana-2.1-2k"
+			}
+		}
 		if customSz, ok := normalizeCustomImageSize(reqSize, 0); ok {
 			finalSize = customSz
 		} else {
-			if resTier == "" {
-				resTier = "2K"
-			}
 			finalSize = ResolveSeedreamSize(aspect, resTier, false)
-		}
-		if qLower == "low" || qLower == "medium" || qLower == "high" {
-			forcedQuality = qLower
 		}
 	default:
 		if customSz, ok := normalizeCustomImageSize(reqSize, 0); ok {
@@ -434,6 +455,27 @@ func buildImageRequestPlan(
 		forcedQuality = qLower
 	}
 
+	// Comfly 下的 Gemini / Nano Banana 系列使用纯净 JSON /v1/images/generations?async=true（传 image 数组 + aspect_ratio + image_size，禁走 multipart 与 size/n/quality）
+	if isGeminiNano && isComflyHost(site.BaseURL) {
+		payload = map[string]any{
+			"model":           wireModel,
+			"prompt":          prompt,
+			"response_format": "url",
+		}
+		if aspect != "" && !strings.EqualFold(aspect, "auto") {
+			payload["aspect_ratio"] = aspect
+			payload["aspectRatio"] = aspect
+		}
+		if resTier != "" {
+			payload["image_size"] = resTier
+			payload["imageSize"] = resTier
+		}
+		if len(refs) > 0 {
+			payload["image"] = refs
+		}
+		return payload, []string{root + "/v1/images/generations?async=true", root + "/v1/images/generations"}, "{base}/v1/images/tasks/{taskId}", false
+	}
+
 	payload = map[string]any{
 		"model":  wireModel,
 		"prompt": prompt,
@@ -442,7 +484,7 @@ func buildImageRequestPlan(
 	if forcedQuality != "" {
 		payload["quality"] = forcedQuality
 	}
-	if strings.Contains(strings.ToLower(canonical), "nano-banana") && aspect != "" {
+	if isGeminiNano && aspect != "" {
 		payload["aspect_ratio"] = aspect
 		if resTier != "" {
 			payload["image_size"] = resTier

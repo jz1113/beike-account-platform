@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	yuntuembed "beike.local/cloud/src/backend/embed"
 	"meituan-novel-backend/internal/aigateway"
@@ -236,7 +237,8 @@ func TestJdGraphicSaveUploadsToTOSAndRespectsFallbackFlag(t *testing.T) {
 		Data model.JdContentItem `json:"data"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &itemResp)
-	if len(itemResp.Data.MediaFiles) != 1 || !strings.HasPrefix(itemResp.Data.MediaFiles[0].URL, "https://jd-tos-bucket.tos-cn-beijing.volces.com/jd-graphic/items/") {
+	expectedPrefix := "https://jd-tos-bucket.tos-cn-beijing.volces.com/jd-graphic/" + time.Now().Format("2006-01-02") + "/"
+	if len(itemResp.Data.MediaFiles) != 1 || !strings.HasPrefix(itemResp.Data.MediaFiles[0].URL, expectedPrefix) || !strings.HasSuffix(itemResp.Data.MediaFiles[0].URL, "/1.jpg") {
 		t.Fatalf("expected TOS URL on saved JD item, got %+v", itemResp.Data.MediaFiles)
 	}
 

@@ -680,3 +680,65 @@ func TestBindJdVisualPersonaCardImageUpdatesDBAndSnapshot(t *testing.T) {
 		t.Fatalf("快照 persona_card 回写异常: %+v", card)
 	}
 }
+
+// TestJdSkuPoolMultiviewPreservedAcrossReopen 防止 migrateJdSkuPoolDateUnique 误判 v3 表并在重开库时清空 multiview_json / image_filter_json。
+func TestJdSkuPoolMultiviewPreservedAcrossReopen(t *testing.T) {
+	dataDir := t.TempDir()
+	dbPath := filepath.Join(dataDir, "reopen_test.db")
+	uploadDir := filepath.Join(dataDir, "uploads")
+
+	st, err := NewWithConfig(Config{DBPath: dbPath, DataDir: uploadDir})
+	if err != nil {
+		t.Fatalf("首次初始化 Store 失败: %v", err)
+	}
+	id, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		BizType:       "graphic",
+		SkuID:         "100012345678",
+		SkuName:       "测试冲锋衣",
+		CatL3:         "冲锋衣裤",
+		MaxCount:      3,
+		AssignDate:    "2026-12-05",
+		CollectStatus: "success",
+	})
+	if err != nil {
+		_ = st.Close()
+		t.Fatalf("写入测试 SKU 失败: %v", err)
+	}
+	if err := st.UpdateJdSkuImageFilter(id, &model.JdSkuImageFilter{
+		Status:  "ai_filtered",
+		Model:   "glm-5.3-flash",
+		Summary: "保留 4 张同款主图",
+	}, ""); err != nil {
+		_ = st.Close()
+		t.Fatalf("写入筛图元数据失败: %v", err)
+	}
+	if err := st.UpdateJdSkuMultiview(id, &model.JdSkuMultiview{
+		Status:        "ready",
+		URL:           "/api/jd/graphic/sku-files/1/multiview_test.jpg",
+		VerifiedViews: []string{"front", "back"},
+		HasBack:       true,
+	}); err != nil {
+		_ = st.Close()
+		t.Fatalf("写入多视图元数据失败: %v", err)
+	}
+	_ = st.Close()
+
+	// 连续两次重开数据库，确认 v3 唯一键表结构不会被 migrateJdSkuPoolDateUnique 降级丢列。
+	for round := 1; round <= 2; round++ {
+		reopened, rErr := NewWithConfig(Config{DBPath: dbPath, DataDir: uploadDir})
+		if rErr != nil {
+			t.Fatalf("第 %d 次重开 Store 失败: %v", round, rErr)
+		}
+		got, gErr := reopened.GetJdSkuPoolItem(id)
+		_ = reopened.Close()
+		if gErr != nil || got == nil {
+			t.Fatalf("第 %d 次重开读取 SKU 失败: %v", round, gErr)
+		}
+		if got.Multiview == nil || got.Multiview.Status != "ready" || got.Multiview.URL != "/api/jd/graphic/sku-files/1/multiview_test.jpg" {
+			t.Fatalf("第 %d 次重开后 multiview_json 丢失或异常: %+v", round, got.Multiview)
+		}
+		if got.ImageFilter == nil || got.ImageFilter.Status != "ai_filtered" {
+			t.Fatalf("第 %d 次重开后 image_filter_json 丢失或异常: %+v", round, got.ImageFilter)
+		}
+	}
+}

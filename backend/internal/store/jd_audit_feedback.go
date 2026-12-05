@@ -1,0 +1,513 @@
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"math"
+	"strings"
+	"time"
+
+	"meituan-novel-backend/internal/model"
+)
+
+// JdVisualAssetTagPatch 描述单个资产或整组空镜的标签与状态更新请求。
+type JdVisualAssetTagPatch struct {
+	PosePool    string `json:"posePool"`
+	SceneUsage  string `json:"sceneUsage"`
+	SpaceEnv    string `json:"spaceEnv"`
+	SeasonTag   string `json:"seasonTag"`
+	AssetStatus string `json:"assetStatus"`
+	AdjustNote  string `json:"adjustNote"`
+	HasNote     bool   `json:"hasNote"`
+}
+
+func scanJdAuditFeedback(scanner interface{ Scan(dest ...any) error }) (model.JdAuditFeedback, error) {
+	var fb model.JdAuditFeedback
+	var reasonsRaw, posesRaw, dispRaw string
+	err := scanner.Scan(
+		&fb.ID,
+		&fb.ContentID,
+		&fb.SkuPoolID,
+		&fb.SkuID,
+		&fb.SlotIndex,
+		&fb.ActionType,
+		&reasonsRaw,
+		&fb.CustomNote,
+		&fb.SceneGroupID,
+		&posesRaw,
+		&dispRaw,
+		&fb.AuditorName,
+		&fb.CreatedAt,
+	)
+	if err != nil {
+		return fb, err
+	}
+	_ = json.Unmarshal([]byte(reasonsRaw), &fb.Reasons)
+	_ = json.Unmarshal([]byte(posesRaw), &fb.AffectedPoseUIDs)
+	_ = json.Unmarshal([]byte(dispRaw), &fb.AssetDispositions)
+	if fb.Reasons == nil {
+		fb.Reasons = []string{}
+	}
+	if fb.AffectedPoseUIDs == nil {
+		fb.AffectedPoseUIDs = []string{}
+	}
+	return fb, nil
+}
+
+// InsertJdAuditFeedback 持久化记录图文单图删除或整组驳回反馈，供重生成定向纠偏与统计面板读取。
+func (s *Store) InsertJdAuditFeedback(fb model.JdAuditFeedback) (int64, error) {
+	now := time.Now().UnixMilli()
+	if fb.CreatedAt <= 0 {
+		fb.CreatedAt = now
+	}
+	if strings.TrimSpace(fb.ActionType) == "" {
+		fb.ActionType = "reject"
+	}
+	reasonsJSON, _ := json.Marshal(fb.Reasons)
+	if len(reasonsJSON) == 0 || string(reasonsJSON) == "null" {
+		reasonsJSON = []byte("[]")
+	}
+	posesJSON, _ := json.Marshal(fb.AffectedPoseUIDs)
+	if len(posesJSON) == 0 || string(posesJSON) == "null" {
+		posesJSON = []byte("[]")
+	}
+	dispJSON, _ := json.Marshal(fb.AssetDispositions)
+	if len(dispJSON) == 0 || string(dispJSON) == "null" {
+		dispJSON = []byte("[]")
+	}
+	res, err := s.db.Exec(
+		`INSERT INTO jd_audit_feedback (
+			content_id, sku_pool_id, sku_id, slot_index, action_type,
+			reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
+			asset_dispositions_json, auditor_name, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		fb.ContentID,
+		fb.SkuPoolID,
+		strings.TrimSpace(fb.SkuID),
+		fb.SlotIndex,
+		strings.TrimSpace(fb.ActionType),
+		string(reasonsJSON),
+		strings.TrimSpace(fb.CustomNote),
+		strings.TrimSpace(fb.SceneGroupID),
+		string(posesJSON),
+		string(dispJSON),
+		strings.TrimSpace(fb.AuditorName),
+		fb.CreatedAt,
+	)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := res.LastInsertId()
+	return id, nil
+}
+
+// ListJdAuditFeedbackBySku 按 skuPoolID 或 skuID 拉取最近 N 条驳回与删图反馈记录。
+func (s *Store) ListJdAuditFeedbackBySku(skuPoolID int64, skuID string, limit int) ([]model.JdAuditFeedback, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	cleanSku := strings.TrimSpace(skuID)
+	if skuPoolID <= 0 && cleanSku == "" {
+		return nil, nil
+	}
+	var rows *sql.Rows
+	var err error
+	if skuPoolID > 0 && cleanSku != "" {
+		rows, err = s.db.Query(
+			`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
+			        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
+			        asset_dispositions_json, auditor_name, created_at
+			 FROM jd_audit_feedback
+			 WHERE sku_pool_id = ? OR sku_id = ?
+			 ORDER BY created_at DESC, id DESC LIMIT ?`,
+			skuPoolID, cleanSku, limit,
+		)
+	} else if skuPoolID > 0 {
+		rows, err = s.db.Query(
+			`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
+			        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
+			        asset_dispositions_json, auditor_name, created_at
+			 FROM jd_audit_feedback
+			 WHERE sku_pool_id = ?
+			 ORDER BY created_at DESC, id DESC LIMIT ?`,
+			skuPoolID, limit,
+		)
+	} else {
+		rows, err = s.db.Query(
+			`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
+			        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
+			        asset_dispositions_json, auditor_name, created_at
+			 FROM jd_audit_feedback
+			 WHERE sku_id = ?
+			 ORDER BY created_at DESC, id DESC LIMIT ?`,
+			cleanSku, limit,
+		)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.JdAuditFeedback, 0)
+	for rows.Next() {
+		fb, sErr := scanJdAuditFeedback(rows)
+		if sErr == nil {
+			out = append(out, fb)
+		}
+	}
+	return out, nil
+}
+
+// ListRecentJdAuditFeedback 拉取全局最近审核反馈记录（供审核页与数据看板追溯）。
+func (s *Store) ListRecentJdAuditFeedback(limit int) ([]model.JdAuditFeedback, error) {
+	if limit <= 0 || limit > 100 {
+		limit = 20
+	}
+	rows, err := s.db.Query(
+		`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
+		        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
+		        asset_dispositions_json, auditor_name, created_at
+		 FROM jd_audit_feedback
+		 ORDER BY created_at DESC, id DESC LIMIT ?`,
+		limit,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.JdAuditFeedback, 0)
+	for rows.Next() {
+		fb, sErr := scanJdAuditFeedback(rows)
+		if sErr == nil {
+			out = append(out, fb)
+		}
+	}
+	return out, nil
+}
+
+// GetJdAuditQualityStats 聚合统计京东图文全库通过率、优质率、待调整资产数量及最近驳回意见。
+func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAuditQualityStats, error) {
+	stats := model.JdAuditQualityStats{}
+	cleanBiz := NormalizeJdSkuBizType(bizType)
+
+	var query string
+	var args []any
+	if orgID > 0 {
+		query = `SELECT COALESCE(audit_status, 'pending'), COALESCE(quality_grade, '') FROM jd_contents WHERE biz_type = ? AND org_id = ?`
+		args = []any{cleanBiz, orgID}
+	} else {
+		query = `SELECT COALESCE(audit_status, 'pending'), COALESCE(quality_grade, '') FROM jd_contents WHERE biz_type = ?`
+		args = []any{cleanBiz}
+	}
+	rows, err := s.db.Query(query, args...)
+	if err != nil {
+		return stats, err
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var status, grade string
+		if rows.Scan(&status, &grade) != nil {
+			continue
+		}
+		st := strings.ToLower(strings.TrimSpace(status))
+		gr := strings.ToLower(strings.TrimSpace(grade))
+		switch st {
+		case "approved":
+			stats.TotalAudited++
+			stats.ApprovedCount++
+			if gr == "excellent" {
+				stats.ExcellentCount++
+			}
+		case "rejected":
+			stats.TotalAudited++
+			stats.RejectedCount++
+		default:
+			stats.PendingCount++
+		}
+	}
+	if stats.TotalAudited > 0 {
+		stats.PassRate = math.Round(float64(stats.ApprovedCount)*1000.0/float64(stats.TotalAudited)) / 10.0
+		stats.ExcellentRate = math.Round(float64(stats.ExcellentCount)*1000.0/float64(stats.TotalAudited)) / 10.0
+	}
+	if vaStats, vErr := s.GetJdVisualAssetStats(); vErr == nil {
+		stats.NeedsAdjustCount = vaStats.NeedsAdjustCount
+	}
+	if recent, rErr := s.ListRecentJdAuditFeedback(20); rErr == nil {
+		stats.RecentFeedbacks = recent
+	}
+	return stats, nil
+}
+
+func applyVisualMetaTagPatch(meta map[string]any, patch JdVisualAssetTagPatch) (needEnableToggle bool, targetEnabled bool) {
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+	if pp := strings.ToUpper(strings.TrimSpace(patch.PosePool)); pp != "" {
+		meta["pose_pool"] = pp
+	}
+	if su := strings.ToLower(strings.TrimSpace(patch.SceneUsage)); su != "" {
+		meta["scene_usage"] = su
+	}
+	if se := strings.ToLower(strings.TrimSpace(patch.SpaceEnv)); se != "" {
+		meta["space_env"] = se
+		meta["is_indoor"] = se == "indoor"
+		if se == "indoor" {
+			meta["season_tag"] = "all_season"
+		}
+	}
+	if st := strings.ToLower(strings.TrimSpace(patch.SeasonTag)); st != "" {
+		if curSpace, _ := meta["space_env"].(string); strings.EqualFold(curSpace, "indoor") {
+			meta["season_tag"] = "all_season"
+		} else {
+			meta["season_tag"] = st
+		}
+	}
+	if as := strings.ToLower(strings.TrimSpace(patch.AssetStatus)); as == "active" || as == "needs_adjust" {
+		meta["asset_status"] = as
+		needEnableToggle = true
+		targetEnabled = as == "active"
+	}
+	if patch.HasNote || strings.TrimSpace(patch.AdjustNote) != "" {
+		meta["adjust_note"] = strings.TrimSpace(patch.AdjustNote)
+	}
+	return needEnableToggle, targetEnabled
+}
+
+// UpdateJdVisualAssetMetaTags 更新单条视觉资产（动作池 / 3 维标签 / 待调整状态）并刷新系统快照。
+func (s *Store) UpdateJdVisualAssetMetaTags(id int64, patch JdVisualAssetTagPatch) (*model.JdVisualAssetItem, error) {
+	cur, err := s.GetJdVisualAsset(id)
+	if err != nil || cur == nil {
+		return nil, err
+	}
+	meta := unmarshalVisualMeta(cur.MetaJSON)
+	if meta == nil {
+		meta = make(map[string]any)
+	}
+	needEnableToggle, targetEnabled := applyVisualMetaTagPatch(meta, patch)
+	newEnabled := cur.Enabled
+	if needEnableToggle {
+		newEnabled = targetEnabled
+	}
+	enInt := 0
+	if newEnabled {
+		enInt = 1
+	}
+	mb, err := json.Marshal(meta)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now().Unix()
+	if _, err := s.db.Exec(
+		`UPDATE jd_visual_assets SET meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+		string(mb), enInt, now, id,
+	); err != nil {
+		return nil, err
+	}
+	if _, err := s.RefreshJdVisualAssetsSnapshot(); err != nil {
+		return nil, err
+	}
+	return s.GetJdVisualAsset(id)
+}
+
+// UpdateJdVisualSceneGroupMetaTags 整组更新同 scene_group_id 空镜视角的三维标签与待调整状态，并刷新系统快照。
+func (s *Store) UpdateJdVisualSceneGroupMetaTags(sceneGroupID string, patch JdVisualAssetTagPatch) (int64, error) {
+	gid := strings.TrimSpace(sceneGroupID)
+	if gid == "" {
+		return 0, nil
+	}
+	rows, err := s.db.Query(
+		`SELECT `+jdVisualAssetCols+` FROM jd_visual_assets WHERE asset_kind = ?`,
+		model.JdVisualAssetKindEnvSheet,
+	)
+	if err != nil {
+		return 0, err
+	}
+	var targets []model.JdVisualAssetItem
+	for rows.Next() {
+		it, sErr := scanJdVisualAsset(rows)
+		if sErr != nil {
+			_ = rows.Close()
+			return 0, sErr
+		}
+		if resolveEnvItemSceneGroupID(it) == gid {
+			targets = append(targets, it)
+		}
+	}
+	_ = rows.Close()
+	if len(targets) == 0 {
+		return 0, nil
+	}
+
+	now := time.Now().Unix()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return 0, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var updated int64
+	for _, it := range targets {
+		meta := unmarshalVisualMeta(it.MetaJSON)
+		if meta == nil {
+			meta = make(map[string]any)
+		}
+		needEnableToggle, targetEnabled := applyVisualMetaTagPatch(meta, patch)
+		newEnabled := it.Enabled
+		if needEnableToggle {
+			newEnabled = targetEnabled
+		}
+		enInt := 0
+		if newEnabled {
+			enInt = 1
+		}
+		mb, mErr := json.Marshal(meta)
+		if mErr != nil {
+			return 0, mErr
+		}
+		res, uErr := tx.Exec(
+			`UPDATE jd_visual_assets SET meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+			string(mb), enInt, now, it.ID,
+		)
+		if uErr != nil {
+			return 0, uErr
+		}
+		aff, _ := res.RowsAffected()
+		updated += aff
+	}
+	if err := tx.Commit(); err != nil {
+		return 0, err
+	}
+	if _, err := s.RefreshJdVisualAssetsSnapshot(); err != nil {
+		return updated, err
+	}
+	return updated, nil
+}
+
+// RecordJdVisualAssetAuditOutcome 根据人工审核通过/优质/驳回/单图删除结果回写资产健康度计数；
+// 当累计负反馈 (reject_count + single_delete_count) >= 3 且通过率 < 30% 时自动熔断转入 needs_adjust 并停用。
+func (s *Store) RecordJdVisualAssetAuditOutcome(
+	poseUIDs []string,
+	sceneGroupID string,
+	outcome string, // approved | excellent | rejected | single_delete
+	note string,
+) (autoPausedUIDs []string, err error) {
+	cleanOutcome := strings.ToLower(strings.TrimSpace(outcome))
+	if cleanOutcome == "" {
+		return nil, nil
+	}
+	seenUID := make(map[string]struct{})
+	var targets []model.JdVisualAssetItem
+
+	for _, rawUID := range poseUIDs {
+		uid := strings.TrimSpace(rawUID)
+		if uid == "" {
+			continue
+		}
+		if _, ok := seenUID[uid]; ok {
+			continue
+		}
+		seenUID[uid] = struct{}{}
+		it, gErr := s.GetJdVisualAssetByUID(uid)
+		if gErr == nil && it != nil {
+			targets = append(targets, *it)
+		} else if !strings.HasPrefix(uid, "pose:") {
+			if it2, gErr2 := s.GetJdVisualAssetByUID("pose:" + uid); gErr2 == nil && it2 != nil {
+				targets = append(targets, *it2)
+			}
+		}
+	}
+
+	gid := strings.TrimSpace(sceneGroupID)
+	if gid != "" && cleanOutcome != "single_delete" {
+		rows, qErr := s.db.Query(`SELECT `+jdVisualAssetCols+` FROM jd_visual_assets WHERE asset_kind = ?`, model.JdVisualAssetKindEnvSheet)
+		if qErr == nil {
+			for rows.Next() {
+				it, sErr := scanJdVisualAsset(rows)
+				if sErr == nil && resolveEnvItemSceneGroupID(it) == gid {
+					targets = append(targets, it)
+				}
+			}
+			_ = rows.Close()
+		}
+	}
+	if len(targets) == 0 {
+		return nil, nil
+	}
+
+	now := time.Now().Unix()
+	snapshotDirty := false
+	tx, err := s.db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	for _, it := range targets {
+		meta := unmarshalVisualMeta(it.MetaJSON)
+		if meta == nil {
+			meta = make(map[string]any)
+		}
+		passCnt := int(jsonMapFloat(meta, "pass_count"))
+		excCnt := int(jsonMapFloat(meta, "excellent_count"))
+		rejCnt := int(jsonMapFloat(meta, "reject_count"))
+		delCnt := int(jsonMapFloat(meta, "single_delete_count"))
+
+		switch cleanOutcome {
+		case "excellent":
+			passCnt++
+			excCnt++
+		case "approved":
+			passCnt++
+		case "rejected":
+			rejCnt++
+		case "single_delete":
+			delCnt++
+		}
+
+		meta["pass_count"] = passCnt
+		meta["excellent_count"] = excCnt
+		meta["reject_count"] = rejCnt
+		meta["single_delete_count"] = delCnt
+
+		newEnabled := it.Enabled
+		negCnt := rejCnt + delCnt
+		totalObs := passCnt + negCnt
+		if (cleanOutcome == "rejected" || cleanOutcome == "single_delete") && negCnt >= 3 && totalObs > 0 {
+			passRatio := float64(passCnt) / float64(totalObs)
+			if passRatio < 0.30 && !strings.EqualFold(jsonMapString(meta, "asset_status"), "needs_adjust") {
+				meta["asset_status"] = "needs_adjust"
+				if strings.TrimSpace(note) != "" {
+					meta["adjust_note"] = "自动熔断（负反馈过多）：" + strings.TrimSpace(note)
+				} else if jsonMapString(meta, "adjust_note") == "" {
+					meta["adjust_note"] = "累计驳回/删图达 3 次且通过率低于 30%，系统已自动隔离"
+				}
+				newEnabled = false
+				snapshotDirty = true
+				autoPausedUIDs = append(autoPausedUIDs, it.AssetUID)
+			}
+		}
+
+		enInt := 0
+		if newEnabled {
+			enInt = 1
+		}
+		mb, mErr := json.Marshal(meta)
+		if mErr != nil {
+			return autoPausedUIDs, mErr
+		}
+		if _, uErr := tx.Exec(
+			`UPDATE jd_visual_assets SET meta_json = ?, enabled = ?, updated_at = ? WHERE id = ?`,
+			string(mb), enInt, now, it.ID,
+		); uErr != nil && !errors.Is(uErr, sql.ErrNoRows) {
+			return autoPausedUIDs, uErr
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return autoPausedUIDs, err
+	}
+	if snapshotDirty {
+		_, _ = s.RefreshJdVisualAssetsSnapshot()
+	}
+	return autoPausedUIDs, nil
+}

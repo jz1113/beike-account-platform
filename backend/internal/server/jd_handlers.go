@@ -218,7 +218,7 @@ func saveJdUploadedFile(dstDir string, fh *multipart.FileHeader, prefix string, 
 func isAllowedJdExt(bizType, ext string) bool {
 	ext = strings.ToLower(ext)
 	imgExts := map[string]bool{".jpg": true, ".jpeg": true, ".png": true, ".webp": true, ".gif": true}
-	vidExts := map[string]bool{".mp4": true, ".mov": true, ".webm": true, ".m4v": true}
+	vidExts := map[string]bool{".mp4": true, ".mov": true, ".webm": true, ".m4v": true, ".vtt": true}
 	if bizType == "graphic" {
 		return imgExts[ext]
 	}
@@ -328,6 +328,11 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 		}
 
 		existing, _ := s.store.GetJdContent(savedID)
+		postItem := item
+		postItem.ID = savedID
+		if existing != nil {
+			postItem = *existing
+		}
 		keepExisting := r.FormValue("replaceMedia") != "1"
 		var finalFiles []model.JdMediaFile
 		coverURL := ""
@@ -336,8 +341,8 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 			coverURL = existing.CoverURL
 		}
 
+		itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(savedID, 10))
 		if len(fileHeaders) > 0 || len(coverHeaders) > 0 || !keepExisting {
-			itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(savedID, 10))
 			if !keepExisting {
 				_ = os.RemoveAll(itemDir)
 			}
@@ -353,7 +358,15 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 				}
 				localCoverURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, cf.StoredName)
 				if rawBytes, rErr := os.ReadFile(filepath.Join(itemDir, cf.StoredName)); rErr == nil {
-					uploadedURL, upErr := s.uploadJdAssetToObjectStore(r.Context(), fmt.Sprintf("items/%d", savedID), cf.StoredName, cf.MimeType, rawBytes, localCoverURL)
+					uploadName := cf.StoredName
+					if bizType == "graphic" {
+						ext := strings.ToLower(filepath.Ext(cf.StoredName))
+						if ext == "" {
+							ext = ".jpg"
+						}
+						uploadName = "cover" + ext
+					}
+					uploadedURL, upErr := s.uploadJdPostObject(r.Context(), postItem, uploadName, cf.MimeType, rawBytes, localCoverURL)
 					if upErr != nil {
 						writeErr(w, http.StatusBadGateway, upErr.Error())
 						return
@@ -370,8 +383,17 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				localFileURL := fmt.Sprintf("/api/jd/files/%d/%s", savedID, mf.StoredName)
+				uploadName := mf.StoredName
+				if bizType == "graphic" {
+					ext := strings.ToLower(filepath.Ext(mf.StoredName))
+					if ext == "" {
+						ext = ".jpg"
+					}
+					uploadName = fmt.Sprintf("%d%s", len(finalFiles)+1, ext)
+					mf.Name = uploadName
+				}
 				if rawBytes, rErr := os.ReadFile(filepath.Join(itemDir, mf.StoredName)); rErr == nil {
-					uploadedURL, upErr := s.uploadJdAssetToObjectStore(r.Context(), fmt.Sprintf("items/%d", savedID), mf.StoredName, mf.MimeType, rawBytes, localFileURL)
+					uploadedURL, upErr := s.uploadJdPostObject(r.Context(), postItem, uploadName, mf.MimeType, rawBytes, localFileURL)
 					if upErr != nil {
 						writeErr(w, http.StatusBadGateway, upErr.Error())
 						return
@@ -387,6 +409,7 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		_ = s.syncJdPostCopyTxt(r.Context(), postItem, itemDir)
 
 		updated, _ := s.store.GetJdContent(savedID)
 		action := "提交内容"
@@ -429,6 +452,9 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, _ := s.store.GetJdContent(savedID)
+	if saved != nil {
+		_ = s.syncJdPostCopyTxt(r.Context(), *saved, filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(savedID, 10)))
+	}
 	action := "提交内容"
 	if id > 0 {
 		action = "编辑内容"
@@ -457,8 +483,12 @@ func (s *Server) handleUpdateJdItemMedia(w http.ResponseWriter, r *http.Request)
 	}
 
 	var req struct {
-		MediaFiles []model.JdMediaFile `json:"mediaFiles"`
-		CoverURL   string              `json:"coverUrl"`
+		MediaFiles        []model.JdMediaFile `json:"mediaFiles"`
+		CoverURL          string              `json:"coverUrl"`
+		DeletedPanelIndex int                 `json:"deletedPanelIndex"`
+		PoseUID           string              `json:"poseUid"`
+		PoseDisposition   string              `json:"poseDisposition"` // keep | delete_asset | needs_adjust
+		AdjustNote        string              `json:"adjustNote"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
@@ -542,6 +572,9 @@ func (s *Server) handleUpdateJdItemMedia(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "更新成品图片列表失败")
 		return
 	}
+	if bizType == "graphic" && (req.DeletedPanelIndex > 0 || strings.TrimSpace(req.PoseUID) != "" || strings.TrimSpace(req.PoseDisposition) != "") {
+		_, _ = s.applySinglePanelDeleteDisposition(existing, req.DeletedPanelIndex, req.PoseUID, req.PoseDisposition, req.AdjustNote, actorName)
+	}
 	updated, _ := s.store.GetJdContent(id)
 	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "调整成品图", existing.Title, fmt.Sprintf("保留=%d张", len(nextFiles)))
 	writeOK(w, updated)
@@ -556,9 +589,12 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Status       string `json:"status"`
-		QualityGrade string `json:"qualityGrade"`
-		Note         string `json:"note"`
+		Status            string                          `json:"status"`
+		QualityGrade      string                          `json:"qualityGrade"`
+		Note              string                          `json:"note"`
+		Reasons           []string                        `json:"reasons"`
+		CustomNote        string                          `json:"customNote"`
+		AssetDispositions []model.JdAuditAssetDisposition `json:"assetDispositions"`
 	}
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
@@ -587,6 +623,13 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	updated, _ := s.store.GetJdContent(id)
+	if updated != nil {
+		customTxt := strings.TrimSpace(req.CustomNote)
+		if customTxt == "" {
+			customTxt = strings.TrimSpace(req.Note)
+		}
+		_ = s.applyAuditOutcomeAndDispositions(updated, effectiveStatus, req.QualityGrade, req.Reasons, customTxt, req.AssetDispositions, auditorName)
+	}
 	var targetOrgID int64
 	var targetOrgName, targetTitle string
 	if updated != nil {
@@ -747,6 +790,51 @@ func (s *Server) handleDeleteJdItem(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, nil)
 }
 
+func (s *Server) handleBatchDeleteJdItems(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	bizLine, _ := jdBizLineForType(bizType)
+	var req struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := decodeJSON(r, &req); err != nil || len(req.IDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "请先选择需要批量删除的内容")
+		return
+	}
+	if len(req.IDs) > maxJdBatchAuditSize {
+		writeErr(w, http.StatusBadRequest, fmt.Sprintf("单次批量删除最多 %d 条，请分批操作", maxJdBatchAuditSize))
+		return
+	}
+	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	seen := make(map[int64]bool, len(req.IDs))
+	validIDs := make([]int64, 0, len(req.IDs))
+	for _, id := range req.IDs {
+		if id <= 0 || seen[id] {
+			continue
+		}
+		seen[id] = true
+		existing, _ := s.store.GetJdContent(id)
+		if existing == nil || existing.BizType != bizType {
+			continue
+		}
+		if isSupplier && existing.OrgID != orgID {
+			writeErr(w, http.StatusForbidden, "无权批量删除其他供应商的内容")
+			return
+		}
+		validIDs = append(validIDs, id)
+	}
+	if len(validIDs) == 0 {
+		writeErr(w, http.StatusBadRequest, "未找到可删除的内容")
+		return
+	}
+	deleted, err := s.store.DeleteJdContents(validIDs, bizType)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "批量删除内容", fmt.Sprintf("%d 条内容", deleted), "")
+	writeOK(w, map[string]int{"deleted": deleted})
+}
+
 // handleServeJdMediaFile 支持鉴权图片预览与 HTML5 <video> HTTP Range 206 流式播放，严格校验所属京东部门隔离
 func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -767,12 +855,27 @@ func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	safeName := filepath.Base(strings.TrimSpace(r.PathValue("name")))
-	if safeName == "" || safeName == "." || safeName == ".." {
+	rawRel := strings.Trim(strings.TrimSpace(r.PathValue("name")), "/")
+	if rawRel == "" || strings.Contains(rawRel, "\\") {
 		writeErr(w, http.StatusBadRequest, "无效的文件名")
 		return
 	}
-	fullPath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(id, 10), safeName)
+	parts := strings.Split(rawRel, "/")
+	if len(parts) > 2 {
+		writeErr(w, http.StatusBadRequest, "无效的文件路径")
+		return
+	}
+	if len(parts) == 2 && parts[0] != "composed" {
+		writeErr(w, http.StatusBadRequest, "不支持的子目录路径")
+		return
+	}
+	for _, seg := range parts {
+		if seg == "" || seg == "." || seg == ".." || filepath.Base(seg) != seg {
+			writeErr(w, http.StatusBadRequest, "无效的文件名")
+			return
+		}
+	}
+	fullPath := filepath.Join(append([]string{s.store.DataDir(), "jd", strconv.FormatInt(id, 10)}, parts...)...)
 	st, err := os.Stat(fullPath)
 	if err != nil || st.IsDir() {
 		writeErr(w, http.StatusNotFound, "媒体文件不存在")

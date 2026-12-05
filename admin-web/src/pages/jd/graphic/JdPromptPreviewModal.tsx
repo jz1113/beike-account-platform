@@ -43,8 +43,12 @@ import {
   extractNormalizedColorSwatches,
   extractNormalizedShotsPlan,
   formatAgeGroupLabel,
+  formatExpressionVibeLabel,
+  formatGazeModeLabel,
   formatGenderLabel,
   formatLightingTagLabel,
+  formatPoseFamilyLabel,
+  formatPropTagLabel,
   getBodyZoneMeta,
   readStringField,
 } from './jdVisualRecipeHelpers';
@@ -57,6 +61,8 @@ interface JdPromptPreviewModalProps {
   skuName?: string;
   multiviewUrl?: string;
   slotIndex?: number;
+  mode?: 'single' | 'grid';
+  onModeChange?: (mode: 'single' | 'grid') => void;
   envMode?: 'multi_angle' | 'single';
   onEnvModeChange?: (mode: 'multi_angle' | 'single') => void;
   promptSkillId?: number;
@@ -154,6 +160,8 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
   skuName,
   multiviewUrl: propMultiviewUrl,
   slotIndex = 1,
+  mode: propMode = 'single',
+  onModeChange,
   envMode: propEnvMode = 'multi_angle',
   onEnvModeChange,
   promptSkillId,
@@ -164,7 +172,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
   const { message } = App.useApp();
   const [useVisualAssets, setUseVisualAssets] = useState<boolean>(true);
   const [activeSlot, setActiveSlot] = useState<number>(slotIndex);
-  const [runMode, setRunMode] = useState<'single' | 'grid'>('single');
+  const [runMode, setRunMode] = useState<'single' | 'grid'>(propMode);
   const [activeEnvMode, setActiveEnvMode] = useState<'multi_angle' | 'single'>(
     propEnvMode,
   );
@@ -174,10 +182,11 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
   useEffect(() => {
     if (open) {
       setActiveSlot(slotIndex || 1);
+      setRunMode(propMode);
       setActiveEnvMode(propEnvMode);
       setActiveShotTab(1);
     }
-  }, [open, slotIndex, propEnvMode]);
+  }, [open, slotIndex, propMode, propEnvMode]);
 
   const { data, isLoading, isFetching, error, refetch } =
     useQuery<JdPreviewPromptResponse>({
@@ -246,12 +255,18 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
     'fileUrl',
     'file_url',
   );
+  const effectivePersonaAnchorUrl = (
+    data?.persona_anchor_url ||
+    data?.personaAnchorUrl ||
+    personaUrl ||
+    ''
+  ).trim();
   const personaTitle =
     readStringField(
       personaCard as Record<string, unknown> | null,
       'title',
       'id',
-    ) || '人设模特';
+    ) || '虚拟素人';
   const personaGender = formatGenderLabel(
     readStringField(personaCard as Record<string, unknown> | null, 'gender'),
   );
@@ -264,6 +279,28 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
       data?.target_age_group ||
       data?.targetAgeGroup,
     readStringField(personaCard as Record<string, unknown> | null, 'age'),
+  );
+  const personaHair = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'hair',
+  );
+  const personaFaceBone = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'face_bone',
+    'faceBone',
+  );
+  const personaSkinTexture = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'skin_texture',
+    'skinTexture',
+  );
+  const personaVibeKeywords =
+    (personaCard as Record<string, unknown> | null)?.vibe_keywords ??
+    (personaCard as Record<string, unknown> | null)?.vibeKeywords;
+  const personaPromptOnly = Boolean(
+    (personaCard as Record<string, unknown> | null)?.prompt_only ??
+      (personaCard as Record<string, unknown> | null)?.promptOnly ??
+      !personaUrl,
   );
   const personaExprRule = readStringField(
     personaCard as Record<string, unknown> | null,
@@ -355,18 +392,28 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
     ];
     let nextIdx = 2;
     if (runMode === 'single') {
+      const refSrc = (selectedShot?.personaRefSource || '').trim();
+      const isStageAOrigin = refSrc === 'stage_a_live_origin';
+      const anchorMatch = refSrc.match(/^shot_(\d+)_live_anchor$/);
+      const anchorShotNo = anchorMatch?.[1]
+        ? Number(anchorMatch[1])
+        : data?.stage_a_anchor_shot || data?.stageAAnchorShot || 0;
       if (
         useVisualAssets &&
         !isObjectMode &&
         selectedShot?.includePersonaRef &&
-        personaUrl
+        !isStageAOrigin &&
+        effectivePersonaAnchorUrl
       ) {
         items.push({
           tag: `@图${nextIdx}`,
-          title: `人设实图 · ${[personaGender, personaAge].filter(Boolean).join('·') || personaTitle}`,
-          role: '仅锁脸型肤质，禁抄参考白T',
+          title: `素人头肩锁脸 · ${[personaGender, personaAge].filter(Boolean).join('·') || personaTitle}`,
+          role:
+            anchorShotNo > 0
+              ? `Stage B 裁取第${anchorShotNo}镜高清头肩特写跨镜锁脸`
+              : 'Stage B 高清头肩特写跨镜锁脸',
           aspectRatio: '3 / 4',
-          imageUrl: personaUrl,
+          imageUrl: effectivePersonaAnchorUrl,
           badgeColor: 'cyan',
         });
         nextIdx += 1;
@@ -440,7 +487,9 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
     useVisualAssets,
     isObjectMode,
     selectedShot,
-    personaUrl,
+    effectivePersonaAnchorUrl,
+    data?.stage_a_anchor_shot,
+    data?.stageAAnchorShot,
     personaGender,
     personaAge,
     personaTitle,
@@ -494,10 +543,14 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
             <Segmented
               size="small"
               value={runMode}
-              onChange={(v) => setRunMode(v === 'grid' ? 'grid' : 'single')}
+              onChange={(v) => {
+                const next = v === 'grid' ? 'grid' : 'single';
+                setRunMode(next);
+                onModeChange?.(next);
+              }}
               options={[
-                { label: '单图四镜头 (Single)', value: 'single' },
-                { label: '四宫格兼容 (Grid)', value: 'grid' },
+                { label: '单图四镜 (Single)', value: 'single' },
+                { label: '4K 四宫格 (Grid)', value: 'grid' },
               ]}
             />
             <Segmented
@@ -603,7 +656,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                 style={{ margin: 0 }}
               >
                 {data.usedOrchestrator || data.used_orchestrator
-                  ? `Skill 图文Prompt编排 ${data.version || 'v3.2'}`
+                  ? `Skill 图文Prompt编排 ${data.version || 'v4.0'}`
                   : '兜底编排规则'}
               </Tag>
               {mmMeta.multimodalUsed && (
@@ -750,7 +803,7 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                       style={{ padding: 0, height: 'auto', fontSize: 11.5 }}
                       onClick={() => setPersonaModalOpen(true)}
                     >
-                      人物三视图提示词
+                      素人骨相档案
                     </Button>
                   </Space>
                 )}
@@ -944,6 +997,55 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                               </Tag>
                             </Space>
                           </Flex>
+                          {(s.gazeMode ||
+                            s.expressionVibe ||
+                            formatPropTagLabel(s.propTag)) && (
+                            <Flex
+                              gap={3}
+                              wrap="wrap"
+                              style={{ marginTop: 4 }}
+                            >
+                              {s.gazeMode && (
+                                <Tag
+                                  color="purple"
+                                  style={{
+                                    margin: 0,
+                                    fontSize: 10,
+                                    lineHeight: '15px',
+                                    paddingInline: 4,
+                                  }}
+                                >
+                                  {formatGazeModeLabel(s.gazeMode)}
+                                </Tag>
+                              )}
+                              {s.expressionVibe && (
+                                <Tag
+                                  color="magenta"
+                                  style={{
+                                    margin: 0,
+                                    fontSize: 10,
+                                    lineHeight: '15px',
+                                    paddingInline: 4,
+                                  }}
+                                >
+                                  {formatExpressionVibeLabel(s.expressionVibe)}
+                                </Tag>
+                              )}
+                              {formatPropTagLabel(s.propTag) && (
+                                <Tag
+                                  color="gold"
+                                  style={{
+                                    margin: 0,
+                                    fontSize: 10,
+                                    lineHeight: '15px',
+                                    paddingInline: 4,
+                                  }}
+                                >
+                                  {formatPropTagLabel(s.propTag)}
+                                </Tag>
+                              )}
+                            </Flex>
+                          )}
                           {s.headAndGaze && (
                             <Text
                               type="secondary"
@@ -1065,6 +1167,27 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
                     ? `镜头 ${activeShotTab} 生图 Prompt 原文`
                     : '四宫格兼容生图 Prompt 原文'}
                 </Text>
+                {selectedShot?.poseFamily && runMode === 'single' && (
+                  <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                    动作族：{formatPoseFamilyLabel(selectedShot.poseFamily)}
+                  </Tag>
+                )}
+                {selectedShot?.gazeMode && runMode === 'single' && (
+                  <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                    视线模式：{formatGazeModeLabel(selectedShot.gazeMode)}
+                  </Tag>
+                )}
+                {selectedShot?.expressionVibe && runMode === 'single' && (
+                  <Tag color="magenta" style={{ margin: 0, fontSize: 11 }}>
+                    神态：{formatExpressionVibeLabel(selectedShot.expressionVibe)}
+                  </Tag>
+                )}
+                {formatPropTagLabel(selectedShot?.propTag) &&
+                  runMode === 'single' && (
+                    <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                      道具：{formatPropTagLabel(selectedShot?.propTag)}
+                    </Tag>
+                  )}
                 {selectedShot?.headAndGaze && runMode === 'single' && (
                   <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
                     视线：{selectedShot.headAndGaze}
@@ -1149,6 +1272,11 @@ export const JdPromptPreviewModal: React.FC<JdPromptPreviewModalProps> = ({
         title={personaTitle}
         genderLabel={personaGender}
         ageLabel={personaAge}
+        hair={personaHair}
+        faceBone={personaFaceBone}
+        skinTexture={personaSkinTexture}
+        vibeKeywords={personaVibeKeywords as string | string[] | undefined}
+        promptOnly={personaPromptOnly}
         multiviewPromptCn={personaMultiviewPromptCn}
         multiviewPromptFile={personaMultiviewPromptFile}
         distilledAppearanceCn={personaDistilledAppearance}

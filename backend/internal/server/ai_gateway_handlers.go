@@ -57,6 +57,7 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	go s.runDailyReportWorker(ctx)
 	s.MaybeAutoStartJdCollectJob(ctx)
 	s.StartJdImagePrewarmer(ctx)
+	s.StartJdStorageMaintenanceLoop(ctx)
 }
 
 func (s *Server) actorNameForLog(r *http.Request) string {

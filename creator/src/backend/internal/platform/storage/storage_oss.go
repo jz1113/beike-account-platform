@@ -83,6 +83,22 @@ func (store defaultObjectStore) deleteOSS(ctx context.Context, config ObjectConf
 	return err
 }
 
+func (store defaultObjectStore) getOSS(ctx context.Context, config ObjectConfig, key string) ([]byte, error) {
+	client, err := store.newOSSClient(config)
+	if err != nil {
+		return nil, err
+	}
+	out, err := client.GetObject(ctx, &oss.GetObjectRequest{
+		Bucket: oss.Ptr(config.BucketName),
+		Key:    oss.Ptr(strings.TrimPrefix(key, "/")),
+	})
+	if err != nil {
+		return nil, explainOSSServiceError(err)
+	}
+	defer out.Body.Close()
+	return readLimitedObjectBody(out.Body)
+}
+
 // ReferenceObjectURL grants the model temporary read access to private OSS/TOS objects.
 func ReferenceObjectURL(ctx context.Context, config ObjectConfig, key string) (string, error) {
 	if config.Provider == "tos" {

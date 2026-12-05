@@ -420,15 +420,20 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
     expect(hookRuntime.getHookSlotCount()).toBe(hookCountBefore);
     expect(hookRuntime.getLastPreviewQueryEnabled()).toBe(true);
     const activeText = collectText(activeTree);
-    expect(activeText).toContain('人物三视图');
-    expect(activeText).toContain('纯净场景空镜（一组 4 张）');
-    expect(activeText).toContain('分镜构图线稿（4 张）');
+    expect(activeText).toContain('② 出镜素人骨相与神态档案');
+    expect(activeText).toContain('素人骨相档案');
+    expect(activeText).not.toContain('人物三视图');
+    expect(activeText).not.toContain('人物骨相与提示词');
+    expect(activeText).toContain('③ 苹果相机取景与四镜参考配方');
     expect(activeText).toContain('户外日间柔光空镜');
+    expect(activeText).not.toContain('③ 场景空镜');
+    expect(activeText).not.toContain('④ 人物动作');
+    expect(activeText).not.toContain('⑤ 最终相机构图规划');
     expect(activeText).not.toContain('槽位 #');
     expect(activeText).not.toContain('多模态看图重整合');
     expect(activeText).not.toContain('锁脸出镜');
 
-    // 第 3 轮：切换到器物模式，人物三视图收敛为单行紧凑条且 Hooks 数量保持一致
+    // 第 3 轮：切换到器物模式，人物多视图收敛为单行紧凑条且 Hooks 数量保持一致
     hookRuntime.setQueryData({
       status: 'OK',
       productMode: 'object',
@@ -462,9 +467,10 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
 
     expect(hookRuntime.getHookSlotCount()).toBe(hookCountBefore);
     const objectText = collectText(objectTree);
-    expect(objectText).toContain('人物三视图');
+    expect(objectText).toContain('② 出镜素人骨相与神态档案');
     expect(objectText).toContain('器物模式 · 免人物出镜');
-    expect(objectText).not.toContain('人物三视图提示词');
+    expect(objectText).not.toContain('素人骨相档案');
+    expect(objectText).not.toContain('人物骨相与提示词');
     expect(objectText).toContain('露营木桌自然光');
 
     // 第 4 轮：包含摄影师取景预览图与焦段倍数的配方，Hooks 数量仍保持一致且渲染切换器与倍数标签
@@ -473,8 +479,22 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
       productMode: 'wearable',
       body_zone: 'upper_body',
       selected_assets: {
+        persona_card: {
+          title: '24岁东亚男性素人',
+          gender: 'male',
+          age_group: 'young_adult',
+          prompt_only: true,
+          face_bone: '清晰下颌线，鼻梁自然立体',
+          skin_texture: '原生暖黄肤质保留毛孔',
+          hair: '自然微碎短发',
+          vibe_keywords: ['松弛户外', '干净阳光'],
+          distilled_appearance_cn: '24岁东亚男性素人，骨相干净清爽',
+          expression_management: '嘴角微扬松弛浅笑，不盯镜头',
+          micro_action_rules: '抬手轻拉衣领拉链',
+        },
         env_sheet: {
           title: '老小区林荫坡道',
+          space_type: 'outdoor_street',
           fileUrl: '/api/jd/graphic/visual-assets/files/env_sheet/e1.png',
         },
       },
@@ -486,6 +506,10 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
           zoom_factor: '1x',
           focal_equiv: '26mm f/2.8',
           composition_rule: '左三分坐姿 + 右侧留白',
+          pose_family: 'walk_stride',
+          gaze_mode: 'candid_away',
+          expression_vibe: 'breezy_calm',
+          prop_tag: 'backpack_strap',
           pose_url: '/api/jd/graphic/visual-assets/files/pose_single/p1.png',
           recomposed_pose_url:
             '/api/jd/graphic/visual-assets/files/composed_preview/sku_1_slot_1/shot_01_pose.png',
@@ -508,10 +532,14 @@ describe('JdSkuVisualRecipeCard 与 JdGraphicSplitView 防死循环回归', () =
     expect(hookRuntime.getHookSlotCount()).toBe(hookCountBefore);
     const photoText = collectText(photoTree);
     const photoTreeJson = JSON.stringify(photoTree);
-    expect(photoTreeJson).toContain('取景预览');
-    expect(photoTreeJson).toContain('重排线稿');
+    expect(photoTreeJson).toContain('相机取景');
+    expect(photoTreeJson).toContain('动作线稿');
+    expect(photoTreeJson).toContain('场景空镜');
     expect(photoTreeJson).toContain('shot_01_viewfinder.png');
     expect(photoText).toContain('1x');
+    expect(photoText).toContain('26mm f/2.8');
     expect(photoText).toContain('左三分坐姿 + 右侧留白');
+    expect(photoText).toContain('24岁东亚男性素人');
+    expect(photoText).toContain('素人骨相档案');
   });
 });

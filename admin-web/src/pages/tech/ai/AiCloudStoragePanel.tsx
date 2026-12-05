@@ -99,6 +99,7 @@ interface StorageFormValues {
   apiPrefix: string;
   materialsPrefix: string;
   jdPrefix: string;
+  jdAssetsPrefix: string;
   zone: string;
 }
 
@@ -121,7 +122,8 @@ function readInitialStorageValues(): StorageFormValues {
       secretAccessKey: '',
       apiPrefix: 'seedance/',
       materialsPrefix: 'canvas-materials/',
-      jdPrefix: 'jd-graphic/',
+      jdPrefix: '产出图文内容/',
+      jdAssetsPrefix: '资产库/',
       zone: 'z2',
     };
   }
@@ -150,7 +152,8 @@ function readInitialStorageValues(): StorageFormValues {
     secretAccessKey: read('storage_secret_access_key'),
     apiPrefix: read('storage_api_prefix', 'seedance/'),
     materialsPrefix: read('storage_materials_prefix', 'canvas-materials/'),
-    jdPrefix: read('storage_jd_prefix', 'jd-graphic/'),
+    jdPrefix: read('storage_jd_prefix', '产出图文内容/'),
+    jdAssetsPrefix: read('storage_jd_assets_prefix', '资产库/'),
     zone: read('storage_zone', 'z2'),
   };
 }
@@ -164,6 +167,7 @@ export const AiCloudStoragePanel: React.FC = () => {
   const [loadingServer, setLoadingServer] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
+  const [slimSyncing, setSlimSyncing] = useState(false);
   const [serverView, setServerView] = useState<TechStorageConfigView | null>(
     null,
   );
@@ -184,7 +188,11 @@ export const AiCloudStoragePanel: React.FC = () => {
         'storage_materials_prefix',
         (values.materialsPrefix || 'canvas-materials/').trim(),
       ],
-      ['storage_jd_prefix', (values.jdPrefix || 'jd-graphic/').trim()],
+      ['storage_jd_prefix', (values.jdPrefix || '产出图文内容/').trim()],
+      [
+        'storage_jd_assets_prefix',
+        (values.jdAssetsPrefix || '资产库/').trim(),
+      ],
       ['storage_zone', (values.zone || 'z2').trim()],
       ['storage_enabled', String(Boolean(values.enabled))],
     ];
@@ -226,7 +234,8 @@ export const AiCloudStoragePanel: React.FC = () => {
             secretAccessKey: '',
             apiPrefix: view.apiPrefix || 'seedance/',
             materialsPrefix: view.materialsPrefix || 'canvas-materials/',
-            jdPrefix: view.jdPrefix || 'jd-graphic/',
+            jdPrefix: view.jdPrefix || '产出图文内容/',
+            jdAssetsPrefix: view.jdAssetsPrefix || '资产库/',
             zone: view.zone || 'z2',
           });
         }
@@ -264,7 +273,8 @@ export const AiCloudStoragePanel: React.FC = () => {
       secretAccessKey: (values.secretAccessKey || '').trim() || undefined,
       apiPrefix: (values.apiPrefix || 'seedance/').trim(),
       materialsPrefix: (values.materialsPrefix || 'canvas-materials/').trim(),
-      jdPrefix: (values.jdPrefix || 'jd-graphic/').trim(),
+      jdPrefix: (values.jdPrefix || '产出图文内容/').trim(),
+      jdAssetsPrefix: (values.jdAssetsPrefix || '资产库/').trim(),
       zone: (values.zone || 'z2').trim(),
     };
   };
@@ -305,6 +315,35 @@ export const AiCloudStoragePanel: React.FC = () => {
       message.error(err instanceof Error ? err.message : '存储连通探测失败');
     } finally {
       setTesting(false);
+    }
+  };
+
+  const handleSlimAndSync = async () => {
+    setSlimSyncing(true);
+    try {
+      const res = await platformApi.slimAndSyncStorage({
+        syncCloud: true,
+        enforceQuota: true,
+      });
+      const summary = [
+        `多视图压缩 ${res.multiviewConverted} 张`,
+        `空镜/人设压缩 ${res.visualAssetsConverted} 张`,
+        res.cloudConfigured
+          ? `同步资产 ${res.cloudSyncedAssets + res.cloudSyncedMultiviews} 项，图文成片上云 ${res.cloudSyncedPosts ?? 0} 篇`
+          : '云端未开启（仅本地瘦身）',
+        `释放 ${res.freedMB.toFixed(1)} MB`,
+      ].join('，');
+      if (res.errors && res.errors.length > 0) {
+        message.warning(`${summary}（${res.errors.length} 项存在告警）`);
+      } else {
+        message.success(`存量瘦身与云端同步完成：${summary}`);
+      }
+    } catch (err) {
+      message.error(
+        err instanceof Error ? err.message : '存量瘦身与同步上云失败',
+      );
+    } finally {
+      setSlimSyncing(false);
     }
   };
 
@@ -434,7 +473,7 @@ export const AiCloudStoragePanel: React.FC = () => {
                 label="存储桶名称（Bucket）"
                 name="bucketName"
               >
-                <Input placeholder="例如 beike-aigc-media" autoComplete="off" />
+                <Input placeholder="例如 jdtw" autoComplete="off" />
               </Form.Item>
               <Form.Item
                 className={styles.field}
@@ -567,10 +606,17 @@ export const AiCloudStoragePanel: React.FC = () => {
               </Form.Item>
               <Form.Item
                 className={styles.field}
-                label="京东图文创作前缀"
+                label="京东产出内容前缀"
                 name="jdPrefix"
               >
-                <Input placeholder="jd-graphic/" autoComplete="off" />
+                <Input placeholder="产出图文内容/" autoComplete="off" />
+              </Form.Item>
+              <Form.Item
+                className={styles.field}
+                label="京东资产库前缀"
+                name="jdAssetsPrefix"
+              >
+                <Input placeholder="资产库/" autoComplete="off" />
               </Form.Item>
             </div>
           </section>
@@ -582,6 +628,14 @@ export const AiCloudStoragePanel: React.FC = () => {
             默认环境变量；请确保对应存储桶已开启公共读或配置可访问域名。
           </span>
           <div className={styles.actions}>
+            <Button
+              htmlType="button"
+              icon={<DatabaseOutlined />}
+              loading={slimSyncing}
+              onClick={handleSlimAndSync}
+            >
+              瘦身并同步存量资产上云
+            </Button>
             <Button
               htmlType="button"
               icon={<CloudUploadOutlined />}

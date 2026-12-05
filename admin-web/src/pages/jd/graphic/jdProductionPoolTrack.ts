@@ -14,6 +14,30 @@ export interface JdProductionCountFields {
   rejectedCount: number;
 }
 
+export interface JdProductionFacetFields extends JdProductionCountFields {
+  catL1?: string;
+  catL2?: string;
+  catL3?: string;
+}
+
+export interface JdProductionFacetFilter {
+  catL1: string;
+  catL2: string;
+  catL3: string;
+  maxCount: number;
+}
+
+export interface JdProductionFilterMeta {
+  l1List: string[];
+  l1Counts: Record<string, number>;
+  l2List: string[];
+  l2Counts: Record<string, number>;
+  l3List: string[];
+  l3Counts: Record<string, number>;
+  maxList: number[];
+  maxCounts: Record<string, number>;
+}
+
 export interface JdProductionTrackCounts {
   all: number;
   unproduced: number;
@@ -101,6 +125,123 @@ export function filterJdProductionItemsByTrack<
 >(items: T[], track: ProductionTrackKey): T[] {
   if (track === 'all') return items;
   return items.filter((r) => matchesJdProductionTrack(r, track));
+}
+
+/**
+ * 获取 SKU 生效的三级类目（缺省时回退二级类目）。
+ */
+export function getEffectiveCatL3(
+  r: Pick<JdProductionFacetFields, 'catL2' | 'catL3'>,
+): string {
+  return r.catL3 || r.catL2 || '';
+}
+
+/**
+ * 获取 SKU 生效的可制条数档位（限制在 1~5 之间）。
+ */
+export function getEffectiveMaxCount(
+  r: Pick<JdProductionFacetFields, 'maxCount'>,
+): number {
+  return Math.min(5, Math.max(1, r.maxCount || 1));
+}
+
+/**
+ * 按一级/二级/三级类目与可制数过滤制作池商品列表。
+ */
+export function filterJdProductionItemsByFacets<
+  T extends JdProductionFacetFields,
+>(items: T[], filter: JdProductionFacetFilter): T[] {
+  return items.filter((r) => {
+    if (filter.catL1 !== 'ALL' && r.catL1 !== filter.catL1) {
+      return false;
+    }
+    if (filter.catL2 !== 'ALL' && r.catL2 !== filter.catL2) {
+      return false;
+    }
+    if (filter.catL3 !== 'ALL' && getEffectiveCatL3(r) !== filter.catL3) {
+      return false;
+    }
+    if (filter.maxCount > 0 && getEffectiveMaxCount(r) !== filter.maxCount) {
+      return false;
+    }
+    return true;
+  });
+}
+
+function sortCategoryKeysByCount(m: Record<string, number>): string[] {
+  return Object.keys(m).sort((a, b) => m[b] - m[a] || a.localeCompare(b, 'zh'));
+}
+
+/**
+ * 基于当前制作池状态胶囊与上级类目，动态聚合有数据的筛选项（有啥筛啥）。
+ */
+export function buildJdProductionFilterMeta<T extends JdProductionFacetFields>(
+  allReadyItems: T[],
+  track: ProductionTrackKey,
+  filter: JdProductionFacetFilter,
+): JdProductionFilterMeta {
+  const trackItems = filterJdProductionItemsByTrack(allReadyItems, track);
+  const l1Counts: Record<string, number> = {};
+  const l2Counts: Record<string, number> = {};
+  const l3Counts: Record<string, number> = {};
+  const maxCounts: Record<string, number> = {};
+
+  for (const r of trackItems) {
+    if (r.catL1) {
+      l1Counts[r.catL1] = (l1Counts[r.catL1] || 0) + 1;
+    }
+    const matchL1 = filter.catL1 === 'ALL' || r.catL1 === filter.catL1;
+    if (matchL1 && r.catL2) {
+      l2Counts[r.catL2] = (l2Counts[r.catL2] || 0) + 1;
+    }
+    const matchL2 = filter.catL2 === 'ALL' || r.catL2 === filter.catL2;
+    const effL3 = getEffectiveCatL3(r);
+    if (matchL1 && matchL2 && effL3) {
+      l3Counts[effL3] = (l3Counts[effL3] || 0) + 1;
+    }
+    const matchL3 = filter.catL3 === 'ALL' || effL3 === filter.catL3;
+    if (matchL1 && matchL2 && matchL3) {
+      const mk = String(getEffectiveMaxCount(r));
+      maxCounts[mk] = (maxCounts[mk] || 0) + 1;
+    }
+  }
+
+  const l1List = sortCategoryKeysByCount(l1Counts);
+  if (filter.catL1 !== 'ALL' && l1Counts[filter.catL1] === undefined) {
+    l1Counts[filter.catL1] = 0;
+    l1List.push(filter.catL1);
+  }
+
+  const l2List = sortCategoryKeysByCount(l2Counts);
+  if (filter.catL2 !== 'ALL' && l2Counts[filter.catL2] === undefined) {
+    l2Counts[filter.catL2] = 0;
+    l2List.push(filter.catL2);
+  }
+
+  const l3List = sortCategoryKeysByCount(l3Counts);
+  if (filter.catL3 !== 'ALL' && l3Counts[filter.catL3] === undefined) {
+    l3Counts[filter.catL3] = 0;
+    l3List.push(filter.catL3);
+  }
+
+  const maxList = [1, 2, 3, 4, 5].filter(
+    (n) => (maxCounts[String(n)] || 0) > 0,
+  );
+  if (filter.maxCount > 0 && !maxList.includes(filter.maxCount)) {
+    maxCounts[String(filter.maxCount)] = 0;
+    maxList.push(filter.maxCount);
+  }
+
+  return {
+    l1List,
+    l1Counts,
+    l2List,
+    l2Counts,
+    l3List,
+    l3Counts,
+    maxList,
+    maxCounts,
+  };
 }
 
 /**

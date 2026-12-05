@@ -1,15 +1,18 @@
-import { LeftOutlined, RightOutlined } from '@ant-design/icons';
+import { LeftOutlined, RightOutlined, StarOutlined } from '@ant-design/icons';
 import {
   keepPreviousData,
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
 import { history } from '@umijs/max';
-import { App, Button, Flex, Space, Spin, Typography } from 'antd';
+import { App, Button, Flex, Space, Spin, Tag, Typography } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type { JdContentItem } from '@/services/manage/types';
-import { JdGraphicRejectModal } from './JdGraphicRejectModal';
+import {
+  JdGraphicRejectModal,
+  type JdGraphicRejectConfirmPayload,
+} from './JdGraphicRejectModal';
 import { JdGraphicSplitView } from './JdGraphicSplitView';
 import { preloadJdImageUrl, preloadJdSkuImages } from './JdSafeImage';
 
@@ -29,6 +32,11 @@ export const JdGraphicAuditStudio: React.FC = () => {
   const { data: pendingList = [], isLoading: pendingLoading } = useQuery({
     queryKey: ['jd-items', 'graphic', { auditStatus: 'pending' }],
     queryFn: () => jdApi.listJdItems('graphic', { auditStatus: 'pending' }),
+  });
+
+  const { data: auditStats } = useQuery({
+    queryKey: ['jd-graphic-audit-stats'],
+    queryFn: () => jdApi.getJdAuditStats(),
   });
 
   useEffect(() => {
@@ -81,12 +89,14 @@ export const JdGraphicAuditStudio: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['jd-items', 'graphic'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-stats'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-graphic-visual-assets'] }),
       queryClient.invalidateQueries({ queryKey: ['bizDashboard'] }),
       queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats'] }),
     ]);
   };
 
-  const handleApprove = async () => {
+  const handleApprove = async (grade: 'normal' | 'excellent' = 'normal') => {
     if (!current || submitting) return;
     setSubmitting(true);
     try {
@@ -94,10 +104,12 @@ export const JdGraphicAuditStudio: React.FC = () => {
         'graphic',
         current.id,
         'approved',
-        '审核通过',
-        'normal',
+        grade === 'excellent' ? '优质通过' : '审核通过',
+        grade,
       );
-      message.success('已审核通过');
+      message.success(
+        grade === 'excellent' ? '已标为优质通过' : '已审核通过',
+      );
       await refreshAll();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '审核通过失败');
@@ -106,7 +118,9 @@ export const JdGraphicAuditStudio: React.FC = () => {
     }
   };
 
-  const handleConfirmReject = async (reason: string) => {
+  const handleConfirmReject = async (
+    payload: JdGraphicRejectConfirmPayload,
+  ) => {
     if (!current || submitting) return;
     setSubmitting(true);
     try {
@@ -114,11 +128,40 @@ export const JdGraphicAuditStudio: React.FC = () => {
         'graphic',
         current.id,
         'rejected',
-        reason,
+        payload.reason,
         'rejected',
+        {
+          reasons: payload.reasons,
+          customNote: payload.customNote,
+          assetDispositions: payload.assetDispositions,
+        },
       );
-      message.warning('已驳回该条成品');
       setRejectOpen(false);
+      if (payload.regenerateNow) {
+        const targetSkuPoolId = current.skuPoolId || resolvedSku?.id;
+        if (targetSkuPoolId) {
+          try {
+            await jdApi.deleteJdItem('graphic', current.id);
+            await jdApi.generateJdAutoPost(targetSkuPoolId, {
+              slotIndex: current.slotIndex || 1,
+              mode: 'grid',
+              autoBuildMultiview: false,
+              useVisualAssets: true,
+            });
+            message.success('已驳回并重新生成本组图文');
+          } catch (regenErr) {
+            message.warning(
+              `已驳回（黑名单与处置已生效），但重生成失败：${
+                regenErr instanceof Error ? regenErr.message : '未知错误'
+              }`,
+            );
+          }
+        } else {
+          message.warning('已驳回该条成品（未关联商品池ID，请前往制作池重生成）');
+        }
+      } else {
+        message.warning('已驳回并记录资产处置与反馈');
+      }
       await refreshAll();
     } catch (err) {
       message.error(err instanceof Error ? err.message : '驳回失败');
@@ -147,34 +190,65 @@ export const JdGraphicAuditStudio: React.FC = () => {
     );
   }
 
+  const auditStatsPill = (
+    <>
+      {auditStats && auditStats.totalAudited > 0 && (
+        <Tag
+          color="blue"
+          style={{ margin: 0, borderRadius: 999, fontSize: 12 }}
+        >
+          通过率 {auditStats.passRate}% · 优质率 {auditStats.excellentRate}%
+        </Tag>
+      )}
+      {(auditStats?.needsAdjustCount ?? 0) > 0 && (
+        <Tag
+          color="warning"
+          style={{
+            margin: 0,
+            borderRadius: 999,
+            fontSize: 12,
+            cursor: 'pointer',
+          }}
+          onClick={() => history.push('/jd/graphic?tab=assets')}
+        >
+          待调整资产 {auditStats?.needsAdjustCount}
+        </Tag>
+      )}
+    </>
+  );
+
   const headerExtra = current ? (
-    <Space size={4} align="center">
-      {pendingList.length > 1 && (
-        <Button
-          size="small"
-          type="text"
-          icon={<LeftOutlined />}
-          disabled={submitting || cursor <= 0}
-          onClick={() => setCursor((c) => Math.max(0, c - 1))}
-        />
-      )}
-      <Text type="secondary" style={{ fontSize: 12.5 }}>
-        待审 {cursor + 1} / {pendingList.length}
-      </Text>
-      {pendingList.length > 1 && (
-        <Button
-          size="small"
-          type="text"
-          icon={<RightOutlined />}
-          disabled={submitting || cursor >= pendingList.length - 1}
-          onClick={() =>
-            setCursor((c) => Math.min(pendingList.length - 1, c + 1))
-          }
-        />
-      )}
+    <Space size={8} align="center" wrap>
+      {auditStatsPill}
+      <Space size={4} align="center">
+        {pendingList.length > 1 && (
+          <Button
+            size="small"
+            type="text"
+            icon={<LeftOutlined />}
+            disabled={submitting || cursor <= 0}
+            onClick={() => setCursor((c) => Math.max(0, c - 1))}
+          />
+        )}
+        <Text type="secondary" style={{ fontSize: 12.5 }}>
+          待审 {cursor + 1} / {pendingList.length}
+        </Text>
+        {pendingList.length > 1 && (
+          <Button
+            size="small"
+            type="text"
+            icon={<RightOutlined />}
+            disabled={submitting || cursor >= pendingList.length - 1}
+            onClick={() =>
+              setCursor((c) => Math.min(pendingList.length - 1, c + 1))
+            }
+          />
+        )}
+      </Space>
     </Space>
   ) : (
-    <Space size={8} align="center">
+    <Space size={8} align="center" wrap>
+      {auditStatsPill}
       <Text type="secondary" style={{ fontSize: 12.5 }}>
         暂无待审成品
       </Text>
@@ -195,7 +269,7 @@ export const JdGraphicAuditStudio: React.FC = () => {
         color="red"
         variant="solid"
         disabled={!current || submitting}
-        style={{ minWidth: 88, height: 36, borderRadius: 8, fontWeight: 500 }}
+        style={{ minWidth: 84, height: 36, borderRadius: 8, fontWeight: 500 }}
         onClick={() => setRejectOpen(true)}
       >
         驳回
@@ -206,10 +280,28 @@ export const JdGraphicAuditStudio: React.FC = () => {
         variant="solid"
         loading={submitting}
         disabled={!current}
-        style={{ minWidth: 88, height: 36, borderRadius: 8, fontWeight: 500 }}
-        onClick={() => void handleApprove()}
+        style={{ minWidth: 84, height: 36, borderRadius: 8, fontWeight: 500 }}
+        onClick={() => void handleApprove('normal')}
       >
         通过
+      </Button>
+
+      <Button
+        type="primary"
+        icon={<StarOutlined />}
+        loading={submitting}
+        disabled={!current}
+        style={{
+          minWidth: 108,
+          height: 36,
+          borderRadius: 8,
+          fontWeight: 600,
+          background: '#d97706',
+          borderColor: '#d97706',
+        }}
+        onClick={() => void handleApprove('excellent')}
+      >
+        优质通过
       </Button>
     </Space>
   );
@@ -222,6 +314,18 @@ export const JdGraphicAuditStudio: React.FC = () => {
         fallbackItem={current}
         headerExtra={headerExtra}
         footerExtra={footerExtra}
+        onSelectPost={(targetPost) => {
+          const nextCursor = pendingList.findIndex(
+            (item) => item.id === targetPost.id,
+          );
+          if (nextCursor >= 0) {
+            setCursor(nextCursor);
+          } else {
+            message.info(
+              `槽位 #${targetPost.slotIndex || ''} 为已审核历史稿件，可在当前画廊对照或前往制作池查看明细`,
+            );
+          }
+        }}
         onSkuChange={() => {
           void refreshAll();
         }}

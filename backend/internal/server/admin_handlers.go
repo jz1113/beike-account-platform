@@ -157,6 +157,8 @@ type Server struct {
 	jdPrewarmHighCh       chan jdProxyPrewarmReq
 	jdPrewarmLowCh        chan jdProxyPrewarmReq
 	jdPrewarmOnce         sync.Once
+	jdCache               *jdLocalAssetCacheManager
+	jdCacheOnce           sync.Once
 }
 
 func New(st *store.Store, jwtSecret, staticDir string) *Server {

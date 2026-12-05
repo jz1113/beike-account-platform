@@ -31,7 +31,15 @@ type resolvedJdGraphicAiConfig struct {
 }
 
 func (s *Server) resolveJdGraphicAiConfig() resolvedJdGraphicAiConfig {
-	cfg, _ := s.store.GetProjectAiConfig("jd_graphic")
+	return s.resolveJdProjectAiConfig("jd_graphic")
+}
+
+func (s *Server) resolveJdProjectAiConfig(projectKey string) resolvedJdGraphicAiConfig {
+	pk := strings.TrimSpace(projectKey)
+	if pk == "" {
+		pk = "jd_graphic"
+	}
+	cfg, _ := s.store.GetProjectAiConfig(pk)
 	out := resolvedJdGraphicAiConfig{
 		ImageFilterModel: defaultJdImageFilterModel,
 		CopywritingModel: "glm-5.3-flash",
@@ -220,7 +228,11 @@ func (s *Server) resolveJdDraftImages(rawImages []string) []string {
 			skuPoolRoot := filepath.Clean(filepath.Join(s.store.DataDir(), "jd_sku_pool"))
 			full := filepath.Clean(filepath.Join(skuPoolRoot, filepath.FromSlash(rel)))
 			if strings.HasPrefix(full, skuPoolRoot+string(filepath.Separator)) {
-				if data, err := os.ReadFile(full); err == nil && len(data) > 0 && len(data) <= 8<<20 {
+				data, err := os.ReadFile(full)
+				if err != nil && strings.HasSuffix(strings.ToLower(full), ".png") {
+					data, err = os.ReadFile(full[:len(full)-4] + ".jpg")
+				}
+				if err == nil && len(data) > 0 && len(data) <= 8<<20 {
 					mimeType := http.DetectContentType(data)
 					if strings.HasPrefix(mimeType, "image/") {
 						out = append(out, "data:"+mimeType+";base64,"+base64.StdEncoding.EncodeToString(data))

@@ -11,6 +11,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -96,11 +97,15 @@ func (s *Server) ServeLocalDistillGatewayBridge(ctx context.Context, listenAddr,
 				imgRefs = append(imgRefs, readUploadDataURI(raw))
 			}
 		}
+		maxTokens := 6144
+		if mt, pErr := strconv.Atoi(strings.TrimSpace(r.FormValue("max_tokens"))); pErr == nil && mt >= 256 && mt <= 16384 {
+			maxTokens = mt
+		}
 		res, err := aigateway.InvokeMultimodalChat(r.Context(), s.store, aigateway.ChatInvokeRequest{
 			Model:      vlmModel,
 			Prompt:     prompt,
 			Images:     imgRefs,
-			MaxTokens:  1024,
+			MaxTokens:  maxTokens,
 			ScopeType:  "project",
 			ProjectKey: "jd_graphic",
 			DisablePE:  true,
@@ -146,7 +151,7 @@ func (s *Server) ServeLocalDistillGatewayBridge(ctx context.Context, listenAddr,
 					Model:      vlmModel,
 					Prompt:     prompt,
 					Images:     []string{imgURI},
-					MaxTokens:  1024,
+					MaxTokens:  6144,
 					ScopeType:  "project",
 					ProjectKey: "jd_graphic",
 					DisablePE:  true,

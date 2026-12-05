@@ -116,6 +116,11 @@ func (s *Server) handleSaveJdWanbangConfig(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
+	s.listJdSkusByBiz(w, r, "graphic")
+}
+
+func (s *Server) listJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
 	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	if !isSupplier {
 		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
@@ -136,8 +141,10 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 	collectStatusFilter := strings.TrimSpace(q.Get("collectStatus"))
 	progressFilter := strings.TrimSpace(q.Get("progress"))
 	keywordFilter := strings.TrimSpace(q.Get("keyword"))
+	onlyMultiviewReady := strings.TrimSpace(q.Get("onlyMultiviewReady")) == "1" || strings.TrimSpace(q.Get("onlyMultiviewReady")) == "true"
 
-	items, err := s.store.ListJdSkuPoolFiltered(
+	items, err := s.store.ListJdSkuPoolFilteredByBiz(
+		bizType,
 		orgID,
 		assignDate,
 		startDate,
@@ -165,9 +172,18 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 		}
 		items = filtered
 	}
+	if onlyMultiviewReady {
+		filtered := make([]model.JdSkuPoolItem, 0, len(items))
+		for _, it := range items {
+			if IsJdSkuMultiviewReady(it) {
+				filtered = append(filtered, it)
+			}
+		}
+		items = filtered
+	}
 
 	// 无任何筛选条件时复用主查询结果，避免近万条 SKU 下重复全表扫描
-	noExtraFilters := limit == 0 && maxCountFilter == 0 &&
+	noExtraFilters := limit == 0 && maxCountFilter == 0 && !onlyMultiviewReady &&
 		(catL1Filter == "" || catL1Filter == "ALL") &&
 		(catL2Filter == "" || catL2Filter == "ALL") &&
 		(catL3Filter == "" || catL3Filter == "ALL") &&
@@ -183,7 +199,7 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 	if noExtraFilters && !hasDateOrNodeScope {
 		allPool = items
 	} else {
-		allPool, err = s.store.ListJdSkuPoolScoped(orgID, "", "", "", "", "", "", "", "", 0)
+		allPool, err = s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, "", "", "", "", "", "", "", "", "", "", 0)
 		if err != nil {
 			allPool = items
 		}
@@ -194,7 +210,7 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 		if noExtraFilters {
 			scopedForStats = items
 		} else {
-			scopedForStats, err = s.store.ListJdSkuPoolRange(orgID, assignDate, startDate, endDate, nodeKey, "", "", "", "", "", "", 0)
+			scopedForStats, err = s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, assignDate, startDate, endDate, nodeKey, "", "", "", "", "", "", 0)
 			if err != nil {
 				scopedForStats = items
 			}
@@ -206,6 +222,7 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 		manualSalvageCnt   int
 		pendingCollectCnt  int
 		failedCollectCnt   int
+		multiviewReadyCnt  int
 		producedSkus       int
 		partialSkus        int
 		fullSkus           int
@@ -221,10 +238,10 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 	catL3Counts := map[string]int{}
 	maxCountCounts := map[string]int{}
 	clusterMap := map[string]*model.JdSkillClusterOption{}
-	matchL1 := catL1Filter != "" && catL1Filter != "ALL"
-	matchL2 := catL2Filter != "" && catL2Filter != "ALL"
-	matchCluster := skillClusterFilter != "" && skillClusterFilter != "ALL"
 	for _, it := range scopedForStats {
+		if IsJdSkuMultiviewReady(it) {
+			multiviewReadyCnt++
+		}
 		isCollected := it.CollectStatus == "success" || it.CollectStatus == "manual"
 		isSalvage := isCollected && store.IsJdSkuManualSalvage(it)
 		if isCollected {
@@ -268,17 +285,63 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 		approvedPosts += it.ApprovedCount
 		excellentPosts += it.ExcellentCount
 		pendingAuditPosts += it.PendingCount
+	}
+
+	hasNonFacetFilter := (collectStatusFilter != "" && collectStatusFilter != "ALL") ||
+		progressFilter != "" ||
+		keywordFilter != "" ||
+		onlyMultiviewReady
+	noFacetFilter := (catL1Filter == "" || catL1Filter == "ALL") &&
+		(catL2Filter == "" || catL2Filter == "ALL") &&
+		(catL3Filter == "" || catL3Filter == "ALL") &&
+		(skillClusterFilter == "" || skillClusterFilter == "ALL") &&
+		maxCountFilter == 0 && limit == 0
+
+	categoryScope := scopedForStats
+	if hasNonFacetFilter {
+		if noFacetFilter {
+			categoryScope = items
+		} else if cs, csErr := s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, assignDate, startDate, endDate, nodeKey, "", "", "", collectStatusFilter, progressFilter, keywordFilter, 0); csErr == nil {
+			if onlyMultiviewReady {
+				filtered := make([]model.JdSkuPoolItem, 0, len(cs))
+				for _, it := range cs {
+					if IsJdSkuMultiviewReady(it) {
+						filtered = append(filtered, it)
+					}
+				}
+				categoryScope = filtered
+			} else {
+				categoryScope = cs
+			}
+		} else {
+			categoryScope = items
+		}
+	}
+
+	matchL1 := catL1Filter != "" && catL1Filter != "ALL"
+	matchL2 := catL2Filter != "" && catL2Filter != "ALL"
+	matchL3 := catL3Filter != "" && catL3Filter != "ALL"
+	matchCluster := skillClusterFilter != "" && skillClusterFilter != "ALL"
+	for _, it := range categoryScope {
 		if it.CatL1 != "" {
 			catL1Counts[it.CatL1]++
 		}
-		maxCountCounts[strconv.Itoa(it.MaxCount)]++
-		if it.CatL2 != "" && (!matchL1 || it.CatL1 == catL1Filter) {
+		itemMatchL1 := !matchL1 || it.CatL1 == catL1Filter
+		if it.CatL2 != "" && itemMatchL1 {
 			catL2Counts[it.CatL2]++
 		}
-		if it.CatL3 != "" && (!matchL2 || it.CatL2 == catL2Filter) && (!matchL1 || it.CatL1 == catL1Filter) && (!matchCluster || it.SkillCluster == skillClusterFilter) {
-			catL3Counts[it.CatL3]++
-		} else if it.CatL3 == "" && it.CatL2 != "" && (!matchL1 || it.CatL1 == catL1Filter) && (!matchCluster || it.SkillCluster == skillClusterFilter) {
-			catL3Counts[it.CatL2]++
+		itemMatchL2 := !matchL2 || it.CatL2 == catL2Filter
+		itemMatchCluster := !matchCluster || it.SkillCluster == skillClusterFilter
+		effL3 := it.CatL3
+		if effL3 == "" {
+			effL3 = it.CatL2
+		}
+		if effL3 != "" && itemMatchL1 && itemMatchL2 && itemMatchCluster {
+			catL3Counts[effL3]++
+		}
+		itemMatchL3 := !matchL3 || effL3 == catL3Filter
+		if itemMatchL1 && itemMatchL2 && itemMatchL3 && itemMatchCluster {
+			maxCountCounts[strconv.Itoa(it.MaxCount)]++
 		}
 	}
 
@@ -310,7 +373,7 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 	schedCfg, _ := s.store.GetJdScheduleConfig()
 	effectiveAnchor, cycleNodes := store.BuildJdCycleNodes(allPool, schedCfg.AnchorDate)
 	if nodeKey == "" || nodeKey == "ALL" {
-		if abCnt := s.store.CountAbandonedJdSkusScoped(orgID, assignDate, startDate, endDate); abCnt > failedCollectCnt {
+		if abCnt := s.store.CountAbandonedJdSkusScopedByBiz(bizType, orgID, assignDate, startDate, endDate); abCnt > failedCollectCnt {
 			failedCollectCnt = abCnt
 		}
 	}
@@ -325,13 +388,16 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 			"manualSalvageSkus":  manualSalvageCnt,
 			"pendingCollectSkus": pendingCollectCnt,
 			"failedCollectSkus":  failedCollectCnt,
+			"multiviewReadySkus": multiviewReadyCnt,
 			"producedSkus":       producedSkus,
 			"partialSkus":        partialSkus,
 			"fullSkus":           fullSkus,
 			"riskOrRejectedSkus": riskOrRejectedSkus,
 			"totalSlots":         totalSlots,
 			"producedPosts":      producedPosts,
+			"producedVideos":     producedPosts,
 			"approvedPosts":      approvedPosts,
+			"approvedVideos":     approvedPosts,
 			"excellentPosts":     excellentPosts,
 			"pendingAuditPosts":  pendingAuditPosts,
 		},
@@ -356,6 +422,11 @@ func (s *Server) handleListJdSkus(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetJdSkuDetail(w http.ResponseWriter, r *http.Request) {
+	s.getJdSkuDetailByBiz(w, r, "graphic")
+}
+
+func (s *Server) getJdSkuDetailByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
 	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	queryOrgID := orgID
 	if !isSupplier {
@@ -375,14 +446,14 @@ func (s *Server) handleGetJdSkuDetail(w http.ResponseWriter, r *http.Request) {
 	assignDate := strings.TrimSpace(r.URL.Query().Get("assignDate"))
 	nodeKey := strings.TrimSpace(r.URL.Query().Get("nodeKey"))
 
-	res, err := s.store.GetJdSkuPoolWithItems(queryOrgID, parsedID, skuCode, assignDate, nodeKey)
+	res, err := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrgID, parsedID, skuCode, assignDate, nodeKey)
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "查询商品详情失败")
 		return
 	}
 	// 若按 ID 未匹配而原始参数可能为 SKU 编号，尝试按 SKU 编号兜底查询
 	if res == nil && parsedID > 0 && skuCode == "" {
-		res, err = s.store.GetJdSkuPoolWithItems(queryOrgID, 0, rawID, assignDate, nodeKey)
+		res, err = s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrgID, 0, rawID, assignDate, nodeKey)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "查询商品详情失败")
 			return
@@ -401,11 +472,21 @@ func (s *Server) handleGetJdSkuDetail(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleSaveJdSku(w http.ResponseWriter, r *http.Request) {
+	s.saveJdSkuByBiz(w, r, "graphic")
+}
+
+func (s *Server) saveJdSkuByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	var req model.JdSkuPoolItem
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
 	}
+	req.BizType = bizType
 	if rawID := r.PathValue("id"); rawID != "" {
 		parsed, err := strconv.ParseInt(rawID, 10, 64)
 		if err != nil || parsed <= 0 {
@@ -417,7 +498,7 @@ func (s *Server) handleSaveJdSku(w http.ResponseWriter, r *http.Request) {
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	if req.ID > 0 {
 		existing, err := s.store.GetJdSkuPoolItem(req.ID)
-		if err != nil || existing == nil {
+		if err != nil || existing == nil || store.NormalizeJdSkuBizType(existing.BizType) != bizType {
 			writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 			return
 		}
@@ -502,6 +583,15 @@ func (s *Server) handleSaveJdSku(w http.ResponseWriter, r *http.Request) {
 		req.OrgName = orgName
 		req.CreatorID = uid
 		req.CreatorName = actorName
+		if len(req.MainImages) > 0 && (req.CollectStatus == "" || req.CollectStatus == "pending") {
+			req.CollectStatus = "manual"
+			if req.CollectSource == "" {
+				req.CollectSource = "手工建档录入"
+			}
+			if req.CollectedAt == 0 {
+				req.CollectedAt = time.Now().UnixMilli()
+			}
+		}
 	}
 
 	savedID, err := s.store.SaveJdSkuPoolItem(req)
@@ -510,11 +600,20 @@ func (s *Server) handleSaveJdSku(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, _ := s.store.GetJdSkuPoolItem(savedID)
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "保存SKU池记录", req.SkuName, fmt.Sprintf("SKU=%s 可制作=%d", req.SkuID, store.ClampJdMaxCount(req.MaxCount)))
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "保存SKU池记录", req.SkuName, fmt.Sprintf("SKU=%s 可制作=%d", req.SkuID, store.ClampJdMaxCount(req.MaxCount)))
 	writeOK(w, saved)
 }
 
 func (s *Server) handleDeleteJdSku(w http.ResponseWriter, r *http.Request) {
+	s.deleteJdSkuByBiz(w, r, "graphic")
+}
+
+func (s *Server) deleteJdSkuByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
@@ -522,7 +621,7 @@ func (s *Server) handleDeleteJdSku(w http.ResponseWriter, r *http.Request) {
 	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	existing, _ := s.store.GetJdSkuPoolItem(id)
-	if existing == nil {
+	if existing == nil || store.NormalizeJdSkuBizType(existing.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -534,7 +633,7 @@ func (s *Server) handleDeleteJdSku(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "删除 SKU 失败")
 		return
 	}
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "删除SKU池记录", existing.SkuName, "SKU="+existing.SkuID)
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "删除SKU池记录", existing.SkuName, "SKU="+existing.SkuID)
 	writeOK(w, nil)
 }
 
@@ -694,6 +793,15 @@ func parseJdSkuRows(rows [][]string) ([]jdParsedSkuRow, int) {
 }
 
 func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
+	s.importJdSkusByBiz(w, r, "graphic")
+}
+
+func (s *Server) importJdSkusByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	dryRun := r.URL.Query().Get("dryRun") == "1" || r.URL.Query().Get("dryRun") == "true"
 	rawAssignDate := strings.TrimSpace(r.URL.Query().Get("assignDate"))
@@ -903,7 +1011,7 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 	schedCfg, _ := s.store.GetJdScheduleConfig()
 	anchor := schedCfg.AnchorDate
 	if strings.TrimSpace(anchor) == "" {
-		existingAll, _ := s.store.ListJdSkuPoolScoped(orgID, "", "", "", "", "", "", "", "", 0)
+		existingAll, _ := s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, "", "", "", "", "", "", "", "", "", "", 0)
 		for _, ex := range existingAll {
 			if ex.AssignDate != "" && (anchor == "" || ex.AssignDate < anchor) {
 				anchor = ex.AssignDate
@@ -917,7 +1025,7 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 
 	if dryRun {
 		existingMap := make(map[string]bool)
-		if existingList, err := s.store.ListJdSkuPoolScoped(orgID, assignDate, "", "", "", "", "", "", "", 0); err == nil {
+		if existingList, err := s.store.ListJdSkuPoolRangeByBiz(bizType, orgID, assignDate, "", "", "", "", "", "", "", "", "", 0); err == nil {
 			for _, ex := range existingList {
 				existingMap[ex.SkuID] = true
 			}
@@ -969,16 +1077,16 @@ func (s *Server) handleImportJdSkus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	created, updated, err := s.store.UpsertJdSkuPoolBatch(orgID, orgName, uid, actorName, itemsToSave)
+	created, updated, err := s.store.UpsertJdSkuPoolBatchByBiz(bizType, orgID, orgName, uid, actorName, itemsToSave)
 	if err != nil {
 		writeErr(w, http.StatusBadRequest, "导入 SKU 池失败: "+err.Error())
 		return
 	}
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "批量导入每日SKU表", fmt.Sprintf("日期=%s (%s·D%d) 新增 %d · 更新 %d", assignDate, coord.NodeLabel, coord.DayInNode, created, updated), sourceSheet)
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "批量导入每日SKU表", fmt.Sprintf("日期=%s (%s·D%d) 新增 %d · 更新 %d", assignDate, coord.NodeLabel, coord.DayInNode, created, updated), sourceSheet)
 
-	// 导入表格后自动触发后台采集（已配置万邦凭据时生效；若正在采集中则登记待补采）
+	// 导入图文表格后自动触发后台采集（已配置万邦凭据时生效；若正在采集中则登记待补采）
 	autoCollectStarted := false
-	if created+updated > 0 {
+	if bizType == "graphic" && created+updated > 0 {
 		if wbKey, wbSecret, _ := s.resolveJdWanbangCredentials(r); wbKey != "" && wbSecret != "" {
 			_, colCode, _ := s.StartJdCollectJobInternal(jdCollectJobStartReq{
 				Concurrency: defaultJdCollectConcurrency,
@@ -1254,6 +1362,15 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 }
 
 func (s *Server) handleCollectJdSku(w http.ResponseWriter, r *http.Request) {
+	s.collectJdSkuByBiz(w, r, "graphic")
+}
+
+func (s *Server) collectJdSkuByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "无效的 SKU ID")
@@ -1266,7 +1383,7 @@ func (s *Server) handleCollectJdSku(w http.ResponseWriter, r *http.Request) {
 
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	item, err := s.store.GetJdSkuPoolItem(id)
-	if err != nil || item == nil {
+	if err != nil || item == nil || store.NormalizeJdSkuBizType(item.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -1283,11 +1400,20 @@ func (s *Server) handleCollectJdSku(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, status, cErr.Error())
 		return
 	}
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "商品采集", updated.SkuName, "SKU="+updated.SkuID+" · "+updated.CollectSource)
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "商品采集", updated.SkuName, "SKU="+updated.SkuID+" · "+updated.CollectSource)
 	writeOK(w, updated)
 }
 
 func (s *Server) handleCollectJdSkusBatch(w http.ResponseWriter, r *http.Request) {
+	s.collectJdSkusBatchByBiz(w, r, "graphic")
+}
+
+func (s *Server) collectJdSkusBatchByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	var req struct {
 		IDs          []int64 `json:"ids"`
 		ForceRefresh bool    `json:"forceRefresh"`
@@ -1310,7 +1436,7 @@ func (s *Server) handleCollectJdSkusBatch(w http.ResponseWriter, r *http.Request
 	failures := make([]batchFail, 0)
 	for idx, id := range req.IDs {
 		item, err := s.store.GetJdSkuPoolItem(id)
-		if err != nil || item == nil {
+		if err != nil || item == nil || store.NormalizeJdSkuBizType(item.BizType) != bizType {
 			continue
 		}
 		if isSupplier && item.OrgID != orgID {
@@ -1334,7 +1460,7 @@ func (s *Server) handleCollectJdSkusBatch(w http.ResponseWriter, r *http.Request
 		}
 		succeeded++
 	}
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "批量商品采集", fmt.Sprintf("成功 %d / 总计 %d", succeeded, len(req.IDs)), "")
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "批量商品采集", fmt.Sprintf("成功 %d / 总计 %d", succeeded, len(req.IDs)), "")
 	writeOK(w, map[string]any{
 		"succeeded": succeeded,
 		"failed":    len(failures),
@@ -1992,6 +2118,11 @@ func (s *Server) handleJdProxyImage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleExportJdSkusXlsx(w http.ResponseWriter, r *http.Request) {
+	s.exportJdSkusXlsxByBiz(w, r, "graphic")
+}
+
+func (s *Server) exportJdSkusXlsxByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
 	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	if !isSupplier {
 		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
@@ -2004,7 +2135,8 @@ func (s *Server) handleExportJdSkusXlsx(w http.ResponseWriter, r *http.Request) 
 	startDate := strings.TrimSpace(q.Get("startDate"))
 	endDate := strings.TrimSpace(q.Get("endDate"))
 	nodeKey := strings.TrimSpace(q.Get("nodeKey"))
-	items, err := s.store.ListJdSkuPoolFiltered(
+	items, err := s.store.ListJdSkuPoolFilteredByBiz(
+		bizType,
 		orgID,
 		assignDate,
 		startDate,
@@ -2027,6 +2159,11 @@ func (s *Server) handleExportJdSkusXlsx(w http.ResponseWriter, r *http.Request) 
 	f := excelize.NewFile()
 	defer f.Close()
 	sheet := "京东图文SKU采集池"
+	filePrefix := "jd-graphic"
+	if bizType == "video" {
+		sheet = "京东视频SKU采集池"
+		filePrefix = "jd-video"
+	}
 	f.SetSheetName("Sheet1", sheet)
 	headers := []string{
 		"所属日期", "所属三天节点",
@@ -2078,11 +2215,11 @@ func (s *Server) handleExportJdSkusXlsx(w http.ResponseWriter, r *http.Request) 
 		writeErr(w, http.StatusInternalServerError, "导出 SKU Excel 失败")
 		return
 	}
-	fname := "jd-graphic-sku-pool.xlsx"
+	fname := filePrefix + "-sku-pool.xlsx"
 	if assignDate != "" && assignDate != "ALL" {
-		fname = fmt.Sprintf("jd-graphic-sku-%s.xlsx", assignDate)
+		fname = fmt.Sprintf("%s-sku-%s.xlsx", filePrefix, assignDate)
 	} else if nodeKey != "" && nodeKey != "ALL" {
-		fname = fmt.Sprintf("jd-graphic-node-%s.xlsx", nodeKey)
+		fname = fmt.Sprintf("%s-node-%s.xlsx", filePrefix, nodeKey)
 	}
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
@@ -2169,6 +2306,15 @@ func (s *Server) handleTestJdWanbangConfig(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Server) handleManualCollectJdSku(w http.ResponseWriter, r *http.Request) {
+	s.manualCollectJdSkuByBiz(w, r, "graphic")
+}
+
+func (s *Server) manualCollectJdSkuByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
@@ -2176,7 +2322,7 @@ func (s *Server) handleManualCollectJdSku(w http.ResponseWriter, r *http.Request
 	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	existing, err := s.store.GetJdSkuPoolItem(id)
-	if err != nil || existing == nil {
+	if err != nil || existing == nil || store.NormalizeJdSkuBizType(existing.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -2290,12 +2436,21 @@ func (s *Server) handleManualCollectJdSku(w http.ResponseWriter, r *http.Request
 	if isSupplier {
 		queryOrg = orgID
 	}
-	detail, _ := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "人工采编商品锚点", title, fmt.Sprintf("SKU=%s · 参数=%d · 主图=%d", existing.SkuID, len(mergedProps), len(mainImgs)))
+	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "人工采编商品锚点", title, fmt.Sprintf("SKU=%s · 参数=%d · 主图=%d", existing.SkuID, len(mergedProps), len(mainImgs)))
 	writeOK(w, detail)
 }
 
 func (s *Server) handleUploadJdSkuRefImages(w http.ResponseWriter, r *http.Request) {
+	s.uploadJdSkuRefImagesByBiz(w, r, "graphic")
+}
+
+func (s *Server) uploadJdSkuRefImagesByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeErr(w, http.StatusBadRequest, "无效的 SKU 记录 ID")
@@ -2303,7 +2458,7 @@ func (s *Server) handleUploadJdSkuRefImages(w http.ResponseWriter, r *http.Reque
 	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
 	existing, err := s.store.GetJdSkuPoolItem(id)
-	if err != nil || existing == nil {
+	if err != nil || existing == nil || store.NormalizeJdSkuBizType(existing.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -2344,7 +2499,7 @@ func (s *Server) handleUploadJdSkuRefImages(w http.ResponseWriter, r *http.Reque
 		}
 		imgURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/%s", id, mf.StoredName)
 		if rawBytes, rErr := os.ReadFile(filepath.Join(skuDir, mf.StoredName)); rErr == nil {
-			uploadedURL, upErr := s.uploadJdAssetToObjectStore(r.Context(), fmt.Sprintf("sku-refs/%d", id), mf.StoredName, mf.MimeType, rawBytes, imgURL)
+			uploadedURL, upErr := s.uploadJdSkuRefToObjectStore(r.Context(), id, mf.StoredName, mf.MimeType, rawBytes, imgURL)
 			if upErr != nil {
 				writeErr(w, http.StatusBadGateway, upErr.Error())
 				return
@@ -2394,8 +2549,8 @@ func (s *Server) handleUploadJdSkuRefImages(w http.ResponseWriter, r *http.Reque
 	if isSupplier {
 		queryOrg = orgID
 	}
-	detail, _ := s.store.GetJdSkuPoolWithItems(queryOrg, id, "")
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "上传SKU参考图", existing.SkuName, fmt.Sprintf("SKU=%s · 新增 %d 张", existing.SkuID, len(uploadedURLs)))
+	detail, _ := s.store.GetJdSkuPoolWithItemsByBiz(bizType, queryOrg, id, "")
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "上传SKU参考图", existing.SkuName, fmt.Sprintf("SKU=%s · 新增 %d 张", existing.SkuID, len(uploadedURLs)))
 	writeOK(w, map[string]any{
 		"uploaded": uploadedURLs,
 		"detail":   detail,
@@ -2415,7 +2570,11 @@ func (s *Server) handleServeJdSkuRefImage(w http.ResponseWriter, r *http.Request
 	}
 	claims := getClaims(r)
 	_, orgID, _, _, _ := s.actorOrgScope(r)
-	if claims.Role != "admin" && (!claims.HasProject("jd_graphic") || (orgID > 1 && item.OrgID != orgID)) {
+	needProject := "jd_graphic"
+	if store.NormalizeJdSkuBizType(item.BizType) == "video" {
+		needProject = "jd_video"
+	}
+	if claims.Role != "admin" && (!claims.HasProject(needProject) || (orgID > 1 && item.OrgID != orgID)) {
 		writeErr(w, http.StatusForbidden, "无权查看该商品参考图")
 		return
 	}
@@ -2428,9 +2587,25 @@ func (s *Server) handleServeJdSkuRefImage(w http.ResponseWriter, r *http.Request
 	fullPath := filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(id, 10), safeName)
 	st, err := os.Stat(fullPath)
 	if err != nil || st.IsDir() {
+		// 兼容旧 .png 链接访问已瘦身为 .jpg 的多视图文件
+		if strings.HasSuffix(strings.ToLower(fullPath), ".png") {
+			jpgPath := fullPath[:len(fullPath)-4] + ".jpg"
+			if jSt, jErr := os.Stat(jpgPath); jErr == nil && !jSt.IsDir() {
+				s.touchJdLocalAssetCache(jpgPath)
+				w.Header().Set("Cache-Control", "private, max-age=86400")
+				http.ServeFile(w, r, jpgPath)
+				return
+			}
+		}
+		// 若本地多视图已被 LRU 淘汰且库内记录了云端 URL，302 重定向到对象存储/CDN
+		if strings.HasPrefix(safeName, "multiview_") && item.Multiview != nil && isHTTPURL(item.Multiview.URL) {
+			http.Redirect(w, r, item.Multiview.URL, http.StatusFound)
+			return
+		}
 		writeErr(w, http.StatusNotFound, "参考图文件不存在")
 		return
 	}
+	s.touchJdLocalAssetCache(fullPath)
 	w.Header().Set("Cache-Control", "private, max-age=86400")
 	http.ServeFile(w, r, fullPath)
 }

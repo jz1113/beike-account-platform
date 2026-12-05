@@ -652,6 +652,9 @@ func loadH3RefImageBytes(ctx context.Context, dataDir, ref string) ([]byte, stri
 		full := filepath.Clean(filepath.Join(skuRoot, filepath.FromSlash(rel)))
 		if strings.HasPrefix(full, skuRoot+string(filepath.Separator)) {
 			raw, err := os.ReadFile(full)
+			if err != nil && strings.HasSuffix(strings.ToLower(full), ".png") {
+				raw, err = os.ReadFile(full[:len(full)-4] + ".jpg")
+			}
 			if err != nil {
 				return nil, "", fmt.Errorf("读取京东商品池图片失败: %w", err)
 			}

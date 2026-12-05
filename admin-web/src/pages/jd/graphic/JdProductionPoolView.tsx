@@ -67,7 +67,9 @@ import {
 } from './JdSafeImage';
 import { JdVisualAssetLibraryDrawer } from './JdVisualAssetLibraryDrawer';
 import {
+  buildJdProductionFilterMeta,
   computeJdProductionTrackCounts,
+  filterJdProductionItemsByFacets,
   filterJdProductionItemsByTrack,
   type ProductionTrackKey,
   resolveJdProductionBarColor,
@@ -269,20 +271,9 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
       progress: 'collected',
       startDate: dateRange[0] || undefined,
       endDate: dateRange[1] || undefined,
-      catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
-      catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
-      catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
-      maxCount: maxCountFilter > 0 ? maxCountFilter : undefined,
       keyword: appliedKeyword || undefined,
     }),
-    [
-      dateRange,
-      catL1Filter,
-      catL2Filter,
-      catL3Filter,
-      maxCountFilter,
-      appliedKeyword,
-    ],
+    [dateRange, appliedKeyword],
   );
 
   const {
@@ -350,14 +341,29 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
   const allReadyItems = poolData?.items || [];
   const summary = poolData?.summary;
 
+  const facetFilter = useMemo(
+    () => ({
+      catL1: catL1Filter,
+      catL2: catL2Filter,
+      catL3: catL3Filter,
+      maxCount: maxCountFilter,
+    }),
+    [catL1Filter, catL2Filter, catL3Filter, maxCountFilter],
+  );
+
+  const facetMatchedItems = useMemo(
+    () => filterJdProductionItemsByFacets(allReadyItems, facetFilter),
+    [allReadyItems, facetFilter],
+  );
+
   const trackCounts = useMemo(
-    () => computeJdProductionTrackCounts(allReadyItems),
-    [allReadyItems],
+    () => computeJdProductionTrackCounts(facetMatchedItems),
+    [facetMatchedItems],
   );
 
   const filteredItems = useMemo(
-    () => filterJdProductionItemsByTrack(allReadyItems, track),
-    [allReadyItems, track],
+    () => filterJdProductionItemsByTrack(facetMatchedItems, track),
+    [facetMatchedItems, track],
   );
 
   const pagedCardSkus = useMemo(() => {
@@ -385,47 +391,11 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
     return () => cancelIdle(id);
   }, [pagedCardSkus]);
 
-  // 基于当前制作池中已采商品动态聚合筛选选项与数量，排序从高到低
-  const filterMeta = useMemo(() => {
-    const l1Map: Record<string, number> = {};
-    const l2Map: Record<string, number> = {};
-    const l3Map: Record<string, number> = {};
-    const maxMap: Record<string, number> = {};
-
-    for (const r of allReadyItems) {
-      if (r.catL1) {
-        l1Map[r.catL1] = (l1Map[r.catL1] || 0) + 1;
-      }
-      if (r.catL2) {
-        l2Map[r.catL2] = (l2Map[r.catL2] || 0) + 1;
-      }
-      const effL3 = r.catL3 || r.catL2;
-      if (effL3) {
-        l3Map[effL3] = (l3Map[effL3] || 0) + 1;
-      }
-      const mk = String(Math.min(5, Math.max(1, r.maxCount || 1)));
-      maxMap[mk] = (maxMap[mk] || 0) + 1;
-    }
-
-    const sortKeys = (m: Record<string, number>) =>
-      Object.keys(m).sort((a, b) => m[b] - m[a] || a.localeCompare(b, 'zh'));
-
-    return {
-      l1List: sortKeys(l1Map),
-      l1Counts: l1Map,
-      l2List: poolData?.categories?.catL2?.length
-        ? poolData.categories.catL2
-        : sortKeys(l2Map),
-      l2Counts: poolData?.categoryCounts?.catL2 || l2Map,
-      l3List: sortKeys(l3Map),
-      l3Counts: l3Map,
-      maxCounts: maxMap,
-    };
-  }, [
-    allReadyItems,
-    poolData?.categories?.catL2,
-    poolData?.categoryCounts?.catL2,
-  ]);
+  // 基于当前制作池状态胶囊与上级类目动态聚合有数据的筛选选项与数量（有啥筛啥）
+  const filterMeta = useMemo(
+    () => buildJdProductionFilterMeta(allReadyItems, track, facetFilter),
+    [allReadyItems, track, facetFilter],
+  );
 
   const dateRangePresets = useMemo(() => {
     const presets: Array<{
@@ -748,7 +718,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
               }}
               options={[
                 { label: '可制数', value: 0 },
-                ...[1, 2, 3, 4, 5].map((n) => {
+                ...filterMeta.maxList.map((n) => {
                   const cnt = filterMeta.maxCounts[String(n)];
                   return {
                     label:

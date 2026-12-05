@@ -137,14 +137,24 @@ func TestSmartImageFilterSkillMountIsolationAndManifestDownload(t *testing.T) {
 	}
 
 	// 即使同时存在 jd-smart-image-filter，图文策划默认 Skill 仍只能命中 jd-seed-copywriting
-	if _, cErr := st.SaveCenterSkill(model.CenterSkill{
+	copyRecord := model.CenterSkill{
 		SkillCode:     SkillCodeJdSeedCopywriting,
 		Name:          "标题文案生成",
 		ScopeType:     "project",
 		ProjectKeys:   []string{"jd_graphic"},
 		PromptContent: "COPYWRITING_ONLY_MARKER",
 		Enabled:       true,
-	}); cErr != nil {
+	}
+	if allNow, lErr := st.ListCenterSkills(); lErr == nil {
+		for _, item := range allNow {
+			if strings.EqualFold(item.SkillCode, SkillCodeJdSeedCopywriting) {
+				copyRecord = item
+				copyRecord.PromptContent = "COPYWRITING_ONLY_MARKER"
+				break
+			}
+		}
+	}
+	if _, cErr := st.SaveCenterSkill(copyRecord); cErr != nil {
 		t.Fatalf("save copywriting skill failed: %v", cErr)
 	}
 	if copyPrompt := srv.resolveJdGraphicSkillPrompt(0); !strings.Contains(copyPrompt, "COPYWRITING_ONLY_MARKER") || strings.Contains(copyPrompt, "CUSTOM_SMART_FILTER_OVERRIDE") {

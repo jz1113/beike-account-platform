@@ -466,7 +466,7 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 				BaseURL:         "https://generativelanguage.googleapis.com",
 				ProtocolMode:    "gemini",
 				Region:          "global",
-				SupportedModels: []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-nano-banana-2.1", "gemini-omni-1.2-flash"},
+				SupportedModels: []string{"gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k", "gemini-3.1-flash-image-preview", "gemini-omni-1.2-flash"},
 				Priority:        80,
 				Remark:          "Google Gemini 官方直连通道（对话 / Nano Banana / Omni 视频）",
 			},
@@ -518,9 +518,22 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 				BaseURL:         "https://api.minimaxi.com",
 				ProtocolMode:    "minimax_cn",
 				Region:          "cn",
-				SupportedModels: []string{"minimax-h3-image", "minimax-h3-max"},
+				SupportedModels: []string{"minimax-h3-image", "minimax-h3-max", "speech-2.8-hd"},
 				Priority:        80,
-				Remark:          "MiniMax 生图与视频生成官方直连通道",
+				Remark:          "MiniMax 生图、视频与语音合成官方直连通道",
+			},
+		},
+		{
+			hosts:   []string{"openspeech.bytedance.com"},
+			envKeys: []string{"VOLC_TTS_TOKEN", "VOLC_TTS_API_KEY"},
+			site: model.AiProviderSite{
+				Name:            "火山豆包语音 TTS",
+				BaseURL:         "https://openspeech.bytedance.com",
+				ProtocolMode:    "volc_tts",
+				Region:          "cn",
+				SupportedModels: []string{"doubao-seed-tts-2.0"},
+				Priority:        85,
+				Remark:          "字节跳动火山引擎豆包语音合成官方通道（api_key 填写 AppID:AccessToken 或配合 VOLC_TTS_APPID/VOLC_TTS_TOKEN）",
 			},
 		},
 		{
@@ -686,7 +699,8 @@ func CalibrateProviderSites(st *store.Store) error {
 		"wan3.0-video", "wan3.0-video-prime", "doubao-seedance-2.5", "doubao-seedance-2-0-260128",
 		"doubao-seedance-2-0-fast-260128", "doubao-seedance-2.0-mini", "viduq4-preview",
 		"gpt-image-2.6-flare", "gpt-image-2.6-sunburst", "gpt-image-2.5-flare", "gpt-image-2.5-sunburst",
-		"gpt-image-2", "gemini-nano-banana-2.1", "seedream-v5.5", "doubao-seedream-5-0-flash-260915",
+		"gpt-image-2", "gemini-nano-banana-2.1", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k",
+		"gemini-3.1-flash-image-preview", "seedream-v5.5", "doubao-seedream-5-0-flash-260915", "speech-2.8-hd",
 	}
 	soonModels := []string{
 		"gpt-6.2-sol", "gpt-6.1-terra", "gpt-6.1-sol", "gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon",

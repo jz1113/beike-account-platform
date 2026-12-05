@@ -407,8 +407,8 @@ func TestEnsureBuiltinCenterSkillsV2UpgradeAndDoubleUploadsFix(t *testing.T) {
 	}
 
 	upgraded, _ := st.GetCenterSkill(legacyID)
-	if upgraded.Version != "2.1.0" {
-		t.Fatalf("期望升级到 2.1.0，实际=%s", upgraded.Version)
+	if upgraded.Version != "2.2.0" {
+		t.Fatalf("期望升级到 2.2.0，实际=%s", upgraded.Version)
 	}
 	if hasDoubleUploadsPath(upgraded.StorageDir) {
 		t.Fatalf("StorageDir 仍含双层 uploads 污染: %s", upgraded.StorageDir)
@@ -634,14 +634,14 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 	if len(seenPostRefs) == 0 || seenPostRefs[0] == nil || seenPostRefs[1] != nil {
 		t.Fatalf("下游生图应严格只传入唯一 1 张多视图作为 Refs: %#v", seenPostRefs)
 	}
-	firstPanelPath := filepath.Join(st.DataDir(), "jd", fmt.Sprintf("%d", postResp.Data.Content.ID), "01.jpg")
+	firstPanelPath := filepath.Join(st.DataDir(), "jd", fmt.Sprintf("%d", postResp.Data.Content.ID), "1.jpg")
 	panelData, rErr := os.ReadFile(firstPanelPath)
 	if rErr != nil {
-		t.Fatalf("未在预期目录找到 01.jpg: %v", rErr)
+		t.Fatalf("未在预期目录找到 1.jpg: %v", rErr)
 	}
 	pImg, _, _ := image.Decode(bytes.NewReader(panelData))
 	if pImg.Bounds().Dx() != 1440 || pImg.Bounds().Dy() != 1920 {
-		t.Fatalf("01.jpg 分辨率应为 1440x1920，实际=%dx%d", pImg.Bounds().Dx(), pImg.Bounds().Dy())
+		t.Fatalf("1.jpg 分辨率应为 1440x1920，实际=%dx%d", pImg.Bounds().Dx(), pImg.Bounds().Dy())
 	}
 
 	// 验证 recipe_meta.json 落盘及只读鉴权接口 GET /api/jd/graphic/contents/{id}/recipe
@@ -650,7 +650,7 @@ func TestJdAutoGeneratePostPipelineWithMockGateway(t *testing.T) {
 		t.Fatalf("GET /recipe failed: %d %s", recipeRec.Code, recipeRec.Body.String())
 	}
 	recipeBody := recipeRec.Body.String()
-	if (!strings.Contains(recipeBody, `"version":"3.8.0"`) && !strings.Contains(recipeBody, `"version":"3.7.0"`) && !strings.Contains(recipeBody, `"version":"3.6.0"`) && !strings.Contains(recipeBody, `"version":"3.5.0"`) && !strings.Contains(recipeBody, `"version":"3.4.0"`) && !strings.Contains(recipeBody, `"version":"3.3.1"`) && !strings.Contains(recipeBody, `"version":"3.2.1"`) && !strings.Contains(recipeBody, `"version":"3.2.0"`) && !strings.Contains(recipeBody, `"version":"3.1.0"`) && !strings.Contains(recipeBody, `"version":"3.0.0"`)) || !strings.Contains(recipeBody, `"mode":"grid"`) {
+	if (!strings.Contains(recipeBody, `"version":"4.0.0"`) && !strings.Contains(recipeBody, `"version":"3.9.0"`) && !strings.Contains(recipeBody, `"version":"3.8.0"`) && !strings.Contains(recipeBody, `"version":"3.7.0"`) && !strings.Contains(recipeBody, `"version":"3.6.0"`) && !strings.Contains(recipeBody, `"version":"3.5.0"`) && !strings.Contains(recipeBody, `"version":"3.4.0"`) && !strings.Contains(recipeBody, `"version":"3.3.1"`) && !strings.Contains(recipeBody, `"version":"3.2.1"`) && !strings.Contains(recipeBody, `"version":"3.2.0"`) && !strings.Contains(recipeBody, `"version":"3.1.0"`) && !strings.Contains(recipeBody, `"version":"3.0.0"`)) || !strings.Contains(recipeBody, `"mode":"grid"`) {
 		t.Fatalf("unexpected recipe payload: %s", recipeBody)
 	}
 
@@ -1291,5 +1291,334 @@ func TestCompileJdMultiviewPromptFromTemplateAndDriftRefresh(t *testing.T) {
 	reloaded, _ := st.GetCenterSkill(filterSk.ID)
 	if reloaded.PromptContent != "MANUAL_KEEP_ON_DRIFT_REFRESH" {
 		t.Fatalf("同版本磁盘漂移刷新不应覆盖人工 PromptContent，实际=%q", reloaded.PromptContent)
+	}
+}
+
+func TestJdSeedCopySiblingDedupAndSixSkillsEmbed(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	if _, err := EnsureBuiltinCenterSkills(st, "six-skills-test"); err != nil {
+		t.Fatalf("EnsureBuiltinCenterSkills failed: %v", err)
+	}
+	skills, err := st.ListCenterSkills()
+	if err != nil {
+		t.Fatalf("ListCenterSkills failed: %v", err)
+	}
+	wantCodes := map[string]string{
+		SkillCodeJdSmartImageFilter:          "2.2.0",
+		SkillCodeJdProductMultiview:          "2.3.0",
+		SkillCodeJdSeedCopywriting:           "2.6.0",
+		SkillCodeJdGraphicPromptOrchestrator: "4.0.0",
+		SkillCodeJdVideoPromptOrchestrator:   "1.0.0",
+		SkillCodeJdSeedAssetDistiller:        "5.1.0",
+		SkillCodePhotographerComposition:     "2.1.0",
+	}
+	gotCodes := map[string]string{}
+	for _, sk := range skills {
+		if _, ok := wantCodes[sk.SkillCode]; ok {
+			gotCodes[sk.SkillCode] = sk.Version
+		}
+	}
+	if len(gotCodes) != len(wantCodes) {
+		t.Fatalf("期望内置 7 大系统技能均已挂载，实际=%v", gotCodes)
+	}
+	for code, wantVer := range wantCodes {
+		if gotCodes[code] != wantVer {
+			t.Fatalf("技能 %s 版本不一致: want=%s got=%s", code, wantVer, gotCodes[code])
+		}
+	}
+	// 验证文案打法手册 references/category-copy-playbook.md 已自动注入 SystemPrompt
+	copySysPrompt, _, pErr := srv.resolveProjectSkillPrompt("jd_graphic", SkillCodeJdSeedCopywriting, []string{"jd_graphic"}, "")
+	if pErr != nil || !strings.Contains(copySysPrompt, "品类") {
+		t.Fatalf("文案技能未能加载打法库 references: err=%v len=%d", pErr, len(copySysPrompt))
+	}
+
+	// 验证同 SKU 兄弟标题防撞前缀与自动触发次轮重写自愈
+	skuID, sErr := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:   "SKU-DEDUP-555",
+		SkuName: "JEEP三合一冲锋衣男秋冬季户外登山保暖运动夹克 黑色(三合一) L",
+		Brand:   "JEEP",
+		CatL1:   "运动户外",
+		CatL2:   "户外服饰",
+		CatL3:   "冲锋衣裤",
+	})
+	if sErr != nil {
+		t.Fatalf("SaveJdSkuPoolItem failed: %v", sErr)
+	}
+	_, _ = st.SaveJdContent(model.JdContentItem{
+		BizType:   "graphic",
+		SkuPoolID: skuID,
+		SkuID:     "SKU-DEDUP-555",
+		Title:     "JEEP黑色三合一冲锋衣，山风再大也不透",
+		BodyText:  "十二月初冬降温起风时出门试穿，这件三合一黑壳立领挡风效果稳。",
+		SlotIndex: 1,
+	})
+
+	callIdx := 0
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		callIdx++
+		var titleOut string
+		if callIdx == 1 {
+			// 首轮故意输出与槽位 1 前 5 字撞车的标题，验证第 9 层拦截并触发次轮自愈
+			titleOut = "JEEP黑色三合一冲锋衣，冷风出门很稳"
+		} else {
+			titleOut = "红砖街拍风大不透｜黑色三合一很利落"
+		}
+		payload := map[string]any{
+			"title":            titleOut,
+			"alt_titles":       []string{"冬日通勤抗风款，黑壳立领利落", "冷天户外实穿黑壳外套"},
+			"body_text":        "十二月初冬冷风吹在街口时，上身这件深炭黑三合一防风壳干净又利落。\n\n前胸竖向拉链口袋与防风立领压胶工整，步行出门抬臂没有紧绷摩擦感，黑灰配色日常通勤也很百搭省心。\n\n这件是标准男款 L 码版型，日常穿 L 选常规码就合适，里面要叠厚抓绒可以选大一码。",
+			"overlay_headline": "冬日黑壳三合一",
+			"overlay_tags":     []string{"实穿防风", "利落剪裁"},
+		}
+		b, _ := json.Marshal(payload)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"choices": []any{
+				map[string]any{
+					"message": map[string]any{
+						"role":    "assistant",
+						"content": string(b),
+					},
+				},
+			},
+		})
+	}))
+	defer mockGW.Close()
+
+	_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "copy-heal-mock",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"glm-5.3-flash", "gemini-4-argon"},
+		AllowAnyModel:   true,
+		Priority:        1,
+		Enabled:         true,
+	})
+
+	var pBuf bytes.Buffer
+	_ = jpeg.Encode(&pBuf, image.NewRGBA(image.Rect(0, 0, 16, 20)), &jpeg.Options{Quality: 80})
+	panelURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(pBuf.Bytes())
+
+	skuItem, _ := st.GetJdSkuPoolItem(skuID)
+	draft, rep, basePrompt, gErr := srv.generateAndHealJdSeedCopy(
+		context.Background(),
+		*skuItem,
+		model.JdSkuMultiview{Status: "ready", VerifiedViews: []string{"front"}, HasBack: false},
+		"黑色立领三合一防风冲锋衣",
+		"户外红砖建筑街景",
+		[]string{panelURI},
+		2,
+		"glm-5.3-flash",
+		0,
+		"tester",
+	)
+	if gErr != nil {
+		t.Fatalf("generateAndHealJdSeedCopy failed: %v", gErr)
+	}
+	if !strings.Contains(basePrompt, "JEEP黑色三合一冲锋衣，山风再大也不透") || !strings.Contains(basePrompt, "禁用雷同前缀") {
+		t.Fatalf("提示词未注入同品历史标题与禁用前缀: %s", basePrompt)
+	}
+	if callIdx != 2 || rep == nil || rep.RetryCount != 1 {
+		t.Fatalf("期望首轮撞前缀被拦截并自愈重试1次，实际 calls=%d rep=%+v", callIdx, rep)
+	}
+	if strings.HasPrefix(draft.Title, "JEEP黑色") {
+		t.Fatalf("自愈后标题仍未摆脱同品撞前缀: %s", draft.Title)
+	}
+}
+
+func TestJdGridModeAutoPromotes2KModelTo4K(t *testing.T) {
+	srv, handler, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+	const jwtSecret = "test-dual-surface-jwt-secret-key-0123456789"
+
+	// 注册 2K 与 4K 成对模型并配置 jd_graphic 项目默认为 -2k
+	if _, err := st.SaveAiModel(model.AiModelCatalogItem{
+		ModelID:         "gemini-nano-banana-2.1-2k",
+		DisplayName:     "Nano Banana 2.1 2K",
+		Modality:        "image",
+		FixedResolution: "2K",
+		Enabled:         true,
+	}); err != nil {
+		t.Fatalf("save -2k model failed: %v", err)
+	}
+	if _, err := st.SaveAiModel(model.AiModelCatalogItem{
+		ModelID:         "gemini-nano-banana-2.1-4k",
+		DisplayName:     "Nano Banana 2.1 4K",
+		Modality:        "image",
+		FixedResolution: "4K",
+		Enabled:         true,
+	}); err != nil {
+		t.Fatalf("save -4k model failed: %v", err)
+	}
+	if _, err := st.UpdateProjectAiConfigWithMedia(
+		"jd_graphic",
+		true,
+		[]string{"multimodal", "image", "skill_agent"},
+		"四宫格升档测试",
+		&model.ProjectAiMediaConfig{
+			ChatModel:        "glm-5.3-flash",
+			CopywritingModel: "glm-5.3-flash",
+			PromptGenModel:   "gemini-4-argon",
+			ImageModel:       "gemini-nano-banana-2.1-2k",
+			ImageResolution:  "2K",
+			ImageAspectRatio: "3:4",
+			ImageQuality:     "high",
+		},
+		"admin",
+	); err != nil {
+		t.Fatalf("UpdateProjectAiConfigWithMedia failed: %v", err)
+	}
+	srv.EnsureBuiltinCenterSkills()
+
+	var panelBuf bytes.Buffer
+	panelCanvas := image.NewRGBA(image.Rect(0, 0, 90, 120))
+	_ = jpeg.Encode(&panelBuf, panelCanvas, &jpeg.Options{Quality: 90})
+	panelDataURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(panelBuf.Bytes())
+
+	var gridBuf bytes.Buffer
+	gridCanvas := image.NewRGBA(image.Rect(0, 0, 120, 160))
+	for y := 0; y < 160; y++ {
+		for x := 0; x < 120; x++ {
+			if (x >= 58 && x < 62) || (y >= 78 && y < 82) {
+				gridCanvas.SetRGBA(x, y, color.RGBA{255, 255, 255, 255})
+			} else {
+				gridCanvas.SetRGBA(x, y, color.RGBA{45, 95, 160, 255})
+			}
+		}
+	}
+	_ = jpeg.Encode(&gridBuf, gridCanvas, &jpeg.Options{Quality: 92})
+	gridDataURI := "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(gridBuf.Bytes())
+
+	var seenImageModels []string
+	var mu sync.Mutex
+	mockGW := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/v1/chat/completions"):
+			contentJSON := `{"title":"城市街角风衣上身，早晚通勤真挡风","alt_titles":["初冬街头黑壳实穿细节"],"body_text":"十二月初早晚温差大，上身这件纯黑防风外套遮风不沉闷。\n\n高领立领贴合颈部不易灌风，面料挺括有型。\n\n175厘米68公斤选L码里面搭卫衣刚刚好。","overlay_headline":"通勤防风黑壳","overlay_tags":["防风利落"]}`
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"choices": []any{map[string]any{"message": map[string]any{"content": contentJSON}}},
+			})
+		case strings.Contains(r.URL.Path, "/v1/images/"):
+			var reqModel, promptStr string
+			ct := r.Header.Get("Content-Type")
+			if strings.HasPrefix(ct, "multipart/form-data") {
+				_ = r.ParseMultipartForm(16 << 20)
+				reqModel = r.FormValue("model")
+				promptStr = r.FormValue("prompt")
+			} else {
+				var body map[string]any
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				reqModel, _ = body["model"].(string)
+				promptStr, _ = body["prompt"].(string)
+			}
+			mu.Lock()
+			seenImageModels = append(seenImageModels, reqModel)
+			mu.Unlock()
+			outURI := panelDataURI
+			if strings.Contains(promptStr, "2x2") || strings.Contains(promptStr, "2×2") || strings.Contains(promptStr, "四宫格") {
+				outURI = gridDataURI
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"data": []any{map[string]any{"b64_json": strings.TrimPrefix(outURI, "data:image/jpeg;base64,")}},
+			})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer mockGW.Close()
+
+	_, _ = st.SaveAiProviderSite(model.AiProviderSite{
+		Name:            "grid-promote-mock",
+		BaseURL:         mockGW.URL,
+		APIKey:          "sk-test-promote",
+		ProtocolMode:    "openai_relay",
+		SupportedModels: []string{"glm-5.3-flash", "gemini-4-argon", "gemini-nano-banana-2.1-2k", "gemini-nano-banana-2.1-4k"},
+		AllowAnyModel:   false,
+		Priority:        1,
+		Enabled:         true,
+	})
+
+	user, _ := st.CreateUser(model.User{
+		Username:        "grid_lead",
+		Nickname:        "四宫格测试号",
+		Role:            "biz_lead",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	tok := mustSignToken(t, jwtSecret, user)
+
+	skuID, _ := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		SkuID:         "100888777",
+		SkuName:       "男士户外防风立领夹克",
+		CatL1:         "运动户外",
+		CatL2:         "户外服饰",
+		CatL3:         "冲锋衣裤",
+		MaxCount:      5,
+		AssignDate:    "2026-12-04",
+		CollectStatus: "manual",
+		ImageFilter:   &model.JdSkuImageFilter{Status: "manual_verified"},
+	})
+	mvDir := filepath.Join(st.DataDir(), "jd_sku_pool", fmt.Sprintf("%d", skuID))
+	_ = os.MkdirAll(mvDir, 0o755)
+	_ = os.WriteFile(filepath.Join(mvDir, "mv_1.jpg"), panelBuf.Bytes(), 0o644)
+	mvURL := fmt.Sprintf("/api/jd/graphic/sku-files/%d/mv_1.jpg", skuID)
+	if err := st.UpdateJdSkuMultiview(skuID, &model.JdSkuMultiview{
+		Status:        "ready",
+		URL:           mvURL,
+		VerifiedViews: []string{"front"},
+		HasBack:       false,
+	}); err != nil {
+		t.Fatalf("UpdateJdSkuMultiview failed: %v", err)
+	}
+
+	// 1. mode=single 保持项目默认的 -2k 模型
+	singleRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuID), tok, map[string]any{
+		"slotIndex":       1,
+		"mode":            "single",
+		"useVisualAssets": false,
+	})
+	if singleRec.Code != http.StatusOK {
+		t.Fatalf("mode=single 请求失败: code=%d body=%s", singleRec.Code, singleRec.Body.String())
+	}
+	var singleResp struct {
+		Data struct {
+			Content model.JdContentItem `json:"content"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(singleRec.Body.Bytes(), &singleResp)
+	singleRecipeRec := doJSONRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/jd/graphic/contents/%d/recipe", singleResp.Data.Content.ID), tok, nil)
+	if singleRecipeRec.Code != http.StatusOK || !strings.Contains(singleRecipeRec.Body.String(), `"image_model":"gemini-nano-banana-2.1-2k"`) {
+		t.Fatalf("mode=single 应保持 gemini-nano-banana-2.1-2k，实际 code=%d body=%s", singleRecipeRec.Code, singleRecipeRec.Body.String())
+	}
+
+	// 2. mode=grid 自动将 -2k 升档为同系列 -4k
+	gridRec := doJSONRequest(t, handler, http.MethodPost, fmt.Sprintf("/api/jd/graphic/skus/%d/generate-post", skuID), tok, map[string]any{
+		"slotIndex":       2,
+		"mode":            "grid",
+		"useVisualAssets": false,
+	})
+	if gridRec.Code != http.StatusOK {
+		t.Fatalf("mode=grid 请求失败: code=%d body=%s", gridRec.Code, gridRec.Body.String())
+	}
+	var gridResp struct {
+		Data struct {
+			Content model.JdContentItem `json:"content"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(gridRec.Body.Bytes(), &gridResp)
+	gridRecipeRec := doJSONRequest(t, handler, http.MethodGet, fmt.Sprintf("/api/jd/graphic/contents/%d/recipe", gridResp.Data.Content.ID), tok, nil)
+	if gridRecipeRec.Code != http.StatusOK || !strings.Contains(gridRecipeRec.Body.String(), `"image_model":"gemini-nano-banana-2.1-4k"`) || !strings.Contains(gridRecipeRec.Body.String(), `"grid_master_url":"/api/jd/files/`) {
+		t.Fatalf("mode=grid 应自动升档为 gemini-nano-banana-2.1-4k 并落盘 grid_master_url: code=%d body=%s", gridRecipeRec.Code, gridRecipeRec.Body.String())
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seenImageModels) < 5 || seenImageModels[len(seenImageModels)-1] != "gemini-nano-banana-2.1-4k" {
+		t.Fatalf("预期末尾网格请求网关收到 gemini-nano-banana-2.1-4k，实际=%v", seenImageModels)
 	}
 }

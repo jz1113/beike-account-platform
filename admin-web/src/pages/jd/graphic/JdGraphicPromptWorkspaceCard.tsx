@@ -2,6 +2,7 @@ import {
   CodeOutlined,
   CopyOutlined,
   ExperimentOutlined,
+  FileTextOutlined,
   ReloadOutlined,
   RobotOutlined,
   ThunderboltOutlined,
@@ -12,6 +13,7 @@ import {
   App,
   Button,
   Flex,
+  Image,
   Segmented,
   Skeleton,
   Space,
@@ -20,16 +22,21 @@ import {
   theme,
 } from 'antd';
 import React, { useMemo, useState } from 'react';
-import { jdApi } from '@/services/manage/jd';
+import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type {
   JdContentRecipeResponse,
   JdPreviewPromptResponse,
 } from '@/services/manage/types';
+import { JdPersonaMultiviewModal } from './JdPersonaMultiviewModal';
 import {
   extractMultimodalMeta,
   extractNormalizedShotsPlan,
   formatAgeGroupLabel,
+  formatExpressionVibeLabel,
+  formatGazeModeLabel,
   formatGenderLabel,
+  formatPoseFamilyLabel,
+  formatPropTagLabel,
   getBodyZoneMeta,
   readStringField,
 } from './jdVisualRecipeHelpers';
@@ -40,6 +47,7 @@ export interface JdGraphicPromptWorkspaceCardProps {
   skuId?: number;
   contentId?: number;
   slotIndex: number;
+  postMode?: 'single' | 'grid';
   envMode?: 'multi_angle' | 'single';
   orchestrateTriggered?: boolean;
   onTriggerOrchestrate?: () => void;
@@ -133,6 +141,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   skuId = 0,
   contentId,
   slotIndex,
+  postMode = 'single',
   envMode = 'multi_angle',
   orchestrateTriggered = true,
   onTriggerOrchestrate,
@@ -141,6 +150,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
   const { token } = theme.useToken();
   const { message } = App.useApp();
   const [activeTab, setActiveTab] = useState<string>('shot_1');
+  const [personaModalOpen, setPersonaModalOpen] = useState<boolean>(false);
 
   const recipeQuery = useQuery<JdContentRecipeResponse | null>({
     queryKey: ['jd-graphic-content-recipe', contentId],
@@ -168,7 +178,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
       skuId,
       slotIndex,
       true,
-      'single',
+      postMode,
       envMode,
       undefined,
     ],
@@ -176,7 +186,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
       jdApi.previewJdSkuPrompt(skuId, {
         slotIndex,
         useVisualAssets: true,
-        mode: 'single',
+        mode: postMode,
         envMode,
       }),
     enabled: shouldLoadPreview,
@@ -222,12 +232,18 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     'fileUrl',
     'file_url',
   );
+  const effectivePersonaAnchorUrl = (
+    data?.persona_anchor_url ||
+    data?.personaAnchorUrl ||
+    personaUrl ||
+    ''
+  ).trim();
   const personaTitle =
     readStringField(
       personaCard as Record<string, unknown> | null,
       'title',
       'id',
-    ) || '人设模特';
+    ) || '虚拟素人';
   const personaGender = formatGenderLabel(
     readStringField(personaCard as Record<string, unknown> | null, 'gender'),
   );
@@ -240,6 +256,52 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
       data?.target_age_group ||
       data?.targetAgeGroup,
     readStringField(personaCard as Record<string, unknown> | null, 'age'),
+  );
+  const personaHair = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'hair',
+  );
+  const personaFaceBone = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'face_bone',
+    'faceBone',
+  );
+  const personaSkinTexture = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'skin_texture',
+    'skinTexture',
+  );
+  const personaVibeKeywords =
+    (personaCard as Record<string, unknown> | null)?.vibe_keywords ??
+    (personaCard as Record<string, unknown> | null)?.vibeKeywords;
+  const personaPromptOnly = Boolean(
+    (personaCard as Record<string, unknown> | null)?.prompt_only ??
+      (personaCard as Record<string, unknown> | null)?.promptOnly ??
+      !personaUrl,
+  );
+  const personaExprRule = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'expression_management',
+    'expression',
+  );
+  const personaMicroAction = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'micro_action_rules',
+  );
+  const personaMultiviewPromptCn = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'multiview_prompt_cn',
+    'multiviewPromptCn',
+  );
+  const personaMultiviewPromptFile = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'multiview_prompt_file',
+    'multiviewPromptFile',
+  );
+  const personaDistilledAppearance = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'distilled_appearance_cn',
+    'distilledAppearanceCn',
   );
   const envUrl = (envSheet?.fileUrl || envSheet?.file_url || '').trim();
   const envTitle =
@@ -289,8 +351,19 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     data?.prompt ||
     ''
   ).trim();
-  const runMode = (data?.mode || 'single').toLowerCase();
-  const hasSingleShots = shotsPlan.length > 0;
+  const runMode = (data?.mode || postMode || 'single').toLowerCase();
+  const hasSingleShots =
+    runMode !== 'grid' && shotsPlan.some((s) => Boolean(s.prompt));
+  const gridMasterUrl = (
+    data?.grid_master_url ||
+    data?.gridMasterUrl ||
+    ''
+  ).trim();
+  const gridMasterSize = (
+    data?.grid_master_size ||
+    data?.gridMasterSize ||
+    ''
+  ).trim();
 
   const effectiveTab =
     !hasSingleShots && activeTab.startsWith('shot_') ? 'grid' : activeTab;
@@ -329,10 +402,24 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
       }
       return list;
     }
-    if (!isObjectMode && activeShot?.includePersonaRef && personaUrl) {
+    const refSrc = (activeShot?.personaRefSource || '').trim();
+    const isStageAOrigin = refSrc === 'stage_a_live_origin';
+    const anchorMatch = refSrc.match(/^shot_(\d+)_live_anchor$/);
+    const anchorShotNo = anchorMatch?.[1]
+      ? Number(anchorMatch[1])
+      : data?.stage_a_anchor_shot || data?.stageAAnchorShot || 0;
+    if (
+      !isObjectMode &&
+      activeShot?.includePersonaRef &&
+      !isStageAOrigin &&
+      effectivePersonaAnchorUrl
+    ) {
       list.push({
         tag: `@图${nextIdx}`,
-        label: `人设实图 (${[personaGender, personaAge].filter(Boolean).join('·') || personaTitle})`,
+        label:
+          anchorShotNo > 0
+            ? `第${anchorShotNo}镜高清头肩锁脸 (${[personaGender, personaAge].filter(Boolean).join('·') || personaTitle})`
+            : `素人头肩锁脸 (${[personaGender, personaAge].filter(Boolean).join('·') || personaTitle})`,
         color: 'cyan',
       });
       nextIdx += 1;
@@ -366,7 +453,9 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     envUrl,
     envTitle,
     activeShot,
-    personaUrl,
+    effectivePersonaAnchorUrl,
+    data?.stage_a_anchor_shot,
+    data?.stageAAnchorShot,
     personaGender,
     personaAge,
     personaTitle,
@@ -449,7 +538,7 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
         { label: '文案提示词', value: 'copy' },
       ]
     : [
-        { label: '四宫格生图', value: 'grid' },
+        { label: '4K 四宫格提示词', value: 'grid' },
         { label: '文案提示词', value: 'copy' },
       ];
 
@@ -481,12 +570,20 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
             </Text>
           </Space>
           {data ? (
-            <Tag
-              color={isSavedRecipe ? 'success' : 'processing'}
-              style={{ margin: 0, fontSize: 11 }}
-            >
-              {isSavedRecipe ? '落盘配方' : '实时预演'}
-            </Tag>
+            <>
+              <Tag
+                color={isSavedRecipe ? 'success' : 'processing'}
+                style={{ margin: 0, fontSize: 11 }}
+              >
+                {isSavedRecipe ? '落盘配方' : '实时预演'}
+              </Tag>
+              <Tag
+                color={runMode === 'grid' ? 'purple' : 'cyan'}
+                style={{ margin: 0, fontSize: 11 }}
+              >
+                {runMode === 'grid' ? '4K 四宫格净切' : '4镜单图直出'}
+              </Tag>
+            </>
           ) : isAwaitingOrchestrate ? (
             <Tag color="default" style={{ margin: 0, fontSize: 11 }}>
               待执行编排
@@ -512,6 +609,36 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
         </Space>
 
         <Space size={4} wrap>
+          {gridMasterUrl && (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '2px 8px',
+                borderRadius: 6,
+                border: `1px solid ${token.colorBorderSecondary}`,
+                background: token.colorFillQuaternary,
+              }}
+            >
+              <Image
+                src={buildJdImageUrl(gridMasterUrl, { thumb: true })}
+                alt="4K 四宫格母版"
+                width={20}
+                height={26}
+                preview={{ src: buildJdImageUrl(gridMasterUrl) }}
+                style={{
+                  objectFit: 'cover',
+                  borderRadius: 3,
+                  cursor: 'pointer',
+                  display: 'block',
+                }}
+              />
+              <Text style={{ fontSize: 11, color: token.colorTextSecondary }}>
+                4K 母版 ({gridMasterSize || '2×2'})
+              </Text>
+            </div>
+          )}
           {!isSavedRecipe && Boolean(previewQuery.data) && (
             <Button
               size="small"
@@ -545,6 +672,17 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
                 </Button>
               )}
             </>
+          )}
+          {!isObjectMode && personaCard && (
+            <Button
+              size="small"
+              type="link"
+              icon={<FileTextOutlined />}
+              onClick={() => setPersonaModalOpen(true)}
+              style={{ paddingInline: 4 }}
+            >
+              素人骨相档案
+            </Button>
           )}
           {onOpenPromptPreview && skuId > 0 && (
             <Button
@@ -686,6 +824,26 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
                   构图：{activeShot.compositionRule}
                 </Tag>
               )}
+              {activeShot?.poseFamily && (
+                <Tag color="geekblue" style={{ margin: 0, fontSize: 11 }}>
+                  动作族：{formatPoseFamilyLabel(activeShot.poseFamily)}
+                </Tag>
+              )}
+              {activeShot?.gazeMode && (
+                <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
+                  视线模式：{formatGazeModeLabel(activeShot.gazeMode)}
+                </Tag>
+              )}
+              {activeShot?.expressionVibe && (
+                <Tag color="magenta" style={{ margin: 0, fontSize: 11 }}>
+                  神态：{formatExpressionVibeLabel(activeShot.expressionVibe)}
+                </Tag>
+              )}
+              {formatPropTagLabel(activeShot?.propTag) && (
+                <Tag color="gold" style={{ margin: 0, fontSize: 11 }}>
+                  道具：{formatPropTagLabel(activeShot?.propTag)}
+                </Tag>
+              )}
               {activeShot?.headAndGaze && (
                 <Tag color="purple" style={{ margin: 0, fontSize: 11 }}>
                   视线：{activeShot.headAndGaze}
@@ -740,6 +898,23 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
           </div>
         </Flex>
       )}
+      <JdPersonaMultiviewModal
+        open={personaModalOpen}
+        title={personaTitle}
+        genderLabel={personaGender}
+        ageLabel={personaAge}
+        hair={personaHair}
+        faceBone={personaFaceBone}
+        skinTexture={personaSkinTexture}
+        vibeKeywords={personaVibeKeywords as string | string[] | undefined}
+        promptOnly={personaPromptOnly}
+        multiviewPromptCn={personaMultiviewPromptCn}
+        multiviewPromptFile={personaMultiviewPromptFile}
+        distilledAppearanceCn={personaDistilledAppearance}
+        expressionManagement={personaExprRule}
+        microActionRules={personaMicroAction}
+        onClose={() => setPersonaModalOpen(false)}
+      />
     </div>
   );
 };

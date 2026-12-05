@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -65,6 +66,9 @@ func main() {
 	}
 	srv := server.New(st, jwtSecret, resolvedStaticDir)
 	srv.EnsureBuiltinCenterSkills()
+	if _, snapErr := st.RefreshJdVisualAssetsSnapshot(); snapErr != nil {
+		log.Printf("启动刷新京东视觉资产索引快照失败: %v", snapErr)
+	}
 
 	if dir := strings.TrimSpace(*syncJdAssetsDir); dir != "" {
 		cleanDir := filepath.Clean(dir)
@@ -83,9 +87,12 @@ func main() {
 		srv.InstallAiTaskBillingObserver()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
-		sem := make(chan struct{}, 4)
+		sem := make(chan struct{}, 8)
+		skuSem := make(chan struct{}, 3)
 		parts := strings.Split(rawIDs, ",")
+		targetIDs := make([]int64, 0, len(parts))
 		summaries := make([]map[string]any, 0, len(parts))
+		var mu sync.Mutex
 		hasFailure := false
 		for _, p := range parts {
 			p = strings.TrimSpace(p)
@@ -98,49 +105,68 @@ func main() {
 				hasFailure = true
 				continue
 			}
-			sku, gErr := st.GetJdSkuPoolItem(id)
-			if gErr != nil || sku == nil {
-				log.Printf("读取 SKU 失败 id=%d err=%v", id, gErr)
-				hasFailure = true
-				continue
-			}
-			res, code, genErr := srv.GenerateOneJdSkuPost(
-				ctx,
-				*sku,
-				server.JdAutoGeneratePostReq{
-					SlotIndex: 1,
-					Mode:      "single",
-					ImageSem:  sem,
-				},
-				1,
-				sku.OrgID,
-				sku.OrgName,
-				"系统实测",
-				"127.0.0.1",
-				false,
-			)
-			itemSummary := map[string]any{
-				"skuId": id,
-				"code":  code,
-			}
-			if genErr != nil {
-				itemSummary["error"] = genErr.Error()
-				hasFailure = true
-			} else if res != nil {
-				if contentObj, ok := res["content"].(*model.JdContentItem); ok && contentObj != nil {
-					itemSummary["contentId"] = contentObj.ID
-					itemSummary["title"] = contentObj.Title
-				} else if recipeMap, ok := res["recipe"].(map[string]any); ok {
-					itemSummary["contentId"] = recipeMap["contentId"]
-				}
-				itemSummary["assetRouteMode"] = res["assetRouteMode"]
-				itemSummary["imageModel"] = res["imageModel"]
-				itemSummary["copywritingModel"] = res["copywritingModel"]
-				itemSummary["skipped"] = res["skipped"]
-			}
-			summaries = append(summaries, itemSummary)
-			log.Printf("SKU %d 生成结果: %+v", id, itemSummary)
+			targetIDs = append(targetIDs, id)
 		}
+		var wg sync.WaitGroup
+		for _, skuID := range targetIDs {
+			wg.Add(1)
+			go func(id int64) {
+				defer wg.Done()
+				skuSem <- struct{}{}
+				defer func() { <-skuSem }()
+
+				sku, gErr := st.GetJdSkuPoolItem(id)
+				if gErr != nil || sku == nil {
+					log.Printf("读取 SKU 失败 id=%d err=%v", id, gErr)
+					mu.Lock()
+					hasFailure = true
+					summaries = append(summaries, map[string]any{"skuId": id, "error": "SKU不存在"})
+					mu.Unlock()
+					return
+				}
+				res, code, genErr := srv.GenerateOneJdSkuPost(
+					ctx,
+					*sku,
+					server.JdAutoGeneratePostReq{
+						SlotIndex: 1,
+						Mode:      "single",
+						ImageSem:  sem,
+					},
+					1,
+					sku.OrgID,
+					sku.OrgName,
+					"系统实测",
+					"127.0.0.1",
+					false,
+				)
+				itemSummary := map[string]any{
+					"skuId": id,
+					"code":  code,
+				}
+				if genErr != nil {
+					itemSummary["error"] = genErr.Error()
+					mu.Lock()
+					hasFailure = true
+					mu.Unlock()
+				} else if res != nil {
+					if contentObj, ok := res["content"].(*model.JdContentItem); ok && contentObj != nil {
+						itemSummary["contentId"] = contentObj.ID
+						itemSummary["title"] = contentObj.Title
+					} else if recipeMap, ok := res["recipe"].(map[string]any); ok {
+						itemSummary["contentId"] = recipeMap["contentId"]
+					}
+					itemSummary["assetRouteMode"] = res["assetRouteMode"]
+					itemSummary["imageModel"] = res["imageModel"]
+					itemSummary["copywritingModel"] = res["copywritingModel"]
+					itemSummary["skipped"] = res["skipped"]
+				}
+				mu.Lock()
+				summaries = append(summaries, itemSummary)
+				mu.Unlock()
+				log.Printf("SKU %d 生成结果: %+v", id, itemSummary)
+			}(skuID)
+		}
+		wg.Wait()
 		if b, mErr := json.MarshalIndent(summaries, "", "  "); mErr == nil {
 			log.Printf("批量实测摘要:\n%s", string(b))
 		}

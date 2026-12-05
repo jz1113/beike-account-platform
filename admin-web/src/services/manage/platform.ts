@@ -28,6 +28,7 @@ export interface TechStorageConfigPayload {
   apiPrefix?: string;
   materialsPrefix?: string;
   jdPrefix?: string;
+  jdAssetsPrefix?: string;
   zone?: string;
 }
 
@@ -45,6 +46,7 @@ export interface TechStorageConfigView {
   apiPrefix: string;
   materialsPrefix: string;
   jdPrefix: string;
+  jdAssetsPrefix: string;
   zone: string;
   configured: boolean;
   source: 'server_config' | 'env' | 'none';
@@ -59,6 +61,24 @@ export interface TechStorageProbeResult {
   endpoint: string;
   testUrl: string;
   message: string;
+}
+
+export interface TechStorageSlimSyncResult {
+  dryRun: boolean;
+  multiviewConverted: number;
+  visualAssetsConverted: number;
+  envStatsBackfilled: number;
+  redundantDirsRemoved: number;
+  backupsArchivedAndClean: number;
+  cloudSyncedAssets: number;
+  cloudSyncedMultiviews: number;
+  cloudSyncedPosts?: number;
+  lruBytesFreed: number;
+  freedBytes: number;
+  freedMB: number;
+  cloudConfigured: boolean;
+  cloudProvider?: string;
+  errors?: string[];
 }
 
 export const platformApi = {
@@ -204,6 +224,24 @@ export const platformApi = {
         method: 'POST',
         data: payload,
       }),
+    ),
+  slimAndSyncStorage: (payload?: {
+    dryRun?: boolean;
+    cleanBackups?: boolean;
+    syncCloud?: boolean;
+    enforceQuota?: boolean;
+  }) =>
+    unwrap(
+      request<ApiRes<TechStorageSlimSyncResult>>(
+        '/api/tech/storage/slim-and-sync',
+        {
+          method: 'POST',
+          data: payload ?? {
+            syncCloud: true,
+            enforceQuota: true,
+          },
+        },
+      ),
     ),
 
   getCloudGpuOverview: (params?: {

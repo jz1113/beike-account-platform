@@ -7,6 +7,8 @@ import {
 } from './transport';
 import type {
   JdAiStatusInfo,
+  JdAuditAssetDisposition,
+  JdAuditQualityStats,
   JdAutoPostResponse,
   JdBizType,
   JdCollectJobStatus,
@@ -14,6 +16,7 @@ import type {
   JdContentRecipeResponse,
   JdFilteredImageEntry,
   JdFilterJobStatus,
+  JdItemRecipeAssetsResponse,
   JdMediaFile,
   JdMultiviewJobStatus,
   JdMultiviewPlan,
@@ -26,10 +29,17 @@ import type {
   JdSkuPoolItem,
   JdSkuPoolListResponse,
   JdSummary,
+  JdVideoBatchJobStatus,
+  JdVideoJobItem,
+  JdVideoRecipeMeta,
+  JdVideoRemuxReq,
+  JdVideoSkuListResponse,
+  JdVideoVoicePoolResponse,
   JdVisualAssetDeleteResponse,
   JdVisualAssetImportResponse,
   JdVisualAssetListResponse,
   JdVisualAssetPurgeResponse,
+  JdVisualAssetTagPatch,
   JdVisualAssetToggleResponse,
   JdVisualSceneGroupDeleteResponse,
   JdVisualSceneGroupToggleResponse,
@@ -55,6 +65,44 @@ export interface BuildJdImageUrlOptions {
   thumb?: boolean;
 }
 
+const DIRECT_CLOUD_STORAGE_SUFFIXES = [
+  '.volces.com',
+  '.volccdn.com',
+  '.aliyuncs.com',
+  '.qiniucdn.com',
+  '.clouddn.com',
+  '.qiniup.com',
+];
+
+function isDirectCloudStorageUrl(parsed: URL): boolean {
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return false;
+  if (
+    DIRECT_CLOUD_STORAGE_SUFFIXES.some(
+      (suffix) => host === suffix.slice(1) || host.endsWith(suffix),
+    )
+  ) {
+    return true;
+  }
+  try {
+    const customDomain = (
+      localStorage.getItem('storage_public_domain') || ''
+    ).trim();
+    if (customDomain) {
+      const normalizedCustom = customDomain.includes('://')
+        ? customDomain
+        : `https://${customDomain}`;
+      const customHost = new URL(normalizedCustom).hostname.toLowerCase();
+      if (customHost && host === customHost) {
+        return true;
+      }
+    }
+  } catch {
+    // 忽略本地配置解析异常
+  }
+  return false;
+}
+
 export function buildJdImageUrl(
   rawUrl?: string,
   options?: BuildJdImageUrlOptions,
@@ -69,18 +117,24 @@ export function buildJdImageUrl(
     url.startsWith('https://')
   ) {
     const normalized = url.startsWith('//') ? `https:${url}` : url;
-    if (typeof window !== 'undefined') {
-      try {
-        const parsed = new URL(normalized, window.location.href);
-        if (
-          parsed.origin === window.location.origin &&
-          parsed.pathname.startsWith('/api/')
-        ) {
-          return normalized;
-        }
-      } catch {
-        // 忽略 URL 解析异常，继续走代理拼装
+    try {
+      const baseOrigin =
+        typeof window !== 'undefined'
+          ? window.location.href
+          : 'http://localhost/';
+      const parsed = new URL(normalized, baseOrigin);
+      if (
+        typeof window !== 'undefined' &&
+        parsed.origin === window.location.origin &&
+        parsed.pathname.startsWith('/api/')
+      ) {
+        return normalized;
       }
+      if (isDirectCloudStorageUrl(parsed)) {
+        return normalized;
+      }
+    } catch {
+      // 忽略 URL 解析异常，继续走代理拼装
     }
     const thumbSuffix = options?.thumb ? '&thumb=1' : '';
     return buildAuthedDownloadUrl(
@@ -181,11 +235,27 @@ export const jdApi = {
     status: 'approved' | 'rejected' | 'pending',
     note?: string,
     qualityGrade?: JdQualityGrade,
+    extra?: {
+      reasons?: string[];
+      customNote?: string;
+      assetDispositions?: JdAuditAssetDisposition[];
+    },
   ) =>
     unwrap(
       request<ApiRes<JdContentItem>>(`/api/jd/${bizType}/items/${id}/audit`, {
         method: 'PATCH',
-        data: { status, note: note || '', qualityGrade: qualityGrade || '' },
+        data: {
+          status,
+          note: note || '',
+          qualityGrade: qualityGrade || '',
+          ...(extra?.reasons?.length ? { reasons: extra.reasons } : {}),
+          ...(extra?.customNote !== undefined
+            ? { customNote: extra.customNote }
+            : {}),
+          ...(extra?.assetDispositions?.length
+            ? { assetDispositions: extra.assetDispositions }
+            : {}),
+        },
       }),
     ),
   batchAuditJdItems: (
@@ -218,12 +288,39 @@ export const jdApi = {
     id: number,
     mediaFiles: JdMediaFile[],
     coverUrl?: string,
+    extra?: {
+      deletedPanelIndex?: number;
+      poseUid?: string;
+      poseDisposition?: string;
+      adjustNote?: string;
+    },
   ) =>
     unwrap(
       request<ApiRes<JdContentItem>>(`/api/jd/${bizType}/items/${id}/media`, {
         method: 'PATCH',
-        data: { mediaFiles, coverUrl: coverUrl || '' },
+        data: {
+          mediaFiles,
+          coverUrl: coverUrl || '',
+          ...(extra?.deletedPanelIndex
+            ? { deletedPanelIndex: extra.deletedPanelIndex }
+            : {}),
+          ...(extra?.poseUid ? { poseUid: extra.poseUid } : {}),
+          ...(extra?.poseDisposition
+            ? { poseDisposition: extra.poseDisposition }
+            : {}),
+          ...(extra?.adjustNote ? { adjustNote: extra.adjustNote } : {}),
+        },
       }),
+    ),
+  getJdItemRecipeAssets: (id: number) =>
+    unwrap(
+      request<ApiRes<JdItemRecipeAssetsResponse>>(
+        `/api/jd/graphic/items/${id}/recipe-assets`,
+      ),
+    ),
+  getJdAuditStats: () =>
+    unwrap(
+      request<ApiRes<JdAuditQualityStats>>('/api/jd/graphic/audit-stats'),
     ),
   deleteJdItem: (bizType: JdBizType, id: number) =>
     unwrap(
@@ -545,12 +642,46 @@ export const jdApi = {
     hasBackPose?: string | boolean;
     productMode?: string;
     enabled?: string | boolean;
+    posePool?: string;
+    sceneUsage?: string;
+    spaceEnv?: string;
+    seasonTag?: string;
+    assetStatus?: string;
     keyword?: string;
   }) =>
     unwrap(
       request<ApiRes<JdVisualAssetListResponse>>(
         '/api/jd/graphic/visual-assets',
         { params },
+      ),
+    ),
+  updateJdVisualAssetTags: (id: number, patch: JdVisualAssetTagPatch) =>
+    unwrap(
+      request<ApiRes<JdVisualAssetToggleResponse>>(
+        `/api/jd/graphic/visual-assets/${id}/tags`,
+        {
+          method: 'PATCH',
+          data: patch,
+        },
+      ),
+    ),
+  updateJdVisualSceneGroupTags: (
+    groupId: string,
+    patch: JdVisualAssetTagPatch,
+  ) =>
+    unwrap(
+      request<
+        ApiRes<{
+          sceneGroupId: string;
+          updated: number;
+          stats: JdVisualAssetToggleResponse['stats'];
+        }>
+      >(
+        `/api/jd/graphic/visual-assets/scene-groups/${encodeURIComponent(groupId)}/tags`,
+        {
+          method: 'PATCH',
+          data: patch,
+        },
       ),
     ),
   importJdVisualAssetsZip: (file: File, options?: { replaceAll?: boolean }) => {
@@ -619,6 +750,329 @@ export const jdApi = {
         '/api/jd/graphic/visual-assets',
         {
           method: 'DELETE',
+        },
+      ),
+    ),
+
+  // 2C. 京东视频种草全自动产线（独立视频 SKU 池 · 与图文池物理隔离 · MAGI-2 15s + 14人音色池 + 5秒重压）
+  listJdVideoSkus: (params?: {
+    orgId?: number;
+    assignDate?: string;
+    startDate?: string;
+    endDate?: string;
+    nodeKey?: string;
+    catL1?: string;
+    catL2?: string;
+    catL3?: string;
+    skillCluster?: string;
+    collectStatus?: string;
+    progress?: string;
+    maxCount?: number;
+    onlyMultiviewReady?: boolean;
+    keyword?: string;
+    limit?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdVideoSkuListResponse>>('/api/jd/video/skus', {
+        params,
+      }),
+    ),
+  getJdVideoSkuDetail: (
+    idOrSku: number | string,
+    opts?: { orgId?: number; assignDate?: string; nodeKey?: string },
+  ) =>
+    unwrap(
+      request<ApiRes<JdSkuPoolDetailResponse>>(
+        `/api/jd/video/skus/${encodeURIComponent(String(idOrSku))}`,
+        {
+          params:
+            opts && (opts.orgId || opts.assignDate || opts.nodeKey)
+              ? opts
+              : undefined,
+        },
+      ),
+    ),
+  getJdVideoSkuTemplateUrl: () =>
+    buildAuthedDownloadUrl('/api/jd/video/skus/template.xlsx'),
+  saveJdVideoSku: (payload: Partial<JdSkuPoolItem>) =>
+    unwrap(
+      request<ApiRes<JdSkuPoolItem>>(
+        payload.id
+          ? `/api/jd/video/skus/${payload.id}`
+          : '/api/jd/video/skus',
+        { method: payload.id ? 'PUT' : 'POST', data: payload },
+      ),
+    ),
+  deleteJdVideoSku: (id: number) =>
+    unwrap(
+      request<ApiRes<null>>(`/api/jd/video/skus/${id}`, {
+        method: 'DELETE',
+      }),
+    ),
+  previewJdVideoSkusFile: (file: File, assignDate?: string) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('dryRun', '1');
+    if (assignDate) fd.append('assignDate', assignDate);
+    return postFormData<JdSkuImportPreviewResponse>(
+      '/api/jd/video/skus/import?dryRun=1',
+      fd,
+    );
+  },
+  previewJdVideoSkusText: (rawText: string, assignDate?: string) =>
+    unwrap(
+      request<ApiRes<JdSkuImportPreviewResponse>>(
+        '/api/jd/video/skus/import?dryRun=1',
+        {
+          method: 'POST',
+          data: { rawText, assignDate, dryRun: true },
+        },
+      ),
+    ),
+  importJdVideoSkusFile: (file: File, assignDate?: string) => {
+    const fd = new FormData();
+    fd.append('file', file);
+    if (assignDate) fd.append('assignDate', assignDate);
+    return postFormData<JdSkuImportCommitResponse>(
+      '/api/jd/video/skus/import',
+      fd,
+    );
+  },
+  importJdVideoSkusText: (rawText: string, assignDate?: string) =>
+    unwrap(
+      request<ApiRes<JdSkuImportCommitResponse>>(
+        '/api/jd/video/skus/import',
+        {
+          method: 'POST',
+          data: { rawText, assignDate },
+        },
+      ),
+    ),
+  collectJdVideoSku: (id: number, forceRefresh = false) =>
+    unwrap(
+      request<ApiRes<JdSkuPoolItem>>(`/api/jd/video/skus/${id}/collect`, {
+        method: 'POST',
+        headers: readBrowserWanbangHeaders(),
+        data: { forceRefresh },
+      }),
+    ),
+  collectJdVideoSkusBatch: (ids: number[], forceRefresh = false) =>
+    unwrap(
+      request<
+        ApiRes<{
+          succeeded: number;
+          failed: number;
+          failures: Array<{ id: number; skuId: string; error: string }>;
+        }>
+      >('/api/jd/video/skus/collect-batch', {
+        method: 'POST',
+        headers: readBrowserWanbangHeaders(),
+        data: { ids, forceRefresh },
+      }),
+    ),
+  manualCollectJdVideoSku: (
+    id: number,
+    payload: {
+      collectedTitle?: string;
+      brand?: string;
+      shopName?: string;
+      price?: number;
+      productUrl?: string;
+      mainImages?: string[];
+      rawSpecText?: string;
+      props?: Record<string, string>;
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<JdSkuPoolDetailResponse>>(
+        `/api/jd/video/skus/${id}/manual-collect`,
+        {
+          method: 'POST',
+          data: payload,
+        },
+      ),
+    ),
+  uploadJdVideoSkuRefImages: (id: number, files: File[]) => {
+    const fd = new FormData();
+    for (const f of files) {
+      fd.append('files', f);
+    }
+    return postFormData<{
+      uploaded: string[];
+      detail: JdSkuPoolDetailResponse;
+    }>(`/api/jd/video/skus/${id}/reference-images`, fd);
+  },
+  filterJdVideoSkuImages: (
+    id: number,
+    payload?: { mode?: 'ai' | 'rule'; model?: string },
+  ) =>
+    unwrap(
+      request<
+        ApiRes<{
+          item?: JdSkuPoolItem;
+          detail?: JdSkuPoolDetailResponse;
+          imageFilter: JdSkuPoolItem['imageFilter'];
+          keptCount: number;
+          rejectedCount: number;
+        }>
+      >(`/api/jd/video/skus/${id}/filter-images`, {
+        method: 'POST',
+        data: payload || { mode: 'ai' },
+      }),
+    ),
+  updateJdVideoSkuImageFilter: (
+    id: number,
+    payload: {
+      reset?: boolean;
+      entries?: JdFilteredImageEntry[];
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<JdSkuPoolDetailResponse>>(
+        `/api/jd/video/skus/${id}/image-filter`,
+        {
+          method: 'PUT',
+          data: payload,
+        },
+      ),
+    ),
+  generateJdVideoSkuMultiview: (
+    id: number,
+    payload?: { labelMode?: 'none' | 'clean' | 'minimal' },
+  ) =>
+    unwrap(
+      request<
+        ApiRes<{ multiview: JdSkuMultiview; detail?: JdSkuPoolDetailResponse }>
+      >(`/api/jd/video/skus/${id}/multiview`, {
+        method: 'POST',
+        data: payload || { labelMode: 'none' },
+      }),
+    ),
+  getJdVideoMultiviewJob: () =>
+    unwrap(
+      request<ApiRes<JdMultiviewJobStatus>>('/api/jd/video/skus/multiview-job'),
+    ),
+  startJdVideoMultiviewJob: (payload?: {
+    ids?: number[];
+    assignDate?: string;
+    startDate?: string;
+    endDate?: string;
+    nodeKey?: string;
+    catL1?: string;
+    catL2?: string;
+    catL3?: string;
+    keyword?: string;
+    categoryLevel?: 'cat_l2' | 'cat_l3' | 'all';
+    perCategoryLimit?: number;
+    onlyFiltered?: boolean;
+    labelMode?: 'none' | 'zh';
+    concurrency?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdMultiviewJobStatus>>(
+        '/api/jd/video/skus/multiview-job',
+        {
+          method: 'POST',
+          data: payload || {},
+        },
+      ),
+    ),
+  stopJdVideoMultiviewJob: () =>
+    unwrap(
+      request<ApiRes<JdMultiviewJobStatus>>(
+        '/api/jd/video/skus/multiview-job/stop',
+        { method: 'POST' },
+      ),
+    ),
+  getJdVideoVoicePool: () =>
+    unwrap(
+      request<ApiRes<JdVideoVoicePoolResponse>>('/api/jd/video/voice-pool'),
+    ),
+  previewJdVideoVoice: (payload: {
+    voicePoolId: string;
+    text?: string;
+    preferredEngine?: string;
+  }) =>
+    unwrap(
+      request<
+        ApiRes<{
+          voicePoolId: string;
+          voiceName: string;
+          engineUsed: string;
+          modelUsed: string;
+          providerVoiceId: string;
+          durationMs: number;
+          audioDataUrl: string;
+        }>
+      >('/api/jd/video/voice-pool/preview', {
+        method: 'POST',
+        data: payload,
+      }),
+    ),
+  generateJdSkuVideo: (
+    skuPoolId: number,
+    payload?: {
+      slotIndex?: number;
+      audioMode?: 'voiceover' | 'ambient_bgm';
+      voicePoolId?: string;
+      autoMultiview?: boolean;
+    },
+  ) =>
+    unwrap(
+      request<ApiRes<JdVideoJobItem>>(
+        `/api/jd/video/skus/${skuPoolId}/generate-video`,
+        {
+          method: 'POST',
+          data: payload || {},
+        },
+      ),
+    ),
+  startJdVideoBatchJob: (payload: {
+    skuPoolIds: number[];
+    audioMode?: 'voiceover' | 'ambient_bgm';
+    voicePoolId?: string;
+    autoMultiview?: boolean;
+    concurrency?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdVideoBatchJobStatus>>('/api/jd/video/batch-job', {
+        method: 'POST',
+        data: payload,
+      }),
+    ),
+  getJdVideoBatchJob: () =>
+    unwrap(
+      request<ApiRes<JdVideoBatchJobStatus>>('/api/jd/video/batch-job'),
+    ),
+  stopJdVideoBatchJob: () =>
+    unwrap(
+      request<ApiRes<JdVideoBatchJobStatus>>('/api/jd/video/batch-job/stop', {
+        method: 'POST',
+      }),
+    ),
+  listJdVideoJobs: (params?: {
+    skuPoolId?: number;
+    status?: string;
+    limit?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdVideoJobItem[]>>('/api/jd/video/jobs', { params }),
+    ),
+  getJdVideoJob: (id: number) =>
+    unwrap(request<ApiRes<JdVideoJobItem>>(`/api/jd/video/jobs/${id}`)),
+  getJdVideoContentRecipe: (contentId: number) =>
+    unwrap(
+      request<
+        ApiRes<{ recipe: JdVideoRecipeMeta; canQuickRemux: boolean }>
+      >(`/api/jd/video/contents/${contentId}/recipe`),
+    ),
+  remuxJdVideoItem: (contentId: number, payload: JdVideoRemuxReq) =>
+    unwrap(
+      request<ApiRes<{ item: JdContentItem; recipe: JdVideoRecipeMeta }>>(
+        `/api/jd/video/items/${contentId}/remux`,
+        {
+          method: 'POST',
+          data: payload,
         },
       ),
     ),

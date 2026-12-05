@@ -582,6 +582,7 @@ ALTER TABLE jd_contents ADD COLUMN IF NOT EXISTS assign_date TEXT NOT NULL DEFAU
 
 CREATE TABLE IF NOT EXISTS jd_sku_pool (
 	id BIGSERIAL PRIMARY KEY,
+	biz_type TEXT NOT NULL DEFAULT 'graphic',
 	sku_id TEXT NOT NULL,
 	sku_name TEXT NOT NULL DEFAULT '',
 	cat_l1 TEXT NOT NULL DEFAULT '',
@@ -615,16 +616,72 @@ CREATE TABLE IF NOT EXISTS jd_sku_pool (
 	creator_name TEXT NOT NULL DEFAULT '',
 	created_at BIGINT NOT NULL DEFAULT 0,
 	updated_at BIGINT NOT NULL DEFAULT 0,
-	UNIQUE(org_id, assign_date, sku_id)
+	UNIQUE(biz_type, org_id, assign_date, sku_id)
 );
+ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS biz_type TEXT NOT NULL DEFAULT 'graphic';
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS assign_date TEXT NOT NULL DEFAULT '';
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS source_sheet TEXT NOT NULL DEFAULT '';
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS image_filter_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS multiview_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS collect_attempts BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE jd_sku_pool DROP CONSTRAINT IF EXISTS jd_sku_pool_org_id_assign_date_sku_id_key;
+UPDATE jd_sku_pool SET biz_type = 'graphic' WHERE TRIM(COALESCE(biz_type, '')) = '';
 UPDATE jd_sku_pool SET collect_attempts = 10 WHERE collect_status = 'failed' AND collect_attempts < 10;
-CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(org_id, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(org_id, assign_date DESC, id ASC);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_jd_sku_pool_biz_org_date_sku ON jd_sku_pool(biz_type, org_id, assign_date, sku_id);
+CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_updated ON jd_sku_pool(biz_type, org_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jd_sku_pool_org_date ON jd_sku_pool(biz_type, org_id, assign_date DESC, id ASC);
+
+CREATE TABLE IF NOT EXISTS jd_video_jobs (
+	id BIGSERIAL PRIMARY KEY,
+	job_code TEXT NOT NULL UNIQUE,
+	sku_pool_id BIGINT NOT NULL DEFAULT 0,
+	sku_id TEXT NOT NULL DEFAULT '',
+	org_id BIGINT NOT NULL DEFAULT 0,
+	slot_index BIGINT NOT NULL DEFAULT 1,
+	status TEXT NOT NULL DEFAULT 'PENDING',
+	audio_mode TEXT NOT NULL DEFAULT 'voiceover',
+	voice_pool_id TEXT NOT NULL DEFAULT '',
+	engine_used TEXT NOT NULL DEFAULT '',
+	keyframe_url TEXT NOT NULL DEFAULT '',
+	magi_ai_task_id TEXT NOT NULL DEFAULT '',
+	magi_upstream_id TEXT NOT NULL DEFAULT '',
+	raw_video_path TEXT NOT NULL DEFAULT '',
+	muxed_video_path TEXT NOT NULL DEFAULT '',
+	vtt_path TEXT NOT NULL DEFAULT '',
+	cover_path TEXT NOT NULL DEFAULT '',
+	duration_sec BIGINT NOT NULL DEFAULT 0,
+	title TEXT NOT NULL DEFAULT '',
+	voiceover_json TEXT NOT NULL DEFAULT '[]',
+	overlay_badges_json TEXT NOT NULL DEFAULT '[]',
+	timeline_prompt TEXT NOT NULL DEFAULT '',
+	recipe_json TEXT NOT NULL DEFAULT '{}',
+	content_id BIGINT NOT NULL DEFAULT 0,
+	error_msg TEXT NOT NULL DEFAULT '',
+	creator_id BIGINT NOT NULL DEFAULT 0,
+	creator_name TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL DEFAULT 0,
+	updated_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_video_jobs_sku_updated ON jd_video_jobs(sku_pool_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jd_video_jobs_content ON jd_video_jobs(content_id);
+
+CREATE TABLE IF NOT EXISTS jd_audit_feedback (
+	id BIGSERIAL PRIMARY KEY,
+	content_id BIGINT NOT NULL DEFAULT 0,
+	sku_pool_id BIGINT NOT NULL DEFAULT 0,
+	sku_id TEXT NOT NULL DEFAULT '',
+	slot_index BIGINT NOT NULL DEFAULT 1,
+	action_type TEXT NOT NULL DEFAULT 'reject',
+	reasons_json TEXT NOT NULL DEFAULT '[]',
+	custom_note TEXT NOT NULL DEFAULT '',
+	scene_group_id TEXT NOT NULL DEFAULT '',
+	affected_pose_uids_json TEXT NOT NULL DEFAULT '[]',
+	asset_dispositions_json TEXT NOT NULL DEFAULT '[]',
+	auditor_name TEXT NOT NULL DEFAULT '',
+	created_at BIGINT NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_jd_audit_fb_sku ON jd_audit_feedback(sku_pool_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_jd_audit_fb_content ON jd_audit_feedback(content_id);
 
 CREATE TABLE IF NOT EXISTS biz_operation_logs (
 	id BIGSERIAL PRIMARY KEY,

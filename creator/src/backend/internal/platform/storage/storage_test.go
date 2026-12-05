@@ -472,3 +472,40 @@ func TestVolcengineTOSPutDeleteAndPresign(t *testing.T) {
 		t.Fatalf("unexpected virtual-hosted presigned URL: %s", presigned)
 	}
 }
+
+func TestPermanentObjectURLChineseKeyEscaping(t *testing.T) {
+	rawKey := "产出图文内容/2026-12-05/秋冬百搭 羊毛大衣穿搭分享/1.jpg"
+	cfg := ObjectConfig{
+		Provider:   "tos",
+		Region:     "cn-beijing",
+		Endpoint:   "https://tos-s3-cn-beijing.volces.com",
+		BucketName: "jdtw",
+	}
+	gotURL := PermanentObjectURL(cfg, rawKey)
+	if !strings.HasPrefix(gotURL, "https://jdtw.tos-cn-beijing.volces.com/") {
+		t.Fatalf("unexpected TOS host: %s", gotURL)
+	}
+	for i := 0; i < len(gotURL); i++ {
+		if gotURL[i] >= 0x80 || gotURL[i] == ' ' {
+			t.Fatalf("PermanentObjectURL must return pure ASCII URL without raw space/non-ASCII, got %q", gotURL)
+		}
+	}
+	parsed, err := url.Parse(gotURL)
+	if err != nil {
+		t.Fatalf("url.Parse failed: %v", err)
+	}
+	if strings.TrimPrefix(parsed.Path, "/") != rawKey {
+		t.Fatalf("decoded path mismatch: want %q, got %q", rawKey, strings.TrimPrefix(parsed.Path, "/"))
+	}
+
+	cdnCfg := cfg
+	cdnCfg.PublicDomain = "https://cdn.example.com/"
+	cdnURL := PermanentObjectURL(cdnCfg, rawKey)
+	parsedCDN, err := url.Parse(cdnURL)
+	if err != nil {
+		t.Fatalf("url.Parse CDN failed: %v", err)
+	}
+	if strings.TrimPrefix(parsedCDN.Path, "/") != rawKey {
+		t.Fatalf("CDN decoded path mismatch: want %q, got %q", rawKey, strings.TrimPrefix(parsedCDN.Path, "/"))
+	}
+}

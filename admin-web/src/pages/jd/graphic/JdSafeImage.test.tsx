@@ -55,6 +55,25 @@ describe('buildJdImageUrl 缩略图与鉴权扩展', () => {
     expect(buildJdImageUrl('')).toBe('');
   });
 
+  it('自有对象存储/CDN 域名（TOS / OSS / 七牛 / 自定义加速域名）直连返回原 URL，不经过 proxy-image', () => {
+    const tosUrl =
+      'https://my-bucket.tos-cn-beijing.volces.com/jd-graphic/visual-assets/env_sheet/v1.jpg';
+    const ossUrl =
+      'https://my-bucket.oss-cn-beijing.aliyuncs.com/jd-graphic/multiview/1/mv.jpg';
+    const qiniuUrl =
+      'https://cdn-demo.qiniucdn.com/jd-graphic/visual-assets/pose_single/p1.png';
+    expect(buildJdImageUrl(tosUrl, { thumb: true })).toBe(tosUrl);
+    expect(buildJdImageUrl(ossUrl)).toBe(ossUrl);
+    expect(buildJdImageUrl(qiniuUrl)).toBe(qiniuUrl);
+
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) =>
+        k === 'storage_public_domain' ? 'https://assets.example.com' : null,
+    });
+    const customUrl = 'https://assets.example.com/jd-graphic/env/e1.jpg';
+    expect(buildJdImageUrl(customUrl)).toBe(customUrl);
+  });
+
   it('传 { thumb: true } 时在代理路径后追加 &thumb=1 并正确透传 buildAuthedDownloadUrl', () => {
     const raw =
       'https://img10.360buyimg.com/pcpubliccms/s800x800_jfs/t1/100/200/a.jpg';

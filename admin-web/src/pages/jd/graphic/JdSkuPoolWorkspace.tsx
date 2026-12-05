@@ -644,7 +644,7 @@ export const JdSkuPoolWorkspace: React.FC = () => {
             />
             {workspaceMode === 'visual_assets' ? (
               <Text type="secondary" style={{ fontSize: 12.5 }}>
-                统一存放与管理实拍提炼的动作线稿、实景空镜组、部位自适应色卡、真实人设卡及机位光影规则，供单图四镜头生图编排实时调用
+                统一存放与管理实拍提炼的动作线稿、实景空镜组、部位自适应色卡、素人骨相卡及机位光影规则，供单图四镜头生图编排实时调用
               </Text>
             ) : (
               summary && (
@@ -828,18 +828,21 @@ export const JdSkuPoolWorkspace: React.FC = () => {
                     }}
                     options={[
                       { label: '可制数', value: 0 },
-                      ...[1, 2, 3, 4, 5].map((n) => {
-                        const cnt = maxCountCounts[String(n)];
-                        return {
-                          label:
-                            cnt !== undefined
-                              ? `可制 ${n} 条 (${cnt})`
-                              : `可制 ${n} 条`,
-                          value: n,
-                          rawName: `可制 ${n} 条`,
-                          count: cnt,
-                        };
-                      }),
+                      ...[1, 2, 3, 4, 5]
+                        .filter(
+                          (n) =>
+                            (maxCountCounts[String(n)] || 0) > 0 ||
+                            n === maxCountFilter,
+                        )
+                        .map((n) => {
+                          const cnt = maxCountCounts[String(n)] ?? 0;
+                          return {
+                            label: `可制 ${n} 条 (${cnt})`,
+                            value: n,
+                            rawName: `可制 ${n} 条`,
+                            count: cnt,
+                          };
+                        }),
                     ]}
                     optionRender={renderCountedCategoryOption}
                   />

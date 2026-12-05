@@ -12,11 +12,17 @@ import {
   extractSceneGroupQuad,
   formatColorBucketLabel,
   formatEnvVariantLabel,
+  formatExpressionVibeLabel,
+  formatGazeModeLabel,
   formatGenderLabel,
+  formatGreenFoliageRatioLabel,
   formatLightingTagLabel,
+  formatPoseFamilyLabel,
+  formatPropTagLabel,
   formatSceneGroupShortLabel,
   formatSceneTypeLabel,
   formatShotScaleLabel,
+  formatVibeKeywordsText,
   formatViewIndexTag,
   isGlobalVisualAssetKind,
   normalizeInitialVisualKind,
@@ -658,5 +664,73 @@ describe('jdVisualRecipeHelpers', () => {
     const quad = extractSceneGroupQuad({}, plan);
     expect(quad[0].envUrl).toContain('shot_01_scene.png');
     expect(quad[0].zoomFactor).toBe('1x');
+  });
+
+  it('支持动作 4 维种草语义、空间类型、绿植占比与素人气质关键词格式化与提取', () => {
+    expect(formatPoseFamilyLabel('step_climb')).toBe('攀登迈阶');
+    expect(formatGazeModeLabel('candid_away')).toBe('不看镜头抓拍');
+    expect(formatExpressionVibeLabel('gentle_smile')).toBe('松弛浅笑');
+    expect(formatPropTagLabel('coffee_cup')).toBe('手持咖啡杯');
+    expect(formatPropTagLabel('none')).toBe('');
+    expect(formatGreenFoliageRatioLabel(0.42, true)).toBe('绿植 42%');
+    expect(formatGreenFoliageRatioLabel(0, false)).toBe('');
+    expect(formatVibeKeywordsText(['松弛户外', '清爽自然'])).toBe(
+      '松弛户外 · 清爽自然',
+    );
+    expect(formatSceneTypeLabel('indoor_home')).toBe('居家室内');
+    expect(formatSceneTypeLabel('outdoor_waterfront')).toBe('水岸步道');
+
+    const plan = extractNormalizedShotsPlan({
+      selected_assets: {
+        env_sheet: {
+          space_type: 'outdoor_nature',
+        } as never,
+      },
+      shots_plan: [
+        {
+          shot_index: 1,
+          shot_scale: 'FULL_BODY',
+          shot_label: '林荫迈步',
+          pose_family: 'walk_stride',
+          gaze_mode: 'candid_away',
+          expression_vibe: 'breezy_calm',
+          prop_tag: 'backpack_strap',
+        } as never,
+      ],
+    });
+    expect(plan[0].poseFamily).toBe('walk_stride');
+    expect(plan[0].gazeMode).toBe('candid_away');
+    expect(plan[0].expressionVibe).toBe('breezy_calm');
+    expect(plan[0].propTag).toBe('backpack_strap');
+    expect(plan[0].spaceType).toBe('outdoor_nature');
+  });
+
+  it('sanitizeVisualAssetFiltersForKind 正确保留/清理 5 池、3 维空镜与健康状态筛选项', () => {
+    const withNewFilters = {
+      ...DEFAULT_VISUAL_ASSET_FILTERS,
+      kindFilter: 'pose_single',
+      posePoolFilter: 'WEAR_FULL',
+      sceneUsageFilter: 'human',
+      spaceEnvFilter: 'outdoor',
+      seasonTagFilter: 'all_season',
+      assetStatusFilter: 'needs_adjust' as const,
+    };
+
+    const keepPose = sanitizeVisualAssetFiltersForKind(
+      withNewFilters,
+      'pose_single',
+    );
+    expect(keepPose.posePoolFilter).toBe('WEAR_FULL');
+    expect(keepPose.sceneUsageFilter).toBe('ALL');
+    expect(keepPose.spaceEnvFilter).toBe('ALL');
+    expect(keepPose.seasonTagFilter).toBe('ALL');
+    expect(keepPose.assetStatusFilter).toBe('needs_adjust');
+
+    const toEnv = sanitizeVisualAssetFiltersForKind(withNewFilters, 'env_sheet');
+    expect(toEnv.posePoolFilter).toBe('ALL');
+    expect(toEnv.sceneUsageFilter).toBe('human');
+    expect(toEnv.spaceEnvFilter).toBe('outdoor');
+    expect(toEnv.seasonTagFilter).toBe('all_season');
+    expect(toEnv.assetStatusFilter).toBe('needs_adjust');
   });
 });

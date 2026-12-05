@@ -1041,12 +1041,14 @@ type JdSkuMultiview struct {
 	PromptModel   string   `json:"promptModel,omitempty"`
 	Resolution    string   `json:"resolution,omitempty"`
 	LabelMode     string   `json:"labelMode,omitempty"` // "none" | "zh"
-	VerifiedViews []string `json:"verifiedViews,omitempty"`
-	HasSide       bool     `json:"hasSide"`
-	HasBack       bool     `json:"hasBack"`
-	RefCount      int      `json:"refCount,omitempty"`
-	Prompt        string   `json:"prompt,omitempty"`
-	Summary       string   `json:"summary,omitempty"`
+	VerifiedViews  []string `json:"verifiedViews,omitempty"`
+	HasSide        bool     `json:"hasSide"`
+	HasBack        bool     `json:"hasBack"`
+	HasVisibleLogo *bool    `json:"hasVisibleLogo,omitempty"`
+	LogoFact       string   `json:"logoFact,omitempty"`
+	RefCount       int      `json:"refCount,omitempty"`
+	Prompt         string   `json:"prompt,omitempty"`
+	Summary        string   `json:"summary,omitempty"`
 	TaskID        string   `json:"taskId,omitempty"`
 	Error         string   `json:"error,omitempty"`
 	UpdatedAt     int64    `json:"updatedAt,omitempty"`
@@ -1055,6 +1057,7 @@ type JdSkuMultiview struct {
 
 type JdSkuPoolItem struct {
 	ID                 int64                        `json:"id"`
+	BizType            string                       `json:"bizType"` // graphic | video（京东图文与京东视频商品池彻底隔离）
 	SkuID              string                       `json:"skuId"`
 	SkuName            string                       `json:"skuName"`
 	CatL1              string                       `json:"catL1"`
@@ -1989,10 +1992,20 @@ type JdVisualAssetItem struct {
 	LightingTag  string `json:"lightingTag,omitempty"`  // 光影标签（env_sheet / lighting_rule）
 	EnvVariant   string `json:"envVariant,omitempty"`   // single | multi_angle（env_sheet）
 	PromptOnly   bool   `json:"promptOnly,omitempty"`   // true 表示仅作前端展示/纯文本注入，不传生图参考图
-	CatL3        string `json:"catL3"`                  // 三级类目名称
-	ProductMode  string `json:"productMode"`            // wearable | object
-	Gender       string `json:"gender"`                 // 男 | 女 | 通用
-	HasBackPose  bool   `json:"hasBackPose"`            // 是否含背面/背影视角
+	CatL3              string `json:"catL3"`                  // 三级类目名称
+	ProductMode        string `json:"productMode"`            // wearable | object
+	Gender             string `json:"gender"`                 // 男 | 女 | 通用
+	PosePool           string `json:"posePool,omitempty"`     // WEAR_FULL | WEAR_UPPER | WEAR_FOOT | STILL_PAIR | STILL_ITEM
+	SceneUsage         string `json:"sceneUsage,omitempty"`   // human | still
+	SpaceEnv           string `json:"spaceEnv,omitempty"`     // outdoor | indoor
+	SeasonTag          string `json:"seasonTag,omitempty"`    // all_season | autumn_winter | spring_summer
+	AssetStatus        string `json:"assetStatus,omitempty"`  // active | needs_adjust
+	AdjustNote         string `json:"adjustNote,omitempty"`   // 待调整备注
+	PassCount          int    `json:"passCount"`              // 累计审核通过次数
+	ExcellentCount     int    `json:"excellentCount"`         // 累计优质通过次数
+	RejectCount        int    `json:"rejectCount"`            // 累计整组驳回关联次数
+	SingleDeleteCount  int    `json:"singleDeleteCount"`      // 累计单图删除关联次数
+	HasBackPose        bool   `json:"hasBackPose"`            // 是否含背面/背影视角
 	PromptText   string `json:"promptText"`             // action_prompt_cn 或 env_prompt_cn 等
 	MetaJSON     string `json:"metaJson"`               // 完整结构化元数据 JSON
 	FilePath     string `json:"filePath,omitempty"`     // 系统托管磁盘路径（内部使用）
@@ -2020,15 +2033,22 @@ type JdVisualAssetFilter struct {
 	HasBackPose *bool
 	ProductMode string
 	Enabled     *bool
+	PosePool    string
+	SceneUsage  string
+	SpaceEnv    string
+	SeasonTag   string
+	AssetStatus string
 	Keyword     string
 }
 
 // JdVisualAssetStats 定义视觉资产库聚合统计摘要。
 type JdVisualAssetStats struct {
-	Total               int      `json:"total"`
-	EnabledCount        int      `json:"enabledCount"`
-	PoseCount           int      `json:"poseCount"`
-	EnvCount            int      `json:"envCount"`
+	Total               int            `json:"total"`
+	EnabledCount        int            `json:"enabledCount"`
+	NeedsAdjustCount    int            `json:"needsAdjustCount"`
+	PoseCount           int            `json:"poseCount"`
+	PosePools           map[string]int `json:"posePools,omitempty"`
+	EnvCount            int            `json:"envCount"`
 	SceneGroupCount     int      `json:"sceneGroupCount"`
 	CardCount           int      `json:"cardCount"`
 	ColorCount          int      `json:"colorCount"`
@@ -2055,15 +2075,22 @@ type JdVisualAssetSnapshotPose struct {
 	Slot               string `json:"slot"`
 	BodyZone           string `json:"body_zone,omitempty"`
 	ShotScale          string `json:"shot_scale,omitempty"`
+	CameraPitch        string `json:"camera_pitch,omitempty"`
 	CatL3              string `json:"cat_l3"`
 	SuitableCategories any    `json:"suitable_categories,omitempty"`
 	SuitableTags       any    `json:"suitable_tags,omitempty"`
 	ProductMode        string `json:"product_mode"`
 	Gender             string `json:"gender"`
+	PosePool           string `json:"pose_pool,omitempty"`
+	AssetStatus        string `json:"asset_status,omitempty"`
 	AgeGroup           string `json:"age_group,omitempty"`
 	HasBackPose        bool   `json:"has_back_pose"`
+	PoseFamily         string `json:"pose_family,omitempty"`
+	GazeMode           string `json:"gaze_mode,omitempty"`
+	ExpressionVibe     string `json:"expression_vibe,omitempty"`
 	HeadDirection      string `json:"head_direction"`
 	HandGesture        string `json:"hand_gesture"`
+	PropTag            string `json:"prop_tag,omitempty"`
 	PropGenericDesc    string `json:"prop_generic_desc"`
 	ExpressionCue      string `json:"expression_cue,omitempty"`
 	MicroActionCue     string `json:"micro_action_cue,omitempty"`
@@ -2077,27 +2104,36 @@ type JdVisualAssetSnapshotPose struct {
 
 // JdVisualAssetSnapshotEnv 是 index_snapshot.json 中单条启用态空镜组图/纯净空镜结构。
 type JdVisualAssetSnapshotEnv struct {
-	AssetUID           string `json:"asset_uid"`
-	Title              string `json:"title,omitempty"`
-	Slot               string `json:"slot,omitempty"`
-	SceneGroupID       string `json:"scene_group_id,omitempty"`
-	ViewIndex          int    `json:"view_index,omitempty"`
-	LightingTag        string `json:"lighting_tag,omitempty"`
-	EnvVariant         string `json:"env_variant,omitempty"`
-	IsIndoor           *bool  `json:"is_indoor,omitempty"`
-	HasSeating         *bool  `json:"has_seating,omitempty"`
-	SceneTags          any    `json:"scene_tags,omitempty"`
-	BodyZone           string `json:"body_zone,omitempty"`
-	SuitableZones      any    `json:"suitable_zones,omitempty"`
-	SuitableCategories any    `json:"suitable_categories,omitempty"`
-	SuitableTags       any    `json:"suitable_tags,omitempty"`
-	SceneType          string `json:"scene_type,omitempty"`
-	CatL3              string `json:"cat_l3"`
-	ProductMode        string `json:"product_mode"`
-	Palettes           any    `json:"palettes"`
-	EnvPromptCN        string `json:"env_prompt_cn"`
-	FilePath           string `json:"file_path"`
-	FileURL            string `json:"file_url"`
+	AssetUID           string  `json:"asset_uid"`
+	Title              string  `json:"title,omitempty"`
+	Slot               string  `json:"slot,omitempty"`
+	SceneGroupID       string  `json:"scene_group_id,omitempty"`
+	ViewIndex          int     `json:"view_index,omitempty"`
+	LightingTag        string  `json:"lighting_tag,omitempty"`
+	EnvVariant         string  `json:"env_variant,omitempty"`
+	SpaceType          string  `json:"space_type,omitempty"`
+	SceneUsage         string  `json:"scene_usage,omitempty"`
+	SpaceEnv           string  `json:"space_env,omitempty"`
+	SeasonTag          string  `json:"season_tag,omitempty"`
+	AssetStatus        string  `json:"asset_status,omitempty"`
+	CameraPitch        string  `json:"camera_pitch,omitempty"`
+	DHash              string  `json:"dhash,omitempty"`
+	GreenFoliageRatio  float64 `json:"green_foliage_ratio,omitempty"`
+	HasGreenFoliageStat bool   `json:"has_green_foliage_stat,omitempty"`
+	IsIndoor           *bool   `json:"is_indoor,omitempty"`
+	HasSeating         *bool   `json:"has_seating,omitempty"`
+	SceneTags          any     `json:"scene_tags,omitempty"`
+	BodyZone           string  `json:"body_zone,omitempty"`
+	SuitableZones      any     `json:"suitable_zones,omitempty"`
+	SuitableCategories any     `json:"suitable_categories,omitempty"`
+	SuitableTags       any     `json:"suitable_tags,omitempty"`
+	SceneType          string  `json:"scene_type,omitempty"`
+	CatL3              string  `json:"cat_l3"`
+	ProductMode        string  `json:"product_mode"`
+	Palettes           any     `json:"palettes"`
+	EnvPromptCN        string  `json:"env_prompt_cn"`
+	FilePath           string  `json:"file_path"`
+	FileURL            string  `json:"file_url"`
 }
 
 // JdVisualAssetSnapshot 为供 prompt_orchestrator.py 与后端共同读取的系统实时快照文件结构。
@@ -2111,3 +2147,86 @@ type JdVisualAssetSnapshot struct {
 	LightingRules       []map[string]any            `json:"lighting_rules"`
 	CameraLightingCards []map[string]any            `json:"camera_lighting_cards"`
 }
+
+// JdVideoVoiceoverSegment 记录 15 秒种草口播单段文案与时间区间。
+type JdVideoVoiceoverSegment struct {
+	Slot string `json:"slot"`
+	Text string `json:"text"`
+}
+
+// JdVideoJob 记录单条京东 14～15s 种草视频流水线的状态机与断线续查回执（防重复提交扣费）。
+type JdVideoJob struct {
+	ID                int64                     `json:"id"`
+	JobCode           string                    `json:"jobCode"`
+	SkuPoolID         int64                     `json:"skuPoolId"`
+	SkuID             string                    `json:"skuId"`
+	OrgID             int64                     `json:"orgId"`
+	SlotIndex         int                       `json:"slotIndex"`
+	Status            string                    `json:"status"`    // PENDING | KEYFRAME_RUNNING | MAGI_SUBMITTED | RAW_VIDEO_READY | AUDIO_MUXING | SUCCEEDED | FAILED
+	AudioMode         string                    `json:"audioMode"` // voiceover | ambient_bgm
+	VoicePoolID       string                    `json:"voicePoolId"`
+	EngineUsed        string                    `json:"engineUsed"`
+	KeyframeURL       string                    `json:"keyframeUrl"`
+	MagiAiTaskID      string                    `json:"magiAiTaskId"`
+	MagiUpstreamID    string                    `json:"magiUpstreamId"`
+	RawVideoPath      string                    `json:"rawVideoPath,omitempty"`
+	MuxedVideoPath    string                    `json:"muxedVideoPath,omitempty"`
+	VttPath           string                    `json:"vttPath,omitempty"`
+	CoverPath         string                    `json:"coverPath,omitempty"`
+	DurationSec       int                       `json:"durationSec"`
+	Title             string                    `json:"title"`
+	VoiceoverSegments []JdVideoVoiceoverSegment `json:"voiceoverSegments,omitempty"`
+	OverlayBadges     []string                  `json:"overlayBadges,omitempty"`
+	TimelinePrompt    string                    `json:"timelinePrompt,omitempty"`
+	RecipeJSON        string                    `json:"recipeJson,omitempty"`
+	ContentID         int64                     `json:"contentId"`
+	ErrorMsg          string                    `json:"errorMsg,omitempty"`
+	CreatorID         int64                     `json:"creatorId"`
+	CreatorName       string                    `json:"creatorName"`
+	CreatedAt         int64                     `json:"createdAt"`
+	UpdatedAt         int64                     `json:"updatedAt"`
+}
+
+// JdAuditAssetDisposition 记录审核驳回或单图删除时对所关联视觉资产的处置指令。
+type JdAuditAssetDisposition struct {
+	AssetID     int64  `json:"assetId,omitempty"`
+	AssetUID    string `json:"assetUid,omitempty"`
+	AssetKind   string `json:"assetKind,omitempty"`   // pose_single | env_sheet
+	SceneGroupID string `json:"sceneGroupId,omitempty"`
+	Disposition string `json:"disposition"`           // keep | delete | needs_adjust | retag
+	AdjustNote  string `json:"adjustNote,omitempty"`
+	SceneUsage  string `json:"sceneUsage,omitempty"`
+	SpaceEnv    string `json:"spaceEnv,omitempty"`
+	SeasonTag   string `json:"seasonTag,omitempty"`
+}
+
+// JdAuditFeedback 记录图文单图删除与整组审核驳回的结构化意见及资产处置轨迹。
+type JdAuditFeedback struct {
+	ID                int64                     `json:"id"`
+	ContentID         int64                     `json:"contentId"`
+	SkuPoolID         int64                     `json:"skuPoolId"`
+	SkuID             string                    `json:"skuId"`
+	SlotIndex         int                       `json:"slotIndex"`
+	ActionType        string                    `json:"actionType"` // reject | single_delete
+	Reasons           []string                  `json:"reasons"`
+	CustomNote        string                    `json:"customNote"`
+	SceneGroupID      string                    `json:"sceneGroupId"`
+	AffectedPoseUIDs  []string                  `json:"affectedPoseUids"`
+	AssetDispositions []JdAuditAssetDisposition `json:"assetDispositions,omitempty"`
+	AuditorName       string                    `json:"auditorName"`
+	CreatedAt         int64                     `json:"createdAt"`
+}
+
+// JdAuditQualityStats 汇总京东图文审核通过率、优质率与待调整资产警报信息。
+type JdAuditQualityStats struct {
+	TotalAudited     int               `json:"totalAudited"`
+	ApprovedCount    int               `json:"approvedCount"`
+	ExcellentCount   int               `json:"excellentCount"`
+	RejectedCount    int               `json:"rejectedCount"`
+	PendingCount     int               `json:"pendingCount"`
+	PassRate         float64           `json:"passRate"`
+	ExcellentRate    float64           `json:"excellentRate"`
+	NeedsAdjustCount int               `json:"needsAdjustCount"`
+	RecentFeedbacks  []JdAuditFeedback `json:"recentFeedbacks,omitempty"`
+}
+

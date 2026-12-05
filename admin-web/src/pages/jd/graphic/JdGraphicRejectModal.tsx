@@ -1,10 +1,28 @@
 import {
   CheckCircleOutlined,
   ExclamationCircleOutlined,
+  SyncOutlined,
 } from '@ant-design/icons';
-import { App, Flex, Input, Modal, Space, Tag, Typography, theme } from 'antd';
+import {
+  App,
+  Button,
+  Flex,
+  Input,
+  Modal,
+  Select,
+  Space,
+  Spin,
+  Tag,
+  Typography,
+  theme,
+} from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
-import type { JdContentItem } from '@/services/manage/types';
+import { jdApi } from '@/services/manage/jd';
+import type {
+  JdAuditAssetDisposition,
+  JdContentItem,
+  JdItemRecipeAssetsResponse,
+} from '@/services/manage/types';
 import {
   buildJdThumbImageUrl,
   JD_IMAGE_FALLBACK_DATA_URI,
@@ -12,7 +30,7 @@ import {
 
 const { Text } = Typography;
 
-/** 京东图文审核高频快捷驳回意见预设（覆盖图像真值、防盗图、AI 缺陷与文案合规） */
+/** 京东图文审核高频快捷驳回意见预设（覆盖图像真值、防盗图、AI 缺陷、动作构图与文案合规） */
 export const JD_GRAPHIC_QUICK_REJECT_REASONS: string[] = [
   '商品外观/配色/Logo与主图多视图不符',
   '无背面实证却脑补生成了背面/背影',
@@ -24,6 +42,10 @@ export const JD_GRAPHIC_QUICK_REJECT_REASONS: string[] = [
   '正文参数/材质/功能与商详事实不符',
   '编造未出镜穿法或含明显AI营销套话',
   '标题字数超标/空格断句或含违禁极限词',
+  '动作怪异/反常不自然',
+  '双脚悬空/比例构图失真',
+  '季节或室内外场景与服装不搭',
+  '跨格帽子/背包/配饰穿帮',
 ];
 
 /** 组合快捷驳回意见与自定义驳回原因（去重去空后以全角分号连接） */
@@ -47,22 +69,61 @@ export function composeJdRejectReason(
   return parts.join('；');
 }
 
+export interface JdGraphicRejectConfirmPayload {
+  reason: string;
+  reasons: string[];
+  customNote: string;
+  assetDispositions: JdAuditAssetDisposition[];
+  regenerateNow?: boolean;
+}
+
 export interface JdGraphicRejectModalProps {
   open: boolean;
   item?: JdContentItem | null;
   loading?: boolean;
+  allowRegenerate?: boolean;
   onCancel: () => void;
-  onConfirm: (reason: string) => void | Promise<void>;
+  onConfirm: (payload: JdGraphicRejectConfirmPayload) => void | Promise<void>;
 }
+
+const POSE_DISPOSITION_OPTIONS = [
+  { label: '保留动作', value: 'keep' },
+  { label: '移入待调整', value: 'needs_adjust' },
+  { label: '永删该动作', value: 'delete' },
+];
+
+const ENV_DISPOSITION_OPTIONS = [
+  { label: '保留空镜组', value: 'keep' },
+  { label: '改3维标签', value: 'retag' },
+  { label: '移入待调整', value: 'needs_adjust' },
+  { label: '永删整组', value: 'delete' },
+];
+
+const SCENE_USAGE_OPTIONS = [
+  { label: '人物实景', value: 'human' },
+  { label: '静物微景', value: 'still' },
+];
+
+const SPACE_ENV_OPTIONS = [
+  { label: '室外', value: 'outdoor' },
+  { label: '室内', value: 'indoor' },
+];
+
+const SEASON_TAG_OPTIONS = [
+  { label: '四季通用', value: 'all_season' },
+  { label: '秋冬冷感', value: 'autumn_winter' },
+  { label: '春夏绿意', value: 'spring_summer' },
+];
 
 /**
  * 京东图文居中审核驳回弹窗：
- * 支持多选高频快捷驳回意见 + 自定义/补充原因输入框，并在底部实时预览组合后的驳回意见。
+ * 支持多选高频快捷驳回意见 + 本组配方资产（空镜组/P1~P4 动作）联动处置 + 自定义原因 + 驳回并立即重生成。
  */
 export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
   open,
   item,
   loading = false,
+  allowRegenerate = true,
   onCancel,
   onConfirm,
 }) => {
@@ -70,13 +131,62 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
   const { message } = App.useApp();
   const [selectedReasons, setSelectedReasons] = useState<string[]>([]);
   const [customReason, setCustomReason] = useState('');
+  const [recipeLoading, setRecipeLoading] = useState(false);
+  const [recipeAssets, setRecipeAssets] =
+    useState<JdItemRecipeAssetsResponse | null>(null);
+  const [poseDispositions, setPoseDispositions] = useState<
+    Record<string, 'keep' | 'needs_adjust' | 'delete'>
+  >({});
+  const [envDisposition, setEnvDisposition] = useState<
+    'keep' | 'retag' | 'needs_adjust' | 'delete'
+  >('keep');
+  const [envSceneUsage, setEnvSceneUsage] = useState<string>('human');
+  const [envSpaceEnv, setEnvSpaceEnv] = useState<string>('outdoor');
+  const [envSeasonTag, setEnvSeasonTag] = useState<string>('all_season');
 
   useEffect(() => {
     if (!open) {
       setSelectedReasons([]);
       setCustomReason('');
+      setRecipeAssets(null);
+      setPoseDispositions({});
+      setEnvDisposition('keep');
+      setEnvSceneUsage('human');
+      setEnvSpaceEnv('outdoor');
+      setEnvSeasonTag('all_season');
+      return;
     }
-  }, [open]);
+    if (!item?.id) {
+      setRecipeAssets(null);
+      return;
+    }
+    let cancelled = false;
+    setRecipeLoading(true);
+    jdApi
+      .getJdItemRecipeAssets(item.id)
+      .then((res) => {
+        if (cancelled) return;
+        setRecipeAssets(res);
+        if (res.envAsset) {
+          setEnvSceneUsage(res.envAsset.sceneUsage || 'human');
+          setEnvSpaceEnv(res.envAsset.spaceEnv || 'outdoor');
+          setEnvSeasonTag(res.envAsset.seasonTag || 'all_season');
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRecipeAssets(null);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setRecipeLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [open, item?.id]);
 
   const composedReason = useMemo(
     () => composeJdRejectReason(selectedReasons, customReason),
@@ -94,54 +204,129 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
     );
   };
 
-  const handleSubmit = async () => {
+  const buildAssetDispositions = (): JdAuditAssetDisposition[] => {
+    const out: JdAuditAssetDisposition[] = [];
+    const noteText = customReason.trim() || composedReason;
+    if (recipeAssets?.sceneGroupId && envDisposition !== 'keep') {
+      out.push({
+        assetId: recipeAssets.envAsset?.id,
+        assetUid: recipeAssets.envAsset?.assetUid,
+        assetKind: 'env_sheet',
+        sceneGroupId: recipeAssets.sceneGroupId,
+        disposition: envDisposition,
+        ...(envDisposition === 'needs_adjust' ? { adjustNote: noteText } : {}),
+        ...(envDisposition === 'retag'
+          ? {
+              sceneUsage: envSceneUsage,
+              spaceEnv: envSpaceEnv,
+              seasonTag:
+                envSpaceEnv === 'indoor' ? 'all_season' : envSeasonTag,
+            }
+          : {}),
+      });
+    }
+    for (const panel of recipeAssets?.panels || []) {
+      const uid = (panel.poseUid || panel.poseAsset?.assetUid || '').trim();
+      if (!uid) continue;
+      const disp = poseDispositions[uid] || 'keep';
+      if (disp === 'keep') continue;
+      out.push({
+        assetId: panel.poseAsset?.id,
+        assetUid: uid,
+        assetKind: 'pose_single',
+        disposition: disp,
+        ...(disp === 'needs_adjust' ? { adjustNote: noteText } : {}),
+      });
+    }
+    return out;
+  };
+
+  const handleSubmit = async (regenerateNow = false) => {
     if (!composedReason) {
       message.warning('请至少选择一项驳回意见或填写自定义驳回原因');
       return;
     }
-    await onConfirm(composedReason);
+    await onConfirm({
+      reason: composedReason,
+      reasons: selectedReasons,
+      customNote: customReason.trim(),
+      assetDispositions: buildAssetDispositions(),
+      regenerateNow,
+    });
   };
+
+  const hasRecipeSection = Boolean(
+    recipeLoading ||
+      recipeAssets?.sceneGroupId ||
+      (recipeAssets?.panels || []).some((p) => p.poseUid || p.poseAsset),
+  );
 
   return (
     <Modal
       centered
       destroyOnHidden
-      width={600}
+      width={720}
       open={open}
-      confirmLoading={loading}
       title={
         <Space size={8}>
           <ExclamationCircleOutlined style={{ color: token.red6 }} />
-          <span>选择审核驳回原因</span>
+          <span>选择审核驳回原因与资产处置</span>
         </Space>
       }
-      okText="确认驳回"
-      cancelText="取消"
-      okButtonProps={{
-        danger: true,
-        style: {
-          height: 36,
-          paddingInline: 20,
-          borderRadius: 8,
-          fontWeight: 600,
-        },
-      }}
-      cancelButtonProps={{
-        disabled: loading,
-        style: {
-          height: 36,
-          paddingInline: 18,
-          borderRadius: 8,
-        },
-      }}
       onCancel={() => {
         if (loading) return;
         onCancel();
       }}
-      onOk={() => void handleSubmit()}
+      footer={
+        <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
+          <Button
+            disabled={loading}
+            onClick={() => {
+              if (!loading) onCancel();
+            }}
+            style={{ height: 36, paddingInline: 18, borderRadius: 8 }}
+          >
+            取消
+          </Button>
+          <Space size={8}>
+            <Button
+              danger
+              type="primary"
+              loading={loading}
+              onClick={() => void handleSubmit(false)}
+              style={{
+                height: 36,
+                paddingInline: 20,
+                borderRadius: 8,
+                fontWeight: 600,
+              }}
+            >
+              确认驳回
+            </Button>
+            {allowRegenerate && item?.id && (
+              <Button
+                type="primary"
+                icon={<SyncOutlined />}
+                loading={loading}
+                onClick={() => void handleSubmit(true)}
+                style={{
+                  height: 36,
+                  paddingInline: 18,
+                  borderRadius: 8,
+                  fontWeight: 600,
+                  background: '#d97706',
+                  borderColor: '#d97706',
+                }}
+              >
+                驳回并立即重生成
+              </Button>
+            )}
+          </Space>
+        </Flex>
+      }
       styles={{
         header: { marginBottom: 14 },
-        body: { paddingTop: 4, paddingBottom: 4 },
+        body: { paddingTop: 4, paddingBottom: 4, maxHeight: '72vh', overflowY: 'auto' },
         footer: {
           marginTop: 16,
           paddingTop: 14,
@@ -296,6 +481,239 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
           </div>
         </div>
 
+        {hasRecipeSection && (
+          <div
+            style={{
+              padding: '10px 12px',
+              borderRadius: 10,
+              background: token.colorFillQuaternary,
+              border: `1px solid ${token.colorBorderSecondary}`,
+            }}
+          >
+            <Flex
+              justify="space-between"
+              align="center"
+              style={{ marginBottom: 8 }}
+            >
+              <Text strong style={{ fontSize: 13 }}>
+                本组配方资产联动处置（可选，默认保留）
+              </Text>
+              {recipeLoading && <Spin size="small" />}
+            </Flex>
+
+            <Flex vertical gap={10}>
+              {recipeAssets?.sceneGroupId && (
+                <Flex
+                  align="center"
+                  justify="space-between"
+                  gap={8}
+                  wrap="wrap"
+                  style={{
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: token.colorBgContainer,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                  }}
+                >
+                  <Flex align="center" gap={8} style={{ minWidth: 0, flex: 1 }}>
+                    {recipeAssets.envAsset?.fileUrl && (
+                      <img
+                        src={buildJdThumbImageUrl(
+                          recipeAssets.envAsset.fileUrl,
+                        )}
+                        alt={recipeAssets.sceneGroupId}
+                        onError={(e) => {
+                          e.currentTarget.src = JD_IMAGE_FALLBACK_DATA_URI;
+                        }}
+                        style={{
+                          width: 48,
+                          height: 36,
+                          borderRadius: 6,
+                          objectFit: 'cover',
+                          flexShrink: 0,
+                          border: `1px solid ${token.colorBorderSecondary}`,
+                        }}
+                      />
+                    )}
+                    <div style={{ minWidth: 0, flex: 1 }}>
+                      <Text
+                        strong
+                        ellipsis
+                        style={{ display: 'block', fontSize: 12.5 }}
+                      >
+                        实景空镜组：
+                        {recipeAssets.envAsset?.title ||
+                          recipeAssets.sceneGroupId}
+                      </Text>
+                      <Text type="secondary" style={{ fontSize: 11 }}>
+                        {recipeAssets.sceneGroupId}
+                        {recipeAssets.envAsset?.sceneUsage
+                          ? ` · ${recipeAssets.envAsset.sceneUsage === 'still' ? '静物' : '人物'}`
+                          : ''}
+                        {recipeAssets.envAsset?.spaceEnv
+                          ? ` / ${recipeAssets.envAsset.spaceEnv === 'indoor' ? '室内' : '室外'}`
+                          : ''}
+                        {recipeAssets.envAsset?.seasonTag
+                          ? ` / ${
+                              recipeAssets.envAsset.seasonTag ===
+                              'autumn_winter'
+                                ? '秋冬'
+                                : recipeAssets.envAsset.seasonTag ===
+                                    'spring_summer'
+                                  ? '春夏'
+                                  : '四季'
+                            }`
+                          : ''}
+                      </Text>
+                    </div>
+                  </Flex>
+
+                  <Space size={6} wrap>
+                    <Select
+                      size="small"
+                      style={{ width: 126 }}
+                      value={envDisposition}
+                      onChange={(val) => setEnvDisposition(val)}
+                      options={ENV_DISPOSITION_OPTIONS}
+                    />
+                    {envDisposition === 'retag' && (
+                      <>
+                        <Select
+                          size="small"
+                          style={{ width: 92 }}
+                          value={envSceneUsage}
+                          onChange={setEnvSceneUsage}
+                          options={SCENE_USAGE_OPTIONS}
+                        />
+                        <Select
+                          size="small"
+                          style={{ width: 74 }}
+                          value={envSpaceEnv}
+                          onChange={(val) => {
+                            setEnvSpaceEnv(val);
+                            if (val === 'indoor') {
+                              setEnvSeasonTag('all_season');
+                            }
+                          }}
+                          options={SPACE_ENV_OPTIONS}
+                        />
+                        <Select
+                          size="small"
+                          style={{ width: 92 }}
+                          value={
+                            envSpaceEnv === 'indoor'
+                              ? 'all_season'
+                              : envSeasonTag
+                          }
+                          disabled={envSpaceEnv === 'indoor'}
+                          onChange={setEnvSeasonTag}
+                          options={SEASON_TAG_OPTIONS}
+                        />
+                      </>
+                    )}
+                  </Space>
+                </Flex>
+              )}
+
+              {(recipeAssets?.panels || []).some(
+                (p) => p.poseUid || p.poseAsset,
+              ) && (
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {(recipeAssets?.panels || []).map((panel) => {
+                    const uid = (
+                      panel.poseUid ||
+                      panel.poseAsset?.assetUid ||
+                      ''
+                    ).trim();
+                    if (!uid && !panel.poseAsset) return null;
+                    const curDisp = poseDispositions[uid] || 'keep';
+                    return (
+                      <Flex
+                        key={`${panel.panelIndex}-${uid}`}
+                        align="center"
+                        justify="space-between"
+                        gap={8}
+                        style={{
+                          padding: '6px 8px',
+                          borderRadius: 8,
+                          background: token.colorBgContainer,
+                          border: `1px solid ${
+                            curDisp !== 'keep'
+                              ? token.colorWarningBorder
+                              : token.colorBorderSecondary
+                          }`,
+                        }}
+                      >
+                        <Flex
+                          align="center"
+                          gap={8}
+                          style={{ minWidth: 0, flex: 1 }}
+                        >
+                          {panel.poseAsset?.fileUrl && (
+                            <img
+                              src={buildJdThumbImageUrl(
+                                panel.poseAsset.fileUrl,
+                              )}
+                              alt={uid || `P${panel.panelIndex}`}
+                              onError={(e) => {
+                                e.currentTarget.src =
+                                  JD_IMAGE_FALLBACK_DATA_URI;
+                              }}
+                              style={{
+                                width: 32,
+                                height: 42,
+                                borderRadius: 4,
+                                objectFit: 'contain',
+                                background: '#fff',
+                                flexShrink: 0,
+                                border: `1px solid ${token.colorBorderSecondary}`,
+                              }}
+                            />
+                          )}
+                          <div style={{ minWidth: 0, flex: 1 }}>
+                            <Text
+                              strong
+                              ellipsis
+                              style={{ display: 'block', fontSize: 12 }}
+                            >
+                              P{panel.panelIndex} ·{' '}
+                              {panel.poseAsset?.title ||
+                                panel.shotLabel ||
+                                uid}
+                            </Text>
+                            <Text type="secondary" style={{ fontSize: 10.5 }}>
+                              {uid || '无动作ID'}
+                            </Text>
+                          </div>
+                        </Flex>
+                        <Select
+                          size="small"
+                          style={{ width: 112, flexShrink: 0 }}
+                          value={curDisp}
+                          disabled={!uid}
+                          onChange={(val) =>
+                            setPoseDispositions((prev) => ({
+                              ...prev,
+                              [uid]: val,
+                            }))
+                          }
+                          options={POSE_DISPOSITION_OPTIONS}
+                        />
+                      </Flex>
+                    );
+                  })}
+                </div>
+              )}
+            </Flex>
+          </div>
+        )}
+
         <div>
           <Flex
             justify="space-between"
@@ -322,7 +740,7 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
             onKeyDown={(e) => {
               if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                 e.preventDefault();
-                void handleSubmit();
+                void handleSubmit(false);
               }
             }}
           />

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -40,14 +41,27 @@ func NewTaskID(prefix string) string {
 var sharedGatewayTransport = newSharedGatewayTransport()
 
 func newSharedGatewayTransport() *http.Transport {
+	proxyGuard := func(req *http.Request) (*url.URL, error) {
+		p, err := http.ProxyFromEnvironment(req)
+		if err != nil || p == nil {
+			return nil, err
+		}
+		host := strings.ToLower(p.Hostname())
+		if (host == "127.0.0.1" || host == "localhost") && p.Port() == "57777" {
+			return nil, nil
+		}
+		return p, nil
+	}
 	if base, ok := http.DefaultTransport.(*http.Transport); ok && base != nil {
 		tr := base.Clone()
+		tr.Proxy = proxyGuard
 		tr.MaxIdleConns = 256
 		tr.MaxIdleConnsPerHost = 100
 		tr.IdleConnTimeout = 90 * time.Second
 		return tr
 	}
 	return &http.Transport{
+		Proxy:               proxyGuard,
 		MaxIdleConns:        256,
 		MaxIdleConnsPerHost: 100,
 		IdleConnTimeout:     90 * time.Second,

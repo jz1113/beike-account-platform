@@ -24,6 +24,7 @@ type PlatformStorageConfig struct {
 	ApiPrefix       string `json:"apiPrefix"`
 	MaterialsPrefix string `json:"materialsPrefix"`
 	JdPrefix        string `json:"jdPrefix"`
+	JdAssetsPrefix  string `json:"jdAssetsPrefix"`
 	Zone            string `json:"zone"`
 	UpdatedBy       string `json:"updatedBy"`
 	UpdatedAt       int64  `json:"updatedAt"`
@@ -36,7 +37,8 @@ func (s *Store) GetPlatformStorageConfig() (PlatformStorageConfig, bool, error) 
 		Region:          "cn-beijing",
 		ApiPrefix:       "seedance/",
 		MaterialsPrefix: "canvas-materials/",
-		JdPrefix:        "jd-graphic/",
+		JdPrefix:        "产出图文内容/",
+		JdAssetsPrefix:  "资产库/",
 		Zone:            "z2",
 	}
 	if s == nil || s.db == nil {
@@ -69,7 +71,10 @@ func (s *Store) GetPlatformStorageConfig() (PlatformStorageConfig, bool, error) 
 		cfg.MaterialsPrefix = "canvas-materials/"
 	}
 	if strings.TrimSpace(cfg.JdPrefix) == "" {
-		cfg.JdPrefix = "jd-graphic/"
+		cfg.JdPrefix = "产出图文内容/"
+	}
+	if strings.TrimSpace(cfg.JdAssetsPrefix) == "" {
+		cfg.JdAssetsPrefix = "资产库/"
 	}
 	if strings.TrimSpace(cfg.Zone) == "" {
 		cfg.Zone = "z2"
@@ -94,7 +99,10 @@ func (s *Store) SavePlatformStorageConfig(cfg PlatformStorageConfig) error {
 		cfg.MaterialsPrefix = "canvas-materials/"
 	}
 	if strings.TrimSpace(cfg.JdPrefix) == "" {
-		cfg.JdPrefix = "jd-graphic/"
+		cfg.JdPrefix = "产出图文内容/"
+	}
+	if strings.TrimSpace(cfg.JdAssetsPrefix) == "" {
+		cfg.JdAssetsPrefix = "资产库/"
 	}
 	if strings.TrimSpace(cfg.Zone) == "" {
 		cfg.Zone = "z2"

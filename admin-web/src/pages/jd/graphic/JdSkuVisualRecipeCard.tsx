@@ -43,8 +43,12 @@ import {
   extractNormalizedShotsPlan,
   extractSceneGroupQuad,
   formatAgeGroupLabel,
+  formatExpressionVibeLabel,
+  formatGazeModeLabel,
   formatGenderLabel,
   formatLightingTagLabel,
+  formatPoseFamilyLabel,
+  formatPropTagLabel,
   formatSceneTypeLabel,
   readStringField,
 } from './jdVisualRecipeHelpers';
@@ -124,7 +128,7 @@ export interface JdSkuVisualRecipeCardProps {
 /**
  * 详情页左栏「03 AI 视觉编排与配方」精简视觉参考卡：
  * - 支持按需触发 Prompt 编排（未触发且无已存配方时展示引导面板，不盲目发起预配请求）
- * - 纵向清晰分层展示：人物三视图 + 纯净场景空镜（一组 4 张）+ 分镜构图线稿（4 张）+ 部位自适应色卡 & 机位光影规则
+ * - 纵向清晰分层展示：素人骨相档案 + 纯净场景空镜（一组 4 张）+ 分镜构图线稿（4 张）+ 部位自适应色卡 & 机位光影规则
  */
 export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
   skuId,
@@ -146,7 +150,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
   );
   const [personaModalOpen, setPersonaModalOpen] = useState(false);
   const [poseViewMode, setPoseViewMode] = useState<
-    'viewfinder' | 'recomposed' | 'original'
+    'viewfinder' | 'recomposed' | 'zoomed_env'
   >('viewfinder');
   const [localEnvMode, setLocalEnvMode] = useState<'multi_angle' | 'single'>(
     'multi_angle',
@@ -274,7 +278,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
       personaCard as Record<string, unknown> | null,
       'title',
       'id',
-    ) || '人设模特基准';
+    ) || '虚拟素人骨相';
   const personaGender = formatGenderLabel(
     readStringField(personaCard as Record<string, unknown> | null, 'gender'),
   );
@@ -287,6 +291,28 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
       data?.target_age_group ||
       data?.targetAgeGroup,
     readStringField(personaCard as Record<string, unknown> | null, 'age'),
+  );
+  const personaHair = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'hair',
+  );
+  const personaFaceBone = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'face_bone',
+    'faceBone',
+  );
+  const personaSkinTexture = readStringField(
+    personaCard as Record<string, unknown> | null,
+    'skin_texture',
+    'skinTexture',
+  );
+  const personaVibeKeywords =
+    (personaCard as Record<string, unknown> | null)?.vibe_keywords ??
+    (personaCard as Record<string, unknown> | null)?.vibeKeywords;
+  const personaPromptOnly = Boolean(
+    (personaCard as Record<string, unknown> | null)?.prompt_only ??
+      (personaCard as Record<string, unknown> | null)?.promptOnly ??
+      !rawPersonaUrl,
   );
   const personaExprRule = readStringField(
     personaCard as Record<string, unknown> | null,
@@ -390,39 +416,55 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
       .join(' · ') ||
     readStringField(cameraCard as Record<string, unknown> | null, 'light');
 
-  const scenePreviewUrls = useMemo(
+  const rawScenePreviewUrls = useMemo(
     () =>
       sceneQuad
-        .map((item) =>
-          item.envUrl
+        .map((item) => {
+          const url = item.rawEnvUrl || item.envUrl;
+          return url
             ? buildJdImageUrl(
-                appendVisualAssetVersion(item.envUrl, recipeAssetVersion),
+                appendVisualAssetVersion(url, recipeAssetVersion),
               )
-            : '',
-        )
+            : '';
+        })
         .filter(Boolean),
     [sceneQuad, recipeAssetVersion],
   );
 
+  const rawPosePreviewUrls = useMemo(
+    () =>
+      shotsPlan
+        .slice(0, 4)
+        .map((s) =>
+          s.poseUrl
+            ? buildJdImageUrl(
+                appendVisualAssetVersion(s.poseUrl, recipeAssetVersion),
+              )
+            : '',
+        )
+        .filter(Boolean),
+    [shotsPlan, recipeAssetVersion],
+  );
+
   const hasPhotographerAssets = useMemo(
     () =>
-      shotsPlan.some((s) => Boolean(s.viewfinderUrl || s.recomposedPoseUrl)),
+      shotsPlan.some((s) =>
+        Boolean(s.viewfinderUrl || s.recomposedPoseUrl || s.zoomedEnvUrl),
+      ),
     [shotsPlan],
   );
 
-  const effectivePoseViewMode: 'viewfinder' | 'recomposed' | 'original' =
-    hasPhotographerAssets ? poseViewMode : 'original';
-
-  const posePreviewUrls = useMemo(
+  const cameraPlanPreviewUrls = useMemo(
     () =>
       shotsPlan
+        .slice(0, 4)
         .map((s) => {
           const targetUrl =
-            effectivePoseViewMode === 'viewfinder'
+            poseViewMode === 'viewfinder'
               ? s.viewfinderUrl || s.recomposedPoseUrl || s.poseUrl
-              : effectivePoseViewMode === 'recomposed'
+              : poseViewMode === 'recomposed'
                 ? s.recomposedPoseUrl || s.poseUrl
-                : s.poseUrl;
+                : s.zoomedEnvUrl || s.envUrl;
           return targetUrl
             ? buildJdImageUrl(
                 appendVisualAssetVersion(targetUrl, recipeAssetVersion),
@@ -430,7 +472,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
             : '';
         })
         .filter(Boolean),
-    [shotsPlan, recipeAssetVersion, effectivePoseViewMode],
+    [shotsPlan, recipeAssetVersion, poseViewMode],
   );
 
   return (
@@ -533,8 +575,8 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
               style={{ fontSize: 12, lineHeight: 1.6, maxWidth: 420 }}
             >
               配方资料将在 Prompt
-              编排时根据商品类目、穿戴/器物形态与多视图自动区分并查找匹配（人物三视图
-              · 一组 4 张场景 · 4 张构图线稿）
+              编排时根据商品类目、穿戴/器物形态与多视图自动区分并查找匹配（素人骨相档案
+              · 一组 4 张实景空镜 · 4 张构图线稿）
             </Text>
             {!readonly && (
               <Button
@@ -598,7 +640,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
           />
         ) : (
           <Flex vertical gap={10}>
-            {/* 第 1 块：人物三视图 */}
+            {/* ② 出镜素人骨相与神态档案 */}
             {isObjectMode ? (
               <div
                 style={{
@@ -614,7 +656,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                       style={{ fontSize: 12, color: token.colorTextTertiary }}
                     />
                     <Text strong style={{ fontSize: 12 }}>
-                      人物三视图
+                      ② 出镜素人骨相与神态档案
                     </Text>
                   </Space>
                   <Text type="secondary" style={{ fontSize: 11.5 }}>
@@ -635,13 +677,13 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                   minWidth: 0,
                 }}
               >
-                <Flex justify="space-between" align="center" gap={6}>
-                  <Space size={4}>
+                <Flex justify="space-between" align="center" gap={6} wrap="wrap">
+                  <Space size={6}>
                     <UserOutlined
                       style={{ fontSize: 12, color: token.colorPrimary }}
                     />
                     <Text strong style={{ fontSize: 12 }}>
-                      人物三视图
+                      ② 出镜素人骨相与神态档案
                     </Text>
                   </Space>
                   <Button
@@ -651,48 +693,62 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                     style={{ padding: 0, height: 'auto', fontSize: 11 }}
                     onClick={() => setPersonaModalOpen(true)}
                   >
-                    人物三视图提示词
+                    素人骨相档案
                   </Button>
                 </Flex>
 
                 <Flex gap={10} align="center" style={{ minWidth: 0 }}>
-                  {personaUrl && (
-                    <div
-                      style={{
-                        width: 148,
-                        flexShrink: 0,
-                        aspectRatio: '16 / 9',
-                        borderRadius: 6,
-                        overflow: 'hidden',
-                        border: `1px solid ${token.colorBorderSecondary}`,
-                        background: '#ffffff',
-                      }}
-                    >
-                      <Image
-                        src={buildJdThumbImageUrl(personaUrl)}
-                        preview={{ src: buildJdImageUrl(personaUrl) }}
-                        fallback={JD_IMAGE_FALLBACK_DATA_URI}
-                        alt={personaTitle}
-                        width="100%"
-                        height="100%"
+                  {personaUrl &&
+                    !Boolean(
+                      (personaCard as Record<string, unknown> | null)
+                        ?.prompt_only,
+                    ) &&
+                    !readStringField(
+                      personaCard as Record<string, unknown> | null,
+                      'id',
+                      'asset_uid',
+                    ).includes('PERSONA-DYN-') && (
+                      <div
                         style={{
-                          objectFit: 'contain',
-                          display: 'block',
+                          width: 148,
+                          flexShrink: 0,
+                          aspectRatio: '16 / 9',
+                          borderRadius: 6,
+                          overflow: 'hidden',
+                          border: `1px solid ${token.colorBorderSecondary}`,
                           background: '#ffffff',
                         }}
-                      />
-                    </div>
-                  )}
-                  <Flex vertical gap={4} style={{ minWidth: 0, flex: 1 }}>
-                    <Tooltip title={personaTitle}>
-                      <Text
-                        strong
-                        ellipsis
-                        style={{ fontSize: 12, color: token.colorText }}
                       >
-                        {personaTitle}
-                      </Text>
-                    </Tooltip>
+                        <Image
+                          src={buildJdThumbImageUrl(personaUrl)}
+                          preview={{ src: buildJdImageUrl(personaUrl) }}
+                          fallback={JD_IMAGE_FALLBACK_DATA_URI}
+                          alt={personaTitle}
+                          width="100%"
+                          height="100%"
+                          style={{
+                            objectFit: 'contain',
+                            display: 'block',
+                            background: '#ffffff',
+                          }}
+                        />
+                      </div>
+                    )}
+                  <Flex vertical gap={4} style={{ minWidth: 0, flex: 1 }}>
+                    <Flex align="center" gap={6} wrap="wrap">
+                      <Tooltip title={personaTitle}>
+                        <Text
+                          strong
+                          ellipsis
+                          style={{ fontSize: 12, color: token.colorText }}
+                        >
+                          {personaTitle}
+                        </Text>
+                      </Tooltip>
+                      <Tag color="green" style={{ margin: 0, fontSize: 10.5 }}>
+                        半身高清定妆 → 跨镜锁同人同光
+                      </Tag>
+                    </Flex>
                     <Space size={4} wrap>
                       {personaGender && (
                         <Tag color="blue" style={{ margin: 0, fontSize: 10.5 }}>
@@ -705,11 +761,18 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                         </Tag>
                       )}
                     </Space>
-                    {personaExprRule ? (
+                    {personaDistilledAppearance || personaExprRule ? (
                       <Tooltip
                         title={
                           <div>
-                            <div>表情管理：{personaExprRule}</div>
+                            {personaDistilledAppearance && (
+                              <div>骨相：{personaDistilledAppearance}</div>
+                            )}
+                            {personaExprRule && (
+                              <div style={{ marginTop: 4 }}>
+                                表情管理：{personaExprRule}
+                              </div>
+                            )}
                             {personaMicroAction && (
                               <div style={{ marginTop: 4 }}>
                                 微动作规范：{personaMicroAction}
@@ -729,12 +792,12 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                             overflow: 'hidden',
                           }}
                         >
-                          {personaExprRule}
+                          {personaDistilledAppearance || personaExprRule}
                         </div>
                       </Tooltip>
                     ) : (
                       <Text type="secondary" style={{ fontSize: 11 }}>
-                        自然素人光影锚点
+                        自然素人骨相 · 半身实景定妆后锁紧致人脸锚点跨镜复用
                       </Text>
                     )}
                   </Flex>
@@ -742,164 +805,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
               </div>
             )}
 
-            {/* 第 2 块：纯净场景空镜（一组 4 张） */}
-            <div>
-              <Flex
-                justify="space-between"
-                align="center"
-                style={{ marginBottom: 6 }}
-              >
-                <Space size={4}>
-                  <PictureOutlined
-                    style={{ fontSize: 12, color: token.colorSuccess }}
-                  />
-                  <Text
-                    strong
-                    style={{ fontSize: 11.5, color: token.colorTextSecondary }}
-                  >
-                    纯净场景空镜（一组 4 张）
-                  </Text>
-                </Space>
-                {envDisplayTitle && (
-                  <Tooltip title={envDisplayTitle}>
-                    <Text
-                      type="secondary"
-                      ellipsis
-                      style={{ fontSize: 11, maxWidth: '55%' }}
-                    >
-                      {envDisplayTitle}
-                    </Text>
-                  </Tooltip>
-                )}
-              </Flex>
-
-              {sceneQuad.length > 0 ? (
-                <Image.PreviewGroup items={scenePreviewUrls}>
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: 'repeat(4, minmax(0, 1fr))',
-                      gap: 8,
-                    }}
-                  >
-                    {sceneQuad.map((sceneItem) => {
-                      const versionedSceneUrl = appendVisualAssetVersion(
-                        sceneItem.envUrl,
-                        recipeAssetVersion,
-                      );
-                      return (
-                        <div
-                          key={`scene-${sceneItem.shotIndex}-${sceneItem.envUid || sceneItem.envUrl}`}
-                          style={{
-                            borderRadius: 7,
-                            padding: 5,
-                            border: `1px solid ${token.colorBorderSecondary}`,
-                            background: token.colorFillQuaternary,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            gap: 4,
-                            minWidth: 0,
-                          }}
-                        >
-                          <Flex
-                            justify="space-between"
-                            align="center"
-                            gap={4}
-                            style={{ minWidth: 0 }}
-                          >
-                            <Text
-                              strong
-                              ellipsis
-                              style={{ fontSize: 11, color: token.colorText }}
-                            >
-                              {sceneItem.label}
-                            </Text>
-                            {sceneItem.zoomFactor && (
-                              <Tag
-                                color="gold"
-                                style={{
-                                  margin: 0,
-                                  paddingInline: 4,
-                                  fontSize: 10,
-                                  lineHeight: '16px',
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {sceneItem.zoomFactor}
-                              </Tag>
-                            )}
-                          </Flex>
-                          <div
-                            style={{
-                              aspectRatio: '3 / 4',
-                              borderRadius: 6,
-                              overflow: 'hidden',
-                              border: `1px solid ${token.colorBorderSecondary}`,
-                              background: '#ffffff',
-                            }}
-                          >
-                            <Image
-                              src={buildJdThumbImageUrl(versionedSceneUrl)}
-                              preview={{
-                                src: buildJdImageUrl(versionedSceneUrl),
-                              }}
-                              fallback={JD_IMAGE_FALLBACK_DATA_URI}
-                              alt={`${envDisplayTitle || '纯净场景空镜'}-视角${sceneItem.shotIndex}`}
-                              width="100%"
-                              height="100%"
-                              style={{
-                                objectFit: 'cover',
-                                display: 'block',
-                                background: '#ffffff',
-                              }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                </Image.PreviewGroup>
-              ) : readonly ? (
-                <div
-                  style={{
-                    width: '100%',
-                    padding: '12px 10px',
-                    borderRadius: 7,
-                    border: `1px dashed ${token.colorBorderSecondary}`,
-                    background: token.colorFillQuaternary,
-                    color: token.colorTextTertiary,
-                    fontSize: 11.5,
-                    textAlign: 'center',
-                  }}
-                >
-                  未挂载场景空镜图
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onOpenAssetLibrary('env_sheet')}
-                  style={{
-                    width: '100%',
-                    padding: '14px 10px',
-                    borderRadius: 7,
-                    border: `1px dashed ${token.colorBorder}`,
-                    background: token.colorFillQuaternary,
-                    color: token.colorTextSecondary,
-                    fontSize: 12,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <PictureOutlined />
-                  <span>暂无匹配场景 · 点击入库</span>
-                </button>
-              )}
-            </div>
-
-            {/* 第 3 块：分镜构图线稿（4 张） */}
+            {/* ③ 苹果相机取景与四镜参考配方（精简合并视图：相机取景 | 动作线稿 | 场景空镜） */}
             <div>
               <Flex
                 justify="space-between"
@@ -908,32 +814,50 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                 gap={6}
                 style={{ marginBottom: 6 }}
               >
-                <Text
-                  strong
-                  style={{ fontSize: 11.5, color: token.colorTextSecondary }}
-                >
-                  分镜构图线稿（4 张）
-                </Text>
-                {hasPhotographerAssets && (
+                <Space size={6} wrap>
+                  <CameraOutlined
+                    style={{ fontSize: 12, color: token.colorPrimary }}
+                  />
+                  <Text
+                    strong
+                    style={{ fontSize: 11.5, color: token.colorTextSecondary }}
+                  >
+                    ③ 苹果相机取景与四镜参考配方
+                  </Text>
+                  {envDisplayTitle && (
+                    <Tooltip title={envDisplayTitle}>
+                      <Text
+                        type="secondary"
+                        ellipsis
+                        style={{ fontSize: 11, maxWidth: 200 }}
+                      >
+                        · {envDisplayTitle}
+                      </Text>
+                    </Tooltip>
+                  )}
+                </Space>
+                {(hasPhotographerAssets ||
+                  rawPosePreviewUrls.length > 0 ||
+                  rawScenePreviewUrls.length > 0) && (
                   <Segmented
                     size="small"
-                    value={effectivePoseViewMode}
+                    value={poseViewMode}
                     onChange={(v) =>
                       setPoseViewMode(
-                        v as 'viewfinder' | 'recomposed' | 'original',
+                        v as 'viewfinder' | 'recomposed' | 'zoomed_env',
                       )
                     }
                     options={[
-                      { label: '取景预览', value: 'viewfinder' },
-                      { label: '重排线稿', value: 'recomposed' },
-                      { label: '原线稿', value: 'original' },
+                      { label: '相机取景', value: 'viewfinder' },
+                      { label: '动作线稿', value: 'recomposed' },
+                      { label: '场景空镜', value: 'zoomed_env' },
                     ]}
                   />
                 )}
               </Flex>
 
               {shotsPlan.length > 0 ? (
-                <Image.PreviewGroup items={posePreviewUrls}>
+                <Image.PreviewGroup items={cameraPlanPreviewUrls}>
                   <div
                     style={{
                       display: 'grid',
@@ -942,17 +866,17 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                     }}
                   >
                     {shotsPlan.slice(0, 4).map((shot) => {
-                      const rawCardPoseUrl =
-                        effectivePoseViewMode === 'viewfinder'
+                      const rawCardPlanUrl =
+                        poseViewMode === 'viewfinder'
                           ? shot.viewfinderUrl ||
                             shot.recomposedPoseUrl ||
                             shot.poseUrl
-                          : effectivePoseViewMode === 'recomposed'
+                          : poseViewMode === 'recomposed'
                             ? shot.recomposedPoseUrl || shot.poseUrl
-                            : shot.poseUrl;
+                            : shot.zoomedEnvUrl || shot.envUrl;
                       return (
                         <div
-                          key={`shot-${shot.shotIndex}-${shot.poseUid || 'empty'}`}
+                          key={`shot-plan-${shot.shotIndex}-${shot.poseUid || 'empty'}`}
                           style={{
                             borderRadius: 7,
                             padding: 5,
@@ -1026,6 +950,26 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                                     机位：{shot.cameraRuleText}
                                   </div>
                                 )}
+                                {shot.poseFamily && (
+                                  <div style={{ fontSize: 11, opacity: 0.85 }}>
+                                    动作族：{formatPoseFamilyLabel(shot.poseFamily)}
+                                  </div>
+                                )}
+                                {shot.gazeMode && (
+                                  <div style={{ fontSize: 11, opacity: 0.85 }}>
+                                    视线模式：{formatGazeModeLabel(shot.gazeMode)}
+                                  </div>
+                                )}
+                                {shot.expressionVibe && (
+                                  <div style={{ fontSize: 11, opacity: 0.85 }}>
+                                    神态：{formatExpressionVibeLabel(shot.expressionVibe)}
+                                  </div>
+                                )}
+                                {formatPropTagLabel(shot.propTag) && (
+                                  <div style={{ fontSize: 11, opacity: 0.85 }}>
+                                    随身道具：{formatPropTagLabel(shot.propTag)}
+                                  </div>
+                                )}
                                 {shot.headAndGaze && (
                                   <div style={{ fontSize: 11, opacity: 0.85 }}>
                                     转头/视线：{shot.headAndGaze}
@@ -1061,32 +1005,31 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                                 justifyContent: 'center',
                               }}
                             >
-                              {rawCardPoseUrl ? (
+                              {rawCardPlanUrl ? (
                                 <Image
                                   src={buildJdThumbImageUrl(
                                     appendVisualAssetVersion(
-                                      rawCardPoseUrl,
+                                      rawCardPlanUrl,
                                       recipeAssetVersion,
                                     ),
                                   )}
                                   preview={{
                                     src: buildJdImageUrl(
                                       appendVisualAssetVersion(
-                                        rawCardPoseUrl,
+                                        rawCardPlanUrl,
                                         recipeAssetVersion,
                                       ),
                                     ),
                                   }}
                                   fallback={JD_IMAGE_FALLBACK_DATA_URI}
-                                  alt={`镜头${shot.shotIndex}-${shot.shotLabel}`}
+                                  alt={`相机构图-${shot.shotIndex}-${shot.shotLabel}`}
                                   width="100%"
                                   height="100%"
                                   style={{
                                     objectFit:
-                                      effectivePoseViewMode === 'viewfinder' &&
-                                      shot.viewfinderUrl
-                                        ? 'cover'
-                                        : 'contain',
+                                      poseViewMode === 'recomposed'
+                                        ? 'contain'
+                                        : 'cover',
                                     display: 'block',
                                     background: '#ffffff',
                                   }}
@@ -1105,12 +1048,24 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                                 >
                                   <PictureOutlined style={{ fontSize: 15 }} />
                                   <span style={{ fontSize: 10.5 }}>
-                                    {isObjectMode ? '器物静物' : '无线稿'}
+                                    待生成重排
                                   </span>
                                 </Flex>
                               )}
                             </div>
                           </Tooltip>
+                          {shot.focalEquiv && (
+                            <Text
+                              ellipsis
+                              style={{
+                                fontSize: 10.5,
+                                color: token.colorText,
+                                fontWeight: 500,
+                              }}
+                            >
+                              {shot.focalEquiv}
+                            </Text>
+                          )}
                           {shot.compositionRule && (
                             <Text
                               type="secondary"
@@ -1125,44 +1080,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                     })}
                   </div>
                 </Image.PreviewGroup>
-              ) : readonly ? (
-                <div
-                  style={{
-                    width: '100%',
-                    padding: '12px 10px',
-                    borderRadius: 7,
-                    border: `1px dashed ${token.colorBorderSecondary}`,
-                    background: token.colorFillQuaternary,
-                    color: token.colorTextTertiary,
-                    fontSize: 11.5,
-                    textAlign: 'center',
-                  }}
-                >
-                  未挂载动作线稿参考图
-                </div>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onOpenAssetLibrary('pose_single')}
-                  style={{
-                    width: '100%',
-                    padding: '14px 10px',
-                    borderRadius: 7,
-                    border: `1px dashed ${token.colorBorder}`,
-                    background: token.colorFillQuaternary,
-                    color: token.colorTextSecondary,
-                    fontSize: 12,
-                    cursor: 'pointer',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    gap: 6,
-                  }}
-                >
-                  <PictureOutlined />
-                  <span>暂无匹配分镜线稿 · 点击前往资产库入库</span>
-                </button>
-              )}
+              ) : null}
             </div>
 
             {/* 第 3 层：部位自适应色卡 & 拆分纯文本「机位规则 + 光影规则」 */}
@@ -1557,6 +1475,11 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
         title={personaTitle}
         genderLabel={personaGender}
         ageLabel={personaAge}
+        hair={personaHair}
+        faceBone={personaFaceBone}
+        skinTexture={personaSkinTexture}
+        vibeKeywords={personaVibeKeywords as string | string[] | undefined}
+        promptOnly={personaPromptOnly}
         multiviewPromptCn={personaMultiviewPromptCn}
         multiviewPromptFile={personaMultiviewPromptFile}
         distilledAppearanceCn={personaDistilledAppearance}

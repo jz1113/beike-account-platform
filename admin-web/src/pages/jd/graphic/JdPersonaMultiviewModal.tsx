@@ -6,6 +6,7 @@ import {
 import {
   App,
   Button,
+  Collapse,
   Empty,
   Flex,
   Modal,
@@ -14,7 +15,8 @@ import {
   Typography,
   theme,
 } from 'antd';
-import React from 'react';
+import React, { useMemo } from 'react';
+import { formatVibeKeywordsText } from './jdVisualRecipeHelpers';
 
 const { Text } = Typography;
 
@@ -28,12 +30,18 @@ export interface JdPersonaMultiviewModalProps {
   distilledAppearanceCn?: string;
   expressionManagement?: string;
   microActionRules?: string;
+  hair?: string;
+  faceBone?: string;
+  skinTexture?: string;
+  vibeKeywords?: string | string[];
+  promptOnly?: boolean;
   onClose: () => void;
 }
 
 /**
- * 真实人设卡「人物三视图设定板提示词（16:9 · 1×4）」弹窗：
- * 用于查看、复制 3840×2160（16:9 · 1×4 纯白底：正/侧/背全身三视图 + 正面头肩特写）中文生图提示词及实拍提炼骨相/微动作规范。
+ * 「虚拟素人骨相与神态档案（纯文本 · 零真人照片）」弹窗：
+ * 用于查看与复制 Stage A 实景首镜纯文本素人骨相定妆锚点、肤质发型、表情管理与肢体微动作规范；
+ * 若历史自定义卡仍携带非空 multiviewPromptCn，则以折叠区块兼容展示。
  */
 export const JdPersonaMultiviewModal: React.FC<
   JdPersonaMultiviewModalProps
@@ -47,12 +55,69 @@ export const JdPersonaMultiviewModal: React.FC<
   distilledAppearanceCn,
   expressionManagement,
   microActionRules,
+  hair,
+  faceBone,
+  skinTexture,
+  vibeKeywords,
+  promptOnly = true,
   onClose,
 }) => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
 
-  const handleCopy = async (text?: string, label = '人物三视图提示词') => {
+  const vibeKeywordsText = useMemo(
+    () => formatVibeKeywordsText(vibeKeywords),
+    [vibeKeywords],
+  );
+  const cleanAppearance = (distilledAppearanceCn || '').trim();
+  const cleanFaceBone = (faceBone || '').trim();
+  const cleanSkinTexture = (skinTexture || '').trim();
+  const cleanHair = (hair || '').trim();
+  const cleanExpr = (expressionManagement || '').trim();
+  const cleanMicro = (microActionRules || '').trim();
+  const cleanLegacyPrompt = (multiviewPromptCn || '').trim();
+  const cleanLegacyFile = (multiviewPromptFile || '').trim();
+
+  const hasStructuredFields = Boolean(
+    cleanAppearance ||
+      cleanFaceBone ||
+      cleanSkinTexture ||
+      cleanHair ||
+      vibeKeywordsText ||
+      cleanExpr ||
+      cleanMicro,
+  );
+  const hasAnyContent = Boolean(hasStructuredFields || cleanLegacyPrompt);
+
+  const personaAnchorCopyText = useMemo(() => {
+    const lines = [
+      title || genderLabel || ageLabel
+        ? `【素人档案】${[title, genderLabel, ageLabel].filter(Boolean).join(' · ')}`
+        : '',
+      cleanAppearance ? `【实拍提炼骨相/肤质】${cleanAppearance}` : '',
+      cleanFaceBone ? `【骨相特征】${cleanFaceBone}` : '',
+      cleanSkinTexture ? `【肤质细节】${cleanSkinTexture}` : '',
+      cleanHair ? `【自然发型】${cleanHair}` : '',
+      vibeKeywordsText ? `【气质氛围】${vibeKeywordsText}` : '',
+      cleanExpr ? `【表情管理规范】${cleanExpr}` : '',
+      cleanMicro ? `【肢体微动作规范】${cleanMicro}` : '',
+    ].filter(Boolean);
+    return lines.join('\n') || cleanLegacyPrompt;
+  }, [
+    title,
+    genderLabel,
+    ageLabel,
+    cleanAppearance,
+    cleanFaceBone,
+    cleanSkinTexture,
+    cleanHair,
+    vibeKeywordsText,
+    cleanExpr,
+    cleanMicro,
+    cleanLegacyPrompt,
+  ]);
+
+  const handleCopy = async (text?: string, label = '素人骨相锚点') => {
     const clean = (text || '').trim();
     if (!clean) return;
     try {
@@ -72,7 +137,7 @@ export const JdPersonaMultiviewModal: React.FC<
       title={
         <Space size={8} wrap>
           <UserOutlined style={{ color: token.colorPrimary }} />
-          <span>人物三视图设定板提示词（16:9 · 1×4）</span>
+          <span>虚拟素人骨相与神态档案（纯文本 · 零真人照片）</span>
           {title && (
             <Text type="secondary" style={{ fontSize: 13, fontWeight: 400 }}>
               {title}
@@ -88,21 +153,27 @@ export const JdPersonaMultiviewModal: React.FC<
               {ageLabel}
             </Tag>
           )}
+          {promptOnly && (
+            <Tag color="green" style={{ margin: 0 }}>
+              纯文本入词
+            </Tag>
+          )}
         </Space>
       }
       footer={
         <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
           <Text type="secondary" style={{ fontSize: 12 }}>
-            规格：3840×2160（16:9 · 1×4 纯白底 · 正/侧/背全身三视图 + 正面头肩特写）
+            机制：Stage A 实景首镜纯文本骨相定妆 -&gt; Stage B 自动裁取首镜 3:4
+            头肩特写锁脸（已废除 1×4 白底棚拍板）
           </Text>
           <Space>
-            {multiviewPromptCn && (
+            {personaAnchorCopyText && (
               <Button
                 type="primary"
                 icon={<CopyOutlined />}
-                onClick={() => void handleCopy(multiviewPromptCn)}
+                onClick={() => void handleCopy(personaAnchorCopyText)}
               >
-                一键复制人物三视图提示词
+                一键复制素人骨相锚点
               </Button>
             )}
             <Button onClick={onClose}>关闭</Button>
@@ -111,110 +182,156 @@ export const JdPersonaMultiviewModal: React.FC<
       }
     >
       <Flex vertical gap={12}>
-        {multiviewPromptFile && (
-          <Flex
-            align="center"
-            justify="space-between"
-            gap={8}
-            style={{
-              padding: '6px 10px',
-              borderRadius: 6,
-              background: token.colorFillQuaternary,
-              border: `1px solid ${token.colorBorderSecondary}`,
-            }}
-          >
-            <Space size={6} style={{ minWidth: 0 }}>
-              <FileTextOutlined style={{ color: token.colorTextSecondary }} />
-              <Text
-                type="secondary"
-                ellipsis={{ tooltip: multiviewPromptFile }}
-                style={{ fontSize: 12, fontFamily: 'monospace' }}
+        {!hasAnyContent ? (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description="当前素人档案尚未同步骨相与神态规范文本（待资产库同步入库后自动展示）"
+          />
+        ) : (
+          <>
+            {hasStructuredFields && (
+              <Flex
+                vertical
+                gap={8}
+                style={{
+                  padding: '12px 14px',
+                  borderRadius: 8,
+                  background: token.colorFillQuaternary,
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  fontSize: 13,
+                  lineHeight: 1.65,
+                }}
               >
-                {multiviewPromptFile}
-              </Text>
-            </Space>
-            <Button
-              size="small"
-              type="link"
-              onClick={() => void handleCopy(multiviewPromptFile, '文件路径')}
-            >
-              复制路径
-            </Button>
-          </Flex>
-        )}
+                {cleanAppearance && (
+                  <div>
+                    <Text strong>实拍提炼骨相/肤质：</Text>
+                    <Text>{cleanAppearance}</Text>
+                  </div>
+                )}
+                {cleanFaceBone && (
+                  <div>
+                    <Text strong>骨相特征：</Text>
+                    <Text>{cleanFaceBone}</Text>
+                  </div>
+                )}
+                {cleanSkinTexture && (
+                  <div>
+                    <Text strong>皮肤质感：</Text>
+                    <Text>{cleanSkinTexture}</Text>
+                  </div>
+                )}
+                {cleanHair && (
+                  <div>
+                    <Text strong>自然发型：</Text>
+                    <Text>{cleanHair}</Text>
+                  </div>
+                )}
+                {vibeKeywordsText && (
+                  <div>
+                    <Text strong>气质氛围：</Text>
+                    <Text>{vibeKeywordsText}</Text>
+                  </div>
+                )}
+                {cleanExpr && (
+                  <div>
+                    <Text strong>表情管理规范：</Text>
+                    <Text>{cleanExpr}</Text>
+                  </div>
+                )}
+                {cleanMicro && (
+                  <div>
+                    <Text strong>肢体微动作规范：</Text>
+                    <Text>{cleanMicro}</Text>
+                  </div>
+                )}
+              </Flex>
+            )}
 
-        {(distilledAppearanceCn ||
-          expressionManagement ||
-          microActionRules) && (
-          <Flex
-            vertical
-            gap={6}
-            style={{
-              padding: '10px 12px',
-              borderRadius: 8,
-              background: token.colorFillQuaternary,
-              border: `1px solid ${token.colorBorderSecondary}`,
-              fontSize: 12.5,
-            }}
-          >
-            {distilledAppearanceCn && (
-              <div>
-                <Text strong>实拍提炼骨相/肤质：</Text>
-                <Text>{distilledAppearanceCn}</Text>
-              </div>
+            {cleanLegacyPrompt && (
+              <Collapse
+                size="small"
+                defaultActiveKey={hasStructuredFields ? [] : ['legacy']}
+                items={[
+                  {
+                    key: 'legacy',
+                    label: (
+                      <Space size={6}>
+                        <FileTextOutlined />
+                        <span>历史自定义设定板补充文本（兼容留存）</span>
+                      </Space>
+                    ),
+                    extra: (
+                      <Button
+                        size="small"
+                        type="link"
+                        style={{ padding: 0, height: 'auto' }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void handleCopy(cleanLegacyPrompt, '历史补充文本');
+                        }}
+                      >
+                        复制文本
+                      </Button>
+                    ),
+                    children: (
+                      <Flex vertical gap={8}>
+                        {cleanLegacyFile && (
+                          <Flex
+                            align="center"
+                            justify="space-between"
+                            gap={8}
+                            style={{
+                              padding: '4px 8px',
+                              borderRadius: 6,
+                              background: token.colorBgContainer,
+                              border: `1px solid ${token.colorBorderSecondary}`,
+                            }}
+                          >
+                            <Text
+                              type="secondary"
+                              ellipsis={{ tooltip: cleanLegacyFile }}
+                              style={{ fontSize: 12, fontFamily: 'monospace' }}
+                            >
+                              {cleanLegacyFile}
+                            </Text>
+                            <Button
+                              size="small"
+                              type="link"
+                              onClick={() =>
+                                void handleCopy(cleanLegacyFile, '文件路径')
+                              }
+                            >
+                              复制路径
+                            </Button>
+                          </Flex>
+                        )}
+                        <pre
+                          style={{
+                            margin: 0,
+                            padding: '10px 12px',
+                            borderRadius: 6,
+                            border: `1px solid ${token.colorBorderSecondary}`,
+                            background: token.colorBgContainer,
+                            fontFamily:
+                              'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                            fontSize: 12,
+                            lineHeight: 1.6,
+                            whiteSpace: 'pre-wrap',
+                            wordBreak: 'break-word',
+                            maxHeight: 280,
+                            overflowY: 'auto',
+                          }}
+                        >
+                          {cleanLegacyPrompt}
+                        </pre>
+                      </Flex>
+                    ),
+                  },
+                ]}
+              />
             )}
-            {expressionManagement && (
-              <div>
-                <Text strong>表情管理规范：</Text>
-                <Text>{expressionManagement}</Text>
-              </div>
-            )}
-            {microActionRules && (
-              <div>
-                <Text strong>肢体微动作规范：</Text>
-                <Text>{microActionRules}</Text>
-              </div>
-            )}
-          </Flex>
+          </>
         )}
-
-        <div>
-          <Flex
-            justify="space-between"
-            align="center"
-            style={{ marginBottom: 6 }}
-          >
-            <Text strong style={{ fontSize: 13 }}>
-              完整中文人物三视图绘图提示词 TXT
-            </Text>
-          </Flex>
-          {multiviewPromptCn?.trim() ? (
-            <pre
-              style={{
-                margin: 0,
-                padding: '12px 14px',
-                borderRadius: 8,
-                border: `1px solid ${token.colorBorderSecondary}`,
-                background: token.colorFillQuaternary,
-                fontFamily:
-                  'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-                fontSize: 12,
-                lineHeight: 1.6,
-                whiteSpace: 'pre-wrap',
-                wordBreak: 'break-word',
-                maxHeight: 340,
-                overflowY: 'auto',
-              }}
-            >
-              {multiviewPromptCn}
-            </pre>
-          ) : (
-            <Empty
-              image={Empty.PRESENTED_IMAGE_SIMPLE}
-              description="当前人设卡尚未同步人物三视图提示词 TXT（待资产库同步入库后自动展示）"
-            />
-          )}
-        </div>
       </Flex>
     </Modal>
   );

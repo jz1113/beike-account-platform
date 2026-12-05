@@ -20,12 +20,14 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	xdraw "golang.org/x/image/draw"
 
 	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/model"
+	"meituan-novel-backend/internal/store"
 )
 
 var (
@@ -35,7 +37,76 @@ var (
 	envTitleSuffixNthRe   = regexp.MustCompile(`[·•\-—|/]*\s*[（(]?\s*第\s*\d+\s*/\s*\d+\s*视角\s*[）)]?\s*$`)
 	envTitleSuffixVRe     = regexp.MustCompile(`(?i)[·•\-—|/]+\s*V\d+\s*$`)
 	envTitleSuffixRatioRe = regexp.MustCompile(`\s*[（(]\s*(?:第\s*)?\d+\s*/\s*\d+\s*(?:视角)?\s*[）)]\s*$`)
+	skuPromptNoiseRe      = regexp.MustCompile(`(?i)(?:定制工作服|工作服定制|工作服|企业定制|团购定制|团建定制|刺绣定制|定制图案|定制\s*logo|logo\s*定制|印字\s*logo|印\s*logo|可印\s*logo|免费印字|免费印标|免费绣字|可印字|印字|加印|定制|班服|文化衫|京东奥莱|官方旗舰|正品保障)`)
+	skuSizeBracketRe      = regexp.MustCompile(`(?i)[（(][^）)]*(?:尺码|码|建议|斤|款号|货号|S[-~/]?\d*XL|M/L|偏小|偏大)[^）)]*[）)]`)
+	skuTrailingCharRe     = regexp.MustCompile(`\s+[A-Za-z]{1,2}$`)
 )
+
+// sanitizeJdSkuNoiseForPrompt 清理传入多视图与生图编排中的定制/印字/促销噪音词，避免生图模型在素面衣服上幻想乱码文字。
+func sanitizeJdSkuNoiseForPrompt(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	s = skuSizeBracketRe.ReplaceAllString(s, " ")
+	s = skuPromptNoiseRe.ReplaceAllString(s, " ")
+	s = skuTrailingCharRe.ReplaceAllString(strings.TrimSpace(s), "")
+	s = strings.Join(strings.Fields(s), " ")
+	return strings.Trim(s, " ·•-—|/")
+}
+
+func isPlainJdLogoFact(logoFact string) bool {
+	lf := strings.TrimSpace(logoFact)
+	if lf == "" {
+		return false
+	}
+	return strings.Contains(lf, "纯素面") ||
+		strings.Contains(lf, "无外露Logo") ||
+		strings.Contains(lf, "无外露logo") ||
+		strings.Contains(lf, "无外露标识") ||
+		strings.Contains(lf, "无Logo") ||
+		strings.Contains(lf, "无logo") ||
+		strings.Contains(lf, "无商标") ||
+		strings.Contains(lf, "无标志") ||
+		strings.Contains(lf, "无印花")
+}
+
+func isGenericJdMultiviewSummary(summary string, rawSkuName string) bool {
+	s := strings.TrimSpace(summary)
+	if s == "" {
+		return true
+	}
+	if strings.Contains(s, "编译 16:9 多视图") || strings.Contains(s, "编译16:9多视图") {
+		return true
+	}
+	if skuPromptNoiseRe.MatchString(s) {
+		return true
+	}
+	norm := strings.TrimSpace(strings.TrimSuffix(s, "；无背面实证，已锁定禁造背面"))
+	if raw := strings.TrimSpace(rawSkuName); raw != "" && norm == raw {
+		return true
+	}
+	return false
+}
+
+func buildRichJdMultiviewSummary(spec *jdMultiviewSpec, logoFact string) string {
+	if spec == nil {
+		return ""
+	}
+	parts := make([]string, 0, 4)
+	for _, item := range []string{
+		sanitizeJdSkuNoiseForPrompt(spec.Colors),
+		sanitizeJdSkuNoiseForPrompt(spec.Structure),
+		sanitizeJdSkuNoiseForPrompt(spec.Materials),
+		sanitizeJdSkuNoiseForPrompt(logoFact),
+	} {
+		item = strings.TrimSpace(item)
+		if item != "" && !strings.Contains(item, "严格锁定参考图") {
+			parts = append(parts, item)
+		}
+	}
+	return strings.Join(parts, "；")
+}
 
 func cleanJdEnvTitle(title string) string {
 	s := strings.TrimSpace(title)
@@ -160,6 +231,114 @@ func resolveComposedPreviewFileURL(localPath, visualAssetsRoot string) string {
 	return ""
 }
 
+// ensureSelectedAssetsLocalAndRecomposeIfNeeded 检查首轮编排选中的资产是否在本地热缓存；若存在已淘汰冷资产则并发回源后重跑一次确定性编排。
+func (s *Server) ensureSelectedAssetsLocalAndRecomposeIfNeeded(
+	ctx context.Context,
+	scriptPath string,
+	payload map[string]any,
+	out *rawPromptOrchestratorStdout,
+	snap *model.JdVisualAssetSnapshot,
+) (*rawPromptOrchestratorStdout, *model.JdVisualAssetSnapshot) {
+	if s == nil || s.store == nil || out == nil {
+		return out, snap
+	}
+	uids := make([]string, 0, 12)
+	seen := make(map[string]struct{}, 12)
+	addUID := func(u string) {
+		t := strings.TrimSpace(u)
+		if t == "" {
+			return
+		}
+		if _, ok := seen[t]; ok {
+			return
+		}
+		seen[t] = struct{}{}
+		uids = append(uids, t)
+	}
+	if len(out.Persona) > 0 {
+		if po, ok := out.Persona["prompt_only"].(bool); !ok || !po {
+			addUID(jsonStringField(out.Persona, "asset_uid"))
+		}
+	}
+	if len(out.SelectedAssets) > 0 {
+		addUID(jsonStringField(out.SelectedAssets, "env_uid"))
+		if rawList, ok := out.SelectedAssets["pose_uids"].([]any); ok {
+			for _, v := range rawList {
+				if sv, ok2 := v.(string); ok2 {
+					addUID(sv)
+				}
+			}
+		}
+	}
+	for _, sp := range out.ShotsPlan {
+		addUID(sp.PoseUID)
+		addUID(sp.EnvUID)
+	}
+	if len(uids) == 0 {
+		return out, snap
+	}
+
+	var (
+		needRecompose   bool
+		needSnapRefresh bool
+		mu              sync.Mutex
+		wg              sync.WaitGroup
+	)
+	for _, uid := range uids {
+		asset, err := s.store.GetJdVisualAssetByUID(uid)
+		if err != nil || asset == nil {
+			continue
+		}
+		fp := strings.TrimSpace(asset.FilePath)
+		if fp != "" {
+			if st, sErr := os.Stat(fp); sErr == nil && !st.IsDir() && st.Size() > 0 {
+				s.touchJdLocalAssetCache(fp)
+				continue
+			}
+		}
+		if !isHTTPURL(asset.FileURL) && extractObjectKeyFromMetaJSON(asset.MetaJSON) == "" {
+			continue
+		}
+		wg.Add(1)
+		go func(it model.JdVisualAssetItem) {
+			defer wg.Done()
+			localPath, lErr := s.EnsureVisualAssetLocal(ctx, it)
+			if lErr != nil || localPath == "" {
+				return
+			}
+			mu.Lock()
+			needRecompose = true
+			if strings.TrimSpace(it.FilePath) == "" {
+				meta := map[string]any{}
+				if strings.TrimSpace(it.MetaJSON) != "" {
+					_ = json.Unmarshal([]byte(it.MetaJSON), &meta)
+				}
+				meta["file_path"] = localPath
+				if mb, mErr := json.Marshal(meta); mErr == nil {
+					if s.store.UpdateJdVisualAssetStorageMeta(it.ID, localPath, it.FileURL, string(mb)) == nil {
+						needSnapRefresh = true
+					}
+				}
+			}
+			mu.Unlock()
+		}(*asset)
+	}
+	wg.Wait()
+
+	if needSnapRefresh {
+		if refreshed, rErr := s.store.RefreshJdVisualAssetsSnapshot(); rErr == nil && refreshed != nil {
+			snap = refreshed
+		}
+	}
+	if !needRecompose {
+		return out, snap
+	}
+	if out2, rErr := runJdPromptOrchestratorScript(ctx, scriptPath, payload); rErr == nil && out2 != nil && !(out2.Skipped || strings.EqualFold(strings.TrimSpace(out2.Status), "SKIPPED")) {
+		return out2, snap
+	}
+	return out, snap
+}
+
 func populateJdShotComposedPreviewURLs(shotsPlan []JdOrchestratorShotPlan, visualAssetsRoot string) {
 	for i := range shotsPlan {
 		sp := &shotsPlan[i]
@@ -210,6 +389,12 @@ type JdOrchestratorShotPlan struct {
 	ViewfinderURL      string         `json:"viewfinder_url,omitempty"`
 	EnvTitle           string         `json:"env_title,omitempty"`
 	SceneGroupID       string         `json:"scene_group_id,omitempty"`
+	SpaceType          string         `json:"space_type,omitempty"`
+	PoseFamily         string         `json:"pose_family,omitempty"`
+	GazeMode           string         `json:"gaze_mode,omitempty"`
+	ExpressionVibe     string         `json:"expression_vibe,omitempty"`
+	PropTag            string         `json:"prop_tag,omitempty"`
+	PropGenericDesc    string         `json:"prop_generic_desc,omitempty"`
 	ViewIndex          int            `json:"view_index,omitempty"`
 	LightingTag        string         `json:"lighting_tag,omitempty"`
 	EnvVariant         string         `json:"env_variant,omitempty"`
@@ -220,6 +405,8 @@ type JdOrchestratorShotPlan struct {
 	IncludePersonaRef  bool           `json:"include_persona_ref"`
 	RefRoles           []string       `json:"ref_roles,omitempty"`
 	Prompt             string         `json:"prompt"`
+	LiveOriginPrompt   string         `json:"live_origin_prompt,omitempty"`
+	LiveAnchorPrompt   string         `json:"live_anchor_prompt,omitempty"`
 }
 
 type jdOrchestratorResult struct {
@@ -848,6 +1035,326 @@ func (s *Server) resolveOrchestratorSkillRules(promptSkillID int64) (string, *mo
 }
 
 // orchestrateJdPostWithSkill 联动「图文Prompt编排」脚本、系统视觉资产库快照与 Go 原生 2×2 线稿拼图，失败或无资产时自动降级回单图 Prompt。
+type skuInFlightRecipeEntry struct {
+	SceneGroupID string
+	SpaceType    string
+	LightingTag  string
+	PersonaID    string
+	PoseUIDs     []string
+	PoseFamilies []string
+	ExpiresAt    time.Time
+}
+
+var (
+	skuRecipeLedgerMu      sync.Mutex
+	skuInFlightSlotRecipes = make(map[string]skuInFlightRecipeEntry)
+)
+
+func extractRecipeEnvGroupAndSpace(rm map[string]any) (string, string, string) {
+	var postGroup, postSpace, postLight string
+	if sel, ok := rm["selected_assets"].(map[string]any); ok {
+		if gid := strings.TrimSpace(fmt.Sprintf("%v", sel["scene_group_id"])); gid != "" && gid != "<nil>" {
+			postGroup = gid
+		}
+		if st := strings.TrimSpace(fmt.Sprintf("%v", sel["space_type"])); st != "" && st != "<nil>" {
+			postSpace = strings.ToLower(st)
+		}
+		if es, ok2 := sel["env_sheet"].(map[string]any); ok2 {
+			if postGroup == "" {
+				for _, gk := range []string{"scene_group_id", "sceneGroupId"} {
+					if gid := strings.TrimSpace(fmt.Sprintf("%v", es[gk])); gid != "" && gid != "<nil>" {
+						postGroup = gid
+						break
+					}
+				}
+			}
+			if postSpace == "" {
+				for _, sk := range []string{"space_type", "spaceType"} {
+					if st := strings.TrimSpace(fmt.Sprintf("%v", es[sk])); st != "" && st != "<nil>" {
+						postSpace = strings.ToLower(st)
+						break
+					}
+				}
+			}
+			if postLight == "" {
+				for _, lk := range []string{"lighting_tag", "lightingTag"} {
+					if lt := strings.TrimSpace(fmt.Sprintf("%v", es[lk])); lt != "" && lt != "<nil>" {
+						postLight = strings.ToLower(lt)
+						break
+					}
+				}
+			}
+		}
+	}
+	if rawShots, ok := rm["shots_plan"].([]any); ok {
+		for _, rs := range rawShots {
+			sm, ok2 := rs.(map[string]any)
+			if !ok2 {
+				continue
+			}
+			if postGroup == "" {
+				if g := strings.TrimSpace(fmt.Sprintf("%v", sm["scene_group_id"])); g != "" && g != "<nil>" {
+					postGroup = g
+				}
+			}
+			if postSpace == "" {
+				if st := strings.TrimSpace(fmt.Sprintf("%v", sm["space_type"])); st != "" && st != "<nil>" {
+					postSpace = strings.ToLower(st)
+				}
+			}
+			if postLight == "" {
+				if lt := strings.TrimSpace(fmt.Sprintf("%v", sm["lighting_tag"])); lt != "" && lt != "<nil>" {
+					postLight = strings.ToLower(lt)
+				}
+			}
+		}
+	}
+	return postGroup, postSpace, postLight
+}
+
+func (s *Server) collectSkuRecipeHistory(sku model.JdSkuPoolItem, currentSlot int) map[string]any {
+	usedGroupsMap := make(map[string]struct{})
+	spaceCounts := make(map[string]int)
+	lightCounts := make(map[string]int)
+	globalGroupCounts := make(map[string]int)
+	globalSpaceCounts := make(map[string]int)
+	globalPoseCounts := make(map[string]int)
+	usedPersonasMap := make(map[string]struct{})
+	usedPosesMap := make(map[string]struct{})
+	familyCounts := make(map[string]int)
+
+	if s != nil && s.store != nil {
+		// 1. 统计全库跨 SKU 场景组、空间地貌与动作线稿全局使用频次，防止不同 SKU 扎堆复用同一空镜组或动作线稿
+		if allItems, allErr := s.store.ListJdContents("graphic", "ALL", "", "ALL", "", 240); allErr == nil {
+			for _, it := range allItems {
+				if currentSlot > 0 && it.SlotIndex == currentSlot &&
+					((sku.ID > 0 && it.SkuPoolID == sku.ID) || (it.SkuPoolID == 0 && strings.TrimSpace(sku.SkuID) != "" && it.SkuID == sku.SkuID)) {
+					continue
+				}
+				recipePath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(it.ID, 10), "recipe_meta.json")
+				raw, rErr := os.ReadFile(recipePath)
+				if rErr != nil || len(raw) == 0 {
+					continue
+				}
+				var rm map[string]any
+				if json.Unmarshal(raw, &rm) != nil {
+					continue
+				}
+				gGroup, gSpace, _ := extractRecipeEnvGroupAndSpace(rm)
+				if gGroup != "" {
+					globalGroupCounts[gGroup]++
+				}
+				if gSpace != "" {
+					globalSpaceCounts[gSpace]++
+				}
+				seenPostPose := make(map[string]struct{}, 4)
+				if rawShots, ok := rm["shots_plan"].([]any); ok {
+					for _, rs := range rawShots {
+						sm, ok2 := rs.(map[string]any)
+						if !ok2 {
+							continue
+						}
+						if puid := strings.TrimSpace(fmt.Sprintf("%v", sm["pose_uid"])); puid != "" && puid != "<nil>" {
+							if _, dup := seenPostPose[puid]; !dup {
+								seenPostPose[puid] = struct{}{}
+								globalPoseCounts[puid]++
+							}
+						}
+					}
+				}
+				if sel, ok := rm["selected_assets"].(map[string]any); ok {
+					if rawPuids, ok2 := sel["pose_uids"].([]any); ok2 {
+						for _, rp := range rawPuids {
+							if puid := strings.TrimSpace(fmt.Sprintf("%v", rp)); puid != "" && puid != "<nil>" {
+								if _, dup := seenPostPose[puid]; !dup {
+									seenPostPose[puid] = struct{}{}
+									globalPoseCounts[puid]++
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if s != nil && s.store != nil && (sku.ID > 0 || strings.TrimSpace(sku.SkuID) != "") {
+		items, err := s.store.ListJdContents("graphic", "ALL", "", "ALL", strings.TrimSpace(sku.SkuID), 60)
+		if err == nil {
+			for _, it := range items {
+				if sku.ID > 0 && it.SkuPoolID > 0 && it.SkuPoolID != sku.ID {
+					continue
+				}
+				if it.SkuPoolID == 0 && strings.TrimSpace(sku.SkuID) != "" && it.SkuID != sku.SkuID {
+					continue
+				}
+				if currentSlot > 0 && it.SlotIndex == currentSlot {
+					continue
+				}
+				recipePath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(it.ID, 10), "recipe_meta.json")
+				raw, rErr := os.ReadFile(recipePath)
+				if rErr != nil || len(raw) == 0 {
+					continue
+				}
+				var rm map[string]any
+				if json.Unmarshal(raw, &rm) != nil {
+					continue
+				}
+				if sel, ok := rm["selected_assets"].(map[string]any); ok {
+					if pc, ok2 := sel["persona_card"].(map[string]any); ok2 {
+						for _, pk := range []string{"id", "asset_uid"} {
+							if pid := strings.TrimSpace(fmt.Sprintf("%v", pc[pk])); pid != "" && pid != "<nil>" {
+								usedPersonasMap[pid] = struct{}{}
+							}
+						}
+					}
+				}
+				if rawShots, ok := rm["shots_plan"].([]any); ok {
+					for _, rs := range rawShots {
+						sm, ok2 := rs.(map[string]any)
+						if !ok2 {
+							continue
+						}
+						if puid := strings.TrimSpace(fmt.Sprintf("%v", sm["pose_uid"])); puid != "" && puid != "<nil>" {
+							usedPosesMap[puid] = struct{}{}
+						}
+						if pf := strings.TrimSpace(fmt.Sprintf("%v", sm["pose_family"])); pf != "" && pf != "<nil>" {
+							familyCounts[strings.ToLower(pf)]++
+						}
+					}
+				}
+				postGroup, postSpace, postLight := extractRecipeEnvGroupAndSpace(rm)
+				if postGroup != "" {
+					usedGroupsMap[postGroup] = struct{}{}
+				}
+				if postSpace != "" {
+					spaceCounts[postSpace]++
+				}
+				if postLight != "" {
+					lightCounts[postLight]++
+				}
+			}
+		}
+	}
+
+	// 叠加进程内同 SKU 与跨 SKU 尚未落库但正在并发编排/生成的预约资产
+	now := time.Now()
+	prefix := fmt.Sprintf("%d:", sku.ID)
+	selfKey := fmt.Sprintf("%d:%d", sku.ID, currentSlot)
+	skuRecipeLedgerMu.Lock()
+	for k, entry := range skuInFlightSlotRecipes {
+		if now.After(entry.ExpiresAt) {
+			delete(skuInFlightSlotRecipes, k)
+			continue
+		}
+		if k == selfKey {
+			continue
+		}
+		if entry.SceneGroupID != "" {
+			globalGroupCounts[entry.SceneGroupID]++
+		}
+		if entry.SpaceType != "" {
+			globalSpaceCounts[entry.SpaceType]++
+		}
+		for _, pu := range entry.PoseUIDs {
+			if pu != "" {
+				globalPoseCounts[pu]++
+			}
+		}
+		if sku.ID <= 0 || !strings.HasPrefix(k, prefix) {
+			continue
+		}
+		if entry.SceneGroupID != "" {
+			usedGroupsMap[entry.SceneGroupID] = struct{}{}
+		}
+		if entry.SpaceType != "" {
+			spaceCounts[entry.SpaceType]++
+		}
+		if entry.LightingTag != "" {
+			lightCounts[entry.LightingTag]++
+		}
+		if entry.PersonaID != "" {
+			usedPersonasMap[entry.PersonaID] = struct{}{}
+		}
+		for _, pu := range entry.PoseUIDs {
+			if pu != "" {
+				usedPosesMap[pu] = struct{}{}
+			}
+		}
+		for _, pf := range entry.PoseFamilies {
+			if pf != "" {
+				familyCounts[pf]++
+			}
+		}
+	}
+	skuRecipeLedgerMu.Unlock()
+
+	groups := make([]string, 0, len(usedGroupsMap))
+	for k := range usedGroupsMap {
+		groups = append(groups, k)
+	}
+	sort.Strings(groups)
+	personas := make([]string, 0, len(usedPersonasMap))
+	for k := range usedPersonasMap {
+		personas = append(personas, k)
+	}
+	sort.Strings(personas)
+	poses := make([]string, 0, len(usedPosesMap))
+	for k := range usedPosesMap {
+		poses = append(poses, k)
+	}
+	sort.Strings(poses)
+
+	return map[string]any{
+		"used_scene_group_ids":     groups,
+		"used_space_type_counts":   spaceCounts,
+		"used_lighting_tag_counts": lightCounts,
+		"global_scene_group_counts": globalGroupCounts,
+		"global_space_type_counts":  globalSpaceCounts,
+		"global_pose_counts":        globalPoseCounts,
+		"used_persona_ids":          personas,
+		"used_pose_uids":           poses,
+		"used_pose_family_counts":  familyCounts,
+	}
+}
+
+func reserveSkuRecipeSlot(skuID int64, slotIndex int, persona map[string]any, shotsPlan []JdOrchestratorShotPlan) {
+	if skuID <= 0 || slotIndex <= 0 {
+		return
+	}
+	var entry skuInFlightRecipeEntry
+	entry.ExpiresAt = time.Now().Add(15 * time.Minute)
+	if len(persona) > 0 {
+		for _, k := range []string{"id", "asset_uid"} {
+			if v := strings.TrimSpace(fmt.Sprintf("%v", persona[k])); v != "" && v != "<nil>" {
+				entry.PersonaID = v
+				break
+			}
+		}
+	}
+	for _, sp := range shotsPlan {
+		if entry.SceneGroupID == "" && strings.TrimSpace(sp.SceneGroupID) != "" {
+			entry.SceneGroupID = strings.TrimSpace(sp.SceneGroupID)
+		}
+		if entry.SpaceType == "" && strings.TrimSpace(sp.SpaceType) != "" {
+			entry.SpaceType = strings.ToLower(strings.TrimSpace(sp.SpaceType))
+		}
+		if entry.LightingTag == "" && strings.TrimSpace(sp.LightingTag) != "" {
+			entry.LightingTag = strings.ToLower(strings.TrimSpace(sp.LightingTag))
+		}
+		if strings.TrimSpace(sp.PoseUID) != "" {
+			entry.PoseUIDs = append(entry.PoseUIDs, strings.TrimSpace(sp.PoseUID))
+		}
+		if strings.TrimSpace(sp.PoseFamily) != "" {
+			entry.PoseFamilies = append(entry.PoseFamilies, strings.ToLower(strings.TrimSpace(sp.PoseFamily)))
+		}
+	}
+	key := fmt.Sprintf("%d:%d", skuID, slotIndex)
+	skuRecipeLedgerMu.Lock()
+	skuInFlightSlotRecipes[key] = entry
+	skuRecipeLedgerMu.Unlock()
+}
+
 func (s *Server) orchestrateJdPostWithSkill(
 	ctx context.Context,
 	sku model.JdSkuPoolItem,
@@ -860,6 +1367,24 @@ func (s *Server) orchestrateJdPostWithSkill(
 	mode string,
 	envMode string,
 	previewOnly bool,
+) jdOrchestratorResult {
+	return s.orchestrateJdPostWithSkillOpts(ctx, sku, mv, mvRaw, mvRef, slotIndex, useVisualAssets, promptSkillID, mode, envMode, previewOnly, false)
+}
+
+// orchestrateJdPostWithSkillOpts 支持在多视图 Visual Summary 已就绪时跳过冗余 Stage-2 VLM 调用以节省一次 API 往返。
+func (s *Server) orchestrateJdPostWithSkillOpts(
+	ctx context.Context,
+	sku model.JdSkuPoolItem,
+	mv model.JdSkuMultiview,
+	mvRaw []byte,
+	mvRef string,
+	slotIndex int,
+	useVisualAssets bool,
+	promptSkillID int64,
+	mode string,
+	envMode string,
+	previewOnly bool,
+	skipStage2WhenMultiviewReady bool,
 ) jdOrchestratorResult {
 	if slotIndex < 1 || slotIndex > 5 {
 		slotIndex = 1
@@ -913,7 +1438,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 				PrimaryHex:  primaryHex,
 				ColorBucket: colorBucket,
 			},
-			Version:          "3.1.0",
+			Version:          "4.0.0",
 			Mode:             runMode,
 			EnvMode:          effEnvMode,
 			BodyZone:         bodyZone,
@@ -972,9 +1497,17 @@ func (s *Server) orchestrateJdPostWithSkill(
 	if snap != nil {
 		snapUpdatedAt = snap.UpdatedAt
 	}
-	mvLocalPath := s.resolveJdSkuMultiviewLocalPath(sku.ID, mv.URL)
+	mvLocalPath := s.EnsureJdSkuMultiviewLocal(ctx, sku.ID, mv.URL)
 	composeSubDir := fmt.Sprintf("sku_%d_slot_%d", sku.ID, slotIndex)
 	composeOutDir := filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview", composeSubDir)
+	readyFactsSummary := sanitizeJdSkuNoiseForPrompt(mv.Summary)
+	mvLogoFact := sanitizeJdSkuNoiseForPrompt(mv.LogoFact)
+	hasLogoEvidence := mv.HasVisibleLogo != nil || mvLogoFact != ""
+	bypassStage2VLM := skipStage2WhenMultiviewReady &&
+		strings.EqualFold(strings.TrimSpace(mv.Status), "ready") &&
+		!isGenericJdMultiviewSummary(mv.Summary, sku.SkuName) &&
+		hasLogoEvidence
+
 	payload := map[string]any{
 		"sku_id":            sku.SkuID,
 		"sku_name":          sku.SkuName,
@@ -985,7 +1518,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 		"cat_l3":            sku.CatL3,
 		"props":             sku.Props,
 		"multiview_path":    mvLocalPath,
-		"multiview_summary": mv.Summary,
+		"multiview_summary": readyFactsSummary,
 		"multiview_meta":    mvMeta,
 		"slot_index":        slotIndex,
 		"mode":              runMode,
@@ -994,11 +1527,30 @@ func (s *Server) orchestrateJdPostWithSkill(
 		"assets_index_path": snapPath,
 		"compose_out_dir":   composeOutDir,
 		"extra_skill_rules": extraRules,
+		"sku_history":       s.collectSkuRecipeHistory(sku, slotIndex),
+	}
+	if mv.HasVisibleLogo != nil {
+		payload["has_visible_logo"] = *mv.HasVisibleLogo
+	}
+	if mvLogoFact != "" {
+		payload["logo_desc"] = mvLogoFact
+	}
+	if bypassStage2VLM && readyFactsSummary != "" {
+		payload["product_visual_facts"] = readyFactsSummary
+	}
+	if auditFB := s.buildSkuAuditFeedbackPayload(sku); auditFB != nil {
+		payload["audit_feedback"] = auditFB
 	}
 
 	out, err := runJdPromptOrchestratorScript(ctx, scriptPath, payload)
 	if err != nil {
 		return fallbackResult(err.Error(), promptSkill)
+	}
+	if !(out.Skipped || strings.EqualFold(strings.TrimSpace(out.Status), "SKIPPED")) {
+		out, snap = s.ensureSelectedAssetsLocalAndRecomposeIfNeeded(ctx, scriptPath, payload, out, snap)
+		if snap != nil {
+			snapUpdatedAt = snap.UpdatedAt
+		}
 	}
 	if out.Skipped || strings.EqualFold(strings.TrimSpace(out.Status), "SKIPPED") {
 		var sid int64
@@ -1013,7 +1565,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 				PrimaryHex:  primaryHex,
 				ColorBucket: colorBucket,
 			},
-			Version:           firstNonEmptySkillText(strings.TrimSpace(out.Version), "3.2.0"),
+			Version:           firstNonEmptySkillText(strings.TrimSpace(out.Version), "4.0.0"),
 			Mode:              runMode,
 			EnvMode:           firstNonEmptySkillText(strings.TrimSpace(out.EnvMode), effEnvMode),
 			BodyZone:          firstNonEmptySkillText(strings.TrimSpace(out.BodyZone), bodyZone),
@@ -1038,7 +1590,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 	}
 	version := strings.TrimSpace(out.Version)
 	if version == "" {
-		version = "3.2.0"
+		version = "4.0.0"
 	}
 
 	// 读取编排器测色结果（若 Go 已采集 mvRaw 也可协同保持一致）
@@ -1079,9 +1631,27 @@ func (s *Server) orchestrateJdPostWithSkill(
 		}
 	}
 
+	isPromptOnlyPersona := func(m map[string]any) bool {
+		if len(m) == 0 {
+			return false
+		}
+		if po, ok := m["prompt_only"].(bool); ok && po {
+			return true
+		}
+		for _, k := range []string{"asset_uid", "assetUid", "id"} {
+			if strings.HasPrefix(strings.ToUpper(jsonStringField(m, k)), "PERSONA-DYN-") ||
+				strings.HasPrefix(strings.ToUpper(jsonStringField(m, k)), "PERSONA:PERSONA-DYN-") {
+				return true
+			}
+		}
+		return false
+	}
 	personaImgPath := strings.TrimSpace(out.PersonaImagePath)
-	if personaImgPath == "" {
-		if pc, ok := enrichedSel["persona_card"].(map[string]any); ok {
+	if isPromptOnlyPersona(out.Persona) {
+		personaImgPath = ""
+	}
+	if personaImgPath == "" && !isPromptOnlyPersona(out.Persona) {
+		if pc, ok := enrichedSel["persona_card"].(map[string]any); ok && !isPromptOnlyPersona(pc) {
 			personaImgPath = strings.TrimSpace(jsonStringField(pc, "file_path"))
 		}
 	}
@@ -1266,9 +1836,14 @@ func (s *Server) orchestrateJdPostWithSkill(
 	recomputeShotRefRoles := func() {
 		for idx := range shotsPlan {
 			roles := []string{"multiview"}
+			originRoles := []string{"multiview"}
+			anchorRoles := []string{"multiview"}
 			if useVisualAssets {
-				if out.ProductMode != "object" && shotsPlan[idx].IncludePersonaRef && hasPersonaRef {
-					roles = append(roles, "persona")
+				if out.ProductMode != "object" && shotsPlan[idx].IncludePersonaRef {
+					anchorRoles = append(anchorRoles, "persona")
+					if hasPersonaRef {
+						roles = append(roles, "persona")
+					}
 				}
 				posePath := strings.TrimSpace(shotsPlan[idx].PosePath)
 				if posePath == "" && strings.TrimSpace(shotsPlan[idx].PoseUID) != "" && idx < len(out.PosePaths) {
@@ -1276,15 +1851,25 @@ func (s *Server) orchestrateJdPostWithSkill(
 				}
 				if posePath != "" {
 					roles = append(roles, "pose")
+					originRoles = append(originRoles, "pose")
+					anchorRoles = append(anchorRoles, "pose")
 				}
 			}
 			shotEnv := strings.TrimSpace(shotsPlan[idx].EnvPath)
 			if useVisualAssets && (shotEnv != "" || strings.TrimSpace(out.EnvSheetPath) != "") {
 				roles = append(roles, "env")
+				originRoles = append(originRoles, "env")
+				anchorRoles = append(anchorRoles, "env")
 			}
 			shotsPlan[idx].RefRoles = roles
 			// 统一将残留旧占位符归一化为 @图N 并裁剪越界引用
 			shotsPlan[idx].Prompt = sanitizeAndAlignShotPromptRefs(shotsPlan[idx].Prompt, roles)
+			if strings.TrimSpace(shotsPlan[idx].LiveOriginPrompt) != "" {
+				shotsPlan[idx].LiveOriginPrompt = sanitizeAndAlignShotPromptRefs(shotsPlan[idx].LiveOriginPrompt, originRoles)
+			}
+			if strings.TrimSpace(shotsPlan[idx].LiveAnchorPrompt) != "" {
+				shotsPlan[idx].LiveAnchorPrompt = sanitizeAndAlignShotPromptRefs(shotsPlan[idx].LiveAnchorPrompt, anchorRoles)
+			}
 			singlePrompts[fmt.Sprintf("shot_%d", shotsPlan[idx].ShotIndex)] = shotsPlan[idx].Prompt
 			anchorKey := fmt.Sprintf("shot_%d_shot1_anchor", shotsPlan[idx].ShotIndex)
 			if anchorPrompt := strings.TrimSpace(singlePrompts[anchorKey]); anchorPrompt != "" {
@@ -1303,7 +1888,9 @@ func (s *Server) orchestrateJdPostWithSkill(
 		prodFacts      string
 		envFacts       string
 	)
-	if runMode == "single" && useVisualAssets && len(shotsPlan) > 0 {
+	if bypassStage2VLM {
+		prodFacts = readyFactsSummary
+	} else if (runMode == "single" || runMode == "grid") && useVisualAssets && len(shotsPlan) > 0 {
 		stage2 := s.runStage2VlmPromptReintegration(
 			ctx, sku, mv, mvRaw, mvRef, mvLocalPath, snap, promptSkill,
 			out, effEnvMode, slotIndex, bodyZone, personaImgPath,
@@ -1312,16 +1899,16 @@ func (s *Server) orchestrateJdPostWithSkill(
 		if stage2 != nil {
 			multimodalUsed = stage2.MultimodalUsed
 			promptGenModel = stage2.PromptGenModel
-			prodFacts = stage2.ProductVisualFacts
+			prodFacts = sanitizeJdSkuNoiseForPrompt(stage2.ProductVisualFacts)
 			envFacts = stage2.EnvVisualFacts
 			if stage2.Skipped {
 				vlmSkipped = true
 				vlmSkipReason = stage2.SkipReason
 			} else {
-				// 使用 Stage-2 提取的视觉真值与空镜/去坐姿裁定，在本地重新跑一次确定性 v3.5.1 编排，
-				// 确保完整注入实图事实同时 100% 锁定 @图1..@图N 顺序、骨骼优先级与六段式高质量结构，不被 VLM 劣化覆写。
-				if prodFacts != "" || envFacts != "" || stage2.SelectedEnvUID != "" || stage2.ReplaceSeatedPoses {
-					rePayload := make(map[string]any, len(payload)+4)
+				// 使用 Stage-2 提取的视觉真值与空镜/去坐姿裁定，在本地重新跑一次确定性 v4.1 编排，
+				// 确保完整注入实图事实与 Logo/素面锁同时 100% 锁定 @图1..@图N 顺序，兼容 single 与 4K grid。
+				if prodFacts != "" || envFacts != "" || stage2.SelectedEnvUID != "" || stage2.ReplaceSeatedPoses || stage2.HasVisibleLogo != nil || stage2.LogoDesc != "" {
+					rePayload := make(map[string]any, len(payload)+6)
 					for pk, pv := range payload {
 						rePayload[pk] = pv
 					}
@@ -1330,6 +1917,12 @@ func (s *Server) orchestrateJdPostWithSkill(
 					}
 					if envFacts != "" {
 						rePayload["env_visual_facts"] = envFacts
+					}
+					if stage2.HasVisibleLogo != nil {
+						rePayload["has_visible_logo"] = *stage2.HasVisibleLogo
+					}
+					if strings.TrimSpace(stage2.LogoDesc) != "" {
+						rePayload["logo_desc"] = strings.TrimSpace(stage2.LogoDesc)
 					}
 					if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
 						rePayload["override_env_uid"] = strings.TrimSpace(shotsPlan[0].EnvUID)
@@ -1342,6 +1935,9 @@ func (s *Server) orchestrateJdPostWithSkill(
 					if reOut, reErr := runJdPromptOrchestratorScript(ctx, scriptPath, rePayload); reErr == nil && reOut != nil && !reOut.Skipped && len(reOut.ShotsPlan) > 0 {
 						out.PosePaths = reOut.PosePaths
 						out.EnvSheetPath = reOut.EnvSheetPath
+						if strings.TrimSpace(reOut.GridPrompt) != "" {
+							out.GridPrompt = reOut.GridPrompt
+						}
 						if len(reOut.SinglePrompts) > 0 {
 							for rk, rv := range reOut.SinglePrompts {
 								singlePrompts[rk] = rv
@@ -1457,14 +2053,46 @@ func (s *Server) orchestrateJdPostWithSkill(
 	}
 	if runMode == "grid" && !previewOnly {
 		if usedPose {
-			poseDataURI, pErr := composePosePathsTo2x2DataURI(out.PosePaths, 2400, 3200)
+			gridPosePaths := make([]string, 0, 4)
+			for i := 0; i < len(shotsPlan) && i < 4; i++ {
+				cand := strings.TrimSpace(shotsPlan[i].RecomposedPosePath)
+				if cand == "" {
+					cand = strings.TrimSpace(shotsPlan[i].PosePath)
+				}
+				if cand != "" {
+					gridPosePaths = append(gridPosePaths, cand)
+				}
+			}
+			if len(gridPosePaths) < 4 {
+				gridPosePaths = out.PosePaths
+			}
+			poseDataURI, pErr := composePosePathsTo2x2DataURI(gridPosePaths, 2400, 3200)
 			if pErr != nil || poseDataURI == "" {
 				return fallbackResult("合成 2×2 动作线稿失败，安全回退单图："+fmt.Sprint(pErr), promptSkill)
 			}
 			refs = append(refs, poseDataURI)
 		}
 		if usedEnv {
-			envDataURI, eErr := fileToImageDataURI(out.EnvSheetPath)
+			gridEnvPaths := make([]string, 0, 4)
+			for i := 0; i < len(shotsPlan) && i < 4; i++ {
+				cand := strings.TrimSpace(shotsPlan[i].ZoomedEnvPath)
+				if cand == "" {
+					cand = strings.TrimSpace(shotsPlan[i].EnvPath)
+				}
+				if cand != "" {
+					if st, sErr := os.Stat(cand); sErr == nil && !st.IsDir() {
+						gridEnvPaths = append(gridEnvPaths, cand)
+					}
+				}
+			}
+			var envDataURI string
+			var eErr error
+			if len(gridEnvPaths) == 4 {
+				envDataURI, eErr = composeEnvPathsTo2x2JPEGDataURI(gridEnvPaths, 2400, 3200)
+			}
+			if envDataURI == "" {
+				envDataURI, eErr = fileToImageDataURI(out.EnvSheetPath)
+			}
 			if eErr != nil || envDataURI == "" {
 				return fallbackResult("读取空镜组图失败，安全回退单图："+fmt.Sprint(eErr), promptSkill)
 			}
@@ -1567,6 +2195,7 @@ func (s *Server) orchestrateJdPostWithSkill(
 		sid = promptSkill.ID
 		sname = promptSkill.Name
 	}
+	reserveSkuRecipeSlot(sku.ID, slotIndex, out.Persona, shotsPlan)
 	return jdOrchestratorResult{
 		Input: jdMultimodalFourGridInput{
 			Refs:            refs,
@@ -1667,7 +2296,7 @@ func (s *Server) BuildJdSkuPostPreviewPayload(ctx context.Context, sku model.JdS
 			}
 			return "OK"
 		}(),
-		"version":              firstNonEmptySkillText(res.Version, "3.2.0"),
+		"version":              firstNonEmptySkillText(res.Version, "4.0.0"),
 		"skuId":                sku.ID,
 		"multiviewUrl":         mv.URL,
 		"multiview_url":        mv.URL,
@@ -1737,7 +2366,7 @@ func (s *Server) handlePreviewJdSkuPostPrompt(w http.ResponseWriter, r *http.Req
 
 	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	sku, err := s.store.GetJdSkuPoolItem(id)
-	if err != nil || sku == nil {
+	if err != nil || sku == nil || store.NormalizeJdSkuBizType(sku.BizType) != "graphic" {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
 		return
 	}
@@ -1758,6 +2387,8 @@ type vlmOrchestrateShotResp struct {
 type vlmOrchestrateReintegrationResp struct {
 	Decision           string                   `json:"decision"`
 	SkipReason         string                   `json:"skip_reason"`
+	HasVisibleLogo     *bool                    `json:"has_visible_logo"`
+	LogoDesc           string                   `json:"logo_desc"`
 	ProductVisualFacts string                   `json:"product_visual_facts"`
 	EnvVisualFacts     string                   `json:"env_visual_facts"`
 	SelectedEnvUID     string                   `json:"selected_env_uid"`
@@ -1776,6 +2407,8 @@ type vlmStage2Summary struct {
 	SkipReason             string
 	MultimodalUsed         bool
 	PromptGenModel         string
+	HasVisibleLogo         *bool
+	LogoDesc               string
 	ProductVisualFacts     string
 	EnvVisualFacts         string
 	SelectedEnvUID         string
@@ -1912,16 +2545,21 @@ func (s *Server) runStage2VlmPromptReintegration(
 	if strings.TrimSpace(personaImgPath) != "" {
 		hasPersonaFlag = 1
 	}
-	keySeed := fmt.Sprintf("v38|%s|%d|%s|%s|%s|%d|%d|%d|%d", sku.SkuID, slotIndex, out.Mode, effEnvMode, mvHash, snapUpdated, poseCnt, envCnt, hasPersonaFlag)
+	origGroupKey := strings.TrimSpace((*shotsPlan)[0].SceneGroupID)
+	if origGroupKey == "" {
+		origGroupKey = strings.TrimSpace((*shotsPlan)[0].EnvUID)
+	}
+	keySeed := fmt.Sprintf("v41|%s|%d|%s|%s|%s|%s|%d|%d|%d|%d", sku.SkuID, slotIndex, out.Mode, effEnvMode, mvHash, origGroupKey, snapUpdated, poseCnt, envCnt, hasPersonaFlag)
 	keySum := sha1.Sum([]byte(keySeed))
 	cacheKey := hex.EncodeToString(keySum[:8])
 
 	cachePath := ""
 	if sku.ID > 0 && strings.TrimSpace(s.store.DataDir()) != "" {
-		cachePath = filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10), "orchestrate_v38_cache_"+cacheKey+".json")
+		cachePath = filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(sku.ID, 10), "orchestrate_v41_cache_"+cacheKey+".json")
 		if rawCache, rErr := os.ReadFile(cachePath); rErr == nil && len(rawCache) > 0 {
 			var cached vlmOrchestrateCacheFile
 			if json.Unmarshal(rawCache, &cached) == nil && (cached.Response.Decision == "OK" || cached.Response.Decision == "SKIP") {
+				sanitizeStage2VlmSelectedEnv(&cached.Response, out, *shotsPlan)
 				return applyVlmReintegrationResult(&cached.Response, cached.Model, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel)
 			}
 		}
@@ -1951,7 +2589,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 		refURIs = append(refURIs, compactMV)
 	}
 	if out.ProductMode != "object" && personaImgPath != "" {
-		appendLocalImg(personaImgPath, "16:9人物三视图设定板", 768)
+		appendLocalImg(personaImgPath, "人物参考锚点", 768)
 	}
 	mainEnvPath := strings.TrimSpace((*shotsPlan)[0].EnvPath)
 	if mainEnvPath == "" {
@@ -1994,7 +2632,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 	}
 	if strings.TrimSpace(vlmPrompt) == "" {
 		vlmPrompt = fmt.Sprintf(
-			"你是京东种草图文 v3.8 多模态看图核验与事实提取器（只输出核实后的客观视觉事实与准入决策，不需要重写分镜 Prompt）。\n\n"+
+			"你是京东种草图文 v4.0 多模态看图核验与事实提取器（只输出核实后的客观视觉事实与准入决策，不需要重写分镜 Prompt）。\n\n"+
 				"【上传检查图】%s\n"+
 				"【商品信息】SKU=%s | 名称=%s | 品牌=%s | 类目=%s | body_zone=%s | env_mode=%s | slot=%d | has_back=%v | 草案含坐姿=%v\n"+
 				"【初选款式画像】%s\n"+
@@ -2004,7 +2642,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 				"1. 亲眼核对商品多视图，在 `product_visual_facts` 用一句精炼中文写出核心结构事实（包含主色调、领型/连帽、是否有拉链门襟、胸前/袖口标志位置、面料材质及是否无背面视图）。\n"+
 				"2. 亲眼核对所选主实景空镜，在 `env_visual_facts` 用一句精炼中文写出真实地形、地面材质、周边植被/建筑与自然光线方向（切勿臆造图片中不存在的长椅/城市）。\n"+
 				"3. 若当前商品核心使用场景在【候选空镜表】中完全无法覆盖（如 365nm 紫光鉴玉灯需要暗光翡翠鉴定桌面，户外空镜均错配），`decision` 填 `\"SKIP\"` 并写出清晰中文 `skip_reason`；否则填 `\"OK\"`。\n"+
-				"4. 若【候选空镜表】有比当前主空镜明显更贴合该商品的空镜，在 `selected_env_uid` 填入其 `asset_uid`；若确认主空镜中没有真实长椅/石阶可供坐姿，且草案含坐姿=true，将 `replace_seated_poses` 设为 `true`。\n\n"+
+				"4. 当前主实景空镜已由全局负载均衡器分配以保障多商品场景不重样，`selected_env_uid` 默认必须保持空字符串 `\"\"`，严禁主观改选其他户外空镜；若确认主空镜中没有真实长椅/石阶可供坐姿，且草案含坐姿=true，将 `replace_seated_poses` 设为 `true`。\n\n"+
 				"请严格只输出如下紧凑 JSON（不要输出 shots 字段，也不要附加 Markdown 围栏外文字）：\n"+
 				`{"decision":"OK","skip_reason":"","product_visual_facts":"","env_visual_facts":"","selected_env_uid":"","replace_seated_poses":false}`,
 			refLabelsJoined,
@@ -2044,11 +2682,11 @@ func (s *Server) runStage2VlmPromptReintegration(
 			ScopeType:  "project",
 			ProjectKey: "jd_graphic",
 			DisablePE:  true,
-			CreatedBy:  "orchestrator-v38",
+			CreatedBy:  "orchestrator-v40",
 		})
 		cancel()
 		if cErr != nil || chatRes == nil {
-			log.Printf("[jd-orchestrator-v38] stage2 VLM call failed sku=%d model=%s imgs=%d err=%v", sku.ID, m, len(refURIs), cErr)
+			log.Printf("[jd-orchestrator-v40] stage2 VLM call failed sku=%d model=%s imgs=%d err=%v", sku.ID, m, len(refURIs), cErr)
 			continue
 		}
 		if p, pErr := parseVlmOrchestrateResp(chatRes.Content); pErr == nil && p != nil {
@@ -2056,7 +2694,7 @@ func (s *Server) runStage2VlmPromptReintegration(
 			usedModel = firstNonEmptySkillText(strings.TrimSpace(chatRes.Model), m)
 			break
 		} else {
-			log.Printf("[jd-orchestrator-v38] stage2 VLM parse failed sku=%d model=%s err=%v", sku.ID, m, pErr)
+			log.Printf("[jd-orchestrator-v40] stage2 VLM parse failed sku=%d model=%s err=%v", sku.ID, m, pErr)
 		}
 	}
 	if parsed == nil {
@@ -2078,7 +2716,21 @@ func (s *Server) runStage2VlmPromptReintegration(
 		}
 	}
 
+	sanitizeStage2VlmSelectedEnv(parsed, out, *shotsPlan)
 	return applyVlmReintegrationResult(parsed, usedModel, snap, out, effEnvMode, bodyZone, mv.HasBack, shotsPlan, singlePrompts, enrichedSel)
+}
+
+// sanitizeStage2VlmSelectedEnv 在穿戴模式下屏蔽 Stage-2 VLM 的跨组换景指令，防止其把跨 SKU 均衡分散后的场景改回热门树林组。
+func sanitizeStage2VlmSelectedEnv(parsed *vlmOrchestrateReintegrationResp, out *rawPromptOrchestratorStdout, shotsPlan []JdOrchestratorShotPlan) {
+	if parsed == nil || out == nil {
+		return
+	}
+	if strings.EqualFold(strings.TrimSpace(out.ProductMode), "object") {
+		return
+	}
+	if len(shotsPlan) > 0 && strings.TrimSpace(shotsPlan[0].EnvUID) != "" {
+		parsed.SelectedEnvUID = ""
+	}
 }
 
 func selectHomogeneousGroupFourViews(
@@ -2370,7 +3022,9 @@ func applyVlmReintegrationResult(
 		Skipped:                false,
 		MultimodalUsed:         true,
 		PromptGenModel:         usedModel,
-		ProductVisualFacts:     strings.TrimSpace(parsed.ProductVisualFacts),
+		HasVisibleLogo:         parsed.HasVisibleLogo,
+		LogoDesc:               sanitizeJdSkuNoiseForPrompt(parsed.LogoDesc),
+		ProductVisualFacts:     sanitizeJdSkuNoiseForPrompt(parsed.ProductVisualFacts),
 		EnvVisualFacts:         envVisualFacts,
 		SelectedEnvUID:         strings.TrimSpace(parsed.SelectedEnvUID),
 		ReplaceSeatedPoses:     parsed.ReplaceSeatedPoses,

@@ -161,6 +161,68 @@ func hydrateJdVisualAssetDerivedFields(it *model.JdVisualAssetItem) {
 	if po, ok := meta["prompt_only"].(bool); ok {
 		it.PromptOnly = po
 	}
+	if pp := jsonMapString(meta, "pose_pool"); pp != "" {
+		it.PosePool = strings.ToUpper(pp)
+	}
+	if it.AssetKind == model.JdVisualAssetKindPoseSingle && it.PosePool == "" {
+		it.PosePool = derivePosePoolFallback(it, meta)
+	}
+	if su := jsonMapString(meta, "scene_usage"); su != "" {
+		it.SceneUsage = strings.ToLower(su)
+	}
+	if se := jsonMapString(meta, "space_env"); se != "" {
+		it.SpaceEnv = strings.ToLower(se)
+	}
+	if st := jsonMapString(meta, "season_tag"); st != "" {
+		it.SeasonTag = strings.ToLower(st)
+	}
+	if it.AssetKind == model.JdVisualAssetKindEnvSheet {
+		if it.SceneUsage == "" {
+			if strings.EqualFold(it.ProductMode, "object") {
+				it.SceneUsage = "still"
+			} else {
+				it.SceneUsage = "human"
+			}
+		}
+		if it.SpaceEnv == "" {
+			if jsonMapBool(meta, "is_indoor") {
+				it.SpaceEnv = "indoor"
+			} else {
+				it.SpaceEnv = "outdoor"
+			}
+		}
+		if it.SeasonTag == "" {
+			it.SeasonTag = "all_season"
+		}
+	}
+	it.AssetStatus = strings.ToLower(jsonMapString(meta, "asset_status"))
+	if it.AssetStatus != "needs_adjust" {
+		it.AssetStatus = "active"
+	}
+	it.AdjustNote = jsonMapString(meta, "adjust_note")
+	it.PassCount = int(jsonMapFloat(meta, "pass_count"))
+	it.ExcellentCount = int(jsonMapFloat(meta, "excellent_count"))
+	it.RejectCount = int(jsonMapFloat(meta, "reject_count"))
+	it.SingleDeleteCount = int(jsonMapFloat(meta, "single_delete_count"))
+}
+
+func derivePosePoolFallback(it *model.JdVisualAssetItem, meta map[string]any) string {
+	if strings.EqualFold(it.ProductMode, "object") || strings.EqualFold(it.BodyZone, "object") {
+		txt := strings.ToLower(it.Title + " " + it.PromptText)
+		if strings.Contains(txt, "鞋") || strings.Contains(txt, "靴") {
+			return "STILL_PAIR"
+		}
+		return "STILL_ITEM"
+	}
+	ss := strings.ToUpper(strings.TrimSpace(it.ShotScale))
+	if strings.EqualFold(it.BodyZone, "footwear") || ss == "LOW_ANGLE_SHOE" {
+		return "WEAR_FOOT"
+	}
+	if !strings.EqualFold(it.BodyZone, "lower_body") &&
+		(strings.EqualFold(it.Slot, "HALF_BODY") || ss == "CHEST_HALF" || ss == "HEAD_CLOSEUP" || ss == "MACRO_DETAIL" || ss == "HAND_DETAIL") {
+		return "WEAR_UPPER"
+	}
+	return "WEAR_FULL"
 }
 
 func unmarshalVisualMeta(metaJSON string) map[string]any {
@@ -764,6 +826,7 @@ func sortedSetKeys(set map[string]struct{}) []string {
 // GetJdVisualAssetStats 统计全量视觉资产库概览与覆盖三级类目列表。
 func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 	stats := model.JdVisualAssetStats{
+		PosePools:          make(map[string]int),
 		Categories:         make([]string, 0),
 		PoseCategories:     make([]string, 0),
 		EnvCategories:      make([]string, 0),
@@ -802,10 +865,19 @@ func (s *Store) GetJdVisualAssetStats() (model.JdVisualAssetStats, error) {
 			stats.EnabledCount++
 		}
 		meta := unmarshalVisualMeta(metaJSON)
+		if strings.EqualFold(jsonMapString(meta, "asset_status"), "needs_adjust") {
+			stats.NeedsAdjustCount++
+		}
 		switch kind {
 		case model.JdVisualAssetKindPoseSingle:
 			stats.PoseCount++
 			addVisualAssetCategories(poseCatSet, catL3, meta)
+			tmpIt := model.JdVisualAssetItem{AssetKind: kind, Slot: slot, Title: jsonMapString(meta, "title"), BodyZone: jsonMapString(meta, "body_zone"), ShotScale: jsonMapString(meta, "shot_scale")}
+			pp := strings.ToUpper(jsonMapString(meta, "pose_pool"))
+			if pp == "" {
+				pp = derivePosePoolFallback(&tmpIt, meta)
+			}
+			stats.PosePools[pp]++
 		case model.JdVisualAssetKindEnvSheet:
 			stats.EnvCount++
 			addVisualAssetCategories(envCatSet, catL3, meta)
@@ -945,11 +1017,31 @@ func (s *Store) ListJdVisualAssets(filter model.JdVisualAssetFilter) ([]model.Jd
 	colorBucketFilter := strings.TrimSpace(filter.ColorBucket)
 	lightingTagFilter := strings.TrimSpace(filter.LightingTag)
 	focalLengthFilter := strings.TrimSpace(filter.FocalLength)
+	posePoolFilter := strings.ToUpper(strings.TrimSpace(filter.PosePool))
+	sceneUsageFilter := strings.ToLower(strings.TrimSpace(filter.SceneUsage))
+	spaceEnvFilter := strings.ToLower(strings.TrimSpace(filter.SpaceEnv))
+	seasonTagFilter := strings.ToLower(strings.TrimSpace(filter.SeasonTag))
+	assetStatusFilter := strings.ToLower(strings.TrimSpace(filter.AssetStatus))
 	items := make([]model.JdVisualAssetItem, 0)
 	for rows.Next() {
 		it, sErr := scanJdVisualAsset(rows)
 		if sErr != nil {
 			return nil, stats, sErr
+		}
+		if posePoolFilter != "" && posePoolFilter != "ALL" && !strings.EqualFold(it.PosePool, posePoolFilter) {
+			continue
+		}
+		if sceneUsageFilter != "" && sceneUsageFilter != "all" && !strings.EqualFold(it.SceneUsage, sceneUsageFilter) {
+			continue
+		}
+		if spaceEnvFilter != "" && spaceEnvFilter != "all" && !strings.EqualFold(it.SpaceEnv, spaceEnvFilter) {
+			continue
+		}
+		if seasonTagFilter != "" && seasonTagFilter != "all" && !strings.EqualFold(it.SeasonTag, seasonTagFilter) {
+			continue
+		}
+		if assetStatusFilter != "" && assetStatusFilter != "all" && !strings.EqualFold(it.AssetStatus, assetStatusFilter) {
+			continue
 		}
 		if catL3Filter != "" && !jdVisualAssetMatchesCatL3(it, catL3Filter) {
 			continue
@@ -1058,9 +1150,15 @@ func (s *Store) GetJdVisualAssetByUID(assetUID string) (*model.JdVisualAssetItem
 
 // BindJdVisualPersonaCardImage 为人设卡写入首次生成的人物三视图文件路径与 URL，解除 prompt_only 并原子刷新快照。
 func (s *Store) BindJdVisualPersonaCardImage(assetUID, filePath, fileURL string) (*model.JdVisualAssetItem, error) {
+	return s.BindJdVisualPersonaCardImageWithObjectKey(assetUID, filePath, fileURL, "")
+}
+
+// BindJdVisualPersonaCardImageWithObjectKey 回写人设卡真实图片路径、URL 与可选对象存储 Key，并同步刷新快照。
+func (s *Store) BindJdVisualPersonaCardImageWithObjectKey(assetUID, filePath, fileURL, objectKey string) (*model.JdVisualAssetItem, error) {
 	uid := strings.TrimSpace(assetUID)
 	fp := strings.TrimSpace(filePath)
 	fu := strings.TrimSpace(fileURL)
+	ok := strings.TrimSpace(objectKey)
 	if uid == "" || fp == "" {
 		return nil, fmt.Errorf("无效的人设卡回写参数: uid=%q path=%q", uid, fp)
 	}
@@ -1082,6 +1180,9 @@ func (s *Store) BindJdVisualPersonaCardImage(assetUID, filePath, fileURL string)
 	if fu != "" {
 		meta["file_url"] = fu
 	}
+	if ok != "" {
+		meta["object_key"] = ok
+	}
 	meta["prompt_only"] = false
 	metaBytes, err := json.Marshal(meta)
 	if err != nil {
@@ -1100,6 +1201,79 @@ func (s *Store) BindJdVisualPersonaCardImage(assetUID, filePath, fileURL string)
 		return nil, err
 	}
 	return s.GetJdVisualAsset(cur.ID)
+}
+
+// UpdateJdVisualAssetStorageMeta 仅更新已有视觉资产的 file_path、file_url 与 meta_json（供瘦身或同步上云使用）。
+func (s *Store) UpdateJdVisualAssetStorageMeta(id int64, filePath, fileURL, metaJSON string) error {
+	now := time.Now().Unix()
+	_, err := s.db.Exec(
+		`UPDATE jd_visual_assets SET file_path = ?, file_url = ?, meta_json = ?, updated_at = ? WHERE id = ?`,
+		strings.TrimSpace(filePath), strings.TrimSpace(fileURL), metaJSON, now, id,
+	)
+	return err
+}
+
+// GetJdVisualAssetByLocalPath 按托管本地文件路径反查视觉资产（支持 .png/.jpg 后缀兼容）。
+func (s *Store) GetJdVisualAssetByLocalPath(filePath string) (*model.JdVisualAssetItem, error) {
+	fp := filepath.Clean(strings.TrimSpace(filePath))
+	if fp == "" {
+		return nil, nil
+	}
+	candidates := []string{fp}
+	ext := strings.ToLower(filepath.Ext(fp))
+	stem := strings.TrimSuffix(fp, filepath.Ext(fp))
+	if ext == ".png" {
+		candidates = append(candidates, stem+".jpg", stem+".jpeg")
+	} else if ext == ".jpg" || ext == ".jpeg" {
+		candidates = append(candidates, stem+".png")
+	}
+	for _, cand := range candidates {
+		row := s.db.QueryRow(`SELECT `+jdVisualAssetCols+` FROM jd_visual_assets WHERE file_path = ? ORDER BY id DESC LIMIT 1`, cand)
+		it, err := scanJdVisualAsset(row)
+		if err == nil {
+			return &it, nil
+		}
+		if !errors.Is(err, sql.ErrNoRows) {
+			return nil, err
+		}
+	}
+	return nil, nil
+}
+
+// CountJdVisualAssetObjectRefs 统计数据库中仍在引用同一云端对象 Key 或远程 URL 的记录数。
+func (s *Store) CountJdVisualAssetObjectRefs(objectKey, fileURL string) (int, error) {
+	cleanKey := strings.TrimSpace(objectKey)
+	cleanURL := strings.TrimSpace(fileURL)
+	if cleanKey == "" && cleanURL == "" {
+		return 0, nil
+	}
+	if cleanURL != "" && cleanKey == "" {
+		var cnt int
+		err := s.db.QueryRow(`SELECT COUNT(*) FROM jd_visual_assets WHERE file_url = ?`, cleanURL).Scan(&cnt)
+		return cnt, err
+	}
+	rows, err := s.db.Query(`SELECT file_url, meta_json FROM jd_visual_assets`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	cnt := 0
+	for rows.Next() {
+		var fu, mj string
+		if rows.Scan(&fu, &mj) != nil {
+			continue
+		}
+		if cleanURL != "" && strings.TrimSpace(fu) == cleanURL {
+			cnt++
+			continue
+		}
+		if cleanKey != "" {
+			if m := unmarshalVisualMeta(mj); m != nil && strings.TrimSpace(jsonMapString(m, "object_key")) == cleanKey {
+				cnt++
+			}
+		}
+	}
+	return cnt, nil
 }
 
 // SetJdVisualAssetEnabled 切换视觉资产启停状态并原子刷新系统快照。
@@ -1390,6 +1564,9 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 		if sErr != nil {
 			return nil, sErr
 		}
+		if strings.EqualFold(it.AssetStatus, "needs_adjust") {
+			continue
+		}
 		switch it.AssetKind {
 		case model.JdVisualAssetKindPoseSingle:
 			var meta map[string]any
@@ -1404,15 +1581,22 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				Slot:               it.Slot,
 				BodyZone:           jsonMapString(meta, "body_zone"),
 				ShotScale:          jsonMapString(meta, "shot_scale"),
+				CameraPitch:        jsonMapString(meta, "camera_pitch"),
 				CatL3:              it.CatL3,
 				SuitableCategories: meta["suitable_categories"],
 				SuitableTags:       meta["suitable_tags"],
 				ProductMode:        it.ProductMode,
 				Gender:             it.Gender,
+				PosePool:           it.PosePool,
+				AssetStatus:        it.AssetStatus,
 				AgeGroup:           jsonMapString(meta, "age_group"),
 				HasBackPose:        it.HasBackPose,
+				PoseFamily:         jsonMapString(meta, "pose_family"),
+				GazeMode:           jsonMapString(meta, "gaze_mode"),
+				ExpressionVibe:     jsonMapString(meta, "expression_vibe"),
 				HeadDirection:      jsonMapString(meta, "head_direction"),
 				HandGesture:        jsonMapString(meta, "hand_gesture"),
+				PropTag:            jsonMapString(meta, "prop_tag"),
 				PropGenericDesc:    jsonMapString(meta, "prop_generic_desc"),
 				ExpressionCue:      jsonMapString(meta, "expression_cue"),
 				MicroActionCue:     jsonMapString(meta, "micro_action_cue"),
@@ -1445,7 +1629,16 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				ViewIndex:          it.ViewIndex,
 				LightingTag:        it.LightingTag,
 				EnvVariant:         it.EnvVariant,
-				IsIndoor:           jsonMapBoolPtr(meta, "is_indoor"),
+				SpaceType:          jsonMapString(meta, "space_type"),
+				SceneUsage:         it.SceneUsage,
+				SpaceEnv:           it.SpaceEnv,
+				SeasonTag:          it.SeasonTag,
+				AssetStatus:        it.AssetStatus,
+				CameraPitch:        jsonMapString(meta, "camera_pitch"),
+				DHash:               jsonMapString(meta, "dhash"),
+				GreenFoliageRatio:   jsonMapFloat(meta, "green_foliage_ratio"),
+				HasGreenFoliageStat: jsonMapBool(meta, "has_green_foliage_stat") || (meta != nil && meta["green_foliage_ratio"] != nil),
+				IsIndoor:            jsonMapBoolPtr(meta, "is_indoor"),
 				HasSeating:         jsonMapBoolPtr(meta, "has_seating"),
 				SceneTags:          meta["scene_tags"],
 				BodyZone:           jsonMapString(meta, "body_zone"),
@@ -1466,10 +1659,10 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 				if bucket, ok := meta["bucket"].(string); ok && strings.TrimSpace(bucket) != "" {
 					bKey := strings.TrimSpace(bucket)
 					if rule, ok2 := meta["rule"].(map[string]any); ok2 {
-						if it.FilePath != "" && jsonMapString(rule, "file_path") == "" {
+						if it.FilePath != "" && (jsonMapString(rule, "file_path") == "" || strings.HasSuffix(strings.ToLower(jsonMapString(rule, "file_path")), ".png")) {
 							rule["file_path"] = it.FilePath
 						}
-						if it.FileURL != "" && jsonMapString(rule, "file_url") == "" {
+						if it.FileURL != "" && (jsonMapString(rule, "file_url") == "" || strings.HasPrefix(it.FileURL, "http")) {
 							rule["file_url"] = it.FileURL
 						}
 						if t := jsonMapString(meta, "title"); t != "" && jsonMapString(rule, "title") == "" {
@@ -1494,10 +1687,10 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 						}
 						snap.ColorHarmonyMatrix[bKey] = rule
 					} else {
-						if it.FilePath != "" && jsonMapString(meta, "file_path") == "" {
+						if it.FilePath != "" {
 							meta["file_path"] = it.FilePath
 						}
-						if it.FileURL != "" && jsonMapString(meta, "file_url") == "" {
+						if it.FileURL != "" {
 							meta["file_url"] = it.FileURL
 						}
 						if it.CatL3 != "" && jsonMapString(meta, "cat_l3") == "" {
@@ -1527,11 +1720,20 @@ func (s *Store) RefreshJdVisualAssetsSnapshot() (*model.JdVisualAssetSnapshot, e
 					if it.AssetUID != "" && jsonMapString(single, "asset_uid") == "" {
 						single["asset_uid"] = it.AssetUID
 					}
-					if it.FilePath != "" && jsonMapString(single, "file_path") == "" {
-						single["file_path"] = it.FilePath
-					}
-					if it.FileURL != "" && jsonMapString(single, "file_url") == "" {
-						single["file_url"] = it.FileURL
+					isDynamicPersona := jsonMapBool(single, "prompt_only") || (strings.HasPrefix(it.AssetUID, "persona:PERSONA-DYN-") && strings.TrimSpace(it.FilePath) == "" && strings.TrimSpace(it.FileURL) == "")
+					if isDynamicPersona {
+						delete(single, "file_path")
+						delete(single, "file_url")
+						delete(single, "fileUrl")
+						delete(single, "image_path")
+						delete(single, "thumb_url")
+					} else {
+						if it.FilePath != "" {
+							single["file_path"] = it.FilePath
+						}
+						if it.FileURL != "" {
+							single["file_url"] = it.FileURL
+						}
 					}
 					snap.PersonaCards = append(snap.PersonaCards, single)
 				}
@@ -1650,4 +1852,26 @@ func jsonMapString(m map[string]any, key string) string {
 		return strings.TrimSpace(s)
 	}
 	return strings.TrimSpace(fmt.Sprintf("%v", v))
+}
+
+func jsonMapFloat(m map[string]any, key string) float64 {
+	if m == nil {
+		return 0
+	}
+	v, ok := m[key]
+	if !ok || v == nil {
+		return 0
+	}
+	switch val := v.(type) {
+	case float64:
+		return val
+	case float32:
+		return float64(val)
+	case int:
+		return float64(val)
+	case int64:
+		return float64(val)
+	default:
+		return 0
+	}
 }

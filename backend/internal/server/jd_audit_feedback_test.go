@@ -1,0 +1,242 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
+	"testing"
+
+	"meituan-novel-backend/internal/model"
+)
+
+func doAuthedJSONReq(t *testing.T, handler http.Handler, token, method, path string, body any) (int, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		if err := json.NewEncoder(&buf).Encode(body); err != nil {
+			t.Fatalf("encode request failed: %v", err)
+		}
+	}
+	req := httptest.NewRequest(method, path, &buf)
+	req.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return rec.Code, out
+}
+
+func TestJdAuditFeedbackTagsAndAutoFuseLoop(t *testing.T) {
+	srv, handler, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+	const jwtSecret = "test-dual-surface-jwt-secret-key-0123456789"
+
+	lead, err := st.CreateUser(model.User{
+		Username:        "audit_fb_lead",
+		Nickname:        "图文主审",
+		Role:            "biz_lead",
+		BizLine:         "jd_graphic",
+		AllowedProjects: []string{"jd_graphic"},
+		Status:          1,
+	}, "Pass1234!")
+	if err != nil {
+		t.Fatalf("CreateUser failed: %v", err)
+	}
+	tok := mustSignToken(t, jwtSecret, lead)
+
+	// 1. 写入测试动作线稿与实景空镜组
+	posePath := filepath.Join(st.JdVisualAssetsDir(), "pose_single", "p_fb_1.jpg")
+	envPath := filepath.Join(st.JdVisualAssetsDir(), "env_sheet", "env-fb-1", "v1.jpg")
+	_ = os.MkdirAll(filepath.Dir(posePath), 0o755)
+	_ = os.MkdirAll(filepath.Dir(envPath), 0o755)
+	_ = os.WriteFile(posePath, []byte("POSE1"), 0o644)
+	_ = os.WriteFile(envPath, []byte("ENV1"), 0o644)
+
+	if _, _, err := st.UpsertJdVisualAssetsBatch([]model.JdVisualAssetItem{
+		{
+			AssetUID:    "pose:pose-fb-1",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "FULL_BODY",
+			CatL3:       "冲锋衣裤",
+			ProductMode: "wearable",
+			Gender:      "男",
+			MetaJSON:    `{"title":"待检验站姿","pose_pool":"WEAR_FULL","asset_status":"active"}`,
+			FilePath:    posePath,
+			FileURL:     "/api/jd/graphic/visual-assets/files/pose_single/p_fb_1.jpg",
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "pose:pose-fb-del",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "FULL_BODY",
+			CatL3:       "冲锋衣裤",
+			ProductMode: "wearable",
+			Gender:      "男",
+			MetaJSON:    `{"title":"将被删除的怪姿势","pose_pool":"WEAR_FULL","asset_status":"active"}`,
+			FilePath:    posePath,
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "env:env-fb-1-01",
+			AssetKind:   model.JdVisualAssetKindEnvSheet,
+			Slot:        "ENV_CLEAN",
+			CatL3:       "冲锋衣裤",
+			ProductMode: "wearable",
+			MetaJSON:    `{"title":"户外石阶空镜","scene_group_id":"env-fb-1","view_index":1,"scene_usage":"human","space_env":"outdoor","season_tag":"all_season","asset_status":"active"}`,
+			FilePath:    envPath,
+			Enabled:     true,
+		},
+	}); err != nil {
+		t.Fatalf("UpsertJdVisualAssetsBatch failed: %v", err)
+	}
+
+	// 2. 测试 PATCH /scene-groups/{groupId}/tags 秒改空镜 3 维标签
+	code, resp := doAuthedJSONReq(t, handler, tok, http.MethodPatch, "/api/jd/graphic/visual-assets/scene-groups/env-fb-1/tags", map[string]any{
+		"sceneUsage": "human",
+		"spaceEnv":   "outdoor",
+		"seasonTag":  "autumn_winter",
+	})
+	if code != http.StatusOK || resp["success"] != true {
+		t.Fatalf("PATCH scene-group tags failed: code=%d resp=%v", code, resp)
+	}
+	envAsset, _ := st.GetJdVisualAssetByUID("env:env-fb-1-01")
+	if envAsset == nil || envAsset.SeasonTag != "autumn_winter" {
+		t.Fatalf("expected env season_tag=autumn_winter, got %+v", envAsset)
+	}
+
+	// 3. 创建测试 SKU 与 2 篇成片（含 recipe_meta.json），分别测试单图删除联动动作处置与整组驳回 + 3次自动熔断
+	skuID, err := st.SaveJdSkuPoolItem(model.JdSkuPoolItem{
+		BizType:       "graphic",
+		SkuID:         "99887766",
+		SkuName:       "测试秋冬冲锋衣",
+		CatL3:         "冲锋衣裤",
+		MaxCount:      3,
+		AssignDate:    "2026-12-05",
+		CollectStatus: "success",
+	})
+	if err != nil {
+		t.Fatalf("SaveJdSkuPoolItem failed: %v", err)
+	}
+	makePost := func(slot int, poseUID string) int64 {
+		id, cErr := st.SaveJdContent(model.JdContentItem{
+			BizType:     "graphic",
+			SkuPoolID:   skuID,
+			SkuID:       "99887766",
+			SlotIndex:   slot,
+			ProductName: "测试秋冬冲锋衣",
+			Title:       "测试种草标题",
+			BodyText:    "\u3000\u3000实穿感受不错。",
+			CoverURL:    "/api/jd/files/1/01.jpg",
+			MediaFiles: []model.JdMediaFile{
+				{Name: "01.jpg", StoredName: "01.jpg", URL: "/api/jd/files/1/01.jpg", MimeType: "image/jpeg"},
+				{Name: "02.jpg", StoredName: "02.jpg", URL: "/api/jd/files/1/02.jpg", MimeType: "image/jpeg"},
+				{Name: "03.jpg", StoredName: "03.jpg", URL: "/api/jd/files/1/03.jpg", MimeType: "image/jpeg"},
+				{Name: "04.jpg", StoredName: "04.jpg", URL: "/api/jd/files/1/04.jpg", MimeType: "image/jpeg"},
+			},
+			AuditStatus: "pending",
+		})
+		if cErr != nil {
+			t.Fatalf("SaveJdContent failed: %v", cErr)
+		}
+		recipeDir := filepath.Join(st.DataDir(), "jd", strconv.FormatInt(id, 10))
+		_ = os.MkdirAll(recipeDir, 0o755)
+		rm := map[string]any{
+			"selected_assets": map[string]any{"scene_group_id": "env-fb-1"},
+			"shots_plan": []map[string]any{
+				{"shot_index": 1, "shot_label": "全身正面", "pose_uid": poseUID, "scene_group_id": "env-fb-1"},
+				{"shot_index": 2, "shot_label": "侧面", "pose_uid": "pose:pose-fb-1", "scene_group_id": "env-fb-1"},
+				{"shot_index": 3, "shot_label": "半身", "pose_uid": "pose:pose-fb-1", "scene_group_id": "env-fb-1"},
+				{"shot_index": 4, "shot_label": "细节", "pose_uid": "pose:pose-fb-1", "scene_group_id": "env-fb-1"},
+			},
+		}
+		b, _ := json.Marshal(rm)
+		_ = os.WriteFile(filepath.Join(recipeDir, "recipe_meta.json"), b, 0o644)
+		return id
+	}
+
+	cid1 := makePost(1, "pose:pose-fb-del")
+	cid2 := makePost(2, "pose:pose-fb-1")
+
+	// 4. GET /items/{id}/recipe-assets 应精准返回空镜与 P1..P4 动作资产
+	code, rResp := doAuthedJSONReq(t, handler, tok, http.MethodGet, "/api/jd/graphic/items/"+strconv.FormatInt(cid1, 10)+"/recipe-assets", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET recipe-assets failed: code=%d resp=%v", code, rResp)
+	}
+	dataMap, _ := rResp["data"].(map[string]any)
+	if dataMap["sceneGroupId"] != "env-fb-1" {
+		t.Fatalf("unexpected sceneGroupId: %v", dataMap["sceneGroupId"])
+	}
+
+	// 5. 测试单图删除 + 永久删除该怪姿势 pose-fb-del
+	code, mResp := doAuthedJSONReq(t, handler, tok, http.MethodPatch, "/api/jd/graphic/items/"+strconv.FormatInt(cid1, 10)+"/media", map[string]any{
+		"mediaFiles": []map[string]any{
+			{"name": "02.jpg", "storedName": "02.jpg", "url": "/api/jd/files/1/02.jpg", "mimeType": "image/jpeg"},
+			{"name": "03.jpg", "storedName": "03.jpg", "url": "/api/jd/files/1/03.jpg", "mimeType": "image/jpeg"},
+			{"name": "04.jpg", "storedName": "04.jpg", "url": "/api/jd/files/1/04.jpg", "mimeType": "image/jpeg"},
+		},
+		"deletedPanelIndex": 1,
+		"poseUid":           "pose:pose-fb-del",
+		"poseDisposition":   "delete_asset",
+		"adjustNote":        "单腿悬浮",
+	})
+	if code != http.StatusOK {
+		t.Fatalf("PATCH media with delete_asset failed: code=%d resp=%v", code, mResp)
+	}
+	if gone, _ := st.GetJdVisualAssetByUID("pose:pose-fb-del"); gone != nil {
+		t.Fatalf("expected pose-fb-del to be deleted, still exists: %+v", gone)
+	}
+
+	// 6. 对 cid2 连续记 3 次驳回（保留动作观察） -> 验证 pose:pose-fb-1 自动熔断进入 needs_adjust 且不再写入 snapshot
+	for round := 0; round < 3; round++ {
+		code, aResp := doAuthedJSONReq(t, handler, tok, http.MethodPatch, "/api/jd/graphic/items/"+strconv.FormatInt(cid2, 10)+"/audit", map[string]any{
+			"status":     "rejected",
+			"note":       "不要背景墙穿帮",
+			"reasons":    []string{"画面模糊/偏色严重或场景穿帮失真"},
+			"customNote": "不要背景墙穿帮",
+		})
+		if code != http.StatusOK {
+			t.Fatalf("audit reject failed round=%d code=%d resp=%v", round, code, aResp)
+		}
+	}
+	fused, _ := st.GetJdVisualAssetByUID("pose:pose-fb-1")
+	if fused == nil || fused.AssetStatus != "needs_adjust" || fused.Enabled {
+		t.Fatalf("expected pose:pose-fb-1 auto-fused to needs_adjust+disabled, got %+v", fused)
+	}
+	snapRaw, err := os.ReadFile(st.JdVisualAssetsSnapshotPath())
+	if err != nil {
+		t.Fatalf("read snapshot failed: %v", err)
+	}
+	var snap model.JdVisualAssetSnapshot
+	if err := json.Unmarshal(snapRaw, &snap); err != nil {
+		t.Fatalf("parse snapshot failed: %v", err)
+	}
+	for _, p := range snap.Poses {
+		if p.AssetUID == "pose:pose-fb-1" {
+			t.Fatalf("needs_adjust pose should be excluded from index_snapshot.json")
+		}
+	}
+
+	// 7. 编排回传建构 buildSkuAuditFeedbackPayload 必须带回历史驳回场景与文字建议
+	skuObj, _ := st.GetJdSkuPoolItem(skuID)
+	fbPayload := srv.buildSkuAuditFeedbackPayload(*skuObj)
+	if fbPayload == nil {
+		t.Fatalf("expected non-nil audit_feedback payload for rejected sku")
+	}
+
+	// 8. GET /audit-stats 校验通过率/优质率与待调整计数
+	code, stResp := doAuthedJSONReq(t, handler, tok, http.MethodGet, "/api/jd/graphic/audit-stats", nil)
+	if code != http.StatusOK {
+		t.Fatalf("GET audit-stats failed: code=%d resp=%v", code, stResp)
+	}
+	stData, _ := stResp["data"].(map[string]any)
+	if int(stData["needsAdjustCount"].(float64)) < 1 {
+		t.Fatalf("expected needsAdjustCount >= 1, got %v", stData)
+	}
+}

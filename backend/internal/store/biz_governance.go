@@ -676,11 +676,15 @@ func (s *Store) GetBizDashboardAnalytics(bizLine string, scopedOrgID int64) (mod
 		}
 	}
 
-	if bizLine == "jd_graphic" {
-		skuCond := "1=1"
-		skuArgs := []any{}
+	if bizLine == "jd_graphic" || bizLine == "jd_video" {
+		skuBiz := "graphic"
+		if bizLine == "jd_video" {
+			skuBiz = "video"
+		}
+		skuCond := "biz_type = ?"
+		skuArgs := []any{skuBiz}
 		if scopedOrgID > 0 {
-			skuCond = "org_id = ?"
+			skuCond += " AND org_id = ?"
 			skuArgs = append(skuArgs, scopedOrgID)
 		}
 		dRows, _ := s.db.Query(`

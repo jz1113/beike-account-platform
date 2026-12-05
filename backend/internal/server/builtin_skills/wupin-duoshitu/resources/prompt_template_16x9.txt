@@ -1,0 +1,28 @@
+Scene: 一张 16:9 横版高清商业商品多视图与工艺细节展示板（{resolution_text}），{canvas_divider_rule}，柔和均匀漫射棚拍照明，物品底部仅保留极轻柔自然接触阴影，四周留白呼吸感充足。
+
+Subject: 基于上传的 {ref_count} 张商品参考图呈现同一件核心商品【{item_name}】。参考图映射：{ref_mapping_text}。{wearer_instruction} 核心外观与色彩事实严格锁定：{colors_fact}；{structure_fact}；{materials_fact}。{logo_fact_sentence}{absent_fact_sentence}{missing_back_subject_rule} 所有视图与特写框中的商品款型、比例、配色、配件位置与面料肌理保持 100% 统一，商品本体表面原有的刺绣/印花/丝印/织唛/金属铭牌等品牌标志与微小中文/英文字符必须在对应视角按原图位置、配色、笔画结构与原始比例 1:1 锐利忠实保留（严禁糊成色块、严禁擦除成素面），同时若原图纯素面无标则全图严禁凭空造字或添画虚假商标，亦严禁脑补未见抽绳、拉链、口袋、纽扣、分割线。
+
+Important Details:
+上区（占画布高度约 58%）：
+{top_title_instruction}
+{upper_views_block}
+
+{lower_section_header}
+左组（约占宽度 {left_width_pct}）：{detail_title_instruction}
+{detail_layout_block}
+
+右组（约占宽度 {right_width_pct}）：{texture_title_instruction}
+{texture_layout_block}
+
+Use Case: {use_case_text}
+
+Constraints:
+- 严格保持 16:9 横版构图，所有主体完整入画不裁切边缘。
+- 全图背景严格保持 #FFFFFF 纯白色；{typography_constraint}
+- {logo_constraint}
+- {absent_constraint}
+- {wearer_constraint}
+- {text_constraint}
+- {missing_back_constraint}
+- 严禁出现任何暖黄米灰底色、灰暗底角、引导箭头、虚线连线、标尺刻度、测量数字、价格标签、平台水印或页眉页脚截断残字。
+- 各视图与特写框禁止颜色偏移、禁止微距框退化为整件缩小图。

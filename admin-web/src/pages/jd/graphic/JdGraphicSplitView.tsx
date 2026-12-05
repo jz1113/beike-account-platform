@@ -26,7 +26,9 @@ import {
   Flex,
   Image,
   Input,
+  Modal,
   Popconfirm,
+  Radio,
   Row,
   Segmented,
   Select,
@@ -49,11 +51,17 @@ import type {
   JdFilteredImageEntry,
   JdMediaFile,
   JdSkuPoolItem,
+  JdVisualAssetItem,
 } from '@/services/manage/types';
 import { JdGraphicPromptWorkspaceCard } from './JdGraphicPromptWorkspaceCard';
-import { JdGraphicRejectModal } from './JdGraphicRejectModal';
+import {
+  JdGraphicRejectModal,
+  type JdGraphicRejectConfirmPayload,
+} from './JdGraphicRejectModal';
+import { JdOutfitSelectionGallery } from './JdOutfitSelectionGallery';
 import { JdPromptPreviewModal } from './JdPromptPreviewModal';
 import {
+  buildJdThumbImageUrl,
   JD_IMAGE_FALLBACK_DATA_URI,
   JdGridPreviewImage,
   JdImagePreviewGroup,
@@ -95,6 +103,7 @@ export interface JdGraphicSplitViewProps {
   /** 外部切换下一条 SKU 过程中置为 true，防止重复点击提交 */
   transitioning?: boolean;
   onSkuChange?: (next?: JdSkuPoolItem) => void;
+  onSelectPost?: (post: JdContentItem) => void;
   onSalvageResolved?: (
     payload: JdSalvageResolvedPayload,
   ) => void | Promise<void>;
@@ -301,6 +310,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   editableImages,
   transitioning,
   onSkuChange,
+  onSelectPost,
   onSalvageResolved,
   onBack,
 }) => {
@@ -311,14 +321,52 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   const [specSearch, setSpecSearch] = useState('');
   const [specExpanded, setSpecExpanded] = useState(false);
   const [activePostIdx, setActivePostIdx] = useState(0);
+  const [rightViewMode, setRightViewMode] = useState<'single' | 'gallery'>(
+    'single',
+  );
+  const [galleryAuditingId, setGalleryAuditingId] = useState<number | null>(
+    null,
+  );
   const [filtering, setFiltering] = useState(false);
   const [savingFilter, setSavingFilter] = useState(false);
   const [generatingMultiview, setGeneratingMultiview] = useState(false);
   const [generatingPost, setGeneratingPost] = useState(false);
   const [deletingMediaKey, setDeletingMediaKey] = useState('');
+  const [deletePanelModal, setDeletePanelModal] = useState<{
+    target: FinishedImageItem;
+    panelIndex: number;
+    loading: boolean;
+    poseUid: string;
+    poseAsset: JdVisualAssetItem | null;
+    disposition: 'keep' | 'needs_adjust' | 'delete_asset';
+    adjustNote: string;
+  } | null>(null);
   const [auditingPost, setAuditingPost] = useState(false);
   const [rejectModalOpen, setRejectModalOpen] = useState(false);
   const [selectedSlot, setSelectedSlot] = useState<number>(1);
+  const [postGenMode, setPostGenMode] = useState<'single' | 'grid'>(() => {
+    try {
+      if (
+        typeof window !== 'undefined' &&
+        window.localStorage?.getItem('jd_graphic_post_gen_mode') === 'grid'
+      ) {
+        return 'grid';
+      }
+    } catch {
+      // 忽略本地存储读取异常
+    }
+    return 'single';
+  });
+  const handlePostGenModeChange = (nextMode: 'single' | 'grid') => {
+    setPostGenMode(nextMode);
+    try {
+      if (typeof window !== 'undefined') {
+        window.localStorage?.setItem('jd_graphic_post_gen_mode', nextMode);
+      }
+    } catch {
+      // 忽略本地存储写入异常
+    }
+  };
   const [envMode, setEnvMode] = useState<'multi_angle' | 'single'>(
     'multi_angle',
   );
@@ -359,6 +407,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
     setSpecSearch('');
     setSpecExpanded(false);
     setActivePostIdx(0);
+    setRightViewMode('single');
   }, [skuKey]);
 
   useEffect(() => {
@@ -741,7 +790,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         slotIndex: selectedSlot,
         autoBuildMultiview: true,
         aspectRatio: '3:4',
-        mode: 'single',
+        mode: postGenMode,
         envMode,
       });
       if (res.skipped) {
@@ -755,19 +804,25 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         id: res.content?.id,
         slot: createdSlot,
       };
+      const modeTip =
+        postGenMode === 'grid'
+          ? '4K 2×2 四宫格生成裁切与种草文案'
+          : '四镜头 3:4 单图直出与种草文案';
       if (res.lintReport && !res.lintReport.passed) {
         message.warning(
           `槽位 ${createdSlot} 图文已生成入待审，质检提示：${res.lintReport.errors?.[0] || res.lintReport.status}`,
         );
       } else {
-        message.success(
-          `槽位 ${createdSlot} 四镜头 3:4 单图直出与种草文案已生成并入待审队列`,
-        );
+        message.success(`槽位 ${createdSlot} ${modeTip}已生成并入待审队列`);
       }
       onSkuChange?.(res.detail?.item);
     } catch (e: unknown) {
       message.error(
-        e instanceof Error ? e.message : '一键单图直出生成图文失败',
+        e instanceof Error
+          ? e.message
+          : postGenMode === 'grid'
+            ? '4K 四宫格生成裁切图文失败'
+            : '一键单图直出生成图文失败',
       );
     } finally {
       setGeneratingPost(false);
@@ -784,7 +839,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         slotIndex: selectedSlot,
         autoBuildMultiview: true,
         aspectRatio: '3:4',
-        mode: 'single',
+        mode: postGenMode,
         envMode,
       });
       if (res.skipped) {
@@ -867,29 +922,67 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         queryKey: ['jd-graphic-production-skus'],
       }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-sku-detail'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-stats'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-graphic-visual-assets'] }),
       queryClient.invalidateQueries({ queryKey: ['bizDashboard'] }),
     ]);
   };
 
-  const handleDeleteFinishedImage = async (target: FinishedImageItem) => {
-    if (!activePost?.id || !target.mediaFile) return;
+  const resolvePanelIndex = (target: FinishedImageItem): number => {
+    const fname = (
+      target.mediaFile?.storedName ||
+      target.mediaFile?.name ||
+      target.mediaFile?.url ||
+      target.url ||
+      ''
+    ).trim();
+    const m = fname.match(/0?([1-4])\.(?:jpg|jpeg|png|webp)(?:$|\?)/i);
+    if (m) {
+      return Number(m[1]);
+    }
+    const idx = finishedImages.findIndex((x) => x.key === target.key);
+    return idx >= 0 ? idx + 1 : 1;
+  };
+
+  const handleConfirmDeletePanel = async () => {
+    if (!deletePanelModal || !activePost?.id || !deletePanelModal.target.mediaFile) {
+      return;
+    }
     if (finishedImages.length <= 3) {
       message.warning('京东图文最少需保留 3 张成品图');
       return;
     }
     const nextMediaFiles = (activePost.mediaFiles || []).filter(
-      (mf) => mf !== target.mediaFile && mf.url !== target.mediaFile?.url,
+      (mf) =>
+        mf !== deletePanelModal.target.mediaFile &&
+        mf.url !== deletePanelModal.target.mediaFile?.url,
     );
     if (nextMediaFiles.length < 3) {
       message.warning('京东图文最少需保留 3 张成品图');
       return;
     }
-    setDeletingMediaKey(target.key);
+    setDeletingMediaKey(deletePanelModal.target.key);
     try {
-      await jdApi.updateJdItemMedia('graphic', activePost.id, nextMediaFiles);
-      message.success(
-        `已删除该张成品图（当前保留 ${nextMediaFiles.length} 张）`,
+      await jdApi.updateJdItemMedia(
+        'graphic',
+        activePost.id,
+        nextMediaFiles,
+        undefined,
+        {
+          deletedPanelIndex: deletePanelModal.panelIndex,
+          poseUid: deletePanelModal.poseUid || undefined,
+          poseDisposition: deletePanelModal.disposition,
+          adjustNote: deletePanelModal.adjustNote.trim() || undefined,
+        },
       );
+      message.success(
+        deletePanelModal.disposition === 'delete_asset'
+          ? `已删图并永删绑定动作线稿（当前保留 ${nextMediaFiles.length} 张）`
+          : deletePanelModal.disposition === 'needs_adjust'
+            ? `已删图并将动作移入待调整池（当前保留 ${nextMediaFiles.length} 张）`
+            : `已删除该张成品图（当前保留 ${nextMediaFiles.length} 张）`,
+      );
+      setDeletePanelModal(null);
       onSkuChange?.();
       void invalidateAuditRelated();
     } catch (e: unknown) {
@@ -900,21 +993,47 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
   };
 
   const confirmDeleteFinishedImage = (target: FinishedImageItem) => {
-    if (deletingMediaKey) return;
-    modal.confirm({
-      centered: true,
-      title: '删除这张成品图？',
-      content: '删除后保留其余成品图（最少需保留 3 张）',
-      okText: '确认删除',
-      cancelText: '取消',
-      okButtonProps: { danger: true },
-      onOk: () => handleDeleteFinishedImage(target),
+    if (deletingMediaKey || !activePost?.id) return;
+    const panelIndex = resolvePanelIndex(target);
+    setDeletePanelModal({
+      target,
+      panelIndex,
+      loading: true,
+      poseUid: '',
+      poseAsset: null,
+      disposition: 'keep',
+      adjustNote: '',
     });
+    jdApi
+      .getJdItemRecipeAssets(activePost.id)
+      .then((res) => {
+        const hit =
+          (res.panels || []).find((p) => p.panelIndex === panelIndex) ||
+          (res.panels || [])[panelIndex - 1];
+        setDeletePanelModal((prev) =>
+          prev && prev.target.key === target.key
+            ? {
+                ...prev,
+                loading: false,
+                poseUid: hit?.poseUid || hit?.poseAsset?.assetUid || '',
+                poseAsset: hit?.poseAsset || null,
+              }
+            : prev,
+        );
+      })
+      .catch(() => {
+        setDeletePanelModal((prev) =>
+          prev && prev.target.key === target.key
+            ? { ...prev, loading: false }
+            : prev,
+        );
+      });
   };
 
   const handleInlineAudit = async (
     status: 'approved' | 'rejected',
-    reasonText?: string,
+    rejectPayload?: JdGraphicRejectConfirmPayload,
+    qualityGrade: 'normal' | 'excellent' = 'normal',
   ) => {
     if (!activePost?.id || auditingPost) return;
     setAuditingPost(true);
@@ -923,14 +1042,51 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         'graphic',
         activePost.id,
         status,
-        status === 'approved' ? '审核通过' : reasonText?.trim() || '审核驳回',
-        status === 'approved' ? 'normal' : 'rejected',
+        status === 'approved'
+          ? qualityGrade === 'excellent'
+            ? '优质通过'
+            : '审核通过'
+          : rejectPayload?.reason?.trim() || '审核驳回',
+        status === 'approved' ? qualityGrade : 'rejected',
+        status === 'rejected' && rejectPayload
+          ? {
+              reasons: rejectPayload.reasons,
+              customNote: rejectPayload.customNote,
+              assetDispositions: rejectPayload.assetDispositions,
+            }
+          : undefined,
       );
       if (status === 'approved') {
-        message.success('已审核通过');
+        message.success(
+          qualityGrade === 'excellent' ? '已标为优质通过' : '已审核通过',
+        );
       } else {
-        message.warning('已驳回该条成品');
         setRejectModalOpen(false);
+        if (rejectPayload?.regenerateNow) {
+          const targetSkuPoolId = activePost.skuPoolId || sku?.id;
+          if (targetSkuPoolId) {
+            try {
+              await jdApi.deleteJdItem('graphic', activePost.id);
+              await jdApi.generateJdAutoPost(targetSkuPoolId, {
+                slotIndex: activePost.slotIndex || 1,
+                mode: 'grid',
+                autoBuildMultiview: false,
+                useVisualAssets: true,
+              });
+              message.success('已驳回并重新生成本组图文');
+            } catch (regenErr) {
+              message.warning(
+                `已驳回（处置已生效），但重生成失败：${
+                  regenErr instanceof Error ? regenErr.message : '未知错误'
+                }`,
+              );
+            }
+          } else {
+            message.warning('已驳回该条成品（未关联商品池ID，请手动重生成）');
+          }
+        } else {
+          message.warning('已驳回该条成品');
+        }
       }
       onSkuChange?.();
       await invalidateAuditRelated();
@@ -949,7 +1105,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           variant="solid"
           disabled={auditingPost || activePost.auditStatus === 'rejected'}
           style={{
-            minWidth: 88,
+            minWidth: 84,
             height: 36,
             borderRadius: 8,
             fontWeight: 500,
@@ -963,16 +1119,42 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
           color="green"
           variant="solid"
           loading={auditingPost}
-          disabled={activePost.auditStatus === 'approved'}
+          disabled={
+            activePost.auditStatus === 'approved' &&
+            activePost.qualityGrade !== 'excellent'
+          }
           style={{
-            minWidth: 88,
+            minWidth: 84,
             height: 36,
             borderRadius: 8,
             fontWeight: 500,
           }}
-          onClick={() => void handleInlineAudit('approved')}
+          onClick={() => void handleInlineAudit('approved', undefined, 'normal')}
         >
           {activePost.auditStatus === 'approved' ? '已通过' : '通过'}
+        </Button>
+
+        <Button
+          type="primary"
+          icon={<StarOutlined />}
+          loading={auditingPost}
+          disabled={
+            activePost.auditStatus === 'approved' &&
+            activePost.qualityGrade === 'excellent'
+          }
+          style={{
+            minWidth: 108,
+            height: 36,
+            borderRadius: 8,
+            fontWeight: 600,
+            background: '#d97706',
+            borderColor: '#d97706',
+          }}
+          onClick={() =>
+            void handleInlineAudit('approved', undefined, 'excellent')
+          }
+        >
+          {activePost.qualityGrade === 'excellent' ? '已优质通过' : '优质通过'}
         </Button>
       </Space>
     ) : null;
@@ -1067,15 +1249,39 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                   01 商品基础信息
                 </Text>
                 {sku?.id && (
-                  <Text
-                    style={{
-                      fontSize: 11.5,
-                      color: token.colorTextTertiary,
-                      fontVariantNumeric: 'tabular-nums',
-                    }}
-                  >
-                    配额 {sortedPosts.length}/{maxSlots} 篇
-                  </Text>
+                  <Tooltip title="点击查看京东 App「穿搭精选」端侧画廊与多组风格对比">
+                    <Button
+                      size="small"
+                      type={rightViewMode === 'gallery' ? 'primary' : 'text'}
+                      ghost={rightViewMode === 'gallery'}
+                      onClick={() =>
+                        setRightViewMode((prev) =>
+                          prev === 'gallery' ? 'single' : 'gallery',
+                        )
+                      }
+                      style={{
+                        height: 22,
+                        paddingInline: 8,
+                        fontSize: 11.5,
+                        borderRadius: 999,
+                        color:
+                          rightViewMode === 'gallery'
+                            ? token.colorPrimary
+                            : sortedPosts.length > 1
+                              ? token.colorPrimaryText
+                              : token.colorTextTertiary,
+                        background:
+                          rightViewMode === 'gallery'
+                            ? token.colorPrimaryBg
+                            : sortedPosts.length > 1
+                              ? token.colorPrimaryBg
+                              : token.colorFillQuaternary,
+                        fontVariantNumeric: 'tabular-nums',
+                      }}
+                    >
+                      配额 {sortedPosts.length}/{maxSlots} 篇 · 穿搭画廊
+                    </Button>
+                  </Tooltip>
                 )}
               </Flex>
 
@@ -1953,7 +2159,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                                 strong
                                 style={{ fontSize: 13, color: token.colorText }}
                               >
-                                商品 16:9 多视图档案板
+                                ① 商品多视图（@图1 · 16:9 实物档案板）
                               </Text>
                               <Tag
                                 color={
@@ -2188,9 +2394,8 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
               flexDirection: 'column',
             }}
           >
-            {/* 一键单图直出操作栏 + 多篇成品切换器 */}
-            {forcedPost === undefined &&
-              (editableImages && sku?.id && !isSalvageMode ? (
+            {/* 一键单图直出操作栏 + 多篇成品切换器 + 端侧穿搭精选画廊切换 */}
+            {editableImages && sku?.id && !isSalvageMode && forcedPost === undefined ? (
                 <Flex
                   vertical
                   gap={8}
@@ -2210,11 +2415,11 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                   >
                     <Space size={8} wrap align="center">
                       <Text strong style={{ fontSize: 13 }}>
-                        单图直出槽位
+                        生图槽位
                       </Text>
                       <Select
                         size="small"
-                        style={{ width: 164 }}
+                        style={{ width: 150 }}
                         value={selectedSlot}
                         disabled={generatingPost}
                         onChange={(val) => setSelectedSlot(Number(val))}
@@ -2229,6 +2434,22 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                           };
                         })}
                       />
+                      <Tooltip title="切换「单图四镜直出」或「4K 2×2 四宫格去缝裁切」">
+                        <Segmented
+                          size="small"
+                          value={postGenMode}
+                          disabled={generatingPost}
+                          onChange={(val) =>
+                            handlePostGenModeChange(
+                              val === 'grid' ? 'grid' : 'single',
+                            )
+                          }
+                          options={[
+                            { label: '单图直出', value: 'single' },
+                            { label: '4K 四宫格', value: 'grid' },
+                          ]}
+                        />
+                      </Tooltip>
                       <Tooltip title="编排 Prompt 预演">
                         <Button
                           size="small"
@@ -2243,7 +2464,11 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                       {occupiedSelectedPost ? (
                         <Popconfirm
                           title={`重生成槽位 ${selectedSlot} 图文？`}
-                          description="将删除该槽位现有稿件并重新并发直出 4 张 4K 成图与种草文案。"
+                          description={
+                            postGenMode === 'grid'
+                              ? '将删除该槽位现有稿件并重新生成 4K 2×2 四宫格母版，智能去缝裁切为 4 张 3:4 成图与种草文案。'
+                              : '将删除该槽位现有稿件并重新并发直出 4 张 4K 成图与种草文案。'
+                          }
                           okText="确认重生成"
                           cancelText="取消"
                           disabled={
@@ -2288,7 +2513,9 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                               }
                             >
                               {generatingPost
-                                ? '单图直出生成中...'
+                                ? postGenMode === 'grid'
+                                  ? '4K 四宫格裁切中...'
+                                  : '单图直出生成中...'
                                 : recipeSkipState?.key ===
                                       `${sku.id}-${selectedSlot}` &&
                                     recipeSkipState.skipped
@@ -2327,12 +2554,16 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                             onClick={() => void handleGenerateAutoPost()}
                           >
                             {generatingPost
-                              ? '单图直出生成中...'
+                              ? postGenMode === 'grid'
+                                ? '4K 四宫格裁切中...'
+                                : '单图直出生成中...'
                               : recipeSkipState?.key ===
                                     `${sku.id}-${selectedSlot}` &&
                                   recipeSkipState.skipped
                                 ? '缺场景已跳过'
-                                : '一键单图直出图文'}
+                                : postGenMode === 'grid'
+                                  ? '一键 4K 四宫格直出'
+                                  : '一键单图直出图文'}
                           </Button>
                         </Tooltip>
                       )}
@@ -2341,42 +2572,151 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                       </Text>
                     </Space>
 
-                    {sortedPosts.length > 1 && (
-                      <Segmented
-                        size="small"
-                        value={safePostIdx}
-                        onChange={(val) => setActivePostIdx(Number(val))}
-                        options={sortedPosts.map((_p, idx) => ({
-                          label: `成品 ${idx + 1}`,
-                          value: idx,
-                        }))}
-                      />
+                    {sortedPosts.length > 0 && (
+                      <Space size={8} wrap>
+                        {sortedPosts.length > 1 && rightViewMode === 'single' && (
+                          <Segmented
+                            size="small"
+                            value={safePostIdx}
+                            onChange={(val) => setActivePostIdx(Number(val))}
+                            options={sortedPosts.map((_p, idx) => ({
+                              label: `成品 ${idx + 1}`,
+                              value: idx,
+                            }))}
+                          />
+                        )}
+                        <Segmented
+                          size="small"
+                          value={rightViewMode}
+                          onChange={(val) =>
+                            setRightViewMode(val as 'single' | 'gallery')
+                          }
+                          options={[
+                            { label: '单篇精审', value: 'single' },
+                            {
+                              label: `穿搭精选画廊 (${sortedPosts.length}/${maxSlots})`,
+                              value: 'gallery',
+                            },
+                          ]}
+                        />
+                      </Space>
                     )}
                   </Flex>
                   {generatingPost && (
                     <Text type="secondary" style={{ fontSize: 12 }}>
-                      正在基于唯一 16:9 多视图并发直出 4 张 3:4 4K
-                      实拍成图（1440×1920）并撰写质检文案...
+                      {postGenMode === 'grid'
+                        ? '正在基于 16:9 多视图生成 4K 2×2 四宫格母版，执行无损去缝裁切 4 张 3:4 成图（1440×1920）并撰写质检文案...'
+                        : '正在基于唯一 16:9 多视图并发直出 4 张 3:4 4K 实拍成图（1440×1920）并撰写质检文案...'}
                     </Text>
                   )}
                 </Flex>
               ) : (
-                sortedPosts.length > 1 && (
-                  <Flex justify="flex-end" style={{ marginBottom: 12 }}>
+                sortedPosts.length > 0 && (
+                  <Flex
+                    justify="space-between"
+                    align="center"
+                    wrap="wrap"
+                    gap={8}
+                    style={{ marginBottom: 12 }}
+                  >
+                    {sortedPosts.length > 1 ? (
+                      <Segmented
+                        size="small"
+                        value={
+                          forcedPost
+                            ? Math.max(
+                                0,
+                                sortedPosts.findIndex(
+                                  (p) => p.id === forcedPost.id,
+                                ),
+                              )
+                            : safePostIdx
+                        }
+                        onChange={(val) => {
+                          const targetPost = sortedPosts[Number(val)];
+                          if (forcedPost !== undefined) {
+                            if (targetPost) onSelectPost?.(targetPost);
+                          } else {
+                            setActivePostIdx(Number(val));
+                          }
+                        }}
+                        options={sortedPosts.map((p, idx) => ({
+                          label: `槽位 ${p.slotIndex || idx + 1}`,
+                          value: idx,
+                        }))}
+                      />
+                    ) : (
+                      <span />
+                    )}
                     <Segmented
                       size="small"
-                      value={safePostIdx}
-                      onChange={(val) => setActivePostIdx(Number(val))}
-                      options={sortedPosts.map((_p, idx) => ({
-                        label: `成品 ${idx + 1}`,
-                        value: idx,
-                      }))}
+                      value={rightViewMode}
+                      onChange={(val) =>
+                        setRightViewMode(val as 'single' | 'gallery')
+                      }
+                      options={[
+                        { label: '单篇精审', value: 'single' },
+                        {
+                          label: `穿搭精选画廊 (${sortedPosts.length}/${maxSlots})`,
+                          value: 'gallery',
+                        },
+                      ]}
                     />
                   </Flex>
                 )
-              ))}
+              )}
 
-            {/* 1. 固定 4 列网格平铺 3:4 竖版成品单图（纯净画面无序号/进度条，超过 3 张时允许单张删除） */}
+            {rightViewMode === 'gallery' && !isSalvageMode ? (
+              <JdOutfitSelectionGallery
+                sku={sku}
+                posts={sortedPosts}
+                activePostId={activePost?.id}
+                maxSlots={maxSlots}
+                canAudit={access.canAuditData}
+                auditingPostId={galleryAuditingId}
+                onSelectPost={(targetPost, switchToSingle) => {
+                  const foundIdx = sortedPosts.findIndex(
+                    (p) => p.id === targetPost.id,
+                  );
+                  if (forcedPost !== undefined) {
+                    onSelectPost?.(targetPost);
+                  } else if (foundIdx >= 0) {
+                    setActivePostIdx(foundIdx);
+                  }
+                  if (switchToSingle) {
+                    setRightViewMode('single');
+                  }
+                }}
+                onAuditPost={async (targetPost, status) => {
+                  if (!targetPost.id || galleryAuditingId) return;
+                  setGalleryAuditingId(targetPost.id);
+                  try {
+                    await jdApi.auditJdItem(
+                      'graphic',
+                      targetPost.id,
+                      status,
+                      status === 'approved' ? '审核通过' : '穿搭画廊复核驳回',
+                      status === 'approved' ? 'normal' : 'rejected',
+                    );
+                    message.success(
+                      status === 'approved'
+                        ? `槽位 #${targetPost.slotIndex || ''} 已通过`
+                        : `槽位 #${targetPost.slotIndex || ''} 已驳回`,
+                    );
+                    onSkuChange?.();
+                    await invalidateAuditRelated();
+                  } catch (e: unknown) {
+                    message.error(
+                      e instanceof Error ? e.message : '提交审核结果失败',
+                    );
+                  } finally {
+                    setGalleryAuditingId(null);
+                  }
+                }}
+              />
+            ) : (
+              <>
+                {/* 1. 固定 4 列网格平铺 3:4 竖版成品单图（纯净画面无序号/进度条，超过 3 张时允许单张删除） */}
             {finishedImages.length > 0 ? (
               <JdImagePreviewGroup rawUrls={finishedImageUrls}>
                 <div
@@ -2507,6 +2847,7 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                   activePost?.slotIndex ||
                   (forcedPost !== undefined ? 1 : selectedSlot)
                 }
+                postMode={postGenMode}
                 envMode={envMode}
                 orchestrateTriggered={isRecipeOrchestrated}
                 onTriggerOrchestrate={handleTriggerOrchestrate}
@@ -2515,6 +2856,8 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
                   setPromptPreviewOpen(true);
                 }}
               />
+            )}
+              </>
             )}
           </div>
         </Col>
@@ -2539,6 +2882,8 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         skuName={displayTitle}
         multiviewUrl={sku?.multiview?.url}
         slotIndex={selectedSlot}
+        mode={postGenMode}
+        onModeChange={handlePostGenModeChange}
         envMode={envMode}
         onEnvModeChange={setEnvMode}
         onClose={() => setPromptPreviewOpen(false)}
@@ -2556,8 +2901,136 @@ export const JdGraphicSplitView: React.FC<JdGraphicSplitViewProps> = ({
         item={activePost}
         loading={auditingPost}
         onCancel={() => setRejectModalOpen(false)}
-        onConfirm={(reason) => handleInlineAudit('rejected', reason)}
+        onConfirm={(payload) => handleInlineAudit('rejected', payload)}
       />
+
+      <Modal
+        centered
+        destroyOnHidden
+        width={540}
+        open={Boolean(deletePanelModal)}
+        title={`删除成品第 ${deletePanelModal?.panelIndex || ''} 格并处置绑定动作`}
+        okText="确认删除并提交处置"
+        cancelText="取消"
+        confirmLoading={Boolean(deletingMediaKey)}
+        okButtonProps={{ danger: true }}
+        onCancel={() => {
+          if (!deletingMediaKey) setDeletePanelModal(null);
+        }}
+        onOk={() => void handleConfirmDeletePanel()}
+      >
+        {deletePanelModal && (
+          <Flex vertical gap={12}>
+            <Flex gap={12} align="center">
+              <div
+                style={{
+                  width: 84,
+                  height: 112,
+                  borderRadius: 8,
+                  overflow: 'hidden',
+                  border: `1px solid ${token.colorBorderSecondary}`,
+                  flexShrink: 0,
+                  background: token.colorFillQuaternary,
+                }}
+              >
+                <img
+                  src={deletePanelModal.target.url}
+                  alt="待删成品图"
+                  style={{ width: '100%', height: '100%', objectFit: 'cover' }}
+                />
+              </div>
+              <div style={{ fontSize: 16, color: token.colorTextTertiary }}>
+                →
+              </div>
+              {deletePanelModal.loading ? (
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  正在反查第 {deletePanelModal.panelIndex} 格绑定动作线稿...
+                </Text>
+              ) : deletePanelModal.poseAsset ? (
+                <Flex
+                  align="center"
+                  gap={10}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    padding: '8px 10px',
+                    borderRadius: 8,
+                    background: token.colorFillQuaternary,
+                    border: `1px solid ${token.colorBorderSecondary}`,
+                  }}
+                >
+                  {deletePanelModal.poseAsset.fileUrl && (
+                    <img
+                      src={buildJdThumbImageUrl(
+                        deletePanelModal.poseAsset.fileUrl,
+                      )}
+                      alt={deletePanelModal.poseUid}
+                      onError={(e) => {
+                        e.currentTarget.src = JD_IMAGE_FALLBACK_DATA_URI;
+                      }}
+                      style={{
+                        width: 60,
+                        height: 80,
+                        borderRadius: 6,
+                        objectFit: 'contain',
+                        background: '#ffffff',
+                        flexShrink: 0,
+                      }}
+                    />
+                  )}
+                  <div style={{ minWidth: 0, flex: 1 }}>
+                    <Text strong style={{ display: 'block', fontSize: 13 }}>
+                      {deletePanelModal.poseAsset.title ||
+                        deletePanelModal.poseUid}
+                    </Text>
+                    <Text type="secondary" style={{ fontSize: 11.5 }}>
+                      编号：{deletePanelModal.poseUid}
+                      {deletePanelModal.poseAsset.posePool
+                        ? ` · 池位：${deletePanelModal.poseAsset.posePool}`
+                        : ''}
+                    </Text>
+                  </div>
+                </Flex>
+              ) : (
+                <Text type="secondary" style={{ fontSize: 12.5 }}>
+                  删除后将保留其余成品图（最少需保留 3 张）；历史旧稿未记录动作配方或该动作已被删除。
+                </Text>
+              )}
+            </Flex>
+
+            <Radio.Group
+              value={deletePanelModal.disposition}
+              onChange={(e) =>
+                setDeletePanelModal((prev) =>
+                  prev ? { ...prev, disposition: e.target.value } : prev,
+                )
+              }
+              style={{ display: 'flex', flexDirection: 'column', gap: 8 }}
+            >
+              <Radio value="keep">
+                仅删这张成图（动作线稿保留在库中，默认）
+              </Radio>
+              <Radio value="needs_adjust" disabled={!deletePanelModal.poseUid}>
+                删图并将该动作移入「待调整池」（暂停自动调度，后续优化）
+              </Radio>
+              <Radio value="delete_asset" disabled={!deletePanelModal.poseUid}>
+                删图并永久删除该动作线稿（彻底从库与磁盘淘汰）
+              </Radio>
+            </Radio.Group>
+
+            <Input
+              maxLength={120}
+              placeholder="可选：补充删图原因，如动作别扭/腿部悬空/比例失真"
+              value={deletePanelModal.adjustNote}
+              onChange={(e) =>
+                setDeletePanelModal((prev) =>
+                  prev ? { ...prev, adjustNote: e.target.value } : prev,
+                )
+              }
+            />
+          </Flex>
+        )}
+      </Modal>
     </div>
   );
 };

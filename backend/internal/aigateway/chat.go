@@ -91,7 +91,7 @@ func InvokeMultimodalChat(ctx context.Context, st *store.Store, req ChatInvokeRe
 		wireModel := ResolveWireModel(site, canonical)
 		endpoint, headers, body := buildChatWireRequest(site, proto, wireModel, finalMsgs, temp, req.MaxTokens)
 
-		status, raw, callErr := doHTTPJSON(ctx, http.MethodPost, endpoint, headers, body, 90*time.Second)
+		status, raw, callErr := doHTTPJSON(ctx, http.MethodPost, endpoint, headers, body, 180*time.Second)
 		if callErr != nil {
 			errObj := fmt.Errorf("[%s] %w", site.Name, callErr)
 			lastErr = errObj

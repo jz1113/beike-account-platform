@@ -910,6 +910,16 @@ export interface JdVisualAssetItem {
   fileUrl: string;
   sourceBatch?: string;
   enabled: boolean;
+  posePool?: string;
+  sceneUsage?: string;
+  spaceEnv?: string;
+  seasonTag?: string;
+  assetStatus?: string;
+  adjustNote?: string;
+  passCount?: number;
+  excellentCount?: number;
+  rejectCount?: number;
+  singleDeleteCount?: number;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -917,7 +927,9 @@ export interface JdVisualAssetItem {
 export interface JdVisualAssetStats {
   total: number;
   enabledCount?: number;
+  needsAdjustCount?: number;
   poseCount: number;
+  posePools?: Record<string, number>;
   envCount: number;
   sceneGroupCount?: number;
   cardCount: number;
@@ -936,6 +948,75 @@ export interface JdVisualAssetStats {
   cameraFocalLengths?: string[];
   cameraHasBodyZones?: boolean;
   cameraHasShotScales?: boolean;
+}
+
+export interface JdAuditAssetDisposition {
+  assetId?: number;
+  assetUid?: string;
+  assetKind?: string;
+  sceneGroupId?: string;
+  disposition:
+    | 'keep'
+    | 'delete'
+    | 'delete_asset'
+    | 'needs_adjust'
+    | 'retag'
+    | string;
+  adjustNote?: string;
+  sceneUsage?: string;
+  spaceEnv?: string;
+  seasonTag?: string;
+}
+
+export interface JdAuditFeedback {
+  id: number;
+  contentId: number;
+  skuPoolId: number;
+  skuId: string;
+  slotIndex: number;
+  actionType: string;
+  reasons: string[];
+  customNote: string;
+  sceneGroupId: string;
+  affectedPoseUids: string[];
+  assetDispositions?: JdAuditAssetDisposition[];
+  auditorName: string;
+  createdAt: number;
+}
+
+export interface JdAuditQualityStats {
+  totalAudited: number;
+  approvedCount: number;
+  excellentCount: number;
+  rejectedCount: number;
+  pendingCount: number;
+  passRate: number;
+  excellentRate: number;
+  needsAdjustCount: number;
+  recentFeedbacks?: JdAuditFeedback[];
+}
+
+export interface JdItemRecipePanelAsset {
+  panelIndex: number;
+  shotLabel: string;
+  poseUid: string;
+  poseAsset?: JdVisualAssetItem | null;
+}
+
+export interface JdItemRecipeAssetsResponse {
+  contentId: number;
+  sceneGroupId: string;
+  envAsset?: JdVisualAssetItem | null;
+  panels: JdItemRecipePanelAsset[];
+}
+
+export interface JdVisualAssetTagPatch {
+  posePool?: string;
+  sceneUsage?: string;
+  spaceEnv?: string;
+  seasonTag?: string;
+  assetStatus?: string;
+  adjustNote?: string;
 }
 
 export interface JdVisualAssetListResponse {
@@ -1006,6 +1087,14 @@ export interface JdPromptSelectedPose {
   action_prompt_cn?: string;
   expression_cue?: string;
   micro_action_cue?: string;
+  pose_family?: string;
+  poseFamily?: string;
+  gaze_mode?: string;
+  gazeMode?: string;
+  expression_vibe?: string;
+  expressionVibe?: string;
+  prop_tag?: string;
+  propTag?: string;
   hasBackPose?: boolean;
   has_back_pose?: boolean;
 }
@@ -1015,6 +1104,10 @@ export interface JdPromptSelectedEnv {
   post_id?: string;
   title?: string;
   scene_type?: string;
+  space_type?: string;
+  spaceType?: string;
+  green_foliage_ratio?: number;
+  greenFoliageRatio?: number;
   scene_group_id?: string;
   sceneGroupId?: string;
   view_index?: string | number;
@@ -1048,6 +1141,12 @@ export interface JdPromptSelectedPersonaCard {
   micro_action_rules?: string;
   distilled_appearance_cn?: string;
   distilledAppearanceCn?: string;
+  skin_texture?: string;
+  skinTexture?: string;
+  vibe_keywords?: string | string[];
+  vibeKeywords?: string | string[];
+  prompt_only?: boolean;
+  promptOnly?: boolean;
   multiview_prompt_cn?: string;
   multiviewPromptCn?: string;
   multiview_prompt_file?: string;
@@ -1172,6 +1271,16 @@ export interface JdPromptShotPlanItem {
   headAndGaze?: string;
   action_and_hands?: string;
   actionAndHands?: string;
+  pose_family?: string;
+  poseFamily?: string;
+  gaze_mode?: string;
+  gazeMode?: string;
+  expression_vibe?: string;
+  expressionVibe?: string;
+  prop_tag?: string;
+  propTag?: string;
+  space_type?: string;
+  spaceType?: string;
   include_persona_ref?: boolean;
   includePersonaRef?: boolean;
   prompt?: string;
@@ -1298,6 +1407,14 @@ export interface JdPreviewPromptResponse {
   copywritingPrompt?: string;
   multiview_meta?: Record<string, unknown>;
   multiviewMeta?: Record<string, unknown>;
+  persona_anchor_url?: string;
+  personaAnchorUrl?: string;
+  grid_master_url?: string;
+  gridMasterUrl?: string;
+  grid_master_size?: string;
+  gridMasterSize?: string;
+  stage_a_anchor_shot?: number;
+  stageAAnchorShot?: number;
   image_model?: string;
   imageModel?: string;
   copywriting_model?: string;
@@ -1319,6 +1436,7 @@ export type JdContentRecipeResponse = JdPreviewPromptResponse & {
 
 export interface JdSkuPoolItem {
   id: number;
+  bizType?: 'graphic' | 'video';
   skuId: string;
   skuName: string;
   catL1: string;
@@ -1422,9 +1540,12 @@ export interface JdSkuPoolListResponse {
     partialSkus?: number;
     fullSkus?: number;
     riskOrRejectedSkus?: number;
+    multiviewReadySkus?: number;
     totalSlots: number;
     producedPosts: number;
+    producedVideos?: number;
     approvedPosts: number;
+    approvedVideos?: number;
     excellentPosts: number;
     pendingAuditPosts?: number;
   };
@@ -2355,4 +2476,109 @@ export interface CloudGpuOverviewResponse {
   logs: CloudGpuLogEntry[];
   latestLogId: number;
   serverTime: number;
+}
+
+export interface JdVideoVoicePersona {
+  id: string;
+  name: string;
+  gender: 'female' | 'male' | string;
+  ageGroup: string;
+  style: string;
+  categoryHint: string;
+  preferredEngine: 'minimax' | 'doubao' | string;
+  minimaxVoiceId: string;
+  doubaoVoiceType: string;
+  defaultSpeed: number;
+}
+
+export interface JdVideoVoicePoolResponse {
+  personas: JdVideoVoicePersona[];
+  minimaxReady: boolean;
+  doubaoReady: boolean;
+  anyReady: boolean;
+}
+
+export interface JdVideoVoiceoverSegment {
+  slot: string;
+  text: string;
+}
+
+export interface JdVideoJobItem {
+  id: number;
+  jobCode: string;
+  skuPoolId: number;
+  skuId: string;
+  orgId: number;
+  slotIndex: number;
+  status:
+    | 'PENDING'
+    | 'KEYFRAME_RUNNING'
+    | 'MAGI_SUBMITTED'
+    | 'RAW_VIDEO_READY'
+    | 'AUDIO_MUXING'
+    | 'SUCCEEDED'
+    | 'FAILED'
+    | string;
+  audioMode: 'voiceover' | 'ambient_bgm' | string;
+  voicePoolId: string;
+  engineUsed: string;
+  keyframeUrl: string;
+  magiAiTaskId: string;
+  magiUpstreamId: string;
+  durationSec: number;
+  title: string;
+  voiceoverSegments?: JdVideoVoiceoverSegment[];
+  overlayBadges?: string[];
+  timelinePrompt?: string;
+  contentId: number;
+  errorMsg?: string;
+  creatorName: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface JdVideoBatchJobStatus {
+  running: boolean;
+  stopRequested: boolean;
+  total: number;
+  done: number;
+  succeeded: number;
+  failed: number;
+  currentSkuIds: string[];
+  recentJobIds: number[];
+  lastError?: string;
+  startedAt: number;
+  finishedAt: number;
+}
+
+export type JdVideoSkuListResponse = JdSkuPoolListResponse;
+
+export interface JdVideoRecipeMeta {
+  jobId: number;
+  jobCode: string;
+  skuPoolId: number;
+  skuId: string;
+  slotIndex: number;
+  directionTag: string;
+  audioMode: 'voiceover' | 'ambient_bgm' | string;
+  voicePoolId: string;
+  voiceName?: string;
+  engineUsed?: string;
+  bodyZone?: string;
+  keyframeUrl?: string;
+  magiAiTaskId?: string;
+  magiUpstreamId?: string;
+  title: string;
+  voiceoverText?: string;
+  voiceoverSegments?: JdVideoVoiceoverSegment[];
+  overlayBadges?: string[];
+  timelinePrompt?: string;
+}
+
+export interface JdVideoRemuxReq {
+  audioMode?: 'voiceover' | 'ambient_bgm';
+  voicePoolId?: string;
+  title?: string;
+  voiceoverText?: string;
+  overlayBadges?: string[];
 }

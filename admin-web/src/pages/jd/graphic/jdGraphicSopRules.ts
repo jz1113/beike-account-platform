@@ -615,12 +615,24 @@ function finalizeSegmentEnding(
   return s;
 }
 
+function formatJdSeedParagraphIndent(line: string): string {
+  const clean = line.replace(/^[ \t\u3000]+|[ \t\u3000]+$/g, '');
+  if (!clean || BULLET_LINE_RE.test(clean)) return clean;
+  return `　　${clean}`;
+}
+
 /**
- * 将历史单行、粘连分点或含多余空格的种草正文智能归一化为「痛点导入 + 独立分点 + 场景/尺码收尾」标准多段换行文本。
+ * 将「痛点/导语 + 分点清单 + 收尾总结」混排或单行散文正文规范化为
+ * 「每段首行缩进 2 个全角中文空格（　　）+ 段间单换行不空行」的阅读文本，
  * 保证对已分段文本完全幂等，且不误拆词中圆点（如「阿迪达斯·三叶草」「T12·S」）。
  */
 export function formatJdSeedBodyText(raw = ''): string {
-  const normalized = (raw || '').replace(/\r\n?/g, '\n').trim();
+  const unescaped = (raw || '')
+    .replace(/\\r\\n/g, '\n')
+    .replace(/\\n/g, '\n');
+  const normalized = unescaped
+    .replace(/\r\n?/g, '\n')
+    .replace(/^[ \t\u3000\n]+|[ \t\u3000\n]+$/g, '');
   if (!normalized) return '';
 
   // 0. 规范空格：压缩连续水平空白，并清除全角中文标点两侧紧邻的多余半角空格
@@ -663,7 +675,7 @@ export function formatJdSeedBodyText(raw = ''): string {
   // 2. 逐行规整，并分离最后一条分点之后紧贴的收尾总结句
   const rawLines = text
     .split('\n')
-    .map((line) => line.trim())
+    .map((line) => line.replace(/^[ \t\u3000]+|[ \t\u3000]+$/g, ''))
     .filter(Boolean);
 
   const lines: string[] = [];
@@ -694,7 +706,7 @@ export function formatJdSeedBodyText(raw = ''): string {
     lines.push(cleanBullet);
   }
 
-  // 3. 若全文仍为单行纯散文且无分点，按句末标点做三段式自然换行
+  // 3. 若全文仍为单行纯散文且无分点，按句末标点做三段式自然换行（首行缩进 2 字符，段间不空行）
   const hasBullets = lines.some((l) => BULLET_LINE_RE.test(l));
   if (lines.length === 1 && !hasBullets) {
     const sentences = (lines[0].match(/[^。！？]+[。！？]+|[^。！？]+$/g) || [])
@@ -702,39 +714,33 @@ export function formatJdSeedBodyText(raw = ''): string {
       .filter(Boolean);
     if (sentences.length >= 3) {
       if (sentences.length === 3) {
-        return sentences.join('\n\n');
+        return sentences.map(formatJdSeedParagraphIndent).join('\n');
       }
       if (sentences.length === 4) {
         return [
           sentences[0],
           `${sentences[1]}${sentences[2]}`,
           sentences[3],
-        ].join('\n\n');
+        ]
+          .map(formatJdSeedParagraphIndent)
+          .join('\n');
       }
       return [
         `${sentences[0]}${sentences[1]}`,
         sentences.slice(2, -1).join(''),
         sentences[sentences.length - 1],
-      ].join('\n\n');
+      ]
+        .map(formatJdSeedParagraphIndent)
+        .join('\n');
     }
   }
 
-  // 4. 段落间空一行（\n\n），连续分点之间单换行（\n）
-  const out: string[] = [];
-  for (let i = 0; i < lines.length; i += 1) {
-    const cur = lines[i];
-    const curIsBullet = BULLET_LINE_RE.test(cur);
-    if (i > 0) {
-      const prevIsBullet = BULLET_LINE_RE.test(lines[i - 1]);
-      out.push(prevIsBullet && curIsBullet ? '\n' : '\n\n');
-    }
-    out.push(cur);
-  }
-
-  return out
-    .join('')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  // 4. 所有段落与分点均采用单换行（\n）不空行，非分点自然段统一首行缩进 2 个全角中文空格
+  return lines
+    .map(formatJdSeedParagraphIndent)
+    .join('\n')
+    .replace(/\n{2,}/g, '\n')
+    .replace(/[ \t\r\n]+$/, '');
 }
 
 /**

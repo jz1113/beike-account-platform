@@ -50,6 +50,8 @@ func ResolveProtocol(site model.AiProviderSite) string {
 		return "kling"
 	case host == "api.vidu.cn" || host == "api.vidu.com":
 		return "vidu"
+	case host == "openspeech.bytedance.com":
+		return "volc_tts"
 	default:
 		return "openai_relay"
 	}
@@ -184,6 +186,10 @@ func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string,
 		}
 		// 火山方舟官方仅服务 seedance / seedream / deepseek
 		if proto == "volc_ark" && !strings.Contains(strings.ToLower(canonical), "seedance") && !strings.Contains(strings.ToLower(canonical), "seedream") && !strings.Contains(strings.ToLower(canonical), "deepseek") {
+			continue
+		}
+		// 火山豆包语音官方仅服务 doubao-seed-tts-2.0
+		if proto == "volc_tts" && !strings.Contains(strings.ToLower(canonical), "tts") {
 			continue
 		}
 		if siteSupportsExplicitModel(s, canonical, aliases) {
