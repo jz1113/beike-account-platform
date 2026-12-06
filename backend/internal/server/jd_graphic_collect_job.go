@@ -309,6 +309,7 @@ type jdCollectJobStartReq struct {
 
 type jdCollectJobState struct {
 	mu                   sync.Mutex
+	bizType              string
 	status               jdCollectJobStatus
 	cancel               context.CancelFunc
 	activeSkus           map[string]bool
@@ -321,22 +322,33 @@ type jdCollectJobState struct {
 
 var (
 	jdCollectStatesMu sync.Mutex
-	jdCollectStates   = make(map[*Server]*jdCollectJobState)
+	jdCollectStates   = make(map[*Server]map[string]*jdCollectJobState)
 )
 
 func (s *Server) getJdCollectJobState() *jdCollectJobState {
+	return s.getJdCollectJobStateForBiz("graphic")
+}
+
+func (s *Server) getJdCollectJobStateForBiz(bizType string) *jdCollectJobState {
+	bizType = store.NormalizeJdSkuBizType(bizType)
 	jdCollectStatesMu.Lock()
 	defer jdCollectStatesMu.Unlock()
-	st, ok := jdCollectStates[s]
+	byBiz, ok := jdCollectStates[s]
+	if !ok {
+		byBiz = make(map[string]*jdCollectJobState)
+		jdCollectStates[s] = byBiz
+	}
+	st, ok := byBiz[bizType]
 	if !ok {
 		st = &jdCollectJobState{
+			bizType:    bizType,
 			activeSkus: make(map[string]bool),
 			status: jdCollectJobStatus{
 				CurrentSkus: make([]string, 0),
 				Failures:    make([]jdCollectJobFailure, 0),
 			},
 		}
-		jdCollectStates[s] = st
+		byBiz[bizType] = st
 	}
 	return st
 }
@@ -895,11 +907,23 @@ func buildDemoClean100And5Plan(pool []model.JdSkuPoolItem) ([]*jdCollectBucket, 
 }
 
 func (s *Server) handleGetJdCollectJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, s.getJdCollectJobState().snapshot())
+	writeOK(w, s.getJdCollectJobStateForBiz("graphic").snapshot())
+}
+
+func (s *Server) handleGetJdVideoCollectJob(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.getJdCollectJobStateForBiz("video").snapshot())
 }
 
 func (s *Server) handleStopJdCollectJob(w http.ResponseWriter, r *http.Request) {
-	st := s.getJdCollectJobState()
+	s.stopJdCollectJobByBiz(w, "graphic")
+}
+
+func (s *Server) handleStopJdVideoCollectJob(w http.ResponseWriter, r *http.Request) {
+	s.stopJdCollectJobByBiz(w, "video")
+}
+
+func (s *Server) stopJdCollectJobByBiz(w http.ResponseWriter, bizType string) {
+	st := s.getJdCollectJobStateForBiz(bizType)
 	st.mu.Lock()
 	if st.status.Running && st.cancel != nil {
 		if st.status.StopReason == "" {
@@ -912,10 +936,18 @@ func (s *Server) handleStopJdCollectJob(w http.ResponseWriter, r *http.Request) 
 }
 
 func (s *Server) handleStartJdCollectJob(w http.ResponseWriter, r *http.Request) {
+	s.startJdCollectJobHandlerByBiz(w, r, "graphic")
+}
+
+func (s *Server) handleStartJdVideoCollectJob(w http.ResponseWriter, r *http.Request) {
+	s.startJdCollectJobHandlerByBiz(w, r, "video")
+}
+
+func (s *Server) startJdCollectJobHandlerByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
 	var req jdCollectJobStartReq
 	_ = decodeJSON(r, &req)
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
-	snap, code, errMsg := s.StartJdCollectJobInternal(req, r, uid, orgID, orgName, actorName, isSupplier)
+	snap, code, errMsg := s.StartJdCollectJobByBizInternal(bizType, req, r, uid, orgID, orgName, actorName, isSupplier)
 	if code != http.StatusOK {
 		writeErr(w, code, errMsg)
 		return
@@ -923,7 +955,7 @@ func (s *Server) handleStartJdCollectJob(w http.ResponseWriter, r *http.Request)
 	writeOK(w, snap)
 }
 
-// StartJdCollectJobInternal 启动服务端后台并发采集任务（同时供 HTTP 接口与服务启动自动采集调用）。
+// StartJdCollectJobInternal 启动图文服务端后台并发采集任务（同时供 HTTP 接口与服务启动自动采集调用）。
 func (s *Server) StartJdCollectJobInternal(
 	req jdCollectJobStartReq,
 	r *http.Request,
@@ -933,6 +965,25 @@ func (s *Server) StartJdCollectJobInternal(
 	actorName string,
 	isSupplier bool,
 ) (jdCollectJobStatus, int, string) {
+	return s.StartJdCollectJobByBizInternal("graphic", req, r, uid, orgID, orgName, actorName, isSupplier)
+}
+
+// StartJdCollectJobByBizInternal 按业务线（graphic | video）启动服务端后台并发采集任务。
+func (s *Server) StartJdCollectJobByBizInternal(
+	bizType string,
+	req jdCollectJobStartReq,
+	r *http.Request,
+	uid int64,
+	orgID int64,
+	orgName string,
+	actorName string,
+	isSupplier bool,
+) (jdCollectJobStatus, int, string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	if bizType == "video" {
+		projectKey = "jd_video"
+	}
 	onlyPending := true
 	if req.OnlyPending != nil {
 		onlyPending = *req.OnlyPending
@@ -1038,7 +1089,7 @@ func (s *Server) StartJdCollectJobInternal(
 			}
 			seenID[id] = true
 			item, gErr := s.store.GetJdSkuPoolItem(id)
-			if gErr != nil || item == nil {
+			if gErr != nil || item == nil || store.NormalizeJdSkuBizType(item.BizType) != bizType {
 				continue
 			}
 			if isSupplier && item.OrgID != orgID {
@@ -1057,7 +1108,8 @@ func (s *Server) StartJdCollectJobInternal(
 			totalSlots = len(targets)
 		}
 	case perCatTarget > 0:
-		list, lErr := s.store.ListJdSkuPoolFiltered(
+		list, lErr := s.store.ListJdSkuPoolFilteredByBiz(
+			bizType,
 			orgID,
 			strings.TrimSpace(req.AssignDate),
 			strings.TrimSpace(req.StartDate),
@@ -1082,7 +1134,8 @@ func (s *Server) StartJdCollectJobInternal(
 		if onlyPending && !req.ForceRefresh {
 			progressFilter = "pending_collect"
 		}
-		list, lErr := s.store.ListJdSkuPoolFiltered(
+		list, lErr := s.store.ListJdSkuPoolFilteredByBiz(
+			bizType,
 			orgID,
 			strings.TrimSpace(req.AssignDate),
 			strings.TrimSpace(req.StartDate),
@@ -1113,7 +1166,7 @@ func (s *Server) StartJdCollectJobInternal(
 		concurrency = totalSlots
 	}
 
-	st := s.getJdCollectJobState()
+	st := s.getJdCollectJobStateForBiz(bizType)
 	st.mu.Lock()
 	if st.status.Running {
 		snap := st.status
@@ -1166,7 +1219,7 @@ func (s *Server) StartJdCollectJobInternal(
 			}
 		}
 	}
-	s.store.RecordBizLog("jd_graphic", orgID, orgName, uid, actorName, "启动后台批量采集", st.status.ScopeLabel, fmt.Sprintf("共 %d 条 · 并发=%d · 失败最多采集=%d次", totalSlots, concurrency, maxAttempts))
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "启动后台批量采集", st.status.ScopeLabel, fmt.Sprintf("共 %d 条 · 并发=%d · 失败最多采集=%d次", totalSlots, concurrency, maxAttempts))
 
 	coord := newJdCollectCoordinator(buckets, replenishOnFail)
 	go s.runJdCollectJob(ctx, cancel, st, coord, req.ForceRefresh, req.PruneUncollectedOnFinish, concurrency, maxAttempts, wbKey, wbSecret, authHeader, cookieHeader, uid, orgID, orgName, actorName)
@@ -1283,8 +1336,15 @@ func (s *Server) runJdCollectJob(
 	})
 	defer stopAfter()
 
+	collectRoute := "/api/jd/graphic/skus/collect-job"
+	logProjectKey := "jd_graphic"
+	if store.NormalizeJdSkuBizType(st.bizType) == "video" {
+		collectRoute = "/api/jd/video/skus/collect-job"
+		logProjectKey = "jd_video"
+	}
+
 	// 构造脱离原始 HTTP 生命周期但携带万邦凭据的内部请求对象
-	synthReq := httptest.NewRequest(http.MethodPost, "/api/jd/graphic/skus/collect-job", nil)
+	synthReq := httptest.NewRequest(http.MethodPost, collectRoute, nil)
 	synthReq.Header.Set("x-wanbang-key", wbKey)
 	synthReq.Header.Set("x-wanbang-secret", wbSecret)
 	if authHeader != "" {
@@ -1412,7 +1472,7 @@ func (s *Server) runJdCollectJob(
 							abandonedNow = abandoned
 							if abandoned {
 								s.store.RecordBizLog(
-									"jd_graphic",
+									logProjectKey,
 									target.OrgID,
 									target.OrgName,
 									uid,
@@ -1541,7 +1601,7 @@ func (s *Server) runJdCollectJob(
 	st.mu.Unlock()
 
 	s.store.RecordBizLog(
-		"jd_graphic",
+		logProjectKey,
 		orgID,
 		orgName,
 		uid,
@@ -1554,7 +1614,7 @@ func (s *Server) runJdCollectJob(
 
 	if st.recheckPending.Swap(false) && ctx.Err() == nil && stopReasonSnapshot == "" && !pruneOnFinish {
 		go func() {
-			_, _, _ = s.StartJdCollectJobInternal(jdCollectJobStartReq{
+			_, _, _ = s.StartJdCollectJobByBizInternal(st.bizType, jdCollectJobStartReq{
 				Concurrency: concurrency,
 				MaxAttempts: maxAttempts,
 			}, nil, uid, orgID, orgName, actorName, false)

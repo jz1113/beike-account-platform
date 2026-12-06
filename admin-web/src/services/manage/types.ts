@@ -763,6 +763,8 @@ export interface JdSkuMultiview {
   verifiedViews?: string[];
   hasSide: boolean;
   hasBack: boolean;
+  hasVisibleLogo?: boolean;
+  logoFact?: string;
   refCount?: number;
   prompt?: string;
   summary?: string;
@@ -950,6 +952,27 @@ export interface JdVisualAssetStats {
   cameraHasShotScales?: boolean;
 }
 
+export interface JdAuditDeletedMedia {
+  scope:
+    | 'post_panel'
+    | 'post_full'
+    | 'visual_asset'
+    | 'scene_group'
+    | 'sku_image'
+    | string;
+  panelIndex?: number;
+  shotLabel?: string;
+  fileName?: string;
+  originalUrl?: string;
+  objectKey?: string;
+  assetUid?: string;
+  assetTitle?: string;
+  posePool?: string;
+  localDeleted: boolean;
+  cloudDeleted: boolean;
+  purgeConfirmed: boolean;
+}
+
 export interface JdAuditAssetDisposition {
   assetId?: number;
   assetUid?: string;
@@ -966,6 +989,9 @@ export interface JdAuditAssetDisposition {
   sceneUsage?: string;
   spaceEnv?: string;
   seasonTag?: string;
+  assetTitle?: string;
+  posePool?: string;
+  purgeConfirmed?: boolean;
 }
 
 export interface JdAuditFeedback {
@@ -974,12 +1000,19 @@ export interface JdAuditFeedback {
   skuPoolId: number;
   skuId: string;
   slotIndex: number;
-  actionType: string;
+  actionType:
+    | 'reject'
+    | 'single_delete'
+    | 'content_delete'
+    | 'asset_delete'
+    | 'sku_image_delete'
+    | string;
   reasons: string[];
   customNote: string;
   sceneGroupId: string;
   affectedPoseUids: string[];
   assetDispositions?: JdAuditAssetDisposition[];
+  deletedMedia?: JdAuditDeletedMedia[];
   auditorName: string;
   createdAt: number;
 }
@@ -993,6 +1026,7 @@ export interface JdAuditQualityStats {
   passRate: number;
   excellentRate: number;
   needsAdjustCount: number;
+  deletedEventCount?: number;
   recentFeedbacks?: JdAuditFeedback[];
 }
 

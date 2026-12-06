@@ -434,7 +434,7 @@ const Workplace: FC = () => {
                     className={styles.ringCard}
                   >
                     <Flex justify="space-between" align="center">
-                      <Text strong>磁盘空间 (/)</Text>
+                      <Text strong>数据存储空间</Text>
                       <Tag
                         color={diskPct >= 85 ? 'error' : 'purple'}
                         style={{ margin: 0 }}
@@ -563,7 +563,11 @@ const Workplace: FC = () => {
                     <Flex justify="space-between" align="center">
                       <div>
                         <Text type="secondary" style={{ fontSize: 12.5 }}>
-                          SQLite 主库引擎
+                          {sysStatus?.services?.some(
+                            (s) => s.key === 'postgres',
+                          )
+                            ? 'PostgreSQL 主库引擎'
+                            : 'SQLite 主库引擎'}
                         </Text>
                         <div
                           style={{

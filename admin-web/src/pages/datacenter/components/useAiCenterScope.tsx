@@ -8,7 +8,7 @@ import {
 } from '@ant-design/icons';
 import { useQuery } from '@tanstack/react-query';
 import { useAccess, useSearchParams } from '@umijs/max';
-import { Select, Space, Tag, Tooltip } from 'antd';
+import { Select, type SelectProps, Space, Tag, Tooltip } from 'antd';
 import React, { useMemo, useState } from 'react';
 import {
   BIZ_SCOPE_META,
@@ -317,7 +317,9 @@ export const AiScopeSelect: React.FC<{
     [authorizedProjectKeys],
   );
 
-  const options = useMemo(() => {
+  const options = useMemo<
+    NonNullable<SelectProps<AiScopeValue>['options']>
+  >(() => {
     const groups = allowedDepts
       .map((dk) => {
         const deptMeta = SUPPLIER_DEPT_META[dk];
@@ -373,7 +375,7 @@ export const AiScopeSelect: React.FC<{
           options: childOpts,
         };
       })
-      .filter(Boolean);
+      .filter((g): g is NonNullable<typeof g> => g !== null);
 
     return [
       { label: '全部归属范围', value: 'all' },
@@ -396,7 +398,7 @@ export const AiScopeSelect: React.FC<{
       popupMatchSelectWidth={220}
       value={value}
       onChange={onChange}
-      options={options as any}
+      options={options}
     />
   );
 };

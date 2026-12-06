@@ -162,10 +162,17 @@ export function isSelfHostedChannel(
   modelId?: string,
 ): boolean {
   if (!channel) {
-    return (modelId || '').trim().toLowerCase() === 'minimax-h3-image';
+    const id = (modelId || '').trim().toLowerCase();
+    return id === 'minimax-h3-image' || id === 'qwen-image-2.1-turbo';
   }
   const proto = (channel.protocolOverride || '').trim().toLowerCase();
-  if (proto === 'minimax_h3') return true;
+  if (
+    proto === 'minimax_h3' ||
+    proto === 'minimax-h3-selfhost' ||
+    proto === 'nvidia_selfhost' ||
+    proto === 'nvidia-selfhost'
+  )
+    return true;
 
   const endpoint = (channel.endpointOverride || '').trim().toLowerCase();
   if (endpoint.includes('seetacloud.com') || endpoint.includes('autodl')) {
@@ -175,13 +182,18 @@ export function isSelfHostedChannel(
     (endpoint.includes('127.0.0.1') ||
       endpoint.includes('localhost') ||
       endpoint.includes('::1')) &&
-    endpoint.includes('minimax')
+    (endpoint.includes('minimax') ||
+      endpoint.includes(':6006') ||
+      endpoint.includes(':16006') ||
+      endpoint.includes(':6007') ||
+      endpoint.includes(':16007'))
   ) {
     return true;
   }
 
   const name = (channel.channelName || '').trim().toLowerCase();
   if (
+    name.includes('英伟达自建') ||
     name.includes('自建推理') ||
     name.includes('本地推理') ||
     name.includes('minimax-h3 自建')
@@ -200,7 +212,8 @@ export function isModelSelfHostedByDefault(
   if (margins.length > 0) {
     return margins.every((ch) => isSelfHostedChannel(ch, model.modelId));
   }
-  return (model.modelId || '').trim().toLowerCase() === 'minimax-h3-image';
+  const id = (model.modelId || '').trim().toLowerCase();
+  return id === 'minimax-h3-image' || id === 'qwen-image-2.1-turbo';
 }
 
 /** 将原始货币或配额点按汇率与折扣系数折算为人民币元（微元四舍五入精度） */

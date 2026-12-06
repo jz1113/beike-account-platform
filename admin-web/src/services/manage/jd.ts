@@ -8,6 +8,7 @@ import {
 import type {
   JdAiStatusInfo,
   JdAuditAssetDisposition,
+  JdAuditFeedback,
   JdAuditQualityStats,
   JdAutoPostResponse,
   JdBizType,
@@ -321,6 +322,26 @@ export const jdApi = {
     unwrap(
       request<ApiRes<JdAuditQualityStats>>('/api/jd/graphic/audit-stats'),
     ),
+  listJdAuditFeedback: (params?: {
+    actionType?: string;
+    onlyDeleted?: boolean;
+    skuId?: string;
+    keyword?: string;
+    limit?: number;
+  }) => {
+    const qs = new URLSearchParams();
+    if (params?.actionType) qs.set('actionType', params.actionType);
+    if (params?.onlyDeleted) qs.set('onlyDeleted', '1');
+    if (params?.skuId) qs.set('skuId', params.skuId);
+    if (params?.keyword) qs.set('keyword', params.keyword);
+    if (params?.limit) qs.set('limit', String(params.limit));
+    const qStr = qs.toString();
+    return unwrap(
+      request<ApiRes<{ items: JdAuditFeedback[]; total: number }>>(
+        `/api/jd/graphic/audit-feedback${qStr ? `?${qStr}` : ''}`,
+      ),
+    );
+  },
   deleteJdItem: (bizType: JdBizType, id: number) =>
     unwrap(
       request<ApiRes<null>>(`/api/jd/${bizType}/items/${id}`, {
@@ -577,6 +598,9 @@ export const jdApi = {
       promptSkillId?: number;
       mode?: 'single' | 'grid' | string;
       envMode?: 'multi_angle' | 'single' | string;
+      imageModel?: string;
+      strictSelfHost?: boolean;
+      forceRegenerate?: boolean;
     },
   ) =>
     unwrap(
@@ -587,7 +611,7 @@ export const jdApi = {
           data: {
             autoBuildMultiview: true,
             aspectRatio: '3:4',
-            mode: 'single',
+            mode: 'grid',
             envMode: 'multi_angle',
             ...payload,
           },
@@ -602,6 +626,9 @@ export const jdApi = {
       promptSkillId?: number;
       mode?: 'single' | 'grid' | string;
       envMode?: 'multi_angle' | 'single' | string;
+      imageModel?: string;
+      strictSelfHost?: boolean;
+      forceRegenerate?: boolean;
     },
   ) =>
     unwrap(
@@ -612,7 +639,7 @@ export const jdApi = {
           data: {
             slotIndex: 1,
             useVisualAssets: true,
-            mode: 'single',
+            mode: 'grid',
             envMode: 'multi_angle',
             ...payload,
           },
@@ -869,6 +896,91 @@ export const jdApi = {
         data: { ids, forceRefresh },
       }),
     ),
+  getJdVideoCollectJob: () =>
+    unwrap(
+      request<ApiRes<JdCollectJobStatus>>('/api/jd/video/skus/collect-job'),
+    ),
+  startJdVideoCollectJob: (payload?: {
+    ids?: number[];
+    assignDate?: string;
+    startDate?: string;
+    endDate?: string;
+    catL1?: string;
+    catL2?: string;
+    catL3?: string;
+    keyword?: string;
+    onlyPending?: boolean;
+    forceRefresh?: boolean;
+    concurrency?: number;
+    limit?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdCollectJobStatus>>('/api/jd/video/skus/collect-job', {
+        method: 'POST',
+        headers: readBrowserWanbangHeaders(),
+        data: payload || {},
+      }),
+    ),
+  stopJdVideoCollectJob: () =>
+    unwrap(
+      request<ApiRes<JdCollectJobStatus>>(
+        '/api/jd/video/skus/collect-job/stop',
+        { method: 'POST' },
+      ),
+    ),
+  getJdVideoFilterJob: () =>
+    unwrap(
+      request<ApiRes<JdFilterJobStatus>>('/api/jd/video/skus/filter-job'),
+    ),
+  startJdVideoFilterJob: (payload?: {
+    ids?: number[];
+    assignDate?: string;
+    startDate?: string;
+    endDate?: string;
+    catL1?: string;
+    catL2?: string;
+    catL3?: string;
+    keyword?: string;
+    mode?: 'ai' | 'rule';
+    onlyUnfiltered?: boolean;
+    concurrency?: number;
+    limit?: number;
+  }) =>
+    unwrap(
+      request<ApiRes<JdFilterJobStatus>>('/api/jd/video/skus/filter-job', {
+        method: 'POST',
+        data: payload || {},
+      }),
+    ),
+  stopJdVideoFilterJob: () =>
+    unwrap(
+      request<ApiRes<JdFilterJobStatus>>('/api/jd/video/skus/filter-job/stop', {
+        method: 'POST',
+      }),
+    ),
+  buildJdDeliverablesZipUrl: (
+    bizType: 'graphic' | 'video',
+    params?: {
+      auditStatus?: string;
+      online?: string;
+      channel?: string;
+      keyword?: string;
+      orgId?: number;
+      ids?: number[];
+    },
+  ) => {
+    const qs = new URLSearchParams();
+    if (params?.auditStatus) qs.set('auditStatus', params.auditStatus);
+    if (params?.online) qs.set('online', params.online);
+    if (params?.channel) qs.set('channel', params.channel);
+    if (params?.keyword) qs.set('keyword', params.keyword);
+    if (params?.orgId) qs.set('orgId', String(params.orgId));
+    if (params?.ids?.length) qs.set('ids', params.ids.join(','));
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    return buildAuthedDownloadUrl(
+      `/api/jd/${bizType}/export-selected.zip${suffix}`,
+    );
+  },
   manualCollectJdVideoSku: (
     id: number,
     payload: {
@@ -1015,6 +1127,9 @@ export const jdApi = {
       audioMode?: 'voiceover' | 'ambient_bgm';
       voicePoolId?: string;
       autoMultiview?: boolean;
+      imageModel?: string;
+      copywritingModel?: string;
+      resumeJobId?: number;
     },
   ) =>
     unwrap(

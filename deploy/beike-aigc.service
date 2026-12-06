@@ -1,16 +1,16 @@
 [Unit]
-Description=Beike AIGC Content Management Server (PostgreSQL / SQLite)
-After=network-online.target
+Description=Beike AIGC Content Management Platform
+After=network-online.target postgresql@14-beikeplatform.service
 Wants=network-online.target
 
 [Service]
 Type=simple
-User=beike
-Group=beike
-WorkingDirectory=/opt/beike-aigc/backend
+User=beike-aigc
+Group=beike-aigc
+WorkingDirectory=/opt/beike-aigc/current/backend
 Environment=TZ=Asia/Shanghai
 EnvironmentFile=/etc/beike-aigc/env.production
-ExecStart=/opt/beike-aigc/backend/novel-server -addr ${SERVER_ADDR} -db ${DB_PATH} -static ${STATIC_DIR}
+ExecStart=/opt/beike-aigc/current/backend/novel-server
 Restart=on-failure
 RestartSec=5s
 TimeoutStopSec=20s
@@ -21,7 +21,8 @@ LimitNOFILE=65536
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=/var/lib/beike-aigc
+ProtectHome=true
+ReadWritePaths=/mnt/data/beike-aigc/data
 
 StandardOutput=journal
 StandardError=journal

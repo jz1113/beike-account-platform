@@ -32,7 +32,7 @@ const (
 )
 
 type jdCacheInflightCall struct {
-	wg   sync.WaitGroup
+	done chan struct{}
 	path string
 	err  error
 }
@@ -171,6 +171,55 @@ func (s *Server) resolveVisualAssetCachePath(asset model.JdVisualAssetItem) stri
 	return filepath.Join(baseRoot, kind, fileName)
 }
 
+// runAssetCacheSingleflight 合并同一 localPath 的并发回源下载，并在独立超时上下文执行以防首个请求断开牵连其他等待方。
+func (s *Server) runAssetCacheSingleflight(
+	ctx context.Context,
+	localPath string,
+	fetchFn func(dlCtx context.Context) ([]byte, error),
+) (string, error) {
+	mgr := s.assetCacheManager()
+	mgr.mu.Lock()
+	call, ok := mgr.inflight[localPath]
+	if !ok {
+		call = &jdCacheInflightCall{done: make(chan struct{})}
+		mgr.inflight[localPath] = call
+		mgr.mu.Unlock()
+
+		go func() {
+			defer func() {
+				mgr.mu.Lock()
+				delete(mgr.inflight, localPath)
+				mgr.mu.Unlock()
+				close(call.done)
+			}()
+			dlCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
+			defer cancel()
+
+			data, fErr := fetchFn(dlCtx)
+			if fErr != nil {
+				call.err = fErr
+				return
+			}
+			if wErr := writeFileAtomicBytes(localPath, data); wErr != nil {
+				call.err = wErr
+				return
+			}
+			s.touchJdLocalAssetCache(localPath)
+			s.maybeEnforceJdLocalAssetCacheQuotaAsync()
+			call.path = localPath
+		}()
+	} else {
+		mgr.mu.Unlock()
+	}
+
+	select {
+	case <-call.done:
+		return call.path, call.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+}
+
 // EnsureVisualAssetLocal 确保视觉资产图片在本地缓存盘可用；若已被 LRU 淘汰且存在云端地址则自动 Singleflight 回源。
 func (s *Server) EnsureVisualAssetLocal(ctx context.Context, asset model.JdVisualAssetItem) (string, error) {
 	if s == nil || s.store == nil {
@@ -189,38 +238,9 @@ func (s *Server) EnsureVisualAssetLocal(ctx context.Context, asset model.JdVisua
 		return "", fmt.Errorf("视觉资产本地文件缺失且无云端回源地址: uid=%s path=%s", asset.AssetUID, localPath)
 	}
 
-	mgr := s.assetCacheManager()
-	mgr.mu.Lock()
-	if existing, ok := mgr.inflight[localPath]; ok {
-		mgr.mu.Unlock()
-		existing.wg.Wait()
-		return existing.path, existing.err
-	}
-	call := &jdCacheInflightCall{}
-	call.wg.Add(1)
-	mgr.inflight[localPath] = call
-	mgr.mu.Unlock()
-
-	defer func() {
-		call.wg.Done()
-		mgr.mu.Lock()
-		delete(mgr.inflight, localPath)
-		mgr.mu.Unlock()
-	}()
-
-	data, fErr := s.fetchJdReferenceImageBytes(ctx, objKey, asset.FileURL)
-	if fErr != nil {
-		call.err = fErr
-		return "", fErr
-	}
-	if wErr := writeFileAtomicBytes(localPath, data); wErr != nil {
-		call.err = wErr
-		return "", wErr
-	}
-	s.touchJdLocalAssetCache(localPath)
-	s.maybeEnforceJdLocalAssetCacheQuotaAsync()
-	call.path = localPath
-	return localPath, nil
+	return s.runAssetCacheSingleflight(ctx, localPath, func(dlCtx context.Context) ([]byte, error) {
+		return s.fetchJdReferenceImageBytes(dlCtx, objKey, asset.FileURL)
+	})
 }
 
 // EnsureJdSkuMultiviewLocal 确保 SKU 16:9 多视图在本地热缓存可用（支持本地路径、.png->.jpg 兼容及云端回源）。
@@ -271,44 +291,23 @@ func (s *Server) EnsureJdSkuMultiviewLocal(ctx context.Context, skuID int64, mvU
 		return localPath
 	}
 
-	mgr := s.assetCacheManager()
-	mgr.mu.Lock()
-	if existing, ok := mgr.inflight[localPath]; ok {
-		mgr.mu.Unlock()
-		existing.wg.Wait()
-		if existing.err == nil {
-			return existing.path
+	gotPath, err := s.runAssetCacheSingleflight(ctx, localPath, func(dlCtx context.Context) ([]byte, error) {
+		jdAssetsPrefix := s.ResolveEffectiveJdAssetsPrefix()
+		mvFolder, mvRelKey := s.resolveJdSkuMultiviewCloudLocation(skuID, "", baseName)
+		mvObjKey := buildDeterministicJdObjectKey(jdAssetsPrefix, mvFolder, mvRelKey)
+		data, fErr := s.fetchJdReferenceImageBytes(dlCtx, mvObjKey, u)
+		if fErr != nil {
+			return nil, fErr
 		}
+		if len(data) == 0 {
+			return nil, fmt.Errorf("回源下载多视图为空: %s", u)
+		}
+		return data, nil
+	})
+	if err != nil {
 		return ""
 	}
-	call := &jdCacheInflightCall{}
-	call.wg.Add(1)
-	mgr.inflight[localPath] = call
-	mgr.mu.Unlock()
-
-	defer func() {
-		call.wg.Done()
-		mgr.mu.Lock()
-		delete(mgr.inflight, localPath)
-		mgr.mu.Unlock()
-	}()
-
-	jdAssetsPrefix := s.ResolveEffectiveJdAssetsPrefix()
-	mvFolder, mvRelKey := s.resolveJdSkuMultiviewCloudLocation(skuID, "", baseName)
-	mvObjKey := buildDeterministicJdObjectKey(jdAssetsPrefix, mvFolder, mvRelKey)
-	data, fErr := s.fetchJdReferenceImageBytes(ctx, mvObjKey, u)
-	if fErr != nil || len(data) == 0 {
-		call.err = fErr
-		return ""
-	}
-	if wErr := writeFileAtomicBytes(localPath, data); wErr != nil {
-		call.err = wErr
-		return ""
-	}
-	s.touchJdLocalAssetCache(localPath)
-	s.maybeEnforceJdLocalAssetCacheQuotaAsync()
-	call.path = localPath
-	return localPath
+	return gotPath
 }
 
 func (s *Server) maybeEnforceJdLocalAssetCacheQuotaAsync() {
@@ -514,9 +513,11 @@ func (s *Server) CleanupExpiredJdDerivedDirs() (removedDirs int, freedBytes int6
 	}
 
 	cleanExpiredSubdirs(filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview"), jdComposedPreviewTTL())
+	cleanExpiredSubdirs(filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview_tmp"), jdComposedPreviewTTL())
 	cleanExpiredSubdirs(filepath.Join(s.store.DataDir(), "jd", "_staging"), jdStagingTTL())
 
-	// 清理超期未处理的 jd/<id>/composed/ 过程图目录，防止 18MB/篇 的构图中间图堆积占盘
+	// 清理超期未处理的 jd/<id>/composed/ 过程图目录，防止 18MB/篇 的构图中间图堆积占盘；
+	// 注意：京东视频 5 秒重压依赖 composed/raw_clean.mp4 与 composed/video_recipe.json，绝对禁止误删！
 	jdRoot := filepath.Join(s.store.DataDir(), "jd")
 	if jdEntries, err := os.ReadDir(jdRoot); err == nil {
 		composedTTL := jdComposedPreviewTTL()
@@ -527,6 +528,60 @@ func (s *Server) CleanupExpiredJdDerivedDirs() (removedDirs int, freedBytes int6
 			composedPath := filepath.Join(jdRoot, ent.Name(), "composed")
 			info, sErr := os.Stat(composedPath)
 			if sErr != nil || !info.IsDir() {
+				continue
+			}
+			isProtectedVideo := false
+			if cid, pErr := strconv.ParseInt(ent.Name(), 10, 64); pErr == nil && cid > 0 {
+				if ct, gErr := s.store.GetJdContent(cid); gErr == nil && ct != nil && ct.BizType == "video" {
+					isProtectedVideo = true
+				}
+			}
+			subEntries, rErr := os.ReadDir(composedPath)
+			if rErr != nil {
+				continue
+			}
+			hasProtectedFile := false
+			for _, sub := range subEntries {
+				name := sub.Name()
+				if name == "raw_clean.mp4" || name == "video_recipe.json" {
+					hasProtectedFile = true
+					break
+				}
+			}
+			if isProtectedVideo || hasProtectedFile {
+				// 仅清理除 raw_clean.mp4 与 video_recipe.json 以外的过期临时子项
+				remainingProtected := 0
+				for _, sub := range subEntries {
+					name := sub.Name()
+					if name == "raw_clean.mp4" || name == "video_recipe.json" {
+						remainingProtected++
+						continue
+					}
+					subPath := filepath.Join(composedPath, name)
+					sInfo, iErr := sub.Info()
+					if iErr != nil {
+						remainingProtected++
+						continue
+					}
+					modTime := sInfo.ModTime()
+					if sub.IsDir() {
+						modTime = latestDirModTime(subPath, modTime)
+					}
+					if now.Sub(modTime) > composedTTL {
+						sz := calcPathSizeBytes(subPath)
+						if os.RemoveAll(subPath) == nil {
+							removedDirs++
+							freedBytes += sz
+						} else {
+							remainingProtected++
+						}
+					} else {
+						remainingProtected++
+					}
+				}
+				if remainingProtected == 0 {
+					_ = os.Remove(composedPath)
+				}
 				continue
 			}
 			if now.Sub(latestDirModTime(composedPath, info.ModTime())) > composedTTL {
@@ -612,21 +667,21 @@ type SlimAndSyncJdStorageOptions struct {
 
 // SlimAndSyncJdStorageResult 汇报存量瘦身与云端同步结果。
 type SlimAndSyncJdStorageResult struct {
-	DryRun                  bool    `json:"dryRun"`
-	MultiviewConverted      int     `json:"multiviewConverted"`
-	VisualAssetsConverted   int     `json:"visualAssetsConverted"`
-	EnvStatsBackfilled      int     `json:"envStatsBackfilled"`
-	RedundantDirsRemoved    int     `json:"redundantDirsRemoved"`
-	BackupsArchivedAndClean int     `json:"backupsArchivedAndClean"`
+	DryRun                  bool     `json:"dryRun"`
+	MultiviewConverted      int      `json:"multiviewConverted"`
+	VisualAssetsConverted   int      `json:"visualAssetsConverted"`
+	EnvStatsBackfilled      int      `json:"envStatsBackfilled"`
+	RedundantDirsRemoved    int      `json:"redundantDirsRemoved"`
+	BackupsArchivedAndClean int      `json:"backupsArchivedAndClean"`
 	CloudSyncedAssets       int      `json:"cloudSyncedAssets"`
 	CloudSyncedMultiviews   int      `json:"cloudSyncedMultiviews"`
 	SkuRefsSynced           int      `json:"skuRefsSynced"`
 	CloudSyncedPosts        int      `json:"cloudSyncedPosts"`
 	LRUBytesFreed           int64    `json:"lruBytesFreed"`
-	FreedBytes              int64   `json:"freedBytes"`
-	FreedMB                 float64 `json:"freedMB"`
-	CloudConfigured         bool    `json:"cloudConfigured"`
-	CloudProvider           string  `json:"cloudProvider,omitempty"`
+	FreedBytes              int64    `json:"freedBytes"`
+	FreedMB                 float64  `json:"freedMB"`
+	CloudConfigured         bool     `json:"cloudConfigured"`
+	CloudProvider           string   `json:"cloudProvider,omitempty"`
 	Errors                  []string `json:"errors,omitempty"`
 }
 

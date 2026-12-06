@@ -18,7 +18,7 @@ func TestCatalogIsEmbeddedValidatedAndIsolated(t *testing.T) {
 		t.Fatal("embedded catalog has drifted from shared source")
 	}
 	first := Catalog()
-	if len(first.Models) != 37 || len(first.Voice) != 0 || len(first.Aliases) == 0 {
+	if len(first.Models) != 38 || len(first.Voice) != 0 || len(first.Aliases) == 0 {
 		t.Fatal("catalog entries lost")
 	}
 	first.Models[0].Name = "mutated"

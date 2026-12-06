@@ -433,4 +433,50 @@ func TestSlimAndSyncJdStorageAndLocalLRUCache(t *testing.T) {
 	if recPostFile.Code != http.StatusFound || !strings.HasPrefix(recPostFile.Header().Get("Location"), "https://jdtw.tos-cn-beijing.volces.com/") {
 		t.Fatalf("expected 302 redirect to TOS for cleaned post image, got %d loc=%q", recPostFile.Code, recPostFile.Header().Get("Location"))
 	}
+
+	// 9. 验证 48h 定时清理不会误删视频 5 秒重压所需的 raw_clean.mp4 与 video_recipe.json，且会清理过期 composed_preview_tmp
+	vidID, vErr := st.SaveJdContent(model.JdContentItem{
+		BizType:     "video",
+		SkuID:       "10088990011",
+		ProductName: "测试冲锋衣视频",
+		Title:       "视频净片保护回归测试",
+		SlotIndex:   1,
+		AuditStatus: "approved",
+		OrgID:       1,
+	})
+	if vErr != nil {
+		t.Fatalf("save video content failed: %v", vErr)
+	}
+	vidComposed := filepath.Join(st.DataDir(), "jd", strconvInt64(vidID), "composed")
+	_ = os.MkdirAll(vidComposed, 0o755)
+	rawClean := filepath.Join(vidComposed, "raw_clean.mp4")
+	vidRecipe := filepath.Join(vidComposed, "video_recipe.json")
+	staleTmpFile := filepath.Join(vidComposed, "tmp_frame.png")
+	_ = os.WriteFile(rawClean, []byte("fake-raw-mp4"), 0o644)
+	_ = os.WriteFile(vidRecipe, []byte(`{"audioMode":"voiceover"}`), 0o644)
+	_ = os.WriteFile(staleTmpFile, []byte("stale-tmp"), 0o644)
+	_ = os.Chtimes(rawClean, expiredAt, expiredAt)
+	_ = os.Chtimes(vidRecipe, expiredAt, expiredAt)
+	_ = os.Chtimes(staleTmpFile, expiredAt, expiredAt)
+	_ = os.Chtimes(vidComposed, expiredAt, expiredAt)
+
+	expiredTmpPreview := filepath.Join(st.JdVisualAssetsDir(), "composed_preview_tmp", "job_old")
+	_ = os.MkdirAll(expiredTmpPreview, 0o755)
+	_ = os.WriteFile(filepath.Join(expiredTmpPreview, "x.png"), []byte("tmp"), 0o644)
+	_ = os.Chtimes(filepath.Join(expiredTmpPreview, "x.png"), expiredAt, expiredAt)
+	_ = os.Chtimes(expiredTmpPreview, expiredAt, expiredAt)
+
+	srv.CleanupExpiredJdDerivedDirs()
+	if _, err := os.Stat(rawClean); err != nil {
+		t.Fatalf("video raw_clean.mp4 must NEVER be deleted by CleanupExpiredJdDerivedDirs: %v", err)
+	}
+	if _, err := os.Stat(vidRecipe); err != nil {
+		t.Fatalf("video video_recipe.json must NEVER be deleted by CleanupExpiredJdDerivedDirs: %v", err)
+	}
+	if _, err := os.Stat(staleTmpFile); !os.IsNotExist(err) {
+		t.Fatalf("expected non-protected expired tmp file inside video composed/ to be removed")
+	}
+	if _, err := os.Stat(expiredTmpPreview); !os.IsNotExist(err) {
+		t.Fatalf("expected expired composed_preview_tmp dir to be removed")
+	}
 }

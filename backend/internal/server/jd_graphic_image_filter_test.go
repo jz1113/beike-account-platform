@@ -269,8 +269,14 @@ func TestJdImageDHashDedupAndAiFilterEndToEnd(t *testing.T) {
 	if len(afterPut.MainImages) != 1 || afterPut.MainImages[0] != uDetailExtra || afterPut.CoverURL != uDetailExtra {
 		t.Fatalf("人工剔除后应仅剩主图 %s，实际 main=%v cover=%s", uDetailExtra, afterPut.MainImages, afterPut.CoverURL)
 	}
+	if _, statErr := os.Stat(filepath.Join(skuDir, "black_1.jpg")); !os.IsNotExist(statErr) {
+		t.Fatalf("人工剔除后本地图片 black_1.jpg 应被彻底删除")
+	}
 
 	// 4. 恢复多图后验证后台批量筛图任务（filter-job）也会物理删除被剔除图片
+	_ = os.WriteFile(filepath.Join(skuDir, "white.jpg"), makePatternJPEG(t, "white_grid"), 0o644)
+	_ = os.WriteFile(filepath.Join(skuDir, "black_1.jpg"), makePatternJPEG(t, "black_stripes"), 0o644)
+	_ = os.WriteFile(filepath.Join(skuDir, "black_dup.jpg"), makePatternJPEG(t, "black_stripes_near"), 0o644)
 	_ = st.PurgeAndSaveJdSkuImages(skuID, nil, []string{uWhite, uBlack1, uBlackDup}, uWhite, nil)
 	onlyUnfiltered := false
 	jobRec, jobReply := callAs(t, srv.handleStartJdFilterJob, lead, http.MethodPost, "/api/jd/graphic/skus/filter-job", map[string]any{

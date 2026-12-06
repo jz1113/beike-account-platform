@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -30,7 +29,7 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 	_ = aigateway.CalibrateProviderSites(s.store)
 	if sites, err := s.store.ListAiProviderSites(true); err == nil {
 		catalog, _ := s.store.ListAiModels()
-		explicitH3Base := strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL"))
+		hasExplicitSelfHost := aigateway.HasExplicitSelfHostConfig()
 		for _, site := range sites {
 			if !site.Enabled || aigateway.ResolveProtocol(site) != "minimax_h3" || site.LastCheckStatus == "ok" {
 				continue
@@ -39,8 +38,10 @@ func (s *Server) StartBackgroundServices(ctx context.Context) {
 			status, msg, discovered := aigateway.ProbeSite(probeCtx, site)
 			cancel()
 			filtered, _ := aigateway.FilterDiscoveredModelsForCatalog(discovered, catalog)
-			_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, filtered)
-			if status == "error" && explicitH3Base == "" && site.Source == "beike_yuntu" && aigateway.IsMiniMaxH3SelfHostBase(site.BaseURL) {
+			existingValid, _ := aigateway.FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
+			persistedModels := aigateway.MergeUniqueModelIDs(existingValid, filtered)
+			_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, persistedModels)
+			if status == "error" && !hasExplicitSelfHost && site.Source == "beike_yuntu" && aigateway.IsMiniMaxH3SelfHostBase(site.BaseURL) {
 				site.Enabled = false
 				_, _ = s.store.SaveAiProviderSite(site)
 			}
@@ -151,9 +152,14 @@ func (s *Server) handleProbeAiSite(w http.ResponseWriter, r *http.Request) {
 	catalog, _ := s.store.ListAiModels()
 	filtered, matchedMsg := aigateway.FilterDiscoveredModelsForCatalog(discovered, catalog)
 	if status == "ok" && matchedMsg != "" && len(discovered) > 0 && proto != "minimax_h3" && proto != "sandai_cn" {
-		msg = fmt.Sprintf("连通正常，上游返回 %d 个模型（已收敛匹配平台 %d/37 个标准模型）", len(discovered), len(filtered))
+		msg = fmt.Sprintf("连通正常，上游返回 %d 个模型（已收敛匹配平台 %d/%d 个标准模型）", len(discovered), len(filtered), len(catalog))
 	}
-	_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, filtered)
+	persistedModels := filtered
+	if proto == "minimax_h3" && status == "ok" {
+		existingValid, _ := aigateway.FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
+		persistedModels = aigateway.MergeUniqueModelIDs(existingValid, filtered)
+	}
+	_ = s.store.UpdateAiSiteCheck(site.ID, status, msg, persistedModels)
 	_ = aigateway.CalibrateProviderSites(s.store)
 	if err := s.syncYuntuChannels(r.Context()); err != nil {
 		writeErr(w, http.StatusServiceUnavailable, "管理配置已保存，创作渠道同步失败，请重新同步")
@@ -280,7 +286,11 @@ type techAiInvokeReq struct {
 	Videos            []string         `json:"videos"`
 	Audios            []string         `json:"audios"`
 	Seed              *int64           `json:"seed"`
+	Async             *bool            `json:"async"`
+	DisablePE         bool             `json:"disablePe"`
+	Extra             map[string]any   `json:"extra,omitempty"`
 	SiteID            int64            `json:"siteId"`
+	ExcludeSiteIDs    []int64          `json:"excludeSiteIds,omitempty"`
 	ScopeType         string           `json:"scopeType"`
 	ProjectKey        string           `json:"projectKey"`
 }
@@ -350,6 +360,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			SiteID:       req.SiteID,
 			ScopeType:    req.ScopeType,
 			ProjectKey:   req.ProjectKey,
+			DisablePE:    req.DisablePE,
 			CreatedBy:    actor,
 			OwnerSubject: ownerSubject,
 			ClientIP:     ip,
@@ -395,9 +406,13 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			Seed:              req.Seed,
 			MinGenerationArea: req.MinGenerationArea,
 			TaskType:          req.TaskType,
+			Async:             req.Async,
 			SiteID:            req.SiteID,
+			ExcludeSiteIDs:    req.ExcludeSiteIDs,
 			ScopeType:         req.ScopeType,
 			ProjectKey:        req.ProjectKey,
+			DisablePE:         req.DisablePE,
+			Extra:             req.Extra,
 			CreatedBy:         actor,
 			OwnerSubject:      ownerSubject,
 			ClientIP:          ip,
@@ -446,6 +461,7 @@ func (s *Server) handleTechAiInvoke(w http.ResponseWriter, r *http.Request) {
 			SiteID:        req.SiteID,
 			ScopeType:     req.ScopeType,
 			ProjectKey:    req.ProjectKey,
+			DisablePE:     req.DisablePE,
 			CreatedBy:     actor,
 			OwnerSubject:  ownerSubject,
 			ClientIP:      ip,

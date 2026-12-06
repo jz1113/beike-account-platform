@@ -3,8 +3,9 @@ import { uniqueCanvasProjectTitle } from "../model/canvasProjectList";
 import { openDB } from 'idb';
 import { apiFetch } from '@client/shared/api/apiClient';
 import { fetchMediaBlob } from '@client/shared/media/downloadMedia';
-import { buildCanvasArchive, completeCanvasArchive, mapCanvasMedia, restoreStudioCachedMedia } from '@client/features/canvas/application/canvasArchive';
+import { buildCanvasArchive, completeCanvasArchive } from '@client/features/canvas/application/canvasArchive';
 import type { CanvasArchive, CanvasArchiveProgress } from '@client/features/canvas/application/canvasArchive';
+import { mapCanvasMedia, restoreStudioCachedMedia } from '@client/features/canvas/application/canvasArchiveMedia';
 import { studioNodeMedia } from "../model/studioConnections";
 import type { CanvasProject, StudioScene } from '@client/features/canvas/model/types';
 import { canvasAssetDatabase, canvasProjectStorage, hasCanvasReadFailure, hasCanvasSaveFailure, normalizeCanvasProjects, serializeCanvasProject } from '@client/features/canvas/store/canvasProjectDefaults';
@@ -28,9 +29,17 @@ export async function openCloudDraft(id: string, signal: AbortSignal): Promise<s
 }
 
 async function openCanvasAssets(projectId: string) {
+  if (typeof indexedDB === 'undefined') return undefined;
   const name = canvasAssetDatabase(projectId);
-  if (!(await indexedDB.databases()).some(item => item.name === name)) return;
-  return openDB(name);
+  try {
+    if (typeof indexedDB.databases === 'function') {
+      const databases = await indexedDB.databases();
+      if (!databases.some(item => item.name === name)) return undefined;
+    }
+    return await openDB(name);
+  } catch {
+    return undefined;
+  }
 }
 
 export async function readCanvasAsset(projectId: string, id: string): Promise<Blob | undefined> {

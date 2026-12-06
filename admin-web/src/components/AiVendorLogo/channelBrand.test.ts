@@ -23,6 +23,12 @@ describe('渠道服务商标志', () => {
       channelBrandImage('电商采集', 'https://api-gw.onebound.cn'),
     ).toContain('onebound.png');
     expect(
+      channelBrandImage('英伟达自建', 'http://127.0.0.1:6006', 'minimax_h3'),
+    ).toBe(nvidiaLogo);
+    expect(
+      channelBrandImage('英伟达自建', 'http://127.0.0.1:6007'),
+    ).toBe(nvidiaLogo);
+    expect(
       channelBrandImage(
         'MiniMax-H3 自建推理',
         'http://127.0.0.1:6006',

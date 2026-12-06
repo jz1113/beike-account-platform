@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
-"""京东图文四项核心 Skill 三目录一致性校验与同步脚本（Python 3.9 兼容）。
+"""京东核心 Skill 仓内双目录（builtin_skills 与 uploads/skills）一致性校验与同步脚本（Python 3.9 兼容）。
 
-同步范围：
-1. ~/.gemini/config/skills/
-2. backend/internal/server/builtin_skills/
-3. backend/data/uploads/skills/
+默认仅对账仓内双目录：
+1. backend/internal/server/builtin_skills/
+2. backend/data/uploads/skills/
+（仅在显式传入 --include-gemini 时才将 ~/.gemini/config/skills/ 纳入只读源对比，且绝不写入 ~/.gemini）
 
 覆盖 Skill：
 - jd-graphic-prompt-orchestrator
 - wupin-duoshitu
 - jd-smart-image-filter
 - jd-seed-copywriting
+- jd-video-prompt-orchestrator
+- photographer-composition
 """
 from __future__ import annotations
 
@@ -30,26 +32,34 @@ UPLOADS_SKILLS_ROOT = REPO_ROOT / "backend" / "data" / "uploads" / "skills"
 
 SKILL_SPECS: Dict[str, Dict[str, object]] = {
     "jd-graphic-prompt-orchestrator": {
-        "required_roots": ["gemini", "builtin", "uploads"],
+        "required_roots": ["builtin", "uploads"],
         "split_frontmatter_skill_md": False,
     },
     "wupin-duoshitu": {
-        "required_roots": ["gemini", "uploads"],
+        "required_roots": ["builtin", "uploads"],
         "split_frontmatter_skill_md": True,
     },
     "jd-smart-image-filter": {
-        "required_roots": ["gemini", "uploads"],
+        "required_roots": ["builtin", "uploads"],
         "split_frontmatter_skill_md": False,
     },
     "jd-seed-copywriting": {
-        "required_roots": ["gemini", "uploads"],
+        "required_roots": ["builtin", "uploads"],
         "split_frontmatter_skill_md": True,
+    },
+    "jd-video-prompt-orchestrator": {
+        "required_roots": ["builtin", "uploads"],
+        "split_frontmatter_skill_md": False,
+    },
+    "photographer-composition": {
+        "required_roots": ["builtin", "uploads"],
+        "split_frontmatter_skill_md": False,
     },
 }
 
-IGNORED_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache"}
+IGNORED_DIR_NAMES = {"__pycache__", ".git", ".pytest_cache", ".mypy_cache", ".ruff_cache", "tests"}
 IGNORED_FILE_NAMES = {".DS_Store", "TOOLS_MANIFEST.json", "TOOLS_CHECKLIST.md"}
-IGNORED_SUFFIXES = {".pyc", ".pyo", ".tmp"}
+IGNORED_SUFFIXES = {".pyc", ".pyo", ".tmp", "_bin"}
 
 
 def get_root_map() -> Dict[str, Path]:
@@ -88,7 +98,7 @@ def scan_skill_files(skill_dir: Path) -> Dict[str, Path]:
             if fname in IGNORED_FILE_NAMES or fname.startswith("."):
                 continue
             fpath = Path(root) / fname
-            if fpath.suffix.lower() in IGNORED_SUFFIXES:
+            if any(fname.endswith(sfx) for sfx in IGNORED_SUFFIXES):
                 continue
             rel = fpath.relative_to(skill_dir).as_posix()
             result[rel] = fpath
@@ -108,12 +118,13 @@ def file_compare_digest(
 
 
 def resolve_active_roots(
-    skill_name: str, root_map: Dict[str, Path]
+    skill_name: str, root_map: Dict[str, Path], include_gemini: bool = False
 ) -> List[str]:
     required = list(SKILL_SPECS[skill_name]["required_roots"])  # type: ignore[arg-type]
     active = list(required)
-    for rname in ("gemini", "builtin", "uploads"):
-        if rname not in active and (root_map[rname] / skill_name).is_dir():
+    candidates = ("gemini", "builtin", "uploads") if include_gemini else ("builtin", "uploads")
+    for rname in candidates:
+        if rname not in active and (include_gemini or (root_map[rname] / skill_name).is_dir()):
             active.append(rname)
     return active
 
@@ -123,12 +134,14 @@ def choose_source_root(
     active_roots: List[str],
     root_map: Dict[str, Path],
     preferred_source: str,
+    include_gemini: bool = False,
 ) -> Optional[str]:
     if preferred_source != "auto":
         if (root_map[preferred_source] / skill_name).is_dir():
             return preferred_source
         return None
-    for cand in ("gemini", "uploads", "builtin"):
+    order = ("gemini", "builtin", "uploads") if include_gemini else ("builtin", "uploads")
+    for cand in order:
         if cand in active_roots and (root_map[cand] / skill_name).is_dir():
             return cand
     return None
@@ -164,21 +177,23 @@ def inspect_and_sync(
     apply_changes: bool,
     preferred_source: str,
     prune: bool,
+    include_gemini: bool = False,
 ) -> Tuple[bool, Dict[str, object]]:
     root_map = get_root_map()
     all_in_sync = True
     report: Dict[str, object] = {
         "mode": "apply" if apply_changes else "check",
         "source_preference": preferred_source,
+        "include_gemini": include_gemini,
         "roots": {k: str(v) for k, v in root_map.items()},
         "skills": {},
     }
     skills_report: Dict[str, object] = report["skills"]  # type: ignore[assignment]
 
     for skill_name in SKILL_SPECS:
-        active_roots = resolve_active_roots(skill_name, root_map)
+        active_roots = resolve_active_roots(skill_name, root_map, include_gemini=include_gemini)
         source_root = choose_source_root(
-            skill_name, active_roots, root_map, preferred_source
+            skill_name, active_roots, root_map, preferred_source, include_gemini=include_gemini
         )
 
         applied_actions: List[str] = []
@@ -186,7 +201,8 @@ def inspect_and_sync(
             src_dir = root_map[source_root] / skill_name
             src_files = scan_skill_files(src_dir)
             for target_root in active_roots:
-                if target_root == source_root:
+                # 绝不写入宿主 ~/.gemini 目录
+                if target_root == source_root or target_root == "gemini":
                     continue
                 dst_dir = root_map[target_root] / skill_name
                 dst_dir.mkdir(parents=True, exist_ok=True)
@@ -329,6 +345,11 @@ def main() -> int:
         help="When --apply is set, remove files in target roots absent from source.",
     )
     parser.add_argument(
+        "--include-gemini",
+        action="store_true",
+        help="Include ~/.gemini/config/skills as a read-only comparison/source root (never written).",
+    )
+    parser.add_argument(
         "--json",
         action="store_true",
         help="Output machine-readable JSON SHA256 manifest.",
@@ -339,6 +360,7 @@ def main() -> int:
         apply_changes=bool(args.apply),
         preferred_source=args.source,
         prune=bool(args.prune),
+        include_gemini=bool(args.include_gemini),
     )
     if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))

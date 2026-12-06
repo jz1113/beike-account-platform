@@ -6,9 +6,10 @@ import (
 	"strings"
 )
 
-// IsSelfHostedProtocolOrBase 判断渠道是否属于自建本地/私有 GPU 推理服务（如 MiniMax-H3 自建推理）。
+// IsSelfHostedProtocolOrBase 判断渠道是否属于英伟达自建本地/私有 GPU 推理服务。
 func IsSelfHostedProtocolOrBase(protocol, baseURL string) bool {
-	if strings.EqualFold(strings.TrimSpace(protocol), "minimax_h3") {
+	p := strings.ToLower(strings.TrimSpace(protocol))
+	if p == "minimax_h3" || p == "minimax-h3-selfhost" || p == "nvidia_selfhost" || p == "nvidia-selfhost" {
 		return true
 	}
 	raw := strings.TrimSpace(baseURL)
@@ -21,8 +22,11 @@ func IsSelfHostedProtocolOrBase(protocol, baseURL string) bool {
 	}
 	if u, err := url.Parse(low); err == nil {
 		host := u.Hostname()
-		if (host == "127.0.0.1" || host == "localhost" || host == "::1") && strings.Contains(low, "minimax") {
-			return true
+		port := u.Port()
+		if host == "127.0.0.1" || host == "localhost" || host == "::1" {
+			if port == "6006" || port == "16006" || port == "6007" || port == "16007" || strings.Contains(low, "minimax") {
+				return true
+			}
 		}
 	}
 	return false

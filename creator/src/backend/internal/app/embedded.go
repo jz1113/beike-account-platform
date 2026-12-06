@@ -15,23 +15,30 @@ type EmbeddedRuntime struct {
 	Handler         http.Handler
 	cfg             config.Config
 	stopMaintenance context.CancelFunc
+	maintainDone    chan struct{}
 }
 
 // StartEmbedded 在宿主进程内初始化云图数据库、清理任务并返回可直接挂载的 HTTP Handler。
 func StartEmbedded(ctx context.Context, cfg config.Config) (*EmbeddedRuntime, error) {
 	maintenance, stopMaintenance := context.WithCancel(ctx)
+	var maintainDone chan struct{}
 	if cfg.DatabasePath != "" {
 		if err := initializeDatabase(ctx, cfg); err != nil {
 			stopMaintenance()
 			return nil, err
 		}
 		recoverSavedWork(maintenance, cfg)
-		go maintain(maintenance, cfg)
+		maintainDone = make(chan struct{})
+		go func() {
+			defer close(maintainDone)
+			maintain(maintenance, cfg)
+		}()
 	}
 	return &EmbeddedRuntime{
 		Handler:         New(cfg),
 		cfg:             cfg,
 		stopMaintenance: stopMaintenance,
+		maintainDone:    maintainDone,
 	}, nil
 }
 
@@ -42,6 +49,12 @@ func (r *EmbeddedRuntime) Shutdown(ctx context.Context) error {
 	}
 	if r.stopMaintenance != nil {
 		r.stopMaintenance()
+	}
+	if r.maintainDone != nil {
+		select {
+		case <-r.maintainDone:
+		case <-ctx.Done():
+		}
 	}
 	depth.DrainDepthVideo(r.cfg.Budget("BEIKE_WORKER_DRAIN_TIMEOUT"))
 	assistant.FlushTelemetry()

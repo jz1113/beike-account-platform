@@ -15,6 +15,8 @@ import { loraCardToSkillItem } from './preferences/h3LoraCatalog';
 import {
   LORA_SCALE_PRESETS,
   LoraDetailModal,
+} from './PromptBarLoraDetailModal';
+import {
   LoraFavoriteKey,
   PromptBarLoraTabPanel,
   buildLoraCards,

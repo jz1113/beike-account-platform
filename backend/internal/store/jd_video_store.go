@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -195,4 +196,66 @@ func (s *Store) ListUsedVideoVoiceIDsForSku(orgID int64, skuID string, excludeJo
 		}
 	}
 	return out
+}
+
+// ListActiveJdVideoJobsForSku 查询指定 SKU 当前处于中间态（非 SUCCEEDED/FAILED）的活跃视频任务。
+func (s *Store) ListActiveJdVideoJobsForSku(skuPoolID int64) ([]model.JdVideoJob, error) {
+	if skuPoolID <= 0 {
+		return nil, nil
+	}
+	rows, err := s.db.Query(
+		`SELECT `+jdVideoJobCols+` FROM jd_video_jobs WHERE sku_pool_id = ? AND status IN ('PENDING', 'KEYFRAME_RUNNING', 'MAGI_SUBMITTED', 'RAW_VIDEO_READY', 'AUDIO_MUXING') ORDER BY id DESC`,
+		skuPoolID,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.JdVideoJob, 0)
+	for rows.Next() {
+		job, sErr := scanJdVideoJob(rows)
+		if sErr != nil {
+			return nil, sErr
+		}
+		out = append(out, job)
+	}
+	return out, rows.Err()
+}
+
+// FailZombieJdVideoJobs 将无活跃协程托管的重启遗留中间态视频任务标记为 FAILED，释放槽位并允许断点续跑。
+func (s *Store) FailZombieJdVideoJobs(activeJobIDs []int64, reason string) (int64, error) {
+	if s == nil || s.db == nil {
+		return 0, nil
+	}
+	msg := strings.TrimSpace(reason)
+	if msg == "" {
+		msg = "服务重启或任务意外中断，可通过断点续跑继续完成（已保留上游任务号不重复扣费）"
+	}
+	now := time.Now().UnixMilli()
+	args := []any{msg, now}
+	notInClause := ""
+	if len(activeJobIDs) > 0 {
+		placeholders := make([]string, 0, len(activeJobIDs))
+		for _, id := range activeJobIDs {
+			if id > 0 {
+				placeholders = append(placeholders, "?")
+				args = append(args, id)
+			}
+		}
+		if len(placeholders) > 0 {
+			notInClause = fmt.Sprintf(" AND id NOT IN (%s)", strings.Join(placeholders, ","))
+		}
+	}
+	query := `
+		UPDATE jd_video_jobs
+		SET status = 'FAILED',
+		    error_msg = CASE WHEN TRIM(error_msg) = '' THEN ? ELSE error_msg END,
+		    updated_at = ?
+		WHERE status IN ('PENDING', 'KEYFRAME_RUNNING', 'MAGI_SUBMITTED', 'RAW_VIDEO_READY', 'AUDIO_MUXING')` + notInClause
+	res, err := s.db.Exec(query, args...)
+	if err != nil {
+		return 0, err
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
 }

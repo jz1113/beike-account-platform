@@ -169,7 +169,11 @@ func main() {
 				keepGridIDs, len(keepGridIDs), nonGridIDs, len(nonGridIDs))
 		} else {
 			if cfg.DBPath != "" {
-				bakPath := filepath.Join(st.DataDir(), "novel.db.pre_grid4k_regen.bak")
+				bakDir := filepath.Join(filepath.Dir(cfg.DBPath), "backups")
+				if mkErr := os.MkdirAll(bakDir, 0o755); mkErr != nil {
+					log.Fatalf("❌ 创建数据库备份目录失败: %v", mkErr)
+				}
+				bakPath := filepath.Join(bakDir, "novel.db.pre_grid4k_regen.bak")
 				if srcF, sErr := os.Open(cfg.DBPath); sErr == nil {
 					if dstF, dErr := os.Create(bakPath); dErr == nil {
 						_, _ = io.Copy(dstF, srcF)

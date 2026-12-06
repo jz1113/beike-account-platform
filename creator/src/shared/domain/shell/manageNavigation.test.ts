@@ -33,6 +33,12 @@ describe('管理地址兼容', () => {
     ['/manage/../outside', '/'],
     ['/rules/templates?biz=quark&tag=1&tag=2#draft', '/rules/config?biz=quark&tag=1&tag=2&tab=templates#draft'],
     ['/rules/templates?tab=rules', '/rules/config?tab=rules'],
+    ['/admin', '/ai/channels'],
+    ['/admin/', '/ai/channels'],
+    ['/admin?tab=keys#codes', '/ai/channels?view=keys#codes'],
+    ['/manage/admin', '/admin/users'],
+    ['/admin/users', '/admin/users'],
+    ['/admin/logs?view=billing#event', '/admin/logs?view=billing#event'],
   ])('解析 %s', (original, expected) => {
     expect(canonicalManageHref(original)).toBe(expected);
     expect(canonicalManageHref(expected)).toBe(expected);

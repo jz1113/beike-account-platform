@@ -385,10 +385,10 @@ export const JdGraphicPromptWorkspaceCard: React.FC<
     ];
     let nextIdx = 2;
     if (effectiveTab === 'grid') {
-      if (!isObjectMode && shotsPlan.some((s) => Boolean(s.poseUrl))) {
+      if (shotsPlan.some((s) => Boolean(s.poseUrl))) {
         list.push({
           tag: `@图${nextIdx}`,
-          label: '2×2 动作线稿',
+          label: isObjectMode ? '2×2 构图线稿' : '2×2 动作线稿',
           color: 'purple',
         });
         nextIdx += 1;

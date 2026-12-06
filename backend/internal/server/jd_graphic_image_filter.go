@@ -98,6 +98,7 @@ type jdFilterJobStartReq struct {
 
 type jdFilterJobState struct {
 	mu         sync.Mutex
+	bizType    string
 	status     jdFilterJobStatus
 	cancel     context.CancelFunc
 	activeSkus map[string]bool
@@ -105,22 +106,33 @@ type jdFilterJobState struct {
 
 var (
 	jdFilterStatesMu sync.Mutex
-	jdFilterStates   = make(map[*Server]*jdFilterJobState)
+	jdFilterStates   = make(map[*Server]map[string]*jdFilterJobState)
 )
 
 func (s *Server) getJdFilterJobState() *jdFilterJobState {
+	return s.getJdFilterJobStateForBiz("graphic")
+}
+
+func (s *Server) getJdFilterJobStateForBiz(bizType string) *jdFilterJobState {
+	bizType = store.NormalizeJdSkuBizType(bizType)
 	jdFilterStatesMu.Lock()
 	defer jdFilterStatesMu.Unlock()
-	st, ok := jdFilterStates[s]
+	byBiz, ok := jdFilterStates[s]
+	if !ok {
+		byBiz = make(map[string]*jdFilterJobState)
+		jdFilterStates[s] = byBiz
+	}
+	st, ok := byBiz[bizType]
 	if !ok {
 		st = &jdFilterJobState{
+			bizType:    bizType,
 			activeSkus: make(map[string]bool),
 			status: jdFilterJobStatus{
 				CurrentSkus: make([]string, 0),
 				Failures:    make([]jdFilterJobFailure, 0),
 			},
 		}
-		jdFilterStates[s] = st
+		byBiz[bizType] = st
 	}
 	return st
 }
@@ -227,6 +239,70 @@ func (s *Server) loadJdCandidateImage(ctx context.Context, skuPoolID int64, rawU
 		if err != nil && skuPoolID > 0 {
 			if local := s.EnsureJdSkuMultiviewLocal(ctx, skuPoolID, u); local != "" {
 				if cData, cErr := os.ReadFile(local); cErr == nil {
+					data, err = cData, nil
+				}
+			}
+		}
+	case strings.HasPrefix(u, "/api/jd/graphic/visual-assets/files/"):
+		if s == nil || s.store == nil {
+			return nil, nil, errors.New("store 未初始化")
+		}
+		rel := strings.TrimPrefix(u, "/api/jd/graphic/visual-assets/files/")
+		if qIdx := strings.IndexByte(rel, '?'); qIdx >= 0 {
+			rel = rel[:qIdx]
+		}
+		rel = strings.TrimSpace(rel)
+		if rel == "" || strings.HasPrefix(rel, "/") || strings.HasSuffix(rel, "/") || strings.Contains(rel, `\`) {
+			return nil, nil, errors.New("无效视觉资产路径")
+		}
+		segs := strings.Split(rel, "/")
+		if len(segs) < 2 || len(segs) > 3 {
+			return nil, nil, errors.New("无效视觉资产路径")
+		}
+		kind := segs[0]
+		if !allowedVisualAssetFileKinds[kind] {
+			return nil, nil, errors.New("非法的资产分类路径")
+		}
+		for i := range segs {
+			if dec, dErr := url.PathUnescape(segs[i]); dErr == nil {
+				segs[i] = dec
+			}
+			if segs[i] == "" || segs[i] == "." || segs[i] == ".." || filepath.Base(segs[i]) != segs[i] {
+				return nil, nil, errors.New("非法文件路径")
+			}
+		}
+		vaRoot := filepath.Clean(s.store.JdVisualAssetsDir())
+		kindRoot := filepath.Clean(filepath.Join(vaRoot, kind))
+		full := filepath.Clean(filepath.Join(append([]string{kindRoot}, segs[1:]...)...))
+		if !strings.HasPrefix(full, kindRoot+string(filepath.Separator)) {
+			return nil, nil, errors.New("非法文件路径")
+		}
+		data, err = os.ReadFile(full)
+		if err != nil && strings.HasSuffix(strings.ToLower(full), ".png") {
+			if jpgData, jErr := os.ReadFile(full[:len(full)-4] + ".jpg"); jErr == nil {
+				data, err = jpgData, nil
+			}
+		}
+		if err != nil {
+			lookupPaths := []string{full}
+			if strings.HasSuffix(strings.ToLower(full), ".png") {
+				lookupPaths = append(lookupPaths, full[:len(full)-4]+".jpg")
+			}
+			for _, lp := range lookupPaths {
+				if asset, aErr := s.store.GetJdVisualAssetByLocalPath(lp); aErr == nil && asset != nil {
+					if local, lErr := s.EnsureVisualAssetLocal(ctx, *asset); lErr == nil && local != "" {
+						if cData, cErr := os.ReadFile(local); cErr == nil && len(cData) > 0 {
+							data, err = cData, nil
+							break
+						}
+					}
+				}
+			}
+		}
+		if err != nil {
+			tosKey := buildDeterministicJdObjectKey(s.ResolveEffectiveJdAssetsPrefix(), kind, strings.Join(segs[1:], "/"))
+			if tosKey != "" {
+				if cData, fErr := s.fetchJdReferenceImageBytes(ctx, tosKey, ""); fErr == nil && len(cData) > 0 {
 					data, err = cData, nil
 				}
 			}
@@ -704,24 +780,75 @@ type jdAiImageDecisionResp struct {
 	Items   []jdAiImageDecisionItem `json:"items"`
 }
 
-// removeRejectedLocalHd800 若被剔除的是旧版本地 hd800_ 缓存图则顺带从磁盘移除，释放空间。
-func (s *Server) removeRejectedLocalHd800(skuID int64, rawURL string) {
-	if s == nil || s.store == nil || skuID <= 0 {
-		return
+// purgeRejectedSkuImage 彻底删除被筛除或人工删掉的 SKU 商品参考图（本地池目录 + 云端对象存储，需无其他 SKU 引用）。
+func (s *Server) purgeRejectedSkuImage(ctx context.Context, sku *model.JdSkuPoolItem, rawURL string) model.JdAuditDeletedMedia {
+	if s == nil || s.store == nil || sku == nil || sku.ID <= 0 {
+		return model.JdAuditDeletedMedia{}
 	}
-	prefix := fmt.Sprintf("/api/jd/graphic/sku-files/%d/", skuID)
-	if !strings.HasPrefix(rawURL, prefix) {
-		return
+	u := strings.TrimSpace(rawURL)
+	cleanNoQuery := strings.SplitN(u, "?", 2)[0]
+	fname := filepath.Base(cleanNoQuery)
+	if fname == "." || fname == "/" {
+		fname = ""
 	}
-	name := filepath.Base(strings.SplitN(strings.TrimPrefix(rawURL, prefix), "?", 2)[0])
-	if !strings.HasPrefix(name, "hd800_") {
-		return
+	rec := model.JdAuditDeletedMedia{
+		Scope:       "sku_image",
+		FileName:    fname,
+		OriginalURL: u,
 	}
-	root := filepath.Clean(filepath.Join(s.store.DataDir(), "jd_sku_pool", strconv.FormatInt(skuID, 10)))
-	full := filepath.Clean(filepath.Join(root, name))
-	if strings.HasPrefix(full, root+string(filepath.Separator)) {
-		_ = os.Remove(full)
+
+	refs := 0
+	if cnt, cErr := s.store.CountJdSkuPoolURLRefs(sku.ID, u); cErr == nil {
+		refs = cnt
 	}
+
+	localRemoved := true
+	deletedLocalFile := false
+	if refs == 0 {
+		for _, pair := range []struct {
+			prefix string
+			dir    string
+		}{
+			{fmt.Sprintf("/api/jd/graphic/sku-files/%d/", sku.ID), "jd_sku_pool"},
+			{fmt.Sprintf("/api/jd/video/sku-files/%d/", sku.ID), "jd_video_sku_pool"},
+		} {
+			if strings.HasPrefix(cleanNoQuery, pair.prefix) {
+				rel := strings.TrimPrefix(cleanNoQuery, pair.prefix)
+				if unesc, err := url.PathUnescape(rel); err == nil {
+					rel = unesc
+				}
+				name := filepath.Base(rel)
+				if name != "" && name != "." && name != ".." {
+					rec.FileName = name
+					root := filepath.Clean(filepath.Join(s.store.DataDir(), pair.dir, strconv.FormatInt(sku.ID, 10)))
+					full := filepath.Clean(filepath.Join(root, name))
+					if strings.HasPrefix(full, root+string(filepath.Separator)) {
+						if rErr := os.Remove(full); rErr == nil || os.IsNotExist(rErr) {
+							deletedLocalFile = true
+						} else {
+							localRemoved = false
+						}
+					}
+				}
+			}
+		}
+	}
+	if !deletedLocalFile && localRemoved && refs == 0 {
+		deletedLocalFile = true
+	}
+	rec.LocalDeleted = deletedLocalFile && localRemoved
+
+	cloudAttempted := false
+	cloudDeleted := false
+	if objKey := s.resolveManagedObjectKeyFromURL(u); objKey != "" {
+		rec.ObjectKey = objKey
+		if refs == 0 {
+			cloudAttempted, cloudDeleted = s.deleteJdObjectTracked(ctx, objKey)
+		}
+	}
+	rec.CloudDeleted = cloudDeleted
+	rec.PurgeConfirmed = (refs == 0) && rec.LocalDeleted && (!cloudAttempted || cloudDeleted)
+	return rec
 }
 
 // mergeFullImagesForSalvage 汇总当前 SKU 全部已采集图片（SKU 规格图、商品主图与兄弟变体图），供人工回捞池完整核查。
@@ -783,8 +910,13 @@ func (s *Server) enterJdManualSalvage(sku *model.JdSkuPoolItem, modelName, actor
 
 // commitPhysicalFilteredImages 将筛选结果物理落库：从 sku_images_json / main_images_json 彻底移除剔除图并置顶主图，轻量写入元信息。
 func (s *Server) commitPhysicalFilteredImages(sku *model.JdSkuPoolItem, filter *model.JdSkuImageFilter, summaryOverride string) (finalFilter *model.JdSkuImageFilter, nextCover string, keptCount, rejectedCount int, err error) {
+	f, c, k, r, _, e := s.commitPhysicalFilteredImagesWithReport(context.Background(), sku, filter, summaryOverride)
+	return f, c, k, r, e
+}
+
+func (s *Server) commitPhysicalFilteredImagesWithReport(ctx context.Context, sku *model.JdSkuPoolItem, filter *model.JdSkuImageFilter, summaryOverride string) (finalFilter *model.JdSkuImageFilter, nextCover string, keptCount, rejectedCount int, deletedMedia []model.JdAuditDeletedMedia, err error) {
 	if sku == nil {
-		return nil, "", 0, 0, errors.New("SKU 记录为空")
+		return nil, "", 0, 0, nil, errors.New("SKU 记录为空")
 	}
 	sourceByURL := make(map[string]string, len(sku.SkuImages)+len(sku.MainImages))
 	for _, u := range sku.SkuImages {
@@ -801,6 +933,7 @@ func (s *Server) commitPhysicalFilteredImages(sku *model.JdSkuPoolItem, filter *
 	var primaryURL, primarySrc string
 	var skuKept, mainKept []string
 	seen := make(map[string]bool)
+	var rejectedURLs []string
 	if filter != nil {
 		for _, e := range filter.Entries {
 			u := store.NormalizeJdImage800(e.URL)
@@ -809,7 +942,7 @@ func (s *Server) commitPhysicalFilteredImages(sku *model.JdSkuPoolItem, filter *
 			}
 			if e.Status == "rejected" {
 				rejectedCount++
-				s.removeRejectedLocalHd800(sku.ID, u)
+				rejectedURLs = append(rejectedURLs, u)
 				continue
 			}
 			if seen[u] {
@@ -829,6 +962,14 @@ func (s *Server) commitPhysicalFilteredImages(sku *model.JdSkuPoolItem, filter *
 				skuKept = append(skuKept, u)
 			} else {
 				mainKept = append(mainKept, u)
+			}
+		}
+	}
+	for _, ru := range rejectedURLs {
+		if !seen[ru] {
+			dm := s.purgeRejectedSkuImage(ctx, sku, ru)
+			if dm.FileName != "" || dm.OriginalURL != "" {
+				deletedMedia = append(deletedMedia, dm)
 			}
 		}
 	}
@@ -880,9 +1021,9 @@ func (s *Server) commitPhysicalFilteredImages(sku *model.JdSkuPoolItem, filter *
 		Entries:   nil,
 	}
 	if err = s.store.PurgeAndSaveJdSkuImages(sku.ID, skuKept, mainKept, nextCover, finalFilter); err != nil {
-		return nil, "", 0, 0, err
+		return nil, "", 0, 0, nil, err
 	}
-	return finalFilter, nextCover, keptCount, rejectedCount, nil
+	return finalFilter, nextCover, keptCount, rejectedCount, deletedMedia, nil
 }
 
 func isRetryableAiVisionErr(err error) bool {
@@ -1476,7 +1617,7 @@ func (s *Server) updateJdSkuImageFilterByBiz(w http.ResponseWriter, r *http.Requ
 		UpdatedBy: actorName,
 		Entries:   entries,
 	}
-	finalFilter, _, keptCnt, rejectedCnt, cErr := s.commitPhysicalFilteredImages(sku, draftFilter, "")
+	finalFilter, _, keptCnt, rejectedCnt, deletedMedia, cErr := s.commitPhysicalFilteredImagesWithReport(r.Context(), sku, draftFilter, "")
 	if cErr != nil {
 		writeErr(w, http.StatusInternalServerError, "保存图片调整结果失败")
 		return
@@ -1489,6 +1630,36 @@ func (s *Server) updateJdSkuImageFilterByBiz(w http.ResponseWriter, r *http.Requ
 	if detail != nil && detail.Item != nil {
 		s.enqueueJdSkuPrewarm(detail.Item, false, true)
 	}
+	var rejReasons []string
+	for _, ent := range entries {
+		if ent.Status == "rejected" && strings.TrimSpace(ent.Reason) != "" {
+			rejReasons = append(rejReasons, strings.TrimSpace(ent.Reason))
+		}
+	}
+	if len(rejReasons) == 0 && len(deletedMedia) > 0 {
+		rejReasons = []string{"人工剔除SKU商品图"}
+	}
+	if len(deletedMedia) > 0 && bizType == "graphic" {
+		_, _ = s.store.InsertJdAuditFeedback(model.JdAuditFeedback{
+			SkuPoolID:    sku.ID,
+			SkuID:        sku.SkuID,
+			ActionType:   "sku_image_delete",
+			Reasons:      rejReasons,
+			CustomNote:   sku.SkuName,
+			DeletedMedia: deletedMedia,
+			AuditorName:  actorName,
+		})
+	}
+	delFileNames := make([]string, 0, len(deletedMedia))
+	for _, dm := range deletedMedia {
+		if dm.FileName != "" {
+			delFileNames = append(delFileNames, dm.FileName)
+		}
+	}
+	logDetail := fmt.Sprintf("SKU=%s · 保留%d/物理清理%d (%s)", sku.SkuID, keptCnt, rejectedCnt, finalFilter.Status)
+	if len(delFileNames) > 0 {
+		logDetail += fmt.Sprintf(" · 删图=%v", delFileNames)
+	}
 	s.store.RecordBizLog(
 		projectKey,
 		orgID,
@@ -1497,17 +1668,29 @@ func (s *Server) updateJdSkuImageFilterByBiz(w http.ResponseWriter, r *http.Requ
 		actorName,
 		"人工调整SKU图片",
 		sku.SkuName,
-		fmt.Sprintf("SKU=%s · 保留%d/物理清理%d (%s)", sku.SkuID, keptCnt, rejectedCnt, finalFilter.Status),
+		logDetail,
 	)
 	writeOK(w, detail)
 }
 
 func (s *Server) handleGetJdFilterJob(w http.ResponseWriter, r *http.Request) {
-	writeOK(w, s.getJdFilterJobState().snapshot())
+	writeOK(w, s.getJdFilterJobStateForBiz("graphic").snapshot())
+}
+
+func (s *Server) handleGetJdVideoFilterJob(w http.ResponseWriter, r *http.Request) {
+	writeOK(w, s.getJdFilterJobStateForBiz("video").snapshot())
 }
 
 func (s *Server) handleStopJdFilterJob(w http.ResponseWriter, r *http.Request) {
-	st := s.getJdFilterJobState()
+	s.stopJdFilterJobByBiz(w, "graphic")
+}
+
+func (s *Server) handleStopJdVideoFilterJob(w http.ResponseWriter, r *http.Request) {
+	s.stopJdFilterJobByBiz(w, "video")
+}
+
+func (s *Server) stopJdFilterJobByBiz(w http.ResponseWriter, bizType string) {
+	st := s.getJdFilterJobStateForBiz(bizType)
 	st.mu.Lock()
 	if st.status.Running && st.cancel != nil {
 		if st.status.StopReason == "" {
@@ -1520,6 +1703,21 @@ func (s *Server) handleStopJdFilterJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleStartJdFilterJob(w http.ResponseWriter, r *http.Request) {
+	s.startJdFilterJobByBiz(w, r, "graphic")
+}
+
+func (s *Server) handleStartJdVideoFilterJob(w http.ResponseWriter, r *http.Request) {
+	s.startJdFilterJobByBiz(w, r, "video")
+}
+
+func (s *Server) startJdFilterJobByBiz(w http.ResponseWriter, r *http.Request, bizType string) {
+	bizType = store.NormalizeJdSkuBizType(bizType)
+	projectKey := "jd_graphic"
+	projectLabel := "京东图文"
+	if bizType == "video" {
+		projectKey = "jd_video"
+		projectLabel = "京东视频"
+	}
 	var req jdFilterJobStartReq
 	_ = decodeJSON(r, &req)
 	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
@@ -1534,9 +1732,9 @@ func (s *Server) handleStartJdFilterJob(w http.ResponseWriter, r *http.Request) 
 	}
 	modelID := "rule-only"
 	if mode == "ai" {
-		resolved := s.resolveJdGraphicAiConfig()
+		resolved := s.resolveJdProjectAiConfig(projectKey)
 		if resolved.HasRecord && !resolved.AiEnabled {
-			writeErr(w, http.StatusForbidden, "京东图文项目尚未开启 AI 效能服务")
+			writeErr(w, http.StatusForbidden, projectLabel+"项目尚未开启 AI 效能服务")
 			return
 		}
 		modelID = resolved.ImageFilterModel
@@ -1557,7 +1755,7 @@ func (s *Server) handleStartJdFilterJob(w http.ResponseWriter, r *http.Request) 
 				idSet[id] = true
 			}
 		}
-		list, err := s.store.ListJdSkuPoolFiltered(orgID, "", "", "", "", "", "", "", "", "", "", "", 0)
+		list, err := s.store.ListJdSkuPoolFilteredByBiz(bizType, orgID, "", "", "", "", "", "", "", "", "", "", "", 0)
 		if err != nil {
 			writeErr(w, http.StatusInternalServerError, "查询目标 SKU 失败")
 			return
@@ -1572,7 +1770,8 @@ func (s *Server) handleStartJdFilterJob(w http.ResponseWriter, r *http.Request) 
 			targets = append(targets, it)
 		}
 	} else {
-		list, err := s.store.ListJdSkuPoolFiltered(
+		list, err := s.store.ListJdSkuPoolFilteredByBiz(
+			bizType,
 			orgID,
 			strings.TrimSpace(req.AssignDate),
 			strings.TrimSpace(req.StartDate),
@@ -1620,7 +1819,7 @@ func (s *Server) handleStartJdFilterJob(w http.ResponseWriter, r *http.Request) 
 		concurrency = len(targets)
 	}
 
-	st := s.getJdFilterJobState()
+	st := s.getJdFilterJobStateForBiz(bizType)
 	st.mu.Lock()
 	if st.status.Running {
 		snap := st.status
@@ -1665,7 +1864,7 @@ func (s *Server) handleStartJdFilterJob(w http.ResponseWriter, r *http.Request) 
 
 	clientIP := extractClientIP(r)
 	s.store.RecordBizLog(
-		"jd_graphic",
+		projectKey,
 		orgID,
 		orgName,
 		uid,
@@ -1751,7 +1950,11 @@ func (s *Server) runJdFilterJob(
 						rawFilter.UpdatedBy = actorName
 						filterRes, _, keptC, rejC, err = s.commitPhysicalFilteredImages(&target, rawFilter, "")
 					} else {
-						filterRes, _, keptC, rejC, _, err = s.FilterOneJdSkuWithAI(ctx, &target, modelID, actorName, clientIP)
+						projectKey := "jd_graphic"
+						if store.NormalizeJdSkuBizType(st.bizType) == "video" {
+							projectKey = "jd_video"
+						}
+						filterRes, _, keptC, rejC, _, err = s.FilterOneJdSkuWithAIForProject(ctx, projectKey, &target, modelID, actorName, clientIP)
 					}
 
 					if err == nil {
@@ -1842,8 +2045,12 @@ func (s *Server) runJdFilterJob(
 	finalSnap := st.status
 	st.mu.Unlock()
 
+	logProjectKey := "jd_graphic"
+	if store.NormalizeJdSkuBizType(st.bizType) == "video" {
+		logProjectKey = "jd_video"
+	}
 	s.store.RecordBizLog(
-		"jd_graphic",
+		logProjectKey,
 		orgID,
 		orgName,
 		uid,

@@ -1,6 +1,7 @@
 import {
   FileImageOutlined,
   SearchOutlined,
+  ThunderboltOutlined,
   VideoCameraOutlined,
 } from '@ant-design/icons';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -35,6 +36,7 @@ import { jdApi } from '@/services/manage/jd';
 import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import type { JdBizType, JdContentItem } from '@/services/manage/types';
 import { countJdCopyWords } from '../graphic/jdGraphicSopRules';
+import JdVideoPreviewRemuxDrawer from '../video/JdVideoPreviewRemuxDrawer';
 
 const { Text } = Typography;
 
@@ -115,6 +117,13 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
   const [logKeyword, setLogKeyword] = useState<string>('');
   const [logPage, setLogPage] = useState<number>(1);
   const [revertingId, setRevertingId] = useState<number>(0);
+  const [remuxDrawerOpen, setRemuxDrawerOpen] = useState(false);
+
+  const { data: voicePoolRes } = useQuery({
+    queryKey: ['jd-video-voice-pool'],
+    queryFn: () => jdApi.getJdVideoVoicePool(),
+    enabled: isVideo,
+  });
 
   const { data: orgs = [] } = useQuery({
     queryKey: ['biz-suppliers', bizLine],
@@ -715,11 +724,24 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
                     </Tag>
                   </Space>
 
-                  <Text type="secondary" style={{ fontSize: 12.5 }}>
-                    {current.orgName ? `${current.orgName} · ` : ''}
-                    {current.uploaderName || '-'} ·{' '}
-                    {dayjs(current.updatedAt).format('YYYY-MM-DD HH:mm')}
-                  </Text>
+                  <Space size={8} align="center" wrap>
+                    {isVideo && (
+                      <Button
+                        size="small"
+                        type="primary"
+                        ghost
+                        icon={<ThunderboltOutlined />}
+                        onClick={() => setRemuxDrawerOpen(true)}
+                      >
+                        免算力重压 / 调口播音色
+                      </Button>
+                    )}
+                    <Text type="secondary" style={{ fontSize: 12.5 }}>
+                      {current.orgName ? `${current.orgName} · ` : ''}
+                      {current.uploaderName || '-'} ·{' '}
+                      {dayjs(current.updatedAt).format('YYYY-MM-DD HH:mm')}
+                    </Text>
+                  </Space>
                 </Flex>
 
                 {current.mediaCount === 0 && (
@@ -736,8 +758,10 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
 
                 {isVideo ? (
                   (() => {
-                    const vid = (current.mediaFiles || []).find((f) =>
-                      f.mimeType.startsWith('video/'),
+                    const vid = (current.mediaFiles || []).find(
+                      (f) =>
+                        f.mimeType?.startsWith('video/') ||
+                        f.storedName?.toLowerCase().endsWith('.mp4'),
                     );
                     if (!vid) {
                       return (
@@ -1307,6 +1331,18 @@ const JdAuditWorkbench: React.FC<JdAuditWorkbenchProps> = ({ bizType }) => {
           </Flex>
         )}
       </Modal>
+
+      {isVideo && (
+        <JdVideoPreviewRemuxDrawer
+          open={remuxDrawerOpen}
+          item={current}
+          personas={voicePoolRes?.personas || []}
+          onClose={() => setRemuxDrawerOpen(false)}
+          onUpdated={() => {
+            void refreshAll();
+          }}
+        />
+      )}
     </div>
   );
 };

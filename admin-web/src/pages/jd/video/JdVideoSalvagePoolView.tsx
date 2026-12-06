@@ -350,10 +350,14 @@ export const JdVideoSalvagePoolView: React.FC<JdVideoSalvagePoolViewProps> = ({
             loading={isLoading}
             dataSource={items}
             scroll={{ x: 980 }}
-            rowSelection={{
-              selectedRowKeys,
-              onChange: setSelectedRowKeys,
-            }}
+            rowSelection={
+              access.canDeleteData
+                ? {
+                    selectedRowKeys,
+                    onChange: setSelectedRowKeys,
+                  }
+                : undefined
+            }
             columns={[
               {
                 title: '待回捞视频商品',

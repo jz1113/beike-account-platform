@@ -315,6 +315,20 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
     );
   };
 
+  const handleExportZip = async () => {
+    const qs = new URLSearchParams();
+    if (queryParams.orgId) qs.set('orgId', String(queryParams.orgId));
+    qs.set('auditStatus', 'approved');
+    if (queryParams.online) qs.set('online', queryParams.online);
+    if (queryParams.channel) qs.set('channel', queryParams.channel);
+    if (queryParams.keyword) qs.set('keyword', queryParams.keyword);
+    const suffix = qs.toString() ? `?${qs.toString()}` : '';
+    await downloadWithAuth(
+      `/api/jd/${bizType}/export-selected.zip${suffix}`,
+      `京东${isVideo ? '短视频' : '图文'}过审成片打包_${dayjs().format('YYYYMMDD_HHmm')}.zip`,
+    );
+  };
+
   const statusPills: Array<{
     key: StatusTrackKey;
     label: string;
@@ -671,6 +685,12 @@ const JdWorkspace: React.FC<JdWorkspaceProps> = ({ bizType }) => {
                 批量工单派发
               </Button>
             )}
+            <Button
+              style={{ height: 36, borderRadius: 9 }}
+              onClick={() => void handleExportZip()}
+            >
+              打包过审 ZIP
+            </Button>
             <Button
               style={{ height: 36, borderRadius: 9 }}
               onClick={() => void handleExport()}

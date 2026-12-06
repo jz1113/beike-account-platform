@@ -625,6 +625,7 @@ ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS image_filter_json TEXT NOT NULL
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS multiview_json TEXT NOT NULL DEFAULT '{}';
 ALTER TABLE jd_sku_pool ADD COLUMN IF NOT EXISTS collect_attempts BIGINT NOT NULL DEFAULT 0;
 ALTER TABLE jd_sku_pool DROP CONSTRAINT IF EXISTS jd_sku_pool_org_id_assign_date_sku_id_key;
+ALTER TABLE jd_sku_pool DROP CONSTRAINT IF EXISTS jd_sku_pool_org_id_sku_id_key;
 UPDATE jd_sku_pool SET biz_type = 'graphic' WHERE TRIM(COALESCE(biz_type, '')) = '';
 UPDATE jd_sku_pool SET collect_attempts = 10 WHERE collect_status = 'failed' AND collect_attempts < 10;
 CREATE UNIQUE INDEX IF NOT EXISTS idx_jd_sku_pool_biz_org_date_sku ON jd_sku_pool(biz_type, org_id, assign_date, sku_id);
@@ -677,9 +678,11 @@ CREATE TABLE IF NOT EXISTS jd_audit_feedback (
 	scene_group_id TEXT NOT NULL DEFAULT '',
 	affected_pose_uids_json TEXT NOT NULL DEFAULT '[]',
 	asset_dispositions_json TEXT NOT NULL DEFAULT '[]',
+	deleted_media_json TEXT NOT NULL DEFAULT '[]',
 	auditor_name TEXT NOT NULL DEFAULT '',
 	created_at BIGINT NOT NULL DEFAULT 0
 );
+ALTER TABLE jd_audit_feedback ADD COLUMN IF NOT EXISTS deleted_media_json TEXT NOT NULL DEFAULT '[]';
 CREATE INDEX IF NOT EXISTS idx_jd_audit_fb_sku ON jd_audit_feedback(sku_pool_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_jd_audit_fb_content ON jd_audit_feedback(content_id);
 
@@ -1086,8 +1089,8 @@ func (s *Store) syncPostgresSerials() {
 		"quark_distribution_batches", "quark_customer_edits", "quark_authorizations",
 		"quark_auth_library", "quark_auth_events", "quark_high_value", "quark_hv_events",
 		"quark_batches", "center_skills", "center_materials", "tech_api_keys",
-		"jd_contents", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
-		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets", "cloud_gpu_logs",
+		"jd_contents", "jd_sku_pool", "jd_video_jobs", "jd_audit_feedback", "biz_operation_logs", "biz_databank_batches", "biz_databank_items",
+		"ai_provider_sites", "ai_model_catalog", "daily_report_sends", "biz_work_orders", "jd_visual_assets", "cloud_gpu_logs", "quota_approval_requests",
 	}
 	for _, tbl := range tables {
 		_, _ = s.db.Exec(`SELECT setval(pg_get_serial_sequence('` + tbl + `', 'id'), GREATEST((SELECT COALESCE(MAX(id), 1) FROM ` + tbl + `), 1), true)`)

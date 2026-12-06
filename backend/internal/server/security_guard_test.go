@@ -1,7 +1,9 @@
 package server
 
 import (
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -208,5 +210,46 @@ func TestAccountAndAssetUniquenessHardening(t *testing.T) {
 	r2 := doJSONRequest(t, h, http.MethodPost, "/api/quark/imports/single", tokSup, payload)
 	if r2.Code != http.StatusBadRequest {
 		t.Fatalf("重复提报相同主页应返回 400 拦截，实际=%d body=%s", r2.Code, r2.Body.String())
+	}
+}
+
+func TestValidateSafeExternalEndpointDNSFailureRejected(t *testing.T) {
+	origLookup := ssrfLookupIPFunc
+	defer func() {
+		ssrfLookupIPFunc = origLookup
+	}()
+
+	const host = "dns-fail-ssrf.example.com"
+	ssrfDNSCacheMu.Lock()
+	delete(ssrfDNSCache, host+"|false")
+	ssrfDNSCacheMu.Unlock()
+	defer func() {
+		ssrfDNSCacheMu.Lock()
+		delete(ssrfDNSCache, host+"|false")
+		ssrfDNSCacheMu.Unlock()
+	}()
+
+	// 1. DNS 查询报错时，生产模式必须拦截（Fail-Closed）且不得写入正缓存
+	ssrfLookupIPFunc = func(string) ([]net.IP, error) {
+		return nil, errors.New("dns lookup timeout")
+	}
+	if err := ValidateSafeExternalEndpoint("https://"+host+"/img.png", false); err == nil {
+		t.Fatalf("生产模式 DNS 解析失败时必须阻断请求")
+	}
+
+	// 2. 空解析结果同样必须拦截
+	ssrfLookupIPFunc = func(string) ([]net.IP, error) {
+		return nil, nil
+	}
+	if err := ValidateSafeExternalEndpoint("https://"+host+"/img.png", false); err == nil {
+		t.Fatalf("生产模式 DNS 返回空记录时必须阻断请求")
+	}
+
+	// 3. 解析恢复为合法公网 IP 后应能正常通过（证明前两次失败未写入错误缓存）
+	ssrfLookupIPFunc = func(string) ([]net.IP, error) {
+		return []net.IP{net.ParseIP("111.13.100.1")}, nil
+	}
+	if err := ValidateSafeExternalEndpoint("https://"+host+"/img.png", false); err != nil {
+		t.Fatalf("DNS 恢复合法公网 IP 后应放行，实际=%v", err)
 	}
 }

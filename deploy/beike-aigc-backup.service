@@ -1,11 +1,17 @@
 [Unit]
-Description=Beike AIGC Daily Hot Backup (Format-1, Keep Latest 1)
+Description=Beike AIGC Daily Hot Backup (Format-1, Keep Latest 7)
 After=beike-aigc.service
 
 [Service]
 Type=oneshot
-WorkingDirectory=/opt/beike-aigc/backend
+User=beike-aigc
+Group=beike-aigc
+WorkingDirectory=/opt/beike-aigc/current
 EnvironmentFile=/etc/beike-aigc/env.production
-ExecStart=/usr/bin/python3 /opt/beike-aigc/deploy/backup.py --out /var/backups/beike-aigc --keep-count 1
+ExecStart=/usr/bin/python3 /opt/beike-aigc/current/deploy/backup.py --out /var/backups/beike-aigc --keep-count 7
 Nice=10
 UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/backups/beike-aigc -/mnt/data/beike-aigc/data -/var/lib/beike-aigc

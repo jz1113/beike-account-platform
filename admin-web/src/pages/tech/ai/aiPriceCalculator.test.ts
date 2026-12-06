@@ -5,6 +5,7 @@ import {
   computeImageSpecUnits,
   convertRawCostToCnyYuan,
   estimateStepUsageCost,
+  isModelSelfHostedByDefault,
   type PricingModelItemDTO,
   type PricingSettingDTO,
   simulateSandboxPricing,
@@ -146,7 +147,7 @@ const SAMPLE_MODELS: PricingModelItemDTO[] = [
     channelMargins: [
       {
         channelId: 'ch_h3',
-        channelName: '[平台共享] MiniMax-H3 自建推理',
+        channelName: '[平台共享] 英伟达自建',
         protocolOverride: 'minimax_h3',
         marginPercent: 100,
         isLoss: false,
@@ -253,6 +254,37 @@ describe('aiPriceCalculator 核心计价测算引擎', () => {
     expect(res.batchCostYuan).toBe(0);
     // 2K × 4 张 = 6 单位，按定价表本应扣 6 积分
     expect(res.batchSavedPoints).toBe(6);
+
+    const qwenNoChannelModel: PricingModelItemDTO = {
+      ...SAMPLE_MODELS[3],
+      modelId: 'qwen-image-2.1-turbo',
+      name: 'Qwen Image 2.1 Turbo',
+      vendor: 'qwen',
+      channelMargins: [],
+    };
+    expect(isModelSelfHostedByDefault(qwenNoChannelModel)).toBe(true);
+    const qwenRes = estimateStepUsageCost(
+      {
+        id: 'step-qwen-turbo',
+        title: 'Qwen 极速自建生图',
+        modality: 'image',
+        modelId: 'qwen-image-2.1-turbo',
+        channelId: 'auto',
+        callsPerBatch: 1,
+        promptTokens: 0,
+        completionTokens: 0,
+        imageResolution: '2K',
+        imageCount: 2,
+        unitCount: 1,
+      },
+      qwenNoChannelModel,
+      BASE_SETTING,
+      'enterprise_actual',
+    );
+    expect(qwenRes.isSelfHostedFree).toBe(true);
+    expect(qwenRes.costSource).toBe('self_hosted_free');
+    expect(qwenRes.batchPoints).toBe(0);
+    expect(qwenRes.batchSavedPoints).toBe(3);
   });
 
   it('区分企业实扣优先与零售积分扣费两种模式', () => {

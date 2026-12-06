@@ -143,23 +143,49 @@ func (s *Server) ImportVisualAssetsFromDir(importRoot, sourceBatch string, repla
 	if strings.TrimSpace(sourceBatch) == "" {
 		sourceBatch = filepath.Base(filepath.Clean(importRoot))
 	}
-	var purgedCount int64
+	finalRoot := s.store.JdVisualAssetsDir()
+	var (
+		purgedCount int64
+		items       []model.JdVisualAssetItem
+		skipped     int
+		err         error
+	)
 	if replaceAll {
+		tmpStageDir, mErr := os.MkdirTemp("", "jd-visual-assets-stage-*")
+		if mErr != nil {
+			return nil, http.StatusInternalServerError, fmt.Errorf("创建视觉资产暂存目录失败：%w", mErr)
+		}
+		defer os.RemoveAll(tmpStageDir)
+		items, skipped, err = s.collectAndStageVisualAssetsWithRoots(effectiveRoot, sourceBatch, finalRoot, tmpStageDir, nil, nil)
+		if err != nil {
+			return nil, http.StatusBadRequest, fmt.Errorf("扫描或解析视觉资产包失败：%w", err)
+		}
+		if len(items) == 0 {
+			return nil, http.StatusBadRequest, errors.New("未在资产包内识别到有效的动作线稿、空镜组图或色卡人设数据")
+		}
 		purged, pErr := s.store.PurgeAllJdVisualAssets()
 		if pErr != nil {
 			return nil, http.StatusInternalServerError, fmt.Errorf("清理旧版视觉资产失败：%w", pErr)
 		}
 		purgedCount = purged
-	}
-	items, skipped, err := s.collectAndStageVisualAssets(effectiveRoot, sourceBatch)
-	if err != nil {
-		return nil, http.StatusBadRequest, fmt.Errorf("扫描或解析视觉资产包失败：%w", err)
-	}
-	if len(items) == 0 {
-		return nil, http.StatusBadRequest, errors.New("未在资产包内识别到有效的动作线稿、空镜组图或色卡人设数据")
+		if mvErr := moveOrCopyVisualAssetsStage(tmpStageDir, finalRoot); mvErr != nil {
+			return nil, http.StatusInternalServerError, fmt.Errorf("落盘新版视觉资产文件失败：%w", mvErr)
+		}
+	} else {
+		var tombUIDs, tombGroups map[string]bool
+		if s != nil && s.store != nil {
+			tombUIDs, tombGroups, _ = s.store.GetDeletedVisualAssetTombstones()
+		}
+		items, skipped, err = s.collectAndStageVisualAssetsWithRoots(effectiveRoot, sourceBatch, finalRoot, finalRoot, tombUIDs, tombGroups)
+		if err != nil {
+			return nil, http.StatusBadRequest, fmt.Errorf("扫描或解析视觉资产包失败：%w", err)
+		}
+		if len(items) == 0 && skipped == 0 {
+			return nil, http.StatusBadRequest, errors.New("未在资产包内识别到有效的动作线稿、空镜组图或色卡人设数据")
+		}
 	}
 
-	imported, updated, err := s.store.UpsertJdVisualAssetsBatch(items)
+	imported, updated, err := s.store.UpsertJdVisualAssetsBatchSkippingTombstones(items, !replaceAll)
 	if err != nil {
 		return nil, http.StatusInternalServerError, fmt.Errorf("视觉资产入库失败：%w", err)
 	}
@@ -300,6 +326,7 @@ func (s *Server) handleToggleJdVisualAssetEnabled(w http.ResponseWriter, r *http
 		writeErr(w, http.StatusNotFound, "视觉资产不存在")
 		return
 	}
+	s.store.PurgeAllJdOrchestrateCaches()
 	stats, _ := s.store.GetJdVisualAssetStats()
 	writeOK(w, map[string]any{
 		"item":  item,
@@ -323,24 +350,45 @@ func (s *Server) handleDeleteJdVisualAsset(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusNotFound, "视觉资产不存在")
 		return
 	}
-	if objKey := extractObjectKeyFromMetaJSON(deletedItem.MetaJSON); objKey != "" {
-		if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(objKey, deletedItem.FileURL); cErr == nil && cnt == 0 {
-			go s.deleteJdObjectBestEffort(context.Background(), objKey)
-		}
+	delRec := s.deleteVisualAssetPhysicalFiles(r.Context(), deletedItem, shouldRemoveFile)
+	s.store.PurgeAllJdOrchestrateCaches()
+	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	var affectedPoses []string
+	if deletedItem.AssetKind == model.JdVisualAssetKindPoseSingle && strings.TrimSpace(deletedItem.AssetUID) != "" {
+		affectedPoses = []string{strings.TrimSpace(deletedItem.AssetUID)}
 	}
-	if shouldRemoveFile && strings.TrimSpace(deletedItem.FilePath) != "" {
-		baseRoot := filepath.Clean(s.store.JdVisualAssetsDir())
-		target := filepath.Clean(deletedItem.FilePath)
-		if strings.HasPrefix(target, baseRoot+string(filepath.Separator)) {
-			_ = os.Remove(target)
-			cleanupEmptyEnvGroupDir(baseRoot, filepath.Dir(target))
-		}
-	}
+	_, _ = s.store.InsertJdAuditFeedback(model.JdAuditFeedback{
+		ActionType:       "asset_delete",
+		Reasons:          []string{"人工删除视觉资产"},
+		SceneGroupID:     strings.TrimSpace(deletedItem.SceneGroupID),
+		AffectedPoseUIDs: affectedPoses,
+		AssetDispositions: []model.JdAuditAssetDisposition{
+			{
+				AssetID:        deletedItem.ID,
+				AssetUID:       deletedItem.AssetUID,
+				AssetKind:      deletedItem.AssetKind,
+				Disposition:    "delete",
+				AssetTitle:     delRec.AssetTitle,
+				PosePool:       delRec.PosePool,
+				PurgeConfirmed: delRec.PurgeConfirmed,
+			},
+		},
+		DeletedMedia: []model.JdAuditDeletedMedia{delRec},
+		AuditorName:  actorName,
+	})
+	s.store.RecordBizLog(
+		"jd_graphic", orgID, orgName, uid, actorName,
+		"删除视觉资产",
+		delRec.AssetTitle,
+		fmt.Sprintf("UID=%s · 池位=%s · 文件=%s · 本地清理=%t · 云端清理=%t",
+			deletedItem.AssetUID, deletedItem.PosePool, delRec.FileName, delRec.LocalDeleted, delRec.CloudDeleted),
+	)
 	stats, _ := s.store.GetJdVisualAssetStats()
 	writeOK(w, map[string]any{
-		"deleted": true,
-		"id":      id,
-		"stats":   stats,
+		"deleted":        true,
+		"id":             id,
+		"purgeConfirmed": delRec.PurgeConfirmed,
+		"stats":          stats,
 	})
 }
 
@@ -381,6 +429,7 @@ func (s *Server) handleToggleJdVisualSceneGroupEnabled(w http.ResponseWriter, r 
 		writeErr(w, http.StatusNotFound, "空镜组不存在")
 		return
 	}
+	s.store.PurgeAllJdOrchestrateCaches()
 	stats, _ := s.store.GetJdVisualAssetStats()
 	writeOK(w, map[string]any{
 		"sceneGroupId": groupID,
@@ -397,59 +446,51 @@ func (s *Server) handleDeleteJdVisualSceneGroup(w http.ResponseWriter, r *http.R
 		writeErr(w, http.StatusBadRequest, "无效的空镜组 ID")
 		return
 	}
-	var preDeleteObjKeys []string
-	if envItems, _, lErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{Kind: model.JdVisualAssetKindEnvSheet}); lErr == nil {
-		seenKeys := make(map[string]struct{})
-		for _, it := range envItems {
-			if strings.TrimSpace(it.SceneGroupID) != groupID {
-				continue
-			}
-			if k := extractObjectKeyFromMetaJSON(it.MetaJSON); k != "" {
-				if _, ok := seenKeys[k]; !ok {
-					seenKeys[k] = struct{}{}
-					preDeleteObjKeys = append(preDeleteObjKeys, k)
-				}
-			}
-		}
-	}
-	orphanPaths, deleted, err := s.store.DeleteJdVisualSceneGroup(groupID)
-	if err != nil {
-		writeErr(w, http.StatusInternalServerError, "删除空镜组失败："+err.Error())
-		return
-	}
+	delMedia, deleted := s.deleteSceneGroupWithFiles(r.Context(), groupID)
 	if deleted == 0 {
 		writeErr(w, http.StatusNotFound, "空镜组不存在")
 		return
 	}
-	for _, k := range preDeleteObjKeys {
-		if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(k, ""); cErr == nil && cnt == 0 {
-			go s.deleteJdObjectBestEffort(context.Background(), k)
-		}
-	}
-	baseRoot := filepath.Clean(s.store.JdVisualAssetsDir())
-	for _, fp := range orphanPaths {
-		target := filepath.Clean(fp)
-		if strings.HasPrefix(target, baseRoot+string(filepath.Separator)) {
-			_ = os.Remove(target)
-			cleanupEmptyEnvGroupDir(baseRoot, filepath.Dir(target))
-		}
-	}
-	if safeGroup := sanitizeVisualGroupDirName(groupID); safeGroup != "" {
-		cleanupEmptyEnvGroupDir(baseRoot, filepath.Join(baseRoot, model.JdVisualAssetKindEnvSheet, safeGroup))
-	}
+	s.store.PurgeAllJdOrchestrateCaches()
 	stats, _ := s.store.GetJdVisualAssetStats()
-	_, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	allPurged := len(delMedia) > 0
+	cloudDeletedCnt := 0
+	for _, dm := range delMedia {
+		if dm.CloudDeleted {
+			cloudDeletedCnt++
+		}
+		if !dm.PurgeConfirmed {
+			allPurged = false
+		}
+	}
+	_, _ = s.store.InsertJdAuditFeedback(model.JdAuditFeedback{
+		ActionType:   "asset_delete",
+		Reasons:      []string{"人工删除实景空镜组"},
+		SceneGroupID: groupID,
+		AssetDispositions: []model.JdAuditAssetDisposition{
+			{
+				AssetKind:      model.JdVisualAssetKindEnvSheet,
+				SceneGroupID:   groupID,
+				Disposition:    "delete",
+				PurgeConfirmed: allPurged,
+			},
+		},
+		DeletedMedia: delMedia,
+		AuditorName:  actorName,
+	})
 	s.store.RecordBizLog(
-		"jd_graphic", orgID, orgName, 0, actorName,
+		"jd_graphic", orgID, orgName, uid, actorName,
 		"删除实景空镜组",
 		groupID,
-		fmt.Sprintf("删除视角=%d", deleted),
+		fmt.Sprintf("删除视角=%d · 云端清理=%d · 完全确认=%t", deleted, cloudDeletedCnt, allPurged),
 	)
 	writeOK(w, map[string]any{
-		"deleted":      true,
-		"sceneGroupId": groupID,
-		"deletedCount": deleted,
-		"stats":        stats,
+		"deleted":        true,
+		"sceneGroupId":   groupID,
+		"deletedCount":   deleted,
+		"purgeConfirmed": allPurged,
+		"stats":          stats,
 	})
 }
 
@@ -459,10 +500,14 @@ func (s *Server) handlePurgeAllJdVisualAssets(w http.ResponseWriter, r *http.Req
 	if allItems, _, lErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{}); lErr == nil {
 		seenKeys := make(map[string]struct{})
 		for _, it := range allItems {
-			if k := extractObjectKeyFromMetaJSON(it.MetaJSON); k != "" {
-				if _, ok := seenKeys[k]; !ok {
-					seenKeys[k] = struct{}{}
-					allObjKeys = append(allObjKeys, k)
+			for _, k := range []string{extractObjectKeyFromMetaJSON(it.MetaJSON), s.resolveManagedObjectKeyFromURL(it.FileURL)} {
+				ck := strings.TrimPrefix(strings.TrimSpace(k), "/")
+				if ck == "" {
+					continue
+				}
+				if _, ok := seenKeys[ck]; !ok {
+					seenKeys[ck] = struct{}{}
+					allObjKeys = append(allObjKeys, ck)
 				}
 			}
 		}
@@ -480,9 +525,9 @@ func (s *Server) handlePurgeAllJdVisualAssets(w http.ResponseWriter, r *http.Req
 		}(allObjKeys)
 	}
 	stats, _ := s.store.GetJdVisualAssetStats()
-	_, orgID, orgName, actorName, _ := s.actorOrgScope(r)
+	uid, orgID, orgName, actorName, _ := s.actorOrgScope(r)
 	s.store.RecordBizLog(
-		"jd_graphic", orgID, orgName, 0, actorName,
+		"jd_graphic", orgID, orgName, uid, actorName,
 		"清空实拍视觉资产库",
 		"all",
 		fmt.Sprintf("删除记录=%d", purged),
@@ -496,7 +541,7 @@ func (s *Server) handlePurgeAllJdVisualAssets(w http.ResponseWriter, r *http.Req
 // GET /api/jd/graphic/visual-assets/files/{kind}/{name...}
 func (s *Server) handleServeJdVisualAssetFile(w http.ResponseWriter, r *http.Request) {
 	claims := getClaims(r)
-	if claims == nil || (claims.Role != "admin" && !claims.HasProject("jd_graphic")) {
+	if claims == nil || (claims.Role != "admin" && !claims.HasProject("jd_graphic") && !claims.HasProject("jd_video")) {
 		writeErr(w, http.StatusForbidden, "无权访问京东图文视觉资产文件")
 		return
 	}
@@ -620,6 +665,11 @@ func safeExtractVisualAssetsZip(zipBytes []byte, destDir string) error {
 
 func hasVisualAssetPackMarkers(dir string) bool {
 	markers := []string{
+		"动作",
+		"场景",
+		"色卡",
+		"规则",
+		"资产清单.json",
 		"pose_singles",
 		"env_sheets",
 		"color_harmony",
@@ -634,9 +684,9 @@ func hasVisualAssetPackMarkers(dir string) bool {
 	return false
 }
 
-// resolveEffectiveVisualAssetPackRoot 自动识别 03_system_assets_pack/、system_assets_pack/ 子目录、单层包裹目录或根级资产目录。
+// resolveEffectiveVisualAssetPackRoot 自动识别中文直铺目录、系统视觉资产包/、03_system_assets_pack/、system_assets_pack/ 或单层包裹目录。
 func resolveEffectiveVisualAssetPackRoot(root string) string {
-	for _, candidate := range []string{"03_system_assets_pack", "system_assets_pack"} {
+	for _, candidate := range []string{"系统视觉资产包", "03_system_assets_pack", "system_assets_pack"} {
 		packDir := filepath.Join(root, candidate)
 		if st, err := os.Stat(packDir); err == nil && st.IsDir() && hasVisualAssetPackMarkers(packDir) {
 			return packDir
@@ -652,7 +702,7 @@ func resolveEffectiveVisualAssetPackRoot(root string) string {
 				continue
 			}
 			sub := filepath.Join(root, ent.Name())
-			for _, candidate := range []string{"03_system_assets_pack", "system_assets_pack"} {
+			for _, candidate := range []string{"系统视觉资产包", "03_system_assets_pack", "system_assets_pack"} {
 				subPack := filepath.Join(sub, candidate)
 				if st, sErr := os.Stat(subPack); sErr == nil && st.IsDir() && hasVisualAssetPackMarkers(subPack) {
 					return subPack
@@ -702,9 +752,9 @@ func resolveAssetSourceImage(root string, byBase map[string]string, candidates .
 				}
 			}
 		} else {
-			// 2. 尝试抽取 pose_singles/... 或 env_sheets/... 或 color_harmony/... 后缀相对路径
+			// 2. 尝试抽取 动作/...、场景/...、色卡/... 或 pose_singles/... 等后缀相对路径
 			slash := filepath.ToSlash(p)
-			for _, anchor := range []string{"/pose_singles/", "/env_sheets/", "/color_harmony/", "/cards/"} {
+			for _, anchor := range []string{"/动作/", "/场景/", "/色卡/", "/规则/", "/pose_singles/", "/env_sheets/", "/color_harmony/", "/cards/"} {
 				if idx := strings.Index(slash, anchor); idx >= 0 {
 					rel := slash[idx+1:]
 					joined := filepath.Clean(filepath.Join(cleanRoot, filepath.FromSlash(rel)))
@@ -739,7 +789,7 @@ func buildVisualAssetSidecarIDIndex(subDir string) map[string]string {
 		if strings.HasPrefix(name, "._") || !strings.HasSuffix(strings.ToLower(name), ".json") {
 			return nil
 		}
-		if name == "pose_index.json" || name == "env_index.json" {
+		if name == "pose_index.json" || name == "env_index.json" || name == "动作索引.json" || name == "场景索引.json" {
 			return nil
 		}
 		stemPath := strings.TrimSuffix(path, filepath.Ext(path))
@@ -964,9 +1014,68 @@ func deriveColorCardImportMeta(rawBucket, canonBucket string, rule map[string]an
 	return catL3, bodyZone, primaryHex, baseBucket, colorFamily, isUniversal
 }
 
+// resolveFirstExistingVisualPackFile 按候选相对路径顺序返回首个存在的常规文件路径（优先 v6.2.0 规则/ 目录，兼容 v6.1.0 与旧版）。
+func resolveFirstExistingVisualPackFile(packRoot string, relCandidates ...string) string {
+	for _, rel := range relCandidates {
+		p := filepath.Join(packRoot, rel)
+		if st, err := os.Stat(p); err == nil && !st.IsDir() {
+			return p
+		}
+	}
+	return filepath.Join(packRoot, relCandidates[len(relCandidates)-1])
+}
+
 func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]model.JdVisualAssetItem, int, error) {
-	byBase := buildVisualAssetFileIndex(packRoot)
+	return s.collectAndStageVisualAssetsWithTombstones(packRoot, sourceBatch, nil, nil)
+}
+
+func moveOrCopyVisualAssetsStage(srcRoot, dstRoot string) error {
+	cleanSrc := filepath.Clean(srcRoot)
+	cleanDst := filepath.Clean(dstRoot)
+	return filepath.WalkDir(cleanSrc, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if d.IsDir() {
+			return nil
+		}
+		rel, err := filepath.Rel(cleanSrc, p)
+		if err != nil || strings.HasPrefix(rel, "..") {
+			return err
+		}
+		target := filepath.Join(cleanDst, rel)
+		if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+			return err
+		}
+		if err := os.Rename(p, target); err == nil {
+			return nil
+		}
+		raw, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		return writeFileAtomicBytes(target, raw)
+	})
+}
+
+func (s *Server) collectAndStageVisualAssetsWithTombstones(packRoot, sourceBatch string, tombUIDs, tombGroups map[string]bool) ([]model.JdVisualAssetItem, int, error) {
 	managedRoot := s.store.JdVisualAssetsDir()
+	return s.collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, managedRoot, managedRoot, tombUIDs, tombGroups)
+}
+
+func (s *Server) collectAndStageVisualAssetsWithRoots(packRoot, sourceBatch, finalRoot, stageRoot string, tombUIDs, tombGroups map[string]bool) ([]model.JdVisualAssetItem, int, error) {
+	byBase := buildVisualAssetFileIndex(packRoot)
+	managedRoot := stageRoot
+	finalStagePath := func(diskPath string) string {
+		if diskPath == "" || stageRoot == finalRoot {
+			return diskPath
+		}
+		rel, rErr := filepath.Rel(stageRoot, diskPath)
+		if rErr != nil || strings.HasPrefix(rel, "..") {
+			return diskPath
+		}
+		return filepath.Join(finalRoot, rel)
+	}
 	items := make([]model.JdVisualAssetItem, 0)
 	skipped := 0
 
@@ -1012,6 +1121,8 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		HasBackPose        *bool  `json:"has_back_pose"`
 		ActionPromptCN     string `json:"action_prompt_cn"`
 		PosePool           string `json:"pose_pool"`
+		PoseCategory       string `json:"pose_category"`
+		StrictCatOnly      bool   `json:"strict_cat_only"`
 		AssetStatus        string `json:"asset_status"`
 		AdjustNote         string `json:"adjust_note"`
 		PassCount          int    `json:"pass_count"`
@@ -1019,18 +1130,29 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		RejectCount        int    `json:"reject_count"`
 		SingleDeleteCount  int    `json:"single_delete_count"`
 	}
-	poseSidecarMap := buildVisualAssetSidecarIDIndex(filepath.Join(packRoot, "pose_singles"))
+	poseDirPath := filepath.Join(packRoot, "动作")
+	if _, dErr := os.Stat(poseDirPath); dErr != nil {
+		if _, legErr := os.Stat(filepath.Join(packRoot, "pose_singles")); legErr == nil {
+			poseDirPath = filepath.Join(packRoot, "pose_singles")
+		}
+	}
+	poseIndexPath := resolveFirstExistingVisualPackFile(
+		packRoot,
+		filepath.Join("规则", "动作索引.json"),
+		filepath.Join("动作", "动作索引.json"),
+		filepath.Join("pose_singles", "pose_index.json"),
+	)
+	poseSidecarMap := buildVisualAssetSidecarIDIndex(poseDirPath)
 	var rawPoses []rawPoseMeta
-	poseIndexPath := filepath.Join(packRoot, "pose_singles", "pose_index.json")
 	if raw, err := os.ReadFile(poseIndexPath); err == nil {
 		_ = json.Unmarshal(raw, &rawPoses)
 	} else {
-		// 兜底扫描 pose_singles 子目录下的单条 metadata json
-		_ = filepath.WalkDir(filepath.Join(packRoot, "pose_singles"), func(path string, d fs.DirEntry, wErr error) error {
+		// 兜底扫描动作子目录下的单条 metadata json
+		_ = filepath.WalkDir(poseDirPath, func(path string, d fs.DirEntry, wErr error) error {
 			if wErr != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
 				return nil
 			}
-			if d.Name() == "pose_index.json" {
+			if d.Name() == "pose_index.json" || d.Name() == "动作索引.json" {
 				return nil
 			}
 			if b, rErr := os.ReadFile(path); rErr == nil {
@@ -1057,6 +1179,11 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		if !strings.HasPrefix(uid, "pose:") {
 			uid = "pose:" + uid
 		}
+		bareID := strings.TrimPrefix(uid, "pose:")
+		if len(tombUIDs) > 0 && (tombUIDs[uid] || (bareID != "" && tombUIDs[bareID])) {
+			skipped++
+			continue
+		}
 		catL3 := strings.TrimSpace(p.CatL3)
 		if catL3 == "" {
 			catL3 = strings.TrimSpace(p.Cate3)
@@ -1065,7 +1192,6 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		if slot == "" {
 			slot = "FULL_BODY"
 		}
-		bareID := strings.TrimPrefix(uid, "pose:")
 		baseGuess := ""
 		if p.PoseID != "" {
 			baseGuess = filepath.Join("pose_singles", slot, p.PoseID+".png")
@@ -1086,11 +1212,12 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			continue
 		}
 		safeName := sanitizeVisualAssetFileName(uid, srcImg)
-		dstPath, cErr := copyVisualAssetToManagedDir(filepath.Join(managedRoot, model.JdVisualAssetKindPoseSingle), safeName, srcImg)
+		diskPath, cErr := copyVisualAssetToManagedDir(filepath.Join(managedRoot, model.JdVisualAssetKindPoseSingle), safeName, srcImg)
 		if cErr != nil {
 			skipped++
 			continue
 		}
+		dstPath := finalStagePath(diskPath)
 		fileURL := buildVisualAssetFileURL(model.JdVisualAssetKindPoseSingle, safeName)
 		hasBack := inferBackPoseFromFields(p.HasBackPose, p.CameraAngle, p.HeadDirection, p.ActionPromptCN)
 		bodyZone := strings.TrimSpace(p.BodyZone)
@@ -1160,6 +1287,45 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 				posePool = "WEAR_FULL"
 			}
 		}
+		poseCategory := strings.ToLower(strings.TrimSpace(p.PoseCategory))
+		strictCatOnly := p.StrictCatOnly
+		relPoseNorm := strings.ReplaceAll(firstNonEmptySkillText(p.FilePath, p.ImagePath, p.WireframePath, srcImg), "\\", "/")
+		if strings.Contains(relPoseNorm, "动作/手部特写/") || strings.Contains(relPoseNorm, "/手部特写/") {
+			if poseCategory == "" {
+				poseCategory = "handheld_closeup"
+			}
+			strictCatOnly = true
+			if catL3 == "" {
+				for _, anchor := range []string{"动作/手部特写/", "/手部特写/"} {
+					if idx := strings.Index(relPoseNorm, anchor); idx >= 0 {
+						rest := relPoseNorm[idx+len(anchor):]
+						if slash := strings.Index(rest, "/"); slash > 0 {
+							catL3 = strings.TrimSpace(rest[:slash])
+							break
+						}
+					}
+				}
+			}
+		} else if strings.Contains(relPoseNorm, "动作/静物构图/") || strings.Contains(relPoseNorm, "/静物构图/") {
+			if poseCategory == "" {
+				poseCategory = "still_layout"
+			}
+			strictCatOnly = true
+			if catL3 == "" {
+				for _, anchor := range []string{"动作/静物构图/", "/静物构图/"} {
+					if idx := strings.Index(relPoseNorm, anchor); idx >= 0 {
+						rest := relPoseNorm[idx+len(anchor):]
+						if slash := strings.Index(rest, "/"); slash > 0 {
+							catL3 = strings.TrimSpace(rest[:slash])
+							break
+						}
+					}
+				}
+			}
+		}
+		if poseCategory == "handheld_closeup" || poseCategory == "still_layout" {
+			strictCatOnly = true
+		}
 		assetStatus := strings.ToLower(strings.TrimSpace(p.AssetStatus))
 		if assetStatus != "needs_adjust" {
 			assetStatus = "active"
@@ -1172,6 +1338,8 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			"title":               title,
 			"slot":                slot,
 			"pose_pool":           posePool,
+			"pose_category":       poseCategory,
+			"strict_cat_only":     strictCatOnly,
 			"asset_status":        assetStatus,
 			"body_zone":           bodyZone,
 			"shot_scale":          shotScale,
@@ -1256,38 +1424,39 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 
 	// 2. 解析 env_sheets
 	type rawEnvMeta struct {
-		ID                 string `json:"id"`
-		AssetUID           string `json:"asset_uid"`
-		Title              string `json:"title"`
-		Slot               string `json:"slot"`
-		GroupID            string `json:"group_id"`
-		SceneGroupID       string `json:"scene_group_id"`
-		ViewIndex          any    `json:"view_index"`
-		TotalViews         any    `json:"total_views"`
-		LightingTag        string `json:"lighting_tag"`
-		EnvVariant         string `json:"env_variant"`
-		IsIndoor           *bool  `json:"is_indoor"`
-		SpaceType          string `json:"space_type"`
-		Placement          string `json:"placement"`
-		HasSeating         *bool  `json:"has_seating"`
-		CameraPitch        string `json:"camera_pitch"`
-		SceneTags          any    `json:"scene_tags"`
-		BodyZone           string `json:"body_zone"`
-		SuitableZones      any    `json:"suitable_zones"`
-		SuitableCategories any    `json:"suitable_categories"`
-		SuitableTags       any    `json:"suitable_tags"`
-		SceneType          string `json:"scene_type"`
-		Path               string `json:"path"`
-		ImagePath          string `json:"image_path"`
-		FilePath           string `json:"file_path"`
-		PostID             string `json:"post_id"`
-		Cate3              string `json:"cate3"`
-		CatL3              string `json:"cat_l3"`
-		ProductMode        string `json:"product_mode"`
+		ID                 string   `json:"id"`
+		AssetUID           string   `json:"asset_uid"`
+		Title              string   `json:"title"`
+		Slot               string   `json:"slot"`
+		GroupID            string   `json:"group_id"`
+		SceneGroupID       string   `json:"scene_group_id"`
+		ViewIndex          any      `json:"view_index"`
+		TotalViews         any      `json:"total_views"`
+		LightingTag        string   `json:"lighting_tag"`
+		EnvVariant         string   `json:"env_variant"`
+		IsIndoor           *bool    `json:"is_indoor"`
+		SpaceType          string   `json:"space_type"`
+		Placement          string   `json:"placement"`
+		HasSeating         *bool    `json:"has_seating"`
+		CameraPitch        string   `json:"camera_pitch"`
+		SceneTags          any      `json:"scene_tags"`
+		BodyZone           string   `json:"body_zone"`
+		SuitableZones      any      `json:"suitable_zones"`
+		SuitableCategories any      `json:"suitable_categories"`
+		SuitableTags       any      `json:"suitable_tags"`
+		SceneType          string   `json:"scene_type"`
+		Path               string   `json:"path"`
+		ImagePath          string   `json:"image_path"`
+		FilePath           string   `json:"file_path"`
+		PostID             string   `json:"post_id"`
+		Cate3              string   `json:"cate3"`
+		CatL3              string   `json:"cat_l3"`
+		ProductMode        string   `json:"product_mode"`
 		Palettes           any      `json:"palettes"`
 		EnvPromptCN        string   `json:"env_prompt_cn"`
 		SceneUsage         string   `json:"scene_usage"`
 		SpaceEnv           string   `json:"space_env"`
+		CarrierType        string   `json:"carrier_type"`
 		SeasonTag          string   `json:"season_tag"`
 		AssetStatus        string   `json:"asset_status"`
 		AdjustNote         string   `json:"adjust_note"`
@@ -1298,17 +1467,28 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		DHash              string   `json:"dhash"`
 		GreenFoliageRatio  *float64 `json:"green_foliage_ratio"`
 	}
-	envSidecarMap := buildVisualAssetSidecarIDIndex(filepath.Join(packRoot, "env_sheets"))
+	envDirPath := filepath.Join(packRoot, "场景")
+	if _, dErr := os.Stat(envDirPath); dErr != nil {
+		if _, legErr := os.Stat(filepath.Join(packRoot, "env_sheets")); legErr == nil {
+			envDirPath = filepath.Join(packRoot, "env_sheets")
+		}
+	}
+	envIndexPath := resolveFirstExistingVisualPackFile(
+		packRoot,
+		filepath.Join("规则", "场景索引.json"),
+		filepath.Join("场景", "场景索引.json"),
+		filepath.Join("env_sheets", "env_index.json"),
+	)
+	envSidecarMap := buildVisualAssetSidecarIDIndex(envDirPath)
 	var rawEnvs []rawEnvMeta
-	envIndexPath := filepath.Join(packRoot, "env_sheets", "env_index.json")
 	if raw, err := os.ReadFile(envIndexPath); err == nil {
 		_ = json.Unmarshal(raw, &rawEnvs)
 	} else {
-		_ = filepath.WalkDir(filepath.Join(packRoot, "env_sheets"), func(path string, d fs.DirEntry, wErr error) error {
+		_ = filepath.WalkDir(envDirPath, func(path string, d fs.DirEntry, wErr error) error {
 			if wErr != nil || d.IsDir() || !strings.HasSuffix(strings.ToLower(d.Name()), ".json") {
 				return nil
 			}
-			if d.Name() == "env_index.json" {
+			if d.Name() == "env_index.json" || d.Name() == "场景索引.json" {
 				return nil
 			}
 			if b, rErr := os.ReadFile(path); rErr == nil {
@@ -1341,11 +1521,35 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		if !strings.HasPrefix(uid, "env:") {
 			uid = "env:" + uid
 		}
+		bareID := strings.TrimPrefix(uid, "env:")
+		sceneGroupID := strings.TrimSpace(e.SceneGroupID)
+		if sceneGroupID == "" {
+			sceneGroupID = strings.TrimSpace(e.GroupID)
+		}
+		viewIdx := parseEnvViewIndex(e.ViewIndex, uid)
+		if viewIdx <= 0 {
+			viewIdx = 1
+		}
+		if sceneGroupID == "" && strings.HasPrefix(strings.ToUpper(bareID), "ENV-") {
+			if idx := strings.LastIndex(strings.ToUpper(bareID), "_V"); idx > 0 {
+				sceneGroupID = bareID[:idx]
+			} else if strings.Count(bareID, "-") >= 2 {
+				if idx := strings.LastIndex(bareID, "-"); idx > 0 {
+					sceneGroupID = bareID[:idx]
+				}
+			} else {
+				sceneGroupID = bareID
+			}
+		}
+		if (len(tombUIDs) > 0 && (tombUIDs[uid] || (bareID != "" && tombUIDs[bareID]))) ||
+			(len(tombGroups) > 0 && sceneGroupID != "" && tombGroups[sceneGroupID]) {
+			skipped++
+			continue
+		}
 		catL3 := strings.TrimSpace(e.CatL3)
 		if catL3 == "" {
 			catL3 = strings.TrimSpace(e.Cate3)
 		}
-		bareID := strings.TrimPrefix(uid, "env:")
 		baseGuess := ""
 		if e.PostID != "" {
 			baseGuess = filepath.Join("env_sheets", "env_"+e.PostID+".png")
@@ -1366,38 +1570,19 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			continue
 		}
 		safeName := sanitizeVisualAssetFileName(uid, srcImg)
-		sceneGroupID := strings.TrimSpace(e.SceneGroupID)
-		if sceneGroupID == "" {
-			sceneGroupID = strings.TrimSpace(e.GroupID)
-		}
-		viewIdx := parseEnvViewIndex(e.ViewIndex, uid)
-		if viewIdx <= 0 {
-			viewIdx = 1
-		}
-		if sceneGroupID == "" && strings.HasPrefix(strings.ToUpper(bareID), "ENV-") {
-			if idx := strings.LastIndex(strings.ToUpper(bareID), "_V"); idx > 0 {
-				sceneGroupID = bareID[:idx]
-			} else if strings.Count(bareID, "-") >= 2 {
-				if idx := strings.LastIndex(bareID, "-"); idx > 0 {
-					sceneGroupID = bareID[:idx]
-				}
-			} else {
-				sceneGroupID = bareID
-			}
-		}
 		safeGroupDir := sanitizeVisualGroupDirName(sceneGroupID)
 		targetDir := filepath.Join(managedRoot, model.JdVisualAssetKindEnvSheet)
 		if safeGroupDir != "" {
 			targetDir = filepath.Join(targetDir, safeGroupDir)
 		}
 		var (
-			dstPath        string
-			envDHash       string
-			envGreenRatio  float64
-			hasEnvStats    bool
+			dstPath       string
+			envDHash      string
+			envGreenRatio float64
+			hasEnvStats   bool
 		)
 		if slimPath, _, dh, gr, sErr := stageCompressedPhotoToManagedDir(targetDir, safeName, srcImg, true); sErr == nil {
-			dstPath = slimPath
+			dstPath = finalStagePath(slimPath)
 			envDHash = dh
 			envGreenRatio = gr
 			hasEnvStats = true
@@ -1407,7 +1592,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 				skipped++
 				continue
 			}
-			dstPath = copiedPath
+			dstPath = finalStagePath(copiedPath)
 		}
 		stagedBase := filepath.Base(dstPath)
 		fileURL := buildVisualAssetGroupFileURL(model.JdVisualAssetKindEnvSheet, safeGroupDir, stagedBase)
@@ -1456,6 +1641,26 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		} else if seasonTag != "all_season" && seasonTag != "autumn_winter" && seasonTag != "spring_summer" {
 			seasonTag = "all_season"
 		}
+		carrierType := strings.ToLower(strings.TrimSpace(e.CarrierType))
+		relEnvNorm := strings.ReplaceAll(firstNonEmptySkillText(e.FilePath, e.Path, e.ImagePath, srcImg), "\\", "/")
+		if carrierType != "human_space" && carrierType != "tabletop" && carrierType != "handheld_bg" {
+			switch {
+			case strings.Contains(relEnvNorm, "/桌面台面/"):
+				carrierType = "tabletop"
+			case strings.Contains(relEnvNorm, "/手持近景/"):
+				carrierType = "handheld_bg"
+			case strings.Contains(relEnvNorm, "/人物空间/"):
+				carrierType = "human_space"
+			case sceneUsage == "still" || placement == "flatlay":
+				carrierType = "tabletop"
+			default:
+				carrierType = "human_space"
+			}
+		}
+		if carrierType == "tabletop" || carrierType == "handheld_bg" {
+			sceneUsage = "still"
+			prodMode = "object"
+		}
 		envAssetStatus := strings.ToLower(strings.TrimSpace(e.AssetStatus))
 		if envAssetStatus != "needs_adjust" {
 			envAssetStatus = "active"
@@ -1473,6 +1678,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			"env_variant":         envVariant,
 			"scene_usage":         sceneUsage,
 			"space_env":           spaceEnv,
+			"carrier_type":        carrierType,
 			"season_tag":          seasonTag,
 			"asset_status":        envAssetStatus,
 			"is_indoor":           e.IsIndoor,
@@ -1561,8 +1767,13 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		})
 	}
 
-	// 3. 解析 color_harmony/color_harmony_matrix.json（每桶独立 PNG 优先）
-	colorMatrixPath := filepath.Join(packRoot, "color_harmony", "color_harmony_matrix.json")
+	// 3. 解析 规则/色卡矩阵.json（兼容 色卡/色卡矩阵.json 与 color_harmony/color_harmony_matrix.json）
+	colorMatrixPath := resolveFirstExistingVisualPackFile(
+		packRoot,
+		filepath.Join("规则", "色卡矩阵.json"),
+		filepath.Join("色卡", "色卡矩阵.json"),
+		filepath.Join("color_harmony", "color_harmony_matrix.json"),
+	)
 	if raw, err := os.ReadFile(colorMatrixPath); err == nil {
 		var matrix map[string]map[string]any
 		if json.Unmarshal(raw, &matrix) == nil && len(matrix) > 0 {
@@ -1571,7 +1782,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 			boardSrc := resolveAssetSourceImage(packRoot, byBase, filepath.Join("color_harmony", "color_harmony_board.png"))
 			if boardSrc != "" {
 				if staged, cErr := copyVisualAssetToManagedDir(filepath.Join(managedRoot, model.JdVisualAssetKindColorHarmony), "color_harmony_board.png", boardSrc); cErr == nil {
-					boardDstPath = staged
+					boardDstPath = finalStagePath(staged)
 					boardFileURL = buildVisualAssetFileURL(model.JdVisualAssetKindColorHarmony, "color_harmony_board.png")
 				}
 			}
@@ -1598,12 +1809,17 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 				uid := "color:" + rawBucket
 				catL3, bodyZone, primaryHex, baseBucket, colorFamily, isUniversal := deriveColorCardImportMeta(rawBucket, canonBucket, ruleCopy)
 				safeCatDir := sanitizeVisualGroupDirName(catL3)
+				if isUniversal && (catL3 == "" || catL3 == "通用基础") {
+					safeCatDir = ""
+				}
 				srcColor := resolveAssetSourceImage(
 					packRoot,
 					byBase,
 					jsonStringField(ruleCopy, "image_path"),
 					jsonStringField(ruleCopy, "file_path"),
 					jsonStringField(ruleCopy, "path"),
+					filepath.Join("色卡", rawBucket+".png"),
+					filepath.Join("色卡", ruleID+".png"),
 					filepath.Join("color_harmony", rawBucket+".png"),
 					filepath.Join("color_harmony", ruleID+".png"),
 					filepath.Join("color_harmony", "COLOR-"+upperSlug+".png"),
@@ -1618,7 +1834,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 						targetColorDir = filepath.Join(targetColorDir, safeCatDir)
 					}
 					if staged, cErr := copyVisualAssetToManagedDir(targetColorDir, safeName, srcColor); cErr == nil {
-						dstPath = staged
+						dstPath = finalStagePath(staged)
 						fileURL = buildVisualAssetGroupFileURL(model.JdVisualAssetKindColorHarmony, safeCatDir, safeName)
 					}
 				}
@@ -1675,8 +1891,11 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		}
 	}
 
-	// 4. 解析 cards/persona_cards.json
-	personaPath := filepath.Join(packRoot, "cards", "persona_cards.json")
+	// 4. 解析 规则/素人骨相卡.json 或 cards/persona_cards.json
+	personaPath := filepath.Join(packRoot, "规则", "素人骨相卡.json")
+	if _, err := os.Stat(personaPath); err != nil {
+		personaPath = filepath.Join(packRoot, "cards", "persona_cards.json")
+	}
 	if raw, err := os.ReadFile(personaPath); err == nil {
 		var cards []map[string]any
 		if json.Unmarshal(raw, &cards) == nil {
@@ -1722,10 +1941,10 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 						safeName := sanitizeVisualAssetFileName(uid, srcPersona)
 						personaDir := filepath.Join(managedRoot, model.JdVisualAssetKindPersonaCard)
 						if slimPath, _, _, _, sErr := stageCompressedPhotoToManagedDir(personaDir, safeName, srcPersona, false); sErr == nil {
-							dstPath = slimPath
+							dstPath = finalStagePath(slimPath)
 							fileURL = buildVisualAssetFileURL(model.JdVisualAssetKindPersonaCard, filepath.Base(slimPath))
 						} else if staged, cErr := copyVisualAssetToManagedDir(personaDir, safeName, srcPersona); cErr == nil {
-							dstPath = staged
+							dstPath = finalStagePath(staged)
 							fileURL = buildVisualAssetFileURL(model.JdVisualAssetKindPersonaCard, safeName)
 						}
 					}
@@ -1790,8 +2009,9 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		}
 	}
 
-	// 5. 解析 cards/camera_rules.json（优先，纯文本规则）或回退 cards/camera_lighting_cards.json
+	// 5. 解析 规则/机位规则.json 或 cards/camera_rules.json / camera_lighting_cards.json
 	cameraCandidates := []string{
+		filepath.Join(packRoot, "规则", "机位规则.json"),
 		filepath.Join(packRoot, "cards", "camera_rules.json"),
 		filepath.Join(packRoot, "cards", "camera_lighting_cards.json"),
 	}
@@ -1804,7 +2024,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		if json.Unmarshal(raw, &cards) != nil || len(cards) == 0 {
 			continue
 		}
-		isPureCameraRules := strings.HasSuffix(camFile, "camera_rules.json")
+		isPureCameraRules := strings.HasSuffix(camFile, "camera_rules.json") || strings.HasSuffix(camFile, "机位规则.json")
 		for idx, c := range cards {
 			cid := jsonStringField(c, "id")
 			if cid == "" {
@@ -1835,7 +2055,7 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 				if srcCam != "" {
 					safeName := sanitizeVisualAssetFileName(uid, srcCam)
 					if staged, cErr := copyVisualAssetToManagedDir(filepath.Join(managedRoot, model.JdVisualAssetKindCameraCard), safeName, srcCam); cErr == nil {
-						dstPath = staged
+						dstPath = finalStagePath(staged)
 						fileURL = buildVisualAssetFileURL(model.JdVisualAssetKindCameraCard, safeName)
 					}
 				}
@@ -1889,8 +2109,11 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 		break
 	}
 
-	// 6. 解析 cards/lighting_rules.json（纯文本光影规则，不要求配图）
-	lightingPath := filepath.Join(packRoot, "cards", "lighting_rules.json")
+	// 6. 解析 规则/光影规则.json 或 cards/lighting_rules.json（纯文本光影规则，不要求配图）
+	lightingPath := filepath.Join(packRoot, "规则", "光影规则.json")
+	if _, err := os.Stat(lightingPath); err != nil {
+		lightingPath = filepath.Join(packRoot, "cards", "lighting_rules.json")
+	}
 	if raw, err := os.ReadFile(lightingPath); err == nil {
 		var rules []map[string]any
 		if json.Unmarshal(raw, &rules) == nil {
@@ -1981,11 +2204,17 @@ func (s *Server) collectAndStageVisualAssets(packRoot, sourceBatch string) ([]mo
 						}
 						return
 					}
-					raw, rErr := os.ReadFile(it.FilePath)
+					readPath := it.FilePath
+					if stageRoot != finalRoot {
+						if relDisk, relErr := filepath.Rel(finalRoot, filepath.Clean(it.FilePath)); relErr == nil && !strings.HasPrefix(relDisk, "..") {
+							readPath = filepath.Join(stageRoot, relDisk)
+						}
+					}
+					raw, rErr := os.ReadFile(readPath)
 					if rErr != nil || len(raw) == 0 {
 						return
 					}
-					kindRoot := filepath.Clean(filepath.Join(managedRoot, it.AssetKind))
+					kindRoot := filepath.Clean(filepath.Join(finalRoot, it.AssetKind))
 					rel, relErr := filepath.Rel(kindRoot, filepath.Clean(it.FilePath))
 					if relErr != nil || strings.HasPrefix(rel, "..") {
 						rel = filepath.Base(it.FilePath)

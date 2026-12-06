@@ -78,3 +78,42 @@ class SnapshotTest(unittest.TestCase):
         self.assertTrue(old.is_dir())
         self.assertTrue(partial.is_dir())
         self.assertTrue(legacy.is_file())
+
+    def test_azhuo_data_dir_overrides_yuntu_db_path(self):
+        custom_creator = self.root / "custom-creator-data"
+        custom_creator.mkdir(parents=True)
+        with sqlite3.connect(custom_creator / "yuntu.db") as conn:
+            conn.executescript("CREATE TABLE custom_marker(id); INSERT INTO custom_marker VALUES(42);")
+        # 即使移除默认 base_dir/yuntu，通过 AZHUO_DATA_DIR 仍应准确备份自定义创作库
+        (self.data / "yuntu" / "yuntu.db").unlink()
+        env = {
+            "BEIKE_DATA_DIR": str(self.data),
+            "AZHUO_DATA_DIR": str(custom_creator),
+            "PATH": os.defpath,
+        }
+        res = subprocess.run(
+            [sys.executable, DEPLOY / "backup.py", "--out", self.output, "--keep-count", "1"],
+            env=env,
+            capture_output=True,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", errors="replace"))
+        snapshot, = self.snapshots()
+        yuntu_dump = snapshot / "yuntu.db.dump"
+        self.assertTrue(yuntu_dump.is_file())
+        with sqlite3.connect(yuntu_dump) as conn:
+            row = conn.execute("SELECT id FROM custom_marker").fetchone()
+        self.assertEqual(row, (42,))
+        verify = [sys.executable, DEPLOY / "verify_snapshot.py", snapshot]
+        self.assertEqual(subprocess.run(verify, capture_output=True).returncode, 0)
+
+    def test_jd_core_tables_drop_triggers_circuit_breaker(self):
+        with sqlite3.connect(self.data / "novel.db") as conn:
+            conn.execute("CREATE TABLE jd_sku_pool(id)")
+            conn.executemany("INSERT INTO jd_sku_pool VALUES(?)", [(n,) for n in range(20)])
+        self.assertEqual(self.backup().returncode, 0)
+        healthy = self.snapshots()
+        with sqlite3.connect(self.data / "novel.db") as conn:
+            conn.execute("DELETE FROM jd_sku_pool")
+        res = self.backup()
+        self.assertNotEqual(res.returncode, 0)
+        self.assertEqual(self.snapshots(), healthy)

@@ -654,12 +654,21 @@ func (s *Store) GetAdminSystemStatus(uptimeSec int64) (model.AdminSystemStatus, 
 		dbService.Endpoint = "MVCC"
 	}
 
+	apiEndpoint := ":8080"
+	if rawAddr := strings.TrimSpace(os.Getenv("SERVER_ADDR")); rawAddr != "" {
+		if idx := strings.LastIndex(rawAddr, ":"); idx >= 0 && idx < len(rawAddr)-1 {
+			apiEndpoint = ":" + rawAddr[idx+1:]
+		} else {
+			apiEndpoint = rawAddr
+		}
+	}
+
 	out.Services = []model.SystemServiceItem{
 		{
 			Key:      "go-api",
 			Name:     "Go API 核心主服务",
 			Version:  strings.TrimPrefix(out.GoVersion, "go"),
-			Endpoint: ":8080",
+			Endpoint: apiEndpoint,
 			Status:   "running",
 			Detail:   fmt.Sprintf("PID %d · 协程 %d · 堆 %.1f MB", out.PID, goroutines, goAllocMB),
 		},
@@ -771,7 +780,7 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 		case "import":
 			bizWhere = append(bizWhere, "l.action_type IN ('create', 'update', 'import', 'upload')")
 		case "audit":
-			bizWhere = append(bizWhere, "l.action_type IN ('audit', 'approve', 'reject')")
+			bizWhere = append(bizWhere, "l.action_type IN ('audit', 'approve', 'reject', '质检审核', '批量质检', '审核删图', '调整成品图', '审核删资产', '删除视觉资产', '删除实景空镜组', '人工调整SKU图片', 'SKU图片智能筛选', '删除内容', '批量删除内容')")
 		case "publish":
 			bizWhere = append(bizWhere, "l.action_type IN ('publish', 'online', 'offline', 'export')")
 		case "rule":
@@ -910,6 +919,9 @@ func (s *Store) ListAdminOperationLogs(dept, bizLine, category, keyword string, 
 				case "audit", "approve", "reject":
 					cat = "audit"
 					actLabel = "内容审核"
+				case "质检审核", "批量质检", "审核删图", "调整成品图", "审核删资产", "删除视觉资产", "删除实景空镜组", "人工调整SKU图片", "SKU图片智能筛选", "删除内容", "批量删除内容":
+					cat = "audit"
+					actLabel = act
 				case "publish", "online", "offline", "export":
 					cat = "publish"
 					actLabel = "上架发布"

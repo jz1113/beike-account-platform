@@ -8,7 +8,7 @@ import (
 	"meituan-novel-backend/internal/store"
 )
 
-// BuiltinCoreModels 返回平台严格收敛后的 37 款全模态主力模型目录
+// BuiltinCoreModels 返回平台严格收敛后的 43 款全模态主力模型目录
 func BuiltinCoreModels() []model.AiModelCatalogItem {
 	chatSpec := map[string]any{"supportsVision": true, "supportsTools": true, "peMode": "system_pe"}
 	gptImgRes := []string{"1K", "2K", "4K"}
@@ -34,7 +34,7 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 		{ModelID: "glm-5.3-flash", DisplayName: "GLM-5.3-Flash", Modality: "multimodal", Vendor: "zhipu", ScopeType: "global", PEEnabled: true, Aliases: []string{"GLM-5.3-Flash"}, Spec: chatSpec, Enabled: true, SortOrder: 140},
 		{ModelID: "glm-5.3", DisplayName: "GLM-5.3", Modality: "multimodal", Vendor: "zhipu", ScopeType: "global", PEEnabled: true, Spec: chatSpec, Enabled: true, SortOrder: 150},
 
-		// ── 2. 图像生成模型（10 款）
+		// ── 2. 图像生成模型（14 款）
 		{
 			ModelID: "gpt-image-2.6-flare", DisplayName: "GPT-Image-2.6 Flare", Modality: "image", Vendor: "openai", ScopeType: "global", PEEnabled: true,
 			Spec:    map[string]any{"resolutions": gptImgRes, "defaultResolution": "4K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "high", "xhigh", "max"}, "defaultQuality": "high", "maxPixels": 8294400, "multipleOf": 16, "peMode": "system_pe"},
@@ -83,7 +83,7 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 		},
 		{
 			ModelID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", Modality: "image", Vendor: "minimax", ScopeType: "global", PEEnabled: true,
-			Aliases: []string{"MiniMax-h3-image", "MiniMax-H3-Image"},
+			Aliases: []string{"MiniMax-h3-image", "MiniMax-H3-Image", "MiniMaxAI/MiniMax-H3-Image"},
 			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "prompt_optimizer"},
 			Enabled: true, SortOrder: 190,
 		},
@@ -104,6 +104,12 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 			Aliases: []string{"alibaba/qwen-image-3/text-to-image", "alibaba/qwen-image-3/edit"},
 			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "2K", "aspectRatios": imgRatios, "peMode": "prompt_extend"},
 			Enabled: true, SortOrder: 205,
+		},
+		{
+			ModelID: "qwen-image-2.1-turbo", DisplayName: "Qwen-Image-2.1-Turbo", Modality: "image", Vendor: "alibaba", ScopeType: "global", RegionNote: "英伟达自建 · 8步极速", PEEnabled: true,
+			Aliases: []string{"Qwen/Qwen-Image-2.1-Turbo", "Qwen-Image-2.1-Turbo", "qwen-image-2-1-turbo"},
+			Spec:    map[string]any{"resolutions": []string{"1K", "2K"}, "defaultResolution": "1K", "aspectRatios": imgRatios, "qualities": []string{"low", "medium", "standard", "high", "hd", "max"}, "defaultQuality": "standard", "supportsRgba": true, "peMode": "prompt_extend"},
+			Enabled: true, SortOrder: 206,
 		},
 
 		// ── 3. 视频生成模型（12 款）
@@ -195,7 +201,7 @@ func BuiltinCoreModels() []model.AiModelCatalogItem {
 	}
 }
 
-// EnsureBuiltinCatalog 幂等对齐 37 款内置主力模型目录，删除不在白名单内的旧版 global 模型并保留现有启用与 PE 状态
+// EnsureBuiltinCatalog 幂等对齐内置主力模型目录，删除不在白名单内的旧版 global 模型并保留现有启用与 PE 状态
 func EnsureBuiltinCatalog(st *store.Store) error {
 	existing, err := st.ListAiModels()
 	if err != nil {

@@ -21,7 +21,7 @@ import {
   Tag,
   Typography,
 } from 'antd';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { jdApi } from '@/services/manage/jd';
 import { buildAuthedDownloadUrl } from '@/services/manage/transport';
 import type {
@@ -60,17 +60,35 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
   const [remuxing, setRemuxing] = useState(false);
   const [cacheBust, setCacheBust] = useState<number>(0);
 
+  const mountedRef = useRef(true);
+  const activeItemIdRef = useRef<number>(item?.id ?? 0);
+  activeItemIdRef.current = item?.id ?? 0;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
   const { data: recipeData, isLoading: recipeLoading } = useQuery({
     queryKey: ['jd-video-recipe', item?.id ?? 0],
     queryFn: () => jdApi.getJdVideoContentRecipe(item?.id ?? 0),
     enabled: open && Boolean(item?.id),
   });
 
+  const itemId = item?.id ?? 0;
+  const itemTitle = item?.title || '';
+  const itemBodyText = item?.bodyText || '';
+
   useEffect(() => {
-    if (!item) return;
-    setTitleDraft(item.title || '');
-    setVoiceoverDraft(item.bodyText || '');
-  }, [item]);
+    setCacheBust(0);
+    setAudioMode('voiceover');
+    setVoicePoolId('');
+    setBadgesDraft('');
+    setTitleDraft(itemTitle);
+    setVoiceoverDraft(itemBodyText);
+  }, [itemId]);
 
   useEffect(() => {
     const rec = recipeData?.recipe;
@@ -94,15 +112,10 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
 
   const videoFile = useMemo(
     () =>
-      (item?.mediaFiles || []).find((f) => f.mimeType.startsWith('video/')),
-    [item],
-  );
-  const vttFile = useMemo(
-    () =>
       (item?.mediaFiles || []).find(
         (f) =>
-          f.storedName.endsWith('.vtt') ||
-          f.mimeType.toLowerCase().includes('vtt'),
+          f.mimeType?.startsWith('video/') ||
+          f.storedName?.toLowerCase().endsWith('.mp4'),
       ),
     [item],
   );
@@ -111,17 +124,9 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
     if (!videoFile?.url) return '';
     const base = buildAuthedDownloadUrl(videoFile.url);
     return cacheBust > 0
-      ? `${base}${base.includes('?') ? '&' : '?'}v=${cacheBust}`
+      ? `${base}${base.includes('?') ? '&' : '?'}cb=${cacheBust}`
       : base;
   }, [videoFile?.url, cacheBust]);
-
-  const vttSrc = useMemo(() => {
-    if (!vttFile?.url) return '';
-    const base = buildAuthedDownloadUrl(vttFile.url);
-    return cacheBust > 0
-      ? `${base}${base.includes('?') ? '&' : '?'}v=${cacheBust}`
-      : base;
-  }, [vttFile?.url, cacheBust]);
 
   const hanCount = useMemo(() => {
     const clean = voiceoverDraft.replace(/\s+/g, '');
@@ -130,13 +135,14 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
 
   const handleQuickRemux = async () => {
     if (!item) return;
+    const targetItemId = item.id;
     const badges = badgesDraft
       .split(/[,，|｜\n]/)
       .map((s) => s.trim())
       .filter(Boolean);
     setRemuxing(true);
     try {
-      const res = await jdApi.remuxJdVideoItem(item.id, {
+      const res = await jdApi.remuxJdVideoItem(targetItemId, {
         audioMode,
         voicePoolId: voicePoolId || undefined,
         title: titleDraft.trim(),
@@ -144,18 +150,28 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
           audioMode === 'voiceover' ? voiceoverDraft.trim() : undefined,
         overlayBadges: badges.length > 0 ? badges : undefined,
       });
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) {
+        return;
+      }
       message.success('免算力重压完成，成片已更新');
       setCacheBust(Date.now());
       queryClient.invalidateQueries({ queryKey: ['jd-video-skus'] });
       queryClient.invalidateQueries({ queryKey: ['jd-items', 'video'] });
-      queryClient.invalidateQueries({ queryKey: ['jd-video-recipe', item.id] });
+      queryClient.invalidateQueries({
+        queryKey: ['jd-video-recipe', targetItemId],
+      });
       if (res?.item && onUpdated) {
         onUpdated(res.item);
       }
-    } catch (err: any) {
-      message.error(err?.message || '重压失败');
+    } catch (err: unknown) {
+      if (!mountedRef.current || activeItemIdRef.current !== targetItemId) {
+        return;
+      }
+      message.error(err instanceof Error ? err.message : '重压失败');
     } finally {
-      setRemuxing(false);
+      if (mountedRef.current) {
+        setRemuxing(false);
+      }
     }
   };
 
@@ -203,6 +219,7 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
               }}
             >
               {videoSrc ? (
+                // biome-ignore lint/a11y/useMediaCaption: 视频字幕已由后端 FFmpeg 硬烧录进成片画面，不重复挂载远程 VTT 轨道以免 TOS 跨域报错
                 <video
                   key={videoSrc}
                   controls
@@ -214,15 +231,7 @@ const JdVideoPreviewRemuxDrawer: React.FC<JdVideoPreviewRemuxDrawerProps> = ({
                     objectFit: 'cover',
                     display: 'block',
                   }}
-                >
-                  <track
-                    kind="captions"
-                    src={vttSrc || undefined}
-                    srcLang="zh"
-                    label="中文口播"
-                    default={Boolean(vttSrc)}
-                  />
-                </video>
+                />
               ) : (
                 <Flex
                   align="center"

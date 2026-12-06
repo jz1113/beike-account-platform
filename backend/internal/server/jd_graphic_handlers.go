@@ -620,6 +620,10 @@ func (s *Server) deleteJdSkuByBiz(w http.ResponseWriter, r *http.Request, bizTyp
 		return
 	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier {
+		writeErr(w, http.StatusForbidden, "外部供应商无权删除公共 SKU 池记录")
+		return
+	}
 	existing, _ := s.store.GetJdSkuPoolItem(id)
 	if existing == nil || store.NormalizeJdSkuBizType(existing.BizType) != bizType {
 		writeErr(w, http.StatusNotFound, "SKU 记录不存在")
@@ -633,7 +637,57 @@ func (s *Server) deleteJdSkuByBiz(w http.ResponseWriter, r *http.Request, bizTyp
 		writeErr(w, http.StatusInternalServerError, "删除 SKU 失败")
 		return
 	}
-	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "删除SKU池记录", existing.SkuName, "SKU="+existing.SkuID)
+	cloudSeen := make(map[string]bool)
+	var candidateURLs []string
+	candidateURLs = append(candidateURLs, existing.SkuImages...)
+	candidateURLs = append(candidateURLs, existing.MainImages...)
+	if strings.TrimSpace(existing.CoverURL) != "" {
+		candidateURLs = append(candidateURLs, existing.CoverURL)
+	}
+	if existing.Multiview != nil && strings.TrimSpace(existing.Multiview.URL) != "" {
+		candidateURLs = append(candidateURLs, existing.Multiview.URL)
+	}
+	var deletedMedia []model.JdAuditDeletedMedia
+	cloudDeletedCnt := 0
+	for _, rawU := range candidateURLs {
+		u := strings.TrimSpace(rawU)
+		if u == "" {
+			continue
+		}
+		k := s.resolveManagedObjectKeyFromURL(u)
+		if k == "" || cloudSeen[k] {
+			continue
+		}
+		cloudSeen[k] = true
+		if cnt, cErr := s.store.CountJdSkuPoolURLRefs(id, u); cErr == nil && cnt == 0 {
+			attempted, okDel := s.deleteJdObjectTracked(r.Context(), k)
+			if okDel {
+				cloudDeletedCnt++
+			}
+			deletedMedia = append(deletedMedia, model.JdAuditDeletedMedia{
+				Scope:          "sku_image",
+				FileName:       filepath.Base(strings.SplitN(u, "?", 2)[0]),
+				OriginalURL:    u,
+				ObjectKey:      k,
+				LocalDeleted:   true,
+				CloudDeleted:   okDel,
+				PurgeConfirmed: !attempted || okDel,
+			})
+		}
+	}
+	if bizType == "graphic" && len(deletedMedia) > 0 {
+		_, _ = s.store.InsertJdAuditFeedback(model.JdAuditFeedback{
+			SkuPoolID:    existing.ID,
+			SkuID:        existing.SkuID,
+			ActionType:   "sku_image_delete",
+			Reasons:      []string{"彻底放弃并删除SKU"},
+			CustomNote:   existing.SkuName,
+			DeletedMedia: deletedMedia,
+			AuditorName:  actorName,
+		})
+	}
+	s.store.RecordBizLog(projectKey, orgID, orgName, uid, actorName, "删除SKU池记录", existing.SkuName,
+		fmt.Sprintf("SKU=%s · 云端清理=%d", existing.SkuID, cloudDeletedCnt))
 	writeOK(w, nil)
 }
 
@@ -1276,6 +1330,10 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 	if target == "" {
 		target = skuItem.ProductURL
 	}
+	logProjectKey := "jd_graphic"
+	if store.NormalizeJdSkuBizType(skuItem.BizType) == "video" {
+		logProjectKey = "jd_video"
+	}
 	collected, status, err := collector.CollectEcommerceProduct(ctx, r, target, key, secret, forceRefresh)
 	if err != nil {
 		if markFailedOnError && !errors.Is(err, context.Canceled) && ctx.Err() == nil && !isWanbangHardAuthError(status, err.Error()) && !isWanbangQuotaStopError(err.Error()) {
@@ -1283,7 +1341,7 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 			if recErr == nil {
 				if abandoned {
 					s.store.RecordBizLog(
-						"jd_graphic",
+						logProjectKey,
 						skuItem.OrgID,
 						skuItem.OrgName,
 						0,
@@ -1313,7 +1371,7 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 			if recErr == nil {
 				if abandoned {
 					s.store.RecordBizLog(
-						"jd_graphic",
+						logProjectKey,
 						skuItem.OrgID,
 						skuItem.OrgName,
 						0,
@@ -1336,12 +1394,16 @@ func (s *Server) collectOneJdSkuWithPolicy(ctx context.Context, r *http.Request,
 	updated, _ := s.store.GetJdSkuPoolItem(skuItem.ID)
 	if !skipVerify && updated != nil && len(collectMergedSkuCandidates(updated)) >= 1 {
 		updated.SiblingExcludeURLs = collected.SiblingExcludeURLs
-		aiCfg := s.resolveJdGraphicAiConfig()
+		projectKey := "jd_graphic"
+		if store.NormalizeJdSkuBizType(updated.BizType) == "video" {
+			projectKey = "jd_video"
+		}
+		aiCfg := s.resolveJdProjectAiConfig(projectKey)
 		filteredOK := false
 		if !aiCfg.HasRecord || aiCfg.AiEnabled {
 			select {
 			case jdAutoFilterSem <- struct{}{}:
-				_, _, _, _, _, fErr := s.FilterOneJdSkuWithAI(ctx, updated, aiCfg.ImageFilterModel, "系统自动筛图", extractClientIP(r))
+				_, _, _, _, _, fErr := s.FilterOneJdSkuWithAIForProject(ctx, projectKey, updated, aiCfg.ImageFilterModel, "系统自动筛图", extractClientIP(r))
 				<-jdAutoFilterSem
 				if fErr == nil {
 					filteredOK = true
@@ -1529,6 +1591,18 @@ func newJdHTTPTransport() *http.Transport {
 var jdImageHTTPClient = &http.Client{
 	Timeout:   30 * time.Second,
 	Transport: newJdHTTPTransport(),
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 5 {
+			return errors.New("图片请求重定向次数过多")
+		}
+		if req == nil || req.URL == nil {
+			return errors.New("重定向目标地址无效")
+		}
+		if err := ValidateSafeExternalEndpoint(req.URL.String(), false); err != nil {
+			return fmt.Errorf("图片重定向目标未通过安全校验: %w", err)
+		}
+		return nil
+	},
 }
 
 type jdProxyMemEntry struct {

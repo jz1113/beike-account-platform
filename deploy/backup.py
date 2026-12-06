@@ -30,7 +30,22 @@ CORE_TABLES = (
     "quark_authorizations",
     "books",
     "chapters",
+    "jd_sku_pool",
+    "jd_contents",
+    "jd_visual_assets",
 )
+
+
+def resolve_default_data_root() -> Path:
+    explicit = os.environ.get("BEIKE_DATA_DIR", "").strip()
+    if explicit:
+        return Path(explicit)
+    for candidate in (Path("/mnt/data/beike-aigc/data"), Path("/var/lib/beike-aigc")):
+        if candidate.is_dir():
+            return candidate
+    if os.environ.get("DATABASE_URL", "").strip() and Path("./data").is_dir():
+        return Path("./data")
+    return Path("/var/lib/beike-aigc")
 
 
 def is_postgres_dsn(dsn: str) -> bool:
@@ -233,17 +248,23 @@ def should_preserve_previous_snapshot(
         if prev_books >= 10 and new_books < int(prev_books * 0.70):
             return True, f"books 行数骤降超过 30%（{prev_books} -> {new_books}）"
 
+        for tbl in ("jd_sku_pool", "jd_contents", "jd_visual_assets"):
+            prev_n = int(prev_counts.get(tbl, 0) or 0)
+            new_n = int(new_counts.get(tbl, 0) or 0)
+            if prev_n >= 10 and new_n < int(prev_n * 0.70):
+                return True, f"{tbl} 行数骤降超过 30%（{prev_n} -> {new_n}）"
+
     return False, ""
 
 
 def main() -> int:
-    data_root = Path(os.environ.get("BEIKE_DATA_DIR", "/var/lib/beike-aigc") or "/var/lib/beike-aigc")
+    data_root = resolve_default_data_root()
     preferred_db = data_root / "beike_aigc.db"
     legacy_db = data_root / "novel.db"
     default_db = os.environ.get("DB_PATH") or (legacy_db if legacy_db.exists() and not preferred_db.exists() else preferred_db)
     parser = argparse.ArgumentParser(description="贝壳 AIGC 内容管理平台热备份工具（Format-1 + 防删库覆盖熔断）")
     parser.add_argument("--pg-url", default=os.environ.get("DATABASE_URL", ""), help="PostgreSQL 连接串（默认读取 DATABASE_URL）")
-    parser.add_argument("--db", default=default_db, help="线上 SQLite 数据库路径")
+    parser.add_argument("--db", default=None, help="线上 SQLite 数据库路径")
     parser.add_argument("--uploads", default="", help="上传文件目录（若为空则取数据根目录下 uploads）")
     parser.add_argument("--novels", default="", help="小说标准 TXT 归档目录（若为空则取数据根目录下 novels）")
     parser.add_argument("--imports", default="", help="原始书单导入目录（若为空则取数据根目录下 imports）")
@@ -251,6 +272,9 @@ def main() -> int:
     parser.add_argument("--keep-count", type=int, default=7, help="保留最新 N 份完整快照（默认 7，新快照校验并原子切换成功后才清理更早的备份）")
     parser.add_argument("--force-rotate", action="store_true", help="强制跳过数据骤降保护并按 keep-count 轮转")
     args = parser.parse_args()
+    args._db_explicit = args.db is not None or bool(os.environ.get("DB_PATH", "").strip())
+    if args.db is None:
+        args.db = default_db
 
     if args.keep_count < 0:
         parser.error("--keep-count 必须大于或等于 0")
@@ -265,7 +289,13 @@ def create_snapshot(args, data_root: Path, out_dir: Path) -> int:
     pg_url = (args.pg_url or "").strip()
     is_pg = is_postgres_dsn(pg_url)
     src_db = Path(args.db).resolve()
-    base_dir = data_root.resolve() if os.environ.get("BEIKE_DATA_DIR") else src_db.parent
+    explicit_data_dir = os.environ.get("BEIKE_DATA_DIR", "").strip()
+    if explicit_data_dir:
+        base_dir = data_root.resolve()
+    elif getattr(args, "_db_explicit", False):
+        base_dir = src_db.parent
+    else:
+        base_dir = data_root.resolve()
     uploads_dir = Path(args.uploads).resolve() if args.uploads else base_dir / "uploads"
     novels_dir = Path(args.novels).resolve() if args.novels else base_dir / "novels"
     imports_dir = Path(args.imports).resolve() if args.imports else base_dir / "imports"
@@ -292,7 +322,7 @@ def create_snapshot(args, data_root: Path, out_dir: Path) -> int:
         else:
             hot_backup_sqlite(src_db, db_file)
             row_counts = sqlite_row_counts(db_file)
-        yuntu_db = base_dir / "yuntu" / "yuntu.db"
+        yuntu_db = creator_data / "yuntu.db"
         if yuntu_db.exists():
             hot_backup_sqlite(yuntu_db, stage_dir / "yuntu.db.dump")
 

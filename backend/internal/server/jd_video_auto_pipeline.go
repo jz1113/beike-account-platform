@@ -30,15 +30,15 @@ type JdVideoExecOptions struct {
 }
 
 type jdVideoOrchestratorResult struct {
-	Version            string `json:"version"`
-	Status             string `json:"status"`
-	SlotIndex          int    `json:"slot_index"`
-	DirectionTag       string `json:"direction_tag"`
-	BodyZone           string `json:"body_zone"`
-	TargetGender       string `json:"target_gender"`
-	TargetAgeGroup     string `json:"target_age_group"`
-	AudioMode          string `json:"audio_mode"`
-	SelectedPersona    struct {
+	Version         string `json:"version"`
+	Status          string `json:"status"`
+	SlotIndex       int    `json:"slot_index"`
+	DirectionTag    string `json:"direction_tag"`
+	BodyZone        string `json:"body_zone"`
+	TargetGender    string `json:"target_gender"`
+	TargetAgeGroup  string `json:"target_age_group"`
+	AudioMode       string `json:"audio_mode"`
+	SelectedPersona struct {
 		AssetUID string `json:"asset_uid"`
 		Title    string `json:"title"`
 		Gender   string `json:"gender"`
@@ -61,10 +61,10 @@ type jdVideoOrchestratorResult struct {
 }
 
 type jdVideoCopyDraft struct {
-	Title             string                            `json:"title"`
-	VoiceoverSegments []model.JdVideoVoiceoverSegment   `json:"voiceover_segments"`
-	VoiceoverText     string                            `json:"voiceover_text"`
-	OverlayBadges     []string                          `json:"overlay_badges"`
+	Title             string                          `json:"title"`
+	VoiceoverSegments []model.JdVideoVoiceoverSegment `json:"voiceover_segments"`
+	VoiceoverText     string                          `json:"voiceover_text"`
+	OverlayBadges     []string                        `json:"overlay_badges"`
 }
 
 type jdVideoRecipeMeta struct {
@@ -182,6 +182,9 @@ func (s *Server) collectJdVideoSkuHistory(orgID int64, skuID string, excludeJobI
 
 // ExecuteJdVideoJob 执行单条京东 14～15s 种草视频流水线，支持断点防重扣费与失败回写。
 func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVideoExecOptions) (*model.JdVideoJob, error) {
+	if markJdVideoJobInFlightIfAbsent(jobID) {
+		defer unmarkJdVideoJobInFlight(jobID)
+	}
 	job, err := s.store.GetJdVideoJob(jobID)
 	if err != nil || job == nil {
 		return nil, errors.New("视频生产任务不存在")
@@ -205,13 +208,15 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 		return failJob(errors.New("商品尚未完成采集入池，无法生成视频"))
 	}
 
+	resolvedVid := s.resolveJdProjectAiConfig("jd_video")
+	vidProjectCfg, _ := s.store.GetProjectAiConfig("jd_video")
+
 	// Step A: 检查 16:9 无字多视图就绪状态（自动前置 AI 筛图 + 生成 16:9 多视图）
 	if !IsJdSkuMultiviewReady(*sku) {
 		if !opts.AutoMultiview {
 			return failJob(errors.New("该商品尚未生成 16:9 无字多视图净板，请先生成多视图或开启自动补齐"))
 		}
 		if sku.ImageFilter == nil && len(store.EffectiveJdSkuImages(sku)) >= 2 {
-			resolvedVid := s.resolveJdProjectAiConfig("jd_video")
 			if _, _, _, _, _, fErr := s.FilterOneJdVideoSkuWithAI(ctx, sku, resolvedVid.ImageFilterModel, job.CreatorName, opts.ClientIP); fErr == nil {
 				if refreshed, gErr := s.store.GetJdSkuPoolItem(sku.ID); gErr == nil && refreshed != nil {
 					sku = refreshed
@@ -263,7 +268,9 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 	if err != nil {
 		return failJob(err)
 	}
-	job.TimelinePrompt = orchOut.Magi2TimelinePrompt
+	if strings.TrimSpace(job.TimelinePrompt) == "" {
+		job.TimelinePrompt = orchOut.Magi2TimelinePrompt
+	}
 
 	jobDir := filepath.Join(s.store.DataDir(), "jd_video_jobs", strconv.FormatInt(job.ID, 10))
 	if mkErr := os.MkdirAll(jobDir, 0o755); mkErr != nil {
@@ -280,27 +287,70 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 		_ = s.store.UpdateJdVideoJob(*job)
 
 		refs := []string{mvDataURI}
+		var envBytes []byte
 		if envLocal := strings.TrimSpace(orchOut.SelectedEnv.LocalPath); envLocal != "" {
 			if eb, eErr := os.ReadFile(envLocal); eErr == nil && len(eb) > 0 {
-				if uri, uErr := compactRawImageForVision(eb, 1440); uErr == nil && uri != "" {
-					refs = append(refs, uri)
-				}
+				envBytes = eb
 			}
-		} else if envURL := strings.TrimSpace(orchOut.SelectedEnv.FileURL); envURL != "" {
-			if eb, eErr := s.downloadImageAsPNGBytes(ctx, sku.ID, envURL); eErr == nil && len(eb) > 0 {
-				if uri, uErr := compactRawImageForVision(eb, 1440); uErr == nil && uri != "" {
-					refs = append(refs, uri)
+		}
+		if len(envBytes) == 0 {
+			if envUID := strings.TrimSpace(orchOut.SelectedEnv.AssetUID); envUID != "" {
+				var envAsset *model.JdVisualAssetItem
+				if it, gErr := s.store.GetJdVisualAssetByUID(envUID); gErr == nil && it != nil {
+					envAsset = it
+				} else if it := s.lookupVisualAssetByAnyUID("env", envUID); it != nil {
+					envAsset = it
+				}
+				if envAsset != nil {
+					if lp, lErr := s.EnsureVisualAssetLocal(ctx, *envAsset); lErr == nil && lp != "" {
+						if eb, eErr := os.ReadFile(lp); eErr == nil && len(eb) > 0 {
+							envBytes = eb
+						}
+					}
 				}
 			}
 		}
+		if len(envBytes) == 0 {
+			if envURL := strings.TrimSpace(orchOut.SelectedEnv.FileURL); envURL != "" {
+				if eb, eErr := s.downloadImageAsPNGBytes(ctx, sku.ID, envURL); eErr == nil && len(eb) > 0 {
+					envBytes = eb
+				}
+			}
+		}
+		hasEnvRef := false
+		if len(envBytes) > 0 {
+			if uri, uErr := compactRawImageForVision(envBytes, 1440); uErr == nil && uri != "" {
+				refs = append(refs, uri)
+				hasEnvRef = true
+			}
+		}
+		keyframePrompt := orchOut.Stage1KeyframePlan.Prompt
+		if !hasEnvRef {
+			envFallbackDesc := strings.TrimSpace(orchOut.SelectedEnv.Title)
+			if envFallbackDesc == "" {
+				envFallbackDesc = strings.TrimSpace(orchOut.SelectedEnv.SpaceType)
+			}
+			var fallbackClause string
+			if envFallbackDesc == "" {
+				fallbackClause = "自然真实的户外或生活实景空间光线、透视与色调"
+			} else {
+				fallbackClause = fmt.Sprintf("真实自然实景「%s」的真实光线、透视与色调", envFallbackDesc)
+			}
+			keyframePrompt = strings.ReplaceAll(keyframePrompt, "参考图2所示实景空间的真实光线、透视与色调", fallbackClause)
+			keyframePrompt = strings.ReplaceAll(keyframePrompt, "参考图2", "上述纯文本描述的实景空间")
+		}
 
-		imgModel := s.pickJdPostImageModel(opts.ImageModel)
+		wantImgModel := strings.TrimSpace(opts.ImageModel)
+		if wantImgModel == "" {
+			wantImgModel = strings.TrimSpace(resolvedVid.ImageModel)
+		}
+		imgModel := s.pickJdPostImageModel(wantImgModel)
 		if imgModel == "" {
 			imgModel = "gpt-image-2.6-sunburst"
 		}
 		imgTask, imgErr := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
 			Model:       imgModel,
-			Prompt:      orchOut.Stage1KeyframePlan.Prompt,
+			Prompt:      keyframePrompt,
 			AspectRatio: "9:16",
 			Resolution:  "2K",
 			Quality:     "high",
@@ -347,10 +397,19 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 			magiTask, _ = s.store.GetAiTask(job.MagiAiTaskID)
 		}
 		if magiTask == nil {
+			configuredVidModel := ""
+			if vidProjectCfg != nil {
+				configuredVidModel = strings.TrimSpace(vidProjectCfg.AiConfig.VideoModel)
+			}
+			videoModel := s.pickJdVideoModel(configuredVidModel)
+			timelinePrompt := strings.TrimSpace(job.TimelinePrompt)
+			if timelinePrompt == "" {
+				timelinePrompt = orchOut.Magi2TimelinePrompt
+			}
 			genAudio := true
 			submitted, subErr := aigateway.SubmitVideoGeneration(ctx, s.store, aigateway.VideoInvokeRequest{
-				Model:         "magi-2",
-				Prompt:        orchOut.Magi2TimelinePrompt,
+				Model:         videoModel,
+				Prompt:        timelinePrompt,
 				AspectRatio:   "9:16",
 				Resolution:    "1080P",
 				Duration:      15,
@@ -397,7 +456,11 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 	job.Status = "AUDIO_MUXING"
 	_ = s.store.UpdateJdVideoJob(*job)
 
-	copyModel := s.pickJdVideoChatModel(opts.CopywritingModel)
+	wantCopyModel := strings.TrimSpace(opts.CopywritingModel)
+	if wantCopyModel == "" {
+		wantCopyModel = strings.TrimSpace(resolvedVid.CopywritingModel)
+	}
+	copyModel := s.pickJdVideoChatModel(wantCopyModel)
 	visionImgs := make([]string, 0, 2)
 	if kfVisionURI, kErr := compactRawImageForVision(keyframeBytes, 1024); kErr == nil && kfVisionURI != "" {
 		visionImgs = append(visionImgs, kfVisionURI)
@@ -456,6 +519,33 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 			effectiveAudioMode = "ambient_bgm"
 			auditNotes = append(auditNotes, "语音合成暂未连通已自动降级为纯实景同期声+BGM模式("+err.Error()+")")
 		} else {
+			// 超长口播防 15s 硬截断：若合成音频超过 14.4s，自动适度提速重合成一次，确保完整落入 15s 内
+			if ttsRes.DurationMs > 14400 {
+				baseSpd := chosenVoice.DefaultSpeed
+				if baseSpd <= 0 {
+					baseSpd = 1.0
+				}
+				boostSpeed := baseSpd * (float64(ttsRes.DurationMs) / 14000.0)
+				if boostSpeed < 1.08 {
+					boostSpeed = 1.08
+				}
+				if boostSpeed > 1.32 {
+					boostSpeed = 1.32
+				}
+				if retryRes, rErr := aigateway.SynthesizeJdSpeech(ctx, s.store, aigateway.TTSInvokeRequest{
+					VoicePoolID:  chosenVoice.ID,
+					Text:         voiceoverText,
+					Segments:     segTexts,
+					Gender:       orchOut.TargetGender,
+					AgeGroup:     orchOut.TargetAgeGroup,
+					SkuID:        sku.SkuID,
+					SlotIndex:    job.SlotIndex,
+					UsedVoiceIDs: usedVoices,
+					Speed:        boostSpeed,
+				}); rErr == nil && retryRes != nil && retryRes.DurationMs < ttsRes.DurationMs {
+					ttsRes = retryRes
+				}
+			}
 			job.EngineUsed = ttsRes.EngineUsed
 		}
 	}
@@ -498,6 +588,18 @@ func (s *Server) ExecuteJdVideoJob(ctx context.Context, jobID int64, opts JdVide
 
 	contentID := job.ContentID
 	if contentID <= 0 {
+		// 若该槽位原为 rejected 驳回成片（或满槽且存在驳回稿），按 SKU 池详情全量检索并清理旧驳回稿与衍生/云端文件，避免超 50 条截断或撞上限失败
+		if detail, dErr := s.store.GetJdSkuPoolWithItemsByBiz("video", sku.OrgID, sku.ID, sku.SkuID); dErr == nil && detail != nil {
+			var rejToDelete []model.JdContentItem
+			for _, it := range detail.Item.Items {
+				if strings.EqualFold(strings.TrimSpace(it.AuditStatus), "rejected") && (job.SlotIndex <= 0 || it.SlotIndex == job.SlotIndex) {
+					rejToDelete = append(rejToDelete, it)
+				}
+			}
+			for i := range rejToDelete {
+				_, _ = s.deleteJdContentCompletely(ctx, &rejToDelete[i], "video", job.CreatorName, "驳回槽位重生成替换清理")
+			}
+		}
 		savedID, saveErr := s.store.SaveJdContent(model.JdContentItem{
 			BizType:      "video",
 			SkuPoolID:    sku.ID,
@@ -763,6 +865,57 @@ func (s *Server) downloadVideoToPath(ctx context.Context, rawURL, dstPath string
 	return err
 }
 
+func (s *Server) pickJdVideoModel(configured string) string {
+	c := strings.TrimSpace(configured)
+	if c == "" {
+		return "magi-2"
+	}
+	catalog, _ := s.store.ListAiModels()
+	sites, _ := s.store.ListAiProviderSites(true)
+	isReady := func(modelID string, requireExplicit bool) (string, bool) {
+		if strings.TrimSpace(modelID) == "" || len(sites) == 0 {
+			return "", false
+		}
+		canonical, meta := aigateway.CanonicalizeModelInput(modelID, catalog)
+		var aliases []string
+		var prefs []int64
+		if meta != nil {
+			aliases = meta.Aliases
+			prefs = meta.PreferredSiteIDs
+		}
+		matched := aigateway.MatchSitesForModelWithPrefs(sites, canonical, aliases, 0, prefs)
+		if len(matched) == 0 {
+			return canonical, false
+		}
+		if !requireExplicit {
+			return canonical, true
+		}
+		for _, site := range matched {
+			for _, sm := range site.SupportedModels {
+				if strings.EqualFold(strings.TrimSpace(sm), canonical) || strings.EqualFold(strings.TrimSpace(sm), modelID) {
+					return canonical, true
+				}
+			}
+		}
+		return canonical, false
+	}
+	if strings.EqualFold(c, "doubao-seedance-2.5") {
+		if canon, ok := isReady(c, true); ok {
+			return canon
+		}
+		if canonMagi, okMagi := isReady("magi-2", false); okMagi {
+			return canonMagi
+		}
+	}
+	if canon, ok := isReady(c, false); ok {
+		return canon
+	}
+	if canonMagi, okMagi := isReady("magi-2", false); okMagi {
+		return canonMagi
+	}
+	return c
+}
+
 func (s *Server) pickJdVideoChatModel(configured string) string {
 	candidates := []string{strings.TrimSpace(configured), "gemini-4-argon", "glm-5.3-flash", "gpt-6.2-sol", "qwen3.8-max"}
 	catalog, _ := s.store.ListAiModels()
@@ -812,8 +965,8 @@ func (s *Server) generateAndHealJdVideoCopy(
 	now := time.Now()
 	seasonContext := buildJdCurrentSeasonContext(now)
 
-	// 收集同 SKU 已生成视频标题，防止 5 槽位撞车
-	existingVideos, _ := s.store.ListJdContentsScoped("video", "", "", "", "", sku.OrgID, 50)
+	// 收集同 SKU 已生成视频标题，防止 5 槽位撞车（按 SKU 精确过滤并尽量覆盖所属池子）
+	existingVideos, _ := s.store.ListJdContentsScoped("video", "", "", "", sku.SkuID, sku.OrgID, 50)
 	siblingPosts := make([]map[string]any, 0)
 	normSKU := store.NormalizeJdSkuID(sku.SkuID)
 	for _, item := range existingVideos {
@@ -892,38 +1045,26 @@ func (s *Server) generateAndHealJdVideoCopy(
 		}
 		draft.VoiceoverText = normalizeJdCopyPunctuation(strings.TrimSpace(draft.VoiceoverText), false)
 
-		if audioMode != "voiceover" && len(draft.OverlayBadges) > 0 {
-			// 无口播模式下校验标题、花字与缺视角即可
-			lintInput := map[string]any{
-				"biz_mode":         "video_15s",
-				"sku_fact_anchor":  anchorMap,
-				"multiview_meta":   mvMeta,
-				"slot_index":       slotIndex,
-				"category":         catJoined,
-				"ref_date":         now.Format("2006-01-02"),
-				"title":            draft.Title,
-				"voiceover_text":   padAmbientSummaryForLint(draft.OverlayBadges, sku.SkuName),
-				"overlay_headline": draft.OverlayBadges[0],
-				"overlay_tags":     draft.OverlayBadges,
-				"sibling_posts":    siblingPosts,
-			}
-			rep, lErr := runJdCopyLintScript(ctx, lintScript, lintInput)
-			if lErr == nil {
-				lastReport = rep
-			}
+		if lintScript == "" {
 			break
 		}
-
+		lintBody := draft.VoiceoverText
+		if audioMode != "voiceover" {
+			lintBody = padAmbientSummaryForLint(draft.OverlayBadges, sku.SkuName)
+		}
 		lintInput := map[string]any{
 			"biz_mode":           "video_15s",
+			"audio_mode":         audioMode,
 			"sku_fact_anchor":    anchorMap,
 			"multiview_meta":     mvMeta,
 			"slot_index":         slotIndex,
 			"category":           catJoined,
 			"ref_date":           now.Format("2006-01-02"),
 			"title":              draft.Title,
-			"voiceover_text":     draft.VoiceoverText,
+			"body_text":          lintBody,
+			"voiceover_text":     lintBody,
 			"voiceover_segments": draft.VoiceoverSegments,
+			"overlay_headline":   firstBadge(draft.OverlayBadges),
 			"overlay_tags":       draft.OverlayBadges,
 			"sibling_posts":      siblingPosts,
 		}
@@ -947,10 +1088,17 @@ func (s *Server) generateAndHealJdVideoCopy(
 	return &draft, lastReport, nil
 }
 
-func padAmbientSummaryForLint(badges []string, skuName string) string {
+func firstBadge(badges []string) string {
+	if len(badges) == 0 {
+		return ""
+	}
+	return strings.TrimSpace(badges[0])
+}
+
+func padAmbientSummaryForLint(badges []string, _ string) string {
 	joined := strings.Join(badges, "，")
 	if len([]rune(joined)) >= 48 {
 		return joined
 	}
-	return fmt.Sprintf("日常上身体验这件%s，%s，实拍细节清晰耐看，户外与通勤场景都很合适。", strings.TrimSpace(skuName), joined)
+	return fmt.Sprintf("日常上身体验这款实拍单品，%s，实拍细节清晰耐看，户外与通勤场景都很合适。", joined)
 }

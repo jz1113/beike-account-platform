@@ -46,12 +46,32 @@ func mustReadEmbeddedSkillFile(skillCode, relPath string) string {
 	return string(data)
 }
 
+func shouldSkipSkillArtifact(name string, isDir bool) bool {
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	if isDir {
+		return name == "tests" || name == "__pycache__"
+	}
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".pyc") || strings.HasSuffix(lower, ".pyo") || strings.HasSuffix(lower, "_bin")
+}
+
 func loadEmbeddedSkillFiles(skillCode string) (map[string]string, map[string]bool) {
 	files := make(map[string]string)
 	syncPaths := make(map[string]bool)
 	prefix := path.Join("builtin_skills", skillCode)
 	_ = fs.WalkDir(builtinSkillsFS, prefix, func(p string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if p != prefix && shouldSkipSkillArtifact(d.Name(), true) {
+				return fs.SkipDir
+			}
+			return nil
+		}
+		if shouldSkipSkillArtifact(d.Name(), false) {
 			return nil
 		}
 		raw, rErr := builtinSkillsFS.ReadFile(p)
@@ -104,12 +124,12 @@ func scanSkillDirFiles(skillDir string) ([]model.SkillFileEntry, error) {
 			return walkErr
 		}
 		if d.IsDir() {
-			if strings.HasPrefix(d.Name(), ".") && path != skillDir {
+			if path != skillDir && shouldSkipSkillArtifact(d.Name(), true) {
 				return filepath.SkipDir
 			}
 			return nil
 		}
-		if strings.HasPrefix(d.Name(), ".") {
+		if shouldSkipSkillArtifact(d.Name(), false) {
 			return nil
 		}
 		rel, rErr := filepath.Rel(skillDir, path)
@@ -281,12 +301,12 @@ func EnsureBuiltinCenterSkills(st *store.Store, actor string) (int64, error) {
 			SkillCode:             SkillCodeJdSeedAssetDistiller,
 			DefaultName:           "视觉素材提炼",
 			ProjectKeys:           []string{"jd_graphic"},
-			Version:               "5.1.0",
+			Version:               "7.0.0",
 			Capabilities:          []string{"multimodal", "image", "skill_agent"},
 			MountOnlyIfDiskExists: false,
 			FallbackFiles:         distillerFiles,
 			DriftSyncPaths:        distillerSync,
-			EnvLog:                "视觉素材清洗与动态提炼引擎（v5.1.0 极简契约 + 动作语义 + dHash季节空镜 + 纯文本素人骨相）已内置纳管。",
+			EnvLog:                "视觉素材清洗与动态提炼引擎（v7.0.0 中文分层资产包 + PRO 6000 常驻 Qwen-Image-2.1-Turbo + LaMa/YOLO/VLM 双重门禁）已内置纳管。",
 		},
 		{
 			SkillCode:             SkillCodePhotographerComposition,
@@ -384,10 +404,41 @@ func syncDriftedFallbackFiles(skillDir string, fallbackFiles map[string]string, 
 func ensureJdProjectSkillMounted(st *store.Store, existing *model.CenterSkill, actor string, spec builtinSkillMountSpec) (int64, error) {
 	normDir := resolveNormalizedSkillDir(st, spec.SkillCode)
 	if existing != nil {
-		targetDir := strings.TrimSpace(existing.StorageDir)
+		origDir := strings.TrimSpace(existing.StorageDir)
+		targetDir := origDir
 		doubleUploads := hasDoubleUploadsPath(targetDir)
-		if targetDir == "" || doubleUploads {
+		missingAbsDir := false
+		if targetDir != "" && filepath.IsAbs(targetDir) {
+			if stInfo, sErr := os.Stat(targetDir); sErr != nil || !stInfo.IsDir() {
+				missingAbsDir = true
+			}
+		}
+		if targetDir == "" || doubleUploads || missingAbsDir {
 			targetDir = normDir
+		}
+		prevDiskRaw, prevDiskErr := os.ReadFile(filepath.Join(targetDir, "SKILL.md"))
+		skillMDDrifted := false
+		if !spec.MountOnlyIfDiskExists && spec.FallbackFiles["SKILL.md"] != "" {
+			if prevDiskErr != nil || sha256.Sum256(prevDiskRaw) != sha256.Sum256([]byte(spec.FallbackFiles["SKILL.md"])) {
+				skillMDDrifted = true
+			}
+		}
+		isSystemActor := existing.UpdatedBy == "" || existing.UpdatedBy == "系统初始化" || existing.UpdatedBy == "系统启动挂载" || existing.UpdatedBy == actor
+		promptUnlocked := strings.TrimSpace(existing.PromptContent) == ""
+		if !promptUnlocked && isSystemActor {
+			if prevDiskErr == nil {
+				prevFM := parseSkillMarkdown(string(prevDiskRaw))
+				curPrompt := strings.TrimSpace(existing.PromptContent)
+				if curPrompt == strings.TrimSpace(prevFM.Body) || curPrompt == strings.TrimSpace(string(prevDiskRaw)) {
+					promptUnlocked = true
+				} else if trimmedDisk := strings.TrimSpace(strings.TrimPrefix(string(prevDiskRaw), "\uFEFF")); strings.HasPrefix(trimmedDisk, "---") {
+					if parts := strings.SplitN(trimmedDisk, "---", 3); len(parts) == 3 && curPrompt == strings.TrimSpace(parts[2]) {
+						promptUnlocked = true
+					}
+				}
+			} else {
+				promptUnlocked = true
+			}
 		}
 		versionChanged := strings.TrimSpace(existing.Version) != strings.TrimSpace(spec.Version)
 		driftDetected := !spec.MountOnlyIfDiskExists && skillDirHasDrift(targetDir, spec.FallbackFiles, spec.DriftSyncPaths)
@@ -403,8 +454,8 @@ func ensureJdProjectSkillMounted(st *store.Store, existing *model.CenterSkill, a
 			entries, _ = writeBuiltinSkillFilesIfMissing(targetDir, spec.FallbackFiles, false)
 		}
 
-		needSave := existing.StorageDir == "" || doubleUploads || driftDetected || (len(entries) > 0 && skillFileEntriesDiffer(existing.Files, entries))
-		if versionChanged {
+		needSave := origDir == "" || doubleUploads || missingAbsDir || driftDetected || (len(entries) > 0 && skillFileEntriesDiffer(existing.Files, entries))
+		if versionChanged || (skillMDDrifted && promptUnlocked) {
 			var skillRaw []byte
 			loadedFromDisk := false
 			if raw, rErr := os.ReadFile(filepath.Join(targetDir, "SKILL.md")); rErr == nil && len(raw) > 0 {

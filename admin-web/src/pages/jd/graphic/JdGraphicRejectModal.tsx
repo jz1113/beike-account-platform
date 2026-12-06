@@ -618,7 +618,7 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
                       )}
                     </Space>
                   ) : (
-                    <Tag bordered={false}>已从资产库移除</Tag>
+                    <Tag variant="filled">已从资产库移除</Tag>
                   )}
                 </Flex>
               )}
@@ -715,7 +715,7 @@ export const JdGraphicRejectModal: React.FC<JdGraphicRejectModalProps> = ({
                             options={POSE_DISPOSITION_OPTIONS}
                           />
                         ) : (
-                          <Tag bordered={false} style={{ margin: 0, flexShrink: 0 }}>
+                          <Tag variant="filled" style={{ margin: 0, flexShrink: 0 }}>
                             已不在库
                           </Tag>
                         )}

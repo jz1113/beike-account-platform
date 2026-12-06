@@ -1139,7 +1139,7 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 	var invokeErr error
 	for attempt := 0; attempt <= 1; attempt++ {
 		callModel := promptGenModel
-		if attempt > 0 && !strings.EqualFold(callModel, "gemini-4-argon") {
+		if attempt > 0 && !strings.EqualFold(callModel, "gemini-4-argon") && s.isJdAiModelReady("gemini-4-argon") {
 			callModel = "gemini-4-argon"
 		}
 		resp, invokeErr = aigateway.InvokeMultimodalChat(ctx, s.store, aigateway.ChatInvokeRequest{
@@ -1152,6 +1152,7 @@ func (s *Server) analyzeSkuForMultiviewSpec(
 			ProjectKey:   projectKey,
 			DisablePE:    true,
 			CreatedBy:    actorName,
+			OwnerSubject: jdOwnerSubjectFromContext(ctx),
 		})
 		if invokeErr == nil && resp != nil && strings.TrimSpace(resp.Content) != "" {
 			break
@@ -1487,18 +1488,19 @@ func (s *Server) generateOneJdSkuMultiviewTracked(
 			_ = s.store.UpdateJdSkuMultiview(sku.ID, &mv)
 
 			task, err := aigateway.SubmitImageGeneration(ctx, s.store, aigateway.ImageInvokeRequest{
-				Model:       imageModel,
-				Prompt:      finalPrompt,
-				AspectRatio: "16:9",
-				Resolution:  "4K",
-				Size:        sizeParam,
-				Quality:     qualityParam,
-				Refs:        refImages,
-				ScopeType:   "project",
-				ProjectKey:  projectKey,
-				DisablePE:   true,
-				CreatedBy:   actorName,
-				ClientIP:    clientIP,
+				Model:        imageModel,
+				Prompt:       finalPrompt,
+				AspectRatio:  "16:9",
+				Resolution:   "4K",
+				Size:         sizeParam,
+				Quality:      qualityParam,
+				Refs:         refImages,
+				ScopeType:    "project",
+				ProjectKey:   projectKey,
+				DisablePE:    true,
+				CreatedBy:    actorName,
+				OwnerSubject: jdOwnerSubjectFromContext(ctx),
+				ClientIP:     clientIP,
 			})
 			if err != nil {
 				var acceptedErr *aigateway.AcceptedTaskSaveError
@@ -1618,7 +1620,11 @@ func (s *Server) generateJdSkuMultiviewByBiz(w http.ResponseWriter, r *http.Requ
 		req.ForceRegeneratePrompt = true
 	}
 
-	mv, err := s.GenerateOneJdSkuMultiview(r.Context(), *sku, req, actorName, extractClientIP(r))
+	mvCtx := r.Context()
+	if uid > 0 {
+		mvCtx = withJdOwnerSubject(mvCtx, fmt.Sprintf("user:%d", uid))
+	}
+	mv, err := s.GenerateOneJdSkuMultiview(mvCtx, *sku, req, actorName, extractClientIP(r))
 	if err != nil {
 		writeErr(w, aiInvokeErrorStatus(err), err.Error())
 		return
@@ -1859,7 +1865,10 @@ func (s *Server) startJdMultiviewJobByBiz(w http.ResponseWriter, r *http.Request
 	st.mu.Unlock()
 
 	clientIP := extractClientIP(r)
-	go s.runJdMultiviewJobForProject(ctx, st, projectKey, targets, req, uid, orgID, orgName, actorName, clientIP)
+	go func() {
+		defer cancel()
+		s.runJdMultiviewJobForProject(ctx, st, projectKey, targets, req, uid, orgID, orgName, actorName, clientIP)
+	}()
 	writeOK(w, initialSnap)
 }
 

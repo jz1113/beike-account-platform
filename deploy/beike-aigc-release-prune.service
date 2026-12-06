@@ -1,0 +1,17 @@
+[Unit]
+Description=Beike AIGC Prune Old Releases (Keep Active 1)
+After=beike-aigc.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=-/etc/beike-aigc/env.production
+ExecStart=/bin/bash -ec 'addr=$$(printf "%%s" "$${SERVER_ADDR:-127.0.0.1:18090}" | tr -d "[:space:]"); case "$$addr" in "") addr="127.0.0.1:18090";; :*) addr="127.0.0.1$${addr}";; 0.0.0.0:*) addr="127.0.0.1:$${addr#0.0.0.0:}";; esac; exec /usr/bin/python3 /usr/local/sbin/beike-aigc-prune-releases --server-root /opt/beike-aigc --keep 1 --require-ready "http://$${addr}/api/ready" --clean-tmp --tmp-min-age 3600'
+Nice=10
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/beike-aigc /tmp
+
+[Install]
+WantedBy=multi-user.target

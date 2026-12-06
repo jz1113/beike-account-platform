@@ -29,15 +29,18 @@ export function isSoonStudioBase(baseUrl?: string): boolean {
   }
 }
 
+const SELF_HOST_PORTS = new Set(['6006', '16006', '6007', '16007']);
+const SELF_HOST_DOMAINS = ['seetacloud.com', 'autodl.com', 'autodl.pro'] as const;
+
 export function isMiniMaxH3SelfHostBase(baseUrl?: string): boolean {
   if (!baseUrl) return false;
   try {
     const parsed = new URL(baseUrl.trim());
     const host = parsed.hostname.toLowerCase();
-    if (parsed.port === '6006' && (host === '127.0.0.1' || host === 'localhost' || host === '::1')) {
+    if (SELF_HOST_PORTS.has(parsed.port) && (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]')) {
       return true;
     }
-    return host === 'seetacloud.com' || host.endsWith('.seetacloud.com');
+    return SELF_HOST_DOMAINS.some((domain) => host === domain || host.endsWith(`.${domain}`));
   } catch {
     return false;
   }

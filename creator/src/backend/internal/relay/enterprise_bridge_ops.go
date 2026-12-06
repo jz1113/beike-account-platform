@@ -154,7 +154,7 @@ func inferEnterpriseBillingCurrency(region, baseURL string) string {
 
 func normalizeEnterpriseProtocol(raw, baseURL string) string {
 	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "minimax_h3", "minimax-h3-selfhost":
+	case "minimax_h3", "minimax-h3-selfhost", "nvidia_selfhost", "nvidia-selfhost":
 		return "minimax_h3"
 	case "gemini", "google":
 		return "gemini"

@@ -50,7 +50,7 @@ import {
   theme,
 } from 'antd';
 import type { ColumnsType } from 'antd/es/table';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AI_VENDOR_OPTIONS, AiVendorLogo, resolveAiVendor } from '@/components';
 import { ProjectAiConfigPanel } from '@/pages/datacenter/projects';
 import { platformApi } from '@/services/manage/platform';
@@ -74,13 +74,14 @@ import { AiKeysPanel } from './AiKeysPanel';
 import { AiPriceCalculatorPanel } from './AiPriceCalculatorPanel';
 import { AiPricingPanel } from './AiPricingPanel';
 import { BillingLogsPanel } from './BillingLogsPanel';
+import { isSelfHostedChannel } from './channelDirectory';
 import { channelOrigin } from './channelOrigin';
 import { AI_CHANNEL_PRESETS, type AiChannelPreset } from './channelPresets';
 
 const PROTOCOL_OPTIONS = [
   { label: '标准适配协议 (自动匹配)', value: 'auto' },
   { label: '全模态聚合协议 (OpenAI Relay)', value: 'openai_relay' },
-  { label: 'MiniMax-H3 自建推理协议 (支持 LoRA)', value: 'minimax_h3' },
+  { label: '英伟达自建推理协议 (OpenAI /v1 双模型 + LoRA)', value: 'minimax_h3' },
   { label: 'Sand AI 视频协议 (中国站)', value: 'sandai_cn' },
   { label: '火山方舟协议 (Ark)', value: 'volc_ark' },
   { label: '阿里百炼协议 (DashScope)', value: 'dashscope' },
@@ -297,6 +298,14 @@ function AiCatalogSettings({
   // 渠道连通探测状态
   const [probingSiteId, setProbingSiteId] = useState<number | null>(null);
   const [probingAll, setProbingAll] = useState(false);
+  const probeSeqRef = useRef(0);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const [probeResult, setProbeResult] = useState<{
     siteName: string;
     status: string;
@@ -315,7 +324,13 @@ function AiCatalogSettings({
   const currentSiteOrigin = channelOrigin(
     siteAddress ?? editingSite?.baseUrl ?? presetDraft?.baseUrl ?? '',
   );
-  const isSelfHostH3 = siteProtocolMode === 'minimax_h3';
+  const isSelfHostH3 = isSelfHostedChannel(
+    siteAddress ?? editingSite?.baseUrl ?? presetDraft?.baseUrl ?? '',
+    siteProtocolMode ??
+      editingSite?.protocolMode ??
+      presetDraft?.protocolMode ??
+      '',
+  );
   const requiresNewKey =
     !isSelfHostH3 &&
     !clearApiKey &&
@@ -538,9 +553,11 @@ function AiCatalogSettings({
   };
 
   const handleProbeSite = async (record: AiProviderSite) => {
+    const seq = ++probeSeqRef.current;
     setProbingSiteId(record.id);
     try {
       const res = await platformApi.probeAiSite(record.id);
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
       setProbeResult({
         siteName: record.name,
         status: res.status,
@@ -549,16 +566,23 @@ function AiCatalogSettings({
       });
       await refreshAll();
     } catch (err) {
+      if (!mountedRef.current || seq !== probeSeqRef.current) return;
       message.error(err instanceof Error ? err.message : '探测失败');
     } finally {
-      setProbingSiteId(null);
+      if (mountedRef.current && seq === probeSeqRef.current) {
+        setProbingSiteId(null);
+      }
     }
   };
 
   const handleProbeAll = async () => {
-    const targets = sites.filter((s) => s.enabled && s.hasApiKey);
+    const targets = sites.filter(
+      (s) =>
+        s.enabled &&
+        (s.hasApiKey || isSelfHostedChannel(s.baseUrl, s.protocolMode)),
+    );
     if (targets.length === 0) {
-      message.info('暂无已启用且配置密钥的渠道可供探测');
+      message.info('暂无已启用且配置密钥或免密自建的渠道可供探测');
       return;
     }
     setProbingAll(true);
@@ -729,7 +753,8 @@ function AiCatalogSettings({
                 .filter(
                   (s) =>
                     s.enabled &&
-                    (s.hasApiKey || s.protocolMode === 'minimax_h3'),
+                    (s.hasApiKey ||
+                      isSelfHostedChannel(s.baseUrl, s.protocolMode)),
                 )
                 .map((s) => ({
                   id: s.id,
@@ -1367,7 +1392,7 @@ function AiCatalogSettings({
             clearApiKey
               ? '已勾选清除现有密钥，保存后将彻底销毁旧密钥'
               : isSelfHostH3
-                ? '可选（本地 SSH 隧道 http://127.0.0.1:6006 或免鉴权服务可留空）'
+                ? '可选（本地 SSH 隧道 http://127.0.0.1:6006 / :6007 或免鉴权服务可留空）'
                 : editingSite?.hasApiKey && !requiresNewKey
                   ? '留空则保留现有密钥，如需更换站点密钥请直接粘贴'
                   : 'sk-... 或站点鉴权密钥'

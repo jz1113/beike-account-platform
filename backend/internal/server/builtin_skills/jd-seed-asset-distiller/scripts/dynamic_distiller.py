@@ -32,13 +32,437 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter
 
+_PIL_RESAMPLE_NS = getattr(Image, "Resampling", Image)
+PIL_LANCZOS = getattr(_PIL_RESAMPLE_NS, "LANCZOS", 1)
+PIL_BILINEAR = getattr(_PIL_RESAMPLE_NS, "BILINEAR", 2)
+
 import v4_common
 from async_task_logger import AsyncTaskLogger
 
-SCHEMA_VERSION_V4 = "5.4.0"
+SCHEMA_VERSION_V4 = "7.0.0"
 PACK_DIR_NAME = "03_system_assets_pack"
 SYMLINK_NAME = "system_assets_pack"
 MERGED_SOURCES_DIR_NAME = "01_merged_sources"
+DEFERRED_VLM_MANIFEST_NAME = "deferred_vlm_manifest.json"
+_DEFERRED_MANIFEST_LOCK = threading.Lock()
+
+# v7.0 纯中文分层极简结构常量（场景按室内/室外×承载空间，动作按通用素体+专品手部/静物类目隔离，全部 JSON 索引集中收纳进 规则/）
+ZH_PACK_MARKERS = ("资产清单.json", "动作", "场景", "色卡", "规则")
+LEGACY_PACK_MARKERS = ("asset_pack_manifest.json", "pose_singles", "env_sheets", "color_harmony", "cards")
+ZH_POSE_DIRNAME = "动作"
+ZH_POSE_INDEX_NAME = "动作索引.json"
+ZH_ENV_DIRNAME = "场景"
+ZH_ENV_INDEX_NAME = "场景索引.json"
+ZH_COLOR_DIRNAME = "色卡"
+ZH_COLOR_MATRIX_NAME = "色卡矩阵.json"
+ZH_CARDS_DIRNAME = "规则"
+ZH_PERSONA_FILE = "素人骨相卡.json"
+ZH_CAMERA_FILE = "机位规则.json"
+ZH_LIGHTING_FILE = "光影规则.json"
+ZH_MANIFEST_FILE = "资产清单.json"
+
+V7_ENV_LEAVES: tuple[tuple[str, str], ...] = (
+    ("室内/人物空间", "室景"),
+    ("室内/桌面台面", "室桌"),
+    ("室内/手持近景", "室近"),
+    ("室外/人物空间", "外景"),
+    ("室外/桌面台面", "外桌"),
+    ("室外/手持近景", "外近"),
+)
+V7_ENV_LEAF_PREFIX_MAP: dict[str, str] = dict(V7_ENV_LEAVES)
+V7_POSE_SHARED_DIRS: dict[str, tuple[str, str]] = {
+    "human_full": ("人物全身", "全身"),
+    "human_seated": ("人物坐姿", "坐姿"),
+    "human_upper": ("人物半身", "半身"),
+    "footwear_legs": ("下肢鞋履", "鞋履"),
+}
+V7_POSE_CAT_DIRS: dict[str, tuple[str, str]] = {
+    "handheld_closeup": ("手部特写", "手部"),
+    "still_layout": ("静物构图", "静物"),
+}
+
+
+def _ensure_v7_standard_dirs(pack_dir: Path) -> None:
+    """确保 v7.0 标准中文分层目录结构存在，便于日常在 Finder 直观浏览与增删。"""
+    env_root = pack_dir / ZH_ENV_DIRNAME
+    for rel_sub, _ in V7_ENV_LEAVES:
+        (env_root / rel_sub).mkdir(parents=True, exist_ok=True)
+    pose_root = pack_dir / ZH_POSE_DIRNAME
+    for _, (dname, _) in V7_POSE_SHARED_DIRS.items():
+        (pose_root / dname).mkdir(parents=True, exist_ok=True)
+    for _, (dname, _) in V7_POSE_CAT_DIRS.items():
+        (pose_root / dname).mkdir(parents=True, exist_ok=True)
+    (pack_dir / ZH_COLOR_DIRNAME).mkdir(parents=True, exist_ok=True)
+    (pack_dir / ZH_CARDS_DIRNAME).mkdir(parents=True, exist_ok=True)
+
+
+def _prune_nonstandard_v7_dirs(pack_dir: Path) -> None:
+    """清理 v7.0 动作/与场景/下生图阶段留下的临时空类目目录，避免校验器报非法一级目录。"""
+    def _has_real_img(folder: Path) -> bool:
+        for p in folder.rglob("*"):
+            if p.is_file() and not p.name.startswith("._") and p.suffix.lower() in _PACK_IMAGE_EXTS:
+                return True
+        return False
+
+    pose_root = pack_dir / ZH_POSE_DIRNAME
+    if pose_root.is_dir():
+        allowed_pose_top = {"人物全身", "人物坐姿", "人物半身", "下肢鞋履", "手部特写", "静物构图"}
+        for child in list(pose_root.iterdir()):
+            if child.is_dir() and not child.name.startswith(".") and child.name not in allowed_pose_top:
+                if not _has_real_img(child):
+                    shutil.rmtree(child, ignore_errors=True)
+
+    env_root = pack_dir / ZH_ENV_DIRNAME
+    if env_root.is_dir():
+        allowed_env_top = {"室内", "室外"}
+        for child in list(env_root.iterdir()):
+            if child.is_dir() and not child.name.startswith(".") and child.name not in allowed_env_top:
+                if not _has_real_img(child):
+                    shutil.rmtree(child, ignore_errors=True)
+
+
+def _classify_v7_env_carrier_and_dir(
+    obj: dict[str, Any],
+    *,
+    is_flatlay: bool | None = None,
+    prefer_existing_path: bool = False,
+) -> tuple[str, str, str, str, str]:
+    """
+    推导 v7.0 空镜空间归属:
+      -> (space_env, carrier_type, scene_usage, sub_dir_rel, filename_prefix)
+    space_env: indoor | outdoor
+    carrier_type: human_space | tabletop | handheld_bg
+    scene_usage: human | still
+    """
+    fp = str(obj.get("file_path") or "").replace("\\", "/")
+    if prefer_existing_path:
+        for rel_sub, pref in V7_ENV_LEAVES:
+            if f"/{rel_sub}/" in fp or fp.startswith(f"{ZH_ENV_DIRNAME}/{rel_sub}/"):
+                sp = "indoor" if rel_sub.startswith("室内/") else "outdoor"
+                if rel_sub.endswith("/桌面台面"):
+                    return sp, "tabletop", "still", rel_sub, pref
+                if rel_sub.endswith("/手持近景"):
+                    return sp, "handheld_bg", "still", rel_sub, pref
+                return sp, "human_space", "human", rel_sub, pref
+
+    is_indoor = bool(obj.get("is_indoor")) or str(obj.get("space_env") or "").strip().lower() == "indoor"
+    space_env = "indoor" if is_indoor else "outdoor"
+    title_txt = f"{obj.get('title', '')} {obj.get('env_prompt_cn', '')} {' '.join(str(t) for t in (obj.get('scene_tags') or []))}".lower()
+    src_scale = str(obj.get("_src_scale") or obj.get("source_shot_scale") or obj.get("shot_scale") or "").strip().upper()
+    pl = str(obj.get("placement") or "").strip().lower()
+    pm = str(obj.get("product_mode") or "").strip().lower()
+    explicit_carrier = str(obj.get("carrier_type") or "").strip().lower()
+    flat_hint = (
+        is_flatlay
+        if is_flatlay is not None
+        else (pl == "flatlay" or pm == "object" or str(obj.get("scene_usage") or "").strip().lower() == "still" or bool(obj.get("_was_flatlay_dir")))
+    )
+
+    if explicit_carrier in ("human_space", "tabletop", "handheld_bg"):
+        carrier = explicit_carrier
+    elif src_scale in ("OBJ_HAND", "HAND_DETAIL") or ("手持" in title_txt and "桌面" not in title_txt and "台面" not in title_txt and "平铺" not in title_txt):
+        carrier = "handheld_bg"
+    elif flat_hint or any(k in title_txt for k in ("桌面", "台面", "平铺", "木桌", "石桌", "书桌", "办公桌", "咖啡桌", "flatlay")):
+        carrier = "tabletop"
+    else:
+        carrier = "human_space"
+
+    scene_usage = "human" if carrier == "human_space" else "still"
+    sp_zh = "室内" if space_env == "indoor" else "室外"
+    car_zh = {"human_space": "人物空间", "tabletop": "桌面台面", "handheld_bg": "手持近景"}[carrier]
+    sub_rel = f"{sp_zh}/{car_zh}"
+    return space_env, carrier, scene_usage, sub_rel, V7_ENV_LEAF_PREFIX_MAP[sub_rel]
+
+
+def _classify_v7_pose_category_and_dir(
+    obj: dict[str, Any],
+    raw_c3: str = "",
+    *,
+    prefer_existing_path: bool = False,
+) -> tuple[str, bool, str, str, str]:
+    """
+    推导 v7.0 动作与构图归属:
+      -> (pose_category, strict_cat_only, sub_dir_rel, filename_prefix, eff_cat_l3)
+    """
+    fp = str(obj.get("file_path") or "").replace("\\", "/")
+    c3_cand = str(raw_c3 or obj.get("cat_l3") or obj.get("cate3") or "").strip()
+    if prefer_existing_path:
+        m_cat = re.search(r"动作/(手部特写|静物构图)/([^/]+)/", fp)
+        if m_cat:
+            top_zh, sub_cat = m_cat.group(1), m_cat.group(2)
+            eff_c3 = c3_cand or sub_cat
+            if top_zh == "手部特写":
+                return "handheld_closeup", True, f"手部特写/{sub_cat}", f"{sub_cat}_手部", eff_c3
+            return "still_layout", True, f"静物构图/{sub_cat}", f"{sub_cat}_静物", eff_c3
+        for pcat, (dname, pref) in V7_POSE_SHARED_DIRS.items():
+            if f"动作/{dname}/" in fp:
+                return pcat, False, dname, pref, ""
+
+    pm = str(obj.get("product_mode") or "").strip().lower()
+    bz = str(obj.get("body_zone") or "").strip().lower()
+    pl = str(obj.get("placement") or "").strip().lower()
+    sc = str(obj.get("shot_scale") or "").strip().upper()
+    sl = str(obj.get("slot") or "").strip().upper()
+    pp = str(obj.get("pose_pool") or "").strip().upper()
+    req_seat = bool(obj.get("requires_seating")) or pl == "wear_seat" or sc == "SEATED_FULL" or sl == "DYNAMIC_SEATED"
+    txt = f"{obj.get('title') or ''} {obj.get('action_prompt_cn') or ''}"
+
+    is_hand_obj = sc in ("OBJ_HAND", "HAND_DETAIL") or (
+        (pm == "object" or bz == "object" or pl == "flatlay")
+        and any(k in txt for k in ("手持", "握持", "手部", "单手", "双手握", "敲击键盘"))
+    )
+    is_obj = pm == "object" or bz == "object" or pl == "flatlay" or pp.startswith("STILL_")
+
+    if is_hand_obj:
+        eff_c3 = c3_cand or "未分类"
+        cfs = _cat_fs_name(eff_c3)
+        return "handheld_closeup", True, f"手部特写/{cfs}", f"{cfs}_手部", eff_c3
+    if is_obj:
+        eff_c3 = c3_cand or "未分类"
+        cfs = _cat_fs_name(eff_c3)
+        return "still_layout", True, f"静物构图/{cfs}", f"{cfs}_静物", eff_c3
+    if bz == "footwear" or sc == "LOW_ANGLE_SHOE" or pp == "WEAR_FOOT":
+        dname, pref = V7_POSE_SHARED_DIRS["footwear_legs"]
+        return "footwear_legs", False, dname, pref, ""
+    if req_seat:
+        dname, pref = V7_POSE_SHARED_DIRS["human_seated"]
+        return "human_seated", False, dname, pref, ""
+    if pp == "WEAR_UPPER" or sc in ("CHEST_HALF", "HEAD_CLOSEUP", "MACRO_DETAIL", "THREE_QUARTER") or sl == "HALF_BODY":
+        dname, pref = V7_POSE_SHARED_DIRS["human_upper"]
+        return "human_upper", False, dname, pref, ""
+    dname, pref = V7_POSE_SHARED_DIRS["human_full"]
+    return "human_full", False, dname, pref, ""
+
+
+def _is_zh_pack_dir(pack_dir: Path) -> bool:
+    return (pack_dir / ZH_CARDS_DIRNAME / ZH_MANIFEST_FILE).exists() or any((pack_dir / m).exists() for m in ZH_PACK_MARKERS)
+
+
+def _is_legacy_pack_dir(pack_dir: Path) -> bool:
+    return any((pack_dir / m).exists() for m in LEGACY_PACK_MARKERS)
+
+
+def _pick_existing_path(primary: Path, *fallbacks: Path) -> Path:
+    """只读场景下优先定位 规则/ 内统一索引，若不存在则回退兼容 v6.1.0 路径。"""
+    if primary.is_file():
+        return primary
+    for fb in fallbacks:
+        if fb.is_file():
+            return fb
+    return primary
+
+
+def _resolve_pack_layout(target_dir: Path, for_write: bool = False) -> tuple[Path, Path, bool]:
+    """解析资产库根目录、实际视觉包目录以及是否启用 v6.2.0 纯中文扁平结构。"""
+    resolved = target_dir.expanduser().resolve()
+    if _is_zh_pack_dir(resolved):
+        return resolved, resolved, True
+    if (resolved / PACK_DIR_NAME).is_dir() and _is_legacy_pack_dir(resolved / PACK_DIR_NAME):
+        return resolved, resolved / PACK_DIR_NAME, False
+    if resolved.name == PACK_DIR_NAME or _is_legacy_pack_dir(resolved):
+        return resolved.parent, resolved, False
+    if for_write:
+        return resolved, resolved, True
+    raise FileNotFoundError(f"未找到中文资产包或 {PACK_DIR_NAME}: {resolved}")
+
+
+def _pack_paths(pack_dir: Path, is_zh: bool | None = None) -> dict[str, Any]:
+    """返回统一的子目录、索引文件与相对路径前缀映射。"""
+    zh = _is_zh_pack_dir(pack_dir) if is_zh is None else bool(is_zh)
+    if zh:
+        cards_dir = pack_dir / ZH_CARDS_DIRNAME
+        return {
+            "is_zh": True,
+            "pose_dir": pack_dir / ZH_POSE_DIRNAME,
+            "pose_index": cards_dir / ZH_POSE_INDEX_NAME,
+            "pose_index_legacy": pack_dir / ZH_POSE_DIRNAME / ZH_POSE_INDEX_NAME,
+            "pose_rel_prefix": ZH_POSE_DIRNAME,
+            "env_dir": pack_dir / ZH_ENV_DIRNAME,
+            "env_index": cards_dir / ZH_ENV_INDEX_NAME,
+            "env_index_legacy": pack_dir / ZH_ENV_DIRNAME / ZH_ENV_INDEX_NAME,
+            "env_rel_prefix": ZH_ENV_DIRNAME,
+            "color_dir": pack_dir / ZH_COLOR_DIRNAME,
+            "color_matrix": cards_dir / ZH_COLOR_MATRIX_NAME,
+            "color_matrix_legacy": pack_dir / ZH_COLOR_DIRNAME / ZH_COLOR_MATRIX_NAME,
+            "color_rel_prefix": ZH_COLOR_DIRNAME,
+            "cards_dir": cards_dir,
+            "persona_file": cards_dir / ZH_PERSONA_FILE,
+            "camera_file": cards_dir / ZH_CAMERA_FILE,
+            "lighting_file": cards_dir / ZH_LIGHTING_FILE,
+            "manifest_file": cards_dir / ZH_MANIFEST_FILE,
+            "manifest_file_legacy": pack_dir / ZH_MANIFEST_FILE,
+        }
+    return {
+        "is_zh": False,
+        "pose_dir": pack_dir / "pose_singles",
+        "pose_index": pack_dir / "pose_singles" / "pose_index.json",
+        "pose_index_legacy": pack_dir / "pose_singles" / "pose_index.json",
+        "pose_rel_prefix": "pose_singles",
+        "env_dir": pack_dir / "env_sheets",
+        "env_index": pack_dir / "env_sheets" / "env_index.json",
+        "env_index_legacy": pack_dir / "env_sheets" / "env_index.json",
+        "env_rel_prefix": "env_sheets",
+        "color_dir": pack_dir / "color_harmony",
+        "color_matrix": pack_dir / "color_harmony" / "color_harmony_matrix.json",
+        "color_matrix_legacy": pack_dir / "color_harmony" / "color_harmony_matrix.json",
+        "color_rel_prefix": "color_harmony",
+        "cards_dir": pack_dir / "cards",
+        "persona_file": pack_dir / "cards" / "persona_cards.json",
+        "camera_file": pack_dir / "cards" / "camera_rules.json",
+        "lighting_file": pack_dir / "cards" / "lighting_rules.json",
+        "manifest_file": pack_dir / "asset_pack_manifest.json",
+        "manifest_file_legacy": pack_dir / "asset_pack_manifest.json",
+    }
+
+
+def _infer_v6_pose_pool_tag(obj: dict[str, Any]) -> str:
+    cur = str(obj.get("pose_pool") or "").strip().upper()
+    if cur in ("WEAR_FULL", "WEAR_UPPER", "WEAR_FOOT", "STILL_PAIR", "STILL_ITEM"):
+        return cur
+    pm = str(obj.get("product_mode") or "").lower()
+    bz = str(obj.get("body_zone") or "").lower()
+    pl = str(obj.get("placement") or "").lower()
+    sc = str(obj.get("shot_scale") or "").upper()
+    sl = str(obj.get("slot") or "").upper()
+    txt = f"{obj.get('title', '')} {obj.get('action_prompt_cn', '')} {obj.get('cat_l3', '')} {obj.get('cate3', '')}"
+    if pm == "object" or bz == "object" or pl == "flatlay" or sc in ("OBJ_HERO", "OBJ_SIDE45", "OBJ_HAND", "OBJ_MACRO"):
+        return "STILL_PAIR" if (sc != "OBJ_HAND" and re.search(r"鞋|靴|跑鞋|板鞋", txt)) else "STILL_ITEM"
+    if bz == "footwear" or sc == "LOW_ANGLE_SHOE":
+        return "WEAR_FOOT"
+    if sl == "HALF_BODY" or sc in ("CHEST_HALF", "HEAD_CLOSEUP", "MACRO_DETAIL", "HAND_DETAIL", "THREE_QUARTER"):
+        return "WEAR_UPPER"
+    return "WEAR_FULL"
+
+
+def _infer_v6_env_3dim(obj: dict[str, Any], *, is_flatlay: bool | None = None) -> tuple[str, str, str]:
+    """统一推导 v6.0+ 空镜三维度标签 (scene_usage, space_env, season_tag)。"""
+    flat = (
+        is_flatlay
+        if is_flatlay is not None
+        else (str(obj.get("placement") or "").strip().lower() == "flatlay" or str(obj.get("product_mode") or "").strip().lower() == "object")
+    )
+    scene_usage = "still" if flat else ("still" if str(obj.get("scene_usage") or "").strip().lower() == "still" else "human")
+    is_indoor = bool(obj.get("is_indoor"))
+    space_env = "indoor" if is_indoor else "outdoor"
+    cur_season = str(obj.get("season_tag") or "").strip().lower()
+    if cur_season in ("all_season", "autumn_winter", "spring_summer"):
+        return scene_usage, space_env, cur_season
+    if is_indoor:
+        return scene_usage, space_env, "all_season"
+    title_str = f"{obj.get('title', '')} {' '.join(str(t) for t in (obj.get('scene_tags') or []))}"
+    if any(k in title_str for k in ("枯", "冬", "雪", "冰", "落叶", "荒漠", "寒")):
+        return scene_usage, space_env, "autumn_winter"
+    try:
+        g_ratio = float(obj.get("green_foliage_ratio") or 0.0)
+    except Exception:
+        g_ratio = 0.0
+    if g_ratio >= 0.28 or any(k in title_str for k in ("盛夏", "葱郁", "绿荫", "林荫")):
+        return scene_usage, space_env, "spring_summer"
+    return scene_usage, space_env, "all_season"
+
+
+_ORCHESTRATOR_GENERIC_POSE_MARKERS = (
+    "体态自然舒展",
+    "按实拍视角摆放主品并留足呼吸空间",
+    "体态挺拔舒展，四肢轮廓清晰无遮挡",
+    "近景重点突出肩颈舒展",
+    "专注展示局部面料纹理",
+    "清晰标示主品摆放高度",
+    "人物呈自然松弛坐姿，四肢与躯干重心协调",
+    "四肢与躯干重心协调",
+    "前后脚错位形成稳定动势",
+    "便于呈现手部配饰或持握比例",
+)
+
+_POSE_FAMILY_ALIAS = {
+    "walk_stride": "walk_stride",
+    "lean_rest": "lean_rest",
+    "env_interact": "lean_rest",
+    "step_climb": "step_climb",
+    "touch_garment": "touch_garment",
+    "garment_adjust": "touch_garment",
+    "pocket_casual": "pocket_casual",
+    "seated_chill": "seated_chill",
+    "stand_casual": "stand_casual",
+    "standing_casual": "stand_casual",
+}
+_GAZE_MODE_ALIAS = {
+    "candid_away": "candid_away",
+    "gentle_away": "candid_away",
+    "focus_detail": "focus_detail",
+    "look_down_focus": "focus_detail",
+    "natural_glance": "natural_glance",
+    "side_or_back": "side_or_back",
+    "back_away": "side_or_back",
+}
+_EXPR_VIBE_ALIAS = {
+    "gentle_smile": "gentle_smile",
+    "松弛浅笑": "gentle_smile",
+    "breezy_calm": "breezy_calm",
+    "舒展平静": "breezy_calm",
+    "focused_down": "focused_down",
+    "垂眸专注": "focused_down",
+    "cool_candid": "cool_candid",
+    "冷感抓拍": "cool_candid",
+}
+
+
+def _is_generic_pose_text(txt: str) -> bool:
+    s = str(txt or "").strip()
+    if not s or "实拍" in s:
+        return True
+    return any(m in s for m in _ORCHESTRATOR_GENERIC_POSE_MARKERS)
+
+
+def _load_deferred_vlm_manifest(cache_dir: Path) -> dict[str, Any]:
+    """读取延迟 VLM 分析清单（存于 .distill_cache，不进入 03_system_assets_pack）。"""
+    mf_path = cache_dir / DEFERRED_VLM_MANIFEST_NAME
+    if not mf_path.is_file():
+        return {"poses": {}, "scenes": {}}
+    try:
+        data = json.loads(mf_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return {
+                "poses": dict(data.get("poses") or {}),
+                "scenes": dict(data.get("scenes") or {}),
+            }
+    except Exception:
+        pass
+    return {"poses": {}, "scenes": {}}
+
+
+def _update_deferred_vlm_manifest(cache_dir: Path, section: str, entries: dict[str, Any]) -> None:
+    """线程安全增量合并延迟 VLM 分析清单。"""
+    if not entries:
+        return
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    mf_path = cache_dir / DEFERRED_VLM_MANIFEST_NAME
+    with _DEFERRED_MANIFEST_LOCK:
+        cur = _load_deferred_vlm_manifest(cache_dir)
+        sec_map = cur.setdefault(section, {})
+        sec_map.update(entries)
+        v4_common.save_json_atomic(mf_path, cur)
+
+
+def _remove_deferred_vlm_manifest_keys(cache_dir: Path, section: str, keys: list[str]) -> None:
+    """从延迟 VLM 清单中清理本批次已精校完的记录键，避免后续增量微批重复扫描。"""
+    if not keys:
+        return
+    mf_path = cache_dir / DEFERRED_VLM_MANIFEST_NAME
+    if not mf_path.is_file():
+        return
+    with _DEFERRED_MANIFEST_LOCK:
+        cur = _load_deferred_vlm_manifest(cache_dir)
+        sec_map = cur.get(section)
+        if not isinstance(sec_map, dict) or not sec_map:
+            return
+        removed = False
+        for k in keys:
+            if k in sec_map:
+                sec_map.pop(k, None)
+                removed = True
+        if removed:
+            v4_common.save_json_atomic(mf_path, cur)
 
 _V5_NOISE_TAG_PREFIXES = ("pitch:", "scale_bucket:", "src_scale:", "src_area:", "area_ratio:")
 _VALID_PLACEMENTS = ("wear_stand", "wear_seat", "wear_detail", "flatlay")
@@ -56,7 +480,7 @@ _VALID_SPACE_TYPES = (
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
-VISION_BIN = SCRIPTS_DIR / "vision_probe_bin"
+VISION_BIN = Path(os.environ.get("TMPDIR") or "/tmp") / "beike_vision_probe_bin"
 VISION_SRC = SCRIPTS_DIR / "vision_probe.swift"
 STYLE_REF_PATH = SKILL_ROOT / "resources" / "pose_mannequin_style_ref.jpg"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
@@ -191,7 +615,9 @@ FIXED_OBJECT_BLUEPRINT_PROMPT_EN = (
 )
 
 FIXED_MANNEQUIN_HEAD_RULE = (
-    "Bald smooth featureless egg-shaped BJD mannequin head with ONLY two thin perpendicular crosshair lines aligned to <Picture 1>'s head angle "
+    "Bald smooth featureless egg-shaped BJD mannequin head aligned to <Picture 1>'s head angle: "
+    "draw thin perpendicular facial crosshair lines ONLY when the face/profile is visible; "
+    "if <Picture 1> shows a BACK or REAR view, keep the back of the head 100% smooth and blank with ZERO crosshair lines "
     "(STRICTLY NO hair, NO bangs, NO bun, NO eyes, NO eyebrows, NO nose, NO mouth, NO ears, NO glasses/sunglasses, NO hat)."
 )
 
@@ -204,9 +630,10 @@ FIXED_MANNEQUIN_TAIL_CONSTRAINTS = (
     "Use clean geometric torso/pelvis centerline axes, circular ball-joint rings at shoulders/elbows/wrists/hips/knees/ankles, smooth shell-like featureless limbs, articulated five-finger hands, and smooth featureless geometric wedge feet. "
     "100% CLOSED UNBROKEN LIMB CONTOURS MANDATORY: Draw BOTH inner and outer boundary lines of every thigh, knee, calf/shin, ankle, foot, upper arm, forearm, hand, and torso continuously from joint ring to joint ring; "
     "NEVER leave open 'lost-edge' sketch gaps on sunlit sides or where boots/rocks/highlights occluded the limb—always complete the smooth bare mannequin limb tube underneath. "
+    "If the subject is seated or perched, keep the bent-knee seated limb geometry suspended cleanly in pure white space with ZERO bench, chair, stool, rock, or ground block drawn underneath. "
     "STRICTLY ONE SINGLE MANNEQUIN ONLY (NEVER draw front-and-back dual figures, turnaround sheets, or side-by-side clones). "
-    "Strictly NO muscle/rib/abdominal anatomy shading lines, NO collarbone shading, NO realistic breast curves or cleavage, NO swimsuit/bodysuit/lingerie seam lines, NO fashion croquis sketch hatching, "
-    "NO clothes, NO T-shirt, NO jacket, NO zippers, NO shoes/laces, NO hair, NO glasses, NO backpack, NO straps, NO trekking poles, NO phones/cups/props, NO horizon lines or scenery, NO gray tonal fill, NO text. "
+    "Strictly NO muscle/rib/pectoral/abdominal anatomy shading lines, NO collarbone shading, NO realistic breast curves or cleavage, NO swimsuit/bodysuit/underwear/brief seam lines, NO fashion croquis sketch hatching, "
+    "NO clothes, NO T-shirt, NO jacket, NO zippers, NO shoes/laces, NO ears, NO hair, NO glasses, NO backpack, NO straps, NO trekking poles, NO phones/cups/props, NO horizon lines or scenery, NO gray tonal fill, NO text. "
     "Vertical 3:4 pure white canvas with ~10% clean white margin around non-cropped edges."
 )
 
@@ -584,7 +1011,7 @@ def _build_sidecar_id_to_png_map(sub_dir: Path) -> dict[str, Path]:
     if not sub_dir.is_dir():
         return mapping
     for jp in sorted(sub_dir.rglob("*.json")):
-        if jp.name in ("pose_index.json", "env_index.json") or jp.name.startswith("._"):
+        if jp.name in ("pose_index.json", "env_index.json", ZH_POSE_INDEX_NAME, ZH_ENV_INDEX_NAME) or jp.name.startswith("._"):
             continue
         img_p = _find_sidecar_image_for_json(jp)
         if not img_p or not img_p.is_file() or img_p.stat().st_size <= 0:
@@ -657,7 +1084,7 @@ def _compute_env_dhash_and_foliage(png_path: Path) -> tuple[str, float]:
         return "", 0.0
     try:
         with Image.open(png_path) as im:
-            gray_small = im.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+            gray_small = im.convert("L").resize((9, 8), PIL_BILINEAR)
             g_arr = np.asarray(gray_small, dtype=np.int16)
             diff = g_arr[:, 1:] > g_arr[:, :-1]
             bits = 0
@@ -665,7 +1092,7 @@ def _compute_env_dhash_and_foliage(png_path: Path) -> tuple[str, float]:
                 bits = (bits << 1) | int(bool(b))
             dhash_hex = f"{bits:016x}"
 
-            rgb_small = im.convert("RGB").resize((64, 64), Image.Resampling.BILINEAR)
+            rgb_small = im.convert("RGB").resize((64, 64), PIL_BILINEAR)
             arr = np.asarray(rgb_small, dtype=np.float32)
             r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
             green_mask = (g > r * 1.15) & (g > b * 1.20) & (g > 55.0)
@@ -683,33 +1110,43 @@ def _strip_png_metadata_if_needed(img_path: Path) -> bool:
             has_meta = any(k in im.info for k in ("exif", "icc_profile", "comment", "xmp", "XML:com.adobe.xmp")) or (
                 ext == ".png" and bool(im.info)
             )
+            tid_tok = f"{os.getpid()}.{threading.get_ident()}"
             if ext in (".jpg", ".jpeg"):
                 if not has_meta and im.mode == "RGB":
                     return False
                 clean = im.convert("RGB")
-                tmp = img_path.with_name(f".{img_path.name}.tmp")
-                clean.save(tmp, format="JPEG", quality=96, subsampling=0, optimize=True)
-                tmp.replace(img_path)
+                tmp = img_path.with_name(f".{img_path.name}.tmp.{tid_tok}")
+                try:
+                    clean.save(tmp, format="JPEG", quality=96, subsampling=0, optimize=True)
+                    tmp.replace(img_path)
+                finally:
+                    tmp.unlink(missing_ok=True)
                 return True
             if ext == ".png":
                 if im.mode == "L":
                     if not has_meta:
                         return False
-                    tmp = img_path.with_name(f".{img_path.name}.tmp")
-                    im.save(tmp, format="PNG", optimize=True, compress_level=9)
-                    tmp.replace(img_path)
+                    tmp = img_path.with_name(f".{img_path.name}.tmp.{tid_tok}")
+                    try:
+                        im.save(tmp, format="PNG", optimize=True, compress_level=9)
+                        tmp.replace(img_path)
+                    finally:
+                        tmp.unlink(missing_ok=True)
                     return True
                 rgb = im.convert("RGB")
                 arr = np.asarray(rgb, dtype=np.uint8)
                 is_pure_gray = bool(np.array_equal(arr[:, :, 0], arr[:, :, 1]) and np.array_equal(arr[:, :, 1], arr[:, :, 2]))
                 if (not has_meta) and (not is_pure_gray):
                     return False
-                tmp = img_path.with_name(f".{img_path.name}.tmp")
-                if is_pure_gray:
-                    Image.fromarray(arr[:, :, 0], mode="L").save(tmp, format="PNG", optimize=True, compress_level=9)
-                else:
-                    rgb.save(tmp, format="PNG", optimize=True, compress_level=9)
-                tmp.replace(img_path)
+                tmp = img_path.with_name(f".{img_path.name}.tmp.{tid_tok}")
+                try:
+                    if is_pure_gray:
+                        Image.fromarray(arr[:, :, 0], mode="L").save(tmp, format="PNG", optimize=True, compress_level=9)
+                    else:
+                        rgb.save(tmp, format="PNG", optimize=True, compress_level=9)
+                    tmp.replace(img_path)
+                finally:
+                    tmp.unlink(missing_ok=True)
                 return True
         return False
     except Exception:
@@ -745,7 +1182,7 @@ def _analyze_pose_wireframe_geometry(raw_bytes: bytes) -> dict[str, Any]:
     """
     try:
         with Image.open(io.BytesIO(raw_bytes)) as im_raw:
-            gray = np.asarray(im_raw.convert("L").resize((240, 320), Image.Resampling.BILINEAR), dtype=np.float32)
+            gray = np.asarray(im_raw.convert("L").resize((240, 320), PIL_BILINEAR), dtype=np.float32)
     except Exception:
         return {"has_head_oval": True, "looks_female_hourglass": False, "waist_to_hip": 1.0, "hip_to_shoulder": 0.9}
 
@@ -790,7 +1227,7 @@ def _analyze_pose_wireframe_geometry(raw_bytes: bytes) -> dict[str, Any]:
     waist_w = _band_width(0.28, 0.38)
     hip_w = _band_width(0.42, 0.52)
 
-    has_head_oval = (y_min > 2) and (span_h >= 110) and (head_ink_rows >= 8) and (8.0 <= head_w <= 92.0)
+    has_head_oval = (y_min > 2) and (span_h >= 110) and (head_ink_rows >= 8) and (6.0 <= head_w <= 92.0)
     waist_to_hip = (waist_w / hip_w) if hip_w > 12.0 else 1.0
     hip_to_shoulder = (hip_w / shoulder_w) if shoulder_w > 12.0 else 0.9
     looks_female_hourglass = (
@@ -833,38 +1270,38 @@ def _infer_offline_pose_phrase(
 
     if has_back_pose:
         if shot_scale == "SEATED_FULL":
-            return "背向舒展坐姿", "人物背向镜头自然落坐，肩背与后襟版型轮廓完整展露，四肢摆放松弛协调。"
+            return "背向屈膝坐姿", "人物背向镜头落坐，肩背呈微前倾放松状态，双膝弯折顺势着地展现后襟廓形。"
         if raised_hands >= 1:
-            return "背向抬手回望", "人物背对镜头站立并单手轻抬，完整展示背部廓形、连帽兜帽结构与肩袖剪裁。"
-        return "正背垂直站姿", "人物呈自然背对站立视角，双肩舒展平顺，后背立体剪裁与下摆走势清晰无遮挡。"
+            return "背向抬手侧望", "人物背对镜头站立并单手轻抬至肩领处，肩线平稳打开，清晰呈现背部版型与肩袖走线。"
+        return "正背垂手站姿", "人物正背面垂直站立，双臂自然垂于髋侧，后背立裁廓形与下摆线条利落贴合。"
 
     if shot_scale == "SEATED_FULL":
         if raised_hands >= 1:
-            return "抬手随性坐姿", "人物自然屈膝落坐，单臂轻抬配合上身微微侧倾，展现松弛舒展的户外或休憩实穿状态。"
-        return "屈膝松弛坐姿", "人物呈自然松弛坐姿，双腿曲伸错落有致，四肢与躯干重心协调，适配户外石阶或室内休憩场景。"
+            return "抬手随性坐姿", "人物屈膝落坐且上身微侧倾，单臂自然抬起配合肘腕微屈，展现宽松舒适的坐姿折痕。"
+        return "屈膝放松坐姿", "人物双膝一屈一伸自然落坐，双臂搭放膝侧或微倚支撑点，肩髋重心稳健平衡。"
     if shot_scale == "CHEST_HALF":
         if raised_hands >= 1:
-            return "近景抬手半身", "近景胸上构图，人物单手轻抬至肩领或帽檐附近，重点突出肩颈舒展、领口拉链结构与袖肘褶皱。"
-        return "平视自然半身", "近景聚焦肩胸与上躯干比例，肩线挺拔自然，领口立体剪裁与门襟走线清晰可读。"
+            return "近景抬手半身", "胸上近景中单手微抬轻搭肩领旁侧，双肩微转错落，突显领口结构与袖肘自然折叠。"
+        return "平视半身站姿", "胸上近景居中站立，双肩放松下沉且肩臂自然垂顺，立体展现领襟与前胸版型层次。"
     if shot_scale == "HEAD_CLOSEUP":
-        return "头肩近景特写", "聚焦头部、耳际与肩领衔接区域，头部朝向明确，预留清晰头饰与面颊留白空间。"
+        return "头肩近景特写", "聚焦头部、颈侧与肩领衔接区域，头部微偏侧望，完整预留帽饰与面颊留白空间。"
     if shot_scale == "THREE_QUARTER":
-        return "七分身微倾站姿", "重心微倾落于一侧，手臂自然垂落或轻扶衣摆，呈现立体层次与宽松上装垂坠感。"
+        return "七分身微倾站姿", "单腿微承重令髋线略偏，手臂顺垂体侧或微屈靠近衣摆，七分画幅展露上装垂坠比例。"
     if shot_scale == "LOW_ANGLE_SHOE":
-        return "低机位跨步近景", "低机位聚焦足踝与鞋履着地步态，前后脚错位形成稳定行进动势。"
+        return "低机位迈步近景", "低机位贴近地面聚焦足踝与双脚一前一后交错迈步姿态，小腿发力线条利落干净。"
     if shot_scale == "HAND_DETAIL":
-        return "手部微屈持握", "聚焦腕部与五指自然微屈发力状态，清晰呈现袖口魔术贴及手部配饰佩戴比例。"
+        return "手部微屈持握", "聚焦腕部与五指微屈发力伸展角度，完整展现腕口与掌背佩戴贴合状态。"
     if shot_scale == "MACRO_DETAIL":
-        return "局部工艺特写", "专注展示局部面料肌理、缝线褶皱走势与结构衔接层次，画面简洁聚焦。"
+        return "局部细节特写", "聚焦特定局部结构的近距折叠与轮廓走势，手臂或躯干微倾形成干净紧凑的局部画面。"
 
     # FULL_BODY 默认基于腕/肩/髋相对高度细分站姿
     if raised_hands >= 2:
-        return "双手举臂站姿", "人物全身挺拔站立，双臂对称抬起靠近头肩两侧，充分拉开腋下与肩袖活动余量。"
+        return "双手举臂站姿", "人物全身平视站立，双臂对称上举至头肩两侧，充分拉开腋下与肩袖延展空间。"
     if raised_hands == 1:
-        return "单手轻抬站姿", "人物全身舒展站立，单手自然抬至肩领侧方，另一侧手臂放松垂落，体态生动自然。"
+        return "单手轻抬站姿", "人物全身重心稳落双足，单手曲肘抬至肩领侧方，另一臂自然垂顺髋旁。"
     if near_waist >= 2:
-        return "双手插兜叉腰站", "人物重心微移，双手轻搭髋侧或自然插兜，挺拔站姿突显下摆收腰与衣身轮廓。"
-    return "全身舒展站姿", "人物全身挺拔自然站立，双臂顺畅垂放体侧，四肢比例舒展、衣身上下轮廓清晰无遮挡。"
+        return "双手搭胯站姿", "人物单膝微松、重心略偏一侧，双手微屈搭放髋胯外侧，利落收束腰腹及下摆轮廓。"
+    return "全身舒展站姿", "人物双足微开稳立，肩线自然下沉且双臂顺垂体侧，单膝微松形成松弛利落的全身站姿。"
 
 
 def _compute_image_camera_pitch(im: dict[str, Any], action_txt: str = "") -> str:
@@ -973,7 +1410,10 @@ def _infer_pose_seeding_semantics(
     sc = str(shot_scale or "").strip().upper()
     h = int(hashlib.md5((seed_key or txt).encode("utf-8")).hexdigest()[:8], 16)
 
-    pose_family = str(cal.get("pose_family") or "").strip().lower()
+    raw_pf = str(cal.get("pose_family") or "").strip().lower()
+    pose_family = _POSE_FAMILY_ALIAS.get(raw_pf, "")
+    if (not requires_seating) and sc != "SEATED_FULL" and pose_family == "seated_chill":
+        pose_family = ""
     if not pose_family:
         if any(k in txt for k in ("攀", "爬", "登", "阶", "跨")):
             pose_family = "step_climb"
@@ -990,7 +1430,8 @@ def _infer_pose_seeding_semantics(
         else:
             pose_family = "stand_casual"
 
-    gaze_mode = str(cal.get("gaze_mode") or "").strip().lower()
+    raw_gm = str(cal.get("gaze_mode") or "").strip().lower()
+    gaze_mode = _GAZE_MODE_ALIAS.get(raw_gm, "")
     if has_back_pose:
         gaze_mode = "side_or_back"
     elif pose_family in ("step_climb", "touch_garment"):
@@ -1000,11 +1441,10 @@ def _infer_pose_seeding_semantics(
         if pose_family == "walk_stride":
             gaze_mode = ("candid_away", "candid_away", "focus_detail", "natural_glance")[h % 4]
         else:
-            gaze_mode = ("candid_away", "gentle_away", "focus_detail", "natural_glance")[h % 4]
-            if gaze_mode == "gentle_away":
-                gaze_mode = "candid_away"
+            gaze_mode = ("candid_away", "candid_away", "focus_detail", "natural_glance")[h % 4]
 
-    expr_vibe = str(cal.get("expression_vibe") or "").strip().lower()
+    raw_ev = str(cal.get("expression_vibe") or "").strip()
+    expr_vibe = _EXPR_VIBE_ALIAS.get(raw_ev, _EXPR_VIBE_ALIAS.get(raw_ev.lower(), ""))
     if not expr_vibe:
         if gaze_mode == "focus_detail":
             expr_vibe = "focused_down"
@@ -1217,7 +1657,7 @@ def _build_clean_pose_copy(
             title = f"手持演示构图 · {final_short or scale_cn}"
             default_obj_cn = (
                 f"关节手自然握持静物单品构图（{scale_cn}），"
-                "清晰标示手指抓握姿态、手持倾斜角度与单品轮廓占位，画面无多余背景杂物。"
+                "单手五指微屈扣住单品侧缘并呈斜向举起，主品轮廓占幅清晰，周边背景完全留白。"
             )
         elif str(style_kind or "").strip() == "flatlay_still":
             title = f"桌面静物摆拍 · {final_short or scale_cn}"
@@ -1229,7 +1669,7 @@ def _build_clean_pose_copy(
             title = f"静物空间构图 · {final_short or scale_cn}"
             default_obj_cn = (
                 f"静物空间透视占位构图（{scale_cn}），"
-                "清晰标示主品摆放高度、倾角、支撑面及旁侧陪衬道具空间关系。"
+                "三维轮廓顺支撑面透视斜向陈列，旁侧陪衬物与主体间距比例清晰完整。"
             )
         action_cn = final_desc or default_obj_cn
         if not action_cn.endswith(("。", "！", "？")):
@@ -1298,7 +1738,7 @@ def _analyze_clean_env_visual_profile(
     """
     with Image.open(png_path) as im_raw:
         im_raw.draft("RGB", (192, 256))
-        rgb_im = im_raw.convert("RGB").resize((96, 128), Image.Resampling.BILINEAR)
+        rgb_im = im_raw.convert("RGB").resize((96, 128), PIL_BILINEAR)
         hsv_im = rgb_im.convert("HSV")
     rgb = np.asarray(rgb_im, dtype=np.float32)
     hsv = np.asarray(hsv_im, dtype=np.float32)
@@ -1396,9 +1836,9 @@ def _ensure_lighting_rules_cover_envs(
     pack_dir: Path,
     envs: list[dict[str, Any]],
 ) -> None:
-    """确保 cards/lighting_rules.json 覆盖全部空镜使用的 lighting_tag，保持闭合门禁通过。"""
-    cards_dir = pack_dir / "cards"
-    lr_path = cards_dir / "lighting_rules.json"
+    """确保光影规则文件（规则/光影规则.json 或 cards/lighting_rules.json）覆盖全部空镜使用的 lighting_tag。"""
+    p = _pack_paths(pack_dir)
+    lr_path = p["lighting_file"]
     if not lr_path.is_file():
         return
     try:
@@ -1455,32 +1895,69 @@ def _write_bytes_atomic(path: Path, data: bytes) -> None:
 
 
 def _check_http_health(url: str, timeout: float = 2.0) -> bool:
-    """快速探活 HTTP 服务是否可达。"""
-    base = url.rstrip("/")
-    for target in (f"{base}/health", base):
-        try:
-            with urllib.request.urlopen(urllib.request.Request(target, method="GET"), timeout=timeout) as resp:
-                if 200 <= resp.status < 500:
-                    return True
-        except Exception:
+    """快速探活 HTTP 服务是否可达（支持逗号分隔多地址，任一可达即 True）。"""
+    for item in str(url or "").split(","):
+        base = item.strip().rstrip("/")
+        if not base:
             continue
+        for target in (f"{base}/health", base):
+            try:
+                with urllib.request.urlopen(urllib.request.Request(target, method="GET"), timeout=timeout) as resp:
+                    if 200 <= resp.status < 500:
+                        return True
+            except Exception:
+                continue
     return False
 
 
 def _probe_h3_engine(url: str, timeout: float = 2.0) -> str:
-    """读取远端 /health 引擎标识（如 fast_vision_pro6000）。"""
-    base = (url or "").strip().rstrip("/")
-    if not base:
-        return ""
-    try:
-        with urllib.request.urlopen(urllib.request.Request(f"{base}/health", method="GET"), timeout=timeout) as resp:
-            if 200 <= resp.status < 300:
-                obj = json.loads(resp.read().decode("utf-8"))
-                if isinstance(obj, dict):
-                    return str(obj.get("engine") or "").strip()
-    except Exception:
-        pass
+    """读取远端 /health 引擎标识（如 fast_vision_pro6000，支持逗号分隔多地址）。"""
+    for item in str(url or "").split(","):
+        base = item.strip().rstrip("/")
+        if not base:
+            continue
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"{base}/health", method="GET"), timeout=timeout) as resp:
+                if 200 <= resp.status < 300:
+                    obj = json.loads(resp.read().decode("utf-8"))
+                    if isinstance(obj, dict):
+                        eng = str(obj.get("engine") or "").strip()
+                        if eng:
+                            return eng
+        except Exception:
+            pass
     return ""
+
+
+def _discover_fast_vision_urls(primary_url: str, timeout: float = 0.6) -> list[str]:
+    """解析逗号分隔 fast_vision 地址；若仅传入 :6006 则自动探测同机/隧道 :6007 双实例。"""
+    urls = [u.strip().rstrip("/") for u in str(primary_url or "").split(",") if u.strip()]
+    if len(urls) == 1:
+        parsed = urllib.parse.urlparse(urls[0])
+        host = (parsed.hostname or "").strip().lower()
+        if parsed.scheme in ("http", "https") and host in ("127.0.0.1", "localhost", "::1") and parsed.port:
+            cand_port = int(parsed.port) + 1
+            cand_url = f"{parsed.scheme}://{parsed.hostname}:{cand_port}"
+            if cand_url not in urls and _probe_h3_engine(cand_url, timeout=timeout) == "fast_vision_pro6000":
+                urls.append(cand_url)
+    return urls
+
+
+def _is_unrecoverable_job_error(err_msg: str | None) -> bool:
+    """判断错误是否属于不可恢复废片（406/散景糊底/门禁耗尽），避免低并发末尾拖尾重试。"""
+    txt = str(err_msg or "")
+    return any(
+        tok in txt
+        for tok in (
+            "UNRECOVERABLE_ASSET",
+            "HTTP 406",
+            "HTTP Error 406",
+            "gate failed after",
+            "env_pure_bokeh_smear",
+            "env_blurry_blank",
+            "precheck_pure_bokeh_bg",
+        )
+    )
 
 
 def _run_concurrent_jobs_with_retry(
@@ -1506,6 +1983,7 @@ def _run_concurrent_jobs_with_retry(
     cached_cnt = 0
     gpu_cnt = 0
     failed_indices: list[int] = []
+    failed_errors: dict[int, str] = {}
     results: list[dict[str, Any] | None] = [None] * total
     lock = threading.Lock()
 
@@ -1593,6 +2071,7 @@ def _run_concurrent_jobs_with_retry(
                         gpu_cnt += 1
                 else:
                     failed_indices.append(idx)
+                    failed_errors[idx] = str(err_msg or "")
                 _log_progress()
             if err_msg is not None:
                 _record_failure(idx, err_msg, "primary")
@@ -1600,27 +2079,39 @@ def _run_concurrent_jobs_with_retry(
     with lock:
         _log_progress(force=True)
 
-    # 若存在瞬断失败项且非 dry_run，用低并发做 1 轮兜底重试
+    # 区分「可重试瞬断错误」与「406/纯散景不可恢复废片」，废片绝不进末尾低并发拖尾重试
     if failed_indices and not dry_run:
-        retry_workers = max(1, min(4, workers, len(failed_indices)))
-        retry_start_msg = f"[{label}] 对 {len(failed_indices)} 张失败任务启动低并发 (workers={retry_workers}) 兜底重试..."
-        print(retry_start_msg, file=sys.stderr, flush=True)
-        if task_logger is not None:
-            task_logger.log("WARN", f"{label}_retry", retry_start_msg)
+        retryable_indices = [i for i in failed_indices if not _is_unrecoverable_job_error(failed_errors.get(i))]
+        unrecoverable_indices = [i for i in failed_indices if _is_unrecoverable_job_error(failed_errors.get(i))]
+        retry_still_failed: list[str] = [
+            f"{jobs[i].get('file_stem')}: {failed_errors.get(i, 'unrecoverable')}"
+            for i in unrecoverable_indices
+        ]
         retry_ok = 0
-        retry_still_failed: list[str] = []
-        with ThreadPoolExecutor(max_workers=retry_workers) as ex:
-            futs = [ex.submit(_run_indexed, i) for i in failed_indices]
-            for fut in as_completed(futs):
-                idx, meta, err_msg = fut.result()
-                if meta is not None:
-                    results[idx] = meta
-                    retry_ok += 1
-                else:
-                    _record_failure(idx, str(err_msg or "unknown"), "retry")
-                    retry_still_failed.append(f"{jobs[idx].get('file_stem')}: {err_msg}")
-        retry_end_msg = f"[{label}] 重试结束: 挽回={retry_ok}/{len(failed_indices)} 仍失败={len(retry_still_failed)}"
-        print(retry_end_msg, file=sys.stderr, flush=True)
+        if retryable_indices:
+            retry_workers = max(1, min(4, workers, len(retryable_indices)))
+            retry_start_msg = (
+                f"[{label}] 对 {len(retryable_indices)} 张可重试失败任务启动低并发 (workers={retry_workers}) 兜底重试"
+                + (f"（已快跳过 {len(unrecoverable_indices)} 张不可恢复废片）..." if unrecoverable_indices else "...")
+            )
+            print(retry_start_msg, file=sys.stderr, flush=True)
+            if task_logger is not None:
+                task_logger.log("WARN", f"{label}_retry", retry_start_msg)
+            with ThreadPoolExecutor(max_workers=retry_workers) as ex:
+                futs = [ex.submit(_run_indexed, i) for i in retryable_indices]
+                for fut in as_completed(futs):
+                    idx, meta, err_msg = fut.result()
+                    if meta is not None:
+                        results[idx] = meta
+                        retry_ok += 1
+                    else:
+                        _record_failure(idx, str(err_msg or "unknown"), "retry")
+                        retry_still_failed.append(f"{jobs[idx].get('file_stem')}: {err_msg}")
+            retry_end_msg = f"[{label}] 重试结束: 挽回={retry_ok}/{len(retryable_indices)} 仍失败={len(retry_still_failed)}"
+            print(retry_end_msg, file=sys.stderr, flush=True)
+        else:
+            retry_end_msg = f"[{label}] {len(unrecoverable_indices)} 张不可恢复废片已快速跳过，无需启动低并发重试"
+            print(retry_end_msg, file=sys.stderr, flush=True)
         if task_logger is not None:
             task_logger.update_job(
                 doneCount=done - len(retry_still_failed),
@@ -1653,7 +2144,7 @@ def _compute_sharpness(img: Image.Image) -> float:
     w, h = gray.size
     scale = 480.0 / max(w, h, 1)
     if scale < 1.0:
-        gray = gray.resize((max(32, int(w * scale)), max(32, int(h * scale))), Image.Resampling.BILINEAR)
+        gray = gray.resize((max(32, int(w * scale)), max(32, int(h * scale))), PIL_BILINEAR)
 
     def _lap(g: Image.Image) -> float:
         arr = np.asarray(g, dtype=np.float32)
@@ -1670,7 +2161,7 @@ def _compute_sharpness(img: Image.Image) -> float:
 
 def _detect_collage(img: Image.Image) -> bool:
     """检测自然实拍图/空镜的纯色分割条（带双侧反差校验，防雪地/白墙/线稿误判）或无白边无缝拼接拼图。"""
-    arr = np.asarray(img.convert("RGB").resize((360, 480), Image.Resampling.BILINEAR), dtype=np.float32)
+    arr = np.asarray(img.convert("RGB").resize((360, 480), PIL_BILINEAR), dtype=np.float32)
     gray = arr.mean(axis=2)
     h, w = gray.shape
     overall_white = float((gray >= 238).mean())
@@ -1765,7 +2256,7 @@ def _extract_image_visual_stats(img_p: Path) -> dict[str, Any]:
         except Exception:
             pass
 
-        rgb = raw_im.convert("RGB").resize((120, 160), Image.Resampling.BILINEAR)
+        rgb = raw_im.convert("RGB").resize((120, 160), PIL_BILINEAR)
         arr = np.asarray(rgb, dtype=np.float32)
 
     mean_rgb = arr.mean(axis=(0, 1))
@@ -2281,7 +2772,7 @@ _STYLE_REF_VEC_CACHE: np.ndarray | None = None
 
 
 def _normalized_gray_vec(img: Image.Image) -> np.ndarray | None:
-    arr = np.asarray(img.convert("L").resize((48, 64), Image.Resampling.BILINEAR), dtype=np.float32).ravel()
+    arr = np.asarray(img.convert("L").resize((48, 64), PIL_BILINEAR), dtype=np.float32).ravel()
     arr = arr - float(arr.mean())
     norm = float(np.linalg.norm(arr))
     if norm < 1e-6:
@@ -2422,16 +2913,16 @@ def _normalize_wireframe_visual_style(
         else:
             tw, th = target_size
             if (iw, ih) != (tw, th):
-                im_l = im_l.resize((tw, th), Image.Resampling.LANCZOS)
+                im_l = im_l.resize((tw, th), PIL_LANCZOS)
 
     gray_f = np.asarray(im_l, dtype=np.float32)
     small_bg_w, small_bg_h = max(48, tw // 4), max(64, th // 4)
     bg_small = (
-        im_l.resize((small_bg_w, small_bg_h), Image.Resampling.BILINEAR)
+        im_l.resize((small_bg_w, small_bg_h), PIL_BILINEAR)
         .filter(ImageFilter.MaxFilter(7))
         .filter(ImageFilter.BoxBlur(2))
     )
-    bg_local = np.asarray(bg_small.resize((tw, th), Image.Resampling.BILINEAR), dtype=np.float32)
+    bg_local = np.asarray(bg_small.resize((tw, th), PIL_BILINEAR), dtype=np.float32)
     if is_object:
         # 静物空间构图（台面+陪衬+手持）过滤浅灰阴影纸底，保留真实黑色轮廓线条
         ink_raw = np.maximum(np.maximum(0.0, bg_local - gray_f), np.maximum(0.0, 248.0 - gray_f))
@@ -2444,7 +2935,7 @@ def _normalize_wireframe_visual_style(
     # 双人并排自愈（存量库修复：裁取左半单人并水平居中于纯白画布，不强行放大）
     if fix_dual_split and not is_object:
         preview_gray = np.asarray(
-            Image.fromarray(np.clip(255.0 - ink, 0, 255).astype(np.uint8), mode="L").resize((240, 320), Image.Resampling.BILINEAR),
+            Image.fromarray(np.clip(255.0 - ink, 0, 255).astype(np.uint8), mode="L").resize((240, 320), PIL_BILINEAR),
             dtype=np.float32,
         )
         is_dual, split_c = _detect_dual_mannequin_split(preview_gray)
@@ -2491,9 +2982,12 @@ def _check_pose_limb_watertightness(
     *,
     is_object: bool = False,
     is_headless: bool = False,
+    shot_scale: str = "FULL_BODY",
 ) -> tuple[bool, str]:
-    """双侧肢体水密漫水检测：拦截大腿/小腿/臂部外轮廓缺失导致外部背景灌入肢体管内的缺线残次稿。"""
+    """双侧上下分段闭合内腔支撑检测：拦截大腿/小腿外轮廓断裂，兼顾半身/坐姿景别与交叉腿防误杀。"""
     if is_object or is_headless:
+        return True, "ok"
+    if str(shot_scale or "FULL_BODY").strip().upper() != "FULL_BODY":
         return True, "ok"
     try:
         with Image.open(io.BytesIO(raw_bytes)) as im:
@@ -2517,41 +3011,70 @@ def _check_pose_limb_watertightness(
     else:
         sh, sw = h, w
         w2 = w_dil
+    ys_raw, xs_raw = np.where(w2)
+    if len(ys_raw) < 50:
+        return True, "ok"
+    w2_sealed = w2.copy()
+    if int(ys_raw.max()) >= sh - 4:
+        bot_cols = np.where(w2[-4:, :])[1]
+        if len(bot_cols) >= 2:
+            w2_sealed[-1, int(bot_cols.min()) : int(bot_cols.max()) + 1] = True
     ext = np.zeros((sh, sw), dtype=bool)
-    ext[0, :] = ~w2[0, :]
-    ext[-1, :] = ~w2[-1, :]
-    ext[:, 0] = ~w2[:, 0]
-    ext[:, -1] = ~w2[:, -1]
+    ext[0, :] = ~w2_sealed[0, :]
+    ext[-1, :] = ~w2_sealed[-1, :]
+    ext[:, 0] = ~w2_sealed[:, 0]
+    ext[:, -1] = ~w2_sealed[:, -1]
     for _ in range(max(sh, sw)):
         nxt = ext.copy()
         nxt[1:, :] |= ext[:-1, :]
         nxt[:-1, :] |= ext[1:, :]
         nxt[:, 1:] |= ext[:, :-1]
         nxt[:, :-1] |= ext[:, 1:]
-        nxt &= ~w2
+        nxt &= ~w2_sealed
         if np.array_equal(nxt, ext):
             break
         ext = nxt
-    interior = (~w2) & (~ext)
-    ys, xs = np.where(w2)
-    if len(ys) < 50:
-        return True, "ok"
-    y1, y2 = int(ys.min()), int(ys.max())
+    interior = (~w2_sealed) & (~ext)
+    # 3px 8-邻域膨胀生成闭合内腔邻域支撑掩码，避免交叉腿被中轴切分误判
+    near_int = interior.copy()
+    for _ in range(3):
+        d = near_int.copy()
+        d[1:, :] |= near_int[:-1, :]
+        d[:-1, :] |= near_int[1:, :]
+        d[:, 1:] |= near_int[:, :-1]
+        d[:, :-1] |= near_int[:, 1:]
+        d[1:, 1:] |= near_int[:-1, :-1]
+        d[1:, :-1] |= near_int[:-1, 1:]
+        d[:-1, 1:] |= near_int[1:, :-1]
+        d[:-1, :-1] |= near_int[1:, 1:]
+        near_int = d
+    y1, y2 = int(ys_raw.min()), int(ys_raw.max())
     bh = y2 - y1
     if bh < int(sh * 0.27):
         return True, "ok"
-    ly1, ly2 = y1 + int(bh * 0.52), y1 + int(bh * 0.88)
-    mx = int(round((int(xs.min()) + int(xs.max())) * 0.5))
-    l_wall = int(w2[ly1:ly2, :mx].sum())
-    r_wall = int(w2[ly1:ly2, mx:].sum())
-    l_int = int(interior[ly1:ly2, :mx].sum())
-    r_int = int(interior[ly1:ly2, mx:].sum())
-    l_rat = l_int / max(1, l_wall)
-    r_rat = r_int / max(1, r_wall)
-    min_wall = max(25, int(sh * 0.075))
-    ok = (l_wall < min_wall or l_rat >= 0.36) and (r_wall < min_wall or r_rat >= 0.36)
-    if not ok:
-        return False, f"broken_limb_outline:L={l_rat:.2f},R={r_rat:.2f}"
+    min_band_wall = max(20, int(sh * 0.05))
+    min_active_rows = max(6, int(bh * 0.08))
+    for bname, f0, f1 in (("thigh", 0.48, 0.68), ("calf", 0.70, 0.90)):
+        ry1, ry2 = y1 + int(bh * f0), y1 + int(bh * f1)
+        if ry2 <= ry1 + 2:
+            continue
+        band_w = w2_sealed[ry1:ry2, :]
+        _, b_xs = np.where(band_w)
+        if len(b_xs) < 2:
+            continue
+        band_mx = int(round((int(b_xs.min()) + int(b_xs.max())) * 0.5))
+        for side, col_slice in (("L", slice(0, band_mx)), ("R", slice(band_mx, sw))):
+            wb = w2_sealed[ry1:ry2, col_slice]
+            bb = (w2_sealed & near_int)[ry1:ry2, col_slice]
+            w_sum = int(wb.sum())
+            w_rows = wb.sum(axis=1) >= 1
+            active_r = int(w_rows.sum())
+            if w_sum < min_band_wall or active_r < min_active_rows:
+                continue
+            backed_rat = int(bb.sum()) / max(1, w_sum)
+            cov = int((w_rows & (bb.sum(axis=1) >= 1)).sum()) / max(1, active_r)
+            if backed_rat < 0.55 or cov < 0.55:
+                return False, f"broken_limb_{bname}_{side}:rat={backed_rat:.2f},cov={cov:.2f}"
     return True, "ok"
 
 
@@ -2560,12 +3083,13 @@ def _check_pose_wireframe_purity(
     is_object: bool = False,
     is_headless: bool = False,
     *,
+    shot_scale: str = "FULL_BODY",
     check_watertight: bool = False,
 ) -> tuple[bool, str]:
     """校验线稿纯度：拦截彩色花屏、空白废片、双人并排切分、贯通分屏框线、实体大黑块及贴边杂物。"""
     try:
         with Image.open(io.BytesIO(raw_bytes)) as cand_im:
-            arr = np.asarray(cand_im.convert("RGB").resize((240, 320), Image.Resampling.BILINEAR), dtype=np.float32)
+            arr = np.asarray(cand_im.convert("RGB").resize((240, 320), PIL_BILINEAR), dtype=np.float32)
     except Exception as exc:
         return False, f"decode_err:{exc}"
     chroma = arr.max(axis=2) - arr.min(axis=2)
@@ -2615,7 +3139,12 @@ def _check_pose_wireframe_purity(
         if four_nonwhite > 0.025:
             return False, f"border_clutter:{four_nonwhite:.3f}"
     if check_watertight and (not is_object) and (not is_headless):
-        wt_ok, wt_reason = _check_pose_limb_watertightness(raw_bytes, is_object=is_object, is_headless=is_headless)
+        wt_ok, wt_reason = _check_pose_limb_watertightness(
+            raw_bytes,
+            is_object=is_object,
+            is_headless=is_headless,
+            shot_scale=shot_scale,
+        )
         if not wt_ok:
             return False, wt_reason
     return True, "ok"
@@ -2761,17 +3290,17 @@ def _extract_clean_pose_kinematics(
 
 
 def _mannequin_anatomy_clause(gender: str) -> str:
-    """统一为极简光滑 BJD 工业球形关节素体风格，男女仅通过骨骼肩胯比例区分，严禁腹肌/胸肌解剖线或时装速写线。"""
+    """统一为极简光滑 BJD 工业球形关节素体风格，男女仅通过骨骼肩胯比例区分，严禁腹肌/胸肌/内裤缝线。"""
     if str(gender or "").strip().lower() == "male":
         return (
             "masculine broad-shouldered straight-waisted minimalist smooth industrial ball-jointed mannequin "
-            "(flat chest shell, straight rectangular torso, narrow straight male hips, broader flat shoulders with shoulder-to-hip ratio ~1.35; "
-            "ZERO hourglass waist, ZERO hip flare, ZERO realistic chest/abs anatomy lines)"
+            "(smooth continuous flat torso and pelvic shell, straight rectangular torso, narrow straight male hips, broader flat shoulders with shoulder-to-hip ratio ~1.35; "
+            "ZERO hourglass waist, ZERO hip flare, ZERO pectoral/chest muscle lines, ZERO six-pack/abdominal muscle lines, ZERO underwear/brief seam lines)"
         )
     return (
         "feminine slender minimalist smooth industrial ball-jointed mannequin "
         "(smooth featureless contoured chest-and-pelvis shell with natural waist taper and shoulder-to-hip ratio ~1.05; "
-        "STRICTLY same plain industrial BJD construction as male model, ZERO realistic breasts/cleavage lines, ZERO bodysuit/swimsuit seam lines, ZERO fashion croquis hatching)"
+        "STRICTLY same plain industrial BJD construction as male model, ZERO realistic breasts/cleavage lines, ZERO pectoral/abdominal muscle lines, ZERO bikini/bodysuit/underwear seam lines, ZERO fashion croquis hatching)"
     )
 
 
@@ -2864,7 +3393,7 @@ def _verify_pose_wireframe_vlm(
             'Return strict JSON ONLY: {"pass": true|false, "defects": []}.'
         )
     try:
-        res = v4_common.vlm_inspect_image_bytes(vlm_url, raw_bytes, vp, timeout=35)
+        res = v4_common.vlm_inspect_image_bytes(vlm_url, raw_bytes, vp, timeout=35, max_tokens=96)
         if isinstance(res, dict) and "pass" in res:
             passed = bool(res.get("pass"))
             defs = [str(d).strip() for d in (res.get("defects") or []) if str(d).strip()]
@@ -2874,61 +3403,67 @@ def _verify_pose_wireframe_vlm(
     return True, []
 
 
-def _calibrate_pose_record_vlm(
-    src_img: Path,
-    wireframe_bytes: bytes,
-    *,
-    cur_meta: dict[str, Any],
-    vlm_url: str,
-    cache_dir: Path,
-) -> dict[str, Any]:
-    """
-    结合【左侧实拍原图 + 右侧线稿】并排对照图，由 VLM 逐图独立校对单条动作记录的真实 JSON 属性，
-    根治整帖广播导致的男女串标、原图与线稿动作不一致、无头半截误入全身槽、背影漏标与模板套话问题。
-    按线稿内容哈希缓存在 .distill_cache/v44_pose_cal_c_{wsha}.json。
-    """
-    wsha = hashlib.sha1(wireframe_bytes).hexdigest()[:16]
-    is_obj_mode = str(cur_meta.get("product_mode") or "") == "object"
-    c_file = cache_dir / f"v44_pose_cal_c_{wsha}.json"
-    if c_file.is_file():
-        try:
-            cached = json.loads(c_file.read_text(encoding="utf-8"))
-            if isinstance(cached, dict) and "valid" in cached:
-                return cached
-        except Exception:
-            pass
+_POSE_PAIR_CALIBRATE_PROMPT_OBJ = (
+    "你将看到一张左右拼接对照图：【左图=实拍静物原图】、【右图=白底黑线空间占位线稿】。\n"
+    "判断左图是手持展示（有人手拿握/托举商品）、还是桌面台面多物摆拍（放在桌面/盒旁且旁侧有其他陪衬物）、还是车把/纯近景微距，严格返回 JSON：\n"
+    '{"valid":true|false,"reject_reason":"","shot_scale":"OBJ_HAND|OBJ_HERO|OBJ_SIDE45|OBJ_MACRO",'
+    '"short_pose":"4到8个纯中文字概括构图如单手握持斜举/桌面斜陈含盒/桌面俯拍平铺",'
+    '"action_prompt_cn":"20到45个纯中文字具体描述：若手持则描述手型握姿与商品朝向；若桌面摆拍则描述桌面摆放角度及旁侧陪衬物品（如包装盒/日历/配件）关系"}\n'
+    "规则：1）左图若是手拿着商品而右图完全没画出握持人手、或左图桌上摆着且旁有他物而右图变成完全失真乱涂，则判 valid=false；"
+    "2）中文描述禁止出现英文字母，禁止出现“线稿/人台/素体/包围盒/规则”字样。"
+)
 
+_POSE_PAIR_CALIBRATE_PROMPT_HUMAN = (
+    "你将看到一张左右拼接对照图：【左图=实拍原图】、【右图=提取出的白底黑线人台姿态图】。\n"
+    "请以【右图】动作几何为主、以【左图】真人脸部神态与随身小道具为辅，逐项返回严格 JSON：\n"
+    '{"valid":true|false,"reject_reason":"","gender":"male|female","age_group":"young_adult|middle_aged|youth",'
+    '"shot_scale":"FULL_BODY|THREE_QUARTER|SEATED_FULL|CHEST_HALF|HEAD_CLOSEUP|MACRO_DETAIL|HAND_DETAIL|LOW_ANGLE_SHOE",'
+    '"has_back_pose":true|false,"short_pose":"4到8个纯中文字概括具体动作","action_prompt_cn":"25到48个纯中文字具体描摹站坐朝向双腿手势",'
+    '"pose_family":"walk_stride|lean_rest|step_climb|touch_garment|pocket_casual|seated_chill|stand_casual",'
+    '"gaze_mode":"candid_away|focus_detail|natural_glance|side_or_back",'
+    '"expression_vibe":"gentle_smile|breezy_calm|focused_down|cool_candid",'
+    '"expression_cue":"14到32个纯中文字描摹左图真实日常微表情与视线状态",'
+    '"head_direction":"例如头微转向左前方/微低头看衣领/平视前方",'
+    '"hand_gesture":"例如左手轻扶衣领/双手插兜/自然垂臂轻摆",'
+    '"prop_tag":"none|coffee_cup|backpack_strap|canvas_tote|rail_or_rock_touch",'
+    '"prop_generic_desc":"去品牌日常道具短语如手持无标热咖啡纸杯/搭素色双肩包单侧肩带，无道具则留空"}\n'
+    "必须遵守以下硬性规则（违反任一条直接校准或判 valid=false）：\n"
+    "1. 剔除残次（valid=false）：右图出现多人/上下或左右拼格、人物严重残缺变形、手中明显残留手杖/水杯/手机等道具轮廓、右图姿势与左图完全错位（如左站右坐）、仅拍腰部以下无头裤腿、或双膝跪地。\n"
+    "2. 性别铁律：只要右图呈现出沙漏细腰宽胯/胸部曲线，或存在叉腰扭胯、并膝斜坐、手扶下颌等女性化体态，或左图原本就是女性，gender 必须判为 female，严禁标成 male！只有右图为宽肩平胸直腰男性体态、左图为男性且动作阳刚舒展（如垂手站/迈步/阔膝坐/攀登/背影）时，gender 才可标 male。\n"
+    "3. 景别铁律：坐姿/蹲姿即使截脚也必须标 SEATED_FULL；露出完整双脚鞋底站走必须标 FULL_BODY；大腿/膝部以上不露脚标 THREE_QUARTER；胸上或腰上近景标 CHEST_HALF；若右图没有头部轮廓（仅躯干/颈切或无头局部），必须标 MACRO_DETAIL！\n"
+    "4. 背影判断：右图明显为正背面或侧后背对镜头（看不到正脸），has_back_pose=true，否则 false。\n"
+    "5. 真实种草神态提取：认真观察【左图】真人的日常表情与视线——如果是攀爬/跨步/行走/整衣领，gaze_mode 必须判为 candid_away 或 focus_detail；如果是松弛浅笑请保留为 gentle_smile（如嘴角微扬松弛浅笑），仅禁夸张露齿大笑；禁止编写商业冷峻摆拍盯镜头。\n"
+    "6. 纯中文与禁词：中文描述字段严禁出现英文字母，严禁出现“素体/线稿/人台/包围盒/规则/托腮/握持/手持/戏水/无首/冷峻”等词汇。"
+)
+
+
+def _compose_pose_pair_jpeg(src_img: Path, wireframe_bytes: bytes) -> bytes | None:
+    """将【左图原图 + 右图线稿】拼接为 980px 宽对比 JPEG，供单路/批量 VLM 校准复用。"""
     try:
         with Image.open(src_img) as im_s, Image.open(io.BytesIO(wireframe_bytes)) as im_w:
             s_rgb = im_s.convert("RGB")
             w_rgb = im_w.convert("RGB")
-            s_rgb.thumbnail((480, 640), Image.Resampling.BILINEAR)
-            w_rgb.thumbnail((480, 640), Image.Resampling.BILINEAR)
+            s_rgb.thumbnail((480, 640), PIL_BILINEAR)
+            w_rgb.thumbnail((480, 640), PIL_BILINEAR)
             pair_canvas = Image.new("RGB", (s_rgb.width + w_rgb.width + 12, max(s_rgb.height, w_rgb.height)), (255, 255, 255))
             pair_canvas.paste(s_rgb, (0, 0))
             pair_canvas.paste(w_rgb, (s_rgb.width + 12, 0))
             buf = io.BytesIO()
             pair_canvas.save(buf, format="JPEG", quality=88)
-            pair_bytes = buf.getvalue()
+            return buf.getvalue()
     except Exception:
-        return {}
+        return None
 
+
+def _parse_calibrated_pose_dict(
+    res: Any,
+    cur_meta: dict[str, Any],
+    is_obj_mode: bool,
+) -> dict[str, Any] | None:
+    """归一化 VLM 校准返回的动作/静物 JSON 字段，失败返回 None。"""
+    if not isinstance(res, dict) or "valid" not in res:
+        return None
     if is_obj_mode:
-        obj_prompt = (
-            "你将看到一张左右拼接对照图：【左图=实拍静物原图】、【右图=白底黑线空间占位线稿】。\n"
-            "判断左图是手持展示（有人手拿握/托举商品）、还是桌面台面多物摆拍（放在桌面/盒旁且旁侧有其他陪衬物）、还是车把/纯近景微距，严格返回 JSON：\n"
-            '{"valid":true|false,"reject_reason":"","shot_scale":"OBJ_HAND|OBJ_HERO|OBJ_SIDE45|OBJ_MACRO",'
-            '"short_pose":"4到8个纯中文字概括构图如单手握持斜举/桌面斜陈含盒/桌面俯拍平铺",'
-            '"action_prompt_cn":"20到45个纯中文字具体描述：若手持则描述手型握姿与商品朝向；若桌面摆拍则描述桌面摆放角度及旁侧陪衬物品（如包装盒/日历/配件）关系"}\n'
-            "规则：1）左图若是手拿着商品而右图完全没画出握持人手、或左图桌上摆着且旁有他物而右图变成完全失真乱涂，则判 valid=false；"
-            "2）中文描述禁止出现英文字母，禁止出现“线稿/人台/素体/包围盒/规则”字样。"
-        )
-        try:
-            res = v4_common.vlm_inspect_image_bytes(vlm_url, pair_bytes, obj_prompt, max_side=980, timeout=45)
-        except Exception:
-            return {}
-        if not isinstance(res, dict) or "valid" not in res:
-            return {}
         norm_sc = str(res.get("shot_scale") or cur_meta.get("shot_scale") or "OBJ_HERO").strip().upper()
         if norm_sc not in ("OBJ_HAND", "OBJ_HERO", "OBJ_SIDE45", "OBJ_MACRO"):
             norm_sc = "OBJ_HERO"
@@ -2937,7 +3472,7 @@ def _calibrate_pose_record_vlm(
         for bad_w in ("素体", "线稿", "人台", "包围盒", "规则"):
             sp = sp.replace(bad_w, "")
             ap = ap.replace(bad_w, "")
-        out = {
+        return {
             "valid": bool(res.get("valid")),
             "reject_reason": str(res.get("reject_reason") or "").strip(),
             "gender": "none",
@@ -2955,37 +3490,6 @@ def _calibrate_pose_record_vlm(
             "prop_tag": "",
             "prop_generic_desc": "",
         }
-        v4_common.save_json_atomic(c_file, out)
-        return out
-
-    prompt = (
-        "你将看到一张左右拼接对照图：【左图=实拍原图】、【右图=提取出的白底黑线人台姿态图】。\n"
-        "请以【右图】动作几何为主、以【左图】真人脸部神态与随身小道具为辅，逐项返回严格 JSON：\n"
-        '{"valid":true|false,"reject_reason":"","gender":"male|female","age_group":"young_adult|middle_aged|youth",'
-        '"shot_scale":"FULL_BODY|THREE_QUARTER|SEATED_FULL|CHEST_HALF|HEAD_CLOSEUP|MACRO_DETAIL|HAND_DETAIL|LOW_ANGLE_SHOE",'
-        '"has_back_pose":true|false,"short_pose":"4到8个纯中文字概括具体动作","action_prompt_cn":"25到48个纯中文字具体描摹站坐朝向双腿手势",'
-        '"pose_family":"walk_stride|lean_rest|step_climb|touch_garment|pocket_casual|seated_chill|stand_casual",'
-        '"gaze_mode":"candid_away|focus_detail|natural_glance|side_or_back",'
-        '"expression_vibe":"gentle_smile|breezy_calm|focused_down|cool_candid",'
-        '"expression_cue":"14到32个纯中文字描摹左图真实日常微表情与视线状态",'
-        '"head_direction":"例如头微转向左前方/微低头看衣领/平视前方",'
-        '"hand_gesture":"例如左手轻扶衣领/双手插兜/自然垂臂轻摆",'
-        '"prop_tag":"none|coffee_cup|backpack_strap|canvas_tote|rail_or_rock_touch",'
-        '"prop_generic_desc":"去品牌日常道具短语如手持无标热咖啡纸杯/搭素色双肩包单侧肩带，无道具则留空"}\n'
-        "必须遵守以下硬性规则（违反任一条直接校准或判 valid=false）：\n"
-        "1. 剔除残次（valid=false）：右图出现多人/上下或左右拼格、人物严重残缺变形、手中明显残留手杖/水杯/手机等道具轮廓、右图姿势与左图完全错位（如左站右坐）、仅拍腰部以下无头裤腿、或双膝跪地。\n"
-        "2. 性别铁律：只要右图呈现出沙漏细腰宽胯/胸部曲线，或存在叉腰扭胯、并膝斜坐、手扶下颌等女性化体态，或左图原本就是女性，gender 必须判为 female，严禁标成 male！只有右图为宽肩平胸直腰男性体态、左图为男性且动作阳刚舒展（如垂手站/迈步/阔膝坐/攀登/背影）时，gender 才可标 male。\n"
-        "3. 景别铁律：坐姿/蹲姿即使截脚也必须标 SEATED_FULL；露出完整双脚鞋底站走必须标 FULL_BODY；大腿/膝部以上不露脚标 THREE_QUARTER；胸上或腰上近景标 CHEST_HALF；若右图没有头部轮廓（仅躯干/颈切或无头局部），必须标 MACRO_DETAIL！\n"
-        "4. 背影判断：右图明显为正背面或侧后背对镜头（看不到正脸），has_back_pose=true，否则 false。\n"
-        "5. 真实种草神态提取：认真观察【左图】真人的日常表情与视线——如果是攀爬/跨步/行走/整衣领，gaze_mode 必须判为 candid_away 或 focus_detail；如果是松弛浅笑请保留为 gentle_smile（如嘴角微扬松弛浅笑），仅禁夸张露齿大笑；禁止编写商业冷峻摆拍盯镜头。\n"
-        "6. 纯中文与禁词：中文描述字段严禁出现英文字母，严禁出现“素体/线稿/人台/包围盒/规则/托腮/握持/手持/戏水/无首/冷峻”等词汇。"
-    )
-    try:
-        res = v4_common.vlm_inspect_image_bytes(vlm_url, pair_bytes, prompt, max_side=980, timeout=45)
-    except Exception:
-        return {}
-    if not isinstance(res, dict) or "valid" not in res:
-        return {}
 
     norm_sc = str(res.get("shot_scale") or cur_meta.get("shot_scale") or "FULL_BODY").strip().upper()
     if norm_sc not in SCALE_SHORT_MAP:
@@ -3011,20 +3515,15 @@ def _calibrate_pose_record_vlm(
         sp = sp.replace("托腮", "扶颌")
         ap = ap.replace("托腮", "轻触下颌")
 
-    pose_family = str(res.get("pose_family") or "").strip().lower()
-    if pose_family not in ("walk_stride", "lean_rest", "step_climb", "touch_garment", "pocket_casual", "seated_chill", "stand_casual"):
-        pose_family = ""
-    gaze_mode = str(res.get("gaze_mode") or "").strip().lower()
-    if gaze_mode not in ("candid_away", "focus_detail", "natural_glance", "side_or_back"):
-        gaze_mode = ""
-    expr_vibe = str(res.get("expression_vibe") or "").strip().lower()
-    if expr_vibe not in ("gentle_smile", "breezy_calm", "focused_down", "cool_candid"):
-        expr_vibe = ""
+    pose_family = _POSE_FAMILY_ALIAS.get(str(res.get("pose_family") or "").strip().lower(), "")
+    gaze_mode = _GAZE_MODE_ALIAS.get(str(res.get("gaze_mode") or "").strip().lower(), "")
+    raw_ev = str(res.get("expression_vibe") or "").strip()
+    expr_vibe = _EXPR_VIBE_ALIAS.get(raw_ev, _EXPR_VIBE_ALIAS.get(raw_ev.lower(), ""))
     prop_tag = str(res.get("prop_tag") or "").strip().lower()
     if prop_tag not in ("none", "coffee_cup", "backpack_strap", "canvas_tote", "rail_or_rock_touch"):
         prop_tag = ""
 
-    out = {
+    return {
         "valid": bool(res.get("valid")),
         "reject_reason": str(res.get("reject_reason") or "").strip(),
         "gender": norm_gd,
@@ -3042,8 +3541,100 @@ def _calibrate_pose_record_vlm(
         "prop_tag": prop_tag,
         "prop_generic_desc": pg.strip(),
     }
+
+
+def _calibrate_pose_record_vlm(
+    src_img: Path,
+    wireframe_bytes: bytes,
+    *,
+    cur_meta: dict[str, Any],
+    vlm_url: str,
+    cache_dir: Path,
+) -> dict[str, Any]:
+    """
+    结合【左侧实拍原图 + 右侧线稿】并排对照图，由 VLM 逐图独立校对单条动作记录的真实 JSON 属性，
+    按线稿内容哈希缓存在 .distill_cache/v44_pose_cal_c_{wsha}.json。
+    """
+    wsha = hashlib.sha1(wireframe_bytes).hexdigest()[:16]
+    is_obj_mode = str(cur_meta.get("product_mode") or "") == "object"
+    c_file = cache_dir / f"v44_pose_cal_c_{wsha}.json"
+    if c_file.is_file():
+        try:
+            cached = json.loads(c_file.read_text(encoding="utf-8"))
+            if isinstance(cached, dict) and "valid" in cached:
+                return cached
+        except Exception:
+            pass
+
+    pair_bytes = _compose_pose_pair_jpeg(src_img, wireframe_bytes)
+    if not pair_bytes:
+        return {}
+    prompt = _POSE_PAIR_CALIBRATE_PROMPT_OBJ if is_obj_mode else _POSE_PAIR_CALIBRATE_PROMPT_HUMAN
+    max_tok = 220 if is_obj_mode else 260
+    try:
+        res = v4_common.vlm_inspect_image_bytes(vlm_url, pair_bytes, prompt, max_side=980, timeout=45, max_tokens=max_tok)
+    except Exception:
+        return {}
+    out = _parse_calibrated_pose_dict(res, cur_meta, is_obj_mode)
+    if not out:
+        return {}
     v4_common.save_json_atomic(c_file, out)
     return out
+
+
+def _prewarm_pose_calibrations_batch_vlm(
+    pose_jobs: list[tuple[dict[str, Any], Path | None, Path | None, dict[str, Any] | None]],
+    *,
+    vlm_url: str,
+    cache_dir: Path,
+    batch_size: int = 12,
+) -> None:
+    """Phase 2 批量并排 VLM 精校预热：按 batch_size 组批调 /vlm_batch 并落盘 v44_pose_cal_c_{wsha}.json 缓存。"""
+    pending_items: list[tuple[Path, dict[str, Any], bool, bytes, str]] = []
+    seen_wsha: set[str] = set()
+    for rec, png_p, src_img, _ in pose_jobs:
+        if (not png_p) or (not png_p.is_file()) or (src_img is None) or (not src_img.is_file()):
+            continue
+        wf_bytes = png_p.read_bytes()
+        wsha = hashlib.sha1(wf_bytes).hexdigest()[:16]
+        if wsha in seen_wsha:
+            continue
+        c_file = cache_dir / f"v44_pose_cal_c_{wsha}.json"
+        if c_file.is_file():
+            continue
+        is_obj_mode = str(rec.get("product_mode") or "") == "object"
+        cur_meta = {
+            "product_mode": str(rec.get("product_mode") or "wearable"),
+            "gender": str(rec.get("gender") or "female"),
+            "age_group": str(rec.get("age_group") or "young_adult"),
+            "shot_scale": str(rec.get("shot_scale") or "FULL_BODY"),
+        }
+        pair_bytes = _compose_pose_pair_jpeg(src_img, wf_bytes)
+        if not pair_bytes:
+            continue
+        seen_wsha.add(wsha)
+        prompt = _POSE_PAIR_CALIBRATE_PROMPT_OBJ if is_obj_mode else _POSE_PAIR_CALIBRATE_PROMPT_HUMAN
+        pending_items.append((c_file, cur_meta, is_obj_mode, pair_bytes, prompt))
+
+    if not pending_items:
+        return
+    bs = max(1, int(batch_size or 12))
+    batches = [pending_items[i : i + bs] for i in range(0, len(pending_items), bs)]
+
+    vlm_urls = _discover_fast_vision_urls(vlm_url) or [vlm_url]
+
+    def _run_batch(indexed_batch: tuple[int, list[tuple[Path, dict[str, Any], bool, bytes, str]]]) -> None:
+        b_idx, batch = indexed_batch
+        target_vlm = vlm_urls[b_idx % len(vlm_urls)]
+        vlm_in = [(pb, p_str) for _, _, _, pb, p_str in batch]
+        res_list = v4_common.vlm_inspect_batch_image_bytes(target_vlm, vlm_in, max_side=980, timeout=120, max_tokens=260)
+        for (c_file, cur_meta, is_obj_mode, _, _), res in zip(batch, res_list):
+            out = _parse_calibrated_pose_dict(res, cur_meta, is_obj_mode)
+            if out:
+                v4_common.save_json_atomic(c_file, out)
+
+    with ThreadPoolExecutor(max_workers=min(max(4, len(vlm_urls) * 2), len(batches))) as pool:
+        list(pool.map(_run_batch, list(enumerate(batches))))
 
 
 def _check_env_sheet_purity(
@@ -3058,7 +3649,7 @@ def _check_env_sheet_purity(
                 return False, "env_collage_grid"
             if _compute_sharpness(cand_im) < 12.0:
                 return False, "env_blurry_blank"
-            rgb = np.asarray(cand_im.convert("RGB").resize((240, 320), Image.Resampling.BILINEAR), dtype=np.float32)
+            rgb = np.asarray(cand_im.convert("RGB").resize((240, 320), PIL_BILINEAR), dtype=np.float32)
             gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
     except Exception as exc:
         return False, f"decode_err:{exc}"
@@ -3100,7 +3691,7 @@ def _verify_env_sheet_vlm(raw_bytes: bytes, vlm_url: str) -> tuple[bool, str]:
         'Return strict JSON ONLY: {"pass": true|false, "reason": "short reason"}.'
     )
     try:
-        res = v4_common.vlm_inspect_image_bytes(vlm_url, raw_bytes, vp, timeout=35)
+        res = v4_common.vlm_inspect_image_bytes(vlm_url, raw_bytes, vp, timeout=35, max_tokens=96)
         if isinstance(res, dict) and "pass" in res:
             return bool(res.get("pass")), str(res.get("reason") or "")
     except Exception:
@@ -3159,19 +3750,566 @@ def _build_dual_edit_pool(
     co_concurrency: int,
     dry_run: bool,
 ) -> v4_common.DualEditPool:
-    """按在线探测状态构造 5090 + Comfly 双引擎调度池。"""
+    """按在线探测状态构造 5090/PRO6000 多实例 + Comfly 双引擎调度池。"""
     if dry_run:
         return v4_common.DualEditPool(h3_url="", co_url="", h3_max_inflight=h3_concurrency, co_max_inflight=co_concurrency)
-    h3_online = bool(h3_url) and _check_http_health(h3_url, timeout=3.0)
+    discovered_h3 = _discover_fast_vision_urls(h3_url)
+    online_h3 = [u for u in discovered_h3 if _check_http_health(u, timeout=3.0)]
     co_online = bool(co_edit_url) and _check_http_health(co_edit_url, timeout=3.0)
-    eff_h3 = h3_url if (h3_online or (not co_online and h3_url)) else ""
-    eff_co = co_edit_url if (co_online or (not h3_online and co_edit_url)) else ""
+    eff_h3 = ",".join(online_h3) if online_h3 else (",".join(discovered_h3) if (not co_online and discovered_h3) else "")
+    eff_co = co_edit_url if (co_online or (not online_h3 and co_edit_url)) else ""
+    co_is_fv = bool(eff_co) and (_probe_h3_engine(eff_co, timeout=1.5) == "fast_vision_pro6000")
     return v4_common.DualEditPool(
         h3_url=eff_h3,
         co_url=eff_co,
         h3_max_inflight=h3_concurrency,
         co_max_inflight=co_concurrency,
+        co_is_fast_vision=co_is_fv,
     )
+
+
+def _finalize_pose_meta_record(
+    *,
+    pose_id: str,
+    cat_l3: str,
+    product_mode: str,
+    body_zone: str,
+    slot: str,
+    shot_scale: str,
+    gender: str,
+    age_group: str,
+    has_back_pose: bool,
+    scene_tags: list[str],
+    style_kind: str,
+    seed_key: str,
+    wf_bytes: bytes | None,
+    src_img: Path | None,
+    im_obj: dict[str, Any] | None,
+    vlm_url: str,
+    cache_dir: Path,
+    run_vlm: bool,
+    dry_run: bool,
+) -> dict[str, Any]:
+    """统一执行离线像素几何校正 + 可选 VLM 并排语义精校，返回干净的 pose 元数据（含 _drop_pose）。"""
+    is_obj = product_mode == "object"
+    final_gender = "none" if is_obj else (gender if gender in ("male", "female") else "female")
+    final_age_group = "all" if is_obj else (age_group if age_group in ("young_adult", "middle_aged", "youth") else "young_adult")
+    final_shot_scale = shot_scale
+    final_slot = slot
+    has_back_flag = bool(has_back_pose)
+    cal_short_pose = ""
+    cal_action_desc = ""
+    cal: dict[str, Any] = {}
+
+    if (not dry_run) and wf_bytes:
+        geo: dict[str, Any] = {}
+        if not is_obj:
+            geo = _analyze_pose_wireframe_geometry(wf_bytes)
+            if not geo.get("has_head_oval", True):
+                final_shot_scale = "MACRO_DETAIL"
+                final_slot = "DETAIL_POV"
+            if final_gender == "male" and geo.get("looks_female_hourglass"):
+                final_gender = "female"
+        if run_vlm and src_img is not None and src_img.is_file():
+            cal = _calibrate_pose_record_vlm(
+                src_img,
+                wf_bytes,
+                cur_meta={
+                    "product_mode": product_mode,
+                    "gender": final_gender,
+                    "age_group": final_age_group,
+                    "shot_scale": final_shot_scale,
+                },
+                vlm_url=vlm_url,
+                cache_dir=cache_dir,
+            )
+            if cal:
+                if not cal.get("valid", True):
+                    return {"_drop_pose": True, "reason": cal.get("reject_reason") or "vlm_invalid"}
+                if is_obj:
+                    final_shot_scale = cal.get("shot_scale") or final_shot_scale
+                    cal_short_pose = str(cal.get("short_pose") or "").strip()
+                    cal_action_desc = str(cal.get("action_prompt_cn") or "").strip()
+                    final_slot = "DETAIL_POV" if final_shot_scale in ("OBJ_HAND", "OBJ_MACRO") else final_slot
+                else:
+                    final_gender = cal.get("gender") or final_gender
+                    final_age_group = cal.get("age_group") or final_age_group
+                    if geo.get("has_head_oval", True):
+                        final_shot_scale = cal.get("shot_scale") or final_shot_scale
+                    else:
+                        final_shot_scale = "MACRO_DETAIL"
+                    has_back_flag = bool(cal.get("has_back_pose", has_back_flag))
+                    cal_short_pose = str(cal.get("short_pose") or "").strip()
+                    cal_action_desc = str(cal.get("action_prompt_cn") or "").strip()
+                    final_slot = {
+                        "FULL_BODY": "FULL_BODY",
+                        "THREE_QUARTER": "THREE_QUARTER",
+                        "SEATED_FULL": "DYNAMIC_SEATED",
+                        "CHEST_HALF": "HALF_BODY",
+                        "HEAD_CLOSEUP": "HALF_BODY",
+                    }.get(final_shot_scale, "DETAIL_POV")
+                    if final_gender == "male" and geo.get("looks_female_hourglass"):
+                        final_gender = "female"
+
+    is_fl_still = style_kind == "flatlay_still"
+    joints_data = im_obj.get("joints") if isinstance(im_obj, dict) else None
+    title, action_cn = _build_clean_pose_copy(
+        product_mode=product_mode,
+        body_zone=body_zone,
+        shot_scale=final_shot_scale,
+        gender=final_gender,
+        age_group=final_age_group,
+        short_pose=cal_short_pose,
+        action_desc_cn=cal_action_desc,
+        joints=joints_data,
+        has_back_pose=has_back_flag,
+        style_kind=style_kind,
+    )
+    req_seat = final_slot == "DYNAMIC_SEATED" or final_shot_scale == "SEATED_FULL"
+    cam_pitch = _compute_image_camera_pitch(im_obj or {}, f"{title} {action_cn}")
+    placement = _infer_pose_placement(product_mode, final_slot, final_shot_scale, requires_seating=req_seat)
+    expr_cue, micro_cue = (
+        ("", "")
+        if is_obj
+        else _build_pose_lively_cues(
+            title=title,
+            action_prompt_cn=action_cn,
+            shot_scale=final_shot_scale,
+            has_back_pose=has_back_flag,
+            requires_seating=req_seat,
+            camera_pitch=cam_pitch,
+        )
+    )
+    sem = (
+        {}
+        if is_obj
+        else _infer_pose_seeding_semantics(
+            title=title,
+            action_prompt_cn=action_cn,
+            shot_scale=final_shot_scale,
+            has_back_pose=has_back_flag,
+            requires_seating=req_seat,
+            seed_key=seed_key,
+            cal=cal,
+        )
+    )
+    pose_tags = _clean_v5_scene_tags(scene_tags or [], is_flatlay=is_fl_still)
+    meta: dict[str, Any] = {
+        "id": pose_id,
+        "title": title,
+        "cat_l3": cat_l3,
+        "product_mode": product_mode,
+        "placement": placement,
+        "body_zone": body_zone,
+        "slot": final_slot,
+        "shot_scale": final_shot_scale,
+        "gender": final_gender,
+        "age_group": final_age_group,
+        "has_back_pose": has_back_flag,
+        "camera_pitch": cam_pitch,
+        "scene_tags": pose_tags,
+        "action_prompt_cn": action_cn,
+    }
+    if not is_obj:
+        final_expr_cue = str(sem.get("expression_cue") or expr_cue or "").strip()
+        if final_expr_cue:
+            meta["expression_cue"] = final_expr_cue
+        if micro_cue:
+            meta["micro_action_cue"] = micro_cue
+        for k in ("pose_family", "gaze_mode", "expression_vibe", "head_direction", "hand_gesture", "prop_tag", "prop_generic_desc"):
+            if str(sem.get(k) or "").strip():
+                meta[k] = str(sem[k]).strip()
+    return meta
+
+
+def _reindex_pose_singles_pack(
+    *,
+    pack_dir: Path,
+    combined: list[dict[str, Any]],
+    cat_map: dict[str, tuple[int, str, str]],
+    cache_dir: Path | None = None,
+    record_deferred_manifest: bool = False,
+    mirror_raw: bool = False,
+    merged_pose_dir: Path | None = None,
+) -> list[dict[str, Any]]:
+    """重排动作线稿文件名与连续 pose-001.. 序号（中文版按人物动作/静物动作直铺去类目），并可选写入延迟 VLM 清单。"""
+    p_info = _pack_paths(pack_dir)
+    is_zh = bool(p_info["is_zh"])
+    pose_dir = p_info["pose_dir"]
+    existing_id_map = _build_sidecar_id_to_png_map(pose_dir)
+
+    kept_flagged: list[dict[str, Any]] = []
+    new_flagged: list[dict[str, Any]] = []
+    for raw_x in combined:
+        x_copy = dict(raw_x)
+        if x_copy.pop("_keep_existing_order", False):
+            kept_flagged.append(x_copy)
+        else:
+            new_flagged.append(x_copy)
+
+    if is_zh and kept_flagged:
+        _ensure_v7_standard_dirs(pack_dir)
+        new_sorted = sorted(
+            new_flagged,
+            key=lambda x: (
+                1 if str(x.get("product_mode") or "").lower() == "object" or str(x.get("body_zone") or "").lower() == "object" else 0,
+                *_extract_cat_sort_meta(x, cat_map)[:3],
+            ),
+        )
+        sub_seq_counter: Counter[str] = Counter()
+        max_pose_id_num = 0
+        for kx in kept_flagged:
+            m_pid = re.match(r"^pose-(\d+)$", str(kx.get("id") or ""))
+            if m_pid:
+                max_pose_id_num = max(max_pose_id_num, int(m_pid.group(1)))
+            kfp = str(kx.get("file_path") or "").replace("\\", "/")
+            _, _, k_sub, k_pref, _ = _classify_v7_pose_category_and_dir(kx, prefer_existing_path=True)
+            m_num = re.search(rf"{re.escape(k_pref)}(\d+)\.", kfp)
+            if m_num:
+                sub_seq_counter[k_sub] = max(sub_seq_counter[k_sub], int(m_num.group(1)))
+            else:
+                m_any = re.search(r"(\d+)\.[A-Za-z0-9]+$", kfp)
+                if m_any:
+                    sub_seq_counter[k_sub] = max(sub_seq_counter[k_sub], int(m_any.group(1)))
+
+        reindexed: list[dict[str, Any]] = []
+        deferred_entries: dict[str, Any] = {}
+        next_pose_id_num = max_pose_id_num
+
+        # 1) 保留既有存量（原 id、顺序与文件位置 100% 不动）
+        for kx in kept_flagged:
+            kx.pop("_src_png_path", None)
+            kx.pop("_orig_src_path", None)
+            kx.pop("_orig_joints", None)
+            reindexed.append(kx)
+
+        # 2) 新增批次按各自 v7.0 子目录独立向后顺延追加
+        with tempfile.TemporaryDirectory(prefix="pose_norm_inc_") as tmp_norm_dir:
+            tmp_norm_p = Path(tmp_norm_dir)
+            staged_new: list[tuple[dict[str, Any], Path | None, Path | None, str, str, str, str, str, str, bool, str, Any]] = []
+            for item in new_sorted:
+                raw_c3 = str(item.get("cat_l3") or item.get("cate3") or "未分类").strip()
+                _, _, cat_dir_name = cat_map.get(raw_c3, (99, _cat_fs_name(raw_c3), _cat_fs_name(raw_c3)))
+                pose_cat, strict_cat_only, sub_dir_rel, pref_tok, eff_cat_l3 = _classify_v7_pose_category_and_dir(item, raw_c3)
+                sub_seq_counter[sub_dir_rel] += 1
+                new_seq = sub_seq_counter[sub_dir_rel]
+                new_stem = f"{pref_tok}{new_seq}"
+                raw_src_str = str(item.pop("_src_png_path", "") or "").strip()
+                orig_src_path = str(item.pop("_orig_src_path", "") or "").strip()
+                orig_joints = item.pop("_orig_joints", None)
+                old_png = Path(raw_src_str) if raw_src_str and Path(raw_src_str).is_file() else _resolve_pack_item_png(pack_dir, item, existing_id_map)
+                src_ext = old_png.suffix.lower() if (old_png and old_png.is_file() and old_png.suffix.lower() in _PACK_IMAGE_EXTS) else ".jpg"
+                new_rel_p = f"{p_info['pose_rel_prefix']}/{sub_dir_rel}/{new_stem}{src_ext}"
+                rel_old = str(old_png.relative_to(pack_dir)).replace("\\", "/") if (old_png and old_png.is_file() and old_png.is_relative_to(pack_dir)) else ""
+
+                staged_png: Path | None = None
+                staged_merged: Path | None = None
+                merged_ext = ""
+                if old_png and old_png.is_file() and rel_old != new_rel_p:
+                    staged_png = tmp_norm_p / f"{sub_dir_rel.replace('/', '_')}_{new_stem}{src_ext}"
+                    shutil.copy2(old_png, staged_png)
+                    old_png.unlink(missing_ok=True)
+                    old_png.with_suffix(".json").unlink(missing_ok=True)
+                    if mirror_raw and merged_pose_dir is not None:
+                        old_stem = old_png.stem
+                        m_dir = merged_pose_dir / cat_dir_name
+                        if m_dir.is_dir():
+                            for ext_cand in IMAGE_EXTS:
+                                mp = m_dir / f"{old_stem}{ext_cand}"
+                                if mp.is_file():
+                                    merged_ext = ext_cand
+                                    staged_merged = tmp_norm_p / f"merged_{new_stem}{ext_cand}"
+                                    shutil.copy2(mp, staged_merged)
+                                    mp.unlink(missing_ok=True)
+                                    break
+                staged_new.append((item, staged_png, staged_merged, sub_dir_rel, merged_ext, new_stem, src_ext, orig_src_path, pose_cat, strict_cat_only, eff_cat_l3, orig_joints))
+
+            for item, staged_png, staged_merged, sub_dir_rel, merged_ext, new_stem, src_ext, orig_src_path, pose_cat, strict_cat_only, eff_cat_l3, orig_joints in staged_new:
+                target_png = pose_dir / sub_dir_rel / f"{new_stem}{src_ext}"
+                if staged_png and staged_png.is_file():
+                    target_png.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(staged_png, target_png)
+                if mirror_raw and merged_pose_dir is not None and staged_merged and staged_merged.is_file():
+                    m_target = merged_pose_dir / sub_dir_rel / f"{new_stem}{merged_ext}"
+                    m_target.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(staged_merged, m_target)
+
+                pm = str(item.get("product_mode") or "wearable").strip().lower()
+                bz = str(item.get("body_zone") or ("object" if pm == "object" else "upper_body")).strip().lower()
+                sc = str(item.get("shot_scale") or ("OBJ_HERO" if pm == "object" else "FULL_BODY")).strip().upper()
+                sl = str(item.get("slot") or ("DETAIL_POV" if pm == "object" else "FULL_BODY")).strip().upper()
+                gd = str(item.get("gender") or ("none" if pm == "object" else "female")).strip().lower()
+                ag = str(item.get("age_group") or ("all" if pm == "object" else "young_adult")).strip().lower()
+                req_seat = bool(item.get("requires_seating")) or sl == "DYNAMIC_SEATED" or sc == "SEATED_FULL"
+                placement = str(item.get("placement") or "").strip().lower()
+                if placement not in _VALID_PLACEMENTS:
+                    placement = _infer_pose_placement(pm, sl, sc, requires_seating=req_seat)
+                tags = _clean_v5_scene_tags(item.get("scene_tags") or [], is_flatlay=(placement == "flatlay"))
+
+                title = str(item.get("title") or "").strip()
+                action_cn = str(item.get("action_prompt_cn") or "").strip()
+                if (not title) or (not action_cn) or _is_generic_pose_text(action_cn):
+                    ct, cd = _build_clean_pose_copy(
+                        product_mode=pm,
+                        body_zone=bz,
+                        shot_scale=sc,
+                        gender=gd,
+                        age_group=ag,
+                        has_back_pose=bool(item.get("has_back_pose")),
+                        style_kind=("flatlay_still" if placement == "flatlay" else ""),
+                    )
+                    title = title or ct
+                    if (not action_cn) or _is_generic_pose_text(action_cn):
+                        action_cn = cd
+
+                next_pose_id_num += 1
+                pid_str = f"pose-{next_pose_id_num:03d}"
+                raw_c3 = str(item.get("cat_l3") or item.get("cate3") or "未分类").strip()
+                clean_item: dict[str, Any] = {
+                    "id": pid_str,
+                    "asset_uid": f"pose:{pid_str}",
+                    "title": title,
+                    "cat_l3": eff_cat_l3,
+                    "pose_category": pose_cat,
+                    "strict_cat_only": strict_cat_only,
+                    "product_mode": pm,
+                    "placement": placement,
+                    "body_zone": bz,
+                    "slot": sl,
+                    "shot_scale": sc,
+                    "gender": gd,
+                    "age_group": ag,
+                    "has_back_pose": bool(item.get("has_back_pose")),
+                    "requires_seating": req_seat,
+                    "camera_pitch": str(item.get("camera_pitch") or _compute_image_camera_pitch({}, f"{title} {action_cn}")).strip(),
+                    "scene_tags": tags,
+                    "action_prompt_cn": action_cn,
+                    "file_path": f"{p_info['pose_rel_prefix']}/{sub_dir_rel}/{new_stem}{src_ext}",
+                    "asset_status": str(item.get("asset_status") or "active"),
+                }
+                clean_item["pose_pool"] = _infer_v6_pose_pool_tag({**item, **clean_item, "cate3": raw_c3})
+                if pm != "object":
+                    if str(item.get("expression_cue") or "").strip():
+                        clean_item["expression_cue"] = str(item["expression_cue"]).strip()
+                    if str(item.get("micro_action_cue") or "").strip():
+                        clean_item["micro_action_cue"] = str(item["micro_action_cue"]).strip()
+                    for sem_k in ("pose_family", "gaze_mode", "expression_vibe", "head_direction", "hand_gesture", "prop_tag", "prop_generic_desc"):
+                        raw_sem = str(item.get(sem_k) or "").strip()
+                        if not raw_sem:
+                            continue
+                        if sem_k == "pose_family":
+                            raw_sem = _POSE_FAMILY_ALIAS.get(raw_sem.lower(), raw_sem.lower())
+                            if (not req_seat) and sc != "SEATED_FULL" and raw_sem == "seated_chill":
+                                raw_sem = "stand_casual"
+                        elif sem_k == "gaze_mode":
+                            raw_sem = _GAZE_MODE_ALIAS.get(raw_sem.lower(), raw_sem.lower())
+                        elif sem_k == "expression_vibe":
+                            raw_sem = _EXPR_VIBE_ALIAS.get(raw_sem, _EXPR_VIBE_ALIAS.get(raw_sem.lower(), raw_sem.lower()))
+                        clean_item[sem_k] = raw_sem
+
+                reindexed.append(clean_item)
+                if record_deferred_manifest and orig_src_path and target_png.is_file():
+                    rel_pack = clean_item["file_path"]
+                    wsha = hashlib.sha1(target_png.read_bytes()).hexdigest()[:16]
+                    rec_entry = {
+                        "src_img": orig_src_path,
+                        "wsha": wsha,
+                        "cat_l3": raw_c3,
+                        "product_mode": pm,
+                        "body_zone": bz,
+                        "style_kind": ("flatlay_still" if placement == "flatlay" else ""),
+                        "joints": orig_joints,
+                    }
+                    deferred_entries[rel_pack] = rec_entry
+                    deferred_entries[f"sha:{wsha}"] = rec_entry
+
+        if pose_dir.is_dir():
+            for junk in list(pose_dir.rglob("*.json")) + list(pose_dir.rglob("*.txt")):
+                if junk.is_file() and not junk.name.startswith("._"):
+                    junk.unlink(missing_ok=True)
+        _prune_nonstandard_v7_dirs(pack_dir)
+        v4_common.save_json_atomic(p_info["pose_index"], reindexed)
+        if p_info["pose_index_legacy"].is_file() and p_info["pose_index_legacy"] != p_info["pose_index"]:
+            p_info["pose_index_legacy"].unlink(missing_ok=True)
+        if record_deferred_manifest and cache_dir is not None and deferred_entries:
+            _update_deferred_vlm_manifest(cache_dir, "poses", deferred_entries)
+        return reindexed
+
+    if is_zh:
+        _ensure_v7_standard_dirs(pack_dir)
+
+    combined_sorted = sorted(
+        kept_flagged + new_flagged,
+        key=lambda x: (
+            1 if str(x.get("product_mode") or "").lower() == "object" or str(x.get("body_zone") or "").lower() == "object" else 0,
+            *_extract_cat_sort_meta(x, cat_map)[:3],
+        ),
+    )
+
+    reindexed: list[dict[str, Any]] = []
+    deferred_entries: dict[str, Any] = {}
+    cat_new_seq: Counter[str] = Counter()
+    zh_usage_seq: Counter[str] = Counter()
+    with tempfile.TemporaryDirectory(prefix="pose_norm_") as tmp_norm_dir:
+        tmp_norm_p = Path(tmp_norm_dir)
+        staged_files: list[tuple[dict[str, Any], Path | None, Path | None, str, str, str, str, str, str, bool, str, Any]] = []
+        for item in combined_sorted:
+            c3 = str(item.get("cat_l3") or item.get("cate3") or "未分类").strip()
+            _, _, cat_dir_name = cat_map.get(c3, (99, _cat_fs_name(c3), _cat_fs_name(c3)))
+            if is_zh:
+                pose_cat, strict_cat_only, sub_dir_name, pref_tok, eff_cat_l3 = _classify_v7_pose_category_and_dir(item, c3)
+                zh_usage_seq[sub_dir_name] += 1
+                new_seq = zh_usage_seq[sub_dir_name]
+                new_stem = f"{pref_tok}{new_seq}"
+            else:
+                pose_cat, strict_cat_only, _, _, _ = _classify_v7_pose_category_and_dir(item, c3)
+                eff_cat_l3 = c3
+                sub_dir_name = cat_dir_name
+                cat_new_seq[cat_dir_name] += 1
+                new_seq = cat_new_seq[cat_dir_name]
+                new_stem = f"{cat_dir_name}_{new_seq:04d}"
+            raw_src_str = str(item.pop("_src_png_path", "") or "").strip()
+            orig_src_path = str(item.pop("_orig_src_path", "") or "").strip()
+            orig_joints = item.pop("_orig_joints", None)
+            old_png = Path(raw_src_str) if raw_src_str and Path(raw_src_str).is_file() else _resolve_pack_item_png(pack_dir, item, existing_id_map)
+            src_ext = old_png.suffix.lower() if (old_png and old_png.is_file() and old_png.suffix.lower() in _PACK_IMAGE_EXTS) else ".jpg"
+            new_rel_p = f"{p_info['pose_rel_prefix']}/{sub_dir_name}/{new_stem}{src_ext}"
+            rel_old = str(old_png.relative_to(pack_dir)).replace("\\", "/") if (old_png and old_png.is_file() and old_png.is_relative_to(pack_dir)) else ""
+
+            staged_png: Path | None = None
+            staged_merged: Path | None = None
+            merged_ext = ""
+            if old_png and old_png.is_file() and rel_old != new_rel_p:
+                staged_png = tmp_norm_p / f"{sub_dir_name.replace('/', '_')}_{new_stem}{src_ext}"
+                shutil.copy2(old_png, staged_png)
+                old_png.unlink(missing_ok=True)
+                old_png.with_suffix(".json").unlink(missing_ok=True)
+                if mirror_raw and merged_pose_dir is not None:
+                    old_stem = old_png.stem
+                    m_dir = merged_pose_dir / cat_dir_name
+                    if m_dir.is_dir():
+                        for ext_cand in IMAGE_EXTS:
+                            mp = m_dir / f"{old_stem}{ext_cand}"
+                            if mp.is_file():
+                                merged_ext = ext_cand
+                                staged_merged = tmp_norm_p / f"merged_{new_stem}{ext_cand}"
+                                shutil.copy2(mp, staged_merged)
+                                mp.unlink(missing_ok=True)
+                                break
+            staged_files.append((item, staged_png, staged_merged, sub_dir_name, merged_ext, new_stem, src_ext, orig_src_path, pose_cat, strict_cat_only, eff_cat_l3, orig_joints))
+
+        for g_idx, (item, staged_png, staged_merged, sub_dir_name, merged_ext, new_stem, src_ext, orig_src_path, pose_cat, strict_cat_only, eff_cat_l3, orig_joints) in enumerate(staged_files, 1):
+            target_png = pose_dir / sub_dir_name / f"{new_stem}{src_ext}"
+            if staged_png and staged_png.is_file():
+                target_png.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(staged_png, target_png)
+            if mirror_raw and merged_pose_dir is not None and staged_merged and staged_merged.is_file():
+                m_target = merged_pose_dir / sub_dir_name / f"{new_stem}{merged_ext}"
+                m_target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(staged_merged, m_target)
+
+            pm = str(item.get("product_mode") or "wearable").strip().lower()
+            bz = str(item.get("body_zone") or ("object" if pm == "object" else "upper_body")).strip().lower()
+            sc = str(item.get("shot_scale") or ("OBJ_HERO" if pm == "object" else "FULL_BODY")).strip().upper()
+            sl = str(item.get("slot") or ("DETAIL_POV" if pm == "object" else "FULL_BODY")).strip().upper()
+            gd = str(item.get("gender") or ("none" if pm == "object" else "female")).strip().lower()
+            ag = str(item.get("age_group") or ("all" if pm == "object" else "young_adult")).strip().lower()
+            req_seat = bool(item.get("requires_seating")) or sl == "DYNAMIC_SEATED" or sc == "SEATED_FULL"
+            placement = str(item.get("placement") or "").strip().lower()
+            if placement not in _VALID_PLACEMENTS:
+                placement = _infer_pose_placement(pm, sl, sc, requires_seating=req_seat)
+            tags = _clean_v5_scene_tags(item.get("scene_tags") or [], is_flatlay=(placement == "flatlay"))
+
+            title = str(item.get("title") or "").strip()
+            action_cn = str(item.get("action_prompt_cn") or "").strip()
+            if (not title) or (not action_cn) or _is_generic_pose_text(action_cn):
+                ct, cd = _build_clean_pose_copy(
+                    product_mode=pm,
+                    body_zone=bz,
+                    shot_scale=sc,
+                    gender=gd,
+                    age_group=ag,
+                    has_back_pose=bool(item.get("has_back_pose")),
+                    style_kind=("flatlay_still" if placement == "flatlay" else ""),
+                )
+                title = title or ct
+                if (not action_cn) or _is_generic_pose_text(action_cn):
+                    action_cn = cd
+
+            pid_str = f"pose-{g_idx:03d}"
+            raw_c3 = str(item.get("cat_l3") or item.get("cate3") or "未分类").strip()
+            clean_item: dict[str, Any] = {
+                "id": pid_str,
+                "asset_uid": f"pose:{pid_str}",
+                "title": title,
+                "cat_l3": eff_cat_l3,
+                "pose_category": pose_cat,
+                "strict_cat_only": strict_cat_only,
+                "product_mode": pm,
+                "placement": placement,
+                "body_zone": bz,
+                "slot": sl,
+                "shot_scale": sc,
+                "gender": gd,
+                "age_group": ag,
+                "has_back_pose": bool(item.get("has_back_pose")),
+                "requires_seating": req_seat,
+                "camera_pitch": str(item.get("camera_pitch") or _compute_image_camera_pitch({}, f"{title} {action_cn}")).strip(),
+                "scene_tags": tags,
+                "action_prompt_cn": action_cn,
+                "file_path": f"{p_info['pose_rel_prefix']}/{sub_dir_name}/{new_stem}{src_ext}",
+                "asset_status": str(item.get("asset_status") or "active"),
+            }
+            clean_item["pose_pool"] = _infer_v6_pose_pool_tag({**item, **clean_item, "cate3": raw_c3})
+            if pm != "object":
+                if str(item.get("expression_cue") or "").strip():
+                    clean_item["expression_cue"] = str(item["expression_cue"]).strip()
+                if str(item.get("micro_action_cue") or "").strip():
+                    clean_item["micro_action_cue"] = str(item["micro_action_cue"]).strip()
+                for sem_k in ("pose_family", "gaze_mode", "expression_vibe", "head_direction", "hand_gesture", "prop_tag", "prop_generic_desc"):
+                    raw_sem = str(item.get(sem_k) or "").strip()
+                    if not raw_sem:
+                        continue
+                    if sem_k == "pose_family":
+                        raw_sem = _POSE_FAMILY_ALIAS.get(raw_sem.lower(), raw_sem.lower())
+                        if (not req_seat) and sc != "SEATED_FULL" and raw_sem == "seated_chill":
+                            raw_sem = "stand_casual"
+                    elif sem_k == "gaze_mode":
+                        raw_sem = _GAZE_MODE_ALIAS.get(raw_sem.lower(), raw_sem.lower())
+                    elif sem_k == "expression_vibe":
+                        raw_sem = _EXPR_VIBE_ALIAS.get(raw_sem, _EXPR_VIBE_ALIAS.get(raw_sem.lower(), raw_sem.lower()))
+                    clean_item[sem_k] = raw_sem
+
+            if not is_zh:
+                v4_common.save_json_atomic(target_png.with_suffix(".json"), clean_item)
+            reindexed.append(clean_item)
+
+            if record_deferred_manifest and orig_src_path and target_png.is_file():
+                rel_pack = clean_item["file_path"]
+                wsha = hashlib.sha1(target_png.read_bytes()).hexdigest()[:16]
+                rec_entry = {
+                    "src_img": orig_src_path,
+                    "wsha": wsha,
+                    "cat_l3": raw_c3,
+                    "product_mode": pm,
+                    "body_zone": bz,
+                    "style_kind": ("flatlay_still" if placement == "flatlay" else ""),
+                    "joints": orig_joints,
+                }
+                deferred_entries[rel_pack] = rec_entry
+                deferred_entries[f"sha:{wsha}"] = rec_entry
+
+    if is_zh and pose_dir.is_dir():
+        for junk in list(pose_dir.rglob("*.json")) + list(pose_dir.rglob("*.txt")):
+            if junk.is_file() and not junk.name.startswith("._"):
+                junk.unlink(missing_ok=True)
+        _prune_nonstandard_v7_dirs(pack_dir)
+    v4_common.save_json_atomic(p_info["pose_index"], reindexed)
+    if is_zh and p_info["pose_index_legacy"].is_file() and p_info["pose_index_legacy"] != p_info["pose_index"]:
+        p_info["pose_index_legacy"].unlink(missing_ok=True)
+    if record_deferred_manifest and cache_dir is not None and deferred_entries:
+        _update_deferred_vlm_manifest(cache_dir, "poses", deferred_entries)
+    return reindexed
 
 
 def distill_dynamic_poses(
@@ -3190,6 +4328,7 @@ def distill_dynamic_poses(
     h3_concurrency: int = 7,
     co_concurrency: int = 50,
     repair_broken: bool = False,
+    defer_vlm: bool = False,
 ) -> list[dict[str, Any]]:
     """
     从实拍原图 1:1 提炼动作与静物构图线稿：
@@ -3197,9 +4336,9 @@ def distill_dynamic_poses(
     - dedup_threshold > 0 时开启姿态向量去重；
     - 未检测到人体的单图自动洗为 POSE-OBJ 静物几何构图稿。
     """
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
-    pose_dir = pack_dir / "pose_singles"
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    pose_dir = p_info["pose_dir"]
     pose_dir.mkdir(parents=True, exist_ok=True)
     mirror_raw = os.environ.get("DISTILL_MIRROR_RAW_SOURCES", "").strip() == "1"
     merged_pose_dir = out_dir / MERGED_SOURCES_DIR_NAME / "pose_singles"
@@ -3208,28 +4347,35 @@ def distill_dynamic_poses(
     cat_map = _build_category_order_map(posts, all_categories=all_categories)
 
     prev_poses: list[dict[str, Any]] = []
-    if incremental_cats:
-        idx_file = pose_dir / "pose_index.json"
+    append_only = is_zh and os.environ.get("DISTILL_APPEND_ONLY", "").strip() == "1"
+    if incremental_cats or append_only:
+        idx_file = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
         if idx_file.is_file():
             try:
                 old_list = json.loads(idx_file.read_text(encoding="utf-8"))
-                prev_poses = [
-                    x for x in old_list
-                    if not _match_category_filter(
-                        str(x.get("cat_l3") or x.get("cate3") or ""),
-                        _cat_fs_name(str(x.get("cat_l3") or x.get("cate3") or "")),
-                        incremental_cats,
-                    )
-                ]
+                for x in old_list:
+                    if not isinstance(x, dict):
+                        continue
+                    c3_x = str(x.get("cat_l3") or x.get("cate3") or "")
+                    if append_only or (not incremental_cats) or not _match_category_filter(c3_x, _cat_fs_name(c3_x), incremental_cats):
+                        x_keep = dict(x)
+                        x_keep["_keep_existing_order"] = True
+                        prev_poses.append(x_keep)
             except Exception:
                 prev_poses = []
-        for c3, (_, cfs, cdir) in cat_map.items():
-            if _match_category_filter(c3, cfs, incremental_cats):
-                if not repair_broken:
-                    _clean_dir_contents(pose_dir / cdir)
-                if mirror_raw and merged_pose_dir.is_dir():
-                    _clean_dir_contents(merged_pose_dir / cdir)
-                _clean_legacy_numbered_dirs(pose_dir, cfs)
+        if incremental_cats:
+            for c3, (_, cfs, cdir) in cat_map.items():
+                if _match_category_filter(c3, cfs, incremental_cats):
+                    if not repair_broken and not append_only:
+                        if is_zh:
+                            _clean_dir_contents(pose_dir / "手部特写" / cfs)
+                            _clean_dir_contents(pose_dir / "静物构图" / cfs)
+                        else:
+                            _clean_dir_contents(pose_dir / cdir)
+                    if mirror_raw and merged_pose_dir.is_dir() and not append_only:
+                        _clean_dir_contents(merged_pose_dir / cdir)
+                    if not append_only:
+                        _clean_legacy_numbered_dirs(pose_dir, cfs)
     else:
         if not repair_broken:
             _clean_dir_contents(pose_dir)
@@ -3239,12 +4385,13 @@ def distill_dynamic_poses(
     cache_dir = out_dir / ".distill_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
     edit_pool = _build_dual_edit_pool(h3_url, co_edit_url, h3_concurrency, co_concurrency, dry_run)
-    h3_engine = _probe_h3_engine(h3_url) if (not dry_run and h3_url) else ""
-    fast_vision_only = (h3_engine == "fast_vision_pro6000") and not (co_edit_url or "").strip()
+    h3_engine = _probe_h3_engine(",".join(edit_pool.h3_urls) or h3_url) if (not dry_run and (edit_pool.h3_urls or h3_url)) else ""
+    fast_vision_only = (h3_engine == "fast_vision_pro6000") and not edit_pool.co_url
 
     # 先按三级类目收集动作/构图候选单图：
-    # - Apple Vision 未检出骨骼的穿戴图（常见于鞋靴小腿/双手特写）交给 VLM 二次预筛，防误杀且隔离纯环境/平铺/拼图；
-    vlm_online = (not dry_run) and _check_http_health(vlm_bridge_url, timeout=2.0)
+    # - 常规模式下 Apple Vision 未检出骨骼的穿戴图交给 VLM 二次预筛；
+    # - defer_vlm 模式下不调用远程 /vlm，仅命中本地已有预筛缓存，未命中时按类目部位快速保留脚部/手部特写，避免阻塞生图。
+    vlm_online = (not dry_run) and (not defer_vlm) and _check_http_health(vlm_bridge_url, timeout=2.0)
     zero_vision_pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
     obj_candidates: list[dict[str, Any]] = []
     by_cat_raw: dict[str, list[tuple[float, dict[str, Any], dict[str, Any]]]] = defaultdict(list)
@@ -3289,101 +4436,141 @@ def distill_dynamic_poses(
                 score += 80.0
             by_cat_raw[post["cate3"]].append((score, post, im))
 
-    if zero_vision_pairs and vlm_online:
-        zv_prompt = (
-            "识别这张实拍图的动作主体类型，严格输出 JSON 对象 "
-            '{"kind":"human_full_upper|human_legs_feet|human_hands|object_stilllife|pure_env_or_flatlay","is_collage":true|false}。'
-            "判定规则：1）is_collage 为 true 表示这是多图拼接图/拼贴对比图；"
-            "2）human_legs_feet 表示人体下半身穿搭/小腿双脚穿着鞋袜踩地/弯腰系鞋带（可见穿戴人腿或人脚）；"
-            "3）human_hands 表示人体手腕/手部近景穿戴手套或手持演示动作；"
-            "4）human_full_upper 表示明显可见人物上身/全身动作；"
-            "5）object_stilllife 表示纯商品摆拍静物（无明显人穿戴动作）；"
-            "6）pure_env_or_flatlay 表示纯风景、纯空景建筑、衣服平铺地面/衣架挂拍或无人体吊牌微距。"
-        )
+    if zero_vision_pairs:
+        if vlm_online:
+            zv_prompt = (
+                "识别这张实拍图的动作主体类型，严格输出 JSON 对象 "
+                '{"kind":"human_full_upper|human_legs_feet|human_hands|object_stilllife|pure_env_or_flatlay","is_collage":true|false}。'
+                "判定规则：1）is_collage 为 true 表示这是多图拼接图/拼贴对比图；"
+                "2）human_legs_feet 表示人体下半身穿搭/小腿双脚穿着鞋袜踩地/弯腰系鞋带（可见穿戴人腿或人脚）；"
+                "3）human_hands 表示人体手腕/手部近景穿戴手套或手持演示动作；"
+                "4）human_full_upper 表示明显可见人物上身/全身动作；"
+                "5）object_stilllife 表示纯商品摆拍静物（无明显人穿戴动作）；"
+                "6）pure_env_or_flatlay 表示纯风景、纯空景建筑、衣服平铺地面/衣架挂拍或无人体吊牌微距。"
+            )
 
-        def _classify_zv(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
-            p_obj, im_obj = pair
-            p_path = Path(str(im_obj.get("path") or ""))
-            csha = _get_file_content_sha16(p_path)
-            c_zv = cache_dir / f"v43_zero_vision_c_{csha}.json"
-            if c_zv.is_file():
-                try:
-                    cached = json.loads(c_zv.read_text(encoding="utf-8"))
-                    if isinstance(cached, dict) and "kind" in cached:
-                        return p_obj, im_obj, cached
-                except Exception:
-                    pass
-            try:
-                res = v4_common.vlm_inspect_bytes(vlm_bridge_url, p_path, zv_prompt, timeout=30)
-                if isinstance(res, dict) and "kind" in res:
-                    v4_common.save_json_atomic(c_zv, res)
-                    return p_obj, im_obj, res
-            except Exception:
-                pass
-            return p_obj, im_obj, {"kind": "pure_env_or_flatlay", "is_collage": False}
-
-        with ThreadPoolExecutor(max_workers=12) as pool:
-            for p_obj, im_obj, zv_res in pool.map(_classify_zv, zero_vision_pairs):
-                if bool(zv_res.get("is_collage")):
-                    continue
-                kind = str(zv_res.get("kind") or "pure_env_or_flatlay").strip()
-                if kind == "human_legs_feet":
-                    im_obj["_force_human"] = True
-                    im_obj["shot_scale"] = "LOW_ANGLE_SHOE"
-                    im_obj["slot"] = "DETAIL_POV"
-                    by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 25.0, p_obj, im_obj))
-                elif kind == "human_hands":
-                    im_obj["_force_human"] = True
-                    im_obj["shot_scale"] = "HAND_DETAIL"
-                    im_obj["slot"] = "DETAIL_POV"
-                    by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 25.0, p_obj, im_obj))
-                elif kind == "human_full_upper":
-                    im_obj["_force_human"] = True
-                    by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 30.0, p_obj, im_obj))
-                elif kind == "object_stilllife":
-                    im_obj["_force_flatlay"] = True
-                    im_obj["style_kind"] = "flatlay_still"
-                    im_obj["shot_scale"] = "OBJ_HERO" if int(im_obj.get("index") or 1) == 1 else "OBJ_SIDE45"
-                    im_obj["slot"] = "DETAIL_POV"
-                    by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 20.0, p_obj, im_obj))
-
-    # 若存在真实静物类目候选图，通过 VLM 拦截无具体主品的纯风景/纯环境氛围图
-    pure_env_skip_paths: set[str] = set()
-    if obj_candidates and (not dry_run) and _check_http_health(vlm_bridge_url, timeout=2.0):
-        env_check_prompt = (
-            "判断这张实拍图是否为「纯自然风景、纯街景建筑或纯室内空景氛围图」（没有具体的可展示商品主体或仅是极小远景人物），"
-            '严格输出 JSON：{"is_pure_env": true|false}。'
-        )
-        def _check_obj_env(im_item: dict[str, Any]) -> tuple[str, bool]:
-            p_str = str(im_item.get("path") or "")
-            p_path = Path(p_str)
-            csha = _get_file_content_sha16(p_path)
-            c_env = cache_dir / f"v42_pose_env_skip_c_{csha}.json"
-            sha_e = hashlib.sha1(f"{p_str}|v42_pose_env_skip".encode("utf-8")).hexdigest()[:16]
-            old_c_env = cache_dir / f"v42_pose_env_skip_{sha_e}.json"
-            for cand_c in (c_env, old_c_env):
-                if cand_c.is_file():
+            def _classify_zv(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+                p_obj, im_obj = pair
+                p_path = Path(str(im_obj.get("path") or ""))
+                csha = _get_file_content_sha16(p_path)
+                c_zv = cache_dir / f"v43_zero_vision_c_{csha}.json"
+                if c_zv.is_file():
                     try:
-                        cached = json.loads(cand_c.read_text(encoding="utf-8"))
-                        if isinstance(cached, dict) and "is_pure_env" in cached:
-                            if cand_c != c_env:
-                                v4_common.save_json_atomic(c_env, cached)
-                            return p_str, bool(cached["is_pure_env"])
+                        cached = json.loads(c_zv.read_text(encoding="utf-8"))
+                        if isinstance(cached, dict) and "kind" in cached:
+                            return p_obj, im_obj, cached
                     except Exception:
                         pass
-            try:
-                res = v4_common.vlm_inspect_bytes(vlm_bridge_url, p_path, env_check_prompt, timeout=30)
-                if isinstance(res, dict) and "is_pure_env" in res:
-                    v4_common.save_json_atomic(c_env, res)
-                    return p_str, bool(res["is_pure_env"])
-            except Exception:
-                pass
-            return p_str, False
+                try:
+                    res = v4_common.vlm_inspect_bytes(vlm_bridge_url, p_path, zv_prompt, timeout=30, max_tokens=96)
+                    if isinstance(res, dict) and "kind" in res:
+                        v4_common.save_json_atomic(c_zv, res)
+                        return p_obj, im_obj, res
+                except Exception:
+                    pass
+                return p_obj, im_obj, {"kind": "pure_env_or_flatlay", "is_collage": False}
 
-        with ThreadPoolExecutor(max_workers=12) as pool:
-            for p_str, is_pe in pool.map(_check_obj_env, obj_candidates):
-                if is_pe:
-                    pure_env_skip_paths.add(p_str)
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                zv_rows = list(pool.map(_classify_zv, zero_vision_pairs))
+        else:
+            zv_rows = []
+            for p_obj, im_obj in zero_vision_pairs:
+                p_path = Path(str(im_obj.get("path") or ""))
+                csha = _get_file_content_sha16(p_path)
+                c_zv = cache_dir / f"v43_zero_vision_c_{csha}.json"
+                zv_res = None
+                if c_zv.is_file():
+                    try:
+                        cached = json.loads(c_zv.read_text(encoding="utf-8"))
+                        if isinstance(cached, dict) and "kind" in cached:
+                            zv_res = cached
+                    except Exception:
+                        zv_res = None
+                if zv_res is None:
+                    bz_low = str(p_obj.get("body_zone") or "")
+                    if bz_low == "footwear":
+                        zv_res = {"kind": "human_legs_feet", "is_collage": False}
+                    elif bz_low == "handwear":
+                        zv_res = {"kind": "human_hands", "is_collage": False}
+                    else:
+                        zv_res = {"kind": "pure_env_or_flatlay", "is_collage": False}
+                zv_rows.append((p_obj, im_obj, zv_res))
+
+        for p_obj, im_obj, zv_res in zv_rows:
+            if bool(zv_res.get("is_collage")):
+                continue
+            kind = str(zv_res.get("kind") or "pure_env_or_flatlay").strip()
+            if kind == "human_legs_feet":
+                im_obj["_force_human"] = True
+                im_obj["shot_scale"] = "LOW_ANGLE_SHOE"
+                im_obj["slot"] = "DETAIL_POV"
+                by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 25.0, p_obj, im_obj))
+            elif kind == "human_hands":
+                im_obj["_force_human"] = True
+                im_obj["shot_scale"] = "HAND_DETAIL"
+                im_obj["slot"] = "DETAIL_POV"
+                by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 25.0, p_obj, im_obj))
+            elif kind == "human_full_upper":
+                im_obj["_force_human"] = True
+                by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 30.0, p_obj, im_obj))
+            elif kind == "object_stilllife":
+                im_obj["_force_flatlay"] = True
+                im_obj["style_kind"] = "flatlay_still"
+                im_obj["shot_scale"] = "OBJ_HERO" if int(im_obj.get("index") or 1) == 1 else "OBJ_SIDE45"
+                im_obj["slot"] = "DETAIL_POV"
+                by_cat_raw[p_obj["cate3"]].append((float(im_obj.get("sharpness") or 0.0) * 0.01 + 20.0, p_obj, im_obj))
+
+    # 若存在真实静物类目候选图，常规模式下通过 VLM 拦截纯风景；defer_vlm 下仅复用本地缓存，不阻塞生图
+    pure_env_skip_paths: set[str] = set()
+    if obj_candidates and (not dry_run):
+        if vlm_online:
+            env_check_prompt = (
+                "判断这张实拍图是否为「纯自然风景、纯街景建筑或纯室内空景氛围图」（没有具体的可展示商品主体或仅是极小远景人物），"
+                '严格输出 JSON：{"is_pure_env": true|false}。'
+            )
+
+            def _check_obj_env(im_item: dict[str, Any]) -> tuple[str, bool]:
+                p_str = str(im_item.get("path") or "")
+                p_path = Path(p_str)
+                csha = _get_file_content_sha16(p_path)
+                c_env = cache_dir / f"v42_pose_env_skip_c_{csha}.json"
+                sha_e = hashlib.sha1(f"{p_str}|v42_pose_env_skip".encode("utf-8")).hexdigest()[:16]
+                old_c_env = cache_dir / f"v42_pose_env_skip_{sha_e}.json"
+                for cand_c in (c_env, old_c_env):
+                    if cand_c.is_file():
+                        try:
+                            cached = json.loads(cand_c.read_text(encoding="utf-8"))
+                            if isinstance(cached, dict) and "is_pure_env" in cached:
+                                if cand_c != c_env:
+                                    v4_common.save_json_atomic(c_env, cached)
+                                return p_str, bool(cached["is_pure_env"])
+                        except Exception:
+                            pass
+                try:
+                    res = v4_common.vlm_inspect_bytes(vlm_bridge_url, p_path, env_check_prompt, timeout=30, max_tokens=48)
+                    if isinstance(res, dict) and "is_pure_env" in res:
+                        v4_common.save_json_atomic(c_env, res)
+                        return p_str, bool(res["is_pure_env"])
+                except Exception:
+                    pass
+                return p_str, False
+
+            with ThreadPoolExecutor(max_workers=12) as pool:
+                for p_str, is_pe in pool.map(_check_obj_env, obj_candidates):
+                    if is_pe:
+                        pure_env_skip_paths.add(p_str)
+        else:
+            for im_item in obj_candidates:
+                p_str = str(im_item.get("path") or "")
+                csha = _get_file_content_sha16(Path(p_str))
+                c_env = cache_dir / f"v42_pose_env_skip_c_{csha}.json"
+                if c_env.is_file():
+                    try:
+                        cached = json.loads(c_env.read_text(encoding="utf-8"))
+                        if isinstance(cached, dict) and cached.get("is_pure_env"):
+                            pure_env_skip_paths.add(p_str)
+                    except Exception:
+                        pass
 
     by_cat: dict[str, list[tuple[float, dict[str, Any], dict[str, Any]]]] = defaultdict(list)
     for c3, entries in by_cat_raw.items():
@@ -3449,7 +4636,7 @@ def distill_dynamic_poses(
         scale = im["shot_scale"]
         slot = im["slot"]
         cate3 = post["cate3"]
-        cat_order, _, cat_dir_name = cat_map.get(cate3, (99, _cat_fs_name(cate3), f"99_{_cat_fs_name(cate3)}"))
+        cat_order, _, cat_dir_name = cat_map.get(cate3, (99, _cat_fs_name(cate3), _cat_fs_name(cate3)))
         cat_seq_counter[cate3] += 1
         cat_seq = cat_seq_counter[cate3]
         file_stem = f"{cat_dir_name}_{cat_seq:04d}"
@@ -3550,6 +4737,7 @@ def distill_dynamic_poses(
                 out_img.read_bytes(),
                 is_object=is_obj,
                 is_headless=is_headless,
+                shot_scale=str(job.get("shot_scale") or "FULL_BODY"),
                 check_watertight=True,
             )
             if not existing_ok:
@@ -3570,17 +4758,22 @@ def distill_dynamic_poses(
                             cached_bytes,
                             is_object=is_obj,
                             is_headless=is_headless,
+                            shot_scale=str(job.get("shot_scale") or "FULL_BODY"),
                             check_watertight=bool(repair_broken),
                         )
                         if not leaked and pure_ok:
-                            norm_cached, _ = _normalize_wireframe_visual_style(
-                                cached_bytes,
-                                shot_scale=job["shot_scale"],
-                                is_object=is_obj,
-                                is_headless=is_headless,
-                                fix_dual_split=False,
-                            )
-                            _write_bytes_atomic(cache_jpg, norm_cached)
+                            if cand_cp.suffix.lower() in (".jpg", ".jpeg"):
+                                if cand_cp != cache_jpg:
+                                    _write_bytes_atomic(cache_jpg, cached_bytes)
+                            else:
+                                norm_cached, _ = _normalize_wireframe_visual_style(
+                                    cached_bytes,
+                                    shot_scale=job["shot_scale"],
+                                    is_object=is_obj,
+                                    is_headless=is_headless,
+                                    fix_dual_split=False,
+                                )
+                                _write_bytes_atomic(cache_jpg, norm_cached)
                             shutil.copy2(cache_jpg, out_img)
                             engine_used = "minimax-h3-5090(cached)"
                             cache_hit = True
@@ -3653,7 +4846,7 @@ def distill_dynamic_poses(
                     last_purity_reason = "unknown"
                     last_engine = "minimax-h3-5090(4k)"
                     retry_fixes: list[str] = []
-                    max_pose_attempts = 2 if fast_vision_only else 4
+                    max_pose_attempts = 1 if fast_vision_only else 4
                     for attempt in range(max_pose_attempts):
                         fix_suffix = ""
                         if retry_fixes:
@@ -3664,33 +4857,42 @@ def distill_dynamic_poses(
                             )
                         attempt_prompt = prompt_en + fix_suffix
                         attempt_co_prompt = (co_prompt_base + fix_suffix) if co_prompt_base else ""
-                        cand, last_engine = edit_pool.edit(
-                            attempt_prompt,
-                            ref_list,
-                            width=(1536 if is_obj else 768),
-                            height=(2048 if is_obj else 1024),
-                            seed=base_seed + attempt,
-                            min_generation_area=1024,
-                            bridge_mode=("obj_blueprint" if is_obj else "pose_mannequin"),
-                            resolution="2K",
-                            prefer_h3=(attempt == max_pose_attempts - 1 or fast_vision_only),
-                            co_prompt=attempt_co_prompt,
-                            co_ref_paths=([] if attempt_co_prompt else None),
-                            co_bridge_mode=("t2i" if attempt_co_prompt else ""),
-                            extra_fields={
-                                "mode": ("obj_blueprint" if is_obj else "pose_mannequin"),
-                                "gender": target_gender,
-                                "shot_scale": str(job.get("shot_scale") or "FULL_BODY"),
-                                "is_headless": ("1" if is_headless else "0"),
-                            },
-                        )
-                        cand, _ = _normalize_wireframe_visual_style(
-                            cand,
-                            shot_scale=job["shot_scale"],
-                            is_object=is_obj,
-                            is_headless=(is_headless or is_obj),
-                            fix_dual_split=False,
-                        )
+                        try:
+                            cand, last_engine = edit_pool.edit(
+                                attempt_prompt,
+                                ref_list,
+                                width=(768 if (fast_vision_only or not is_obj) else 1536),
+                                height=(1024 if (fast_vision_only or not is_obj) else 2048),
+                                seed=base_seed + attempt,
+                                min_generation_area=1024,
+                                bridge_mode=("obj_blueprint" if is_obj else "pose_mannequin"),
+                                resolution="2K",
+                                prefer_h3=(attempt == max_pose_attempts - 1 or fast_vision_only),
+                                co_prompt=attempt_co_prompt,
+                                co_ref_paths=([] if attempt_co_prompt else None),
+                                co_bridge_mode=("t2i" if attempt_co_prompt else ""),
+                                extra_fields={
+                                    "mode": ("obj_blueprint" if is_obj else "pose_mannequin"),
+                                    "gender": target_gender,
+                                    "shot_scale": str(job.get("shot_scale") or "FULL_BODY"),
+                                    "is_headless": ("1" if is_headless else "0"),
+                                    "skip_vlm": ("1" if defer_vlm else "0"),
+                                },
+                            )
+                        except Exception as edit_exc:
+                            if _is_unrecoverable_job_error(str(edit_exc)):
+                                raise
+                            last_purity_reason = f"edit_err:{edit_exc}"
+                            continue
+                        # PRO 6000 服务端已完成去灰/滞后保墨/4:4:4编码，跳过客户端二次阈值重压缩以免双重劣化
+                        if not (fast_vision_only and last_engine == "minimax-h3-5090(4k)"):
+                            cand, _ = _normalize_wireframe_visual_style(
+                                cand,
+                                shot_scale=job["shot_scale"],
+                                is_object=is_obj,
+                                is_headless=(is_headless or is_obj),
+                                fix_dual_split=False,
+                            )
                         leaked, last_corr = _is_style_ref_leak(cand)
                         if leaked:
                             last_purity_reason = f"style_ref_leak:{last_corr:.3f}"
@@ -3699,6 +4901,7 @@ def distill_dynamic_poses(
                             cand,
                             is_object=is_obj,
                             is_headless=is_headless,
+                            shot_scale=str(job.get("shot_scale") or "FULL_BODY"),
                             check_watertight=True,
                         )
                         if not pure_ok:
@@ -3722,156 +4925,48 @@ def distill_dynamic_poses(
                         raise RuntimeError(
                             f"pose wireframe gate failed after {max_pose_attempts} attempts (leak={leaked}, corr={last_corr:.4f}, purity={last_purity_reason}) for {src_img.name}"
                         )
-                    if is_obj:
-                        raw, _ = _normalize_wireframe_visual_style(
-                            raw,
-                            shot_scale=job["shot_scale"],
-                            is_object=True,
-                            is_headless=is_headless,
-                            fix_dual_split=False,
-                        )
                     _write_bytes_atomic(cache_jpg, raw)
                     shutil.copy2(cache_jpg, out_img)
                     engine_used = last_engine
 
-        final_gender = job["gender"]
-        final_age_group = job["age_group"]
-        final_shot_scale = job["shot_scale"]
-        final_slot = slot
-        has_back_flag = _detect_back_pose_from_im(im)
-        cal_short_pose = ""
-        cal_action_desc = ""
-
-        cal: dict[str, Any] = {}
-        if (not dry_run) and out_img.is_file():
-            wf_bytes = out_img.read_bytes()
-            geo: dict[str, Any] = {}
-            if not is_obj:
-                geo = _analyze_pose_wireframe_geometry(wf_bytes)
-                if not geo.get("has_head_oval", True):
-                    final_shot_scale = "MACRO_DETAIL"
-                    final_slot = "DETAIL_POV"
-                if final_gender == "male" and geo.get("looks_female_hourglass"):
-                    final_gender = "female"
-            if vlm_online and src_img.is_file():
-                cal = _calibrate_pose_record_vlm(
-                    src_img,
-                    wf_bytes,
-                    cur_meta={
-                        "product_mode": job["product_mode"],
-                        "gender": final_gender,
-                        "age_group": final_age_group,
-                        "shot_scale": final_shot_scale,
-                    },
-                    vlm_url=vlm_bridge_url,
-                    cache_dir=cache_dir,
-                )
-                if cal:
-                    if not cal.get("valid", True):
-                        out_img.unlink(missing_ok=True)
-                        out_img.with_suffix(".json").unlink(missing_ok=True)
-                        out_img.with_suffix(".txt").unlink(missing_ok=True)
-                        if mirror_raw:
-                            merged_fp = merged_pose_dir / cat_dir_name / f"{file_stem}{src_img.suffix.lower()}"
-                            merged_fp.unlink(missing_ok=True)
-                        return {"_drop_pose": True, "seq": job["cat_seq"], "reason": cal.get("reject_reason") or "vlm_invalid"}
-                    if is_obj:
-                        final_shot_scale = cal.get("shot_scale") or final_shot_scale
-                        cal_short_pose = str(cal.get("short_pose") or "").strip()
-                        cal_action_desc = str(cal.get("action_prompt_cn") or "").strip()
-                        final_slot = "DETAIL_POV" if final_shot_scale in ("OBJ_HAND", "OBJ_MACRO") else final_slot
-                    else:
-                        final_gender = cal.get("gender") or final_gender
-                        final_age_group = cal.get("age_group") or final_age_group
-                        if geo.get("has_head_oval", True):
-                            final_shot_scale = cal.get("shot_scale") or final_shot_scale
-                        else:
-                            final_shot_scale = "MACRO_DETAIL"
-                        has_back_flag = bool(cal.get("has_back_pose", has_back_flag))
-                        cal_short_pose = str(cal.get("short_pose") or "").strip()
-                        cal_action_desc = str(cal.get("action_prompt_cn") or "").strip()
-                        final_slot = {
-                            "FULL_BODY": "FULL_BODY",
-                            "THREE_QUARTER": "THREE_QUARTER",
-                            "SEATED_FULL": "DYNAMIC_SEATED",
-                            "CHEST_HALF": "HALF_BODY",
-                            "HEAD_CLOSEUP": "HALF_BODY",
-                        }.get(final_shot_scale, "DETAIL_POV")
-                        # 二次像素兜底：纵使 VLM 遗漏，沙漏细腰宽胯轮廓绝不可标为 male
-                        if final_gender == "male" and geo.get("looks_female_hourglass"):
-                            final_gender = "female"
-
-        is_fl_still = str(im.get("style_kind") or "") == "flatlay_still"
-        title, action_cn = _build_clean_pose_copy(
+        wf_bytes = out_img.read_bytes() if ((not dry_run) and out_img.is_file()) else None
+        meta = _finalize_pose_meta_record(
+            pose_id=f"pose-{job['cat_seq']:03d}",
+            cat_l3=post["cate3"],
             product_mode=job["product_mode"],
             body_zone=job["body_zone"],
-            shot_scale=final_shot_scale,
-            gender=final_gender,
-            age_group=final_age_group,
-            short_pose=cal_short_pose,
-            action_desc_cn=cal_action_desc,
-            joints=im.get("joints"),
-            has_back_pose=has_back_flag,
+            slot=slot,
+            shot_scale=job["shot_scale"],
+            gender=job["gender"],
+            age_group=job["age_group"],
+            has_back_pose=_detect_back_pose_from_im(im),
+            scene_tags=list(im.get("scene_tags") or []),
             style_kind=str(im.get("style_kind") or ""),
+            seed_key=f"{post['cate3']}:{file_stem}",
+            wf_bytes=wf_bytes,
+            src_img=src_img,
+            im_obj=im,
+            vlm_url=vlm_bridge_url,
+            cache_dir=cache_dir,
+            run_vlm=vlm_online,
+            dry_run=dry_run,
         )
-        req_seat = final_slot == "DYNAMIC_SEATED" or final_shot_scale == "SEATED_FULL"
-        cam_pitch = _compute_image_camera_pitch(im, f"{title} {action_cn}")
-        placement = _infer_pose_placement(job["product_mode"], final_slot, final_shot_scale, requires_seating=req_seat)
-        expr_cue, micro_cue = (
-            ("", "")
-            if is_obj
-            else _build_pose_lively_cues(
-                title=title,
-                action_prompt_cn=action_cn,
-                shot_scale=final_shot_scale,
-                has_back_pose=has_back_flag,
-                requires_seating=req_seat,
-                camera_pitch=cam_pitch,
-            )
-        )
-        sem = (
-            {}
-            if is_obj
-            else _infer_pose_seeding_semantics(
-                title=title,
-                action_prompt_cn=action_cn,
-                shot_scale=final_shot_scale,
-                has_back_pose=has_back_flag,
-                requires_seating=req_seat,
-                seed_key=f"{post['cate3']}:{file_stem}",
-                cal=cal,
-            )
-        )
-        pose_tags = _clean_v5_scene_tags(im.get("scene_tags") or [], is_flatlay=is_fl_still)
-        meta: dict[str, Any] = {
-            "id": f"pose-{job['cat_seq']:03d}",
-            "title": title,
-            "cat_l3": post["cate3"],
-            "product_mode": job["product_mode"],
-            "placement": placement,
-            "body_zone": job["body_zone"],
-            "slot": final_slot,
-            "shot_scale": final_shot_scale,
-            "gender": final_gender,
-            "age_group": final_age_group,
-            "has_back_pose": has_back_flag,
-            "camera_pitch": cam_pitch,
-            "scene_tags": pose_tags,
-            "action_prompt_cn": action_cn,
-        }
-        if not is_obj:
-            final_expr_cue = str(sem.get("expression_cue") or expr_cue or "").strip()
-            if final_expr_cue:
-                meta["expression_cue"] = final_expr_cue
-            if micro_cue:
-                meta["micro_action_cue"] = micro_cue
-            for k in ("pose_family", "gaze_mode", "expression_vibe", "head_direction", "hand_gesture", "prop_tag", "prop_generic_desc"):
-                if str(sem.get(k) or "").strip():
-                    meta[k] = str(sem[k]).strip()
+        if meta.get("_drop_pose"):
+            out_img.unlink(missing_ok=True)
+            out_img.with_suffix(".json").unlink(missing_ok=True)
+            out_img.with_suffix(".txt").unlink(missing_ok=True)
+            if mirror_raw:
+                merged_fp = merged_pose_dir / cat_dir_name / f"{file_stem}{src_img.suffix.lower()}"
+                merged_fp.unlink(missing_ok=True)
+            return {"_drop_pose": True, "seq": job["cat_seq"], "reason": meta.get("reason") or "vlm_invalid"}
+
         v4_common.save_json_atomic(out_img.with_suffix(".json"), meta)
         out_img.with_suffix(".txt").unlink(missing_ok=True)
         res_meta = dict(meta)
         res_meta["_src_png_path"] = str(out_img)
+        if defer_vlm:
+            res_meta["_orig_src_path"] = str(src_img)
+            res_meta["_orig_joints"] = im.get("joints")
         return res_meta
 
     raw_results = _run_concurrent_jobs_with_retry(
@@ -3885,118 +4980,16 @@ def distill_dynamic_poses(
     )
     results = [r for r in raw_results if not r.get("_drop_pose")]
 
-    existing_id_map = _build_sidecar_id_to_png_map(pose_dir)
     combined = (prev_poses + results) if prev_poses else list(results)
-    combined.sort(key=lambda x: _extract_cat_sort_meta(x, cat_map)[:3])
-
-    # 按类目正序整理连续图片名 <cat>_0001..N 并统一分配全局 id: pose-001..pose-NNN（移除 file_path 与冗余工程字段）
-    reindexed: list[dict[str, Any]] = []
-    cat_new_seq: Counter[str] = Counter()
-    with tempfile.TemporaryDirectory(prefix="pose_norm_") as tmp_norm_dir:
-        tmp_norm_p = Path(tmp_norm_dir)
-        staged_files: list[tuple[dict[str, Any], Path | None, Path | None, str, str, str]] = []
-        for item in combined:
-            c3 = str(item.get("cat_l3") or item.get("cate3") or "未分类").strip()
-            _, _, cat_dir_name = cat_map.get(c3, (99, _cat_fs_name(c3), _cat_fs_name(c3)))
-            cat_new_seq[cat_dir_name] += 1
-            new_seq = cat_new_seq[cat_dir_name]
-            new_stem = f"{cat_dir_name}_{new_seq:04d}"
-            raw_src_str = str(item.pop("_src_png_path", "") or "").strip()
-            old_png = Path(raw_src_str) if raw_src_str and Path(raw_src_str).is_file() else _resolve_pack_item_png(pack_dir, item, existing_id_map)
-            src_ext = old_png.suffix.lower() if (old_png and old_png.is_file() and old_png.suffix.lower() in _PACK_IMAGE_EXTS) else ".jpg"
-            new_rel_p = f"pose_singles/{cat_dir_name}/{new_stem}{src_ext}"
-            rel_old = str(old_png.relative_to(pack_dir)) if (old_png and old_png.is_file() and old_png.is_relative_to(pack_dir)) else ""
-
-            staged_png: Path | None = None
-            staged_merged: Path | None = None
-            merged_ext = ""
-            if old_png and old_png.is_file() and rel_old != new_rel_p:
-                staged_png = tmp_norm_p / f"{new_stem}{src_ext}"
-                shutil.copy2(old_png, staged_png)
-                old_png.unlink(missing_ok=True)
-                old_png.with_suffix(".json").unlink(missing_ok=True)
-                if mirror_raw:
-                    old_stem = old_png.stem
-                    m_dir = merged_pose_dir / cat_dir_name
-                    if m_dir.is_dir():
-                        for ext_cand in IMAGE_EXTS:
-                            mp = m_dir / f"{old_stem}{ext_cand}"
-                            if mp.is_file():
-                                merged_ext = ext_cand
-                                staged_merged = tmp_norm_p / f"merged_{new_stem}{ext_cand}"
-                                shutil.copy2(mp, staged_merged)
-                                mp.unlink(missing_ok=True)
-                                break
-            staged_files.append((item, staged_png, staged_merged, cat_dir_name, merged_ext, new_stem, src_ext))
-
-        for g_idx, (item, staged_png, staged_merged, cat_dir_name, merged_ext, new_stem, src_ext) in enumerate(staged_files, 1):
-            target_png = pose_dir / cat_dir_name / f"{new_stem}{src_ext}"
-            if staged_png and staged_png.is_file():
-                target_png.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(staged_png, target_png)
-            if mirror_raw and staged_merged and staged_merged.is_file():
-                m_target = merged_pose_dir / cat_dir_name / f"{new_stem}{merged_ext}"
-                m_target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(staged_merged, m_target)
-
-            pm = str(item.get("product_mode") or "wearable").strip().lower()
-            bz = str(item.get("body_zone") or ("object" if pm == "object" else "upper_body")).strip().lower()
-            sc = str(item.get("shot_scale") or ("OBJ_HERO" if pm == "object" else "FULL_BODY")).strip().upper()
-            sl = str(item.get("slot") or ("DETAIL_POV" if pm == "object" else "FULL_BODY")).strip().upper()
-            gd = str(item.get("gender") or ("none" if pm == "object" else "female")).strip().lower()
-            ag = str(item.get("age_group") or ("all" if pm == "object" else "young_adult")).strip().lower()
-            req_seat = bool(item.get("requires_seating")) or sl == "DYNAMIC_SEATED" or sc == "SEATED_FULL"
-            placement = str(item.get("placement") or "").strip().lower()
-            if placement not in _VALID_PLACEMENTS:
-                placement = _infer_pose_placement(pm, sl, sc, requires_seating=req_seat)
-            tags = _clean_v5_scene_tags(item.get("scene_tags") or [], is_flatlay=(placement == "flatlay"))
-
-            title = str(item.get("title") or "").strip()
-            action_cn = str(item.get("action_prompt_cn") or "").strip()
-            if not title or not action_cn:
-                ct, cd = _build_clean_pose_copy(
-                    product_mode=pm,
-                    body_zone=bz,
-                    shot_scale=sc,
-                    gender=gd,
-                    age_group=ag,
-                    has_back_pose=bool(item.get("has_back_pose")),
-                    style_kind=("flatlay_still" if placement == "flatlay" else ""),
-                )
-                title = title or ct
-                action_cn = action_cn or cd
-
-            clean_item: dict[str, Any] = {
-                "id": f"pose-{g_idx:03d}",
-                "title": title,
-                "cat_l3": str(item.get("cat_l3") or item.get("cate3") or "未分类").strip(),
-                "product_mode": pm,
-                "placement": placement,
-                "body_zone": bz,
-                "slot": sl,
-                "shot_scale": sc,
-                "gender": gd,
-                "age_group": ag,
-                "has_back_pose": bool(item.get("has_back_pose")),
-                "camera_pitch": str(item.get("camera_pitch") or _compute_image_camera_pitch({}, f"{title} {action_cn}")).strip(),
-                "scene_tags": tags,
-                "action_prompt_cn": action_cn,
-            }
-            if pm != "object":
-                if str(item.get("expression_cue") or "").strip():
-                    clean_item["expression_cue"] = str(item["expression_cue"]).strip()
-                if str(item.get("micro_action_cue") or "").strip():
-                    clean_item["micro_action_cue"] = str(item["micro_action_cue"]).strip()
-                for sem_k in ("pose_family", "gaze_mode", "expression_vibe", "head_direction", "hand_gesture", "prop_tag", "prop_generic_desc"):
-                    if str(item.get(sem_k) or "").strip():
-                        clean_item[sem_k] = str(item[sem_k]).strip()
-
-            v4_common.save_json_atomic(target_png.with_suffix(".json"), clean_item)
-            reindexed.append(clean_item)
-
-    results = reindexed
-    v4_common.save_json_atomic(pose_dir / "pose_index.json", results)
-    return results
+    return _reindex_pose_singles_pack(
+        pack_dir=pack_dir,
+        combined=combined,
+        cat_map=cat_map,
+        cache_dir=cache_dir,
+        record_deferred_manifest=defer_vlm,
+        mirror_raw=mirror_raw,
+        merged_pose_dir=merged_pose_dir,
+    )
 
 
 # ============================================================================
@@ -4009,13 +5002,18 @@ def _rebuild_homogeneous_env_groups(
     cat_map: dict[str, tuple[int, str, str]],
     min_group_views: int = 4,
     only_cats: list[str] | None = None,
+    record_deferred_cache_dir: Path | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """
     将空镜列表（同源组）按真实像素特征拆分为同质纯净组（室内/户外 + 昼夜光影一致 + 异景杂图过滤），
-    剔除所有不足 min_group_views 的残组与杂图，并原子重写 env_sheets/<cat_dir>/<cat_dir>_<seq>/<cat_dir>_<seq>_<v>.png/.json。
+    剔除所有不足 min_group_views 的残组与杂图；中文版按 场景/{人物场景,静物场景}/场景_001/场景_001_01.jpg 直铺去类目输出。
     """
-    env_dir = pack_dir / "env_sheets"
+    p_info = _pack_paths(pack_dir)
+    is_zh = bool(p_info["is_zh"])
+    env_dir = p_info["env_dir"]
     env_dir.mkdir(parents=True, exist_ok=True)
+    if is_zh:
+        _ensure_v7_standard_dirs(pack_dir)
     mirror_raw = os.environ.get("DISTILL_MIRROR_RAW_SOURCES", "").strip() == "1"
     existing_env_id_map = _build_sidecar_id_to_png_map(env_dir)
 
@@ -4044,6 +5042,8 @@ def _rebuild_homogeneous_env_groups(
                 continue
             staged_png = tmp_dir / f"src_{idx:05d}{src_png.suffix.lower() or '.png'}"
             shutil.copy2(src_png, staged_png)
+            if is_zh and src_png.is_relative_to(env_dir):
+                src_png.unlink(missing_ok=True)
             prof = _analyze_clean_env_visual_profile(
                 staged_png,
                 fallback_is_indoor=bool(item.get("is_indoor")),
@@ -4053,7 +5053,7 @@ def _rebuild_homogeneous_env_groups(
             copied = dict(item)
             copied["_staged_png"] = staged_png
             copied["_profile"] = prof
-            copied["_was_flatlay_dir"] = "_平铺_" in str(src_png)
+            copied["_was_flatlay_dir"] = "_平铺_" in str(src_png) or "/桌面台面/" in str(src_png).replace("\\", "/")
             sg_key = str(item.get("group_id") or item.get("scene_group_id") or "").strip() or f"RAW-{idx}"
             by_src_group[sg_key].append(copied)
 
@@ -4064,14 +5064,21 @@ def _rebuild_homogeneous_env_groups(
         if only_cats:
             for c3, (_, cfs, cdir) in cat_map.items():
                 if _match_category_filter(c3, cfs, only_cats):
-                    _clean_dir_contents(env_dir / cdir)
+                    if is_zh and cdir not in ("室内", "室外"):
+                        shutil.rmtree(env_dir / cdir, ignore_errors=True)
+                    else:
+                        _clean_dir_contents(env_dir / cdir)
                     _clean_legacy_numbered_dirs(env_dir, cfs)
                     if has_src_mirror:
                         _clean_dir_contents(merged_env_dir / cdir)
-        else:
+        elif not is_zh:
             _clean_dir_contents(env_dir)
             if has_src_mirror:
                 _clean_dir_contents(merged_env_dir)
+        else:
+            for f_old in list(env_dir.rglob("*")):
+                if f_old.is_file() and not f_old.name.startswith("._"):
+                    f_old.unlink(missing_ok=True)
 
         candidate_subgroups: list[tuple[tuple[int, str, int, str, int], bool, list[dict[str, Any]]]] = []
         split_count = 0
@@ -4107,27 +5114,59 @@ def _rebuild_homogeneous_env_groups(
         rebuilt_target_envs: list[dict[str, Any]] = []
         cat_wear_seq_counter: Counter[str] = Counter()
         cat_flat_seq_counter: Counter[str] = Counter()
+        zh_leaf_seq_counter: Counter[str] = Counter()
+        max_preserved_gid = 0
+        if is_zh and preserved_items:
+            for pi in preserved_items:
+                pfp = str(pi.get("file_path") or "").replace("\\", "/")
+                _, _, _, p_leaf, p_pref = _classify_v7_env_carrier_and_dir(pi, prefer_existing_path=True)
+                m_w = re.search(rf"{re.escape(p_pref)}(\d+)-\d+\.", pfp)
+                if m_w:
+                    zh_leaf_seq_counter[p_leaf] = max(zh_leaf_seq_counter[p_leaf], int(m_w.group(1)))
+                else:
+                    m_leg = re.search(r"(\d+)-\d+\.", pfp)
+                    if m_leg:
+                        zh_leaf_seq_counter[p_leaf] = max(zh_leaf_seq_counter[p_leaf], int(m_leg.group(1)))
+                m_g = re.match(r"^env-(\d+)$", str(pi.get("group_id") or pi.get("scene_group_id") or ""))
+                if m_g:
+                    max_preserved_gid = max(max_preserved_gid, int(m_g.group(1)))
 
         for _, is_flat_group, sub in candidate_subgroups:
             c3 = str(sub[0].get("cat_l3") or sub[0].get("cate3") or "户外实拍").strip()
             _, _, cat_dir_name = cat_map.get(c3, (99, _cat_fs_name(c3), _cat_fs_name(c3)))
-            if is_flat_group:
-                cat_flat_seq_counter[c3] += 1
-                post_seq = cat_flat_seq_counter[c3]
-                set_dir_name = f"{cat_dir_name}_平铺_{post_seq:04d}"
-                group_key_tok = f"flat_{post_seq:04d}"
-            else:
-                cat_wear_seq_counter[c3] += 1
-                post_seq = cat_wear_seq_counter[c3]
-                set_dir_name = f"{cat_dir_name}_{post_seq:04d}"
-                group_key_tok = f"wear_{post_seq:04d}"
-            set_sub_dir = env_dir / cat_dir_name / set_dir_name
-            set_sub_dir.mkdir(parents=True, exist_ok=True)
 
             group_indoor = any(bool(x["_profile"]["is_indoor"]) for x in sub)
             ltag_votes = Counter(str(x["_profile"]["lighting_tag"]) for x in sub)
             group_ltag = ltag_votes.most_common(1)[0][0] if ltag_votes else ("indoor_window" if group_indoor else "overcast_day")
             group_seating = False if is_flat_group else any(bool(x.get("has_seating")) for x in sub)
+
+            # 先结合首图与组属性判定 v7.0 空间归属 (indoor/outdoor × human_space/tabletop/handheld_bg)
+            probe_obj = dict(sub[0])
+            probe_obj["is_indoor"] = group_indoor
+            probe_obj["space_env"] = "indoor" if group_indoor else "outdoor"
+            space_env_v7, carrier_v7, scene_usage_v7, leaf_rel, leaf_pref = _classify_v7_env_carrier_and_dir(
+                probe_obj, is_flatlay=is_flat_group,
+            )
+
+            if is_zh:
+                zh_leaf_seq_counter[leaf_rel] += 1
+                post_seq = zh_leaf_seq_counter[leaf_rel]
+                set_dir_name = f"{leaf_pref}{post_seq}"
+                group_key_tok = f"{leaf_rel}_{post_seq:04d}"
+                set_sub_dir = env_dir / leaf_rel
+            else:
+                if is_flat_group:
+                    cat_flat_seq_counter[c3] += 1
+                    post_seq = cat_flat_seq_counter[c3]
+                    set_dir_name = f"{cat_dir_name}_平铺_{post_seq:04d}"
+                    group_key_tok = f"flat_{post_seq:04d}"
+                else:
+                    cat_wear_seq_counter[c3] += 1
+                    post_seq = cat_wear_seq_counter[c3]
+                    set_dir_name = f"{cat_dir_name}_{post_seq:04d}"
+                    group_key_tok = f"wear_{post_seq:04d}"
+                set_sub_dir = env_dir / cat_dir_name / set_dir_name
+            set_sub_dir.mkdir(parents=True, exist_ok=True)
 
             raw_group_tags: list[str] = []
             for x in sub:
@@ -4154,7 +5193,7 @@ def _rebuild_homogeneous_env_groups(
             total_v = len(sub)
             env_variant = "single" if total_v < 4 else "multi_angle"
             for v_idx, row in enumerate(sub, 1):
-                file_stem = f"{set_dir_name}_{v_idx:02d}"
+                file_stem = (f"{set_dir_name}-{v_idx}" if is_zh else f"{set_dir_name}_{v_idx:02d}")
                 out_img = set_sub_dir / f"{file_stem}.jpg"
                 staged_p = Path(row["_staged_png"])
                 if staged_p.suffix.lower() in (".jpg", ".jpeg"):
@@ -4171,7 +5210,7 @@ def _rebuild_homogeneous_env_groups(
                             merged_set_sub.mkdir(parents=True, exist_ok=True)
                             shutil.copy2(orig_src_p, merged_set_sub / f"{file_stem}{orig_src_p.suffix.lower()}")
 
-                palettes = v4_common._extract_top_hex_palette(out_img, v_idx)
+                palettes, dhash_hex, green_ratio = v4_common.extract_env_features_single_pass(out_img, v_idx)
                 title, env_cn = _build_clean_env_copy(
                     vidx=v_idx,
                     total_v=total_v,
@@ -4182,7 +5221,6 @@ def _rebuild_homogeneous_env_groups(
                 )
                 row_pitch = "high_angle_down" if is_flat_group else str(row.get("camera_pitch") or "eye_level").strip()
                 row_tags = _clean_v5_scene_tags(raw_group_tags, is_flatlay_surface=is_flat_group)
-                dhash_hex, green_ratio = _compute_env_dhash_and_foliage(out_img)
                 space_type, placement, suitable_zones = _infer_env_space_and_placement(
                     is_indoor=group_indoor,
                     has_seating=group_seating,
@@ -4200,12 +5238,16 @@ def _rebuild_homogeneous_env_groups(
                     "view_index": v_idx,
                     "total_views": total_v,
                     "title": title,
-                    "cat_l3": c3,
-                    "product_mode": ("object" if is_flat_group else str(row.get("product_mode") or "wearable")),
+                    "cat_l3": ("" if is_zh else c3),
+                    "product_mode": ("object" if (is_flat_group or carrier_v7 != "human_space") else str(row.get("product_mode") or "wearable")),
                     "env_variant": env_variant,
                     "is_indoor": group_indoor,
                     "space_type": space_type,
-                    "placement": placement,
+                    "scene_usage": scene_usage_v7,
+                    "space_env": space_env_v7,
+                    "carrier_type": carrier_v7,
+                    "season_tag": ("autumn_winter" if any(k in title for k in ("枯", "冬", "雪", "荒漠")) else ("spring_summer" if green_ratio > 0.30 else "all_season")),
+                    "placement": ("flatlay" if carrier_v7 in ("tabletop", "handheld_bg") else placement),
                     "has_seating": group_seating,
                     "lighting_tag": group_ltag,
                     "camera_pitch": row_pitch,
@@ -4215,10 +5257,93 @@ def _rebuild_homogeneous_env_groups(
                     "scene_tags": row_tags,
                     "palettes": palettes,
                     "env_prompt_cn": env_cn,
-                    "_group_key": f"{cat_dir_name}/{group_key_tok}",
+                    "_group_key": f"{scene_usage_v7}/{group_key_tok}",
                     "_out_png_path": str(out_img),
+                    "_orig_src_path": str(row.get("_orig_src_path") or "").strip(),
+                    "_raw_cat_l3": c3,
                 }
                 rebuilt_target_envs.append(meta)
+
+    if is_zh and preserved_items:
+        # 中文增量模式：存量组号与 file_path 原样保序不变，仅对新增小组从 max_preserved_gid + 1 顺延追加
+        sgid_map_inc: dict[str, str] = {}
+        grp_seq = max_preserved_gid
+        deferred_scene_entries: dict[str, Any] = {}
+        rebuilt_sorted = sorted(
+            rebuilt_target_envs,
+            key=lambda x: (
+                *_extract_cat_sort_meta(x, cat_map)[:2],
+                1 if ("_平铺_" in str(x.get("_group_key") or x.get("_out_png_path") or "") or x.get("placement") == "flatlay") else 0,
+                _extract_cat_sort_meta(x, cat_map)[2],
+                int(x.get("view_index") or 1),
+            ),
+        )
+        final_new_envs: list[dict[str, Any]] = []
+        for item in rebuilt_sorted:
+            _, cdir, cseq = _extract_cat_sort_meta(item, cat_map)
+            raw_g = str(item.pop("_group_key", "") or item.get("group_id") or item.get("scene_group_id") or cseq)
+            g_key = f"{cdir}:{raw_g}"
+            if g_key not in sgid_map_inc:
+                grp_seq += 1
+                sgid_map_inc[g_key] = f"env-{grp_seq:03d}"
+            new_gid = sgid_map_inc[g_key]
+            vidx = int(item.get("view_index") or 1)
+            new_eid = f"{new_gid}-{vidx:02d}"
+
+            out_png_str = str(item.pop("_out_png_path", "") or "").strip()
+            orig_src_path_tmp = str(item.pop("_orig_src_path", "") or "").strip()
+            raw_cat_tmp = str(item.pop("_raw_cat_l3", "") or item.get("cat_l3") or "").strip()
+            item.pop("_local_png_path", None)
+            target_png = Path(out_png_str) if out_png_str and Path(out_png_str).is_file() else _resolve_pack_item_png(pack_dir, item, existing_env_id_map)
+            for drop_k in ("_src_scale", "_was_flatlay_dir", "seq", "total_views_in_group", "slot", "source_shot_scale", "source_person_area_ratio", "relative_path", "photographer_v2_env", "file_url", "object_key"):
+                item.pop(drop_k, None)
+
+            sc_u, sp_env, sea_t = _infer_v6_env_3dim(item)
+            item["id"] = new_eid
+            item["group_id"] = new_gid
+            item["asset_uid"] = f"env:{new_eid}"
+            item["scene_group_id"] = new_gid
+            item["scene_usage"] = str(item.get("scene_usage") or sc_u)
+            item["space_env"] = str(item.get("space_env") or sp_env)
+            item["carrier_type"] = str(item.get("carrier_type") or ("tabletop" if item["scene_usage"] == "still" else "human_space"))
+            item["season_tag"] = sea_t
+            item["asset_status"] = str(item.get("asset_status") or "active")
+            if target_png and target_png.is_file() and target_png.is_relative_to(pack_dir):
+                item["file_path"] = target_png.relative_to(pack_dir).as_posix()
+                if record_deferred_cache_dir is not None and orig_src_path_tmp:
+                    rel_scene = str(target_png.relative_to(pack_dir))
+                    esha = hashlib.sha1(target_png.read_bytes()).hexdigest()[:16]
+                    deferred_scene_entries[rel_scene] = {
+                        "src_img": orig_src_path_tmp,
+                        "esha": esha,
+                        "cat_l3": raw_cat_tmp,
+                        "is_indoor": bool(item.get("is_indoor")),
+                        "lighting_tag": str(item.get("lighting_tag") or ""),
+                    }
+            final_new_envs.append(item)
+
+        combined_envs = preserved_items + final_new_envs
+        if env_dir.is_dir():
+            for junk in list(env_dir.rglob("*.json")) + list(env_dir.rglob("*.txt")):
+                if junk.is_file() and not junk.name.startswith("._"):
+                    junk.unlink(missing_ok=True)
+        _prune_nonstandard_v7_dirs(pack_dir)
+        v4_common.save_json_atomic(p_info["env_index"], combined_envs)
+        if p_info["env_index_legacy"].is_file() and p_info["env_index_legacy"] != p_info["env_index"]:
+            p_info["env_index_legacy"].unlink(missing_ok=True)
+        if record_deferred_cache_dir is not None and deferred_scene_entries:
+            _update_deferred_vlm_manifest(record_deferred_cache_dir, "scenes", deferred_scene_entries)
+        _ensure_lighting_rules_cover_envs(pack_dir, combined_envs)
+        return combined_envs, {
+            "input_env_count": len(target_items),
+            "output_env_count": len(final_new_envs),
+            "total_env_count": len(combined_envs),
+            "total_scene_groups": len({e.get("group_id") or e.get("scene_group_id") for e in combined_envs}),
+            "split_groups_count": split_count,
+            "dropped_small_groups_count": dropped_small_groups,
+            "dropped_outlier_views_count": dropped_outliers,
+            "min_group_views": min_group_views,
+        }
 
     combined_envs = preserved_items + rebuilt_target_envs
     combined_envs.sort(
@@ -4231,6 +5356,7 @@ def _rebuild_homogeneous_env_groups(
     )
     sgid_map: dict[tuple[str, str], str] = {}
     grp_seq = 0
+    deferred_scene_entries: dict[str, Any] = {}
     for item in combined_envs:
         _, cdir, cseq = _extract_cat_sort_meta(item, cat_map)
         raw_g = str(item.pop("_group_key", "") or item.get("group_id") or item.get("scene_group_id") or cseq)
@@ -4243,29 +5369,60 @@ def _rebuild_homogeneous_env_groups(
         new_eid = f"{new_gid}-{vidx:02d}"
 
         out_png_str = str(item.pop("_out_png_path", "") or "").strip()
+        orig_src_path_tmp = str(item.pop("_orig_src_path", "") or "").strip()
+        raw_cat_tmp = str(item.pop("_raw_cat_l3", "") or item.get("cat_l3") or "").strip()
         item.pop("_local_png_path", None)
         target_png = Path(out_png_str) if out_png_str and Path(out_png_str).is_file() else _resolve_pack_item_png(pack_dir, item, existing_env_id_map)
         item.pop("_src_scale", None)
         item.pop("_was_flatlay_dir", None)
         item.pop("seq", None)
-        item.pop("asset_uid", None)
-        item.pop("scene_group_id", None)
         item.pop("total_views_in_group", None)
         item.pop("slot", None)
         item.pop("source_shot_scale", None)
         item.pop("source_person_area_ratio", None)
-        item.pop("file_path", None)
         item.pop("relative_path", None)
         item.pop("photographer_v2_env", None)
+        item.pop("file_url", None)
+        item.pop("object_key", None)
 
+        sc_u, sp_env, sea_t = _infer_v6_env_3dim(item)
         item["id"] = new_eid
         item["group_id"] = new_gid
+        item["asset_uid"] = f"env:{new_eid}"
+        item["scene_group_id"] = new_gid
+        item["scene_usage"] = str(item.get("scene_usage") or sc_u)
+        item["space_env"] = str(item.get("space_env") or sp_env)
+        item["carrier_type"] = str(item.get("carrier_type") or ("tabletop" if item["scene_usage"] == "still" else "human_space"))
+        item["season_tag"] = sea_t
+        item["asset_status"] = str(item.get("asset_status") or "active")
+        if target_png and target_png.is_file() and target_png.is_relative_to(pack_dir):
+            item["file_path"] = target_png.relative_to(pack_dir).as_posix()
         if target_png and target_png.is_file():
             meta_p = target_png.with_suffix(".json")
-            v4_common.save_json_atomic(meta_p, item)
-            meta_p.with_suffix(".txt").unlink(missing_ok=True)
+            if not is_zh:
+                v4_common.save_json_atomic(meta_p, item)
+                meta_p.with_suffix(".txt").unlink(missing_ok=True)
+            if record_deferred_cache_dir is not None and orig_src_path_tmp and target_png.is_relative_to(pack_dir):
+                rel_scene = str(target_png.relative_to(pack_dir))
+                esha = hashlib.sha1(target_png.read_bytes()).hexdigest()[:16]
+                deferred_scene_entries[rel_scene] = {
+                    "src_img": orig_src_path_tmp,
+                    "esha": esha,
+                    "cat_l3": raw_cat_tmp,
+                    "is_indoor": bool(item.get("is_indoor")),
+                    "lighting_tag": str(item.get("lighting_tag") or ""),
+                }
 
-    v4_common.save_json_atomic(env_dir / "env_index.json", combined_envs)
+    if is_zh and env_dir.is_dir():
+        for junk in list(env_dir.rglob("*.json")) + list(env_dir.rglob("*.txt")):
+            if junk.is_file() and not junk.name.startswith("._"):
+                junk.unlink(missing_ok=True)
+        _prune_nonstandard_v7_dirs(pack_dir)
+    v4_common.save_json_atomic(p_info["env_index"], combined_envs)
+    if is_zh and p_info["env_index_legacy"].is_file() and p_info["env_index_legacy"] != p_info["env_index"]:
+        p_info["env_index_legacy"].unlink(missing_ok=True)
+    if record_deferred_cache_dir is not None and deferred_scene_entries:
+        _update_deferred_vlm_manifest(record_deferred_cache_dir, "scenes", deferred_scene_entries)
     _ensure_lighting_rules_cover_envs(pack_dir, combined_envs)
     report = {
         "input_env_count": len(target_items),
@@ -4281,12 +5438,12 @@ def _rebuild_homogeneous_env_groups(
 
 
 def reorganize_existing_env_groups(out_dir: Path, min_group_views: int = 4) -> dict[str, Any]:
-    """对已清洗产出的 03_system_assets_pack/env_sheets 执行离线同质子簇拆组与 >= 4 张净度重整。"""
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
-    env_idx_p = pack_dir / "env_sheets" / "env_index.json"
+    """对已清洗产出的空镜目录执行离线同质子簇拆组与 >= 4 张净度重整（兼容中文与旧版目录）。"""
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    env_idx_p = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
     if not env_idx_p.is_file():
-        raise FileNotFoundError(f"未找到 env_index.json: {env_idx_p}")
+        raise FileNotFoundError(f"未找到 {env_idx_p.name}: {env_idx_p}")
     raw_envs = json.loads(env_idx_p.read_text(encoding="utf-8"))
     cats = sorted({str(x.get("cat_l3") or x.get("cate3") or "").strip() for x in raw_envs if (x.get("cat_l3") or x.get("cate3"))})
     fake_posts = [{"cate3": c} for c in cats]
@@ -4324,21 +5481,22 @@ def distill_dynamic_scenes(
     h3_concurrency: int = 7,
     co_concurrency: int = 50,
     repair_broken: bool = False,
+    defer_vlm: bool = False,
 ) -> list[dict[str, Any]]:
     """
     从输入实拍帖中动态提取同质多视角空镜：
     - 默认仅收录 >= 4 张合规图的帖子（min_views_per_post=4），确保生图可组内无放回抽 4 张；
     - 出图后自动按室内/户外与昼夜光影切分子簇，剔除异景杂图与不足 4 张的残组。
     """
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
-    env_dir = pack_dir / "env_sheets"
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    env_dir = p_info["env_dir"]
     env_dir.mkdir(parents=True, exist_ok=True)
     cat_map = _build_category_order_map(posts, all_categories=all_categories)
 
     prev_envs: list[dict[str, Any]] = []
     if incremental_cats:
-        idx_file = env_dir / "env_index.json"
+        idx_file = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
         if idx_file.is_file():
             try:
                 old_list = json.loads(idx_file.read_text(encoding="utf-8"))
@@ -4354,7 +5512,7 @@ def distill_dynamic_scenes(
                 prev_envs = []
         for c3, (_, cfs, cdir) in cat_map.items():
             if _match_category_filter(c3, cfs, incremental_cats):
-                if not repair_broken:
+                if (not repair_broken) and (not is_zh):
                     _clean_dir_contents(env_dir / cdir)
                 _clean_legacy_numbered_dirs(env_dir, cfs)
     else:
@@ -4363,10 +5521,10 @@ def distill_dynamic_scenes(
 
     cache_dir = out_dir / ".distill_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
-    vlm_online = (not dry_run) and _check_http_health(vlm_bridge_url, timeout=2.0)
+    vlm_online = (not dry_run) and (not defer_vlm) and _check_http_health(vlm_bridge_url, timeout=2.0)
     edit_pool = _build_dual_edit_pool(h3_url, co_edit_url, h3_concurrency, co_concurrency, dry_run)
-    h3_engine_env = _probe_h3_engine(h3_url) if (not dry_run and h3_url) else ""
-    fast_vision_only_env = (h3_engine_env == "fast_vision_pro6000") and not (co_edit_url or "").strip()
+    h3_engine_env = _probe_h3_engine(",".join(edit_pool.h3_urls) or h3_url) if (not dry_run and (edit_pool.h3_urls or h3_url)) else ""
+    fast_vision_only_env = (h3_engine_env == "fast_vision_pro6000") and not edit_pool.co_url
 
     # 按三级类目轮询收集两路场景：
     # 1) 穿戴上身套景：>= min_views_per_post (4张) 真人中远景（has_pose=True 且 7.5%..52%）
@@ -4449,7 +5607,7 @@ def distill_dynamic_scenes(
         is_flat_grp = bool(post.get("_is_flatlay_surface_group"))
         sgid = f"env-{g_idx:03d}"
         cate3 = post["cate3"]
-        cat_order, _, cat_dir_name = cat_map.get(cate3, (99, _cat_fs_name(cate3), f"99_{_cat_fs_name(cate3)}"))
+        cat_order, _, cat_dir_name = cat_map.get(cate3, (99, _cat_fs_name(cate3), _cat_fs_name(cate3)))
         if is_flat_grp:
             cat_flat_seq_counter[cate3] += 1
             post_seq = cat_flat_seq_counter[cate3]
@@ -4543,7 +5701,7 @@ def distill_dynamic_scenes(
         if not out_img.is_file():
             if dry_run:
                 with Image.open(src_img) as raw_im:
-                    raw_im.convert("RGB").resize((768, 1024), Image.Resampling.BILINEAR).save(
+                    raw_im.convert("RGB").resize((768, 1024), PIL_BILINEAR).save(
                         out_img, format="JPEG", quality=92, subsampling=0, optimize=True
                     )
             else:
@@ -4579,27 +5737,34 @@ def distill_dynamic_scenes(
                         )
                     raw = b""
                     last_env_err = "unknown"
-                    max_env_attempts = 2 if fast_vision_only_env else 3
+                    max_env_attempts = 1 if fast_vision_only_env else 3
                     for attempt in range(max_env_attempts):
                         attempt_prompt = prompt_en
                         if attempt > 0:
                             attempt_prompt += f" CRITICAL CLEANUP ({last_env_err}): completely remove ALL leftover foreground product/people/hands/text and white border bars."
-                        cand, _ = edit_pool.edit(
-                            attempt_prompt,
-                            [src_img],
-                            width=1536,
-                            height=2048,
-                            seed=42 + attempt,
-                            min_generation_area=1024,
-                            bridge_mode="env_edit",
-                            resolution="2K",
-                            extra_fields={
-                                "mode": "env_edit",
-                                "expect_indoor": ("1" if job.get("is_indoor") else "0"),
-                                "lighting_tag": str(job.get("lighting_tag") or ""),
-                                "stilllife_mode": ("auto" if is_still_grp else ""),
-                            },
-                        )
+                        try:
+                            cand, _ = edit_pool.edit(
+                                attempt_prompt,
+                                [src_img],
+                                width=1536,
+                                height=2048,
+                                seed=42 + attempt,
+                                min_generation_area=1024,
+                                bridge_mode="env_edit",
+                                resolution="2K",
+                                extra_fields={
+                                    "mode": "env_edit",
+                                    "expect_indoor": ("1" if job.get("is_indoor") else "0"),
+                                    "lighting_tag": str(job.get("lighting_tag") or ""),
+                                    "stilllife_mode": ("auto" if is_still_grp else ""),
+                                    "skip_vlm": ("1" if defer_vlm else "0"),
+                                },
+                            )
+                        except Exception as edit_exc:
+                            if _is_unrecoverable_job_error(str(edit_exc)):
+                                raise
+                            last_env_err = f"edit_err:{edit_exc}"
+                            continue
                         cand = v4_common._normalize_3_4_env_jpeg(cand, (1536, 2048))
                         env_ok, last_env_err = _check_env_sheet_purity(
                             cand,
@@ -4624,8 +5789,7 @@ def distill_dynamic_scenes(
         cam_pitch = "high_angle_down" if is_flat_grp else _compute_image_camera_pitch(im)
         shot_tags = _clean_v5_scene_tags(job["scene_tags"] or [], is_flatlay_surface=is_flat_grp)
 
-        palettes = v4_common._extract_top_hex_palette(out_img, vidx)
-        dhash_hex, green_ratio = _compute_env_dhash_and_foliage(out_img)
+        palettes, dhash_hex, green_ratio = v4_common.extract_env_features_single_pass(out_img, vidx)
         title, env_cn = _build_clean_env_copy(
             vidx=vidx,
             total_v=total_v,
@@ -4693,6 +5857,7 @@ def distill_dynamic_scenes(
         cat_map=cat_map,
         min_group_views=max(4, min_views_per_post),
         only_cats=incremental_cats,
+        record_deferred_cache_dir=(cache_dir if defer_vlm else None),
     )
     return envs
 
@@ -4768,15 +5933,17 @@ def distill_dynamic_personas_text_only(
     dry_run: bool = False,
     all_categories: list[str] | None = None,
     incremental_cats: list[str] | None = None,
+    concurrency: int = 12,
 ) -> list[dict[str, Any]]:
     """
     扫描实拍库全部穿戴人像帖子并动态去重，产出不限数量的纯文本人物特征描述：
     - max_personas == 0 表示不设上限，有多少去重后的独特素人形象就沉淀多少条；
     - 彻底取消九视图 PNG 与九视图提示词 TXT。
     """
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
-    cards_dir = pack_dir / "cards"
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    cards_dir = p_info["cards_dir"]
+    persona_file = p_info["persona_file"]
     cards_dir.mkdir(parents=True, exist_ok=True)
     p_dir = cards_dir / "personas"
     if p_dir.is_dir():
@@ -4848,14 +6015,16 @@ def distill_dynamic_personas_text_only(
 
     vlm_cache_map: dict[str, dict[str, Any]] = {}
     if vlm_online and post_best_im:
-        def _inspect_persona(pair: tuple[dict[str, Any], dict[str, Any]]) -> tuple[str, dict[str, Any]]:
-            p_obj, b_im = pair
+        pending_personas: list[tuple[str, Path, Path]] = []
+        seen_cfiles: set[str] = set()
+        for p_obj, b_im in post_best_im:
             pid_key = str(p_obj.get("post_uid") or p_obj.get("post_id") or p_obj.get("dir") or "")
             b_path = Path(str(b_im["path"]))
             csha = _get_file_content_sha16(b_path)
             c_file = cache_dir / f"v42_persona_c_{csha}.json"
             sha = hashlib.sha1(f"{b_im['path']}|v42_persona_clean".encode("utf-8")).hexdigest()[:16]
             legacy_c_file = cache_dir / f"v42_persona_{sha}.json"
+            hit_cached: dict[str, Any] | None = None
             for cand_f in (c_file, legacy_c_file):
                 if cand_f.is_file():
                     try:
@@ -4863,22 +6032,51 @@ def distill_dynamic_personas_text_only(
                         if isinstance(cached, dict) and str(cached.get("prompt") or "").strip():
                             if cand_f != c_file:
                                 v4_common.save_json_atomic(c_file, cached)
-                            return pid_key, cached
+                            hit_cached = cached
+                            break
                     except Exception:
                         pass
-            try:
-                res = v4_common.vlm_inspect_bytes(vlm_bridge_url, b_path, obs_prompt, timeout=45)
-            except Exception:
-                res = {}
-            if isinstance(res, dict) and str(res.get("prompt") or "").strip():
-                v4_common.save_json_atomic(c_file, res)
-                return pid_key, res
-            return pid_key, {}
+            if hit_cached is not None:
+                vlm_cache_map[pid_key] = hit_cached
+            elif b_path.is_file() and str(c_file) not in seen_cfiles:
+                seen_cfiles.add(str(c_file))
+                pending_personas.append((pid_key, b_path, c_file))
+            elif b_path.is_file():
+                pending_personas.append((pid_key, b_path, c_file))
 
-        with ThreadPoolExecutor(max_workers=12) as pool:
-            for pid_key, res in pool.map(_inspect_persona, post_best_im):
-                if res:
-                    vlm_cache_map[pid_key] = res
+        if pending_personas:
+            bs = 12
+            p_batches = [pending_personas[i : i + bs] for i in range(0, len(pending_personas), bs)]
+            vlm_urls_p = _discover_fast_vision_urls(vlm_bridge_url) or [vlm_bridge_url]
+
+            def _run_persona_batch(indexed_batch: tuple[int, list[tuple[str, Path, Path]]]) -> list[tuple[str, dict[str, Any]]]:
+                b_idx, batch = indexed_batch
+                target_vlm = vlm_urls_p[b_idx % len(vlm_urls_p)]
+                items_in: list[tuple[bytes, str]] = []
+                valid_refs: list[tuple[str, Path]] = []
+                for pid_k, bp, cf in batch:
+                    try:
+                        items_in.append((bp.read_bytes(), obs_prompt))
+                        valid_refs.append((pid_k, cf))
+                    except Exception:
+                        continue
+                if not items_in:
+                    return []
+                res_list = v4_common.vlm_inspect_batch_image_bytes(
+                    target_vlm, items_in, max_side=640, timeout=90, max_tokens=240
+                )
+                out_pairs: list[tuple[str, dict[str, Any]]] = []
+                for (pid_k, cf), res in zip(valid_refs, res_list):
+                    if isinstance(res, dict) and str(res.get("prompt") or "").strip():
+                        v4_common.save_json_atomic(cf, res)
+                        out_pairs.append((pid_k, res))
+                return out_pairs
+
+            with ThreadPoolExecutor(max_workers=min(max(4, len(vlm_urls_p) * 2), len(p_batches))) as pool:
+                for batch_res in pool.map(_run_persona_batch, list(enumerate(p_batches))):
+                    for pid_k, res in batch_res:
+                        if res:
+                            vlm_cache_map[pid_k] = res
 
     for post, best_im in post_best_im:
         if max_personas > 0 and len(cards) >= max_personas:
@@ -4928,7 +6126,7 @@ def distill_dynamic_personas_text_only(
 
         seq = len(cards) + 1
         cate3 = post["cate3"]
-        _, _, cat_dir_name = cat_map.get(cate3, (99, _cat_fs_name(cate3), f"99_{_cat_fs_name(cate3)}"))
+        _, _, cat_dir_name = cat_map.get(cate3, (99, _cat_fs_name(cate3), _cat_fs_name(cate3)))
         cat_persona_seq[cate3] += 1
         c_seq = cat_persona_seq[cate3]
 
@@ -4959,19 +6157,61 @@ def distill_dynamic_personas_text_only(
         card_obj["multiview_prompt_cn"] = _build_persona_multiview_prompt_cn(card_obj)
         cards.append(card_obj)
 
-    if incremental_cats and (cards_dir / "persona_cards.json").is_file():
+    if incremental_cats and persona_file.is_file():
         try:
-            old_cards = json.loads((cards_dir / "persona_cards.json").read_text(encoding="utf-8"))
-            prev_cards = [
-                x for x in old_cards
-                if not _match_category_filter(
-                    str(x.get("cat_l3") or x.get("cate3") or ""),
-                    _cat_fs_name(str(x.get("cat_l3") or x.get("cate3") or "")),
-                    incremental_cats,
-                )
-            ]
+            old_cards = json.loads(persona_file.read_text(encoding="utf-8"))
         except Exception:
-            prev_cards = []
+            old_cards = []
+        if is_zh and old_cards:
+            # 中文版保留全部既有素人骨相与编号顺延，仅对外观不重复的新卡片顺延追加
+            existing_sigs: set[str] = set()
+            max_seq_old = 0
+            for oc in old_cards:
+                if not isinstance(oc, dict):
+                    continue
+                max_seq_old = max(max_seq_old, int(oc.get("seq") or 0))
+                existing_sigs.add(
+                    f"{oc.get('gender')}|{oc.get('age_group')}|{str(oc.get('face_bone') or '')}|{str(oc.get('hair') or '')}"
+                )
+                existing_sigs.add(
+                    f"{oc.get('gender')}|{oc.get('age_group')}|{str(oc.get('distilled_appearance_cn') or '')[:48]}"
+                )
+            appended_cards: list[dict[str, Any]] = []
+            for nc in cards:
+                s1 = f"{nc.get('gender')}|{nc.get('age_group')}|{str(nc.get('face_bone') or '')}|{str(nc.get('hair') or '')}"
+                s2 = f"{nc.get('gender')}|{nc.get('age_group')}|{str(nc.get('distilled_appearance_cn') or '')[:48]}"
+                if s1 in existing_sigs or s2 in existing_sigs:
+                    continue
+                existing_sigs.add(s1)
+                existing_sigs.add(s2)
+                max_seq_old += 1
+                gd = "F" if nc.get("gender") == "female" else "M"
+                ag = nc.get("age_group")
+                at = "SENIOR" if ag == "middle_aged" else ("YOUTH" if ag == "youth" else "YOUNG")
+                cid_new = f"PERSONA-DYN-{gd}-{at}-{max_seq_old:03d}"
+                nc_copy = dict(nc)
+                nc_copy["seq"] = max_seq_old
+                nc_copy["id"] = cid_new
+                nc_copy["asset_uid"] = f"persona:{cid_new}"
+                nc_copy["cat_l3"] = ""
+                appended_cards.append(nc_copy)
+            merged_zh = [dict(c, cat_l3="") for c in old_cards if isinstance(c, dict)] + appended_cards
+            for card in merged_zh:
+                if not str(card.get("multiview_prompt_cn") or "").strip():
+                    card["multiview_prompt_cn"] = _build_persona_multiview_prompt_cn(card)
+                rel_fp = str(card.get("file_path") or "").strip()
+                card["prompt_only"] = not (rel_fp and (pack_dir / rel_fp).is_file())
+            v4_common.save_json_atomic(persona_file, merged_zh)
+            return merged_zh
+        prev_cards = [
+            x for x in old_cards
+            if isinstance(x, dict)
+            and not _match_category_filter(
+                str(x.get("cat_l3") or x.get("cate3") or ""),
+                _cat_fs_name(str(x.get("cat_l3") or x.get("cate3") or "")),
+                incremental_cats,
+            )
+        ]
         if prev_cards:
             merged_cards = prev_cards + cards
             merged_cards.sort(key=lambda x: _extract_cat_sort_meta(x, cat_map))
@@ -4990,12 +6230,14 @@ def distill_dynamic_personas_text_only(
         card["seq"] = seq_i
         if not str(card.get("multiview_prompt_cn") or "").strip():
             card["multiview_prompt_cn"] = _build_persona_multiview_prompt_cn(card)
+        if is_zh:
+            card["cat_l3"] = ""
         rel_fp = str(card.get("file_path") or "").strip()
         if rel_fp and (pack_dir / rel_fp).is_file():
             card["prompt_only"] = False
         else:
             card["prompt_only"] = True
-    v4_common.save_json_atomic(cards_dir / "persona_cards.json", cards)
+    v4_common.save_json_atomic(persona_file, cards)
     return cards
 
 
@@ -5119,18 +6361,24 @@ def distill_dynamic_color_harmony(
     - 保留命中实拍样本的基础兼容色桶（以真实中位 HEX 校准背景/陪衬参考）；
     - 按实拍 (色系簇, 部位域) 动态生成 COLOR-DYN-<NNN> 配色卡及 1200x900 PNG。
     """
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
-    ch_dir = pack_dir / "color_harmony"
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    ch_dir = p_info["color_dir"]
+    ch_matrix_p = p_info["color_matrix"]
     ch_dir.mkdir(parents=True, exist_ok=True)
     cat_map = _build_category_order_map(posts, all_categories=all_categories)
 
     prev_matrix: dict[str, dict[str, Any]] = {}
-    if incremental_cats:
-        mat_p = ch_dir / "color_harmony_matrix.json"
-        if mat_p.is_file():
+    ch_read_p = _pick_existing_path(ch_matrix_p, p_info["color_matrix_legacy"])
+    if incremental_cats and is_zh and ch_read_p.is_file():
+        try:
+            prev_matrix = json.loads(ch_read_p.read_text(encoding="utf-8"))
+        except Exception:
+            prev_matrix = {}
+    elif incremental_cats and not is_zh:
+        if ch_matrix_p.is_file():
             try:
-                prev_matrix = json.loads(mat_p.read_text(encoding="utf-8"))
+                prev_matrix = json.loads(ch_matrix_p.read_text(encoding="utf-8"))
             except Exception:
                 prev_matrix = {}
         for c3, (_, cfs, cdir) in cat_map.items():
@@ -5160,29 +6408,149 @@ def distill_dynamic_color_harmony(
                 "lower": c.get("lower_garment") or "#2F353B",
                 "foot": c.get("footwear") or "#D8D6D1",
                 "bg": c.get("bg_upper") or "#CFCFC9",
-                "cate3": post["cate3"],
+                "cate3": ("" if is_zh else post["cate3"]),
                 "body_zone": bzone,
             }
             base_samples[base_bucket].append(sample)
             cl_key, cl_label = _hex_to_hsv_bucket(main_hx)
             sample["cl_label"] = cl_label
-            dyn_clusters[(post["cate3"], cl_key, bzone)].append(sample)
+            cluster_cat = "通用" if is_zh else post["cate3"]
+            dyn_clusters[(cluster_cat, cl_key, bzone)].append(sample)
+
+    if is_zh and incremental_cats and prev_matrix:
+        # 中文增量模式：保留既有的色卡1..N.png 与编号，仅把新 (color_family, body_zone) 顺延追加
+        matrix = {k: dict(v) for k, v in prev_matrix.items() if isinstance(v, dict)}
+        max_seq_c = 0
+        max_dyn_c = 0
+        existing_pairs: set[tuple[str, str]] = set()
+        for k, v in matrix.items():
+            max_seq_c = max(max_seq_c, int(v.get("seq") or 0))
+            m_fp = re.search(r"色卡(\d+)\.", str(v.get("file_path") or ""))
+            if m_fp:
+                max_seq_c = max(max_seq_c, int(m_fp.group(1)))
+            m_dy = re.match(r"^COLOR-DYN-(\d+)$", str(k))
+            if m_dy:
+                max_dyn_c = max(max_dyn_c, int(m_dy.group(1)))
+            cf = str(v.get("color_family") or "").strip()
+            bz = str(v.get("body_zone") or "").strip().lower()
+            if cf:
+                existing_pairs.add((cf, bz))
+
+        # 补齐任何磁盘缺失的基础桶卡
+        for cid, spec in v4_common.COLOR_HARMONY_V3.items():
+            hits = base_samples.get(cid, [])
+            if cid in matrix:
+                rel_old = str(matrix[cid].get("file_path") or "")
+                if rel_old and (pack_dir / rel_old).is_file():
+                    continue
+            max_seq_c += 1
+            out_png = ch_dir / f"色卡{max_seq_c}.png"
+            rel_path = f"{p_info['color_rel_prefix']}/色卡{max_seq_c}.png"
+            raw_spec = json.loads(json.dumps(spec, ensure_ascii=False))
+            render_rule = dict(raw_spec)
+            render_rule["observed_sample_count"] = len(hits)
+            v4_common.render_single_color_harmony_card(cid, render_rule, out_png)
+            base_bkt = str(raw_spec.get("bucket") or cid.lower().replace("color-", "").replace("-", "_")).strip().lower()
+            matrix[cid] = {
+                "seq": max_seq_c,
+                "id": cid,
+                "asset_uid": raw_spec.get("asset_uid") or f"color:{cid}",
+                "bucket": raw_spec.get("bucket") or cid.lower(),
+                "title": raw_spec.get("title") or cid,
+                "label": raw_spec.get("label") or "",
+                "cat_l3": "通用基础",
+                "body_zone": "",
+                "base_bucket": base_bkt,
+                "is_universal": True,
+                "inner_layer_hex": raw_spec.get("inner_layer_hex") or "",
+                "inner_layer_desc": raw_spec.get("inner_layer_desc") or "",
+                "secondary_garment_hex": raw_spec.get("secondary_garment_hex") or "",
+                "secondary_garment_desc": raw_spec.get("secondary_garment_desc") or "",
+                "footwear_hex": raw_spec.get("footwear_hex") or "",
+                "footwear_desc": raw_spec.get("footwear_desc") or "",
+                "background_hex": raw_spec.get("background_hex") or "",
+                "background_desc": raw_spec.get("background_desc") or "",
+                "zone_overrides": raw_spec.get("zone_overrides") or {},
+                "file_path": rel_path,
+            }
+
+        by_freq = sorted(dyn_clusters.items(), key=lambda kv: (-len(kv[1]), kv[0][0], kv[0][1], kv[0][2]))
+        if max_color_clusters > 0:
+            by_freq = by_freq[:max_color_clusters]
+        for (cate3, cl_key, bzone), items in by_freq:
+            cl_label = items[0]["cl_label"]
+            if (cl_label, bzone) in existing_pairs:
+                continue
+            existing_pairs.add((cl_label, bzone))
+            max_seq_c += 1
+            max_dyn_c += 1
+            out_png = ch_dir / f"色卡{max_seq_c}.png"
+            rel_path = f"{p_info['color_rel_prefix']}/色卡{max_seq_c}.png"
+            cid = f"COLOR-DYN-{max_dyn_c:03d}"
+            zone_cn = _ZONE_CN_MAP.get(bzone, bzone)
+            mid_item = items[len(items) // 2]
+            main_hx = mid_item["main_hex"]
+            lower_hx = mid_item["lower"]
+            foot_hx = mid_item["foot"]
+            bg_hx = mid_item["bg"]
+            raw_b3 = v4_common._classify_hex_bucket_v3(main_hx)
+            base_bkt = raw_b3.lower().replace("color-", "").replace("-", "_")
+            inner_hx = "#F5F5F3" if raw_b3 != "COLOR-LIGHT-WHITE" else "#3B4248"
+            rule = {
+                "seq": max_seq_c,
+                "id": cid,
+                "asset_uid": f"color:{cid}",
+                "bucket": f"dyn_{cl_key}_{bzone}_{max_dyn_c:03d}",
+                "title": f"{cl_label} · {zone_cn}配色方案",
+                "label": f"{cl_label} · {zone_cn}协调配色",
+                "cat_l3": "通用基础",
+                "body_zone": bzone,
+                "base_bucket": base_bkt,
+                "primary_hex": main_hx,
+                "color_family": cl_label,
+                "is_universal": True,
+                "inner_layer_hex": inner_hx,
+                "inner_layer_desc": "低冲突基础内搭过渡色",
+                "secondary_garment_hex": lower_hx,
+                "secondary_garment_desc": f"协调下装主体色 {lower_hx}",
+                "footwear_hex": foot_hx,
+                "footwear_desc": f"日常鞋履锚点色 {foot_hx}",
+                "background_hex": bg_hx,
+                "background_desc": f"自然环境底色 {bg_hx}",
+                "zone_overrides": _build_dynamic_zone_overrides(main_hx, inner_hx, lower_hx, foot_hx, bg_hx, cl_label),
+                "file_path": rel_path,
+            }
+            render_rule = dict(rule)
+            render_rule["observed_sample_count"] = len(items)
+            v4_common.render_single_color_harmony_card(cid, render_rule, out_png)
+            matrix[cid] = rule
+
+        for child in list(ch_dir.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            elif child.suffix.lower() in (".json", ".txt") and not child.name.startswith("._"):
+                child.unlink(missing_ok=True)
+        v4_common.save_json_atomic(ch_matrix_p, matrix)
+        if p_info["color_matrix_legacy"].is_file() and p_info["color_matrix_legacy"] != ch_matrix_p:
+            p_info["color_matrix_legacy"].unlink(missing_ok=True)
+        return matrix
 
     matrix: dict[str, dict[str, Any]] = {}
 
-    # 1. 实拍校准命中的基础兼容桶（放入 通用基础色桶/<CID>.png）
+    # 1. 实拍校准命中的基础兼容桶（中文版直铺 色卡/色卡_001.png..，旧版放入 通用基础色桶/<CID>.png）
     base_dir_name = "通用基础色桶"
-    base_sub_dir = ch_dir / base_dir_name
-    _clean_dir_contents(base_sub_dir)
+    base_sub_dir = ch_dir if is_zh else (ch_dir / base_dir_name)
+    if not is_zh:
+        _clean_dir_contents(base_sub_dir)
     base_seq = 0
     for cid, spec in v4_common.COLOR_HARMONY_V3.items():
         hits = base_samples.get(cid, [])
-        if not hits and any(base_samples.values()):
+        if not hits and any(base_samples.values()) and not is_zh:
             continue
         base_seq += 1
         base_sub_dir.mkdir(parents=True, exist_ok=True)
-        out_png = base_sub_dir / f"{cid}.png"
-        rel_path = f"color_harmony/{base_dir_name}/{cid}.png"
+        out_png = base_sub_dir / (f"色卡{base_seq}.png" if is_zh else f"{cid}.png")
+        rel_path = f"{p_info['color_rel_prefix']}/色卡{base_seq}.png" if is_zh else f"color_harmony/{base_dir_name}/{cid}.png"
 
         raw_spec = json.loads(json.dumps(spec, ensure_ascii=False))
         render_rule = dict(raw_spec)
@@ -5191,6 +6559,7 @@ def distill_dynamic_color_harmony(
         base_bkt = str(raw_spec.get("bucket") or cid.lower().replace("color-", "").replace("-", "_")).strip().lower()
         matrix[cid] = {
             "seq": base_seq,
+            "id": cid,
             "asset_uid": raw_spec.get("asset_uid") or f"color:{cid}",
             "bucket": raw_spec.get("bucket") or cid.lower(),
             "title": raw_spec.get("title") or cid,
@@ -5211,14 +6580,14 @@ def distill_dynamic_color_harmony(
             "file_path": rel_path,
         }
 
-    # 2. 按「类目 × 色系簇 × 部位域」动态聚类色卡，严格按类目与序号正序排列
+    # 2. 动态聚类色卡（中文版按 色系簇 × 部位域 直铺扁平去类目，旧版保留类目子目录）
     by_freq = sorted(dyn_clusters.items(), key=lambda kv: (-len(kv[1]), kv[0][0], kv[0][1], kv[0][2]))
     if max_color_clusters > 0:
         by_freq = by_freq[:max_color_clusters]
     sorted_clusters = sorted(
         by_freq,
         key=lambda kv: (
-            cat_map.get(kv[0][0], (999, _cat_fs_name(kv[0][0]), _cat_fs_name(kv[0][0])))[0],
+            (1 if kv[0][2] == "object" else 0) if is_zh else cat_map.get(kv[0][0], (999, _cat_fs_name(kv[0][0]), _cat_fs_name(kv[0][0])))[0],
             -len(kv[1]),
             kv[0][1],
             kv[0][2],
@@ -5227,16 +6596,22 @@ def distill_dynamic_color_harmony(
 
     dyn_added = 0
     cat_color_seq: Counter[str] = Counter()
+    total_color_seq = base_seq
     for (cate3, cl_key, bzone), items in sorted_clusters:
         dyn_added += 1
+        total_color_seq += 1
         cat_order, _, cat_dir_name = cat_map.get(cate3, (99, _cat_fs_name(cate3), _cat_fs_name(cate3)))
         cat_color_seq[cate3] += 1
-        c_seq = cat_color_seq[cate3]
-        file_stem = f"{cat_dir_name}_色卡_{c_seq:03d}"
-        cat_sub_dir = ch_dir / cat_dir_name
-        cat_sub_dir.mkdir(parents=True, exist_ok=True)
-        out_png = cat_sub_dir / f"{file_stem}.png"
-        rel_path = f"color_harmony/{cat_dir_name}/{file_stem}.png"
+        c_seq = total_color_seq if is_zh else cat_color_seq[cate3]
+        if is_zh:
+            out_png = ch_dir / f"色卡{c_seq}.png"
+            rel_path = f"{p_info['color_rel_prefix']}/色卡{c_seq}.png"
+        else:
+            file_stem = f"{cat_dir_name}_色卡_{c_seq:03d}"
+            cat_sub_dir = ch_dir / cat_dir_name
+            cat_sub_dir.mkdir(parents=True, exist_ok=True)
+            out_png = cat_sub_dir / f"{file_stem}.png"
+            rel_path = f"color_harmony/{cat_dir_name}/{file_stem}.png"
 
         cid = f"COLOR-DYN-{dyn_added:03d}"
         cl_label = items[0]["cl_label"]
@@ -5249,18 +6624,20 @@ def distill_dynamic_color_harmony(
         raw_b3 = v4_common._classify_hex_bucket_v3(main_hx)
         base_bkt = raw_b3.lower().replace("color-", "").replace("-", "_")
         inner_hx = "#F5F5F3" if raw_b3 != "COLOR-LIGHT-WHITE" else "#3B4248"
+        rule_title = f"{cl_label} · {zone_cn}配色方案" if is_zh else f"{cate3} · {cl_label}{zone_cn}配色方案"
         rule = {
             "seq": c_seq,
+            "id": cid,
             "asset_uid": f"color:{cid}",
             "bucket": f"dyn_{cl_key}_{bzone}_{dyn_added:03d}",
-            "title": f"{cate3} · {cl_label}{zone_cn}配色方案",
+            "title": rule_title,
             "label": f"{cl_label} · {zone_cn}协调配色",
-            "cat_l3": cate3,
+            "cat_l3": ("通用基础" if is_zh else cate3),
             "body_zone": bzone,
             "base_bucket": base_bkt,
             "primary_hex": main_hx,
             "color_family": cl_label,
-            "is_universal": False,
+            "is_universal": bool(is_zh),
             "inner_layer_hex": inner_hx,
             "inner_layer_desc": "低冲突基础内搭过渡色",
             "secondary_garment_hex": lower_hx,
@@ -5277,7 +6654,7 @@ def distill_dynamic_color_harmony(
         v4_common.render_single_color_harmony_card(cid, render_rule, out_png)
         matrix[cid] = rule
 
-    if incremental_cats and prev_matrix:
+    if incremental_cats and prev_matrix and not is_zh:
         merged_matrix: dict[str, dict[str, Any]] = {}
         for k, v in prev_matrix.items():
             if not k.startswith("COLOR-DYN-"):
@@ -5310,7 +6687,15 @@ def distill_dynamic_color_harmony(
             merged_matrix[cid_new] = rule
         matrix = merged_matrix
 
-    v4_common.save_json_atomic(ch_dir / "color_harmony_matrix.json", matrix)
+    if is_zh and ch_dir.is_dir():
+        for child in list(ch_dir.iterdir()):
+            if child.is_dir():
+                shutil.rmtree(child, ignore_errors=True)
+            elif child.suffix.lower() in (".json", ".txt") and not child.name.startswith("._"):
+                child.unlink(missing_ok=True)
+    v4_common.save_json_atomic(ch_matrix_p, matrix)
+    if is_zh and p_info["color_matrix_legacy"].is_file() and p_info["color_matrix_legacy"] != ch_matrix_p:
+        p_info["color_matrix_legacy"].unlink(missing_ok=True)
     return matrix
 
 
@@ -5330,9 +6715,11 @@ def distill_dynamic_camera_and_lighting_rules(
     - 彻底取消 8+6 常量写死；
     - 保证所有 envs 中出现过的 lighting_tag 均存在对应规则。
     """
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
-    cards_dir = pack_dir / "cards"
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    cards_dir = p_info["cards_dir"]
+    camera_file = p_info["camera_file"]
+    lighting_file = p_info["lighting_file"]
     cards_dir.mkdir(parents=True, exist_ok=True)
 
     # 清理旧版 CAM-*.png 与合并卡片文件
@@ -5359,7 +6746,7 @@ def distill_dynamic_camera_and_lighting_rules(
                 elif mm > 0:
                     focal_bucket = "24mm"
                 else:
-                    focal_bucket = "50mm" if sc in ("HEAD_CLOSEUP", "MACRO_DETAIL", "OBJ_MACRO") else ("35mm" if sc in ("HAND_DETAIL", "OBJ_HERO", "OBJ_SIDE45") else "26mm")
+                    focal_bucket = "50mm" if sc in ("HEAD_CLOSEUP", "MACRO_DETAIL", "OBJ_MACRO") else ("35mm" if sc in ("HAND_DETAIL", "OBJ_HAND", "OBJ_HERO", "OBJ_SIDE45") else "26mm")
             cam_groups[(post["body_zone"], sc, focal_bucket)].append((post, im))
 
     cam_items_sorted = sorted(
@@ -5374,7 +6761,21 @@ def distill_dynamic_camera_and_lighting_rules(
 
     def _build_realism_cam_fields(bzone: str, sscale: str, focal_b: str, ap_str: str) -> dict[str, str]:
         """构建真实 iPhone 原生镜头户外随手拍光学物理与三分构图规则（杜绝商业居中站桩与影楼虚化）。"""
-        if sscale in ("MACRO_DETAIL", "HAND_DETAIL", "OBJ_MACRO"):
+        if sscale in ("OBJ_HAND", "HAND_DETAIL"):
+            return {
+                "device": f"iPhone {focal_b} {ap_str} 第一人称手持近景抓拍（保留手机 CMOS 微米级原生锐化颗粒）",
+                "dof": "f/2.0~f/2.2 自然物理近景虚化，手部指节与掌心主品材质、屏幕或按键边缘锐利清晰，背景呈自然渐进散景",
+                "composition_rule": "第一人称/近身自然持握构图，手腕与前臂顺着左下或右下角自然入画，主品位于视觉重心黄金交叉点",
+                "color_rule": "手机原片直出白平衡，允许手指轮廓与主品边缘接收背后实景环境光色溢，保留真实皮肤纹理与接触阴影",
+            }
+        if sscale in ("OBJ_HERO", "OBJ_SIDE45", "OBJ_MACRO"):
+            return {
+                "device": f"iPhone {focal_b} {ap_str} 桌面/台面 35mm-50mm 无畸变静物实拍（保留手机原生质感）",
+                "dof": "f/2.8 适度物理景深，主商品正面及侧面关键工艺纹理全清锐，桌面远端陪衬物保持轻微可读微虚化",
+                "composition_rule": "贴合桌面透视水平线或 35°~45° 斜侧俯拍，主品稳固置于台面中央偏三分位置，底部自带真实贴桌接触阴影",
+                "color_rule": "严格还原主品固有色与材质光泽（金属磨砂/玻璃反光/织物纹理），桌面受光面与背光面保留自然明暗过渡",
+            }
+        if sscale in ("MACRO_DETAIL",):
             return {
                 "device": f"iPhone {focal_b} {ap_str} 近摄原生抓拍（保留手机 CMOS 微米级原生锐化颗粒）",
                 "dof": "真实手机物理近摄景深，主体织物缝线、五金拉链或指节皮肤纹理锐利，周边自然微虚化",
@@ -5494,6 +6895,13 @@ def distill_dynamic_camera_and_lighting_rules(
             "exposure_rule": "保留窗光真实明暗衰减反差：向窗侧自然微亮，背窗侧下颌、颈窝、腋下与衣摆折痕保留真实压暗过渡阴影，拒绝 HDR 阴影提亮与影楼补光板",
             "color_rule": "手机原片自然日光白平衡，允许下颌与衣料边缘自然接收窗外天光与室内木地面的微弱环境反射色溢（Ambient Color Spill），保留未修原片肤质",
         },
+        "indoor_desk_warm": {
+            "title": "室内桌面台灯与屏幕微光（4200K-5000K）",
+            "color_temp": "4600K",
+            "light_direction": "室内漫射环境光辅以桌侧台灯暖光或屏幕冷白补光",
+            "exposure_rule": "桌面主品受光面均匀清晰，金属/玻璃边缘保留自然高光线条，商品底部紧贴桌面呈现柔和接触阴影",
+            "color_rule": "忠实还原桌面材质与商品本色，禁止色偏失真，允许屏幕边缘或浅色桌面产生微弱柔和漫反射",
+        },
         "night_trail": {
             "title": "傍晚蓝调与夜间微光（4000K-6500K）",
             "color_temp": "冷蓝夜空环境辅以局部真实光源",
@@ -5539,9 +6947,9 @@ def distill_dynamic_camera_and_lighting_rules(
             "color_rule": base.get("color_rule") or "允许人物下颌与衣料边缘自然接收来自第 4 张参考图（@图4）天空及周边实景地面与环境的微弱环境反射色溢（Ambient Color Spill），保留未修原片肤质",
         })
 
-    if incremental_cats and (cards_dir / "camera_rules.json").is_file():
+    if incremental_cats and camera_file.is_file():
         try:
-            old_cams = json.loads((cards_dir / "camera_rules.json").read_text(encoding="utf-8"))
+            old_cams = json.loads(camera_file.read_text(encoding="utf-8"))
             seen_cam_keys = {(tuple(r.get("body_zones") or []), tuple(r.get("shot_scales") or []), r.get("focal_length")) for r in cam_rules}
             for oc in old_cams:
                 if not isinstance(oc, dict):
@@ -5580,9 +6988,9 @@ def distill_dynamic_camera_and_lighting_rules(
         except Exception:
             pass
 
-    if incremental_cats and (cards_dir / "lighting_rules.json").is_file():
+    if incremental_cats and lighting_file.is_file():
         try:
-            old_lights = json.loads((cards_dir / "lighting_rules.json").read_text(encoding="utf-8"))
+            old_lights = json.loads(lighting_file.read_text(encoding="utf-8"))
             seen_tags = {str(r.get("lighting_tag") or "") for r in light_rules}
             for old_r in old_lights:
                 if not isinstance(old_r, dict):
@@ -5617,8 +7025,8 @@ def distill_dynamic_camera_and_lighting_rules(
         except Exception:
             pass
 
-    v4_common.save_json_atomic(cards_dir / "camera_rules.json", cam_rules)
-    v4_common.save_json_atomic(cards_dir / "lighting_rules.json", light_rules)
+    v4_common.save_json_atomic(camera_file, cam_rules)
+    v4_common.save_json_atomic(lighting_file, light_rules)
     return cam_rules, light_rules
 
 
@@ -5627,74 +7035,122 @@ def distill_dynamic_camera_and_lighting_rules(
 # ============================================================================
 
 def refresh_v4_manifest(out_dir: Path) -> dict[str, Any]:
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
     pack_dir.mkdir(parents=True, exist_ok=True)
-    sym = out_dir / SYMLINK_NAME
-    try:
-        if sym.is_symlink():
-            if sym.readlink() != Path(PACK_DIR_NAME):
-                sym.unlink()
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    if not is_zh:
+        sym = out_dir / SYMLINK_NAME
+        try:
+            if sym.is_symlink():
+                if sym.readlink() != Path(PACK_DIR_NAME):
+                    sym.unlink()
+                    sym.symlink_to(PACK_DIR_NAME)
+            elif sym.is_dir():
+                shutil.rmtree(sym)
                 sym.symlink_to(PACK_DIR_NAME)
-        elif sym.is_dir():
-            shutil.rmtree(sym)
-            sym.symlink_to(PACK_DIR_NAME)
-        else:
-            if os.path.lexists(sym):
-                sym.unlink()
-            sym.symlink_to(PACK_DIR_NAME)
-    except OSError:
-        pass
+            else:
+                if os.path.lexists(sym):
+                    sym.unlink()
+                sym.symlink_to(PACK_DIR_NAME)
+        except OSError:
+            pass
 
-    poses = json.loads((pack_dir / "pose_singles" / "pose_index.json").read_text(encoding="utf-8")) if (pack_dir / "pose_singles" / "pose_index.json").is_file() else []
-    envs = json.loads((pack_dir / "env_sheets" / "env_index.json").read_text(encoding="utf-8")) if (pack_dir / "env_sheets" / "env_index.json").is_file() else []
-    ch = json.loads((pack_dir / "color_harmony" / "color_harmony_matrix.json").read_text(encoding="utf-8")) if (pack_dir / "color_harmony" / "color_harmony_matrix.json").is_file() else {}
-    personas = json.loads((pack_dir / "cards" / "persona_cards.json").read_text(encoding="utf-8")) if (pack_dir / "cards" / "persona_cards.json").is_file() else []
-    cam_rules = json.loads((pack_dir / "cards" / "camera_rules.json").read_text(encoding="utf-8")) if (pack_dir / "cards" / "camera_rules.json").is_file() else []
-    light_rules = json.loads((pack_dir / "cards" / "lighting_rules.json").read_text(encoding="utf-8")) if (pack_dir / "cards" / "lighting_rules.json").is_file() else []
+    pose_idx_read = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
+    env_idx_read = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
+    ch_mat_read = _pick_existing_path(p_info["color_matrix"], p_info["color_matrix_legacy"])
+    poses = json.loads(pose_idx_read.read_text(encoding="utf-8")) if pose_idx_read.is_file() else []
+    envs = json.loads(env_idx_read.read_text(encoding="utf-8")) if env_idx_read.is_file() else []
+    ch = json.loads(ch_mat_read.read_text(encoding="utf-8")) if ch_mat_read.is_file() else {}
+    personas = json.loads(p_info["persona_file"].read_text(encoding="utf-8")) if p_info["persona_file"].is_file() else []
+    cam_rules = json.loads(p_info["camera_file"].read_text(encoding="utf-8")) if p_info["camera_file"].is_file() else []
+    light_rules = json.loads(p_info["lighting_file"].read_text(encoding="utf-8")) if p_info["lighting_file"].is_file() else []
 
     scene_groups = sorted(
         {str(e.get("group_id") or e.get("scene_group_id") or "") for e in envs if (e.get("group_id") or e.get("scene_group_id"))}
     )
-    categories = sorted({str(x.get("cat_l3") or x.get("cate3") or "") for x in (poses + envs) if (x.get("cat_l3") or x.get("cate3"))})
-    manifest = {
-        "schema_version": SCHEMA_VERSION_V4,
-        "dynamic_corpus_driven": True,
-        "naming_scheme": "category_and_sequence",
-        "pack_type": PACK_DIR_NAME,
-        "generated_at": _utc_now_iso(),
-        "stats": {
-            "pose_count": len(poses),
+    categories = [] if is_zh else sorted({str(x.get("cat_l3") or x.get("cate3") or "") for x in (poses + envs) if (x.get("cat_l3") or x.get("cate3"))})
+    env_3dim = Counter(
+        f"{e.get('scene_usage','human')}/{e.get('space_env','outdoor')}/{e.get('season_tag','all_season')}"
+        for e in envs
+    )
+    scene_matrix: dict[str, dict[str, int]] = {
+        leaf_rel: {"images": 0, "groups": 0} for leaf_rel, _ in V7_ENV_LEAVES
+    }
+    leaf_group_sets: dict[str, set[str]] = defaultdict(set)
+    for e in envs:
+        _, _, _, leaf_rel, _ = _classify_v7_env_carrier_and_dir(e, prefer_existing_path=True)
+        scene_matrix.setdefault(leaf_rel, {"images": 0, "groups": 0})
+        scene_matrix[leaf_rel]["images"] += 1
+        gid = str(e.get("group_id") or e.get("scene_group_id") or "").strip()
+        if gid:
+            leaf_group_sets[leaf_rel].add(gid)
+    for leaf_rel, gset in leaf_group_sets.items():
+        scene_matrix[leaf_rel]["groups"] = len(gset)
+
+    pose_general_pools: dict[str, int] = {dname: 0 for _, (dname, _) in V7_POSE_SHARED_DIRS.items()}
+    pose_category_pools: dict[str, dict[str, int]] = {dname: {} for _, (dname, _) in V7_POSE_CAT_DIRS.items()}
+    for p in poses:
+        pcat, strict_cat, sub_rel, _, eff_c3 = _classify_v7_pose_category_and_dir(p, prefer_existing_path=True)
+        if not strict_cat:
+            dname = V7_POSE_SHARED_DIRS[pcat][0]
+            pose_general_pools[dname] = pose_general_pools.get(dname, 0) + 1
+        else:
+            top_zh = V7_POSE_CAT_DIRS[pcat][0]
+            c_key = eff_c3 or sub_rel.split("/")[-1]
+            pose_category_pools[top_zh][c_key] = pose_category_pools[top_zh].get(c_key, 0) + 1
+
+    stats_obj: dict[str, Any] = {
+        "pose_count": len(poses),
+        "pose_pools": dict(Counter(str(p.get("pose_pool") or _infer_v6_pose_pool_tag(p)) for p in poses)),
+        "pose_general_pools": pose_general_pools,
+        "pose_category_pools": pose_category_pools,
+        "env_sheet_count": len(envs),
+        "scene_group_count": len(scene_groups),
+        "env_3dim": dict(env_3dim),
+        "scene_matrix": scene_matrix,
+        "color_cards_count": len(ch),
+        "persona_cards_count": len(personas),
+        "camera_rules_count": len(cam_rules),
+        "lighting_rules_count": len(light_rules),
+        "total_clean_assets": len(poses) + len(envs) + len(ch) + len(personas) + len(cam_rules) + len(light_rules),
+    }
+    if not is_zh:
+        stats_obj.update({
             "pose_slots": dict(Counter(p.get("slot", "") for p in poses)),
             "pose_zones": dict(Counter(p.get("body_zone", "") for p in poses)),
             "pose_placements": dict(Counter(p.get("placement", "") for p in poses if p.get("placement"))),
             "pose_genders": dict(Counter(p.get("gender", "") for p in poses)),
             "pose_age_groups": dict(Counter(p.get("age_group", "") for p in poses)),
-            "env_sheet_count": len(envs),
-            "scene_group_count": len(scene_groups),
             "env_variants": dict(Counter(str(e.get("env_variant") or "multi_angle") for e in envs)),
             "env_placements": dict(Counter(e.get("placement", "") for e in envs if e.get("placement"))),
             "color_harmony_buckets": len(ch),
-            "persona_cards_count": len(personas),
-            "camera_rules_count": len(cam_rules),
-            "lighting_rules_count": len(light_rules),
             "categories": categories,
             "product_modes": dict(Counter(p.get("product_mode", "wearable") for p in poses)),
-        },
+        })
+    manifest = {
+        "schema_version": SCHEMA_VERSION_V4,
+        "dynamic_corpus_driven": True,
+        "naming_scheme": ("chinese_hierarchical_v7" if is_zh else "category_and_sequence"),
+        "taxonomy_mode": "5_pose_pools_x_3_dim_envs",
+        "pack_type": ("root_zh" if is_zh else PACK_DIR_NAME),
+        "generated_at": _utc_now_iso(),
+        "stats": stats_obj,
         "files": {
-            "pose_index": "pose_singles/pose_index.json",
-            "env_index": "env_sheets/env_index.json",
-            "color_harmony_matrix": "color_harmony/color_harmony_matrix.json",
+            "pose_index": (f"{ZH_CARDS_DIRNAME}/{ZH_POSE_INDEX_NAME}" if is_zh else "pose_singles/pose_index.json"),
+            "env_index": (f"{ZH_CARDS_DIRNAME}/{ZH_ENV_INDEX_NAME}" if is_zh else "env_sheets/env_index.json"),
+            "color_harmony_matrix": (f"{ZH_CARDS_DIRNAME}/{ZH_COLOR_MATRIX_NAME}" if is_zh else "color_harmony/color_harmony_matrix.json"),
             "color_harmony_cards": [
-                str((rule or {}).get("file_path") or (rule or {}).get("relative_path") or f"color_harmony/{k}.png")
+                str((rule or {}).get("file_path") or (rule or {}).get("relative_path") or f"{p_info['color_rel_prefix']}/{k}.png")
                 for k, rule in ch.items()
             ],
-            "persona_cards": "cards/persona_cards.json",
-            "camera_rules": "cards/camera_rules.json",
-            "lighting_rules": "cards/lighting_rules.json",
+            "persona_cards": (f"{ZH_CARDS_DIRNAME}/{ZH_PERSONA_FILE}" if is_zh else "cards/persona_cards.json"),
+            "camera_rules": (f"{ZH_CARDS_DIRNAME}/{ZH_CAMERA_FILE}" if is_zh else "cards/camera_rules.json"),
+            "lighting_rules": (f"{ZH_CARDS_DIRNAME}/{ZH_LIGHTING_FILE}" if is_zh else "cards/lighting_rules.json"),
         },
     }
-    v4_common.save_json_atomic(pack_dir / "asset_pack_manifest.json", manifest)
+    v4_common.save_json_atomic(p_info["manifest_file"], manifest)
+    if is_zh and p_info["manifest_file_legacy"].is_file() and p_info["manifest_file_legacy"] != p_info["manifest_file"]:
+        p_info["manifest_file_legacy"].unlink(missing_ok=True)
     return manifest
 
 
@@ -5705,47 +7161,45 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
     精简 ID（pose-001 / env-001-01）、placement / space_type 枚举闭环、禁用 unisex 与零冗余 .txt/.zip。
     同时兼容传入资产库根目录（含 03_system_assets_pack）或直接传入 03_system_assets_pack 目录。
     """
-    resolved = out_dir.expanduser().resolve()
-    if (resolved / PACK_DIR_NAME).is_dir():
-        out_dir = resolved
-        pack_dir = resolved / PACK_DIR_NAME
-    elif resolved.name == PACK_DIR_NAME or (resolved / "pose_singles").is_dir():
-        pack_dir = resolved
-        out_dir = resolved.parent
-    else:
-        raise FileNotFoundError(f"未找到 {PACK_DIR_NAME}: {resolved / PACK_DIR_NAME}")
-
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
     errors: list[str] = []
-    sym = out_dir / SYMLINK_NAME
-    sym_ok = sym.is_symlink() and sym.resolve() == pack_dir.resolve()
-    if not sym_ok and sym.is_file() and sym.stat().st_size <= 512:
-        raw_sym = sym.read_bytes()
-        if PACK_DIR_NAME.encode("utf-8") in raw_sym or PACK_DIR_NAME.encode("utf-16le") in raw_sym:
+    if not is_zh:
+        sym = out_dir / SYMLINK_NAME
+        sym_ok = sym.is_symlink() and sym.resolve() == pack_dir.resolve()
+        if not sym_ok and sym.is_file() and sym.stat().st_size <= 512:
+            raw_sym = sym.read_bytes()
+            if PACK_DIR_NAME.encode("utf-8") in raw_sym or PACK_DIR_NAME.encode("utf-16le") in raw_sym:
+                sym_ok = True
+        if not sym_ok and not os.access(out_dir, os.W_OK):
             sym_ok = True
-    if not sym_ok and not os.access(out_dir, os.W_OK):
-        sym_ok = True
-    if not sym_ok:
-        errors.append(f"缺少或无效软链 {SYMLINK_NAME} -> {PACK_DIR_NAME}")
+        if not sym_ok:
+            errors.append(f"缺少或无效软链 {SYMLINK_NAME} -> {PACK_DIR_NAME}")
 
+    asset_roots = [p_info["pose_dir"], p_info["env_dir"], p_info["color_dir"], p_info["cards_dir"]]
     for bk_dir in pack_dir.glob(".backup_*"):
         if bk_dir.is_dir():
-            errors.append(f"03_system_assets_pack 中禁止保留备份隐藏目录: {bk_dir.name}")
-    nested_zips = [z for z in pack_dir.rglob("*.zip") if z.is_file()]
+            errors.append(f"资产包中禁止保留备份隐藏目录: {bk_dir.name}")
+    nested_zips = [
+        z for z in pack_dir.glob("*.zip") if z.is_file() and z.name != "jd_visual_assets_bundle.zip"
+    ] + [z for ar in asset_roots if ar.is_dir() for z in ar.rglob("*.zip") if z.is_file()]
     if nested_zips:
-        errors.append(f"03_system_assets_pack 中禁止残留压缩包（共 {len(nested_zips)} 个），如 {nested_zips[0].name}")
+        errors.append(f"资产包中禁止残留压缩包（共 {len(nested_zips)} 个），如 {nested_zips[0].name}")
     if os.environ.get("DISTILL_MIRROR_RAW_SOURCES", "").strip() != "1" and (out_dir / MERGED_SOURCES_DIR_NAME).exists():
         errors.append(f"存在未清理的原图镜像目录 {MERGED_SOURCES_DIR_NAME}（v5.0 默认不留存原图）")
 
-    cards_dir = pack_dir / "cards"
+    cards_dir = p_info["cards_dir"]
     if (cards_dir / "cameras").exists() or list(cards_dir.rglob("CAM-*.png")):
         errors.append("发现未删除的冗余 CAM-*.png 图片")
     if (cards_dir / "camera_lighting_cards.json").exists():
         errors.append("发现未删除的旧合并文件 camera_lighting_cards.json")
     if (cards_dir / "distilled_real_human_traits.json").exists():
         errors.append("发现未清理的重复人设中间文件 distilled_real_human_traits.json")
-    leftover_txts = list(pack_dir.rglob("*.txt"))
+    leftover_txts = [
+        t for ar in asset_roots if ar.is_dir() for t in ar.rglob("*.txt") if t.is_file() and not t.name.startswith("._")
+    ]
     if leftover_txts:
-        errors.append(f"03_system_assets_pack 中禁止保留冗余 .txt 文件（共 {len(leftover_txts)} 个），如 {leftover_txts[0].name}")
+        errors.append(f"资产包中禁止保留冗余 .txt 文件（共 {len(leftover_txts)} 个），如 {leftover_txts[0].name}")
 
     banned_meta_keys = {
         "source_post_uid", "source_post", "source_image_path", "source_out_dir",
@@ -5755,11 +7209,66 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
         "observed_sample_count", "observed_bg_examples", "observed_categories",
         "observed_avg_luma", "observed_avg_warmth", "min_category_order", "rule_seq",
     }
-    v5_pose_env_banned_keys = {
-        "file_path", "relative_path", "seq", "asset_uid", "scene_group_id",
-        "total_views_in_group", "requires_seating", "photographer_v2",
-        "photographer_v2_env", "source_shot_scale", "source_person_area_ratio",
-    }
+    manifest_p = _pick_existing_path(p_info["manifest_file"], p_info["manifest_file_legacy"])
+    manifest_obj = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.is_file() else {}
+    eff_schema = str(manifest_obj.get("schema_version") or (SCHEMA_VERSION_V4 if not manifest_obj else ""))
+    is_v7_pack = eff_schema.startswith("7.") or str(manifest_obj.get("naming_scheme") or "") == "chinese_hierarchical_v7"
+    is_v6_pack = (
+        is_v7_pack
+        or eff_schema.startswith("6.")
+        or str(manifest_obj.get("taxonomy_mode") or "") == "5_pose_pools_x_3_dim_envs"
+    )
+    if is_zh:
+        for img_dir_name, img_dir_p in ((ZH_POSE_DIRNAME, p_info["pose_dir"]), (ZH_ENV_DIRNAME, p_info["env_dir"]), (ZH_COLOR_DIRNAME, p_info["color_dir"])):
+            if not img_dir_p.is_dir():
+                errors.append(f"缺少图片目录: {img_dir_name}")
+                continue
+            bad_jsons = [c.name for c in img_dir_p.rglob("*.json") if c.is_file() and not c.name.startswith("._")]
+            if bad_jsons:
+                errors.append(f"{img_dir_name}/ 禁止混放 .json（请统一收纳到 {ZH_CARDS_DIRNAME}/）: {bad_jsons[:5]}")
+            if not is_v7_pack:
+                bad_subdirs = [c.name for c in img_dir_p.iterdir() if c.is_dir() and not c.name.startswith(".")]
+                if bad_subdirs:
+                    errors.append(f"{img_dir_name}/ 禁止保留子目录（应 100% 纯图直铺）: {bad_subdirs[:5]}")
+            elif img_dir_name == ZH_COLOR_DIRNAME:
+                bad_subdirs = [c.name for c in img_dir_p.iterdir() if c.is_dir() and not c.name.startswith(".")]
+                if bad_subdirs:
+                    errors.append(f"{img_dir_name}/ 禁止保留子目录: {bad_subdirs[:5]}")
+            elif img_dir_name == ZH_ENV_DIRNAME:
+                allowed_top = {"室内", "室外"}
+                allowed_sub = {"人物空间", "桌面台面", "手持近景"}
+                bad_top = [c.name for c in img_dir_p.iterdir() if c.is_dir() and not c.name.startswith(".") and c.name not in allowed_top]
+                if bad_top:
+                    errors.append(f"{ZH_ENV_DIRNAME}/ 存在非法一级目录（仅允许 室内/室外）: {bad_top[:5]}")
+                for t_name in allowed_top:
+                    tp = img_dir_p / t_name
+                    if tp.is_dir():
+                        bad_sub = [c.name for c in tp.iterdir() if c.is_dir() and not c.name.startswith(".") and c.name not in allowed_sub]
+                        if bad_sub:
+                            errors.append(f"{ZH_ENV_DIRNAME}/{t_name}/ 存在非法子目录: {bad_sub[:5]}")
+            elif img_dir_name == ZH_POSE_DIRNAME:
+                allowed_pose_top = {"人物全身", "人物坐姿", "人物半身", "下肢鞋履", "手部特写", "静物构图"}
+                bad_ptop = [c.name for c in img_dir_p.iterdir() if c.is_dir() and not c.name.startswith(".") and c.name not in allowed_pose_top]
+                if bad_ptop:
+                    errors.append(f"{ZH_POSE_DIRNAME}/ 存在非法一级目录: {bad_ptop[:5]}")
+                for shared_d in ("人物全身", "人物坐姿", "人物半身", "下肢鞋履"):
+                    sp = img_dir_p / shared_d
+                    if sp.is_dir():
+                        bad_s = [c.name for c in sp.iterdir() if c.is_dir() and not c.name.startswith(".")]
+                        if bad_s:
+                            errors.append(f"{ZH_POSE_DIRNAME}/{shared_d}/ 通用池禁止再建子目录: {bad_s[:5]}")
+    if is_v6_pack:
+        v5_pose_env_banned_keys = {
+            "relative_path", "seq", "total_views_in_group",
+            "photographer_v2", "photographer_v2_env", "source_shot_scale",
+            "source_person_area_ratio", "file_url", "object_key",
+        }
+    else:
+        v5_pose_env_banned_keys = {
+            "file_path", "relative_path", "seq", "asset_uid", "scene_group_id",
+            "total_views_in_group", "requires_seating", "photographer_v2",
+            "photographer_v2_env", "source_shot_scale", "source_person_area_ratio",
+        }
 
     def _check_clean_record(kind_name: str, item_id: str, obj: dict[str, Any]) -> None:
         hit_keys = sorted(banned_meta_keys & set(obj.keys()))
@@ -5779,27 +7288,28 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
         if bucket_val and re.search(r"[\u4e00-\u9fff]", bucket_val):
             errors.append(f"{kind_name} {item_id} bucket 禁止含中文字符: {bucket_val}")
 
-    cam_rules = json.loads((cards_dir / "camera_rules.json").read_text(encoding="utf-8")) if (cards_dir / "camera_rules.json").is_file() else []
-    light_rules = json.loads((cards_dir / "lighting_rules.json").read_text(encoding="utf-8")) if (cards_dir / "lighting_rules.json").is_file() else []
+    cam_rules = json.loads(p_info["camera_file"].read_text(encoding="utf-8")) if p_info["camera_file"].is_file() else []
+    light_rules = json.loads(p_info["lighting_file"].read_text(encoding="utf-8")) if p_info["lighting_file"].is_file() else []
     if not cam_rules:
-        errors.append("camera_rules.json 不能为空")
+        errors.append(f"{p_info['camera_file'].name} 不能为空")
     for c in cam_rules:
         _check_clean_record("camera_rule", str(c.get("id")), c)
         if c.get("prompt_only") is not True or not c.get("body_zones") or not c.get("shot_scales"):
             errors.append(f"camera_rule 缺少字段: {c.get('id')}")
     if not light_rules:
-        errors.append("lighting_rules.json 不能为空")
+        errors.append(f"{p_info['lighting_file'].name} 不能为空")
     for lr in light_rules:
         _check_clean_record("lighting_rule", str(lr.get("id")), lr)
         if lr.get("prompt_only") is not True or not lr.get("lighting_tag"):
             errors.append(f"lighting_rule 缺少字段: {lr.get('id')}")
     valid_ltags = {r.get("lighting_tag") for r in light_rules}
 
-    poses_dir = pack_dir / "pose_singles"
+    poses_dir = p_info["pose_dir"]
     pose_id_map = _build_sidecar_id_to_png_map(poses_dir)
-    poses = json.loads((poses_dir / "pose_index.json").read_text(encoding="utf-8")) if (poses_dir / "pose_index.json").is_file() else []
+    pose_idx_read = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
+    poses = json.loads(pose_idx_read.read_text(encoding="utf-8")) if pose_idx_read.is_file() else []
     if not poses:
-        errors.append("pose_index.json 不能为空")
+        errors.append(f"{p_info['pose_index'].name} 不能为空")
     pose_id_re = re.compile(r"^pose-\d{3,}$")
     seen_pose_ids: set[str] = set()
     wearable_cnt = 0
@@ -5843,6 +7353,21 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
             if str(tag).strip().lower().startswith(_V5_NOISE_TAG_PREFIXES):
                 errors.append(f"Pose {pid} scene_tags 含内部透视/比例噪音标签: {tag}")
                 break
+        if is_v6_pack:
+            if str(p.get("pose_pool") or "") not in ("WEAR_FULL", "WEAR_UPPER", "WEAR_FOOT", "STILL_PAIR", "STILL_ITEM"):
+                errors.append(f"Pose {pid} 非法 v6.0 pose_pool={p.get('pose_pool')!r}")
+            if not str(p.get("asset_uid") or "").strip() or not str(p.get("file_path") or "").strip():
+                errors.append(f"Pose {pid} 缺少 v6.0 必填字段 asset_uid 或 file_path")
+        if is_v7_pack and is_zh:
+            fp_v7 = str(p.get("file_path") or "").replace("\\", "/")
+            if "/手部特写/" in fp_v7 or "/静物构图/" in fp_v7:
+                c3_v7 = str(p.get("cat_l3") or "").strip()
+                if not c3_v7:
+                    errors.append(f"专品线稿 {pid} 必须保留非空 cat_l3 ({fp_v7})")
+                else:
+                    m_sub = re.search(r"/(?:手部特写|静物构图)/([^/]+)/", fp_v7)
+                    if not m_sub or m_sub.group(1) != _cat_fs_name(c3_v7):
+                        errors.append(f"专品线稿 {pid} 目录名与 cat_l3={c3_v7!r} 不一致: {fp_v7}")
         if "实拍" in str(p.get("title") or "") or "实拍" in str(p.get("action_prompt_cn") or ""):
             errors.append(f"Pose {pid} 文案禁止包含“实拍”原图溯源词")
 
@@ -5850,9 +7375,9 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
         if not png_p or not png_p.is_file():
             errors.append(f"Pose 图片缺失: {pid}")
         else:
-            bname = png_p.name
+            bname = png_p.relative_to(pack_dir).as_posix() if png_p.is_relative_to(pack_dir) else png_p.name
             if bname in pose_basenames:
-                errors.append(f"Pose 文件名存在平铺重名冲突: {bname}")
+                errors.append(f"Pose 文件路径存在重名冲突: {bname}")
             pose_basenames.add(bname)
             dup_siblings = [
                 ext for ext in _PACK_IMAGE_EXTS
@@ -5866,23 +7391,25 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
                         errors.append(f"Pose 图片包含残留 EXIF 元数据: {bname}")
             except Exception as exc:
                 errors.append(f"Pose 图片读取失败 {bname}: {exc}")
-            sidecar_p = png_p.with_suffix(".json")
-            if not sidecar_p.is_file():
-                errors.append(f"Pose 缺少同名 sidecar JSON: {sidecar_p.name}")
-            else:
-                try:
-                    sc_obj = json.loads(sidecar_p.read_text(encoding="utf-8"))
-                    sc_hits = sorted(v5_pose_env_banned_keys & set(sc_obj.keys()))
-                    if sc_hits:
-                        errors.append(f"Pose sidecar {sidecar_p.name} 包含 v5.0 已废除字段: {sc_hits[:5]}")
-                except Exception as exc:
-                    errors.append(f"Pose sidecar {sidecar_p.name} 解析失败: {exc}")
+            if not is_zh:
+                sidecar_p = png_p.with_suffix(".json")
+                if not sidecar_p.is_file():
+                    errors.append(f"Pose 缺少同名 sidecar JSON: {sidecar_p.name}")
+                else:
+                    try:
+                        sc_obj = json.loads(sidecar_p.read_text(encoding="utf-8"))
+                        sc_hits = sorted(v5_pose_env_banned_keys & set(sc_obj.keys()))
+                        if sc_hits:
+                            errors.append(f"Pose sidecar {sidecar_p.name} 包含 v5.0 已废除字段: {sc_hits[:5]}")
+                    except Exception as exc:
+                        errors.append(f"Pose sidecar {sidecar_p.name} 解析失败: {exc}")
 
-    envs_dir = pack_dir / "env_sheets"
+    envs_dir = p_info["env_dir"]
     env_id_map = _build_sidecar_id_to_png_map(envs_dir)
-    envs = json.loads((envs_dir / "env_index.json").read_text(encoding="utf-8")) if (envs_dir / "env_index.json").is_file() else []
+    env_idx_read = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
+    envs = json.loads(env_idx_read.read_text(encoding="utf-8")) if env_idx_read.is_file() else []
     if not envs:
-        errors.append("env_index.json 不能为空")
+        errors.append(f"{p_info['env_index'].name} 不能为空")
     env_id_re = re.compile(r"^env-\d{3,}-\d{2,}$")
     env_grp_re = re.compile(r"^env-\d{3,}$")
     seen_env_ids: set[str] = set()
@@ -5947,6 +7474,15 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
             if "object" in zones:
                 errors.append(f"上身空镜 {eid} (placement={pl}) suitable_zones 禁止混入 'object'")
 
+        if is_v6_pack:
+            if str(e.get("scene_usage") or "") not in ("human", "still"):
+                errors.append(f"Env {eid} 非法 v6.0 scene_usage={e.get('scene_usage')!r}")
+            if str(e.get("space_env") or "") not in ("indoor", "outdoor"):
+                errors.append(f"Env {eid} 非法 v6.0 space_env={e.get('space_env')!r}")
+            if str(e.get("season_tag") or "") not in ("all_season", "autumn_winter", "spring_summer"):
+                errors.append(f"Env {eid} 非法 v6.0 season_tag={e.get('season_tag')!r}")
+            if not str(e.get("asset_uid") or "").strip() or not str(e.get("file_path") or "").strip():
+                errors.append(f"Env {eid} 缺少 v6.0 必填字段 asset_uid 或 file_path")
         if "视角" in str(e.get("title") or "") or "视角" in str(e.get("env_prompt_cn") or "") or "实拍" in str(e.get("env_prompt_cn") or ""):
             errors.append(f"Env {eid} 标题/描述禁止包含“视角”或“实拍”字样")
         if "is_indoor" not in e or "has_seating" not in e or not isinstance(e.get("scene_tags"), list) or not e.get("scene_tags"):
@@ -5961,9 +7497,9 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
         if not png_e or not png_e.is_file():
             errors.append(f"空镜图片缺失: {eid}")
         else:
-            bname = png_e.name
+            bname = png_e.relative_to(pack_dir).as_posix() if png_e.is_relative_to(pack_dir) else png_e.name
             if bname in env_basenames:
-                errors.append(f"空镜文件名存在平铺重名冲突: {bname}")
+                errors.append(f"空镜文件路径存在重名冲突: {bname}")
             env_basenames.add(bname)
             dup_siblings = [
                 ext for ext in _PACK_IMAGE_EXTS
@@ -5977,17 +7513,18 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
                         errors.append(f"空镜图片包含残留 EXIF 元数据: {bname}")
             except Exception as exc:
                 errors.append(f"空镜图片读取失败 {bname}: {exc}")
-            sidecar_e = png_e.with_suffix(".json")
-            if not sidecar_e.is_file():
-                errors.append(f"Env 缺少同名 sidecar JSON: {sidecar_e.name}")
-            else:
-                try:
-                    sc_obj = json.loads(sidecar_e.read_text(encoding="utf-8"))
-                    sc_hits = sorted(v5_pose_env_banned_keys & set(sc_obj.keys()))
-                    if sc_hits:
-                        errors.append(f"Env sidecar {sidecar_e.name} 包含 v5.0 已废除字段: {sc_hits[:5]}")
-                except Exception as exc:
-                    errors.append(f"Env sidecar {sidecar_e.name} 解析失败: {exc}")
+            if not is_zh:
+                sidecar_e = png_e.with_suffix(".json")
+                if not sidecar_e.is_file():
+                    errors.append(f"Env 缺少同名 sidecar JSON: {sidecar_e.name}")
+                else:
+                    try:
+                        sc_obj = json.loads(sidecar_e.read_text(encoding="utf-8"))
+                        sc_hits = sorted(v5_pose_env_banned_keys & set(sc_obj.keys()))
+                        if sc_hits:
+                            errors.append(f"Env sidecar {sidecar_e.name} 包含 v5.0 已废除字段: {sc_hits[:5]}")
+                    except Exception as exc:
+                        errors.append(f"Env sidecar {sidecar_e.name} 解析失败: {exc}")
     for sgid, vs in sg_views.items():
         if vs != set(range(1, max(vs) + 1)):
             errors.append(f"空镜组 {sgid} 视角编号不连续: {sorted(vs)}")
@@ -6000,9 +7537,29 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
         if len(sg_ltags.get(sgid, set())) > 1:
             errors.append(f"空镜组 {sgid} 存在光影标签混串: {sorted(sg_ltags.get(sgid, set()))}")
 
-    personas = json.loads((cards_dir / "persona_cards.json").read_text(encoding="utf-8")) if (cards_dir / "persona_cards.json").is_file() else []
+    if is_v7_pack and is_zh:
+        if poses_dir.is_dir():
+            disk_poses = {
+                fp.relative_to(pack_dir).as_posix()
+                for fp in poses_dir.rglob("*")
+                if fp.is_file() and not fp.name.startswith("._") and fp.suffix.lower() in _PACK_IMAGE_EXTS
+            }
+            orphan_poses = sorted(disk_poses - pose_basenames)
+            if orphan_poses:
+                errors.append(f"动作/ 存在未入索引的孤儿图片（共 {len(orphan_poses)} 张，请运行 sync-pack）: {orphan_poses[:5]}")
+        if envs_dir.is_dir():
+            disk_envs = {
+                fp.relative_to(pack_dir).as_posix()
+                for fp in envs_dir.rglob("*")
+                if fp.is_file() and not fp.name.startswith("._") and fp.suffix.lower() in _PACK_IMAGE_EXTS
+            }
+            orphan_envs = sorted(disk_envs - env_basenames)
+            if orphan_envs:
+                errors.append(f"场景/ 存在未入索引的孤儿图片（共 {len(orphan_envs)} 张，请运行 sync-pack）: {orphan_envs[:5]}")
+
+    personas = json.loads(p_info["persona_file"].read_text(encoding="utf-8")) if p_info["persona_file"].is_file() else []
     if not personas:
-        errors.append("persona_cards.json 不能为空")
+        errors.append(f"{p_info['persona_file'].name} 不能为空")
     p_dir = cards_dir / "personas"
     referenced_persona_files: set[Path] = set()
     for c in personas:
@@ -6039,20 +7596,22 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
         if orphan_imgs:
             errors.append(f"发现未被 persona_cards.json 引用的孤立人设图: {orphan_imgs}")
 
-    ch = json.loads((pack_dir / "color_harmony" / "color_harmony_matrix.json").read_text(encoding="utf-8")) if (pack_dir / "color_harmony" / "color_harmony_matrix.json").is_file() else {}
+    ch_mat_read = _pick_existing_path(p_info["color_matrix"], p_info["color_matrix_legacy"])
+    ch = json.loads(ch_mat_read.read_text(encoding="utf-8")) if ch_mat_read.is_file() else {}
     if not ch:
-        errors.append("color_harmony_matrix.json 不能为空")
+        errors.append(f"{p_info['color_matrix'].name} 不能为空")
     color_basenames: set[str] = set()
+    decat_color = is_zh or str(manifest_obj.get("naming_scheme") or "") in ("chinese_usage_flat", "chinese_flat_v2")
     for cid, rule in ch.items():
         if isinstance(rule, dict):
             _check_clean_record("color_harmony", str(cid), rule)
-            if str(cid).startswith("COLOR-DYN-"):
+            if str(cid).startswith("COLOR-DYN-") and not decat_color:
                 c_cat = str(rule.get("cat_l3") or "").strip()
                 if not c_cat or c_cat == "通用基础":
                     errors.append(f"动态色卡 {cid} 必须绑定具体三级类目 cat_l3（当前={c_cat!r}）")
         if not isinstance(rule.get("zone_overrides"), dict) or len(rule["zone_overrides"]) < 5:
             errors.append(f"色卡 {cid} 缺少完整 zone_overrides")
-        rel_c = str((rule or {}).get("file_path") or (rule or {}).get("relative_path") or f"color_harmony/{cid}.png")
+        rel_c = str((rule or {}).get("file_path") or (rule or {}).get("relative_path") or f"{p_info['color_rel_prefix']}/{cid}.png")
         if not (pack_dir / rel_c).is_file():
             errors.append(f"色卡图缺失: {rel_c}")
         else:
@@ -6063,7 +7622,8 @@ def validate_dynamic_pack(out_dir: Path) -> dict[str, Any]:
 
     return {
         "status": "PASS" if not errors else "FAIL",
-        "schema_version": SCHEMA_VERSION_V4,
+        "schema_version": str(manifest_obj.get("schema_version") or SCHEMA_VERSION_V4) if is_v6_pack else SCHEMA_VERSION_V4,
+        "taxonomy_mode": str(manifest_obj.get("taxonomy_mode") or "5_pose_pools_x_3_dim_envs") if is_v6_pack else "v5_legacy",
         "dynamic_corpus_driven": True,
         "pose_count": len(poses),
         "wearable_pose_count": wearable_cnt,
@@ -6093,9 +7653,10 @@ def _repair_existing_pack_broken_poses(
     在保留其余完整线稿的前提下，扫描 03_system_assets_pack/pose_singles 中未通过水密闭合检测的缺线稿，
     调用 PRO 6000 / 双引擎以当前线稿为几何底图闭合补全缺口并原地替换 .jpg。
     """
-    pack_dir = out_dir / PACK_DIR_NAME
-    poses_dir = pack_dir / "pose_singles"
-    idx_p = poses_dir / "pose_index.json"
+    _, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    poses_dir = p_info["pose_dir"]
+    idx_p = p_info["pose_index"]
     if not idx_p.is_file():
         return {"checked": 0, "broken": 0, "repaired": 0, "still_broken": 0}
     poses = json.loads(idx_p.read_text(encoding="utf-8"))
@@ -6117,7 +7678,13 @@ def _repair_existing_pack_broken_poses(
         if not fp or not fp.is_file():
             continue
         checked += 1
-        ok, _ = _check_pose_wireframe_purity(fp.read_bytes(), is_object=False, is_headless=False, check_watertight=True)
+        ok, _ = _check_pose_wireframe_purity(
+            fp.read_bytes(),
+            is_object=False,
+            is_headless=False,
+            shot_scale=shot_scale,
+            check_watertight=True,
+        )
         if not ok:
             broken_targets.append((rec, fp, is_hl))
 
@@ -6147,8 +7714,8 @@ def _repair_existing_pack_broken_poses(
                 cand, _ = edit_pool.edit(
                     repair_prompt,
                     [fp],
-                    width=1024,
-                    height=1376,
+                    width=768,
+                    height=1024,
                     seed=base_seed + attempt,
                     min_generation_area=1024,
                     bridge_mode="pose_mannequin",
@@ -6159,6 +7726,7 @@ def _repair_existing_pack_broken_poses(
                         "gender": gender,
                         "shot_scale": shot_scale,
                         "is_headless": ("1" if is_hl else "0"),
+                        "skip_vlm": "1",
                     },
                 )
                 norm_b, _ = _normalize_wireframe_visual_style(
@@ -6168,7 +7736,13 @@ def _repair_existing_pack_broken_poses(
                     is_headless=is_hl,
                     fix_dual_split=True,
                 )
-                ok, _ = _check_pose_wireframe_purity(norm_b, is_object=False, is_headless=is_hl, check_watertight=True)
+                ok, _ = _check_pose_wireframe_purity(
+                    norm_b,
+                    is_object=False,
+                    is_headless=is_hl,
+                    shot_scale=shot_scale,
+                    check_watertight=True,
+                )
                 if ok:
                     target_jpg = fp.with_suffix(".jpg")
                     _write_bytes_atomic(target_jpg, norm_b)
@@ -6189,6 +7763,362 @@ def _repair_existing_pack_broken_poses(
         "repaired": repaired,
         "still_broken": len(broken_targets) - repaired,
     }
+
+
+def analyze_deferred_pack(
+    posts: list[dict[str, Any]],
+    out_dir: Path,
+    *,
+    vlm_bridge_url: str = "http://127.0.0.1:6006",
+    max_personas: int = 0,
+    max_color_clusters: int = 0,
+    concurrency: int = 12,
+    dry_run: bool = False,
+    all_categories: list[str] | None = None,
+    incremental_cats: list[str] | None = None,
+    verify_scenes_vlm: bool = True,
+    refresh_colors_and_rules: bool = True,
+    skip_colors: bool = False,
+    task_logger: AsyncTaskLogger | None = None,
+) -> dict[str, Any]:
+    """
+    Phase 2 集中微批 VLM 分析与 JSON 精校（配合 --step gen / --defer-vlm 使用）：
+    1) 批量提炼纯文本素人骨相档案 persona_cards.json 并校准帖子性别/年龄段；
+    2) 并发对照原图与已生成的线稿做左右并排 VLM 精校，剔除残次图并重写标准同名 .json 与 pose_index.json；
+    3) 可选对已生成的空镜执行批量 VLM 语义复检，剔除残影坏图并自动重组 >=4 视角同质组；
+    4) 按需补齐色卡并重刷机位/光影规则与 asset_pack_manifest.json。
+    """
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    cache_dir = out_dir / ".distill_cache"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    cat_map = _build_category_order_map(posts, all_categories=all_categories)
+    vlm_online = (not dry_run) and _check_http_health(vlm_bridge_url, timeout=2.0)
+
+    if task_logger is not None:
+        task_logger.update_job(stage="analyze_personas", status="RUNNING")
+        task_logger.log("INFO", "analyze", f"开始 Phase 2 集中 VLM 分析 (vlm_online={vlm_online}, concurrency={concurrency})...")
+
+    # 1) 纯文本素人骨相档案 + 校准帖子性别/年龄段
+    personas = distill_dynamic_personas_text_only(
+        posts,
+        out_dir,
+        vlm_bridge_url=vlm_bridge_url,
+        max_personas=max_personas,
+        dry_run=dry_run,
+        all_categories=all_categories,
+        incremental_cats=incremental_cats,
+        concurrency=concurrency,
+    )
+
+    # 2) 读取延迟清单 + 线稿并发 VLM 精校
+    manifest = _load_deferred_vlm_manifest(cache_dir)
+    pose_manifest = manifest.get("poses") or {}
+    scene_manifest = manifest.get("scenes") or {}
+
+    pose_dir = p_info["pose_dir"]
+    pose_idx_p = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
+    poses = json.loads(pose_idx_p.read_text(encoding="utf-8")) if pose_idx_p.is_file() else []
+    pose_id_map = _build_sidecar_id_to_png_map(pose_dir)
+
+    src_lookup_by_csha: dict[str, str] = {}
+    joints_by_csha: dict[str, Any] = {}
+    for post in posts:
+        for im in post.get("images") or []:
+            ip = Path(str(im.get("path") or ""))
+            if ip.is_file():
+                csha = _get_file_content_sha16(ip)
+                src_lookup_by_csha[csha] = str(ip)
+                if im.get("joints"):
+                    joints_by_csha[csha] = im.get("joints")
+
+    preserved_poses: list[dict[str, Any]] = []
+    target_pose_jobs: list[tuple[dict[str, Any], Path | None, Path | None, dict[str, Any] | None]] = []
+    consumed_pose_keys: list[str] = []
+    for rec in poses:
+        png_p = _resolve_pack_item_png(pack_dir, rec, pose_id_map)
+        src_img: Path | None = None
+        im_stub: dict[str, Any] | None = None
+        mf_item: dict[str, Any] = {}
+        rel_p = ""
+        wsha = ""
+        if png_p and png_p.is_file():
+            rel_p = str(png_p.relative_to(pack_dir)) if png_p.is_relative_to(pack_dir) else ""
+            wsha = hashlib.sha1(png_p.read_bytes()).hexdigest()[:16]
+            mf_item = pose_manifest.get(rel_p) or pose_manifest.get(f"sha:{wsha}") or {}
+            src_str = str(mf_item.get("src_img") or "").strip()
+            if src_str and Path(src_str).is_file():
+                src_img = Path(src_str)
+            if mf_item.get("joints"):
+                im_stub = {"joints": mf_item.get("joints")}
+        eff_c3 = str(rec.get("cat_l3") or rec.get("cate3") or mf_item.get("cat_l3") or "").strip()
+        in_pose_manifest = bool((rel_p and rel_p in pose_manifest) or (wsha and f"sha:{wsha}" in pose_manifest))
+        is_append_only_env = is_zh and os.environ.get("DISTILL_APPEND_ONLY", "").strip() == "1"
+        if incremental_cats and not _match_category_filter(eff_c3, _cat_fs_name(eff_c3), incremental_cats):
+            rec_keep = dict(rec)
+            rec_keep["_keep_existing_order"] = True
+            preserved_poses.append(rec_keep)
+            continue
+        if incremental_cats and (not in_pose_manifest) and ((not (png_p and png_p.is_file())) or is_append_only_env):
+            rec_keep = dict(rec)
+            rec_keep["_keep_existing_order"] = True
+            preserved_poses.append(rec_keep)
+            continue
+        if rel_p:
+            consumed_pose_keys.append(rel_p)
+        if wsha:
+            consumed_pose_keys.append(f"sha:{wsha}")
+        rec_work = dict(rec)
+        if eff_c3 and not str(rec_work.get("cat_l3") or "").strip():
+            rec_work["cat_l3"] = eff_c3
+        target_pose_jobs.append((rec_work, png_p, src_img, im_stub))
+
+    dropped_poses = 0
+    bad_pose_files: list[Path] = []
+    updated_target_poses: list[dict[str, Any]] = []
+
+    def _analyze_one_pose(entry: tuple[dict[str, Any], Path | None, Path | None, dict[str, Any] | None]) -> dict[str, Any]:
+        rec, png_p, src_img, im_stub = entry
+        if not png_p or not png_p.is_file():
+            return rec
+        wf_bytes = png_p.read_bytes()
+        meta = _finalize_pose_meta_record(
+            pose_id=str(rec.get("id") or "pose-001"),
+            cat_l3=str(rec.get("cat_l3") or rec.get("cate3") or "未分类"),
+            product_mode=str(rec.get("product_mode") or "wearable"),
+            body_zone=str(rec.get("body_zone") or "upper_body"),
+            slot=str(rec.get("slot") or "FULL_BODY"),
+            shot_scale=str(rec.get("shot_scale") or "FULL_BODY"),
+            gender=str(rec.get("gender") or "female"),
+            age_group=str(rec.get("age_group") or "young_adult"),
+            has_back_pose=bool(rec.get("has_back_pose")),
+            scene_tags=list(rec.get("scene_tags") or []),
+            style_kind=("flatlay_still" if str(rec.get("placement") or "") == "flatlay" else ""),
+            seed_key=f"{rec.get('cat_l3')}:{png_p.stem}",
+            wf_bytes=wf_bytes,
+            src_img=src_img,
+            im_obj=im_stub,
+            vlm_url=vlm_bridge_url,
+            cache_dir=cache_dir,
+            run_vlm=vlm_online,
+            dry_run=dry_run,
+        )
+        if meta.get("_drop_pose"):
+            return {"_drop_pose": True, "_bad_path": str(png_p), "reason": meta.get("reason") or "vlm_invalid"}
+        meta["_src_png_path"] = str(png_p)
+        return meta
+
+    if target_pose_jobs:
+        if task_logger is not None:
+            task_logger.update_job(stage="analyze_poses", status="RUNNING")
+        if vlm_online and (not dry_run):
+            _prewarm_pose_calibrations_batch_vlm(
+                target_pose_jobs,
+                vlm_url=vlm_bridge_url,
+                cache_dir=cache_dir,
+                batch_size=12,
+            )
+        eff_workers = 1 if dry_run else max(1, min(int(concurrency or 12), len(target_pose_jobs)))
+        if eff_workers == 1:
+            analyzed_rows = [_analyze_one_pose(j) for j in target_pose_jobs]
+        else:
+            with ThreadPoolExecutor(max_workers=eff_workers) as pool:
+                analyzed_rows = list(pool.map(_analyze_one_pose, target_pose_jobs))
+
+        for row in analyzed_rows:
+            if row.get("_drop_pose"):
+                dropped_poses += 1
+                bp = Path(str(row.get("_bad_path") or ""))
+                if bp.is_file():
+                    bad_pose_files.append(bp)
+            else:
+                updated_target_poses.append(row)
+
+        if bad_pose_files:
+            _purge_matching_cache_pngs(cache_dir, bad_pose_files, ("v41_pose_", "v40_pose_"))
+            for bp in bad_pose_files:
+                bp.unlink(missing_ok=True)
+                bp.with_suffix(".json").unlink(missing_ok=True)
+                bp.with_suffix(".txt").unlink(missing_ok=True)
+
+        poses = _reindex_pose_singles_pack(
+            pack_dir=pack_dir,
+            combined=preserved_poses + updated_target_poses,
+            cat_map=cat_map,
+            cache_dir=cache_dir,
+            record_deferred_manifest=False,
+        )
+        _remove_deferred_vlm_manifest_keys(cache_dir, "poses", consumed_pose_keys)
+
+    # 3) 可选空镜批量 VLM 语义复检（剔除残影坏图并保底 >=4 视角重组）
+    env_dir = p_info["env_dir"]
+    env_idx_p = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
+    envs = json.loads(env_idx_p.read_text(encoding="utf-8")) if env_idx_p.is_file() else []
+    dropped_envs = 0
+    consumed_scene_keys: list[str] = []
+    if scene_manifest:
+        for er in envs:
+            ep = _resolve_pack_item_png(pack_dir, er, None)
+            if ep and ep.is_file() and ep.is_relative_to(pack_dir):
+                rel_s = str(ep.relative_to(pack_dir))
+                s_mf = scene_manifest.get(rel_s) or {}
+                eff_sc3 = str(er.get("cat_l3") or er.get("cate3") or s_mf.get("cat_l3") or "").strip()
+                if (not incremental_cats) or _match_category_filter(eff_sc3, _cat_fs_name(eff_sc3), incremental_cats):
+                    consumed_scene_keys.append(rel_s)
+    if verify_scenes_vlm and vlm_online and envs:
+        if task_logger is not None:
+            task_logger.update_job(stage="analyze_scenes", status="RUNNING")
+        env_id_map = _build_sidecar_id_to_png_map(env_dir)
+        kept_envs: list[dict[str, Any]] = []
+        bad_env_files: list[Path] = []
+        target_env_entries: list[tuple[dict[str, Any], Path | None]] = []
+        for er in envs:
+            ep = _resolve_pack_item_png(pack_dir, er, env_id_map)
+            rel_s = str(ep.relative_to(pack_dir)).replace("\\", "/") if (ep and ep.is_file() and ep.is_relative_to(pack_dir)) else ""
+            s_mf = scene_manifest.get(rel_s) or {} if rel_s else {}
+            c3 = str(er.get("cat_l3") or er.get("cate3") or s_mf.get("cat_l3") or "").strip()
+            in_cur_manifest = bool(rel_s and rel_s in scene_manifest)
+            if incremental_cats and (not in_cur_manifest) and (not _match_category_filter(c3, _cat_fs_name(c3), incremental_cats)):
+                kept_envs.append(er)
+                continue
+            if incremental_cats and in_cur_manifest and c3 and not _match_category_filter(c3, _cat_fs_name(c3), incremental_cats):
+                kept_envs.append(er)
+                continue
+            er_target = dict(er)
+            if in_cur_manifest and c3 and not str(er_target.get("cat_l3") or "").strip():
+                er_target["_manifest_cat_l3"] = c3
+            target_env_entries.append((er_target, ep))
+
+        env_vlm_prompt = (
+            "Inspect this empty scene background photograph. Reject (pass=false) if ANY of the following occurs: "
+            "(1) ANY clearly visible person, face, hand, leg, floating garment/shoe/backpack/phone/laptop product, branded shoeboxes/packaging boxes, brand logos (swoosh/stripes), large text watermark, white border strip, or split-screen collage remains; "
+            "(2) the image is purely an out-of-focus blurry bokeh smear with no recognizable environment/ground/horizon; "
+            "(3) a pitch-black studio void replaces sky in a daytime scene, or heavy whiteout inpainting smudge/blob remains; "
+            "(4) a plain indoor grey plaster wall & concrete floor is hallucinated where an outdoor scene should be. "
+            'Return strict JSON ONLY: {"pass": true|false, "reason": "short reason"}.'
+        )
+        pending_env_checks: list[tuple[Path, bytes]] = []
+        seen_ev_cache: set[str] = set()
+        for _, ep in target_env_entries:
+            if not ep or not ep.is_file():
+                continue
+            raw_b = ep.read_bytes()
+            esha = hashlib.sha1(raw_b).hexdigest()[:16]
+            c_ev = cache_dir / f"v56_env_vlm_c_{esha}.json"
+            if c_ev.is_file() or str(c_ev) in seen_ev_cache:
+                continue
+            seen_ev_cache.add(str(c_ev))
+            pending_env_checks.append((c_ev, raw_b))
+
+        if pending_env_checks:
+            e_batches = [pending_env_checks[i : i + 12] for i in range(0, len(pending_env_checks), 12)]
+            vlm_urls_e = _discover_fast_vision_urls(vlm_bridge_url) or [vlm_bridge_url]
+
+            def _run_env_batch(indexed_batch: tuple[int, list[tuple[Path, bytes]]]) -> None:
+                b_idx, batch = indexed_batch
+                target_vlm = vlm_urls_e[b_idx % len(vlm_urls_e)]
+                res_list = v4_common.vlm_inspect_batch_image_bytes(
+                    target_vlm,
+                    [(rb, env_vlm_prompt) for _, rb in batch],
+                    max_side=640,
+                    timeout=90,
+                    max_tokens=96,
+                )
+                for (c_ev, _), res in zip(batch, res_list):
+                    if isinstance(res, dict) and "pass" in res:
+                        v4_common.save_json_atomic(
+                            c_ev,
+                            {"pass": bool(res.get("pass")), "reason": str(res.get("reason") or "")},
+                        )
+
+            with ThreadPoolExecutor(max_workers=min(max(4, len(vlm_urls_e) * 2), len(e_batches))) as pool:
+                list(pool.map(_run_env_batch, list(enumerate(e_batches))))
+
+        def _check_one_env(pair: tuple[dict[str, Any], Path | None]) -> tuple[dict[str, Any], Path | None, bool]:
+            er, ep = pair
+            if not ep or not ep.is_file():
+                return er, ep, False
+            raw_b = ep.read_bytes()
+            esha = hashlib.sha1(raw_b).hexdigest()[:16]
+            c_ev = cache_dir / f"v56_env_vlm_c_{esha}.json"
+            if c_ev.is_file():
+                try:
+                    cached = json.loads(c_ev.read_text(encoding="utf-8"))
+                    if isinstance(cached, dict) and "pass" in cached:
+                        return er, ep, bool(cached["pass"])
+                except Exception:
+                    pass
+            ok, reason = _verify_env_sheet_vlm(raw_b, vlm_bridge_url)
+            v4_common.save_json_atomic(c_ev, {"pass": ok, "reason": reason})
+            return er, ep, ok
+
+        with ThreadPoolExecutor(max_workers=max(1, min(int(concurrency or 12), max(1, len(target_env_entries))))) as pool:
+            for er, ep, ok in pool.map(_check_one_env, target_env_entries):
+                if ok:
+                    if ep is not None:
+                        er_copy = dict(er)
+                        mc3 = str(er_copy.pop("_manifest_cat_l3", "") or "").strip()
+                        if mc3 and not str(er_copy.get("cat_l3") or "").strip():
+                            er_copy["cat_l3"] = mc3
+                        er_copy["_local_png_path"] = str(ep)
+                        kept_envs.append(er_copy)
+                else:
+                    dropped_envs += 1
+                    if ep is not None and ep.is_file():
+                        bad_env_files.append(ep)
+
+        if bad_env_files:
+            _purge_matching_cache_pngs(cache_dir, bad_env_files, ("v40_env_",))
+            for bp in bad_env_files:
+                bp.unlink(missing_ok=True)
+                bp.with_suffix(".json").unlink(missing_ok=True)
+                bp.with_suffix(".txt").unlink(missing_ok=True)
+            envs, _ = _rebuild_homogeneous_env_groups(
+                pack_dir=pack_dir,
+                raw_items=kept_envs,
+                cat_map=cat_map,
+                min_group_views=4,
+                only_cats=incremental_cats,
+            )
+        else:
+            for ke in kept_envs:
+                ke.pop("_manifest_cat_l3", None)
+    _remove_deferred_vlm_manifest_keys(cache_dir, "scenes", consumed_scene_keys)
+
+    summary_out: dict[str, Any] = {
+        "vlm_online": vlm_online,
+        "personas_count": len(personas),
+        "poses_count": len(poses),
+        "poses_analyzed": len(target_pose_jobs),
+        "dropped_poses": dropped_poses,
+        "envs_count": len(envs),
+        "dropped_envs": dropped_envs,
+        "scene_manifest_tracked": len(scene_manifest),
+    }
+
+    if refresh_colors_and_rules:
+        ch_matrix_p = p_info["color_matrix"]
+        if (not skip_colors) and (not ch_matrix_p.is_file()):
+            ch = distill_dynamic_color_harmony(
+                posts,
+                out_dir,
+                max_color_clusters=max_color_clusters,
+                all_categories=all_categories,
+                incremental_cats=incremental_cats,
+            )
+            summary_out["color_harmony_count"] = len(ch)
+        cam_rules, light_rules = distill_dynamic_camera_and_lighting_rules(
+            posts,
+            envs,
+            out_dir,
+            all_categories=all_categories,
+            incremental_cats=incremental_cats,
+        )
+        summary_out["camera_rules_count"] = len(cam_rules)
+        summary_out["lighting_rules_count"] = len(light_rules)
+
+    summary_out["manifest"] = refresh_v4_manifest(out_dir)
+    return summary_out
 
 
 def run_dynamic_distill(
@@ -6212,10 +8142,13 @@ def run_dynamic_distill(
     scan_preset: str = "auto",
     keep_image_cache: bool = False,
     repair_broken: bool = False,
+    defer_vlm: bool = False,
+    verify_scenes_vlm: bool = True,
+    skip_colors: bool = False,
 ) -> dict[str, Any]:
     """全量实拍素材动态清洗总入口：有多少合格实拍素材，就动态洗出多少视觉资产。"""
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=True)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
     pack_dir.mkdir(parents=True, exist_ok=True)
     cache_dir = out_dir / ".distill_cache"
     cache_dir.mkdir(parents=True, exist_ok=True)
@@ -6366,33 +8299,35 @@ def run_dynamic_distill(
             return summary
 
         envs: list[dict[str, Any]] = []
-        env_idx_p = pack_dir / "env_sheets" / "env_index.json"
+        env_idx_p = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
         if env_idx_p.is_file():
             try:
                 envs = json.loads(env_idx_p.read_text(encoding="utf-8"))
             except Exception:
                 envs = []
 
-        if step in ("all", "personas"):
+        eff_defer_vlm = bool(defer_vlm) or (step == "gen")
+        if step in ("all", "personas") and (not eff_defer_vlm):
             task_logger.update_job(stage="personas", status="RUNNING")
             task_logger.log("INFO", "personas", "正在提炼纯文本人物特征描述并校准帖子性别/年龄段...")
             personas = distill_dynamic_personas_text_only(
                 posts, out_dir, vlm_bridge_url=vlm_bridge_url,
                 max_personas=max_personas, dry_run=dry_run,
                 all_categories=global_cats, incremental_cats=norm_cats,
+                concurrency=concurrency,
             )
             summary["personas_count"] = len(personas)
             v4_common.save_json_atomic(scan_cache, posts)
             task_logger.log("SUCCESS", "personas", f"人设提炼完成: {len(personas)} 条")
 
-        if step in ("all", "poses"):
+        if step in ("all", "gen", "poses"):
             poses = distill_dynamic_poses(
                 posts, out_dir, h3_url=h3_url, vlm_bridge_url=vlm_bridge_url,
                 max_poses=max_poses, dedup_threshold=pose_dedup_threshold,
                 concurrency=concurrency, dry_run=dry_run, task_logger=task_logger,
                 all_categories=global_cats, incremental_cats=norm_cats,
                 co_edit_url=co_edit_url, h3_concurrency=h3_concurrency, co_concurrency=co_concurrency,
-                repair_broken=repair_broken,
+                repair_broken=repair_broken, defer_vlm=eff_defer_vlm,
             )
             if repair_broken and (not dry_run):
                 summary["repaired_existing_poses"] = _repair_existing_pack_broken_poses(
@@ -6406,16 +8341,42 @@ def run_dynamic_distill(
                 )
             summary["poses_count"] = len(poses)
 
-        if step in ("all", "scenes"):
+        if step in ("all", "gen", "scenes"):
             envs = distill_dynamic_scenes(
                 posts, out_dir, h3_url=h3_url, vlm_bridge_url=vlm_bridge_url,
                 max_scene_posts=max_scene_posts, concurrency=concurrency, dry_run=dry_run, task_logger=task_logger,
                 all_categories=global_cats, incremental_cats=norm_cats,
                 co_edit_url=co_edit_url, h3_concurrency=h3_concurrency, co_concurrency=co_concurrency,
-                repair_broken=repair_broken,
+                repair_broken=repair_broken, defer_vlm=eff_defer_vlm,
             )
             summary["envs_count"] = len(envs)
             summary["scene_groups_count"] = len({e.get("group_id") or e.get("scene_group_id") for e in envs})
+
+        if step == "analyze" or (step == "all" and eff_defer_vlm):
+            analyze_res = analyze_deferred_pack(
+                posts,
+                out_dir,
+                vlm_bridge_url=vlm_bridge_url,
+                max_personas=max_personas,
+                max_color_clusters=max_color_clusters,
+                concurrency=max(12, concurrency),
+                dry_run=dry_run,
+                all_categories=global_cats,
+                incremental_cats=norm_cats,
+                verify_scenes_vlm=verify_scenes_vlm,
+                refresh_colors_and_rules=(step == "analyze"),
+                skip_colors=skip_colors,
+                task_logger=task_logger,
+            )
+            v4_common.save_json_atomic(scan_cache, posts)
+            summary["analyze"] = analyze_res
+            summary["personas_count"] = analyze_res.get("personas_count", 0)
+            summary["poses_count"] = analyze_res.get("poses_count", summary.get("poses_count", 0))
+            summary["envs_count"] = analyze_res.get("envs_count", summary.get("envs_count", 0))
+            if step == "analyze":
+                task_logger.log("SUCCESS", "done", "集中 VLM 分析与 JSON 精校完成")
+                task_logger.close(final_status="SUCCEEDED")
+                return summary
 
         if step in ("all", "colors"):
             task_logger.update_job(stage="colors", status="RUNNING")
@@ -6526,16 +8487,16 @@ def audit_dynamic_pack(
     内置资产净度全景审计工具：并发对 03_system_assets_pack 下的 pose_singles 与 env_sheets
     执行「像素纯度门禁 + VLM 语义复检」双层体检；支持 --purge-bad 精确剔除坏产物与对应缓存。
     """
-    out_dir = out_dir.expanduser().resolve()
-    pack_dir = out_dir / PACK_DIR_NAME
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
     cache_dir = out_dir / ".distill_cache"
     if not pack_dir.is_dir():
         raise FileNotFoundError(f"未找到系统视觉资产包目录: {pack_dir}")
     norm_cats = sorted({str(c).strip() for c in (categories or []) if str(c).strip()}) or None
     vlm_online = bool(vlm_url) and _check_http_health(vlm_url, timeout=2.0)
 
-    pose_idx_p = pack_dir / "pose_singles" / "pose_index.json"
-    env_idx_p = pack_dir / "env_sheets" / "env_index.json"
+    pose_idx_p = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
+    env_idx_p = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
     poses = json.loads(pose_idx_p.read_text(encoding="utf-8")) if pose_idx_p.is_file() else []
     envs = json.loads(env_idx_p.read_text(encoding="utf-8")) if env_idx_p.is_file() else []
 
@@ -6548,8 +8509,8 @@ def audit_dynamic_pack(
         if _match_category_filter(str(e.get("cat_l3") or ""), _cat_fs_name(str(e.get("cat_l3") or "")), norm_cats)
     ]
 
-    pose_id_map = _build_sidecar_id_to_png_map(pack_dir / "pose_singles")
-    env_id_map = _build_sidecar_id_to_png_map(pack_dir / "env_sheets")
+    pose_id_map = _build_sidecar_id_to_png_map(p_info["pose_dir"])
+    env_id_map = _build_sidecar_id_to_png_map(p_info["env_dir"])
 
     def _audit_pose(rec: dict[str, Any]) -> dict[str, Any]:
         rec_id = str(rec.get("id") or rec.get("asset_uid") or "")
@@ -6567,6 +8528,7 @@ def audit_dynamic_pack(
             raw,
             is_object=is_obj,
             is_headless=is_hl,
+            shot_scale=str(rec.get("shot_scale") or "FULL_BODY"),
             check_watertight=True,
         )
         if not px_ok:
@@ -7042,18 +9004,10 @@ def normalize_pack_wireframes(out_dir: Path, *, concurrency: int = 8) -> dict[st
     - 统一同一景别的画幅占比并水平居中，去除四周冗余扫描杂边与 PNG 元数据；
     - 自动检测并裁切修复历史遗留的双人并排错图（如冲锋衣裤_0016），并同步修正对应 JSON 的 slot/shot_scale。
     """
-    resolved = out_dir.expanduser().resolve()
-    if (resolved / PACK_DIR_NAME).is_dir():
-        out_dir = resolved
-        pack_dir = resolved / PACK_DIR_NAME
-    elif resolved.name == PACK_DIR_NAME or (resolved / "pose_singles").is_dir():
-        pack_dir = resolved
-        out_dir = resolved.parent
-    else:
-        raise FileNotFoundError(f"未找到 {PACK_DIR_NAME}: {resolved}")
-
-    poses_dir = pack_dir / "pose_singles"
-    pose_idx_p = poses_dir / "pose_index.json"
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    poses_dir = p_info["pose_dir"]
+    pose_idx_p = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
     if not pose_idx_p.is_file():
         raise FileNotFoundError(f"未找到 {pose_idx_p}")
 
@@ -7119,7 +9073,13 @@ def normalize_pack_wireframes(out_dir: Path, *, concurrency: int = 8) -> dict[st
                 meta_fixed = True
 
         sidecar_p = png_p.with_suffix(".json")
-        if meta_fixed or not sidecar_p.is_file():
+        if is_zh:
+            rel_jpg = png_p.relative_to(pack_dir).as_posix()
+            if updated.get("file_path") != rel_jpg:
+                updated["file_path"] = rel_jpg
+                meta_fixed = True
+            sidecar_p.unlink(missing_ok=True)
+        elif meta_fixed or not sidecar_p.is_file():
             v4_common.save_json_atomic(sidecar_p, updated)
         info["meta_fixed"] = meta_fixed
         return idx, updated, info
@@ -7166,32 +9126,32 @@ def compact_dynamic_pack(
     3) color_harmony 色卡无损重压并清除 PNG 元数据；
     4) 可选清理 .distill_cache 重复图片缓存（保留 .json/.jsonl）与旧版 jd_visual_assets_bundle.zip。
     """
-    resolved = out_dir.expanduser().resolve()
-    if (resolved / PACK_DIR_NAME).is_dir():
-        out_dir = resolved
-        pack_dir = resolved / PACK_DIR_NAME
-    elif resolved.name == PACK_DIR_NAME or (resolved / "pose_singles").is_dir():
-        pack_dir = resolved
-        out_dir = resolved.parent
-    else:
-        raise FileNotFoundError(f"未找到 {PACK_DIR_NAME}: {resolved}")
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
 
     def _dir_bytes(d: Path) -> int:
         if not d.is_dir():
             return 0
         return sum(p.stat().st_size for p in d.rglob("*") if p.is_file())
 
+    def _pack_bytes() -> int:
+        if not is_zh:
+            return _dir_bytes(pack_dir)
+        return sum(
+            _dir_bytes(p_info[k]) for k in ("pose_dir", "env_dir", "color_dir", "cards_dir")
+        ) + (p_info["manifest_file"].stat().st_size if p_info["manifest_file"].is_file() else 0)
+
     cache_dir = out_dir / ".distill_cache"
     zip_path = out_dir / "jd_visual_assets_bundle.zip"
-    before_pack_bytes = _dir_bytes(pack_dir)
+    before_pack_bytes = _pack_bytes()
     before_cache_bytes = _dir_bytes(cache_dir)
     before_zip_bytes = zip_path.stat().st_size if zip_path.is_file() else 0
     before_total_bytes = before_pack_bytes + before_cache_bytes + before_zip_bytes
 
     workers = max(1, min(16, int(concurrency or 8)))
 
-    # 1) pose_singles -> 4:4:4 q=95 JPEG (zero EXIF, smooth anti-aliased)
-    poses_dir = pack_dir / "pose_singles"
+    # 1) pose_singles / 动作 -> 4:4:4 q=95 JPEG (zero EXIF, smooth anti-aliased)
+    poses_dir = p_info["pose_dir"]
     pose_files = [
         p for p in sorted(poses_dir.rglob("*"))
         if p.is_file() and not p.name.startswith("._") and p.suffix.lower() in _PACK_IMAGE_EXTS
@@ -7209,7 +9169,7 @@ def compact_dynamic_pack(
                 return {"changed": False, "orig": orig_sz, "new": orig_sz, "max_diff": 0}
             im_rgb = im.convert("RGB")
             if w > 1152 or h > 1536:
-                im_rgb = im_rgb.resize((768, 1024), Image.Resampling.LANCZOS)
+                im_rgb = im_rgb.resize((768, 1024), PIL_LANCZOS)
             out_b = v4_common._encode_wireframe_jpeg(im_rgb, quality=95)
         _write_bytes_atomic(target_jpg, out_b)
         if fp != target_jpg and fp.is_file():
@@ -7219,8 +9179,8 @@ def compact_dynamic_pack(
     with ThreadPoolExecutor(max_workers=workers) as pool:
         pose_stats = list(pool.map(_compact_pose, pose_files)) if pose_files else []
 
-    # 2) env_sheets -> 4:4:4 JPEG q=96 (no EXIF) + refresh sidecar/index dhash & palettes
-    envs_dir = pack_dir / "env_sheets"
+    # 2) env_sheets / 场景 -> 4:4:4 JPEG q=96 (no EXIF) + refresh sidecar/index dhash & palettes
+    envs_dir = p_info["env_dir"]
     env_files = [
         p for p in sorted(envs_dir.rglob("*"))
         if p.is_file() and not p.name.startswith("._") and p.suffix.lower() in _PACK_IMAGE_EXTS
@@ -7231,7 +9191,7 @@ def compact_dynamic_pack(
         ext = fp.suffix.lower()
         target_jpg = fp.with_suffix(".jpg")
         raw = fp.read_bytes()
-        norm_bytes = v4_common._normalize_3_4_env_jpeg(raw, (1536, 2048), quality=96)
+        norm_bytes = v4_common._normalize_3_4_env_jpeg(raw, (1536, 2048), quality=90, subsampling=2, max_passthrough_bytes=480_000)
         changed = False
         if ext != ".jpg" or norm_bytes != raw:
             _write_bytes_atomic(target_jpg, norm_bytes)
@@ -7239,16 +9199,21 @@ def compact_dynamic_pack(
                 fp.unlink(missing_ok=True)
             changed = True
         sidecar_p = target_jpg.with_suffix(".json")
-        dhash_hex, green_ratio = _compute_env_dhash_and_foliage(target_jpg)
-        palettes = v4_common._extract_top_hex_palette(target_jpg, 1)
         eid = ""
+        v_idx_hint = 1
+        if changed and sidecar_p.is_file():
+            try:
+                sc0 = json.loads(sidecar_p.read_text(encoding="utf-8"))
+                if isinstance(sc0, dict):
+                    v_idx_hint = int(sc0.get("view_index") or 1)
+            except Exception:
+                pass
+        palettes, dhash_hex, green_ratio = v4_common.extract_env_features_single_pass(target_jpg, v_idx_hint)
         if changed and sidecar_p.is_file():
             try:
                 sc = json.loads(sidecar_p.read_text(encoding="utf-8"))
                 if isinstance(sc, dict):
                     eid = str(sc.get("id") or "")
-                    v_idx = int(sc.get("view_index") or 1)
-                    palettes = v4_common._extract_top_hex_palette(target_jpg, v_idx)
                     if dhash_hex:
                         sc["dhash"] = dhash_hex
                         sc["green_foliage_ratio"] = green_ratio
@@ -7260,6 +9225,8 @@ def compact_dynamic_pack(
         return {
             "changed": changed,
             "id": eid,
+            "rel_path": target_jpg.relative_to(pack_dir).as_posix(),
+            "orig_rel_path": fp.relative_to(pack_dir).as_posix(),
             "orig": orig_sz,
             "new": target_jpg.stat().st_size if target_jpg.is_file() else orig_sz,
             "dhash": dhash_hex,
@@ -7270,12 +9237,20 @@ def compact_dynamic_pack(
     with ThreadPoolExecutor(max_workers=workers) as pool:
         env_stats = list(pool.map(_compact_env, env_files)) if env_files else []
 
-    env_idx_p = envs_dir / "env_index.json"
+    env_idx_p = _pick_existing_path(p_info["env_index"], p_info["env_index_legacy"])
     if env_idx_p.is_file() and env_stats:
         updates_by_id = {
             st["id"]: st for st in env_stats if st.get("changed") and st.get("id")
         }
-        if updates_by_id:
+        updates_by_rel: dict[str, dict[str, Any]] = {}
+        for st in env_stats:
+            if not st.get("changed"):
+                continue
+            if st.get("rel_path"):
+                updates_by_rel[str(st["rel_path"])] = st
+            if st.get("orig_rel_path"):
+                updates_by_rel[str(st["orig_rel_path"])] = st
+        if updates_by_id or updates_by_rel:
             try:
                 env_rows = json.loads(env_idx_p.read_text(encoding="utf-8"))
                 if isinstance(env_rows, list):
@@ -7283,9 +9258,14 @@ def compact_dynamic_pack(
                         if not isinstance(row, dict):
                             continue
                         rid = str(row.get("id") or "")
-                        upd = updates_by_id.get(rid)
+                        rfp = str(row.get("file_path") or "").strip()
+                        upd = updates_by_id.get(rid) or updates_by_rel.get(rfp) or (
+                            updates_by_rel.get(Path(rfp).with_suffix(".jpg").as_posix()) if rfp else None
+                        )
                         if not upd:
                             continue
+                        if is_zh and upd.get("rel_path"):
+                            row["file_path"] = upd["rel_path"]
                         if upd.get("dhash"):
                             row["dhash"] = upd["dhash"]
                             row["green_foliage_ratio"] = upd["green_foliage_ratio"]
@@ -7299,8 +9279,8 @@ def compact_dynamic_pack(
             except Exception:
                 pass
 
-    # 3) color_harmony -> optimize PNG & strip metadata
-    ch_dir = pack_dir / "color_harmony"
+    # 3) color_harmony / 色卡 -> optimize PNG & strip metadata
+    ch_dir = p_info["color_dir"]
     ch_files = [
         p for p in sorted(ch_dir.rglob("*.png"))
         if p.is_file() and not p.name.startswith("._")
@@ -7331,7 +9311,7 @@ def compact_dynamic_pack(
     refresh_v4_manifest(out_dir)
     validation = validate_dynamic_pack(out_dir)
 
-    after_pack_bytes = _dir_bytes(pack_dir)
+    after_pack_bytes = _pack_bytes()
     after_cache_bytes = _dir_bytes(cache_dir)
     after_zip_bytes = zip_path.stat().st_size if zip_path.is_file() else 0
     after_total_bytes = after_pack_bytes + after_cache_bytes + after_zip_bytes
@@ -7374,18 +9354,10 @@ def restore_poses_from_backup_to_jpeg(
     - 未在备份中的其余 1536x2048 图使用 2x LANCZOS SSAA 下采样至 768x1024 恢复细腻抗锯齿；
     - 全部编码为无 EXIF 4:4:4 JPEG（quality=95），删除旧 .png 并统计水密闭合与待修缺线明细（只读备份目录，绝不改动备份）。
     """
-    resolved = out_dir.expanduser().resolve()
-    if (resolved / PACK_DIR_NAME).is_dir():
-        out_dir = resolved
-        pack_dir = resolved / PACK_DIR_NAME
-    elif resolved.name == PACK_DIR_NAME or (resolved / "pose_singles").is_dir():
-        pack_dir = resolved
-        out_dir = resolved.parent
-    else:
-        raise FileNotFoundError(f"未找到 {PACK_DIR_NAME}: {resolved}")
-
-    poses_dir = pack_dir / "pose_singles"
-    pose_idx_p = poses_dir / "pose_index.json"
+    out_dir, pack_dir, is_zh = _resolve_pack_layout(out_dir, for_write=False)
+    p_info = _pack_paths(pack_dir, is_zh=is_zh)
+    poses_dir = p_info["pose_dir"]
+    pose_idx_p = _pick_existing_path(p_info["pose_index"], p_info["pose_index_legacy"])
     if not pose_idx_p.is_file():
         raise FileNotFoundError(f"未找到 {pose_idx_p}")
     poses = json.loads(pose_idx_p.read_text(encoding="utf-8"))
@@ -7403,7 +9375,7 @@ def restore_poses_from_backup_to_jpeg(
         if len(ys) < 20:
             return np.zeros((144, 96), dtype=np.float32)
         crop = im_l.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)).resize(
-            (96, 144), Image.Resampling.BILINEAR
+            (96, 144), PIL_BILINEAR
         )
         v = np.clip((245.0 - np.asarray(crop, dtype=np.float32)) / 220.0, 0.0, 1.0)
         v = v - float(v.mean())
@@ -7480,7 +9452,7 @@ def restore_poses_from_backup_to_jpeg(
             with Image.open(fp) as im:
                 im_l = im.convert("L")
                 if im_l.size != (768, 1024):
-                    im_l = im_l.resize((768, 1024), Image.Resampling.LANCZOS)
+                    im_l = im_l.resize((768, 1024), PIL_LANCZOS)
                 buf = io.BytesIO()
                 im_l.save(buf, format="PNG")
                 ssaa_bytes = buf.getvalue()
@@ -7508,6 +9480,7 @@ def restore_poses_from_backup_to_jpeg(
             jpg_bytes,
             is_object=is_obj,
             is_headless=is_hl,
+            shot_scale=shot_scale,
         )
         return {
             "id": str(rec.get("id") or ""),
@@ -7540,5 +9513,859 @@ def restore_poses_from_backup_to_jpeg(
         "watertight_ok_count": sum(1 for r in results if r["watertight_ok"]),
         "broken_need_pro6000_repair_count": len(broken_list),
         "broken_sample_ids": broken_list[:10],
+        "validation": validation,
+    }
+
+
+def _reorganize_and_sync_v7_core(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    purge_env_after_mtime: float | None = None,
+    purge_unindexed: bool = True,
+    purge_catless_still_poses: bool = True,
+    drop_missing_files: bool = True,
+    prefer_existing_subpath: bool = False,
+) -> dict[str, Any]:
+    """
+    核心重组与同步引擎：
+      - 支持跨目录净化迁移（如 运动户外_精品资产库 -> 种草图文资产库）或原地 sync-pack；
+      - 清理坏空镜（如 mtime 边界后未擦净的图）、无类目带标静物线稿与孤儿图；
+      - 按 v7.0 目录体系重组 场景/{室内,室外}/{人物空间,桌面台面,手持近景} 与 动作/{人物全身,人物坐姿,人物半身,下肢鞋履,手部特写/<类目>,静物构图/<类目>}；
+      - 同步清理空镜残组与重算 view_index/total_views/env_variant，重刷 规则/资产清单.json 并校验。
+    """
+    src_out, src_pack, src_is_zh = _resolve_pack_layout(src_dir, for_write=False)
+    s_info = _pack_paths(src_pack, is_zh=src_is_zh)
+    dst_resolved = dst_dir.expanduser().resolve()
+    is_inplace = dst_resolved == src_out.resolve()
+
+    if not is_inplace:
+        if dst_resolved.exists() and any(dst_resolved.iterdir()):
+            raise FileExistsError(f"目标目录已存在且非空: {dst_resolved}")
+        dst_resolved.mkdir(parents=True, exist_ok=True)
+        for c_sub in (ZH_COLOR_DIRNAME, ZH_CARDS_DIRNAME):
+            sp = src_pack / c_sub
+            if sp.is_dir():
+                shutil.copytree(sp, dst_resolved / c_sub, dirs_exist_ok=True)
+        # 仅保留非图片缓存元数据的 .distill_cache 扫描缓存（可选跳过脏图缓存）
+        if (src_out / ".distill_cache").is_dir():
+            dst_cache = dst_resolved / ".distill_cache"
+            dst_cache.mkdir(parents=True, exist_ok=True)
+            for cf in (src_out / ".distill_cache").iterdir():
+                if cf.is_file() and cf.suffix.lower() in (".json", ".jsonl") and not cf.name.startswith("._"):
+                    shutil.copy2(cf, dst_cache / cf.name)
+
+    dst_out, dst_pack, _ = _resolve_pack_layout(dst_resolved, for_write=True)
+    d_info = _pack_paths(dst_pack, is_zh=True)
+    _ensure_v7_standard_dirs(dst_pack)
+
+    # 读取索引
+    pose_idx_p = _pick_existing_path(s_info["pose_index"], s_info["pose_index_legacy"])
+    env_idx_p = _pick_existing_path(s_info["env_index"], s_info["env_index_legacy"])
+    raw_poses: list[dict[str, Any]] = json.loads(pose_idx_p.read_text(encoding="utf-8")) if pose_idx_p.is_file() else []
+    raw_envs: list[dict[str, Any]] = json.loads(env_idx_p.read_text(encoding="utf-8")) if env_idx_p.is_file() else []
+
+    src_pose_id_map = _build_sidecar_id_to_png_map(s_info["pose_dir"])
+    src_env_id_map = _build_sidecar_id_to_png_map(s_info["env_dir"])
+
+    # 1. 过滤与归类动作线稿（含探测磁盘上人工新增/拖拽文件）
+    kept_poses: list[dict[str, Any]] = []
+    seen_src_pose_paths: set[Path] = set()
+    purged_catless_still = 0
+    purged_missing_pose = 0
+    for p in raw_poses:
+        if not isinstance(p, dict):
+            continue
+        sp = _resolve_pack_item_png(src_pack, p, src_pose_id_map)
+        if not sp or not sp.is_file():
+            if drop_missing_files:
+                purged_missing_pose += 1
+                continue
+        else:
+            seen_src_pose_paths.add(sp.resolve())
+
+        item = dict(p)
+        if sp:
+            item["file_path"] = sp.relative_to(src_pack).as_posix() if sp.is_relative_to(src_pack) else str(item.get("file_path") or "")
+        pcat, strict_cat, _, _, eff_c3 = _classify_v7_pose_category_and_dir(
+            item,
+            str(item.get("cat_l3") or item.get("cate3") or ""),
+            prefer_existing_path=prefer_existing_subpath,
+        )
+        if purge_catless_still_poses and strict_cat and (not eff_c3 or eff_c3 == "未分类"):
+            purged_catless_still += 1
+            if is_inplace and sp and sp.is_file():
+                sp.unlink(missing_ok=True)
+            continue
+        item["_src_file"] = str(sp) if sp else ""
+        item["_v7_pose_cat"] = pcat
+        item["_v7_strict_cat"] = strict_cat
+        item["_v7_eff_c3"] = eff_c3
+        kept_poses.append(item)
+
+    # 若未启用 purge_unindexed（例如 sync-pack 模式），自动纳管磁盘上人工移入的新增动作图
+    orphan_pose_files: list[Path] = []
+    if s_info["pose_dir"].is_dir():
+        for fp in sorted(s_info["pose_dir"].rglob("*")):
+            if fp.is_file() and not fp.name.startswith("._") and fp.suffix.lower() in _PACK_IMAGE_EXTS:
+                if fp.resolve() not in seen_src_pose_paths:
+                    orphan_pose_files.append(fp)
+
+    purged_orphan_poses = 0
+    if purge_unindexed:
+        purged_orphan_poses = len(orphan_pose_files)
+        if is_inplace:
+            for op in orphan_pose_files:
+                op.unlink(missing_ok=True)
+
+    # 重写动作目录文件并更新动作索引
+    with tempfile.TemporaryDirectory(prefix="v7_pose_sync_") as tmp_p_dir:
+        tmp_p = Path(tmp_p_dir)
+        staged_poses: list[tuple[dict[str, Any], Path | None, str, str, str, str, bool, str]] = []
+        sub_counter: Counter[str] = Counter()
+        for idx, item in enumerate(kept_poses, 1):
+            sp_str = str(item.pop("_src_file", "") or "")
+            sp_path = Path(sp_str) if sp_str and Path(sp_str).is_file() else None
+            pcat = str(item.pop("_v7_pose_cat", "human_full"))
+            strict_cat = bool(item.pop("_v7_strict_cat", False))
+            eff_c3 = str(item.pop("_v7_eff_c3", ""))
+            if strict_cat:
+                d_top = V7_POSE_CAT_DIRS[pcat][0]
+                cfs = _cat_fs_name(eff_c3 or "未分类")
+                sub_rel = f"{d_top}/{cfs}"
+                pref = f"{cfs}_{V7_POSE_CAT_DIRS[pcat][1]}"
+            else:
+                sub_rel, pref = V7_POSE_SHARED_DIRS[pcat]
+            sub_counter[sub_rel] += 1
+            new_stem = f"{pref}{sub_counter[sub_rel]}"
+            ext = sp_path.suffix.lower() if sp_path else ".jpg"
+            stg: Path | None = None
+            if sp_path and sp_path.is_file():
+                stg = tmp_p / f"{idx:05d}{ext}"
+                shutil.copy2(sp_path, stg)
+            staged_poses.append((item, stg, sub_rel, new_stem, ext, pcat, strict_cat, eff_c3))
+
+        if is_inplace and d_info["pose_dir"].is_dir():
+            for old_f in list(d_info["pose_dir"].rglob("*")):
+                if old_f.is_file() and not old_f.name.startswith("._"):
+                    old_f.unlink(missing_ok=True)
+
+        final_poses: list[dict[str, Any]] = []
+        for g_idx, (item, stg, sub_rel, new_stem, ext, pcat, strict_cat, eff_c3) in enumerate(staged_poses, 1):
+            dst_img = d_info["pose_dir"] / sub_rel / f"{new_stem}{ext}"
+            dst_img.parent.mkdir(parents=True, exist_ok=True)
+            if stg and stg.is_file():
+                shutil.copy2(stg, dst_img)
+            for ob_k in ("post_id", "pose_id", "source_tier", "has_green_foliage_stat", "scene_type", "season_tone"):
+                item.pop(ob_k, None)
+            pid = f"pose-{g_idx:03d}"
+            item["id"] = pid
+            item["asset_uid"] = f"pose:{pid}"
+            item["cat_l3"] = eff_c3 if strict_cat else ""
+            item["pose_category"] = pcat
+            item["strict_cat_only"] = strict_cat
+            item["file_path"] = f"{ZH_POSE_DIRNAME}/{sub_rel}/{new_stem}{ext}"
+            item["pose_pool"] = _infer_v6_pose_pool_tag(item)
+            final_poses.append(item)
+
+    v4_common.save_json_atomic(d_info["pose_index"], final_poses)
+
+    # 2. 过滤、重编组并归类空镜场景
+    kept_envs: list[dict[str, Any]] = []
+    seen_src_env_paths: set[Path] = set()
+    purged_bad_mtime_envs = 0
+    purged_missing_env = 0
+    for e in raw_envs:
+        if not isinstance(e, dict):
+            continue
+        se = _resolve_pack_item_png(src_pack, e, src_env_id_map)
+        if not se or not se.is_file():
+            if drop_missing_files:
+                purged_missing_env += 1
+                continue
+        else:
+            seen_src_env_paths.add(se.resolve())
+            if purge_env_after_mtime is not None and se.stat().st_mtime >= float(purge_env_after_mtime):
+                purged_bad_mtime_envs += 1
+                if is_inplace:
+                    se.unlink(missing_ok=True)
+                continue
+        item_e = dict(e)
+        if se:
+            item_e["file_path"] = se.relative_to(src_pack).as_posix() if se.is_relative_to(src_pack) else str(item_e.get("file_path") or "")
+            item_e["_src_file"] = str(se)
+        kept_envs.append(item_e)
+
+    orphan_env_files: list[Path] = []
+    if s_info["env_dir"].is_dir():
+        for fp in sorted(s_info["env_dir"].rglob("*")):
+            if fp.is_file() and not fp.name.startswith("._") and fp.suffix.lower() in _PACK_IMAGE_EXTS:
+                if fp.resolve() not in seen_src_env_paths:
+                    orphan_env_files.append(fp)
+
+    purged_orphan_envs = 0
+    if purge_unindexed:
+        purged_orphan_envs = len(orphan_env_files)
+        if is_inplace:
+            for oe in orphan_env_files:
+                oe.unlink(missing_ok=True)
+
+    # 按旧 group_id 成组并修正连续 view_index / total_views / env_variant
+    env_groups_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for idx_e, item_e in enumerate(kept_envs):
+        gid = str(item_e.get("group_id") or item_e.get("scene_group_id") or f"RAW-{idx_e}")
+        env_groups_map[gid].append(item_e)
+
+    def _gid_sort_key(gid_str: str) -> tuple[int, str]:
+        m_n = re.search(r"(\d+)$", gid_str)
+        return (int(m_n.group(1)) if m_n else 999999, gid_str)
+
+    sorted_gids = sorted(env_groups_map.keys(), key=_gid_sort_key)
+    with tempfile.TemporaryDirectory(prefix="v7_env_sync_") as tmp_e_dir:
+        tmp_e = Path(tmp_e_dir)
+        leaf_grp_seq: Counter[str] = Counter()
+        staged_envs: list[tuple[dict[str, Any], Path | None, str, str, str, str, str, str, str]] = []
+        for g_seq, old_gid in enumerate(sorted_gids, 1):
+            g_items = env_groups_map[old_gid]
+            g_items.sort(key=lambda x: (int(x.get("view_index") or 1), str(x.get("id") or "")))
+            new_gid = f"env-{g_seq:03d}"
+            tot_v = len(g_items)
+            # 若组内多视角删剩不足 4 张，自动降级为 single 以保证契约一致
+            eff_variant = "single" if tot_v < 4 else "multi_angle"
+            space_env_v7, carrier_v7, scene_usage_v7, leaf_rel, leaf_pref = _classify_v7_env_carrier_and_dir(
+                g_items[0], prefer_existing_path=prefer_existing_subpath,
+            )
+            leaf_grp_seq[leaf_rel] += 1
+            leaf_seq = leaf_grp_seq[leaf_rel]
+            for v_idx, item_e in enumerate(g_items, 1):
+                se_str = str(item_e.pop("_src_file", "") or "")
+                se_path = Path(se_str) if se_str and Path(se_str).is_file() else None
+                ext = se_path.suffix.lower() if se_path else ".jpg"
+                stem = f"{leaf_pref}{leaf_seq}-{v_idx}"
+                stg_e: Path | None = None
+                if se_path and se_path.is_file():
+                    stg_e = tmp_e / f"{g_seq:04d}_{v_idx:02d}{ext}"
+                    shutil.copy2(se_path, stg_e)
+                item_e["view_index"] = v_idx
+                item_e["total_views"] = tot_v
+                item_e["env_variant"] = eff_variant
+                item_e["is_indoor"] = (space_env_v7 == "indoor")
+                staged_envs.append((item_e, stg_e, leaf_rel, stem, ext, new_gid, f"{new_gid}-{v_idx:02d}", space_env_v7, carrier_v7))
+
+        if is_inplace and d_info["env_dir"].is_dir():
+            for old_f in list(d_info["env_dir"].rglob("*")):
+                if old_f.is_file() and not old_f.name.startswith("._"):
+                    old_f.unlink(missing_ok=True)
+
+        final_envs: list[dict[str, Any]] = []
+        for item_e, stg_e, leaf_rel, stem, ext, new_gid, new_eid, sp_env, car_type in staged_envs:
+            dst_img = d_info["env_dir"] / leaf_rel / f"{stem}{ext}"
+            dst_img.parent.mkdir(parents=True, exist_ok=True)
+            if stg_e and stg_e.is_file():
+                shutil.copy2(stg_e, dst_img)
+            for ob_k in ("post_id", "pose_id", "source_tier", "has_green_foliage_stat", "scene_type", "season_tone"):
+                item_e.pop(ob_k, None)
+            item_e["id"] = new_eid
+            item_e["group_id"] = new_gid
+            item_e["scene_group_id"] = new_gid
+            item_e["asset_uid"] = f"env:{new_eid}"
+            item_e["space_env"] = sp_env
+            item_e["carrier_type"] = car_type
+            item_e["scene_usage"] = ("human" if car_type == "human_space" else "still")
+            item_e["product_mode"] = ("object" if car_type != "human_space" else "wearable")
+            if car_type != "human_space":
+                item_e["placement"] = "flatlay"
+                z_cur = list(item_e.get("suitable_zones") or [])
+                if "object" not in z_cur:
+                    z_cur.insert(0, "object")
+                item_e["suitable_zones"] = z_cur
+            item_e["file_path"] = f"{ZH_ENV_DIRNAME}/{leaf_rel}/{stem}{ext}"
+            final_envs.append(item_e)
+
+    v4_common.save_json_atomic(d_info["env_index"], final_envs)
+
+    # 3. 刷新规则、清理非标准空目录、清单并执行强校验
+    _prune_nonstandard_v7_dirs(dst_pack)
+    _ensure_lighting_rules_cover_envs(dst_pack, final_envs)
+    for junk in list(dst_pack.rglob("._*")) + list(dst_pack.rglob(".DS_Store")):
+        if junk.is_file():
+            junk.unlink(missing_ok=True)
+    manifest = refresh_v4_manifest(dst_out)
+    validation = validate_dynamic_pack(dst_out)
+    return {
+        "src_dir": str(src_out),
+        "dst_dir": str(dst_out),
+        "purged": {
+            "missing_poses": purged_missing_pose,
+            "catless_still_poses": purged_catless_still,
+            "orphan_poses": purged_orphan_poses,
+            "missing_envs": purged_missing_env,
+            "bad_mtime_envs": purged_bad_mtime_envs,
+            "orphan_envs": purged_orphan_envs,
+        },
+        "final_counts": {
+            "poses": len(final_poses),
+            "envs": len(final_envs),
+            "scene_groups": len(sorted_gids),
+        },
+        "manifest_stats": manifest.get("stats", {}),
+        "validation": validation,
+    }
+
+
+def reorganize_pack_v7(
+    src_dir: Path,
+    dst_dir: Path,
+    *,
+    purge_env_after_iso: str = "",
+    purge_unindexed: bool = True,
+    purge_catless_still_poses: bool = True,
+) -> dict[str, Any]:
+    """将 v6.x 资产包净化并迁移重组为 v7.0 标准中文分层结构。"""
+    cutoff_ts: float | None = None
+    if str(purge_env_after_iso or "").strip():
+        s_iso = str(purge_env_after_iso).strip()
+        try:
+            cutoff_ts = time.mktime(time.strptime(s_iso, "%Y-%m-%d %H:%M:%S"))
+        except ValueError:
+            from datetime import datetime
+            cutoff_ts = datetime.fromisoformat(s_iso).timestamp()
+    return _reorganize_and_sync_v7_core(
+        src_dir=src_dir,
+        dst_dir=dst_dir,
+        purge_env_after_mtime=cutoff_ts,
+        purge_unindexed=purge_unindexed,
+        purge_catless_still_poses=purge_catless_still_poses,
+        drop_missing_files=True,
+        prefer_existing_subpath=False,
+    )
+
+
+def sync_pack_from_disk(out_dir: Path) -> dict[str, Any]:
+    """日常维护一键同步：根据磁盘删除或跨目录拖拽移动情况自动同步 规则/*.json 与 资产清单.json。"""
+    return _reorganize_and_sync_v7_core(
+        src_dir=out_dir,
+        dst_dir=out_dir,
+        purge_env_after_mtime=None,
+        purge_unindexed=True,
+        purge_catless_still_poses=False,
+        drop_missing_files=True,
+        prefer_existing_subpath=True,
+    )
+
+
+def merge_dynamic_packs(
+    target_dir: Path,
+    shard_dirs: list[Path],
+    cleanup_shards: bool = False,
+) -> dict[str, Any]:
+    """
+    将多张云显卡独立产出的分片资产包无损顺延合并且幂等去重入主资产库：
+    - 100% 保留 target_dir 既有图片字节、文件名、序号与 id 原位不动；
+    - 兼容 v7.0 中文分层结构与 v6.2.0 中文扁平结构，按 SHA-256 去重防重跑；
+    - 在本机使用 PingFang SC 原生渲染新增色卡 PNG 并闭合全部机位/光影规则。
+    """
+    target_out, target_pack, is_zh = _resolve_pack_layout(target_dir, for_write=True)
+    if not is_zh:
+        raise ValueError(f"merge_dynamic_packs 仅支持中文资产库结构: {target_dir}")
+    t_info = _pack_paths(target_pack, is_zh=True)
+    target_pack.mkdir(parents=True, exist_ok=True)
+    t_info["pose_dir"].mkdir(parents=True, exist_ok=True)
+    t_info["env_dir"].mkdir(parents=True, exist_ok=True)
+    t_info["color_dir"].mkdir(parents=True, exist_ok=True)
+    t_info["cards_dir"].mkdir(parents=True, exist_ok=True)
+
+    manifest_p = _pick_existing_path(t_info["manifest_file"], t_info["manifest_file_legacy"])
+    orig_manifest = json.loads(manifest_p.read_text(encoding="utf-8")) if manifest_p.is_file() else {}
+    orig_schema = str(orig_manifest.get("schema_version") or "")
+    orig_scheme = str(orig_manifest.get("naming_scheme") or "")
+    if orig_manifest:
+        is_v7_target = orig_schema.startswith("7.") or orig_scheme == "chinese_hierarchical_v7"
+    else:
+        has_flat_files = any(
+            re.match(r"^(?:动作|静物)\d+\.", p.name)
+            for p in t_info["pose_dir"].iterdir()
+            if p.is_file() and not p.name.startswith(".")
+        )
+        is_v7_target = not has_flat_files
+    if is_v7_target:
+        _ensure_v7_standard_dirs(target_pack)
+
+    def _file_sha256(fp: Path) -> str:
+        return hashlib.sha256(fp.read_bytes()).hexdigest()
+
+    banned_drop_keys = {
+        "source_post_uid", "source_post", "source_image_path", "source_out_dir",
+        "source_body_zone", "source_product_mode", "source_categories",
+        "wireframe_path", "relative_path", "cate3",
+        "category_order", "category_seq", "category_dir", "post_seq", "set_dir", "file_stem",
+        "observed_sample_count", "observed_bg_examples", "observed_categories",
+        "observed_avg_luma", "observed_avg_warmth", "min_category_order", "rule_seq",
+        "seq", "total_views_in_group", "photographer_v2", "photographer_v2_env",
+        "source_shot_scale", "source_person_area_ratio", "file_url", "object_key",
+    }
+
+    # -------- 1. 合并动作线稿 (动作/ + 规则/动作索引.json) --------
+    pose_idx_p = _pick_existing_path(t_info["pose_index"], t_info["pose_index_legacy"])
+    target_poses: list[dict[str, Any]] = json.loads(pose_idx_p.read_text(encoding="utf-8")) if pose_idx_p.is_file() else []
+    t_pose_id_map = _build_sidecar_id_to_png_map(t_info["pose_dir"])
+    seen_pose_shas: set[str] = set()
+    max_pose_id_num = 0
+    sub_seq_counter: Counter[str] = Counter()
+    flat_seq_counter: Counter[str] = Counter()
+
+    for rec in target_poses:
+        m_pid = re.match(r"^pose-(\d+)$", str(rec.get("id") or ""))
+        if m_pid:
+            max_pose_id_num = max(max_pose_id_num, int(m_pid.group(1)))
+        fp = _resolve_pack_item_png(target_pack, rec, t_pose_id_map)
+        if fp and fp.is_file():
+            seen_pose_shas.add(_file_sha256(fp))
+        rfp = str(rec.get("file_path") or "").replace("\\", "/")
+        if is_v7_target:
+            _, _, k_sub, k_pref, _ = _classify_v7_pose_category_and_dir(
+                rec, str(rec.get("cat_l3") or ""), prefer_existing_path=True
+            )
+            m_any = re.search(rf"{re.escape(k_pref)}(\d+)\.", rfp) or re.search(r"(\d+)\.", rfp)
+            if m_any:
+                sub_seq_counter[k_sub] = max(sub_seq_counter[k_sub], int(m_any.group(1)))
+        else:
+            m_h = re.search(r"动作(\d+)\.", rfp)
+            if m_h:
+                flat_seq_counter["human"] = max(flat_seq_counter["human"], int(m_h.group(1)))
+            m_s = re.search(r"静物(\d+)\.", rfp)
+            if m_s:
+                flat_seq_counter["still"] = max(flat_seq_counter["still"], int(m_s.group(1)))
+
+    added_poses = 0
+    skipped_dup_poses = 0
+    resolved_shards: list[Path] = []
+    for sd in shard_dirs:
+        _, spack, _ = _resolve_pack_layout(Path(sd), for_write=False)
+        if not spack.is_dir():
+            raise FileNotFoundError(f"未找到分片资产包目录: {sd}")
+        resolved_shards.append(spack)
+
+    for spack in resolved_shards:
+        s_info = _pack_paths(spack, is_zh=True)
+        s_pose_idx_p = _pick_existing_path(s_info["pose_index"], s_info["pose_index_legacy"])
+        if not s_pose_idx_p.is_file():
+            continue
+        s_poses = json.loads(s_pose_idx_p.read_text(encoding="utf-8"))
+        s_pose_map = _build_sidecar_id_to_png_map(s_info["pose_dir"])
+        for rec in s_poses:
+            if not isinstance(rec, dict):
+                continue
+            src_png = _resolve_pack_item_png(spack, rec, s_pose_map)
+            if not src_png or not src_png.is_file():
+                continue
+            fsha = _file_sha256(src_png)
+            if fsha in seen_pose_shas:
+                skipped_dup_poses += 1
+                continue
+            seen_pose_shas.add(fsha)
+            max_pose_id_num += 1
+            new_pid = f"pose-{max_pose_id_num:03d}"
+            src_ext = src_png.suffix.lower() if src_png.suffix.lower() in _PACK_IMAGE_EXTS else ".jpg"
+            new_rec = dict(rec)
+            for dk in banned_drop_keys:
+                new_rec.pop(dk, None)
+
+            if is_v7_target:
+                raw_c3 = str(rec.get("cat_l3") or rec.get("cate3") or "").strip()
+                if not raw_c3:
+                    m_sub_s = re.search(r"/(?:手部特写|静物构图)/([^/]+)/", str(rec.get("file_path") or "").replace("\\", "/"))
+                    if m_sub_s:
+                        raw_c3 = m_sub_s.group(1)
+                _, strict_cat_only, sub_dir_rel, pref_tok, eff_cat_l3 = _classify_v7_pose_category_and_dir(
+                    new_rec, raw_c3, prefer_existing_path=True
+                )
+                sub_seq_counter[sub_dir_rel] += 1
+                new_seq = sub_seq_counter[sub_dir_rel]
+                new_stem = f"{pref_tok}{new_seq}"
+                dst_png = t_info["pose_dir"] / sub_dir_rel / f"{new_stem}{src_ext}"
+                new_rel = f"{t_info['pose_rel_prefix']}/{sub_dir_rel}/{new_stem}{src_ext}"
+                new_rec["cat_l3"] = eff_cat_l3 if strict_cat_only else ""
+            else:
+                is_still = (
+                    str(new_rec.get("product_mode") or "").strip().lower() == "object"
+                    or str(new_rec.get("body_zone") or "").strip().lower() == "object"
+                    or str(new_rec.get("pose_pool") or "").strip().upper().startswith("STILL_")
+                )
+                zh_key = "still" if is_still else "human"
+                flat_seq_counter[zh_key] += 1
+                new_seq = flat_seq_counter[zh_key]
+                new_stem = f"{'静物' if is_still else '动作'}{new_seq}"
+                dst_png = t_info["pose_dir"] / f"{new_stem}{src_ext}"
+                new_rel = f"{t_info['pose_rel_prefix']}/{new_stem}{src_ext}"
+                new_rec["cat_l3"] = ""
+
+            dst_png.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_png, dst_png)
+            new_rec["id"] = new_pid
+            new_rec["asset_uid"] = f"pose:{new_pid}"
+            new_rec["file_path"] = new_rel
+            new_rec["pose_pool"] = _infer_v6_pose_pool_tag(new_rec)
+            new_rec["asset_status"] = str(new_rec.get("asset_status") or "active")
+            target_poses.append(new_rec)
+            added_poses += 1
+
+    v4_common.save_json_atomic(t_info["pose_index"], target_poses)
+    if t_info["pose_index_legacy"].is_file() and t_info["pose_index_legacy"] != t_info["pose_index"]:
+        t_info["pose_index_legacy"].unlink(missing_ok=True)
+
+    # -------- 2. 合并实景空镜 (场景/ + 规则/场景索引.json) --------
+    env_idx_p = _pick_existing_path(t_info["env_index"], t_info["env_index_legacy"])
+    target_envs: list[dict[str, Any]] = json.loads(env_idx_p.read_text(encoding="utf-8")) if env_idx_p.is_file() else []
+    t_env_id_map = _build_sidecar_id_to_png_map(t_info["env_dir"])
+    max_gid_num = 0
+    env_leaf_seq: Counter[str] = Counter()
+    env_flat_seq: Counter[str] = Counter()
+    t_groups_shas: dict[str, list[tuple[int, str]]] = defaultdict(list)
+
+    for er in target_envs:
+        gid = str(er.get("group_id") or er.get("scene_group_id") or "")
+        m_g = re.match(r"^env-(\d+)$", gid)
+        if m_g:
+            max_gid_num = max(max_gid_num, int(m_g.group(1)))
+        fp = _resolve_pack_item_png(target_pack, er, t_env_id_map)
+        if fp and fp.is_file():
+            t_groups_shas[gid].append((int(er.get("view_index") or 1), _file_sha256(fp)))
+        rfp = str(er.get("file_path") or "").replace("\\", "/")
+        if is_v7_target:
+            _, _, _, p_leaf, p_pref = _classify_v7_env_carrier_and_dir(er, prefer_existing_path=True)
+            m_w = re.search(rf"{re.escape(p_pref)}(\d+)-\d+\.", rfp) or re.search(r"(\d+)-\d+\.", rfp)
+            if m_w:
+                env_leaf_seq[p_leaf] = max(env_leaf_seq[p_leaf], int(m_w.group(1)))
+        else:
+            m_w = re.search(r"(?:^|/)场景(\d+)-\d+\.", rfp)
+            if m_w:
+                env_flat_seq["human"] = max(env_flat_seq["human"], int(m_w.group(1)))
+            m_s = re.search(r"静物场景(\d+)-\d+\.", rfp)
+            if m_s:
+                env_flat_seq["still"] = max(env_flat_seq["still"], int(m_s.group(1)))
+
+    seen_env_group_sigs: set[tuple[str, ...]] = {
+        tuple(sh for _, sh in sorted(items)) for items in t_groups_shas.values() if items
+    }
+
+    added_env_groups = 0
+    added_envs = 0
+    skipped_dup_env_groups = 0
+    for spack in resolved_shards:
+        s_info = _pack_paths(spack, is_zh=True)
+        s_env_idx_p = _pick_existing_path(s_info["env_index"], s_info["env_index_legacy"])
+        if not s_env_idx_p.is_file():
+            continue
+        s_envs = json.loads(s_env_idx_p.read_text(encoding="utf-8"))
+        s_env_map = _build_sidecar_id_to_png_map(s_info["env_dir"])
+        by_sg: dict[str, list[dict[str, Any]]] = defaultdict(list)
+        for er in s_envs:
+            if isinstance(er, dict):
+                sg = str(er.get("group_id") or er.get("scene_group_id") or er.get("id") or "")
+                by_sg[sg].append(er)
+
+        for _, grp_items in sorted(
+            by_sg.items(),
+            key=lambda kv: (int(re.search(r"(\d+)", kv[0]).group(1)) if re.search(r"(\d+)", kv[0]) else 999999, kv[0]),
+        ):
+            grp_items.sort(key=lambda x: int(x.get("view_index") or 1))
+            resolved_rows: list[tuple[dict[str, Any], Path, str]] = []
+            for er in grp_items:
+                sp_img = _resolve_pack_item_png(spack, er, s_env_map)
+                if sp_img and sp_img.is_file():
+                    resolved_rows.append((er, sp_img, _file_sha256(sp_img)))
+            if not resolved_rows:
+                continue
+            grp_sig = tuple(sh for _, _, sh in resolved_rows)
+            if grp_sig in seen_env_group_sigs:
+                skipped_dup_env_groups += 1
+                continue
+            seen_env_group_sigs.add(grp_sig)
+            max_gid_num += 1
+            new_gid = f"env-{max_gid_num:03d}"
+
+            sample_er = resolved_rows[0][0]
+            if is_v7_target:
+                sp_env_v7, carrier_v7, sc_usage_v7, leaf_rel, leaf_pref = _classify_v7_env_carrier_and_dir(
+                    sample_er, prefer_existing_path=True
+                )
+                env_leaf_seq[leaf_rel] += 1
+                g_seq = env_leaf_seq[leaf_rel]
+                grp_stem = f"{leaf_pref}{g_seq}"
+                dst_dir = t_info["env_dir"] / leaf_rel
+                rel_prefix = f"{t_info['env_rel_prefix']}/{leaf_rel}"
+            else:
+                is_still_grp = (
+                    str(sample_er.get("placement") or "") == "flatlay"
+                    or str(sample_er.get("product_mode") or "") == "object"
+                    or str(sample_er.get("scene_usage") or "") == "still"
+                )
+                flat_k = "still" if is_still_grp else "human"
+                env_flat_seq[flat_k] += 1
+                g_seq = env_flat_seq[flat_k]
+                grp_stem = f"{'静物场景' if is_still_grp else '场景'}{g_seq}"
+                dst_dir = t_info["env_dir"]
+                rel_prefix = t_info["env_rel_prefix"]
+            dst_dir.mkdir(parents=True, exist_ok=True)
+
+            total_v = len(resolved_rows)
+            for v_idx, (er, sp_img, _) in enumerate(resolved_rows, 1):
+                src_ext = sp_img.suffix.lower() if sp_img.suffix.lower() in _PACK_IMAGE_EXTS else ".jpg"
+                dst_img = dst_dir / f"{grp_stem}-{v_idx}{src_ext}"
+                shutil.copy2(sp_img, dst_img)
+                new_eid = f"{new_gid}-{v_idx:02d}"
+                new_er = dict(er)
+                for dk in banned_drop_keys:
+                    new_er.pop(dk, None)
+                new_er["id"] = new_eid
+                new_er["group_id"] = new_gid
+                new_er["scene_group_id"] = new_gid
+                new_er["asset_uid"] = f"env:{new_eid}"
+                new_er["view_index"] = v_idx
+                new_er["total_views"] = total_v
+                new_er["cat_l3"] = ""
+                new_er["file_path"] = f"{rel_prefix}/{grp_stem}-{v_idx}{src_ext}"
+                new_er["asset_status"] = str(new_er.get("asset_status") or "active")
+                if is_v7_target:
+                    new_er["space_env"] = sp_env_v7
+                    new_er["carrier_type"] = carrier_v7
+                    new_er["scene_usage"] = sc_usage_v7
+                sc_u, sp_e, sea_t = _infer_v6_env_3dim(new_er)
+                new_er["scene_usage"] = sc_u
+                new_er["space_env"] = sp_e
+                new_er["season_tag"] = sea_t
+                target_envs.append(new_er)
+                added_envs += 1
+            added_env_groups += 1
+
+    v4_common.save_json_atomic(t_info["env_index"], target_envs)
+    if t_info["env_index_legacy"].is_file() and t_info["env_index_legacy"] != t_info["env_index"]:
+        t_info["env_index_legacy"].unlink(missing_ok=True)
+
+    # -------- 3. 合并素人骨相卡 (规则/素人骨相卡.json) --------
+    persona_p = t_info["persona_file"]
+    target_personas: list[dict[str, Any]] = json.loads(persona_p.read_text(encoding="utf-8")) if persona_p.is_file() else []
+    persona_sigs: set[str] = set()
+    max_persona_seq = 0
+    for pc in target_personas:
+        if not isinstance(pc, dict):
+            continue
+        m_ps = re.search(r"-(\d+)$", str(pc.get("id") or ""))
+        max_persona_seq = max(max_persona_seq, int(pc.get("seq") or 0), int(m_ps.group(1)) if m_ps else 0)
+        persona_sigs.add(f"{pc.get('gender')}|{pc.get('age_group')}|{str(pc.get('face_bone') or '')}|{str(pc.get('hair') or '')}")
+        persona_sigs.add(f"{pc.get('gender')}|{pc.get('age_group')}|{str(pc.get('distilled_appearance_cn') or '')[:48]}")
+
+    added_personas = 0
+    for spack in resolved_shards:
+        s_info = _pack_paths(spack, is_zh=True)
+        if not s_info["persona_file"].is_file():
+            continue
+        for pc in json.loads(s_info["persona_file"].read_text(encoding="utf-8")):
+            if not isinstance(pc, dict):
+                continue
+            s1 = f"{pc.get('gender')}|{pc.get('age_group')}|{str(pc.get('face_bone') or '')}|{str(pc.get('hair') or '')}"
+            s2 = f"{pc.get('gender')}|{pc.get('age_group')}|{str(pc.get('distilled_appearance_cn') or '')[:48]}"
+            if s1 in persona_sigs or s2 in persona_sigs:
+                continue
+            persona_sigs.add(s1)
+            persona_sigs.add(s2)
+            max_persona_seq += 1
+            gd_tok = "F" if str(pc.get("gender") or "") == "female" else "M"
+            ag = str(pc.get("age_group") or "young_adult")
+            at_tok = "SENIOR" if ag == "middle_aged" else ("YOUTH" if ag == "youth" else "YOUNG")
+            cid_new = f"PERSONA-DYN-{gd_tok}-{at_tok}-{max_persona_seq:03d}"
+            npc = dict(pc)
+            npc["seq"] = max_persona_seq
+            npc["id"] = cid_new
+            npc["asset_uid"] = f"persona:{cid_new}"
+            npc["cat_l3"] = ""
+            npc["file_path"] = ""
+            npc["prompt_only"] = True
+            if not str(npc.get("multiview_prompt_cn") or "").strip():
+                npc["multiview_prompt_cn"] = _build_persona_multiview_prompt_cn(npc)
+            target_personas.append(npc)
+            added_personas += 1
+    if target_personas:
+        v4_common.save_json_atomic(persona_p, target_personas)
+
+    # -------- 4. 合并色卡矩阵并在本机用 PingFang SC 渲染新增色卡 --------
+    ch_read_p = _pick_existing_path(t_info["color_matrix"], t_info["color_matrix_legacy"])
+    target_matrix: dict[str, dict[str, Any]] = json.loads(ch_read_p.read_text(encoding="utf-8")) if ch_read_p.is_file() else {}
+    max_seq_c = 0
+    max_dyn_c = 0
+    existing_color_pairs: set[tuple[str, str]] = set()
+    for k, v in target_matrix.items():
+        if not isinstance(v, dict):
+            continue
+        max_seq_c = max(max_seq_c, int(v.get("seq") or 0))
+        m_fp = re.search(r"色卡(\d+)\.", str(v.get("file_path") or ""))
+        if m_fp:
+            max_seq_c = max(max_seq_c, int(m_fp.group(1)))
+        m_dy = re.match(r"^COLOR-DYN-(\d+)$", str(k))
+        if m_dy:
+            max_dyn_c = max(max_dyn_c, int(m_dy.group(1)))
+        cf = str(v.get("color_family") or "").strip()
+        bz = str(v.get("body_zone") or "").strip().lower()
+        if cf:
+            existing_color_pairs.add((cf, bz))
+
+    for cid, spec in v4_common.COLOR_HARMONY_V3.items():
+        rel_old = str((target_matrix.get(cid) or {}).get("file_path") or "")
+        if cid in target_matrix and rel_old and (target_pack / rel_old).is_file():
+            continue
+        max_seq_c += 1
+        out_png = t_info["color_dir"] / f"色卡{max_seq_c}.png"
+        rel_path = f"{t_info['color_rel_prefix']}/色卡{max_seq_c}.png"
+        raw_spec = json.loads(json.dumps(spec, ensure_ascii=False))
+        render_rule = dict(raw_spec)
+        render_rule["observed_sample_count"] = 1
+        v4_common.render_single_color_harmony_card(cid, render_rule, out_png)
+        base_bkt = str(raw_spec.get("bucket") or cid.lower().replace("color-", "").replace("-", "_")).strip().lower()
+        target_matrix[cid] = {
+            "seq": max_seq_c,
+            "id": cid,
+            "asset_uid": raw_spec.get("asset_uid") or f"color:{cid}",
+            "bucket": raw_spec.get("bucket") or cid.lower(),
+            "title": raw_spec.get("title") or cid,
+            "label": raw_spec.get("label") or "",
+            "cat_l3": "通用基础",
+            "body_zone": "",
+            "base_bucket": base_bkt,
+            "is_universal": True,
+            "inner_layer_hex": raw_spec.get("inner_layer_hex") or "",
+            "inner_layer_desc": raw_spec.get("inner_layer_desc") or "",
+            "secondary_garment_hex": raw_spec.get("secondary_garment_hex") or "",
+            "secondary_garment_desc": raw_spec.get("secondary_garment_desc") or "",
+            "footwear_hex": raw_spec.get("footwear_hex") or "",
+            "footwear_desc": raw_spec.get("footwear_desc") or "",
+            "background_hex": raw_spec.get("background_hex") or "",
+            "background_desc": raw_spec.get("background_desc") or "",
+            "zone_overrides": raw_spec.get("zone_overrides") or {},
+            "file_path": rel_path,
+        }
+
+    added_colors = 0
+    for spack in resolved_shards:
+        s_info = _pack_paths(spack, is_zh=True)
+        s_ch_p = _pick_existing_path(s_info["color_matrix"], s_info["color_matrix_legacy"])
+        if not s_ch_p.is_file():
+            continue
+        s_mat = json.loads(s_ch_p.read_text(encoding="utf-8"))
+        for k, v in s_mat.items():
+            if not str(k).startswith("COLOR-DYN-") or not isinstance(v, dict):
+                continue
+            cf = str(v.get("color_family") or "").strip()
+            bz = str(v.get("body_zone") or "").strip().lower()
+            if cf and (cf, bz) in existing_color_pairs:
+                continue
+            if cf:
+                existing_color_pairs.add((cf, bz))
+            max_seq_c += 1
+            max_dyn_c += 1
+            cid = f"COLOR-DYN-{max_dyn_c:03d}"
+            out_png = t_info["color_dir"] / f"色卡{max_seq_c}.png"
+            rel_path = f"{t_info['color_rel_prefix']}/色卡{max_seq_c}.png"
+            new_rule = dict(v)
+            b_old = str(new_rule.get("bucket") or "dyn_color")
+            b_core = re.sub(r"_\d{3,}$", "", b_old)
+            new_rule["seq"] = max_seq_c
+            new_rule["id"] = cid
+            new_rule["asset_uid"] = f"color:{cid}"
+            new_rule["bucket"] = f"{b_core}_{max_dyn_c:03d}"
+            new_rule["cat_l3"] = "通用基础"
+            new_rule["is_universal"] = True
+            new_rule["file_path"] = rel_path
+            render_rule = dict(new_rule)
+            render_rule.setdefault("observed_sample_count", 1)
+            v4_common.render_single_color_harmony_card(cid, render_rule, out_png)
+            target_matrix[cid] = new_rule
+            added_colors += 1
+    v4_common.save_json_atomic(t_info["color_matrix"], target_matrix)
+    if t_info["color_matrix_legacy"].is_file() and t_info["color_matrix_legacy"] != t_info["color_matrix"]:
+        t_info["color_matrix_legacy"].unlink(missing_ok=True)
+
+    # -------- 5. 合并机位规则 & 闭合光影规则 --------
+    cam_p = t_info["camera_file"]
+    target_cams: list[dict[str, Any]] = json.loads(cam_p.read_text(encoding="utf-8")) if cam_p.is_file() else []
+    seen_cam_sigs = {
+        (tuple(sorted(str(x) for x in (c.get("body_zones") or []))), tuple(sorted(str(x) for x in (c.get("shot_scales") or []))), str(c.get("focal_length") or ""))
+        for c in target_cams if isinstance(c, dict)
+    }
+    max_cam_seq = max(
+        (int(m.group(1)) for c in target_cams for m in [re.search(r"-(\d+)$", str(c.get("id") or ""))] if m),
+        default=len(target_cams),
+    )
+    for spack in resolved_shards:
+        s_info = _pack_paths(spack, is_zh=True)
+        if not s_info["camera_file"].is_file():
+            continue
+        for c in json.loads(s_info["camera_file"].read_text(encoding="utf-8")):
+            if not isinstance(c, dict):
+                continue
+            csig = (
+                tuple(sorted(str(x) for x in (c.get("body_zones") or []))),
+                tuple(sorted(str(x) for x in (c.get("shot_scales") or []))),
+                str(c.get("focal_length") or ""),
+            )
+            if csig in seen_cam_sigs:
+                continue
+            seen_cam_sigs.add(csig)
+            max_cam_seq += 1
+            nc = dict(c)
+            for dk in banned_drop_keys:
+                nc.pop(dk, None)
+            bz_tok = (nc.get("body_zones") or ["ALL"])[0].upper()
+            sc_tok = (nc.get("shot_scales") or ["FULL"])[0].upper()
+            cid_cam = f"CAM-DYN-{bz_tok}-{sc_tok}-{max_cam_seq:03d}"
+            nc["id"] = cid_cam
+            nc["asset_uid"] = f"camera:{cid_cam}"
+            nc["prompt_only"] = True
+            target_cams.append(nc)
+    if target_cams:
+        v4_common.save_json_atomic(cam_p, target_cams)
+
+    # 先拷贝分片光影规则作基础，再强制全量闭合 target_envs 的 lighting_tag
+    light_p = t_info["lighting_file"]
+    if not light_p.is_file():
+        for spack in resolved_shards:
+            s_info = _pack_paths(spack, is_zh=True)
+            if s_info["lighting_file"].is_file():
+                shutil.copy2(s_info["lighting_file"], light_p)
+                break
+    _ensure_lighting_rules_cover_envs(target_pack, target_envs)
+
+    # -------- 6. 刷新资产清单并兼容既有 schema_version --------
+    manifest = refresh_v4_manifest(target_out)
+    if orig_manifest and not is_v7_target:
+        manifest["schema_version"] = orig_schema or "6.2.0"
+        manifest["naming_scheme"] = orig_scheme or "chinese_flat_v2"
+        v4_common.save_json_atomic(t_info["manifest_file"], manifest)
+
+    validation = validate_dynamic_pack(target_out)
+    cleaned_shards: list[str] = []
+    if cleanup_shards and validation.get("status") == "PASS":
+        for sd in shard_dirs:
+            sp_raw = Path(sd).expanduser().resolve()
+            if sp_raw.is_dir() and sp_raw != target_out and sp_raw != target_pack:
+                shutil.rmtree(sp_raw, ignore_errors=True)
+                cleaned_shards.append(str(sp_raw))
+
+    return {
+        "target_dir": str(target_out),
+        "shards_merged": [str(s) for s in resolved_shards],
+        "added": {
+            "poses": added_poses,
+            "env_groups": added_env_groups,
+            "envs": added_envs,
+            "personas": added_personas,
+            "colors": added_colors,
+        },
+        "skipped_duplicates": {
+            "poses": skipped_dup_poses,
+            "env_groups": skipped_dup_env_groups,
+        },
+        "cleaned_shards": cleaned_shards,
+        "manifest": manifest,
         "validation": validation,
     }

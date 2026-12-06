@@ -817,6 +817,15 @@ def finalize_prescreen_outputs(
                 / 3600.0,
                 2,
             ),
+            "est_pro6000_qwen21_hours_curated": round(
+                (
+                    active_curated_stats["curated_poses"] * 1.8
+                    + active_curated_stats["curated_flatlays"] * 0.15
+                    + active_curated_stats["curated_env_views"] * 1.9
+                )
+                / 3600.0,
+                2,
+            ),
         }
 
     report: dict[str, Any] = {
@@ -864,6 +873,19 @@ def finalize_prescreen_outputs(
                 (tot_dedup_poses * 6.5 + tot_dedup_flatlays * 0.2 + tot_env_views * 6.8) / 3600.0,
                 2,
             ),
+            "est_pro6000_qwen21_hours_curated": round(
+                (
+                    curated_stats["curated_poses"] * 1.8
+                    + curated_stats["curated_flatlays"] * 0.15
+                    + curated_stats["curated_env_views"] * 1.9
+                )
+                / 3600.0,
+                2,
+            ),
+            "est_pro6000_qwen21_hours_dedup_all": round(
+                (tot_dedup_poses * 1.8 + tot_dedup_flatlays * 0.15 + tot_env_views * 1.9) / 3600.0,
+                2,
+            ),
         },
         "funnel_core_db": core_db_report,
         "top20_categories": sorted(cat_summaries, key=lambda x: x["raw_files"], reverse=True)[:20],
@@ -883,8 +905,8 @@ def finalize_prescreen_outputs(
         f"  - 真人全身/半身穿搭（`human_body`）：**{style_totals['human_body']:,}**",
         f"  - 真人上脚/手部/细节特写（`human_closeup`）：**{style_totals['human_closeup']:,}**",
         f"  - 无人物平铺摆拍/静物陈列（`flatlay_still`）：**{style_totals['flatlay_still']:,}**（PRO 6000 线框 0.08s/张）",
-        f"- 骨骼去重后（`threshold={dedup_threshold}`）不重样动作：**{tot_dedup_poses:,} 张** + 不重样平铺摆拍：**{tot_dedup_flatlays:,} 张** + 合格多视角空镜：**{tot_env_posts:,} 帖 / {tot_env_views:,} 张**（全去重上 PRO 6000 约 **{report['funnel_all']['est_pro6000_hours_dedup_all']} 小时**）",
-        f"- 精品配额池（每类目 Top{max_poses_per_cat} 动作 + Top{max_flatlays_per_cat} 平铺 + Top{max_scene_posts_per_cat} 空镜帖）：**{curated_stats['curated_poses']:,} 张动作 + {curated_stats['curated_flatlays']:,} 张平铺 + {curated_stats['curated_env_views']:,} 张空镜**（PRO 6000 预计 **{report['funnel_all']['est_pro6000_hours_curated']} 小时**）\n",
+        f"- 骨骼去重后（`threshold={dedup_threshold}`）不重样动作：**{tot_dedup_poses:,} 张** + 不重样平铺摆拍：**{tot_dedup_flatlays:,} 张** + 合格多视角空镜：**{tot_env_posts:,} 帖 / {tot_env_views:,} 张**（PRO 6000 Qwen-Image-2.1 两阶段预计 **{report['funnel_all']['est_pro6000_qwen21_hours_dedup_all']} 小时**｜原 H3 基准约 {report['funnel_all']['est_pro6000_hours_dedup_all']} 小时）",
+        f"- 精品配额池（每类目 Top{max_poses_per_cat} 动作 + Top{max_flatlays_per_cat} 平铺 + Top{max_scene_posts_per_cat} 空镜帖）：**{curated_stats['curated_poses']:,} 张动作 + {curated_stats['curated_flatlays']:,} 张平铺 + {curated_stats['curated_env_views']:,} 张空镜**（PRO 6000 Qwen-Image-2.1 两阶段预计 **{report['funnel_all']['est_pro6000_qwen21_hours_curated']} 小时**｜原 H3 基准约 {report['funnel_all']['est_pro6000_hours_curated']} 小时）\n",
         "## 前 20 大类目漏斗明细\n",
         "| 类目 | 有效净图 | 穿戴动作(全身+特写) | 平铺摆拍(去重) | 合格空镜帖(视角数) |",
         "| :--- | ---: | ---: | ---: | ---: |",

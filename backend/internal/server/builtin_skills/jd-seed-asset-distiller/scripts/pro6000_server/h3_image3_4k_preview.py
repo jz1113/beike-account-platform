@@ -2,8 +2,8 @@
 """
 MiniMax-H3-Image (Image 3.0) 4K 四宫格 + 单张对比生成与 HTML 评测页构建器
 - 严格只读读取贝壳数据库 novel.db 的 jd_sku_pool，绝不修改或替换任何数据库与原资产库。
-- 使用 /Volumes/H/运动户外_精品资产库/03_system_assets_pack 进行 Prompt 编排。
-- 输出目录独立存放在 /Volumes/H/运动户外_精品资产库/h3_image3_4k_preview/
+- 使用 /Volumes/H/种草图文资产库（v7.0 中文分层结构，兼容旧版 03_system_assets_pack）进行 Prompt 编排。
+- 输出目录独立存放在 /Volumes/H/种草图文资产库/h3_image3_4k_preview/
 """
 from __future__ import annotations
 
@@ -19,9 +19,9 @@ from typing import Any
 
 BEIKE_DB = Path("/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/backend/data/novel.db")
 BEIKE_UPLOADS = Path("/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/backend/data/uploads")
-ASSET_PACK_DIR = Path("/Volumes/H/运动户外_精品资产库/03_system_assets_pack")
+ASSET_PACK_DIR = Path("/Volumes/H/种草图文资产库")
 ORCH_DIR = Path("/Users/huayuzulin/.gemini/config/skills/jd-graphic-prompt-orchestrator/scripts")
-PREVIEW_DIR = Path("/Volumes/H/运动户外_精品资产库/h3_image3_4k_preview")
+PREVIEW_DIR = Path("/Volumes/H/种草图文资产库/h3_image3_4k_preview")
 STAGE_DEFAULT = Path("/Users/huayuzulin/.gemini/antigravity/scratch/h3_4k_job_stage")
 
 
@@ -512,7 +512,7 @@ def cmd_render_html(_: argparse.Namespace) -> None:
 <body>
 <header>
   <h1>MiniMax-H3-Image (Image 3.0) · 4K 四宫格与单张效果评测台</h1>
-  <div class="sub">资产库来源：/Volumes/H/运动户外_精品资产库/03_system_assets_pack（独立隔离评测，未修改原资产库或贝壳程序数据） · 点击任意图片可 4K 原图放大</div>
+  <div class="sub">资产库来源：/Volumes/H/运动户外_精品资产库（独立隔离评测，未修改原资产库或贝壳程序数据） · 点击任意图片可 4K 原图放大</div>
   <div class="stats">
     <div class="stat"><b>{len(cards)}</b><span>已出图 SKU 数</span></div>
     <div class="stat"><b>{total_grid}</b><span>4K 四宫格图</span></div>

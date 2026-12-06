@@ -321,9 +321,6 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 	if item.Title == "" {
 		return 0, errors.New("内容标题不能为空")
 	}
-	if item.AuditStatus == "" {
-		item.AuditStatus = "pending"
-	}
 	item.SkuID = NormalizeJdSkuID(item.SkuID)
 
 	if item.ID > 0 {
@@ -356,10 +353,22 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 		if item.AssignDate == "" {
 			item.AssignDate = existing.AssignDate
 		}
+		auditStatus := strings.TrimSpace(item.AuditStatus)
+		publishedOnline := item.PublishedOnline
+		if auditStatus == "" {
+			auditStatus = existing.AuditStatus
+			if auditStatus == "" {
+				auditStatus = "pending"
+			}
+			publishedOnline = existing.PublishedOnline
+		} else if auditStatus != "approved" {
+			publishedOnline = false
+		}
 		_, err = s.db.Exec(`
 			UPDATE jd_contents
 			SET sku_id = ?, product_name = ?, product_url = ?, category = ?, channel = ?,
 			    title = ?, body_text = ?, duration_sec = ?, aspect_ratio = ?,
+			    audit_status = ?, published_online = ?,
 			    online_content_id = ?, slot_index = ?, direction_tag = ?,
 			    cat_l1 = ?, cat_l2 = ?, cat_l3 = ?, sku_pool_id = ?, assign_date = ?, updated_at = ?
 			WHERE id = ? AND biz_type = ?`,
@@ -372,6 +381,8 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 			item.BodyText,
 			item.DurationSec,
 			strings.TrimSpace(item.AspectRatio),
+			auditStatus,
+			boolToInt(publishedOnline),
 			strings.TrimSpace(item.OnlineContentID),
 			item.SlotIndex,
 			strings.TrimSpace(item.DirectionTag),
@@ -387,6 +398,9 @@ func (s *Store) SaveJdContent(item model.JdContentItem) (int64, error) {
 		return item.ID, err
 	}
 
+	if item.AuditStatus == "" {
+		item.AuditStatus = "pending"
+	}
 	return insertJdContent(s.db, item, now)
 }
 
@@ -408,6 +422,11 @@ func insertJdContent(db deliveryDB, item model.JdContentItem, now int64) (int64,
 	if len(item.MediaFiles) == 0 {
 		mediaBytes = []byte("[]")
 	}
+	createdAt := now
+	if item.CreatedAt > 0 {
+		createdAt = item.CreatedAt
+	}
+	auditNote := strings.TrimSpace(item.AuditNote)
 	insert := func() (int64, error) {
 		return db.InsertReturningID(`
 		INSERT INTO jd_contents (
@@ -418,7 +437,7 @@ func insertJdContent(db deliveryDB, item model.JdContentItem, now int64) (int64,
 			published_online, online_content_id, created_at, updated_at,
 			slot_index, direction_tag, quality_grade, cat_l1, cat_l2, cat_l3,
 			sku_pool_id, assign_date
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(item_code) DO NOTHING`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(item_code) DO NOTHING`,
 			item.BizType,
 			strings.TrimSpace(item.ItemCode),
 			strings.TrimSpace(item.SkuID),
@@ -439,9 +458,10 @@ func insertJdContent(db deliveryDB, item model.JdContentItem, now int64) (int64,
 			item.OrgID,
 			strings.TrimSpace(item.OrgName),
 			item.AuditStatus,
+			auditNote,
 			boolToInt(item.PublishedOnline),
 			strings.TrimSpace(item.OnlineContentID),
-			now,
+			createdAt,
 			now,
 			item.SlotIndex,
 			strings.TrimSpace(item.DirectionTag),
@@ -569,6 +589,15 @@ func (s *Store) SetJdContentOnline(id int64, bizType string, online bool, online
 	return err
 }
 
+// ResetJdContentPending 将被外部供应商编辑或重提的内容重置为待审核并取消外投上线标记。
+func (s *Store) ResetJdContentPending(id int64, bizType string) error {
+	_, err := s.db.Exec(
+		`UPDATE jd_contents SET audit_status = 'pending', published_online = 0, updated_at = ? WHERE id = ? AND biz_type = ?`,
+		time.Now().UnixMilli(), id, bizType,
+	)
+	return err
+}
+
 // ListRecentJdCategoryCopyPeers 查询同三级类目下近期其他 SKU 已生成的内容，用于跨 SKU 软性避让标题与首句同质化。
 func (s *Store) ListRecentJdCategoryCopyPeers(bizType, catL3 string, excludeSkuPoolID int64, excludeSkuID string, limit int) ([]model.JdContentItem, error) {
 	catL3 = strings.TrimSpace(catL3)
@@ -644,6 +673,45 @@ func (s *Store) removeJdContentUploadDir(id int64) {
 		return
 	}
 	_ = os.RemoveAll(itemDir)
+}
+
+// CountJdContentURLRefs 统计除 excludeID 外仍有其他 jd_contents 引用该媒体或封面 URL 的次数。
+func (s *Store) CountJdContentURLRefs(excludeID int64, rawURL string) (int, error) {
+	cleanURL := strings.TrimSpace(rawURL)
+	if cleanURL == "" || s == nil || s.db == nil {
+		return 0, nil
+	}
+	likeURL := "%" + cleanURL + "%"
+	rows, err := s.db.Query(
+		`SELECT cover_url, COALESCE(media_files_json, '[]') FROM jd_contents WHERE id <> ? AND (cover_url = ? OR media_files_json LIKE ?)`,
+		excludeID, cleanURL, likeURL,
+	)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	cnt := 0
+	for rows.Next() {
+		var cover, mediaRaw string
+		if rows.Scan(&cover, &mediaRaw) != nil {
+			continue
+		}
+		if strings.TrimSpace(cover) == cleanURL {
+			cnt++
+			continue
+		}
+		var mfs []model.JdMediaFile
+		if json.Unmarshal([]byte(mediaRaw), &mfs) == nil {
+			for _, mf := range mfs {
+				if strings.TrimSpace(mf.URL) == cleanURL {
+					cnt++
+					break
+				}
+			}
+		}
+	}
+	return cnt, nil
 }
 
 func (s *Store) DeleteJdContent(id int64, bizType string) error {

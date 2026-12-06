@@ -8,7 +8,7 @@ export interface ModelPricingRule {
   perSecPriceByResolution?: Record<string, number>;
 }
 
-/** 37 款主力接入模型的默认参考定价快照；实际扣费以平台定价矩阵为准。 */
+/** 38 款主力接入模型的默认参考定价快照；实际扣费以平台定价矩阵为准。 */
 export const COMFY_MODEL_PRICING: Record<string, ModelPricingRule> = {
   // Multimodal (15)
   'gpt-6.2-sol': { vendor: 'OpenAI', type: 'vision', promptPer1k: 0.0025, completionPer1k: 0.015 },
@@ -62,4 +62,5 @@ export const COMFY_MODEL_PRICING: Record<string, ModelPricingRule> = {
   'seedream-v5.5': { vendor: '字节即梦', type: 'image', fixedPerUnit: 0.18 },
   'doubao-seedream-5-0-flash-260915': { vendor: '字节即梦', type: 'image', fixedPerUnit: 0.12 },
   'qwen-image-3': { vendor: '阿里百炼', type: 'image', fixedPerUnit: 0.15 },
+  'qwen-image-2.1-turbo': { vendor: '阿里百炼', type: 'image', fixedPerUnit: 0.05 },
 };

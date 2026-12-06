@@ -101,10 +101,10 @@ const CAPABILITY_PRESETS: CapabilityPreset[] = [
       imageResolution: '2K',
       imageAspectRatio: '9:16',
       imageQuality: 'high',
-      videoModel: 'doubao-seedance-2.5',
-      videoResolution: '720P',
+      videoModel: 'magi-2',
+      videoResolution: '1080P',
       videoAspectRatio: '9:16',
-      videoDuration: 5,
+      videoDuration: 15,
       videoAudio: true,
     },
   },
@@ -143,6 +143,7 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
   const { data: allModels = [] } = useQuery({
     queryKey: ['datacenter-project-ai-models'],
     queryFn: () => platformApi.listAiModels(),
+    enabled: isPlatformAdmin,
   });
 
   const enabledModels = useMemo(
@@ -290,7 +291,10 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
           : '3:4',
       imageCustomSize: cur.imageCustomSize || '',
       imageQuality: cur.imageQuality || 'high',
-      videoModel: cur.videoModel || vidModel?.modelId || 'doubao-seedance-2.5',
+      videoModel:
+        cur.videoModel ||
+        vidModel?.modelId ||
+        (row.projectKey === 'jd_video' ? 'magi-2' : 'doubao-seedance-2.5'),
       videoResolution:
         cur.videoResolution && vidResOpts.includes(cur.videoResolution)
           ? cur.videoResolution
@@ -429,7 +433,9 @@ export const ProjectAiConfigPanel: React.FC<{ embedded?: boolean }> = ({
       );
     }
     if (caps.has('video')) {
-      const mId = cfg.videoModel || 'doubao-seedance-2.5';
+      const mId =
+        cfg.videoModel ||
+        (r.projectKey === 'jd_video' ? 'magi-2' : 'doubao-seedance-2.5');
       const res = cfg.videoResolution || '720P';
       const ratio = cfg.videoAspectRatio || '9:16';
       const dur = cfg.videoDuration || 5;

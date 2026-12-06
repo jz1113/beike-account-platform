@@ -66,9 +66,13 @@ from typing import Any
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
+_PIL_RESAMPLE_NS = getattr(Image, "Resampling", Image)
+PIL_LANCZOS = getattr(_PIL_RESAMPLE_NS, "LANCZOS", 1)
+PIL_BILINEAR = getattr(_PIL_RESAMPLE_NS, "BILINEAR", 2)
+
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent
-VISION_BIN = SCRIPTS_DIR / "vision_probe_bin"
+VISION_BIN = Path(os.environ.get("TMPDIR") or "/tmp") / "beike_vision_probe_bin"
 VISION_SRC = SCRIPTS_DIR / "vision_probe.swift"
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp"}
 
@@ -199,7 +203,7 @@ def compute_laplacian_sharpness(img: Image.Image) -> float:
     w, h = rgb.size
     scale = 480.0 / max(w, h, 1)
     if scale < 1.0:
-        rgb = rgb.resize((max(32, int(w * scale)), max(32, int(h * scale))), Image.Resampling.BILINEAR)
+        rgb = rgb.resize((max(32, int(w * scale)), max(32, int(h * scale))), PIL_BILINEAR)
 
     def _lap(gray: Image.Image) -> float:
         arr = np.asarray(gray, dtype=np.float32)
@@ -788,7 +792,7 @@ def analyze_pose_vlm(
     if vlm_engine in ("gpt", "auto") and gpt_sources:
         with Image.open(img_path) as tmp:
             tmp = tmp.convert("RGB")
-            tmp.thumbnail((768, 1024), Image.Resampling.LANCZOS)
+            tmp.thumbnail((768, 1024), PIL_LANCZOS)
             buf = io.BytesIO()
             tmp.save(buf, format="JPEG", quality=85)
             b64 = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1405,7 +1409,7 @@ def _save_clean_lora_3_4_jpg(src_p: Path, dst_jpg: Path, max_long_edge: int = 13
         cw, ch = im.size
         if max(cw, ch) > max_long_edge:
             scale = max_long_edge / float(max(cw, ch))
-            im = im.resize((max(384, int(round(cw * scale))), max(512, int(round(ch * scale)))), Image.Resampling.LANCZOS)
+            im = im.resize((max(384, int(round(cw * scale))), max(512, int(round(ch * scale)))), PIL_LANCZOS)
         tmp = dst_jpg.with_suffix(".jpg.tmp")
         im.save(tmp, format="JPEG", quality=96, subsampling=0)
         tmp.replace(dst_jpg)
@@ -1792,8 +1796,25 @@ def _normalize_env_dir(env_dir: Path) -> list[dict[str, Any]]:
 
 
 def sync_system_assets_pack(out_dir: Path, prefer_root: bool = False) -> dict[str, Any]:
-    """整理并同步轨道 A（03_system_assets_pack/，兼容 system_assets_pack 软链），补齐元数据与 manifest (v4.1)。"""
+    """整理并同步轨道 A（优先兼容 v6.1.0 中文无类目直铺包，向下兼容 03_system_assets_pack/），补齐元数据与清单。"""
     out_dir = out_dir.expanduser().resolve()
+    if dynamic_distiller._is_zh_pack_dir(out_dir):
+        p_info = dynamic_distiller._pack_paths(out_dir, is_zh=True)
+        mf_read = dynamic_distiller._pick_existing_path(p_info["manifest_file"], p_info["manifest_file_legacy"])
+        if not os.access(out_dir, os.W_OK) and mf_read.is_file():
+            manifest = json.loads(mf_read.read_text(encoding="utf-8"))
+            return {
+                "system_assets_pack": str(out_dir),
+                "is_zh": True,
+                "manifest": manifest,
+            }
+        manifest = dynamic_distiller.refresh_v4_manifest(out_dir)
+        return {
+            "system_assets_pack": str(out_dir),
+            "is_zh": True,
+            "manifest": manifest,
+        }
+
     pack_dir = out_dir / SYSTEM_PACK_DIRNAME
     pack_dir.mkdir(parents=True, exist_ok=True)
 
@@ -1803,6 +1824,7 @@ def sync_system_assets_pack(out_dir: Path, prefer_root: bool = False) -> dict[st
             manifest = json.loads((pack_dir / "asset_pack_manifest.json").read_text(encoding="utf-8"))
             return {
                 "system_assets_pack": str(pack_dir),
+                "is_zh": False,
                 "manifest": manifest,
             }
         sym = out_dir / LEGACY_SYSTEM_PACK_DIRNAME
@@ -1814,6 +1836,7 @@ def sync_system_assets_pack(out_dir: Path, prefer_root: bool = False) -> dict[st
         manifest = dynamic_distiller.refresh_v4_manifest(out_dir)
         return {
             "system_assets_pack": str(pack_dir),
+            "is_zh": False,
             "manifest": manifest,
         }
 
@@ -2010,18 +2033,41 @@ def cmd_export_system_zip(args: argparse.Namespace) -> dict[str, Any]:
 
     sync_res = sync_system_assets_pack(out_dir, prefer_root=False)
     pack_dir = Path(sync_res["system_assets_pack"])
+    is_zh = bool(sync_res.get("is_zh"))
     zip_path = Path(args.output).expanduser().resolve() if getattr(args, "output", None) else (out_dir / DEFAULT_SYSTEM_ZIP_NAME)
     zip_path.parent.mkdir(parents=True, exist_ok=True)
 
     tmp_zip = zip_path.with_suffix(".zip.tmp")
     file_count = 0
     with zipfile.ZipFile(tmp_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        for item in sorted(pack_dir.rglob("*")):
-            if item.is_dir() or _is_ignored_pack_file(item):
-                continue
-            arcname = Path(SYSTEM_PACK_DIRNAME) / item.relative_to(pack_dir)
-            zf.write(item, arcname=arcname.as_posix())
-            file_count += 1
+        if is_zh:
+            zh_targets = [
+                pack_dir / dynamic_distiller.ZH_POSE_DIRNAME,
+                pack_dir / dynamic_distiller.ZH_ENV_DIRNAME,
+                pack_dir / dynamic_distiller.ZH_COLOR_DIRNAME,
+                pack_dir / dynamic_distiller.ZH_CARDS_DIRNAME,
+            ]
+            p_info = dynamic_distiller._pack_paths(pack_dir, is_zh=True)
+            mf_p = dynamic_distiller._pick_existing_path(p_info["manifest_file"], p_info["manifest_file_legacy"])
+            if mf_p.is_file() and mf_p.parent == pack_dir:
+                zf.write(mf_p, arcname=dynamic_distiller.ZH_MANIFEST_FILE)
+                file_count += 1
+            for sub in zh_targets:
+                if not sub.is_dir():
+                    continue
+                for item in sorted(sub.rglob("*")):
+                    if item.is_dir() or _is_ignored_pack_file(item):
+                        continue
+                    arcname = item.relative_to(pack_dir)
+                    zf.write(item, arcname=arcname.as_posix())
+                    file_count += 1
+        else:
+            for item in sorted(pack_dir.rglob("*")):
+                if item.is_dir() or _is_ignored_pack_file(item):
+                    continue
+                arcname = Path(SYSTEM_PACK_DIRNAME) / item.relative_to(pack_dir)
+                zf.write(item, arcname=arcname.as_posix())
+                file_count += 1
     tmp_zip.replace(zip_path)
 
     return {
@@ -2268,11 +2314,15 @@ def build_parser() -> argparse.ArgumentParser:
     sp16.add_argument("--max-color-clusters", type=int, default=0, help="最大动态色系簇数量，0 表示不限")
     sp16.add_argument("--pose-dedup-threshold", type=float, default=0.0, help="动作姿态去重距离阈值，0 表示不去重（默认每张合格图 1 张线稿）")
     sp16.add_argument("--concurrency", type=int, default=8, help="GPU 并发请求数")
-    sp16.add_argument("--step", choices=["all", "scan", "poses", "scenes", "personas", "colors", "rules", "validate"], default="all", help="执行阶段")
+    sp16.add_argument("--step", choices=["all", "scan", "gen", "analyze", "poses", "scenes", "personas", "colors", "rules", "validate"], default="all", help="执行阶段（推荐两阶段加速：--step gen 先纯生图 ➔ --step analyze 集中微批 VLM 精校 JSON）")
     sp16.add_argument("--scan-preset", choices=["auto", "full", "curated", "core"], default="auto", help="预筛扫描缓存档位：auto/full(全量), curated(每类目Top配额), core(在产核心类目)")
     sp16.add_argument("--dry-run", action="store_true", help="仅运行扫描、去重、聚类、契约校验与占位图生成（不调用 GPU）")
     sp16.add_argument("--keep-image-cache", action="store_true", help="step=all 验收通过后保留 .distill_cache 重复中间大图（默认自动清理省空间，始终保留 JSON 缓存）")
     sp16.add_argument("--repair-broken", action="store_true", help="保留完整成品并自动检测缺线动作/坏空镜，调用 GPU 仅重绘修复不合格资产")
+    sp16.add_argument("--defer-vlm", action="store_true", help="先高速纯生图（跳过生成期全部实时 VLM 调用消除锁争抢），再由 --step analyze（或 --step all --defer-vlm 自动串联）集中微批分析写 JSON")
+    sp16.add_argument("--verify-scenes-vlm", dest="verify_scenes_vlm", action="store_true", default=True, help="配合 --step analyze 或 --defer-vlm：对已生成的空镜执行批量 VLM 语义复检并剔除残影坏图（默认开启）")
+    sp16.add_argument("--no-verify-scenes-vlm", dest="verify_scenes_vlm", action="store_false", help="显式关闭分析阶段的空镜批量 VLM 复检")
+    sp16.add_argument("--no-refresh-colors", action="store_true", help="analyze 阶段跳过渲染色卡 PNG（适用于云端 Linux 分片只出线稿/空镜/JSON，拉回 macOS 后统一渲染 PingFang SC 色卡）")
 
     sp16b = sub.add_parser("prescreen", help="v4.9 本机 Apple Vision 零 GPU 多核断点预筛（支持三风格分流、纯景/废片清删与骨骼去重配额缓存）")
     sp16b.add_argument("--input-dir", required=True, help="待预筛实拍素材根目录（如 /Volumes/H/运动户外/待清洗 或 400套）")
@@ -2332,6 +2382,21 @@ def build_parser() -> argparse.ArgumentParser:
     sp23.add_argument("--backup-pose-dir", default="/Users/huayuzulin/Downloads/贝壳AIGC内容管理平台/backend/data/uploads/jd_visual_assets/pose_single", help="可选细腻原版只读备份目录")
     sp23.add_argument("--quality", type=int, default=95, help="JPEG 编码质量（默认 95，subsampling=0）")
     sp23.add_argument("--concurrency", type=int, default=8, help="并发处理线程数（默认 8）")
+
+    sp24 = sub.add_parser("reorganize-pack", help="v7.0 将历史资产包净化并迁移重组为 场景/{室内,室外}/... 与 动作/{通用素体,手部特写,静物构图} 标准结构")
+    sp24.add_argument("--src-dir", required=True, help="原资产库根目录")
+    sp24.add_argument("--dst-dir", required=True, help="目标新资产库根目录（如 /Volumes/H/种草图文资产库）")
+    sp24.add_argument("--purge-env-after", default="", help="可选清理该时间之后（YYYY-MM-DD HH:MM:SS）生成的空镜文件")
+    sp24.add_argument("--keep-unindexed", action="store_true", help="保留未入索引的孤儿图片")
+    sp24.add_argument("--keep-catless-still", action="store_true", help="保留无 cat_l3 的旧静物线稿")
+
+    sp25 = sub.add_parser("sync-pack", help="v7.0 日常维护一键同步：在 Finder 删图或跨子目录拖拽后重整 规则/*.json 并校验")
+    sp25.add_argument("--out-dir", required=True, help="资产库根目录（如 /Volumes/H/种草图文资产库）")
+
+    sp26 = sub.add_parser("merge-packs", help="v6.3 将多台云显卡并行的分片中文资产包无损顺延合并至主资产库（SHA-256 幂等去重 + 本机 PingFang SC 色卡渲染）")
+    sp26.add_argument("--target-dir", required=True, help="目标主资产库根目录（如 /Volumes/H/运动户外_精品资产库）")
+    sp26.add_argument("--shard-dirs", required=True, help="逗号分隔的分片资产包路径列表")
+    sp26.add_argument("--cleanup-shards", action="store_true", help="合并校验 PASS 后自动删除分片暂存目录")
     return p
 
 
@@ -2458,6 +2523,9 @@ def main() -> int:
             scan_preset=str(getattr(args, "scan_preset", "auto") or "auto"),
             keep_image_cache=bool(getattr(args, "keep_image_cache", False)),
             repair_broken=bool(getattr(args, "repair_broken", False)),
+            defer_vlm=bool(getattr(args, "defer_vlm", False)),
+            verify_scenes_vlm=bool(getattr(args, "verify_scenes_vlm", False)),
+            skip_colors=bool(getattr(args, "no_refresh_colors", False)),
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         if isinstance(res.get("validation"), dict) and res["validation"].get("status") != "PASS":
@@ -2522,6 +2590,32 @@ def main() -> int:
             backup_pose_dir=(Path(bk_raw) if bk_raw else None),
             quality=int(getattr(args, "quality", 95) or 95),
             concurrency=int(getattr(args, "concurrency", 8) or 8),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if isinstance(res.get("validation"), dict) and res["validation"].get("status") != "PASS":
+            return 1
+    elif args.cmd == "reorganize-pack":
+        res = dynamic_distiller.reorganize_pack_v7(
+            Path(args.src_dir).expanduser().resolve(),
+            Path(args.dst_dir).expanduser().resolve(),
+            purge_env_after_iso=str(getattr(args, "purge_env_after", "") or ""),
+            purge_unindexed=not bool(getattr(args, "keep_unindexed", False)),
+            purge_catless_still_poses=not bool(getattr(args, "keep_catless_still", False)),
+        )
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if isinstance(res.get("validation"), dict) and res["validation"].get("status") != "PASS":
+            return 1
+    elif args.cmd == "sync-pack":
+        res = dynamic_distiller.sync_pack_from_disk(Path(args.out_dir).expanduser().resolve())
+        print(json.dumps(res, ensure_ascii=False, indent=2))
+        if isinstance(res.get("validation"), dict) and res["validation"].get("status") != "PASS":
+            return 1
+    elif args.cmd == "merge-packs":
+        shards = [Path(s.strip()).expanduser().resolve() for s in str(args.shard_dirs).split(",") if s.strip()]
+        res = dynamic_distiller.merge_dynamic_packs(
+            target_dir=Path(args.target_dir).expanduser().resolve(),
+            shard_dirs=shards,
+            cleanup_shards=bool(getattr(args, "cleanup_shards", False)),
         )
         print(json.dumps(res, ensure_ascii=False, indent=2))
         if isinstance(res.get("validation"), dict) and res["validation"].get("status") != "PASS":

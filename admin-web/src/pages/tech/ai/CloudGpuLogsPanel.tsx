@@ -207,10 +207,23 @@ export const CloudGpuLogsPanel: React.FC = () => {
 
   const latestLogIdRef = useRef<number>(0);
   const logBoxRef = useRef<HTMLDivElement | null>(null);
+  const requestSeqRef = useRef<number>(0);
+  const inFlightRef = useRef<boolean>(false);
+  const mountedRef = useRef<boolean>(true);
   const [autoFollow, setAutoFollow] = useState(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const fetchOverview = useCallback(
     async (fullReload: boolean) => {
+      if (!fullReload && inFlightRef.current) return;
+      const reqSeq = ++requestSeqRef.current;
+      inFlightRef.current = true;
       try {
         if (fullReload) setLoading(true);
         const afterId = fullReload ? 0 : latestLogIdRef.current;
@@ -221,6 +234,9 @@ export const CloudGpuLogsPanel: React.FC = () => {
           level: levelFilter,
           limit: fullReload ? 240 : 120,
         });
+        if (!mountedRef.current || reqSeq !== requestSeqRef.current) {
+          return;
+        }
         setNodes(data.nodes || []);
         setJobs(data.jobs || []);
         setLastUpdatedAt(data.serverTime || Date.now());
@@ -244,13 +260,16 @@ export const CloudGpuLogsPanel: React.FC = () => {
           });
         }
       } catch (err) {
-        if (fullReload) {
+        if (fullReload && mountedRef.current && reqSeq === requestSeqRef.current) {
           message.error(
             err instanceof Error ? err.message : '拉取云卡异步日志失败',
           );
         }
       } finally {
-        if (fullReload) setLoading(false);
+        if (reqSeq === requestSeqRef.current) {
+          inFlightRef.current = false;
+          if (fullReload && mountedRef.current) setLoading(false);
+        }
       }
     },
     [levelFilter, message, selectedJobId, sourceFilter],

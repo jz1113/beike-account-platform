@@ -147,11 +147,16 @@ export function canonicalManageHref(href: string): string {
   const queryAt = beforeHash.indexOf('?');
   const search = queryAt < 0 ? '' : beforeHash.slice(queryAt);
   const rawPath = queryAt < 0 ? beforeHash : beforeHash.slice(0, queryAt);
+  const hadManagePrefix = /^\/?manage(?:\/|$)/.test(rawPath);
   const internalPath = rawPath.replace(/^\/?manage(?:\/|$)/, '/');
   if (internalPath.startsWith('//') || /(?:^|\/)\.{1,2}(?:\/|$)/.test(internalPath)) return '/';
   const path = ('/' + internalPath.replace(/^\//, '')).replace(/\/+$/, '') || '/';
   const fixedView = retiredChannelViews[path];
-  const destination = fixedView ? '/ai/channels' : destinations[path] || path;
+  const destination = fixedView
+    ? '/ai/channels'
+    : path === '/admin' && !hadManagePrefix
+      ? '/ai/channels'
+      : destinations[path] || path;
   if (destination === '/ai/channels') return channelHref(search, hash, fixedView);
   const [page, defaults] = destination.split('?');
   if (!defaults) return page + search + hash;

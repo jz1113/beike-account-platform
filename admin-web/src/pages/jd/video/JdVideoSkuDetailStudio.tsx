@@ -33,12 +33,13 @@ import {
   Typography,
   Upload,
 } from 'antd';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type {
   JdContentItem,
   JdFilteredImageEntry,
   JdSkuPoolDetailResponse,
+  JdVideoJobItem,
 } from '@/services/manage/types';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import { JD_IMAGE_FALLBACK_DATA_URI } from '../graphic/JdSafeImage';
@@ -61,6 +62,7 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
   const [genMvLoading, setGenMvLoading] = useState(false);
   const [collecting, setCollecting] = useState(false);
   const [genVideoSlot, setGenVideoSlot] = useState<number>(0);
+  const [resumingJobId, setResumingJobId] = useState<number>(0);
 
   const [audioMode, setAudioMode] = useState<'voiceover' | 'ambient_bgm'>(
     'voiceover',
@@ -90,11 +92,32 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
     queryFn: () => jdApi.getJdVideoVoicePool(),
   });
 
+  const { data: skuJobs = [] } = useQuery<JdVideoJobItem[]>({
+    queryKey: ['jd-video-jobs', 'sku', detail?.item?.id ?? 0],
+    queryFn: () =>
+      jdApi.listJdVideoJobs({ skuPoolId: detail?.item?.id, limit: 20 }),
+    enabled: Boolean(detail?.item?.id),
+    refetchInterval: (q) => {
+      const list = q.state.data || [];
+      return list.some(
+        (j) => j.status !== 'SUCCEEDED' && j.status !== 'FAILED',
+      )
+        ? 3000
+        : 12000;
+    },
+  });
+
   const sku = detail?.item;
   const personas = voicePoolRes?.personas || [];
+  const lastInitSkuIdRef = useRef<number>(0);
 
   useEffect(() => {
-    if (!sku) return;
+    if (!sku) {
+      lastInitSkuIdRef.current = 0;
+      return;
+    }
+    if (lastInitSkuIdRef.current === sku.id) return;
+    lastInitSkuIdRef.current = sku.id;
     const part = partitionCollectedImages(sku);
     setSelectedKeptUrls(new Set(part.kept.map((it) => it.url)));
   }, [sku]);
@@ -230,6 +253,29 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
       message.error(err instanceof Error ? err.message : '提交视频生成失败');
     } finally {
       setGenVideoSlot(0);
+    }
+  };
+
+  const handleResumeSlotJob = async (job: JdVideoJobItem) => {
+    setResumingJobId(job.id);
+    try {
+      const resumed = await jdApi.generateJdSkuVideo(sku.id, {
+        slotIndex: job.slotIndex || 1,
+        audioMode:
+          job.audioMode === 'ambient_bgm' ? 'ambient_bgm' : audioMode,
+        voicePoolId: job.voicePoolId || voicePoolId || undefined,
+        autoMultiview,
+        resumeJobId: job.id,
+      });
+      message.success(
+        `已发起槽位 ${job.slotIndex} 断点续跑（${resumed.jobCode || job.jobCode}，免重复扣费）`,
+      );
+      void queryClient.invalidateQueries({ queryKey: ['jd-video-jobs'] });
+      await refreshDetail();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '断点续跑提交失败');
+    } finally {
+      setResumingJobId(0);
     }
   };
 
@@ -564,6 +610,15 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                   const produced = (sku.items || []).find(
                     (it) => it.slotIndex === slotIdx,
                   );
+                  const latestSlotJob = skuJobs.find(
+                    (j) => j.slotIndex === slotIdx,
+                  );
+                  const isSlotRunning =
+                    Boolean(latestSlotJob) &&
+                    latestSlotJob?.status !== 'SUCCEEDED' &&
+                    latestSlotJob?.status !== 'FAILED';
+                  const isSlotFailed =
+                    !produced && latestSlotJob?.status === 'FAILED';
                   return (
                     <Card
                       key={slotIdx}
@@ -600,6 +655,29 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                                 </Text>
                               </div>
                             </div>
+                          ) : isSlotFailed && latestSlotJob ? (
+                            <div>
+                              <Tag color="error" style={{ margin: 0 }}>
+                                任务中断/失败 · {latestSlotJob.jobCode}
+                              </Tag>
+                              {latestSlotJob.errorMsg && (
+                                <div>
+                                  <Text
+                                    type="danger"
+                                    style={{ fontSize: 11.5 }}
+                                  >
+                                    {latestSlotJob.errorMsg}
+                                  </Text>
+                                </div>
+                              )}
+                            </div>
+                          ) : isSlotRunning && latestSlotJob ? (
+                            <div>
+                              <Tag color="processing" style={{ margin: 0 }}>
+                                执行中（{latestSlotJob.status}）·{' '}
+                                {latestSlotJob.jobCode}
+                              </Tag>
+                            </div>
                           ) : (
                             <Text type="secondary" style={{ fontSize: 12.5 }}>
                               空槽位（待生成 15s 种草短视频）
@@ -608,25 +686,66 @@ export const JdVideoSkuDetailStudio: React.FC = () => {
                         </Space>
                         <Space size={6}>
                           {produced ? (
-                            <Button
-                              type="primary"
-                              size="small"
-                              icon={<PlayCircleOutlined />}
-                              onClick={() => setPreviewItem(produced)}
-                            >
-                              预览 / 5秒重混
-                            </Button>
+                            <>
+                              <Button
+                                type="primary"
+                                size="small"
+                                icon={<PlayCircleOutlined />}
+                                onClick={() => setPreviewItem(produced)}
+                              >
+                                预览 / 5秒重混
+                              </Button>
+                              {produced.auditStatus === 'rejected' && (
+                                <Button
+                                  danger
+                                  size="small"
+                                  icon={<VideoCameraAddOutlined />}
+                                  loading={genVideoSlot === slotIdx}
+                                  disabled={isSlotRunning}
+                                  onClick={() =>
+                                    void handleGenerateSlotVideo(slotIdx)
+                                  }
+                                >
+                                  {isSlotRunning ? '重跑中' : '驳回重生成'}
+                                </Button>
+                              )}
+                            </>
+                          ) : isSlotFailed && latestSlotJob ? (
+                            <>
+                              <Button
+                                type="primary"
+                                size="small"
+                                icon={<ReloadOutlined />}
+                                loading={resumingJobId === latestSlotJob.id}
+                                onClick={() =>
+                                  void handleResumeSlotJob(latestSlotJob)
+                                }
+                              >
+                                断点续跑
+                              </Button>
+                              <Button
+                                size="small"
+                                icon={<VideoCameraAddOutlined />}
+                                loading={genVideoSlot === slotIdx}
+                                onClick={() =>
+                                  void handleGenerateSlotVideo(slotIdx)
+                                }
+                              >
+                                重跑该槽位
+                              </Button>
+                            </>
                           ) : (
                             <Button
                               type="primary"
                               size="small"
                               icon={<VideoCameraAddOutlined />}
                               loading={genVideoSlot === slotIdx}
+                              disabled={isSlotRunning}
                               onClick={() =>
                                 void handleGenerateSlotVideo(slotIdx)
                               }
                             >
-                              生成该槽位
+                              {isSlotRunning ? '任务执行中' : '生成该槽位'}
                             </Button>
                           )}
                         </Space>

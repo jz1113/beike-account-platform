@@ -3,16 +3,53 @@ package aigateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
+
+type taskRefreshLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
+var (
+	taskRefreshLocksMu sync.Mutex
+	taskRefreshLocks   = make(map[string]*taskRefreshLockEntry)
+)
+
+func lockAiTaskRefresh(taskID string) func() {
+	if strings.TrimSpace(taskID) == "" {
+		return func() {}
+	}
+	taskRefreshLocksMu.Lock()
+	entry, ok := taskRefreshLocks[taskID]
+	if !ok {
+		entry = &taskRefreshLockEntry{}
+		taskRefreshLocks[taskID] = entry
+	}
+	entry.refs++
+	taskRefreshLocksMu.Unlock()
+
+	entry.mu.Lock()
+	return func() {
+		entry.mu.Unlock()
+		taskRefreshLocksMu.Lock()
+		entry.refs--
+		if entry.refs <= 0 {
+			delete(taskRefreshLocks, taskID)
+		}
+		taskRefreshLocksMu.Unlock()
+	}
+}
 
 // AcceptedTaskSaveError 表示上游已经受理，重新发起生成可能重复扣费。
 type AcceptedTaskSaveError struct {
@@ -78,13 +115,27 @@ func RefreshAiTask(ctx context.Context, st *store.Store, task *model.AiTask) (*m
 	if strings.TrimSpace(task.UpstreamTaskID) == "" {
 		return task, nil
 	}
+	unlock := lockAiTaskRefresh(task.TaskID)
+	defer unlock()
+
+	if st != nil && strings.TrimSpace(task.TaskID) != "" {
+		if latest, gErr := st.GetAiTask(task.TaskID); gErr == nil && latest != nil {
+			if latest.Status != "PENDING" && latest.Status != "RUNNING" {
+				*task = *latest
+				return task, nil
+			}
+			*task = *latest
+		}
+	}
+
 	sites, err := st.ListAiProviderSites(true)
 	if err != nil {
 		return task, err
 	}
 	siteMap := buildSiteSummaryMap(sites)
 	site, ok := siteMap[task.SiteID]
-	if !ok || strings.TrimSpace(site.APIKey) == "" {
+	proto := ResolveProtocol(site)
+	if !ok || (strings.TrimSpace(site.APIKey) == "" && proto != "minimax_h3") {
 		return task, nil
 	}
 
@@ -94,28 +145,33 @@ func RefreshAiTask(ctx context.Context, st *store.Store, task *model.AiTask) (*m
 	next.LastPolledAt = time.Now().UnixMilli()
 
 	for _, ep := range pollURLs {
-		authHeader := "Bearer " + site.APIKey
-		if ResolveProtocol(site) == "vidu" {
-			authHeader = "Token " + strings.TrimSpace(site.APIKey)
+		if ctx.Err() != nil {
+			return task, ctx.Err()
 		}
-		status, raw, callErr := doHTTPJSON(ctx, http.MethodGet, ep, map[string]string{
-			"Authorization": authHeader,
-		}, nil, 15*time.Second)
+		headers := map[string]string{}
+		if k := strings.TrimSpace(site.APIKey); k != "" && !strings.EqualFold(k, "none") {
+			if proto == "vidu" {
+				headers["Authorization"] = "Token " + k
+			} else {
+				headers["Authorization"] = "Bearer " + k
+			}
+		}
+		status, raw, callErr := doHTTPJSON(ctx, http.MethodGet, ep, headers, nil, 15*time.Second)
 		if callErr != nil || status >= 500 {
 			continue
 		}
 		if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
 			continue
 		}
-		var parsed map[string]any
-		if json.Unmarshal(raw, &parsed) != nil {
+		parsed := decodeJSONMapUseNumber(raw)
+		if parsed == nil {
 			continue
 		}
 		next.PollURL = ep
 		next.RawResponse = truncateString(string(raw), 8000)
 
 		if next.Modality == "image" {
-			applyImagePollResult(st, &next, parsed)
+			applyImagePollResultWithSite(ctx, st, site, &next, parsed)
 		} else {
 			applyVideoPollResult(ctx, site, &next, parsed)
 		}
@@ -141,6 +197,11 @@ func buildCandidatePollURLs(task *model.AiTask, site model.AiProviderSite) []str
 		urls = append(urls, strings.ReplaceAll(task.PollURL, "{taskId}", url.PathEscape(task.UpstreamTaskID)))
 	}
 	root := normalizeRootURL(site.BaseURL)
+	if ResolveProtocol(site) == "minimax_h3" {
+		if eff := resolveEffectiveSelfHostRoot(site.BaseURL, task.ModelID); eff != "" {
+			root = eff
+		}
+	}
 	tid := url.PathEscape(task.UpstreamTaskID)
 	if task.Modality == "image" {
 		urls = append(urls,
@@ -195,20 +256,141 @@ func buildCandidatePollURLs(task *model.AiTask, site model.AiProviderSite) []str
 }
 
 func applyImagePollResult(st *store.Store, task *model.AiTask, parsed map[string]any) {
+	applyImagePollResultWithSite(context.Background(), st, model.AiProviderSite{}, task, parsed)
+}
+
+func resolvePollImageBaseRoot(task *model.AiTask, site model.AiProviderSite) string {
+	if task != nil && strings.TrimSpace(task.PollURL) != "" {
+		if pu, err := url.Parse(strings.TrimSpace(task.PollURL)); err == nil && (pu.Scheme == "http" || pu.Scheme == "https") && pu.Host != "" {
+			return pu.Scheme + "://" + pu.Host
+		}
+	}
+	if strings.TrimSpace(site.BaseURL) != "" {
+		modelID := ""
+		if task != nil {
+			modelID = task.ModelID
+		}
+		if ResolveProtocol(site) == "minimax_h3" {
+			if eff := resolveEffectiveSelfHostRoot(site.BaseURL, modelID); eff != "" {
+				return eff
+			}
+		}
+		return normalizeRootURL(site.BaseURL)
+	}
+	return ""
+}
+
+func isSelfHostOrTunnelImageURL(raw string, site model.AiProviderSite) (needsPersist bool, parsedURL *url.URL, isRelative bool) {
+	u := strings.TrimSpace(raw)
+	if u == "" || strings.HasPrefix(u, "/api/open/v1/files/") {
+		return false, nil, false
+	}
+	low := strings.ToLower(u)
+	if !strings.HasPrefix(low, "http://") && !strings.HasPrefix(low, "https://") {
+		return true, nil, true
+	}
+	pu, err := url.Parse(u)
+	if err != nil || pu.Host == "" {
+		return true, nil, true
+	}
+	host := strings.ToLower(pu.Hostname())
+	if ResolveProtocol(site) == "minimax_h3" ||
+		isLoopbackHost(host) ||
+		host == "0.0.0.0" ||
+		isAutoDLCloudHost(host) ||
+		IsMiniMaxH3SelfHostBase(u) {
+		return true, pu, false
+	}
+	return false, pu, false
+}
+
+func applyImagePollResultWithSite(ctx context.Context, st *store.Store, site model.AiProviderSite, task *model.AiTask, parsed map[string]any) {
 	node := unwrapTaskNode(parsed)
 	rawStatus := strings.ToUpper(firstNonEmptyString(node, "status", "task_status", "state"))
 	if rawStatus == "" {
 		rawStatus = strings.ToUpper(firstNonEmptyString(parsed, "status", "task_status", "state"))
 	}
 
-	_, urls := extractImageOutcome(node, st.DataDir())
+	_, urls, outErr := extractImageOutcomeContext(ctx, node, st.DataDir())
+	if outErr != nil {
+		task.Status = "FAILED"
+		task.Progress = "0%"
+		task.ResultURLs = nil
+		task.ErrorMsg = "保存生成图片失败：" + outErr.Error()
+		return
+	}
 	if len(urls) == 0 {
-		_, urls = extractImageOutcome(parsed, st.DataDir())
+		_, urls, outErr = extractImageOutcomeContext(ctx, parsed, st.DataDir())
+		if outErr != nil {
+			task.Status = "FAILED"
+			task.Progress = "0%"
+			task.ResultURLs = nil
+			task.ErrorMsg = "保存生成图片失败：" + outErr.Error()
+			return
+		}
 	}
 	if len(urls) > 0 {
+		effectiveRoot := resolvePollImageBaseRoot(task, site)
+		localized := make([]string, 0, len(urls))
+		for _, rawURL := range urls {
+			u := strings.TrimSpace(rawURL)
+			needsPersist, parsedURL, isRel := isSelfHostOrTunnelImageURL(u, site)
+			if !needsPersist {
+				localized = append(localized, u)
+				continue
+			}
+			fetchURL := u
+			if isRel {
+				if effectiveRoot == "" {
+					task.Status = "FAILED"
+					task.Progress = "0%"
+					task.ResultURLs = nil
+					task.ErrorMsg = fmt.Sprintf("自建图片返回相对路径 %q 但缺少有效站点根地址，无法拉取持久化", u)
+					return
+				}
+				fetchURL = strings.TrimRight(effectiveRoot, "/") + "/" + strings.TrimLeft(u, "/")
+			} else if parsedURL != nil && strings.EqualFold(parsedURL.Hostname(), "0.0.0.0") && effectiveRoot != "" {
+				if effParsed, eErr := url.Parse(effectiveRoot); eErr == nil && effParsed.Host != "" {
+					copied := *parsedURL
+					copied.Scheme = effParsed.Scheme
+					copied.Host = effParsed.Host
+					fetchURL = copied.String()
+				}
+			}
+			saved, dlErr := fetchSelfHostImageToOutputs(ctx, st.DataDir(), fetchURL, site.APIKey)
+			if (dlErr != nil || strings.TrimSpace(saved) == "") && parsedURL != nil && isLoopbackHost(parsedURL.Hostname()) && effectiveRoot != "" {
+				if effParsed, eErr := url.Parse(effectiveRoot); eErr == nil && effParsed.Host != "" && effParsed.Host != parsedURL.Host {
+					copied := *parsedURL
+					copied.Scheme = effParsed.Scheme
+					copied.Host = effParsed.Host
+					if retrySaved, retryErr := fetchSelfHostImageToOutputs(ctx, st.DataDir(), copied.String(), site.APIKey); retryErr == nil && strings.TrimSpace(retrySaved) != "" {
+						saved = retrySaved
+						dlErr = nil
+					}
+				}
+			}
+			if dlErr != nil || strings.TrimSpace(saved) == "" {
+				if dlErr == nil {
+					dlErr = errors.New("持久化后返回空地址")
+				}
+				task.Status = "FAILED"
+				task.Progress = "0%"
+				task.ResultURLs = nil
+				task.ErrorMsg = fmt.Sprintf("拉取并持久化自建图片失败：%v", dlErr)
+				return
+			}
+			localized = append(localized, saved)
+		}
+		if len(localized) == 0 {
+			task.Status = "FAILED"
+			task.Progress = "0%"
+			task.ResultURLs = nil
+			task.ErrorMsg = "未能生成有效图片地址"
+			return
+		}
 		task.Status = "SUCCEEDED"
 		task.Progress = "100%"
-		task.ResultURLs = urls
+		task.ResultURLs = localized
 		return
 	}
 	if isDoneStatus(rawStatus) {

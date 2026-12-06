@@ -47,6 +47,7 @@ requestRecord.mock.js
 /backend/run_jd_posts
 /backend/data/
 /release/
+**/vision_probe_bin
 *.db
 *.db-shm
 *.db-wal

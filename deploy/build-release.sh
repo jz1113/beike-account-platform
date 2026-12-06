@@ -33,7 +33,18 @@ echo "==> [1/4] 构建管理中心前端 (admin-web/dist/) 与创作前端 (crea
 cd "${ROOT_DIR}/admin-web"
 npm run build
 cd "${ROOT_DIR}/creator"
-npx --yes pnpm@10.13.1 run build:ui
+if command -v pnpm >/dev/null 2>&1; then
+  PNPM_CMD=(pnpm)
+else
+  PNPM_CMD=(npx --yes pnpm@10.13.1)
+fi
+echo "--> 执行 creator 静态检查 (typecheck / lint / boundaries / architecture)..."
+"${PNPM_CMD[@]}" run typecheck
+"${PNPM_CMD[@]}" run typecheck:client
+"${PNPM_CMD[@]}" run lint:all
+"${PNPM_CMD[@]}" run lint:boundaries
+"${PNPM_CMD[@]}" run check:architecture-lines
+"${PNPM_CMD[@]}" run build:ui
 
 echo "==> [2/4] 检验并准备 Go 后端 (${TARGET_OS}/${TARGET_ARCH})"
 mkdir -p "${STAGE_DIR}/backend"
@@ -122,13 +133,16 @@ cp -R "${ROOT_DIR}/creator/models/builtin" "${STAGE_DIR}/creator/models/"
 cp "${ROOT_DIR}"/creator/src/shared/data/{modelCatalog,officialMasterRecipes,remote-host-suffixes}.json "${STAGE_DIR}/creator/src/shared/data/"
 DEPLOY_FILES=(
   server-compile.sh backup.py verify_snapshot.py pull-backup.sh
+  prune_releases.py deploy-release.sh
   beike-aigc.service beike-aigc-backup.service beike-aigc-backup.timer
+  beike-aigc-release-prune.service beike-aigc-release-prune.timer
   env.production.example nginx.conf.example 部署说明.md
 )
 for file in "${DEPLOY_FILES[@]}"; do
   cp "${ROOT_DIR}/deploy/${file}" "${STAGE_DIR}/deploy/"
 done
-chmod +x "${STAGE_DIR}/deploy/backup.py" "${STAGE_DIR}/deploy/server-compile.sh"
+chmod +x "${STAGE_DIR}/deploy/backup.py" "${STAGE_DIR}/deploy/server-compile.sh" \
+  "${STAGE_DIR}/deploy/prune_releases.py" "${STAGE_DIR}/deploy/deploy-release.sh"
 
 echo "==> [4/4] 生成发布压缩包与 SHA-256 校验值"
 cd "${BUILD_DIR}"
@@ -141,5 +155,7 @@ fi
 # 同名并发构建不能覆盖已发布文件。
 ln "${RELEASE_NAME}.tar.gz" "${TAR_PATH}"
 mv "${RELEASE_NAME}.tar.gz.sha256" "${TAR_PATH}.sha256"
+
+python3 "${ROOT_DIR}/deploy/prune_releases.py" --local-dir "${RELEASE_DIR}" --keep "${KEEP_LOCAL_RELEASES:-1}"
 
 echo "[完成] 发布包已生成: ${TAR_PATH} (预编译二进制=${BUILT_BINARY})"

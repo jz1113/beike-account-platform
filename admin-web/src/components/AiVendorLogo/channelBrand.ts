@@ -20,11 +20,11 @@ type ChannelBrand = {
 };
 const brands: ChannelBrand[] = [
   {
-    names: ['MiniMax-H3 自建推理', 'MiniMax-H3 自建', 'NVIDIA', '英伟达'],
+    names: ['英伟达自建', 'NVIDIA', '英伟达', 'MiniMax-H3 自建推理', 'MiniMax-H3 自建'],
     domains: ['nvidia.com', 'seetacloud.com', 'autodl.pro', 'autodl.com'],
-    protocols: ['minimax_h3', 'minimax-h3-selfhost'],
+    protocols: ['minimax_h3', 'minimax-h3-selfhost', 'nvidia_selfhost', 'nvidia-selfhost'],
     matchUrl: (url) =>
-      url.port === '6006' &&
+      ['6006', '16006', '6007', '16007'].includes(url.port) &&
       ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(
         url.hostname.toLowerCase(),
       ),

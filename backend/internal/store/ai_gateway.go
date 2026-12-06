@@ -83,10 +83,10 @@ func MaskAPIKey(raw string) string {
 	return string(runes[:4]) + "••••••••" + string(runes[len(runes)-4:])
 }
 
-// isKeyOptionalSite 判断站点是否属于免 API Key 直连的自建 MiniMax-H3-Image 服务
+// isKeyOptionalSite 判断站点是否属于免 API Key 直连的英伟达自建推理服务
 func isKeyOptionalSite(protocolMode, baseURL string) bool {
 	mode := strings.ToLower(strings.TrimSpace(protocolMode))
-	if mode == "minimax_h3" || mode == "minimax-h3-selfhost" {
+	if mode == "minimax_h3" || mode == "minimax-h3-selfhost" || mode == "nvidia_selfhost" || mode == "nvidia-selfhost" {
 		return true
 	}
 	if mode != "" && mode != "auto" {
@@ -97,10 +97,13 @@ func isKeyOptionalSite(protocolMode, baseURL string) bool {
 		return false
 	}
 	host := strings.ToLower(u.Hostname())
-	if u.Port() == "6006" && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
+	port := u.Port()
+	if (port == "6006" || port == "16006" || port == "6007" || port == "16007") && (host == "127.0.0.1" || host == "localhost" || host == "::1") {
 		return true
 	}
-	return strings.HasSuffix(host, ".seetacloud.com") || host == "seetacloud.com"
+	return strings.HasSuffix(host, ".seetacloud.com") || host == "seetacloud.com" ||
+		strings.HasSuffix(host, ".autodl.com") || host == "autodl.com" ||
+		strings.HasSuffix(host, ".autodl.pro") || host == "autodl.pro"
 }
 
 // sanitizeSiteKey 清洗站点密钥，并剔除免密自建服务误粘贴的 http(s):// 接口地址
@@ -619,7 +622,7 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 	if t.RawResponse == "" {
 		t.RawResponse = "{}"
 	}
-	_, err := s.db.Exec(`
+	res, err := s.db.Exec(`
 		INSERT INTO ai_tasks (
 			task_id, modality, scope_type, project_key, model_id, wire_model,
 			site_id, site_name, site_base_url, upstream_task_id, submit_url, poll_url,
@@ -649,7 +652,8 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 			duration_ms = excluded.duration_ms,
 			poll_count = excluded.poll_count,
 			last_polled_at = excluded.last_polled_at,
-			updated_at = excluded.updated_at`,
+			updated_at = excluded.updated_at
+		WHERE ai_tasks.status NOT IN ('SUCCEEDED', 'FAILED')`,
 		t.TaskID, t.Modality, t.ScopeType, t.ProjectKey, t.ModelID, t.WireModel,
 		t.SiteID, t.SiteName, t.SiteBaseURL, t.UpstreamTaskID, t.SubmitURL, t.PollURL,
 		t.Status, t.Progress, boolToInt(t.PEEnabled), t.PEMode, t.RawPrompt, t.FinalPrompt,
@@ -657,13 +661,21 @@ func (s *Store) SaveAiTask(t model.AiTask) error {
 		t.DurationMs, t.PollCount, t.LastPolledAt, t.CreatedBy, t.OwnerSubject, t.CreatedAt, t.UpdatedAt,
 	)
 	if err == nil {
-		switch strings.ToUpper(strings.TrimSpace(t.Status)) {
-		case "PENDING", "RUNNING", "SUCCEEDED", "FAILED":
-			s.aiTaskMu.RLock()
-			observer := s.onAiTaskSaved
-			s.aiTaskMu.RUnlock()
-			if observer != nil {
-				observer(t)
+		shouldNotify := true
+		if res != nil {
+			if affected, affErr := res.RowsAffected(); affErr == nil && affected == 0 {
+				shouldNotify = false
+			}
+		}
+		if shouldNotify {
+			switch strings.ToUpper(strings.TrimSpace(t.Status)) {
+			case "PENDING", "RUNNING", "SUCCEEDED", "FAILED":
+				s.aiTaskMu.RLock()
+				observer := s.onAiTaskSaved
+				s.aiTaskMu.RUnlock()
+				if observer != nil {
+					observer(t)
+				}
 			}
 		}
 	}

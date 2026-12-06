@@ -100,6 +100,10 @@ function collectPostImageUrls(post: JdContentItem): string[] {
   return urls;
 }
 
+function asRecord(val: unknown): Record<string, unknown> {
+  return val && typeof val === 'object' ? (val as Record<string, unknown>) : {};
+}
+
 function parseSlotSummary(
   post: JdContentItem,
   idx: number,
@@ -108,20 +112,11 @@ function parseSlotSummary(
   SlotRecipeSummary,
   'hasTitlePrefixCollision' | 'hasSceneCollision' | 'hasPersonaCollision'
 > {
-  const rAny = (recipe || {}) as Record<string, any>;
-  const selAssets =
-    (rAny.selected_assets as Record<string, any>) ||
-    (rAny.selectedAssets as Record<string, any>) ||
-    {};
-  const envSheet = (selAssets.env_sheet as Record<string, any>) || {};
-  const personaCard =
-    (rAny.selected_persona as Record<string, any>) ||
-    (selAssets.persona_card as Record<string, any>) ||
-    {};
-  const lightRule =
-    (rAny.lighting_rule as Record<string, any>) ||
-    (selAssets.lighting_rule as Record<string, any>) ||
-    {};
+  const rAny = asRecord(recipe);
+  const selAssets = asRecord(rAny.selected_assets ?? rAny.selectedAssets);
+  const envSheet = asRecord(selAssets.env_sheet);
+  const personaCard = asRecord(rAny.selected_persona ?? selAssets.persona_card);
+  const lightRule = asRecord(rAny.lighting_rule ?? selAssets.lighting_rule);
 
   const sceneGroupId = String(
     envSheet.scene_group_id ||
@@ -321,7 +316,7 @@ export const JdOutfitSelectionGallery: React.FC<
     }
 
     for (const extra of overflow) {
-      const emptyIdx = allocated.findIndex((item) => item === null);
+      const emptyIdx = allocated.indexOf(null);
       if (emptyIdx === -1) break;
       allocated[emptyIdx] = extra;
     }
@@ -408,7 +403,7 @@ export const JdOutfitSelectionGallery: React.FC<
     aspectRatio: '3 / 4' | '4 / 5',
   ) => {
     const s = slotItem.summary;
-    if (!s || !s.images[0]) {
+    if (!s?.images[0]) {
       return (
         <div
           key={`placeholder-slot-${slotItem.slotNo}`}

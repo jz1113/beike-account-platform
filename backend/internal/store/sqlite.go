@@ -863,6 +863,7 @@ CREATE TABLE IF NOT EXISTS jd_audit_feedback (
 	scene_group_id TEXT NOT NULL DEFAULT '',
 	affected_pose_uids_json TEXT NOT NULL DEFAULT '[]',
 	asset_dispositions_json TEXT NOT NULL DEFAULT '[]',
+	deleted_media_json TEXT NOT NULL DEFAULT '[]',
 	auditor_name TEXT NOT NULL DEFAULT '',
 	created_at INTEGER NOT NULL DEFAULT 0
 );
@@ -1242,6 +1243,7 @@ CREATE INDEX IF NOT EXISTS idx_cloud_gpu_logs_job ON cloud_gpu_logs(job_id, id D
 	s.addColumnIfMissing("jd_contents", "assign_date TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("jd_sku_pool", "assign_date TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("jd_sku_pool", "source_sheet TEXT NOT NULL DEFAULT ''")
+	s.addColumnIfMissing("jd_audit_feedback", "deleted_media_json TEXT NOT NULL DEFAULT '[]'")
 	s.addColumnIfMissing("biz_databank_items", "online_id TEXT NOT NULL DEFAULT ''")
 	s.addColumnIfMissing("quark_settings", "min_followers_bilibili INTEGER NOT NULL DEFAULT 0")
 	s.addColumnIfMissing("quark_settings", "reject_reasons_json TEXT NOT NULL DEFAULT ''")

@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -12,6 +13,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	yuntuembed "beike.local/cloud/src/backend/embed"
 	"meituan-novel-backend/internal/model"
 	"meituan-novel-backend/internal/store"
 )
@@ -240,5 +242,169 @@ func TestHandleProbeAiSitePreservesMiniMaxH3Diagnostic(t *testing.T) {
 	}
 	if !strings.Contains(parsed.Data.Message, "NVIDIA RTX PRO 6000") || !strings.Contains(parsed.Data.Message, "character_swap") {
 		t.Fatalf("期望保留 GPU 与 LoRA 诊断信息，实际 msg=%q", parsed.Data.Message)
+	}
+}
+
+func TestOpenGatewayZeroQuotaStrictSelfHostIsolation(t *testing.T) {
+	dir := t.TempDir()
+	st, err := store.NewWithConfig(store.Config{DBPath: filepath.Join(dir, "quota_iso.db"), DataDir: dir})
+	if err != nil {
+		t.Fatalf("init store failed: %v", err)
+	}
+	defer st.Close()
+
+	const secret = "test-jwt-secret-quota-iso"
+	srv := New(st, secret, "")
+	bridge := NewYuntuBridge(srv)
+	ctx := t.Context()
+	rt, err := yuntuembed.NewEmbeddedRuntime(ctx, yuntuembed.Options{
+		DataDir:        filepath.Join(dir, "yuntu"),
+		ProjectRoot:    filepath.Join("..", "..", "..", "creator"),
+		RelaySecretKey: "test-relay-secret-iso",
+		Enterprise:     bridge,
+		Production:     false,
+	})
+	if err != nil {
+		t.Fatalf("init embedded runtime failed: %v", err)
+	}
+	defer rt.Shutdown(context.Background())
+	bridge.SetRuntime(rt)
+	srv.SetYuntuHook(bridge)
+
+	var paidHits atomic.Int32
+	paidUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paidHits.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"paid-task","status":"SUCCEEDED","data":[{"url":"https://example.invalid/paid.png"}]}`)
+	}))
+	defer paidUpstream.Close()
+
+	selfHostUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/health":
+			_, _ = io.WriteString(w, `{"status":"ok","model":"minimax-h3-image"}`)
+		case "/v1/images/generations":
+			_, _ = io.WriteString(w, `{"task_id":"selfhost-ok"}`)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer selfHostUpstream.Close()
+
+	_, err = st.SaveAiProviderSite(model.AiProviderSite{
+		Name: "商业付费站", BaseURL: paidUpstream.URL, APIKey: "sk-paid",
+		ProtocolMode: "openai_relay", SupportedModels: []string{"minimax-h3-image"}, Priority: 100, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	selfHostID, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name: "自建免费站", BaseURL: selfHostUpstream.URL, APIKey: "none",
+		ProtocolMode: "minimax_h3", SupportedModels: []string{"minimax-h3-image"}, Priority: 150, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	op := mustCreateTestUser(t, st, model.User{
+		Username: "zero_quota_user", Nickname: "零额度用户", Role: "biz_uploader",
+		DeptCode: "jd", BizLine: "jd_graphic", AllowedProjects: []string{"jd_graphic"},
+		YuntuEnabled: true, AiQuotaMicros: 0,
+	}, "Pass123456")
+	if err := bridge.SyncUserQuota(ctx, op); err != nil {
+		t.Fatalf("sync user quota failed: %v", err)
+	}
+	tok := makeAuthToken(t, secret, op)
+	h := srv.Handler()
+
+	// 1. 当 0 额度用户通过 excludeSiteIds 排除自建站点时，必须返回 402 阻断，绝不能穿透到商业付费站
+	bodyExcluded := fmt.Sprintf(`{"model":"minimax-h3-image","prompt":"test","projectKey":"jd_graphic","excludeSiteIds":[%d]}`, selfHostID)
+	rec := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/images/generations", tok, json.RawMessage(bodyExcluded))
+	if rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("0 额度排除自建站后应返回 402，实际=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if paidHits.Load() != 0 {
+		t.Fatalf("商业付费站不应收到任何请求，实际=%d", paidHits.Load())
+	}
+
+	// 2. 不排除自建站时正常走自建站，同样不触发商业付费站
+	bodyAllowed := `{"model":"minimax-h3-image","prompt":"test","projectKey":"jd_graphic"}`
+	recOK := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/images/generations", tok, json.RawMessage(bodyAllowed))
+	if recOK.Code != http.StatusOK {
+		t.Fatalf("0 额度走连通自建站应放行，实际=%d body=%s", recOK.Code, recOK.Body.String())
+	}
+	if paidHits.Load() != 0 {
+		t.Fatalf("0 额度命中自建站时商业站不应被调用，实际=%d", paidHits.Load())
+	}
+}
+
+func TestOpenGatewayInboundKeyProjectScoping(t *testing.T) {
+	srv, st, _ := setupTestServer(t)
+	h := srv.Handler()
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"id":"chat-ok","choices":[{"message":{"content":"ok"}}]}`)
+	}))
+	defer upstream.Close()
+	_, err := st.SaveAiProviderSite(model.AiProviderSite{
+		Name: "OpenChatSite", BaseURL: upstream.URL, APIKey: "sk-chat",
+		ProtocolMode: "openai_relay", AllowAnyModel: true, Enabled: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	singleKeySecret := "inbound-single-jd-key"
+	if err := st.SaveTechApiKey(model.TechApiKey{
+		Name: "京东图文专用Key", Direction: "inbound", ScopeType: "project",
+		ProjectKeys: []string{"jd_graphic"}, AppSecret: singleKeySecret, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	multiKeySecret := "inbound-multi-key"
+	if err := st.SaveTechApiKey(model.TechApiKey{
+		Name: "双项目Key", Direction: "inbound", ScopeType: "project",
+		ProjectKeys: []string{"jd_graphic", "jd_video"}, AppSecret: multiKeySecret, Enabled: true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 越权指定未授权的 projectKey 必须被 403 拦截
+	recCross := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", singleKeySecret, map[string]any{
+		"model": "gpt-4o", "prompt": "hi", "projectKey": "meituan_novel",
+	})
+	if recCross.Code != http.StatusForbidden {
+		t.Fatalf("单项目 APIKey 越权访问其他项目应返回 403，实际=%d body=%s", recCross.Code, recCross.Body.String())
+	}
+
+	// 2. 多项目 APIKey 未显式指定或传 global 必须被 403 拦截
+	for _, pk := range []string{"", "global"} {
+		recAmb := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", multiKeySecret, map[string]any{
+			"model": "gpt-4o", "prompt": "hi", "projectKey": pk,
+		})
+		if recAmb.Code != http.StatusForbidden {
+			t.Fatalf("多项目 APIKey 传 projectKey=%q 应返回 403，实际=%d body=%s", pk, recAmb.Code, recAmb.Body.String())
+		}
+	}
+
+	// 3. 单项目 APIKey 省略 projectKey 时自动收敛为唯一授权项目并放行
+	recAuto := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", singleKeySecret, map[string]any{
+		"model": "gpt-4o", "prompt": "hi",
+	})
+	if recAuto.Code != http.StatusOK {
+		t.Fatalf("单项目 APIKey 空传 projectKey 应自动收敛放行，实际=%d body=%s", recAuto.Code, recAuto.Body.String())
+	}
+
+	// 4. 关闭目标项目的 AI 开关后，即使在授权范围内也必须返回 403 拦截
+	if _, err := st.UpdateProjectAiConfig("jd_graphic", false, []string{"chat"}, "停用", "admin"); err != nil {
+		t.Fatalf("停用项目 AI 开关失败: %v", err)
+	}
+	recDisabled := doJSONRequest(t, h, http.MethodPost, "/api/open/v1/chat/completions", singleKeySecret, map[string]any{
+		"model": "gpt-4o", "prompt": "hi", "projectKey": "jd_graphic",
+	})
+	if recDisabled.Code != http.StatusForbidden {
+		t.Fatalf("目标项目已停用 AI 服务时应返回 403，实际=%d body=%s", recDisabled.Code, recDisabled.Body.String())
 	}
 }

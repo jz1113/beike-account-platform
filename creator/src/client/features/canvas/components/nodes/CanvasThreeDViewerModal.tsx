@@ -151,10 +151,40 @@ export function CanvasThreeDViewerModal({
       resize();
       setWebglReady(true);
 
+      type DisposableResource = { dispose?: () => void };
+      type DisposableMaterial = DisposableResource & Record<string, unknown>;
+      const disposeMaterial = (material: DisposableMaterial) => {
+        for (const value of Object.values(material)) {
+          if (value && typeof value === 'object' && 'isTexture' in value && typeof (value as DisposableResource).dispose === 'function') {
+            (value as DisposableResource).dispose?.();
+          }
+        }
+        material.dispose?.();
+      };
+
+      const disposeObject3D = (root: typeof gltf.scene) => {
+        root.traverse((child) => {
+          const meshLike = child as {
+            geometry?: DisposableResource;
+            material?: DisposableMaterial | DisposableMaterial[];
+          };
+          meshLike.geometry?.dispose?.();
+          if (Array.isArray(meshLike.material)) {
+            for (const item of meshLike.material) disposeMaterial(item);
+          } else if (meshLike.material) {
+            disposeMaterial(meshLike.material);
+          }
+        });
+      };
+
       cleanup = () => {
         observer.disconnect();
+        controls.removeEventListener('change', draw);
         controls.dispose();
+        disposeObject3D(gltf.scene);
+        scene.clear();
         renderer.dispose();
+        renderer.forceContextLoss();
         renderer.domElement.remove();
         webglCanvasRef.current = null;
         lightsHandlerRef.current = null;

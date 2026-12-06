@@ -9,9 +9,11 @@ import {
   LinkOutlined,
   PlusOutlined,
   ReloadOutlined,
+  RobotOutlined,
   SafetyCertificateOutlined,
   SearchOutlined,
   SoundOutlined,
+  StopOutlined,
   UnorderedListOutlined,
   UploadOutlined,
 } from '@ant-design/icons';
@@ -38,6 +40,7 @@ import {
   Input,
   InputNumber,
   Modal,
+  Progress,
   Row,
   Segmented,
   Select,
@@ -55,7 +58,11 @@ import dayjs from 'dayjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FilterTabs } from '@/components/FilterTabs';
 import { jdApi } from '@/services/manage/jd';
-import type { JdSkuPoolItem } from '@/services/manage/types';
+import type {
+  JdCollectJobStatus,
+  JdFilterJobStatus,
+  JdSkuPoolItem,
+} from '@/services/manage/types';
 import JdWorkspace from '../components/JdWorkspace';
 import { partitionCollectedImages } from '../graphic/JdGraphicSplitView';
 import {
@@ -251,9 +258,25 @@ const JdVideoProductionStudio: React.FC = () => {
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [collectingId, setCollectingId] = useState<number>(0);
   const [batchCollecting, setBatchCollecting] = useState(false);
+  const [batchFiltering, setBatchFiltering] = useState(false);
+  const prevCollectDoneRef = useRef<number>(0);
+  const prevCollectRunningRef = useRef<boolean>(false);
+  const prevFilterDoneRef = useRef<number>(0);
+  const prevFilterRunningRef = useRef<boolean>(false);
 
   const [previewingVoiceId, setPreviewingVoiceId] = useState<string>('');
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const voicePreviewSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      audioRef.current?.pause();
+      audioRef.current = null;
+    };
+  }, []);
 
   const trackParams = useMemo(() => {
     switch (track) {
@@ -299,6 +322,58 @@ const JdVideoProductionStudio: React.FC = () => {
     queryFn: () => jdApi.listJdVideoSkus(queryParams),
     placeholderData: keepPreviousData,
   });
+
+  const { data: collectJob, refetch: refetchCollectJob } =
+    useQuery<JdCollectJobStatus>({
+      queryKey: ['jd-video-collect-job'],
+      queryFn: () => jdApi.getJdVideoCollectJob(),
+      refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+    });
+
+  const { data: filterJob, refetch: refetchFilterJob } =
+    useQuery<JdFilterJobStatus>({
+      queryKey: ['jd-video-filter-job'],
+      queryFn: () => jdApi.getJdVideoFilterJob(),
+      refetchInterval: (q) => (q.state.data?.running ? 2000 : false),
+    });
+
+  useEffect(() => {
+    if (!collectJob) return;
+    const doneChanged = collectJob.done !== prevCollectDoneRef.current;
+    const justFinished = prevCollectRunningRef.current && !collectJob.running;
+    if ((collectJob.running && doneChanged) || justFinished) {
+      void refetch();
+      if (justFinished) {
+        void queryClient.invalidateQueries({
+          queryKey: ['jd-video-production-skus'],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ['jd-video-salvage-skus'],
+        });
+      }
+    }
+    prevCollectDoneRef.current = collectJob.done;
+    prevCollectRunningRef.current = collectJob.running;
+  }, [collectJob, queryClient, refetch]);
+
+  useEffect(() => {
+    if (!filterJob) return;
+    const doneChanged = filterJob.done !== prevFilterDoneRef.current;
+    const justFinished = prevFilterRunningRef.current && !filterJob.running;
+    if ((filterJob.running && doneChanged) || justFinished) {
+      void refetch();
+      if (justFinished) {
+        void queryClient.invalidateQueries({
+          queryKey: ['jd-video-production-skus'],
+        });
+        void queryClient.invalidateQueries({
+          queryKey: ['jd-video-salvage-skus'],
+        });
+      }
+    }
+    prevFilterDoneRef.current = filterJob.done;
+    prevFilterRunningRef.current = filterJob.running;
+  }, [filterJob, queryClient, refetch]);
 
   const { data: voicePoolRes } = useQuery({
     queryKey: ['jd-video-voice-pool'],
@@ -529,26 +604,74 @@ const JdVideoProductionStudio: React.FC = () => {
     }
   };
 
-  const handleBatchCollect = async () => {
+  const handleBatchCollect = async (collectAllPending = false) => {
     const ids = selectedRowKeys
       .map((k) => Number(k))
       .filter((n) => Number.isFinite(n) && n > 0);
-    if (ids.length === 0) {
-      message.warning('请先勾选需要采集的视频 SKU');
+    if (!collectAllPending && ids.length === 0) {
+      message.warning('请先勾选需要采集的视频 SKU，或使用「后台采集待采」');
       return;
     }
     setBatchCollecting(true);
     try {
-      const res = await jdApi.collectJdVideoSkusBatch(ids.slice(0, 20));
-      message.success(
-        `批量采集完成：成功 ${res.succeeded}，失败 ${res.failed}`,
+      const res = await jdApi.startJdVideoCollectJob(
+        collectAllPending
+          ? {
+              startDate: dateRange[0] || undefined,
+              endDate: dateRange[1] || undefined,
+              catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
+              catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
+              catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
+              keyword: appliedKeyword || undefined,
+              onlyPending: true,
+            }
+          : { ids },
       );
-      setSelectedRowKeys([]);
-      await refreshAll();
+      message.success(
+        `已启动视频后台批量采集（${res.scopeLabel || '已选SKU'} · 共 ${res.total} 条）`,
+      );
+      if (!collectAllPending) {
+        setSelectedRowKeys([]);
+      }
+      await refetchCollectJob();
     } catch (err) {
-      message.error(err instanceof Error ? err.message : '批量采集失败');
+      message.error(err instanceof Error ? err.message : '启动后台采集失败');
     } finally {
       setBatchCollecting(false);
+    }
+  };
+
+  const handleBatchFilter = async () => {
+    const ids = selectedRowKeys
+      .map((k) => Number(k))
+      .filter((n) => Number.isFinite(n) && n > 0);
+    setBatchFiltering(true);
+    try {
+      const res = await jdApi.startJdVideoFilterJob(
+        ids.length > 0
+          ? { ids, mode: 'ai', onlyUnfiltered: false }
+          : {
+              startDate: dateRange[0] || undefined,
+              endDate: dateRange[1] || undefined,
+              catL1: catL1Filter !== 'ALL' ? catL1Filter : undefined,
+              catL2: catL2Filter !== 'ALL' ? catL2Filter : undefined,
+              catL3: catL3Filter !== 'ALL' ? catL3Filter : undefined,
+              keyword: appliedKeyword || undefined,
+              mode: 'ai',
+              onlyUnfiltered: true,
+            },
+      );
+      message.success(
+        `已启动视频后台 AI 批量筛图（${res.scopeLabel || '已选SKU'} · 共 ${res.total} 条）`,
+      );
+      if (ids.length > 0) {
+        setSelectedRowKeys([]);
+      }
+      await refetchFilterJob();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '启动后台筛图失败');
+    } finally {
+      setBatchFiltering(false);
     }
   };
 
@@ -561,9 +684,11 @@ const JdVideoProductionStudio: React.FC = () => {
   };
 
   const handlePreviewVoice = async (voicePoolId: string) => {
+    const seq = ++voicePreviewSeqRef.current;
     setPreviewingVoiceId(voicePoolId);
     try {
       const res = await jdApi.previewJdVideoVoice({ voicePoolId });
+      if (!mountedRef.current || seq !== voicePreviewSeqRef.current) return;
       if (res?.audioDataUrl) {
         if (audioRef.current) audioRef.current.pause();
         const player = new Audio(res.audioDataUrl);
@@ -574,9 +699,12 @@ const JdVideoProductionStudio: React.FC = () => {
         `试听 ${res.voiceName}（${res.engineUsed} · ${res.providerVoiceId}）`,
       );
     } catch (err) {
+      if (!mountedRef.current || seq !== voicePreviewSeqRef.current) return;
       message.error(err instanceof Error ? err.message : '音色试听失败');
     } finally {
-      setPreviewingVoiceId('');
+      if (mountedRef.current && seq === voicePreviewSeqRef.current) {
+        setPreviewingVoiceId('');
+      }
     }
   };
 
@@ -778,16 +906,38 @@ const JdVideoProductionStudio: React.FC = () => {
                 />
 
                 <Space wrap size={8}>
-                  {selectedRowKeys.length > 0 && (
+                  {selectedRowKeys.length > 0 ? (
                     <Button
                       icon={<CloudDownloadOutlined />}
                       loading={batchCollecting}
+                      disabled={Boolean(collectJob?.running)}
                       style={{ height: 36, borderRadius: 9 }}
-                      onClick={() => void handleBatchCollect()}
+                      onClick={() => void handleBatchCollect(false)}
                     >
-                      批量采集 ({selectedRowKeys.length})
+                      后台批量采集 ({selectedRowKeys.length})
+                    </Button>
+                  ) : (
+                    <Button
+                      icon={<CloudDownloadOutlined />}
+                      loading={batchCollecting}
+                      disabled={Boolean(collectJob?.running)}
+                      style={{ height: 36, borderRadius: 9 }}
+                      onClick={() => void handleBatchCollect(true)}
+                    >
+                      后台采集待采
                     </Button>
                   )}
+                  <Button
+                    icon={<RobotOutlined />}
+                    loading={batchFiltering}
+                    disabled={Boolean(filterJob?.running)}
+                    style={{ height: 36, borderRadius: 9 }}
+                    onClick={() => void handleBatchFilter()}
+                  >
+                    {selectedRowKeys.length > 0
+                      ? `AI 批量筛图 (${selectedRowKeys.length})`
+                      : 'AI 筛未筛图'}
+                  </Button>
                   <Button
                     icon={<PlusOutlined />}
                     style={{ height: 36, borderRadius: 9 }}
@@ -987,6 +1137,104 @@ const JdVideoProductionStudio: React.FC = () => {
                 </Space>
               </Flex>
             </Card>
+
+            {(collectJob?.running || (collectJob?.total || 0) > 0) && (
+              <Alert
+                type={
+                  collectJob?.running
+                    ? 'info'
+                    : collectJob?.failed
+                      ? 'warning'
+                      : 'success'
+                }
+                showIcon
+                title={
+                  <Flex justify="space-between" align="center" wrap gap={8}>
+                    <span>
+                      视频后台商详采集「{collectJob?.scopeLabel || '当前队列'}」：
+                      {collectJob?.done || 0}/{collectJob?.total || 0}（成功{' '}
+                      {collectJob?.succeeded || 0} · 失败{' '}
+                      {collectJob?.failed || 0}）
+                      {collectJob?.stopReason
+                        ? ` · ${collectJob.stopReason}`
+                        : ''}
+                    </span>
+                    {collectJob?.running && (
+                      <Button
+                        size="small"
+                        danger
+                        icon={<StopOutlined />}
+                        onClick={() => void jdApi.stopJdVideoCollectJob()}
+                      >
+                        停止采集
+                      </Button>
+                    )}
+                  </Flex>
+                }
+                description={
+                  collectJob?.running && (collectJob.total || 0) > 0 ? (
+                    <Progress
+                      percent={Math.round(
+                        ((collectJob.done || 0) /
+                          Math.max(1, collectJob.total || 1)) *
+                          100,
+                      )}
+                      size="small"
+                      style={{ marginTop: 4 }}
+                    />
+                  ) : undefined
+                }
+              />
+            )}
+            {(filterJob?.running || (filterJob?.total || 0) > 0) && (
+              <Alert
+                type={
+                  filterJob?.running
+                    ? 'info'
+                    : filterJob?.failed
+                      ? 'warning'
+                      : 'success'
+                }
+                showIcon
+                title={
+                  <Flex justify="space-between" align="center" wrap gap={8}>
+                    <span>
+                      视频后台 AI 筛图「{filterJob?.scopeLabel || '当前队列'}」：
+                      {filterJob?.done || 0}/{filterJob?.total || 0}（成功{' '}
+                      {filterJob?.succeeded || 0} · 回捞{' '}
+                      {filterJob?.salvageCount || 0} · 失败{' '}
+                      {filterJob?.failed || 0}）
+                      {filterJob?.stopReason
+                        ? ` · ${filterJob.stopReason}`
+                        : ''}
+                    </span>
+                    {filterJob?.running && (
+                      <Button
+                        size="small"
+                        danger
+                        icon={<StopOutlined />}
+                        onClick={() => void jdApi.stopJdVideoFilterJob()}
+                      >
+                        停止筛图
+                      </Button>
+                    )}
+                  </Flex>
+                }
+                description={
+                  filterJob?.running && (filterJob.total || 0) > 0 ? (
+                    <Progress
+                      percent={Math.round(
+                        ((filterJob.done || 0) /
+                          Math.max(1, filterJob.total || 1)) *
+                          100,
+                      )}
+                      size="small"
+                      style={{ marginTop: 4 }}
+                    />
+                  ) : undefined
+                }
+              />
+            )}
 
             {/* 主内容区：高密度标准列表视图 / 卡片视图 / 空状态三步引导 */}
             {isLoading && skus.length === 0 ? (

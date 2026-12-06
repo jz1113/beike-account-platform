@@ -170,7 +170,7 @@ test('四类渠道筛选与行标签一致，自部署与商品采集各自独�
       '月之暗面 Kimi',
       'Meta AI',
     ],
-    自部署: ['MiniMax-H3 自建推理'],
+    自部署: ['英伟达自建'],
     商品采集: ['万邦电商（OneBound）'],
   };
 
@@ -432,13 +432,13 @@ test('已配置 AutoDL 自建推理渠道时，列表中不再重复展示本地
 }) => {
   const autodlSite = {
     id: 8,
-    name: 'MiniMax-H3 自建推理',
+    name: '英伟达自建',
     baseUrl: 'https://u1315441.westd.seetacloud.com:8443',
     protocolMode: 'minimax_h3',
     enabled: true,
     hasApiKey: false,
     allowAnyModel: false,
-    supportedModels: ['minimax-h3-image'],
+    supportedModels: ['minimax-h3-image', 'qwen-image-2.1-turbo'],
     priority: 135,
   };
   await emptyChannelWorkspace(page);
@@ -449,7 +449,7 @@ test('已配置 AutoDL 自建推理渠道时，列表中不再重复展示本地
   await filterByType(page, '自部署');
   const h3Rows = page
     .getByRole('row')
-    .filter({ has: page.getByText('MiniMax-H3 自建推理', { exact: true }) });
+    .filter({ has: page.getByText('英伟达自建', { exact: true }) });
   await expect(h3Rows).toHaveCount(1);
   await expect(h3Rows).toContainText('seetacloud.com:8443');
   await expect(page.getByText('http://127.0.0.1:6006')).toHaveCount(0);

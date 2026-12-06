@@ -80,6 +80,21 @@ function isH3Image(model: string): boolean {
 }
 
 /** Known models require an implemented channel protocol, including manually entered routes. */
+function isSelfHostImageRoute(protocol?: string, baseUrl?: string): boolean {
+  const kind = protocol?.trim().toLowerCase();
+  return (
+    kind === 'minimax_h3' ||
+    kind === 'minimax-h3-selfhost' ||
+    kind === 'nvidia_selfhost' ||
+    kind === 'nvidia-selfhost' ||
+    isMiniMaxH3SelfHostBase(baseUrl)
+  );
+}
+
+function isSelfHostQwenImage21(model: string): boolean {
+  return /^qwen-image-2[.-]1(?:-turbo)?$/i.test(model.trim());
+}
+
 export function imageModelSupportsChannel(model: string, baseUrl?: string, protocol?: string): boolean {
   const kind = protocol?.trim().toLowerCase();
   const soon = isSoonStudioBase(baseUrl) || !baseUrl?.trim();
@@ -87,7 +102,7 @@ export function imageModelSupportsChannel(model: string, baseUrl?: string, proto
     && (isFalDirectBase(baseUrl) || Boolean(falRelayBase(baseUrl, kind === 'fal')) || soon);
   if (isFalQwenImage3(model) || /^(?:(?:meta|fal-ai)\/)?muse-image(?:\/(?:text-to-image|edit)|-(?:1k|2k|4k|hd|preview))?$/i.test(model.trim())) return fal;
   if (isH3Image(model)) {
-    if (kind === 'minimax_h3' || kind === 'minimax-h3-selfhost' || isMiniMaxH3SelfHostBase(baseUrl)) {
+    if (isSelfHostImageRoute(kind, baseUrl)) {
       return !/-highspeed$/i.test(model.trim());
     }
     const official = !kind || ['openai', 'openai-compatible', 'custom'].includes(kind);
@@ -95,6 +110,7 @@ export function imageModelSupportsChannel(model: string, baseUrl?: string, proto
     const standard = !/-highspeed$/i.test(model.trim());
     return (official && (isMiniMaxOfficialBase(baseUrl) || moark || (standard && (isMetasoBase(baseUrl) || soon)))) || (fal && standard);
   }
+  if (isSelfHostQwenImage21(model) && isSelfHostImageRoute(kind, baseUrl)) return true;
   if (isNativeDashscopeImageModel(model)) return kind === 'dashscope' || isDashScopeBase(baseUrl);
   return true;
 }
@@ -145,7 +161,10 @@ export function isNativeDashscopeImageModel(model = ''): boolean {
 function baseImageCapabilities(model = '', protocol?: string, baseUrl?: string): ImageCapability {
   const id = model.toLowerCase();
   if (isFalQwenImage3(id)) return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_GATEWAY_PRO_RATIOS, maxReferenceImages: 3 };
-  if (isH3Image(id)) return { resolutions: ALL_RESOLUTIONS, strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 16 };
+  if (isH3Image(id)) return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 16 };
+  if (isSelfHostQwenImage21(id) && isSelfHostImageRoute(protocol, baseUrl)) {
+    return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 16 };
+  }
   if (/seedream-(?:5-0-(?:lite-)?260128|4-5-)/.test(id)) return { resolutions: ['2K', '4K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 14 };
   if (/^(?:seedream-v5[.]5|doubao-seedream-5-5(?:-261028)?)$/.test(id) || /seedream-5-0-(?:pro|flash)-/.test(id)) return { resolutions: ['1K', '2K'], strength: 'none', sendsQuality: false, aspectRatios: SEEDREAM_RATIOS, maxReferenceImages: 10 };
   if (id.includes('grok')) return { resolutions: [], strength: 'none', sendsQuality: false, aspectRatios: GROK_GATEWAY_RATIOS, ...(id === 'grok-imagine-image-2.0' ? { maxReferenceImages: 5 } : {}) };
@@ -209,8 +228,11 @@ export function imageCapabilities(model = '', protocol?: string, baseUrl?: strin
     && !/^https?:\/\/(?:[a-z0-9-]+\.)+googleapis\.com(?:[/:?#]|$)/i.test(baseUrl ?? '')) capability.supportsTransparentBackground = true;
   if (id === 'minimax-h3-image' && isMoarkBase(baseUrl)) capability.maxReferenceImages = 1;
   if (isH3Image(id) && isMetasoBase(baseUrl)) capability.maxReferenceImages = 3;
-  if (isH3Image(id) && (!baseUrl || protocol === 'minimax_h3' || protocol === 'minimax-h3-selfhost' || isMiniMaxH3SelfHostBase(baseUrl))) {
+  if (isH3Image(id) && (!baseUrl || isSelfHostImageRoute(protocol, baseUrl))) {
     capability.supportsLora = true;
+    capability.supportsCustomSize = true;
+  }
+  if (isSelfHostQwenImage21(id) && isSelfHostImageRoute(protocol, baseUrl)) {
     capability.supportsCustomSize = true;
   }
   if (id.includes('qwen-image') && capability.maxReferenceImages === undefined) capability.maxReferenceImages = id === 'qwen-image-edit' ? 1 : /qwen-image-2[.-]1/.test(id) ? 10 : 3;

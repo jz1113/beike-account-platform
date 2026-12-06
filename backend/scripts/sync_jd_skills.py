@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-京东种草 6 大核心技能三端同步与校验工具：
-  源目录：~/.gemini/config/skills/<skill>
-  目标 A：backend/internal/server/builtin_skills/<skill>（随 Go 二进制 //go:embed 打包）
-  目标 B：backend/data/uploads/skills/<skill>（运行时技能目录）
+京东种草 7 大核心技能双/三端同步与校验工具：
+  仓内目标 A：backend/internal/server/builtin_skills/<skill>（随 Go 二进制 //go:embed 打包）
+  仓内目标 B：backend/data/uploads/skills/<skill>（运行时技能目录）
+  可选只读源：~/.gemini/config/skills/<skill>（仅传 --include-gemini 时纳入，绝不写入 ~/.gemini）
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ SKILLS = [
     "wupin-duoshitu",
     "jd-seed-copywriting",
     "jd-graphic-prompt-orchestrator",
+    "jd-video-prompt-orchestrator",
     "jd-seed-asset-distiller",
     "photographer-composition",
 ]
@@ -115,12 +116,17 @@ def _sync_dir(src_root: Path, dst_root: Path, include_tests: bool = False) -> tu
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="三端同步并校验京东种草 6 大核心技能")
-    parser.add_argument("--check", action="store_true", help="仅校验三端文件与 SHA256 是否完全一致")
+    parser = argparse.ArgumentParser(description="仓内双目录 / 三端同步并校验京东种草 7 大核心技能")
+    parser.add_argument("--check", action="store_true", help="仅校验文件与 SHA256 是否完全一致")
+    parser.add_argument(
+        "--include-gemini",
+        action="store_true",
+        help="将 --source-root（默认 ~/.gemini/config/skills）纳入只读源对比/同步（绝不写入宿主目录）",
+    )
     parser.add_argument(
         "--source-root",
         default=str(Path.home() / ".gemini" / "config" / "skills"),
-        help="源技能目录（默认 ~/.gemini/config/skills）",
+        help="宿主只读源技能目录（仅 --include-gemini 时生效，默认 ~/.gemini/config/skills）",
     )
     args = parser.parse_args()
 
@@ -132,12 +138,22 @@ def main() -> int:
     if args.check:
         mismatches: list[str] = []
         for sk in SKILLS:
-            s_dir = src_base / sk
-            if not (s_dir / "SKILL.md").is_file():
-                mismatches.append(f"{sk}: 缺少源 SKILL.md ({s_dir})")
-                continue
-            s_files = _collect_files(s_dir, include_tests=False)
-            for label, target_base in (("builtin_skills", embed_base), ("uploads/skills", uploads_base)):
+            if args.include_gemini:
+                s_dir = src_base / sk
+                if not (s_dir / "SKILL.md").is_file():
+                    mismatches.append(f"{sk}: 缺少源 SKILL.md ({s_dir})")
+                    continue
+                s_files = _collect_files(s_dir, include_tests=False)
+                targets = (("builtin_skills", embed_base), ("uploads/skills", uploads_base))
+            else:
+                s_dir = embed_base / sk
+                if not (s_dir / "SKILL.md").is_file():
+                    mismatches.append(f"{sk}: 缺少 builtin_skills SKILL.md ({s_dir})")
+                    continue
+                s_files = _collect_files(s_dir, include_tests=False)
+                targets = (("uploads/skills", uploads_base),)
+
+            for label, target_base in targets:
                 t_dir = target_base / sk
                 t_files = _collect_files(t_dir, include_tests=False)
                 if set(s_files.keys()) != set(t_files.keys()):
@@ -152,17 +168,26 @@ def main() -> int:
             for m in mismatches:
                 print(f"[DRIFT] {m}", file=sys.stderr)
             return 2
-        print(f"OK: 全部 {len(SKILLS)} 个系统技能三端 SHA256 100% 一致")
+        scope = "三端" if args.include_gemini else "仓内双目录"
+        print(f"OK: 全部 {len(SKILLS)} 个系统技能{scope} SHA256 100% 一致")
         return 0
 
     for sk in SKILLS:
-        s_dir = src_base / sk
-        if not (s_dir / "SKILL.md").is_file():
-            print(f"[SKIP] 未找到源技能 {s_dir}", file=sys.stderr)
-            continue
-        c1, r1 = _sync_dir(s_dir, embed_base / sk, include_tests=False)
-        c2, r2 = _sync_dir(s_dir, uploads_base / sk, include_tests=False)
-        print(f"[SYNC] {sk}: builtin_skills(+{c1}/-{r1}), uploads(+{c2}/-{r2})")
+        if args.include_gemini:
+            s_dir = src_base / sk
+            if not (s_dir / "SKILL.md").is_file():
+                print(f"[SKIP] 未找到源技能 {s_dir}", file=sys.stderr)
+                continue
+            c1, r1 = _sync_dir(s_dir, embed_base / sk, include_tests=False)
+            c2, r2 = _sync_dir(s_dir, uploads_base / sk, include_tests=False)
+            print(f"[SYNC] {sk}: builtin_skills(+{c1}/-{r1}), uploads(+{c2}/-{r2})")
+        else:
+            s_dir = embed_base / sk
+            if not (s_dir / "SKILL.md").is_file():
+                print(f"[SKIP] 未找到 builtin_skills 技能 {s_dir}", file=sys.stderr)
+                continue
+            c2, r2 = _sync_dir(s_dir, uploads_base / sk, include_tests=False)
+            print(f"[SYNC] {sk}: builtin_skills -> uploads(+{c2}/-{r2})")
 
     return 0
 

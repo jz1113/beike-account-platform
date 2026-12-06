@@ -31,7 +31,7 @@ func ResolveImageProtocol(base, explicit string) string {
 
 func normalizeImageProtocol(explicit string) string {
 	switch strings.ToLower(strings.TrimSpace(explicit)) {
-	case "minimax_h3", "minimax-h3-selfhost":
+	case "minimax_h3", "minimax-h3-selfhost", "nvidia_selfhost", "nvidia-selfhost":
 		return "minimax_h3"
 	case "dashscope", "qwen", "qianwen":
 		return "dashscope"
@@ -60,7 +60,7 @@ func ImageChannelError(base, protocol, model string) string {
 		if (protocol == "openai" && (H3ImageProvider(base, model) != "" || IsSoonStudioVideoBase(base))) || (fal && route.Format == "h3") {
 			return ""
 		}
-		return "H3 Image 请绑定 MiniMax-H3 自建推理、Soon Studio、秘塔海螺、模力方舟、MiniMax 直连或适用的 Fal 线路"
+		return "H3 Image 请绑定 英伟达自建、Soon Studio、秘塔海螺、模力方舟、MiniMax 直连或适用的 Fal 线路"
 	}
 	if IsFalQwenImage3(model) {
 		if (protocol == "openai" && IsSoonStudioVideoBase(base)) || fal {
@@ -72,6 +72,9 @@ func ImageChannelError(base, protocol, model string) string {
 		return "该模型需要 Fal 生图线路，请在设置中选择 Fal 直连或明确配置的 Fal 中转"
 	}
 	if IsNativeDashScopeImageModel(model) && protocol != "dashscope" {
+		if protocol == "minimax_h3" && isQwenSelfHostModel(model) {
+			return ""
+		}
 		return "该模型需要使用千问原生生图接口。请在设置中把模型绑定到千问服务商，或将接口地址改为千问 / DashScope。"
 	}
 	return ""

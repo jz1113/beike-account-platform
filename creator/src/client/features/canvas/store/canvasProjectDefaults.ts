@@ -296,8 +296,12 @@ export const canvasProjectStorage: PersistStorage<CanvasSnapshot['state']> = {
   },
   async removeItem(name) {
     await pending.catch(() => {});
-    const db = await database();
-    await db.delete('meta', name);
+    try {
+      const db = await database();
+      await db.delete('meta', name);
+    } catch {
+      // 隐身模式或 IndexedDB 不可用时降级跳过清理
+    }
     savedActiveProjectId = undefined;
   },
 };

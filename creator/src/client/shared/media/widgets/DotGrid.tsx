@@ -7,6 +7,7 @@ import {
   handleDotGridClick,
   handleDotGridMove,
   hexToRgb,
+  killDotGridTweens,
   paintDotGridFrame,
   resetPointerAway,
   throttle,
@@ -85,6 +86,7 @@ const AmbientDotGrid: React.FC<AmbientDotGridProps> = ({
     const wrap = wrapperRef.current;
     const canvas = canvasRef.current;
     if (!wrap || !canvas) return;
+    killDotGridTweens(activeDotsRef.current, activeTweensCountRef, dotsRef.current);
     buildDotGrid({
       wrap, canvas, dotSize, gap, baseColor, baseRadius,
       canvasSize: canvasSizeRef.current, gridMeta: gridMetaRef, dotsRef,
@@ -129,6 +131,7 @@ const AmbientDotGrid: React.FC<AmbientDotGridProps> = ({
   }, [proximity, baseColor, activeRgb, baseRgb, baseRadius]);
 
   useEffect(() => {
+    const activeDots = activeDotsRef.current;
     buildGrid();
     let ro: ResizeObserver | null = null;
     if (typeof window !== 'undefined' && 'ResizeObserver' in window && wrapperRef.current) {
@@ -140,6 +143,7 @@ const AmbientDotGrid: React.FC<AmbientDotGridProps> = ({
     return () => {
       if (ro) ro.disconnect();
       else if (typeof window !== 'undefined') window.removeEventListener('resize', buildGrid);
+      killDotGridTweens(activeDots, activeTweensCountRef);
     };
   }, [buildGrid]);
 

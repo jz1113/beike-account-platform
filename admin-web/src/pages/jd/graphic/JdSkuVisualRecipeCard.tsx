@@ -448,16 +448,16 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
     [shotsPlan, recipeAssetVersion],
   );
 
-  const hasPhotographerAssets = useMemo(
-    () =>
-      shotsPlan.some((s) =>
-        Boolean(s.viewfinderUrl || s.recomposedPoseUrl || s.zoomedEnvUrl),
-      ),
+  const hasViewfinderAssets = useMemo(
+    () => shotsPlan.some((s) => Boolean(s.viewfinderUrl)),
     [shotsPlan],
+  );
+  const hasRecomposedOrZoomedAssets = shotsPlan.some((s) =>
+    Boolean(s.recomposedPoseUrl || s.zoomedEnvUrl),
   );
 
   const effectivePoseViewMode: 'viewfinder' | 'recomposed' | 'zoomed_env' =
-    !hasPhotographerAssets && poseViewMode === 'viewfinder'
+    !hasViewfinderAssets && poseViewMode === 'viewfinder'
       ? 'recomposed'
       : poseViewMode;
 
@@ -704,10 +704,8 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
 
                 <Flex gap={10} align="center" style={{ minWidth: 0 }}>
                   {personaUrl &&
-                    !Boolean(
-                      (personaCard as Record<string, unknown> | null)
-                        ?.prompt_only,
-                    ) &&
+                    !(personaCard as Record<string, unknown> | null)
+                      ?.prompt_only &&
                     !readStringField(
                       personaCard as Record<string, unknown> | null,
                       'id',
@@ -841,7 +839,8 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                     </Tooltip>
                   )}
                 </Space>
-                {(hasPhotographerAssets ||
+                {(hasViewfinderAssets ||
+                  hasRecomposedOrZoomedAssets ||
                   rawPosePreviewUrls.length > 0 ||
                   rawScenePreviewUrls.length > 0) && (
                   <Segmented
@@ -853,7 +852,7 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                       )
                     }
                     options={
-                      hasPhotographerAssets
+                      hasViewfinderAssets
                         ? [
                             { label: '相机取景', value: 'viewfinder' },
                             { label: '动作线稿', value: 'recomposed' },
@@ -1007,11 +1006,18 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                           >
                             <div
                               style={{
-                                aspectRatio: '3 / 4',
-                                borderRadius: 6,
+                                aspectRatio:
+                                  effectivePoseViewMode === 'viewfinder'
+                                    ? '768 / 1664'
+                                    : '3 / 4',
+                                borderRadius:
+                                  effectivePoseViewMode === 'viewfinder' ? 10 : 6,
                                 overflow: 'hidden',
                                 border: `1px solid ${token.colorBorderSecondary}`,
-                                background: '#ffffff',
+                                background:
+                                  effectivePoseViewMode === 'viewfinder'
+                                    ? '#000000'
+                                    : '#ffffff',
                                 display: 'flex',
                                 alignItems: 'center',
                                 justifyContent: 'center',
@@ -1028,10 +1034,13 @@ export const JdSkuVisualRecipeCard: React.FC<JdSkuVisualRecipeCardProps> = ({
                                   height="100%"
                                   style={{
                                     objectFit:
-                                      effectivePoseViewMode === 'recomposed'
-                                        ? 'contain'
-                                        : 'cover',
-                                    background: '#ffffff',
+                                      effectivePoseViewMode === 'zoomed_env'
+                                        ? 'cover'
+                                        : 'contain',
+                                    background:
+                                      effectivePoseViewMode === 'viewfinder'
+                                        ? '#000000'
+                                        : '#ffffff',
                                   }}
                                 />
                               ) : (

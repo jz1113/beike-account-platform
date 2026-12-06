@@ -88,6 +88,7 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
     supportedModels: [
       'qwen3.8-max',
       'qwen-image-3',
+      'qwen-image-2.1-turbo',
       'wan3.0-video',
       'wan3.0-video-prime',
     ],
@@ -253,17 +254,17 @@ export const AI_CHANNEL_PRESETS: readonly AiChannelPreset[] = [
   },
   {
     key: 'minimax_h3',
-    name: 'MiniMax-H3 自建推理',
-    subtitle: 'AutoDL / SSH 隧道 · 支持自训 LoRA 热切换',
+    name: '英伟达自建',
+    subtitle: 'AutoDL / SSH 隧道 · 双模型 OpenAI /v1 推理（支持 LoRA）',
     baseUrl: 'http://127.0.0.1:6006',
     alternateHosts: ['seetacloud.com', 'autodl.com', 'autodl.pro'],
     protocolMode: 'minimax_h3',
     region: 'cn',
     allowAnyModel: false,
-    supportedModels: ['minimax-h3-image'],
+    supportedModels: ['minimax-h3-image', 'qwen-image-2.1-turbo'],
     priority: 135,
     remark:
-      'AutoDL 云端自建 MiniMax-H3-Image v2.0 推理服务，支持 LoRA 热切换与多图编辑（免 API Key）',
+      'NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）',
   },
 ];
 

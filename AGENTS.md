@@ -9,7 +9,7 @@
    - 常用命令（在 `creator/` 下执行）：`pnpm run check`、`pnpm run build:ui`、`pnpm run test`、`go test ./src/backend/...`。
    - 严格遵守 `creator/AGENTS.md` 中的依赖边界、单文件行数上限（生产源码 ≤ 500 行）及架构布局约束。
 3. **`backend/`**：双域融合 Go 主后端服务（Go 1.26+，依赖 `beike.local/cloud => ../creator` 与 CGO SQLite3 / PostgreSQL）。
-   - 常用命令（在 `backend/` 下执行）：`go test ./...`、`go vet ./...`、`CGO_ENABLED=1 go build -o bin/novel-server ./cmd/server`。
+   - 常用命令（在 `backend/` 下执行）：`go test ./...`、`go vet ./...`、`CGO_ENABLED=1 go build -o bin/novel-server ./cmd/server`（产物统一落于 `backend/bin/novel-server`，根目录 `package.json` 的 `npm run build` 亦通过 `scripts/backend-go.mjs` 输出至此路径，不在仓库根目录另建 `bin/`）。
 
 ## 全局协作规范
 

@@ -10,6 +10,7 @@ import {
   ReloadOutlined,
   RobotOutlined,
   SearchOutlined,
+  StopOutlined,
   ThunderboltOutlined,
   UnorderedListOutlined,
 } from '@ant-design/icons';
@@ -18,7 +19,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { history, useSearchParams } from '@umijs/max';
+import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App,
@@ -32,6 +33,7 @@ import {
   Image,
   Input,
   Modal,
+  Progress,
   Row,
   Segmented,
   Select,
@@ -175,6 +177,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
 }) => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
+  const access = useAccess();
   const queryClient = useQueryClient();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -228,6 +231,37 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
   });
   const [selectedRowKeys, setSelectedRowKeys] = useState<React.Key[]>([]);
   const [autoModalOpen, setAutoModalOpen] = useState(false);
+  const [autoBatchMode, setAutoBatchMode] = useState<'grid' | 'single'>('grid');
+  const [autoBatchState, setAutoBatchState] = useState<{
+    running: boolean;
+    stopRequested: boolean;
+    total: number;
+    done: number;
+    succeeded: number;
+    skipped: number;
+    failed: number;
+    currentLabel: string;
+    failures: Array<{ skuId: string; slotIndex: number; error: string }>;
+  }>({
+    running: false,
+    stopRequested: false,
+    total: 0,
+    done: 0,
+    succeeded: 0,
+    skipped: 0,
+    failed: 0,
+    currentLabel: '',
+    failures: [],
+  });
+  const autoBatchStopRef = useRef(false);
+  const unmountedRef = useRef(false);
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      autoBatchStopRef.current = true;
+    };
+  }, []);
   const [multiviewModalOpen, setMultiviewModalOpen] = useState(false);
   const [assetLibOpen, setAssetLibOpen] = useState(false);
   const prevFilterDoneRef = useRef<number>(0);
@@ -501,11 +535,147 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
       selectedCount: selectedSet.size,
       targetSkuCount: pendingTargets.length,
       remainingSlots,
+      pendingTargets,
       clusterBreakdown: Object.values(byCluster).sort(
         (a, b) => b.slots - a.slots,
       ),
     };
   }, [filteredItems, selectedRowKeys]);
+
+  const handleStopAutoBatch = () => {
+    if (!autoBatchState.running) return;
+    autoBatchStopRef.current = true;
+    setAutoBatchState((prev) => ({ ...prev, stopRequested: true }));
+    message.info('已请求停止批量自动制作，等待当前槽位执行完成后停止');
+  };
+
+  const handleStartAutoBatch = async () => {
+    if (autoBatchState.running) return;
+    const tasks: Array<{
+      skuPoolId: number;
+      skuId: string;
+      title: string;
+      slotIndex: number;
+    }> = [];
+    for (const r of autoPreviewStats.pendingTargets) {
+      const maxSlots = Math.min(5, Math.max(1, r.maxCount || 1));
+      const usedSlots = new Set(
+        (r.items || [])
+          .map((it) => it.slotIndex)
+          .filter((s): s is number => typeof s === 'number' && s >= 1 && s <= 5),
+      );
+      const missingSlots: number[] = [];
+      for (let s = 1; s <= maxSlots; s += 1) {
+        if (!usedSlots.has(s)) missingSlots.push(s);
+      }
+      if (missingSlots.length === 0) {
+        continue;
+      }
+      const needCount = Math.max(0, maxSlots - r.producedCount);
+      const slotsToRun =
+        needCount > 0 ? missingSlots.slice(0, needCount) : missingSlots;
+      for (const slotIndex of slotsToRun) {
+        tasks.push({
+          skuPoolId: r.id,
+          skuId: r.skuId,
+          title: r.collectedTitle || r.skuName,
+          slotIndex,
+        });
+      }
+    }
+    if (tasks.length === 0) {
+      message.warning('当前队列暂无待生成的空余槽位');
+      return;
+    }
+
+    autoBatchStopRef.current = false;
+    setAutoBatchState({
+      running: true,
+      stopRequested: false,
+      total: tasks.length,
+      done: 0,
+      succeeded: 0,
+      skipped: 0,
+      failed: 0,
+      currentLabel: '',
+      failures: [],
+    });
+
+    let succeeded = 0;
+    let skipped = 0;
+    let failed = 0;
+    let done = 0;
+
+    for (const task of tasks) {
+      if (autoBatchStopRef.current || unmountedRef.current) {
+        break;
+      }
+      setAutoBatchState((prev) => ({
+        ...prev,
+        currentLabel: `${task.skuId} · 槽位 ${task.slotIndex}（${task.title}）`,
+      }));
+      try {
+        const res = await jdApi.generateJdAutoPost(task.skuPoolId, {
+          slotIndex: task.slotIndex,
+          autoBuildMultiview: true,
+          aspectRatio: '3:4',
+          mode: autoBatchMode,
+          envMode: 'multi_angle',
+        });
+        if (unmountedRef.current) break;
+        if (res.skipped) {
+          skipped += 1;
+        } else {
+          succeeded += 1;
+        }
+      } catch (err) {
+        if (unmountedRef.current) break;
+        failed += 1;
+        const errMsg = err instanceof Error ? err.message : '生成失败';
+        setAutoBatchState((prev) => ({
+          ...prev,
+          failures: [
+            ...prev.failures,
+            { skuId: task.skuId, slotIndex: task.slotIndex, error: errMsg },
+          ],
+        }));
+      }
+      done += 1;
+      if (unmountedRef.current) break;
+      setAutoBatchState((prev) => ({
+        ...prev,
+        done,
+        succeeded,
+        skipped,
+        failed,
+      }));
+      await refreshAll();
+    }
+
+    if (unmountedRef.current) return;
+    const stopped = autoBatchStopRef.current;
+    autoBatchStopRef.current = false;
+    setAutoBatchState((prev) => ({
+      ...prev,
+      running: false,
+      stopRequested: false,
+      currentLabel: '',
+    }));
+
+    if (stopped) {
+      message.info(
+        `批量制作已停止：完成 ${done}/${tasks.length}（成功 ${succeeded}，跳过 ${skipped}，失败 ${failed}）`,
+      );
+    } else if (failed > 0) {
+      message.warning(
+        `批量制作完成：成功 ${succeeded}，跳过 ${skipped}，失败 ${failed}`,
+      );
+    } else {
+      message.success(
+        `批量制作完成：共生成 ${succeeded} 篇种草图文${skipped > 0 ? `，智能跳过 ${skipped} 篇` : ''}`,
+      );
+    }
+  };
 
   const buildCountedCategoryOptions = (
     allLabel: string,
@@ -613,22 +783,36 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                 ? `自动制作已选 (${selectedRowKeys.length})`
                 : '批量自动制作'}
             </Button>
+            {access.canAuditData && (
+              <Button
+                icon={<CheckCircleOutlined />}
+                style={{ height: 36, borderRadius: 9 }}
+                onClick={() => history.push('/jd/graphic/audit?from=production')}
+              >
+                审核
+                {pendingAuditPosts > 0 && (
+                  <Badge
+                    count={pendingAuditPosts}
+                    overflowCount={999}
+                    style={{
+                      marginLeft: 6,
+                      backgroundColor: token.colorWarning,
+                    }}
+                  />
+                )}
+              </Button>
+            )}
             <Button
-              icon={<CheckCircleOutlined />}
+              icon={<DownloadOutlined />}
               style={{ height: 36, borderRadius: 9 }}
-              onClick={() => history.push('/jd/graphic/audit?from=production')}
+              onClick={() =>
+                void downloadWithAuth(
+                  '/api/jd/graphic/export-selected.zip?auditStatus=approved',
+                  `京东图文过审成片打包_${dayjs().format('YYYYMMDD_HHmm')}.zip`,
+                )
+              }
             >
-              审核
-              {pendingAuditPosts > 0 && (
-                <Badge
-                  count={pendingAuditPosts}
-                  overflowCount={999}
-                  style={{
-                    marginLeft: 6,
-                    backgroundColor: token.colorWarning,
-                  }}
-                />
-              )}
+              打包过审 ZIP
             </Button>
             <Button
               icon={<DownloadOutlined />}
@@ -1182,7 +1366,7 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                       >
                         制作详情
                       </a>
-                      {r.pendingCount > 0 ? (
+                      {r.pendingCount > 0 && access.canAuditData ? (
                         <a
                           style={{ whiteSpace: 'nowrap' }}
                           onClick={() =>
@@ -1339,29 +1523,65 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
       {/* 后续全流程自动化队列预览与技能调度窗口 */}
       <Modal
         centered
-        width={640}
+        width={680}
         open={autoModalOpen}
+        closable={!autoBatchState.running}
+        mask={{ closable: !autoBatchState.running }}
         title={
           <Space>
             <RobotOutlined style={{ color: token.colorPrimary }} />
             <span>全流程自动化制作流水线调度</span>
           </Space>
         }
-        onCancel={() => setAutoModalOpen(false)}
+        onCancel={() => {
+          if (!autoBatchState.running) setAutoModalOpen(false);
+        }}
         footer={[
-          <Button key="close" onClick={() => setAutoModalOpen(false)}>
+          <Button
+            key="close"
+            disabled={autoBatchState.running}
+            onClick={() => setAutoModalOpen(false)}
+          >
             关闭
           </Button>,
-          <Button
-            key="audit"
-            icon={<CheckCircleOutlined />}
-            onClick={() => {
-              setAutoModalOpen(false);
-              history.push('/jd/graphic/audit?from=production');
-            }}
-          >
-            前往审核队列 ({pendingAuditPosts})
-          </Button>,
+          ...(access.canAuditData
+            ? [
+                <Button
+                  key="audit"
+                  icon={<CheckCircleOutlined />}
+                  disabled={autoBatchState.running}
+                  onClick={() => {
+                    setAutoModalOpen(false);
+                    history.push('/jd/graphic/audit?from=production');
+                  }}
+                >
+                  前往审核队列 ({pendingAuditPosts})
+                </Button>,
+              ]
+            : []),
+          autoBatchState.running ? (
+            <Button
+              key="stop"
+              danger
+              icon={<StopOutlined />}
+              loading={autoBatchState.stopRequested}
+              onClick={handleStopAutoBatch}
+            >
+              {autoBatchState.stopRequested
+                ? '正在停止（等待当前槽位）...'
+                : '停止执行'}
+            </Button>
+          ) : (
+            <Button
+              key="start"
+              type="primary"
+              icon={<ThunderboltOutlined />}
+              disabled={autoPreviewStats.remainingSlots === 0}
+              onClick={() => void handleStartAutoBatch()}
+            >
+              开始顺序执行 ({autoPreviewStats.remainingSlots} 篇)
+            </Button>
+          ),
         ]}
       >
         <Flex vertical gap={14}>
@@ -1373,12 +1593,87 @@ export const JdProductionPoolView: React.FC<JdProductionPoolViewProps> = ({
                 ? `已勾选 ${autoPreviewStats.selectedCount} 个商品，其中 ${autoPreviewStats.targetSkuCount} 个尚有 ${autoPreviewStats.remainingSlots} 篇待生成槽位`
                 : `当前制作池筛出 ${autoPreviewStats.targetSkuCount} 个待完成商品，共需自动化生成 ${autoPreviewStats.remainingSlots} 篇种草图文`
             }
-            description="完成训练技能导入并启用全流程自动化后，将按以下 5 个标准阶段无人值守跑通并发入审核队列："
+            description="将按下方 5 个标准阶段针对待产 SKU 队列逐槽位顺序执行，自动推送至审核队列："
           />
+
+          <Flex justify="space-between" align="center" wrap="wrap" gap={8}>
+            <Text strong style={{ fontSize: 13 }}>
+              批量出图模式
+            </Text>
+            <Segmented
+              size="small"
+              disabled={autoBatchState.running}
+              value={autoBatchMode}
+              onChange={(val) =>
+                setAutoBatchMode(val === 'single' ? 'single' : 'grid')
+              }
+              options={[
+                { label: '4K 四宫格裁切（默认）', value: 'grid' },
+                { label: '四镜头单图直出', value: 'single' },
+              ]}
+            />
+          </Flex>
+
+          {(autoBatchState.running || autoBatchState.done > 0) && (
+            <Card
+              size="small"
+              variant="outlined"
+              style={{ borderRadius: 10 }}
+              title={
+                autoBatchState.running
+                  ? '流水线顺序执行中'
+                  : '最近一次批量执行结果'
+              }
+            >
+              <Flex vertical gap={8}>
+                <Progress
+                  percent={
+                    autoBatchState.total > 0
+                      ? Math.round(
+                          (autoBatchState.done / autoBatchState.total) * 100,
+                        )
+                      : 0
+                  }
+                  status={
+                    autoBatchState.running
+                      ? 'active'
+                      : autoBatchState.failed > 0
+                        ? 'exception'
+                        : 'success'
+                  }
+                />
+                <Flex justify="space-between" wrap="wrap" gap={8}>
+                  <Text type="secondary" style={{ fontSize: 12 }}>
+                    进度 {autoBatchState.done} / {autoBatchState.total} · 成功{' '}
+                    {autoBatchState.succeeded} · 跳过 {autoBatchState.skipped} ·
+                    失败 {autoBatchState.failed}
+                  </Text>
+                  {autoBatchState.currentLabel && (
+                    <Text ellipsis style={{ fontSize: 12, maxWidth: 320 }}>
+                      正在生成：{autoBatchState.currentLabel}
+                    </Text>
+                  )}
+                </Flex>
+                {autoBatchState.failures.length > 0 && (
+                  <Flex vertical gap={2}>
+                    {autoBatchState.failures.slice(-5).map((f) => (
+                      <Text
+                        key={`${f.skuId}-${f.slotIndex}`}
+                        type="danger"
+                        style={{ fontSize: 11.5 }}
+                      >
+                        SKU {f.skuId} 槽位 {f.slotIndex}：{f.error}
+                      </Text>
+                    ))}
+                  </Flex>
+                )}
+              </Flex>
+            </Card>
+          )}
 
           <Steps
             size="small"
-            current={0}
+            current={autoBatchState.running ? 3 : 0}
             items={[
               { title: '1. 锚点读取', description: '800图+参数' },
               { title: '2. 技能路由', description: '匹配6大簇' },

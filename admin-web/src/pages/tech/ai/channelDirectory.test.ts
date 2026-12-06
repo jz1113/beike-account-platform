@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { AiProviderSite } from '@/services/manage/types';
-import { CHANNEL_CATEGORIES, channelDirectory } from './channelDirectory';
+import {
+  CHANNEL_CATEGORIES,
+  channelDirectory,
+  isSelfHostedChannel,
+} from './channelDirectory';
 import type { RelayChannel } from './RelayChannelEditor';
 
 function site(
@@ -135,11 +139,19 @@ describe('渠道目录', () => {
   it('已配置 AutoDL 或 minimax_h3 协议时不再重复显示预设，普通本地端口保留可接入', () => {
     const autodl = site(
       8,
-      'MiniMax-H3 自建推理',
+      '英伟达自建',
       'https://u1315441.westd.seetacloud.com:8443',
       false,
       true,
       'minimax_h3',
+    );
+    const localQwen = site(
+      10,
+      '英伟达自建',
+      'http://127.0.0.1:6007',
+      false,
+      true,
+      'auto',
     );
     const customDomainH3 = site(
       9,
@@ -153,6 +165,11 @@ describe('渠道目录', () => {
 
     expect(
       channelDirectory([autodl], [], false, true, true).some(
+        (row) => row.key === 'preset:minimax_h3',
+      ),
+    ).toBe(false);
+    expect(
+      channelDirectory([localQwen], [], false, true, true).some(
         (row) => row.key === 'preset:minimax_h3',
       ),
     ).toBe(false);
@@ -185,5 +202,59 @@ describe('渠道目录', () => {
     expect(
       channelDirectory([], [], false, true, false).map((row) => row.key),
     ).toEqual(['wanbang']);
+  });
+
+  it('protocolMode=auto 的本地/自建推理渠道免密即判定为已启用，不误标待配密钥', () => {
+    const localQwen = site(
+      11,
+      'Qwen 本地推理',
+      'http://127.0.0.1:6007/v1',
+      false,
+      true,
+      'auto',
+    );
+    const localH3 = site(
+      12,
+      'H3 本地隧道',
+      'http://localhost:16006',
+      false,
+      true,
+      'auto',
+    );
+    const autodlAuto = site(
+      13,
+      'AutoDL 双端口',
+      'https://u1315441.westd.seetacloud.com:8443',
+      false,
+      false,
+      'auto',
+    );
+    const cloudPaid = site(
+      14,
+      '未配密钥外部站',
+      'https://api.example.com/v1',
+      false,
+      true,
+      'auto',
+    );
+
+    expect(isSelfHostedChannel(localQwen.baseUrl, localQwen.protocolMode)).toBe(
+      true,
+    );
+    expect(isSelfHostedChannel(cloudPaid.baseUrl, cloudPaid.protocolMode)).toBe(
+      false,
+    );
+
+    const rows = channelDirectory(
+      [localQwen, localH3, autodlAuto, cloudPaid],
+      [],
+      false,
+      true,
+      true,
+    );
+    expect(rows.find((row) => row.key === 'site:11')?.state).toBe('已启用');
+    expect(rows.find((row) => row.key === 'site:12')?.state).toBe('已启用');
+    expect(rows.find((row) => row.key === 'site:13')?.state).toBe('已停用');
+    expect(rows.find((row) => row.key === 'site:14')?.state).toBe('待配密钥');
   });
 });

@@ -19,7 +19,7 @@ import {
   useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
-import { history, useSearchParams } from '@umijs/max';
+import { history, useAccess, useSearchParams } from '@umijs/max';
 import {
   Alert,
   App,
@@ -181,6 +181,7 @@ export const JdVideoProductionPoolView: React.FC<
 > = ({ externalSummary, personas, onOpenVoicePool }) => {
   const { token } = theme.useToken();
   const { message } = App.useApp();
+  const access = useAccess();
   const queryClient = useQueryClient();
 
   const [searchParams, setSearchParams] = useSearchParams();
@@ -244,6 +245,7 @@ export const JdVideoProductionPoolView: React.FC<
   const [concurrency, setConcurrency] = useState<number>(2);
   const [startingBatch, setStartingBatch] = useState(false);
   const [startingMv, setStartingMv] = useState(false);
+  const [resumingJobId, setResumingJobId] = useState<number>(0);
   const [previewItem, setPreviewItem] = useState<JdContentItem | null>(null);
 
   useEffect(() => {
@@ -517,6 +519,29 @@ export const JdVideoProductionPoolView: React.FC<
     }
   };
 
+  const handleResumeVideoJob = async (job: JdVideoJobItem) => {
+    if (!job.skuPoolId || resumingJobId) return;
+    setResumingJobId(job.id);
+    try {
+      const resumed = await jdApi.generateJdSkuVideo(job.skuPoolId, {
+        slotIndex: job.slotIndex || 1,
+        audioMode:
+          job.audioMode === 'ambient_bgm' ? 'ambient_bgm' : 'voiceover',
+        voicePoolId: job.voicePoolId || undefined,
+        autoMultiview: true,
+        resumeJobId: job.id,
+      });
+      message.success(
+        `已触发任务 ${resumed.jobCode || job.jobCode} 断点续跑（复用已生成阶段，免重复扣费）`,
+      );
+      await refreshAll();
+    } catch (err) {
+      message.error(err instanceof Error ? err.message : '断点续跑提交失败');
+    } finally {
+      setResumingJobId(0);
+    }
+  };
+
   const handleStartBatchVideo = async () => {
     const selectedIds = selectedRowKeys
       .map((k) => Number(k))
@@ -618,22 +643,36 @@ export const JdVideoProductionPoolView: React.FC<
                 ? `自动制作已选 (${selectedRowKeys.length})`
                 : '批量自动制作'}
             </Button>
+            {access.canAuditData && (
+              <Button
+                icon={<CheckCircleOutlined />}
+                style={{ height: 36, borderRadius: 9 }}
+                onClick={() => history.push('/jd/video/audit?from=production')}
+              >
+                审核
+                {pendingAuditPosts > 0 && (
+                  <Badge
+                    count={pendingAuditPosts}
+                    overflowCount={999}
+                    style={{
+                      marginLeft: 6,
+                      backgroundColor: token.colorWarning,
+                    }}
+                  />
+                )}
+              </Button>
+            )}
             <Button
-              icon={<CheckCircleOutlined />}
+              icon={<DownloadOutlined />}
               style={{ height: 36, borderRadius: 9 }}
-              onClick={() => history.push('/jd/video/audit?from=production')}
+              onClick={() =>
+                void downloadWithAuth(
+                  '/api/jd/video/export-selected.zip?auditStatus=approved',
+                  `京东视频过审成片打包_${dayjs().format('YYYYMMDD_HHmm')}.zip`,
+                )
+              }
             >
-              审核
-              {pendingAuditPosts > 0 && (
-                <Badge
-                  count={pendingAuditPosts}
-                  overflowCount={999}
-                  style={{
-                    marginLeft: 6,
-                    backgroundColor: token.colorWarning,
-                  }}
-                />
-              )}
+              打包过审 ZIP
             </Button>
             <Button
               icon={<DownloadOutlined />}
@@ -1209,7 +1248,7 @@ export const JdVideoProductionPoolView: React.FC<
                       >
                         制作详情
                       </a>
-                      {r.pendingCount > 0 ? (
+                      {r.pendingCount > 0 && access.canAuditData ? (
                         <a
                           style={{ whiteSpace: 'nowrap' }}
                           onClick={() =>
@@ -1347,6 +1386,27 @@ export const JdVideoProductionPoolView: React.FC<
                     </Text>
                   ) : (
                     <Text style={{ fontSize: 12 }}>{j.title || '-'}</Text>
+                  ),
+              },
+              {
+                title: '操作',
+                width: 120,
+                align: 'right',
+                render: (_, j) =>
+                  j.status === 'FAILED' ? (
+                    <Button
+                      size="small"
+                      type="link"
+                      icon={<ReloadOutlined />}
+                      loading={resumingJobId === j.id}
+                      onClick={() => void handleResumeVideoJob(j)}
+                    >
+                      断点续跑
+                    </Button>
+                  ) : (
+                    <Text type="secondary" style={{ fontSize: 12 }}>
+                      —
+                    </Text>
                   ),
               },
             ]}

@@ -135,7 +135,7 @@ export function getModelSupportedResolutions(
   }
   if (model.modality === 'image') {
     if (id.includes('seedream')) return ['1K', '2K'];
-    if (id === 'minimax-h3-image') return ['1K', '2K', '4K'];
+    if (id === 'minimax-h3-image') return ['1K', '2K'];
     return ['1K', '2K', '4K'];
   }
   if (model.modality === 'video') {

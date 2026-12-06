@@ -333,10 +333,10 @@ func runModalProbe(ctx context.Context, client *http.Client, baseURL, apiKey, pr
 		return err
 	}
 	if proto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL) {
-		if b.Modality != "image" || gateway.MiniMaxH3ImageWireModel(b.UpstreamModelID) == "" {
-			return errors.New("MiniMax-H3 自建推理渠道仅支持 minimax-h3-image")
+		if b.Modality != "image" || !gateway.IsSelfHostSupportedModel(b.UpstreamModelID) {
+			return errors.New("英伟达自建推理渠道当前支持 minimax-h3-image 与 qwen-image-2.1-turbo")
 		}
-		_, err := gateway.ProbeH3SelfHostHealth(gateway.WithModelHTTP(probeCtx, client), baseURL, apiKey)
+		_, err := gateway.DiscoverSelfHostModels(gateway.WithModelHTTP(probeCtx, client), baseURL, apiKey)
 		return err
 	}
 

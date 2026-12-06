@@ -310,10 +310,15 @@ const QuarkAuthPage: React.FC = () => {
 
   useEffect(() => {
     if (customerJob?.status !== 'RUNNING') return;
+    let cancelled = false;
+    let inFlight = false;
     const timer = window.setInterval(() => {
+      if (inFlight || cancelled) return;
+      inFlight = true;
       void (async () => {
         try {
           const next = await quarkApi.getQuarkCustomerJob(customerJob.jobId);
+          if (cancelled) return;
           setCustomerJob(next);
           if (next.status === 'COMPLETED') {
             setReceipt(next.batch);
@@ -324,10 +329,15 @@ const QuarkAuthPage: React.FC = () => {
           }
         } catch {
           // 网络抖动时等待下一次轮询
+        } finally {
+          inFlight = false;
         }
       })();
     }, 1000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [customerJob?.jobId, customerJob?.status]);
 
   return (

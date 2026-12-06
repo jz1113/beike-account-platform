@@ -45,19 +45,33 @@ func CalibrateEnterpriseHistoricalLogs(ctx context.Context, db *sql.DB, root str
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	// 1. 自建推理渠道（minimax_h3，含历史已被删除或改动的 ent_site_* 自建记录）历史误扣清零
+	// 1. 自建推理渠道历史误扣清零（严格仅匹配自建免扣费渠道，绝不将付费渠道的 minimax-h3-image 消费清零退费）
 	rowsH3, err := tx.QueryContext(ctx, `
-		SELECT l."id", l."userId", l."keyId", l."model", l."pointsMicros", l."createdAt"
+		SELECT l."id", l."userId", l."keyId", l."model", l."pointsMicros", l."createdAt",
+		       COALESCE(c."protocol", ''), COALESCE(c."baseUrl", ''), COALESCE(c."name", '')
 		FROM "RelayLog" l
 		LEFT JOIN "RelayChannel" c ON c."id" = l."channelId"
 		WHERE l."userId" LIKE 'ent_u_%'
 		  AND l."pointsMicros" > 0
 		  AND (
-			c."protocol" = 'minimax_h3'
+			lower(COALESCE(c."protocol", '')) IN ('minimax_h3', 'minimax-h3-selfhost', 'nvidia_selfhost', 'nvidia-selfhost')
 			OR lower(COALESCE(c."baseUrl", '')) LIKE '%seetacloud.com%'
 			OR lower(COALESCE(c."baseUrl", '')) LIKE '%autodl%'
-			OR lower(COALESCE(c."name", '')) LIKE '%自建推理%'
-			OR l."model" = 'minimax-h3-image'
+			OR (
+				(
+					lower(COALESCE(c."baseUrl", '')) LIKE '%127.0.0.1%'
+					OR lower(COALESCE(c."baseUrl", '')) LIKE '%localhost%'
+					OR lower(COALESCE(c."baseUrl", '')) LIKE '%[::1]%'
+				)
+				AND (
+					lower(COALESCE(c."baseUrl", '')) LIKE '%:6006%'
+					OR lower(COALESCE(c."baseUrl", '')) LIKE '%:6007%'
+					OR lower(COALESCE(c."baseUrl", '')) LIKE '%:16006%'
+					OR lower(COALESCE(c."baseUrl", '')) LIKE '%:16007%'
+				)
+			)
+			OR COALESCE(c."name", '') LIKE '%自建推理%'
+			OR COALESCE(c."name", '') LIKE '%英伟达自建%'
 		  )
 	`)
 	if err != nil {
@@ -65,13 +79,16 @@ func CalibrateEnterpriseHistoricalLogs(ctx context.Context, db *sql.DB, root str
 	}
 	type h3Fix struct {
 		logID, userID, keyID, model, createdAt string
+		chanProto, chanBaseURL, chanName       string
 		oldMicros                              int64
 	}
 	var h3Fixes []h3Fix
 	for rowsH3.Next() {
 		var it h3Fix
-		if rowsH3.Scan(&it.logID, &it.userID, &it.keyID, &it.model, &it.oldMicros, &it.createdAt) == nil {
-			h3Fixes = append(h3Fixes, it)
+		if rowsH3.Scan(&it.logID, &it.userID, &it.keyID, &it.model, &it.oldMicros, &it.createdAt, &it.chanProto, &it.chanBaseURL, &it.chanName) == nil {
+			if isCalibrationSelfHostedChannel(it.chanProto, it.chanBaseURL, it.chanName) {
+				h3Fixes = append(h3Fixes, it)
+			}
 		}
 	}
 	rowsH3.Close()
@@ -83,14 +100,23 @@ func CalibrateEnterpriseHistoricalLogs(ctx context.Context, db *sql.DB, root str
 		`, it.logID); err != nil {
 			return err
 		}
-		_, _ = tx.ExecContext(ctx, `
+		ledgerID := ""
+		if strings.HasPrefix(it.logID, "log_aitask_") {
+			ledgerID = "kdg_aitask_" + strings.TrimPrefix(it.logID, "log_aitask_")
+		}
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE "KeyLedger" SET "micros" = 0
-			WHERE "keyId" = ? AND "kind" = 'consume' AND "micros" = ? AND ("createdAt" = ? OR "note" = ?)
-		`, it.keyID, -it.oldMicros, it.createdAt, it.model)
-		_, _ = tx.ExecContext(ctx, `
+			WHERE "keyId" = ? AND "kind" = 'consume' AND "micros" = ? AND "createdAt" = ?
+			  AND ("note" = ? OR "note" = '' OR (? <> '' AND "id" = ?))
+		`, it.keyID, -it.oldMicros, it.createdAt, it.model, ledgerID, ledgerID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE "Reservation" SET "settledMicros" = 0
 			WHERE "keyId" = ? AND "canonicalModelId" = ? AND "settledMicros" = ? AND "updatedAt" = ?
-		`, it.keyID, it.model, it.oldMicros, it.createdAt)
+		`, it.keyID, it.model, it.oldMicros, it.createdAt); err != nil {
+			return err
+		}
 	}
 
 	// 2. 旧版兜底 4 积分错扣生图流水按校准后定价/官方底价修正
@@ -153,14 +179,18 @@ func CalibrateEnterpriseHistoricalLogs(ctx context.Context, db *sql.DB, root str
 		`, newPoints, newCostCNY, float64(newCostCNY)/float64(relaydomain.MicrosPerYuan), it.logID); err != nil {
 			return err
 		}
-		_, _ = tx.ExecContext(ctx, `
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE "KeyLedger" SET "micros" = ?
 			WHERE "keyId" = ? AND "kind" = 'consume' AND "micros" = ? AND "createdAt" = ?
-		`, -newPoints, it.keyID, -it.oldMicros, it.createdAt)
-		_, _ = tx.ExecContext(ctx, `
+		`, -newPoints, it.keyID, -it.oldMicros, it.createdAt); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `
 			UPDATE "Reservation" SET "settledMicros" = ?
 			WHERE "keyId" = ? AND "canonicalModelId" = ? AND "settledMicros" = ? AND "updatedAt" = ?
-		`, newPoints, it.keyID, it.model, it.oldMicros, it.createdAt)
+		`, newPoints, it.keyID, it.model, it.oldMicros, it.createdAt); err != nil {
+			return err
+		}
 	}
 
 	// 2.5 清理此前用错误 USD 汇率回填的 Comfly log_aitask_* 记录（使其按 CNY 重新精确回填）
@@ -190,4 +220,12 @@ func CalibrateEnterpriseHistoricalLogs(ctx context.Context, db *sql.DB, root str
 	}
 
 	return tx.Commit()
+}
+
+func isCalibrationSelfHostedChannel(proto, baseURL, name string) bool {
+	if relaydomain.IsSelfHostedProtocolOrBase(proto, baseURL) {
+		return true
+	}
+	n := strings.TrimSpace(name)
+	return strings.Contains(n, "自建推理") || strings.Contains(n, "英伟达自建")
 }

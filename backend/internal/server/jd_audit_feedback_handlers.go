@@ -73,66 +73,226 @@ func (s *Server) lookupVisualAssetByAnyUID(kindPrefix, uid string) *model.JdVisu
 	return nil
 }
 
-func (s *Server) deleteVisualAssetPhysicalFiles(item *model.JdVisualAssetItem, shouldRemoveFile bool) {
-	if item == nil {
-		return
+func extractVisualAssetMetaStr(metaJSON, key string) string {
+	var m map[string]any
+	if strings.TrimSpace(metaJSON) == "" || json.Unmarshal([]byte(metaJSON), &m) != nil {
+		return ""
 	}
-	if objKey := extractObjectKeyFromMetaJSON(item.MetaJSON); objKey != "" {
-		if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(objKey, item.FileURL); cErr == nil && cnt == 0 {
-			go s.deleteJdObjectBestEffort(context.Background(), objKey)
+	if v, ok := m[key].(string); ok {
+		return strings.TrimSpace(v)
+	}
+	return ""
+}
+
+func resolveVisualAssetTitle(item *model.JdVisualAssetItem) string {
+	if item == nil {
+		return ""
+	}
+	if t := strings.TrimSpace(item.Title); t != "" {
+		return t
+	}
+	if t := extractVisualAssetMetaStr(item.MetaJSON, "title"); t != "" {
+		return t
+	}
+	return strings.TrimSpace(item.AssetUID)
+}
+
+func (s *Server) deleteVisualAssetPhysicalFiles(ctx context.Context, item *model.JdVisualAssetItem, shouldRemoveFile bool) model.JdAuditDeletedMedia {
+	if item == nil {
+		return model.JdAuditDeletedMedia{}
+	}
+	rec := model.JdAuditDeletedMedia{
+		Scope:       "visual_asset",
+		FileName:    filepath.Base(strings.TrimSpace(item.FilePath)),
+		OriginalURL: strings.TrimSpace(item.FileURL),
+		AssetUID:    strings.TrimSpace(item.AssetUID),
+		AssetTitle:  resolveVisualAssetTitle(item),
+		PosePool:    strings.TrimSpace(item.PosePool),
+	}
+	if rec.FileName == "" || rec.FileName == "." || rec.FileName == ".." {
+		rec.FileName = remoteBaseNameFromURL(item.FileURL, item.AssetUID)
+	}
+
+	keyCandidates := make([]string, 0, 3)
+	seenKeys := make(map[string]struct{}, 3)
+	addKey := func(k string) {
+		ck := strings.TrimPrefix(strings.TrimSpace(k), "/")
+		if ck == "" {
+			return
+		}
+		if _, ok := seenKeys[ck]; !ok {
+			seenKeys[ck] = struct{}{}
+			keyCandidates = append(keyCandidates, ck)
 		}
 	}
+	addKey(extractObjectKeyFromMetaJSON(item.MetaJSON))
+	addKey(s.resolveManagedObjectKeyFromURL(item.FileURL))
+	if ruleURL := extractVisualAssetMetaStr(item.MetaJSON, "rule_url"); ruleURL != "" {
+		addKey(s.resolveManagedObjectKeyFromURL(ruleURL))
+	}
+
+	cloudAttempted := false
+	cloudAllDeleted := true
+	for _, k := range keyCandidates {
+		if rec.ObjectKey == "" {
+			rec.ObjectKey = k
+		}
+		if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(k, item.FileURL); cErr == nil && cnt == 0 {
+			attempted, deleted := s.deleteJdObjectTracked(ctx, k)
+			if attempted {
+				cloudAttempted = true
+				if !deleted {
+					cloudAllDeleted = false
+				}
+			}
+		}
+	}
+	rec.CloudDeleted = cloudAttempted && cloudAllDeleted
+
+	baseRoot := filepath.Clean(s.store.JdVisualAssetsDir())
+	localMissingOrRemoved := true
 	if shouldRemoveFile && strings.TrimSpace(item.FilePath) != "" {
-		baseRoot := filepath.Clean(s.store.JdVisualAssetsDir())
 		target := filepath.Clean(item.FilePath)
 		if strings.HasPrefix(target, baseRoot+string(filepath.Separator)) {
-			_ = os.Remove(target)
+			if rErr := os.Remove(target); rErr == nil || os.IsNotExist(rErr) {
+				rec.LocalDeleted = true
+			} else {
+				localMissingOrRemoved = false
+			}
 			cleanupEmptyEnvGroupDir(baseRoot, filepath.Dir(target))
 		}
 	}
+	if cachePath := s.resolveVisualAssetCachePath(*item); cachePath != "" && strings.HasPrefix(cachePath, baseRoot+string(filepath.Separator)) {
+		cleanFP := filepath.Clean(strings.TrimSpace(item.FilePath))
+		if shouldRemoveFile || cachePath != cleanFP {
+			if rErr := os.Remove(cachePath); rErr == nil {
+				rec.LocalDeleted = true
+			} else if !os.IsNotExist(rErr) {
+				localMissingOrRemoved = false
+			}
+			cleanupEmptyEnvGroupDir(baseRoot, filepath.Dir(cachePath))
+		}
+	}
+	if !rec.LocalDeleted && strings.TrimSpace(item.FilePath) == "" {
+		rec.LocalDeleted = true
+	}
+	rec.PurgeConfirmed = localMissingOrRemoved && (!cloudAttempted || cloudAllDeleted)
+	return rec
 }
 
-func (s *Server) deleteSceneGroupWithFiles(groupID string) int64 {
+func (s *Server) deleteSceneGroupWithFiles(ctx context.Context, groupID string) ([]model.JdAuditDeletedMedia, int64) {
 	gid := strings.TrimSpace(groupID)
 	if gid == "" {
-		return 0
+		return nil, 0
 	}
-	var preDeleteObjKeys []string
+	var preDeleteItems []model.JdVisualAssetItem
 	if envItems, _, lErr := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{Kind: model.JdVisualAssetKindEnvSheet}); lErr == nil {
-		seenKeys := make(map[string]struct{})
 		for _, it := range envItems {
-			if strings.TrimSpace(it.SceneGroupID) != gid {
-				continue
-			}
-			if k := extractObjectKeyFromMetaJSON(it.MetaJSON); k != "" {
-				if _, ok := seenKeys[k]; !ok {
-					seenKeys[k] = struct{}{}
-					preDeleteObjKeys = append(preDeleteObjKeys, k)
-				}
+			if strings.TrimSpace(resolveEnvItemSceneGroupID(it)) == gid || strings.TrimSpace(it.SceneGroupID) == gid {
+				preDeleteItems = append(preDeleteItems, it)
 			}
 		}
 	}
 	orphanPaths, deleted, err := s.store.DeleteJdVisualSceneGroup(gid)
 	if err != nil || deleted == 0 {
-		return 0
+		return nil, 0
 	}
-	for _, k := range preDeleteObjKeys {
-		if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(k, ""); cErr == nil && cnt == 0 {
-			go s.deleteJdObjectBestEffort(context.Background(), k)
-		}
-	}
+
+	orphanSet := make(map[string]bool, len(orphanPaths))
 	baseRoot := filepath.Clean(s.store.JdVisualAssetsDir())
+	localAllCleared := true
 	for _, fp := range orphanPaths {
 		target := filepath.Clean(fp)
+		orphanSet[target] = true
 		if strings.HasPrefix(target, baseRoot+string(filepath.Separator)) {
-			_ = os.Remove(target)
+			if rErr := os.Remove(target); rErr != nil && !os.IsNotExist(rErr) {
+				localAllCleared = false
+			}
 			cleanupEmptyEnvGroupDir(baseRoot, filepath.Dir(target))
 		}
 	}
+
+	deletedMedia := make([]model.JdAuditDeletedMedia, 0, len(preDeleteItems))
+	handledKeys := make(map[string]bool)
+	for _, it := range preDeleteItems {
+		rec := model.JdAuditDeletedMedia{
+			Scope:        "scene_group",
+			FileName:     filepath.Base(strings.TrimSpace(it.FilePath)),
+			OriginalURL:  strings.TrimSpace(it.FileURL),
+			AssetUID:     strings.TrimSpace(it.AssetUID),
+			AssetTitle:   resolveVisualAssetTitle(&it),
+			LocalDeleted: true,
+		}
+		if rec.FileName == "" || rec.FileName == "." || rec.FileName == ".." {
+			rec.FileName = remoteBaseNameFromURL(it.FileURL, it.AssetUID)
+		}
+		if cachePath := s.resolveVisualAssetCachePath(it); cachePath != "" && strings.HasPrefix(cachePath, baseRoot+string(filepath.Separator)) {
+			if rErr := os.Remove(cachePath); rErr != nil && !os.IsNotExist(rErr) {
+				localAllCleared = false
+				rec.LocalDeleted = false
+			}
+			cleanupEmptyEnvGroupDir(baseRoot, filepath.Dir(cachePath))
+		}
+		if fp := filepath.Clean(strings.TrimSpace(it.FilePath)); fp != "" && fp != "." && !orphanSet[fp] && strings.HasPrefix(fp, baseRoot+string(filepath.Separator)) {
+			if _, statErr := os.Stat(fp); statErr == nil {
+				rec.LocalDeleted = false
+			}
+		}
+
+		var keyCandidates []string
+		for _, k := range []string{extractObjectKeyFromMetaJSON(it.MetaJSON), s.resolveManagedObjectKeyFromURL(it.FileURL)} {
+			ck := strings.TrimPrefix(strings.TrimSpace(k), "/")
+			if ck != "" {
+				keyCandidates = append(keyCandidates, ck)
+			}
+		}
+		cloudAttempted := false
+		cloudAllDeleted := true
+		for _, k := range keyCandidates {
+			if rec.ObjectKey == "" {
+				rec.ObjectKey = k
+			}
+			if handledKeys[k] {
+				cloudAttempted = true
+				continue
+			}
+			if cnt, cErr := s.store.CountJdVisualAssetObjectRefs(k, it.FileURL); cErr == nil && cnt == 0 {
+				handledKeys[k] = true
+				attempted, okDel := s.deleteJdObjectTracked(ctx, k)
+				if attempted {
+					cloudAttempted = true
+					if !okDel {
+						cloudAllDeleted = false
+					}
+				}
+			}
+		}
+		rec.CloudDeleted = cloudAttempted && cloudAllDeleted
+		rec.PurgeConfirmed = rec.LocalDeleted && localAllCleared && (!cloudAttempted || cloudAllDeleted)
+		deletedMedia = append(deletedMedia, rec)
+	}
+
 	if safeGroup := sanitizeVisualGroupDirName(gid); safeGroup != "" {
 		cleanupEmptyEnvGroupDir(baseRoot, filepath.Join(baseRoot, model.JdVisualAssetKindEnvSheet, safeGroup))
 	}
-	return deleted
+	return deletedMedia, deleted
+}
+
+func resolveEnvItemSceneGroupID(it model.JdVisualAssetItem) string {
+	if sg := strings.TrimSpace(it.SceneGroupID); sg != "" {
+		return sg
+	}
+	var m map[string]any
+	if strings.TrimSpace(it.MetaJSON) != "" && json.Unmarshal([]byte(it.MetaJSON), &m) == nil {
+		if sg, ok := m["scene_group_id"].(string); ok && strings.TrimSpace(sg) != "" {
+			return strings.TrimSpace(sg)
+		}
+	}
+	sg := strings.TrimPrefix(strings.TrimSpace(it.AssetUID), "env:")
+	if idx := strings.LastIndex(strings.ToUpper(sg), "_V"); idx > 0 {
+		sg = sg[:idx]
+	}
+	return strings.TrimSpace(sg)
 }
 
 // PATCH /api/jd/graphic/visual-assets/{id}/tags
@@ -251,6 +411,11 @@ func (s *Server) handleGetJdItemRecipeAssets(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusNotFound, "内容记录不存在")
 		return
 	}
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if isSupplier && content.OrgID != orgID {
+		writeErr(w, http.StatusForbidden, "无权查看其他供应商的配方资产")
+		return
+	}
 	sceneGroupID, poseUIDs, panelLabels := s.extractJdContentRecipeAssets(id)
 
 	var envAsset *model.JdVisualAssetItem
@@ -298,6 +463,9 @@ func (s *Server) handleGetJdAuditStats(w http.ResponseWriter, r *http.Request) {
 	var scopeOrg int64
 	if isSupplier {
 		scopeOrg = orgID
+		if scopeOrg <= 0 {
+			scopeOrg = -1
+		}
 	}
 	stats, err := s.store.GetJdAuditQualityStats("graphic", scopeOrg)
 	if err != nil {
@@ -307,16 +475,58 @@ func (s *Server) handleGetJdAuditStats(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, stats)
 }
 
+// GET /api/jd/graphic/audit-feedback
+func (s *Server) handleListJdAuditFeedback(w http.ResponseWriter, r *http.Request) {
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	var scopeOrg int64
+	if isSupplier {
+		scopeOrg = orgID
+		if scopeOrg <= 0 {
+			scopeOrg = -1
+		}
+	}
+	q := r.URL.Query()
+	limit := 50
+	if rawLim := strings.TrimSpace(q.Get("limit")); rawLim != "" {
+		if n, err := strconv.Atoi(rawLim); err == nil && n > 0 {
+			limit = n
+		}
+	}
+	onlyDeleted := false
+	switch strings.ToLower(strings.TrimSpace(q.Get("onlyDeleted"))) {
+	case "1", "true", "yes":
+		onlyDeleted = true
+	}
+	items, err := s.store.QueryJdAuditFeedback(store.JdAuditFeedbackQuery{
+		ActionType:  strings.TrimSpace(q.Get("actionType")),
+		OnlyDeleted: onlyDeleted,
+		SkuID:       strings.TrimSpace(q.Get("skuId")),
+		Keyword:     strings.TrimSpace(q.Get("keyword")),
+		OrgID:       scopeOrg,
+		Limit:       limit,
+	})
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询审核与删图反馈日志失败："+err.Error())
+		return
+	}
+	writeOK(w, map[string]any{
+		"items": items,
+		"total": len(items),
+	})
+}
+
 func (s *Server) applySinglePanelDeleteDisposition(
+	ctx context.Context,
 	content *model.JdContentItem,
 	deletedPanelIndex int,
 	poseUID string,
 	disposition string,
 	adjustNote string,
 	auditorName string,
-) ([]string, error) {
+	removedPanelMedia []model.JdAuditDeletedMedia,
+) ([]string, []model.JdAuditDeletedMedia, error) {
 	if s == nil || s.store == nil || content == nil {
-		return nil, nil
+		return nil, removedPanelMedia, nil
 	}
 	sceneGroupID, recipePoseUIDs, _ := s.extractJdContentRecipeAssets(content.ID)
 	targetPoseUID := strings.TrimSpace(poseUID)
@@ -324,19 +534,26 @@ func (s *Server) applySinglePanelDeleteDisposition(
 		targetPoseUID = strings.TrimSpace(recipePoseUIDs[deletedPanelIndex-1])
 	}
 
+	allDeleted := append([]model.JdAuditDeletedMedia(nil), removedPanelMedia...)
+	disp := strings.ToLower(strings.TrimSpace(disposition))
+	if disp == "" {
+		disp = "keep"
+	}
 	var dispList []model.JdAuditAssetDisposition
 	if targetPoseUID != "" {
-		disp := strings.ToLower(strings.TrimSpace(disposition))
-		if disp == "" {
-			disp = "keep"
-		}
 		var assetID int64
+		var assetTitle, posePool string
+		purgeConfirmed := false
 		if pa := s.lookupVisualAssetByAnyUID("pose", targetPoseUID); pa != nil {
 			assetID = pa.ID
+			assetTitle = resolveVisualAssetTitle(pa)
+			posePool = strings.TrimSpace(pa.PosePool)
 			switch disp {
 			case "delete", "delete_asset":
 				if delIt, removeFile, dErr := s.store.DeleteJdVisualAsset(pa.ID); dErr == nil && delIt != nil {
-					s.deleteVisualAssetPhysicalFiles(delIt, removeFile)
+					delRec := s.deleteVisualAssetPhysicalFiles(ctx, delIt, removeFile)
+					purgeConfirmed = delRec.PurgeConfirmed
+					allDeleted = append(allDeleted, delRec)
 					s.store.PurgeAllJdOrchestrateCaches()
 				}
 			case "needs_adjust":
@@ -349,11 +566,14 @@ func (s *Server) applySinglePanelDeleteDisposition(
 			}
 		}
 		dispList = append(dispList, model.JdAuditAssetDisposition{
-			AssetID:     assetID,
-			AssetUID:    targetPoseUID,
-			AssetKind:   model.JdVisualAssetKindPoseSingle,
-			Disposition: disp,
-			AdjustNote:  strings.TrimSpace(adjustNote),
+			AssetID:        assetID,
+			AssetUID:       targetPoseUID,
+			AssetKind:      model.JdVisualAssetKindPoseSingle,
+			Disposition:    disp,
+			AdjustNote:     strings.TrimSpace(adjustNote),
+			AssetTitle:     assetTitle,
+			PosePool:       posePool,
+			PurgeConfirmed: purgeConfirmed,
 		})
 	}
 
@@ -372,15 +592,18 @@ func (s *Server) applySinglePanelDeleteDisposition(
 		SceneGroupID:      sceneGroupID,
 		AffectedPoseUIDs:  poseList,
 		AssetDispositions: dispList,
+		DeletedMedia:      allDeleted,
 		AuditorName:       auditorName,
 	})
-	if len(poseList) > 0 && strings.ToLower(strings.TrimSpace(disposition)) == "keep" {
-		return s.store.RecordJdVisualAssetAuditOutcome(poseList, "", "single_delete", adjustNote)
+	if len(poseList) > 0 && disp == "keep" {
+		paused, err := s.store.RecordJdVisualAssetAuditOutcome(poseList, "", "single_delete", adjustNote)
+		return paused, allDeleted, err
 	}
-	return nil, nil
+	return nil, allDeleted, nil
 }
 
 func (s *Server) applyAuditOutcomeAndDispositions(
+	ctx context.Context,
 	content *model.JdContentItem,
 	effectiveStatus string,
 	qualityGrade string,
@@ -409,6 +632,8 @@ func (s *Server) applyAuditOutcomeAndDispositions(
 	var affectedPoses []string
 	handledPoses := make(map[string]bool)
 	handledGroup := false
+	var deletedMedia []model.JdAuditDeletedMedia
+	enrichedDisps := make([]model.JdAuditAssetDisposition, 0, len(dispositions))
 
 	for _, d := range dispositions {
 		kind := strings.TrimSpace(d.AssetKind)
@@ -426,7 +651,17 @@ func (s *Server) applyAuditOutcomeAndDispositions(
 			}
 			switch disp {
 			case "delete", "delete_asset":
-				_ = s.deleteSceneGroupWithFiles(gid)
+				delEnvMedia, _ := s.deleteSceneGroupWithFiles(ctx, gid)
+				deletedMedia = append(deletedMedia, delEnvMedia...)
+				allPurged := len(delEnvMedia) > 0
+				for _, dm := range delEnvMedia {
+					if !dm.PurgeConfirmed {
+						allPurged = false
+						break
+					}
+				}
+				d.SceneGroupID = gid
+				d.PurgeConfirmed = allPurged
 				s.store.PurgeAllJdOrchestrateCaches()
 				handledGroup = true
 			case "needs_adjust":
@@ -445,6 +680,7 @@ func (s *Server) applyAuditOutcomeAndDispositions(
 				})
 				s.store.PurgeAllJdOrchestrateCaches()
 			}
+			enrichedDisps = append(enrichedDisps, d)
 			continue
 		}
 
@@ -458,17 +694,22 @@ func (s *Server) applyAuditOutcomeAndDispositions(
 		uidTok := strings.TrimSpace(d.AssetUID)
 		if target != nil {
 			uidTok = target.AssetUID
+			d.AssetTitle = resolveVisualAssetTitle(target)
+			d.PosePool = strings.TrimSpace(target.PosePool)
 		}
 		if uidTok != "" {
 			affectedPoses = append(affectedPoses, uidTok)
 		}
 		if target == nil {
+			enrichedDisps = append(enrichedDisps, d)
 			continue
 		}
 		switch disp {
 		case "delete", "delete_asset":
 			if delIt, removeFile, dErr := s.store.DeleteJdVisualAsset(target.ID); dErr == nil && delIt != nil {
-				s.deleteVisualAssetPhysicalFiles(delIt, removeFile)
+				delRec := s.deleteVisualAssetPhysicalFiles(ctx, delIt, removeFile)
+				d.PurgeConfirmed = delRec.PurgeConfirmed
+				deletedMedia = append(deletedMedia, delRec)
 				s.store.PurgeAllJdOrchestrateCaches()
 				handledPoses[uidTok] = true
 			}
@@ -481,6 +722,7 @@ func (s *Server) applyAuditOutcomeAndDispositions(
 			s.store.PurgeAllJdOrchestrateCaches()
 			handledPoses[uidTok] = true
 		}
+		enrichedDisps = append(enrichedDisps, d)
 	}
 
 	if len(affectedPoses) == 0 {
@@ -502,7 +744,8 @@ func (s *Server) applyAuditOutcomeAndDispositions(
 		CustomNote:        noteText,
 		SceneGroupID:      sceneGroupID,
 		AffectedPoseUIDs:  affectedPoses,
-		AssetDispositions: dispositions,
+		AssetDispositions: enrichedDisps,
+		DeletedMedia:      deletedMedia,
 		AuditorName:       auditorName,
 	})
 
@@ -525,7 +768,7 @@ func (s *Server) buildSkuAuditFeedbackPayload(sku model.JdSkuPoolItem) map[strin
 	if s == nil || s.store == nil {
 		return nil
 	}
-	fbs, err := s.store.ListJdAuditFeedbackBySku(sku.ID, sku.SkuID, 8)
+	fbs, err := s.store.ListJdAuditFeedbackBySku(sku.ID, sku.SkuID, 20)
 	if err != nil || len(fbs) == 0 {
 		return nil
 	}
@@ -536,6 +779,9 @@ func (s *Server) buildSkuAuditFeedbackPayload(sku model.JdSkuPoolItem) map[strin
 	var rejGroups, rejPoses, reasons, notes []string
 
 	for _, fb := range fbs {
+		if fb.ActionType != "reject" && fb.ActionType != "single_delete" {
+			continue
+		}
 		if fb.ActionType == "reject" && fb.SceneGroupID != "" {
 			if _, ok := sgSet[fb.SceneGroupID]; !ok {
 				sgSet[fb.SceneGroupID] = struct{}{}

@@ -147,6 +147,7 @@ export async function getInitialState(): Promise<{
   if (ensureUnifiedDevOrigin()) {
     return {
       settings: initialLayoutSettings,
+      redirectPending: true,
     };
   }
   const defaults = {
@@ -331,7 +332,7 @@ export const layout: RunTimeLayoutConfig = ({ initialState }) => {
     actionsRender: () => [],
     headerContentRender: () => <WorkspaceTabs />,
     avatarProps: {
-      src: initialState?.currentUser?.avatar || '/manage/logo.svg',
+      src: initialState?.currentUser?.avatar || '/manage/logo.png',
       title: (
         <span className="beike-nav-account-name">
           {initialState?.currentUser?.name || '运营用户'}

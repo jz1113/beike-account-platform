@@ -2,10 +2,15 @@
 # 将服务器最新一份已完成备份流式拉取到本机目录，校验完整性后清理旧备份（默认保留最新 1 份）。
 set -euo pipefail
 
-HOST="${1:-root@103.108.66.184}"
+HOST="${1:-${BEIKE_BACKUP_HOST:-}}"
 KEY="${BEIKE_BACKUP_KEY:-$HOME/.ssh/beike_backup_pull}"
 DEST="${BEIKE_BACKUP_DIR:-$HOME/Backups/beike-platform}"
 KEEP="${BEIKE_BACKUP_KEEP:-1}"
+
+if [ -z "$HOST" ]; then
+  echo "请传入备份目标主机（例如 $0 root@your-server）或设置环境变量 BEIKE_BACKUP_HOST" >&2
+  exit 1
+fi
 
 if ! [[ "$KEEP" =~ ^[1-9][0-9]*$ ]]; then
   echo "BEIKE_BACKUP_KEEP 必须为 >= 1 的整数，当前为: $KEEP" >&2
@@ -20,7 +25,19 @@ mkdir -p "$DEST"
 chmod 700 "$DEST"
 
 if [ "${BEIKE_PULL_LOCKED:-}" != "1" ]; then
-  BEIKE_PULL_LOCKED=1 exec /usr/bin/lockf -ks -t 0 "$DEST/.pull.lock" "$0" "$@"
+  if command -v flock >/dev/null 2>&1; then
+    exec 200>"$DEST/.pull.lock"
+    if ! flock -n 200; then
+      echo "已有备份拉取任务在运行，跳过本次执行" >&2
+      exit 1
+    fi
+    export BEIKE_PULL_LOCKED=1
+  elif [ -x /usr/bin/lockf ]; then
+    BEIKE_PULL_LOCKED=1 exec /usr/bin/lockf -ks -t 0 "$DEST/.pull.lock" "$0" "$@"
+  else
+    echo "未检测到 flock 或 /usr/bin/lockf，无法保证并发互斥" >&2
+    exit 1
+  fi
 fi
 
 # 清理上次异常中断残留的暂存目录

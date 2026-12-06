@@ -205,6 +205,19 @@
       "supportEdits": true
     },
     {
+      "id": "qwen-image-2.1-turbo",
+      "capability": "image",
+      "vendor": "alibaba",
+      "name": "Qwen-Image-2.1-Turbo",
+      "shortName": "Qwen 2.1 Turbo",
+      "adapter": "minimax-h3-image",
+      "docs": "docs/README.md#models",
+      "badge": "自建极速",
+      "description": "开源通义千问 Qwen-Image-2.1-Turbo 8步极速文生图与多图编辑（支持 RGBA 透明通道）",
+      "defaultSize": "1024x1024",
+      "supportEdits": true
+    },
+    {
       "id": "gemini-omni-1.2-flash",
       "capability": "video",
       "vendor": "google",
@@ -937,6 +950,9 @@
   "aliases": {
     "alibaba/qwen-image-3/edit": "qwen-image-3",
     "alibaba/qwen-image-3/text-to-image": "qwen-image-3",
+    "qwen/qwen-image-2.1-turbo": "qwen-image-2.1-turbo",
+    "qwen-image-2-1-turbo": "qwen-image-2.1-turbo",
+    "minimaxai/minimax-h3-image": "minimax-h3-image",
     "doubao-seedance-2-0-mini": "doubao-seedance-2.0-mini",
     "doubao-seedance-2-0-mini-260615": "doubao-seedance-2.0-mini",
     "doubao-seedance-2-5": "doubao-seedance-2.5",
@@ -1062,6 +1078,10 @@
     {
       "profile": "qwen-image-3",
       "pattern": "qwen-image-3"
+    },
+    {
+      "profile": "qwen-image-2.1-turbo",
+      "pattern": "qwen-image-2[.-]1-turbo"
     },
     {
       "profile": "minimax-h3-image",

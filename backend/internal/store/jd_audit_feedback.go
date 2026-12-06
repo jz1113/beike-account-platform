@@ -24,7 +24,7 @@ type JdVisualAssetTagPatch struct {
 
 func scanJdAuditFeedback(scanner interface{ Scan(dest ...any) error }) (model.JdAuditFeedback, error) {
 	var fb model.JdAuditFeedback
-	var reasonsRaw, posesRaw, dispRaw string
+	var reasonsRaw, posesRaw, dispRaw, deletedRaw string
 	err := scanner.Scan(
 		&fb.ID,
 		&fb.ContentID,
@@ -37,6 +37,7 @@ func scanJdAuditFeedback(scanner interface{ Scan(dest ...any) error }) (model.Jd
 		&fb.SceneGroupID,
 		&posesRaw,
 		&dispRaw,
+		&deletedRaw,
 		&fb.AuditorName,
 		&fb.CreatedAt,
 	)
@@ -46,6 +47,7 @@ func scanJdAuditFeedback(scanner interface{ Scan(dest ...any) error }) (model.Jd
 	_ = json.Unmarshal([]byte(reasonsRaw), &fb.Reasons)
 	_ = json.Unmarshal([]byte(posesRaw), &fb.AffectedPoseUIDs)
 	_ = json.Unmarshal([]byte(dispRaw), &fb.AssetDispositions)
+	_ = json.Unmarshal([]byte(deletedRaw), &fb.DeletedMedia)
 	if fb.Reasons == nil {
 		fb.Reasons = []string{}
 	}
@@ -55,7 +57,11 @@ func scanJdAuditFeedback(scanner interface{ Scan(dest ...any) error }) (model.Jd
 	return fb, nil
 }
 
-// InsertJdAuditFeedback 持久化记录图文单图删除或整组驳回反馈，供重生成定向纠偏与统计面板读取。
+const jdAuditFeedbackCols = `id, content_id, sku_pool_id, sku_id, slot_index, action_type,
+	reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
+	asset_dispositions_json, COALESCE(deleted_media_json, '[]'), auditor_name, created_at`
+
+// InsertJdAuditFeedback 持久化记录图文单图删除、整组驳回或资产/SKU 删图回传轨迹，供重生成定向纠偏与日志面板读取。
 func (s *Store) InsertJdAuditFeedback(fb model.JdAuditFeedback) (int64, error) {
 	now := time.Now().UnixMilli()
 	if fb.CreatedAt <= 0 {
@@ -76,12 +82,16 @@ func (s *Store) InsertJdAuditFeedback(fb model.JdAuditFeedback) (int64, error) {
 	if len(dispJSON) == 0 || string(dispJSON) == "null" {
 		dispJSON = []byte("[]")
 	}
-	res, err := s.db.Exec(
+	deletedJSON, _ := json.Marshal(fb.DeletedMedia)
+	if len(deletedJSON) == 0 || string(deletedJSON) == "null" {
+		deletedJSON = []byte("[]")
+	}
+	id, err := s.db.InsertReturningID(
 		`INSERT INTO jd_audit_feedback (
 			content_id, sku_pool_id, sku_id, slot_index, action_type,
 			reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
-			asset_dispositions_json, auditor_name, created_at
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			asset_dispositions_json, deleted_media_json, auditor_name, created_at
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		fb.ContentID,
 		fb.SkuPoolID,
 		strings.TrimSpace(fb.SkuID),
@@ -92,13 +102,13 @@ func (s *Store) InsertJdAuditFeedback(fb model.JdAuditFeedback) (int64, error) {
 		strings.TrimSpace(fb.SceneGroupID),
 		string(posesJSON),
 		string(dispJSON),
+		string(deletedJSON),
 		strings.TrimSpace(fb.AuditorName),
 		fb.CreatedAt,
 	)
 	if err != nil {
 		return 0, err
 	}
-	id, _ := res.LastInsertId()
 	return id, nil
 }
 
@@ -115,9 +125,7 @@ func (s *Store) ListJdAuditFeedbackBySku(skuPoolID int64, skuID string, limit in
 	var err error
 	if skuPoolID > 0 && cleanSku != "" {
 		rows, err = s.db.Query(
-			`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
-			        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
-			        asset_dispositions_json, auditor_name, created_at
+			`SELECT `+jdAuditFeedbackCols+`
 			 FROM jd_audit_feedback
 			 WHERE sku_pool_id = ? OR sku_id = ?
 			 ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -125,9 +133,7 @@ func (s *Store) ListJdAuditFeedbackBySku(skuPoolID int64, skuID string, limit in
 		)
 	} else if skuPoolID > 0 {
 		rows, err = s.db.Query(
-			`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
-			        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
-			        asset_dispositions_json, auditor_name, created_at
+			`SELECT `+jdAuditFeedbackCols+`
 			 FROM jd_audit_feedback
 			 WHERE sku_pool_id = ?
 			 ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -135,9 +141,7 @@ func (s *Store) ListJdAuditFeedbackBySku(skuPoolID int64, skuID string, limit in
 		)
 	} else {
 		rows, err = s.db.Query(
-			`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
-			        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
-			        asset_dispositions_json, auditor_name, created_at
+			`SELECT `+jdAuditFeedbackCols+`
 			 FROM jd_audit_feedback
 			 WHERE sku_id = ?
 			 ORDER BY created_at DESC, id DESC LIMIT ?`,
@@ -164,9 +168,7 @@ func (s *Store) ListRecentJdAuditFeedback(limit int) ([]model.JdAuditFeedback, e
 		limit = 20
 	}
 	rows, err := s.db.Query(
-		`SELECT id, content_id, sku_pool_id, sku_id, slot_index, action_type,
-		        reasons_json, custom_note, scene_group_id, affected_pose_uids_json,
-		        asset_dispositions_json, auditor_name, created_at
+		`SELECT `+jdAuditFeedbackCols+`
 		 FROM jd_audit_feedback
 		 ORDER BY created_at DESC, id DESC LIMIT ?`,
 		limit,
@@ -185,6 +187,159 @@ func (s *Store) ListRecentJdAuditFeedback(limit int) ([]model.JdAuditFeedback, e
 	return out, nil
 }
 
+// JdAuditFeedbackQuery 描述审核与删图反馈日志查询条件。
+type JdAuditFeedbackQuery struct {
+	ActionType  string
+	OnlyDeleted bool
+	SkuID       string
+	Keyword     string
+	OrgID       int64
+	Limit       int
+}
+
+func jdAuditFeedbackOrgFilter(orgID int64) (string, []any) {
+	if orgID == 0 {
+		return "", nil
+	}
+	cond := `(
+		EXISTS (SELECT 1 FROM jd_contents c WHERE c.id = jd_audit_feedback.content_id AND c.org_id = ?)
+		OR (
+			NOT EXISTS (SELECT 1 FROM jd_contents c WHERE c.id = jd_audit_feedback.content_id)
+			AND jd_audit_feedback.sku_pool_id > 0
+			AND EXISTS (SELECT 1 FROM jd_sku_pool p WHERE p.id = jd_audit_feedback.sku_pool_id AND p.org_id = ?)
+		)
+	)`
+	return cond, []any{orgID, orgID}
+}
+
+// QueryJdAuditFeedback 按操作类型、是否含删图、SKU 与关键词筛选审核及删图回传日志。
+func (s *Store) QueryJdAuditFeedback(q JdAuditFeedbackQuery) ([]model.JdAuditFeedback, error) {
+	limit := q.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	conds := []string{"1=1"}
+	args := make([]any, 0, 12)
+	if orgCond, orgArgs := jdAuditFeedbackOrgFilter(q.OrgID); orgCond != "" {
+		conds = append(conds, orgCond)
+		args = append(args, orgArgs...)
+	}
+	if at := strings.TrimSpace(q.ActionType); at != "" && !strings.EqualFold(at, "ALL") {
+		conds = append(conds, "action_type = ?")
+		args = append(args, at)
+	}
+	if q.OnlyDeleted {
+		conds = append(conds, "(action_type IN ('single_delete', 'content_delete', 'asset_delete', 'sku_image_delete') OR (COALESCE(deleted_media_json, '[]') <> '[]' AND COALESCE(deleted_media_json, '[]') <> ''))")
+	}
+	if sid := strings.TrimSpace(q.SkuID); sid != "" {
+		conds = append(conds, "sku_id = ?")
+		args = append(args, sid)
+	}
+	if kw := strings.TrimSpace(q.Keyword); kw != "" {
+		likeKw := "%" + kw + "%"
+		conds = append(conds, `(sku_id LIKE ? OR custom_note LIKE ? OR reasons_json LIKE ? OR scene_group_id LIKE ? OR affected_pose_uids_json LIKE ? OR COALESCE(deleted_media_json, '[]') LIKE ? OR auditor_name LIKE ?)`)
+		args = append(args, likeKw, likeKw, likeKw, likeKw, likeKw, likeKw, likeKw)
+	}
+	args = append(args, limit)
+	rows, err := s.db.Query(
+		`SELECT `+jdAuditFeedbackCols+`
+		 FROM jd_audit_feedback
+		 WHERE `+strings.Join(conds, " AND ")+`
+		 ORDER BY created_at DESC, id DESC LIMIT ?`,
+		args...,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := make([]model.JdAuditFeedback, 0)
+	for rows.Next() {
+		fb, sErr := scanJdAuditFeedback(rows)
+		if sErr == nil {
+			out = append(out, fb)
+		}
+	}
+	return out, nil
+}
+
+// GetDeletedVisualAssetTombstones 汇总已被人工明确永删的动作线稿 UID 与空镜组 ID（防目录增量同步复活）。
+func (s *Store) GetDeletedVisualAssetTombstones() (uidSet map[string]bool, groupSet map[string]bool, err error) {
+	uidSet = make(map[string]bool)
+	groupSet = make(map[string]bool)
+	rows, qErr := s.db.Query(`SELECT scene_group_id, asset_dispositions_json, COALESCE(deleted_media_json, '[]') FROM jd_audit_feedback`)
+	if qErr != nil {
+		return uidSet, groupSet, qErr
+	}
+	defer rows.Close()
+
+	addUID := func(raw string) {
+		u := strings.TrimSpace(raw)
+		if u == "" {
+			return
+		}
+		uidSet[u] = true
+		bare := strings.TrimPrefix(u, "pose:")
+		bare = strings.TrimPrefix(bare, "env:")
+		if bare != "" {
+			uidSet[bare] = true
+			uidSet["pose:"+bare] = true
+			uidSet["env:"+bare] = true
+		}
+	}
+
+	for rows.Next() {
+		var fbSceneGroupID, dispRaw, delRaw string
+		if rows.Scan(&fbSceneGroupID, &dispRaw, &delRaw) != nil {
+			continue
+		}
+		var disps []model.JdAuditAssetDisposition
+		if json.Unmarshal([]byte(dispRaw), &disps) == nil {
+			for _, d := range disps {
+				disp := strings.ToLower(strings.TrimSpace(d.Disposition))
+				if disp != "delete" && disp != "delete_asset" {
+					continue
+				}
+				if strings.TrimSpace(d.SceneGroupID) != "" {
+					groupSet[strings.TrimSpace(d.SceneGroupID)] = true
+				}
+				if strings.TrimSpace(d.AssetUID) != "" {
+					addUID(d.AssetUID)
+				}
+			}
+		}
+		var dels []model.JdAuditDeletedMedia
+		if json.Unmarshal([]byte(delRaw), &dels) == nil {
+			hasSceneGroupScope := false
+			for _, dm := range dels {
+				switch strings.TrimSpace(dm.Scope) {
+				case "visual_asset":
+					addUID(dm.AssetUID)
+				case "scene_group":
+					hasSceneGroupScope = true
+					if u := strings.TrimSpace(dm.AssetUID); u != "" {
+						addUID(u)
+						if !strings.HasPrefix(u, "env:") && !strings.HasPrefix(u, "pose:") {
+							groupSet[u] = true
+						} else {
+							bare := strings.TrimPrefix(u, "env:")
+							if idx := strings.LastIndex(strings.ToUpper(bare), "_V"); idx > 0 {
+								groupSet[bare[:idx]] = true
+							}
+						}
+					}
+				}
+			}
+			if hasSceneGroupScope && strings.TrimSpace(fbSceneGroupID) != "" {
+				groupSet[strings.TrimSpace(fbSceneGroupID)] = true
+			}
+		}
+	}
+	return uidSet, groupSet, nil
+}
+
 // GetJdAuditQualityStats 聚合统计京东图文全库通过率、优质率、待调整资产数量及最近驳回意见。
 func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAuditQualityStats, error) {
 	stats := model.JdAuditQualityStats{}
@@ -192,7 +347,7 @@ func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAud
 
 	var query string
 	var args []any
-	if orgID > 0 {
+	if orgID != 0 {
 		query = `SELECT id, COALESCE(audit_status, 'pending'), COALESCE(quality_grade, '') FROM jd_contents WHERE biz_type = ? AND org_id = ?`
 		args = []any{cleanBiz, orgID}
 	} else {
@@ -206,16 +361,17 @@ func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAud
 	defer rows.Close()
 
 	fbRejectContentIDs := make(map[int64]bool)
-	fbRejectTotal := 0
-	if cleanBiz == "graphic" {
+	fbRejectNoContent := 0
+	if cleanBiz == "graphic" && orgID == 0 {
 		fbRows, fbErr := s.db.Query(`SELECT content_id FROM jd_audit_feedback WHERE action_type = 'reject'`)
 		if fbErr == nil {
 			for fbRows.Next() {
 				var cid int64
 				if fbRows.Scan(&cid) == nil {
-					fbRejectTotal++
 					if cid > 0 {
 						fbRejectContentIDs[cid] = true
+					} else {
+						fbRejectNoContent++
 					}
 				}
 			}
@@ -239,17 +395,17 @@ func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAud
 				stats.ExcellentCount++
 			}
 		case "rejected":
-			if orgID > 0 || !fbRejectContentIDs[contentID] {
+			if orgID != 0 || !fbRejectContentIDs[contentID] {
 				legacyRejectedCount++
 			}
 		default:
 			stats.PendingCount++
 		}
 	}
-	if orgID > 0 {
+	if orgID != 0 {
 		stats.RejectedCount = legacyRejectedCount
 	} else {
-		stats.RejectedCount = fbRejectTotal + legacyRejectedCount
+		stats.RejectedCount = len(fbRejectContentIDs) + fbRejectNoContent + legacyRejectedCount
 	}
 	stats.TotalAudited = stats.ApprovedCount + stats.RejectedCount
 	if stats.TotalAudited > 0 {
@@ -259,7 +415,20 @@ func (s *Store) GetJdAuditQualityStats(bizType string, orgID int64) (model.JdAud
 	if vaStats, vErr := s.GetJdVisualAssetStats(); vErr == nil {
 		stats.NeedsAdjustCount = vaStats.NeedsAdjustCount
 	}
-	if recent, rErr := s.ListRecentJdAuditFeedback(20); rErr == nil {
+	delCond := `(action_type IN ('single_delete', 'content_delete', 'asset_delete', 'sku_image_delete') OR (COALESCE(deleted_media_json, '[]') <> '[]' AND COALESCE(deleted_media_json, '[]') <> ''))`
+	var delArgs []any
+	if orgCond, orgArgs := jdAuditFeedbackOrgFilter(orgID); orgCond != "" {
+		delCond += " AND " + orgCond
+		delArgs = append(delArgs, orgArgs...)
+	}
+	var deletedEvtCnt int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM jd_audit_feedback WHERE `+delCond, delArgs...).Scan(&deletedEvtCnt)
+	stats.DeletedEventCount = deletedEvtCnt
+	if orgID != 0 {
+		if recent, rErr := s.QueryJdAuditFeedback(JdAuditFeedbackQuery{OrgID: orgID, Limit: 20}); rErr == nil {
+			stats.RecentFeedbacks = recent
+		}
+	} else if recent, rErr := s.ListRecentJdAuditFeedback(20); rErr == nil {
 		stats.RecentFeedbacks = recent
 	}
 	return stats, nil

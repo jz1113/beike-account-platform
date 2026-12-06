@@ -75,28 +75,40 @@ func canViewScopedItem(claims *auth.Claims, scopeType string, projectKeys []stri
 	return false
 }
 
-// resolveSkillStorageDir 兼容历史相对路径与绝对路径，确保技能文件在不同工作目录下均可稳定读取
+// resolveSkillStorageDir 兼容历史相对路径与失效旧宿主机绝对路径，确保技能文件在不同工作目录下均可稳定读取
 func (s *Server) resolveSkillStorageDir(sk model.CenterSkill) string {
 	dir := strings.TrimSpace(sk.StorageDir)
+	code := strings.TrimSpace(sk.SkillCode)
 	if dir == "" {
+		if s != nil && s.store != nil && code != "" {
+			fallback := filepath.Clean(filepath.Join(s.store.DataDir(), "skills", code))
+			if info, err := os.Stat(fallback); err == nil && info.IsDir() {
+				return fallback
+			}
+		}
 		return ""
-	}
-	if filepath.IsAbs(dir) {
-		return filepath.Clean(dir)
 	}
 	cleaned := filepath.Clean(dir)
 	if info, err := os.Stat(cleaned); err == nil && info.IsDir() {
 		return cleaned
 	}
-	candidates := []string{
-		filepath.Join(s.store.DataDir(), "skills", filepath.Base(cleaned)),
-		filepath.Join(s.store.DataDir(), "skills", sk.SkillCode),
-		filepath.Join("backend", cleaned),
+	var candidates []string
+	if s != nil && s.store != nil {
+		if code != "" {
+			candidates = append(candidates, filepath.Join(s.store.DataDir(), "skills", code))
+		}
+		candidates = append(candidates, filepath.Join(s.store.DataDir(), "skills", filepath.Base(cleaned)))
+	}
+	if !filepath.IsAbs(cleaned) {
+		candidates = append(candidates, filepath.Join("backend", cleaned))
 	}
 	for _, cand := range candidates {
 		if info, err := os.Stat(cand); err == nil && info.IsDir() {
 			return filepath.Clean(cand)
 		}
+	}
+	if filepath.IsAbs(cleaned) && s != nil && s.store != nil && code != "" {
+		return filepath.Clean(filepath.Join(s.store.DataDir(), "skills", code))
 	}
 	return cleaned
 }
@@ -581,8 +593,10 @@ func (s *Server) handleSaveSkill(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if sk.ID > 0 && existing != nil && existing.StorageDir != "" && sk.PromptContent != "" && sk.StorageDir == existing.StorageDir {
-		mdPath := filepath.Join(existing.StorageDir, "SKILL.md")
-		_ = os.WriteFile(mdPath, []byte(sk.PromptContent), 0o644)
+		if resolvedDir := s.resolveSkillStorageDir(*existing); resolvedDir != "" {
+			mdPath := filepath.Join(resolvedDir, "SKILL.md")
+			_ = os.WriteFile(mdPath, []byte(sk.PromptContent), 0o644)
+		}
 	} else if sk.ID == 0 && sk.StorageDir == "" && sk.PromptContent != "" {
 		targetDir := filepath.Join(s.store.DataDir(), "skills", fmt.Sprintf("%s-%d", sk.SkillCode, time.Now().UnixMilli()))
 		_ = os.MkdirAll(targetDir, 0o755)

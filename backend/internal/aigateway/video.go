@@ -31,7 +31,8 @@ type VideoInvokeRequest struct {
 	Videos        []string `json:"videos"`
 	Audios        []string `json:"audios"`
 	Seed          *int64   `json:"seed"`
-	SiteID        int64    `json:"siteId"`
+	SiteID         int64    `json:"siteId"`
+	StrictSelfHost bool     `json:"strictSelfHost,omitempty"`
 	ScopeType     string   `json:"scopeType"`
 	ProjectKey    string   `json:"projectKey"`
 	DisablePE     bool     `json:"disablePe"`
@@ -63,6 +64,18 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("未找到支持视频模型「%s」的已启用站点，请先配置对应中国站或聚合站 Key", canonical)
 	}
+	if req.StrictSelfHost {
+		selfHostOnly := make([]model.AiProviderSite, 0, len(candidates))
+		for _, site := range candidates {
+			if ResolveProtocol(site) == "minimax_h3" {
+				selfHostOnly = append(selfHostOnly, site)
+			}
+		}
+		if len(selfHostOnly) == 0 {
+			return nil, fmt.Errorf("当前仅允许使用自建算力路由，未找到支持视频模型「%s」的可用自建站点", canonical)
+		}
+		candidates = selfHostOnly
+	}
 
 	family := VideoFamily(canonical)
 	duration := req.Duration
@@ -92,6 +105,12 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 	var lastRaw string
 
 	for _, site := range candidates {
+		if ctx.Err() != nil {
+			if lastErr == nil {
+				lastErr = ctx.Err()
+			}
+			break
+		}
 		proto := ResolveProtocol(site)
 		wireModel := ResolveWireModel(site, canonical)
 		root := normalizeRootURL(site.BaseURL)
@@ -99,6 +118,9 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 		plan, buildErr := buildVideoSubmitPlan(ctx, site, proto, family, wireModel, canonical, finalPrompt, ratio, resolution, duration, genAudio, peEnabled, req)
 		if buildErr != nil {
 			lastErr = buildErr
+			if ctx.Err() != nil {
+				break
+			}
 			continue
 		}
 
@@ -110,6 +132,13 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 		var routeRejected bool
 
 		for idx, ep := range plan.SubmitURLs {
+			if ctx.Err() != nil {
+				if lastErr == nil {
+					lastErr = ctx.Err()
+				}
+				callErr = ctx.Err()
+				break
+			}
 			bodyObj := plan.Payload
 			if len(plan.EndpointPayloads) > idx && plan.EndpointPayloads[idx] != nil {
 				bodyObj = plan.EndpointPayloads[idx]
@@ -131,7 +160,54 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 			}
 			acceptedStatus, acceptedURL, acceptedRaw = status, ep, raw
 			lastRaw = string(raw)
-			_ = json.Unmarshal(raw, &acceptedData)
+			acceptedData = decodeJSONMapUseNumber(raw)
+
+			saveAndReturnVideoTask := func(upID, pollURL, logMessage string) (*model.AiTask, error) {
+				reqJSON, _ := json.Marshal(bodyObj)
+				dur := time.Since(started).Milliseconds()
+				task := model.AiTask{
+					TaskID:         taskID,
+					Modality:       "video",
+					ScopeType:      scopeType,
+					ProjectKey:     req.ProjectKey,
+					ModelID:        canonical,
+					WireModel:      wireModel,
+					SiteID:         site.ID,
+					SiteName:       site.Name,
+					SiteBaseURL:    site.BaseURL,
+					UpstreamTaskID: upID,
+					SubmitURL:      acceptedURL,
+					PollURL:        pollURL,
+					Status:         "RUNNING",
+					Progress:       "10%",
+					PEEnabled:      peEnabled,
+					PEMode:         peMode,
+					RawPrompt:      strings.TrimSpace(req.Prompt),
+					FinalPrompt:    finalPrompt,
+					RequestJSON:    truncateString(string(reqJSON), 4000),
+					RawResponse:    truncateString(lastRaw, 8000),
+					DurationMs:     dur,
+					CreatedBy:      req.CreatedBy,
+					OwnerSubject:   req.OwnerSubject,
+				}
+				if err := saveAcceptedTask(st, task); err != nil {
+					return nil, err
+				}
+				_ = st.InsertPullLog(model.PullLog{
+					Direction:  "outbound",
+					ScopeType:  scopeType,
+					Channel:    "外部模型-" + site.Name,
+					Endpoint:   acceptedURL,
+					ModelName:  canonical,
+					TaskID:     taskID,
+					ClientIP:   req.ClientIP,
+					SignValid:  true,
+					StatusCode: acceptedStatus,
+					Message:    logMessage + "（upstream=" + upID + "）",
+					DurationMs: dur,
+				})
+				return &task, nil
+			}
 
 			if status >= 200 && status < 300 {
 				upID := extractVideoTaskID(family, acceptedData)
@@ -142,50 +218,16 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 					} else if len(plan.PollURLs) > 0 {
 						pollURL = strings.ReplaceAll(plan.PollURLs[0], "{taskId}", upID)
 					}
-					reqJSON, _ := json.Marshal(bodyObj)
-					dur := time.Since(started).Milliseconds()
-					task := model.AiTask{
-						TaskID:         taskID,
-						Modality:       "video",
-						ScopeType:      scopeType,
-						ProjectKey:     req.ProjectKey,
-						ModelID:        canonical,
-						WireModel:      wireModel,
-						SiteID:         site.ID,
-						SiteName:       site.Name,
-						SiteBaseURL:    site.BaseURL,
-						UpstreamTaskID: upID,
-						SubmitURL:      acceptedURL,
-						PollURL:        pollURL,
-						Status:         "RUNNING",
-						Progress:       "10%",
-						PEEnabled:      peEnabled,
-						PEMode:         peMode,
-						RawPrompt:      strings.TrimSpace(req.Prompt),
-						FinalPrompt:    finalPrompt,
-						RequestJSON:    truncateString(string(reqJSON), 4000),
-						RawResponse:    truncateString(lastRaw, 8000),
-						DurationMs:     dur,
-						CreatedBy:      req.CreatedBy,
-						OwnerSubject:   req.OwnerSubject,
+					return saveAndReturnVideoTask(upID, pollURL, "视频异步任务已提交")
+				}
+			} else if family == "sandai" {
+				// Sand AI 错误体若携带 details.generation_id，说明上游已创建任务，必须直接转入恢复轮询防止重复扣费
+				if recID := extractSandRecoveryGenerationID(acceptedData); recID != "" {
+					pollURL := root + "/v2/generations/" + recID
+					if idx < len(plan.PollURLs) && strings.Contains(plan.PollURLs[idx], "/v2/generations/") {
+						pollURL = strings.ReplaceAll(plan.PollURLs[idx], "{taskId}", recID)
 					}
-					if err := saveAcceptedTask(st, task); err != nil {
-						return nil, err
-					}
-					_ = st.InsertPullLog(model.PullLog{
-						Direction:  "outbound",
-						ScopeType:  scopeType,
-						Channel:    "外部模型-" + site.Name,
-						Endpoint:   acceptedURL,
-						ModelName:  canonical,
-						TaskID:     taskID,
-						ClientIP:   req.ClientIP,
-						SignValid:  true,
-						StatusCode: acceptedStatus,
-						Message:    "视频异步任务已提交（upstream=" + upID + "）",
-						DurationMs: dur,
-					})
-					return &task, nil
+					return saveAndReturnVideoTask(recID, pollURL, "Sand AI 异常响应携带 generation_id，已自动转入恢复轮询")
 				}
 			}
 
@@ -196,6 +238,9 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 		}
 
 		if callErr != nil {
+			if ctx.Err() != nil || !isPreConnectNetworkError(callErr) {
+				break
+			}
 			continue
 		}
 		if acceptedStatus < 200 || acceptedStatus >= 300 {
@@ -203,8 +248,13 @@ func SubmitVideoGeneration(ctx context.Context, st *store.Store, req VideoInvoke
 			if routeRejected {
 				break
 			}
-		} else if lastErr == nil {
-			lastErr = fmt.Errorf("[%s] 响应未返回视频 task_id", site.Name)
+		} else {
+			if lastErr == nil {
+				lastErr = fmt.Errorf("[%s] 响应未返回视频 task_id", site.Name)
+			}
+			if routeRejected {
+				break
+			}
 		}
 	}
 
@@ -710,7 +760,7 @@ func resolveSandAssetRef(ctx context.Context, root, apiKey, rawRef string, v2 bo
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 90 * time.Second, Transport: sharedGatewayTransport}).Do(req)
 	if err != nil {
 		return "", err
 	}
@@ -750,7 +800,7 @@ func postMultipartFormFields(ctx context.Context, endpoint, apiKey string, field
 	}
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
-	resp, err := (&http.Client{Timeout: 90 * time.Second}).Do(req)
+	resp, err := (&http.Client{Timeout: 90 * time.Second, Transport: sharedGatewayTransport}).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}
@@ -759,12 +809,34 @@ func postMultipartFormFields(ctx context.Context, endpoint, apiKey string, field
 	return resp.StatusCode, raw, err
 }
 
+func extractSandRecoveryGenerationID(data map[string]any) string {
+	if data == nil {
+		return ""
+	}
+	if details, ok := data["details"].(map[string]any); ok {
+		if id := firstNonEmptyString(details, "generation_id", "generationId", "id"); id != "" {
+			return id
+		}
+	}
+	if errObj, ok := data["error"].(map[string]any); ok {
+		if details, ok := errObj["details"].(map[string]any); ok {
+			if id := firstNonEmptyString(details, "generation_id", "generationId", "id"); id != "" {
+				return id
+			}
+		}
+	}
+	return ""
+}
+
 func extractVideoTaskID(family string, data map[string]any) string {
 	if data == nil {
 		return ""
 	}
 	if family == "sandai" {
-		return firstNonEmptyString(data, "id")
+		if id := firstNonEmptyString(data, "id", "task_id", "generation_id"); id != "" {
+			return id
+		}
+		return extractSandRecoveryGenerationID(data)
 	}
 	if task, ok := data["task"].(map[string]any); ok {
 		if id := firstNonEmptyString(task, "id", "task_id"); id != "" {

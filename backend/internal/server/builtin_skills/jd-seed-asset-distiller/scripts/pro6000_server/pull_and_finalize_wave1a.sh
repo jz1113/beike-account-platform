@@ -14,7 +14,7 @@ set -euo pipefail
 # 用法：bash pull_and_finalize_wave1a.sh [可选新SSH端口号]
 
 NEW_PORT="${1:-}"
-OUT_ROOT="${OUT_ROOT:-/Volumes/H/运动户外_精品资产库}"
+OUT_ROOT="${OUT_ROOT:-/Volumes/H/种草图文资产库}"
 OUT_PACK="${OUT_ROOT}/03_system_assets_pack"
 POOL_CORE="/Volumes/H/运动户外_精品池/在产类目"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

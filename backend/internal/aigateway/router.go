@@ -17,7 +17,7 @@ import (
 // ResolveProtocol 根据站点配置和 BaseURL 自动推断底层通信协议
 func ResolveProtocol(site model.AiProviderSite) string {
 	mode := strings.ToLower(strings.TrimSpace(site.ProtocolMode))
-	if mode == "minimax-h3-selfhost" {
+	if mode == "minimax-h3-selfhost" || mode == "nvidia_selfhost" || mode == "nvidia-selfhost" {
 		return "minimax_h3"
 	}
 	if mode != "" && mode != "auto" {
@@ -155,7 +155,8 @@ func MatchSitesForModelWithPrefs(sites []model.AiProviderSite, canonical string,
 			explicitSite = &copied
 		}
 		if proto == "minimax_h3" {
-			if strings.EqualFold(strings.TrimSpace(canonical), "minimax-h3-image") && (siteSupportsExplicitModel(s, canonical, aliases) || len(s.SupportedModels) == 0) {
+			if siteSupportsExplicitModel(s, canonical, aliases) ||
+				(len(s.SupportedModels) == 0 && isDefaultSelfHostModel(canonical)) {
 				exactMatched = append(exactMatched, s)
 			}
 			continue

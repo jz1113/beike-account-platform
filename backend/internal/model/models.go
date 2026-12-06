@@ -2082,6 +2082,8 @@ type JdVisualAssetSnapshotPose struct {
 	ProductMode        string `json:"product_mode"`
 	Gender             string `json:"gender"`
 	PosePool           string `json:"pose_pool,omitempty"`
+	PoseCategory       string `json:"pose_category,omitempty"`
+	StrictCatOnly      bool   `json:"strict_cat_only,omitempty"`
 	AssetStatus        string `json:"asset_status,omitempty"`
 	AgeGroup           string `json:"age_group,omitempty"`
 	HasBackPose        bool   `json:"has_back_pose"`
@@ -2114,6 +2116,7 @@ type JdVisualAssetSnapshotEnv struct {
 	SpaceType          string  `json:"space_type,omitempty"`
 	SceneUsage         string  `json:"scene_usage,omitempty"`
 	SpaceEnv           string  `json:"space_env,omitempty"`
+	CarrierType        string  `json:"carrier_type,omitempty"`
 	SeasonTag          string  `json:"season_tag,omitempty"`
 	AssetStatus        string  `json:"asset_status,omitempty"`
 	CameraPitch        string  `json:"camera_pitch,omitempty"`

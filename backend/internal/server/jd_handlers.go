@@ -1,18 +1,26 @@
 package server
 
 import (
+	"archive/zip"
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xuri/excelize/v2"
@@ -117,6 +125,45 @@ func (s *Server) requireJdBiz(allowedBizRoles ...string) func(http.HandlerFunc) 
 			}
 			if claims.Role == "admin" {
 				next(w, r)
+				return
+			}
+			if !claims.HasProject(expectedBizLine) {
+				writeErr(w, http.StatusForbidden, "无权跨业务部访问其他京东业务板块数据")
+				return
+			}
+			if len(roleSet) > 0 && !roleSet[claims.Role] {
+				writeErr(w, http.StatusForbidden, "当前运营岗位无此质检或管理权限")
+				return
+			}
+			next(w, r)
+		})
+	}
+}
+
+func (s *Server) requireInternalJdBiz(allowedBizRoles ...string) func(http.HandlerFunc) http.HandlerFunc {
+	roleSet := make(map[string]bool, len(allowedBizRoles))
+	for _, r := range allowedBizRoles {
+		roleSet[r] = true
+	}
+	return func(next http.HandlerFunc) http.HandlerFunc {
+		return s.requireAuth(func(w http.ResponseWriter, r *http.Request) {
+			bizType := strings.TrimSpace(r.PathValue("bizType"))
+			expectedBizLine, ok := jdBizLineForType(bizType)
+			if !ok {
+				writeErr(w, http.StatusBadRequest, "不支持的京东业务类型")
+				return
+			}
+			claims := getClaims(r)
+			if claims == nil {
+				writeErr(w, http.StatusUnauthorized, "未登录")
+				return
+			}
+			if claims.Role == "admin" {
+				next(w, r)
+				return
+			}
+			if getCurrentUser(r).IsExternalSupplier() {
+				writeErr(w, http.StatusForbidden, "外部供应商无权执行内部质检、排期或管理删除操作")
 				return
 			}
 			if !claims.HasProject(expectedBizLine) {
@@ -240,11 +287,25 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 	}
 
 	uid, orgID, orgName, uploaderName, isSupplier := s.actorOrgScope(r)
-	if id > 0 && isSupplier {
-		existing, _ := s.store.GetJdContent(id)
-		if existing != nil && existing.OrgID != orgID {
+	var prev *model.JdContentItem
+	if id > 0 {
+		prev, _ = s.store.GetJdContent(id)
+		if isSupplier && prev != nil && prev.OrgID != orgID {
 			writeErr(w, http.StatusForbidden, "无权编辑其他供应商的内容稿件")
 			return
+		}
+	}
+	nextAuditStatus := "pending"
+	nextPublishedOnline := false
+	if id > 0 && prev != nil {
+		nextAuditStatus = prev.AuditStatus
+		if nextAuditStatus == "" {
+			nextAuditStatus = "pending"
+		}
+		nextPublishedOnline = prev.PublishedOnline
+		if prev.AuditStatus == "rejected" || (isSupplier && (prev.AuditStatus == "approved" || prev.PublishedOnline)) {
+			nextAuditStatus = "pending"
+			nextPublishedOnline = false
 		}
 	}
 
@@ -281,7 +342,8 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 			UploaderName:    uploaderName,
 			OrgID:           orgID,
 			OrgName:         orgName,
-			AuditStatus:     "pending",
+			AuditStatus:     nextAuditStatus,
+			PublishedOnline: nextPublishedOnline,
 		}
 
 		// 先校验附件扩展名合法性与业务规则
@@ -289,14 +351,16 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 		coverHeaders := r.MultipartForm.File["cover"]
 		existingMediaCount := len(fileHeaders)
 		checkDatabank := id == 0
-		if id > 0 {
-			if prev, _ := s.store.GetJdContent(id); prev != nil {
-				if r.FormValue("replaceMedia") != "1" {
-					existingMediaCount += prev.MediaCount
-				}
-				if !strings.EqualFold(prev.SkuID, item.SkuID) || !strings.EqualFold(prev.Title, item.Title) || !strings.EqualFold(prev.OnlineContentID, item.OnlineContentID) {
-					checkDatabank = true
-				}
+		if id > 0 && prev != nil {
+			if !isSupplier && prev.OrgID > 0 {
+				item.OrgID = prev.OrgID
+				item.OrgName = prev.OrgName
+			}
+			if r.FormValue("replaceMedia") != "1" {
+				existingMediaCount += prev.MediaCount
+			}
+			if !strings.EqualFold(prev.SkuID, item.SkuID) || !strings.EqualFold(prev.Title, item.Title) || !strings.EqualFold(prev.OnlineContentID, item.OnlineContentID) {
+				checkDatabank = true
 			}
 		}
 		if errMsg := s.validateJdRules(bizLine, item, existingMediaCount, true, checkDatabank); errMsg != "" {
@@ -439,14 +503,18 @@ func (s *Server) handleSaveJdItem(w http.ResponseWriter, r *http.Request) {
 	req.UploaderName = uploaderName
 	req.OrgID = orgID
 	req.OrgName = orgName
+	req.AuditStatus = nextAuditStatus
+	req.PublishedOnline = nextPublishedOnline
 	mediaCnt := 0
 	checkDatabank := id == 0
-	if id > 0 {
-		if prev, _ := s.store.GetJdContent(id); prev != nil {
-			mediaCnt = prev.MediaCount
-			if !strings.EqualFold(prev.SkuID, req.SkuID) || !strings.EqualFold(prev.Title, req.Title) || !strings.EqualFold(prev.OnlineContentID, req.OnlineContentID) {
-				checkDatabank = true
-			}
+	if id > 0 && prev != nil {
+		if !isSupplier && prev.OrgID > 0 {
+			req.OrgID = prev.OrgID
+			req.OrgName = prev.OrgName
+		}
+		mediaCnt = prev.MediaCount
+		if !strings.EqualFold(prev.SkuID, req.SkuID) || !strings.EqualFold(prev.Title, req.Title) || !strings.EqualFold(prev.OnlineContentID, req.OnlineContentID) {
+			checkDatabank = true
 		}
 	}
 	if errMsg := s.validateJdRules(bizLine, req, mediaCnt, true, checkDatabank); errMsg != "" {
@@ -500,6 +568,13 @@ func (s *Server) handleUpdateJdItemMedia(w http.ResponseWriter, r *http.Request)
 	if err := decodeJSON(r, &req); err != nil {
 		writeErr(w, http.StatusBadRequest, "参数解析失败")
 		return
+	}
+	if disp := strings.ToLower(strings.TrimSpace(req.PoseDisposition)); disp != "" && disp != "keep" {
+		claims := getClaims(r)
+		if claims == nil || (claims.Role != "admin" && (isSupplier || (claims.Role != "biz_lead" && claims.Role != "biz_auditor"))) {
+			writeErr(w, http.StatusForbidden, "仅内部审核员或业务主管可处置、标调或永删全局视觉资产")
+			return
+		}
 	}
 
 	existingByURL := make(map[string]model.JdMediaFile, len(existing.MediaFiles))
@@ -579,11 +654,59 @@ func (s *Server) handleUpdateJdItemMedia(w http.ResponseWriter, r *http.Request)
 		writeErr(w, http.StatusInternalServerError, "更新成品图片列表失败")
 		return
 	}
-	if bizType == "graphic" && (req.DeletedPanelIndex > 0 || strings.TrimSpace(req.PoseUID) != "" || strings.TrimSpace(req.PoseDisposition) != "") {
-		_, _ = s.applySinglePanelDeleteDisposition(existing, req.DeletedPanelIndex, req.PoseUID, req.PoseDisposition, req.AdjustNote, actorName)
+	if (isSupplier && (existing.AuditStatus == "approved" || existing.PublishedOnline)) || existing.AuditStatus == "rejected" {
+		_ = s.store.ResetJdContentPending(id, bizType)
+	}
+	removedMedia := s.purgeRemovedJdContentMediaFiles(r.Context(), existing, nextFiles, nextCover, req.DeletedPanelIndex, actorName, req.AdjustNote)
+	var allDeleted []model.JdAuditDeletedMedia
+	if bizType == "graphic" && (len(removedMedia) > 0 || req.DeletedPanelIndex > 0 || strings.TrimSpace(req.PoseUID) != "" || strings.TrimSpace(req.PoseDisposition) != "") {
+		_, allDeleted, _ = s.applySinglePanelDeleteDisposition(r.Context(), existing, req.DeletedPanelIndex, req.PoseUID, req.PoseDisposition, req.AdjustNote, actorName, removedMedia)
+	} else {
+		allDeleted = removedMedia
 	}
 	updated, _ := s.store.GetJdContent(id)
-	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "调整成品图", existing.Title, fmt.Sprintf("保留=%d张", len(nextFiles)))
+	delNames := make([]string, 0, len(allDeleted))
+	localCleared := true
+	cloudCleared := true
+	cloudCount := 0
+	for _, dm := range allDeleted {
+		lbl := dm.FileName
+		if lbl == "" {
+			lbl = dm.AssetUID
+		}
+		if dm.PanelIndex > 0 {
+			lbl = fmt.Sprintf("%s(第%d张)", lbl, dm.PanelIndex)
+		}
+		if lbl != "" {
+			delNames = append(delNames, lbl)
+		}
+		if !dm.LocalDeleted {
+			localCleared = false
+		}
+		if dm.ObjectKey != "" {
+			cloudCount++
+			if !dm.CloudDeleted {
+				cloudCleared = false
+			}
+		}
+	}
+	purgeDesc := fmt.Sprintf("本地清理=%t", localCleared)
+	if cloudCount > 0 {
+		purgeDesc += fmt.Sprintf(" 云端清理=%t(%d个)", cloudCleared, cloudCount)
+	}
+	detailMsg := fmt.Sprintf("SKU=%s, 槽位=#%d, 保留=%d张, 删除=%v, %s",
+		existing.SkuID, existing.SlotIndex, len(nextFiles), delNames, purgeDesc)
+	if strings.TrimSpace(req.PoseUID) != "" {
+		detailMsg += fmt.Sprintf(", 动作=%s(%s)", strings.TrimSpace(req.PoseUID), strings.TrimSpace(req.PoseDisposition))
+	}
+	if strings.TrimSpace(req.AdjustNote) != "" {
+		detailMsg += ", 原因=" + strings.TrimSpace(req.AdjustNote)
+	}
+	actionName := "审核删图"
+	if len(allDeleted) == 0 {
+		actionName = "调整成品图"
+	}
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, actionName, existing.Title, detailMsg)
 	writeOK(w, updated)
 }
 
@@ -635,8 +758,8 @@ func (s *Server) handleAuditJdItem(w http.ResponseWriter, r *http.Request) {
 		if customTxt == "" {
 			customTxt = strings.TrimSpace(req.Note)
 		}
-		_ = s.applyAuditOutcomeAndDispositions(updated, effectiveStatus, req.QualityGrade, req.Reasons, customTxt, req.AssetDispositions, auditorName)
-		if effectiveStatus == "approved" {
+		_ = s.applyAuditOutcomeAndDispositions(r.Context(), updated, effectiveStatus, req.QualityGrade, req.Reasons, customTxt, req.AssetDispositions, auditorName)
+		if bizType == "graphic" && effectiveStatus == "approved" {
 			_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(id, 10), "composed"))
 		}
 	}
@@ -717,19 +840,24 @@ func (s *Server) handleBatchAuditJdItems(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// 对实际发生状态变更的稿件逐条留痕（含真实机构与标题），并同步关联工单的质检状态
+	// 对实际发生状态变更的稿件逐条留痕（含真实机构与标题），同步视觉资产正负反馈，并更新关联工单的质检状态
 	changedRecordIDs := make([]string, 0, len(validIDs))
 	for _, id := range validIDs {
 		prev := before[id]
 		if prev.AuditStatus == effectiveStatus {
 			continue
 		}
+		if bizType == "graphic" && (effectiveStatus == "approved" || effectiveStatus == "rejected") {
+			if updated, gErr := s.store.GetJdContent(id); gErr == nil && updated != nil {
+				_ = s.applyAuditOutcomeAndDispositions(r.Context(), updated, effectiveStatus, req.QualityGrade, nil, strings.TrimSpace(req.Note), nil, auditorName)
+			}
+		}
 		changedRecordIDs = append(changedRecordIDs, strconv.FormatInt(id, 10))
 		s.store.RecordBizLog(bizLine, prev.OrgID, prev.OrgName, uid, auditorName, "批量质检", prev.Title,
 			fmt.Sprintf("稿件ID=%d, %s -> %s %s", id, prev.AuditStatus, effectiveStatus, req.Note))
 	}
 	_ = s.store.SyncWorkOrdersAuditByRecords(bizLine, changedRecordIDs, effectiveStatus == "approved")
-	if effectiveStatus == "approved" {
+	if bizType == "graphic" && effectiveStatus == "approved" {
 		for _, id := range validIDs {
 			_ = os.RemoveAll(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(id, 10), "composed"))
 		}
@@ -779,6 +907,445 @@ func (s *Server) handleSetJdItemOnline(w http.ResponseWriter, r *http.Request) {
 	writeOK(w, updated)
 }
 
+var jdPanelIndexRegexp = regexp.MustCompile(`(?:^|/)0?([1-4])\.(?:jpe?g|png|webp)$`)
+
+func parseJdPanelIndexFromMedia(mf model.JdMediaFile) int {
+	for _, cand := range []string{mf.StoredName, mf.Name, mf.URL} {
+		clean := strings.SplitN(strings.TrimSpace(cand), "?", 2)[0]
+		if m := jdPanelIndexRegexp.FindStringSubmatch(strings.ToLower(clean)); len(m) == 2 {
+			if n, err := strconv.Atoi(m[1]); err == nil && n >= 1 && n <= 4 {
+				return n
+			}
+		}
+	}
+	return 0
+}
+
+// purgeRemovedJdContentMediaFiles 物理清除本次从成片中删除的本地文件、composed 预览与四宫格母版，并同步删除云端 TOS 对象。
+func (s *Server) purgeRemovedJdContentMediaFiles(
+	ctx context.Context,
+	existing *model.JdContentItem,
+	nextFiles []model.JdMediaFile,
+	nextCover string,
+	deletedPanelIndex int,
+	actorName string,
+	adjustNote string,
+) []model.JdAuditDeletedMedia {
+	if s == nil || s.store == nil || existing == nil {
+		return nil
+	}
+	keepURLs := make(map[string]bool, len(nextFiles)+1)
+	keepStored := make(map[string]bool, len(nextFiles))
+	keepNames := make(map[string]bool, len(nextFiles))
+	for _, f := range nextFiles {
+		if u := strings.TrimSpace(f.URL); u != "" {
+			keepURLs[u] = true
+		}
+		if sn := strings.TrimSpace(f.StoredName); sn != "" {
+			keepStored[sn] = true
+		}
+		if nm := strings.TrimSpace(f.Name); nm != "" {
+			keepNames[nm] = true
+		}
+	}
+	if strings.TrimSpace(nextCover) != "" {
+		keepURLs[strings.TrimSpace(nextCover)] = true
+	}
+
+	var removed []model.JdMediaFile
+	seenRemoved := make(map[string]bool)
+	for _, mf := range existing.MediaFiles {
+		u := strings.TrimSpace(mf.URL)
+		sn := strings.TrimSpace(mf.StoredName)
+		if (u != "" && keepURLs[u]) || (sn != "" && keepStored[sn]) {
+			continue
+		}
+		key := u
+		if key == "" {
+			key = sn
+		}
+		if key == "" || seenRemoved[key] {
+			continue
+		}
+		seenRemoved[key] = true
+		removed = append(removed, mf)
+	}
+	if oldCover := strings.TrimSpace(existing.CoverURL); oldCover != "" && !keepURLs[oldCover] && !seenRemoved[oldCover] {
+		removed = append(removed, model.JdMediaFile{
+			Name:       filepath.Base(strings.SplitN(oldCover, "?", 2)[0]),
+			StoredName: filepath.Base(strings.SplitN(oldCover, "?", 2)[0]),
+			URL:        oldCover,
+		})
+	}
+	if len(removed) == 0 {
+		return nil
+	}
+
+	itemDir := filepath.Clean(filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(existing.ID, 10)))
+	objCfg, jdPrefix, objConfigured, _ := s.ResolveEffectiveStorageConfig()
+
+	// 读取并清理 recipe_meta.json 中对应分镜中间图及四宫格母版
+	panelSet := make(map[int]bool)
+	if deletedPanelIndex >= 1 && deletedPanelIndex <= 4 {
+		panelSet[deletedPanelIndex] = true
+	}
+	for _, mf := range removed {
+		if idx := parseJdPanelIndexFromMedia(mf); idx > 0 {
+			panelSet[idx] = true
+		}
+	}
+	shotLabels := make(map[int]string)
+	var previewCloudKeys []string
+	seenPreviewKeys := make(map[string]bool)
+	collectPreviewCloudURL := func(rawU string) {
+		u := strings.TrimSpace(rawU)
+		if u == "" {
+			return
+		}
+		if k := s.resolveManagedObjectKeyFromURL(u); k != "" && strings.Contains(k, "/构图取景预览/") && !seenPreviewKeys[k] {
+			seenPreviewKeys[k] = true
+			previewCloudKeys = append(previewCloudKeys, k)
+		}
+	}
+	recipePath := filepath.Join(itemDir, "recipe_meta.json")
+	func() {
+		mu := getJdRecipeBackfillLock(existing.ID)
+		mu.Lock()
+		defer mu.Unlock()
+		rawRecipe, rErr := os.ReadFile(recipePath)
+		if rErr != nil || len(rawRecipe) == 0 {
+			return
+		}
+		var rm map[string]any
+		if json.Unmarshal(rawRecipe, &rm) != nil || rm == nil {
+			return
+		}
+		recipeChanged := false
+		for _, masterURLKey := range []string{"grid_master_url", "gridMasterUrl", "master_grid_url", "masterGridUrl", "four_grid_url", "fourGridUrl"} {
+			if rawU, ok := rm[masterURLKey].(string); ok && strings.TrimSpace(rawU) != "" {
+				if lp := s.resolveJdLocalPathFromServeURL(existing.ID, rawU); lp != "" {
+					_ = os.Remove(lp)
+				}
+				collectPreviewCloudURL(rawU)
+				delete(rm, masterURLKey)
+				recipeChanged = true
+			}
+		}
+		for _, mmKey := range []string{"multimodal_meta", "multimodalMeta"} {
+			if mm, ok := rm[mmKey].(map[string]any); ok {
+				for _, masterURLKey := range []string{"grid_master_url", "gridMasterUrl", "master_grid_url", "masterGridUrl"} {
+					if rawU, ok2 := mm[masterURLKey].(string); ok2 && strings.TrimSpace(rawU) != "" {
+						if lp := s.resolveJdLocalPathFromServeURL(existing.ID, rawU); lp != "" {
+							_ = os.Remove(lp)
+						}
+						collectPreviewCloudURL(rawU)
+						delete(mm, masterURLKey)
+						recipeChanged = true
+					}
+				}
+			}
+		}
+		if rawShots, ok := rm["shots_plan"].([]any); ok {
+			for idx, item := range rawShots {
+				sm, ok2 := item.(map[string]any)
+				if !ok2 {
+					continue
+				}
+				shotIdx := idx + 1
+				if v, ok3 := sm["shot_index"].(float64); ok3 && int(v) > 0 {
+					shotIdx = int(v)
+				}
+				if lbl, ok3 := sm["shot_label"].(string); ok3 && strings.TrimSpace(lbl) != "" {
+					shotLabels[shotIdx] = strings.TrimSpace(lbl)
+				}
+				if panelSet[shotIdx] {
+					for _, uKey := range []string{"viewfinder_url", "viewfinderUrl", "recomposed_pose_url", "recomposedPoseUrl", "zoomed_env_url", "zoomedEnvUrl"} {
+						if rawU, ok3 := sm[uKey].(string); ok3 && strings.TrimSpace(rawU) != "" {
+							if lp := s.resolveJdLocalPathFromServeURL(existing.ID, rawU); lp != "" {
+								_ = os.Remove(lp)
+							}
+							collectPreviewCloudURL(rawU)
+							delete(sm, uKey)
+						}
+					}
+					sm["deleted"] = true
+					sm["deleted_at"] = time.Now().UnixMilli()
+					if strings.TrimSpace(actorName) != "" {
+						sm["deleted_by"] = strings.TrimSpace(actorName)
+					}
+					if strings.TrimSpace(adjustNote) != "" {
+						sm["delete_note"] = strings.TrimSpace(adjustNote)
+					}
+					recipeChanged = true
+				}
+			}
+		}
+		if recipeChanged {
+			if updatedRaw, mErr := json.MarshalIndent(rm, "", "  "); mErr == nil {
+				_ = writeFileAtomicBytes(recipePath, updatedRaw)
+			}
+		}
+	}()
+	for _, pk := range previewCloudKeys {
+		_, _ = s.deleteJdObjectTracked(ctx, pk)
+	}
+	// 强制删除含废图的四宫格母版拼图
+	for _, masterName := range []string{"grid_4k_master.jpg", "grid_4k_master.png"} {
+		_ = os.Remove(filepath.Join(itemDir, "composed", masterName))
+	}
+
+	out := make([]model.JdAuditDeletedMedia, 0, len(removed))
+	for _, mf := range removed {
+		pIdx := parseJdPanelIndexFromMedia(mf)
+		if pIdx == 0 && len(removed) == 1 && deletedPanelIndex > 0 {
+			pIdx = deletedPanelIndex
+		}
+		fname := strings.TrimSpace(mf.StoredName)
+		if fname == "" {
+			fname = strings.TrimSpace(mf.Name)
+		}
+		if fname == "" && strings.TrimSpace(mf.URL) != "" {
+			fname = filepath.Base(strings.SplitN(strings.TrimSpace(mf.URL), "?", 2)[0])
+		}
+
+		// 1. 删除本地磁盘文件
+		localOK := true
+		localRemoved := false
+		for _, cand := range []string{
+			s.resolveJdLocalPathFromServeURL(existing.ID, mf.URL),
+			filepath.Join(itemDir, filepath.Base(strings.TrimSpace(mf.StoredName))),
+			filepath.Join(itemDir, filepath.Base(strings.TrimSpace(mf.Name))),
+		} {
+			cleanPath := filepath.Clean(cand)
+			if cleanPath == "" || cleanPath == "." || !strings.HasPrefix(cleanPath, itemDir+string(filepath.Separator)) {
+				continue
+			}
+			if rErr := os.Remove(cleanPath); rErr == nil {
+				localRemoved = true
+			} else if !os.IsNotExist(rErr) {
+				localOK = false
+			}
+		}
+		if !localRemoved && localOK {
+			localRemoved = true
+		}
+
+		// 2. 删除云端对象存储（先反解 URL，再检查是否无其他内容引用）
+		objKey := s.resolveManagedObjectKeyFromURL(mf.URL)
+		if objKey == "" && objConfigured && objCfg.Enabled && fname != "" && !keepNames[fname] && !keepStored[fname] {
+			objKey = s.buildJdPostObjectKey(jdPrefix, *existing, fname)
+		}
+		cloudAttempted := false
+		cloudDeleted := false
+		if objKey != "" {
+			refs := 0
+			if isHTTPURL(mf.URL) {
+				if cnt, cErr := s.store.CountJdContentURLRefs(existing.ID, mf.URL); cErr == nil {
+					refs = cnt
+				}
+			}
+			if refs == 0 {
+				cloudAttempted, cloudDeleted = s.deleteJdObjectTracked(ctx, objKey)
+			}
+		}
+
+		out = append(out, model.JdAuditDeletedMedia{
+			Scope:          "post_panel",
+			PanelIndex:     pIdx,
+			ShotLabel:      shotLabels[pIdx],
+			FileName:       fname,
+			OriginalURL:    strings.TrimSpace(mf.URL),
+			ObjectKey:      objKey,
+			LocalDeleted:   localRemoved && localOK,
+			CloudDeleted:   cloudDeleted,
+			PurgeConfirmed: localRemoved && localOK && (!cloudAttempted || cloudDeleted),
+		})
+	}
+	return out
+}
+
+// deleteJdContentCompletely 彻底删除单篇京东内容记录、本地 uploads/jd/<id> 全目录以及云端 TOS 成片/文案对象，并回传删图日志。
+func (s *Server) deleteJdContentCompletely(ctx context.Context, existing *model.JdContentItem, bizType, actorName, reason string) ([]model.JdAuditDeletedMedia, error) {
+	if s == nil || s.store == nil || existing == nil || existing.ID <= 0 {
+		return nil, fmt.Errorf("待删除的内容不存在")
+	}
+	type cloudTarget struct {
+		fileName string
+		rawURL   string
+		objKey   string
+		panelIdx int
+	}
+	var targets []cloudTarget
+	seenKeys := make(map[string]bool)
+	addTarget := func(fname, rawURL, objKey string, panelIdx int) {
+		k := strings.TrimPrefix(strings.TrimSpace(objKey), "/")
+		if k == "" && strings.TrimSpace(rawURL) != "" {
+			k = s.resolveManagedObjectKeyFromURL(rawURL)
+		}
+		if k != "" {
+			if seenKeys[k] {
+				return
+			}
+			seenKeys[k] = true
+		}
+		targets = append(targets, cloudTarget{
+			fileName: fname,
+			rawURL:   strings.TrimSpace(rawURL),
+			objKey:   k,
+			panelIdx: panelIdx,
+		})
+	}
+
+	for idx, mf := range existing.MediaFiles {
+		fname := strings.TrimSpace(mf.StoredName)
+		if fname == "" {
+			fname = strings.TrimSpace(mf.Name)
+		}
+		if fname == "" {
+			fname = filepath.Base(strings.SplitN(strings.TrimSpace(mf.URL), "?", 2)[0])
+		}
+		pIdx := parseJdPanelIndexFromMedia(mf)
+		if pIdx == 0 {
+			pIdx = idx + 1
+		}
+		addTarget(fname, mf.URL, s.resolveManagedObjectKeyFromURL(mf.URL), pIdx)
+	}
+	if cov := strings.TrimSpace(existing.CoverURL); cov != "" {
+		addTarget(filepath.Base(strings.SplitN(cov, "?", 2)[0]), cov, s.resolveManagedObjectKeyFromURL(cov), 0)
+	}
+
+	objCfg, jdPrefix, objConfigured, _ := s.ResolveEffectiveStorageConfig()
+	if objConfigured && objCfg.Enabled {
+		txtKey := s.buildJdPostObjectKey(jdPrefix, *existing, "文案.txt")
+		addTarget("文案.txt", "", txtKey, 0)
+		for _, mf := range existing.MediaFiles {
+			if k := s.resolveManagedObjectKeyFromURL(mf.URL); k != "" {
+				if dir := path.Dir(k); dir != "" && dir != "." && dir != "/" {
+					addTarget("文案.txt", "", path.Clean(dir+"/文案.txt"), 0)
+				}
+			}
+		}
+	}
+
+	var videoJobID int64
+	if bizType == "video" {
+		if job, jErr := s.store.GetJdVideoJobByContentID(existing.ID); jErr == nil && job != nil && job.ID > 0 {
+			videoJobID = job.ID
+		}
+	}
+
+	sceneGroupID, poseUIDs, _ := s.extractJdContentRecipeAssets(existing.ID)
+
+	// 若配方中归档了独立专属的「构图取景预览/<id>/...」云端图，一并随删稿清理（绝不删除共享基础资产库原图）
+	if s.store != nil {
+		recipePath := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(existing.ID, 10), "recipe_meta.json")
+		if rawRecipe, rErr := os.ReadFile(recipePath); rErr == nil && len(rawRecipe) > 0 {
+			var rm map[string]any
+			if json.Unmarshal(rawRecipe, &rm) == nil {
+				addComposedCloudTarget := func(rawU any) {
+					u, ok := rawU.(string)
+					if !ok {
+						return
+					}
+					u = strings.TrimSpace(u)
+					if u == "" {
+						return
+					}
+					k := s.resolveManagedObjectKeyFromURL(u)
+					if k != "" && strings.Contains(k, "/构图取景预览/") {
+						addTarget(filepath.Base(k), u, k, 0)
+					}
+				}
+				addComposedCloudTarget(rm["persona_anchor_url"])
+				addComposedCloudTarget(rm["personaAnchorUrl"])
+				addComposedCloudTarget(rm["grid_master_url"])
+				addComposedCloudTarget(rm["gridMasterUrl"])
+				if rawShots, ok := rm["shots_plan"].([]any); ok {
+					for _, rs := range rawShots {
+						if sm, ok2 := rs.(map[string]any); ok2 {
+							addComposedCloudTarget(sm["viewfinder_url"])
+							addComposedCloudTarget(sm["viewfinderUrl"])
+							addComposedCloudTarget(sm["recomposed_pose_url"])
+							addComposedCloudTarget(sm["recomposedPoseUrl"])
+							addComposedCloudTarget(sm["zoomed_env_url"])
+							addComposedCloudTarget(sm["zoomedEnvUrl"])
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if err := s.store.DeleteJdContent(existing.ID, bizType); err != nil {
+		return nil, err
+	}
+	itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(existing.ID, 10))
+	_ = os.RemoveAll(itemDir)
+	_, statErr := os.Stat(itemDir)
+	localCleared := os.IsNotExist(statErr)
+	if videoJobID > 0 {
+		jobsRoot := filepath.Clean(filepath.Join(s.store.DataDir(), "jd_video_jobs"))
+		jobDir := filepath.Clean(filepath.Join(jobsRoot, strconv.FormatInt(videoJobID, 10)))
+		if strings.HasPrefix(jobDir, jobsRoot+string(filepath.Separator)) {
+			_ = os.RemoveAll(jobDir)
+		}
+	}
+
+	deletedMedia := make([]model.JdAuditDeletedMedia, 0, len(targets))
+	for _, tgt := range targets {
+		cloudAttempted := false
+		cloudDeleted := false
+		if tgt.objKey != "" {
+			refs := 0
+			if isHTTPURL(tgt.rawURL) {
+				if cnt, cErr := s.store.CountJdContentURLRefs(existing.ID, tgt.rawURL); cErr == nil {
+					refs = cnt
+				}
+			}
+			if refs == 0 {
+				cloudAttempted, cloudDeleted = s.deleteJdObjectTracked(ctx, tgt.objKey)
+			}
+		}
+		deletedMedia = append(deletedMedia, model.JdAuditDeletedMedia{
+			Scope:          "post_full",
+			PanelIndex:     tgt.panelIdx,
+			FileName:       tgt.fileName,
+			OriginalURL:    tgt.rawURL,
+			ObjectKey:      tgt.objKey,
+			LocalDeleted:   localCleared,
+			CloudDeleted:   cloudDeleted,
+			PurgeConfirmed: localCleared && (!cloudAttempted || cloudDeleted),
+		})
+	}
+	if len(deletedMedia) == 0 {
+		deletedMedia = append(deletedMedia, model.JdAuditDeletedMedia{
+			Scope:          "post_full",
+			FileName:       fmt.Sprintf("content_%d", existing.ID),
+			LocalDeleted:   localCleared,
+			PurgeConfirmed: localCleared,
+		})
+	}
+
+	note := strings.TrimSpace(reason)
+	if note == "" {
+		note = "整篇删除稿件并清理本地与云端图片"
+	}
+	_, _ = s.store.InsertJdAuditFeedback(model.JdAuditFeedback{
+		ContentID:        existing.ID,
+		SkuPoolID:        existing.SkuPoolID,
+		SkuID:            existing.SkuID,
+		SlotIndex:        existing.SlotIndex,
+		ActionType:       "content_delete",
+		Reasons:          []string{note},
+		CustomNote:       existing.Title,
+		SceneGroupID:     sceneGroupID,
+		AffectedPoseUIDs: poseUIDs,
+		DeletedMedia:     deletedMedia,
+		AuditorName:      actorName,
+	})
+	return deletedMedia, nil
+}
+
 func (s *Server) handleDeleteJdItem(w http.ResponseWriter, r *http.Request) {
 	bizType := r.PathValue("bizType")
 	bizLine, _ := jdBizLineForType(bizType)
@@ -788,20 +1355,32 @@ func (s *Server) handleDeleteJdItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier {
+		writeErr(w, http.StatusForbidden, "外部供应商无权删除内容成片")
+		return
+	}
 	existing, _ := s.store.GetJdContent(id)
-	if existing != nil && isSupplier && existing.OrgID != orgID {
+	if existing == nil || existing.BizType != bizType {
+		writeErr(w, http.StatusBadRequest, "待删除的内容不存在")
+		return
+	}
+	if isSupplier && existing.OrgID != orgID {
 		writeErr(w, http.StatusForbidden, "无权删除其他供应商的内容")
 		return
 	}
-	if err := s.store.DeleteJdContent(id, bizType); err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
+	delMedia, dErr := s.deleteJdContentCompletely(r.Context(), existing, bizType, actorName, "人工删除内容")
+	if dErr != nil {
+		writeErr(w, http.StatusBadRequest, dErr.Error())
 		return
 	}
-	title := strconv.FormatInt(id, 10)
-	if existing != nil {
-		title = existing.Title
+	cloudDel := 0
+	for _, dm := range delMedia {
+		if dm.CloudDeleted {
+			cloudDel++
+		}
 	}
-	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "删除内容", title, "")
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "删除内容", existing.Title,
+		fmt.Sprintf("SKU=%s, 槽位=#%d, 清理文件=%d(云端=%d)", existing.SkuID, existing.SlotIndex, len(delMedia), cloudDel))
 	writeOK(w, nil)
 }
 
@@ -820,8 +1399,12 @@ func (s *Server) handleBatchDeleteJdItems(w http.ResponseWriter, r *http.Request
 		return
 	}
 	uid, orgID, orgName, actorName, isSupplier := s.actorOrgScope(r)
+	if isSupplier {
+		writeErr(w, http.StatusForbidden, "外部供应商无权批量删除内容成片")
+		return
+	}
 	seen := make(map[int64]bool, len(req.IDs))
-	validIDs := make([]int64, 0, len(req.IDs))
+	validItems := make([]model.JdContentItem, 0, len(req.IDs))
 	for _, id := range req.IDs {
 		if id <= 0 || seen[id] {
 			continue
@@ -835,18 +1418,27 @@ func (s *Server) handleBatchDeleteJdItems(w http.ResponseWriter, r *http.Request
 			writeErr(w, http.StatusForbidden, "无权批量删除其他供应商的内容")
 			return
 		}
-		validIDs = append(validIDs, id)
+		validItems = append(validItems, *existing)
 	}
-	if len(validIDs) == 0 {
+	if len(validItems) == 0 {
 		writeErr(w, http.StatusBadRequest, "未找到可删除的内容")
 		return
 	}
-	deleted, err := s.store.DeleteJdContents(validIDs, bizType)
-	if err != nil {
-		writeErr(w, http.StatusBadRequest, err.Error())
-		return
+	deleted := 0
+	cloudDelTotal := 0
+	for i := range validItems {
+		delMedia, dErr := s.deleteJdContentCompletely(r.Context(), &validItems[i], bizType, actorName, "批量删除内容")
+		if dErr == nil {
+			deleted++
+			for _, dm := range delMedia {
+				if dm.CloudDeleted {
+					cloudDelTotal++
+				}
+			}
+		}
 	}
-	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "批量删除内容", fmt.Sprintf("%d 条内容", deleted), "")
+	s.store.RecordBizLog(bizLine, orgID, orgName, uid, actorName, "批量删除内容", fmt.Sprintf("%d 条内容", deleted),
+		fmt.Sprintf("同步清理云端对象=%d", cloudDelTotal))
 	writeOK(w, map[string]int{"deleted": deleted})
 }
 
@@ -863,9 +1455,9 @@ func (s *Server) handleServeJdMediaFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	claims := getClaims(r)
-	_, orgID, _, _, _ := s.actorOrgScope(r)
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
 	expectedBizLine, ok := jdBizLineForType(item.BizType)
-	if !ok || (claims.Role != "admin" && (!claims.HasProject(expectedBizLine) || (orgID > 1 && item.OrgID != orgID))) {
+	if !ok || (claims.Role != "admin" && (!claims.HasProject(expectedBizLine) || (isSupplier && item.OrgID != orgID))) {
 		writeErr(w, http.StatusForbidden, "无权跨业务部或跨机构查看该媒体素材")
 		return
 	}
@@ -952,8 +1544,631 @@ func (s *Server) handleGetJdGraphicContentRecipe(w http.ResponseWriter, r *http.
 	if recipe == nil {
 		recipe = map[string]any{}
 	}
+	if _, bErr := s.ensureJdRecipePhotographerAssets(r.Context(), id, recipePath, recipe); bErr != nil {
+		log.Printf("[jd-recipe-selfheal] 补全历史配方相机取景失败: content_id=%d err=%v", id, bErr)
+	}
 	s.hydrateAndSanitizeJdRecipeMeta(id, recipe)
 	writeOK(w, recipe)
+}
+
+var jdRecipeBackfillLocks sync.Map
+
+func getJdRecipeBackfillLock(contentID int64) *sync.Mutex {
+	v, _ := jdRecipeBackfillLocks.LoadOrStore(contentID, &sync.Mutex{})
+	return v.(*sync.Mutex)
+}
+
+func expectedObjectShotScale(shotIndex int, shotLabel string) string {
+	switch {
+	case strings.Contains(shotLabel, "微距"), strings.Contains(shotLabel, "透镜"), strings.Contains(shotLabel, "开关"), strings.Contains(shotLabel, "按键"), strings.Contains(shotLabel, "细节"):
+		return "OBJ_MACRO"
+	case strings.Contains(shotLabel, "握持"), strings.Contains(shotLabel, "点亮"), strings.Contains(shotLabel, "手持"), strings.Contains(shotLabel, "拿取"):
+		return "OBJ_HAND"
+	case strings.Contains(shotLabel, "侧角"), strings.Contains(shotLabel, "挂载"), strings.Contains(shotLabel, "俯拍"):
+		return "OBJ_SIDE45"
+	case strings.Contains(shotLabel, "开箱"), strings.Contains(shotLabel, "主视角"), strings.Contains(shotLabel, "陈列"):
+		return "OBJ_HERO"
+	default:
+		scales := []string{"OBJ_HERO", "OBJ_HAND", "OBJ_SIDE45", "OBJ_MACRO"}
+		if shotIndex <= 0 {
+			shotIndex = 1
+		}
+		return scales[(shotIndex-1)%4]
+	}
+}
+
+func (s *Server) isJdRecipeShotViewfinderReady(contentID int64, rawURL string) bool {
+	u := strings.TrimSpace(rawURL)
+	if u == "" {
+		return false
+	}
+	if isHTTPURL(u) {
+		return true
+	}
+	if !isJdComposedPreviewURL(u) {
+		return true
+	}
+	return jdLocalFileExists(s.resolveJdLocalPathFromServeURL(contentID, u))
+}
+
+func extractServeURLStem(raw string) string {
+	u := strings.TrimSpace(raw)
+	if u == "" {
+		return ""
+	}
+	if idx := strings.IndexByte(u, '?'); idx >= 0 {
+		u = u[:idx]
+	}
+	if unesc, err := url.PathUnescape(u); err == nil {
+		u = unesc
+	}
+	base := filepath.Base(filepath.FromSlash(strings.ReplaceAll(u, "\\", "/")))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return ""
+	}
+	stem := strings.TrimSuffix(base, filepath.Ext(base))
+	return strings.TrimSpace(stem)
+}
+
+func (s *Server) lookupVisualAssetByServeURLStem(assetKind, rawURL string) *model.JdVisualAssetItem {
+	if s == nil || s.store == nil || strings.TrimSpace(assetKind) == "" {
+		return nil
+	}
+	targetStem := extractServeURLStem(rawURL)
+	if len([]rune(targetStem)) < 3 {
+		return nil
+	}
+	items, _, err := s.store.ListJdVisualAssets(model.JdVisualAssetFilter{Kind: assetKind})
+	if err != nil {
+		return nil
+	}
+	for i := range items {
+		if extractServeURLStem(items[i].FileURL) == targetStem || extractServeURLStem(items[i].FilePath) == targetStem {
+			cp := items[i]
+			return &cp
+		}
+	}
+	return nil
+}
+
+func visualAssetKindFromPrefix(kindPrefix string) string {
+	switch strings.ToLower(strings.TrimSpace(kindPrefix)) {
+	case "pose":
+		return model.JdVisualAssetKindPoseSingle
+	case "env":
+		return model.JdVisualAssetKindEnvSheet
+	case "persona":
+		return model.JdVisualAssetKindPersonaCard
+	case "color":
+		return model.JdVisualAssetKindColorHarmony
+	default:
+		return ""
+	}
+}
+
+func isJdViewfinderV2URL(rawURL string) bool {
+	return strings.Contains(strings.TrimSpace(rawURL), "_viewfinder_v2.")
+}
+
+func assetMatchesExpectedStem(asset *model.JdVisualAssetItem, expectedServeURL string) bool {
+	if asset == nil {
+		return false
+	}
+	expectedStem := extractServeURLStem(expectedServeURL)
+	if len([]rune(expectedStem)) < 3 {
+		return true
+	}
+	return extractServeURLStem(asset.FileURL) == expectedStem || extractServeURLStem(asset.FilePath) == expectedStem
+}
+
+func (s *Server) cleanupLegacyLocalComposedShotFiles(contentID int64, shotIdx int, keepNames ...string) {
+	if s == nil || s.store == nil || contentID <= 0 || shotIdx <= 0 {
+		return
+	}
+	keep := make(map[string]bool, len(keepNames))
+	for _, n := range keepNames {
+		bn := strings.TrimSpace(filepath.Base(n))
+		if bn != "" && bn != "." && bn != ".." {
+			keep[bn] = true
+		}
+	}
+	compDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(contentID, 10), "composed")
+	candidates := []string{
+		fmt.Sprintf("shot_%02d_viewfinder.png", shotIdx),
+		fmt.Sprintf("shot_%02d_viewfinder.jpg", shotIdx),
+		fmt.Sprintf("shot_%02d_pose.png", shotIdx),
+		fmt.Sprintf("shot_%02d_scene.png", shotIdx),
+	}
+	for _, name := range candidates {
+		if keep[name] {
+			continue
+		}
+		_ = os.Remove(filepath.Join(compDir, name))
+	}
+}
+
+func (s *Server) clearNonV2ViewfinderRef(contentID int64, shotIdx int, sm map[string]any) {
+	if sm == nil {
+		return
+	}
+	vfURL := firstNonEmptyRecipeStr(sm["viewfinder_url"], sm["viewfinderUrl"])
+	if vfURL != "" && !isJdViewfinderV2URL(vfURL) {
+		sm["viewfinder_url"] = ""
+		if _, hasCamel := sm["viewfinderUrl"]; hasCamel {
+			sm["viewfinderUrl"] = ""
+		}
+	}
+	if s != nil && s.store != nil && contentID > 0 && shotIdx > 0 {
+		compDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(contentID, 10), "composed")
+		_ = os.Remove(filepath.Join(compDir, fmt.Sprintf("shot_%02d_viewfinder.png", shotIdx)))
+		_ = os.Remove(filepath.Join(compDir, fmt.Sprintf("shot_%02d_viewfinder.jpg", shotIdx)))
+	}
+}
+
+func (s *Server) recipeNeedsPhotographerBackfill(contentID int64, recipe map[string]any) bool {
+	if len(recipe) == 0 {
+		return false
+	}
+	rawShots, ok := recipe["shots_plan"].([]any)
+	if !ok || len(rawShots) == 0 {
+		return false
+	}
+	alreadyChecked, _ := recipe["viewfinder_v2_checked"].(bool)
+	prodMode := strings.ToLower(firstNonEmptyRecipeStr(recipe["product_mode"], recipe["productMode"]))
+	bodyZone := strings.ToLower(firstNonEmptyRecipeStr(recipe["body_zone"], recipe["bodyZone"]))
+	isObject := prodMode == "object" || bodyZone == "object"
+
+	for idx, item := range rawShots {
+		sm, ok2 := item.(map[string]any)
+		if !ok2 {
+			continue
+		}
+		vfURL := firstNonEmptyRecipeStr(sm["viewfinder_url"], sm["viewfinderUrl"])
+		if vfURL != "" {
+			if !isJdViewfinderV2URL(vfURL) || !s.isJdRecipeShotViewfinderReady(contentID, vfURL) {
+				return true
+			}
+		} else if !alreadyChecked {
+			return true
+		}
+		if isObject && (vfURL != "" || !alreadyChecked) {
+			shotIdx := idx + 1
+			if v, okNum := sm["shot_index"].(float64); okNum && int(v) > 0 {
+				shotIdx = int(v)
+			}
+			lbl := firstNonEmptyRecipeStr(sm["shot_label"], sm["shotLabel"])
+			curScale := strings.ToUpper(firstNonEmptyRecipeStr(sm["shot_scale"], sm["shotScale"]))
+			if curScale != expectedObjectShotScale(shotIdx, lbl) || firstNonEmptyRecipeStr(sm["zoom_factor"], sm["zoomFactor"]) == "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ensureJdRecipePhotographerAssets 按需为历史/缺失或旧版相机取景器的 recipe_meta.json 并发回源本地资源、重新合成 v2 取景图并归档至对象存储，并原子更新 recipe_meta.json。
+func (s *Server) ensureJdRecipePhotographerAssets(ctx context.Context, contentID int64, recipePath string, recipe map[string]any) (bool, error) {
+	return s.ensureJdRecipePhotographerAssetsWithForce(ctx, contentID, recipePath, recipe, false)
+}
+
+func (s *Server) ensureJdRecipePhotographerAssetsWithForce(ctx context.Context, contentID int64, recipePath string, recipe map[string]any, force bool) (bool, error) {
+	if s == nil || s.store == nil || len(recipe) == 0 {
+		return false, nil
+	}
+	if !force && !s.recipeNeedsPhotographerBackfill(contentID, recipe) {
+		return false, nil
+	}
+
+	mu := getJdRecipeBackfillLock(contentID)
+	mu.Lock()
+	defer mu.Unlock()
+
+	// 加锁后二次核验磁盘文件，避免并发请求重复合成
+	if !force {
+		if rawLatest, rErr := os.ReadFile(recipePath); rErr == nil {
+			var latest map[string]any
+			if json.Unmarshal(rawLatest, &latest) == nil && latest != nil {
+				if !s.recipeNeedsPhotographerBackfill(contentID, latest) {
+					for k := range recipe {
+						delete(recipe, k)
+					}
+					for k, v := range latest {
+						recipe[k] = v
+					}
+					return false, nil
+				}
+			}
+		}
+	}
+
+	rawShots, ok := recipe["shots_plan"].([]any)
+	if !ok || len(rawShots) == 0 {
+		return false, nil
+	}
+
+	scriptPath := s.findJdPromptOrchestratorScriptPath(nil)
+	if scriptPath == "" {
+		if _, promptSk, _ := s.resolveOrchestratorSkillRules(0); promptSk != nil {
+			scriptPath = s.findJdPromptOrchestratorScriptPath(promptSk)
+		}
+	}
+	if scriptPath == "" {
+		return false, errors.New("未找到 prompt_orchestrator.py 脚本")
+	}
+
+	shotPayloads := make([]map[string]any, 0, len(rawShots))
+	hasRenderablePair := false
+	for idx, item := range rawShots {
+		sm, ok2 := item.(map[string]any)
+		if !ok2 {
+			continue
+		}
+		clone := make(map[string]any, len(sm)+4)
+		for k, v := range sm {
+			clone[k] = v
+		}
+		shotIdx := idx + 1
+		if v, okNum := sm["shot_index"].(float64); okNum && int(v) > 0 {
+			shotIdx = int(v)
+		}
+		clone["shot_index"] = shotIdx
+
+		poseUID := firstNonEmptyRecipeStr(sm["pose_uid"], sm["poseUid"])
+		poseURL := firstNonEmptyRecipeStr(sm["pose_url"], sm["poseUrl"])
+		localPosePath := firstNonEmptyRecipeStr(sm["pose_path"])
+		if !jdLocalFileExists(localPosePath) {
+			var poseAsset *model.JdVisualAssetItem
+			if poseURL != "" {
+				poseAsset = s.lookupVisualAssetByServeURLStem(model.JdVisualAssetKindPoseSingle, poseURL)
+			}
+			if poseAsset == nil && poseUID != "" {
+				if candidate := s.lookupVisualAssetByAnyUID("pose", poseUID); assetMatchesExpectedStem(candidate, poseURL) {
+					poseAsset = candidate
+				}
+			}
+			if poseAsset != nil {
+				if jdLocalFileExists(poseAsset.FilePath) {
+					localPosePath = poseAsset.FilePath
+				} else if lp, lErr := s.EnsureVisualAssetLocal(ctx, *poseAsset); lErr == nil && jdLocalFileExists(lp) {
+					localPosePath = lp
+				}
+			}
+		}
+		if !jdLocalFileExists(localPosePath) {
+			recompPoseURL := firstNonEmptyRecipeStr(sm["recomposed_pose_url"], sm["recomposedPoseUrl"])
+			poseCandidates := []string{
+				s.resolveJdLocalPathFromServeURL(contentID, recompPoseURL),
+				filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(contentID, 10), "composed", fmt.Sprintf("shot_%02d_pose.jpg", shotIdx)),
+				filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(contentID, 10), "composed", fmt.Sprintf("shot_%02d_pose.png", shotIdx)),
+			}
+			for _, cand := range poseCandidates {
+				if jdLocalFileExists(cand) {
+					localPosePath = cand
+					clone["_precomposed_pose"] = true
+					break
+				}
+			}
+		}
+		if jdLocalFileExists(localPosePath) {
+			clone["pose_path"] = localPosePath
+		} else {
+			delete(clone, "pose_path")
+			delete(clone, "_precomposed_pose")
+		}
+
+		envUID := firstNonEmptyRecipeStr(sm["env_uid"], sm["envUid"])
+		envURL := firstNonEmptyRecipeStr(sm["env_url"], sm["envUrl"])
+		localEnvPath := firstNonEmptyRecipeStr(sm["env_path"])
+		if !jdLocalFileExists(localEnvPath) {
+			var envAsset *model.JdVisualAssetItem
+			if envURL != "" {
+				envAsset = s.lookupVisualAssetByServeURLStem(model.JdVisualAssetKindEnvSheet, envURL)
+			}
+			if envAsset == nil && envUID != "" {
+				if candidate := s.lookupVisualAssetByAnyUID("env", envUID); assetMatchesExpectedStem(candidate, envURL) {
+					envAsset = candidate
+				}
+			}
+			if envAsset != nil {
+				if jdLocalFileExists(envAsset.FilePath) {
+					localEnvPath = envAsset.FilePath
+				} else if lp, lErr := s.EnsureVisualAssetLocal(ctx, *envAsset); lErr == nil && jdLocalFileExists(lp) {
+					localEnvPath = lp
+				}
+			}
+		}
+		if !jdLocalFileExists(localEnvPath) {
+			zoomedEnvURL := firstNonEmptyRecipeStr(sm["zoomed_env_url"], sm["zoomedEnvUrl"])
+			envCandidates := []string{
+				s.resolveJdLocalPathFromServeURL(contentID, zoomedEnvURL),
+				filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(contentID, 10), "composed", fmt.Sprintf("shot_%02d_scene.jpg", shotIdx)),
+				filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(contentID, 10), "composed", fmt.Sprintf("shot_%02d_scene.png", shotIdx)),
+			}
+			for _, cand := range envCandidates {
+				if jdLocalFileExists(cand) {
+					localEnvPath = cand
+					clone["_precomposed_env"] = true
+					break
+				}
+			}
+		}
+		if jdLocalFileExists(localEnvPath) {
+			clone["env_path"] = localEnvPath
+		} else {
+			delete(clone, "env_path")
+			delete(clone, "_precomposed_env")
+		}
+
+		if jdLocalFileExists(localPosePath) && jdLocalFileExists(localEnvPath) {
+			hasRenderablePair = true
+		}
+		shotPayloads = append(shotPayloads, clone)
+	}
+
+	if !hasRenderablePair {
+		// 底层线稿/空镜已被永久清理且无已合成底图的历史贴：清空失效死链及非 v2 取景器，并落盘已核查标记，避免每次打开重复尝试
+		s.hydrateAndSanitizeJdRecipeMeta(contentID, recipe)
+		for idx, item := range rawShots {
+			if sm, ok2 := item.(map[string]any); ok2 {
+				shotIdx := idx + 1
+				if v, okNum := sm["shot_index"].(float64); okNum && int(v) > 0 {
+					shotIdx = int(v)
+				}
+				s.clearNonV2ViewfinderRef(contentID, shotIdx, sm)
+			}
+		}
+		recipe["viewfinder_v2_checked"] = true
+		if encoded, mErr := json.MarshalIndent(recipe, "", "  "); mErr == nil {
+			_ = writeFileAtomicBytes(recipePath, encoded)
+		}
+		return false, nil
+	}
+
+	tmpOutDir := filepath.Join(s.store.JdVisualAssetsDir(), "composed_preview", fmt.Sprintf("backfill_%d_%d", contentID, time.Now().UnixNano()))
+	if mkErr := os.MkdirAll(tmpOutDir, 0o755); mkErr != nil {
+		return false, mkErr
+	}
+	defer os.RemoveAll(tmpOutDir)
+
+	prodMode := firstNonEmptyRecipeStr(recipe["product_mode"], recipe["productMode"])
+	bodyZone := firstNonEmptyRecipeStr(recipe["body_zone"], recipe["bodyZone"])
+	renderedShots, _, runErr := runJdPromptRenderShotsScript(ctx, scriptPath, map[string]any{
+		"product_mode":    prodMode,
+		"body_zone":       bodyZone,
+		"compose_out_dir": tmpOutDir,
+		"shots_plan":      shotPayloads,
+	})
+	if runErr != nil {
+		return false, runErr
+	}
+
+	renderedByIdx := make(map[int]map[string]any, len(renderedShots))
+	for i, rs := range renderedShots {
+		si := i + 1
+		if v, okNum := rs["shot_index"].(float64); okNum && int(v) > 0 {
+			si = int(v)
+		}
+		renderedByIdx[si] = rs
+	}
+
+	setSnakeAndOptionalCamel := func(target map[string]any, snakeKey, camelKey string, val any) {
+		target[snakeKey] = val
+		if _, hasCamel := target[camelKey]; hasCamel {
+			target[camelKey] = val
+		}
+	}
+
+	healedAny := false
+	for idx, item := range rawShots {
+		sm, ok2 := item.(map[string]any)
+		if !ok2 {
+			continue
+		}
+		shotIdx := idx + 1
+		if v, okNum := sm["shot_index"].(float64); okNum && int(v) > 0 {
+			shotIdx = int(v)
+		}
+		rs := renderedByIdx[shotIdx]
+		if rs == nil && idx < len(renderedShots) {
+			rs = renderedShots[idx]
+		}
+		if rs == nil {
+			continue
+		}
+
+		for _, pair := range [][2]string{
+			{"shot_scale", "shotScale"},
+			{"zoom_factor", "zoomFactor"},
+			{"focal_equiv", "focalEquiv"},
+			{"camera_pitch_label", "cameraPitchLabel"},
+			{"composition_rule", "compositionRule"},
+			{"body_zone", "bodyZone"},
+		} {
+			if sv := strings.TrimSpace(fmt.Sprint(rs[pair[0]])); sv != "" && sv != "<nil>" {
+				setSnakeAndOptionalCamel(sm, pair[0], pair[1], sv)
+			}
+		}
+		if guards, okG := rs["anti_defect_guards"]; okG && guards != nil {
+			setSnakeAndOptionalCamel(sm, "anti_defect_guards", "antiDefectGuards", guards)
+		}
+
+		var keepNames []string
+		if rp := strings.TrimSpace(fmt.Sprint(rs["recomposed_pose_path"])); rp != "" && rp != "<nil>" {
+			if archived := s.archiveJdComposedFile(ctx, contentID, rp, nil, ""); archived != "" {
+				setSnakeAndOptionalCamel(sm, "recomposed_pose_url", "recomposedPoseUrl", archived)
+				keepNames = append(keepNames, filepath.Base(archived))
+			}
+		}
+		if zp := strings.TrimSpace(fmt.Sprint(rs["zoomed_env_path"])); zp != "" && zp != "<nil>" {
+			if archived := s.archiveJdComposedFile(ctx, contentID, zp, nil, ""); archived != "" {
+				setSnakeAndOptionalCamel(sm, "zoomed_env_url", "zoomedEnvUrl", archived)
+				keepNames = append(keepNames, filepath.Base(archived))
+			}
+		}
+		if vp := strings.TrimSpace(fmt.Sprint(rs["viewfinder_path"])); vp != "" && vp != "<nil>" {
+			oldVF := firstNonEmptyRecipeStr(sm["viewfinder_url"], sm["viewfinderUrl"])
+			if archived := s.archiveJdComposedFile(ctx, contentID, vp, nil, ""); archived != "" {
+				setSnakeAndOptionalCamel(sm, "viewfinder_url", "viewfinderUrl", archived)
+				healedAny = true
+				keepNames = append(keepNames, filepath.Base(archived))
+				s.cleanupLegacyLocalComposedShotFiles(contentID, shotIdx, keepNames...)
+				if oldVF != "" && oldVF != archived {
+					if oldKey := s.resolveManagedObjectKeyFromURL(oldVF); oldKey != "" && strings.Contains(oldKey, "/构图取景预览/") {
+						_, _ = s.deleteJdObjectTracked(ctx, oldKey)
+					}
+				}
+			}
+		} else {
+			// 单镜因缺已删资产未能合成新图时，清空其失效 /composed/ 死链与非 v2 取景器并清理旧本地文件
+			s.sanitizeComposedRecipeURLMap(
+				contentID,
+				sm,
+				"viewfinder_url",
+				"viewfinderUrl",
+				"recomposed_pose_url",
+				"recomposedPoseUrl",
+				"zoomed_env_url",
+				"zoomedEnvUrl",
+			)
+			s.clearNonV2ViewfinderRef(contentID, shotIdx, sm)
+		}
+
+		for _, tmpKey := range []string{"pose_path", "env_path", "viewfinder_path", "recomposed_pose_path", "zoomed_env_path", "_precomposed_pose", "_precomposed_env"} {
+			delete(sm, tmpKey)
+		}
+	}
+
+	if !healedAny {
+		s.hydrateAndSanitizeJdRecipeMeta(contentID, recipe)
+	}
+	recipe["viewfinder_v2_checked"] = true
+	encoded, mErr := json.MarshalIndent(recipe, "", "  ")
+	if mErr != nil {
+		return false, mErr
+	}
+	if wErr := writeFileAtomicBytes(recipePath, encoded); wErr != nil {
+		return false, wErr
+	}
+	return healedAny, nil
+}
+
+// POST /api/jd/graphic/recipes/backfill-viewfinders 扫描并批量自愈全量存量图文配方的相机取景预览图。
+func (s *Server) handleBackfillJdGraphicRecipeViewfinders(w http.ResponseWriter, r *http.Request) {
+	if s == nil || s.store == nil {
+		writeErr(w, http.StatusInternalServerError, "服务尚未初始化")
+		return
+	}
+	jdRoot := filepath.Join(s.store.DataDir(), "jd")
+	entries, err := os.ReadDir(jdRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			writeOK(w, map[string]any{"total": 0, "healed": 0, "already_ok": 0, "failed": 0, "errors": []string{}})
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "扫描图文目录失败："+err.Error())
+		return
+	}
+
+	type recipeTarget struct {
+		contentID  int64
+		recipePath string
+	}
+	var targets []recipeTarget
+	for _, ent := range entries {
+		if !ent.IsDir() {
+			continue
+		}
+		cid, pErr := strconv.ParseInt(ent.Name(), 10, 64)
+		if pErr != nil || cid <= 0 {
+			continue
+		}
+		rp := filepath.Join(jdRoot, ent.Name(), "recipe_meta.json")
+		if jdLocalFileExists(rp) {
+			targets = append(targets, recipeTarget{contentID: cid, recipePath: rp})
+		}
+	}
+	sort.Slice(targets, func(i, j int) bool { return targets[i].contentID < targets[j].contentID })
+
+	var (
+		mu        sync.Mutex
+		healed    int
+		alreadyOK int
+		failed    int
+		errMsgs   []string
+	)
+	jobs := make(chan recipeTarget, len(targets))
+	for _, t := range targets {
+		jobs <- t
+	}
+	close(jobs)
+
+	workerCount := 4
+	if len(targets) < workerCount {
+		workerCount = len(targets)
+	}
+	if workerCount < 1 {
+		workerCount = 1
+	}
+
+	force := strings.TrimSpace(r.URL.Query().Get("force")) == "1"
+
+	var wg sync.WaitGroup
+	for wIdx := 0; wIdx < workerCount; wIdx++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for tgt := range jobs {
+				raw, rErr := os.ReadFile(tgt.recipePath)
+				if rErr != nil {
+					mu.Lock()
+					failed++
+					if len(errMsgs) < 20 {
+						errMsgs = append(errMsgs, fmt.Sprintf("id=%d 读取配方失败: %v", tgt.contentID, rErr))
+					}
+					mu.Unlock()
+					continue
+				}
+				var recipe map[string]any
+				if uErr := json.Unmarshal(raw, &recipe); uErr != nil || recipe == nil {
+					mu.Lock()
+					failed++
+					if len(errMsgs) < 20 {
+						errMsgs = append(errMsgs, fmt.Sprintf("id=%d 解析配方失败: %v", tgt.contentID, uErr))
+					}
+					mu.Unlock()
+					continue
+				}
+				if force {
+					delete(recipe, "viewfinder_v2_checked")
+				}
+				didHeal, hErr := s.ensureJdRecipePhotographerAssetsWithForce(r.Context(), tgt.contentID, tgt.recipePath, recipe, force)
+				mu.Lock()
+				if hErr != nil {
+					failed++
+					if len(errMsgs) < 20 {
+						errMsgs = append(errMsgs, fmt.Sprintf("id=%d 自愈失败: %v", tgt.contentID, hErr))
+					}
+				} else if didHeal {
+					healed++
+				} else {
+					alreadyOK++
+				}
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+
+	if errMsgs == nil {
+		errMsgs = []string{}
+	}
+	writeOK(w, map[string]any{
+		"total":      len(targets),
+		"healed":     healed,
+		"already_ok": alreadyOK,
+		"failed":     failed,
+		"errors":     errMsgs,
+	})
 }
 
 func (s *Server) resolveJdLocalPathFromServeURL(contentID int64, rawURL string) string {
@@ -1060,6 +2275,11 @@ func (s *Server) resolveVisualAssetCloudURL(kindPrefix, uid, rawURL string) stri
 			if asset, err := s.store.GetJdVisualAssetByLocalPath(lp); err == nil && asset != nil && isHTTPURL(asset.FileURL) {
 				return strings.TrimSpace(asset.FileURL)
 			}
+		}
+	}
+	if kind := visualAssetKindFromPrefix(kindPrefix); kind != "" && trimmed != "" {
+		if asset := s.lookupVisualAssetByServeURLStem(kind, trimmed); asset != nil && isHTTPURL(asset.FileURL) {
+			return strings.TrimSpace(asset.FileURL)
 		}
 	}
 	return trimmed
@@ -1375,9 +2595,9 @@ func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
 
 	var headers []string
 	if bizType == "video" {
-		headers = []string{"内容编号", "京东SKU", "商品名称", "一级类目", "投放阵地", "短视频标题", "分镜与口播脚本", "时长(秒)", "画面比例", "媒体文件数", "提报运营", "质检状态", "质检意见", "质检人", "外投状态", "线上内容ID", "更新时间"}
+		headers = []string{"内容编号", "京东SKU", "槽位", "归属日期", "商品名称", "一级类目", "投放阵地", "短视频标题", "分镜与口播脚本", "时长(秒)", "画面比例", "媒体文件数", "媒体云端链接", "提报运营", "质检状态", "质检意见", "质检人", "外投状态", "线上内容ID", "更新时间"}
 	} else {
-		headers = []string{"内容编号", "京东SKU", "商品名称", "一级类目", "投放阵地", "种草标题", "种草正文", "图片张数", "提报运营", "质检状态", "质检意见", "质检人", "外投状态", "线上内容ID", "更新时间"}
+		headers = []string{"内容编号", "京东SKU", "槽位", "归属日期", "商品名称", "一级类目", "投放阵地", "种草标题", "种草正文", "图片张数", "媒体云端链接", "提报运营", "质检状态", "质检意见", "质检人", "外投状态", "线上内容ID", "更新时间"}
 	}
 	for i, h := range headers {
 		cell, _ := excelize.CoordinatesToCellName(i+1, 1)
@@ -1395,6 +2615,31 @@ func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	formatMediaLinks := func(it model.JdContentItem) string {
+		links := make([]string, 0, len(it.MediaFiles)+1)
+		seen := make(map[string]bool)
+		for _, mf := range it.MediaFiles {
+			u := strings.TrimSpace(mf.URL)
+			if u == "" || seen[u] {
+				continue
+			}
+			seen[u] = true
+			lbl := strings.TrimSpace(mf.StoredName)
+			if lbl == "" {
+				lbl = strings.TrimSpace(mf.Name)
+			}
+			if lbl != "" {
+				links = append(links, lbl+": "+u)
+			} else {
+				links = append(links, u)
+			}
+		}
+		if cov := strings.TrimSpace(it.CoverURL); cov != "" && !seen[cov] {
+			links = append(links, "cover: "+cov)
+		}
+		return strings.Join(links, "\n")
+	}
+
 	for rowIdx, it := range list {
 		rNum := rowIdx + 2
 		onlineStr := "未上线"
@@ -1405,18 +2650,23 @@ func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
 		if it.UpdatedAt > 0 {
 			updatedStr = time.UnixMilli(it.UpdatedAt).Format("2006-01-02 15:04")
 		}
+		slotStr := ""
+		if it.SlotIndex > 0 {
+			slotStr = fmt.Sprintf("#%d", it.SlotIndex)
+		}
+		mediaLinksStr := formatMediaLinks(it)
 		var vals []interface{}
 		if bizType == "video" {
 			vals = []interface{}{
-				it.ItemCode, it.SkuID, it.ProductName, it.Category, it.Channel,
-				it.Title, it.BodyText, it.DurationSec, it.AspectRatio, it.MediaCount,
+				it.ItemCode, it.SkuID, slotStr, it.AssignDate, it.ProductName, it.Category, it.Channel,
+				it.Title, it.BodyText, it.DurationSec, it.AspectRatio, it.MediaCount, mediaLinksStr,
 				it.UploaderName, auditLabel(it.AuditStatus), it.AuditNote, it.AuditorName,
 				onlineStr, it.OnlineContentID, updatedStr,
 			}
 		} else {
 			vals = []interface{}{
-				it.ItemCode, it.SkuID, it.ProductName, it.Category, it.Channel,
-				it.Title, it.BodyText, it.MediaCount,
+				it.ItemCode, it.SkuID, slotStr, it.AssignDate, it.ProductName, it.Category, it.Channel,
+				it.Title, it.BodyText, it.MediaCount, mediaLinksStr,
 				it.UploaderName, auditLabel(it.AuditStatus), it.AuditNote, it.AuditorName,
 				onlineStr, it.OnlineContentID, updatedStr,
 			}
@@ -1426,7 +2676,12 @@ func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
 			_ = f.SetCellValue(sheet, cell, val)
 		}
 	}
-	_ = f.SetColWidth(sheet, "A", "Q", 18)
+	_ = f.SetColWidth(sheet, "A", "T", 18)
+	if bizType == "video" {
+		_ = f.SetColWidth(sheet, "M", "M", 44)
+	} else {
+		_ = f.SetColWidth(sheet, "K", "K", 44)
+	}
 
 	var buf bytes.Buffer
 	if err := f.Write(&buf); err != nil {
@@ -1435,6 +2690,199 @@ func (s *Server) handleJdExportXlsx(w http.ResponseWriter, r *http.Request) {
 	}
 	fname := fmt.Sprintf("jd-%s-export.xlsx", bizType)
 	w.Header().Set("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
+	_, _ = w.Write(buf.Bytes())
+}
+
+func sanitizeZipEntrySegment(s string) string {
+	s = strings.TrimSpace(s)
+	replacer := strings.NewReplacer("/", "_", "\\", "_", ":", "_", "*", "_", "?", "_", "\"", "_", "<", "_", ">", "_", "|", "_", "\r", "", "\n", "")
+	s = strings.TrimSpace(replacer.Replace(s))
+	if len([]rune(s)) > 48 {
+		s = string([]rune(s)[:48])
+	}
+	return s
+}
+
+func (s *Server) handleJdExportSelectedZip(w http.ResponseWriter, r *http.Request) {
+	bizType := r.PathValue("bizType")
+	_, orgID, _, _, isSupplier := s.actorOrgScope(r)
+	if !isSupplier {
+		if qOrg, _ := strconv.ParseInt(r.URL.Query().Get("orgId"), 10, 64); qOrg > 0 {
+			orgID = qOrg
+		}
+	}
+	q := r.URL.Query()
+	var reqIDs []int64
+	if rawIDs := strings.TrimSpace(q.Get("ids")); rawIDs != "" {
+		for _, part := range strings.Split(rawIDs, ",") {
+			if id, pErr := strconv.ParseInt(strings.TrimSpace(part), 10, 64); pErr == nil && id > 0 {
+				reqIDs = append(reqIDs, id)
+			}
+		}
+	}
+	if r.Method == http.MethodPost {
+		var body struct {
+			IDs []int64 `json:"ids"`
+		}
+		if decodeJSON(r, &body) == nil && len(body.IDs) > 0 {
+			reqIDs = append(reqIDs, body.IDs...)
+		}
+	}
+
+	auditStatus := strings.TrimSpace(q.Get("auditStatus"))
+	if len(reqIDs) == 0 && auditStatus == "" {
+		auditStatus = "approved"
+	}
+	list, err := s.store.ListJdContentsScoped(
+		bizType,
+		auditStatus,
+		strings.TrimSpace(q.Get("online")),
+		strings.TrimSpace(q.Get("channel")),
+		strings.TrimSpace(q.Get("keyword")),
+		orgID,
+		0,
+	)
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "查询打包内容失败")
+		return
+	}
+	var targets []model.JdContentItem
+	if len(reqIDs) > 0 {
+		idSet := make(map[int64]bool, len(reqIDs))
+		for _, id := range reqIDs {
+			idSet[id] = true
+		}
+		if auditStatus != "" {
+			allScoped, lErr := s.store.ListJdContentsScoped(bizType, "", "", "", "", orgID, 0)
+			if lErr == nil {
+				list = allScoped
+			}
+		}
+		for _, it := range list {
+			if idSet[it.ID] {
+				targets = append(targets, it)
+			}
+		}
+	} else {
+		targets = list
+	}
+	if len(targets) == 0 {
+		writeErr(w, http.StatusBadRequest, "当前没有可打包下载的成片内容")
+		return
+	}
+	if len(targets) > 100 {
+		targets = targets[:100]
+	}
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	usedFolders := make(map[string]int, len(targets))
+
+	for _, it := range targets {
+		baseName := fmt.Sprintf("%s_%s_槽位%d_%s",
+			sanitizeZipEntrySegment(it.ItemCode),
+			sanitizeZipEntrySegment(it.SkuID),
+			it.SlotIndex,
+			sanitizeZipEntrySegment(it.Title),
+		)
+		baseName = strings.Trim(baseName, "_")
+		if baseName == "" {
+			baseName = fmt.Sprintf("jd_%s_%d", bizType, it.ID)
+		}
+		usedFolders[baseName]++
+		folder := baseName
+		if usedFolders[baseName] > 1 {
+			folder = fmt.Sprintf("%s(%d)", baseName, usedFolders[baseName])
+		}
+
+		copyTxt := fmt.Sprintf("内容编号：%s\n京东SKU：%s\n槽位：#%d\n归属日期：%s\n商品名称：%s\n类目：%s\n标题：%s\n正文/口播：\n%s\n",
+			it.ItemCode, it.SkuID, it.SlotIndex, it.AssignDate, it.ProductName, it.Category, it.Title, it.BodyText)
+		if fw, fErr := zw.Create(folder + "/文案.txt"); fErr == nil {
+			_, _ = fw.Write([]byte(copyTxt))
+		}
+
+		itemDir := filepath.Join(s.store.DataDir(), "jd", strconv.FormatInt(it.ID, 10))
+		seenEntryName := make(map[string]bool)
+		var failedFiles []string
+
+		appendMediaEntry := func(entryName string, rawURL string, storedName string) {
+			name := sanitizeZipEntrySegment(entryName)
+			if name == "" {
+				name = sanitizeZipEntrySegment(storedName)
+			}
+			if name == "" {
+				name = "media.bin"
+			}
+			if seenEntryName[name] {
+				return
+			}
+			seenEntryName[name] = true
+
+			var data []byte
+			if storedName != "" {
+				localPath := filepath.Join(itemDir, filepath.Base(storedName))
+				if b, rErr := os.ReadFile(localPath); rErr == nil && len(b) > 0 {
+					data = b
+				}
+			}
+			if len(data) == 0 && strings.TrimSpace(rawURL) != "" {
+				if isHTTPURL(rawURL) {
+					if b, fErr := s.fetchJdObjectBytes(r.Context(), s.resolveManagedObjectKeyFromURL(rawURL), rawURL); fErr == nil && len(b) > 0 {
+						data = b
+					}
+				} else {
+					cleanPath := strings.SplitN(strings.TrimSpace(rawURL), "?", 2)[0]
+					localCandidate := filepath.Join(itemDir, filepath.Base(cleanPath))
+					if b, rErr := os.ReadFile(localCandidate); rErr == nil && len(b) > 0 {
+						data = b
+					}
+				}
+			}
+			if len(data) == 0 {
+				failedFiles = append(failedFiles, fmt.Sprintf("%s (%s)", name, rawURL))
+				return
+			}
+			if fw, fErr := zw.Create(folder + "/" + name); fErr == nil {
+				_, _ = fw.Write(data)
+			}
+		}
+
+		for idx, mf := range it.MediaFiles {
+			eName := strings.TrimSpace(mf.Name)
+			if eName == "" {
+				eName = strings.TrimSpace(mf.StoredName)
+			}
+			if eName == "" {
+				eName = fmt.Sprintf("media_%d", idx+1)
+			}
+			appendMediaEntry(eName, mf.URL, mf.StoredName)
+		}
+		if cov := strings.TrimSpace(it.CoverURL); cov != "" && !seenEntryName["cover.jpg"] {
+			covLoaded := false
+			for _, mf := range it.MediaFiles {
+				if strings.TrimSpace(mf.URL) == cov {
+					covLoaded = true
+					break
+				}
+			}
+			if !covLoaded {
+				appendMediaEntry("cover.jpg", cov, "cover.jpg")
+			}
+		}
+		if len(failedFiles) > 0 {
+			if fw, fErr := zw.Create(folder + "/下载失败清单.txt"); fErr == nil {
+				_, _ = fw.Write([]byte("以下云端或本地媒体未拉取成功：\n" + strings.Join(failedFiles, "\n") + "\n"))
+			}
+		}
+	}
+
+	if cErr := zw.Close(); cErr != nil {
+		writeErr(w, http.StatusInternalServerError, "生成打包 ZIP 失败")
+		return
+	}
+	fname := fmt.Sprintf("jd-%s-deliverables.zip", bizType)
+	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fname))
 	_, _ = w.Write(buf.Bytes())
 }

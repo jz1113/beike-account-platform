@@ -147,6 +147,24 @@ interface ResponseStructure {
   showType?: ErrorShowType;
 }
 
+interface BizError extends Error {
+  info?: ResponseStructure;
+}
+
+interface RequestErrorLike {
+  name?: string;
+  code?: string;
+  info?: ResponseStructure;
+  response?: {
+    status?: number;
+    data?: {
+      errorMessage?: string;
+      msg?: string;
+    };
+  };
+  request?: unknown;
+}
+
 export const errorConfig: RequestConfig = {
   errorConfig: {
     errorThrower: (res) => {
@@ -154,14 +172,17 @@ export const errorConfig: RequestConfig = {
         res as unknown as ResponseStructure;
       if (success === false) {
         const finalMsg = errorMessage || msg || '请求失败';
-        const error: any = new Error(finalMsg);
+        const error: BizError = new Error(finalMsg);
         error.name = 'BizError';
         error.info = { errorCode, errorMessage: finalMsg, showType, data };
         throw error;
       }
     },
-    errorHandler: (error: any, opts: any) => {
-      if (opts?.skipErrorHandler || error.code === 'ERR_CANCELED') throw error;
+    errorHandler: (rawError: unknown, opts: RequestOptions) => {
+      const error = (rawError || {}) as RequestErrorLike;
+      if (opts?.skipErrorHandler || error.code === 'ERR_CANCELED') {
+        throw rawError;
+      }
       if (error.name === 'BizError') {
         const errorInfo: ResponseStructure | undefined = error.info;
         if (errorInfo) {

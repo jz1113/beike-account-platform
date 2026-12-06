@@ -32,6 +32,7 @@ import {
   CHANNEL_CATEGORIES,
   channelDirectory,
   type DirectoryRow,
+  isSelfHostedChannel,
   RELAY_PRESETS,
 } from './channelDirectory';
 import { type AiChannelPreset, matchesProviderHost } from './channelPresets';
@@ -65,7 +66,7 @@ const protocols: Record<string, string> = {
   dashscope: 'DashScope',
   fal: 'Fal 队列',
   minimax_cn: 'MiniMax',
-  minimax_h3: 'MiniMax-H3 自建',
+  minimax_h3: '英伟达自建',
   volc_ark: '火山方舟',
   sandai_cn: 'Sand AI',
   zhipu: '智谱 BigModel',
@@ -220,7 +221,9 @@ export function AiChannelTable(props: Props) {
             disabled={
               !props.sites.some(
                 (s) =>
-                  s.enabled && (s.hasApiKey || s.protocolMode === 'minimax_h3'),
+                  s.enabled &&
+                  (s.hasApiKey ||
+                    isSelfHostedChannel(s.baseUrl, s.protocolMode)),
               )
             }
             onClick={props.onProbeAll}

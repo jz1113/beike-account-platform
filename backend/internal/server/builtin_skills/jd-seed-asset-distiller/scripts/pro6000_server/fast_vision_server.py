@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import functools
 import io
 import json
 import math
@@ -30,47 +31,124 @@ from concurrent.futures import Future
 from pathlib import Path
 from typing import Any, List, Optional
 
-# 强制缓存与离线路径全部落盘至 /root/autodl-tmp，防止占满 30GB 系统盘
-os.environ.setdefault("HF_HOME", "/root/autodl-tmp/.cache/hf")
-os.environ.setdefault("TORCH_HOME", "/root/autodl-tmp/.cache/torch")
-os.environ.setdefault("MODELSCOPE_CACHE", "/root/autodl-tmp/.cache/modelscope")
-os.environ.setdefault("YOLO_CONFIG_DIR", "/root/autodl-tmp/.cache/ultralytics")
+# 自适应根目录：AutoDL 优先 /root/autodl-tmp，Colab / 通用云主机回退 /content（亦可通过 FAST_VISION_ROOT 显式覆盖）
+_DEFAULT_ROOT = os.environ.get("FAST_VISION_ROOT", "").strip() or (
+    "/root/autodl-tmp" if os.path.isdir("/root/autodl-tmp") else "/content"
+)
+_IS_AUTODL = _DEFAULT_ROOT == "/root/autodl-tmp" and os.path.isdir("/root/autodl-tmp")
+
+os.environ.setdefault("HF_HOME", f"{_DEFAULT_ROOT}/.cache/hf")
+os.environ.setdefault("TORCH_HOME", f"{_DEFAULT_ROOT}/.cache/torch")
+os.environ.setdefault("MODELSCOPE_CACHE", f"{_DEFAULT_ROOT}/.cache/modelscope")
+os.environ.setdefault("YOLO_CONFIG_DIR", f"{_DEFAULT_ROOT}/.cache/ultralytics")
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
-os.environ.setdefault("HF_HUB_OFFLINE", "1")
-os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+if _IS_AUTODL and os.environ.get("FAST_VISION_ONLINE", "").strip() != "1":
+    os.environ.setdefault("HF_HUB_OFFLINE", "1")
+    os.environ.setdefault("TRANSFORMERS_OFFLINE", "1")
+_LOCAL_FILES_ONLY = os.environ.get("HF_HUB_OFFLINE", "0").strip() == "1"
 
-import cv2
+try:
+    import cv2  # type: ignore
+    cv2.setNumThreads(1)
+except ImportError:
+    cv2 = None  # type: ignore
+
 import numpy as np
-import torch
 
-cv2.setNumThreads(1)
-torch.set_num_threads(4)
+try:
+    import torch  # type: ignore
+    torch.set_num_threads(4)
+    if torch.cuda.is_available():
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+except ImportError:
+    torch = None  # type: ignore
 
-from diffusers import MiniMaxH3ImageTransformer2DModel, ModularPipeline
-from diffusers.modular_pipelines.minimax_h3_image.encoders import (
-    MiniMaxH3ImageEditTextEncoderStep,
-    MiniMaxH3ImageTextEncoderStep,
-)
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import Response
 from PIL import Image, ImageDraw, ImageFilter
-from rapidocr_onnxruntime import RapidOCR
-from torchvision import transforms
-from transformers import (
-    AutoModelForImageSegmentation,
-    BitsAndBytesConfig,
-    Qwen3VLForConditionalGeneration,
-)
-from ultralytics import YOLO
 
-WORK_DIR = Path("/root/autodl-tmp/fast_distill")
-MODELS_DIR = WORK_DIR / "models"
-H3_MODEL_PATH = Path("/root/autodl-tmp/models/MiniMax-H3-Image")
+try:
+    from fastapi import FastAPI, File, Form, HTTPException, UploadFile
+    from fastapi.responses import Response
+except ImportError:
+    class HTTPException(Exception):  # type: ignore
+        def __init__(self, status_code: int = 500, detail: str = "") -> None:
+            super().__init__(detail)
+            self.status_code = status_code
+            self.detail = detail
 
-# COCO 80 类需要抹除的人物与随身道具杂物（保留 13 bench, 56 chair, 60 dining table）
+    class _DummyFastAPI:  # type: ignore
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            self.version = str(kwargs.get("version", "6.3.0"))
+
+        def on_event(self, *args: Any, **kwargs: Any) -> Any:
+            return lambda fn: fn
+
+        def get(self, *args: Any, **kwargs: Any) -> Any:
+            return lambda fn: fn
+
+        def post(self, *args: Any, **kwargs: Any) -> Any:
+            return lambda fn: fn
+
+    FastAPI = _DummyFastAPI  # type: ignore
+    Response = Any  # type: ignore
+    UploadFile = Any  # type: ignore
+
+    def File(*args: Any, **kwargs: Any) -> Any:  # type: ignore
+        return None
+
+    def Form(*args: Any, **kwargs: Any) -> Any:  # type: ignore
+        return None
+
+try:
+    from rapidocr_onnxruntime import RapidOCR
+except ImportError:
+    RapidOCR = Any  # type: ignore
+
+try:
+    from torchvision import transforms
+except ImportError:
+    transforms = None  # type: ignore
+
+try:
+    from transformers import (
+        AutoModelForImageSegmentation,
+        BitsAndBytesConfig,
+        Qwen3VLForConditionalGeneration,
+    )
+except ImportError:
+    AutoModelForImageSegmentation = BitsAndBytesConfig = Qwen3VLForConditionalGeneration = None  # type: ignore
+
+try:
+    from ultralytics import YOLO
+except ImportError:
+    YOLO = Any  # type: ignore
+
+
+class UnrecoverableAssetError(RuntimeError):
+    """不可恢复废片异常（映射到 HTTP 406，客户端直接跳过不重试）。"""
+
+WORK_DIR = Path(os.environ.get("FAST_VISION_WORK_DIR", f"{_DEFAULT_ROOT}/fast_distill"))
+MODELS_DIR = Path(os.environ.get("FAST_VISION_MODELS_DIR", str(WORK_DIR / "models")))
+H3_MODEL_PATH = Path(os.environ.get("MINIMAX_H3_MODEL_PATH", f"{_DEFAULT_ROOT}/models/MiniMax-H3-Image"))
+FAST_VISION_MODEL_BACKEND = os.environ.get("FAST_VISION_MODEL_BACKEND", "auto").strip().lower()
+_RAW_QWEN_PATH = os.environ.get("QWEN_IMAGE_MODEL_PATH", "").strip()
+if _RAW_QWEN_PATH:
+    QWEN_IMAGE_MODEL_PATH = Path(_RAW_QWEN_PATH)
+elif Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1-Turbo").is_dir():
+    QWEN_IMAGE_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1-Turbo")
+elif Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1").is_dir():
+    QWEN_IMAGE_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1")
+else:
+    QWEN_IMAGE_MODEL_PATH = Path(f"{_DEFAULT_ROOT}/models/Qwen-Image-2.1-Turbo")
+
+# COCO 80 类需要抹除的人物、随身道具与前景电子/桌面单品（保留 13 bench, 56 chair, 57 couch, 58 potted plant, 60 dining table）
 YOLO_REMOVE_CLASS_IDS = {
-    0, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 41, 67, 73
+    0, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
+    41, 62, 63, 64, 65, 66, 67, 73, 74, 76, 77, 78, 79,
 }
+# 绝对禁止残留在空镜中的强前景对象（人、包、行李箱、滑板、球拍、电子设备等）
+YOLO_STRICT_REMNANT_IDS = {0, 24, 25, 26, 28, 36, 38, 63, 64, 66, 67, 73}
 
 # ============================================================================
 # 与 dynamic_distiller.py 100% 对齐的双层像素纯度门禁
@@ -112,7 +190,7 @@ def _detect_collage(img: Image.Image) -> bool:
 
 
 def _check_pose_limb_watertightness_srv(raw_bytes: bytes, *, is_object: bool = False, is_headless: bool = False) -> tuple[bool, str]:
-    """服务端双侧下肢水密漫水检测：拦截缺线未闭合残次线稿，立即触发内部重绘。"""
+    """服务端双侧上下分段逐行水密漫水检测：拦截大腿/小腿外轮廓断裂，兼顾底边裁切构图防误杀。"""
     if is_object or is_headless:
         return True, "ok"
     try:
@@ -135,40 +213,56 @@ def _check_pose_limb_watertightness_srv(raw_bytes: bytes, *, is_object: bool = F
     else:
         sh, sw = h, w
         w2 = w_dil
+    ys_raw, xs_raw = np.where(w2)
+    if len(ys_raw) < 50:
+        return True, "ok"
+    # 底边裁切（如合理 7 分/坐姿贴底裁切）仅封堵底边横截口，不掩盖左右外侧轮廓缺口
+    w2_sealed = w2.copy()
+    if int(ys_raw.max()) >= sh - 4:
+        bot_cols = np.where(w2[-4:, :])[1]
+        if len(bot_cols) >= 2:
+            w2_sealed[-1, int(bot_cols.min()) : int(bot_cols.max()) + 1] = True
     ext = np.zeros((sh, sw), dtype=bool)
-    ext[0, :] = ~w2[0, :]
-    ext[-1, :] = ~w2[-1, :]
-    ext[:, 0] = ~w2[:, 0]
-    ext[:, -1] = ~w2[:, -1]
+    ext[0, :] = ~w2_sealed[0, :]
+    ext[-1, :] = ~w2_sealed[-1, :]
+    ext[:, 0] = ~w2_sealed[:, 0]
+    ext[:, -1] = ~w2_sealed[:, -1]
     for _ in range(max(sh, sw)):
         nxt = ext.copy()
         nxt[1:, :] |= ext[:-1, :]
         nxt[:-1, :] |= ext[1:, :]
         nxt[:, 1:] |= ext[:, :-1]
         nxt[:, :-1] |= ext[:, 1:]
-        nxt &= ~w2
+        nxt &= ~w2_sealed
         if np.array_equal(nxt, ext):
             break
         ext = nxt
-    interior = (~w2) & (~ext)
-    ys, xs = np.where(w2)
-    if len(ys) < 50:
-        return True, "ok"
-    y1, y2 = int(ys.min()), int(ys.max())
+    interior = (~w2_sealed) & (~ext)
+    y1, y2 = int(ys_raw.min()), int(ys_raw.max())
     bh = y2 - y1
     if bh < int(sh * 0.27):
         return True, "ok"
-    ly1, ly2 = y1 + int(bh * 0.52), y1 + int(bh * 0.88)
-    mx = int(round((int(xs.min()) + int(xs.max())) * 0.5))
-    l_wall = int(w2[ly1:ly2, :mx].sum())
-    r_wall = int(w2[ly1:ly2, mx:].sum())
-    l_int = int(interior[ly1:ly2, :mx].sum())
-    r_int = int(interior[ly1:ly2, mx:].sum())
-    l_rat = l_int / max(1, l_wall)
-    r_rat = r_int / max(1, r_wall)
-    min_wall = max(25, int(sh * 0.075))
-    if not ((l_wall < min_wall or l_rat >= 0.36) and (r_wall < min_wall or r_rat >= 0.36)):
-        return False, f"broken_limb_outline:L={l_rat:.2f},R={r_rat:.2f}"
+    mx = int(round((int(xs_raw.min()) + int(xs_raw.max())) * 0.5))
+    min_band_wall = max(20, int(sh * 0.05))
+    min_active_rows = max(6, int(bh * 0.08))
+    for bname, f0, f1 in (("thigh", 0.48, 0.68), ("calf", 0.70, 0.90)):
+        ry1, ry2 = y1 + int(bh * f0), y1 + int(bh * f1)
+        if ry2 <= ry1 + 2:
+            continue
+        for side, col_slice in (("L", slice(0, mx)), ("R", slice(mx, sw))):
+            wb = w2_sealed[ry1:ry2, col_slice]
+            ib = interior[ry1:ry2, col_slice]
+            w_sum = int(wb.sum())
+            i_sum = int(ib.sum())
+            w_rows = wb.sum(axis=1) >= 1
+            i_rows = ib.sum(axis=1) >= 2
+            active_r = int(w_rows.sum())
+            if w_sum < min_band_wall or active_r < min_active_rows:
+                continue
+            rat = i_sum / max(1, w_sum)
+            cov = int((w_rows & i_rows).sum()) / max(1, active_r)
+            if rat < 0.35 or cov < 0.52:
+                return False, f"broken_limb_{bname}_{side}:rat={rat:.2f},cov={cov:.2f}"
     return True, "ok"
 
 
@@ -241,18 +335,27 @@ def check_pose_wireframe_purity(
 
 
 def check_env_sheet_purity(
-    raw_bytes: bytes,
+    raw_bytes_or_img: bytes | Image.Image,
     expect_indoor: bool | None = None,
     lighting_tag: str = "",
 ) -> tuple[bool, str]:
     try:
-        with Image.open(io.BytesIO(raw_bytes)) as cand_im:
+        if isinstance(raw_bytes_or_img, Image.Image):
+            cand_im = raw_bytes_or_img
             if _detect_collage(cand_im):
                 return False, "env_collage_grid"
             if _compute_sharpness(cand_im) < 12.0:
                 return False, "env_blurry_blank"
             rgb = np.asarray(cand_im.convert("RGB").resize((240, 320), Image.Resampling.BILINEAR), dtype=np.float32)
             gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
+        else:
+            with Image.open(io.BytesIO(raw_bytes_or_img)) as cand_im:
+                if _detect_collage(cand_im):
+                    return False, "env_collage_grid"
+                if _compute_sharpness(cand_im) < 12.0:
+                    return False, "env_blurry_blank"
+                rgb = np.asarray(cand_im.convert("RGB").resize((240, 320), Image.Resampling.BILINEAR), dtype=np.float32)
+                gray = 0.299 * rgb[:, :, 0] + 0.587 * rgb[:, :, 1] + 0.114 * rgb[:, :, 2]
     except Exception as exc:
         return False, f"decode_err:{exc}"
     for strip, name in ((gray[:10, :], "top_white_bar"), (gray[-10:, :], "bottom_white_bar"), (gray[:, :10], "left_white_bar"), (gray[:, -10:], "right_white_bar")):
@@ -274,6 +377,37 @@ def check_env_sheet_purity(
     sat = float((rgb.max(axis=2) - rgb.min(axis=2)).mean())
     if expect_indoor is False and sat < 19.0 and bot_luma > top_luma + 15.0 and top_grad < 4.8:
         return False, f"env_hallucinated_indoor_wall(sat={sat:.1f})"
+    return True, "ok"
+
+
+def _precheck_unmasked_env_bokeh(
+    rgb_768: np.ndarray,
+    mask_768: np.ndarray,
+    lighting_tag: str = "",
+) -> tuple[bool, str]:
+    """1ms 预检未遮挡背景区域是否天生纯散景糊底，提前拦截避免无意义 DiT 推理。"""
+    unmasked_ratio = float(np.mean(mask_768 <= 127))
+    if unmasked_ratio < 0.45:
+        return True, "ok"
+    gray = np.asarray(
+        Image.fromarray(rgb_768, mode="RGB").convert("L").resize((240, 320), Image.Resampling.BILINEAR),
+        dtype=np.float32,
+    )
+    m_small = np.asarray(
+        Image.fromarray(mask_768, mode="L").resize((240, 320), Image.Resampling.NEAREST),
+        dtype=np.uint8,
+    )
+    bg = m_small <= 127
+    dx_mask = bg[:, 1:] & bg[:, :-1]
+    dy_mask = bg[1:, :] & bg[:-1, :]
+    n_pairs = int(dx_mask.sum()) + int(dy_mask.sum())
+    if n_pairs < 2000:
+        return True, "ok"
+    mean_dx = float(np.abs(gray[:, 1:] - gray[:, :-1])[dx_mask].mean()) if bool(dx_mask.any()) else 0.0
+    mean_dy = float(np.abs(gray[1:, :] - gray[:-1, :])[dy_mask].mean()) if bool(dy_mask.any()) else 0.0
+    bg_grad = mean_dx + mean_dy
+    if bg_grad < 2.6:
+        return False, f"precheck_pure_bokeh_bg(grad={bg_grad:.2f})"
     return True, "ok"
 
 
@@ -377,34 +511,53 @@ class _ThreadLocalScheduler:
 
 
 _TE_LOCK_BOX: list[threading.RLock] = []
-_ORIG_TE_CALL = MiniMaxH3ImageTextEncoderStep.__call__
-_ORIG_EDIT_TE_CALL = MiniMaxH3ImageEditTextEncoderStep.__call__
+_H3_TE_PATCHED = False
 
 
-def _locked_te_call(self: Any, components: Any, state: Any) -> Any:
-    if _TE_LOCK_BOX:
-        with _TE_LOCK_BOX[0]:
-            return _ORIG_TE_CALL(self, components, state)
-    return _ORIG_TE_CALL(self, components, state)
+def _ensure_h3_te_locked() -> None:
+    """按需对 MiniMax-H3-Image TextEncoder 步骤加锁，避免新版 diffusers 无该模块时阻碍 Qwen-Image-2.1 启动。"""
+    global _H3_TE_PATCHED
+    if _H3_TE_PATCHED:
+        return
+    try:
+        from diffusers.modular_pipelines.minimax_h3_image.encoders import (
+            MiniMaxH3ImageEditTextEncoderStep,
+            MiniMaxH3ImageTextEncoderStep,
+        )
+    except ImportError as exc:
+        print(f"[WARN] MiniMax-H3 encoder patch skipped: {exc}", flush=True)
+        return
 
+    orig_te_call = MiniMaxH3ImageTextEncoderStep.__call__
+    orig_edit_te_call = MiniMaxH3ImageEditTextEncoderStep.__call__
 
-def _locked_edit_te_call(self: Any, components: Any, state: Any) -> Any:
-    if _TE_LOCK_BOX:
-        with _TE_LOCK_BOX[0]:
-            return _ORIG_EDIT_TE_CALL(self, components, state)
-    return _ORIG_EDIT_TE_CALL(self, components, state)
+    def _locked_te_call(self: Any, components: Any, state: Any) -> Any:
+        if _TE_LOCK_BOX:
+            with _TE_LOCK_BOX[0]:
+                return orig_te_call(self, components, state)
+        return orig_te_call(self, components, state)
 
+    def _locked_edit_te_call(self: Any, components: Any, state: Any) -> Any:
+        if _TE_LOCK_BOX:
+            with _TE_LOCK_BOX[0]:
+                return orig_edit_te_call(self, components, state)
+        return orig_edit_te_call(self, components, state)
 
-MiniMaxH3ImageTextEncoderStep.__call__ = _locked_te_call
-MiniMaxH3ImageEditTextEncoderStep.__call__ = _locked_edit_te_call
+    MiniMaxH3ImageTextEncoderStep.__call__ = _locked_te_call
+    MiniMaxH3ImageEditTextEncoderStep.__call__ = _locked_edit_te_call
+    _H3_TE_PATCHED = True
 
 
 class Pro6000VisionEngine:
     def __init__(self) -> None:
         self.te_lock = threading.RLock()
         _TE_LOCK_BOX[:] = [self.te_lock]
-        self.dit_sem = threading.Semaphore(max(1, int(os.environ.get("FAST_VISION_DIT_STREAMS", "2"))))
+        self.backend: str = "minimax_h3"
+        self.dit_streams: int = max(1, int(os.environ.get("FAST_VISION_DIT_STREAMS", "2")))
+        self.dit_sem = threading.Semaphore(self.dit_streams)
+        self.vae_sem = threading.Semaphore(max(1, int(os.environ.get("FAST_VISION_VAE_CONCURRENCY", "2"))))
         self.biref_lock = threading.Lock()
+        self.yolo_lock = threading.Lock()
         self.lama_lock = threading.Lock()
         self.gpu_lock = self.dit_sem
         self.ocr_lock = threading.Lock()
@@ -419,13 +572,19 @@ class Pro6000VisionEngine:
         self.lama: Any = None
         self.h3_pipe: Any = None
         self.h3_mode: str = "bf16"
+        self.qwen_steps: int = 8
+        self.qwen_pose_steps: int = 6
         self.vlm_enabled: bool = False
 
-        self.biref_tf = transforms.Compose([
-            transforms.Resize((1024, 1024)),
-            transforms.ToTensor(),
-            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
-        ])
+        self.biref_tf = (
+            transforms.Compose([
+                transforms.Resize((1024, 1024)),
+                transforms.ToTensor(),
+                transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225]),
+            ])
+            if transforms is not None
+            else None
+        )
 
         self.stats_lock = threading.Lock()
         self.completed_total = 0
@@ -448,13 +607,23 @@ class Pro6000VisionEngine:
         import gc
 
         t0 = time.time()
+        total_vram_gib = (
+            torch.cuda.get_device_properties(0).total_memory / 1024**3
+            if torch is not None and torch.cuda.is_available()
+            else 0.0
+        )
+        if torch is not None and torch.cuda.is_available():
+            torch.backends.cuda.matmul.allow_tf32 = True
+            torch.backends.cudnn.allow_tf32 = True
+            if "FAST_VISION_VAE_CONCURRENCY" not in os.environ and total_vram_gib >= 45.0:
+                self.vae_sem = threading.Semaphore(4)
         print("[INIT] Loading YOLO11x-seg & YOLO11x-pose...", flush=True)
         self.yolo_seg = YOLO(str(MODELS_DIR / "yolo11" / "yolo11x-seg.pt"))
         self.yolo_pose = YOLO(str(MODELS_DIR / "yolo11" / "yolo11x-pose.pt"))
 
         print("[INIT] Loading BiRefNet (float16)...", flush=True)
         self.biref = AutoModelForImageSegmentation.from_pretrained(
-            str(MODELS_DIR / "BiRefNet"), trust_remote_code=True, local_files_only=True
+            str(MODELS_DIR / "BiRefNet"), trust_remote_code=True, local_files_only=_LOCAL_FILES_ONLY
         ).to("cuda", dtype=torch.float16).eval()
 
         print("[INIT] Loading RapidOCR...", flush=True)
@@ -464,61 +633,176 @@ class Pro6000VisionEngine:
         self.lama = torch.jit.load(str(MODELS_DIR / "big-lama.pt"), map_location="cuda")
         self.lama.eval()
 
-        print("[INIT] Loading MiniMax-H3-Image (NF4 TextEncoder + BF16 Transformer, zero offload)...", flush=True)
-        te_q = BitsAndBytesConfig(
-            load_in_4bit=True,
-            bnb_4bit_quant_type="nf4",
-            bnb_4bit_compute_dtype=torch.bfloat16,
-            bnb_4bit_use_double_quant=True,
-            llm_int8_skip_modules=["visual", "lm_head"],
+        use_qwen21 = (
+            FAST_VISION_MODEL_BACKEND == "qwen_image_21"
+            or (FAST_VISION_MODEL_BACKEND == "auto" and QWEN_IMAGE_MODEL_PATH.is_dir())
         )
-        text_encoder = Qwen3VLForConditionalGeneration.from_pretrained(
-            str(H3_MODEL_PATH),
-            subfolder="text_encoder",
-            quantization_config=te_q,
-            torch_dtype=torch.bfloat16,
-            device_map={"": 0},
-            local_files_only=True,
-        ).eval()
+        if use_qwen21:
+            try:
+                from diffusers import QwenImage21Pipeline
+            except ImportError as exc:
+                if FAST_VISION_MODEL_BACKEND == "qwen_image_21":
+                    raise RuntimeError(
+                        "当前 diffusers 未包含 QwenImage21Pipeline，请先运行 setup_qwen_image21_pro6000.sh 升级 diffusers/transformers"
+                    ) from exc
+                print(f"[WARN] QwenImage21Pipeline unavailable ({exc}), falling back to MiniMax-H3-Image...", flush=True)
+                use_qwen21 = False
 
-        pipe = ModularPipeline.from_pretrained(str(H3_MODEL_PATH))
-        try:
-            pipe.load_components(
-                names=["image_processor", "tokenizer", "processor", "vae", "scheduler", "transformer"],
-                dtype=torch.bfloat16,
+        if use_qwen21:
+            if not QWEN_IMAGE_MODEL_PATH.is_dir():
+                raise FileNotFoundError(f"未找到 Qwen-Image-2.1 权重目录: {QWEN_IMAGE_MODEL_PATH}")
+            is_turbo = "turbo" in QWEN_IMAGE_MODEL_PATH.name.lower()
+            self.backend = "qwen_image_21"
+            self.qwen_steps = int(os.environ.get("QWEN_IMAGE_STEPS", "8" if is_turbo else "28"))
+            self.qwen_pose_steps = int(os.environ.get("QWEN_IMAGE_POSE_STEPS", "6" if is_turbo else "24"))
+            use_qwen_nf4 = (0 < total_vram_gib < 48.0) or os.environ.get("FAST_VISION_QWEN_NF4", "").strip() == "1"
+            if "FAST_VISION_DIT_STREAMS" not in os.environ:
+                if use_qwen_nf4:
+                    self.dit_streams = 2
+                elif total_vram_gib >= 90.0:
+                    self.dit_streams = 5
+                else:
+                    self.dit_streams = 4
+                self.dit_sem = threading.Semaphore(self.dit_streams)
+                self.gpu_lock = self.dit_sem
+
+            mode_tag = "NF4-TE+BF16" if use_qwen_nf4 else "BF16"
+            print(
+                f"[INIT] Loading Qwen-Image-2.1 ({QWEN_IMAGE_MODEL_PATH.name}, {mode_tag}, steps={self.qwen_steps}/pose={self.qwen_pose_steps}, streams={self.dit_streams}, vram={total_vram_gib:.1f}GiB)...",
+                flush=True,
             )
-            pipe.update_components(text_encoder=text_encoder)
-            pipe.vae.to("cuda")
-            pipe.transformer.to("cuda")
-            self.h3_mode = "te_nf4_tr_bf16"
-        except torch.OutOfMemoryError as exc:
-            print(f"[WARN] BF16 transformer OOM ({exc}), falling back to NF4 transformer...", flush=True)
-            if hasattr(pipe, "transformer"):
-                del pipe.transformer
-            gc.collect()
-            torch.cuda.empty_cache()
-            pipe.load_components(
-                names=["image_processor", "tokenizer", "processor", "vae", "scheduler"],
-                dtype=torch.bfloat16,
-            )
-            tr_q = BitsAndBytesConfig(
+            if use_qwen_nf4:
+                te_q = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_compute_dtype=torch.bfloat16,
+                    bnb_4bit_use_double_quant=True,
+                    llm_int8_skip_modules=["visual", "lm_head"],
+                )
+                text_encoder = Qwen3VLForConditionalGeneration.from_pretrained(
+                    str(QWEN_IMAGE_MODEL_PATH),
+                    subfolder="text_encoder",
+                    quantization_config=te_q,
+                    torch_dtype=torch.bfloat16,
+                    device_map={"": 0},
+                    local_files_only=_LOCAL_FILES_ONLY,
+                ).eval()
+                pipe = QwenImage21Pipeline.from_pretrained(
+                    str(QWEN_IMAGE_MODEL_PATH),
+                    text_encoder=text_encoder,
+                    torch_dtype=torch.bfloat16,
+                    local_files_only=_LOCAL_FILES_ONLY,
+                )
+                for comp_name in ("transformer", "vae"):
+                    comp = getattr(pipe, comp_name, None)
+                    if comp is not None and hasattr(comp, "to"):
+                        comp.to("cuda")
+            else:
+                pipe = QwenImage21Pipeline.from_pretrained(
+                    str(QWEN_IMAGE_MODEL_PATH),
+                    torch_dtype=torch.bfloat16,
+                    local_files_only=_LOCAL_FILES_ONLY,
+                ).to("cuda")
+            if getattr(pipe, "vae", None) is not None:
+                use_vae_tiling = (total_vram_gib > 0 and total_vram_gib < 40.0) or os.environ.get("FAST_VISION_VAE_TILING", "").strip() == "1"
+                if use_vae_tiling and hasattr(pipe.vae, "enable_tiling"):
+                    pipe.vae.enable_tiling()
+                qwen_vae_lock = threading.RLock()
+                orig_vae_encode = pipe.vae.encode
+                orig_vae_decode = pipe.vae.decode
+
+                @functools.wraps(orig_vae_encode)
+                def _locked_vae_encode(*args: Any, **kwargs: Any) -> Any:
+                    with qwen_vae_lock:
+                        return orig_vae_encode(*args, **kwargs)
+
+                @functools.wraps(orig_vae_decode)
+                def _locked_vae_decode(*args: Any, **kwargs: Any) -> Any:
+                    with qwen_vae_lock:
+                        return orig_vae_decode(*args, **kwargs)
+
+                pipe.vae.encode = _locked_vae_encode
+                pipe.vae.decode = _locked_vae_decode
+            if os.environ.get("FAST_VISION_COMPILE", "").strip() == "1" and getattr(pipe, "transformer", None) is not None:
+                try:
+                    pipe.transformer = torch.compile(pipe.transformer, mode="reduce-overhead", dynamic=True)
+                    print("[INIT] Enabled torch.compile on Qwen-Image-2.1 transformer.", flush=True)
+                except Exception as comp_exc:
+                    print(f"[WARN] torch.compile skipped: {comp_exc}", flush=True)
+            if getattr(pipe, "text_encoder", None) is not None:
+                orig_te_forward = pipe.text_encoder.forward
+                te_lock = self.te_lock
+
+                @functools.wraps(orig_te_forward)
+                def _locked_te_forward(*args: Any, **kwargs: Any) -> Any:
+                    with te_lock:
+                        return orig_te_forward(*args, **kwargs)
+
+                pipe.text_encoder.forward = _locked_te_forward
+            if use_qwen_nf4:
+                self.h3_mode = "qwen21_turbo_nf4" if is_turbo else "qwen21_base_nf4"
+            else:
+                self.h3_mode = "qwen21_turbo_bf16" if is_turbo else "qwen21_base_bf16"
+        else:
+            _ensure_h3_te_locked()
+            from diffusers import MiniMaxH3ImageTransformer2DModel, ModularPipeline
+
+            self.backend = "minimax_h3"
+            print("[INIT] Loading MiniMax-H3-Image (NF4 TextEncoder + BF16 Transformer, zero offload)...", flush=True)
+            te_q = BitsAndBytesConfig(
                 load_in_4bit=True,
                 bnb_4bit_quant_type="nf4",
                 bnb_4bit_compute_dtype=torch.bfloat16,
                 bnb_4bit_use_double_quant=True,
-                llm_int8_skip_modules=["pdd_proj_out", "norm_out", "time_proj", "proj_in", "context_embedder"],
+                llm_int8_skip_modules=["visual", "lm_head"],
             )
-            tr = MiniMaxH3ImageTransformer2DModel.from_pretrained(
+            text_encoder = Qwen3VLForConditionalGeneration.from_pretrained(
                 str(H3_MODEL_PATH),
-                subfolder="transformer_diffusers",
-                quantization_config=tr_q,
+                subfolder="text_encoder",
+                quantization_config=te_q,
                 torch_dtype=torch.bfloat16,
                 device_map={"": 0},
                 local_files_only=True,
-            )
-            pipe.update_components(text_encoder=text_encoder, transformer=tr)
-            pipe.vae.to("cuda")
-            self.h3_mode = "te_nf4_tr_nf4"
+            ).eval()
+
+            pipe = ModularPipeline.from_pretrained(str(H3_MODEL_PATH))
+            try:
+                pipe.load_components(
+                    names=["image_processor", "tokenizer", "processor", "vae", "scheduler", "transformer"],
+                    dtype=torch.bfloat16,
+                )
+                pipe.update_components(text_encoder=text_encoder)
+                pipe.vae.to("cuda")
+                pipe.transformer.to("cuda")
+                self.h3_mode = "te_nf4_tr_bf16"
+            except torch.OutOfMemoryError as exc:
+                print(f"[WARN] BF16 transformer OOM ({exc}), falling back to NF4 transformer...", flush=True)
+                if hasattr(pipe, "transformer"):
+                    del pipe.transformer
+                gc.collect()
+                torch.cuda.empty_cache()
+                pipe.load_components(
+                    names=["image_processor", "tokenizer", "processor", "vae", "scheduler"],
+                    dtype=torch.bfloat16,
+                )
+                tr_q = BitsAndBytesConfig(
+                    load_in_4bit=True,
+                    bnb_4bit_quant_type="nf4",
+                    bnb_4bit_compute_dtype=torch.bfloat16,
+                    bnb_4bit_use_double_quant=True,
+                    llm_int8_skip_modules=["pdd_proj_out", "norm_out", "time_proj", "proj_in", "context_embedder"],
+                )
+                tr = MiniMaxH3ImageTransformer2DModel.from_pretrained(
+                    str(H3_MODEL_PATH),
+                    subfolder="transformer_diffusers",
+                    quantization_config=tr_q,
+                    torch_dtype=torch.bfloat16,
+                    device_map={"": 0},
+                    local_files_only=True,
+                )
+                pipe.update_components(text_encoder=text_encoder, transformer=tr)
+                pipe.vae.to("cuda")
+                self.h3_mode = "te_nf4_tr_nf4"
 
         if hasattr(pipe, "set_progress_bar_config"):
             pipe.set_progress_bar_config(disable=True)
@@ -545,9 +829,37 @@ class Pro6000VisionEngine:
             preds = self.biref(inp)[-1].sigmoid().float().cpu()[0, 0].numpy()
         return cv2.resize(preds, target_wh, interpolation=cv2.INTER_LINEAR)
 
-    def _run_h3_stream(self, **kwargs: Any) -> Image.Image:
+    def _adapt_edit_prompt(self, prompt: str) -> str:
+        """适配不同底模的参考图引用语法（Qwen-Image-2.1 使用 image 1；MiniMax-H3 使用 <Picture 1>）。"""
+        txt = str(prompt or "")
+        if self.backend == "qwen_image_21":
+            txt = re.sub(r"<Picture\s+(\d+)>", r"image \1", txt, flags=re.IGNORECASE)
+        return txt
+
+    @staticmethod
+    def _flatten_rgba_white(img: Image.Image) -> Image.Image:
+        """若 64 通道 RGBA VAE 返回透明底图像，先铺纯白 #FFFFFF 再转 RGB，防止透明区域变黑。"""
+        if img.mode == "RGBA":
+            bg = Image.new("RGBA", img.size, (255, 255, 255, 255))
+            return Image.alpha_composite(bg, img).convert("RGB")
+        if img.mode != "RGB":
+            return img.convert("RGB")
+        return img
+
+    def _run_dit_stream(self, flatten_white: bool = True, **kwargs: Any) -> Image.Image:
         assert self.h3_pipe is not None
         import gc
+        call_kwargs = dict(kwargs)
+        if "prompt" in call_kwargs:
+            call_kwargs["prompt"] = self._adapt_edit_prompt(str(call_kwargs["prompt"]))
+        if self.backend == "qwen_image_21":
+            call_kwargs.pop("min_generation_area", None)
+            call_kwargs.pop("output", None)
+            call_kwargs.setdefault("num_inference_steps", self.qwen_steps)
+            call_kwargs.setdefault("true_cfg_scale", 1.0)
+            call_kwargs.setdefault("output_type", "pil")
+            call_kwargs.setdefault("use_kv_cache", True)
+
         for oom_try in range(2):
             stream = torch.cuda.Stream() if torch.cuda.is_available() else None
             try:
@@ -556,21 +868,58 @@ class Pro6000VisionEngine:
                         self.tls_scheduler.reset_thread()
                     if stream is not None:
                         with torch.cuda.stream(stream):
-                            out_img = self.h3_pipe(**kwargs)[0]
+                            res = self.h3_pipe(**call_kwargs)
                         stream.synchronize()
                     else:
-                        out_img = self.h3_pipe(**kwargs)[0]
-                return out_img
+                        res = self.h3_pipe(**call_kwargs)
+                    out_img = res.images[0] if hasattr(res, "images") else res[0]
+                if flatten_white:
+                    return self._flatten_rgba_white(out_img)
+                return out_img.convert("RGB")
             except RuntimeError as exc:
                 if oom_try == 0 and "out of memory" in str(exc).lower():
-                    print("[H3_OOM_RETRY] Clearing CUDA cache and retrying after brief backoff...", flush=True)
+                    print(f"[{self.backend.upper()}_OOM_RETRY] Clearing CUDA cache and retrying after brief backoff...", flush=True)
                     gc.collect()
                     if torch.cuda.is_available():
                         torch.cuda.empty_cache()
                     time.sleep(1.2)
                     continue
                 raise
-        raise RuntimeError("H3 inference exhausted OOM retries.")
+        raise RuntimeError(f"{self.backend} inference exhausted OOM retries.")
+
+    def _run_h3_stream(self, **kwargs: Any) -> Image.Image:
+        return self._run_dit_stream(**kwargs)
+
+    def _classify_stilllife_fast_cv(self, pil_rgb: Image.Image, shot_scale: str = "") -> str:
+        """零 VLM 毫秒级静物构图判定：借助常驻 YOLO 判断是否为手持展示。"""
+        if str(shot_scale or "").strip().upper() == "OBJ_HAND":
+            return "handheld"
+        try:
+            rgb_640 = np.asarray(pil_rgb.convert("RGB").resize((480, 640), Image.Resampling.BILINEAR), dtype=np.uint8)
+            with self.yolo_lock:
+                if self.yolo_pose is not None:
+                    pres = self.yolo_pose.predict(rgb_640, imgsz=480, conf=0.25, verbose=False)[0]
+                    if pres.keypoints is not None and getattr(pres.keypoints, "conf", None) is not None:
+                        kconf = pres.keypoints.conf.detach().cpu().numpy()
+                        if kconf.ndim == 2 and kconf.shape[1] >= 11:
+                            # 手腕 (9,10) 或肘部 (7,8) 置信度高即判为手持
+                            wrist_max = float(np.max(kconf[:, 7:11])) if kconf.shape[0] > 0 else 0.0
+                            if wrist_max > 0.35:
+                                return "handheld"
+                if self.yolo_seg is not None:
+                    sres = self.yolo_seg.predict(rgb_640, imgsz=480, conf=0.25, verbose=False)[0]
+                    if sres.masks is not None and sres.boxes is not None:
+                        cids = sres.boxes.cls.detach().cpu().numpy().astype(int).tolist()
+                        mdata = sres.masks.data.detach().cpu().numpy()
+                        person_area = 0.0
+                        for k, cid in enumerate(cids):
+                            if cid == 0:
+                                person_area += float(np.mean(mdata[k] > 0.4))
+                        if 0.015 <= person_area <= 0.45:
+                            return "handheld"
+        except Exception:
+            pass
+        return "tabletop_props"
 
     def _classify_stilllife_kind(self, ref_im: Image.Image) -> tuple[str, str]:
         """用常驻 Qwen3-VL 快速识别静物实拍构图态：handheld（手持） / tabletop_props（桌面含陪衬物） / mounted_solo（单品固定/挂载）。"""
@@ -597,65 +946,131 @@ class Pro6000VisionEngine:
             print(f"[STILLLIFE_CLS_SKIP] {exc}", flush=True)
         return "tabletop_props", ""
 
-    def run_obj_blueprint(self, pil_rgb: Image.Image, shot_scale: str, width: int, height: int, seed: int = 42) -> bytes:
+    def run_obj_blueprint(
+        self,
+        pil_rgb: Image.Image,
+        shot_scale: str,
+        width: int,
+        height: int,
+        seed: int = 42,
+        skip_vlm: bool = False,
+    ) -> bytes:
         assert self.h3_pipe is not None
-        ref_1024 = pil_rgb.convert("RGB").resize((1024, 1376), Image.Resampling.LANCZOS)
-        sl_kind, sl_desc = self._classify_stilllife_kind(ref_1024)
+        gen_w, gen_h = ((768, 1024) if (width <= 768 and height <= 1024) else (1024, 1360)) if self.backend == "qwen_image_21" else (1024, 1376)
+        ref_in = pil_rgb.convert("RGB").resize((gen_w, gen_h), Image.Resampling.LANCZOS)
+        if skip_vlm:
+            sl_kind = self._classify_stilllife_fast_cv(ref_in, shot_scale)
+            sl_desc = ""
+        else:
+            sl_kind, sl_desc = self._classify_stilllife_kind(ref_in)
         desc_clause = f" Composition summary: {sl_desc}." if (sl_desc and "<Picture 1>" not in sl_desc) else ""
 
         if sl_kind == "handheld" or shot_scale == "OBJ_HAND":
-            base_prompt = (
-                "Redraw <Picture 1> into a pure monochrome minimalist industrial CAD line drawing "
-                "(#181818 uniform crisp ~3px black ink outlines ONLY on 100% solid #FFFFFF pure white background). "
-                "STRICTLY preserve the exact human hand, fingers, thumb, and wrist holding the object: "
-                "redraw the hand and forearm as a bare, smooth, featureless industrial ball-jointed mannequin hand "
-                "(with small clean oval/spherical joint rings at wrist and finger knuckles; ZERO skin wrinkles, ZERO shirt cuffs/sleeves, ZERO watches), "
-                "gripping a simplified unbranded geometric contour wireframe matching the held object's EXACT shape, cylinder/box proportion, tilt angle, and finger occlusion in <Picture 1>."
-                f"{desc_clause} "
-                "ZERO brand logos/text, ZERO room background clutter, ZERO color, ZERO gray shading."
-            )
+            if self.backend == "qwen_image_21":
+                base_prompt = (
+                    "将图1重绘为纯白底(#FFFFFF)极简工业级黑白线稿（仅保留#181818细腻黑色轮廓线，无灰阶阴影、无背景杂物）。"
+                    "严格还原图1中人手五指与手腕握持/托举/操作物品的精确姿态与遮挡关系，手部重绘为光滑无皮肤纹理的球形关节人偶手"
+                    "（仅在手腕与指节处保留细小关节环，去除衣袖/手表）；"
+                    "核心去标铁律：手中物品保留真实几何外轮廓与比例角度，但必须将表面所有品牌Logo（对勾Swoosh/三道杠/字母标/苹果标）与文字100%彻底抹除为空白光滑素面（严禁描出Logo轮廓线），若带电子屏幕则屏幕内部完全留白净面。"
+                )
+            else:
+                base_prompt = (
+                    "Redraw <Picture 1> into a pure monochrome minimalist industrial CAD line drawing "
+                    "(#181818 uniform crisp ~3px black ink outlines ONLY on 100% solid #FFFFFF pure white background). "
+                    "STRICTLY preserve the exact human hand, fingers, thumb, and wrist holding the object: "
+                    "redraw the hand and forearm as a bare, smooth, featureless industrial ball-jointed mannequin hand "
+                    "(with small clean oval/spherical joint rings at wrist and finger knuckles; ZERO skin wrinkles, ZERO shirt cuffs/sleeves, ZERO watches), "
+                    "gripping a simplified unbranded geometric contour wireframe matching the held object's EXACT shape, cylinder/box proportion, tilt angle, and finger occlusion in <Picture 1>."
+                    f"{desc_clause} "
+                    "ZERO brand logos/text (remove swoosh, stripes, letters, brand marks), blank white screen interior, ZERO room background clutter, ZERO color, ZERO gray shading."
+                )
         elif sl_kind == "mounted_solo":
-            base_prompt = (
-                "Redraw <Picture 1> into a pure monochrome minimalist industrial spatial layout & CAD line drawing "
-                "(#181818 uniform crisp ~3px black ink outlines ONLY on 100% solid #FFFFFF pure white background). "
-                "Draw the hero product at its exact position, scale, and tilt as a clean unbranded simplified 3D outline contour, "
-                "plus clean simplified structural outline lines of its supporting mount/handlebar/rock/surface contact."
-                f"{desc_clause} "
-                "ZERO brand names/logos/text, ZERO color, ZERO gray shading, ZERO background scenery noise."
-            )
+            if self.backend == "qwen_image_21":
+                base_prompt = (
+                    "将图1重绘为纯白底(#FFFFFF)极简工业黑白线稿（仅#181818均匀细黑轮廓线，无阴影、无杂乱背景）。"
+                    "核心去标铁律：精确保留图1主商品整体外轮廓、摆放朝向与支撑接触线，但必须将表面所有品牌Logo（耐克对勾Swoosh/阿迪三道杠/N字标/字母印花/金属铭牌）与文字100%抹除重绘为空白光滑素面（严禁描出Logo轮廓线）；若带屏幕则屏幕内部留白。"
+                )
+            else:
+                base_prompt = (
+                    "Redraw <Picture 1> into a pure monochrome minimalist industrial spatial layout & CAD line drawing "
+                    "(#181818 uniform crisp ~3px black ink outlines ONLY on 100% solid #FFFFFF pure white background). "
+                    "Draw the hero product at its exact position, scale, and tilt as a clean unbranded simplified 3D outline contour, "
+                    "plus clean simplified structural outline lines of its supporting mount/handlebar/rock/surface contact."
+                    f"{desc_clause} "
+                    "ZERO brand names/logos/text, ZERO color, ZERO gray shading, ZERO background scenery noise."
+                )
         else:
-            base_prompt = (
-                "Redraw <Picture 1> into a pure monochrome minimalist industrial spatial layout & CAD line drawing "
-                "(#181818 uniform crisp ~3px black ink outlines ONLY on 100% solid #FFFFFF pure white background). "
-                "Strictly copy the exact camera perspective, supporting table/desk edge or flat surface plane lines, "
-                "the primary hero object rendered as an unbranded simplified 3D geometric contour resting naturally on the surface, "
-                "AND ALL nearby secondary props on the table (such as packaging boxes, desk calendar, cables, spare parts, bags, mats, cups, or stands) "
-                "rendered as clean unbranded simplified outline wireframes at their exact relative positions, sizes, and spacing!"
-                f"{desc_clause} "
-                "Strictly NO brand names, NO printed text/labels, NO sticker artwork, NO color, NO gray shading, NO messy distant room clutter."
-            )
+            if self.backend == "qwen_image_21":
+                base_prompt = (
+                    "将图1重绘为纯白底(#FFFFFF)极简工业透视构图线稿（仅#181818细腻黑色轮廓线，绝对无灰阶阴影与背景杂物）。"
+                    "核心去标铁律：必须将鞋身侧面的耐克对勾(Swoosh)、阿迪三道杠、N字标、品牌字母印花、徽章贴标及背景盒面上的所有Logo文字100%彻底抹除，将原本贴有品牌标志的鞋侧/包面/机身重绘为空白光滑的无标素面（严禁描出对勾或品牌条纹的轮廓线）！"
+                    "仅保留商品整体真实外轮廓、鞋头/鞋带/鞋舌/鞋底大块分界线、摆放透视角度及桌面/纯白无字方盒外框线；若含电子屏幕则屏幕内部完全留白。"
+                )
+            else:
+                base_prompt = (
+                    "Redraw <Picture 1> into a pure monochrome minimalist industrial spatial layout & CAD line drawing "
+                    "(#181818 uniform crisp ~3px black ink outlines ONLY on 100% solid #FFFFFF pure white background). "
+                    "Strictly copy the exact camera perspective, supporting table/desk edge or flat surface plane lines, "
+                    "the primary hero object rendered as an unbranded simplified 3D geometric contour resting naturally on the surface, "
+                    "AND ALL nearby secondary props on the table (such as packaging boxes, desk calendar, cables, spare parts, bags, mats, cups, or stands) "
+                    "rendered as clean unbranded simplified outline wireframes at their exact relative positions, sizes, and spacing!"
+                    f"{desc_clause} "
+                    "Strictly NO brand names/logos (remove swoosh/stripes/icons), NO printed text/labels, blank screen interiors, NO color, NO gray shading, NO messy distant room clutter."
+                )
 
         cur_prompt = base_prompt
         last_bytes = b""
-        for attempt in range(2):
+        last_reason = "unknown"
+        skip_logo_vlm = os.environ.get("FAST_VISION_SKIP_OBJ_LOGO_VLM", "0").strip() == "1"
+        logo_qc_prompt = (
+            "检查这张黑白线稿中是否仍画有可识别的品牌商标图案或品牌文字（例如鞋身侧面的耐克Swoosh对勾轮廓、阿迪三道杠、N字标、苹果标、品牌英文字母或汉字商标）？"
+            '若完全无品牌标志输出 pass=true；若仍有残留输出 pass=false 并指出具体位置。仅返回严格JSON：{"pass": true, "fix": ""}'
+        )
+        for attempt in range(3):
             gen = torch.Generator().manual_seed(int(seed) + attempt)
+            stream_kwargs: dict[str, Any] = {}
+            if self.backend == "qwen_image_21":
+                stream_kwargs["num_inference_steps"] = self.qwen_steps
             out = self._run_h3_stream(
                 prompt=cur_prompt,
-                image=ref_1024,
-                width=1024,
-                height=1376,
-                min_generation_area=1024,
+                image=ref_in,
+                width=gen_w,
+                height=gen_h,
+                min_generation_area=min(gen_w, 1024),
                 generator=gen,
                 output="images",
+                **stream_kwargs,
             )
             cand_bytes = self._postprocess_mannequin_png(out, width, height, is_headless=True, tighten=True, is_stilllife=True)
             last_bytes = cand_bytes
             ok, reason = check_pose_wireframe_purity(cand_bytes, is_object=True, is_headless=True)
             if not ok:
+                last_reason = reason
                 print(f"[OBJ_LINEART_RETRY] kind={sl_kind} attempt={attempt} failed: {reason}", flush=True)
-                cur_prompt = f"{base_prompt} CRITICAL FIX: previous draft failed [{reason}]; strictly output crisp #181818 ink lines on pure #FFFFFF white paper with ZERO shading or gray background."
+                cur_prompt = f"{base_prompt} 关键修正({reason})：保持纯白底#FFFFFF与细腻均匀#181818黑线，零灰底阴影。"
                 continue
+            if self.vlm_enabled and (not skip_logo_vlm):
+                try:
+                    with Image.open(io.BytesIO(cand_bytes)) as lim:
+                        raw_lqc = self.run_vlm_chat(logo_qc_prompt, [lim.convert("RGB")], max_new_tokens=96).strip()
+                    lb_q, rb_q = raw_lqc.find("{"), raw_lqc.rfind("}")
+                    if lb_q != -1 and rb_q > lb_q:
+                        l_obj = json.loads(raw_lqc[lb_q : rb_q + 1])
+                        if isinstance(l_obj, dict) and l_obj.get("pass") is False:
+                            l_fix = str(l_obj.get("fix") or "残留品牌商标轮廓").strip()
+                            last_reason = f"logo:{l_fix}"
+                            print(f"[OBJ_LOGO_RETRY] kind={sl_kind} attempt={attempt} residual={l_fix}", flush=True)
+                            cur_prompt = (
+                                f"{base_prompt} 强制去标复修：上一版仍残留【{l_fix}】，"
+                                "请将该区域原本的品牌对勾/三道杠/字母Logo彻底擦除，重绘为空白光滑的无标素面。"
+                            )
+                            continue
+                except Exception as exc:
+                    print(f"[OBJ_LOGO_VLM_SKIP] {exc}", flush=True)
             return cand_bytes
+        if os.environ.get("FAST_VISION_STRICT_406", "1").strip() != "0":
+            err_prefix = "obj_logo_remnant" if str(last_reason).startswith("logo:") else "obj_gate_exhausted_3x"
+            raise UnrecoverableAssetError(f"{err_prefix}:{last_reason}")
         return last_bytes
 
     def _postprocess_mannequin_png(
@@ -753,13 +1168,13 @@ class Pro6000VisionEngine:
     @staticmethod
     def _build_pose_prompt(prompt: str, gender: str, shot_scale: str, is_headless: bool) -> str:
         raw_p = (prompt or "").strip()
-        if len(raw_p) >= 80 and "<Picture 1>" in raw_p and "mannequin" in raw_p.lower():
-            if "NEVER replace <Picture 1>" not in raw_p:
-                return (
-                    f"{raw_p} CRITICAL: Copy <Picture 1>'s exact seated/jumping/walking/crouching limb angles, "
-                    "facing orientation (front/side/back), and frame crop; NEVER substitute a default upright standing pose."
-                )
+        if raw_p.startswith("Repair and complete"):
             return raw_p
+        retry_tail = ""
+        m_retry = re.search(r"(CRITICAL RETRY FIX:.*)$", raw_p, flags=re.IGNORECASE | re.DOTALL)
+        if m_retry:
+            retry_tail = " " + m_retry.group(1).strip()
+
         if is_headless or shot_scale in ("LOW_ANGLE_SHOE", "HAND_DETAIL", "MACRO_DETAIL"):
             if shot_scale == "HAND_DETAIL":
                 part = "bare smooth featureless industrial ABS ball-jointed mannequin hands and forearms ONLY"
@@ -771,24 +1186,29 @@ class Pro6000VisionEngine:
                 f"Depict ONLY ONE {part}, and strictly copy the exact cropped limb/ankle/foot positions, joint bend angles, leg overlap, camera angle, and frame crop of <Picture 1>; "
                 "do NOT zoom out or invent a head or torso outside <Picture 1>'s frame. "
                 "Uniform crisp #181818 outlines only, ZERO shoes, ZERO shoelaces, ZERO socks, ZERO pants, ZERO clothes, ZERO gray shading, ZERO background."
+                f"{retry_tail}"
             )
         framing_map = {
             "FULL_BODY": "exact full-body posture, seated/jumping/walking/standing stance, and margins of <Picture 1>",
             "THREE_QUARTER": "exact three-quarter thigh/knee crop and limb posture of <Picture 1> (do NOT zoom out or invent cropped lower legs)",
             "CHEST_HALF": "exact upper-body framing and posture of <Picture 1>",
+            "SEATED_FULL": (
+                "exact seated bent-knee/hip posture and limb angles of <Picture 1> suspended cleanly in pure #FFFFFF white space "
+                "(DO NOT draw any bench, chair, stool, rock, stairs, or ground block underneath the mannequin)"
+            ),
         }
         framing_clause = framing_map.get(shot_scale, "exact pose, stance, and framing of <Picture 1>")
         if gender == "male":
             anat_desc = (
                 "masculine broad-shouldered straight-waisted minimalist smooth industrial ball-jointed mannequin "
-                "(flat chest shell, straight rectangular torso, narrow straight male hips, broader flat shoulders; "
-                "ZERO hourglass waist, ZERO hip flare, ZERO chest/abs muscle anatomy lines)"
+                "(smooth continuous flat torso and pelvic shell, straight rectangular torso, narrow straight male hips, broader flat shoulders; "
+                "ZERO hourglass waist, ZERO hip flare, ZERO pectoral/chest muscle lines, ZERO six-pack/abdominal muscle lines, ZERO underwear/brief seam lines)"
             )
         else:
             anat_desc = (
                 "feminine slender minimalist smooth industrial ball-jointed mannequin "
                 "(smooth featureless contoured chest-and-pelvis shell with natural waist taper; "
-                "STRICTLY same plain industrial BJD construction as male model, ZERO realistic breasts/cleavage, ZERO bodysuit seam lines, ZERO croquis sketch strokes)"
+                "STRICTLY same plain industrial BJD construction as male model, ZERO realistic breasts/cleavage lines, ZERO pectoral/abdominal muscle lines, ZERO bikini/bodysuit/underwear seam lines, ZERO croquis sketch strokes)"
             )
         style_lead = (
             "Redraw the person in <Picture 1> into a pure monochrome minimalist smooth industrial ball-jointed mannequin CAD line drawing "
@@ -800,10 +1220,13 @@ class Pro6000VisionEngine:
             f"STRICTLY ONE SINGLE MANNEQUIN ONLY (NEVER draw front-and-back dual views or two side-by-side figures). "
             f"Strictly copy the {framing_clause}: exact raised/spread/bent arm angles, exact seated/spread/kicked/bent knee and leg positions, exact torso lean, exact facing direction (front, 3/4, side, or back view), and exact head tilt; "
             "NEVER replace <Picture 1>'s pose with a generic upright standing pose! "
-            "Bald smooth featureless egg-shaped mannequin head aligned to <Picture 1>'s head angle with thin perpendicular facial crosshair lines if front/side view (or clean smooth back-of-head if back view), "
-            "spherical joint rings at shoulders, elbows, wrists, hips, knees, and ankles, articulated five-finger hands, smooth featureless wedge feet if visible. "
+            "Bald smooth featureless egg-shaped mannequin head aligned to <Picture 1>'s head angle: "
+            "draw thin perpendicular facial crosshair lines ONLY when the face/profile is visible; "
+            "if <Picture 1> is a BACK/REAR view, keep the back of the head 100% smooth and blank with ZERO crosshair lines; STRICTLY NO ears, NO hair, NO eyes/nose/mouth. "
+            "Spherical joint rings at shoulders, elbows, wrists, hips, knees, and ankles, articulated five-finger hands, smooth featureless wedge feet if visible. "
             "100% CLOSED UNBROKEN LIMB CONTOURS MANDATORY: Draw BOTH inner and outer boundary lines of every thigh, knee, calf, ankle, foot, upper arm, forearm, and torso continuously from joint ring to joint ring; NEVER leave open 'lost-edge' gaps on bright/sunlit sides. "
-            "Strictly NO clothes, NO jackets, NO pants, NO zippers, NO shoes/laces, NO hair, NO hat, NO glasses, NO backpack, NO straps, NO trekking poles, NO phones/cups, NO fences/benches, NO background, NO gray shading."
+            "Strictly NO clothes, NO jackets, NO pants, NO zippers, NO underwear/brief seams, NO chest/abs muscle lines, NO shoes/laces, NO ears, NO hair, NO hat, NO glasses, NO backpack, NO straps, NO trekking poles, NO phones/cups, NO fences/benches/stools/rocks, NO background, NO gray shading."
+            f"{retry_tail}"
         )
 
     def run_pose_mannequin(
@@ -816,18 +1239,23 @@ class Pro6000VisionEngine:
         seed: int,
         width: int,
         height: int,
+        skip_vlm: bool = False,
     ) -> bytes:
         assert self.h3_pipe is not None
-        # 1024x1376 与 before_encoder reference_min_short_edge=1024 精确对齐 (1:1 RoPE 潜空间网格 64x86)
-        ref_1024 = pil_rgb.convert("RGB").resize((1024, 1376), Image.Resampling.LANCZOS)
-        ref_arr_chk = np.asarray(ref_1024, dtype=np.float32)
+        # Qwen-Image-2.1 原生支持 768x1024 直出（提速 ~45%）；MiniMax-H3 保持 1024x1376 1:1 RoPE 网格
+        if self.backend == "qwen_image_21":
+            gen_w, gen_h = (768, 1024) if (width <= 768 and height <= 1024) else (1024, 1360)
+        else:
+            gen_w, gen_h = 1024, 1376
+        ref_in = pil_rgb.convert("RGB").resize((gen_w, gen_h), Image.Resampling.LANCZOS)
+        ref_arr_chk = np.asarray(ref_in, dtype=np.float32)
         gray_ref = ref_arr_chk.mean(axis=2)
         is_already_lineart = float((gray_ref > 245.0).mean()) > 0.85
         # 复用常驻 BiRefNet 对浅色衣裤与亮沙地/天空低反差边界做柔和轮廓增强，从源头防受光侧缺线（白底线稿自修复模式跳过）
         if getattr(self, "biref", None) is not None and (not is_headless) and (not is_already_lineart):
             try:
                 with self.biref_lock:
-                    bprob = self._run_birefnet(ref_1024, (1024, 1376))
+                    bprob = self._run_birefnet(ref_in, (gen_w, gen_h))
                 fg_u8 = (bprob >= 0.50).astype(np.uint8) * 255
                 edge_band = cv2.morphologyEx(fg_u8, cv2.MORPH_GRADIENT, np.ones((3, 3), np.uint8)) > 0
                 if int(edge_band.sum()) > 100:
@@ -837,13 +1265,13 @@ class Pro6000VisionEngine:
                     reinforce = edge_band & low_contrast
                     if bool(reinforce.any()):
                         ref_arr_chk[reinforce] *= 0.76
-                        ref_1024 = Image.fromarray(np.clip(ref_arr_chk, 0, 255).astype(np.uint8), mode="RGB")
+                        ref_in = Image.fromarray(np.clip(ref_arr_chk, 0, 255).astype(np.uint8), mode="RGB")
             except Exception:
                 pass
         base_prompt = self._build_pose_prompt(prompt, gender, shot_scale, is_headless)
-        if self.vlm_enabled and not is_headless:
+        if self.vlm_enabled and (not is_headless) and (not skip_vlm):
             try:
-                small_ref = ref_1024.resize((384, 512), Image.Resampling.BILINEAR)
+                small_ref = ref_in.resize((384, 512), Image.Resampling.BILINEAR)
                 pose_hint = self.run_vlm_chat(
                     "Describe ONLY the main person's body posture in <24 English words of pure geometry: "
                     "seated vs standing vs jumping/crouching, front/side/back view, torso lean, arm angles, and leg/knee positions. "
@@ -857,29 +1285,41 @@ class Pro6000VisionEngine:
                 print(f"[POSE_HINT_SKIP] {exc}", flush=True)
         cur_prompt = base_prompt
         last_bytes = b""
+        last_reason = "unknown"
         for attempt in range(2):
             gen = torch.Generator().manual_seed(int(seed) + attempt)
+            stream_kwargs: dict[str, Any] = {}
+            if self.backend == "qwen_image_21":
+                stream_kwargs["num_inference_steps"] = self.qwen_pose_steps if attempt == 0 else self.qwen_steps
             out = self._run_h3_stream(
                 prompt=cur_prompt,
-                image=ref_1024,
-                width=1024,
-                height=1376,
-                min_generation_area=1024,
+                image=ref_in,
+                width=gen_w,
+                height=gen_h,
+                min_generation_area=min(gen_w, 1024),
                 generator=gen,
                 output="images",
+                **stream_kwargs,
             )
             cand_bytes = self._postprocess_mannequin_png(out, width, height, is_headless=is_headless, tighten=(attempt > 0))
             last_bytes = cand_bytes
             ok, reason = check_pose_wireframe_purity(cand_bytes, is_object=False, is_headless=is_headless)
             if not ok:
+                last_reason = reason
                 print(f"[POSE_RETRY] attempt={attempt} pixel gate failed: {reason}", flush=True)
                 cur_prompt = f"{base_prompt} CRITICAL FIX: previous draft failed [{reason}]; strictly output pure #000000 ink lines on solid #FFFFFF background with clean margins."
                 continue
             return cand_bytes
+        if os.environ.get("FAST_VISION_STRICT_406", "1").strip() != "0":
+            raise UnrecoverableAssetError(f"pose_gate_exhausted_2x:{last_reason}")
         return last_bytes
 
-    def _build_env_mask_and_prep(self, pil_rgb: Image.Image) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-        """构建 768x1024 原图 + 2K 原图 + 组合人/物/文字/投影掩码。"""
+    def _build_env_mask_and_prep(
+        self,
+        pil_rgb: Image.Image,
+        stilllife_mode: str = "",
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """构建 768x1024 原图 + 2K 原图 + 组合人/物/文字/投影掩码（兼容人物空间、手持近景与桌面静物）。"""
         rgb_orig = pil_rgb.convert("RGB")
         # 若原图四周已有白边条，先做轻微 2.5% 内裁防止 *_white_bar 触发
         ow, oh = rgb_orig.size
@@ -910,9 +1350,10 @@ class Pro6000VisionEngine:
         except Exception:
             pass
 
-        # 2. YOLO11x-seg + BiRefNet
+        # 2. YOLO11x-seg + BiRefNet（各自独立加锁解耦并发）
+        with self.yolo_lock:
+            yres = self.yolo_seg.predict(rgb_768, imgsz=640, conf=0.22, verbose=False)[0]
         with self.biref_lock:
-            yres = self.yolo_seg.predict(rgb_768, imgsz=640, conf=0.25, verbose=False)[0]
             bprob = self._run_birefnet(Image.fromarray(rgb_768), (iw, ih))
 
         yolo_mask = np.zeros((ih, iw), dtype=np.uint8)
@@ -921,18 +1362,34 @@ class Pro6000VisionEngine:
             masks_data = yres.masks.data.detach().cpu().numpy()
             for k, cid in enumerate(cls_ids):
                 if cid in YOLO_REMOVE_CLASS_IDS:
-                    m = cv2.resize((masks_data[k] > 0.42).astype(np.uint8) * 255, (iw, ih), interpolation=cv2.INTER_NEAREST)
+                    m = cv2.resize((masks_data[k] > 0.38).astype(np.uint8) * 255, (iw, ih), interpolation=cv2.INTER_NEAREST)
                     yolo_mask = np.maximum(yolo_mask, m)
 
         yolo_ratio = float(np.mean(yolo_mask > 0))
-        biref_05 = (bprob >= 0.48).astype(np.uint8) * 255
+        biref_05 = (bprob >= 0.45).astype(np.uint8) * 255
         biref_ratio = float(np.mean(biref_05 > 0))
 
-        if biref_ratio > 0.68 and yolo_ratio > 0.04:
+        # 桌面静物优先锁定与中央区域或 YOLO 前景交叠的显著主商品连通块，避免把背景桌垫/桌面也纳入抹除
+        sm_tok = (stilllife_mode or "").strip().lower()
+        if sm_tok == "tabletop_props":
+            num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
+            keep_mask = np.zeros((ih, iw), dtype=np.uint8)
+            cy0, cy1, cx0, cx1 = int(ih * 0.22), int(ih * 0.85), int(iw * 0.16), int(iw * 0.84)
+            center_box = np.zeros((ih, iw), dtype=bool)
+            center_box[cy0:cy1, cx0:cx1] = True
+            for lb in range(1, num_labels):
+                comp = labels == lb
+                area_r = float(np.mean(comp))
+                if area_r < 0.004 or area_r > 0.82:
+                    continue
+                if np.any(comp & (yolo_mask > 0)) or (np.mean(comp & center_box) > area_r * 0.35):
+                    keep_mask[comp] = 255
+            biref_mask = keep_mask if np.any(keep_mask > 0) else (bprob >= 0.55).astype(np.uint8) * 255
+        elif biref_ratio > 0.68 and yolo_ratio > 0.04:
             num_labels, labels = cv2.connectedComponents((biref_05 > 0).astype(np.uint8))
             keep_mask = np.zeros((ih, iw), dtype=np.uint8)
             for lb in range(1, num_labels):
-                comp = (labels == lb)
+                comp = labels == lb
                 if np.any(comp & (yolo_mask > 0)):
                     keep_mask[comp] = 255
             biref_mask = keep_mask
@@ -943,15 +1400,13 @@ class Pro6000VisionEngine:
 
         subj_mask = np.maximum(yolo_mask, biref_mask)
 
-        # 3. 阴影延伸检测：捕获紧邻人物周侧与脚底/墙面的投影暗斑，根除墙面残影鬼影
+        # 3. 阴影延伸检测：捕获紧邻人物/商品周侧与底部的投影暗斑，根除墙面/桌面残影鬼影
         merged = np.maximum(subj_mask, ocr_mask)
         if np.any(subj_mask > 0):
-            # 向下延伸覆盖脚底阴影
             shift_down = np.zeros_like(subj_mask)
             shift_down[22:, :] = subj_mask[:-22, :]
             merged = np.maximum(merged, shift_down)
 
-            # 水平/斜向邻域暗影检测
             k_shadow = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (91, 91))
             halo_zone = cv2.dilate(subj_mask, k_shadow, iterations=1)
             ring_zone = (halo_zone > 0) & (subj_mask == 0)
@@ -961,23 +1416,70 @@ class Pro6000VisionEngine:
                 if np.sum(outer_zone) > 200:
                     bg_med = float(np.median(gray[outer_zone]))
                     dark_cand = np.zeros((ih, iw), dtype=np.uint8)
-                    # 只纳入 y >= 0.15*H 的明显局部投影暗区
                     yy = np.arange(ih)[:, None] >= int(ih * 0.15)
                     dark_cand[ring_zone & yy & (gray < bg_med - 18.0)] = 255
-                    # 仅保留与人物邻接的较大阴影连通块
                     if np.any(dark_cand > 0):
                         num_l, lbls = cv2.connectedComponents(((subj_mask > 0) | (dark_cand > 0)).astype(np.uint8))
                         for lb in range(1, num_l):
-                            comp = (lbls == lb)
+                            comp = lbls == lb
                             if np.any(comp & (subj_mask > 0)):
                                 merged[comp] = 255
 
-        k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (31, 31))
+        k_dil = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (35, 35))
         merged = cv2.dilate(merged, k_dil, iterations=1)
         if float(np.mean(merged > 0)) > 0.85 and yolo_ratio > 0.01:
             merged = cv2.dilate(np.maximum(yolo_mask, ocr_mask), k_dil, iterations=1)
 
-        return rgb_768, rgb_2k, merged
+        crowd_ratio = float(np.mean((merged > 0) | (bprob >= 0.38)))
+        if np.any(ocr_mask > 0):
+            ocr_box_dil = cv2.dilate(ocr_mask, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (111, 111)), iterations=1)
+            crowd_ratio = float(np.mean((merged > 0) | (bprob >= 0.38) | (ocr_box_dil > 0)))
+
+        return rgb_768, rgb_2k, merged, crowd_ratio
+
+    def _check_env_no_subject_remnant(
+        self,
+        cand_bytes_or_img: bytes | Image.Image,
+        orig_mask_768: np.ndarray,
+        stilllife_mode: str = "",
+    ) -> tuple[bool, str]:
+        """校验生成空镜中是否仍残留明显人物或前景主商品（防止扩散模型原样留人/留鞋）。"""
+        try:
+            if isinstance(cand_bytes_or_img, Image.Image):
+                rgb_chk = np.asarray(cand_bytes_or_img.convert("RGB").resize((768, 1024), Image.Resampling.BILINEAR), dtype=np.uint8)
+            else:
+                with Image.open(io.BytesIO(cand_bytes_or_img)) as im_c:
+                    rgb_chk = np.asarray(im_c.convert("RGB").resize((768, 1024), Image.Resampling.BILINEAR), dtype=np.uint8)
+            with self.yolo_lock:
+                yres = self.yolo_seg.predict(rgb_chk, imgsz=640, conf=0.25, verbose=False)[0]
+            if yres.boxes is not None and len(yres.boxes) > 0:
+                cls_ids = yres.boxes.cls.detach().cpu().numpy().astype(int).tolist()
+                confs = yres.boxes.conf.detach().cpu().numpy().tolist()
+                xyxyn = yres.boxes.xyxyn.detach().cpu().numpy()
+                for k, cid in enumerate(cls_ids):
+                    conf_v = float(confs[k])
+                    x1, y1, x2, y2 = [float(v) for v in xyxyn[k]]
+                    box_area = max(0.0, (x2 - x1) * (y2 - y1))
+                    if cid == 0 and box_area > 0.008 and conf_v >= 0.28:
+                        return False, f"env_person_remnant(conf={conf_v:.2f},area={box_area:.3f})"
+                    if cid in YOLO_STRICT_REMNANT_IDS and box_area > 0.015 and conf_v >= 0.32:
+                        iy1, iy2 = max(0, int(y1 * 1024)), min(1024, int(y2 * 1024))
+                        ix1, ix2 = max(0, int(x1 * 768)), min(768, int(x2 * 768))
+                        if iy2 > iy1 and ix2 > ix1:
+                            ov = float(np.mean(orig_mask_768[iy1:iy2, ix1:ix2] > 127))
+                            if ov >= 0.35 or (not stilllife_mode):
+                                return False, f"env_object_remnant(cls={cid},ov={ov:.2f})"
+            if (stilllife_mode or "").strip().lower() in ("tabletop_props", "handheld"):
+                with self.biref_lock:
+                    bprob = self._run_birefnet(Image.fromarray(rgb_chk), (768, 1024))
+                orig_fg = orig_mask_768 > 127
+                if np.any(orig_fg):
+                    fg_remnant = float(np.mean(bprob[orig_fg] >= 0.65))
+                    if fg_remnant > 0.58:
+                        return False, f"env_still_fg_remnant(ratio={fg_remnant:.2f})"
+        except Exception:
+            pass
+        return True, "ok"
 
     def run_env_edit(
         self,
@@ -989,14 +1491,15 @@ class Pro6000VisionEngine:
         width: int,
         height: int,
         stilllife_mode: str = "",
+        skip_vlm: bool = False,
     ) -> bytes:
         assert self.h3_pipe is not None
-        rgb_768, rgb_2k, mask_768 = self._build_env_mask_and_prep(pil_rgb)
-        mask_ratio = float(np.mean(mask_768 > 127))
 
         def _encode_env_jpeg(im_rgb: Image.Image) -> bytes:
             b_io = io.BytesIO()
-            im_rgb.save(b_io, format="JPEG", quality=96, subsampling=0, optimize=True)
+            env_q = max(75, min(98, int(os.environ.get("FAST_VISION_ENV_JPEG_QUALITY", "90") or 90)))
+            env_sub = int(os.environ.get("FAST_VISION_ENV_SUBSAMPLING", "2") or 2)
+            im_rgb.save(b_io, format="JPEG", quality=env_q, subsampling=env_sub, optimize=True)
             return b_io.getvalue()
 
         sm_req = (stilllife_mode or "").strip().lower()
@@ -1006,76 +1509,115 @@ class Pro6000VisionEngine:
             elif "[STILLLIFE_HANDHELD]" in (prompt or ""):
                 sm_req = "handheld"
 
+        if sm_req == "auto":
+            ref_cls = pil_rgb.convert("RGB").resize((768, 1024), Image.Resampling.LANCZOS)
+            if skip_vlm:
+                sm_req = self._classify_stilllife_fast_cv(ref_cls)
+            else:
+                sm_req, _ = self._classify_stilllife_kind(ref_cls)
+
+        rgb_768, rgb_2k, mask_768, crowd_ratio = self._build_env_mask_and_prep(pil_rgb, stilllife_mode=sm_req)
+        mask_ratio = float(np.mean(mask_768 > 127))
+
+        if sm_req in ("tabletop_props", "handheld") and (mask_ratio > 0.76 or crowd_ratio > 0.78):
+            if os.environ.get("FAST_VISION_STRICT_406", "1").strip() != "0":
+                raise UnrecoverableAssetError(f"precheck_overcrowded_stilllife_bg(mask={mask_ratio:.2f},crowd={crowd_ratio:.2f})")
+
+        if not sm_req:
+            pre_ok, pre_reason = _precheck_unmasked_env_bokeh(rgb_768, mask_768, lighting_tag=lighting_tag)
+            if not pre_ok and os.environ.get("FAST_VISION_STRICT_406", "1").strip() != "0":
+                raise UnrecoverableAssetError(pre_reason)
+
         if not sm_req and mask_ratio < 0.002:
             out_im = Image.fromarray(rgb_2k, mode="RGB").resize((width, height), Image.Resampling.LANCZOS)
             return _encode_env_jpeg(out_im)
 
-        def _composite_back(inpainted_768_rgb: np.ndarray, cur_mask_768: np.ndarray) -> bytes:
-            inp_2k = cv2.resize(inpainted_768_rgb, (1536, 2048), interpolation=cv2.INTER_LANCZOS4)
-            m_2k = cv2.resize(cur_mask_768, (1536, 2048), interpolation=cv2.INTER_NEAREST)
-            alpha = cv2.GaussianBlur((m_2k > 127).astype(np.float32), (31, 31), 0)[:, :, None]
+        def _composite_back_im(inpainted_rgb: np.ndarray, cur_mask_768: np.ndarray, dilate_k: int = 25) -> Image.Image:
+            inp_2k = cv2.resize(inpainted_rgb, (1536, 2048), interpolation=cv2.INTER_LANCZOS4)
+            m_src = (cur_mask_768 > 127).astype(np.uint8) * 255
+            if dilate_k > 1:
+                m_src = cv2.dilate(m_src, np.ones((dilate_k, dilate_k), np.uint8), iterations=1)
+            m_2k = cv2.resize(m_src, (1536, 2048), interpolation=cv2.INTER_NEAREST)
+            alpha = cv2.GaussianBlur((m_2k > 127).astype(np.float32), (35, 35), 0)[:, :, None]
             comp = np.clip(inp_2k.astype(np.float32) * alpha + rgb_2k.astype(np.float32) * (1.0 - alpha), 0, 255).astype(np.uint8)
             im_out = Image.fromarray(comp, mode="RGB")
             if (width, height) != (1536, 2048):
                 im_out = im_out.resize((width, height), Image.Resampling.LANCZOS)
-            return _encode_env_jpeg(im_out)
+            return im_out
 
-        # 仅超小角落文字/水印贴纸掩码 (<= 0.04 且非静物拆物重构) 走 LaMa，人物/肢体/静物商品擦除走 1152x1536 H3
-        if (not sm_req) and mask_ratio <= 0.04:
+        # 第一步：无论人物还是静物，统一用常驻 LaMa 先执行像素级主体预擦除垫底，彻底切断扩散模型留人/留原鞋/抠白边路径
+        lama_im_comp: Image.Image | None = None
+        lama_bytes = b""
+        lama_valid = False
+        lama_max_ratio = float(os.environ.get("FAST_VISION_LAMA_MAX_RATIO", "0.16"))
+        if mask_ratio >= 0.002:
             img_t = torch.from_numpy(rgb_768.astype(np.float32) / 255.0).permute(2, 0, 1).unsqueeze(0).to("cuda")
             mk_t = torch.from_numpy((mask_768 > 127).astype(np.float32)).unsqueeze(0).unsqueeze(0).to("cuda")
             with self.lama_lock, torch.inference_mode():
                 out_t = self.lama(img_t, mk_t)
-            inp_np = np.clip(out_t[0].permute(1, 2, 0).detach().cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
-            cand_bytes = _composite_back(inp_np, mask_768)
-            ok, reason = check_env_sheet_purity(cand_bytes, expect_indoor=expect_indoor, lighting_tag=lighting_tag)
-            if ok:
-                return cand_bytes
-            print(f"[ENV_LAMA_FALLBACK] ratio={mask_ratio:.3f} reason={reason} -> upgrading to MiniMax-H3-Image", flush=True)
+            lama_np_768 = np.clip(out_t[0].permute(1, 2, 0).detach().cpu().numpy() * 255.0, 0, 255).astype(np.uint8)
+            lama_im_comp = _composite_back_im(lama_np_768, mask_768, dilate_k=1)
+            ok_pure, reason = check_env_sheet_purity(lama_im_comp, expect_indoor=expect_indoor, lighting_tag=lighting_tag)
+            ok_rem = True
+            if ok_pure:
+                ok_rem, reason = self._check_env_no_subject_remnant(lama_im_comp, mask_768, sm_req)
+            lama_valid = bool(ok_pure and ok_rem)
+            if lama_valid and ((not sm_req and mask_ratio <= lama_max_ratio) or (sm_req == "handheld" and mask_ratio <= min(lama_max_ratio, 0.14))):
+                return _encode_env_jpeg(lama_im_comp)
+            if not lama_valid:
+                print(f"[ENV_LAMA_FALLBACK] ratio={mask_ratio:.3f} reason={reason} -> refining with {self.backend}", flush=True)
 
-        # 与 <Picture 1> 一致性对齐：先做白边检测内裁再缩放到 1152x1536（1024<=1152<=2048，潜空间 72x96 与 target 1:1 重合）
-        rgb_orig = pil_rgb.convert("RGB")
-        ow, oh = rgb_orig.size
-        arr_chk = np.asarray(rgb_orig.resize((240, 320), Image.Resampling.BILINEAR), dtype=np.float32).mean(axis=2)
-        if any(float((s > 242).mean()) > 0.88 for s in (arr_chk[:10, :], arr_chk[-10:, :], arr_chk[:, :10], arr_chk[:, -10:])):
-            dx, dy = int(ow * 0.03), int(oh * 0.03)
-            rgb_orig = rgb_orig.crop((dx, dy, ow - dx, oh - dy))
-        ref_1152 = rgb_orig.resize((1152, 1536), Image.Resampling.LANCZOS)
+        # 第二步：按是否局部回贴 2K 原图自适应推理分辨率（Qwen-Image-2.1 局部补洞走 768x1024 提速 >2x，保留未遮挡区域 2K 原画质）
+        can_composite = ((not sm_req) and 0.005 <= mask_ratio <= 0.65) or (sm_req == "handheld" and 0.005 <= mask_ratio <= 0.55)
+        if self.backend == "qwen_image_21":
+            if can_composite:
+                gen_w, gen_h = 768, 1024
+            else:
+                raw_full_res = os.environ.get("FAST_VISION_ENV_FULL_RES", "960x1280").strip().lower()
+                try:
+                    fw_s, fh_s = raw_full_res.split("x", 1)
+                    gen_w, gen_h = int(fw_s), int(fh_s)
+                except Exception:
+                    gen_w, gen_h = 960, 1280
+        else:
+            gen_w, gen_h = 1152, 1536
 
-        if sm_req == "auto":
-            sm_kind, _ = self._classify_stilllife_kind(ref_1152)
-            sm_req = sm_kind
+        if lama_im_comp is not None:
+            ref_in = lama_im_comp.convert("RGB").resize((gen_w, gen_h), Image.Resampling.LANCZOS)
+        else:
+            ref_in = Image.fromarray(rgb_2k, mode="RGB").resize((gen_w, gen_h), Image.Resampling.LANCZOS)
 
         raw_p = re.sub(r"\[STILLLIFE_(?:TABLETOP|HANDHELD)\]", "", (prompt or "")).strip()
-        if sm_req == "handheld":
+        if self.backend == "qwen_image_21":
+            if sm_req == "handheld":
+                base_env_prompt = (
+                    "自然修复图1中央修补区域的背景环境与景深虚化纹理，使其与周围墙面、地面或天空光影色彩完全融为一体。"
+                    "保持原环境色调、镜头虚化与视角不变，画面空旷无人手、无商品、无文字水印、无白边。"
+                )
+            elif sm_req == "tabletop_props":
+                base_env_prompt = (
+                    "自然修复图1中修补区域的原有桌面、台面、毯面或地面材质肌理与漫射光影，严格延续周围原有的材质纹理与颜色（绝不凭空改变原有台面或织物地面材质），"
+                    "并将画面中的主商品、品牌包装盒、商标图案（如对勾/三道杠/字母标）与全部文字彻底擦除干净，保持空旷纯净的无商品无品牌实景底板。"
+                )
+            else:
+                space_hint = "室内空间" if expect_indoor is True else "户外实景"
+                base_env_prompt = (
+                    f"自然修复图1中修补区域的{space_hint}地面、墙面、栏杆与环境肌理，保持与周围原有建筑地面材质、透视直线及自然光影完全连续一致，"
+                    "绝不改变原有墙地面材质与色调，画面空旷无人物、无商品、无投影残影、无文字水印、无白边。"
+                )
+        elif sm_req == "handheld":
             base_env_prompt = (
-                "Edit <Picture 1> to COMPLETELY REMOVE the human hand, fingers, wrist, forearm, and the product held in the hand. "
-                "Seamlessly reconstruct ONLY the authentic behind-the-hand background (wall, fence, sky, floor, or blurred interior/room) matching the exact lighting, blur depth, color, and perspective of <Picture 1>. "
-                "STRICTLY DO NOT invent or add any new table, cardboard boxes, calendars, cups, or extra props that do not cover the background in <Picture 1>. "
+                "Edit <Picture 1> to seamlessly refine the inpainted central region so the behind-the-hand background (wall, fence, sky, floor, or blurred room) "
+                "matches the exact lighting, blur depth, color, and perspective of the surrounding photo. "
+                "STRICTLY DO NOT invent or add any new table, boxes, calendars, cups, hands, or products. "
                 "Single continuous 3:4 full-frame empty photograph, ZERO white border strips."
-            )
-            vlm_env_qc = (
-                "Left image = original handheld photo; Right image = cleaned background with hand and product removed. "
-                "Check STRICTLY: "
-                "(1) HAND & PRODUCT REMOVED: Are the human hand, fingers, wrist, and held product completely removed? "
-                "(2) AUTHENTIC BACKDROP & NO HALLUCINATION: Does the right image show ONLY the natural behind-the-hand background from <Picture 1>, with ZERO invented boxes/calendars/cups/text? "
-                'Return strict JSON ONLY: {"pass": true|false, "fix": "short English repair instruction if false"}.'
             )
         elif sm_req == "tabletop_props":
             base_env_prompt = (
-                "Edit <Picture 1> into a realistic clean tabletop placement background matching the exact lighting, camera perspective, table/desk surface, and background room of <Picture 1>. "
-                "COMPLETELY REMOVE the foreground primary hero product and any human hand/fingers/shadow holding it, seamlessly reconstructing the bare table surface spot underneath. "
-                "KEEP the supporting table/desk surface and subtle plain non-hero ambient items (such as blank desk mat, plain notebook cover, lamp, cup, or mount), "
-                "AND STRICTLY scrub/blank out ALL brand names, model codes, barcodes, readable text, and printed product illustrations on any packaging box or calendar card into clean unprinted solid matte cardboard/paper surfaces. "
+                "Refine <Picture 1> into a realistic clean tabletop placement background matching the exact lighting, camera perspective, table/desk surface, and room of <Picture 1>. "
+                "Seamlessly blend the bare table surface spot in the center with zero hero product or human hand, "
+                "AND scrub/blank out ALL brand names, model codes, barcodes, readable text, and printed product illustrations on any packaging box or card into clean unprinted solid matte surfaces. "
                 "Single continuous 3:4 full-frame realistic photograph, ZERO text/brands, ZERO white border strips."
-            )
-            vlm_env_qc = (
-                "Left image = original tabletop still-life photo; Right image = cleaned tabletop placement background. "
-                "Check STRICTLY: "
-                "(1) HERO REMOVED: Are the foreground primary hero product and any hands completely removed leaving an open spot on the table? "
-                "(2) ZERO BRANDS/TEXT/PICTURES: Are ALL brand logos, model numbers, barcodes, readable letters, and printed product illustrations on boxes/cards erased or replaced by clean blank unprinted paper/cardboard? "
-                "(3) NATURAL TABLE & PLAIN PROPS: Are the table surface and plain ambient items preserved cleanly without smear patches? "
-                'Return strict JSON ONLY: {"pass": true|false, "fix": "short English repair instruction if false"}.'
             )
         else:
             scene_desc = "pure empty minimalist indoor room background" if expect_indoor is True else "pure empty architectural/outdoor background photograph"
@@ -1086,51 +1628,92 @@ class Pro6000VisionEngine:
                 )
             else:
                 base_env_prompt = (
-                    f"Clean and de-clutter <Picture 1> into a {scene_desc} matching the exact lighting, color temperature, wall/ground materials, and camera perspective of <Picture 1>. "
-                    "COMPLETELY REMOVE all people, faces, hands, legs, shoes, clothes, bags, trekking poles, products, text watermarks, and cast shadows, "
-                    "seamlessly reconstructing ONLY the occluded spots while keeping every original wall, fence/rail, signboard, building, tree, and pavement "
-                    "identical in color, surface material (do NOT re-skin concrete/plaster walls into wood), and continuous straight geometry. "
+                    f"Refine and seamlessly restore the occluded/inpainted region of <Picture 1> into a {scene_desc} matching the exact lighting, color temperature, wall/ground materials, and camera perspective of <Picture 1>. "
+                    "Keep every original wall, fence/rail, signboard, building, tree, and pavement identical in color, surface material, and continuous straight geometry, with ZERO people, products, or shadows. "
                     "Single continuous 3:4 full-frame empty photograph, ZERO white border strips."
                 )
 
+        if sm_req == "handheld":
+            vlm_env_qc = (
+                "Left image = original handheld photo; Right image = cleaned background with hand and product removed. "
+                "Check STRICTLY: (1) HAND & PRODUCT REMOVED: Are the human hand, fingers, wrist, and held product completely removed? "
+                "(2) AUTHENTIC BACKDROP & NO HALLUCINATION: Does the right image show ONLY the natural behind-the-hand background, with ZERO invented boxes/calendars/cups/text? "
+                'Return strict JSON ONLY: {"pass": true|false, "fix": "short English repair instruction if false"}.'
+            )
+        elif sm_req == "tabletop_props":
+            vlm_env_qc = (
+                "Left image = original tabletop photo; Right image = cleaned tabletop placement background. "
+                "Check STRICTLY: (1) HERO REMOVED: Are the foreground primary hero product (shoes/garments/electronics) and any hands completely removed leaving an open spot on the surface? "
+                "(2) ZERO BRANDS/BOXES/LOGOS: Are ALL brand logos (Nike Swoosh, Adidas stripes, letters, icons), barcodes, and prominent branded shoeboxes/packaging boxes erased? "
+                "(3) NATURAL SURFACE CONSISTENCY: Does the filled area match the original table, mat, carpet, or ground material naturally without unrequested wood substitution or smear patches? "
+                'Return strict JSON ONLY: {"pass": true|false, "fix": "short English repair instruction if false"}.'
+            )
+        else:
             vlm_env_qc = (
                 "Left image = original photo with person/hand/object; Right image = cleaned empty background photo. "
-                "Check ALL 3 rules strictly: "
-                "(1) SUBJECT REMOVED: Are ALL people, limbs, hands, garments, shoes, backpacks, and foreground shadows completely removed in the right image? "
-                "(2) GEOMETRY INTACT: Are fences/rails, wall lines, sign boards, trees, and ground pavement smooth, straight, continuous, and free of warped/broken/notched gaps or ghost patches? "
-                "(3) MATERIAL FIDELITY: Does the background wall, fence, and ground retain the SAME surface material and color as the left photo (reject if concrete/plaster wall changed to wood slats or different texture)? "
+                "Check ALL 3 rules strictly: (1) SUBJECT REMOVED: Are ALL people, limbs, hands, garments, shoes, backpacks, and foreground shadows completely removed in the right image? "
+                "(2) GEOMETRY INTACT: Are fences/rails, wall lines, sign boards, trees, and ground pavement smooth, straight, continuous, and free of warped/broken gaps or ghost patches? "
+                "(3) MATERIAL FIDELITY: Does the background retain the SAME surface material and color as the left photo? "
                 'Return strict JSON ONLY: {"pass": true|false, "fix": "short specific English repair instruction if false"}.'
             )
 
         cur_env_prompt = base_env_prompt
-        last_bytes = b""
+        last_im: Image.Image | None = None
+        last_reason = "unknown"
         for attempt in range(2):
             gen = torch.Generator().manual_seed(int(seed) + attempt)
             out_h3 = self._run_h3_stream(
+                flatten_white=False,
                 prompt=cur_env_prompt,
-                image=ref_1152,
-                width=1152,
-                height=1536,
-                min_generation_area=1024,
+                image=ref_in,
+                width=gen_w,
+                height=gen_h,
+                min_generation_area=min(gen_w, 1024),
                 generator=gen,
                 output="images",
             )
-            out_full = out_h3.convert("RGB").resize((width, height), Image.Resampling.LANCZOS)
-            cand_bytes = _encode_env_jpeg(out_full)
-            last_bytes = cand_bytes
-            ok, reason = check_env_sheet_purity(cand_bytes, expect_indoor=expect_indoor, lighting_tag=lighting_tag)
+            out_rgb_src = np.asarray(out_h3.convert("RGB"), dtype=np.uint8)
+            cand_im: Image.Image | None = None
+            ok = False
+            reason = "unknown"
+            if can_composite:
+                im_comp = _composite_back_im(out_rgb_src, mask_768, dilate_k=29)
+                comp_ok, comp_reason = check_env_sheet_purity(im_comp, expect_indoor=expect_indoor, lighting_tag=lighting_tag)
+                if comp_ok:
+                    cand_im = im_comp
+                    ok = True
+                    reason = "ok"
+                else:
+                    reason = comp_reason
+            if cand_im is None:
+                cand_im = out_h3.convert("RGB")
+                if cand_im.size != (width, height):
+                    cand_im = cand_im.resize((width, height), Image.Resampling.LANCZOS)
+                ok, reason = check_env_sheet_purity(cand_im, expect_indoor=expect_indoor, lighting_tag=lighting_tag)
+            last_im = cand_im
+            if ok:
+                ok, reason = self._check_env_no_subject_remnant(cand_im, mask_768, sm_req)
             if not ok:
-                print(f"[ENV_H3_RETRY] attempt={attempt} pixel gate failed: {reason}", flush=True)
-                cur_env_prompt = f"{base_env_prompt} CRITICAL FIX ({reason}): remove remaining clutter and white borders cleanly."
+                last_reason = reason
+                print(f"[ENV_H3_RETRY] attempt={attempt} gate failed: {reason}", flush=True)
+                cur_env_prompt = f"{base_env_prompt} 关键修正({reason})：彻底消除残留前景人物/商品轮廓、涂抹白斑与白边。"
                 continue
-            if self.vlm_enabled and attempt < 1:
+            cand_bytes = _encode_env_jpeg(cand_im)
+            if self.vlm_enabled and (not skip_vlm) and attempt < 1:
                 v_ok, v_fix = self._vlm_verify_pair(pil_rgb, cand_bytes, vlm_env_qc)
                 if not v_ok:
+                    last_reason = f"vlm:{v_fix or 'qc_fail'}"
                     print(f"[ENV_H3_RETRY] attempt={attempt} vlm_qc failed: {v_fix}", flush=True)
-                    cur_env_prompt = f"{base_env_prompt} CRITICAL STRUCTURE/CLEANUP FIX: {v_fix or 'completely remove subject and keep wooden rails/walls straight and continuous'}."
+                    cur_env_prompt = f"{base_env_prompt} 结构修正：{v_fix or '彻底擦除主体并保持建筑地面连续自然'}。"
                     continue
             return cand_bytes
-        return last_bytes
+        if lama_valid and lama_im_comp is not None:
+            return _encode_env_jpeg(lama_im_comp)
+        if os.environ.get("FAST_VISION_STRICT_406", "1").strip() != "0":
+            raise UnrecoverableAssetError(f"env_gate_exhausted_2x:{last_reason}")
+        if last_im is not None:
+            return _encode_env_jpeg(last_im)
+        return lama_bytes
 
     def _run_vlm_single(self, prompt: str, small_imgs: list[Image.Image], max_new_tokens: int = 512) -> str:
         proc = self.h3_pipe.processor
@@ -1150,24 +1733,25 @@ class Pro6000VisionEngine:
         pending: list[tuple[str, list[Image.Image], int, Future[str]]] = []
         while True:
             try:
+                max_bs = 16 if self.backend == "qwen_image_21" else 6
                 first = pending.pop(0) if pending else self._vlm_q.get()
                 collected = [first]
                 deadline = time.time() + 0.04
-                while len(collected) + len(pending) < 6:
-                    while pending and len(collected) < 6:
+                while len(collected) + len(pending) < max_bs:
+                    while pending and len(collected) < max_bs:
                         collected.append(pending.pop(0))
                     rem = deadline - time.time()
-                    if rem <= 0 or len(collected) >= 6:
+                    if rem <= 0 or len(collected) >= max_bs:
                         break
                     try:
                         collected.append(self._vlm_q.get(timeout=rem))
                     except queue.Empty:
                         break
 
-                bucket = first[2] <= 64
+                first_big = first[2] > 320
                 batch: list[tuple[str, list[Image.Image], int, Future[str]]] = []
                 for item in collected:
-                    if (item[2] <= 64) == bucket and len(batch) < 6:
+                    if (item[2] > 320) == first_big and len(batch) < max_bs:
                         batch.append(item)
                     else:
                         pending.append(item)
@@ -1236,7 +1820,7 @@ class Pro6000VisionEngine:
 
 
 engine = Pro6000VisionEngine()
-app = FastAPI(title="Fast Vision Pro6000 Distiller Server", version="5.2.0")
+app = FastAPI(title="Fast Vision Pro6000 Distiller Server", version="6.3.0")
 
 
 @app.on_event("startup")
@@ -1250,12 +1834,16 @@ def health() -> dict[str, Any]:
         "status": "ok",
         "version": app.version,
         "engine": "fast_vision_pro6000",
+        "backend": engine.backend,
+        "dit_streams": engine.dit_streams,
+        "qwen_steps": engine.qwen_steps,
+        "qwen_pose_steps": engine.qwen_pose_steps,
         "h3_mode": engine.h3_mode,
         "gpu": torch.cuda.get_device_name(0) if torch.cuda.is_available() else "cpu",
         "vram_used_mib": round(torch.cuda.memory_allocated() / 1024**2, 1) if torch.cuda.is_available() else 0.0,
         "vram_total_mib": round(torch.cuda.get_device_properties(0).total_memory / 1024**2, 1) if torch.cuda.is_available() else 0.0,
         "vlm_enabled": engine.vlm_enabled,
-        "vlm_model": "Qwen3-VL-H3-NF4" if engine.vlm_enabled else "",
+        "vlm_model": ("Qwen3-VL-8B-BF16" if engine.backend == "qwen_image_21" else "Qwen3-VL-H3-NF4") if engine.vlm_enabled else "",
     }
 
 
@@ -1315,6 +1903,7 @@ async def edit(
     prompt: str = Form(""),
     image: Optional[UploadFile] = File(default=None),
     images: Optional[List[UploadFile]] = File(default=None),
+    local_image_path: Optional[str] = Form(default=None),
     width: int = Form(1536),
     height: int = Form(2048),
     seed: int = Form(42),
@@ -1325,6 +1914,7 @@ async def edit(
     expect_indoor: Optional[str] = Form(default=None),
     lighting_tag: Optional[str] = Form(default=""),
     stilllife_mode: Optional[str] = Form(default=""),
+    skip_vlm: Optional[str] = Form(default="0"),
 ):
     t0 = time.time()
     uploads: List[UploadFile] = []
@@ -1332,47 +1922,83 @@ async def edit(
         uploads.append(image)
     if images:
         uploads.extend([u for u in images if u is not None])
-    if not uploads:
+    pil_rgb: Image.Image | None = None
+    if uploads:
+        raw_bytes = await uploads[0].read()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
+        with Image.open(io.BytesIO(raw_bytes)) as im_in:
+            pil_rgb = im_in.convert("RGB")
+    elif local_image_path:
+        lp = Path(str(local_image_path).strip())
+        if not lp.is_file():
+            raise HTTPException(status_code=400, detail=f"local_image_path not found: {lp}")
+        with Image.open(lp) as im_in:
+            pil_rgb = im_in.convert("RGB")
+    if pil_rgb is None:
         raise HTTPException(status_code=400, detail="At least one reference image is required.")
-
-    raw_bytes = await uploads[0].read()
-    if not raw_bytes:
-        raise HTTPException(status_code=400, detail="Uploaded image file is empty.")
-
-    with Image.open(io.BytesIO(raw_bytes)) as im_in:
-        pil_rgb = im_in.convert("RGB")
 
     eff_mode, eff_gender, eff_scale, eff_hl, eff_indoor = _infer_mode_and_flags(
         prompt, mode, gender, shot_scale, is_headless, expect_indoor
+    )
+    eff_skip_vlm = (
+        str(skip_vlm or "").strip().lower() in ("1", "true", "yes")
+        or os.environ.get("FAST_VISION_SKIP_EDIT_VLM", "").strip().lower() in ("1", "true", "yes")
     )
 
     with engine.stats_lock:
         engine.inflight += 1
     try:
         if eff_mode == "obj_blueprint":
-            out_bytes = await asyncio.to_thread(engine.run_obj_blueprint, pil_rgb, eff_scale, width, height, seed)
+            out_bytes = await asyncio.to_thread(
+                engine.run_obj_blueprint, pil_rgb, eff_scale, width, height, seed, eff_skip_vlm
+            )
         elif eff_mode == "env_edit":
             out_bytes = await asyncio.to_thread(
-                engine.run_env_edit, pil_rgb, prompt, eff_indoor, str(lighting_tag or ""), seed, width, height, str(stilllife_mode or "")
+                engine.run_env_edit,
+                pil_rgb,
+                prompt,
+                eff_indoor,
+                str(lighting_tag or ""),
+                seed,
+                width,
+                height,
+                str(stilllife_mode or ""),
+                eff_skip_vlm,
             )
         else:
-            out_bytes = await asyncio.to_thread(engine.run_pose_mannequin, pil_rgb, prompt, eff_gender, eff_scale, eff_hl, seed, width, height)
+            out_bytes = await asyncio.to_thread(
+                engine.run_pose_mannequin,
+                pil_rgb,
+                prompt,
+                eff_gender,
+                eff_scale,
+                eff_hl,
+                seed,
+                width,
+                height,
+                eff_skip_vlm,
+            )
 
         elapsed = time.time() - t0
         with engine.stats_lock:
             engine.completed_total += 1
-        engine.record_event(eff_mode, f"gender={eff_gender} scale={eff_scale}", elapsed)
+        engine.record_event(eff_mode, f"gender={eff_gender} scale={eff_scale} skip_vlm={int(eff_skip_vlm)}", elapsed)
         resp_media = "image/jpeg" if out_bytes[:2] == b"\xff\xd8" else "image/png"
         return Response(
             content=out_bytes,
             media_type=resp_media,
             headers={
                 "X-Engine": "fast_vision_pro6000",
+                "X-Backend": engine.backend,
                 "X-Mode": eff_mode,
+                "X-Skip-VLM": "1" if eff_skip_vlm else "0",
                 "X-Inference-Time": f"{elapsed:.2f}s",
                 "X-Payload-KB": f"{len(out_bytes) / 1024:.1f}",
             },
         )
+    except UnrecoverableAssetError as exc:
+        raise HTTPException(status_code=406, detail=f"UNRECOVERABLE_ASSET: {exc}") from exc
     except Exception as exc:
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from exc
@@ -1386,6 +2012,9 @@ async def vlm(
     prompt: str = Form(...),
     image: Optional[UploadFile] = File(default=None),
     images: Optional[List[UploadFile]] = File(default=None),
+    local_image_path: Optional[str] = Form(default=None),
+    local_image_paths: Optional[str] = Form(default=None),
+    max_tokens: int = Form(default=256),
 ) -> dict[str, Any]:
     uploads: List[UploadFile] = []
     if image is not None:
@@ -1399,8 +2028,25 @@ async def vlm(
             with Image.open(io.BytesIO(b)) as im:
                 pil_imgs.append(im.convert("RGB"))
     if not pil_imgs:
+        path_cands: list[str] = []
+        if local_image_path:
+            path_cands.append(str(local_image_path).strip())
+        if local_image_paths:
+            try:
+                arr_p = json.loads(local_image_paths)
+                if isinstance(arr_p, list):
+                    path_cands.extend(str(x).strip() for x in arr_p if str(x).strip())
+            except Exception:
+                pass
+        for ps in path_cands:
+            lp = Path(ps)
+            if lp.is_file():
+                with Image.open(lp) as im:
+                    pil_imgs.append(im.convert("RGB"))
+    if not pil_imgs:
         raise HTTPException(status_code=400, detail="Missing image.")
-    txt = await asyncio.to_thread(engine.run_vlm_chat, prompt, pil_imgs)
+    eff_tok = max(16, min(2048, int(max_tokens or 256)))
+    txt = await asyncio.to_thread(engine.run_vlm_chat, prompt, pil_imgs, eff_tok)
     return {"text": txt}
 
 
@@ -1409,9 +2055,20 @@ async def vlm_batch(
     prompts: Optional[str] = Form(default=None),
     prompt: Optional[str] = Form(default=None),
     images: Optional[List[UploadFile]] = File(default=None),
+    local_image_paths: Optional[str] = Form(default=None),
+    max_tokens: int = Form(default=256),
 ) -> dict[str, Any]:
     p_text = (prompts or prompt or "").strip()
-    if not p_text or not images:
+    local_paths: list[str] = []
+    if local_image_paths:
+        try:
+            arr_p = json.loads(local_image_paths)
+            if isinstance(arr_p, list):
+                local_paths = [str(x).strip() for x in arr_p]
+        except Exception:
+            local_paths = []
+    total_items = len(images or []) or len(local_paths)
+    if not p_text or total_items == 0:
         raise HTTPException(status_code=400, detail="Missing prompt or images.")
     per_image_prompts: list[str] | None = None
     if p_text.startswith("["):
@@ -1423,21 +2080,35 @@ async def vlm_batch(
             per_image_prompts = None
 
     parsed_items: list[tuple[int, str, Image.Image]] = []
-    texts: list[str] = [""] * len(images)
-    for idx, u in enumerate(images):
-        b = await u.read()
-        if not b:
-            continue
-        cur_prompt = (
-            per_image_prompts[idx]
-            if (per_image_prompts is not None and idx < len(per_image_prompts))
-            else (per_image_prompts[-1] if per_image_prompts else p_text)
-        )
-        with Image.open(io.BytesIO(b)) as im:
-            parsed_items.append((idx, cur_prompt, im.convert("RGB")))
+    texts: list[str] = [""] * total_items
+    if images:
+        for idx, u in enumerate(images):
+            b = await u.read()
+            if not b:
+                continue
+            cur_prompt = (
+                per_image_prompts[idx]
+                if (per_image_prompts is not None and idx < len(per_image_prompts))
+                else (per_image_prompts[-1] if per_image_prompts else p_text)
+            )
+            with Image.open(io.BytesIO(b)) as im:
+                parsed_items.append((idx, cur_prompt, im.convert("RGB")))
+    else:
+        for idx, ps in enumerate(local_paths):
+            lp = Path(ps)
+            if not lp.is_file():
+                continue
+            cur_prompt = (
+                per_image_prompts[idx]
+                if (per_image_prompts is not None and idx < len(per_image_prompts))
+                else (per_image_prompts[-1] if per_image_prompts else p_text)
+            )
+            with Image.open(lp) as im:
+                parsed_items.append((idx, cur_prompt, im.convert("RGB")))
     if parsed_items:
+        eff_tok = max(16, min(2048, int(max_tokens or 256)))
         results = await asyncio.gather(
-            *(asyncio.to_thread(engine.run_vlm_chat, cur_p, [im_rgb]) for _, cur_p, im_rgb in parsed_items)
+            *(asyncio.to_thread(engine.run_vlm_chat, cur_p, [im_rgb], eff_tok) for _, cur_p, im_rgb in parsed_items)
         )
         for (idx, _, _), txt in zip(parsed_items, results):
             texts[idx] = txt

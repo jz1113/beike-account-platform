@@ -36,10 +36,10 @@ SLOT_THEMES = {
 
 ZONE_MOTION_PRIMITIVES: Dict[str, Dict[str, str]] = {
     "upper_body": {
-        "hook": "主角站在实景微风中自然拉起立领或轻抖衣摆，中近景展示肩线廓形与利落垂感",
-        "detail": "镜头平滑推近至前襟与胸口/袖口工艺处，手指轻抚面料纹理并轻拉门襟/袖口展示细腻回弹，短暂停留 0.8 秒看清真实质感",
+        "hook": "主角站在实景微风中自然整理肩线与轻抖衣摆，中近景展示肩线廓形与利落垂感",
+        "detail": "镜头平滑推近至前身面料与领口/袖口工艺处，手指轻抚面料纹理展示细腻回弹与走线质感，短暂停留 0.8 秒看清真实材质",
         "outro": "镜头缓缓后拉至大半身自然前行或侧身轻迈步，衣摆随步伐自然起伏，末尾 1 秒动作平稳放缓收势",
-        "sound": "清脆柔和的拉链/衣料微风轻拂声与轻微脚步声",
+        "sound": "柔和自然的衣料微风轻拂声与轻微脚步声",
     },
     "lower_body": {
         "hook": "主角在台阶或平直路面自然迈步落脚，中景展现裤型垂顺线条（裤脚稳定位于画面中下部安全区、不贴底边）",
@@ -94,10 +94,14 @@ def infer_body_zone(anchor: Dict[str, Any]) -> str:
             return "headwear"
         if any(k in text for k in HANDWEAR_KEYWORDS):
             return "handwear"
+        if any(k in text for k in ("袜", "护膝", "腿套", "绑腿")):
+            return "lower_body"
         if any(k in text for k in UPPER_BODY_KEYWORDS):
             return "upper_body"
         if any(k in text for k in LOWER_BODY_KEYWORDS):
             return "lower_body"
+    if "配饰" in cat_l3 or "配饰" in cat_l2:
+        return "object"
     return "object" if "装备" in cat_l2 or "工具" in cat_l2 else "upper_body"
 
 
@@ -123,6 +127,137 @@ def _stable_pick(items: List[Dict[str, Any]], key: str) -> Dict[str, Any]:
         return {}
     h = int(hashlib.md5(key.encode("utf-8")).hexdigest()[:8], 16)
     return items[h % len(items)]
+
+
+DEFAULT_EAST_ASIAN_PERSONAS: Dict[str, List[Dict[str, Any]]] = {
+    "male": [
+        {
+            "asset_uid": "default-male-1",
+            "title": "阳光通勤男青年",
+            "gender": "male",
+            "age_group": "youth",
+            "prompt_anchor": "24岁普通东亚男青年，自然蓬松微碎黑短发、单眼皮与清晰下颌线、原生无磨皮肤质，清爽通勤松弛感",
+        },
+        {
+            "asset_uid": "default-male-2",
+            "title": "街头松弛男青年",
+            "gender": "male",
+            "age_group": "youth",
+            "prompt_anchor": "27岁普通东亚男青年，干练利落短碎寸头、微不对称双眼皮剑眉、健康自然小麦肤色，日常户外抓拍感",
+        },
+        {
+            "asset_uid": "default-male-3",
+            "title": "稳重都市男轻熟",
+            "gender": "male",
+            "age_group": "adult",
+            "prompt_anchor": "31岁普通东亚男轻熟素人，自然三七分偏分黑短发、立体山根与微胡茬轮廓、真实原生毛孔肌理，沉稳自然",
+        },
+        {
+            "asset_uid": "default-male-4",
+            "title": "清爽学院男青年",
+            "gender": "male",
+            "age_group": "youth",
+            "prompt_anchor": "22岁普通东亚男青年，微垂顺自然碎刘海黑短发、清瘦鹅蛋脸配内双、原生自然肤质，干净日常感",
+        },
+        {
+            "asset_uid": "default-male-5",
+            "title": "户外徒步男熟龄",
+            "gender": "male",
+            "age_group": "adult",
+            "prompt_anchor": "34岁普通东亚男熟龄素人，利落微卷黑短发、方正饱满骨相与浓眉、微晒自然肤质带眼角细纹，硬朗松弛",
+        },
+        {
+            "asset_uid": "default-male-6",
+            "title": "简约日常男青年",
+            "gender": "male",
+            "age_group": "youth",
+            "prompt_anchor": "28岁普通东亚男青年，自然微长碎发至耳际、柔和椭圆脸型与真实鼻唇比例、原生哑光肤质，随性生活气",
+        },
+    ],
+    "female": [
+        {
+            "asset_uid": "default-female-1",
+            "title": "清透通勤女青年",
+            "gender": "female",
+            "age_group": "youth",
+            "prompt_anchor": "23岁普通东亚女青年，自然齐肩黑发配轻薄碎刘海、柔和鹅蛋脸、原生清透素颜肤质，松弛日常感",
+        },
+        {
+            "asset_uid": "default-female-2",
+            "title": "干练运动女青年",
+            "gender": "female",
+            "age_group": "youth",
+            "prompt_anchor": "26岁普通东亚女青年，利落高马尾碎发贴鬓角、微立体颧骨与清亮杏眼、自然红润原相机肤质，健康活力",
+        },
+        {
+            "asset_uid": "default-female-3",
+            "title": "知性温婉女轻熟",
+            "gender": "female",
+            "age_group": "adult",
+            "prompt_anchor": "30岁普通东亚女轻熟素人，温柔中分低挽发配八字碎发、修长方圆脸、真实素颜质感无磨皮，沉静松弛",
+        },
+        {
+            "asset_uid": "default-female-4",
+            "title": "率性短发女青年",
+            "gender": "female",
+            "age_group": "youth",
+            "prompt_anchor": "25岁普通东亚女青年，自然及下颌微蓬短发、微不对称双眼皮与利落下颌角、原生哑光肤质，率性随和",
+        },
+        {
+            "asset_uid": "default-female-5",
+            "title": "优雅轻户外女熟龄",
+            "gender": "female",
+            "age_group": "adult",
+            "prompt_anchor": "35岁普通东亚女熟龄素人，深栗色自然微卷披肩发、柔和饱满面中与微笑眼纹、真实自然肤质，松弛耐看",
+        },
+        {
+            "asset_uid": "default-female-6",
+            "title": "元气日常女青年",
+            "gender": "female",
+            "age_group": "youth",
+            "prompt_anchor": "21岁普通东亚女青年，自然黑长直微扎半丸子头、圆润幼态饱满骨相与小巧鼻梁、原生洁净肤质，真实街头抓拍感",
+        },
+    ],
+}
+
+DESK_MACRO_ENV_KEYWORDS = (
+    "indoor_desk", "desk_macro", "tabletop", "macro_desk",
+    "桌面微距", "室内桌面", "桌面台面", "书桌", "办公桌", "茶几", "工作台", "桌角", "手持近景",
+)
+WIDE_WEARABLE_ENV_KEYWORDS = (
+    "outdoor_street", "park_trail", "outdoor_park", "outdoor_nature",
+    "城市街景", "街道", "马路", "公园步道", "步道", "广场", "山野", "远景",
+)
+
+
+def _is_env_compatible_with_zone(e: Dict[str, Any], body_zone: str) -> bool:
+    pm = _clean_text(e.get("productMode") or e.get("product_mode")).lower()
+    st = _clean_text(e.get("spaceType") or e.get("space_type")).lower()
+    meta_txt = _clean_text(
+        f"{st} {e.get('title') or ''} {e.get('description') or ''} "
+        f"{e.get('envPromptCn') or e.get('env_prompt_cn') or ''} "
+        f"{e.get('placement') or ''} {e.get('shotScale') or e.get('shot_scale') or ''}"
+    ).lower()
+    is_desk_macro = bool(e.get("isDeskMacro") or e.get("is_desk_macro")) or any(
+        k in meta_txt for k in DESK_MACRO_ENV_KEYWORDS
+    )
+    is_wide_road = any(k in meta_txt for k in WIDE_WEARABLE_ENV_KEYWORDS)
+
+    if body_zone == "object":
+        if pm == "wearable":
+            return False
+        if is_wide_road and not is_desk_macro:
+            return False
+        if pm == "object":
+            return True
+        return is_desk_macro or any(k in meta_txt for k in ("桌面", "台面", "露营桌", "营地桌", "室内", "窗台"))
+
+    # 穿戴类严禁站进器物/桌面微距空镜
+    if pm == "object":
+        return False
+    if is_desk_macro:
+        return False
+    return True
 
 
 def _select_persona(snapshot: Dict[str, Any], gender: str, used_ids: List[str], sku_id: str, slot_index: int) -> Dict[str, Any]:
@@ -158,22 +293,14 @@ def _select_persona(snapshot: Dict[str, Any], gender: str, used_ids: List[str], 
             "prompt_anchor": _clean_text(picked.get("promptAnchor") or picked.get("prompt_anchor") or picked.get("description") or picked.get("summary")),
         }
 
-    # 兜底纯文本东亚素人骨相描述
-    if gender == "male":
-        return {
-            "asset_uid": f"default-male-{(slot_index - 1) % 3 + 1}",
-            "title": "东亚青年男素人",
-            "gender": "male",
-            "age_group": "youth",
-            "prompt_anchor": "26岁普通东亚男青年，自然干净短发、微不对称真实素人骨相、原生无磨皮肤质，身形匀称松弛",
-        }
-    return {
-        "asset_uid": f"default-female-{(slot_index - 1) % 3 + 1}",
-        "title": "东亚青年女素人",
-        "gender": "female",
-        "age_group": "youth",
-        "prompt_anchor": "25岁普通东亚女青年，自然齐肩黑发或低马尾、真实素人微不对称骨相、原生清透肤质，状态松弛日常",
-    }
+    # 兜底东亚真实素人库（男女各 6 套差异化年龄/发型/气质锚点，按 sku_id+slot_index 轮转）
+    gender_key = "male" if gender == "male" else "female"
+    defaults = DEFAULT_EAST_ASIAN_PERSONAS[gender_key]
+    base_hash = int(hashlib.md5((sku_id or "sku").encode("utf-8")).hexdigest()[:8], 16)
+    start = (base_hash + max(0, int(slot_index) - 1)) % len(defaults)
+    rotated = defaults[start:] + defaults[:start]
+    available = [p for p in rotated if p["asset_uid"] not in used_set] or rotated
+    return dict(available[0])
 
 
 def _select_env_sheet(snapshot: Dict[str, Any], body_zone: str, used_groups: List[str], sku_id: str, slot_index: int, month: int) -> Dict[str, Any]:
@@ -182,6 +309,7 @@ def _select_env_sheet(snapshot: Dict[str, Any], body_zone: str, used_groups: Lis
         envs = []
     used_set = {str(x).strip() for x in used_groups if str(x).strip()}
     enabled = [e for e in envs if isinstance(e, dict) and e.get("enabled", True)]
+    compatible = [e for e in enabled if _is_env_compatible_with_zone(e, body_zone)]
 
     def env_group(e: Dict[str, Any]) -> str:
         return _clean_text(e.get("sceneGroupId") or e.get("scene_group_id") or e.get("groupId") or e.get("assetUid") or e.get("asset_uid"))
@@ -195,18 +323,18 @@ def _select_env_sheet(snapshot: Dict[str, Any], body_zone: str, used_groups: Lis
         except (TypeError, ValueError):
             return True
 
-    pool = [e for e in enabled if env_group(e) not in used_set and is_winter_friendly(e)]
+    pool = [e for e in compatible if env_group(e) not in used_set and is_winter_friendly(e)]
     if not pool:
-        pool = [e for e in enabled if env_group(e) not in used_set]
+        pool = [e for e in compatible if env_group(e) not in used_set]
     if not pool:
-        pool = enabled
+        pool = compatible
 
     if pool:
         picked = _stable_pick(pool, f"{sku_id}:env:{slot_index}:{body_zone}")
         return {
             "asset_uid": _clean_text(picked.get("assetUid") or picked.get("asset_uid") or picked.get("id")),
             "scene_group_id": env_group(picked),
-            "space_type": _clean_text(picked.get("spaceType") or picked.get("space_type") or "城市街景"),
+            "space_type": _clean_text(picked.get("spaceType") or picked.get("space_type") or ("室内桌面" if body_zone == "object" else "城市街景")),
             "title": _clean_text(picked.get("title") or picked.get("description") or "真实日常实景空镜"),
             "file_url": _clean_text(picked.get("fileUrl") or picked.get("file_url") or ""),
             "local_path": _clean_text(picked.get("localPath") or picked.get("local_path") or ""),
@@ -272,6 +400,19 @@ def _build_stage1_keyframe_prompt(
     )
 
 
+def _upper_body_has_collar_zip(anchor: Dict[str, Any], mv: Dict[str, Any]) -> bool:
+    props = anchor.get("props")
+    prop_text = json.dumps(props, ensure_ascii=False) if isinstance(props, (dict, list)) else _clean_text(props)
+    joined = _clean_text(
+        f"{anchor.get('sku_name') or ''} {anchor.get('collected_title') or ''} "
+        f"{anchor.get('cat_l3') or ''} {mv.get('summary') or ''} {prop_text}"
+    )
+    if any(k in joined for k in ("圆领", "套头", "圆领卫衣", "套头衫", "T恤", "t恤", "针织衫", "毛衣", "打底衫")):
+        if not any(k in joined for k in ("立领", "拉链", "开衫", "半拉链", "门襟")):
+            return False
+    return any(k in joined for k in ("立领", "拉链", "开衫", "门襟", "冲锋衣", "风衣", "夹克", "羽绒服", "棉服"))
+
+
 def _build_magi2_timeline_prompt(
     anchor: Dict[str, Any],
     mv: Dict[str, Any],
@@ -282,7 +423,13 @@ def _build_magi2_timeline_prompt(
     prod_name = _clean_text(anchor.get("sku_name") or anchor.get("collected_title") or "目标商品")
     has_back = bool(mv.get("has_back") if "has_back" in mv else mv.get("hasBack", False))
     logo_fact = _clean_text(mv.get("logo_fact") or mv.get("logoFact") or "严格保持商品固有外观与原位标识")
-    prim = ZONE_MOTION_PRIMITIVES.get(body_zone, ZONE_MOTION_PRIMITIVES["upper_body"])
+    prim = dict(ZONE_MOTION_PRIMITIVES.get(body_zone, ZONE_MOTION_PRIMITIVES["upper_body"]))
+    garment_lock_clause = "服装领口与衣摆整理状态及随身道具状态在 0~15 秒内保持单一锁定不变"
+    if body_zone == "upper_body" and _upper_body_has_collar_zip(anchor, mv):
+        prim["hook"] = "主角站在实景微风中自然整理衣领与衣摆，中近景展示肩线廓形与利落垂感"
+        prim["detail"] = "镜头平滑推近至前襟与胸口/袖口工艺处，手指轻抚面料纹理并轻理门襟/袖口展示细腻回弹，短暂停留 0.8 秒看清真实质感"
+        prim["sound"] = "清脆柔和的拉链/衣料微风轻拂声与轻微脚步声"
+        garment_lock_clause = "服装拉链开合高度与随身道具状态在 0~15 秒内保持单一锁定不变"
     theme_title, _ = SLOT_THEMES.get(slot_index, SLOT_THEMES[1])
 
     back_guard = (
@@ -303,7 +450,7 @@ def _build_magi2_timeline_prompt(
         f"[3.5s-10.0s] 核心卖点微距因果：{prim['detail']}，全程保留真实的物理惯性与触感反馈，绝不凭空编造图1未出现的部件或装饰。\n"
         f"[10.0s-15.0s] 实景自然收势：{prim['outro']}。\n"
         f"声音与硬约束：同期环境音保留{prim['sound']}，清晰自然无旁人说话杂音。{back_guard}{mouth_guard}"
-        "严禁在画面内生成任何字幕、花字、角标、价格标签、水印或分格拼图线；服装拉链开合高度与随身道具状态在 0~15 秒内保持单一锁定不变；主商品与手部展示始终位于画面垂直 18%～76% 安全区，绝不贴底边被遮挡。"
+        f"严禁在画面内生成任何字幕、花字、角标、价格标签、水印或分格拼图线；{garment_lock_clause}；主商品与手部展示始终位于画面垂直 18%～76% 安全区，绝不贴底边被遮挡。"
     )
 
 

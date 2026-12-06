@@ -2,16 +2,15 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"meituan-novel-backend/internal/aigateway"
 	"meituan-novel-backend/internal/auth"
 )
 
@@ -191,39 +190,6 @@ func (s *Server) checkRequestRateLimits(w http.ResponseWriter, r *http.Request, 
 	return true
 }
 
-var extraBlockedCIDRs = func() []*net.IPNet {
-	cidrs := []string{
-		"100.64.0.0/10", // 运营商级 NAT 与云内网元数据（含阿里云 100.100.100.200）
-		"192.0.0.0/24",
-		"192.0.2.0/24",
-		"198.18.0.0/15",
-		"198.51.100.0/24",
-		"203.0.113.0/24",
-	}
-	out := make([]*net.IPNet, 0, len(cidrs))
-	for _, c := range cidrs {
-		if _, n, err := net.ParseCIDR(c); err == nil {
-			out = append(out, n)
-		}
-	}
-	return out
-}()
-
-func isBlockedIPForSSRF(ip net.IP) bool {
-	if ip == nil {
-		return true
-	}
-	if ip.IsLoopback() || ip.IsPrivate() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified() {
-		return true
-	}
-	for _, cidr := range extraBlockedCIDRs {
-		if cidr.Contains(ip) {
-			return true
-		}
-	}
-	return false
-}
-
 const (
 	ssrfDNSCacheTTL        = 5 * time.Minute
 	ssrfDNSCacheMaxEntries = 4096
@@ -293,71 +259,33 @@ func validateExternalHostDNS(host, lowHost string, allowLoopbackForDev bool) err
 	}()
 
 	ips, lookupErr := ssrfLookupIPFunc(host)
-	if lookupErr == nil {
-		for _, ip := range ips {
-			if allowLoopbackForDev && ip.IsLoopback() {
-				continue
-			}
-			if isBlockedIPForSSRF(ip) {
-				flight.err = fmt.Errorf("域名 %s 解析命中内网或受限 IP 地址，已阻止出站连接", host)
-				return flight.err
-			}
+	if lookupErr != nil || len(ips) == 0 {
+		if !allowLoopbackForDev {
+			flight.err = fmt.Errorf("域名 %s DNS 解析失败，已阻止出站连接", host)
+			return flight.err
 		}
-		if len(ips) > 0 {
-			storeSSRFPositiveDNSCache(cacheKey, time.Now().Add(ssrfDNSCacheTTL))
+		return nil
+	}
+	for _, ip := range ips {
+		if allowLoopbackForDev && ip.IsLoopback() {
+			continue
+		}
+		if aigateway.IsBlockedExternalIP(ip) {
+			flight.err = fmt.Errorf("域名 %s 解析命中内网或受限 IP 地址，已阻止出站连接", host)
+			return flight.err
 		}
 	}
+	storeSSRFPositiveDNSCache(cacheKey, time.Now().Add(ssrfDNSCacheTTL))
 	return nil
 }
 
 // ValidateSafeExternalEndpoint 出站请求 SSRF 校验：拦截 file://、内网 IP、本机回环及云元数据地址
 func ValidateSafeExternalEndpoint(rawURL string, allowLoopbackForDev bool) error {
-	trimmed := strings.TrimSpace(rawURL)
-	if trimmed == "" {
-		return errors.New("目标地址不能为空")
+	host, resolved, err := aigateway.ValidateSafeExternalURLBase(rawURL, allowLoopbackForDev)
+	if err != nil || resolved {
+		return err
 	}
-	u, err := url.Parse(trimmed)
-	if err != nil {
-		return errors.New("目标地址 URL 格式无效")
-	}
-	if u.User != nil {
-		return errors.New("目标 URL 禁止内嵌认证凭据")
-	}
-	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
-	host := strings.TrimSpace(u.Hostname())
-	if host == "" {
-		return errors.New("目标地址缺少主机名")
-	}
-
-	if !allowLoopbackForDev {
-		if scheme != "https" {
-			return errors.New("生产环境外部网关与模型站点仅允许使用 HTTPS 协议")
-		}
-	} else {
-		if scheme != "https" && scheme != "http" {
-			return errors.New("仅允许 HTTP/HTTPS 协议")
-		}
-	}
-
-	if ip := net.ParseIP(host); ip != nil {
-		if allowLoopbackForDev && ip.IsLoopback() {
-			return nil
-		}
-		if isBlockedIPForSSRF(ip) {
-			return fmt.Errorf("禁止访问内网、回环或保留 IP 地址: %s", host)
-		}
-		return nil
-	}
-
-	lowHost := strings.ToLower(host)
-	if lowHost == "localhost" || strings.HasSuffix(lowHost, ".localhost") || strings.HasSuffix(lowHost, ".local") || strings.HasSuffix(lowHost, ".internal") {
-		if allowLoopbackForDev && (lowHost == "localhost" || strings.HasSuffix(lowHost, ".localhost")) {
-			return nil
-		}
-		return fmt.Errorf("禁止访问本地或内网保留域名: %s", host)
-	}
-
-	return validateExternalHostDNS(host, lowHost, allowLoopbackForDev)
+	return validateExternalHostDNS(host, strings.ToLower(host), allowLoopbackForDev)
 }
 
 type hostGuardKey struct{}

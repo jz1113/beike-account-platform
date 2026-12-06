@@ -2103,3 +2103,655 @@ func TestSanitizeStage2VlmSelectedEnv_LocksWearableSceneGroup(t *testing.T) {
 		t.Fatalf("expected wearable mode to preserve balanced scene group ENV-DYN-GRP-0002, got %s (%s)", shots[0].EnvUID, shots[0].SceneGroupID)
 	}
 }
+
+func TestAutoSlotConcurrencyAndComposedJPEGConversion(t *testing.T) {
+	used := map[int]bool{1: true}
+	var got []int
+	for i := 0; i < 4; i++ {
+		s := reserveAutoSlotIndex(99001, used, 5)
+		if s <= 0 {
+			t.Fatalf("expected available slot on step %d", i)
+		}
+		got = append(got, s)
+	}
+	defer func() {
+		for _, s := range got {
+			releaseAutoSlotInFlight(99001, s)
+		}
+	}()
+	seen := map[int]bool{}
+	for _, s := range got {
+		if s == 1 || seen[s] {
+			t.Fatalf("duplicate or already-used slot returned: %v", got)
+		}
+		seen[s] = true
+	}
+
+	// 验证 PNG 自动转轻量 JPEG
+	var pngBuf bytes.Buffer
+	img := image.NewRGBA(image.Rect(0, 0, 64, 64))
+	for y := 0; y < 64; y++ {
+		for x := 0; x < 64; x++ {
+			img.Set(x, y, color.RGBA{R: 120, G: 160, B: 200, A: 255})
+		}
+	}
+	tmpPNG := filepath.Join(t.TempDir(), "shot_01_pose.png")
+	createTestPNGFile(t, tmpPNG, 64, 64, color.RGBA{R: 120, G: 160, B: 200, A: 255})
+	rawPNG, rErr := os.ReadFile(tmpPNG)
+	if rErr != nil {
+		t.Fatalf("read tmp png failed: %v", rErr)
+	}
+	_ = pngBuf
+	jpgBytes, jpgName, ct := convertComposedImageToJPEGIfNeeded(rawPNG, "shot_01_pose.png", 88)
+	if jpgName != "shot_01_pose.jpg" || ct != "image/jpeg" || len(jpgBytes) == 0 {
+		t.Fatalf("expected converted jpg metadata, got name=%s ct=%s len=%d", jpgName, ct, len(jpgBytes))
+	}
+}
+
+func TestEnsureJdRecipePhotographerAssetsSelfHeal(t *testing.T) {
+	base := t.TempDir()
+	dbPath := filepath.Join(base, "app.db")
+	st, err := store.NewWithConfig(store.Config{DBPath: dbPath, DataDir: base})
+	if err != nil {
+		t.Fatalf("store init failed: %v", err)
+	}
+	defer st.Close()
+
+	realPy := filepath.Clean(filepath.Join("builtin_skills", SkillCodeJdGraphicPromptOrchestrator, "scripts", "prompt_orchestrator.py"))
+	testPy := filepath.Join(st.DataDir(), "skills", SkillCodeJdGraphicPromptOrchestrator, "scripts", "prompt_orchestrator.py")
+	copyFileForTest(t, realPy, testPy)
+
+	const jwtSecret = "test-jwt-selfheal-123456"
+	srv := New(st, jwtSecret, "")
+	srv.EnsureBuiltinCenterSkills()
+
+	users, err := st.ListUsers()
+	if err != nil {
+		t.Fatalf("list users failed: %v", err)
+	}
+	var adminUser *model.User
+	for i := range users {
+		if users[i].Role == "admin" {
+			adminUser = &users[i]
+			break
+		}
+	}
+	if adminUser == nil {
+		t.Fatalf("expected admin user")
+	}
+	token, err := auth.SignTokenWithVer(jwtSecret, adminUser.ID, adminUser.Username, adminUser.Role, adminUser.BizLine, adminUser.TokenVersion)
+	if err != nil {
+		t.Fatalf("sign token failed: %v", err)
+	}
+
+	// 准备器物线稿与实景空镜本地资产
+	vaRoot := st.JdVisualAssetsDir()
+	poseFile := filepath.Join(vaRoot, "pose_single", "obj_pose_88.jpg")
+	envFile := filepath.Join(vaRoot, "env_sheet", "env-obj-88", "obj_env_88.jpg")
+	createTestJPEGFile(t, poseFile, 384, 512, color.RGBA{R: 35, G: 35, B: 35, A: 255})
+	createTestJPEGFile(t, envFile, 384, 512, color.RGBA{R: 120, G: 135, B: 115, A: 255})
+	if _, _, uErr := st.UpsertJdVisualAssetsBatch([]model.JdVisualAssetItem{
+		{
+			AssetUID:    "pose:pose-obj-88",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "DETAIL_POV",
+			ProductMode: "object",
+			BodyZone:    "object",
+			ShotScale:   "OBJ_SIDE45",
+			FilePath:    poseFile,
+			FileURL:     "/api/jd/graphic/visual-assets/files/pose_single/obj_pose_88.jpg",
+			Enabled:     true,
+		},
+		{
+			AssetUID:    "env:env-obj-88-01",
+			AssetKind:   model.JdVisualAssetKindEnvSheet,
+			Slot:        "ENV_CLEAN",
+			ProductMode: "object",
+			BodyZone:    "object",
+			FilePath:    envFile,
+			FileURL:     "/api/jd/graphic/visual-assets/files/env_sheet/env-obj-88/obj_env_88.jpg",
+			Enabled:     true,
+		},
+	}); uErr != nil {
+		t.Fatalf("seed visual assets failed: %v", uErr)
+	}
+
+	cid, cErr := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuID:       "100065130876",
+		ProductName: "探路蜂头灯挥手感应强光头灯",
+		Title:       "夜晚进山带上头灯解放双手超安心",
+		BodyText:    "正文内容测试",
+		AuditStatus: "pending",
+		OrgID:       1,
+	})
+	if cErr != nil {
+		t.Fatalf("save jd content failed: %v", cErr)
+	}
+
+	cidStr := strconvInt64(cid)
+	legacyRecipe := map[string]any{
+		"product_mode": "object",
+		"body_zone":    "object",
+		"shots_plan": []map[string]any{
+			{
+				"shot_index":     1,
+				"shot_scale":     "OBJ_HERO",
+				"shot_label":     "户外木桌/石台开箱主视角中景",
+				"pose_uid":       "pose:pose-obj-88",
+				"env_uid":        "env:env-obj-88-01",
+				"viewfinder_url": "/api/jd/files/" + cidStr + "/composed/shot_01_viewfinder.png",
+			},
+			{
+				"shot_index":     2,
+				"shot_scale":     "OBJ_SIDE45",
+				"shot_label":     "单手握持与真实点亮实测",
+				"pose_uid":       "pose:pose-obj-88",
+				"env_uid":        "env:env-obj-88-01",
+				"viewfinder_url": "/api/jd/files/" + cidStr + "/composed/shot_02_viewfinder.png",
+			},
+			{
+				"shot_index":     3,
+				"shot_scale":     "OBJ_SIDE45",
+				"shot_label":     "45°~60°大侧角/高俯拍挂载场景",
+				"pose_uid":       "pose:pose-obj-88",
+				"env_uid":        "env:env-obj-88-01",
+				"viewfinder_url": "/api/jd/files/" + cidStr + "/composed/shot_03_viewfinder.png",
+			},
+			{
+				"shot_index":     4,
+				"shot_scale":     "OBJ_SIDE45",
+				"shot_label":     "光学透镜/开关红按键超近微距（占75%+）",
+				"pose_uid":       "pose:pose-obj-88",
+				"env_uid":        "env:env-obj-88-01",
+				"viewfinder_url": "/api/jd/files/" + cidStr + "/composed/shot_04_viewfinder.png",
+			},
+		},
+	}
+	recipePath := filepath.Join(st.DataDir(), "jd", cidStr, "recipe_meta.json")
+	rawLegacy, _ := json.MarshalIndent(legacyRecipe, "", "  ")
+	if wErr := writeFileAtomicBytes(recipePath, rawLegacy); wErr != nil {
+		t.Fatalf("write legacy recipe_meta.json failed: %v", wErr)
+	}
+
+	h := srv.Handler()
+	req := httptest.NewRequest(http.MethodGet, "/api/jd/graphic/contents/"+cidStr+"/recipe", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from GET recipe, got %d: %s", rec.Code, rec.Body.String())
+	}
+
+	var parsed struct {
+		Data struct {
+			ShotsPlan []struct {
+				ShotIndex     int    `json:"shot_index"`
+				ShotScale     string `json:"shot_scale"`
+				ZoomFactor    string `json:"zoom_factor"`
+				FocalEquiv    string `json:"focal_equiv"`
+				ViewfinderURL string `json:"viewfinder_url"`
+			} `json:"shots_plan"`
+		} `json:"data"`
+	}
+	if dErr := json.Unmarshal(rec.Body.Bytes(), &parsed); dErr != nil {
+		t.Fatalf("decode response failed: %v", dErr)
+	}
+	if len(parsed.Data.ShotsPlan) != 4 {
+		t.Fatalf("expected 4 shots, got %d", len(parsed.Data.ShotsPlan))
+	}
+	wantScales := []string{"OBJ_HERO", "OBJ_HAND", "OBJ_SIDE45", "OBJ_MACRO"}
+	wantZooms := []string{"1x", "1.5x", "1.5x", "3x"}
+	for i, sp := range parsed.Data.ShotsPlan {
+		if sp.ShotScale != wantScales[i] || sp.ZoomFactor != wantZooms[i] {
+			t.Fatalf("shot %d scale/zoom mismatch: got (%s, %s), want (%s, %s)", i+1, sp.ShotScale, sp.ZoomFactor, wantScales[i], wantZooms[i])
+		}
+		if sp.ViewfinderURL == "" {
+			t.Fatalf("shot %d expected non-empty viewfinder_url", i+1)
+		}
+		if !strings.Contains(sp.ViewfinderURL, "_viewfinder_v2.jpg") {
+			t.Fatalf("shot %d expected upgraded _viewfinder_v2.jpg url, got %q", i+1, sp.ViewfinderURL)
+		}
+		localVf := srv.resolveJdLocalPathFromServeURL(cid, sp.ViewfinderURL)
+		if !jdLocalFileExists(localVf) {
+			t.Fatalf("shot %d expected readable local viewfinder file at %q (url=%q)", i+1, localVf, sp.ViewfinderURL)
+		}
+	}
+
+	// 再构造一篇缺失取景器的帖子测试批量回填接口 POST /api/jd/graphic/recipes/backfill-viewfinders
+	cid2, err2 := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuID:       "100061561960",
+		ProductName: "TCLT1000手电筒",
+		Title:       "夜爬山路手电亮度太重要了",
+		BodyText:    "测试批量回填",
+		AuditStatus: "pending",
+		OrgID:       1,
+	})
+	if err2 != nil {
+		t.Fatalf("save content 2 failed: %v", err2)
+	}
+	cid2Str := strconvInt64(cid2)
+	recipe2Path := filepath.Join(st.DataDir(), "jd", cid2Str, "recipe_meta.json")
+	_ = writeFileAtomicBytes(recipe2Path, rawLegacy)
+
+	bfReq := httptest.NewRequest(http.MethodPost, "/api/jd/graphic/recipes/backfill-viewfinders", nil)
+	bfReq.Header.Set("Authorization", "Bearer "+token)
+	bfRec := httptest.NewRecorder()
+	h.ServeHTTP(bfRec, bfReq)
+	if bfRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from backfill-viewfinders, got %d: %s", bfRec.Code, bfRec.Body.String())
+	}
+	var bfResp struct {
+		Data struct {
+			Total     int `json:"total"`
+			Healed    int `json:"healed"`
+			AlreadyOK int `json:"already_ok"`
+			Failed    int `json:"failed"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(bfRec.Body.Bytes(), &bfResp); err != nil {
+		t.Fatalf("decode backfill response failed: %v", err)
+	}
+	if bfResp.Data.Total != 2 || bfResp.Data.Healed != 1 || bfResp.Data.AlreadyOK != 1 || bfResp.Data.Failed != 0 {
+		t.Fatalf("unexpected backfill stats: %+v", bfResp.Data)
+	}
+
+	// 3) 测试同名文件主干回溯查找（UID 已改名，但 pose_url/env_url 文件名主干匹配）
+	cid3, err3 := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuID:       "100061561961",
+		ProductName: "手电筒改名UID测试",
+		Title:       "改名后同名主干回溯测试",
+		BodyText:    "测试同名主干",
+		AuditStatus: "pending",
+		OrgID:       1,
+	})
+	if err3 != nil {
+		t.Fatalf("save content 3 failed: %v", err3)
+	}
+	cid3Str := strconvInt64(cid3)
+	renamedRecipe := map[string]any{
+		"product_mode": "object",
+		"body_zone":    "object",
+		"shots_plan": []map[string]any{
+			{
+				"shot_index":     1,
+				"shot_scale":     "OBJ_HERO",
+				"shot_label":     "户外木桌开箱主视角",
+				"pose_uid":       "pose:OLD-RENAMED-999",
+				"pose_url":       "/api/jd/graphic/visual-assets/files/pose_single/obj_pose_88.png",
+				"env_uid":        "env:OLD-ENV-RENAMED-999",
+				"env_url":        "/api/jd/graphic/visual-assets/files/env_sheet/env-obj-88/obj_env_88.png",
+				"viewfinder_url": "/api/jd/files/" + cid3Str + "/composed/shot_01_viewfinder.png",
+			},
+		},
+	}
+	rawRenamed, _ := json.MarshalIndent(renamedRecipe, "", "  ")
+	_ = writeFileAtomicBytes(filepath.Join(st.DataDir(), "jd", cid3Str, "recipe_meta.json"), rawRenamed)
+
+	req3 := httptest.NewRequest(http.MethodGet, "/api/jd/graphic/contents/"+cid3Str+"/recipe", nil)
+	req3.Header.Set("Authorization", "Bearer "+token)
+	rec3 := httptest.NewRecorder()
+	h.ServeHTTP(rec3, req3)
+	if rec3.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for renamed stem lookup, got %d", rec3.Code)
+	}
+	var parsed3 struct {
+		Data struct {
+			ShotsPlan []struct {
+				ViewfinderURL string `json:"viewfinder_url"`
+			} `json:"shots_plan"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec3.Body.Bytes(), &parsed3)
+	if len(parsed3.Data.ShotsPlan) != 1 || parsed3.Data.ShotsPlan[0].ViewfinderURL == "" || !jdLocalFileExists(srv.resolveJdLocalPathFromServeURL(cid3, parsed3.Data.ShotsPlan[0].ViewfinderURL)) {
+		t.Fatalf("expected stem-matched shot to heal viewfinder, got %+v", parsed3.Data.ShotsPlan)
+	}
+
+	// 4) 测试底层资产彻底已被删除的历史贴：清掉失效本地路径、写 viewfinder_backfill_checked=true 且不报错
+	cid4, err4 := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuID:       "100061561962",
+		ProductName: "无底层资产测试贴",
+		Title:       "无底层资产测试",
+		BodyText:    "无底层资产",
+		AuditStatus: "pending",
+		OrgID:       1,
+	})
+	if err4 != nil {
+		t.Fatalf("save content 4 failed: %v", err4)
+	}
+	cid4Str := strconvInt64(cid4)
+	deletedRecipePath := filepath.Join(st.DataDir(), "jd", cid4Str, "recipe_meta.json")
+	deletedRecipe := map[string]any{
+		"product_mode": "wearable",
+		"body_zone":    "upper_body",
+		"shots_plan": []map[string]any{
+			{
+				"shot_index":     1,
+				"shot_scale":     "FULL_BODY",
+				"shot_label":     "全身正面",
+				"pose_uid":       "pose:MISSING-FOREVER",
+				"env_uid":        "env:MISSING-ENV-FOREVER",
+				"viewfinder_url": "/api/jd/files/" + cid4Str + "/composed/shot_01_viewfinder.png",
+			},
+		},
+	}
+	rawDeleted, _ := json.MarshalIndent(deletedRecipe, "", "  ")
+	_ = writeFileAtomicBytes(deletedRecipePath, rawDeleted)
+
+	bfReq2 := httptest.NewRequest(http.MethodPost, "/api/jd/graphic/recipes/backfill-viewfinders", nil)
+	bfReq2.Header.Set("Authorization", "Bearer "+token)
+	bfRec2 := httptest.NewRecorder()
+	h.ServeHTTP(bfRec2, bfReq2)
+	if bfRec2.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK from second backfill, got %d: %s", bfRec2.Code, bfRec2.Body.String())
+	}
+	var bfResp2 struct {
+		Data struct {
+			Total  int `json:"total"`
+			Failed int `json:"failed"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(bfRec2.Body.Bytes(), &bfResp2)
+	if bfResp2.Data.Total != 4 || bfResp2.Data.Failed != 0 {
+		t.Fatalf("expected 0 failed when unhealable post converges cleanly, got %+v", bfResp2.Data)
+	}
+	saved4Raw, _ := os.ReadFile(deletedRecipePath)
+	var saved4 map[string]any
+	_ = json.Unmarshal(saved4Raw, &saved4)
+	if chk, _ := saved4["viewfinder_v2_checked"].(bool); !chk {
+		t.Fatalf("expected viewfinder_v2_checked=true on converged recipe")
+	}
+	if sp4, _ := saved4["shots_plan"].([]any); len(sp4) > 0 {
+		if m4, _ := sp4[0].(map[string]any); m4["viewfinder_url"] != "" {
+			t.Fatalf("expected dead viewfinder_url cleared, got %v", m4["viewfinder_url"])
+		}
+	}
+
+	// 5) 测试资产库已整体更换并复用 UID（文件名主干不匹配）+ 仅本地 composed/ 下保留历史 pose.png/scene.png/viewfinder.png 时：
+	//    1) 拒绝被错位 UID 劫持；2) 回退 composed/ 合成 _viewfinder_v2.jpg；3) 物理删除旧 v1 viewfinder.png 与旧 _pose.png/_scene.png。
+	otherPosePath := filepath.Join(vaRoot, "pose_single", "unrelated_pose_999.png")
+	createTestJPEGFile(t, otherPosePath, 240, 320, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	_, _, _ = st.UpsertJdVisualAssetsBatch([]model.JdVisualAssetItem{
+		{
+			AssetUID:    "pose:pose-recycled-121",
+			AssetKind:   model.JdVisualAssetKindPoseSingle,
+			Slot:        "OBJ_HERO",
+			ProductMode: "wearable",
+			Title:       "已替换的新版动作121",
+			FilePath:    otherPosePath,
+			FileURL:     "/api/jd/graphic/visual-assets/files/pose_single/unrelated_pose_999.png",
+			Enabled:     true,
+		},
+	})
+	cid5, err5 := st.SaveJdContent(model.JdContentItem{
+		BizType:     "graphic",
+		SkuID:       "100061561963",
+		ProductName: "手电筒复用UID回退composed测试",
+		Title:       "复刻历史 composed 升级 v2",
+		BodyText:    "测试 composed 回退",
+		AuditStatus: "pending",
+		OrgID:       1,
+	})
+	if err5 != nil {
+		t.Fatalf("save content 5 failed: %v", err5)
+	}
+	cid5Str := strconvInt64(cid5)
+	comp5Dir := filepath.Join(st.DataDir(), "jd", cid5Str, "composed")
+	_ = os.MkdirAll(comp5Dir, 0o755)
+	histPose5 := filepath.Join(comp5Dir, "shot_01_pose.png")
+	histScene5 := filepath.Join(comp5Dir, "shot_01_scene.png")
+	histVf5 := filepath.Join(comp5Dir, "shot_01_viewfinder.png")
+	histPose5b := filepath.Join(comp5Dir, "shot_02_pose.png")
+	histScene5b := filepath.Join(comp5Dir, "shot_02_scene.png")
+	histVf5b := filepath.Join(comp5Dir, "shot_02_viewfinder.png")
+	createTestJPEGFile(t, histPose5, 768, 1024, color.RGBA{R: 35, G: 35, B: 35, A: 255})
+	createTestJPEGFile(t, histScene5, 768, 1024, color.RGBA{R: 92, G: 118, B: 96, A: 255})
+	createTestJPEGFile(t, histVf5, 768, 1024, color.RGBA{R: 80, G: 80, B: 80, A: 255})
+	createTestJPEGFile(t, histPose5b, 768, 1024, color.RGBA{R: 35, G: 35, B: 35, A: 255})
+	createTestJPEGFile(t, histScene5b, 768, 1024, color.RGBA{R: 110, G: 128, B: 105, A: 255})
+	createTestJPEGFile(t, histVf5b, 768, 1024, color.RGBA{R: 80, G: 80, B: 80, A: 255})
+	rec5 := map[string]any{
+		"product_mode": "object",
+		"body_zone":    "object",
+		"shots_plan": []map[string]any{
+			{
+				"shot_index":          1,
+				"shot_scale":          "OBJ_HERO",
+				"shot_label":          "户外木桌/石台开箱主视角中景",
+				"pose_uid":            "pose:pose-recycled-121",
+				"pose_url":            "/api/jd/graphic/visual-assets/files/pose_single/hist_obj_torch_0009.jpg",
+				"env_uid":             "env:env-missing-068-01",
+				"env_url":             "/api/jd/graphic/visual-assets/files/env_sheet/env-068/hist_env_torch_01.jpg",
+				"recomposed_pose_url": "/api/jd/files/" + cid5Str + "/composed/shot_01_pose.png",
+				"zoomed_env_url":      "/api/jd/files/" + cid5Str + "/composed/shot_01_scene.png",
+				"viewfinder_url":      "/api/jd/files/" + cid5Str + "/composed/shot_01_viewfinder.png",
+			},
+			{
+				"shot_index":          2,
+				"shot_scale":          "OBJ_HERO",
+				"shot_label":          "单手握持与真实点亮实测",
+				"pose_uid":            "pose:pose-recycled-121",
+				"pose_url":            "/api/jd/graphic/visual-assets/files/pose_single/hist_obj_torch_0009.jpg",
+				"env_uid":             "env:env-missing-068-01",
+				"env_url":             "/api/jd/graphic/visual-assets/files/env_sheet/env-068/hist_env_torch_01.jpg",
+				"recomposed_pose_url": "/api/jd/files/" + cid5Str + "/composed/shot_02_pose.png",
+				"zoomed_env_url":      "/api/jd/files/" + cid5Str + "/composed/shot_02_scene.png",
+				"viewfinder_url":      "/api/jd/files/" + cid5Str + "/composed/shot_02_viewfinder.png",
+			},
+		},
+	}
+	raw5, _ := json.MarshalIndent(rec5, "", "  ")
+	_ = writeFileAtomicBytes(filepath.Join(st.DataDir(), "jd", cid5Str, "recipe_meta.json"), raw5)
+
+	req5 := httptest.NewRequest(http.MethodGet, "/api/jd/graphic/contents/"+cid5Str+"/recipe", nil)
+	req5.Header.Set("Authorization", "Bearer "+token)
+	rec5Resp := httptest.NewRecorder()
+	h.ServeHTTP(rec5Resp, req5)
+	if rec5Resp.Code != http.StatusOK {
+		t.Fatalf("expected 200 OK for composed fallback self-heal, got %d: %s", rec5Resp.Code, rec5Resp.Body.String())
+	}
+	var parsed5 struct {
+		Data struct {
+			ShotsPlan []struct {
+				ShotScale     string `json:"shot_scale"`
+				ZoomFactor    string `json:"zoom_factor"`
+				ViewfinderURL string `json:"viewfinder_url"`
+			} `json:"shots_plan"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(rec5Resp.Body.Bytes(), &parsed5)
+	if len(parsed5.Data.ShotsPlan) != 2 {
+		t.Fatalf("expected 2 shots in cid5, got %d", len(parsed5.Data.ShotsPlan))
+	}
+	if parsed5.Data.ShotsPlan[0].ShotScale != "OBJ_HERO" || parsed5.Data.ShotsPlan[1].ShotScale != "OBJ_HAND" || parsed5.Data.ShotsPlan[1].ZoomFactor != "1.5x" {
+		t.Fatalf("expected object scales normalized to OBJ_HERO/OBJ_HAND (1.5x), got %+v", parsed5.Data.ShotsPlan)
+	}
+	for i, sp := range parsed5.Data.ShotsPlan {
+		if !strings.Contains(sp.ViewfinderURL, "_viewfinder_v2.jpg") {
+			t.Fatalf("cid5 shot %d expected _viewfinder_v2.jpg url, got %q", i+1, sp.ViewfinderURL)
+		}
+		if lp := srv.resolveJdLocalPathFromServeURL(cid5, sp.ViewfinderURL); !jdLocalFileExists(lp) {
+			t.Fatalf("cid5 shot %d expected v2 file on disk, got %q", i+1, lp)
+		}
+	}
+	if jdLocalFileExists(histVf5) || jdLocalFileExists(histPose5) || jdLocalFileExists(histScene5) ||
+		jdLocalFileExists(histVf5b) || jdLocalFileExists(histPose5b) || jdLocalFileExists(histScene5b) {
+		t.Fatalf("expected legacy v1 png files cleaned up: vf1=%v pose1=%v scene1=%v vf2=%v pose2=%v scene2=%v",
+			jdLocalFileExists(histVf5), jdLocalFileExists(histPose5), jdLocalFileExists(histScene5),
+			jdLocalFileExists(histVf5b), jdLocalFileExists(histPose5b), jdLocalFileExists(histScene5b))
+	}
+}
+
+func TestImportChineseFlatVisualAssetPack(t *testing.T) {
+	base := t.TempDir()
+	st, err := store.NewWithConfig(store.Config{DBPath: filepath.Join(base, "app.db"), DataDir: base})
+	if err != nil {
+		t.Fatalf("store init failed: %v", err)
+	}
+	defer st.Close()
+
+	zhRoot := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(zhRoot, "动作"), 0o755)
+	_ = os.MkdirAll(filepath.Join(zhRoot, "场景"), 0o755)
+	_ = os.MkdirAll(filepath.Join(zhRoot, "色卡"), 0o755)
+	_ = os.MkdirAll(filepath.Join(zhRoot, "规则"), 0o755)
+
+	createTestJPEGFile(t, filepath.Join(zhRoot, "动作", "动作1.jpg"), 300, 400, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	createTestJPEGFile(t, filepath.Join(zhRoot, "动作", "静物1.jpg"), 300, 400, color.RGBA{R: 255, G: 255, B: 255, A: 255})
+	poseIdx := []map[string]any{
+		{
+			"id":               "pose-001",
+			"asset_uid":        "pose:pose-001",
+			"title":            "青年男性自然站姿",
+			"cat_l3":           "",
+			"product_mode":     "wearable",
+			"pose_pool":        "WEAR_FULL",
+			"placement":        "wear_stand",
+			"body_zone":        "upper_body",
+			"slot":             "FULL_BODY",
+			"shot_scale":       "FULL_BODY",
+			"gender":           "male",
+			"age_group":        "young_adult",
+			"action_prompt_cn": "户外放松自然站姿",
+			"file_path":        "动作/动作1.jpg",
+		},
+		{
+			"id":               "pose-002",
+			"asset_uid":        "pose:pose-002",
+			"title":            "静物桌面主视角",
+			"cat_l3":           "",
+			"product_mode":     "object",
+			"pose_pool":        "STILL_ITEM",
+			"placement":        "flatlay",
+			"body_zone":        "object",
+			"slot":             "DETAIL_POV",
+			"shot_scale":       "OBJ_HERO",
+			"gender":           "none",
+			"age_group":        "all",
+			"action_prompt_cn": "桌面主体居中构图",
+			"file_path":        "动作/静物1.jpg",
+		},
+	}
+	rawPoses, _ := json.MarshalIndent(poseIdx, "", "  ")
+	_ = os.WriteFile(filepath.Join(zhRoot, "规则", "动作索引.json"), rawPoses, 0o644)
+
+	createTestJPEGFile(t, filepath.Join(zhRoot, "场景", "场景1-1.jpg"), 400, 300, color.RGBA{R: 120, G: 130, B: 140, A: 255})
+	createTestJPEGFile(t, filepath.Join(zhRoot, "场景", "静物场景1-1.jpg"), 400, 300, color.RGBA{R: 90, G: 80, B: 70, A: 255})
+	envIdx := []map[string]any{
+		{
+			"id":             "env-001-01",
+			"asset_uid":      "env:env-001-01",
+			"group_id":       "env-001",
+			"scene_group_id": "env-001",
+			"view_index":     1,
+			"total_views":    1,
+			"title":          "山野林间光影",
+			"cat_l3":         "",
+			"product_mode":   "wearable",
+			"scene_usage":    "human",
+			"space_env":      "outdoor",
+			"season_tag":     "all_season",
+			"env_variant":    "single",
+			"lighting_tag":   "overcast_day",
+			"suitable_zones": []string{"upper_body", "lower_body"},
+			"env_prompt_cn":  "开阔山野步道空镜",
+			"file_path":      "场景/场景1-1.jpg",
+		},
+		{
+			"id":             "env-002-01",
+			"asset_uid":      "env:env-002-01",
+			"group_id":       "env-002",
+			"scene_group_id": "env-002",
+			"view_index":     1,
+			"total_views":    1,
+			"title":          "营地木桌桌面",
+			"cat_l3":         "",
+			"product_mode":   "object",
+			"scene_usage":    "still",
+			"space_env":      "outdoor",
+			"season_tag":     "all_season",
+			"env_variant":    "single",
+			"lighting_tag":   "overcast_day",
+			"suitable_zones": []string{"object"},
+			"env_prompt_cn":  "干净户外木桌空镜",
+			"file_path":      "场景/静物场景1-1.jpg",
+		},
+	}
+	rawEnvs, _ := json.MarshalIndent(envIdx, "", "  ")
+	_ = os.WriteFile(filepath.Join(zhRoot, "规则", "场景索引.json"), rawEnvs, 0o644)
+
+	createTestPNGFile(t, filepath.Join(zhRoot, "色卡", "色卡1.png"), 240, 180, color.RGBA{R: 40, G: 44, B: 48, A: 255})
+	_ = os.WriteFile(filepath.Join(zhRoot, "规则", "色卡矩阵.json"), []byte(`{
+		"COLOR-DYN-001": {
+			"id": "COLOR-DYN-001",
+			"bucket": "dyn_hue_01_upper_body_001",
+			"title": "深炭黑调 · 上装配色方案",
+			"label": "深炭黑调 · 上装协调配色",
+			"cat_l3": "通用基础",
+			"body_zone": "upper_body",
+			"primary_hex": "#2A2C30",
+			"is_universal": true,
+			"file_path": "色卡/色卡1.png",
+			"zone_overrides": {"upper_body": {"upper_garment_hex": "#2A2C30"}}
+		}
+	}`), 0o644)
+	_ = os.WriteFile(filepath.Join(zhRoot, "规则", "素人骨相卡.json"), []byte(`[{"id":"PERSONA-ZH-1","title":"25岁青年","gender":"男","age":"25岁","age_group":"young_adult","prompt_only":true,"face_bone":"方圆骨相","hair":"短发","expression":"自然"}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(zhRoot, "规则", "机位规则.json"), []byte(`[{"id":"CAM-ZH-1","title":"26mm全身","prompt_only":true,"body_zones":["upper_body"],"shot_scales":["FULL_BODY"],"focal_length":"26mm","dof":"f/4.0"}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(zhRoot, "规则", "光影规则.json"), []byte(`[{"id":"LIGHT-ZH-1","title":"阴天自然光","prompt_only":true,"lighting_tag":"overcast_day","color_temp":"5800K"}]`), 0o644)
+	_ = os.WriteFile(filepath.Join(zhRoot, "规则", "资产清单.json"), []byte(`{"schema_version":"6.2.0","naming_scheme":"chinese_flat_v2"}`), 0o644)
+
+	srv := New(st, "test-jwt-zh", "")
+	_, code, err := srv.ImportVisualAssetsFromDir(zhRoot, "zh_test", true)
+	if err != nil || code != http.StatusOK {
+		t.Fatalf("ImportVisualAssetsFromDir(zhRoot) failed: code=%d err=%v", code, err)
+	}
+
+	items, stats, err := st.ListJdVisualAssets(model.JdVisualAssetFilter{})
+	if err != nil || len(items) != 8 || stats.Total != 8 {
+		t.Fatalf("expected 8 imported zh assets, got len=%d stats=%+v err=%v", len(items), stats, err)
+	}
+	var colorFound, stillPoseFound, stillEnvFound bool
+	for _, it := range items {
+		if it.AssetUID == "color:COLOR-DYN-001" {
+			colorFound = true
+			if it.FileURL != "/api/jd/graphic/visual-assets/files/color_harmony/%E8%89%B2%E5%8D%A11.png" {
+				t.Fatalf("expected flat color_harmony FileURL without category dir, got %s", it.FileURL)
+			}
+		}
+		if it.AssetUID == "pose:pose-002" && it.PosePool == "STILL_ITEM" {
+			stillPoseFound = true
+		}
+		if it.AssetUID == "env:env-002-01" && it.SceneUsage == "still" {
+			stillEnvFound = true
+		}
+	}
+	if !colorFound || !stillPoseFound || !stillEnvFound {
+		t.Fatalf("missing expected zh imported flags: color=%v stillPose=%v stillEnv=%v", colorFound, stillPoseFound, stillEnvFound)
+	}
+}
+
+func TestRunJdPromptRenderShotsErrorsOnMissingDeps(t *testing.T) {
+	tmpDir := t.TempDir()
+	fakeScript := filepath.Join(tmpDir, "fake_orchestrator.py")
+	pyBody := `import json, sys
+raw = sys.stdin.read()
+print(json.dumps({
+  "status": "OK",
+  "compose_warnings": ["Pillow 或 numpy 不可用，已跳过取景器与重排线稿合成"],
+  "shots_plan": [{"shot_index": 1, "shot_scale": "FULL_BODY"}]
+}, ensure_ascii=False))
+`
+	if err := os.WriteFile(fakeScript, []byte(pyBody), 0o755); err != nil {
+		t.Fatalf("write fake script failed: %v", err)
+	}
+	_, warnings, err := runJdPromptRenderShotsScript(context.Background(), fakeScript, map[string]any{
+		"compose_out_dir": filepath.Join(tmpDir, "out"),
+		"shots_plan":      []map[string]any{{"shot_index": 1}},
+	})
+	if err == nil {
+		t.Fatalf("expected error when render-shots produces no v2 viewfinder due to missing Pillow/numpy, warnings=%v", warnings)
+	}
+}

@@ -224,24 +224,30 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 		Remark:          "Sand AI 中国官方站，专用于 MAGI-2 视频生成与素材上传",
 	})
 
-	// 3.5 MiniMax-H3-Image 自建推理通道（显式配置了 MINIMAX_H3_BASE_URL 时同步写入）
-	h3Base := strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	// 3.5 英伟达自建双模型推理通道（显式配置了 MINIMAX_H3_BASE_URL / NVIDIA_SELFHOST_URL 时同步写入）
+	h3Base := strings.TrimRight(strings.TrimSpace(os.Getenv("NVIDIA_SELFHOST_URL")), "/")
+	if h3Base == "" {
+		h3Base = strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	}
+	if h3Base == "" {
+		h3Base = strings.TrimRight(strings.TrimSpace(mediaEnv["NVIDIA_SELFHOST_URL"]), "/")
+	}
 	if h3Base == "" {
 		h3Base = strings.TrimRight(strings.TrimSpace(mediaEnv["MINIMAX_H3_BASE_URL"]), "/")
 	}
 	if h3Base != "" {
 		candidates = append(candidates, model.AiProviderSite{
-			Name:            "MiniMax-H3 自建推理",
+			Name:            "英伟达自建",
 			BaseURL:         h3Base,
 			APIKey:          store.SanitizeAPIKey(mediaEnv["MINIMAX_H3_API_KEY"]),
 			ProtocolMode:    "minimax_h3",
 			Region:          "cn",
-			SupportedModels: []string{"minimax-h3-image"},
+			SupportedModels: []string{"minimax-h3-image", "qwen-image-2.1-turbo"},
 			AllowAnyModel:   false,
 			Priority:        135,
 			Enabled:         true,
 			Source:          "beike_yuntu",
-			Remark:          "AutoDL 云端自建 MiniMax-H3-Image v2.0 推理服务，支持 LoRA 热切换与多图编辑",
+			Remark:          "NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）",
 		})
 	}
 
@@ -334,14 +340,20 @@ func SyncFromBeikeYuntu(st *store.Store, overwriteExisting bool) (YuntuSyncRepor
 	return rep, nil
 }
 
-// EnsureMiniMaxH3DefaultSite 确保平台存在至少一条 MiniMax-H3 自建推理站点（若尚未配置则按环境或默认隧道地址创建；若配置了显式公网地址则自动升级占位本地端口）
+// EnsureMiniMaxH3DefaultSite 确保平台存在至少一条英伟达自建双模型推理站点（若尚未配置则按环境或默认隧道地址创建；已存在旧名时自动迁移名称与双模型绑定）
 func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 	if st == nil {
 		return nil
 	}
 	home, _ := os.UserHomeDir()
 	mediaEnv := parseSimpleEnvFile(filepath.Join(home, ".gemini", "config", "ai-media.env"))
-	explicitBase := strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	explicitBase := strings.TrimRight(strings.TrimSpace(os.Getenv("NVIDIA_SELFHOST_URL")), "/")
+	if explicitBase == "" {
+		explicitBase = strings.TrimRight(strings.TrimSpace(os.Getenv("MINIMAX_H3_BASE_URL")), "/")
+	}
+	if explicitBase == "" {
+		explicitBase = strings.TrimRight(strings.TrimSpace(mediaEnv["NVIDIA_SELFHOST_URL"]), "/")
+	}
 	if explicitBase == "" {
 		explicitBase = strings.TrimRight(strings.TrimSpace(mediaEnv["MINIMAX_H3_BASE_URL"]), "/")
 	}
@@ -350,14 +362,35 @@ func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 	if err != nil {
 		return err
 	}
+	defaultSelfHostModels := []string{"minimax-h3-image", "qwen-image-2.1-turbo"}
 	for _, s := range sites {
 		if ResolveProtocol(s) == "minimax_h3" {
 			curBase := strings.TrimRight(strings.TrimSpace(s.BaseURL), "/")
+			needSave := false
+			resetCheck := false
 			if explicitBase != "" && curBase == "http://127.0.0.1:6006" {
 				s.BaseURL = explicitBase
 				s.Enabled = true
+				needSave = true
+				resetCheck = true
+			}
+			trimmedName := strings.TrimSpace(s.Name)
+			if trimmedName == "" || trimmedName == "MiniMax-H3 自建推理" || trimmedName == "MiniMax-H3 自建" {
+				s.Name = "英伟达自建"
+				needSave = true
+			}
+			if strings.Contains(s.Remark, "MiniMax-H3-Image v2.0 推理服务") {
+				s.Remark = "NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）"
+				needSave = true
+			}
+			merged := mergeUniqueModelIDs(s.SupportedModels, defaultSelfHostModels)
+			if len(merged) != len(s.SupportedModels) {
+				s.SupportedModels = merged
+				needSave = true
+			}
+			if needSave {
 				_, saveErr := st.SaveAiProviderSite(s)
-				if saveErr == nil {
+				if saveErr == nil && resetCheck {
 					_ = st.UpdateAiSiteCheck(s.ID, "", "", s.SupportedModels)
 				}
 				return saveErr
@@ -371,22 +404,46 @@ func EnsureMiniMaxH3DefaultSite(st *store.Store) error {
 		h3Base = "http://127.0.0.1:6006"
 	}
 	_, err = st.SaveAiProviderSite(model.AiProviderSite{
-		Name:            "MiniMax-H3 自建推理",
+		Name:            "英伟达自建",
 		BaseURL:         h3Base,
 		APIKey:          store.SanitizeAPIKey(mediaEnv["MINIMAX_H3_API_KEY"]),
 		ProtocolMode:    "minimax_h3",
 		Region:          "cn",
-		SupportedModels: []string{"minimax-h3-image"},
+		SupportedModels: defaultSelfHostModels,
 		AllowAnyModel:   false,
 		Priority:        135,
 		Enabled:         enabled,
 		Source:          "beike_yuntu",
-		Remark:          "AutoDL 云端自建 MiniMax-H3-Image v2.0 推理服务，支持 LoRA 热切换与多图编辑",
+		Remark:          "NVIDIA RTX PRO 6000 自建双模型推理服务（MiniMax-H3-Image :6006 & Qwen-Image-2.1-Turbo :6007），统一 OpenAI /v1/images 接口与原位 LoRA 热切换（免 API Key）",
 	})
 	return err
 }
 
-// EnsureOfficialVendorSites 幂等补齐平台在用全部 14 家模型厂商的官方直连接口配置（已有站点保留不动，未配置密钥的官方接口以待配密钥停用态入库）
+// HasExplicitSelfHostConfig 判断环境变量或 ~/.gemini/config/ai-media.env 中是否显式配置了自建推理地址
+func HasExplicitSelfHostConfig() bool {
+	keys := []string{
+		"NVIDIA_SELFHOST_URL",
+		"MINIMAX_H3_BASE_URL",
+		"MINIMAX_H3_SELFHOST_URL",
+		"QWEN_IMAGE_SELFHOST_URL",
+		"QWEN_IMAGE_BASE_URL",
+	}
+	for _, k := range keys {
+		if strings.TrimSpace(os.Getenv(k)) != "" {
+			return true
+		}
+	}
+	home, _ := os.UserHomeDir()
+	mediaEnv := parseSimpleEnvFile(filepath.Join(home, ".gemini", "config", "ai-media.env"))
+	for _, k := range keys {
+		if strings.TrimSpace(mediaEnv[k]) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// EnsureOfficialVendorSites 幂等补齐平台在用全部 15 家模型厂商的官方直连接口配置（已有站点保留不动，未配置密钥的官方接口以待配密钥停用态入库）
 func EnsureOfficialVendorSites(st *store.Store) error {
 	if st == nil {
 		return nil
@@ -479,7 +536,7 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 				BaseURL:         "https://dashscope.aliyuncs.com",
 				ProtocolMode:    "dashscope",
 				Region:          "cn",
-				SupportedModels: []string{"qwen3.8-max", "qwen-image-3", "wan3.0-video", "wan3.0-video-prime"},
+				SupportedModels: []string{"qwen3.8-max", "qwen-image-3", "qwen-image-2.1-turbo", "wan3.0-video", "wan3.0-video-prime"},
 				Priority:        80,
 				Remark:          "阿里云百炼通义千问 / Qwen Image / Wan 视频官方直连通道",
 			},
@@ -654,7 +711,7 @@ func EnsureOfficialVendorSites(st *store.Store) error {
 	return nil
 }
 
-// FilterDiscoveredModelsForCatalog 将上游返回的原始模型列表收敛并映射为平台 37 标准模型 ID 清单
+// FilterDiscoveredModelsForCatalog 将上游返回的原始模型列表收敛并映射为平台 43 标准模型 ID 清单
 func FilterDiscoveredModelsForCatalog(discovered []string, catalog []model.AiModelCatalogItem) ([]string, string) {
 	if len(discovered) == 0 {
 		return nil, ""
@@ -736,7 +793,17 @@ func CalibrateProviderSites(st *store.Store) error {
 		changed := false
 		switch {
 		case ResolveProtocol(site) == "minimax_h3":
-			site.SupportedModels = []string{"minimax-h3-image"}
+			if len(site.SupportedModels) == 0 {
+				site.SupportedModels = filterModels([]string{"minimax-h3-image", "qwen-image-2.1-turbo"})
+				if len(site.SupportedModels) == 0 {
+					site.SupportedModels = []string{"minimax-h3-image", "qwen-image-2.1-turbo"}
+				}
+			} else if len(allowed) > 0 {
+				cleaned, _ := FilterDiscoveredModelsForCatalog(site.SupportedModels, catalog)
+				if len(cleaned) > 0 {
+					site.SupportedModels = cleaned
+				}
+			}
 			site.AllowAnyModel = false
 			if site.Priority <= 0 {
 				site.Priority = 135

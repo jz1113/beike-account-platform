@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import itertools
 import json
+import math
 import shutil
 import subprocess
 from collections import deque
@@ -28,6 +29,10 @@ from typing import Any
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFilter, ImageFont
+
+_PIL_RESAMPLE_NS = getattr(Image, "Resampling", Image)
+PIL_LANCZOS = getattr(_PIL_RESAMPLE_NS, "LANCZOS", 1)
+PIL_BILINEAR = getattr(_PIL_RESAMPLE_NS, "BILINEAR", 2)
 
 CANVAS_W = 768
 CANVAS_H = 1024
@@ -94,7 +99,7 @@ def load_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
 
 def compute_dhash(im: Image.Image, hash_size: int = 8) -> int:
     """计算 8x8 64-bit 差值感知哈希。"""
-    small = im.convert("L").resize((hash_size + 1, hash_size), Image.Resampling.BILINEAR)
+    small = im.convert("L").resize((hash_size + 1, hash_size), PIL_BILINEAR)
     arr = np.asarray(small, dtype=np.int16)
     diff = arr[:, 1:] > arr[:, :-1]
     bits = 0
@@ -423,7 +428,7 @@ def zoom_crop_scene(
     """对空镜进行光学变焦裁切并平滑缩放至 3:4 高清底板。"""
     im = Image.open(scene_path).convert("RGB")
     box = normalize_34_crop_box(norm_box, im.width, im.height)
-    return im.crop(box).resize(out_size, Image.Resampling.LANCZOS)
+    return im.crop(box).resize(out_size, PIL_LANCZOS)
 
 
 def _apply_erase_rects(
@@ -477,7 +482,7 @@ def recompose_pose_canvas(
         scale = target_h / max(1, patch.height)
         new_w = max(1, int(round(patch.width * scale)))
         new_h = max(1, int(round(patch.height * scale)))
-        resized = patch.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        resized = patch.resize((new_w, new_h), PIL_LANCZOS)
 
         px = int(round(cw * float(placement.get("x_center_ratio", 0.5)) - new_w / 2.0))
         py = int(round(ch * float(placement.get("y_bottom_ratio", 0.85)) - new_h))
@@ -491,7 +496,7 @@ def recompose_pose_canvas(
         scale = float(placement.get("scale", 0.81))
         new_w = max(1, int(round(patch.width * scale)))
         new_h = max(1, int(round(patch.height * scale)))
-        resized = patch.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        resized = patch.resize((new_w, new_h), PIL_LANCZOS)
 
         px = 0
         py = max(0, ch - new_h)
@@ -505,7 +510,7 @@ def recompose_pose_canvas(
         scale = float(placement.get("scale", 0.86))
         new_w = max(1, int(round(patch.width * scale)))
         new_h = max(1, int(round(patch.height * scale)))
-        resized = patch.resize((new_w, new_h), Image.Resampling.LANCZOS)
+        resized = patch.resize((new_w, new_h), PIL_LANCZOS)
 
         px = max(0, cw - new_w - right_margin_px)
         py = max(0, ch - new_h)
@@ -683,102 +688,199 @@ def render_viewfinder_guide(
     shot_meta: dict[str, Any],
     pose_info: dict[str, Any],
 ) -> Image.Image:
-    """合成仿 Apple iOS 原生相机取景器 HUD 构图导引图。"""
-    bg = zoomed_scene.resize((CANVAS_W, CANVAS_H), Image.Resampling.LANCZOS).convert("RGBA")
-    ov = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-    dr = ImageDraw.Draw(ov)
-    top_bar_h = 58
-    bot_bar_h = 128
+    """合成三段式全屏智能手机原生相机取景器 HUD 构图导引图 (768x1664，2x 超采样矢量抗锯齿)。"""
+    _ = pose_info
+    w, h = 768, 1664
+    vp_w, vp_h = CANVAS_W, CANVAS_H
+    vp_y0 = 208
+    vp_y1 = vp_y0 + vp_h
 
-    # 1. 细腻半透明白色九宫格三分构图线
-    for k in (1, 2):
-        gx = int(round(CANVAS_W * k / 3.0))
-        gy = int(round(CANVAS_H * k / 3.0))
-        dr.line([(gx, top_bar_h), (gx, CANVAS_H - bot_bar_h)], fill=(255, 255, 255, 76), width=1)
-        dr.line([(0, gy), (CANVAS_W, gy)], fill=(255, 255, 255, 76), width=1)
+    canvas_rgba = Image.new("RGBA", (w, h), (0, 0, 0, 255))
+    scene_vp = zoomed_scene.resize((vp_w, vp_h), PIL_LANCZOS).convert("RGBA")
 
-    # 2. 半透明柔和暗影垫底 + 柔白人物引导轮廓（淘汰刺眼青色方框与黄黑涂鸦）
-    cg = np.array(composed_pose.convert("L"))
-    ink_mask = (cg < 225).astype(np.uint8) * 255
-    shadow_a = np.array(Image.fromarray(ink_mask).filter(ImageFilter.MaxFilter(3)), dtype=np.float32) * 0.24
-    shadow_l = Image.new("RGBA", (CANVAS_W, CANVAS_H), (0, 0, 0, 0))
-    shadow_l.putalpha(Image.fromarray(np.clip(shadow_a, 0, 255).astype(np.uint8)))
-    bg = Image.alpha_composite(bg, shadow_l)
+    pg = np.asarray(composed_pose.convert("L").resize((vp_w, vp_h), PIL_BILINEAR), dtype=np.float32)
+    ink_bin = (pg < 236.0).astype(np.uint8) * 255
+    soft_shadow = np.asarray(
+        Image.fromarray(ink_bin).filter(ImageFilter.GaussianBlur(radius=1.8)),
+        dtype=np.float32,
+    ) * 0.22
+    shadow_l = Image.new("RGBA", (vp_w, vp_h), (0, 0, 0, 0))
+    shadow_l.putalpha(Image.fromarray(np.clip(soft_shadow, 0, 56).astype(np.uint8)))
+    scene_vp = Image.alpha_composite(scene_vp, shadow_l)
 
-    guide_a = np.clip((228.0 - cg) * 1.4, 0, 155).astype(np.uint8)
-    guide_layer = Image.new("RGBA", (CANVAS_W, CANVAS_H), (255, 255, 255, 0))
+    guide_a = np.clip((238.0 - pg) * 0.78, 0, 182).astype(np.uint8)
+    guide_layer = Image.new("RGBA", (vp_w, vp_h), (255, 255, 255, 0))
     guide_layer.putalpha(Image.fromarray(guide_a))
-    bg = Image.alpha_composite(bg, guide_layer)
+    scene_vp = Image.alpha_composite(scene_vp, guide_layer)
+    canvas_rgba.paste(scene_vp, (0, vp_y0))
 
-    # 3. iOS 经典苹果黄 #FFD60A 自动对焦框与小太阳曝光调光轴
-    bx0, by0, bx1, by1 = pose_info["bbox"]
-    fx = int(round((bx0 + bx1) / 2.0))
-    fy = int(round(by0 + max(36, (by1 - by0) * 0.20)))
-    fx = max(64, min(CANVAS_W - 84, fx))
-    fy = max(top_bar_h + 52, min(CANVAS_H - bot_bar_h - 52, fy))
-    fsz = 44
-    ios_gold = (255, 214, 10, 240)
-    dr.rectangle([fx - fsz, fy - fsz, fx + fsz, fy + fsz], outline=ios_gold, width=2)
-    tick = 8
-    dr.line([(fx, fy - fsz), (fx, fy - fsz + tick)], fill=ios_gold, width=2)
-    dr.line([(fx, fy + fsz), (fx, fy + fsz - tick)], fill=ios_gold, width=2)
-    dr.line([(fx - fsz, fy), (fx - fsz + tick, fy)], fill=ios_gold, width=2)
-    dr.line([(fx + fsz, fy), (fx + fsz - tick, fy)], fill=ios_gold, width=2)
-    sun_x, sun_y = fx + fsz + 14, fy
-    dr.line([(sun_x, fy - fsz + 6), (sun_x, fy + fsz - 6)], fill=(255, 214, 10, 180), width=1)
-    dr.ellipse([sun_x - 5, sun_y - 5, sun_x + 5, sun_y + 5], fill=ios_gold)
+    S = 2
+    ov2 = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(ov2)
+    has_zh = bool(_resolve_zh_font_path())
 
-    # 4. 顶部半透明暗色系统栏：闪电图标 + RAW 金标 + 等效焦段光圈
-    dr.rectangle([0, 0, CANVAS_W, top_bar_h], fill=(10, 10, 12, 168))
-    f_zoom = load_font(16)
-    f_xs = load_font(13)
-    dr.ellipse([20, 15, 48, 43], outline=(255, 255, 255, 200), width=2)
-    dr.polygon([(36, 20), (29, 30), (34, 30), (31, 38), (39, 28), (34, 28)], fill=(255, 255, 255, 225))
-    dr.rounded_rectangle([62, 16, 112, 42], radius=6, fill=(255, 214, 10, 245))
-    dr.text((71, 20), "RAW", font=f_xs, fill=(14, 14, 16, 255))
-    focal_eq = str(shot_meta.get("focal_eq") or "26mm f/4.0")
-    shot_idx = shot_meta.get("shot_index", 1)
-    dr.text((CANVAS_W - 210, 19), f"#{shot_idx} · {focal_eq}", font=f_zoom, fill=(245, 245, 247, 235))
+    def _font(pt: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+        return load_font(pt * S)
 
-    # 5. 底部 iOS 取景控制坞：半透明黑底 + 胶囊变焦圈 (.5 1× 1.5 2 3) + 白色双环快门钮
-    dr.rectangle([0, CANVAS_H - bot_bar_h, CANVAS_W, CANVAS_H], fill=(10, 10, 12, 184))
-    z_raw = str(shot_meta.get("zoom", "1x")).lower().strip()
+    def _draw_centered_text(cx: float, cy: float, txt: str, font_obj: Any, fill: tuple[int, int, int, int]) -> None:
+        bx0, by0, bx1, by1 = dr.textbbox((0, 0), txt, font=font_obj)
+        tw, th = bx1 - bx0, by1 - by0
+        tx = int(round(cx * S - tw / 2.0 - bx0))
+        ty = int(round(cy * S - th / 2.0 - by0))
+        dr.text((tx, ty), txt, font=font_obj, fill=fill)
+
+    for k in (1, 2):
+        gx = int(round(vp_w * k / 3.0)) * S
+        gy = int(round(vp_y0 + vp_h * k / 3.0)) * S
+        dr.line([(gx, vp_y0 * S), (gx, vp_y1 * S)], fill=(255, 255, 255, 88), width=S)
+        dr.line([(0, gy), (vp_w * S, gy)], fill=(255, 255, 255, 88), width=S)
+
+    dr.ellipse([(732 - 4) * S, (34 - 4) * S, (732 + 4) * S, (34 + 4) * S], fill=(75, 217, 100, 255))
+
+    top_cy = 122
+    ic_white = (244, 244, 248, 240)
+    sw = int(2.6 * S)
+
+    fx0, fy0 = 58 * S, top_cy * S
+    dr.line([(fx0 + 4 * S, fy0 - 15 * S), (fx0 - 7 * S, fy0 + 1 * S), (fx0 + 2 * S, fy0 + 1 * S), (fx0 - 5 * S, fy0 + 15 * S)], fill=ic_white, width=sw)
+    dr.line([(fx0 - 15 * S, fy0 - 14 * S), (fx0 + 15 * S, fy0 + 14 * S)], fill=(0, 0, 0, 255), width=int(5.2 * S))
+    dr.line([(fx0 - 14 * S, fy0 - 13 * S), (fx0 + 14 * S, fy0 + 13 * S)], fill=ic_white, width=sw)
+
+    mx0, my0 = 136 * S, top_cy * S
+    dr.ellipse([mx0 + 2 * S, my0 - 15 * S, mx0 + 10 * S, my0 - 7 * S], fill=ic_white)
+    dr.line([(mx0 - 9 * S, my0 - 2 * S), (mx0 + 5 * S, my0 - 5 * S), (mx0 + 12 * S, my0 + 2 * S)], fill=ic_white, width=sw)
+    dr.line([(mx0 + 3 * S, my0 - 4 * S), (mx0 - 2 * S, my0 + 6 * S), (mx0 - 11 * S, my0 + 13 * S)], fill=ic_white, width=sw)
+    dr.line([(mx0 - 1 * S, my0 + 5 * S), (mx0 + 9 * S, my0 + 14 * S)], fill=ic_white, width=sw)
+    dr.line([(mx0 - 16 * S, my0 - 14 * S), (mx0 + 16 * S, my0 + 14 * S)], fill=(0, 0, 0, 255), width=int(5.2 * S))
+    dr.line([(mx0 - 15 * S, my0 - 13 * S), (mx0 + 15 * S, my0 + 13 * S)], fill=ic_white, width=sw)
+
+    bx0, by0 = 216 * S, top_cy * S
+    dr.rounded_rectangle([bx0 - 13 * S, by0 - 13 * S, bx0 + 13 * S, by0 + 13 * S], radius=4 * S, outline=ic_white, width=sw)
+    dr.line([(bx0 - 16 * S, by0 - 15 * S), (bx0 + 16 * S, by0 + 15 * S)], fill=(0, 0, 0, 255), width=int(5.2 * S))
+    dr.line([(bx0 - 15 * S, by0 - 14 * S), (bx0 + 15 * S, by0 + 14 * S)], fill=ic_white, width=sw)
+
+    focal_eq = str(shot_meta.get("focal_eq") or shot_meta.get("focal_equiv") or "26mm f/2.8").strip()
+    _draw_centered_text(384, top_cy, focal_eq, _font(19), (148, 148, 156, 235))
+
+    lx0, ly0 = 552 * S, top_cy * S
+    live_gold = (229, 168, 59, 245)
+    dr.ellipse([lx0 - 5 * S, ly0 - 5 * S, lx0 + 5 * S, ly0 + 5 * S], fill=live_gold)
+    dr.ellipse([lx0 - 10 * S, ly0 - 10 * S, lx0 + 10 * S, ly0 + 10 * S], outline=live_gold, width=int(2.2 * S))
+    for k in range(16):
+        ang = (2.0 * math.pi * k) / 16.0
+        px = lx0 + math.cos(ang) * 15.5 * S
+        py = ly0 + math.sin(ang) * 15.5 * S
+        dr.ellipse([px - 1.4 * S, py - 1.4 * S, px + 1.4 * S, py + 1.4 * S], fill=live_gold)
+
+    gx0, gy0 = 632 * S, top_cy * S
+    dr.line([(gx0 - 13 * S, gy0 - 5 * S), (gx0, gy0 - 13 * S), (gx0 + 13 * S, gy0 - 5 * S)], fill=ic_white, width=sw)
+    for row_i in range(2):
+        for col_i in (-1, 0, 1):
+            dx = gx0 + col_i * 9 * S
+            dy = gy0 + (2 + row_i * 8) * S
+            dr.ellipse([dx - 2.3 * S, dy - 2.3 * S, dx + 2.3 * S, dy + 2.3 * S], fill=ic_white)
+
+    sx0, sy0 = 710 * S, top_cy * S
+    hex_pts = [(sx0 + math.cos(math.radians(60 * k - 90)) * 15.5 * S, sy0 + math.sin(math.radians(60 * k - 90)) * 15.5 * S) for k in range(6)]
+    dr.polygon(hex_pts, outline=ic_white, width=sw)
+    dr.ellipse([sx0 - 5.5 * S, sy0 - 5.5 * S, sx0 + 5.5 * S, sy0 + 5.5 * S], outline=ic_white, width=sw)
+    rx, ry = sx0 + 12 * S, sy0 - 12 * S
+    dr.ellipse([rx - 5.5 * S, ry - 5.5 * S, rx + 5.5 * S, ry + 5.5 * S], fill=(0, 0, 0, 255))
+    dr.ellipse([rx - 4 * S, ry - 4 * S, rx + 4 * S, ry + 4 * S], fill=(255, 69, 58, 255))
+
+    pill_cy = 1152
+    pill_bg = (30, 30, 34, 152)
+    pill_gold = (232, 168, 56, 255)
+    lc_x, lc_y, lc_r = 76 * S, pill_cy * S, 28 * S
+    dr.ellipse([lc_x - lc_r, lc_y - lc_r, lc_x + lc_r, lc_y + lc_r], fill=pill_bg)
+    dr.ellipse([lc_x - 12 * S, lc_y - 12 * S, lc_x + 12 * S, lc_y + 12 * S], outline=pill_gold, width=int(2.2 * S))
+    dr.ellipse([lc_x - 5 * S, lc_y - 4 * S, lc_x - 2 * S, lc_y - 1 * S], fill=pill_gold)
+    dr.ellipse([lc_x + 2 * S, lc_y - 4 * S, lc_x + 5 * S, lc_y - 1 * S], fill=pill_gold)
+    dr.arc([lc_x - 7 * S, lc_y - 2 * S, lc_x + 7 * S, lc_y + 8 * S], start=15, end=165, fill=pill_gold, width=int(2.0 * S))
+
+    z_raw = str(shot_meta.get("zoom") or shot_meta.get("zoom_factor") or "1x").lower().strip()
     if z_raw in ("0.5x", "0.7x"):
-        active_slot = ".5"
+        act_idx, slot_nums = 0, ["0.7" if z_raw == "0.7x" else "0.5", "1", "1.5", "2", "3"]
     elif z_raw in ("1.2x", "1.5x"):
-        active_slot = "1.5"
+        act_idx, slot_nums = 2, ["0.5", "1", "1.2" if z_raw == "1.2x" else "1.5", "2", "3"]
     elif z_raw in ("2x", "2.5x"):
-        active_slot = "2"
+        act_idx, slot_nums = 3, ["0.5", "1", "1.5", "2.5" if z_raw == "2.5x" else "2", "3"]
     elif z_raw == "3x":
-        active_slot = "3"
+        act_idx, slot_nums = 4, ["0.5", "1", "1.5", "2", "3"]
     else:
-        active_slot = "1×"
-    ios_zooms = [".5", "1×", "1.5", "2", "3"]
-    dial_w, dial_h = 266, 40
-    dial_x0 = (CANVAS_W - dial_w) // 2
-    dial_y0 = CANVAS_H - bot_bar_h + 10
-    dr.rounded_rectangle([dial_x0, dial_y0, dial_x0 + dial_w, dial_y0 + dial_h], radius=20, fill=(28, 28, 32, 200))
-    btn_d = 32
-    step_x = dial_w // len(ios_zooms)
-    for zi, z_lbl in enumerate(ios_zooms):
-        cx_z = dial_x0 + step_x * zi + step_x // 2
-        cy_z = dial_y0 + dial_h // 2
-        is_act = z_lbl == active_slot
+        act_idx, slot_nums = 1, ["0.5", "1", "1.5", "2", "3"]
+
+    cap_w, cap_h = 344 * S, 64 * S
+    cap_x0 = (w * S - cap_w) // 2
+    cap_y0 = pill_cy * S - cap_h // 2
+    dr.rounded_rectangle([cap_x0, cap_y0, cap_x0 + cap_w, cap_y0 + cap_h], radius=cap_h // 2, fill=(28, 28, 32, 145))
+    f_zoom = _font(19)
+    step_px = cap_w / float(len(slot_nums))
+    act_r = 26 * S
+    for zi, num_s in enumerate(slot_nums):
+        zcx = (cap_x0 + step_px * (zi + 0.5)) / float(S)
+        is_act = zi == act_idx
+        lbl = f"{num_s}x" if is_act else num_s
         if is_act:
-            dr.ellipse([cx_z - btn_d // 2, cy_z - btn_d // 2, cx_z + btn_d // 2, cy_z + btn_d // 2], fill=(58, 58, 62, 245))
-            fg = (255, 214, 10, 255)
+            zx_s, zy_s = int(round(zcx * S)), int(round(pill_cy * S))
+            dr.ellipse([zx_s - act_r, zy_s - act_r, zx_s + act_r, zy_s + act_r], fill=(20, 20, 22, 215))
+            fg = pill_gold
         else:
-            fg = (235, 235, 240, 210)
-        bb = dr.textbbox((0, 0), z_lbl, font=f_xs)
-        tw, th = bb[2] - bb[0], bb[3] - bb[1]
-        dr.text((cx_z - tw / 2, cy_z - th / 2 - 2), z_lbl, font=f_xs, fill=fg)
+            fg = (242, 242, 247, 235)
+        _draw_centered_text(zcx, pill_cy, lbl, f_zoom, fg)
 
-    # 居中双环白色快门按钮
-    sh_x, sh_y = CANVAS_W // 2, CANVAS_H - 36
-    dr.ellipse([sh_x - 28, sh_y - 28, sh_x + 28, sh_y + 28], outline=(255, 255, 255, 235), width=3)
-    dr.ellipse([sh_x - 22, sh_y - 22, sh_x + 22, sh_y + 22], fill=(255, 255, 255, 240))
+    rc_x = 692 * S
+    rc_y_top = 1054 * S
+    rc_y_bot = pill_cy * S
+    dr.ellipse([rc_x - lc_r, rc_y_top - lc_r, rc_x + lc_r, rc_y_top + lc_r], fill=pill_bg)
+    dr.ellipse([rc_x - 11 * S, rc_y_top - 8 * S, rc_x + 11 * S, rc_y_top + 11 * S], outline=ic_white, width=int(2.2 * S))
+    dr.polygon([(rc_x - 9 * S, rc_y_top - 5 * S), (rc_x - 11 * S, rc_y_top - 13 * S), (rc_x - 3 * S, rc_y_top - 8 * S)], fill=ic_white)
+    dr.polygon([(rc_x + 9 * S, rc_y_top - 5 * S), (rc_x + 11 * S, rc_y_top - 13 * S), (rc_x + 3 * S, rc_y_top - 8 * S)], fill=ic_white)
+    dr.ellipse([rc_x - 5 * S, rc_y_top - 2 * S, rc_x - 2 * S, rc_y_top + 1 * S], fill=ic_white)
+    dr.ellipse([rc_x + 2 * S, rc_y_top - 2 * S, rc_x + 5 * S, rc_y_top + 1 * S], fill=ic_white)
 
-    return Image.alpha_composite(bg, ov).convert("RGB")
+    dr.ellipse([rc_x - lc_r, rc_y_bot - lc_r, rc_x + lc_r, rc_y_bot + lc_r], fill=pill_bg)
+    dr.rounded_rectangle([rc_x - 13 * S, rc_y_bot - 10 * S, rc_x + 13 * S, rc_y_bot + 10 * S], radius=3 * S, outline=ic_white, width=int(2.2 * S))
+    dr.line([(rc_x - 12 * S, rc_y_bot - 4 * S), (rc_x + 12 * S, rc_y_bot - 4 * S)], fill=ic_white, width=int(1.8 * S))
+    dr.line([(rc_x - 12 * S, rc_y_bot + 4 * S), (rc_x + 12 * S, rc_y_bot + 4 * S)], fill=ic_white, width=int(1.8 * S))
+
+    dr.line([(374 * S, 1261 * S), (384 * S, 1253 * S), (394 * S, 1261 * S)], fill=(110, 110, 116, 235), width=int(2.5 * S))
+    modes = ["夜景", "人像", "拍照", "录像", "ARRI 电影"] if has_zh else ["NIGHT", "PORTRAIT", "PHOTO", "VIDEO", "CINE"]
+    active_mode = ("人像" if has_zh else "PORTRAIT") if z_raw in ("2x", "2.5x") else ("拍照" if has_zh else "PHOTO")
+    for mx, mlbl in zip([110, 232, 384, 530, 678], modes):
+        m_color = (229, 168, 59, 255) if mlbl == active_mode else (235, 235, 240, 235)
+        _draw_centered_text(mx, 1306, mlbl, _font(24), m_color)
+
+    sh_cy = 1456
+    th_cx, th_cy, th_r = 116, sh_cy, 42
+    zw, zh = zoomed_scene.size
+    side = min(zw, zh)
+    sq = zoomed_scene.crop(((zw - side) // 2, (zh - side) // 2, (zw + side) // 2, (zh + side) // 2))
+    d2 = th_r * 2 * S
+    thumb_sq = sq.resize((d2, d2), PIL_LANCZOS).convert("RGBA")
+    mask2 = Image.new("L", (d2, d2), 0)
+    ImageDraw.Draw(mask2).ellipse([0, 0, d2 - 1, d2 - 1], fill=255)
+    thumb_sq.putalpha(mask2)
+    ov2.paste(thumb_sq, ((th_cx - th_r) * S, (th_cy - th_r) * S), thumb_sq)
+    dr.ellipse([(th_cx - th_r) * S, (th_cy - th_r) * S, (th_cx + th_r) * S, (th_cy + th_r) * S], outline=(145, 145, 152, 135), width=int(2.0 * S))
+
+    sh_cx = 384
+    dr.ellipse([sh_cx * S - 68 * S, sh_cy * S - 68 * S, sh_cx * S + 68 * S, sh_cy * S + 68 * S], outline=(128, 128, 134, 225), width=int(3.2 * S))
+    dr.ellipse([sh_cx * S - 58 * S, sh_cy * S - 58 * S, sh_cx * S + 58 * S, sh_cy * S + 58 * S], fill=(255, 255, 255, 255))
+
+    fl_cx, fl_r, fl_cy = 652 * S, 42 * S, sh_cy * S
+    dr.ellipse([fl_cx - fl_r, fl_cy - fl_r, fl_cx + fl_r, fl_cy + fl_r], fill=(28, 28, 30, 255))
+    ar = 15 * S
+    dr.arc([fl_cx - ar, fl_cy - ar, fl_cx + ar, fl_cy + ar], start=205, end=340, fill=ic_white, width=sw)
+    dr.arc([fl_cx - ar, fl_cy - ar, fl_cx + ar, fl_cy + ar], start=25, end=160, fill=ic_white, width=sw)
+    dr.polygon([(fl_cx + 15 * S, fl_cy - 5 * S), (fl_cx + 8 * S, fl_cy - 7 * S), (fl_cx + 14 * S, fl_cy - 12 * S)], fill=ic_white)
+    dr.polygon([(fl_cx - 15 * S, fl_cy + 5 * S), (fl_cx - 8 * S, fl_cy + 7 * S), (fl_cx - 14 * S, fl_cy + 12 * S)], fill=ic_white)
+
+    bar_w, bar_h = 268 * S, 8 * S
+    dr.rounded_rectangle([384 * S - bar_w // 2, 1638 * S - bar_h // 2, 384 * S + bar_w // 2, 1638 * S + bar_h // 2], radius=bar_h // 2, fill=(99, 99, 102, 235))
+
+    ov1x = ov2.resize((w, h), PIL_LANCZOS)
+    return Image.alpha_composite(canvas_rgba, ov1x).convert("RGB")
 
 
 def make_grid_2x2(images: list[Image.Image], gap: int = 16, bg_color=(245, 246, 248)) -> Image.Image:
@@ -792,7 +894,7 @@ def make_grid_2x2(images: list[Image.Image], gap: int = 16, bg_color=(245, 246, 
         (w + gap * 2, h + gap * 2),
     ]
     for im, (x, y) in zip(images[:4], coords):
-        grid.paste(im.resize((w, h), Image.Resampling.LANCZOS), (x, y))
+        grid.paste(im.resize((w, h), PIL_LANCZOS), (x, y))
     return grid
 
 
@@ -815,8 +917,8 @@ def make_wireframe_compare(pairs: list[tuple[Image.Image, Image.Image, str]]) ->
         oy = pad + row * (cell_h + top_h + pad)
         draw.text((ox + 6, oy + 8), label, font=font, fill=(30, 35, 45))
 
-        orig_r = orig.resize((cell_w, cell_h), Image.Resampling.LANCZOS)
-        comp_r = comp.resize((cell_w, cell_h), Image.Resampling.LANCZOS)
+        orig_r = orig.resize((cell_w, cell_h), PIL_LANCZOS)
+        comp_r = comp.resize((cell_w, cell_h), PIL_LANCZOS)
         board.paste(orig_r, (ox, oy + top_h))
         board.paste(comp_r, (ox + cell_w + pad, oy + top_h))
         draw.rectangle([ox, oy + top_h, ox + cell_w - 1, oy + top_h + cell_h - 1], outline=(200, 205, 215), width=2)

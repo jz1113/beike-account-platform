@@ -192,6 +192,7 @@ func ComflyPresetCatalog() []comflyPresetEntry {
 		unit("seedream-v5.5", "Seedream 5.5", "bytedance", "image", "字节即梦 Seedream 5.5 旗舰生图与多图参考（含 PE 优化）", "即梦旗舰", 0.18, 3),
 		unit("doubao-seedream-5-0-flash-260915", "Seedream 5.0 Flash", "bytedance", "image", "火山方舟 Seedream 5.0 Flash 高速生图与编辑模型", "", 0.12, 2),
 		unit("qwen-image-3", "Qwen Image 3", "alibaba", "image", "通义千问 Qwen Image 3 文生图与多参考图编辑", "", 0.15, 3),
+		unit("qwen-image-2.1-turbo", "Qwen-Image-2.1-Turbo", "alibaba", "image", "开源通义千问 Qwen-Image-2.1-Turbo 8步极速文生图与多图编辑（支持 RGBA 透明通道）", "自建极速", 0.05, 1),
 
 		// ── 视频生成（12）
 		unit("gemini-omni-1.2-flash", "Gemini Omni 1.2 Flash", "google", "video", "全模态视频生成 · 文生/首尾帧/全能参考/编辑/延长", "", 0.60, 10),

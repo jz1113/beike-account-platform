@@ -126,8 +126,18 @@ func fileModUnix(path string) int64 {
 
 func loadJdSeedAssetSnapshot() *jdSeedAssetSnapshot {
 	dir := resolveJdSeedAssetLibDir()
-	posePath := filepath.Join(dir, "pose_singles", "pose_index.json")
-	envPath := filepath.Join(dir, "env_sheets", "env_index.json")
+	posePath := resolveFirstExistingVisualPackFile(
+		dir,
+		filepath.Join("规则", "动作索引.json"),
+		filepath.Join("动作", "动作索引.json"),
+		filepath.Join("pose_singles", "pose_index.json"),
+	)
+	envPath := resolveFirstExistingVisualPackFile(
+		dir,
+		filepath.Join("规则", "场景索引.json"),
+		filepath.Join("场景", "场景索引.json"),
+		filepath.Join("env_sheets", "env_index.json"),
+	)
 	poseMod := fileModUnix(posePath)
 	envMod := fileModUnix(envPath)
 
@@ -166,13 +176,27 @@ func loadJdSeedAssetSnapshot() *jdSeedAssetSnapshot {
 			}
 		}
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "color_harmony", "color_harmony_matrix.json")); err == nil {
+	colorMatrixPath := resolveFirstExistingVisualPackFile(
+		dir,
+		filepath.Join("规则", "色卡矩阵.json"),
+		filepath.Join("色卡", "色卡矩阵.json"),
+		filepath.Join("color_harmony", "color_harmony_matrix.json"),
+	)
+	if raw, err := os.ReadFile(colorMatrixPath); err == nil {
 		_ = json.Unmarshal(raw, &snap.ColorMatrix)
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "cards", "persona_cards.json")); err == nil {
+	personaPath := filepath.Join(dir, "规则", "素人骨相卡.json")
+	if _, err := os.Stat(personaPath); err != nil {
+		personaPath = filepath.Join(dir, "cards", "persona_cards.json")
+	}
+	if raw, err := os.ReadFile(personaPath); err == nil {
 		_ = json.Unmarshal(raw, &snap.Personas)
 	}
-	if raw, err := os.ReadFile(filepath.Join(dir, "cards", "camera_lighting_cards.json")); err == nil {
+	cameraPath := filepath.Join(dir, "规则", "机位规则.json")
+	if _, err := os.Stat(cameraPath); err != nil {
+		cameraPath = filepath.Join(dir, "cards", "camera_lighting_cards.json")
+	}
+	if raw, err := os.ReadFile(cameraPath); err == nil {
 		_ = json.Unmarshal(raw, &snap.CameraCards)
 	}
 

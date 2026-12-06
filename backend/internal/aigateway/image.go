@@ -42,6 +42,7 @@ type ImageInvokeRequest struct {
 	Async             *bool          `json:"async"`
 	SiteID            int64          `json:"siteId"`
 	ExcludeSiteIDs    []int64        `json:"excludeSiteIds,omitempty"`
+	StrictSelfHost    bool           `json:"strictSelfHost,omitempty"`
 	ScopeType         string         `json:"scopeType"`
 	ProjectKey        string         `json:"projectKey"`
 	DisablePE         bool           `json:"disablePe"`
@@ -74,7 +75,39 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	if len(candidates) == 0 {
 		return nil, fmt.Errorf("未找到支持绘图模型「%s」的已启用站点", canonical)
 	}
-	candidates = filterExcludedSites(candidates, req.ExcludeSiteIDs)
+	if req.StrictSelfHost {
+		selfHostOnly := make([]model.AiProviderSite, 0, len(candidates))
+		for _, site := range candidates {
+			if ResolveProtocol(site) == "minimax_h3" {
+				selfHostOnly = append(selfHostOnly, site)
+			}
+		}
+		if len(selfHostOnly) == 0 {
+			return nil, fmt.Errorf("当前仅允许使用自建算力路由，未找到支持绘图模型「%s」的可用自建站点", canonical)
+		}
+		// 严格自建模式下若调用方显式排除了全部自建站点，禁止退回或静默放行，直接报错阻断
+		if len(req.ExcludeSiteIDs) > 0 {
+			excluded := make(map[int64]bool, len(req.ExcludeSiteIDs))
+			for _, id := range req.ExcludeSiteIDs {
+				if id > 0 {
+					excluded[id] = true
+				}
+			}
+			remaining := make([]model.AiProviderSite, 0, len(selfHostOnly))
+			for _, site := range selfHostOnly {
+				if !excluded[site.ID] {
+					remaining = append(remaining, site)
+				}
+			}
+			if len(remaining) == 0 {
+				return nil, fmt.Errorf("当前仅允许使用自建算力路由，支持绘图模型「%s」的自建站点均已被排除", canonical)
+			}
+			selfHostOnly = remaining
+		}
+		candidates = selfHostOnly
+	} else {
+		candidates = filterExcludedSites(candidates, req.ExcludeSiteIDs)
+	}
 
 	aspect := strings.TrimSpace(req.AspectRatio)
 	if aspect == "" {
@@ -102,6 +135,12 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 	var lastRaw string
 
 	for _, site := range candidates {
+		if ctx.Err() != nil {
+			if lastErr == nil {
+				lastErr = ctx.Err()
+			}
+			break
+		}
 		proto := ResolveProtocol(site)
 		wireModel := ResolveWireModel(site, canonical)
 		root := normalizeRootURL(site.BaseURL)
@@ -111,14 +150,23 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			if len(refs) == 0 && peEnabled && strings.TrimSpace(req.Lora) == "" {
 				h3Prompt = finalPrompt
 			}
-			directURLs, acceptedURL, reqSummary, respSummary, acceptedStatus, h3Err := SubmitMiniMaxH3Image(ctx, st, site, req, h3Prompt, aspect)
+			directURLs, upTaskID, selfPollURL, acceptedURL, reqSummary, respSummary, acceptedStatus, h3Err := SubmitSelfHostImage(ctx, st, site, req, h3Prompt, aspect, wireModel)
 			dur := time.Since(started).Milliseconds()
 			if h3Err != nil {
 				lastErr = fmt.Errorf("[%s] %s", site.Name, h3Err.Error())
 				if respRaw, ok := respSummary["raw"].(string); ok {
 					lastRaw = respRaw
 				}
-				if acceptedStatus >= 400 && acceptedStatus < 500 && !ShouldFallbackRoute(acceptedStatus, nil) {
+				if ctx.Err() != nil {
+					break
+				}
+				if acceptedStatus > 0 {
+					if !ShouldFallbackRoute(acceptedStatus, []byte(lastRaw)) {
+						break
+					}
+					continue
+				}
+				if !isPreConnectNetworkError(h3Err) {
 					break
 				}
 				continue
@@ -126,28 +174,36 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			reqJSON, _ := json.Marshal(reqSummary)
 			respJSON, _ := json.Marshal(respSummary)
 			task := model.AiTask{
-				TaskID:       taskID,
-				Modality:     "image",
-				ScopeType:    scopeType,
-				ProjectKey:   req.ProjectKey,
-				ModelID:      canonical,
-				WireModel:    wireModel,
-				SiteID:       site.ID,
-				SiteName:     site.Name,
-				SiteBaseURL:  site.BaseURL,
-				SubmitURL:    acceptedURL,
-				Status:       "SUCCEEDED",
-				Progress:     "100%",
-				ResultURLs:   directURLs,
-				PEEnabled:    peEnabled,
-				PEMode:       peMode,
-				RawPrompt:    strings.TrimSpace(req.Prompt),
-				FinalPrompt:  h3Prompt,
-				RequestJSON:  truncateString(string(reqJSON), 4000),
-				RawResponse:  truncateString(string(respJSON), 8000),
-				DurationMs:   dur,
-				CreatedBy:    req.CreatedBy,
-				OwnerSubject: req.OwnerSubject,
+				TaskID:         taskID,
+				Modality:       "image",
+				ScopeType:      scopeType,
+				ProjectKey:     req.ProjectKey,
+				ModelID:        canonical,
+				WireModel:      wireModel,
+				SiteID:         site.ID,
+				SiteName:       site.Name,
+				SiteBaseURL:    site.BaseURL,
+				UpstreamTaskID: upTaskID,
+				SubmitURL:      acceptedURL,
+				PollURL:        selfPollURL,
+				Status:         "SUCCEEDED",
+				Progress:       "100%",
+				ResultURLs:     directURLs,
+				PEEnabled:      peEnabled,
+				PEMode:         peMode,
+				RawPrompt:      strings.TrimSpace(req.Prompt),
+				FinalPrompt:    h3Prompt,
+				RequestJSON:    truncateString(string(reqJSON), 4000),
+				RawResponse:    truncateString(string(respJSON), 8000),
+				DurationMs:     dur,
+				CreatedBy:      req.CreatedBy,
+				OwnerSubject:   req.OwnerSubject,
+			}
+			logMsg := fmt.Sprintf("英伟达自建 (%s) 生图成功", canonical)
+			if len(directURLs) == 0 && upTaskID != "" {
+				task.Status = "RUNNING"
+				task.Progress = "15%"
+				logMsg = fmt.Sprintf("英伟达自建 (%s) 异步任务已提交", canonical)
 			}
 			if err := saveAcceptedTask(st, task); err != nil {
 				return nil, err
@@ -162,7 +218,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 				ClientIP:   req.ClientIP,
 				SignValid:  true,
 				StatusCode: acceptedStatus,
-				Message:    "MiniMax-H3-Image 生图成功",
+				Message:    logMsg,
 				DurationMs: dur,
 			})
 			return &task, nil
@@ -178,6 +234,13 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		var routeRejected bool
 
 		for _, ep := range submitURLs {
+			if ctx.Err() != nil {
+				if lastErr == nil {
+					lastErr = ctx.Err()
+				}
+				callErr = ctx.Err()
+				break
+			}
 			var status int
 			var raw []byte
 			if useMultipart && strings.Contains(ep, "/images/edits") {
@@ -195,8 +258,10 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 				}
 				break
 			}
-			// 若 Comfly/OpenAI edits 拒绝 JSON 并提示 multipart form，尝试一次 multipart
-			if !useMultipart && strings.Contains(ep, "/images/edits") && status >= 400 && strings.Contains(strings.ToLower(string(raw)), "multipart") {
+			// 若 Comfly/OpenAI edits 拒绝 JSON 并提示 multipart form，仅在 400/415 时尝试一次 multipart
+			if !useMultipart && strings.Contains(ep, "/images/edits") &&
+				(status == http.StatusBadRequest || status == http.StatusUnsupportedMediaType) &&
+				strings.Contains(strings.ToLower(string(raw)), "multipart") {
 				status, raw, callErr = postMultipartImageEdit(ctx, ep, site.APIKey, payload, refs)
 				if callErr != nil {
 					errObj := fmt.Errorf("[%s] %w", site.Name, callErr)
@@ -210,7 +275,7 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 
 			acceptedStatus, acceptedURL, acceptedRaw = status, ep, raw
 			lastRaw = string(raw)
-			_ = json.Unmarshal(raw, &acceptedData)
+			acceptedData = decodeJSONMapUseNumber(raw)
 
 			if status >= 200 && status < 300 {
 				break
@@ -222,6 +287,9 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 		}
 
 		if callErr != nil {
+			if ctx.Err() != nil || !isPreConnectNetworkError(callErr) {
+				break
+			}
 			continue
 		}
 		if acceptedStatus < 200 || acceptedStatus >= 300 {
@@ -236,8 +304,12 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			continue
 		}
 
-		// 解析同步直出或异步任务 ID
-		upTaskID, directURLs := extractImageOutcome(acceptedData, st.DataDir())
+		// 解析同步直出或异步任务 ID；若本地/云端保存生成图失败，严禁静默跨站重试引发重复扣费
+		upTaskID, directURLs, outErr := extractImageOutcomeContext(ctx, acceptedData, st.DataDir())
+		if outErr != nil {
+			lastErr = fmt.Errorf("[%s] 保存生成图片失败: %w", site.Name, outErr)
+			break
+		}
 		reqJSON, _ := json.Marshal(payload)
 		dur := time.Since(started).Milliseconds()
 
@@ -279,7 +351,10 @@ func SubmitImageGeneration(ctx context.Context, st *store.Store, req ImageInvoke
 			}
 		} else {
 			lastErr = fmt.Errorf("[%s] 响应未返回图片地址或 task_id", site.Name)
-			continue
+			if ShouldFallbackRoute(acceptedStatus, acceptedRaw) {
+				continue
+			}
+			break
 		}
 
 		if err := saveAcceptedTask(st, task); err != nil {
@@ -619,6 +694,9 @@ func loadMultipartImageRef(ctx context.Context, idx int, ref string) (multipartI
 		return normalizeMultipartImageBytes(idx, raw)
 	}
 	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		if sErr := ValidateSafeExternalEndpoint(trimmed, false); sErr != nil {
+			return multipartImageFile{}, fmt.Errorf("第 %d 张参考图 URL 安全校验失败：%w", idx+1, sErr)
+		}
 		fetchCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(fetchCtx, http.MethodGet, trimmed, nil)
@@ -633,7 +711,7 @@ func loadMultipartImageRef(ctx context.Context, idx int, ref string) (multipartI
 				req.Header.Set("Referer", "https://item.jd.com/")
 			}
 		}
-		resp, err := (&http.Client{Timeout: 20 * time.Second, Transport: sharedGatewayTransport}).Do(req)
+		resp, err := NewSafeExternalHTTPClient(20*time.Second, false, true).Do(req)
 		if err != nil {
 			return multipartImageFile{}, fmt.Errorf("下载第 %d 张参考图失败：%w", idx+1, err)
 		}
@@ -712,9 +790,13 @@ func postMultipartImageEdit(ctx context.Context, endpoint, apiKey string, payloa
 	return resp.StatusCode, raw, err
 }
 
-func extractImageOutcome(data map[string]any, dataDir string) (taskID string, urls []string) {
+func extractImageOutcome(data map[string]any, dataDir string) (taskID string, urls []string, err error) {
+	return extractImageOutcomeContext(context.Background(), data, dataDir)
+}
+
+func extractImageOutcomeContext(ctx context.Context, data map[string]any, dataDir string) (taskID string, urls []string, err error) {
 	if data == nil {
-		return "", nil
+		return "", nil, nil
 	}
 	// 先检查是否已直出结果 URL 或 b64_json
 	if items, ok := data["data"].([]any); ok {
@@ -725,20 +807,26 @@ func extractImageOutcome(data map[string]any, dataDir string) (taskID string, ur
 			}
 			if u, ok := obj["url"].(string); ok && strings.TrimSpace(u) != "" {
 				urls = append(urls, strings.TrimSpace(u))
-			} else if b64, ok := obj["b64_json"].(string); ok && strings.TrimSpace(b64) != "" {
-				if saved, err := SaveBase64ImageToOutputs(dataDir, b64); err == nil {
-					urls = append(urls, saved)
+			} else if b64 := firstNonEmptyString(obj, "b64_json", "b64Json"); b64 != "" {
+				saved, saveErr := SaveBase64ImageToOutputsContext(ctx, dataDir, b64)
+				if saveErr != nil {
+					return "", nil, saveErr
 				}
+				urls = append(urls, saved)
 			}
 		}
 	}
 	if len(urls) > 0 {
-		return "", urls
+		return "", urls, nil
 	}
 	// 兼容 Comfly /v1/images/tasks/{taskId} 三层嵌套结构：data.data.data[].url
 	if nested, ok := data["data"].(map[string]any); ok {
-		if _, nestedURLs := extractImageOutcome(nested, dataDir); len(nestedURLs) > 0 {
-			return "", nestedURLs
+		_, nestedURLs, nestedErr := extractImageOutcomeContext(ctx, nested, dataDir)
+		if nestedErr != nil {
+			return "", nil, nestedErr
+		}
+		if len(nestedURLs) > 0 {
+			return "", nestedURLs, nil
 		}
 	}
 	for _, k := range []string{"url", "image_url", "output"} {
@@ -747,21 +835,21 @@ func extractImageOutcome(data map[string]any, dataDir string) (taskID string, ur
 		}
 	}
 	if len(urls) > 0 {
-		return "", urls
+		return "", urls, nil
 	}
 	// 提取异步 task_id
 	if tid := firstNonEmptyString(data, "task_id", "id"); tid != "" {
-		return tid, nil
+		return tid, nil, nil
 	}
 	if nested, ok := data["data"].(map[string]any); ok {
 		if tid := firstNonEmptyString(nested, "task_id", "id"); tid != "" {
-			return tid, nil
+			return tid, nil, nil
 		}
 	}
 	if s, ok := data["data"].(string); ok && strings.TrimSpace(s) != "" && !strings.HasPrefix(s, "http") {
-		return strings.TrimSpace(s), nil
+		return strings.TrimSpace(s), nil, nil
 	}
-	return "", nil
+	return "", nil, nil
 }
 
 // filterExcludedSites 从候选站点中剔除已失败的站点 ID；若过滤后为空（如单站点模型），仍保留原候选列表以允许原站重试。

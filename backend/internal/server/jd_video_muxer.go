@@ -571,13 +571,46 @@ func muxJdSeedVideo(ctx context.Context, opts JdVideoMuxOptions) (*JdVideoMuxRes
 		}
 	}
 
+	// 超长口播防 15s 硬截断安全网：若配音总长仍超出成片有效区间，等比温和加速口播音轨与字幕时间轴
+	ttsTempo := 1.0
+	effectiveCues := opts.Cues
+	effectiveWebVTT := opts.WebVTT
+	if opts.AudioMode == "voiceover" && opts.TTSDurationMs > 0 {
+		voSec := float64(opts.TTSDurationMs) / 1000.0
+		safeMaxAudio := math.Max(1.0, targetDur-0.20)
+		if voSec > safeMaxAudio {
+			ttsTempo = voSec / safeMaxAudio
+			if ttsTempo < 1.01 {
+				ttsTempo = 1.01
+			}
+			if ttsTempo > 1.45 {
+				ttsTempo = 1.45
+			}
+			if len(opts.Cues) > 0 {
+				scaled := make([]aigateway.SubtitleCue, len(opts.Cues))
+				for i, c := range opts.Cues {
+					scaled[i] = aigateway.SubtitleCue{
+						StartMs: int64(math.Round(float64(c.StartMs) / ttsTempo)),
+						EndMs:   int64(math.Round(float64(c.EndMs) / ttsTempo)),
+						Text:    c.Text,
+					}
+					if scaled[i].EndMs <= scaled[i].StartMs {
+						scaled[i].EndMs = scaled[i].StartMs + 150
+					}
+				}
+				effectiveCues = scaled
+				effectiveWebVTT = buildScaledWebVTT(scaled)
+			}
+		}
+	}
+
 	tmpDir, err := os.MkdirTemp("", "jd-video-mux-*")
 	if err != nil {
 		return nil, err
 	}
 	defer os.RemoveAll(tmpDir)
 
-	assContent := buildJdVideoAssSubtitles(opts.Cues, opts.OverlayBadges, targetDur, opts.AudioMode)
+	assContent := buildJdVideoAssSubtitles(effectiveCues, opts.OverlayBadges, targetDur, opts.AudioMode)
 	assPath := filepath.Join(tmpDir, "subtitles.ass")
 	if wErr := os.WriteFile(assPath, []byte(assContent), 0o644); wErr != nil {
 		return nil, wErr
@@ -618,11 +651,16 @@ func muxJdSeedVideo(ctx context.Context, opts JdVideoMuxOptions) (*JdVideoMuxRes
 	var filterParts []string
 	var audioMap string
 
+	ttsFilterPrefix := ""
+	if ttsTempo > 1.005 {
+		ttsFilterPrefix = fmt.Sprintf("atempo=%.4f,", ttsTempo)
+	}
+
 	switch {
 	case ttsIdx > 0 && bgmIdx > 0:
 		// 有口播模式：TTS(0dB) + BGM(闪避压低) + 原生环境声(-18dB)
 		filterParts = append(filterParts,
-			fmt.Sprintf("[%d:a]aresample=44100,apad,atrim=0:%s,asetpts=PTS-STARTPTS,volume=1.08[vo_raw]", ttsIdx, durStr),
+			fmt.Sprintf("[%d:a]%saresample=44100,apad,atrim=0:%s,asetpts=PTS-STARTPTS,volume=1.08[vo_raw]", ttsIdx, ttsFilterPrefix, durStr),
 			"[vo_raw]asplit=2[vo_sc][vo_mix]",
 			fmt.Sprintf("[%d:a]aresample=44100,atrim=0:%s,asetpts=PTS-STARTPTS,volume=0.22[bg_raw]", bgmIdx, durStr),
 			"[bg_raw][vo_sc]sidechaincompress=threshold=0.025:ratio=4:attack=25:release=320[bg_duck]",
@@ -641,13 +679,13 @@ func muxJdSeedVideo(ctx context.Context, opts JdVideoMuxOptions) (*JdVideoMuxRes
 	case ttsIdx > 0:
 		if hasRawAudio {
 			filterParts = append(filterParts,
-				fmt.Sprintf("[%d:a]aresample=44100,apad,atrim=0:%s,asetpts=PTS-STARTPTS,volume=1.08[vo]", ttsIdx, durStr),
+				fmt.Sprintf("[%d:a]%saresample=44100,apad,atrim=0:%s,asetpts=PTS-STARTPTS,volume=1.08[vo]", ttsIdx, ttsFilterPrefix, durStr),
 				fmt.Sprintf("[0:a]aresample=44100,atrim=0:%s,asetpts=PTS-STARTPTS,volume=0.18[amb]", durStr),
 				"[vo][amb]amix=inputs=2:duration=first:normalize=0,afade=t=out:st="+fadeStart+":d=0.45[aout]",
 			)
 		} else {
 			filterParts = append(filterParts,
-				fmt.Sprintf("[%d:a]aresample=44100,apad,atrim=0:%s,asetpts=PTS-STARTPTS,afade=t=out:st=%s:d=0.45[aout]", ttsIdx, durStr, fadeStart),
+				fmt.Sprintf("[%d:a]%saresample=44100,apad,atrim=0:%s,asetpts=PTS-STARTPTS,afade=t=out:st=%s:d=0.45[aout]", ttsIdx, ttsFilterPrefix, durStr, fadeStart),
 			)
 		}
 		audioMap = "[aout]"
@@ -698,9 +736,9 @@ func muxJdSeedVideo(ctx context.Context, opts JdVideoMuxOptions) (*JdVideoMuxRes
 	}
 
 	var savedVtt string
-	if strings.TrimSpace(opts.OutVttPath) != "" && strings.TrimSpace(opts.WebVTT) != "" {
+	if strings.TrimSpace(opts.OutVttPath) != "" && strings.TrimSpace(effectiveWebVTT) != "" {
 		_ = os.MkdirAll(filepath.Dir(opts.OutVttPath), 0o755)
-		if wErr := os.WriteFile(opts.OutVttPath, []byte(opts.WebVTT), 0o644); wErr == nil {
+		if wErr := os.WriteFile(opts.OutVttPath, []byte(effectiveWebVTT), 0o644); wErr == nil {
 			savedVtt = opts.OutVttPath
 		}
 	}
@@ -737,4 +775,27 @@ func truncateMuxLog(s string, maxLen int) string {
 		return s
 	}
 	return s[len(s)-maxLen:]
+}
+
+func buildScaledWebVTT(cues []aigateway.SubtitleCue) string {
+	var b strings.Builder
+	b.WriteString("WEBVTT\n\n")
+	formatVttTime := func(ms int64) string {
+		if ms < 0 {
+			ms = 0
+		}
+		h := ms / 3600000
+		m := (ms % 3600000) / 60000
+		s := (ms % 60000) / 1000
+		rem := ms % 1000
+		return fmt.Sprintf("%02d:%02d:%02d.%03d", h, m, s, rem)
+	}
+	for idx, c := range cues {
+		txt := strings.TrimSpace(c.Text)
+		if txt == "" {
+			continue
+		}
+		b.WriteString(fmt.Sprintf("%d\n%s --> %s\n%s\n\n", idx+1, formatVttTime(c.StartMs), formatVttTime(c.EndMs), txt))
+	}
+	return b.String()
 }

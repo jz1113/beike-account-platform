@@ -129,7 +129,7 @@ func queueSettlement(ctx context.Context, db interface {
 	return err
 }
 
-func reportEnterpriseSettlement(ctx context.Context, db *sql.DB, cfg config.Config, route relaydomain.ResolvedRoute, result relaydomain.Settlement, latencyMs int) {
+func reportEnterpriseSettlement(ctx context.Context, db *sql.DB, cfg config.Config, route relaydomain.ResolvedRoute, result relaydomain.Settlement, latencyMs int, settledCostMicros int64, costKnown bool) {
 	if cfg.Enterprise == nil || !strings.HasPrefix(route.UserID, "ent_u_") {
 		return
 	}
@@ -137,16 +137,24 @@ func reportEnterpriseSettlement(ctx context.Context, db *sql.DB, cfg config.Conf
 	if err != nil || aigcUserID <= 0 {
 		return
 	}
-	var settledMicros, costCNYMicros int64
-	_ = db.QueryRowContext(ctx, `SELECT "settledMicros" FROM "Reservation" WHERE "id" = ?`, route.ReservationID).Scan(&settledMicros)
+	var settledMicros int64
+	var reservationUpdatedAt string
+	_ = db.QueryRowContext(ctx, `SELECT "settledMicros", COALESCE("updatedAt", '') FROM "Reservation" WHERE "id" = ?`, route.ReservationID).Scan(&settledMicros, &reservationUpdatedAt)
 	var channelName string
 	_ = db.QueryRowContext(ctx, `
 		SELECT COALESCE(c."name", '')
 		FROM "RelayChannel" c WHERE c."id" = ?
 	`, route.ChannelID).Scan(&channelName)
-	_ = db.QueryRowContext(ctx, `
-		SELECT "costCnyMicros" FROM "RelayLog" WHERE "userId" = ? AND "channelId" = ? ORDER BY "createdAt" DESC LIMIT 1
-	`, route.UserID, route.ChannelID).Scan(&costCNYMicros)
+	costCNYMicros := settledCostMicros
+	if result.Success && !costKnown && reservationUpdatedAt != "" {
+		// 仅在并发幂等接力结算未拿到直接成本时，按 keyId + channelId + model + Reservation.updatedAt 精确匹配单条流水。
+		_ = db.QueryRowContext(ctx, `
+			SELECT "costCnyMicros"
+			FROM "RelayLog"
+			WHERE "keyId" = ? AND "channelId" = ? AND "model" = ? AND "createdAt" = ? AND "status" = 'success'
+			ORDER BY "id" DESC LIMIT 1
+		`, route.KeyID, route.ChannelID, route.CanonicalModel, reservationUpdatedAt).Scan(&costCNYMicros)
+	}
 	cfg.Enterprise.RecordPlatformUsage(ctx, config.UsageAuditEntry{
 		AIGCUserID:    aigcUserID,
 		ModelID:       route.CanonicalModel,
@@ -178,9 +186,12 @@ func applySettlementIntent(ctx context.Context, db *sql.DB, cfg config.Config, i
 	route.Mode, route.ClientIP, route.Endpoint = "platform", d.IP, d.Endpoint
 	result := relaydomain.Settlement{Success: outcome == "success", PromptTokens: d.Prompt, CompletionTokens: d.Completion,
 		Usage: map[string]any{"total_tokens": d.Total}, ActualUnits: d.Units, RawUpstreamCost: d.Cost, RawCurrency: d.Currency, LatencyMs: d.Latency, ErrorMessage: d.Reason}
+	var settledCostMicros int64
+	var costKnown bool
 	if result.Success {
-		err = settleReservationDB(ctx, db, cfg.Root, route, result)
+		settledCostMicros, costKnown, err = settleReservationDB(ctx, db, cfg.Root, route, result)
 	} else {
+		costKnown = true
 		err = refundReservationDB(ctx, db, route, d.Prompt, d.Completion, d.Reason, d.Latency)
 	}
 	if err != nil {
@@ -198,7 +209,7 @@ func applySettlementIntent(ctx context.Context, db *sql.DB, cfg config.Config, i
 	count, err := res.RowsAffected()
 	if err != nil || count > 0 {
 		if err == nil && count > 0 {
-			reportEnterpriseSettlement(ctx, db, cfg, route, result, d.Latency)
+			reportEnterpriseSettlement(ctx, db, cfg, route, result, d.Latency, settledCostMicros, costKnown)
 		}
 		return err
 	}

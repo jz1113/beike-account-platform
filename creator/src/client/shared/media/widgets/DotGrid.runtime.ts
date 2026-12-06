@@ -64,6 +64,23 @@ export function applyDotInertia(
   });
 }
 
+export function killDotGridTweens(
+  activeDots: Set<GridDot>,
+  activeTweensCount: { current: number },
+  dots: readonly GridDot[] = [],
+) {
+  for (const dot of dots) {
+    gsap.killTweensOf(dot);
+    dot._inertiaApplied = false;
+  }
+  for (const dot of activeDots) {
+    gsap.killTweensOf(dot);
+    dot._inertiaApplied = false;
+  }
+  activeDots.clear();
+  activeTweensCount.current = 0;
+}
+
 export interface GridMeta {
   cell: number;
   cols: number;

@@ -19,6 +19,7 @@ type openAPICaller struct {
 	label       string
 	admin       bool
 	user        *model.User
+	scopeType   string
 	projectKeys []string
 }
 
@@ -38,7 +39,12 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 		}
 		// 1. 优先校验本平台签发的入站 OpenAPI Key
 		if k, err := s.store.FindActiveInboundKey(token); err == nil && k != nil {
-			next(w, r, openAPICaller{subject: fmt.Sprintf("key:%d", k.ID), label: "APIKey:" + k.Name, projectKeys: k.ProjectKeys})
+			next(w, r, openAPICaller{
+				subject:     fmt.Sprintf("key:%d", k.ID),
+				label:       "APIKey:" + k.Name,
+				scopeType:   k.ScopeType,
+				projectKeys: k.ProjectKeys,
+			})
 			return
 		}
 		// 2. 兼容已登录管理后台的用户 JWT Token（外部供应商及未开启 AI 服务的业务线禁止直连开放网关）
@@ -80,24 +86,78 @@ func (s *Server) requireOpenAPIAccess(next func(w http.ResponseWriter, r *http.R
 	}
 }
 
-func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request, caller openAPICaller, projectKey string, media bool) bool {
+func openProjectContains(allowed []string, target string) bool {
+	for _, p := range allowed {
+		if strings.TrimSpace(p) == target {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) authorizeOpenSubmission(w http.ResponseWriter, r *http.Request, caller openAPICaller, projectKey, modelID string, siteID int64, excludeSiteIDs []int64, media bool) (string, int64, bool) {
+	resolvedPK := strings.TrimSpace(projectKey)
+	if caller.user == nil {
+		// 绑定了项目白名单的入站 API Key 严禁越权或借用 "global" 绕过隔离；单项目 Key 空传时自动收敛至唯一绑定项目
+		if len(caller.projectKeys) > 0 || strings.EqualFold(strings.TrimSpace(caller.scopeType), "project") {
+			if len(caller.projectKeys) == 0 {
+				writeErr(w, http.StatusForbidden, "当前 API Key 未配置有效的业务项目授权")
+				return "", 0, false
+			}
+			if resolvedPK == "" || strings.EqualFold(resolvedPK, "global") {
+				if len(caller.projectKeys) == 1 {
+					resolvedPK = strings.TrimSpace(caller.projectKeys[0])
+				} else {
+					writeErr(w, http.StatusForbidden, "当前 API Key 绑定多个业务项目，请明确指定授权范围内的 projectKey")
+					return "", 0, false
+				}
+			} else if !openProjectContains(caller.projectKeys, resolvedPK) {
+				writeErr(w, http.StatusForbidden, "当前 API Key 无权访问目标业务项目")
+				return "", 0, false
+			}
+		}
+	} else if !caller.admin && resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
+		if !openProjectContains(caller.projectKeys, resolvedPK) {
+			writeErr(w, http.StatusForbidden, "当前账号无权访问目标业务项目")
+			return "", 0, false
+		}
+	}
+
+	var projectCfg *model.BizProjectRegistryItem
+	if resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
+		cfg, err := s.store.GetProjectAiConfig(resolvedPK)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, "校验业务项目 AI 配置失败")
+			return "", 0, false
+		}
+		if cfg != nil {
+			if !cfg.AiEnabled {
+				writeErr(w, http.StatusForbidden, "目标业务项目暂未开启 AI 效能服务")
+				return "", 0, false
+			}
+			projectCfg = cfg
+		}
+	}
+
 	if media {
-		if strings.TrimSpace(projectKey) == model.QuarkProjectKey || model.OnlyQuarkProject(caller.projectKeys) {
+		if resolvedPK == model.QuarkProjectKey || model.OnlyQuarkProject(caller.projectKeys) || (projectCfg != nil && projectCfg.CreativeStudioLocked) {
 			writeErr(w, http.StatusForbidden, model.ErrQuarkCreativeStudioLocked.Error())
-			return false
+			return "", 0, false
 		}
 		if caller.user != nil && !s.isUserYuntuEffective(caller.user) {
 			writeErr(w, http.StatusForbidden, "当前账号未开放创作权限")
-			return false
+			return "", 0, false
 		}
 	}
 	if caller.user != nil {
-		if code, msg := s.checkActorAiQuotaAvailable(r.Context(), caller.user, r.URL.Path); code != 0 {
+		code, msg, forcedSelfHostSiteID := s.checkActorAiQuotaAvailableForRoute(r.Context(), caller.user, modelID, siteID, excludeSiteIDs)
+		if code != 0 {
 			writeErr(w, code, msg)
-			return false
+			return "", 0, false
 		}
+		return resolvedPK, forcedSelfHostSiteID, true
 	}
-	return true
+	return resolvedPK, 0, true
 }
 
 func (s *Server) handleOpenListModels(w http.ResponseWriter, _ *http.Request, _ openAPICaller) {
@@ -137,8 +197,16 @@ func (s *Server) handleOpenChatCompletions(w http.ResponseWriter, r *http.Reques
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
-	if !s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, false) {
+	resolvedPK, forcedSelfHostSiteID, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, nil, false)
+	if !ok {
 		return
+	}
+	if resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
+		req.ProjectKey = resolvedPK
+		req.ScopeType = "project"
+	}
+	if forcedSelfHostSiteID > 0 {
+		req.SiteID = forcedSelfHostSiteID
 	}
 	req.CreatedBy = caller.label
 	req.OwnerSubject = caller.subject
@@ -169,8 +237,19 @@ func (s *Server) handleOpenImageGenerations(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
-	if !s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, true) {
+	resolvedPK, forcedSelfHostSiteID, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, req.ExcludeSiteIDs, true)
+	if !ok {
 		return
+	}
+	if resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
+		req.ProjectKey = resolvedPK
+		req.ScopeType = "project"
+	}
+	if forcedSelfHostSiteID > 0 {
+		// 0 额度用户仅放行实时连通的免费自建站点，严格封堵故障回退至付费站点的穿透扣费路径
+		req.SiteID = forcedSelfHostSiteID
+		req.StrictSelfHost = true
+		req.ExcludeSiteIDs = append(req.ExcludeSiteIDs, s.nonSelfHostSiteIDs()...)
 	}
 	req.CreatedBy = caller.label
 	req.OwnerSubject = caller.subject
@@ -201,8 +280,17 @@ func (s *Server) handleOpenVideoGenerations(w http.ResponseWriter, r *http.Reque
 		writeErr(w, http.StatusBadRequest, "JSON 参数格式错误")
 		return
 	}
-	if !s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, true) {
+	resolvedPK, forcedSelfHostSiteID, ok := s.authorizeOpenSubmission(w, r, caller, req.ProjectKey, req.Model, req.SiteID, nil, true)
+	if !ok {
 		return
+	}
+	if resolvedPK != "" && !strings.EqualFold(resolvedPK, "global") {
+		req.ProjectKey = resolvedPK
+		req.ScopeType = "project"
+	}
+	if forcedSelfHostSiteID > 0 {
+		req.SiteID = forcedSelfHostSiteID
+		req.StrictSelfHost = true
 	}
 	req.CreatedBy = caller.label
 	req.OwnerSubject = caller.subject

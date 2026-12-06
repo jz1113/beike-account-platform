@@ -135,7 +135,7 @@ func buildSanitizedUsageJSON(promptTok, compTok int64, units float64) string {
 	return string(encoded)
 }
 
-func settleReservationDB(ctx context.Context, db *sql.DB, root string, route relaydomain.ResolvedRoute, s relaydomain.Settlement) error {
+func settleReservationDB(ctx context.Context, db *sql.DB, root string, route relaydomain.ResolvedRoute, s relaydomain.Settlement) (int64, bool, error) {
 	ts := nowTS()
 	setting, err := LoadPricingSetting(ctx, db)
 	if err != nil {
@@ -148,10 +148,10 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 		WHERE "id" = ? AND "keyId" = ? AND "status" = 'reserved'
 	`, route.ReservationID, route.KeyID).Scan(&snapshot, &resModel, &resModality, &reservedMicros)
 	if errors.Is(err, sql.ErrNoRows) {
-		return nil
+		return 0, false, nil
 	}
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	targetModel := strings.TrimSpace(resModel)
 	if targetModel == "" {
@@ -245,7 +245,7 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	defer func() { _ = tx.Rollback() }()
 
@@ -255,22 +255,22 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 		WHERE "id" = ? AND "keyId" = ? AND "status" = 'reserved'
 	`, ts, route.ReservationID, route.KeyID)
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	affected, err := res.RowsAffected()
 	if err != nil {
-		return err
+		return 0, false, err
 	}
 	if affected == 0 {
 		// 已被并发结算或退回，保持幂等直接结束。
-		return nil
+		return 0, false, nil
 	}
 
 	var keyTotal, keyPaidCents, keyUsed, keyReserved int64
 	if err := tx.QueryRowContext(ctx, `
 		SELECT "microsTotal", "paidCents", "microsUsed", "microsReserved" FROM "PlatformKey" WHERE "id" = ?
 	`, route.KeyID).Scan(&keyTotal, &keyPaidCents, &keyUsed, &keyReserved); err != nil {
-		return err
+		return 0, false, err
 	}
 	// 仅释放本单预扣，保留其他在途任务占用的余额。
 	remainingReserved := max(0, keyReserved-reservedMicros)
@@ -278,7 +278,7 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 	if _, err := tx.ExecContext(ctx, `
 		UPDATE "Reservation" SET "settledMicros" = ?, "overageMicros" = ? WHERE "id" = ?
 	`, chargeMicros, max(0, actualMicros-chargeMicros), route.ReservationID); err != nil {
-		return err
+		return 0, false, err
 	}
 
 	// 按该把专属 Key 的真实加权实收单价计算“确认收入”（人民币微元）。
@@ -296,7 +296,7 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 		    "updatedAt" = ?
 		WHERE "id" = ?
 	`, remainingReserved, chargeMicros, ts, ts, route.KeyID); err != nil {
-		return err
+		return 0, false, err
 	}
 
 	if chargeMicros > 0 {
@@ -305,7 +305,7 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 			INSERT INTO "KeyLedger" ("id", "keyId", "userId", "kind", "micros", "paidCents", "refId", "note", "createdAt")
 			VALUES (?, ?, ?, 'consume', ?, 0, ?, ?, ?)
 		`, ledgerID, route.KeyID, route.UserID, -chargeMicros, route.ReservationID, route.CanonicalModel, ts); err != nil {
-			return err
+			return 0, false, err
 		}
 	}
 
@@ -324,7 +324,7 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 	`, logID, route.UserID, route.KeyID, route.CanonicalModel, route.Modality, route.ChannelID, endpoint, clientIP,
 		promptTok, compTok, actualUnits, sanitizedUsage,
 		usedRawCost, usedRawCur, costSource, chargeMicros, revenueCNYMicros, costCNYMicros, s.LatencyMs, ts); err != nil {
-		return err
+		return 0, false, err
 	}
 
 	if route.ChannelID != "" {
@@ -339,11 +339,14 @@ func settleReservationDB(ctx context.Context, db *sql.DB, root string, route rel
 			    "updatedAt" = ?
 			WHERE "id" = ?
 		`, s.LatencyMs, s.LatencyMs, s.LatencyMs, costCNYMicros, costCNYMicros, costCNYMicros, costCNYMicros, costCNYMicros, ts, route.ChannelID); err != nil {
-			return err
+			return 0, false, err
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return 0, false, err
+	}
+	return costCNYMicros, true, nil
 }
 
 func parseSettlementPriceSnapshot(snapshot string) (relaydomain.ModelPrice, bool) {

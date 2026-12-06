@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math/rand"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"sort"
 	"strconv"
@@ -1166,9 +1168,89 @@ func (s *Store) UpdateJdSkuDirections(id int64, dirs []model.JdDirectionSlot) er
 	return err
 }
 
+// CountJdSkuPoolURLRefs 统计除 excludeID 外仍有其他 jd_sku_pool 记录引用同一图片/多视图 URL 的次数。
+func (s *Store) CountJdSkuPoolURLRefs(excludeID int64, rawURL string) (int, error) {
+	cleanURL := strings.TrimSpace(rawURL)
+	if cleanURL == "" || s == nil || s.db == nil {
+		return 0, nil
+	}
+	likeURL := "%" + cleanURL + "%"
+	rows, err := s.db.Query(
+		`SELECT cover_url, COALESCE(sku_images_json, '[]'), COALESCE(main_images_json, '[]'), COALESCE(multiview_json, '{}')
+		 FROM jd_sku_pool
+		 WHERE id <> ? AND (cover_url = ? OR sku_images_json LIKE ? OR main_images_json LIKE ? OR multiview_json LIKE ?)`,
+		excludeID, cleanURL, likeURL, likeURL, likeURL,
+	)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	cnt := 0
+	for rows.Next() {
+		var cover, skuRaw, mainRaw, mvRaw string
+		if rows.Scan(&cover, &skuRaw, &mainRaw, &mvRaw) != nil {
+			continue
+		}
+		if strings.TrimSpace(cover) == cleanURL {
+			cnt++
+			continue
+		}
+		matched := false
+		for _, arrRaw := range []string{skuRaw, mainRaw} {
+			var urls []string
+			if json.Unmarshal([]byte(arrRaw), &urls) == nil {
+				for _, u := range urls {
+					if strings.TrimSpace(u) == cleanURL {
+						matched = true
+						break
+					}
+				}
+			}
+			if matched {
+				break
+			}
+		}
+		if !matched && strings.TrimSpace(mvRaw) != "" {
+			var mv model.JdSkuMultiview
+			if json.Unmarshal([]byte(mvRaw), &mv) == nil && strings.TrimSpace(mv.URL) == cleanURL {
+				matched = true
+			}
+		}
+		if matched {
+			cnt++
+		}
+	}
+	return cnt, nil
+}
+
+func (s *Store) removeJdSkuPoolUploadDir(id int64) {
+	if s == nil || id <= 0 {
+		return
+	}
+	cleanDataDir := filepath.Clean(strings.TrimSpace(s.dataDir))
+	if cleanDataDir == "" || cleanDataDir == "." || cleanDataDir == string(filepath.Separator) {
+		return
+	}
+	if filepath.Base(cleanDataDir) != "uploads" {
+		return
+	}
+	idStr := strconv.FormatInt(id, 10)
+	for _, folder := range []string{"jd_sku_pool", "jd_video_sku_pool"} {
+		poolRoot := filepath.Clean(filepath.Join(cleanDataDir, folder))
+		skuDir := filepath.Clean(filepath.Join(poolRoot, idStr))
+		if filepath.Base(skuDir) == idStr && strings.HasPrefix(skuDir, poolRoot+string(filepath.Separator)) {
+			_ = os.RemoveAll(skuDir)
+		}
+	}
+}
+
 func (s *Store) DeleteJdSkuPoolItem(id int64) error {
-	_, err := s.db.Exec(`DELETE FROM jd_sku_pool WHERE id = ?`, id)
-	return err
+	if _, err := s.db.Exec(`DELETE FROM jd_sku_pool WHERE id = ?`, id); err != nil {
+		return err
+	}
+	s.removeJdSkuPoolUploadDir(id)
+	return nil
 }
 
 // JdNodeCoord 表示某个归属日期在“每三天一个节点”体系中的坐标。

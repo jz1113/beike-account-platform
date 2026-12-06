@@ -71,13 +71,48 @@ func RecordEnterpriseHostAiTasks(ctx context.Context, cfg config.Config, items [
 	}
 	defer db.Close()
 
-	existingStatus := make(map[string]string)
-	if rows, qErr := db.QueryContext(ctx, `SELECT "id", "status" FROM "RelayLog" WHERE "id" LIKE 'log_aitask_%'`); qErr == nil {
+	existingStatus := make(map[string]string, len(items))
+	seenTaskIDs := make(map[string]struct{}, len(items))
+	logIDs := make([]string, 0, len(items))
+	for _, rec := range items {
+		tid := strings.TrimSpace(rec.TaskID)
+		if tid == "" {
+			continue
+		}
+		logID := "log_aitask_" + tid
+		if _, dup := seenTaskIDs[logID]; dup {
+			continue
+		}
+		seenTaskIDs[logID] = struct{}{}
+		logIDs = append(logIDs, logID)
+	}
+	const chunkSize = 200
+	for start := 0; start < len(logIDs); start += chunkSize {
+		end := start + chunkSize
+		if end > len(logIDs) {
+			end = len(logIDs)
+		}
+		chunk := logIDs[start:end]
+		placeholders := strings.Repeat("?,", len(chunk)-1) + "?"
+		args := make([]any, len(chunk))
+		for i, id := range chunk {
+			args[i] = id
+		}
+		rows, qErr := db.QueryContext(ctx, `SELECT "id", "status" FROM "RelayLog" WHERE "id" IN (`+placeholders+`)`, args...)
+		if qErr != nil {
+			return qErr
+		}
 		for rows.Next() {
 			var id, st string
-			if rows.Scan(&id, &st) == nil {
-				existingStatus[id] = st
+			if err := rows.Scan(&id, &st); err != nil {
+				rows.Close()
+				return err
 			}
+			existingStatus[id] = st
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
 		}
 		rows.Close()
 	}

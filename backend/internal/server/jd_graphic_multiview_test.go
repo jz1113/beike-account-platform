@@ -1186,14 +1186,16 @@ func TestJdSingleModeConcurrentShotsRetryAndSem(t *testing.T) {
 	sku, _ := st.GetJdSkuPoolItem(skuPoolID)
 
 	sem := make(chan struct{}, 2)
+	useVisualAssets := false
 	res, status, gErr := srv.GenerateOneJdSkuPost(
 		context.Background(),
 		*sku,
 		JdAutoGeneratePostReq{
-			SlotIndex:  1,
-			Mode:       "single",
-			ImageModel: "gpt-image-2",
-			ImageSem:   sem,
+			SlotIndex:       1,
+			Mode:            "single",
+			UseVisualAssets: &useVisualAssets,
+			ImageModel:      "gpt-image-2",
+			ImageSem:        sem,
 		},
 		1, 1, "默认", "tester", "127.0.0.1", false,
 	)
@@ -1311,7 +1313,7 @@ func TestJdSeedCopySiblingDedupAndSixSkillsEmbed(t *testing.T) {
 		SkillCodeJdSeedCopywriting:           "2.6.0",
 		SkillCodeJdGraphicPromptOrchestrator: "4.0.0",
 		SkillCodeJdVideoPromptOrchestrator:   "1.0.0",
-		SkillCodeJdSeedAssetDistiller:        "5.1.0",
+		SkillCodeJdSeedAssetDistiller:        "7.0.0",
 		SkillCodePhotographerComposition:     "2.1.0",
 	}
 	gotCodes := map[string]string{}
@@ -1620,5 +1622,35 @@ func TestJdGridModeAutoPromotes2KModelTo4K(t *testing.T) {
 	defer mu.Unlock()
 	if len(seenImageModels) < 5 || seenImageModels[len(seenImageModels)-1] != "gemini-nano-banana-2.1-4k" {
 		t.Fatalf("预期末尾网格请求网关收到 gemini-nano-banana-2.1-4k，实际=%v", seenImageModels)
+	}
+}
+
+func TestJdImageClientCheckRedirectAndVisualAssetLoader(t *testing.T) {
+	srv, _, st, _, cleanup := setupDualSurfaceTestEnv(t)
+	defer cleanup()
+
+	// 1. 验证 jdImageHTTPClient.CheckRedirect 阻断 302 内网/HTTP SSRF 跳转
+	if jdImageHTTPClient.CheckRedirect == nil {
+		t.Fatalf("jdImageHTTPClient 必须配置 CheckRedirect 以阻断 302 SSRF")
+	}
+	redirReq, _ := http.NewRequest(http.MethodGet, "http://127.0.0.1:8080/secret", nil)
+	if err := jdImageHTTPClient.CheckRedirect(redirReq, []*http.Request{redirReq}); err == nil {
+		t.Fatalf("CheckRedirect 应拦截跳转至回环/内网地址的请求")
+	}
+
+	// 2. 验证 loadJdCandidateImage 可安全读取 /api/jd/graphic/visual-assets/files/ 站内视觉资产并拦截路径穿越
+	vaImgPath := filepath.Join(st.JdVisualAssetsDir(), "pose_single", "unit_test_pose.png")
+	if err := os.MkdirAll(filepath.Dir(vaImgPath), 0o755); err != nil {
+		t.Fatalf("mkdir visual assets failed: %v", err)
+	}
+	if err := os.WriteFile(vaImgPath, encodeSolidTestPNG(t, 64, 64, color.RGBA{R: 12, G: 34, B: 56, A: 255}), 0o644); err != nil {
+		t.Fatalf("write visual asset png failed: %v", err)
+	}
+	raw, img, err := srv.loadJdCandidateImage(context.Background(), 0, "/api/jd/graphic/visual-assets/files/pose_single/unit_test_pose.png")
+	if err != nil || len(raw) == 0 || img == nil {
+		t.Fatalf("loadJdCandidateImage 加载站内视觉资产失败: err=%v len=%d", err, len(raw))
+	}
+	if _, _, travErr := srv.loadJdCandidateImage(context.Background(), 0, "/api/jd/graphic/visual-assets/files/pose_single/../../secret.png"); travErr == nil {
+		t.Fatalf("loadJdCandidateImage 必须拦截路径穿越")
 	}
 }

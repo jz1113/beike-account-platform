@@ -222,7 +222,7 @@ def natural_sort_key(path: Path) -> list[Any]:
 def compute_sharpness_score(img: Image.Image) -> float:
     """使用灰度邻域差分绝对均值估算图像边缘清晰度（零第三方数学库依赖）。"""
     gray = ImageOps.exif_transpose(img).convert("L")
-    gray.thumbnail((320, 320), Image.Resampling.BILINEAR)
+    gray.thumbnail((320, 320), getattr(getattr(Image, "Resampling", Image), "BILINEAR", 2))
     w, h = gray.size
     if w < 4 or h < 4:
         return 0.0

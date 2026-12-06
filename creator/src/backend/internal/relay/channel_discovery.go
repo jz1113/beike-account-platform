@@ -208,10 +208,20 @@ func fetchUpstreamChannelModels(ctx context.Context, client *http.Client, protoc
 		return []upstreamRawModel{{ID: gateway.SandVideoModel, OwnedBy: "sandai", Endpoints: []string{"video"}}}, nil
 	}
 	if normProto == "minimax_h3" || gateway.IsMiniMaxH3SelfHostBase(baseURL) {
-		if _, err := gateway.ProbeH3SelfHostHealth(gateway.WithModelHTTP(ctx, client), baseURL, apiKey); err != nil {
+		discovered, err := gateway.DiscoverSelfHostModels(gateway.WithModelHTTP(ctx, client), baseURL, apiKey)
+		if err != nil {
 			return nil, err
 		}
-		return []upstreamRawModel{{ID: "minimax-h3-image", DisplayName: "MiniMax-H3-Image", OwnedBy: "minimax", Endpoints: []string{"image"}}}, nil
+		out := make([]upstreamRawModel, 0, len(discovered))
+		for _, item := range discovered {
+			out = append(out, upstreamRawModel{
+				ID:          item.ID,
+				DisplayName: item.DisplayName,
+				OwnedBy:     item.Vendor,
+				Endpoints:   []string{"image"},
+			})
+		}
+		return out, nil
 	}
 	candidates := discoveryEndpointCandidates(normProto, root)
 	probeCtx, cancel := context.WithTimeout(ctx, 20*time.Second)

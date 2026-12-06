@@ -84,9 +84,50 @@ func main() {
 	}
 
 	if rawIDs := strings.TrimSpace(*generateJdSkusFlag); rawIDs != "" {
-		srv.InstallAiTaskBillingObserver()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
 		defer cancel()
+		yuntuDataDir := filepath.Join(filepath.Dir(resolvedDBPath), "yuntu")
+		if dataDir != "" {
+			yuntuDataDir = filepath.Join(dataDir, "yuntu")
+		}
+		yuntuStaticDir := strings.TrimSpace(os.Getenv("CREATOR_STATIC_DIR"))
+		if yuntuStaticDir == "" {
+			yuntuStaticDir = strings.TrimSpace(os.Getenv("YUNTU_STATIC_DIR"))
+		}
+		if yuntuStaticDir == "" {
+			yuntuStaticDir = firstExistingDir(
+				"../creator/tools/build/ui",
+				"./creator/tools/build/ui",
+				"../yuntu/tools/build/ui",
+				"./yuntu/tools/build/ui",
+			)
+		}
+		envMode := strings.ToLower(strings.TrimSpace(os.Getenv("BEIKE_ENV")))
+		if envMode == "" {
+			envMode = strings.ToLower(strings.TrimSpace(os.Getenv("APP_ENV")))
+		}
+		yuntuBridge := server.NewYuntuBridge(srv)
+		yuntuRT, yErr := yuntuembed.NewEmbeddedRuntime(ctx, yuntuembed.Options{
+			DataDir:        yuntuDataDir,
+			StaticDir:      yuntuStaticDir,
+			RelaySecretKey: jwtSecret,
+			Enterprise:     yuntuBridge,
+			Production:     envMode == "production",
+		})
+		if yErr != nil {
+			log.Fatalf("批量生成初始化创作引擎失败: %v", yErr)
+		}
+		yuntuBridge.SetRuntime(yuntuRT)
+		srv.SetYuntuHook(yuntuBridge)
+		srv.BackfillHistoricalAiTaskLogs(ctx)
+		srv.InstallAiTaskBillingObserver()
+		shutdownYuntu := func() {
+			shutdownCtx, sCancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer sCancel()
+			if err := yuntuRT.Shutdown(shutdownCtx); err != nil {
+				log.Printf("批量模式云图引擎关闭异常: %v", err)
+			}
+		}
 		sem := make(chan struct{}, 8)
 		skuSem := make(chan struct{}, 3)
 		parts := strings.Split(rawIDs, ",")
@@ -170,6 +211,7 @@ func main() {
 		if b, mErr := json.MarshalIndent(summaries, "", "  "); mErr == nil {
 			log.Printf("批量实测摘要:\n%s", string(b))
 		}
+		shutdownYuntu()
 		if hasFailure {
 			os.Exit(1)
 		}
@@ -213,7 +255,7 @@ func main() {
 	}
 	yuntuBridge.SetRuntime(yuntuRT)
 	srv.SetYuntuHook(yuntuBridge)
-	rootHandler := server.HostSwitchHandler(srv.Handler(), yuntuRT.Handler)
+	rootHandler := withSSEWriteDeadlineExtension(server.HostSwitchHandler(srv.Handler(), yuntuRT.Handler))
 	log.Printf("贝壳AGI 创作引擎嵌入式运行时已就绪（数据目录: %s）", yuntuDataDir)
 
 	httpSrv := &http.Server{
@@ -229,7 +271,11 @@ func main() {
 	srv.StartBackgroundServices(ctx)
 
 	go func() {
-		log.Printf("贝壳AGI（双域融合后端）已启动，监听地址: http://127.0.0.1%s", *addr)
+		listenURL := "http://" + *addr
+		if strings.HasPrefix(*addr, ":") {
+			listenURL = "http://127.0.0.1" + *addr
+		}
+		log.Printf("贝壳AGI（双域融合后端）已启动，监听地址: %s", listenURL)
 		if err := httpSrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Fatalf("HTTP 服务异常退出: %v", err)
 		}
@@ -247,4 +293,51 @@ func main() {
 			log.Printf("云图引擎关闭异常: %v", err)
 		}
 	}
+}
+
+const sseWriteDeadlineExtension = 2 * time.Hour
+
+type sseDeadlineResponseWriter struct {
+	http.ResponseWriter
+	extended bool
+}
+
+func (w *sseDeadlineResponseWriter) extendDeadlineIfSSE() {
+	if w.extended {
+		return
+	}
+	if strings.Contains(strings.ToLower(w.Header().Get("Content-Type")), "text/event-stream") {
+		w.extended = true
+		_ = http.NewResponseController(w.ResponseWriter).SetWriteDeadline(time.Now().Add(sseWriteDeadlineExtension))
+	}
+}
+
+func (w *sseDeadlineResponseWriter) WriteHeader(statusCode int) {
+	w.extendDeadlineIfSSE()
+	w.ResponseWriter.WriteHeader(statusCode)
+}
+
+func (w *sseDeadlineResponseWriter) Write(p []byte) (int, error) {
+	w.extendDeadlineIfSSE()
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *sseDeadlineResponseWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+func (w *sseDeadlineResponseWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
+// withSSEWriteDeadlineExtension 为长连接 SSE 流动态放宽 http.Server.WriteTimeout，同时保留普通接口与重定向的 300s 保护。
+func withSSEWriteDeadlineExtension(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(strings.ToLower(r.Header.Get("Accept")), "text/event-stream") {
+			_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(sseWriteDeadlineExtension))
+		}
+		next.ServeHTTP(&sseDeadlineResponseWriter{ResponseWriter: w}, r)
+	})
 }

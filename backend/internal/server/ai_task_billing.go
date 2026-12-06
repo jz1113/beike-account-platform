@@ -2,11 +2,11 @@ package server
 
 import (
 	"context"
-	"fmt"
 	"log"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	yuntuembed "beike.local/cloud/src/backend/embed"
 	"meituan-novel-backend/internal/aigateway"
@@ -114,15 +114,52 @@ func deriveHostTaskEndpoint(task model.AiTask) string {
 	return "/api/tech/ai/invoke"
 }
 
-func (s *Server) toHostAiTaskInput(task model.AiTask, res *hostUserResolver, deduct bool) yuntuembed.HostAiTaskInput {
-	var u *model.User
-	var fallback string
-	if res != nil {
-		u, fallback = res.resolve(task)
-	} else {
-		tmp := s.buildHostUserResolver()
-		u, fallback = tmp.resolve(task)
+const hostUserResolverTTL = 15 * time.Second
+
+func (s *Server) getCachedHostUserResolver() *hostUserResolver {
+	if s == nil {
+		return &hostUserResolver{}
 	}
+	now := time.Now()
+	s.hostUserResolverMu.RLock()
+	cached := s.hostUserResolverCache
+	exp := s.hostUserResolverExp
+	s.hostUserResolverMu.RUnlock()
+	if cached != nil && now.Before(exp) {
+		return cached
+	}
+	fresh := s.buildHostUserResolver()
+	s.hostUserResolverMu.Lock()
+	s.hostUserResolverCache = fresh
+	s.hostUserResolverExp = time.Now().Add(hostUserResolverTTL)
+	s.hostUserResolverMu.Unlock()
+	return fresh
+}
+
+func (s *Server) resolveTaskActor(task model.AiTask, res *hostUserResolver) (*model.User, string) {
+	if res != nil {
+		return res.resolve(task)
+	}
+	subj := strings.TrimSpace(task.OwnerSubject)
+	if strings.HasPrefix(subj, "user:") && s != nil && s.store != nil {
+		if uid, err := strconv.ParseInt(strings.TrimPrefix(subj, "user:"), 10, 64); err == nil && uid > 0 {
+			if u, uErr := s.store.GetUserByID(uid); uErr == nil && u != nil {
+				return u, ""
+			}
+		}
+	}
+	if strings.HasPrefix(subj, "key:") {
+		label := strings.TrimSpace(task.CreatedBy)
+		if label == "" {
+			label = subj
+		}
+		return nil, label
+	}
+	return s.getCachedHostUserResolver().resolve(task)
+}
+
+func (s *Server) toHostAiTaskInput(task model.AiTask, res *hostUserResolver, deduct bool) yuntuembed.HostAiTaskInput {
+	u, fallback := s.resolveTaskActor(task, res)
 	var identity *yuntuembed.EnterpriseIdentity
 	if u != nil {
 		if bridge, ok := s.yuntuHook.(*YuntuBridge); ok && bridge != nil {
@@ -213,35 +250,104 @@ func (s *Server) InstallAiTaskBillingObserver() {
 
 // checkActorAiQuotaAvailable 在执行调用前校验用户是否仍有可用 AI 积分（不做事前定额盲扣；实际用量由任务完成后统一结算）。
 func (s *Server) checkActorAiQuotaAvailable(ctx context.Context, user *model.User, modelID string) (int, string) {
-	if user == nil || s.yuntuHook == nil {
-		return 0, ""
+	code, msg, _ := s.checkActorAiQuotaAvailableForRoute(ctx, user, modelID, 0, nil)
+	return code, msg
+}
+
+func (s *Server) isSelfHostRouteLiveForModel(ctx context.Context, modelID string, preferredSiteID int64, excludeSiteIDs []int64) (int64, bool) {
+	if s == nil || s.store == nil || strings.TrimSpace(modelID) == "" {
+		return 0, false
 	}
-	if s.store != nil && strings.TrimSpace(modelID) != "" {
-		catalog, _ := s.store.ListAiModels()
-		canon, meta := aigateway.CanonicalizeModelInput(modelID, catalog)
-		var aliases []string
-		var prefs []int64
-		if meta != nil {
-			aliases = meta.Aliases
-			prefs = meta.PreferredSiteIDs
-		}
-		if sites, err := s.store.ListAiProviderSites(true); err == nil {
-			if matched := aigateway.MatchSitesForModelWithPrefs(sites, canon, aliases, 0, prefs); len(matched) > 0 {
-				if aigateway.ResolveProtocol(matched[0]) == "minimax_h3" {
-					return 0, ""
-				}
+	catalog, _ := s.store.ListAiModels()
+	canon, meta := aigateway.CanonicalizeModelInput(modelID, catalog)
+	var aliases []string
+	var prefs []int64
+	if meta != nil {
+		aliases = meta.Aliases
+		prefs = meta.PreferredSiteIDs
+	}
+	sites, err := s.store.ListAiProviderSites(true)
+	if err != nil {
+		return 0, false
+	}
+	matched := aigateway.MatchSitesForModelWithPrefs(sites, canon, aliases, preferredSiteID, prefs)
+	if len(excludeSiteIDs) > 0 && len(matched) > 0 {
+		excluded := make(map[int64]bool, len(excludeSiteIDs))
+		for _, id := range excludeSiteIDs {
+			if id > 0 {
+				excluded[id] = true
 			}
 		}
+		if len(excluded) > 0 {
+			filtered := make([]model.AiProviderSite, 0, len(matched))
+			for _, st := range matched {
+				if !excluded[st.ID] {
+					filtered = append(filtered, st)
+				}
+			}
+			if len(filtered) == 0 {
+				return 0, false
+			}
+			matched = filtered
+		}
+	}
+	if len(matched) == 0 || aigateway.ResolveProtocol(matched[0]) != "minimax_h3" {
+		return 0, false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	status, _, discovered := aigateway.ProbeSite(probeCtx, matched[0])
+	cancel()
+	if status != "ok" {
+		return 0, false
+	}
+	if len(matched) > 1 && len(discovered) > 0 {
+		covered := false
+		for _, d := range discovered {
+			if strings.EqualFold(strings.TrimSpace(d), strings.TrimSpace(canon)) {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			return 0, false
+		}
+	}
+	return matched[0].ID, true
+}
+
+func (s *Server) checkActorAiQuotaAvailableForRoute(ctx context.Context, user *model.User, modelID string, preferredSiteID int64, excludeSiteIDs []int64) (int, string, int64) {
+	if user == nil || s.yuntuHook == nil {
+		return 0, "", 0
 	}
 	if err := s.yuntuHook.SyncUserQuota(ctx, user); err != nil {
-		return http.StatusForbidden, err.Error()
+		return http.StatusForbidden, err.Error(), 0
 	}
 	used, reserved, ok := s.yuntuHook.GetUserQuotaSummary(ctx, user.ID)
 	if !ok {
-		return 0, ""
+		return 0, "", 0
 	}
 	if user.AiQuotaMicros >= 0 && user.AiQuotaMicros-used-reserved <= 0 {
-		return http.StatusPaymentRequired, fmt.Sprintf("当前 AI 可用额度不足（剩余 0.00 积分），请联系业务主管或平台超管补充额度")
+		if selfHostSiteID, liveSelfHost := s.isSelfHostRouteLiveForModel(ctx, modelID, preferredSiteID, excludeSiteIDs); liveSelfHost {
+			return 0, "", selfHostSiteID
+		}
+		return http.StatusPaymentRequired, "当前 AI 可用额度不足（剩余 0.00 积分），请联系业务主管或平台超管补充额度", 0
 	}
-	return 0, ""
+	return 0, "", 0
+}
+
+func (s *Server) nonSelfHostSiteIDs() []int64 {
+	if s == nil || s.store == nil {
+		return nil
+	}
+	sites, err := s.store.ListAiProviderSites(true)
+	if err != nil {
+		return nil
+	}
+	var ids []int64
+	for _, st := range sites {
+		if aigateway.ResolveProtocol(st) != "minimax_h3" {
+			ids = append(ids, st.ID)
+		}
+	}
+	return ids
 }

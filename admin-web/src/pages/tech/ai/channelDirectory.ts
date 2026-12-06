@@ -86,6 +86,8 @@ type ChannelCategory = (typeof CHANNEL_CATEGORIES)[number];
 const SELF_HOSTED_PROTOCOLS = new Set([
   'minimax_h3',
   'minimax-h3-selfhost',
+  'nvidia_selfhost',
+  'nvidia-selfhost',
   'ollama',
   'vllm',
 ]);
@@ -108,7 +110,10 @@ function isIpv4Literal(host: string): boolean {
   });
 }
 
-function isSelfHostedChannel(baseUrl: string, protocolMode = ''): boolean {
+export function isSelfHostedChannel(
+  baseUrl: string,
+  protocolMode = '',
+): boolean {
   if (SELF_HOSTED_PROTOCOLS.has(protocolMode.trim().toLowerCase())) {
     return true;
   }
@@ -166,12 +171,18 @@ function matchesConfiguredPreset(
   )
     ?.trim()
     .toLowerCase();
-  if (proto === 'minimax_h3' || proto === 'minimax-h3-selfhost') return true;
+  if (
+    proto === 'minimax_h3' ||
+    proto === 'minimax-h3-selfhost' ||
+    proto === 'nvidia_selfhost' ||
+    proto === 'nvidia-selfhost'
+  )
+    return true;
   try {
     const parsed = new URL(channel.baseUrl.trim());
     const host = parsed.hostname.toLowerCase();
     if (
-      parsed.port === '6006' &&
+      ['6006', '16006', '6007', '16007'].includes(parsed.port) &&
       (host === '127.0.0.1' || host === 'localhost' || host === '::1')
     ) {
       return true;
@@ -179,9 +190,9 @@ function matchesConfiguredPreset(
   } catch {
     // 忽略非法 URL，继续按名称兜底
   }
+  const normalizedName = channel.name.trim().replace(/\s+/g, '').toLowerCase();
   return (
-    channel.name.trim().replace(/\s+/g, '').toLowerCase() ===
-    'minimax-h3自建推理'
+    normalizedName === '英伟达自建' || normalizedName === 'minimax-h3自建推理'
   );
 }
 
@@ -203,7 +214,7 @@ export function channelDirectory(
     (channel) => !channel.id.startsWith('ent_site_'),
   );
   for (const site of uniqueSites) {
-    const keyOptional = site.protocolMode === 'minimax_h3';
+    const keyOptional = isSelfHostedChannel(site.baseUrl, site.protocolMode);
     rows.push({
       key: `site:${site.id}`,
       name: site.name,
@@ -224,15 +235,17 @@ export function channelDirectory(
       (model) =>
         model.enabled && ['passed', 'bypassed'].includes(model.verifiedStatus),
     );
-    const state = !channel.keyCount
-      ? '待配密钥'
-      : channel.status !== 'enabled'
-        ? '已停用'
-        : !bound.some((model) => model.enabled)
-          ? '待绑模型'
-          : !active
-            ? '待验模型'
-            : '已启用';
+    const keyOptional = isSelfHostedChannel(channel.baseUrl, channel.protocol);
+    const state =
+      !channel.keyCount && !keyOptional
+        ? '待配密钥'
+        : channel.status !== 'enabled'
+          ? '已停用'
+          : !bound.some((model) => model.enabled)
+            ? '待绑模型'
+            : !active
+              ? '待验模型'
+              : '已启用';
     rows.push({
       key: `relay:${channel.id}`,
       name: channel.name,

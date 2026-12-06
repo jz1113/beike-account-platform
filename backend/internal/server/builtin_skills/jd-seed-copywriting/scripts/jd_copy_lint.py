@@ -609,15 +609,38 @@ def lint_single_post(payload: Dict[str, Any], lexicon: Dict[str, Any]) -> Dict[s
     if cat_err:
         errors.append(cat_err)
 
+    biz_mode = str(payload.get("biz_mode") or "").strip()
+    audio_mode = str(payload.get("audio_mode") or "").strip()
+    remux_relaxed_length = bool(payload.get("remux_relaxed_length"))
+
     # 2. 标题硬规则校验（12~20 字；空格不算断句；禁半角标点与句尾句号）
     t_errs, t_warns, title_len, title_raw_len = _validate_title_rules(title, "标题")
-    errors.extend(t_errs)
+    if remux_relaxed_length and title:
+        # 5秒无口播重混手工改题时允许8~20字短标题，仅拦截超20字或标点/空格违规
+        for err_msg in t_errs:
+            if "必须控制在 12~20 字" in err_msg and 6 <= title_len < 12:
+                warnings.append(err_msg)
+            else:
+                errors.append(err_msg)
+    else:
+        errors.extend(t_errs)
     warnings.extend(t_warns)
 
-    # 3. 正文硬规则校验（80~250 字；必带中文标点；隐私防泄漏）
+    # 3. 正文 / 口播硬规则校验（80~250 字；15 秒口播 40~68 字；无口播跳过正文下限；必带中文标点；隐私防泄漏）
     body_effective_len = count_jd_words(body)
     body_raw_len = len(body)
-    if body_effective_len == 0:
+    if biz_mode == "video_15s":
+        if audio_mode != "ambient_bgm":
+            if body_effective_len == 0:
+                errors.append("口播台词为空（开启口播模式时严禁有画无声）")
+            else:
+                if body_effective_len < 40:
+                    errors.append(f"口播有效字数仅 {body_effective_len} 字，低于 15 秒视频下限 40 字（推荐 52~62 字）")
+                elif body_effective_len > 68:
+                    errors.append(f"口播有效字数达 {body_effective_len} 字，超出 15 秒口播上限 68 字（易致 15s 末尾截断，请精简至 52~62 字）")
+                if not re.search(r"[，。！？、；：]", body):
+                    errors.append("口播台词未加标准中文标点符号（易影响断句与字幕生成）")
+    elif body_effective_len == 0:
         errors.append("正文为空（SOP 严禁有图无文）")
     else:
         if body_effective_len < 80:
@@ -782,7 +805,11 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
     else:
         spec_text = raw_spec or anchor_spec
 
+    biz_mode = str(raw.get("biz_mode") or "").strip()
+    audio_mode = str(raw.get("audio_mode") or "").strip()
     body_val = raw.get("body_text") if raw.get("body_text") is not None else raw.get("body")
+    if body_val is None and biz_mode == "video_15s":
+        body_val = raw.get("voiceover_text")
     body = str(body_val or "").strip()
 
     overlay_headline = str(raw.get("overlay_headline") or "").strip()
@@ -819,6 +846,9 @@ def _normalize_pipeline_payload(raw: Dict[str, Any]) -> Dict[str, Any]:
                 })
 
     return {
+        "biz_mode": biz_mode,
+        "audio_mode": audio_mode,
+        "remux_relaxed_length": bool(raw.get("remux_relaxed_length")),
         "title": str(raw.get("title") or "").strip(),
         "alt_titles": alt_titles,
         "body": body,

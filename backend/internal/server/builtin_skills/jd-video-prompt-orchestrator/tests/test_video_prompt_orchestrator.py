@@ -66,6 +66,84 @@ class VideoPromptOrchestratorTest(unittest.TestCase):
         self.assertFalse(chk["passed"])
         self.assertTrue(any("has_back=false" in e for e in chk["errors"]))
 
+    def test_select_env_sheet_filters_by_body_zone(self):
+        snap = {
+            "envSheets": [
+                {
+                    "assetUid": "e-desk",
+                    "sceneGroupId": "grp-desk",
+                    "productMode": "object",
+                    "spaceType": "室内桌面",
+                    "title": "书桌微距台面",
+                    "isDeskMacro": True,
+                },
+                {
+                    "assetUid": "e-street",
+                    "sceneGroupId": "grp-street",
+                    "productMode": "wearable",
+                    "spaceType": "城市街景",
+                    "title": "户外马路远景石阶",
+                    "greenFoliageRatio": 0.1,
+                },
+            ]
+        }
+        # 穿戴类严禁落入桌面微距
+        wear_env = vpo._select_env_sheet(snap, "upper_body", [], "sku-1", 1, 12)
+        self.assertEqual(wear_env["asset_uid"], "e-street")
+        # 器物类严禁落入远景马路
+        obj_env = vpo._select_env_sheet(snap, "object", [], "sku-1", 1, 12)
+        self.assertEqual(obj_env["asset_uid"], "e-desk")
+
+        # 若快照只有不兼容空镜，应回落到安全默认空镜而非硬选不兼容空镜
+        only_desk = {"envSheets": [snap["envSheets"][0]]}
+        wear_fb = vpo._select_env_sheet(only_desk, "upper_body", [], "sku-2", 2, 12)
+        self.assertEqual(wear_fb["asset_uid"], "")
+        self.assertEqual(wear_fb["scene_group_id"], "fallback-street-2")
+
+        only_street = {"envSheets": [snap["envSheets"][1]]}
+        obj_fb = vpo._select_env_sheet(only_street, "object", [], "sku-2", 3, 12)
+        self.assertEqual(obj_fb["asset_uid"], "")
+        self.assertEqual(obj_fb["scene_group_id"], "fallback-desk-3")
+
+    def test_select_persona_default_pool_size_and_rotation(self):
+        self.assertGreaterEqual(len(vpo.DEFAULT_EAST_ASIAN_PERSONAS["male"]), 6)
+        self.assertGreaterEqual(len(vpo.DEFAULT_EAST_ASIAN_PERSONAS["female"]), 6)
+        for gender in ("male", "female"):
+            anchors = [p["prompt_anchor"] for p in vpo.DEFAULT_EAST_ASIAN_PERSONAS[gender]]
+            self.assertEqual(len(set(anchors)), len(anchors))
+            picked_uids = [
+                vpo._select_persona({}, gender, [], "sku-rotate-99", slot)["asset_uid"]
+                for slot in range(1, 6)
+            ]
+            self.assertEqual(len(set(picked_uids)), 5)
+            # 验证排除已用 ID
+            p_next = vpo._select_persona({}, gender, [picked_uids[0]], "sku-rotate-99", 1)
+            self.assertNotEqual(p_next["asset_uid"], picked_uids[0])
+
+    def test_crewneck_pullover_avoids_stand_collar_and_zipper_sound(self):
+        crew = vpo.orchestrate({
+            "sku_fact_anchor": {
+                "sku_id": "SKU-CREW-1",
+                "sku_name": "户外男士纯棉圆领套头卫衣",
+                "cat_l3": "卫衣/套头衫",
+            },
+            "multiview_meta": {"has_back": False, "summary": "纯黑圆领套头长袖卫衣"},
+            "slot_index": 1,
+        })
+        self.assertNotIn("立领", crew["magi2_timeline_prompt"])
+        self.assertNotIn("拉链", crew["magi2_timeline_prompt"])
+
+        jacket = vpo.orchestrate({
+            "sku_fact_anchor": {
+                "sku_id": "SKU-JACKET-1",
+                "sku_name": "户外男士立领拉链冲锋衣",
+                "cat_l3": "冲锋衣裤",
+            },
+            "multiview_meta": {"has_back": False, "summary": "黑色立领防风拉链冲锋衣"},
+            "slot_index": 1,
+        })
+        self.assertIn("拉链", jacket["magi2_timeline_prompt"])
+
 
 if __name__ == "__main__":
     unittest.main()

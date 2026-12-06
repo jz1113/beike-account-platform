@@ -8,34 +8,44 @@ import glob
 import io
 import json
 import mimetypes
+import os
 import re
 import shutil
 import sqlite3
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+import numpy as np
 
 
 # --- extracted helper ---
 def save_json_atomic(path: Path, obj: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}")
+    try:
+        tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # --- extracted helper ---
 def save_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(text, encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.tmp.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex[:6]}")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 # --- extracted helper ---
@@ -75,54 +85,83 @@ def post_multipart_bridge(
     max_retries: int = 4,
     max_upload_side: int = 0,
 ) -> bytes:
-    boundary = uuid.uuid4().hex
-    parts: list[bytes] = []
-    for k, v in fields.items():
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8")
-        )
-    for field_name, fp in files or []:
-        data = fp.read_bytes()
-        send_name = fp.name
-        ext = fp.suffix.lower()
-        ctype = "image/png" if ext == ".png" else ("image/jpeg" if ext in (".jpg", ".jpeg") else (mimetypes.guess_type(fp.name)[0] or "application/octet-stream"))
-        # 超大原图 (>550KB) 在内存预缩略为高质量 JPEG，避免跨隧道上行卡顿
-        if max_upload_side > 0 and len(data) > 550_000:
-            try:
-                with Image.open(io.BytesIO(data)) as im:
-                    im = ImageOps.exif_transpose(im).convert("RGB")
-                    if max(im.size) > max_upload_side:
-                        im.thumbnail((max_upload_side, max_upload_side), Image.Resampling.LANCZOS)
-                    buf = io.BytesIO()
-                    im.save(buf, format="JPEG", quality=94, subsampling=0)
-                    compressed = buf.getvalue()
-                    if len(compressed) < len(data):
-                        data = compressed
-                        send_name = f"{fp.stem}.jpg"
-                        ctype = "image/jpeg"
-            except Exception:
-                pass
-        parts.append(
-            f'--{boundary}\r\nContent-Disposition: form-data; name="{field_name}"; filename="{send_name}"\r\nContent-Type: {ctype}\r\n\r\n'.encode("utf-8")
-            + data
-            + b"\r\n"
-        )
-    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
-    body = b"".join(parts)
-    req = urllib.request.Request(
-        url,
-        data=body,
-        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-        method="POST",
+    parsed_host = (urllib.parse.urlparse(url).hostname or "").strip().lower()
+    use_loopback_zero_copy = (
+        os.environ.get("FAST_VISION_LOCAL_LOOPBACK", "").strip() == "1"
+        and parsed_host in ("127.0.0.1", "localhost", "::1")
+        and bool(files)
+        and all(fp.is_file() for _, fp in (files or []))
     )
+
+    def _build_request(send_files: bool) -> urllib.request.Request:
+        boundary = uuid.uuid4().hex
+        parts: list[bytes] = []
+        eff_fields = dict(fields)
+        if (not send_files) and files:
+            resolved_paths = [str(fp.resolve()) for _, fp in files]
+            eff_fields["local_image_path"] = resolved_paths[0]
+            eff_fields["local_image_paths"] = json.dumps(resolved_paths, ensure_ascii=False)
+        for k, v in eff_fields.items():
+            parts.append(
+                f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode("utf-8")
+            )
+        if send_files:
+            for field_name, fp in files or []:
+                data = fp.read_bytes()
+                send_name = fp.name
+                ext = fp.suffix.lower()
+                ctype = "image/png" if ext == ".png" else ("image/jpeg" if ext in (".jpg", ".jpeg") else (mimetypes.guess_type(fp.name)[0] or "application/octet-stream"))
+                # 超大原图 (>550KB) 在内存预缩略为高质量 JPEG，避免跨隧道上行卡顿
+                if max_upload_side > 0 and len(data) > 550_000:
+                    try:
+                        with Image.open(io.BytesIO(data)) as im:
+                            im = ImageOps.exif_transpose(im).convert("RGB")
+                            if max(im.size) > max_upload_side:
+                                im.thumbnail((max_upload_side, max_upload_side), Image.Resampling.LANCZOS)
+                            buf = io.BytesIO()
+                            im.save(buf, format="JPEG", quality=94, subsampling=0)
+                            compressed = buf.getvalue()
+                            if len(compressed) < len(data):
+                                data = compressed
+                                send_name = f"{fp.stem}.jpg"
+                                ctype = "image/jpeg"
+                    except Exception:
+                        pass
+                parts.append(
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="{field_name}"; filename="{send_name}"\r\nContent-Type: {ctype}\r\n\r\n'.encode("utf-8")
+                    + data
+                    + b"\r\n"
+                )
+        parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+        body = b"".join(parts)
+        return urllib.request.Request(
+            url,
+            data=body,
+            headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+            method="POST",
+        )
+
     retries = max(1, int(max_retries))
     last_err: Exception | None = None
+    send_files_mode = not use_loopback_zero_copy
     for attempt in range(retries):
+        req = _build_request(send_files=send_files_mode)
         try:
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 return resp.read()
         except urllib.error.HTTPError as e:
             last_err = e
+            if e.code == 406:
+                detail = ""
+                try:
+                    detail = e.read().decode("utf-8", errors="replace")[:300]
+                except Exception:
+                    detail = str(e)
+                raise RuntimeError(f"UNRECOVERABLE_ASSET (HTTP 406): {detail}") from e
+            # 若旧版远端不识别 local_image_path 并返回 400/422，无缝退回字节流上传
+            if (not send_files_mode) and e.code in (400, 422):
+                send_files_mode = True
+                continue
             if e.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
                 time.sleep(3 * (attempt + 1))
                 continue
@@ -159,6 +198,7 @@ def _post_vlm_jpeg_bytes(
     filename: str,
     prompt: str,
     timeout: int = 120,
+    max_tokens: int | None = None,
 ) -> dict[str, Any]:
     """将压缩后的 JPEG 字节发送至桥接 /vlm 并解析 JSON 结果。"""
     boundary = uuid.uuid4().hex
@@ -167,8 +207,12 @@ def _post_vlm_jpeg_bytes(
         f'--{boundary}\r\nContent-Disposition: form-data; name="image"; filename="{filename}"\r\nContent-Type: image/jpeg\r\n\r\n'.encode("utf-8")
         + jpg_bytes
         + b"\r\n",
-        f"--{boundary}--\r\n".encode("utf-8"),
     ]
+    if max_tokens is not None and int(max_tokens) > 0:
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="max_tokens"\r\n\r\n{int(max_tokens)}\r\n'.encode("utf-8")
+        )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
     body = b"".join(parts)
     req = urllib.request.Request(
         f"{bridge_url.rstrip('/')}/vlm",
@@ -188,10 +232,16 @@ def _post_vlm_jpeg_bytes(
 
 
 # --- extracted helper ---
-def vlm_inspect_bytes(bridge_url: str, img_path: Path, prompt: str, timeout: int = 120) -> dict[str, Any]:
+def vlm_inspect_bytes(
+    bridge_url: str,
+    img_path: Path,
+    prompt: str,
+    timeout: int = 120,
+    max_tokens: int | None = None,
+) -> dict[str, Any]:
     """将本地图片文件压缩至 640px JPEG 后调用桥接 /vlm，提速并避免大包超时。"""
     jpg_bytes = _shrink_image_for_vlm(img_path, max_side=640)
-    return _post_vlm_jpeg_bytes(bridge_url, jpg_bytes, f"{img_path.stem}.jpg", prompt, timeout=timeout)
+    return _post_vlm_jpeg_bytes(bridge_url, jpg_bytes, f"{img_path.stem}.jpg", prompt, timeout=timeout, max_tokens=max_tokens)
 
 
 # --- extracted helper ---
@@ -201,11 +251,88 @@ def vlm_inspect_image_bytes(
     prompt: str,
     max_side: int = 640,
     timeout: int = 45,
+    max_tokens: int | None = None,
 ) -> dict[str, Any]:
     """将内存图像字节压缩后调用桥接 /vlm 执行实时语义复检，无需落盘临时文件。"""
     with Image.open(io.BytesIO(raw_bytes)) as im:
         jpg_bytes = _shrink_pil_for_vlm(im, max_side=max_side)
-    return _post_vlm_jpeg_bytes(bridge_url, jpg_bytes, "candidate.jpg", prompt, timeout=timeout)
+    return _post_vlm_jpeg_bytes(bridge_url, jpg_bytes, "candidate.jpg", prompt, timeout=timeout, max_tokens=max_tokens)
+
+
+# --- extracted helper ---
+def _parse_vlm_json_text(txt: str) -> dict[str, Any]:
+    raw_s = str(txt or "").strip()
+    if "{" in raw_s and "}" in raw_s:
+        try:
+            return json.loads(raw_s[raw_s.find("{") : raw_s.rfind("}") + 1])
+        except Exception:
+            pass
+    return {"raw": raw_s}
+
+
+# --- extracted helper ---
+def vlm_inspect_batch_image_bytes(
+    bridge_url: str,
+    items: list[tuple[bytes, str]],
+    max_side: int = 896,
+    timeout: int = 120,
+    max_tokens: int | None = 256,
+) -> list[dict[str, Any]]:
+    """批量将一组 (raw_bytes, prompt) 缩略为 JPEG 后一次调用 /vlm_batch 并解析 JSON 列表，兼容自动回退单路 /vlm。"""
+    if not items:
+        return []
+    boundary = uuid.uuid4().hex
+    parts: list[bytes] = []
+    prompts_list: list[str] = []
+    for idx, (raw_bytes, prompt) in enumerate(items):
+        with Image.open(io.BytesIO(raw_bytes)) as im:
+            jpg_bytes = _shrink_pil_for_vlm(im, max_side=max_side)
+        prompts_list.append(str(prompt or ""))
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="images"; filename="batch_{idx:03d}.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'.encode("utf-8")
+            + jpg_bytes
+            + b"\r\n"
+        )
+    parts.append(
+        f'--{boundary}\r\nContent-Disposition: form-data; name="prompts"\r\n\r\n{json.dumps(prompts_list, ensure_ascii=False)}\r\n'.encode("utf-8")
+    )
+    if max_tokens is not None and int(max_tokens) > 0:
+        parts.append(
+            f'--{boundary}\r\nContent-Disposition: form-data; name="max_tokens"\r\n\r\n{int(max_tokens)}\r\n'.encode("utf-8")
+        )
+    parts.append(f"--{boundary}--\r\n".encode("utf-8"))
+    body = b"".join(parts)
+    req = urllib.request.Request(
+        f"{bridge_url.rstrip('/')}/vlm_batch",
+        data=body,
+        headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = json.loads(resp.read().decode("utf-8"))
+        texts = raw.get("texts")
+        if isinstance(texts, list) and len(texts) == len(items):
+            return [_parse_vlm_json_text(str(t)) for t in texts]
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (404, 405, 501):
+            pass
+    except Exception:
+        pass
+
+    # 若远端不支持 /vlm_batch（如旧版桥接），自动降级并发单路 /vlm
+    def _fallback_one(pair: tuple[bytes, str]) -> dict[str, Any]:
+        rb, p_str = pair
+        try:
+            return vlm_inspect_image_bytes(bridge_url, rb, p_str, max_side=max_side, timeout=min(timeout, 60), max_tokens=max_tokens)
+        except Exception:
+            return {}
+
+    workers = max(1, min(8, len(items)))
+    if workers == 1:
+        return [_fallback_one(it) for it in items]
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        return list(pool.map(_fallback_one, items))
 
 
 # --- extracted helper ---
@@ -952,7 +1079,7 @@ def call_5090_edit(
 
 
 class DualEditPool:
-    """5090 自建推理与 Comfly 网关桥双引擎协同调度池，带槽位限流与互为兜底容灾。"""
+    """5090/PRO6000 自建多实例（最少在途负载均衡）与 Comfly 网关桥协同调度池，带槽位限流、406 快败与容灾。"""
 
     def __init__(
         self,
@@ -960,11 +1087,47 @@ class DualEditPool:
         co_url: str = "",
         h3_max_inflight: int = 7,
         co_max_inflight: int = 50,
+        co_is_fast_vision: bool = False,
     ) -> None:
-        self.h3_url = (h3_url or "").strip().rstrip("/")
-        self.co_url = (co_url or "").strip().rstrip("/")
-        self._h3_sem = threading.BoundedSemaphore(max(1, int(h3_max_inflight)))
+        raw_h3_list = [u.strip().rstrip("/") for u in str(h3_url or "").split(",") if u.strip()]
+        raw_co = (co_url or "").strip().rstrip("/")
+        if co_is_fast_vision and raw_co and raw_co not in raw_h3_list:
+            raw_h3_list.append(raw_co)
+            raw_co = ""
+        self.h3_urls: list[str] = raw_h3_list
+        self.h3_url = raw_h3_list[0] if raw_h3_list else ""
+        self.co_url = raw_co
+        self._h3_lock = threading.Lock()
+        self._h3_endpoints: list[dict[str, Any]] = [
+            {
+                "url": u,
+                "sem": threading.BoundedSemaphore(max(1, int(h3_max_inflight))),
+                "inflight": 0,
+            }
+            for u in raw_h3_list
+        ]
+        self._h3_rr_cursor = 0
         self._co_sem = threading.BoundedSemaphore(max(1, int(co_max_inflight)))
+
+    @staticmethod
+    def _is_unrecoverable(exc: Exception) -> bool:
+        msg = str(exc)
+        return ("UNRECOVERABLE_ASSET" in msg) or ("HTTP 406" in msg) or ("HTTP Error 406" in msg)
+
+    def _pick_h3_endpoint(self) -> dict[str, Any]:
+        assert self._h3_endpoints
+        with self._h3_lock:
+            n = len(self._h3_endpoints)
+            start = self._h3_rr_cursor % n
+            self._h3_rr_cursor = (self._h3_rr_cursor + 1) % n
+            ordered = [self._h3_endpoints[(start + i) % n] for i in range(n)]
+            chosen = min(ordered, key=lambda ep: ep["inflight"])
+            chosen["inflight"] += 1
+            return chosen
+
+    def _release_h3_endpoint(self, ep: dict[str, Any]) -> None:
+        with self._h3_lock:
+            ep["inflight"] = max(0, int(ep["inflight"]) - 1)
 
     def _call_h3(
         self,
@@ -976,9 +1139,10 @@ class DualEditPool:
         min_generation_area: int,
         max_retries: int = 2,
         extra_fields: dict[str, str] | None = None,
+        target_url: str = "",
     ) -> tuple[bytes, str]:
         raw = call_5090_edit(
-            self.h3_url,
+            target_url or self.h3_url,
             prompt,
             ref_paths,
             width=width,
@@ -1048,43 +1212,83 @@ class DualEditPool:
         if bridge_mode and "mode" not in h3_extra:
             h3_extra["mode"] = bridge_mode
         h3_extra_arg = h3_extra or None
-        if self.h3_url and self.co_url:
+        if self._h3_endpoints and self.co_url:
             if prefer_h3:
+                ep = self._pick_h3_endpoint()
                 try:
-                    with self._h3_sem:
+                    with ep["sem"]:
                         return self._call_h3(
-                            prompt, ref_paths, width, height, seed, min_generation_area, max_retries=3, extra_fields=h3_extra_arg
+                            prompt, ref_paths, width, height, seed, min_generation_area,
+                            max_retries=2, extra_fields=h3_extra_arg, target_url=ep["url"],
                         )
-                except Exception:
+                except Exception as exc:
+                    if self._is_unrecoverable(exc):
+                        raise
                     return self._call_co(
                         c_prompt, c_refs, width, height, seed, min_generation_area, c_mode, resolution, max_retries=3
                     )
-            if self._h3_sem.acquire(blocking=False):
+                finally:
+                    self._release_h3_endpoint(ep)
+            ep = self._pick_h3_endpoint()
+            acquired = ep["sem"].acquire(blocking=False)
+            if acquired:
                 try:
                     return self._call_h3(
-                        prompt, ref_paths, width, height, seed, min_generation_area, max_retries=2, extra_fields=h3_extra_arg
+                        prompt, ref_paths, width, height, seed, min_generation_area,
+                        max_retries=2, extra_fields=h3_extra_arg, target_url=ep["url"],
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    if self._is_unrecoverable(exc):
+                        raise
                 finally:
-                    self._h3_sem.release()
+                    ep["sem"].release()
+                    self._release_h3_endpoint(ep)
                 return self._call_co(
                     c_prompt, c_refs, width, height, seed, min_generation_area, c_mode, resolution, max_retries=3
                 )
+            else:
+                self._release_h3_endpoint(ep)
             try:
                 return self._call_co(
                     c_prompt, c_refs, width, height, seed, min_generation_area, c_mode, resolution, max_retries=2
                 )
-            except Exception:
-                with self._h3_sem:
+            except Exception as exc:
+                if self._is_unrecoverable(exc):
+                    raise
+                ep2 = self._pick_h3_endpoint()
+                try:
+                    with ep2["sem"]:
+                        return self._call_h3(
+                            prompt, ref_paths, width, height, seed, min_generation_area,
+                            max_retries=2, extra_fields=h3_extra_arg, target_url=ep2["url"],
+                        )
+                finally:
+                    self._release_h3_endpoint(ep2)
+        if self._h3_endpoints:
+            ep = self._pick_h3_endpoint()
+            try:
+                with ep["sem"]:
                     return self._call_h3(
-                        prompt, ref_paths, width, height, seed, min_generation_area, max_retries=2, extra_fields=h3_extra_arg
+                        prompt, ref_paths, width, height, seed, min_generation_area,
+                        max_retries=(2 if len(self._h3_endpoints) > 1 else 3),
+                        extra_fields=h3_extra_arg, target_url=ep["url"],
                     )
-        if self.h3_url:
-            with self._h3_sem:
-                return self._call_h3(
-                    prompt, ref_paths, width, height, seed, min_generation_area, max_retries=4, extra_fields=h3_extra_arg
-                )
+            except Exception as exc:
+                if self._is_unrecoverable(exc) or len(self._h3_endpoints) <= 1:
+                    raise
+                ep_alt = next((x for x in self._h3_endpoints if x is not ep), ep)
+                with self._h3_lock:
+                    ep_alt["inflight"] += 1
+                try:
+                    with ep_alt["sem"]:
+                        return self._call_h3(
+                            prompt, ref_paths, width, height, seed, min_generation_area,
+                            max_retries=2, extra_fields=h3_extra_arg, target_url=ep_alt["url"],
+                        )
+                finally:
+                    self._release_h3_endpoint(ep_alt)
+            finally:
+                self._release_h3_endpoint(ep)
         if self.co_url:
             return self._call_co(
                 c_prompt, c_refs, width, height, seed, min_generation_area, c_mode, resolution, max_retries=3
@@ -1106,18 +1310,26 @@ def _normalize_3_4_canvas(raw_bytes: bytes, target_size: tuple[int, int] = (1536
 def _normalize_3_4_env_jpeg(
     raw_bytes: bytes,
     target_size: tuple[int, int] = (1536, 2048),
-    quality: int = 96,
+    quality: int = 90,
+    subsampling: int = 2,
+    max_passthrough_bytes: int = 480_000,
 ) -> bytes:
-    """将空镜归一为 3:4 4:4:4 全色度无 EXIF 的 JPEG；若原字节已满足条件则零重编码直通。"""
+    """将空镜归一为 3:4 无 EXIF 的紧凑高清 JPEG（默认 q=90 4:2:0）；若原字节已紧凑且合规才零重编码直通。"""
     with Image.open(io.BytesIO(raw_bytes)) as im:
         has_meta = any(im.info.get(k) for k in ("exif", "icc_profile", "comment"))
-        if im.format == "JPEG" and im.size == target_size and im.mode == "RGB" and not has_meta:
+        if (
+            im.format == "JPEG"
+            and im.size == target_size
+            and im.mode == "RGB"
+            and not has_meta
+            and (max_passthrough_bytes <= 0 or len(raw_bytes) <= max_passthrough_bytes)
+        ):
             return raw_bytes
         rgb = im.convert("RGB")
         if rgb.size != target_size:
             rgb = rgb.resize(target_size, Image.Resampling.LANCZOS)
         buf = io.BytesIO()
-        rgb.save(buf, format="JPEG", quality=quality, subsampling=0, optimize=True)
+        rgb.save(buf, format="JPEG", quality=int(quality), subsampling=int(subsampling), optimize=True)
         return buf.getvalue()
 
 
@@ -1138,10 +1350,10 @@ def _extract_top_hex_palette(img_path: Path, view_idx: int = 1) -> list[dict[str
     """从清洗后的空镜图像提取上/下区域主色调 HEX 供 env_index.json 配色索引使用（不写入图片像素）。"""
     def _avg_hex(im_crop: Image.Image) -> str:
         small = im_crop.resize((32, 32), Image.Resampling.BILINEAR)
-        px = list(small.getdata())
-        r = sum(p[0] for p in px) // max(1, len(px))
-        g = sum(p[1] for p in px) // max(1, len(px))
-        b = sum(p[2] for p in px) // max(1, len(px))
+        arr_px = np.asarray(small, dtype=np.uint32)
+        r = int(arr_px[:, :, 0].mean())
+        g = int(arr_px[:, :, 1].mean())
+        b = int(arr_px[:, :, 2].mean())
         return f"#{r:02X}{g:02X}{b:02X}"
 
     with Image.open(img_path) as im:
@@ -1150,6 +1362,41 @@ def _extract_top_hex_palette(img_path: Path, view_idx: int = 1) -> list[dict[str
         upper = _avg_hex(rgb.crop((0, 0, w, max(1, int(h * 0.4)))))
         lower = _avg_hex(rgb.crop((0, int(h * 0.6), w, h)))
     return [{"view": view_idx, "bg_upper": upper, "bg_lower": lower}]
+
+
+def extract_env_features_single_pass(img_path: Path, view_idx: int = 1) -> tuple[list[dict[str, Any]], str, float]:
+    """单次磁盘打开提取空镜上下主色 HEX、64 位感知指纹 dhash 与植被绿意占比。"""
+    def _avg_hex(im_crop: Image.Image) -> str:
+        small = im_crop.resize((32, 32), Image.Resampling.BILINEAR)
+        arr_px = np.asarray(small, dtype=np.uint32)
+        r = int(arr_px[:, :, 0].mean())
+        g = int(arr_px[:, :, 1].mean())
+        b = int(arr_px[:, :, 2].mean())
+        return f"#{r:02X}{g:02X}{b:02X}"
+
+    if not img_path or not img_path.is_file():
+        return [{"view": view_idx, "bg_upper": "#CFCFC9", "bg_lower": "#8E8A84"}], "", 0.0
+    with Image.open(img_path) as im:
+        rgb = im.convert("RGB")
+        w, h = rgb.size
+        upper = _avg_hex(rgb.crop((0, 0, w, max(1, int(h * 0.4)))))
+        lower = _avg_hex(rgb.crop((0, int(h * 0.6), w, h)))
+        palettes = [{"view": view_idx, "bg_upper": upper, "bg_lower": lower}]
+
+        gray_small = rgb.convert("L").resize((9, 8), Image.Resampling.BILINEAR)
+        g_arr = np.asarray(gray_small, dtype=np.int16)
+        diff = g_arr[:, 1:] > g_arr[:, :-1]
+        bits = 0
+        for b in diff.flatten():
+            bits = (bits << 1) | int(bool(b))
+        dhash_hex = f"{bits:016x}"
+
+        rgb_small = rgb.resize((64, 64), Image.Resampling.BILINEAR)
+        arr = np.asarray(rgb_small, dtype=np.float32)
+        r_c, g_c, b_c = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
+        green_mask = (g_c > r_c * 1.15) & (g_c > b_c * 1.20) & (g_c > 55.0)
+        green_ratio = round(float(green_mask.mean()), 4)
+    return palettes, dhash_hex, green_ratio
 
 
 # --- extracted helper ---

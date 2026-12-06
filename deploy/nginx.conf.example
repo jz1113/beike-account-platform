@@ -5,7 +5,8 @@
 #   - `/manage/*`   贝壳AGI 内容与算力管理中心
 
 upstream beike_aigc_backend {
-    server 127.0.0.1:8080;
+    # 生产默认监听 127.0.0.1:18090（本地开发环境默认端口为 127.0.0.1:8080）
+    server 127.0.0.1:18090;
     keepalive 32;
 }
 
@@ -41,8 +42,8 @@ server {
     ssl_protocols       TLSv1.2 TLSv1.3;
     ssl_session_timeout 1d;
 
-    # 允许上传创作素材、Excel、CSV 及媒体压缩包
-    client_max_body_size 136m;
+    # 允许上传创作素材、Excel、CSV、媒体压缩包及视觉资产包（须高于后端 208MB 上限）
+    client_max_body_size 216m;
 
     add_header X-Content-Type-Options nosniff always;
     add_header X-Frame-Options SAMEORIGIN always;
@@ -71,8 +72,8 @@ server {
         proxy_set_header X-Forwarded-For $remote_addr;
         proxy_set_header X-Forwarded-Proto $scheme;
         proxy_connect_timeout 15s;
-        proxy_read_timeout 300s;
-        proxy_send_timeout 300s;
+        proxy_read_timeout 7200s;
+        proxy_send_timeout 7200s;
         proxy_buffering off;
     }
 

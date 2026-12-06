@@ -159,6 +159,9 @@ type Server struct {
 	jdPrewarmOnce         sync.Once
 	jdCache               *jdLocalAssetCacheManager
 	jdCacheOnce           sync.Once
+	hostUserResolverMu    sync.RWMutex
+	hostUserResolverCache *hostUserResolver
+	hostUserResolverExp   time.Time
 }
 
 func New(st *store.Store, jwtSecret, staticDir string) *Server {

@@ -1,4 +1,9 @@
-import { LeftOutlined, RightOutlined, StarOutlined } from '@ant-design/icons';
+import {
+  FileTextOutlined,
+  LeftOutlined,
+  RightOutlined,
+  StarOutlined,
+} from '@ant-design/icons';
 import {
   keepPreviousData,
   useQuery,
@@ -9,6 +14,7 @@ import { App, Button, Flex, Space, Spin, Tag, Typography } from 'antd';
 import React, { useEffect, useState } from 'react';
 import { buildJdImageUrl, jdApi } from '@/services/manage/jd';
 import type { JdContentItem } from '@/services/manage/types';
+import { JdAuditFeedbackLogDrawer } from './JdAuditFeedbackLogDrawer';
 import {
   JdGraphicRejectModal,
   type JdGraphicRejectConfirmPayload,
@@ -28,6 +34,7 @@ export const JdGraphicAuditStudio: React.FC = () => {
   const [cursor, setCursor] = useState(0);
   const [submitting, setSubmitting] = useState(false);
   const [rejectOpen, setRejectOpen] = useState(false);
+  const [logDrawerOpen, setLogDrawerOpen] = useState(false);
 
   const { data: pendingList = [], isLoading: pendingLoading } = useQuery({
     queryKey: ['jd-items', 'graphic', { auditStatus: 'pending' }],
@@ -60,7 +67,10 @@ export const JdGraphicAuditStudio: React.FC = () => {
     enabled: !pendingLoading && !current,
   });
 
-  const targetSkuKey = current?.skuId || fallbackPool?.items?.[0]?.id || '';
+  const targetSkuKey =
+    (current?.skuPoolId ? String(current.skuPoolId) : current?.skuId) ||
+    fallbackPool?.items?.[0]?.id ||
+    '';
 
   const { data: skuDetail, isLoading: skuLoading } = useQuery({
     queryKey: ['jd-graphic-sku-detail', 'audit', String(targetSkuKey)],
@@ -90,6 +100,7 @@ export const JdGraphicAuditStudio: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['jd-summary', 'graphic'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-skus'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-stats'] }),
+      queryClient.invalidateQueries({ queryKey: ['jd-graphic-audit-feedback'] }),
       queryClient.invalidateQueries({ queryKey: ['jd-graphic-visual-assets'] }),
       queryClient.invalidateQueries({ queryKey: ['bizDashboard'] }),
       queryClient.invalidateQueries({ queryKey: ['novel-dashboard-stats'] }),
@@ -146,6 +157,7 @@ export const JdGraphicAuditStudio: React.FC = () => {
               mode: 'grid',
               autoBuildMultiview: false,
               useVisualAssets: true,
+              forceRegenerate: true,
             });
             message.success('已驳回并重新生成本组图文');
           } catch (regenErr) {
@@ -213,6 +225,17 @@ export const JdGraphicAuditStudio: React.FC = () => {
           待调整资产 {auditStats?.needsAdjustCount}
         </Tag>
       )}
+      <Button
+        size="small"
+        icon={<FileTextOutlined />}
+        style={{ borderRadius: 999, fontSize: 12 }}
+        onClick={() => setLogDrawerOpen(true)}
+      >
+        审核与删图日志
+        {(auditStats?.deletedEventCount ?? 0) > 0
+          ? ` (${auditStats?.deletedEventCount})`
+          : ''}
+      </Button>
     </>
   );
 
@@ -336,6 +359,10 @@ export const JdGraphicAuditStudio: React.FC = () => {
         loading={submitting}
         onCancel={() => setRejectOpen(false)}
         onConfirm={handleConfirmReject}
+      />
+      <JdAuditFeedbackLogDrawer
+        open={logDrawerOpen}
+        onClose={() => setLogDrawerOpen(false)}
       />
     </>
   );
