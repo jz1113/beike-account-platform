@@ -247,6 +247,8 @@ export const PlatformLogo: React.FC<{
         style={{
           width: size,
           height: size,
+          minWidth: size,
+          minHeight: size,
           borderRadius: Math.max(4, Math.round(size * 0.233)),
           objectFit: 'cover',
           boxShadow: '0 1px 2px rgba(15, 23, 42, 0.08)',
@@ -268,6 +270,8 @@ export const PlatformLogo: React.FC<{
         justifyContent: 'center',
         width: size,
         height: size,
+        minWidth: size,
+        minHeight: size,
         borderRadius: Math.max(4, Math.round(size * 0.24)),
         backgroundColor: 'var(--ant-color-fill-secondary)',
         color: 'var(--ant-color-text-secondary)',

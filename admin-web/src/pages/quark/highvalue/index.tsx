@@ -10,6 +10,7 @@ import {
   Drawer,
   Empty,
   Flex,
+  type GlobalToken,
   Input,
   Modal,
   Popconfirm,
@@ -19,6 +20,7 @@ import {
   Table,
   Tag,
   Timeline,
+  Tooltip,
   Typography,
   theme,
   Upload,
@@ -38,13 +40,32 @@ import type {
 const { Text } = Typography;
 const { TextArea } = Input;
 
-const LEVEL_TAG_COLORS: Record<string, string> = {
+type HighValueTone = 'neutral' | 'red' | 'green' | 'gold' | 'blue' | 'cyan';
+
+const LEVEL_TONES: Record<string, HighValueTone> = {
   S: 'gold',
   A: 'blue',
   B: 'green',
-  C: 'default',
+  C: 'neutral',
   D: 'red',
 };
+
+function highValueToneStyle(tone: HighValueTone, token: GlobalToken) {
+  if (tone === 'neutral') {
+    return {
+      background: token.colorFillTertiary,
+      color: token.colorTextSecondary,
+      borderColor: token.colorBorder,
+      transition: 'none',
+    };
+  }
+  return {
+    background: token[`${tone}1`],
+    color: token[`${tone}9`],
+    borderColor: token[`${tone}3`],
+    transition: 'none',
+  };
+}
 
 const QuarkHighValuePage: React.FC = () => {
   const { token } = theme.useToken();
@@ -541,17 +562,26 @@ const QuarkHighValuePage: React.FC = () => {
         ) : (
           <Table<QuarkHighValueItem>
             rowKey="id"
+            size="middle"
             loading={isLoading}
             dataSource={filteredItems}
+            scroll={{ x: access.isSupplier ? 1020 : 1260 }}
             rowSelection={
               access.canQuarkInternalAudit
                 ? {
+                    columnWidth: 44,
                     selectedRowKeys,
                     onChange: setSelectedRowKeys,
                   }
                 : undefined
             }
-            pagination={{ pageSize: 24, showSizeChanger: true }}
+            pagination={{
+              defaultPageSize: 24,
+              showSizeChanger: true,
+              showQuickJumper: true,
+              pageSizeOptions: [24, 48, 96],
+              showTotal: (t) => `共 ${t.toLocaleString()} 个高价值账号`,
+            }}
             locale={{
               emptyText: (
                 <Empty
@@ -565,107 +595,207 @@ const QuarkHighValuePage: React.FC = () => {
             }}
             columns={[
               {
-                title: '高价值达人 / 平台',
-                width: 260,
+                title: '平台',
+                dataIndex: 'platform',
+                width: 104,
+                render: (v: string) => (
+                  <Flex align="center" gap={7} style={{ whiteSpace: 'nowrap' }}>
+                    <PlatformLogo platform={v} size={20} />
+                    <span>{v || '—'}</span>
+                  </Flex>
+                ),
+              },
+              {
+                title: '达人昵称 / ID',
                 render: (_, r) => (
-                  <Space size={10}>
-                    <PlatformLogo platform={r.platform} size={34} />
-                    <div>
-                      <Text strong>{r.nickname}</Text>
-                      <div
+                  <div
+                    style={{
+                      minWidth: 0,
+                      maxWidth: '100%',
+                      overflow: 'hidden',
+                    }}
+                  >
+                    <Text
+                      strong
+                      ellipsis={{ tooltip: r.nickname }}
+                      style={{ display: 'block', lineHeight: '22px' }}
+                    >
+                      {r.nickname || '—'}
+                    </Text>
+                    {r.externalId ? (
+                      <Flex
+                        align="center"
+                        gap={5}
                         style={{
+                          marginTop: 2,
                           fontSize: 12,
+                          lineHeight: '18px',
                           color: token.colorTextSecondary,
+                          minWidth: 0,
                         }}
                       >
-                        {r.platform}
-                        {r.externalId ? (
-                          <>
-                            {' · '}
-                            {r.externalId}{' '}
-                            <CopyOutlined
-                              style={{ cursor: 'pointer' }}
-                              onClick={() =>
-                                void copyText(r.externalId, '达人 ID')
-                              }
-                            />
-                          </>
-                        ) : null}
-                      </div>
-                    </div>
-                  </Space>
+                        <span style={{ flexShrink: 0 }}>ID:</span>
+                        <Tooltip title={r.externalId}>
+                          <span
+                            style={{
+                              minWidth: 0,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              fontFamily:
+                                'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+                            }}
+                          >
+                            {r.externalId}
+                          </span>
+                        </Tooltip>
+                        <Tooltip title="复制达人 ID">
+                          <CopyOutlined
+                            style={{
+                              flexShrink: 0,
+                              cursor: 'pointer',
+                              color: token.colorTextTertiary,
+                            }}
+                            onClick={() =>
+                              void copyText(r.externalId, '达人 ID')
+                            }
+                          />
+                        </Tooltip>
+                      </Flex>
+                    ) : null}
+                  </div>
                 ),
               },
               {
                 title: '等级',
                 dataIndex: 'accountLevel',
-                width: 96,
+                width: 80,
+                align: 'center',
                 render: (v: string) => {
                   const lvl = v?.trim();
-                  if (!lvl) return '—';
-                  const color = LEVEL_TAG_COLORS[lvl.toUpperCase()] || 'gold';
+                  if (!lvl) return <Text type="secondary">—</Text>;
+                  const tone =
+                    LEVEL_TONES[lvl.charAt(0).toUpperCase()] || 'gold';
                   return (
-                    <Tag color={color} style={{ margin: 0, fontWeight: 600 }}>
+                    <Tag
+                      style={{
+                        ...highValueToneStyle(tone, token),
+                        margin: 0,
+                        minWidth: 32,
+                        textAlign: 'center',
+                        fontWeight: 600,
+                        borderRadius: 6,
+                      }}
+                    >
                       {lvl}
                     </Tag>
                   );
                 },
               },
               {
-                title: '规范主页链接',
+                title: '主页链接',
                 dataIndex: 'homepage',
-                ellipsis: true,
+                width: 132,
                 render: (v: string) =>
                   v?.startsWith('http') ? (
-                    <Space size={6}>
-                      <a href={v} target="_blank" rel="noreferrer">
-                        打开主页
-                      </a>
+                    <Space size={10} style={{ whiteSpace: 'nowrap' }}>
+                      <Tooltip title={v}>
+                        <a href={v} target="_blank" rel="noreferrer">
+                          打开主页
+                        </a>
+                      </Tooltip>
                       <a onClick={() => void copyText(v, '主页链接')}>复制</a>
                     </Space>
                   ) : (
-                    v || '-'
+                    <Text type="secondary">{v || '—'}</Text>
                   ),
               },
               ...(!access.isSupplier
                 ? [
                     {
-                      title: '当前派单归属机构',
-                      width: 170,
-                      render: (_: unknown, r: QuarkHighValueItem) =>
-                        r.assignedOrgId > 0 ? (
-                          <Tag color="cyan">
-                            {r.assignedSupplier || `机构#${r.assignedOrgId}`}
+                      title: '派单机构',
+                      width: 130,
+                      render: (_: unknown, r: QuarkHighValueItem) => {
+                        if (r.assignedOrgId > 0) {
+                          const label =
+                            r.assignedSupplier || `机构#${r.assignedOrgId}`;
+                          return (
+                            <Tooltip title={label}>
+                              <Tag
+                                style={{
+                                  ...highValueToneStyle('cyan', token),
+                                  margin: 0,
+                                  maxWidth: '100%',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  verticalAlign: 'middle',
+                                }}
+                              >
+                                {label}
+                              </Tag>
+                            </Tooltip>
+                          );
+                        }
+                        return (
+                          <Tag
+                            style={{
+                              ...highValueToneStyle('neutral', token),
+                              margin: 0,
+                            }}
+                          >
+                            待派单
                           </Tag>
-                        ) : (
-                          <Tag>待派单</Tag>
-                        ),
+                        );
+                      },
                     },
                   ]
                 : []),
               {
                 title: '派单 / 更新时间',
-                width: 150,
-                render: (_, r) =>
-                  dayjs(r.assignedAt || r.updatedAt).format('YYYY-MM-DD HH:mm'),
+                width: 154,
+                render: (_, r) => (
+                  <span
+                    style={{
+                      whiteSpace: 'nowrap',
+                      fontVariantNumeric: 'tabular-nums',
+                      color: token.colorTextSecondary,
+                      fontSize: 13,
+                    }}
+                  >
+                    {dayjs(r.assignedAt || r.updatedAt).format(
+                      'YYYY-MM-DD HH:mm',
+                    )}
+                  </span>
+                ),
               },
               {
                 title: '备注',
                 dataIndex: 'note',
-                width: 160,
-                ellipsis: true,
-                render: (v: string) => v || '—',
+                width: 150,
+                ellipsis: { showTitle: false },
+                render: (v: string) =>
+                  v ? (
+                    <Tooltip placement="topLeft" title={v}>
+                      <span>{v}</span>
+                    </Tooltip>
+                  ) : (
+                    <Text type="secondary">—</Text>
+                  ),
               },
               {
                 title: '操作',
-                width: access.isSupplier ? 130 : 210,
+                width: access.isSupplier ? 116 : 184,
+                fixed: 'right',
                 render: (_, r) =>
                   access.isSupplier ? (
-                    <a onClick={() => history.push('/quark/auth')}>
+                    <a
+                      style={{ whiteSpace: 'nowrap' }}
+                      onClick={() => history.push('/quark/auth')}
+                    >
                       去登记授权
                     </a>
                   ) : (
-                    <Space size={10}>
+                    <Space size={10} style={{ whiteSpace: 'nowrap' }}>
                       <a
                         onClick={() => {
                           setAssignIds([r.id]);
